@@ -1,0 +1,185 @@
+diff --git a/_a11y_test.v b/_a11y_test.v
+index 232d9c6..bee989a 100644
+--- a/_a11y_test.v
++++ b/_a11y_test.v
+@@ -77,3 +77,3 @@ fn test_has_a11y_allocated() {
+ fn test_make_a11y_info_both_empty() {
+-	info := make_a11y_info('', '')
++	info := unsafe { make_a11y_info('', '') }
+ 	assert info == unsafe { nil }
+@@ -82,3 +82,3 @@ fn test_make_a11y_info_both_empty() {
+ fn test_make_a11y_info_label_only() {
+-	info := make_a11y_info('Save', '')
++	info := unsafe { make_a11y_info('Save', '') }
+ 	assert info != unsafe { nil }
+@@ -89,3 +89,3 @@ fn test_make_a11y_info_label_only() {
+ fn test_make_a11y_info_both_set() {
+-	info := make_a11y_info('Save', 'Save changes to disk')
++	info := unsafe { make_a11y_info('Save', 'Save changes to disk') }
+ 	assert info != unsafe { nil }
+diff --git a/a11y.v b/a11y.v
+index c6bd37e..27e85bc 100644
+--- a/a11y.v
++++ b/a11y.v
+@@ -97,6 +97,7 @@ pub fn (shape &Shape) has_a11y() bool {
+ 
+ // make_a11y_info creates an AccessInfo with label and
+ // description, returning nil when both are empty.
++@[unsafe]
+ fn make_a11y_info(label string, description string) &AccessInfo {
+ 	if label.len > 0 || description.len > 0 {
+ 		return &AccessInfo{
+diff --git a/ime.v b/ime.v
+index bb28eee..ea21336 100644
+--- a/ime.v
++++ b/ime.v
+@@ -122,6 +122,7 @@ fn ime_on_update(data voidptr) {
+ 
+ // ime_get_layout returns the vglyph Layout of the focused
+ // text shape for composition bounds calculation.
++@[unsafe]
+ fn ime_get_layout(data voidptr) &vglyph.Layout {
+ 	if data == unsafe { nil } {
+ 		return unsafe { nil }
+diff --git a/svg_load.v b/svg_load.v
+index b457f02..e491c85 100644
+--- a/svg_load.v
++++ b/svg_load.v
+@@ -54,6 +54,7 @@ fn cached_svg_paths(paths []svg.TessellatedPath) []CachedSvgPath {
+ 	return out
+ }
+ 
++@[unsafe]
+ fn cached_svg_text_gradient(fill_gradient_id string, gradients map[string]svg.SvgGradientDef) &vglyph.GradientConfig {
+ 	if fill_gradient_id.len == 0 {
+ 		return unsafe { nil }
+@@ -104,7 +105,7 @@ fn cached_svg_text_draws(texts []svg.SvgText, scale f32, gradients map[string]sv
+ 			underline:      t.underline
+ 			strikethrough:  t.strikethrough
+ 			letter_spacing: t.letter_spacing * scale
+-			gradient:       cached_svg_text_gradient(t.fill_gradient_id, gradients)
++			gradient:       unsafe { cached_svg_text_gradient(t.fill_gradient_id, gradients) }
+ 			stroke_width:   t.stroke_width * scale
+ 			stroke_color:   if t.opacity < 1.0 {
+ 				Color{t.stroke_color.r, t.stroke_color.g, t.stroke_color.b, u8(f32(t.stroke_color.a) * t.opacity)}
+diff --git a/view_container.v b/view_container.v
+index e554305..b57c778 100644
+--- a/view_container.v
++++ b/view_container.v
+@@ -73,7 +73,7 @@ fn (mut cv ContainerView) generate_layout(mut w Window) Layout {
+ 			text_dir:              cv.text_dir
+ 			radius:                cv.radius
+ 			color:                 cv.color
+-			fx:                    cv.make_effects()
++			fx:                    unsafe { cv.make_effects() }
+ 			size_border:           cv.size_border
+ 			color_border:          cv.color_border
+ 			disabled:              cv.disabled
+@@ -85,7 +85,7 @@ fn (mut cv ContainerView) generate_layout(mut w Window) Layout {
+ 			id_scroll:             cv.id_scroll
+ 			over_draw:             cv.over_draw
+ 			scroll_mode:           cv.scroll_mode
+-			events:                cv.make_events()
++			events:                unsafe { cv.make_events() }
+ 			hero:                  cv.hero
+ 			wrap:                  cv.wrap
+ 			overflow:              cv.overflow
+@@ -388,7 +388,7 @@ fn (cv &ContainerView) make_a11y() &AccessInfo {
+ 	if cv.a11y != unsafe { nil } {
+ 		return cv.a11y
+ 	}
+-	return make_a11y_info(cv.a11y_label, cv.a11y_description)
++	return unsafe { make_a11y_info(cv.a11y_label, cv.a11y_description) }
+ }
+ 
+ // derive_a11y_role returns the explicit role if set, otherwise
+@@ -407,6 +407,7 @@ fn (cv &ContainerView) derive_a11y_role() AccessRole {
+ 	return .none
+ }
+ 
++@[unsafe]
+ fn (cv &ContainerView) make_effects() &ShapeEffects {
+ 	if cv.shadow == unsafe { nil } && cv.gradient == unsafe { nil }
+ 		&& cv.border_gradient == unsafe { nil } && cv.shader == unsafe { nil }
+@@ -422,6 +423,7 @@ fn (cv &ContainerView) make_effects() &ShapeEffects {
+ 	}
+ }
+ 
++@[unsafe]
+ fn (cv &ContainerView) make_events() &EventHandlers {
+ 	if cv.on_click == unsafe { nil } && cv.on_char == unsafe { nil }
+ 		&& cv.on_keydown == unsafe { nil } && cv.on_mouse_move == unsafe { nil }
+diff --git a/view_image.v b/view_image.v
+index 496654b..ba2db65 100644
+--- a/view_image.v
++++ b/view_image.v
+@@ -110,7 +110,7 @@ fn (mut iv ImageView) generate_layout(mut window Window) Layout {
+ 			shape_type: .image
+ 			id:         iv.id
+ 			a11y_role:  .image
+-			a11y:       make_a11y_info(a11y_label(iv.a11y_label, iv.id), iv.a11y_description)
++			a11y:       unsafe { make_a11y_info(a11y_label(iv.a11y_label, iv.id), iv.a11y_description) }
+ 			resource:   image_path
+ 			width:      width
+ 			min_width:  iv.min_width
+diff --git a/view_listbox.v b/view_listbox.v
+index 8449ce1..1d64acb 100644
+--- a/view_listbox.v
++++ b/view_listbox.v
+@@ -262,7 +262,7 @@ fn list_box_from_range(first_visible int, last_visible int, cfg ListBoxCfg, virt
+ 	}
+ 	list_label := a11y_label(cfg.a11y_label, cfg.id)
+ 	list_value_text := value_builder.str()
+-	mut list_a11y := make_a11y_info(list_label, cfg.a11y_description)
++	mut list_a11y := unsafe { make_a11y_info(list_label, cfg.a11y_description) }
+ 	if list_value_text.len > 0 {
+ 		list_a11y = &AccessInfo{
+ 			label:       list_label
+diff --git a/view_scrollbar.v b/view_scrollbar.v
+index 6c16805..e15d1fd 100644
+--- a/view_scrollbar.v
++++ b/view_scrollbar.v
+@@ -71,7 +71,7 @@ pub fn scrollbar(cfg ScrollbarCfg) View {
+ 			scrollbar_orientation: .horizontal
+ 			id:                    cfg.id
+ 			a11y_role:             .scroll_bar
+-			a11y:                  make_a11y_info(gui_locale.str_horizontal_scrollbar, '')
++			a11y:                  unsafe { make_a11y_info(gui_locale.str_horizontal_scrollbar, '') }
+ 			color:                 cfg.color_background
+ 			over_draw:             true
+ 			spacing:               0
+@@ -87,7 +87,7 @@ pub fn scrollbar(cfg ScrollbarCfg) View {
+ 		scrollbar_orientation: .vertical
+ 		id:                    cfg.id
+ 		a11y_role:             .scroll_bar
+-		a11y:                  make_a11y_info(gui_locale.str_vertical_scrollbar, '')
++		a11y:                  unsafe { make_a11y_info(gui_locale.str_vertical_scrollbar, '') }
+ 		color:                 cfg.color_background
+ 		over_draw:             true
+ 		spacing:               0
+diff --git a/view_svg.v b/view_svg.v
+index b4dcd0b..7a11028 100644
+--- a/view_svg.v
++++ b/view_svg.v
+@@ -124,7 +124,7 @@ fn (mut sv SvgView) generate_layout(mut window Window) Layout {
+ 			shape_type: .svg
+ 			id:         sv.id
+ 			a11y_role:  .image
+-			a11y:       make_a11y_info(a11y_label(sv.a11y_label, sv.id), sv.a11y_description)
++			a11y:       unsafe { make_a11y_info(a11y_label(sv.a11y_label, sv.id), sv.a11y_description) }
+ 			resource:   svg_src
+ 			width:      width
+ 			height:     height
+diff --git a/view_text.v b/view_text.v
+index 4b7202f..e9b9b24 100644
+--- a/view_text.v
++++ b/view_text.v
+@@ -66,7 +66,7 @@ fn (mut tv TextView) generate_layout(mut window Window) Layout {
+ 			id:         tv.id
+ 			id_focus:   tv.id_focus
+ 			a11y_role:  .static_text
+-			a11y:       make_a11y_info(a11y_label(tv.a11y_label, tv.text), tv.a11y_description)
++			a11y:       unsafe { make_a11y_info(a11y_label(tv.a11y_label, tv.text), tv.a11y_description) }
+ 			clip:       tv.clip
+ 			focus_skip: tv.focus_skip
+ 			disabled:   tv.disabled

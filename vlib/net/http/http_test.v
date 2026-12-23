@@ -1,3 +1,5 @@
+// vtest build: network?
+
 import net
 import net.http
 import time
@@ -6,7 +8,8 @@ fn test_https_get() {
 	$if !network ? {
 		return
 	}
-	assert http.get_text('https://vlang.io/version') == '0.1.5'
+	url := 'https://raw.githubusercontent.com/vlang/v/master/vlib/veb/tests/testdata/root.txt'
+	assert http.get_text(url) == 'root'
 	println('https ok')
 }
 
@@ -101,30 +104,74 @@ fn (mut handler RelativeRedirectHandler) handle(req http.Request) http.Response 
 	return res
 }
 
+fn start_redirect_server(handler http.Handler) !(&http.Server, thread) {
+	ready := chan bool{}
+	cancel := chan bool{cap: 1}
+	mut server := &http.Server{
+		accept_timeout:       100 * time.millisecond
+		worker_num:           2
+		handler:              handler
+		addr:                 '127.0.0.1:0'
+		show_startup_message: false
+		on_running:           fn [ready, cancel] (mut server http.Server) {
+			select {
+				ready <- true {
+				}
+				_ := <-cancel {
+					server.stop()
+				}
+			}
+		}
+	}
+	t := spawn server.listen_and_serve()
+	select {
+		_ := <-ready {
+		}
+		time.second {
+			cancel <- true
+			t.wait()
+			return error('redirect test server did not start')
+		}
+	}
+	return server, t
+}
+
 fn test_relative_redirects() {
 	$if !network ? {
 		return
 	}
-	mut server := &http.Server{
-		accept_timeout:       100 * time.millisecond
-		handler:              RelativeRedirectHandler{}
-		addr:                 '127.0.0.1:0'
-		show_startup_message: false
-	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		server.stop()
-		t.wait()
-		panic(err)
-	}
+	mut server, t := start_redirect_server(RelativeRedirectHandler{})!
 	defer {
-		server.stop()
+		server.close()
 		t.wait()
 	}
 	res := http.get('http://${server.addr}/relative-redirect/3?abc=xyz') or { panic(err) }
 	assert res.status() == .ok
 	assert res.body != ''
 	assert res.body.contains('"abc": "xyz"')
+}
+
+struct RedirectWithoutLocationHandler {}
+
+fn (mut handler RedirectWithoutLocationHandler) handle(req http.Request) http.Response {
+	mut res := http.Response{}
+	res.set_status(.found)
+	res.set_version(req.version)
+	return res
+}
+
+fn test_redirect_without_location() {
+	$if !network ? {
+		return
+	}
+	mut server, t := start_redirect_server(RedirectWithoutLocationHandler{})!
+	defer {
+		server.close()
+		t.wait()
+	}
+	// a 3xx without a Location header is terminal, the response is handed back
+	res := http.get('http://${server.addr}/') or { panic(err) }
+	assert res.status() == .found
 }
 
 fn user_agent_response_body(request string) string {

@@ -118,9 +118,23 @@ pub fn (a Ip) str() string {
 // of libc's inet_ntop, which historically emits the deprecated
 // IPv4-compatible mixed form (`::a.b.c.d`) for any address with the
 // upper 96 bits zero.
+//
+// A non-zero `scope_id` is appended as an RFC 4007 zone identifier, as in
+// `[fe80::1%3]:8080`. Without it, link-local peers reached over different
+// interfaces are indistinguishable, and the address cannot be dialled back:
+// a link-local address only identifies a host together with its zone. The
+// zone is the numeric interface index the kernel reported, which is what
+// `getaddrinfo` (and so `net.dial_tcp`/`split_address`) accepts here, since
+// V does not wrap `if_indextoname` to map it to a name.
+//
+// scope_id is zero for every global and loopback address, so ordinary IPv6
+// addresses render exactly as before.
 pub fn (a Ip6) str() string {
 	saddr := canonical_ipv6_from_bytes(a.addr[..]) or { return '<Unknown>' }
 	port := conv.ntoh16(a.port)
+	if a.scope_id != 0 {
+		return '[${saddr}%${a.scope_id}]:${port}'
+	}
 	return '[${saddr}]:${port}'
 }
 
@@ -174,7 +188,7 @@ pub fn resolve_addrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	}
 }
 
-// resolve_addrs converts the given `addr` and `typ` to a list of addresses
+// resolve_addrs_fuzzy converts the given `addr` and `typ` to a list of addresses
 pub fn resolve_addrs_fuzzy(addr string, typ SocketType) ![]Addr {
 	if addr.len == 0 {
 		return error('none')
@@ -209,17 +223,32 @@ fn wrap_getaddrinfo_error(code int) ! {
 	}
 }
 
-// resolve_ipaddrs converts the given `addr`, `family` and `typ` to a list of addresses
+// resolve_ipaddrs converts the given `addr`, `family` and `typ` to a list of addresses.
+// An empty address returns an error; `:port` selects the wildcard address.
+@[manualfree]
 pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
+	if addr.len == 0 {
+		return error('net: expected a host, got an empty string')
+	}
+
 	address, port := split_address(addr)!
+	defer {
+		unsafe { address.free() }
+	}
 
 	if addr[0] == `:` {
 		match family {
 			.ip6 {
-				return [new_ip6(port, addr_ip6_any)]
+				mut addresses := [Addr{}]
+				set_addr_family(mut addresses[0], .ip6, sizeof(C.sockaddr_in6))
+				unsafe { addresses[0].addr.Ip6.port = conv.hton16(port) }
+				return addresses
 			}
 			.ip, .unspec {
-				return [new_ip(port, addr_ip_any)]
+				mut addresses := [Addr{}]
+				set_addr_family(mut addresses[0], .ip, sizeof(C.sockaddr_in))
+				unsafe { addresses[0].addr.Ip.port = conv.hton16(port) }
+				return addresses
 			}
 			else {}
 		}
@@ -235,9 +264,12 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	hints.ai_socktype = int(typ)
 	hints.ai_flags = C.AI_PASSIVE
 
-	results := &C.addrinfo(unsafe { nil })
+	results := &C.addrinfo(nil)
 
 	sport := '${port}'
+	defer {
+		unsafe { sport.free() }
+	}
 
 	wrap_getaddrinfo_error(C.getaddrinfo(&char(address.str), &char(sport.str), &hints, &results))!
 
@@ -251,27 +283,13 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 
 	for result := unsafe { results }; !isnil(result); result = result.ai_next {
 		match unsafe { AddrFamily(result.ai_family) } {
-			.ip {
-				new_addr := Addr{
-					addr: AddrData{
-						Ip: Ip{}
-					}
-				}
+			.ip, .ip6 {
+				addresses << Addr{}
+				// Fill the array's owned storage directly. Taking the address of a
+				// temporary Addr can heap-promote a separate copy for every result.
 				unsafe {
-					C.memcpy(&new_addr, result.ai_addr, result.ai_addrlen)
+					C.memcpy(&addresses[addresses.len - 1], result.ai_addr, result.ai_addrlen)
 				}
-				addresses << new_addr
-			}
-			.ip6 {
-				new_addr := Addr{
-					addr: AddrData{
-						Ip6: Ip6{}
-					}
-				}
-				unsafe {
-					C.memcpy(&new_addr, result.ai_addr, result.ai_addrlen)
-				}
-				addresses << new_addr
 			}
 			else {
 				panic('Unexpected address family ' + result.ai_family.str())
@@ -307,14 +325,15 @@ pub fn (a Addr) str() string {
 }
 
 // addr_from_socket_handle returns an address, based on the given integer socket `handle`
-pub fn addr_from_socket_handle(handle int) Addr {
+pub fn addr_from_socket_handle(handle int) !Addr {
 	mut addr := Addr{
 		addr: AddrData{
 			Ip6: Ip6{}
 		}
 	}
-	mut size := sizeof(addr)
-	C.getsockname(handle, voidptr(&addr), &size)
+	mut size := u32(sizeof(addr))
+	socket_error_message(C.getsockname(handle, voidptr(&addr), &size),
+		'addr_from_socket_handle failed')!
 	return addr
 }
 
@@ -325,7 +344,7 @@ pub fn peer_addr_from_socket_handle(handle int) !Addr {
 			Ip6: Ip6{}
 		}
 	}
-	mut size := sizeof(Addr)
+	mut size := u32(sizeof(Addr))
 	socket_error_message(C.getpeername(handle, voidptr(&addr), &size),
 		'peer_addr_from_socket_handle failed')!
 	return addr

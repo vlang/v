@@ -1,9 +1,8 @@
 module quic
 
-import crypto.aes
-
 // RFC 9001 §5 — QUIC packet protection. v1 pins TLS_AES_128_GCM_SHA256 (see
-// tls13_client_hello.v), so packet protection here always uses AES-128-GCM.
+// tls13_client_hello.v), so packet protection here always uses AES-128-GCM,
+// through the mbedTLS-backed helpers in packet_crypto.c.v.
 
 // aead_key_length and aead_iv_length are AES-128-GCM's fixed key/nonce sizes
 // (RFC 9001 §5.1) — the only AEAD v1 supports. AES-128-GCM's header
@@ -43,6 +42,25 @@ pub fn derive_packet_protection_keys(secret []u8) !QuicPacketProtectionKeys {
 	}
 }
 
+// derive_updated_packet_protection_keys computes the key/IV for a NEW
+// generation produced by a 1-RTT key update (RFC 9001 §6.1's `next_secret`),
+// while carrying `current_hp` forward UNCHANGED. RFC 9001 §6 is explicit
+// that a key update rotates only the packet-protection key and IV -- the
+// header-protection key is derived once, at the start of the encryption
+// level, and never updates within it (using key_update.v's own
+// derive_updated_secret to also produce a fresh `hp` would desync this
+// side's header-protection key from what a compliant peer keeps, since the
+// peer never rotates its own).
+pub fn derive_updated_packet_protection_keys(next_secret []u8, current_hp []u8) !QuicPacketProtectionKeys {
+	key := hkdf_expand_label(next_secret, 'quic key', []u8{}, aead_key_length)!
+	iv := hkdf_expand_label(next_secret, 'quic iv', []u8{}, aead_iv_length)!
+	return QuicPacketProtectionKeys{
+		key: key
+		iv:  iv
+		hp:  current_hp
+	}
+}
+
 // packet_protection_nonce computes the per-packet AEAD nonce (RFC 9001
 // §5.3): the packet's FULL, RECONSTRUCTED packet number (never the
 // truncated on-the-wire bytes — using the truncated value would collide
@@ -71,9 +89,8 @@ fn packet_protection_nonce(iv []u8, packet_number u64) ![]u8 {
 // not just a prefix of it. `packet_number` must already be the full,
 // reconstructed value (see packet_protection_nonce).
 pub fn encrypt_packet_payload(keys QuicPacketProtectionKeys, packet_number u64, header []u8, payload []u8) ![]u8 {
-	aead := aes.new_aes_gcm(keys.key)!
 	nonce := packet_protection_nonce(keys.iv, packet_number)!
-	return aead.encrypt(payload, nonce, header)
+	return aes128_gcm_seal(keys.key, nonce, header, payload)
 }
 
 // decrypt_packet_payload AEAD-decrypts and authenticates one packet's
@@ -85,9 +102,8 @@ pub fn encrypt_packet_payload(keys QuicPacketProtectionKeys, packet_number u64, 
 // failure as an error; enforcing "drop, don't close" is the caller's
 // (Phase 4+ packet-receive loop's) responsibility.
 pub fn decrypt_packet_payload(keys QuicPacketProtectionKeys, packet_number u64, header []u8, ciphertext []u8) ![]u8 {
-	aead := aes.new_aes_gcm(keys.key)!
 	nonce := packet_protection_nonce(keys.iv, packet_number)!
-	return aead.decrypt(ciphertext, nonce, header)
+	return aes128_gcm_open(keys.key, nonce, header, ciphertext)
 }
 
 // protect_packet assembles one fully protected QUIC packet from its

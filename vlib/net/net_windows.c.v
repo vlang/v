@@ -19,6 +19,11 @@ pub const error_eintr = int(WsaError.wsaeintr)
 
 const wsa_v22 = 0x202
 
+// WSA_FLAG_NO_HANDLE_INHERIT, which the headers bundled with TCC do not define.
+const wsa_flag_no_handle_inherit = u32(0x80)
+
+fn C.WSASocketW(af i32, typ i32, protocol i32, lpProtocolInfo voidptr, g u32, dwFlags u32) uint
+
 // WsaError is all of the socket errors that WSA provides from WSAGetLastError
 pub enum WsaError {
 	// MessageId: WSAEINTR, A blocking operation was interrupted by a call to WSACancelBlockingCall.
@@ -226,8 +231,20 @@ mut:
 	lpVendorInfo   &u8
 }
 
+@[typedef]
+pub struct C.WSADATA {
+mut:
+	wVersion       u16
+	wHighVersion   u16
+	szDescription  [257]u8
+	szSystemStatus [129]u8
+	iMaxSockets    u16
+	iMaxUdpDg      u16
+	lpVendorInfo   &u8
+}
+
 fn init() {
-	mut wsadata := C.WSAData{
+	mut wsadata := C.WSADATA{
 		lpVendorInfo: 0
 	}
 	res := C.WSAStartup(wsa_v22, &wsadata)

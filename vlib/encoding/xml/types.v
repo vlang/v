@@ -58,12 +58,14 @@ pub struct DocumentType {
 pub:
 	name string @[required]
 	dtd  DTDInfo
+	// external_id retains the quoted SYSTEM or PUBLIC identifier; external resources are not loaded.
+	external_id string
 }
 
 type DTDInfo = DocumentTypeDefinition | string
 
 struct Prolog {
-	parsed_reverse_entities map[string]string = default_entities_reverse.clone()
+	parsed_reverse_entities map[string]string = default_entities_reverse
 pub:
 	version  string       = '1.0'
 	encoding string       = 'UTF-8'

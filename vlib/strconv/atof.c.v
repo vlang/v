@@ -6,7 +6,8 @@ module strconv
 //
 // This file contains utilities for converting a string to a f64 variable.
 // IEEE 754 standard is used.
-// Know limitation: limited to 18 significant digits
+// The mantissa keeps 18 significant digits; longer inputs are checked against
+// the exact decimal value, so the result is correctly rounded.
 //
 // The code is inspired by:
 // Grzegorz Kraszewski krashan@teleinfo.pb.edu.pl
@@ -76,23 +77,6 @@ fn add96(s2 u32, s1 u32, s0 u32, d2 u32, d1 u32, d0 u32) (u32, u32, u32) {
 	return r2, r1, r0
 }
 
-// subtraction on 96 bit
-fn sub96(s2 u32, s1 u32, s0 u32, d2 u32, d1 u32, d0 u32) (u32, u32, u32) {
-	mut w := u64(0)
-	mut r0 := u32(0)
-	mut r1 := u32(0)
-	mut r2 := u32(0)
-	w = u64(s0) - u64(d0)
-	r0 = u32(w)
-	w >>= 32
-	w += u64(s1) - u64(d1)
-	r1 = u32(w)
-	w >>= 32
-	w += u64(s2) - u64(d2)
-	r2 = u32(w)
-	return r2, r1, r0
-}
-
 // Utility functions
 fn is_digit(x u8) bool {
 	return x >= c_zero && x <= c_nine
@@ -117,8 +101,13 @@ enum ParserState {
 	extra_char     // extra char after number
 }
 
+// is_float_digit accepts decimal digits and separators between two digits.
+fn is_float_digit(s string, i int) bool {
+	return s[i].is_digit() || (s[i] == `_` && i > 0 && i + 1 < s.len
+		&& s[i - 1].is_digit() && s[i + 1].is_digit())
+}
+
 // parser tries to parse the given string into a number
-// FIXME: need one char after the last char of the number
 @[direct_array_access]
 fn parser(s string) (ParserState, PrepNumber) {
 	mut digx := 0
@@ -128,24 +117,23 @@ fn parser(s string) (ParserState, PrepNumber) {
 	mut i := 0
 	mut pn := PrepNumber{}
 
-	// skip spaces
-	for i < s.len && s[i].is_space() {
+	// A sign may appear only once, and must be followed by a mantissa.
+	if s[0] == `-` || s[0] == `+` {
+		pn.negative = s[0] == `-`
 		i++
 	}
-
-	// check negatives
-	if s[i] == `-` {
-		pn.negative = true
-		i++
+	if i == s.len {
+		return .invalid_number, pn
 	}
-
-	// positive sign ignore it
-	if s[i] == `+` {
-		i++
-	}
+	mut has_mantissa_digit := false
 
 	// read mantissa
-	for i < s.len && s[i].is_digit() {
+	for i < s.len && is_float_digit(s, i) {
+		if s[i] == `_` {
+			i++
+			continue
+		}
+		has_mantissa_digit = true
 		if pn.mantissa == 0 && s[i] == c_zero {
 			i++
 			continue
@@ -155,8 +143,13 @@ fn parser(s string) (ParserState, PrepNumber) {
 			pn.mantissa *= 10
 			pn.mantissa += u64(s[i] - c_zero)
 			digx++
-		} else if pn.exponent < 2147483647 {
-			pn.exponent++
+		} else {
+			if pn.exponent < 2147483647 {
+				pn.exponent++
+			}
+			if s[i] != c_zero {
+				pn.inexact = true
+			}
 		}
 		i++
 	}
@@ -164,7 +157,12 @@ fn parser(s string) (ParserState, PrepNumber) {
 	// read mantissa decimals
 	if i < s.len && s[i] == `.` {
 		i++
-		for i < s.len && s[i].is_digit() {
+		for i < s.len && is_float_digit(s, i) {
+			if s[i] == `_` {
+				i++
+				continue
+			}
+			has_mantissa_digit = true
 			if pn.mantissa == 0 && s[i] == c_zero {
 				pn.exponent--
 				i++
@@ -175,9 +173,17 @@ fn parser(s string) (ParserState, PrepNumber) {
 				pn.mantissa += u64(s[i] - c_zero)
 				pn.exponent--
 				digx++
+			} else {
+				if s[i] != c_zero {
+					pn.inexact = true
+				}
 			}
 			i++
 		}
+	}
+
+	if !has_mantissa_digit {
+		return .invalid_number, pn
 	}
 
 	// read exponent
@@ -191,14 +197,22 @@ fn parser(s string) (ParserState, PrepNumber) {
 				expneg = true
 				i++
 			}
-
-			for i < s.len && s[i].is_digit() {
-				if expexp < 214748364 {
-					expexp *= 10
-					expexp += int(s[i] - c_zero)
-				}
+		}
+		mut has_exponent_digit := false
+		for i < s.len && is_float_digit(s, i) {
+			if s[i] == `_` {
 				i++
+				continue
 			}
+			has_exponent_digit = true
+			if expexp < 214748364 {
+				expexp *= 10
+				expexp += int(s[i] - c_zero)
+			}
+			i++
+		}
+		if !has_exponent_digit {
+			return .invalid_number, pn
 		}
 	}
 
@@ -206,6 +220,7 @@ fn parser(s string) (ParserState, PrepNumber) {
 		expexp = -expexp
 	}
 	pn.exponent += expexp
+	pn.end = i
 	if pn.mantissa == 0 {
 		if pn.negative {
 			result = .mzero
@@ -218,7 +233,7 @@ fn parser(s string) (ParserState, PrepNumber) {
 		} else {
 			result = .pinf
 		}
-	} else if pn.exponent < -328 {
+	} else if pn.exponent < -342 {
 		if pn.negative {
 			result = .mzero
 		} else {
@@ -236,7 +251,16 @@ fn parser(s string) (ParserState, PrepNumber) {
 
 // converter returns a u64 with the bit image of the f64 number
 fn converter(mut pn PrepNumber) u64 {
+	// Trailing characters replace the parser's zero/infinity state with .extra_char.
+	// Apply the same range limits here before iterating over the decimal exponent.
+	if pn.mantissa == 0 || pn.exponent < -342 {
+		return if pn.negative { double_minus_zero } else { double_plus_zero }
+	}
+	if pn.exponent > 309 {
+		return if pn.negative { double_minus_infinity } else { double_plus_infinity }
+	}
 	mut binexp := 92
+	mut sticky := false
 	// s0,s1,s2 are the parts of a 96-bit precision integer
 	mut s2 := u32(0)
 	mut s1 := u32(0)
@@ -256,9 +280,6 @@ fn converter(mut pn PrepNumber) u64 {
 	s0 = u32(pn.mantissa & u64(0x00000000FFFFFFFF))
 	s1 = u32(pn.mantissa >> 32)
 	s2 = u32(0)
-	if pn.mantissa == 0 && pn.exponent <= 0 {
-		return if pn.negative { double_minus_zero } else { double_plus_zero }
-	}
 	// so we take the decimal exponent off
 	for pn.exponent > 0 {
 		q2, q1, q0 = lsl96(s2, s1, s0) // q = s * 2
@@ -267,6 +288,7 @@ fn converter(mut pn PrepNumber) u64 {
 		s2, s1, s0 = add96(s2, s1, s0, q2, q1, q0) // s = (s * 8) + (s * 2) <=> s*10
 		pn.exponent--
 		for (s2 & mask28) != 0 {
+			sticky = sticky || s0 & 1 != 0
 			q2, q1, q0 = lsr96(s2, s1, s0)
 			binexp++
 			s2 = q2
@@ -294,6 +316,7 @@ fn converter(mut pn PrepNumber) u64 {
 		q0 = r0 << 16
 		r2 = (s0 & u32(0xFFFF)) | (r1 << 16)
 		q0 |= r2 / c_ten
+		sticky = sticky || r2 % c_ten != 0
 		s2 = q2
 		s1 = q1
 		s0 = q0
@@ -325,13 +348,16 @@ fn converter(mut pn PrepNumber) u64 {
 	// 4. Return with exponent = 0 (subnormal marker)
 	if binexp < -1022 && (s2 | s1) != 0 {
 		shift := -1022 - binexp
-		if shift > 60 {
+		if shift > 53 {
 			return if pn.negative { double_minus_zero } else { double_plus_zero }
 		}
-		shifted := ((u64(s2) << 32) | u64(s1)) >> u32(shift)
-		q := (shifted >> 8) +
-			u64((shifted >> 7) & 1 != 0 && ((shifted & 0x7F) != 0 || (shifted >> 8) & 1 != 0))
-		return (q & 0x000FFFFFFFFFFFFF) | (u64(pn.negative) << 63)
+		upper := (u64(s2) << 32) | u64(s1)
+		round_bit := u64(1) << u32(shift + 7)
+		mantissa := upper >> u32(shift + 8)
+		round_up := upper & round_bit != 0
+			&& (upper & (round_bit - 1) != 0 || s0 != 0 || sticky || mantissa & 1 != 0)
+		// A carry into bit 52 is the smallest normal number, rather than zero.
+		return (mantissa + u64(round_up)) | (u64(pn.negative) << 63)
 	}
 
 	// rounding if needed
@@ -374,7 +400,7 @@ fn converter(mut pn PrepNumber) u64 {
 	check_round_mask := u32(0xFFFFFFFF) << u32(nbit)
 	if (s1 & check_round_bit) != 0 {
 		// C.printf(c"need round!! check mask: %08x\n", s1 & ~check_round_mask )
-		if (s1 & ~check_round_mask) != 0 {
+		if (s1 & ~check_round_mask) != 0 || s0 != 0 || sticky {
 			// C.printf(c"Add 1!\n")
 			s2, s1, s0 = add96(s2, s1, s0, 0, check_round_bit, 0)
 		} else {
@@ -420,7 +446,8 @@ fn converter(mut pn PrepNumber) u64 {
 	} else if s2 != 0 {
 		mut q := u64(0)
 		binexs2 := u64(binexp) << 52
-		q = (u64(s2 & ~mask28) << 24) | ((u64(s1) + u64(128)) >> 8) | binexs2
+		// The guard and sticky bits above have already rounded the significand.
+		q = (u64(s2 & ~mask28) << 24) | (u64(s1) >> 8) | binexs2
 		if pn.negative {
 			q |= (u64(1) << 63)
 		}
@@ -429,38 +456,273 @@ fn converter(mut pn PrepNumber) u64 {
 	return result
 }
 
+// exact_max_digits bounds the significant digits kept from the input for the exact
+// rounding check. An f64 rounding midpoint has at most 768 significant digits, so
+// digits past this bound only tell whether the input is above the kept prefix.
+const exact_max_digits = 800
+
+// pow5_13 and pow2_29 are the largest powers of 5 and 2 below 2^31; multiplying by
+// them instead of by 5 or 2 keeps the midpoint computation to a few dozen passes.
+const pow5_13 = u64(1220703125)
+const pow2_29 = u64(536870912)
+const limb_base = u64(1_000_000_000)
+
+// mul_limbs multiplies the little-endian base 1e9 number in place by m < 2^31.
+fn mul_limbs(mut limbs []u32, m u64) {
+	mut carry := u64(0)
+	for i in 0 .. limbs.len {
+		v := u64(limbs[i]) * m + carry
+		limbs[i] = u32(v % limb_base)
+		carry = v / limb_base
+	}
+	for carry > 0 {
+		limbs << u32(carry % limb_base)
+		carry /= limb_base
+	}
+}
+
+// limbs_to_digits returns the big-endian decimal digits, without leading zeros,
+// of the little-endian base 1e9 number in limbs.
+fn limbs_to_digits(limbs []u32) []u8 {
+	mut out := []u8{cap: limbs.len * 9}
+	mut tmp := [9]u8{}
+	for li := limbs.len - 1; li >= 0; li-- {
+		mut v := limbs[li]
+		for k := 8; k >= 0; k-- {
+			tmp[k] = u8(v % 10)
+			v /= 10
+		}
+		for k in 0 .. 9 {
+			if out.len == 0 && tmp[k] == 0 {
+				continue
+			}
+			out << tmp[k]
+		}
+	}
+	return out
+}
+
+// cmp_decimal compares two non-negative decimal numbers, each given as
+// big-endian digits and a power of ten exponent: digits * 10^exponent.
+fn cmp_decimal(d1 []u8, e1 int, d2 []u8, e2 int) int {
+	h1 := d1.len - 1 + e1
+	h2 := d2.len - 1 + e2
+	if h1 != h2 {
+		return if h1 < h2 { -1 } else { 1 }
+	}
+	n := if d1.len > d2.len { d1.len } else { d2.len }
+	for i in 0 .. n {
+		c1 := if i < d1.len { d1[i] } else { u8(0) }
+		c2 := if i < d2.len { d2[i] } else { u8(0) }
+		if c1 != c2 {
+			return if c1 < c2 { -1 } else { 1 }
+		}
+	}
+	return 0
+}
+
+// exact_decimal returns up to exact_max_digits significant digits of the number
+// in s[..end], in big-endian order and without leading zeros, the power of ten
+// exponent, so that the kept prefix is digits * 10^exponent, and whether a
+// nonzero digit was dropped after the prefix. s[..end] is a number accepted by
+// parser.
+fn exact_decimal(s string, end int) ([]u8, int, bool) {
+	mut dec := []u8{cap: if end < exact_max_digits { end } else { exact_max_digits }}
+	mut exponent := 0
+	mut frac_digits := 0
+	mut dropped_int_digits := 0
+	mut truncated := false
+	mut i := 0
+	if s[0] == `+` || s[0] == `-` {
+		i++
+	}
+	mut in_fraction := false
+	for i < end {
+		c := s[i]
+		if c == `_` {
+			i++
+			continue
+		}
+		if c == `.` {
+			in_fraction = true
+			i++
+			continue
+		}
+		if !c.is_digit() {
+			break
+		}
+		d := c - c_zero
+		if dec.len == 0 && d == 0 {
+			// A leading zero: only its position matters.
+			if in_fraction {
+				frac_digits++
+			}
+		} else if dec.len < exact_max_digits {
+			dec << d
+			if in_fraction {
+				frac_digits++
+			}
+		} else {
+			if !in_fraction {
+				dropped_int_digits++
+			}
+			if d != 0 {
+				truncated = true
+			}
+		}
+		i++
+	}
+	if i < end && (s[i] == `e` || s[i] == `E`) {
+		i++
+		mut negative_exp := false
+		if i < end && (s[i] == `+` || s[i] == `-`) {
+			negative_exp = s[i] == `-`
+			i++
+		}
+		for i < end {
+			c := s[i]
+			if c == `_` {
+				i++
+				continue
+			}
+			if !c.is_digit() {
+				break
+			}
+			if exponent < 214748364 {
+				exponent = exponent * 10 + int(c - c_zero)
+			}
+			i++
+		}
+		if negative_exp {
+			exponent = -exponent
+		}
+	}
+	return dec, exponent - frac_digits + dropped_int_digits, truncated
+}
+
+// exact_round corrects the magnitude bits, rounded from the first 18 digits
+// only, to the correctly rounded value of the whole number in s[..end].
+// bits is within one ulp of the exact value, so only the midpoint to the next
+// f64 up has to be decided.
+fn exact_round(s string, end int, bits u64) u64 {
+	// The midpoint to the next f64 up, as an odd integer times 2^binexp.
+	exp_field := (bits >> 52) & u64(0x7FF)
+	mut odd := bits & u64(0x000F_FFFF_FFFF_FFFF)
+	mut binexp := -1074
+	if exp_field != 0 {
+		odd |= u64(1) << 52
+		binexp = int(exp_field) - 1075
+	}
+	odd = odd * 2 + 1
+	binexp--
+	// The midpoint as a little-endian base 1e9 integer: odd * 2^binexp, or
+	// odd * 5^-binexp * 10^binexp for a negative binexp. It has at most 86 limbs.
+	mut limbs := []u32{cap: 88}
+	for odd > 0 {
+		limbs << u32(odd % limb_base)
+		odd /= limb_base
+	}
+	mut mid_exp := 0
+	mut n := if binexp >= 0 { binexp } else { -binexp }
+	big_factor := if binexp >= 0 { pow2_29 } else { pow5_13 }
+	big_step := if binexp >= 0 { 29 } else { 13 }
+	small_factor := if binexp >= 0 { u64(2) } else { u64(5) }
+	for n >= big_step {
+		mul_limbs(mut limbs, big_factor)
+		n -= big_step
+	}
+	if n > 0 {
+		mut m := u64(1)
+		for _ in 0 .. n {
+			m *= small_factor
+		}
+		mul_limbs(mut limbs, m)
+	}
+	if binexp < 0 {
+		mid_exp = binexp
+	}
+	mid_digits := limbs_to_digits(limbs)
+	dec_digits, dec_exp, truncated := exact_decimal(s, end)
+	mut cmp := cmp_decimal(dec_digits, dec_exp, mid_digits, mid_exp)
+	if cmp == 0 && truncated {
+		// The kept prefix equals the midpoint and a dropped digit is nonzero.
+		cmp = 1
+	}
+	match cmp {
+		-1 {
+			return bits
+		}
+		0 {
+			// Exactly halfway: round to even.
+			return if bits & 1 == 0 { bits } else { bits + 1 }
+		}
+		else {
+			return bits + 1
+		}
+	}
+}
+
 @[params]
 pub struct AtoF64Param {
 pub:
 	allow_extra_chars bool // allow extra characters after number
+	allow_overflow    bool // allow numbers too large for an f64, returning +inf or -inf for them
 }
 
-// atof64 parses the string `s`, and if possible, converts it into a f64 number
+// atof64 parses a decimal string into an f64, including case-insensitive NaN
+// and signed Inf or Infinity. Underscores may separate digits. Whitespace,
+// missing mantissa or exponent digits, and other invalid syntax return errors.
+// A number whose magnitude is too large for an f64 returns a `value out of range`
+// error. Set allow_overflow to get +inf or -inf for such a number instead.
+// A number too small for an f64 is not an error: it rounds to a subnormal value
+// or to a signed zero.
+// Conversion rounds to the nearest f64 value, with ties to even.
+// Set allow_extra_chars to accept trailing characters after a decimal number.
 pub fn atof64(s string, param AtoF64Param) !f64 {
 	if s.len == 0 {
 		return error('expected a number found an empty string')
 	}
 	mut res := Float64u{}
+	special_start := if s[0] == `+` || s[0] == `-` { 1 } else { 0 }
+	if special_start < s.len && byte_to_lower(s[special_start]) in [`i`, `n`] {
+		// The union reinterprets IEEE 754 special-value bit patterns as f64 values.
+		match s.to_lower() {
+			'inf', '+inf', 'infinity', '+infinity' {
+				res.u = double_plus_infinity
+				return unsafe { res.f }
+			}
+			'-inf', '-infinity' {
+				res.u = double_minus_infinity
+				return unsafe { res.f }
+			}
+			'nan' {
+				res.u = u64(0x7FF8000000000000)
+				return unsafe { res.f }
+			}
+			else {}
+		}
+	}
 	res_parsing, mut pn := parser(s)
+	mut bits := u64(0)
 	match res_parsing {
 		.ok {
-			res.u = converter(mut pn)
+			bits = converter(mut pn)
 		}
 		.pzero {
-			res.u = double_plus_zero
+			bits = double_plus_zero
 		}
 		.mzero {
-			res.u = double_minus_zero
+			bits = double_minus_zero
 		}
 		.pinf {
-			res.u = double_plus_infinity
+			bits = double_plus_infinity
 		}
 		.minf {
-			res.u = double_minus_infinity
+			bits = double_minus_infinity
 		}
 		.extra_char {
 			if param.allow_extra_chars {
-				res.u = converter(mut pn)
+				bits = converter(mut pn)
 			} else {
 				return error('extra char after number')
 			}
@@ -469,6 +731,21 @@ pub fn atof64(s string, param AtoF64Param) !f64 {
 			return error('not a number')
 		}
 	}
+	// The mantissa holds 18 digits: when more were dropped, the exact value
+	// may be on the other side of the rounding midpoint, so check it.
+	if pn.inexact {
+		sign := bits & (u64(1) << 63)
+		magnitude := bits & ~(u64(1) << 63)
+		if (magnitude & double_plus_infinity) != double_plus_infinity {
+			bits = sign | exact_round(s, pn.end, magnitude)
+		}
+	}
+	// The infinity spellings returned above, so infinity bits here, from the parser
+	// state or from the converter, mean that the number is too large for an f64.
+	if !param.allow_overflow && bits in [double_plus_infinity, double_minus_infinity] {
+		return error('strconv.atof64: parsing "${s}": value out of range')
+	}
+	res.u = bits
 
 	return unsafe { res.f }
 }

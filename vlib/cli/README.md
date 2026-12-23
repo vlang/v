@@ -41,6 +41,15 @@ fn main() {
 Subcommands can set `alias` to accept a shorter invocation token, for example
 `example-app s`.
 
+## Flag parsing
+
+Flag values are validated against their `FlagType` while parsing: `int` and
+`float` flags reject text that is not a number, and a `bool` flag given with
+`=` accepts only `true` or `false`. A flag that expects a value does not
+consume a following flag as that value; negative numbers stay valid values
+for numeric flags. Invalid values are reported as errors instead of silently
+becoming zero.
+
 ## Help layout
 
 `--help` is generated automatically. Beyond `Usage:`, `Flags:` and `Commands:`
@@ -60,6 +69,16 @@ populated:
 - **`Learn more:`** — set `learn_more string`; newlines split the block
   into separate lines.
 
+Flag descriptions align with command descriptions, including when a long flag precedes a flag
+with an abbreviation. Flag declaration order does not change the description column.
+
 Sections that have nothing to render are simply omitted, so existing apps
 see no change unless they opt in by setting these fields. See
 `examples/cli_groups.v` for a runnable program that exercises all of them.
+
+## Manpage layout
+
+`--man` is generated automatically. The manpage mirrors the help layout: local
+and inherited flags, grouped sub-commands, examples and the `learn_more` text
+are rendered in their own sections, and sections with nothing to render are
+omitted.

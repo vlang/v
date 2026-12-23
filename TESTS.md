@@ -23,6 +23,10 @@ It works, by running these in succession:
 * `v check-md -hide-warnings .`
 * `v install nedpals.args`
 
+The self-build checks include serial transformation and C generation with `-no-parallel`.
+Transformation always runs in the current compiler; the historical `-new-transformer` switch
+is no longer needed.
+
 # Details:
 
 In the `v` repo there are many tests. The main types are:
@@ -39,6 +43,13 @@ and will exit with a 0 exit code, if they all had 0 failing assertions.
 `v -stats file_test.v` - this will run the test_ functions, and show a
 report about how much time it took to run each of them too.
 
+Test executables and their macOS debug symbols are removed after the test process exits,
+including failed assertions, panics, and nonzero exits. This also applies with `-stats`, `-keepc`,
+and `v run file_test.v`; `-keepc` still retains generated C. Explicit `-o` outputs are also removed
+after execution. To keep an executable for later execution or debugging, compile without running
+it using `v -skip-running -o test_binary file_test.v`.
+`-skip-running` takes precedence over `-stats` and `VTEST_SHOW_ASSERTS`.
+
 NB 2: You can also run many test files at once (in parallel, depending on
 how many cores you have), with:
 `v test folder` - this will run *all* `_test.v` files in `folder`,
@@ -46,6 +57,118 @@ recursively.
 
 `v -stats test folder` - same, but will also produce timing reports
 about how fast each test_ function in each _test.v file ran.
+
+Each run has its own session folder, `tsession_*` in `VTMP`, and the tests get it as their `VTMP`.
+This applies to `v file_test.v` too. The folder is removed after the run, except that a failed
+`v test` keeps the files that its tests left there, without executables, objects and libraries.
+`VTEST_KEEP_SESSION=1` keeps the session folder for inspection, also without its binaries. An
+interrupted run removes its folder as well, and that of a killed run is removed by a later one.
+Programs that a test writes outside of `VTMP`, for example in `os.temp_dir()`, are its own to
+remove.
+
+The `v test` runner is built for the host using the C backend. Backend and target options such
+as `-b arm64` apply to the test programs it compiles. Architecture-suffixed test discovery
+uses the requested `-arch`, including when it differs from the runner's host architecture.
+
+By default, `v test` uses one parallel worker per CPU and budgets one worker per 2 GiB of
+memory, whichever is lower. On Linux it uses the lower of physical memory and the active
+cgroup memory limit, and the lower of the CPU count and the cgroup CPU quota.
+Set `VJOBS` to a positive value to explicitly choose a different worker count when your test
+workload and machine capacity are known.
+
+The test builds of a session share one V3 module cache, `vtest_module_cache` in `VTMP`. It is
+kept apart from the default cache of your own builds, and it persists across sessions, so a
+module is compiled again only when its sources or its dependencies change. One build at a time
+populates it; the builds that start beside it wait and then read what it published. Set
+`V3CACHE` to use another directory, or `V3_TEST_ISOLATE_CACHE=1` for a cache per compiler.
+Tests of the cache itself stay out of the shared cache: the files in `vlib/v/modulecache/`,
+`*cache*_test.v`, `unchanged_build_*` and `program_executable_*` files, and tests that pass
+their own `-nocache` or `V3CACHE`. They are compiled with `-nocache` and run with a `V3CACHE`
+of their own.
+
+Set `VTEST_NOCACHE=1` to compile every test file from scratch, with `-nocache`. A cached test
+run of the compiler's own modules reads most of them from the cache, so it does not cover their
+complete uncached compilation; `./v self` and a test run with `VTEST_NOCACHE=1` do.
+
+When at least two of the selected test files build the compiler from `vlib/v/v.v` themselves,
+`v test` builds it once at the start, and the `v` launcher serves their plain `-gc none`
+compiler builds with copies of it, as `vlib/v/test_all.vsh` does. It does the same for the
+`-gc none -d ownership` compiler of the ownership tests. Builds with other options still build
+their own. Set `VTEST_NO_SHARED_V3=1` to let every test build its own compiler.
+Each session also shares the cached C objects of thirdparty code (`v3_thirdparty_objs`) with
+the module cache root, unless `V3_TEST_ISOLATE_CACHE=1`. The session links its folder to the
+shared one; where links cannot be made (Windows without the symbolic link privilege), a
+`v3_thirdparty_objs.shared` file in the session names the shared folder instead.
+
+A module's internal tests (`_test.v` files that declare the module of their directory) spend most
+of their time compiling that module, and small `main` tests the fixed cost of a whole program.
+By default, `v test` compiles up to 32 compatible internal test files of one module in one
+directory into each binary. Test programs with no module clause or an explicit `module main`
+use separate batches of up to 16 files each. The compiler accepts several distinct `_test.v` and
+`_test.c.v` files of one directory in a command such as `v -skip-running -o bin a_test.v b_test.v`
+and adds the module's other sources once.
+Files whose top-level names collide go to different batches; text in string literals does not
+count. Test functions may share a name, and so may types with their methods, functions, globals
+and top-level constants: in a batch the compiler renames those of later files, and the program
+still prints their names as they are spelled.
+
+Files in a batch use the same `// vtest vflags:`, `-enable-globals` setting (`global` in the
+path), and retry policy. A `testsuite_begin` that only sets or unsets environment variables
+can share a batch with files that use the same setup.
+`// vtest build:` constraints that hold, `// vtest ownership` and suite hooks do not keep a file
+out: the `testsuite_begin` and `testsuite_end` of each file of a batch run before the first and
+after the last test of that file, as when it runs alone. Files with `before_each`, `after_each`,
+calls to suite hooks, changes to the environment or working directory, references to process
+arguments or `exit`, and `$if threads` run on their own. Files with native directives or exported
+symbols also run on their own because those settings affect the whole binary.
+
+When a batch fails to compile or to run, its files run again one by one, so failures are reported
+for each file. Set `VTEST_MODULE_BATCH_SIZE` to limit the number of internal tests in a binary.
+An explicit `VTEST_BATCH_SIZE` sets the limit for test programs and also for internal
+tests when `VTEST_MODULE_BATCH_SIZE` is unset. `VTEST_NO_BATCH=1` runs every file on its own.
+A batch compiles with a memory limit of 4096 MiB (`VTEST_BATCH_MEMORY_LIMIT`). An explicit
+compiler memory limit takes precedence, including one set by `// vtest vflags:`. When a larger
+batch hits that limit, the runner retries in groups of up to 32 files before falling back to
+individual files. Set `VTEST_SHOW_CMD=1` to see why a batch failed.
+Batching applies to plain `v test` runs. Backend overrides, profiling, `-stats` and
+`VTEST_RESUME_DIR` run files on their own.
+A batch compiles the modules that any of its files imports. Test programs that import the
+compiler's modules (`v.types`, `v.gen.c`, ...), which make a program several times larger, are
+batched with each other, and so are those that import `net`, `veb` and the like. A batch runs its
+files one after the other, so it has at most one file that builds the compiler, builds an
+optimized freestanding program, runs several compiler-cache tests, or has 20 or more tests that
+start programs.
+
+A test program that exceeds the wall limit is killed and fails. The default is 300 seconds.
+Set `VTEST_TIMEOUT` or pass `-timeout <seconds>` to change it, or use `0` to disable the limit.
+`VTEST_RUN_TIMEOUT` sets the limit when `VTEST_TIMEOUT` is unset. For a timed-out batch, the
+runner names its files, shows its last output, and runs the files one by one.
+
+`vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
+`VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script
+records those, and runs the files of a failing group again one by one only when the list is empty.
+With `VTEST_LIST_UNITS=path`, `v test` runs nothing, and writes to `path` the files that it would
+build into each binary, an empty line between those of two; the script deals these out to its
+shards.
+
+`cmd/tools/test_if_v_test_system_works.v` checks direct and nested test invocations,
+including expected failures. It streams child output to stderr while retaining that output
+for its assertions, so a watchdog failure leaves the nested command's progress in the log.
+Set `VTOOLS_CACHE_VERBOSE=1`, `VTEST_SHOW_CMD=1`, and `VTEST_SHOW_START=1` to include
+tool-cache decisions and test compilation/execution commands in that progress.
+
+Skipped test paths are resolved before comparison, so selecting a file through a symlink
+does not bypass its platform or architecture exclusion.
+
+On Linux, `-race` test builds use `_setjmp` and `_longjmp` to continue after failed assertions,
+avoiding ThreadSanitizer's incompatible `longjmp` interceptor on glibc 2.44. Later tests and
+race detection still run. A later race report can retain frames from the failed test because
+the sanitizer does not observe that jump.
+
+Tests ending in `_windows_test.v` or `_windows_test.c.v` run only on Windows.
+The compound `_android_outside_termux_test.v` and `_android_outside_termux_test.c.v`
+suffixes select Android outside Termux; `_termux_test.v` and `_termux_test.c.v`
+select Termux.
 
 ## `v test vlib/v/tests`:
 
@@ -68,17 +191,26 @@ The test runner will run each `.vv` file, and will check that its output, matche
 the contents of the `.out` file with the same base name. This is particularly useful
 for checking that errors and panics are printed.
 
-## `v vlib/v/gen/c/coutput_test.v`
+## `v test vlib/v/gen/c/`
 
-coutput_test.v is a *test runner*, that checks whether the generated C source
-code matches *all* expectations, specified in *.c.must_have files, in the
-folder vlib/v/gen/c/testdata/ .
+The C backend has focused unit and integration tests beside its implementation.
+Many tests compile a small V source to C and assert on the generated declarations,
+expressions, ABI, linker inputs, or runtime behavior.
 
-Each `.c.must_have` file, *has* to have a corresponding `.vv` file.
+## `v test cmd/v/`
 
-Each `.c.must_have` file, consists of multiple lines. Each of these
-lines, *should* be present *at least once* in the output, when the .vv
-file is compiled with `-o -` .
+The compiler process regressions workflow runs every launcher test in `cmd/v/` on Linux,
+macOS, and Windows with the default compiler. This covers argument routing, diagnostics,
+executable discovery, and tool-cache behavior, including platform-specific code.
+
+## Line coverage
+
+Collect coverage with `v -coverage coverage_dir path/to/file_test.v`, then inspect it with
+`v cover coverage_dir`. Add `-no-skip-unused` when compiling to include uncalled functions
+in the report as well as executed code.
+
+On Windows, test statistics and coverage use a 64-bit monotonic clock resolved at runtime,
+so they also work with bundled TCC versions whose import libraries omit `GetTickCount64`.
 
 ## REPL tests
 
@@ -123,35 +255,36 @@ the `vlib/v/tests/known_errors/testdata/` folder.
 * `v build-examples`
 * `v build-vbinaries`
 
+`v build-examples` discovers files with a `main`, `no_main`, or implicit main module,
+and builds configured projects as folders. Leading comments, attributes, and directives do not
+affect module discovery. Library modules are checked when the programs that import them compile.
+The macOS tray example is built as a project on macOS and excluded on other hosts.
+
+When `VFLAGS` selects TinyCC, `v build-vbinaries` uses an installed GCC or Clang for its
+production variants. Debug variants retain TinyCC. Other compiler selections are preserved.
+The five builds run side by side, up to `VJOBS`, while their estimated memory (8 GB for a
+production build with debug information, 4 GB without, 2 GB for a debug build) stays within three
+quarters of the physical memory; on a 16 GB machine two production builds overlap.
+
 ## Formatting tests
 
-In `vlib/v/fmt/` there are:
-
-* `v vlib/v/fmt/fmt_test.v`
-
-This checks `.out` tests.
-
-* `v vlib/v/fmt/fmt_keep_test.v`
-
-This verifies that all `_keep.vv` files in the `vlib/v/fmt/tests/` folder,
-would be unchanged by `v fmt -w`, i.e. that the v source code formatter,
-generates a stable source output, that does not change, once it is already
-formatted once.
-
-* `v vlib/v/fmt/fmt_vlib_test.v`
-
-This checks that all V source files are formatted, and prints a summary.
-This is not required.
+`cmd/tools/vfmt_test.v` checks the formatter command, while
+`vlib/v/gen/v/gen_test.v` and the other tests in `vlib/v/gen/v/` check
+flat-AST-to-V formatting and round trips.
 
 * `v test-cleancode`
 
 Check that most .v files, are invariant of `v fmt` runs.
 
+It runs `v vet` and `v fmt -verify` over up to 64 files per command, since both check every file
+they are given and name the ones they reject. A command that fails runs again file by file, so
+the report is the same as without batching; `VTEST_NO_BATCH=1` runs one command per file.
+
 * `v test-fmt`
 
-This tests that all .v files in the current folder are already formatted.
-It is useful for adding to CI jobs, to guarantee, that future contributions
-will keep the existing source nice and clean.
+This tests that `v fmt` can format all .v files in the current folder, and lists the ones that
+need formatting. It runs `v fmt -inprocess -l` over up to 64 files per command, like
+`v test-cleancode`.
 
 ## Markdown/documentation checks:
 
@@ -159,6 +292,10 @@ will keep the existing source nice and clean.
 
 Ensure that all .md files in the project are formatted properly,
 and that the V code block examples in them can be compiled/formatted too.
+An example that contains an `assert` is also run, and has to exit with code 0,
+so a statement that the documentation makes with an `assert` stays true.
+Mark an example that cannot be run by the check with `v norun`;
+`v check-md -compile-only` runs none of them.
 
 Note: if that command finds formatting errors, they can be fixed with:
 `VAUTOFIX=1 ./v check-md file.md` or with `v check-md -fix file.md`.
@@ -166,6 +303,16 @@ Note: if that command finds formatting errors, they can be fixed with:
 ## `v test-self`
 
 Run `vlib` module tests, *including* the compiler tests.
+Test discovery includes architecture-suffixed files such as `_test.amd64.v` when
+the suffix matches the host architecture; files for other architectures are excluded.
+
+To run the same suite across separate machines, set `VTEST_SELF_SHARD_COUNT` to the number of
+machines and set `VTEST_SELF_SHARD_INDEX` to a different zero-based index on each one. For example,
+`VTEST_SELF_SHARD_COUNT=5 VTEST_SELF_SHARD_INDEX=0 ./v test-self vlib` runs the first shard.
+Every test file belongs to exactly one shard. Leave both variables unset for the full suite.
+A shard gets the test files of one module in one folder in chunks of the batch size (see
+above), so that they still share their test binaries; the split
+depends only on the files of the checkout, so every machine computes the same one.
 
 ## `v vlib/v/compiler_errors_test.v`
 
@@ -174,6 +321,8 @@ This runs tests for:
 * `vlib/v/scanner/tests/*.vv`
 * `vlib/v/checker/tests/*.vv`
 * `vlib/v/parser/tests/*.vv`
+
+The suite runs each fixture with the current compiler.
 
 > [!NOTE]
 > There are special folders, that compiler_errors_test.v will try to
@@ -193,7 +342,7 @@ NB 3: To run only some of the tests, use:
 `VTEST_ONLY=mismatch ./v vlib/v/compiler_errors_test.v`
 This will check only the .vv files, whose paths match the given filter.
 
-NB 4: To run tests, but without printing status lines for all the successfull
+NB 4: To run tests, but without printing status lines for all the successful
 ones, use:
 `VTEST_HIDE_OK=1 ./v test vlib/math/`
 This will print only the total stats, and the failing tests, but otherwise
@@ -205,6 +354,20 @@ NB 5: To show only *the currently running test*, use:
 In this mode, the output lines will be limited, no matter how many `_test.v`
 files there are. The output will contain the total stats and the output of
 the failing tests too.
+
+NB 6: Set `VTEST_SKIP_OWNERSHIP=1` to omit ownership and autofree tests from
+`v test`, `v test-self`, and `vlib/v/test_all.vsh`. GitHub Actions enables this
+behavior automatically while ownership/autofree coverage is disabled there.
+A `_test.v` file is an ownership/autofree test when it is in an `ownership`
+folder, its name contains `ownership` or `autofree`, its `// vtest vflags:` line
+has `-ownership`, `-autofree` or `-d ownership`, or it has this line:
+```v ignore
+// vtest ownership
+```
+Add that line to a test that builds the ownership compiler, or compiles with one
+of those flags (for example with `os.exec([vexe, '-ownership', ...])`). Flags
+elsewhere in a test's source are not enough, since many tests pass them only to
+check how they are parsed or rejected.
 
 ## `.github/workflows/ci.yml`
 

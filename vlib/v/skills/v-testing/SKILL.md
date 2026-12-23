@@ -1,0 +1,248 @@
+---
+name: v-testing
+description: Write, run, filter, and troubleshoot V tests, assertions, and fixtures.
+license: MIT
+---
+
+# Writing and running V tests
+
+A V test is a `test_` prefixed function in a `_test.v` file. There is no test
+framework and no test object: the function takes no parameters, and `assert` is a
+builtin.
+
+## Resource Routing
+
+- `references/PATTERNS.md` - Read when writing a fixture, a table-driven test, or
+  anything that needs a temporary file and cleanup.
+- `references/TROUBLESHOOTING.md` - Read when a test does not compile, does not
+  run, or does not fail the way it should.
+- `references/COVERAGE.md` - Read when measuring which lines and functions a run
+  reached, or generating the tests that are missing.
+- [TESTS.md](../../../../TESTS.md) - See module batching and batch size settings.
+
+## Quick Reference
+
+| Need | Do |
+| --- | --- |
+| A test | `fn test_the_thing() { ... }` in `foo_test.v` |
+| Compare | `assert got == want, 'message'` |
+| Test an option | `assert f() == none` |
+| Test a result | `assert f() == none` — it fails with the error text |
+| A temporary file | `os.join_path(os.vtmp_dir(), 'name_${stamp}')` |
+| Cleanup | `defer { os.rm(path) or {} }` |
+| Random inputs for a property | `quick.check` with a generator |
+| Only some files | `VTEST_ONLY='http' v test dir/` |
+| Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
+| Hide passing tests | `v -silent test dir/` |
+| Timings | `v -stats test dir/` |
+| Line coverage | `v -no-skip-unused -coverage vcov/ test dir/` then `v cover vcov/` |
+| Untested functions | `v cover vcov/ --uncovered` |
+| Missing test bodies | `v cover vcov/ --write-tests --filter myapp/` |
+
+## Layout
+
+`foo.v` is tested by `foo_test.v` beside it. A test file holds only `test_`
+functions, imports, and helpers.
+
+```v ignore
+// foo_test.v, beside foo.v, which declares `module foo`
+import foo
+
+fn test_it_adds() {
+	assert foo.add(2, 3) == 5
+}
+
+fn test_it_does_not_mutate_its_argument() {
+	mut n := 3
+	increment(n)
+	assert n == 3, 'increment changed its argument to ${n}'
+}
+```
+
+**A test function takes no parameters.** Not `*testing.T`, not a context. If you
+are porting a Go or Rust test, this is the first thing to change.
+
+A test file beside a library can take either side. Without a `module` line, or
+with `module main`, it is an outside user: it imports the library and calls
+`foo.add`, and sees only what is `pub`. With `module foo`, it is part of the
+module: it calls `add` directly, private functions included, and imports nothing
+for it.
+
+## Assertions say what they compared
+
+A failed comparison prints the expression with its left and right values, so a
+bare `assert got == want` already shows both sides. What it cannot show is the
+input that produced them. Add a message when the context matters:
+
+```v ignore
+// The runner prints `got` and `expected`, but not which `id` failed.
+assert lookup(users, id) == expected
+
+// The message names the input too.
+got := lookup(users, id)
+assert got == expected, 'lookup(${id})'
+```
+
+Put **got before want**. It reads in the order the mind works, and it makes a
+failing suite scannable.
+
+Assert on values, never on message text, which is free to change:
+
+```v ignore
+// Brittle.
+assert read_config(x) == none
+
+// Correct: absence is the contract.
+if cfg := read_config(x) {
+    assert false, 'expected no config, got ${cfg}'
+}
+```
+
+`-prod` removes an `assert` together with its condition, so the condition must not
+do the work. The compiler prints a notice for a channel receive, an assignment, an
+increment or a `wait()` inside an assert in every build, and under `-prod` also for
+a call that modifies its receiver or takes a `mut` argument:
+
+```v ignore
+// Dropped by -prod: the receive never happens there.
+assert <-ch == 1
+
+// Correct: the receive is a statement of its own.
+got := <-ch
+assert got == 1
+```
+
+An operand read only for its type (`typeof(x)`, `sizeof(x)`) is never evaluated and
+gets no notice; do not bind it first, since that would run it.
+
+## Property tests with `quick`
+
+An example test names its inputs. `quick` generates them instead, from a seeded
+generator, and reports the first value that breaks the property:
+
+```v
+import quick
+
+fn abs(n int) int {
+	return if n < 0 { -n } else { n }
+}
+
+fn main() {
+	mut gen := quick.IntGenerator{
+		lo: -1000
+		hi: 1000
+	}
+	quick.check(mut gen, fn (n int) bool {
+		return abs(n) >= 0
+	}, max_count: 100) or {
+		assert false, err.msg()
+		return
+	}
+}
+```
+
+`check` returns how many cases passed and fails with the rendered
+counterexample. Generators exist for `bool`, `int`, `f64` and `string`;
+`new_rng(seed)` makes a run reproducible, and `Config{ seed: ..., max_count: ... }`
+pins both. Shrinking is not implemented, so the reported value is the first
+failing one, not the smallest.
+
+## Running a subset
+
+The full suite is slow. Filter it rather than paying for all of it:
+
+```bash
+VTEST_ONLY='http' v test dir/          # only files whose path contains http
+VTEST_ONLY_FN='test_login' v test dir/ # only functions matching
+v -silent test dir/                    # hide passing tests
+v -stats test dir/                     # add timings
+```
+
+Both filters accept a comma-separated list. File filters use path fragments;
+function filters use glob patterns. If a filter matches nothing, the raw runner
+reports zero tests and exits successfully. The wrapper uses the normal reporter
+for its child runs and preserves other `VFLAGS` options. It reports an empty
+selection as a failure, including when no filter is set:
+
+```bash
+v run scripts/run-tests.vsh dir/ --file http --fn 'test_login*'
+```
+
+See `references/TROUBLESHOOTING.md` for other causes of tests not running.
+
+## Nested builds
+
+`v test` clears `VFLAGS` before running a test. To reuse the session's compiler flags
+in a nested build, add `os.split_args(os.getenv('VTEST_VFLAGS'))!` to the arguments
+after `@VEXE` and before the source path.
+
+## Measuring coverage
+
+```bash
+v -no-skip-unused -coverage vcov/ test ./   # record what the run entered
+v cover vcov/                                # one percentage per file
+```
+
+`-no-skip-unused` is not optional. Without it a function nothing calls is
+dropped from the build, and the report cannot tell "not tested" from "not
+built".
+
+Line coverage cannot name a function no test calls when that function's body
+holds no statement a line point would record. Two flags answer it:
+
+```bash
+v cover vcov/ --uncovered    # one `path:line function` per untested function
+v cover vcov/ --write-tests --filter myapp/   # the test bodies it is missing
+```
+
+The generator writes a starting point, not a test — a call with zero values and
+a `// TODO:` line, because it cannot know what the function should return. It
+appends to an existing `_test.v` and never touches a test function that is
+already there. `--dry-run` shows the plan.
+
+See [references/COVERAGE.md](references/COVERAGE.md) for the whole surface,
+including `--functions`, `--json` and what `--write-tests` refuses to do.
+
+## Fixtures
+
+
+There is no test object to hang a fixture on, so a test writes to `os.vtmp_dir()`
+and registers the removal with `defer`. A unique name per test keeps parallel runs
+from colliding.
+
+```v ignore
+fn test_it_reads_a_config() {
+	stamp := os.getpid()
+	path := os.join_path(os.vtmp_dir(), 'cfg_${stamp}.json')
+	os.write_file(path, '{"port": 8080}') or {
+		assert false, 'could not write ${path}: ${err.msg()}'
+	}
+	defer {
+		os.rm(path) or {}
+	}
+	...
+}
+```
+
+See `references/PATTERNS.md` for table-driven tests, sub-suites and helpers.
+
+## Validation
+
+A test that has never failed is not known to test anything. Break it on purpose
+once, watch it fail for the right reason, then put it back.
+
+```bash
+VTEST_ONLY_FN='test_the_new_thing' v test path/to/file_test.v
+v -silent test path/to/dir/
+```
+
+Then `v fmt -verify path/to/file_test.v`. See [v-workflow](../v-workflow/SKILL.md).
+
+## Related Skills
+
+- **The build loop**: see [v-workflow](../v-workflow/SKILL.md) for `-check`,
+  `fmt -verify`, `vet` and the flags that gate a change.
+- **Option and Result semantics**: see [v-lang](../v-lang/SKILL.md) for what to
+  assert when a function returns `?T` or `!T`.
+- **Through the MCP server**: see [v-mcp](../v-mcp/SKILL.md) when `v_test_run` can
+  report what passed and what the failures said, without parsing runner output.

@@ -1,5 +1,8 @@
 module mysql
 
+type C.v_mysql_ulong = uint
+type C.v_mysql_bool = i8
+
 @[typedef]
 pub struct C.MYSQL_STMT {
 	mysql   &C.MYSQL
@@ -11,9 +14,9 @@ pub struct C.MYSQL_BIND {
 mut:
 	buffer_type   int
 	buffer        voidptr
-	buffer_length u32
-	length        &u32
-	is_null       &bool
+	buffer_length C.v_mysql_ulong
+	length        &C.v_mysql_ulong
+	is_null       &C.v_mysql_bool
 }
 
 const mysql_type_decimal = C.MYSQL_TYPE_DECIMAL
@@ -45,9 +48,11 @@ const mysql_type_var_string = C.MYSQL_TYPE_VAR_STRING
 const mysql_type_string = C.MYSQL_TYPE_STRING
 const mysql_type_geometry = C.MYSQL_TYPE_GEOMETRY
 const mysql_no_data = C.MYSQL_NO_DATA
+const mysql_data_truncated = C.MYSQL_DATA_TRUNCATED
 
 fn C.mysql_stmt_init(&C.MYSQL) &C.MYSQL_STMT
 fn C.mysql_stmt_prepare(&C.MYSQL_STMT, const_query charptr, u32) i32
+fn C.mysql_stmt_param_count(&C.MYSQL_STMT) u64
 fn C.mysql_stmt_bind_param(&C.MYSQL_STMT, &C.MYSQL_BIND) bool
 fn C.mysql_stmt_execute(&C.MYSQL_STMT) i32
 fn C.mysql_stmt_close(&C.MYSQL_STMT) bool
@@ -64,13 +69,16 @@ fn C.mysql_stmt_store_result(&C.MYSQL_STMT) i32
 fn C.mysql_stmt_fetch_column(&C.MYSQL_STMT, &C.MYSQL_BIND, u32, u64) i32
 
 pub struct Stmt {
-	stmt  &C.MYSQL_STMT = &C.MYSQL_STMT(unsafe { nil })
+	stmt  &C.MYSQL_STMT = &C.MYSQL_STMT(nil)
 	query string
 mut:
 	binds            []C.MYSQL_BIND
 	res              []C.MYSQL_BIND
-	auto_res_lengths []u32
-	auto_res_is_null []bool
+	auto_res_lengths []C.v_mysql_ulong
+	auto_res_is_null []C.v_mysql_bool
+	compat_lengths   &u32  = nil
+	compat_is_null   &bool = nil
+	compat_res_count int
 }
 
 // str returns a text representation of the given mysql statement `s`.
@@ -98,7 +106,7 @@ pub fn (stmt Stmt) prepare() ! {
 
 // bind_params binds all the parameters in `stmt`.
 pub fn (stmt Stmt) bind_params() ! {
-	result := C.mysql_stmt_bind_param(stmt.stmt, unsafe { &C.MYSQL_BIND(stmt.binds.data) })
+	result := C.mysql_stmt_bind_param(stmt.stmt, &C.MYSQL_BIND(stmt.binds.data))
 
 	if result && stmt.get_error_msg() != '' {
 		return stmt.error(1)
@@ -145,12 +153,22 @@ pub fn (stmt Stmt) fetch_fields(res &C.MYSQL_RES) &C.MYSQL_FIELD {
 // See https://dev.mysql.com/doc/c-api/5.7/en/mysql-stmt-fetch.html
 pub fn (stmt Stmt) fetch_stmt() !int {
 	result := C.mysql_stmt_fetch(stmt.stmt)
+	stmt.copy_compat_result_values()
 
 	if result !in [0, 100] && stmt.get_error_msg() != '' {
 		return stmt.error(result)
 	}
 
 	return result
+}
+
+fn (stmt &Stmt) copy_compat_result_values() {
+	for i in 0 .. stmt.compat_res_count {
+		unsafe {
+			stmt.compat_lengths[i] = u32(stmt.auto_res_lengths[i])
+			stmt.compat_is_null[i] = stmt.auto_res_is_null[i] != 0
+		}
+	}
 }
 
 // close disposes the prepared `stmt`. The statement becomes invalid, and should not be used anymore after this call.
@@ -227,7 +245,11 @@ pub fn (mut stmt Stmt) bind_u16(b &u16) {
 
 // bind_int binds a single int value to the statement `stmt`
 pub fn (mut stmt Stmt) bind_int(b &int) {
-	stmt.bind(mysql_type_long, b, 0)
+	$if new_int ?&& x64 {
+		stmt.bind(mysql_type_longlong, b, 0)
+	} $else {
+		stmt.bind(mysql_type_long, b, 0)
+	}
 }
 
 // bind_u32 binds a single u32 value to the statement `stmt`
@@ -275,7 +297,7 @@ pub fn (mut stmt Stmt) bind(typ int, buffer voidptr, buf_len u32) {
 	stmt.binds << C.MYSQL_BIND{
 		buffer_type:   typ
 		buffer:        buffer
-		buffer_length: buf_len
+		buffer_length: uint(buf_len)
 		length:        0
 		is_null:       0
 	}
@@ -283,8 +305,30 @@ pub fn (mut stmt Stmt) bind(typ int, buffer voidptr, buf_len u32) {
 
 // bind_res will store one result in the statement `stmt`
 pub fn (mut stmt Stmt) bind_res(fields &C.MYSQL_FIELD, dataptr []&u8, lengths []u32, is_null []bool, num_fields int) {
-	stmt.auto_res_lengths = []u32{}
-	stmt.auto_res_is_null = []bool{}
+	count := if num_fields > 0 { num_fields } else { 0 }
+	stmt.auto_res_lengths = []C.v_mysql_ulong{len: count}
+	stmt.auto_res_is_null = []C.v_mysql_bool{len: count}
+	stmt.compat_res_count = int_min(count, int_min(lengths.len, is_null.len))
+	stmt.compat_lengths = nil
+	stmt.compat_is_null = nil
+	if stmt.compat_res_count > 0 {
+		stmt.compat_lengths = &lengths[0]
+		stmt.compat_is_null = &is_null[0]
+	}
+	stmt.bind_res_abi_arrays(fields, dataptr, stmt.auto_res_lengths, stmt.auto_res_is_null,
+		num_fields)
+}
+
+fn (mut stmt Stmt) bind_res_abi(fields &C.MYSQL_FIELD, dataptr []&u8, lengths []C.v_mysql_ulong, is_null []C.v_mysql_bool, num_fields int) {
+	stmt.auto_res_lengths = []C.v_mysql_ulong{}
+	stmt.auto_res_is_null = []C.v_mysql_bool{}
+	stmt.compat_lengths = nil
+	stmt.compat_is_null = nil
+	stmt.compat_res_count = 0
+	stmt.bind_res_abi_arrays(fields, dataptr, lengths, is_null, num_fields)
+}
+
+fn (mut stmt Stmt) bind_res_abi_arrays(fields &C.MYSQL_FIELD, dataptr []&u8, lengths []C.v_mysql_ulong, is_null []C.v_mysql_bool, num_fields int) {
 	if num_fields <= 0 {
 		stmt.res = []C.MYSQL_BIND{}
 		return
@@ -308,16 +352,16 @@ fn (mut stmt Stmt) ensure_default_result_binds() {
 	if num_fields <= 0 {
 		return
 	}
-	stmt.auto_res_lengths = []u32{len: num_fields}
-	stmt.auto_res_is_null = []bool{len: num_fields}
+	stmt.auto_res_lengths = []C.v_mysql_ulong{len: num_fields}
+	stmt.auto_res_is_null = []C.v_mysql_bool{len: num_fields}
 	stmt.res = []C.MYSQL_BIND{cap: num_fields}
 	for i in 0 .. num_fields {
 		stmt.res << C.MYSQL_BIND{
 			buffer_type:   mysql_type_string
 			buffer:        0
 			buffer_length: 0
-			length:        unsafe { &stmt.auto_res_lengths[i] }
-			is_null:       unsafe { &stmt.auto_res_is_null[i] }
+			length:        &stmt.auto_res_lengths[i]
+			is_null:       &stmt.auto_res_is_null[i]
 		}
 	}
 }
@@ -329,7 +373,7 @@ pub fn (mut stmt Stmt) bind_result_buffer() ! {
 	if stmt.res.len == 0 {
 		return
 	}
-	result := C.mysql_stmt_bind_result(stmt.stmt, unsafe { &C.MYSQL_BIND(stmt.res.data) })
+	result := C.mysql_stmt_bind_result(stmt.stmt, &C.MYSQL_BIND(stmt.res.data))
 
 	if result && stmt.get_error_msg() != '' {
 		return stmt.error(1)

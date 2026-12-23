@@ -18,6 +18,14 @@ const max_scan_cycles = scan_timeout_s * scan_frequency_hz
 
 const default_veb_suffixes = '*.v,*.html,*.css,*.js,*.md,*.tr'
 
+// build_debounce_ms is how long a build waits after the last change, so that
+// an editor writing a file several times starts one build, not several.
+const build_debounce_ms = 150
+
+// veb_status_env names the environment variable that tells a veb app, built
+// with `-d veb_livereload`, where `v watch` writes the build status.
+const veb_status_env = 'VEB_LIVERELOAD_STATUS'
+
 fn get_scan_timeout_seconds() int {
 	env_vw_timeout := os.getenv('VWATCH_TIMEOUT').int()
 	if env_vw_timeout == 0 {
@@ -84,6 +92,7 @@ mut:
 	check_period_ms int = scan_period_ms
 	vexe            string
 	affected_paths  []string
+	input_files     map[string]bool // the exact files that the compiler reported or `--add` named, spelled as the folder scan spells them
 	vfiles          []VFileStat
 	opts            []string
 	rerun_channel   chan RerunCommand
@@ -102,6 +111,12 @@ mut:
 	cmd_before_run  string   // a command to run before each re-run
 	cmd_after_run   string   // a command to run after each re-run
 	only_watch      []string // If not empty, *all* files that trigger updates, should match *at least one* of these s.match_glob() patterns. This is also triggered for veb apps, to monitor for just *.v,*.js,*.css,*.html in veb projects.
+	implied_filter  bool     // whether `only_watch` was implied for a veb project, instead of being asked for by the user
+	has_run         bool     // whether the watched command is `run`
+	is_veb          bool     // whether the program uses veb
+	build_first     bool     // for veb apps: build while the old server runs, and swap on success
+	build_process   &os.Process = unsafe { nil } // the build in progress, in build-first mode
+	status_path     string // where build-first mode writes the build status, for veb's livereload
 }
 
 struct ParsedWatchOptions {
@@ -117,6 +132,7 @@ mut:
 	cmd_before_run    string
 	cmd_after_run     string
 	show_help         bool
+	no_build_first    bool
 }
 
 @[if debug_vwatch ?]
@@ -128,11 +144,21 @@ fn (context &Context) str() string {
 	return 'Context{ pid: ${context.pid}, is_worker: ${context.is_worker}, check_period_ms: ${context.check_period_ms}, vexe: ${context.vexe}, opts: ${context.opts}, is_exiting: ${context.is_exiting}, vfiles: ${context.vfiles}'
 }
 
-fn (mut context Context) is_ext_ignored(pf string, pf_ext string) bool {
+fn (mut context Context) is_ext_ignored(pf string, pf_ext string, is_input bool) bool {
+	if pf.starts_with('.') && pf.contains('.v3cc.') {
+		// V3 creates its temporary C build directory next to the output binary.
+		// Watching it would interrupt the active compiler and start an endless
+		// create/change/restart loop before the user's program can run.
+		return true
+	}
 	for ipattern in context.ignore_exts {
-		if pf_ext.match_glob(ipattern) {
+		// without `--ignore` the list is `['']`, that would match a file without an extension
+		if ipattern != '' && pf_ext.match_glob(ipattern) {
 			return true
 		}
+	}
+	if is_input {
+		return false
 	}
 	if pf_ext in ['', '.so', '.a'] {
 		// on unix, the executables saved by compilers, usually do not have extensions at all, and shared libs are .so
@@ -159,19 +185,28 @@ fn (mut context Context) is_ext_ignored(pf string, pf_ext string) bool {
 	return false
 }
 
+// add_dir_tree adds `dir` and all of its subdirectories (not following
+// symlinks) to the set of watched folders.
+fn add_dir_tree(mut apaths map[string]bool, dir string) {
+	apaths[os.real_path(dir)] = true
+	for entry in os.ls(dir) or { []string{} } {
+		sub := os.join_path_single(dir, entry)
+		if os.is_dir(sub) && !os.is_link(sub) {
+			add_dir_tree(mut apaths, sub)
+		}
+	}
+}
+
 fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 	if context.affected_paths.len == 0 {
 		mut apaths := map[string]bool{}
 		// The next command will make V parse the program, and print all .v files,
 		// needed for its compilation, without actually compiling it.
-		copts := context.opts.join(' ')
-		cmd := '"${context.vexe}" -silent -print-watched-files ${copts}'
-		// context.elog('> cmd: ${cmd}')
 		mut paths := []string{}
 		if context.add_files.len > 0 && context.add_files[0] != '' {
 			paths << context.add_files
 		}
-		vfiles := os.execute(cmd)
+		vfiles := os.exec([context.vexe, '-silent', '-print-watched-files', ...context.opts])
 		if vfiles.exit_code == 0 {
 			paths_trimmed := vfiles.output.trim_space()
 			reported_used_files := paths_trimmed.split_any('\n')
@@ -182,15 +217,19 @@ fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 		}
 		mut is_veb_found := false
 		for vf in paths {
-			apaths[os.real_path(os.dir(vf))] = true
+			dir := os.real_path(os.dir(vf))
+			apaths[dir] = true
+			context.input_files[os.join_path_single(dir, os.file_name(vf))] = true
 			if vf.contains('veb.v') {
 				is_veb_found = true
+				context.is_veb = true
 			}
 		}
 
 		if is_veb_found {
 			if !os.args.any(it.starts_with('--only-watch')) {
 				context.only_watch = default_veb_suffixes.split_any(',')
+				context.implied_filter = true
 				// veb is often used with SQLite .db or .sqlite3 files right next to the executable/source,
 				// that are updated by the veb app, causing a restart of the app, which in turn causes the
 				// browser to reload the current page, that probably triggered the update in the first place.
@@ -198,7 +237,7 @@ fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 				// current (project) folder, will also cause this.
 				println('`v watch` detected that you are compiling a veb project.')
 				println('   Because of that, the `--only-watch=${default_veb_suffixes}` flag was also implied.')
-				println('   In result, `v watch` will ignore changes to other files.')
+				println('   In result, `v watch` will ignore changes to other files, unless they are compiled into the program.')
 				println('   Add your own --only-watch filter, if you wish to override that choice.')
 				println('')
 			}
@@ -211,6 +250,13 @@ fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 				if os.is_dir(tr_dir) {
 					apaths[os.real_path(tr_dir)] = true
 				}
+				// Templates are compiled into the program, but the compiler does not
+				// report them either. Watch `templates/` and its subdirectories, so
+				// that a layout in `templates/layout/` triggers a rebuild too.
+				tpl_dir := os.join_path_single(path, 'templates')
+				if os.is_dir(tpl_dir) {
+					add_dir_tree(mut apaths, tpl_dir)
+				}
 			}
 		}
 		context.affected_paths = apaths.keys()
@@ -222,7 +268,12 @@ fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 		mut files := os.ls(path) or { []string{} }
 		next_file: for pf in files {
 			pf_path := os.join_path_single(path, pf)
-			if context.only_watch.len > 0 && context.only_watch[0] != '' {
+			// The implied veb filter and the built-in ignore list guess which files matter.
+			// A file that the compiler reported is known to matter, whatever its type, so
+			// only a filter that the user asked for can still exclude it.
+			is_input := pf_path in context.input_files
+			if context.only_watch.len > 0 && context.only_watch[0] != ''
+				&& !(is_input && context.implied_filter) {
 				// in the whitelist mode, first only allow files, which match at least one of the patterns in context.only_watch:
 				mut matched_pattern_idx := -1
 				for ow_pattern_idx, ow_pattern in context.only_watch {
@@ -239,7 +290,7 @@ fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 			}
 			// by default allow everything, except very specific extensions (backup files, executables etc):
 			pf_ext := os.file_ext(pf).to_lower()
-			if context.is_ext_ignored(pf, pf_ext) {
+			if context.is_ext_ignored(pf, pf_ext, is_input) {
 				context.elog('> ${@METHOD} ignored extension: ${pf_ext}, for file: ${pf_path}')
 				continue
 			}
@@ -287,6 +338,7 @@ fn change_detection_loop(ocontext &Context) {
 	for {
 		if context.v_cycles >= max_v_cycles || context.scan_cycles >= max_scan_cycles {
 			context.is_exiting = true
+			context.kill_build()
 			context.kill_pgroup()
 			time.sleep(50 * time.millisecond)
 			exit(255)
@@ -315,6 +367,214 @@ fn (mut context Context) kill_pgroup() {
 	context.child_process.close()
 }
 
+// kill_build stops the build in progress, if any. It returns true when there was one.
+fn (mut context Context) kill_build() bool {
+	if unsafe { context.build_process == 0 } {
+		return false
+	}
+	mut bp := context.build_process
+	context.build_process = unsafe { nil }
+	if bp.is_alive() {
+		bp.signal_pgkill()
+	}
+	bp.wait()
+	bp.close()
+	return true
+}
+
+// stop_app stops the running program, if any.
+fn (mut context Context) stop_app() {
+	context.kill_pgroup()
+	context.child_process = unsafe { nil }
+}
+
+// write_status records the build status for a veb app's livereload: the state
+// on the first line (`building`, `failed` or `ok`), then the compiler output.
+// It replaces the file in one step, so the app never reads a partial status.
+fn (mut context Context) write_status(state string, details string) {
+	tmp := context.status_path + '.tmp'
+	os.write_file(tmp, state + '\n' + details) or { return }
+	os.mv(tmp, context.status_path) or {}
+}
+
+// start_app runs the built program, telling it where to read the build status.
+fn (mut context Context) start_app(app_bin string, args []string) {
+	mut p := os.new_process(app_bin)
+	p.use_pgroup = true
+	p.set_args(args)
+	mut env := os.environ()
+	env[veb_status_env] = context.status_path
+	p.set_environment(env)
+	p.run()
+	context.child_process = p
+	context.child_has_tty = vwatchtty.set_foreground_process_group(p.pid, context.watcher_pgid)
+	if !context.silent {
+		eprintln('${time.now().format_ss_milli()}: ${app_bin} | pid: ${p.pid:7d} | reload cycle: ${context.v_cycles:5d}')
+	}
+	context.v_cycles++
+}
+
+// default_output_path returns where `v` puts the executable for `target` by
+// default: `dir/dir` for a folder, and `file` for `file.v`.
+fn default_output_path(target string) string {
+	abs := os.real_path(target)
+	if os.is_dir(abs) {
+		return os.join_path_single(abs, os.file_name(abs))
+	}
+	return abs.all_before_last('.v')
+}
+
+// drain_build_output appends what the build printed since the last call.
+fn (mut context Context) drain_build_output(mut output []string) {
+	if unsafe { context.build_process == 0 } {
+		return
+	}
+	mut bp := context.build_process
+	for {
+		chunk := bp.stdout_read()
+		if chunk == '' {
+			break
+		}
+		output << chunk
+	}
+}
+
+// build_first_loop is used for veb apps, unless `--no-build-first` is given.
+// It builds a new executable while the old server keeps serving, then swaps
+// them only if the build succeeds: a failed build leaves the old server
+// running. A change during a build cancels it and starts a new one, since its
+// result would already be out of date. The status of each build is written to
+// `context.status_path`, where a livereload enabled veb app picks it up.
+fn (mut context Context) build_first_loop() {
+	run_pos := context.opts.index('run')
+	mut build_opts := context.opts#[..run_pos].clone()
+	after_run := context.opts#[run_pos + 1..].clone()
+	target := if after_run.len > 0 { after_run[0] } else { '.' }
+	program_args := after_run#[1..]
+	mut app_bin := default_output_path(target)
+	o_pos := build_opts.index('-o')
+	if o_pos >= 0 && o_pos + 1 < build_opts.len {
+		app_bin = os.abs_path(build_opts[o_pos + 1])
+		build_opts.delete(o_pos + 1)
+		build_opts.delete(o_pos)
+	}
+	$if windows {
+		if !app_bin.ends_with('.exe') {
+			app_bin += '.exe'
+		}
+	}
+	new_bin := os.join_path_single(os.dir(app_bin), '.vwatch-new-' + os.file_name(app_bin))
+	status_dir := os.join_path(os.vtmp_dir(), 'vwatch_${context.pid}')
+	os.mkdir_all(status_dir) or {}
+	context.status_path = os.join_path_single(status_dir, 'status')
+	mut pending := true
+	mut pending_since := time.now().add(-build_debounce_ms * time.millisecond)
+	mut output := []string{}
+	mut build_started := time.now()
+	for {
+		if context.is_exiting {
+			context.kill_build()
+			context.stop_app()
+			return
+		}
+		if pending && time.since(pending_since) >= build_debounce_ms * time.millisecond {
+			pending = false
+			if context.kill_build() && !context.silent {
+				eprintln('${time.now().format_ss_milli()}: build cancelled, a newer change arrived')
+			}
+			if context.clear_terminal {
+				term.clear()
+			}
+			context.write_status('building', '')
+			context.run_before_cmd()
+			output = []string{}
+			mut bp := os.new_process(context.vexe)
+			bp.use_pgroup = true
+			bp.set_args([...build_opts, '-o', new_bin, target])
+			bp.set_redirect_stdio_merged()
+			bp.run()
+			context.build_process = bp
+			build_started = time.now()
+			if !context.silent {
+				eprintln('${time.now().format_ss_milli()}: building ${target} | pid: ${bp.pid:7d}')
+			}
+		}
+		if unsafe { context.build_process != 0 } {
+			context.drain_build_output(mut output)
+			mut bp := context.build_process
+			if !bp.is_alive() {
+				bp.wait()
+				context.drain_build_output(mut output)
+				code := bp.code
+				bp.close()
+				context.build_process = unsafe { nil }
+				compiler_output := output.join('')
+				if compiler_output.len > 0 {
+					eprint(compiler_output)
+				}
+				if !context.silent {
+					took := f64(time.since(build_started).milliseconds()) / 1000.0
+					result := if code == 0 { 'succeeded' } else { 'failed' }
+					eprintln('${time.now().format_ss_milli()}: build ${result} in ${took:.2f}s')
+				}
+				if code == 0 {
+					context.stop_app()
+					$if windows {
+						os.rm(app_bin) or {}
+					}
+					os.mv(new_bin, app_bin) or {
+						eprintln('v watch: cannot replace ${app_bin}: ${err}')
+						context.write_status('failed', 'cannot replace ${app_bin}: ${err}')
+						continue
+					}
+					if os.is_file('${new_bin}.manifest') {
+						os.mv('${new_bin}.manifest', '${app_bin}.manifest') or {
+							eprintln('v watch: cannot replace ${app_bin}.manifest: ${err}')
+							context.write_status('failed', 'cannot replace ${app_bin}.manifest: ${err}')
+							continue
+						}
+					} else if os.exists('${app_bin}.manifest') {
+						os.rm('${app_bin}.manifest') or {
+							context.write_status('failed', 'cannot remove ${app_bin}.manifest: ${err}')
+							continue
+						}
+					}
+					context.write_status('ok', '')
+					context.start_app(app_bin, program_args)
+				} else {
+					context.write_status('failed', compiler_output)
+					if !context.silent {
+						eprintln('${time.now().format_ss_milli()}: build failed; the previous version keeps running')
+					}
+				}
+			}
+		}
+		if unsafe { context.child_process != 0 } && !context.child_process.is_alive() {
+			context.restore_terminal()
+			context.child_process.wait()
+			context.child_process.close()
+			context.child_process = unsafe { nil }
+			context.run_after_cmd()
+			if context.keep_running && os.exists(app_bin) {
+				context.start_app(app_bin, program_args)
+			}
+		}
+		select {
+			action := <-context.rerun_channel {
+				if action == .quit {
+					context.kill_build()
+					context.stop_app()
+					return
+				}
+				pending = true
+				pending_since = time.now()
+			}
+			100 * time.millisecond {
+			}
+		}
+	}
+}
+
 fn (mut context Context) restore_terminal() {
 	if context.child_has_tty {
 		vwatchtty.restore_foreground_process_group(context.watcher_pgid)
@@ -325,20 +585,32 @@ fn (mut context Context) restore_terminal() {
 fn (mut context Context) run_before_cmd() {
 	if context.cmd_before_run != '' {
 		context.elog('> run_before_cmd: "${context.cmd_before_run}"')
-		os.system(context.cmd_before_run)
+		os.system_args(if os.user_os() == 'windows' {
+			['cmd.exe', '/d', '/s', '/c', context.cmd_before_run]
+		} else {
+			['sh', '-c', context.cmd_before_run]
+		})
 	}
 }
 
 fn (mut context Context) run_after_cmd() {
 	if context.cmd_after_run != '' {
 		context.elog('> run_after_cmd: "${context.cmd_after_run}"')
-		os.system(context.cmd_after_run)
+		os.system_args(if os.user_os() == 'windows' {
+			['cmd.exe', '/d', '/s', '/c', context.cmd_after_run]
+		} else {
+			['sh', '-c', context.cmd_after_run]
+		})
 	}
 }
 
 fn (mut context Context) compilation_runner_loop() {
 	cmd := '"${context.vexe}" ${context.opts.join(' ')}'
 	_ := <-context.rerun_channel
+	if context.build_first && context.has_run && context.is_veb {
+		context.build_first_loop()
+		return
+	}
 	for {
 		context.elog('>> loop: v_cycles: ${context.v_cycles}')
 		if context.clear_terminal {
@@ -350,8 +622,7 @@ fn (mut context Context) compilation_runner_loop() {
 		context.child_process.use_pgroup = true
 		context.child_process.set_args(context.opts)
 		context.child_process.run()
-		context.child_has_tty = vwatchtty.set_foreground_process_group(context.child_process.pid,
-			context.watcher_pgid)
+		context.child_has_tty = vwatchtty.set_foreground_process_group(context.child_process.pid, context.watcher_pgid)
 		if !context.silent {
 			eprintln('${timestamp}: ${cmd} | pid: ${context.child_process.pid:7d} | reload cycle: ${context.v_cycles:5d}')
 		}
@@ -426,6 +697,7 @@ fn main() {
 	watch_pos := os.args.index('watch')
 	all_args_before_watch_cmd := os.args#[1..watch_pos]
 	all_args_after_watch_cmd := os.args#[watch_pos + 1..]
+
 	// dump(os.getpid())
 	// dump(all_args_before_watch_cmd)
 	// dump(all_args_after_watch_cmd)
@@ -449,6 +721,8 @@ fn main() {
 	context.only_watch = parsed_watch_options.only_watch
 	context.cmd_before_run = parsed_watch_options.cmd_before_run
 	context.cmd_after_run = parsed_watch_options.cmd_after_run
+	context.has_run = has_run
+	context.build_first = !parsed_watch_options.no_build_first
 	context.opts = []
 	context.opts << all_args_before_watch_cmd
 	context.opts << parsed_watch_options.remaining_options
@@ -496,6 +770,11 @@ fn parse_watch_options(args []string) !ParsedWatchOptions {
 		}
 		if is_watch_option_name(arg, 'keep', `k`) {
 			parsed.keep_running = true
+			i++
+			continue
+		}
+		if is_watch_option_name(arg, 'no-build-first', 0) {
+			parsed.no_build_first = true
 			i++
 			continue
 		}
@@ -620,12 +899,23 @@ fn (mut context Context) manager_main(all_args_before_watch_cmd []string, all_ar
 			mut context := unsafe { &Context(voidptr(&ccontext)) }
 			context.resume_worker = true
 		}) or { panic(err) }
+		// Pass termination on to the worker, which stops the program it runs.
+		os.signal_opt(.term, manager_stop_signal_handler) or { panic(err) }
+		os.signal_opt(.hup, manager_stop_signal_handler) or { panic(err) }
 	}
 	for {
 		mut worker_process := os.new_process(myexecutable)
 		worker_process.set_args(worker_opts)
 		worker_process.run()
 		for {
+			if context.is_exiting {
+				if worker_process.is_alive() {
+					worker_process.signal_term()
+				}
+				worker_process.wait()
+				worker_process.close()
+				return
+			}
 			if context.resume_worker {
 				context.resume_worker = false
 				vwatchtty.continue_process_group_of(worker_process.pid)
@@ -644,6 +934,18 @@ fn (mut context Context) manager_main(all_args_before_watch_cmd []string, all_ar
 	}
 }
 
+fn worker_stop_signal_handler(_ os.Signal) {
+	mut context := unsafe { &Context(voidptr(&ccontext)) }
+	context.is_exiting = true
+	context.kill_build()
+	context.kill_pgroup()
+}
+
+fn manager_stop_signal_handler(_ os.Signal) {
+	mut context := unsafe { &Context(voidptr(&ccontext)) }
+	context.is_exiting = true
+}
+
 fn propagate_terminal_stop(_ os.Signal) {
 	context := unsafe { &Context(voidptr(&ccontext)) }
 	vwatchtty.suspend_manager_process_group(context.watcher_pgid)
@@ -652,11 +954,14 @@ fn propagate_terminal_stop(_ os.Signal) {
 fn (mut context Context) worker_main() {
 	context.watcher_pgid = vwatchtty.process_group()
 	context.rerun_channel = chan RerunCommand{cap: 10}
-	os.signal_opt(.int, fn (_ os.Signal) {
-		mut context := unsafe { &Context(voidptr(&ccontext)) }
-		context.is_exiting = true
-		context.kill_pgroup()
-	}) or { panic(err) }
+	os.signal_opt(.int, worker_stop_signal_handler) or { panic(err) }
+	$if !windows {
+		// `kill`, a closed terminal, or a process supervisor: stop the build and
+		// the program too. They run in their own process groups, so they would
+		// otherwise keep running (and keep their port) after `v watch` is gone.
+		os.signal_opt(.term, worker_stop_signal_handler) or { panic(err) }
+		os.signal_opt(.hup, worker_stop_signal_handler) or { panic(err) }
+	}
 	$if !windows {
 		for signal in vwatchtty.terminal_stop_signals() {
 			os.signal_opt(signal, propagate_terminal_stop) or { panic(err) }

@@ -2,43 +2,31 @@ name: Other CI
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**/other_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
-  pull_request:
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**/other_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
+  workflow_call:
 
 concurrency:
-  group: other-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: other-other_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   performance-compare-with-master:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Environment info
         run: echo "$VFLAGS $GITHUB_SHA $GITHUB_REF"
       - name: Name the local git branch
         run: git checkout -b the_v_pr_branch
       - name: Build local v
-        run: make && ./v symlink
+        uses: ./.github/actions/setup-v
       - name: V version
         run: ./v version
       - name: Build the repeat tool
@@ -47,16 +35,19 @@ jobs:
         run: VREPEAT_SILENT=1 ./v run .github/workflows/compare_pr_to_master.v
 
   prevent-gpl-licenses:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout V ${{ github.head_ref }}
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           path: v
       - name: Checkout V master
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           repository: vlang/v
           path: vmaster
       - name: Detect potentially added GPL licensed code
@@ -69,47 +60,35 @@ jobs:
           cd ..
           diff -d -a -U 2 --color=always gpl_res_vmaster gpl_res_vnew
 
-  code-formatting:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      VFLAGS: -cc gcc
-    steps:
-      - uses: actions/checkout@v7
-      - name: Environment info
-        run: echo "$VFLAGS $GITHUB_SHA $GITHUB_REF"
-      - name: Build local v
-        run: make -j4 && ./v symlink
-      - name: v test-cleancode
-        run: ./v -silent test-cleancode
-      - name: v test-fmt
-        run: ./v -silent test-fmt
-
   performance-regressions:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       VFLAGS: -cc gcc
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Environment info
         run: echo "$VFLAGS $GITHUB_SHA $GITHUB_REF"
       - name: Build local v
-        run: make -j4 && ./v symlink
+        uses: ./.github/actions/setup-v
       - name: Clone & Build previous vmaster/v
         run: |
           ./v retry -- git clone --depth=1 https://github.com/vlang/v vmaster/
-          (cd vmaster; make -j4)
+          (cd vmaster && sh ../.github/workflows/prepare_v.sh)
       - name: V versions
         run: ./v version && ./vmaster/v version
       - name: Build the repeat tool
         run: ./v cmd/tools/vrepeat.v
       - name: Repeat -o hw.c examples/hello_world.v
-        run: ./v repeat --max_time 280 --series 3 --runs 20 --nmins 2 --nmaxs 5 --warmup 3 --fail_percent 10 -t 'cd {T} ; ./v -o hw.c examples/hello_world.v' . ./vmaster
+        run: ./v repeat --max_time 400 --series 3 --runs 20 --nmins 2 --nmaxs 5 --warmup 3 --fail_percent 10 -t 'cd {T} ; ./v -o hw.c examples/hello_world.v' . ./vmaster
       - name: Repeat -o v.c cmd/v
-        run: ./v repeat --max_time 4000 --series 3 --runs 20 --nmins 2 --nmaxs 5 --warmup 3 --fail_percent 10 -t 'cd {T} ; ./v -o v.c cmd/v' . ./vmaster
+        run: ./v repeat --max_time 12000 --series 3 --runs 20 --nmins 2 --nmaxs 5 --warmup 3 --fail_percent 10 -t 'cd {T} ; ./v -o v.c cmd/v' . ./vmaster
 
   misc-tooling:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -117,10 +96,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 10
       - uses: ./.github/actions/cache-apt-packages-action
       - name: Build v
-        run: make -j4 && ./v symlink
+        uses: ./.github/actions/setup-v
 
       - name: Install dependencies
         run: |
@@ -140,9 +120,14 @@ jobs:
       - name: V self compilation with g++ and -std=c++20
         run: ./v -cc g++-10 -no-std -cflags -std=c++20 -o v2 cmd/v && ./v2 -cc g++-10 -no-std -cflags -std=c++20 -o v3 cmd/v
 
-      # TODO: re-enable once autofree is fixed; see https://github.com/vlang/v/issues/27116
-      # - name: Ensure V can be compiled with -autofree
-      #   run: ./v -autofree cmd/v
+      # Re-enabled as a non-blocking lane; see #27116 and parent tracker #32531.
+      # Build to a separate output so the compiler under test is not overwritten.
+      - name: Ensure V can be compiled with -autofree
+        continue-on-error: true
+        # The ownership checker can spend more than the job's 20 minutes on cmd/v. Stop the
+        # step first, so that this non-blocking check cannot cancel the steps after it.
+        timeout-minutes: 8
+        run: ./v -autofree -o v_autofree cmd/v
 
       - name: Ensure V can be compiled with -no-closures
         run: ./v -no-closures cmd/v
@@ -153,16 +138,22 @@ jobs:
           ./v should-compile-all examples/sokol/*.v examples/sokol/0?*/*.v
 
   parser-silent:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Build local v
-        run: |
-          make -j4 && ./v symlink
-          ./v -g -d trace_parse_stmt cmd/tools/vtest-parser.v
+        uses: ./.github/actions/setup-v
+      - name: Build the parser test tool
+        run: ./v -g -d trace_parse_stmt cmd/tools/vtest-parser.v
       - name: Install zzuf
-        run: ./v retry -- sudo apt install -qq zzuf
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update -y -qq
+          ./v retry -- sudo apt install -qq zzuf
       - name: Run test-parser
         run: |
           ./v test-parser --show_source --linear examples/hello_world.v

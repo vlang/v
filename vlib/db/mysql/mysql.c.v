@@ -56,7 +56,7 @@ const mysql_thread_init_error_message = 'db.mysql: failed to initialize MySQL th
 
 struct ConnectionState {
 mut:
-	conn  &C.MYSQL    = unsafe { nil }
+	conn  &C.MYSQL    = nil
 	mutex &sync.Mutex = sync.new_mutex()
 }
 
@@ -67,15 +67,15 @@ mut:
 
 struct MySQLConnectionGuard {
 mut:
-	conn   &C.MYSQL         = unsafe { nil }
-	state  &ConnectionState = unsafe { nil }
+	conn   &C.MYSQL         = nil
+	state  &ConnectionState = nil
 	thread MySQLThreadGuard
 }
 
 pub struct DB {
 mut:
-	conn  &C.MYSQL         = unsafe { nil }
-	state &ConnectionState = unsafe { nil }
+	conn  &C.MYSQL         = nil
+	state &ConnectionState = nil
 }
 
 @[params]
@@ -95,6 +95,12 @@ pub mut:
 	// fail against servers built without SSL). When left as `.unset`, no
 	// `MYSQL_OPT_SSL_MODE` call is made and the libmysqlclient default applies.
 	ssl_mode SslMode
+
+	// local_infile enables `LOAD DATA LOCAL INFILE`, which libmysqlclient 8.x
+	// disables by default. It sets `MYSQL_OPT_LOCAL_INFILE` before connecting and
+	// adds the `.client_local_files` capability flag, since the statement needs
+	// both. The server must also allow it (`local_infile=ON`).
+	local_infile bool
 
 	// SSL params, only valid when set .client_ssl
 	ssl_key    string
@@ -137,6 +143,8 @@ pub fn connect(config Config) !DB {
 		db.set_option(C.MYSQL_OPT_SSL_MODE, &ssl_mode)
 	}
 
+	connection_flag := db.apply_local_infile(config)
+
 	if config.flag.has(.client_ssl) {
 		if config.ssl_key.len > 0 {
 			db.set_option(C.MYSQL_OPT_SSL_KEY, config.ssl_key.str)
@@ -156,7 +164,7 @@ pub fn connect(config Config) !DB {
 	}
 
 	connection := C.mysql_real_connect(db.conn, config.host.str, username.str, config.password.str,
-		config.dbname.str, config.port, 0, config.flag)
+		config.dbname.str, config.port, 0, connection_flag)
 
 	if isnil(connection) {
 		db.throw_mysql_error()!
@@ -171,6 +179,16 @@ pub fn connect(config Config) !DB {
 	}
 
 	return db
+}
+
+fn (mut db DB) apply_local_infile(config Config) ConnectionFlag {
+	mut connection_flag := config.flag
+	if config.local_infile {
+		enabled := u32(1)
+		db.set_option(C.MYSQL_OPT_LOCAL_INFILE, &enabled)
+		connection_flag.set(.client_local_files)
+	}
+	return connection_flag
 }
 
 // query executes the SQL statement pointed to by the string `q`.
@@ -195,20 +213,16 @@ pub fn (db &DB) query(q string) !Result {
 	return Result{result}
 }
 
-// use_result reads the result of a query
-// used after invoking mysql_real_query() or mysql_query(),
-// for every statement that successfully produces a result set
-// (SELECT, SHOW, DESCRIBE, EXPLAIN, CHECK TABLE, and so forth).
-// This reads the result of a query directly from the server
-// without storing it in a temporary table or local buffer,
-// mysql_use_result is faster and uses much less memory than C.mysql_store_result().
-// You must mysql_free_result() after you are done with the result set.
+// use_result discards a pending unbuffered result after a low-level query.
+// Use query_stream to execute a query and read its unbuffered rows safely.
 pub fn (db &DB) use_result() {
 	mut guard := db.acquire_connection_guard() or { return }
-	defer {
-		guard.release()
+	result := C.mysql_use_result(guard.conn)
+	if result != nil {
+		C.mysql_free_result(result)
 	}
-	C.mysql_use_result(guard.conn)
+	drain_remaining_stream_results(guard.conn)
+	guard.release()
 }
 
 // real_query makes an SQL query and receive the results.
@@ -501,6 +515,9 @@ pub fn (db &DB) tables(wildcard string) ![]string {
 	}
 
 	result := Result{c_mysql_result}
+	defer {
+		unsafe { result.free() }
+	}
 	mut tables := []string{}
 
 	for row in result.rows() {
@@ -615,7 +632,7 @@ pub fn (mut db DB) close() ! {
 			thread_guard.release()
 		}
 		C.mysql_close(db.conn)
-		db.conn = unsafe { nil }
+		db.conn = nil
 		return
 	}
 	db.state.mutex.@lock()
@@ -623,7 +640,7 @@ pub fn (mut db DB) close() ! {
 		db.state.mutex.unlock()
 	}
 	if isnil(db.state.conn) {
-		db.conn = unsafe { nil }
+		db.conn = nil
 		return
 	}
 	mut thread_guard := mysql_thread_guard()!
@@ -631,8 +648,8 @@ pub fn (mut db DB) close() ! {
 		thread_guard.release()
 	}
 	C.mysql_close(db.state.conn)
-	db.state.conn = unsafe { nil }
-	db.conn = unsafe { nil }
+	db.state.conn = nil
+	db.conn = nil
 }
 
 // info returns information about the most recently executed query.
@@ -720,11 +737,14 @@ pub fn (db &DB) exec(query string) ![]Row {
 	}
 
 	result := C.mysql_store_result(guard.conn)
-	if result == unsafe { nil } {
+	if result == nil {
 		return []Row{}
-	} else {
-		return Result{result}.rows()
 	}
+	rows_result := Result{result}
+	defer {
+		unsafe { rows_result.free() }
+	}
+	return rows_result.rows()
 }
 
 // exec_one executes the `query` on the given `db`, and returns either the first row from the result, if the query was successful, or an error
@@ -739,14 +759,18 @@ pub fn (db &DB) exec_one(query string) !Row {
 
 	result := C.mysql_store_result(guard.conn)
 
-	if result == unsafe { nil } {
+	if result == nil {
 		throw_mysql_error_for_conn(guard.conn)!
+	}
+	rows_result := Result{result}
+	defer {
+		unsafe { rows_result.free() }
 	}
 	row_vals := C.mysql_fetch_row(result)
 	num_cols := C.mysql_num_fields(result)
 
-	if row_vals == unsafe { nil } {
-		return Row{}
+	if row_vals == nil {
+		return error('db: query returned no rows')
 	}
 
 	mut row := Row{}
@@ -806,7 +830,7 @@ pub fn (db &DB) exec_param2(query string, param string, param2 string) ![]Row {
 // to one DB connection and will become unusable if the connection
 // is closed
 pub struct StmtHandle {
-	stmt &C.MYSQL_STMT = &C.MYSQL_STMT(unsafe { nil })
+	stmt &C.MYSQL_STMT = &C.MYSQL_STMT(nil)
 	db   DB
 }
 
@@ -820,7 +844,7 @@ pub fn (db &DB) prepare(query string) !StmtHandle {
 		guard.release()
 	}
 	stmt := C.mysql_stmt_init(guard.conn)
-	if stmt == unsafe { nil } {
+	if stmt == nil {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
 
@@ -865,7 +889,7 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 		bind_params << bind
 	}
 
-	mut response := C.mysql_stmt_bind_param(stmt.stmt, unsafe { &C.MYSQL_BIND(bind_params.data) })
+	mut response := C.mysql_stmt_bind_param(stmt.stmt, &C.MYSQL_BIND(bind_params.data))
 	if response == true {
 		throw_mysql_stmt_error(stmt.stmt)!
 	}
@@ -878,7 +902,7 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 	query_metadata := C.mysql_stmt_result_metadata(stmt.stmt)
 	// If the query returns no metadata we have no data to return
 	// This happens in insert queries
-	if query_metadata == unsafe { nil } {
+	if query_metadata == nil {
 		return RowSet{}
 	}
 	metadata := Result{query_metadata}
@@ -887,8 +911,8 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 		unsafe { metadata.free() }
 	}
 	num_cols := C.mysql_num_fields(query_metadata)
-	mut length := []u32{len: num_cols}
-	mut is_null := []bool{len: num_cols}
+	mut length := []C.v_mysql_ulong{len: num_cols}
+	mut is_null := []C.v_mysql_bool{len: num_cols}
 
 	mut binds := []C.MYSQL_BIND{}
 	for i in 0 .. num_cols {
@@ -903,7 +927,7 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 	}
 
 	mut rows := []Row{}
-	response = C.mysql_stmt_bind_result(stmt.stmt, unsafe { &C.MYSQL_BIND(binds.data) })
+	response = C.mysql_stmt_bind_result(stmt.stmt, &C.MYSQL_BIND(binds.data))
 	for {
 		code = C.mysql_stmt_fetch(stmt.stmt)
 		if code == mysql_no_data {
@@ -913,15 +937,31 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 		mut row := Row{}
 		for i in 0 .. num_cols {
 			l := lengths[i]
+			if is_null[i] != 0 {
+				row.vals << ''
+				continue
+			}
+			if l == 0 {
+				// A non-NULL empty string has no buffer to read.
+				row.vals << ''
+				continue
+			}
 			data := unsafe { malloc(l) }
+			if data == nil {
+				return error('db.mysql: failed to allocate column data')
+			}
 			binds[i].buffer = data
 			binds[i].buffer_length = l
 			code = C.mysql_stmt_fetch_column(stmt.stmt, unsafe { &binds[i] }, i, 0)
-			if *(binds[i].is_null) {
-				row.vals << ''
-			} else {
-				row.vals << unsafe { data.vstring() }
-			}
+			// The column may contain embedded NUL bytes, so use the exact length
+			// instead of strlen-based `vstring()`; `.clone()` owns the bytes before
+			// the temporary buffer is freed.
+			row.vals << unsafe { (&u8(data)).vstring_with_len(int(l)).clone() }
+			unsafe { free(data) }
+			// Clear the dangling pointer so the next mysql_stmt_fetch does not
+			// write into freed memory.
+			binds[i].buffer = 0
+			binds[i].buffer_length = 0
 		}
 		rows << row
 	}

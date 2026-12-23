@@ -1,73 +1,55 @@
 import net
 import time
 
-fn echo_server(mut c net.UdpConn) {
-	mut count := 0
-	for {
-		eprintln('> echo_server loop count: ${count}')
-		mut buf := []u8{len: 100}
-		read, addr := c.read(mut buf) or { continue }
-		eprintln('Server got addr ${addr}, read: ${read} | buf: ${buf}')
-		c.write_to(addr, buf[..read]) or {
-			println('Server: connection dropped')
-			return
-		}
-		count++
-		// Normally, after responding, the test will end, but there are sometimes  cases,
-		// when the echo_server continued looping, printing messages constantly.
-		// The sleep here, is a small precaution against spamming the CI with log messages,
-		// when there are network problems, and it allows easier root cause diagnostic, when
-		// they do happen:
-		time.sleep(1000 * time.millisecond)
-	}
+fn echo_server(mut c net.UdpConn, ready chan bool) {
+	mut buf := [100]u8{}
+	ready <- true
+	read, addr := c.read(mut buf) or { panic('echo server could not read: ${err}') }
+	c.write_to(addr, buf[..read]) or { panic('echo server could not write: ${err}') }
 }
 
-const server_addr = '127.0.0.1:40003'
-
-fn echo() ! {
+fn echo(server_addr string) ! {
 	mut c := net.dial_udp(server_addr) or { panic('could not net.dial_udp: ${err}') }
 	defer {
-		c.close() or {}
+		c.close() or { panic(err) }
 	}
+	c.set_read_timeout(time.second)
 	data := 'Hello from vlib/net!'
 
 	c.write_string(data) or { panic('could not write_string: ${err}') }
 
-	mut buf := []u8{len: 100, init: 0}
-	read, addr := c.read(mut buf) or { panic('could not read: ${err}') }
+	mut buf := [100]u8{}
+	read, _ := c.read(mut buf) or { panic('could not read: ${err}') }
 
 	assert read == data.len
-	println('Got address ${addr}')
-	// Can't test this here because loopback addresses
-	// are mapped to other addresses
-	// assert addr.str() == '127.0.0.1:30001'
-
 	for i := 0; i < read; i++ {
 		assert buf[i] == data[i]
 	}
-
-	println('Got "${buf.bytestr()}"')
-
-	c.close()!
 }
 
 fn test_udp() {
-	mut l := net.listen_udp(server_addr) or { panic('could not listen_udp: ${err}') }
-
-	spawn echo_server(mut l)
-	echo() or { panic('could not echo: ${err}') }
-
-	l.close() or {}
+	mut l := net.listen_udp('127.0.0.1:0') or { panic('could not listen_udp: ${err}') }
+	defer {
+		l.close() or {}
+	}
+	l.set_read_timeout(time.second)
+	server_addr := l.sock.address() or { panic(err) }
+	ready := chan bool{cap: 1}
+	server := spawn echo_server(mut l, ready)
+	defer {
+		server.wait()
+	}
+	// Thread startup must not consume the client's read timeout.
+	_ = <-ready
+	echo(server_addr.str()) or { panic('could not echo: ${err}') }
 }
 
-fn udp_write_after_delay(addr string, delay time.Duration, payload string, done chan bool) {
-	time.sleep(delay)
-	mut conn := net.dial_udp(addr) or { panic(err) }
+fn send_udp_packet(addr string, payload string) ! {
+	mut conn := net.dial_udp(addr)!
 	defer {
 		conn.close() or {}
 	}
-	conn.write_string(payload) or { panic(err) }
-	done <- true
+	conn.write_string(payload)!
 }
 
 fn test_udp_read_timeout_is_honored_for_blocking_reads() ! {
@@ -76,26 +58,76 @@ fn test_udp_read_timeout_is_honored_for_blocking_reads() ! {
 		listener.close() or {}
 	}
 	addr := listener.sock.address()!.str()
-	delay := 200 * time.millisecond
-	timeout := 20 * time.millisecond
+	timeout := $if windows { 20 * time.millisecond } $else { 10 * time.millisecond }
 	payload := 'late udp packet'
-	done := chan bool{cap: 1}
+	send := chan bool{cap: 1}
 
-	spawn udp_write_after_delay(addr, delay, payload, done)
+	sender := spawn fn (addr string, payload string, send chan bool) ! {
+		// If read ignores its timeout, send anyway so the test fails instead of hanging.
+		select {
+			_ := <-send {
+			}
+			2 * time.second {
+			}
+		}
+		send_udp_packet(addr, payload)!
+	}(addr, payload, send)
 	listener.set_read_timeout(timeout)
 
 	mut buf := []u8{len: payload.len}
-	if _, _ := listener.read(mut buf) {
-		assert false, 'expected udp read timeout before delayed packet arrived'
+	timed_out := if _, _ := listener.read(mut buf) {
+		false
 	} else {
-		assert err.code() == net.err_timed_out_code
+		err.code() == net.err_timed_out_code
 	}
+	send <- true
+	sender.wait()!
+	assert timed_out, 'expected udp read timeout before the packet arrived'
 
-	_ = <-done
 	listener.set_read_timeout(time.second)
 	read, _ := listener.read(mut buf)!
 	assert read == payload.len
 	assert buf[..read].bytestr() == payload
+}
+
+fn test_udp_empty_datagram_reads_as_zero_bytes() ! {
+	mut listener := net.listen_udp('127.0.0.1:0')!
+	defer {
+		listener.close() or {}
+	}
+	addr := listener.sock.address()!.str()
+	mut sender := net.dial_udp(addr)!
+	defer {
+		sender.close() or {}
+	}
+	sender.write([]u8{})!
+	sender.write_string('after')!
+	listener.set_read_timeout(time.second)
+	mut buf := [16]u8{}
+	// an empty datagram is a datagram, not an error or the end of a stream
+	n, from := listener.read(mut buf)!
+	assert n == 0
+	assert from.str().starts_with('127.0.0.1:')
+	n2, _ := listener.read(mut buf)!
+	assert buf[..n2].bytestr() == 'after'
+}
+
+fn test_udp_empty_datagram_arriving_during_the_read_is_zero_bytes() ! {
+	mut listener := net.listen_udp('127.0.0.1:0')!
+	defer {
+		listener.close() or {}
+	}
+	addr := listener.sock.address()!.str()
+	listener.set_read_timeout(time.second)
+	mut buf := [16]u8{}
+	// Give a non-blocking read time to reach its EAGAIN retry before sending.
+	sender := spawn fn (addr string) ! {
+		time.sleep(10 * time.millisecond)
+		send_udp_packet(addr, '')!
+	}(addr)
+	n, _ := listener.read(mut buf)!
+	assert n == 0
+	sender.wait()!
 }
 
 fn test_udp_multicast_ipv4_socket_options() ! {
@@ -138,4 +170,26 @@ fn test_udp_multicast_validates_inputs() ! {
 		assert err.msg().contains('ipv4 multicast interface')
 	}
 	assert iface_failed
+}
+
+fn test_udp_read_deadline_wins_over_the_default_timeout() ! {
+	mut listener := net.listen_udp('127.0.0.1:0')!
+	defer {
+		listener.close() or {}
+	}
+	// Even with timer tolerance, the deadline must outlast the default read timeout.
+	wait := $if windows { 200 * time.millisecond } $else { 125 * time.millisecond }
+	tolerance := $if windows { 30 * time.millisecond } $else { 10 * time.millisecond }
+	min_elapsed := wait - tolerance
+	assert min_elapsed > listener.read_timeout()
+	mut buf := [8]u8{}
+	sw := time.new_stopwatch()
+	listener.set_read_deadline(time.now().add(wait))
+	if _, _ := listener.read(mut buf) {
+		assert false, 'nothing was sent'
+	} else {
+		assert err.code() == net.err_timed_out_code
+	}
+	elapsed := sw.elapsed()
+	assert elapsed >= min_elapsed, 'returned after ${elapsed}'
 }

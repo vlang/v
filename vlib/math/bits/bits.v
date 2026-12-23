@@ -42,7 +42,7 @@ pub fn leading_zeros_16(x u16) int {
 
 @[inline]
 fn leading_zeros_16_default(x u16) int {
-	return 16 - len_16(x)
+	return 16 - len_16_default(x)
 }
 
 // leading_zeros_32 returns the number of leading zero bits in x; the result is 32 for x == 0.
@@ -53,7 +53,7 @@ pub fn leading_zeros_32(x u32) int {
 
 @[inline]
 fn leading_zeros_32_default(x u32) int {
-	return 32 - len_32(x)
+	return 32 - len_32_default(x)
 }
 
 // leading_zeros_64 returns the number of leading zero bits in x; the result is 64 for x == 0.
@@ -64,7 +64,7 @@ pub fn leading_zeros_64(x u64) int {
 
 @[inline]
 fn leading_zeros_64_default(x u64) int {
-	return 64 - len_64(x)
+	return 64 - len_64_default(x)
 }
 
 // --- TrailingZeros ---
@@ -204,19 +204,14 @@ fn ones_count_64_default(x u64) int {
 	return int(y) & ((1 << 7) - 1)
 }
 
-const n8 = u8(8)
-const n16 = u16(16)
-const n32 = u32(32)
-const n64 = u64(64)
-
 // rotate_left_8 returns the value of x rotated left by (k mod 8) bits.
 // To rotate x right by k bits, call rotate_left_8(x, -k).
 //
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn rotate_left_8(x u8, k int) u8 {
-	s := u8(k) & (n8 - u8(1))
-	return (x << s) | (x >> (n8 - s))
+	s := u8(k & 7)
+	return (x << s) | (x >> ((u8(8) - s) & u8(7)))
 }
 
 // rotate_left_16 returns the value of x rotated left by (k mod 16) bits.
@@ -225,8 +220,8 @@ pub fn rotate_left_8(x u8, k int) u8 {
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn rotate_left_16(x u16, k int) u16 {
-	s := u16(k) & (n16 - u16(1))
-	return (x << s) | (x >> (n16 - s))
+	s := u16(k & 15)
+	return (x << s) | (x >> ((u16(16) - s) & u16(15)))
 }
 
 // rotate_left_32 returns the value of x rotated left by (k mod 32) bits.
@@ -235,8 +230,8 @@ pub fn rotate_left_16(x u16, k int) u16 {
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn rotate_left_32(x u32, k int) u32 {
-	s := u32(k) & (n32 - u32(1))
-	return (x << s) | (x >> (n32 - s))
+	s := u32(k & 31)
+	return (x << s) | (x >> ((u32(32) - s) & u32(31)))
 }
 
 // rotate_left_64 returns the value of x rotated left by (k mod 64) bits.
@@ -245,8 +240,8 @@ pub fn rotate_left_32(x u32, k int) u32 {
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn rotate_left_64(x u64, k int) u64 {
-	s := u64(k) & (n64 - u64(1))
-	return (x << s) | (x >> (n64 - s))
+	s := u64(k & 63)
+	return (x << s) | (x >> ((u64(64) - s) & u64(63)))
 }
 
 // reverse_8 returns the value of x with its bits in reversed order.
@@ -292,8 +287,8 @@ pub fn reverse_bytes_16(x u16) u16 {
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn reverse_bytes_32(x u32) u32 {
-	y := (((x >> u32(8)) & (m3 & max_u32)) | ((x & (m3 & max_u32)) << u32(8)))
-	return u32((y >> 16) | (y << 16))
+	y := (((x >> u32(8)) & u32(m3 & max_u32)) | ((x & u32(m3 & max_u32)) << u32(8)))
+	return (y >> 16) | (y << 16)
 }
 
 // reverse_bytes_64 returns the value of x with its bytes in reversed order.
@@ -313,8 +308,13 @@ pub fn len_8(x u8) int {
 }
 
 // len_16 returns the minimum number of bits required to represent x; the result is 0 for x == 0.
-@[direct_array_access; ignore_overflow]
+@[inline]
 pub fn len_16(x u16) int {
+	return len_16_default(x)
+}
+
+@[direct_array_access; ignore_overflow]
+fn len_16_default(x u16) int {
 	mut y := x
 	mut n := 0
 	if y >= 1 << 8 {
@@ -325,8 +325,13 @@ pub fn len_16(x u16) int {
 }
 
 // len_32 returns the minimum number of bits required to represent x; the result is 0 for x == 0.
-@[direct_array_access; ignore_overflow]
+@[inline]
 pub fn len_32(x u32) int {
+	return len_32_default(x)
+}
+
+@[direct_array_access; ignore_overflow]
+fn len_32_default(x u32) int {
 	mut y := x
 	mut n := 0
 	if y >= (1 << 16) {
@@ -341,8 +346,13 @@ pub fn len_32(x u32) int {
 }
 
 // len_64 returns the minimum number of bits required to represent x; the result is 0 for x == 0.
-@[direct_array_access]
+@[inline]
 pub fn len_64(x u64) int {
+	return len_64_default(x)
+}
+
+@[direct_array_access]
+fn len_64_default(x u64) int {
 	mut y := x
 	mut n := 0
 	if y >= u64(1) << u64(32) {
@@ -447,6 +457,7 @@ pub fn mul_64(x u64, y u64) (u64, u64) {
 	return mul_64_default(x, y)
 }
 
+@[ignore_overflow]
 fn mul_64_default(x u64, y u64) (u64, u64) {
 	x0 := x & mask32
 	x1 := x >> 32
@@ -486,7 +497,7 @@ pub fn mul_add_64(x u64, y u64, z u64) (u64, u64) {
 	return mul_add_64_default(x, y, z)
 }
 
-@[inline]
+@[ignore_overflow; inline]
 fn mul_add_64_default(x u64, y u64, z u64) (u64, u64) {
 	h, l := mul_64(x, y)
 	lo := l + z
@@ -526,6 +537,7 @@ pub fn div_64(hi u64, lo u64, y1 u64) (u64, u64) {
 	return div_64_default(hi, lo, y1)
 }
 
+@[ignore_overflow]
 fn div_64_default(hi u64, lo u64, y1 u64) (u64, u64) {
 	mut y := y1
 	if y == 0 {
@@ -618,11 +630,11 @@ pub fn rem_64(hi u64, lo u64, y u64) u64 {
 // satisfying x == y × 2**exp. It assumes x is finite and non-zero.
 pub fn normalize(x f64) (f64, int) {
 	smallest_normal := 2.2250738585072014e-308 // 2**-1022
-	if (if x > 0.0 {
-		x
-	} else {
-		-x
-	}) < smallest_normal {
+	mut abs_x := x
+	if x < 0.0 {
+		abs_x = -x
+	}
+	if abs_x < smallest_normal {
 		return x * (u64(1) << u64(52)), -52
 	}
 	return x, 0

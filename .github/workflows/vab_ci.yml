@@ -2,28 +2,13 @@ name: vab CI
 
 on:
   workflow_call:
-  push:
-    branches:
-      - master
-    paths:
-      - 'vlib/**'
-      - '!vlib/v3/**'
-      - 'thirdparty/**'
-      - 'cmd/tools/builders/**.v'
-      - '**/vab_ci.yml'
-      - '!**.md'
-  pull_request:
-    paths:
-      - 'vlib/**'
-      - '!vlib/v3/**'
-      - 'thirdparty/**'
-      - 'cmd/tools/builders/**.v'
-      - '**/vab_ci.yml'
-      - '!**.md'
 
 concurrency:
-  group: vab-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: vab-vab_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   vab-compiles-v-examples:
@@ -32,14 +17,16 @@ jobs:
     env:
       VAB_FLAGS: --api 30 --build-tools 29.0.0 -v 3
     steps:
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: 11
 
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Build V
-        run: make -j4 && ./v symlink
+        uses: ./.github/actions/setup-v
 
       - name: Install vab
         run: |
@@ -73,8 +60,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Build V
-        run: make -j4 && ./v symlink
+        uses: ./.github/actions/setup-v
 
       - name: Install vab
         run: |

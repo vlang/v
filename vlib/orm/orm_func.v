@@ -1,6 +1,7 @@
 module orm
 
 import time
+import strconv
 import strings.textscanner
 
 const operators = ['=', '!=', '<>', '>=', '<=', '>', '<', 'LIKE', 'ILIKE', 'IS NULL', 'IS NOT NULL',
@@ -12,10 +13,19 @@ pub:
 	value     Primitive = Null{}
 }
 
+enum RelationLoadMode {
+	explicit
+	implicit
+}
+
 @[heap]
 pub struct QueryBuilder[T] {
 mut:
-	builder_error string
+	relation_load_mode RelationLoadMode
+	include_paths      [][]string
+	last_include_path  []string
+	hydration_fields   []string
+	builder_error      string
 pub mut:
 	meta                  []TableField
 	valid_sql_field_names []string
@@ -23,10 +33,79 @@ pub mut:
 	config                SelectConfig
 	data                  QueryData
 	where                 QueryData
+	plan                  ?&SqlQuery
 }
 
-// new_query create a new query object for struct `T`
+// v_sql_plan installs a full SQL plan. When set, query execution goes through
+// PlanConnection instead of the legacy SelectConfig/QueryData path.
+fn (qb_ &QueryBuilder[T]) v_sql_plan(p &SqlQuery) &QueryBuilder[T] {
+	mut qb := unsafe { qb_ }
+	qb.plan = p
+	return qb
+}
+
+// select_rows runs the current query, preferring the full-SQL plan path when a
+// plan is installed and the connection supports it.
+fn (qb_ &QueryBuilder[T]) select_rows() ![][]Primitive {
+	qb := unsafe { qb_ }
+	if plan := qb.plan {
+		if qb.conn is PlanConnection {
+			mut pc := qb.conn as PlanConnection
+			return pc.select_plan(qb.config, plan)
+		}
+		return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
+	}
+	return qb.conn.select(qb.config, qb.data, qb.where)
+}
+
+// include loads a direct relationship when query runs. Unrequested relationships remain unloaded.
+pub fn (qb_ &QueryBuilder[T]) include(field string) !&QueryBuilder[T] {
+	if field.trim_space().len == 0 || field.contains('.') {
+		return error('include: expected a direct relationship name')
+	}
+	path := canonical_include_path[T]([field])!
+	mut qb := unsafe { qb_ }
+	qb.add_include_path(path)
+	qb.last_include_path = path
+	return qb
+}
+
+// then_include continues the last included path. query and reset clear that path.
+pub fn (qb_ &QueryBuilder[T]) then_include(field string) !&QueryBuilder[T] {
+	if qb_.last_include_path.len == 0 {
+		return error('then_include: call `include` before `then_include`')
+	}
+	if field.trim_space().len == 0 || field.contains('.') {
+		return error('then_include: expected a direct relationship name')
+	}
+	mut candidate := qb_.last_include_path.clone()
+	candidate << field
+	path := canonical_include_path[T](candidate)!
+	mut qb := unsafe { qb_ }
+	qb.add_include_path(path)
+	qb.last_include_path = path
+	return qb
+}
+
+fn (qb_ &QueryBuilder[T]) add_include_path(path []string) {
+	mut qb := unsafe { qb_ }
+	for existing in qb.include_paths {
+		if existing == path {
+			return
+		}
+	}
+	qb.include_paths << path
+}
+
+// new_query creates a query for struct `T` with explicit relationship loading.
+// Use include and then_include to request related data.
+@[deprecated: 'the Function Call API (orm_fn) will be moved out of the standard library after 2027-08-17; see https://github.com/vlang/v/issues/27001']
+@[deprecated_after: '2027-02-18']
 pub fn new_query[T](conn Connection) &QueryBuilder[T] {
+	return new_query_internal[T](conn)
+}
+
+fn new_query_internal[T](conn Connection) &QueryBuilder[T] {
 	meta := struct_meta[T]()
 	return &QueryBuilder[T]{
 		meta:                  meta
@@ -50,17 +129,23 @@ pub fn (qb_ &QueryBuilder[T]) reset() &QueryBuilder[T] {
 	qb.data = QueryData{}
 	qb.where = QueryData{}
 	qb.builder_error = ''
+	qb.relation_load_mode = .explicit
+	qb.include_paths = [][]string{}
+	qb.last_include_path = []string{}
+	qb.hydration_fields = []string{}
 	return qb
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_select_fields(fields []string) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
+	qb.relation_load_mode = .implicit
 	qb.config.fields = fields.map(qb.v_sql_field_name(it))
 	return qb
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_select_qualified_fields(fields []string) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
+	qb.relation_load_mode = .implicit
 	mut select_fields := fields.map(qb.v_sql_field_name(it))
 	if select_fields.len == 0 {
 		for field in qb.meta {
@@ -336,7 +421,11 @@ fn (qb_ &QueryBuilder[T]) v_sql_update_many_and_zero(values []T, key_field strin
 }
 
 fn (qb &QueryBuilder[T]) v_sql_field_name(field string) string {
-	for meta_field in qb.meta {
+	return meta_sql_field_name(qb.meta, field)
+}
+
+fn meta_sql_field_name(meta []TableField, field string) string {
+	for meta_field in meta {
 		if meta_field.name == field || sql_field_name(meta_field) == field {
 			return sql_field_name(meta_field)
 		}
@@ -529,14 +618,21 @@ fn (mut ss MyTextScanner) next_tok() string {
 
 // parse_conditions update `qb` by parsing the `conds` string
 fn (qb_ &QueryBuilder[T]) parse_conditions(conds string, params []Primitive) ! {
-	// conditions: '(a > ? AND b <= ?) OR (c <> ? AND (x = ? OR y = ?))'
 	mut qb := unsafe { qb_ }
+	parse_query_conditions(conds, params, qb.meta, qb.valid_sql_field_names, qb.config.table,
+		@FN, mut qb.where)!
+}
+
+// The condition grammar depends on runtime metadata, not the model type. Keep one
+// parser body shared by all QueryBuilder specializations (issue #31282).
+fn parse_query_conditions(conds string, params []Primitive, meta []TableField, valid_sql_field_names []string, table Table, caller string, mut where QueryData) ! {
+	// conditions: '(a > ? AND b <= ?) OR (c <> ? AND (x = ? OR y = ?))'
 	if conds.len == 0 {
-		return error('${@FN}(): empty condition')
+		return error('${caller}(): empty condition')
 	}
 	required_params := conds.count('?')
 	if required_params != params.len {
-		parse_error('${@FN}(): condition requires `${required_params}` params but got `${params.len}`',
+		parse_error('${caller}(): condition requires `${required_params}` params but got `${params.len}`',
 			0, conds)!
 	}
 
@@ -558,20 +654,20 @@ fn (qb_ &QueryBuilder[T]) parse_conditions(conds string, params []Primitive) ! {
 		match state {
 			.field {
 				// only support valid field names
-				mapped_field := qb.v_sql_field_name(tok)
-				if mapped_field in qb.valid_sql_field_names {
+				mapped_field := meta_sql_field_name(meta, tok)
+				if mapped_field in valid_sql_field_names {
 					current_field = mapped_field
 					state = .op
 				} else if tok == '(' {
-					paren_stack << qb.where.fields.len
+					paren_stack << where.fields.len
 				} else if tok == ')' {
 					if paren_stack.len == 0 {
-						parse_error('${@FN}: unexpected `)`', s.last_tok_start, conds)!
+						parse_error('${caller}: unexpected `)`', s.last_tok_start, conds)!
 					}
 					start_pos := paren_stack.pop()
-					qb.where.parentheses << [start_pos, qb.where.fields.len - 1]
+					where.parentheses << [start_pos, where.fields.len - 1]
 				} else {
-					parse_error("${@FN}: table `${qb.config.table}` has no field's name: `${tok}`",
+					parse_error("${caller}: table `${table}` has no field's name: `${tok}`",
 						s.last_tok_start, conds)!
 				}
 			}
@@ -617,20 +713,20 @@ fn (qb_ &QueryBuilder[T]) parse_conditions(conds string, params []Primitive) ! {
 						OperationKind.not_in
 					}
 					else {
-						parse_error('${@FN}(): unsupported operator: `${tok}`', s.last_tok_start,
+						parse_error('${caller}(): unsupported operator: `${tok}`', s.last_tok_start,
 							conds)!
 						OperationKind.eq
 					}
 				}
 
 				if current_op in [.is_null, .is_not_null]! {
-					qb.where.fields << current_field
-					qb.where.kinds << current_op
+					where.fields << current_field
+					where.kinds << current_op
 					if is_first_field {
 						is_first_field = false
 					} else {
 						// skip first field
-						qb.where.is_and << current_is_and
+						where.is_and << current_is_and
 					}
 				}
 				state = .qm
@@ -638,22 +734,22 @@ fn (qb_ &QueryBuilder[T]) parse_conditions(conds string, params []Primitive) ! {
 			.qm {
 				if tok == '?' {
 					// finish an expr, update `qb`
-					qb.where.fields << current_field
-					qb.where.data << params[i]
-					qb.where.kinds << current_op
+					where.fields << current_field
+					where.data << params[i]
+					where.kinds << current_op
 					if is_first_field {
 						is_first_field = false
 					} else {
 						// skip first field
-						qb.where.is_and << current_is_and
+						where.is_and << current_is_and
 					}
 					i++
 				} else if tok == ')' {
 					if paren_stack.len == 0 {
-						parse_error('${@FN}: unexpected `)`', s.last_tok_start, conds)!
+						parse_error('${caller}: unexpected `)`', s.last_tok_start, conds)!
 					}
 					start_pos := paren_stack.pop()
-					qb.where.parentheses << [start_pos, qb.where.fields.len - 1]
+					where.parentheses << [start_pos, where.fields.len - 1]
 				} else if tok == 'AND' {
 					current_is_and = true
 					state = .field
@@ -667,7 +763,7 @@ fn (qb_ &QueryBuilder[T]) parse_conditions(conds string, params []Primitive) ! {
 					current_is_and = false
 					state = .field
 				} else {
-					parse_error('${@FN}(): unexpected `${tok}`, maybe `AND`,`OR`',
+					parse_error('${caller}(): unexpected `${tok}`, maybe `AND`,`OR`',
 						s.last_tok_start, conds)!
 				}
 			}
@@ -768,16 +864,21 @@ pub fn (qb_ &QueryBuilder[T]) set(assign string, values ...Primitive) !&QueryBui
 
 // table_from_struct get table from struct
 fn table_from_struct[T](meta []TableField) Table {
-	mut table_name := T.name
+	mut attrs := []VAttribute{}
+	$for a in T.attributes {
+		attrs << a
+	}
+	return table_from_struct_meta(T.name, meta, attrs)
+}
+
+// table_from_struct_meta does the runtime part of table resolution once for all models.
+fn table_from_struct_meta(type_name string, meta []TableField, attrs []VAttribute) Table {
+	mut table_name := type_name
 	// Strip generic parameters from type name (e.g., Message[Payload] -> Message)
 	if bracket_pos := table_name.index('[') {
 		table_name = table_name[..bracket_pos]
 	}
 	mut has_custom_table_name := false
-	mut attrs := []VAttribute{}
-	$for a in T.attributes {
-		attrs << a
-	}
 	for attr in attrs {
 		if attr_name_matches(attr.name, 'table') && attr.has_arg {
 			table_name = trim_attr_arg(attr.arg)
@@ -786,6 +887,11 @@ fn table_from_struct[T](meta []TableField) Table {
 		}
 	}
 	if !has_custom_table_name {
+		// Strip the module prefix, e.g. `models.SendSMSRequest` -> `SendSMSRequest`, so the table
+		// name matches the one the compiler generates for `sql db { create table ... }` (which uses
+		// util.strip_mod_name). Otherwise inserts/selects would target `models.sendsmsrequest`, while
+		// the table was created as `sendsmsrequest` (see vlang/v#28106, vlang/v#28107).
+		table_name = table_name.all_after_last('.')
 		// Keep default ORM table names aligned with unquoted SQL identifiers across DB drivers.
 		table_name = table_name.to_lower()
 	}
@@ -851,563 +957,386 @@ fn orm_attr_name_arg(attr string) (string, string, bool) {
 	return attr[..idx].trim_space(), attr[idx + 1..].trim_space(), true
 }
 
+// Shared type classification keeps each model field specialization small.
+fn orm_metadata_field_type(raw_type int, unaliased_type string, raw_name string, is_struct bool, is_enum bool) int {
+	core := unaliased_type.trim_left('?')
+	if typ := type_idx[core] {
+		return typ
+	}
+	if core == 'time.Time' || raw_name.contains('time.Time') {
+		return time_
+	}
+	if is_enum {
+		return enum_
+	}
+	if is_struct {
+		return type_idx['int']
+	}
+	return raw_type
+}
+
+fn orm_append_metadata_field(mut meta []TableField, name string, raw_type int, unaliased_type string, raw_name string, is_struct bool, is_enum bool, nullable bool, is_array bool, field_attrs []string) {
+	attrs, is_skip := orm_field_attrs_from_strings(field_attrs)
+	if is_skip {
+		return
+	}
+	meta << TableField{
+		name:     name
+		typ:      orm_metadata_field_type(raw_type, unaliased_type, raw_name, is_struct, is_enum)
+		nullable: nullable
+		attrs:    attrs
+		is_arr:   is_array || orm_type_name_is_optional_array(raw_name)
+	}
+}
+
 // struct_meta return a struct's fields info
 fn struct_meta[T]() []TableField {
 	mut meta := []TableField{}
 	$for field in T.fields {
 		$if field.is_embed {
 			$for sub in field.typ.fields {
-				attrs, is_skip := orm_field_attrs_from_strings(sub.attrs)
-				mut field_type := sub.typ
-				$if sub.unaliased_typ is bool || sub.unaliased_typ is ?bool {
-					field_type = type_idx['bool']
-				} $else $if sub.unaliased_typ is f32 || sub.unaliased_typ is ?f32 {
-					field_type = type_idx['f32']
-				} $else $if sub.unaliased_typ is f64 || sub.unaliased_typ is ?f64 {
-					field_type = type_idx['f64']
-				} $else $if sub.unaliased_typ is i8 || sub.unaliased_typ is ?i8 {
-					field_type = type_idx['i8']
-				} $else $if sub.unaliased_typ is i16 || sub.unaliased_typ is ?i16 {
-					field_type = type_idx['i16']
-				} $else $if sub.unaliased_typ is int || sub.unaliased_typ is ?int {
-					field_type = type_idx['int']
-				} $else $if sub.unaliased_typ is i64 || sub.unaliased_typ is ?i64 {
-					field_type = type_idx['i64']
-				} $else $if sub.unaliased_typ is u8 || sub.unaliased_typ is ?u8 {
-					field_type = type_idx['u8']
-				} $else $if sub.unaliased_typ is u16 || sub.unaliased_typ is ?u16 {
-					field_type = type_idx['u16']
-				} $else $if sub.unaliased_typ is u32 || sub.unaliased_typ is ?u32 {
-					field_type = type_idx['u32']
-				} $else $if sub.unaliased_typ is u64 || sub.unaliased_typ is ?u64 {
-					field_type = type_idx['u64']
-				} $else $if sub.unaliased_typ is string || sub.unaliased_typ is ?string {
-					field_type = type_string
-				} $else $if sub.unaliased_typ is time.Time || sub.unaliased_typ is ?time.Time {
-					field_type = time_
-				} $else $if sub.unaliased_typ is $enum {
-					field_type = enum_
-				} $else {
-					if typeof(sub).name.contains('time.Time') {
-						field_type = time_
-					} else if sub.is_struct {
-						field_type = type_idx['int']
-					} else if sub.is_enum {
-						field_type = enum_
-					}
+				mut is_arr := false
+				$if sub.unaliased_typ is $array {
+					is_arr = true
 				}
-
-				if !is_skip {
-					mut is_arr := false
-					$if sub.unaliased_typ is $array {
-						is_arr = true
-					}
-					if orm_type_name_is_optional_array(typeof(sub).name) {
-						is_arr = true
-					}
-					meta << TableField{
-						name:     '${field.name}.${sub.name}'
-						typ:      field_type
-						nullable: sub.is_option
-						attrs:    attrs
-						is_arr:   is_arr
-					}
-				}
+				orm_append_metadata_field(mut meta, '${field.name}.${sub.name}', sub.typ,
+					typeof(sub).unaliased_typ, typeof(sub).name, sub.is_struct, sub.is_enum,
+					sub.is_option, is_arr, sub.attrs)
 			}
 		} $else {
-			attrs, is_skip := orm_field_attrs_from_strings(field.attrs)
-			mut field_type := field.typ
-			$if field.unaliased_typ is bool || field.unaliased_typ is ?bool {
-				field_type = type_idx['bool']
-			} $else $if field.unaliased_typ is f32 || field.unaliased_typ is ?f32 {
-				field_type = type_idx['f32']
-			} $else $if field.unaliased_typ is f64 || field.unaliased_typ is ?f64 {
-				field_type = type_idx['f64']
-			} $else $if field.unaliased_typ is i8 || field.unaliased_typ is ?i8 {
-				field_type = type_idx['i8']
-			} $else $if field.unaliased_typ is i16 || field.unaliased_typ is ?i16 {
-				field_type = type_idx['i16']
-			} $else $if field.unaliased_typ is int || field.unaliased_typ is ?int {
-				field_type = type_idx['int']
-			} $else $if field.unaliased_typ is i64 || field.unaliased_typ is ?i64 {
-				field_type = type_idx['i64']
-			} $else $if field.unaliased_typ is u8 || field.unaliased_typ is ?u8 {
-				field_type = type_idx['u8']
-			} $else $if field.unaliased_typ is u16 || field.unaliased_typ is ?u16 {
-				field_type = type_idx['u16']
-			} $else $if field.unaliased_typ is u32 || field.unaliased_typ is ?u32 {
-				field_type = type_idx['u32']
-			} $else $if field.unaliased_typ is u64 || field.unaliased_typ is ?u64 {
-				field_type = type_idx['u64']
-			} $else $if field.unaliased_typ is string || field.unaliased_typ is ?string {
-				field_type = type_string
-			} $else $if field.unaliased_typ is time.Time || field.unaliased_typ is ?time.Time {
-				field_type = time_
-			} $else $if field.unaliased_typ is $enum {
-				field_type = enum_
-			} $else {
-				if typeof(field).name.contains('time.Time') {
-					field_type = time_
-				} else if field.is_struct {
-					field_type = type_idx['int']
-				} else if field.is_enum {
-					field_type = enum_
-				}
+			mut is_arr := false
+			$if field.unaliased_typ is $array {
+				is_arr = true
 			}
-
-			if !is_skip {
-				mut is_arr := false
-				$if field.unaliased_typ is $array {
-					is_arr = true
-				}
-				if orm_type_name_is_optional_array(typeof(field).name) {
-					is_arr = true
-				}
-				meta << TableField{
-					name:     field.name
-					typ:      field_type
-					nullable: field.is_option
-					attrs:    attrs
-					is_arr:   is_arr
-				}
-			}
+			orm_append_metadata_field(mut meta, field.name, field.typ,
+				typeof(field).unaliased_typ, typeof(field).name, field.is_struct, field.is_enum,
+				field.is_option, is_arr, field.attrs)
 		}
 	}
 	return meta
 }
 
-// map_row map a row result into a struct
-fn (qb &QueryBuilder[T]) map_row(row []Primitive) !T {
-	mut instance := T{}
+// Keep primitive conversion outside the model field loop: every model shares these helpers.
+fn row_primitive_to_i8(value Primitive) i8 {
+	return match value {
+		i8 { i8(value) }
+		i16 { i8(value) }
+		int { i8(value) }
+		i64 { i8(value) }
+		u8 { i8(value) }
+		u16 { i8(value) }
+		u32 { i8(value) }
+		u64 { i8(value) }
+		bool { i8(value) }
+		f32 { i8(value) }
+		f64 { i8(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_i16(value Primitive) i16 {
+	return match value {
+		i8 { i16(value) }
+		i16 { i16(value) }
+		int { i16(value) }
+		i64 { i16(value) }
+		u8 { i16(value) }
+		u16 { i16(value) }
+		u32 { i16(value) }
+		u64 { i16(value) }
+		bool { i16(value) }
+		f32 { i16(value) }
+		f64 { i16(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_int(value Primitive) int {
+	return match value {
+		i8 { int(value) }
+		i16 { int(value) }
+		int { int(value) }
+		i64 { int(value) }
+		u8 { int(value) }
+		u16 { int(value) }
+		u32 { int(value) }
+		u64 { int(value) }
+		bool { int(value) }
+		f32 { int(value) }
+		f64 { int(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_i64(value Primitive) i64 {
+	return match value {
+		i8 { i64(value) }
+		i16 { i64(value) }
+		int { i64(value) }
+		i64 { i64(value) }
+		u8 { i64(value) }
+		u16 { i64(value) }
+		u32 { i64(value) }
+		u64 { i64(value) }
+		bool { i64(value) }
+		f32 { i64(value) }
+		f64 { i64(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_u8(value Primitive) u8 {
+	return match value {
+		i8 { u8(value) }
+		i16 { u8(value) }
+		int { u8(value) }
+		i64 { u8(value) }
+		u8 { u8(value) }
+		u16 { u8(value) }
+		u32 { u8(value) }
+		u64 { u8(value) }
+		bool { u8(value) }
+		f32 { u8(value) }
+		f64 { u8(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_u16(value Primitive) u16 {
+	return match value {
+		i8 { u16(value) }
+		i16 { u16(value) }
+		int { u16(value) }
+		i64 { u16(value) }
+		u8 { u16(value) }
+		u16 { u16(value) }
+		u32 { u16(value) }
+		u64 { u16(value) }
+		bool { u16(value) }
+		f32 { u16(value) }
+		f64 { u16(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_u32(value Primitive) u32 {
+	return match value {
+		i8 { u32(value) }
+		i16 { u32(value) }
+		int { u32(value) }
+		i64 { u32(value) }
+		u8 { u32(value) }
+		u16 { u32(value) }
+		u32 { u32(value) }
+		u64 { u32(value) }
+		bool { u32(value) }
+		f32 { u32(value) }
+		f64 { u32(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_u64(value Primitive) u64 {
+	return match value {
+		i8 { u64(value) }
+		i16 { u64(value) }
+		int { u64(value) }
+		i64 { u64(value) }
+		u8 { u64(value) }
+		u16 { u64(value) }
+		u32 { u64(value) }
+		u64 { u64(value) }
+		bool { u64(value) }
+		f32 { u64(value) }
+		f64 { u64(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_f32(value Primitive) f32 {
+	return match value {
+		i8 { f32(value) }
+		i16 { f32(value) }
+		int { f32(value) }
+		i64 { f32(value) }
+		u8 { f32(value) }
+		u16 { f32(value) }
+		u32 { f32(value) }
+		u64 { f32(value) }
+		bool { f32(value) }
+		f32 { value }
+		f64 { f32(value) }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_f64(value Primitive) f64 {
+	return match value {
+		i8 { f64(value) }
+		i16 { f64(value) }
+		int { f64(value) }
+		i64 { f64(value) }
+		u8 { f64(value) }
+		u16 { f64(value) }
+		u32 { f64(value) }
+		u64 { f64(value) }
+		bool { f64(value) }
+		f32 { f64(value) }
+		f64 { value }
+		else { 0 }
+	}
+}
+
+fn row_primitive_to_bool(value Primitive) bool {
+	return match value {
+		i8 { value != 0 }
+		i16 { value != 0 }
+		int { value != 0 }
+		i64 { value != 0 }
+		u8 { value != 0 }
+		u16 { value != 0 }
+		u32 { value != 0 }
+		u64 { value != 0 }
+		bool { value }
+		f32 { value != 0 }
+		f64 { value != 0 }
+		else { false }
+	}
+}
+
+// Keep the remaining dynamic sum type casts outside model field loops. Inlining
+// `value as Type` into map_row would repeat the complete cast error switch for
+// every string and time field in every model.
+@[noinline]
+fn row_primitive_to_string(value Primitive) string {
+	return value as string
+}
+
+@[noinline]
+fn row_primitive_to_time(value Primitive) time.Time {
+	return value as time.Time
+}
+
+@[noinline]
+fn row_primitive_to_time_string(value Primitive) !time.Time {
+	return time.parse(value as string)!
+}
+
+struct MappedRowField {
+	typ   int
+	index int
+}
+
+// row_field_for_mapping shares metadata lookup across model field specializations
+// and avoids allocating a filtered metadata array for every field of every row.
+fn row_field_for_mapping(meta []TableField, fields []string, hydration_fields []string, name string) ?MappedRowField {
+	for field in meta {
+		if field.name != name {
+			continue
+		}
+		column := sql_field_name(field)
+		index := fields.index(column)
+		if index < 0 || column in hydration_fields {
+			return none
+		}
+		return MappedRowField{ typ: field.typ, index: index }
+	}
+	return none
+}
+
+// map_row_scalars maps one row into T without loading relationships.
+fn (qb &QueryBuilder[T]) map_row_scalars(row []Primitive) !T {
+	mut instance := $zero(T)
 
 	$for field in T.fields {
 		$if field.is_embed {
+			mut embedded := instance.$(field.name)
 			$for sub in field.typ.fields {
-				mut m := TableField{}
-				mm := qb.meta.filter(it.name == '${field.name}.${sub.name}')
-				if mm.len != 0 {
-					m = mm[0]
-					index := qb.config.fields.index(sql_field_name(m))
-					if index >= 0 {
-						value := row[index]
+				if mapped := row_field_for_mapping(qb.meta, qb.config.fields, qb.hydration_fields, '${field.name}.${sub.name}') {
+					value := row[mapped.index]
 
-						if value != Primitive(Null{}) {
-							$if sub.unaliased_typ is i8 || sub.unaliased_typ is ?i8 {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { i8(value) }
-									i16 { i8(value) }
-									int { i8(value) }
-									i64 { i8(value) }
-									u8 { i8(value) }
-									u16 { i8(value) }
-									u32 { i8(value) }
-									u64 { i8(value) }
-									bool { i8(value) }
-									f32 { i8(value) }
-									f64 { i8(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is i16 || sub.unaliased_typ is ?i16 {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { i16(value) }
-									i16 { i16(value) }
-									int { i16(value) }
-									i64 { i16(value) }
-									u8 { i16(value) }
-									u16 { i16(value) }
-									u32 { i16(value) }
-									u64 { i16(value) }
-									bool { i16(value) }
-									f32 { i16(value) }
-									f64 { i16(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is int || sub.unaliased_typ is ?int {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { int(value) }
-									i16 { int(value) }
-									int { int(value) }
-									i64 { int(value) }
-									u8 { int(value) }
-									u16 { int(value) }
-									u32 { int(value) }
-									u64 { int(value) }
-									bool { int(value) }
-									f32 { int(value) }
-									f64 { int(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is i64 || sub.unaliased_typ is ?i64
-								|| sub.unaliased_typ is $enum {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { i64(value) }
-									i16 { i64(value) }
-									int { i64(value) }
-									i64 { i64(value) }
-									u8 { i64(value) }
-									u16 { i64(value) }
-									u32 { i64(value) }
-									u64 { i64(value) }
-									bool { i64(value) }
-									f32 { i64(value) }
-									f64 { i64(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is u8 || sub.unaliased_typ is ?u8 {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { u8(value) }
-									i16 { u8(value) }
-									int { u8(value) }
-									i64 { u8(value) }
-									u8 { u8(value) }
-									u16 { u8(value) }
-									u32 { u8(value) }
-									u64 { u8(value) }
-									bool { u8(value) }
-									f32 { u8(value) }
-									f64 { u8(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is u16 || sub.unaliased_typ is ?u16 {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { u16(value) }
-									i16 { u16(value) }
-									int { u16(value) }
-									i64 { u16(value) }
-									u8 { u16(value) }
-									u16 { u16(value) }
-									u32 { u16(value) }
-									u64 { u16(value) }
-									bool { u16(value) }
-									f32 { u16(value) }
-									f64 { u16(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is u32 || sub.unaliased_typ is ?u32 {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { u32(value) }
-									i16 { u32(value) }
-									int { u32(value) }
-									i64 { u32(value) }
-									u8 { u32(value) }
-									u16 { u32(value) }
-									u32 { u32(value) }
-									u64 { u32(value) }
-									bool { u32(value) }
-									f32 { u32(value) }
-									f64 { u32(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is u64 || sub.unaliased_typ is ?u64 {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { u64(value) }
-									i16 { u64(value) }
-									int { u64(value) }
-									i64 { u64(value) }
-									u8 { u64(value) }
-									u16 { u64(value) }
-									u32 { u64(value) }
-									u64 { u64(value) }
-									bool { u64(value) }
-									f32 { u64(value) }
-									f64 { u64(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is f32 || sub.unaliased_typ is ?f32 {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { f32(value) }
-									i16 { f32(value) }
-									int { f32(value) }
-									i64 { f32(value) }
-									u8 { f32(value) }
-									u16 { f32(value) }
-									u32 { f32(value) }
-									u64 { f32(value) }
-									bool { f32(value) }
-									f32 { value }
-									f64 { f32(value) }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is f64 || sub.unaliased_typ is ?f64 {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { f64(value) }
-									i16 { f64(value) }
-									int { f64(value) }
-									i64 { f64(value) }
-									u8 { f64(value) }
-									u16 { f64(value) }
-									u32 { f64(value) }
-									u64 { f64(value) }
-									bool { f64(value) }
-									f32 { f64(value) }
-									f64 { value }
-									else { 0 }
-								}
-							} $else $if sub.unaliased_typ is bool || sub.unaliased_typ is ?bool {
-								instance.$(field.name).$(sub.name) = match value {
-									i8 { value != 0 }
-									i16 { value != 0 }
-									int { value != 0 }
-									i64 { value != 0 }
-									u8 { value != 0 }
-									u16 { value != 0 }
-									u32 { value != 0 }
-									u64 { value != 0 }
-									bool { value }
-									f32 { value != 0 }
-									f64 { value != 0 }
-									else { false }
-								}
-							} $else $if sub.unaliased_typ is string || sub.unaliased_typ is ?string {
-								instance.$(field.name).$(sub.name) = value as string
-							} $else $if sub.unaliased_typ is time.Time
-								|| sub.unaliased_typ is ?time.Time {
-								if m.typ == time_ {
-									instance.$(field.name).$(sub.name) = value as time.Time
-								} else if m.typ == type_string {
-									instance.$(field.name).$(sub.name) =
-										time.parse(value as string)!
-								}
-							}
-						}
-					}
-				}
-			}
-		} $else {
-			mut m := TableField{}
-			mm := qb.meta.filter(it.name == field.name)
-			if mm.len != 0 {
-				m = mm[0]
-				index := qb.config.fields.index(sql_field_name(m))
-				if index >= 0 {
-					value := row[index]
-
-					$if field.typ is $option {
-						if value == Primitive(Null{}) {
-							instance.$(field.name) = none
-						}
-					}
 					if value != Primitive(Null{}) {
-						$if field.unaliased_typ is i8 || field.unaliased_typ is ?i8 {
-							instance.$(field.name) = match value {
-								i8 { i8(value) }
-								i16 { i8(value) }
-								int { i8(value) }
-								i64 { i8(value) }
-								u8 { i8(value) }
-								u16 { i8(value) }
-								u32 { i8(value) }
-								u64 { i8(value) }
-								bool { i8(value) }
-								f32 { i8(value) }
-								f64 { i8(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is i16 || field.unaliased_typ is ?i16 {
-							instance.$(field.name) = match value {
-								i8 { i16(value) }
-								i16 { i16(value) }
-								int { i16(value) }
-								i64 { i16(value) }
-								u8 { i16(value) }
-								u16 { i16(value) }
-								u32 { i16(value) }
-								u64 { i16(value) }
-								bool { i16(value) }
-								f32 { i16(value) }
-								f64 { i16(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is int || field.unaliased_typ is ?int {
-							instance.$(field.name) = match value {
-								i8 { int(value) }
-								i16 { int(value) }
-								int { int(value) }
-								i64 { int(value) }
-								u8 { int(value) }
-								u16 { int(value) }
-								u32 { int(value) }
-								u64 { int(value) }
-								bool { int(value) }
-								f32 { int(value) }
-								f64 { int(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is i64 || field.unaliased_typ is ?i64
-							|| field.unaliased_typ is $enum {
-							instance.$(field.name) = match value {
-								i8 { i64(value) }
-								i16 { i64(value) }
-								int { i64(value) }
-								i64 { i64(value) }
-								u8 { i64(value) }
-								u16 { i64(value) }
-								u32 { i64(value) }
-								u64 { i64(value) }
-								bool { i64(value) }
-								f32 { i64(value) }
-								f64 { i64(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is u8 || field.unaliased_typ is ?u8 {
-							instance.$(field.name) = match value {
-								i8 { u8(value) }
-								i16 { u8(value) }
-								int { u8(value) }
-								i64 { u8(value) }
-								u8 { u8(value) }
-								u16 { u8(value) }
-								u32 { u8(value) }
-								u64 { u8(value) }
-								bool { u8(value) }
-								f32 { u8(value) }
-								f64 { u8(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is u16 || field.unaliased_typ is ?u16 {
-							instance.$(field.name) = match value {
-								i8 { u16(value) }
-								i16 { u16(value) }
-								int { u16(value) }
-								i64 { u16(value) }
-								u8 { u16(value) }
-								u16 { u16(value) }
-								u32 { u16(value) }
-								u64 { u16(value) }
-								bool { u16(value) }
-								f32 { u16(value) }
-								f64 { u16(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is u32 || field.unaliased_typ is ?u32 {
-							instance.$(field.name) = match value {
-								i8 { u32(value) }
-								i16 { u32(value) }
-								int { u32(value) }
-								i64 { u32(value) }
-								u8 { u32(value) }
-								u16 { u32(value) }
-								u32 { u32(value) }
-								u64 { u32(value) }
-								bool { u32(value) }
-								f32 { u32(value) }
-								f64 { u32(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is u64 || field.unaliased_typ is ?u64 {
-							instance.$(field.name) = match value {
-								i8 { u64(value) }
-								i16 { u64(value) }
-								int { u64(value) }
-								i64 { u64(value) }
-								u8 { u64(value) }
-								u16 { u64(value) }
-								u32 { u64(value) }
-								u64 { u64(value) }
-								bool { u64(value) }
-								f32 { u64(value) }
-								f64 { u64(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is f32 || field.unaliased_typ is ?f32 {
-							instance.$(field.name) = match value {
-								i8 { f32(value) }
-								i16 { f32(value) }
-								int { f32(value) }
-								i64 { f32(value) }
-								u8 { f32(value) }
-								u16 { f32(value) }
-								u32 { f32(value) }
-								u64 { f32(value) }
-								bool { f32(value) }
-								f32 { value }
-								f64 { f32(value) }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is f64 || field.unaliased_typ is ?f64 {
-							instance.$(field.name) = match value {
-								i8 { f64(value) }
-								i16 { f64(value) }
-								int { f64(value) }
-								i64 { f64(value) }
-								u8 { f64(value) }
-								u16 { f64(value) }
-								u32 { f64(value) }
-								u64 { f64(value) }
-								bool { f64(value) }
-								f32 { f64(value) }
-								f64 { value }
-								else { 0 }
-							}
-						} $else $if field.unaliased_typ is bool || field.unaliased_typ is ?bool {
-							instance.$(field.name) = match value {
-								i8 { value != 0 }
-								i16 { value != 0 }
-								int { value != 0 }
-								i64 { value != 0 }
-								u8 { value != 0 }
-								u16 { value != 0 }
-								u32 { value != 0 }
-								u64 { value != 0 }
-								bool { value }
-								f32 { value != 0 }
-								f64 { value != 0 }
-								else { false }
-							}
-						} $else $if field.unaliased_typ is string || field.unaliased_typ is ?string {
-							instance.$(field.name) = value as string
-						} $else $if field.unaliased_typ is time.Time
-							|| field.unaliased_typ is ?time.Time {
-							if m.typ == time_ {
-								instance.$(field.name) = value as time.Time
-							} else if m.typ == type_string {
-								instance.$(field.name) = time.parse(value as string)!
+						$if sub.unaliased_typ is i8 || sub.unaliased_typ is ?i8 {
+							embedded.$(sub.name) = row_primitive_to_i8(value)
+						} $else $if sub.unaliased_typ is i16 || sub.unaliased_typ is ?i16 {
+							embedded.$(sub.name) = row_primitive_to_i16(value)
+						} $else $if sub.unaliased_typ is int || sub.unaliased_typ is ?int {
+							embedded.$(sub.name) = row_primitive_to_int(value)
+						} $else $if sub.unaliased_typ is $enum {
+							embedded = orm_embedded_enum_from_primitive(embedded, sub.name,
+								value)
+						} $else $if sub.unaliased_typ is i64 || sub.unaliased_typ is ?i64 {
+							embedded.$(sub.name) = row_primitive_to_i64(value)
+						} $else $if sub.unaliased_typ is u8 || sub.unaliased_typ is ?u8 {
+							embedded.$(sub.name) = row_primitive_to_u8(value)
+						} $else $if sub.unaliased_typ is u16 || sub.unaliased_typ is ?u16 {
+							embedded.$(sub.name) = row_primitive_to_u16(value)
+						} $else $if sub.unaliased_typ is u32 || sub.unaliased_typ is ?u32 {
+							embedded.$(sub.name) = row_primitive_to_u32(value)
+						} $else $if sub.unaliased_typ is u64 || sub.unaliased_typ is ?u64 {
+							embedded.$(sub.name) = row_primitive_to_u64(value)
+						} $else $if sub.unaliased_typ is f32 || sub.unaliased_typ is ?f32 {
+							embedded.$(sub.name) = row_primitive_to_f32(value)
+						} $else $if sub.unaliased_typ is f64 || sub.unaliased_typ is ?f64 {
+							embedded.$(sub.name) = row_primitive_to_f64(value)
+						} $else $if sub.unaliased_typ is bool || sub.unaliased_typ is ?bool {
+							embedded.$(sub.name) = row_primitive_to_bool(value)
+						} $else $if sub.unaliased_typ is string || sub.unaliased_typ is ?string {
+							embedded.$(sub.name) = row_primitive_to_string(value)
+						} $else $if sub.unaliased_typ is time.Time || sub.unaliased_typ is ?time.Time {
+							if mapped.typ == time_ {
+								embedded.$(sub.name) = row_primitive_to_time(value)
+							} else if mapped.typ == type_string {
+								embedded.$(sub.name) = row_primitive_to_time_string(value)!
 							}
 						}
 					}
 				}
 			}
-		}
-	}
-	parent_key := qb.selected_primary_value(row) or { Primitive(Null{}) }
-	mut conn := qb.conn
-	$for field in T.fields {
-		field_type_name := typeof(field).name
-		$if field.unaliased_typ is $array {
-			fkey := orm_field_fkey(field.attrs)
-			if fkey.len > 0 && parent_key != Primitive(Null{}) {
-				instance.$(field.name) = query_relation_array_like(mut conn, parent_key, fkey,
-					instance.$(field.name))!
-			}
-		} $else $if field.typ is $option {
-			if orm_type_name_is_optional_array(field_type_name) {
-				fkey := orm_field_fkey(field.attrs)
-				if fkey.len > 0 && parent_key != Primitive(Null{}) {
-					instance.$(field.name) = query_relation_optional_array_like(mut conn,
-						parent_key, fkey, instance.$(field.name))!
-				}
-			} else if field.is_struct && !orm_type_name_is_time(field_type_name) {
-				mm := qb.meta.filter(it.name == field.name)
-				if mm.len != 0 {
-					index := qb.config.fields.index(sql_field_name(mm[0]))
-					if index >= 0 && index < row.len
-						&& orm_relation_lookup_key_has_value(row[index]) {
-						instance.$(field.name) = query_relation_one_optional_like(mut conn,
-							row[index], instance.$(field.name))
+			instance.$(field.name) = embedded
+		} $else {
+			if mapped := row_field_for_mapping(qb.meta, qb.config.fields, qb.hydration_fields, field.name) {
+				value := row[mapped.index]
+
+				$if field.typ is $option {
+					if value == Primitive(Null{}) {
+						instance.$(field.name) = none
 					}
 				}
-			}
-		} $else $if field.unaliased_typ is time.Time {
-		} $else $if field.unaliased_typ is ?time.Time {
-		} $else $if field.unaliased_typ is $struct {
-			if !orm_type_name_is_time(field_type_name) {
-				mm := qb.meta.filter(it.name == field.name)
-				if mm.len != 0 {
-					index := qb.config.fields.index(sql_field_name(mm[0]))
-					if index >= 0 && index < row.len
-						&& orm_relation_lookup_key_has_value(row[index]) {
-						instance.$(field.name) = query_relation_one_like(mut conn, row[index],
-							instance.$(field.name))!
+				if value != Primitive(Null{}) {
+					$if field.unaliased_typ is i8 || field.unaliased_typ is ?i8 {
+						instance.$(field.name) = row_primitive_to_i8(value)
+					} $else $if field.unaliased_typ is i16 || field.unaliased_typ is ?i16 {
+						instance.$(field.name) = row_primitive_to_i16(value)
+					} $else $if field.unaliased_typ is int || field.unaliased_typ is ?int {
+						instance.$(field.name) = row_primitive_to_int(value)
+					} $else $if field.unaliased_typ is $enum {
+						instance.$(field.name) = orm_enum_i64_from_primitive(value,
+							instance.$(field.name))
+					} $else $if field.unaliased_typ is i64 || field.unaliased_typ is ?i64 {
+						instance.$(field.name) = row_primitive_to_i64(value)
+					} $else $if field.unaliased_typ is u8 || field.unaliased_typ is ?u8 {
+						instance.$(field.name) = row_primitive_to_u8(value)
+					} $else $if field.unaliased_typ is u16 || field.unaliased_typ is ?u16 {
+						instance.$(field.name) = row_primitive_to_u16(value)
+					} $else $if field.unaliased_typ is u32 || field.unaliased_typ is ?u32 {
+						instance.$(field.name) = row_primitive_to_u32(value)
+					} $else $if field.unaliased_typ is u64 || field.unaliased_typ is ?u64 {
+						instance.$(field.name) = row_primitive_to_u64(value)
+					} $else $if field.unaliased_typ is f32 || field.unaliased_typ is ?f32 {
+						instance.$(field.name) = row_primitive_to_f32(value)
+					} $else $if field.unaliased_typ is f64 || field.unaliased_typ is ?f64 {
+						instance.$(field.name) = row_primitive_to_f64(value)
+					} $else $if field.unaliased_typ is bool || field.unaliased_typ is ?bool {
+						instance.$(field.name) = row_primitive_to_bool(value)
+					} $else $if field.unaliased_typ is string || field.unaliased_typ is ?string {
+						instance.$(field.name) = row_primitive_to_string(value)
+					} $else $if field.unaliased_typ is time.Time || field.unaliased_typ is ?time.Time {
+						if mapped.typ == time_ {
+							instance.$(field.name) = row_primitive_to_time(value)
+						} else if mapped.typ == type_string {
+							instance.$(field.name) = row_primitive_to_time_string(value)!
+						}
 					}
 				}
 			}
@@ -1416,34 +1345,47 @@ fn (qb &QueryBuilder[T]) map_row(row []Primitive) !T {
 	return instance
 }
 
+// map_row maps one row into T, loading requested relationships.
+fn (qb &QueryBuilder[T]) map_row(row []Primitive) !T {
+	mut rows := [qb.map_row_scalars(row)!]
+	load_relations[T](mut rows, [row], qb, qb.relation_load_mode, qb.include_paths)!
+	return rows[0]
+}
+
 // prepare QueryBuilder, ready for gen SQL
 fn (qb_ &QueryBuilder[T]) prepare() ! {
 	mut qb := unsafe { qb_ }
-	if qb.builder_error.len > 0 {
-		return error(qb.builder_error)
+	prepare_query(qb.meta, qb.where, qb.builder_error, @FN, mut qb.config)!
+}
+
+// Query preparation uses the resolved field metadata, so it can be shared by all
+// model types just like condition parsing.
+fn prepare_query(meta []TableField, where QueryData, builder_error string, caller string, mut config SelectConfig) ! {
+	if builder_error.len > 0 {
+		return error(builder_error)
 	}
 
 	// check for mismatch `(` and `)`
-	for p in qb.where.parentheses {
+	for p in where.parentheses {
 		if p[1] == -1 {
-			return error('${@FN}(): missing `)`')
+			return error('${caller}(): missing `)`')
 		}
 	}
 
 	// auto fill field's names if not set by `select`
-	if qb.config.fields.len == 0 {
-		for field in qb.meta {
+	if config.fields.len == 0 {
+		for field in meta {
 			if !field.is_arr {
-				qb.config.fields << sql_field_name(field)
+				config.fields << sql_field_name(field)
 			}
 		}
 	}
 
-	if qb.config.select_exprs.len != qb.config.fields.len {
-		mut select_exprs := []string{cap: qb.config.fields.len}
-		for f in qb.config.fields {
+	if config.select_exprs.len != config.fields.len {
+		mut select_exprs := []string{cap: config.fields.len}
+		for f in config.fields {
 			mut select_expr := f
-			for ff in qb.meta {
+			for ff in meta {
 				if sql_field_name(ff) == f {
 					select_expr = sql_field_select_expr(ff)
 					break
@@ -1451,20 +1393,20 @@ fn (qb_ &QueryBuilder[T]) prepare() ! {
 			}
 			select_exprs << select_expr
 		}
-		qb.config.select_exprs = select_exprs
+		config.select_exprs = select_exprs
 	}
 
-	if qb.config.types.len == 0 {
+	if config.types.len == 0 {
 		// set field's types
-		mut types := []int{cap: qb.config.fields.len}
-		for f in qb.config.fields {
-			for ff in qb.meta {
+		mut types := []int{cap: config.fields.len}
+		for f in config.fields {
+			for ff in meta {
 				if sql_field_name(ff) == f {
 					types << ff.typ
 				}
 			}
 		}
-		qb.config.types = types
+		config.types = types
 	}
 }
 
@@ -1613,18 +1555,20 @@ pub fn (value AggregateValue) as_time() ?time.Time {
 	}
 }
 
-// query start a query and return result in struct `T`
+// query runs the query, loads requested relationships, and resets the builder.
 pub fn (qb_ &QueryBuilder[T]) query() ![]T {
 	mut qb := unsafe { qb_ }
 	defer {
 		qb.reset()
 	}
+	qb.ensure_keys_for_includes()!
 	qb.prepare()!
-	rows := qb.conn.select(qb.config, qb.data, qb.where)!
+	rows := qb.select_rows()!
 	mut result := []T{cap: rows.len}
 	for row in rows {
-		result << qb.map_row[T](row)!
+		result << qb.map_row_scalars(row)!
 	}
+	load_relations[T](mut result, rows, qb, qb.relation_load_mode, qb.include_paths)!
 	return result
 }
 
@@ -1726,20 +1670,34 @@ pub fn (qb_ &QueryBuilder[T]) insert[T](value T) !&QueryBuilder[T] {
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_and_last_id(value T) !int {
 	mut qb := unsafe { qb_ }
-	_ = qb.insert_value_with_fields(value, []string{})!
-	return qb.conn.last_id()
+	key := qb.insert_value_with_fields(value, []string{})!
+	return qb.inserted_last_id(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_with_fields_and_last_id(value T, initialized_fields []string) !int {
 	mut qb := unsafe { qb_ }
-	_ = qb.insert_value_with_sql_fields(value, initialized_fields)!
-	return qb.conn.last_id()
+	key := qb.insert_value_with_sql_fields(value, initialized_fields)!
+	return qb.inserted_last_id(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_many_and_last_id(values []T) !int {
 	mut qb := unsafe { qb_ }
-	qb.insert_many(values)!
-	return qb.conn.last_id()
+	key := qb.insert_many_values(values)!
+	return qb.inserted_last_id(key)
+}
+
+// inserted_last_id returns the id for `sql db { insert ... }`. When the primary
+// key is serial (or missing), `inserted_primary_value` has already read it from
+// `last_id()`, so that value is reused instead of asking the connection again:
+// pooled connections like `db.pg.DB` hand the stashed id out only once.
+fn (qb &QueryBuilder[T]) inserted_last_id(key Primitive) int {
+	if primary := find_save_primary_field_name(qb.meta) {
+		if !primary_field_is_serial(qb.meta, primary) {
+			mut conn := qb.conn
+			return conn.last_id()
+		}
+	}
+	return primitive_to_int(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_create_and_zero() !int {
@@ -1753,7 +1711,7 @@ fn (qb_ &QueryBuilder[T]) v_sql_drop_and_zero() !int {
 }
 
 fn v_sql_create_table[T](conn Connection, attrs []VAttribute) !int {
-	mut qb := new_query[T](conn)
+	mut qb := new_query_internal[T](conn)
 	for attr in attrs {
 		if attr_name_matches(attr.name, 'table') && attr.has_arg {
 			qb.config.table.name = trim_attr_arg(attr.arg)
@@ -1765,7 +1723,7 @@ fn v_sql_create_table[T](conn Connection, attrs []VAttribute) !int {
 }
 
 fn v_sql_drop_table[T](conn Connection, attrs []VAttribute) !int {
-	mut qb := new_query[T](conn)
+	mut qb := new_query_internal[T](conn)
 	for attr in attrs {
 		if attr_name_matches(attr.name, 'table') && attr.has_arg {
 			qb.config.table.name = trim_attr_arg(attr.arg)
@@ -1796,7 +1754,10 @@ fn (qb_ &QueryBuilder[T]) v_sql_upsert_and_last_id(value T, initialized_fields [
 	if count == 0 {
 		qb.conn.insert(qb.config.table, prepared.insert_data)!
 	} else if count == 1 {
-		qb.conn.update(qb.config.table, prepared.insert_data, prepared.where)!
+		update_data := filter_insert_only_update_fields(prepared.insert_data, qb.meta)
+		if update_data.fields.len > 0 {
+			qb.conn.update(qb.config.table, update_data, prepared.where)!
+		}
 	} else {
 		upsert_ambiguous_error(qb.config.table)!
 	}
@@ -1834,20 +1795,34 @@ fn (qb &QueryBuilder[T]) v_sql_upsert_conflict_groups() [][]string {
 // Uses batch INSERT for efficiency when inserting multiple records.
 pub fn (qb_ &QueryBuilder[T]) insert_many[T](values []T) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
+	_ = qb.insert_many_values(values)!
+	return qb
+}
+
+// insert_many_values inserts `values` and returns the primary key of the last one.
+// It uses one batch INSERT when the records have no serial/default fields that
+// need per-row handling, and falls back to one insert per record otherwise.
+fn (qb_ &QueryBuilder[T]) insert_many_values(values []T) !Primitive {
+	mut qb := unsafe { qb_ }
 	defer {
 		qb.reset()
 	}
 	qb.prepare()!
 	if values.len == 0 {
-		return error('${@FN}(): `insert` need at least one record')
+		return error('insert_many(): `insert` need at least one record')
 	}
 	mut batch := qb.fill_insert_data_with_fields(values[0], []string{})!
 	batch.batch_rows = values.len
-	if batch.auto_fields.len > 0 {
+	mut key := Primitive(Null{})
+	// Without a primary field, a record's key is the driver's last_id(), which a batch
+	// INSERT reports only for its last row; records with child relations need their own.
+	has_primary := if _ := find_save_primary_field_name(qb.meta) { true } else { false }
+	needs_row_keys := !has_primary && orm_type_has_child_relations[T]()
+	if batch.auto_fields.len > 0 || needs_row_keys {
 		for value in values {
-			_ = qb.insert_value_with_fields(value, []string{})!
+			key = qb.insert_value_with_fields(value, []string{})!
 		}
-		return qb
+		return key
 	}
 	for i in 1 .. values.len {
 		next := qb.fill_insert_data_with_fields(values[i], []string{})!
@@ -1858,15 +1833,15 @@ pub fn (qb_ &QueryBuilder[T]) insert_many[T](values []T) !&QueryBuilder[T] {
 	qb.conn.insert(qb.config.table, batch)!
 	for value in values {
 		data := fill_data_with_struct[T](value, qb.meta)
-		key := qb.inserted_primary_value(value, data)
+		key = qb.inserted_primary_value(value, data)
 		qb.insert_child_relations(value, key, []string{})!
 	}
-	return qb
+	return key
 }
 
-// save updates all mapped fields in `value` using the struct primary key or `id` field.
+// save updates mapped fields except immutable fields, using the primary key or `id`.
 pub fn save[T](conn Connection, value T) ! {
-	mut qb := new_query[T](conn)
+	mut qb := new_query_internal[T](conn)
 	data, where := build_save_query_data[T](qb.meta, qb.config.table.name, value)!
 	qb.conn.update(qb.config.table, data, where)!
 }
@@ -1889,6 +1864,9 @@ fn build_save_query_data[T](meta []TableField, table_name string, value T) !(Que
 			where_data.data << data.data[i]
 			continue
 		}
+		if orm_immutable_field(meta, field_name) != none {
+			continue
+		}
 		update_data.fields << field_name
 		update_data.data << data.data[i]
 	}
@@ -1899,6 +1877,42 @@ fn build_save_query_data[T](meta []TableField, table_name string, value T) !(Que
 		return error('${@FN}(): no updatable fields were found for table `${table_name}`')
 	}
 	return update_data, where_data
+}
+
+fn orm_immutable_field(meta []TableField, name string) ?TableField {
+	// Callers have already mapped V field names to their SQL column names.
+	for field in meta {
+		for attr in field.attrs {
+			if attr.name in ['immutable', 'sql_insert_only']
+				&& sql_field_name(field).to_lower() == name.to_lower() {
+				return field
+			}
+		}
+	}
+	return none
+}
+
+fn validate_update_fields[T](meta []TableField, fields []string) ! {
+	for name in fields {
+		if field := orm_immutable_field(meta, name) {
+			return error('ORM: cannot update insert-only field `${T.name}.${field.name}` (@[immutable])')
+		}
+	}
+}
+
+fn filter_insert_only_update_fields(data QueryData, meta []TableField) QueryData {
+	mut out := QueryData{}
+	for i, name in data.fields {
+		if orm_immutable_field(meta, name) != none {
+			continue
+		}
+		out.fields << name
+		out.data << data.data[i]
+		if i < data.types.len {
+			out.types << data.types[i]
+		}
+	}
+	return out
 }
 
 fn find_save_primary_field_name(meta []TableField) ?string {
@@ -1952,7 +1966,8 @@ fn orm_field_sql_name(attrs []string, field_name string) string {
 		if has_arg && name == 'sql' {
 			sql_name := trim_attr_arg(arg)
 			if sql_name.len > 0
-				&& sql_name !in ['serial', 'i8', 'i16', 'int', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32', 'f64', 'bool', 'string'] {
+				&& sql_name !in ['serial', 'i8', 'i16', 'int', 'i64', 'u8', 'u16', 'u32', 'u64',
+					'f32', 'f64', 'bool', 'string'] {
 				return sql_name
 			}
 		}
@@ -2034,8 +2049,13 @@ fn filter_sql_insert_default_fields(data QueryData, meta []TableField, initializ
 }
 
 fn (qb &QueryBuilder[T]) selected_primary_value(row []Primitive) ?Primitive {
-	primary := find_save_primary_field_name(qb.meta) or { return none }
-	index := qb.config.fields.index(primary)
+	return primary_value_from_row(qb.meta, qb.config.fields, row)
+}
+
+// primary_value_from_row is shared by all models; only metadata and the row are needed.
+fn primary_value_from_row(meta []TableField, fields []string, row []Primitive) ?Primitive {
+	primary := find_save_primary_field_name(meta) or { return none }
+	index := fields.index(primary)
 	if index < 0 || index >= row.len {
 		return none
 	}
@@ -2135,8 +2155,9 @@ fn set_field_from_primitive[T](mut value T, field_name string, primitive Primiti
 				value.$(field.name) = i16(primitive_to_int(primitive))
 			} $else $if field.unaliased_typ is int || field.unaliased_typ is ?int {
 				value.$(field.name) = primitive_to_int(primitive)
-			} $else $if field.unaliased_typ is i64 || field.unaliased_typ is ?i64
-				|| field.unaliased_typ is $enum {
+			} $else $if field.unaliased_typ is $enum {
+				value.$(field.name) = orm_enum_i64_from_primitive(primitive, value.$(field.name))
+			} $else $if field.unaliased_typ is i64 || field.unaliased_typ is ?i64 {
 				value.$(field.name) = i64(primitive_to_int(primitive))
 			} $else $if field.unaliased_typ is u8 || field.unaliased_typ is ?u8 {
 				value.$(field.name) = u8(primitive_to_int(primitive))
@@ -2201,6 +2222,57 @@ fn primitive_to_string(value Primitive) string {
 	}
 }
 
+fn primitive_to_i64(value Primitive) i64 {
+	return match value {
+		i8 { i64(value) }
+		i16 { i64(value) }
+		int { i64(value) }
+		i64 { value }
+		u8 { i64(value) }
+		u16 { i64(value) }
+		u32 { i64(value) }
+		u64 { i64(value) }
+		bool { i64(value) }
+		f32 { i64(value) }
+		f64 { i64(value) }
+		else { 0 }
+	}
+}
+
+// orm_enum_i64_from_primitive maps a value read back from a database onto the numeric
+// value of the enum field it is assigned to. V's ORM stores enums as integers, but a
+// database can also return the *label* of a native enum column (`CREATE TYPE ... AS ENUM`
+// in PostgreSQL, `ENUM(...)` in MySQL, or a plain `TEXT` column in SQLite), so labels are
+// matched against the names of the enum values too. Labels that match no enum value and
+// are not numeric leave the field untouched.
+fn orm_enum_i64_from_primitive[E](value Primitive, current E) i64 {
+	if value is string {
+		$for item in E.values {
+			if value == item.name {
+				return i64(item.value)
+			}
+		}
+		return strconv.atoi64(value.trim_space()) or { i64(current) }
+	}
+	return primitive_to_i64(value)
+}
+
+// orm_embedded_enum_from_primitive returns a copy of the embedded struct `current`, with
+// its enum field `field_name` set from a value read back from a database. It exists
+// because the enum type of a field of an *embedded* struct can only be reached through a
+// value of that struct.
+fn orm_embedded_enum_from_primitive[S](current S, field_name string, value Primitive) S {
+	mut res := current
+	$for f in S.fields {
+		$if f.unaliased_typ is $enum {
+			if f.name == field_name {
+				res.$(f.name) = orm_enum_i64_from_primitive(value, current.$(f.name))
+			}
+		}
+	}
+	return res
+}
+
 fn orm_relation_lookup_key_has_value(value Primitive) bool {
 	return match value {
 		Null { false }
@@ -2254,58 +2326,344 @@ fn primitive_for_field[U](value Primitive, field_name string) Primitive {
 	return value
 }
 
-fn query_relation_one[U](mut conn Connection, key Primitive) !U {
-	mut qb := new_query[U](conn)
-	primary := find_save_primary_field_name(qb.meta) or { return U{} }
-	rows := qb.v_sql_where_primitive(primary, .eq, primitive_for_field[U](key, primary)).query()!
-	if rows.len == 0 {
-		return U{}
+const relation_batch_size = 500
+
+// RelationBatch holds relationship rows grouped by the key they were loaded with.
+struct RelationBatch[T] {
+mut:
+	grouped  map[string][]T
+	raw_rows map[string][][]Primitive
+}
+
+// relation_key normalizes a primitive so equal keys from different drivers or
+// integer widths group together.
+fn relation_key(value Primitive) string {
+	return match value {
+		int { 'i:${i64(value)}' }
+		i64 { 'i:${value}' }
+		i8 { 'i:${i64(value)}' }
+		i16 { 'i:${i64(value)}' }
+		u8 { 'i:${i64(value)}' }
+		u16 { 'i:${i64(value)}' }
+		u32 { 'i:${i64(value)}' }
+		u64 { 'u:${value}' }
+		string { 's:${value}' }
+		bool { 'b:${value}' }
+		f32 { 'f:${value}' }
+		f64 { 'f:${value}' }
+		else { 'x:${typeof(value).name}' }
 	}
-	return rows[0]
 }
 
-fn query_relation_one_like[U](mut conn Connection, key Primitive, _ U) !U {
-	return query_relation_one[U](mut conn, key)
-}
-
-fn query_relation_one_optional_like[U](mut conn Connection, key Primitive, _ ?U) ?U {
-	$if U is time.Time {
-		return none
-	} $else $if U is $struct {
-		return query_relation_one[U](mut conn, key) or { return none }
-	} $else {
-		return none
-	}
-}
-
-fn query_relation_array[U](mut conn Connection, key Primitive, fkey string) ![]U {
-	mut qb := new_query[U](conn)
-	field_key := primitive_for_field[U](key, fkey)
-	return qb.v_sql_where_primitive(fkey, .eq, field_key).query() or {
-		if err.msg().contains('no such table') {
-			return []U{}
+// distinct_relation_keys keeps the first occurrence of every non-null key.
+fn distinct_relation_keys(values []Primitive) []Primitive {
+	mut keys := []Primitive{}
+	mut seen := map[string]bool{}
+	for value in values {
+		if value == Primitive(Null{}) {
+			continue
 		}
-		return err
+		key := relation_key(value)
+		if key !in seen {
+			seen[key] = true
+			keys << value
+		}
+	}
+	return keys
+}
+
+// relation_lookup_key returns the lookup value at `index`, or none when the
+// index is out of range or the value is empty.
+fn relation_lookup_key(row []Primitive, index int) ?Primitive {
+	if index < 0 || index >= row.len {
+		return none
+	}
+	value := row[index]
+	if !orm_relation_lookup_key_has_value(value) {
+		return none
+	}
+	return value
+}
+
+// relation_lookup_keys collects the distinct lookup values of all rows.
+fn relation_lookup_keys(raw_rows [][]Primitive, index int) []Primitive {
+	mut values := []Primitive{cap: raw_rows.len}
+	for row in raw_rows {
+		if value := relation_lookup_key(row, index) {
+			values << value
+		}
+	}
+	return distinct_relation_keys(values)
+}
+
+// regroup_relation_batch re-keys grouped rows from converted field keys back to
+// the keys their parents carry.
+fn regroup_relation_batch[U](batch RelationBatch[U], originals map[string]string) RelationBatch[U] {
+	mut result := RelationBatch[U]{}
+	for key, group in batch.grouped {
+		target := originals[key] or { key }
+		mut target_group := result.grouped[target]
+		target_group << group
+		result.grouped[target] = target_group
+		mut target_rows := result.raw_rows[target]
+		target_rows << batch.raw_rows[key]
+		result.raw_rows[target] = target_rows
+	}
+	return result
+}
+
+// new_relation_query prepares a query for the related type U, with the same
+// relationship paths the parent query would pass on.
+fn new_relation_query[U](conn Connection, mode RelationLoadMode, paths [][]string) !&QueryBuilder[U] {
+	mut qb := new_query_internal[U](conn)
+	qb.relation_load_mode = mode
+	qb.include_paths = paths
+	qb.ensure_keys_for_includes()!
+	qb.prepare()!
+	return qb
+}
+
+// query_relation_batch loads the rows of one relationship for all keys in
+// batches, grouping them by the loaded key instead of querying once per parent.
+fn query_relation_batch[U](mut conn Connection, keys []Primitive, field string, mode RelationLoadMode, paths [][]string, _ U) !RelationBatch[U] {
+	mut batch := RelationBatch[U]{}
+	if keys.len == 0 {
+		return batch
+	}
+	mut qb := new_relation_query[U](conn, mode, paths)!
+	key_index := qb.config.fields.index(qb.v_sql_field_name(field))
+	mut start := 0
+	for start < keys.len {
+		mut end := start + relation_batch_size
+		if end > keys.len {
+			end = keys.len
+		}
+		chunk := keys[start..end]
+		if key_index < 0 {
+			// The loaded key is not a selected column (e.g. an embedded key):
+			// fall back to one query per key, keeping the previous behavior.
+			for key in chunk {
+				qb.where = QueryData{}
+				qb.config.has_where = false
+				qb.v_sql_where_primitive(field, .eq, key)
+				raw := conn.select(qb.config, qb.data, qb.where) or {
+					if mode == .implicit && err.msg().contains('no such table') {
+						[][]Primitive{}
+					} else {
+						return err
+					}
+				}
+				key_str := relation_key(key)
+				for row in raw {
+					mut group := batch.grouped[key_str]
+					group << qb.map_row_scalars(row)!
+					batch.grouped[key_str] = group
+					mut raw_group := batch.raw_rows[key_str]
+					raw_group << row
+					batch.raw_rows[key_str] = raw_group
+				}
+			}
+			start = end
+			continue
+		}
+		qb.where = QueryData{}
+		qb.config.has_where = false
+		qb.v_sql_where_primitive(field, .in, Primitive(chunk))
+		raw := conn.select(qb.config, qb.data, qb.where) or {
+			if mode == .implicit && err.msg().contains('no such table') {
+				return batch
+			}
+			return err
+		}
+		for row in raw {
+			key := relation_key(row[key_index])
+			mut group := batch.grouped[key]
+			group << qb.map_row_scalars(row)!
+			batch.grouped[key] = group
+			mut raw_group := batch.raw_rows[key]
+			raw_group << row
+			batch.raw_rows[key] = raw_group
+		}
+		start = end
+	}
+	if paths.len > 0 || mode == .implicit {
+		keys_order := batch.grouped.keys()
+		mut children := []U{}
+		mut child_rows := [][]Primitive{}
+		for key in keys_order {
+			children << batch.grouped[key]
+			child_rows << batch.raw_rows[key]
+		}
+		load_relations[U](mut children, child_rows, qb, mode, paths)!
+		mut offset := 0
+		for key in keys_order {
+			count := batch.grouped[key].len
+			next := offset + count
+			batch.grouped[key] = children[offset..next]
+			batch.raw_rows[key] = child_rows[offset..next]
+			offset = next
+		}
+	}
+	return batch
+}
+
+fn query_relation_array_batch[U](mut conn Connection, keys []Primitive, fkey string, mode RelationLoadMode, paths [][]string, _ []U) !RelationBatch[U] {
+	mut converted := []Primitive{cap: keys.len}
+	mut originals := map[string]string{}
+	for key in keys {
+		field_key := primitive_for_field[U](key, fkey)
+		converted << field_key
+		originals[relation_key(field_key)] = relation_key(key)
+	}
+	batch := query_relation_batch[U](mut conn, converted, fkey, mode, paths, $zero(U))!
+	return regroup_relation_batch(batch, originals)
+}
+
+fn query_relation_optional_array_batch[U](mut conn Connection, keys []Primitive, fkey string, mode RelationLoadMode, paths [][]string, _ ?[]U) !RelationBatch[U] {
+	return query_relation_array_batch[U](mut conn, keys, fkey, mode, paths, []U{})!
+}
+
+fn query_relation_one_batch[U](mut conn Connection, keys []Primitive, mode RelationLoadMode, paths [][]string, _ U) !RelationBatch[U] {
+	mut qb := new_relation_query[U](conn, mode, paths)!
+	primary := find_save_primary_field_name(qb.meta) or { return RelationBatch[U]{} }
+	mut converted := []Primitive{cap: keys.len}
+	mut originals := map[string]string{}
+	for key in keys {
+		field_key := primitive_for_field[U](key, primary)
+		converted << field_key
+		originals[relation_key(field_key)] = relation_key(key)
+	}
+	batch := query_relation_batch[U](mut conn, converted, primary, mode, paths, $zero(U))!
+	return regroup_relation_batch(batch, originals)
+}
+
+fn query_relation_one_optional_batch[U](mut conn Connection, keys []Primitive, mode RelationLoadMode, paths [][]string, _ ?U) !RelationBatch[U] {
+	return query_relation_one_batch[U](mut conn, keys, mode, paths, $zero(U))!
+}
+
+// load_relations loads the requested relationships of all rows, one batched
+// query per relationship and level instead of one query per row.
+fn load_relations[T](mut rows []T, raw_rows [][]Primitive, qb &QueryBuilder[T], mode RelationLoadMode, paths [][]string) ! {
+	if rows.len == 0 || raw_rows.len == 0 {
+		return
+	}
+	mut conn := qb.conn
+	$for field in T.fields {
+		$if field.unaliased_typ is time.Time || field.unaliased_typ is ?time.Time {
+		} $else $if field.is_array || field.is_struct {
+			field_type_name := typeof(field).name
+			if relation_should_load(mode, paths, field.name) {
+				child_paths := include_child_paths(paths, field.name)
+				$if field.unaliased_typ is $array {
+					fkey := orm_field_fkey(field.attrs)
+					if fkey.len > 0 {
+						mut values := []Primitive{cap: raw_rows.len}
+						for raw_row in raw_rows {
+							values << qb.selected_primary_value(raw_row) or {
+								Primitive(Null{})
+							}
+						}
+						keys := distinct_relation_keys(values)
+						batch := query_relation_array_batch(mut conn, keys, fkey, mode,
+							child_paths, rows[0].$(field.name))!
+						for i, raw_row in raw_rows {
+							key := qb.selected_primary_value(raw_row) or {
+								Primitive(Null{})
+							}
+							if group := batch.grouped[relation_key(key)] {
+								rows[i].$(field.name) = group
+							}
+						}
+					}
+				} $else $if field.typ is $option {
+					$if field.is_array {
+						fkey := orm_field_fkey(field.attrs)
+						if fkey.len > 0 {
+							mut values := []Primitive{cap: raw_rows.len}
+							for raw_row in raw_rows {
+								values << qb.selected_primary_value(raw_row) or {
+									Primitive(Null{})
+								}
+							}
+							keys := distinct_relation_keys(values)
+							batch := query_relation_optional_array_batch(mut conn, keys, fkey,
+								mode, child_paths, rows[0].$(field.name))!
+							for i, raw_row in raw_rows {
+								key := qb.selected_primary_value(raw_row) or {
+									Primitive(Null{})
+								}
+								if group := batch.grouped[relation_key(key)] {
+									rows[i].$(field.name) = group
+								}
+							}
+						}
+					}
+					if !field.is_array && field.is_struct && !orm_type_name_is_time(field_type_name) {
+						mm := qb.meta.filter(it.name == field.name)
+						if mm.len != 0 {
+							index := qb.config.fields.index(sql_field_name(mm[0]))
+							if index >= 0 {
+								keys := relation_lookup_keys(raw_rows, index)
+								batch := query_relation_one_optional_batch(mut conn, keys,
+									mode, child_paths, rows[0].$(field.name))!
+								for i, raw_row in raw_rows {
+									if value := relation_lookup_key(raw_row, index) {
+										if group := batch.grouped[relation_key(value)] {
+											if group.len > 0 {
+												rows[i].$(field.name) = group[0]
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				} $else $if field.unaliased_typ is $struct {
+					if !orm_type_name_is_time(field_type_name) {
+						mm := qb.meta.filter(it.name == field.name)
+						if mm.len != 0 {
+							index := qb.config.fields.index(sql_field_name(mm[0]))
+							if index >= 0 {
+								keys := relation_lookup_keys(raw_rows, index)
+								batch := query_relation_one_batch(mut conn, keys, mode,
+									child_paths, rows[0].$(field.name))!
+								for i, raw_row in raw_rows {
+									if value := relation_lookup_key(raw_row, index) {
+										if group := batch.grouped[relation_key(value)] {
+											if group.len > 0 {
+												rows[i].$(field.name) = group[0]
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 }
 
-fn query_relation_array_like[U](mut conn Connection, key Primitive, fkey string, _ []U) ![]U {
-	return query_relation_array[U](mut conn, key, fkey)
-}
-
-fn query_relation_array_from_optional[U](mut conn Connection, key Primitive, fkey string, _ ?[]U) ![]U {
-	return query_relation_array[U](mut conn, key, fkey)!
-}
-
-fn query_relation_optional_array_like[U](mut conn Connection, key Primitive, fkey string, value ?U) !U {
-	$if U is $array {
-		return query_relation_array_from_optional(mut conn, key, fkey, value)!
+// orm_type_has_child_relations reports whether `T` has array relation fields (`@[fkey]`).
+fn orm_type_has_child_relations[T]() bool {
+	$for field in T.fields {
+		$if field.unaliased_typ is $array {
+			if orm_field_fkey(field.attrs).len > 0 {
+				return true
+			}
+		} $else $if field.typ is $option {
+			if orm_type_name_is_optional_array(typeof(field).name)
+				&& orm_field_fkey(field.attrs).len > 0 {
+				return true
+			}
+		}
 	}
-	return U{}
+	return false
 }
 
 fn insert_relation_one[U](mut conn Connection, value U, initialized_fields []string) !Primitive {
-	mut qb := new_query[U](conn)
+	mut qb := new_query_internal[U](conn)
 	return qb.insert_value_with_fields(value, initialized_fields)!
 }
 
@@ -2321,12 +2679,20 @@ fn insert_optional_relation_one[U](mut conn Connection, value ?U, initialized_fi
 }
 
 fn insert_relation_array[U](mut conn Connection, values []U, key Primitive, fkey string) ! {
+	if values.len == 0 {
+		return
+	}
 	field_key := primitive_for_field[U](key, fkey)
+	mut children := []U{cap: values.len}
 	for value in values {
 		mut child := value
 		set_field_from_primitive[U](mut child, fkey, field_key)
-		_ = insert_relation_one[U](mut conn, child, []string{})!
+		children << child
 	}
+	// insert_many_values batches the children into one INSERT when they have no
+	// serial/default fields that need per-row handling, and falls back per row otherwise.
+	mut qb := new_query_internal[U](conn)
+	_ = qb.insert_many_values(children)!
 }
 
 fn insert_optional_relation_array_values[U](mut conn Connection, values ?[]U, key Primitive, fkey string) ! {
@@ -2396,6 +2762,50 @@ fn (qb &QueryBuilder[T]) insert_child_relations(value T, key Primitive, initiali
 fn (qb_ &QueryBuilder[T]) insert_value_with_fields(value T, initialized_fields []string) !Primitive {
 	mut qb := unsafe { qb_ }
 	qb.prepare()!
+	mut conn := qb.conn
+	if conn is TransactionalConnection && can_begin_insert_transaction(conn) {
+		mut tx_conn := conn as TransactionalConnection
+		// The parent row and all child rows share one transaction: a failing
+		// child cannot leave an orphan parent behind, and the whole tree pays
+		// for one commit instead of one per statement.
+		// A `Tx` is not a `TransactionalConnection`, so an insert that already
+		// runs inside `sql tx { ... }` keeps using the caller's transaction.
+		mut tx := begin(mut tx_conn)!
+		original_conn := qb.conn
+		qb.conn = tx
+		key := qb.insert_value_with_fields_unwrapped(value, initialized_fields) or {
+			qb.conn = original_conn
+			tx.rollback() or {}
+			return err
+		}
+		qb.conn = original_conn
+		tx.commit() or {
+			commit_err := err
+			if tx.is_active() {
+				tx.rollback() or {}
+			}
+			return commit_err
+		}
+		return key
+	}
+	return qb.insert_value_with_fields_unwrapped(value, initialized_fields)!
+}
+
+// can_begin_insert_transaction reports whether an insert may open its own transaction
+// on `conn`: only when the driver reports that no transaction is open. A transaction
+// opened with the driver's own API (`db.begin()`, `exec('BEGIN')`) must not get a nested
+// BEGIN: SQLite rejects it, PostgreSQL and MySQL would commit the outer transaction early.
+fn can_begin_insert_transaction(conn Connection) bool {
+	if conn is TransactionStateConnection {
+		return !conn.orm_in_transaction()
+	}
+	return false
+}
+
+// insert_value_with_fields_unwrapped inserts a parent row and its child rows
+// without opening a transaction of its own.
+fn (qb_ &QueryBuilder[T]) insert_value_with_fields_unwrapped(value T, initialized_fields []string) !Primitive {
+	mut qb := unsafe { qb_ }
 	data := qb.fill_insert_data_with_fields(value, initialized_fields)!
 	qb.conn.insert(qb.config.table, data)!
 	key := qb.inserted_primary_value(value, data)
@@ -2651,7 +3061,7 @@ fn fill_data_with_struct[T](value T, meta []TableField) QueryData {
 	return qb
 }
 
-// update update record(s) in the database
+// update updates records, rejecting assignments to immutable fields.
 pub fn (qb_ &QueryBuilder[T]) update() !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
 	defer {
@@ -2661,18 +3071,23 @@ pub fn (qb_ &QueryBuilder[T]) update() !&QueryBuilder[T] {
 	if qb.data.fields.len == 0 {
 		return error('${@FN}(): `update` need at least one `set` clause')
 	}
+	validate_update_fields[T](qb.meta, qb.data.fields)!
 	qb.conn.update(qb.config.table, qb.data, qb.where)!
 	return qb
 }
 
 // update_many updates multiple records by a key field, using batch CASE WHEN for efficiency.
 // key_field is the column used to match rows (e.g. 'id').
-// field_names selects which columns to update; if empty, all struct fields except key_field are updated.
+// field_names selects columns to update; immutable fields are rejected.
+// If empty, all mapped fields except key_field and immutable fields are updated.
 pub fn update_many[T](mut conn Connection, values []T, key_field string, field_names ...string) ! {
 	if values.len == 0 {
 		return error('${@FN}(): need at least one record')
 	}
-	mut qb := new_query[T](conn)
+	mut qb := new_query_internal[T](conn)
+	key_name := qb.v_sql_field_name(key_field)
+	selected_fields := field_names.map(qb.v_sql_field_name(it))
+	validate_update_fields[T](qb.meta, selected_fields)!
 
 	// Build the field list from the first value
 	first := fill_data_with_struct[T](values[0], qb.meta)
@@ -2681,9 +3096,10 @@ pub fn update_many[T](mut conn Connection, values []T, key_field string, field_n
 	mut value_indexes := []int{}
 
 	for i, field in first.fields {
-		if field == key_field {
+		if field == key_name {
 			key_index = i
-		} else if field_names.len == 0 || field in field_names {
+		} else if (selected_fields.len == 0 || field in selected_fields)
+			&& orm_immutable_field(qb.meta, field) == none {
 			value_fields << field
 			value_indexes << i
 		}
@@ -2700,7 +3116,7 @@ pub fn update_many[T](mut conn Connection, values []T, key_field string, field_n
 	mut update_data := QueryData{
 		fields:     value_fields
 		batch_rows: values.len
-		batch_key:  key_field
+		batch_key:  key_name
 	}
 
 	// Build data: per value_field, per row: [key_value, value_field_value]
@@ -2726,7 +3142,7 @@ pub fn update_many[T](mut conn Connection, values []T, key_field string, field_n
 	}
 
 	mut where_data := QueryData{
-		fields: [key_field]
+		fields: [key_name]
 		data:   [Primitive(key_values)]
 		kinds:  [.in]
 	}
@@ -2770,4 +3186,146 @@ pub fn (qb_ &QueryBuilder[T]) last_id() int {
 	mut qb := unsafe { qb_ }
 	qb.reset()
 	return qb.conn.last_id()
+}
+
+fn relation_field_name[T](name string) string {
+	$for field in T.fields {
+		if field.name == name {
+			return name
+		}
+	}
+	$for field in T.fields {
+		if orm_field_sql_name(field.attrs, field.name) == name {
+			return field.name
+		}
+	}
+	return name
+}
+
+fn relation_should_load(mode RelationLoadMode, paths [][]string, field string) bool {
+	return mode == .implicit || paths.any(it.len > 0 && it[0] == field)
+}
+
+fn include_child_paths(paths [][]string, field string) [][]string {
+	mut children := [][]string{}
+	for path in paths {
+		if path.len > 1 && path[0] == field {
+			children << path[1..]
+		}
+	}
+	return children
+}
+
+fn canonical_include_path[T](path []string) ![]string {
+	if path.len == 0 {
+		return []string{}
+	}
+	meta := struct_meta[T]()
+	table := table_from_struct[T](meta)
+	relation := relation_field_name[T](path[0])
+	if !meta.any(it.name == relation) {
+		return error('include: field `${path[0]}` does not exist on `${table.name}`')
+	}
+	empty := $zero(T)
+	$for field in T.fields {
+		if field.name == relation && !field.is_embed {
+			mut children := []string{}
+			field_type_name := typeof(field).name
+			$if field.unaliased_typ is $array {
+				fkey := orm_field_fkey(field.attrs)
+				if fkey.len == 0 {
+					return error('include: field `${relation}` is not a `@[fkey]` relationship')
+				}
+				_ := find_save_primary_field_name(meta) or {
+					return error('include: table `${table.name}` requires a `@[primary]` or `id` field')
+				}
+				children = canonical_include_array(path[1..], fkey, empty.$(field.name))!
+			} $else $if field.typ is $option {
+				if orm_type_name_is_optional_array(field_type_name) {
+					fkey := orm_field_fkey(field.attrs)
+					if fkey.len == 0 {
+						return error('include: field `${relation}` is not a `@[fkey]` relationship')
+					}
+					_ := find_save_primary_field_name(meta) or {
+						return error('include: table `${table.name}` requires a `@[primary]` or `id` field')
+					}
+					children = canonical_include_optional(path[1..], fkey, empty.$(field.name))!
+				} else if field.is_struct && !orm_type_name_is_time(field_type_name) {
+					children = canonical_include_optional(path[1..], '', empty.$(field.name))!
+				} else {
+					return error('include: field `${relation}` is not a relationship')
+				}
+			} $else $if field.unaliased_typ is time.Time {
+				return error('include: field `${relation}` is not a relationship')
+			} $else $if field.unaliased_typ is $struct {
+				children = canonical_include_one(path[1..], empty.$(field.name))!
+			} $else {
+				return error('include: field `${relation}` is not a `@[fkey]` relationship')
+			}
+			mut result := [relation]
+			result << children
+			return result
+		}
+	}
+	return error('include: field `${path[0]}` is not a relationship')
+}
+
+fn canonical_include_array[U](path []string, fkey string, _ []U) ![]string {
+	meta := struct_meta[U]()
+	if !meta.any((it.name == fkey || sql_field_name(it) == fkey) && !it.is_arr) {
+		return error('include: foreign key `${fkey}` does not exist on `${table_from_struct[U](meta).name}`')
+	}
+	return canonical_include_path[U](path)
+}
+
+fn canonical_include_one[U](path []string, _ U) ![]string {
+	meta := struct_meta[U]()
+	_ := find_save_primary_field_name(meta) or {
+		return error('include: table `${table_from_struct[U](meta).name}` requires a `@[primary]` or `id` field')
+	}
+	return canonical_include_path[U](path)
+}
+
+fn canonical_include_optional[U](path []string, fkey string, _ ?U) ![]string {
+	$if U is $array {
+		return canonical_include_array(path, fkey, $zero(U))
+	} $else $if U is $struct {
+		return canonical_include_one(path, $zero(U))
+	}
+	return error('include: invalid optional relationship')
+}
+
+// Fetch lookup keys omitted by select without exposing them as selected scalar fields.
+fn (qb_ &QueryBuilder[T]) ensure_keys_for_includes() ! {
+	mut qb := unsafe { qb_ }
+	ensure_keys_for_includes_state(qb.include_paths, qb.meta, mut qb.config, mut qb.hydration_fields)!
+}
+
+// ensure_keys_for_includes_state is shared by all models; it only touches runtime state.
+fn ensure_keys_for_includes_state(include_paths [][]string, meta []TableField, mut config SelectConfig, mut hydration_fields []string) ! {
+	if include_paths.len == 0 || config.fields.len == 0 {
+		return
+	}
+	for path in include_paths {
+		for field in meta {
+			if field.name != path[0] {
+				continue
+			}
+			key := if field.is_arr {
+				find_save_primary_field_name(meta) or {
+					return error('include: missing primary key')
+				}
+			} else {
+				sql_field_name(field)
+			}
+			if key in config.fields {
+				continue
+			}
+			if config.has_distinct {
+				return error('include with `distinct` requires selecting the relationship key `${key}`')
+			}
+			config.fields << key
+			hydration_fields << key
+		}
+	}
 }

@@ -109,7 +109,7 @@ fn test_encode_user() {
 		last_name:     'Johnson'
 		is_registered: true
 		typ:           0
-		pets:          'foo'
+		pets:          '"foo"'
 	}
 	expected := '{"age":10,"nums":[1,2,3],"lastName":"Johnson","IsRegistered":true,"type":0,"pet_animals":"foo"}'
 	out := json.encode[User](usr)
@@ -141,7 +141,7 @@ fn test_bad_raw_json_field() {
 }
 
 fn test_encode_map() {
-	expected := '{"one":1,"two":2,"three":3,"four":4}'
+	expected := '{"four":4,"one":1,"three":3,"two":2}'
 	numbers := {
 		'one':   json.Any(1)
 		'two':   json.Any(2)
@@ -300,7 +300,7 @@ mut:
 }
 
 fn test_nested_type() {
-	data_expected := '{"countries":[{"cities":[{"name":"London"},{"name":"Manchester"}],"name":"UK"},{"cities":[{"name":"Donlon"},{"name":"Termanches"}],"name":"KU"}],"users":{"Foo":{"age":10,"nums":[1,2,3],"lastName":"Johnson","IsRegistered":true,"type":0,"pet_animals":"little foo"},"Boo":{"age":20,"nums":[5,3,1],"lastName":"Smith","IsRegistered":false,"type":4,"pet_animals":"little boo"}},"extra":{"2":{"n1":2,"n2":4,"n3":8,"n4":16},"3":{"n1":3,"n2":9,"n3":27,"n4":81}}}'
+	data_expected := '{"countries":[{"cities":[{"name":"London"},{"name":"Manchester"}],"name":"UK"},{"cities":[{"name":"Donlon"},{"name":"Termanches"}],"name":"KU"}],"users":{"Boo":{"age":20,"nums":[5,3,1],"lastName":"Smith","IsRegistered":false,"type":4,"pet_animals":"little boo"},"Foo":{"age":10,"nums":[1,2,3],"lastName":"Johnson","IsRegistered":true,"type":0,"pet_animals":"little foo"}},"extra":{"2":{"n1":2,"n2":4,"n3":8,"n4":16},"3":{"n1":3,"n2":9,"n3":27,"n4":81}}}'
 	data := Data{
 		countries: [
 			Country{
@@ -319,7 +319,7 @@ fn test_nested_type() {
 				last_name:     'Johnson'
 				is_registered: true
 				typ:           0
-				pets:          'little foo'
+				pets:          '"little foo"'
 			}
 			'Boo': User{
 				age:           20
@@ -327,7 +327,7 @@ fn test_nested_type() {
 				last_name:     'Smith'
 				is_registered: false
 				typ:           4
-				pets:          'little boo'
+				pets:          '"little boo"'
 			}
 		}
 		extra:     {
@@ -445,4 +445,101 @@ fn create_game_packet(data &GamePacketData) string {
 fn test_encode_sumtype_defined_ahead() {
 	ret := create_game_packet(&GamePacketData(GPScale{}))
 	assert ret == '{"value":0,"_type":"GPScale"}'
+}
+
+struct Mount {
+	size u64
+}
+
+fn test_decode_u64() {
+	data := '{"size": 10737418240}'
+	m := json.decode[Mount](data)!
+	assert m.size == 10737418240
+}
+
+pub struct Comment {
+pub mut:
+	id      string
+	comment string
+}
+
+pub struct Task {
+mut:
+	description    string
+	id             int
+	total_comments int
+	file_name      string    @[skip]
+	comments       []Comment @[skip]
+}
+
+fn test_skip_fields_should_be_initialised_by_json_decode() {
+	data := '{"total_comments": 55, "id": 123}'
+	mut task := json.decode[Task](data)!
+	assert task.id == 123
+	assert task.total_comments == 55
+	assert task.comments == []
+}
+
+//
+
+struct DbConfig {
+	host   string
+	dbname string
+	user   string
+}
+
+fn test_decode_error_message_should_have_enough_context_empty() {
+	json.decode[DbConfig]('') or {
+		if err is json.JsonDecodeError {
+			assert err.line == 1
+			assert err.character == 1
+			assert err.message == 'empty string'
+		}
+		return
+	}
+	assert false
+}
+
+fn test_decode_error_message_should_have_enough_context_just_brace() {
+	json.decode[DbConfig]('{') or {
+		if err is json.JsonDecodeError {
+			assert err.line == 1
+			assert err.character == 1
+			assert err.message == 'Syntax: EOF: expected object end'
+		}
+		return
+	}
+	assert false
+}
+
+fn test_decode_error_message_should_have_enough_context_trailing_comma_at_end() {
+	txt := '{
+    "host": "localhost",
+    "dbname": "alex",
+    "user": "alex",
+}'
+
+	json.decode[DbConfig](txt) or {
+		if err is json.JsonDecodeError {
+			assert err.line == 5
+			assert err.character == 1
+			assert err.message == 'Syntax: Cannot use `,`, before `}`'
+		}
+
+		return
+	}
+	assert false
+}
+
+fn test_decode_error_message_should_have_enough_context_in_the_middle() {
+	txt := '{"host": "localhost", "dbname": "alex" "user": "alex", "port": "1234"}'
+	json.decode[DbConfig](txt) or {
+		if err is json.JsonDecodeError {
+			assert err.line == 1
+			assert err.character == 40
+			assert err.message == 'Syntax: invalid value. Unexpected character after string end'
+		}
+		return
+	}
+	assert false
 }

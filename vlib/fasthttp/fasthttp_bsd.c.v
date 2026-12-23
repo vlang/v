@@ -5,26 +5,47 @@ import sync.stdatomic
 import time
 
 #include <errno.h>
+
 #include <fcntl.h>
+
 #include <sys/event.h>
+
 #include <sys/stat.h>
+
 #include <sys/types.h>
+
 #include <sys/socket.h>
+
 #include <sys/uio.h>
+
 #include <netinet/in.h>
+
 #include <netinet/tcp.h>
+
 #include <signal.h>
 
+#include <string.h>
+
 fn C.socket(domain i32, typ i32, protocol i32) i32
+
 fn C.bind(sockfd i32, addr voidptr, addrlen u32) i32
-fn C.send(__fd i32, __buf voidptr, __n usize, __flags i32) i32
-fn C.recv(__fd i32, __buf voidptr, __n usize, __flags i32) i32
+
+fn C.send(__fd i32, __buf voidptr, __n uint, __flags i32) i32
+
+fn C.recv(__fd i32, __buf voidptr, __n uint, __flags i32) i32
+
 fn C.setsockopt(__fd i32, __level i32, __optname i32, __optval voidptr, __optlen u32) i32
+
 fn C.listen(__fd i32, __n i32) i32
+
 fn C.perror(s &u8)
+
 fn C.close(fd i32) i32
+
 fn C.htons(__hostshort u16) u16
+
 fn C.fcntl(fd i32, cmd i32, arg ...voidptr) i32
+
 fn C.signal(sig int, handler voidptr) voidptr
 
 const buf_size = max_connection_size
@@ -42,7 +63,9 @@ const bsd_thread_pool_size = if max_thread_pool_size < 2 { 2 } else { max_thread
 const send_flags = $if openbsd { int(C.MSG_NOSIGNAL) } $else { 0 }
 
 fn C.kevent(kq i32, changelist &C.kevent, nchanges i32, eventlist &C.kevent, nevents i32, timeout &C.timespec) i32
+
 fn C.kqueue() i32
+
 fn C.fstat(fd i32, buf &C.stat) i32
 
 // send_file_bytes has three implementations across BSD-family OSes:
@@ -68,6 +91,7 @@ fn send_file_bytes(file_fd i32, sock_fd i32, offset i64, nbytes i64) (int, i64) 
 		ret := C.sendfile(file_fd, sock_fd, offset, &len, unsafe { nil }, 0)
 		return int(ret), len
 	} $else $if openbsd {
+
 		// No sendfile(2) on OpenBSD; pread into a stack buffer, then send.
 		// Cap one call at sendfile_fallback_buf_size so we don't starve
 		// other connections in the kqueue loop.
@@ -76,21 +100,21 @@ fn send_file_bytes(file_fd i32, sock_fd i32, offset i64, nbytes i64) (int, i64) 
 		if want > sendfile_fallback_buf_size {
 			want = sendfile_fallback_buf_size
 		}
-		nread := C.pread(file_fd, &buf[0], usize(want), offset)
+		nread := C.pread(file_fd, &buf[0], uint(want), offset)
 		if nread <= 0 {
 			// nread == 0 is EOF (shouldn't happen given write_pos < file_len
 			// guards in send_pending, but treat it as an error to close the
 			// connection); nread < 0 propagates errno for EAGAIN handling.
 			return -1, i64(0)
 		}
-		nsent := C.send(sock_fd, &buf[0], usize(nread), send_flags)
+		nsent := C.send(sock_fd, &buf[0], uint(nread), send_flags)
 		if nsent < 0 {
 			return -1, i64(0)
 		}
 		return 0, i64(nsent)
 	} $else {
 		mut sbytes := i64(0)
-		ret := C.sendfile(file_fd, sock_fd, offset, usize(nbytes), unsafe { nil }, &sbytes, 0)
+		ret := C.sendfile(file_fd, sock_fd, offset, uint(nbytes), unsafe { nil }, &sbytes, 0)
 		return int(ret), sbytes
 	}
 }
@@ -99,11 +123,13 @@ $if macos {
 	// int sendfile(int fd, int s, off_t offset, off_t *len, struct sf_hdtr *hdtr, int flags);
 	fn C.sendfile(fd i32, s i32, offset i64, len &i64, hdtr voidptr, flags i32) i32
 } $else $if openbsd {
+
 	// ssize_t pread(int fd, void *buf, size_t nbyte, off_t offset);
-	fn C.pread(fd i32, buf voidptr, nbyte usize, offset i64) isize
+	fn C.pread(fd i32, buf voidptr, nbyte uint, offset i64) C.ptrdiff_t
 } $else {
+
 	// int sendfile(int fd, int s, off_t offset, size_t nbytes, struct sf_hdtr *hdtr, off_t *sbytes, int flags);
-	fn C.sendfile(fd i32, s i32, offset i64, nbytes usize, hdtr voidptr, sbytes &i64, flags i32) i32
+	fn C.sendfile(fd i32, s i32, offset i64, nbytes uint, hdtr voidptr, sbytes &i64, flags i32) i32
 }
 
 struct C.kevent {
@@ -111,12 +137,12 @@ struct C.kevent {
 	filter i16
 	flags  u16
 	fflags u32
-	data   isize
+	data   int
 	udata  voidptr
 }
 
 // Helper to set fields of a kevent struct.
-fn ev_set(mut ev C.kevent, ident u64, filter i16, flags u16, fflags u32, data isize, udata voidptr) {
+fn ev_set(mut ev C.kevent, ident u64, filter i16, flags u16, fflags u32, data int, udata voidptr) {
 	ev.ident = ident
 	ev.filter = filter
 	ev.flags = flags
@@ -131,11 +157,13 @@ struct Conn {
 mut:
 	read_buf       [buf_size]u8
 	read_len       int
-	read_extra     []u8 // dynamic overflow buffer for large requests (e.g. chunked uploads)
-	write_buf      []u8
+	read_extra     []u8 = []u8{} // dynamic overflow buffer for large requests (e.g. chunked uploads)
+	write_buf      []u8 = []u8{}
 	write_pos      int
 	request_active bool
-	read_start     i64 // monotonic timestamp (in microseconds) when first data was received
+	read_start     i64 // monotonic timestamp when request data was last received
+	write_start    i64 // monotonic timestamp while a response is blocked on the socket
+	read_eof       bool
 
 	// Sendfile state
 	file_fd       int = -1
@@ -144,6 +172,33 @@ mut:
 	should_close  bool
 	request_arena voidptr
 	worker_state  voidptr // this worker thread's make_state value (nil if unset)
+	retired       &RetiredConns = unsafe { nil }
+}
+
+// Kqueue can return read and write notifications for the same connection in one
+// batch. Closed connection objects are therefore retired until every event in
+// that batch has been inspected, instead of freeing event.udata immediately.
+@[heap]
+struct RetiredConns {
+mut:
+	items []voidptr
+}
+
+fn (mut retired RetiredConns) free_all() {
+	for c_ptr in retired.items {
+		unsafe { free(c_ptr) }
+	}
+	retired.items.clear()
+}
+
+fn retire_conn(mut c Conn, c_ptr voidptr) {
+	if c.retired == unsafe { nil } {
+		// Unit tests that construct a Conn outside the event loop do not need batch
+		// lifetime protection.
+		unsafe { free(c_ptr) }
+		return
+	}
+	c.retired.items << c_ptr
 }
 
 fn (mut c Conn) free_write_buf() {
@@ -165,8 +220,10 @@ fn (mut c Conn) free_request_arena() {
 pub struct Server {
 pub mut:
 	family                  net.AddrFamily = .ip6
+	host                    string
 	port                    int
 	max_request_buffer_size int = 8192
+	max_request_body_size   int = default_max_request_body_size
 	timeout_in_seconds      int = 30
 	socket_fd               int = -1
 	poll_fd                 int = -1 // kqueue fd
@@ -185,6 +242,12 @@ mut:
 
 // new_server creates and initializes a new Server instance.
 pub fn new_server(config ServerConfig) !&Server {
+	if config.max_request_buffer_size <= 0 {
+		return error('max_request_buffer_size must be greater than 0')
+	}
+	if config.max_request_body_size < 0 {
+		return error('max_request_body_size must not be negative')
+	}
 	has_handler := config.handler != unsafe { nil }
 	has_append := config.append_handler != unsafe { nil }
 	if !has_handler && !has_append {
@@ -195,8 +258,10 @@ pub fn new_server(config ServerConfig) !&Server {
 	}
 	mut server := &Server{
 		family:                  config.family
+		host:                    config.host
 		port:                    config.port
 		max_request_buffer_size: config.max_request_buffer_size
+		max_request_body_size:   config.max_request_body_size
 		timeout_in_seconds:      config.timeout_in_seconds
 		user_data:               config.user_data
 		request_handler:         config.handler
@@ -224,13 +289,13 @@ fn set_nonblocking(fd int) {
 
 fn add_event(kq int, ident u64, filter i16, flags u16, udata voidptr) int {
 	mut ev := C.kevent{}
-	ev_set(mut &ev, ident, filter, flags, u32(0), isize(0), udata)
+	ev_set(mut &ev, ident, filter, flags, u32(0), int(0), udata)
 	return C.kevent(kq, &ev, 1, unsafe { nil }, 0, unsafe { nil })
 }
 
 fn delete_event(kq int, ident u64, filter i16, udata voidptr) {
 	mut ev := C.kevent{}
-	ev_set(mut &ev, ident, filter, u16(C.EV_DELETE), u32(0), isize(0), udata)
+	ev_set(mut &ev, ident, filter, u16(C.EV_DELETE), u32(0), int(0), udata)
 	C.kevent(kq, &ev, 1, unsafe { nil }, 0, unsafe { nil })
 }
 
@@ -253,7 +318,17 @@ fn close_conn(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidptr
 		C.close(c.file_fd)
 		c.file_fd = -1
 	}
-	unsafe { free(c_ptr) }
+	retire_conn(mut c, c_ptr)
+}
+
+// refresh_write_deadline restarts the write timeout of a response that is
+// waiting for socket space, after the peer accepted more of it. The timeout
+// limits how long the peer may stop reading, not the length of a transfer:
+// a large body or a reactor thread busy with other requests can take longer.
+fn (mut c Conn) refresh_write_deadline() {
+	if c.write_start > 0 {
+		c.write_start = time.sys_mono_now()
+	}
 }
 
 fn send_pending(c_ptr voidptr) bool {
@@ -266,6 +341,7 @@ fn send_pending(c_ptr voidptr) bool {
 		sent := C.send(c.fd, write_ptr, remaining, send_flags)
 		if sent > 0 {
 			c.write_pos += int(sent)
+			c.refresh_write_deadline()
 		}
 		if sent < 0 {
 			if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK {
@@ -282,6 +358,7 @@ fn send_pending(c_ptr voidptr) bool {
 		ret, sent := send_file_bytes(c.file_fd, c.fd, c.file_pos, remaining)
 		if sent > 0 {
 			c.file_pos += sent
+			c.refresh_write_deadline()
 		}
 		if ret == -1 {
 			if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK {
@@ -336,20 +413,27 @@ fn complete_response(server &Server, kq int, c_ptr voidptr, mut clients map[int]
 	c.free_write_buf()
 	c.free_request_arena()
 	c.write_pos = 0
-	c.read_len = 0
-	if c.read_extra.cap > 0 {
-		unsafe { c.read_extra.free() }
-		c.read_extra = []u8{}
+	c.write_start = 0
+	c.should_close = false
+	if c.total_read_len() > 0 {
+		dispatch_buffered_request(server, kq, c_ptr, mut clients)
+		return
+	}
+	if c.read_eof {
+		close_conn(server, kq, c_ptr, mut clients)
+		return
 	}
 	c.read_start = 0
-	c.should_close = false
 	add_event(kq, u64(c.fd), i16(C.EVFILT_READ), u16(C.EV_ADD | C.EV_ENABLE | C.EV_CLEAR), c)
 }
 
 // process_request handles a complete HTTP request: decodes, calls the handler,
 // sends the response (or handles takeover/sendfile).
-fn process_request(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidptr) {
+fn process_request(server &Server, kq int, c_ptr voidptr, frame_total int, mut clients map[int]voidptr) {
 	mut c := unsafe { &Conn(c_ptr) }
+	// A connection owns at most one response. Disable further reads until this
+	// response has drained; already-buffered pipelined bytes are handled serially.
+	add_event(kq, u64(c.fd), i16(C.EVFILT_READ), u16(C.EV_DISABLE), c)
 	// The append handler manages its own -prealloc scope (it writes into a buffer
 	// it owns); only the legacy return-a-response path uses the reactor arena.
 	using_append := server.append_handler != unsafe { nil }
@@ -360,26 +444,9 @@ fn process_request(server &Server, kq int, c_ptr voidptr, mut clients map[int]vo
 		}
 	}
 
-	mut req_buf := c.get_full_request_data()
-	if c.read_extra.cap > 0 {
-		unsafe { c.read_extra.free() }
-		c.read_extra = []u8{}
-	}
-
-	// Frame the request to its exact declared length (RFC 9112 §6), mirroring the
-	// Linux reactor's `buf_view(read_buf, pos, total)`: the body is trimmed to
-	// Content-Length so `decoded.body` sees exactly the declared bytes, not any
-	// surplus the peer sent (which would otherwise be mis-attributed to this
-	// request — a request-smuggling gap). BSD serves one request per read, so a
-	// trailing pipelined request is dropped; a valid `total` here is <= req_buf.len
-	// because has_complete_body already gated on it. On a framing sentinel (< 0)
-	// the buffer is left intact and decode_http_request handles the error path.
-	frame_total := frame_request_length_lim_idx(req_buf, server.max_request_buffer_size, 0)
-	if frame_total >= 0 && frame_total < req_buf.len {
-		// Reslice in place (no copy): req_buf is a freshly-owned buffer and only its
-		// prefix is handed to decode_http_request, so trimming the length is safe.
-		req_buf = unsafe { req_buf[..frame_total] }
-	}
+	full_data := c.get_full_request_data()
+	req_buf := unsafe { full_data[..frame_total] }
+	c.consume_read_prefix(full_data, frame_total)
 
 	mut decoded := decode_http_request(req_buf) or {
 		send_bad_request(c.fd)
@@ -390,7 +457,7 @@ fn process_request(server &Server, kq int, c_ptr voidptr, mut clients map[int]vo
 	server.begin_request()
 	c.request_active = true
 	decoded.client_conn_fd = c.fd
-	decoded.client_conn_handle = usize(c.fd)
+	decoded.client_conn_handle = uint(c.fd)
 	decoded.user_data = server.user_data
 	decoded.worker_state = c.worker_state
 
@@ -437,14 +504,14 @@ fn process_request(server &Server, kq int, c_ptr voidptr, mut clients map[int]vo
 			}
 			resp.free_owned_content()
 			resp.abandon_request_arena_current_thread()
-			unsafe { free(c_ptr) }
+			if c.read_extra.cap > 0 {
+				unsafe { c.read_extra.free() }
+			}
+			retire_conn(mut c, c_ptr)
 			return
 		}
 		.reusable {
 			set_nonblocking(c.fd)
-			c.read_len = 0
-			c.read_extra.clear()
-			c.read_start = 0
 			if c.request_active {
 				server.end_request()
 				c.request_active = false
@@ -453,13 +520,19 @@ fn process_request(server &Server, kq int, c_ptr voidptr, mut clients map[int]vo
 			resp.end_request_arena_current_thread()
 			if server.is_shutting_down() || resp.should_close {
 				close_conn(server, kq, c_ptr, mut clients)
+			} else if c.total_read_len() > 0 {
+				dispatch_buffered_request(server, kq, c_ptr, mut clients)
+			} else if c.read_eof {
+				close_conn(server, kq, c_ptr, mut clients)
+			} else {
+				add_event(kq, u64(c.fd), i16(C.EVFILT_READ), u16(C.EV_ADD | C.EV_ENABLE | C.EV_CLEAR), c)
 			}
 			return
 		}
 		.none {}
 	}
 
-	c.should_close = resp.should_close
+	c.should_close = resp.should_close || (c.read_eof && c.total_read_len() == 0)
 	c.free_write_buf()
 	c.free_request_arena()
 	c.request_arena = resp.take_request_arena()
@@ -483,11 +556,9 @@ fn process_request(server &Server, kq int, c_ptr voidptr, mut clients map[int]vo
 	}
 
 	c.write_pos = 0
-	c.read_len = 0
-	c.read_extra.clear()
-	c.read_start = 0
 
 	if send_pending(c_ptr) {
+		c.write_start = time.sys_mono_now()
 		add_event(kq, u64(c.fd), i16(C.EVFILT_WRITE), u16(C.EV_ADD | C.EV_ENABLE | C.EV_CLEAR), c)
 		return
 	}
@@ -514,8 +585,90 @@ fn (c &Conn) get_full_request_data() []u8 {
 	return req_buf
 }
 
+// consume_read_prefix preserves any pipelined suffix after one framed request.
+fn (mut c Conn) consume_read_prefix(full_data []u8, consumed int) {
+	leftover := full_data.len - consumed
+	c.read_extra.clear()
+	if leftover <= 0 {
+		c.read_len = 0
+		c.read_start = 0
+		return
+	}
+	fixed_len := if leftover < buf_size { leftover } else { buf_size }
+	unsafe { C.memcpy(&c.read_buf[0], &full_data[consumed], uint(fixed_len)) }
+	c.read_len = fixed_len
+	if leftover > fixed_len {
+		c.read_extra << full_data[consumed + fixed_len..]
+	}
+	c.read_start = time.sys_mono_now()
+}
+
+fn send_terminal_response(server &Server, kq int, c_ptr voidptr, response []u8, mut clients map[int]voidptr) {
+	mut c := unsafe { &Conn(c_ptr) }
+	add_event(kq, u64(c.fd), i16(C.EVFILT_READ), u16(C.EV_DISABLE), c)
+	if !c.request_active {
+		server.begin_request()
+		c.request_active = true
+	}
+	c.free_write_buf()
+	c.free_request_arena()
+	c.write_buf = response.clone()
+	c.write_pos = 0
+	c.read_len = 0
+	c.read_extra.clear()
+	c.read_start = 0
+	c.should_close = true
+	if send_pending(c_ptr) {
+		c.write_start = time.sys_mono_now()
+		add_event(kq, u64(c.fd), i16(C.EVFILT_WRITE), u16(C.EV_ADD | C.EV_ENABLE | C.EV_CLEAR), c)
+		return
+	}
+	complete_response(server, kq, c_ptr, mut clients, false)
+}
+
+fn dispatch_buffered_request(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidptr) {
+	mut c := unsafe { &Conn(c_ptr) }
+	if c.request_active {
+		return
+	}
+	if c.total_read_len() == 0 {
+		if c.read_eof {
+			close_conn(server, kq, c_ptr, mut clients)
+		} else {
+			add_event(kq, u64(c.fd), i16(C.EVFILT_READ), u16(C.EV_ADD | C.EV_ENABLE | C.EV_CLEAR), c)
+		}
+		return
+	}
+	full_data := c.get_full_request_data()
+	frame_total := frame_request_length_lim_idx(full_data, server.max_request_buffer_size, server.max_request_body_size)
+	if frame_total == -1 {
+		if c.read_eof {
+			send_terminal_response(server, kq, c_ptr, tiny_bad_request_response, mut clients)
+			return
+		}
+		if server.timeout_in_seconds > 0 && c.read_start > 0 {
+			timeout_ns := i64(server.timeout_in_seconds) * 1_000_000_000
+			if time.sys_mono_now() - c.read_start >= timeout_ns {
+				send_terminal_response(server, kq, c_ptr, status_408_response, mut clients)
+				return
+			}
+		}
+		add_event(kq, u64(c.fd), i16(C.EVFILT_READ), u16(C.EV_ADD | C.EV_ENABLE | C.EV_CLEAR), c)
+		return
+	}
+	if frame_total < -1 {
+		send_terminal_response(server, kq, c_ptr, response_for_frame_error(frame_total), mut clients)
+		return
+	}
+	process_request(server, kq, c_ptr, frame_total, mut clients)
+}
+
 fn handle_read(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidptr) {
 	mut c := unsafe { &Conn(c_ptr) }
+	if c.request_active {
+		return
+	}
+	previous_total := c.total_read_len()
 
 	// Drain the socket for this kqueue notification. EV_CLEAR only rearms once
 	// all readable data has been consumed.
@@ -531,10 +684,7 @@ fn handle_read(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidpt
 				return
 			}
 			if n == 0 {
-				if c.total_read_len() == 0 {
-					close_conn(server, kq, c_ptr, mut clients)
-					return
-				}
+				c.read_eof = true
 				break
 			}
 			c.read_len += int(n)
@@ -551,10 +701,7 @@ fn handle_read(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidpt
 				return
 			}
 			if n == 0 {
-				if c.total_read_len() == 0 {
-					close_conn(server, kq, c_ptr, mut clients)
-					return
-				}
+				c.read_eof = true
 				break
 			}
 			c.read_extra << tmp[..int(n)]
@@ -563,57 +710,22 @@ fn handle_read(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidpt
 
 	total := c.total_read_len()
 	if total == 0 {
+		if c.read_eof {
+			close_conn(server, kq, c_ptr, mut clients)
+		}
 		return
 	}
 
-	// Enforce the configured header limit without capping large request bodies.
-	mut header_end := -1
-	mut full_data := []u8{}
-	if c.read_extra.len > 0 {
-		full_data = c.get_full_request_data()
-		header_end = find_header_end_in_buf(full_data.data, full_data.len)
-	} else {
-		header_end = find_header_end_in_buf(&c.read_buf[0], c.read_len)
-	}
-	if (header_end == -1 && total >= server.max_request_buffer_size)
-		|| header_end > server.max_request_buffer_size {
-		C.send(c.fd, status_413_response.data, status_413_response.len, send_flags)
-		close_conn(server, kq, c_ptr, mut clients)
-		return
-	}
-
-	// Record when we first started receiving data for this request
-	if c.read_start == 0 {
+	// Treat the request timeout as an idle timeout. Active uploads can take longer
+	// than the configured interval as long as each read makes progress.
+	if total > previous_total {
 		c.read_start = time.sys_mono_now()
 	}
 
-	// Check if the full body has been received.
-	if c.read_extra.len > 0 {
-		if !has_complete_body(full_data.data, full_data.len) {
-			elapsed_ns := time.sys_mono_now() - c.read_start
-			timeout_ns := i64(server.timeout_in_seconds) * 1_000_000_000
-			if elapsed_ns >= timeout_ns {
-				send_request_timeout(c.fd)
-				close_conn(server, kq, c_ptr, mut clients)
-			}
-			return
-		}
-	} else if !has_complete_body(&c.read_buf[0], c.read_len) {
-		// Body not complete yet - check for timeout
-		elapsed_ns := time.sys_mono_now() - c.read_start
-		timeout_ns := i64(server.timeout_in_seconds) * 1_000_000_000
-		if elapsed_ns >= timeout_ns {
-			send_request_timeout(c.fd)
-			close_conn(server, kq, c_ptr, mut clients)
-		}
-		// Otherwise wait for more data on the next kqueue event
-		return
-	}
-
-	process_request(server, kq, c_ptr, mut clients)
+	dispatch_buffered_request(server, kq, c_ptr, mut clients)
 }
 
-fn accept_clients(kq int, listen_fd int, worker_state voidptr, mut clients map[int]voidptr) {
+fn accept_clients(kq int, listen_fd int, worker_state voidptr, retired &RetiredConns, mut clients map[int]voidptr) {
 	for _ in 0 .. accept_batch_size {
 		client_fd := C.accept(listen_fd, unsafe { nil }, unsafe { nil })
 		if client_fd < 0 {
@@ -629,17 +741,17 @@ fn accept_clients(kq int, listen_fd int, worker_state voidptr, mut clients map[i
 		// option; OpenBSD does not, and instead expects MSG_NOSIGNAL on
 		// each send(2) call (handled via the `send_flags` const above).
 		$if !openbsd {
-			nosigpipe_opt := 1
-			C.setsockopt(client_fd, C.SOL_SOCKET, C.SO_NOSIGPIPE, &nosigpipe_opt, sizeof(int))
+			nosigpipe_opt := i32(1)
+			C.setsockopt(client_fd, C.SOL_SOCKET, C.SO_NOSIGPIPE, &nosigpipe_opt, sizeof(nosigpipe_opt))
 		}
 		mut c := &Conn{
 			fd:           client_fd
 			user_data:    unsafe { nil }
 			file_fd:      -1
 			worker_state: worker_state
+			retired:      retired
 		}
-		if add_event(kq, u64(client_fd), i16(C.EVFILT_READ),
-			u16(C.EV_ADD | C.EV_ENABLE | C.EV_CLEAR), c) < 0 {
+		if add_event(kq, u64(client_fd), i16(C.EVFILT_READ), u16(C.EV_ADD | C.EV_ENABLE | C.EV_CLEAR), c) < 0 {
 			C.close(client_fd)
 			unsafe { free(c) }
 			continue
@@ -678,22 +790,21 @@ fn (mut s Server) close_pollers() {
 }
 
 fn create_server_socket(server Server) !int {
-	socket_fd := C.socket(i32(server.family), i32(net.SocketType.tcp), 0)
+	// Resolve the bind address first: the socket family must match the address
+	// family, and a configured host may resolve to a different family than
+	// server.family (e.g. an IPv4 host with the default family: .ip6).
+	addr := resolve_bind_addr(server.host, server.family, server.port)!
+	socket_fd := C.socket(i32(addr.family()), i32(net.SocketType.tcp), 0)
 	if socket_fd < 0 {
 		C.perror(c'socket')
 		return error('socket creation failed')
 	}
 
-	opt := 1
-	if C.setsockopt(socket_fd, C.SOL_SOCKET, C.SO_REUSEADDR, &opt, sizeof(int)) < 0 {
+	opt := i32(1)
+	if C.setsockopt(socket_fd, C.SOL_SOCKET, C.SO_REUSEADDR, &opt, sizeof(opt)) < 0 {
 		C.perror(c'setsockopt SO_REUSEADDR failed')
 		C.close(socket_fd)
 		return error('setsockopt SO_REUSEADDR failed')
-	}
-	addr := if server.family == .ip6 {
-		net.new_ip6(u16(server.port), [u8(0), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]!)
-	} else {
-		net.new_ip(u16(server.port), [u8(0), 0, 0, 0]!)
 	}
 	alen := addr.len()
 
@@ -714,6 +825,7 @@ fn create_server_socket(server Server) !int {
 fn process_events(server &Server, kq int, listen_fd int) {
 	mut events := [kqueue_max_events]C.kevent{}
 	mut clients := map[int]voidptr{}
+	mut retired := &RetiredConns{}
 	// Build this worker thread's lock-free per-worker state exactly once.
 	mut worker_state := voidptr(unsafe { nil })
 	if server.make_state != unsafe { nil } {
@@ -722,6 +834,7 @@ fn process_events(server &Server, kq int, listen_fd int) {
 	for {
 		if server.is_shutting_down() && server.active_request_count() == 0 {
 			close_all_conns(server, kq, mut clients)
+			retired.free_all()
 			return
 		}
 		timeout := C.timespec{
@@ -740,65 +853,76 @@ fn process_events(server &Server, kq int, listen_fd int) {
 			}
 			C.perror(c'kevent')
 			close_all_conns(server, kq, mut clients)
+			retired.free_all()
 			return
 		}
+		// Judge the idle timeouts below against the moment kqueue was polled, not
+		// against the end of this batch: a slow handler (e.g. hashing a large static
+		// file) can keep this thread busy while other peers keep reading, and their
+		// readiness is only reported by the next kevent call.
+		polled_at := if server.timeout_in_seconds > 0 { i64(time.sys_mono_now()) } else { i64(0) }
 
 		for i := 0; i < nev; i++ {
 			event := events[i]
-			if event.flags & u16(C.EV_ERROR) != 0 {
-				if event.ident == u64(listen_fd) {
+			if event.ident == u64(listen_fd) {
+				if event.flags & u16(C.EV_ERROR) != 0 {
 					C.perror(c'listener error')
 					continue
 				}
-				if event.udata != unsafe { nil } {
-					close_conn(server, kq, event.udata, mut clients)
-				}
-				continue
-			}
-
-			if event.ident == u64(listen_fd) {
 				if server.is_shutting_down() {
 					continue
 				}
-				accept_clients(kq, listen_fd, worker_state, mut clients)
+				accept_clients(kq, listen_fd, worker_state, retired, mut clients)
 				continue
 			}
 
 			if event.udata == unsafe { nil } {
 				continue
 			}
-
-			if event.flags & u16(C.EV_EOF) != 0 {
-				close_conn(server, kq, event.udata, mut clients)
+			// A previous event in this returned batch may have closed this fd. Validate
+			// both fd and pointer generation before dereferencing event.udata.
+			c_ptr := clients[int(event.ident)] or { continue }
+			if c_ptr != event.udata {
+				continue
+			}
+			if event.flags & u16(C.EV_ERROR) != 0 {
+				close_conn(server, kq, c_ptr, mut clients)
 				continue
 			}
 
 			if event.filter == i16(C.EVFILT_READ) {
 				if server.is_shutting_down() {
-					close_conn(server, kq, event.udata, mut clients)
+					close_conn(server, kq, c_ptr, mut clients)
 					continue
 				}
-				handle_read(server, kq, event.udata, mut clients)
+				handle_read(server, kq, c_ptr, mut clients)
 			} else if event.filter == i16(C.EVFILT_WRITE) {
-				handle_write(server, kq, event.udata, mut clients)
+				if event.flags & u16(C.EV_EOF) != 0 {
+					close_conn(server, kq, c_ptr, mut clients)
+					continue
+				}
+				handle_write(server, kq, c_ptr, mut clients)
 			}
 		}
-		// Sweep for connections waiting for body data that have timed out
+		// event.udata pointers from this batch are no longer observable by kqueue.
+		retired.free_all()
+		// Sweep for connections waiting for body data or socket space that have timed out
 		if server.timeout_in_seconds > 0 {
-			now := time.sys_mono_now()
 			timeout_ns := i64(server.timeout_in_seconds) * 1_000_000_000
 			for client_fd in clients.keys() {
 				c_ptr := clients[client_fd] or { continue }
 				c := unsafe { &Conn(c_ptr) }
-				if c.read_start > 0 && c.read_len > 0 && !c.request_active {
-					elapsed := now - c.read_start
+				if c.read_start > 0 && c.total_read_len() > 0 && !c.request_active {
+					elapsed := polled_at - c.read_start
 					if elapsed >= timeout_ns {
-						send_request_timeout(c.fd)
-						close_conn(server, kq, c_ptr, mut clients)
+						send_terminal_response(server, kq, c_ptr, status_408_response, mut clients)
 					}
+				} else if c.write_start > 0 && polled_at - c.write_start >= timeout_ns {
+					close_conn(server, kq, c_ptr, mut clients)
 				}
 			}
 		}
+		retired.free_all()
 	}
 }
 
@@ -825,8 +949,7 @@ pub fn (mut s Server) run() ! {
 		// level-triggered so accept_clients can cap each batch without losing
 		// readiness for queued connections. Accepted client fds stay local to the
 		// worker that accepted them.
-		if add_event(s.poll_fds[i], u64(s.socket_fd), i16(C.EVFILT_READ),
-			u16(C.EV_ADD | C.EV_ENABLE), unsafe { nil }) < 0 {
+		if add_event(s.poll_fds[i], u64(s.socket_fd), i16(C.EVFILT_READ), u16(C.EV_ADD | C.EV_ENABLE), unsafe { nil }) < 0 {
 			s.stop_accepting()
 			s.close_pollers()
 			return error('failed to register listener with kqueue')
@@ -834,12 +957,13 @@ pub fn (mut s Server) run() ! {
 	}
 
 	s.poll_fd = s.poll_fds[0]
+	s.mark_starting()
 	for i := 0; i < bsd_thread_pool_size; i++ {
 		s.threads[i] = spawn process_events(s, s.poll_fds[i], s.socket_fd)
 	}
 
 	s.mark_running()
-	println('listening on http://0.0.0.0:${s.port}/')
+	println('listening on http://${listen_host_display(s.host, s.family)}:${s.port}/')
 
 	for i in 0 .. bsd_thread_pool_size {
 		s.threads[i].wait()

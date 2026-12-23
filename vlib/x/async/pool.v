@@ -25,7 +25,7 @@ pub:
 pub struct Pool {
 mut:
 	ctx          context.Context
-	cancel       context.CancelFn = unsafe { nil }
+	cancel       context.CancelFn = nil
 	tokens       chan bool
 	submit_ready chan int
 	wg           &sync.WaitGroup = sync.new_waitgroup()
@@ -76,7 +76,7 @@ pub fn new_pool_with_context(parent context.Context, config PoolConfig) !&Pool {
 // It never blocks for queue space. A full backlog returns `async: pool queue is
 // full`, making backpressure explicit for callers.
 pub fn (mut p Pool) try_submit(f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	p.mutex.lock()
@@ -101,7 +101,7 @@ pub fn (mut p Pool) try_submit(f JobFn) ! {
 // The parent context bounds admission only. Once f is accepted, the job runs with
 // the pool's own context, matching try_submit() and preserving pool lifecycle ownership.
 pub fn (mut p Pool) submit_with_context(parent context.Context, f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	mut submit_ctx := parent
@@ -119,7 +119,8 @@ pub fn (mut p Pool) submit_with_context(parent context.Context, f JobFn) ! {
 			}
 			watch_done = false
 		}
-		else {}
+		else {
+		}
 	}
 	for {
 		p.mutex.lock()

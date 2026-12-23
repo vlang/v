@@ -138,6 +138,14 @@ pub fn open(config DriverConfig) !&Driver {
 	}
 }
 
+// open_direct creates one raw, unpooled connection. It is the explicit escape
+// hatch for callers that need a single `Driver`: it is a thin alias for `open`
+// and keeps that function's behavior and return type unchanged. Prefer
+// open_pooled or open_named unless you specifically need one connection.
+pub fn open_direct(config DriverConfig) !&Driver {
+	return open(config)
+}
+
 fn open_sqlite(config DriverConfig) !&Driver {
 	path := if config.path != '' { config.path } else { config.dbname }
 	if path == '' {
@@ -170,7 +178,13 @@ fn (mut driver SqliteDriver) exec(query string) ![]DriverRow {
 }
 
 fn (mut driver SqliteDriver) exec_one(query string) !DriverRow {
-	return sqlite_row_to_row(driver.conn.exec_one(query)!)
+	row := driver.conn.exec_one(query) or {
+		if err.code() == sqlite.sqlite_done {
+			return ErrNoRows{}
+		}
+		return err
+	}
+	return sqlite_row_to_row(row)
 }
 
 fn (mut driver SqliteDriver) exec_param_many(query string, params []string) ![]DriverRow {
@@ -185,8 +199,53 @@ fn (mut driver SqliteDriver) reset() ! {
 	driver.conn.reset()!
 }
 
+fn (mut driver SqliteDriver) transaction(command TransactionCommand, name string) ! {
+	query := transaction_query(command, '"${name}"')
+	code := driver.conn.exec_none(query)
+	if code != sqlite.sqlite_done {
+		return driver.conn.error_message(code, query)
+	}
+}
+
 fn (mut driver SqliteDriver) close() ! {
 	driver.conn.close()!
+}
+
+@[heap]
+struct SqlitePreparedStmt {
+mut:
+	stmt   sqlite.Stmt
+	closed bool
+}
+
+fn (mut prepared SqlitePreparedStmt) exec(params []string) ![]DriverRow {
+	if prepared.closed {
+		return error('db: prepared statement is closed')
+	}
+	return sqlite_rows_to_rows(prepared.stmt.exec_param_many(params)!)
+}
+
+fn (mut prepared SqlitePreparedStmt) exec_one(params []string) !DriverRow {
+	rows := prepared.exec(params)!
+	if rows.len == 0 {
+		return ErrNoRows{}
+	}
+	return rows[0]
+}
+
+fn (mut prepared SqlitePreparedStmt) close() ! {
+	if prepared.closed {
+		return
+	}
+	prepared.closed = true
+	prepared.stmt.close()
+}
+
+fn (mut driver SqliteDriver) prepare(query string) !PreparedStmt {
+	stmt := driver.conn.prepare_stmt(query)!
+	return &SqlitePreparedStmt{
+		stmt: stmt
+	}
 }
 
 $if db_mysql ? {
@@ -255,7 +314,7 @@ $if db_mysql ? {
 	}
 
 	fn mysql_result_to_rows(result mysql.Result) []DriverRow {
-		if result.result == unsafe { nil } {
+		if result.result == nil {
 			return []DriverRow{}
 		}
 		return mysql_rows_to_rows(result.rows(), result.field_names())
@@ -267,7 +326,7 @@ $if db_mysql ? {
 
 	fn (mut driver MysqlDriver) exec(query string) ![]DriverRow {
 		result := driver.conn.query(query)!
-		if result.result == unsafe { nil } {
+		if result.result == nil {
 			return []DriverRow{}
 		}
 		defer {
@@ -279,7 +338,7 @@ $if db_mysql ? {
 	fn (mut driver MysqlDriver) exec_one(query string) !DriverRow {
 		rows := driver.exec(query)!
 		if rows.len == 0 {
-			return DriverRow{}
+			return ErrNoRows{}
 		}
 		return rows[0]
 	}
@@ -294,6 +353,10 @@ $if db_mysql ? {
 
 	fn (mut driver MysqlDriver) reset() ! {
 		driver.conn.reset()!
+	}
+
+	fn (mut driver MysqlDriver) transaction(command TransactionCommand, name string) ! {
+		driver.exec(transaction_query(command, '`${name}`'))!
 	}
 
 	fn (mut driver MysqlDriver) close() ! {
@@ -368,7 +431,7 @@ $if db_pg ? {
 	fn (mut driver PgDriver) exec_one(query string) !DriverRow {
 		rows := driver.exec(query)!
 		if rows.len == 0 {
-			return error('no row')
+			return ErrNoRows{}
 		}
 		return rows[0]
 	}
@@ -444,7 +507,7 @@ $if db_mssql ? {
 	fn (mut driver MssqlDriver) exec_one(query string) !DriverRow {
 		rows := driver.exec(query)!
 		if rows.len == 0 {
-			return error('db: query returned no rows')
+			return ErrNoRows{}
 		}
 		return rows[0]
 	}
@@ -459,6 +522,23 @@ $if db_mssql ? {
 	}
 
 	fn (mut driver MssqlDriver) reset() ! {
+	}
+
+	fn (mut driver MssqlDriver) transaction(command TransactionCommand, name string) ! {
+		if name.len > 32 {
+			return error('db: mssql savepoint names must not exceed 32 characters')
+		}
+		query := match command {
+			.begin { 'BEGIN TRANSACTION' }
+			.commit { 'COMMIT TRANSACTION' }
+			.rollback { 'ROLLBACK TRANSACTION' }
+			.savepoint { 'SAVE TRANSACTION [${name}]' }
+			.rollback_to { 'ROLLBACK TRANSACTION [${name}]' }
+			.release_savepoint {
+				return error('db: mssql does not support releasing savepoints')
+			}
+		}
+		driver.exec(query)!
 	}
 
 	fn (mut driver MssqlDriver) close() ! {

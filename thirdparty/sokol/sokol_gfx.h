@@ -1157,6 +1157,8 @@
         - SG_VERTEXFORMAT_UINT10_N2
         - SG_VERTEXFORMAT_HALF2
         - SG_VERTEXFORMAT_HALF4
+        - SG_VERTEXFORMAT_INT, INT2, INT3, INT4 (V patch, GLES3/GL3.0+ only)
+        - SG_VERTEXFORMAT_UINT, UINT2, UINT3, UINT4 (V patch, GLES3/GL3.0+ only)
 
 
     MEMORY ALLOCATION OVERRIDE
@@ -2179,6 +2181,18 @@ typedef enum sg_vertex_format {
     SG_VERTEXFORMAT_UINT10_N2,
     SG_VERTEXFORMAT_HALF2,
     SG_VERTEXFORMAT_HALF4,
+    /* V_SOKOL_INT_VERTEX_FORMATS_BEGIN */
+    // V patch: 32-bit integer attributes, read by the shader as int/uint
+    // vectors without conversion (GL uses glVertexAttribIPointer).
+    SG_VERTEXFORMAT_INT,
+    SG_VERTEXFORMAT_INT2,
+    SG_VERTEXFORMAT_INT3,
+    SG_VERTEXFORMAT_INT4,
+    SG_VERTEXFORMAT_UINT,
+    SG_VERTEXFORMAT_UINT2,
+    SG_VERTEXFORMAT_UINT3,
+    SG_VERTEXFORMAT_UINT4,
+    /* V_SOKOL_INT_VERTEX_FORMATS_END */
     _SG_VERTEXFORMAT_NUM,
     _SG_VERTEXFORMAT_FORCE_U32 = 0x7FFFFFFF
 } sg_vertex_format;
@@ -3810,7 +3824,7 @@ typedef struct sg_frame_stats {
     _SG_LOGITEM_XMACRO(VALIDATE_ABND_FS_UNEXPECTED_STORAGEBUFFER_BINDING, "sg_apply_bindings: unexpected storage buffer binding on fragment stage") \
     _SG_LOGITEM_XMACRO(VALIDATE_AUB_NO_PIPELINE, "sg_apply_uniforms: must be called after sg_apply_pipeline()") \
     _SG_LOGITEM_XMACRO(VALIDATE_AUB_NO_UB_AT_SLOT, "sg_apply_uniforms: no uniform block declaration at this shader stage UB slot") \
-    _SG_LOGITEM_XMACRO(VALIDATE_AUB_SIZE, "sg_apply_uniforms: data size doesn't match declared uniform block size") \
+    _SG_LOGITEM_XMACRO(VALIDATE_AUB_SIZE, "sg_apply_uniforms: data size doesn't match declared uniform block size (Metal/WebGPU: exceeds it)") \
     _SG_LOGITEM_XMACRO(VALIDATE_UPDATEBUF_USAGE, "sg_update_buffer: cannot update immutable buffer") \
     _SG_LOGITEM_XMACRO(VALIDATE_UPDATEBUF_SIZE, "sg_update_buffer: update size is bigger than buffer size") \
     _SG_LOGITEM_XMACRO(VALIDATE_UPDATEBUF_ONCE, "sg_update_buffer: only one update allowed per buffer and frame") \
@@ -3950,6 +3964,56 @@ typedef struct sg_commit_listener {
     void (*func)(void* user_data);
     void* user_data;
 } sg_commit_listener;
+
+/* V_SOKOL_MTL_END_PASS_DECL_BEGIN */
+#if defined(SOKOL_METAL) && defined(V_SOKOL_MTL_END_PASS_HOOK)
+typedef void (*v_sokol_mtl_end_pass_hook_t)(
+    const void* command_buffer,
+    const void* drawable_or_null,
+    void* user_data);
+
+/*
+    V-private, single-owner Metal hook. A non-null callback installs into an
+    empty slot and requires non-null user_data as its owner token. Passing a
+    null callback uninstalls only when user_data matches the current owner;
+    (null, null) is an idempotent no-op while the slot is empty. Install,
+    uninstall and invocation are confined to the rendering owner thread.
+    command_buffer and drawable_or_null are borrowed only for the duration of
+    the callback; the callback must not retain or store either pointer.
+*/
+SOKOL_GFX_API_DECL bool v_sokol_mtl_set_end_pass_hook(
+    v_sokol_mtl_end_pass_hook_t callback,
+    void* user_data);
+#endif
+/* V_SOKOL_MTL_END_PASS_DECL_END */
+
+/* V_SOKOL_IMAGE_TRANSFER_DECL_BEGIN */
+/*
+    V patch: synchronous image transfers for offscreen rendering whose pixels
+    are consumed by the CPU, e.g. to reproduce another renderer's output.
+
+    All functions must be called outside of a render pass. They submit the
+    work recorded so far in the current frame and wait for the GPU to finish
+    it, so later passes in the same frame observe the transferred pixels.
+    Only single-sampled 2D images whose pixel format has a fixed byte size are
+    supported; 'pitch' is the CPU row stride in bytes. They return false for
+    unsupported images or backends (D3D11 and WebGPU currently).
+
+    sg_v_flush():        submit and wait for all recorded GPU work
+    sg_v_read_image():   copy a rectangle of a 2D image into CPU memory
+    sg_v_write_image():  replace a rectangle of a 2D image, including render targets
+
+    sg_v_mtl_set_shader_compile_options() selects the MSL language version
+    (e.g. 2, 3 for MSL 2.3) and fast-math mode used by shaders created
+    afterwards from source code. Passing major == 0 restores the Metal
+    defaults. Fast-math changes floating-point results, so a shader that must
+    match another renderer bit-for-bit needs that renderer's options.
+*/
+SOKOL_GFX_API_DECL bool sg_v_flush(void);
+SOKOL_GFX_API_DECL bool sg_v_read_image(sg_image img, int x, int y, int width, int height, void* pixels, int pitch);
+SOKOL_GFX_API_DECL bool sg_v_write_image(sg_image img, int x, int y, int width, int height, const void* pixels, int pitch);
+SOKOL_GFX_API_DECL void sg_v_mtl_set_shader_compile_options(int language_major, int language_minor, bool fast_math);
+/* V_SOKOL_IMAGE_TRANSFER_DECL_END */
 
 /*
     sg_allocator
@@ -4520,6 +4584,14 @@ inline int sg_append_buffer(sg_buffer buf_id, const sg_range& data) { return sg_
         #endif
     #endif
 
+    // V patch: keep embedded-loader pointers out of the public GL namespace.
+    // A GL header included by another module may already declare these functions.
+    #if defined(_SOKOL_USE_WIN32_GL_LOADER)
+        #define _SG_GL(name) _sg_ ## name
+    #else
+        #define _SG_GL(name) name
+    #endif
+
     // optional GL loader definitions (only on Win32)
     #if defined(_SOKOL_USE_WIN32_GL_LOADER)
         #define __gl_h_ 1
@@ -4756,6 +4828,7 @@ inline int sg_append_buffer(sg_buffer buf_id, const sg_range& data) { return sg_
         #define GL_CURRENT_PROGRAM 0x8B8D
         #define GL_MAX_VERTEX_UNIFORM_COMPONENTS  0x8B4A
         #define GL_UNPACK_ALIGNMENT 0x0CF5
+        #define GL_PACK_ALIGNMENT 0x0D05
         #define GL_FRAMEBUFFER_SRGB 0x8DB9
         #define GL_TEXTURE_COMPARE_MODE 0x884C
         #define GL_TEXTURE_COMPARE_FUNC 0x884D
@@ -4881,7 +4954,7 @@ inline int sg_append_buffer(sg_buffer buf_id, const sg_range& data) { return sg_
 	#ifdef NDEBUG
     #define _SG_GL_CHECK_ERROR() (void)(0)
     #else 
-    #define _SG_GL_CHECK_ERROR() { int glerr = glGetError(); if(glerr){ fprintf(stderr, ">> glGetError: %d\n", glerr); }; SOKOL_ASSERT(glerr == GL_NO_ERROR); }
+    #define _SG_GL_CHECK_ERROR() { int glerr = _SG_GL(glGetError)(); if(glerr){ fprintf(stderr, ">> glGetError: %d\n", glerr); }; SOKOL_ASSERT(glerr == GL_NO_ERROR); }
     #endif
 	// __v_ end
     #endif
@@ -5353,6 +5426,7 @@ typedef struct {
     uint8_t stride;
     uint8_t size;
     uint8_t normalized;
+    uint8_t integer;        // V patch: bound with glVertexAttribIPointer
     int offset;
     GLenum type;
 } _sg_gl_attr_t;
@@ -6108,6 +6182,14 @@ _SOKOL_PRIVATE int _sg_vertexformat_bytesize(sg_vertex_format fmt) {
         case SG_VERTEXFORMAT_UINT10_N2: return 4;
         case SG_VERTEXFORMAT_HALF2:     return 4;
         case SG_VERTEXFORMAT_HALF4:     return 8;
+        case SG_VERTEXFORMAT_INT:       return 4;
+        case SG_VERTEXFORMAT_INT2:      return 8;
+        case SG_VERTEXFORMAT_INT3:      return 12;
+        case SG_VERTEXFORMAT_INT4:      return 16;
+        case SG_VERTEXFORMAT_UINT:      return 4;
+        case SG_VERTEXFORMAT_UINT2:     return 8;
+        case SG_VERTEXFORMAT_UINT3:     return 12;
+        case SG_VERTEXFORMAT_UINT4:     return 16;
         case SG_VERTEXFORMAT_INVALID:   return 0;
         default:
             SOKOL_UNREACHABLE;
@@ -6852,6 +6934,8 @@ _SOKOL_PRIVATE void _sg_dummy_update_image(_sg_image_t* img, const sg_image_data
     _SG_XMACRO(glRenderbufferStorageMultisample,  void, (GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height)) \
     _SG_XMACRO(glDrawBuffers,                     void, (GLsizei n, const GLenum * bufs)) \
     _SG_XMACRO(glVertexAttribDivisor,             void, (GLuint index, GLuint divisor)) \
+    _SG_XMACRO(glVertexAttribIPointer,            void, (GLuint index, GLint size, GLenum type, GLsizei stride, const void * pointer)) \
+    _SG_XMACRO(glFinish,                          void, (void)) \
     _SG_XMACRO(glBufferSubData,                   void, (GLenum target, GLintptr offset, GLsizeiptr size, const void * data)) \
     _SG_XMACRO(glGenBuffers,                      void, (GLsizei n, GLuint * buffers)) \
     _SG_XMACRO(glCheckFramebufferStatus,          GLenum, (GLenum target)) \
@@ -6928,7 +7012,7 @@ _SG_GL_FUNCS
 #undef _SG_XMACRO
 
 // generate GL function pointers
-#define _SG_XMACRO(name, ret, args) static PFN_ ## name name;
+#define _SG_XMACRO(name, ret, args) static PFN_ ## name _sg_ ## name;
 _SG_GL_FUNCS
 #undef _SG_XMACRO
 
@@ -6950,7 +7034,7 @@ _SOKOL_PRIVATE  void _sg_gl_load_opengl(void) {
     SOKOL_ASSERT(_sg.gl.opengl32_dll);
     _sg_wglGetProcAddress wgl_getprocaddress = (_sg_wglGetProcAddress) GetProcAddress(_sg.gl.opengl32_dll, "wglGetProcAddress");
     SOKOL_ASSERT(wgl_getprocaddress);
-    #define _SG_XMACRO(name, ret, args) name = (PFN_ ## name) _sg_gl_getprocaddr(#name, wgl_getprocaddress);
+    #define _SG_XMACRO(name, ret, args) _sg_ ## name = (PFN_ ## name) _sg_gl_getprocaddr(#name, wgl_getprocaddress);
     _SG_GL_FUNCS
     #undef _SG_XMACRO
 }
@@ -7018,7 +7102,31 @@ _SOKOL_PRIVATE GLint _sg_gl_vertexformat_size(sg_vertex_format fmt) {
         case SG_VERTEXFORMAT_UINT10_N2: return 4;
         case SG_VERTEXFORMAT_HALF2:     return 2;
         case SG_VERTEXFORMAT_HALF4:     return 4;
+        case SG_VERTEXFORMAT_INT:       return 1;
+        case SG_VERTEXFORMAT_INT2:      return 2;
+        case SG_VERTEXFORMAT_INT3:      return 3;
+        case SG_VERTEXFORMAT_INT4:      return 4;
+        case SG_VERTEXFORMAT_UINT:      return 1;
+        case SG_VERTEXFORMAT_UINT2:     return 2;
+        case SG_VERTEXFORMAT_UINT3:     return 3;
+        case SG_VERTEXFORMAT_UINT4:     return 4;
         default: SOKOL_UNREACHABLE; return 0;
+    }
+}
+
+_SOKOL_PRIVATE GLboolean _sg_gl_vertexformat_is_integer(sg_vertex_format fmt) {
+    switch (fmt) {
+        case SG_VERTEXFORMAT_INT:
+        case SG_VERTEXFORMAT_INT2:
+        case SG_VERTEXFORMAT_INT3:
+        case SG_VERTEXFORMAT_INT4:
+        case SG_VERTEXFORMAT_UINT:
+        case SG_VERTEXFORMAT_UINT2:
+        case SG_VERTEXFORMAT_UINT3:
+        case SG_VERTEXFORMAT_UINT4:
+            return GL_TRUE;
+        default:
+            return GL_FALSE;
     }
 }
 
@@ -7048,6 +7156,16 @@ _SOKOL_PRIVATE GLenum _sg_gl_vertexformat_type(sg_vertex_format fmt) {
         case SG_VERTEXFORMAT_HALF2:
         case SG_VERTEXFORMAT_HALF4:
             return GL_HALF_FLOAT;
+        case SG_VERTEXFORMAT_INT:
+        case SG_VERTEXFORMAT_INT2:
+        case SG_VERTEXFORMAT_INT3:
+        case SG_VERTEXFORMAT_INT4:
+            return GL_INT;
+        case SG_VERTEXFORMAT_UINT:
+        case SG_VERTEXFORMAT_UINT2:
+        case SG_VERTEXFORMAT_UINT3:
+        case SG_VERTEXFORMAT_UINT4:
+            return GL_UNSIGNED_INT;
         default:
             SOKOL_UNREACHABLE; return 0;
     }
@@ -7596,36 +7714,36 @@ _SOKOL_PRIVATE void _sg_gl_init_pixelformats_astc(void) {
 _SOKOL_PRIVATE void _sg_gl_init_limits(void) {
     _SG_GL_CHECK_ERROR();
     GLint gl_int;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &gl_int);
+    _SG_GL(glGetIntegerv)(GL_MAX_TEXTURE_SIZE, &gl_int);
     _SG_GL_CHECK_ERROR();
     _sg.limits.max_image_size_2d = gl_int;
     _sg.limits.max_image_size_array = gl_int;
-    glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &gl_int);
+    _SG_GL(glGetIntegerv)(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &gl_int);
     _SG_GL_CHECK_ERROR();
     _sg.limits.max_image_size_cube = gl_int;
-    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &gl_int);
+    _SG_GL(glGetIntegerv)(GL_MAX_VERTEX_ATTRIBS, &gl_int);
     _SG_GL_CHECK_ERROR();
     if (gl_int > SG_MAX_VERTEX_ATTRIBUTES) {
         gl_int = SG_MAX_VERTEX_ATTRIBUTES;
     }
     _sg.limits.max_vertex_attrs = gl_int;
-    glGetIntegerv(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &gl_int);
+    _SG_GL(glGetIntegerv)(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &gl_int);
     _SG_GL_CHECK_ERROR();
     _sg.limits.gl_max_vertex_uniform_components = gl_int;
-    glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE, &gl_int);
+    _SG_GL(glGetIntegerv)(GL_MAX_3D_TEXTURE_SIZE, &gl_int);
     _SG_GL_CHECK_ERROR();
     _sg.limits.max_image_size_3d = gl_int;
-    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &gl_int);
+    _SG_GL(glGetIntegerv)(GL_MAX_ARRAY_TEXTURE_LAYERS, &gl_int);
     _SG_GL_CHECK_ERROR();
     _sg.limits.max_image_array_layers = gl_int;
     if (_sg.gl.ext_anisotropic) {
-        glGetIntegerv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &gl_int);
+        _SG_GL(glGetIntegerv)(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &gl_int);
         _SG_GL_CHECK_ERROR();
         _sg.gl.max_anisotropy = gl_int;
     } else {
         _sg.gl.max_anisotropy = 1;
     }
-    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &gl_int);
+    _SG_GL(glGetIntegerv)(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &gl_int);
     _SG_GL_CHECK_ERROR();
     _sg.limits.gl_max_combined_texture_image_units = gl_int;
 }
@@ -7636,8 +7754,8 @@ _SOKOL_PRIVATE void _sg_gl_init_caps_glcore(void) {
 
     GLint major_version = 0;
     GLint minor_version = 0;
-    glGetIntegerv(GL_MAJOR_VERSION, &major_version);
-    glGetIntegerv(GL_MINOR_VERSION, &minor_version);
+    _SG_GL(glGetIntegerv)(GL_MAJOR_VERSION, &major_version);
+    _SG_GL(glGetIntegerv)(GL_MINOR_VERSION, &minor_version);
     const int version = major_version * 100 + minor_version * 10;
     _sg.features.origin_top_left = false;
     _sg.features.image_clamp_to_border = true;
@@ -7653,9 +7771,9 @@ _SOKOL_PRIVATE void _sg_gl_init_caps_glcore(void) {
     bool has_etc2 = false;
     bool has_astc = false;
     GLint num_ext = 0;
-    glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
+    _SG_GL(glGetIntegerv)(GL_NUM_EXTENSIONS, &num_ext);
     for (int i = 0; i < num_ext; i++) {
-        const char* ext = (const char*) glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        const char* ext = (const char*) _SG_GL(glGetStringi)(GL_EXTENSIONS, (GLuint)i);
         if (ext) {
             if (strstr(ext, "_texture_compression_s3tc")) {
                 has_s3tc = true;
@@ -7733,9 +7851,9 @@ _SOKOL_PRIVATE void _sg_gl_init_caps_gles3(void) {
     bool has_texture_float_linear = false;
     bool has_float_blend = false;
     GLint num_ext = 0;
-    glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
+    _SG_GL(glGetIntegerv)(GL_NUM_EXTENSIONS, &num_ext);
     for (int i = 0; i < num_ext; i++) {
-        const char* ext = (const char*) glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        const char* ext = (const char*) _SG_GL(glGetStringi)(GL_EXTENSIONS, (GLuint)i);
         if (ext) {
             if (strstr(ext, "_texture_compression_s3tc")) {
                 has_s3tc = true;
@@ -7814,18 +7932,18 @@ _SOKOL_PRIVATE GLuint _sg_gl_storagebuffer_bind_index(int stage, int slot) {
 
 _SOKOL_PRIVATE void _sg_gl_cache_clear_buffer_bindings(bool force) {
     if (force || (_sg.gl.cache.vertex_buffer != 0)) {
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        _SG_GL(glBindBuffer)(GL_ARRAY_BUFFER, 0);
         _sg.gl.cache.vertex_buffer = 0;
         _sg_stats_add(gl.num_bind_buffer, 1);
     }
     if (force || (_sg.gl.cache.index_buffer != 0)) {
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        _SG_GL(glBindBuffer)(GL_ELEMENT_ARRAY_BUFFER, 0);
         _sg.gl.cache.index_buffer = 0;
         _sg_stats_add(gl.num_bind_buffer, 1);
     }
     if (force || (_sg.gl.cache.storage_buffer != 0)) {
         if (_sg.features.storage_buffer) {
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            _SG_GL(glBindBuffer)(GL_SHADER_STORAGE_BUFFER, 0);
         }
         _sg.gl.cache.storage_buffer = 0;
         _sg_stats_add(gl.num_bind_buffer, 1);
@@ -7835,7 +7953,7 @@ _SOKOL_PRIVATE void _sg_gl_cache_clear_buffer_bindings(bool force) {
             if (force || (_sg.gl.cache.stage_storage_buffers[stage][i] != 0)) {
                 const GLuint bind_index = _sg_gl_storagebuffer_bind_index(stage, i);
                 if (_sg.features.storage_buffer) {
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, bind_index, 0);
+                    _SG_GL(glBindBufferBase)(GL_SHADER_STORAGE_BUFFER, bind_index, 0);
                 }
                 _sg.gl.cache.stage_storage_buffers[stage][i] = 0;
                 _sg_stats_add(gl.num_bind_buffer, 1);
@@ -7849,20 +7967,20 @@ _SOKOL_PRIVATE void _sg_gl_cache_bind_buffer(GLenum target, GLuint buffer) {
     if (target == GL_ARRAY_BUFFER) {
         if (_sg.gl.cache.vertex_buffer != buffer) {
             _sg.gl.cache.vertex_buffer = buffer;
-            glBindBuffer(target, buffer);
+            _SG_GL(glBindBuffer)(target, buffer);
             _sg_stats_add(gl.num_bind_buffer, 1);
         }
     } else if (target == GL_ELEMENT_ARRAY_BUFFER) {
         if (_sg.gl.cache.index_buffer != buffer) {
             _sg.gl.cache.index_buffer = buffer;
-            glBindBuffer(target, buffer);
+            _SG_GL(glBindBuffer)(target, buffer);
             _sg_stats_add(gl.num_bind_buffer, 1);
         }
     } else if (target == GL_SHADER_STORAGE_BUFFER) {
         if (_sg.gl.cache.storage_buffer != buffer) {
             _sg.gl.cache.storage_buffer = buffer;
             if (_sg.features.storage_buffer) {
-                glBindBuffer(target, buffer);
+                _SG_GL(glBindBuffer)(target, buffer);
             }
             _sg_stats_add(gl.num_bind_buffer, 1);
         }
@@ -7879,7 +7997,7 @@ _SOKOL_PRIVATE void _sg_gl_cache_bind_storage_buffer(int stage, int slot, GLuint
         _sg.gl.cache.storage_buffer = buffer; // not a bug
         GLuint bind_index = _sg_gl_storagebuffer_bind_index(stage, slot);
         if (_sg.features.storage_buffer) {
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, bind_index, buffer);
+            _SG_GL(glBindBufferBase)(GL_SHADER_STORAGE_BUFFER, bind_index, buffer);
         }
         _sg_stats_add(gl.num_bind_buffer, 1);
     }
@@ -7925,17 +8043,17 @@ _SOKOL_PRIVATE void _sg_gl_cache_restore_buffer_binding(GLenum target) {
 _SOKOL_PRIVATE void _sg_gl_cache_invalidate_buffer(GLuint buf) {
     if (buf == _sg.gl.cache.vertex_buffer) {
         _sg.gl.cache.vertex_buffer = 0;
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        _SG_GL(glBindBuffer)(GL_ARRAY_BUFFER, 0);
         _sg_stats_add(gl.num_bind_buffer, 1);
     }
     if (buf == _sg.gl.cache.index_buffer) {
         _sg.gl.cache.index_buffer = 0;
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        _SG_GL(glBindBuffer)(GL_ELEMENT_ARRAY_BUFFER, 0);
         _sg_stats_add(gl.num_bind_buffer, 1);
     }
     if (buf == _sg.gl.cache.storage_buffer) {
         _sg.gl.cache.storage_buffer = 0;
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        _SG_GL(glBindBuffer)(GL_SHADER_STORAGE_BUFFER, 0);
         _sg_stats_add(gl.num_bind_buffer, 1);
     }
     for (int stage = 0; stage < SG_NUM_SHADER_STAGES; stage++) {
@@ -7944,7 +8062,7 @@ _SOKOL_PRIVATE void _sg_gl_cache_invalidate_buffer(GLuint buf) {
                 _sg.gl.cache.stage_storage_buffers[stage][i] = 0;
                 _sg.gl.cache.storage_buffer = 0; // not a bug!
                 const GLuint bind_index = _sg_gl_storagebuffer_bind_index(stage, i);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, bind_index, 0);
+                _SG_GL(glBindBufferBase)(GL_SHADER_STORAGE_BUFFER, bind_index, 0);
                 _sg_stats_add(gl.num_bind_buffer, 1);
             }
         }
@@ -7969,7 +8087,7 @@ _SOKOL_PRIVATE void _sg_gl_cache_active_texture(GLenum texture) {
     _SG_GL_CHECK_ERROR();
     if (_sg.gl.cache.cur_active_texture != texture) {
         _sg.gl.cache.cur_active_texture = texture;
-        glActiveTexture(texture);
+        _SG_GL(glActiveTexture)(texture);
         _sg_stats_add(gl.num_active_texture, 1);
     }
     _SG_GL_CHECK_ERROR();
@@ -7980,14 +8098,14 @@ _SOKOL_PRIVATE void _sg_gl_cache_clear_texture_sampler_bindings(bool force) {
     for (int i = 0; (i < _SG_GL_TEXTURE_SAMPLER_CACHE_SIZE) && (i < _sg.limits.gl_max_combined_texture_image_units); i++) {
         if (force || (_sg.gl.cache.texture_samplers[i].texture != 0)) {
             GLenum gl_texture_unit = (GLenum) (GL_TEXTURE0 + i);
-            glActiveTexture(gl_texture_unit);
+            _SG_GL(glActiveTexture)(gl_texture_unit);
             _sg_stats_add(gl.num_active_texture, 1);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
-            glBindTexture(GL_TEXTURE_3D, 0);
-            glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+            _SG_GL(glBindTexture)(GL_TEXTURE_2D, 0);
+            _SG_GL(glBindTexture)(GL_TEXTURE_CUBE_MAP, 0);
+            _SG_GL(glBindTexture)(GL_TEXTURE_3D, 0);
+            _SG_GL(glBindTexture)(GL_TEXTURE_2D_ARRAY, 0);
             _sg_stats_add(gl.num_bind_texture, 4);
-            glBindSampler((GLuint)i, 0);
+            _SG_GL(glBindSampler)((GLuint)i, 0);
             _sg_stats_add(gl.num_bind_sampler, 1);
             _sg.gl.cache.texture_samplers[i].target = 0;
             _sg.gl.cache.texture_samplers[i].texture = 0;
@@ -8013,18 +8131,18 @@ _SOKOL_PRIVATE void _sg_gl_cache_bind_texture_sampler(int slot_index, GLenum tar
         _sg_gl_cache_active_texture((GLenum)(GL_TEXTURE0 + slot_index));
         // if the target has changed, clear the previous binding on that target
         if ((target != slot->target) && (slot->target != 0)) {
-            glBindTexture(slot->target, 0);
+            _SG_GL(glBindTexture)(slot->target, 0);
             _SG_GL_CHECK_ERROR();
             _sg_stats_add(gl.num_bind_texture, 1);
         }
         // apply new binding (can be 0 to unbind)
         if (target != 0) {
-            glBindTexture(target, texture);
+            _SG_GL(glBindTexture)(target, texture);
             _SG_GL_CHECK_ERROR();
             _sg_stats_add(gl.num_bind_texture, 1);
         }
         // apply new sampler (can be 0 to unbind)
-        glBindSampler((GLuint)slot_index, sampler);
+        _SG_GL(glBindSampler)((GLuint)slot_index, sampler);
         _SG_GL_CHECK_ERROR();
         _sg_stats_add(gl.num_bind_sampler, 1);
 
@@ -8059,10 +8177,10 @@ _SOKOL_PRIVATE void _sg_gl_cache_invalidate_texture_sampler(GLuint tex, GLuint s
         _sg_gl_cache_texture_sampler_bind_slot* slot = &_sg.gl.cache.texture_samplers[i];
         if ((0 != slot->target) && ((tex == slot->texture) || (smp == slot->sampler))) {
             _sg_gl_cache_active_texture((GLenum)(GL_TEXTURE0 + i));
-            glBindTexture(slot->target, 0);
+            _SG_GL(glBindTexture)(slot->target, 0);
             _SG_GL_CHECK_ERROR();
             _sg_stats_add(gl.num_bind_texture, 1);
-            glBindSampler((GLuint)i, 0);
+            _SG_GL(glBindSampler)((GLuint)i, 0);
             _SG_GL_CHECK_ERROR();
             _sg_stats_add(gl.num_bind_sampler, 1);
             slot->target = 0;
@@ -8081,7 +8199,7 @@ _SOKOL_PRIVATE void _sg_gl_cache_invalidate_texture_sampler(GLuint tex, GLuint s
 _SOKOL_PRIVATE void _sg_gl_cache_invalidate_program(GLuint prog) {
     if (prog == _sg.gl.cache.prog) {
         _sg.gl.cache.prog = 0;
-        glUseProgram(0);
+        _SG_GL(glUseProgram)(0);
         _sg_stats_add(gl.num_use_program, 1);
     }
 }
@@ -8096,7 +8214,7 @@ _SOKOL_PRIVATE void _sg_gl_cache_invalidate_pipeline(_sg_pipeline_t* pip) {
 
 _SOKOL_PRIVATE void _sg_gl_reset_state_cache(void) {
     _SG_GL_CHECK_ERROR();
-    glBindVertexArray(_sg.gl.vao);
+    _SG_GL(glBindVertexArray)(_sg.gl.vao);
     _SG_GL_CHECK_ERROR();
     _sg_clear(&_sg.gl.cache, sizeof(_sg.gl.cache));
     _sg_gl_cache_clear_buffer_bindings(true);
@@ -8107,14 +8225,14 @@ _SOKOL_PRIVATE void _sg_gl_reset_state_cache(void) {
         _sg_gl_attr_t* attr = &_sg.gl.cache.attrs[i].gl_attr;
         attr->vb_index = -1;
         attr->divisor = -1;
-        glDisableVertexAttribArray((GLuint)i);
+        _SG_GL(glDisableVertexAttribArray)((GLuint)i);
         _SG_GL_CHECK_ERROR();
         _sg_stats_add(gl.num_disable_vertex_attrib_array, 1);
     }
     _sg.gl.cache.cur_primitive_type = GL_TRIANGLES;
 
     // shader program
-    glGetIntegerv(GL_CURRENT_PROGRAM, (GLint*)&_sg.gl.cache.prog);
+    _SG_GL(glGetIntegerv)(GL_CURRENT_PROGRAM, (GLint*)&_sg.gl.cache.prog);
     _SG_GL_CHECK_ERROR();
 
     // depth and stencil state
@@ -8127,13 +8245,13 @@ _SOKOL_PRIVATE void _sg_gl_reset_state_cache(void) {
     _sg.gl.cache.stencil.back.fail_op = SG_STENCILOP_KEEP;
     _sg.gl.cache.stencil.back.depth_fail_op = SG_STENCILOP_KEEP;
     _sg.gl.cache.stencil.back.pass_op = SG_STENCILOP_KEEP;
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_ALWAYS);
-    glDepthMask(GL_FALSE);
-    glDisable(GL_STENCIL_TEST);
-    glStencilFunc(GL_ALWAYS, 0, 0);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-    glStencilMask(0);
+    _SG_GL(glEnable)(GL_DEPTH_TEST);
+    _SG_GL(glDepthFunc)(GL_ALWAYS);
+    _SG_GL(glDepthMask)(GL_FALSE);
+    _SG_GL(glDisable)(GL_STENCIL_TEST);
+    _SG_GL(glStencilFunc)(GL_ALWAYS, 0, 0);
+    _SG_GL(glStencilOp)(GL_KEEP, GL_KEEP, GL_KEEP);
+    _SG_GL(glStencilMask)(0);
     _sg_stats_add(gl.num_render_state, 7);
 
     // blend state
@@ -8143,10 +8261,10 @@ _SOKOL_PRIVATE void _sg_gl_reset_state_cache(void) {
     _sg.gl.cache.blend.src_factor_alpha = SG_BLENDFACTOR_ONE;
     _sg.gl.cache.blend.dst_factor_alpha = SG_BLENDFACTOR_ZERO;
     _sg.gl.cache.blend.op_alpha = SG_BLENDOP_ADD;
-    glDisable(GL_BLEND);
-    glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
-    glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
-    glBlendColor(0.0f, 0.0f, 0.0f, 0.0f);
+    _SG_GL(glDisable)(GL_BLEND);
+    _SG_GL(glBlendFuncSeparate)(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
+    _SG_GL(glBlendEquationSeparate)(GL_FUNC_ADD, GL_FUNC_ADD);
+    _SG_GL(glBlendColor)(0.0f, 0.0f, 0.0f, 0.0f);
     _sg_stats_add(gl.num_render_state, 4);
 
     // standalone state
@@ -8156,20 +8274,20 @@ _SOKOL_PRIVATE void _sg_gl_reset_state_cache(void) {
     _sg.gl.cache.cull_mode = SG_CULLMODE_NONE;
     _sg.gl.cache.face_winding = SG_FACEWINDING_CW;
     _sg.gl.cache.sample_count = 1;
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glPolygonOffset(0.0f, 0.0f);
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glDisable(GL_CULL_FACE);
-    glFrontFace(GL_CW);
-    glCullFace(GL_BACK);
-    glEnable(GL_SCISSOR_TEST);
-    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-    glEnable(GL_DITHER);
-    glDisable(GL_POLYGON_OFFSET_FILL);
+    _SG_GL(glColorMask)(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    _SG_GL(glPolygonOffset)(0.0f, 0.0f);
+    _SG_GL(glDisable)(GL_POLYGON_OFFSET_FILL);
+    _SG_GL(glDisable)(GL_CULL_FACE);
+    _SG_GL(glFrontFace)(GL_CW);
+    _SG_GL(glCullFace)(GL_BACK);
+    _SG_GL(glEnable)(GL_SCISSOR_TEST);
+    _SG_GL(glDisable)(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    _SG_GL(glEnable)(GL_DITHER);
+    _SG_GL(glDisable)(GL_POLYGON_OFFSET_FILL);
     _sg_stats_add(gl.num_render_state, 10);
     #if defined(SOKOL_GLCORE)
-        glEnable(GL_MULTISAMPLE);
-        glEnable(GL_PROGRAM_POINT_SIZE);
+        _SG_GL(glEnable)(GL_MULTISAMPLE);
+        _SG_GL(glEnable)(GL_PROGRAM_POINT_SIZE);
         _sg_stats_add(gl.num_render_state, 2);
     #endif
 }
@@ -8186,7 +8304,7 @@ _SOKOL_PRIVATE void _sg_gl_setup_backend(const sg_desc* desc) {
 
     // clear initial GL error state
     #if defined(SOKOL_DEBUG)
-        while (glGetError() != GL_NO_ERROR);
+        while (_SG_GL(glGetError)() != GL_NO_ERROR);
     #endif
     #if defined(SOKOL_GLCORE)
         _sg_gl_init_caps_glcore();
@@ -8194,14 +8312,14 @@ _SOKOL_PRIVATE void _sg_gl_setup_backend(const sg_desc* desc) {
         _sg_gl_init_caps_gles3();
     #endif
 
-    glGenVertexArrays(1, &_sg.gl.vao);
-    glBindVertexArray(_sg.gl.vao);
+    _SG_GL(glGenVertexArrays)(1, &_sg.gl.vao);
+    _SG_GL(glBindVertexArray)(_sg.gl.vao);
     _SG_GL_CHECK_ERROR();
     // incoming texture data is generally expected to be packed tightly
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    _SG_GL(glPixelStorei)(GL_UNPACK_ALIGNMENT, 1);
     #if defined(SOKOL_GLCORE)
         // enable seamless cubemap sampling (only desktop GL)
-        glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+        _SG_GL(glEnable)(GL_TEXTURE_CUBE_MAP_SEAMLESS);
     #endif
     _sg_gl_reset_state_cache();
 }
@@ -8209,7 +8327,7 @@ _SOKOL_PRIVATE void _sg_gl_setup_backend(const sg_desc* desc) {
 _SOKOL_PRIVATE void _sg_gl_discard_backend(void) {
     SOKOL_ASSERT(_sg.gl.valid);
     if (_sg.gl.vao) {
-        glDeleteVertexArrays(1, &_sg.gl.vao);
+        _SG_GL(glDeleteVertexArrays)(1, &_sg.gl.vao);
     }
     #if defined(_SOKOL_USE_WIN32_GL_LOADER)
     _sg_gl_unload_opengl();
@@ -8230,14 +8348,14 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_buffer(_sg_buffer_t* buf, const s
             SOKOL_ASSERT(desc->gl_buffers[slot]);
             gl_buf = desc->gl_buffers[slot];
         } else {
-            glGenBuffers(1, &gl_buf);
+            _SG_GL(glGenBuffers)(1, &gl_buf);
             SOKOL_ASSERT(gl_buf);
             _sg_gl_cache_store_buffer_binding(gl_target);
             _sg_gl_cache_bind_buffer(gl_target, gl_buf);
-            glBufferData(gl_target, buf->cmn.size, 0, gl_usage);
+            _SG_GL(glBufferData)(gl_target, buf->cmn.size, 0, gl_usage);
             if (buf->cmn.usage == SG_USAGE_IMMUTABLE) {
                 SOKOL_ASSERT(desc->data.ptr);
-                glBufferSubData(gl_target, 0, buf->cmn.size, desc->data.ptr);
+                _SG_GL(glBufferSubData)(gl_target, 0, buf->cmn.size, desc->data.ptr);
             }
             _sg_gl_cache_restore_buffer_binding(gl_target);
         }
@@ -8254,7 +8372,7 @@ _SOKOL_PRIVATE void _sg_gl_discard_buffer(_sg_buffer_t* buf) {
         if (buf->gl.buf[slot]) {
             _sg_gl_cache_invalidate_buffer(buf->gl.buf[slot]);
             if (!buf->gl.injected) {
-                glDeleteBuffers(1, &buf->gl.buf[slot]);
+                _SG_GL(glDeleteBuffers)(1, &buf->gl.buf[slot]);
             }
         }
     }
@@ -8282,9 +8400,9 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_image(_sg_image_t* img, const sg_
     // if this is a MSAA render target, a render buffer object will be created instead of a regulat texture
     // (since GLES3 has no multisampled texture objects)
     if (img->cmn.render_target && (img->cmn.sample_count > 1)) {
-        glGenRenderbuffers(1, &img->gl.msaa_render_buffer);
-        glBindRenderbuffer(GL_RENDERBUFFER, img->gl.msaa_render_buffer);
-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, img->cmn.sample_count, gl_internal_format, img->cmn.width, img->cmn.height);
+        _SG_GL(glGenRenderbuffers)(1, &img->gl.msaa_render_buffer);
+        _SG_GL(glBindRenderbuffer)(GL_RENDERBUFFER, img->gl.msaa_render_buffer);
+        _SG_GL(glRenderbufferStorageMultisample)(GL_RENDERBUFFER, img->cmn.sample_count, gl_internal_format, img->cmn.width, img->cmn.height);
     } else if (img->gl.injected) {
         img->gl.target = _sg_gl_texture_target(img->cmn.type);
         // inject externally GL textures
@@ -8301,11 +8419,11 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_image(_sg_image_t* img, const sg_
         const GLenum gl_format = _sg_gl_teximage_format(img->cmn.pixel_format);
         const bool is_compressed = _sg_is_compressed_pixel_format(img->cmn.pixel_format);
         for (int slot = 0; slot < img->cmn.num_slots; slot++) {
-            glGenTextures(1, &img->gl.tex[slot]);
+            _SG_GL(glGenTextures)(1, &img->gl.tex[slot]);
             SOKOL_ASSERT(img->gl.tex[slot]);
             _sg_gl_cache_store_texture_sampler_binding(0);
             _sg_gl_cache_bind_texture_sampler(0, img->gl.target, img->gl.tex[slot], 0);
-            glTexParameteri(img->gl.target, GL_TEXTURE_MAX_LEVEL, img->cmn.num_mipmaps - 1);
+            _SG_GL(glTexParameteri)(img->gl.target, GL_TEXTURE_MAX_LEVEL, img->cmn.num_mipmaps - 1);
 
             // NOTE: workaround for https://issues.chromium.org/issues/355605685
             // FIXME: on GLES3 and GL 4.3 (e.g. not macOS) the texture initialization
@@ -8336,11 +8454,11 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_image(_sg_image_t* img, const sg_
                         if ((SG_IMAGETYPE_2D == img->cmn.type) || (SG_IMAGETYPE_CUBE == img->cmn.type)) {
                             if (is_compressed) {
                                 const GLsizei data_size = (GLsizei) desc->data.subimage[face_index][mip_index].size;
-                                glCompressedTexImage2D(gl_img_target, mip_index, gl_internal_format,
+                                _SG_GL(glCompressedTexImage2D)(gl_img_target, mip_index, gl_internal_format,
                                     mip_width, mip_height, 0, data_size, data_ptr);
                             } else {
                                 const GLenum gl_type = _sg_gl_teximage_type(img->cmn.pixel_format);
-                                glTexImage2D(gl_img_target, mip_index, (GLint)gl_internal_format,
+                                _SG_GL(glTexImage2D)(gl_img_target, mip_index, (GLint)gl_internal_format,
                                     mip_width, mip_height, 0, gl_format, gl_type, data_ptr);
                             }
                         } else if ((SG_IMAGETYPE_3D == img->cmn.type) || (SG_IMAGETYPE_ARRAY == img->cmn.type)) {
@@ -8350,11 +8468,11 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_image(_sg_image_t* img, const sg_
                             }
                             if (is_compressed) {
                                 const GLsizei data_size = (GLsizei) desc->data.subimage[face_index][mip_index].size;
-                                glCompressedTexImage3D(gl_img_target, mip_index, gl_internal_format,
+                                _SG_GL(glCompressedTexImage3D)(gl_img_target, mip_index, gl_internal_format,
                                     mip_width, mip_height, mip_depth, 0, data_size, data_ptr);
                             } else {
                                 const GLenum gl_type = _sg_gl_teximage_type(img->cmn.pixel_format);
-                                glTexImage3D(gl_img_target, mip_index, (GLint)gl_internal_format,
+                                _SG_GL(glTexImage3D)(gl_img_target, mip_index, (GLint)gl_internal_format,
                                     mip_width, mip_height, mip_depth, 0, gl_format, gl_type, data_ptr);
                             }
                         }
@@ -8375,12 +8493,12 @@ _SOKOL_PRIVATE void _sg_gl_discard_image(_sg_image_t* img) {
         if (img->gl.tex[slot]) {
             _sg_gl_cache_invalidate_texture_sampler(img->gl.tex[slot], 0);
             if (!img->gl.injected) {
-                glDeleteTextures(1, &img->gl.tex[slot]);
+                _SG_GL(glDeleteTextures)(1, &img->gl.tex[slot]);
             }
         }
     }
     if (img->gl.msaa_render_buffer) {
-        glDeleteRenderbuffers(1, &img->gl.msaa_render_buffer);
+        _SG_GL(glDeleteRenderbuffers)(1, &img->gl.msaa_render_buffer);
     }
     _SG_GL_CHECK_ERROR();
 }
@@ -8392,21 +8510,21 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_sampler(_sg_sampler_t* smp, const
     if (smp->gl.injected) {
         smp->gl.smp = (GLuint) desc->gl_sampler;
     } else {
-        glGenSamplers(1, &smp->gl.smp);
+        _SG_GL(glGenSamplers)(1, &smp->gl.smp);
         SOKOL_ASSERT(smp->gl.smp);
 
         const GLenum gl_min_filter = _sg_gl_min_filter(smp->cmn.min_filter, smp->cmn.mipmap_filter);
         const GLenum gl_mag_filter = _sg_gl_mag_filter(smp->cmn.mag_filter);
-        glSamplerParameteri(smp->gl.smp, GL_TEXTURE_MIN_FILTER, (GLint)gl_min_filter);
-        glSamplerParameteri(smp->gl.smp, GL_TEXTURE_MAG_FILTER, (GLint)gl_mag_filter);
+        _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_MIN_FILTER, (GLint)gl_min_filter);
+        _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_MAG_FILTER, (GLint)gl_mag_filter);
         // GL spec has strange defaults for mipmap min/max lod: -1000 to +1000
         const float min_lod = _sg_clamp(desc->min_lod, 0.0f, 1000.0f);
         const float max_lod = _sg_clamp(desc->max_lod, 0.0f, 1000.0f);
-        glSamplerParameterf(smp->gl.smp, GL_TEXTURE_MIN_LOD, min_lod);
-        glSamplerParameterf(smp->gl.smp, GL_TEXTURE_MAX_LOD, max_lod);
-        glSamplerParameteri(smp->gl.smp, GL_TEXTURE_WRAP_S, (GLint)_sg_gl_wrap(smp->cmn.wrap_u));
-        glSamplerParameteri(smp->gl.smp, GL_TEXTURE_WRAP_T, (GLint)_sg_gl_wrap(smp->cmn.wrap_v));
-        glSamplerParameteri(smp->gl.smp, GL_TEXTURE_WRAP_R, (GLint)_sg_gl_wrap(smp->cmn.wrap_w));
+        _SG_GL(glSamplerParameterf)(smp->gl.smp, GL_TEXTURE_MIN_LOD, min_lod);
+        _SG_GL(glSamplerParameterf)(smp->gl.smp, GL_TEXTURE_MAX_LOD, max_lod);
+        _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_WRAP_S, (GLint)_sg_gl_wrap(smp->cmn.wrap_u));
+        _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_WRAP_T, (GLint)_sg_gl_wrap(smp->cmn.wrap_v));
+        _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_WRAP_R, (GLint)_sg_gl_wrap(smp->cmn.wrap_w));
         #if defined(SOKOL_GLCORE)
         float border[4];
         switch (smp->cmn.border_color) {
@@ -8420,20 +8538,20 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_sampler(_sg_sampler_t* smp, const
                 border[0] = 0.0f; border[1] = 0.0f; border[2] = 0.0f; border[3] = 1.0f;
                 break;
         }
-        glSamplerParameterfv(smp->gl.smp, GL_TEXTURE_BORDER_COLOR, border);
+        _SG_GL(glSamplerParameterfv)(smp->gl.smp, GL_TEXTURE_BORDER_COLOR, border);
         #endif
         if (smp->cmn.compare != SG_COMPAREFUNC_NEVER) {
-            glSamplerParameteri(smp->gl.smp, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-            glSamplerParameteri(smp->gl.smp, GL_TEXTURE_COMPARE_FUNC, (GLint)_sg_gl_compare_func(smp->cmn.compare));
+            _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+            _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_COMPARE_FUNC, (GLint)_sg_gl_compare_func(smp->cmn.compare));
         } else {
-            glSamplerParameteri(smp->gl.smp, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+            _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_COMPARE_MODE, GL_NONE);
         }
         if (_sg.gl.ext_anisotropic && (smp->cmn.max_anisotropy > 1)) {
             GLint max_aniso = (GLint) smp->cmn.max_anisotropy;
             if (max_aniso > _sg.gl.max_anisotropy) {
                 max_aniso = _sg.gl.max_anisotropy;
             }
-            glSamplerParameteri(smp->gl.smp, GL_TEXTURE_MAX_ANISOTROPY_EXT, max_aniso);
+            _SG_GL(glSamplerParameteri)(smp->gl.smp, GL_TEXTURE_MAX_ANISOTROPY_EXT, max_aniso);
         }
     }
     _SG_GL_CHECK_ERROR();
@@ -8445,7 +8563,7 @@ _SOKOL_PRIVATE void _sg_gl_discard_sampler(_sg_sampler_t* smp) {
     _SG_GL_CHECK_ERROR();
     _sg_gl_cache_invalidate_texture_sampler(0, smp->gl.smp);
     if (!smp->gl.injected) {
-        glDeleteSamplers(1, &smp->gl.smp);
+        _SG_GL(glDeleteSamplers)(1, &smp->gl.smp);
     }
     _SG_GL_CHECK_ERROR();
 }
@@ -8453,23 +8571,23 @@ _SOKOL_PRIVATE void _sg_gl_discard_sampler(_sg_sampler_t* smp) {
 _SOKOL_PRIVATE GLuint _sg_gl_compile_shader(sg_shader_stage stage, const char* src) {
     SOKOL_ASSERT(src);
     _SG_GL_CHECK_ERROR();
-    GLuint gl_shd = glCreateShader(_sg_gl_shader_stage(stage));
-    glShaderSource(gl_shd, 1, &src, 0);
-    glCompileShader(gl_shd);
+    GLuint gl_shd = _SG_GL(glCreateShader)(_sg_gl_shader_stage(stage));
+    _SG_GL(glShaderSource)(gl_shd, 1, &src, 0);
+    _SG_GL(glCompileShader)(gl_shd);
     GLint compile_status = 0;
-    glGetShaderiv(gl_shd, GL_COMPILE_STATUS, &compile_status);
+    _SG_GL(glGetShaderiv)(gl_shd, GL_COMPILE_STATUS, &compile_status);
     if (!compile_status) {
         // compilation failed, log error and delete shader
         GLint log_len = 0;
-        glGetShaderiv(gl_shd, GL_INFO_LOG_LENGTH, &log_len);
+        _SG_GL(glGetShaderiv)(gl_shd, GL_INFO_LOG_LENGTH, &log_len);
         if (log_len > 0) {
             GLchar* log_buf = (GLchar*) _sg_malloc((size_t)log_len);
-            glGetShaderInfoLog(gl_shd, log_len, &log_len, log_buf);
+            _SG_GL(glGetShaderInfoLog)(gl_shd, log_len, &log_len, log_buf);
             _SG_ERROR(GL_SHADER_COMPILATION_FAILED);
             _SG_LOGMSG(GL_SHADER_COMPILATION_FAILED, log_buf);
             _sg_free(log_buf);
         }
-        glDeleteShader(gl_shd);
+        _SG_GL(glDeleteShader)(gl_shd);
         gl_shd = 0;
     }
     _SG_GL_CHECK_ERROR();
@@ -8491,27 +8609,27 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_shader(_sg_shader_t* shd, const s
     if (!(gl_vs && gl_fs)) {
         return SG_RESOURCESTATE_FAILED;
     }
-    GLuint gl_prog = glCreateProgram();
-    glAttachShader(gl_prog, gl_vs);
-    glAttachShader(gl_prog, gl_fs);
-    glLinkProgram(gl_prog);
-    glDeleteShader(gl_vs);
-    glDeleteShader(gl_fs);
+    GLuint gl_prog = _SG_GL(glCreateProgram)();
+    _SG_GL(glAttachShader)(gl_prog, gl_vs);
+    _SG_GL(glAttachShader)(gl_prog, gl_fs);
+    _SG_GL(glLinkProgram)(gl_prog);
+    _SG_GL(glDeleteShader)(gl_vs);
+    _SG_GL(glDeleteShader)(gl_fs);
     _SG_GL_CHECK_ERROR();
 
     GLint link_status;
-    glGetProgramiv(gl_prog, GL_LINK_STATUS, &link_status);
+    _SG_GL(glGetProgramiv)(gl_prog, GL_LINK_STATUS, &link_status);
     if (!link_status) {
         GLint log_len = 0;
-        glGetProgramiv(gl_prog, GL_INFO_LOG_LENGTH, &log_len);
+        _SG_GL(glGetProgramiv)(gl_prog, GL_INFO_LOG_LENGTH, &log_len);
         if (log_len > 0) {
             GLchar* log_buf = (GLchar*) _sg_malloc((size_t)log_len);
-            glGetProgramInfoLog(gl_prog, log_len, &log_len, log_buf);
+            _SG_GL(glGetProgramInfoLog)(gl_prog, log_len, &log_len, log_buf);
             _SG_ERROR(GL_SHADER_LINKING_FAILED);
             _SG_LOGMSG(GL_SHADER_LINKING_FAILED, log_buf);
             _sg_free(log_buf);
         }
-        glDeleteProgram(gl_prog);
+        _SG_GL(glDeleteProgram)(gl_prog);
         return SG_RESOURCESTATE_FAILED;
     }
     shd->gl.prog = gl_prog;
@@ -8542,7 +8660,7 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_shader(_sg_shader_t* shd, const s
                 u->offset = (uint16_t) cur_uniform_offset;
                 cur_uniform_offset += u_size;
                 if (u_desc->name) {
-                    u->gl_loc = glGetUniformLocation(gl_prog, u_desc->name);
+                    u->gl_loc = _SG_GL(glGetUniformLocation)(gl_prog, u_desc->name);
                 } else {
                     u->gl_loc = u_index;
                 }
@@ -8559,8 +8677,8 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_shader(_sg_shader_t* shd, const s
     // resolve combined image samplers
     _SG_GL_CHECK_ERROR();
     GLuint cur_prog = 0;
-    glGetIntegerv(GL_CURRENT_PROGRAM, (GLint*)&cur_prog);
-    glUseProgram(gl_prog);
+    _SG_GL(glGetIntegerv)(GL_CURRENT_PROGRAM, (GLint*)&cur_prog);
+    _SG_GL(glUseProgram)(gl_prog);
     int gl_tex_slot = 0;
     for (int stage_index = 0; stage_index < SG_NUM_SHADER_STAGES; stage_index++) {
         const sg_shader_stage_desc* stage_desc = (stage_index == SG_SHADERSTAGE_VS)? &desc->vs : &desc->fs;
@@ -8570,10 +8688,10 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_shader(_sg_shader_t* shd, const s
             const sg_shader_image_sampler_pair_desc* img_smp_desc = &stage_desc->image_sampler_pairs[img_smp_index];
             _sg_gl_shader_image_sampler_t* gl_img_smp = &gl_stage->image_samplers[img_smp_index];
             SOKOL_ASSERT(img_smp_desc->glsl_name);
-            GLint gl_loc = glGetUniformLocation(gl_prog, img_smp_desc->glsl_name);
+            GLint gl_loc = _SG_GL(glGetUniformLocation)(gl_prog, img_smp_desc->glsl_name);
             if (gl_loc != -1) {
                 gl_img_smp->gl_tex_slot = gl_tex_slot++;
-                glUniform1i(gl_loc, gl_img_smp->gl_tex_slot);
+                _SG_GL(glUniform1i)(gl_loc, gl_img_smp->gl_tex_slot);
             } else {
                 gl_img_smp->gl_tex_slot = -1;
                 _SG_ERROR(GL_TEXTURE_NAME_NOT_FOUND_IN_SHADER);
@@ -8582,7 +8700,7 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_shader(_sg_shader_t* shd, const s
         }
     }
     // it's legal to call glUseProgram with 0
-    glUseProgram(cur_prog);
+    _SG_GL(glUseProgram)(cur_prog);
     _SG_GL_CHECK_ERROR();
     return SG_RESOURCESTATE_VALID;
 }
@@ -8592,7 +8710,7 @@ _SOKOL_PRIVATE void _sg_gl_discard_shader(_sg_shader_t* shd) {
     _SG_GL_CHECK_ERROR();
     if (shd->gl.prog) {
         _sg_gl_cache_invalidate_program(shd->gl.prog);
-        glDeleteProgram(shd->gl.prog);
+        _SG_GL(glDeleteProgram)(shd->gl.prog);
     }
     _SG_GL_CHECK_ERROR();
 }
@@ -8631,7 +8749,7 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_pipeline(_sg_pipeline_t* pip, _sg
         const int step_rate = l_state->step_rate;
         GLint attr_loc = attr_index;
         if (!_sg_strempty(&shd->gl.attrs[attr_index].name)) {
-            attr_loc = glGetAttribLocation(pip->shader->gl.prog, _sg_strptr(&shd->gl.attrs[attr_index].name));
+            attr_loc = _SG_GL(glGetAttribLocation)(pip->shader->gl.prog, _sg_strptr(&shd->gl.attrs[attr_index].name));
         }
         SOKOL_ASSERT(attr_loc < (GLint)_sg.limits.max_vertex_attrs);
         if (attr_loc != -1) {
@@ -8650,6 +8768,7 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_pipeline(_sg_pipeline_t* pip, _sg
             gl_attr->size = (uint8_t) _sg_gl_vertexformat_size(a_state->format);
             gl_attr->type = _sg_gl_vertexformat_type(a_state->format);
             gl_attr->normalized = _sg_gl_vertexformat_normalized(a_state->format);
+            gl_attr->integer = _sg_gl_vertexformat_is_integer(a_state->format);
             pip->cmn.vertex_buffer_layout_active[a_state->buffer_index] = true;
         } else {
             _SG_ERROR(GL_VERTEX_ATTRIBUTE_NOT_FOUND_IN_SHADER);
@@ -8675,13 +8794,13 @@ _SOKOL_PRIVATE void _sg_gl_fb_attach_texture(const _sg_gl_attachment_t* gl_att, 
     const int slice = cmn_att->slice;
     switch (img->cmn.type) {
         case SG_IMAGETYPE_2D:
-            glFramebufferTexture2D(GL_FRAMEBUFFER, gl_att_type, gl_target, gl_tex, mip_level);
+            _SG_GL(glFramebufferTexture2D)(GL_FRAMEBUFFER, gl_att_type, gl_target, gl_tex, mip_level);
             break;
         case SG_IMAGETYPE_CUBE:
-            glFramebufferTexture2D(GL_FRAMEBUFFER, gl_att_type, _sg_gl_cubeface_target(slice), gl_tex, mip_level);
+            _SG_GL(glFramebufferTexture2D)(GL_FRAMEBUFFER, gl_att_type, _sg_gl_cubeface_target(slice), gl_tex, mip_level);
             break;
         default:
-            glFramebufferTextureLayer(GL_FRAMEBUFFER, gl_att_type, gl_tex, mip_level, slice);
+            _SG_GL(glFramebufferTextureLayer)(GL_FRAMEBUFFER, gl_att_type, gl_tex, mip_level, slice);
             break;
     }
 }
@@ -8729,11 +8848,11 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_attachments(_sg_attachments_t* at
 
     // store current framebuffer binding (restored at end of function)
     GLuint gl_orig_fb;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, (GLint*)&gl_orig_fb);
+    _SG_GL(glGetIntegerv)(GL_FRAMEBUFFER_BINDING, (GLint*)&gl_orig_fb);
 
     // create a framebuffer object
-    glGenFramebuffers(1, &atts->gl.fb);
-    glBindFramebuffer(GL_FRAMEBUFFER, atts->gl.fb);
+    _SG_GL(glGenFramebuffers)(1, &atts->gl.fb);
+    _SG_GL(glBindFramebuffer)(GL_FRAMEBUFFER, atts->gl.fb);
 
     // attach color attachments to framebuffer
     for (int i = 0; i < atts->cmn.num_colors; i++) {
@@ -8741,7 +8860,7 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_attachments(_sg_attachments_t* at
         SOKOL_ASSERT(color_img);
         const GLuint gl_msaa_render_buffer = color_img->gl.msaa_render_buffer;
         if (gl_msaa_render_buffer) {
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, (GLenum)(GL_COLOR_ATTACHMENT0+i), GL_RENDERBUFFER, gl_msaa_render_buffer);
+            _SG_GL(glFramebufferRenderbuffer)(GL_FRAMEBUFFER, (GLenum)(GL_COLOR_ATTACHMENT0+i), GL_RENDERBUFFER, gl_msaa_render_buffer);
         } else {
             const GLenum gl_att_type = (GLenum)(GL_COLOR_ATTACHMENT0 + i);
             _sg_gl_fb_attach_texture(&atts->gl.colors[i], &atts->cmn.colors[i], gl_att_type);
@@ -8753,7 +8872,7 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_attachments(_sg_attachments_t* at
         const _sg_image_t* ds_img = atts->gl.depth_stencil.image;
         const GLuint gl_msaa_render_buffer = ds_img->gl.msaa_render_buffer;
         if (gl_msaa_render_buffer) {
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, gl_att, GL_RENDERBUFFER, gl_msaa_render_buffer);
+            _SG_GL(glFramebufferRenderbuffer)(GL_FRAMEBUFFER, gl_att, GL_RENDERBUFFER, gl_msaa_render_buffer);
         } else {
             const GLenum gl_att_type = _sg_gl_depth_stencil_attachment_type(&atts->gl.depth_stencil);
             _sg_gl_fb_attach_texture(&atts->gl.depth_stencil, &atts->cmn.depth_stencil, gl_att_type);
@@ -8762,7 +8881,7 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_attachments(_sg_attachments_t* at
 
     // check if framebuffer is complete
     {
-        const GLenum fb_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        const GLenum fb_status = _SG_GL(glCheckFramebufferStatus)(GL_FRAMEBUFFER);
         if (fb_status != GL_FRAMEBUFFER_COMPLETE) {
             switch (fb_status) {
                 case GL_FRAMEBUFFER_UNDEFINED:
@@ -8795,7 +8914,7 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_attachments(_sg_attachments_t* at
         GL_COLOR_ATTACHMENT2,
         GL_COLOR_ATTACHMENT3
     };
-    glDrawBuffers(atts->cmn.num_colors, gl_draw_bufs);
+    _SG_GL(glDrawBuffers)(atts->cmn.num_colors, gl_draw_bufs);
 
     // create MSAA resolve framebuffers if necessary
     for (int i = 0; i < atts->cmn.num_colors; i++) {
@@ -8803,11 +8922,11 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_attachments(_sg_attachments_t* at
         if (gl_resolve_att->image) {
             _sg_attachment_common_t* cmn_resolve_att = &atts->cmn.resolves[i];
             SOKOL_ASSERT(0 == atts->gl.msaa_resolve_framebuffer[i]);
-            glGenFramebuffers(1, &atts->gl.msaa_resolve_framebuffer[i]);
-            glBindFramebuffer(GL_FRAMEBUFFER, atts->gl.msaa_resolve_framebuffer[i]);
+            _SG_GL(glGenFramebuffers)(1, &atts->gl.msaa_resolve_framebuffer[i]);
+            _SG_GL(glBindFramebuffer)(GL_FRAMEBUFFER, atts->gl.msaa_resolve_framebuffer[i]);
             _sg_gl_fb_attach_texture(gl_resolve_att, cmn_resolve_att, GL_COLOR_ATTACHMENT0);
             // check if framebuffer is complete
-            const GLenum fb_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            const GLenum fb_status = _SG_GL(glCheckFramebufferStatus)(GL_FRAMEBUFFER);
             if (fb_status != GL_FRAMEBUFFER_COMPLETE) {
                 switch (fb_status) {
                     case GL_FRAMEBUFFER_UNDEFINED:
@@ -8832,12 +8951,12 @@ _SOKOL_PRIVATE sg_resource_state _sg_gl_create_attachments(_sg_attachments_t* at
                 return SG_RESOURCESTATE_FAILED;
             }
             // setup color attachments for the framebuffer
-            glDrawBuffers(1, &gl_draw_bufs[0]);
+            _SG_GL(glDrawBuffers)(1, &gl_draw_bufs[0]);
         }
     }
 
     // restore original framebuffer binding
-    glBindFramebuffer(GL_FRAMEBUFFER, gl_orig_fb);
+    _SG_GL(glBindFramebuffer)(GL_FRAMEBUFFER, gl_orig_fb);
     _SG_GL_CHECK_ERROR();
     return SG_RESOURCESTATE_VALID;
 }
@@ -8846,11 +8965,11 @@ _SOKOL_PRIVATE void _sg_gl_discard_attachments(_sg_attachments_t* atts) {
     SOKOL_ASSERT(atts);
     _SG_GL_CHECK_ERROR();
     if (0 != atts->gl.fb) {
-        glDeleteFramebuffers(1, &atts->gl.fb);
+        _SG_GL(glDeleteFramebuffers)(1, &atts->gl.fb);
     }
     for (int i = 0; i < SG_MAX_COLOR_ATTACHMENTS; i++) {
         if (atts->gl.msaa_resolve_framebuffer[i]) {
-            glDeleteFramebuffers(1, &atts->gl.msaa_resolve_framebuffer[i]);
+            _SG_GL(glDeleteFramebuffers)(1, &atts->gl.msaa_resolve_framebuffer[i]);
         }
     }
     _SG_GL_CHECK_ERROR();
@@ -8892,21 +9011,21 @@ _SOKOL_PRIVATE void _sg_gl_begin_pass(const sg_pass* pass) {
         // offscreen pass
         SOKOL_ASSERT(atts->gl.fb);
         #if defined(SOKOL_GLCORE)
-        glEnable(GL_FRAMEBUFFER_SRGB);
+        _SG_GL(glEnable)(GL_FRAMEBUFFER_SRGB);
         #endif
-        glBindFramebuffer(GL_FRAMEBUFFER, atts->gl.fb);
+        _SG_GL(glBindFramebuffer)(GL_FRAMEBUFFER, atts->gl.fb);
     } else {
         // default pass
         #if defined(SOKOL_GLCORE)
-        glDisable(GL_FRAMEBUFFER_SRGB);
+        _SG_GL(glDisable)(GL_FRAMEBUFFER_SRGB);
         #endif
         // NOTE: on some platforms, the default framebuffer of a context
         // is null, so we can't actually assert here that the
         // framebuffer has been provided
-        glBindFramebuffer(GL_FRAMEBUFFER, swapchain->gl.framebuffer);
+        _SG_GL(glBindFramebuffer)(GL_FRAMEBUFFER, swapchain->gl.framebuffer);
     }
-    glViewport(0, 0, _sg.cur_pass.width, _sg.cur_pass.height);
-    glScissor(0, 0, _sg.cur_pass.width, _sg.cur_pass.height);
+    _SG_GL(glViewport)(0, 0, _sg.cur_pass.width, _sg.cur_pass.height);
+    _SG_GL(glScissor)(0, 0, _sg.cur_pass.width, _sg.cur_pass.height);
 
     // number of color attachments
     const int num_color_atts = atts ? atts->cmn.num_colors : 1;
@@ -8934,26 +9053,26 @@ _SOKOL_PRIVATE void _sg_gl_begin_pass(const sg_pass* pass) {
             }
         }
         if (need_color_mask_flush) {
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            _SG_GL(glColorMask)(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         }
     }
     if (clear_depth) {
         if (!_sg.gl.cache.depth.write_enabled) {
             need_pip_cache_flush = true;
             _sg.gl.cache.depth.write_enabled = true;
-            glDepthMask(GL_TRUE);
+            _SG_GL(glDepthMask)(GL_TRUE);
         }
         if (_sg.gl.cache.depth.compare != SG_COMPAREFUNC_ALWAYS) {
             need_pip_cache_flush = true;
             _sg.gl.cache.depth.compare = SG_COMPAREFUNC_ALWAYS;
-            glDepthFunc(GL_ALWAYS);
+            _SG_GL(glDepthFunc)(GL_ALWAYS);
         }
     }
     if (clear_stencil) {
         if (_sg.gl.cache.stencil.write_mask != 0xFF) {
             need_pip_cache_flush = true;
             _sg.gl.cache.stencil.write_mask = 0xFF;
-            glStencilMask(0xFF);
+            _SG_GL(glStencilMask)(0xFF);
         }
     }
     if (need_pip_cache_flush) {
@@ -8964,17 +9083,17 @@ _SOKOL_PRIVATE void _sg_gl_begin_pass(const sg_pass* pass) {
     }
     for (int i = 0; i < num_color_atts; i++) {
         if (action->colors[i].load_action == SG_LOADACTION_CLEAR) {
-            glClearBufferfv(GL_COLOR, i, &action->colors[i].clear_value.r);
+            _SG_GL(glClearBufferfv)(GL_COLOR, i, &action->colors[i].clear_value.r);
         }
     }
     if ((atts == 0) || (atts->gl.depth_stencil.image)) {
         if (clear_depth && clear_stencil) {
-            glClearBufferfi(GL_DEPTH_STENCIL, 0, action->depth.clear_value, action->stencil.clear_value);
+            _SG_GL(glClearBufferfi)(GL_DEPTH_STENCIL, 0, action->depth.clear_value, action->stencil.clear_value);
         } else if (clear_depth) {
-            glClearBufferfv(GL_DEPTH, 0, &action->depth.clear_value);
+            _SG_GL(glClearBufferfv)(GL_DEPTH, 0, &action->depth.clear_value);
         } else if (clear_stencil) {
             GLint val = (GLint) action->stencil.clear_value;
-            glClearBufferiv(GL_STENCIL, 0, &val);
+            _SG_GL(glClearBufferiv)(GL_STENCIL, 0, &val);
         }
     }
     // keep store actions for end-pass
@@ -9001,14 +9120,14 @@ _SOKOL_PRIVATE void _sg_gl_end_pass(void) {
             if (atts->gl.msaa_resolve_framebuffer[i] != 0) {
                 if (!fb_read_bound) {
                     SOKOL_ASSERT(atts->gl.fb);
-                    glBindFramebuffer(GL_READ_FRAMEBUFFER, atts->gl.fb);
+                    _SG_GL(glBindFramebuffer)(GL_READ_FRAMEBUFFER, atts->gl.fb);
                     fb_read_bound = true;
                 }
                 const int w = atts->gl.colors[i].image->cmn.width;
                 const int h = atts->gl.colors[i].image->cmn.height;
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, atts->gl.msaa_resolve_framebuffer[i]);
-                glReadBuffer((GLenum)(GL_COLOR_ATTACHMENT0 + i));
-                glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                _SG_GL(glBindFramebuffer)(GL_DRAW_FRAMEBUFFER, atts->gl.msaa_resolve_framebuffer[i]);
+                _SG_GL(glReadBuffer)((GLenum)(GL_COLOR_ATTACHMENT0 + i));
+                _SG_GL(glBlitFramebuffer)(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
                 fb_draw_bound = true;
             }
         }
@@ -9018,7 +9137,7 @@ _SOKOL_PRIVATE void _sg_gl_end_pass(void) {
         #if defined(SOKOL_GLES3)
         // need to restore framebuffer binding before invalidate if the MSAA resolve had changed the binding
         if (fb_draw_bound) {
-            glBindFramebuffer(GL_FRAMEBUFFER, atts->gl.fb);
+            _SG_GL(glBindFramebuffer)(GL_FRAMEBUFFER, atts->gl.fb);
         }
         GLenum invalidate_atts[SG_MAX_COLOR_ATTACHMENTS + 2] = { 0 };
         int att_index = 0;
@@ -9043,12 +9162,12 @@ _SOKOL_PRIVATE void _sg_gl_end_pass(void) {
 
 _SOKOL_PRIVATE void _sg_gl_apply_viewport(int x, int y, int w, int h, bool origin_top_left) {
     y = origin_top_left ? (_sg.cur_pass.height - (y+h)) : y;
-    glViewport(x, y, w, h);
+    _SG_GL(glViewport)(x, y, w, h);
 }
 
 _SOKOL_PRIVATE void _sg_gl_apply_scissor_rect(int x, int y, int w, int h, bool origin_top_left) {
     y = origin_top_left ? (_sg.cur_pass.height - (y+h)) : y;
-    glScissor(x, y, w, h);
+    _SG_GL(glScissor)(x, y, w, h);
 }
 
 _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
@@ -9067,12 +9186,12 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
             sg_depth_state* cache_ds = &_sg.gl.cache.depth;
             if (state_ds->compare != cache_ds->compare) {
                 cache_ds->compare = state_ds->compare;
-                glDepthFunc(_sg_gl_compare_func(state_ds->compare));
+                _SG_GL(glDepthFunc)(_sg_gl_compare_func(state_ds->compare));
                 _sg_stats_add(gl.num_render_state, 1);
             }
             if (state_ds->write_enabled != cache_ds->write_enabled) {
                 cache_ds->write_enabled = state_ds->write_enabled;
-                glDepthMask(state_ds->write_enabled);
+                _SG_GL(glDepthMask)(state_ds->write_enabled);
                 _sg_stats_add(gl.num_render_state, 1);
             }
             if (!_sg_fequal(state_ds->bias, cache_ds->bias, 0.000001f) ||
@@ -9085,7 +9204,7 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
                 */
                 cache_ds->bias = state_ds->bias;
                 cache_ds->bias_slope_scale = state_ds->bias_slope_scale;
-                glPolygonOffset(state_ds->bias_slope_scale, state_ds->bias);
+                _SG_GL(glPolygonOffset)(state_ds->bias_slope_scale, state_ds->bias);
                 _sg_stats_add(gl.num_render_state, 1);
                 bool po_enabled = true;
                 if (_sg_fequal(state_ds->bias, 0.0f, 0.000001f) &&
@@ -9096,9 +9215,9 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
                 if (po_enabled != _sg.gl.cache.polygon_offset_enabled) {
                     _sg.gl.cache.polygon_offset_enabled = po_enabled;
                     if (po_enabled) {
-                        glEnable(GL_POLYGON_OFFSET_FILL);
+                        _SG_GL(glEnable)(GL_POLYGON_OFFSET_FILL);
                     } else {
-                        glDisable(GL_POLYGON_OFFSET_FILL);
+                        _SG_GL(glDisable)(GL_POLYGON_OFFSET_FILL);
                     }
                     _sg_stats_add(gl.num_render_state, 1);
                 }
@@ -9112,15 +9231,15 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
             if (state_ss->enabled != cache_ss->enabled) {
                 cache_ss->enabled = state_ss->enabled;
                 if (state_ss->enabled) {
-                    glEnable(GL_STENCIL_TEST);
+                    _SG_GL(glEnable)(GL_STENCIL_TEST);
                 } else {
-                    glDisable(GL_STENCIL_TEST);
+                    _SG_GL(glDisable)(GL_STENCIL_TEST);
                 }
                 _sg_stats_add(gl.num_render_state, 1);
             }
             if (state_ss->write_mask != cache_ss->write_mask) {
                 cache_ss->write_mask = state_ss->write_mask;
-                glStencilMask(state_ss->write_mask);
+                _SG_GL(glStencilMask)(state_ss->write_mask);
                 _sg_stats_add(gl.num_render_state, 1);
             }
             for (int i = 0; i < 2; i++) {
@@ -9132,7 +9251,7 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
                     (state_ss->ref != cache_ss->ref))
                 {
                     cache_sfs->compare = state_sfs->compare;
-                    glStencilFuncSeparate(gl_face,
+                    _SG_GL(glStencilFuncSeparate)(gl_face,
                         _sg_gl_compare_func(state_sfs->compare),
                         state_ss->ref,
                         state_ss->read_mask);
@@ -9145,7 +9264,7 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
                     cache_sfs->fail_op = state_sfs->fail_op;
                     cache_sfs->depth_fail_op = state_sfs->depth_fail_op;
                     cache_sfs->pass_op = state_sfs->pass_op;
-                    glStencilOpSeparate(gl_face,
+                    _SG_GL(glStencilOpSeparate)(gl_face,
                         _sg_gl_stencil_op(state_sfs->fail_op),
                         _sg_gl_stencil_op(state_sfs->depth_fail_op),
                         _sg_gl_stencil_op(state_sfs->pass_op));
@@ -9164,9 +9283,9 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
             if (state_bs->enabled != cache_bs->enabled) {
                 cache_bs->enabled = state_bs->enabled;
                 if (state_bs->enabled) {
-                    glEnable(GL_BLEND);
+                    _SG_GL(glEnable)(GL_BLEND);
                 } else {
-                    glDisable(GL_BLEND);
+                    _SG_GL(glDisable)(GL_BLEND);
                 }
                 _sg_stats_add(gl.num_render_state, 1);
             }
@@ -9179,7 +9298,7 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
                 cache_bs->dst_factor_rgb = state_bs->dst_factor_rgb;
                 cache_bs->src_factor_alpha = state_bs->src_factor_alpha;
                 cache_bs->dst_factor_alpha = state_bs->dst_factor_alpha;
-                glBlendFuncSeparate(_sg_gl_blend_factor(state_bs->src_factor_rgb),
+                _SG_GL(glBlendFuncSeparate)(_sg_gl_blend_factor(state_bs->src_factor_rgb),
                     _sg_gl_blend_factor(state_bs->dst_factor_rgb),
                     _sg_gl_blend_factor(state_bs->src_factor_alpha),
                     _sg_gl_blend_factor(state_bs->dst_factor_alpha));
@@ -9188,7 +9307,7 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
             if ((state_bs->op_rgb != cache_bs->op_rgb) || (state_bs->op_alpha != cache_bs->op_alpha)) {
                 cache_bs->op_rgb = state_bs->op_rgb;
                 cache_bs->op_alpha = state_bs->op_alpha;
-                glBlendEquationSeparate(_sg_gl_blend_op(state_bs->op_rgb), _sg_gl_blend_op(state_bs->op_alpha));
+                _SG_GL(glBlendEquationSeparate)(_sg_gl_blend_op(state_bs->op_rgb), _sg_gl_blend_op(state_bs->op_alpha));
                 _sg_stats_add(gl.num_render_state, 1);
             }
 
@@ -9198,14 +9317,14 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
                     const sg_color_mask cm = pip->gl.color_write_mask[i];
                     _sg.gl.cache.color_write_mask[i] = cm;
                     #ifdef SOKOL_GLCORE
-                        glColorMaski(i,
+                        _SG_GL(glColorMaski)(i,
                                     (cm & SG_COLORMASK_R) != 0,
                                     (cm & SG_COLORMASK_G) != 0,
                                     (cm & SG_COLORMASK_B) != 0,
                                     (cm & SG_COLORMASK_A) != 0);
                     #else
                         if (0 == i) {
-                            glColorMask((cm & SG_COLORMASK_R) != 0,
+                            _SG_GL(glColorMask)((cm & SG_COLORMASK_R) != 0,
                                         (cm & SG_COLORMASK_G) != 0,
                                         (cm & SG_COLORMASK_B) != 0,
                                         (cm & SG_COLORMASK_A) != 0);
@@ -9222,7 +9341,7 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
             {
                 sg_color c = pip->cmn.blend_color;
                 _sg.gl.cache.blend_color = c;
-                glBlendColor(c.r, c.g, c.b, c.a);
+                _SG_GL(glBlendColor)(c.r, c.g, c.b, c.a);
                 _sg_stats_add(gl.num_render_state, 1);
             }
         } // pip->cmn.color_count > 0
@@ -9230,27 +9349,27 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
         if (pip->gl.cull_mode != _sg.gl.cache.cull_mode) {
             _sg.gl.cache.cull_mode = pip->gl.cull_mode;
             if (SG_CULLMODE_NONE == pip->gl.cull_mode) {
-                glDisable(GL_CULL_FACE);
+                _SG_GL(glDisable)(GL_CULL_FACE);
                 _sg_stats_add(gl.num_render_state, 1);
             } else {
-                glEnable(GL_CULL_FACE);
+                _SG_GL(glEnable)(GL_CULL_FACE);
                 GLenum gl_mode = (SG_CULLMODE_FRONT == pip->gl.cull_mode) ? GL_FRONT : GL_BACK;
-                glCullFace(gl_mode);
+                _SG_GL(glCullFace)(gl_mode);
                 _sg_stats_add(gl.num_render_state, 2);
             }
         }
         if (pip->gl.face_winding != _sg.gl.cache.face_winding) {
             _sg.gl.cache.face_winding = pip->gl.face_winding;
             GLenum gl_winding = (SG_FACEWINDING_CW == pip->gl.face_winding) ? GL_CW : GL_CCW;
-            glFrontFace(gl_winding);
+            _SG_GL(glFrontFace)(gl_winding);
             _sg_stats_add(gl.num_render_state, 1);
         }
         if (pip->gl.alpha_to_coverage_enabled != _sg.gl.cache.alpha_to_coverage_enabled) {
             _sg.gl.cache.alpha_to_coverage_enabled = pip->gl.alpha_to_coverage_enabled;
             if (pip->gl.alpha_to_coverage_enabled) {
-                glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+                _SG_GL(glEnable)(GL_SAMPLE_ALPHA_TO_COVERAGE);
             } else {
-                glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+                _SG_GL(glDisable)(GL_SAMPLE_ALPHA_TO_COVERAGE);
             }
             _sg_stats_add(gl.num_render_state, 1);
         }
@@ -9258,9 +9377,9 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
         if (pip->gl.sample_count != _sg.gl.cache.sample_count) {
             _sg.gl.cache.sample_count = pip->gl.sample_count;
             if (pip->gl.sample_count > 1) {
-                glEnable(GL_MULTISAMPLE);
+                _SG_GL(glEnable)(GL_MULTISAMPLE);
             } else {
-                glDisable(GL_MULTISAMPLE);
+                _SG_GL(glDisable)(GL_MULTISAMPLE);
             }
             _sg_stats_add(gl.num_render_state, 1);
         }
@@ -9269,7 +9388,7 @@ _SOKOL_PRIVATE void _sg_gl_apply_pipeline(_sg_pipeline_t* pip) {
         // bind shader program
         if (pip->shader->gl.prog != _sg.gl.cache.prog) {
             _sg.gl.cache.prog = pip->shader->gl.prog;
-            glUseProgram(pip->shader->gl.prog);
+            _SG_GL(glUseProgram)(pip->shader->gl.prog);
             _sg_stats_add(gl.num_use_program, 1);
         }
     }
@@ -9345,26 +9464,31 @@ _SOKOL_PRIVATE bool _sg_gl_apply_bindings(_sg_bindings_t* bnd) {
                 (attr->size != cache_attr->gl_attr.size) ||
                 (attr->type != cache_attr->gl_attr.type) ||
                 (attr->normalized != cache_attr->gl_attr.normalized) ||
+                (attr->integer != cache_attr->gl_attr.integer) ||
                 (attr->stride != cache_attr->gl_attr.stride) ||
                 (vb_offset != cache_attr->gl_attr.offset) ||
                 (cache_attr->gl_attr.divisor != attr->divisor))
             {
                 _sg_gl_cache_bind_buffer(GL_ARRAY_BUFFER, gl_vb);
-                glVertexAttribPointer(attr_index, attr->size, attr->type, attr->normalized, attr->stride, (const GLvoid*)(GLintptr)vb_offset);
+                if (attr->integer) {
+                    _SG_GL(glVertexAttribIPointer)(attr_index, attr->size, attr->type, attr->stride, (const GLvoid*)(GLintptr)vb_offset);
+                } else {
+                    _SG_GL(glVertexAttribPointer)(attr_index, attr->size, attr->type, attr->normalized, attr->stride, (const GLvoid*)(GLintptr)vb_offset);
+                }
                 _sg_stats_add(gl.num_vertex_attrib_pointer, 1);
-                glVertexAttribDivisor(attr_index, (GLuint)attr->divisor);
+                _SG_GL(glVertexAttribDivisor)(attr_index, (GLuint)attr->divisor);
                 _sg_stats_add(gl.num_vertex_attrib_divisor, 1);
                 cache_attr_dirty = true;
             }
             if (cache_attr->gl_attr.vb_index == -1) {
-                glEnableVertexAttribArray(attr_index);
+                _SG_GL(glEnableVertexAttribArray)(attr_index);
                 _sg_stats_add(gl.num_enable_vertex_attrib_array, 1);
                 cache_attr_dirty = true;
             }
         } else {
             // attribute is disabled
             if (cache_attr->gl_attr.vb_index != -1) {
-                glDisableVertexAttribArray(attr_index);
+                _SG_GL(glDisableVertexAttribArray)(attr_index);
                 _sg_stats_add(gl.num_disable_vertex_attrib_array, 1);
                 cache_attr_dirty = true;
             }
@@ -9400,31 +9524,31 @@ _SOKOL_PRIVATE void _sg_gl_apply_uniforms(sg_shader_stage stage_index, int ub_in
             case SG_UNIFORMTYPE_INVALID:
                 break;
             case SG_UNIFORMTYPE_FLOAT:
-                glUniform1fv(u->gl_loc, u->count, fptr);
+                _SG_GL(glUniform1fv)(u->gl_loc, u->count, fptr);
                 break;
             case SG_UNIFORMTYPE_FLOAT2:
-                glUniform2fv(u->gl_loc, u->count, fptr);
+                _SG_GL(glUniform2fv)(u->gl_loc, u->count, fptr);
                 break;
             case SG_UNIFORMTYPE_FLOAT3:
-                glUniform3fv(u->gl_loc, u->count, fptr);
+                _SG_GL(glUniform3fv)(u->gl_loc, u->count, fptr);
                 break;
             case SG_UNIFORMTYPE_FLOAT4:
-                glUniform4fv(u->gl_loc, u->count, fptr);
+                _SG_GL(glUniform4fv)(u->gl_loc, u->count, fptr);
                 break;
             case SG_UNIFORMTYPE_INT:
-                glUniform1iv(u->gl_loc, u->count, iptr);
+                _SG_GL(glUniform1iv)(u->gl_loc, u->count, iptr);
                 break;
             case SG_UNIFORMTYPE_INT2:
-                glUniform2iv(u->gl_loc, u->count, iptr);
+                _SG_GL(glUniform2iv)(u->gl_loc, u->count, iptr);
                 break;
             case SG_UNIFORMTYPE_INT3:
-                glUniform3iv(u->gl_loc, u->count, iptr);
+                _SG_GL(glUniform3iv)(u->gl_loc, u->count, iptr);
                 break;
             case SG_UNIFORMTYPE_INT4:
-                glUniform4iv(u->gl_loc, u->count, iptr);
+                _SG_GL(glUniform4iv)(u->gl_loc, u->count, iptr);
                 break;
             case SG_UNIFORMTYPE_MAT4:
-                glUniformMatrix4fv(u->gl_loc, u->count, GL_FALSE, fptr);
+                _SG_GL(glUniformMatrix4fv)(u->gl_loc, u->count, GL_FALSE, fptr);
                 break;
             default:
                 SOKOL_UNREACHABLE;
@@ -9444,16 +9568,16 @@ _SOKOL_PRIVATE void _sg_gl_draw(int base_element, int num_elements, int num_inst
         const int ib_offset = _sg.gl.cache.cur_ib_offset;
         const GLvoid* indices = (const GLvoid*)(GLintptr)(base_element*i_size+ib_offset);
         if (use_instanced_draw) {
-            glDrawElementsInstanced(p_type, num_elements, i_type, indices, num_instances);
+            _SG_GL(glDrawElementsInstanced)(p_type, num_elements, i_type, indices, num_instances);
         } else {
-            glDrawElements(p_type, num_elements, i_type, indices);
+            _SG_GL(glDrawElements)(p_type, num_elements, i_type, indices);
         }
     } else {
         // non-indexed rendering
         if (use_instanced_draw) {
-            glDrawArraysInstanced(p_type, base_element, num_elements, num_instances);
+            _SG_GL(glDrawArraysInstanced)(p_type, base_element, num_elements, num_instances);
         } else {
-            glDrawArrays(p_type, base_element, num_elements);
+            _SG_GL(glDrawArrays)(p_type, base_element, num_elements);
         }
     }
 }
@@ -9477,7 +9601,7 @@ _SOKOL_PRIVATE void _sg_gl_update_buffer(_sg_buffer_t* buf, const sg_range* data
     _SG_GL_CHECK_ERROR();
     _sg_gl_cache_store_buffer_binding(gl_tgt);
     _sg_gl_cache_bind_buffer(gl_tgt, gl_buf);
-    glBufferSubData(gl_tgt, 0, (GLsizeiptr)data->size, data->ptr);
+    _SG_GL(glBufferSubData)(gl_tgt, 0, (GLsizeiptr)data->size, data->ptr);
     _sg_gl_cache_restore_buffer_binding(gl_tgt);
     _SG_GL_CHECK_ERROR();
 }
@@ -9496,7 +9620,7 @@ _SOKOL_PRIVATE void _sg_gl_append_buffer(_sg_buffer_t* buf, const sg_range* data
     _SG_GL_CHECK_ERROR();
     _sg_gl_cache_store_buffer_binding(gl_tgt);
     _sg_gl_cache_bind_buffer(gl_tgt, gl_buf);
-    glBufferSubData(gl_tgt, buf->cmn.append_pos, (GLsizeiptr)data->size, data->ptr);
+    _SG_GL(glBufferSubData)(gl_tgt, buf->cmn.append_pos, (GLsizeiptr)data->size, data->ptr);
     _sg_gl_cache_restore_buffer_binding(gl_tgt);
     _SG_GL_CHECK_ERROR();
 }
@@ -9525,7 +9649,7 @@ _SOKOL_PRIVATE void _sg_gl_update_image(_sg_image_t* img, const sg_image_data* d
             int mip_width = _sg_miplevel_dim(img->cmn.width, mip_index);
             int mip_height = _sg_miplevel_dim(img->cmn.height, mip_index);
             if ((SG_IMAGETYPE_2D == img->cmn.type) || (SG_IMAGETYPE_CUBE == img->cmn.type)) {
-                glTexSubImage2D(gl_img_target, mip_index,
+                _SG_GL(glTexSubImage2D)(gl_img_target, mip_index,
                     0, 0,
                     mip_width, mip_height,
                     gl_img_format, gl_img_type,
@@ -9535,7 +9659,7 @@ _SOKOL_PRIVATE void _sg_gl_update_image(_sg_image_t* img, const sg_image_data* d
                 if (SG_IMAGETYPE_3D == img->cmn.type) {
                     mip_depth = _sg_miplevel_dim(img->cmn.num_slices, mip_index);
                 }
-                glTexSubImage3D(gl_img_target, mip_index,
+                _SG_GL(glTexSubImage3D)(gl_img_target, mip_index,
                     0, 0, 0,
                     mip_width, mip_height, mip_depth,
                     gl_img_format, gl_img_type,
@@ -10198,6 +10322,14 @@ _SOKOL_PRIVATE DXGI_FORMAT _sg_d3d11_vertex_format(sg_vertex_format fmt) {
         case SG_VERTEXFORMAT_UINT10_N2: return DXGI_FORMAT_R10G10B10A2_UNORM;
         case SG_VERTEXFORMAT_HALF2:     return DXGI_FORMAT_R16G16_FLOAT;
         case SG_VERTEXFORMAT_HALF4:     return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        case SG_VERTEXFORMAT_INT:       return DXGI_FORMAT_R32_SINT;
+        case SG_VERTEXFORMAT_INT2:      return DXGI_FORMAT_R32G32_SINT;
+        case SG_VERTEXFORMAT_INT3:      return DXGI_FORMAT_R32G32B32_SINT;
+        case SG_VERTEXFORMAT_INT4:      return DXGI_FORMAT_R32G32B32A32_SINT;
+        case SG_VERTEXFORMAT_UINT:      return DXGI_FORMAT_R32_UINT;
+        case SG_VERTEXFORMAT_UINT2:     return DXGI_FORMAT_R32G32_UINT;
+        case SG_VERTEXFORMAT_UINT3:     return DXGI_FORMAT_R32G32B32_UINT;
+        case SG_VERTEXFORMAT_UINT4:     return DXGI_FORMAT_R32G32B32A32_UINT;
         default: SOKOL_UNREACHABLE; return (DXGI_FORMAT) 0;
     }
 }
@@ -11536,6 +11668,56 @@ _SOKOL_PRIVATE void _sg_d3d11_update_image(_sg_image_t* img, const sg_image_data
 #define _SG_OBJC_RELEASE(obj) { [obj release]; obj = nil; }
 #endif
 
+/* V_SOKOL_MTL_END_PASS_IMPL_BEGIN */
+#if defined(SOKOL_METAL) && defined(V_SOKOL_MTL_END_PASS_HOOK)
+typedef struct {
+    v_sokol_mtl_end_pass_hook_t callback;
+    void* user_data;
+} _v_sokol_mtl_end_pass_hook_slot_t;
+
+static _v_sokol_mtl_end_pass_hook_slot_t _v_sokol_mtl_end_pass_hook_slot;
+
+SOKOL_API_IMPL bool v_sokol_mtl_set_end_pass_hook(
+    v_sokol_mtl_end_pass_hook_t callback,
+    void* user_data)
+{
+    if (callback) {
+        if ((0 == user_data) || (0 != _v_sokol_mtl_end_pass_hook_slot.callback)) {
+            return false;
+        }
+        _v_sokol_mtl_end_pass_hook_slot.callback = callback;
+        _v_sokol_mtl_end_pass_hook_slot.user_data = user_data;
+        return true;
+    }
+    if (0 == _v_sokol_mtl_end_pass_hook_slot.callback) {
+        return 0 == user_data;
+    }
+    if (_v_sokol_mtl_end_pass_hook_slot.user_data != user_data) {
+        return false;
+    }
+    _v_sokol_mtl_end_pass_hook_slot.callback = 0;
+    _v_sokol_mtl_end_pass_hook_slot.user_data = 0;
+    return true;
+}
+
+_SOKOL_PRIVATE void _v_sokol_mtl_clear_end_pass_hook(void) {
+    _v_sokol_mtl_end_pass_hook_slot.callback = 0;
+    _v_sokol_mtl_end_pass_hook_slot.user_data = 0;
+}
+
+_SOKOL_PRIVATE void _v_sokol_metal_invoke_pre_present(
+    const void* command_buffer,
+    const void* drawable_or_null)
+{
+    v_sokol_mtl_end_pass_hook_t callback = _v_sokol_mtl_end_pass_hook_slot.callback;
+    void* user_data = _v_sokol_mtl_end_pass_hook_slot.user_data;
+    if (callback) {
+        callback(command_buffer, drawable_or_null, user_data);
+    }
+}
+#endif
+/* V_SOKOL_MTL_END_PASS_IMPL_END */
+
 //-- enum translation functions ------------------------------------------------
 _SOKOL_PRIVATE MTLLoadAction _sg_mtl_load_action(sg_load_action a) {
     switch (a) {
@@ -11619,6 +11801,14 @@ _SOKOL_PRIVATE MTLVertexFormat _sg_mtl_vertex_format(sg_vertex_format fmt) {
         case SG_VERTEXFORMAT_UINT10_N2: return MTLVertexFormatUInt1010102Normalized;
         case SG_VERTEXFORMAT_HALF2:     return MTLVertexFormatHalf2;
         case SG_VERTEXFORMAT_HALF4:     return MTLVertexFormatHalf4;
+        case SG_VERTEXFORMAT_INT:       return MTLVertexFormatInt;
+        case SG_VERTEXFORMAT_INT2:      return MTLVertexFormatInt2;
+        case SG_VERTEXFORMAT_INT3:      return MTLVertexFormatInt3;
+        case SG_VERTEXFORMAT_INT4:      return MTLVertexFormatInt4;
+        case SG_VERTEXFORMAT_UINT:      return MTLVertexFormatUInt;
+        case SG_VERTEXFORMAT_UINT2:     return MTLVertexFormatUInt2;
+        case SG_VERTEXFORMAT_UINT3:     return MTLVertexFormatUInt3;
+        case SG_VERTEXFORMAT_UINT4:     return MTLVertexFormatUInt4;
         default: SOKOL_UNREACHABLE; return (MTLVertexFormat)0;
     }
 }
@@ -12236,6 +12426,9 @@ _SOKOL_PRIVATE void _sg_mtl_setup_backend(const sg_desc* desc) {
 
 _SOKOL_PRIVATE void _sg_mtl_discard_backend(void) {
     SOKOL_ASSERT(_sg.mtl.valid);
+    #if defined(SOKOL_METAL) && defined(V_SOKOL_MTL_END_PASS_HOOK)
+    _v_sokol_mtl_clear_end_pass_hook();
+    #endif
     // wait for the last frame to finish
     for (int i = 0; i < SG_NUM_INFLIGHT_FRAMES; i++) {
         dispatch_semaphore_wait(_sg.mtl.sem, DISPATCH_TIME_FOREVER);
@@ -12524,13 +12717,37 @@ _SOKOL_PRIVATE void _sg_mtl_discard_sampler(_sg_sampler_t* smp) {
     _sg_mtl_release_resource(_sg.frame_index, smp->mtl.sampler_state);
 }
 
+/* V_SOKOL_MTL_COMPILE_OPTIONS_BEGIN */
+static struct {
+    int language_major;
+    int language_minor;
+    bool fast_math;
+} _sg_v_mtl_compile_options;
+
+_SOKOL_PRIVATE MTLCompileOptions* _sg_v_mtl_new_compile_options(void) {
+    if (0 == _sg_v_mtl_compile_options.language_major) {
+        return nil;
+    }
+    MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
+    options.languageVersion = (MTLLanguageVersion)((_sg_v_mtl_compile_options.language_major << 16)
+        | _sg_v_mtl_compile_options.language_minor);
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    options.fastMathEnabled = _sg_v_mtl_compile_options.fast_math;
+    #pragma clang diagnostic pop
+    return options;
+}
+/* V_SOKOL_MTL_COMPILE_OPTIONS_END */
+
 _SOKOL_PRIVATE id<MTLLibrary> _sg_mtl_compile_library(const char* src) {
     NSError* err = NULL;
+    MTLCompileOptions* v_options = _sg_v_mtl_new_compile_options();
     id<MTLLibrary> lib = [_sg.mtl.device
         newLibraryWithSource:[NSString stringWithUTF8String:src]
-        options:nil
+        options:v_options
         error:&err
     ];
+    _SG_OBJC_RELEASE(v_options);
     if (err) {
         _SG_ERROR(METAL_SHADER_COMPILATION_FAILED);
         _SG_LOGMSG(METAL_SHADER_COMPILATION_OUTPUT, [err.localizedDescription UTF8String]);
@@ -12578,6 +12795,25 @@ _SOKOL_PRIVATE sg_resource_state _sg_mtl_create_shader(_sg_shader_t* shd, const 
         }
         vs_func = [vs_lib newFunctionWithName:[NSString stringWithUTF8String:vs_entry]];
         fs_func = [fs_lib newFunctionWithName:[NSString stringWithUTF8String:fs_entry]];
+    } else if (desc->vs.source && !desc->fs.source && !desc->fs.bytecode.ptr) {
+        // V patch: a vertex-only shader for pipelines that only write depth and
+        // stencil (the render pipeline has no fragment function).
+        vs_lib = _sg_mtl_compile_library(desc->vs.source);
+        if (nil == vs_lib) {
+            goto failed;
+        }
+        vs_func = [vs_lib newFunctionWithName:[NSString stringWithUTF8String:vs_entry]];
+        if (nil == vs_func) {
+            _SG_ERROR(METAL_VERTEX_SHADER_ENTRY_NOT_FOUND);
+            goto failed;
+        }
+        shd->mtl.stage[SG_SHADERSTAGE_VS].mtl_lib  = _sg_mtl_add_resource(vs_lib);
+        _SG_OBJC_RELEASE(vs_lib);
+        shd->mtl.stage[SG_SHADERSTAGE_VS].mtl_func = _sg_mtl_add_resource(vs_func);
+        _SG_OBJC_RELEASE(vs_func);
+        shd->mtl.stage[SG_SHADERSTAGE_FS].mtl_lib  = _sg_mtl_add_resource(nil);
+        shd->mtl.stage[SG_SHADERSTAGE_FS].mtl_func = _sg_mtl_add_resource(nil);
+        return SG_RESOURCESTATE_VALID;
     } else {
         goto failed;
     }
@@ -12679,8 +12915,10 @@ _SOKOL_PRIVATE sg_resource_state _sg_mtl_create_pipeline(_sg_pipeline_t* pip, _s
     rp_desc.vertexDescriptor = vtx_desc;
     SOKOL_ASSERT(shd->mtl.stage[SG_SHADERSTAGE_VS].mtl_func != _SG_MTL_INVALID_SLOT_INDEX);
     rp_desc.vertexFunction = _sg_mtl_id(shd->mtl.stage[SG_SHADERSTAGE_VS].mtl_func);
-    SOKOL_ASSERT(shd->mtl.stage[SG_SHADERSTAGE_FS].mtl_func != _SG_MTL_INVALID_SLOT_INDEX);
-    rp_desc.fragmentFunction = _sg_mtl_id(shd->mtl.stage[SG_SHADERSTAGE_FS].mtl_func);
+    // V patch: vertex-only shaders have no fragment function.
+    if (shd->mtl.stage[SG_SHADERSTAGE_FS].mtl_func != _SG_MTL_INVALID_SLOT_INDEX) {
+        rp_desc.fragmentFunction = _sg_mtl_id(shd->mtl.stage[SG_SHADERSTAGE_FS].mtl_func);
+    }
     rp_desc.rasterSampleCount = (NSUInteger)desc->sample_count;
     rp_desc.alphaToCoverageEnabled = desc->alpha_to_coverage_enabled;
     rp_desc.alphaToOneEnabled = NO;
@@ -13027,11 +13265,24 @@ _SOKOL_PRIVATE void _sg_mtl_begin_pass(const sg_pass* pass) {
 }
 
 _SOKOL_PRIVATE void _sg_mtl_end_pass(void) {
+    #if defined(SOKOL_METAL) && defined(V_SOKOL_MTL_END_PASS_HOOK)
+    bool v_sokol_pass_encoded = false;
+    #endif
     if (nil != _sg.mtl.cmd_encoder) {
         [_sg.mtl.cmd_encoder endEncoding];
         // NOTE: MTLRenderCommandEncoder is autoreleased
         _sg.mtl.cmd_encoder = nil;
+        #if defined(SOKOL_METAL) && defined(V_SOKOL_MTL_END_PASS_HOOK)
+        v_sokol_pass_encoded = true;
+        #endif
     }
+    #if defined(SOKOL_METAL) && defined(V_SOKOL_MTL_END_PASS_HOOK)
+    if (v_sokol_pass_encoded) {
+        _v_sokol_metal_invoke_pre_present(
+            (__bridge const void*)_sg.mtl.cmd_buffer,
+            (__bridge const void*)_sg.mtl.cur_drawable);
+    }
+    #endif
     // if this is a swapchain pass, present the drawable
     if (nil != _sg.mtl.cur_drawable) {
         [_sg.mtl.cmd_buffer presentDrawable:_sg.mtl.cur_drawable];
@@ -13041,10 +13292,12 @@ _SOKOL_PRIVATE void _sg_mtl_end_pass(void) {
 
 _SOKOL_PRIVATE void _sg_mtl_commit(void) {
     SOKOL_ASSERT(nil == _sg.mtl.cmd_encoder);
-    SOKOL_ASSERT(nil != _sg.mtl.cmd_buffer);
 
-    // commit the frame's command buffer
-    [_sg.mtl.cmd_buffer commit];
+    // commit the frame's command buffer (V patch: sg_v_flush() may already
+    // have submitted it, and no pass may have started a new one since)
+    if (nil != _sg.mtl.cmd_buffer) {
+        [_sg.mtl.cmd_buffer commit];
+    }
 
     // garbage-collect resources pending for release
     _sg_mtl_garbage_collect(_sg.frame_index);
@@ -13231,7 +13484,7 @@ _SOKOL_PRIVATE void _sg_mtl_apply_uniforms(sg_shader_stage stage_index, int ub_i
     SOKOL_ASSERT(_sg.mtl.state_cache.cur_pipeline->slot.id == _sg.mtl.state_cache.cur_pipeline_id.id);
     SOKOL_ASSERT(_sg.mtl.state_cache.cur_pipeline->shader->slot.id == _sg.mtl.state_cache.cur_pipeline->cmn.shader_id.id);
     SOKOL_ASSERT(ub_index < _sg.mtl.state_cache.cur_pipeline->shader->cmn.stage[stage_index].num_uniform_blocks);
-    SOKOL_ASSERT(data->size == _sg.mtl.state_cache.cur_pipeline->shader->cmn.stage[stage_index].uniform_blocks[ub_index].size);
+    SOKOL_ASSERT(data->size <= _sg.mtl.state_cache.cur_pipeline->shader->cmn.stage[stage_index].uniform_blocks[ub_index].size);
 
     // copy to global uniform buffer, record offset into cmd encoder, and advance offset
     uint8_t* dst = &_sg.mtl.cur_ub_base_ptr[_sg.mtl.cur_ub_offset];
@@ -13494,6 +13747,14 @@ _SOKOL_PRIVATE WGPUVertexFormat _sg_wgpu_vertexformat(sg_vertex_format f) {
         case SG_VERTEXFORMAT_USHORT4N:      return WGPUVertexFormat_Unorm16x4;
         case SG_VERTEXFORMAT_HALF2:         return WGPUVertexFormat_Float16x2;
         case SG_VERTEXFORMAT_HALF4:         return WGPUVertexFormat_Float16x4;
+        case SG_VERTEXFORMAT_INT:           return WGPUVertexFormat_Sint32;
+        case SG_VERTEXFORMAT_INT2:          return WGPUVertexFormat_Sint32x2;
+        case SG_VERTEXFORMAT_INT3:          return WGPUVertexFormat_Sint32x3;
+        case SG_VERTEXFORMAT_INT4:          return WGPUVertexFormat_Sint32x4;
+        case SG_VERTEXFORMAT_UINT:          return WGPUVertexFormat_Uint32;
+        case SG_VERTEXFORMAT_UINT2:         return WGPUVertexFormat_Uint32x2;
+        case SG_VERTEXFORMAT_UINT3:         return WGPUVertexFormat_Uint32x3;
+        case SG_VERTEXFORMAT_UINT4:         return WGPUVertexFormat_Uint32x4;
         // FIXME! UINT10_N2 (see https://github.com/gpuweb/gpuweb/issues/4275)
         case SG_VERTEXFORMAT_UINT10_N2:     return WGPUVertexFormat_Undefined;
         default:
@@ -16287,7 +16548,12 @@ _SOKOL_PRIVATE bool _sg_validate_shader_desc(const sg_shader_desc* desc) {
         #elif defined(SOKOL_METAL) || defined(SOKOL_D3D11)
             // on Metal or D3D11, must provide shader source code or byte code
             _SG_VALIDATE((0 != desc->vs.source)||(0 != desc->vs.bytecode.ptr), VALIDATE_SHADERDESC_SOURCE_OR_BYTECODE);
-            _SG_VALIDATE((0 != desc->fs.source)||(0 != desc->fs.bytecode.ptr), VALIDATE_SHADERDESC_SOURCE_OR_BYTECODE);
+            #if defined(SOKOL_METAL)
+                // V patch: Metal allows vertex-only shaders (depth/stencil-only pipelines).
+                _SG_VALIDATE((0 != desc->fs.source)||(0 != desc->fs.bytecode.ptr)||(0 != desc->vs.source), VALIDATE_SHADERDESC_SOURCE_OR_BYTECODE);
+            #else
+                _SG_VALIDATE((0 != desc->fs.source)||(0 != desc->fs.bytecode.ptr), VALIDATE_SHADERDESC_SOURCE_OR_BYTECODE);
+            #endif
         #else
             // Dummy Backend, don't require source or bytecode
         #endif
@@ -16970,7 +17236,14 @@ _SOKOL_PRIVATE bool _sg_validate_apply_uniforms(sg_shader_stage stage_index, int
         _SG_VALIDATE(ub_index < stage->num_uniform_blocks, VALIDATE_AUB_NO_UB_AT_SLOT);
 
         // check that the provided data size matches the uniform block size
+        /* V patch: Metal and WebGPU bind uniform data as a buffer range, so a
+           block may be updated with fewer bytes than declared, e.g. with
+           the used prefix of a variable-length array. */
+        #if defined(SOKOL_METAL) || defined(SOKOL_WGPU)
+        _SG_VALIDATE((data->size > 0) && (data->size <= stage->uniform_blocks[ub_index].size), VALIDATE_AUB_SIZE);
+        #else
         _SG_VALIDATE(data->size == stage->uniform_blocks[ub_index].size, VALIDATE_AUB_SIZE);
+        #endif
 
         return _sg_validate_end();
     #endif
@@ -19168,6 +19441,194 @@ SOKOL_API_IMPL sg_mtl_buffer_info sg_mtl_query_buffer_info(sg_buffer buf_id) {
     #endif
     return res;
 }
+
+/* V_SOKOL_IMAGE_TRANSFER_IMPL_BEGIN */
+_SOKOL_PRIVATE _sg_image_t* _sg_v_transfer_image(sg_image img_id, int x, int y, int width, int height, int pitch) {
+    _sg_image_t* img = _sg_lookup_image(&_sg.pools, img_id.id);
+    if ((0 == img) || (img->slot.state != SG_RESOURCESTATE_VALID)) {
+        return 0;
+    }
+    if ((img->cmn.type != SG_IMAGETYPE_2D) || (img->cmn.sample_count > 1)) {
+        return 0;
+    }
+    const int bpp = _sg_pixelformat_bytesize(img->cmn.pixel_format);
+    if ((bpp <= 0) || (x < 0) || (y < 0) || (width <= 0) || (height <= 0)
+        || (x > img->cmn.width - width) || (y > img->cmn.height - height) || (pitch < width * bpp)) {
+        return 0;
+    }
+    return img;
+}
+
+#if defined(SOKOL_METAL)
+_SOKOL_PRIVATE bool _sg_v_mtl_flush(void) {
+    if (nil != _sg.mtl.cmd_encoder) {
+        return false;
+    }
+    if (nil != _sg.mtl.cmd_buffer) {
+        // The frame's command buffer was enqueued when it was created, so a
+        // separate transfer command buffer could not run before it. Submit
+        // it now; begin_pass() creates the next one. All of this frame's
+        // uniform data has been consumed after the wait, so its space can be
+        // reused even if the application never calls sg_commit().
+        id<MTLCommandBuffer> cmd_buffer = _sg.mtl.cmd_buffer;
+        _sg.mtl.cmd_buffer = nil;
+        [cmd_buffer commit];
+        [cmd_buffer waitUntilCompleted];
+        _sg.mtl.cur_ub_offset = 0;
+        if (cmd_buffer.status != MTLCommandBufferStatusCompleted) {
+            return false;
+        }
+    }
+    return true;
+}
+
+_SOKOL_PRIVATE bool _sg_v_mtl_transfer(_sg_image_t* img, int x, int y, int width, int height, void* pixels, int pitch, bool write) {
+    if (!_sg_v_mtl_flush()) {
+        return false;
+    }
+    bool ok = false;
+    @autoreleasepool {
+        id<MTLTexture> tex = _sg_mtl_id(img->mtl.tex[img->cmn.active_slot]);
+        const NSUInteger row_bytes = (NSUInteger)(width * _sg_pixelformat_bytesize(img->cmn.pixel_format));
+        const NSUInteger total = row_bytes * (NSUInteger)height;
+        id<MTLBuffer> staging = [_sg.mtl.device newBufferWithLength:total options:MTLResourceStorageModeShared];
+        if (nil != staging) {
+            uint8_t* staged = (uint8_t*)[staging contents];
+            if (write) {
+                for (int row = 0; row < height; row++) {
+                    memcpy(staged + (size_t)row * row_bytes, (const uint8_t*)pixels + (size_t)row * (size_t)pitch, row_bytes);
+                }
+            }
+            id<MTLCommandBuffer> cmd_buffer = [_sg.mtl.cmd_queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cmd_buffer blitCommandEncoder];
+            const MTLOrigin origin = MTLOriginMake((NSUInteger)x, (NSUInteger)y, 0);
+            const MTLSize size = MTLSizeMake((NSUInteger)width, (NSUInteger)height, 1);
+            if (write) {
+                [blit copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:row_bytes sourceBytesPerImage:total
+                    sourceSize:size toTexture:tex destinationSlice:0 destinationLevel:0 destinationOrigin:origin];
+            } else {
+                [blit copyFromTexture:tex sourceSlice:0 sourceLevel:0 sourceOrigin:origin sourceSize:size
+                    toBuffer:staging destinationOffset:0 destinationBytesPerRow:row_bytes destinationBytesPerImage:total];
+            }
+            [blit endEncoding];
+            [cmd_buffer commit];
+            [cmd_buffer waitUntilCompleted];
+            ok = cmd_buffer.status == MTLCommandBufferStatusCompleted;
+            if (ok && !write) {
+                for (int row = 0; row < height; row++) {
+                    memcpy((uint8_t*)pixels + (size_t)row * (size_t)pitch, staged + (size_t)row * row_bytes, row_bytes);
+                }
+            }
+            _SG_OBJC_RELEASE(staging);
+        }
+    }
+    return ok;
+}
+#endif
+
+#if defined(_SOKOL_ANY_GL)
+_SOKOL_PRIVATE bool _sg_v_gl_transfer(_sg_image_t* img, int x, int y, int width, int height, void* pixels, int pitch, bool write) {
+    const GLuint tex = img->gl.tex[img->cmn.active_slot];
+    if ((0 == tex) || (img->gl.target != GL_TEXTURE_2D)) {
+        return false;
+    }
+    const GLenum gl_format = _sg_gl_teximage_format(img->cmn.pixel_format);
+    const GLenum gl_type = _sg_gl_teximage_type(img->cmn.pixel_format);
+    const int bpp = _sg_pixelformat_bytesize(img->cmn.pixel_format);
+    const bool tight = (pitch == width * bpp);
+    if (write) {
+        _sg_gl_cache_store_texture_sampler_binding(0);
+        _sg_gl_cache_bind_texture_sampler(0, GL_TEXTURE_2D, tex, 0);
+        _SG_GL(glPixelStorei)(GL_UNPACK_ALIGNMENT, 1);
+        for (int row = 0; row < height; row++) {
+            if (tight && (row > 0)) {
+                break;
+            }
+            _SG_GL(glTexSubImage2D)(GL_TEXTURE_2D, 0, x, y + row, width, tight ? height : 1, gl_format, gl_type,
+                (const uint8_t*)pixels + (size_t)row * (size_t)pitch);
+        }
+        _sg_gl_cache_restore_texture_sampler_binding(0);
+    } else {
+        GLint previous = 0;
+        _SG_GL(glGetIntegerv)(GL_FRAMEBUFFER_BINDING, &previous);
+        GLuint fb = 0;
+        _SG_GL(glGenFramebuffers)(1, &fb);
+        _SG_GL(glBindFramebuffer)(GL_FRAMEBUFFER, fb);
+        _SG_GL(glFramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        const bool complete = _SG_GL(glCheckFramebufferStatus)(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (complete) {
+            _SG_GL(glPixelStorei)(GL_PACK_ALIGNMENT, 1);
+            for (int row = 0; row < height; row++) {
+                _SG_GL(glReadPixels)(x, y + row, width, 1, gl_format, gl_type, (uint8_t*)pixels + (size_t)row * (size_t)pitch);
+            }
+        }
+        _SG_GL(glBindFramebuffer)(GL_FRAMEBUFFER, (GLuint)previous);
+        _SG_GL(glDeleteFramebuffers)(1, &fb);
+        if (!complete) {
+            return false;
+        }
+    }
+    return _SG_GL(glGetError)() == GL_NO_ERROR;
+}
+#endif
+
+SOKOL_API_IMPL bool sg_v_flush(void) {
+    SOKOL_ASSERT(_sg.valid);
+    if (_sg.cur_pass.in_pass) {
+        return false;
+    }
+    #if defined(SOKOL_METAL)
+        return _sg_v_mtl_flush();
+    #elif defined(_SOKOL_ANY_GL)
+        _SG_GL(glFinish)();
+        return true;
+    #else
+        return false;
+    #endif
+}
+
+SOKOL_API_IMPL bool sg_v_read_image(sg_image img_id, int x, int y, int width, int height, void* pixels, int pitch) {
+    SOKOL_ASSERT(_sg.valid);
+    _sg_image_t* img = _sg_v_transfer_image(img_id, x, y, width, height, pitch);
+    if ((0 == img) || (0 == pixels) || _sg.cur_pass.in_pass) {
+        return false;
+    }
+    #if defined(SOKOL_METAL)
+        return _sg_v_mtl_transfer(img, x, y, width, height, pixels, pitch, false);
+    #elif defined(_SOKOL_ANY_GL)
+        return _sg_v_gl_transfer(img, x, y, width, height, pixels, pitch, false);
+    #else
+        return false;
+    #endif
+}
+
+SOKOL_API_IMPL bool sg_v_write_image(sg_image img_id, int x, int y, int width, int height, const void* pixels, int pitch) {
+    SOKOL_ASSERT(_sg.valid);
+    _sg_image_t* img = _sg_v_transfer_image(img_id, x, y, width, height, pitch);
+    if ((0 == img) || (0 == pixels) || _sg.cur_pass.in_pass) {
+        return false;
+    }
+    #if defined(SOKOL_METAL)
+        return _sg_v_mtl_transfer(img, x, y, width, height, (void*)pixels, pitch, true);
+    #elif defined(_SOKOL_ANY_GL)
+        return _sg_v_gl_transfer(img, x, y, width, height, (void*)pixels, pitch, true);
+    #else
+        return false;
+    #endif
+}
+
+SOKOL_API_IMPL void sg_v_mtl_set_shader_compile_options(int language_major, int language_minor, bool fast_math) {
+    #if defined(SOKOL_METAL)
+        _sg_v_mtl_compile_options.language_major = language_major;
+        _sg_v_mtl_compile_options.language_minor = language_minor;
+        _sg_v_mtl_compile_options.fast_math = fast_math;
+    #else
+        _SOKOL_UNUSED(language_major);
+        _SOKOL_UNUSED(language_minor);
+        _SOKOL_UNUSED(fast_math);
+    #endif
+}
+/* V_SOKOL_IMAGE_TRANSFER_IMPL_END */
 
 SOKOL_API_IMPL sg_mtl_image_info sg_mtl_query_image_info(sg_image img_id) {
     SOKOL_ASSERT(_sg.valid);

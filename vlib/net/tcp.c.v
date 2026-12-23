@@ -38,9 +38,15 @@ pub mut:
 	// replay — from a partial write. (The TLS backends expose the same field but
 	// use -1 for the indeterminate case they cannot prove; plain TCP never does.)
 	last_write_sent int
+mut:
+	read_timeout_in_socket     bool
+	socket_read_timeout_value  time.Duration
+	socket_read_timeout_handle int
 }
 
 // dial_tcp will try to create a new TcpConn to the given address.
+// Connection failures use err_connection_refused, err_connect_timed_out, or
+// err_connect_failed codes; the message retains each native socket error.
 pub fn dial_tcp(oaddress string) !&TcpConn {
 	mut address := oaddress
 	$if windows {
@@ -54,6 +60,13 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 	}
 	addrs := resolve_addrs_fuzzy(address, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${address} in dial_tcp')
+	}
+	// The resolved addresses are only needed to open the connection; the
+	// connection itself keeps no reference to them.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
 	}
 
 	// Keep track of dialing errors that take place
@@ -76,6 +89,7 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 			read_timeout:  tcp_default_read_timeout
 			write_timeout: tcp_default_write_timeout
 		}
+		conn.set_read_timeout(tcp_default_read_timeout)
 		// The blocking / non-blocking mode is determined before the connection is established.
 		$if net_nonblocking_sockets ? {
 			conn.is_blocking = false
@@ -85,24 +99,27 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 
 	// Once we've failed now try and explain why we failed to connect
 	// to any of these addresses
-	mut err_builder := strings.new_builder(1024)
-	err_builder.write_string('dial_tcp failed for address ${address}\n')
-	err_builder.write_string('tried addrs:\n')
-	for i := 0; i < errs.len; i++ {
-		addr := addrs[i]
-		why := errs[i]
-		err_builder.write_string('\t${addr}: ${why}\n')
-	}
-
-	// failed
-	return error(err_builder.str())
+	derr := dial_error(addrs, errs, 'dial_tcp failed for address ${address}')
+	return derr
 }
 
 // dial_tcp_with_bind will bind the given local address `laddr` and dial.
+// Connection failures use the same error codes as dial_tcp. Bind errors retain
+// the native socket code.
 pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 	addrs := resolve_addrs_fuzzy(saddr, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${saddr} in dial_tcp_with_bind')
 	}
+	// The resolved addresses are only needed to open the connection; the
+	// connection itself keeps no reference to them.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
+	}
+
+	// Keep track of dialing errors that take place
+	mut errs := []IError{}
 
 	// Very simple dialer
 	for addr in addrs {
@@ -110,10 +127,12 @@ pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 			return error('${err.msg()}; could not create new tcp socket in dial_tcp_with_bind')
 		}
 		s.bind(laddr) or {
+			errs << err
 			s.close() or { continue }
 			continue
 		}
 		s.connect(addr) or {
+			errs << err
 			// Connection failed
 			s.close() or { continue }
 			continue
@@ -124,6 +143,7 @@ pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 			read_timeout:  tcp_default_read_timeout
 			write_timeout: tcp_default_write_timeout
 		}
+		conn.set_read_timeout(tcp_default_read_timeout)
 		// The blocking / non-blocking mode is determined before the connection is established.
 		$if net_nonblocking_sockets ? {
 			conn.is_blocking = false
@@ -131,7 +151,43 @@ pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 		return conn
 	}
 	// failed
-	return error('dial_tcp_with_bind failed for address ${saddr}')
+	derr := dial_error(addrs, errs, 'dial_tcp_with_bind failed for address ${saddr}')
+	return derr
+}
+
+// dial_error produces the error that a dial returns, when every candidate
+// address of a host failed. The message lists each tried address with its own
+// error, while the code of the returned error is the *last* non 0 per address
+// code (it is 0, only if no attempt reported a code at all).
+//
+// Rationale for using the last code: a host can resolve to several addresses,
+// that fail differently (on a dual stack machine, the IPv6 candidate often
+// fails with ENETUNREACH, while the IPv4 one fails with ECONNREFUSED), so a
+// single code can not describe all of them. The last attempt is the one, that
+// the dialer finally gave up on, so its code is the most useful one for a
+// caller, that wants to classify the failure; the other codes are still
+// visible in the message. When all attempts failed with the same code (the
+// common case, for example a single resolved address), that code is propagated
+// unchanged.
+//
+// Without a code here, callers like net.http's retry loop, and
+// net.openssl.SSLConn.dial (which returns dial_tcp's error verbatim), would see
+// err.code() == 0, and could not distinguish a hopeless failure from a
+// retryable one. See https://github.com/vlang/v/issues/28510 .
+fn dial_error(addrs []Addr, errs []IError, header string) IError {
+	mut err_builder := strings.new_builder(1024)
+	err_builder.write_string('${header}\n')
+	err_builder.write_string('tried addrs:\n')
+	mut last_code := 0
+	for i := 0; i < errs.len && i < addrs.len; i++ {
+		addr := addrs[i]
+		why := errs[i]
+		err_builder.write_string('\t${addr}: ${why}\n')
+		if why.code() != 0 {
+			last_code = why.code()
+		}
+	}
+	return error_with_code(err_builder.str(), last_code)
 }
 
 // close closes the tcp connection
@@ -144,66 +200,82 @@ pub fn (mut c TcpConn) close() ! {
 
 // read_ptr reads data from the tcp connection to the given buffer. It reads at most `len` bytes.
 // It returns the number of actually read bytes, which can vary between 0 to `len`.
-pub fn (c TcpConn) read_ptr(buf_ptr &u8, len int) !int {
+pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 	mut res := 0
 	mut ecode := 0
-	$if is_coroutine ? {
-		res = C.photon_recv(c.sock.handle, voidptr(buf_ptr), len, 0, c.read_timeout)
-		ecode = error_code()
-	} $else {
-		if c.is_blocking {
-			// Honor read deadlines/timeouts first, then use a normal blocking recv.
-			// This avoids transient EAGAIN-style reads on newly accepted sockets.
-			c.wait_for_read()!
-			res = C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
-		} else {
-			res = C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
-		}
-		ecode = error_code()
+	if deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
+		return error_with_code(err_timed_out.msg(), err_timed_out.code())
 	}
+	// A read with a deadline set still uses select, so the deadline bounds it (see wait_for_common);
+	// ordinary blocking reads let recv enforce the timeout.
+	socket_read_timeout := c.is_blocking && c.read_timeout_in_socket
+		&& c.read_timeout == c.socket_read_timeout_value
+		&& c.sock.handle == c.socket_read_timeout_handle
+		&& !deadline_set(c.read_deadline)
+	if c.is_blocking {
+		if !socket_read_timeout {
+			c.wait_for_read()!
+		}
+		res = C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
+	} else {
+		res = C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
+	}
+	ecode = error_code()
 	if res == 0 {
 		return io.Eof{}
 	}
 	if res > 0 {
+		if deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
+			return error_with_code(err_timed_out.msg(), err_timed_out.code())
+		}
 		$if trace_tcp ? {
-			eprintln(
-				'<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} |\n' +
+			eprintln('<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} |\n' +
 				unsafe { buf_ptr.vstring_with_len(len) })
 		}
 		$if trace_tcp_data_read ? {
-			eprintln(
-				'<<< TcpConn.read_ptr  | 1 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
+			eprintln('<<< TcpConn.read_ptr  | 1 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
 				unsafe { buf_ptr.vstring_with_len(res) })
 		}
 		return res
 	}
+	if socket_read_timeout && ecode in [int(error_ewouldblock), int(error_eagain)] {
+		return error_with_code(err_timed_out.msg(), err_timed_out.code())
+	}
 	if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
-		c.wait_for_read()!
-		res = $if is_coroutine ? {
-			C.photon_recv(c.sock.handle, voidptr(buf_ptr), len, 0, c.read_timeout)
-		} $else {
-			if c.is_blocking {
+		for {
+			c.wait_for_read()!
+			res = if c.is_blocking {
 				C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
 			} else {
 				C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
 			}
-		}
-		if res == 0 {
-			return io.Eof{}
-		}
-		$if trace_tcp ? {
-			eprintln(
-				'<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} | code: ${ecode} |\n' +
-				unsafe { buf_ptr.vstring_with_len(len) })
-		}
-		$if trace_tcp_data_read ? {
-			if res > 0 {
-				eprintln(
-					'<<< TcpConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
-					unsafe { buf_ptr.vstring_with_len(res) })
+			ecode = error_code()
+			if res == 0 {
+				return io.Eof{}
 			}
+			if res > 0 && deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
+				return error_with_code(err_timed_out.msg(), err_timed_out.code())
+			}
+			if res < 0 {
+				if socket_read_timeout && ecode in [int(error_ewouldblock), int(error_eagain)] {
+					return error_with_code(err_timed_out.msg(), err_timed_out.code())
+				}
+				if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+					continue
+				}
+			}
+			$if trace_tcp ? {
+				eprintln('<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} | code: ${ecode} |\n' +
+					unsafe { buf_ptr.vstring_with_len(len) })
+			}
+			$if trace_tcp_data_read ? {
+				if res > 0 {
+					eprintln('<<< TcpConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
+						unsafe { buf_ptr.vstring_with_len(res) })
+				}
+			}
+			return socket_error(res)
 		}
-		return socket_error(res)
 	} else {
 		wrap_error(ecode)!
 	}
@@ -213,12 +285,13 @@ pub fn (c TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 // read reads data from the tcp connection into the mutable buffer `buf`.
 // The number of bytes read is limited to the length of the buffer `buf.len`.
 // The returned value is the number of read bytes (between 0 and `buf.len`).
-pub fn (c TcpConn) read(mut buf []u8) !int {
+pub fn (c &TcpConn) read(mut buf []u8) !int {
 	return c.read_ptr(buf.data, buf.len)!
 }
 
+// read_deadline returns the current read deadline, or an error when it is unset.
 pub fn (mut c TcpConn) read_deadline() !time.Time {
-	if c.read_deadline.unix() == 0 {
+	if deadline_set(c.read_deadline) {
 		return c.read_deadline
 	}
 	return error('none')
@@ -230,13 +303,11 @@ pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 		eprintln('>>> TcpConn.write_ptr | c: ${ptr_str(c)} | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} | len: ${len}')
 	}
 	$if trace_tcp ? {
-		eprintln(
-			'>>> TcpConn.write_ptr | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} len: ${len} |\n' +
+		eprintln('>>> TcpConn.write_ptr | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} len: ${len} |\n' +
 			unsafe { b.vstring_with_len(len) })
 	}
 	$if trace_tcp_data_write ? {
-		eprintln(
-			'>>> TcpConn.write_ptr | data.len: ${len:6} | hex: ${unsafe { b.vbytes(len) }.hex()} | data: ' +
+		eprintln('>>> TcpConn.write_ptr | data.len: ${len:6} | hex: ${unsafe { b.vbytes(len) }.hex()} | data: ' +
 			unsafe { b.vstring_with_len(len) })
 	}
 	c.last_write_sent = 0
@@ -246,11 +317,7 @@ pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 		for total_sent < len {
 			ptr := ptr_base + total_sent
 			remaining := len - total_sent
-			mut sent := $if is_coroutine ? {
-				C.photon_send(c.sock.handle, ptr, remaining, msg_nosignal, c.write_timeout)
-			} $else {
-				C.send(c.sock.handle, ptr, remaining, msg_nosignal)
-			}
+			mut sent := C.send(c.sock.handle, ptr, remaining, msg_nosignal)
 			code := error_code()
 			$if trace_tcp_data_write ? {
 				eprintln('>>> TcpConn.write_ptr | data chunk, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x} => sent: ${sent:6}')
@@ -287,8 +354,9 @@ pub fn (mut c TcpConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
 
+// write_deadline returns the current write deadline, or an error when it is unset.
 pub fn (mut c TcpConn) write_deadline() !time.Time {
-	if c.write_deadline.unix() == 0 {
+	if deadline_set(c.write_deadline) {
 		return c.write_deadline
 	}
 	return error('none')
@@ -302,8 +370,31 @@ pub fn (c &TcpConn) read_timeout() time.Duration {
 	return c.read_timeout
 }
 
+// set_read_timeout sets the timeout used by subsequent reads.
+// On POSIX sockets, blocking recv enforces it directly when the socket option is available.
 pub fn (mut c TcpConn) set_read_timeout(t time.Duration) {
 	c.read_timeout = t
+	c.read_timeout_in_socket = false
+	$if !windows {
+		if t < 0 && t != infinite_timeout {
+			return
+		}
+		mut microseconds := i64(0)
+		if t > 0 && t != infinite_timeout {
+			microseconds = t / time.microsecond
+			if t % time.microsecond != 0 {
+				microseconds++
+			}
+		}
+		timeout := C.timeval{
+			tv_sec:  u64(microseconds / 1_000_000)
+			tv_usec: u64(microseconds % 1_000_000)
+		}
+		c.read_timeout_in_socket = C.setsockopt(c.sock.handle, C.SOL_SOCKET, C.SO_RCVTIMEO,
+			voidptr(&timeout), sizeof(timeout)) == 0
+		c.socket_read_timeout_value = t
+		c.socket_read_timeout_handle = c.sock.handle
+	}
 }
 
 pub fn (c &TcpConn) write_timeout() time.Duration {
@@ -315,7 +406,7 @@ pub fn (mut c TcpConn) set_write_timeout(t time.Duration) {
 }
 
 @[inline]
-pub fn (c TcpConn) wait_for_read() ! {
+pub fn (c &TcpConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 
@@ -328,6 +419,7 @@ pub fn (mut c TcpConn) wait_for_write() ! {
 // Note: just use `.accept()!`. In most cases it is simpler, and calls `.set_sock()!` for you.
 pub fn (mut c TcpConn) set_sock() ! {
 	c.sock = tcp_socket_from_handle(c.handle)!
+	c.set_read_timeout(c.read_timeout)
 	$if trace_tcp ? {
 		eprintln('    TcpListener.accept | << new_sock.handle: ${c.handle:6}')
 	}
@@ -419,20 +511,54 @@ fn ipv4_fallback_listen_addr(saddr string) !string {
 }
 
 fn listen_tcp_with_family(family AddrFamily, saddr string, options ListenOptions) !&TcpListener {
-	mut s := new_tcp_socket(family) or { return error('${err.msg()}; could not create new socket') }
-	s.set_dualstack(options.dualstack) or {}
-
 	addrs := resolve_addrs(saddr, family, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${saddr}')
 	}
-	// TODO(logic to pick here)
-	addr := addrs[0]
+	// The listener keeps no reference to the resolved addresses.
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
+	}
+	res := listen_tcp_with_addresses(addrs, saddr, options)!
+	return res
+}
+
+fn listen_tcp_with_addresses(addrs []Addr, saddr string, options ListenOptions) !&TcpListener {
+	mut errors := []IError{}
+	for addr in addrs {
+		listener := listen_tcp_addr(addr, saddr, options) or {
+			errors << err
+			continue
+		}
+		return listener
+	}
+	if errors.len > 0 {
+		return errors[errors.len - 1]
+	}
+	return error('no addresses resolved for ${saddr}')
+}
+
+fn listen_tcp_addr(addr Addr, saddr string, options ListenOptions) !&TcpListener {
+	mut s := new_tcp_socket(addr.family()) or {
+		return error('${err.msg()}; could not create new socket')
+	}
+	mut keep_socket := false
+	defer {
+		if !keep_socket {
+			s.close() or {}
+		}
+	}
+	if addr.family() == .ip6 {
+		s.set_dualstack(options.dualstack) or {}
+	}
 
 	// cast to the correct type
 	alen := addr.len()
-	socket_error_message(C.bind(s.handle, voidptr(&addr), alen), 'binding to ${saddr} failed')!
+	check_tcp_bind(C.bind(s.handle, voidptr(&addr), alen), saddr)!
 	mut res := C.listen(s.handle, options.backlog)
 	if res == 0 {
+		keep_socket = true
 		mut listener := &TcpListener{
 			sock:            s
 			accept_deadline: no_deadline
@@ -448,7 +574,7 @@ fn listen_tcp_with_family(family AddrFamily, saddr string, options ListenOptions
 	$if !net_nonblocking_sockets ? {
 		socket_error_message(res,
 			'listening on ${saddr} with maximum backlog pending queue of ${options.backlog}, failed')!
-		return &TcpListener(unsafe { nil }) // for compiler passed
+		return &TcpListener(nil) // for compiler passed
 	} $else {
 		// non-blocking sockets may also not succeed immediately when they listen() and need to check the status and take action accordingly.
 		for {
@@ -474,6 +600,7 @@ fn listen_tcp_with_family(family AddrFamily, saddr string, options ListenOptions
 		$if net_nonblocking_sockets ? {
 			listener.is_blocking = false
 		}
+		keep_socket = true
 		return listener
 	}
 }
@@ -505,26 +632,18 @@ pub fn (mut l TcpListener) accept_only() !&TcpConn {
 	}
 
 	// The blocking mode `accept()` does not support a timeout option, so `select` is used instead.
-	$if !is_coroutine ? {
-		if l.is_blocking {
-			l.wait_for_accept()!
-		}
+	if l.is_blocking {
+		l.wait_for_accept()!
 	}
 
-	mut new_handle := $if is_coroutine ? {
-		C.photon_accept(l.sock.handle, 0, 0, tcp_default_read_timeout)
-	} $else {
-		C.accept(l.sock.handle, 0, 0)
-	}
-	code := error_code()
+	mut new_handle := C.accept(l.sock.handle, 0, 0)
+	mut code := error_code()
 	if !l.is_blocking && new_handle <= 0 {
-		if code in [int(error_einprogress), int(error_ewouldblock), int(error_eagain), C.EINTR] {
+		for new_handle <= 0 && code in [int(error_einprogress), int(error_ewouldblock),
+			int(error_eagain), C.EINTR] {
 			l.wait_for_accept()!
-			new_handle = $if is_coroutine ? {
-				C.photon_accept(l.sock.handle, 0, 0, tcp_default_read_timeout)
-			} $else {
-				C.accept(l.sock.handle, 0, 0)
-			}
+			new_handle = C.accept(l.sock.handle, 0, 0)
+			code = error_code()
 		}
 	}
 	if new_handle <= 0 {
@@ -539,8 +658,9 @@ pub fn (mut l TcpListener) accept_only() !&TcpConn {
 	}
 }
 
+// accept_deadline returns the current accept deadline, or an error when it is unset.
 pub fn (c &TcpListener) accept_deadline() !time.Time {
-	if c.accept_deadline.unix() != 0 {
+	if deadline_set(c.accept_deadline) {
 		return c.accept_deadline
 	}
 	return error('invalid deadline')
@@ -578,11 +698,7 @@ pub struct TcpSocket {
 // `noline` ensure that in `-prod` mode(CFLAG = `-O3 -flto`), gcc does not generate wrong instruction sequence
 @[noinline]
 pub fn new_tcp_socket(family AddrFamily) !TcpSocket {
-	handle := $if is_coroutine ? {
-		socket_error(C.photon_socket(i32(family), i32(SocketType.tcp), 0))!
-	} $else {
-		socket_error(C.socket(i32(family), i32(SocketType.tcp), 0))!
-	}
+	handle := new_socket_handle(family, .tcp, 0)!
 	mut s := TcpSocket{
 		handle: handle
 	}
@@ -613,11 +729,17 @@ fn tcp_socket_from_handle(sockfd int) !TcpSocket {
 		eprintln('    tcp_socket_from_handle | s.handle: ${s.handle:6}')
 	}
 
-	s.set_dualstack(true) or {
-		// Not ipv6, we dont care
+	addr := addr_from_socket_handle(sockfd)!
+	if addr.family() == .ip6 {
+		// IPV6_V6ONLY is only valid on an IPv6 socket; calling it on an IPv4
+		// one just allocates an error that nobody can use.
+		s.set_dualstack(true) or {}
 	}
-	addr := addr_from_socket_handle(sockfd)
 	s.set_default_options(addr.family())!
+	$if net_nonblocking_sockets ? {
+		// Accepted sockets do not inherit O_NONBLOCK on Linux.
+		set_blocking(sockfd, false)!
+	}
 
 	return s
 }
@@ -634,7 +756,8 @@ pub fn tcp_socket_from_handle_raw(sockfd int) TcpSocket {
 }
 
 fn (mut s TcpSocket) set_option(level int, opt int, value int) ! {
-	socket_error(C.setsockopt(s.handle, level, opt, &value, sizeof(int)))!
+	v := i32(value) // C socket options are 4-byte `int`; pass i32 storage (sizeof 4)
+	socket_error(C.setsockopt(s.handle, level, opt, voidptr(&v), sizeof(v)))!
 }
 
 pub fn (mut s TcpSocket) set_option_bool(opt SocketOption, value bool) ! {
@@ -659,7 +782,13 @@ pub fn (mut s TcpSocket) set_dualstack(on bool) ! {
 }
 
 fn (mut s TcpSocket) set_default_options(af AddrFamily) ! {
-	s.set_option_int(.reuse_addr, 1)!
+	// SO_REUSEADDR lets a listener rebind a port with connections in TIME_WAIT.
+	// On Windows it also lets a socket bind an address and port that another
+	// socket is already listening on, so a second listener would succeed. Windows
+	// rebinds recently used addresses without it, so leave it unset there (as Go does).
+	$if !windows {
+		s.set_option_int(.reuse_addr, 1)!
+	}
 
 	// At the socket level to ignore the exception signal (usually SIGNPIPE).
 	// In Linux, instead of using set_option(), specify the C.MSG_NOSIGNAL flag in c.send().
@@ -674,10 +803,15 @@ fn (mut s TcpSocket) set_default_options(af AddrFamily) ! {
 	}
 }
 
-// bind a local rddress for TcpSocket
+// bind associates the socket with a local address.
 pub fn (mut s TcpSocket) bind(addr string) ! {
 	addrs := resolve_addrs(addr, AddrFamily.ip, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${addr}')
+	}
+	defer {
+		$if !autofree {
+			unsafe { addrs.free() }
+		}
 	}
 
 	// TODO(logic to pick here)
@@ -685,8 +819,13 @@ pub fn (mut s TcpSocket) bind(addr string) ! {
 
 	// cast to the correct type
 	alen := a.len()
-	socket_error_message(C.bind(s.handle, voidptr(&a), alen), 'binding to ${addr} failed') or {
-		return err
+	check_tcp_bind(C.bind(s.handle, voidptr(&a), alen), addr)!
+}
+
+// Capture the socket error before string interpolation can reset WSAGetLastError.
+fn check_tcp_bind(result int, addr string) ! {
+	socket_error(result) or {
+		return error_with_code('${err.msg()}; binding to ${addr} failed', err.code())
 	}
 }
 
@@ -697,13 +836,29 @@ fn (mut s TcpSocket) close() ! {
 
 const connect_timeout = 5 * time.second
 
+fn tcp_connect_ready(handle int) !bool {
+	$if windows {
+		// Winsock signals successful connects in writefds and failed connects
+		// in exceptfds. In both cases the caller reads SO_ERROR.
+		writable := C.fd_set{}
+		failed := C.fd_set{}
+		C.FD_ZERO(&writable)
+		C.FD_ZERO(&failed)
+		C.FD_SET(handle, &writable)
+		C.FD_SET(handle, &failed)
+		timeout := C.timeval{
+			tv_sec: u64(connect_timeout / time.second)
+		}
+		count := socket_error(C.select(0, nil, &writable, &failed, &timeout))!
+		return count > 0
+	} $else {
+		return select(handle, .write, connect_timeout)
+	}
+}
+
 fn (mut s TcpSocket) connect(a Addr) ! {
 	$if net_nonblocking_sockets ? {
-		res := $if is_coroutine ? {
-			C.photon_connect(s.handle, voidptr(&a), a.len(), tcp_default_read_timeout)
-		} $else {
-			C.connect(s.handle, voidptr(&a), a.len())
-		}
+		res := C.connect(s.handle, voidptr(&a), a.len())
 		ecode := error_code()
 		if res == 0 {
 			return
@@ -720,30 +875,23 @@ fn (mut s TcpSocket) connect(a Addr) ! {
 			// determine whether connect() completed successfully (SO_ERROR is zero) or
 			// unsuccessfully (SO_ERROR is one of the usual error codes  listed  here,
 			// ex‐ plaining the reason for the failure).
-			write_result := select(s.handle, .write, connect_timeout)!
-			err := 0
-			len := sizeof(err)
-			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &err, &len)
-			if xyz == 0 && err == 0 {
-				return
+			ready := tcp_connect_ready(s.handle) or {
+				return error_with_code(err.msg(), err_connect_failed.code())
 			}
-			if write_result {
-				if xyz == 0 {
-					wrap_error(err)!
-					return
-				}
-				return
+			if !ready {
+				return error_with_code(err_connect_timed_out.msg(), err_connect_timed_out.code())
 			}
-			return err_timed_out
+			socket_code := i32(0) // SO_ERROR is a C `int`, including with -d net_int64.
+			len := sizeof(socket_code)
+			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &socket_code, &len)
+			socket_error(xyz) or { return tcp_connect_error(err) }
+			wrap_error(socket_code) or { return tcp_connect_error(err) }
+			return
 		}
-		wrap_error(ecode)!
+		wrap_error(ecode) or { return tcp_connect_error(err) }
 		return
 	} $else {
-		x := $if is_coroutine ? {
-			C.photon_connect(s.handle, voidptr(&a), a.len(), tcp_default_read_timeout)
-		} $else {
-			C.connect(s.handle, voidptr(&a), a.len())
-		}
-		socket_error(x)!
+		x := C.connect(s.handle, voidptr(&a), a.len())
+		socket_error(x) or { return tcp_connect_error(err) }
 	}
 }

@@ -78,11 +78,16 @@ fn test_slice_delete() {
 	assert c == [3.75, 4.25, -1.5]
 }
 
+const one_to_three = [1, 2, 3]
+const one_to_four = [1, 2, 3, 4]
+const one_to_five = [1, 2, 3, 4, 5]
+const three_to_one = [3, 2, 1]
+
 fn test_delete_last_uses_in_place_fast_path_for_unique_arrays() {
 	mut a := [1, 2, 3, 4]
 	old_data := a.data
 	a.delete(a.len - 1)
-	assert a == [1, 2, 3]
+	assert a == one_to_three
 	assert a.data == old_data
 	assert a.cap == 4
 	unsafe {
@@ -95,8 +100,8 @@ fn test_delete_last_detaches_when_a_slice_exists() {
 	b := unsafe { a[..a.len] }
 	old_data := a.data
 	a.delete(a.len - 1)
-	assert a == [1, 2, 3]
-	assert b == [1, 2, 3, 4]
+	assert a == one_to_three
+	assert b == one_to_four
 	assert a.data != old_data
 }
 
@@ -104,7 +109,7 @@ fn test_delete_last_clears_removed_slot_for_unique_arrays() {
 	mut a := [1, 2, 3, 4]
 	old_data := a.data
 	a.delete_last()
-	assert a == [1, 2, 3]
+	assert a == one_to_three
 	assert a.data == old_data
 	assert a.cap == 4
 	unsafe {
@@ -165,7 +170,7 @@ fn test_slice_pop_detaches_immediately() {
 	b[0] = 20
 	b << 99
 	assert last == 4
-	assert a == [1, 2, 3, 4, 5]
+	assert a == one_to_five
 	assert b == [20, 3, 99]
 }
 
@@ -175,7 +180,7 @@ fn test_slice_trim_detaches_immediately() {
 	b.trim(1)
 	b[0] = 20
 	b << 99
-	assert a == [1, 2, 3, 4, 5]
+	assert a == one_to_five
 	assert b == [20, 99]
 }
 
@@ -184,7 +189,7 @@ fn test_slice_clear_detaches_immediately() {
 	mut b := unsafe { a[1..4] }
 	b.clear()
 	b << 77
-	assert a == [1, 2, 3, 4, 5]
+	assert a == one_to_five
 	assert b == [77]
 }
 
@@ -258,7 +263,7 @@ fn test_insert() {
 fn test_insert_many() {
 	mut a := [3, 4]
 	a.insert(0, [1, 2])
-	assert a == [1, 2, 3, 4]
+	assert a == one_to_four
 	b := [5, 6]
 	a.insert(1, b)
 	assert a == [1, 5, 6, 2, 3, 4]
@@ -280,7 +285,7 @@ fn test_prepend() {
 fn test_prepend_many() {
 	mut a := [3, 4]
 	a.prepend([1, 2])
-	assert a == [1, 2, 3, 4]
+	assert a == one_to_four
 	b := [5, 6]
 	a.prepend(b)
 	assert a == [5, 6, 1, 2, 3, 4]
@@ -604,20 +609,15 @@ fn test_multi_array_clone() {
 	mut a3_2 := a3_1.clone()
 	a3_1[0][0][1] = 0
 	a3_2[0][1][0] = 0
-	assert a3_1 == [[[1, 0], [2, 2], [3, 3]], [[4, 4], [5, 5],
-		[6, 6]]]
-	assert a3_2 == [[[1, 1], [0, 2], [3, 3]], [[4, 4], [5, 5],
-		[6, 6]]]
+	assert a3_1 == [[[1, 0], [2, 2], [3, 3]], [[4, 4], [5, 5], [6, 6]]]
+	assert a3_2 == [[[1, 1], [0, 2], [3, 3]], [[4, 4], [5, 5], [6, 6]]]
 	// 3d array_string
-	mut b3_1 := [[['1', '1'], ['2', '2'], ['3', '3']], [['4', '4'],
-		['5', '5'], ['6', '6']]]
+	mut b3_1 := [[['1', '1'], ['2', '2'], ['3', '3']], [['4', '4'], ['5', '5'], ['6', '6']]]
 	mut b3_2 := b3_1.clone()
 	b3_1[0][0][1] = '0'
 	b3_2[0][1][0] = '0'
-	assert b3_1 == [[['1', '0'], ['2', '2'], ['3', '3']], [['4', '4'],
-		['5', '5'], ['6', '6']]]
-	assert b3_2 == [[['1', '1'], ['0', '2'], ['3', '3']], [['4', '4'],
-		['5', '5'], ['6', '6']]]
+	assert b3_1 == [[['1', '0'], ['2', '2'], ['3', '3']], [['4', '4'], ['5', '5'], ['6', '6']]]
+	assert b3_2 == [[['1', '1'], ['0', '2'], ['3', '3']], [['4', '4'], ['5', '5'], ['6', '6']]]
 }
 
 fn test_doubling() {
@@ -1087,12 +1087,12 @@ fn test_sort_by_different_order_of_a_b() {
 	mut x := [1, 2, 3]
 	x.sort(a < b)
 	println(x)
-	assert x == [1, 2, 3]
+	assert x == one_to_three
 
 	mut y := [1, 2, 3]
 	y.sort(b < a)
 	println(y)
-	assert y == [3, 2, 1]
+	assert y == three_to_one
 }
 
 fn test_f32_sort() {
@@ -1129,25 +1129,264 @@ fn test_i64_sort() {
 	assert f[6] == 79
 }
 
+// Equal integers are the same value, so the order of `<` leaves one possible result.
+fn test_integer_sort_value_result() {
+	mut i64s := [i64(3), -1, 3, 0, -1, max_i64, min_i64, 3, 0]
+	i64s.sort()
+	assert i64s == [min_i64, -1, -1, 0, 0, 3, 3, 3, max_i64]
+	mut ints := [50, -15, 1, 79, 1, 38, 0, -15, 27, 1]
+	ints.sort()
+	assert ints == [-15, -15, 0, 1, 1, 1, 27, 38, 50, 79]
+	assert [u8(200), 3, 255, 0, 3, 127, 128].sorted() == [u8(0), 3, 3, 127, 128, 200, 255]
+	assert [i8(-128), 127, 0, -1, 1, -1].sorted() == [i8(-128), -1, -1, 0, 1, 127]
+	assert [u64(1) << 63, 1, max_u64, 0, 1].sorted() == [u64(0), 1, 1, u64(1) << 63, max_u64]
+	assert []int{}.sorted() == []int{}
+	assert [7].sorted() == [7]
+	assert [7, -7].sorted() == [-7, 7]
+	mut seed := u64(29991)
+	mut large := []i64{cap: 5000}
+	for _ in 0 .. 5000 {
+		seed = seed * 6364136223846793005 + 1442695040888963407
+		large << i64(seed >> 52) - 2048
+	}
+	sorted := large.sorted()
+	assert sorted == large.sorted(a < b)
+	for i in 1 .. sorted.len {
+		assert sorted[i - 1] <= sorted[i]
+	}
+	large.sort()
+	assert large == sorted
+	large.reverse_in_place()
+	large.sort()
+	assert large == sorted
+}
+
+// float_sort_bits returns the bytes of a float as an integer. `-0.0 == 0.0`, and a
+// NaN is not equal to itself, so only the bits show which element went where.
+fn float_sort_bits[T](x T) u64 {
+	value := x
+	mut bits := u64(0)
+	unsafe { vmemcpy(&bits, &value, int(sizeof(T))) }
+	return bits
+}
+
+fn float_array_sort_bits[T](a []T) []u64 {
+	mut res := []u64{cap: a.len}
+	for x in a {
+		res << float_sort_bits(x)
+	}
+	return res
+}
+
+fn f64_from_sort_bits(bits u64) f64 {
+	mut x := f64(0)
+	unsafe { vmemcpy(&x, &bits, int(sizeof(f64))) }
+	return x
+}
+
+fn f32_from_sort_bits(bits u32) f32 {
+	mut x := f32(0)
+	unsafe { vmemcpy(&x, &bits, int(sizeof(f32))) }
+	return x
+}
+
+// float_sort_model sorts by the order that `sort()` documents for floats, with a
+// plain insertion sort: ascending by `<`, NaNs last, and the elements that `<`
+// does not tell apart in their input order.
+fn float_sort_model[T](input []T) []T {
+	mut res := []T{cap: input.len}
+	for x in input {
+		if x != x {
+			continue
+		}
+		mut i := res.len
+		res << x
+		for i > 0 && x < res[i - 1] {
+			res[i] = res[i - 1]
+			i--
+		}
+		res[i] = x
+	}
+	for x in input {
+		if x != x {
+			res << x
+		}
+	}
+	return res
+}
+
+// f64_sort_input returns `n` floats in which a few ordinary values repeat among
+// both zeros, both infinities and NaNs. Every NaN has its own payload, so that
+// the order of the NaNs is visible too.
+fn f64_sort_input(n int) []f64 {
+	mut seed := u32(n) * 2654435761 + 29991
+	mut res := []f64{cap: n}
+	for i in 0 .. n {
+		seed = seed * 1664525 + 1013904223
+		kind := (seed >> 16) % 12
+		res << match kind {
+			0 { 0.0 }
+			1 { f64_from_sort_bits(0x8000000000000000) }
+			2 { f64_from_sort_bits(0x7ff8000000000000 | u64(i + 1)) }
+			3 { f64_from_sort_bits(0xfff8000000000000 | u64(i + 1)) }
+			4 { f64_from_sort_bits(0x7ff0000000000000) }
+			5 { f64_from_sort_bits(0xfff0000000000000) }
+			else { f64(int((seed >> 8) % 41) - 20) * 0.25 }
+		}
+	}
+	return res
+}
+
+// f32_sort_input is `f64_sort_input` for `f32`.
+fn f32_sort_input(n int) []f32 {
+	mut seed := u32(n) * 2654435761 + 29991
+	mut res := []f32{cap: n}
+	for i in 0 .. n {
+		seed = seed * 1664525 + 1013904223
+		kind := (seed >> 16) % 12
+		res << match kind {
+			0 { f32(0.0) }
+			1 { f32_from_sort_bits(0x80000000) }
+			2 { f32_from_sort_bits(0x7fc00000 | u32(i + 1)) }
+			3 { f32_from_sort_bits(0xffc00000 | u32(i + 1)) }
+			4 { f32_from_sort_bits(0x7f800000) }
+			5 { f32_from_sort_bits(0xff800000) }
+			else { f32(int((seed >> 8) % 41) - 20) * 0.25 }
+		}
+	}
+	return res
+}
+
+const float_sort_sizes = [0, 1, 2, 3, 7, 8, 9, 33, 64, 1000, 3000]
+
+fn test_f64_sort_keeps_signed_zeros_in_their_original_order() {
+	neg_zero := f64_from_sort_bits(0x8000000000000000)
+	assert neg_zero == 0.0
+	assert float_sort_bits(neg_zero) != float_sort_bits(0.0)
+	source := [1.0, 0.0, -1.0, neg_zero, 2.0, 0.0, -2.0, neg_zero, 3.0, 0.0, neg_zero, -3.0]
+	want := float_array_sort_bits([-3.0, -2.0, -1.0, 0.0, neg_zero, 0.0, neg_zero, 0.0, neg_zero,
+		1.0, 2.0, 3.0])
+	mut sorted := source.clone()
+	sorted.sort()
+	assert float_array_sort_bits(sorted) == want
+	assert float_array_sort_bits(source.sorted()) == want
+	mut fixed := [1.0, 0.0, -1.0, neg_zero, 2.0, 0.0, -2.0, neg_zero, 3.0, 0.0, neg_zero, -3.0]!
+	fixed.sort()
+	assert float_array_sort_bits(fixed[..]) == want
+	// All the elements are equal, so sorting must not move any of them.
+	for n in float_sort_sizes {
+		for step in [2, 3] {
+			zeros := []f64{len: n, init: if index % step == 0 { neg_zero } else { 0.0 }}
+			mut sorted_zeros := zeros.clone()
+			sorted_zeros.sort()
+			assert float_array_sort_bits(sorted_zeros) == float_array_sort_bits(zeros), 'n: ${n}, step: ${step}'
+		}
+	}
+}
+
+fn test_f32_sort_keeps_signed_zeros_in_their_original_order() {
+	neg_zero := f32_from_sort_bits(0x80000000)
+	assert neg_zero == f32(0.0)
+	assert float_sort_bits(neg_zero) != float_sort_bits(f32(0.0))
+	source := [f32(1.0), 0.0, -1.0, neg_zero, 2.0, 0.0, -2.0, neg_zero, 3.0, 0.0, neg_zero, -3.0]
+	want := float_array_sort_bits([f32(-3.0), -2.0, -1.0, 0.0, neg_zero, 0.0, neg_zero, 0.0, neg_zero,
+		1.0, 2.0, 3.0])
+	mut sorted := source.clone()
+	sorted.sort()
+	assert float_array_sort_bits(sorted) == want
+	assert float_array_sort_bits(source.sorted()) == want
+	for n in float_sort_sizes {
+		for step in [2, 3] {
+			zeros := []f32{len: n, init: if index % step == 0 { neg_zero } else { f32(0.0) }}
+			mut sorted_zeros := zeros.clone()
+			sorted_zeros.sort()
+			assert float_array_sort_bits(sorted_zeros) == float_array_sort_bits(zeros), 'n: ${n}, step: ${step}'
+		}
+	}
+}
+
+fn test_f64_sort_puts_nans_after_the_other_elements() {
+	nan1 := f64_from_sort_bits(0x7ff8000000000001)
+	nan2 := f64_from_sort_bits(0xfff8000000000002)
+	inf := f64_from_sort_bits(0x7ff0000000000000)
+	assert nan1 != nan1
+	source := [3.0, nan1, 1.0, inf, 2.0, nan2, 0.5, -inf]
+	want := float_array_sort_bits([-inf, 0.5, 1.0, 2.0, 3.0, inf, nan1, nan2])
+	mut sorted := source.clone()
+	sorted.sort()
+	assert float_array_sort_bits(sorted) == want
+	assert float_array_sort_bits(source.sorted()) == want
+	// Two NaNs are not ordered either, so they stay as they were.
+	nans := [nan2, nan1]
+	assert float_array_sort_bits(nans.sorted()) == float_array_sort_bits(nans)
+	assert float_array_sort_bits([nan1, 1.0].sorted()) == float_array_sort_bits([1.0, nan1])
+}
+
+fn test_f32_sort_puts_nans_after_the_other_elements() {
+	nan1 := f32_from_sort_bits(0x7fc00001)
+	nan2 := f32_from_sort_bits(0xffc00002)
+	inf := f32_from_sort_bits(0x7f800000)
+	assert nan1 != nan1
+	source := [f32(3.0), nan1, 1.0, inf, 2.0, nan2, 0.5, -inf]
+	want := float_array_sort_bits([-inf, 0.5, 1.0, 2.0, 3.0, inf, nan1, nan2])
+	mut sorted := source.clone()
+	sorted.sort()
+	assert float_array_sort_bits(sorted) == want
+	assert float_array_sort_bits(source.sorted()) == want
+	nans := [nan2, nan1]
+	assert float_array_sort_bits(nans.sorted()) == float_array_sort_bits(nans)
+	one := f32(1.0)
+	assert float_array_sort_bits([nan1, one].sorted()) == float_array_sort_bits([one, nan1])
+}
+
+// Random, already sorted and reversed inputs of each size, against the model.
+fn test_f64_sort_order() {
+	for n in float_sort_sizes {
+		source := f64_sort_input(n)
+		want := float_sort_model(source)
+		mut sorted := source.clone()
+		sorted.sort()
+		assert float_array_sort_bits(sorted) == float_array_sort_bits(want), 'n: ${n}'
+		assert float_array_sort_bits(source.sorted()) == float_array_sort_bits(want), 'n: ${n}'
+		sorted.sort()
+		assert float_array_sort_bits(sorted) == float_array_sort_bits(want), 'sorted, n: ${n}'
+		reversed := want.reverse()
+		assert float_array_sort_bits(reversed.sorted()) == float_array_sort_bits(float_sort_model(reversed)), 'reversed, n: ${n}'
+	}
+}
+
+fn test_f32_sort_order() {
+	for n in float_sort_sizes {
+		source := f32_sort_input(n)
+		want := float_sort_model(source)
+		mut sorted := source.clone()
+		sorted.sort()
+		assert float_array_sort_bits(sorted) == float_array_sort_bits(want), 'n: ${n}'
+		assert float_array_sort_bits(source.sorted()) == float_array_sort_bits(want), 'n: ${n}'
+		sorted.sort()
+		assert float_array_sort_bits(sorted) == float_array_sort_bits(want), 'sorted, n: ${n}'
+		reversed := want.reverse()
+		assert float_array_sort_bits(reversed.sorted()) == float_array_sort_bits(float_sort_model(reversed)), 'reversed, n: ${n}'
+	}
+}
+
 fn test_sort_index_expr() {
-	mut f := [[i64(50), 48], [i64(15)], [i64(1)], [i64(79)], [i64(38)],
-		[i64(0)], [i64(27)]]
+	mut f := [[i64(50), 48], [i64(15)], [i64(1)], [i64(79)], [i64(38)], [i64(0)], [i64(27)]]
 	// TODO: This currently gives "indexing pointer" error without unsafe
 	unsafe {
 		f.sort(a[0] < b[0])
 	}
-	assert f == [[i64(0)], [i64(1)], [i64(15)], [i64(27)], [i64(38)],
-		[i64(50), 48], [i64(79)]]
+	assert f == [[i64(0)], [i64(1)], [i64(15)], [i64(27)], [i64(38)], [i64(50), 48], [i64(79)]]
 }
 
 fn test_a_b_paras_sort() {
 	mut arr_i := [1, 3, 2]
 	arr_i.sort(a < b)
 	println(arr_i)
-	assert arr_i == [1, 2, 3]
+	assert arr_i == one_to_three
 	arr_i.sort(b < a)
 	println(arr_i)
-	assert arr_i == [3, 2, 1]
+	assert arr_i == three_to_one
 
 	mut arr_f := [1.1, 3.3, 2.2]
 	arr_f.sort(a < b)
@@ -1255,6 +1494,16 @@ fn test_trim() {
 	arr.trim(2)
 	assert arr.len == 2
 	assert arr.last() == 2
+}
+
+fn test_trim_negative_length() {
+	mut bytes := [u8(1), 2]
+	defer {
+		msg := recover() or { '' }
+		assert msg == 'array.trim: negative length'
+		assert bytes == [u8(1), 2]
+	}
+	bytes.trim(-1)
 }
 
 @[manualfree]
@@ -1460,6 +1709,8 @@ fn test_array_int_pop() {
 	assert z == 4
 	x1 := a.pop()
 	x2 := a.pop()
+	assert x1 == 3
+	assert x2 == 2
 	final := a.pop()
 	assert final == 1
 }
@@ -1496,6 +1747,61 @@ fn test_array_last() {
 	assert s.last().val == 'a'
 }
 
+struct FirstLastCell {
+mut:
+	n    int
+	tags []string
+}
+
+fn first_last_cells() []FirstLastCell {
+	return [FirstLastCell{
+		n: 1
+	}, FirstLastCell{
+		n: 2
+	}]
+}
+
+fn first_last_bump(mut cell FirstLastCell) {
+	cell.n += 100
+}
+
+// A store through `first()`/`last()` writes the element of the array, not a copy.
+fn test_array_first_last_as_assignment_target() {
+	mut cells := first_last_cells()
+	cells.first().n = 10
+	cells.last().n += 20
+	cells.last().tags << 'last'
+	cells.first().tags << if cells.len == 2 { 'first' } else { 'none' }
+	first_last_bump(mut cells.last())
+	assert cells.map(it.n) == [10, 122]
+	assert cells.map(it.tags) == [['first'], ['last']]
+	mut rows := [[1], [2, 3]]
+	rows.first() << 0
+	rows.last() << [4, 5]
+	rows.last()[0] = 20
+	assert rows == [[1, 0], [20, 3, 4, 5]]
+	mut grid := [[FirstLastCell{}], [FirstLastCell{}, FirstLastCell{}]]
+	grid.last().last().n = 7
+	grid.first().first().n += 3
+	assert grid.map(it.map(it.n)) == [[3], [0, 7]]
+	assert first_last_cells().first().n == 1
+	assert first_last_cells().last().n == 2
+}
+
+@[direct_array_access]
+fn test_array_first_last_with_direct_array_access() {
+	mut cells := first_last_cells()
+	cells.first().n = 10
+	cells.last().n += 20
+	unsafe {
+		cells.last().n += 1
+	}
+	assert cells.first().n == 10
+	assert cells.last().n == 23
+	assert [4, 5, 6].first() == 4
+	assert [4, 5, 6].last() == 6
+}
+
 @[direct_array_access]
 fn test_direct_array_access() {
 	mut a := [11, 22, 33, 44]
@@ -1507,6 +1813,18 @@ fn test_direct_array_access() {
 	a[2] = x + 3
 	a[3] -= a[1]
 	assert a == [21, 24, 14, 20]
+	// `**` and the shifts have no C compound operator that works on an element
+	// lvalue, so these have to reach the same value lowering the bounds-checked
+	// store uses, with the element read through the data pointer.
+	mut b := [u32(2), 3, 4, 9]
+	b[0] **= 3
+	b[1] <<= 4
+	b[2] >>= 1
+	b[3] >>>= 2
+	assert b == [u32(8), 48, 2, 2]
+	shift := u32(2)
+	b[0] <<= shift
+	assert b == [u32(32), 48, 2, 2]
 }
 
 @[direct_array_access]
@@ -1945,9 +2263,12 @@ fn test_sorting_2d_arrays() {
 }
 
 fn test_sorting_3d_arrays() {
-	assert [[][]int{}, [[2, 22], [2]], [[3, 33], [3333], [33, 34, 35]],
-		[[444]]].sorted(a.len > b.len) == [[[3, 33], [3333], [33, 34, 35]],
-		[[2, 22], [2]], [[444]], [][]int{}]
+	assert [[][]int{}, [[2, 22], [2]], [[3, 33], [3333], [33, 34, 35]], [[444]]].sorted(a.len > b.len) == [
+		[[3, 33], [3333], [33, 34, 35]],
+		[[2, 22], [2]],
+		[[444]],
+		[][]int{},
+	]
 }
 
 fn test_sorted_with_compare() {
@@ -1980,11 +2301,11 @@ struct SortPageObject {
 }
 
 fn compare_page_object_keys_asc(a &SortPageObject, b &SortPageObject) int {
-	return a.key[0] - b.key[0]
+	return int(a.key[0]) - int(b.key[0])
 }
 
 fn compare_page_object_keys_desc(a &SortPageObject, b &SortPageObject) int {
-	return b.key[0] - a.key[0]
+	return int(b.key[0]) - int(a.key[0])
 }
 
 fn test_sorted_with_compare_2d_array() {
@@ -2023,4 +2344,57 @@ fn test_sort_with_compare_small_unsigned_difference() {
 	mut objects4 := [a, b, c]
 	objects4.sort_with_compare(compare_page_object_keys_desc)
 	assert objects4.map(it.key.bytestr()) == ['C', 'B', 'A']
+}
+
+fn test_try_push_within_capacity() {
+	mut a := []int{cap: 2}
+	v1 := 10
+	v2 := 20
+	v3 := 30
+	assert a.try_push(v1)
+	assert a.try_push(v2)
+	assert a == [10, 20]
+	// At capacity: refused, and nothing changed.
+	assert !a.try_push(v3)
+	assert a == [10, 20]
+	assert a.len == 2
+	assert a.cap == 2
+	// After growth the same push succeeds.
+	a << v3
+	assert a.try_push(v3)
+	assert a == [10, 20, 30, 30]
+}
+
+fn test_try_push_refuses_slice_with_spare_capacity() {
+	mut parent := []int{cap: 2}
+	parent << 1
+	parent << 2
+	mut view := unsafe { parent[..] }
+	unsafe { view.len = 1 }
+	assert view.flags.has(.is_slice)
+	assert view.cap > view.len
+	// Pushing would write into the parent's buffer, so it is refused.
+	assert !view.try_push(9)
+	assert view.len == 1
+	assert parent == [1, 2]
+}
+
+fn test_try_insert_within_capacity() {
+	mut a := []int{cap: 3}
+	a << 1
+	a << 3
+	v := 2
+	v4 := 4
+	assert a.try_insert(1, v)
+	assert a == [1, 2, 3]
+	// At capacity: refused, and nothing changed.
+	assert !a.try_insert(0, v4)
+	assert a == [1, 2, 3]
+	// Out of range: refused, and nothing changed.
+	assert !a.try_insert(9, v4)
+	assert a == [1, 2, 3]
+	// After growth it succeeds again.
+	a << 5
+	assert a.try_insert(0, v4)
+	assert a == [4, 1, 2, 3, 5]
 }

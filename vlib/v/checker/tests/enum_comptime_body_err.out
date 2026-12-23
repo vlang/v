@@ -1,0 +1,8 @@
+vlib/v/checker/tests/enum_comptime_body_err.vv:67:24: error: compile-time evaluation failed: vmeta: output operation `println` is not available at compile time
+compile-time call stack: main.<comptime> -> main.enum_expression
+   65 |     loop                = enum_loop(1)
+   66 |     compound            = enum_compound(1)
+   67 |     expression          = enum_expression(1)
+      |                           ~~~~~~~~~~~~~~~~~~
+   68 |     failed_local        = enum_failed_local(1)
+   69 |     multiple_assignment = enum_multiple_assignment(1)

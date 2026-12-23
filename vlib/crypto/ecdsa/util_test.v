@@ -1,4 +1,5 @@
 // vtest build: present_openssl? && !(openbsd && gcc) && !(sanitize-memory-clang || docker-ubuntu-musl)
+// vtest vflags: -d use_openssl
 module ecdsa
 
 import encoding.hex
@@ -27,7 +28,7 @@ const message_tobe_signed = 'Example of ECDSA with P-384'.bytes()
 const expected_signature = hex.decode('3066023100b08f6ec77bb319fdb7bce55a2714d7e79cc645d834ee539d8903cfcc88c6fa90df1558856cb840b2dd82e82cd89d7046023100d9d482ca8a6545a3b081fbdd4bb9643a2b4eda4e21fd624833216596032471faae646891f8d2f0bbb86b796c36d3c390')!
 
 fn test_load_pubkey_from_der_serialized_bytes() ! {
-	block, _ := pem.decode(public_key_sample) or { panic(err) }
+	block, _ := pem.decode(public_key_sample) or { panic('invalid PEM block') }
 	pbkey := pubkey_from_bytes(block.data)!
 
 	// .with_no_hash currently changed to have same behaviour with .with_recommended_hash
@@ -85,62 +86,31 @@ fn test_for_pubkey_bytes() ! {
 // HcAZSV3L5sGlXadPfTqoIjCBQAx44k8=
 // -----END EC PRIVATE KEY-----
 // ```
-fn test_load_privkey_from_string_sign_and_verify() ! {
-	pvkey := privkey_from_string(privatekey_sample)!
-	expected_pvkey_bytes := '30ce3da288965ac6093f0ba9a9a15b2476bea3eda925e1b3c1f094674f52795cd6cb3cafe235dfc15bec542448ffa715'
-	assert pvkey.bytes()!.hex() == expected_pvkey_bytes
-
-	// public key part
-	pbkey := pvkey.public_key()!
-	pbkey_bytes := pbkey.bytes()!
-	expected_pubkey_bytes := '04f8fdeb845913d5f5c761b6370a9701761eb14c2ef831017171fb4d543df310f573a3ffce6a52156ad635eb692c83cb9158176f145b8767d38c55791b8f05b085c5cfeea988f6b3922d1dc019495dcbe6c1a55da74f7d3aa8223081400c78e24f'
-	assert pbkey_bytes.hex() == expected_pubkey_bytes
-
-	// lets sign the message with default hash, ie, sha384
-	signature := pvkey.sign(message_tobe_signed)!
-
-	verified := pbkey.verify(message_tobe_signed, signature)!
-	assert verified == true
-	pvkey.free()
-	pbkey.free()
-}
-
-fn test_load_pubkey_from_string_and_used_for_verifying() ! {
-	pbkey := pubkey_from_string(public_key_sample)!
-	pbkey_bytes := pbkey.bytes()!
-	expected_pubkey_bytes := '04f8fdeb845913d5f5c761b6370a9701761eb14c2ef831017171fb4d543df310f573a3ffce6a52156ad635eb692c83cb9158176f145b8767d38c55791b8f05b085c5cfeea988f6b3922d1dc019495dcbe6c1a55da74f7d3aa8223081400c78e24f'
-	assert pbkey_bytes.hex() == expected_pubkey_bytes
-
-	// expected signature was comes from hashed message with sha384
-	status_with_hashed := pbkey.verify(message_tobe_signed, expected_signature)!
-	assert status_with_hashed == true
-	pbkey.free()
-}
-
-// test for loading privat key from unsupported curve should fail.
-fn test_load_privkey_from_string_with_unsupported_curve() ! {
-	// generated with openssl ecparam -name secp192k1 -genkey -noout -out key.pem
-	key := '-----BEGIN EC PRIVATE KEY-----
-MFwCAQEEGDHV+WhJL2UjUhgMLh52k0RJjRebtu4HvqAHBgUrgQQAH6E0AzIABFyF
-UHhnmmVRraSwrVkPdYIeXhH/Ob4+8OLcwrQBMv4RXsD1GVFsgkvEYDTEb/vnMA==
------END EC PRIVATE KEY-----'
-	_ := privkey_from_string(key) or {
-		assert err == error('Unsupported group')
-		return
-	}
-}
-
 fn test_key_signing_verifying_with_custom_hash() ! {
-	// privatekey_sample was P-384 key
-	pvkey := privkey_from_string(privatekey_sample)!
-	// public key part
-	pbkey := pvkey.public_key()!
-	pbk := pubkey_from_string(public_key_sample)!
+	private_key := privkey_from_string(privatekey_sample)!
+	defer {
+		private_key.free()
+	}
+	derived_key := private_key.public_key()!
+	defer {
+		derived_key.free()
+	}
+	loaded_key := pubkey_from_string(public_key_sample)!
+	defer {
+		loaded_key.free()
+	}
 
-	// lets sign the message with default hash, ie, sha384
-	signature := pvkey.sign(message_tobe_signed)!
-	verified := pbkey.verify(message_tobe_signed, signature)!
-	assert verified == true
+	expected_pvkey_bytes := '30ce3da288965ac6093f0ba9a9a15b2476bea3eda925e1b3c1f094674f52795cd6cb3cafe235dfc15bec542448ffa715'
+	expected_pubkey_bytes := '04f8fdeb845913d5f5c761b6370a9701761eb14c2ef831017171fb4d543df310f573a3ffce6a52156ad635eb692c83cb9158176f145b8767d38c55791b8f05b085c5cfeea988f6b3922d1dc019495dcbe6c1a55da74f7d3aa8223081400c78e24f'
+	assert private_key.bytes()!.hex() == expected_pvkey_bytes
+	assert derived_key.bytes()!.hex() == expected_pubkey_bytes
+	assert loaded_key.bytes()!.hex() == expected_pubkey_bytes
+
+	// Verify the default P-384 signature with both public keys.
+	signature := private_key.sign(message_tobe_signed)!
+	assert derived_key.verify(message_tobe_signed, signature)!
+	assert loaded_key.verify(message_tobe_signed, signature)!
+	assert loaded_key.verify(message_tobe_signed, expected_signature)!
 
 	// Use the bigger custom hash
 	opt0 := SignerOpts{
@@ -152,19 +122,19 @@ fn test_key_signing_verifying_with_custom_hash() ! {
 	online_sign0 :=
 		hex.decode('3066023100b54b479b64961481074c4200a9dec83fb8a42bb7db53cf97f1da131504a058ead85d0a9e4e32be14098bc9b4d1a5a8dd023100f9c7de178a286329103f684d1eab1ccfe359c65a41a1459d7f535b703c57048f25931b1670ab4ec7a812d94c69063522')!
 	// library generated signature
-	sign0 := pvkey.sign(message_tobe_signed, opt0)!
-	v00 := pbkey.verify(message_tobe_signed, sign0, opt0)!
+	sign0 := private_key.sign(message_tobe_signed, opt0)!
+	v00 := derived_key.verify(message_tobe_signed, sign0, opt0)!
 	// this own signature should assert into true
 	assert v00 == true
 
 	// verify online-generated signature
-	v01 := pbkey.verify(message_tobe_signed, online_sign0, opt0)!
+	v01 := derived_key.verify(message_tobe_signed, online_sign0, opt0)!
 	assert v01 == true
 
 	// with public_key_sample key
-	v02 := pbk.verify(message_tobe_signed, sign0, opt0)!
+	v02 := loaded_key.verify(message_tobe_signed, sign0, opt0)!
 	assert v02 == true
-	v03 := pbk.verify(message_tobe_signed, online_sign0, opt0)!
+	v03 := loaded_key.verify(message_tobe_signed, online_sign0, opt0)!
 	assert v03 == true
 
 	// Use smaller custom hash
@@ -178,21 +148,31 @@ fn test_key_signing_verifying_with_custom_hash() ! {
 	online_sign1 :=
 		hex.decode('306602310084299d8a70bf512c25cd2b79ae36509572f2bd6f198baeee074683578a70b4af8008e1cf451a2df1a887cf43daff4eea023100dceb267fe5037025c2af9f37911e05a36cbe666dd90fd6904020b5db056e86f25f9439a0ccb443d113b174cab6e2ad61')!
 	// library generated signature
-	sign1 := pvkey.sign(message_tobe_signed, opt1)!
-	verified1 := pbkey.verify(message_tobe_signed, sign1, opt1)!
+	sign1 := private_key.sign(message_tobe_signed, opt1)!
+	verified1 := derived_key.verify(message_tobe_signed, sign1, opt1)!
 	// this own signature should assert into true
 	assert verified1 == true
 	// verify online-generated signature
-	verified11 := pbkey.verify(message_tobe_signed, online_sign1, opt1)!
+	verified11 := derived_key.verify(message_tobe_signed, online_sign1, opt1)!
 	assert verified11 == true
 
 	// verify with public_key_sample key
-	v11 := pbk.verify(message_tobe_signed, sign1, opt1)!
+	v11 := loaded_key.verify(message_tobe_signed, sign1, opt1)!
 	assert v11 == true
-	v12 := pbk.verify(message_tobe_signed, online_sign1, opt1)!
+	v12 := loaded_key.verify(message_tobe_signed, online_sign1, opt1)!
 	assert v12 == true
+}
 
-	pvkey.free()
-	pbkey.free()
-	pbk.free()
+fn test_load_privkey_from_string_with_unsupported_curve() ! {
+	// generated with openssl ecparam -name secp192k1 -genkey -noout -out key.pem
+	key := '-----BEGIN EC PRIVATE KEY-----
+MFwCAQEEGDHV+WhJL2UjUhgMLh52k0RJjRebtu4HvqAHBgUrgQQAH6E0AzIABFyF
+UHhnmmVRraSwrVkPdYIeXhH/Ob4+8OLcwrQBMv4RXsD1GVFsgkvEYDTEb/vnMA==
+-----END EC PRIVATE KEY-----'
+	loaded := privkey_from_string(key) or {
+		assert err == error('Unsupported group')
+		return
+	}
+	loaded.free()
+	assert false, 'expected secp192k1 to be rejected'
 }

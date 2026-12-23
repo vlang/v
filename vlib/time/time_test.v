@@ -24,20 +24,26 @@ const utc_time_to_test = time.new(
 	is_local:   false
 )
 
-fn assert_new_panics(expr string, expected string) {
-	source_path := os.join_path(os.temp_dir(), 'time_new_invalid_prog.v')
-	source := 'import time
+const invalid_time_probe_arg = '--vtest-invalid-time'
 
-fn main() {
-	println(${expr})
-}
-'
-	os.write_file(source_path, source) or { panic(err) }
-	defer {
-		os.rm(source_path) or {}
+fn testsuite_begin() {
+	if os.args.len != 3 || os.args[1] != invalid_time_probe_arg {
+		return
 	}
-	res := os.execute('${os.quoted_path(@VEXE)} run ${os.quoted_path(source_path)}')
-	assert res.exit_code != 0, 'expected `${expr}` to fail'
+	value := match os.args[2] {
+		'year' { time.new(year: 10000) }
+		'month' { time.new(year: 2024, month: 13) }
+		'day' { time.new(year: 2024, month: 2, day: 30) }
+		'hour' { time.new(year: 2024, hour: 24) }
+		else { exit(2) }
+	}
+	println(value)
+	exit(0)
+}
+
+fn assert_new_panics(field string, expected string) {
+	res := os.exec([os.executable(), invalid_time_probe_arg, field])
+	assert res.exit_code != 0, 'expected time.new to reject the invalid ${field}'
 	assert res.output.contains(expected), 'expected `${expected}` in `${res.output}`'
 }
 
@@ -78,13 +84,10 @@ fn test_new_defaults_missing_month_and_day() {
 }
 
 fn test_new_rejects_invalid_values() {
-	assert_new_panics('time.new(year: 10000)', 'invalid time: year must be between -9999 and 9999')
-	assert_new_panics('time.new(year: 2024, month: 13)',
-		'invalid time: month must be between 1 and 12')
-	assert_new_panics('time.new(year: 2024, month: 2, day: 30)',
-		'invalid time: day must be between 1 and 29 for year 2024, month 2')
-	assert_new_panics('time.new(year: 2024, hour: 24)',
-		'invalid time: hour must be between 0 and 23')
+	assert_new_panics('year', 'invalid time: year must be between -9999 and 9999')
+	assert_new_panics('month', 'invalid time: month must be between 1 and 12')
+	assert_new_panics('day', 'invalid time: day must be between 1 and 29 for year 2024, month 2')
+	assert_new_panics('hour', 'invalid time: hour must be between 0 and 23')
 }
 
 fn test_unix() {
@@ -224,6 +227,93 @@ fn test_day_of_week() {
 	}
 }
 
+fn test_day_of_week_in_years_before_1() {
+	// The proleptic Gregorian calendar, with year 0 for 1 BC and -1 for 2 BC:
+	assert time.day_of_week(1, 1, 1) == 1 // Monday
+	assert time.day_of_week(0, 12, 31) == 7
+	assert time.day_of_week(0, 3, 1) == 3
+	assert time.day_of_week(0, 2, 29) == 2
+	assert time.day_of_week(0, 1, 1) == 6 // Saturday
+	assert time.day_of_week(-1, 12, 31) == 5 // Friday
+	assert time.day_of_week(-1, 1, 1) == 5
+	assert time.day_of_week(-4, 1, 1) == 1
+	assert time.day_of_week(-100, 1, 1) == 1
+	assert time.day_of_week(-400, 3, 1) == 3
+	assert time.day_of_week(-401, 12, 31) == 5
+	t := time.Time{
+		year:  0
+		month: 1
+		day:   1
+	}
+	assert t.day_of_week() == 6
+	assert t.weekday_str() == 'Sat'
+	assert t.long_weekday_str() == 'Saturday'
+	assert t.custom_format('d c ddd') == '6 6 Sat'
+	assert time.unix(-62167219200).day_of_week() == 6
+}
+
+fn test_day_of_week_and_week_of_year_repeat_every_400_years() {
+	// 400 Gregorian years are 146097 days, which is 20871 whole weeks, so that the years
+	// -800 .. 0 have to match the years 400 .. 1200.
+	for year in -800 .. 1 {
+		for month in 1 .. 13 {
+			for day in 1 .. time.days_in_month(month, year)! + 1 {
+				t := time.Time{
+					year:  year
+					month: month
+					day:   day
+				}
+				later := time.Time{
+					...t
+					year: year + 1200
+				}
+				dow := t.day_of_week()
+				assert dow >= 1 && dow <= 7, '${year} ${month} ${day}'
+				assert dow == later.day_of_week(), '${year} ${month} ${day}'
+				assert t.week_of_year() == later.week_of_year(), '${year} ${month} ${day}'
+			}
+		}
+	}
+}
+
+fn test_day_of_week_follows_the_day_count() {
+	// Walk the calendar one day at a time, from the year -800 to the Unix epoch and a year
+	// past it. Each day has to be 1 day and 1 weekday after the previous one.
+	mut days := time.days_from_unix_epoch(-800, 1, 1)
+	mut dow := time.day_of_week(-800, 1, 1)
+	for year in -800 .. 1971 {
+		for month in 1 .. 13 {
+			for day in 1 .. time.days_in_month(month, year)! + 1 {
+				assert time.days_from_unix_epoch(year, month, day) == days, '${year} ${month} ${day}'
+				assert time.day_of_week(year, month, day) == dow, '${year} ${month} ${day}'
+				days++
+				dow = dow % 7 + 1
+			}
+		}
+	}
+	// The walk ends on 1971-01-01, a Friday, 365 days after the epoch (a Thursday).
+	assert days == 365
+	assert dow == 5
+	assert time.days_from_unix_epoch(1970, 1, 1) == 0
+	assert time.day_of_week(1970, 1, 1) == 4
+}
+
+fn test_day_of_week_does_not_allocate() {
+	// 11 Oct 2025 is a Saturday
+	assert time.day_of_week(2025, 10, 11) == 6
+	// the lookup table must not be heap allocated on every call
+	mut sum := 0
+	for _ in 0 .. 1000 {
+		sum += time.day_of_week(2025, 10, 11)
+	}
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. 10_000 {
+		sum += time.day_of_week(2025, 10, 11)
+	}
+	assert sum == 11_000 * 6
+	assert gc_heap_usage().total_bytes == before
+}
+
 fn test_week_of_year() {
 	// As windows use msvcrt.dll, which `strftime` does not support %V, so skip test
 	// TODO: newer version windows use ucrtbase.dll, which support %V
@@ -250,6 +340,48 @@ fn test_week_of_year() {
 	}
 	assert t1.week_of_year() == 10
 	assert t1.add_days(1).week_of_year() == 10
+}
+
+fn test_week_of_year_in_years_before_1() {
+	// [year, month, day, ISO 8601 week], around the year boundaries at and below year 0
+	dates := [
+		[1, 1, 1, 1], // Monday
+		[0, 12, 31, 52], // Sunday
+		[0, 12, 25, 52], // Monday
+		[0, 12, 24, 51],
+		[0, 1, 3, 1], // Monday
+		[0, 1, 2, 52],
+		[0, 1, 1, 52], // Saturday, in the last week of the year -1
+		[-1, 12, 31, 52],
+		[-1, 12, 27, 52], // Monday
+		[-1, 12, 26, 51],
+		[-1, 1, 4, 1], // Monday
+		[-1, 1, 3, 53],
+		[-1, 1, 1, 53], // Friday, in the last week of the year -2, which has 53 weeks
+		[-2, 12, 31, 53], // Thursday
+		[-2, 12, 28, 53], // Monday
+		[-2, 12, 27, 52],
+		[-3, 1, 1, 1], // Wednesday
+		[-4, 12, 31, 1], // Tuesday, in the first week of the year -3
+		[-4, 12, 30, 1], // Monday
+		[-4, 12, 29, 52],
+		[-4, 1, 1, 1], // Monday
+		[-5, 12, 31, 52],
+		[-100, 1, 1, 1], // Monday
+		[-101, 12, 31, 52],
+		[-400, 3, 1, 9],
+		[-400, 1, 1, 52], // Saturday
+		[-401, 12, 31, 52],
+	]
+	for date in dates {
+		t := time.Time{
+			year:  date[0]
+			month: date[1]
+			day:   date[2]
+		}
+		assert t.week_of_year() == date[3], '${date}'
+		assert t.custom_format('w ww') == '${date[3]} ${date[3]:02}', '${date}'
+	}
 }
 
 fn test_year_day() {
@@ -373,8 +505,16 @@ fn test_utc() {
 
 fn test_unix_time() {
 	t1 := time.utc()
-	time.sleep(50 * time.millisecond)
-	t2 := time.utc()
+	// Allow about 50 ms for platforms with a coarse wall clock.
+	tick := 3 * time.millisecond
+	mut t2 := t1
+	for _ in 0 .. 17 {
+		time.sleep(tick)
+		t2 = time.utc()
+		if t2 - t1 >= tick {
+			break
+		}
+	}
 	eprintln('  t1: ${t1}')
 	eprintln('  t2: ${t2}')
 	ut1 := t1.unix()
@@ -416,13 +556,19 @@ fn test_offset() {
 }
 
 fn test_since() {
-	t1 := time.now()
-	time.sleep(20 * time.millisecond)
+	t1 := time.now().add(-39 * time.millisecond)
 	d1 := time.since(t1)
-	assert d1 >= 20_000_000
-	time.sleep(20 * time.millisecond)
-	d2 := time.since(t1)
-	assert d2 >= 40_000_000
+	assert d1 >= 39 * time.millisecond
+	// Allow extra ticks on platforms with a coarse wall clock.
+	mut d2 := d1
+	for _ in 0 .. 50 {
+		time.sleep(time.millisecond)
+		d2 = time.since(t1)
+		if d2 - d1 >= time.millisecond {
+			break
+		}
+	}
+	assert d2 - d1 >= time.millisecond
 }
 
 // issue relate https://github.com/vlang/v/issues/13828
@@ -435,9 +581,19 @@ fn test_recursive_local_call() {
 }
 
 fn test_strftime() {
-	assert '1980 July 11' == local_time_to_test.strftime('%Y %B %d')
+	assert '1980 July 11 21:23:42' == local_time_to_test.strftime('%Y %B %d %H:%M:%S')
 
 	assert '1980 July 11' == utc_time_to_test.strftime('%Y %B %d')
+}
+
+fn test_strftime_uses_fields_when_unix_is_not_cached() {
+	t := time.Time{
+		year:  2024
+		month: 1
+		day:   2
+		hour:  3
+	}
+	assert t.strftime('%Y-%m-%d %H:%M:%S') == '2024-01-02 03:00:00'
 }
 
 fn test_add_seconds_to_time() {
@@ -502,14 +658,16 @@ fn test_parse_weekday() {
 
 fn test_empty_time() {
 	t := time.Time{}
-	assert t.unix() == -62167132800
+	// 0000-01-01 00:00:00 UTC; the year 0 is a leap year, 366 days before 0001-01-01
+	assert t.unix() == -62167219200
+	assert time.unix(t.unix()).format_rfc3339() == '0000-01-01T00:00:00.000Z'
 	assert t.format_rfc3339() == '0000-01-01T00:00:00.000Z'
 	assert t == time.parse_rfc3339(t.format_rfc3339())!
-	assert t.custom_format('MMMM YYYY') == 'January 0'
+	assert t.custom_format('MMMM YYYY') == 'January 0000'
 }
 
 fn test_pre_epoch_unix_calculation() {
-	assert time.new(time.Time{}).unix() == -62167132800
+	assert time.new(time.Time{}).unix() == -62167219200
 	assert time.new(
 		year:  1
 		month: 1
@@ -519,7 +677,7 @@ fn test_pre_epoch_unix_calculation() {
 	t := time.Time{}
 	assert t.is_zero()
 	// assert t.unix() == -62169984000
-	assert t.custom_format('MMMM YYYY') == 'January 0'
+	assert t.custom_format('MMMM YYYY') == 'January 0000'
 }
 
 fn test_is_zero() {

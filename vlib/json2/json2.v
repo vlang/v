@@ -274,6 +274,30 @@ pub fn (f Any) as_map() map[string]Any {
 	}
 }
 
+// clone returns an independent deep copy of the value, so the original can be
+// reused after the copy is consumed. Maps, arrays and strings are duplicated
+// recursively; scalar variants are copied as they are.
+pub fn (f Any) clone() Any {
+	match f {
+		[]Any {
+			return Any(f.map(it.clone()))
+		}
+		map[string]Any {
+			mut m := map[string]Any{}
+			for k, v in f {
+				m[k] = v.clone()
+			}
+			return Any(m)
+		}
+		string {
+			return Any(f.clone())
+		}
+		else {
+			return f
+		}
+	}
+}
+
 // as_map_of_strings converts `Any` maps and arrays into maps of string values.
 pub fn (f Any) as_map_of_strings() map[string]string {
 	if f is map[string]Any {
@@ -305,7 +329,7 @@ pub fn (f Any) to_time() !time.Time {
 			return time.unix(f)
 		}
 		string {
-			is_iso8601 := f[4] == `-` && f[7] == `-`
+			is_iso8601 := f.len >= 8 && f[4] == `-` && f[7] == `-`
 			if is_iso8601 {
 				return time.parse_iso8601(f)!
 			}

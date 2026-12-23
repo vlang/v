@@ -70,6 +70,7 @@ pub:
 
 pub type Pipeline = C.sg_pipeline
 
+// free destroys the underlying C pipeline resource.
 pub fn (mut p C.sg_pipeline) free() {
 	C.sg_destroy_pipeline(*p)
 }
@@ -131,42 +132,48 @@ pub mut:
 
 pub type Bindings = C.sg_bindings
 
+// set_vert_image binds an image to a vertex-stage shader slot.
 pub fn (mut b Bindings) set_vert_image(index int, img Image) {
 	b.vs.images[index] = img
 }
 
+// set_frag_image binds an image to a fragment-stage shader slot.
 pub fn (mut b Bindings) set_frag_image(index int, img Image) {
 	b.fs.images[index] = img
 }
 
+// update_vert_buffer overwrites a vertex buffer with element_count elements of element_size bytes.
 pub fn (b &Bindings) update_vert_buffer(index int, data voidptr, element_size int, element_count int) {
 	range := Range{
 		ptr:  data
-		size: usize(element_size * element_count)
+		size: uint(element_size * element_count)
 	}
 	C.sg_update_buffer(b.vertex_buffers[index], &range)
 }
 
+// append_vert_buffer appends to a vertex buffer and returns the byte offset.
 pub fn (b &Bindings) append_vert_buffer(index int, data voidptr, element_size int, element_count int) int {
 	range := Range{
 		ptr:  data
-		size: usize(element_size * element_count)
+		size: uint(element_size * element_count)
 	}
 	return C.sg_append_buffer(b.vertex_buffers[index], &range)
 }
 
+// update_index_buffer overwrites the index buffer.
 pub fn (b &Bindings) update_index_buffer(data voidptr, element_size int, element_count int) {
 	range := Range{
 		ptr:  data
-		size: usize(element_size * element_count)
+		size: uint(element_size * element_count)
 	}
 	C.sg_update_buffer(b.index_buffer, &range)
 }
 
+// append_index_buffer appends to the index buffer and returns the byte offset.
 pub fn (b &Bindings) append_index_buffer(data voidptr, element_size int, element_count int) int {
 	range := Range{
 		ptr:  data
-		size: usize(element_size * element_count)
+		size: uint(element_size * element_count)
 	}
 	return C.sg_append_buffer(b.index_buffer, &range)
 }
@@ -193,38 +200,45 @@ pub mut:
 
 pub type ShaderDesc = C.sg_shader_desc
 
+// set_vert_src sets the vertex shader source for the selected backend.
 pub fn (mut desc C.sg_shader_desc) set_vert_src(src string) &ShaderDesc {
 	desc.vs.source = &char(src.str)
 	return desc
 }
 
+// set_frag_src sets the fragment shader source for the selected backend.
 pub fn (mut desc C.sg_shader_desc) set_frag_src(src string) &ShaderDesc {
 	desc.fs.source = &char(src.str)
 	return desc
 }
 
+// set_vert_image declares the image type of a vertex-stage texture slot.
 pub fn (mut desc C.sg_shader_desc) set_vert_image(index int, name string) &ShaderDesc {
 	// desc.vs.images[index].name = &char(name.str)
 	desc.vs.images[index].image_type = ._2d
 	return desc
 }
 
+// set_frag_image declares the image type of a fragment-stage texture slot.
 pub fn (mut desc C.sg_shader_desc) set_frag_image(index int, name string) &ShaderDesc {
 	// desc.fs.images[index].name = &char(name.str)
 	desc.fs.images[index].image_type = ._2d
 	return desc
 }
 
-pub fn (mut desc C.sg_shader_desc) set_vert_uniform_block_size(block_index int, size usize) &ShaderDesc {
+// set_vert_uniform_block_size sets the byte size of a vertex uniform block.
+pub fn (mut desc C.sg_shader_desc) set_vert_uniform_block_size(block_index int, size uint) &ShaderDesc {
 	desc.vs.uniform_blocks[block_index].size = size
 	return desc
 }
 
-pub fn (mut desc C.sg_shader_desc) set_frag_uniform_block_size(block_index int, size usize) &ShaderDesc {
+// set_frag_uniform_block_size sets the byte size of a fragment uniform block.
+pub fn (mut desc C.sg_shader_desc) set_frag_uniform_block_size(block_index int, size uint) &ShaderDesc {
 	desc.fs.uniform_blocks[block_index].size = size
 	return desc
 }
 
+// set_vert_uniform declares a uniform in a vertex-stage uniform block.
 pub fn (mut desc C.sg_shader_desc) set_vert_uniform(block_index int, uniform_index int, name string, typ UniformType,
 	array_count int) &ShaderDesc {
 	desc.vs.uniform_blocks[block_index].uniforms[uniform_index].name = &char(name.str)
@@ -233,6 +247,7 @@ pub fn (mut desc C.sg_shader_desc) set_vert_uniform(block_index int, uniform_ind
 	return desc
 }
 
+// set_frag_uniform declares a uniform in a fragment-stage uniform block.
 pub fn (mut desc C.sg_shader_desc) set_frag_uniform(block_index int, uniform_index int, name string, typ UniformType,
 	array_count int) &ShaderDesc {
 	desc.fs.uniform_blocks[block_index].uniforms[uniform_index].name = &char(name.str)
@@ -241,6 +256,7 @@ pub fn (mut desc C.sg_shader_desc) set_frag_uniform(block_index int, uniform_ind
 	return desc
 }
 
+// make_shader creates a Shader from the descriptor.
 pub fn (desc &ShaderDesc) make_shader() Shader {
 	return C.sg_make_shader(desc)
 }
@@ -269,6 +285,7 @@ pub mut:
 
 pub type ShaderStageDesc = C.sg_shader_stage_desc
 
+// set_image declares the image type of a texture slot.
 pub fn (mut desc ShaderStageDesc) set_image(index int, name string) ShaderStageDesc {
 	// desc.images[index].name = &char(name.str)
 	desc.images[index].image_type = ._2d
@@ -277,7 +294,7 @@ pub fn (mut desc ShaderStageDesc) set_image(index int, name string) ShaderStageD
 
 pub struct C.sg_shader_uniform_block_desc {
 pub mut:
-	size     usize
+	size     uint
 	layout   UniformLayout
 	uniforms [16]ShaderUniformDesc
 }
@@ -340,7 +357,7 @@ pub type ShaderInfo = C.sg_shader_info
 pub struct C.sg_range {
 pub mut:
 	ptr  voidptr
-	size usize
+	size uint
 }
 
 pub type Range = C.sg_range
@@ -362,6 +379,7 @@ pub:
 
 pub type Shader = C.sg_shader
 
+// free destroys the underlying C shader resource.
 pub fn (mut s Shader) free() {
 	C.sg_destroy_shader(*s)
 }
@@ -643,7 +661,7 @@ pub type Pass = C.sg_pass
 pub struct C.sg_buffer_desc {
 pub mut:
 	_start_canary u32
-	size          usize
+	size          uint
 	type          BufferType
 	usage         Usage
 	data          Range
@@ -685,6 +703,7 @@ pub struct C.sg_buffer {
 
 pub type Buffer = C.sg_buffer
 
+// free destroys the underlying C buffer resource.
 pub fn (mut b Buffer) free() {
 	C.sg_destroy_buffer(*b)
 }
@@ -767,6 +786,7 @@ pub mut:
 
 pub type Image = C.sg_image
 
+// free destroys the underlying C image resource.
 pub fn (mut i Image) free() {
 	C.sg_destroy_image(*i)
 }
@@ -894,6 +914,7 @@ pub mut:
 pub type ColorAttachmentAction = C.sg_color_attachment_action
 
 /*
+// set_color_values sets the RGBA clear color of a color attachment.
 pub fn (mut action C.sg_color_attachment_action) set_color_values(r, g, b, a f32) {
     action.val[0] = r
     action.val[1] = g
@@ -921,12 +942,14 @@ pub type StencilAttachmentAction = C.sg_stencil_attachment_action
 
 pub struct C.sg_pixelformat_info {
 pub:
-	sample bool // pixel format can be sampled in shaders
-	filter bool // pixel format can be sampled with filtering
-	render bool // pixel format can be used as render target
-	blend  bool // alpha-blending is supported
-	msaa   bool // pixel format can be used as MSAA render target
-	depth  bool // pixel format is a depth format
+	sample          bool // pixel format can be sampled in shaders
+	filter          bool // pixel format can be sampled with filtering
+	render          bool // pixel format can be used as render target
+	blend           bool // alpha-blending is supported
+	msaa            bool // pixel format can be used as MSAA render target
+	depth           bool // pixel format is a depth format
+	compressed      bool // true if this is a hardware-compressed format
+	bytes_per_pixel i32
 }
 
 pub type PixelFormatInfo = C.sg_pixelformat_info

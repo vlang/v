@@ -448,6 +448,14 @@
 #  define NDEBUG 1
 #endif
 
+// __v_: `gc/gc.h` includes the platform `windows.h` file before the
+// `ANY_MSWIN` block below asks for `WIN32_LEAN_AND_MEAN`. The full header pulls
+// in the OLE headers, which need `LPMSG` from `winuser.h`, so C flags of a V
+// program such as `-DNOUSER` or `-DNOMSG` broke the collector build.
+#if defined(_WIN32) && !defined(WIN32_LEAN_AND_MEAN)
+#  define WIN32_LEAN_AND_MEAN 1
+#endif
+
 #ifndef GC_H
 #  include "gc/gc.h"
 #endif
@@ -15423,6 +15431,19 @@ GC_get_allocd_bytes_per_finalizer(void)
   return GC_allocd_bytes_per_finalizer;
 }
 
+/* Maximum heap increment for the current heap size, in blocks.
+ * A fixed MAXHINCR forces a full collection for every few MiB of growth once
+ * the live heap is large, making a growing-heap program quadratic.  Grow in
+ * proportion to the heap instead (at least MAXHINCR, at most a quarter of the
+ * current heap), which keeps the number of collections logarithmic. */
+static word gc_max_heap_increment(void) {
+  word maxincr = MAXHINCR;
+  word proportional = GC_heapsize / HBLKSIZE / 4;
+  if (proportional > maxincr)
+    maxincr = proportional;
+  return maxincr;
+}
+
 GC_INNER GC_bool
 GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
 {
@@ -15430,6 +15451,7 @@ GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
 
   GC_bool gc_not_stopped = TRUE;
   word blocks_to_get;
+  word maxincr;
   IF_CANCEL(int cancel_state;)
 
   GC_ASSERT(I_HOLD_LOCK());
@@ -15464,20 +15486,21 @@ GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
     }
   }
 
+  maxincr = gc_max_heap_increment();
   blocks_to_get = (GC_heapsize - GC_heapsize_at_forced_unmap)
                       / (HBLKSIZE * GC_free_space_divisor)
                   + needed_blocks;
-  if (blocks_to_get > MAXHINCR) {
+  if (blocks_to_get > maxincr) {
 #ifdef NO_BLACK_LISTING
     UNUSED_ARG(flags);
-    blocks_to_get = needed_blocks > MAXHINCR ? needed_blocks : MAXHINCR;
+    blocks_to_get = needed_blocks > maxincr ? needed_blocks : maxincr;
 #else
     word slop;
 
     /*
      * Get the minimum required to make it likely that we can satisfy
      * the current request in the presence of black-listing.  This will
-     * probably be bigger than `MAXHINCR`.
+     * probably be bigger than the maximum increment.
      */
     if ((flags & IGNORE_OFF_PAGE) != 0) {
       slop = 4;
@@ -15486,10 +15509,10 @@ GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
       if (slop > needed_blocks)
         slop = needed_blocks;
     }
-    if (needed_blocks + slop > MAXHINCR) {
+    if (needed_blocks + slop > maxincr) {
       blocks_to_get = needed_blocks + slop;
     } else {
-      blocks_to_get = MAXHINCR;
+      blocks_to_get = maxincr;
     }
 #endif
     if (blocks_to_get > divHBLKSZ(GC_WORD_MAX))
@@ -21857,10 +21880,66 @@ GC_push_all_eager(void *bottom, void *top)
 #undef GC_least_plausible_heap_addr
 }
 
+/*
+ * __v_ patch: an optimizing C compiler can keep a pointer in a stack slot that
+ * is not pointer aligned.  LLVM's SROA splits a struct at the end of its
+ * last small field that is accessed, so a copy of the rest, padding first,
+ * goes to a temporary with the alignment of that offset; a pointer field
+ * after the padding then sits at an address that is not a multiple of
+ * `ALIGNMENT`.  Scan the stacks at the remaining byte offsets too, eagerly,
+ * so such a pointer still keeps its object alive.  This covers the regions
+ * pushed through `GC_push_all_stack()`, i.e. thread stacks; a stack that is
+ * registered as a static root (`GC_add_roots`, as V's coroutines do for
+ * suspended coroutine stacks) is still scanned aligned only.  CHERI
+ * capabilities are always aligned, and E2K stack words are loaded with tag
+ * checks, so both keep the aligned scan only.
+ * `-DGC_NO_MISALIGNED_STACK_SCAN` turns it off.
+ */
+#if ALIGNMENT > 1 && !defined(CHERI_PURECAP) && !defined(E2K) \
+    && !defined(GC_NO_MISALIGNED_STACK_SCAN)
+#  define GC_PUSH_MISALIGNED_STACK(b, t) GC_push_misaligned_stack(b, t)
+GC_ATTR_NO_SANITIZE_ADDR_MEM_THREAD
+STATIC void
+GC_push_misaligned_stack(ptr_t bottom, ptr_t top)
+{
+  REGISTER ptr_t greatest_ha = (ptr_t)GC_greatest_plausible_heap_addr;
+  REGISTER ptr_t least_ha = (ptr_t)GC_least_plausible_heap_addr;
+  word lim_addr;
+  size_t ofs;
+#  define GC_greatest_plausible_heap_addr greatest_ha
+#  define GC_least_plausible_heap_addr least_ha
+
+  if (NULL == top || ADDR(top) < ADDR(bottom) + sizeof(ptr_t))
+    return;
+  lim_addr = ADDR(top) - sizeof(ptr_t);
+  for (ofs = 1; ofs < ALIGNMENT; ofs++) {
+    ptr_t current_p = PTR_ALIGN_UP(bottom, ALIGNMENT) + ofs;
+
+    if (ADDR(current_p) - ALIGNMENT >= ADDR(bottom))
+      current_p -= ALIGNMENT;
+    for (; ADDR(current_p) <= lim_addr; current_p += ALIGNMENT) {
+      ptr_t q;
+
+      BCOPY(current_p, &q, sizeof(q));
+      /*
+       * The source is recorded as a back pointer, which must stay aligned
+       * (its hidden form keeps the low bit that marks debug objects).
+       */
+      GC_PUSH_ONE_STACK(q, PTR_ALIGN_DOWN(current_p, ALIGNMENT));
+    }
+  }
+#  undef GC_greatest_plausible_heap_addr
+#  undef GC_least_plausible_heap_addr
+}
+#else
+#  define GC_PUSH_MISALIGNED_STACK(b, t) (void)0
+#endif
+
 GC_INNER void
 GC_push_all_stack(ptr_t bottom, ptr_t top)
 {
   GC_ASSERT(I_HOLD_LOCK());
+  GC_PUSH_MISALIGNED_STACK(bottom, top);
 #ifndef NEED_FIXUP_POINTER
   if (GC_all_interior_pointers
 #  if defined(THREADS) && defined(MPROTECT_VDB)
@@ -23061,6 +23140,7 @@ GC_push_all_stack_partially_eager(ptr_t bottom, ptr_t top, ptr_t cold_gc_frame)
   /* else */ {
     GC_push_all_eager(bottom, top);
   }
+  GC_PUSH_MISALIGNED_STACK(bottom, top);
 #  ifdef TRACE_BUF
   GC_add_trace_entry("GC_push_all_stack", bottom, top);
 #  endif
@@ -41514,12 +41594,19 @@ GC_remove_all_threads_but_me(void)
     store_to_threads_table(hv, NULL);
   }
 
-#    if defined(CPPCHECK) || defined(LINT2)
-  if (NULL == me)
-    ABORT("Current thread is not found after fork");
-#    else
-  GC_ASSERT(me != NULL);
-#    endif
+  if (NULL == me) {
+    /*
+     * The thread that called `fork()` was never registered with the
+     * collector: a C library forked on a thread it created itself (for
+     * instance libdbus autolaunching the session bus on a libmpv thread).
+     * There is no entry to keep, so the table stays empty.  Writing
+     * through `me` here would crash the child while it still holds the
+     * allocator lock, and the child would then hang forever in any
+     * signal handler that allocates.  Such a child only gets as far as
+     * `exec` or `_exit`; one that wants to allocate must register itself.
+     */
+    return;
+  }
   /*
    * Update `pthreads` id as it is not guaranteed to be the same between
    * this (child) process and the parent one.
@@ -41692,11 +41779,17 @@ fork_child_proc(void)
     /*
      * Reinitialize the mark lock.  The reason is the same as for
      * `GC_allocate_ml` below.
+     * Note: instead of calling `pthread_mutex_init` (which is slower
+     * and might fail), we just copy a statically initialized local
+     * mutex of the same type.  This is equivalent to initializing with
+     * `NULL` attributes, which is what the code did before.
      */
     (void)pthread_mutex_destroy(&mark_mutex);
     /* TODO: `GLIBC_2_19_TSX_BUG` has no effect. */
-    if (pthread_mutex_init(&mark_mutex, NULL) != 0)
-      ABORT("mark_mutex re-init failed in child");
+    {
+      pthread_mutex_t mark_mutex_local = PTHREAD_MUTEX_INITIALIZER;
+      BCOPY(&mark_mutex_local, &mark_mutex, sizeof(mark_mutex));
+    }
 #      endif
     /*
      * Turn off parallel marking in the child process, since we are probably
@@ -41746,17 +41839,29 @@ fork_child_proc(void)
     BCOPY(&rwlock_local, &GC_allocate_ml, sizeof(GC_allocate_ml));
   }
 #        else
-  if (pthread_rwlock_init(&GC_allocate_ml, NULL) != 0)
-    ABORT("pthread_rwlock_init failed (in child)");
+  /*
+   * Reinitialize the allocator lock.  Instead of calling
+   * `pthread_rwlock_init` (which is slower and might fail), we just
+   * copy a statically initialized local rwlock of the same type.
+   */
+  {
+    pthread_rwlock_t rwlock_local = PTHREAD_RWLOCK_INITIALIZER;
+    BCOPY(&rwlock_local, &GC_allocate_ml, sizeof(GC_allocate_ml));
+  }
 #        endif
 #      else
   (void)pthread_mutex_destroy(&GC_allocate_ml);
   /*
+   * Reinitialize the allocator lock.  Instead of calling
+   * `pthread_mutex_init` (which is slower and might fail), we just
+   * copy a statically initialized local mutex of the same type.
    * TODO: Probably some targets (e.g. with `GLIBC_2_19_TSX_BUG`) might
    * need the default mutex attribute to be passed instead of `NULL`.
    */
-  if (pthread_mutex_init(&GC_allocate_ml, NULL) != 0)
-    ABORT("pthread_mutex_init failed (in child)");
+  {
+    pthread_mutex_t mutex_local = PTHREAD_MUTEX_INITIALIZER;
+    BCOPY(&mutex_local, &GC_allocate_ml, sizeof(GC_allocate_ml));
+  }
 #      endif
 #    endif
 }

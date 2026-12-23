@@ -8,14 +8,28 @@ import time
 pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
 	where_with_tenant := orm.apply_tenant_filter(config.table, where)
 	query := orm.orm_select_gen(config, '`', false, '?', 0, where_with_tenant)
+	return db.select_query(config, query, where_with_tenant, data)
+}
+
+// select_plan executes a full SQL plan with subqueries and set operations.
+pub fn (mut db DB) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][]orm.Primitive {
+	filtered := orm.apply_tenant_filter_to_plan(config.table, plan)!
+	query, bound := orm.orm_select_gen_plan(.mysql, '`', false, '?', 0, filtered)
+	return db.select_query(config, query, bound, orm.QueryData{})
+}
+
+// select_query runs a rendered SELECT, binding the two QueryData groups and
+// converting rows. Shared by select() and select_plan() so both paths use the
+// same C-ABI result handling.
+fn (db DB) select_query(config orm.SelectConfig, query string, where orm.QueryData, data orm.QueryData) ![][]orm.Primitive {
 	mut result := [][]orm.Primitive{}
 	mut stmt := db.init_stmt(query)
 	stmt.prepare()!
 
-	mysql_stmt_bind_query_data(mut stmt, where_with_tenant)!
+	mysql_stmt_bind_query_data(mut stmt, where)!
 	mysql_stmt_bind_query_data(mut stmt, data)!
 
-	if data.data.len > 0 || where_with_tenant.data.len > 0 {
+	if data.data.len > 0 || where.data.len > 0 {
 		stmt.bind_params()!
 	}
 
@@ -42,22 +56,22 @@ pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.Que
 				data_pointers << unsafe { malloc(8) }
 			}
 			.type_time, .type_date, .type_datetime, .type_time2, .type_datetime2, .type_timestamp {
-				data_pointers << unsafe { malloc(sizeof(C.MYSQL_TIME)) }
+				data_pointers << unsafe { malloc(int(sizeof(C.MYSQL_TIME))) }
 			}
 			.type_decimal, .type_newdecimal, .type_string, .type_var_string, .type_blob,
 			.type_tiny_blob, .type_medium_blob, .type_long_blob {
 				// Memory will be allocated later dynamically depending on the length of the value.
-				data_pointers << &u8(unsafe { nil })
+				data_pointers << &u8(nil)
 			}
 			else {
-				return error('\'${unsafe { FieldType(field.type) }}\' is not yet implemented. Please create a new issue at https://github.com/vlang/v/issues/new')
+				return error("'${unsafe { FieldType(field.type) }}' is not yet implemented. Please create a new issue at https://github.com/vlang/v/issues/new")
 			}
 		}
 	}
 
-	mut lengths := []u32{len: int(num_fields), init: 0}
-	mut is_null := []bool{len: int(num_fields)}
-	stmt.bind_res(fields, data_pointers, lengths, is_null, num_fields)
+	mut lengths := []C.v_mysql_ulong{len: int(num_fields), init: 0}
+	mut is_null := []C.v_mysql_bool{len: int(num_fields)}
+	stmt.bind_res_abi(fields, data_pointers, lengths, is_null, num_fields)
 
 	mut types := config.types.clone()
 	mut field_types := []FieldType{}
@@ -88,7 +102,7 @@ pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.Que
 			.type_time, .type_date, .type_datetime, .type_timestamp {
 				// FIXME: Allocate memory for blobs dynamically.
 				mysql_bind.buffer_type = C.MYSQL_TYPE_BLOB
-				mysql_bind.buffer_length = FieldType.type_blob.get_len()
+				mysql_bind.buffer_length = uint(FieldType.type_blob.get_len())
 			}
 			else {}
 		}
@@ -113,7 +127,7 @@ pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.Que
 			data_pointers[index] = unsafe { malloc(string_length) }
 			bind.buffer = data_pointers[index]
 			bind.buffer_length = string_length
-			bind.length = unsafe { nil }
+			bind.length = nil
 
 			stmt.fetch_column(bind, index)!
 		}
@@ -177,8 +191,15 @@ pub fn (db DB) delete(table orm.Table, where orm.QueryData) ! {
 pub fn (db DB) last_id() int {
 	query := 'SELECT last_insert_id();'
 	id := db.query(query) or { return 0 }
+	defer {
+		unsafe { id.free() }
+	}
+	rows := id.rows()
+	if rows.len == 0 || rows[0].vals.len == 0 {
+		return 0
+	}
 
-	return id.rows()[0].vals[0].int()
+	return rows[0].vals[0].int()
 }
 
 // create is used internally by V's ORM for processing table creation queries (DDL)
@@ -207,7 +228,7 @@ pub fn (db DB) execute(query string) ![]orm.Row {
 	}
 
 	result := C.mysql_store_result(guard.conn)
-	if result == unsafe { nil } {
+	if result == nil {
 		if get_errno(guard.conn) != 0 {
 			throw_mysql_error_for_conn(guard.conn)!
 		}
@@ -317,10 +338,10 @@ fn stmt_bind_primitive(mut stmt Stmt, data orm.Primitive) {
 			stmt.bind_u64(&data)
 		}
 		f32 {
-			stmt.bind_f32(unsafe { &f32(&data) })
+			stmt.bind_f32(&f32(&data))
 		}
 		f64 {
-			stmt.bind_f64(unsafe { &f64(&data) })
+			stmt.bind_f64(&f64(&data))
 		}
 		string {
 			stmt.bind_text(data)
@@ -385,12 +406,12 @@ fn stmt_bind_primitive(mut stmt Stmt, data orm.Primitive) {
 
 // data_pointers_to_primitives returns an array of `Primitive`
 // cast from `data_pointers` using `types`.
-fn data_pointers_to_primitives(is_null []bool, data_pointers []&u8, types []int, field_types []FieldType) ![]orm.Primitive {
+fn data_pointers_to_primitives(is_null []C.v_mysql_bool, data_pointers []&u8, types []int, field_types []FieldType) ![]orm.Primitive {
 	mut result := []orm.Primitive{}
 
 	for i, data in data_pointers {
 		mut primitive := orm.Primitive(0)
-		if !is_null[i] {
+		if is_null[i] == 0 {
 			if field_types[i] in [.type_decimal, .type_newdecimal] {
 				decimal_value := unsafe { cstring_to_vstring(&char(data)) }
 				primitive = decimal_string_to_primitive(decimal_value, types[i])!
@@ -399,37 +420,50 @@ fn data_pointers_to_primitives(is_null []bool, data_pointers []&u8, types []int,
 			}
 			match types[i] {
 				orm.type_idx['i8'] {
-					primitive = *(unsafe { &i8(data) })
+					primitive = *(&i8(data))
 				}
 				orm.type_idx['i16'] {
-					primitive = *(unsafe { &i16(data) })
+					primitive = *(&i16(data))
 				}
-				orm.type_idx['int'], orm.serial {
-					primitive = *(unsafe { &int(data) })
+				orm.type_idx['int'] {
+					$if new_int ?&& x64 {
+						primitive = match field_types[i] {
+							.type_long { orm.Primitive(int(*(&i32(data)))) }
+							.type_longlong { orm.Primitive(int(*(&i64(data)))) }
+							else {
+								return error('Unsupported MySQL field type ${field_types[i]} for V int')
+							}
+						}
+					} $else {
+						primitive = *(&int(data))
+					}
+				}
+				orm.serial {
+					primitive = *(&int(data))
 				}
 				orm.type_idx['i64'] {
-					primitive = *(unsafe { &i64(data) })
+					primitive = *(&i64(data))
 				}
 				orm.type_idx['u8'] {
-					primitive = *(unsafe { &u8(data) })
+					primitive = *(&u8(data))
 				}
 				orm.type_idx['u16'] {
-					primitive = *(unsafe { &u16(data) })
+					primitive = *(&u16(data))
 				}
 				orm.type_idx['u32'] {
-					primitive = *(unsafe { &u32(data) })
+					primitive = *(&u32(data))
 				}
 				orm.type_idx['u64'] {
-					primitive = *(unsafe { &u64(data) })
+					primitive = *(&u64(data))
 				}
 				orm.type_idx['f32'] {
-					primitive = *(unsafe { &f32(data) })
+					primitive = *(&f32(data))
 				}
 				orm.type_idx['f64'] {
-					primitive = *(unsafe { &f64(data) })
+					primitive = *(&f64(data))
 				}
 				orm.type_idx['bool'] {
-					primitive = *(unsafe { &bool(data) })
+					primitive = *(&bool(data))
 				}
 				orm.type_string {
 					primitive = unsafe { cstring_to_vstring(&char(data)) }
@@ -437,7 +471,7 @@ fn data_pointers_to_primitives(is_null []bool, data_pointers []&u8, types []int,
 				orm.time_ {
 					match field_types[i] {
 						.type_long {
-							timestamp := *(unsafe { &int(data) })
+							timestamp := int(*(&i32(data)))
 							primitive = time.unix(timestamp)
 						}
 						.type_datetime, .type_timestamp {
@@ -447,7 +481,19 @@ fn data_pointers_to_primitives(is_null []bool, data_pointers []&u8, types []int,
 					}
 				}
 				orm.enum_ {
-					primitive = *(unsafe { &i64(data) })
+					// V's ORM stores enums in a `BIGINT` column, but a native MySQL
+					// `ENUM(...)` column returns the label of the value instead. Pass
+					// such a label on unchanged, so that the ORM can match it against
+					// the names of the enum values.
+					primitive = match field_types[i] {
+						.type_string, .type_var_string, .type_blob, .type_tiny_blob,
+						.type_medium_blob, .type_long_blob {
+							orm.Primitive(unsafe { cstring_to_vstring(&char(data)) })
+						}
+						else {
+							orm.Primitive(*(&i64(data)))
+						}
+					}
 				}
 				else {
 					return error('Unknown type ${types[i]}')
@@ -509,8 +555,18 @@ fn mysql_type_from_v(typ int) !string {
 		orm.type_idx['i16'], orm.type_idx['u16'] {
 			'SMALLINT'
 		}
-		orm.type_idx['int'], orm.type_idx['u32'], orm.time_ {
+		orm.type_idx['int'] {
+			$if new_int ?&& x64 {
+				'BIGINT'
+			} $else {
+				'INT'
+			}
+		}
+		orm.type_idx['u32'] {
 			'INT'
+		}
+		orm.time_ {
+			'DATETIME'
 		}
 		orm.type_idx['i64'], orm.type_idx['u64'], orm.enum_ {
 			'BIGINT'
@@ -549,9 +605,9 @@ fn (db DB) convert_query_data_to_primitives(table string, data orm.QueryData) ![
 
 	for i, primitive in data.data {
 		field := data.fields[i % data.fields.len]
-		if primitive.type_name() == 'time.Time' {
-			if column_type_map[field] in ['datetime', 'timestamp'] {
-				converted_data << orm.Primitive((primitive as time.Time).str())
+		if primitive is time.Time {
+			if column_type_map[field.to_lower()] in ['datetime', 'timestamp'] {
+				converted_data << orm.Primitive(primitive.str())
 			} else {
 				converted_data << primitive
 			}
@@ -565,13 +621,17 @@ fn (db DB) convert_query_data_to_primitives(table string, data orm.QueryData) ![
 
 // get_table_column_type_map returns a map where the key represents the column name,
 // and the value represents its data type.
+// Column names and data types are normalized to lowercase so temporal detection
+// does not depend on server casing. The table name itself is matched exactly:
+// on case-sensitive installations (lower_case_table_names=0) `Events` and
+// `events` can coexist, and LOWER(TABLE_NAME) would collapse both into one entry.
 fn (db DB) get_table_column_type_map(table string) !map[string]string {
 	data_type_query := "SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = '${table}'"
 	mut column_type_map := map[string]string{}
 	results := db.query(data_type_query)!
 
 	for row in results.rows() {
-		column_type_map[row.vals[0]] = row.vals[1]
+		column_type_map[row.vals[0].to_lower()] = row.vals[1].to_lower()
 	}
 
 	unsafe { results.free() }

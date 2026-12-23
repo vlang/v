@@ -48,7 +48,7 @@ def normalize: sorted_walk(if type == "array" then sort else . end);
 normalize'
 
 fn run(args []string) !string {
-	res := os.execute(args.join(' '))
+	res := os.exec(args)
 	if res.exit_code != 0 {
 		return error('${args[0]} failed with return code ${res.exit_code}.\n${res.output}')
 	}
@@ -157,11 +157,11 @@ fn test_toml_lang_tomltest() {
 
 			os.write_file(bs_toml_json_path, bs_json)!
 
-			v_normalized_json := run([jq, '-S', '-f "${jq_normalize_path}"', v_toml_json_path]) or {
+			v_normalized_json := run([jq, '-S', '-f', jq_normalize_path, v_toml_json_path]) or {
 				contents := os.read_file(v_toml_json_path)!
 				panic(err.msg() + '\n${contents}')
 			}
-			bs_normalized_json := run([jq, '-S', '-f "${jq_normalize_path}"', bs_toml_json_path]) or {
+			bs_normalized_json := run([jq, '-S', '-f', jq_normalize_path, bs_toml_json_path]) or {
 				contents := os.read_file(v_toml_json_path)!
 				panic(err.msg() + '\n${contents}')
 			}
@@ -281,23 +281,19 @@ fn to_toml_lang(value ast.Value) string {
 			return '{ "type": "integer", "value": "${value.i64()}" }'
 		}
 		map[string]ast.Value {
-			mut str := '{ '
+			mut fields := []string{cap: value.len}
 			for key, val in value {
 				json_key := json2.Any(key).json_str()
-				str += ' ${json_key}: ${to_toml_lang(val)},'
+				fields << ' ${json_key}: ${to_toml_lang(val)}'
 			}
-			str = str.trim_right(',')
-			str += ' }'
-			return str
+			return '{ ${fields.join(',')} }'
 		}
 		[]ast.Value {
-			mut str := '[ '
+			mut items := []string{cap: value.len}
 			for val in value {
-				str += ' ${to_toml_lang(val)},'
+				items << ' ${to_toml_lang(val)}'
 			}
-			str = str.trim_right(',')
-			str += ' ]\n'
-			return str
+			return '[ ${items.join(',')} ]\n'
 		}
 	}
 

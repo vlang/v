@@ -126,6 +126,7 @@ pub fn (mut s Server) start() {
 pub type Handler = fn (req &Request, mut wr ResponseWriter)
 
 // Router is simple map of method names and their `Handler`s
+@[heap]
 pub struct Router {
 mut:
 	methods map[string]Handler
@@ -134,7 +135,7 @@ mut:
 // handle_jsonrpc must be passed into `Server` handler field to operate
 // it simply tries to invoke registered methods and if none valid found
 // writes `jsonrpc.method_not_found` error into `jsonrpc.ResponseWriter`
-pub fn (r Router) handle_jsonrpc(req &Request, mut wr ResponseWriter) {
+pub fn (r &Router) handle_jsonrpc(req &Request, mut wr ResponseWriter) {
 	if h := r.methods[req.method] {
 		h(req, mut wr)
 		return

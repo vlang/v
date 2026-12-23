@@ -4,8 +4,15 @@ import os
 import net
 import time
 
+// set_test_env isolates the module store and temporary files for a VPM test.
 pub fn set_test_env(test_path string) {
 	unbuffer_stdout()
+	// Each VMODULES path gives the vpm helper a new cache key. Avoid optimizing
+	// a fresh binary for each temporary store.
+	flags := os.getenv('VFLAGS')
+	if '-no-prod-options' !in flags.fields() {
+		os.setenv('VFLAGS', (flags + ' -no-prod-options').trim_space(), true)
+	}
 	os.setenv('VMODULES', test_path, true)
 	os.setenv('VPM_DEBUG', '', true)
 	os.setenv('VPM_NO_INCREMENT', '1', true)
@@ -16,6 +23,10 @@ pub fn set_test_env(test_path string) {
 	// can do clones to the same exact folders at the same time, which can make them
 	// fail on the CI, with hard to diagnose spurious errors.
 	os.setenv('VTMP', os.join_path(test_path, 'vtmp'), true)
+	// The records of what `v install --local` installed live in the user's cache,
+	// deliberately away from VMODULES. Point them at the test's own directory --
+	// rather than moving the whole cache, which the compiled tools also live in.
+	os.setenv('VPM_LOCAL_INSTALLS', os.join_path(test_path, 'local_installs'), true)
 }
 
 pub fn hg_serve(hg_path string, path string, start_port int) (&os.Process, int) {
@@ -48,16 +59,32 @@ pub fn hg_serve(hg_path string, path string, start_port int) (&os.Process, int) 
 	return p, port
 }
 
+// cmd_ok checks the exit status of a legacy command string.
+@[deprecated: 'use cmd_ok_args with an argument array to avoid shell injection']
 pub fn cmd_ok(location string, cmd string) os.Result {
+	return cmd_ok_args(location, os.split_args(cmd) or { panic(err) })
+}
+
+// cmd_ok_args checks the exit status of a program with literal arguments.
+pub fn cmd_ok_args(location string, args []string) os.Result {
+	cmd := args.map(os.quoted_path(it)).join(' ')
 	println('>   cmd_ok for cmd: "${cmd}"')
-	res := os.execute(cmd)
+	res := os.exec(args)
 	assert res.exit_code == 0, 'success expected, but not found\n    location: ${location}\n    cmd:\n${cmd}\n    res:\n${res}\n'
 	return res
 }
 
+// cmd_fail checks the exit status of a legacy command string.
+@[deprecated: 'use cmd_fail_args with an argument array to avoid shell injection']
 pub fn cmd_fail(location string, cmd string) os.Result {
+	return cmd_fail_args(location, os.split_args(cmd) or { panic(err) })
+}
+
+// cmd_fail_args checks the exit status of a program with literal arguments.
+pub fn cmd_fail_args(location string, args []string) os.Result {
+	cmd := args.map(os.quoted_path(it)).join(' ')
 	println('> cmd_fail for cmd: "${cmd}"')
-	res := os.execute(cmd)
+	res := os.exec(args)
 	assert res.exit_code == 1, 'failure expected, but not found\n    location: ${location}\n    cmd:\n${cmd}\n    res:\n${res}\n'
 	return res
 }

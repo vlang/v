@@ -16,10 +16,14 @@ module fasthttp
 #define v_fasthttp_shutdown(s, how) shutdown((s), (how))
 
 type C.DWORD = u32
-type C.ULONG_PTR = usize
-type C.SOCKET = usize
+type C.ULONG_PTR = uint
+type C.SOCKET = uint
 
 const iocp_invalid_socket = C.SOCKET(C.INVALID_SOCKET)
+
+// WSA_FLAG_NO_HANDLE_INHERIT, which the headers bundled with TCC do not define. It keeps child
+// processes from inheriting the listener and the sockets accepted from it.
+const wsa_flag_no_handle_inherit = u32(0x80)
 
 @[callconv: 'stdcall']
 type IocpTransmitFileFn = fn (C.SOCKET, voidptr, C.DWORD, C.DWORD, &C.OVERLAPPED, voidptr, C.DWORD) int
@@ -36,8 +40,8 @@ mut:
 @[typedef]
 struct C.OVERLAPPED {
 mut:
-	Internal     usize
-	InternalHigh usize
+	Internal     uint
+	InternalHigh uint
 	Offset       u32
 	OffsetHigh   u32
 	hEvent       voidptr

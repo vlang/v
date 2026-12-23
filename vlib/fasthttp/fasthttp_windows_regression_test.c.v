@@ -4,10 +4,12 @@ module fasthttp
 import net
 import time
 
+#define v_fasthttp_test_getsockopt(s, level, optname, optval, optlen) getsockopt((s), (level), (optname), (char*)(optval), (optlen))
 #define v_fasthttp_test_connect(s, name, namelen) connect((s), (name), (namelen))
 #define v_fasthttp_test_getsockname(s, name, namelen) getsockname((s), (name), (namelen))
 #define v_fasthttp_test_cancel_io(s, overlapped) CancelIoEx((HANDLE)(s), (overlapped))
 
+fn C.v_fasthttp_test_getsockopt(s C.SOCKET, level i32, optname i32, optval voidptr, optlen &int) int
 fn C.v_fasthttp_test_connect(s C.SOCKET, name voidptr, namelen int) int
 fn C.v_fasthttp_test_getsockname(s C.SOCKET, name voidptr, namelen &int) int
 fn C.v_fasthttp_test_cancel_io(s C.SOCKET, overlapped &C.OVERLAPPED) int
@@ -15,7 +17,51 @@ fn C.v_fasthttp_test_cancel_io(s C.SOCKET, overlapped &C.OVERLAPPED) int
 fn test_accept_wrapper_preserves_pointer_sized_socket() {
 	client_fd := C.v_fasthttp_accept(iocp_invalid_socket)
 	assert sizeof(client_fd) == sizeof(C.SOCKET)
-	assert sizeof(client_fd) == sizeof(usize)
+	assert sizeof(client_fd) == sizeof(uint)
+}
+
+fn iocp_timeout_sweep_closes_connection(read_start u64, write_start u64, active bool) bool {
+	mut conn := &IocpConn{
+		server: &Server{}
+		// The closing flag records the timeout decision without a real socket.
+		fd:     iocp_invalid_socket
+	}
+	conn.read_start.store(read_start)
+	conn.write_start.store(write_start)
+	conn.request_active.store(active)
+	mut registry := IocpConnRegistry{}
+	registry.add(conn)
+	registry.sweep_timed_out_io(1)
+	closing := conn.is_closing()
+	registry.remove(conn)
+	free_conn_storage(mut conn)
+	return closing
+}
+
+fn test_timeout_sweep_keeps_newer_read_timestamp() {
+	// Model a worker updating its timestamp after the sweep samples the clock.
+	future := time.sys_mono_now() + u64(time.hour)
+	assert !iocp_timeout_sweep_closes_connection(future, 0, false)
+}
+
+fn test_timeout_sweep_keeps_newer_write_timestamp() {
+	future := time.sys_mono_now() + u64(time.hour)
+	assert !iocp_timeout_sweep_closes_connection(0, future, false)
+}
+
+fn test_timeout_sweep_still_closes_expired_io() {
+	future := time.sys_mono_now() + u64(time.hour)
+	// A nonzero timestamp of 1 has expired against the one-nanosecond timeout.
+	assert iocp_timeout_sweep_closes_connection(1, 0, false)
+	assert iocp_timeout_sweep_closes_connection(0, 1, false)
+	assert iocp_timeout_sweep_closes_connection(1, future, false)
+	assert iocp_timeout_sweep_closes_connection(future, 1, false)
+}
+
+fn test_timeout_sweep_preserves_inactive_io_and_active_requests() {
+	assert !iocp_timeout_sweep_closes_connection(0, 0, false)
+	assert !iocp_timeout_sweep_closes_connection(1, 0, true)
+	assert iocp_timeout_sweep_closes_connection(0, 1, true)
 }
 
 const iocp_gc_large_body_size = 8 * 1024 * 1024
@@ -398,4 +444,72 @@ fn test_pending_iocp_operations_remain_reachable_during_gc() {
 		assert false, 'large-response IOCP connection did not close: ${err}'
 		return
 	}
+}
+
+fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
+
+fn is_inheritable(fd C.SOCKET) bool {
+	mut flags := u32(0)
+	assert C.GetHandleInformation(socket_handle(fd), voidptr(&flags)), 'socket ${fd} is not valid'
+	return flags & u32(C.HANDLE_FLAG_INHERIT) != 0
+}
+
+// Child processes must not get a copy of the server's sockets: see
+// vlib/net/socket_inheritance_windows_test.c.v .
+fn test_listening_and_accepted_sockets_are_not_inheritable() ! {
+	server := &Server{
+		host:   '127.0.0.1'
+		port:   0
+		family: .ip
+	}
+	listen_fd := create_server_socket(server)!
+	defer {
+		close_socket(listen_fd)
+	}
+	assert !is_inheritable(listen_fd), 'listener'
+	mut client := net.dial_tcp('127.0.0.1:${iocp_gc_listener_port(listen_fd)!}')!
+	defer {
+		client.close() or {}
+	}
+	accepted_fd := C.v_fasthttp_accept(listen_fd)
+	assert accepted_fd != iocp_invalid_socket
+	defer {
+		close_socket(accepted_fd)
+	}
+	assert !is_inheritable(accepted_fd), 'accepted'
+}
+
+fn test_bind_failure_reports_the_wsa_error() ! {
+	mut taken := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer {
+		taken.close() or {}
+	}
+	server := &Server{
+		host:   '127.0.0.1'
+		port:   taken.addr()!.port()!
+		family: .ip
+	}
+	if fd := create_server_socket(server) {
+		close_socket(fd)
+		assert false, 'a port that is already listening was bound again'
+	} else {
+		assert err.msg().starts_with('bind failed with WSA error '), err.msg()
+	}
+}
+
+// Windows keeps the IPV6_V6ONLY option on an IPv4 socket too, where it starts as 1.
+fn test_ip4_listener_does_not_get_the_dual_stack_option() ! {
+	server := &Server{
+		host:   '127.0.0.1'
+		port:   0
+		family: .ip
+	}
+	listen_fd := create_server_socket(server)!
+	defer {
+		close_socket(listen_fd)
+	}
+	mut ipv6_only := i32(-1)
+	mut len := int(sizeof(i32))
+	assert C.v_fasthttp_test_getsockopt(listen_fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, &ipv6_only, &len) == 0
+	assert ipv6_only == 1
 }

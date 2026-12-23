@@ -347,7 +347,7 @@ $if sokol_wayland ? {
 
 			mut buf := [8]u8{}
 			count := C.xkb_state_key_get_utf8(g_sapp_state.wl.xkb_state,
-				g_sapp_state.wl.key_repeat_keycode, &char(&buf[0]), usize(buf.len))
+				g_sapp_state.wl.key_repeat_keycode, &char(&buf[0]), uint(buf.len))
 			if count > 0 && count < buf.len {
 				codepoint := utf8_decode(&buf[0], count)
 				if codepoint > 0 && codepoint < 0x110000 {
@@ -368,7 +368,7 @@ $if sokol_wayland ? {
 			C.close(fd)
 			return
 		}
-		map_str := C.mmap(unsafe { nil }, usize(size), prot_read, map_private, fd, 0)
+		map_str := C.mmap(unsafe { nil }, uint(size), prot_read, map_private, fd, 0)
 		if map_str == map_failed {
 			C.close(fd)
 			return
@@ -378,7 +378,7 @@ $if sokol_wayland ? {
 		}
 		g_sapp_state.wl.xkb_keymap = C.xkb_keymap_new_from_string(g_sapp_state.wl.xkb_context,
 			map_str, xkb_keymap_format_text_v1, xkb_keymap_compile_no_flags)
-		C.munmap(map_str, usize(size))
+		C.munmap(map_str, uint(size))
 		C.close(fd)
 
 		if g_sapp_state.wl.xkb_keymap == unsafe { nil } {
@@ -434,7 +434,7 @@ $if sokol_wayland ? {
 		if state == wl_keyboard_key_state_pressed {
 			mut buf := [8]u8{}
 			count := C.xkb_state_key_get_utf8(g_sapp_state.wl.xkb_state, keycode, &char(&buf[0]),
-				usize(buf.len))
+				uint(buf.len))
 			if count > 0 && count < buf.len {
 				codepoint := utf8_decode(&buf[0], count)
 				if codepoint > 0 && codepoint < 0x110000 {
@@ -555,7 +555,7 @@ $if sokol_wayland ? {
 		// Keyboard
 		if (caps & wl_seat_capability_keyboard) != 0 && g_sapp_state.wl.keyboard == unsafe { nil } {
 			g_sapp_state.wl.keyboard = C.wl_seat_get_keyboard(seat)
-			C.wl_keyboard_add_listener(g_sapp_state.wl.keyboard, &wl_keyboard_listener,
+			C.wl_keyboard_add_listener(g_sapp_state.wl.keyboard, voidptr(&wl_keyboard_listener),
 				unsafe { nil })
 		} else if (caps & wl_seat_capability_keyboard) == 0
 			&& g_sapp_state.wl.keyboard != unsafe { nil } {
@@ -566,7 +566,7 @@ $if sokol_wayland ? {
 		// Pointer
 		if (caps & wl_seat_capability_pointer) != 0 && g_sapp_state.wl.pointer == unsafe { nil } {
 			g_sapp_state.wl.pointer = C.wl_seat_get_pointer(seat)
-			C.wl_pointer_add_listener(g_sapp_state.wl.pointer, &wl_pointer_listener, unsafe { nil })
+			C.wl_pointer_add_listener(g_sapp_state.wl.pointer, voidptr(&wl_pointer_listener), unsafe { nil })
 
 			if g_sapp_state.wl.cursor_shape_manager != unsafe { nil }
 				&& g_sapp_state.wl.cursor_shape_device == unsafe { nil } {
@@ -583,7 +583,7 @@ $if sokol_wayland ? {
 				g_sapp_state.wl.data_device =
 					C.wl_data_device_manager_get_data_device(g_sapp_state.wl.data_device_manager, seat)
 				C.wl_data_device_add_listener(g_sapp_state.wl.data_device,
-					&wl_data_device_listener, unsafe { nil })
+					voidptr(&wl_data_device_listener), unsafe { nil })
 			}
 		} else if (caps & wl_seat_capability_pointer) == 0
 			&& g_sapp_state.wl.pointer != unsafe { nil } {
@@ -628,7 +628,7 @@ $if sokol_wayland ? {
 			} else if C.strcmp(iface, c'wl_seat') == 0 {
 				g_sapp_state.wl.seat = &C.wl_seat(C.wl_registry_bind(registry, name,
 					&C.wl_seat_interface, 5))
-				C.wl_seat_add_listener(g_sapp_state.wl.seat, &wl_seat_listener, nil)
+				C.wl_seat_add_listener(g_sapp_state.wl.seat, voidptr(&wl_seat_listener), nil)
 			} else if C.strcmp(iface, c'wl_shm') == 0 {
 				g_sapp_state.wl.shm = &C.wl_shm(C.wl_registry_bind(registry, name,
 					&C.wl_shm_interface, 1))
@@ -774,7 +774,7 @@ $if sokol_wayland ? {
 	}
 
 	fn wl_data_device_data_offer(data voidptr, device &C.wl_data_device, offer &C.wl_data_offer) {
-		C.wl_data_offer_add_listener(offer, &wl_data_offer_listener, unsafe { nil })
+		C.wl_data_offer_add_listener(offer, voidptr(&wl_data_offer_listener), unsafe { nil })
 	}
 
 	fn wl_data_device_enter(data voidptr, device &C.wl_data_device, serial u32, surface &C.wl_surface, x i32, y i32, offer &C.wl_data_offer) {
@@ -795,12 +795,20 @@ $if sokol_wayland ? {
 	fn wl_data_device_motion(data voidptr, device &C.wl_data_device, time u32, x i32, y i32) {
 	}
 
+	// pipe() writes two C ints, not two platform-width V ints.
+	fn wl_create_drop_pipe() ![2]i32 {
+		mut fds := [2]i32{init: -1}
+		if C.pipe(&fds[0]) == -1 {
+			return error('sokol_app: failed to create Wayland drop pipe')
+		}
+		return fds
+	}
+
 	fn wl_data_device_drop(data voidptr, device &C.wl_data_device) {
 		if g_sapp_state.wl.data_offer == unsafe { nil } {
 			return
 		}
-		mut fds := [2]int{}
-		if C.pipe(&fds[0]) == -1 {
+		fds := wl_create_drop_pipe() or {
 			C.wl_data_offer_destroy(g_sapp_state.wl.data_offer)
 			g_sapp_state.wl.data_offer = unsafe { nil }
 			return
@@ -810,15 +818,15 @@ $if sokol_wayland ? {
 		C.wl_display_flush(g_sapp_state.wl.display)
 
 		mut buffer := [8192]u8{}
-		mut total_read := isize(0)
+		mut total_read := int(0)
 		for {
-			n := C.read(fds[0], unsafe { &buffer[0] + total_read }, usize(buffer.len -
+			n := C.read(fds[0], unsafe { &buffer[0] + total_read }, uint(buffer.len -
 				int(total_read) - 1))
 			if n <= 0 {
 				break
 			}
 			total_read += n
-			if total_read >= isize(buffer.len - 1) {
+			if total_read >= int(buffer.len - 1) {
 				break
 			}
 		}
@@ -830,7 +838,7 @@ $if sokol_wayland ? {
 			}
 			// Clear drop buffer
 			if g_sapp_state.drop.buffer != unsafe { nil } {
-				unsafe { C.memset(g_sapp_state.drop.buffer, 0, usize(g_sapp_state.drop.buf_size)) }
+				unsafe { C.memset(g_sapp_state.drop.buffer, 0, uint(g_sapp_state.drop.buf_size)) }
 			}
 			g_sapp_state.drop.num_files = 0
 
@@ -847,7 +855,7 @@ $if sokol_wayland ? {
 				// URL decode into drop buffer
 				mut dst := sapp_dropped_file_path_ptr(g_sapp_state.drop.num_files)
 				dst_end := unsafe { dst + (g_sapp_state.drop.max_path_length - 1) }
-				mut i := usize(0)
+				mut i := uint(0)
 				for unsafe { file_path[i] } != 0 && dst < dst_end {
 					ch := unsafe { u8(file_path[i]) }
 					if ch == `%` && unsafe { file_path[i + 1] } != 0
@@ -1005,7 +1013,7 @@ $if sokol_wayland ? {
 
 		// Get registry and bind global objects
 		g_sapp_state.wl.registry = C.wl_display_get_registry(g_sapp_state.wl.display)
-		C.wl_registry_add_listener(g_sapp_state.wl.registry, &wl_registry_listener, unsafe { nil })
+		C.wl_registry_add_listener(g_sapp_state.wl.registry, voidptr(&wl_registry_listener), unsafe { nil })
 		C.wl_display_roundtrip(g_sapp_state.wl.display)
 
 		if g_sapp_state.wl.compositor == unsafe { nil }
@@ -1053,11 +1061,11 @@ $if sokol_wayland ? {
 		// Create XDG surface and toplevel
 		g_sapp_state.wl.xdg_surface = C.xdg_wm_base_get_xdg_surface(g_sapp_state.wl.xdg_wm_base,
 			g_sapp_state.wl.surface)
-		C.xdg_surface_add_listener(g_sapp_state.wl.xdg_surface, &wl_xdg_surface_listener,
+		C.xdg_surface_add_listener(g_sapp_state.wl.xdg_surface, voidptr(&wl_xdg_surface_listener),
 			unsafe { nil })
 
 		g_sapp_state.wl.xdg_toplevel = C.xdg_surface_get_toplevel(g_sapp_state.wl.xdg_surface)
-		C.xdg_toplevel_add_listener(g_sapp_state.wl.xdg_toplevel, &wl_xdg_toplevel_listener,
+		C.xdg_toplevel_add_listener(g_sapp_state.wl.xdg_toplevel, voidptr(&wl_xdg_toplevel_listener),
 			unsafe { nil })
 		C.xdg_toplevel_set_title(g_sapp_state.wl.xdg_toplevel, &char(&g_sapp_state.window_title[0]))
 
@@ -1077,7 +1085,7 @@ $if sokol_wayland ? {
 				g_sapp_state.wl.surface)
 			if g_sapp_state.wl.fractional_scale != unsafe { nil } {
 				C.wp_fractional_scale_v1_add_listener(g_sapp_state.wl.fractional_scale,
-					&wl_fractional_scale_listener, unsafe { nil })
+					voidptr(&wl_fractional_scale_listener), unsafe { nil })
 			}
 		}
 

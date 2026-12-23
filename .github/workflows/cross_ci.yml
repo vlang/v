@@ -1,28 +1,14 @@
 name: Cross CI
 
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**/cross_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
-  pull_request:
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**/cross_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
+  workflow_call:
 
 concurrency:
-  group: cross-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: cross-cross_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   cross-macos:
@@ -33,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 10
       - name: Cache Homebrew downloads
         uses: actions/cache@v6
@@ -42,7 +29,7 @@ jobs:
           restore-keys: |
             brew-cross-macos-
       - name: Build V
-        run: make -j4 && ./v symlink
+        uses: ./.github/actions/setup-v
 
       - name: Install dependencies
         run: |
@@ -55,23 +42,28 @@ jobs:
       - name: Cross-compilation to Linux
         run: |
           ./v -os linux cmd/v
+          ./v -os linux -o /tmp/v_linux.c cmd/v
+          test -s /tmp/v_linux.c
           # TODO: fix this: ./v -os linux examples/2048/2048.v
 
       - name: Cross-compilation of veb app to Linux with -d use_openssl
-        run: ./v -d use_openssl -os linux examples/veb/veb_example.v
+        run: ./v -d use_openssl -os linux -o /tmp/veb_linux.c examples/veb/veb_example.v
 
       - name: Cross-compilation of vlang/gitly to Linux with -d use_openssl
         run: |
           ./v retry -- ./v install markdown
           ./v retry -- ./v install pcre
           ./v retry -- git clone --depth 1 https://github.com/vlang/gitly /tmp/gitly
-          ./v -d use_openssl -os linux /tmp/gitly
-          file /tmp/gitly/gitly
+          ./v -d use_openssl -os linux -o /tmp/gitly_linux.c /tmp/gitly
+          test -s /tmp/gitly_linux.c
 
       - name: Cross-compilation to Windows
         run: |
-          ./v -os windows cmd/v
-          ./v -os windows examples/2048/2048.v
+          mkdir -p /tmp/v-cross-windows
+          ./v -os windows -b c -o /tmp/v-cross-windows/v.c cmd/v
+          ./v -os windows -b c -o /tmp/v-cross-windows/2048.c examples/2048/2048.v
+          test -s /tmp/v-cross-windows/v.c
+          test -s /tmp/v-cross-windows/2048.c
 
   cross-linux:
     runs-on: ubuntu-24.04
@@ -81,16 +73,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 10
       - uses: ./.github/actions/cache-apt-packages-action
       - name: Build v
-        run: make -j4 && ./v symlink
+        uses: ./.github/actions/setup-v
 
       - name: Install dependencies
         run: |
           .github/workflows/disable_azure_mirror.sh
           ./v retry -- sudo apt update -y -qq
-          ./v retry -- sudo apt install --quiet -y mingw-w64 wine wine64 winetricks libssl-dev sqlite3 libsqlite3-dev
+          # Only the x86-64 MinGW toolchain is used, and wine only runs console programs.
+          # The full mingw-w64, winetricks and wine's recommends were ~450 MB of downloads,
+          # which a slow mirror could not deliver within `v retry`'s 15 minutes.
+          ./v retry -- sudo apt install --quiet -y --no-install-recommends gcc-mingw-w64-x86-64 wine wine64 libssl-dev sqlite3 libsqlite3-dev
 
       - name: Show diagnostics for wine
         run: |
@@ -107,8 +103,8 @@ jobs:
 
       - name: v_win.c can be compiled and run with -os windows
         run: |
-          ./v -cc msvc -os windows -o /tmp/v_win.c cmd/v
-          x86_64-w64-mingw32-gcc /tmp/v_win.c -std=c99 -w -municode -o v_from_vc.exe -lws2_32 -Wl,-stack=33554432
+          ./v -cross -cc msvc -os windows -o /tmp/v_win.c cmd/v
+          x86_64-w64-mingw32-gcc /tmp/v_win.c -std=c99 -w -municode -o v_from_vc.exe -lws2_32 -lbcrypt -ldbghelp -Wl,-stack=33554432
           ls -lart v_from_vc.exe
           wine ./v_from_vc.exe version
 
@@ -128,11 +124,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Build
-        run: |
-          echo %VFLAGS%
-          echo $VFLAGS
-          .\makev.bat -msvc
+        with:
+          persist-credentials: false
+      - name: Prepare optimized V compiler
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
       - name: TODO v_win.c can be compiled and run with -os windows
         run: |
           .\v.exe -os windows -cc msvc -showcc -o v2.exe cmd\v

@@ -31,7 +31,7 @@ pub mut:
 	fd      int // file descriptor
 	loop_id int = -1
 	events  u32
-	cb      fn (int, int, voidptr) = unsafe { nil }
+	cb      fn (int, int, voidptr) = nil
 	// used internally by the kqueue implementation
 	backend int
 }
@@ -40,10 +40,10 @@ pub mut:
 pub struct Config {
 pub:
 	port         int = 8080
-	cb           fn (voidptr, pico_http_parser.Request, mut pico_http_parser.Response)         = unsafe { nil }
+	cb           fn (voidptr, pico_http_parser.Request, mut pico_http_parser.Response)         = nil
 	err_cb       fn (voidptr, pico_http_parser.Request, mut pico_http_parser.Response, IError) = default_error_callback
-	raw_cb       fn (mut Picoev, int, int) = unsafe { nil }
-	user_data    voidptr                   = unsafe { nil }
+	raw_cb       fn (mut Picoev, int, int) = nil
+	user_data    voidptr                   = nil
 	timeout_secs int                       = 8
 	max_headers  int                       = 100
 	max_read     int                       = 4096
@@ -56,9 +56,9 @@ pub:
 // Contains event loop, file descriptor table, timeouts, buffers, and configuration.
 @[heap]
 pub struct Picoev {
-	cb             fn (voidptr, pico_http_parser.Request, mut pico_http_parser.Response)         = unsafe { nil }
+	cb             fn (voidptr, pico_http_parser.Request, mut pico_http_parser.Response)         = nil
 	error_callback fn (voidptr, pico_http_parser.Request, mut pico_http_parser.Response, IError) = default_error_callback
-	raw_callback   fn (mut Picoev, int, int) = unsafe { nil }
+	raw_callback   fn (mut Picoev, int, int) = nil
 
 	timeout_secs int
 	max_headers  int = 100
@@ -76,7 +76,7 @@ mut:
 
 	date string
 pub:
-	user_data voidptr = unsafe { nil }
+	user_data voidptr = nil
 }
 
 // init fills the `file_descriptors` array.
@@ -91,12 +91,14 @@ pub fn (mut pv Picoev) init() {
 // add a file descriptor to the event loop.
 @[direct_array_access]
 pub fn (mut pv Picoev) add(fd int, events int, timeout int, callback voidptr) int {
-	if pv == unsafe { nil } || fd < 0 || fd >= max_fds {
+	if pv == nil || fd < 0 || fd >= max_fds {
 		return -1 // Invalid arguments
 	}
 	mut target := pv.file_descriptors[fd]
 	target.fd = fd
-	target.cb = callback
+	unsafe {
+		target.cb = callback
+	}
 	target.loop_id = pv.loop.id
 	target.events = 0
 	if pv.update_events(fd, events | picoev_add) != 0 {
@@ -178,13 +180,13 @@ fn (mut pv Picoev) handle_timeout() {
 		target := pv.file_descriptors[fd]
 		assert target.loop_id == pv.loop.id
 		pv.timeouts.delete(fd)
-		unsafe { target.cb(fd, picoev_timeout, &pv) }
+		target.cb(fd, picoev_timeout, &pv)
 	}
 }
 
 // accept_callback accepts a new connection from `listen_fd` and adds it to the event loop.
 fn accept_callback(listen_fd int, _events int, cb_arg voidptr) {
-	mut pv := unsafe { &Picoev(cb_arg) }
+	mut pv := &Picoev(cb_arg)
 	accepted_fd := accept(listen_fd)
 	if accepted_fd == -1 {
 		if fatal_socket_error(accepted_fd) == false {
@@ -222,7 +224,7 @@ pub fn (mut pv Picoev) close_conn(fd int) {
 // raw_callback handles raw events (read, write, timeout) for a file descriptor.
 @[direct_array_access]
 fn raw_callback(fd int, events int, context voidptr) {
-	mut pv := unsafe { &Picoev(context) }
+	mut pv := &Picoev(context)
 	defer {
 		pv.idx[fd] = 0
 	}
@@ -336,10 +338,10 @@ pub fn new(config Config) !&Picoev {
 	} $else {
 		pv.loop = create_select_loop(0) or { panic(err) }
 	}
-	if pv.loop == unsafe { nil } {
+	if pv.loop == nil {
 		elog('Failed to create loop')
 		close_socket(listening_socket_fd)
-		return unsafe { nil }
+		return error('Failed to create loop')
 	}
 	pv.init()
 	pv.add(listening_socket_fd, picoev_read, 0, accept_callback)

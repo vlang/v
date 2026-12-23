@@ -11,6 +11,7 @@ module main
 
 import os
 import flag
+import v.util.vprocessguard
 import x.json2
 import net.http
 import runtime
@@ -46,9 +47,13 @@ mut:
 	is_force      bool   // --force
 	is_help       bool   // --help
 	args          []string
+	guard         vprocessguard.Options
 }
 
 const vexe = os.real_path(os.getenv_opt('VEXE') or { @VEXE })
+
+const vls_github_repo = 'vlang/vls'
+const vls_repo_url = 'https://github.com/${vls_github_repo}'
 
 const vls_folder = os.join_path(os.home_dir(), '.vls')
 
@@ -105,12 +110,20 @@ fn (upd VlsUpdater) update_manifest(new_path string, from_source bool, timestamp
 	os.write_file(vls_manifest_path, json2.encode(manifest))!
 }
 
+fn (upd VlsUpdater) guard_output(path string) {
+	if os.user_os() == 'windows' {
+		vprocessguard.stop_managed(vprocessguard.discover_outputs([path], upd.guard), upd.guard, os.is_atty(0) == 1,
+			vprocessguard.ask_default, vprocessguard.kill_default)
+	}
+}
+
 fn (upd VlsUpdater) init_download_prebuilt() ! {
 	if !os.exists(vls_cache_folder) {
 		os.mkdir(vls_cache_folder)!
 	}
 
 	if os.exists(vls_bin_folder) {
+		upd.guard_output(os.join_path(vls_bin_folder, upd.exec_asset_file_name()))
 		os.rmdir_all(vls_bin_folder)!
 	}
 
@@ -148,7 +161,7 @@ fn (upd VlsUpdater) download_prebuilt() ! {
 	}
 
 	upd.log('Finding prebuilt executables from GitHub release..')
-	resp := http.get('https://api.github.com/repos/vlang/vls/releases')!
+	resp := http.get('https://api.github.com/repos/${vls_github_repo}/releases')!
 	releases_json := json2.decode[json2.Any](resp.body)!.as_array()
 	if releases_json.len == 0 {
 		return error('Unable to fetch latest VLS release data: No releases found.')
@@ -222,7 +235,7 @@ fn (upd VlsUpdater) download_prebuilt() ! {
 }
 
 fn (upd VlsUpdater) print_new_vls_version(new_vls_exec_path string) {
-	exec_version := os.execute('${new_vls_exec_path} --version')
+	exec_version := os.exec([new_vls_exec_path, '--version'])
 	if exec_version.exit_code == 0 {
 		upd.log('VLS was updated to version: ${exec_version.output.all_after('vls version ').trim_space()}')
 	}
@@ -233,51 +246,73 @@ fn calculate_checksum(file_path string) !string {
 	return sha256.hexhash(data)
 }
 
+fn source_exec_file_name() string {
+	$if windows {
+		return 'vls.exe'
+	}
+	return 'vls'
+}
+
 fn (upd VlsUpdater) compile_from_source() ! {
 	git := os.find_abs_path_of_executable('git') or { return error('Git not found.') }
+	exec_path := os.join_path(vls_src_folder, 'bin', source_exec_file_name())
 
 	if !os.exists(vls_src_folder) {
 		upd.log('Cloning VLS repo...')
-		clone_result :=
-			os.execute('${os.quoted_path(vexe)} retry -- ${git} clone --filter=blob:none https://github.com/vlang/vls ${vls_src_folder}')
+		clone_result := os.exec([vexe, 'retry', '--', git, 'clone', '--filter=blob:none', vls_repo_url,
+			vls_src_folder])
 		if clone_result.exit_code != 0 {
 			return error('Failed to build VLS from source. Reason: ${clone_result.output}')
 		}
 	} else {
 		upd.log('Updating VLS repo...')
 		pull_result :=
-			os.execute('${os.quoted_path(vexe)} retry -- ${git} -C ${vls_src_folder} pull')
-		if !upd.is_force && pull_result.output.trim_space() == 'Already up to date.' {
+			os.exec([vexe, 'retry', '--', '${git}', '-C', '${vls_src_folder}', 'pull'])
+		if !upd.is_force && pull_result.output.trim_space() == 'Already up to date.'
+			&& os.is_executable(exec_path) {
 			upd.log('VLS was already updated to its latest version.')
 			return
 		}
 	}
 
 	upd.log('Compiling VLS from source...')
-	possible_compilers := ['cc', 'gcc', 'clang', 'msvc']
-	mut selected_compiler_idx := -1
-
-	for i, cname in possible_compilers {
-		os.find_abs_path_of_executable(cname) or { continue }
-		selected_compiler_idx = i
-		break
-	}
-
-	if selected_compiler_idx == -1 {
-		return error('Cannot compile VLS from source: no appropriate C compiler found.')
-	}
-
-	compile_result := os.execute('${os.quoted_path(vexe)} run ${os.join_path(vls_src_folder,
-		'build.vsh')} ${possible_compilers[selected_compiler_idx]}')
+	os.mkdir_all(os.dir(exec_path))!
+	upd.guard_output(exec_path)
+	// A language server runs for the whole editing session, so a production
+	// binary is worth the slower one-time build. When `-prod` fails for the
+	// selected toolchain, fall back to a plain build instead of failing the
+	// install: a working server beats no server.
+	compile_result := os.exec([vexe, '-prod', ...vls_compiler_args(), '-o', exec_path,
+		'${vls_src_folder}'])
 	if compile_result.exit_code != 0 {
-		return error('Cannot compile VLS from source: ${compile_result.output}')
+		upd.log('Production build failed, retrying without -prod...')
+		plain_result := os.exec([vexe, ...vls_compiler_args(), '-o', exec_path, '${vls_src_folder}'])
+		if plain_result.exit_code != 0 {
+			return error('Cannot compile VLS from source: ${plain_result.output}')
+		}
 	}
 
-	exec_path := os.join_path(vls_src_folder, 'bin', 'vls')
 	upd.update_manifest(exec_path, true, time.now()) or {
 		upd.log('Unable to update config but the executable was updated successfully.')
 	}
 	upd.print_new_vls_version(exec_path)
+}
+
+// vls_compiler_args returns the `-cc` flag for building VLS. A system C compiler
+// is preferred when one is on PATH. Otherwise V picks its own default, which on
+// Windows is the tcc bundled with V, so a fresh install can still build VLS.
+fn vls_compiler_args() []string {
+	for cname in ['cc', 'gcc', 'clang'] {
+		os.find_abs_path_of_executable(cname) or { continue }
+		return ['-cc', cname]
+	}
+	// MSVC is detected through `cl`; there is no `msvc` executable.
+	$if windows {
+		if _ := os.find_abs_path_of_executable('cl') {
+			return ['-cc', 'msvc']
+		}
+	}
+	return []
 }
 
 fn (upd VlsUpdater) find_ls_path() !string {
@@ -308,8 +343,7 @@ fn (mut upd VlsUpdater) parse(mut fp flag.FlagParser) ! {
 		upd.output = .silent
 	}
 
-	is_install := fp.bool('install', ` `, false,
-		'Installs the language server. You may also use this flag to re-download or force update your existing installation.')
+	is_install := fp.bool('install', ` `, false, 'Installs the language server. You may also use this flag to re-download or force update your existing installation.')
 	is_update := fp.bool('update', ` `, false, 'Updates the installed language server.')
 	upd.is_check = fp.bool('check', ` `, false, 'Checks if the language server is installed.')
 	upd.is_force = fp.bool('force', ` `, false, 'Force install or update the language server.')
@@ -340,12 +374,19 @@ fn (mut upd VlsUpdater) parse(mut fp flag.FlagParser) ! {
 		}
 	}
 
-	upd.is_help = fp.bool('help', `h`, false,
-		"Show this updater's help text. To show the help text for the language server, pass the `--ls` flag before it.")
+	upd.is_help = fp.bool('help', `h`, false, "Show this updater's help text. To show the help text for the language server, pass the `--ls` flag before it.")
 
-	if !upd.is_help && !upd.pass_to_ls {
+	if !upd.is_help && !upd.pass_to_ls && !upd.is_check {
 		// automatically set the cli launcher to language server mode
 		upd.pass_to_ls = true
+	}
+
+	if upd.is_check && upd.ls_path == '' {
+		if ls_path := upd.find_ls_path() {
+			if os.is_executable(ls_path) {
+				upd.ls_path = ls_path
+			}
+		}
 	}
 
 	if upd.pass_to_ls {
@@ -450,10 +491,10 @@ fn (upd VlsUpdater) run(fp flag.FlagParser) ! {
 		match upd.update_source {
 			.github_releases {
 				upd.download_prebuilt() or {
-					if err.code() == 100 {
-						upd.compile_from_source()!
+					if err.code() != 100 {
+						return err
 					}
-					return err
+					upd.compile_from_source()!
 				}
 			}
 			.git_repo {
@@ -461,11 +502,12 @@ fn (upd VlsUpdater) run(fp flag.FlagParser) ! {
 			}
 			.local_file {
 				upd.log('Using local vls file to install or update..')
+				upd.guard_output(os.join_path(vls_bin_folder, upd.exec_asset_file_name()))
 				upd.copy_local_file(upd.ls_path, time.now())!
 			}
 		}
 	} else if upd.pass_to_ls {
-		exit(os.system('${upd.ls_path} ${upd.args.join(' ')}'))
+		exit(os.system_args([upd.ls_path, ...upd.args]))
 	} else if upd.is_help {
 		println(fp.usage())
 		exit(0)
@@ -473,11 +515,17 @@ fn (upd VlsUpdater) run(fp flag.FlagParser) ! {
 }
 
 fn main() {
-	mut fp := flag.new_flag_parser(os.args)
-	mut upd := VlsUpdater{}
+	parsed_guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+	mut fp := flag.new_flag_parser([os.executable(), ...parsed_guard.rest])
+	mut upd := VlsUpdater{
+		guard: parsed_guard.opts
+	}
 
 	fp.application('v ls')
-	fp.description('Installs, updates, and executes the V language server program')
+	fp.description('Installs, updates, and runs the V language server (VLS).\n\n${vls_repo_url}')
 	fp.version('0.1.1')
 
 	// just to make sure whenever user wants to

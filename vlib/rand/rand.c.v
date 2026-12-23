@@ -1,13 +1,14 @@
 module rand
 
 import time
+import rand.seed as seed_generator
+import rand.wyrand
 
-// uuid_v4 generates a random (v4) UUID.
+// uuid_v4 generates a random (v4) UUID, with random bits from the operating system.
 // See https://en.wikipedia.org/wiki/Universally_unique_identifier#Version_4_(random)
 // See https://datatracker.ietf.org/doc/html/rfc9562#name-uuid-version-4
 pub fn uuid_v4() string {
-	rand_1 := default_rng.u64()
-	rand_2 := default_rng.u64()
+	rand_1, rand_2 := os_random_u64_pair()
 	return internal_uuid(4, rand_1, rand_2)
 }
 
@@ -59,13 +60,13 @@ fn internal_uuid(version u8, rand_1 u64, rand_2 u64) string {
 	}
 }
 
-// uuid_v7 generates a time-ordered (v7) UUID.
+// uuid_v7 generates a time-ordered (v7) UUID, with random bits from the operating system.
 // See https://datatracker.ietf.org/doc/html/rfc9562#name-uuid-version-7
 pub fn uuid_v7() string {
 	timestamp_48 := u64(time.now().unix_milli()) << 16
-	rand_1 := timestamp_48 | default_rng.u16()
-	rand_2 := default_rng.u64()
-	return internal_uuid(7, rand_1, rand_2)
+	rand_a, rand_b := os_random_u64_pair()
+	rand_1 := timestamp_48 | (rand_a & 0xFFFF)
+	return internal_uuid(7, rand_1, rand_b)
 }
 
 pub struct UUIDSession {
@@ -74,7 +75,7 @@ mut:
 }
 
 // new_uuid_v7_session create a new session for generating uuid_v7.
-// The 12 bits `rand_a` in the RFC 9652, is replaced by 6 bits
+// The 12 bits `rand_a` in the RFC 9562, is replaced by 6 bits
 // sub-millisecond timestamp + 6 bits session counter.
 // See https://git.postgresql.org/gitweb/?p=postgresql.git;a=commitdiff;h=78c5e141e9c139fc2ff36a220334e4aa25e1b0eb
 pub fn new_uuid_v7_session() UUIDSession {
@@ -84,11 +85,14 @@ pub fn new_uuid_v7_session() UUIDSession {
 // next get a new uuid_v7 from current session.
 @[ignore_overflow]
 pub fn (mut u UUIDSession) next() string {
-	timestamp := u64(time.now().unix_nano())
-	// make place for holding 4 bits `version`
-	timestamp_shift_4bits := (timestamp & 0xFFFF_FFFF_FFFF_0000) | ((timestamp & 0x0000_0000_0000_FFFF) >> 4)
-	rand_1 := (timestamp_shift_4bits & 0xFFFF_FFFF_FFFF_FFC0) | u64(u.counter & 0x3F) // 6 bits session counter
-	rand_2 := default_rng.u64()
+	nanos := u64(time.now().unix_nano())
+	millis := nanos / 1_000_000
+	// 6 bits of the fraction of the millisecond, in 1/64 ms
+	fraction := (nanos % 1_000_000) * 64 / 1_000_000
+	// 48 bits `unix_ts_ms`, the 4 bits of the `version` (set by `internal_uuid`),
+	// the fraction and the 6 bits session counter
+	rand_1 := (millis << 16) | (fraction << 6) | u64(u.counter & 0x3F)
+	_, rand_2 := os_random_u64_pair()
 
 	u.counter++
 
@@ -98,7 +102,7 @@ pub fn (mut u UUIDSession) next() string {
 const ulid_encoding = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
 @[direct_array_access]
-fn internal_ulid_at_millisecond(mut rng PRNG, unix_time_milli u64) string {
+fn internal_ulid(unix_time_milli u64, rand_1 u64, rand_2 u64) string {
 	buflen := 26
 	mut buf := unsafe { malloc_noscan(27) }
 	mut t := unix_time_milli
@@ -111,7 +115,7 @@ fn internal_ulid_at_millisecond(mut rng PRNG, unix_time_milli u64) string {
 		i--
 	}
 	// first rand set
-	mut x := rng.u64()
+	mut x := rand_1
 	i = 10
 	for i < 19 {
 		unsafe {
@@ -121,7 +125,7 @@ fn internal_ulid_at_millisecond(mut rng PRNG, unix_time_milli u64) string {
 		i++
 	}
 	// second rand set
-	x = rng.u64()
+	x = rand_2
 	for i < 26 {
 		unsafe {
 			buf[i] = ulid_encoding[int(x & 0x1F)]
@@ -167,14 +171,27 @@ fn internal_fill_buffer_from_set(mut rng PRNG, charset string, mut buf []u8) {
 
 fn deinit() {
 	unsafe {
-		default_rng.free() // free the implementation
-		free(default_rng) // free the interface wrapper itself
+		// Release exactly what init() allocated. A custom RNG installed with
+		// set_rng() belongs to its caller and must not be freed here.
+		if default_rng_impl != nil {
+			free(default_rng_impl) // free the generator itself
+		}
+		if default_rng_wrapper != nil {
+			free(default_rng_wrapper) // free the interface wrapper
+		}
 	}
 }
 
 // init initializes the default RNG.
 fn init() {
-	default_rng = new_default()
+	mut rng := &wyrand.WyRandRNG{}
+	seed_data := seed_generator.time_seed_array(2)
+	rng.seed(seed_data)
+	unsafe { seed_data.free() }
+	wrapper := &PRNG(rng)
+	default_rng_impl = rng
+	default_rng_wrapper = wrapper
+	default_rng = wrapper
 	at_exit(deinit) or {}
 }
 

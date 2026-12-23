@@ -2,16 +2,16 @@ import os
 
 const vexe = os.quoted_path(@VEXE)
 const project_folder = os.dir(@FILE)
-const output_path = os.join_path(os.vtmp_dir(), 'check_wasm_works')
+const output_path = os.join_path(os.vtmp_dir(), 'check_wasm_works_${os.getpid()}')
 
 fn testsuite_begin() {
-	os.mkdir_all(output_path) or {}
+	os.mkdir(output_path)!
 	os.chdir(output_path)!
 	dump(os.getwd())
 }
 
 fn testsuite_end() {
-	os.system('ls -la .')
+	os.system_args(['ls', '-la', '.'])
 	os.chdir(os.home_dir()) or {}
 	os.rmdir_all(output_path) or {}
 }
@@ -22,7 +22,15 @@ fn test_normal() {
 	}
 	defer { println('done ${@FN}') }
 	dump(vexe)
-	res := os.system('${vexe} -o normal.exe ${os.quoted_path(project_folder)}')
+	mut args := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The hosted file-selection check can use the shard's GC mode and libc.
+			args << ['-gc', 'none', '-glibc']
+		}
+	}
+	args << ['-o', 'normal.exe', project_folder]
+	res := os.system_args(args)
 	assert res == 0
 	dump(res)
 	assert os.exists('normal.exe')
@@ -41,7 +49,8 @@ fn test_emcc() {
 	}
 	dump(emcc)
 	res :=
-		os.system('${vexe} -os wasm32_emscripten -o wasm_check.html ${os.quoted_path(project_folder)}')
+		os.system_args([@VEXE, '-os', 'wasm32_emscripten', '-o', 'wasm_check.html',
+			'${project_folder}'])
 	assert res == 0
 	dump(res)
 	assert os.exists('wasm_check.html')

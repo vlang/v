@@ -20,6 +20,22 @@ fn (mut checker Decoder) skip_whitespace(message string) ! {
 	}
 }
 
+// check_root_json_format checks a whole JSON document: one value, then only whitespace.
+// check_json_format lets `,`, `:`, `}` and `]` follow a value for its enclosing container,
+// so at the top level they would otherwise be ignored.
+@[markused]
+fn (mut checker Decoder) check_root_json_format() ! {
+	root_idx := checker.values_info.len
+	checker.check_json_format()!
+	root := checker.values_info[root_idx]
+	for i in root.position + root.length .. checker.json.len {
+		if checker.json[i] !in whitespace_chars {
+			checker.checker_idx = i
+			return checker.checker_error('invalid value. Unexpected character after ${root.value_kind} end')
+		}
+	}
+}
+
 // check_json_format checks if the JSON string is valid and updates the decoder state.
 @[markused]
 fn (mut checker Decoder) check_json_format() ! {
@@ -27,67 +43,33 @@ fn (mut checker Decoder) check_json_format() ! {
 
 	start_idx_position := checker.checker_idx
 
-	mut actual_value_info_pointer := unsafe { &ValueInfo(nil) }
+	// The values nested in this one are added after it, while it is checked.
+	value_idx := checker.values_info.len
 
 	match checker.json[checker.checker_idx] {
 		`"` {
-			checker.values_info.push(ValueInfo{
-				position:   checker.checker_idx
-				value_kind: .string
-			})
-
-			actual_value_info_pointer = checker.values_info.last()
-
+			checker.add_value(.string)
 			checker.check_string()!
+			checker.values_info[value_idx].has_escape = checker.string_has_escape
 		}
 		`-`, `0`...`9` {
-			checker.values_info.push(ValueInfo{
-				position:   checker.checker_idx
-				value_kind: .number
-			})
-
-			actual_value_info_pointer = checker.values_info.last()
-
+			checker.add_value(.number)
 			checker.check_number()!
 		}
 		`t`, `f` {
-			checker.values_info.push(ValueInfo{
-				position:   checker.checker_idx
-				value_kind: .boolean
-			})
-
-			actual_value_info_pointer = checker.values_info.last()
-
+			checker.add_value(.boolean)
 			checker.check_boolean()!
 		}
 		`n` {
-			checker.values_info.push(ValueInfo{
-				position:   checker.checker_idx
-				value_kind: .null
-			})
-
-			actual_value_info_pointer = checker.values_info.last()
-
+			checker.add_value(.null)
 			checker.check_null()!
 		}
 		`[` {
-			checker.values_info.push(ValueInfo{
-				position:   checker.checker_idx
-				value_kind: .array
-			})
-
-			actual_value_info_pointer = checker.values_info.last()
-
+			checker.add_value(.array)
 			checker.check_array()!
 		}
 		`{` {
-			checker.values_info.push(ValueInfo{
-				position:   checker.checker_idx
-				value_kind: .object
-			})
-
-			actual_value_info_pointer = checker.values_info.last()
-
+			checker.add_value(.object)
 			checker.check_object()!
 		}
 		else {
@@ -95,23 +77,25 @@ fn (mut checker Decoder) check_json_format() ! {
 		}
 	}
 
-	actual_value_info_pointer.length = checker.checker_idx + 1 - start_idx_position
+	checker.values_info[value_idx].length = checker.checker_idx + 1 - start_idx_position
 
 	checker.increment('') or { return }
 	checker.skip_whitespace('') or { return }
 
 	if checker.json[checker.checker_idx] !in [`,`, `:`, `}`, `]`] {
-		checker.checker_error('invalid value. Unexpected character after ${actual_value_info_pointer.value_kind} end')!
+		checker.checker_error('invalid value. Unexpected character after ${checker.values_info[value_idx].value_kind} end')!
 	}
 }
 
 @[markused]
 fn (mut checker Decoder) check_string() ! {
+	checker.string_has_escape = false
 	checker.increment('string not closed')!
 
 	// check if the JSON string is a valid escape sequence
 	for checker.json[checker.checker_idx] != `"` {
 		if checker.json[checker.checker_idx] == `\\` {
+			checker.string_has_escape = true
 			checker.increment('invalid escape sequence')!
 			escaped_char := checker.json[checker.checker_idx]
 			match escaped_char {
@@ -215,8 +199,7 @@ fn (mut checker Decoder) check_boolean() ! {
 			}
 
 			if is_not_ok != 0 {
-				return checker.checker_error('invalid boolean value. Got `${checker.json[checker.checker_idx..
-					checker.checker_idx + 4]}` instead of `true`')
+				return checker.checker_error('invalid boolean value. Got `${checker.json[checker.checker_idx..checker.checker_idx + 4]}` instead of `true`')
 			}
 			checker.checker_idx += 3
 		}
@@ -230,8 +213,7 @@ fn (mut checker Decoder) check_boolean() ! {
 			}
 
 			if is_not_ok != 0 {
-				return checker.checker_error('invalid boolean value. Got `${checker.json[checker.checker_idx..
-					checker.checker_idx + 5]}` instead of `false`')
+				return checker.checker_error('invalid boolean value. Got `${checker.json[checker.checker_idx..checker.checker_idx + 5]}` instead of `false`')
 			}
 
 			checker.checker_idx += 4
@@ -254,20 +236,48 @@ fn (mut checker Decoder) check_null() ! {
 	}
 
 	if is_not_ok != 0 {
-		return checker.checker_error('invalid null value. Got `${checker.json[checker.checker_idx..
-			checker.checker_idx + 4]}` instead of `null`')
+		return checker.checker_error('invalid null value. Got `${checker.json[checker.checker_idx..checker.checker_idx + 4]}` instead of `null`')
 	}
 	checker.checker_idx += 3
 }
 
 @[markused]
+fn (mut checker Decoder) check_nested_value(message string) ! {
+	value_idx := checker.values_info.len
+	checker.check_json_format()!
+	value := checker.values_info[value_idx]
+	// A nested value cannot consume the final byte: its parent still needs a
+	// delimiter. Otherwise EOF leaves the cursor on the value's last byte and
+	// the enclosing loop may parse it again or reuse an inner closing bracket.
+	if value.length >= checker.json.len - value.position {
+		return checker.checker_error(message)
+	}
+}
+
+// max_nesting_depth bounds recursive JSON parsing. V's C/WASM backends run on
+// fixed-size stacks, so reject deeper input before unchecked recursion exhausts them.
+const max_nesting_depth = 512
+
+// Pure dynamic Any at depth 256 passed on a 2 MiB TCC worker. This counts only Any
+// containers; surrounding typed recursion also contributes to total stack depth.
+const max_any_nesting_depth = 256
+
+@[markused]
 fn (mut checker Decoder) check_array() ! {
+	if checker.checker_depth >= max_nesting_depth {
+		return checker.checker_error('exceeded the maximum nesting depth')
+	}
+	checker.checker_depth++
+	defer {
+		checker.checker_depth--
+	}
+
 	checker.increment('expected array end')!
 
 	checker.skip_whitespace('expected array end')!
 
 	for checker.json[checker.checker_idx] != `]` {
-		checker.check_json_format()!
+		checker.check_nested_value('expected array end')!
 
 		checker.skip_whitespace('expected array end')!
 
@@ -284,6 +294,14 @@ fn (mut checker Decoder) check_array() ! {
 
 @[markused]
 fn (mut checker Decoder) check_object() ! {
+	if checker.checker_depth >= max_nesting_depth {
+		return checker.checker_error('exceeded the maximum nesting depth')
+	}
+	checker.checker_depth++
+	defer {
+		checker.checker_depth--
+	}
+
 	checker.increment('expected object end')!
 
 	checker.skip_whitespace('expected object end')!
@@ -305,7 +323,7 @@ fn (mut checker Decoder) check_object() ! {
 
 		checker.skip_whitespace('expected object value')!
 
-		checker.check_json_format()!
+		checker.check_nested_value('expected object end')!
 
 		checker.skip_whitespace('expected object end')!
 

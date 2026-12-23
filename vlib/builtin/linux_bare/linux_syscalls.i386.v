@@ -1,82 +1,84 @@
 module builtin
 
 struct LinuxMmapArgs {
-	addr   usize
-	len    usize
-	prot   usize
-	flags  usize
-	fd     usize
-	offset usize
+	addr   uint
+	len    uint
+	prot   uint
+	flags  uint
+	fd     uint
+	offset uint
 }
 
-fn split_int_errno(rc_in usize) (i64, Errno) {
-	rc := isize(rc_in)
-	if rc < 0 {
-		return i64(-1), unsafe { Errno(-rc) }
+fn split_int_errno(rc_in uint) (i64, Errno) {
+	// The kernel reports errors as -errno, i.e. 0xfffff001..0xffffffff on
+	// i386. Testing the sign bit alone would misread a valid address from
+	// mmap/mremap (for example 0xf7fa9000) as a negative error.
+	if rc_in >= 0xfffff001 {
+		return i64(-1), unsafe { Errno(-int(rc_in)) }
 	}
-	return i64(rc), Errno.enoerror
+	return i64(rc_in), Errno.enoerror
 }
 
 // 3 sys_read
 fn sys_read(fd i64, buf &u8, count u64) (i64, Errno) {
-	return split_int_errno(sys_call3(3, usize(fd), usize(buf), usize(count)))
+	return split_int_errno(sys_call3(3, uint(fd), uint(buf), uint(count)))
 }
 
-// 4 sys_write
+// 4 sys_write.
 pub fn sys_write(fd i64, buf &u8, count u64) (i64, Errno) {
-	return split_int_errno(sys_call3(4, usize(fd), usize(buf), usize(count)))
+	return split_int_errno(sys_call3(4, uint(fd), uint(buf), uint(count)))
 }
 
 // 5 sys_open
 fn sys_open(filename &u8, flags i64, mode int) (i64, Errno) {
-	return split_int_errno(sys_call3(5, usize(filename), usize(flags), usize(mode)))
+	return split_int_errno(sys_call3(5, uint(filename), uint(flags), uint(mode)))
 }
 
 // 6 sys_close
 fn sys_close(fd i64) Errno {
-	return unsafe { Errno(-isize(sys_call1(6, usize(fd)))) }
+	return unsafe { Errno(-int(sys_call1(6, uint(fd)))) }
 }
 
 // 90 sys_mmap
 fn sys_mmap(addr &u8, len u64, prot MemProt, flags MapFlags, fildes i64, off u64) (&u8, Errno) {
 	args := LinuxMmapArgs{
-		addr:   usize(addr)
-		len:    usize(len)
-		prot:   usize(prot)
-		flags:  usize(flags)
-		fd:     usize(fildes)
-		offset: usize(off)
+		addr:   uint(addr)
+		len:    uint(len)
+		prot:   uint(prot)
+		flags:  uint(flags)
+		fd:     uint(fildes)
+		offset: uint(off)
 	}
-	rc := sys_call1(90, usize(&args))
+	rc := sys_call1(90, uint(&args))
 	a, e := split_int_errno(rc)
-	return unsafe { &u8(usize(a)) }, e
+	return unsafe { &u8(uint(a)) }, e
 }
 
 // 91 sys_munmap
 fn sys_munmap(addr voidptr, len u64) Errno {
-	return unsafe { Errno(-isize(sys_call2(91, usize(addr), usize(len)))) }
+	return unsafe { Errno(-int(sys_call2(91, uint(addr), uint(len)))) }
 }
 
 // 163 sys_mremap
 fn sys_mremap(old_addr voidptr, old_len u64, new_len u64, flags u64) (&u8, Errno) {
-	rc := sys_call4(163, usize(old_addr), usize(old_len), usize(new_len), usize(flags))
+	rc := sys_call4(163, uint(old_addr), uint(old_len), uint(new_len), uint(flags))
 	a, e := split_int_errno(rc)
-	return unsafe { &u8(usize(a)) }, e
+	return unsafe { &u8(uint(a)) }, e
 }
 
 // 42 sys_pipe
 fn sys_pipe(filedes &int) Errno {
-	return unsafe { Errno(isize(sys_call1(42, usize(filedes)))) }
+	return unsafe { Errno(int(sys_call1(42, uint(filedes)))) }
 }
 
 // 158 sys_sched_yield
 fn sys_sched_yield() Errno {
-	return unsafe { Errno(isize(sys_call0(158))) }
+	return unsafe { Errno(int(sys_call0(158))) }
 }
 
 // 219 sys_madvise
 fn sys_madvise(addr voidptr, len u64, advice int) Errno {
-	return unsafe { Errno(isize(sys_call3(219, usize(addr), usize(len), usize(advice)))) }
+	return unsafe { Errno(int(sys_call3(219, uint(addr), uint(len), uint(advice)))) }
 }
 
 // 20 sys_getpid
@@ -96,18 +98,18 @@ fn sys_vfork() int {
 
 // 63 sys_dup2
 fn sys_dup2(oldfd int, newfd int) (i64, Errno) {
-	return split_int_errno(sys_call2(63, usize(oldfd), usize(newfd)))
+	return split_int_errno(sys_call2(63, uint(oldfd), uint(newfd)))
 }
 
 // 11 sys_execve
 fn sys_execve(filename &u8, argv []&u8, envp []&u8) int {
-	return int(sys_call3(11, usize(filename), usize(argv.data), usize(envp.data)))
+	return int(sys_call3(11, uint(filename), uint(argv.data), uint(envp.data)))
 }
 
 // 1 sys_exit
 @[noreturn]
 fn sys_exit(ec int) {
-	sys_call1(1, usize(ec))
+	sys_call1(1, uint(ec))
 	for {}
 }
 
@@ -119,13 +121,24 @@ fn sys_getuid() int {
 // 284 sys_waitid
 fn sys_waitid(which WiWhich, pid int, infop &int, options int, ru voidptr) Errno {
 	return unsafe {
-		Errno(isize(sys_call5(284, usize(which), usize(pid), usize(infop), usize(options),
-			usize(ru))))
+		Errno(int(sys_call5(284, uint(which), uint(pid), uint(infop), uint(options),
+			uint(ru))))
 	}
 }
 
-fn sys_call0(scn usize) usize {
-	mut res := usize(0)
+// bf_futex_raw issues futex (240) for the bf_futex_* wrappers. The sixth
+// argument travels in ebp, which sys_call5 does not set, so operations that
+// need a nonzero `third` (val3) report ENOSYS instead of passing garbage.
+fn bf_futex_raw(address voidptr, operation int, value u32, timeout voidptr, second voidptr, third u32) i64 {
+	if third != 0 {
+		return -38
+	}
+	return i64(int(sys_call5(240, uint(address), uint(operation), uint(value), uint(timeout),
+		uint(second))))
+}
+
+fn sys_call0(scn uint) uint {
+	mut res := uint(0)
 	asm volatile i386 {
 		mov eax, scn
 		int 0x80
@@ -138,8 +151,8 @@ fn sys_call0(scn usize) usize {
 	return res
 }
 
-fn sys_call1(scn usize, arg1 usize) usize {
-	mut res := usize(0)
+fn sys_call1(scn uint, arg1 uint) uint {
+	mut res := uint(0)
 	asm volatile i386 {
 		mov eax, scn
 		mov ebx, arg1
@@ -155,110 +168,63 @@ fn sys_call1(scn usize, arg1 usize) usize {
 	return res
 }
 
-fn sys_call2(scn usize, arg1 usize, arg2 usize) usize {
-	mut res := usize(0)
+fn sys_call2(scn uint, arg1 uint, arg2 uint) uint {
+	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		; eax
-		  ebx
-		  ecx
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		; memory
 	}
 	return res
 }
 
-fn sys_call3(scn usize, arg1 usize, arg2 usize, arg3 usize) usize {
-	mut res := usize(0)
+fn sys_call3(scn uint, arg1 uint, arg2 uint, arg3 uint) uint {
+	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		; memory
 	}
 	return res
 }
 
-fn sys_call4(scn usize, arg1 usize, arg2 usize, arg3 usize, arg4 usize) usize {
-	mut res := usize(0)
+fn sys_call4(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint) uint {
+	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
-		mov esi, arg4
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		  r (arg4)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  esi
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		  S (arg4)
+		; memory
 	}
 	return res
 }
 
-fn sys_call5(scn usize, arg1 usize, arg2 usize, arg3 usize, arg4 usize, arg5 usize) usize {
-	mut res := usize(0)
+fn sys_call5(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint, arg5 uint) uint {
+	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
-		mov esi, arg4
-		mov edi, arg5
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		  r (arg4)
-		  r (arg5)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  esi
-		  edi
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		  S (arg4)
+		  D (arg5)
+		; memory
 	}
 	return res
 }
 
-asm i386 {
-	.globl _start
-	_start:
-	call main
-	mov eax, 1
-	xor ebx, ebx
-	int 0x80
-	ret
-}
+// The process entry point for freestanding Linux i386 executables is generated
+// by the C backend (see vlib/v/gen/c/startup.v).

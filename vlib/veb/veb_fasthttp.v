@@ -5,6 +5,7 @@ module veb
 
 import fasthttp
 import net.http
+import os
 import strconv
 import strings
 import time
@@ -15,10 +16,45 @@ struct RequestParams {
 	controllers_sorted        []&ControllerPath
 	routes                    &map[string]Route
 	benchmark_page_generation bool
+	// The append handler transfers its arena only after it finishes reading the context.
+	defer_after_timer bool
 }
 
-const http_500_response = 'HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.bytes()
-const http_400_response = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.bytes()
+// This private snapshot is never passed to application handlers. Each reactor
+// worker owns one slot; the handler Context remains a separate GC allocation.
+struct ResponseWriterState {
+mut:
+	context Context
+	busy    bool
+}
+
+fn response_writer_state_enabled[A]() bool {
+	if !response_body_can_share_gc_buffer() { return false }
+	// ControllerHandler is public and can retain the base Context it receives.
+	$if A is ControllerInterface {
+		return false
+	}
+	return true
+}
+
+fn make_response_writer_state[A]() voidptr {
+	if !response_writer_state_enabled[A]() { return unsafe { nil } }
+	return &ResponseWriterState{}
+}
+
+const http_400_response = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 15\r\nConnection: close\r\n\r\n400 Bad Request'.bytes()
+const http_431_response = 'HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.bytes()
+
+// request_head_error_response returns the raw response for a request head that
+// `http.parse_request_head_str` rejected: 431 when the head exceeds its byte
+// limit, 400 for any other parse failure. A malformed request line is a client
+// error, never an internal one, so only limit errors avoid the 400.
+fn request_head_error_response(err IError) []u8 {
+	if err is http.HeaderLimitError || err is http.RequestHeaderLimitError {
+		return http_431_response
+	}
+	return http_400_response
+}
 
 // The va_scope_* helpers wrap V's -prealloc request-arena API so the append
 // handler can keep the same per-request bump-allocation behavior the legacy
@@ -34,7 +70,7 @@ fn va_scope_begin() voidptr {
 @[inline]
 fn va_scope_leave(arena voidptr) {
 	$if prealloc {
-		if arena != unsafe { nil } {
+		if arena != nil {
 			unsafe { prealloc_scope_leave(arena) }
 		}
 	}
@@ -43,7 +79,7 @@ fn va_scope_leave(arena voidptr) {
 @[inline]
 fn va_scope_free_after(arena voidptr) {
 	$if prealloc {
-		if arena != unsafe { nil } {
+		if arena != nil {
 			unsafe { prealloc_scope_free_after(arena) }
 		}
 	}
@@ -52,7 +88,7 @@ fn va_scope_free_after(arena voidptr) {
 @[inline]
 fn va_scope_end(arena voidptr) {
 	$if prealloc {
-		if arena != unsafe { nil } {
+		if arena != nil {
 			unsafe { prealloc_scope_end(arena) }
 		}
 	}
@@ -61,7 +97,7 @@ fn va_scope_end(arena voidptr) {
 @[inline]
 fn va_scope_abandon(arena voidptr) {
 	$if prealloc {
-		if arena != unsafe { nil } {
+		if arena != nil {
 			unsafe { prealloc_scope_abandon(arena) }
 		}
 	}
@@ -76,7 +112,11 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 	if params.port <= 0 || params.port > 65535 {
 		return error('invalid port number `${params.port}`, it should be between 1 and 65535')
 	}
+	if params.max_request_body_size < 0 {
+		return error('invalid max_request_body_size `${params.max_request_body_size}`, it should be 0 (no limit) or a positive number of bytes')
+	}
 	if ssl_enabled(params) {
+		prompt_to_kill_processes_listening_on_port(params.port)
 		maybe_init_server[A](mut global_app, new_server_without_lifecycle())
 		run_at_with_ssl[A, X](mut global_app, params)!
 		return
@@ -85,6 +125,14 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 	// Generate routes and controllers just like the original run() function.
 	routes := generate_routes[A, X](global_app)!
 	controllers_sorted := check_duplicate_routes_in_controllers[A](global_app, routes)!
+	prompt_to_kill_processes_listening_on_port(params.port)
+	$if veb_livereload ? {
+		$if A is StaticApp {
+			start_livereload(global_app.static_files.clone())
+		} $else {
+			start_livereload(map[string]string{})
+		}
+	}
 
 	// Allocate params on the heap to keep it valid for the server lifetime
 	request_params := &RequestParams{
@@ -97,9 +145,12 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 	// Configure and run the fasthttp server
 	mut server := fasthttp.new_server(fasthttp.ServerConfig{
 		family:                  params.family
+		host:                    params.host
 		port:                    params.port
 		append_handler:          parallel_append_handler[A, X]
+		make_state:              make_response_writer_state[A]
 		max_request_buffer_size: params.max_request_buffer_size
+		max_request_body_size:   params.max_request_body_size
 		timeout_in_seconds:      params.timeout_in_seconds
 		user_data:               voidptr(request_params)
 	}) or {
@@ -116,9 +167,9 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 		// so callers using `<-app.started` actually see the server ready.
 		handle.wait_till_running() or {}
 		global_app.before_accept_loop()
-		server_thread.wait() or { panic(err) }
+		server_thread.wait()!
 	} $else {
-		server.run() or { panic(err) }
+		server.run()!
 	}
 }
 
@@ -126,12 +177,74 @@ fn spawn_fasthttp_server_run(mut server fasthttp.Server) thread ! {
 	return spawn server.run()
 }
 
+fn listening_process_ids_from_lsof_output(output string) []int {
+	mut pids := []int{}
+	for line in output.split_into_lines() {
+		pid := strconv.atoi(line.trim_space()) or { continue }
+		if pid > 0 {
+			pids << pid
+		}
+	}
+	return pids
+}
+
+fn listening_process_ids(port int) []int {
+	$if windows {
+		return []int{}
+	} $else {
+		// `lsof` exits with status 1 when no process is listening, which is expected.
+		result := os.exec(['lsof', '-tiTCP:' + '${port}', '-sTCP:LISTEN'])
+		return listening_process_ids_from_lsof_output(result.output)
+	}
+}
+
+fn prompt_to_kill_processes_listening_on_port(port int) {
+	// Never prompt when stdin is not a terminal: services, CI, and tests
+	// would otherwise block forever waiting for an answer nobody can give.
+	if os.is_atty(0) <= 0 {
+		return
+	}
+	pids := listening_process_ids(port)
+	if pids.len == 0 {
+		return
+	}
+	pid_list := pids.map(it.str()).join(', ')
+	answer := os.input('[veb] Port ${port} is in use by process ${pid_list}. Kill it? [y/N] ')
+	if answer.trim_space().to_lower() != 'y' {
+		return
+	}
+	for pid in pids {
+		// PIDs are parsed as integers from lsof output, so this command has no user-provided shell input.
+		os.exec(['kill', '-TERM', '${pid}'])
+	}
+	// Give gracefully terminated servers a moment to release the listener before binding ours.
+	for _ in 0 .. 10 {
+		if listening_process_ids(port).len == 0 {
+			return
+		}
+		time.sleep(100 * time.millisecond)
+	}
+}
+
 // parallel_append_handler is veb's fasthttp append handler (fasthttp.AppendHandler):
 // it parses and routes the request, then serializes the response DIRECTLY into
 // the connection's reused write buffer `out` — no intermediate response buffer —
 // and signals takeover / close / file streaming through `ctl`.
 fn parallel_append_handler[A, X](req fasthttp.HttpRequest, mut out []u8, worker_state voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
-	_ = worker_state // veb keeps shared state in user_data, not per-worker state
+	mut writer_storage := unsafe { &Context(nil) }
+	mut writer_state := unsafe { &ResponseWriterState(worker_state) }
+	if response_writer_state_enabled[A]() && writer_state != nil && !writer_state.busy {
+		writer_state.busy = true
+		writer_storage = &writer_state.context
+	}
+	defer {
+		if writer_storage != nil {
+			// Drop every request reference, including on errors and takeover returns.
+			// The slot is fully initialized again before use by the next request.
+			unsafe { vmemset(writer_storage, 0, int(sizeof(Context))) }
+			writer_state.busy = false
+		}
+	}
 	// Per-request bump arena (only compiled in under -prealloc); mirrors the arena
 	// the legacy fasthttp reactor used to open for the veb handler.
 	arena := va_scope_begin()
@@ -147,7 +260,7 @@ fn parallel_append_handler[A, X](req fasthttp.HttpRequest, mut out []u8, worker_
 	// Parse the request head into a standard `http.Request`, then copy just the body.
 	mut req2 := http.parse_request_head_str(head) or {
 		va_scope_leave(arena)
-		out << http_500_response
+		out << request_head_error_response(err)
 		va_scope_free_after(arena)
 		ctl.should_close = true
 		return .close
@@ -166,15 +279,22 @@ fn parallel_append_handler[A, X](req fasthttp.HttpRequest, mut out []u8, worker_
 		}
 	}
 	// Create and populate the `veb.Context` and route the request.
-	mut completed_context := handle_request_and_route[A, X](mut global_app, req2, client_fd, params)
+	mut completed_context := handle_request_and_route_with_writer[A, X](mut global_app, req2, client_fd,
+		RequestParams{ ...params, defer_after_timer: true }, writer_storage)
 
 	match completed_context.takeover_mode {
 		.manual {
+			ctl.takeover_mode = .manual
+			if completed_context.deferred {
+				// Deferred responses own a heap snapshot, never the reusable worker slot.
+				va_scope_leave(arena)
+				spawn after_timer(mut completed_context, arena)
+				return .done
+			}
 			// The handler took over the connection (SSE / WebSocket) and already
 			// wrote the response over ctx.conn: hand the fd off without closing it.
 			// The takeover handler now owns any request-arena allocations.
 			va_scope_abandon(arena)
-			ctl.takeover_mode = .manual
 			return .done
 		}
 		.reusable {
@@ -203,15 +323,29 @@ fn parallel_append_handler[A, X](req fasthttp.HttpRequest, mut out []u8, worker_
 	// strings.Builder is a `[]u8`, so the reused write buffer can be the builder
 	// target directly — write_to appends into `out` with no intermediate buffer.
 	completed_context.res.write_to(mut out)
-	unsafe { completed_context.res.body.free() }
-	completed_context.res.body = ''
-	unsafe { free(completed_context) }
+	completed_context.release_response_body()
+	if voidptr(completed_context) != voidptr(writer_storage) {
+		unsafe { free(completed_context) }
+	}
 	va_scope_free_after(arena)
 	return .done
 }
 
 // runs middleware, and finds the correct route for a request.
 fn handle_request_and_route[A, X](mut app A, req http.Request, _client_fd int, params RequestParams) &Context {
+	return handle_request_and_route_with_writer[A, X](mut app, req, _client_fd, params, unsafe { nil })
+}
+
+fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _client_fd int, params RequestParams, writer_storage &Context) &Context {
+	$if A is RequestActivityApp {
+		app.before_handle_request(req)
+	}
+	defer {
+		$if A is RequestActivityApp {
+			app.after_handle_request(req)
+		}
+	}
+
 	// Create and populate the `veb.Context` from the request.
 	mut url := urllib.parse_request_uri(req.url) or {
 		// This should be rare if http.parse_request succeeded.
@@ -238,15 +372,33 @@ fn handle_request_and_route[A, X](mut app A, req http.Request, _client_fd int, p
 	$if trace_prealloc ? {
 		unsafe { prealloc_scope_checkpoint(c'veb parsed host') }
 	}
-	mut ctx := &Context{
-		req:                   req
-		page_gen_start:        page_gen_start
-		client_fd:             _client_fd
-		client_wants_to_close: request_has_connection_close(req)
-		query:                 query
-		form:                  form
-		files:                 files
+	mut ctx := unsafe { &Context(writer_storage) }
+	if ctx == nil {
+		// Keep the original constructor/ownership contract on every fallback path.
+		ctx = &Context{
+			req:                   req
+			page_gen_start:        page_gen_start
+			client_fd:             _client_fd
+			client_wants_to_close: request_has_connection_close(req)
+			query:                 query
+			form:                  form
+			files:                 files
+		}
+	} else {
+		// Reusable storage gets every default before any application handler runs.
+		unsafe {
+			*ctx = Context{
+				req:                   req
+				page_gen_start:        page_gen_start
+				client_fd:             _client_fd
+				client_wants_to_close: request_has_connection_close(req)
+				query:                 query
+				form:                  form
+				files:                 files
+			}
+		}
 	}
+
 	mut user_context := X{
 		Context: ctx
 	}
@@ -255,24 +407,23 @@ fn handle_request_and_route[A, X](mut app A, req http.Request, _client_fd int, p
 	}
 	$if A is StaticApp {
 		ctx.custom_mime_types_ref = unsafe { &app.static_mime_types }
-		if serve_if_static[X](static_handler_config(app.static_files, app.static_mime_types,
-			app.static_hosts, app.static_prefixes, app.enable_static_gzip, app.enable_static_zstd,
-			app.enable_static_compression, app.static_compression_max_size,
-			app.static_compression_mime_types, app.enable_markdown_negotiation), mut user_context,
-			url, host)
-		{
-			// Preserve the handled context on the heap before the stack-local user context goes away.
-			ctx.preserve_for_response_writer(user_context.Context)
-			return ctx
-		}
 	}
 	$if trace_prealloc ? {
 		unsafe { prealloc_scope_checkpoint(c'veb pre-route static checked') }
 	}
-	// Match controller paths first
+	// Match controller paths first, unless the main app serves this path
+	// statically: app static files take precedence over controllers, and are
+	// served from dispatch_route below, after the global middleware runs.
 	$if A is ControllerInterface {
-		if completed_context := handle_controllers[X](params.controllers_sorted, ctx, mut url, host) {
-			return completed_context
+		if !app_serves_static_file(&app, req.header.get(.accept) or { '' }, url.path, host) {
+			if completed_context := handle_controllers[X](params.controllers_sorted, ctx, mut url,
+				host) {
+				mut armed := unsafe { &Context(completed_context) }
+				if !params.defer_after_timer {
+					armed.spawn_after_timer_if_armed()
+				}
+				return completed_context
+			}
 		}
 	}
 	// Create a new user context and pass veb's context
@@ -281,7 +432,16 @@ fn handle_request_and_route[A, X](mut app A, req http.Request, _client_fd int, p
 		unsafe { prealloc_scope_checkpoint(c'veb route returned') }
 	}
 	// Preserve the handled context on the heap before the stack-local user context goes away.
-	ctx.preserve_for_response_writer(user_context.Context)
+	ctx.preserve_for_response_writer(mut user_context.Context)
+	if ctx.deferred && writer_storage != nil {
+		// The timer outlives this dispatch and subsequent worker-slot reuse.
+		mut deferred_context := &Context{}
+		unsafe { *deferred_context = *ctx }
+		ctx = deferred_context
+	}
+	if !params.defer_after_timer {
+		ctx.spawn_after_timer_if_armed()
+	}
 	return ctx
 }
 

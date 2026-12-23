@@ -1,0 +1,835 @@
+module wasm
+
+import os
+import time
+import v.cmdexec
+
+// This suite proves the driver path, not just the code generator. Every other
+// file here drives SSAGen directly, which cannot catch a regression in file
+// selection, in the wasm file family, or in the printing declarations: a
+// module that lowers perfectly can still never be emitted by `v -b wasm`.
+//
+// So each case writes a V program, runs the real compiler on it, and executes
+// the module it produces under node with a wasi_snapshot_preview1 host. That
+// is the only level at which the whole chain is exercised at once.
+
+const tour_program = '
+struct Point {
+	x int
+	y int
+}
+
+struct Registry {
+	entries map[string]int
+}
+
+type Shape = Circle | Square
+
+struct Circle {
+	r int
+}
+
+struct Square {
+	s int
+}
+
+struct Canvas {
+	shape Shape
+}
+
+fn area(sh Shape) int {
+	match sh {
+		Circle { return sh.r * 3 }
+		Square { return sh.s * 4 }
+	}
+}
+
+struct Bag {
+	xs []int
+}
+
+fn bag_first(b Bag) int {
+	return b.xs[0]
+}
+
+fn bag_make(n int) Bag {
+	return Bag{
+		xs: [n, n + 1, n + 2]
+	}
+}
+
+fn bag_sum(b Bag) int {
+	mut s := 0
+	for x in b.xs {
+		s += x
+	}
+	return s
+}
+
+fn ints_last(xs []int) int {
+	return xs[xs.len - 1]
+}
+
+fn ints_make(n int) []int {
+	return [n, n * 2]
+}
+
+fn fib(n int) int {
+	if n < 2 {
+		return n
+	}
+	return fib(n - 1) + fib(n - 2)
+}
+
+fn sum_to(n int) int {
+	mut s := 0
+	for i in 0 .. n {
+		s += i
+	}
+	return s
+}
+
+fn divmod(a int, b int) (int, int) {
+	return a / b, a % b
+}
+
+fn map_lookup(m map[string]int, k string) int {
+	return m[k]
+}
+
+fn map_make(base int) map[string]int {
+	mut m := map[string]int{}
+	m["p"] = base
+	m["q"] = base + 1
+	return m
+}
+
+fn registry_entry(r Registry, k string) int {
+	return r.entries[k]
+}
+
+fn map_store(mut m map[string]int, k string, v int) {
+	m[k] = v
+}
+
+fn main() {
+	a := [1, 2, 3, 4, 5]
+	mut t := 0
+	for v in a {
+		t += v
+	}
+	println("tour array sum=\${t}")
+	println("tour fib10=\${fib(10)}")
+	println("tour sum100=\${sum_to(100)}")
+	p := Point{
+		x: 30
+		y: 4
+	}
+	println("tour point=\${p.x * 100 + p.y}")
+	mut counts := {
+		"a": 1
+		"b": 2
+	}
+	counts["c"] = 3
+	ca := counts["a"]
+	cb := counts["b"]
+	cc := counts["c"]
+	println("tour map=\${ca + cb + cc} len=\${counts.len}")
+	mut total := 0
+	for _, value in counts {
+		total += value
+	}
+	counts.delete("b")
+	println("tour map iter=\${total} after delete=\${counts.len}")
+	reg := Registry{
+		entries: {
+			"x": 5
+			"y": 6
+		}
+	}
+	ex := reg.entries["x"]
+	ey := reg.entries["y"]
+	println("tour map field=\${ex * 10 + ey}")
+	made := map_make(7)
+	mut passed := map_make(20)
+	map_store(mut passed, "r", 9)
+	println("tour map fn=\${map_lookup(counts, "c")} \${made["p"] + made["q"]} \${registry_entry(reg, "y")} \${passed["r"]} \${passed.len}")
+	mut fixed := [3]int{}
+	fixed[1] = 42
+	println("tour fixed=\${fixed[1]} len=\${fixed.len}")
+	mut fixed_copy := fixed
+	fixed[1] = 5
+	fixed_copy[0] = 9
+	mut fixed_set := [3]int{}
+	fixed_set = fixed
+	fixed[2] = 7
+	println("tour fixed copy=\${fixed_copy[1]} \${fixed[0]} \${fixed_set[1]} \${fixed_set[2]}")
+	c := Shape(Circle{
+		r: 2
+	})
+	sq := Shape(Square{
+		s: 3
+	})
+	println("tour sumtype=\${area(c)} \${area(sq)}")
+	canvas := Canvas{
+		shape: Shape(Circle{
+			r: 4
+		})
+	}
+	println("tour sumtype field=\${area(canvas.shape)}")
+	q, r := divmod(17, 5)
+	println("tour tuple=\${q} \${r}")
+	bag := Bag{
+		xs: [4, 5, 6]
+	}
+	println("tour bag=\${bag.xs[1]}")
+	made_bag := bag_make(7)
+	println("tour bag fn=\${bag_first(bag)} \${made_bag.xs[2]} \${bag_sum(made_bag)} \${made_bag.xs.len}")
+	made_ints := ints_make(6)
+	println("tour array fn=\${ints_last(bag.xs)} \${ints_last(made_ints)} \${made_ints.len}")
+	s := "abc"
+	println("tour len=\${s.len} upper=\${s.to_upper()}")
+	println("tour exit=7")
+	exit(7)
+}
+'
+
+const tour_expected = [
+	'tour array sum=15',
+	'tour fib10=55',
+	'tour sum100=4950',
+	'tour point=3004',
+	'tour map=6 len=3',
+	'tour map iter=6 after delete=2',
+	'tour map field=56',
+	'tour map fn=3 15 6 9 3',
+	'tour fixed=42 len=3',
+	'tour fixed copy=42 0 5 0',
+	'tour sumtype=6 12',
+	'tour sumtype field=12',
+	'tour tuple=3 2',
+	'tour bag=5',
+	'tour bag fn=4 9 24 3',
+	'tour array fn=6 12 2',
+	'tour len=3 upper=ABC',
+	'tour exit=7',
+]
+
+const tour_host_mjs = "
+import { readFileSync } from 'node:fs';
+const bytes = readFileSync(process.argv[2]);
+const entry = process.argv[3];
+class ProcExit extends Error {
+	constructor(code) {
+		super(String(code));
+		this.code = code;
+	}
+}
+let memory = null;
+let stdinOffset = 0;
+function u32at(addr) {
+	return new DataView(memory.buffer).getUint32(addr, true);
+}
+const wasi = {
+	wasi_snapshot_preview1: {
+		fd_write(fd, iovs, iovsLen, nwritten) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			let total = 0;
+			for (let i = 0; i < iovsLen; i++) {
+				const ptr = dv.getUint32(iovs + i * 8, true);
+				const len = dv.getUint32(iovs + i * 8 + 4, true);
+				process.stdout.write(Buffer.from(new Uint8Array(memory.buffer, ptr, len)));
+				total += len;
+			}
+			dv.setUint32(nwritten, total, true);
+			return 0;
+		},
+		fd_read(fd, iovs, iovsLen, nread) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const input = Buffer.from(process.argv[4] ?? '');
+			let total = 0;
+			for (let i = 0; i < iovsLen; i++) {
+				const ptr = dv.getUint32(iovs + i * 8, true);
+				const len = dv.getUint32(iovs + i * 8 + 4, true);
+				const n = Math.min(len, input.length - stdinOffset);
+				if (n <= 0) { break; }
+				new Uint8Array(memory.buffer, ptr, n).set(input.subarray(stdinOffset, stdinOffset + n));
+				stdinOffset += n;
+				total += n;
+				if (n < len) { break; }
+			}
+			dv.setUint32(nread, total, true);
+			return 0;
+		},
+		// Fills the guest buffer with a fixed sequence, so the test asserts the
+		// exact bytes the guest asked for rather than merely that some arrived.
+		random_get(ptr, len) {
+			memory = instance.exports.memory;
+			const bytes = new Uint8Array(memory.buffer, ptr, len);
+			for (let i = 0; i < len; i++) {
+				bytes[i] = (i + 1) & 0xff;
+			}
+			return 0;
+		},
+		proc_exit(code) {
+			throw new ProcExit(code);
+		},
+		// Serves a fixed argv, so the guest's os.args is exactly what the test
+		// expects instead of whatever node was started with.
+		args_sizes_get(countPtr, sizePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const argv = ['guest', 'alpha', 'beta'];
+			let size = 0;
+			for (const a of argv) size += a.length + 1;
+			dv.setUint32(countPtr, argv.length, true);
+			dv.setUint32(sizePtr, size, true);
+			return 0;
+		},
+		args_get(argvPtr, bufPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const bytes = new Uint8Array(memory.buffer);
+			const argv = ['guest', 'alpha', 'beta'];
+			let addr = bufPtr;
+			for (let i = 0; i < argv.length; i++) {
+				dv.setUint32(argvPtr + i * 4, addr, true);
+				for (let j = 0; j < argv[i].length; j++) {
+					bytes[addr++] = argv[i].charCodeAt(j);
+				}
+				bytes[addr++] = 0;
+			}
+			return 0;
+		},
+		// Serves a fixed clock, so the guest's time values are exactly the ones
+		// the test expects. Clock 0 is realtime, clock 1 monotonic.
+		clock_time_get(clockId, precision, timePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			dv.setBigUint64(timePtr, clockId === 0 ? 1700000000123456789n : 42n, true);
+			return 0;
+		},
+		// Validates the sleep subscription instead of waiting, so the test is
+		// fast and asserts the exact layout the guest emits.
+		poll_oneoff(inPtr, outPtr, nsubs, neventsPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			if (nsubs !== 1) throw new Error('expected one subscription');
+			if (dv.getUint8(inPtr + 8) !== 0) throw new Error('expected a clock subscription');
+			if (dv.getUint32(inPtr + 16, true) !== 1) throw new Error('expected the monotonic clock');
+			if (dv.getBigUint64(inPtr + 24, true) !== 5000000n) throw new Error('unexpected timeout');
+			dv.setUint32(neventsPtr, 1, true);
+			return 0;
+		},
+		// Serves a fixed environment, so the guest reads exactly these entries.
+		environ_sizes_get(countPtr, sizePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const env = ['FOO=bar', 'BAZ=qux'];
+			let size = 0;
+			for (const e of env) size += e.length + 1;
+			dv.setUint32(countPtr, env.length, true);
+			dv.setUint32(sizePtr, size, true);
+			return 0;
+		},
+		environ_get(envvPtr, bufPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const bytes = new Uint8Array(memory.buffer);
+			const env = ['FOO=bar', 'BAZ=qux'];
+			let addr = bufPtr;
+			for (let i = 0; i < env.length; i++) {
+				dv.setUint32(envvPtr + i * 4, addr, true);
+				for (let j = 0; j < env[i].length; j++) {
+					bytes[addr++] = env[i].charCodeAt(j);
+				}
+				bytes[addr++] = 0;
+			}
+			return 0;
+		},
+	},
+};
+let instance = null;
+try {
+	const out = await WebAssembly.instantiate(bytes, wasi);
+	instance = out.instance;
+	instance.exports._start();
+	if (entry !== '_start') {
+		instance.exports[entry]();
+	}
+} catch (e) {
+	if (e instanceof ProcExit) {
+		console.error('PROC_EXIT=' + e.code);
+	} else {
+		console.error('RUN_ERROR ' + e.message);
+	}
+}
+"
+
+fn tour_workspace() string {
+	custom := os.getenv('TOUR_SCRATCH')
+	if custom.len > 0 {
+		return custom
+	}
+	dir := os.join_path(os.vtmp_dir(), 'wasm_tour_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	return dir
+}
+
+// tour_node_bin locates node, without which the module can be compiled and
+// validated but not executed. Every case skips rather than fails, because a
+// missing node says nothing about the backend.
+fn tour_node_bin() ?string {
+	node := os.find_abs_path_of_executable('node') or { return none }
+	return node
+}
+
+// CI's optimized launcher can spend most of the test timeout building its full
+// optional compiler. Build only the WASM backend once for these driver probes.
+const tour_fixture_compiler = os.join_path(os.vtmp_dir(), 'wasm_tour_compiler_${os.getpid()}' + $if windows { '.exe' } $else { '' })
+
+fn testsuite_begin() {
+	if os.getenv('CI') != 'true' {
+		return
+	}
+	source := os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-compile-backend', 'wasm',
+		'-o', tour_fixture_compiler, source],
+		'', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
+	assert build.exit_code == 0, build.output
+}
+
+fn testsuite_end() {
+	os.rm(tour_fixture_compiler) or {}
+}
+
+fn tour_compiler() string {
+	return if os.getenv('CI') == 'true' { tour_fixture_compiler } else { @VEXE }
+}
+
+// tour_compile runs the real compiler on one program and returns the module.
+fn tour_compile(tag string, source string) ![]u8 {
+	dir := os.join_path(tour_workspace(), tag)
+	os.mkdir_all(dir) or { panic(err) }
+	src := os.join_path(dir, '${tag}.v')
+	os.write_file(src, source) or { panic(err) }
+	// V appends .exe on Windows, but the derive here is the wasm module, so the
+	// output name is used exactly as given.
+	out := os.join_path(dir, '${tag}.c')
+	res := os.exec([tour_compiler(), '-gc', 'none', '-b', 'wasm', '-o', out, src])
+	if res.exit_code != 0 {
+		return error('v -b wasm failed: ${res.output}')
+	}
+	return os.read_bytes(out)!
+}
+
+// The runtime and import checks use exactly the same source and compiler flags.
+const tour_shared_tag = 'tour_${os.getpid()}_${time.now().unix_nano()}'
+const tour_values_tag = '${tour_shared_tag}_values'
+
+fn tour_compile_cached(tag string, source string) ![]u8 {
+	path := os.join_path(tour_workspace(), tag, '${tag}.c')
+	if os.is_file(path) {
+		return os.read_bytes(path)!
+	}
+	return tour_compile(tag, source)
+}
+
+fn tour_run(tag string, module []u8, entry string) (string, int) {
+	return tour_run_with_args(tag, module, entry, [])
+}
+
+// tour_run_with_args appends extra arguments to the node host invocation; the
+// stdin reader takes its input text from the fourth argument.
+fn tour_run_with_args(tag string, module []u8, entry string, extra []string) (string, int) {
+	node := tour_node_bin() or { return '', -1 }
+	dir := os.join_path(tour_workspace(), tag, 'node')
+	os.mkdir_all(dir) or { panic(err) }
+	wasm := os.join_path(dir, '${tag}.wasm')
+	os.write_file_array(wasm, module) or { panic(err) }
+	host := os.join_path(dir, 'host.mjs')
+	os.write_file(host, tour_host_mjs) or { panic(err) }
+	mut command := [node, host, wasm, entry]
+	command << extra
+	res := os.exec(command)
+	return res.output, res.exit_code
+}
+
+// test_tour_driver_path_emits_a_runnable_module compiles a program that uses
+// the four gates this branch lifted and executes it. The values are the proof:
+// an array with for-in, recursion, a range loop and a struct literal of
+// primitives, each interpolated into a line of stdout.
+fn test_tour_driver_path_emits_a_runnable_module() {
+	module := tour_compile_cached(tour_shared_tag, tour_program) or {
+		assert false, 'the wasm build refused a program the gates should admit: ${err.msg()}'
+		return
+	}
+	// A wasm module starts with the magic and a version word. A C file would
+	// not, so this also proves the wasm backend ran rather than the C one.
+	assert module.len > 8, 'the output is too short to be a wasm module'
+	assert module[0] == 0x00 && module[1] == 0x61 && module[2] == 0x73
+		&& module[3] == 0x6d, 'the output does not start with the wasm magic'
+
+	node := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run('tour', module, '_start')
+	// The host prints its own PROC_EXIT marker to stderr, which os.exec merges
+	// into the same stream, so it is stripped before the guest's lines are read.
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	exit_seen := out.contains('PROC_EXIT=7')
+	assert exit_seen, 'the guest did not report the exit code it was asked for: ${out}'
+	assert guest.len == tour_expected.len, 'expected ${tour_expected.len} lines, got ${guest.len}'
+	for i, want in tour_expected {
+		assert guest[i] == want, 'line ${i}: got `${guest[i]}`, want `${want}`'
+	}
+	assert code == 0, 'the host reported a non-zero exit: ${out}'
+}
+
+// test_tour_module_declares_the_wasi_import_it_prints_through checks the import
+// section, because a module that runs by accident on an empty host would hide a
+// missing fd_write. The string is present only if the compiler synthesised the
+// print path rather than leaving an unresolved external.
+fn test_tour_module_declares_the_wasi_import_it_prints_through() {
+	module := tour_compile_cached(tour_shared_tag, tour_program) or {
+		assert false, 'the wasm build refused the import probe: ${err.msg()}'
+		return
+	}
+	text := module.bytestr()
+	assert text.contains('wasi_snapshot_preview1'), 'no wasi namespace in the module'
+	assert text.contains('fd_write'), 'no fd_write import in the module'
+	assert text.contains('proc_exit'), 'no proc_exit import in the module'
+	assert text.contains('_start'), 'no _start export in the module'
+}
+
+// test_tour_float_is_refused_not_misanswered is the known gap, pinned. A
+// program that prints a float is not supposed to compile today: strconv's
+// formatter lives in f64_str.c.v, a C-backend file, so wasm has no body for it
+// and the SSA builder panics on an unregistered f64.str. This case exists so
+// that the day the gap is closed it fails and has to be rewritten, rather than
+// passing silently with a value nobody checked.
+fn test_tour_float_is_refused_not_misanswered() {
+	source := '
+fn main() {
+	f := 1.5
+	println("f=\${f}")
+}
+'
+	dir := os.join_path(tour_workspace(), 'float')
+	os.mkdir_all(dir) or { panic(err) }
+	src := os.join_path(dir, 'float.v')
+	os.write_file(src, source) or { panic(err) }
+	out := os.join_path(dir, 'float.c')
+	res := os.exec([tour_compiler(), '-gc', 'none', '-b', 'wasm', '-o', out, src])
+	assert res.exit_code != 0, 'a float program compiled, so the gap may be closed: ${res.output}'
+	assert res.output.contains('f64.str'), 'a float program failed for another reason: ${res.output}'
+}
+
+fn tour_check_value(name string, expected string) {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run(name, module, name)
+	assert code == 0, out
+	assert out.split_into_lines() == [expected], out
+}
+
+// Struct parameters and results use aggregate pointers and hidden sret slots.
+// Runtime values verify that both sides of each function boundary agree.
+fn test_tour_struct_parameter_lowers_as_the_pointer_it_is() {
+	tour_check_value('structparam', '3004')
+}
+
+// A struct return travels through a hidden sret pointer: the caller supplies
+// the slot and the function's own result type is void. That is what the
+// signature below describes, so the assertion is on the value rather than on
+// the build succeeding, because a return that arrived as garbage would compile
+// just as happily.
+fn test_tour_struct_return_lowers_through_the_sret_slot() {
+	tour_check_value('structret', '3004')
+}
+
+// An option return takes the same shape, because an option is a struct_t in SSA
+// with a leading `ok`. The value proves the payload survived the sret copy.
+fn test_tour_option_return_carries_its_payload() {
+	tour_check_value('optret', '42')
+}
+
+// crypto.rand reads entropy through WASI random_get. The host serves a fixed
+// sequence, so the assertion is on the exact bytes the guest received, and an
+// empty request must not reach the host at all.
+fn test_tour_crypto_rand_reads_through_wasi_random_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('randget', module, 'randget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['rand 1 2 3 4', 'rand empty ok'], out
+}
+
+fn test_tour_struct_primitive_pointer_field_roundtrips() {
+	tour_check_value('primitive_pointer', '42')
+}
+
+// os.args reads the command line through WASI args_sizes_get/args_get. The host
+// serves a fixed argv, so the assertion is on the exact strings and order the
+// guest received.
+fn test_tour_os_args_reads_through_wasi_args_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('argsget', module, 'argsget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['args 3', '0=guest', '1=alpha', '2=beta'], out
+}
+
+// os.environ and os.getenv read through WASI environ_sizes_get/environ_get. The
+// host serves a fixed environment, so the assertion is on the exact entries.
+fn test_tour_os_environ_reads_through_wasi_environ_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('envget', module, 'envget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['env FOO=bar', 'env NOPE=[]', 'env count=2'], out
+}
+
+// time reads the WASI clock through clock_time_get. The host serves fixed
+// nanosecond values, so each derived unit is asserted exactly.
+fn test_tour_time_reads_through_wasi_clock_time_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('clockget', module, 'clockget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['clock unix=1700000000', 'clock ticks=1700000000123',
+		'clock mono=42'], out
+}
+
+// time.sleep goes through poll_oneoff. The host validates the subscription the
+// guest wrote (clock type, id, relative timeout) instead of waiting, so a wrong
+// layout fails the test rather than passing with an accidental sleep.
+fn test_tour_time_sleep_calls_wasi_poll_oneoff() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('sleepget', module, 'sleepget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['sleep before', 'sleep after'], out
+}
+
+fn test_tour_fixed_float_is_refused_not_misanswered() {
+	source := 'fn main() {\n\tf := 1.5\n\tprintln("\${f:.2f}")\n}\n'
+	tour_compile('fixed_float', source) or {
+		assert err.msg().contains('wasm: unsupported external function'), err.msg()
+		assert err.msg().contains('v_f64_fixed'), err.msg()
+		return
+	}
+	assert false, 'fixed float formatting must be rejected until it is implemented'
+}
+
+const tour_values_program = '
+import crypto.rand
+import os
+import time
+
+struct ParameterPoint {
+	x int
+	y int
+}
+
+fn use(p ParameterPoint) int {
+	return p.x * 100 + p.y
+}
+
+@[export: "structparam"]
+fn structparam() {
+	q := ParameterPoint{
+		x: 30
+		y: 4
+	}
+	println(use(q).str())
+}
+
+struct ReturnedPoint {
+	x int
+	y int
+}
+
+fn mk() ReturnedPoint {
+	return ReturnedPoint{
+		x: 30
+		y: 4
+	}
+}
+
+@[export: "structret"]
+fn structret() {
+	p := mk()
+	println((p.x * 100 + p.y).str())
+}
+
+fn get() ?int {
+	return 42
+}
+
+@[export: "optret"]
+fn optret() {
+	if v := get() {
+		println(v.str())
+	}
+}
+
+struct Reading {
+	value &int
+}
+@[export: "primitive_pointer"]
+fn primitive_pointer() {
+	value := 42
+	reading := Reading{value: &value}
+	println(*reading.value)
+}
+
+@[export: "fold_print"]
+fn fold_print() {
+	r := "ab".repeat(3)
+	println("fold repeat=\${r}")
+	r0 := "ab".repeat(0)
+	println("fold repeat0=\${r0}")
+	a := [1, 2, 3]
+	println("fold array=\${a}")
+	b := [true, false]
+	println("fold bools=\${b}")
+	s := "a,b,c".split(",")
+	println("fold split=\${s}")
+	if idx := "hello".index("ll") {
+		println("fold index=\${idx}")
+	}
+	iopt := "hello".index("zz")
+	println("fold indexopt=\${iopt}")
+}
+
+@[export: "randget"]
+fn randget() {
+	mut b := []u8{len: 4}
+	crypto.rand.read(mut b) or {
+		println("rand error")
+		return
+	}
+	println("rand \${b[0]} \${b[1]} \${b[2]} \${b[3]}")
+	mut empty := []u8{}
+	crypto.rand.read(mut empty) or {
+		println("rand empty error")
+		return
+	}
+	println("rand empty ok")
+}
+
+@[export: "argsget"]
+fn argsget() {
+	println("args \${os.args.len}")
+	for i, a in os.args {
+		println("\${i}=\${a}")
+	}
+}
+
+@[export: "envget"]
+fn envget() {
+	foo := os.getenv("FOO")
+	println("env FOO=\${foo}")
+	missing := os.getenv("NOPE")
+	println("env NOPE=[\${missing}]")
+	envs := os.environ()
+	println("env count=\${envs.len}")
+}
+
+@[export: "clockget"]
+fn clockget() {
+	println("clock unix=\${time.unix_now()}")
+	println("clock ticks=\${time.ticks()}")
+	println("clock mono=\${time.sys_mono_now()}")
+}
+
+@[export: "sleepget"]
+fn sleepget() {
+	println("sleep before")
+	time.sleep(time.Duration(5_000_000))
+	println("sleep after")
+}
+
+fn main() {}
+'
+
+const fold_print_expected = [
+	'fold repeat=ababab',
+	'fold repeat0=',
+	'fold array=[1, 2, 3]',
+	'fold bools=[true, false]',
+	"fold split=['a', 'b', 'c']",
+	'fold index=2',
+	'fold indexopt=Option(none)',
+]
+
+fn test_fold_print_wasm_matches_native_text() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or {
+		assert false, 'the wasm build refused a folded print program: ${err.msg()}'
+		return
+	}
+	assert module.len > 8, 'the output is too short to be a wasm module'
+	assert module[0] == 0x00 && module[1] == 0x61 && module[2] == 0x73
+		&& module[3] == 0x6d, 'the output does not start with the wasm magic'
+
+	node := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run('fold_print', module, 'fold_print')
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest.len == fold_print_expected.len, 'expected ${fold_print_expected.len} lines, got ${guest.len}: ${out}'
+	for i, want in fold_print_expected {
+		assert guest[i] == want, 'line ${i}: got `${guest[i]}`, want `${want}`'
+	}
+	assert code == 0, 'the host reported a non-zero exit: ${out}'
+}
+
+fn test_shared_array_text_requires_runtime_formatting() {
+	template := $embed_file('../testdata/wasm_shared_array_text.vv').to_string()
+	for i, print_expr in ['println("\${values}")', 'println(values.str())'] {
+		source := template.replace_once('// mutation', 'ArrayTextInts(values).change()').replace_once('// print',
+			print_expr)
+		tour_compile('shared_array_text_${i}', source) or {
+			assert err.msg().contains('error: the V wasm backend does not support runtime value formatting yet'), err.msg()
+			assert !err.msg().contains('panic'), err.msg()
+			continue
+		}
+		assert false, 'shared array text unexpectedly compiled; check that runtime formatting supports [9, 2]'
+	}
+}
+
+// os reads stdin through the WASI fd_read import. The host serves a fixed
+// input, and each reader must consume exactly its own part of it: the line
+// reader stops after the first newline, and the raw reader takes the rest.
+fn test_tour_os_stdin_reads_through_fd_read() {
+	source := '
+import os
+
+fn main() {
+	line := os.get_raw_line()
+	println("line=[" + line.trim_right("\\n") + "]")
+	rest := os.get_raw_stdin()
+	println("rest=[" + rest.bytestr().trim_right("\\n") + "]")
+}
+'
+	module := tour_compile('stdin', source) or {
+		assert false, 'the wasm build refused os stdin: ${err.msg()}'
+		return
+	}
+	_ := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run_with_args('stdin', module, '_start', ['hello\nworld\n'])
+	assert code == 0, out
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest == ['line=[hello]', 'rest=[world]'], out
+}

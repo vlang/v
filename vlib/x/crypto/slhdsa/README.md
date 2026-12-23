@@ -2,7 +2,7 @@
 Experimental module of NIST FIPS-205 Stateless Hash-Based Digital Signature Standard (SLH-DSA) in V
 
 ## About
-SLH-DSA was a quantum resistent cryptographic digital signature standard that was approved and publicly published by NIST at August, 2024. Its availables on [NIST FIPS 205](https://csrc.nist.gov/pubs/fips/205/final). <br>
+SLH-DSA was a quantum resistant cryptographic digital signature standard that was approved and publicly published by NIST at August, 2024. Its availables on [NIST FIPS 205](https://csrc.nist.gov/pubs/fips/205/final). <br>
 SLH-DSA allow builds relatively big signaturue size with small key (`16 - 32` bytes key).
 The signatures range from `±8K - ±50K` depending on the type chosen.
 
@@ -12,6 +12,21 @@ The signatures range from `±8K - ±50K` depending on the type chosen.
 > So, make sure, you have required version of OpenSSL library installed. For simple guides how
 > to build and install latest OpenSSL library on unix-like box, 
 > see [install-latest-ssl.md](https://github.com/vlang/v/blob/master/vlib/x/crypto/slhdsa/install-latest-ssl.md)
+
+## OpenSSL dependency
+
+OpenSSL 3.5 or newer is a required dependency, including when a program only imports this
+module. Install its development headers and the `libcrypto` library before compiling.
+The `has_modern_openssl` condition skips this module's tests when that dependency is absent;
+it does not make OpenSSL optional for programs importing `x.crypto.slhdsa`.
+
+### Windows installations
+
+The module searches `C:/Program Files/OpenSSL-Win64` and `C:/Program Files/OpenSSL`.
+Its include and library flags quote these paths so the space in `Program Files` stays
+within one compiler argument. If you add custom `-I` or `-L` flags for another
+installation, quote paths containing spaces too. Install OpenSSL 3.5 or newer,
+including its headers and libraries, before building this module.
 
 ## Basic
 SLH-DSA signature scheme is constructed using other hash-based signature schemes as components. 

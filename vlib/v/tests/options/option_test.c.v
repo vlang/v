@@ -1,4 +1,3 @@
-// TODO: remove this after the deprecation period for `?Type` representing both Result and Option passes.
 fn opt_err_with_code(code int) !string {
 	return error_with_code('hi', code)
 }
@@ -159,7 +158,7 @@ fn test_or_return() {
 	if _ := or_return_none() {
 		assert false
 	} else {
-		assert err.msg().len == 0
+		assert or_return_none() == none
 	}
 }
 
@@ -378,6 +377,11 @@ fn foo2() ?int {
 fn test_return_or() {
 	x := foo2() or { return }
 	assert x == 0
+}
+
+// V declares `struct stat` itself for the other targets; on Windows it comes from the header.
+$if windows {
+	#include <sys/stat.h>
 }
 
 // For issue #16058: cgen error: exists spaces in the name of the ?&C.struct

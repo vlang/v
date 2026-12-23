@@ -5,10 +5,10 @@ module os
 #include <android/native_activity.h>
 
 pub enum AssetMode {
-	buffer    = C.AASSET_MODE_BUFFER    // Caller plans to ask for a read-only buffer with all data.
-	random    = C.AASSET_MODE_RANDOM    // Read chunks, and seek forward and backward.
+	buffer    = C.AASSET_MODE_BUFFER // Caller plans to ask for a read-only buffer with all data.
+	random    = C.AASSET_MODE_RANDOM // Read chunks, and seek forward and backward.
 	streaming = C.AASSET_MODE_STREAMING // Read sequentially, with an occasional forward seek.
-	unknown   = C.AASSET_MODE_UNKNOWN   // No specific information about how data will be accessed.
+	unknown   = C.AASSET_MODE_UNKNOWN // No specific information about how data will be accessed.
 }
 
 // See https://developer.android.com/ndk/reference/struct/a-native-activity for more info.
@@ -71,11 +71,11 @@ pub fn (a &Asset) get_length_64() i64 {
 	return C.AAsset_getLength64(a)
 }
 
-fn C.AAsset_read(&C.AAsset, voidptr, usize) i32
+fn C.AAsset_read(&C.AAsset, voidptr, uint) i32
 
 // read attempts to read 'count' bytes of data from the current offset.
 // read returns the number of bytes read, zero on EOF, or < 0 on error.
-pub fn (a &Asset) read(buffer voidptr, count usize) int {
+pub fn (a &Asset) read(buffer voidptr, count uint) int {
 	return C.AAsset_read(a, buffer, count)
 }
 
@@ -99,7 +99,7 @@ pub fn read_apk_asset(path string) ![]u8 {
 		len := asset.get_length()
 		buf := []u8{len: len}
 		for {
-			if asset.read(buf.data, usize(len)) > 0 {
+			if asset.read(buf.data, uint(len)) > 0 {
 				break
 			}
 		}

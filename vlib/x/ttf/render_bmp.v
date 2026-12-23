@@ -61,14 +61,12 @@ pub fn (mut bmp BitMap) clear() {
 
 // trf_txt returns the transform matrix applied to the text.
 pub fn (bmp &BitMap) trf_txt(p &Point) (int, int) {
-	return int(p.x * bmp.tr_matrix[0] + p.y * bmp.tr_matrix[3] + bmp.tr_matrix[6]), int(
-		p.x * bmp.tr_matrix[1] + p.y * bmp.tr_matrix[4] + bmp.tr_matrix[7])
+	return int(p.x * bmp.tr_matrix[0] + p.y * bmp.tr_matrix[3] + bmp.tr_matrix[6]), int(p.x * bmp.tr_matrix[1] + p.y * bmp.tr_matrix[4] + bmp.tr_matrix[7])
 }
 
 // trf_ch returns the transform matrix applied to the char.
 pub fn (bmp &BitMap) trf_ch(p &Point) (int, int) {
-	return int(p.x * bmp.ch_matrix[0] + p.y * bmp.ch_matrix[3] + bmp.ch_matrix[6]), int(
-		p.x * bmp.ch_matrix[1] + p.y * bmp.ch_matrix[4] + bmp.ch_matrix[7])
+	return int(p.x * bmp.ch_matrix[0] + p.y * bmp.ch_matrix[3] + bmp.ch_matrix[6]), int(p.x * bmp.ch_matrix[1] + p.y * bmp.ch_matrix[4] + bmp.ch_matrix[7])
 }
 
 // set_pos sets the draw position in the buffer.
@@ -102,15 +100,17 @@ pub fn (mut bmp BitMap) init_filler() {
 	// dprintln("Init filler: ${bmp.filler.len} rows")
 }
 
-// clear_filler clears the internal `filler` buffer.
+// clear_filler initializes the internal `filler` buffer if needed, then clears it.
 pub fn (mut bmp BitMap) clear_filler() {
+	bmp.init_filler()
 	for i in 0 .. bmp.height {
 		bmp.filler[i].clear()
 	}
 }
 
-// exec_filler plots the pixels of the `BitMap` to the internal buffer.
+// exec_filler plots the pixels of the `BitMap`, initializing missing filler rows if needed.
 pub fn (mut bmp BitMap) exec_filler() {
+	bmp.init_filler()
 	for y in 0 .. bmp.height {
 		if bmp.filler[y].len > 0 {
 			bmp.filler[y].sort()

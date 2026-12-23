@@ -7,14 +7,17 @@ enum Enum8 as u8 {
 	a = 1
 	b
 }
+
 enum Enum16 as u16 {
 	a = 1
 	b
 }
+
 enum Enum32 as u32 {
 	a = 1
 	b
 }
+
 enum Enum64 as u64 {
 	a = 1
 	b
@@ -80,4 +83,24 @@ fn test_check_map_with_enum_key_64() {
 	dump(m[.b])
 	assert m[.a] == 'a'
 	assert m[.b] == 'b'
+}
+
+enum Foo {
+	a
+	b
+	c
+}
+
+fn foo(n int, m ...map[Foo]int) {
+	println(m)
+	assert m.len == 2
+	assert '${m}' == '[{a: 1}, {b: 2}]'
+}
+
+fn test_vargs_with_enum_value() {
+	foo(1, {
+		.a: 1
+	}, {
+		.b: 2
+	})
 }

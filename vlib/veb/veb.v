@@ -25,14 +25,32 @@ pub fn no_result() Result {
 	return Result{}
 }
 
+// RouteHandler erases only the receiver and context pointers. The callback generated
+// beside each route restores their types before invoking its reflected method.
+type RouteHandler = fn (voidptr, voidptr, []string)
+
 struct Route {
-	methods []http.Method
-	path    string
-	words   []string
-	host    string
+	methods         []http.Method
+	path            string
+	words           []string
+	host            string
+	parameter_names []string
+	parameter_kinds []ParamKind
+	handler         RouteHandler = unsafe { nil }
 mut:
 	middlewares       []RouteMiddleware
 	after_middlewares []RouteMiddleware
+}
+
+// ParamKind is the declared type of one handler parameter beyond the context,
+// recorded so the dispatcher can reject a value that cannot fill it instead
+// of coercing it to a zero. Only the types route parameters support are
+// distinguished; anything else rides through unchecked.
+enum ParamKind {
+	string_
+	integer
+	boolean
+	other
 }
 
 fn route_path_words(path string) []string {
@@ -42,34 +60,87 @@ fn route_path_words(path string) []string {
 	return path.split('/').filter(it != '')
 }
 
+// Parse and assemble route metadata once, outside controller specializations.
+fn insert_route_metadata(mut routes map[string]Route, name string, attrs []string, parameter_names []string, parameter_kinds []ParamKind, handler RouteHandler) ! {
+	http_methods, route_path, host := parse_attrs(name, attrs) or {
+		return error('error parsing method attributes: ${err}')
+	}
+	routes[name] = Route{
+		methods:         http_methods
+		path:            route_path
+		words:           route_path_words(route_path)
+		host:            host
+		parameter_names: parameter_names
+		parameter_kinds: parameter_kinds
+		handler:         handler
+	}
+}
+
 // Generate route structs for an app
 fn generate_routes[A, X](app &A) !map[string]Route {
-	// Parsing methods attributes
 	mut routes := map[string]Route{}
 	$for method in A.methods {
-		$if method.return_type is Result {
-			http_methods, route_path, host := parse_attrs(method.name, method.attrs) or {
-				return error('error parsing method attributes: ${err}')
+		$if method.return_type is Result || method.return_type is !Result {
+			mut parameter_names := []string{}
+			$if method.args.len > 1 {
+				for param in method.args[1..] {
+					parameter_names << param.name
+				}
 			}
-
-			mut route := Route{
-				methods: http_methods
-				path:    route_path
-				words:   route_path_words(route_path)
-				host:    host
+			// The kinds ride alongside the names by index. A nested `$for` over a
+			// sliced `method.args` unrolls to nothing, so this walks the full
+			// `method.params` instead and drops index 0, the request context,
+			// which the dispatcher passes separately.
+			mut parameter_kinds := []ParamKind{}
+			$for param in method.params {
+				$if param.typ is string {
+					parameter_kinds << .string_
+				} $else $if param.typ is int {
+					parameter_kinds << .integer
+				} $else $if param.typ is bool {
+					parameter_kinds << .boolean
+				} $else {
+					parameter_kinds << .other
+				}
 			}
-
-			$if A is MiddlewareApp {
-				route.middlewares = app_route_handlers(app, route_path)
-				route.after_middlewares = app_route_handlers_after(app, route_path)
+			if parameter_kinds.len > 0 {
+				parameter_kinds = parameter_kinds[1..]
 			}
-
-			routes[method.name] = route
+			handler := fn [method] [A, X](app_ptr voidptr, context_ptr voidptr, args []string) {
+				// Dispatch passes the same A and X used to generate this route table.
+				mut app := unsafe { &A(app_ptr) }
+				mut user_context := unsafe { &X(context_ptr) }
+				$if method.return_type is Result {
+					$if method.args.len > 1 {
+						app.$method(mut user_context, ...args)
+					} $else {
+						app.$method(mut user_context)
+					}
+				} $else $if method.return_type is !Result {
+					// A returned error becomes a JSON envelope through error_with.
+					$if method.args.len > 1 {
+						app.$method(mut user_context, ...args) or {
+							user_context.error_with(err)
+						}
+					} $else {
+						app.$method(mut user_context) or { user_context.error_with(err) }
+					}
+				}
+			}
+			insert_route_metadata(mut routes, method.name, route_attrs_strings(method.attributes), parameter_names, parameter_kinds, handler)!
 		} $else {
 			// If we have route attributes, but the wrong return type, return an error
-			if has_route_attributes(method.attrs) {
-				return error('method `${method.name}` at `${method.location}` has route attributes but invalid return type. Handler methods must return `veb.Result`, not `!veb.Result` or other types')
+			if has_route_attributes(route_attrs_strings(method.attributes)) {
+				return error('method `${method.name}` at `${method.location}` has route attributes but invalid return type. Handler methods must return `veb.Result` or `!veb.Result`')
 			}
+		}
+	}
+	$if A is MiddlewareApp {
+		for name, initial in routes {
+			mut route := initial
+			route.middlewares = app_route_handlers(app, route.path)
+			route.after_middlewares = app_route_handlers_after(app, route.path)
+			routes[name] = route
 		}
 	}
 	return routes
@@ -86,6 +157,31 @@ struct SslRequestParams {
 	routes                    &map[string]Route
 	benchmark_page_generation bool
 	max_request_buffer_size   int
+	max_request_body_size     int
+	read_header_timeout       time.Duration = http.default_http1_request_head_timeout
+}
+
+// render_request dispatches one request without starting a listener and returns
+// the completed base context. Read the response from `ctx.res`; fields added to
+// the application's context type are only available inside its handlers.
+// Static file responses retain `return_type` and `return_file`, as on the server.
+// X must embed veb.Context. Context, route, and controller configuration errors
+// are returned to the caller.
+pub fn render_request[A, X](mut app A, req http.Request) !&Context {
+	$if X !is veb.Context {
+		$for field in X.fields {
+			$if field.name == 'Context' && field.is_embed {
+				routes := generate_routes[A, X](app)!
+				controllers_sorted := check_duplicate_routes_in_controllers[A](app, routes)!
+				params := RequestParams{
+					controllers_sorted: controllers_sorted
+					routes:             &routes
+				}
+				return handle_request_and_route[A, X](mut app, req, -1, params)
+			}
+		}
+	}
+	return error('the application context type must embed veb.Context')
 }
 
 fn ssl_enabled(params RunParams) bool {
@@ -103,6 +199,10 @@ fn startup_host(params RunParams) string {
 	if params.host == '' {
 		return 'localhost'
 	}
+	// Bracket a bare IPv6 literal so the startup URL is valid (e.g. `[::1]`).
+	if params.host.contains(':') && !params.host.starts_with('[') {
+		return '[${params.host}]'
+	}
 	return params.host
 }
 
@@ -113,21 +213,92 @@ fn listen_addr(params RunParams) string {
 	return '${params.host}:${params.port}'
 }
 
-fn read_request_from_buffered_reader(mut reader io.BufferedReader) !http.Request {
+// request_read_error_response returns the response for a request that
+// `read_request_from_buffered_reader` could not read.
+fn request_read_error_response(err IError) http.Response {
+	if err is http.HeaderLimitError || err is http.RequestHeaderLimitError {
+		return http_431
+	}
+	if err is RequestBodyLimitError {
+		return http_413_close
+	}
+	return http_400
+}
+
+// RequestBodyLimitError is the error for a request whose body has more than
+// `RunParams.max_request_body_size` bytes.
+struct RequestBodyLimitError {
+	Error
+}
+
+// Keep framing values from controlling temporary allocation sizes.
+const request_body_read_buffer_size = 4096
+
+// msg returns the description of the error.
+fn (err RequestBodyLimitError) msg() string {
+	return 'the request body is too large'
+}
+
+// read_request_from_buffered_reader reads one request. It returns a `RequestBodyLimitError`
+// for a body of more than `max_request_body_size` bytes (0 means no limit), and does not
+// read the rest of that body.
+fn read_request_from_buffered_reader(mut reader io.BufferedReader, max_request_body_size int) !http.Request {
 	mut req := http.parse_request_head(mut reader)!
+	return read_request_body_from_buffered_reader(mut reader, mut req, max_request_body_size)
+}
+
+fn read_request_from_buffered_reader_with_timeout(mut reader io.BufferedReader, max_request_body_size int, mut conn http.RequestReadDeadlineSetter, read_header_timeout time.Duration) !http.Request {
+	mut req := http.parse_request_head_with_timeout(mut reader, mut conn, read_header_timeout)!
+	return read_request_body_from_buffered_reader(mut reader, mut req, max_request_body_size)
+}
+
+fn read_request_body_from_buffered_reader(mut reader io.BufferedReader, mut req http.Request, max_request_body_size int) !http.Request {
+	length_values := req.header.values(.content_length)
+	if length_values.len > 0 && req.header.contains(.transfer_encoding) {
+		return error('conflicting request body framing')
+	}
+	mut content_length_i := 0
+	for i, value in length_values {
+		length := parse_request_content_length(value)!
+		if i > 0 && length != content_length_i {
+			return error('conflicting content lengths')
+		}
+		content_length_i = length
+	}
 	if transfer_encoding_is_chunked(req.header) {
-		req.data = read_chunked_request_body(mut reader)!
+		req.data = read_chunked_request_body(mut reader, max_request_body_size)!
 		return req
 	}
-	content_length := req.header.get(.content_length) or { '0' }
-	content_length_i := content_length.int()
 	if content_length_i <= 0 {
 		return req
 	}
-	mut body := []u8{len: content_length_i}
-	read_exact_bytes(mut reader, mut body)!
-	req.data = body.bytestr()
+	if max_request_body_size > 0 && content_length_i > max_request_body_size {
+		return RequestBodyLimitError{}
+	}
+	mut body := strings.new_builder(0)
+	mut read_buffer := []u8{}
+	read_request_body_bytes(mut reader, content_length_i, mut body, mut read_buffer)!
+	req.data = body.str()
 	return req
+}
+
+// parse_request_content_length rejects prefixes, signs, junk, and integer overflow.
+fn parse_request_content_length(value string) !int {
+	if value.len == 0 {
+		return error('invalid content length')
+	}
+	mut length := 0
+	for byte in value {
+		if byte < `0` || byte > `9` {
+			return error('invalid content length')
+		}
+		digit := int(byte - `0`)
+		if length > (max_int - digit) / 10 {
+			return error('content length too large')
+		}
+		length = length * 10 + digit
+	}
+	return length
 }
 
 fn transfer_encoding_is_chunked(header http.Header) bool {
@@ -140,8 +311,9 @@ fn transfer_encoding_is_chunked(header http.Header) bool {
 	return false
 }
 
-fn read_chunked_request_body(mut reader io.BufferedReader) !string {
+fn read_chunked_request_body(mut reader io.BufferedReader, max_request_body_size int) !string {
 	mut sb := strings.new_builder(1024)
+	mut read_buffer := []u8{}
 	for {
 		mut chunk_size_line := reader.read_line()!
 		if semicolon_idx := chunk_size_line.index(';') {
@@ -150,6 +322,12 @@ fn read_chunked_request_body(mut reader io.BufferedReader) !string {
 		chunk_size_line = chunk_size_line.trim_space()
 		if chunk_size_line.len == 0 {
 			return error('invalid chunk size line')
+		}
+		for byte in chunk_size_line {
+			if !((byte >= `0` && byte <= `9`) || (byte >= `a` && byte <= `f`)
+				|| (byte >= `A` && byte <= `F`)) {
+				return error('invalid chunk size line')
+			}
 		}
 		chunk_size_u64 := strconv.parse_uint(chunk_size_line, 16, 64) or {
 			return error('invalid chunk size line')
@@ -166,9 +344,18 @@ fn read_chunked_request_body(mut reader io.BufferedReader) !string {
 				}
 			}
 		}
-		mut chunk := []u8{len: chunk_size}
-		read_exact_bytes(mut reader, mut chunk)!
-		sb.write(chunk)!
+		if max_request_body_size > 0 {
+			if sb.len > max_request_body_size {
+				return RequestBodyLimitError{}
+			}
+			if chunk_size > max_request_body_size - sb.len {
+				return RequestBodyLimitError{}
+			}
+		}
+		if chunk_size > max_int - sb.len {
+			return error('chunked request body is too large')
+		}
+		read_request_body_bytes(mut reader, chunk_size, mut sb, mut read_buffer)!
 		mut delimiter := []u8{len: 2}
 		read_exact_bytes(mut reader, mut delimiter)!
 		if delimiter[0] != `\r` || delimiter[1] != `\n` {
@@ -178,15 +365,54 @@ fn read_chunked_request_body(mut reader io.BufferedReader) !string {
 	return error('invalid chunked body')
 }
 
-fn read_exact_bytes(mut reader io.BufferedReader, mut buf []u8) ! {
-	mut offset := 0
-	for offset < buf.len {
-		offset += reader.read(mut buf[offset..])!
+fn read_request_body_bytes(mut reader io.Reader, body_length int, mut body strings.Builder, mut buffer []u8) ! {
+	if body_length <= 0 {
+		return
+	}
+	buffer_length := if body_length < request_body_read_buffer_size {
+		body_length
+	} else {
+		request_body_read_buffer_size
+	}
+	if buffer.len < buffer_length {
+		buffer = []u8{len: buffer_length}
+	}
+	mut remaining := body_length
+	for remaining > 0 {
+		read_length := if remaining < buffer.len { remaining } else { buffer.len }
+		read_exact_bytes(mut reader, mut buffer[..read_length])!
+		body.write(buffer[..read_length])!
+		remaining -= read_length
 	}
 }
 
-fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams) ?&Context {
+fn read_exact_bytes(mut reader io.Reader, mut buf []u8) ! {
+	mut offset := 0
+	for offset < buf.len {
+		n := reader.read(mut buf[offset..]) or {
+			if err is io.Eof {
+				return error('unexpected end of request body')
+			}
+			return err
+		}
+		if n <= 0 {
+			return error('unexpected end of request body')
+		}
+		offset += n
+	}
+}
+
+fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover ?&TlsTakeover) ?&Context {
 	mut global_app := unsafe { &A(params.global_app) }
+	$if A is RequestActivityApp {
+		global_app.before_handle_request(req)
+	}
+	defer {
+		$if A is RequestActivityApp {
+			global_app.after_handle_request(req)
+		}
+	}
+
 	page_gen_start := time.ticks()
 	mut url := urllib.parse(req.url) or {
 		eprintln('[veb] error parsing path "${req.url}": ${err}')
@@ -205,6 +431,7 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams) ?&Contex
 		query:          query
 		form:           form
 		files:          files
+		tls_takeover:   takeover
 	}
 	ctx.client_wants_to_close = request_has_connection_close(req)
 	mut user_context := X{
@@ -212,26 +439,22 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams) ?&Contex
 	}
 	$if A is StaticApp {
 		ctx.custom_mime_types_ref = unsafe { &global_app.static_mime_types }
-		if serve_if_static[X](static_handler_config(global_app.static_files,
-			global_app.static_mime_types, global_app.static_hosts, global_app.static_prefixes,
-			global_app.enable_static_gzip, global_app.enable_static_zstd,
-			global_app.enable_static_compression, global_app.static_compression_max_size,
-			global_app.static_compression_mime_types, global_app.enable_markdown_negotiation), mut
-			user_context, url, host)
-		{
-			// Preserve the handled context on the heap before the stack-local user context goes away.
-			ctx.preserve_for_response_writer(user_context.Context)
-			return ctx
-		}
 	}
+	// Match controller paths first, unless the main app serves this path
+	// statically: app static files take precedence over controllers, and are
+	// served from dispatch_route below, after the global middleware runs.
 	$if A is ControllerInterface {
-		if completed_context := handle_controllers[X](params.controllers_sorted, ctx, mut url, host) {
-			return completed_context
+		if !app_serves_static_file(global_app, req.header.get(.accept) or { '' }, url.path,
+			host) {
+			if completed_context := handle_controllers[X](params.controllers_sorted, ctx, mut url,
+				host) {
+				return completed_context
+			}
 		}
 	}
 	handle_route[A, X](mut global_app, mut user_context, url, host, params.routes)
 	// Preserve the handled context on the heap before the stack-local user context goes away.
-	ctx.preserve_for_response_writer(user_context.Context)
+	ctx.preserve_for_response_writer(mut user_context.Context)
 	return ctx
 }
 
@@ -283,7 +506,7 @@ fn ascii_eq_ignore_case(a string, b string) bool {
 	return true
 }
 
-fn should_close_connection(req http.Request, resp http.Response, client_wants_to_close bool) bool {
+fn should_close_connection(req &http.Request, resp &http.Response, client_wants_to_close bool) bool {
 	if client_wants_to_close {
 		return true
 	}
@@ -316,58 +539,121 @@ mut:
 	before_request()
 }
 
+interface HasTeardownOnContext {
+mut:
+	teardown_request()
+}
+
+// Providers read live app configuration, including middleware added by a handler.
+// Only these small adapters depend on the controller type.
+struct RouteDispatch {
+	app voidptr
+mut:
+	global_handlers       fn (voidptr) []voidptr                         = unsafe { nil }
+	global_handlers_after fn (voidptr) []voidptr                         = unsafe { nil }
+	serve_static          fn (voidptr, voidptr, urllib.URL, string) bool = unsafe { nil }
+}
+
 fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string, routes &map[string]Route) {
+	mut dispatch := RouteDispatch{ app: voidptr(&app) }
+	$if A is MiddlewareApp {
+		dispatch.global_handlers = fn [A](app_ptr voidptr) []voidptr {
+			// The provider is installed only for the concrete app passed to dispatch.
+			return app_global_handlers(unsafe { &A(app_ptr) })
+		}
+		dispatch.global_handlers_after = fn [A](app_ptr voidptr) []voidptr {
+			return app_global_handlers_after(unsafe { &A(app_ptr) })
+		}
+	}
+	$if A is StaticApp {
+		dispatch.serve_static = fn [A, X](app_ptr voidptr, context_ptr voidptr, url urllib.URL, host string) bool {
+			// Both pointers retain the types used by this controller's route table.
+			app := unsafe { &A(app_ptr) }
+			mut user_context := unsafe { &X(context_ptr) }
+			sh := static_handler_config(app.static_files, app.static_mime_types,
+				app.static_hosts, app.static_prefixes, app.enable_static_gzip,
+				app.enable_static_zstd, app.enable_static_compression,
+				app.static_compression_max_size, app.static_compression_mime_types,
+				app.enable_markdown_negotiation)
+			return serve_static_route[X](sh, mut user_context, url, host)
+		}
+	}
+
+	// An app declares the peers veb may believe forwarding headers from with a
+	// `trusted_proxies` field; copy it into the request context where `ip()`
+	// reads it. This is comptime-unrolled like the middleware lookup below, so
+	// an app without the field compiles to nothing here.
+	$if A is $struct {
+		$for field in A.fields {
+			$if field.name == 'trusted_proxies' {
+				user_context.Context.trusted_proxies = app.$(field.name)
+			}
+		}
+	}
+
+	dispatch_route[X](mut user_context, url, host, routes, dispatch)
+}
+
+// Keep static serving reachable only when an app actually implements StaticApp.
+fn serve_static_route[X](sh StaticHandler, mut user_context X, url urllib.URL, host string) bool {
+	is_root_path := url.path.len == 0 || url.path == '/'
+	if is_root_path && !sh.enable_markdown_negotiation && sh.static_files['/'] == ''
+		&& sh.static_files['/index.html'] == '' && sh.static_files['/index.htm'] == '' {
+		return false
+	}
+	return serve_if_static[X](sh, mut user_context, url, host)
+}
+
+// dispatch_route shares request processing across controllers with the same context.
+// Route selection and argument preparation use metadata; only the selected
+// route's callback invokes a concrete controller method.
+fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &map[string]Route, dispatch RouteDispatch) {
 	mut route := Route{}
 	mut middleware_has_sent_response := false
 	mut not_found := false
-	mut variadic_route := Route{}
-	mut variadic_route_words := []string{}
-	mut variadic_method_name := ''
-	mut variadic_method_args := []string{}
+	// Set once the request enters the routed pipeline: veb's own livereload
+	// endpoints answer before that and must not run the application's teardown.
+	mut routed := false
 
+	// Defers run in reverse order, so the teardown below runs last: after the
+	// response is prepared and even when finalizing it panics. It is called by
+	// name, not from a lease or callback list: it is static and typed by context.
 	defer {
-		// execute middleware functions after veb is done and before the response is send
-		mut was_done := true
-		$if A is MiddlewareApp {
-			if !not_found && !middleware_has_sent_response {
-				// if the middleware doesn't send an alternate response, but only changes the
-				// response object we only have to check if the `done` was previously set to true
-				was_done = user_context.Context.done
-				// reset `done` so the middleware functions can return a different response
-				// 1 time only, since the `done` guard is still present in
-				// `Context.send_response_to_client`
-				user_context.Context.done = false
-
-				// no need to check the result of `validate_middleware`, since a response has to be sent
-				// anyhow. This function makes sure no further middleware is executed.
-				validate_middleware[X](mut user_context, app_global_handlers_after(app))
-				// skip route-specific after-middleware if global already sent a response
-				if !user_context.Context.done {
-					validate_middleware[X](mut user_context, get_handlers_for_method(route.after_middlewares,
-						user_context.Context.req.method))
-				}
-			}
+		if routed {
+			teardown_route[X](mut user_context, url.path)
 		}
-		// send only the headers, because if the response body is too big, TcpConn code will
-		// actually block, because it has to wait for the socket to become ready to write. veb
-		// will handle this case.
-		if !was_done && !user_context.Context.done && user_context.Context.takeover_mode == .none {
-			eprintln('[veb] handler for route "${url.path}" does not send any data!')
-			// send response anyway so the connection won't block
-			// fast_send_resp_header(mut user_context.conn, user_context.res) or {}
-		} else if user_context.Context.takeover_mode == .none {
-			// fast_send_resp_header(mut user_context.conn, user_context.res) or {}
-		}
-		// Context.takeover_mode is set, so the user must send a response.
 	}
-
-	is_root_path := url.path.len == 0 || url.path == '/'
+	defer {
+		// A panicking handler must not take the server down with it. Nothing between
+		// here and the accept loop recovers, so without this the process exits.
+		// `recover()` only stops the panic when called directly in a defer block, and
+		// V does not allow `return` in one, so recovery prepares its response here and
+		// skips the after-middleware through the else branch.
+		if msg := recover() {
+			handle_route_panic[X](mut user_context, url.path, msg)
+		} else {
+			finish_route[X](dispatch, mut user_context, route, url.path, not_found,
+				middleware_has_sent_response)
+		}
+		// Free the handler slots a throttle took for this request on every way
+		// out, including the 404 and refusing-middleware paths that skip the
+		// after-middleware above.
+		if user_context.Context.throttle_leases.len > 0 {
+			user_context.Context.release_throttle_leases()
+		}
+	}
 
 	$if veb_livereload ? {
 		if url.path.starts_with('/veb_livereload/') {
-			if url.path.ends_with('current') {
-				user_context.handle_veb_livereload_current()
+			if url.path.ends_with('/events') {
+				user_context.handle_veb_livereload_events()
 				return
+			}
+			$if veb_livereload_polling ? {
+				if url.path.ends_with('current') {
+					user_context.handle_veb_livereload_current()
+					return
+				}
 			}
 			if url.path.ends_with('script.js') {
 				user_context.handle_veb_livereload_script()
@@ -377,6 +663,7 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 	}
 
 	// first execute before_request
+	routed = true
 	$if X is HasBeforeRequestOnContext {
 		user_context.before_request()
 	}
@@ -389,28 +676,16 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 	}
 
 	// then execute global middleware functions
-	$if A is MiddlewareApp {
-		if validate_middleware[X](mut user_context, app_global_handlers(app)) == false {
+	if dispatch.global_handlers != nil {
+		if validate_middleware[X](mut user_context, dispatch.global_handlers(dispatch.app)) == false {
 			middleware_has_sent_response = true
 			return
 		}
 	}
 
-	$if A is StaticApp {
-		should_check_static := !is_root_path || app.enable_markdown_negotiation
-			|| app.static_files['/'] != '' || app.static_files['/index.html'] != ''
-			|| app.static_files['/index.htm'] != ''
-		if should_check_static {
-			if serve_if_static[X](static_handler_config(app.static_files, app.static_mime_types,
-				app.static_hosts, app.static_prefixes, app.enable_static_gzip,
-				app.enable_static_zstd, app.enable_static_compression,
-				app.static_compression_max_size, app.static_compression_mime_types,
-				app.enable_markdown_negotiation), mut user_context, url, host)
-			{
-				// successfully served a static file
-				return
-			}
-		}
+	if dispatch.serve_static != nil
+		&& dispatch.serve_static(dispatch.app, voidptr(&user_context), url, host) {
+		return
 	}
 	$if trace_prealloc ? {
 		unsafe { prealloc_scope_checkpoint(c'veb route static checked') }
@@ -419,222 +694,72 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 		unsafe { prealloc_scope_checkpoint(c'veb before route match') }
 	}
 
-	if is_root_path {
-		$for method in A.methods {
-			$if method.name == 'index' && method.return_type is Result {
-				route = (*routes)[method.name] or {
-					eprintln('[veb] parsed attributes for the `${method.name}` are not found, skipping...')
-					Route{}
-				}
-				if user_context.Context.req.method in route.methods
-					&& (route.host == '' || route.host == host)
-					&& (route.path == '/' || route.path == '/index') {
-					$if A is MiddlewareApp {
-						if validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
-							user_context.Context.req.method)) == false {
-							middleware_has_sent_response = true
-							return
-						}
-					}
-					can_have_data_args := user_context.Context.req.method == .post
-						|| user_context.Context.req.method == .get
-					if method.args.len > 1 && can_have_data_args {
-						mut args := []string{cap: method.args.len + 1}
-						data := if user_context.Context.req.method == .get {
-							user_context.Context.query
-						} else {
-							user_context.Context.form
-						}
-						for param in method.args[1..] {
-							args << data[param.name]
-						}
-						$if trace_prealloc ? {
-							unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
-						}
-						app.$method(mut user_context, ...args)
-						$if trace_prealloc ? {
-							unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
-						}
-					} else {
-						$if trace_prealloc ? {
-							unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
-						}
-						app.$method(mut user_context)
-						$if trace_prealloc ? {
-							unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
-						}
-					}
-					return
-				}
+	if matched := select_route(routes, url.path, host, user_context.Context.req.method) {
+		route = matched.route
+		if dispatch.global_handlers != nil {
+			if !validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
+				user_context.Context.req.method)) {
+				middleware_has_sent_response = true
+				return
 			}
 		}
-	}
-
-	url_words := route_path_words(url.path)
-	$if trace_prealloc ? {
-		unsafe { prealloc_scope_checkpoint(c'veb route words parsed') }
-	}
-
-	// Route matching and match route specific middleware as last step
-	$for method in A.methods {
-		$if method.return_type is Result {
-			route = (*routes)[method.name] or {
-				eprintln('[veb] parsed attributes for the `${method.name}` are not found, skipping...')
-				Route{}
+		mut args := matched.params
+		if matched.from_data {
+			// The query is parsed for every method, the body only for methods
+			// that can carry a form. Bind each method from what was parsed for
+			// it, so PUT/PATCH/DELETE handlers run like GET/POST ones.
+			data := if user_context.Context.req.method in methods_with_form {
+				user_context.Context.form
+			} else {
+				user_context.Context.query
 			}
-
-			// Skip if the HTTP request method does not match the attributes
-			if user_context.Context.req.method in route.methods {
-				// Used for route matching
-				route_words := route.words
-
-				// Skip if the host does not match or is empty
-				if route.host == '' || route.host == host {
-					can_have_data_args := user_context.Context.req.method == .post
-						|| user_context.Context.req.method == .get
-					// Route immediate matches first
-					// For example URL `/register` matches route `/:user`, but `fn register()`
-					// should be called first.
-					if !route.path.contains('/:') && url_words == route_words {
-						// We found a match
-						$if A is MiddlewareApp {
-							if validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
-								user_context.Context.req.method)) == false {
-								middleware_has_sent_response = true
-								return
-							}
-						}
-						if method.args.len > 1 && can_have_data_args {
-							// Populate method args with form or query values
-							mut args := []string{cap: method.args.len + 1}
-							data := if user_context.Context.req.method == .get {
-								user_context.Context.query
-							} else {
-								user_context.Context.form
-							}
-							for param in method.args[1..] {
-								args << data[param.name]
-							}
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
-							}
-							app.$method(mut user_context, ...args)
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
-							}
-						} else {
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
-							}
-							app.$method(mut user_context)
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
-							}
-						}
+			for i, name in route.parameter_names {
+				value := data[name]
+				if i < route.parameter_kinds.len {
+					msg := route_param_error(name, route.parameter_kinds[i], value)
+					if msg != '' {
+						user_context.request_error(msg)
 						return
 					}
-
-					if url_words.len == 0 && route_words.len == 1 && route_words[0] == 'index'
-						&& method.name == 'index' {
-						$if A is MiddlewareApp {
-							if validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
-								user_context.Context.req.method)) == false {
-								middleware_has_sent_response = true
-								return
-							}
-						}
-
-						if method.args.len > 1 && can_have_data_args {
-							// Populate method args with form or query values
-							mut args := []string{cap: method.args.len + 1}
-							data := if user_context.Context.req.method == .get {
-								user_context.Context.query
-							} else {
-								user_context.Context.form
-							}
-							for param in method.args[1..] {
-								args << data[param.name]
-							}
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
-							}
-							app.$method(mut user_context, ...args)
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
-							}
-						} else {
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
-							}
-							app.$method(mut user_context)
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
-							}
-						}
+				}
+				args << value
+			}
+		} else {
+			// Path parameters arrive positionally, in the order the route declares
+			// them, which is the order the dispatcher passes them on.
+			for i, value in args {
+				if i < route.parameter_kinds.len && i < route.parameter_names.len {
+					msg := route_param_error(route.parameter_names[i], route.parameter_kinds[i],
+						value)
+					if msg != '' {
+						user_context.request_error(msg)
 						return
 					}
-
-					if params := route_matches(url_words, route_words) {
-						if route_is_variadic(route_words) {
-							if should_prefer_variadic_route(route_words, variadic_route_words) {
-								variadic_route = route
-								variadic_route_words = route_words.clone()
-								variadic_method_name = method.name
-								variadic_method_args = params.clone()
-							}
-						} else {
-							$if A is MiddlewareApp {
-								if validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
-									user_context.Context.req.method)) == false {
-									middleware_has_sent_response = true
-									return
-								}
-							}
-							method_args := params.clone()
-							if method_args.len + 1 != method.args.len {
-								eprintln('[veb] warning: uneven parameters count (${method.args.len}) in `${method.name}`, compared to the veb route `${method.attrs}` (${method_args.len})')
-							}
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
-							}
-							app.$method(mut user_context, ...method_args)
-							$if trace_prealloc ? {
-								unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
-							}
-							return
-						}
-					}
 				}
 			}
 		}
+		if route.parameter_names.len > 0 {
+			if !matched.from_data && args.len != route.parameter_names.len {
+				eprintln('[veb] warning: uneven parameters count (${route.parameter_names.len + 1}) in `${matched.name}`, compared to the veb route `${route.path}` (${args.len})')
+			}
+		}
+		$if trace_prealloc ? {
+			unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
+		}
+		route.handler(dispatch.app, voidptr(&user_context), args)
+		$if trace_prealloc ? {
+			unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
+		}
+		return
 	}
-	if variadic_method_name != '' {
-		route = variadic_route
-		$for method in A.methods {
-			$if method.return_type is Result {
-				if method.name == variadic_method_name {
-					$if A is MiddlewareApp {
-						if validate_middleware[X](mut user_context, get_handlers_for_method(variadic_route.middlewares,
-							user_context.Context.req.method)) == false {
-							middleware_has_sent_response = true
-							return
-						}
-					}
-					method_args := variadic_method_args.clone()
-					if method_args.len + 1 != method.args.len {
-						eprintln('[veb] warning: uneven parameters count (${method.args.len}) in `${method.name}`, compared to the veb route `${method.attrs}` (${method_args.len})')
-					}
-					$if trace_prealloc ? {
-						unsafe { prealloc_scope_checkpoint(c'veb before route handler') }
-					}
-					app.$method(mut user_context, ...method_args)
-					$if trace_prealloc ? {
-						unsafe { prealloc_scope_checkpoint(c'veb after route handler') }
-					}
-					return
-				}
-			}
-		}
+	// no route matched this method. A route that matches the path but not the
+	// verb is a 405 with an `Allow` header, which is what a client needs to
+	// discover the right method; a path nothing claims stays a 404.
+	// `not_found` is deliberately left false, so after-middleware such as
+	// compression still runs over the response this function sends.
+	if mismatch := select_route_ignoring_method(routes, url.path, host) {
+		user_context.method_not_allowed(allowed_methods_for_route(routes, mismatch, url.path, host))
+		return
 	}
 	// return 404
 	user_context.not_found()
@@ -642,8 +767,269 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 	return
 }
 
+// handle_route_panic builds the fallback response after a handler or middleware panics.
+// It is specialized by context type, so this reset is emitted once per context
+// type instead of once per controller type.
+fn handle_route_panic[X](mut user_context X, path string, msg string) {
+	eprintln('[veb] handler for route "${path}" panicked: ${msg}')
+	// A takeover handler owns the connection and may already have written to it.
+	if user_context.Context.takeover_mode == .none {
+		// Discard the prepared representation, including file streaming and framing.
+		// server_error replaces and frees the old body through send_response_to_client.
+		user_context.Context.done = false
+		user_context.Context.return_type = .normal
+		user_context.Context.return_file = ''
+		user_context.Context.content_type = ''
+		user_context.Context.already_compressed = false
+		for header in [http.CommonHeader.content_type, .content_length, .content_encoding,
+			.transfer_encoding, .trailer, .content_range, .content_disposition, .accept_ranges,
+			.etag, .last_modified, .cache_control, .expires, .age, .location] {
+			user_context.Context.res.header.delete(header)
+		}
+		user_context.server_error('Internal Server Error')
+	}
+}
+
+// finish_route runs after-handlers once per request, shared by context type.
+fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path string, not_found bool, middleware_has_sent_response bool) {
+	// This runs inside dispatch_route's recovery defer, so that defer cannot
+	// recover a new panic from an after-middleware. Recover here instead, then
+	// let dispatch_route finish releasing this request's throttle leases.
+	defer {
+		if msg := recover() {
+			handle_route_panic[X](mut user_context, path, msg)
+		}
+	}
+	// execute middleware functions after veb is done and before the response is send
+	mut was_done := true
+	if dispatch.global_handlers_after != nil {
+		// A deferred (`after`) response does not exist yet: the timer
+		// thread writes it later, so framing middleware (compression,
+		// ...) must not touch this context now. Throttle leases in the
+		// caller are still freed.
+		if !not_found && !middleware_has_sent_response && !user_context.Context.deferred {
+			// if the middleware doesn't send an alternate response, but only changes the
+			// response object we only have to check if the `done` was previously set to true
+			was_done = user_context.Context.done
+			// Mark the handler's representation header values before middleware
+			// runs: they stay readable and editable, and a header the middleware
+			// writes afterwards is explicit even when it repeats the old value.
+			user_context.Context.mark_response_headers()
+			// reset `done` so the middleware functions can return a different response
+			// 1 time only, since the `done` guard is still present in
+			// `Context.send_response_to_client`
+			user_context.Context.done = false
+
+			// no need to check the result of `validate_middleware`, since a response has to be sent
+			// anyhow. This function makes sure no further middleware is executed.
+			validate_middleware[X](mut user_context, dispatch.global_handlers_after(dispatch.app))
+			// skip route-specific after-middleware if global already sent a response
+			if !user_context.Context.done {
+				validate_middleware[X](mut user_context, get_handlers_for_method(route.after_middlewares,
+					user_context.Context.req.method))
+			}
+			// Preserve an after-middleware response, or restore the handler response state.
+			user_context.Context.done = user_context.Context.done || was_done
+			user_context.Context.clear_response_header_marks()
+		}
+	}
+	// send only the headers, because if the response body is too big, TcpConn code will
+	// actually block, because it has to wait for the socket to become ready to write. veb
+	// will handle this case.
+	if !was_done && !user_context.Context.done && user_context.Context.takeover_mode == .none {
+		eprintln('[veb] handler for route "${path}" does not send any data!')
+		// send response anyway so the connection won't block
+		// fast_send_resp_header(mut user_context.conn, user_context.res) or {}
+	} else if user_context.Context.takeover_mode == .none {
+		// fast_send_resp_header(mut user_context.conn, user_context.res) or {}
+	}
+	// Context.takeover_mode is set, so the user must send a response.
+}
+
+// RouteMatch holds runtime routing work shared by all controller types.
+struct RouteMatch {
+	name      string
+	route     Route
+	params    []string
+	from_data bool
+}
+
+// teardown_route runs `teardown_request` as the last step of `dispatch_route`;
+// its panic is logged, since nothing up to the accept loop recovers.
+fn teardown_route[X](mut user_context X, path string) {
+	defer {
+		if msg := recover() {
+			eprintln('[veb] teardown for route "${path}" panicked: ${msg}')
+		}
+	}
+	$if X is HasTeardownOnContext {
+		user_context.teardown_request()
+	}
+}
+
+// route_param_error checks one request value against the kind of handler
+// parameter it will fill, and returns '' when the value is acceptable. A
+// missing or unparsable value for a non-string parameter used to be coerced to
+// a zero while the handler answered 200; now it is the message for a 400.
+fn route_param_error(name string, kind ParamKind, value string) string {
+	match kind {
+		.string_, .other {
+			return ''
+		}
+		.integer {
+			if value == '' {
+				return 'missing integer value for parameter "${name}"'
+			}
+			_ = strconv.atoi(value) or {
+				return 'invalid integer value "${value}" for parameter "${name}"'
+			}
+			return ''
+		}
+		.boolean {
+			if value != 'true' && value != 'false' {
+				return 'invalid boolean value "${value}" for parameter "${name}": expected true or false'
+			}
+			return ''
+		}
+	}
+}
+
+fn select_route(routes &map[string]Route, path string, host string, method http.Method) ?RouteMatch {
+	is_root := path.len == 0 || path == '/'
+	if is_root {
+		if index_route := (*routes)['index'] {
+			if method in index_route.methods && (index_route.host == '' || index_route.host == host)
+				&& index_route.path in ['/', '/index'] {
+				return RouteMatch{ name: 'index', route: index_route, from_data: true }
+			}
+		}
+	}
+	url_words := route_path_words(path)
+	mut variadic_match := RouteMatch{}
+	for name, route in *routes {
+		if method !in route.methods || (route.host != '' && route.host != host) {
+			continue
+		}
+		if (!route.path.contains('/:') && url_words == route.words)
+			|| (url_words.len == 0 && route.words.len == 1 && route.words[0] == 'index' && name == 'index') {
+			return RouteMatch{ name: name, route: route, from_data: true }
+		}
+		if params := route_matches(url_words, route.words) {
+			if !route_is_variadic(route.words) {
+				return RouteMatch{ name: name, route: route, params: params }
+			}
+			if should_prefer_variadic_route(route.words, variadic_match.route.words) {
+				variadic_match = RouteMatch{ name: name, route: route, params: params }
+			}
+		}
+	}
+	if variadic_match.name != '' {
+		return variadic_match
+	}
+	return none
+}
+
 fn route_is_variadic(route_words []string) bool {
 	return route_words.len > 0 && route_words[route_words.len - 1].ends_with('...')
+}
+
+// route_path_matches reports whether a route's path matches the request path,
+// ignoring the HTTP method. Method-insensitive matching is what separates a
+// 405 ("right path, wrong verb") from a 404 ("no such path").
+fn route_path_matches(url_words []string, route_words []string) bool {
+	if route_words.len == 0 && url_words.len == 0 {
+		return true
+	}
+	if _ := route_matches(url_words, route_words) {
+		return true
+	}
+	return false
+}
+
+// select_route_ignoring_method finds a route by path and host alone. It runs
+// only on the path where select_route already failed, so it costs nothing on a
+// request that a handler answers, and it prefers an exact route over a variadic
+// one so the `Allow` header names the route the caller most likely meant.
+fn select_route_ignoring_method(routes &map[string]Route, path string, host string) ?RouteMatch {
+	is_root := path.len == 0 || path == '/'
+	if is_root {
+		if index_route := (*routes)['index'] {
+			if (index_route.host == '' || index_route.host == host)
+				&& index_route.path in ['/', '/index'] {
+				return RouteMatch{ name: 'index', route: index_route, from_data: true }
+			}
+		}
+	}
+	url_words := route_path_words(path)
+	mut variadic_match := RouteMatch{}
+	for name, route in *routes {
+		if route.host != '' && route.host != host {
+			continue
+		}
+		if !route_path_matches(url_words, route.words) {
+			continue
+		}
+		if !route_is_variadic(route.words) {
+			return RouteMatch{ name: name, route: route, from_data: !route.path.contains('/:') }
+		}
+		if should_prefer_variadic_route(route.words, variadic_match.route.words) {
+			variadic_match = RouteMatch{ name: name, route: route }
+		}
+	}
+	if variadic_match.name != '' {
+		return variadic_match
+	}
+	return none
+}
+
+// allowed_methods_for_route combines handlers for the selected resource without
+// including other route patterns that happen to match this particular URL.
+fn allowed_methods_for_route(routes &map[string]Route, selected RouteMatch, path string, host string) []http.Method {
+	is_root := path.len == 0 || path == '/'
+	selected_words := if is_root && selected.name == 'index' {
+		[]string{}
+	} else {
+		selected.route.words
+	}
+	mut allowed := []http.Method{}
+	for name, route in *routes {
+		if route.host != '' && route.host != host {
+			continue
+		}
+		// Only the index handler has the implicit / alias for /index.
+		words := if is_root && name == 'index' && route.path in ['/', '/index'] {
+			[]string{}
+		} else {
+			route.words
+		}
+		if !same_route_pattern(selected_words, words) {
+			continue
+		}
+		for method in route.methods {
+			if method !in allowed {
+				allowed << method
+			}
+		}
+	}
+	return allowed
+}
+
+fn same_route_pattern(left []string, right []string) bool {
+	if left.len != right.len {
+		return false
+	}
+	for i, word in left {
+		if word == right[i] {
+			continue
+		}
+		// Parameter names do not change the resource, but a variadic tail does.
+		if word.starts_with(':') && right[i].starts_with(':')
+			&& word.ends_with('...') == right[i].ends_with('...') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 fn should_prefer_variadic_route(candidate []string, current []string) bool {
@@ -707,26 +1093,32 @@ fn route_matches(url_words []string, route_words []string) ?[]string {
 	return params
 }
 
-// check if request is for a static file and serves it
-// returns true if we served a static file, false otherwise
-fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, host string) bool {
+// StaticFileResolution is the static file and mime type a request path maps
+// to. resolve_static_file computes it without serving anything, so callers
+// can peek whether a request targets a static file.
+struct StaticFileResolution {
+	file_path string
+	mime_type string
+}
+
+// resolve_static_file maps a request path to the static file and mime type
+// configured for it, or none when no static file matches.
+fn resolve_static_file(static_handler StaticHandler, accept_header string, path string, host string) ?StaticFileResolution {
 	// TODO: handle url parameters properly - for now, ignore them
-	mut asked_path := url.path
-	static_handler := app
+	mut asked_path := path
 	if !static_handler.enable_markdown_negotiation && asked_path == '/'
 		&& static_handler.static_files['/'] == ''
 		&& static_handler.static_files['/index.html'] == ''
 		&& static_handler.static_files['/index.htm'] == '' {
-		return false
+		return none
 	}
 	if !static_handler.enable_markdown_negotiation
 		&& !static_handler.may_contain_static_path(asked_path) {
-		return false
+		return none
 	}
 
 	// Content negotiation for markdown files (if enabled)
 	if static_handler.enable_markdown_negotiation {
-		accept_header := user_context.req.header.get(.accept) or { '' }
 		if accept_header.contains('text/markdown') {
 			// Try markdown variants in order of priority
 			markdown_variants := [
@@ -752,7 +1144,6 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 	if asked_path.ends_with('/') {
 		// Check for markdown index first if Accept header requests it and feature is enabled
 		if static_handler.enable_markdown_negotiation {
-			accept_header := user_context.req.header.get(.accept) or { '' }
 			if accept_header.contains('text/markdown')
 				&& static_handler.static_files[asked_path + 'index.html.md'] != '' {
 				asked_path += 'index.html.md'
@@ -767,7 +1158,7 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 			asked_path += 'index.htm'
 		}
 	}
-	static_file := static_handler.static_files[asked_path] or { return false }
+	static_file := static_handler.static_files[asked_path] or { return none }
 
 	// StaticHandler ensures that the mime type exists on either the App or in veb
 	ext := os.file_ext(static_file).to_lower()
@@ -775,21 +1166,58 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 
 	static_host := static_handler.static_hosts[asked_path] or { '' }
 	if static_file == '' || mime_type == '' {
-		return false
+		return none
 	}
 	if static_host != '' && static_host != host {
-		return false
+		return none
+	}
+	return StaticFileResolution{
+		file_path: static_file
+		mime_type: mime_type
+	}
+}
+
+// app_serves_static_file reports whether the main app maps a static file for
+// the request path. App static files take precedence over controllers, but
+// they are served from dispatch_route (see handle_route), after the global
+// middleware runs — a controller claims every path under its prefix, so
+// consulting it first would hide them.
+fn app_serves_static_file[A](app &A, accept_header string, path string, host string) bool {
+	$if A is StaticApp {
+		sh := static_handler_config(app.static_files, app.static_mime_types,
+			app.static_hosts, app.static_prefixes, app.enable_static_gzip, app.enable_static_zstd,
+			app.enable_static_compression, app.static_compression_max_size,
+			app.static_compression_mime_types, app.enable_markdown_negotiation)
+		if resolve_static_file(sh, accept_header, path, host) != none {
+			return true
+		}
+	}
+	return false
+}
+
+// check if request is for a static file and serves it
+// returns true if we served a static file, false otherwise
+fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, host string) bool {
+	resolved := resolve_static_file(app, user_context.req.header.get(.accept) or { '' },
+		url.path, host) or { return false }
+
+	// Static files are only served for retrieval methods. RFC 9110 section
+	// 13.2.1 gives the method check precedence over conditional evaluation,
+	// so conditional headers never admit a non-retrieval method.
+	if user_context.req.method != .get && user_context.req.method != .head {
+		user_context.method_not_allowed([http.Method.get, http.Method.head])
+		return true
 	}
 
 	// Configure static file compression settings
-	user_context.set_static_compression_config(static_handler.enable_static_gzip,
-		static_handler.enable_static_zstd, static_handler.enable_static_compression, if static_handler.static_compression_max_size >= 0 {
-		static_handler.static_compression_max_size
-	} else {
-		1048576 // Default: 1MB
-	}, static_handler.static_compression_mime_types)
+	user_context.set_static_compression_config(app.enable_static_gzip,
+		app.enable_static_zstd, app.enable_static_compression, if app.static_compression_max_size >= 0 {
+			app.static_compression_max_size
+		} else {
+			1048576 // Default: 1MB
+		}, app.static_compression_mime_types)
 
-	user_context.send_file(mime_type, static_file)
+	user_context.send_file(resolved.mime_type, resolved.file_path)
 	return true
 }
 
@@ -799,7 +1227,10 @@ fn (sh StaticHandler) may_contain_static_path(path string) bool {
 	}
 	for prefix in sh.static_prefixes {
 		if prefix.ends_with('/') {
-			if path.starts_with(prefix) {
+			// Also accept the prefix without its trailing slash: the
+			// slash-appending logic in serve_if_static resolves it to
+			// the directory index (e.g. `/sub` serves `/sub/index.html`).
+			if path.starts_with(prefix) || path == prefix.trim_right('/') {
 				return true
 			}
 		} else if path == prefix {
@@ -832,7 +1263,7 @@ fn send_string(mut conn net.TcpConn, s string) ! {
 	$if trace_response ? {
 		eprintln('> send_string:\n${s}\n')
 	}
-	if voidptr(conn) == unsafe { nil } {
+	if voidptr(conn) == nil {
 		return error('connection was closed before send_string')
 	}
 	conn.write_string(s)!
@@ -846,6 +1277,7 @@ pub fn (mut ctx Context) error(s string) {
 
 fn fast_send_resp_header(mut conn net.TcpConn, resp http.Response) ! {
 	mut sb := strings.new_builder(resp.body.len + 200)
+	defer { unsafe { sb.free() } }
 	sb.write_string('HTTP/')
 	sb.write_string(resp.http_version)
 	sb.write_string(' ')
@@ -858,7 +1290,8 @@ fn fast_send_resp_header(mut conn net.TcpConn, resp http.Response) ! {
 		version: resp.version()
 	)
 	sb.write_string('\r\n')
-	send_string(mut conn, sb.str())!
+	// send_string finishes writing and tracing before the builder is freed.
+	send_string(mut conn, unsafe { tos(sb.data, sb.len) })!
 }
 
 // Formats resp to a string suitable for HTTP response transmission

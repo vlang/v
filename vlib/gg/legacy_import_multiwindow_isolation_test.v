@@ -4,6 +4,8 @@ module gg
 import os
 import time
 
+const legacy_host_gg_headers_available = check_legacy_host_gg_headers()
+
 fn test_multiwindow_enabled_and_disabled_renderer_capability_signatures_match() {
 	signature := 'pub fn capabilities_for_backend_with_renderer(backend MultiWindowBackend) !Capabilities'
 	enabled_source := os.read_file(os.join_path(@DIR, 'multiwindow_d_gg_multiwindow.v')) or {
@@ -39,7 +41,6 @@ fn test_multiwindow_plain_capability_probe_does_not_start_native_app_source_guar
 }
 
 fn test_legacy_import_gg_does_not_pull_multiwindow_core() {
-	vlib_dir := os.dir(@DIR)
 	unique := 'gg_legacy_import_no_multiwindow_${os.getpid()}_${time.now().unix_nano()}'
 	source_path := os.join_path(os.temp_dir(), '${unique}.v')
 	source := 'import gg
@@ -55,11 +56,7 @@ fn main() {
 		os.rm(source_path) or {}
 	}
 
-	assert_legacy_host_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_host')
-	assert_legacy_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_windows_tcc',
-		'-os windows -cc tcc')
-	assert_legacy_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_darwin',
-		'-os macos -cc clang')
+	check_legacy_targets(source_path, unique, '', [])
 }
 
 fn test_legacy_context_event_source_has_no_multiwindow_input_dependency() {
@@ -72,7 +69,6 @@ fn test_legacy_context_event_source_has_no_multiwindow_input_dependency() {
 }
 
 fn test_legacy_context_callbacks_do_not_pull_multiwindow_input_markers() {
-	vlib_dir := os.dir(@DIR)
 	unique := 'gg_legacy_callbacks_no_multiwindow_${os.getpid()}_${time.now().unix_nano()}'
 	source_path := os.join_path(os.temp_dir(), '${unique}.v')
 	mut bin_path := os.join_path(os.temp_dir(), '${unique}_bin')
@@ -151,92 +147,18 @@ fn main() {
 		os.rm(bin_path) or {}
 	}
 
-	assert_legacy_host_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_host')
-	assert_legacy_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_windows_tcc',
-		'-os windows -cc tcc')
-	assert_legacy_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_darwin',
-		'-os macos -cc clang')
-
-	if legacy_host_gg_import_available() {
-		compile_cmd := '${os.quoted_path(@VEXE)} ${legacy_child_host_v_flags()} -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(bin_path)} ${os.quoted_path(source_path)}'
-		compile_result := os.execute(compile_cmd)
-		assert compile_result.exit_code == 0, 'legacy callbacks smoke compile failed
-command: ${compile_cmd}
-exit_code: ${compile_result.exit_code}
-output:
-${compile_result.output}'
-
-		run_result := os.execute(os.quoted_path(bin_path))
+	check_legacy_targets(source_path, unique, bin_path, [])
+	if legacy_host_gg_headers_available {
+		run_result := os.exec([bin_path])
 		assert run_result.exit_code == 0, 'legacy callbacks smoke run failed
 command: ${bin_path}
 exit_code: ${run_result.exit_code}
 output:
 ${run_result.output}'
-	} else {
-		legacy_skip_host_gg_import_probe('${unique}_host_smoke')
-	}
-}
-
-fn test_missing_gg_multiwindow_flag_reports_clear_error_without_native_deps() {
-	vlib_dir := os.dir(@DIR)
-	unique := 'gg_missing_multiwindow_flag_${os.getpid()}_${time.now().unix_nano()}'
-	source_path := os.join_path(os.temp_dir(), '${unique}.v')
-	mut bin_path := os.join_path(os.temp_dir(), '${unique}_bin')
-	$if windows {
-		bin_path += '.exe'
-	}
-	source := 'import gg
-
-fn main() {
-	gg.new_app() or {
-		assert err.msg() == "gg.multiwindow: compile with `-d gg_multiwindow` to enable gg.App"
-		println(err.msg())
-		return
-	}
-	assert false, "gg.new_app unexpectedly succeeded without -d gg_multiwindow"
-}
-'
-	os.write_file(source_path, source) or { panic(err) }
-	defer {
-		os.rm(source_path) or {}
-		os.rm(bin_path) or {}
-	}
-
-	assert_legacy_host_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_host')
-	assert_legacy_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_windows_tcc',
-		'-os windows -cc tcc')
-	assert_legacy_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_darwin',
-		'-os macos -cc clang')
-
-	if legacy_host_gg_import_available() {
-		compile_cmd := '${os.quoted_path(@VEXE)} ${legacy_child_host_v_flags()} -subsystem console -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(bin_path)} ${os.quoted_path(source_path)}'
-		compile_result := os.execute(compile_cmd)
-		assert compile_result.exit_code == 0, 'missing gg_multiwindow flag smoke compile failed
-command: ${compile_cmd}
-exit_code: ${compile_result.exit_code}
-output:
-${compile_result.output}'
-
-		run_result := os.execute(os.quoted_path(bin_path))
-		assert run_result.exit_code == 0, 'missing gg_multiwindow flag smoke run failed
-command: ${bin_path}
-exit_code: ${run_result.exit_code}
-output:
-${run_result.output}'
-
-		assert run_result.output.contains('compile with `-d gg_multiwindow`'), 'missing gg_multiwindow flag smoke run did not report the expected opt-in hint
-command: ${bin_path}
-exit_code: ${run_result.exit_code}
-expected output to contain: compile with `-d gg_multiwindow`
-output:
-${run_result.output}'
-	} else {
-		legacy_skip_host_gg_import_probe('${unique}_host_smoke')
 	}
 }
 
 fn test_multiwindow_api_without_define_reports_opt_in_error() {
-	vlib_dir := os.dir(@DIR)
 	unique := 'gg_disabled_multiwindow_api_${os.getpid()}_${time.now().unix_nano()}'
 	source_path := os.join_path(os.temp_dir(), '${unique}.v')
 	mut bin_path := os.join_path(os.temp_dir(), unique)
@@ -251,10 +173,19 @@ fn expect_opt_in_error(err IError) {
 	assert err.msg() == expected
 }
 
+fn expect_new_app_requires_opt_in() {
+	gg.new_app() or {
+		expect_opt_in_error(err)
+		println(err.msg())
+		return
+	}
+	assert false, 'gg.new_app unexpectedly succeeded without -d gg_multiwindow'
+}
+
 fn main() {
+	expect_new_app_requires_opt_in()
 	gg.capabilities_for_backend(.auto) or { expect_opt_in_error(err) }
 	gg.capabilities_for_backend_with_renderer(.auto) or { expect_opt_in_error(err) }
-	gg.new_app() or { expect_opt_in_error(err) }
 	gg.new_app(require_renderer: true) or { expect_opt_in_error(err) }
 	mut app := gg.App{}
 	app.create_window(gg.WindowConfig{ title: 'disabled' }) or { expect_opt_in_error(err) }
@@ -282,29 +213,15 @@ fn main() {
 		os.rm(bin_path) or {}
 	}
 
-	assert_legacy_host_import_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_host')
-	assert_source_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_windows_tcc',
-		'-os windows -cc tcc')
-	assert_source_has_no_multiwindow_markers(vlib_dir, source_path, '${unique}_darwin',
-		'-os macos -cc clang')
-
-	if legacy_host_gg_import_available() {
-		cmd := '${os.quoted_path(@VEXE)} ${legacy_child_host_v_flags()} -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(bin_path)} ${os.quoted_path(source_path)}'
-		result := os.execute(cmd)
-		assert result.exit_code == 0, 'disabled gg multiwindow API smoke failed
-command: ${cmd}
-exit_code: ${result.exit_code}
-output:
-${result.output}'
-
-		run_result := os.execute(os.quoted_path(bin_path))
+	check_legacy_targets(source_path, unique, bin_path, ['-subsystem', 'console'])
+	if legacy_host_gg_headers_available {
+		run_result := os.exec([bin_path])
 		assert run_result.exit_code == 0, 'disabled gg multiwindow API smoke failed at runtime
 command: ${bin_path}
 exit_code: ${run_result.exit_code}
 output:
 ${run_result.output}'
-	} else {
-		legacy_skip_host_gg_import_probe('${unique}_host_smoke')
+		assert run_result.output.contains('compile with `-d gg_multiwindow`'), run_result.output
 	}
 }
 
@@ -322,35 +239,78 @@ fn test_legacy_generated_code_filter_preserves_non_line_worktree_paths() {
 	assert filtered.contains('vlib/x/multiwindow/wayland_backend.c.v')
 }
 
-fn assert_legacy_import_has_no_multiwindow_markers(vlib_dir string, source_path string, label string, target_args string) {
-	assert_source_has_no_multiwindow_markers(vlib_dir, source_path, label, target_args)
-}
-
-fn assert_legacy_host_import_has_no_multiwindow_markers(vlib_dir string, source_path string, label string) {
-	if !legacy_host_gg_import_available() {
-		legacy_skip_host_gg_import_probe(label)
-		return
+// Each target reads the same fixture and writes a separate output. Join all
+// compilers before checking results so a failure cannot race fixture cleanup.
+fn check_legacy_targets(source_path string, unique string, bin_path string, extra_flags []string) {
+	path := os.dir(@DIR) + '|@vlib|@vmodules'
+	mut targets := {
+		'windows_tcc': ['-os', 'windows', '-cc', 'tcc']
+		'darwin':      ['-os', 'macos', '-cc', 'clang']
 	}
-	assert_source_has_no_multiwindow_markers(vlib_dir, source_path, label, '')
-}
-
-fn assert_source_has_no_multiwindow_markers(vlib_dir string, source_path string, label string, target_args string) {
-	c_path := os.join_path(os.temp_dir(), '${label}.c')
+	host_flags := os.split_args(legacy_child_host_v_flags()) or { panic(err) }
+	if !legacy_host_gg_headers_available {
+		legacy_skip_host_gg_import_probe(if bin_path == '' {
+			'${unique}_host'
+		} else {
+			'${unique}_host_smoke'
+		})
+	} else if bin_path == '' {
+		targets['host'] = host_flags
+	}
+	mut jobs := []thread os.Result{}
+	mut outputs := []string{}
 	defer {
-		os.rm(c_path) or {}
+		for output in outputs {
+			os.rm(output) or {}
+		}
 	}
-	v_flags := if target_args == '' { legacy_child_host_v_flags() } else { target_args }
-	cmd := '${os.quoted_path(@VEXE)} ${v_flags} -b c -path "${vlib_dir}|@vlib|@vmodules" -o ${os.quoted_path(c_path)} ${os.quoted_path(source_path)}'
-	result := os.execute(cmd)
-	assert result.exit_code == 0, 'legacy gg import C generation failed
-command: ${cmd}
-exit_code: ${result.exit_code}
-output:
-${result.output}'
+	for target, flags in targets {
+		output := os.join_path(os.temp_dir(), '${unique}_${target}.c')
+		outputs << output
+		jobs << spawn os.exec([@VEXE, ...flags, '-b', 'c', '-path', path, '-o', output, source_path])
+	}
+	if legacy_host_gg_headers_available && bin_path != '' {
+		args := [@VEXE, ...host_flags, ...extra_flags, '-keepc', '-path', path, '-o', bin_path,
+			source_path]
+		result := os.exec(args)
+		results := jobs.wait()
+		check_legacy_host_markers(bin_path, args, result)
+		check_legacy_outputs(outputs, results)
+	} else {
+		check_legacy_outputs(outputs, jobs.wait())
+	}
+}
 
-	generated := legacy_generated_code_without_path_metadata(os.read_file(c_path) or { panic(err) })
+fn check_legacy_outputs(outputs []string, results []os.Result) {
+	for i, result in results {
+		assert result.exit_code == 0, 'legacy gg import C generation failed for ${outputs[i]}: ${result.output}'
+		assert_legacy_c_has_no_multiwindow_markers(outputs[i], os.file_name(outputs[i]))
+	}
+}
+
+fn check_legacy_host_markers(bin_path string, args []string, result os.Result) {
+	// Each binary name includes the PID and timestamp. A compiler retry can leave multiple files.
+	tmp := os.vtmp_dir()
+	prefix := os.file_name(bin_path) + '.'
+	kept := (os.ls(tmp) or { panic(err) }).filter(it.starts_with(prefix) && it.ends_with('.tmp.c'))
+	defer {
+		for name in kept {
+			os.rm(os.join_path(tmp, name)) or {}
+		}
+	}
+	assert result.exit_code == 0, 'legacy gg host compile failed: ${args}
+${result.output}'
+	assert kept.len > 0, 'no retained C for ${bin_path} in ${tmp}'
+	for name in kept {
+		assert_legacy_c_has_no_multiwindow_markers(os.join_path(tmp, name), name)
+	}
+}
+
+fn assert_legacy_c_has_no_multiwindow_markers(c_path string, label string) {
+	// Removing line directives and masking paths cannot introduce a forbidden marker.
+	generated := os.read_file(c_path) or { panic(err) }
 	for forbidden in legacy_multiwindow_forbidden_markers() {
-		assert !generated.contains(forbidden), '${label} legacy gg import leaked `${forbidden}` into generated C'
+		assert !generated.contains(forbidden) || !legacy_generated_code_without_path_metadata(generated).contains(forbidden), '${label} legacy gg import leaked `${forbidden}` into generated C'
 	}
 }
 
@@ -382,33 +342,22 @@ fn legacy_child_host_v_flags() string {
 	return flags
 }
 
-fn legacy_host_gg_import_available() bool {
+fn check_legacy_host_gg_headers() bool {
 	$if linux {
-		for header in [
-			'X11/Xlib.h',
-			'X11/extensions/Xrandr.h',
-			'X11/extensions/XInput2.h',
-			'X11/Xcursor/Xcursor.h',
-			'GL/gl.h',
-		] {
-			if !legacy_c_header_available(header) {
-				return false
-			}
-		}
+		source_path := os.join_path(os.temp_dir(), 'gg_legacy_headers_${os.getpid()}.c')
+		os.write_file(source_path, '#include <X11/Xlib.h>
+#include <X11/extensions/Xrandr.h>
+#include <X11/extensions/XInput2.h>
+#include <X11/Xcursor/Xcursor.h>
+#include <GL/gl.h>
+') or { return false }
+		defer { os.rm(source_path) or {} }
+		cc := if os.getenv('CC') == '' { 'cc' } else { os.getenv('CC') }
+		result := os.exec([cc, '-fsyntax-only', source_path])
+		return result.exit_code == 0
+	} $else {
+		return true
 	}
-	return true
-}
-
-fn legacy_c_header_available(header string) bool {
-	header_label := header.replace('/', '_').replace('.', '_')
-	source_path := os.join_path(os.temp_dir(), 'gg_legacy_header_${os.getpid()}_${header_label}.c')
-	os.write_file(source_path, '#include <${header}>\n') or { return false }
-	defer {
-		os.rm(source_path) or {}
-	}
-	cc := if os.getenv('CC') == '' { 'cc' } else { os.getenv('CC') }
-	result := os.execute('${cc} -fsyntax-only ${os.quoted_path(source_path)}')
-	return result.exit_code == 0
 }
 
 fn legacy_skip_host_gg_import_probe(label string) {

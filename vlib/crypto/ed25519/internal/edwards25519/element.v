@@ -579,6 +579,7 @@ pub fn (mut r Element) sqrt_ratio(u Element, v Element) (Element, int) {
 }
 
 // mask_64_bits returns 0xffffffff if cond is 1, and 0 otherwise.
+@[ignore_overflow]
 fn mask_64_bits(cond int) u64 {
 	// in go, `^` operates on bit mean NOT, flip bit
 	// in v, its a ~    bitwise NOT
@@ -678,10 +679,11 @@ fn (mut v Element) bytes_generic() []u8 {
 }
 
 // equal returns 1 if v and u are equal, and 0 otherwise.
-pub fn (mut v Element) equal(ue Element) int {
+pub fn (v Element) equal(ue Element) int {
+	mut left := v
 	mut u := ue
 	sa := u.bytes()
-	sv := v.bytes()
+	sv := left.bytes()
 	return subtle.constant_time_compare(sa, sv)
 }
 

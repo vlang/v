@@ -37,13 +37,46 @@ pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.Que
 		if step == sqlite_done {
 			break
 		}
-		if step != sqlite_ok && step != sqlite_row {
-			break
+		if is_error(step) {
+			return db.error_message(step, query)
 		}
 		mut row := []orm.Primitive{}
 		for i, typ in config.types {
 			primitive := stmt.sqlite_select_column(i, typ)!
 			row << primitive
+		}
+		ret << row
+	}
+	return ret
+}
+
+// select_plan executes a full SQL plan, including subqueries, CTEs and set
+// operations. Bind parameters are rendered in SQL order by the ORM renderer.
+pub fn (mut db DB) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][]orm.Primitive {
+	filtered := orm.apply_tenant_filter_to_plan(config.table, plan)!
+	query, bound := orm.orm_select_gen_plan(.sqlite, '`', false, '?', 1, filtered)
+	$if trace_sqlite ? {
+		eprintln('> select_plan query: "${query}"')
+	}
+	stmt := db.new_init_stmt(query)!
+	defer {
+		stmt.finalize()
+	}
+	mut c := StmtBindCounter{ position: 1 }
+	sqlite_stmt_binder(stmt, bound, query, mut c)!
+
+	mut ret := [][]orm.Primitive{}
+	for {
+		step := stmt.step()
+		if step == sqlite_done {
+			break
+		}
+		if is_error(step) {
+			return db.error_message(step, query)
+		}
+		mut row := []orm.Primitive{}
+		for i, typ in config.types {
+			row << stmt.sqlite_select_column(i, typ)!
 		}
 		ret << row
 	}
@@ -117,6 +150,13 @@ pub fn (mut db DB) orm_commit() ! {
 // orm_rollback rolls back a transaction for ORM helpers.
 pub fn (mut db DB) orm_rollback() ! {
 	db.rollback()!
+}
+
+// orm_in_transaction reports whether a transaction is open on the connection,
+// so the ORM does not start a nested transaction inside one the caller opened.
+@[markused]
+pub fn (db &DB) orm_in_transaction() bool {
+	return db.in_transaction()
 }
 
 // orm_savepoint creates a savepoint for ORM helpers.
@@ -278,6 +318,15 @@ fn (stmt Stmt) sqlite_select_column(idx int, typ int) !orm.Primitive {
 			return orm.Null{}
 		}
 	} else if typ == orm.enum_ {
+		// V's ORM stores enums as integers, but a table that was created outside of V
+		// can keep them as their textual label. Pass such a label on unchanged, so that
+		// the ORM can match it against the names of the enum values.
+		if stmt.get_column_type(idx) == sqlite_text {
+			if v := stmt.get_text(idx) {
+				return v.clone()
+			}
+			return orm.Null{}
+		}
 		return stmt.get_i64(idx) or { return orm.Null{} }
 	} else if typ == orm.time_ {
 		if v := stmt.get_int(idx) {

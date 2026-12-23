@@ -10,10 +10,24 @@ const extended_payload16_end_byte = 4 // header length with 16-bit extended payl
 
 const extended_payload64_end_byte = 10
 
+// default_max_message_bytes bounds one complete incoming message, including all fragments.
+pub const default_max_message_bytes = 8 * 1024 * 1024
+
 // Fragment represents a websocket data fragment
 struct Fragment {
-	data   []u8   // included data payload data in a fragment
+mut:
+	data   []u8   // accumulated data payload for a fragmented message
 	opcode OPCode // interpretation of the payload data
+}
+
+fn (mut fragment Fragment) append_payload(payload []u8) {
+	if payload.len == 0 {
+		return
+	}
+	// No slices of an unfinished message are exposed, so growth can free old storage.
+	fragment.data.flags.set(.noslices)
+	fragment.data << payload
+	fragment.data.flags.clear(.noslices)
 }
 
 // Frame represents a data frame header
@@ -62,10 +76,38 @@ pub fn (mut ws Client) validate_frame(frame &Frame) ! {
 			return error('unexpected control frame payload length')
 		}
 	}
-	if frame.fin == false && ws.fragments.len == 0 && frame.opcode == .continuation {
-		err_msg := 'unexecpected continuation, there are no frames to continue, ${frame}'
+	if ws.fragments.len > 0 && is_data_frame(frame.opcode) {
+		err_msg := 'unexpected data frame during fragmented message'
 		ws.close(1002, err_msg)!
 		return error(err_msg)
+	}
+	if ws.fragments.len == 0 && frame.opcode == .continuation {
+		err_msg := 'unexpected continuation without an open fragmented message'
+		ws.close(1002, err_msg)!
+		return error(err_msg)
+	}
+}
+
+// validate_message_length rejects oversized data frames before read_payload allocates.
+fn (mut ws Client) validate_message_length(frame &Frame) ! {
+	if is_control_frame(frame.opcode) {
+		return
+	}
+	if ws.max_message_bytes < 1 {
+		ws.close(1009, 'invalid message size limit')!
+		return error('websocket: max_message_bytes must be positive')
+	}
+	mut message_bytes := 0
+	for fragment in ws.fragments {
+		if fragment.data.len > ws.max_message_bytes - message_bytes {
+			ws.close(1009, 'message exceeds configured size limit')!
+			return error('websocket: message exceeds configured size limit of ${ws.max_message_bytes} bytes')
+		}
+		message_bytes += fragment.data.len
+	}
+	if frame.payload_len > ws.max_message_bytes - message_bytes {
+		ws.close(1009, 'message exceeds configured size limit')!
+		return error('websocket: message exceeds configured size limit of ${ws.max_message_bytes} bytes')
 	}
 }
 
@@ -79,21 +121,40 @@ fn is_data_frame(opcode OPCode) bool {
 	return opcode in [.text_frame, .binary_frame]
 }
 
+// read_exact fills a frame field without consuming bytes from the next field.
+// TCP/TLS reads may return fewer bytes than requested; EOF and timeout errors
+// propagate instead of returning a partially initialized frame or payload.
+fn (mut ws Client) read_exact(buffer &u8, length int) ! {
+	mut offset := 0
+	for offset < length {
+		// Callers supply length writable bytes; offset stays within that region.
+		read_bytes := ws.socket_read_ptr(unsafe { buffer + offset }, length - offset)!
+		if read_bytes <= 0 {
+			return error('websocket peer closed connection during frame')
+		}
+		offset += read_bytes
+	}
+}
+
 // read_payload reads the message payload from the socket
 fn (mut ws Client) read_payload(frame &Frame) ![]u8 {
 	if frame.payload_len == 0 {
 		return []u8{}
 	}
-	mut buffer := []u8{cap: frame.payload_len}
-	mut read_buf := [1]u8{}
+	mut buffer := []u8{len: frame.payload_len}
+	mut keep_buffer := false
+	defer {
+		if !keep_buffer {
+			unsafe { buffer.free() }
+		}
+	}
 	mut bytes_read := 0
 	for bytes_read < frame.payload_len {
-		len := ws.socket_read_ptr(&read_buf[0], 1)!
-		if len != 1 {
+		n := ws.socket_read_ptr(unsafe { &buffer[bytes_read] }, frame.payload_len - bytes_read)!
+		if n <= 0 {
 			return error('expected read all message, got zero')
 		}
-		bytes_read += len
-		buffer << read_buf[0]
+		bytes_read += n
 	}
 	if bytes_read != frame.payload_len {
 		return error('failed to read payload')
@@ -103,6 +164,7 @@ fn (mut ws Client) read_payload(frame &Frame) ![]u8 {
 			buffer[i] ^= frame.masking_key[i % 4] & 0xff
 		}
 	}
+	keep_buffer = true
 	return buffer
 }
 
@@ -122,61 +184,90 @@ pub fn (mut ws Client) read_next_message() !Message {
 	for {
 		frame := ws.parse_frame_header()!
 		ws.validate_frame(&frame)!
+		ws.validate_message_length(&frame)!
 		frame_payload := ws.read_payload(&frame)!
 		if is_control_frame(frame.opcode) {
 			// Control frames can interject other frames
 			// and need to be returned immediately
 			msg := Message{
 				opcode:  OPCode(frame.opcode)
-				payload: frame_payload.clone()
+				payload: frame_payload
 			}
-			unsafe { frame_payload.free() }
 			return msg
 		}
 		// if the message is fragmented we just put it on fragments
 		// a fragment is allowed to have zero size payload
 		if !frame.fin {
-			ws.fragments << &Fragment{
-				data:   frame_payload.clone()
-				opcode: frame.opcode
+			if ws.fragments.len == 0 {
+				fragment := Fragment{
+					data:   frame_payload
+					opcode: frame.opcode
+				}
+				ws.fragments << fragment
+			} else {
+				ws.fragments[0].append_payload(frame_payload)
+				if frame_payload.len > 0 {
+					unsafe { frame_payload.free() }
+				}
 			}
-			unsafe { frame_payload.free() }
 			continue
 		}
 		if ws.fragments.len == 0 {
 			ws.validate_utf_8(frame.opcode, frame_payload) or {
 				ws.logger.error('UTF8 validation error: ${err}, len of payload(${frame_payload.len})')
 				ws.send_error_event('UTF8 validation error: ${err}, len of payload(${frame_payload.len})')
+				unsafe { frame_payload.free() }
 				return err
 			}
 			msg := Message{
 				opcode:  OPCode(frame.opcode)
-				payload: frame_payload.clone()
+				payload: frame_payload
 			}
-			unsafe { frame_payload.free() }
 			return msg
 		}
 		defer {
-			ws.fragments = []
+			ws.clear_fragments()
+		}
+		mut keep_frame_payload := false
+		defer {
+			if !keep_frame_payload && frame_payload.len > 0 {
+				unsafe { frame_payload.free() }
+			}
 		}
 		if is_data_frame(frame.opcode) {
 			ws.close(0, '')!
 			return error('Unexpected frame opcode')
 		}
 		payload := ws.payload_from_fragments(frame_payload)!
+		mut keep_payload := false
+		defer {
+			if !keep_payload && payload.len > 0 {
+				unsafe { payload.free() }
+			}
+		}
 		opcode := ws.opcode_from_fragments()
 		ws.validate_utf_8(opcode, payload)!
 		msg := Message{
 			opcode:  opcode
-			payload: payload.clone()
+			payload: payload
 		}
-		unsafe {
-			frame_payload.free()
-			payload.free()
+		keep_payload = true
+		if frame_payload.len > 0 {
+			unsafe { frame_payload.free() }
 		}
+		keep_frame_payload = true
 		return msg
 	}
 	return error('none')
+}
+
+fn (mut ws Client) clear_fragments() {
+	for i in 0 .. ws.fragments.len {
+		if ws.fragments[i].data.len > 0 {
+			unsafe { ws.fragments[i].data.free() }
+		}
+	}
+	ws.fragments.clear()
 }
 
 // payload_from_fragments returns the whole payload from fragmented message
@@ -210,16 +301,12 @@ fn (ws &Client) opcode_from_fragments() OPCode {
 pub fn (mut ws Client) parse_frame_header() !Frame {
 	mut buffer := [256]u8{}
 	mut bytes_read := 0
+	mut read_until := header_len_offset
 	mut frame := Frame{}
-	mut rbuff := [1]u8{}
 	mut mask_end_byte := 0
 	for ws.get_state() == .open {
-		read_bytes := ws.socket_read_ptr(&rbuff[0], 1)!
-		if read_bytes == 0 {
-			return error('websocket peer closed connection')
-		}
-		buffer[bytes_read] = rbuff[0]
-		bytes_read++
+		ws.read_exact(&buffer[bytes_read], read_until - bytes_read)!
+		bytes_read = read_until
 		// parses the first two header bytes to get basic frame information
 		if bytes_read == header_len_offset {
 			frame.fin = (buffer[0] & 0x80) == 0x80
@@ -246,6 +333,13 @@ pub fn (mut ws Client) parse_frame_header() !Frame {
 			if !frame.has_mask && frame.payload_len < 126 {
 				break
 			}
+			read_until = if frame.payload_len == 126 {
+				extended_payload16_end_byte
+			} else if frame.payload_len == 127 {
+				extended_payload64_end_byte
+			} else {
+				mask_end_byte
+			}
 		}
 		if frame.payload_len == 126 && bytes_read == extended_payload16_end_byte {
 			frame.header_len += 2
@@ -256,6 +350,7 @@ pub fn (mut ws Client) parse_frame_header() !Frame {
 			if !frame.has_mask {
 				break
 			}
+			read_until = mask_end_byte
 		}
 		if frame.payload_len == 127 && bytes_read == extended_payload64_end_byte {
 			frame.header_len += 8
@@ -269,10 +364,20 @@ pub fn (mut ws Client) parse_frame_header() !Frame {
 			payload_len |= u64(buffer[7]) << 16
 			payload_len |= u64(buffer[8]) << 8
 			payload_len |= u64(buffer[9])
+			// RFC 6455 requires the most significant bit of a 64-bit length
+			// to be 0; with it set, int(payload_len) goes negative below
+			if payload_len >> 63 != 0 {
+				return error('websocket: noncanonical 64-bit frame length')
+			}
+			// any remainder past the int range cannot be allocated either
+			if payload_len > u64(max_int) {
+				return error('websocket: 64-bit frame length exceeds int range')
+			}
 			frame.payload_len = int(payload_len)
 			if !frame.has_mask {
 				break
 			}
+			read_until = mask_end_byte
 		}
 		if frame.has_mask && bytes_read == mask_end_byte {
 			frame.masking_key[0] = buffer[mask_end_byte - 4]

@@ -8,25 +8,24 @@ import strings
 
 fn (req &Request) ssl_do(port int, method Method, host_name string, path string, data string, header Header) !Response {
 	$if windows && !no_vschannel ? {
-		return vschannel_ssl_do(req, port, method, host_name, path, data, header)
+		return vschannel_ssl_do(req, port, method, host_name, path, data, header) or {
+			return vschannel_retry_handshake(req, port, method, host_name, path, data, header, err)
+		}
 	}
 	return net_ssl_do(req, port, method, host_name, path, data, header)
 }
 
 fn net_ssl_do(req &Request, port int, method Method, host_name string, path string, data string, header Header) !Response {
 	mut retries := 0
-	req_headers := req.build_request_headers_with(method, host_name, port, path, data, header)
+	req_headers := req.build_request_headers_with(method, host_name, port, 443, path, data, header)!
 	$if trace_http_request ? {
 		eprint('> ')
 		eprint(req_headers)
 		eprintln('')
 	}
-	// Advertise ALPN `h2` (with an `http/1.1` fallback) when HTTP/2 is enabled.
-	// This is the default for https requests, so ordinary get()/fetch() calls
-	// advertise ALPN and use HTTP/2 when the server selects it; callers can opt
-	// out with `enable_http2: false`. The HTTP/2 read path feeds the same
-	// streaming callbacks and honors the stop limits, so they do not force
-	// HTTP/1.1.
+	// Only explicit HTTP/2 requests advertise ALPN `h2` with an HTTP/1.1
+	// fallback. Ordinary HTTPS requests use HTTP/1.1. The HTTP/2 read path
+	// still supports streaming callbacks and stop limits when opted in.
 	alpn := if req.enable_http2 { ['h2', 'http/1.1'] } else { []string{} }
 	for {
 		mut ssl_conn := ssl.new_ssl_conn(
@@ -39,7 +38,7 @@ fn net_ssl_do(req &Request, port int, method Method, host_name string, path stri
 		)!
 		ssl_conn.dial(host_name, port) or {
 			retries++
-			if is_no_need_retry_error(err.code()) || retries >= req.max_retries {
+			if is_no_need_retry(err) || retries >= req.max_retries {
 				return err
 			}
 			continue
@@ -71,6 +70,7 @@ fn (req &Request) h2_do(mut ssl_conn ssl.SSLConn, method Method, host_name strin
 	defer {
 		ssl_conn.shutdown() or {}
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	mut conn := new_h2_conn(ssl_conn)
 	return req.h2_exchange(mut conn, method, host_name, port, path, data, header)!
 }
@@ -86,12 +86,12 @@ fn (req &Request) h2_exchange(mut conn H2Conn, method Method, host_name string, 
 	on_progress := req.on_progress
 	on_progress_body := req.on_progress_body
 	mut on_data := H2DataFn(unsafe { nil })
-	if on_progress != unsafe { nil } || on_progress_body != unsafe { nil } {
+	if on_progress != nil || on_progress_body != nil {
 		on_data = fn [req, on_progress, on_progress_body] (chunk []u8, body_so_far u64, body_expected u64, status int) ! {
-			if on_progress != unsafe { nil } {
+			if on_progress != nil {
 				on_progress(req, chunk, body_so_far)!
 			}
-			if on_progress_body != unsafe { nil } {
+			if on_progress_body != nil {
 				on_progress_body(req, chunk, body_so_far, body_expected, status)!
 			}
 		}
@@ -108,14 +108,18 @@ fn (req &Request) h2_exchange(mut conn H2Conn, method Method, host_name string, 
 		stop_receiving_limit: req.stop_receiving_limit
 	}
 	h2resp := conn.do(h2req)!
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(h2resp.body.len))!
 	}
-	return h2_response_to_http(h2resp)
+	return h2_response_to_http(h2resp,
+		raw_body:                     req.raw_response_body
+		max_total_decompressed_bytes: req.max_total_decompressed_bytes
+		stop_copying_limit:           req.stop_copying_limit
+	)
 }
 
 fn read_from_ssl_connection_cb(con voidptr, buf &u8, bufsize int) !int {
-	mut ssl_conn := unsafe { &ssl.SSLConn(con) }
+	mut ssl_conn := &ssl.SSLConn(con)
 	return ssl_conn.socket_read_into_ptr(buf, bufsize)
 }
 
@@ -123,6 +127,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 	defer {
 		ssl_conn.shutdown() or {}
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	ssl_conn.write_string(req_headers) or { return err }
 	mut content := strings.new_builder(4096)
 	response_info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(ssl_conn),
@@ -133,7 +138,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 		eprint(response_text)
 		eprintln('')
 	}
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(response_text.len))!
 	}
 	return parse_received_response(response_text, response_info)
@@ -146,7 +151,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 // carry another request (see ReceivedResponseInfo.reusable).
 fn (req &Request) h1_exchange_ssl(mut ssl_conn ssl.SSLConn, raw string) !(Response, bool) {
 	ssl_conn.write_string(raw) or {
-		return error('http.transport: TLS connection write failed: ${err.msg()}')
+		return error_with_code('http.transport: TLS connection write failed: ${err.msg()}', err.code())
 	}
 	mut content := strings.new_builder(4096)
 	response_info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(ssl_conn),
@@ -157,7 +162,7 @@ fn (req &Request) h1_exchange_ssl(mut ssl_conn ssl.SSLConn, raw string) !(Respon
 		eprint(response_text)
 		eprintln('')
 	}
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(response_text.len))!
 	}
 	resp := parse_received_response(response_text, response_info)!

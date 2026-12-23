@@ -22,7 +22,7 @@ pub:
 	mem_buf_size int    = 1024 * 64 // default buffer size 64KByte
 	separator    u8     = `,`
 	comment      u8     = `#` // every line that start with the comment char is ignored
-	default_cell string = '*' // return this string if out of the csv boundaries
+	default_cell string = '*'   // return this string if out of the csv boundaries
 	empty_cell   string // return this string if empty cell
 	end_line_len int = endline_cr_len // size of the endline rune
 	quote        u8  = `"`            // double quote is the standard quote char
@@ -96,18 +96,28 @@ pub fn csv_sequential_reader(cfg SequentialReaderConfig) !&SequentialReader {
 			return error('ERROR: file ${cfg.file_path} not found!')
 		}
 		cr.mem_buf_type = file_csv // File buffer
+		cr.f = os.open_file(cfg.file_path, 'rb')!
+		cr.f.seek(0, .end) or {
+			cr.f.close()
+			return err
+		}
+		cr.f_len = cr.f.tell() or {
+			cr.f.close()
+			return err
+		}
+		cr.f.seek(cfg.start_index, .start) or {
+			cr.f.close()
+			return err
+		}
+		cr.index = cr.f.tell() or {
+			cr.f.close()
+			return err
+		}
 		// allocate the memory
 		unsafe {
 			cr.mem_buf = malloc(cfg.mem_buf_size)
 			cr.mem_buf_size = cfg.mem_buf_size
 		}
-		cr.f = os.open_file(cfg.file_path, 'rb')!
-
-		cr.f.seek(0, .end)!
-		cr.f_len = cr.f.tell()!
-
-		cr.f.seek(cfg.start_index, .start)!
-		cr.index = cr.f.tell()!
 
 		if cfg.end_index == -1 {
 			cr.end_index = cr.f_len
@@ -115,7 +125,11 @@ pub fn csv_sequential_reader(cfg SequentialReaderConfig) !&SequentialReader {
 
 		// check if BOM header is in the file
 		if cr.index == 0 {
-			if cr.f.read_into_ptr(cr.mem_buf, 4)! == 4 {
+			read_bytes := cr.f.read_into_ptr(cr.mem_buf, 4) or {
+				cr.dispose_csv_reader()
+				return err
+			}
+			if read_bytes == 4 {
 				unsafe {
 					if *&u8(cr.mem_buf) == 0xEF && *(&u8(cr.mem_buf) + 1) == 0xBB
 						&& *(&u8(cr.mem_buf) + 2) == 0xBF {
@@ -125,7 +139,10 @@ pub fn csv_sequential_reader(cfg SequentialReaderConfig) !&SequentialReader {
 					}
 				}
 			}
-			cr.f.seek(cfg.start_index, .start)!
+			cr.f.seek(cfg.start_index, .start) or {
+				cr.dispose_csv_reader()
+				return err
+			}
 		}
 	}
 
@@ -193,7 +210,8 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 	mut i := cr.start_index
 	mut state := SequentialReadingState.cell
 
-	p := &u8(cr.mem_buf)
+	// mem_buf is the raw byte buffer owned by the reader.
+	p := unsafe { &u8(cr.mem_buf) }
 	for i < cr.end_index {
 		if i < cr.mem_buf_start || i >= cr.mem_buf_end {
 			cr.fill_buffer(i)!

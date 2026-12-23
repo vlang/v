@@ -1,10 +1,14 @@
+// Copyright (c) 2025 blackshirt.
+// Use of this source code is governed by an MIT license
+// that can be found in the LICENSE file.
+//
+module chacha20poly1305
+
 import encoding.hex
+import os
+import rand
 import x.crypto.chacha20
 import x.crypto.poly1305
-import x.crypto.chacha20poly1305
-
-const key_size = chacha20poly1305.key_size
-const tag_size = chacha20poly1305.tag_size
 
 // Example and Test Vector for AEAD_CHACHA20_POLY1305
 // https://datatracker.ietf.org/doc/html/rfc8439#section-2.8.2
@@ -22,7 +26,7 @@ fn test_encrypt_example_test() ! {
 		hex.decode('7bac2b252db447af09b67a55a4e955840ae1d6731075d9eb2a9375783ed553ff')!
 
 	ncsize := nonce.len
-	mut c := chacha20poly1305.new(key, ncsize)!
+	mut c := new(key, ncsize)!
 	mut cs := chacha20.new_cipher(key, nonce)!
 
 	// and then performing Chacha20 block function
@@ -54,12 +58,12 @@ fn test_aead_decrypt_vector_test_51() ! {
 	// Received Tag
 	expected_tag := hex.decode('eead9d67890cbb22392336fea1851f38')!
 	// Ciphertext msg is concatenation of ciphertext and tag
-	mut ciphertext_msg := []u8{}
+	mut ciphertext_msg := []u8{cap: ciphertext.len + expected_tag.len}
 	ciphertext_msg << ciphertext
 	ciphertext_msg << expected_tag
 
 	ncsize := nonce.len
-	mut c := chacha20poly1305.new(key, ncsize)!
+	mut c := new(key, ncsize)!
 	mut cs := chacha20.new_cipher(key, nonce)!
 
 	// and then performing Chacha20 block function
@@ -88,17 +92,15 @@ fn test_decrypt_and_verify_tag() ! {
 		aad := hex.decode(c.aad)!
 		nonce := hex.decode(c.nonce)!
 		msg := hex.decode(c.msg)!
-		exp_out := hex.decode(c.out)!
-		exp_tag := hex.decode(c.mac)!
 
 		ncsize := nonce.len
-		mut co := chacha20poly1305.new(key, ncsize)!
+		mut co := new(key, ncsize)!
 		ciphertext := co.encrypt(msg, nonce, aad)!
 
 		text0 := ciphertext[0..ciphertext.len - co.overhead()]
 		mac0 := ciphertext[ciphertext.len - co.overhead()..]
-		assert text0 == exp_out
-		assert mac0 == exp_tag
+		assert text0.hex() == c.out
+		assert mac0.hex() == c.mac
 
 		plaintext := co.decrypt(ciphertext, nonce, aad)!
 
@@ -181,21 +183,12 @@ fn test_cha20poly1305_vector_data() ! {
 		key := hex.decode(t.key)!
 		nonce := hex.decode(t.nonce)!
 
-		// This output from golang was concatenation of ciphertext+tag
-		out := hex.decode(t.out)!
-
-		// split out
-		out_ciphertext := out[..plaintext.len]
-		out_tag := out[plaintext.len..]
-
 		ncsize := nonce.len
-		mut co := chacha20poly1305.new(key, ncsize)!
+		mut co := new(key, ncsize)!
 
 		ciphertext := co.encrypt(plaintext, nonce, aad)!
-		assert ciphertext[0..ciphertext.len - co.overhead()] == out_ciphertext
-		assert ciphertext[ciphertext.len - co.overhead()..] == out_tag
-
-		assert ciphertext == out
+		assert ciphertext.len == plaintext.len + co.overhead()
+		assert ciphertext.hex() == t.out
 		message := co.decrypt(ciphertext, nonce, aad)!
 
 		assert message == plaintext
@@ -227,3 +220,394 @@ const chapoly_testcases = [
 	ChapolyTest{'350f4c7ac2', '7c104b539c1d2ae022434cd6', 'cbb61e369117f9250f68fa707240c554359262a4d66c757f80e3aeb6920894fb', 'fbb14c9943444eac5413c6f5c8095451eddece02c9461043', 'b5c6a35865ed8e5216ff6c77339ee1ab570de50e51'},
 	ChapolyTest{'66234d7a5b71eef134d60eccf7d5096ee879a33983d6f7a575e3a5e3a4022edccffe7865dde20b5b0a37252e31cb9a3650c63e35b057a1bc200a5b5b', 'ccc2406f997bcae737ddd0f5', 'd009eeb5b9b029577b14d200b7687b655eedb7d74add488f092681787999d66d', '99319712626b400f9458dbb7a9abc9f5810f25b47fc90b39', '543a2bbf52fd999027ae7c297353f3ce986f810bc2382583d0a81fda5939e4c87b6e8d262790cd614d6f753d8035b32adf43acc7f6d4c2c44289538928564b6587c2fcb99de1d8e34ffff323'},
 ]
+
+// Check nonce_size() against the constants for all three supported nonce sizes.
+// The one-shot and object entry points are also cross-checked, and the
+// rejection paths that return errors rather than panicking are asserted against
+// their exact messages.
+
+// rfc8439_key is the AEAD key from the RFC 8439 section 2.8.2 test vector, which
+// usage_test.v also uses.
+fn rfc8439_key() ![]u8 {
+	return hex.decode('1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0')!
+}
+
+// rfc8439_nonce12 is that vector's 96-bit nonce.
+fn rfc8439_nonce12() ![]u8 {
+	return hex.decode('000000000102030405060708')!
+}
+
+const test_message = 'In the end, we remember only the struggle'.bytes()
+const test_ad = 'some ad'.bytes()
+
+fn test_chacha20poly1305_nonce_size_matches_the_constant() {
+	key := rfc8439_key()!
+
+	// Each accepted nonce size gets its own instance, and its nonce_size()
+	// accessor has to report what the instance was built with.
+	for n in [nonce_size, x_nonce_size, orig_nonce_size]! {
+		c := new(key, n)!
+		assert c.nonce_size() == n, 'instance built for ${n}-byte nonces'
+		assert c.overhead() == tag_size
+		assert c.overhead() == 16
+	}
+}
+
+fn test_chacha20poly1305_rejects_unaccepted_nonce_size() {
+	key := rfc8439_key()!
+
+	// The constructor validates nsize, not the nonce itself: 9 and 16 bytes are
+	// not sizes it accepts.
+	for n in [0, 11, 13, 16, 32]! {
+		new(key, n) or {
+			assert err.msg() == 'chacha20poly1305: bad nonce size supplied, its should 8, 12 or 24'
+			continue
+		}
+		assert false, 'new() accepted a declared nonce size of ${n}'
+	}
+}
+
+fn test_chacha20poly1305_rejects_wrong_key_size() {
+	bad := []u8{len: 31}
+	for n in [nonce_size, x_nonce_size, orig_nonce_size]! {
+		new(bad, n) or {
+			assert err.msg() == 'chacha20poly1305: bad key size'
+			continue
+		}
+		assert false, 'new() accepted a 31-byte key'
+	}
+}
+
+// The ciphertext is the plaintext plus the tag, and that holds for every accepted
+// nonce size, including the two the existing tests do not use together.
+fn test_chacha20poly1305_ciphertext_length_is_msg_plus_tag() ! {
+	key := rfc8439_key()!
+	msg := test_message
+	ad := test_ad
+
+	for n in [nonce_size, x_nonce_size, orig_nonce_size]! {
+		nonce := []u8{len: n, init: u8(0x42)}
+
+		c := new(key, n)!
+		assert c.nonce_size() == n
+
+		ct := c.encrypt(msg, nonce, ad)!
+		assert ct.len == msg.len + c.overhead(), 'nonce size ${n}'
+		assert ct.len == msg.len + tag_size, 'nonce size ${n}'
+		assert c.decrypt(ct, nonce, ad)! == msg, 'nonce size ${n}'
+
+		// The one-shot path agrees with the instance path.
+		oneshot := encrypt(msg, key, nonce, ad)!
+		assert oneshot.len == ct.len, 'nonce size ${n}'
+		assert decrypt(oneshot, key, nonce, ad)! == msg, 'nonce size ${n}'
+	}
+}
+
+// The object API checks the nonce length against what it was constructed with,
+// so a nonce of the right size for the scheme but the wrong size for this
+// instance is rejected rather than silently used.
+fn test_chacha20poly1305_rejects_wrong_nonce_length_for_instance() ! {
+	key := rfc8439_key()!
+	msg := test_message
+	ad := []u8{}
+
+	c := new(key, nonce_size)!
+	for n in [0, 8, 24]! {
+		c.encrypt(msg, []u8{len: n}, ad) or {
+			assert err.msg() == 'chacha20poly1305: unmatching nonce size', 'nonce length ${n}'
+			continue
+		}
+		assert false, 'encrypt accepted a ${n}-byte nonce on a 12-byte instance'
+	}
+
+	// A ciphertext shorter than the tag fails its own check before the nonce is
+	// even looked at.
+	short := []u8{len: tag_size - 1}
+	c.decrypt(short, rfc8439_nonce12()!, ad) or {
+		assert err.msg() == 'chacha20poly1305: ciphertext length does not meet minimum required length'
+		return
+	}
+	assert false, 'decrypt accepted a 15-byte ciphertext'
+}
+
+// Tampering with any byte of the ciphertext body or of the appended tag has to
+// fail the Poly1305 tag check rather than return a plausible message.
+fn test_chacha20poly1305_rejects_any_flipped_byte() ! {
+	key := rfc8439_key()!
+	nonce := rfc8439_nonce12()!
+	msg := test_message
+	ad := test_ad
+	ct := encrypt(msg, key, nonce, ad)!
+
+	mut bad := ct.clone()
+	for i in 0 .. ct.len {
+		bad[i] ^= u8(0x01)
+		decrypt(bad, key, nonce, ad) or {
+			assert err.msg() == 'chacha20poly1305: unmatching tag', 'byte ${i}'
+			bad[i] = ct[i]
+			continue
+		}
+		assert false, 'decrypt accepted a flip at byte ${i}'
+	}
+}
+
+// ChaCha20-Poly1305-PSIV test.
+// The test was adapted from Rust reference implementation of ChaCha20-Poly1305-PSIV
+struct PsivKatTest {
+	key   string
+	nonce string
+	ad    string
+	tag   string
+	pt    string
+	ct    string
+}
+
+// This Konwn Answer Test (KAT) test material was adapted from this link:
+// https://codeberg.org/Gusted/chacha20-poly1305-psiv/raw/branch/main/testdata/KAT/chacha20-poly1305-psiv.json
+//
+const psiv_kattest_data = [
+	PsivKatTest{
+		key:   'da5e8b4dc96a45cbf6868996cf9374968639a0e462993a5a4ce0f50c30387b4d'
+		nonce: 'baf068c8aa4fecc4485f0673'
+		ad:    'fb69bf2be138f95831e2f80cd6'
+		tag:   'b414135310ce4430cddcdc883d0b8533'
+		pt:    '53bc'
+		ct:    'be6d'
+	},
+	PsivKatTest{
+		key:   '8c5f631e8f9d29efa780d031232022a1d388aeb3f4d50592dd0d05d7cc5d4bc1'
+		nonce: 'e5ddfb49845b9dc73dfa4b10'
+		ad:    '126ce447818b55571d725495e6614a6f'
+		tag:   '6d5c42a83ad867653625c10f6ef05385'
+		pt:    '31d5c270085a9f80ef90ebf732d928e8'
+		ct:    'ae44247314351bfca354474c71998195'
+	},
+	PsivKatTest{
+		key:   '81432e9fa573a3e0aaa352f668a15b754c81502ed14c8ee6fc9ec0fb7100344d'
+		nonce: '78904fc961c52e65e13d302e'
+		ad:    '663f149d40338426e81e5257991630202dd06ced12a2bca83f89dc7296541782'
+		tag:   '4e43af952bb555961f2910633ece24fc'
+		pt:    'd0037b9ad2e00b2f698c26a791c0a67ee5a298929ce5ce2ba4999a5d89befa92'
+		ct:    '6266ba8132a9193af5e9d8511c27166050e01571e55a3d27d3ab98e5b6a3c11b'
+	},
+	PsivKatTest{
+		key:   'faad2687fe7fcaad896a50dd005089a8fee8d95e79e3705d8136b5c45ef03d1a'
+		nonce: '2748826716da2a887ff63885'
+		ad:    'e85d908a97f6673421e1c4ad674d792e914972147191be9e2b1158f489eb47a41a594112cc74854c521d84029a959cfd'
+		tag:   '5bf71bbda8e147f51524395009d1bbd2'
+		pt:    '93dd95401f779b9fcd64261c94e861ed0947c378654dfe8cda6776a0a5e5d35e83cbb595cbd1b449b2278f17e81ac83f'
+		ct:    'e898487b800760a38f2727161264ac3e439606a94a0525f8eb0f4ade565cccbd25e3df2415b5cf71fbf9e871816de8d7'
+	},
+	PsivKatTest{
+		key:   '6df081bcb85c439a1def71c8aaf69d3c885b992ba9c8271fd6c969f48e0b11c6'
+		nonce: 'ebb85860f597fc51715eb5d6'
+		ad:    '3e00e080c3bffc3ec4b2e45dc09faaf9caae0a92fb74eb4b245c0a6aa0109d4932208478022ed98a6815cd57cd34e0cc2ad0b85a37cd03d955012e2f69e6a030'
+		tag:   '8beaf75797d5f4c316b946cfb0de31ee'
+		pt:    '8525879de99305c0fdc4edeb66dc229faaaebf111804253afba2a2878313dda53009531fee0ff5613e39ea694efe7093ae7b349851700e5f6075cd5cbd784df0'
+		ct:    'f194e1e2f8288afd6a8013d8a14eb32851fedb97ce9151c25ca7678ec7eb7eb62652e1176666799f379307e92c79263c948bc3b6cd9aeeded02d98fcedb1c94f'
+	},
+	PsivKatTest{
+		key:   'fce8cb2c75f84f98f44ae5a48dbbebe46536ebae80a054aeeaefbdceb3a1a956'
+		nonce: '86c43a87f6082ca50a2cf552'
+		ad:    'c1d6753875f2f1a7223ef8769b2136f171124ce1bf502ded1429439407f91fabcb16a354d958dba41a475de6137b2cbd4e4c2dcf3334e351d09f504db6f78ed783c92b622637304e4e50faab674040f8'
+		tag:   '056b0315e62c7925d20495f5ee1824cc'
+		pt:    'caa171079f29612875d0bac2772e563add27281d91376bc72c1e9ad7fbff3af3910fe2c1d6432df3cda86ccf931fb439f22c492d3e1cc1dd5aecbd312045aacafffabf3d4ef8cadafa685a371f299c38'
+		ct:    '19c86459a6b3aa8ce0a99849e995a633461642553c0b8b5935d67d796b3bfc46888575636dfa7c4f8343a302dcc0296089115d0713c8a84376dbdd3afdb15b41b494c35feab382a876dec957abf6990a'
+	},
+	PsivKatTest{
+		key:   '8b119e13f8ad308e0d2a15284b45dad10de7c700f30148e3bf12c137eaa4125b'
+		nonce: 'ce81fc611e7f1160413e6d52'
+		ad:    '65536d29922a97570818bda61970f2130260bd404447552dc1b8be4f4fb3a7d403479926c82e18846bed7c326b43b605cdd9a589f5467bbac21735ae8d6000477936e294dde2ab0e58da59aa847be8b85207e437c53c61c879e2365e62357203'
+		tag:   'c463dea4dc1b6ccd711aef9823da39e9'
+		pt:    '4e38a5eda409058b6ccfc9759f73042b3a91fa7f85757346f8199567b92c4702524942753e3f1b06aa2bd0a65b60fc555bd6e737e121ef27084938c5149e42d9421feba9201d9a553128b84c7de17fe34754829307f11a184057a05fc408a2fb'
+		ct:    'd70af5d8999d64ac57cf477e5b49b22ef39c0b9cde96b10312bfda93bbe4f2d0901dc3081c0439df34fe991383c1773f27e7c13a04d7c52ff2696fc60d076428ab03d3e7ef19618861fa99577da350ec7745779660f093c0bec764b7afd2a7df'
+	},
+	PsivKatTest{
+		key:   '9d1efe472184bcedc72fc0ef1e1462d8f1e5a62a7430e08df26d04026e6135d8'
+		nonce: 'b5141ce04e81f40113337293'
+		ad:    'dbb0d72f901383b584eb7ab4cd070ad0dae9de2904fb03ae39d09bf96b9d1cd75cbb196154323321b2ed8ecb7dc14ece42008c889cab063250d15050f3281e4df55afcef1f411837a8ccc7546f4c571846e38c5afd846eadae7171b01f93f57c841ad02819bc2bfc7de607ef19a73ec3'
+		tag:   '4d12a32e158b02657bd4a7c9fa676529'
+		pt:    'd1e946809fb78c7e4e145870f70982cf950dcb18856fb96477f5fdfc3e542227456cb3c501494facd3c2f08a31bdb5198993db98346241fb54559a650067d97e45227fd89408d33c322b70eb081f5b5b3ddd084147bb0cf8826790deb4bb0b5cd34e92475f141353e6dbdc839ff44697'
+		ct:    'fd1422017e046f8940669371ed905eda2cc8f0b33586794bdbd99625ae7694c9c6bb0f6d3cf3353d0ed732241800063b45c16ca0ddf616d1f82ac1fbb2a42a96e6fde25e7439c064d45766bbcd277b8908e6561cb52bc494635a6d1b7c4d86b05bac9f647f9197efee25ebaa1ab9a22c'
+	},
+	PsivKatTest{
+		key:   'af8ce66d984e6507f1a810bf372324cd91e1d52a2d232148f4ad240ac1620059'
+		nonce: '7d2a7c08cdc00e531bd8ef56'
+		ad:    '88d029543383ecbb02783ddd4419d0e5af3b389a666dff57882b5c49a1e0fb50bc78f7c8b2f0d5cabd832d3a10d8ee2d06a414ce4f5e645bb8b6c032e3f9d17cbe31b1313d5345f109c8251759c6a415dcc0340779b6bb40aea06ca323c6ab5690b713e1dea52fc3fe99926bacaca9d7888b6dd39569d534494a63cc602dcc9b'
+		tag:   '12c1ee0e495c42ef85fc602fa4393934'
+		pt:    '505c5d76005285cd7f4dd9196023d466b4bdae3e03a9ad5ef6b63def0a74442fe27132496935e010a6a15f785eaaa7367bc0b2ca9381873dbb80eb22701113ca5a996faf3d97c85bb16d62c581ee90ff73ebaa6f7a34f7a1acf784a854d73aecbb5aede2c197a73b1ad057a8d1c7e798e7a686a94dcfb8b1047bc9442d42c535'
+		ct:    'ce98619c023027e08eeb67c44b3801547191c01db1bb840164490da254f2196669347b9db669feb505a7126fe29c2c3eb1a5aeb7a46dbc8f3966316bfb39b8e189d5e5be09e42ac668a6dd218b72652d3851c2895982bb52f055a172b729aaa351dc213db04738395565b3e31b4a4bb84823e33066dda7aca1c473dff2eaf964'
+	},
+	PsivKatTest{
+		key:   'd58e34f08258aadad1cdf264b893c34b6d8c9ea4048640310b96b937e3e344e3'
+		nonce: '2b0a958f3e2dfc64431b3410'
+		ad:    '88b216f01541dd888e4fd04443e638b4498758643583a7b04d13277d48e6096f3f4d33e3e387a1d90ac6d1a53c0574c1290099386834f803f48ff8c21b68d9650dcebd2232c9c2775bdf0fe28765bd1f5bf1392f9ba262264ef19f371fa1351055a74c8566098e9e861759ffe58e14cacc909fcaaeac4fbe7466613ddc09ded32cec9e4a014d64ab7eccafd58914ed1b'
+		tag:   '91329d284bad6b733d3d48467d4cce45'
+		pt:    '4be34f526d428683def93efc38d2c4f710ee7637aba54ff086d278128d3b68420c31982a772b15c5438158ed090d65c6f8f5cba4e8a320eea7d500d1c490fc6c59f8991ef58164f46c8b2685c08b2d85bff6b480d30d5ba14e3d1e96e28e880ed63a6c1738b6575334076a42522fb9b22c9164faa9fcc69881976e3773345dacf232a6b7e1a852ee6ddf8dd51f84e6b0'
+		ct:    '06e5d414215a1e2aefdfae18c54fe721e21f163dcf6454babce5b3a5be2f219a110e9b893addc5177b6ad48ddd6a6f4981c6309f67e3101387646a8970ab13593c3ac62cd57c608fa7f5f4be8c214171eaa223e7d291c9ee2979339d74438ad7084526224e8df5909b37d6a0fb2a97be1b2f1d26ac8a8024edabe05ac8828f1eb8bb0a9236669bf75613264272e81f2a'
+	},
+]
+
+// Test for Known Answert Test (KAT) of ChaCha20-Poly1305-PSIV
+// based on https://codeberg.org/Gusted/chacha20-poly1305-psiv/raw/branch/main/testdata/KAT/chacha20-poly1305-psiv.json
+// Thanks to @tankf33der to point this test vectors.
+fn test_aead_psiv_for_kat_tests() ! {
+	for i, item in psiv_kattest_data {
+		key := hex.decode(item.key)!
+		nonce := hex.decode(item.nonce)!
+		ad := hex.decode(item.ad)!
+		pt := hex.decode(item.pt)!
+
+		// psiv encryption
+		enc_msg := psiv_encrypt(pt, key, nonce, ad)!
+		assert enc_msg[..enc_msg.len - tag_size].hex() == item.ct
+		assert enc_msg[enc_msg.len - tag_size..].hex() == item.tag
+
+		// decrypts it back
+		dec_msg := psiv_decrypt(enc_msg, key, nonce, ad)!
+		assert dec_msg == pt
+	}
+}
+
+// test for internal encryption routine
+fn test_psiv_insternal_encryption_of_encrypted_text_is_plaintext() ! {
+	mut input_buffer := []u8{len: 1024}
+	mut encrypted_buffer := []u8{len: 1024}
+	mut output_buffer := []u8{len: 1024}
+	mut key := []u8{len: 36}
+	mut dkey := [36]u8{}
+	mut tag := []u8{len: tag_size}
+	mut nonce := []u8{len: nonce_size}
+	for i in 0 .. input_buffer.len {
+		rand.read(mut input_buffer[..i])
+		rand.read(mut key)
+		// Copy the test key into the fixed-size input required by the internal routine.
+		unsafe { vmemcpy(dkey, key.data, key.len) }
+		rand.read(mut tag)
+		rand.read(mut nonce)
+
+		psiv_encrypt_internal(mut encrypted_buffer[..i], input_buffer[..i], dkey, tag, nonce)!
+		psiv_encrypt_internal(mut output_buffer[..i], encrypted_buffer[..i], dkey, tag, nonce)!
+		assert output_buffer[..i] == input_buffer[..i]
+	}
+}
+
+// test for AEAD of ChaCha20Poly1305-PSIV encrypt and decrypt
+fn test_psiv_aead_encryption_of_encrypted_text_is_plaintext() ! {
+	mut input_buffer := []u8{len: 1024}
+	mut ad_buffer := []u8{len: input_buffer.len}
+	mut key := []u8{len: key_size}
+	mut nonce := []u8{len: nonce_size}
+	for i in 0 .. input_buffer.len {
+		rand.read(mut input_buffer[..i])
+		rand.read(mut key)
+		rand.read(mut nonce)
+		rand.read(mut ad_buffer[..i])
+
+		// encrypt the message
+		out := psiv_encrypt(input_buffer[..i], key, nonce, ad_buffer[..i])!
+		awal := psiv_decrypt(out, key, nonce, ad_buffer[..i])!
+		assert awal == input_buffer[..i]
+
+		// test with object-based construct
+		mut c := new_psiv(key)!
+		out1 := c.encrypt(input_buffer[..i], nonce, ad_buffer[..i])!
+		back1 := c.decrypt(out1, nonce, ad_buffer[..i])!
+		assert back1 == input_buffer[..i]
+		unsafe { c.free() }
+	}
+}
+
+fn test_for_wrong_tag() ! {
+	mut input_buffer := []u8{len: 1024}
+	mut ad_buffer := []u8{len: input_buffer.len}
+	mut key := []u8{len: key_size}
+	mut nonce := []u8{len: nonce_size}
+	for i in 0 .. input_buffer.len {
+		rand.read(mut input_buffer[..i])
+		rand.read(mut key)
+		rand.read(mut nonce)
+		rand.read(mut ad_buffer[..i])
+
+		mut out := psiv_encrypt(input_buffer[..i], key, nonce, ad_buffer[..i])!
+		out[out.len - tag_size] ^= 1
+
+		// decrypting would fail
+		_ := psiv_decrypt(out, key, nonce, ad_buffer[..i]) or {
+			assert err == error('unmatching tag')
+			continue
+		}
+	}
+}
+
+fn test_chacha20_core() ! {
+	// null input
+	s := [16]u32{}
+	x0 := chacha20_core(s)
+	assert x0 == s
+
+	// u32 input
+	u32input := [u32(0x61707865), 0x3320646e, 0x79622d32, 0x6b206574, 0x03020100, 0x07060504,
+		0x0b0a0908, 0x0f0e0d0c, 0x13121110, 0x17161514, 0x1b1a1918, 0x1f1e1d1c, 0x00000001, 0x09000000,
+		0x4a000000, 0x00000000]!
+	// expected output
+	exp_x1 := [u32(0xe4e7f110), 0x15593bd1, 0x1fdd0f50, 0xc47120a3, 0xc7f4d1c7, 0x0368c033, 0x9aaa2204,
+		0x4e6cd4c3, 0x466482d2, 0x09aa9f07, 0x05d7c214, 0xa2028bd9, 0xd19c12b5, 0xb94e16de, 0xe883d0cb,
+		0x4e3c50a2]!
+	x1 := chacha20_core(u32input)
+	assert x1 == exp_x1
+}
+
+fn test_aead_decrypt_rejects_bad_tag_and_wipes_otkey() ! {
+	key := []u8{len: key_size, init: u8(index + 1)}
+	nonce := []u8{len: nonce_size, init: u8(index + 2)}
+	plaintext := 'sensitive payload'.bytes()
+	ad := 'header'.bytes()
+
+	ct := encrypt(plaintext, key, nonce, ad)!
+	assert decrypt(ct, key, nonce, ad)! == plaintext
+
+	mut tampered := ct.clone()
+	tampered[tampered.len - 1] ^= 0x01
+	if _ := decrypt(tampered, key, nonce, ad) {
+		assert false, 'expected tampered tag to fail decryption'
+	} else {
+		assert err.msg() == 'chacha20poly1305: unmatching tag'
+	}
+
+	// Verify generated C wipes otkey and unauthenticated dst via crypto.subtle.secure_zero.
+	probe_path := os.join_path(os.vtmp_dir(), 'chacha20poly1305_zero_cgen_${os.getpid()}.v')
+	os.write_file(probe_path, 'import x.crypto.chacha20poly1305\nfn main() {\n\tkey := []u8{len: 32}\n\tnonce := []u8{len: 12}\n\tct := chacha20poly1305.encrypt([u8(1)], key, nonce, []) or { panic(err) }\n\t_ := chacha20poly1305.decrypt(ct, key, nonce, []) or { panic(err) }\n}\n')!
+	defer {
+		os.rm(probe_path) or {}
+	}
+	vflags := os.getenv('VFLAGS')
+	os.unsetenv('VFLAGS')
+	defer {
+		if vflags != '' {
+			os.setenv('VFLAGS', vflags, true)
+		}
+	}
+	res := os.exec([@VEXE, '-o', '-', probe_path])
+	assert res.exit_code == 0, res.output
+	sig := 'chacha20poly1305__Chacha20Poly1305__generic_crypt('
+	mut def_idx := -1
+	mut search_from := 0
+	for {
+		found := res.output.index_after(sig, search_from) or { break }
+		line_end := res.output.index_after('\n', found) or { res.output.len }
+		if res.output[found..line_end].ends_with('{') {
+			def_idx = found
+			break
+		}
+		search_from = found + sig.len
+	}
+	assert def_idx >= 0, 'generic_crypt definition missing from generated C'
+	body_end := res.output.index_after('\n}\n', def_idx) or { res.output.len }
+	generic_crypt_c := res.output[def_idx..body_end]
+	assert generic_crypt_c.contains('subtle__secure_zero(&otkey);')
+	assert generic_crypt_c.contains('subtle__secure_zero(&dst);')
+	// The scratch cipher and Poly1305 state must be released on every exit path.
+	assert generic_crypt_c.contains('chacha20__Cipher__free(')
+	assert generic_crypt_c.contains('poly1305__Poly1305__free(')
+}

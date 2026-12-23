@@ -43,8 +43,10 @@ pub fn (mut con TcpConn) read_line() string {
 // It stops reading, when the result line length exceeds max_line_len.
 @[manualfree]
 pub fn (mut con TcpConn) read_line_max(max_line_len int) string {
-	if !con.is_blocking {
-		con.set_blocking(true) or {}
+	$if !net_nonblocking_sockets ? {
+		if !con.is_blocking {
+			con.set_blocking(true) or {}
+		}
 	}
 	mut buf := [max_read]u8{} // where C.recv will store the network data
 	mut res := strings.new_builder(max_read) // The final result, including the ending \n.
@@ -53,7 +55,7 @@ pub fn (mut con TcpConn) read_line_max(max_line_len int) string {
 	}
 	bstart := unsafe { &buf[0] }
 	for {
-		n := C.recv(con.sock.handle, bstart, max_read - 1, msg_peek | msg_nosignal)
+		n := con.read_line_recv(bstart, max_read - 1, msg_peek | msg_nosignal)
 		if n <= 0 {
 			return res.str()
 		}
@@ -68,22 +70,50 @@ pub fn (mut con TcpConn) read_line_max(max_line_len int) string {
 				break
 			}
 		}
-		if eol_idx > 0 {
+		if eol_idx >= 0 {
 			// At this point, we are sure that recv returned valid data,
 			// that contains *at least* one line.
 			// Ensure that the block till the first \n (including it)
 			// is removed from the socket's receive queue, so that it does
 			// not get read again.
-			C.recv(con.sock.handle, bstart, lend, msg_nosignal)
+			con.read_line_recv(bstart, lend, msg_nosignal)
 			unsafe { res.write_ptr(bstart, lend) }
 			break
 		}
 		// recv returned a buffer without \n in it, just store it for now:
-		C.recv(con.sock.handle, bstart, n, msg_nosignal)
+		con.read_line_recv(bstart, n, msg_nosignal)
 		unsafe { res.write_ptr(bstart, lend) }
 		if res.len > max_line_len {
 			break
 		}
 	}
 	return res.str()
+}
+
+// Signals such as GC thread suspension can interrupt a blocking receive.
+// Retry them for both the peek and the subsequent consuming read.
+// A non-blocking connection waits for readability instead of failing on
+// EAGAIN/EWOULDBLOCK; a wait error (timeout/deadline) is reported as -1,
+// which callers treat as EOF/stop.
+fn (con &TcpConn) read_line_recv(buf &u8, len int, flags int) int {
+	for {
+		mut recv_flags := flags
+		if !con.is_blocking {
+			recv_flags = flags | msg_dontwait
+		}
+		n := C.recv(con.sock.handle, buf, uint(len), i32(recv_flags))
+		if n < 0 {
+			code := error_code()
+			if con.is_blocking {
+				if code == C.EINTR {
+					continue
+				}
+			} else if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+				con.wait_for_read() or { return -1 }
+				continue
+			}
+		}
+		return int(n)
+	}
+	return 0
 }

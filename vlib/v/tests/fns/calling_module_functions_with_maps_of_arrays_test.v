@@ -1,11 +1,11 @@
 // vtest vflags: -w
-import json
+import v.tests.testdata.generic_call_inputs
 
 fn test_calling_functions_with_map_initializations_containing_arrays() {
-	result := json.encode({
-		// Note: []string{} should NOT be treated as []json.string{}
+	result := generic_call_inputs.empty_array_keys({
+		// The array literals must use the builtin string type.
 		'users':  []string{}
 		'groups': []string{}
-	})
-	assert result == '{"users":[],"groups":[]}'
+	}, sorted: true)
+	assert result == ['groups', 'users']
 }

@@ -2,60 +2,39 @@ name: riscv64 CI
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**/riscv64_linux_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
-  pull_request:
-    paths:
-      - 'cmd/v/**'
-      - 'cmd/tools/builders/**.v'
-      - 'vlib/arrays/**'
-      - 'vlib/builtin/**'
-      - 'vlib/encoding/binary/**'
-      - 'vlib/os/**'
-      - 'vlib/time/**'
-      - 'vlib/runtime/**'
-      - 'vlib/term/**'
-      - 'vlib/net/**'
-      - 'vlib/crypto/rand/**'
-      - 'vlib/picoev/**'
-      - 'vlib/rand/**'
-      - 'vlib/strconv/**'
-      - 'vlib/strings/**'
-      - 'vlib/sync/**'
-      - 'vlib/v/**'
-      - 'thirdparty/**'
-      - 'vc/**'
-      - 'v.mod'
-      - 'GNUmakefile'
-      - 'Makefile'
-      - '.github/problem-matchers/**'
-      - '!**.md'
-      - '!**.yml'
-      - '.github/workflows/riscv64_linux_ci.yml'
+  workflow_call:
 
 concurrency:
-  group: riscv64-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: riscv64-riscv64_linux_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   riscv64_linux:
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     # The host should always be Linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Leave time for the builtin/os/binary, assembly and closure tests under QEMU.
+    timeout-minutes: 180
     name: Build on ubuntu-24.04 riscv64
     steps:
       - uses: actions/checkout@v7
-      - uses: uraimo/run-on-arch-action@v3
-        name: Run commands
-        id: runcmd
+        with:
+          persist-credentials: false
+      - name: Cross-compile the bootstrap snapshot
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q -y
+          sudo apt-get install -q -y gcc-riscv64-linux-gnu
+          mkdir -p "$RUNNER_TEMP/cross-gcc"
+          ln -sf "$(command -v riscv64-linux-gnu-gcc)" "$RUNNER_TEMP/cross-gcc/gcc"
+          sh .github/workflows/bootstrap_emulated.sh snapshot riscv64
+          file ./v1
+      - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
+        name: Generate the bootstrap compiler on riscv64
         with:
           arch: riscv64
           distro: ubuntu24.04
@@ -68,15 +47,91 @@ jobs:
             apt-get update -q -y
             apt-get install -q -y make gcc git file coreutils binutils
           run: |
+            set -euo pipefail
+            # The checkout belongs to the host runner, not the container's root user.
+            # Scope Git's ownership exception to this mounted repository only.
+            git config --global --add safe.directory "$(pwd -P)"
             uname -a
             make --version
             gcc --version
             ls -la
             export LDFLAGS="-latomic"
             export VFLAGS="-gc none -no-retry-compilation -cc cc"
-            make
+            sh .github/workflows/bootstrap_emulated.sh generate riscv64
+      - name: Cross-compile the bootstrap compiler
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" .
+          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vbootstrap.project
+          file vbootstrap.project/v
+      - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
+        name: Generate the optimized compiler on riscv64
+        with:
+          arch: riscv64
+          distro: ubuntu24.04
+          base_image: --platform=linux/riscv64 riscv64/ubuntu:24.04
+          githubToken: ${{ github.token }}
+          shell: /bin/bash
+          install: |
+            apt-get update -q -y
+            apt-get install -q -y make gcc git file coreutils binutils
+          run: |
+            set -euo pipefail
+            git config --global --add safe.directory "$(pwd -P)"
+            export LDFLAGS="-latomic"
+            export VFLAGS="-gc none -no-retry-compilation -cc cc"
+            sh .github/workflows/bootstrap_emulated.sh install riscv64
             file ./v
             ls -la ./v
-            ./v test vlib/builtin vlib/os vlib/encoding/binary
+            # The explicit system-compiler fallback has no prebuilt GC archive.
+            # Build the matching bundled collector once so nested compiler calls
+            # and tests that explicitly enable Boehm can use the normal default.
+            if [ ! -f thirdparty/tcc/lib/libgc.a ]; then
+              grep -Fxq 'mode=system' thirdparty/tcc/.git/vlang-compatible-tcc/metadata
+              mkdir -p thirdparty/tcc/lib
+              cc -O2 -fPIC -pthread -Ithirdparty/libgc/include \
+                -DGC_THREADS=1 -DTHREAD_LOCAL_ALLOC=1 -DGC_BUILTIN_ATOMIC=1 \
+                -DALL_INTERIOR_POINTERS=1 -DUSE_MMAP=1 -DUSE_MUNMAP=1 -DHANDLE_FORK=1 \
+                -c thirdparty/libgc/gc.c -o thirdparty/tcc/lib/gc.o
+              ar rcs thirdparty/tcc/lib/libgc.a thirdparty/tcc/lib/gc.o
+              rm thirdparty/tcc/lib/gc.o
+            fi
+            # -gc none is only for bootstrap, before the collector is available.
+            export VFLAGS="-no-retry-compilation -cc cc"
+            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh
+      # The native `gcc -O2` of the generated C takes about 70 minutes under QEMU.
+      # Ubuntu's cross compiler on the x86 host is the same gcc release with the
+      # same glibc as the riscv64 container, and finishes in a few minutes.
+      - name: Compile the optimized compiler with a cross compiler
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" .
+          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vprod.project
+          file vprod.project/v
+      - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
+        name: Install the optimized compiler and run tests
+        with:
+          arch: riscv64
+          distro: ubuntu24.04
+          base_image: --platform=linux/riscv64 riscv64/ubuntu:24.04
+          githubToken: ${{ github.token }}
+          shell: /bin/bash
+          install: |
+            apt-get update -q -y
+            apt-get install -q -y make gcc git file coreutils binutils
+          run: |
+            set -euo pipefail
+            git config --global --add safe.directory "$(pwd -P)"
+            export LDFLAGS="-latomic"
+            export VFLAGS="-no-retry-compilation -cc cc"
+            # Installing runs the compiler on riscv64 first (`v -version`).
+            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=install sh .github/workflows/prepare_v.sh
+            # V3 is the default compiler on Linux. Keep bootstrap fallback-compatible,
+            # then make ordinary test compilation fail instead of silently retrying V1.
+            # Like s390x, allow time for gc_production_test to rebuild the bundled GC
+            # with several optimization and threading settings under QEMU.
+            VTEST_RUN_TIMEOUT=3600 ./v test vlib/builtin
+            export VTEST_RUN_TIMEOUT=1800
+            ./v test vlib/os vlib/encoding/binary
             ./v test vlib/v/slow_tests/assembly
             VTEST_ONLY=closure ./v test vlib/v/tests

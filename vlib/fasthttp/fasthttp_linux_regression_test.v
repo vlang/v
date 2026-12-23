@@ -7,8 +7,12 @@ module fasthttp
 // They drive the internal serve_conn / flush / pooling paths directly over a real
 // socketpair, so no listener or port is needed.
 import os
+import strings
+import time
 
 fn C.socketpair(domain i32, typ i32, protocol i32, sockets &i32) i32
+
+fn C.shutdown(fd i32, how i32) i32
 
 fn regression_handler(_ HttpRequest) !HttpResponse {
 	return HttpResponse{
@@ -54,7 +58,7 @@ fn test_pipelined_requests_answered_in_one_batch() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -90,7 +94,7 @@ fn test_fragmented_request_is_reassembled() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -121,6 +125,38 @@ fn test_fragmented_request_is_reassembled() ! {
 	C.close(client_fd)
 }
 
+fn test_half_closed_client_still_receives_buffered_response() ! {
+	server := new_server(ServerConfig{
+		family:  .ip
+		port:    0
+		handler: regression_handler
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	server_fd := sockets[0]
+	client_fd := sockets[1]
+	set_blocking(server_fd, false)
+	set_blocking(client_fd, false)
+
+	mut w := new_regression_worker(server, epoll_fd)
+	assert add_fd_to_epoll(epoll_fd, server_fd, u32(C.EPOLLIN | C.EPOLLET)) == 0
+	mut cs := state_for(mut w, server_fd)
+	req := 'GET /half-close HTTP/1.1\r\nHost: x\r\n\r\n'
+	assert C.send(client_fd, req.str, req.len, C.MSG_NOSIGNAL) == req.len
+	assert C.shutdown(client_fd, C.SHUT_WR) == 0
+
+	serve_conn(mut w, server_fd, mut cs)
+	response := recv_available(client_fd)
+	assert response.contains('HTTP/1.1 200 OK'), response
+	assert response.ends_with('ok'), response
+	assert unsafe { w.conns[server_fd] == nil }
+
+	C.close(client_fd)
+}
+
 fn test_keep_alive_rearms_after_consumed_edge() ! {
 	server := new_server(ServerConfig{
 		family:  .ip
@@ -130,7 +166,7 @@ fn test_keep_alive_rearms_after_consumed_edge() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -189,7 +225,7 @@ fn test_append_handler_pipelining_zero_copy() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -221,7 +257,7 @@ fn test_append_handler_should_close() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -252,8 +288,7 @@ fn test_new_server_requires_exactly_one_handler() {
 		port:           0
 		handler:        regression_handler
 		append_handler: append_ok_handler
-	})
-	{
+	}) {
 		assert false, 'expected an error when both handlers are set'
 	}
 }
@@ -279,7 +314,7 @@ fn test_worker_state_reaches_handler() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -331,7 +366,7 @@ fn test_pipelined_request_behind_file_response_is_served() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -350,6 +385,78 @@ fn test_pipelined_request_behind_file_response_is_served() ! {
 	// The file body was streamed AND the request pipelined behind it was served.
 	assert resp.contains('FILEBODY'), resp
 	assert resp.contains('after'), resp
+
+	C.close(server_fd)
+	C.close(client_fd)
+}
+
+fn test_blocked_file_response_stays_a_pipeline_boundary() ! {
+	file_size := 2 * 1024 * 1024
+	tmp := os.join_path(os.vtmp_dir(), 'fasthttp_blocked_pipe_file_test.txt')
+	os.write_file(tmp, strings.repeat(`x`, file_size))!
+	defer {
+		os.rm(tmp) or {}
+	}
+	mut handled := &WorkerCounter{}
+	file_handler := fn [tmp, file_size, mut handled] (req HttpRequest) !HttpResponse {
+		handled.n++
+		path := req.buffer[req.path.start..req.path.start + req.path.len].bytestr()
+		if path == '/file' {
+			return HttpResponse{
+				content:   'HTTP/1.1 200 OK\r\nContent-Length: ${file_size}\r\nConnection: keep-alive\r\n\r\n'.bytes()
+				file_path: tmp
+			}
+		}
+		return HttpResponse{
+			content: 'HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nafter'.bytes()
+		}
+	}
+	server := new_server(ServerConfig{
+		family:  .ip
+		port:    0
+		handler: file_handler
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	server_fd := sockets[0]
+	client_fd := sockets[1]
+	send_buffer_size := 4096
+	assert C.setsockopt(server_fd, C.SOL_SOCKET, C.SO_SNDBUF, &send_buffer_size, sizeof(send_buffer_size)) == 0
+	set_blocking(server_fd, false)
+	set_blocking(client_fd, false)
+
+	mut w := new_regression_worker(server, epoll_fd)
+	assert add_fd_to_epoll(epoll_fd, server_fd, u32(C.EPOLLIN | C.EPOLLET)) == 0
+	mut cs := state_for(mut w, server_fd)
+	req := 'GET /file HTTP/1.1\r\nHost: x\r\n\r\nGET /next HTTP/1.1\r\nHost: x\r\n\r\n'
+	assert C.send(client_fd, req.str, req.len, C.MSG_NOSIGNAL) == req.len
+	serve_conn(mut w, server_fd, mut cs)
+	assert handled.n == 1
+	assert cs.file_fd != -1
+	assert cs.read_buf.len > 0
+
+	mut response_chunks := []string{}
+	for _ in 0 .. 64 {
+		response_chunks << recv_available(client_fd)
+		if handled.n == 2 && !has_pending_response(cs) {
+			break
+		}
+		handle_writable(mut w, server_fd)
+	}
+	response_chunks << recv_available(client_fd)
+	response := response_chunks.join('')
+	assert handled.n == 2
+	assert response.count('HTTP/1.1 200 OK') == 2, response[..if response.len < 512 {
+		response.len
+	} else {
+		512
+	}]
+	assert response.ends_with('after')
+	assert cs.file_fd == -1
+	assert cs.read_buf.len == 0
 
 	C.close(server_fd)
 	C.close(client_fd)
@@ -381,7 +488,7 @@ fn test_zero_length_file_response_does_not_leak_fd() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -408,6 +515,72 @@ fn test_zero_length_file_response_does_not_leak_fd() ! {
 
 	C.close(server_fd)
 	C.close(client_fd)
+}
+
+const sigpipe_handler_probe = 'V_FASTHTTP_SIGPIPE_HANDLER_PROBE'
+
+fn record_sigpipe_handler(_ os.Signal) {
+	// Called directly by the test, never from an actual signal context.
+	os.setenv(sigpipe_handler_probe, 'called', true)
+}
+
+fn current_thread_blocks_sigpipe() bool {
+	mut current_mask := C.sigset_t{}
+	if C.pthread_sigmask(C.SIG_SETMASK, unsafe { nil }, &current_mask) != 0 {
+		return true
+	}
+	return C.sigismember(&current_mask, C.SIGPIPE) == 1
+}
+
+fn current_thread_has_pending_sigpipe() bool {
+	mut pending_set := C.sigset_t{}
+	return C.sigpending(&pending_set) == 0 && C.sigismember(&pending_set, C.SIGPIPE) == 1
+}
+
+fn sendfile_with_scoped_sigpipe_mask(socket_fd int, file_fd int) bool {
+	if current_thread_blocks_sigpipe() {
+		return false
+	}
+	mut offset := i64(0)
+	sent := sendfile_without_sigpipe(socket_fd, file_fd, &offset, 1)
+	sendfile_errno := C.errno
+	return sent == -1 && sendfile_errno == C.EPIPE && !current_thread_blocks_sigpipe()
+		&& !current_thread_has_pending_sigpipe()
+}
+
+// https://github.com/vlang/v/issues/28033
+fn test_sendfile_to_disconnected_client_preserves_sigpipe_handler() ! {
+	tmp := os.join_path(os.vtmp_dir(), 'fasthttp_sigpipe_file_test.txt')
+	os.write_file(tmp, 'x')!
+	defer {
+		os.rm(tmp) or {}
+	}
+	mut file := os.open(tmp)!
+	defer {
+		file.close()
+	}
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	server_fd := sockets[0]
+	client_fd := sockets[1]
+	C.close(client_fd)
+	defer {
+		C.close(server_fd)
+	}
+
+	os.unsetenv(sigpipe_handler_probe)
+	previous_handler := os.signal_opt(.pipe, record_sigpipe_handler)!
+	defer {
+		os.signal_opt(.pipe, previous_handler) or {}
+		os.unsetenv(sigpipe_handler_probe)
+	}
+	worker := spawn sendfile_with_scoped_sigpipe_mask(server_fd, file.fd)
+	assert worker.wait()
+
+	installed_handler := os.signal_opt(.pipe, previous_handler)!
+	assert !isnil(installed_handler)
+	installed_handler(.pipe)
+	assert os.getenv(sigpipe_handler_probe) == 'called'
 }
 
 // A .reusable takeover writes its response directly to the socket. If an earlier
@@ -440,7 +613,7 @@ fn test_reusable_takeover_behind_buffered_response_closes() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -471,7 +644,7 @@ fn test_conn_state_is_pooled_with_buffers_retained() ! {
 	epoll_fd := C.epoll_create1(0)
 	assert epoll_fd >= 0
 	defer { C.close(epoll_fd) }
-	mut sockets := [2]int{}
+	mut sockets := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
 	server_fd := sockets[0]
 	client_fd := sockets[1]
@@ -501,4 +674,223 @@ fn test_conn_state_is_pooled_with_buffers_retained() ! {
 	assert reused == pooled
 
 	C.close(client_fd)
+}
+
+fn test_consumed_large_read_buffer_preserves_pipelined_request() {
+	consumed := strings.repeat(`x`, 128 * 1024)
+	pending := 'GET /next HTTP/1.1\r\nHost: x\r\n\r\n'
+	mut cs := ConnState{
+		read_buf: (consumed + pending).bytes()
+	}
+	assert cs.read_buf.cap > max_pooled_read_cap
+	initial_data := cs.read_buf.data
+	initial_cap := cs.read_buf.cap
+	compact_read_buf(mut cs, consumed.len)
+	assert cs.read_buf.bytestr() == pending
+	$if prealloc {
+		assert cs.read_buf.data == initial_data
+		assert cs.read_buf.cap == initial_cap
+	} $else {
+		assert cs.read_buf.cap == read_buf_cap
+	}
+	compact_read_buf(mut cs, pending.len)
+	assert cs.read_buf.len == 0
+}
+
+fn test_drained_large_write_buffer_shrinks_on_keep_alive() ! {
+	server := new_server(ServerConfig{
+		family:  .ip
+		port:    0
+		handler: regression_handler
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	defer {
+		C.close(sockets[0])
+		C.close(sockets[1])
+	}
+	mut w := new_regression_worker(server, epoll_fd)
+	assert add_fd_to_epoll(epoll_fd, sockets[0], u32(C.EPOLLIN | C.EPOLLET)) == 0
+	mut cs := state_for(mut w, sockets[0])
+	cs.write_buf = []u8{cap: 128 * 1024}
+	response := 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'
+	cs.write_buf << response.bytes()
+	initial_data := cs.write_buf.data
+	initial_cap := cs.write_buf.cap
+	assert flush_batch(mut w, sockets[0], mut cs) == .drained
+	assert recv_available(sockets[1]) == response
+	assert cs.write_buf.len == 0
+	$if prealloc {
+		assert cs.write_buf.data == initial_data
+		assert cs.write_buf.cap == initial_cap
+	} $else {
+		assert cs.write_buf.cap == write_buf_cap
+	}
+}
+
+fn test_closed_and_detached_connection_pools_are_bounded() ! {
+	server := new_server(ServerConfig{
+		family:  .ip
+		port:    0
+		handler: regression_handler
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	for detach in [false, true] {
+		mut w := new_regression_worker(server, epoll_fd)
+		mut servers := []int{}
+		mut clients := []int{}
+		for _ in 0 .. max_pooled_conns + 4 {
+			mut sockets := [2]i32{}
+			assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+			assert add_fd_to_epoll(epoll_fd, sockets[0], u32(C.EPOLLIN | C.EPOLLET)) == 0
+			servers << int(sockets[0])
+			clients << int(sockets[1])
+			mut cs := state_for(mut w, sockets[0])
+			cs.read_buf = []u8{len: 1, cap: 128 * 1024}
+			cs.write_buf = []u8{len: 1, cap: 128 * 1024}
+		}
+		for i, fd in servers {
+			if detach {
+				detach_conn(mut w, fd)
+				C.close(fd)
+			} else {
+				close_conn(mut w, fd)
+			}
+			C.close(clients[i])
+			assert unsafe { w.conns[fd] == nil }
+			$if prealloc {
+				assert w.free_conns.len == i + 1
+			} $else {
+				assert w.free_conns.len <= max_pooled_conns
+			}
+		}
+		$if prealloc {
+			assert w.free_conns.len == max_pooled_conns + 4
+		} $else {
+			assert w.free_conns.len == max_pooled_conns
+		}
+		for cs in w.free_conns {
+			assert cs.read_buf.len == 0
+			assert cs.write_buf.len == 0
+			$if prealloc {
+				assert cs.read_buf.cap == 128 * 1024
+				assert cs.write_buf.cap == 128 * 1024
+			} $else {
+				assert cs.read_buf.cap == read_buf_cap
+				assert cs.write_buf.cap == write_buf_cap
+			}
+		}
+	}
+}
+
+fn test_prealloc_reuses_states_and_buffers_after_repeated_bursts() {
+	$if prealloc {
+		count := max_pooled_conns + 4
+		mut w := Worker{
+			conns: []&ConnState{len: conn_table_min, init: unsafe { nil }}
+		}
+		mut states := []&ConnState{cap: count}
+		mut read_data := []voidptr{cap: count}
+		mut write_data := []voidptr{cap: count}
+		// Warm one burst above the normal pool limit, then require allocation-free reuse.
+		for fd in 1 .. count + 1 {
+			cs := state_for(mut w, fd)
+			states << cs
+			read_data << cs.read_buf.data
+			write_data << cs.write_buf.data
+		}
+		for fd in 1 .. count + 1 {
+			mut cs := w.conns[fd]
+			w.conns[fd] = unsafe { nil }
+			recycle_conn_state(mut w, mut cs)
+		}
+		assert w.free_conns.len == count
+		before := prealloc_stats_snapshot()
+		for _ in 0 .. 3 {
+			for fd in 1 .. count + 1 {
+				cs := state_for(mut w, fd)
+				i := states.index(cs)
+				assert i >= 0
+				assert cs.read_buf.data == read_data[i]
+				assert cs.write_buf.data == write_data[i]
+			}
+			for fd in 1 .. count + 1 {
+				mut cs := w.conns[fd]
+				w.conns[fd] = unsafe { nil }
+				recycle_conn_state(mut w, mut cs)
+			}
+			assert w.free_conns.len == count
+		}
+		after := prealloc_stats_snapshot()
+		if before.enabled {
+			assert after.allocation_count == before.allocation_count
+		}
+	}
+}
+
+fn test_timeout_sweep_is_throttled_across_ready_batches() ! {
+	server := new_server(ServerConfig{
+		family:             .ip
+		port:               0
+		handler:            regression_handler
+		timeout_in_seconds: 1
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	defer { C.close(sockets[1]) }
+	mut w := new_regression_worker(server, epoll_fd)
+	mut cs := state_for(mut w, sockets[0])
+	cs.read_buf << u8(`G`)
+	mark_read_deadline(mut w, mut cs)
+	// Use an expired deadline to observe whether a scan happened without sleeps.
+	cs.read_start_ns = time.sys_mono_now() - 2 * time.second
+	// Stay throttled even if the scheduler delays the next call on a loaded runner.
+	w.last_timeout_sweep_ns = time.sys_mono_now() + time.hour
+	previous_sweep := w.last_timeout_sweep_ns
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
+	assert w.last_timeout_sweep_ns == previous_sweep
+	assert unsafe { w.conns[sockets[0]] != nil }
+	w.last_timeout_sweep_ns = 0
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
+	assert w.last_timeout_sweep_ns > 0
+	assert unsafe { w.conns[sockets[0]] == nil }
+	assert w.parked == 0
+}
+
+fn test_timeout_sweep_judges_write_deadlines_at_poll_time() ! {
+	server := new_server(ServerConfig{
+		family:             .ip
+		port:               0
+		handler:            regression_handler
+		timeout_in_seconds: 1
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	defer { C.close(sockets[1]) }
+	mut w := new_regression_worker(server, epoll_fd)
+	mut cs := state_for(mut w, sockets[0])
+	parked_at := i64(time.sys_mono_now()) - i64(2 * time.second)
+	cs.write_start_ns = parked_at
+	w.parked++
+	// Another request's handler kept the worker busy past the deadline, but
+	// epoll_wait returned before it expired: the parked peer may have drained its
+	// socket meanwhile, and only the next epoll_wait can report that.
+	sweep_timeouts(mut w, parked_at + i64(500 * time.millisecond))
+	assert w.last_timeout_sweep_ns > 0
+	assert unsafe { w.conns[sockets[0]] != nil }
+	w.last_timeout_sweep_ns = 0
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
+	assert unsafe { w.conns[sockets[0]] == nil }
+	assert w.parked == 0
 }

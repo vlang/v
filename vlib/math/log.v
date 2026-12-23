@@ -5,6 +5,13 @@ const ivln10 = f64(4.34294481903251816668e-01)
 const log10_2hi = f64(3.01029995663611771306e-01)
 const log10_2lo = f64(3.69423907715893078616e-13)
 
+// logf returns the natural logarithm of x as an f32.
+// The special cases are the same as for log.
+@[inline]
+pub fn logf(x f32) f32 {
+	return f32(log(f64(x)))
+}
+
 // log_n returns log base b of x
 pub fn log_n(x f64, b f64) f64 {
 	y := log(x)
@@ -65,8 +72,14 @@ pub fn log2(x f64) f64 {
 	return log(frac) * (1.0 / ln2) + f64(expn)
 }
 
-// log1p returns log(1+x)
+// log1p returns log(1+x), preserving the sign of zero.
 pub fn log1p(x f64) f64 {
+	if x == 0.0 || is_inf(x, 1) {
+		return x
+	}
+	if x == -1.0 {
+		return inf(-1)
+	}
 	y := 1.0 + x
 	z := y - 1.0
 	return log(y) - (z - x) / y // cancels errors with IEEE arithmetic
@@ -75,9 +88,9 @@ pub fn log1p(x f64) f64 {
 // log_b returns the binary exponent of x.
 //
 // special cases are:
-// log_b(±inf) = +inf
-// log_b(0) = -inf
-// log_b(nan) = nan
+// - `log_b(±inf) = +inf`
+// - `log_b(0) = -inf`
+// - `log_b(nan) = nan`
 pub fn log_b(x f64) f64 {
 	if x == 0 {
 		return inf(-1)
@@ -94,9 +107,9 @@ pub fn log_b(x f64) f64 {
 // ilog_b returns the binary exponent of x as an integer.
 //
 // special cases are:
-// ilog_b(±inf) = max_i32
-// ilog_b(0) = min_i32
-// ilog_b(nan) = max_i32
+// - `ilog_b(±inf) = max_i32`
+// - `ilog_b(0) = min_i32`
+// - `ilog_b(nan) = max_i32`
 pub fn ilog_b(x f64) int {
 	if x == 0 {
 		return int(min_i32)
@@ -197,4 +210,22 @@ pub fn log(a f64) f64 {
 	r := t1 + t2
 	hfsq := 0.5 * f * f
 	return k * ln2_hi - ((hfsq - (s * (hfsq + r) + k * ln2_lo)) - f)
+}
+
+// log1mexp returns log(1 - exp(x)) for x <= 0, avoiding cancellation.
+// Both signed zeros return -inf, -inf returns +0, and positive or NaN inputs return NaN.
+pub fn log1mexp(x f64) f64 {
+	if x > 0 || is_nan(x) {
+		return nan()
+	}
+	if x == 0 {
+		return inf(-1)
+	}
+	if is_inf(x, -1) {
+		return 0.0
+	}
+	if x < -ln2 {
+		return log1p(-exp(x))
+	}
+	return log(-expm1(x))
 }

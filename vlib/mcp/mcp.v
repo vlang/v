@@ -6,7 +6,16 @@ import os
 import time
 
 pub const jsonrpc_version = '2.0'
+// protocol_version is the revision a server speaks by default. It stays on
+// 2025-11-25 so clients that never negotiate keep the current wire behaviour.
 pub const protocol_version = '2025-11-25'
+// protocol_version_2025_11_25 and protocol_version_2026_07_28 name the
+// revisions a server can speak; latest_protocol_version is the newest one.
+// The 2025-11-25 constant aliases protocol_version so the default and the
+// named revision can never drift apart.
+pub const protocol_version_2025_11_25 = protocol_version
+pub const protocol_version_2026_07_28 = '2026-07-28'
+pub const latest_protocol_version = protocol_version_2026_07_28
 pub const parse_error = ResponseError{
 	code:    -32700
 	message: 'Invalid JSON.'
@@ -39,6 +48,18 @@ pub const url_elicitation_required = ResponseError{
 	code:    -32042
 	message: 'URL mode elicitation required.'
 }
+pub const header_mismatch = ResponseError{
+	code:    -32020
+	message: 'Header mismatch.'
+}
+pub const missing_required_client_capability = ResponseError{
+	code:    -32021
+	message: 'Missing required client capability.'
+}
+pub const unsupported_protocol_version = ResponseError{
+	code:    -32022
+	message: 'Unsupported protocol version.'
+}
 
 const default_content_type = 'application/json'
 const event_stream_content_type = 'text/event-stream'
@@ -50,6 +71,9 @@ const default_protocol_version = '2025-03-26'
 const process_poll_interval = 5 * time.millisecond
 const default_client_name = 'v.mcp'
 const default_client_version = 'dev'
+
+// default_max_stdio_frame_bytes is the default inbound stdio frame limit (16 MiB).
+pub const default_max_stdio_frame_bytes = 16 * 1024 * 1024
 
 // ResponseError is the JSON-RPC error payload used by MCP responses.
 pub struct ResponseError {
@@ -259,17 +283,17 @@ pub fn (resp Response) decode_result[T]() !T {
 
 // decode_request decodes a JSON payload into an MCP request.
 pub fn decode_request(raw string) !Request {
-	return json.decode[Request](raw) or { return err }
+	return json.decode_standard[Request](raw) or { return err }
 }
 
 // decode_notification decodes a JSON payload into an MCP notification.
 pub fn decode_notification(raw string) !Notification {
-	return json.decode[Notification](raw) or { return err }
+	return json.decode_standard[Notification](raw) or { return err }
 }
 
 // decode_response decodes a JSON payload into an MCP response.
 pub fn decode_response(raw string) !Response {
-	return json.decode[Response](raw) or { return err }
+	return json.decode_standard[Response](raw) or { return err }
 }
 
 // MessageEnvelope is the shared wire representation used while decoding MCP messages.
@@ -311,7 +335,7 @@ fn (env MessageEnvelope) encode() string {
 }
 
 fn decode_envelope(raw string) !MessageEnvelope {
-	return json.decode[MessageEnvelope](raw) or { return err }
+	return json.decode_standard[MessageEnvelope](raw) or { return err }
 }
 
 // Transport is the boundary between MCP messages and the wire format.
@@ -332,7 +356,44 @@ pub mut:
 	}
 	capabilities     string = '{}'
 	headers          map[string]string
+	// max_stdio_frame_bytes limits inbound stdio bytes before the LF delimiter.
+	// Nonpositive values use the default.
+	max_stdio_frame_bytes int = default_max_stdio_frame_bytes
+	// stateless_2026 selects the sessionless 2026-07-28 client: no initialize
+	// handshake, every request carries its version in `_meta`, and the HTTP
+	// transport adds the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`
+	// headers. It is also implied by asking for the 2026-07-28 revision.
+	stateless_2026 bool
+	// supported_versions is the fallback order used when a server rejects the
+	// 2026-07-28 revision with UnsupportedProtocolVersionError, or does not
+	// implement `server/discover`. The latter needs an entry older than
+	// 2026-07-28; without one the discover error is returned.
+	supported_versions []string = [protocol_version_2025_11_25, protocol_version_2026_07_28]
+	// log_level, when set, is sent as the reserved `_meta` logLevel key of
+	// every 2026-07-28 request, which is what opts that request into log
+	// notifications.
+	log_level string
+	// traceparent, tracestate and baggage are the W3C trace context members a
+	// 2026-07-28 request carries in `_meta` for OpenTelemetry propagation
+	// (SEP-414). Empty values are omitted.
+	traceparent string
+	tracestate  string
+	baggage     string
+	// roots_handler answers a `roots/list` request embedded in a 2026-07-28
+	// MRTR result. It returns the raw JSON of a ListRootsResult.
+	roots_handler ?fn () string
+	// sampling_handler answers a `sampling/createMessage` request embedded in a
+	// 2026-07-28 MRTR result. It takes the raw params and returns the raw JSON
+	// of a CreateMessageResult.
+	sampling_handler ?fn (string) string
+	// elicitation_handler answers an `elicitation/create` request embedded in a
+	// 2026-07-28 MRTR result. It takes the raw params and returns the raw JSON
+	// of an ElicitResult.
+	elicitation_handler ?fn (string) string
 }
+
+// max_mrtr_rounds bounds the automatic MRTR retry loop of a 2026-07-28 client.
+const max_mrtr_rounds = 8
 
 pub struct Client {
 mut:
@@ -368,8 +429,26 @@ pub fn connect_http(url string, config ClientConfig) !Client {
 
 // connect_stdio creates an MCP client that talks to a local stdio server process.
 pub fn connect_stdio(command string, args []string, config ClientConfig) !Client {
-	transport := new_process_transport(command, args)!
+	transport := new_process_transport(command, args, config.max_stdio_frame_bytes)!
 	return new_client(transport, config)
+}
+
+// connect_2026 creates a sessionless 2026-07-28 client for a streamable HTTP
+// endpoint. It never runs the initialize handshake.
+pub fn connect_2026(url string, config ClientConfig) !Client {
+	mut config_2026 := config
+	config_2026.stateless_2026 = true
+	config_2026.protocol_version = protocol_version_2026_07_28
+	return connect_http(url, config_2026)
+}
+
+// is_stateless_2026 reports whether this client speaks the sessionless
+// 2026-07-28 protocol rather than the 2025-11-25 handshake.
+pub fn (c &Client) is_stateless_2026() bool {
+	if c.config.stateless_2026 {
+		return true
+	}
+	return normalize_protocol_version(c.config.protocol_version) == protocol_version_2026_07_28
 }
 
 // initialize starts the MCP initialization handshake using the client's config.
@@ -388,8 +467,40 @@ pub fn (mut c Client) send_request(request Request) !Response {
 		return error('mcp.Client.initialize must be used for the MCP handshake')
 	}
 	c.ensure_initialized()!
-	c.transport.send(request.encode())!
-	return c.wait_for_response(request.id)
+	mut current := request
+	mut round := 0
+	mut downgraded := false
+	for {
+		if c.is_stateless_2026() {
+			current = c.inject_stateless_meta(current)
+		}
+		c.transport.send(current.encode())!
+		response := c.wait_for_response(current.id)!
+		if !c.is_stateless_2026() {
+			return response
+		}
+		// A server that does not speak the requested revision names the ones it
+		// does; fall back to the first and retry the request exactly once.
+		if response.error.code == -32022 && !downgraded {
+			if c.downgrade_to_supported(response) {
+				downgraded = true
+				// The new revision may need the legacy handshake before the
+				// request can be sent again.
+				c.ensure_initialized()!
+				current = request
+				continue
+			}
+		}
+		retry := c.build_input_retry(request, response)!
+		if retry.method.len == 0 {
+			return response
+		}
+		current = retry
+		if round >= max_mrtr_rounds {
+			return error('mcp.Client: gave up after ${max_mrtr_rounds} input rounds')
+		}
+		round++
+	}
 }
 
 // request_message sends a method call and returns the raw MCP response.
@@ -450,6 +561,13 @@ fn (mut c Client) initialize_with_raw(capabilities string, client_info Implement
 	}
 	c.config.capabilities = normalize_capabilities(capabilities)
 	c.config.client_info = normalize_client_info(client_info)
+	if c.is_stateless_2026() {
+		// 2026-07-28 has no handshake: `server/discover` is how a client learns
+		// what the server speaks, and the InitializeResult is synthesized from
+		// it so callers of `initialize()` keep working.
+		c.config.protocol_version = protocol_version_2026_07_28
+		return c.discover_as_initialize()
+	}
 	params := InitializeParams{
 		protocol_version: normalize_protocol_version(c.config.protocol_version)
 		capabilities:     c.config.capabilities
@@ -463,16 +581,413 @@ fn (mut c Client) initialize_with_raw(capabilities string, client_info Implement
 	c.transport.send(request.encode())!
 	response := c.wait_for_response(request.id)!
 	result := response.decode_result[InitializeResult]()!
+	if mut c.transport is HttpTransport {
+		// Every request after the handshake carries the version the server
+		// negotiated, whether or not the server uses sessions.
+		c.transport.protocol_version = normalize_protocol_version(result.protocol_version)
+	}
 	c.transport.send(new_notification('notifications/initialized', empty).encode())!
 	c.initialized = true
 	c.init_result = result
 	return result
 }
 
+// discover_as_initialize asks `server/discover` and maps its answer onto an
+// InitializeResult, which is all a 2026-07-28 client can know before its first
+// real request.
+fn (mut c Client) discover_as_initialize() !InitializeResult {
+	request := c.inject_stateless_meta(new_request(c.next_request_id(), 'server/discover', empty))
+	c.transport.send(request.encode())!
+	response := c.wait_for_response(request.id)!
+	if response.error.code == unsupported_protocol_version.code && c.downgrade_to_supported(response) {
+		// The server does not speak 2026-07-28. Fall back to the revision it
+		// named, which means going through the real handshake.
+		return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
+	}
+	if is_legacy_discover_error(response.error.code) {
+		// A server that predates 2026-07-28 does not know `server/discover`.
+		// The fallback is not keyed to one error code, so any error outside
+		// the 2026-07-28 range means the legacy handshake, if the client
+		// supports a revision that has one.
+		if version := c.legacy_version() {
+			c.apply_downgrade(version)
+			return c.initialize_with_raw(c.config.capabilities, c.config.client_info)
+		}
+	}
+	discovery := response.decode_result[DiscoverResult]()!
+	c.initialized = true
+	c.init_result = InitializeResult{
+		protocol_version: protocol_version_2026_07_28
+		capabilities:     discovery.capabilities
+		server_info:      server_info_from_discover(response.result)
+		instructions:     discovery.instructions
+	}
+	return c.init_result
+}
+
+// legacy_version returns the first supported revision that uses the
+// `initialize` handshake, or none when the client only speaks 2026-07-28.
+fn (c &Client) legacy_version() ?string {
+	for candidate in c.config.supported_versions {
+		version := normalize_protocol_version(candidate)
+		if version != protocol_version_2026_07_28 {
+			return version
+		}
+	}
+	return none
+}
+
+// is_legacy_discover_error reports whether a `server/discover` error comes from
+// a server that does not implement the 2026-07-28 discovery probe: anything
+// outside the JSON-RPC error range reserved for it.
+fn is_legacy_discover_error(code int) bool {
+	return code != 0 && (code > -32020 || code < -32099)
+}
+
+// server_info_from_discover reads the optional serverInfo the discover result
+// carries in its `_meta`, or returns an empty implementation when it has none.
+fn server_info_from_discover(result_json string) Implementation {
+	body := json_object_body(result_json) or { return Implementation{} }
+	meta_span := find_top_level_object_member(body, '_meta') or { return Implementation{} }
+	meta_body := body[meta_span.obj_start + 1..meta_span.obj_end]
+	info_span := find_top_level_object_member(meta_body, meta_server_info_key) or {
+		return Implementation{}
+	}
+	info_json := meta_body[info_span.obj_start..info_span.obj_end + 1]
+	return json.decode_standard[Implementation](info_json) or { Implementation{} }
+}
+
 fn (mut c Client) ensure_initialized() ! {
 	if !c.initialized {
 		c.initialize()!
 	}
+}
+
+// inject_stateless_meta stamps a 2026-07-28 request with the reserved `_meta`
+// keys. Every such request MUST declare its protocol version this way; the
+// client info and the optional log level travel with it.
+fn (mut c Client) inject_stateless_meta(request Request) Request {
+	version := json.encode(normalize_protocol_version(c.config.protocol_version))
+	info := json.encode(c.config.client_info)
+	capabilities := normalize_capabilities(c.config.capabilities)
+	mut fields := [
+		'"io.modelcontextprotocol/protocolVersion":${version}',
+		'"io.modelcontextprotocol/clientInfo":${info}',
+		'"io.modelcontextprotocol/clientCapabilities":${capabilities}',
+	]
+	if c.config.log_level.trim_space() != '' {
+		fields << '"io.modelcontextprotocol/logLevel":${json.encode(c.config.log_level.trim_space())}'
+	}
+	// The trace context keys are the plain W3C names, not prefixed with
+	// `io.modelcontextprotocol/`.
+	if c.config.traceparent.trim_space() != '' {
+		fields << '"traceparent":${json.encode(c.config.traceparent.trim_space())}'
+	}
+	if c.config.tracestate.trim_space() != '' {
+		fields << '"tracestate":${json.encode(c.config.tracestate.trim_space())}'
+	}
+	if c.config.baggage.trim_space() != '' {
+		fields << '"baggage":${json.encode(c.config.baggage.trim_space())}'
+	}
+	return Request{
+		jsonrpc: request.jsonrpc
+		id:      request.id
+		method:  request.method
+		params:  merge_params(request.params, '"_meta":{${fields.join(',')}}')
+	}
+}
+
+// merge_params splices a set of `"key":value` members into a request's params
+// object. The extras are members, never a nested object, so a caller can merge
+// several at once without producing invalid JSON.
+fn merge_params(params_json string, extra_members string) string {
+	trimmed := params_json.trim_space()
+	mut parts := []string{}
+	if trimmed.len >= 2 && trimmed[0] == `{` && trimmed[trimmed.len - 1] == `}` {
+		inner := trimmed[1..trimmed.len - 1].trim_space()
+		if inner.len != 0 {
+			parts << inner
+		}
+	}
+	if extra_members.trim_space().len != 0 {
+		parts << extra_members.trim_space()
+	}
+	if parts.len == 0 {
+		return '{}'
+	}
+	return '{${parts.join(',')}}'
+}
+
+// ResultTypeInputRequired marks a 2026-07-28 result that needs client input.
+const result_type_input_required = 'input_required'
+
+// ResultTypeComplete marks a finished 2026-07-28 result. A result without a
+// `resultType` is treated as complete, as the spec requires.
+const result_type_complete = 'complete'
+
+// result_type_of reads the top-level `resultType` of a result object.
+fn result_type_of(result_json string) string {
+	trimmed := result_json.trim_space()
+	wrapper := json.decode_standard[ResultTypeEnvelope](trimmed) or { return result_type_complete }
+	return wrapper.result_type
+}
+
+struct ResultTypeEnvelope {
+	result_type string = result_type_complete @[json: resultType]
+}
+
+// InputRequestsEnvelope is the MRTR part of a 2026-07-28 result. The embedded
+// requests are arbitrary JSON objects, so they are captured dynamically and
+// re-encoded verbatim.
+struct InputRequestsEnvelope {
+	input_requests map[string]json.Any @[json: inputRequests]
+	request_state  string              @[json: requestState]
+}
+
+// build_input_retry answers a MRTR result by running the registered handlers
+// for every embedded request and rebuilding the original request with
+// `params.inputResponses`. An empty method means the result needs no input, so
+// the caller stops the retry loop.
+fn (mut c Client) build_input_retry(original Request, response Response) !Request {
+	if response.error.code != 0 || response.result.len == 0 {
+		return Request{}
+	}
+	if result_type_of(response.result) != result_type_input_required {
+		return Request{}
+	}
+	wrapper := json.decode_standard[InputRequestsEnvelope](response.result.trim_space()) or {
+		return Request{}
+	}
+	mut responses := []string{}
+	for key, raw in wrapper.input_requests {
+		answer := c.answer_input_request(json.encode(raw)) or {
+			return error('mcp.Client: no handler registered for the embedded request `${key}`')
+		}
+		responses << '${json.encode(key)}:${answer}'
+	}
+	if responses.len == 0 {
+		return error('mcp.Client: input_required result without inputRequests')
+	}
+	mut extra_fields := ['"inputResponses":{${responses.join(',')}}']
+	if wrapper.request_state != '' {
+		extra_fields << '"requestState":${json.encode(wrapper.request_state)}'
+	}
+	return Request{
+		id:     original.id
+		method: original.method
+		params: merge_params(original.params, extra_fields.join(','))
+	}
+}
+
+// answer_input_request dispatches one embedded MRTR request object to the
+// handler registered for its method.
+fn (c &Client) answer_input_request(request_json string) ?string {
+	trimmed := request_json.trim_space()
+	envelope := json.decode_standard[EmbeddedRequest](trimmed) or { return none }
+	return match envelope.method {
+		'roots/list' {
+			handler := c.config.roots_handler or { return none }
+			handler()
+		}
+		'sampling/createMessage' {
+			handler := c.config.sampling_handler or { return none }
+			handler(envelope.params)
+		}
+		'elicitation/create' {
+			handler := c.config.elicitation_handler or { return none }
+			handler(envelope.params)
+		}
+		else { none }
+	}
+}
+
+// EmbeddedRequest is one request object embedded in an MRTR result. It keeps
+// the 2025 method names and shapes but is never sent as a JSON-RPC request.
+struct EmbeddedRequest {
+	method string
+	params string @[raw]
+}
+
+// downgrade_to_supported switches the client to the first revision the server
+// named in an UnsupportedProtocolVersionError payload.
+fn (mut c Client) downgrade_to_supported(response Response) bool {
+	payload := json.decode_standard[UnsupportedVersionEnvelope](response.error.data.trim_space()) or {
+		return false
+	}
+	offered := payload.supported.map(it.trim_space())
+	current := normalize_protocol_version(c.config.protocol_version)
+	for candidate in c.config.supported_versions {
+		trimmed := normalize_protocol_version(candidate)
+		if trimmed == '' || trimmed == current || trimmed !in offered {
+			continue
+		}
+		c.apply_downgrade(trimmed)
+		return true
+	}
+	return false
+}
+
+// apply_downgrade switches the client - and an HTTP transport - to `version`.
+fn (mut c Client) apply_downgrade(version string) {
+	c.config.protocol_version = version
+	c.config.stateless_2026 = version == protocol_version_2026_07_28
+	// Falling back to a revision with a handshake means starting over.
+	c.initialized = false
+	if mut c.transport is HttpTransport {
+		c.transport.stateless_2026 = c.config.stateless_2026
+		// The handshake negotiates the version again, so `initialize` must go
+		// out without the header, as on a new connection.
+		c.transport.protocol_version = ''
+	}
+}
+
+// UnsupportedVersionEnvelope is the data payload of
+// UnsupportedProtocolVersionError.
+struct UnsupportedVersionEnvelope {
+	supported []string
+	requested string
+}
+
+// listen subscribes to notifications and returns the subset the server
+// acknowledged. A 2026-07-28 client only: the notifications themselves are
+// queued for `take_notifications`, tagged with the subscription id. It returns
+// after the matching acknowledgment without waiting for a live stdio subscription to end.
+pub fn (mut c Client) listen[P](filter P) !SubscriptionFilter {
+	if !c.is_stateless_2026() {
+		return error('mcp.Client.listen: subscriptions/listen requires the 2026-07-28 protocol')
+	}
+	c.ensure_initialized()!
+	if !c.is_stateless_2026() {
+		return error('mcp.Client.listen: subscriptions/listen requires the 2026-07-28 protocol')
+	}
+	request := c.inject_stateless_meta(new_request(c.next_request_id(), 'subscriptions/listen',
+		filter))
+	c.transport.send(request.encode())!
+	return c.wait_for_listen_ack(request.id)
+}
+
+// wait_for_listen_ack receives until the server acknowledges a
+// `subscriptions/listen` request. A live stdio subscription stays open and
+// never answers the request itself, so the acknowledgment notification is the
+// success signal there; over HTTP the stream is finite, and the closing
+// SubscriptionsListenResult is consumed before returning.
+fn (mut c Client) wait_for_listen_ack(request_id string) !SubscriptionFilter {
+	wait_for_result := c.transport is HttpTransport
+	expected_subscription_id := if request_id.starts_with('"') {
+		json.encode(json.decode_standard[string](request_id)!)
+	} else {
+		request_id
+	}
+	mut acknowledged := SubscriptionFilter{}
+	mut got_ack := false
+	for {
+		raw_message := c.transport.receive() or {
+			if got_ack {
+				// A finite HTTP stream may legitimately end right after the
+				// acknowledgment.
+				return acknowledged
+			}
+			return err
+		}
+		envelope := decode_envelope(raw_message)!
+		if envelope.method.len != 0 {
+			just_acknowledged := is_notification_id(envelope.id)
+				&& envelope.method == listen_acknowledged_method && !got_ack
+				&& (subscription_request_id_of(Notification{
+					method: envelope.method
+					params: envelope.params
+				}) or { '' }) == expected_subscription_id
+			if just_acknowledged {
+				ack := json.decode_standard[ListenAcknowledgement](envelope.params.trim_space()) or {
+					return error('mcp.Client.listen: malformed subscription acknowledgment')
+				}
+				acknowledged = ack.notifications
+				got_ack = true
+			}
+			if is_notification_id(envelope.id) {
+				c.notifications << Notification{
+					method: envelope.method
+					params: envelope.params
+				}
+			} else {
+				c.server_requests << Request{
+					id:     envelope.id
+					method: envelope.method
+					params: envelope.params
+				}
+			}
+			if just_acknowledged && !wait_for_result {
+				return acknowledged
+			}
+			continue
+		}
+		response := Response{
+			id:     envelope.id
+			result: envelope.result
+			error:  envelope.error
+		}
+		if response.id == request_id {
+			if response.error.code != 0 {
+				return response.error.err()
+			}
+			if got_ack {
+				return acknowledged
+			}
+			// The closing result arrived before the acknowledgment; keep
+			// waiting for the acknowledgment.
+			continue
+		}
+		if !got_ack && is_notification_id(response.id) && response.error.code != 0 {
+			// A transport level rejection, such as an HTTP 406, is reported
+			// under a null id.
+			return response.error.err()
+		}
+		c.pending_responses[response.id] = response
+	}
+	return error('mcp.Client.listen: response loop exited unexpectedly')
+}
+
+// ListenAcknowledgement is the first message of a 2026-07-28 subscription
+// stream: the notification types the server honors.
+struct ListenAcknowledgement {
+	notifications SubscriptionFilter
+}
+
+// subscription_id_of returns the reserved subscriptionId `_meta` value of a
+// notification that arrived on a listen stream. String IDs are decoded, and
+// numeric IDs are returned as text for display.
+pub fn subscription_id_of(notification Notification) ?string {
+	request_id := subscription_request_id_of(notification) or { return none }
+	if request_id.starts_with('"') {
+		return json.decode_standard[string](request_id) or { return none }
+	}
+	return request_id
+}
+
+// subscription_request_id_of preserves the JSON type for acknowledgment
+// matching, normalizing string escapes while keeping numeric tokens intact.
+fn subscription_request_id_of(notification Notification) ?string {
+	wrapper := json.decode_standard[SubscriptionIdEnvelope](notification.params.trim_space()) or {
+		return none
+	}
+	raw_id := wrapper.meta.subscription_id.trim_space()
+	if raw_id.len == 0 {
+		return none
+	}
+	id := json.decode_standard[json.Any](raw_id) or { return none }
+	return match id {
+		string { json.encode(id) }
+		i64, u64, f64 { raw_id }
+		else { none }
+	}
+}
+
+struct SubscriptionIdEnvelope {
+	meta SubscriptionIdMeta @[json: '_meta']
+}
+
+struct SubscriptionIdMeta {
+	subscription_id string @[json: 'io.modelcontextprotocol/subscriptionId'; raw]
 }
 
 fn (mut c Client) next_request_id() int {
@@ -522,20 +1037,16 @@ fn encode_initialize_params(params InitializeParams) string {
 	return '{"protocolVersion":${json.encode(params.protocol_version)},"capabilities":${normalize_capabilities(params.capabilities)},"clientInfo":${json.encode(params.client_info)}}'
 }
 
-struct NoFrameError {}
-
-fn (err NoFrameError) msg() string {
-	return 'no complete frame available'
-}
-
-fn (err NoFrameError) code() int {
-	return 0
-}
-
-// FrameExtraction holds a single stdio message and the unconsumed buffer remainder.
-struct FrameExtraction {
-	message   string
-	remaining string
+// DiscoverResult is what `server/discover` answers with: the revisions the
+// server speaks and the capabilities it offers.
+pub struct DiscoverResult {
+pub:
+	supported_versions []string @[json: supportedVersions]
+	capabilities       string   @[raw]
+	instructions       string
+	ttl_ms             int    @[json: ttlMs]
+	cache_scope        string @[json: cacheScope]
+	result_type        string @[json: resultType]
 }
 
 struct HttpTransport {
@@ -544,7 +1055,11 @@ mut:
 	header           http.Header
 	session_id       string
 	protocol_version string
-	pending          []string
+	// stateless_2026 switches the transport to the sessionless 2026-07-28
+	// request shape: the per-request `Mcp-Method` / `Mcp-Name` headers and no
+	// MCP-Session-Id.
+	stateless_2026 bool
+	pending        []string
 }
 
 fn new_http_transport(url string, config ClientConfig) !HttpTransport {
@@ -559,21 +1074,45 @@ fn new_http_transport(url string, config ClientConfig) !HttpTransport {
 	if config.headers.len != 0 {
 		header.add_custom_map(config.headers)!
 	}
+	mut stateless_2026 := config.stateless_2026
+	if normalize_protocol_version(config.protocol_version) == protocol_version_2026_07_28 {
+		stateless_2026 = true
+	}
 	return HttpTransport{
-		url:    url
-		header: header
+		url:            url
+		header:         header
+		stateless_2026: stateless_2026
 	}
 }
 
 fn (mut transport HttpTransport) send(message string) ! {
 	mut header := transport.header
 	header.set(.content_type, default_content_type)
-	header.set(.accept, streamable_http_accept)
-	if transport.session_id != '' {
-		header.set_custom(mcp_session_id_header, transport.session_id)!
+	method := transport.request_method(message)
+	if method == 'subscriptions/listen' {
+		// An HTTP listen stream is only served as a finite SSE response; the
+		// stateless server gate rejects a JSON capable Accept for it.
+		header.set(.accept, event_stream_content_type)
+	} else {
+		header.set(.accept, streamable_http_accept)
 	}
-	if transport.protocol_version != '' {
-		header.set_custom(mcp_protocol_version_header, transport.protocol_version)!
+	if transport.stateless_2026 {
+		// The 2026-07-28 headers mirror the body, so a mismatch is impossible
+		// by construction. The version comes from the `_meta` the client just
+		// injected rather than from a field that could drift.
+		header.set_custom(mcp_protocol_version_header, transport.request_version(message)) or {}
+		header.set_custom(mcp_method_header, method) or {}
+		name := transport.request_target(message)
+		if name != '' {
+			header.set_custom(mcp_name_header, name) or {}
+		}
+	} else {
+		if transport.session_id != '' {
+			header.set_custom(mcp_session_id_header, transport.session_id)!
+		}
+		if transport.protocol_version != '' {
+			header.set_custom(mcp_protocol_version_header, transport.protocol_version)!
+		}
 	}
 	response := http.fetch(
 		method: .post
@@ -599,9 +1138,36 @@ fn (mut transport HttpTransport) send(message string) ! {
 	}
 }
 
+// request_version reads the 2026-07-28 protocol version a message declares in
+// its `_meta`.
+fn (transport &HttpTransport) request_version(message string) string {
+	envelope := decode_envelope(message) or { return '' }
+	return extract_stateless_meta(envelope.params).protocol_version
+}
+
+// request_method reads the JSON-RPC method a message carries.
+fn (transport &HttpTransport) request_method(message string) string {
+	envelope := decode_envelope(message) or { return '' }
+	return envelope.method
+}
+
+// request_target reads the tool, resource or prompt a 2026-07-28 message
+// addresses, or an empty string when the method addresses none.
+fn (transport &HttpTransport) request_target(message string) string {
+	envelope := decode_envelope(message) or { return '' }
+	field := method_target_field(envelope.method)
+	if field == '' {
+		return ''
+	}
+	target := decode_optional_params[NamedTargetParams](envelope.params) or {
+		NamedTargetParams{}
+	}
+	return if field == 'uri' { target.uri } else { target.name }
+}
+
 fn read_negotiated_version(body string) string {
 	envelope := decode_envelope(body) or { return '' }
-	result := json.decode[InitializeResult](envelope.result) or { return '' }
+	result := json.decode_standard[InitializeResult](envelope.result) or { return '' }
 	return result.protocol_version
 }
 
@@ -635,10 +1201,10 @@ fn (mut transport HttpTransport) close() {
 struct ProcessTransport {
 mut:
 	process &os.Process
-	buffer  string
+	framer  StdioFramer
 }
 
-fn new_process_transport(command string, args []string) !ProcessTransport {
+fn new_process_transport(command string, args []string, max_frame_bytes int) !ProcessTransport {
 	if command == '' {
 		return error('mcp.connect_stdio: empty command')
 	}
@@ -648,6 +1214,7 @@ fn new_process_transport(command string, args []string) !ProcessTransport {
 	process.run()
 	return ProcessTransport{
 		process: process
+		framer:  new_stdio_framer(max_frame_bytes)
 	}
 }
 
@@ -657,34 +1224,21 @@ fn (mut transport ProcessTransport) send(message string) ! {
 
 fn (mut transport ProcessTransport) receive() !string {
 	for {
-		frame := try_extract_stdio_message(transport.buffer) or {
-			if err.msg() != NoFrameError{}.msg() {
-				return err
-			}
-			FrameExtraction{}
+		message := transport.framer.next()!
+		if message != '' {
+			return message
 		}
-		if frame.message.len != 0 {
-			transport.buffer = frame.remaining
-			return frame.message
-		}
-		if transport.process.is_pending(.stdout) {
-			chunk := transport.process.stdout_read()
-			if chunk.len != 0 {
-				transport.buffer += chunk
-				continue
-			}
+		chunk := transport.process.stdout_read()
+		if chunk != '' {
+			transport.framer.chunk = chunk.bytes()
+			continue
 		}
 		if !transport.process.is_alive() {
-			transport.buffer += transport.process.stdout_slurp()
-			frame_after_exit := try_extract_stdio_message(transport.buffer) or {
-				if err.msg() != NoFrameError{}.msg() {
-					return err
-				}
-				FrameExtraction{}
-			}
-			if frame_after_exit.message.len != 0 {
-				transport.buffer = frame_after_exit.remaining
-				return frame_after_exit.message
+			// A last write can land between the first read and the exit check.
+			chunk_after_exit := transport.process.stdout_read()
+			if chunk_after_exit != '' {
+				transport.framer.chunk = chunk_after_exit.bytes()
+				continue
 			}
 			stderr_output := transport.process.stderr_slurp().trim_space()
 			if stderr_output.len != 0 {
@@ -699,7 +1253,18 @@ fn (mut transport ProcessTransport) receive() !string {
 
 fn (mut transport ProcessTransport) close() {
 	if transport.process.is_alive() {
-		transport.process.signal_term()
+		// The stdio transport's normal shutdown is the EOF on the server's
+		// stdin; a signal is only the fallback for a server that ignores it.
+		transport.process.stdin_close()
+		for _ in 0 .. 20 {
+			if !transport.process.is_alive() {
+				break
+			}
+			time.sleep(10 * time.millisecond)
+		}
+		if transport.process.is_alive() {
+			transport.process.signal_term()
+		}
 		for _ in 0 .. 20 {
 			if !transport.process.is_alive() {
 				break
@@ -740,7 +1305,7 @@ fn split_json_payloads(body string) ![]string {
 	if trimmed[0] != `[` {
 		return [trimmed]
 	}
-	envelopes := json.decode[[]MessageEnvelope](trimmed) or { return err }
+	envelopes := json.decode_standard[[]MessageEnvelope](trimmed) or { return err }
 	mut messages := []string{cap: envelopes.len}
 	for envelope in envelopes {
 		messages << envelope.encode()
@@ -804,28 +1369,104 @@ fn encode_stdio_message(message string) string {
 	return message.replace('\r', '').replace('\n', '') + '\n'
 }
 
-// try_extract_stdio_message consumes the next newline-delimited frame from
-// `buffer`, returning the message body without its trailing newline.
-fn try_extract_stdio_message(buffer string) !FrameExtraction {
-	newline := buffer.index('\n') or { return NoFrameError{} }
-	mut end := newline
-	if end > 0 && buffer[end - 1] == `\r` {
-		end--
-	}
-	message := buffer[..end].trim_space()
-	remaining := if newline + 1 >= buffer.len { '' } else { buffer[newline + 1..] }
-	if message.len == 0 {
-		return try_extract_stdio_message(remaining) or {
-			if err.msg() == NoFrameError{}.msg() {
-				return NoFrameError{}
-			}
-			err
+struct StdioFramer {
+	max_frame_bytes int
+mut:
+	chunk       []u8
+	offset      int
+	pending     []u8
+	frame_bytes int
+	discarding  bool
+}
+
+fn new_stdio_framer(max_frame_bytes int) StdioFramer {
+	return StdioFramer{
+		max_frame_bytes: if max_frame_bytes > 0 {
+			max_frame_bytes
+		} else {
+			default_max_stdio_frame_bytes
 		}
 	}
-	return FrameExtraction{
-		message:   message
-		remaining: remaining
+}
+
+// next scans the current chunk once. An empty result means the caller can
+// supply another chunk; after an oversized frame, skip through its delimiter.
+fn (mut f StdioFramer) next() !string {
+	for f.offset < f.chunk.len {
+		mut start := f.offset
+		for f.offset < f.chunk.len && f.chunk[f.offset] != `\n` {
+			f.offset++
+		}
+		end := f.offset
+		complete := end < f.chunk.len
+		if complete {
+			f.offset++
+		}
+		if f.discarding {
+			f.discarding = !complete
+			continue
+		}
+		if end - start > f.max_frame_bytes - f.frame_bytes {
+			f.pending.clear()
+			f.frame_bytes = 0
+			f.discarding = !complete
+			return ResponseError{
+				code:    invalid_request.code
+				message: 'mcp.stdio: frame exceeds ${f.max_frame_bytes} bytes'
+			}
+		}
+		f.frame_bytes += end - start
+		if f.pending.len == 0 {
+			for start < end && is_stdio_space(f.chunk[start]) {
+				start++
+			}
+		}
+		if start < end {
+			f.pending << f.chunk[start..end]
+		}
+		if complete {
+			message := f.take_pending()
+			if message != '' {
+				return message
+			}
+		}
 	}
+	f.chunk = []
+	f.offset = 0
+	return ''
+}
+
+// take_pending returns the frame collected so far without its trailing stdio
+// whitespace, and resets the frame state. An all-whitespace frame is dropped:
+// it is not a message.
+fn (mut f StdioFramer) take_pending() string {
+	f.frame_bytes = 0
+	mut trimmed_end := f.pending.len
+	for trimmed_end > 0 && is_stdio_space(f.pending[trimmed_end - 1]) {
+		trimmed_end--
+	}
+	if trimmed_end == 0 {
+		f.pending.clear()
+		return ''
+	}
+	f.pending.trim(trimmed_end)
+	message := f.pending.bytestr()
+	f.pending.clear()
+	return message
+}
+
+// flush returns the frame still pending when the stream ends without its
+// newline delimiter, and resets the frame state. A client may write its last
+// message and close the pipe, so the read loop calls this once at EOF.
+fn (mut f StdioFramer) flush() string {
+	if f.discarding {
+		return ''
+	}
+	return f.take_pending()
+}
+
+fn is_stdio_space(b u8) bool {
+	return b == ` ` || (b >= `\t` && b <= `\r`)
 }
 
 fn encode_id[I](id I) string {
@@ -866,7 +1507,7 @@ fn decode_value[T](value string) !T {
 		return error('mcp: expected null, got `${value}`')
 	} $else $if T is string {
 		if value.len >= 2 && value[0] == `"` && value[value.len - 1] == `"` {
-			return json.decode[string](value) or { return err }
+			return json.decode_standard[string](value) or { return err }
 		}
 		return error('mcp: could not decode `${value}` into string')
 	} $else $if T is bool {
@@ -878,7 +1519,7 @@ fn decode_value[T](value string) !T {
 		}
 		return error('mcp: could not decode `${value}` into bool')
 	} $else {
-		return json.decode[T](value) or { return err }
+		return json.decode_standard[T](value) or { return err }
 	}
 }
 

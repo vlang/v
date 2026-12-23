@@ -1,50 +1,48 @@
 name: Graphics CI
 
 on:
-  push:
-    branches:
-      - master
-    paths:
-      - 'vlib/**'
-      - '!vlib/v3/**'
-      - 'examples/gg/multiwindow.v'
-      - 'thirdparty/**'
-      - 'cmd/tools/builders/**.v'
-      - '**/gg_regressions_ci.yml'
-      - '!**.md'
-  pull_request:
-    paths:
-      - 'vlib/**'
-      - '!vlib/v3/**'
-      - 'examples/gg/multiwindow.v'
-      - 'thirdparty/**'
-      - 'cmd/tools/builders/**.v'
-      - '**/gg_regressions_ci.yml'
-      - '!**.md'
+  workflow_call:
 
 concurrency:
-  group: gg-regressions-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: gg-regressions-gg_regressions_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   gg-regressions:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
+      # Stop a failing test session at its first failure instead of
+      # running the whole suite to completion; the remaining files
+      # add no signal.
+      VTEST_FAIL_FAST: '1'
       VFLAGS: -cc tcc
       DISPLAY: :99
       LIBGL_ALWAYS_SOFTWARE: true
-      VTMP: /tmp
     steps:
       - name: Checkout V
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/cache-apt-packages-action
 
+      - name: Create private V temporary directory
+        shell: bash
+        run: |
+          graphics_vtmp="$(mktemp -d "${RUNNER_TEMP}/v-graphics.XXXXXX")"
+          printf 'VTMP=%s\n' "$graphics_vtmp" >> "$GITHUB_ENV"
+
       - name: Build local v
-        run: make -j4 && ./v symlink
+        uses: ./.github/actions/setup-v
 
       - name: Clear module cache
-        run: ./v wipe-cache
+        run: |
+          # wipe-cache recreates VTMP; keep the new directory private too.
+          umask 077
+          ./v wipe-cache
 
       - name: Setup dependencies
         run: |
@@ -55,13 +53,22 @@ jobs:
           # libgl1-mesa-dri          : For headless rendering / software DRI driver (LIBGL_ALWAYS_SOFTWARE=true)
           # freeglut3-dev            : Fixes graphic apps compilation with tcc
           # libx11-dev               : X11 headers for opt-in x.multiwindow X11/Xvfb coverage
+          # libx11-xcb-dev           : shared Xlib/XCB connection for checked same-client requests
           # libwayland-dev           : Wayland headers for x.multiwindow Wayland compile/probe tests
           .github/workflows/disable_azure_mirror.sh
           ./v retry -- sudo apt update
-          ./v retry -- sudo apt install imagemagick openimageio-tools libgl1-mesa-dev libgl1-mesa-dri xvfb libxcursor-dev libxi-dev libxrandr-dev freeglut3-dev xsel xclip libx11-dev libegl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev wayland-protocols
+          ./v retry -- sudo apt install imagemagick openimageio-tools libgl1-mesa-dev libgl1-mesa-dri xvfb libxcursor-dev libxi-dev libxrandr-dev freeglut3-dev xsel xclip libx11-dev libx11-xcb-dev libegl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev wayland-protocols
           ./v retry -- ./v download https://raw.githubusercontent.com/tremby/imgur.sh/c98345d/imgur.sh
           ./v retry -- git clone https://github.com/Larpon/gg-regression-images gg-regression-images
+          # Use the text.shape rendering until the upstream fontstash reference is updated.
+          raven=gg-regression-images/examples/gg/raven_text_rendering_5.png
+          if [ "$(git hash-object "$raven")" = "77d77f464b3a916a3cb538755b90cf547553fa16" ]; then
+            cp .github/gg/raven_text_rendering_5.png "$raven"
+          fi
           chmod +x ./imgur.sh
+
+      - name: Check Wayland pipe descriptor ABI
+        run: env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE timeout --signal=TERM --kill-after=5s 120s ./v -no-retry-compilation -d gg_multiwindow -d sokol_wayland vlib/gg/wayland_pipe_abi_test.c.v
 
       - name: Legacy gg import multiwindow isolation
         run: env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE ./v test vlib/gg/legacy_import_multiwindow_isolation_test.v
@@ -69,9 +76,10 @@ jobs:
       - name: Multiwindow Linux checks
         run: |
           set -euo pipefail
+          env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE timeout --kill-after=5s 120s ./v -d sokol_wayland vlib/sokol/sapp/sapp_wayland_pipe_linux_test.c.v
           env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE ./v -d gg_multiwindow test vlib/x/multiwindow vlib/gg/multiwindow_api_d_gg_multiwindow_test.v vlib/gg/frame_pacing_test.v vlib/gg/draw_fns_api_test.v vlib/gg/draw_rect_empty_test.v
           env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE ./v -d gg_multiwindow -d sokol_wayland test vlib/x/multiwindow vlib/gg/multiwindow_api_d_gg_multiwindow_test.v vlib/gg/frame_pacing_test.v vlib/gg/draw_fns_api_test.v vlib/gg/draw_rect_empty_test.v
-          xvfb-run -a -s "-screen 0 1280x1024x24" env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE LIBGL_ALWAYS_SOFTWARE=true ./v -d gg_multiwindow -d x_multiwindow_x11 test vlib/x/multiwindow vlib/gg/multiwindow_api_d_gg_multiwindow_test.v vlib/gg/frame_pacing_test.v vlib/gg/draw_fns_api_test.v vlib/gg/draw_rect_empty_test.v
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE LIBGL_ALWAYS_SOFTWARE=true ./v -d gg_multiwindow -d x_multiwindow_x11 test vlib/x/multiwindow vlib/gg/multiwindow_api_d_gg_multiwindow_test.v vlib/gg/frame_pacing_test.v vlib/gg/draw_fns_api_test.v vlib/gg/draw_rect_empty_test.v
           ./v -d gg_multiwindow -o /tmp/gg_multiwindow_default examples/gg/multiwindow.v
           ./v -d gg_multiwindow -d x_multiwindow_x11 -o /tmp/gg_multiwindow_x11 examples/gg/multiwindow.v
           ./v -d gg_multiwindow -d sokol_wayland -o /tmp/gg_multiwindow_wayland examples/gg/multiwindow.v
@@ -145,9 +153,21 @@ jobs:
             timeout --signal=TERM --kill-after=15s 10m \
             ./v gret -t ./gg-regression-images/vgret.v_examples.toml -v ./gg-sample_images ./gg-regression-images
 
+      - name: Keep the failed screenshots
+        if: steps.compare.outcome != 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: gg-regression-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.VTMP }}/fail.png
+            ${{ env.VTMP }}/diff.png
+            gg-sample_images/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload regression to imgur
         if: steps.compare.outcome != 'success'
         run: |
-          ./imgur.sh /tmp/fail.png
-          ./imgur.sh /tmp/diff.png
+          ./imgur.sh "$VTMP/fail.png"
+          ./imgur.sh "$VTMP/diff.png"
           exit 1

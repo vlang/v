@@ -2,7 +2,7 @@ module multiwindow
 
 import os
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	import gg.testdata.multiwindow_probe_gate
 	import gg.testdata.multiwindow_sokol_trace
 	import sokol.gfx
@@ -14,8 +14,7 @@ const native_wayland_frame_callback_setup_ordinal_span_for_test = u64(5)
 const native_wayland_transport_boundary_ordinal_span_for_test = u64(2)
 const native_wayland_transport_compound_trace_span_for_test = 8
 const native_wayland_listener_registration_ordinal_offset_for_test = u64(2)
-const native_wayland_frame_callback_cleanup_ordinal_offset_from_listener_for_test =
-	native_wayland_frame_callback_setup_ordinal_span_for_test -
+const native_wayland_frame_callback_cleanup_ordinal_offset_from_listener_for_test = native_wayland_frame_callback_setup_ordinal_span_for_test -
 	native_wayland_listener_registration_ordinal_offset_for_test - 1
 const native_wayland_quiescent_read_predecessor_count_for_test = u64(5)
 const native_wayland_quiescent_read_ordinal_offset_for_test = native_wayland_transport_boundary_ordinal_span_for_test * native_wayland_quiescent_read_predecessor_count_for_test
@@ -48,7 +47,7 @@ struct NativeWaylandSyncDispatchProof {
 #flag -DSOKOL_TRACE_HOOKS
 #preinclude windows "@VMODROOT/vlib/x/multiwindow/testdata/native_win32_lifetime_oracle_helpers.h"
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	#flag darwin -DV_MULTIWINDOW_NATIVE_PROOF_TEST
 	$if windows {
 		$if sokol_d3d11 ? {
@@ -66,7 +65,7 @@ $if linux {
 	#include <signal.h>
 	#include <sys/wait.h>
 
-	$if x_multiwindow_x11 ? || sokol_wayland ? {
+	$if x_multiwindow_x11 ?|| sokol_wayland ? {
 		#flag -include @VMODROOT/vlib/x/multiwindow/testdata/native_egl_release_oracle_helpers.h
 		#insert "@VMODROOT/vlib/x/multiwindow/testdata/native_egl_release_oracle_helpers.h"
 
@@ -123,7 +122,7 @@ $if linux {
 	}
 }
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	$if windows {
 		$if sokol_d3d11 ? {
 			@[typedef]
@@ -217,9 +216,9 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 fn C.v_multiwindow_test_native_primitive_reset()
 fn C.v_multiwindow_test_native_primitive_call_count() u64
 fn C.v_multiwindow_test_native_primitive(valid_mask u64, return_value i64, handle u64, native_code i64, observed_count u64, observed_flags u64, out &C.VMultiwindowNativePrimitive)
-fn C.v_multiwindow_test_native_primitive_abi_size() usize
-fn C.v_multiwindow_test_native_primitive_abi_last_offset() usize
-fn C.v_multiwindow_test_common_native_primitive_size() usize
+fn C.v_multiwindow_test_native_primitive_abi_size() uint
+fn C.v_multiwindow_test_native_primitive_abi_last_offset() uint
+fn C.v_multiwindow_test_common_native_primitive_size() uint
 fn C.v_multiwindow_test_common_native_primitive_mask() u64
 
 struct NativeContextMismatchCase {
@@ -406,7 +405,7 @@ struct NativePhaseABackendOwnershipSnapshot {
 	native_operations_identity    u64
 	x11_screen                    int
 	x11_xdnd_version              i64
-	x11_keycodes                  [256]int
+	x11_keycodes                  [256]i32
 	data_offer_has_uri_list       bool
 	data_offer_source_actions     u32
 	data_offer_selected_action    u32
@@ -449,7 +448,7 @@ struct NativePhaseABackendOwnershipSnapshot {
 const native_egl_bad_display_child_marker = 'V_MULTIWINDOW_NATIVE_PROOF_EGL_BAD_DISPLAY_CHILD'
 const native_appkit_ordinal_exhaustion_child_marker = 'V_MULTIWINDOW_NATIVE_PROOF_APPKIT_ORDINAL_EXHAUSTION_CHILD'
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	@[markused]
 	fn native_terminal_child_marker_for_test() string {
 		if os.getenv(native_egl_bad_display_child_marker) == '1' {
@@ -480,7 +479,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 }
 
 fn before_each() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		marker := native_terminal_child_marker_for_test()
 		if marker == '' {
 			return
@@ -494,7 +493,7 @@ fn before_each() {
 }
 
 fn after_each() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if native_terminal_child_marker_for_test() != '' {
 			exit(86)
 		}
@@ -503,9 +502,9 @@ fn after_each() {
 
 fn test_native_primitive_abi_is_portable_and_included_from_production_header() {
 	expected_mask := native_valid_return_value | native_valid_handle | native_valid_egl_error | native_valid_errno | native_valid_wayland_display_error | native_valid_dxgi_removal_reason | native_valid_observed_count | native_valid_observed_flags | native_valid_selected_value | native_valid_object_identity_0 | u64(1024) | u64(2048)
-	assert C.v_multiwindow_test_native_primitive_abi_size() == usize(104)
-	assert C.v_multiwindow_test_common_native_primitive_size() == usize(104)
-	assert C.v_multiwindow_test_native_primitive_abi_last_offset() == usize(96)
+	assert C.v_multiwindow_test_native_primitive_abi_size() == uint(104)
+	assert C.v_multiwindow_test_common_native_primitive_size() == uint(104)
+	assert C.v_multiwindow_test_native_primitive_abi_last_offset() == uint(96)
 	assert C.v_multiwindow_test_common_native_primitive_mask() == expected_mask
 }
 
@@ -516,14 +515,15 @@ fn test_native_primitive_darwin_generated_c_has_no_linux_egl_boundary() {
 	defer {
 		os.rm(output) or {}
 	}
-	command := '${os.quoted_path(@VEXE)} -os macos -b c -d x_multiwindow_render -o ${os.quoted_path(output)} ${os.quoted_path(fixture)}'
-	result := os.execute(command)
+	command := '${os.quoted_path(@VEXE)} -os macos -cc clang -b c -d x_multiwindow_render -o ${os.quoted_path(output)} ${os.quoted_path(fixture)}'
+	result := os.exec([@VEXE, '-os', 'macos', '-cc', 'clang', '-b', 'c', '-d', 'x_multiwindow_render',
+		'-o', output, '${fixture}'])
 	assert result.exit_code == 0, 'Darwin native primitive generated-C gate failed\ncommand: ${command}\noutput:\n${result.output}'
 	generated := os.read_file(output) or { panic(err) }
-	for marker in ['<EGL/', 'EGLDisplay', 'EGLSurface', 'EGLContext', 'EGLConfig', 'EGLBoolean',
-		'EGLint', 'EGLNative', 'v_multiwindow_linux_egl_', 'eglGetDisplay', 'eglGetError',
-		'eglInitialize', 'eglBindAPI', 'eglChooseConfig', 'eglCreate', 'eglMakeCurrent',
-		'eglSwapBuffers', 'eglDestroy', 'eglTerminate', 'eglReleaseThread'] {
+	// Sokol's platform-neutral header contains dormant EGL declarations even in a
+	// Metal build. The multiwindow boundary is crossed only when its Linux EGL
+	// helpers are inserted, so check the module-owned symbol prefix directly.
+	for marker in ['v_multiwindow_linux_egl_'] {
 		assert !generated.contains(marker), 'Darwin native primitive generated C leaked `${marker}`'
 	}
 	assert generated.contains('VMultiwindowNativePrimitive')
@@ -672,16 +672,16 @@ fn test_native_lifetime_registry_transitions_release_children_before_parent_and_
 
 	attempt_ticket, _ := native_reserve_lifetime_ticket_for_scope_for_test(mut authority,
 		.renderer_attempt, .wayland_frame_callback, NativeOperationSeed{
-		presence_mask:     native_context_has_window | native_context_has_target_generation
-		call_site:         .window_finalize
-		scope:             .window_target
-		window:            WindowId{
-			app_instance: 701
-			slot:         7
-			generation:   9
-		}
-		target_generation: 13
-	})!
+			presence_mask:     native_context_has_window | native_context_has_target_generation
+			call_site:         .window_finalize
+			scope:             .window_target
+			window:            WindowId{
+				app_instance: 701
+				slot:         7
+				generation:   9
+			}
+			target_generation: 13
+		})!
 	authority.bind_lifetime_ticket(attempt_ticket, 0xca11, 0x5fce)
 	attempt_snapshot := native_lifetime_ticket_snapshot_for_test(&authority, attempt_ticket)!
 	assert attempt_snapshot.authority_scope == .renderer_attempt
@@ -2188,7 +2188,9 @@ fn native_lifetime_registry_snapshot(authority &NativeOperationAuthority) Native
 	}
 }
 
-fn native_proof_assert_snapshots_equal(expected NativeAuthorityProofSnapshot, actual NativeAuthorityProofSnapshot) {
+// Borrow the independent snapshots instead of copying two large trace buffers through the C ABI.
+// TinyCC on ARM64 miscompiles the stack address of the second large value argument.
+fn native_proof_assert_snapshots_equal(expected &NativeAuthorityProofSnapshot, actual &NativeAuthorityProofSnapshot) {
 	assert actual.app_identity == expected.app_identity
 	assert actual.app_lifetime_token == expected.app_lifetime_token
 	assert actual.renderer_attempt_token == expected.renderer_attempt_token
@@ -2314,7 +2316,7 @@ fn native_proof_evidence_equal(actual NativePrimitiveEvidence, expected NativePr
 }
 
 fn test_native_egl_prepass_bad_surface_keeps_serials_dirty_and_replaces_target() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_egl_runtime_requested_for_test() {
 			return
 		}
@@ -2323,7 +2325,7 @@ fn test_native_egl_prepass_bad_surface_keeps_serials_dirty_and_replaces_target()
 }
 
 fn test_native_egl_postcommit_bad_surface_consumes_only_frame_and_replaces_target() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_egl_runtime_requested_for_test() {
 			return
 		}
@@ -2332,7 +2334,7 @@ fn test_native_egl_postcommit_bad_surface_consumes_only_frame_and_replaces_targe
 }
 
 fn test_native_egl_bad_native_window_is_window_local_and_clears_target() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_egl_runtime_requested_for_test() {
 			return
 		}
@@ -2341,7 +2343,7 @@ fn test_native_egl_bad_native_window_is_window_local_and_clears_target() {
 }
 
 fn test_native_egl_context_lost_forbids_later_operations_and_uses_lifetime_releases() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_egl_runtime_requested_for_test() {
 			return
 		}
@@ -2350,7 +2352,7 @@ fn test_native_egl_context_lost_forbids_later_operations_and_uses_lifetime_relea
 }
 
 fn test_native_egl_bad_display_logically_abandons_without_native_release_calls() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_egl_runtime_requested_for_test() {
 			return
 		}
@@ -2359,7 +2361,7 @@ fn test_native_egl_bad_display_logically_abandons_without_native_release_calls()
 }
 
 fn test_native_egl_bad_current_surface_queries_previous_binding_and_recovers_once() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_egl_runtime_requested_for_test() {
 			return
 		}
@@ -2368,7 +2370,7 @@ fn test_native_egl_bad_current_surface_queries_previous_binding_and_recovers_onc
 }
 
 fn test_native_wayland_flush_and_poll_use_fresh_errno_and_display_evidence() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2377,7 +2379,7 @@ fn test_native_wayland_flush_and_poll_use_fresh_errno_and_display_evidence() {
 }
 
 fn test_native_wayland_fatal_transport_uses_local_proxy_anchor_release() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2386,7 +2388,7 @@ fn test_native_wayland_fatal_transport_uses_local_proxy_anchor_release() {
 }
 
 fn test_native_linux_egl_failed_start_closes_all_native_ownership_and_replays() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_egl_runtime_requested_for_test() {
 			return
 		}
@@ -2395,7 +2397,7 @@ fn test_native_linux_egl_failed_start_closes_all_native_ownership_and_replays() 
 }
 
 fn test_native_wayland_prepare_and_read_failures_are_balanced_and_retry_once() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2405,7 +2407,7 @@ fn test_native_wayland_prepare_and_read_failures_are_balanced_and_retry_once() {
 }
 
 fn test_native_wayland_bad_poll_revents_latch_loss_after_balanced_cancel() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2414,7 +2416,7 @@ fn test_native_wayland_bad_poll_revents_latch_loss_after_balanced_cancel() {
 }
 
 fn test_native_wayland_listener_failure_arms_after_exact_callback_identity_exists() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2423,7 +2425,7 @@ fn test_native_wayland_listener_failure_arms_after_exact_callback_identity_exist
 }
 
 fn test_native_wayland_normal_frame_callback_retires_only_after_post_destroy_completion() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2432,7 +2434,7 @@ fn test_native_wayland_normal_frame_callback_retires_only_after_post_destroy_com
 }
 
 fn test_native_wayland_frame_callback_registry_completion_follows_native_destroy() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2441,7 +2443,7 @@ fn test_native_wayland_frame_callback_registry_completion_follows_native_destroy
 }
 
 fn test_native_wayland_stop_releases_callback_before_egl_and_wayland_children() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2450,7 +2452,7 @@ fn test_native_wayland_stop_releases_callback_before_egl_and_wayland_children() 
 }
 
 fn test_native_wayland_display_error_outranks_null_egl_window_and_forbids_fallback() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2459,7 +2461,7 @@ fn test_native_wayland_display_error_outranks_null_egl_window_and_forbids_fallba
 }
 
 fn test_native_wayland_private_anchor_acquisitions_rollback_and_retry() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_wayland_runtime_requested_for_test() {
 			return
 		}
@@ -2468,7 +2470,7 @@ fn test_native_wayland_private_anchor_acquisitions_rollback_and_retry() {
 }
 
 fn test_native_dxgi_null_success_and_direct_losses_forbid_fallback_and_release_outputs() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_dxgi_runtime_requested_for_test() {
 			return
 		}
@@ -2477,7 +2479,7 @@ fn test_native_dxgi_null_success_and_direct_losses_forbid_fallback_and_release_o
 }
 
 fn test_native_dxgi_present_captures_operation_and_removal_before_release() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_dxgi_runtime_requested_for_test() {
 			return
 		}
@@ -2486,7 +2488,7 @@ fn test_native_dxgi_present_captures_operation_and_removal_before_release() {
 }
 
 fn test_native_dxgi_resize_physically_calls_after_view_release_and_propagates_failure() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_dxgi_runtime_requested_for_test() {
 			return
 		}
@@ -2495,7 +2497,7 @@ fn test_native_dxgi_resize_physically_calls_after_view_release_and_propagates_fa
 }
 
 fn test_native_sokol_swapchain_attachment_matches_backend_authority() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_runtime_proofs_requested_for_test() {
 			return
 		}
@@ -2504,7 +2506,7 @@ fn test_native_sokol_swapchain_attachment_matches_backend_authority() {
 }
 
 fn test_native_ordinal_exhaustion_at_real_boundary_is_terminal_and_replay_safe() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_runtime_proofs_requested_for_test() {
 			return
 		}
@@ -2513,7 +2515,7 @@ fn test_native_ordinal_exhaustion_at_real_boundary_is_terminal_and_replay_safe()
 }
 
 fn test_native_phase_a_trace_overflow_does_not_block_lifetime_cleanup_or_replay() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		if !native_egl_runtime_requested_for_test() {
 			return
 		}
@@ -2522,7 +2524,7 @@ fn test_native_phase_a_trace_overflow_does_not_block_lifetime_cleanup_or_replay(
 }
 
 fn test_native_win32_phase_b_com_lifetimes_are_bijective_and_child_first() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if windows {
 			$if sokol_d3d11 ? {
 				if !native_dxgi_runtime_requested_for_test() {
@@ -2535,7 +2537,7 @@ fn test_native_win32_phase_b_com_lifetimes_are_bijective_and_child_first() {
 }
 
 fn test_native_win32_phase_b_alias_null_burn_rejection_and_wrong_thread() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if windows {
 			$if sokol_d3d11 ? {
 				native_win32_exercise_phase_b_registry_edges()!
@@ -2545,7 +2547,7 @@ fn test_native_win32_phase_b_alias_null_burn_rejection_and_wrong_thread() {
 }
 
 fn test_native_win32_phase_b_exhaustion_overflow_and_stop_replay() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if windows {
 			$if sokol_d3d11 ? {
 				if !native_dxgi_runtime_requested_for_test() {
@@ -2558,7 +2560,7 @@ fn test_native_win32_phase_b_exhaustion_overflow_and_stop_replay() {
 }
 
 fn test_native_appkit_phase_b_lifetimes_are_bijective_and_child_first() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if darwin {
 			if !native_appkit_runtime_requested_for_test() {
 				return
@@ -2569,7 +2571,7 @@ fn test_native_appkit_phase_b_lifetimes_are_bijective_and_child_first() {
 }
 
 fn test_native_appkit_phase_b_null_burn_rejection_and_wrong_thread() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if darwin {
 			if !native_appkit_runtime_requested_for_test() {
 				return
@@ -2580,7 +2582,7 @@ fn test_native_appkit_phase_b_null_burn_rejection_and_wrong_thread() {
 }
 
 fn test_native_appkit_phase_b_exhaustion_overflow_and_stop_replay() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if darwin {
 			if !native_appkit_runtime_requested_for_test() {
 				return
@@ -2591,7 +2593,7 @@ fn test_native_appkit_phase_b_exhaustion_overflow_and_stop_replay() {
 }
 
 fn test_native_appkit_physical_nil_window_drawable_is_transient_and_retryable() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if darwin {
 			if !native_appkit_runtime_requested_for_test() {
 				return
@@ -2602,7 +2604,7 @@ fn test_native_appkit_physical_nil_window_drawable_is_transient_and_retryable() 
 }
 
 fn test_native_appkit_physical_nil_anchor_drawable_is_transient_and_retryable() {
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if darwin {
 			if !native_appkit_runtime_requested_for_test() {
 				return
@@ -2612,7 +2614,7 @@ fn test_native_appkit_physical_nil_anchor_drawable_is_transient_and_retryable() 
 	}
 }
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	@[heap]
 	struct NativeEglFrameProof {
 	mut:
@@ -2752,7 +2754,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 						started:                       app.backend.x11.started
 						render_health:                 app.backend.x11.render_health
 						render_sequence:               app.backend.x11.render_sequence
-						native_display:                u64(usize(app.backend.x11.display))
+						native_display:                u64(uint(app.backend.x11.display))
 						egl_display:                   native_identity(app.backend.x11.egl_display)
 						egl_config:                    native_identity(app.backend.x11.egl_config)
 						egl_context:                   native_identity(app.backend.x11.egl_context)
@@ -2768,12 +2770,12 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 						binding_surface:               native_identity(binding.surface)
 						egl_bad_current_recovery_used: app.backend.x11.egl_bad_current_recovery_used
 						native_visual_id:              app.backend.x11.native_visual_id
-						native_operations_identity:    u64(usize(app.backend.x11.native_operations))
+						native_operations_identity:    u64(uint(app.backend.x11.native_operations))
 						x11_screen:                    app.backend.x11.screen
 						x11_xdnd_version:              i64(app.backend.x11.xdnd_version)
 						x11_keycodes:                  app.backend.x11.keycodes
 						backend_owned_identities:      [
-							u64(usize(app.backend.x11.display)),
+							u64(uint(app.backend.x11.display)),
 							u64(app.backend.x11.root),
 							u64(app.backend.x11.wm_protocols),
 							u64(app.backend.x11.wm_delete_window),
@@ -2835,8 +2837,8 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 						}
 						windows << NativePhaseAWindowOwnershipSnapshot{
 							id:                             record.id
-							native_operations_identity:     u64(usize(record.native_operations))
-							owner_identity:                 u64(usize(record.owner))
+							native_operations_identity:     u64(uint(record.native_operations))
+							owner_identity:                 u64(uint(record.owner))
 							native_window_identity:         native_identity(record.surface)
 							native_aux_identity_0:          native_identity(record.xdg_surface)
 							native_aux_identity_1:          native_identity(record.xdg_toplevel)
@@ -2920,7 +2922,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 						event_sequence_terminal:       app.backend.wayland.event_sequence_terminal
 						wayland_display_unavailable:   app.backend.wayland.wayland_display_unavailable
 						wayland_display_error:         app.backend.wayland.wayland_display_error
-						native_operations_identity:    u64(usize(app.backend.wayland.native_operations))
+						native_operations_identity:    u64(uint(app.backend.wayland.native_operations))
 						data_offer_has_uri_list:       app.backend.wayland.data_offer_has_uri_list
 						data_offer_source_actions:     app.backend.wayland.data_offer_source_actions
 						data_offer_selected_action:    app.backend.wayland.data_offer_selected_action
@@ -3162,9 +3164,9 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			}
 		}
 		mut slot_ids := []u64{}
-		for ticket_id in [snapshot.egl_display_ticket, snapshot.egl_context_ticket, snapshot.egl_thread_ticket,
-			snapshot.anchor_surface_ticket, snapshot.anchor_wl_egl_window_ticket,
-			snapshot.anchor_wl_surface_ticket] {
+		for ticket_id in [snapshot.egl_display_ticket, snapshot.egl_context_ticket,
+			snapshot.egl_thread_ticket, snapshot.anchor_surface_ticket,
+			snapshot.anchor_wl_egl_window_ticket, snapshot.anchor_wl_surface_ticket] {
 			if ticket_id != 0 {
 				assert ticket_id !in slot_ids
 				slot_ids << ticket_id
@@ -4752,13 +4754,15 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			'wayland' { .wayland }
 			'appkit' { .appkit }
 			'win32' { .win32 }
-			else { error('VGG_MULTIWINDOW_RUNTIME_BACKEND must select x11, wayland, appkit, or win32') }
+			else {
+				error('VGG_MULTIWINDOW_RUNTIME_BACKEND must select x11, wayland, appkit, or win32')
+			}
 		}
 	}
 
 	fn native_release_oracle_reset_for_test(backend BackendKind) {
 		$if linux {
-			$if x_multiwindow_x11 ? || sokol_wayland ? {
+			$if x_multiwindow_x11 ?|| sokol_wayland ? {
 				if backend in [.x11, .wayland] {
 					C.v_multiwindow_test_release_oracle_reset_sequence()
 					C.v_multiwindow_test_egl_release_oracle_reset()
@@ -4778,7 +4782,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 		mut unticketed_releases := []NativeReleaseOracleRecord{}
 		mut overflow := false
 		$if linux {
-			$if x_multiwindow_x11 ? || sokol_wayland ? {
+			$if x_multiwindow_x11 ?|| sokol_wayland ? {
 				if backend in [.x11, .wayland] {
 					count := C.v_multiwindow_test_egl_release_oracle_count()
 					for raw_index in 0 .. int(count) {
@@ -4970,37 +4974,64 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			registry := native_identity(backend.registry)
 			display := native_identity(backend.display)
 			compositor := native_identity(backend.compositor)
+			relative_manager := native_identity(backend.relative_pointer_manager)
+			pointer_constraints := native_identity(backend.pointer_constraints)
+			foreign_exporter := native_identity(backend.foreign_exporter)
+			fractional_manager := native_identity(backend.fractional_scale_manager)
+			viewporter := native_identity(backend.viewporter)
 			for record in backend.windows {
 				surface := native_identity(record.surface)
 				xdg_surface := native_identity(record.xdg_surface)
 				xdg_toplevel := native_identity(record.xdg_toplevel)
 				decoration := native_identity(record.toplevel_decoration)
 				callback := native_identity(record.frame_callback)
+				fractional_scale := native_identity(record.fractional_scale)
+				viewport := native_identity(record.viewport)
+				locked_pointer := native_identity(record.locked_pointer)
+				relative_pointer := native_identity(record.relative_pointer)
 				native_append_unique_identity_for_test(mut identities, callback)
 				for buffer in record.fallback_buffers {
 					buffer_identity := native_identity(buffer)
 					native_append_unique_identity_for_test(mut identities, buffer_identity)
 					native_append_release_order_for_test(mut orders, buffer_identity, surface)
 				}
-				for identity in [decoration, xdg_toplevel, xdg_surface, surface] {
+				for identity in [decoration, fractional_scale, viewport, locked_pointer,
+					relative_pointer, xdg_toplevel, xdg_surface, surface] {
 					native_append_unique_identity_for_test(mut identities, identity)
 				}
 				native_append_release_order_for_test(mut orders, callback, surface)
 				native_append_release_order_for_test(mut orders, decoration, xdg_toplevel)
+				native_append_release_order_for_test(mut orders, fractional_scale,
+					fractional_manager)
+				native_append_release_order_for_test(mut orders, viewport, viewporter)
+				native_append_release_order_for_test(mut orders, locked_pointer,
+					pointer_constraints)
+				native_append_release_order_for_test(mut orders, relative_pointer, relative_manager)
 				native_append_release_order_for_test(mut orders, xdg_toplevel, xdg_surface)
 				native_append_release_order_for_test(mut orders, xdg_surface, surface)
 				native_append_release_order_for_test(mut orders, surface, compositor)
 			}
 			pending_alias := native_identity(backend.pending_drop_offer)
 			for identity in [native_identity(backend.data_offer), pending_alias,
-				native_identity(backend.cursor_shape_device),
-				native_identity(backend.pointer), native_identity(backend.keyboard),
-				native_identity(backend.touch), native_identity(backend.data_device),
-				native_identity(backend.data_device_manager),
-				native_identity(backend.cursor_shape_manager),
+				native_identity(backend.incoming_offer), native_identity(backend.selection_offer),
+				native_identity(backend.clipboard_source),
+				native_identity(backend.cursor_shape_device), native_identity(backend.pointer),
+				native_identity(backend.keyboard), native_identity(backend.touch),
+				native_identity(backend.data_device), native_identity(backend.data_device_manager),
+				native_identity(backend.cursor_shape_manager), relative_manager, pointer_constraints,
+				foreign_exporter, fractional_manager, viewporter,
 				native_identity(backend.decoration_manager), native_identity(backend.shm),
 				native_identity(backend.wm_base), native_identity(backend.seat), compositor, registry] {
 				native_append_unique_identity_for_test(mut identities, identity)
+			}
+			for output in backend.outputs {
+				native_append_unique_identity_for_test(mut identities,
+					native_identity(output.proxy))
+			}
+			for portal in backend.portal_exports {
+				portal_identity := native_identity(portal.exported)
+				native_append_unique_identity_for_test(mut identities, portal_identity)
+				native_append_release_order_for_test(mut orders, portal_identity, foreign_exporter)
 			}
 			data_device := native_identity(backend.data_device)
 			data_manager := native_identity(backend.data_device_manager)
@@ -5268,7 +5299,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 		}
 		backend := native_runtime_backend_for_test() or { panic(err) }
 		if backend == .win32 {
-			$if multiwindow_d3d11_warp ? || gg_multiwindow_d3d11_warp ? {
+			$if multiwindow_d3d11_warp ?|| gg_multiwindow_d3d11_warp ? {
 				return true
 			} $else {
 				panic('Win32 native primitive proofs require the forced-WARP compile define')
@@ -5596,7 +5627,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 	fn native_assert_sokol_sequence_for_test(snapshot multiwindow_sokol_trace.TypedSnapshot, expected []multiwindow_sokol_trace.Operation) {
 		assert !snapshot.overflow
 		assert snapshot.install_generation != 0
-		assert snapshot.count == usize(snapshot.records.len)
+		assert snapshot.count == uint(snapshot.records.len)
 		assert snapshot.records.len == expected.len
 		for index, operation in expected {
 			record := snapshot.records[index]
@@ -5685,7 +5716,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 	fn native_sokol_swapchain_record_for_test(snapshot multiwindow_sokol_trace.TypedSnapshot) multiwindow_sokol_trace.Record {
 		assert !snapshot.overflow
 		assert snapshot.install_generation != 0
-		assert snapshot.count == usize(snapshot.records.len)
+		assert snapshot.count == uint(snapshot.records.len)
 		mut result := multiwindow_sokol_trace.Record{}
 		mut matches := 0
 		for record in snapshot.records {
@@ -5723,8 +5754,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 		} else {
 			native_context_window_target_fields
 		}
-		return
-			context.renderer_attempt_token == app.backend.native_operations.renderer_attempt_token
+		return context.renderer_attempt_token == app.backend.native_operations.renderer_attempt_token
 			&& context.renderer_attempt_token != 0 && context.app_identity == app.instance_id
 			&& context.presence_mask == expected_presence && context.domain == domain
 			&& context.operation == operation && context.call_site == .window_activate
@@ -6347,7 +6377,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 						&& app.backend.wayland.anchor_wl_egl_window_ticket == 0
 						&& app.backend.wayland.anchor_wl_surface_ticket == 0
 						&& app.backend.wayland.windows.all(it.egl_surface_ticket == 0
-						&& it.wl_egl_window_ticket == 0 && it.frame_callback_ticket == 0)
+							&& it.wl_egl_window_ticket == 0 && it.frame_callback_ticket == 0)
 						&& app.backend.native_operations.lifetime_tickets.len == 0
 				} $else {
 					false
@@ -6474,7 +6504,8 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 		for index in 0 .. authority.proof.trace_len {
 			entry := authority.proof.trace[index]
 			if entry.milestone == .actual_primitive
-				&& entry.context.operation in [.current_draw_query, .current_read_query, .current_context_query] {
+				&& entry.context.operation in [.current_draw_query, .current_read_query,
+					.current_context_query] {
 				result << entry
 			}
 		}
@@ -6643,10 +6674,8 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			assert snapshot.trace[index + 5].milestone == .effective_primitive
 			assert snapshot.trace[index + 6].milestone == .acceptance
 			assert snapshot.trace[index + 7].milestone == .health_latched
-			assert native_proof_evidence_equal(snapshot.trace[index + 1].actual, snapshot.trace[
-				index + 2].effective)
-			assert native_proof_evidence_equal(snapshot.trace[index + 4].actual, snapshot.trace[
-				index + 5].effective)
+			assert native_proof_evidence_equal(snapshot.trace[index + 1].actual, snapshot.trace[index + 2].effective)
+			assert native_proof_evidence_equal(snapshot.trace[index + 4].actual, snapshot.trace[index + 5].effective)
 			assert (snapshot.trace[index + 4].actual.valid_mask & native_valid_wayland_display_error) != 0
 			assert snapshot.trace[index + 4].actual.wayland_display_error == 0
 			if snapshot.trace[index + 6].result.disposition == .ok {
@@ -6900,10 +6929,11 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			}
 			record := app.backend.win32.windows[index]
 			mut identities := []u64{}
-			for value in [app.backend.win32.device, app.backend.win32.device_context, app.backend.win32.factory,
-				app.backend.win32.anchor_color_texture, app.backend.win32.anchor_render_view,
-				app.backend.win32.anchor_depth_texture, app.backend.win32.anchor_depth_stencil_view,
-				record.swapchain, record.render_view, record.depth_texture, record.depth_stencil_view] {
+			for value in [app.backend.win32.device, app.backend.win32.device_context,
+				app.backend.win32.factory, app.backend.win32.anchor_color_texture,
+				app.backend.win32.anchor_render_view, app.backend.win32.anchor_depth_texture,
+				app.backend.win32.anchor_depth_stencil_view, record.swapchain, record.render_view,
+				record.depth_texture, record.depth_stencil_view] {
 				identity := native_identity(value)
 				if identity != 0 && identity !in identities {
 					identities << identity
@@ -7223,7 +7253,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			for candidate in after.registry.tickets {
 				if candidate.ticket_id == ticket.ticket_id
 					|| (candidate.release_kind == .wayland_frame_callback
-					&& candidate.native_identity == ticket.native_identity) {
+						&& candidate.native_identity == ticket.native_identity) {
 					final_ticket_matches++
 				}
 			}
@@ -7351,7 +7381,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 		assert actual.has(native_valid_return_value)
 		assert (actual.return_value >= 0 && !actual.has(native_valid_errno))
 			|| (actual.return_value == -1 && actual.has(native_valid_errno)
-			&& actual.native_errno == 11)
+				&& actual.native_errno == 11)
 		expected_ordinal = native_wayland_next_transport_ordinal_for_test(context.ordinal)
 
 		mut released_callback_tickets := []NativeLifetimeTicketProofSnapshot{}
@@ -7571,7 +7601,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			}
 			failure_context := native_wayland_primary_context_for_test(app, .display_read, seed,
 				app.backend.native_operations.next_ordinal +
-				native_wayland_quiescent_read_ordinal_offset_for_test)
+					native_wayland_quiescent_read_ordinal_offset_for_test)
 			native_arm_wayland_primitive_for_test(mut app, failure_context, injected, 0)!
 			failure := app.backend.wayland.dispatch_pending_nonblocking()
 			if sync_state.done || sync_state.callback_identity != 0 {
@@ -8310,8 +8340,9 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 				proof.platform_ticket.ticket_id) == -1
 		}
 		mut public_closed := 0
-		for event in app.drain_events()! {
-			if event.kind == .window_destroyed && event.window_id == second_window {
+		for event in app.drain_queued_events()! {
+			if event.kind == .lifecycle && event.lifecycle.kind == .window_destroyed
+				&& event.lifecycle.window_id == second_window {
 				public_closed++
 			}
 		}
@@ -9754,8 +9785,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 						native_identity(backend.wayland.data_device),
 						native_identity(backend.wayland.data_offer),
 						native_identity(backend.wayland.pending_drop_offer),
-						native_identity(backend.wayland.shm),
-						native_identity(backend.wayland.wm_base),
+						native_identity(backend.wayland.shm), native_identity(backend.wayland.wm_base),
 						native_identity(backend.wayland.decoration_manager),
 						native_identity(backend.wayland.xkb_context),
 						native_identity(backend.wayland.xkb_keymap),
@@ -9815,7 +9845,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 		match selected {
 			.x11 {
 				$if linux && x_multiwindow_x11 ? {
-					native_display = u64(usize(backend.x11.display))
+					native_display = u64(uint(backend.x11.display))
 					xim_identity = native_identity(backend.x11.xim)
 					assert native_display != 0
 					assert xim_identity != 0
@@ -10981,7 +11011,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			.wayland, 1, actual_object)
 		assert temporary_physical_release_count ==
 			native_release_oracle_record_count_for_test(temporary_release_oracle_before.records, .wayland, 1, actual_object) +
-			1
+				1
 		stop_sokol_generation := native_install_sokol_trace_for_test()!
 		defer {
 			if multiwindow_sokol_trace.active_generation() == stop_sokol_generation {
@@ -11978,8 +12008,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			assert app.backend.renderer_health() == .ready
 			assert app.render_runtime.renderer_terminal == outcome.error
 			assert C.v_multiwindow_test_win32_resize_invalid_call_consumed_once() == 1
-			resize_results := app.backend.native_operations.proof.trace[..app.backend.native_operations.proof.trace_len].filter(
-				it.milestone == .acceptance && it.context.operation == .resize_buffers).map(it.result)
+			resize_results := app.backend.native_operations.proof.trace[..app.backend.native_operations.proof.trace_len].filter(it.milestone == .acceptance && it.context.operation == .resize_buffers).map(it.result)
 			assert resize_results.len == 1
 			assert resize_results[0].disposition == .operation_failed
 			assert u32(resize_results[0].native_code) == u32(C.v_multiwindow_test_win32_resize_invalid_call_code())
@@ -12021,8 +12050,8 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			_ = app.prepare_stop()!
 			assert C.v_multiwindow_test_win32_oracle_count_get() == prepare_event_count
 			replayed := app.backend.win32.windows[index]
-			assert [replayed.swapchain_ticket, replayed.render_view_ticket, replayed.depth_texture_ticket,
-				replayed.depth_stencil_view_ticket] == prepared_ticket_ids
+			assert [replayed.swapchain_ticket, replayed.render_view_ticket,
+				replayed.depth_texture_ticket, replayed.depth_stencil_view_ticket] == prepared_ticket_ids
 			assert !replayed.render_resize_pending
 			app.stop()!
 			assert app.status() == .stopped
@@ -13456,8 +13485,8 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 				release_tickets := [window_depth_view_lifetime_ticket, window_depth_lifetime_ticket,
 					window_view_lifetime_ticket, window_swapchain_lifetime_ticket,
 					anchor_depth_view_lifetime_ticket, anchor_depth_lifetime_ticket,
-					anchor_view_lifetime_ticket, anchor_color_lifetime_ticket,
-					factory_lifetime_ticket, context_lifetime_ticket, device_lifetime_ticket]
+					anchor_view_lifetime_ticket, anchor_color_lifetime_ticket, factory_lifetime_ticket,
+					context_lifetime_ticket, device_lifetime_ticket]
 				release_identities := [
 					native_identity(live_window_record.depth_stencil_view),
 					native_identity(live_window_record.depth_texture),
@@ -13589,9 +13618,8 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 				]
 				expected_status_actual := [NativePrimitiveEvidence{}, expected_status_evidence,
 					NativePrimitiveEvidence{}, expected_status_evidence, NativePrimitiveEvidence{}]
-				expected_status_effective := [NativePrimitiveEvidence{},
-					NativePrimitiveEvidence{}, expected_status_evidence, expected_status_evidence,
-					NativePrimitiveEvidence{}]
+				expected_status_effective := [NativePrimitiveEvidence{}, NativePrimitiveEvidence{},
+					expected_status_evidence, expected_status_evidence, NativePrimitiveEvidence{}]
 				for offset, milestone in expected_status_milestones {
 					entry := first.authority.trace[status_start + offset]
 					assert entry.milestone == milestone
@@ -14986,9 +15014,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			assert after_device_release.trace[before_device_release.trace_len + 2].effective.object_identity_0 == 0
 			assert after_device_release.trace[before_device_release.trace_len + 3].result.disposition == .renderer_unavailable
 			assert after_device_release.trace[before_device_release.trace_len + 4].health == .unavailable
-			assert native_proof_result_equal(after_device_release.trace[
-				before_device_release.trace_len + 5].result, after_device_release.trace[
-				before_device_release.trace_len + 3].result)
+			assert native_proof_result_equal(after_device_release.trace[before_device_release.trace_len + 5].result, after_device_release.trace[before_device_release.trace_len + 3].result)
 			assert !authority.has_pending_native_plans()
 			assert backend.poll_error.count(err_appkit_metal_device_failed) == 1
 		}
@@ -15026,9 +15052,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			assert after_window_release.trace[before_window_release.trace_len + 2].effective.object_identity_0 == 0
 			assert after_window_release.trace[before_window_release.trace_len + 3].result.disposition == .renderer_unavailable
 			assert after_window_release.trace[before_window_release.trace_len + 4].health == .unavailable
-			assert native_proof_result_equal(after_window_release.trace[
-				before_window_release.trace_len + 5].result, after_window_release.trace[
-				before_window_release.trace_len + 3].result)
+			assert native_proof_result_equal(after_window_release.trace[before_window_release.trace_len + 5].result, after_window_release.trace[before_window_release.trace_len + 3].result)
 			assert !authority.has_pending_native_plans()
 			assert backend.poll_error.count(err_appkit_metal_device_failed) == 1
 			assert backend.poll_error.count(err_appkit_destroy_window_failed) == 1
@@ -15319,7 +15343,8 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 		mut expected := []NativeLifetimeTicketProofSnapshot{}
 		for ticket in tickets {
 			if ticket.state == .bound
-				&& ticket.release_kind in [.metal_device, .appkit_state, .appkit_autorelease_pool, .metal_drawable] {
+				&& ticket.release_kind in [.metal_device, .appkit_state, .appkit_autorelease_pool,
+					.metal_drawable] {
 				expected << ticket
 			}
 		}
@@ -16251,6 +16276,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 				'phase-B AppKit drawable lifetime')!
 			assert draw_app.backend.native_operations.arm_proof()
 			mut state := &NativeAppKitObservedDrawableState{}
+			observed_child_oracle_start := native_appkit_lifetime_oracle_snapshot_for_test().len
 			outcome := draw_app.with_scheduled_render_batch(fn [mut draw_app, draw_window, draw_side_generation, mut state] (batch RenderBatchLease, candidates []RenderWindowSnapshot) ! {
 				assert candidates.any(it.window == draw_window)
 				_ = native_appkit_assert_pool_ticket_context_for_test(&draw_app.backend.native_operations,
@@ -16310,6 +16336,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 					}
 				})!
 			})!
+			observed_child_oracle_end := native_appkit_lifetime_oracle_snapshot_for_test().len
 			assert outcome.error == ''
 			assert outcome.finalized_submissions == 1
 			assert state.observed_drawable != 0
@@ -16424,7 +16451,9 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 			mut observed_parent_release := -1
 			mut observed_parent_release_count := 0
 			for index, record in draw_oracle {
-				if record.kind in [u64(10), 11, 12] && record.identity == state.observed_drawable {
+				if index >= observed_child_oracle_start && index < observed_child_oracle_end
+					&& record.kind in [u64(10), 11, 12]
+					&& record.identity == state.observed_drawable {
 					observed_child_terminal = index
 					observed_child_terminal_count++
 				}

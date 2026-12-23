@@ -28,10 +28,16 @@ struct ErrorOptions {
 	verbose bool // is used to only output the error message if the verbose setting is enabled.
 }
 
-const vexe = os.quoted_path(os.getenv('VEXE'))
+const vexe = os.getenv('VEXE')
 const home_dir = os.home_dir()
 const selected_server_url_env = 'VPM_SELECTED_SERVER_URL'
 const vpm_http_timeout = 10 * time.second
+// registry_url_env names the registry the client half of the protocol is asked
+// from. Unset means there is no registry, and that is the whole difference
+// between this and the servers below: no request for a registry route is made
+// at all, and resolution behaves exactly as it did before one could be
+// configured.
+const registry_url_env = 'VPM_REGISTRY'
 
 fn merge_server_urls(default_urls []string, custom_urls []string) []string {
 	mut server_urls := default_urls.clone()
@@ -73,28 +79,178 @@ fn preferred_server_urls(preferred_url string, fallback_urls []string) []string 
 }
 
 fn vpm_http_get(url string) !http.Response {
-	return vpm_http_request(.get, url, '')
+	return vpm_http_request(.get, url, '', false)
 }
 
 fn vpm_http_head(url string) !http.Response {
-	return vpm_http_request(.head, url, '')
+	return vpm_http_request(.head, url, '', false)
 }
 
 fn vpm_http_post(url string, data string) !http.Response {
-	return vpm_http_request(.post, url, data)
+	return vpm_http_request(.post, url, data, false)
 }
 
-fn vpm_http_request(method http.Method, url string, data string) !http.Response {
-	return http.fetch(
+// A token is read from the registry-scoped `VPM_TOKEN_<HOST>` first, so that a
+// machine holding tokens for several private registries does not leak one to
+// another, and from the unqualified `VPM_TOKEN` when only one is configured.
+const vpm_token_env_prefix = 'VPM_TOKEN_'
+
+// registry_http_get is the authenticated transport for registry protocol requests.
+fn registry_http_get(url string) !http.Response {
+	return vpm_http_request(.get, url, '', true)
+}
+
+// registry_validates_tls reports whether `url` should check the server certificate.
+// Every HTTPS URL does. HTTP and unparseable URLs do not.
+fn registry_validates_tls(_registry_request bool, url string) bool {
+	parsed := urllib.parse(url) or { return false }
+	return parsed.scheme.to_lower() == 'https'
+}
+
+fn vpm_http_request(method http.Method, url string, data string, authenticate bool) !http.Response {
+	mut header := http.Header{}
+	token := if authenticate { registry_token(url) } else { '' }
+	if token != '' {
+		header.add_custom('Authorization', 'Bearer ${token}') or {}
+	}
+	resp := http.fetch(
 		method:                   method
 		url:                      url
 		data:                     data
+		header:                   header
+		validate:                 registry_validates_tls(authenticate, url)
 		read_timeout:             vpm_http_timeout
 		write_timeout:            vpm_http_timeout
 		max_retries:              1
 		enable_http2:             false
 		disable_connection_reuse: true
-	)
+		on_redirect:              vpm_registry_redirect
+	)!
+	if authenticate {
+		require_registry_token(url, resp.status_code)!
+	}
+	return resp
+}
+
+// registry_http_port normalizes the default port for HTTP origin comparisons.
+fn registry_http_port(url urllib.URL) string {
+	port := url.port()
+	if port != '' {
+		return port
+	}
+	return match url.scheme.to_lower() {
+		'http' { '80' }
+		'https' { '443' }
+		else { '' }
+	}
+}
+
+// vpm_registry_redirect keeps authenticated requests within their registry origin.
+fn vpm_registry_redirect(request &http.Request, _ int, next_url string) ! {
+	request.header.get(.authorization) or { return }
+	original := urllib.parse(request.url)!
+	target := urllib.parse(next_url)!
+	if original.scheme.to_lower() != target.scheme.to_lower()
+		|| original.hostname().to_lower() != target.hostname().to_lower()
+		|| registry_http_port(original) != registry_http_port(target) {
+		return error('refusing to send a registry token to a different origin after a redirect')
+	}
+}
+
+// registry_token returns the bearer token configured for the registry that
+// serves `url`, or '' when it needs none. The host part of the url gives the
+// name of the scoped variable, so `https://vpm.example.com/a` reads
+// `VPM_TOKEN_VPM_EXAMPLE_COM`. The unqualified token is only used for the
+// configured VPM_REGISTRY origin, including its scheme and port.
+fn registry_token(url string) string {
+	parsed := urllib.parse(url) or { return '' }
+	host := parsed.hostname()
+	if host == '' || parsed.scheme.to_lower() !in ['http', 'https'] {
+		return ''
+	}
+	// An environment name may not hold `.` or `-`, so both become `_`.
+	scoped_name := '${vpm_token_env_prefix}${host.replace('.', '_').replace('-', '_').to_upper()}'
+	if scoped := os.getenv_opt(scoped_name) {
+		return scoped
+	}
+	configured := urllib.parse(registry_url()) or { return '' }
+	if parsed.scheme.to_lower() != configured.scheme.to_lower()
+		|| parsed.hostname().to_lower() != configured.hostname().to_lower()
+		|| registry_http_port(parsed) != registry_http_port(configured) {
+		return ''
+	}
+	return os.getenv_opt('VPM_TOKEN') or { '' }
+}
+
+// require_registry_token turns a 401 from a registry into an actionable error
+// that names the variable to set, instead of letting it surface as an opaque
+// transport failure. A non-401 status is not an authentication problem.
+fn require_registry_token(url string, status_code int) ! {
+	if status_code != 401 {
+		return
+	}
+	if registry_token(url) != '' {
+		return error('the registry at `${url}` rejected the configured token (401 Unauthorized).')
+	}
+	return error('the registry at `${url}` requires authentication (401 Unauthorized). Set ${vpm_token_env_prefix}<HOST> for it, for example ${vpm_token_env_prefix}VPM_EXAMPLE_COM, or VPM_TOKEN when only one private registry is used.')
+}
+
+// registry_url names the registry whose protocol is asked before the vpm
+// servers, or '' when none is configured.
+fn registry_url() string {
+	return normalize_server_url(os.getenv_opt(registry_url_env) or { return '' })
+}
+
+// resolve_registry_module asks the registry at `url` for `name`, recording in
+// `errors` why it could not so that the caller goes on to the next candidate.
+// A registry that does not hold the module is a candidate that missed, exactly
+// like a server answering 404: the module is not taken from it, and the run
+// does not fail here.
+//
+// It cannot return a module. `RegistryModule` carries no repository url and no
+// vcs, and downloading an archive is not implemented, so every path records why
+// and returns. The signature is `void` rather than `?ModuleVpmInfo` because an
+// optional that can never hold a value reads as if it can: the caller's
+// `if mod := ...` documented an outcome this function never produces.
+fn resolve_registry_module(url string, name string, mut errors []string) {
+	versions := fetch_registry_versions(url, name) or {
+		errors << 'Skipping module `${name}`, since the registry at `${url}` did not list its versions: ${err.msg()}'
+		return
+	}
+	// An unknown module answers `200` with an empty version list rather than a
+	// 404, so the empty list is a registry's way of saying it does not hold
+	// `name`. Reading it as a hit would pin the first registry that answers at
+	// all as the source of a module it never heard of, and the install would
+	// then fail with a message naming no module.
+	if versions.len == 0 {
+		errors << 'Skipping module `${name}`, since the registry at `${url}` does not hold it.'
+		return
+	}
+	// The list is ordered highest version first, so the first version whose
+	// metadata answers and is not yanked is the newest one this registry can
+	// serve: a yanked version is one it withdrew, and installing one is exactly
+	// what yanking exists to prevent.
+	for version in versions {
+		mod := fetch_registry_info(url, name, version) or {
+			continue
+		}
+		if mod.yanked {
+			continue
+		}
+		// A registry module carries no repository url, and installing one means
+		// downloading and unpacking its archive, which nothing here does. Report
+		// which half of that is missing rather than clone the archive base,
+		// which is a placeholder at best and a repository never.
+		detail := if base := registry_archive_base(url) {
+			'downloading its archive from `${base}` is not implemented'
+		} else {
+			err.msg()
+		}
+		errors << 'The registry at `${url}` holds `${mod.name}@${mod.version}`, but a registry module has no repository url to clone, and ${detail}.'
+		return
+	}
+	errors << 'Skipping module `${name}`, since the registry at `${url}` lists its versions but serves no metadata for an installable one.'
+	return
 }
 
 fn get_mod_vpm_info(name string) !ModuleVpmInfo {
@@ -117,6 +273,13 @@ fn get_mod_vpm_info_with_selector(name string, mut selector VpmInstallServerSele
 	}
 	mut errors := []string{}
 	is_initial_selection := selected_server_url(false, '') == ''
+	// The registry is asked first: an operator who points `VPM_REGISTRY` at one
+	// means for it to be consulted, and asking the public servers first would
+	// leave the configuration doing nothing whenever they also hold the module.
+	registry := registry_url()
+	if registry != '' {
+		resolve_registry_module(registry, name, mut errors)
+	}
 	for url in selector.metadata_server_urls() {
 		modurl := url + '/api/packages/${name}'
 		verbose_println_more(@FILE_LINE, @FN,
@@ -230,6 +393,22 @@ fn normalize_mod_path(path string) string {
 	return path.replace('-', '_').to_lower()
 }
 
+// Derive the import path of an installed module from its location relative to
+// `vmodules`. E.g. `<vmodules>/spytheman/vtray` -> `spytheman.vtray`.
+// Normalize both sides via `real_path` so macOS's `/tmp` -> `/private/tmp`
+// resolution doesn't leave the prefix unstripped.
+fn import_path_of(install_path string) string {
+	return import_path_relative_to(install_path, settings.vmodules_path)
+}
+
+fn import_path_relative_to(install_path string, vmodules_path string) string {
+	vmodules_real := os.real_path(vmodules_path)
+	install_path_real := os.real_path(install_path)
+	rel_install_path :=
+		install_path_real.trim_string_left(vmodules_real).trim_left(os.path_separator)
+	return rel_install_path.replace(os.path_separator, '.')
+}
+
 fn get_all_modules_for_search() []string {
 	working_server_url := get_working_server_url()
 	verbose_println_more(@FILE_LINE, @FN, 'working_server_url: ${working_server_url}')
@@ -277,25 +456,21 @@ fn get_all_modules_for_search_from_server(server_url string) ![]string {
 }
 
 fn extract_modules_from_search_response(s string) []string {
+	package_prefix := '/packages/'
 	mut read_len := 0
 	mut modules := []string{}
 	for read_len < s.len {
-		mut start_token := '<a class="package-card__title hover:underline cursor-pointer" href="/packages/'
-		end_token := '">'
-		// get the start index of the module entry
-		mut start_index := s.index_after(start_token, read_len) or { -1 }
-		if start_index == -1 {
-			break
+		start := s.index_after('<a ', read_len) or { break }
+		end := s.index_after('>', start) or { break }
+		read_len = end + 1
+		anchor := s[start..end]
+		path := anchor.find_between(' href="', '"')
+		if path.len <= package_prefix.len || !path.starts_with(package_prefix) {
+			continue
 		}
-		start_index += start_token.len
-
-		// get the index of the end of module entry
-		end_index := s.index_after(end_token, start_index) or { break }
-		m := s[start_index..end_index]
-		modules << m
-		read_len = end_index
-		if read_len >= s.len {
-			break
+		classes := anchor.find_between(' class="', '"').split_any(' \t\r\n')
+		if 'package-card__title' in classes {
+			modules << path[package_prefix.len..]
 		}
 	}
 	return modules
@@ -319,31 +494,101 @@ fn normalize_repo_lookup_url(raw_url string) !string {
 	return '${host}/${path}'
 }
 
-fn get_installed_modules() []string {
-	dirs := os.ls(settings.vmodules_path) or { return [] }
-	mut modules := []string{}
-	for dir in dirs {
-		adir := os.join_path(settings.vmodules_path, dir)
-		if dir in excluded_dirs || !os.is_dir(adir) {
-			continue
-		}
-		if os.exists(os.join_path(adir, 'v.mod')) && os.exists(os.join_path(adir, '.git', 'config')) {
-			// an official vlang module with a short module name, like `vsl`, `ui` or `markdown`
-			modules << dir
-			continue
-		}
-		author := dir
-		mods := os.ls(adir) or { continue }
-		for m in mods {
-			vcs_used_in_dir(os.join_path(adir, m)) or { continue }
-			modules << '${author}.${m}'
-		}
+fn normalize_clone_source_url(raw_url string) !string {
+	normalized_url := if raw_url.starts_with('git@') {
+		'ssh://' + raw_url['git@'.len..].replace(':', '/')
+	} else {
+		raw_url
 	}
+	url := urllib.parse(normalized_url) or {
+		return error('failed to parse module URL `${raw_url}`.')
+	}
+	host := url.hostname().trim_space().to_lower()
+	port := url.port()
+	raw_path := url.path.trim_space().trim_right('/').trim_left('/').trim_string_right('.git')
+	path := if host == 'github.com' { raw_path.to_lower() } else { raw_path }
+	if host == '' || path == '' {
+		return error('failed to normalize module URL `${raw_url}`.')
+	}
+	authority := if port == '' { host } else { '${host}:${port}' }
+	return '${authority}/${path}'
+}
+
+fn get_installed_modules() []string {
+	if settings.is_local {
+		// The local root is the project itself. What VPM installed there is what
+		// its records name, and finding it by walking the project would mean
+		// walking all of it.
+		return local_installed_modules(settings.vmodules_path)
+	}
+	return get_installed_modules_in(settings.vmodules_path)
+}
+
+fn get_installed_modules_in(vmodules_path string) []string {
+	mut modules := []string{}
+	mut visited := map[string]bool{}
+	collect_installed_modules(vmodules_path, '', true, mut modules, mut visited)
 	verbose_println_more(@FILE_LINE, @FN, 'found modules: ${modules}')
 	return modules
 }
 
-fn get_path_of_existing_module(mod_name string) ?string {
+fn collect_installed_modules(path string, prefix string, is_root bool, mut modules []string, mut visited map[string]bool) {
+	real_path := os.real_path(path)
+	if real_path in visited {
+		return
+	}
+	visited[real_path] = true
+	dirs := os.ls(path) or { return }
+	for dir in dirs {
+		module_path := os.join_path(path, dir)
+		if (is_root && dir in excluded_dirs) || !os.is_dir(module_path) {
+			continue
+		}
+		module_name := if prefix == '' { dir } else { '${prefix}.${dir}' }
+		if vcs := vcs_used_in_dir(module_path) {
+			if os.is_file(os.join_path(module_path, 'v.mod'))
+				|| is_manifestless_registered_checkout(module_path, module_name, vcs) {
+				modules << module_name
+			}
+			continue
+		}
+		collect_installed_modules(module_path, module_name, false, mut modules, mut visited)
+	}
+}
+
+fn is_manifestless_registered_checkout(module_path string, module_name string, vcs VCS) bool {
+	parts := module_name.split('.')
+	if parts.len != 2 {
+		return false
+	}
+	remote := match vcs {
+		.git {
+			result := os.exec_opt(['git', '-C', module_path, 'remote', 'get-url', 'origin']) or {
+				return false
+			}
+			result.output.trim_space()
+		}
+		.hg {
+			result := os.exec_opt(['hg', '-R', module_path, 'paths', 'default']) or {
+				return false
+			}
+			result.output.trim_space()
+		}
+	}
+	publisher, _ := get_ident_from_url(remote) or { return false }
+	remote_owner := publisher.split('/')[0]
+	return normalize_mod_path(remote_owner) == normalize_mod_path(parts[0])
+}
+
+// candidate_module_path derives where a module lives under `vmodules_path`,
+// without checking that it is there or reporting anything. It returns the de-URL'd
+// name alongside the path, because the name is what a user recognises and callers
+// report it when the module turns out not to be there.
+//
+// Callers that treat a missing module as information rather than a failure (a
+// graph walk asks about every dependency of every module it visits) use this
+// directly instead of get_path_of_existing_module.
+fn candidate_module_path(vmodules_path string, mod_name string) (string, string) {
 	// When given a URL, also try the publisher/name layout used by
 	// registered-name installations (e.g. `<vmodules>/spytheman/vtray` for
 	// `https://github.com/spytheman/vtray`), in addition to the bare name.
@@ -352,17 +597,18 @@ fn get_path_of_existing_module(mod_name string) ?string {
 	if is_url {
 		publisher, name := get_ident_from_url(mod_name) or { '', '' }
 		if publisher != '' && name != '' {
-			rel_path := normalize_mod_path(os.join_path(publisher, name))
-			path := os.real_path(os.join_path(settings.vmodules_path, rel_path))
-			if os.exists(path) && os.is_dir(path) {
-				verbose_println_more(@FILE_LINE, @FN, 'mod_name: ${mod_name}, found path: ${path}')
-				return path
+			if path := get_path_of_existing_url_module(vmodules_path, publisher, name) {
+				return mod_name, path
 			}
 		}
 	}
 	name := get_name_from_url(mod_name) or { mod_name }
 	rel_path := normalize_mod_path(name.replace('.', os.path_separator))
-	path := os.real_path(os.join_path(settings.vmodules_path, rel_path))
+	return name, os.real_path(os.join_path(vmodules_path, rel_path))
+}
+
+fn get_path_of_existing_module(mod_name string) ?string {
+	name, path := candidate_module_path(settings.vmodules_path, mod_name)
 	if !os.exists(path) {
 		vpm_error('failed to find `${name}` at `${path}`.')
 		return none
@@ -373,6 +619,35 @@ fn get_path_of_existing_module(mod_name string) ?string {
 	}
 	verbose_println_more(@FILE_LINE, @FN, 'mod_name: ${mod_name}, found path: ${path}')
 	return path
+}
+
+fn direct_install_mod_path(publisher string, manifest_name string) string {
+	return normalize_mod_path(os.join_path(publisher.replace('.', os.path_separator), manifest_name.replace('.',
+		os.path_separator)))
+}
+
+fn get_path_of_existing_url_module(vmodules_path string, publisher string, name string) ?string {
+	new_path := direct_install_mod_path(publisher, name)
+	legacy_path := normalize_mod_path(os.join_path(publisher, name))
+	for rel_path in [new_path, legacy_path] {
+		path := os.real_path(os.join_path(vmodules_path, rel_path))
+		if os.exists(path) && os.is_dir(path) {
+			return path
+		}
+	}
+	return none
+}
+
+fn cleanup_empty_module_parent_dirs(module_path string) {
+	vmodules_path := real_path_with_missing_suffix(settings.vmodules_path)
+	mut parent := real_path_with_missing_suffix(os.dir(module_path))
+	for path_is_below(parent, vmodules_path) && parent != os.dir(parent) {
+		if !os.is_dir(parent) || !os.is_dir_empty(parent) {
+			break
+		}
+		os.rmdir(parent) or { break }
+		parent = os.dir(parent)
+	}
 }
 
 fn get_working_server_url() string {
@@ -396,9 +671,12 @@ fn get_working_server_url() string {
 fn ensure_vmodules_dir_exist() {
 	if !os.is_dir(settings.vmodules_path) {
 		println('Creating `${settings.vmodules_path}`...')
-		os.mkdir(settings.vmodules_path) or {
-			vpm_error(err.msg(), verbose: true)
-			exit(1)
+		os.mkdir_all(settings.vmodules_path) or {
+			// Another installer can create the shared module store after our check.
+			if !os.is_dir(settings.vmodules_path) {
+				vpm_error('could not create `${settings.vmodules_path}`: ${err.msg()}')
+				exit(1)
+			}
 		}
 	}
 	verbose_println_more(@FILE_LINE, @FN, 'settings.vmodules_path: ${settings.vmodules_path}')
@@ -527,11 +805,6 @@ fn at_version(version string) string {
 	return if version != '' { '@${version}' } else { '' }
 }
 
-// FIXME: Workaround for failing `rmdir` commands on Windows.
 fn rmdir_all(path string) ! {
-	$if windows {
-		os.execute_opt('rd /s /q ${path}')!
-	} $else {
-		os.rmdir_all(path)!
-	}
+	os.rmdir_all(path)!
 }

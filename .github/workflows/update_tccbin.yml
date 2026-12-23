@@ -1,5 +1,7 @@
 name: Update tccbin
 
+run-name: ${{ inputs.resume_handoff_id && format('tccbin-recovery-{0}', inputs.resume_handoff_id) || inputs.native_gate_consumer_id && format('tccbin-gate-{0}', inputs.native_gate_consumer_id) || 'Update tccbin' }}
+
 on:
   workflow_dispatch:
     inputs:
@@ -42,6 +44,14 @@ on:
         type: boolean
         required: false
         default: false
+      native_gate_consumer_id:
+        description: 'Opaque persisted native-gate consumer identifier (dark mode)'
+        required: false
+        default: ''
+      resume_handoff_id:
+        description: 'Opaque persisted source-recovery handoff identifier (dark mode)'
+        required: false
+        default: ''
   schedule:
     - cron: '17 3 1 * *'
 
@@ -55,7 +65,9 @@ concurrency:
 
 jobs:
   control:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     outputs:
       target: ${{ steps.control.outputs.target }}
       publish: ${{ steps.control.outputs.publish }}
@@ -64,6 +76,8 @@ jobs:
       bsd_matrix: ${{ steps.control.outputs.bsd_matrix }}
       has_hosted: ${{ steps.control.outputs.has_hosted }}
       has_bsd: ${{ steps.control.outputs.has_bsd }}
+      phase_a_dark_mode: ${{ steps.control.outputs.phase_a_dark_mode }}
+      phase_a_receiver_id: ${{ steps.control.outputs.phase_a_receiver_id }}
     steps:
       - name: Validate request and select build matrices
         id: control
@@ -78,8 +92,45 @@ jobs:
           LIBGC_COMMIT: ${{ inputs.libgc_commit || 'master' }}
           LIBATOMIC_OPS_COMMIT: ${{ inputs.libatomic_ops_commit || 'master' }}
           SCHEDULE_PUBLISH_UNLOCKED: ${{ vars.TCCBIN_SCHEDULE_PUBLISH_UNLOCKED }}
+          NATIVE_GATE_CONSUMER_ID: ${{ inputs.native_gate_consumer_id || '' }}
+          RESUME_HANDOFF_ID: ${{ inputs.resume_handoff_id || '' }}
         run: |
           set -euo pipefail
+
+          if [ -n "$NATIVE_GATE_CONSUMER_ID" ] || [ -n "$RESUME_HANDOFF_ID" ]; then
+            [ "$EVENT_NAME" = workflow_dispatch ]
+            case "$GITHUB_REPOSITORY" in
+              vlang/v|GGRei/v) ;;
+              *) exit 1 ;;
+            esac
+            [ "$GITHUB_REF" = refs/heads/master ]
+            [ "$REQUESTED_TARGET" = none ]
+            [ "$REQUESTED_PUBLISH" = false ]
+            [ "$REQUESTED_FORCE_REBUILD" = false ]
+            [ -z "$EXPECTED_TCCBIN_HEAD" ]
+            if [ -n "$NATIVE_GATE_CONSUMER_ID" ] && [ -n "$RESUME_HANDOFF_ID" ]; then
+              echo "::error::select exactly one persisted consumer or recovery handoff"
+              exit 1
+            fi
+            opaque_id="${NATIVE_GATE_CONSUMER_ID:-$RESUME_HANDOFF_ID}"
+            if [[ ! "$opaque_id" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::dark-mode identifier must be a lowercase SHA-256"
+              exit 1
+            fi
+            {
+              echo 'target=none'
+              echo 'publish=false'
+              echo 'force_rebuild=false'
+              echo 'hosted_matrix={"include":[]}'
+              echo 'bsd_matrix={"include":[]}'
+              echo 'has_hosted=false'
+              echo 'has_bsd=false'
+              echo 'phase_a_dark_mode=true'
+              echo "phase_a_receiver_id=$opaque_id"
+            } >> "$GITHUB_OUTPUT"
+            echo 'phase_a_dark_mode=true'
+            exit 0
+          fi
 
           # Keep execution authorization here. A fork-only validation
           # commit may change the workflow_dispatch repository literal;
@@ -160,28 +211,28 @@ jobs:
 
           case "$target" in
             linux-amd64)
-              hosted_matrix='{"include":[{"id":"linux-amd64","os":"ubuntu-latest","branch":"thirdparty-linux-amd64","script":"thirdparty/build_scripts/thirdparty-linux-amd64_tcc.sh"}]}'
+              hosted_matrix='{"include":[{"id":"linux-amd64","publish_unlock_variable":"TCCBIN_LINUX_AMD64_PUBLISH_UNLOCKED","os":"ubuntu-latest","branch":"thirdparty-linux-amd64","script":"thirdparty/build_scripts/thirdparty-linux-amd64_tcc.sh"}]}'
               has_hosted=true
               ;;
             macos-amd64)
-              hosted_matrix='{"include":[{"id":"macos-amd64","os":"macos-15-intel","branch":"thirdparty-macos-amd64","script":"thirdparty/build_scripts/thirdparty-macos-amd64_tcc.sh"}]}'
+              hosted_matrix='{"include":[{"id":"macos-amd64","publish_unlock_variable":"TCCBIN_MACOS_AMD64_PUBLISH_UNLOCKED","os":"macos-15-intel","branch":"thirdparty-macos-amd64","script":"thirdparty/build_scripts/thirdparty-macos-amd64_tcc.sh"}]}'
               has_hosted=true
               ;;
             macos-arm64)
-              hosted_matrix='{"include":[{"id":"macos-arm64","os":"macos-latest","branch":"thirdparty-macos-arm64","script":"thirdparty/build_scripts/thirdparty-macos-arm64_tcc.sh"}]}'
+              hosted_matrix='{"include":[{"id":"macos-arm64","publish_unlock_variable":"TCCBIN_MACOS_ARM64_PUBLISH_UNLOCKED","os":"macos-15","branch":"thirdparty-macos-arm64","script":"thirdparty/build_scripts/thirdparty-macos-arm64_tcc.sh"}]}'
               has_hosted=true
               ;;
             freebsd-amd64)
-              bsd_matrix='{"include":[{"id":"freebsd-amd64","operating_system":"freebsd","version":"15.1","branch":"thirdparty-freebsd-amd64","script":"thirdparty/build_scripts/thirdparty-freebsd-amd64_tcc.sh","install":"sudo pkg install -y bash git gmake rsync","cc":"cc"}]}'
+              bsd_matrix='{"include":[{"id":"freebsd-amd64","publish_unlock_variable":"TCCBIN_FREEBSD_AMD64_PUBLISH_UNLOCKED","operating_system":"freebsd","version":"15.1","branch":"thirdparty-freebsd-amd64","script":"thirdparty/build_scripts/thirdparty-freebsd-amd64_tcc.sh","install":"sudo pkg install -y bash git gmake rsync","cc":"cc"}]}'
               has_bsd=true
               ;;
             openbsd-amd64)
-              bsd_matrix='{"include":[{"id":"openbsd-amd64","operating_system":"openbsd","version":"7.8","branch":"thirdparty-openbsd-amd64","script":"thirdparty/build_scripts/thirdparty-openbsd-amd64_tcc.sh","install":"sudo pkg_add bash git gmake rsync","cc":"clang"}]}'
+              bsd_matrix='{"include":[{"id":"openbsd-amd64","publish_unlock_variable":"TCCBIN_OPENBSD_AMD64_PUBLISH_UNLOCKED","operating_system":"openbsd","version":"7.8","branch":"thirdparty-openbsd-amd64","script":"thirdparty/build_scripts/thirdparty-openbsd-amd64_tcc.sh","install":"sudo pkg_add bash git gmake rsync","cc":"clang"}]}'
               has_bsd=true
               ;;
             all)
-              hosted_matrix='{"include":[{"id":"linux-amd64","os":"ubuntu-latest","branch":"thirdparty-linux-amd64","script":"thirdparty/build_scripts/thirdparty-linux-amd64_tcc.sh"},{"id":"macos-amd64","os":"macos-15-intel","branch":"thirdparty-macos-amd64","script":"thirdparty/build_scripts/thirdparty-macos-amd64_tcc.sh"},{"id":"macos-arm64","os":"macos-latest","branch":"thirdparty-macos-arm64","script":"thirdparty/build_scripts/thirdparty-macos-arm64_tcc.sh"}]}'
-              bsd_matrix='{"include":[{"id":"freebsd-amd64","operating_system":"freebsd","version":"15.1","branch":"thirdparty-freebsd-amd64","script":"thirdparty/build_scripts/thirdparty-freebsd-amd64_tcc.sh","install":"sudo pkg install -y bash git gmake rsync","cc":"cc"},{"id":"openbsd-amd64","operating_system":"openbsd","version":"7.8","branch":"thirdparty-openbsd-amd64","script":"thirdparty/build_scripts/thirdparty-openbsd-amd64_tcc.sh","install":"sudo pkg_add bash git gmake rsync","cc":"clang"}]}'
+              hosted_matrix='{"include":[{"id":"linux-amd64","publish_unlock_variable":"TCCBIN_LINUX_AMD64_PUBLISH_UNLOCKED","os":"ubuntu-latest","branch":"thirdparty-linux-amd64","script":"thirdparty/build_scripts/thirdparty-linux-amd64_tcc.sh"},{"id":"macos-amd64","publish_unlock_variable":"TCCBIN_MACOS_AMD64_PUBLISH_UNLOCKED","os":"macos-15-intel","branch":"thirdparty-macos-amd64","script":"thirdparty/build_scripts/thirdparty-macos-amd64_tcc.sh"},{"id":"macos-arm64","publish_unlock_variable":"TCCBIN_MACOS_ARM64_PUBLISH_UNLOCKED","os":"macos-15","branch":"thirdparty-macos-arm64","script":"thirdparty/build_scripts/thirdparty-macos-arm64_tcc.sh"}]}'
+              bsd_matrix='{"include":[{"id":"freebsd-amd64","publish_unlock_variable":"TCCBIN_FREEBSD_AMD64_PUBLISH_UNLOCKED","operating_system":"freebsd","version":"15.1","branch":"thirdparty-freebsd-amd64","script":"thirdparty/build_scripts/thirdparty-freebsd-amd64_tcc.sh","install":"sudo pkg install -y bash git gmake rsync","cc":"cc"},{"id":"openbsd-amd64","publish_unlock_variable":"TCCBIN_OPENBSD_AMD64_PUBLISH_UNLOCKED","operating_system":"openbsd","version":"7.8","branch":"thirdparty-openbsd-amd64","script":"thirdparty/build_scripts/thirdparty-openbsd-amd64_tcc.sh","install":"sudo pkg_add bash git gmake rsync","cc":"clang"}]}'
               has_hosted=true
               has_bsd=true
               ;;
@@ -195,6 +246,7 @@ jobs:
             echo "bsd_matrix=$bsd_matrix"
             echo "has_hosted=$has_hosted"
             echo "has_bsd=$has_bsd"
+            echo "phase_a_dark_mode=false"
           } >> "$GITHUB_OUTPUT"
 
           echo "event=$EVENT_NAME"
@@ -210,10 +262,36 @@ jobs:
             echo "expected_tccbin_head=<unset>"
           fi
 
+  phase-a-dark-mode:
+    needs: control
+    if: github.ref == 'refs/heads/master' && needs.control.outputs.phase_a_dark_mode == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout the trusted workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the local compiler
+        run: |
+          make
+          VFLAGS= sh cmd/tools/build_vprod.sh ./v ./vnew clang
+      - name: Validate the persisted-consumer receiver without any write capability
+        env:
+          RECEIVER_ID: ${{ needs.control.outputs.phase_a_receiver_id }}
+        run: |
+          ./vnew run thirdparty/tccbin_automation/bin/cmd receiver \
+            thirdparty/tccbin_automation/tests/fixtures/receiver-ledger.dark.json \
+            "$RECEIVER_ID" vlang/v 1001 .github/workflows/update_tccbin.yml \
+            master workflow_dispatch 0 0 none none \
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa false
+
   resolve-sources:
     needs: control
-    if: needs.control.outputs.has_hosted == 'true' || needs.control.outputs.has_bsd == 'true'
+    if: github.ref == 'refs/heads/master' && (needs.control.outputs.has_hosted == 'true' || needs.control.outputs.has_bsd == 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     outputs:
       tinycc_hash: ${{ steps.tinycc.outputs.hash }}
       libgc_hash: ${{ steps.bdwgc.outputs.libgc_hash }}
@@ -281,10 +359,11 @@ jobs:
           echo "libatomic_ops $LIBATOMIC_OPS_COMMIT resolves to $libatomic_ops_hash"
 
   update-tccbin-hosted:
+    timeout-minutes: 120
     needs:
       - control
       - resolve-sources
-    if: needs.control.outputs.has_hosted == 'true'
+    if: github.ref == 'refs/heads/master' && needs.control.outputs.has_hosted == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.control.outputs.hosted_matrix) }}
@@ -310,9 +389,75 @@ jobs:
       ## and the actual build can never independently drift.
       MACOSX_DEPLOYMENT_TARGET: '10.13'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Checkout the immutable VC bootstrap snapshot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: vlang/vc
+          ref: 0781dbf8ed16a8e9ebce3771a645b814456c0103
+          path: .tccbin-bootstrap-vc
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout the TCC bootstrap bundle for the macOS validator
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          ## The validator is built for this runner, so libtcc.a must match its
+          ## architecture: the arm64 managed baseline or the x86_64 one.
+          TCC_BOOTSTRAP_COMMIT: ${{ runner.arch == 'X64' && '199fa78395ca413aac23d02ec69cc5e7b1d805a2' || '1d0ad0ecf70a91a1df64cebf215e683b1d5aedb5' }}
+        run: |
+          set -euo pipefail
+          tcc_root="$RUNNER_TEMP/tccbin-bootstrap-tcc"
+          test ! -e "$tcc_root"
+          git init --quiet "$tcc_root"
+          git -C "$tcc_root" config --local core.autocrlf false
+          git -C "$tcc_root" remote add origin https://github.com/vlang/tccbin
+          git -C "$tcc_root" fetch --quiet --filter=blob:none origin "$TCC_BOOTSTRAP_COMMIT"
+          git -C "$tcc_root" checkout --quiet --detach "$TCC_BOOTSTRAP_COMMIT"
+          test "$(git -C "$tcc_root" rev-parse HEAD)" = "$TCC_BOOTSTRAP_COMMIT"
+          test -f "$tcc_root/include/libtcc.h"
+          test -f "$tcc_root/lib/libtcc.a"
+          {
+            echo "TCCBIN_BOOTSTRAP_TCC_ROOT=$tcc_root"
+            echo "TCCBIN_BOOTSTRAP_TCC_COMMIT=$TCC_BOOTSTRAP_COMMIT"
+          } >> "$GITHUB_ENV"
+
+      - name: Bootstrap the contract-bound Phase A validator before staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract_input="$RUNNER_TEMP/tccbin-validator-contract-input"
+          validator_work="$RUNNER_TEMP/tccbin-validator-work"
+          vc_root="$GITHUB_WORKSPACE/.tccbin-bootstrap-vc"
+          test ! -e "$contract_input"
+          test ! -e "$validator_work"
+          git -c protocol.file.allow=always clone --quiet --no-checkout --no-local \
+            --no-hardlinks "$GITHUB_WORKSPACE" "$contract_input"
+          git -C "$contract_input" config --local core.autocrlf false
+          git -C "$contract_input" remote set-url origin \
+            "https://github.com/${GITHUB_REPOSITORY}"
+          git -C "$contract_input" checkout --quiet --detach --force "$GITHUB_SHA"
+          git -C "$vc_root" config --local core.autocrlf false
+          "$contract_input/thirdparty/tccbin_automation/bootstrap/bootstrap.sh" \
+            "$contract_input" "$GITHUB_REPOSITORY" "$GITHUB_SHA" \
+            "$vc_root" "$validator_work"
+          validator_cli="$validator_work/tccbin-automation"
+          validator_contract_root="$validator_work/contract-source"
+          test -x "$validator_cli"
+          test -d "$validator_contract_root"
+          binding="$("$validator_cli" contract-binding)"
+          test "$binding" = \
+            "repository=${GITHUB_REPOSITORY} sha=${GITHUB_SHA}"
+          {
+            echo "TCCBIN_VALIDATOR_CLI=$validator_cli"
+            echo "TCCBIN_VALIDATOR_CONTRACT_ROOT=$validator_contract_root"
+          } >> "$GITHUB_ENV"
 
       - name: Test tccbin workflow preservation
         if: matrix.id == 'linux-amd64'
@@ -483,8 +628,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git clone --branch "${{ matrix.branch }}" --depth=1 \
+          git clone --single-branch --branch "${{ matrix.branch }}" \
             "https://github.com/${TCCBIN_REPO}.git" thirdparty/tcc
+          git -C thirdparty/tcc config --local core.autocrlf false
           echo "base_commit=$(git -C thirdparty/tcc rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "workflow_tree=$(git -C thirdparty/tcc rev-parse HEAD:.github/workflows)" >> "$GITHUB_OUTPUT"
 
@@ -677,6 +823,7 @@ jobs:
           # verify exactly what's about to be pushed, not what's
           # already public.
           git clone --quiet thirdparty/tcc /tmp/tccbin-fresh-checkout
+          git -C /tmp/tccbin-fresh-checkout config --local core.autocrlf false
           if [ -n "$(git -C /tmp/tccbin-fresh-checkout status --porcelain)" ]; then
             echo "::error::fresh checkout of the new commit is not clean - something is untracked or modified that shouldn't be:"
             git -C /tmp/tccbin-fresh-checkout status
@@ -727,6 +874,7 @@ jobs:
           git -C /tmp/v-bootstrap-workspace checkout --quiet "${{ github.sha }}"
 
           (cd /tmp/v-bootstrap-workspace && make -j4)
+          (cd /tmp/v-bootstrap-workspace && V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh local=1)
 
       - name: Prove a failing TCC cannot fall back to another compiler
         if: matrix.id == 'macos-amd64' && steps.rebuild.outputs.skip != 'true'
@@ -856,500 +1004,102 @@ jobs:
             exit 1
           fi
 
+          /tmp/v-bootstrap-workspace/v -silent test cmd/tools/tccbin_validate/
           SHOWCC_OUTPUT="$showcc_output" \
             EXPECTED_TCC="$expected_tcc" \
             EXPECTED_LIBGC="$expected_libgc" \
             EXPECTED_RPATH="$expected_rpath" \
             EXPECTED_BINARY=/tmp/tcc_boehm_gc_smoke \
-            python3 - <<'PYEOF'
-          import os
-          import shlex
-          import sys
-
-          prefix = '> C compiler cmd: '
-          expected_binary = os.environ['EXPECTED_BINARY']
-          expected_tcc = os.environ['EXPECTED_TCC']
-          expected_libgc = os.environ['EXPECTED_LIBGC']
-          expected_rpath = f"-Wl,-rpath,{os.environ['EXPECTED_RPATH']}"
-
-
-          class ValidationError(Exception):
-              def __init__(self, kind, message):
-                  super().__init__(message)
-                  self.kind = kind
-
-
-          # This raw allowlist is deliberately narrower than shell syntax and
-          # applies even inside quotes. It admits only the ASCII characters
-          # needed by this one fixed-format V compiler command. In particular,
-          # glob/brace expansion cannot turn an apparently harmless token into
-          # an @response-file token between validation and shell execution.
-          allowed_ascii_punctuation = frozenset(" \t/._,+-=:'\"")
-
-
-          def is_allowed_raw_character(character):
-              return (
-                  'a' <= character <= 'z'
-                  or 'A' <= character <= 'Z'
-                  or '0' <= character <= '9'
-                  or character in allowed_ascii_punctuation
-              )
-
-
-          def validate_raw_command(raw_command):
-              for index, character in enumerate(raw_command):
-                  if not is_allowed_raw_character(character):
-                      raise ValidationError(
-                          'raw-character',
-                          f'forbidden raw character U+{ord(character):04X} '
-                          f'at offset {index} in -showcc command',
-                      )
-
-
-          def tokenize_command(raw_command):
-              validate_raw_command(raw_command)
-              try:
-                  tokens = shlex.split(raw_command, comments=False, posix=True)
-              except ValueError as error:
-                  raise ValidationError(
-                      'tokenization',
-                      f'could not tokenize -showcc compiler command: {error}',
-                  ) from error
-              response_tokens = [token for token in tokens if token.startswith('@')]
-              if response_tokens:
-                  raise ValidationError(
-                      'response-file',
-                      f'response-file token(s) are forbidden: {response_tokens!r}',
-                  )
-              return tokens
-
-
-          def validate_showcc(showcc_output):
-              if '\n' in showcc_output or '\r' in showcc_output:
-                  raise ValidationError(
-                      'raw-character',
-                      'line breaks are forbidden in -showcc output',
-                  )
-              if not showcc_output.startswith(prefix) or showcc_output.count(prefix) != 1:
-                  raise ValidationError(
-                      'command-count',
-                      'expected exactly one standalone -showcc compiler command',
-                  )
-              tokens = tokenize_command(showcc_output[len(prefix):])
-
-              joined_output_tokens = [
-                  token for token in tokens
-                  if token.startswith('-o') and token != '-o'
-              ]
-              if joined_output_tokens:
-                  raise ValidationError(
-                      'output-joined',
-                      f'joined TinyCC output option(s) are forbidden: '
-                      f'{joined_output_tokens!r}',
-                  )
-              output_count = tokens.count('-o')
-              if output_count != 1:
-                  raise ValidationError(
-                      'output-arity',
-                      f'expected exactly one -o token, found {output_count}',
-                  )
-              output_pair_count = sum(
-                  tokens[index] == '-o' and tokens[index + 1] == expected_binary
-                  for index in range(len(tokens) - 1)
-              )
-              if output_pair_count != 1:
-                  raise ValidationError(
-                      'output-pair',
-                      f'expected exactly one adjacent -o {expected_binary!r} pair, '
-                      f'found {output_pair_count}',
-                  )
-
-              tcc_count = tokens.count(expected_tcc)
-              if tcc_count != 1:
-                  raise ValidationError(
-                      'compiler-arity',
-                      f'expected exactly one TCC token {expected_tcc!r}, found {tcc_count}',
-                  )
-              if not tokens or tokens[0] != expected_tcc:
-                  actual = tokens[0] if tokens else '<missing>'
-                  raise ValidationError(
-                      'compiler-position',
-                      f'compiler token is {actual!r}, expected {expected_tcc!r}',
-                  )
-
-              failures = []
-              if tokens.count(expected_libgc) != 1:
-                  failures.append(
-                      f'expected exactly one libgc token {expected_libgc!r}, '
-                      f'found {tokens.count(expected_libgc)}'
-                  )
-              if tokens.count(expected_rpath) != 1:
-                  failures.append(
-                      f'expected exactly one rpath token {expected_rpath!r}, '
-                      f'found {tokens.count(expected_rpath)}'
-                  )
-              near_tcc = [
-                  token for token in tokens
-                  if token.startswith(expected_tcc) and token != expected_tcc
-              ]
-              near_libgc = [
-                  token for token in tokens
-                  if token.startswith(expected_libgc) and token != expected_libgc
-              ]
-              near_rpath = [
-                  token for token in tokens
-                  if token.startswith(expected_rpath) and token != expected_rpath
-              ]
-              if near_tcc:
-                  failures.append(f'rejected near-match TCC token(s): {near_tcc!r}')
-              if near_libgc:
-                  failures.append(f'rejected near-match libgc token(s): {near_libgc!r}')
-              if near_rpath:
-                  failures.append(f'rejected near-match rpath token(s): {near_rpath!r}')
-              if any('libgc.a' in token for token in tokens):
-                  failures.append('the compiler command contains a static libgc.a token')
-              if failures:
-                  raise ValidationError('link-contract', '; '.join(failures))
-              return tokens
-
-
-          def render_probe(tokens):
-              return prefix + ' '.join(shlex.quote(token) for token in tokens)
-
-
-          good_tokens = [
-              expected_tcc,
-              expected_rpath,
-              expected_libgc,
-              '-o',
-              expected_binary,
-              '/tmp/showcc-parser-probe.c',
-          ]
-          good_probe = render_probe(good_tokens)
-          realistic_probe = (
-              f'{prefix}"{expected_tcc}"  -O2 -D GC_THREADS=1\t'
-              f'-I"{os.path.dirname(expected_libgc)}"  '
-              f'{expected_rpath} "{expected_libgc}"  '
-              f'-o "{expected_binary}" "/tmp/showcc-parser.123.tmp.c"'
-          )
-          adversarial_probes = [
-              ('semicolon', good_probe + ' ; /usr/bin/clang', 'raw-character'),
-              ('and-list', good_probe + ' && /usr/bin/clang', 'raw-character'),
-              ('or-list', good_probe + ' || /usr/bin/clang', 'raw-character'),
-              ('pipeline', good_probe + ' | /usr/bin/tee /tmp/evil', 'raw-character'),
-              ('background', good_probe + ' & /usr/bin/clang', 'raw-character'),
-              ('input-redirection', good_probe + ' < /tmp/evil', 'raw-character'),
-              ('output-redirection', good_probe + ' > /tmp/evil', 'raw-character'),
-              ('backticks', good_probe + ' `true`', 'raw-character'),
-              ('command-substitution', good_probe + ' $(true)', 'raw-character'),
-              ('comment', good_probe + ' # ignored', 'raw-character'),
-              (
-                  'raw-response-file',
-                  render_probe(good_tokens[:3] + ['@/tmp/evil.rsp'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'glob-question-to-response-file',
-                  render_probe(good_tokens[:3] + ['?evil.rsp'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'glob-class-to-response-file',
-                  render_probe(good_tokens[:3] + ['[@]evil.rsp'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'glob-star-to-response-file',
-                  render_probe(good_tokens[:3] + ['*evil.rsp'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'glob-libgc',
-                  render_probe(
-                      good_tokens[:3]
-                      + [os.path.join(os.path.dirname(expected_libgc), 'libgc.*')]
-                      + good_tokens[3:]
-                  ),
-                  'raw-character',
-              ),
-              (
-                  'brace-expansion',
-                  render_probe(
-                      good_tokens[:3] + ['{evil,@evil.rsp}'] + good_tokens[3:]
-                  ),
-                  'raw-character',
-              ),
-              (
-                  'tilde-expansion',
-                  render_probe(good_tokens[:3] + ['~/evil.rsp'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'backslash-escape',
-                  render_probe(good_tokens[:3] + [r'\@evil.rsp'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'line-feed',
-                  good_probe + '\n@evil.rsp',
-                  'raw-character',
-              ),
-              (
-                  'carriage-return',
-                  good_probe + '\r@evil.rsp',
-                  'raw-character',
-              ),
-              (
-                  'unicode',
-                  render_probe(good_tokens[:3] + ['évil.rsp'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'control-nul',
-                  good_probe + '\x00evil',
-                  'raw-character',
-              ),
-              (
-                  'parentheses',
-                  render_probe(good_tokens[:3] + ['(evil)'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'bang',
-                  render_probe(good_tokens[:3] + ['!evil'] + good_tokens[3:]),
-                  'raw-character',
-              ),
-              (
-                  'double-output',
-                  render_probe(good_tokens[:3] + ['-o', '/tmp/evil'] + good_tokens[3:]),
-                  'output-arity',
-              ),
-              (
-                  'joined-output-path-before',
-                  render_probe(good_tokens[:3] + ['-o/tmp/evil'] + good_tokens[3:]),
-                  'output-joined',
-              ),
-              (
-                  'joined-output-name-before',
-                  render_probe(good_tokens[:3] + ['-otcc-output'] + good_tokens[3:]),
-                  'output-joined',
-              ),
-              (
-                  'joined-output-equals-before',
-                  render_probe(good_tokens[:3] + ['-o=/tmp/evil'] + good_tokens[3:]),
-                  'output-joined',
-              ),
-              (
-                  'joined-output-format-before',
-                  render_probe(good_tokens[:3] + ['-oformat=binary'] + good_tokens[3:]),
-                  'output-joined',
-              ),
-              (
-                  'joined-output-path-after',
-                  render_probe(good_tokens + ['-o/tmp/evil']),
-                  'output-joined',
-              ),
-              (
-                  'joined-output-name-after',
-                  render_probe(good_tokens + ['-otcc-output']),
-                  'output-joined',
-              ),
-              (
-                  'joined-output-equals-after',
-                  render_probe(good_tokens + ['-o=/tmp/evil']),
-                  'output-joined',
-              ),
-              (
-                  'joined-output-format-after',
-                  render_probe(good_tokens + ['-oformat=binary']),
-                  'output-joined',
-              ),
-              (
-                  'combined',
-                  render_probe(
-                      good_tokens[:3]
-                      + ['@/tmp/evil.rsp', '-o', '/tmp/evil']
-                      + good_tokens[3:]
-                  )
-                  + ' && /usr/bin/clang',
-                  'raw-character',
-              ),
-              (
-                  'tcc-suffix',
-                  render_probe([expected_tcc + '.evil'] + good_tokens[1:]),
-                  'compiler-arity',
-              ),
-              (
-                  'tcc-good-plus-suffix',
-                  render_probe(good_tokens[:1] + [expected_tcc + '.evil'] + good_tokens[1:]),
-                  'link-contract',
-              ),
-              (
-                  'duplicate-tcc',
-                  render_probe(good_tokens[:1] + [expected_tcc] + good_tokens[1:]),
-                  'compiler-arity',
-              ),
-              (
-                  'libgc-suffix',
-                  render_probe(good_tokens[:2] + [expected_libgc + '.evil'] + good_tokens[3:]),
-                  'link-contract',
-              ),
-              (
-                  'libgc-good-plus-suffix',
-                  render_probe(good_tokens[:3] + [expected_libgc + '.evil'] + good_tokens[3:]),
-                  'link-contract',
-              ),
-              (
-                  'rpath-suffix',
-                  render_probe(
-                      [expected_tcc, expected_rpath + '-evil'] + good_tokens[2:]
-                  ),
-                  'link-contract',
-              ),
-              (
-                  'rpath-good-plus-suffix',
-                  render_probe(good_tokens[:2] + [expected_rpath + '-evil'] + good_tokens[2:]),
-                  'link-contract',
-              ),
-              (
-                  'duplicate-libgc',
-                  render_probe(good_tokens[:3] + [expected_libgc] + good_tokens[3:]),
-                  'link-contract',
-              ),
-              (
-                  'static-libgc',
-                  render_probe(
-                      good_tokens[:3]
-                      + [os.path.join(os.path.dirname(expected_libgc), 'libgc.a')]
-                      + good_tokens[3:]
-                  ),
-                  'link-contract',
-              ),
-              (
-                  'wrong-output',
-                  render_probe(good_tokens[:4] + [expected_binary + '.evil'] + good_tokens[5:]),
-                  'output-pair',
-              ),
-          ]
-
-          try:
-              validate_showcc(good_probe)
-          except ValidationError as error:
-              print(f'::error::valid parser self-probe was rejected: {error}')
-              sys.exit(1)
-          try:
-              validate_showcc(realistic_probe)
-          except ValidationError as error:
-              print(f'::error::realistic V-format parser self-probe was rejected: {error}')
-              sys.exit(1)
-          for label, probe, expected_kind in adversarial_probes:
-              try:
-                  validate_showcc(probe)
-              except ValidationError as error:
-                  if error.kind != expected_kind:
-                      print(
-                          f'::error::parser self-probe {label!r} failed for '
-                          f'{error.kind!r}, expected {expected_kind!r}: {error}'
-                      )
-                      sys.exit(1)
-              else:
-                  print(f'::error::parser self-probe {label!r} was falsely accepted')
-                  sys.exit(1)
-          print(
-              f'confirmed: parser accepted both valid probes and rejected '
-              f'{len(adversarial_probes)} adversarial probes'
-          )
-
-          logical_tcc_root = '/tmp/v-bootstrap-workspace/thirdparty/tcc'
-          alias_tcc_root = logical_tcc_root
-          if alias_tcc_root == os.path.dirname(expected_tcc):
-              alias_tcc_root = os.path.join(alias_tcc_root, '..', 'tcc')
-          alias_tcc = os.path.join(alias_tcc_root, 'tcc.exe')
-          alias_libgc = os.path.join(alias_tcc_root, 'lib', 'libgc.dylib')
-          alias_rpath = f'-Wl,-rpath,{os.path.join(alias_tcc_root, "lib")}'
-          path_identity_probes = [
-              (
-                  'logical-alias-only',
-                  render_probe(
-                      [
-                          alias_tcc,
-                          alias_rpath,
-                          alias_libgc,
-                          '-o',
-                          expected_binary,
-                          '/tmp/showcc-parser-probe.c',
-                      ]
-                  ),
-                  'compiler-arity',
-              ),
-              (
-                  'physical-and-logical-mix',
-                  render_probe(
-                      [
-                          expected_tcc,
-                          alias_rpath,
-                          alias_libgc,
-                          '-o',
-                          expected_binary,
-                          '/tmp/showcc-parser-probe.c',
-                      ]
-                  ),
-                  'link-contract',
-              ),
-              (
-                  'arbitrary-root',
-                  render_probe(
-                      [
-                          '/tmp/arbitrary-tcc-root/tcc.exe',
-                          expected_rpath,
-                          expected_libgc,
-                          '-o',
-                          expected_binary,
-                          '/tmp/showcc-parser-probe.c',
-                      ]
-                  ),
-                  'compiler-arity',
-              ),
-          ]
-          for label, probe, expected_kind in path_identity_probes:
-              try:
-                  validate_showcc(probe)
-              except ValidationError as error:
-                  if error.kind != expected_kind:
-                      print(
-                          f'::error::path-identity probe {label!r} failed for '
-                          f'{error.kind!r}, expected {expected_kind!r}: {error}'
-                      )
-                      sys.exit(1)
-              else:
-                  print(f'::error::path-identity probe {label!r} was falsely accepted')
-                  sys.exit(1)
-          print(
-              'confirmed: physical-path command accepted; logical alias, '
-              'mixed-root, and arbitrary-root commands rejected'
-          )
-
-          try:
-              tokens = validate_showcc(os.environ['SHOWCC_OUTPUT'])
-          except ValidationError as error:
-              print(f'::error::{error}')
-              sys.exit(1)
-
-          print(f'confirmed exact compiler token: {expected_tcc}')
-          print(f'confirmed exact libgc token: {expected_libgc}')
-          print(f'confirmed exact rpath token: {expected_rpath}')
-          print('confirmed: no static libgc.a token is present')
-          PYEOF
-
+            /tmp/v-bootstrap-workspace/v run cmd/tools/tccbin_validate/main.v
           /tmp/tcc_boehm_gc_smoke
 
-      - name: Upload tar archive (macOS amd64, preserves symlinks and executable bits)
-        if: matrix.id == 'macos-amd64' && steps.rebuild.outputs.skip != 'true'
+      - name: Authenticate the Phase A candidate with an independent payload export
+        id: phase_a
+        if: steps.rebuild.outputs.skip != 'true'
         shell: bash
-        run: tar -czf /tmp/tccbin-macos-amd64.tar.gz -C /tmp/tccbin-fresh-checkout .
+        run: |
+          set -euo pipefail
+          candidate_root="$GITHUB_WORKSPACE/thirdparty/tcc"
+          if [ "${{ matrix.id }}" = macos-amd64 ]; then
+            candidate_root=/tmp/tccbin-fresh-checkout
+            test "$(git -C "$GITHUB_WORKSPACE/thirdparty/tcc" rev-parse HEAD)" = \
+              "$(git -C "$candidate_root" rev-parse HEAD)"
+          fi
+          test -d "$candidate_root"
+          test ! -L "$candidate_root"
+          candidate_root="$(cd "$candidate_root" && pwd -P)"
+          base_sha="${{ steps.tccbin.outputs.base_commit }}"
+          candidate_sha="$(git -C "$candidate_root" rev-parse HEAD)"
+          preflight_root="$RUNNER_TEMP/tccbin-candidate-preflight"
+          test ! -e "$preflight_root"
+          test ! -L "$preflight_root"
+          manifest_path=automation/bundle-manifest.json
+          manifest_entry="$(git -C "$candidate_root" ls-tree "$candidate_sha" -- "$manifest_path")"
+          # Legacy branches remain explicitly ineligible until their reviewed manifests and
+          # candidate-composition rollout land. A manifest-bearing direct-child candidate must
+          # use candidate-preflight, which owns the detached source clone and payload-only export.
+          if [ -z "$manifest_entry" ]; then
+            test ! -L "$candidate_root/automation"
+            if [ -e "$candidate_root/automation" ]; then
+              test -d "$candidate_root/automation"
+            fi
+            test ! -e "$candidate_root/$manifest_path"
+            test ! -L "$candidate_root/$manifest_path"
+            if [ "$PUBLISH" = true ]; then
+              echo '::error::publication requires a managed tccbin manifest'
+              exit 1
+            fi
+            result='eligible=false reason=phase_a_material_absent publish_allowed=false manifest_hash= input_fingerprint= artifact_fingerprint='
+          else
+            case "$manifest_entry" in
+              "100644 blob "*$'\t'"$manifest_path") ;;
+              *)
+                echo '::error::managed tccbin manifest must be an exact 100644 Git blob'
+                exit 1
+                ;;
+            esac
+            result="$(
+              cd "$TCCBIN_VALIDATOR_CONTRACT_ROOT"
+              "$TCCBIN_VALIDATOR_CLI" candidate-preflight \
+                "${{ matrix.id }}" monthly "$candidate_root" \
+                "$base_sha" "$candidate_sha" "$preflight_root" "$PUBLISH"
+            )"
+          fi
+          printf '%s\n' "$result"
+          case "$result" in
+            eligible=true\ *publish_allowed=true\ *|eligible=true\ *publish_allowed=false\ *)
+              payload_root="$preflight_root/payload"
+              test -d "$payload_root"
+              test ! -L "$payload_root"
+              echo 'eligible=true' >> "$GITHUB_OUTPUT"
+              echo "candidate_sha=$candidate_sha" >> "$GITHUB_OUTPUT"
+              echo "payload_root=$payload_root" >> "$GITHUB_OUTPUT"
+              ;;
+            eligible=false\ *publish_allowed=false\ *)
+              echo 'eligible=false' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo '::error::staged provenance returned an unrecognized decision'
+              exit 1
+              ;;
+          esac
+          if [ "$PUBLISH" = true ] && [[ "$result" != *'publish_allowed=true'* ]]; then
+            echo '::error::publication is not allowed without authenticated staging'
+            exit 1
+          fi
+
+      - name: Upload tar archive (macOS amd64, preserves symlinks and executable bits)
+        if: matrix.id == 'macos-amd64' && steps.rebuild.outputs.skip != 'true' && steps.phase_a.outputs.eligible == 'true'
+        shell: bash
+        env:
+          PAYLOAD_ROOT: ${{ steps.phase_a.outputs.payload_root }}
+        run: |
+          set -euo pipefail
+          test -n "$PAYLOAD_ROOT"
+          tar -czf /tmp/tccbin-macos-amd64.tar.gz -C "$PAYLOAD_ROOT" .
       - name: Upload tar archive artifact (macOS amd64)
-        if: matrix.id == 'macos-amd64' && steps.rebuild.outputs.skip != 'true'
-        uses: actions/upload-artifact@v7
+        if: matrix.id == 'macos-amd64' && steps.rebuild.outputs.skip != 'true' && steps.phase_a.outputs.eligible == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tccbin-macos-amd64-tar
           path: /tmp/tccbin-macos-amd64.tar.gz
@@ -1367,11 +1117,11 @@ jobs:
             "${{ steps.tccbin.outputs.base_commit }}" HEAD -- .github/workflows
 
       - name: Upload TCC bundle artifact
-        if: matrix.id != 'macos-amd64' && steps.rebuild.outputs.skip != 'true'
-        uses: actions/upload-artifact@v7
+        if: matrix.id != 'macos-amd64' && steps.rebuild.outputs.skip != 'true' && steps.phase_a.outputs.eligible == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tccbin-${{ matrix.id }}
-          path: thirdparty/tcc
+          path: ${{ steps.phase_a.outputs.payload_root }}
 
       # macos-amd64 additionally requires an explicit unlock: vlang/tccbin's
       # thirdparty-macos-amd64 build-and-test.yml currently hard-fails if the
@@ -1388,7 +1138,9 @@ jobs:
         if: >-
           github.repository == 'vlang/v' &&
           steps.rebuild.outputs.skip != 'true' && env.PUBLISH == 'true' &&
+          steps.phase_a.outputs.eligible == 'true' &&
           (env.TARGET == matrix.id || env.TARGET == 'all') &&
+          (github.event_name != 'schedule' || vars[matrix.publish_unlock_variable] == 'true') &&
           (matrix.id != 'macos-amd64' || vars.MACOS_AMD64_LIBGC_PUBLISH_UNLOCKED == 'true')
         shell: bash
         run: |
@@ -1418,12 +1170,15 @@ jobs:
         if: >-
           github.repository == 'vlang/v' &&
           steps.rebuild.outputs.skip != 'true' && env.PUBLISH == 'true' &&
+          steps.phase_a.outputs.eligible == 'true' &&
           (env.TARGET == matrix.id || env.TARGET == 'all') &&
+          (github.event_name != 'schedule' || vars[matrix.publish_unlock_variable] == 'true') &&
           (matrix.id != 'macos-amd64' || vars.MACOS_AMD64_LIBGC_PUBLISH_UNLOCKED == 'true')
         shell: bash
         env:
           TCCBIN_TOKEN: ${{ secrets.VLANG_BOT_SECRET }}
           SCHEDULE_PUBLISH_UNLOCKED: ${{ vars.TCCBIN_SCHEDULE_PUBLISH_UNLOCKED }}
+          TARGET_PUBLISH_UNLOCKED: ${{ vars[matrix.publish_unlock_variable] }}
           MACOS_AMD64_PUBLISH_UNLOCKED: ${{ vars.MACOS_AMD64_LIBGC_PUBLISH_UNLOCKED }}
         run: |
           set -euo pipefail
@@ -1444,6 +1199,11 @@ jobs:
             echo "::error::scheduled publication is locked"
             exit 1
           fi
+          if [ "$GITHUB_EVENT_NAME" = 'schedule' ] \
+            && [ "$TARGET_PUBLISH_UNLOCKED" != true ]; then
+            echo "::error::scheduled publication for ${{ matrix.id }} is locked"
+            exit 1
+          fi
           if [ "${{ matrix.id }}" = 'macos-amd64' ] \
             && [ "$MACOS_AMD64_PUBLISH_UNLOCKED" != 'true' ]; then
             echo "::error::macOS amd64 publication is locked"
@@ -1453,6 +1213,8 @@ jobs:
             echo "::error::VLANG_BOT_SECRET is required to publish to ${TCCBIN_REPO}"
             exit 1
           fi
+          test "$(git -C thirdparty/tcc rev-parse HEAD)" = \
+            "${{ steps.phase_a.outputs.candidate_sha }}"
           askpass="$(mktemp)"
           trap 'rm -f "$askpass"' EXIT
           cat > "$askpass" <<'EOF'
@@ -1469,10 +1231,11 @@ jobs:
             git -C thirdparty/tcc push origin "HEAD:${{ matrix.branch }}"
 
   update-tccbin-bsd:
+    timeout-minutes: 120
     needs:
       - control
       - resolve-sources
-    if: needs.control.outputs.has_bsd == 'true'
+    if: github.ref == 'refs/heads/master' && needs.control.outputs.has_bsd == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.control.outputs.bsd_matrix) }}
@@ -1485,12 +1248,54 @@ jobs:
       PUBLISH: ${{ needs.control.outputs.publish }}
       FORCE_REBUILD: ${{ needs.control.outputs.force_rebuild }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Checkout the immutable VC bootstrap snapshot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: vlang/vc
+          ref: 0781dbf8ed16a8e9ebce3771a645b814456c0103
+          path: .tccbin-bootstrap-vc
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bootstrap the contract-bound Phase A validator before BSD staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          contract_input="$RUNNER_TEMP/tccbin-validator-contract-input"
+          validator_work="$RUNNER_TEMP/tccbin-validator-work"
+          vc_root="$GITHUB_WORKSPACE/.tccbin-bootstrap-vc"
+          test ! -e "$contract_input"
+          test ! -e "$validator_work"
+          git -c protocol.file.allow=always clone --quiet --no-checkout --no-local \
+            --no-hardlinks "$GITHUB_WORKSPACE" "$contract_input"
+          git -C "$contract_input" config --local core.autocrlf false
+          git -C "$contract_input" remote set-url origin \
+            "https://github.com/${GITHUB_REPOSITORY}"
+          git -C "$contract_input" checkout --quiet --detach --force "$GITHUB_SHA"
+          git -C "$vc_root" config --local core.autocrlf false
+          "$contract_input/thirdparty/tccbin_automation/bootstrap/bootstrap.sh" \
+            "$contract_input" "$GITHUB_REPOSITORY" "$GITHUB_SHA" \
+            "$vc_root" "$validator_work"
+          validator_cli="$validator_work/tccbin-automation"
+          validator_contract_root="$validator_work/contract-source"
+          test -x "$validator_cli"
+          test -d "$validator_contract_root"
+          binding="$("$validator_cli" contract-binding)"
+          test "$binding" = \
+            "repository=${GITHUB_REPOSITORY} sha=${GITHUB_SHA}"
+          {
+            echo "TCCBIN_VALIDATOR_CLI=$validator_cli"
+            echo "TCCBIN_VALIDATOR_CONTRACT_ROOT=$validator_contract_root"
+          } >> "$GITHUB_ENV"
+
       - name: Start ${{ matrix.id }} VM
-        uses: cross-platform-actions/action@v1.3.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360
         with:
           operating_system: ${{ matrix.operating_system }}
           version: ${{ matrix.version }}
@@ -1538,8 +1343,9 @@ jobs:
           fi
           echo "TinyCC source pinned at $tinycc_hash"
 
-          git clone --branch "${{ matrix.branch }}" --depth=1 \
+          git clone --single-branch --branch "${{ matrix.branch }}" \
             "https://github.com/${TCCBIN_REPO}.git" thirdparty/tcc
+          git -C thirdparty/tcc config --local core.autocrlf false
           tccbin_base_commit="$(git -C thirdparty/tcc rev-parse HEAD)"
           tccbin_workflow_tree="$(git -C thirdparty/tcc rev-parse HEAD:.github/workflows)"
           if [ -n "$EXPECTED_TCCBIN_HEAD" ] \
@@ -1603,11 +1409,83 @@ jobs:
             echo "rebuilt=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Authenticate the BSD Phase A candidate with an independent payload export
+        id: phase_a
+        if: steps.bsd_rebuild.outputs.rebuilt == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate_root="$GITHUB_WORKSPACE/thirdparty/tcc"
+          test -d "$candidate_root"
+          test ! -L "$candidate_root"
+          candidate_root="$(cd "$candidate_root" && pwd -P)"
+          base_sha="${{ steps.bsd_rebuild.outputs.base_commit }}"
+          candidate_sha="$(git -C "$candidate_root" rev-parse HEAD)"
+          preflight_root="$RUNNER_TEMP/tccbin-candidate-preflight"
+          test ! -e "$preflight_root"
+          test ! -L "$preflight_root"
+          manifest_path=automation/bundle-manifest.json
+          manifest_entry="$(git -C "$candidate_root" ls-tree "$candidate_sha" -- "$manifest_path")"
+          # Legacy branches remain explicitly ineligible until their reviewed manifests and
+          # candidate-composition rollout land. A manifest-bearing direct-child candidate must
+          # use candidate-preflight, which owns the detached source clone and payload-only export.
+          if [ -z "$manifest_entry" ]; then
+            test ! -L "$candidate_root/automation"
+            if [ -e "$candidate_root/automation" ]; then
+              test -d "$candidate_root/automation"
+            fi
+            test ! -e "$candidate_root/$manifest_path"
+            test ! -L "$candidate_root/$manifest_path"
+            if [ "$PUBLISH" = true ]; then
+              echo 'publication requires a managed tccbin manifest' >&2
+              exit 1
+            fi
+            result='eligible=false reason=phase_a_material_absent publish_allowed=false manifest_hash= input_fingerprint= artifact_fingerprint='
+          else
+            case "$manifest_entry" in
+              "100644 blob "*$'\t'"$manifest_path") ;;
+              *)
+                echo 'managed tccbin manifest must be an exact 100644 Git blob' >&2
+                exit 1
+                ;;
+            esac
+            result="$(
+              cd "$TCCBIN_VALIDATOR_CONTRACT_ROOT"
+              "$TCCBIN_VALIDATOR_CLI" candidate-preflight \
+                "${{ matrix.id }}" monthly "$candidate_root" \
+                "$base_sha" "$candidate_sha" "$preflight_root" "$PUBLISH"
+            )"
+          fi
+          printf '%s\n' "$result"
+          case "$result" in
+            eligible=true\ *publish_allowed=true\ *|eligible=true\ *publish_allowed=false\ *)
+              payload_root="$preflight_root/payload"
+              test -d "$payload_root"
+              test ! -L "$payload_root"
+              echo 'eligible=true' >> "$GITHUB_OUTPUT"
+              echo "candidate_sha=$candidate_sha" >> "$GITHUB_OUTPUT"
+              echo "payload_root=$payload_root" >> "$GITHUB_OUTPUT"
+              ;;
+            eligible=false\ *publish_allowed=false\ *)
+              echo 'eligible=false' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo 'staged provenance returned an unrecognized decision' >&2
+              exit 1
+              ;;
+          esac
+          if [ "$PUBLISH" = true ] && [[ "$result" != *'publish_allowed=true'* ]]; then
+            echo 'publication is not allowed without authenticated staging' >&2
+            exit 1
+          fi
+
       - name: Recheck tccbin branch HEAD before publication
         if: >-
           github.repository == 'vlang/v' &&
           steps.bsd_rebuild.outputs.rebuilt == 'true' && env.PUBLISH == 'true' &&
-          (env.TARGET == matrix.id || env.TARGET == 'all')
+          steps.phase_a.outputs.eligible == 'true' &&
+          (env.TARGET == matrix.id || env.TARGET == 'all') &&
+          (github.event_name != 'schedule' || vars[matrix.publish_unlock_variable] == 'true')
         shell: bash
         run: |
           set -euo pipefail
@@ -1636,11 +1514,14 @@ jobs:
         if: >-
           github.repository == 'vlang/v' &&
           steps.bsd_rebuild.outputs.rebuilt == 'true' && env.PUBLISH == 'true' &&
-          (env.TARGET == matrix.id || env.TARGET == 'all')
+          steps.phase_a.outputs.eligible == 'true' &&
+          (env.TARGET == matrix.id || env.TARGET == 'all') &&
+          (github.event_name != 'schedule' || vars[matrix.publish_unlock_variable] == 'true')
         shell: sh
         env:
           TCCBIN_TOKEN: ${{ secrets.VLANG_BOT_SECRET }}
           SCHEDULE_PUBLISH_UNLOCKED: ${{ vars.TCCBIN_SCHEDULE_PUBLISH_UNLOCKED }}
+          TARGET_PUBLISH_UNLOCKED: ${{ vars[matrix.publish_unlock_variable] }}
         run: |
           set -eu
           if [ "$GITHUB_REPOSITORY" != 'vlang/v' ]; then
@@ -1660,10 +1541,17 @@ jobs:
             echo "scheduled publication is locked" >&2
             exit 1
           fi
+          if [ "$GITHUB_EVENT_NAME" = 'schedule' ] \
+            && [ "$TARGET_PUBLISH_UNLOCKED" != true ]; then
+            echo "scheduled publication for ${{ matrix.id }} is locked" >&2
+            exit 1
+          fi
           if [ -z "$TCCBIN_TOKEN" ]; then
             echo "VLANG_BOT_SECRET is required to publish to ${TCCBIN_REPO}" >&2
             exit 1
           fi
+          test "$(git -C thirdparty/tcc rev-parse HEAD)" = \
+            "${{ steps.phase_a.outputs.candidate_sha }}"
           askpass="$(mktemp)"
           trap 'rm -f "$askpass"' EXIT
           cat > "$askpass" <<'EOF'

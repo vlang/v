@@ -8,6 +8,7 @@ pub enum ChildProcessPipeKind {
 }
 
 // signal_kill kills the process, after that it is no longer running.
+// Call wait afterward to collect its exit status and release its resources.
 pub fn (mut p Process) signal_kill() {
 	if p.status !in [.running, .stopped] {
 		return
@@ -50,7 +51,7 @@ pub fn (mut p Process) signal_continue() {
 	p.status = .running
 }
 
-// wait for a process to finish.
+// wait waits for a process to finish, including one killed with signal_kill.
 // Note: You have to call p.wait(), otherwise a finished process
 // would get to a zombie state, and its resources will not get
 // released fully, until its parent process exits.
@@ -58,9 +59,9 @@ pub fn (mut p Process) signal_continue() {
 // process is finished.
 pub fn (mut p Process) wait() {
 	if p.status == .not_started {
-		p._spawn()
+		p._spawn(.normal)
 	}
-	if p.status !in [.running, .stopped] {
+	if p.status !in [.running, .stopped, .aborted] || p.reaped {
 		return
 	}
 	p._wait()
@@ -98,24 +99,53 @@ pub fn (mut p Process) free() {
 	}
 }
 
-// _spawn should not be called directly, but only by p.run()/p.wait().
-// It encapsulates the fork/execve mechanism that allows the
-// asynchronous starting of the new child process.
-fn (mut p Process) _spawn() int {
+// Bare snapshots own their strings. Clear the caller's map after releasing
+// its storage, so autofree also sees an empty value.
+@[manualfree]
+fn fsys_release_process_environment(mut environment map[string]string) {
+	for _, mut value in environment {
+		unsafe { value.free() }
+		value = ''
+	}
+	// Erase the value type: the entries were released above, so only the map
+	// storage and its owned keys remain. This is also valid under autofree.
+	unsafe { (&map(&environment)).free() }
+	environment = map[string]string{}
+}
+
+enum SpawnMode {
+	normal
+	stopped
+	capture
+}
+
+// _spawn starts the child for run, run_stopped, wait or synchronous output capture.
+fn (mut p Process) _spawn(mode SpawnMode) int {
 	if !p.env_is_custom {
 		p.env = []string{}
-		current_environment := environ()
+		mut current_environment := environ()
 		for k, v in current_environment {
 			p.env << '${k}=${v}'
+		}
+		$if freestanding || syscalls {
+			fsys_release_process_environment(mut current_environment)
 		}
 	}
 	mut pid := 0
 	$if windows {
 		pid = p.win_spawn_process()
 	} $else {
-		pid = p.unix_spawn_process()
+		pid = p.unix_spawn_process(mode)
 	}
 	p.pid = pid
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		if pid < 0 {
+			p.status = .aborted
+			p.code = -1
+			p.reaped = true
+			return -1
+		}
+	}
 	p.status = .running
 	return 0
 }
@@ -146,6 +176,22 @@ pub fn (mut p Process) set_redirect_stdio_merged() {
 	p.merge_stdio = true
 	$if trace_process_pipes ? {
 		eprintln('${@LOCATION}, pid: ${p.pid}, status: ${p.status}')
+	}
+}
+
+// stdin_close closes the child's stdin pipe, which is the EOF a stdio server
+// takes as its normal shutdown signal. Later stdin_write calls have no effect.
+pub fn (mut p Process) stdin_close() {
+	$if windows {
+		mut wdata := unsafe { &WProcess(p.wdata) }
+		if unsafe { wdata != 0 } {
+			close_valid_handle(&wdata.child_stdin_write)
+		}
+	} $else {
+		if p.stdio_fd[0] != -1 {
+			fd_close(p.stdio_fd[0])
+			p.stdio_fd[0] = -1
+		}
 	}
 }
 
@@ -337,6 +383,7 @@ fn (mut p Process) _signal_pgkill() {
 fn (mut p Process) _wait() {
 	$if windows {
 		p.win_wait()
+		p.reaped = true
 	} $else {
 		p.unix_wait()
 	}
@@ -356,5 +403,21 @@ pub fn (mut p Process) run() {
 	if p.status != .not_started {
 		return
 	}
-	p._spawn()
+	p._spawn(.normal)
+}
+
+// system_args runs a program with literal arguments and inherited standard streams.
+// It waits for the program and returns its exit code without invoking a shell.
+pub fn system_args(args []string) int {
+	if args.len == 0 {
+		return -1
+	}
+	filename := find_abs_path_of_executable(args[0]) or { return -1 }
+	mut process := new_process(filename)
+	process.set_args(args[1..])
+	process.expand_environment = false
+	process.wait()
+	code := process.code
+	process.close()
+	return code
 }

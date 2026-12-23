@@ -3,9 +3,9 @@ module math
 // floor returns the greatest integer value less than or equal to x.
 //
 // special cases are:
-// floor(±0) = ±0
-// floor(±inf) = ±inf
-// floor(nan) = nan
+// - `floor(±0) = ±0`
+// - `floor(±inf) = ±inf`
+// - `floor(nan) = nan`
 pub fn floor(x f64) f64 {
 	if x == 0 || is_nan(x) || is_inf(x, 0) {
 		return x
@@ -23,35 +23,24 @@ pub fn floor(x f64) f64 {
 
 // floorf returns the greatest integer value less than or equal to x.
 //
+// It delegates to floor: every f32 is exactly representable as f64, and the
+// integral result is again exactly representable as f32, so the wider
+// computation changes nothing.
+//
 // special cases are:
-// floor(±0) = ±0
-// floor(±inf) = ±inf
-// floor(nan) = nan
+// - `floorf(±0) = ±0`
+// - `floorf(±inf) = ±inf`
+// - `floorf(nan) = nan`
 pub fn floorf(x f32) f32 {
-	// TODO
 	return f32(floor(f64(x)))
-	/*
-	if x == 0 || is_nan(x) || is_inf(x, 0) {
-		return x
-	}
-	if x < 0 {
-		mut d, fract := modf(-x)
-		if fract != 0.0 {
-			d = d + 1
-		}
-		return -d
-	}
-	d, _ := modf(x)
-	return d
-	*/
 }
 
 // ceil returns the least integer value greater than or equal to x.
 //
 // special cases are:
-// ceil(±0) = ±0
-// ceil(±inf) = ±inf
-// ceil(nan) = nan
+// - `ceil(±0) = ±0`
+// - `ceil(±inf) = ±inf`
+// - `ceil(nan) = nan`
 pub fn ceil(x f64) f64 {
 	return -floor(-x)
 }
@@ -59,9 +48,9 @@ pub fn ceil(x f64) f64 {
 // trunc returns the integer value of x.
 //
 // special cases are:
-// trunc(±0) = ±0
-// trunc(±inf) = ±inf
-// trunc(nan) = nan
+// - `trunc(±0) = ±0`
+// - `trunc(±inf) = ±inf`
+// - `trunc(nan) = nan`
 pub fn trunc(x f64) f64 {
 	if x == 0 || is_nan(x) || is_inf(x, 0) {
 		return x
@@ -73,16 +62,16 @@ pub fn trunc(x f64) f64 {
 // round returns the nearest integer, rounding half away from zero.
 //
 // special cases are:
-// round(±0) = ±0
-// round(±inf) = ±inf
-// round(nan) = nan
+// - `round(±0) = ±0`
+// - `round(±inf) = ±inf`
+// - `round(nan) = nan`
 pub fn round(x f64) f64 {
 	mut bits := f64_bits(x)
 	mut e_ := (bits >> shift) & mask
 	if e_ < bias {
 		// Round abs(x) < 1 including denormals.
 		bits &= sign_mask // +-0
-		if e_ == bias - 1 {
+		if e_ == bias - u64(1) {
 			bits |= uvone // +-1
 		}
 	} else if e_ < bias + shift {
@@ -130,9 +119,9 @@ pub fn round_sig(x f64, sig_digits int) f64 {
 // round_to_even returns the nearest integer, rounding ties to even.
 //
 // special cases are:
-// round_to_even(±0) = ±0
-// round_to_even(±inf) = ±inf
-// round_to_even(nan) = nan
+// - `round_to_even(±0) = ±0`
+// - `round_to_even(±inf) = ±inf`
+// - `round_to_even(nan) = nan`
 pub fn round_to_even(x f64) f64 {
 	mut bits := f64_bits(x)
 	mut e_ := (bits >> shift) & mask

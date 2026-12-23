@@ -80,7 +80,7 @@ pub:
 	// response body), the cumulative body bytes received so far (including this
 	// chunk), the body length from Content-Length (0 when not present), and the
 	// response status code.
-	on_data H2DataFn = unsafe { nil }
+	on_data H2DataFn = nil
 	// stop_copying_limit, when >= 0, caps the cumulative body bytes copied into
 	// the response body; further DATA chunks are dropped but the callback keeps
 	// firing and the stream is drained to completion.
@@ -106,6 +106,8 @@ pub mut:
 	status  int
 	headers []H2HeaderField
 	body    []u8
+	// True when a request limit ended the response before its encoded body was complete.
+	body_truncated bool
 }
 
 // H2Conn is a client-side HTTP/2 connection.
@@ -230,12 +232,12 @@ fn (mut c H2Conn) read_response(stream_id u32, req H2ClientRequest) !H2ClientRes
 					}
 					for f in decoded {
 						// RFC 9113 §8.1: trailers MUST NOT contain pseudo-header fields;
-						// the §8.2 field-name rules apply. A malformed field makes the
+						// the §8.2 field rules apply. A malformed field makes the
 						// response malformed — fail the request (mirrors the mux reset).
 						if f.name.starts_with(':') {
 							return error('h2: malformed trailers: pseudo-header ${f.name}')
 						}
-						reason := h2_response_field_error(f.name)
+						reason := h2_response_field_with_value_error(f)
 						if reason != '' {
 							return error('h2: malformed trailers: ${reason}')
 						}
@@ -266,6 +268,14 @@ fn (mut c H2Conn) read_response(stream_id u32, req H2ClientRequest) !H2ClientRes
 					// resets the stream with PROTOCOL_ERROR.
 					return error('h2: response with a missing or invalid :status: ${status}')
 				}
+				// RFC 9113 §8.2/§8.3: reject invalid pseudo-headers, uppercase/empty
+				// names and connection-specific fields rather than delivering a
+				// malformed response to the caller. Checked before the 1xx branch
+				// below, which would otherwise discard them unvalidated.
+				reason := h2_response_headers_error(decoded)
+				if reason != '' {
+					return error('h2: malformed response: ${reason}')
+				}
 				if status >= 100 && status < 200 {
 					// 1xx informational: discard and continue waiting for the
 					// final HEADERS block. Do not set got_headers here.
@@ -282,26 +292,9 @@ fn (mut c H2Conn) read_response(stream_id u32, req H2ClientRequest) !H2ClientRes
 				}
 				// Final response (status >= 200): populate, skipping pseudo-headers.
 				resp.status = status
-				mut seen_regular := false
-				mut seen_status := false
 				for f in decoded {
 					if f.name.starts_with(':') {
-						// RFC 9113 §8.3: in a response only :status is valid; pseudo-
-						// headers MUST precede regular fields and MUST NOT be duplicated.
-						// An undefined pseudo, :status after a regular field, or a
-						// second :status is malformed.
-						if f.name != ':status' || seen_regular || seen_status {
-							return error('h2: malformed response: invalid pseudo-header ${f.name}')
-						}
-						seen_status = true
 						continue
-					}
-					seen_regular = true
-					// RFC 9113 §8.2: reject uppercase/empty names and connection-specific
-					// fields rather than delivering a malformed response to the caller.
-					reason := h2_response_field_error(f.name)
-					if reason != '' {
-						return error('h2: malformed response: ${reason}')
 					}
 					resp.headers << f
 					if f.name == 'content-length' {
@@ -330,6 +323,9 @@ fn (mut c H2Conn) read_response(stream_id u32, req H2ClientRequest) !H2ClientRes
 				}
 				if frame.data.len > 0 {
 					body_so_far += u64(frame.data.len)
+					if req.stop_copying_limit > 0 && i64(body_so_far) > req.stop_copying_limit {
+						resp.body_truncated = true
+					}
 					// Append the chunk to the response body unless the copy
 					// limit has been reached; the callback still fires.
 					if req.stop_copying_limit < 0
@@ -343,7 +339,7 @@ fn (mut c H2Conn) read_response(stream_id u32, req H2ClientRequest) !H2ClientRes
 							resp.body << frame.data
 						}
 					}
-					if req.on_data != unsafe { nil } {
+					if req.on_data != nil {
 						req.on_data(frame.data, body_so_far, body_expected, resp.status)!
 					}
 				}
@@ -360,6 +356,7 @@ fn (mut c H2Conn) read_response(stream_id u32, req H2ClientRequest) !H2ClientRes
 					break
 				}
 				if req.stop_receiving_limit >= 0 && i64(body_so_far) >= req.stop_receiving_limit {
+					resp.body_truncated = true
 					// Cancel the stream (RFC 7540 Section 8.1.4 / 5.4.2) so the
 					// peer stops sending more DATA, and mark the connection
 					// unusable: in-flight DATA frames that the peer has already
@@ -544,8 +541,8 @@ fn (mut c H2Conn) apply_settings(settings []H2Setting) ! {
 			h2_settings_max_header_list_size {
 				c.peer.max_header_list_size = s.value
 			}
-			else {} // unknown settings are ignored (RFC 7540 §6.5.2)
-		}
+			else {}
+		} // unknown settings are ignored (RFC 7540 §6.5.2)
 	}
 }
 

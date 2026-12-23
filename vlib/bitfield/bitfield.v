@@ -78,7 +78,7 @@ pub fn (bf BitField) bytes() []u8 {
 // new creates an empty bit array capable of storing `size` bits.
 pub fn new(size int) BitField {
 	output := BitField{
-		size: size
+		size:  size
 		// field: *u32(calloc(zbitnslots(size) * slot_size / 8))
 		field: []u32{len: zbitnslots(size)}
 	}
@@ -256,15 +256,13 @@ pub fn (mut bf BitField) clear_bits(a ...int) {
 	}
 }
 
-// has test if *at least one* of the bits is set.
+// has reports whether at least one of the requested bits is set.
+// Out-of-range indices are treated as zero.
 // Example: mut bf := bitfield.from_str('111111100000000'); assert bf.has(1,3,5,7)
 @[inline]
 pub fn (bf BitField) has(a ...int) bool {
 	for bitnr in a {
-		if bitnr < 0 || bitnr >= bf.size {
-			return false
-		}
-		if int((bf.field[bitslot(bitnr)] >> (bitnr % slot_size)) & u32(1)) == 1 {
+		if bf.get_bit(bitnr) == 1 {
 			return true
 		}
 	}
@@ -441,12 +439,16 @@ pub fn (bf BitField) pos(needle BitField) int {
 }
 
 // slice returns a sub-array of bits between `_start` (included) and `_end` (excluded).
+// A negative start is clamped to zero, and an end beyond the size is clamped to the size.
 pub fn (bf BitField) slice(_start int, _end int) BitField {
 	// boundary checks
 	mut start := _start
 	mut end := _end
 	if end > bf.size {
 		end = bf.size // or panic?
+	}
+	if start < 0 {
+		start = 0 // or panic?
 	}
 	if start > end {
 		start = end // or panic?

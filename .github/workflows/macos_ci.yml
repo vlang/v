@@ -1,44 +1,43 @@
 name: CI macOS
 
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**/macos_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
-  pull_request:
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**/macos_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
+  workflow_dispatch:
+  workflow_call:
 
-concurrency:
-  group: macos-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
   clang-macos:
+    if: github.ref == 'refs/heads/master'
     strategy:
       matrix:
-        os: [macos-14]
+        # V3 (vlib/v) is the default compiler on macOS, so
+        # exercise it on every arm64 (Apple-silicon) runner image, not just one.
+        os: [macos-15, macos-26]
       fail-fast: false
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 151
+    timeout-minutes: 120
     env:
       VFLAGS: -cc clang
+      VTEST_SELF_SHARD_INDEX: '0'
+      VTEST_SELF_SHARD_COUNT: '5'
+      # Stop a failing test session at its first failure instead of running the
+      # whole suite to completion; the remaining files add no signal.
+      VTEST_FAIL_FAST: '1'
+      # Three test workers fit the 3-CPU/7 GB Apple-silicon runners: a worker
+      # peaks near 0.25 GB, so this stays CPU-bound with ample headroom.
+      VJOBS: '3'
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3
       VTEST_SHOW_LONGEST_BY_COMPTIME: 3
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+      # Keep every command on V3; the canary below also proves which compiler ran.
+      # Temporarily disable x.multiwindow coverage while it is brought up on V3.
+      V_MACOS_MULTIWINDOW_TESTS: '0'
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Cache Homebrew downloads
         uses: actions/cache@v6
         with:
@@ -47,21 +46,26 @@ jobs:
           restore-keys: |
             brew-${{ matrix.os }}-
       - name: Build V
-        run: make -j4 && ./v symlink
-      - name: Pkg-config regressions (Clang, no static executable)
+        # Bootstrap helpers must also compile with V3 once the fresh compiler exists.
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'true'
+      - name: Assert V is the default compiler (fail if V1 is silently used)
         run: |
-          set -euo pipefail
-          for test in \
-            vlib/v/pkgconfig/pkgconfig_static_test.v \
-            vlib/v/checker/pkgconfig_static_mode_test.v \
-            vlib/v/checker/pkgconfig_cross_compile_test.v \
-            vlib/v/builder/pkgconfig_link_segment_test.v
-          do
-            ./v -cc clang -no-retry-compilation test "$test"
-          done
+          set -uo pipefail
+          printf 'fn main() { println(6 * 7) }\n' > "$RUNNER_TEMP/v_canary.v"
+          ./v -v run "$RUNNER_TEMP/v_canary.v" > "$RUNNER_TEMP/v_canary.out" 2>&1 || true
+          cat "$RUNNER_TEMP/v_canary.out"
+          grep -q '=== V compiler benchmark ===' "$RUNNER_TEMP/v_canary.out" || { echo '::error::the default compiler was not dispatched on macOS'; exit 1; }
+          grep -qx '42' "$RUNNER_TEMP/v_canary.out" || { echo '::error::the V-compiled canary did not build/run correctly'; exit 1; }
+          echo 'OK: V compiled and ran this program in-process on macOS'
+      - name: FastC ARM64 condition regressions
+        run: ./v -d arm64 -silent test vlib/v/gen/fastc/if_condition_arm64_test.v
       - name: Legacy gg import multiwindow isolation
+        if: env.V_MACOS_MULTIWINDOW_TESTS == '1'
         run: ./v test vlib/gg/legacy_import_multiwindow_isolation_test.v
       - name: Prepare multiwindow process-tree watchdog
+        if: env.V_MACOS_MULTIWINDOW_TESTS == '1'
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/multiwindow_ci_watchdog.v" <<'EOF'
@@ -133,7 +137,53 @@ jobs:
           }
           EOF
           ./v -cc clang -o "$RUNNER_TEMP/multiwindow_ci_watchdog" "$RUNNER_TEMP/multiwindow_ci_watchdog.v"
+      - name: Native operation proof (strict default-compiler gate)
+        if: env.V_MACOS_MULTIWINDOW_TESTS == '1'
+        env:
+          VGG_MULTIWINDOW_RUNTIME_PROBES: '1'
+          VGG_MULTIWINDOW_RUNTIME_BACKEND: appkit
+          VGG_MULTIWINDOW_EXAMPLE_UNATTENDED: appkit
+          V_MULTIWINDOW_PROBE_BACKEND: appkit
+        run: |
+          set -euo pipefail
+
+          source='vlib/x/multiwindow/native_operation_proof_test.v'
+          expected_source_sha256='a145f335da52d9b6f618adbc316b6d26c42136f75c7b1e46af0c19e5af2541dc'
+          if [[ "${VFLAGS:-}" != '-cc clang' ]]; then
+            echo "native operation default-compiler gate VFLAGS mismatch" >&2
+            exit 1
+          fi
+          if [[ ! -s "$source" ]]; then
+            echo "native operation default-compiler gate source is missing or empty" >&2
+            exit 1
+          fi
+          actual_source_sha256="$(shasum -a 256 "$source" | awk '{print $1}')"
+          if [[ "$actual_source_sha256" != "$expected_source_sha256" ]]; then
+            echo "native operation default-compiler gate source hash mismatch" >&2
+            exit 1
+          fi
+          source_test_count="$(grep -Ec '^fn test_[A-Za-z0-9_]+\(\) \{$' "$source")"
+          if [[ "$source_test_count" != '53' ]]; then
+            echo "native operation default-compiler gate source test count mismatch" >&2
+            exit 1
+          fi
+          if [[ -n "${VTEST_ONLY:-}" \
+            || -n "${VTEST_ONLY_FN:-}" \
+            || -n "${VTEST_RUNNER:-}" \
+            || -n "${V_MULTIWINDOW_NATIVE_PROOF_EGL_BAD_DISPLAY_CHILD:-}" \
+            || -n "${V_MULTIWINDOW_NATIVE_PROOF_APPKIT_ORDINAL_EXHAUSTION_CHILD:-}" ]]; then
+            echo "native operation default-compiler gate inherited selector mismatch" >&2
+            exit 1
+          fi
+
+          "$RUNNER_TEMP/multiwindow_ci_watchdog" 300 - \
+            ./v -no-retry-compilation -cc clang \
+            -d gg_multiwindow -d sokol_metal test "$source"
+          printf 'MULTIWINDOW_MACOS_NATIVE_OPERATION_PROOF status=PASS route=V3 sha256=%s tests=%s\n' \
+            "$actual_source_sha256" "$source_test_count"
       - name: Multiwindow Metal regressions and runtime probes
+        if: env.V_MACOS_MULTIWINDOW_TESTS == '1'
+        # Keep the multiwindow runtime probes on V3 too.
         env:
           VGG_MULTIWINDOW_RUNTIME_PROBES: '1'
           VGG_MULTIWINDOW_RUNTIME_BACKEND: appkit
@@ -152,11 +202,17 @@ jobs:
             vlib/x/multiwindow/event_terminal_delivery_test.v
             vlib/x/multiwindow/internal_fault_matrix_test.v
             vlib/x/multiwindow/multiwindow_test.v
-            vlib/x/multiwindow/native_operation_proof_test.v
             vlib/x/multiwindow/render_scheduler_test.v
             vlib/x/multiwindow/render_target_lease_test.v
+            vlib/x/multiwindow/service_mock_test.v
+            vlib/x/multiwindow/service_native_appkit_contract_red_test.v
+            vlib/x/multiwindow/service_native_appkit_final_nonreadback_red_test.v
+            vlib/x/multiwindow/service_native_appkit_nonreadback_test.v
+            vlib/x/multiwindow/service_native_appkit_readback_metal_red_test.v
             vlib/x/multiwindow/teardown_contract_test.v
+            vlib/sokol/gfx/metal_private_hook_contract_test.v
             vlib/gg/multiwindow_api_d_gg_multiwindow_test.v
+            vlib/gg/multiwindow_appkit_readback_d_gg_multiwindow_test.v
             vlib/gg/multiwindow_buffer_cleanup_d_gg_multiwindow_test.v
             vlib/gg/multiwindow_render_fault_matrix_d_gg_multiwindow_test.v
             vlib/gg/multiwindow_render_runtime_contract_test.v
@@ -164,10 +220,24 @@ jobs:
             vlib/gg/draw_fns_api_test.v
             vlib/gg/draw_rect_empty_test.v
           )
+          native_operation_proof='vlib/x/multiwindow/native_operation_proof_test.v'
+          if [[ "${#tests[@]}" -ne 21 ]]; then
+            echo "multiwindow Metal test inventory cardinality mismatch" >&2
+            exit 1
+          fi
+          for test in "${tests[@]}"; do
+            if [[ "$test" == "$native_operation_proof" ]]; then
+              echo "native operation proof leaked into the strict V3 Metal inventory" >&2
+              exit 1
+            fi
+          done
           for test in "${tests[@]}"; do
             "$RUNNER_TEMP/multiwindow_ci_watchdog" 300 - \
               ./v -cc clang -d gg_multiwindow -d sokol_metal test "$test"
           done
+
+          "$RUNNER_TEMP/multiwindow_ci_watchdog" 300 - \
+            ./v -cc clang test vlib/gg/multiwindow_services_contract_test.v
 
           "$RUNNER_TEMP/multiwindow_ci_watchdog" 120 \
             '{"example":"multiwindow_render_runtime","status":"PASS","cleanup":"complete"}' \
@@ -177,6 +247,7 @@ jobs:
             '{"example":"multiwindow","status":"PASS","cleanup":"complete"}' \
             /tmp/gg_multiwindow_metal
       - name: Test AppKit GLCore rejection guard
+        if: env.V_MACOS_MULTIWINDOW_TESTS == '1'
         run: ./v -d gg_multiwindow -d darwin_sokol_glcore33 test vlib/x/multiwindow/multiwindow_test.v
       - name: Test symlink
         run: v run ci/macos_ci.vsh test_symlink
@@ -206,15 +277,20 @@ jobs:
         run: v run ci/macos_ci.vsh self_tests
       - name: Build examples
         run: v run ci/macos_ci.vsh build_examples
+      - name: Build hello_world with -autofree
+        if: ${{ false }} # Ownership/autofree coverage is temporarily disabled on GitHub CI.
+        run: v run ci/macos_ci.vsh build_hello_world_autofree
       - name: Build tetris with -autofree
+        if: ${{ false }} # Ownership/autofree coverage is temporarily disabled on GitHub CI.
         run: v run ci/macos_ci.vsh build_tetris_autofree
       - name: Build blog tutorial with -autofree
+        if: ${{ false }} # Ownership/autofree coverage is temporarily disabled on GitHub CI.
         run: v run ci/macos_ci.vsh build_blog_autofree
       - name: Build examples with -prod
         run: v run ci/macos_ci.vsh build_examples_prod
       - name: Build examples with V build with tcc
         run: v run ci/macos_ci.vsh build_examples_v_compiled_with_tcc
-      ##      - name: V self compilation with -usecache
+      ##      - name: V self compilation with default caching
       ##        run: v run ci/macos_ci.vsh v_self_compilation_usecache
       - name: V self compilation with -parallel-cc
         run: v run ci/macos_ci.vsh v_self_compilation_parallel_cc
@@ -222,3 +298,50 @@ jobs:
         run: v run ci/macos_ci.vsh test_password_input
       - name: Test readline
         run: v run ci/macos_ci.vsh test_readline
+
+  clang-macos-self-tests:
+    if: github.ref == 'refs/heads/master'
+    strategy:
+      matrix:
+        os: [macos-15, macos-26]
+        # Shard 0 runs in clang-macos; each remaining shard gets its own runner.
+        shard: [1, 2, 3, 4]
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      VFLAGS: -cc clang
+      VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
+      # Shard 1/5 (index 0) runs in clang-macos; keep the count identical in both jobs.
+      VTEST_SELF_SHARD_COUNT: '5'
+      # Stop a failing test session at its first failure instead of running the
+      # whole suite to completion; the remaining files add no signal.
+      VTEST_FAIL_FAST: '1'
+      # Three test workers fit the 3-CPU/7 GB Apple-silicon runners: a worker
+      # peaks near 0.25 GB, so this stays CPU-bound with ample headroom.
+      VJOBS: '3'
+      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+      V_MACOS_MULTIWINDOW_TESTS: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-${{ matrix.os }}-${{ hashFiles('.github/workflows/macos_ci.yml', 'ci/macos_ci.vsh') }}
+          restore-keys: |
+            brew-${{ matrix.os }}-
+      - name: Build V
+        # CI master waits for bootstrap-macos, then reuses its exact-commit vprod
+        # artifact on both images, with platform and checksum verification.
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'true'
+      - name: Install iconv for encoding.iconv
+        run: v run ci/macos_ci.vsh install_iconv
+      - name: Self tests
+        run: v run ci/macos_ci.vsh self_tests

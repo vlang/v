@@ -163,17 +163,17 @@ fn dump_windows_sokol_gfx_cflags(extra_vflags []string) ?string {
 	}
 	source_path := write_sokol_gfx_probe(test_root)
 	mut cmd := [
-		os.quoted_path(@VEXE),
+		@VEXE,
 		'-dump-c-flags',
 		'-',
 		'-os',
 		'windows',
 		'-o',
-		os.quoted_path(os.join_path(test_root, 'sokol_gfx_probe.exe')),
+		os.join_path(test_root, 'sokol_gfx_probe.exe'),
 	]
 	cmd << extra_vflags
-	cmd << os.quoted_path(source_path)
-	res := os.execute(cmd.join(' '))
+	cmd << source_path
+	res := os.exec(cmd)
 	if res.exit_code != 0 {
 		eprintln('> skipping Windows sokol cflag check: `${cmd.join(' ')}` failed with exit code ${res.exit_code}:\n${res.output}')
 		return none
@@ -194,15 +194,15 @@ fn generated_windows_c(extra_vflags []string, source string) ?string {
 	source_path := os.join_path(test_root, 'main.v')
 	os.write_file(source_path, source) or { panic(err) }
 	mut cmd := [
-		os.quoted_path(@VEXE),
+		@VEXE,
 		'-o',
 		'-',
 		'-os',
 		'windows',
 	]
 	cmd << extra_vflags
-	cmd << os.quoted_path(source_path)
-	res := os.execute(cmd.join(' '))
+	cmd << source_path
+	res := os.exec(cmd)
 	if res.exit_code != 0 {
 		eprintln('> skipping Windows sokol codegen check: `${cmd.join(' ')}` failed with exit code ${res.exit_code}:\n${res.output}')
 		return none
@@ -215,10 +215,10 @@ fn test_windows_sokol_backend_flags_are_exclusive_in_declaration() {
 	expected := [
 		'$if windows {',
 		'\t$if sokol_d3d11 ? {',
-		'\t\t#flag windows -DSOKOL_D3D11',
+		'\t\t#flag windows -DSOKOL_D3D11 -USOKOL_GLCORE -USOKOL_GLES3 -USOKOL_METAL -USOKOL_VULKAN -USOKOL_WGPU',
 		'\t\t#flag windows -ld3d11 -ldxgi',
 		'\t} $else {',
-		'\t\t#flag windows -DSOKOL_GLCORE',
+		'\t\t#flag windows -DSOKOL_GLCORE -USOKOL_D3D11 -USOKOL_GLES3 -USOKOL_METAL -USOKOL_VULKAN -USOKOL_WGPU',
 		'\t\t#flag windows -lopengl32',
 		'\t}',
 	].join('\n')
@@ -378,7 +378,11 @@ fn main() {
 	assert !c_source.contains('#define SOKOL_APP_IMPL'), c_source
 	assert !c_source.contains('#define SOKOL_GFX_IMPL'), c_source
 	assert !c_source.contains('#define SOKOL_IMPL'), c_source
-	assert c_source.contains('#include "sokol_v.post.h"'), c_source
+	post_path := os.join_path(@VEXEROOT, 'vlib', 'sokol', 'c', 'sokol_v_post').replace('\\', '/')
+	// Windows includes can combine native and forward path separators.
+	normalized_c_source := c_source.replace('\\', '/')
+	assert normalized_c_source.contains('#include "${post_path}.h"'), c_source
+	assert normalized_c_source.contains('#include "${post_path}.c"'), c_source
 	assert c_source.contains('v_sapp_read_rgba_pixels'), c_source
 	assert !c_source.contains('defined(_SAPP_WIN32)'), c_source
 	assert !c_source.contains('sokol.sapp screenshots are not supported with -d sokol_d3d11'), c_source

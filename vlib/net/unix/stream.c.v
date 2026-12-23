@@ -29,7 +29,7 @@ mut:
 	read_deadline  time.Time
 	read_timeout   time.Duration
 	write_timeout  time.Duration
-	is_blocking    bool
+	is_blocking    bool = true
 }
 
 // connect_stream returns a SOCK_STREAM connection for an unix domain socket on `socket_path`
@@ -43,11 +43,16 @@ pub fn connect_stream(socket_path string) !&StreamConn {
 
 	s.connect(socket_path)!
 
-	return &StreamConn{
+	mut c := &StreamConn{
 		sock:          s
 		read_timeout:  unix_default_read_timeout
 		write_timeout: unix_default_write_timeout
 	}
+	// The blocking / non-blocking mode is determined before the connection is established.
+	$if net_nonblocking_sockets ? {
+		c.is_blocking = false
+	}
+	return c
 }
 
 // addr returns the local address of the stream
@@ -74,13 +79,11 @@ pub fn (mut c StreamConn) write_ptr(b &u8, len int) !int {
 		eprintln('>>> StreamConn.write_ptr | c: ${ptr_str(c)} | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} | len: ${len}')
 	}
 	$if trace_unix ? {
-		eprintln(
-			'>>> StreamConn.write_ptr | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} len: ${len} |\n' +
+		eprintln('>>> StreamConn.write_ptr | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} len: ${len} |\n' +
 			unsafe { b.vstring_with_len(len) })
 	}
 	$if trace_unix_data_write ? {
-		eprintln(
-			'>>> StreamConn.write_ptr | data.len: ${len:6} | hex: ${unsafe { b.vbytes(len) }.hex()} | data: ' +
+		eprintln('>>> StreamConn.write_ptr | data.len: ${len:6} | hex: ${unsafe { b.vbytes(len) }.hex()} | data: ' +
 			unsafe { b.vstring_with_len(len) })
 	}
 	unsafe {
@@ -89,17 +92,13 @@ pub fn (mut c StreamConn) write_ptr(b &u8, len int) !int {
 		for total_sent < len {
 			ptr := ptr_base + total_sent
 			remaining := len - total_sent
-			mut sent := $if is_coroutine ? {
-				C.photon_send(c.sock.handle, ptr, remaining, net.msg_nosignal, c.write_timeout)
-			} $else {
-				C.send(c.sock.handle, ptr, remaining, net.msg_nosignal)
-			}
+			mut sent := C.send(c.sock.handle, ptr, remaining, net.msg_nosignal)
 			$if trace_unix_data_write ? {
 				eprintln('>>> UnixConn.write_ptr | data chunk, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x} => sent: ${sent:6}')
 			}
 			if sent < 0 {
 				code := net.error_code()
-				if code == int(net.error_ewouldblock) {
+				if code in [int(net.error_ewouldblock), int(net.error_eagain), C.EINTR] {
 					c.wait_for_write()!
 					continue
 				} else {
@@ -122,45 +121,33 @@ pub fn (mut c StreamConn) write_string(s string) !int {
 	return c.write_ptr(s.str, s.len)
 }
 
-// read_ptr attempts to write all data
+// read_ptr reads up to `len` bytes into `buf_ptr`. A set read deadline or timeout bounds the wait.
 pub fn (mut c StreamConn) read_ptr(buf_ptr &u8, len int) !int {
-	mut res := $if is_coroutine ? {
-		wrap_read_result(C.photon_recv(c.sock.handle, voidptr(buf_ptr), len, 0, c.read_timeout))!
-	} $else {
-		wrap_read_result(C.recv(c.sock.handle, voidptr(buf_ptr), len, 0))!
-	}
-	$if trace_unix ? {
-		eprintln('<<< StreamConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} len: ${len} | res: ${res}')
-	}
-	if res > 0 {
-		$if trace_unix_data_read ? {
-			eprintln(
-				'<<< StreamConn.read_ptr  | 1 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
-				unsafe { buf_ptr.vstring_with_len(res) })
-		}
-		return res
-	}
-	code := net.error_code()
-	if code == int(net.error_ewouldblock) {
+	// A blocking C.recv never returns early, so a set timeout or deadline has to be waited
+	// for first, as in StreamListener.accept and net.TcpConn.read_ptr. With both unset, the
+	// plain blocking recv is kept.
+	if deadline_set(c.read_deadline) || (c.read_timeout > 0 && c.read_timeout != infinite_timeout) {
 		c.wait_for_read()!
-		res = $if is_coroutine ? {
-			wrap_read_result(C.photon_recv(c.sock.handle, voidptr(buf_ptr), len, 0, c.read_timeout))!
-		} $else {
-			wrap_read_result(C.recv(c.sock.handle, voidptr(buf_ptr), len, 0))!
-		}
+	}
+	for {
+		mut res := wrap_read_result(C.recv(c.sock.handle, voidptr(buf_ptr), len, 0))!
 		$if trace_unix ? {
 			eprintln('<<< StreamConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} len: ${len} | res: ${res}')
 		}
-		$if trace_unix_data_read ? {
-			if res > 0 {
-				eprintln(
-					'<<< StreamConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
+		if res > 0 {
+			$if trace_unix_data_read ? {
+				eprintln('<<< StreamConn.read_ptr  | data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
 					unsafe { buf_ptr.vstring_with_len(res) })
 			}
+			return res
 		}
-		return net.socket_error(res)
-	} else {
+		code := net.error_code()
+		if code in [int(net.error_ewouldblock), int(net.error_eagain), C.EINTR] {
+			c.wait_for_read()!
+			continue
+		}
 		net.wrap_error(code)!
+		break
 	}
 	return error('none')
 }
@@ -170,22 +157,22 @@ pub fn (mut c StreamConn) read(mut buf []u8) !int {
 	return c.read_ptr(buf.data, buf.len)
 }
 
-// read_deadline returns the read deadline
+// read_deadline returns the current read deadline, or an error when it is unset.
 pub fn (mut c StreamConn) read_deadline() !time.Time {
-	if c.read_deadline.unix() == 0 {
+	if deadline_set(c.read_deadline) {
 		return c.read_deadline
 	}
 	return error('none')
 }
 
-// set_read_deadlien sets the read deadline
+// set_read_deadline sets the read deadline
 pub fn (mut c StreamConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
 
-// write_deadline returns the write deadline
+// write_deadline returns the current write deadline, or an error when it is unset.
 pub fn (mut c StreamConn) write_deadline() !time.Time {
-	if c.write_deadline.unix() == 0 {
+	if deadline_set(c.write_deadline) {
 		return c.write_deadline
 	}
 	return error('none')
@@ -222,7 +209,7 @@ pub fn (mut c StreamConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 
-// wait_for_read blocks until the socket is ready to write
+// wait_for_write blocks until the socket is ready to write
 @[inline]
 pub fn (mut c StreamConn) wait_for_write() ! {
 	return wait_for_write(c.sock.handle, c.write_deadline, c.write_timeout)
@@ -240,6 +227,7 @@ pub mut:
 mut:
 	accept_timeout  time.Duration
 	accept_deadline time.Time
+	is_blocking     bool = true
 }
 
 @[params]
@@ -278,11 +266,16 @@ pub fn listen_stream(socket_path string, options ListenOptions) !&StreamListener
 		'binding to ${socket_path} failed')!
 	net.socket_error_message(C.listen(s.handle, options.backlog),
 		'listening on ${socket_path} with maximum backlog pending queue of ${options.backlog}, failed')!
-	return &StreamListener{
+	mut l := &StreamListener{
 		sock:            s
 		accept_deadline: no_deadline
 		accept_timeout:  infinite_timeout
 	}
+	// The blocking / non-blocking mode is determined before the connection is established.
+	$if net_nonblocking_sockets ? {
+		l.is_blocking = false
+	}
+	return l
 }
 
 // accept accepts blocks until a new connection occurs
@@ -291,35 +284,39 @@ pub fn (mut l StreamListener) accept() !&StreamConn {
 		eprintln('    StreamListener.accept | l.sock.handle: ${l.sock.handle:6}')
 	}
 
-	mut new_handle := $if is_coroutine ? {
-		C.photon_accept(l.sock.handle, 0, 0, unix_default_read_timeout)
-	} $else {
-		C.accept(l.sock.handle, 0, 0)
-	}
-	if new_handle <= 0 {
+	// A blocking C.accept never returns early, so a set timeout or deadline has to be waited
+	// for first. With both unset, the plain blocking accept is kept.
+	if deadline_set(l.accept_deadline) || (l.accept_timeout > 0 && l.accept_timeout != infinite_timeout) {
 		l.wait_for_accept()!
-		new_handle = $if is_coroutine ? {
-			C.photon_accept(l.sock.handle, 0, 0, unix_default_read_timeout)
-		} $else {
-			C.accept(l.sock.handle, 0, 0)
+	}
+	mut new_handle := 0
+	for {
+		new_handle = C.accept(l.sock.handle, 0, 0)
+		if new_handle > 0 {
+			break
 		}
-		if new_handle == -1 || new_handle == 0 {
-			return error('accept failed')
+		code := net.error_code()
+		if code in [int(net.error_einprogress), int(net.error_ewouldblock), int(net.error_eagain),
+			C.EINTR] {
+			l.wait_for_accept()!
+			continue
 		}
+		return error('accept failed')
 	}
 
 	mut c := &StreamConn{
 		handle:        new_handle
 		read_timeout:  unix_default_read_timeout
 		write_timeout: unix_default_write_timeout
+		is_blocking:   l.is_blocking
 	}
 	c.sock = stream_socket_from_handle(c.handle)!
 	return c
 }
 
-// accept_deadline returns the deadline until a new client is accepted
+// accept_deadline returns the current accept deadline, or an error when it is unset.
 pub fn (l &StreamListener) accept_deadline() !time.Time {
-	if l.accept_deadline.unix() != 0 {
+	if deadline_set(l.accept_deadline) {
 		return l.accept_deadline
 	}
 	return error('no deadline')
@@ -365,7 +362,7 @@ pub fn (mut l StreamListener) unlink() ! {
 pub fn (mut l StreamListener) unlink_on_signal(signum os.Signal) ! {
 	os.signal_opt(.int, fn [mut l] (sign os.Signal) {
 		$if trace_unix ? {
-			eprintln('	StreamListener.unlink_on_signal received signal ${sign}; unlinking unix socket ${l.sock.socket_path}')
+			eprintln('\tStreamListener.unlink_on_signal received signal ${sign}; unlinking unix socket ${l.sock.socket_path}')
 		}
 		l.unlink() or {}
 		exit(1)
@@ -384,11 +381,7 @@ mut:
 }
 
 fn new_stream_socket(socket_path string) !StreamSocket {
-	handle := $if is_coroutine ? {
-		net.socket_error(C.photon_socket(i32(net.AddrFamily.unix), i32(net.SocketType.tcp), 0))!
-	} $else {
-		net.socket_error(C.socket(i32(net.AddrFamily.unix), i32(net.SocketType.tcp), 0))!
-	}
+	handle := net.new_socket_handle(.unix, .tcp, 0)!
 	mut s := StreamSocket{
 		handle:      handle
 		socket_path: socket_path
@@ -416,16 +409,17 @@ fn (mut s StreamSocket) select(test Select, timeout time.Duration) !bool {
 
 // set_option sets an option on the socket
 fn (mut s StreamSocket) set_option(level int, opt int, value int) ! {
-	net.socket_error(C.setsockopt(s.handle, level, opt, &value, sizeof(int)))!
+	v := i32(value) // C socket options are 4-byte `int`; pass i32 storage (sizeof 4)
+	net.socket_error(C.setsockopt(s.handle, level, opt, &v, sizeof(v)))!
 }
 
 // set_option_bool sets a boolean option on the socket
 pub fn (mut s StreamSocket) set_option_bool(opt net.SocketOption, value bool) ! {
 	if opt !in net.opts_can_set {
-		return net.err_option_not_settable
+		return error_with_code(net.err_option_not_settable.msg(), net.err_option_not_settable.code())
 	}
 	if opt !in net.opts_bool {
-		return net.err_option_wrong_type
+		return error_with_code(net.err_option_wrong_type.msg(), net.err_option_wrong_type.code())
 	}
 	x := int(value)
 	s.set_option(C.SOL_SOCKET, int(opt), x)!
@@ -449,24 +443,19 @@ fn (mut s StreamSocket) connect(socket_path string) ! {
 	alen := addr.len()
 
 	$if net_nonblocking_sockets ? {
-		res := $if is_coroutine ? {
-			C.photon_connect(s.handle, voidptr(&addr), alen, unix_default_read_timeout)
-		} $else {
-			C.connect(s.handle, voidptr(&addr), alen)
-		}
+		res := C.connect(s.handle, voidptr(&addr), alen)
 		if res == 0 {
 			return
 		}
 		ecode := net.error_code()
 
-		// no need to check for einprogress on nix
 		// On windows we expect res == -1 && net.error_code() == ewouldblock
 		$if windows {
 			if ecode == int(net.error_ewouldblock) {
 				// The socket is nonblocking and the connection cannot be completed
 				// immediately. Wait till the socket is ready to write
 				write_result := s.select(.write, connect_timeout)!
-				err := 0
+				err := i32(0) // SO_ERROR is a C `int`; i32 storage keeps &err int* and sizeof 4
 				len := sizeof(err)
 				// determine whether connect() completed successfully (SO_ERROR is zero)
 				xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &err, &len)
@@ -480,17 +469,28 @@ fn (mut s StreamSocket) connect(socket_path string) ! {
 					}
 					return
 				}
-				return net.err_timed_out
+				return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
+			}
+		} $else {
+			// On nix we expect einprogress (unix domain sockets may give eagain instead).
+			// Wait for writability, then SO_ERROR carries the final connect result.
+			if ecode in [int(net.error_einprogress), int(net.error_eagain), C.EINTR] {
+				write_result := s.select(.write, connect_timeout)!
+				if !write_result {
+					return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
+				}
+				err := i32(0) // SO_ERROR is a C `int`; i32 storage keeps &err int* and sizeof 4
+				len := sizeof(err)
+				xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &err, &len)
+				net.socket_error(xyz)!
+				net.wrap_error(err)!
+				return
 			}
 		}
 		net.wrap_error(ecode)!
 		return
 	} $else {
-		x := $if is_coroutine ? {
-			C.photon_connect(s.handle, voidptr(&addr), alen, unix_default_read_timeout)
-		} $else {
-			C.connect(s.handle, voidptr(&addr), alen)
-		}
+		x := C.connect(s.handle, voidptr(&addr), alen)
 		net.socket_error(x)!
 	}
 }

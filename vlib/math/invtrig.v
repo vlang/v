@@ -62,8 +62,7 @@ fn xatan(x f64) f64 {
 	xatan_q3 := 4.853903996359136964868e+02
 	xatan_q4 := 1.945506571482613964425e+02
 	mut z := x * x
-	z = z * ((((xatan_p0 * z + xatan_p1) * z + xatan_p2) * z + xatan_p3) * z + xatan_p4) / (
-		((((z + xatan_q0) * z + xatan_q1) * z + xatan_q2) * z + xatan_q3) * z + xatan_q4)
+	z = z * ((((xatan_p0 * z + xatan_p1) * z + xatan_p2) * z + xatan_p3) * z + xatan_p4) / (((((z + xatan_q0) * z + xatan_q1) * z + xatan_q2) * z + xatan_q3) * z + xatan_q4)
 	z = x * z + x
 	return z
 }
@@ -84,8 +83,8 @@ fn satan(x f64) f64 {
 // atan returns the arctangent, in radians, of x.
 //
 // special cases are:
-// atan(±0) = ±0
-// atan(±inf) = ±pi/2.0
+// - `atan(±0) = ±0`
+// - `atan(±inf) = ±pi/2.0`
 pub fn atan(x f64) f64 {
 	if x == 0 {
 		return x
@@ -101,23 +100,23 @@ pub fn atan(x f64) f64 {
 // of the return value.
 //
 // special cases are (in order):
-// atan2(y, nan) = nan
-// atan2(nan, x) = nan
-// atan2(+0, x>=0) = +0
-// atan2(-0, x>=0) = -0
-// atan2(+0, x<=-0) = +pi
-// atan2(-0, x<=-0) = -pi
-// atan2(y>0, 0) = +pi/2.0
-// atan2(y<0, 0) = -pi/2.0
-// atan2(+inf, +inf) = +pi/4
-// atan2(-inf, +inf) = -pi/4
-// atan2(+inf, -inf) = 3pi/4
-// atan2(-inf, -inf) = -3pi/4
-// atan2(y, +inf) = 0
-// atan2(y>0, -inf) = +pi
-// atan2(y<0, -inf) = -pi
-// atan2(+inf, x) = +pi/2.0
-// atan2(-inf, x) = -pi/2.0
+// - `atan2(y, nan) = nan`
+// - `atan2(nan, x) = nan`
+// - `atan2(+0, x>=0) = +0`
+// - `atan2(-0, x>=0) = -0`
+// - `atan2(+0, x<=-0) = +pi`
+// - `atan2(-0, x<=-0) = -pi`
+// - `atan2(y>0, 0) = +pi/2.0`
+// - `atan2(y<0, 0) = -pi/2.0`
+// - `atan2(+inf, +inf) = +pi/4`
+// - `atan2(-inf, +inf) = -pi/4`
+// - `atan2(+inf, -inf) = 3pi/4`
+// - `atan2(-inf, -inf) = -3pi/4`
+// - `atan2(y, +inf) = 0`
+// - `atan2(y>0, -inf) = +pi`
+// - `atan2(y<0, -inf) = -pi`
+// - `atan2(+inf, x) = +pi/2.0`
+// - `atan2(-inf, x) = -pi/2.0`
 pub fn atan2(y f64, x f64) f64 {
 	// special cases
 	if is_nan(y) || is_nan(x) {
@@ -150,10 +149,12 @@ pub fn atan2(y f64, x f64) f64 {
 	// Call atan and determine the quadrant.
 	q := atan(y / x)
 	if x < 0 {
-		if q <= 0 {
-			return q + pi
+		// y/x can underflow to signed zero. Select the branch from y,
+		// not a comparison with the rounded quotient, to retain the cut.
+		if signbit(y) {
+			return q - pi
 		}
-		return q - pi
+		return q + pi
 	}
 	return q
 }
@@ -168,8 +169,8 @@ Floating-point arcsine and arccosine.
 // asin returns the arcsine, in radians, of x.
 //
 // special cases are:
-// asin(±0) = ±0
-// asin(x) = nan if x < -1 or x > 1
+// - `asin(±0) = ±0`
+// - `asin(x) = nan if x < -1 or x > 1`
 pub fn asin(x_ f64) f64 {
 	mut x := x_
 	if x == 0.0 {

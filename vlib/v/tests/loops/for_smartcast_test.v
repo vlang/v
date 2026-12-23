@@ -40,7 +40,7 @@ mut:
 
 fn test_match_mut() {
 	mut f := Food(Eggs{'test'})
-	for mut f is Eggs {
+	for f is Eggs {
 		f.name = 'eggs'
 		assert f.name == 'eggs'
 		break
@@ -49,7 +49,7 @@ fn test_match_mut() {
 
 fn test_conditional_break() {
 	mut f := Food(Eggs{'test'})
-	for mut f is Eggs {
+	for f is Eggs {
 		f = Milk{'test'}
 	}
 	assert true
@@ -58,21 +58,19 @@ fn test_conditional_break() {
 type ReceiverExpr = ReceiverPar | int
 
 struct ReceiverPar {
-	expr ReceiverExpr
+	expr &ReceiverExpr
 }
 
 fn (mut expr ReceiverExpr) strip_par() ReceiverExpr {
-	for mut expr is ReceiverPar {
-		expr = expr.expr
+	for expr is ReceiverPar {
+		expr = *expr.expr
 	}
 	return expr
 }
 
 fn test_receiver_var_smartcast() {
-	mut expr := ReceiverExpr(ReceiverPar{
-		expr: ReceiverExpr(ReceiverPar{
-			expr: ReceiverExpr(1)
-		})
-	})
+	leaf := ReceiverExpr(1)
+	inner := ReceiverExpr(ReceiverPar{ expr: &leaf })
+	mut expr := ReceiverExpr(ReceiverPar{ expr: &inner })
 	assert expr.strip_par() == ReceiverExpr(1)
 }

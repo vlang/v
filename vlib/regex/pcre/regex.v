@@ -19,7 +19,7 @@ Features:
  - Character classes: \w, \W, \d, \D, \s, \S, \a, \A.
  - Hex escapes: \xHH, \XHHHH.
  - Alternation: '|'.
- - Character classes: [abc], [^abc], [a-z].
+ - Bracket classes: [abc], [^abc], [a-z], [\w.-], [\]] (literal closing bracket).
  - Anchors: '^' (start of string), '$' (end of string).
  - Word boundaries: '\b' (word boundary), '\B' (non-word boundary).
  - Inline Flags:
@@ -28,17 +28,21 @@ Features:
    - '(?s)' Dot-all (dot matches newline).
 
 Configuration:
- - `max_stack_depth`: Controls the dynamic growth limit of the backtracking stack.
+ - `max_stack_depth`: Controls the capacity of the backtracking stack.
     Default is 2048. Increase this value if you encounter complex patterns failing
     on deep recursions/backtracking, or decrease it to limit memory usage.
 
 Functions:
  - `compile(pattern) !Regex` -> Compiles a pattern into a Regex object.
  - `(r Regex) find(text) ?Match` -> Finds the first match in a string.
+ - `(r Regex) find_checked(text) !(Match, bool)` -> Finds the first match or returns `StackOverflowError` on stack exhaustion.
  - `(r Regex) find_all(text) []Match` -> Finds all non-overlapping matches.
+ - `(r Regex) find_all_checked(text) ![]Match` -> Finds all matches or returns `StackOverflowError`.
  - `(r Regex) find_from(text, start_index) ?Match` -> Finds the first match starting from a specific index.
+ - `(r Regex) find_from_checked(text, start_index) !(Match, bool)` -> Checked variant of `find_from`.
  - `(r Regex) replace(text, repl) string` -> Finds and replaces the first match.
  - `(r Regex) fullmatch(text string) ?Match` -> Match exact strings.
+ - `(r Regex) fullmatch_checked(text string) !(Match, bool)` -> Checked variant of `fullmatch`.
  - `(r Regex) group_by_name(m Match, name string) string` -> Get text of a named group.
 
 Key Architectural Features and Optimizations:
@@ -48,7 +52,7 @@ Key Architectural Features and Optimizations:
  - **Instruction merging**: Consecutive character matches are merged into string blocks.
  - **Bitmap lookups**: ASCII character classes use a 128-bit bitset for O(1) matching.
  - **NFA Virtual Machine**: Executes bytecode instructions to simulate pattern matching.
- - **Dynamic Stack Growth**: Automatically expands the backtracking stack to prevent false negatives.
+ - **Backtracking Stack**: Reserves room for loop positions in every frame.
  - **Zero-Allocation Search**: Reuses a pre-allocated Machine workspace for search operations.
  - **Anchored Optimization**: Patterns starting with '^' skip the scanning loop.
  - **Prefix Skipping**: Uses Boyer-Moore-like skipping for literal prefixes.
@@ -82,6 +86,7 @@ enum InstType as u8 {
 	assert_line_end   // Assert current position is end of a line (multiline mode).
 	assert_bound      // Assert word boundary (\b).
 	assert_nbound     // Assert non-word boundary (\B).
+	loop_check        // End a loop iteration: target_x if it consumed input, else target_y.
 }
 
 // Inst represents a single bytecode instruction.
@@ -95,9 +100,10 @@ mut:
 	target_x    int    // Primary jump/split target
 	target_y    int    // Backtrack target for .split
 	group_idx   int    // Capture group index for .save
-	char_class  []rune // Literal runes for character classes
+	char_class  []rune // Non-ASCII literals in a character class
 	bitmap      [4]u32 // 128-bit bitset for ASCII character classes
 	inverted    bool   // Negation flag for classes
+	non_ascii   bool   // Whether a class holds every non-ASCII rune (\W, \D, \S in [...])
 	ignore_case bool   // Case-insensitive flag
 	dot_all     bool   // Whether '.' matches '\n'
 }
@@ -106,12 +112,15 @@ mut:
 // To ensure thread safety, this is created per top-level API call.
 pub struct Machine {
 mut:
-	stack    []int // Backtracking stack stores: [capture_states..., string_ptr, next_pc]
-	captures []int // Flat array of [start, end] byte indices for groups
+	stack                  []int // Backtracking stack stores: [capture_states..., string_ptr, next_pc]
+	captures               []int // Flat array of [start, end] byte indices for groups
+	anchor_end             bool  // Accept a match only at the end of the text (used by fullmatch).
+	fail_on_stack_overflow bool  // Return StackOverflowError instead of backtracking on stack exhaustion.
 }
 
 // Regex is the compiled regular expression object.
 pub struct Regex {
+	loop_slots int // Positions saved at the start of loops whose body can match empty
 pub:
 	pattern      string         // The original regex string
 	prog         []Inst         // Compiled bytecode
@@ -131,6 +140,19 @@ pub:
 	start  int      // Starting byte index in the source string
 	end    int      // Ending byte index in the source string
 	groups []string // Sub-strings captured by groups
+}
+
+// StackOverflowError is returned by the `*_checked` matching methods when the
+// VM's backtracking stack reaches `max_stack_depth`.
+pub struct StackOverflowError {
+	Error
+pub:
+	max_stack_depth int
+}
+
+// msg returns the error description for a backtracking stack overflow.
+pub fn (e StackOverflowError) msg() string {
+	return 'pcre: backtracking stack exhausted (max_stack_depth=${e.max_stack_depth})'
 }
 
 // Internal structures for Compilation
@@ -178,6 +200,7 @@ mut:
 	group_capture_index int = -1
 	char_set            []rune
 	inverted            bool
+	non_ascii           bool
 	ignore_case         bool
 	multiline           bool
 	dot_all             bool
@@ -205,12 +228,10 @@ fn read_rune_at(str &u8, len int, index int) (rune, int) {
 			return rune(((b0 & 0x1F) << 6) | (u32(str[index + 1]) & 0x3F)), 2
 		}
 		if (b0 & 0xF0) == 0xE0 && index + 2 < len {
-			return rune(((b0 & 0x0F) << 12) | ((u32(str[index + 1]) & 0x3F) << 6) | (u32(str[
-				index + 2]) & 0x3F)), 3
+			return rune(((b0 & 0x0F) << 12) | ((u32(str[index + 1]) & 0x3F) << 6) | (u32(str[index + 2]) & 0x3F)), 3
 		}
 		if (b0 & 0xF8) == 0xF0 && index + 3 < len {
-			return rune(((b0 & 0x07) << 18) | ((u32(str[index + 1]) & 0x3F) << 12) | ((u32(str[
-				index + 2]) & 0x3F) << 6) | (u32(str[index + 3]) & 0x3F)), 4
+			return rune(((b0 & 0x07) << 18) | ((u32(str[index + 1]) & 0x3F) << 12) | ((u32(str[index + 2]) & 0x3F) << 6) | (u32(str[index + 3]) & 0x3F)), 4
 		}
 	}
 	return 0, 0
@@ -254,7 +275,8 @@ pub fn compile(pattern string) !Regex {
 
 	// Phase 2: Bytecode Emission
 	mut compiler := Compiler{
-		prog: []Inst{cap: 128}
+		prog:      []Inst{cap: 128}
+		slot_base: final_group_count * 2
 	}
 	compiler.emit_node(root)
 	compiler.emit(Inst{ typ: .match })
@@ -289,23 +311,37 @@ pub fn compile(pattern string) !Regex {
 		prefix_lit:      prefix
 		has_prefix:      has_prefix
 		anchored:        anchored
+		loop_slots:      compiler.loop_slots
 	}
 }
 
 // new_machine allocates a new VM state machine.
 // This isolates the runtime memory (stack/captures) from the compiled regex, allowing thread-safe usage.
 pub fn (r &Regex) new_machine() Machine {
-	// Pre-allocate enough space for stack and captures to avoid re-allocation in hot path
+	// The original stack admitted frames strictly below max_stack_depth.
+	// Preserve that count, reserving the extra loop positions in each frame.
+	group_slots := r.total_groups * 2
+	frame_size := group_slots + r.loop_slots + 2
+	mut frames := if r.max_stack_depth > 0 {
+		(r.max_stack_depth - 1) / (group_slots + 2)
+	} else {
+		0
+	}
+	if frames > max_int / frame_size {
+		frames = max_int / frame_size
+	}
 	return Machine{
-		stack:    []int{len: r.max_stack_depth}
-		captures: []int{len: r.total_groups * 2}
+		stack:    []int{len: frames * frame_size}
+		captures: []int{len: group_slots + r.loop_slots}
 	}
 }
 
 // Compiler holds the state for generating the bytecode instructions.
 struct Compiler {
 mut:
-	prog []Inst
+	prog       []Inst
+	slot_base  int // First capture index used for loop start positions
+	loop_slots int
 }
 
 // emit appends an instruction to the program and returns its index.
@@ -319,7 +355,7 @@ fn (mut c Compiler) emit(i Inst) int {
 fn (mut c Compiler) optimize() []Inst {
 	mut targets := map[int]bool{}
 	for inst in c.prog {
-		if inst.typ == .split || inst.typ == .jmp {
+		if inst.typ in [.split, .jmp, .loop_check] {
 			targets[inst.target_x] = true
 			targets[inst.target_y] = true
 		}
@@ -366,7 +402,7 @@ fn (mut c Compiler) optimize() []Inst {
 
 	// Fix jump offsets
 	for mut inst in new_prog {
-		if inst.typ == .split || inst.typ == .jmp {
+		if inst.typ in [.split, .jmp, .loop_check] {
 			inst.target_x = idx_map[inst.target_x] or { inst.target_x }
 			inst.target_y = idx_map[inst.target_y] or { inst.target_y }
 		}
@@ -378,7 +414,7 @@ fn (mut c Compiler) optimize() []Inst {
 // It populates the bitmap for O(1) ASCII matching and the slice for Unicode.
 fn (mut c Compiler) emit_class(node Node) {
 	mut bitmap := [4]u32{}
-	mut char_class := node.char_set.clone()
+	mut char_class := []rune{}
 	mut inverted := node.inverted
 
 	// Pre-compile common classes into the bitmap for O(1) lookups
@@ -442,6 +478,10 @@ fn (mut c Compiler) emit_class(node Node) {
 		}
 		.char_class {
 			for r in node.char_set {
+				if r >= 128 {
+					char_class << r
+					continue
+				}
 				set_bitmap(mut bitmap, r)
 				if node.ignore_case {
 					if r >= `a` && r <= `z` {
@@ -460,6 +500,7 @@ fn (mut c Compiler) emit_class(node Node) {
 		char_class:  char_class
 		bitmap:      bitmap
 		inverted:    inverted
+		non_ascii:   node.non_ascii
 		ignore_case: node.ignore_case
 	})
 }
@@ -473,8 +514,18 @@ fn (mut c Compiler) emit_node(node Node) {
 	if node.quant.max == -1 {
 		split_idx := c.emit(Inst{ typ: .split })
 		start_pc := c.prog.len
-		c.emit_logic(node)
-		c.emit(Inst{ typ: .jmp, target_x: split_idx })
+		if can_match_empty(node) {
+			// An iteration that matches the empty string ends the loop, as in Perl.
+			slot := c.slot_base + c.loop_slots
+			c.loop_slots++
+			c.emit(Inst{ typ: .save, group_idx: slot })
+			c.emit_logic(node)
+			check_idx := c.emit(Inst{ typ: .loop_check, group_idx: slot, target_x: split_idx })
+			c.prog[check_idx].target_y = c.prog.len
+		} else {
+			c.emit_logic(node)
+			c.emit(Inst{ typ: .jmp, target_x: split_idx })
+		}
 		if node.quant.greedy {
 			c.prog[split_idx].target_x = start_pc
 			c.prog[split_idx].target_y = c.prog.len
@@ -504,6 +555,16 @@ fn (mut c Compiler) emit_node(node Node) {
 				c.prog[idx].target_x = end_pc
 			}
 		}
+	}
+}
+
+// can_match_empty reports whether one repetition of node can match the empty string.
+fn can_match_empty(node Node) bool {
+	return match node.typ {
+		.group { node.nodes.all(it.quant.min == 0 || can_match_empty(it)) }
+		.alternation { node.alternatives.any(it.all(it.quant.min == 0 || can_match_empty(it))) }
+		.start_of_string, .end_of_string, .word_boundary, .non_word_boundary { true }
+		else { false }
 	}
 }
 
@@ -570,6 +631,88 @@ fn (mut c Compiler) emit_logic(node Node) {
 	}
 }
 
+// parse_hex_escape decodes the digits at pos of \xHH (two hex digits, a character)
+// or \XHHHH (four hex digits, a Unicode codepoint), and returns the position after them.
+fn parse_hex_escape(pattern string, pos int, esc rune) !(rune, int) {
+	digits := if esc == `x` { 2 } else { 4 }
+	if pos + digits > pattern.len {
+		return error('\\${esc} requires exactly ${digits} hex digits')
+	}
+	hex_str := pattern[pos..pos + digits]
+	val := strconv.parse_uint(hex_str, 16, 32) or {
+		return error('Invalid hex escape \\${esc}${hex_str}')
+	}
+	return rune(val), pos + digits
+}
+
+// in_class_escape reports whether the ASCII byte b belongs to \w, \d, \s, \a or \A.
+// \W, \D and \S give the same answer as their lower-case forms; the caller negates it.
+fn in_class_escape(esc rune, b u8) bool {
+	return match esc {
+		`w`, `W` { is_word_char(b) }
+		`d`, `D` { b >= `0` && b <= `9` }
+		`s`, `S` { b == ` ` || (b >= `\t` && b <= `\r`) }
+		`a` { b >= `a` && b <= `z` }
+		else { b >= `A` && b <= `Z` }
+	}
+}
+
+// read_class_atom reads one member of a bracket class at pos and returns it with the
+// position after it. A class escape (\w \W \d \D \s \S \a \A) adds its runes to class
+// and returns true as the third value. Other escapes stand for one rune.
+fn read_class_atom(pattern string, pos int, mut class Node) !(rune, int, bool) {
+	c, l := read_rune_at(pattern.str, pattern.len, pos)
+	if l <= 0 {
+		return error('Invalid UTF-8 in character class')
+	}
+	if c != `\\` {
+		return c, pos + l, false
+	}
+	if pos + 1 >= pattern.len {
+		return error('Unclosed character class')
+	}
+	esc, el := read_rune_at(pattern.str, pattern.len, pos + 1)
+	if el <= 0 {
+		return error('Invalid UTF-8 in character class')
+	}
+	next := pos + 1 + el
+	match esc {
+		`w`, `W`, `d`, `D`, `s`, `S`, `a`, `A` {
+			negated := esc in [`W`, `D`, `S`]
+			for r := rune(0); r < 128; r++ {
+				if in_class_escape(esc, u8(r)) != negated {
+					class.char_set << r
+				}
+			}
+			if negated {
+				// \W, \D and \S also match every non-ASCII rune
+				class.non_ascii = true
+			}
+			return 0, next, true
+		}
+		`n` {
+			return `\n`, next, false
+		}
+		`r` {
+			return `\r`, next, false
+		}
+		`t` {
+			return `\t`, next, false
+		}
+		`b` {
+			// inside a class \b is a backspace, as in PCRE
+			return rune(0x08), next, false
+		}
+		`x`, `X` {
+			val, after := parse_hex_escape(pattern, next, esc)!
+			return val, after, false
+		}
+		else {
+			return esc, next, false
+		}
+	}
+}
+
 // parse_nodes implements a recursive descent parser to construct the AST from the pattern string.
 fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_start int, passed_flags Flags, mut group_map map[string]int) !([]Node, int, int) {
 	mut pos := pos_start
@@ -629,6 +772,10 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 			}
 			`*`, `+`, `?`, `{` {
 				return error('Quantifier must follow a token')
+			}
+			`)` {
+				// only reached when no group is open: an open group stops at its terminator above
+				return error('Unmatched closing parenthesis')
 			}
 			`(` {
 				pos += char_len
@@ -709,34 +856,45 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 			}
 			`[` {
 				pos += char_len
-				end := pattern.index_after(']', pos) or { -1 }
-				if end == -1 {
-					return error('Unclosed character class')
+				inv := pos < pattern.len && pattern[pos] == `^`
+				if inv {
+					pos++
 				}
-				content := pattern[pos..end]
-				pos = end + 1
-				inv := content.len > 0 && content[0] == `^`
-				mut set := []rune{}
-				mut i := if inv { 1 } else { 0 }
-				for i < content.len {
-					c, l := read_rune_at(content.str, content.len, i)
-					if i + l + 1 < content.len && content[i + l] == `-` {
-						ec, el := read_rune_at(content.str, content.len, i + l + 1)
-						for r := c; r <= ec; r++ {
-							set << r
-						}
-						i += l + 1 + el
-					} else {
-						set << c
-						i += l
-					}
-				}
-				parsed_nodes << Node{
+				mut class := Node{
 					typ:         .char_class
-					char_set:    set
 					inverted:    inv
 					ignore_case: current_flags.ignore_case
 				}
+				for {
+					if pos >= pattern.len {
+						return error('Unclosed character class')
+					}
+					if pattern[pos] == `]` {
+						pos++
+						break
+					}
+					c, next, is_class := read_class_atom(pattern, pos, mut class)!
+					pos = next
+					if is_class {
+						continue
+					}
+					if pos + 1 < pattern.len && pattern[pos] == `-` && pattern[pos + 1] != `]` {
+						ec, after, end_is_class := read_class_atom(pattern, pos + 1, mut class)!
+						pos = after
+						if end_is_class {
+							// a class escape cannot end a range, so '-' is literal
+							class.char_set << c
+							class.char_set << `-`
+							continue
+						}
+						for r := c; r <= ec; r++ {
+							class.char_set << r
+						}
+						continue
+					}
+					class.char_set << c
+				}
+				parsed_nodes << class
 			}
 			`\\` {
 				pos += char_len
@@ -817,35 +975,12 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 							typ: .uppercase_char
 						}
 					}
-					`x` {
-						// \xHH - two hex digits decode to a character
-						if pos + 2 > pattern.len {
-							return error('\\x requires exactly 2 hex digits')
-						}
-						hex_str := pattern[pos..pos + 2]
-						val := strconv.parse_uint(hex_str, 16, 32) or {
-							return error('Invalid hex escape \\x${hex_str}')
-						}
-						pos += 2
+					`x`, `X` {
+						val, next := parse_hex_escape(pattern, pos, esc)!
+						pos = next
 						parsed_nodes << Node{
 							typ:         .chr
-							chr:         rune(val)
-							ignore_case: current_flags.ignore_case
-						}
-					}
-					`X` {
-						// \XHHHH - four hex digits decode to a Unicode codepoint
-						if pos + 4 > pattern.len {
-							return error('\\X requires exactly 4 hex digits')
-						}
-						hex_str := pattern[pos..pos + 4]
-						val := strconv.parse_uint(hex_str, 16, 32) or {
-							return error('Invalid hex escape \\X${hex_str}')
-						}
-						pos += 4
-						parsed_nodes << Node{
-							typ:         .chr
-							chr:         rune(val)
+							chr:         val
 							ignore_case: current_flags.ignore_case
 						}
 					}
@@ -916,6 +1051,9 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 		current_sequence << parsed_nodes
 	}
 
+	if terminator == `)` {
+		return error('Missing closing parenthesis')
+	}
 	if alternatives.len > 0 {
 		if current_sequence.len == 0 {
 			return error('Empty alternative at end of pattern')
@@ -941,7 +1079,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 // vm_match executes the bytecode against the input string using the provided Machine state.
 // OPTIMIZATION: Uses raw pointers for instruction and stack access to bypass bounds checking.
 @[direct_array_access]
-fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
+fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) !(Match, bool) {
 	unsafe {
 		// Optimization: Cast voidptr to typed pointer for direct indexing
 		mut cap_ptr := &int(m.captures.data)
@@ -955,7 +1093,7 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 		mut sp := start_pos // String Pointer Index
 		mut stack_ptr := 0 // Stack Pointer Offset
 
-		cap_size := r.total_groups * 2
+		cap_size := r.total_groups * 2 + r.loop_slots
 		frame_size := cap_size + 2 // [captures..., saved_sp, saved_pc]
 
 		// Raw pointers for hot path access
@@ -966,8 +1104,8 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 		str_len := text.len
 
 		// Cache stack data pointer (cast to typed pointer)
-		mut stack_data := &int(m.stack.data)
-		mut stack_max := m.stack.len
+		stack_data := &int(m.stack.data)
+		stack_max := m.stack.len
 
 		for {
 			// Check if we walked off the program (should be caught by match inst)
@@ -975,6 +1113,11 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 
 			match inst_ptr.typ {
 				.match {
+					// A full match backtracks into the other paths when it ends early, so
+					// `a|ab` matches all of `ab`.
+					if m.anchor_end && sp != str_len {
+						goto backtrack
+					}
 					// Only allocate result strings on successful match
 					mut s_groups := []string{cap: r.total_groups}
 					for i := 0; i < r.total_groups; i++ {
@@ -986,7 +1129,7 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 						start:  start_pos
 						end:    sp
 						groups: s_groups
-					}
+					}, true
 				}
 				.char {
 					if sp >= str_len {
@@ -1070,11 +1213,18 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 						}
 					} else {
 						rn, l := read_rune_at(str_ptr, str_len, sp)
+						if l <= 0 {
+							goto backtrack
+						}
 						cl = l
-						for cr in inst_ptr.char_class {
-							if cr == rn {
-								matched = true
-								break
+						if inst_ptr.non_ascii {
+							matched = true
+						} else {
+							for cr in inst_ptr.char_class {
+								if cr == rn {
+									matched = true
+									break
+								}
 							}
 						}
 					}
@@ -1103,14 +1253,13 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 					inst_ptr++
 				}
 				.split {
-					if stack_ptr + frame_size >= stack_max {
-						new_size := stack_max * 2
-						if new_size > r.max_stack_depth {
-							goto backtrack
+					if stack_max - stack_ptr < frame_size {
+						if m.fail_on_stack_overflow {
+							return StackOverflowError{
+								max_stack_depth: r.max_stack_depth
+							}
 						}
-						m.stack.grow_len(new_size)
-						stack_data = &int(m.stack.data) // Pointer might change on realloc
-						stack_max = new_size
+						goto backtrack
 					}
 
 					// Optimization: Unrolled stack push
@@ -1129,6 +1278,13 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 				}
 				.jmp {
 					inst_ptr = &prog_start[inst_ptr.target_x]
+				}
+				.loop_check {
+					if sp != cap_ptr[inst_ptr.group_idx] {
+						inst_ptr = &prog_start[inst_ptr.target_x]
+					} else {
+						inst_ptr = &prog_start[inst_ptr.target_y]
+					}
 				}
 				.assert_start {
 					if sp == 0 {
@@ -1174,7 +1330,7 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 
 			backtrack:
 			if stack_ptr <= 0 {
-				return none
+				return Match{}, false
 			}
 
 			stack_ptr -= frame_size
@@ -1190,7 +1346,7 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 			inst_ptr = &prog_start[stack_data[stack_offset + cap_size + 1]]
 		}
 	}
-	return none
+	return Match{}, false
 }
 
 /******************************************************************************
@@ -1200,17 +1356,42 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 ******************************************************************************/
 
 // find returns the first match of the regex in text.
+// Preserves legacy backtracking behavior on stack exhaustion;
+// use `find_checked` to fail closed with `StackOverflowError`.
 pub fn (r &Regex) find(text string) ?Match {
 	return r.find_from(text, 0)
 }
 
+// find_checked returns the first match of the regex in text, along with whether a match was found.
+// Returns `StackOverflowError` if the backtracking stack reaches `max_stack_depth`.
+pub fn (r &Regex) find_checked(text string) !(Match, bool) {
+	return r.find_from_checked(text, 0)
+}
+
 // find_from returns the first match starting from start_index.
 // Optimized with fast prefix skipping and anchor checks.
+// Preserves legacy backtracking behavior on stack exhaustion;
+// use `find_from_checked` to fail closed with `StackOverflowError`.
 pub fn (r &Regex) find_from(text string, start_index int) ?Match {
-	if start_index < 0 || start_index > text.len {
+	res, matched := r.find_from_internal(text, start_index, false) or { return none }
+	if !matched {
 		return none
 	}
+	return res
+}
+
+// find_from_checked returns the first match starting from start_index, along with whether a match was found.
+// Returns `StackOverflowError` if the backtracking stack reaches `max_stack_depth`.
+pub fn (r &Regex) find_from_checked(text string, start_index int) !(Match, bool) {
+	return r.find_from_internal(text, start_index, true)
+}
+
+fn (r &Regex) find_from_internal(text string, start_index int, fail_on_overflow bool) !(Match, bool) {
+	if start_index < 0 || start_index > text.len {
+		return Match{}, false
+	}
 	mut m := r.new_machine()
+	m.fail_on_stack_overflow = fail_on_overflow
 
 	// Optimization: Anchored pattern (^) only checks the start
 	if r.anchored {
@@ -1228,12 +1409,13 @@ pub fn (r &Regex) find_from(text string, start_index int) ?Match {
 	if r.has_prefix {
 		mut i := text.index_after(r.prefix_lit, start_index) or { -1 }
 		for i != -1 {
-			if res := r.vm_match(text, i, mut m) {
-				return res
+			res, matched := r.vm_match(text, i, mut m)!
+			if matched {
+				return res, true
 			}
 			i = text.index_after(r.prefix_lit, i + 1) or { -1 }
 		}
-		return none
+		return Match{}, false
 	}
 
 	for i := start_index; i <= text.len; i++ {
@@ -1242,24 +1424,39 @@ pub fn (r &Regex) find_from(text string, start_index int) ?Match {
 		if i > 0 && i < text.len && (text[i] & 0xC0) == 0x80 {
 			continue
 		}
-		if res := r.vm_match(text, i, mut m) {
-			return res
+		res, matched := r.vm_match(text, i, mut m)!
+		if matched {
+			return res, true
 		}
 	}
-	return none
+	return Match{}, false
 }
 
 // find_all returns all non-overlapping matches in text.
+// Preserves legacy backtracking behavior on stack exhaustion;
+// use `find_all_checked` to fail closed with `StackOverflowError`.
 pub fn (r &Regex) find_all(text string) []Match {
+	return r.find_all_internal(text, false) or { return []Match{} }
+}
+
+// find_all_checked returns all non-overlapping matches in text.
+// Returns `StackOverflowError` if the backtracking stack reaches `max_stack_depth`.
+pub fn (r &Regex) find_all_checked(text string) ![]Match {
+	return r.find_all_internal(text, true)
+}
+
+fn (r &Regex) find_all_internal(text string, fail_on_overflow bool) ![]Match {
 	mut matches := []Match{}
 	mut m := r.new_machine()
+	m.fail_on_stack_overflow = fail_on_overflow
 	mut i := 0
 	for i <= text.len {
 		if i > 0 && i < text.len && (text[i] & 0xC0) == 0x80 {
 			i++
 			continue
 		}
-		if res := r.vm_match(text, i, mut m) {
+		res, matched := r.vm_match(text, i, mut m)!
+		if matched {
 			matches << res
 			if res.end > i {
 				i = res.end
@@ -1301,14 +1498,25 @@ pub fn (r &Regex) replace(text string, repl string) string {
 }
 
 // fullmatch returns a Match only if the pattern matches the entire text.
+// Preserves legacy backtracking behavior on stack exhaustion;
+// use `fullmatch_checked` to fail closed with `StackOverflowError`.
 pub fn (r &Regex) fullmatch(text string) ?Match {
 	mut m := r.new_machine()
-	if res := r.vm_match(text, 0, mut m) {
-		if res.end == text.len {
-			return res
-		}
+	m.anchor_end = true
+	res, matched := r.vm_match(text, 0, mut m) or { return none }
+	if !matched {
+		return none
 	}
-	return none
+	return res
+}
+
+// fullmatch_checked returns a Match only if the pattern matches the entire text, along with whether a match was found.
+// Returns `StackOverflowError` if the backtracking stack reaches `max_stack_depth`.
+pub fn (r &Regex) fullmatch_checked(text string) !(Match, bool) {
+	mut m := r.new_machine()
+	m.anchor_end = true
+	m.fail_on_stack_overflow = true
+	return r.vm_match(text, 0, mut m)
 }
 
 // group_by_name retrieves text captured by a named group.

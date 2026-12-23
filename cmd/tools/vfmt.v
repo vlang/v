@@ -7,37 +7,68 @@ import os
 import os.cmdline
 import rand
 import term
-import v.ast
-import v.pref
-import v.fmt
 import v.util
+import v.vmod
 import v.util.diff
-import v.parser
-import v.help
+import v.util.vflags
+import v.errors as compiler_errors
+import v.flat
+import v.gen.v as compiler_fmt
+import v.parser as compiler_parser
+import v.pref as compiler_pref
 
 struct FormatOptions {
-	is_l             bool
-	is_c             bool // Note: This refers to the '-c' fmt flag, NOT the C backend
-	is_w             bool
-	is_diff          bool
-	is_verbose       bool
-	is_debug         bool
-	is_noerror       bool
-	is_verify        bool // exit(1) if the file is not vfmt'ed
-	is_worker        bool // true *only* in the worker processes. Note: workers can crash.
-	is_backup        bool // make a `file.v.bak` copy *before* overwriting a `file.v` in place with `-w`
-	in_process       bool // do not fork a worker process; potentially faster, but more prone to crashes for invalid files
-	is_new_int       bool // Forcefully cast the `int` type in @[translated] modules or in the definition of `C.func` to the `i32` type.
-	no_migrate_json2 bool // opt out of the default rewrite of deprecated `json` usage to `json2` (`-no-migrate-json2`)
+	is_l                bool
+	is_c                bool // Note: This refers to the '-c' fmt flag, NOT the C backend
+	is_w                bool
+	is_diff             bool
+	is_verbose          bool
+	is_debug            bool
+	is_noerror          bool
+	is_verify           bool     // exit(1) if the file is not vfmt'ed
+	is_worker           bool     // true *only* in the worker processes. Note: workers can crash.
+	is_backup           bool     // make a `file.v.bak` copy *before* overwriting a `file.v` in place with `-w`
+	in_process          bool     // do not fork a worker process; potentially faster, but more prone to crashes for invalid files
+	is_new_int          bool     // rewrite int to i32 in translated modules and C declarations
+	no_migrate_json2    bool     // opt out of the default rewrite of removed `json` usage to `json2` (`-no-migrate-json2`)
+	module_search_paths []string // the expanded `-path` roots, where the compiler also looks for imported modules
+	backend             string = 'c'
 mut:
-	diff_cmd string // filled in when -diff or -verify is passed
+	diff_cmd           string // filled in when -diff or -verify is passed
+	parser_preferences ?&compiler_pref.Preferences
 }
 
 const formatted_file_token = '\@\@\@' + 'FORMATTED_FILE: '
 const vtmp_folder = os.vtmp_dir()
 const term_colors = term.can_show_color_on_stderr()
-const vfmt_only_flags = ['-backup', '-c', '-diff', '-inprocess', '-l', '-new_int',
-	'-no-migrate-json2', '-noerror', '-verbose', '--verbose', '-verify', '-w']
+
+fn formatter_backend(args []string) !string {
+	mut backend := 'c'
+	for i, arg in args {
+		requested := if arg in ['-b', '-backend'] && i + 1 < args.len {
+			args[i + 1]
+		} else if arg.starts_with('-b=') || arg.starts_with('-backend=') {
+			arg.all_after('=')
+		} else {
+			continue
+		}
+		backend = match requested {
+			'c', 'fastc', 'wasm' {
+				requested
+			}
+			'js', 'js_node', 'js_browser', 'js_freestanding' {
+				'js'
+			}
+			'native', 'go', 'arm64', 'eval' {
+				'c'
+			}
+			else {
+				return error('Unknown V backend: ${requested}\nValid -backend choices are: c, fastc, go, js, js_node, js_browser, js_freestanding, native, arm64, eval, wasm')
+			}
+		}
+	}
+	return backend
+}
 
 fn main() {
 	// if os.getenv('VFMT_ENABLE') == '' {
@@ -45,27 +76,36 @@ fn main() {
 	// exit(1)
 	// }
 	toolexe := os.executable()
-	util.set_vroot_folder(os.dir(os.dir(os.dir(toolexe))))
-	args := util.join_env_vflags_and_os_args()
+	util.set_vroot_folder(os.dir(os.dir(os.dir(toolexe.clone()))))
+	args := vflags.join_env_vflags_and_os_args()
+	backend := formatter_backend(args) or {
+		eprintln(err.msg())
+		exit(1)
+	}
 	mut foptions := FormatOptions{
-		is_c:             '-c' in args
-		is_l:             '-l' in args
-		is_w:             '-w' in args
-		is_diff:          '-diff' in args
-		is_verbose:       '-verbose' in args || '--verbose' in args
-		is_worker:        '-worker' in args
-		is_debug:         '-debug' in args
-		is_noerror:       '-noerror' in args
-		is_verify:        '-verify' in args
-		is_backup:        '-backup' in args
-		in_process:       '-inprocess' in args
-		is_new_int:       '-new_int' in args
-		no_migrate_json2: '-no-migrate-json2' in args
+		is_c:                '-c' in args
+		is_l:                '-l' in args
+		is_w:                '-w' in args
+		is_diff:             '-diff' in args
+		is_verbose:          '-verbose' in args || '--verbose' in args
+		is_worker:           '-worker' in args
+		is_debug:            '-debug' in args
+		is_noerror:          '-noerror' in args
+		is_verify:           '-verify' in args
+		is_backup:           '-backup' in args
+		in_process:          '-inprocess' in args
+		is_new_int:          '-new_int' in args
+		no_migrate_json2:    '-no-migrate-json2' in args
+		module_search_paths: compiler_pref.expand_module_search_paths(cmdline.option(args,
+			'-path', ''), os.dir(os.getenv('VEXE')))
+		backend:             backend
 	}
 	if term_colors {
 		os.setenv('VCOLORS', 'always', true)
 	}
-	foptions.vlog('vfmt foptions: ${foptions}')
+	if foptions.is_verbose {
+		eprintln('vfmt foptions: ${foptions}')
+	}
 	if foptions.is_worker {
 		// -worker should be added by a parent vfmt process.
 		// We launch a sub process for each file because
@@ -84,7 +124,7 @@ fn main() {
 		eprintln('vfmt possible_files: ' + possible_files.str())
 	}
 	if '-help' in args || '--help' in args {
-		help.print_and_exit('fmt')
+		print_vfmt_help_and_exit()
 	}
 	files := util.find_all_v_files(possible_files) or {
 		verror(err.msg())
@@ -95,38 +135,48 @@ fn main() {
 		exit(0)
 	}
 	if files.len == 0 {
-		help.print_and_exit('fmt')
+		print_vfmt_help_and_exit()
 	}
+	verify_in_process := foptions.in_process && foptions.is_verify
+	list_in_process := foptions.in_process && foptions.is_l
 	mut cli_args_no_files := []string{}
-	for idx, a in os.args {
-		if idx == 0 {
-			cli_args_no_files << os.quoted_path(a)
-			continue
-		}
-		if a !in files {
-			cli_args_no_files << a
+	if verify_in_process || list_in_process {
+		foptions.parser_preferences = new_formatter_preferences(false)
+	} else {
+		for idx, a in os.args {
+			if idx == 0 || a !in files {
+				cli_args_no_files << a
+			}
 		}
 	}
 	mut errors := 0
 	mut has_internal_error := false
-	mut prefs := setup_preferences(args)
 	for file in files {
 		fpath := os.real_path(file)
-		if foptions.is_verify && foptions.in_process {
+		if verify_in_process {
 			// For a small amount of files, it is faster to process
 			// everything directly in the same process, single threaded,
 			// when vfmt is compiled with `-gc none`:
-			if !foptions.verify_file(prefs, fpath) {
+			if !foptions.verify_file(fpath) {
 				println("${file} is not vfmt'ed")
 				errors++
 			}
 			continue
 		}
+		if list_in_process {
+			// `v test-fmt` checks that every file can be formatted this way, many files per
+			// process, without starting a worker for each.
+			if !foptions.list_file_in_process(fpath) {
+				errors++
+			}
+			continue
+		}
 		mut worker_command_array := cli_args_no_files.clone()
-		worker_command_array << ['-worker', util.quote_path(fpath)]
-		worker_cmd := worker_command_array.join(' ')
-		foptions.vlog('vfmt worker_cmd: ${worker_cmd}')
-		worker_result := os.execute(worker_cmd)
+		worker_command_array << ['-worker', fpath.clone()]
+		if foptions.is_verbose {
+			eprintln('vfmt worker_cmd: ${worker_command_array.join(' ')}')
+		}
+		worker_result := os.exec(worker_command_array)
 		// Guard against a possibly crashing worker process.
 		if worker_result.exit_code != 0 {
 			eprintln(worker_result.output)
@@ -172,67 +222,177 @@ fn main() {
 	exit(0)
 }
 
-fn (foptions &FormatOptions) verify_file(prefs &pref.Preferences, fpath string) bool {
-	fcontent := foptions.formated_content_from_file(prefs, fpath) or { return false }
+fn (foptions &FormatOptions) verify_file(fpath string) bool {
 	content := os.read_file(fpath) or { return false }
-	return fcontent == content
+	fcontent := foptions.formatted_content_from_file(fpath, false, content.clone()) or { return false }
+	return formatted_text_matches(content, fcontent)
 }
 
-fn setup_preferences(args []string) &pref.Preferences {
-	mut prefs, _ := pref.parse_args_and_show_errors(['fmt'], vfmt_args_for_preferences(args), false)
-	prefs.is_fmt = true
-	prefs.skip_warnings = true
-	return prefs
+fn formatted_text_matches(content string, formatted string) bool {
+	return content == formatted || content.replace('\r\n', '\n') == formatted.replace('\r\n', '\n')
 }
 
-fn vfmt_args_for_preferences(args []string) []string {
-	mut res := []string{}
-	for i := 1; i < args.len; i++ {
-		arg := args[i]
-		if arg == '-worker' {
-			i++
-			continue
-		}
-		if arg in vfmt_only_flags {
-			continue
-		}
-		res << arg
+// list_file_in_process formats `fpath` like a `-l` worker does, and reports whether that
+// succeeded; a file that formats differently is listed as needing formatting.
+fn (foptions &FormatOptions) list_file_in_process(fpath string) bool {
+	if fpath.contains('_vfmt_off') {
+		return true
 	}
-	return res
-}
-
-fn setup_preferences_and_table(args []string) (&pref.Preferences, &ast.Table) {
-	return setup_preferences(args), ast.new_table()
-}
-
-fn (foptions &FormatOptions) vlog(msg string) {
-	if foptions.is_verbose {
-		eprintln(msg)
+	content := os.read_file(fpath) or {
+		eprintln('File ${fpath} could not be read')
+		return false
 	}
+	formatted := foptions.formatted_content_from_file(fpath.clone(), true, content.clone()) or {
+		return false
+	}
+	if !formatted_text_matches(content, formatted) {
+		eprintln('File needs formatting: ${fpath}')
+	}
+	return true
 }
 
-// should_migrate_json2 reports whether the deprecated `json`->`json2` migration should run
-// for `file`. It is on by default, but skipped for tests (`_test.v`) and vfmt fixtures
-// (`.vv`) — which legitimately exercise the legacy module — and when `-no-migrate-json2` is
-// passed.
 fn (foptions &FormatOptions) should_migrate_json2(file string) bool {
 	if foptions.no_migrate_json2 {
 		return false
 	}
-	return !file.ends_with('_test.v') && !file.ends_with('.vv')
+	// `.vv` files are fixtures (formatter and compiler test inputs) whose legacy
+	// source is the point; tests are migrated like any other code.
+	return !file.ends_with('.vv')
 }
 
-fn (foptions &FormatOptions) formated_content_from_file(prefs &pref.Preferences, file string) !string {
-	mut table := ast.new_table()
-	file_ast := parser.parse_file(file, mut table, .parse_comments, prefs)
-	if file_ast.errors.len > 0 {
+fn imports_json(a &flat.FlatAst) bool {
+	return a.nodes.any(it.kind == .import_decl && it.value == 'json')
+}
+
+// resolves_project_json_module reports whether `import json` in `file` resolves to
+// an existing module. vlib has no `json` module anymore, so such a module belongs
+// to the project (beside the file, in a parent directory, or in a module root).
+// The compiler keeps using it, so its calls must not be rewritten to `json2`.
+fn (foptions &FormatOptions) resolves_project_json_module(file string) bool {
+	mut lookup := &compiler_pref.Preferences{
+		vroot: os.dir(os.getenv('VEXE'))
+	}
+	if foptions.module_search_paths.len > 0 {
+		// `-path` replaces vlib and ~/.vmodules as the module roots, but the compiler
+		// still looks beside the importing file and in its parent directories first
+		// (`resolve_local_or_project_module_path` and `resolve_ancestor_module_path`
+		// in v.driver); `pref.get_module_path` is only its last fallback.
+		// Like `module_dir_belongs_to_other_project`, a parent directory's `json` only
+		// counts when it belongs to the importer's project, or declares `json` itself.
+		mut roots := foptions.module_search_paths.clone()
+		importer_vmod_root := util.nearest_vmod_root(file.clone()) or { '' }
+		for dir in importer_and_parent_dirs(file) {
+			if json_dir_belongs_to_importer(os.join_path(dir, 'json'), importer_vmod_root) {
+				roots << dir
+			}
+		}
+		lookup.module_search_paths = roots
+	}
+	return lookup.get_module_path('json', file) != ''
+}
+
+// json_dir_belongs_to_importer reports whether a `json` directory in a parent folder
+// is the module an import of the importer (in the project at `importer_vmod_root`)
+// resolves to: it is inside that project, or its own `v.mod` declares `json`.
+fn json_dir_belongs_to_importer(candidate string, importer_vmod_root string) bool {
+	if importer_vmod_root.len == 0 {
+		return true
+	}
+	real_candidate := os.real_path(candidate).replace('\\', '/')
+	real_importer := os.real_path(importer_vmod_root).replace('\\', '/')
+	if real_candidate == real_importer || real_candidate.starts_with(real_importer + '/') {
+		return true
+	}
+	root := util.nearest_vmod_root(candidate) or { return false }
+	manifest := vmod.from_file(os.join_path_single(root, 'v.mod')) or { return false }
+	return manifest.name == 'json'
+}
+
+// importer_and_parent_dirs lists the directory of `file` and its parents, up to a
+// directory with a module search stop marker.
+fn importer_and_parent_dirs(file string) []string {
+	mut dirs := []string{}
+	mut dir := os.dir(os.real_path(file))
+	for {
+		dirs << dir.clone()
+		if compiler_pref.is_module_search_stop_dir(dir.clone()) {
+			break
+		}
+		parent := os.dir(dir.clone())
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return dirs
+}
+
+fn (foptions &FormatOptions) formatted_content_from_file(file string, report_diagnostics bool, source ?string) !string {
+	return foptions.formatted_content_with_imports_from(file, report_diagnostics, file.clone(), source)
+}
+
+fn new_formatter_preferences(migrate_json2 bool) &compiler_pref.Preferences {
+	mut prefs := compiler_pref.new_preferences()
+	prefs.is_fmt = true
+	prefs.migrate_json2 = migrate_json2
+	prefs.preserve_comptime_conditionals = true
+	prefs.supports_inline_asm = true
+	return prefs
+}
+
+// formatted_content_with_imports_from formats `file`, resolving its imports as if it
+// were `import_file`: stdin is staged in a temporary folder, but its imports belong
+// to the caller's working directory.
+fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, report_diagnostics bool, import_file string, source ?string) !string {
+	if foptions.is_verbose {
+		eprintln('vfmt running v.gen.v over file: ${file}')
+	}
+	migrate_json2 := foptions.should_migrate_json2(file.clone())
+	prefs := if base := foptions.parser_preferences {
+		&compiler_pref.Preferences{
+			...*base
+			migrate_json2: migrate_json2
+		}
+	} else {
+		new_formatter_preferences(migrate_json2)
+	}
+	mut p := compiler_parser.Parser.new(prefs)
+	if content := source {
+		p.preload_source(file.clone(), content)
+	}
+	mut a := p.parse_file(file)
+	if a.formatter_migrate_json2 && imports_json(a)
+		&& foptions.resolves_project_json_module(import_file) {
+		a.formatter_migrate_json2 = false
+	}
+	if report_compiler_parser_diagnostics(p.diagnostics, a, report_diagnostics) {
 		return error('the file contains parser errors')
 	}
-	table.new_int = foptions.is_new_int
-	formated_content := fmt.fmt(file_ast, mut table, prefs, foptions.is_debug,
-		migrate_json2: foptions.should_migrate_json2(file)
+	return compiler_fmt.format_with_options(a,
+		is_debug:   foptions.is_debug
+		is_new_int: foptions.is_new_int
+		backend:    foptions.backend
 	)
-	return formated_content
+}
+
+fn report_compiler_parser_diagnostics(diagnostics []compiler_parser.Diagnostic, a &flat.FlatAst, should_report bool) bool {
+	mut has_errors := false
+	for diagnostic in diagnostics {
+		severity := if diagnostic.severity == '' { 'error:' } else { diagnostic.severity }
+		if severity != 'error:' {
+			continue
+		}
+		has_errors = true
+		if !should_report {
+			continue
+		}
+		if diagnostic.pos.is_valid() && diagnostic.pos.id in a.source_files {
+			eprintln(compiler_errors.formatted_parser_diagnostic(severity, diagnostic.message, a, diagnostic.pos))
+		} else {
+			eprintln('${diagnostic.file}:${diagnostic.line}:${diagnostic.column}: ${severity} ${diagnostic.message}')
+		}
+	}
+	return has_errors
 }
 
 fn (foptions &FormatOptions) format_file(file string) {
@@ -241,45 +401,45 @@ fn (foptions &FormatOptions) format_file(file string) {
 	vfmt_output_path := os.join_path(vtmp_folder, 'vfmt_${ulid}_${file_name}')
 	if file.contains('_vfmt_off') {
 		os.cp(file, vfmt_output_path) or { panic(err) }
-		foptions.vlog('format_file copied the file ${file} as it was, 1:1, since its name contains `_vfmt_off`.')
+		if foptions.is_verbose {
+			eprintln('format_file copied the file ${file} as it was, 1:1, since its name contains `_vfmt_off`.')
+		}
 		eprintln('${formatted_file_token}${vfmt_output_path}')
 		return
 	}
-	foptions.vlog('vfmt2 running fmt.fmt over file: ${file}')
-	args := util.join_env_vflags_and_os_args()
-	prefs, mut table := setup_preferences_and_table(args)
-	file_ast := parser.parse_file(file, mut table, .parse_comments, prefs)
-	if file_ast.errors.len > 0 {
+	formatted_content := foptions.formatted_content_from_file(file, !foptions.is_verify
+		&& !foptions.is_c, none) or {
+		if foptions.is_verify || foptions.is_c {
+			_ = foptions.formatted_content_from_file(file, true, none) or { exit(2) }
+		}
 		exit(2)
 	}
-	// checker.new_checker(table, prefs).check(file_ast)
-	table.new_int = foptions.is_new_int
-	formatted_content := fmt.fmt(file_ast, mut table, prefs, foptions.is_debug,
-		migrate_json2: foptions.should_migrate_json2(file)
-	)
+	formatted_len := formatted_content.len
 	os.write_file(vfmt_output_path, formatted_content) or { panic(err) }
-	foptions.vlog('fmt.fmt worked and ${formatted_content.len} bytes were written to ${vfmt_output_path} .')
+	if foptions.is_verbose {
+		eprintln('vfmt wrote ${formatted_len} bytes to ${vfmt_output_path}.')
+	}
 	eprintln('${formatted_file_token}${vfmt_output_path}')
 }
 
 fn (foptions &FormatOptions) format_pipe() {
-	foptions.vlog('vfmt2 running fmt.fmt over stdin')
-	args := util.join_env_vflags_and_os_args()
-	prefs, mut table := setup_preferences_and_table(args)
 	input_text := os.get_raw_lines_joined()
-	file_ast := parser.parse_text(input_text, '', mut table, .parse_comments, prefs)
-	if file_ast.errors.len > 0 {
+	stdin_path := os.join_path(vtmp_folder, 'vfmt_stdin_${rand.ulid()}.v')
+	os.write_file(stdin_path, input_text) or {
+		eprintln('vfmt could not stage stdin: ${err}')
 		exit(1)
 	}
-	// checker.new_checker(table, prefs).check(file_ast)
-	table.new_int = foptions.is_new_int
-	formatted_content := fmt.fmt(file_ast, mut table, prefs, foptions.is_debug,
-		source_text:   input_text
-		migrate_json2: !foptions.no_migrate_json2
-	)
+	defer {
+		os.rm(stdin_path) or {}
+	}
+	formatted_content := foptions.formatted_content_with_imports_from(stdin_path, true,
+		os.join_path(os.getwd(), 'vfmt_stdin.v'), none) or { exit(1) }
+	formatted_len := formatted_content.len
 	print(formatted_content)
 	flush_stdout()
-	foptions.vlog('fmt.fmt worked and ${formatted_content.len} bytes were written to stdout.')
+	if foptions.is_verbose {
+		eprintln('vfmt wrote ${formatted_len} bytes to stdout.')
+	}
 }
 
 fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_path string) ! {
@@ -290,11 +450,16 @@ fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_pa
 		eprintln('File ${file} could not be read')
 		return
 	}
-	formatted_fc := os.read_file(formatted_file_path) or {
+	mut formatted_fc := os.read_file(formatted_file_path) or {
 		eprintln('File ${formatted_file_path} could not be read')
 		return
 	}
-	is_formatted_different := fc != formatted_fc
+	// Keep the source's consistent CRLF style in rewritten files and diffs.
+	if fc.contains('\r\n') && !fc.replace('\r\n', '').contains('\n') {
+		formatted_fc = formatted_fc.replace('\r\n', '\n').replace('\n', '\r\n')
+		os.write_file(formatted_file_path.clone(), formatted_fc.clone())!
+	}
+	is_formatted_different := !formatted_text_matches(fc, formatted_fc.clone())
 	if foptions.is_diff {
 		if !is_formatted_different {
 			return
@@ -326,16 +491,16 @@ fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_pa
 		if is_formatted_different {
 			if foptions.is_backup {
 				file_bak := '${file}.bak'
-				os.cp(file, file_bak) or {}
+				os.cp(file.clone(), file_bak) or {}
 			}
 			mut perms_to_restore := u32(0)
 			$if !windows {
-				fm := os.inode(file)
+				fm := os.inode(file.clone())
 				perms_to_restore = fm.bitmask()
 			}
-			os.mv_by_cp(formatted_file_path, file) or { panic(err) }
+			os.mv_by_cp(formatted_file_path, file.clone()) or { panic(err) }
 			$if !windows {
-				os.chmod(file, int(perms_to_restore)) or { panic(err) }
+				os.chmod(file.clone(), int(perms_to_restore)) or { panic(err) }
 			}
 			eprintln('Reformatted file: ${file}')
 		} else {
@@ -348,13 +513,17 @@ fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_pa
 }
 
 @[noreturn]
+fn print_vfmt_help_and_exit() {
+	println('Usage: v fmt [options] <file|directory>...')
+	println('Options: -w, -verify, -diff, -l, -c, -backup, -inprocess')
+	exit(0)
+}
+
+@[noreturn]
 fn verror(s string) {
 	util.verror('vfmt error', s)
 }
 
 fn (f FormatOptions) str() string {
-	return
-		'FormatOptions{ is_l: ${f.is_l}, is_w: ${f.is_w}, is_diff: ${f.is_diff}, is_verbose: ${f.is_verbose},' +
-		' is_worker: ${f.is_worker}, is_debug: ${f.is_debug}, is_noerror: ${f.is_noerror},' +
-		' is_verify: ${f.is_verify}" }'
+	return 'FormatOptions{ is_l: ${f.is_l}, is_w: ${f.is_w}, is_diff: ${f.is_diff}, is_verbose: ${f.is_verbose},' + ' is_worker: ${f.is_worker}, is_debug: ${f.is_debug}, is_noerror: ${f.is_noerror},' + ' is_verify: ${f.is_verify}, backend: ${f.backend}" }'
 }

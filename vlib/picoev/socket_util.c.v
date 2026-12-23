@@ -4,10 +4,11 @@ import net
 import pico_http_parser
 
 #include <errno.h>
+
 $if windows {
 	#include <winsock2.h>
 	#include <ws2tcpip.h>
-} $else $if freebsd || macos {
+} $else $if freebsd || macos || ios || netbsd || dragonfly {
 	#include <sys/types.h>
 	#include <sys/socket.h>
 	#include <netinet/in.h>
@@ -20,7 +21,7 @@ $if windows {
 @[inline]
 fn get_time() i64 {
 	// time.now() is slow
-	return i64(C.time(C.NULL))
+	return i64(C.time(nil))
 }
 
 @[inline]
@@ -40,9 +41,19 @@ fn close_socket(fd int) {
 
 @[inline]
 fn setup_sock(fd int) ! {
-	flag := 1
-	if C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_NODELAY, &flag, sizeof(int)) < 0 {
+	flag := i32(1)
+	if C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_NODELAY, &flag, sizeof(i32)) < 0 {
 		return error('setup_sock.setup_sock failed')
+	}
+	$if freebsd || macos || ios || netbsd || dragonfly {
+		// Accepted sockets do not inherit SO_NOSIGPIPE from the listener on the
+		// BSDs; without it a write() after a peer RST raises SIGPIPE instead of
+		// returning EPIPE. Belt to the process-wide signal_ignore braces in new()
+		// — either alone suffices, together they survive callers that re-arm
+		// SIGPIPE handlers.
+		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_NOSIGPIPE, &flag, sizeof(i32)) < 0 {
+			return error('setup_sock: SO_NOSIGPIPE failed')
+		}
 	}
 	$if freebsd {
 		if C.fcntl(fd, C.F_SETFL, C.SOCK_NONBLOCK) != 0 {
@@ -50,7 +61,7 @@ fn setup_sock(fd int) ! {
 		}
 	} $else $if windows {
 		non_blocking_mode := u32(1)
-		if C.ioctlsocket(fd, C.FIONBIO, &non_blocking_mode) == C.SOCKET_ERROR {
+		if C.ioctlsocket(fd, C.FIONBIO, voidptr(&non_blocking_mode)) == C.SOCKET_ERROR {
 			return error('icotlsocket failed')
 		}
 	} $else {
@@ -89,31 +100,35 @@ fn fatal_socket_error(fd int) bool {
 
 // listen creates a listening tcp socket and returns its file descriptor.
 fn listen(config Config) !int {
-	// not using the `net` modules sockets, because not all socket options are defined
-	fd := C.socket(i32(config.family), i32(net.SocketType.tcp), 0)
-	if fd == -1 {
+	// not using `net.TcpSocket`, because not all socket options are defined
+	fd := net.new_socket_handle(config.family, .tcp, 0) or {
 		return error('Failed to create socket')
 	}
 	trace_fd('listen: ${fd}')
 	// Setting flags for socket
-	flag := 1
-	flag_zero := 0
-	net.socket_error(C.setsockopt(fd, C.SOL_SOCKET, C.SO_REUSEADDR, &flag, sizeof(int)))!
+	// The options take a C `int`: with a V `int` of 64 bits, macOS rejects IPV6_V6ONLY.
+	flag := i32(1)
+	flag_zero := i32(0)
+	// On Windows, SO_REUSEADDR lets a second socket bind a port that is already listening.
+	$if !windows {
+		net.socket_error(C.setsockopt(fd, C.SOL_SOCKET, C.SO_REUSEADDR, &flag, sizeof(i32)))!
+	}
 	if config.family == .ip6 {
 		// set socket to dualstack so connections to both ipv4 and ipv6 addresses
 		// can be accepted
-		net.socket_error(C.setsockopt(fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, &flag_zero, sizeof(int)))!
+		net.socket_error(C.setsockopt(fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, &flag_zero, sizeof(i32)))!
 	}
 	$if linux || termux {
 		// epoll socket options
-		net.socket_error(C.setsockopt(fd, C.SOL_SOCKET, C.SO_REUSEPORT, &flag, sizeof(int)))!
-		net.socket_error(C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_QUICKACK, &flag, sizeof(int)))!
+		net.socket_error(C.setsockopt(fd, C.SOL_SOCKET, C.SO_REUSEPORT, &flag, sizeof(i32)))!
+		net.socket_error(C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_QUICKACK, &flag, sizeof(i32)))!
 		$if !support_wsl1 ? {
+			timeout_secs := i32(config.timeout_secs)
 			net.socket_error(C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_DEFER_ACCEPT,
-				&config.timeout_secs, sizeof(int)))!
-			queue_len := max_queue
+				&timeout_secs, sizeof(i32)))!
+			queue_len := i32(max_queue)
 			net.socket_error(C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_FASTOPEN, &queue_len,
-				sizeof(int)))!
+				sizeof(i32)))!
 		}
 	}
 	// addr settings

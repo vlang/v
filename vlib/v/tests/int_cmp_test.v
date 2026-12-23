@@ -20,3 +20,19 @@ fn test_cmp_unsigned_signed() {
 	assert int(-1) != u32(0xffffffff)
 	assert !(u64(0xfffffffffffffffe) == i64(-2))
 }
+
+fn test_cmp_word_sized_unsigned_with_negative_signed() {
+	minus := -1
+	minus32 := i32(-1)
+	assert uint(1) > minus
+	assert rune(97) > minus32
+	assert minus < uint(1)
+	assert int(-1) < u32(1)
+	assert int(-1) < uint(0)
+	mut runs := 0
+	for i := uint(0); i < minus; i++ {
+		runs++
+		break
+	}
+	assert runs == 0
+}

@@ -3,50 +3,60 @@
 // vtest retry: 1
 module gg
 
-import fontstash
-
 const embedded_test_mono_font = $embed_file('@VEXEROOT/examples/assets/fonts/RobotoMono-Regular.ttf')
 
-fn new_test_text_context() (&Context, &fontstash.Context) {
-	return new_test_text_context_with_atlas(512, 512)
+fn new_test_text_context() &Context {
+	return new_test_text_context_with_atlas(0, 0)
 }
 
-fn new_test_text_context_with_atlas(width int, height int) (&Context, &fontstash.Context) {
-	mut fons := fontstash.create_internal(&C.FONSparams{
-		width:  width
-		height: height
-		flags:  0
-	})
-	assert fons != unsafe { nil }
-	font_id := fons.add_font_mem('mono', embedded_test_mono_font.to_bytes().clone(), true)
-	assert font_id != fontstash.invalid
-	fons.set_font(font_id)
-	fons.set_size(16)
-	fons.set_error_callback(expand_atlas_callback, fons)
-	return &Context{
-		ft:          &FT{
-			fons: fons
-		}
+fn new_test_text_context_with_atlas(width int, height int) &Context {
+	mut ft := &FT{
+		scale: 1.0
+	}
+	font_id := ft.add_font_bytes('mono', embedded_test_mono_font.to_bytes()) or {
+		panic('failed to load the embedded test font')
+	}
+	ft.font_normal = font_id
+	ft.font_bold = font_id
+	ft.font_mono = font_id
+	ft.font_italic = font_id
+	ft.current = font_id
+	if width > 0 && height > 0 {
+		ft.rt = &TextRenderTarget{}
+		ft.rt.init_atlas(width, height)
+	}
+	mut ctx := &Context{
+		ft:          ft
 		font_inited: true
 		scale:       1.0
-	}, fons
+	}
+	ctx.set_text_cfg(TextCfg{
+		size: 16
+	})
+	return ctx
 }
 
-fn text_advance_and_bounds_width(fons &fontstash.Context, text string) (f32, f32) {
-	mut bounds := [4]f32{}
-	advance := fons.text_bounds(0, 0, text, &bounds[0])
-	return advance, bounds[2] - bounds[0]
+fn test_text_atlas_packs_coverage_and_marks_upload() {
+	mut rt := &TextRenderTarget{}
+	rt.init_atlas(16, 16)
+	coverage := [u8(1), 2, 3, 4]!
+	entry := rt.pack(2, 2, coverage) or { panic('pack failed') }
+	assert entry.x == 0
+	assert entry.y == 0
+	assert entry.width == 2
+	assert entry.height == 2
+	assert rt.atlas_data[0] == 1
+	assert rt.atlas_data[1] == 2
+	assert rt.atlas_data[16] == 3
+	assert rt.atlas_data[17] == 4
+	assert rt.pending_upload
 }
 
 fn test_text_width_uses_font_advance_for_monospaced_fonts() {
-	ctx, fons := new_test_text_context()
-	defer {
-		fontstash.delete_internal(fons)
-	}
-	i_advance, i_bounds_width := text_advance_and_bounds_width(fons, 'i')
-	m_advance, m_bounds_width := text_advance_and_bounds_width(fons, 'm')
+	ctx := new_test_text_context()
+	i_advance := ctx.text_width_f('i')
+	m_advance := ctx.text_width_f('m')
 	assert int(i_advance / ctx.scale) == int(m_advance / ctx.scale)
-	assert int(i_bounds_width / ctx.scale) != int(m_bounds_width / ctx.scale)
 	assert ctx.text_width('i') == int(i_advance / ctx.scale)
 	assert ctx.text_width('m') == int(m_advance / ctx.scale)
 	width, height := ctx.text_size('i')
@@ -55,28 +65,45 @@ fn test_text_width_uses_font_advance_for_monospaced_fonts() {
 }
 
 fn test_text_width_counts_trailing_space_advance() {
-	ctx, fons := new_test_text_context()
-	defer {
-		fontstash.delete_internal(fons)
-	}
-	advance, bounds_width := text_advance_and_bounds_width(fons, 'a ')
-	assert int(advance / ctx.scale) > int(bounds_width / ctx.scale)
+	ctx := new_test_text_context()
+	advance := ctx.text_width_f('a ')
+	assert int(advance / ctx.scale) > ctx.text_width('a')
 	assert ctx.text_width('a ') == int(advance / ctx.scale)
 	width, _ := ctx.text_size('a ')
 	assert width == int(advance / ctx.scale)
 }
 
+fn test_draw_text_rasterizes_glyphs_into_the_atlas() {
+	ctx := new_test_text_context_with_atlas(128, 128)
+	ctx.draw_text(0, 0, 'Hello', TextCfg{
+		size: 16
+	})
+	assert ctx.ft.rt.glyphs.len > 0
+	mut ink := u64(0)
+	for b in ctx.ft.rt.atlas_data {
+		ink += b
+	}
+	assert ink > 0
+	assert ctx.text_atlas_pending_upload()
+}
+
 fn test_text_atlas_expands_on_overflow() {
-	_, fons := new_test_text_context_with_atlas(64, 64)
-	defer {
-		fontstash.delete_internal(fons)
+	mut ctx := new_test_text_context_with_atlas(64, 64)
+	before_width := ctx.ft.rt.atlas_w
+	before_height := ctx.ft.rt.atlas_h
+	coverage := []u8{len: 60 * 20}
+	for _ in 0 .. 4 {
+		ctx.ft.rt.pack(60, 20, coverage) or { panic('pack failed') }
 	}
-	before_width, before_height := fons.get_atlas_size()
-	mut bounds := [4]f32{}
-	for size in [48, 64, 80] {
-		fons.set_size(size)
-		_ = fons.text_bounds(0, 0, 'Some very long text here 0123456789', &bounds[0])
-	}
-	after_width, after_height := fons.get_atlas_size()
-	assert after_width > before_width || after_height > before_height
+	assert ctx.ft.rt.atlas_w > before_width || ctx.ft.rt.atlas_h > before_height
+}
+
+fn test_text_atlas_reuses_glyphs_only_at_the_same_size() {
+	ctx := new_test_text_context_with_atlas(128, 128)
+	ctx.draw_text(0, 0, 'A', size: 16)
+	assert ctx.ft.rt.glyphs.len == 1
+	ctx.draw_text(0, 0, 'A', size: 16)
+	assert ctx.ft.rt.glyphs.len == 1
+	ctx.draw_text(0, 0, 'A', size: 24)
+	assert ctx.ft.rt.glyphs.len == 2
 }

@@ -13,10 +13,19 @@ see also `v help build`.
       Officially supported/tested C compilers include:
       `clang`, `gcc`, `tcc` (also accepted as `tinyc`), `mingw-w64` and `msvc`.
 
-   -old-compiler
-      On macOS, bypass the V3 compiler dispatcher and compile with the established
-      compiler in vlib/v. This is useful as a temporary compatibility workaround
-      when an eligible build behaves differently under V3.
+   -glibc
+   -musl
+      Pin the C library that the generated program is expected to link against.
+      These flags select `$if glibc {` and `$if musl ? {` respectively.
+
+      On a native Linux build that V compiles and links itself, V infers the
+      host libc when neither flag is present. Host inference is not reused for
+      C-only output (`-o out.c` or `-o -`), object output (`-o out.o`/`-is_o`),
+      `-generate-c-project`, portable `-os cross` output, or a foreign target,
+      because another toolchain may perform the final link. Pass `-glibc` or
+      `-musl` explicitly for those builds when the target libc is known.
+      Selecting a compiler whose executable name ends in `musl-gcc` implies
+      `-musl`.
 
    -cflags <flag>
       Pass the provided flag as is to the C compiler.
@@ -37,6 +46,20 @@ see also `v help build`.
    -cstrict
       Turn on additional C warnings. This slows down compilation
       slightly (~10% for gcc), but sometimes provides better error diagnosis.
+
+   -race
+      Enable the data race detector, like `go build -race`. The program is
+      compiled with ThreadSanitizer (`-fsanitize=thread`; clang when it is
+      installed, since gcc misses races on struct values), and reports every
+      data race it runs into with the V file:line stacks of both accesses.
+      A program that reported races exits with status 66.
+      Race builds do not use a garbage collector (like `-gc none`) nor
+      `-prealloc`, and are slower and use more memory. `$if race ? {}` is
+      true in them; `-d race` without `-race` is an error.
+      The VRACE environment variable passes options to the detector, like
+      GORACE does for Go, e.g. `VRACE="halt_on_error=1 log_path=/tmp/race"`.
+      Supported on linux (amd64, arm64, ppc64le, s390x, loongarch64, riscv64),
+      macos (amd64, arm64), freebsd/amd64 and netbsd/amd64.
 
    -cmain <MainFunctionName>
       Useful with framework like code, that uses macros to re-define `main`,
@@ -62,15 +85,22 @@ see also `v help build`.
       When set to `console` V will generate a `wmain` main function.
       When set to `windows` V will generate a `wWinMain` main function,
       even when you are not compiling `gg` apps.
+      The FastC backend does not support `-subsystem windows` yet.
 
    -icon <path>
    --icon=<path>
    -seticon <path>
+   --seticon=<path>
       Embed the provided `.ico` or `.png` file as the icon of the generated
-      Windows executable. Use it only when V is producing a Windows `.exe`.
+      Windows executable. All spellings accept either a space or `=` before
+      the path. This requires the C backend and a Windows `.exe` output.
+      Cross-compiling also requires `windres` or `llvm-windres`.
 
    -showcc
-      Prints the C command that is used to build the program.
+      Prints the C command that is used to build the program, then each step taken
+      on the output after the link, one `  > ` line each: the move that puts the
+      executable in place, on macOS the code signing and dSYM steps, on Windows the
+      manifest written or removed beside it. `-v` prints the same lines.
 
    -generate-c-project <directory>
       Generate a C project folder with:
@@ -80,49 +110,86 @@ see also `v help build`.
       cached `.o` files when V can find the corresponding source on disk.
 
    -freestanding
-      Build the executable without dependency on libc.
-      Supported only on `linux` targets currently.
+      Build the executable without implicit libc linkage. It uses `-nostdlib`,
+      without a garbage collector, and takes its
+      syscalls and memory allocator from the bare builtin implementation (see
+      `-bare-builtin-dir`). The C backend generates the process entry point for
+      the targets it supports, and never beside a custom bare directory.
+      On Linux amd64/arm64, C shared libraries remain allowed. Use
+      `-ldflags -static` to request static linking explicitly.
+
+   -syscalls, -bare
+      Use the freestanding V runtime with libc available for C interoperability.
+      V output and OS operations use the bare syscall routes. Libc supplies process
+      startup, TLS, pthreads and stdio. The default allocator shares its heap with C.
+      On native Linux amd64 and arm64, pass `-gc boehm` to collect V allocations.
+      C libraries keep their own allocator, including with `-no-system-libc`.
+      Add `-no-system-libc` or `-freestanding` to disable optional libc linkage, in either
+      order. Add `-vlibc` or `-d vlibc` to enable the `vlibc_*` API as well.
+      Supported by the C backend on Unix targets; verified
+      on Linux amd64 and arm64. Platform runtime restrictions still apply.
+
+   -vlibc
+      Enable the `vlibc_*` API with the regular V runtime and selected collector.
+      Equivalent to `-d vlibc`, including without `-syscalls`. Libc retains process
+      startup, TLS, pthreads, stdio and the shared allocation domain.
+      Use `-no-system-libc` to select the standalone replacement C ABI instead.
+
+   -no-system-libc
+      Disable automatic CRT/libc linkage independently of V runtime selection. Supported by
+      the C backend. May be combined with `-syscalls`, `-vlibc`, or `-d vlibc`, in
+      either order. This does not force static linking or discard declared C
+      objects, archives or shared libraries. Dependencies can still request libc
+      themselves; use libc-free dependencies when the whole process must avoid it.
+      With this flag alone, supply the C ABI and process startup. Dynamic Linux
+      executables using V's replacement startup use the target GNU loader for TLS.
+
+   -shim-libc
+      Alias for `-vlibc -no-system-libc`.
 
    -bare-builtin-dir <bare-builtin-dir>
       Use with `-freestanding`. This specifies the directory to the
       implementation of some basic builtin functions. The list is as follows:
-         bare_print(buf &byte, len u64)
+         bare_print(buf &u8, len u64)
             Print len characters from the buffer pointed to by buf to stdout.
-         bare_eprint(buf &byte, len u64)
+         bare_eprint(buf &u8, len u64)
             Print len characters from the buffer pointed to by buf to stderr.
          bare_panic(msg string)
             Print "V panic: " + msg, along with an optional backtrace
             and/or the V commit hash, and then exit.
          @[export: 'malloc']
-         __malloc(n usize) &C.void
+         __malloc(n uint) &C.void
             Allocates n bytes of memory and returns the pointer to the first
             byte.
+         __malloc_align(n uint, align uint) &C.void
+            Like malloc, but the returned pointer is a multiple of align,
+            which is a power of two.
          @[export: 'free']
          __free(ptr &C.void)
             Free the block of memory ptr allocated by malloc.
-         realloc(old_area &C.void, new_size usize) &C.void
+         realloc(old_area &C.void, new_size uint) &C.void
             Allocates a new area of size new_size, copies old_area
             to the new area, and returns a pointer to the new area.
          @[export: 'calloc']
-         __calloc(nmemb usize, size usize) &C.void
+         __calloc(nmemb uint, size uint) &C.void
             Like malloc, but sets all the bytes to `0` first.
-         memcpy(dest &C.void, const_src &C.void, n usize) &C.void
+         memcpy(dest &C.void, const_src &C.void, n uint) &C.void
             Moves n bytes from dest to src, and returns dest
-         memmove(dest &C.void, const_src &C.void, n usize) &C.void
+         memmove(dest &C.void, const_src &C.void, n uint) &C.void
             Like memcpy, but guaranteed to work if dest and src overlap.
-         memcmp(const_a &C.void, const_b &C.void, n usize) int
+         memcmp(const_a &C.void, const_b &C.void, n uint) int
             Compare two buffers of length n. If a and b are equal, return 0.
             Otherwise, return the difference between the first different letter.
-         strlen(const_s &char) usize
+         strlen(const_s &char) uint
             Returns the amount of bytes until the first `0`, starting at s
-         memset(s &C.void, c int, n usize) &C.void
+         memset(s &C.void, c int, n uint) &C.void
             Sets n bytes starting at s to c (c is casted to a char)
             and returns s.
          getchar() int
             Read one character from stdin and return it.
          vsprintf(str &char, format &char, ap va_list) int
             See `man vsprintf`.
-         vsnprintf(str &char, size usize, format &char, ap va_list) int
+         vsnprintf(str &char, size uint, format &char, ap va_list) int
             See `man vsnprintf`.
          bare_backtrace() string
             Return a backtrace that can be printed. If backtraces are not
@@ -131,11 +198,38 @@ see also `v help build`.
          __exit(code int)
             Exit with code code. code is allowed to be ignored.
 
-         The module declaration should be `builtin`. The default Linux
-         implementation can be found in `vlib/builtin/linux_bare`.
+         A custom implementation also provides the process entry point,
+         `_start`: the C backend never generates its own entry beside a custom
+         bare directory. The module declaration should be `builtin`. The default
+         Linux implementation can be found in `vlib/builtin/linux_bare`.
 
    -cross
-      With `-cross`, V will attempt to output cross-platform C code.
+      Produce portable C, like `-os cross` (see the `-os` entry below), but as a
+      modifier that combines with an explicit target, so that
+      `v -cross -os windows -cc msvc -o v_win.c cmd/v` generates the Windows
+      bootstrap snapshot.
+
+      It additionally turns on the `cross` and `no_backtrace` custom defines, so
+      that the `$if cross ?` guards in the standard library select their portable
+      path instead of a platform syscall, and no backtrace support is baked in.
+
+   -target-libc-headers
+      The target supplies the C library headers itself, so V includes them
+      rather than restating what they declare. A kernel is the case: it
+      compiles the generated C with `-nostdinc -ffreestanding` against its own
+      header tree, and defines `struct stat`, `FILE` and the rest for itself.
+
+      V otherwise decides this from whether the program has any `#include` of
+      its own, which reads a project's own headers as proof that the host libc
+      is present, and then emits the full hosted set (`<sys/un.h>`,
+      `<pthread.h>`, `<sys/epoll.h>`) into a unit that has none of them. It
+      cannot be inferred from `-os` either, because the same OS also hosts
+      ordinary programs that link the host's libc.
+
+      This is not `-freestanding`, which means no libc at all and needs a
+      `-bare-builtin-dir`. Here there is a libc; it is the target's own. Windows
+      targets, non-C backends, and portable `-os cross`/`-cross` output are
+      not currently supported by this mode.
 
    -os <os>, -target-os <os>
       Change the target OS that V tries to compile for.
@@ -155,6 +249,48 @@ see also `v help build`.
             `plan9`,
             `wasm32`, `wasm32-wasi`, `wasm32-emscripten`
 
+      The pseudo target `-os cross` is not a platform. It asks for portable C,
+      i.e. C that is not tied to one OS, architecture or C compiler, so that a
+      single generated `.c` file can be compiled on any of them. This is how
+      the bootstrap snapshot `vc/v.c` is produced. It only makes sense together
+      with `-o file.c`, since there is no single machine to build for.
+
+      In this mode V does not resolve a target-dependent `$if` while generating.
+      It keeps every branch and emits the condition as a C preprocessor guard,
+      so that the compiler that eventually builds the C file chooses:
+
+            $if linux { a() } $else { b() }
+
+      becomes
+
+            #if (defined(__linux__) && !defined(__ANDROID__))
+            a();
+            #else
+            b();
+            #endif
+
+      Conditions that do not depend on the target (`$if prealloc`, `-d` values,
+      `$if debug`) are still resolved while generating, exactly as usual.
+
+      What is not portable, and is decided while generating instead:
+
+        * A `$if` used as an *expression*. Its branches may have different types
+          - `closure_thunk` in `vlib/builtin/closure` is a differently sized
+          fixed array per architecture - which no guard around an expression can
+          express.
+        * A `$if` at file scope holding declarations. A function, type, constant
+          or global cannot be wrapped in `#if`, so only the host's branch is
+          emitted. Directives (`#include`, `#flag`) at file scope are kept from
+          every branch and guarded; that is what makes the headers portable.
+        * Platform files (see below) are still selected by the host V runs on.
+          A module split into `x_linux.c.v` and `x_darwin.c.v` therefore
+          contributes only the generating host's variant, so generate the
+          portable C on the platform whose variants are the portable ones.
+        * The pointer width. V's `int`, the type layouts and the literal ranges
+          are baked for the generating target, so the output carries a check
+          that fails the build with a clear `#error` when it is compiled for a
+          different width. It stays portable across targets of the same width.
+
       Note that V has the concept of platform files, i.e. files ending
       with `_platform.c.v`, and usually only the matching files are used in
       a compilation, and also it supports a `_default.c.v` file, that will
@@ -169,16 +305,16 @@ see also `v help build`.
       If you compile with `-os freebsd`, then x_default.c.v will be used.
       If you compile with `-os linux`, then x_linux.c.v will be used.
       If you compile with `-os windows`, then x_windows.c.v will be used.
-      If you compile with `-cross`, then all, *except x_default.c.v*
-      will be used, wrapped in conditional compilation guards, so that
-      the generated C source code will be larger, but will compile on all
-      explicitly supported platforms without source changes.
+      If you compile with `-os cross`, the file for the host V runs on is
+      used, the same as without it: `-os cross` guards the target-dependent
+      `$if` conditions *inside* the selected files, it does not combine the
+      platform files themselves.
 
    -m32, -m64
-      Whether 32-bit or 64-bit machine code will be generated.
-      On x86 C backend builds, `-m32` also selects the i386 target unless you
-      already passed an explicit `-arch`, so `$if i386 {}` and `*.i386.v`
-      files follow the same target width.
+      These are not V compiler options: `v -m32` is rejected with
+      `unknown option`. To build 32-bit code, select the target and pass
+      the machine flag to the C compiler yourself, for example:
+      `v -arch i386 -cflags -m32 -cc gcc run arch.v`.
       NB: if you need to produce 32-bit code, *and* you are cross compiling
       to another OS, you may need to also set the environment variable
       VCROSS_COMPILER_NAME or pass `-cc your-compiler` for a one-off override,
@@ -207,12 +343,24 @@ see also `v help build`.
       larger program, potentially written in another language.
       The flag can also be combined with `-o file.c`, to generate C source that can be
       compiled and linked together with other `-is_o` generated V units.
-      Note: this option currently works with gcc/clang/tcc, but not msvc.
+      This also applies to -o file.o. Production objects retain machine code
+      rather than automatically enabling LTO. On Windows, MSVC writes a staged
+      .obj file, which V moves to the requested output path.
       Note: use either -no-skip-unused or tag the functions you expect to be publicly
       usable in the .o file with `@[markused]` . Adding `-gc none` may be also needed,
       unless you plan to link with -lgc later.
 
 # Memory management
+   -explicit-alloc
+      Require an allocator context for allocating application functions, including
+      array and map growth, string construction, and allocations hidden in callees.
+      Mark allocating functions with @[allocator], import arena, and pass an
+      arena.Allocator at entry points. Calls inside an allocator context forward
+      it automatically; a call with no supplied or enclosing allocator is an error.
+      The C backend supports the ordinary heap and scoped arenas with -gc none or
+      Boehm GC. This mode reads imported function bodies instead of module caches.
+      See doc/allocator-contexts.md for the contract, lifetime rules, and limits.
+
    -autofree
       Free memory used in functions automatically.
 
@@ -226,7 +374,7 @@ see also `v help build`.
       V uses a garbage collector by default. Only the Boehm–Demers–Weiser garbage collector
       is supported currently with the following sub-options:
 
-      `-gc boehm` ........... use default garbage collector (same as not specifying option)
+      `-gc boehm` ........... use the default Boehm mode (explicit opt-in with -syscalls)
       `-gc boehm_full` ...... full garbage collection mode
       `-gc boehm_incr` ...... incremental/generational garbage collection mode
       `-gc boehm_full_opt` .. optimized full garbage collection mode
@@ -257,13 +405,36 @@ see also `v help build`.
       a system libgc selected with `-d dynamic_boehm`; use a system libgc built
       without thread-local allocation for that case.
 
+      On Linux and macOS, `-d gc_parallel_mark` compiles V's bundled source
+      copy of Boehm (used e.g. by `-prod`) with parallel marking: helper
+      threads, one per extra CPU core (at most 15), mark the heap together
+      with the collecting thread. This shortens GC pauses for large live
+      heaps, but can slow down programs with small heaps that allocate a lot,
+      and programs with many allocating threads. The prebuilt library used by
+      default TCC builds always has parallel marking; set `GC_MARKERS=1` to
+      mark with a single thread at run time.
+
       The option `-gc boehm_leak` is intended for leak detection in
       manual memory management. The function `gc_check_leaks()`
       can be called to get detection results. This function is a no-op
       when `-gc boehm_leak` is not supplied.
 
+      On Linux and macOS, V's bundled source copy of Boehm (used for example by
+      `-prod` with gcc or clang, and by `-d use_bundled_libgc`) is compiled with
+      HANDLE_FORK, as the prebuilt library of default TCC builds on Linux amd64
+      and macOS is. A child process that calls fork() without exec() from a
+      multi-threaded program can then allocate and collect garbage. HANDLE_FORK
+      is left out with `-d no_gc_threads`, and with TCC on 32-bit ARM. A
+      system libgc selected with `-d dynamic_boehm` keeps the setting it was
+      built with.
+
       Use `-gc none` to completely disable the garbage collector, in case of
       wanting to handle memory manually, or strictly using `-autofree`.
+
+      Cross-compiled executables run without Boehm GC, except for Linux amd64
+      executables built on macOS, for which V compiles its bundled collector.
+      For every other target, an explicit Boehm `-gc` mode is rejected, and the
+      default prints a warning. Pass `-gc none` or `-w` to silence the warning.
 
       Note: some short lived applications, like compilers and other CLI tools can be
       more performant, without autofree, and without a garbage collector, instead
@@ -290,7 +461,7 @@ see also `v help build`.
       C code, without opening the generated .c file in a text editor,
       i.e. it enables this workflow:
 
-      1) change vlib/v/gen/cgen.v
+      1) change vlib/v/gen/c/cgen.v
       2) ./v -o v2 cmd/v && ./v2 -printfn main__main bug.v
       3) inspect the produced C, and goto 1) till the bug is fixed.
 
@@ -331,6 +502,36 @@ see also `v help build`.
       more useful than -g, since it will reduce the amount of context
       switching, that you need to do, while looking at .v and .c sources.
       This option is usually used in combination with `-keepc`.
+      The C debug information names the generated C sources, so the build keeps them in a
+      hidden directory beside the output, `.<output>.v3cc.cg`, and says so in the build
+      output when the executable is in place. (A build whose program is removed once it
+      has run removes that directory as soon as the build is done; it keeps nothing and
+      names no directory. `v -cg run file.v` is such a build when it has to make the
+      executable and neither `-o` nor `-keepc` is given, and so is `v -cg file_test.v`.)
+      A second build targeting the same retained directory fails while the first
+      holds the output lock. The shared lock file `.v-cg.lock` stays in the parent
+      directory. If a directory lacks the compiler's `.v-cg-sources` marker,
+      for example after an abrupt shutdown, V leaves it alone. Move the path
+      named in the error aside and build again. Keep any marked backup in place.
+      The next `-cg` build of the same output replaces the directory when it succeeds; a
+      build that fails leaves the directory, and the executable it belongs to, as they
+      were. So does a build that is interrupted (Ctrl-C; SIGINT, SIGTERM, and SIGHUP
+      where there is one): the build gives the directory back itself at the next
+      place where it can stop (the C it is generating is finished first, and so are
+      the C compilers of the stage it is in), and then ends by that signal. A second
+      Ctrl-C while the build is on its way there ends it at once. The sources then
+      stay in `.<output>.v3cc.cg.prev`, and `.<output>.v3cc.cg` holds what the
+      interrupted build had written, until the next `-cg` build of that output,
+      which puts the sources back if it fails and replaces them if it succeeds. They
+      stay there in the same way when the compiler itself ends on another thread
+      than the build's (an internal error there), and it says so. A
+      directory that a build replaced and could not take away (a file in it was open)
+      stays under that name too, with an empty file `.<output>.v3cc.cg.prev.retired`
+      beside it, and the next `-cg` build of that output removes both. While it still
+      cannot be removed, or when the directory in place cannot be moved aside, a `-cg`
+      build of that output is not started: it says which directory is in the way and
+      changes nothing, since a failure could not give the sources back. Delete the
+      directory when you no longer debug that binary.
 
    -keepc
       Do not remove the temporary .tmp.c and .tmp.c.rsp files.
@@ -340,21 +541,22 @@ see also `v help build`.
       it is frequently helpful to use these together: -keepc -cg -showcc -show-c-output
 
    -showcc
-      Prints the C command that is used to build the program.
+      Prints the C command that is used to build the program, then each step taken
+      on the output after the link, one `  > ` line each: the move that puts the
+      executable in place, on macOS the code signing and dSYM steps, on Windows the
+      manifest written or removed beside it. `-v` prints the same lines.
+
+   -nocache, --no-cache
+      Disable the module cache, which is enabled by default for supported builds,
+      including builds with bundled TinyCC on macOS and Linux. Imported modules
+      are normally compiled once into objects that later builds reuse.
 
    -show-c-output
       Prints the output, that your C compiler produced, while compiling your program.
 
-   -bug-report-url url
-      Override where automatic C compiler bug reports are submitted.
-      Useful with `v bug-report --host localhost --port 8080` for local testing.
-      The report includes both the failing generated C line and the V source line
-      that produced it (V code is regenerated with `#line` info if needed to map it).
-      Automatic reports to bugs.vlang.io are skipped when running in GitHub CI.
-      Set V_C_ERROR_BUG_REPORT_DISABLED=1 to disable automatic report submission.
-
    -dump-c-flags file.txt
-      Write all C flags into `file.txt`, one flag per line.
+      Write the C flags passed to the selected compiler into `file.txt`,
+      one flag per line. The monolithic bundled TCC command uses the same flag plan.
       If `file.txt` is `-`, write to stdout instead.
 
    -dump-modules file.txt
@@ -394,27 +596,31 @@ see also `v help build`.
       you use -no-rsp, V will pass the C compiler options directly to the C
       compiler, on the command line, without writing an .rsp file first.
 
+   -std <standard>
+      Select c89, c90, c99, c11, c17, c23, or a corresponding gnu spelling.
+      Both "-std VALUE" and "-std=VALUE" are accepted. Default: gnu11.
+
+   -c-extensions <iso|gnu>
+      Override the extension mode independently of the C language version.
+      Without -std, the ISO override selects c11.
+
+   -cxx-std <standard>
+      Select c++11, c++14, c++17, c++20, c++23 or the gnu++ equivalent for
+      C++ helper objects. Default: gnu++17.
+
+   -error-c-std-downgrade
+      Reject a compiler-specific C-standard fallback instead of warning.
+
+   -strict-c
+      Shorthand for -c-extensions=iso -error-c-std-downgrade.
+      This does not imply -pedantic-errors or complete ISO runtime support.
+
    -no-std
-      By default, V passes -std=c99 to the C backend, but some compilers do
+      By default, V passes -std=gnu11 to the C backend, but some compilers do
       not support that, even though they may be able to compile the produced
       code, or have other options that can be tuned to allow it.
       Passing -no-std will remove that flag, and you can then use -cflags ''
       to pass the other options for your specific C compiler.
-
-   -assert aborts
-      Call abort() after an assertion failure. Debuggers usually
-      install signal handlers for SIGABRT, so your program will stop and you
-      will get a backtrace. If you are running your program outside of a
-      debugger, you will most likely get a core dump file.
-
-   -assert backtraces
-      Call print_backtrace() after an assertion failure. Note that
-      backtraces are not implemented yet on all combinations of
-      platform/compiler.
-
-   -assert continues
-      Just prints the failed assertion then continues. Useful if you want to see
-      the failures of many assertions that are all in the same test_ function.
 
    -thread-stack-size 4194304
       Set the thread stack size to 4MB. Use multiples of 4096.
@@ -445,5 +651,30 @@ see also `v help build`.
       all the time (which can break your flow).
 
    -check-overflow
-      Enable runtime overflow checking for integer arithmetic operations (+, -, *).
-      Triggers a panic when integer overflow is detected.
+      Enable runtime overflow checking for integer arithmetic operations (+, -, *),
+      and for `min / -1` and `min % -1` (also in `/=` and `%=`).
+      In code outside vlib, it also checks unary negation of the minimum signed value,
+      and `<<`, `>>`, `>>>` (and their compound forms) with a shift count that is negative
+      or not less than the bit width of the left operand.
+      Triggers a panic when one of these is detected. Functions tagged with
+      `@[ignore_overflow]` are not checked.
+
+   -check-casts
+      Enable runtime checks for integer casts that lose information, like `i8(i64(300))`,
+      `u8(-1)` or `u32(i64(-5))`. Triggers a panic instead of truncating or reinterpreting
+      the value. Only code outside vlib is checked, since the standard library relies on
+      truncating casts. Functions tagged with `@[ignore_overflow]` are not checked.
+
+   -orm-schema <file>
+      Check ORM statements against a database schema snapshot: tables and columns
+      must exist, nullable columns should map to option fields, and column types
+      should match the V field types. Write a snapshot with `v orm dump`, or with
+      `schema_snapshot()` from `db.sqlite`, `db.pg` or `db.mysql` and `orm.schema`.
+
+Linux standalone C dependencies:
+  -freestanding and -no-system-libc retain declared C libraries. Static pkg-config
+  dependency closures are requested only for explicit -ldflags -static links.
+  Use a target-matching VLIBC_PREFIX for replacement-runtime C dependencies.
+  Native prefixes under VMODULES/vlibc/linux-<arch>-shared are discovered
+  automatically; explicit static links use linux-<arch>-static. See
+  vlib/builtin/README.vlibc.md for the dependency builder and prefix format.

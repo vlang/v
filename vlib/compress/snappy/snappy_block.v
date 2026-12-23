@@ -18,6 +18,9 @@ const min_table_size = 1 << 8 // 256
 const max_table_size = 1 << 15 // 32 768  (fits in u16 alongside block_size-1)
 const input_margin = 15 // bytes of look-ahead the compressor needs
 const hash_magic = u32(0x1e35a7bd)
+// A 3-byte COPY_2 tag can emit up to 64 bytes, so decoded output is at most
+// 64/3 of the input; 22 is that ratio rounded up.
+const max_expansion_ratio = 22
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -75,6 +78,11 @@ pub fn decompress(input []u8) ![]u8 {
 	ilen := int(ulen)
 	if ilen < 0 {
 		return error('snappy: decoded length overflow')
+	}
+	// Bound the declared length by what the remaining input can expand to
+	// before allocating, so a few header bytes cannot request gigabytes.
+	if u64(ilen) > u64(input.len - hdr_end) * max_expansion_ratio {
+		return error('snappy: declared length ${ilen} exceeds the maximum expansion of the input')
 	}
 
 	// Use a pre-sized buffer with a write cursor instead of dynamic appends.
@@ -137,8 +145,7 @@ pub fn decompress(input []u8) ![]u8 {
 				return error('snappy: truncated copy-4 tag')
 			}
 			length := int((tag >> 2) & 0x3f) + 1
-			offset := int(u32(input[pos]) | u32(input[pos + 1]) << 8 | u32(input[pos + 2]) << 16 | u32(input[
-				pos + 3]) << 24)
+			offset := int(u32(input[pos]) | u32(input[pos + 1]) << 8 | u32(input[pos + 2]) << 16 | u32(input[pos + 3]) << 24)
 			pos += 4
 			if offset == 0 {
 				return error('snappy: zero offset in copy-4')

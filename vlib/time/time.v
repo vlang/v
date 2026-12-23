@@ -38,6 +38,9 @@ pub const days_before = [
 @[markused]
 pub struct Time {
 	unix i64
+	// loc uses nil so existing Time literals remain unzoned; V requires unsafe
+	// to initialize a reference field with that sentinel.
+	loc &Location = unsafe { nil }
 pub:
 	year       int
 	month      int
@@ -47,6 +50,17 @@ pub:
 	second     int
 	nanosecond int
 	is_local   bool // used to make time.now().local().local() == time.now().local()
+mut:
+	// A resolved local value needs its original offset to distinguish the two
+	// instants in a repeated DST hour without retaining allocator-owned pointers.
+	local_offset_known   bool @[json: '-']
+	local_offset_seconds i32  @[json: '-']
+}
+
+@[inline]
+fn (t Time) has_location() bool {
+	// V requires unsafe to construct the nil reference used by loc's sentinel.
+	return t.loc != nil
 }
 
 // FormatDelimiter contains different time formats.
@@ -85,14 +99,14 @@ pub enum FormatDelimiter {
 	no_delimiter
 }
 
-fn normalize_new_time(t Time) Time {
+fn check_new_time(t Time) ! {
 	month := if t.month == 0 { 1 } else { t.month }
 	day := if t.day == 0 { 1 } else { t.day }
 	if t.year < -9999 || t.year > 9999 {
-		panic('invalid time: year must be between -9999 and 9999')
+		return error('invalid time: year must be between -9999 and 9999')
 	}
 	if month < 1 || month > 12 {
-		panic('invalid time: month must be between 1 and 12')
+		return error('invalid time: month must be between 1 and 12')
 	}
 	max_day := month_days[month - 1] + if month == 2 && is_leap_year(t.year) {
 		1
@@ -100,30 +114,56 @@ fn normalize_new_time(t Time) Time {
 		0
 	}
 	if day < 1 || day > max_day {
-		panic('invalid time: day must be between 1 and ${max_day} for year ${t.year}, month ${month}')
+		return error('invalid time: day must be between 1 and ${max_day} for year ${t.year}, month ${month}')
 	}
 	if t.hour < 0 || t.hour > 23 {
-		panic('invalid time: hour must be between 0 and 23')
+		return error('invalid time: hour must be between 0 and 23')
 	}
 	if t.minute < 0 || t.minute > 59 {
-		panic('invalid time: minute must be between 0 and 59')
+		return error('invalid time: minute must be between 0 and 59')
 	}
 	if t.second < 0 || t.second > 59 {
-		panic('invalid time: second must be between 0 and 59')
+		return error('invalid time: second must be between 0 and 59')
 	}
 	if t.nanosecond < 0 || t.nanosecond >= 1_000_000_000 {
-		panic('invalid time: nanosecond must be between 0 and 999999999')
+		return error('invalid time: nanosecond must be between 0 and 999999999')
 	}
+}
+
+fn normalize_new_time(t Time) Time {
+	check_new_time(t) or { panic(err.msg()) }
 	return Time{
 		...t
-		month: month
-		day:   day
+		month: if t.month == 0 { 1 } else { t.month }
+		day:   if t.day == 0 { 1 } else { t.day }
 	}
+}
+
+// new_checked is like `new`, but returns an error instead of panicking when
+// the fields do not form a valid date and time. The parse functions use it so
+// that malformed input, such as February 30th, is reported to the caller.
+fn new_checked(t Time) !Time {
+	check_new_time(t)!
+	return Time.new(t)
 }
 
 // Time.new returns a time struct with the calculated Unix time.
 pub fn Time.new(t Time) Time {
-	return time_with_unix(normalize_new_time(t))
+	normalized := normalize_new_time(t)
+	$if freestanding && (linux || (macos && amd64)) && !native {
+		if !normalized.has_location() {
+			wall := time_fields_to_unix(normalized)
+			if normalized.unix != wall {
+				return Time{
+					...normalized
+					unix:                 wall
+					local_offset_known:   false
+					local_offset_seconds: 0
+				}
+			}
+		}
+	}
+	return time_with_unix(normalized)
 }
 
 // new returns a time struct with the calculated Unix time.
@@ -143,12 +183,30 @@ pub fn (t Time) smonth() string {
 // unix returns the UNIX time with second resolution.
 @[inline]
 pub fn (t Time) unix() i64 {
+	if t.has_location() {
+		return t.unix
+	}
 	return time_with_unix(t.local_to_utc()).unix
 }
 
 // local_unix returns the UNIX local time with second resolution.
+// For IANA locations this is the absolute unix instant plus the zone offset
+// active at that instant (wall-clock seconds since epoch in that location).
 @[inline]
 pub fn (t Time) local_unix() i64 {
+	if t.has_location() {
+		loc := t.loc
+		// zone_at only fails for empty/corrupt locations; use the first zone
+		// offset rather than silently treating the instant as UTC.
+		zone_offset := loc.offset_at(t.unix) or {
+			if loc.zones.len > 0 {
+				loc.zones[0].offset
+			} else {
+				0
+			}
+		}
+		return t.unix + i64(zone_offset)
+	}
 	return time_with_unix(t).unix
 }
 
@@ -180,18 +238,40 @@ pub fn (t Time) unix_nano() i64 {
 
 // add returns a new time with the given duration added.
 pub fn (t Time) add(duration_in_nanosecond Duration) Time {
+	$if freestanding && (linux || (macos && amd64)) && !native {
+		if t.is_local && !t.has_location() {
+			loc := bare_local_clock_location()
+			instant := if t.local_offset_known { t.unix() } else { bare_local_wall_to_unix(t, loc) }
+			utc_time := unix_nanosecond(instant, t.nanosecond).add(duration_in_nanosecond)
+			return bare_local_from_unix_at_location(utc_time.unix, utc_time.nanosecond, loc)
+		}
+	}
 	// This expression overflows i64 for big years (and we do not have i128 yet):
 	// nanos := t.unix * 1_000_000_000 + i64(t.nanosecond) <-
 	// ... so instead, handle the addition manually in parts ¯\_(ツ)_/¯
 	mut increased_time_nanosecond := i64(t.nanosecond) + duration_in_nanosecond.nanoseconds()
 	// increased_time_second
-	mut increased_time_second := t.local_unix() + (increased_time_nanosecond / second)
+	base_unix := if t.has_location() { t.unix } else { t.local_unix() }
+	mut increased_time_second := base_unix + (increased_time_nanosecond / second)
 	increased_time_nanosecond = increased_time_nanosecond % second
 	if increased_time_nanosecond < 0 {
 		increased_time_second--
 		increased_time_nanosecond += second
 	}
 	res := unix_nanosecond(increased_time_second, int(increased_time_nanosecond))
+
+	if t.has_location() {
+		loc := t.loc
+		return loc.unix_nanosecond_to_local(res.unix, res.nanosecond) or {
+			// Keep the location even if projection fails so later operations
+			// still treat this value as an IANA-zoned instant.
+			Time{
+				...res
+				loc:  loc
+				unix: res.unix
+			}
+		}
+	}
 
 	if t.is_local {
 		// we need to reset unix to 0, because we don't know the offset
@@ -341,16 +421,25 @@ pub fn (t Time) relative_short() string {
 	return '${prefix}${y}y${suffix}'
 }
 
+// sakamoto_month_offsets is Sakamoto's day-of-week lookup table.
+// A fixed array avoids a heap allocation on every call.
+const sakamoto_month_offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]!
+
 // day_of_week returns the current day of a given year, month, and day, as an integer.
+// The result is from 1 (Monday) to 7 (Sunday), also for the years before 1 of the
+// proleptic Gregorian calendar, where the year 0 is 1 BC.
 pub fn day_of_week(y int, m int, d int) int {
-	// Sakomotho's algorithm is explained here:
-	// https://stackoverflow.com/a/6385934
-	t := [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
 	mut sy := y
 	if m < 3 {
 		sy = sy - 1
 	}
-	return (sy + sy / 4 - sy / 100 + sy / 400 + t[iclamp(0, m - 1, 11)] + d - 1) % 7 + 1
+	if sy < 0 {
+		// The formula needs floored divisions and a floored remainder, but `/` and `%`
+		// truncate toward zero. The Gregorian calendar repeats every 400 years (146097
+		// days, which is 20871 whole weeks), so use the same year of a later cycle.
+		sy = sy % 400 + 400
+	}
+	return (sy + sy / 4 - sy / 100 + sy / 400 + sakamoto_month_offsets[iclamp(0, m - 1, 11)] + d - 1) % 7 + 1
 }
 
 // day_of_week returns the current day as an integer.
@@ -383,7 +472,9 @@ pub fn (t Time) week_of_year() int {
 	//    week_number = (thursday's day_of_year - 1) / 7 + 1
 	dow := t.day_of_week()
 	days_to_thursday := 4 - dow
-	thursday_date := t.add_days(days_to_thursday)
+	// Shift calendar dates rather than absolute 24-hour periods, which can cross
+	// a zone transition without reaching the intended local Thursday.
+	thursday_date := date_from_days_after_unix_epoch(t.days_from_unix_epoch() + days_to_thursday)
 	thursday_day_of_year := thursday_date.year_day()
 	week_number := (thursday_day_of_year - 1) / 7 + 1
 	return week_number
@@ -433,32 +524,54 @@ pub fn (t Time) debug() string {
 
 // offset returns time zone UTC offset in seconds.
 pub fn offset() int {
-	t := utc()
-	local := t.local()
-	return int(local.unix - t.unix)
+	$if freestanding && (linux || (macos && amd64)) && !native {
+		loc := bare_local_clock_location()
+		return loc.offset_at(utc().unix) or { panic(err) }
+	} $else {
+		t := utc()
+		local := t.local()
+		return int(local.unix - t.unix)
+	}
 }
 
 // local_to_utc converts the receiver `t` to the corresponding UTC time, if it contains local time.
 // If the receiver already does contain UTC time, it returns it unchanged.
 pub fn (t Time) local_to_utc() Time {
+	if t.has_location() {
+		return unix_nanosecond(t.unix, t.nanosecond)
+	}
 	if !t.is_local {
 		return t
 	}
-	return Time{
-		...t.add(i64(-offset()) * second)
-		is_local: false
+	$if freestanding && (linux || (macos && amd64)) && !native {
+		if t.local_offset_known {
+			return unix_nanosecond(time_with_unix(t).unix - i64(t.local_offset_seconds), t.nanosecond)
+		}
+		return unix_nanosecond(bare_local_wall_to_unix(t, bare_local_clock_location()), t.nanosecond)
+	} $else {
+		return Time{
+			...t.add(i64(-offset()) * second)
+			is_local: false
+		}
 	}
 }
 
 // utc_to_local converts the receiver `u` to the corresponding local time, if it contains UTC time.
 // If the receiver already does contain local time, it returns it unchanged.
 pub fn (u Time) utc_to_local() Time {
+	if u.has_location() {
+		return u
+	}
 	if u.is_local {
 		return u
 	}
-	return Time{
-		...u.add(i64(offset()) * second)
-		is_local: true
+	$if freestanding && (linux || (macos && amd64)) && !native {
+		return u.local()
+	} $else {
+		return Time{
+			...u.add(i64(offset()) * second)
+			is_local: true
+		}
 	}
 }
 
@@ -483,5 +596,12 @@ pub fn (t Time) as_utc() Time {
 // is_utc returns true, when the receiver `t` is a UTC time, and false otherwise.
 // See also #Time.utc_to_local .
 pub fn (t Time) is_utc() bool {
-	return !t.is_local
+	return !t.is_local && t.location() == none
+}
+
+// until returns the duration until t.
+// It is shorthand for t - now(), using the wall clock.
+// As with Time subtraction, the interval must fit in Duration.
+pub fn until(t Time) Duration {
+	return t - now()
 }

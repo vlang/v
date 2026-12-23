@@ -6,6 +6,7 @@ module scanner
 import toml.input
 import toml.token
 import toml.util
+import strings
 
 pub const digit_extras = [`_`, `.`, `x`, `o`, `b`, `e`, `E`]
 pub const end_of_text = u32(~0)
@@ -131,7 +132,7 @@ pub fn (mut s Scanner) scan() !token.Token {
 			return s.new_token(.number, num, num.len)
 		}
 
-		is_signed_number := is_sign && u8(s.at()).is_digit() && !u8(s.peek(-1)).is_digit()
+		is_signed_number := is_sign && u8(s.at()).is_digit() && !u8(s.peek(-2)).is_digit()
 		is_digit := byte_c.is_digit()
 		if is_digit || is_signed_number {
 			num := s.extract_number()!
@@ -167,8 +168,8 @@ pub fn (mut s Scanner) scan() !token.Token {
 				}
 				// Date-Time in RFC 3339 is allowed to have a space between the date and time in supplement to the 'T'
 				// so we allow space characters to slip through to the parser if the space is between two digits...
-				// util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, '"'+u8(s.peek(-1)).ascii_str()+'" < "${ascii}" > "'+u8(s.at()).ascii_str()+'"')
-				if c == ` ` && u8(s.peek(-1)).is_digit() && u8(s.at()).is_digit() {
+				// util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, '"'+u8(s.peek(-2)).ascii_str()+'" < "${ascii}" > "'+u8(s.at()).ascii_str()+'"')
+				if c == ` ` && u8(s.peek(-2)).is_digit() && u8(s.at()).is_digit() {
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 						'identified, what could be, a space between a RFC 3339 date and time ("${ascii}") (${ascii.len})')
 					return s.new_token(token.Kind.whitespace, ascii, ascii.len)
@@ -265,17 +266,14 @@ pub fn (mut s Scanner) scan() !token.Token {
 			}
 		}
 	}
-	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'unknown character code at ${s.pos} (${s.line_nr},${s.col}) near ...${s.excerpt(s.pos,
-		5)}...')
+	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'unknown character code at ${s.pos} (${s.line_nr},${s.col}) near ...${s.excerpt(s.pos, 5)}...')
 	return s.new_token(.unknown, '', 0)
 }
 
 // free frees all allocated resources.
 @[unsafe]
 pub fn (mut s Scanner) free() {
-	unsafe {
-		s.text.free()
-	}
+	s.text.free()
 }
 
 // remaining returns how many characters remain in the text input.
@@ -337,18 +335,14 @@ fn (s &Scanner) at_crlf() bool {
 }
 
 // peek returns the character code from the input text at position + `n`.
-// peek returns `end_of_text` if it can't peek `n` characters ahead.
+// Negative offsets look behind the current position; out-of-range offsets return `end_of_text`.
 @[direct_array_access; inline]
 pub fn (s &Scanner) peek(n int) u32 {
-	if s.pos + n < s.text.len {
-		// Allow peeking back - needed for spaces between date and time in RFC 3339 format :/
-		if n - 1 < 0 && s.pos + n - 1 >= 0 {
-			// util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'LOOKING BAAAA-AACK - OOOVER MY SHOOOOULDEEEER "${s.text[s.pos + n-1]}"')
-			return s.text[s.pos + n - 1]
-		}
-		return s.text[s.pos + n]
+	// Check the offset before adding it, including extreme positive/negative offsets.
+	if n < -s.pos || n >= s.text.len - s.pos {
+		return end_of_text
 	}
-	return end_of_text
+	return s.text[s.pos + n]
 }
 
 // reset resets the internal state of the scanner.
@@ -430,14 +424,14 @@ fn (mut s Scanner) extract_string() !string {
 	s.col--
 	quote := u8(s.at())
 	start := s.pos
-	mut lit := quote.ascii_str()
 
 	is_multiline := s.text[s.pos + 1] == quote && s.text[s.pos + 2] == quote
 	// Check for escaped multiline quote
 	if is_multiline {
-		mls := s.extract_multiline_string()!
-		return mls
+		return s.extract_multiline_string()
 	}
+
+	mut has_newline := false
 
 	for {
 		s.pos++
@@ -455,7 +449,7 @@ fn (mut s Scanner) extract_string() !string {
 		// Check for escaped chars
 		if c == u8(92) {
 			esc, skip := s.handle_escapes(quote, is_multiline)
-			lit += esc
+			has_newline = has_newline || esc.contains('\n')
 			if skip > 0 {
 				s.pos += skip
 				s.col += skip
@@ -471,18 +465,18 @@ fn (mut s Scanner) extract_string() !string {
 		if c == quote {
 			s.pos++
 			s.col++
-			return lit + quote.ascii_str()
+			return s.text[start..s.pos]
 		}
 
-		lit += c.ascii_str()
+		has_newline = has_newline || c == `\n`
 
 		// Don't eat multiple lines in single-line mode
-		if lit.contains('\n') {
+		if has_newline {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' unfinished single-line string literal `${quote.ascii_str()}` started at ${start} (${s.line_nr},${s.col}) "${u8(s.at()).ascii_str()}" near ...${s.excerpt(s.pos, 5)}...')
 		}
 	}
-	return lit
+	return s.text[start..s.pos]
 }
 
 // extract_multiline_string collects and returns a string containing
@@ -494,10 +488,15 @@ fn (mut s Scanner) extract_multiline_string() !string {
 	// characters is the quotes
 	quote := u8(s.at())
 	start := s.pos
-	mut lit := quote.ascii_str() + quote.ascii_str() + quote.ascii_str()
+	mut lit := strings.new_builder(64)
+	defer {
+		unsafe { lit.free() }
+	}
+	lit.write_u8(quote)
+	lit.write_u8(quote)
+	lit.write_u8(quote)
 
-	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'multi-line `${quote.ascii_str()}${s.text[
-		s.pos + 1].ascii_str()}${s.text[s.pos + 2].ascii_str()}` string started at pos ${start} (${s.line_nr},${s.col}) (quote type: ${quote.ascii_str()} / ${quote})')
+	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'multi-line `${quote.ascii_str()}${s.text[s.pos + 1].ascii_str()}${s.text[s.pos + 2].ascii_str()}` string started at pos ${start} (${s.line_nr},${s.col}) (quote type: ${quote.ascii_str()} / ${quote})')
 
 	s.pos += 2
 	s.col += 2
@@ -520,14 +519,14 @@ fn (mut s Scanner) extract_multiline_string() !string {
 		}
 		if c == `\n` {
 			s.inc_line_number()
-			lit += c.ascii_str()
+			lit.write_u8(c)
 			util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'c: `\\n` / ${c}')
 			continue
 		}
 		// Check for escaped chars
 		if c == u8(92) {
 			esc, skip := s.handle_escapes(quote, true)
-			lit += esc
+			lit.write_string(esc)
 			if skip > 0 {
 				s.pos += skip
 				s.col += skip
@@ -545,25 +544,33 @@ fn (mut s Scanner) extract_multiline_string() !string {
 				if s.peek(3) == end_of_text {
 					s.pos += 3
 					s.col += 3
-					lit += quote.ascii_str() + quote.ascii_str() + quote.ascii_str()
+					lit.write_u8(quote)
+					lit.write_u8(quote)
+					lit.write_u8(quote)
+					// `str()` empties the builder, so the result is taken once and reused.
+					result := lit.str()
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-						'returning at ${c.ascii_str()} `${lit}`')
-					return lit
+						'returning at ${c.ascii_str()} `${result}`')
+					return result
 				} else if s.peek(3) != quote {
 					// lit += c.ascii_str()
 					// lit += quote.ascii_str()
 					s.pos += 3
 					s.col += 3
-					lit += quote.ascii_str() + quote.ascii_str() + quote.ascii_str()
+					lit.write_u8(quote)
+					lit.write_u8(quote)
+					lit.write_u8(quote)
+					// `str()` empties the builder, so the result is taken once and reused.
+					result := lit.str()
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-						'returning at ${c.ascii_str()} `${lit}`')
-					return lit
+						'returning at ${c.ascii_str()} `${result}`')
+					return result
 				}
 			}
 		}
-		lit += c.ascii_str()
+		lit.write_u8(c)
 	}
-	return lit
+	return lit.str()
 }
 
 // handle_escapes returns any escape character sequence.
@@ -708,6 +715,9 @@ pub fn (s &Scanner) state() State {
 }
 
 fn (mut s Scanner) validate_and_skip_headers() ! {
+	if s.pos != 0 {
+		return
+	}
 	// UTF-16 / UTF-32 headers (BE/LE)
 	s.check_utf16_or_32_bom()!
 

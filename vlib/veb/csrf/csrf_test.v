@@ -27,6 +27,24 @@ const csrf_config_origin = csrf.CsrfConfig{
 // 			Test CSRF functions
 // =====================================
 
+type RawHtml = string
+
+fn untrusted_html() RawHtml {
+	return '<script>alert(1)</script>'
+}
+
+fn test_token_input_rendering() {
+	ctx := csrf.CsrfContext{
+		config:     csrf.CsrfConfig{ token_name: 'csrf_token' }
+		csrf_token: 'test-token'
+	}
+	expected := '<input type="hidden" name="csrf_token" value="test-token">'
+	assert '${ctx.csrf_token_input()}' == expected
+	assert veb.filter_html(ctx.csrf_token_input()) == expected
+	assert veb.filter_html(veb.raw(expected)) == expected
+	assert veb.filter_html(untrusted_html()) == '&lt;script&gt;alert(1)&lt;/script&gt;'
+}
+
 fn test_set_token() {
 	mut ctx := veb.Context{}
 
@@ -60,38 +78,31 @@ fn test_protect() {
 	assert valid == true
 }
 
-fn test_timeout() {
-	timeout := 1
-	short_time_config := &csrf.CsrfConfig{
-		secret:         'my-256bit-secret'
-		allowed_hosts:  ['*']
-		session_cookie: session_id_cookie_name
-		max_age:        timeout
+fn test_protect_rejects_expired_token() {
+	// Issue a signed token whose expiration time is already in the past.
+	expired_config := csrf.CsrfConfig{
+		...*csrf_config
+		max_age: -1
 	}
 
 	mut ctx := veb.Context{}
-
-	token := csrf.set_token(mut ctx, short_time_config)
-
-	// after 2 seconds the cookie should expire (maxage)
-	time.sleep(2 * time.second)
-	mut cookie := ctx.res.header.get(.set_cookie) or { '' }
-	// get cookie value from "name=value;"
-	cookie = cookie.split(' ')[0].all_after('=').replace(';', '')
+	token := csrf.set_token(mut ctx, &expired_config)
+	cookies := ctx.res.cookies()
+	assert cookies.len == 2
+	assert cookies[0].name == csrf_config.cookie_name
+	assert cookies[1].name == '${csrf_config.cookie_name}_token'
 
 	ctx = veb.Context{
 		form: {
-			short_time_config.token_name: token
+			csrf_config.token_name: token
 		}
 		req:  http.Request{
 			method: .post
 		}
 	}
-	ctx.req.add_cookie(name: short_time_config.cookie_name, value: cookie)
+	ctx.req.add_cookie(cookies[0])
 
-	valid := csrf.protect(mut ctx, short_time_config)
-
-	assert valid == false
+	assert !csrf.protect(mut ctx, csrf_config)
 }
 
 fn test_valid_origin() {
@@ -193,6 +204,12 @@ fn (app &App) index(mut ctx Context) veb.Result {
 </form>')
 }
 
+fn (app &App) template(mut ctx Context) veb.Result {
+	ctx.config = *csrf_config
+	ctx.set_csrf_token(mut ctx)
+	return $veb.html('templates/csrf.html')
+}
+
 @[post]
 fn (app &App) auth(mut ctx Context) veb.Result {
 	return ctx.ok('authenticated')
@@ -233,6 +250,18 @@ fn test_run_app_in_background() {
 	_ := <-app.started
 }
 
+fn test_token_input_template() {
+	res := http.get('http://${localserver}/template') or { panic(err) }
+	assert res.status() == .ok
+	assert res.body.starts_with('<form>\n<input type="hidden"'), res.body
+	assert res.body.ends_with('>\n</form>\n'), res.body
+	mut doc := html.parse(res.body)
+	inputs := doc.get_tags_by_attribute_value('type', 'hidden')
+	assert inputs.len == 1
+	assert inputs[0].attributes['name'] == csrf_config.token_name
+	assert inputs[0].attributes['value'].len > 0
+}
+
 fn test_token_input() {
 	res := http.get('http://${localserver}/') or { panic(err) }
 
@@ -247,7 +276,9 @@ fn test_token_roundtrip_from_index_form() {
 	assert res.status() == .ok
 
 	cookies := res.cookies()
-	assert cookies.len == 1
+	assert cookies.len == 2
+	assert cookies[0].name == csrf_config.cookie_name
+	assert cookies[1].name == '${csrf_config.cookie_name}_token'
 
 	mut doc := html.parse(res.body)
 	inputs := doc.get_tags_by_attribute_value('type', 'hidden')

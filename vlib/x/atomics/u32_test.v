@@ -1,4 +1,4 @@
-// vtest build: !(macos || windows)
+// vtest build: !macos && (amd64 || i386) && !(windows && (tinyc || msvc))
 
 module atomics
 

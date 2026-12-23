@@ -6,17 +6,33 @@ Usage:
 Examples:
   v doc os
   v doc os File
+  v doc os File.read
+  v doc os path_separator
   v doc -no-color os
   v doc -o math.html math
   v doc -m -f html vlib/
+  v doc -os cross os
 
   Generates the documentation of a given MODULE, DIRECTORY, or FILE
   and prints or saves them to its desired format: HTML, JSON,
   TEXT, ANSI or Markdown.
 
+  The optional symbol name selects a declaration, including a constant or method.
+  Use File.read to select one receiver or read to match methods across receivers.
+  An unknown symbol produces an error and a nonzero exit status.
+
+  In HTML output, highlight a block in a doc comment with `::: note`, `::: tip`,
+  `::: warning`, `::: info` or `::: danger`. An optional title follows the kind.
+  Close the block with `:::` on its own line.
+
+  // ::: tip Example
+  // Use `v doc os` to browse the os module.
+  // :::
+
 Options:
   -all            Includes private and public functions/methods/structs/consts/enums.
   -color          Forces the use of ANSI escape sequences to make the output colorful.
+                  String interpolation delimiters are highlighted separately from literal text.
   -no-color       Forces plain text output, without ANSI colors.
                   Note: -color is on for -f ansi .
   -f              Specifies the output format to be used.
@@ -26,6 +42,10 @@ Options:
   -m              Generate docs for modules listed in that folder.
   -o              The output file/folder path where to store the docs. Use `-o stdout`
                   or `-o -', to print the output instead of saving it to a file.
+  -os             Documents the module for the given platform, instead of the current one,
+                  like `-os windows`. With `-os cross` (or `-os all`), it documents the
+                  symbols of all platforms, and notes the platforms of the symbols that
+                  are only available on some of them.
   -readme         Include README.md to docs if present.
   -v              Enables verbose logging. For debugging purposes.
   -no-timestamp   Omits the timestamp in the output file.

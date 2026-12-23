@@ -117,13 +117,19 @@ pub fn new(key []u8) !&Poly1305 {
 	return ctx
 }
 
+// free releases the resources held by the Poly1305 instance. Do not use `po` after it.
+@[unsafe]
+pub fn (mut po Poly1305) free() {
+	po.buffer.free()
+}
+
 // clone returns the clone of the current Poly1305 state
 pub fn (po &Poly1305) clone() &Poly1305 {
 	poc := &Poly1305{
 		r:        po.r
 		s:        po.s
 		h:        po.h
-		buffer:   po.buffer
+		buffer:   po.buffer.clone()
 		leftover: po.leftover
 		done:     po.done
 	}

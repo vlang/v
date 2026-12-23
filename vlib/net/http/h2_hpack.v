@@ -135,7 +135,7 @@ fn (mut r H2HpackReader) read_string() !string {
 		return error('hpack: string length exceeds buffer')
 	}
 	n := int(length)
-	raw := r.buf[r.pos..r.pos + n]
+	raw := unsafe { r.buf[r.pos..r.pos + n] }
 	r.pos += n
 	if huffman {
 		return h2_huffman_decode(raw)!.bytestr()
@@ -284,7 +284,8 @@ fn (d &H2HpackDecoder) read_literal(mut r H2HpackReader, prefix_bits int) !H2Hea
 }
 
 // decode parses one HPACK header block and returns its header fields,
-// updating the dynamic table as instructed by the block.
+// updating the dynamic table as instructed by the block. A negative
+// max_dynamic_size causes all table size updates to be rejected.
 pub fn (mut d H2HpackDecoder) decode(block []u8) ![]H2HeaderField {
 	mut out := []H2HeaderField{}
 	mut r := H2HpackReader{
@@ -310,7 +311,7 @@ pub fn (mut d H2HpackDecoder) decode(block []u8) ![]H2HeaderField {
 				return error('hpack: dynamic table size update after a header field')
 			}
 			new_size := r.read_int(5)!
-			if int(new_size) > d.max_dynamic_size {
+			if d.max_dynamic_size < 0 || new_size > u64(d.max_dynamic_size) {
 				return error('hpack: dynamic table size update ${new_size} exceeds limit ${d.max_dynamic_size}')
 			}
 			d.dyn_table.set_max_size(int(new_size))

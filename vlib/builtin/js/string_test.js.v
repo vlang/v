@@ -681,6 +681,15 @@ fn test_title() {
 	assert s.title() == 'Hello World'
 }
 
+fn test_js_is_title_ignores_repeated_spaces() {
+	assert 'Hello  World'.is_title()
+	assert ' Hello World '.is_title()
+	assert 'hello  world'.title().is_title()
+	assert !'Hello  world'.is_title()
+	assert !''.is_title()
+	assert !'   '.is_title()
+}
+
 fn test_for_loop() {
 	mut i := 0
 	s := 'abcd'
@@ -801,7 +810,7 @@ fn test_raw_with_quotes() {
 
 fn test_escape() {
 	a := 10
-	println("\"${a}")
+	println('"${a}')
 	// assert "\"${a}" == '"10'
 }
 

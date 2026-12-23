@@ -3,10 +3,12 @@ module builtin
 import dlmalloc
 
 __global global_allocator dlmalloc.Dlmalloc
+__global global_allocator_ready bool
 
+// memcpy copies n bytes from const_src to dest.
 @[export: 'memcpy']
 @[unsafe]
-pub fn memcpy(dest voidptr, const_src voidptr, n usize) voidptr {
+pub fn memcpy(dest voidptr, const_src voidptr, n uint) voidptr {
 	dest_ := unsafe { &u8(dest) }
 	src_ := unsafe { &u8(const_src) }
 	unsafe {
@@ -17,45 +19,85 @@ pub fn memcpy(dest voidptr, const_src voidptr, n usize) voidptr {
 	return unsafe { dest }
 }
 
+// __malloc sets up the allocator on first use: `_vinit` and the constants it
+// initializes already allocate, so it cannot wait for any of them.
 @[export: 'malloc']
 @[unsafe]
-fn __malloc(n usize) voidptr {
-	return unsafe { global_allocator.malloc(n) }
+fn __malloc(n uint) voidptr {
+	bare_heap_lock()
+	if !global_allocator_ready {
+		init_global_allocator()
+	}
+	result := unsafe { global_allocator.malloc(n) }
+	bare_heap_unlock()
+	if result == unsafe { nil } {
+		$if linux && !i386 {
+			bf_native_errno_cell = 12
+		}
+	}
+	return result
+}
+
+// __malloc_align returns a normal bare-heap allocation with the requested
+// power-of-two alignment. Invalid requests and unrepresentable sizes return nil.
+// dlmalloc owns the aligned block, so __free and realloc accept its base pointer.
+@[markused; unsafe]
+fn __malloc_align(size uint, alignment uint) voidptr {
+	if alignment == 0 || alignment & (alignment - 1) != 0
+		|| alignment > uint(max_int) || size > uint(max_int) - alignment {
+		return unsafe { nil }
+	}
+	if alignment <= 2 * sizeof(uint) {
+		return unsafe { __malloc(size) }
+	}
+	bare_heap_lock()
+	if !global_allocator_ready {
+		init_global_allocator()
+	}
+	result := unsafe { global_allocator.memalign(alignment, size) }
+	bare_heap_unlock()
+	if result == unsafe { nil } {
+		$if linux && !i386 {
+			bf_native_errno_cell = 12
+		}
+	}
+	return result
 }
 
 @[export: 'strlen']
 @[unsafe]
-fn strlen(const_s voidptr) usize {
+fn strlen(const_s voidptr) uint {
 	s := unsafe { &u8(const_s) }
 	mut i := 0
-	for ; unsafe { s[i] } != 0; i++ {}
-	return usize(i)
+	for ; unsafe { s[i] } != 0; i++ {
+	}
+	return uint(i)
 }
 
 @[export: 'realloc']
 @[unsafe]
-fn realloc(old_area voidptr, new_size usize) voidptr {
+fn realloc(old_area voidptr, new_size uint) voidptr {
 	if old_area == 0 {
-		return unsafe { malloc(int(new_size)) }
+		return unsafe { __malloc(new_size) }
 	}
-	if new_size == usize(0) {
-		unsafe { free(old_area) }
+	if new_size == uint(0) {
+		unsafe { __free(old_area) }
 		return 0
 	}
-	old_size := unsafe { *(&u64(&u64(old_area) - sizeof(u64))) }
-	if u64(new_size) <= old_size {
-		return unsafe { old_area }
-	} else {
-		new_area := unsafe { malloc(int(new_size)) }
-		unsafe { memmove(new_area, old_area, usize(old_size)) }
-		unsafe { free(old_area) }
-		return new_area
+	bare_heap_lock()
+	result := unsafe { global_allocator.realloc(old_area, new_size) }
+	bare_heap_unlock()
+	if result == unsafe { nil } {
+		$if linux && !i386 {
+			bf_native_errno_cell = 12
+		}
 	}
+	return result
 }
 
 @[export: 'memset']
 @[unsafe]
-fn memset(s voidptr, c int, n usize) voidptr {
+fn memset(s voidptr, c int, n uint) voidptr {
 	mut s_ := unsafe { &char(s) }
 	for i in 0 .. int(n) {
 		unsafe {
@@ -65,32 +107,42 @@ fn memset(s voidptr, c int, n usize) voidptr {
 	return unsafe { s }
 }
 
+// memmove copies backwards when `dest` overlaps the end of the source, so it
+// needs no temporary buffer.
 @[export: 'memmove']
 @[unsafe]
-fn memmove(dest voidptr, const_src voidptr, n usize) voidptr {
+fn memmove(dest voidptr, const_src voidptr, n uint) voidptr {
 	dest_ := unsafe { &u8(dest) }
 	src_ := unsafe { &u8(const_src) }
-	mut temp_buf := unsafe { malloc(int(n)) }
-	for i in 0 .. int(n) {
-		unsafe {
-			temp_buf[i] = src_[i]
+	if uint(dest_) <= uint(src_) || uint(dest_) >= uint(src_) + n {
+		for i in 0 .. int(n) {
+			unsafe {
+				dest_[i] = src_[i]
+			}
+		}
+	} else {
+		for i := int(n) - 1; i >= 0; i-- {
+			unsafe {
+				dest_[i] = src_[i]
+			}
 		}
 	}
-
-	for i in 0 .. int(n) {
-		unsafe {
-			dest_[i] = temp_buf[i]
-		}
-	}
-	unsafe { free(temp_buf) }
 	return unsafe { dest }
 }
 
 @[export: 'calloc']
 @[unsafe]
-fn __calloc(nmemb usize, size usize) voidptr {
-	new_area := unsafe { malloc(int(nmemb) * int(size)) }
-	unsafe { memset(new_area, 0, nmemb * size) }
+fn __calloc(nmemb uint, size uint) voidptr {
+	if size != 0 && nmemb > ~uint(0) / size {
+		$if linux && !i386 {
+			bf_native_errno_cell = 12
+		}
+		return unsafe { nil }
+	}
+	new_area := unsafe { __malloc(nmemb * size) }
+	if new_area != 0 {
+		unsafe { memset(new_area, 0, nmemb * size) }
+	}
 	return new_area
 }
 
@@ -101,13 +153,13 @@ fn getchar() int {
 }
 
 @[export: 'memcmp']
-fn memcmp(const_a voidptr, const_b voidptr, n usize) int {
+fn memcmp(const_a voidptr, const_b voidptr, n uint) int {
 	a_ := unsafe { &u8(const_a) }
 	b_ := unsafe { &u8(const_b) }
 	for i in 0 .. int(n) {
 		if unsafe { a_[i] != b_[i] } {
 			unsafe {
-				return a_[i] - b_[i]
+				return int(a_[i]) - int(b_[i])
 			}
 		}
 	}
@@ -117,16 +169,19 @@ fn memcmp(const_a voidptr, const_b voidptr, n usize) int {
 @[export: 'free']
 @[unsafe]
 fn __free(ptr voidptr) {
-	unsafe {
-		global_allocator.free_(ptr)
+	if ptr == 0 {
+		return
 	}
+	bare_heap_lock()
+	unsafe { global_allocator.free_(ptr) }
+	bare_heap_unlock()
 }
 
 fn vsprintf(str &char, format &char, ap &u8) int {
 	panic('vsprintf(): string interpolation is not supported in `-freestanding`')
 }
 
-fn vsnprintf(str &char, size usize, format &char, ap &u8) int {
+fn vsnprintf(str &char, size uint, format &char, ap &u8) int {
 	panic('vsnprintf(): string interpolation is not supported in `-freestanding`')
 }
 
@@ -143,14 +198,9 @@ fn bare_eprint(buf &u8, len u64) {
 	sys_write(2, buf, len)
 }
 
-pub fn write(fd i64, buf &u8, count u64) i64 {
-	x, _ := sys_write(fd, buf, count)
-	return x
-}
-
 @[noreturn]
 fn bare_panic(msg string) {
-	println('V panic' + msg)
+	eprintln('V panic: ' + msg)
 	exit(1)
 }
 
@@ -161,14 +211,29 @@ fn bare_backtrace() string {
 @[export: 'exit']
 @[noreturn]
 fn __exit(code int) {
+	$if linux && (amd64 || arm64) {
+		$if !v_bare_no_startup ? {
+			bare_flush_streams()
+		}
+	}
 	sys_exit(code)
 }
 
+// __qsort takes the C callback type: a V `FnSortCB` returns a 64-bit `int`.
 @[export: 'qsort']
-fn __qsort(base voidptr, nmemb usize, size usize, sort_cb FnSortCB) {
-	panic('qsort() is not yet implemented in `-freestanding`')
+fn __qsort(base voidptr, nmemb uint, size uint, sort_cb C.qsort_callback_func) {
+	$if linux && (amd64 || arm64) {
+		$if v_bare_no_startup ? {
+			C.qsort(base, nmemb, size, sort_cb)
+		} $else {
+			C.v_freestanding_qsort(base, nmemb, size, sort_cb)
+		}
+	} $else {
+		panic('qsort() is unavailable on this freestanding target')
+	}
 }
 
 fn init_global_allocator() {
 	global_allocator = dlmalloc.new(get_linux_allocator())
+	global_allocator_ready = true
 }

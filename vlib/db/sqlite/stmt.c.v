@@ -1,5 +1,6 @@
 module sqlite
 
+const sqlite_text = 3
 const sqlite_null = 5
 
 fn C.sqlite3_bind_null(&C.sqlite3_stmt, i32) i32
@@ -11,7 +12,7 @@ fn C.sqlite3_bind_text(&C.sqlite3_stmt, i32, &char, i32, voidptr) i32
 // Only for V ORM
 fn (db &DB) init_stmt(query string) (&C.sqlite3_stmt, int) {
 	// println('init_stmt("${query}")')
-	stmt := &C.sqlite3_stmt(unsafe { nil })
+	stmt := &C.sqlite3_stmt(nil)
 	err := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	return stmt, err
 }
@@ -29,7 +30,11 @@ fn (stmt &Stmt) bind_null(idx int) int {
 }
 
 fn (stmt &Stmt) bind_int(idx int, v int) int {
-	return C.sqlite3_bind_int(stmt.stmt, idx, v)
+	$if new_int ?&& x64 {
+		return C.sqlite3_bind_int64(stmt.stmt, idx, i64(v))
+	} $else {
+		return C.sqlite3_bind_int(stmt.stmt, idx, v)
+	}
 }
 
 fn (stmt &Stmt) bind_i64(idx int, v i64) int {
@@ -48,7 +53,11 @@ fn (stmt &Stmt) get_int(idx int) ?int {
 	if C.sqlite3_column_type(stmt.stmt, idx) == sqlite_null {
 		return none
 	} else {
-		return C.sqlite3_column_int(stmt.stmt, idx)
+		$if new_int ?&& x64 {
+			return int(C.sqlite3_column_int64(stmt.stmt, idx))
+		} $else {
+			return C.sqlite3_column_int(stmt.stmt, idx)
+		}
 	}
 }
 
@@ -73,12 +82,16 @@ fn (stmt &Stmt) get_text(idx int) ?string {
 		return none
 	} else {
 		b := &char(C.sqlite3_column_text(stmt.stmt, idx))
-		if b == &char(unsafe { nil }) {
+		if b == &char(nil) {
 			return ''
 		}
 		l := C.sqlite3_column_bytes(stmt.stmt, idx)
 		return unsafe { b.vstring_with_len(l) }
 	}
+}
+
+fn (stmt &Stmt) get_column_type(idx int) int {
+	return C.sqlite3_column_type(stmt.stmt, idx)
 }
 
 fn (stmt &Stmt) get_count() int {
@@ -98,4 +111,56 @@ fn (stmt &Stmt) orm_step(query string) ! {
 
 fn (stmt &Stmt) finalize() {
 	C.sqlite3_finalize(stmt.stmt)
+}
+
+fn C.sqlite3_clear_bindings(&C.sqlite3_stmt) i32
+
+// prepare_stmt creates a reusable prepared statement. The caller must close it.
+pub fn (db &DB) prepare_stmt(query string) !Stmt {
+	return db.new_init_stmt(query)
+}
+
+// exec_param_many executes the prepared statement with params and returns all rows.
+// Bindings and the statement are reset afterwards, so it can be executed again.
+pub fn (stmt &Stmt) exec_param_many(params []string) ![]Row {
+	defer {
+		C.sqlite3_reset(stmt.stmt)
+		C.sqlite3_clear_bindings(stmt.stmt)
+	}
+	for i, param in params {
+		code := stmt.bind_text(i + 1, param)
+		if code != sqlite_ok {
+			return stmt.db.error_message(code, '')
+		}
+	}
+	nr_cols := stmt.get_count()
+	mut names := []string{cap: nr_cols}
+	for i in 0 .. nr_cols {
+		col := &u8(C.sqlite3_column_name(stmt.stmt, i))
+		names << if col != nil { unsafe { tos_clone(col) } } else { '' }
+	}
+	mut rows := []Row{}
+	for {
+		code := stmt.step()
+		if is_error(code) {
+			return stmt.db.error_message(code, '')
+		}
+		if code == sqlite_done {
+			break
+		}
+		mut row := Row{
+			names: names
+		}
+		for i in 0 .. nr_cols {
+			text := stmt.get_text(i) or { '' }
+			row.vals << text.clone()
+		}
+		rows << row
+	}
+	return rows
+}
+
+// close finalizes the prepared statement.
+pub fn (stmt &Stmt) close() {
+	stmt.finalize()
 }

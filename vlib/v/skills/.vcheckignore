@@ -1,0 +1,12 @@
+# `v skills` bundles are agent assets, not repository prose.
+#
+# The one rule that cannot hold for them is the 100 character limit on ordinary
+# lines. The Agent Skills spec allows a skill `description` of up to 1024
+# characters, and that field is the entire triggering mechanism: it is the only
+# part an agent reads before it decides whether to load the skill. Capping it at
+# 100 characters would make a skill almost impossible to route to, which is the
+# one thing the format exists to do well.
+#
+# Only the entry files are exempted. References are checked normally.
+# skills_test.v runs check-md on the entry bodies without their front matter.
+*/SKILL.md

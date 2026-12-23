@@ -156,8 +156,10 @@ pub enum SQLDialect {
 	default
 	h2
 	mysql
+	mssql // SQL Server / T-SQL, used through db.mssql (ODBC)
 	pg
 	sqlite
+	vsql // https://github.com/elliotchance/vsql
 }
 
 fn (kind OperationKind) to_str() string {
@@ -226,11 +228,12 @@ pub mut:
 	batch_key   string
 }
 
+// InfixType describes an arithmetic SQL expression whose right operand is referenced.
 pub struct InfixType {
 pub:
 	name     string
 	operator MathOperationKind
-	right    Primitive
+	right    &Primitive
 }
 
 pub struct Table {
@@ -351,6 +354,15 @@ mut:
 	orm_savepoint(name string) !
 	orm_rollback_to(name string) !
 	orm_release_savepoint(name string) !
+}
+
+// TransactionStateConnection is implemented by drivers that can report whether a
+// transaction is already open on the connection. The ORM wraps a parent insert and
+// its child inserts in one transaction only on such connections, and only when no
+// transaction is open, so it never nests a BEGIN inside a transaction that the caller
+// opened with the driver's own API (e.g. `db.begin()` or `db.exec('BEGIN')`).
+pub interface TransactionStateConnection {
+	orm_in_transaction() bool
 }
 
 // configure_tenant_filter configures the global ORM tenant filter behavior.
@@ -865,7 +877,7 @@ pub fn orm_stmt_gen(sql_dialect SQLDialect, table Table, q string, kind StmtKind
 			str += 'INSERT INTO ${q}${table.name}${q} '
 
 			if are_values_empty {
-				if row_count == 1 && sql_dialect in [.sqlite, .pg, .h2] {
+				if row_count == 1 && sql_dialect in [.sqlite, .pg, .h2, .mssql] {
 					str += 'DEFAULT VALUES'
 				} else {
 					str += '() VALUES '
@@ -922,7 +934,13 @@ pub fn orm_stmt_gen(sql_dialect SQLDialect, table Table, q string, kind StmtKind
 								}
 							}
 
-							str += '${d.name} ${op} ${qm}'
+							// vsql folds an undelimited name to upper case.
+							column := if sql_dialect == .vsql {
+								'${q}${d.name}${q}'
+							} else {
+								d.name
+							}
+							str += '${column} ${op} ${qm}'
 						} else {
 							str += '${qm}'
 						}
@@ -1169,6 +1187,15 @@ pub fn upsert_ambiguous_error(table Table) ! {
 // q, num, qm, start_pos - see orm_stmt_gen
 // where - See QueryData
 pub fn orm_select_gen(cfg SelectConfig, q string, num bool, qm string, start_pos int, where QueryData) string {
+	return orm_select_gen_with_dialect(.default, cfg, q, num, qm, start_pos, where)
+}
+
+// orm_select_gen_with_dialect generates a select stmt like orm_select_gen, in the spelling of
+// `sql_dialect`. For `.vsql`, a limit and an offset use the SQL standard
+// `OFFSET n ROWS FETCH FIRST n ROWS ONLY`; their placeholders keep the numbering of
+// `LIMIT n OFFSET n`, so pass `num: true` when both are present.
+pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q string, num bool, qm string,
+	start_pos int, where QueryData) string {
 	mut str := 'SELECT '
 
 	if cfg.has_distinct {
@@ -1235,19 +1262,50 @@ pub fn orm_select_gen(cfg SelectConfig, q string, num bool, qm string, start_pos
 		str += cfg.order_type.to_str()
 	}
 
+	mut limit_qm := ''
 	if cfg.has_limit {
-		str += ' LIMIT ${qm}'
+		limit_qm = qm
 		if num {
-			str += '${c.position}'
+			limit_qm += '${c.position}'
 			c.position++
 		}
 	}
-
+	mut offset_qm := ''
 	if cfg.has_offset {
-		str += ' OFFSET ${qm}'
+		offset_qm = qm
 		if num {
-			str += '${c.position}'
+			offset_qm += '${c.position}'
 			c.position++
+		}
+	}
+	if sql_dialect == .vsql {
+		if cfg.has_offset {
+			str += ' OFFSET ${offset_qm} ROWS'
+		}
+		if cfg.has_limit {
+			str += ' FETCH FIRST ${limit_qm} ROWS ONLY'
+		}
+	} else if sql_dialect == .mssql {
+		// T-SQL spells limiting as OFFSET/FETCH NEXT and requires an ORDER BY.
+		// The offset marker comes first in the statement, so a driver binding
+		// positional markers must bind the offset value before the limit value.
+		if cfg.has_limit || cfg.has_offset {
+			if !cfg.has_order {
+				// DISTINCT requires each ordering expression to appear in the select list.
+				str += if cfg.has_distinct { ' ORDER BY 1' } else { ' ORDER BY (SELECT NULL)' }
+			}
+			offset_value := if cfg.has_offset { offset_qm } else { '0' }
+			str += ' OFFSET ${offset_value} ROWS'
+			if cfg.has_limit {
+				str += ' FETCH NEXT ${limit_qm} ROWS ONLY'
+			}
+		}
+	} else {
+		if cfg.has_limit {
+			str += ' LIMIT ${limit_qm}'
+		}
+		if cfg.has_offset {
+			str += ' OFFSET ${offset_qm}'
 		}
 	}
 
@@ -1362,12 +1420,43 @@ fn parse_table_attr_fields(table Table, attr VAttribute, valid_sql_field_names [
 	return attr_fields
 }
 
+// sql_string_literal renders `value` as a quoted SQL string literal.
+// Doubling single quotes is standard SQL, and is understood by every dialect.
+//
+// A backslash has no single MySQL spelling: with the default sql_mode it escapes
+// the next character, so `C:\tmp` has to be written `C:\\tmp`, while under
+// NO_BACKSLASH_ESCAPES that same text is two literal backslashes. orm_table_gen()
+// generates DDL without a connection and cannot know the server's mode, so rather
+// than silently storing one or two backslashes depending on it, a backslash in a
+// MySQL string literal default is rejected.
+fn sql_string_literal(sql_dialect SQLDialect, value string) !string {
+	if sql_dialect == .mysql && value.contains('\\') {
+		return error('orm: a backtick delimited `default:` value cannot contain a backslash on MySQL, because its meaning depends on the NO_BACKSLASH_ESCAPES sql_mode of the server; use `sql_type` with an explicit DEFAULT clause instead')
+	}
+	return "'" + value.replace("'", "''") + "'"
+}
+
+// sql_comment_literal renders a table or column comment as a quoted SQL string literal.
+// Doubling single quotes works in every dialect and in every MySQL sql_mode, while a
+// backslash does not escape a quote in standard SQL. Backslashes are passed through.
+fn sql_comment_literal(comment string) string {
+	return "'" + comment.replace("'", "''") + "'"
+}
+
+// orm_table_gen generates the SQL that creates `table` for the given dialect.
 pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults bool, def_unique_len int, fields []TableField, sql_from_v fn (int) !string,
 	alternative bool) !string {
-	mut str := 'CREATE TABLE IF NOT EXISTS ${q}${table.name}${q} ('
+	// vsql has no `IF NOT EXISTS`: its driver looks the table up before creating it.
+	mut str := if sql_dialect == .vsql {
+		'CREATE TABLE ${q}${table.name}${q} ('
+	} else {
+		'CREATE TABLE IF NOT EXISTS ${q}${table.name}${q} ('
+	}
 
 	if alternative {
-		str = 'IF NOT EXISTS (SELECT * FROM sysobjects WHERE name=${q}${table.name}${q} and xtype=${q}U${q}) CREATE TABLE ${q}${table.name}${q} ('
+		// sysobjects stores name and xtype as string literals, independent of the identifier quote q.
+		name_literal := sql_string_literal(sql_dialect, table.name)!
+		str = "IF NOT EXISTS (SELECT * FROM sysobjects WHERE name=${name_literal} and xtype='U') CREATE TABLE ${q}${table.name}${q} ("
 	}
 
 	mut fs := []string{}
@@ -1386,7 +1475,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 		match attr.name {
 			'comment' {
 				if attr.arg != '' && attr.kind == .string {
-					table_comment = attr.arg.replace('"', '\\"')
+					table_comment = attr.arg
 				}
 			}
 			'index' {
@@ -1417,6 +1506,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 		}
 		mut default_val := field.default_val
 		mut has_default := default_val != ''
+		mut default_is_literal := false
 		mut nullable := field.nullable
 		mut is_unique := false
 		mut is_skip := false
@@ -1428,7 +1518,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 		mut col_typ := sql_from_v(sql_field_type(field)) or {
 			// Struct fields are treated as foreign key references, which requires a primary key
 			if primary_typ == 0 {
-				return error('struct field `${field_name}` in table `${table.name}` requires a primary key field for foreign key reference - add a field with [primary] attribute or use [sql: \'-\'] to skip this field')
+				return error("struct field `${field_name}` in table `${table.name}` requires a primary key field for foreign key reference - add a field with [primary] attribute or use [sql: '-'] to skip this field")
 			}
 			field_name = '${field_name}_id'
 			sql_from_v(primary_typ)!
@@ -1470,7 +1560,16 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 				'default' {
 					has_default = true
 					if default_val == '' {
-						default_val = attr.arg.trim_space()
+						arg := attr.arg.trim_space()
+						if arg.len >= 2 && arg.starts_with('`') && arg.ends_with('`') {
+							// As documented, a value surrounded by backticks is a plain
+							// string, that has to reach the DB as a quoted SQL literal,
+							// instead of verbatim SQL like `CURRENT_TIME`.
+							default_is_literal = true
+							default_val = arg#[1..-1]
+						} else {
+							default_val = arg
+						}
 					}
 				}
 				'references' {
@@ -1503,7 +1602,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 				}
 				'comment' {
 					if attr.arg != '' && attr.kind == .string {
-						field_comment = attr.arg.replace("'", "\\'")
+						field_comment = attr.arg
 						field_comments[field_name] = field_comment
 					}
 				}
@@ -1524,7 +1623,9 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 		}
 		stmt = '${q}${field_name}${q} ${col_typ}'
 		if defaults && has_default {
-			if default_val != '' {
+			if default_is_literal {
+				stmt += ' DEFAULT ${sql_string_literal(sql_dialect, default_val)!}'
+			} else if default_val != '' {
 				stmt += ' DEFAULT ${default_val}'
 			} else {
 				// Handle @[default: ''] - explicitly set DEFAULT '' for the column
@@ -1532,7 +1633,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 			}
 		}
 		if sql_dialect == .mysql && field_comment != '' {
-			stmt += " COMMENT '${field_comment}'"
+			stmt += ' COMMENT ${sql_comment_literal(field_comment)}'
 		}
 		if !nullable {
 			stmt += ' NOT NULL'
@@ -1561,7 +1662,12 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 			for f in v {
 				tmp << '${q}${f}${q}'
 			}
-			fs << '/* ${k} */UNIQUE(${tmp.join(', ')})'
+			// vsql does not support bracketed comments.
+			if sql_dialect == .vsql {
+				fs << 'UNIQUE(${tmp.join(', ')})'
+			} else {
+				fs << '/* ${k} */UNIQUE(${tmp.join(', ')})'
+			}
 		}
 	}
 	for key_fields in unique_key_fields {
@@ -1586,17 +1692,17 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 	}
 	str += ')'
 	if sql_dialect == .mysql && table_comment != '' {
-		str += " COMMENT = '${table_comment}'"
+		str += ' COMMENT = ${sql_comment_literal(table_comment)}'
 	}
 	str += ';'
 
 	if sql_dialect in [.pg, .h2] {
 		quote := '"'
 		if table_comment != '' {
-			str += "\nCOMMENT ON TABLE ${quote}${table.name}${quote} IS '${table_comment}';"
+			str += '\nCOMMENT ON TABLE ${quote}${table.name}${quote} IS ${sql_comment_literal(table_comment)};'
 		}
 		for f, c in field_comments {
-			str += "\nCOMMENT ON COLUMN ${quote}${table.name}${quote}.${quote}${f}${quote} IS '${c}';"
+			str += '\nCOMMENT ON COLUMN ${quote}${table.name}${quote}.${quote}${f}${quote} IS ${sql_comment_literal(c)};'
 		}
 	}
 	if sql_dialect in [.pg, .sqlite, .h2] && index_fields.len > 0 {

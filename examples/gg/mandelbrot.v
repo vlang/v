@@ -32,15 +32,16 @@ struct AppState {
 mut:
 	gg      &gg.Context = unsafe { nil }
 	iidx    int
-	pixels  &u32     = unsafe { vcalloc(pwidth * pheight * sizeof(u32)) }
-	npixels &u32     = unsafe { vcalloc(pwidth * pheight * sizeof(u32)) } // all drawing happens here, results are swapped at the end
+	pixels  &u32     = unsafe { &u32(vcalloc(pwidth * pheight * int(sizeof(u32)))) }
+	npixels &u32     = unsafe { &u32(vcalloc(pwidth * pheight * int(sizeof(u32)))) } // all drawing happens here, results are swapped at the end
 	view    ViewRect = ViewRect{-3.0773593290970673, 1.4952456603855397, -2.019938598189011, 2.3106642054225945}
 	scale   int      = 1
 	ntasks  int      = runtime.nr_jobs()
 }
 
+// The worker masks iterations with 15, so the palette needs all 16 entries.
 const colors = [gg.black, gg.blue, gg.red, gg.green, gg.yellow, gg.orange, gg.purple, gg.white,
-	gg.indigo, gg.violet, gg.black, gg.blue, gg.orange, gg.yellow, gg.green].map(u32(it.abgr8()))
+	gg.indigo, gg.violet, gg.black, gg.blue, gg.orange, gg.yellow, gg.green, gg.black].map(u32(it.abgr8()))
 
 struct MandelChunk {
 	cview ViewRect

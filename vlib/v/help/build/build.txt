@@ -15,11 +15,30 @@ then run `./myfile -param1 abcde` and exit with its exit code".
 
 When compiling packages, V ignores files that end in '_test.v'.
 
+`v` compiles with the current compiler in `vlib/v`.
+
+When the C compiler reports an error and the build fails, V reports the failure
+locally and sends nothing by default. To opt in to sending the primary C
+diagnostic and compiler and target metadata, set V_C_ERROR_BUG_REPORT_URL to a
+report endpoint (for example https://bugs.vlang.io/bug-report).
+Linker reports retain a missing symbol or library diagnostic when available,
+without its source or object paths. An exit-status summary alone is not reported.
+V_C_ERROR_BUG_REPORT_DISABLED=1 disables sending even when a URL is set.
+Test compilations and GitHub Actions skip reports to
+https://bugs.vlang.io/bug-report even when it is set explicitly.
+Test runs also set V_C_ERROR_BUG_REPORT_DISABLED=1 for their child processes.
+A reporting test can clear this variable and set V_C_ERROR_BUG_REPORT_URL to
+an explicit local receiver to exercise report delivery.
+
 Use `v build script.vsh` to compile a `.vsh` script without running it.
 `v -skip-running script.vsh` works too.
+See `v help vsh` for what script mode changes.
 
 When compiling a single main package, V writes the resulting executable to an output file
 named after the build target. ('v abc.v' and 'v abc/' both write either 'abc' or 'abc.exe')
+When building a directory, V checks whether the default executable path is a directory.
+If so, V adds '.out' before any Windows executable suffix until the path is available.
+For example, if 'abc/abc/' exists, 'v abc/' writes 'abc/abc.out' on Linux.
 The '.exe' suffix is added automatically, when writing a Windows executable.
 By default, the executable is stored in the same directory as the compiled source code.
 
@@ -43,15 +62,36 @@ NB: the build flags are shared with the run command too:
     Specifies the backend that will be used for building the executable.
     Current list of supported backends:
     * `c` (default)       - V outputs C source code, which is then passed to a C compiler.
+    * `fastc`             - V parses supported source directly to C without an AST and compiles
+                            it with the bundled TinyCC; available on macOS, Linux, and Windows
+                            hosts. C-only compilers automatically build and run a cached
+                            full compiler when an omitted backend is selected.
+                            Use `v -compile-backend fastc self` to include FastC in `v` itself.
+                            Supports array/map literals, checked array indexing, and `in`/`!in`.
+                            See doc/fastc.md for supported constructs and current limitations.
     * `go`                - V outputs Go source code, which is then passed to a Go compiler.
     * `js`                - V outputs JS source code which can be passed to NodeJS to be ran.
     * `js_browser`        - V outputs JS source code ready for the browser.
     * `js_node`           - V outputs JS source code to run with nodejs.
     * `js_freestanding`   - V outputs JS source code with no hard runtime dependency.
-    * `native`            - V outputs a native executable directly.
-	                        (see -arch x64|arm64 and -os linux|macos) (EXPERIMENTAL).
+    * `arm64`             - V outputs a native ARM64 executable directly on macOS.
+                            Use `v -b arm64 -gc none file.v` (EXPERIMENTAL).
+                            On Linux, only object output is supported: use `-o file.o`.
+    * `amd64`             - V outputs a native AMD64 executable directly on Linux.
+                            Use `v -b amd64 file.v` (EXPERIMENTAL). Add `-prod`
+                            to optimize generated runtime code.
+                            `x64`, `x86_64`, and `x86-64` remain aliases for this backend.
+                            Use `-o file.o` to emit an ELF relocatable object.
+    * `native`            - Selects `amd64` (`x64`) or `arm64` for the target architecture,
+                            using `-arch` when supplied, or the compiler's host otherwise.
+                            The same backend platform requirements apply.
     * `wasm`              - V outputs a WebAssembly module directly
 	                        (see -os wasi|browser) (EXPERIMENTAL).
+
+  -native
+    Equivalent to `-b native`: selects the native backend for the target architecture.
+    Use `-arch arm64` or `-arch amd64` to override the default host architecture.
+    On Linux, `v -b native -arch arm64 -o file.o file.v` emits an ARM64 object file.
 
   -d <flag>[=<value>], -define <flag>[=<value>]
     Define the provided flag.
@@ -64,6 +104,10 @@ NB: the build flags are shared with the run command too:
 
   -g, -debug
     Compile the executable in debug mode, allowing code to be debugged more easily.
+
+  -meta-limit <steps>
+    Set the maximum interpreter steps for each compile-time expression.
+    The default is 1000000. A computation that exceeds the limit is a compile error.
 
   -o <output>, -output <output>
     Force V to output the executable in a specific location
@@ -108,8 +152,18 @@ NB: the build flags are shared with the run command too:
     Compile the executable in production mode, where most optimizations are enabled.
     Note that most V warnings turn to errors, if you pass -prod, so you will have
     to fix them first.
+    TinyCC is not a -prod compiler: `-cc tcc`, or any compiler that resolves to TinyCC,
+    stops with `tcc is not allowed with -prod`. `-b fastc` is not supported with `-prod` either.
     Note: gcc versions > 12.0 often have issues with inlining, that manifest with `-prod`.
     To work around them, you can use `-prod -cflags -fno-inline-small-functions` .
+
+  -warn-about-allocs
+    Warn about array initialization, string interpolation, string concatenation, and casts to
+    interfaces that allocate, and about allocations the source does not show: `&Struct{}`,
+    values converted to an interface without a cast (arguments, assignments, returns, struct
+    fields, appended elements), slices of strings and fixed arrays, and locals or by-value
+    parameters moved to the heap because their storage may escape. Add `@[freed]` after an
+    assignment to suppress warnings for allocations that the assignment frees explicitly.
 
   -no-prod-options
     Useful in combination with -prod and -cflags, for allowing more complete customisation,
@@ -121,6 +175,20 @@ NB: the build flags are shared with the run command too:
     optimisations on the V side, that -prod enables. You can also use it to compile programs
     with different optimisation options passed to the C compiler, like `-O2` instead of
     the default ones, which can be beneficial for working with older or newer buggy compilers.
+
+  -O0 | -O1 | -O2 | -O3 | -Os | -Oz
+    Pass an explicit C optimization level to the C compiler: `-O0` disables most
+    optimizations (fastest C compile, slowest program), `-O3` enables aggressive
+    optimizations, `-Os` optimizes for size, and `-Oz` optimizes for size even more
+    aggressively. Unlike -prod, an explicit -O level changes nothing else about the
+    build: no `$if prod {` branches, no -flto unless -prod is also given. With -prod,
+    an explicit level replaces the default (-O3, or -O2 for very large generated
+    units) while the rest of the production flags still apply. Passing two different
+    levels, as in `v -O2 -O3 program.v`, is an error. An -O level smuggled through
+    -cflags or CFLAGS must agree with the explicit level; a different level there
+    is the same error.
+    Example:
+       `v -O2 program.v`
 
   -no-bounds-checking
     Programs compiled with this option, will do no runtime checking of array access operations.
@@ -135,9 +203,38 @@ NB: the build flags are shared with the run command too:
     extensively (like `math.big`), without constantly edititing their source code to remove/add
     the tag. Note: this option overrides -no-bounds-checking .
 
+  -checked-unsafe
+    Keeps runtime bounds checks for array, fixed array and string indexing inside `unsafe`
+    blocks and `@[direct_array_access]` functions, and enables checked manual memory
+    management: with `-gc none`, allocations are tracked, so double frees, invalid frees and
+    use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
+    and hardening builds. Note: this option overrides -no-bounds-checking . With `-gc none`,
+    indexes are also validated against the tracked allocation. Pointer field accesses are
+    checked against the tracked allocation as well. The native backends also use
+    the checked allocator, but pointer access checks (`p[i]`, `*p`, `p.field`) are
+    still only enforced by the C backend. Native builds with a garbage collector,
+    -prealloc or -freestanding keep the index bounds checks only.
+    Explicit `C.malloc`/`C.free` calls keep using the C heap and are not tracked.
+
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
     `mut`/`shared`/`atomic` in function and method signatures remain unchanged.
+
+  -trace-calls
+    Log entries to generated V functions on stderr (C backend only).
+    Each record contains the thread id, elapsed timer value, stack delta in bytes,
+    and module/function name with its parameter count (including method receivers).
+    Startup (C.main and _vinit) and cleanup (_vcleanup) are also traced.
+    Tracing disables the module cache so imported functions are instrumented too.
+    Stack deltas are relative to the startup frame, not individual frame sizes;
+    they are only meaningful for the startup thread.
+    Example: v -trace-calls run examples/hello_world.v
+
+  -trace-fns <patterns>
+    Restrict -trace-calls to comma-separated function or module names/glob patterns.
+    This selects entries, not their callees. The trace header is still printed
+    when no function matches. Quote wildcard patterns to avoid shell expansion.
+    Example: v -trace-calls -trace-fns 'main.*,println,_vcleanup' run program.v
 
   -prof, -profile <file.txt>
     Compile the executable with all functions profiled.
@@ -178,6 +275,15 @@ NB: the build flags are shared with the run command too:
           127          0.110ms            866ns i64_str
           127          0.016ms            127ns tos
 
+  -e <code>, -e=<code>
+    Compile and run inline V source as a script. Compiler options go before -e; arguments
+    after the source are passed to the program. The program exit status is returned.
+    For example: v -e 'println(1)'
+
+  -http
+    Serve the current directory on localhost:4001. Equivalent to:
+    v -e 'import net.http.file; file.serve()'
+
   -message-limit <limit>
     The maximum amount of warnings / errors / notices, that will be accumulated (defaults to 200).
     The compiler may stop accumulating additional diagnostics, once this limit has been reached.
@@ -188,6 +294,12 @@ NB: the build flags are shared with the run command too:
   -no-parallel
     Do not run the compiler in parallel (currently only the cgen stage has parallelization).
 
+  -partial-eval
+    Run the experimental flat-AST partial evaluator before transform lowers structured
+    control flow: constant declarations and parameterless functions returning constants are
+    folded, and `if` branches with a known condition are pruned. Off by default. Use `-v` to
+    see how many branches were pruned.
+
   -profile-no-inline
     Skip [inline] functions when profiling.
 
@@ -197,11 +309,12 @@ NB: the build flags are shared with the run command too:
     duration of each _test.v comptime, and then the duration of its runtime.
     Note: the same effect can be achieved by setting the environment variable VNORUN to 1.
 
-  -skip-unused
-    Skip generating C/JS code for functions, that are provably not used by your project.
-    This speeds up compilation, and reduces the generated output size.
-    It is still experimental, due to historical reasons, but please do try it,
-    and report issues, if compilation breaks with that option for your program.
+  -no-skip-unused
+    Generate C/JS code for all functions, including those that are provably not used by your
+    project. By default, V skips them, which speeds up compilation, and reduces the generated
+    output size. Use this option if your program breaks only because of that, and please
+    report the issue. The obsolete -skip-unused flag has no effect and prints a notice
+    that unused code is skipped by default.
 
   -stats
     Enable more detailed statistics reporting, while compiling test files.
@@ -226,6 +339,14 @@ NB: the build flags are shared with the run command too:
   -v
     Enable verbosity in the V compiler while compiling
 
+    The trace reports generic specialization work for the build,
+    a standalone check, and the diagnostic child separately. Each round reports
+    queued instances at the start of the drain, newly cloned instances in the
+    round, and the drain wall time. The work totals count clones, type
+    substitutions, type and call resolution probes, body rechecks, and lowered
+    bodies. These are inclusive elapsed times summed across workers and can
+    overlap with other work totals. Times are reported in microseconds.
+
   -print-v-files
     Just print the list of all parsed .v files, then stop processing further.
     This is useful for running external processing tools:
@@ -246,25 +367,53 @@ NB: the build flags are shared with the run command too:
 
   -check
     Scans, parses, and checks the files without compiling the program.
+    It checks every function. A build leaves out the bodies of the standard library functions
+    that the program cannot reach, as it does not compile them either; the environment
+    variable V_CHECK_LIBRARY_BODIES=all makes a build check them too.
+    An identifier in another module with the same name as a private constant does
+    not count as a use of that constant when checking for unused declarations.
 
   -check-syntax
     Only scan and parse the files, but then stop. Useful for very quick syntax checks.
 
-  -show-timings
-    Print a summary about how long each compiler stage took, for example:
-      PARSE: 152ms
-      CHECK: 62ms
-      C GEN: 103ms
-      C tcc: 95ms
+  -json-errors
+    Print each error, warning and notice as one JSON object per line on stderr, for editors and
+    other tools that read them, instead of the text with a source excerpt. For example:
+      {"file":"a.v","line":3,"col":7,"end_line":3,"end_col":14,"severity":"error","message":"..."}
+    The lines and the columns start at 1, a column counts bytes, and the end is the position
+    after the reported span. The severity is `error`, `warning` or `notice`. A diagnostic can
+    also have `details`, `label` for the label of the text form when it says more than the
+    severity (like `builder error`), and `called_from` for an error inside a template. The
+    exit code does not change. Combine it with -check to get the diagnostics without building
+    the program.
 
-    Related to -show-timings, is the ability to compile a special instrumented
-    v compiler with this command:
-    `v -d time_parsing -d time_checking -d time_cgening -d time_v self`
-    The instrumented version will print detailed timing stats while processing
-    each .v file.
+  -agent-errors
+    Print each diagnostic as the JSON object of -json-errors with an agent envelope added:
+    `error_code` (a stable code such as `E_CHECK_UNDEFINED_VAR`), `context_snippet` (the
+    offending source line), `explanation`, `suggested_fix`, `doc_url` and `location` (file,
+    line and column). The codes are documented in SKILL.md at the root of the V repository.
+    It implies -json-errors. `-ai-diagnostics` and `-agent-diagnostics` are accepted as
+    aliases. This is the form `v mcp` asks for.
+
+  -show-timings
+    Print elapsed time for each compiler stage and the total compilation time.
+    Uses the same benchmark summary as -v, including memory usage and cache metrics,
+    without verbose compiler traces. -silent suppresses this summary, as does writing
+    generated C to stdout with -o -.
+
+  -show-instructions
+    Like -show-timings, and also prints the retired CPU instructions of each compiler
+    stage, summed over all threads, plus the total for the whole process. Instruction
+    counts are less sensitive to machine load than elapsed time, which makes them useful
+    when comparing compiler changes. They are read from the kernel on macOS; on other
+    systems, only the timings are printed.
+
+    Pass these options to the existing compiler, for example `v -show-timings file.v`.
+    They report aggregate stage metrics, not per-file timings. The old time_parsing,
+    time_checking, time_cgening and time_v compiler defines are no longer supported.
 
   -n
-    Hide all notices.
+    Hide all notices, without hiding warnings or errors.
 
   -N
     Treat *all V notices* as errors.
@@ -285,16 +434,12 @@ NB: the build flags are shared with the run command too:
     NB: in the future, this will be turned ON by default,
     and will become an error, after vlib modules are cleaned up.
 
-  -check-return
-    Note about all calls, that ignore the return value of
-    the corresponding fn/method.
-    NB: this is still experimental, the rules for it will
-    change, it may be dropped completely, or it may become the default.
-
 For C-specific build flags, use `v help build-c`.
 For JS-specific build flags, use `v help build-js`.
-For Native-specific build flags, use `v help build-native`.
 For WebAssembly-specific build flags, use `v help build-wasm`.
 
 See also:
    `v help run` for documentation regarding `v run`.
+
+Production C builds reject TinyCC, including executable aliases. This restriction does not
+apply to help/version commands or non-C backends.

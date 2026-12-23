@@ -70,7 +70,7 @@ pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
 	}
 
 	// Fast path: try to find a waiting receiver
-	sg := ch.recvq.dequeue()
+	sg := unsafe { ch.recvq.dequeue() }
 	if sg != unsafe { nil } {
 		// Found a waiting receiver - send directly
 		ch.mu.release()
@@ -98,18 +98,21 @@ pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
 	}
 
 	// Block: enqueue ourselves on the send wait queue
-	gp := get_current_g()
+	gp := unsafe { get_current_g() }
+	if gp == unsafe { nil } {
+		panic('goroutines: chan_send with no current goroutine')
+	}
 	mut mysg := &Sudog{
 		g:    unsafe { gp }
 		elem: ep
 		c:    voidptr(ch)
 	}
 	ch.sendq.enqueue(mysg)
-	ch.mu.release()
-
-	// Park the goroutine until a receiver wakes us
-	gopark('chan send')
-
+	// The scheduler unlocks after saving our context, before a receiver can wake us.
+	gopark_unlock('chan send', &ch.mu)
+	if !mysg.success {
+		panic('send on closed channel')
+	}
 	return true
 }
 
@@ -130,10 +133,11 @@ pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
 	ch.mu.acquire()
 
 	// Fast path: try to find a waiting sender
-	sg := ch.sendq.dequeue()
+	sg := unsafe { ch.sendq.dequeue() }
 	if sg != unsafe { nil } {
-		ch.mu.release()
+		// Buffered rendezvous also updates the ring indices and must hold mu.
 		recv_direct(ch, sg, ep)
+		ch.mu.release()
 		return true, true
 	}
 
@@ -166,19 +170,19 @@ pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
 	}
 
 	// Block: enqueue ourselves on the recv wait queue
-	gp := get_current_g()
+	gp := unsafe { get_current_g() }
+	if gp == unsafe { nil } {
+		panic('goroutines: chan_recv with no current goroutine')
+	}
 	mut mysg := &Sudog{
 		g:    unsafe { gp }
 		elem: ep
 		c:    voidptr(ch)
 	}
 	ch.recvq.enqueue(mysg)
-	ch.mu.release()
-
-	// Park until a sender wakes us
-	gopark('chan receive')
-
-	return true, true
+	// The scheduler unlocks after saving our context, before a sender can wake us.
+	gopark_unlock('chan receive', &ch.mu)
+	return true, mysg.success
 }
 
 // chan_close closes the channel.
@@ -200,7 +204,7 @@ pub fn chan_close(c &Chan) {
 
 	// Wake all waiting receivers
 	for {
-		mut sg := ch.recvq.dequeue()
+		mut sg := unsafe { ch.recvq.dequeue() }
 		if sg == unsafe { nil } {
 			break
 		}
@@ -213,7 +217,7 @@ pub fn chan_close(c &Chan) {
 
 	// Wake all waiting senders (they will panic)
 	for {
-		mut sg := ch.sendq.dequeue()
+		mut sg := unsafe { ch.sendq.dequeue() }
 		if sg == unsafe { nil } {
 			break
 		}
@@ -265,7 +269,7 @@ fn recv_direct(ch &Chan, sg &Sudog, ep voidptr) {
 // chan_buf returns a pointer to the i-th slot in the buffer.
 // Translated from Go's chanbuf() in chan.go.
 fn chan_buf(c &Chan, i u32) voidptr {
-	return unsafe { voidptr(usize(c.buf) + usize(i) * usize(c.elemsize)) }
+	return unsafe { voidptr(uint(c.buf) + uint(i) * uint(c.elemsize)) }
 }
 
 // chan_len returns the number of elements in the channel buffer.

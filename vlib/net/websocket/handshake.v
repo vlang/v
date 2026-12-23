@@ -5,7 +5,7 @@ import strings
 
 // handshake manages the websocket handshake process
 fn (mut ws Client) handshake() ! {
-	nonce := get_nonce(ws.nonce_size)
+	nonce := get_nonce(ws.nonce_size)!
 	seckey := base64.encode_str(nonce)
 	mut sb := strings.new_builder(1024)
 	defer {
@@ -45,6 +45,9 @@ fn (mut s Server) handle_server_handshake(mut c Client) !(string, &ServerClient)
 fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) !(string, &ServerClient) {
 	s.logger.debug('server-> client handshake:\n${client_handshake}')
 	lines := client_handshake.split_into_lines()
+	if lines.len == 0 {
+		return error_with_code('unexpected empty client handshake', 1)
+	}
 	get_tokens := lines[0].split(' ')
 	if get_tokens.len < 3 {
 		return error_with_code('unexpected get operation, ${get_tokens}', 1)
@@ -62,7 +65,11 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 		if lines[i].len <= 0 || lines[i] == '\r\n' {
 			continue
 		}
-		keys := lines[i].split(':').map(it.trim_space())
+		keys := lines[i].split_nth(':', 2).map(it.trim_space())
+		if keys.len < 2 || keys[0] == '' {
+			return error_with_code('malformed header line in client handshake: `${lines[i]}`',
+				9)
+		}
 		match keys[0].to_lower() {
 			'upgrade' {
 				flags << .has_upgrade
@@ -89,32 +96,35 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 	server_client := &ServerClient{
 		resource_name: get_tokens[1]
 		client_key:    key
-		client:        unsafe { c }
-		server:        unsafe { s }
+		client:        c
+		server:        s
 	}
 	return server_handshake, server_client
 }
 
-// read_handshake_str returns the handshake response
+// max_handshake_len caps the HTTP upgrade request or response, including headers.
+// Proxies and browsers routinely add headers, so 1 KiB is not enough.
+const max_handshake_len = 16384
+
+// read_handshake_str returns the handshake request or response, up to and
+// including the blank line that ends its headers. Bytes after it stay buffered
+// for the frame reader.
 fn (mut ws Client) read_handshake_str() !string {
-	mut total_bytes_read := 0
-	mut msg := [1024]u8{}
+	mut msg := []u8{cap: 1024}
 	mut buffer := [1]u8{}
-	for total_bytes_read < 1024 {
+	for msg.len < max_handshake_len {
 		bytes_read := ws.socket_read_ptr(&buffer[0], 1)!
 		if bytes_read == 0 {
 			return error_with_code('unexpected no response from handshake', 5)
 		}
-		msg[total_bytes_read] = buffer[0]
-		total_bytes_read++
-		if total_bytes_read > 5 && msg[total_bytes_read - 1] == `\n`
-			&& msg[total_bytes_read - 2] == `\r` && msg[total_bytes_read - 3] == `\n`
-			&& msg[total_bytes_read - 4] == `\r` {
-			break
+		msg << buffer[0]
+		n := msg.len
+		if n > 5 && msg[n - 1] == `\n` && msg[n - 2] == `\r` && msg[n - 3] == `\n`
+			&& msg[n - 4] == `\r` {
+			return msg.bytestr()
 		}
 	}
-	res := msg[..total_bytes_read].bytestr()
-	return res
+	return error_with_code('handshake is longer than ${max_handshake_len} bytes', 10)
 }
 
 // read_handshake reads the handshake result and check if valid
@@ -128,6 +138,9 @@ fn (mut ws Client) read_handshake(seckey string) ! {
 fn (mut ws Client) check_handshake_response(handshake_response string, seckey string) ! {
 	ws.debug_log('handshake response:\n${handshake_response}')
 	lines := handshake_response.split_into_lines()
+	if lines.len == 0 {
+		return error_with_code('handshake_handler: empty HTTP status response', 6)
+	}
 	header := lines[0]
 	if !header.starts_with('HTTP/1.1 101') && !header.starts_with('HTTP/1.0 101') {
 		return error_with_code('handshake_handler: invalid HTTP status response code, ${header}', 6)
@@ -136,7 +149,11 @@ fn (mut ws Client) check_handshake_response(handshake_response string, seckey st
 		if lines[i].len <= 0 || lines[i] == '\r\n' {
 			continue
 		}
-		keys := lines[i].split(':').map(it.trim_space())
+		keys := lines[i].split_nth(':', 2).map(it.trim_space())
+		if keys.len < 2 || keys[0] == '' {
+			return error_with_code('malformed header line in handshake response: `${lines[i]}`',
+				9)
+		}
 		match keys[0].to_lower() {
 			'upgrade' {
 				ws.flags << .has_upgrade

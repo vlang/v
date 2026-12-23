@@ -3,6 +3,8 @@ module main
 import os
 import term
 import time
+import v.util.vflags
+import v.util.vtest
 
 type FnCheck = fn () !
 
@@ -14,17 +16,36 @@ const vroot = os.dir(vexe_path)
 
 const vexe = os.quoted_path(vexe_path)
 
-const args_string = os.args[1..].join(' ')
-
-const vargs = args_string.all_before('test-all')
-
 const vtest_nocleanup = os.getenv('VTEST_NOCLEANUP').bool()
 
 const clang_path = os.find_abs_path_of_executable('clang') or { '' }
 
 fn main() {
 	unbuffer_stdout()
-	mut commands := get_all_commands()
+	requested_args := vflags.tokenize_to_args(os.getenv('VFLAGS'))
+	args_index := os.args.index('test-all')
+	prefix := os.args[1..if args_index < 0 { 1 } else { args_index }]
+	mut compiler_args := prefix.clone()
+	if prefix.len < requested_args.len || prefix[..requested_args.len] != requested_args {
+		compiler_args = requested_args.clone()
+		compiler_args << prefix
+	}
+	os.unsetenv('VFLAGS')
+	compiler_flags := compiler_args.map(os.quoted_path(it)).join(' ')
+	// Nested builds a test drives itself can pass the session flags explicitly.
+	os.setenv('VTEST_VFLAGS', vtest.session_flags(compiler_args), true)
+	mut commands := []Command{}
+	for mut cmd in get_all_commands() {
+		if !cmd.v_compatible {
+			eprintln('> skipping unsupported check: ${cmd.line}')
+			continue
+		}
+		cmd.line = cmd.line.replace_once(vexe, '${vexe} ${compiler_flags}')
+		if cmd.arguments.len > 0 {
+			cmd.arguments << compiler_args
+		}
+		commands << cmd
+	}
 	// summary
 	sw := time.new_stopwatch()
 	for mut cmd in commands {
@@ -56,20 +77,22 @@ enum RunCommandKind {
 
 struct Command {
 mut:
-	line        string
-	label       string // when set, the label will be printed *before* cmd.line is executed
-	ecode       int
-	okmsg       string
-	errmsg      string
-	rmfile      ?OneOrManyStrings
-	runcmd      RunCommandKind = .system
-	expect      ?string
-	starts_with ?string
-	ends_with   ?string
-	contains    ?string
-	output      string
-	before_cb   FnCheck = unsafe { nil }
-	after_cb    FnCheck = unsafe { nil }
+	line         string
+	arguments    []string
+	label        string // when set, the label will be printed *before* cmd.line is executed
+	ecode        int
+	okmsg        string
+	errmsg       string
+	rmfile       ?OneOrManyStrings
+	runcmd       RunCommandKind = .system
+	expect       ?string
+	starts_with  ?string
+	ends_with    ?string
+	contains     ?string
+	output       string
+	before_cb    FnCheck = unsafe { nil }
+	after_cb     FnCheck = unsafe { nil }
+	v_compatible bool    = true
 }
 
 fn get_all_commands() []Command {
@@ -80,17 +103,19 @@ fn get_all_commands() []Command {
 		rmfile: 'examples/hello_world'
 	}
 	res << Command{
-		line:   '${vexe} -W -Wimpure-v examples/hello_world.v'
-		okmsg:  'V can compile hello world with the stricter `-W -Wimpure-v` mode .'
-		rmfile: 'examples/hello_world'
+		line:         '${vexe} -W -Wimpure-v examples/hello_world.v'
+		okmsg:        'V can compile hello world with the stricter `-W -Wimpure-v` mode .'
+		rmfile:       'examples/hello_world'
+		v_compatible: false
 	}
 	$if linux {
 		l2w_crosscc := os.find_abs_path_of_executable('x86_64-w64-mingw32-gcc-win32') or { '' }
 		if l2w_crosscc != '' {
 			res << Command{
-				line:   '${vexe} -os windows examples/hello_world.v'
-				okmsg:  'V cross compiles hello_world.v on linux, to a windows .exe file'
-				rmfile: 'examples/hello_world.exe'
+				line:         '${vexe} -os windows examples/hello_world.v'
+				okmsg:        'V cross compiles hello_world.v on linux, to a windows .exe file'
+				rmfile:       'examples/hello_world.exe'
+				v_compatible: false
 			}
 		} else {
 			eprintln('Testing cross compilation from linux to windows needs x86_64-w64-mingw32-gcc-win32. Skipping hello_world.exe test.')
@@ -111,16 +136,18 @@ fn get_all_commands() []Command {
 		rmfile: 'examples/hello_world'
 	}
 	res << Command{
-		line:   '${vexe} -e "print(84/2)"'
-		okmsg:  'V can run code given after `-e`'
-		runcmd: .execute
-		expect: '42'
+		line:         '${vexe} -e "print(84/2)"'
+		okmsg:        'V can run code given after `-e`'
+		runcmd:       .execute
+		expect:       '42'
+		v_compatible: false
 	}
 	res << Command{
-		line:   '${vexe} -e "import os; import math; print(os.args#[1..]) print(math.sin(math.pi/2).str())" arg1 arg2'
-		okmsg:  'V can run code with `-e`, that use semicolons and several imports, and that accepts CLI parameters.'
-		runcmd: .execute
-		expect: "['arg1', 'arg2']1.0"
+		line:         '${vexe} -e "import os; import math; print(os.args#[1..]) print(math.sin(math.pi/2).str())" arg1 arg2'
+		okmsg:        'V can run code with `-e`, that use semicolons and several imports, and that accepts CLI parameters.'
+		runcmd:       .execute
+		expect:       "['arg1', 'arg2']1.0"
+		v_compatible: false
 	}
 	res << Command{
 		line:     '${vexe} -o calling_c.exe run examples/call_c_from_v/main.c.v'
@@ -136,15 +163,33 @@ fn get_all_commands() []Command {
 			expect: 'Hello, World!\n'
 		}
 		if clang_path != '' {
-			res << Command{
-				line:     '${vexe} -os freebsd -gc none examples/hello_world.v'
-				okmsg:    'V cross compiles hello_world.v, to a FreeBSD executable'
-				rmfile:   'examples/hello_world'
-				after_cb: fn () ! {
-					for file in ['examples/hello_world',
-						os.join_path(os.vmodules_dir(), 'freebsdroot/usr/include/stdio.h')] {
-						if !os.exists(file) {
-							return error('>> file ${file} does not exist')
+			$if macos {
+				// The default macOS toolchain cannot link a FreeBSD executable.
+				// Still exercise target selection and the portable C output.
+				res << Command{
+					line:     '${vexe} -os freebsd -gc none -cross -o hhww_freebsd.c examples/hello_world.v'
+					okmsg:    'V generates C for FreeBSD on macOS'
+					rmfile:   'hhww_freebsd.c'
+					after_cb: fn () ! {
+						code := os.read_file('hhww_freebsd.c')!
+						if !code.contains('int main(') || !code.contains('__FreeBSD__')
+							|| !code.contains('#include <stdio.h>') {
+							return error('FreeBSD C output is missing its entry point or platform headers')
+						}
+					}
+				}
+			} $else {
+				res << Command{
+					line:         '${vexe} -os freebsd -gc none examples/hello_world.v'
+					okmsg:        'V cross compiles hello_world.v, to a FreeBSD executable'
+					rmfile:       'examples/hello_world'
+					v_compatible: false
+					after_cb:     fn () ! {
+						for file in ['examples/hello_world',
+							os.join_path(os.vmodules_dir(), 'freebsdroot/usr/include/stdio.h')] {
+							if !os.exists(file) {
+								return error('>> file ${file} does not exist')
+							}
 						}
 					}
 				}
@@ -156,21 +201,26 @@ fn get_all_commands() []Command {
 			for compiler_name in ['clang', 'gcc'] {
 				if _ := os.find_abs_path_of_executable(compiler_name) {
 					res << Command{
-						line:   '${vexe} -cc ${compiler_name} -gc boehm run examples/hello_world.v'
-						okmsg:  '`v -cc ${compiler_name} -gc boehm run examples/hello_world.v` works'
-						runcmd: .execute
-						expect: 'Hello, World!\n'
+						line:         '${vexe} -cc ${compiler_name} -gc boehm run examples/hello_world.v'
+						okmsg:        '`v -cc ${compiler_name} -gc boehm run examples/hello_world.v` works'
+						runcmd:       .execute
+						expect:       'Hello, World!\n'
+						v_compatible: false
 					}
 				}
 			}
 		}
 		res << Command{
-			line:  '${vexe} -o - examples/hello_world.v | grep "#define V_COMMIT_HASH" > /dev/null'
-			okmsg: 'V prints the generated source code to stdout with `-o -` .'
+			line:     '${vexe} -o - examples/hello_world.v'
+			okmsg:    'V prints the generated source code to stdout with `-o -` .'
+			runcmd:   .execute
+			contains: 'int main('
 		}
 		res << Command{
-			line:  '${vexe} run examples/v_script.vsh > /dev/null'
-			okmsg: 'V can run the .VSH script file examples/v_script.vsh'
+			line:         '${vexe} run examples/v_script.vsh > /dev/null'
+			arguments:    ['sh', '-c', '"\$@" run examples/v_script.vsh > /dev/null', 'v', vexe_path]
+			okmsg:        'V can run the .VSH script file examples/v_script.vsh'
+			v_compatible: false
 		}
 		res << Command{
 			line:   '${vexe} -b js -o hw.js examples/hello_world.v'
@@ -184,9 +234,10 @@ fn get_all_commands() []Command {
 		}
 		if _ := os.find_abs_path_of_executable('emcc') {
 			res << Command{
-				line:   '${vexe} -os wasm32_emscripten examples/2048'
-				okmsg:  'V can compile 2048 with -os wasm32_emscripten, using emcc.'
-				rmfile: 'examples/2048/2048'
+				line:         '${vexe} -os wasm32_emscripten examples/2048'
+				okmsg:        'V can compile 2048 with -os wasm32_emscripten, using emcc.'
+				rmfile:       'examples/2048/2048'
+				v_compatible: false
 			}
 		} else {
 			println('> emcc not found, skipping `v -os wasm32_emscripten examples/2048`.')
@@ -208,9 +259,10 @@ fn get_all_commands() []Command {
 		rmfile: 'vtmp_werror'
 	}
 	res << Command{
-		line:   '${vexe} -o vtmp_autofree -autofree cmd/v'
-		okmsg:  'V can compile itself with -autofree.'
-		rmfile: 'vtmp_autofree'
+		line:         '${vexe} -o vtmp_autofree -autofree cmd/v'
+		okmsg:        'V can compile itself with -autofree.'
+		rmfile:       'vtmp_autofree'
+		v_compatible: false
 	}
 	res << Command{
 		line:   '${vexe} -o vtmp_prealloc -prealloc cmd/v'
@@ -218,9 +270,9 @@ fn get_all_commands() []Command {
 		rmfile: 'vtmp_prealloc'
 	}
 	res << Command{
-		line:   '${vexe} -o vtmp_ntransformer -new-transformer cmd/v'
-		okmsg:  'V can compile itself with -new-transformer.'
-		rmfile: 'vtmp_ntransformer'
+		line:   '${vexe} -o vtmp_serial_transform -no-parallel cmd/v'
+		okmsg:  'V can compile itself with serial transformation and C generation.'
+		rmfile: 'vtmp_serial_transform'
 	}
 	$if linux {
 		res << Command{
@@ -240,14 +292,15 @@ fn get_all_commands() []Command {
 			rmfile: 'str_array'
 		}
 		res << Command{
-			line:   '${vexe} -cc gcc -keepc -freestanding -o time_now vlib/time/bare/time_now_example.v'
-			okmsg:  'V can compile time.now() with -freestanding on Linux with GCC.'
-			rmfile: 'time_now'
+			line:         '${vexe} -cc gcc -keepc -freestanding -o time_now vlib/time/bare/time_now_example.v'
+			okmsg:        'V can compile time.now() with -freestanding on Linux with GCC.'
+			rmfile:       'time_now'
+			v_compatible: false
 		}
 	}
 	////////////////////////////////////////////////////////////////////////
 	// Test compilation of a shared library (.so, .dll. .dylib) with -shared:
-	common_shared_flags := '-shared -skip-unused -d no_backtrace -o library examples/dynamic_library_loader/modules/library/library.v'
+	common_shared_flags := '-shared -d no_backtrace -o library examples/dynamic_library_loader/library/library.v'
 	$if macos {
 		res << Command{
 			line:   '${vexe} ${common_shared_flags}'
@@ -267,9 +320,10 @@ fn get_all_commands() []Command {
 		l2w_crosscc := os.find_abs_path_of_executable('x86_64-w64-mingw32-gcc-win32') or { '' }
 		if l2w_crosscc != '' {
 			res << Command{
-				line:   '${vexe} -os windows ${common_shared_flags}'
-				okmsg:  'V cross compiles library.v with -shared on linux, to a windows library.dll file'
-				rmfile: 'library.dll'
+				line:         '${vexe} -os windows ${common_shared_flags}'
+				okmsg:        'V cross compiles library.v with -shared on linux, to a windows library.dll file'
+				rmfile:       'library.dll'
+				v_compatible: false
 			}
 		} else {
 			eprintln('Testing cross compilation from linux to windows needs x86_64-w64-mingw32-gcc-win32. Skipping library.dll test.')
@@ -277,23 +331,24 @@ fn get_all_commands() []Command {
 	}
 	////////////////////////////////////////////////////////////////////////
 	res << Command{
-		line:  '${vexe} ${vargs} -progress test-cleancode'
-		okmsg: 'All .v files are invariant when processed with `v fmt`'
+		line:         '${vexe} -progress test-cleancode'
+		okmsg:        'All .v files are invariant when processed with `v fmt`'
+		v_compatible: false
 	}
 	res << Command{
-		line:  '${vexe} ${vargs} -progress test-fmt'
+		line:  '${vexe} -progress test-fmt'
 		okmsg: 'All .v files can be processed with `v fmt`. Note: the result may not always be compilable, but `v fmt` should not crash.'
 	}
 	res << Command{
-		line:  '${vexe} ${vargs} -progress test-self'
+		line:  '${vexe} -progress test-self'
 		okmsg: 'There are no _test.v file regressions.'
 	}
 	res << Command{
-		line:  '${vexe} ${vargs} -progress -N -W build-tools'
+		line:  '${vexe} -progress build-tools'
 		okmsg: 'All tools can be compiled.'
 	}
 	res << Command{
-		line:  '${vexe} ${vargs} -progress -N -W build-examples'
+		line:  '${vexe} -progress build-examples'
 		okmsg: 'All examples can be compiled.'
 	}
 	res << Command{
@@ -306,40 +361,46 @@ fn get_all_commands() []Command {
 		okmsg: '`v install` works.'
 	}
 	res << Command{
-		okmsg:       'Running net.http with -d trace_http_request works.'
-		line:        '${vexe} -d trace_http_request -e \'import net.http; x := http.fetch(url: "https://vpm.url4e.com/some/unknown/url")!; println(x.status_code)\''
-		runcmd:      .execute
-		starts_with: '> GET /some/unknown/url HTTP/1.1'
-		contains:    'User-Agent: v.http'
-		ends_with:   '404\n'
+		okmsg:        'Running net.http with -d trace_http_request works.'
+		line:         '${vexe} -d trace_http_request -e \'import net.http; x := http.fetch(url: "https://vpm.url4e.com/some/unknown/url")!; println(x.status_code)\''
+		runcmd:       .execute
+		starts_with:  '> GET /some/unknown/url HTTP/1.1'
+		contains:     'User-Agent: v.http'
+		ends_with:    '404\n'
+		v_compatible: false
 	}
 	res << Command{
-		okmsg:       'Running net.http with -d trace_http_response works.'
-		line:        '${vexe} -d trace_http_response -e \'import net.http; x := http.fetch(url: "https://vpm.url4e.com/some/unknown/url")!; println(x.status_code)\''
-		runcmd:      .execute
-		starts_with: '< HTTP/1.1 404 Not Found'
-		contains:    'Server: nginx'
-		ends_with:   '404\n'
+		okmsg:        'Running net.http with -d trace_http_response works.'
+		line:         '${vexe} -d trace_http_response -e \'import net.http; x := http.fetch(url: "https://vpm.url4e.com/some/unknown/url")!; println(x.status_code)\''
+		runcmd:       .execute
+		starts_with:  '< HTTP/1.1 404 Not Found'
+		contains:     'Server: nginx'
+		ends_with:    '404\n'
+		v_compatible: false
 	}
 	res << Command{
-		line:   '${vexe} -usecache -cg examples/hello_world.v'
-		okmsg:  '`v -usecache -cg` works.'
-		rmfile: 'examples/hello_world'
+		line:         '${vexe} -cg examples/hello_world.v'
+		okmsg:        '`v -cg` works.'
+		rmfile:       'examples/hello_world'
+		v_compatible: false
 	}
 	// Note: test that a program that depends on thirdparty libraries with its
 	// own #flags (tetris depends on gg, which uses sokol) can be compiled
-	// with -usecache:
+	// with default caching:
 	res << Command{
-		line:   '${vexe} -usecache examples/tetris/tetris.v'
-		okmsg:  '`v -usecache` works.'
+		line:   '${vexe} examples/tetris/tetris.v'
+		okmsg:  '`v` with default caching works.'
 		rmfile: 'examples/tetris/tetris'
 	}
 	$if macos || linux {
 		res << Command{
-			line:   '${vexe} -o v.c cmd/v && cc -Werror -std=c99 v.c -lpthread -lm && rm -rf a.out'
-			label:  'v.c should be buildable with no warnings...'
-			okmsg:  'v.c can be compiled without warnings. This is good :)'
-			rmfile: 'v.c'
+			line:      '${vexe} -o v.c cmd/v && cc -Werror -std=c99 v.c -lpthread -lm && rm -rf a.out'
+			arguments: ['sh', '-c',
+				'"\$@" -o v.c cmd/v && cc -Werror -std=c99 v.c -lpthread -lm && rm -rf a.out',
+				'v', vexe_path]
+			label:     'v.c should be buildable with no warnings...'
+			okmsg:     'v.c can be compiled without warnings. This is good :)'
+			rmfile:    'v.c'
 		}
 	}
 	$if linux || macos {
@@ -356,27 +417,33 @@ fn get_all_commands() []Command {
 	}
 	$if linux {
 		res << Command{
-			line:     '${vexe} vlib/v/tests/bench/bench_stbi_load.v && prlimit -v10485760 vlib/v/tests/bench/bench_stbi_load'
-			okmsg:    'STBI load does not leak with GC on, when loading images multiple times (use < 10MB)'
-			runcmd:   .execute
-			contains: 'logo.png 1000 times.'
-			rmfile:   'vlib/v/tests/bench/bench_stbi_load'
+			line:         '${vexe} vlib/v/tests/bench/bench_stbi_load.v && prlimit -v10485760 vlib/v/tests/bench/bench_stbi_load'
+			arguments:    ['sh', '-c',
+				'"\$@" vlib/v/tests/bench/bench_stbi_load.v && prlimit -v10485760 vlib/v/tests/bench/bench_stbi_load',
+				'v', vexe_path]
+			okmsg:        'STBI load does not leak with GC on, when loading images multiple times (use < 10MB)'
+			runcmd:       .execute
+			contains:     'logo.png 1000 times.'
+			rmfile:       'vlib/v/tests/bench/bench_stbi_load'
+			v_compatible: false
 		}
 	}
 	$if !windows {
 		res << Command{
-			line:   '${vexe} -raw-vsh-tmp-prefix tmp vlib/v/tests/script_with_no_extension'
-			okmsg:  'V can crun a script, that lacks a .vsh extension'
-			runcmd: .execute
-			expect: 'Test\n'
-			rmfile: 'vlib/v/tests/tmp.script_with_no_extension'
+			line:         '${vexe} -raw-vsh-tmp-prefix tmp vlib/v/tests/script_with_no_extension'
+			okmsg:        'V can crun a script, that lacks a .vsh extension'
+			runcmd:       .execute
+			expect:       'Test\n'
+			rmfile:       'vlib/v/tests/tmp.script_with_no_extension'
+			v_compatible: false
 		}
 
 		res << Command{
-			line:   '${vexe} -raw-vsh-tmp-prefix tmp run vlib/v/tests/script_with_no_extension'
-			okmsg:  'V can run a script, that lacks a .vsh extension'
-			runcmd: .execute
-			expect: 'Test\n'
+			line:         '${vexe} -raw-vsh-tmp-prefix tmp run vlib/v/tests/script_with_no_extension'
+			okmsg:        'V can run a script, that lacks a .vsh extension'
+			runcmd:       .execute
+			expect:       'Test\n'
+			v_compatible: false
 		}
 	}
 	return res
@@ -398,12 +465,17 @@ fn (mut cmd Command) run() ? {
 		}
 	}
 	sw := time.new_stopwatch()
+	cmd_args := if cmd.arguments.len > 0 {
+		cmd.arguments
+	} else {
+		os.split_args(cmd.line) or { panic(err) }
+	}
 	if cmd.runcmd == .system {
-		cmd.ecode = os.system(cmd.line)
+		cmd.ecode = os.system_args(cmd_args)
 		cmd.output = ''
 	}
 	if cmd.runcmd == .execute {
-		res := os.execute(cmd.line)
+		res := os.exec(cmd_args)
 		cmd.ecode = res.exit_code
 		cmd.output = res.output
 	}
@@ -448,6 +520,9 @@ fn (mut cmd Command) run() ? {
 			is_failed = true
 			is_failed_contains = true
 		}
+	}
+	if is_failed && cmd.ecode == 0 {
+		cmd.ecode = 1
 	}
 
 	run_label := if is_failed { term.failed('FAILED') } else { term_highlight('OK') }

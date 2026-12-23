@@ -27,34 +27,37 @@ pub fn (mut b Builder) reuse_as_plain_u8_array() []u8 {
 	return *b
 }
 
-// write_ptr writes `len` bytes provided byteptr to the accumulated buffer
-@[unsafe]
+// write_ptr appends `len` bytes from `ptr` to the accumulated buffer.
+@[inline; unsafe]
 pub fn (mut b Builder) write_ptr(ptr &u8, len int) {
-	if len == 0 {
+	if len <= 0 || ptr == unsafe { nil } {
+		return
+	}
+	if len <= b.cap - b.len && !b.flags.has(.is_slice) {
+		// The source may borrow the builder's buffer, including unused capacity.
+		unsafe { vmemmove(&u8(b.data) + b.len, ptr, len) }
+		b.len += len
 		return
 	}
 	unsafe { b.push_many(ptr, len) }
 }
 
-// write_rune appends a single rune to the accumulated buffer
+// write_rune appends a single rune to the accumulated buffer.
+// An invalid rune (a surrogate half in 0xD800..0xDFFF, or a value above 0x10FFFF)
+// is written as U+FFFD, the replacement character.
 @[manualfree]
 pub fn (mut b Builder) write_rune(r rune) {
 	mut buffer := [5]u8{}
 	res := unsafe { utf32_to_str_no_malloc(u32(r), mut &buffer[0]) }
-	if res.len == 0 {
-		return
-	}
 	unsafe { b.push_many(res.str, res.len) }
 }
 
 // write_runes appends all the given runes to the accumulated buffer.
+// An invalid rune is written as U+FFFD, see `write_rune`.
 pub fn (mut b Builder) write_runes(runes []rune) {
 	mut buffer := [5]u8{}
 	for r in runes {
 		res := unsafe { utf32_to_str_no_malloc(u32(r), mut &buffer[0]) }
-		if res.len == 0 {
-			continue
-		}
 		unsafe { b.push_many(res.str, res.len) }
 	}
 }
@@ -134,6 +137,52 @@ pub fn (mut b Builder) drain_builder(mut other Builder, other_new_cap int) {
 	other = new_builder(other_new_cap)
 }
 
+// swap exchanges the contents, capacity and storage metadata of two builders
+// without allocating or copying bytes. Both builders remain usable.
+// Swapping a builder with itself does nothing.
+@[inline; manualfree]
+pub fn (mut b Builder) swap(mut other Builder) {
+	// Use a raw stack header so autofree does not clone either allocation.
+	mut tmp := array{}
+	unsafe {
+		vmemcpy(&tmp, &b, int(sizeof(Builder)))
+		vmemmove(&b, &other, int(sizeof(Builder)))
+		vmemcpy(&other, &tmp, int(sizeof(Builder)))
+	}
+}
+
+// transfer_to appends all of b's contents to target, leaving b empty and reusable.
+// An independent empty target exchanges storage with b without copying bytes.
+// Otherwise, target appends the bytes and b is cleared, retaining its capacity
+// unless it shares storage with slices. Aliased buffers detach before transfer.
+// Transferring a builder to itself does nothing.
+@[manualfree]
+pub fn (mut b Builder) transfer_to(mut target Builder) {
+	if voidptr(&b) == voidptr(&target) || b.len == 0 {
+		return
+	}
+	// Compare allocation starts, including slices and buffers advanced by drop().
+	shared_storage := target.data != unsafe { nil }
+		&& unsafe { &u8(b.data) - b.offset == &u8(target.data) - target.offset }
+	if target.len == 0 {
+		if shared_storage {
+			// Do not give b an empty alias that could overwrite the transferred bytes.
+			target = new_builder(0)
+		}
+		b.swap(mut target)
+		return
+	}
+	// Detach the target before growth can invalidate an aliased source.
+	if shared_storage {
+		target = target.clone()
+		// The clone owns independent storage, so growth can free its old buffer.
+		unsafe { target.flags.set(.noslices) }
+	}
+	// The source stays alive until the synchronous append has finished.
+	unsafe { target.write_ptr(b.data, b.len) }
+	b.clear()
+}
+
 // byte_at returns a byte, located at a given index `i`.
 // Note: it can panic, if there are not enough bytes in the strings builder yet.
 @[inline]
@@ -141,17 +190,74 @@ pub fn (b &Builder) byte_at(n int) u8 {
 	return unsafe { (&[]u8(b))[n] }
 }
 
-// write appends the string `s` to the buffer
-@[expand_simple_interpolation; inline]
+// write_string appends the string `s` to the buffer.
+@[inline]
 pub fn (mut b Builder) write_string(s string) {
-	if s.len == 0 {
+	unsafe { b.write_ptr(s.str, s.len) }
+}
+
+// try_write_string appends the string `s` to the buffer, but only when the
+// buffer already has enough spare capacity. It never allocates: it returns
+// false and leaves the buffer unchanged when `s` does not fit, or when the
+// builder is a slice sharing its spare capacity with another array.
+@[inline]
+pub fn (mut b Builder) try_write_string(s string) bool {
+	return b.try_write_ptr(s.str, s.len)
+}
+
+// try_write appends the bytes of `data` to the buffer, but only when the
+// buffer already has enough spare capacity. It never allocates: it returns
+// false and leaves the buffer unchanged when `data` does not fit, or when the
+// builder is a slice sharing its spare capacity with another array.
+@[inline]
+pub fn (mut b Builder) try_write(data []u8) bool {
+	return b.try_write_ptr(data.data, data.len)
+}
+
+// try_write_ptr appends `len` bytes from `ptr`, but only within the existing
+// capacity of the buffer. It never grows the buffer.
+@[inline]
+fn (mut b Builder) try_write_ptr(ptr &u8, len int) bool {
+	if len <= 0 {
+		return true
+	}
+	if ptr == unsafe { nil } || len > b.cap - b.len || b.flags.has(.is_slice) {
+		return false
+	}
+	// The source may borrow the builder's buffer, including unused capacity.
+	unsafe {
+		vmemmove(&u8(b.data) + b.len, ptr, len)
+		b.len += len
+	}
+	return true
+}
+
+// write_string_borrowed is an immediate compiler-only consumer of a checked view.
+// Neither the buffer nor the receiver header may overlap the borrowed bytes:
+// growth can free the buffer, and updating the header can change the source.
+@[inline; manualfree]
+fn (mut b Builder) write_string_borrowed(s string) {
+	if s.len == 0 { return }
+	source := unsafe { u64(s.str) }
+	header := unsafe { u64(voidptr(&b)) }
+	buffer := unsafe { u64(b.data) } - u64(b.offset)
+	buffer_size := u64(b.offset) + u64(b.cap)
+	if builder_borrowed_ranges_overlap(source, u64(s.len), header, u64(sizeof(Builder)))
+		|| (b.data != unsafe { nil }
+			&& builder_borrowed_ranges_overlap(source, u64(s.len), buffer, buffer_size)) {
+		cloned_source := s.clone()
+		b.write_string(cloned_source)
+		unsafe { cloned_source.free() }
 		return
 	}
-	unsafe { b.push_many(s.str, s.len) }
-	// for c in s {
-	// b.buf << c
-	// }
-	// b.buf << []u8(s)  // TODO
+	b.write_string(s)
+}
+
+@[inline]
+fn builder_borrowed_ranges_overlap(a u64, a_len u64, b u64, b_len u64) bool {
+	if a_len == 0 || b_len == 0 { return false }
+	// Subtract addresses instead of adding lengths, avoiding end-address overflow.
+	return if a <= b { b - a < a_len } else { a - b < b_len }
 }
 
 // write_string2 appends the strings `s1` and `s2` to the buffer.
@@ -166,25 +272,66 @@ pub fn (mut b Builder) write_string2(s1 string, s2 string) {
 }
 
 // go_back discards the last `n` bytes from the buffer.
+// `n` is clamped to the buffer: when it is larger than the length of the buffer,
+// the whole buffer is discarded. A negative or zero `n` does nothing.
 pub fn (mut b Builder) go_back(n int) {
-	b.trim(b.len - n)
+	if n <= 0 {
+		return
+	}
+	mut new_len := 0
+	if n < b.len {
+		new_len = b.len - n
+	}
+	b.trim(new_len)
 }
 
-// spart returns a part of the buffer as a string
+// spart returns a copy of the `n` bytes of the buffer, that start at `start_pos`, as a string.
+// The requested range is clamped to the buffer: only the bytes of it that exist are
+// returned. The result is shorter than `n` (or empty), when the range reaches outside
+// of the buffer, and it is empty, when `n` is negative or zero.
 @[inline]
 pub fn (b &Builder) spart(start_pos int, n int) string {
+	if n <= 0 {
+		return ''
+	}
+	mut start := start_pos
+	mut count := n
+	if start < 0 {
+		// The bytes before the start of the buffer do not exist.
+		// `count` is positive here, so adding the negative `start` can not overflow.
+		count += start
+		start = 0
+	}
+	// `start` is not negative here, so the subtraction can not overflow.
+	available := b.len - start
+	if count > available {
+		count = available
+	}
+	if count <= 0 {
+		return ''
+	}
 	unsafe {
-		mut x := malloc_noscan(n + 1)
-		vmemcpy(x, &u8(b.data) + start_pos, n)
-		x[n] = 0
-		return tos(x, n)
+		mut x := malloc_noscan(count + 1)
+		vmemcpy(x, &u8(b.data) + start, count)
+		x[count] = 0
+		return tos(x, count)
 	}
 }
 
 // cut_last cuts the last `n` bytes from the buffer and returns them.
+// `n` is clamped to the buffer: when it is larger than the length of the buffer,
+// the whole buffer is cut and returned. A negative or zero `n` cuts nothing,
+// and returns an empty string.
 pub fn (mut b Builder) cut_last(n int) string {
-	cut_pos := b.len - n
-	res := b.spart(cut_pos, n)
+	mut count := n
+	if count > b.len {
+		count = b.len
+	}
+	if count <= 0 {
+		return ''
+	}
+	cut_pos := b.len - count
+	res := b.spart(cut_pos, count)
 	b.trim(cut_pos)
 	return res
 }
@@ -192,17 +339,28 @@ pub fn (mut b Builder) cut_last(n int) string {
 // cut_to cuts the string after `pos` and returns it.
 // if `pos` is superior to builder length, returns an empty string
 // and cancel further operations
+// A negative `pos` is treated as 0: the whole buffer is cut and returned.
 pub fn (mut b Builder) cut_to(pos int) string {
 	if pos > b.len {
 		return ''
 	}
-	return b.cut_last(b.len - pos)
+	mut n := b.len
+	if pos > 0 {
+		n -= pos
+	}
+	return b.cut_last(n)
 }
 
 // go_back_to resets the buffer to the given position `pos`.
 // Note: pos should be < than the existing buffer length.
+// A `pos` that is larger than the length of the buffer does nothing.
+// A negative `pos` is treated as 0: the buffer is emptied.
 pub fn (mut b Builder) go_back_to(pos int) {
-	b.trim(pos)
+	mut new_len := pos
+	if new_len < 0 {
+		new_len = 0
+	}
+	b.trim(new_len)
 }
 
 // writeln appends the string `s`, and then a newline character.
@@ -294,7 +452,8 @@ pub fn (mut b Builder) free() {
 	}
 }
 
-// write_repeated_rune appends multiple copies of the same rune to the accumulated buffer
+// write_repeated_rune appends multiple copies of the same rune to the accumulated buffer.
+// An invalid rune is written as U+FFFD, see `write_rune`.
 @[direct_array_access]
 pub fn (mut b Builder) write_repeated_rune(r rune, count int) {
 	if count <= 0 {
@@ -304,9 +463,6 @@ pub fn (mut b Builder) write_repeated_rune(r rune, count int) {
 	// Convert rune to UTF-8 bytes once
 	mut buffer := [5]u8{}
 	res := unsafe { utf32_to_str_no_malloc(u32(r), mut &buffer[0]) }
-	if res.len == 0 {
-		return
-	}
 
 	if res.len == 1 {
 		b.ensure_cap(b.len + count)

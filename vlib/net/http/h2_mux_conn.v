@@ -71,18 +71,26 @@ fn all_digits(s string) bool {
 
 // h2_conn_specific_headers are connection-specific header fields that MUST NOT
 // appear in any HTTP/2 message (RFC 9113 §8.2.2). A received response or trailer
-// carrying one is malformed. (TE is the request-only exception and is handled on
-// the send side, so it is not listed here.)
+// carrying one is malformed. TE is deliberately NOT listed: it is the request-only
+// exception (allowed in a request as exactly "trailers" -- h2_request_field_error
+// enforces that), so a list that rejected it everywhere would break requests. The
+// response-side checks must therefore add TE themselves -- h2_server.v's
+// h2_response_field_is_forbidden (outbound) and h2_response_field_error below
+// (received) both do; do not rely on this const alone for a response-side check.
 const h2_conn_specific_headers = ['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding',
 	'upgrade']
 
 // h2_response_field_error returns a non-empty reason when a regular (non-pseudo)
 // received header field is malformed per RFC 9113 §8.2, or '' when it is valid.
-// Field names must be non-empty and lowercase (§8.2.1), and connection-specific
-// fields are forbidden (§8.2.2). A malformed field makes the whole message
+// Field names must be non-empty lowercase tokens (§8.2.1), and connection-specific
+// fields are forbidden (§8.2.2) -- TE included: §8.2.2 exempts it only in a
+// REQUEST, so a response or trailer carrying it is malformed even as "te:
+// trailers". A malformed field makes the whole message
 // malformed (§8.1.1); the mux path resets the stream and the sync path fails the
 // request rather than delivering it. Pseudo-header validity is checked at the
 // call site (the set of valid pseudo-headers differs between headers/trailers).
+// It checks the name only; h2_response_field_with_value_error checks the value
+// as well.
 fn h2_response_field_error(name string) string {
 	if name.len == 0 {
 		return 'empty header field name'
@@ -92,8 +100,73 @@ fn h2_response_field_error(name string) string {
 			return 'uppercase header field name "${name}"'
 		}
 	}
+	// Header.add_custom refuses a name that is not a token (one with a space, a
+	// colon, a control or a non-ASCII byte): without this check the Response
+	// would be delivered without the field instead of being malformed.
+	is_valid(name) or { return 'invalid header field name "${name}"' }
 	if name in h2_conn_specific_headers {
 		return 'connection-specific header field "${name}"'
+	}
+	if name == 'te' {
+		return 'connection-specific header field "te" (TE is permitted only in requests)'
+	}
+	return ''
+}
+
+// h2_response_field_with_value_error returns a non-empty reason when a regular
+// (non-pseudo) field of a received response or trailer section is malformed, or
+// '' when it is valid: the name rules of h2_response_field_error, and a value
+// that does not contain NUL, CR or LF (RFC 9113 §8.2.1). All four received-field
+// sites (sync + mux, headers + trailers) use it, so that every field they keep
+// is one that h2_response_to_http can store in a Header.
+fn h2_response_field_with_value_error(f H2HeaderField) string {
+	reason := h2_response_field_error(f.name)
+	if reason != '' {
+		return reason
+	}
+	if h2_field_value_has_forbidden_octet(f.value) {
+		return 'forbidden NUL/CR/LF octet in value of "${f.name}"'
+	}
+	return ''
+}
+
+// h2_response_headers_error returns a non-empty reason when a received response
+// HEADERS block (not trailers) is malformed, or '' when it is valid. It applies
+// to 1xx informational responses as well as the final one: both clients discard
+// a 1xx block, so it must be validated before it is dropped, or a malformed
+// interim response (e.g. 103 carrying "te: trailers") would be ignored and the
+// following final response accepted. RFC 9113 §8.3: the only response
+// pseudo-header is :status, pseudo-headers MUST precede regular fields and MUST
+// NOT be duplicated; regular fields follow h2_response_field_with_value_error.
+// Both clients reject conflicting Content-Length fields. Leading zeros do not
+// change the numeric value, so 04 and 4 can appear in the same response.
+fn h2_response_headers_error(fields []H2HeaderField) string {
+	mut seen_regular := false
+	mut seen_status := false
+	mut content_length := ''
+	for f in fields {
+		if f.name.starts_with(':') {
+			if f.name != ':status' || seen_regular || seen_status {
+				return 'invalid pseudo-header ${f.name}'
+			}
+			seen_status = true
+			continue
+		}
+		seen_regular = true
+		reason := h2_response_field_with_value_error(f)
+		if reason != '' {
+			return reason
+		}
+		// Multiple content-length fields with differing values are a malformed
+		// response (RFC 9110 §8.6); validate every occurrence, not just the last.
+		// Compare the digits without leading zeros rather than u64() values:
+		// u64() saturates, so different values past its range would compare equal.
+		if f.name == 'content-length' && all_digits(f.value) {
+			if content_length != '' && content_length.trim_left('0') != f.value.trim_left('0') {
+				return 'conflicting content-length values ${content_length} and ${f.value}'
+			}
+			content_length = f.value
+		}
 	}
 	return ''
 }
@@ -215,7 +288,7 @@ mut:
 	// can exit. It is required (non-nil): the H2Transport interface has no close()
 	// of its own, so this is the only way to unblock the reader. new_h2_mux_conn
 	// panics on a nil closer.
-	close_transport fn () = unsafe { nil }
+	close_transport fn () = nil
 	// --- guarded by wmu ---
 	wmu                       &sync.Mutex = sync.new_mutex()
 	encoder                   H2HpackEncoder
@@ -275,7 +348,7 @@ mut:
 // transport is wired up (see the HTTP connection-pooling Phase 3 work); until
 // then this type is exercised only over a full-duplex in-memory pipe in tests.
 pub fn new_h2_mux_conn(transport H2Transport, close_transport fn ()) &H2MuxConn {
-	if close_transport == unsafe { nil } {
+	if close_transport == nil {
 		// The reader thread spawned below blocks in transport.read(); the
 		// H2Transport interface has no close(), so this callback is the only way
 		// to interrupt that read at teardown. Without it an idle retirement or
@@ -358,7 +431,7 @@ fn (mut c H2MuxConn) teardown_transport() {
 	already := c.transport_torn_down
 	c.transport_torn_down = true
 	c.smu.unlock()
-	if !already && c.close_transport != unsafe { nil } {
+	if !already && c.close_transport != nil {
 		c.close_transport()
 	}
 }
@@ -988,6 +1061,9 @@ fn (mut c H2MuxConn) wait_response(mut s H2MuxStream, req H2ClientRequest) !H2Cl
 			s.chunks.delete(0)
 			body_so_far += u64(chunk.len)
 			drained += u64(chunk.len)
+			if req.stop_copying_limit > 0 && i64(body_so_far) > req.stop_copying_limit {
+				resp.body_truncated = true
+			}
 			if req.stop_copying_limit < 0
 				|| i64(body_so_far) - i64(chunk.len) < req.stop_copying_limit {
 				if req.stop_copying_limit >= 0 && i64(body_so_far) > req.stop_copying_limit {
@@ -999,7 +1075,7 @@ fn (mut c H2MuxConn) wait_response(mut s H2MuxStream, req H2ClientRequest) !H2Cl
 					resp.body << chunk
 				}
 			}
-			if req.on_data != unsafe { nil } {
+			if req.on_data != nil {
 				// Run the user callback outside the stream lock so it can
 				// block without stalling the reader's delivery. in_callback
 				// tells the response watchdog to treat this stretch as active
@@ -1036,6 +1112,7 @@ fn (mut c H2MuxConn) wait_response(mut s H2MuxStream, req H2ClientRequest) !H2Cl
 		serr_code := s.err_code
 		retryable := s.retryable
 		if cancelled {
+			resp.body_truncated = true
 			s.mu.unlock()
 			// The connection-level window must still be credited for the bytes
 			// this round consumed, or the connection's receive window shrinks
@@ -1282,6 +1359,9 @@ fn (mut c H2MuxConn) reader_should_exit() bool {
 // is_transport_timeout_error recognizes read-timeout errors, which wake the
 // reader for shutdown checks rather than killing the connection.
 fn is_transport_timeout_error(err IError) bool {
+	if err.code() == net.err_timed_out_code {
+		return true
+	}
 	msg := err.msg().to_lower()
 	return msg.contains('timed out') || msg.contains('timeout')
 }
@@ -1401,7 +1481,7 @@ fn (mut c H2MuxConn) dispatch_frame(frame H2Frame) ! {
 				c.smu.lock()
 				mut sref := c.streams[frame.stream_id] or { &H2MuxStream(unsafe { nil }) }
 				mut overflow := false
-				if sref != unsafe { nil } {
+				if sref != nil {
 					c.fmu.lock()
 					new_window := sref.send_window + i64(inc)
 					overflow = new_window > i64(0x7fff_ffff)
@@ -1456,8 +1536,8 @@ fn (mut c H2MuxConn) dispatch_frame(frame H2Frame) ! {
 			c.on_response_data(frame)!
 		}
 		H2RstStreamFrame {
-			mut s := c.lookup_stream(frame.stream_id)
-			if s != unsafe { nil } {
+			mut s := unsafe { c.lookup_stream(frame.stream_id) }
+			if s != nil {
 				// REFUSED_STREAM means the server did not process the request
 				// (RFC 7540 8.1.4), so it is safe to replay on a fresh connection
 				// even for a non-idempotent method; any other reset code is not.
@@ -1578,8 +1658,8 @@ fn (mut c H2MuxConn) apply_peer_settings(settings []H2Setting) ! {
 				c.fmu.unlock()
 				c.wmu.unlock()
 			}
-			else {} // unknown settings are ignored (RFC 7540 6.5.2)
-		}
+			else {}
+		} // unknown settings are ignored (RFC 7540 6.5.2)
 	}
 }
 
@@ -1611,8 +1691,8 @@ fn (mut c H2MuxConn) on_response_headers(frame H2HeadersFrame) ! {
 		}
 	}
 	fields := c.decoder.decode(fragment)!
-	mut s := c.lookup_stream(frame.stream_id)
-	if s == unsafe { nil } {
+	mut s := unsafe { c.lookup_stream(frame.stream_id) }
+	if s == nil {
 		return c.check_unknown_stream(frame.stream_id)
 	}
 	s.mu.lock()
@@ -1656,6 +1736,15 @@ fn (mut c H2MuxConn) on_response_headers(frame H2HeadersFrame) ! {
 				'response with a missing or invalid :status')
 			return
 		}
+		// RFC 9113 §8.2/§8.3: reject invalid pseudo-headers, malformed field names
+		// and connection-specific fields rather than delivering them to the caller.
+		// Checked before the 1xx branch below, which would otherwise drop them.
+		reason := h2_response_headers_error(fields)
+		if reason != '' {
+			s.mu.unlock()
+			c.reset_stream(frame.stream_id, .protocol_error, 'malformed response: ${reason}')
+			return
+		}
 		// RFC 9110 §15.2 / RFC 9113 §8.1: a server may send 1xx interim responses
 		// (100 Continue, 103 Early Hints) before the final response. They are not
 		// the final response and carry no body, so ignore them and keep waiting
@@ -1663,32 +1752,9 @@ fn (mut c H2MuxConn) on_response_headers(frame H2HeadersFrame) ! {
 		// and headers — which would make the real final HEADERS look like trailers.
 		if status >= 200 {
 			s.status = status
-			mut seen_regular := false
-			mut seen_status := false
 			for f in fields {
 				if f.name.starts_with(':') {
-					// RFC 9113 §8.3: the only valid response pseudo-header is :status
-					// (consumed above); pseudo-headers MUST precede regular fields and
-					// MUST NOT be duplicated. Any other ':' field, :status after a
-					// regular field, or a second :status makes the response malformed.
-					if f.name != ':status' || seen_regular || seen_status {
-						s.mu.unlock()
-						c.reset_stream(frame.stream_id, .protocol_error,
-							'malformed response: invalid pseudo-header ${f.name}')
-						return
-					}
-					seen_status = true
 					continue
-				}
-				seen_regular = true
-				// RFC 9113 §8.2: reject malformed field names (uppercase, empty) and
-				// connection-specific fields rather than delivering them to the caller.
-				reason := h2_response_field_error(f.name)
-				if reason != '' {
-					s.mu.unlock()
-					c.reset_stream(frame.stream_id, .protocol_error,
-						'malformed response: ${reason}')
-					return
 				}
 				// RFC 9110 §8.6 / RFC 9113 §8.1.1: a malformed Content-Length makes
 				// the message malformed (a stream-level PROTOCOL_ERROR). u64() is
@@ -1731,14 +1797,14 @@ fn (mut c H2MuxConn) on_response_headers(frame H2HeadersFrame) ! {
 	if was_headers_done {
 		for f in fields {
 			// RFC 9113 §8.1: trailers MUST NOT contain pseudo-header fields, and the
-			// §8.2 field-name rules apply as for any header block.
+			// §8.2 field rules apply as for any header block.
 			if f.name.starts_with(':') {
 				s.mu.unlock()
 				c.reset_stream(frame.stream_id, .protocol_error,
 					'malformed trailers: pseudo-header ${f.name}')
 				return
 			}
-			reason := h2_response_field_error(f.name)
+			reason := h2_response_field_with_value_error(f)
 			if reason != '' {
 				s.mu.unlock()
 				c.reset_stream(frame.stream_id, .protocol_error, 'malformed trailers: ${reason}')
@@ -1780,8 +1846,8 @@ fn (mut c H2MuxConn) on_response_data(frame H2DataFrame) ! {
 	if !conn_ok {
 		return error('h2: peer exceeded connection-level receive window (RFC 7540 §6.9 FLOW_CONTROL_ERROR)')
 	}
-	mut s := c.lookup_stream(frame.stream_id)
-	if s == unsafe { nil } {
+	mut s := unsafe { c.lookup_stream(frame.stream_id) }
+	if s == nil {
 		c.check_unknown_stream(frame.stream_id)!
 		// Stream is gone: credit the whole received payload to the connection.
 		if frame.flow_size > 0 {
@@ -1915,14 +1981,14 @@ fn (mut c H2MuxConn) reset_stream(stream_id u32, code H2ErrorCode, reason string
 		c.note_write_failure()
 		// The stream was removed from c.streams above, so fail_conn() will not
 		// find it. Wake it directly so the requester does not block forever.
-		if s != unsafe { nil } {
+		if s != nil {
 			s.fail('h2: transport write failure', false)
 			c.wake_send(mut s)
 		}
 		return
 	}
 	c.wmu.unlock()
-	if s != unsafe { nil } {
+	if s != nil {
 		// Credit back any DATA bytes already queued but never drained,
 		// mirroring cancel_stream, so the connection receive window stays
 		// accurate after a per-stream reset.
@@ -1941,6 +2007,7 @@ fn (mut c H2MuxConn) reset_stream(stream_id u32, code H2ErrorCode, reason string
 	}
 }
 
+@[unsafe]
 fn (mut c H2MuxConn) lookup_stream(stream_id u32) &H2MuxStream {
 	c.smu.lock()
 	defer {

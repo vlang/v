@@ -1,5 +1,4 @@
 import os
-import time
 
 const asm_file_content = '
 fn asm_fn() {
@@ -26,23 +25,15 @@ fn main() {
 }
 '
 
-const vexe = os.getenv('VEXE')
-const v_file = os.join_path(os.vtmp_dir(), 'generated_stmt_separator.amd64.v')
-const genexe_file = os.join_path(os.vtmp_dir(), 'generated_stmt_separator.exe')
-const c_file = os.join_path(os.vtmp_dir(), 'generated_stmt_separator.exe.tmp.c')
-
-fn test_stmt_separator() {
+fn test_stmt_separator() ! {
+	root := os.join_path(os.vtmp_dir(), 'stmt_separator_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	v_file := os.join_path(root, 'generated_stmt_separator.amd64.v')
+	c_file := os.join_path(root, 'generated_stmt_separator.c')
 	os.write_file(v_file, asm_file_content)!
-	eprintln('Compiling...')
-	compile_cmd := '${os.quoted_path(vexe)} -cg -skip-running -no-rsp -keepc -o ${os.quoted_path(genexe_file)} ${os.quoted_path(v_file)}'
-	eprintln('> compile_cmd: ${compile_cmd}')
-	time.sleep(1000 * time.millisecond) // improve chances of working on windows
-	compile_res := os.system(compile_cmd)
-	assert compile_res == 0
-
+	result := os.exec([@VEXE, '-cg', '-b', 'c', '-o', c_file, v_file])
+	assert result.exit_code == 0, result.output
 	content := os.read_file(c_file)!
-	os.rm(v_file)!
-	os.rm(genexe_file)!
-	os.rm(c_file)!
 	assert content.contains(r'addq %[z], %%rax\n\t')
 }

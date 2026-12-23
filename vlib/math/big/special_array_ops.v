@@ -173,7 +173,8 @@ fn toom3_multiply_digit_array(operand_a []u64, operand_b []u64, mut storage []u6
 	// because the intermediate results can be negative. After recombination, the
 	// final result will be positive.
 
-	// Slices of a and b
+	// Slices of a and b. `unsafe` keeps them views of operand_a: plain slices in
+	// struct fields are cloned under -autofree, and this @[manualfree] fn never frees them.
 	a0 := Integer{
 		digits: unsafe { operand_a[..k] }
 		signum: if operand_a[..k].all(it == 0) {
@@ -291,8 +292,8 @@ fn left_shift_digits_in_place(mut a []u64, amount int) {
 		a.grow_len(amount)
 		sptr := &u8(a.data)
 		dptr := &u8(a.data) + u64(amount) * u64(elem_size)
-		vmemmove(dptr, sptr, u64(old_len) * u64(elem_size))
-		vmemset(sptr, 0, u64(amount) * u64(elem_size))
+		vmemmove(dptr, sptr, old_len * elem_size)
+		vmemset(sptr, 0, amount * elem_size)
 	}
 }
 

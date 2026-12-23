@@ -9,8 +9,8 @@ enum ThemeSlot {
 
 struct CoverageClosureCtx {
 	active_fg_color tui.Color
-	on_draw_cb      fn (int, int, string, tui.Color, ?tui.Color)
-	on_draw_rect_cb fn (int, int, int, int)
+	on_draw_cb      fn (int, int, string, tui.Color, ?tui.Color) @[required]
+	on_draw_rect_cb fn (int, int, int, int)                      @[required]
 }
 
 fn test_cov_struct_init_with_closures_and_index_or() {

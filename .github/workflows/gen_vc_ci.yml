@@ -2,43 +2,62 @@ name: VC gen
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.vv'
-      - '**.out'
-      - '**.md'
-      - '**.yml'
-      - '!**/gen_vc_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.vv'
-      - '**.out'
-      - '**.md'
-      - '**.yml'
-      - '!**/gen_vc_ci.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
+  workflow_call:
+    inputs:
+      validate_only:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 # Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
 # However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
 concurrency:
-  group: gen_vc-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ inputs.validate_only && format('gen-vc-validation-{0}', github.run_id) || format('gen_vc-gen_vc_ci-{0}', github.ref) }}
   cancel-in-progress: ${{ !contains(github.ref, 'master')}}
 
+# Exactly one of the two jobs runs for each master event. `deploy` publishes vlang/vc from vlang/v master
+# until the vcgen.vlang.io service takes over (see doc/vcgen_service.md): setting the repository
+# variable VCGEN_SERVICE to `live` hands publishing to the service, and `validate` runs instead.
 jobs:
-  build-vc:
+  validate:
+    if: github.ref == 'refs/heads/master' && (inputs.validate_only || github.repository != 'vlang/v' || vars.VCGEN_SERVICE == 'live')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Build V
-        run: make -j4
+        uses: ./.github/actions/setup-v
+        env:
+          # Snapshot validation generates both C files from the checkout.
+          V_CI_PREBUILT_TCC_ONLY: '1'
+        with:
+          symlink: false
+      - name: Generate and check v.c and v_win.c
+        run: |
+          ./v -o gen_vc cmd/tools/gen_vc
+          ./gen_vc snapshot . vc_snapshot
+
+  deploy:
+    if: github.ref == 'refs/heads/master' && !inputs.validate_only && github.repository == 'vlang/v' && vars.VCGEN_SERVICE != 'live'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Push runs may wait in the Actions queue while master advances. Generate from
+      # the current tip when the job starts, so the snapshot can still be published.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: master
+      # The only job of CI master that can build V: when master is ahead of the run's commit,
+      # no job of the run built a compiler of the commit that it publishes, and the action builds it.
+      - name: Build V
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: false
       - name: Regenerate v.c and v_win.c
         run: |
           git config --global user.email "vlang-bot@users.noreply.github.com"
@@ -50,28 +69,34 @@ jobs:
           rm -rf vc
           ./v retry -- git clone --depth=1 "https://vlang-bot:${{ secrets.VLANG_BOT_SECRET }}@github.com/vlang/vc.git"
 
-          rm -rf vc/v.c vc/v_win.c
-          ./v -o vc/v.c     -cross               cmd/v
-          ./v -o vc/v_win.c -os windows -cc msvc cmd/v
-
-          sed -i "1s/^/#define V_COMMIT_HASH \"$COMMIT_HASH\"\n/" vc/v.c
-          sed -i "1s/^/#define V_COMMIT_HASH \"$COMMIT_HASH\"\n/" vc/v_win.c
-
-          # do some sanity checks for the generated v.c file:
-          grep 'Turned ON custom defines: no_backtrace,cross'  vc/v.c
-          grep '#define CUSTOM_DEFINE_cross' vc/v.c
-
-          # ensure the generated C files for the compiler, are over 5000 lines long, as a safety measure
-          [ "$(wc -l < vc/v.c)" -gt 5000 ]
-          [ "$(wc -l < vc/v_win.c)" -gt 5000 ]
+          # Writes vc/v.c and vc/v_win.c with `#define V_COMMIT_HASH "$COMMIT_HASH"` as their
+          # first line, and runs the snapshot sanity checks (cmd/tools/gen_vc/snapshot.v).
+          ./v -o gen_vc cmd/tools/gen_vc
+          ./gen_vc snapshot . vc
 
           git -C vc add v.c v_win.c
-          git -C vc commit -m "[v:master] $COMMIT_HASH - $COMMIT_MSG"
+          if git -C vc diff --cached --quiet; then
+            echo "vc already has the current master snapshot"
+          else
+            git -C vc commit -m "[v:master] $COMMIT_HASH - $COMMIT_MSG"
+          fi
 
           # in case there are recent commits:
           ./v retry -- git -C vc pull --rebase origin master
           git -C vc log -3
 
       - name: Deploy
-        if: github.event_name == 'push' && github.repository == 'vlang/v' && github.ref == 'refs/heads/master'
-        run: git -C vc push || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A queued run can become stale while it is generating C. Publishing that run
+          # would rewind vc to a compiler that predates master, and the Windows CI jobs,
+          # which bootstrap from vc/v_win.c, would fail until the next run. Comparing
+          # against master's current tip also keeps publishing working after a force-push.
+          COMMIT_HASH="$(git rev-parse HEAD)"
+          latest="$(gh api "repos/${{ github.repository }}/commits/master" --jq '.sha')"
+          if [ "$COMMIT_HASH" != "$latest" ]; then
+            echo "master is now at ${latest}; the stale ${COMMIT_HASH} snapshot is not published"
+            exit 0
+          fi
+          git -C vc push

@@ -19,7 +19,7 @@ pub const hex_alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUV'.bytes()
 
 struct Encoding {
 	padding_char u8
-	alphabet     []u8
+	alphabet     [32]u8
 mut:
 	decode_map [256]u8
 }
@@ -81,7 +81,7 @@ pub fn new_std_encoding() Encoding {
 	return new_encoding_with_padding(std_alphabet, std_padding)
 }
 
-// new_std_encoding creates a standard Base32 `Encoding` identical to
+// new_std_encoding_with_padding creates a standard Base32 `Encoding` identical to
 // `new_std_encoding` but with a specified character `padding`,
 // or `no_padding` to disable padding.
 // The `padding` character must not be '\r' or '\n', must not
@@ -99,29 +99,50 @@ pub fn new_encoding(alphabet []u8) Encoding {
 
 // new_encoding_with_padding returns a Base32 `Encoding` with specified
 // encoding `alphabet`s and a specified `padding_char`.
+// The encoding keeps its own copy of the alphabet.
+// Panics unless the alphabet has exactly 32 distinct bytes without CR or LF.
 // The `padding_char` must not be '\r' or '\n', must not
 // be contained in the `Encoding`'s alphabet and must be a rune equal or
 // below '\xff'.
 pub fn new_encoding_with_padding(alphabet []u8, padding_char u8) Encoding {
-	if padding_char == `\r` || padding_char == `\n` || padding_char > 0xff {
-		panic('invalid padding')
-	}
-
-	for i := 0; i < alphabet.len; i++ {
-		if alphabet[i] == padding_char {
-			panic('padding contained in alphabet')
-		}
-	}
+	validate_encoding_alphabet(alphabet, padding_char) or { panic(err) }
 
 	mut decode_map := [256]u8{}
-	for i in 0 .. alphabet.len {
-		decode_map[alphabet[i]] = u8(i)
+	for i in 0 .. decode_map.len {
+		decode_map[i] = 0xff
+	}
+	mut symbols := [32]u8{}
+	for i, ch in alphabet {
+		symbols[i] = ch
+		decode_map[ch] = u8(i)
 	}
 
 	return Encoding{
-		alphabet:     alphabet
+		alphabet:     symbols
 		padding_char: padding_char
 		decode_map:   decode_map
+	}
+}
+
+fn validate_encoding_alphabet(alphabet []u8, padding_char u8) ! {
+	if alphabet.len != 32 {
+		return error('base32: alphabet must contain 32 bytes')
+	}
+	if padding_char in [`\r`, `\n`] {
+		return error('invalid padding')
+	}
+	mut seen := [256]bool{}
+	for ch in alphabet {
+		if ch in [`\r`, `\n`] {
+			return error('base32: alphabet must not contain newline characters')
+		}
+		if ch == padding_char {
+			return error('padding contained in alphabet')
+		}
+		if seen[ch] {
+			return error('base32: alphabet must not contain repeated bytes')
+		}
+		seen[ch] = true
 	}
 }
 
@@ -245,13 +266,12 @@ pub fn (enc &Encoding) decode_string_to_string(src string) !string {
 // decode decodes `src` using the encoding `enc`. It returns the decoded bytes
 // written or a `corrupt_input_error_msg` error.
 // New line characters (\r and \n) are ignored.
+// The decoder rejects data bytes after the final group's padding.
+// Without padding, final groups of 1, 3 or 6 symbols are invalid.
 pub fn (enc &Encoding) decode(src []u8) ![]u8 {
-	mut buf := []u8{len: src.len}
-	// mut dst := unsafe { buf }
-	// l := strip_newlines(mut dst, src)
-	// n, _ := enc.decode_(src[..l], mut dst) or {
-	// src := strip_newlines(src_)
-	n, _ := enc.decode_(src, mut buf) or { return err }
+	stripped := strip_newlines(src)
+	mut buf := []u8{len: stripped.len}
+	n, _ := enc.decode_(stripped, mut buf) or { return err }
 	return buf[..n]
 }
 
@@ -282,6 +302,9 @@ fn (enc &Encoding) decode_(src_ []u8, mut dst []u8) !(int, bool) {
 					return error(corrupt_input_error_msg(olen - src.len - j))
 				}
 				// We have reached the end and are not expecting any padding
+				if j == 1 || j == 3 || j == 6 {
+					return error(corrupt_input_error_msg(olen - j))
+				}
 				dlen, end = j, true
 				break
 			}
@@ -289,18 +312,17 @@ fn (enc &Encoding) decode_(src_ []u8, mut dst []u8) !(int, bool) {
 			unsafe {
 				src = src[1..]
 			}
-			if in0 == enc.padding_char && j >= 2 && src.len < 8 {
+			if enc.padding_char != no_padding && in0 == enc.padding_char && j >= 2 && src.len < 8 {
 				// We`ve reached the end and there`s padding
 				if src.len + j < 8 - 1 {
 					// not enough padding
 					// return n, false, corrupt_input_error(olen)
 					return error(corrupt_input_error_msg(olen))
 				}
-				for k := 0; k < 8 - 1 - j; k++ {
-					if src.len > k && src[k] != enc.padding_char {
-						// incorrect padding
-						// return n, false, corrupt_input_error(olen - src.len + k - 1)
-						return error(corrupt_input_error_msg(olen - src.len + k - 1))
+				// The remaining bytes must all be padding, including any extra padding.
+				for k, ch in src {
+					if ch != enc.padding_char {
+						return error(corrupt_input_error_msg(olen - src.len + k))
 					}
 				}
 				dlen, end = j, true

@@ -1,0 +1,227 @@
+import regex
+
+// Extra tests for the regex engine, kept in their own file so the tables in
+// `regex_test.v` stay untouched.
+
+fn extra_regex(pattern string) regex.RE {
+	return regex.regex_opt(pattern) or { panic('pattern "${pattern}": ${err}') }
+}
+
+// Each pattern is rejected by a different parser stage: a hex escape with a
+// non hex digit, a multibyte character inside `{m,n}`, a group name with an
+// invalid character, a group name that never closes, and two adjacent
+// alternation operators.
+struct PatternError {
+	pattern string
+	want    int
+}
+
+fn test_malformed_patterns_report_the_parser_error() {
+	cases := [
+		PatternError{r'\xZZ', regex.err_syntax_error},
+		PatternError{r'a{é}', regex.err_syntax_error},
+		PatternError{r'(?P<a-b>x)', regex.err_group_qm_notation},
+		PatternError{r'(?P<abc', regex.err_group_qm_notation},
+		PatternError{r'a||b', regex.err_syntax_error},
+	]
+	for c in cases {
+		_, re_err, _ := regex.regex_base(c.pattern)
+		assert re_err == c.want, 'pattern "${c.pattern}": regex_base gave ${re_err}, want ${c.want}'
+
+		mut re := regex.new()
+		re.compile_opt(c.pattern) or {
+			assert err.code() == c.want, 'pattern "${c.pattern}": regex_opt gave ${err.code()}, want ${c.want}'
+			continue
+		}
+		assert false, 'pattern "${c.pattern}" unexpectedly compiled'
+	}
+}
+
+// A zero width group between two dot tokens is skipped while the compiler
+// looks for consecutive dots, so the second dot is still rejected.
+fn test_dot_after_a_zero_width_group_is_rejected() {
+	_, re_err, _ := regex.regex_base(r'.(a){0}.')
+	assert re_err == regex.err_syntax_error
+}
+
+// The OR jump over a group lands after the group end. A zero repeat group
+// between the OR and the next one is skipped while that target is computed.
+fn test_alternation_jumps_over_groups() {
+	mut re := extra_regex(r'a|(b)')
+	assert re.matches_string('a')
+	assert re.matches_string('b')
+
+	mut zero := extra_regex(r'a|(b){0}(c)')
+	assert zero.matches_string('c')
+}
+
+// get_code prints one line per compiled token. Every token kind and the
+// debug only parts of a line (the `last!` marker, OR jump targets, the greedy
+// `?`) are checked here.
+fn test_get_code_dumps_every_token_kind() {
+	cases := [
+		[r'a\d', r'[\d]     BSLS last!'],
+		[r'a[a-z]', 'CHAR_CLASS_POS last!'],
+		[r'a[^x]', 'CHAR_CLASS_NEG last!'],
+		[r'a.', 'DOT_CHAR'],
+		[r'a\x41', '[0x41]HEXquery_ch'],
+		[r'a{2,}', '{  2,MAX}'],
+		[r'a{2,4}?', '{  2,  4}?'],
+		[r'(?P<n>a)', 'GROUP_START #:0 ?P<n>'],
+		[r'(?:a)', 'GROUP_START #:-1 ?:'],
+		[r'(a)', 'GROUP_END   #:0'],
+		[r'a|b', 'if false go:'],
+	]
+	for c in cases {
+		re := extra_regex(c[0])
+		code := re.get_code()
+		assert code.contains(c[1]), 'pattern "${c[0]}": "${c[1]}" not found in\n${code}'
+	}
+}
+
+// get_query rebuilds the source from the program: a `{min,MAX}` range is
+// printed as such, and the OR jump targets only appear while debugging.
+fn test_get_query_rebuilds_range_and_alternation_tokens() {
+	mut ranged := extra_regex(r'a{2,}')
+	assert ranged.get_query() == 'a{2,MAX}'
+
+	mut or_re := extra_regex(r'a|b')
+	assert or_re.get_query() == 'a|b'
+	or_re.debug = 1
+	assert or_re.get_query().contains('|{')
+}
+
+// `group_csave_flag` records captures as [group_id, start, end] triples behind
+// a counter. The repeated group of `(a.*)+c` backtracks from the end of the
+// text to [0, 2]; the saved list keeps one record with those final bounds.
+fn test_group_continuous_save_keeps_the_last_capture_bounds() {
+	mut re := extra_regex(r'(a.*)+c')
+	re.group_csave_flag = true
+	start, end := re.match_string('axc')
+	assert start == 0
+	assert end == 3
+	assert re.group_csave == [1, 0, 0, 2]
+}
+
+fn check_match_debug_line(txt string) {
+	assert txt.starts_with('flags: ') || txt.starts_with('# '), 'unexpected debug line: ${txt}'
+}
+
+struct DebugLineCounter {
+mut:
+	lines int
+}
+
+// With `debug` set, the matcher logs a flags header and one `#` line per FSM
+// state. Level 2 logs every state, level 1 only the executed instructions.
+// The second pattern mixes every printable token kind and fails at the end of
+// the input, so the end of text state is logged too.
+fn test_debug_logging_reports_the_matching_states() {
+	mut counter := &DebugLineCounter{}
+	mut re := extra_regex(r'(a|b)+c')
+	re.log_func = fn [mut counter] (txt string) {
+		check_match_debug_line(txt)
+		counter.lines++
+	}
+	re.debug = 2
+	start, end := re.match_string('abc')
+	assert start == 0
+	assert end == 3
+	assert counter.lines > 0
+
+	counter.lines = 0
+	re.debug = 1
+	re.match_string('abc')
+	assert counter.lines > 0
+
+	mut mixed := extra_regex(r'(a|b)+[c-f].\d{1,2}?x')
+	mixed.log_func = fn [mut counter] (txt string) {
+		check_match_debug_line(txt)
+		counter.lines++
+	}
+	counter.lines = 0
+	mixed.debug = 2
+	miss_start, _ := mixed.match_string('abc5y')
+	assert miss_start == regex.no_match_found
+	assert counter.lines > 0
+	mixed.debug = 0
+	re.debug = 0
+}
+
+// A compile with `debug` set dumps the generated program through `log_func`.
+fn test_debug_compile_logs_the_generated_program() {
+	mut counter := &DebugLineCounter{}
+	mut re := regex.new()
+	re.log_func = fn [mut counter] (txt string) {
+		assert txt.contains('RegEx compiler v')
+		assert txt.contains('PC:')
+		counter.lines++
+	}
+	re.debug = 1
+	re.compile_opt(r'a+(b|c)') or { panic(err) }
+	assert counter.lines == 1
+}
+
+// `^` and `$` reject a match found at the wrong offset: a start anchored scan
+// stops at the first rejected match, an end anchored one keeps advancing.
+fn test_anchor_scanning_stops_or_advances() {
+	mut start_anchor := extra_regex(r'^a')
+	start, end := start_anchor.find_from('ba', 1)
+	assert start == -1
+	assert end == -1
+
+	mut end_anchor := extra_regex(r'a$')
+	e_start, e_end := end_anchor.find('ab')
+	assert e_start == -1
+	assert e_end == -1
+	f_start, f_end := end_anchor.find_from('ab', 0)
+	assert f_start == -1
+	assert f_end == -1
+	assert end_anchor.find_all('ab') == []int{}
+	assert end_anchor.find_all_str('ab') == []string{}
+}
+
+// The new line flag ends a match at the first new line, and the groups that
+// are still open at that point are closed and saved with the reached offset.
+fn test_new_line_flag_closes_open_groups() {
+	mut re := extra_regex(r'(a+)')
+	re.flag |= regex.f_nl
+	start, end := re.match_string('aa\nbb')
+	assert start == 0
+	assert end == 2
+	assert re.groups == [int(0), 2]
+
+	mut required := extra_regex(r'(a+)b')
+	required.flag |= regex.f_nl
+	miss_start, _ := required.match_string('aa\nbb')
+	assert miss_start == regex.no_match_found
+}
+
+// A bounded greedy quantifier runs to its maximum and then gives repetitions
+// back when the rest of the pattern needs the input.
+fn test_bounded_greedy_quantifiers_give_back_repetitions() {
+	mut dot := extra_regex(r'.{1,2}a')
+	start, end := dot.match_string('aab')
+	assert start == 0
+	assert end == 2
+
+	mut class := extra_regex(r'[a-z]{1,2}c')
+	c_start, c_end := class.match_string('abc')
+	assert c_start == 0
+	assert c_end == 3
+
+	mut bsls := extra_regex(r'\w{1,2}c')
+	b_start, b_end := bsls.match_string('abc')
+	assert b_start == 0
+	assert b_end == 3
+}
+
+// A repeated group that never reaches its minimum reports no match instead
+// of looping, for plain and nested groups.
+fn test_repeated_group_without_a_final_match() {
+	for pattern in [r'(a)+b', r'((a))+b', r'(a|b)*c'] {
+		mut re := extra_regex(pattern)
+		start, _ := re.match_string('aa')
+		assert start == regex.no_match_found, pattern
+	}
+}

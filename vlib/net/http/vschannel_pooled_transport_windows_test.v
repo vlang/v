@@ -67,6 +67,7 @@ fn vpt_hammer_writer(mut t VSchannelPooledTransport) int {
 	return writes
 }
 
+@[unsafe]
 fn vpt_start_listener() (int, &mbedtls.SSLListener) {
 	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
 		assert false, 'port: ${err}'
@@ -98,7 +99,7 @@ fn vpt_start_listener() (int, &mbedtls.SSLListener) {
 // reason. On a hypothetical broken version that copied VSchannelPooledTransport
 // by value somewhere in its own methods, this would catch the divergence.
 fn test_vschannel_pooled_transport_stable_address() {
-	port, mut listener := vpt_start_listener()
+	port, mut listener := unsafe { vpt_start_listener() }
 	th := spawn vpt_echo_loop(mut listener)
 	mut t := new_vschannel_pooled_transport('127.0.0.1', port, false, ['h2', 'http/1.1'],
 		h2_pooled_io_timeout, h2_pooled_write_stall_limit) or {
@@ -108,7 +109,20 @@ fn test_vschannel_pooled_transport_stable_address() {
 	addr1 := voidptr(&t.ctx)
 	mut buf := []u8{len: 4}
 	t.write([u8(1), 2, 3, 4]) or { assert false, 'write: ${err}' }
-	t.read(mut buf) or { assert false, 'read: ${err}' }
+	mut read_ok := false
+	mut last_read_error := ''
+	for _ in 0 .. 100 {
+		t.read(mut buf) or {
+			last_read_error = err.msg()
+			if is_transport_timeout_error(err) {
+				continue
+			}
+			break
+		}
+		read_ok = true
+		break
+	}
+	assert read_ok, 'read: ${last_read_error}'
 	addr2 := voidptr(&t.ctx)
 	assert addr1 == addr2, 'the embedded TlsContext must not move across calls'
 	t.close()
@@ -123,7 +137,7 @@ fn test_vschannel_pooled_transport_stable_address() {
 // forever past the harness timeout -- is the property under test.
 fn test_vschannel_pooled_transport_concurrent_read_write_close() {
 	for round in 0 .. 3 {
-		port, mut listener := vpt_start_listener()
+		port, mut listener := unsafe { vpt_start_listener() }
 		th := spawn vpt_echo_loop(mut listener)
 		mut t := new_vschannel_pooled_transport('127.0.0.1', port, false, ['h2', 'http/1.1'],
 			h2_pooled_io_timeout, h2_pooled_write_stall_limit) or {
@@ -150,7 +164,7 @@ fn test_vschannel_pooled_transport_concurrent_read_write_close() {
 // retiring connection, and close() (which needs the same io_mu a blocked
 // reader would be holding) would deadlock.
 fn test_vschannel_pooled_transport_read_times_out() {
-	port, mut listener := vpt_start_listener()
+	port, mut listener := unsafe { vpt_start_listener() }
 	th := spawn vpt_echo_loop(mut listener)
 	mut t := new_vschannel_pooled_transport('127.0.0.1', port, false, ['h2', 'http/1.1'],
 		h2_pooled_io_timeout, h2_pooled_write_stall_limit) or {
@@ -179,7 +193,7 @@ fn test_vschannel_pooled_transport_read_times_out() {
 // V), so this relies on the OS's default buffers filling from payload size
 // alone.
 fn test_vschannel_pooled_transport_write_survives_stall_past_io_timeout() {
-	port, mut listener := vpt_start_listener()
+	port, mut listener := unsafe { vpt_start_listener() }
 	// Server: complete the handshake, then go captive -- never read again,
 	// simulating a healthy-but-slow peer that has stopped draining its
 	// receive buffer (not a dead or closed one).

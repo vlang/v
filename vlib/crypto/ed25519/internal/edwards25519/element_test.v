@@ -113,8 +113,7 @@ fn carry_gen(a [5]u64) bool {
 fn test_carry_propagate_generic() {
 	// closures not supported on windows
 	for i := 0; i <= 10; i++ {
-		els := [rand.u64(), rand.u64(), rand.u64(), rand.u64(),
-			rand.u64()]!
+		els := [rand.u64(), rand.u64(), rand.u64(), rand.u64(), rand.u64()]!
 		p := carry_gen(els)
 		assert p == true
 	}
@@ -296,20 +295,20 @@ fn test_invert() {
 }
 
 fn test_mult_32() {
-	for j in 0 .. 10 {
-		mut x := Element{}
+	nonzero := Element{
+		l0: two_to_51 - 1
+		l1: 1
+		l2: two_to_51 - 19
+		l3: 19
+		l4: two_to_51 - 1
+	}
+	for i, y in [u32(0), 0, 1, 2, 19, 0xff, 0xffff, 0x80000000, 0xfffffffe, 0xffffffff] {
+		x := if i == 0 { Element{} } else { nonzero }
 		mut t1 := Element{}
-		y := u32(0)
-		for i := 0; i < 100; i++ {
-			t1.mult_32(x, y)
-		}
-		mut ty := Element{}
-		ty.l0 = u64(y)
 		mut t2 := Element{}
-		for i := 0; i < 100; i++ {
-			t2.multiply(x, ty)
-		}
-		assert t1.equal(t2) == 1 && is_in_bounds(t1) && is_in_bounds(t2)
+		t1.mult_32(x, y)
+		t2.multiply(x, Element{ l0: u64(y) })
+		assert t1.equal(t2) == 1 && is_in_bounds(t1) && is_in_bounds(t2), 'multiplier ${y}'
 	}
 }
 
@@ -364,7 +363,7 @@ fn (mut v Element) to_big_integer() big.Integer {
 
 // from_big_integer sets v = n, and returns v. The bit length of n must not exceed 256.
 fn (mut v Element) from_big_integer(n big.Integer) !Element {
-	if n.bin_str().len > 32 * 8 {
+	if n.bit_len() > 256 {
 		return error('invalid edwards25519 element input size')
 	}
 	mut bytes, _ := n.bytes()

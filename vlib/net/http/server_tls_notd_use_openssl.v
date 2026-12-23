@@ -72,7 +72,7 @@ fn (mut s Server) listen_and_serve_tls() {
 		listener.shutdown() or {}
 		if s.state == .stopped {
 			s.state = .closed
-			if s.on_closed != unsafe { nil } {
+			if s.on_closed != nil {
 				s.on_closed(mut s)
 			}
 		}
@@ -86,7 +86,7 @@ fn (mut s Server) listen_and_serve_tls() {
 	mut ws := []thread{cap: s.worker_num}
 	for wid in 0 .. s.worker_num {
 		ws << new_tls_handler_worker(wid, ch, s.handler, s.max_keep_alive_requests,
-			handshake_timeout, idle_conns)
+			handshake_timeout, idle_conns, s.max_http1_request_body_size, s.read_header_timeout)
 	}
 
 	if s.show_startup_message {
@@ -96,7 +96,7 @@ fn (mut s Server) listen_and_serve_tls() {
 
 	time.sleep(20 * time.millisecond)
 	s.state = .running
-	if s.on_running != unsafe { nil } {
+	if s.on_running != nil {
 		s.on_running(mut s)
 	}
 	for s.state == .running {
@@ -146,24 +146,28 @@ fn (mut s Server) listen_and_serve_tls() {
 
 // TlsHandlerWorker serves HTTP/1.1 requests on TLS-wrapped connections.
 struct TlsHandlerWorker {
-	id                      int
-	ch                      chan &mbedtls.SSLConn
-	max_keep_alive_requests int
-	handshake_timeout       time.Duration
+	id                          int
+	ch                          chan &mbedtls.SSLConn
+	max_keep_alive_requests     int
+	handshake_timeout           time.Duration
+	max_http1_request_body_size int
+	read_header_timeout         time.Duration
 mut:
 	idle_conns &TlsIdleConnTracker = unsafe { nil }
 pub mut:
 	handler Handler
 }
 
-fn new_tls_handler_worker(wid int, ch chan &mbedtls.SSLConn, handler Handler, max_keep_alive_requests int, handshake_timeout time.Duration, idle_conns &TlsIdleConnTracker) thread {
+fn new_tls_handler_worker(wid int, ch chan &mbedtls.SSLConn, handler Handler, max_keep_alive_requests int, handshake_timeout time.Duration, idle_conns &TlsIdleConnTracker, max_http1_request_body_size int, read_header_timeout time.Duration) thread {
 	mut w := &TlsHandlerWorker{
-		id:                      wid
-		ch:                      ch
-		handler:                 handler
-		max_keep_alive_requests: max_keep_alive_requests
-		handshake_timeout:       handshake_timeout
-		idle_conns:              idle_conns
+		id:                          wid
+		ch:                          ch
+		handler:                     handler
+		max_keep_alive_requests:     max_keep_alive_requests
+		handshake_timeout:           handshake_timeout
+		max_http1_request_body_size: max_http1_request_body_size
+		read_header_timeout:         read_header_timeout
+		idle_conns:                  idle_conns
 	}
 	return spawn w.process_requests()
 }
@@ -219,22 +223,23 @@ fn (mut w TlsHandlerWorker) handle_conn(mut conn mbedtls.SSLConn) {
 		return
 	}
 	w.idle_conns.unmark_idle(conn.handle)
+	// Read from the accepted socket rather than mbedtls' own conn.ip, which it
+	// only fills in for IPv4 peers and which carries no port.
+	remote_addr := if paddr := conn.peer_addr() { paddr.str() } else { '0.0.0.0' }
 	// If the TLS handshake negotiated HTTP/2 via ALPN, switch to the HTTP/2
 	// driver; otherwise fall through to the existing HTTP/1.1 path unchanged.
 	if conn.negotiated_alpn() == 'h2' {
 		is_h2 = true
-		serve_h2_conn_with_idle_tracker(mut conn, mut w.handler, w.idle_conns, conn.handle) or {
+		serve_h2_conn_with_idle_tracker(mut conn, mut w.handler, w.idle_conns, conn.handle, remote_addr) or {
 			$if debug {
 				eprintln('h2 server error: ${err}')
 			}
 		}
 		return
 	}
-	mut reader := io.new_buffered_reader(reader: conn)
+	mut reader := io.new_buffered_reader(reader: &conn)
 	defer {
-		unsafe {
-			reader.free()
-		}
+		reader.free()
 	}
 
 	mut request_count := 0
@@ -242,7 +247,20 @@ fn (mut w TlsHandlerWorker) handle_conn(mut conn mbedtls.SSLConn) {
 		if !w.idle_conns.mark_idle(conn.handle) {
 			return
 		}
-		mut req := parse_request(mut reader) or {
+		mut req := parse_request_with_body_limit_and_timeout(mut reader, w.max_http1_request_body_size,
+			mut conn, w.read_header_timeout) or {
+			if err is RequestHeaderLimitError {
+				conn.write_string(http1_request_head_too_large_response) or {}
+				return
+			}
+			if err is RequestBodyLimitError {
+				conn.write_string(http1_request_body_too_large_response) or {}
+				return
+			}
+			if err is RequestFramingError {
+				conn.write_string(http1_bad_request_response) or {}
+				return
+			}
 			if err !is io.Eof {
 				$if debug {
 					eprintln('error parsing TLS request: ${err}')
@@ -252,11 +270,7 @@ fn (mut w TlsHandlerWorker) handle_conn(mut conn mbedtls.SSLConn) {
 		}
 		w.idle_conns.unmark_idle(conn.handle)
 		request_count++
-		// `conn.ip` is the peer's IPv4 address as populated by mbedtls'
-		// accept(); blank for IPv6, which is acceptable for keep-alive logic.
-		if conn.ip != '' {
-			req.header.add_custom('Remote-Addr', conn.ip) or {}
-		}
+		req.set_remote_addr(remote_addr)
 
 		mut resp := w.handler.handle(req)
 		normalize_server_response(mut resp, req)

@@ -289,6 +289,14 @@ fn test_bf_resize() {
 	assert input.get_bit(input.get_size() - 1) == 1
 }
 
+fn test_has_skips_out_of_range_indices() {
+	bf := bitfield.from_str('00100')
+	assert bf.has(-1, 2)
+	assert bf.has(5, 2)
+	assert bf.has(2, -1, 5)
+	assert !bf.has(-1, 5, 0)
+}
+
 fn test_bf_pos() {
 	/*
 	*
@@ -398,6 +406,24 @@ fn test_zero_length_slice_and_pos() {
 	// pos on a zero-length bitfield with a zero-length needle must not panic
 	empty_bf := bitfield.new(0)
 	assert empty_bf.pos(needle) == 0
+}
+
+// Regression test: a negative start must not shift by a negative amount
+// and silently return the wrong bits (it is clamped to 0, like out of
+// range bounds are clamped to the size).
+fn test_slice_negative_start() {
+	bf := bitfield.from_str('1010101010')
+	assert bf.slice(0, 5).str() == '10101'
+	// a negative start is clamped to 0, not silently mistranslated
+	assert bf.slice(-3, 5).str() == '10101'
+	assert bf.slice(-1, 5).str() == '10101'
+	// bounds still clamped as before
+	assert bf.slice(2, 100).str() == '10101010'
+	assert bf.slice(7, 3).str() == ''
+	// empty results stay empty for negative bounds on both ends
+	assert bf.slice(2, -1).str() == ''
+	assert bf.slice(-3, -1).str() == ''
+	assert bf.slice(0, -10).str() == ''
 }
 
 fn test_string_bitfield_to_bytes() {

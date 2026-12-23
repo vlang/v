@@ -36,6 +36,16 @@ fn increment_version(ver Version, typ Increment) Version {
 	return Version{major, minor, patch, ver.prerelease, ver.metadata}
 }
 
+// has_no_empty_identifier reports whether every dot-separated identifier of a
+// prerelease or build part is non-empty. A part whose `-` or `+` separator is
+// present must hold at least one identifier.
+fn has_no_empty_identifier(input string, present bool) bool {
+	if !present {
+		return true
+	}
+	return input.len > 0 && input[0] != `.` && input[input.len - 1] != `.` && !input.contains('..')
+}
+
 fn is_valid_string(input string) bool {
 	for c in input {
 		if !(c.is_letter() || c.is_digit() || c == `.` || c == `-`) {
@@ -45,11 +55,25 @@ fn is_valid_string(input string) bool {
 	return true
 }
 
+// is_valid_number reports whether input is a run of decimal digits.
+//
+// An empty string is not a number. Returning true for it let `coerce_version(''`
+// succeed as `0.0.0`, which turned an empty range into the exact pin `=0.0.0`
+// instead of the `*` the grammar calls for.
 fn is_valid_number(input string) bool {
+	if input.len == 0 {
+		return false
+	}
 	for c in input {
 		if !c.is_digit() {
 			return false
 		}
 	}
 	return true
+}
+
+// has_leading_zero reports whether input is a numeric identifier with a
+// leading zero, which SemVer 2.0.0 (items 2 and 9) forbids, e.g. `01`.
+fn has_leading_zero(input string) bool {
+	return input.len > 1 && input[0] == `0` && is_valid_number(input)
 }

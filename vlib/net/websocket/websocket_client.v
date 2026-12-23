@@ -10,27 +10,51 @@ import net.ssl
 import net.urllib
 import time
 import log
-import rand
 
 const empty_bytearr = []u8{}
 
 pub struct ClientState {
+mut:
+	transport_closed bool
+	listener_active  bool
+	close_event_sent bool
+	close_code       int
+	close_reason     string
 pub mut:
 	state State = .closed // current state of connection
+}
+
+struct WriteLock {
+	reserved bool
+}
+
+// ServerTransport owns the stream for a server-side WebSocket upgrade.
+pub interface ServerTransport {
+mut:
+	read(mut buf []u8) !int
+	write(buf []u8) !int
+	close() !
 }
 
 // Client represents websocket client
 pub struct Client {
 	is_server bool
 mut:
+	transport         ?ServerTransport
+	read_buffer       [8192]u8
+	read_start        int
+	read_end          int
 	ssl_conn          &ssl.SSLConn = unsafe { nil } // secure connection used when wss is used
 	proxy_url         string
-	flags             []Flag                // flags used in handshake
-	fragments         []Fragment            // current fragments
+	flags             []Flag     // flags used in handshake
+	fragments         []Fragment // current fragments
+	max_message_bytes int = default_max_message_bytes
 	message_callbacks []MessageEventHandler // all callbacks on_message
 	error_callbacks   []ErrorEventHandler   // all callbacks on_error
 	open_callbacks    []OpenEventHandler    // all callbacks on_open
 	close_callbacks   []CloseEventHandler   // all callbacks on_close
+	write_lock        shared WriteLock
+	close_lock        shared WriteLock
 pub:
 	is_ssl        bool   // true if secure socket is used
 	uri           Uri    // uri of current connection
@@ -40,7 +64,7 @@ pub:
 pub mut:
 	header            http.Header // headers that will be passed when connecting
 	conn              &net.TcpConn = unsafe { nil } // underlying TCP socket connection
-	nonce_size        int          = 16             // size of nounce used for masking
+	nonce_size        int          = 16           // size of nounce used for masking
 	panic_on_callback bool               // set to true of callbacks can panic
 	client_state      shared ClientState // current state of connection
 	// logger used to log messages
@@ -87,33 +111,39 @@ pub:
 	read_timeout  i64         = net.infinite_timeout
 	write_timeout i64         = 30 * time.second
 	logger        &log.Logger = default_logger
-	proxy_url     string // optional proxy URL used to open the websocket TCP tunnel
+	// Maximum incoming message size in bytes, including all fragments.
+	max_message_bytes int = default_max_message_bytes
+	proxy_url         string // optional proxy URL used to open the websocket TCP tunnel
 }
 
 // new_client instance a new websocket client
 pub fn new_client(address string, opt ClientOpt) !&Client {
 	uri := parse_uri(address)!
+	is_ssl := address.starts_with('wss')
 	return &Client{
-		conn:          unsafe { nil }
-		is_server:     false
-		ssl_conn:      ssl.new_ssl_conn()!
-		is_ssl:        address.starts_with('wss')
-		logger:        opt.logger
-		uri:           uri
-		proxy_url:     opt.proxy_url
-		client_state:  ClientState{
+		conn:              unsafe { nil }
+		is_server:         false
+		max_message_bytes: opt.max_message_bytes
+		ssl_conn:          if is_ssl { ssl.new_ssl_conn()! } else { nil }
+		is_ssl:            is_ssl
+		logger:            opt.logger
+		uri:               uri
+		proxy_url:         opt.proxy_url
+		client_state:      ClientState{
 			state: .closed
 		}
-		id:            rand.uuid_v4()
-		header:        http.new_header()
-		read_timeout:  opt.read_timeout
-		write_timeout: opt.write_timeout
+		id:                new_uuid_v4()!
+		header:            http.new_header()
+		read_timeout:      opt.read_timeout
+		write_timeout:     opt.write_timeout
 	}
 }
 
 // connect connects to remote websocket server
 pub fn (mut ws Client) connect() ! {
 	ws.assert_not_connected()!
+	ws.read_start = 0
+	ws.read_end = 0
 	ws.set_state(.connecting)
 	ws.logger.info('connecting to host ${ws.uri}')
 	ws.conn = ws.dial_socket()!
@@ -123,16 +153,55 @@ pub fn (mut ws Client) connect() ! {
 	ws.send_open_event()
 }
 
+// connect_with_dialer uses an owned TCP connection supplied by the caller.
+// The dialer must return a connected socket and owns failed candidates. Once
+// returned, this client owns cleanup. TLS and HTTP upgrade use the usual path.
+// Custom dialers provide their own proxy tunneling; ClientOpt.proxy_url is not
+// accepted here to avoid silently bypassing configured proxy behavior.
+pub fn (mut ws Client) connect_with_dialer(dialer fn (string) !&net.TcpConn) ! {
+	ws.assert_not_connected()!
+	if ws.proxy_url != '' { return error('custom websocket dialer cannot use proxy_url') }
+	ws.read_start = 0
+	ws.read_end = 0
+	ws.set_state(.connecting)
+	mut tcp := dialer('${ws.uri.hostname}:${ws.uri.port}')!
+	ws.conn = ws.configure_socket(mut tcp)!
+	ws.handshake()!
+	ws.set_state(.open)
+	ws.send_open_event()
+}
+
+// dispose ends a client generation after its reader and writers have joined.
+// Unlike close (which supports reconnect), it also releases the freshly reset
+// TLS context, or the initial context when dialing never produced Client.conn.
+// It is idempotent; this client must not be reconnected after disposal.
+pub fn (mut ws Client) dispose() {
+	if ws.get_state() != .closed && ws.has_socket() {
+		ws.close(1000, 'connection owner ended') or {}
+	}
+	if !isnil(ws.ssl_conn) {
+		ws.ssl_conn.shutdown() or {}
+	}
+	ws.set_state(.closed)
+}
+
 // listen listens and processes incoming messages
 pub fn (mut ws Client) listen() ! {
+	lock ws.client_state {
+		if ws.client_state.listener_active {
+			return error('websocket listener is already running')
+		}
+		if ws.client_state.state != .open {
+			return
+		}
+		ws.client_state.listener_active = true
+	}
 	mut log_msg := 'Starting client listener, server(${ws.is_server})...'
 	ws.logger.info(log_msg)
 	unsafe { log_msg.free() }
 	defer {
 		ws.logger.info('Quit client listener, server(${ws.is_server})...')
-		if ws.get_state() == .open {
-			ws.close(1000, 'closed by client') or {}
-		}
+		ws.finish_close()
 	}
 	for ws.get_state() == .open {
 		msg := ws.read_next_message() or {
@@ -147,6 +216,7 @@ pub fn (mut ws Client) listen() ! {
 			}
 		}
 		if ws.get_state() in [.closed, .closing] {
+			msg.free()
 			return
 		}
 		ws.debug_log('got message: ${msg.opcode}')
@@ -154,12 +224,12 @@ pub fn (mut ws Client) listen() ! {
 			.text_frame {
 				ws.debug_log('read: text')
 				ws.send_message_event(msg)
-				unsafe { msg.free() }
+				msg.free()
 			}
 			.binary_frame {
 				ws.debug_log('read: binary')
 				ws.send_message_event(msg)
-				unsafe { msg.free() }
+				msg.free()
 			}
 			.ping {
 				ws.debug_log('read: ping, sending pong')
@@ -172,7 +242,7 @@ pub fn (mut ws Client) listen() ! {
 					continue
 				}
 				if msg.payload.len > 0 {
-					unsafe { msg.free() }
+					msg.free()
 				}
 			}
 			.pong {
@@ -180,14 +250,11 @@ pub fn (mut ws Client) listen() ! {
 				ws.last_pong_ut = time.now().unix()
 				ws.send_message_event(msg)
 				if msg.payload.len > 0 {
-					unsafe { msg.free() }
+					msg.free()
 				}
 			}
 			.close {
 				ws.debug_log('read: close')
-				defer {
-					ws.manage_clean_close()
-				}
 				if msg.payload.len > 0 {
 					if msg.payload.len == 1 {
 						ws.close(1002, 'close payload cannot be 1 byte')!
@@ -208,14 +275,14 @@ pub fn (mut ws Client) listen() ! {
 						r := reason.bytestr()
 						ws.close(code, r)!
 					}
-					unsafe { msg.free() }
+					msg.free()
 				} else {
 					if ws.get_state() !in [.closing, .closed] {
 						ws.debug_log('close with reason, no code')
 						// sending close back according to spec
 						ws.close(1000, 'normal')!
 					}
-					unsafe { msg.free() }
+					msg.free()
 				}
 				return
 			}
@@ -229,11 +296,6 @@ pub fn (mut ws Client) listen() ! {
 	}
 }
 
-// manage_clean_close closes connection in a clean websocket way
-fn (mut ws Client) manage_clean_close() {
-	ws.send_close_event(1000, 'closed by client')
-}
-
 // ping sends ping message to server
 pub fn (mut ws Client) ping() ! {
 	ws.send_control_frame(.ping, 'PING', [])!
@@ -244,10 +306,14 @@ pub fn (mut ws Client) pong() ! {
 	ws.send_control_frame(.pong, 'PONG', [])!
 }
 
-// write_ptr writes len bytes provided a byteptr with a websocket messagetype
+// write_ptr writes payload_len bytes from a pointer with a websocket message type.
+// Control frame payloads larger than 125 bytes are rejected before socket access.
 pub fn (mut ws Client) write_ptr(bytes &u8, payload_len int, code OPCode) !int {
+	if is_control_frame(code) && payload_len > 125 {
+		return error('control frame payload exceeds 125 bytes')
+	}
 	// ws.debug_log('write_ptr code: ${code}')
-	if ws.get_state() != .open || ws.conn.sock.handle < 1 {
+	if ws.get_state() != .open || !ws.has_socket() {
 		// todo: send error here later
 		return error('trying to write on a closed socket!')
 	}
@@ -256,9 +322,9 @@ pub fn (mut ws Client) write_ptr(bytes &u8, payload_len int, code OPCode) !int {
 	if !ws.is_server {
 		header_len += 4
 	}
-	mut header := []u8{len: header_len, init: `0`} // [`0`].repeat(header_len)
+	mut header := [14]u8{}
 	header[0] = u8(int(code)) | 0x80
-	masking_key := create_masking_key()
+	masking_key := if ws.is_server { []u8{} } else { create_masking_key()! }
 	if ws.is_server {
 		if payload_len <= 125 {
 			header[1] = u8(payload_len)
@@ -299,12 +365,12 @@ pub fn (mut ws Client) write_ptr(bytes &u8, payload_len int, code OPCode) !int {
 			return error('frame too large')
 		}
 	}
-	len := header.len + payload_len
+	len := header_len + payload_len
 	mut frame_buf := []u8{len: len}
 	unsafe {
-		vmemcpy(&frame_buf[0], &u8(header.data), header.len)
+		vmemcpy(&frame_buf[0], &header[0], header_len)
 		if payload_len > 0 {
-			vmemcpy(&frame_buf[header.len], bytes, payload_len)
+			vmemcpy(&frame_buf[header_len], bytes, payload_len)
 		}
 	}
 	if !ws.is_server {
@@ -316,12 +382,12 @@ pub fn (mut ws Client) write_ptr(bytes &u8, payload_len int, code OPCode) !int {
 	unsafe {
 		frame_buf.free()
 		masking_key.free()
-		header.free()
 	}
 	return written_len
 }
 
-// write writes a byte array with a websocket messagetype to socket
+// write writes a byte array with a websocket message type to the socket.
+// Control frame payloads may contain at most 125 bytes.
 pub fn (mut ws Client) write(bytes []u8, code OPCode) !int {
 	return ws.write_ptr(&u8(bytes.data), bytes.len, code)
 }
@@ -331,50 +397,121 @@ pub fn (mut ws Client) write_string(str string) !int {
 	return ws.write_ptr(str.str, str.len, .text_frame)
 }
 
-// close closes the websocket connection
+// close closes the websocket connection. A positive code leaves at most 123 bytes for the reason.
+// With an active listener, close wakes it; the listener releases the socket and frame state.
+// Join the listener before reconnecting or disposing the client.
+// An oversized reason returns an error and still requests shutdown and a close event.
 pub fn (mut ws Client) close(code int, message string) ! {
 	ws.debug_log('sending close, ${code}, ${message}')
-	ws_state := ws.get_state()
-	if ws_state in [.closed, .closing] || ws.conn.sock.handle <= 1 {
-		ws.debug_log('close: Websocket already closed (${ws_state}), ${message}, ${code} handle(${ws.conn.sock.handle})')
-		err_msg := 'Socket already closed: ${code}'
-		return error(err_msg)
-	}
+	mut finish_here := false
 	defer {
-		ws.shutdown_socket() or {}
-		ws.reset_state() or {}
-		ws.send_close_event(code, message)
+		if finish_here {
+			ws.finish_close()
+		}
 	}
-	ws.set_state(.closing)
-	// mut code32 := 0
+	// A listener that exits during the closing write waits until shutdown has
+	// been requested before releasing the descriptor or TLS context.
+	lock ws.close_lock {
+		ws_state := ws.get_state()
+		if ws_state in [.closed, .closing] || !ws.has_socket() {
+			return error('Socket already closed: ${code}')
+		}
+		finish_here = ws.record_close_request(code, message)
+		ws.send_close_frame(code, message) or {
+			ws.interrupt_read()
+			return err
+		}
+		ws.interrupt_read()
+	}
+}
+
+fn (mut ws Client) record_close_request(code int, message string) bool {
+	reason := message.clone()
+	lock ws.client_state {
+		ws.client_state.state = .closing
+		ws.client_state.close_code = code
+		unsafe { ws.client_state.close_reason.free() }
+		ws.client_state.close_reason = reason
+		return !ws.client_state.listener_active
+	}
+}
+
+fn (mut ws Client) send_close_frame(code int, message string) ! {
 	if code > 0 {
 		code_ := conv.hton16(u16(code))
 		message_len := message.len + 2
 		mut close_frame := []u8{len: message_len}
+		defer {
+			unsafe { close_frame.free() }
+		}
 		close_frame[0] = u8(code_ & 0xFF)
 		close_frame[1] = u8(code_ >> 8)
-		// code32 = (close_frame[0] << 8) + close_frame[1]
 		for i in 0 .. message.len {
 			close_frame[i + 2] = message[i]
 		}
 		ws.send_control_frame(.close, 'CLOSE', close_frame)!
-		unsafe { close_frame.free() }
 	} else {
 		ws.send_control_frame(.close, 'CLOSE', [])!
 	}
-	ws.fragments = []
+}
+
+// finish_close runs after the sole reader has stopped touching the connection.
+// Without a listener, the close caller performs the same cleanup synchronously.
+fn (mut ws Client) finish_close() {
+	mut code := 0
+	mut reason := ''
+	lock ws.close_lock {
+		close_code, close_reason, notify := ws.listener_close_details()
+		if !notify {
+			return
+		}
+		code = close_code
+		reason = close_reason
+		ws.release_closed_socket()
+	}
+	ws.send_close_event(code, reason)
+}
+
+fn (mut ws Client) listener_close_details() (int, string, bool) {
+	lock ws.client_state {
+		ws.client_state.listener_active = false
+		if ws.client_state.close_event_sent {
+			return 0, '', false
+		}
+		if ws.client_state.state == .open {
+			ws.client_state.state = .closing
+			ws.client_state.close_code = 1006
+			unsafe { ws.client_state.close_reason.free() }
+			ws.client_state.close_reason = 'connection closed without a close frame'
+		}
+		return ws.client_state.close_code, ws.client_state.close_reason, true
+	}
+}
+
+fn (mut ws Client) release_closed_socket() {
+	// A pending writer must also finish before the descriptor can be reused.
+	lock ws.write_lock {
+		ws.shutdown_socket() or {}
+		ws.reset_state() or {}
+	}
 }
 
 // send_control_frame sends a control frame to the server
 fn (mut ws Client) send_control_frame(code OPCode, frame_typ string, payload []u8) ! {
 	ws.debug_log('send control frame ${code}, frame_type: ${frame_typ}')
-	if ws.get_state() !in [.open, .closing] && ws.conn.sock.handle > 1 {
+	// RFC 6455 section 5.5 caps control frames at 125 bytes of payload.
+	// Longer payloads would truncate the 7-bit length byte and desynchronise
+	// the peer's frame parser, so reject them before touching the socket.
+	if payload.len > 125 {
+		return error('control frame payload exceeds 125 bytes')
+	}
+	if ws.get_state() !in [.open, .closing] && ws.has_socket() {
 		return error('socket is not connected')
 	}
 	header_len := if ws.is_server { 2 } else { 6 }
 	frame_len := header_len + payload.len
 	mut control_frame := []u8{len: frame_len}
-	mut masking_key := if !ws.is_server { create_masking_key() } else { empty_bytearr }
+	mut masking_key := if !ws.is_server { create_masking_key()! } else { empty_bytearr }
 	defer {
 		unsafe {
 			control_frame.free()
@@ -454,6 +591,10 @@ fn parse_uri(url string) !&Uri {
 // set_state sets current state of the websocket connection
 pub fn (mut ws Client) set_state(state State) {
 	lock ws.client_state {
+		if state == .connecting || (state == .open && ws.client_state.state != .open) {
+			ws.client_state.transport_closed = false
+			ws.client_state.close_event_sent = false
+		}
 		ws.client_state.state = state
 	}
 }
@@ -470,7 +611,9 @@ fn (ws &Client) assert_not_connected() ! {
 	match ws.get_state() {
 		.connecting { return error('connect: websocket is connecting') }
 		.open { return error('connect: websocket already open') }
-		.closing { return error('connect: reconnect on closing websocket not supported, please use new client') }
+		.closing {
+			return error('connect: reconnect on closing websocket not supported, please use new client')
+		}
 		else {}
 	}
 }
@@ -479,9 +622,13 @@ fn (ws &Client) assert_not_connected() ! {
 pub fn (mut ws Client) reset_state() ! {
 	lock ws.client_state {
 		ws.client_state.state = .closed
-		ws.ssl_conn = ssl.new_ssl_conn()!
+		if ws.is_ssl && ws.transport == none {
+			ws.ssl_conn = ssl.new_ssl_conn()!
+		}
 		ws.flags = []
-		ws.fragments = []
+		ws.clear_fragments()
+		ws.read_start = 0
+		ws.read_end = 0
 	}
 }
 
@@ -502,6 +649,14 @@ pub fn (m &Message) free() {
 // free handles manual free memory of Client struct
 pub fn (c &Client) free() {
 	unsafe {
+		rlock c.client_state {
+			c.client_state.close_reason.free()
+		}
+		for fragment in c.fragments {
+			if fragment.data.len > 0 {
+				fragment.data.free()
+			}
+		}
 		c.flags.free()
 		c.fragments.free()
 		c.message_callbacks.free()

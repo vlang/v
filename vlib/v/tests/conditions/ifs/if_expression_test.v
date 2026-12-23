@@ -1,3 +1,5 @@
+import time
+
 fn test_if_expression_precedence_false_condition() {
 	b := 10
 	c := 20
@@ -171,21 +173,31 @@ fn test_multi_if_expr_with_infix() {
 }
 
 fn test_nested_if_expr_with_infix_in_branch() {
-	a := if false { 0 } else { if false { 2 } else { 3 } + 4
-	 } + 5
+	a := if false {
+		0
+	} else {
+		if false { 2 } else { 3 } + 4
+	} + 5
 	assert a == 12
 
-	b := if false { 'a' } else { if false { 'c' } else { 'd' } + 'e'
-	 } + 'f'
+	b := if false {
+		'a'
+	} else {
+		if false { 'c' } else { 'd' } + 'e'
+	} + 'f'
 	assert b == 'def'
 }
 
 fn test_if_expr_with_array_map() {
 	num_string := '2 3'
 
-	assigned := if num_string.len > 1 { num_string.split(' ').map(it.int()) } else { [
+	assigned := if num_string.len > 1 {
+		num_string.split(' ').map(it.int())
+	} else {
+		[
 			789,
-		] }
+		]
+	}
 
 	println(assigned)
 	assert assigned == [2, 3]
@@ -282,4 +294,49 @@ fn test_in_array_init() {
 		assert false
 	}
 	assert true
+}
+
+struct Event {
+mut:
+	value int
+}
+
+@[heap]
+struct Cfg {
+	wrap     bool
+	delay    time.Duration
+	callback fn (&int, mut Event) = unsafe { nil }
+}
+
+fn resolve(cfg Cfg) fn (&int, mut Event) {
+	user_cb := cfg.callback
+	result := if cfg.wrap && cfg.delay > 0 {
+		tag := 'tag'
+		dur := cfg.delay
+		fn [user_cb, tag, dur] (x &int, mut e Event) {
+			_ = dur
+			if user_cb != unsafe { nil } {
+				user_cb(x, mut e)
+			}
+			e.value += 1
+			println('wrapped(${tag}): ${e.value}')
+		}
+	} else {
+		cfg.callback
+	}
+	return result
+}
+
+fn test_if_expr_can_return_closure_after_local_decls() {
+	cb := resolve(Cfg{
+		wrap:     true
+		delay:    2 * time.second
+		callback: fn (x &int, mut e Event) {
+			e.value = *x
+		}
+	})
+	n := 41
+	mut e := Event{}
+	cb(&n, mut e)
+	assert e.value == 42
 }

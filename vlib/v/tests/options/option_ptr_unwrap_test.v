@@ -1,4 +1,5 @@
 import time
+
 // 41s.
 
 struct Node[T] {
@@ -10,7 +11,7 @@ mut:
 
 struct LinkedList[T] {
 mut:
-	size usize
+	size uint
 	head ?&Node[T]
 }
 

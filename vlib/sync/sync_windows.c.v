@@ -6,6 +6,11 @@ module sync
 #include <synchapi.h>
 #include <time.h>
 
+$if tinyc {
+	// TinyCC's <synchapi.h> leaves out the SRW lock and condition variable functions.
+	#insert "@VEXEROOT/vlib/sync/sync_windows_tcc.h"
+}
+
 fn C.InitializeConditionVariable(voidptr)
 fn C.WakeConditionVariable(voidptr)
 fn C.SleepConditionVariableSRW(voidptr, voidptr, u32, u32) i32
@@ -71,6 +76,9 @@ pub fn (mut m RwMutex) init() {
 
 pub fn (mut m Mutex) lock() {
 	C.AcquireSRWLockExclusive(&m.mx)
+	$if vrace ? {
+		vrace_acquire(&m.mx)
+	}
 }
 
 // try_lock try to lock the mutex instance and return immediately.
@@ -87,16 +95,25 @@ pub fn (mut m Mutex) try_lock() bool {
 }
 
 pub fn (mut m Mutex) unlock() {
+	$if vrace ? {
+		vrace_release(&m.mx)
+	}
 	C.ReleaseSRWLockExclusive(&m.mx)
 }
 
 // RwMutex has separate read- and write locks
 pub fn (mut m RwMutex) rlock() {
 	C.AcquireSRWLockShared(&m.mx)
+	$if vrace ? {
+		vrace_acquire(&m.mx)
+	}
 }
 
 pub fn (mut m RwMutex) lock() {
 	C.AcquireSRWLockExclusive(&m.mx)
+	$if vrace ? {
+		vrace_acquire(&m.mx)
+	}
 }
 
 // try_rlock try to lock the given RwMutex instance for reading and return immediately.
@@ -128,10 +145,16 @@ pub fn (mut m RwMutex) try_wlock() bool {
 // Windows SRWLocks have different function to unlock
 // So provide two functions here, too, to have a common interface
 pub fn (mut m RwMutex) runlock() {
+	$if vrace ? {
+		vrace_release(&m.mx)
+	}
 	C.ReleaseSRWLockShared(&m.mx)
 }
 
 pub fn (mut m RwMutex) unlock() {
+	$if vrace ? {
+		vrace_release(&m.mx)
+	}
 	C.ReleaseSRWLockExclusive(&m.mx)
 }
 
@@ -153,6 +176,9 @@ pub fn (mut sem Semaphore) init(n u32) {
 }
 
 pub fn (mut sem Semaphore) post() {
+	$if vrace ? {
+		vrace_release(&sem.count)
+	}
 	mut c := C.atomic_load_u32(&sem.count)
 	for c > 1 {
 		if C.atomic_compare_exchange_weak_u32(&sem.count, &c, c + 1) {
@@ -168,6 +194,11 @@ pub fn (mut sem Semaphore) post() {
 }
 
 pub fn (mut sem Semaphore) wait() {
+	defer {
+		$if vrace ? {
+			vrace_acquire(&sem.count)
+		}
+	}
 	mut c := C.atomic_load_u32(&sem.count)
 	for c > 0 {
 		if C.atomic_compare_exchange_weak_u32(&sem.count, &c, c - 1) {

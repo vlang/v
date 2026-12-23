@@ -2,6 +2,80 @@ import os
 import time
 
 const vwatch_stdin_vexe = @VEXE
+const vwatch_terminal_poll_interval = 20 * time.millisecond
+const vwatch_terminal_probe_dir = os.join_path(os.vtmp_dir(), 'vwatch_tty_probe_${os.getpid()}')
+const vwatch_terminal_probe_source = r'
+module main
+
+import os
+import v.util.vwatchtty
+
+#include <unistd.h>
+
+fn C.tcgetpgrp(fd int) int
+
+fn main() {
+	mode, target, marker := os.args[1], os.args[2], os.args[3]
+	match mode {
+		"handoff" {
+			mut child := os.new_process(target)
+			child.use_pgroup = true
+			child.set_args(["10"])
+			child.run()
+			watcher_pgid := vwatchtty.process_group()
+			handed_off := vwatchtty.set_foreground_process_group(child.pid, watcher_pgid)
+			worker_pgid := vwatchtty.process_group()
+			child.signal_term()
+			child.wait()
+			child.close()
+			os.write_file(marker, "${handed_off},${watcher_pgid},${worker_pgid},${child.pid}")!
+		}
+		"restore" {
+			before := C.tcgetpgrp(0)
+			manager_pgid := target.int()
+			vwatchtty.restore_foreground_process_group(manager_pgid)
+			after := C.tcgetpgrp(0)
+			os.write_file(marker, "${before},${after},${manager_pgid}")!
+		}
+		else { panic("unknown terminal probe mode: ${mode}") }
+	}
+}
+'
+
+fn testsuite_begin() {
+	os.rmdir_all(vwatch_terminal_probe_dir) or {}
+}
+
+fn testsuite_end() {
+	os.rmdir_all(vwatch_terminal_probe_dir) or {}
+}
+
+fn build_vwatch_terminal_probe() !string {
+	helper := os.join_path(vwatch_terminal_probe_dir, 'vwatch_terminal_probe')
+	if os.is_file(helper) {
+		return helper
+	}
+	os.mkdir_all(vwatch_terminal_probe_dir)!
+	source := os.join_path(vwatch_terminal_probe_dir, 'vwatch_terminal_probe.c.v')
+	os.write_file(source, vwatch_terminal_probe_source)!
+	result := os.exec([vwatch_stdin_vexe, '-o', helper, source])
+	assert result.exit_code == 0, result.output
+	return helper
+}
+
+fn finish_vwatch_terminal(mut process os.Process) string {
+	sw := time.new_stopwatch()
+	for process.is_alive() && sw.elapsed() < 5 * time.second {
+		time.sleep(vwatch_terminal_poll_interval)
+	}
+	if process.is_alive() {
+		process.signal_pgkill()
+	}
+	process.wait()
+	output := process.stdout_slurp() + process.stderr_slurp()
+	process.close()
+	return output
+}
 
 fn openbsd_script_args(stty_exe string, command string, ready_path string) []string {
 	// With redirected stdin, OpenBSD `script` initializes its pseudo-terminal
@@ -47,17 +121,11 @@ fn test_background_watch_does_not_take_terminal() {
 		defer {
 			os.rmdir_all(tmp_dir) or {}
 		}
-		source_path := os.join_path(tmp_dir, 'background_tty.v')
-		helper_path := os.join_path(tmp_dir, 'background_tty')
 		marker_path := os.join_path(tmp_dir, 'handed_off.txt')
 		shell_path := os.join_path(tmp_dir, 'run_background.sh')
 		sleep_exe := os.find_abs_path_of_executable('sleep') or { return }
-		os.write_file(source_path,
-			"import os\nimport v.util.vwatchtty\n\nfn main() {\n\tmut child := os.new_process(os.args[1])\n\tchild.use_pgroup = true\n\tchild.set_args(['10'])\n\tchild.run()\n\twatcher_pgid := vwatchtty.process_group()\n\thanded_off := vwatchtty.set_foreground_process_group(child.pid, watcher_pgid)\n\tworker_pgid := vwatchtty.process_group()\n\tchild.signal_term()\n\tchild.wait()\n\tchild.close()\n\tos.write_file(os.args[2], '\${handed_off},\${watcher_pgid},\${worker_pgid},\${child.pid}')!\n}\n")!
-		build_result :=
-			os.execute('${os.quoted_path(vwatch_stdin_vexe)} -o ${os.quoted_path(helper_path)} ${os.quoted_path(source_path)}')
-		assert build_result.exit_code == 0, build_result.output
-		os.write_file(shell_path, ['set -m', r'"$1" "$2" "$3" &', 'wait'].join('\n'))!
+		helper_path := build_vwatch_terminal_probe()!
+		os.write_file(shell_path, ['set -m', r'"$1" handoff "$2" "$3" &', 'wait'].join('\n'))!
 
 		mut process := os.new_process(script_exe)
 		process.set_redirect_stdio()
@@ -73,18 +141,7 @@ fn test_background_watch_does_not_take_terminal() {
 			process.set_args(['-q', '-c', command, '/dev/null'])
 		}
 		process.run()
-		for _ in 0 .. 50 {
-			if !process.is_alive() {
-				break
-			}
-			time.sleep(100 * time.millisecond)
-		}
-		if process.is_alive() {
-			process.signal_pgkill()
-		}
-		process.wait()
-		output := process.stdout_slurp() + process.stderr_slurp()
-		process.close()
+		output := finish_vwatch_terminal(mut process)
 		groups := (os.read_file(marker_path) or { '' }).split(',')
 		assert groups.len == 4, output
 		assert groups[0] == 'false', output
@@ -104,17 +161,12 @@ fn test_background_restore_does_not_reclaim_terminal() {
 		defer {
 			os.rmdir_all(tmp_dir) or {}
 		}
-		source_path := os.join_path(tmp_dir, 'restore_tty.c.v')
-		helper_path := os.join_path(tmp_dir, 'restore_tty')
 		marker_path := os.join_path(tmp_dir, 'terminal_groups.txt')
 		shell_path := os.join_path(tmp_dir, 'run_background_restore.sh')
-		os.write_file(source_path,
-			"module main\n\nimport os\nimport v.util.vwatchtty\n\n#include <unistd.h>\n\nfn C.tcgetpgrp(fd int) int\n\nfn main() {\n\tbefore := C.tcgetpgrp(0)\n\tmanager_pgid := os.args[1].int()\n\tvwatchtty.restore_foreground_process_group(manager_pgid)\n\tafter := C.tcgetpgrp(0)\n\tos.write_file(os.args[2], '\${before},\${after},\${manager_pgid}')!\n}\n")!
-		build_result :=
-			os.execute('${os.quoted_path(vwatch_stdin_vexe)} -o ${os.quoted_path(helper_path)} ${os.quoted_path(source_path)}')
-		assert build_result.exit_code == 0, build_result.output
-		os.write_file(shell_path, ['set -m', 'sleep 10 &', 'manager=$!', r'"$1" "$manager" "$2" &',
-			'worker=$!', 'wait "$worker"', 'kill "$manager"', 'wait "$manager" || true'].join('\n'))!
+		helper_path := build_vwatch_terminal_probe()!
+		os.write_file(shell_path, ['set -m', 'sleep 10 &', 'manager=$!',
+			r'"$1" restore "$manager" "$2" &', 'worker=$!', 'wait "$worker"', 'kill "$manager"',
+			'wait "$manager" || true'].join('\n'))!
 
 		mut process := os.new_process(script_exe)
 		process.set_redirect_stdio()
@@ -124,24 +176,12 @@ fn test_background_restore_does_not_reclaim_terminal() {
 			stty_exe := required_openbsd_tool('stty')
 			process.set_args(openbsd_script_args(stty_exe, command, ''))
 		} $else $if macos || freebsd {
-			process.set_args(['-q', '/dev/null', shell_exe, '-m', shell_path, helper_path,
-				marker_path])
+			process.set_args(['-q', '/dev/null', shell_exe, '-m', shell_path, helper_path, marker_path])
 		} $else {
 			process.set_args(['-q', '-c', command, '/dev/null'])
 		}
 		process.run()
-		for _ in 0 .. 50 {
-			if !process.is_alive() {
-				break
-			}
-			time.sleep(100 * time.millisecond)
-		}
-		if process.is_alive() {
-			process.signal_pgkill()
-		}
-		process.wait()
-		output := process.stdout_slurp() + process.stderr_slurp()
-		process.close()
+		output := finish_vwatch_terminal(mut process)
 		groups := (os.read_file(marker_path) or { '' }).split(',')
 		assert groups.len == 3, output
 		assert groups[0] == groups[1], output
@@ -149,12 +189,22 @@ fn test_background_restore_does_not_reclaim_terminal() {
 	}
 }
 
-fn test_watch_run_forwards_terminal_input() {
+fn test_watch_run_forwards_terminal_input() ! {
+	check_run_forwards_terminal_input(true)!
+}
+
+fn test_freebsd_run_forwards_terminal_input() ! {
+	$if freebsd {
+		check_run_forwards_terminal_input(false)!
+	}
+}
+
+fn check_run_forwards_terminal_input(watch bool) ! {
 	$if windows {
 		return
 	} $else {
 		script_exe := os.find_abs_path_of_executable('script') or { return }
-		tmp_dir := os.join_path(os.vtmp_dir(), 'vwatch_stdin_${os.getpid()}')
+		tmp_dir := os.join_path(os.vtmp_dir(), 'vwatch_stdin_${os.getpid()}_${watch}')
 		os.mkdir_all(tmp_dir)!
 		defer {
 			os.rmdir_all(tmp_dir) or {}
@@ -162,51 +212,69 @@ fn test_watch_run_forwards_terminal_input() {
 		source_path := os.join_path(tmp_dir, 'input.v')
 		marker_path := os.join_path(tmp_dir, 'input.txt')
 		ready_path := os.join_path(tmp_dir, 'pty_ready')
-		os.write_file(source_path,
-			"import os\n\nfn main() {\n\tname := os.input('Enter name: ')\n\tos.write_file(os.args[1], name)!\n}\n")!
+		os.write_file(source_path, r'
+import os
+
+#include <unistd.h>
+
+fn C.tcgetpgrp(fd int) int
+fn C.getpgrp() int
+
+fn main() {
+	$if freebsd {
+		// The program must own its terminal before it can attempt its first read.
+		assert C.tcgetpgrp(0) == C.getpgrp()
+	}
+	name := os.input("Enter name: ")
+	os.write_file(os.args[1], name)!
+}
+')!
 		mut process := os.new_process(script_exe)
 		process.set_redirect_stdio()
 		process.use_pgroup = true
-		command := '${os.quoted_path(vwatch_stdin_vexe)} watch run ${os.quoted_path(source_path)} ${os.quoted_path(marker_path)}'
+		mut args := [vwatch_stdin_vexe]
+		if watch {
+			args << ['-no-prod-options', 'watch', '--only-watch=*.v']
+		}
+		args << ['run', source_path, marker_path]
+		command := args.map(os.quoted_path(it)).join(' ')
 		$if openbsd {
 			stty_exe := required_openbsd_tool('stty')
 			process.set_args(openbsd_script_args(stty_exe, command, ready_path))
 		} $else $if macos || freebsd {
-			process.set_args(['-q', '/dev/null', vwatch_stdin_vexe, 'watch', 'run', source_path,
-				marker_path])
+			process.set_args(['-q', '/dev/null', ...args])
 		} $else {
 			process.set_args(['-q', '-c', command, '/dev/null'])
 		}
 		process.run()
-		mut pty_ready := true
-		mut prompt_ready := true
+		mut pty_ready := $if openbsd { false } $else { true }
+		mut prompt_ready := false
 		mut startup_output := ''
-		$if openbsd {
-			pty_ready = false
-			prompt_ready = false
-			for _ in 0 .. 100 {
-				startup_output += process.stdout_read()
-				if os.exists(ready_path) {
-					pty_ready = true
-				}
-				if startup_output.contains('Enter name:') {
-					prompt_ready = true
-				}
-				if pty_ready && prompt_ready {
-					break
-				}
-				if !process.is_alive() {
-					startup_output += process.stdout_read()
-					break
-				}
-				time.sleep(100 * time.millisecond)
+		// Compiling the watched program can take longer on a busy runner.
+		// Wait for its prompt before typing or starting the response deadline.
+		startup := time.new_stopwatch()
+		for startup.elapsed() < time.minute {
+			startup_output += process.stdout_read()
+			$if openbsd {
+				pty_ready = os.exists(ready_path)
 			}
+			prompt_ready = startup_output.contains('Enter name:')
+			if pty_ready && prompt_ready {
+				break
+			}
+			if !process.is_alive() {
+				startup_output += process.stdout_read()
+				prompt_ready = startup_output.contains('Enter name:')
+				break
+			}
+			time.sleep(vwatch_terminal_poll_interval)
 		}
 		if pty_ready && prompt_ready && process.is_alive() {
 			process.stdin_write('Alice\n')
 		}
 		mut received_input := false
-		for _ in 0 .. 100 {
+		response := time.new_stopwatch()
+		for response.elapsed() < 10 * time.second {
 			if os.read_file(marker_path) or { '' } == 'Alice' {
 				received_input = true
 				break
@@ -214,25 +282,17 @@ fn test_watch_run_forwards_terminal_input() {
 			if !process.is_alive() {
 				break
 			}
-			time.sleep(100 * time.millisecond)
+			time.sleep(vwatch_terminal_poll_interval)
 		}
-		if process.is_alive() {
+		if process.is_alive() && (watch || !received_input) {
 			process.stdin_write('\x03')
 		}
-		for _ in 0 .. 50 {
-			if !process.is_alive() {
-				break
-			}
-			time.sleep(100 * time.millisecond)
-		}
-		if process.is_alive() {
-			process.signal_pgkill()
-		}
-		process.wait()
-		output := startup_output + process.stdout_slurp() + process.stderr_slurp()
-		process.close()
+		output := startup_output + finish_vwatch_terminal(mut process)
 		assert pty_ready, output
 		assert prompt_ready, output
 		assert received_input, output
+		if !watch {
+			assert process.code == 0, output
+		}
 	}
 }

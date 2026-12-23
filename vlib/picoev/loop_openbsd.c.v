@@ -67,7 +67,8 @@ pub fn (mut pv Picoev) ev_set(index int, operation int, events int) {
 // bits to store the next file descriptor in `Target.backend`.
 @[inline]
 fn backend_build(next_fd int, events u32) int {
-	return int((u32(next_fd) << 8) | (events & 0xff))
+	// `i32` keeps the sign of a `next_fd` of -1, the end of the list, now that `int` has 64 bits
+	return int(i32((u32(next_fd) << 8) | (events & 0xff)))
 }
 
 // get the lower 8 bits
@@ -102,7 +103,7 @@ fn (mut pv Picoev) apply_pending_changes(apply_all bool) int {
 			}
 			// Apply the changes if the total changes exceed the changelist size
 			if total + 1 >= pv.loop.changelist.len {
-				nevents = C.kevent(pv.loop.kq_id, &pv.loop.changelist, total, C.NULL, 0, C.NULL)
+				nevents = C.kevent(pv.loop.kq_id, &pv.loop.changelist, total, unsafe { nil }, 0, unsafe { nil })
 				assert nevents == 0
 				total = 0
 			}
@@ -113,7 +114,7 @@ fn (mut pv Picoev) apply_pending_changes(apply_all bool) int {
 	}
 
 	if apply_all && total != 0 {
-		nevents = C.kevent(pv.loop.kq_id, &pv.loop.changelist, total, C.NULL, 0, C.NULL)
+		nevents = C.kevent(pv.loop.kq_id, &pv.loop.changelist, total, unsafe { nil }, 0, unsafe { nil })
 		assert nevents == 0
 		total = 0
 	}

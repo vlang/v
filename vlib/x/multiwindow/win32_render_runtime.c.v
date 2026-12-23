@@ -1,10 +1,10 @@
 module multiwindow
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	import sokol.gfx
 }
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	fn (mut backend Win32Backend) create_renderer_anchor() ! {
 		$if windows && sokol_d3d11 ? {
 			if backend.anchor_committed {
@@ -394,7 +394,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 	}
 }
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	$if windows && sokol_d3d11 ? {
 		struct Win32RenderObservation {
 			available            bool
@@ -482,7 +482,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 
 fn (mut backend Win32Backend) collect_render_updates() ![]BackendRenderUpdate {
 	mut updates := []BackendRenderUpdate{}
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if windows && sokol_d3d11 ? {
 			for i in 0 .. backend.windows.len {
 				mut record := backend.windows[i]
@@ -520,7 +520,8 @@ fn (mut backend Win32Backend) collect_render_updates() ![]BackendRenderUpdate {
 				}
 				was_resize_pending := record.render_resize_pending
 				if available && visible != 0 && minimized == 0 && width > 0 && height > 0
-					&& framebuffer_width > 0 && framebuffer_height > 0 && was_resize_pending {
+					&& framebuffer_width > 0 && framebuffer_height > 0 && was_resize_pending
+					&& backend.render_health != .uninitialized {
 					resize := backend.ensure_window_render_target(i, NativeOperationSeed{
 						presence_mask:     native_context_has_window | native_context_has_target_generation
 						call_site:         .display_transport

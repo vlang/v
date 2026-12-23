@@ -2,16 +2,24 @@
 module brotli
 
 import os
+import dl
 
-$if linux {
-	#flag -ldl
+// Keep the sanitizer helper in a separate native object so its symbol survives
+// module-cache splitting. The C compiler owns MemorySanitizer feature detection.
+#define V_BROTLI_MSAN_DATA const volatile void
+#flag @VMODROOT/vlib/compress/brotli/brotli_msan.c
+
+@[c_extern]
+fn C.v_brotli_msan_unpoison(data &C.V_BROTLI_MSAN_DATA, len uint)
+
+fn unpoison_output(data voidptr, len uint) {
+	$if !native {
+		if len > 0 {
+			// The cast adds the sanitizer interface's C pointer qualifiers.
+			C.v_brotli_msan_unpoison(&C.V_BROTLI_MSAN_DATA(data), len)
+		}
+	}
 }
-#insert "@VEXEROOT/vlib/compress/brotli/brotli_dl.h"
-
-fn C.v_brotli_open(const_name &char) voidptr
-fn C.v_brotli_sym(handle voidptr, const_name &char) voidptr
-fn C.v_brotli_close(handle voidptr) int
-fn C.v_brotli_msan_unpoison(ptr voidptr, len usize)
 
 const min_quality = 0
 const max_quality = 11
@@ -24,19 +32,33 @@ const decoder_result_success = 1
 const decoder_result_needs_more_input = 2
 const decoder_result_needs_more_output = 3
 
-type FNEncoderMaxCompressedSize = fn (usize) usize
+type FNEncoderMaxCompressedSize = fn (uint) uint
 
-type FNEncoderCompress = fn (int, int, int, usize, voidptr, &usize, voidptr) int
+type FNEncoderCompress = fn (int, int, int, uint, voidptr, &uint, voidptr) int
 
 type FNDecoderCreateInstance = fn (voidptr, voidptr, voidptr) voidptr
 
 type FNDecoderDestroyInstance = fn (voidptr)
 
-type FNDecoderDecompressStream = fn (voidptr, &usize, &&u8, &usize, &&u8, &usize) int
+type FNDecoderDecompressStream = fn (voidptr, &uint, &&u8, &uint, &&u8, &uint) int
 
 type FNDecoderGetErrorCode = fn (voidptr) int
 
 type FNDecoderErrorString = fn (int) charptr
+
+// DecompressCallback receives decoded chunks and returns the chunk length to continue or 0 to stop.
+pub type DecompressCallback = fn (chunk []u8, userdata voidptr) int
+
+struct DecompressedBuffer {
+mut:
+	data []u8
+}
+
+fn append_decompressed_chunk(chunk []u8, userdata voidptr) int {
+	mut buffer := &DecompressedBuffer(userdata)
+	buffer.data << chunk
+	return chunk.len
+}
 
 // Mode tunes the Brotli encoder for generic, text, or font data.
 pub enum Mode {
@@ -59,7 +81,7 @@ pub:
 pub struct DecompressParams {}
 
 fn open_library_name(name string) voidptr {
-	return C.v_brotli_open(&char(name.str))
+	return dl.open(name, dl.rtld_lazy)
 }
 
 fn open_env_library(env_name string) voidptr {
@@ -133,11 +155,11 @@ fn open_decoder_library() !voidptr {
 }
 
 fn close_library(handle voidptr) {
-	C.v_brotli_close(handle)
+	dl.close(handle)
 }
 
 fn library_symbol(handle voidptr, name string, kind string) !voidptr {
-	sym := C.v_brotli_sym(handle, &char(name.str))
+	sym := dl.sym(handle, name)
 	if sym == 0 {
 		return error('brotli: could not load ${kind} symbol ${name}')
 	}
@@ -178,7 +200,7 @@ pub fn compress(data []u8, params CompressParams) ![]u8 {
 	max_compressed_size := FNEncoderMaxCompressedSize(library_symbol(enc,
 		'BrotliEncoderMaxCompressedSize', 'encoder')!)
 	encoder_compress := FNEncoderCompress(library_symbol(enc, 'BrotliEncoderCompress', 'encoder')!)
-	dst_capacity := max_compressed_size(usize(data.len))
+	dst_capacity := max_compressed_size(uint(data.len))
 	if dst_capacity == 0 {
 		return error('brotli: input is too large')
 	}
@@ -190,18 +212,33 @@ pub fn compress(data []u8, params CompressParams) ![]u8 {
 		}
 	}
 	mut encoded_size := dst_capacity
-	ok := encoder_compress(params.quality, params.lgwin, int(params.mode), usize(data.len),
+	ok := encoder_compress(params.quality, params.lgwin, int(params.mode), uint(data.len),
 		data.data, &encoded_size, dst.data)
 	if ok == 0 {
 		return error('brotli: compression failed')
 	}
-	C.v_brotli_msan_unpoison(dst.data, encoded_size)
+	unpoison_output(dst.data, encoded_size)
 	keep_dst = true
 	return dst[..int(encoded_size)]
 }
 
 // decompress decompresses a Brotli stream and returns the decompressed bytes.
 pub fn decompress(data []u8, _ DecompressParams) ![]u8 {
+	mut buffer := DecompressedBuffer{}
+	mut keep_data := false
+	defer {
+		if !keep_data {
+			unsafe { buffer.data.free() }
+		}
+	}
+	decompress_with_callback(data, append_decompressed_chunk, voidptr(&buffer))!
+	keep_data = true
+	return buffer.data
+}
+
+// decompress_with_callback decompresses a Brotli stream and delivers output chunks to `cb`.
+// Returning 0 from `cb` stops decoding before the remaining input is validated.
+pub fn decompress_with_callback(data []u8, cb DecompressCallback, userdata voidptr) !int {
 	dec := open_decoder_library()!
 	defer {
 		close_library(dec)
@@ -216,44 +253,40 @@ pub fn decompress(data []u8, _ DecompressParams) ![]u8 {
 		'decoder')!)
 	decoder_error_string := FNDecoderErrorString(library_symbol(dec, 'BrotliDecoderErrorString',
 		'decoder')!)
-	state := decoder_create(unsafe { nil }, unsafe { nil }, unsafe { nil })
+	state := decoder_create(nil, nil, nil)
 	if state == 0 {
 		return error('brotli: could not create decoder state')
 	}
 	defer {
 		decoder_destroy(state)
 	}
-	mut out := []u8{}
-	mut keep_out := false
-	defer {
-		if !keep_out {
-			unsafe { out.free() }
-		}
-	}
 	mut chunk := []u8{len: decode_chunk_size}
 	defer {
 		unsafe { chunk.free() }
 	}
-	mut available_in := usize(data.len)
-	mut next_in := unsafe { &u8(data.data) }
+	mut available_in := uint(data.len)
+	mut next_in := &u8(data.data)
+	mut delivered := 0
 	for {
-		mut available_out := usize(chunk.len)
-		mut next_out := unsafe { &u8(chunk.data) }
-		mut total_out := usize(0)
+		mut available_out := uint(chunk.len)
+		mut next_out := &u8(chunk.data)
+		mut total_out := uint(0)
 		result := decoder_stream(state, &available_in, &next_in, &available_out, &next_out,
 			&total_out)
 		produced := chunk.len - int(available_out)
 		if produced > 0 {
-			C.v_brotli_msan_unpoison(chunk.data, usize(produced))
-			out << chunk[..produced]
+			unpoison_output(chunk.data, uint(produced))
+			if cb(chunk[..produced], userdata) != produced {
+				return delivered
+			}
+			delivered += produced
 		}
 		match result {
 			decoder_result_success {
 				if available_in != 0 {
 					return error('brotli: trailing data after stream')
 				}
-				keep_out = true
-				return out
+				return delivered
 			}
 			decoder_result_needs_more_output {
 				if produced == 0 {

@@ -1,28 +1,84 @@
 module os
 
+fn C.fstat(fd i32, buf &C.stat) i32
+
 // stat returns a platform-agnostic Stat struct, containing metadata about the given file/folder path.
 // It returns a POSIX error, if it can not do so.
 // Note: symlinks are followed, and the resulting Stat for their target will be returned.
 // If this is not desired, call lstat/1 instead.
 pub fn stat(path string) !Stat {
-	mut s := C.stat{}
-	unsafe {
-		res := C.stat(&char(path.str), &s)
-		if res != 0 {
-			return error_posix()
+	$if freestanding || syscalls {
+		stx, e := bf_stat(path, true)
+		if e != 0 {
+			return error_with_code(fsys_errno_message(e), e)
 		}
-		return Stat{
-			dev:   u64(s.st_dev)
-			inode: s.st_ino
-			nlink: s.st_nlink
-			mode:  s.st_mode
-			uid:   s.st_uid
-			gid:   s.st_gid
-			rdev:  u64(s.st_rdev)
-			size:  u64(s.st_size)
-			atime: s.st_atime
-			mtime: s.st_mtime
-			ctime: s.st_ctime
+		return fsys_stat_from_norm(stx)
+	}
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			st, e := vlibc_stat(path)
+			if e != .enoerror {
+				return error_with_code(posix_get_error_msg(int(e)), int(e))
+			}
+			return Stat{
+				dev:   st.dev
+				inode: st.ino
+				mode:  st.mode
+				nlink: u64(st.nlink)
+				uid:   st.uid
+				gid:   st.gid
+				rdev:  st.rdev
+				size:  u64(st.size)
+				atime: st.atime
+				mtime: st.mtime
+				ctime: st.ctime
+			}
+		} $else {
+			mut s := C.stat{}
+			unsafe {
+				res := C.stat(&char(path.str), &s)
+				if res != 0 {
+					return error_posix()
+				}
+				return stat_from_c_stat(&s)
+			}
+		}
+	}
+}
+
+// stat_from_c_stat converts a C stat result into the platform agnostic Stat.
+fn stat_from_c_stat(s &C.stat) Stat {
+	return Stat{
+		dev:   u64(s.st_dev)
+		inode: s.st_ino
+		nlink: s.st_nlink
+		mode:  s.st_mode
+		uid:   s.st_uid
+		gid:   s.st_gid
+		rdev:  u64(s.st_rdev)
+		size:  u64(s.st_size)
+		atime: s.st_atime
+		mtime: s.st_mtime
+		ctime: s.st_ctime
+	}
+}
+
+// file_stat_fd returns the Stat of the open descriptor `fd` (fstat).
+fn file_stat_fd(fd int) !Stat {
+	$if freestanding || syscalls {
+		return error('File.stat() is not supported in freestanding builds')
+	}
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			return error('File.stat() is not supported in vlibc builds')
+		} $else {
+			mut s := C.stat{}
+			unsafe {
+				if C.fstat(fd, &s) != 0 {
+					return error_posix()
+				}
+				return stat_from_c_stat(&s)
+			}
 		}
 	}
 }
@@ -30,50 +86,67 @@ pub fn stat(path string) !Stat {
 // lstat is similar to stat/1 for normal files/folders.
 // Unlike stat/1, however, it will return the stat info for a symlink, instead of its target.
 pub fn lstat(path string) !Stat {
-	mut s := C.stat{}
-	unsafe {
-		res := C.lstat(&char(path.str), &s)
-		if res != 0 {
-			return error_posix()
+	$if freestanding || syscalls {
+		stx, e := bf_stat(path, false)
+		if e != 0 {
+			return error_with_code(fsys_errno_message(e), e)
 		}
-		return Stat{
-			dev:   u64(s.st_dev)
-			inode: s.st_ino
-			nlink: s.st_nlink
-			mode:  s.st_mode
-			uid:   s.st_uid
-			gid:   s.st_gid
-			rdev:  u64(s.st_rdev)
-			size:  u64(s.st_size)
-			atime: s.st_atime
-			mtime: s.st_mtime
-			ctime: s.st_ctime
+		return fsys_stat_from_norm(stx)
+	}
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			st, e := vlibc_lstat(path)
+			if e != .enoerror {
+				return error_with_code(posix_get_error_msg(int(e)), int(e))
+			}
+			return Stat{
+				dev:   st.dev
+				inode: st.ino
+				mode:  st.mode
+				nlink: u64(st.nlink)
+				uid:   st.uid
+				gid:   st.gid
+				rdev:  st.rdev
+				size:  u64(st.size)
+				atime: st.atime
+				mtime: st.mtime
+				ctime: st.ctime
+			}
+		} $else {
+			mut s := C.stat{}
+			unsafe {
+				res := C.lstat(&char(path.str), &s)
+				if res != 0 {
+					return error_posix()
+				}
+				return stat_from_c_stat(&s)
+			}
 		}
 	}
 }
 
 // get_filetype returns the FileType from the Stat struct.
 pub fn (st Stat) get_filetype() FileType {
-	match st.mode & u32(C.S_IFMT) {
-		u32(C.S_IFREG) {
+	match st.mode & s_ifmt {
+		s_ifreg {
 			return .regular
 		}
-		u32(C.S_IFDIR) {
+		s_ifdir {
 			return .directory
 		}
-		u32(C.S_IFCHR) {
+		s_ifchr {
 			return .character_device
 		}
-		u32(C.S_IFBLK) {
+		s_ifblk {
 			return .block_device
 		}
-		u32(C.S_IFIFO) {
+		s_ififo {
 			return .fifo
 		}
-		u32(C.S_IFLNK) {
+		s_iflnk {
 			return .symbolic_link
 		}
-		u32(C.S_IFSOCK) {
+		s_ifsock {
 			return .socket
 		}
 		else {
@@ -87,19 +160,19 @@ pub fn (st Stat) get_mode() FileMode {
 	return FileMode{
 		typ:    st.get_filetype()
 		owner:  FilePermission{
-			read:    (st.mode & u32(C.S_IRUSR)) != 0
-			write:   (st.mode & u32(C.S_IWUSR)) != 0
-			execute: (st.mode & u32(C.S_IXUSR)) != 0
+			read:    (st.mode & s_irusr) != 0
+			write:   (st.mode & s_iwusr) != 0
+			execute: (st.mode & s_ixusr) != 0
 		}
 		group:  FilePermission{
-			read:    (st.mode & u32(C.S_IRGRP)) != 0
-			write:   (st.mode & u32(C.S_IWGRP)) != 0
-			execute: (st.mode & u32(C.S_IXGRP)) != 0
+			read:    (st.mode & s_irgrp) != 0
+			write:   (st.mode & s_iwgrp) != 0
+			execute: (st.mode & s_ixgrp) != 0
 		}
 		others: FilePermission{
-			read:    (st.mode & u32(C.S_IROTH)) != 0
-			write:   (st.mode & u32(C.S_IWOTH)) != 0
-			execute: (st.mode & u32(C.S_IXOTH)) != 0
+			read:    (st.mode & s_iroth) != 0
+			write:   (st.mode & s_iwoth) != 0
+			execute: (st.mode & s_ixoth) != 0
 		}
 	}
 }

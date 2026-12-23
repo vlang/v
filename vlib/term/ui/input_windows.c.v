@@ -22,7 +22,7 @@ mut:
 }
 
 fn restore_terminal_state() {
-	if unsafe { ctx_ptr != 0 } {
+	if ctx_ptr != 0 {
 		if ctx_ptr.cfg.use_alternate_buffer {
 			// clear the terminal and set the cursor to the origin
 			print('\x1b[2J\x1b[3J')
@@ -46,8 +46,8 @@ pub fn init(cfg Config) &Context {
 	if stdin_handle == C.INVALID_HANDLE_VALUE {
 		panic('could not get stdin handle')
 	}
-	// save the current input mode, to be restored on exit
-	if !C.GetConsoleMode(stdin_handle, &stdin_at_startup) {
+	// Save the current input mode with the SDK DWORD pointer type.
+	if !C.GetConsoleMode(stdin_handle, unsafe { &C.DWORD(&stdin_at_startup) }) {
 		panic('could not get stdin console mode')
 	}
 
@@ -79,7 +79,7 @@ pub fn init(cfg Config) &Context {
 	}
 
 	if ctx.cfg.window_title != '' {
-		print('\x1b]0;${ctx.cfg.window_title}\x07')
+		print('\x1b]0;${ctx.cfg.window_title}\a')
 		flush_stdout()
 	}
 
@@ -88,7 +88,7 @@ pub fn init(cfg Config) &Context {
 	for code in ctx.cfg.reset {
 		os.signal_opt(code, fn (_ os.Signal) {
 			mut c := ctx_ptr
-			if unsafe { c != 0 } {
+			if c != 0 {
 				c.cleanup()
 			}
 			exit(0)
@@ -142,7 +142,8 @@ fn key_code_for_char(e C.KEY_EVENT_RECORD) KeyCode {
 
 fn (mut ctx Context) parse_events() {
 	nr_events := u32(0)
-	if !C.GetNumberOfConsoleInputEvents(ctx.stdin_handle, &nr_events) {
+	// Both SDK calls write DWORD values into this 32-bit counter.
+	if !C.GetNumberOfConsoleInputEvents(ctx.stdin_handle, unsafe { &C.DWORD(&nr_events) }) {
 		panic('could not get number of events in stdin')
 	}
 	if nr_events < 1 {
@@ -150,7 +151,7 @@ fn (mut ctx Context) parse_events() {
 	}
 
 	// print('${nr_events} | ')
-	if !C.ReadConsoleInput(ctx.stdin_handle, &ctx.read_buf[0], buf_size, &nr_events) {
+	if !C.ReadConsoleInput(ctx.stdin_handle, &ctx.read_buf[0], buf_size, unsafe { &C.DWORD(&nr_events) }) {
 		panic('could not read from stdin')
 	}
 	for i in 0 .. nr_events {

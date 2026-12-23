@@ -1,15 +1,17 @@
 import os
-import rand
+import v.tempname
 
 const vexe = @VEXE
 
+// The ordinary Boehm program shares the build in closure_runtime_not_seeded_test.v.
+//
 // Regression test for vlang/v#27178: when a V `-shared` library is built
 // with `-gc boehm`, the generated C must call `GC_allow_register_threads()`
 // during library init. Without it, host-spawned threads (Rust workers,
 // JNI threads, C# tasks, ...) that later enter V code cause libgc to abort
 // with `"Collecting from unknown thread"` on the first collection.
 fn test_shared_library_boehm_emits_allow_register_threads() {
-	workdir := os.join_path(os.vtmp_dir(), 'v_shared_gc_threads_${rand.ulid()}')
+	workdir := os.join_path(os.vtmp_dir(), 'v_shared_gc_threads_${tempname.unique_token()}')
 	os.mkdir_all(workdir) or { panic(err) }
 	defer {
 		os.rmdir_all(workdir) or {}
@@ -25,7 +27,7 @@ fn test_shared_library_boehm_emits_allow_register_threads() {
 		'}',
 	].join('\n')) or { panic(err) }
 	res :=
-		os.execute('${os.quoted_path(vexe)} -gc boehm -shared -o ${os.quoted_path(lib_c)} ${os.quoted_path(lib_src)}')
+		os.exec([vexe, '-gc', 'boehm', '-shared', '-o', '${lib_c}', '${lib_src}'])
 	assert res.exit_code == 0, 'shared-lib codegen failed:\n${res.output}'
 	c_src := os.read_file(lib_c) or { panic(err) }
 	// The call must appear inside `_vinit`, not in a separate constructor:
@@ -43,5 +45,18 @@ fn test_shared_library_boehm_emits_allow_register_threads() {
 	}
 	vinit_body := c_src[vinit_start..vinit_end]
 	assert vinit_body.contains('GC_allow_register_threads();'), 'expected `GC_allow_register_threads()` inside `_vinit`, got:\n${vinit_body}'
-	assert vinit_body.contains('#if defined(_VGCBOEHM) && defined(GC_THREADS)'), 'expected `GC_THREADS` guard around the call, got:\n${vinit_body}'
+	assert vinit_body.contains('#if (defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)) && defined(GC_THREADS)'), 'expected `GC_THREADS` guard around the call, got:\n${vinit_body}'
+	shared_start := c_src.index('void _vinit_caller(void) {') or { panic('missing shared initializer') }
+	shared_end := c_src.index_after('\n}\n', shared_start) or { panic('missing initializer end') }
+	shared_body := c_src[shared_start..shared_end]
+	markers := shared_body.index('GC_set_markers_count(1);') or {
+		panic('missing private collector marker policy: ${shared_body}')
+	}
+	init := shared_body.index('_vno_main_init_caller();') or { panic('missing runtime initialization') }
+	assert markers < init, shared_body
+	assert shared_body.contains('if (GC_is_init_called() == 0) {'), shared_body
+
+	without_gc := os.exec([vexe, '-gc', 'none', '-shared', '-o', lib_c, lib_src])
+	assert without_gc.exit_code == 0, without_gc.output
+	assert !os.read_file(lib_c)!.contains('GC_set_markers_count(1);')
 }

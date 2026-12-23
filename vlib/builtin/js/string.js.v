@@ -25,8 +25,17 @@ pub fn (s string) substr(start int, end int) string {
 	return s.slice(start, end)
 }
 
+// after returns the contents after the last occurrence of `dot`, or the source when absent.
+// An empty delimiter leaves the source unchanged.
 pub fn (s string) after(dot string) string {
-	return string(s.str.slice(JS.Number(int(s.str.lastIndexOf(dot.str)) + 1), s.str.length))
+	if dot.len == 0 {
+		return s.clone()
+	}
+	pos := int(s.str.lastIndexOf(dot.str))
+	if pos == -1 {
+		return s.clone()
+	}
+	return string(s.str.slice(JS.Number(pos + int(dot.str.length)), s.str.length))
 }
 
 pub fn (s string) after_char(dot u8) string {
@@ -838,9 +847,13 @@ pub fn (s string) format(args ...string) string {
 	return out.str()
 }
 
-// last_index returns the position of the last occurrence of the input string.
+// index_last_ returns the position of the last occurrence of the input string.
+// An empty input string is found at position `s.len`.
 fn (s string) index_last_(p string) int {
-	if p.len > s.len || p.len == 0 {
+	if p.len == 0 {
+		return s.len
+	}
+	if p.len > s.len {
 		return -1
 	}
 	mut i := s.len - p.len
@@ -858,6 +871,7 @@ fn (s string) index_last_(p string) int {
 }
 
 // last_index returns the position of the first character of the *last* occurrence of the `needle` string in `s`.
+// An empty needle is found at position `s.len`, including in an empty `s`.
 @[inline]
 pub fn (s string) last_index(needle string) ?int {
 	idx := s.index_last_(needle)
@@ -959,9 +973,13 @@ pub fn (s string) split_into_lines() []string {
 }
 
 // replace_once replaces the first occurrence of `rep` with the string passed in `with`.
+// An empty `rep` inserts `with_` at the start of `s`.
 pub fn (s string) replace_once(rep string, with_ string) string {
+	if rep.len == 0 {
+		return with_ + s
+	}
 	s2 := ''
-	#s2.val = s.str.replace(rep.str,with_.str)
+	#s2.str = s.str.replace(rep.str, function() { return with_.str; })
 
 	return s2
 }
@@ -1000,16 +1018,22 @@ pub fn (s string) limit(max int) string {
 	return u[0..max].string()
 }
 
-// is_title returns true if all words of the string is capitalized.
+// is_title returns true if the string has at least one word and all words are capitalized.
+// Words are separated by one or more spaces, as in the output of `title`.
 // Example: assert 'Hello V Developer'.is_title() == true
 pub fn (s string) is_title() bool {
 	words := s.split(' ')
+	mut has_word := false
 	for word in words {
+		if word == '' {
+			continue
+		}
 		if !word.is_capital() {
 			return false
 		}
+		has_word = true
 	}
-	return true
+	return has_word
 }
 
 // is_capital returns `true`, if the first character in the string `s`,
@@ -1109,6 +1133,7 @@ pub fn (s []string) join(sep string) string {
 
 // There's no better way to find length of JS String in bytes.
 #Object.defineProperty(string.prototype,"len", { get: function() {return new int(new TextEncoder().encode(this.str).length);}, set: function(l) {/* ignore */ } });
+
 // index returns the position of the first character of the input string.
 // It will return `none` if the input string can't be found.
 pub fn (s string) index(search string) ?int {

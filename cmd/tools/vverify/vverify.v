@@ -1,0 +1,264 @@
+// Copyright (c) 2019-2026 Alexander Medvednikov. All rights reserved.
+// Use of this source code is governed by an MIT license
+// that can be found in the LICENSE file.
+module main
+
+import flag
+import os
+import runtime
+import strings
+import time
+import v.verify
+
+fn main() {
+	exit(run_verification(os.args[1..]))
+}
+
+fn run_verification(args []string) int {
+	mut fp := flag.new_flag_parser(args)
+	fp.application('v verify')
+	fp.description('Experimental formal verification of contracts, assertions and arithmetic safety in V.\nUses Z3 or cvc5. See `v help verify` for the supported language and proof scope.')
+	fp.usage_example('[options] file.v|directory [...]')
+	solver_kind_name := fp.string('solver-kind', 0, 'z3', 'solver backend: z3 or cvc5')
+	solver_override := fp.string('solver', 0, '', 'path to the selected solver executable')
+	timeout := fp.int('timeout-ms', 0, 60000, 'emergency wall-clock watchdog per solver invocation')
+	resource_limit := fp.int('resource-limit', 0, 1_000_000, 'deterministic solver work budget per query')
+	jobs_option := fp.int('jobs', 0, 0, 'solver processes to run at once; 0 uses every CPU, or VJOBS')
+	cache_dir := fp.string('cache-dir', 0, '', 'trusted local directory for caching proved exact queries')
+	check_c_backend := fp.bool('check-c-backend', 0, false, 'compare a single unsigned bitwise function with the emitted C')
+	_ = fp.bool('experimental-ranges', 0, false, 'accepted for compatibility, ranges are enabled by default')
+	allow_skips := fp.bool('allow-skips', 0, false, 'allow success for partial coverage when at least one function was checked')
+	emit_smt := fp.string('emit-smt', 0, '', 'also save proof queries to a new SMT-LIB file')
+	files := fp.finalize() or {
+		eprintln('v verify: ${err}')
+		return 2
+	}
+	solver_kind := match solver_kind_name {
+		'z3' { verify.SolverKind.z3 }
+		'cvc5' { verify.SolverKind.cvc5 }
+		else {
+			eprintln('v verify: --solver-kind must be z3 or cvc5, got `${solver_kind_name}`')
+			return 2
+		}
+	}
+	solver := if solver_override != '' {
+		solver_override
+	} else if solver_kind == .z3 {
+		os.getenv_opt('Z3_EXE') or { 'z3' }
+	} else {
+		os.getenv_opt('CVC5_EXE') or { 'cvc5' }
+	}
+	if files.len == 0 {
+		eprintln(fp.usage())
+		return 2
+	}
+	if jobs_option < 0 || jobs_option > 1024 {
+		eprintln('v verify: --jobs must be between 0 and 1024')
+		return 2
+	}
+	jobs := if jobs_option == 0 { runtime.nr_jobs() } else { jobs_option }
+	if timeout < 1 || timeout > 3_600_000 {
+		eprintln('v verify: --timeout-ms must be between 1 and 3600000')
+		return 2
+	}
+	if resource_limit < 1 || u64(resource_limit) > 4_294_967_295 {
+		eprintln('v verify: --resource-limit must be between 1 and 4294967295')
+		return 2
+	}
+	if emit_smt != '' && os.exists(emit_smt) {
+		eprintln('v verify: refusing to overwrite `${emit_smt}`')
+		return 2
+	}
+	project := load_verification_project(files) or {
+		eprintln('v verify: ${err}')
+		return 2
+	}
+	program := verify.generate_sources(project.sources, int(sizeof(int)) * 8) or {
+		eprintln('v verify: ${err}')
+		return 2
+	}
+	for skipped in program.skipped {
+		eprintln('${skipped.file}:${skipped.line}:${skipped.column}: skipped `${skipped.function_name}`: ${skipped.reason}')
+	}
+	if program.selected_functions == 0 {
+		eprintln('0 functions checked from the selection; ${program.skipped.len} skipped; verification is incomplete')
+		return 3
+	}
+	check_project_sources(project) or {
+		eprintln('v verify: ${err}')
+		return 2
+	}
+	mut obligations := program.obligations.clone()
+	if check_c_backend {
+		inputs := project.inputs()
+		if inputs.len != 1 || program.skipped.len != 0 {
+			eprintln('v verify: --check-c-backend requires a single source file with no skips')
+			return 2
+		}
+		input := inputs[0]
+		translation := verify.prepare_c_translation(input.file, input.source) or {
+			eprintln('v verify: ${err}')
+			return 2
+		}
+		emitted := compile_project_snapshot(project, translation.function_name) or {
+			eprintln('v verify: ${err}')
+			return 2
+		}
+		goal := translation.obligation(emitted) or {
+			eprintln('v verify: ${err}')
+			return 2
+		}
+		obligations << goal
+	}
+	functions := program.functions
+	if emit_smt != '' {
+		write_queries(emit_smt, smt_queries(obligations)) or {
+			eprintln('v verify: cannot write `${emit_smt}`: ${err}')
+			return 2
+		}
+	}
+	config := verify.SolverConfig{
+		kind:           solver_kind
+		executable:     solver
+		timeout_ms:     timeout
+		resource_limit: u64(resource_limit)
+		cache_dir:      cache_dir
+	}
+	mut counts := &ResultCounts{}
+	verify.check_all(obligations, config, jobs, fn [mut counts] (result verify.CheckResult) {
+		counts.report(result)
+	}) or {
+		eprintln('v verify: ${err}')
+		return 2
+	}
+	println('${counts.proved} proved, ${counts.disproved} disproved, ${counts.unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${counts.cached} cached')
+	if counts.disproved + counts.unknown > 0 { return 1 }
+	return if program.skipped.len > 0 && (!allow_skips || program.requires_coverage) {
+		3
+	} else {
+		0
+	}
+}
+
+struct ResultCounts {
+mut:
+	proved    int
+	disproved int
+	unknown   int
+	cached    int
+}
+
+// report prints and counts one result.
+fn (mut c ResultCounts) report(result verify.CheckResult) {
+	obligation := result.obligation
+	location := '${obligation.file}:${obligation.line}:${obligation.column}'
+	description := obligation.description.replace('\n', ' ').replace('\r', ' ')
+	match result.status {
+		.proved {
+			c.proved++
+			if result.cached { c.cached++ }
+			suffix := if result.cached { ' (cached)' } else { '' }
+			println('${location}: proved ${description} in `${obligation.function_name}`${suffix}')
+		}
+		.disproved {
+			c.disproved++
+			eprintln('${location}: ${description} can fail in `${obligation.function_name}`')
+			eprintln('  ${result.detail}')
+		}
+		.unknown {
+			c.unknown++
+			eprintln('${location}: ${description} not proved in `${obligation.function_name}`')
+			eprintln('  ${result.detail}')
+		}
+	}
+}
+
+fn write_queries(path string, content string) ! {
+	// Check again atomically: a file may have appeared during type checking.
+	mut output := os.open_file(path, 'wx')!
+	defer {
+		output.close()
+	}
+	if output.write_string(content)! != content.len {
+		return error('incomplete SMT-LIB output')
+	}
+}
+
+fn compile_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string, backend_function string) !string {
+	mut checker_args := ['-b', 'c', '-shared', '-no-skip-unused']
+	if backend_function == '' {
+		checker_args << '-check'
+	} else {
+		// Request only the function text on stdout. Stop at the C source
+		// stage so no user binary is linked or run.
+		checker_args << ['-printfn', 'main__${backend_function}', '-o',
+			os.join_path(directory, 'backend.c')]
+	}
+	if search_paths.len > 0 { checker_args << ['-path', search_paths.join('|')] }
+	checker_args << snapshot
+	code, output, emitted := run_compiler(checker_args, directory, backend_function != '')!
+	if code != 0 {
+		mut replacements := []string{}
+		for path, original in source_paths {
+			relative := os.path_rel(directory, path) or { path }
+			replacements << [path, original, relative, original]
+		}
+		diagnostic := output.trim_space().replace_each(replacements)
+		if backend_function != '' { return error('C emission failed:\n${diagnostic}') }
+		return error('V type checking failed:\n${diagnostic}')
+	}
+	return emitted
+}
+
+// run_compiler runs the compiler in `directory` and returns its exit code, its
+// output, and what it wrote to stdout when `keep_stdout` is set.
+fn run_compiler(args []string, directory string, keep_stdout bool) !(int, string, string) {
+	compiler := os.getenv_opt('VEXE') or { @VEXE }
+	mut process := os.new_process(compiler)
+	process.set_args(args)
+	process.set_work_folder(directory)
+	mut environment := os.environ()
+	// The proof models the default host semantics, independently of VFLAGS.
+	environment['VFLAGS'] = ''
+	process.set_environment(environment)
+	process.set_redirect_stdio()
+	process.run()
+	defer {
+		process.close()
+	}
+	if process.pid <= 0 {
+		return error('could not start the V checker: ${process.err}')
+	}
+	mut output := strings.new_builder(1024)
+	mut emitted := strings.new_builder(256)
+	for {
+		alive := process.is_alive()
+		stdout := process.stdout_read()
+		stderr := process.stderr_read()
+		if keep_stdout { emitted.write_string(stdout) }
+		output.write_string(stdout)
+		output.write_string(stderr)
+		if !alive && stdout.len == 0 && stderr.len == 0 {
+			break
+		}
+		if stdout.len == 0 && stderr.len == 0 {
+			time.sleep(time.millisecond)
+		}
+	}
+	process.wait()
+	return process.code, output.str(), emitted.str()
+}
+
+fn smt_queries(obligations []verify.Obligation) string {
+	mut output := strings.new_builder(1024)
+	for obligation in obligations {
+		output.writeln('(reset)')
+		location := '${obligation.file}:${obligation.line}:${obligation.column}'.replace('\n', ' ').replace('\r', ' ')
+		description := obligation.description.replace('\n', ' ').replace('\r', ' ')
+		output.writeln('; ${location} ${obligation.function_name}: ${description}')
+		expected := if obligation.kind == .precondition_satisfiable { 'sat' } else { 'unsat' }
+		output.writeln('; expected: ${expected}; kind: ${obligation.kind}')
+		output.writeln(obligation.smtlib)
+	}
+	return output.str()
+}

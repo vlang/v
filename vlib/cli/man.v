@@ -22,12 +22,9 @@ fn man_cmd() Command {
 // print_manpage_for_command prints the manpage for the command or subcommand in `man_cmd` to stdout.
 pub fn print_manpage_for_command(cmd Command) ! {
 	if cmd.args.len > 0 {
-		for sub_cmd in cmd.commands {
-			if sub_cmd.matches(cmd.args[0]) {
-				target := unsafe { &sub_cmd }
-				print(target.manpage())
-				return
-			}
+		if sub_cmd := cmd.resolve_sub_command(cmd.args[0]) {
+			print(sub_cmd.manpage())
+			return
 		}
 		print('Invalid command: ${cmd.args.join(' ')}')
 	} else if cmd.parent != unsafe { nil } {
@@ -111,10 +108,31 @@ pub fn (cmd &Command) manpage() string {
 	} else if cmd.description != '' {
 		mdoc += '${cmd.description}\n'
 	}
-	if cmd.flags.len > 0 {
+	local_flags, inherited_flags := cmd.partition_flags()
+	if local_flags.len > 0 {
 		mdoc += '.Pp\nThe options are as follows:\n'
 		mdoc += '.Bl -tag -width indent\n'
-		for flag in cmd.flags {
+		for flag in local_flags {
+			mdoc += '.It'
+			if flag.abbrev != '' {
+				mdoc += ' Fl ${flag.abbrev}'
+			}
+			if cmd.posix_mode {
+				mdoc += ' Fl -${flag.name}'
+			} else {
+				mdoc += ' Fl ${flag.name}'
+			}
+			mdoc += '\n'
+			if flag.description != '' {
+				mdoc += '${flag.description}\n'
+			}
+		}
+		mdoc += '.El\n'
+	}
+	if inherited_flags.len > 0 {
+		mdoc += '.Pp\nThe inherited options are as follows:\n'
+		mdoc += '.Bl -tag -width indent\n'
+		for flag in inherited_flags {
 			mdoc += '.It'
 			if flag.abbrev != '' {
 				mdoc += ' Fl ${flag.abbrev}'
@@ -132,19 +150,23 @@ pub fn (cmd &Command) manpage() string {
 		mdoc += '.El\n'
 	}
 	if cmd.commands.len > 0 {
-		mdoc += '.Pp\nThe subcommands are as follows:\n'
-		mdoc += '.Bl -tag -width indent\n'
-		for c in cmd.commands {
-			mdoc += '.It Cm ${c.name}'
-			if c.alias != '' {
-				mdoc += ' Pq Cm ${c.alias}'
+		groups, order := group_commands(cmd.commands)
+		for idx, key in order {
+			title := if key == '' { 'The subcommands are as follows:' } else { '${key}:' }
+			mdoc += '.Pp\n${title}\n'
+			mdoc += '.Bl -tag -width indent\n'
+			for c in groups[idx] {
+				mdoc += '.It Cm ${c.name}'
+				if c.alias != '' {
+					mdoc += ' Pq Cm ${c.alias}'
+				}
+				mdoc += '\n'
+				if c.description != '' {
+					mdoc += '${c.description}\n'
+				}
 			}
-			mdoc += '\n'
-			if c.description != '' {
-				mdoc += '${c.description}\n'
-			}
+			mdoc += '.El\n'
 		}
-		mdoc += '.El\n'
 	}
 
 	if cmd.commands.len > 0 {
@@ -166,6 +188,21 @@ pub fn (cmd &Command) manpage() string {
 				mdoc += ' ,\n'
 			}
 			i++
+		}
+	}
+
+	if cmd.examples.len > 0 {
+		mdoc += '.Pp\nExamples:\n'
+		base_indent := '  '
+		for line in cmd.examples {
+			mdoc += '${base_indent}${line}\n'
+		}
+	}
+	if cmd.learn_more != '' {
+		mdoc += '.Pp\nLearn more:\n'
+		base_indent := '  '
+		for line in cmd.learn_more.split_into_lines() {
+			mdoc += '${base_indent}${line}\n'
 		}
 	}
 

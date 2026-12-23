@@ -35,9 +35,12 @@ a.out
 /vprod
 /vprod_gcc
 /vprod_clang
+# compilers built by vlib/v/compiler_tests/native_backend_cli_test.v
+/native_backend_cli_v_*
 .vrepl_temp.v
 fns.txt
 .noprefix.vrepl_temp.v
+v_stage.c
 
 # Prefix local scratch/repro files with tmp. when they should stay untracked.
 tmp.*
@@ -164,9 +167,15 @@ autofuzz.log
 # ignore common file names for bugs/reproductions
 bug*
 issue*
+!thirdparty/tccbin_automation/schemas/issue-projection.schema.json
+!thirdparty/tccbin_automation/tests/fixtures/issue-projection.schema-fixture.json
+!thirdparty/tccbin_automation/tests/fixtures/issue-ledger.dark.json
 
 # ignore cmd2/v stuff
 .claude/
 .copilot/
 .agents/
 .codex/
+
+# the C build folder a self compile leaves behind (driver.v names it .<binary>.v3cc.<token>)
+.*.v3cc.*

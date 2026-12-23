@@ -1,7 +1,5 @@
 module math
 
-import math.internal
-
 const f64_max_exp = f64(1024)
 const f64_min_exp = f64(-1021)
 const threshold = 7.09782712893383973096e+02 // 0x40862E42FEFA39EF
@@ -32,8 +30,9 @@ const expm1_q5 = -2.01099218183624371326e-07
 // exp returns e**x, the base-e exponential of x.
 //
 // special cases are:
-// exp(+inf) = +inf
-// exp(nan) = nan
+// - `exp(+inf) = +inf`
+// - `exp(nan) = nan`
+//
 // Very large values overflow to 0 or +inf.
 // Very small values underflow to 1.
 pub fn exp(x f64) f64 {
@@ -76,7 +75,7 @@ pub fn exp(x f64) f64 {
 // special cases are the same as exp.
 pub fn exp2(x f64) f64 {
 	overflow := 1.0239999999999999e+03
-	underflow := -1.0740e+03
+	underflow := -1.0750e+03
 	if is_nan(x) || is_inf(x, 1) {
 		return x
 	}
@@ -116,27 +115,9 @@ pub fn ldexp(frac f64, exp int) f64 {
 // with the absolute value of frac in the interval [½, 1).
 //
 // special cases are:
-// frexp(±0) = ±0, 0
-// frexp(±inf) = ±inf, 0
-// frexp(nan) = nan, 0
-// pub fn frexp(f f64) (f64, int) {
-// mut y := f64_bits(x)
-// ee := int((y >> 52) & 0x7ff)
-// // special cases
-// if ee == 0 {
-//	if x != 0.0 {
-// 	x1p64 := f64_from_bits(0x43f0000000000000)
-// 	z,e_ := frexp(x * x1p64)
-// 	return z,e_ - 64
-// }
-// return x,0
-// } else if ee == 0x7ff {
-// return x,0
-// }
-// e_ := ee - 0x3fe
-// y &= 0x800fffffffffffff
-// y |= 0x3fe0000000000000
-// return f64_from_bits(y),e_
+// - `frexp(±0) = ±0, 0`
+// - `frexp(±inf) = ±inf, 0`
+// - `frexp(nan) = nan, 0`
 pub fn frexp(x f64) (f64, int) {
 	mut y := f64_bits(x)
 	ee := int((y >> 52) & 0x7ff)
@@ -158,33 +139,65 @@ pub fn frexp(x f64) (f64, int) {
 
 // expm1 calculates e**x - 1
 // special cases are:
-// expm1(+inf) = +inf
-// expm1(-inf) = -1
-// expm1(nan) = nan
+// - `expm1(+inf) = +inf`
+// - `expm1(-inf) = -1`
+// - `expm1(nan) = nan`
+// - `expm1(+/-0) = +/-0`
 pub fn expm1(x f64) f64 {
-	if is_inf(x, 1) || is_nan(x) {
+	if x == 0 || is_inf(x, 1) || is_nan(x) {
 		return x
 	}
 	if is_inf(x, -1) {
 		return f64(-1)
 	}
-	// FIXME: this should be improved
-	if abs(x) < ln2 { // Compute the taylor series S = x + (1/2!) x^2 + (1/3!) x^3 + ...
-		mut i := 1.0
-		mut sum := x
-		mut term := x / 1.0
-		i++
-		term *= x / f64(i)
-		sum += term
-		for abs(term) > abs(sum) * internal.f64_epsilon {
-			i++
-			term *= x / f64(i)
-			sum += term
-		}
-		return sum
-	} else {
-		return exp(x) - 1
+	mut xv := x
+	y := abs(xv)
+	// For |x| < 2^-54, x^2/2 is below half an ulp of x; returning x directly
+	// avoids extra arithmetic and preserves subnormals and signed zero.
+	if y < 5.55111512312578270212e-17 {
+		return xv
 	}
+	if y >= ln2_halfx3 {
+		if xv < -ln2_x56 {
+			return f64(-1)
+		}
+		return exp(xv) - 1
+	}
+	mut k := 0
+	mut c := 0.0
+	if y > ln2_half {
+		mut hi := 0.0
+		mut lo := 0.0
+		if xv > 0 {
+			hi = xv - ln2hi
+			lo = ln2lo
+			k = 1
+		} else {
+			hi = xv + ln2hi
+			lo = -ln2lo
+			k = -1
+		}
+		xv = hi - lo
+		c = (hi - xv) - lo
+	}
+	hfx := 0.5 * xv
+	hxs := xv * hfx
+	r1 := 1.0 + hxs * (expm1_q1 + hxs * (expm1_q2 + hxs * (expm1_q3 + hxs * (expm1_q4 +
+		hxs * expm1_q5))))
+	t := 3.0 - r1 * hfx
+	mut corr := hxs * ((r1 - t) / (6.0 - xv * t))
+	if k == 0 {
+		return xv - (xv * corr - hxs)
+	}
+	corr = xv * (corr - c) - c
+	corr -= hxs
+	if k == -1 {
+		return 0.5 * (xv - corr) - 0.5
+	}
+	if xv < -0.25 {
+		return -2.0 * (corr - (xv + 0.5))
+	}
+	return 1.0 + 2.0 * (xv - corr)
 }
 
 fn expmulti(hi f64, lo f64, k int) f64 {

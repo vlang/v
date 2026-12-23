@@ -5,9 +5,9 @@ module picohttpparser
 
 // token_char_map contains all allowed characters in HTTP headers
 const token_char_map = '\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' +
-	'\0\1\0\1\1\1\1\1\0\0\1\1\0\1\1\0\1\1\1\1\1\1\1\1\1\1\0\0\0\0\0\0' +
-	'\0\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\0\0\0\1\1' +
-	'\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\0\1\0\1\0' +
+	'\0\x01\0\x01\x01\x01\x01\x01\0\0\x01\x01\0\x01\x01\0\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\0\0\0\0\0\0' +
+	'\0\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\0\0\0\x01\x01' +
+	'\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\0\x01\0\x01\0' +
 	'\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' +
 	'\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' +
 	'\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' +
@@ -89,10 +89,10 @@ fn (mut r Request) phr_parse_request_path_pipeline(buf_start &u8, buf_end &u8, m
 	r.method = method
 	r.path = path
 
-	for buf < buf_end {
+	for unsafe { buf_end - buf > 4 } {
 		unsafe { buf++ }
-		// check if following 4 characters are '\r\n\r\n' indicating a new request line
-		if unsafe { *(&u32(buf)) == 0x0a0d0a0d } {
+		// All four delimiter bytes must be within the input, at any alignment.
+		if unsafe { buf[0] == `\r` && buf[1] == `\n` && buf[2] == `\r` && buf[3] == `\n` } {
 			unsafe {
 				buf += 4
 			}
@@ -125,6 +125,11 @@ fn (mut r Request) phr_parse_request(buf_start &u8, buf_end &u8, mut pret Pret) 
 		if *buf != `\n` {
 			pret.ret = -1
 			pret.err = 'error parsing request: expected "\n" after "\r"'
+			return unsafe { nil }
+		}
+		unsafe { buf++ }
+		if buf == buf_end {
+			pret.ret = -2
 			return unsafe { nil }
 		}
 	}
@@ -359,51 +364,58 @@ fn parse_http_version(buf_start &u8, buf_end &u8, mut pret Pret) int {
 	return int(c - `0`)
 }
 
+// 8-byte SWAR helpers for the header-value fast path. `has_less_u64` sets the
+// high bit of every byte of x that is < n (n <= 128); `has_byte_u64` sets it
+// for every byte equal to b. `ones` and the high-bit mask fold to constants.
+const swar_ones = u64(0x0101010101010101)
+const swar_high = u64(0x8080808080808080)
+
+@[inline]
+fn has_less_u64(x u64, n u8) u64 {
+	return (x - u64(n) * swar_ones) & ~x & swar_high
+}
+
+@[inline]
+fn has_byte_u64(x u64, b u8) u64 {
+	y := x ^ (u64(b) * swar_ones)
+	return (y - swar_ones) & ~y & swar_high
+}
+
 fn get_token_length_to_eol(buf_start &u8, buf_end &u8, mut pret Pret) int {
 	mut buf := unsafe { buf_start }
 	mut token_len := 0
 
-	// find non-printable char within the next 8 bytes
-	// HOT code: (TODO: should be manually inlined)
+	// Fast path: scan 8 bytes at a time while none of them can end the value.
+	// A byte < 32 (with TAB as the sole exception, handled by the scalar loop)
+	// or exactly 127 terminates the line; printable ASCII (32..126) and high
+	// bytes (128..255) are ordinary value bytes.
 	for _likely_(unsafe { buf_end - buf >= 8 }) {
-		for _ in 0 .. 8 {
-			if _unlikely_(!is_printable_ascii(*buf)) {
-				// non printable
-				unsafe {
-					goto non_printable
-				}
-			}
-			unsafe { buf++ }
+		// `buf` has no alignment, so copy the 8 bytes instead of loading a u64 through it.
+		mut w := u64(0)
+		unsafe { vmemcpy(&w, buf, 8) }
+		if _likely_((has_less_u64(w, 32) | has_byte_u64(w, 127)) == 0) {
+			unsafe { buf += 8 }
 			continue
-
-			non_printable:
-			// allow space and horizontal tab
-			if _likely_(*buf < ` ` && *buf != 9) || _unlikely_(*buf == 127) {
-				// found clear the line (CTL)
-				unsafe {
-					goto found_ctl
-				}
-			}
-			unsafe { buf++ }
 		}
+		break
 	}
-	// remaining characters
+
+	// Scalar path: locate the exact terminator (also handles TAB correctly,
+	// which has_less_u64 flags as a false positive).
 	for {
 		// CHECK_EOF
 		if buf == buf_end {
 			pret.ret = -2
 			return 0
 		}
-		if _likely_(*buf < ` ` && *buf != 9) || _unlikely_(*buf == 127) {
-			// found clear the line (CTL)
-			unsafe {
-				goto found_ctl
-			}
+		c := *buf
+		if c == 9 || (c >= 32 && c != 127) {
+			unsafe { buf++ }
+			continue
 		}
-		unsafe { buf++ }
+		break
 	}
 
-	found_ctl:
 	if _likely_(*buf == `\r`) {
 		unsafe { buf++ }
 		// EXPECT_CHAR
@@ -428,11 +440,7 @@ fn get_token_length_to_eol(buf_start &u8, buf_end &u8, mut pret Pret) int {
 		return 0
 	}
 
-	if token_len == 0 {
-		pret.ret = 0
-		return 0
-	}
-
+	// an empty value still consumes its line ending
 	pret.ret = unsafe { buf - buf_start }
 	return token_len
 }
@@ -462,23 +470,25 @@ fn advance_token(tok_start &u8, tok_end &u8, mut pret Pret) string {
 	return unsafe { tos(tok_start, pret.ret) }
 }
 
-// advance_token2 is a less safe version of advance_token
+// advance_token2 scans pipeline tokens without validating each character.
 @[inline]
-fn advance_token2(tok_start &u8, _tok_end &u8, mut pret Pret) string {
+fn advance_token2(tok_start &u8, tok_end &u8, mut pret Pret) string {
 	mut len := 0
 	mut i := 0
-	for {
+	for unsafe { tok_start + i < tok_end } {
 		if unsafe { *(tok_start + i) == ` ` } {
 			len = i
-			for unsafe { *(tok_start + i) == ` ` } {
+			for unsafe { tok_start + i < tok_end && *(tok_start + i) == ` ` } {
 				i++
 			}
-			break
+			pret.ret = i
+			return unsafe { tos(tok_start, len) }
 		}
 		i++
 	}
-	pret.ret = i
-	return unsafe { tos(tok_start, len) }
+	pret.ret = -1
+	pret.err = 'error parsing request: no request found'
+	return ''
 }
 
 @[inline]

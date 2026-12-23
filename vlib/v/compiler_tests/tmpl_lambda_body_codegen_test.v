@@ -1,0 +1,31 @@
+import os
+import v.tempname
+
+// A `$tmpl()` used in an expression-bodied lambda must be lowered in place. A lambda body is
+// parsed as a bare expression and is never re-expanded via parse_block_body, so the
+// `.veb_template` placeholder would otherwise leak past the parser (no later phase handles it).
+// Exercises both reviewer forms: a `|r| $tmpl(...)` passed to `.map` (whose template references the
+// lambda parameter `r`, so the inlined IIFE must capture it) and a no-arg `|| $tmpl(...)` bound to a
+// variable and called later.
+fn test_template_in_expression_lambda_bodies_are_lowered() {
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_lambda_body_${tempname.unique_token()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tlb' }\n") or { panic(err) }
+	os.write_file(os.join_path(root, 'row.txt'), '<@{r}>') or { panic(err) }
+	os.write_file(os.join_path(root, 'greet.txt'), 'hi-there') or { panic(err) }
+	source := "module main\n\nfn build_map() string {\n\trows := ['a', 'b', 'c']\n\tparts := rows.map(|r| \$tmpl('row.txt'))\n\treturn parts.join(',').replace('\\n', '')\n}\n\nfn build_noarg() string {\n\tcb := || \$tmpl('greet.txt')\n\treturn cb().replace('\\n', '')\n}\n\nfn main() {\n\tprintln(build_map())\n\tprintln(build_noarg())\n}\n"
+	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
+	bin := os.join_path(root, 'app')
+	compile := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-o', bin])
+	assert compile.exit_code == 0, compile.output
+	assert !compile.output.contains('C compilation failed'), compile.output
+	run := os.exec([bin])
+	assert run.exit_code == 0, run.output
+	lines := run.output.trim_space().split('\n')
+	assert lines.len == 2, run.output
+	// The `.map` lambda rendered the template once per element, capturing the loop value `r`.
+	assert lines[0] == '<a>,<b>,<c>', run.output
+	// The no-arg lambda's template rendered when the stored closure was called.
+	assert lines[1] == 'hi-there', run.output
+}

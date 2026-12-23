@@ -1,10 +1,10 @@
 module multiwindow
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	import sokol.gfx
 }
 
-$if gg_multiwindow ? || x_multiwindow_render ? {
+$if gg_multiwindow ?|| x_multiwindow_render ? {
 	fn (mut backend AppKitBackend) create_renderer_anchor() ! {
 		$if darwin {
 			if backend.anchor_state != unsafe { nil } || backend.anchor_state_ticket != 0
@@ -108,6 +108,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 
 	fn (mut backend AppKitBackend) destroy_renderer_anchor() ! {
 		$if darwin {
+			backend.invalidate_readback_hook_generation()
 			if backend.render_health.blocks_graphics() {
 				if !backend.release_renderer_lifetime() {
 					return error(err_render_anchor_failed)
@@ -526,7 +527,7 @@ $if gg_multiwindow ? || x_multiwindow_render ? {
 
 fn (mut backend AppKitBackend) collect_render_updates() ![]BackendRenderUpdate {
 	mut updates := []BackendRenderUpdate{}
-	$if gg_multiwindow ? || x_multiwindow_render ? {
+	$if gg_multiwindow ?|| x_multiwindow_render ? {
 		$if darwin {
 			for i in 0 .. backend.windows.len {
 				mut record := &backend.windows[i]

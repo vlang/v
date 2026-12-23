@@ -1,10 +1,22 @@
 import os
-import term
-import v.util.diff
 
 const vroot = @VMODROOT
 const test_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'goto_def_test_data.vv')
 const mod1_text_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'sample_mod1', 'sample.v')
+const builtin_string_location = builtin_string_definition()
+
+// Comments above the builtin can move its declaration independently of the test fixture.
+fn builtin_string_definition() string {
+	path := os.join_path(vroot, 'vlib', 'builtin', 'string.v')
+	lines := os.read_lines(path) or { panic(err) }
+	prefix := 'pub struct '
+	idx := lines.index(prefix + 'string {')
+	if idx < 0 {
+		panic('missing string declaration in ${path}')
+	}
+	// VLS reports one-based lines and zero-based columns.
+	return '${path}:${idx + 1}:${prefix.len}'
+}
 
 struct TestCase {
 	name        string
@@ -69,7 +81,7 @@ const test_cases = [
 		name:        'method_return_type_builtin'
 		line:        10
 		col:         33
-		expected:    os.join_path(vroot, 'vlib', 'builtin', 'string.v') + ':45:11'
+		expected:    builtin_string_location
 		description: 'Builtin return type (string) jumps to builtin string definition'
 	},
 	// test_deep_struct() tests
@@ -149,7 +161,7 @@ const test_cases = [
 		name:        'type_alias_rhs_type'
 		line:        80
 		col:         19
-		expected:    os.join_path(vroot, 'vlib', 'builtin', 'string.v') + ':45:11'
+		expected:    builtin_string_location
 		description: 'Go to builtin type definition from type alias RHS'
 	},
 	// test_local_sum() tests
@@ -190,10 +202,18 @@ const test_cases = [
 		description: 'Go to variable definition from match expression condition'
 	},
 	// test_imported_enum() tests
+	// The type and value in `s.PublicEnum1.a` each have their own definition.
+	TestCase{
+		name:        'imported_enum_type'
+		line:        129
+		col:         20
+		expected:    '${mod1_text_file}:23:9'
+		description: 'Go to imported enum type definition'
+	},
 	TestCase{
 		name:        'imported_enum_value'
 		line:        129
-		col:         25
+		col:         29
 		expected:    '${mod1_text_file}:25:1'
 		description: 'Go to imported enum value definition'
 	},
@@ -265,51 +285,37 @@ const test_cases = [
 	},
 ]
 
+fn definition_query(tc TestCase) string {
+	return '${test_file}:${tc.line}:gd^${tc.col}'
+}
+
+fn request_definitions(queries string, flags ...string) os.Result {
+	mut args := [@VEXE, ...flags, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+		queries, test_file]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			args.insert(1, '-glibc')
+		}
+	}
+	return os.exec(args)
+}
+
+fn test_goto_definition_single_query() {
+	tc := test_cases[0]
+	// Only the batched queries need the definition of builtin string.
+	result := request_definitions(definition_query(tc), '-no-builtin')
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == tc.expected
+}
+
 fn test_goto_definition() {
-	mut total_errors := 0
-	mut passed := 0
-
-	for tc in test_cases {
-		cmd := 'v -w -check -json-errors -nocolor -vls-mode -line-info "${test_file}:${tc.line}:gd^${tc.col}" ${os.quoted_path(test_file)}'
-		res := os.execute(cmd)
-
-		if res.exit_code < 0 {
-			println('${term.red('FAIL')} ${tc.name}: Command failed to execute')
-			println('  Command: ${cmd}')
-			total_errors++
-			continue
-		}
-
-		res_output := $if windows {
-			res.output.replace('\r\n', '\n').trim_space()
-		} $else {
-			res.output.trim_space()
-		}
-
-		if tc.expected != res_output {
-			println('${term.red('FAIL')} ${tc.name}')
-			println('  Description: ${tc.description}')
-			println('  Line ${tc.line}, Column ${tc.col}')
-			if diff_ := diff.compare_text(tc.expected, res_output) {
-				println('  Difference:')
-				println(diff_)
-			} else {
-				println('  Expected: ${tc.expected}')
-				println('  Got:      ${res_output}')
-			}
-			total_errors++
-		} else {
-			println('${term.green('OK  ')} ${tc.name}: ${tc.description}')
-			passed++
-		}
+	result := request_definitions(test_cases.map(definition_query(it)).join('\t'))
+	assert result.exit_code == 0, result.output
+	answers := result.output.split_into_lines()
+	assert answers.len == test_cases.len, result.output
+	for i, tc in test_cases {
+		assert answers[i] == '${i}\t${tc.expected}', '${tc.name} at ${tc.line}:${tc.col}: ${tc.description}'
 	}
-
-	println('')
-	println('${term.header('Summary:', '=')}')
-	println('Passed: ${passed}/${test_cases.len}')
-	if total_errors > 0 {
-		println('${term.red('Failed:')} ${total_errors}')
-	}
-
-	assert total_errors == 0, 'Some tests failed'
 }

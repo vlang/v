@@ -2,16 +2,28 @@
 // vtest flaky: true
 import os
 
-const tfolder = os.join_path(os.vtmp_dir(), 'os_file_tests')
+const original_dir = os.getwd()
+const tfolder = os.join_path(os.vtmp_dir(), 'os_file_tests_${os.getpid()}')
 const tfile = os.join_path_single(tfolder, 'test_file')
+const raw_file = os.join_path_single(tfolder, 'raw.bin')
+const lines_file = os.join_path_single(tfolder, 'lines.txt')
 
 fn testsuite_begin() {
-	os.mkdir_all(tfolder) or {}
+	os.rmdir_all(tfolder) or {}
+	os.mkdir(tfolder)!
 	os.chdir(tfolder)!
 	assert os.is_dir(tfolder)
+	os.write_file(lines_file, some_lines_content)!
+	mut f := os.open_file(raw_file, 'w')!
+	f.write_raw(another_point)!
+	f.write_raw(another_byte)!
+	f.write_raw(another_color)!
+	f.write_raw(another_permission)!
+	f.close()
 }
 
 fn testsuite_end() {
+	os.chdir(original_dir)!
 	os.rmdir_all(tfolder) or {}
 }
 
@@ -272,13 +284,7 @@ fn test_write_raw_at_negative_pos() {
 }
 
 fn test_read_raw() {
-	mut f := os.open_file(tfile, 'w')!
-	f.write_raw(another_point)!
-	f.write_raw(another_byte)!
-	f.write_raw(another_color)!
-	f.write_raw(another_permission)!
-	f.close()
-	f = os.open_file(tfile, 'r')!
+	mut f := os.open_file(raw_file, 'r')!
 	p := f.read_raw[Point]()!
 	b := f.read_raw[u8]()!
 	c := f.read_raw[Color]()!
@@ -318,7 +324,7 @@ fn test_read_raw_at() {
 }
 
 fn test_read_raw_at_negative_pos() {
-	mut f := os.open_file(tfile, 'r')!
+	mut f := os.open_file(raw_file, 'r')!
 	if _ := f.read_raw_at[Point](u64(-1)) {
 		assert false
 	}
@@ -327,15 +333,7 @@ fn test_read_raw_at_negative_pos() {
 }
 
 fn test_seek() {
-	mut f := os.open_file(tfile, 'w')!
-	f.write_raw(another_point)!
-	f.write_raw(another_byte)!
-	f.write_raw(another_color)!
-	f.write_raw(another_permission)!
-	f.close()
-
-	// println('> ${sizeof(Point)} ${sizeof(byte)} ${sizeof(Color)} ${sizeof(Permissions)}')
-	f = os.open_file(tfile, 'r')!
+	mut f := os.open_file(raw_file, 'r')!
 
 	f.seek(i64(sizeof(Point)), .start)!
 	assert f.tell()! == sizeof(Point)
@@ -351,12 +349,8 @@ fn test_seek() {
 
 fn test_tell() {
 	for size in 10 .. 30 {
-		s := 'x'.repeat(size)
-		os.write_file(tfile, s)!
-		fs := os.file_size(tfile)
-		assert int(fs) == size
-		//
-		mut f := os.open_file(tfile, 'r')!
+		mut f := os.open_file(tfile, if size == 10 { 'w+' } else { 'a+' })!
+		f.write_string(if size == 10 { 'xxxxxxxxxx' } else { 'x' })!
 		f.seek(-5, .end)!
 		pos := f.tell()!
 		f.seek(0, .start)!
@@ -366,7 +360,7 @@ fn test_tell() {
 		assert c1 == 0
 		assert c2 == 8
 		f.close()
-		// dump(pos)
+		assert os.file_size(tfile) == u64(size)
 		assert pos == size - 5
 	}
 }
@@ -424,6 +418,16 @@ fn test_open_file_wb_ab() {
 	afile.write_string('hello')!
 	afile.close()
 	assert os.read_file('text.txt')! == 'hellohello'
+}
+
+fn test_read_file_on_directory_returns_error() {
+	// Reading a directory must produce an error, not a panic: glibc's ftell()
+	// on a directory stream returns LONG_MAX, which would overflow the
+	// allocation size when `int` is 64-bit.
+	os.read_file(tfolder) or {
+		return
+	}
+	assert false, 'read_file on a directory should fail'
 }
 
 fn test_open_append() {
@@ -508,26 +512,23 @@ fn test_path_devnull() {
 const some_lines_content = 'line 11\nline 22\nline33\n'
 
 fn test_read_lines() {
-	os.write_file(tfile, some_lines_content)!
-	lines := os.read_lines(tfile)!
+	lines := os.read_lines(lines_file)!
 	assert lines == some_lines_content.split_into_lines()
 }
 
 fn test_read_lines_with_long_line_and_mixed_line_endings() {
-	long_line := 'a'.repeat(200_000)
+	long_line := u8(`a`).repeat(200_000)
 	content := '${long_line}\r\nmiddle\rlast\n\n'
 	os.write_file(tfile, content)!
 	lines := os.read_lines(tfile)!
-	assert lines == content.split_into_lines()
+	assert lines == [long_line, 'middle', 'last', '']
 }
 
 fn test_write_lines() {
-	wline1_file := os.join_path_single(tfolder, 'wline1.txt')
 	wline2_file := os.join_path_single(tfolder, 'wline2.txt')
-	os.write_file(wline1_file, some_lines_content)!
-	lines := os.read_lines(wline1_file)!
+	lines := os.read_lines(lines_file)!
 	os.write_lines(wline2_file, lines)!
-	c1 := os.read_file(wline1_file)!
+	c1 := os.read_file(lines_file)!
 	c2 := os.read_file(wline2_file)!
 	assert c1 == c2
 	assert c1.split_into_lines() == some_lines_content.split_into_lines()
@@ -539,4 +540,68 @@ fn test_read_from_closed_file() {
 	f.close()
 	mut buf := []u8{len: 64}
 	assert f.read(mut buf) or { -1 } == -1
+}
+
+fn test_open_file_x_creates_a_new_file_with_the_given_permissions() {
+	path := os.join_path_single(tfolder, 'x_new')
+	mut f := os.open_file(path, 'wx', 0o600)!
+	f.write_string('new')!
+	f.close()
+	assert os.read_file(path)! == 'new'
+	$if !windows {
+		// The umask may clear bits: compare with a file created by `open`
+		// with every permission requested, under the same umask.
+		reference := os.join_path_single(tfolder, 'x_reference')
+		mut r := os.open_file(reference, 'w', 0o777)!
+		r.close()
+		assert os.inode(path).bitmask() == 0o600 & os.inode(reference).bitmask()
+	}
+}
+
+fn test_open_file_x_refuses_an_existing_file() {
+	path := os.join_path_single(tfolder, 'x_existing')
+	os.write_file(path, 'old')!
+	for mode in ['wx', 'wx+', 'ax', 'wbx'] {
+		if mut f := os.open_file(path, mode, 0o600) {
+			f.close()
+			assert false, '`${mode}` must not open an existing file'
+		}
+	}
+	assert os.read_file(path)! == 'old'
+}
+
+fn test_open_file_x_plus_reads_back_what_it_wrote() {
+	path := os.join_path_single(tfolder, 'x_read_write')
+	mut f := os.open_file(path, 'wx+')!
+	f.write_string('both ways')!
+	f.flush()
+	f.seek(0, .start)!
+	mut buf := []u8{len: 9}
+	assert f.read(mut buf)! == 9
+	f.close()
+	assert buf.bytestr() == 'both ways'
+}
+
+fn test_open_file_ax_creates_then_appends() {
+	path := os.join_path_single(tfolder, 'x_append')
+	mut f := os.open_file(path, 'ax')!
+	f.write_string('first')!
+	f.close()
+	f = os.open_file(path, 'a')!
+	f.write_string(' second')!
+	f.close()
+	assert os.read_file(path)! == 'first second'
+}
+
+fn test_open_file_x_needs_w_or_a() {
+	path := os.join_path_single(tfolder, 'x_alone')
+	for mode in ['x', 'rx', 'x+'] {
+		if mut f := os.open_file(path, mode) {
+			f.close()
+			assert false, '`${mode}` must be refused'
+		} else {
+			assert err.msg().contains('must be combined with `w` or `a`')
+		}
+	}
+	assert !os.exists(path)
 }

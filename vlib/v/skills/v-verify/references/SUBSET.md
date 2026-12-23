@@ -1,0 +1,271 @@
+# The verification subset
+
+> `SKILL.md` covers the command. This reference covers what the verifier can
+> actually prove, and what a skip means for the answer.
+
+The verifier is experimental and partial by design. It lists unsupported
+functions with a source location and a reason, keeps checking the supported
+ones, and never turns a skipped function into a proof.
+
+## Integer range subtypes
+
+Use `v verify .` to check a module including declarations in sibling files.
+Use qualified public ranges such as `u.Percent(n)` with imported functions.
+For dynamic arrays of range aliases, such as `xs []Slot`, the verifier uses
+element bounds on in-bounds reads at entry. It checks direct arguments,
+including mutable ones, and returns for every index. It also checks
+reassignment and appends to modeled range arrays. Look for the failing
+element index in a counterexample. Avoid relying on indirect calls,
+writes through references or arbitrary aggregate storage.
+The compiler checks direct indexed writes such as `slots[0] = n` for `mut slots := []Slot{}`
+with a range element type. Appending an array also checks its elements at runtime.
+Check the verifier report separately for proof coverage.
+
+Use inclusive literal patterns such as `0 ... 49` and `50 ... 100` in a
+`match` on a `Percent` parameter. Without `else`, look for a proof that the
+patterns cover every reachable value.
+
+For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
+on a `Percent` parameter at function entry. It checks that arguments and conversions
+such as `Percent(n)` satisfy those bounds. For an unrestricted `int` input, guard
+the conversion or add `requires n >= 0 && n <= 100` to the converting function.
+
+## Examples of supported features
+
+| Area | Supported |
+| --- | --- |
+| Files | Selected files or module directories, plus called imported functions |
+| Types | `bool`, `int`, `uint`, `isize`, signed and unsigned 8/16/32/64-bit integers |
+| Inputs | Immutable scalars, scalar arrays, numeric-length fixed arrays, strings |
+| Contracts | `requires`, `ensures`, implicit postcondition `result` |
+| Calls | Non-recursive functions across files; public contracts; abstract calls |
+| Locals | Single-variable declarations, optional `mut`, assignments |
+| Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
+| Bitwise | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
+| Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
+| Boolean | `!`, `&&`, `\|\|`, including short-circuit guards |
+| Conversions | Supported integer casts, with value-preservation obligations |
+| Containers | `.len`, indexed reads, string slices, bounds checks, string and array results |
+| Constants | Lazily checked supported scalar and array initializers |
+| Control flow | `if`/`else`, conditional values, blocks, early returns |
+| Assertions | Ordinary `assert condition`, without a message |
+
+`int` uses the host's 32-bit or 64-bit width; `u32` always uses 32 bits and
+unsigned ordering. There is no cross-target verification: the proof model and
+the compiler check use the standard C backend, and FastC, the native backends
+and alternative modes that change semantics are outside it.
+
+String slices check that their bounds are in order and within the string, and
+read the same bytes. Array slices share their buffer and are skipped.
+
+```v shared
+module properties
+
+pub fn check_slice(s string) {
+	if s.len < 3 {
+		return
+	}
+	middle := s[1..3]
+	assert middle.len == 2
+	assert middle[0] == s[1]
+}
+```
+
+## Bounded loops
+
+The verifier expands immutable array loops and ranges with immutable `int` bounds.
+Here the first loop visits a fixed array. The second exits on its first iteration
+even when the upper bound is large.
+
+```v shared
+module properties
+
+pub fn check_loops(values [2]int, n int) {
+	for i, value in values {
+		if value == 0 {
+			continue
+		}
+		assert value == values[i]
+	}
+	for i in 0 .. n {
+		assert i == 0
+		break
+	}
+}
+```
+
+## Unmodeled values and `mut` parameters
+
+A parameter, field, result or array element of a type outside the subset is
+opaque. The function is checked while it only stores, returns or forwards that
+value; arrays of opaque elements keep their length. The `.len` of an opaque
+array, map or string, a `nil` comparison, `key in m` and a scalar field of an
+opaque struct are fresh values; reads of one path agree until the next call or
+write. `size` and `empty` below are checked, and `top` proves its index is in
+bounds. `has` and `all` of `@[flag]` enums are exact. A `mut` struct or scalar
+array parameter is a mutable local of the function's own proof; a caller's
+variable gets a fresh value by default. A write frame can preserve integer
+and Boolean fields outside the declared write set. Rune literals compare and match as
+character constants. Here all three functions are checked; `fill` proves its
+writes are in bounds because the loop cannot change `buf.len`.
+
+```v shared
+module properties
+
+struct Entry {
+	name  string
+	count int
+}
+
+fn (e Entry) has_count() bool {
+	return e.count > 0
+}
+
+struct Stack[T] {
+	items []T
+	count int
+}
+
+fn size(s Stack[int]) int {
+	return s.items.len
+}
+
+fn empty(s Stack[int]) bool {
+	return s.count == 0
+}
+
+struct Bytes {
+	data []u8
+}
+
+fn top(b Bytes) u8 {
+	if b.data.len == 0 {
+		return 0
+	}
+	return b.data[b.data.len - 1]
+}
+
+fn fill(mut buf [8]u8, names []string) {
+	for i in 0 .. buf.len {
+		buf[i] = `0`
+	}
+}
+
+fn digit(c u8) int {
+	return match c {
+		`0` { 0 }
+		`1` { 1 }
+		else { -1 }
+	}
+}
+```
+
+## Abstract calls
+
+A call to a skipped function, a `fn C.name` prototype or a builtin method of a
+string, array or scalar is abstract: the arguments are checked and the result
+is a fresh value of the declared type. Nothing is assumed about what the callee
+returns, so `has_prefix` below is checked, while its result is unconstrained.
+Calls that pass maps, references, channels or threads are still skipped.
+
+```v shared
+module properties
+
+fn has_prefix(s string, limit int) bool {
+	if s.starts_with('v') {
+		return s.len <= limit
+	}
+	return false
+}
+```
+
+Named `@[params]` fields, omitted trailing arguments, variadic tails and
+explicit generic calls with a non-scalar type argument are matched to the
+declared signature, so the call to `strconv.atof64` below, which omits its
+options struct, is abstract too.
+
+```v
+import strconv
+
+fn positive(s string) bool {
+	x := strconv.atof64(s) or { return false }
+	return x > 0
+}
+```
+
+A generic result `T` takes the type of the first non-literal scalar argument
+declared as `T`, so `math.abs(x)` below is an `f64` of unknown value.
+
+```v
+import math
+
+fn small(x f64) bool {
+	return math.abs(x) < 1.0
+}
+```
+
+## Skipped, with reasons
+
+Check the diagnostics for each function and its callers. See the
+[verification guide](../../../../../doc/formal_verification.md) for the current
+restrictions on loops, recursion, methods, generics and heap objects.
+
+## Obligations that are always generated
+
+For supported code the verifier checks that integer operations cannot overflow,
+that division and remainder cannot use a zero divisor, that signed division
+cannot overflow at the minimum integer divided by minus one, that supported
+integer casts preserve their value, and that every indexed read is in bounds.
+
+Only executed operations need to be safe: branch conditions and the
+short-circuit behavior of `&&` and `||` guard their obligations. Preconditions
+may constrain inputs, and each assertion is proved before its condition is
+assumed by later checks.
+
+## Integer literal restrictions
+
+Some C-backend constant expressions use narrower or unsigned intermediate
+types. The verifier rejects ambiguous cases rather than proving a different
+computation:
+
+- Decimal literals cannot have leading zeros.
+- The directly written minimum signed integer is rejected; use `~2147483647`
+  on a 32-bit target or `~9223372036854775807` on a 64-bit target.
+- For untyped signed literals, base-prefixed values must be at most `2147483647`.
+- Decimal magnitudes from `2147483648` through `4294967295` are rejected
+  because of compiler-dependent unsigned typing.
+- On a 64-bit target, literal-only `+`, `-` and `*` require operands and results
+  that fit in a signed 32-bit integer.
+- On a 32-bit target, literal-only arithmetic is rejected; bind wide operands to
+  named, typed locals first.
+
+These rules do not restrict values held in named `int` variables. An explicit
+`int(...)` or `u32(...)` cast establishes the target width and generates a
+range-check obligation.
+
+## What a proof is not
+
+A proof depends on the V parser and checker, the translation to SMT, and the
+selected solver. The command trusts the solver's result; it does not
+independently check a proof certificate.
+
+Check the number of obligations and skipped functions before reporting coverage.
+
+## Required module coverage
+
+With `@[verify: 'silver']` before the module declaration, a skipped function still gives
+exit 3 under `v verify --allow-skips`. Run verification on the whole module for CI.
+
+Under `--allow-skips`, Stone permits skipping a public function with a checked peer.
+Bronze requires public coverage. Gold requires postconditions on public functions returning
+values and Platinum also requires them on private functions returning values. For example,
+a function returning its integer parameter can specify `ensures result == n`.
+
+## Struct predicates
+
+For a scalar struct with `} invariant lo <= hi`, `} static_predicate lo <= hi`
+or `} dynamic_predicate lo <= hi`, the verifier assumes the
+ordering on record parameters and checks it when constructing or returning a record.
+After a verified direct call, use the ordering on the returned record and on updated
+mutable record arguments. Check coverage
+and look for a counterexample when the field values come from unrestricted inputs.

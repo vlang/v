@@ -3,12 +3,13 @@ module io
 // BufferedReader provides a buffered interface for a reader.
 pub struct BufferedReader {
 mut:
-	reader Reader
-	buf    []u8
-	offset int // current offset in the buffer
-	len    int
-	fails  int // how many times fill_buffer has read 0 bytes in a row
-	mfails int // maximum fails, after which we can assume that the stream has ended
+	reader          Reader
+	buf             []u8
+	offset          int // current offset in the buffer
+	len             int
+	can_unread_byte bool
+	fails           int // how many times fill_buffer has read 0 bytes in a row
+	mfails          int // maximum fails, after which we can assume that the stream has ended
 pub mut:
 	end_of_stream bool // whether we reached the end of the upstream reader
 	total_read    int  // total number of bytes read
@@ -26,7 +27,17 @@ pub:
 @[params]
 pub struct BufferedReadLineConfig {
 pub:
-	delim u8 = `\n` // line delimiter; default `\n` mode strips both `\n` and `\r\n`
+	delim   u8 = `\n` // line delimiter; default `\n` mode strips both `\n` and `\r\n`
+	max_len int // maximum returned line length in bytes; 0 means unlimited
+}
+
+// ReadLineLimitError is returned when read_line exceeds its configured max_len.
+pub struct ReadLineLimitError {
+	Error
+}
+
+fn (err ReadLineLimitError) msg() string {
+	return 'io.BufferedReader.read_line: line exceeds the configured maximum length'
 }
 
 // new_buffered_reader creates a new BufferedReader.
@@ -45,7 +56,7 @@ pub fn new_buffered_reader(o BufferedReaderConfig) &BufferedReader {
 }
 
 fn (mut r BufferedReader) copy_unread(mut buf []u8) !int {
-	read := copy(mut buf, r.buf[r.offset..r.len])
+	read := copy_bytes(mut buf, r.buf[r.offset..r.len])
 	if read == 0 {
 		return NotExpected{
 			cause: 'invalid copy of buffer'
@@ -57,8 +68,14 @@ fn (mut r BufferedReader) copy_unread(mut buf []u8) !int {
 	return read
 }
 
+// buffered returns the number of bytes that can be read without reading the source.
+pub fn (r &BufferedReader) buffered() int {
+	return r.len - r.offset
+}
+
 // read fufills the Reader interface.
 pub fn (mut r BufferedReader) read(mut buf []u8) !int {
+	r.can_unread_byte = false
 	if buf.len == 0 {
 		return 0
 	}
@@ -117,6 +134,7 @@ fn (mut r BufferedReader) fill_buffer_keep_unread() ! {
 // returns an error if n < 0.
 // returns an array with less than n bytes if n > capacity.
 pub fn (mut r BufferedReader) peek(n int) ![]u8 {
+	r.can_unread_byte = false
 	if n < 0 {
 		return error('cannot peek a negative number of bytes')
 	}
@@ -147,6 +165,7 @@ pub fn (mut r BufferedReader) peek(n int) ![]u8 {
 
 // free deallocates the memory for a buffered reader's internal buffer.
 pub fn (mut r BufferedReader) free() {
+	r.can_unread_byte = false
 	unsafe {
 		r.buf.free()
 	}
@@ -199,6 +218,10 @@ pub fn (r BufferedReader) end_of_stream() bool {
 // With the default delimiter `\n`, both `\n` and `\r\n` line endings are
 // accepted, and neither terminator byte is included in the returned string.
 pub fn (mut r BufferedReader) read_line(config BufferedReadLineConfig) !string {
+	if config.max_len < 0 {
+		return error('io.BufferedReader.read_line: max_len must be zero (unlimited) or a positive number of bytes')
+	}
+	r.can_unread_byte = false
 	if r.end_of_stream && r.offset == r.len {
 		return Eof{}
 	}
@@ -211,6 +234,9 @@ pub fn (mut r BufferedReader) read_line(config BufferedReadLineConfig) !string {
 				if line.len == 0 {
 					// we had nothing so return nothing
 					return Eof{}
+				}
+				if config.max_len > 0 && line.len > config.max_len {
+					return ReadLineLimitError{}
 				}
 				return line.bytestr()
 			}
@@ -230,9 +256,25 @@ pub fn (mut r BufferedReader) read_line(config BufferedReadLineConfig) !string {
 						line.delete_last()
 					}
 				}
+				if config.max_len > 0 && line.len + end - r.offset > config.max_len {
+					return ReadLineLimitError{}
+				}
 				line << r.buf[r.offset..end]
 				r.offset = i + 1
 				return line.bytestr()
+			}
+		}
+		if config.max_len > 0 {
+			partial_len := line.len + i - r.offset
+			trailing_cr := config.delim == `\n` && config.max_len < max_int
+				&& partial_len == config.max_len + 1
+				&& (if i > r.offset {
+					r.buf[i - 1] == `\r`
+				} else {
+					line.len > 0 && line[line.len - 1] == `\r`
+				})
+			if partial_len > config.max_len && !trailing_cr {
+				return ReadLineLimitError{}
 			}
 		}
 		line << r.buf[r.offset..i]

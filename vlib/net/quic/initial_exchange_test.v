@@ -1,7 +1,12 @@
+// vtest build: !sanitize-memory-clang
 module quic
 
 import crypto.ecdsa
-import crypto.rand
+import encoding.hex
+
+const initial_test_dcid = hex.decode('8394c8f03e515708')!
+const initial_test_scid = hex.decode('0102030405060708')!
+const initial_test_random = []u8{len: 32, init: u8(index)}
 
 // test_full_initial_round_trip_over_fake_transport is Phase 4's capstone
 // integration test: assembles a REAL client Initial packet -- a real
@@ -17,13 +22,16 @@ fn test_full_initial_round_trip_over_fake_transport() {
 	// --- Build a real ClientHello (Phase 2) ---
 	priv := ecdsa.PrivateKey.new()!
 	pub_key := priv.public_key()!
+	defer {
+		pub_key.free()
+		priv.free()
+	}
 	ecdhe_public_key := pub_key.uncompressed_bytes()!
-	client_hello_random := rand.bytes(32)!
-	dcid := rand.bytes(8)! // client's original, self-chosen DCID
-	scid := rand.bytes(8)!
+	dcid := initial_test_dcid // client's original, self-chosen DCID
+	scid := initial_test_scid
 
 	client_hello := build_client_hello(ClientHelloParams{
-		random:               client_hello_random
+		random:               initial_test_random
 		server_name:          'example.com'
 		ecdhe_public_key:     ecdhe_public_key
 		alpn_protocols:       ['h3']
@@ -51,31 +59,23 @@ fn test_full_initial_round_trip_over_fake_transport() {
 	// exact value, and both the placeholder and final lengths fall
 	// comfortably within the same 2-byte class for any realistic
 	// ClientHello size) -- see pad_initial_payload's doc comment.
-	h_probe := QuicLongHeader{
+	mut h := QuicLongHeader{
 		typ:     .initial
 		version: quic_v1
 		dcid:    dcid
 		scid:    scid
-		token:   []u8{}
 		length:  u64(pn_length) + u64(payload.len) + 16 // + AEAD tag
 	}
-	header_probe := encode_long_header(h_probe, 0, u8(pn_length - 1))!
+	header_probe := encode_long_header(h, 0, u8(pn_length - 1))!
 	padded_payload := pad_initial_payload(payload, header_probe.len + pn_length, 16)
 
-	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(padded_payload.len) + 16
-	}
+	h.length = u64(pn_length) + u64(padded_payload.len) + 16
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << [u8(packet_number >> 8), u8(packet_number)]
+	header << u8(packet_number >> 8)
+	header << u8(packet_number)
 
 	// --- Protect the packet (Phase 3: packet_protection.v + header_protection.v) ---
-	protected := protect_packet(header, .long, packet_number, pn_length, padded_payload,
-		client_keys)!
+	protected := protect_packet(header, .long, packet_number, pn_length, padded_payload, client_keys)!
 
 	// --- "Transmit" ---
 	datagram := protected
@@ -103,8 +103,7 @@ fn test_full_initial_round_trip_over_fake_transport() {
 	server_view_client_keys := derive_packet_protection_keys(server_view_secrets.client)!
 
 	mut received_packet := packets[0].bytes.clone()
-	unprotected := unprotect_packet(mut received_packet, header_len, .long,
-		server_view_client_keys, none)!
+	unprotected := unprotect_packet(mut received_packet, header_len, .long, server_view_client_keys, none)!
 	assert unprotected.packet_number == packet_number
 
 	frames := parse_frames(unprotected.payload)!
@@ -115,9 +114,10 @@ fn test_full_initial_round_trip_over_fake_transport() {
 	// second, ordinary frame rather than being invisible to this parse.
 	assert frames.len == 2
 	mut reassembler := new_crypto_stream_reassembler()
-	match frames[0] {
+	frame0 := frames[0]
+	match frame0 {
 		CryptoFrame {
-			reassembler.add(frames[0].offset, frames[0].data)!
+			reassembler.add(frame0.offset, frame0.data)!
 		}
 		else {
 			assert false, 'expected the first frame to be a CryptoFrame'
@@ -129,66 +129,22 @@ fn test_full_initial_round_trip_over_fake_transport() {
 			assert false, 'expected the second frame to be the PADDING frame'
 		}
 	}
-	assert reassembler.data() == client_hello
+	reassembled := reassembler.data()
+	assert reassembled == client_hello
 
 	// Full circle: the reassembled bytes parse as a real ClientHello
 	// handshake message via Phase 2's own parser.
-	msg, consumed := parse_handshake_message(reassembler.data())!
-	assert consumed == reassembler.data().len
+	msg, consumed := parse_handshake_message(reassembled)!
+	assert consumed == reassembled.len
 	assert msg.typ == .client_hello
+
+	// Replay the same protected datagram with one ciphertext bit changed.
+	mut tampered := datagram.clone()
+	tampered[header.len + 5] ^= 0x01
+	assert_tampered_initial_rejected(tampered)!
 }
 
-// test_full_initial_round_trip_rejects_tampered_datagram mirrors the happy
-// path above but flips a bit in the transmitted datagram's ciphertext
-// region before the receive side processes it, confirming the whole
-// pipeline fails closed (a clean error, never a panic) rather than
-// delivering corrupted CRYPTO data into the reassembler.
-fn test_full_initial_round_trip_rejects_tampered_datagram() {
-	priv := ecdsa.PrivateKey.new()!
-	pub_key := priv.public_key()!
-	ecdhe_public_key := pub_key.uncompressed_bytes()!
-	dcid := rand.bytes(8)!
-	scid := rand.bytes(8)!
-
-	client_hello := build_client_hello(ClientHelloParams{
-		random:               rand.bytes(32)!
-		server_name:          'example.com'
-		ecdhe_public_key:     ecdhe_public_key
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: scid
-		}
-	})!
-	payload := encode_crypto_frame(0, client_hello)!
-	secrets := derive_initial_secrets(dcid)!
-	client_keys := derive_packet_protection_keys(secrets.client)!
-
-	pn_length := 2
-	h_probe := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(payload.len) + 16
-	}
-	header_probe := encode_long_header(h_probe, 0, u8(pn_length - 1))!
-	padded_payload := pad_initial_payload(payload, header_probe.len + pn_length, 16)
-
-	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(padded_payload.len) + 16
-	}
-	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << [u8(0), 0]
-	protected := protect_packet(header, .long, 0, pn_length, padded_payload, client_keys)!
-	mut datagram := protected.clone()
-	datagram[header.len + 5] ^= 0x01 // deep inside the AEAD ciphertext
-
+fn assert_tampered_initial_rejected(datagram []u8) ! {
 	packets := split_coalesced_datagram(datagram)!
 	long_header, header_len := parse_long_header(packets[0].bytes)!
 	server_view_secrets := derive_initial_secrets(long_header.dcid)!

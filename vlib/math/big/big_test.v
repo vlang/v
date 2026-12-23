@@ -247,46 +247,55 @@ const mul_test_data = [
 // vfmt on
 
 struct DivModTest {
-	dividend  TestInteger
-	divisor   TestInteger
-	quotient  TestInteger
-	remainder TestInteger
+	dividend  big.Integer
+	divisor   big.Integer
+	quotient  big.Integer
+	remainder big.Integer
+}
+
+fn div_mod_case(dividend TestInteger, divisor TestInteger, quotient TestInteger, remainder TestInteger) DivModTest {
+	return DivModTest{
+		dividend:  dividend.parse()
+		divisor:   divisor.parse()
+		quotient:  quotient.parse()
+		remainder: remainder.parse()
+	}
 }
 
 // vfmt off
 const div_mod_test_data = [
-	DivModTest{0, 7, 0, 0},
-	DivModTest{0, -7, 0, 0},
-	DivModTest{3, 7, 0, 3},
-	DivModTest{-3, -7, 0, -3},
-	DivModTest{-3, 7, 0, -3},
-	DivModTest{3, -7, 0, 3},
-	DivModTest{7, 3, 2, 1},
-	DivModTest{-7, -3, 2, -1},
-	DivModTest{-7, 3, -2, -1},
-	DivModTest{7, -3, -2, 1},
-	DivModTest{8, 2, 4, 0},
-	DivModTest{-8, -2, 4, 0},
-	DivModTest{-8, 2, -4, 0},
-	DivModTest{8, -2, -4, 0},
-	DivModTest{13, 10, 1, 3},
-	DivModTest{13, 9, 1, 4},
-	DivModTest{7, 5, 1, 2},
-	DivModTest{'2103180314840157', '1631403814113', 1289, '300798448500'},
-	DivModTest{'21408410031413414147401', '3130541314113413', '6838564', '2900204736088469'}
-	DivModTest{
+	div_mod_case(0, 7, 0, 0),
+	div_mod_case(0, -7, 0, 0),
+	div_mod_case(3, 7, 0, 3),
+	div_mod_case(-3, -7, 0, -3),
+	div_mod_case(-3, 7, 0, -3),
+	div_mod_case(3, -7, 0, 3),
+	div_mod_case(7, 3, 2, 1),
+	div_mod_case(-7, -3, 2, -1),
+	div_mod_case(-7, 3, -2, -1),
+	div_mod_case(7, -3, -2, 1),
+	div_mod_case(8, 2, 4, 0),
+	div_mod_case(-8, -2, 4, 0),
+	div_mod_case(-8, 2, -4, 0),
+	div_mod_case(8, -2, -4, 0),
+	div_mod_case(13, 10, 1, 3),
+	div_mod_case(13, 9, 1, 4),
+	div_mod_case(7, 5, 1, 2),
+	div_mod_case('2103180314840157', '1631403814113', 1289, '300798448500'),
+	div_mod_case('21408410031413414147401', '3130541314113413', '6838564', '2900204736088469')
+	div_mod_case(
 		'13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096',
 		'13407807926845237209807376456131917626043958556151178674833163543294276330515137663421134775482798690129946803802212663956180562088664022929883876655300863',
 		1,
 		'3097359889766648542073928501435407264441214702890397900427487699558409313380739522684104737560085054384273386897573320723282547016549772350783233',
-	},
-	DivModTest{
+	),
+	div_mod_case(
 		'24388660549343689307666288436614463270948472382596516055139370678271628439810393042585576900667596857198513726355043536294702186342478937800831',
 		'38733748171303628844838787580045178098452927239062690602450784467058896912531690007767956310348951731921168881868406259712',
 		'629648864382619361826',
 		'2724578611525334851445652767465274410979805962941953382558409365935061481311529445551691298696266856092833571769883246719',
-	},
-     DivModTest{'1', '115792089237316195423570985008687907853269984665640564039457584007908834671663', '0', '1'},
+	),
+     div_mod_case('1', '115792089237316195423570985008687907853269984665640564039457584007908834671663', '0', '1'),
 ]
 // vfmt on
 
@@ -634,6 +643,80 @@ fn test_integer_from() {
 	}
 }
 
+// A digit holds `big.digit_bits` bits, so each constructor is checked at the limits of its
+// input type and on both sides of the first digit boundary.
+fn test_integer_from_fixed_width_limits() {
+	digit_boundary := i64(1) << big.digit_bits
+	assert big.integer_from_u32(0).str() == '0'
+	assert big.integer_from_u32(max_u32).str() == '4294967295'
+	for value in [i64(0), 1, -1, max_i32, min_i32, i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32),
+		i64(max_u32) + 1, digit_boundary - 1, digit_boundary, digit_boundary + 1,
+		-(digit_boundary - 1), -digit_boundary, -(digit_boundary + 1), max_i64 - 1, max_i64,
+		min_i64 + 1, min_i64]! {
+		a := big.integer_from_i64(value)
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_string(expected)!
+		assert (a + big.one_int) - big.one_int == a
+	}
+	for value in [u64(0), 1, max_u32, u64(max_u32) + 1, u64(digit_boundary) - 1, u64(digit_boundary),
+		u64(digit_boundary) + 1, u64(max_i64), u64(max_i64) + 1, max_u64 - 1, max_u64]! {
+		a := big.integer_from_u64(value)
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_string(expected)!
+		assert (a + big.one_int) - big.one_int == a
+	}
+}
+
+// `int` is as wide as `i64` on most targets, so `integer_from_int` gets the same values there.
+fn test_integer_from_int_matches_integer_from_i64() {
+	mut values := [0, 1, -1, int(max_i32), int(min_i32), max_int - 1, max_int, min_int + 1, min_int]
+	if sizeof(int) == sizeof(i64) {
+		digit_boundary := i64(1) << big.digit_bits
+		for value in [i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32), i64(max_u32) + 1,
+			digit_boundary - 1, digit_boundary, digit_boundary + 1, -(digit_boundary - 1),
+			-digit_boundary, -(digit_boundary + 1), digit_boundary << 1]! {
+			values << int(value)
+		}
+	}
+	for value in values {
+		a := big.integer_from_int(value)
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_i64(i64(value))
+		assert a == big.integer_from_string(expected)!
+		assert (a + big.one_int) - big.one_int == a
+		assert (a * big.two_int).right_shift(1) == a
+	}
+}
+
+fn test_integer_from_string_rejects_no_digits() {
+	// an empty digit sequence is not a number: Go's big.Int.SetString
+	// returns _, false for all three
+	mut had_empty_err := false
+	if _ := big.integer_from_string('') {
+		assert false, 'integer_from_string("") should fail'
+	} else {
+		had_empty_err = true
+	}
+	assert had_empty_err
+	mut had_plus_err := false
+	if _ := big.integer_from_string('+') {
+		assert false, 'integer_from_string("+") should fail'
+	} else {
+		had_plus_err = true
+	}
+	assert had_plus_err
+	mut had_minus_err := false
+	if _ := big.integer_from_string('-') {
+		assert false, 'integer_from_string("-") should fail'
+	} else {
+		had_minus_err = true
+	}
+	assert had_minus_err
+}
+
 fn test_bytes() {
 	for t in bytes_test_data {
 		r, s := t.value.parse().bytes()
@@ -668,12 +751,16 @@ fn test_addition() {
 	}
 }
 
+const sign_operand_start = -10
+const sign_operands = []big.Integer{len: 20, init: big.integer_from_int(sign_operand_start + index)}
+const sign_result_start = 2 * sign_operand_start
+// Covers every native sum and remainder produced by the signed fixtures.
+const sign_result_text = []string{len: 2 * sign_operands.len - 1, init: (sign_result_start + index).str()}
+
 fn test_add_sign() {
-	for a in -10 .. 10 {
-		for b in -10 .. 10 {
-			big_a := big.integer_from_int(a)
-			big_b := big.integer_from_int(b)
-			assert (big_a + big_b).str() == (a + b).str()
+	for i, big_a in sign_operands {
+		for j, big_b in sign_operands {
+			assert (big_a + big_b).str() == sign_result_text[i + j], 'operands: ${sign_operand_start + i}, ${sign_operand_start + j}'
 		}
 	}
 }
@@ -690,13 +777,13 @@ fn test_mul() {
 	}
 
 	for t in div_mod_test_data {
-		assert t.divisor.parse() * t.quotient.parse() == t.dividend.parse() - t.remainder.parse()
+		assert t.divisor * t.quotient == t.dividend - t.remainder
 	}
 }
 
 fn test_div() {
 	for t in div_mod_test_data {
-		assert t.dividend.parse() / t.divisor.parse() == t.quotient.parse()
+		assert t.dividend / t.divisor == t.quotient
 	}
 	for t in div_test_data {
 		assert t.dividend.parse() / t.divisor.parse() == t.quotient.parse()
@@ -705,7 +792,7 @@ fn test_div() {
 
 fn test_mod() {
 	for t in div_mod_test_data {
-		assert t.dividend.parse() % t.divisor.parse() == t.remainder.parse()
+		assert t.dividend % t.divisor == t.remainder
 	}
 }
 
@@ -716,32 +803,27 @@ fn test_mod_euclid() {
 }
 
 fn test_mod_sign() {
-	for a in -10 .. 10 {
-		for b in -10 .. 10 {
+	for i, big_a in sign_operands {
+		a := sign_operand_start + i
+		for j, big_b in sign_operands {
+			b := sign_operand_start + j
 			if b == 0 {
 				continue
 			}
-			big_a := big.integer_from_int(a)
-			big_b := big.integer_from_int(b)
-			assert (big_a % big_b).str() == (a % b).str()
+			assert (big_a % big_b).str() == sign_result_text[(a % b) - sign_result_start]
 		}
 	}
 }
 
 fn test_div_mod() {
 	for t in div_mod_test_data {
-		a := t.dividend.parse()
-		b := t.divisor.parse()
-		eq := t.quotient.parse()
-		er := t.remainder.parse()
-
-		q, r := a.div_mod(b)
-		assert q == eq
-		assert r == er
+		q, r := t.dividend.div_mod(t.divisor)
+		assert q == t.quotient
+		assert r == t.remainder
 	}
 
 	// an extra test for checked division by zero
-	if _, _ := div_mod_test_data[0].dividend.parse().div_mod_checked(TestInteger(0).parse()) {
+	if _, _ := div_mod_test_data[0].dividend.div_mod_checked(TestInteger(0).parse()) {
 		assert false, 'Division by 0 should return an error'
 	}
 }
@@ -796,10 +878,11 @@ fn test_from_and_to_hex() {
 fn test_radix() {
 	number := '1234567890123456789012345678901234567890'
 	a := big.integer_from_radix(number, 10)!
+	assert a.str() == number
 	for radix in 2 .. 37 {
 		str := a.radix_str(radix)
 		b := big.integer_from_radix(str, radix)!
-		assert b.str() == number
+		assert b == a, 'radix ${radix}'
 	}
 }
 
@@ -915,7 +998,7 @@ fn test_isqrt() {
 }
 
 fn test_bitwise_ops() {
-	a := big.integer_from_int(1).left_shift(big.digit_bits * 10)
+	a := big.integer_from_int(1).left_shift(u32(big.digit_bits * 10))
 	b := a - big.one_int
 	assert a.bitwise_and(b) == big.zero_int
 	assert b.bitwise_xor(b) == big.zero_int
@@ -945,9 +1028,8 @@ fn test_get_bit() {
 		'0000000000000000000000000000000000000000010000', '1110010', '0001001']
 	for value in values {
 		a := big.integer_from_radix(value, 2) or { panic('Could not read binary') }
-		bits := []bool{len: value.len, init: value[value.len - 1 - index] == `1`}
 		for i in 0 .. value.len {
-			assert a.get_bit(i) == bits[i]
+			assert a.get_bit(i) == (value[value.len - 1 - i] == `1`)
 		}
 	}
 }
@@ -968,17 +1050,24 @@ fn test_set_bit() {
 
 fn test_integer_from_bytes_ignores_potential_leading_zero_bytes() {
 	bint0 := big.integer_from_int(0)
-	for j in 0 .. 10 {
-		assert bint0 == big.integer_from_bytes([]u8{len: j}, signum: 1)
-		assert bint0 == big.integer_from_bytes([]u8{len: j}, signum: 0)
-		assert bint0 == big.integer_from_bytes([]u8{len: j}, signum: -1)
+	zero_bytes := []u8{len: 9}
+	for j in 0 .. zero_bytes.len + 1 {
+		input := zero_bytes[..j]
+		assert bint0 == big.integer_from_bytes(input, signum: 1)
+		assert bint0 == big.integer_from_bytes(input, signum: 0)
+		assert bint0 == big.integer_from_bytes(input, signum: -1)
 	}
+	max_leading_zeros := 14
 	for i in 0 .. 10 {
 		bint := big.integer_from_int(i)
 		nbint := big.integer_from_int(-i)
-		for j in 0 .. 15 {
-			mut input := []u8{len: j}
-			input << i
+		padded_input := []u8{len: max_leading_zeros + 1, init: if index == max_leading_zeros {
+			u8(i)
+		} else {
+			0
+		}}
+		for leading_zeros in 0 .. padded_input.len {
+			input := padded_input[max_leading_zeros - leading_zeros..]
 			assert bint == big.integer_from_bytes(input)
 			assert bint == big.integer_from_bytes(input, signum: 1)
 			assert nbint == big.integer_from_bytes(input, signum: -1)
@@ -988,7 +1077,7 @@ fn test_integer_from_bytes_ignores_potential_leading_zero_bytes() {
 
 fn test_pow2_is_power_of_2() {
 	for n in 22000 .. 22010 {
-		assert big.two_int.pow(n).is_power_of_2(), 'pow2: ${n}'
+		assert big.one_int.left_shift(n).is_power_of_2(), 'pow2: ${n}'
 	}
 }
 
@@ -999,6 +1088,58 @@ fn test_bytes_from_bytes() {
 		a := big.integer_from_string(n)!
 		b, _ := a.bytes()
 		c := big.integer_from_bytes(b)
-		assert a.str() == c.str()
+		assert a == c
+	}
+}
+
+fn test_integer_from_radix_requires_digits() {
+	for radix in [u32(2), 10, 16, 36]! {
+		for value in ['', '+', '-'] {
+			if _ := big.integer_from_radix(value, radix) {
+				assert false, 'empty digit sequence must fail in every radix'
+			} else {
+				assert err.msg() == 'math.big: No digits in the given string'
+			}
+		}
+		assert big.integer_from_radix('+0', radix)!.str() == '0'
+		assert big.integer_from_radix('-1', radix)!.str() == '-1'
+	}
+}
+
+// set_bit works on the magnitude and keeps the sign, also for a bit above the
+// highest digit of the integer.
+fn test_set_bit_above_the_magnitude_keeps_a_negative_sign() {
+	for i in [u32(1), 63, 64, 100, 188] {
+		mut a := big.integer_from_int(-2)
+		a.set_bit(i, true)
+		expected := big.integer_from_int(2).bitwise_or(big.one_int.left_shift(i)).neg()
+		assert a == expected, 'bit ${i}: ${a}'
+		assert a.signum == -1
+	}
+}
+
+fn test_set_bit_on_a_negative_integer_matches_the_magnitude_rule() {
+	mut a := big.integer_from_string('-1035292155563789655')!
+	a.set_bit(177, true)
+	assert a.str() == '-191561942608236107294793378393788648987634545836739927'
+	a.set_bit(177, false)
+	assert a.str() == '-1035292155563789655'
+	mut b := big.integer_from_int(-5)
+	b.set_bit(1, true)
+	assert b == big.integer_from_int(-7)
+}
+
+fn test_clearing_highest_bit_normalizes_magnitude_and_zero() {
+	for value in [-2, 2] {
+		original := big.integer_from_int(value)
+		mut a := big.integer_from_int(value)
+		a.set_bit(177, true)
+		a.set_bit(177, false)
+		assert a == original
+		assert a.bit_len() == original.bit_len()
+		a.set_bit(1, false)
+		assert a == big.zero_int
+		a.set_bit(3, true)
+		assert a == big.integer_from_int(8)
 	}
 }

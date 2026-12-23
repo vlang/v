@@ -17,6 +17,7 @@ fn C.pthread_getthreadid_np() i32
 
 @[trusted]
 fn C.pthread_mutex_init(voidptr, voidptr) i32
+
 fn C.pthread_mutex_lock(voidptr) i32
 fn C.pthread_mutex_trylock(voidptr) i32
 fn C.pthread_mutex_unlock(voidptr) i32
@@ -38,9 +39,11 @@ fn C.sem_trywait(voidptr) i32
 fn C.sem_timedwait(voidptr, voidptr) i32
 fn C.sem_destroy(voidptr) i32
 
-pub struct C.pthread_mutex {}
+@[typedef]
+pub struct C.pthread_mutex_t {}
 
-pub struct C.pthread_rwlock {}
+@[typedef]
+pub struct C.pthread_rwlock_t {}
 
 @[typedef]
 pub struct C.pthread_rwlockattr_t {}
@@ -51,12 +54,12 @@ pub struct C.sem_t {}
 // [init_with=new_mutex] // TODO: implement support for this struct attribute, and disallow Mutex{} from outside the sync.new_mutex() function.
 @[heap]
 pub struct Mutex {
-	mutex &C.pthread_mutex = unsafe { nil }
+	mutex C.pthread_mutex_t
 }
 
 @[heap]
 pub struct RwMutex {
-	mutex  &C.pthread_rwlock = unsafe { nil }
+	mutex  C.pthread_rwlock_t
 	inited u32
 	writer u32 // tid of current write-lock holder, 0 when none; used for self-deadlock detection
 }
@@ -81,7 +84,7 @@ pub fn new_mutex() &Mutex {
 // since it creates the associated resources needed for the mutex to work properly.
 @[inline]
 pub fn (mut m Mutex) init() {
-	C.pthread_mutex_init(&m.mutex, C.NULL)
+	C.pthread_mutex_init(&m.mutex, unsafe { nil })
 }
 
 // new_rwmutex creates a new read/write mutex instance on the heap, and returns a pointer to it.
@@ -121,6 +124,9 @@ fn (mut m RwMutex) lazy_init() {
 @[inline]
 pub fn (mut m Mutex) lock() {
 	C.pthread_mutex_lock(&m.mutex)
+	$if vrace ? {
+		vrace_acquire(&m.mutex)
+	}
 }
 
 // try_lock try to lock the mutex instance and return immediately.
@@ -134,6 +140,9 @@ pub fn (mut m Mutex) try_lock() bool {
 // the other threads, that were blocked, because they called lock can continue.
 @[inline]
 pub fn (mut m Mutex) unlock() {
+	$if vrace ? {
+		vrace_release(&m.mutex)
+	}
 	C.pthread_mutex_unlock(&m.mutex)
 }
 
@@ -159,6 +168,9 @@ pub fn (mut m RwMutex) rlock() {
 		cpanic(C.EDEADLK)
 	}
 	should_be_zero(C.pthread_rwlock_rdlock(&m.mutex))
+	$if vrace ? {
+		vrace_acquire(&m.mutex)
+	}
 }
 
 // lock locks the given RwMutex instance for writing.
@@ -176,6 +188,9 @@ pub fn (mut m RwMutex) lock() {
 	}
 	should_be_zero(C.pthread_rwlock_wrlock(&m.mutex))
 	C.atomic_store_u32(&m.writer, tid)
+	$if vrace ? {
+		vrace_acquire(&m.mutex)
+	}
 }
 
 // try_rlock try to lock the given RwMutex instance for reading and return immediately.
@@ -209,6 +224,9 @@ pub fn (mut m RwMutex) destroy() {
 // on !windows platforms.
 @[inline]
 pub fn (mut m RwMutex) runlock() {
+	$if vrace ? {
+		vrace_release(&m.mutex)
+	}
 	C.pthread_rwlock_unlock(&m.mutex)
 }
 
@@ -219,6 +237,9 @@ pub fn (mut m RwMutex) runlock() {
 // on !windows platforms.
 @[inline]
 pub fn (mut m RwMutex) unlock() {
+	$if vrace ? {
+		vrace_release(&m.mutex)
+	}
 	C.atomic_store_u32(&m.writer, 0)
 	C.pthread_rwlock_unlock(&m.mutex)
 }
@@ -249,9 +270,12 @@ pub fn (mut sem Semaphore) init(n u32) {
 // post increases/unlocks the counter of the semaphore by 1.
 // If the resulting counter value is > 0, and if there is another thread waiting
 // on the semaphore, the waiting thread will decrement the counter by 1
-// (locking the semaphore), and then will continue running. See also .wait() .
+// (locking the semaphore), and then will continue running. See also .wait().
 @[inline]
 pub fn (mut sem Semaphore) post() {
+	$if vrace ? {
+		vrace_release(&sem.sem)
+	}
 	C.sem_post(&sem.sem)
 }
 
@@ -259,8 +283,13 @@ pub fn (mut sem Semaphore) post() {
 // It it was not positive, it will waits for the semaphore count to reach a positive number.
 // When that happens, it will decrease the semaphore count (lock the semaphore), and will return.
 // In effect, it allows you to block threads, until the semaphore, is posted by another thread.
-// See also .post() .
+// See also .post().
 pub fn (mut sem Semaphore) wait() {
+	defer {
+		$if vrace ? {
+			vrace_acquire(&sem.sem)
+		}
+	}
 	for {
 		if C.sem_wait(&sem.sem) == 0 {
 			return
@@ -280,7 +309,7 @@ pub fn (mut sem Semaphore) wait() {
 // try_wait tries to decrease the semaphore count by 1, if it was positive.
 // If it succeeds in that, it returns true, otherwise it returns false.
 // try_wait should return as fast as possible so error handling is only
-// done when debugging
+// done when debugging.
 pub fn (mut sem Semaphore) try_wait() bool {
 	$if !debug {
 		return C.sem_trywait(&sem.sem) == 0

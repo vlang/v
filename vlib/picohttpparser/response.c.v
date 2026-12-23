@@ -1,16 +1,26 @@
 module picohttpparser
 
-$if !windows {
+$if windows {
+	#flag -lws2_32
+	// Declares `send`; a cached module object does not get it from another module.
+	#include <winsock2.h>
+	// winsock2.h declares `send` as an import (`__imp_send`), which ws2_32 provides.
+	#flag -lws2_32
+} $else {
 	#include <sys/socket.h>
+}
+$if windows {
+	#flag -lws2_32
+	#include <winsock2.h>
 }
 
 pub struct Response {
 pub:
 	fd        int
-	date      &u8 = unsafe { nil }
-	buf_start &u8 = unsafe { nil }
+	date      &u8 = nil
+	buf_start &u8 = nil
 pub mut:
-	buf &u8 = unsafe { nil }
+	buf &u8 = nil
 }
 
 @[inline]
@@ -109,13 +119,22 @@ pub fn (mut r Response) raw(response string) {
 	r.write_string(response)
 }
 
-fn C.send(sockfd i32, buf voidptr, len usize, flags i32) i32
+fn C.send(sockfd i32, buf voidptr, len uint, flags i32) i32
+
+// Use per-send protection where picoev cannot configure SO_NOSIGPIPE on the
+// socket. This also protects calls made on worker threads, where changing the
+// process-wide signal disposition is not portable.
+const send_flags = $if windows || macos || ios || freebsd || netbsd || dragonfly {
+	0
+} $else {
+	int(C.MSG_NOSIGNAL)
+}
 
 @[inline]
 pub fn (mut r Response) end() int {
 	n := int(i64(r.buf) - i64(r.buf_start))
 	// use send instead of write for windows compatibility
-	if C.send(r.fd, r.buf_start, n, 0) != n {
+	if C.send(r.fd, r.buf_start, n, send_flags) != n {
 		return -1
 	}
 	return n

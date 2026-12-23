@@ -128,3 +128,33 @@ term.hide_cursor()
 // shows the cursor
 term.show_cursor()
 ```
+
+Call `term.show_cursor_on_exit()` before hiding the cursor to restore it when `main`
+returns or `exit()` is called. This helper preserves the application's signal handlers.
+Signal termination does not run exit callbacks. Applications that need cursor cleanup
+on interruption should arrange to return from `main` or call `exit()` from normal execution.
+
+## Visible width
+
+`term.printable_len(text)` measures grapheme width after removing ANSI escape sequences,
+including color, hyperlinks, control strings and charset selection. It uses the same width
+rules as `utf8_str_visible_length(text)`. Cursor movements are skipped rather than simulated;
+control characters such as newlines and tabs retain the existing string width rules.
+Unterminated escape sequences consume the rest of the string.
+
+```v
+import term
+
+assert term.printable_len(term.red('世界')) == 4
+assert term.printable_len('n\u0303') == 1
+```
+
+## Color and escape-sequence detection
+
+`term.can_show_color_on_stdout()` and `term.can_show_color_on_stderr()` check whether ANSI color
+output should be enabled on stdout or stderr. Both return `false` when `NO_COLOR` is set and
+non-empty, unless `VCOLORS=always` overrides it.
+
+`term.supports_escape_sequences(fd)` checks whether a file descriptor supports ANSI escape
+sequences (following `VCOLORS=always|never` and `TERM=dumb`, without being disabled by `NO_COLOR`),
+which is useful for cursor movement and progress rendering that does not depend on color.

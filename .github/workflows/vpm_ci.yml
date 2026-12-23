@@ -1,20 +1,14 @@
 name: VPM CI
 
 on:
-  push:
-    branches:
-      - master
-    paths:
-      - '**/vpm_ci.yml'
-      - '**/cmd/tools/vpm/**'
-  pull_request:
-    paths:
-      - '**/vpm_ci.yml'
-      - '**/cmd/tools/vpm/**'
+  workflow_call:
 
 concurrency:
-  group: vpm-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: vpm-vpm_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   setup-vpm:
@@ -23,18 +17,20 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
       fail-fast: false
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           path: vlang
       - name: Show git version
         run: git version
       - name: Build V
-        if: runner.os != 'Windows'
-        run: cd vlang && make -j4 && ./v doctor
-      - name: Build V (Windows)
-        if: runner.os == 'Windows'
-        run: cd vlang && ./makev.bat && ./v doctor
+        uses: ./vlang/.github/actions/setup-v
+        with:
+          working-directory: vlang
+          symlink: false
+          doctor: true
       - name: Cache V
         uses: actions/cache/save@v6
         with:
@@ -62,6 +58,7 @@ jobs:
             cc: msvc
       fail-fast: false
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - name: Restore V cache
         uses: actions/cache/restore@v6
@@ -71,6 +68,9 @@ jobs:
       - name: Show git version
         run: git version
       - name: Build and test VPM
+        env:
+          # Windows Git and nested installer builds can take over five minutes per suite.
+          VTEST_TIMEOUT: ${{ runner.os == 'Windows' && '900' || '300' }}
         run: |
           cd vlang
           ./v -W -N cmd/tools/vpm

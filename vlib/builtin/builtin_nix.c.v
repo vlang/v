@@ -5,14 +5,20 @@ module builtin
 
 @[markused]
 fn builtin_init() {
+	$if prealloc && v3_backend ? {
+		unsafe { prealloc_vinit() }
+	}
 	$if gcboehm ? {
 		$if !gc_warn_on_stderr ? {
 			gc_set_warn_proc(internal_gc_warn_proc_none)
 		}
 	}
-	$if !vinix {
+	// A freestanding `bare_print` writes straight to the file descriptor, so there
+	// is no stdio buffer to turn off.
+	$if !vinix && !freestanding {
 		unbuffer_stdout()
 	}
+	install_segfault_handler()
 }
 
 fn break_if_debugger_attached() {

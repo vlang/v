@@ -1,181 +1,355 @@
 import compress.szip
 import os
 
-const test_out_zip = 'v_test_zip.zip'
-const test_dir_zip = 'v_test_dir_zip.zip'
-const test_path = 'zip files'
-const test_path2 = '.zip folder'
-const test_path3 = 'test zip folder'
-const test_path3_1 = os.join_path(test_path3, '1', '1')
-const test_path3_2 = os.join_path(test_path3, '2', '1')
-const test_path3_3 = os.join_path(test_path3, '3', '1')
-const test_path3_4 = os.join_path(test_path3, '4', '1')
+const zip_root = os.join_path(os.vtmp_dir(), 'szip_files_${os.getpid()}')
+const test_out_zip = os.join_path(zip_root, 'v_test_zip.zip')
+const test_path = os.join_path(zip_root, 'zip files')
+const test_path2 = os.join_path(zip_root, '.zip folder')
 const fname1 = 'file_1.txt'
 const fpath1 = os.join_path(test_path, fname1)
 const fname2 = 'file_2.txt'
 const fpath2 = os.join_path(test_path, fname2)
 const fname3 = '.New Text Document.txt'
 const fpath3 = os.join_path(test_path2, fname3)
-const fname4 = 'file.txt'
-const fpath4 = os.join_path(test_path3_1, fname4)
-const fpath5 = os.join_path(test_path3_2, fname4)
-const fpath6 = os.join_path(test_path3_4, fname4)
-
-fn cleanup() {
-	os.chdir(os.temp_dir()) or {}
-	os.rmdir_all(test_path) or {}
-	os.rmdir_all(test_path2) or {}
-	os.rmdir_all(test_path3) or {}
-	os.rm(test_out_zip) or {}
-	os.rm(test_dir_zip) or {}
-}
 
 fn testsuite_begin() {
-	cleanup()
+	if os.exists(zip_root) {
+		os.rmdir_all(zip_root) or { panic(err) }
+	}
+	os.mkdir_all(zip_root) or { panic(err) }
 }
 
 fn testsuite_end() {
-	cleanup()
+	os.rmdir_all(zip_root) or {}
 }
 
-fn test_szip_create_temp_files() {
+fn create_zip_inputs() ! {
+	if os.exists(test_path) {
+		return
+	}
 	os.mkdir(test_path)!
 	os.mkdir(test_path2)!
 	os.write_file(fpath1, 'file one')!
 	os.write_file(fpath2, 'file two')!
 	os.write_file(fpath3, 'file three')!
+}
+
+fn test_szip_create_temp_files() {
+	create_zip_inputs()!
 	assert os.exists(fpath1)
 	assert os.exists(fpath2)
 	assert os.exists(fpath3)
+}
+
+fn create_files_archive() ! {
+	if !os.exists(test_out_zip) {
+		create_zip_inputs()!
+		szip.zip_files([fpath1, fpath2, fpath3], test_out_zip)!
+	}
 }
 
 fn test_zipping_files() {
-	mut files := (os.ls(test_path)!).map(os.join_path(test_path, it))
-	files << (os.ls(test_path2)!).map(os.join_path(test_path2, it))
-	szip.zip_files(files, test_out_zip)!
+	create_files_archive()!
 	assert os.exists(test_out_zip)
-	os.rm(fpath1)!
-	os.rm(fpath2)!
-	os.rm(fpath3)!
 }
 
 fn test_extract_zipped_files() {
-	szip.extract_zip_to_dir(test_out_zip, test_path)!
-	szip.extract_zip_to_dir(test_out_zip, test_path2)!
-	assert os.exists(fpath1)
-	assert os.exists(fpath2)
-	assert os.exists(fpath3)
-	assert (os.read_file(fpath1)!) == 'file one'
-	assert (os.read_file(fpath2)!) == 'file two'
-	assert (os.read_file(fpath3)!) == 'file three'
-	cleanup()
+	create_files_archive()!
+	dir := os.join_path(zip_root, 'extracted files')
+	hidden := os.join_path(zip_root, '.extracted folder')
+	os.mkdir(dir)!
+	os.mkdir(hidden)!
+	szip.extract_zip_to_dir(test_out_zip, dir)!
+	szip.extract_zip_to_dir(test_out_zip, hidden)!
+	one := os.join_path(dir, fname1)
+	two := os.join_path(dir, fname2)
+	three := os.join_path(hidden, fname3)
+	assert os.exists(one)
+	assert os.exists(two)
+	assert os.exists(three)
+	assert os.read_file(one)! == 'file one'
+	assert os.read_file(two)! == 'file two'
+	assert os.read_file(three)! == 'file three'
 }
 
 fn test_reading_zipping_files() {
-	n_files := 2
-	mut file_name_list := []string{}
-	for i in 0 .. n_files {
-		file_name_list << 'file_${i:02}.txt'
-	}
-
-	cleanup()
-	os.mkdir(test_path)!
-	os.mkdir(test_path2)!
-	os.write_file(fpath3, 'file three')!
-	for c, f_name in file_name_list {
-		tmp_path := os.join_path(test_path, f_name)
+	file_name_list := ['file_00.txt', 'file_01.txt']
+	n_files := file_name_list.len
+	dir := os.join_path(zip_root, 'read files')
+	archive := os.join_path(zip_root, 'read.zip')
+	os.mkdir(dir)!
+	files := file_name_list.map(os.join_path(dir, it))
+	for c, tmp_path in files {
 		os.write_file(tmp_path, 'file ${c:02}')!
 		assert os.exists(tmp_path)
 	}
-	files := (os.ls(test_path)!).map(os.join_path(test_path, it))
+	szip.zip_files(files, archive)!
+	assert os.exists(archive)
 
-	szip.zip_files(files, test_out_zip)!
-	assert os.exists(test_out_zip)
-
-	mut zp :=
-		szip.open(test_out_zip, szip.CompressionLevel.no_compression, szip.OpenMode.read_only)!
+	mut zp := szip.open(archive, .no_compression, .read_only)!
+	defer { zp.close() }
 	n_entries := zp.total()!
 	assert n_entries == n_files
 
-	unsafe {
-		data_len := 'file XX'.len
-		buf_size := 32
-		buf := malloc(data_len * 2)
-
-		for _ in 0 .. n_files {
-			zp.open_entry_by_index(0)!
-			name := zp.name()
-			assert name in file_name_list
-
-			zp.read_entry_buf(buf, buf_size)!
-			buf[data_len] = 0
-			tmp_str := tos(buf, data_len)
-
-			assert tmp_str[0..4] == 'file'
-			assert tmp_str[5..7] == name[5..7]
-
-			zp.close_entry()
-		}
-
-		free(buf)
+	mut buf := []u8{len: 32}
+	for i in 0 .. n_files {
+		zp.open_entry_by_index(i)!
+		name := zp.name()
+		assert name in file_name_list
+		n := zp.read_entry_buf(buf.data, buf.len)!
+		text := buf[..n].bytestr()
+		assert text.starts_with('file ')
+		assert text[5..] == name[5..7]
+		zp.close_entry()
 	}
-	zp.close()
+}
+
+fn check_zip_folder(omit_empty bool) ! {
+	source := os.join_path(zip_root, 'test zip folder')
+	if !os.exists(source) {
+		for i in 1 .. 5 {
+			os.mkdir_all(os.join_path(source, i.str(), '1'))!
+		}
+		os.write_file(os.join_path(source, '1', '1', 'file.txt'), '4')!
+		os.write_file(os.join_path(source, '2', '1', 'file.txt'), '5')!
+		os.write_file(os.join_path(source, '4', '1', 'file.txt'), '6')!
+	}
+	dest := os.join_path(zip_root, if omit_empty { 'omit' } else { 'all' })
+	archive := dest + '.zip'
+	if omit_empty {
+		szip.zip_folder(source, archive, omit_empty_folders: true)!
+	} else {
+		szip.zip_folder(source, archive)!
+	}
+	assert os.exists(archive)
+	os.mkdir(dest)!
+	szip.extract_zip_to_dir(archive, dest)!
+	assert os.exists(os.join_path(dest, '1', '1'))
+	assert os.exists(os.join_path(dest, '2', '1'))
+	assert os.exists(os.join_path(dest, '3', '1')) == !omit_empty
+	assert os.exists(os.join_path(dest, '4', '1'))
+	assert os.read_file(os.join_path(dest, '1', '1', 'file.txt'))! == '4'
+	assert os.read_file(os.join_path(dest, '2', '1', 'file.txt'))! == '5'
+	assert os.read_file(os.join_path(dest, '4', '1', 'file.txt'))! == '6'
 }
 
 fn test_zip_folder() {
-	cleanup()
-	os.mkdir_all(test_path3_1)!
-	os.mkdir_all(test_path3_2)!
-	os.mkdir_all(test_path3_3)!
-	os.mkdir_all(test_path3_4)!
-	os.write_file(fpath4, '4')!
-	os.write_file(fpath5, '5')!
-	os.write_file(fpath6, '6')!
-
-	szip.zip_folder(test_path3, test_dir_zip)!
-	assert os.exists(test_dir_zip)
-
-	os.rmdir_all(test_path3)!
-	os.mkdir_all(test_path3)!
-	szip.extract_zip_to_dir(test_dir_zip, test_path3)!
-	assert os.exists(test_path3_1)
-	assert os.exists(test_path3_2)
-	assert os.exists(test_path3_3) // This is the empty dir
-	assert os.exists(test_path3_4)
-	assert (os.read_file(fpath4)!) == '4'
-	assert (os.read_file(fpath5)!) == '5'
-	assert (os.read_file(fpath6)!) == '6'
+	check_zip_folder(false)!
 }
 
 fn test_zip_folder_omit_empty_directories() {
-	cleanup()
-	os.mkdir_all(test_path3_1)!
-	os.mkdir_all(test_path3_2)!
-	os.mkdir_all(test_path3_3)!
-	os.mkdir_all(test_path3_4)!
-	os.write_file(fpath4, '4')!
-	os.write_file(fpath5, '5')!
-	os.write_file(fpath6, '6')!
+	check_zip_folder(true)!
+}
 
-	szip.zip_folder(test_path3, test_dir_zip, omit_empty_folders: true)!
-	assert os.exists(test_dir_zip)
-
-	os.rmdir_all(test_path3)!
-	os.mkdir_all(test_path3)!
-	szip.extract_zip_to_dir(test_dir_zip, test_path3)!
-	assert os.exists(test_path3_1)
-	assert os.exists(test_path3_2)
-	assert !os.exists(test_path3_3) // This is the empty dir, should be omitted with `omit_empty_folders`
-	assert os.exists(test_path3_4)
-	assert (os.read_file(fpath4)!) == '4'
-	assert (os.read_file(fpath5)!) == '5'
-	assert (os.read_file(fpath6)!) == '6'
+fn test_zip_folder_omit_empty_keeps_nonempty_directories() ! {
+	source := os.join_path(zip_root, 'omit mixed')
+	os.mkdir_all(os.join_path(source, 'nonempty'))!
+	os.mkdir_all(os.join_path(source, 'empty'))!
+	os.write_file(os.join_path(source, 'nonempty', 'a.txt'), 'a')!
+	archive := os.join_path(zip_root, 'omit mixed.zip')
+	szip.zip_folder(source, archive, omit_empty_folders: true)!
+	mut z := szip.open(archive, .no_compression, .read_only)!
+	defer { z.close() }
+	mut names := []string{}
+	for i in 0 .. z.total()! {
+		z.open_entry_by_index(i)!
+		names << z.name()
+		z.close_entry()
+	}
+	assert 'nonempty/' in names
+	assert 'nonempty/a.txt' in names
+	assert 'empty/' !in names
 }
 
 fn test_zip_folder_empty_file() {
-	cleanup()
-	os.mkdir_all(test_path)!
-	os.write_file('${test_path}/test.txt', '')! // Empty file
-	szip.zip_folder(test_path, test_dir_zip)!
-	assert os.exists(test_dir_zip)
+	dir := os.join_path(zip_root, 'empty file')
+	archive := os.join_path(zip_root, 'empty.zip')
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'test.txt'), '')!
+	szip.zip_folder(dir, archive)!
+	assert os.exists(archive)
+}
+
+fn test_create_bytes_round_trip() {
+	mut z := szip.create_bytes(.default_compression)!
+	defer { z.close() }
+	z.open_entry('first.txt')!
+	z.write_entry('first entry content, first entry content, first entry content'.bytes())!
+	z.close_entry()
+	z.open_entry('second.bin')!
+	z.write_entry([u8(0xff), 0, 0xff, 1, 2, 3])!
+	z.close_entry()
+	data := z.to_bytes()!
+	assert data.len > 22
+	assert data[0] == `P` && data[1] == `K`
+	assert z.to_bytes()! == data
+	mut reader := szip.open_bytes(data)!
+	defer { reader.close() }
+	assert reader.total()! == 2
+	reader.open_entry_by_index(0)!
+	assert reader.name() == 'first.txt'
+	assert reader.read_entry_bytes()!.bytestr() == 'first entry content, first entry content, first entry content'
+	reader.open_entry_by_index(1)!
+	assert reader.name() == 'second.bin'
+	second := [u8(0xff), 0, 0xff, 1, 2, 3]
+	assert reader.read_entry_bytes()! == second
+}
+
+fn test_create_bytes_empty_archive() {
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	data := z.to_bytes()!
+	assert data.len == 22
+	mut reader := szip.open_bytes(data)!
+	defer { reader.close() }
+	assert reader.total()! == 0
+}
+
+fn test_to_bytes_rejects_file_archive_and_failed_write() {
+	file_path := os.join_path(zip_root, 'created_file_backed.zip')
+	mut file_zip := szip.open(file_path, .no_compression, .write)!
+	mut rejected := false
+	file_zip.to_bytes() or { rejected = true }
+	assert rejected, 'to_bytes accepted a file-backed archive'
+	file_zip.close()
+
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	z.open_entry('a'.repeat(0x10000))!
+	z.write_entry([u8(1)])!
+	z.close_entry()
+	rejected = false
+	z.to_bytes() or { rejected = true }
+	assert rejected, 'to_bytes accepted an archive whose entry could not be written'
+}
+
+fn test_finished_memory_archive_rejects_new_entries() {
+	for finish_with_close in [false, true] {
+		mut z := szip.create_bytes(.no_compression)!
+		z.open_entry('a')!
+		z.write_entry('first'.bytes())!
+		if finish_with_close {
+			z.close()
+		}
+		data := z.to_bytes()!
+		mut rejected := 0
+		z.write_entry('more'.bytes()) or { rejected += 1 }
+		z.open_entry('b') or {
+			assert err.msg().contains('already finished')
+			rejected++
+		}
+		z.write_entry('hello'.bytes()) or { rejected += 1 }
+		z.close_entry()
+		assert rejected == 3
+		assert z.total()! == 1
+		assert z.to_bytes()! == data
+		z.close()
+		assert z.to_bytes()! == data
+		mut reader := szip.open_bytes(data)!
+		assert reader.total()! == 1
+		reader.open_entry('a')!
+		assert reader.read_entry_bytes()!.bytestr() == 'first'
+		reader.close()
+	}
+}
+
+fn test_failed_memory_archive_stays_failed() {
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	z.open_entry('a'.repeat(0x10000))!
+	mut rejected := 0
+	z.to_bytes() or { rejected += 1 }
+	z.write_entry('hello'.bytes()) or { rejected += 1 }
+	z.open_entry('b') or { rejected += 1 }
+	z.to_bytes() or { rejected += 1 }
+	assert rejected == 4
+}
+
+fn make_archive_bytes() ![]u8 {
+	path := os.join_path(zip_root, 'memory.zip')
+	if os.exists(path) {
+		os.rm(path)!
+	}
+	mut writer := szip.open(path, .default_compression, .write)!
+	writer.open_entry('first.txt')!
+	writer.write_entry('first entry content, first entry content, first entry content'.bytes())!
+	writer.close_entry()
+	writer.open_entry('second.bin')!
+	writer.write_entry([u8(0xff), 0, 0xff, 1, 2, 3])!
+	writer.close_entry()
+	writer.close()
+	data := os.read_bytes(path)!
+	os.rm(path)!
+	return data
+}
+
+fn test_open_bytes_reads_entries_without_a_file() {
+	data := make_archive_bytes()!
+	mut archive := szip.open_bytes(data)!
+	defer { archive.close() }
+	assert archive.total()! == 2
+	archive.open_entry_by_index(0)!
+	assert archive.name() == 'first.txt'
+	assert archive.read_entry_bytes()!.bytestr() == 'first entry content, first entry content, first entry content'
+	archive.open_entry_by_index(1)!
+	assert archive.name() == 'second.bin'
+	second := [u8(0xff), 0, 0xff, 1, 2, 3]
+	assert archive.read_entry_bytes()! == second
+}
+
+fn test_open_bytes_with_limits_bounds_entries() {
+	data := make_archive_bytes()!
+	mut archive := szip.open_bytes_with_limits(data, max_entry_size: 4)!
+	defer { archive.close() }
+	archive.open_entry_by_index(0)!
+	mut rejected := false
+	archive.read_entry_bytes() or {
+		assert err.msg().contains('max_entry_size')
+		rejected = true
+	}
+	assert rejected, 'oversized entry was accepted'
+}
+
+fn test_open_bytes_rejects_invalid_data() {
+	mut rejected := 0
+	szip.open_bytes([]u8{}) or { rejected += 1 }
+	szip.open_bytes([u8(1), 2, 3]) or { rejected += 1 }
+	data := make_archive_bytes()!
+	truncated := data[..data.len / 2].clone()
+	szip.open_bytes(truncated) or { rejected += 1 }
+	assert rejected == 3
+}
+
+fn test_open_bytes_empty_archive() {
+	path := os.join_path(zip_root, 'empty_memory.zip')
+	mut writer := szip.open(path, .no_compression, .write)!
+	writer.close()
+	data := os.read_bytes(path)!
+	os.rm(path)!
+	mut archive := szip.open_bytes(data)!
+	defer { archive.close() }
+	assert archive.total()! == 0
+}
+
+fn test_missing_entry_and_binary_content() {
+	path := os.join_path(zip_root, 'binary.zip')
+	content := [u8(0xff), 0, 0xff]
+	mut writer := szip.open(path, .no_compression, .write)!
+	writer.open_entry('binary')!
+	writer.write_entry(content)!
+	writer.close_entry()
+	writer.close()
+	mut reader := szip.open(path, .no_compression, .read_only)!
+	defer { reader.close() }
+	mut rejected := false
+	reader.open_entry('missing') or {
+		assert err.msg() == 'szip: cannot open archive entry'
+		rejected = true
+	}
+	assert rejected, 'missing archive entry was accepted'
+	reader.open_entry('binary')!
+	defer { reader.close_entry() }
+	mut actual := []u8{len: content.len}
+	assert reader.read_entry_buf(actual.data, actual.len)! == content.len
+	assert actual == content
 }

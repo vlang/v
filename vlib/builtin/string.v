@@ -16,27 +16,23 @@ Note: A V string should be/is immutable from the point of view of
     but potentially used *many times* over their lifetime.
 
     The V string implementation uses a struct, that has a .str field,
-    which points to a C style 0 terminated memory block. Although not
-    strictly necessary from the V point of view, that additional 0
-    is *very useful for C interoperability*.
+    which usually points to a C style 0 terminated memory block.
+    This additional 0 is *very useful for C interoperability*.
+    Unsafe string views can omit it.
 
-    The V string implementation also has an integer .len field,
-    containing the length of the .str field, excluding the
-    terminating 0 (just like the C's strlen(s) would do).
+    The .len field counts the string bytes, excluding any terminating 0.
 
     The 0 ending of .str, and the .len field, mean that in practice:
       a) a V string s can be used very easily, wherever a
          C string is needed, just by passing s.str,
          without a need for further conversion/copying.
 
-      b) where strlen(s) is needed, you can just pass s.len,
-         without having to constantly recompute the length of s
-         *over and over again* like some C programs do. This is because
-         V strings are immutable and so their length does not change.
+      b) s.len gives the full byte count in constant time, including
+         any embedded zero bytes. For a terminated string containing
+         an embedded zero, C's strlen stops at that byte.
 
-    Ordinary V code *does not need* to be concerned with the
-    additional 0 in the .str field. The 0 *must* be put there by the
-    low level string creating functions inside this module.
+    Ordinary V code *does not need* to be concerned with the additional 0.
+    String constructors that allocate their own storage add that byte.
 
     Failing to do this will lead to programs that work most of the
     time, when used with pure V functions, but fail in strange ways,
@@ -44,8 +40,8 @@ Note: A V string should be/is immutable from the point of view of
 */
 pub struct string {
 pub:
-	str &u8 = 0 // points to a C style 0 terminated string of bytes.
-	len int // the length of the .str field, excluding the ending 0 byte. It is always equal to strlen(.str).
+	str &u8 = 0 // points to the string bytes, usually followed by a zero byte.
+	len int // the number of bytes in the string, excluding any trailing terminator.
 mut:
 	is_lit int
 	// NB string.is_lit is an enumeration of the following:
@@ -99,10 +95,10 @@ pub fn tos_clone(const_s &u8) string {
 	return s.clone()
 }
 
-// tos creates a V string, given a C style pointer to a 0 terminated block.
-// Note: the memory block pointed by s is *reused, not copied*!
-// It will panic, when the pointer `s` is 0.
-// See also `tos_clone`.
+// tos wraps `len` readable bytes at `s` as a V string without copying.
+// Keep the input storage live while using the result. It panics if `s` is nil.
+// C APIs that expect a C string need a zero byte at `s[len]`.
+// Use `clone()` to get a terminated copy of a raw byte range.
 @[unsafe]
 pub fn tos(s &u8, len int) string {
 	if s == 0 {
@@ -318,6 +314,29 @@ pub fn (s string) len_utf8() int {
 // 4 bytes: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
 @[direct_array_access]
 pub fn (s string) is_pure_ascii() bool {
+	$if @BACKEND == 'c' {
+		// The word loop needs an optimizing C compiler to pay off; tcc's
+		// per-byte code is slow enough that it wins there too.
+		$if prod || tinyc {
+			hi := u64(0x8080808080808080)
+			mut i := 0
+			// A word with no high bits holds eight ASCII bytes.
+			for ; i + 8 <= s.len; i += 8 {
+				mut w := u64(0)
+				// vmemcpy permits the unaligned read; it becomes a plain word load.
+				unsafe { vmemcpy(&w, s.str + i, 8) }
+				if w & hi != 0 {
+					return false
+				}
+			}
+			for ; i < s.len; i++ {
+				if s[i] >= 0x80 {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	for i in 0 .. s.len {
 		if s[i] >= 0x80 {
 			return false
@@ -341,23 +360,28 @@ fn (a string) option_clone_static() ?string {
 }
 
 // clone returns a copy of the V string `a`.
+@[inline]
 pub fn (a string) clone() string {
 	if a.len <= 0 {
 		return ''
 	}
 	mut b := string{
-		str: unsafe { malloc_noscan(a.len + 1) }
+		str: unsafe { malloc_string_buffer(a.len + 1) }
 		len: a.len
 	}
 	unsafe {
-		vmemcpy(b.str, a.str, a.len)
+		vmemcpy_unchecked(b.str, a.str, a.len)
 		b.str[a.len] = 0
 	}
 	return b
 }
 
 // replace_once replaces the first occurrence of `rep` with the string passed in `with`.
+// An empty `rep` inserts `with` at the start of `s`.
 pub fn (s string) replace_once(rep string, with string) string {
+	if rep.len == 0 {
+		return with + s
+	}
 	idx := s.index_(rep)
 	if idx == -1 {
 		return s.clone()
@@ -372,6 +396,7 @@ pub fn (s string) replace_once(rep string, with string) string {
 }
 
 const replace_stack_buffer_size = 10
+
 // replace replaces all occurrences of `rep` with the string passed in `with`.
 @[direct_array_access; manualfree]
 pub fn (s string) replace(rep string, with string) string {
@@ -411,7 +436,7 @@ pub fn (s string) replace(rep string, with string) string {
 	}
 	// Now we know the number of replacements we need to do and we can calc the len of the new string
 	new_len := s.len + pidxs_len * (with.len - rep.len)
-	mut b := unsafe { malloc_noscan(new_len + 1) } // add space for the null byte at the end
+	mut b := unsafe { malloc_string_buffer(new_len + 1) } // add space for the null byte at the end
 	// Fill the new string
 	mut b_i := 0
 	mut s_idx := 0
@@ -442,6 +467,9 @@ struct RepIndex {
 }
 
 // replace_each replaces all occurrences of the string pairs given in `vals`.
+// Pairs with an empty search string are ignored; empty replacement strings remove matches.
+// Earlier pairs take precedence over overlapping matches. Replacements are not searched again.
+// Search and replacement strings may contain NUL bytes.
 // Example: assert 'ABCD'.replace_each(['B','C/','C','D','D','C']) == 'AC/DC'
 @[direct_array_access]
 pub fn (s string) replace_each(vals []string) string {
@@ -452,81 +480,227 @@ pub fn (s string) replace_each(vals []string) string {
 		eprintln('string.replace_each(): odd number of strings')
 		return s.clone()
 	}
-	// `rep` - string to replace
-	// `with` - string to replace with
-	// Remember positions of all rep strings, and calculate the length
-	// of the new string to do just one allocation.
-	mut new_len := s.len
-	mut idxs := []RepIndex{cap: 6}
-	defer { unsafe { idxs.free() } }
-	mut idx := 0
-	s_ := s.clone()
-	for rep_i := 0; rep_i < vals.len; rep_i += 2 {
-		// vals: ['rep1, 'with1', 'rep2', 'with2']
-		rep := vals[rep_i]
-		with := vals[rep_i + 1]
-
-		for {
-			idx = s_.index_after_(rep, idx)
-			if idx == -1 {
-				break
-			}
-			// The string already found is set to `/del`, to avoid duplicate searches.
-			for i in 0 .. rep.len {
-				unsafe {
-					s_.str[idx + i] = 0
-				}
-			}
-			// We need to remember both the position in the string,
-			// and which rep/with pair it refers to.
-
-			idxs << RepIndex{
-				idx:     idx
-				val_idx: rep_i
-			}
-
-			idx += rep.len
-			new_len += with.len - rep.len
+	mut fixed_width := true
+	for i := 0; i < vals.len; i += 2 {
+		if vals[i].len > 1 {
+			return s.replace_each_general(vals)
+		}
+		if vals[i + 1].len != 1 {
+			fixed_width = false
 		}
 	}
+	if fixed_width {
+		return s.translate_bytes(vals)
+	}
+	return s.replace_each_byte(vals)
+}
 
-	// Dont change the string if there's nothing to replace
+// For byte-to-byte translations the output size is known. Fill the table
+// backwards so the first rule for each byte takes precedence.
+@[direct_array_access]
+fn (s string) translate_bytes(vals []string) string {
+	mut table := [256]u8{}
+	for i in 0 .. 256 {
+		table[i] = u8(i)
+	}
+	for i := vals.len - 2; i >= 0; i -= 2 {
+		if vals[i].len != 0 {
+			table[vals[i][0]] = vals[i + 1][0]
+		}
+	}
+	if s.len == max_int {
+		panic('string.replace_each(): result is too large')
+	}
+	// Each input byte writes one output byte, followed by a terminator.
+	mut buf := unsafe { malloc_string_buffer(s.len + 1) }
+	for i, c in s {
+		unsafe { buf[i] = table[c] }
+	}
+	unsafe {
+		buf[s.len] = 0
+		return tos(buf, s.len)
+	}
+}
+
+// Single-byte matches cannot overlap unless their keys are identical. Count the
+// input once, then apply length changes in pair order just like replace_each.
+@[direct_array_access]
+fn (s string) replace_each_byte(vals []string) string {
+	mut counts := [256]int{}
+	if vals.len == 2 {
+		// A single key needs only a scalar count, which can be vectorized.
+		if vals[0].len == 0 {
+			return s.clone()
+		}
+		counts[vals[0][0]] = s.count(vals[0])
+	} else {
+		for c in s {
+			counts[c]++
+		}
+	}
+	// Replacement indices are odd, so zero means "copy the original byte".
+	mut replacements := [256]int{}
+	mut new_len := s.len
+	mut matches := 0
+	mut last_rule := 0
+	for i := 0; i < vals.len; i += 2 {
+		if vals[i].len == 0 {
+			continue
+		}
+		c := vals[i][0]
+		if counts[c] == 0 || replacements[c] != 0 {
+			continue
+		}
+		matches += counts[c]
+		last_rule = i
+		replacements[c] = i + 1
+		delta := vals[i + 1].len - 1
+		if delta > 0 && counts[c] > (max_int - 1 - new_len) / delta {
+			panic('string.replace_each(): result is too large')
+		}
+		new_len += counts[c] * delta
+	}
+	if matches == 0 {
+		return s.clone()
+	}
+	if new_len == max_int {
+		panic('string.replace_each(): result is too large')
+	}
+	// For one sparse key, skip long unchanged spans with the byte search.
+	// Dense matches are cheaper to handle inline than with two copies per hit.
+	key := vals[last_rule][0]
+	if matches == counts[key] && matches <= s.len / 32 {
+		return s.replace_sparse_byte(key, vals[last_rule + 1], new_len)
+	}
+	// Each byte contributes exactly the length accounted for above, plus a
+	// single trailing NUL for the whole string.
+	mut buf := unsafe { malloc_string_buffer(new_len + 1) }
+	mut pos := 0
+	for c in s {
+		idx := replacements[c]
+		if idx == 0 {
+			unsafe { buf[pos] = c }
+			pos++
+		} else {
+			with := vals[idx]
+			unsafe { vmemcpy(buf + pos, with.str, with.len) }
+			pos += with.len
+		}
+	}
+	unsafe {
+		buf[new_len] = 0
+		return tos(buf, new_len)
+	}
+}
+
+fn (s string) replace_sparse_byte(key u8, with string, new_len int) string {
+	// The caller counted every occurrence and checked the exact output size.
+	mut buf := unsafe { malloc_string_buffer(new_len + 1) }
+	mut start := 0
+	mut pos := 0
+	for start < s.len {
+		offset := string_index_byte(unsafe { s.str + start }, s.len - start, key)
+		if offset < 0 {
+			unsafe { vmemcpy(buf + pos, s.str + start, s.len - start) }
+			break
+		}
+		unsafe {
+			vmemcpy(buf + pos, s.str + start, offset)
+			vmemcpy(buf + pos + offset, with.str, with.len)
+		}
+		pos += offset + with.len
+		start += offset + 1
+	}
+	unsafe {
+		buf[new_len] = 0
+		return tos(buf, new_len)
+	}
+}
+
+@[direct_array_access]
+fn (s string) replace_each_general(vals []string) string {
+	mut new_len := s.len
+	mut idxs := []RepIndex{cap: 6}
+	mut consumed := []bool{len: s.len}
+	defer {
+		unsafe {
+			idxs.free()
+			consumed.free()
+		}
+	}
+	for rep_i := 0; rep_i < vals.len; rep_i += 2 {
+		rep := vals[rep_i]
+		with := vals[rep_i + 1]
+		if rep.len == 0 {
+			continue
+		}
+		mut idx := 0
+		for idx < s.len {
+			for idx < s.len && consumed[idx] {
+				idx++
+			}
+			mut end := idx
+			for end < s.len && !consumed[end] {
+				end++
+			}
+			// Search only unconsumed spans, so overlapping matches cannot restart the search.
+			span := s.substr_borrowed(idx, end)
+			span_start := idx
+			mut offset := 0
+			for {
+				offset = span.index_after_(rep, offset)
+				if offset == -1 {
+					break
+				}
+				idx = span_start + offset
+				// Track matches separately so every byte, including NUL, remains searchable.
+				for i in idx .. idx + rep.len {
+					consumed[i] = true
+				}
+				if with.len > rep.len && new_len > max_int - 1 - (with.len - rep.len) {
+					panic('string.replace_each(): result is too large')
+				}
+				new_len += with.len - rep.len
+				idxs << RepIndex{
+					idx:     idx
+					val_idx: rep_i
+				}
+				offset += rep.len
+			}
+			idx = end
+		}
+	}
 	if idxs.len == 0 {
 		return s.clone()
 	}
 	idxs.sort(a.idx < b.idx)
-	mut buf := unsafe { malloc_noscan(new_len + 1) } // add space for 0 terminator
-	// Fill the new string
-	mut idx_pos := 0
-	mut cur_idx := idxs[idx_pos]
+	if new_len == max_int {
+		panic('string.replace_each(): result is too large')
+	}
+	mut buf := unsafe { malloc_string_buffer(new_len + 1) }
 	mut buf_i := 0
-	for i := 0; i < s.len; i++ {
-		if i == cur_idx.idx {
-			// Reached the location of rep, replace it with "with"
-			rep := vals[cur_idx.val_idx]
-			with := vals[cur_idx.val_idx + 1]
-			for j in 0 .. with.len {
-				unsafe {
-					buf[buf_i] = with[j]
-				}
-				buf_i++
-			}
-			// Skip the length of rep, since we just replaced it with "with"
-			i += rep.len - 1
-			// Go to the next index
-			idx_pos++
-			if idx_pos < idxs.len {
-				cur_idx = idxs[idx_pos]
-			}
-		} else {
-			// Rep doesnt start here, just copy
-			unsafe {
-				buf[buf_i] = s.str[i]
-			}
-			buf_i++
+	mut s_idx := 0
+	for match_idx in idxs {
+		before_len := match_idx.idx - s_idx
+		if before_len > new_len - buf_i {
+			panic('string.replace_each(): invalid result length')
 		}
+		unsafe { vmemcpy(buf + buf_i, s.str + s_idx, before_len) }
+		buf_i += before_len
+		with := vals[match_idx.val_idx + 1]
+		if with.len > new_len - buf_i {
+			panic('string.replace_each(): invalid result length')
+		}
+		unsafe { vmemcpy(buf + buf_i, with.str, with.len) }
+		buf_i += with.len
+		s_idx = match_idx.idx + vals[match_idx.val_idx].len
+	}
+	tail_len := s.len - s_idx
+	if tail_len != new_len - buf_i {
+		panic('string.replace_each(): invalid result length')
 	}
 	unsafe {
+		vmemcpy(buf + buf_i, s.str + s_idx, tail_len)
 		buf[new_len] = 0
 		return tos(buf, new_len)
 	}
@@ -618,7 +792,7 @@ pub fn (s string) replace_char(rep u8, with u8, repeat int) string {
 	}
 	// Now we know the number of replacements we need to do and we can calc the len of the new string
 	new_len := s.len + idxs.len * (repeat - 1)
-	mut b := unsafe { malloc_noscan(new_len + 1) } // add space for the null byte at the end
+	mut b := unsafe { malloc_string_buffer(new_len + 1) } // add space for the null byte at the end
 	// Fill the new string
 	mut b_i := 0
 	mut s_idx := 0
@@ -692,46 +866,63 @@ pub fn (s string) bool() bool {
 	return s == 'true' || s == 't' // TODO: t for pg, remove
 }
 
+// string_int_base preserves decimal leading zeros in numeric conveniences,
+// while explicit integer prefixes still select binary, octal, or hexadecimal.
+@[inline]
+fn string_int_base(s string) int {
+	start := if s.len > 0 && s[0] in [`+`, `-`] { 1 } else { 0 }
+	if s.len - start >= 2 && s[start] == `0`
+		&& s[start + 1] in [`b`, `B`, `o`, `O`, `x`, `X`] {
+		return 0
+	}
+	return 10
+}
+
 // i8 returns the value of the string as i8 `'1'.i8() == i8(1)`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) i8() i8 {
-	return i8(strconv.common_parse_int(s, 0, 8, false, false) or { 0 })
+	return i8(strconv.common_parse_int(s, string_int_base(s), 8, false, false) or { 0 })
 }
 
 // i16 returns the value of the string as i16 `'1'.i16() == i16(1)`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) i16() i16 {
-	return i16(strconv.common_parse_int(s, 0, 16, false, false) or { 0 })
+	return i16(strconv.common_parse_int(s, string_int_base(s), 16, false, false) or { 0 })
 }
 
 // i32 returns the value of the string as i32 `'1'.i32() == i32(1)`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) i32() i32 {
-	return i32(strconv.common_parse_int(s, 0, 32, false, false) or { 0 })
+	return i32(strconv.common_parse_int(s, string_int_base(s), 32, false, false) or { 0 })
 }
 
 // int returns the value of the string as an integer `'1'.int() == 1`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) int() int {
-	return int(strconv.common_parse_int(s, 0, 32, false, false) or { 0 })
+	return int(strconv.common_parse_int(s, string_int_base(s), 0, false, false) or { 0 })
 }
 
 // i64 returns the value of the string as i64 `'1'.i64() == i64(1)`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) i64() i64 {
-	return strconv.common_parse_int(s, 0, 64, false, false) or { 0 }
+	return strconv.common_parse_int(s, string_int_base(s), 64, false, false) or { 0 }
 }
 
 // f32 returns the value of the string as f32 `'1.0'.f32() == f32(1)`.
 @[inline]
 pub fn (s string) f32() f32 {
-	return f32(strconv.atof64(s, allow_extra_chars: true) or { 0 })
+	return f32(strconv.atof64(s, allow_extra_chars: true, allow_overflow: true) or { 0 })
 }
 
 // f64 returns the value of the string as f64 `'1.0'.f64() == f64(1)`.
 @[inline]
 pub fn (s string) f64() f64 {
-	return strconv.atof64(s, allow_extra_chars: true) or { 0 }
+	return strconv.atof64(s, allow_extra_chars: true, allow_overflow: true) or { 0 }
 }
 
 // u8_array returns the value of the hex/bin string as u8 array.
@@ -788,27 +979,31 @@ pub fn (s string) u8_array() []u8 {
 }
 
 // u8 returns the value of the string as u8 `'1'.u8() == u8(1)`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) u8() u8 {
-	return u8(strconv.common_parse_uint(s, 0, 8, false, false) or { 0 })
+	return u8(strconv.common_parse_uint(s, string_int_base(s), 8, false, false) or { 0 })
 }
 
 // u16 returns the value of the string as u16 `'1'.u16() == u16(1)`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) u16() u16 {
-	return u16(strconv.common_parse_uint(s, 0, 16, false, false) or { 0 })
+	return u16(strconv.common_parse_uint(s, string_int_base(s), 16, false, false) or { 0 })
 }
 
 // u32 returns the value of the string as u32 `'1'.u32() == u32(1)`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) u32() u32 {
-	return u32(strconv.common_parse_uint(s, 0, 32, false, false) or { 0 })
+	return u32(strconv.common_parse_uint(s, string_int_base(s), 32, false, false) or { 0 })
 }
 
 // u64 returns the value of the string as u64 `'1'.u64() == u64(1)`.
+// Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) u64() u64 {
-	return strconv.common_parse_uint(s, 0, 64, false, false) or { 0 }
+	return strconv.common_parse_uint(s, string_int_base(s), 64, false, false) or { 0 }
 }
 
 // parse_uint is like `parse_int` but for unsigned numbers
@@ -842,7 +1037,7 @@ pub fn (s string) parse_int(_base int, _bit_size int) !i64 {
 	return strconv.parse_int(s, _base, _bit_size)
 }
 
-@[direct_array_access]
+@[direct_array_access; inline]
 fn (s string) == (a string) bool {
 	if s.str == 0 {
 		// Nil string: equal only to another nil/empty string.
@@ -852,21 +1047,24 @@ fn (s string) == (a string) bool {
 	if s.len != a.len {
 		return false
 	}
-	unsafe {
-		return vmemcmp(s.str, a.str, a.len) == 0
+	if s.str == a.str {
+		return true
 	}
+	$if prod && !tinyc && !msvc && !native {
+		return string_content_equal(s.str, a.str, a.len)
+	}
+	return unsafe { vmemcmp(s.str, a.str, a.len) == 0 }
 }
 
 // compare returns -1 if `s` < `a`, 0 if `s` == `a`, and 1 if `s` > `a`
 @[direct_array_access]
 pub fn (s string) compare(a string) int {
 	min_len := if s.len < a.len { s.len } else { a.len }
-	for i in 0 .. min_len {
-		if s[i] < a[i] {
-			return -1
-		}
-		if s[i] > a[i] {
-			return 1
+	if min_len > 0 {
+		// memcmp orders bytes as unsigned, exactly like comparing the u8 elements.
+		cmp := unsafe { vmemcmp(s.str, a.str, min_len) }
+		if cmp != 0 {
+			return if cmp < 0 { -1 } else { 1 }
 		}
 	}
 	if s.len < a.len {
@@ -880,34 +1078,38 @@ pub fn (s string) compare(a string) int {
 
 @[direct_array_access]
 fn (s string) < (a string) bool {
-	for i in 0 .. s.len {
-		if i >= a.len || s[i] > a[i] {
-			return false
-		} else if s[i] < a[i] {
-			return true
+	min_len := if s.len < a.len { s.len } else { a.len }
+	if min_len > 0 {
+		// memcmp orders bytes as unsigned, exactly like comparing the u8 elements;
+		// sorted symbol names share long prefixes that a byte loop walks slowly.
+		cmp := unsafe { vmemcmp(s.str, a.str, min_len) }
+		if cmp != 0 {
+			return cmp < 0
 		}
 	}
-	if s.len < a.len {
-		return true
-	}
-	return false
+	return s.len < a.len
 }
 
-@[direct_array_access]
+@[direct_array_access; inline]
 fn (s string) + (a string) string {
+	return string_concat_pair(s, a)
+}
+
+@[direct_array_access; inline]
+fn string_concat_pair(s string, a string) string {
 	slen := if s.len > 0 { s.len } else { 0 }
 	alen := if a.len > 0 { a.len } else { 0 }
 	new_len := alen + slen
 	mut res := string{
-		str: unsafe { malloc_noscan(new_len + 1) }
+		str: unsafe { malloc_string_buffer(new_len + 1) }
 		len: new_len
 	}
 	unsafe {
 		if slen > 0 {
-			vmemcpy(res.str, s.str, slen)
+			vmemcpy_unchecked(res.str, s.str, slen)
 		}
 		if alen > 0 {
-			vmemcpy(res.str + slen, a.str, alen)
+			vmemcpy_unchecked(res.str + slen, a.str, alen)
 		}
 		res.str[new_len] = 0 // V strings are not null terminated, but just in case
 	}
@@ -915,59 +1117,74 @@ fn (s string) + (a string) string {
 }
 
 // string_plus_many concatenates several strings with a single allocation.
-@[direct_array_access; markused]
+@[direct_array_access; inline; markused]
 fn string_plus_many(data_len int, input_base &string) string {
+	// Most interpolation and qualified-name joins have two or three parts.
+	// Keep their lengths and copies straight-line, without two dynamic loops.
+	if data_len == 3 {
+		return unsafe { input_base[0].plus_two(input_base[1], input_base[2]) }
+	}
+	if data_len == 2 {
+		return unsafe { string_concat_pair(input_base[0], input_base[1]) }
+	}
+	return string_plus_many_general(data_len, input_base)
+}
+
+@[direct_array_access]
+fn string_plus_many_general(data_len int, input_base &string) string {
 	mut new_len := 0
 	for i := 0; i < data_len; i++ {
 		part := unsafe { input_base[i] }
 		new_len += if part.len > 0 { part.len } else { 0 }
 	}
 	mut res := string{
-		str: unsafe { malloc_noscan(new_len + 1) }
+		str: unsafe { malloc_string_buffer(new_len + 1) }
 		len: new_len
 	}
 	mut offset := 0
-	unsafe {
-		for i := 0; i < data_len; i++ {
-			part := input_base[i]
-			part_len := if part.len > 0 { part.len } else { 0 }
-			if part_len > 0 {
-				vmemcpy(res.str + offset, part.str, part_len)
-				offset += part_len
-			}
+	for i := 0; i < data_len; i++ {
+		// Like the length loop, read each part as an unsafe alias: -autofree copies a
+		// part declared inside an unsafe block before it is copied into the result.
+		part := unsafe { input_base[i] }
+		part_len := if part.len > 0 { part.len } else { 0 }
+		if part_len > 0 {
+			unsafe { vmemcpy_unchecked(res.str + offset, part.str, part_len) }
+			offset += part_len
 		}
+	}
+	unsafe {
 		res.str[new_len] = 0 // V strings are not null terminated, but just in case
 	}
 	return res
 }
 
 // for `s + s2 + s3`, an optimization (faster than string_plus(string_plus(s1, s2), s3))
-@[direct_array_access]
+@[direct_array_access; inline]
 fn (s string) plus_two(a string, b string) string {
 	slen := if s.len > 0 { s.len } else { 0 }
 	alen := if a.len > 0 { a.len } else { 0 }
 	blen := if b.len > 0 { b.len } else { 0 }
 	new_len := alen + blen + slen
 	mut res := string{
-		str: unsafe { malloc_noscan(new_len + 1) }
+		str: unsafe { malloc_string_buffer(new_len + 1) }
 		len: new_len
 	}
 	unsafe {
 		if slen > 0 {
-			vmemcpy(res.str, s.str, slen)
+			vmemcpy_unchecked(res.str, s.str, slen)
 		}
 		if alen > 0 {
-			vmemcpy(res.str + slen, a.str, alen)
+			vmemcpy_unchecked(res.str + slen, a.str, alen)
 		}
 		if blen > 0 {
-			vmemcpy(res.str + slen + alen, b.str, blen)
+			vmemcpy_unchecked(res.str + slen + alen, b.str, blen)
 		}
 		res.str[new_len] = 0 // V strings are not null terminated, but just in case
 	}
 	return res
 }
 
-// split_any splits the string to an array by any of the `delim` chars.
+// split_any splits the string to an array by any of the UTF-8 runes in `delim`.
 // If the delimiter string is empty then `.split()` is used.
 // Example: assert "first row\nsecond row".split_any(" \n") == ['first', 'row', 'second', 'row']
 @[direct_array_access]
@@ -982,14 +1199,22 @@ pub fn (s string) split_any(delim string) []string {
 		if delim.len <= 0 {
 			return s.split('')
 		}
-		for index, ch in s {
-			for delim_ch in delim {
-				if ch == delim_ch {
-					res << s[i..index]
-					i = index + 1
+		delim_runes := delim.runes()
+		mut j := 0
+		for j < s.len {
+			r, char_len := utf8_decode_rune(unsafe { &s.str[j] }, s.len - j)
+			mut is_delim := false
+			for delim_rune in delim_runes {
+				if r == delim_rune {
+					is_delim = true
 					break
 				}
 			}
+			if is_delim {
+				res << s[i..j]
+				i = j + char_len
+			}
+			j += char_len
 		}
 		if i < s.len {
 			res << s[i..]
@@ -998,7 +1223,7 @@ pub fn (s string) split_any(delim string) []string {
 	return res
 }
 
-// rsplit_any splits the string to an array by any of the `delim` chars in reverse order.
+// rsplit_any splits the string by UTF-8 runes in `delim`, in reverse order.
 // If the delimiter string is empty then `.rsplit()` is used.
 // Example: assert "first row\nsecond row".rsplit_any(" \n") == ['row', 'second', 'row', 'first']
 @[direct_array_access]
@@ -1012,15 +1237,31 @@ pub fn (s string) rsplit_any(delim string) []string {
 			return s.rsplit('')
 		}
 		mut rbound := s.len
+		delim_runes := delim.runes()
 		for i >= 0 {
-			for delim_ch in delim {
-				if s[i] == delim_ch {
-					res << s[i + 1..rbound]
-					rbound = i
+			// find the start of the rune ending at byte `i`
+			mut start := i
+			for start > 0 && i - start < 3 && utf8_is_continuation(s[start]) {
+				start--
+			}
+			mut r, mut char_len := utf8_decode_rune(unsafe { &s.str[start] }, s.len - start)
+			if start + char_len != i + 1 {
+				// Decode exactly one in-bounds byte of the malformed suffix as a replacement.
+				start = i
+				r, char_len = utf8_decode_rune(unsafe { &s.str[start] }, 1)
+			}
+			mut is_delim := false
+			for delim_rune in delim_runes {
+				if r == delim_rune {
+					is_delim = true
 					break
 				}
 			}
-			i--
+			if is_delim {
+				res << s[start + char_len..rbound]
+				rbound = start
+			}
+			i = start - 1
 		}
 		if rbound > 0 {
 			res << s[..rbound]
@@ -1093,6 +1334,9 @@ pub fn (s string) split_n(delim string, n int) []string {
 // It returns the first Nth parts. When N=0, return all the splits.
 // The last returned element has the remainder of the string, even if
 // the remainder contains more `delim` substrings.
+// With an empty `delim` each part is one rune, not one byte, so a multi-byte
+// character is never split across parts; see https://github.com/vlang/v/issues/29834 .
+// Example: assert 'αβγ'.split('') == ['α', 'β', 'γ']
 @[direct_array_access]
 pub fn (s string) split_nth(delim string, nth int) []string {
 	mut res := []string{}
@@ -1100,12 +1344,22 @@ pub fn (s string) split_nth(delim string, nth int) []string {
 	defer { unsafe { res.flags.clear(.noslices) } }
 	match delim.len {
 		0 {
-			for i, ch in s {
+			// Walk runes, keeping the byte offset of each, so a part is always a
+			// whole character and the `nth` remainder slots on a rune boundary.
+			mut i := 0
+			for i < s.len {
+				_, mut char_len := utf8_decode_rune(unsafe { &s.str[i] }, s.len - i)
+				if char_len < 1 {
+					// Should not happen for valid UTF-8, but a zero or negative
+					// step would loop for ever, so advance defensively.
+					char_len = 1
+				}
 				if nth > 0 && res.len == nth - 1 {
 					res << s[i..]
 					break
 				}
-				res << ch.ascii_str()
+				res << s[i..i + char_len]
+				i += char_len
 			}
 		}
 		1 {
@@ -1149,10 +1403,40 @@ pub fn (s string) split_nth(delim string, nth int) []string {
 	return res
 }
 
-// rsplit_nth splits the string based on the passed `delim` substring in revese order.
+// split_next returns the next part of `s.split(delim)` for a nonempty `delim`, starting at
+// `*pos`, and moves `*pos` past the delimiter that ends it, or past the end of `s` after the
+// last part. The compiler lowers `for part in s.split('lit') {` to calls of it, which yields
+// the same parts as `split` without building the array first.
+@[direct_array_access]
+fn (s string) split_next(delim string, pos &int) string {
+	start := *pos
+	mut end := -1
+	if delim.len == 1 {
+		i := string_index_byte(unsafe { s.str + start }, s.len - start, delim.str[0])
+		if i >= 0 {
+			end = start + i
+		}
+	} else {
+		end = s.index_after_(delim, start)
+	}
+	if end < 0 {
+		unsafe {
+			*pos = s.len + 1
+		}
+		return s.substr(start, s.len)
+	}
+	unsafe {
+		*pos = end + delim.len
+	}
+	return s.substr(start, end)
+}
+
+// rsplit_nth splits the string based on the passed `delim` substring in reverse order.
 // It returns the first Nth parts. When N=0, return all the splits.
 // The last returned element has the remainder of the string, even if
 // the remainder contains more `delim` substrings.
+// When splitting at a nonempty delimiter, an end match produces an empty first part.
+// An empty delimiter splits complete UTF-8 runes in reverse order.
 @[direct_array_access]
 pub fn (s string) rsplit_nth(delim string, nth int) []string {
 	mut res := []string{}
@@ -1160,12 +1444,26 @@ pub fn (s string) rsplit_nth(delim string, nth int) []string {
 	defer { unsafe { res.flags.clear(.noslices) } }
 	match delim.len {
 		0 {
-			for i := s.len - 1; i >= 0; i-- {
+			// Collect the rune boundaries forward, then walk them back, so the
+			// `nth` remainder is the leading runes rather than a byte prefix.
+			mut starts := []int{cap: 8}
+			mut ends := []int{cap: 8}
+			mut i := 0
+			for i < s.len {
+				_, mut char_len := utf8_decode_rune(unsafe { &s.str[i] }, s.len - i)
+				if char_len < 1 {
+					char_len = 1
+				}
+				starts << i
+				ends << i + char_len
+				i += char_len
+			}
+			for j := ends.len - 1; j >= 0; j-- {
 				if nth > 0 && res.len == nth - 1 {
-					res << s[..i + 1]
+					res << s[..ends[j]]
 					break
 				}
-				res << s[i].ascii_str()
+				res << s[starts[j]..ends[j]]
 			}
 		}
 		1 {
@@ -1186,15 +1484,16 @@ pub fn (s string) rsplit_nth(delim string, nth int) []string {
 		}
 		else {
 			mut rbound := s.len
-			for i := s.len - 1; i >= 0; i-- {
-				is_delim := i - delim.len >= 0 && s[i - delim.len..i] == delim
-				if is_delim {
+			for i := s.len - delim.len; i >= 0; i-- {
+				if unsafe { s.substr_unsafe(i, i + delim.len) } == delim {
 					if nth > 0 && res.len == nth - 1 {
 						break
 					}
-					res << s[i..rbound]
-					i -= delim.len
+					res << s[i + delim.len..rbound]
 					rbound = i
+					// Step past the delimiter; the loop's own `i--`
+					// then lands on the next non-overlapping start.
+					i -= delim.len - 1
 				}
 			}
 			if nth < 1 || res.len < nth {
@@ -1258,14 +1557,13 @@ pub fn (s string) split_by_space() []string {
 
 // substr returns the string between index positions `start` and `end`.
 // Example: assert 'ABCD'.substr(1,3) == 'BC'
-@[direct_array_access]
+@[direct_array_access; inline]
 pub fn (s string) substr(start int, _end int) string {
 	// WARNNING: The is a temp solution for bootstrap!
 	end := if _end == max_i64 || _end == max_i32 { s.len } else { _end } // max_int
 	$if !no_bounds_checking {
 		if start > end || start > s.len || end > s.len || start < 0 || end < 0 {
-			panic('substr(' + impl_i64_to_string(start) + ', ' + impl_i64_to_string(end) +
-				') out of bounds (len=' + impl_i64_to_string(s.len) + ') s=' + s)
+			s.substr_panic(start, end)
 		}
 	}
 	len := end - start
@@ -1273,14 +1571,36 @@ pub fn (s string) substr(start int, _end int) string {
 		return s.clone()
 	}
 	mut res := string{
-		str: unsafe { malloc_noscan(len + 1) }
+		str: unsafe { malloc_string_buffer(len + 1) }
 		len: len
 	}
 	unsafe {
-		vmemcpy(res.str, s.str + start, len)
+		vmemcpy_unchecked(res.str, s.str + start, len)
 		res.str[len] = 0
 	}
 	return res
+}
+
+@[noinline; noreturn]
+fn (s string) substr_panic(start int, end int) {
+	panic('substr(' + impl_i64_to_string(start) + ', ' + impl_i64_to_string(end) +
+		') out of bounds (len=' + impl_i64_to_string(s.len) + ') s=' + s)
+}
+
+// substr_borrowed supplies the checked, non-owning view used by addressed ranges.
+@[inline]
+fn (s string) substr_borrowed(start int, _end int) string {
+	end := if _end == max_i64 || _end == max_i32 { s.len } else { _end }
+	$if !no_bounds_checking {
+		if start > end || start > s.len || end > s.len || start < 0 || end < 0 {
+			s.substr_panic(start, end)
+		}
+	}
+	return string{
+		str:    unsafe { s.str + start }
+		len:    end - start
+		is_lit: 1
+	}
 }
 
 // substr_unsafe works like substr(), but doesn't copy (allocate) the substring
@@ -1323,11 +1643,11 @@ pub fn (s string) substr_with_check(start int, _end int) !string {
 		return s.clone()
 	}
 	mut res := string{
-		str: unsafe { malloc_noscan(len + 1) }
+		str: unsafe { malloc_string_buffer(len + 1) }
 		len: len
 	}
 	unsafe {
-		vmemcpy(res.str, s.str + start, len)
+		vmemcpy_unchecked(res.str, s.str + start, len)
 		res.str[len] = 0
 	}
 	return res
@@ -1367,42 +1687,132 @@ pub fn (s string) substr_ni(_start int, _end int) string {
 
 	// string copy
 	mut res := string{
-		str: unsafe { malloc_noscan(len + 1) }
+		str: unsafe { malloc_string_buffer(len + 1) }
 		len: len
 	}
 	unsafe {
-		vmemcpy(res.str, s.str + start, len)
+		vmemcpy_unchecked(res.str, s.str + start, len)
 		res.str[len] = 0
 	}
 	return res
 }
 
 // index_ returns the position of the first character of the input string.
-// It will return `-1` if the input string can't be found.
-@[direct_array_access]
+// It will return `-1` if the input string can't be found, or `0` for an empty input string.
+@[direct_array_access; inline]
 pub fn (s string) index_(p string) int {
-	if p.len > s.len || p.len == 0 || u64(s.str) <= 0xFFFF || u64(p.str) <= 0xFFFF {
+	if p.len == 0 {
+		return 0
+	}
+	if p.len > s.len || is_null_page_ptr(s.str) || is_null_page_ptr(p.str) {
 		return -1
 	}
-	if p.len > 2 {
-		return s.index_kmp(p)
+	if p.len == 1 {
+		return string_index_byte(s.str, s.len, unsafe { p.str[0] })
 	}
-	mut i := 0
-	for i < s.len {
-		mut j := 0
-		for j < p.len && unsafe { s.str[i + j] == p.str[j] } {
-			j++
+	return s.index_multibyte(p)
+}
+
+@[direct_array_access]
+fn (s string) index_multibyte(p string) int {
+	if p.len > max_direct_index_needle_len {
+		return s.index_long(p)
+	}
+	if p.len == 2 {
+		return s.index_two_bytes(p)
+	}
+	// Short needles: scanning for the first byte and comparing the rest in place
+	// needs no prefix table, and costs at most p.len compares per position.
+	first := unsafe { p.str[0] }
+	last_start := s.len - p.len
+	for i := 0; i <= last_start; i++ {
+		if unsafe { s.str[i] } != first {
+			next := string_index_byte(unsafe { s.str + i + 1 }, last_start - i, first)
+			if next < 0 {
+				return -1
+			}
+			i += next + 1
 		}
-		if j == p.len {
+		// The first byte already matched; compare only the remaining bytes.
+		if string_bytes_equal(unsafe { s.str + i + 1 }, unsafe { p.str + 1 }, p.len - 1) {
 			return i
 		}
-		i++
 	}
 	return -1
 }
 
+@[direct_array_access]
+fn (s string) index_two_bytes(p string) int {
+	return string_index_pair(s.str, s.len, unsafe { p.str[0] }, unsafe { p.str[1] })
+}
+
+// Needles up to this length are searched directly; longer ones by index_long,
+// which stays linear in `s.len` whatever the needle.
+const max_direct_index_needle_len = 16
+
+// index_long finds a needle longer than max_direct_index_needle_len. It skips
+// with memchr to the positions where the rarest-looking byte of the needle
+// matches, and compares the needle there. Long needles usually start with a
+// space, a newline or a common letter, which would stop the skip every few
+// bytes. Once the compares cost more than the bytes they skipped, KMP finishes
+// the search, so a needle that matches almost everywhere stays linear.
+@[direct_array_access]
+fn (s string) index_long(p string) int {
+	mut anchor := 0
+	mut anchor_rank := string_search_byte_rank(unsafe { p.str[0] })
+	for k := 1; k < p.len && anchor_rank > 0; k++ {
+		rank := string_search_byte_rank(unsafe { p.str[k] })
+		if rank < anchor_rank {
+			anchor = k
+			anchor_rank = rank
+		}
+	}
+	anchor_byte := unsafe { p.str[anchor] }
+	last_start := s.len - p.len
+	mut start := 0
+	mut compared := 0
+	for start <= last_start {
+		// A match at `start` has the anchor byte at `start + anchor`.
+		next := string_index_byte(unsafe { s.str + start + anchor }, last_start - start + 1,
+			anchor_byte)
+		if next < 0 {
+			return -1
+		}
+		start += next
+		if string_bytes_equal(unsafe { s.str + start }, p.str, p.len) {
+			return start
+		}
+		compared += p.len
+		if compared > 2 * start + 4096 {
+			rest := unsafe { tos(s.str + start + 1, s.len - start - 1) }
+			i := rest.index_kmp(p)
+			return if i < 0 { -1 } else { start + 1 + i }
+		}
+		start++
+	}
+	return -1
+}
+
+// string_search_byte_rank orders bytes by how often they occur in text and
+// source code: 0 for the rare ones, 3 for whitespace.
+@[inline]
+fn string_search_byte_rank(c u8) int {
+	if c == ` ` || c == `\n` || c == `\t` || c == `\r` {
+		return 3
+	}
+	if c >= `a` && c <= `z` {
+		return 2
+	}
+	if c == `_` || c == `(` || c == `)` || c == `;` || c == `,` || c == `.` || c == `*`
+		|| c == `=` || c == `"` || c == `'` {
+		return 1
+	}
+	return 0
+}
+
 // index returns the position of the first character of the first occurrence of the `needle` string in `s`.
 // It will return `none` if the `needle` string can't be found in `s`.
+// An empty needle is found at position `0`, including in an empty `s`.
 pub fn (s string) index(p string) ?int {
 	idx := s.index_(p)
 	if idx == -1 {
@@ -1412,6 +1822,7 @@ pub fn (s string) index(p string) ?int {
 }
 
 // last_index returns the position of the first character of the *last* occurrence of the `needle` string in `s`.
+// An empty needle is found at position `s.len`, including in an empty `s`.
 @[inline]
 pub fn (s string) last_index(needle string) ?int {
 	idx := s.index_last_(needle)
@@ -1483,19 +1894,25 @@ pub fn (s string) index_any(chars string) int {
 // index_last_ returns the position of the last occurrence of the given string `p` in `s`.
 @[direct_array_access]
 fn (s string) index_last_(p string) int {
-	if p.len > s.len || p.len == 0 {
+	if p.len == 0 {
+		return s.len
+	}
+	if p.len > s.len {
 		return -1
 	}
-	mut i := s.len - p.len
-	for i >= 0 {
-		mut j := 0
-		for j < p.len && unsafe { s.str[i + j] == p.str[j] } {
-			j++
+	if p.len == 1 {
+		return s.last_index_u8(unsafe { p.str[0] })
+	}
+	mut end := s.len - p.len + 1
+	for end > 0 {
+		i := string_last_index_byte(s.str, end, unsafe { p.str[0] })
+		if i < 0 {
+			return -1
 		}
-		if j == p.len {
+		if string_bytes_equal(unsafe { s.str + i }, p.str, p.len) {
 			return i
 		}
-		i--
+		end = i
 	}
 	return -1
 }
@@ -1503,82 +1920,43 @@ fn (s string) index_last_(p string) int {
 // index_after returns the position of the input string, starting search from `start` position.
 @[direct_array_access]
 pub fn (s string) index_after(p string, start int) ?int {
-	if p.len > s.len {
+	i := s.index_after_(p, start)
+	if i < 0 {
 		return none
 	}
-	mut strt := start
-	if start < 0 {
-		strt = 0
-	}
-	if start >= s.len {
-		return none
-	}
-	mut i := strt
-	for i < s.len {
-		mut j := 0
-		mut ii := i
-		for j < p.len && unsafe { s.str[ii] == p.str[j] } {
-			j++
-			ii++
-		}
-		if j == p.len {
-			return i
-		}
-		i++
-	}
-	return none
+	return i
 }
 
 // index_after_ returns the position of the input string, starting search from `start` position.
 @[direct_array_access]
 pub fn (s string) index_after_(p string, start int) int {
-	if p.len > s.len {
-		return -1
-	}
 	mut strt := start
 	if start < 0 {
 		strt = 0
 	}
-	if start >= s.len {
+	if strt >= s.len {
 		return -1
 	}
-	mut i := strt
-	for i < s.len {
-		mut j := 0
-		mut ii := i
-		for j < p.len && unsafe { s.str[ii] == p.str[j] } {
-			j++
-			ii++
-		}
-		if j == p.len {
-			return i
-		}
-		i++
+	if p.len > s.len - strt {
+		return -1
 	}
-	return -1
+	// Borrow only the remaining bytes; the search never examines the backing tail.
+	remaining := unsafe { tos(s.str + strt, s.len - strt) }
+	i := remaining.index_(p)
+	return if i < 0 { -1 } else { strt + i }
 }
 
 // index_u8 returns the index of byte `c` if found in the string.
 // index_u8 returns -1 if the byte can not be found.
-@[direct_array_access]
+@[direct_array_access; inline]
 pub fn (s string) index_u8(c u8) int {
-	for i, b in s {
-		if b == c {
-			return i
-		}
-	}
-	return -1
+	return string_index_byte(s.str, s.len, c)
 }
 
 // last_index_u8 returns the index of the last occurrence of byte `c` if it was found in the string.
 @[direct_array_access; inline]
 pub fn (s string) last_index_u8(c u8) int {
-	for i := s.len - 1; i >= 0; i-- {
-		if s[i] == c {
-			return i
-		}
-	}
-	return -1
+	return string_last_index_byte(s.str, s.len, c)
 }
 
 // count returns the number of occurrences of `substr` in the string.
@@ -1620,17 +1998,14 @@ pub fn (s string) count(substr string) int {
 
 // contains_u8 returns `true` if the string contains the byte value `x`.
 // See also: [`string.index_u8`](#string.index_u8) , to get the index of the byte as well.
+@[inline]
 pub fn (s string) contains_u8(x u8) bool {
-	for c in s {
-		if x == c {
-			return true
-		}
-	}
-	return false
+	return string_contains_byte(s.str, s.len, x)
 }
 
 // contains returns `true` if the string contains `substr`.
 // See also: [`string.index`](#string.index)
+@[inline]
 pub fn (s string) contains(substr string) bool {
 	if substr.len == 0 {
 		return true
@@ -1682,25 +2057,21 @@ pub fn (s string) contains_any_substr(substrs []string) bool {
 }
 
 // starts_with returns `true` if the string starts with `p`.
-@[direct_array_access]
+@[direct_array_access; inline]
 pub fn (s string) starts_with(p string) bool {
-	if p.len > s.len || u64(s.str) <= 0xFFFF || u64(p.str) <= 0xFFFF {
+	if p.len > s.len || is_null_page_ptr(s.str) || is_null_page_ptr(p.str) {
 		return false
-	} else if unsafe { vmemcmp(s.str, p.str, p.len) == 0 } {
-		return true
 	}
-	return false
+	return string_content_equal(s.str, p.str, p.len)
 }
 
 // ends_with returns `true` if the string ends with `p`.
-@[direct_array_access]
+@[direct_array_access; inline]
 pub fn (s string) ends_with(p string) bool {
-	if p.len > s.len || u64(s.str) <= 0xFFFF || u64(p.str) <= 0xFFFF {
+	if p.len > s.len || is_null_page_ptr(s.str) || is_null_page_ptr(p.str) {
 		return false
-	} else if unsafe { vmemcmp(s.str + s.len - p.len, p.str, p.len) == 0 } {
-		return true
 	}
-	return false
+	return string_content_equal(unsafe { s.str + s.len - p.len }, p.str, p.len)
 }
 
 // to_lower_ascii returns the string in all lowercase characters.
@@ -1710,8 +2081,30 @@ pub fn (s string) ends_with(p string) bool {
 @[direct_array_access]
 pub fn (s string) to_lower_ascii() string {
 	unsafe {
-		mut b := malloc_noscan(s.len + 1)
-		for i in 0 .. s.len {
+		mut b := malloc_string_buffer(s.len + 1)
+		mut i := 0
+		$if @BACKEND == 'c' {
+			// The word loop needs an optimizing C compiler to pay off; tcc's
+			// per-byte code is slow enough that it wins there too.
+			$if prod || tinyc {
+				for ; i + 8 <= s.len; i += 8 {
+					mut w := u64(0)
+					vmemcpy(&w, s.str + i, 8)
+					if w & 0x8080808080808080 != 0 {
+						// The word tricks assume ASCII bytes; finish mixed data bytewise.
+						break
+					}
+					// For ASCII bytes the per-byte additions cannot carry into a
+					// neighbour: 0x80 marks each byte in 'A'..'Z'.
+					hi := (w + 0x3f3f3f3f3f3f3f3f) & 0x8080808080808080
+					lo := (w + 0x2525252525252525) & 0x8080808080808080
+					out := w + ((hi & ~lo) >> 2)
+					// b need not be 8-byte aligned (e.g. under -prealloc), so store via vmemcpy.
+					vmemcpy(b + i, &out, 8)
+				}
+			}
+		}
+		for ; i < s.len; i++ {
 			if s.str[i] >= `A` && s.str[i] <= `Z` {
 				b[i] = s.str[i] + 32
 			} else {
@@ -1721,6 +2114,25 @@ pub fn (s string) to_lower_ascii() string {
 		b[s.len] = 0
 		return tos(b, s.len)
 	}
+}
+
+// to_lower_ascii_eq reports whether `s.to_lower_ascii() == a` without allocating the lowered
+// string. Only `s` is lowered. The compiler lowers that comparison to this call.
+@[direct_array_access]
+fn (s string) to_lower_ascii_eq(a string) bool {
+	if s.len != a.len {
+		return false
+	}
+	for i in 0 .. s.len {
+		mut c := s[i]
+		if c >= `A` && c <= `Z` {
+			c += 32
+		}
+		if c != a[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // to_lower returns the string in all lowercase characters.
@@ -1737,20 +2149,25 @@ pub fn (s string) to_lower() string {
 	return runes.string()
 }
 
-// is_lower returns `true`, if all characters in the string are lowercase.
+// is_lower returns `true` if all ASCII letters in the string are lowercase,
+// and the string contains at least one lowercase ASCII letter.
 // It only works when the input is composed entirely from ASCII characters.
 // Example: assert 'hello developer'.is_lower() == true
 @[direct_array_access]
 pub fn (s string) is_lower() bool {
-	if s == '' || s[0].is_digit() {
+	if s == '' {
 		return false
 	}
+	mut has_lower := false
 	for i in 0 .. s.len {
 		if s[i] >= `A` && s[i] <= `Z` {
 			return false
 		}
+		if s[i] >= `a` && s[i] <= `z` {
+			has_lower = true
+		}
 	}
-	return true
+	return has_lower
 }
 
 // to_upper_ascii returns the string in all UPPERCASE characters.
@@ -1760,8 +2177,30 @@ pub fn (s string) is_lower() bool {
 @[direct_array_access]
 pub fn (s string) to_upper_ascii() string {
 	unsafe {
-		mut b := malloc_noscan(s.len + 1)
-		for i in 0 .. s.len {
+		mut b := malloc_string_buffer(s.len + 1)
+		mut i := 0
+		$if @BACKEND == 'c' {
+			// The word loop needs an optimizing C compiler to pay off; tcc's
+			// per-byte code is slow enough that it wins there too.
+			$if prod || tinyc {
+				for ; i + 8 <= s.len; i += 8 {
+					mut w := u64(0)
+					vmemcpy(&w, s.str + i, 8)
+					if w & 0x8080808080808080 != 0 {
+						// The word tricks assume ASCII bytes; finish mixed data bytewise.
+						break
+					}
+					// For ASCII bytes the per-byte additions cannot carry into a
+					// neighbour: 0x80 marks each byte in 'a'..'z'.
+					hi := (w + 0x1f1f1f1f1f1f1f1f) & 0x8080808080808080
+					lo := (w + 0x0505050505050505) & 0x8080808080808080
+					out := w - ((hi & ~lo) >> 2)
+					// b need not be 8-byte aligned (e.g. under -prealloc), so store via vmemcpy.
+					vmemcpy(b + i, &out, 8)
+				}
+			}
+		}
+		for ; i < s.len; i++ {
 			if s.str[i] >= `a` && s.str[i] <= `z` {
 				b[i] = s.str[i] - 32
 			} else {
@@ -1790,7 +2229,7 @@ pub fn (s string) to_upper() string {
 // is_upper returns `true` if all ASCII letters in the string are uppercase,
 // and the string contains at least one uppercase ASCII letter.
 // It only works when the input is composed entirely from ASCII characters.
-// See also: [`byte.is_capital`](#byte.is_capital)
+// See also: [`u8.is_capital`](#u8.is_capital)
 // Example: assert 'HELLO V'.is_upper() == true
 @[direct_array_access]
 pub fn (s string) is_upper() bool {
@@ -1888,23 +2327,29 @@ pub fn (s string) title() string {
 	return title
 }
 
-// is_title returns true if all words of the string are capitalized.
+// is_title returns true if the string has at least one word and all words are capitalized.
+// Words are separated by one or more spaces, as in the output of `title`.
 // Example: assert 'Hello V Developer'.is_title() == true
 pub fn (s string) is_title() bool {
 	words := s.split(' ')
+	mut has_word := false
 	for word in words {
+		if word == '' {
+			continue
+		}
 		if !word.is_capital() {
 			return false
 		}
+		has_word = true
 	}
-	return true
+	return has_word
 }
 
 // find_between returns the string found between `start` string and `end` string.
 // Example: assert 'hey [man] how you doin'.find_between('[', ']') == 'man'
 pub fn (s string) find_between(start string, end string) string {
 	start_pos := s.index_(start)
-	if start_pos == -1 {
+	if start_pos == -1 || start.len == 0 {
 		return ''
 	}
 	// First get everything to the right of 'start'
@@ -1923,6 +2368,25 @@ pub fn (s string) trim_space() string {
 	return s.trim(' \n\t\v\f\r')
 }
 
+// trim_space_eq reports whether `s.trim_space() == a` without allocating the trimmed string.
+// The compiler lowers that comparison to this call.
+@[direct_array_access]
+fn (s string) trim_space_eq(a string) bool {
+	mut start := 0
+	mut end := s.len
+	// `\t`, `\n`, `\v`, `\f` and `\r` are the consecutive bytes 9 to 13.
+	for start < end && (s[start] == ` ` || (s[start] >= `\t` && s[start] <= `\r`)) {
+		start++
+	}
+	for end > start && (s[end - 1] == ` ` || (s[end - 1] >= `\t` && s[end - 1] <= `\r`)) {
+		end--
+	}
+	if end - start != a.len {
+		return false
+	}
+	return a.len == 0 || unsafe { vmemcmp(s.str + start, a.str, a.len) } == 0
+}
+
 // trim_space_left strips any of ` `, `\n`, `\t`, `\v`, `\f`, `\r` from the start of the string.
 // Example: assert ' Hello V '.trim_space_left() == 'Hello V '
 @[inline]
@@ -1938,6 +2402,7 @@ pub fn (s string) trim_space_right() string {
 }
 
 // trim strips any of the characters given in `cutset` from the start and end of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert ' ffHello V ffff'.trim(' f') == 'Hello V'
 pub fn (s string) trim(cutset string) string {
 	if s == '' || cutset == '' {
@@ -1957,7 +2422,7 @@ pub fn (s string) trim_indexes(cutset string) (int, int) {
 	mut pos_left := 0
 	mut pos_right := s.len - 1
 	mut cs_match := true
-	for pos_left <= s.len && pos_right >= -1 && cs_match {
+	for pos_left < s.len && pos_right >= 0 && cs_match {
 		cs_match = false
 		for cs in cutset {
 			if s[pos_left] == cs {
@@ -1991,7 +2456,7 @@ fn (s string) trim_chars(cutset string, mode TrimMode) string {
 	mut pos_left := 0
 	mut pos_right := s.len - 1
 	mut cs_match := true
-	for pos_left <= s.len && pos_right >= -1 && cs_match {
+	for pos_left < s.len && pos_right >= 0 && cs_match {
 		cs_match = false
 		if mode in [.trim_left, .trim_both] {
 			for cs in cutset {
@@ -2020,12 +2485,21 @@ fn (s string) trim_chars(cutset string, mode TrimMode) string {
 
 @[direct_array_access]
 fn (s string) trim_runes(cutset string, mode TrimMode) string {
-	s_runes := s.runes()
+	// Decode like `runes()`, but keep where each rune starts, so the result can be cut
+	// from `s` itself: rebuilding it from runes would turn invalid UTF-8 into U+FFFD.
+	mut s_runes := []rune{cap: s.len}
+	mut starts := []int{cap: s.len}
+	for i := 0; i < s.len; {
+		r, char_len := utf8_decode_rune(unsafe { &s.str[i] }, s.len - i)
+		s_runes << r
+		starts << i
+		i += if char_len > 0 { char_len } else { 1 }
+	}
 	cs_runes := cutset.runes()
 	mut pos_left := 0
 	mut pos_right := s_runes.len - 1
 	mut cs_match := true
-	for pos_left <= s_runes.len && pos_right >= -1 && cs_match {
+	for pos_left < s_runes.len && pos_right >= 0 && cs_match {
 		cs_match = false
 		if mode in [.trim_left, .trim_both] {
 			for cs in cs_runes {
@@ -2049,10 +2523,12 @@ fn (s string) trim_runes(cutset string, mode TrimMode) string {
 			return ''
 		}
 	}
-	return s_runes[pos_left..pos_right + 1].string()
+	end := if pos_right + 1 < starts.len { starts[pos_right + 1] } else { s.len }
+	return s.substr(starts[pos_left], end)
 }
 
 // trim_left strips any of the characters given in `cutset` from the left of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert 'd Hello V developer'.trim_left(' d') == 'Hello V developer'
 @[direct_array_access]
 pub fn (s string) trim_left(cutset string) string {
@@ -2067,6 +2543,7 @@ pub fn (s string) trim_left(cutset string) string {
 }
 
 // trim_right strips any of the characters given in `cutset` from the right of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert ' Hello V d'.trim_right(' d') == ' Hello V'
 @[direct_array_access]
 pub fn (s string) trim_right(cutset string) string {
@@ -2166,11 +2643,18 @@ pub fn (s string) str() string {
 
 // at returns the byte at index `idx`.
 // Example: assert 'ABC'.at(1) == u8(`B`)
+@[markused]
 fn (s string) at(idx int) u8 {
 	$if !no_bounds_checking {
 		if idx < 0 || idx >= s.len {
 			panic_n2('string index out of range(idx,s.len):', idx, s.len)
 		}
+	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
 	}
 	return unsafe { s.str[idx] }
 }
@@ -2182,6 +2666,12 @@ fn (s string) at_i64(idx i64) u8 {
 			panic_n2('string index out of range(idx,s.len):', idx, s.len)
 		}
 	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
+	}
 	return unsafe { s.str[int(idx)] }
 }
 
@@ -2192,6 +2682,12 @@ fn (s string) at_u64(idx u64) u8 {
 			panic('string index out of range(idx,s.len): ' + idx.str() + ', ' +
 				impl_i64_to_string(s.len))
 		}
+	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, idx, 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
 	}
 	return unsafe { s.str[int(idx)] }
 }
@@ -2207,34 +2703,54 @@ fn (s string) at_with_check(idx int) ?u8 {
 	if idx < 0 || idx >= s.len {
 		return none
 	}
+	$if checked_unsafe ? {
+		mut result := u8(0)
+		addr := cu_checked_offset(s.str, u64(idx), 1, false)
+		unsafe { vmemcpy(&result, addr, 1) }
+		return result
+	}
 	unsafe {
 		return s.str[idx]
 	}
 }
 
-@[markused]
-fn (s string) at_with_check_i64(idx i64) ?u8 {
-	if idx < 0 || idx >= i64(s.len) {
-		return none
+$if !v3_backend ? {
+	@[markused]
+	fn (s string) at_with_check_i64(idx i64) ?u8 {
+		if idx < 0 || idx >= i64(s.len) {
+			return none
+		}
+		$if checked_unsafe ? {
+			mut result := u8(0)
+			addr := cu_checked_offset(s.str, u64(idx), 1, false)
+			unsafe { vmemcpy(&result, addr, 1) }
+			return result
+		}
+		unsafe {
+			return s.str[int(idx)]
+		}
 	}
-	unsafe {
-		return s.str[int(idx)]
-	}
-}
 
-@[markused]
-fn (s string) at_with_check_u64(idx u64) ?u8 {
-	if idx >= u64(s.len) {
-		return none
+	@[markused]
+	fn (s string) at_with_check_u64(idx u64) ?u8 {
+		if idx >= u64(s.len) {
+			return none
+		}
+		$if checked_unsafe ? {
+			mut result := u8(0)
+			addr := cu_checked_offset(s.str, idx, 1, false)
+			unsafe { vmemcpy(&result, addr, 1) }
+			return result
+		}
+		unsafe {
+			return s.str[int(idx)]
+		}
 	}
-	unsafe {
-		return s.str[int(idx)]
-	}
-}
 
-@[markused]
-fn (s string) at_with_check_ni(idx int) ?u8 {
-	return s.at_with_check(v_ni_index(idx, s.len))
+	@[markused]
+	fn (s string) at_with_check_ni(idx int) ?u8 {
+		return s.at_with_check(v_ni_index(idx, s.len))
+	}
 }
 
 // Check if a string is an octal value. Returns 'true' if it is, or 'false' if it is not
@@ -2260,7 +2776,7 @@ pub fn (str string) is_oct() bool {
 		return false
 	}
 
-	if i < str.len && str[i] == `o` {
+	if i < str.len && (str[i] == `o` || str[i] == `O`) {
 		i++
 	} else {
 		return false
@@ -2303,7 +2819,7 @@ pub fn (str string) is_bin() bool {
 		return false
 	}
 
-	if i < str.len && str[i] == `b` {
+	if i < str.len && (str[i] == `b` || str[i] == `B`) {
 		i++
 	} else {
 		return false
@@ -2346,7 +2862,7 @@ pub fn (str string) is_hex() bool {
 		return false
 	}
 
-	if i < str.len && str[i] == `x` {
+	if i < str.len && (str[i] == `x` || str[i] == `X`) {
 		i++
 	} else {
 		return false
@@ -2455,7 +2971,7 @@ pub fn (c u8) is_alnum() bool {
 @[manualfree; unsafe]
 pub fn (s &string) free() {
 	$if prealloc {
-		return
+		if !prealloc_heap_active() { return }
 	}
 	if s.is_lit == -98761234 {
 		double_free_msg := unsafe { &u8(c'double string.free() detected\n') }
@@ -2486,7 +3002,7 @@ pub fn (s &string) free() {
 // TODO: deprecate and remove either .before or .all_before
 pub fn (s string) before(sub string) string {
 	pos := s.index_(sub)
-	if pos == -1 {
+	if pos == -1 || sub.len == 0 {
 		return s.clone()
 	}
 	return s[..pos]
@@ -2499,7 +3015,7 @@ pub fn (s string) before(sub string) string {
 pub fn (s string) all_before(sub string) string {
 	// TODO: remove dup method
 	pos := s.index_(sub)
-	if pos == -1 {
+	if pos == -1 || sub.len == 0 {
 		return s.clone()
 	}
 	return s[..pos]
@@ -2511,7 +3027,7 @@ pub fn (s string) all_before(sub string) string {
 // Example: assert 'abcd'.all_before_last('.') == 'abcd'
 pub fn (s string) all_before_last(sub string) string {
 	pos := s.index_last_(sub)
-	if pos == -1 {
+	if pos == -1 || sub.len == 0 {
 		return s.clone()
 	}
 	return s[..pos]
@@ -2523,7 +3039,7 @@ pub fn (s string) all_before_last(sub string) string {
 // Example: assert 'abcd'.all_after('z') == 'abcd'
 pub fn (s string) all_after(sub string) string {
 	pos := s.index_(sub)
-	if pos == -1 {
+	if pos == -1 || sub.len == 0 {
 		return s.clone()
 	}
 	return s[pos + sub.len..]
@@ -2535,7 +3051,7 @@ pub fn (s string) all_after(sub string) string {
 // Example: assert 'abcd'.all_after_last('z') == 'abcd'
 pub fn (s string) all_after_last(sub string) string {
 	pos := s.index_last_(sub)
-	if pos == -1 {
+	if pos == -1 || sub.len == 0 {
 		return s.clone()
 	}
 	return s[pos + sub.len..]
@@ -2547,7 +3063,7 @@ pub fn (s string) all_after_last(sub string) string {
 // Example: assert 'abcd'.all_after_first('z') == 'abcd'
 pub fn (s string) all_after_first(sub string) string {
 	pos := s.index_(sub)
-	if pos == -1 {
+	if pos == -1 || sub.len == 0 {
 		return s.clone()
 	}
 	return s[pos + sub.len..]
@@ -2568,13 +3084,7 @@ pub fn (s string) after(sub string) string {
 // Example: assert '23:34:45.234'.after_char(`:`) == '34:45.234'
 // Example: assert 'abcd'.after_char(`:`) == 'abcd'
 pub fn (s string) after_char(sub u8) string {
-	mut pos := -1
-	for i, c in s {
-		if c == sub {
-			pos = i
-			break
-		}
-	}
+	pos := s.index_u8(sub)
 	if pos == -1 {
 		return s.clone()
 	}
@@ -2594,7 +3104,7 @@ pub fn (a []string) join(sep string) string {
 	len -= sep.len
 	// Allocate enough memory
 	mut res := string{
-		str: unsafe { malloc_noscan(len + 1) }
+		str: unsafe { malloc_string_buffer(len + 1) }
 		len: len
 	}
 	mut idx := 0
@@ -2631,7 +3141,7 @@ pub fn (s string) reverse() string {
 		return s.clone()
 	}
 	mut res := string{
-		str: unsafe { malloc_noscan(s.len + 1) }
+		str: unsafe { malloc_string_buffer(s.len + 1) }
 		len: s.len
 	}
 	for i := s.len - 1; i >= 0; i-- {
@@ -2646,9 +3156,13 @@ pub fn (s string) reverse() string {
 }
 
 // limit returns a portion of the string, starting at `0` and extending for a given number of characters afterward.
+// A non-positive limit returns an empty string.
 // 'hello'.limit(2) => 'he'
 // 'hi'.limit(10) => 'hi'
 pub fn (s string) limit(max int) string {
+	if max <= 0 {
+		return ''
+	}
 	u := s.runes()
 	if u.len <= max {
 		return s.clone()
@@ -2657,6 +3171,7 @@ pub fn (s string) limit(max int) string {
 }
 
 // hash returns an integer hash of the string.
+@[ignore_overflow]
 pub fn (s string) hash() int {
 	mut h := u32(0)
 	if h == 0 && s.len > 0 {
@@ -2672,8 +3187,13 @@ pub fn (s string) bytes() []u8 {
 	if s.len == 0 {
 		return []
 	}
-	mut buf := []u8{len: s.len}
-	unsafe { vmemcpy(buf.data, s.str, s.len) }
+	// Every byte is copied over below, so allocate without zeroing (`len: 0, cap: n` takes
+	// the uninitialized path), then expose the copied bytes.
+	mut buf := []u8{cap: s.len}
+	unsafe {
+		vmemcpy(buf.data, s.str, s.len)
+		buf.len = s.len
+	}
 	return buf
 }
 
@@ -2685,7 +3205,7 @@ pub fn (s string) repeat(count int) string {
 	} else if count == 1 {
 		return s.clone()
 	}
-	mut ret := unsafe { malloc_noscan(s.len * count + 1) }
+	mut ret := unsafe { malloc_string_buffer(s.len * count + 1) }
 	for i in 0 .. count {
 		unsafe {
 			vmemcpy(ret + i * s.len, s.str, s.len)
@@ -2756,7 +3276,9 @@ pub fn (s string) strip_margin() string {
 	return s.strip_margin_custom(`|`)
 }
 
-// strip_margin_custom does the same as `strip_margin` but will use `del` as delimiter instead of `|`
+// strip_margin_custom does the same as `strip_margin` but will use `del` as delimiter instead of `|`.
+// The first line also drops its prefix through the delimiter, when present.
+// A trailing region without a delimiter is retained, except for its final whitespace-only lines.
 @[direct_array_access]
 pub fn (s string) strip_margin_custom(del u8) string {
 	mut sep := del
@@ -2767,9 +3289,21 @@ pub fn (s string) strip_margin_custom(del u8) string {
 	}
 	// don't know how much space the resulting string will be, but the max it
 	// can be is this big
-	mut ret := unsafe { malloc_noscan(s.len + 1) }
+	mut ret := unsafe { malloc_string_buffer(s.len + 1) }
 	mut count := 0
-	for i := 0; i < s.len; i++ {
+	mut exhausted := false
+	mut tail_content_end := s.len - 1
+	// The first line drops everything up to its delimiter like every other
+	// line does; without one it is kept whole.
+	mut start := 0
+	mut j := 0
+	for j < s.len && s[j] != sep && s[j] != 10 && s[j] != 13 {
+		j++
+	}
+	if j < s.len && s[j] == sep {
+		start = j + 1
+	}
+	for i := start; i < s.len; i++ {
 		if s[i] in [10, 13] {
 			unsafe {
 				ret[count] = s[i]
@@ -2783,11 +3317,24 @@ pub fn (s string) strip_margin_custom(del u8) string {
 				count++
 				i++
 			}
-			for s[i] != sep {
-				i++
-				if i >= s.len {
-					break
+			if !exhausted {
+				mut j := i + 1
+				for j < s.len && s[j] != sep {
+					j++
 				}
+				if j < s.len {
+					// Keep the established removal of lines before the next delimiter.
+					i = j
+					continue
+				}
+				// Search the unmarked tail only once, even when it contains many lines.
+				exhausted = true
+				for tail_content_end > i && s[tail_content_end] in [u8(9), 10, 13, 32] {
+					tail_content_end--
+				}
+			}
+			if i >= tail_content_end {
+				i = s.len
 			}
 		} else {
 			unsafe {
@@ -2885,13 +3432,27 @@ pub fn (s string) is_blank() bool {
 	if s.len == 0 {
 		return true
 	}
-
-	for c in s {
-		if !c.is_space() {
+	mut i := 0
+	$if @BACKEND == 'c' {
+		// The word loop needs an optimizing C compiler to pay off; tcc's
+		// per-byte code is slow enough that it wins there too.
+		$if prod || tinyc {
+			space_word := u64(0x2020202020202020)
+			// A word of spaces is the common case (indentation and padding).
+			for ; i + 8 <= s.len; i += 8 {
+				mut w := u64(0)
+				unsafe { vmemcpy(&w, s.str + i, 8) }
+				if w != space_word {
+					break
+				}
+			}
+		}
+	}
+	for ; i < s.len; i++ {
+		if !s[i].is_space() {
 			return false
 		}
 	}
-
 	return true
 }
 
@@ -2990,6 +3551,34 @@ pub fn (name string) match_glob(pattern string) bool {
 // is_ascii returns true if all characters belong to the US-ASCII set ([` `..`~`])
 @[direct_array_access; inline]
 pub fn (s string) is_ascii() bool {
+	$if @BACKEND == 'c' {
+		// The word loop needs an optimizing C compiler to pay off; tcc's
+		// per-byte code is slow enough that it wins there too.
+		$if prod || tinyc {
+			hi := u64(0x8080808080808080)
+			mut i := 0
+			for ; i + 8 <= s.len; i += 8 {
+				mut w := u64(0)
+				unsafe { vmemcpy(&w, s.str + i, 8) }
+				if w & hi != 0 {
+					return false
+				}
+				// For ASCII bytes no addition carries: 0x80 marks bytes >= ' '
+				// and bytes > '~' respectively.
+				from_space := (w + 0x6060606060606060) & hi
+				after_tilde := (w + 0x0101010101010101) & hi
+				if (from_space & ~after_tilde) != hi {
+					return false
+				}
+			}
+			for ; i < s.len; i++ {
+				if s[i] < u8(` `) || s[i] > u8(`~`) {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	for i := 0; i < s.len; i++ {
 		if s[i] < u8(` `) || s[i] > u8(`~`) {
 			return false
@@ -3031,7 +3620,7 @@ pub fn (s string) camel_to_snake() string {
 	if s.len == 1 {
 		return s.to_lower_ascii()
 	}
-	mut b := unsafe { malloc_noscan(2 * s.len + 1) }
+	mut b := unsafe { malloc_string_buffer(2 * s.len + 1) }
 	// Rather than checking whether the iterator variable is > 1 inside the loop,
 	// handle the first two chars separately to reduce load.
 	mut pos := 2
@@ -3121,11 +3710,11 @@ pub fn (s string) snake_to_camel() string {
 		return ''
 	}
 	if s.len == 1 {
-		return s
+		return s.clone()
 	}
 	mut need_upper := true
 	mut upper_c := `_`
-	mut b := unsafe { malloc_noscan(s.len + 1) }
+	mut b := unsafe { malloc_string_buffer(s.len + 1) }
 	mut i := 0
 	for c in s {
 		upper_c = if c >= `a` && c <= `z` { c - 32 } else { c }
@@ -3196,7 +3785,7 @@ pub fn (s string) hex() string {
 
 @[unsafe]
 fn data_to_hex_string(data &u8, len int) string {
-	mut hex := malloc_noscan(u64(len) * 2 + 1)
+	mut hex := malloc_string_buffer(u64(len) * 2 + 1)
 	mut dst := 0
 	for c in 0 .. len {
 		b := data[c]
@@ -3235,4 +3824,36 @@ pub fn (mut ri RunesIterator) next() ?rune {
 	r, char_len := utf8_decode_rune(unsafe { &ri.s.str[ri.i] }, ri.s.len - ri.i)
 	ri.i += if char_len > 0 { char_len } else { 1 }
 	return r
+}
+
+// rpad pads right side of the string using the value * times supplied
+@[inline]
+pub fn (s string) rpad(value string, times int) string {
+	if times <= 0 { return s.clone() }
+	return s + value.repeat(times)
+}
+
+// lpad pads left side of the string using the value * times supplied
+@[inline]
+pub fn (s string) lpad(value string, times int) string {
+	if times <= 0 { return s.clone() }
+	return value.repeat(times) + s
+}
+
+// rfill fills the right side of the string with the rune till max_len
+@[inline]
+pub fn (s string) rfill(value rune, max_len int) string {
+	if max_len <= 0 { return s.clone() }
+	len := s.runes().len
+	if len >= max_len { return s.clone() }
+	return s + value.str().repeat(max_len - len)
+}
+
+// lfill fills the left side of the string with the rune till max_len
+@[inline]
+pub fn (s string) lfill(value rune, max_len int) string {
+	if max_len <= 0 { return s.clone() }
+	len := s.runes().len
+	if len >= max_len { return s.clone() }
+	return value.str().repeat(max_len - len) + s
 }

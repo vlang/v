@@ -17,6 +17,7 @@ $if $pkgconfig('sqlite3') {
 } $else $if darwin {
 	// macOS ships libsqlite3, so do not require a separately downloaded amalgamation.
 	#flag darwin -lsqlite3
+	#include "sqlite3.h"
 } $else {
 	#flag -I@VEXEROOT/thirdparty/sqlite
 	#include "sqlite3.h" # The SQLite header file is missing. Please run vlib/db/sqlite/install_thirdparty_sqlite.vsh to download an SQLite amalgamation.
@@ -48,6 +49,10 @@ pub const sqlite_open_subjournal = 0x00002000
 pub const sqlite_open_super_journal = 0x00004000
 pub const sqlite_open_wal = 0x00080000
 
+pub const sqlite_deserialize_freeonclose = 0x01
+pub const sqlite_deserialize_resizeable = 0x02
+pub const sqlite_deserialize_readonly = 0x04
+
 pub enum SyncMode {
 	off
 	normal
@@ -66,6 +71,7 @@ pub enum JournalMode {
 	truncate
 	persist
 	memory
+	wal
 }
 
 pub struct C.sqlite3 {
@@ -76,8 +82,8 @@ pub struct C.sqlite3_stmt {
 
 @[heap]
 pub struct Stmt {
-	stmt &C.sqlite3_stmt = unsafe { nil }
-	db   &DB             = unsafe { nil }
+	stmt &C.sqlite3_stmt = nil
+	db   &DB             = nil
 }
 
 struct SQLError {
@@ -90,7 +96,7 @@ pub struct DB {
 pub mut:
 	is_open bool
 mut:
-	conn &C.sqlite3 = unsafe { nil }
+	conn &C.sqlite3 = nil
 }
 
 // str returns a text representation of the DB
@@ -188,11 +194,19 @@ fn C.sqlite3_errmsg(&C.sqlite3) &char
 
 fn C.sqlite3_free(voidptr)
 
+fn C.sqlite3_malloc64(i64) voidptr
+
+fn C.sqlite3_serialize(&C.sqlite3, &char, &i64, u32) &u8
+
+fn C.sqlite3_deserialize(&C.sqlite3, &char, &u8, i64, i64, u32) i32
+
 fn C.sqlite3_changes(&C.sqlite3) i32
+
+fn C.sqlite3_get_autocommit(&C.sqlite3) i32
 
 // connect Opens the connection with a database.
 pub fn connect(path string) !DB {
-	db := &C.sqlite3(unsafe { nil })
+	db := &C.sqlite3(nil)
 	path_cstr := sqlite_cstring(path)
 	defer {
 		unsafe { free(path_cstr) }
@@ -208,6 +222,92 @@ pub fn connect(path string) !DB {
 		conn:    db
 		is_open: true
 	}
+}
+
+// connect_from_bytes opens a database from a byte image previously produced
+// by to_bytes (or any other SQLite database file image), without needing a
+// file. The bytes are copied into SQLite-owned memory, which SQLite frees
+// when the database is closed, so `data` need not outlive this call and the
+// result is a regular writable in-memory database. Call outside a transaction.
+pub fn connect_from_bytes(data []u8) !DB {
+	if data.len < 16 || data[..16].bytestr() != 'SQLite format 3\x00' {
+		return &SQLError{
+			msg:  'sqlite: not a SQLite database image'
+			code: int(Result.notadb)
+		}
+	}
+	mut db := connect(':memory:')!
+	// The buffer must come from SQLite's own allocator: FREEONCLOSE makes
+	// SQLite free it, and RESIZEABLE may realloc it. The 20 trailing bytes
+	// are the slack sqlite3_deserialize asks for on malformed input.
+	buf_ptr := C.sqlite3_malloc64(i64(data.len + 20))
+	if buf_ptr == nil {
+		db.close() or {}
+		return &SQLError{
+			msg:  'sqlite: out of memory deserializing database image'
+			code: sqlite_error
+		}
+	}
+	unsafe {
+		vmemcpy(buf_ptr, data.data, data.len)
+	}
+	mut buf := unsafe { (&u8(buf_ptr)).vbytes(data.len + 20) }
+	if buf.len >= 20 {
+		// A WAL-mode image cannot be used as-is after deserializing; marking
+		// the copy rollback-journal makes it readable and writable again.
+		buf[18] = 1
+		buf[19] = 1
+	}
+	code := C.sqlite3_deserialize(db.conn, 0, &u8(buf_ptr), i64(data.len), i64(data.len + 20),
+		sqlite_deserialize_freeonclose | sqlite_deserialize_resizeable)
+	if code != 0 {
+		// With FREEONCLOSE, SQLite has already freed `buf_ptr`, including on
+		// failure, so it must not be freed again here.
+		msg := unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
+		db.close() or {}
+		return &SQLError{
+			msg:  msg
+			code: code
+		}
+	}
+	return db
+}
+
+// to_bytes serializes the main database to a detached byte image that
+// connect_from_bytes can reopen, without writing a file. The result is a
+// copy the caller owns; call outside a transaction.
+pub fn (db &DB) to_bytes() ![]u8 {
+	if !db.is_open {
+		return &SQLError{
+			msg:  'sqlite: database is not open'
+			code: sqlite_error
+		}
+	}
+	mut size := i64(0)
+	ptr := C.sqlite3_serialize(db.conn, 0, &size, 0)
+	if ptr == nil {
+		return &SQLError{
+			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
+			code: sqlite_error
+		}
+	}
+	defer {
+		C.sqlite3_free(ptr)
+	}
+	if size == 0 {
+		return []u8{}
+	}
+	if size < 0 || size > i64(max_int) {
+		return &SQLError{
+			msg:  'sqlite: serialized database image is too large'
+			code: sqlite_error
+		}
+	}
+	mut out := []u8{len: int(size)}
+	unsafe {
+		vmemcpy(out.data, ptr, int(size))
+	}
+	return out
 }
 
 // close Closes the DB.
@@ -247,12 +347,13 @@ pub fn (db &DB) get_affected_rows_count() int {
 	return C.sqlite3_changes(db.conn)
 }
 
-// q_int returns a single integer value, from the first column of the result of executing `query`, or an error on failure
+// q_int returns a single integer value, from the first column of the result of executing `query`, or an error on failure.
+// Integer results are read using the width of `int`.
 pub fn (db &DB) q_int(query string) !int {
 	$if trace_sqlite ? {
 		eprintln('> q_int query: "${query}"')
 	}
-	stmt := &C.sqlite3_stmt(unsafe { nil })
+	stmt := &C.sqlite3_stmt(nil)
 	pres := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	if pres != sqlite_ok {
 		return db.error_message(pres, query)
@@ -264,8 +365,11 @@ pub fn (db &DB) q_int(query string) !int {
 	if code != sqlite_row {
 		return db.error_message(code, query)
 	}
-	res := C.sqlite3_column_int(stmt, 0)
-	return res
+	$if new_int ?&& x64 {
+		return int(C.sqlite3_column_int64(stmt, 0))
+	} $else {
+		return C.sqlite3_column_int(stmt, 0)
+	}
 }
 
 // q_string returns a single string value, from the first column of the result of executing `query`, or an error on failure
@@ -273,7 +377,7 @@ pub fn (db &DB) q_string(query string) !string {
 	$if trace_sqlite ? {
 		eprintln('> q_string query: "${query}"')
 	}
-	stmt := &C.sqlite3_stmt(unsafe { nil })
+	stmt := &C.sqlite3_stmt(nil)
 	pres := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	if pres != sqlite_ok {
 		return db.error_message(pres, query)
@@ -285,8 +389,8 @@ pub fn (db &DB) q_string(query string) !string {
 	if code != sqlite_row {
 		return db.error_message(code, query)
 	}
-	val := unsafe { &u8(C.sqlite3_column_text(stmt, 0)) }
-	return if val != &u8(unsafe { nil }) { unsafe { tos_clone(val) } } else { '' }
+	val := &u8(C.sqlite3_column_text(stmt, 0))
+	return if val != &u8(nil) { unsafe { tos_clone(val) } } else { '' }
 }
 
 // exec_map executes the query on the given `db`, and returns an array of maps of strings, or an error on failure
@@ -294,7 +398,7 @@ pub fn (db &DB) exec_map(query string) ![]map[string]string {
 	$if trace_sqlite ? {
 		eprintln('> exec_map query: "${query}"')
 	}
-	stmt := &C.sqlite3_stmt(unsafe { nil })
+	stmt := &C.sqlite3_stmt(nil)
 	mut code := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	if code != sqlite_ok {
 		return db.error_message(code, query)
@@ -302,11 +406,15 @@ pub fn (db &DB) exec_map(query string) ![]map[string]string {
 	defer {
 		C.sqlite3_finalize(stmt)
 	}
+	if stmt == nil {
+		// an empty or comment-only query compiles to no statement, and stepping it is a misuse
+		return []map[string]string{}
+	}
 	nr_cols := C.sqlite3_column_count(stmt)
 	mut col_names := []string{cap: nr_cols}
 	for i in 0 .. nr_cols {
-		col_char := unsafe { &u8(C.sqlite3_column_name(stmt, i)) }
-		col_names << if col_char != unsafe { nil } { unsafe { tos_clone(col_char) } } else { '' }
+		col_char := &u8(C.sqlite3_column_name(stmt, i))
+		col_names << if col_char != nil { unsafe { tos_clone(col_char) } } else { '' }
 	}
 	mut res := 0
 	mut rows := []map[string]string{}
@@ -317,10 +425,13 @@ pub fn (db &DB) exec_map(query string) ![]map[string]string {
 		}
 		mut row := map[string]string{}
 		for i in 0 .. nr_cols {
-			val := unsafe { &u8(C.sqlite3_column_text(stmt, i)) }
-			row[col_names[i]] = if val != unsafe { nil } { unsafe { tos_clone(val) } } else { '' }
+			val := &u8(C.sqlite3_column_text(stmt, i))
+			row[col_names[i]] = if val != nil { unsafe { tos_clone(val) } } else { '' }
 		}
 		rows << row
+	}
+	if is_error(res) {
+		return db.error_message(res, query)
 	}
 	return rows
 }
@@ -332,7 +443,7 @@ pub fn (db &DB) exec(query string) ![]Row {
 	$if trace_sqlite ? {
 		eprintln('> exec query: "${query}"')
 	}
-	stmt := &C.sqlite3_stmt(unsafe { nil })
+	stmt := &C.sqlite3_stmt(nil)
 	mut code := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	if code != sqlite_ok {
 		return db.error_message(code, query)
@@ -340,11 +451,15 @@ pub fn (db &DB) exec(query string) ![]Row {
 	defer {
 		C.sqlite3_finalize(stmt)
 	}
+	if stmt == nil {
+		// an empty or comment-only query compiles to no statement, and stepping it is a misuse
+		return []Row{}
+	}
 	nr_cols := C.sqlite3_column_count(stmt)
 	mut col_names := []string{cap: nr_cols}
 	for i in 0 .. nr_cols {
-		col_char := unsafe { &u8(C.sqlite3_column_name(stmt, i)) }
-		col_names << if col_char != unsafe { nil } { unsafe { tos_clone(col_char) } } else { '' }
+		col_char := &u8(C.sqlite3_column_name(stmt, i))
+		col_names << if col_char != nil { unsafe { tos_clone(col_char) } } else { '' }
 	}
 	mut res := 0
 	mut rows := []Row{}
@@ -357,14 +472,17 @@ pub fn (db &DB) exec(query string) ![]Row {
 			names: col_names
 		}
 		for i in 0 .. nr_cols {
-			val := unsafe { &u8(C.sqlite3_column_text(stmt, i)) }
-			if val == &u8(unsafe { nil }) {
+			val := &u8(C.sqlite3_column_text(stmt, i))
+			if val == &u8(nil) {
 				row.vals << ''
 			} else {
 				row.vals << unsafe { tos_clone(val) }
 			}
 		}
 		rows << row
+	}
+	if is_error(res) {
+		return db.error_message(res, query)
 	}
 	return rows
 }
@@ -406,7 +524,7 @@ pub fn (db &DB) exec_none(query string) int {
 	$if trace_sqlite ? {
 		eprintln('> exec_none query: "${query}"')
 	}
-	stmt := &C.sqlite3_stmt(unsafe { nil })
+	stmt := &C.sqlite3_stmt(nil)
 	pres := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	if pres != sqlite_ok {
 		return -1
@@ -424,8 +542,8 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 	$if trace_sqlite ? {
 		eprintln('> exec_param_many query: "${query}", params: ${params}')
 	}
-	mut stmt := &C.sqlite3_stmt(unsafe { nil })
-	mut code := C.sqlite3_prepare_v2(db.conn, &char(query.str), -1, &stmt, 0)
+	mut stmt := &C.sqlite3_stmt(nil)
+	mut code := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	if code != sqlite_ok {
 		return db.error_message(code, query)
 	}
@@ -437,8 +555,8 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 	nr_cols := C.sqlite3_column_count(stmt)
 	mut col_names := []string{cap: nr_cols}
 	for i in 0 .. nr_cols {
-		col_char := unsafe { &u8(C.sqlite3_column_name(stmt, i)) }
-		col_names << if col_char != unsafe { nil } { unsafe { tos_clone(col_char) } } else { '' }
+		col_char := &u8(C.sqlite3_column_name(stmt, i))
+		col_names << if col_char != nil { unsafe { tos_clone(col_char) } } else { '' }
 	}
 
 	if params is []string {
@@ -460,8 +578,8 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 				break
 			}
 			for i in 0 .. nr_cols {
-				val := unsafe { &u8(C.sqlite3_column_text(stmt, i)) }
-				if val == &u8(unsafe { nil }) {
+				val := &u8(C.sqlite3_column_text(stmt, i))
+				if val == &u8(nil) {
 					row.vals << ''
 				} else {
 					row.vals << unsafe { tos_clone(val) }
@@ -491,8 +609,8 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 					break
 				}
 				for i in 0 .. nr_cols {
-					val := unsafe { &u8(C.sqlite3_column_text(stmt, i)) }
-					if val == &u8(unsafe { nil }) {
+					val := &u8(C.sqlite3_column_text(stmt, i))
+					if val == &u8(nil) {
 						row.vals << ''
 					} else {
 						row.vals << unsafe { tos_clone(val) }
@@ -550,34 +668,37 @@ pub fn (db &DB) synchronization_mode(sync_mode SyncMode) ! {
 }
 
 // journal_mode controls how the journal file is stored and processed.
-// If the command fails to execute an error is returned
+// If the command fails to execute an error is returned. SQLite can also keep the current
+// mode without an error, e.g. an in-memory database stays in `.memory` mode when `.wal` is
+// requested: use `current_journal_mode` to check the mode that applies.
 // .off: No journal record is kept. (fastest)
 // .memory: Journal record is held in memory, rather than on disk.
 // .delete: At the conclusion of a transaction, journal file is deleted.
 // .truncate: Journal file is truncated to a length of zero bytes.
 // .persist: Journal file is left in place, but the header is overwritten to indicate journal is no longer valid.
+// .wal: A write-ahead log is used instead of a rollback journal, so that readers do not block the writer.
+// The mode is stored in the database file and applies to later connections too (see https://www.sqlite.org/wal.html).
 pub fn (db &DB) journal_mode(journal_mode JournalMode) ! {
-	if journal_mode == .off {
-		db.exec('pragma journal_mode = OFF;')!
-	} else if journal_mode == .delete {
-		db.exec('pragma journal_mode = DELETE;')!
-	} else if journal_mode == .truncate {
-		db.exec('pragma journal_mode = TRUNCATE;')!
-	} else if journal_mode == .persist {
-		db.exec('pragma journal_mode = PERSIST;')!
-	} else if journal_mode == .memory {
-		db.exec('pragma journal_mode = MEMORY;')!
-	} else {
-		db.exec('pragma journal_mode = MEMORY;')!
+	db.exec('pragma journal_mode = ${journal_mode.str().to_upper()};')!
+}
+
+// current_journal_mode returns the journal mode of the main database.
+pub fn (db &DB) current_journal_mode() !JournalMode {
+	mode := db.q_string('pragma journal_mode;')!
+	return JournalMode.from(mode.to_lower()) or {
+		error('SQLite returned an unknown journal mode: `${mode}`')
 	}
 }
 
 @[params]
 pub struct Sqlite3TransactionParam {
+pub:
 	transaction_level Sqlite3TransactionLevel = .deferred
 }
 
-// begin begins a new transaction.
+// begin begins a new transaction, `.deferred` by default.
+// `.immediate` and `.exclusive` take the write lock when the transaction starts,
+// instead of at its first write (see https://www.sqlite.org/lang_transaction.html).
 pub fn (mut db DB) begin(param Sqlite3TransactionParam) ! {
 	mut sql_stmt := 'BEGIN '
 	match param.transaction_level {
@@ -603,7 +724,11 @@ pub fn (mut db DB) commit() ! {
 }
 
 // rollback rollbacks the current transaction.
+// It does nothing when no transaction is active, e.g. after SQLite rolled it back on an error.
 pub fn (mut db DB) rollback() ! {
+	if !db.in_transaction() {
+		return
+	}
 	db.exec('ROLLBACK;')!
 }
 
@@ -611,6 +736,10 @@ pub fn (mut db DB) rollback() ! {
 pub fn (mut db DB) rollback_to(savepoint string) ! {
 	if !savepoint.is_identifier() {
 		return error('savepoint should be a identifier string')
+	}
+	if !db.in_transaction() {
+		// an error already rolled back the whole transaction, and its savepoints with it
+		return
 	}
 	db.exec('ROLLBACK TO ${savepoint};')!
 }
@@ -620,7 +749,17 @@ pub fn (mut db DB) release_savepoint(savepoint string) ! {
 	if !savepoint.is_identifier() {
 		return error('savepoint should be a identifier string')
 	}
+	if !db.in_transaction() {
+		// an error already rolled back the whole transaction, and its savepoints with it
+		return
+	}
 	db.exec('RELEASE SAVEPOINT ${savepoint};')!
+}
+
+// in_transaction reports whether a transaction is active on the connection.
+// SQLite ends a transaction on its own after some errors, see https://www.sqlite.org/c3ref/get_autocommit.html
+fn (db &DB) in_transaction() bool {
+	return C.sqlite3_get_autocommit(db.conn) == 0
 }
 
 // tables returns the names of all user tables in the database.

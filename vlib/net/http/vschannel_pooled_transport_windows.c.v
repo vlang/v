@@ -40,7 +40,6 @@ mut:
 	write_stall_limit time.Duration = h2_pooled_write_stall_limit
 }
 
-fn C.vschannel_set_io_timeouts(tls_ctx &C.TlsContext, recv_timeout_ms u32, send_timeout_ms u32)
 fn C.vschannel_wait_writable(tls_ctx &C.TlsContext, timeout_ms int) int
 
 // new_vschannel_pooled_transport dials host:port over SChannel, advertising
@@ -64,11 +63,14 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 		wire := alpn_wire(alpn_protocols)
 		C.vschannel_set_alpn(&t.ctx, &char(wire.data), wire.len)
 	}
-	if C.vschannel_h2_connect(&t.ctx, port, host.to_wide()) != 0 {
+	wide_host := host.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_host) } }
+	if C.vschannel_h2_connect(&t.ctx, port, wide_host) != 0 {
 		err_code := C.vschannel_last_error(&t.ctx)
 		C.vschannel_cleanup(&t.ctx)
 		if err_code != 0 {
-			return vschannel_request_error(err_code)
+			return vschannel_handshake_error(err_code)
 		}
 		return error('http: vschannel connect failed')
 	}
@@ -77,10 +79,8 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 }
 
 // set_timeouts (re)applies the pooled connection's socket-level read/write
-// timeouts and write()'s stall budget together. Unlike mbedTLS/OpenSSL (one
-// shared duration field reused for both directions' internal retry loop,
-// needing widen-then-restore around every write -- see h2_pooled_transport.v),
-// SO_RCVTIMEO/SO_SNDTIMEO are independent Winsock options that stay in effect
+// timeouts and write()'s stall budget together. SO_RCVTIMEO/SO_SNDTIMEO are
+// independent Winsock options that stay in effect
 // until changed again. Called once at dial time with the caller's intended
 // timeouts, and again by h2_dial_probe_vschannel when repurposing a probe
 // connection dialed for h2 (short poll reads, long write stall) for h1
@@ -88,8 +88,7 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 // responsive) instead of dialing a second time.
 fn (mut t VSchannelPooledTransport) set_timeouts(read_timeout time.Duration, write_timeout time.Duration) {
 	t.write_stall_limit = write_timeout
-	C.vschannel_set_io_timeouts(&t.ctx, u32(read_timeout / time.millisecond),
-		u32(write_timeout / time.millisecond))
+	vschannel_set_timeouts(&t.ctx, read_timeout, write_timeout)
 }
 
 // negotiated_alpn returns the protocol SChannel selected during the
@@ -175,9 +174,19 @@ fn (mut t VSchannelPooledTransport) write(buf []u8) !int {
 	n := C.vschannel_write(&t.ctx, &char(buf.data), buf.len)
 	t.io_mu.unlock()
 	if n < 0 {
-		return error('http: vschannel_write failed')
+		return vschannel_write_error(&t.ctx)
 	}
 	return n
+}
+
+// vschannel_write_error describes a failed vschannel_write on `ctx`. A send that
+// ran past the socket's SO_SNDTIMEO (vschannel_set_io_timeouts) reports a timeout,
+// as the other TLS backends do for their write timeout.
+fn vschannel_write_error(ctx &C.TlsContext) IError {
+	if C.vschannel_last_error(ctx) == int(net.WsaError.wsaetimedout) {
+		return error_with_code('http: vschannel write timed out', net.err_timed_out_code)
+	}
+	return error('http: vschannel_write failed')
 }
 
 // close tears the underlying SChannel connection down, holding io_mu across
@@ -221,7 +230,12 @@ fn h2_dial_probe_vschannel(req &Request, host string, port int) !H2ProbeResult {
 		}
 	}
 	mut t := new_vschannel_pooled_transport(host, port, req.validate, ['h2', 'http/1.1'],
-		h2_pooled_io_timeout, h2_pooled_write_stall_limit)!
+		h2_pooled_io_timeout, h2_pooled_write_stall_limit) or {
+		if vschannel_handshake_retry_allowed(err) {
+			return h2_dial_probe_ssl(req, host, port)
+		}
+		return err
+	}
 	if t.negotiated_alpn() != 'h2' {
 		// Hand the still-open, ALPN-probed connection back for h1 reuse
 		// instead of closing it: widen its timeouts from the h2-poll-tuned
@@ -260,7 +274,12 @@ fn (mut t Transport) vschannel_fresh_round_trip(req &Request, key string, raw st
 		[]string{}
 	}
 	mut vt := new_vschannel_pooled_transport(host, port, req.validate, alpn, req.read_timeout,
-		req.write_timeout)!
+		req.write_timeout) or {
+		if vschannel_handshake_retry_allowed(err) {
+			return t.tls_fresh_round_trip_ssl(req, key, raw, method, host, port, path, data, header)
+		}
+		return err
+	}
 	if req.enable_http2 && vt.negotiated_alpn() == 'h2' {
 		defer {
 			vt.close()
@@ -274,12 +293,13 @@ fn (mut t Transport) vschannel_fresh_round_trip(req &Request, key string, raw st
 	}
 	resp, reusable := conn.exchange(req, raw) or {
 		conn.close_conn()
+		if err is ProgressCallbackError { return err }
 		// Past the TLS handshake the request bytes may have been (partially)
 		// written; a non-idempotent method must not be replayed by the outer
 		// retry loop. (A dial/handshake failure above propagates before this
 		// and stays retryable, since no request byte was sent.)
 		if !transport_is_idempotent(method) {
-			return error_with_code(err.msg(), transport_err_unsafe_retry)
+			return TransportUnsafeRetryError{ cause: err }
 		}
 		return err
 	}

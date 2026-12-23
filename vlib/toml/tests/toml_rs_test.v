@@ -55,7 +55,7 @@ def normalize: sorted_walk(if type == "array" then sort else . end);
 normalize'
 
 fn run(args []string) !string {
-	res := os.execute(args.join(' '))
+	res := os.exec(args)
 	if res.exit_code != 0 {
 		return error('${args[0]} failed with return code ${res.exit_code}.\n${res.output}')
 	}
@@ -65,10 +65,10 @@ fn run(args []string) !string {
 // test_toml_rs_toml_rs run though 'testdata/toml_rs/crates/test-suite/tests/*' if found.
 fn test_toml_rs_toml_rs() {
 	eprintln('> running ${@LOCATION}')
-	test_root := '${@VEXEROOT}/vlib/toml/tests/testdata/toml_rs/crates/test-suite/tests'
-	if os.is_dir(test_root) {
-		valid_test_files := os.walk_ext(os.join_path(test_root, 'valid'), '.toml')
-		invalid_test_files := os.walk_ext(os.join_path(test_root, 'invalid'), '.toml')
+	toml_rs_root := '${@VEXEROOT}/vlib/toml/tests/testdata/toml_rs/crates/test-suite/tests'
+	if os.is_dir(toml_rs_root) {
+		valid_test_files := os.walk_ext(os.join_path(toml_rs_root, 'valid'), '.toml')
+		invalid_test_files := os.walk_ext(os.join_path(toml_rs_root, 'invalid'), '.toml')
 		println('Testing ${valid_test_files.len} valid TOML files...')
 		mut valid := 0
 		mut e := 0
@@ -155,11 +155,11 @@ fn test_toml_rs_toml_rs() {
 
 				os.write_file(toml_rs_toml_json_path, toml_rs_json)!
 
-				v_normalized_json := run([jq, '-S', '-f "${jq_normalize_path}"', v_toml_json_path]) or {
+				v_normalized_json := run([jq, '-S', '-f', jq_normalize_path, v_toml_json_path]) or {
 					contents := os.read_file(v_toml_json_path)!
 					panic(err.msg() + '\n${contents}')
 				}
-				toml_rs_normalized_json := run([jq, '-S', '-f "${jq_normalize_path}"',
+				toml_rs_normalized_json := run([jq, '-S', '-f', jq_normalize_path,
 					toml_rs_toml_json_path]) or {
 					contents := os.read_file(v_toml_json_path)!
 					panic(err.msg() + '\n${contents}')
@@ -210,7 +210,7 @@ fn test_toml_rs_toml_rs() {
 			println('TODO Skipped parsing of ${invalid_exceptions.len} invalid TOML files...')
 		}
 	} else {
-		println('No test data directory found in "${test_root}"')
+		println('No test data directory found in "${toml_rs_root}"')
 		assert true
 	}
 }
@@ -288,32 +288,22 @@ fn to_toml_rs(value ast.Value, array_type int) string {
 			return '{ "type": "integer", "value": "${value.i64()}" }'
 		}
 		map[string]ast.Value {
-			mut str := '{ '
+			mut fields := []string{cap: value.len}
 			for key, val in value {
 				json_key := json2.Any(key).json_str()
-				str += ' ${json_key}: ${to_toml_rs(val, array_type)},'
+				fields << ' ${json_key}: ${to_toml_rs(val, array_type)}'
 			}
-			str = str.trim_right(',')
-			str += ' }'
-			return str
+			return '{ ${fields.join(',')} }'
 		}
 		[]ast.Value {
-			mut str := ''
-			if array_type == 1 {
-				str = '{ "type": "array", "value": [ '
-			} else {
-				str = '[ '
-			}
+			mut items := []string{cap: value.len}
 			for val in value {
-				str += ' ${to_toml_rs(val, array_type)},'
+				items << ' ${to_toml_rs(val, array_type)}'
 			}
-			str = str.trim_right(',')
 			if array_type == 1 {
-				str += ' ] }\n'
-			} else {
-				str += ' ]\n'
+				return '{ "type": "array", "value": [ ${items.join(',')} ] }\n'
 			}
-			return str
+			return '[ ${items.join(',')} ]\n'
 		}
 	}
 

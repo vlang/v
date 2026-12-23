@@ -62,11 +62,23 @@ fn h2_field_value_has_forbidden_octet(value string) bool {
 	return false
 }
 
+// h2_response_field_is_forbidden reports whether a handler-authored field must
+// be dropped from a response's header or trailer section (`lkey` is already
+// lowercase): the connection-specific fields RFC 9113 §8.2.2 forbids in any
+// HTTP/2 message, plus TE, which §8.2.2 permits only in requests (and only as
+// "trailers") -- so in a response it is connection-specific and the message is
+// malformed. h2_conn_specific_headers alone is not enough here because that
+// list deliberately omits TE for the request side's benefit (see its doc
+// comment); the request-side rule lives in h2_request_field_error below.
+fn h2_response_field_is_forbidden(lkey string) bool {
+	return lkey == 'te' || lkey in h2_conn_specific_headers
+}
+
 // h2_request_field_error returns a non-empty reason when a regular (non-pseudo)
 // request header field is malformed per RFC 9113 §8.2: names must be lowercase
-// and non-empty, values must not contain NUL/CR/LF, connection-specific fields
-// are forbidden, and TE may only carry the value "trailers". An empty return
-// means the field is valid.
+// and non-empty tokens, values must not contain NUL/CR/LF, connection-specific
+// fields are forbidden, and TE may only carry the value "trailers". An empty
+// return means the field is valid.
 fn h2_request_field_error(name string, value string) string {
 	if name.len == 0 {
 		return 'empty header field name'
@@ -74,6 +86,10 @@ fn h2_request_field_error(name string, value string) string {
 	if name != name.to_lower() {
 		return 'uppercase header field name "${name}"'
 	}
+	// Header.add_custom refuses a name that is not a token (one with a space, a
+	// colon, a control or a non-ASCII byte): without this check build_request
+	// would hand the request to the handler without the field.
+	is_valid(name) or { return 'invalid header field name "${name}"' }
 	if h2_field_value_has_forbidden_octet(value) {
 		return 'forbidden NUL/CR/LF octet in value of "${name}"'
 	}
@@ -88,15 +104,34 @@ fn h2_request_field_error(name string, value string) string {
 
 // h2_validate_request_pseudo enforces the RFC 9113 §8.1.2/§8.3 rules a request
 // header list must satisfy: only the request pseudo-headers, each at most once,
-// all appearing before any regular field, with :method, :path and :scheme
-// present; every regular field must pass h2_request_field_error. A non-ok return
-// means the request is malformed (a stream error at the call site).
+// all appearing before any regular field; every regular field must pass
+// h2_request_field_error. A non-ok return means the request is malformed (a
+// stream error at the call site).
+//
+// Mandatory-pseudo-header shape depends on :method (RFC 9113 §8.5, "The
+// CONNECT Method"): an ORDINARY request needs :method/:path/:scheme, but a
+// CONNECT request "MUST omit" :scheme and :path entirely and instead needs
+// :authority ("contains the host and port to connect to"). "A CONNECT
+// request that does not conform to these restrictions is malformed."
+// Extended CONNECT (RFC 8441's `:protocol`, e.g. WebSockets-over-HTTP/2)
+// is NOT handled here -- a documented v1 scope limit, not an oversight:
+// this function only avoids REJECTING a conforming plain CONNECT's
+// pseudo-header shape, it doesn't implement CONNECT tunneling itself
+// (h2_server.v has no Handler-visible CONNECT semantics yet either).
+// Missed in an earlier version: EVERY request, CONNECT included, was
+// required to carry :path and :scheme, so a conforming CONNECT request
+// was unconditionally classified malformed and answered 400 instead of
+// ever reaching the Handler -- the same bug independently found and fixed
+// in h3_server.v's h3_validate_request_pseudo (Codex review, PR #28164
+// pullrequestreview-5044139767); this file had the identical gap.
 fn h2_validate_request_pseudo(headers []H2HeaderField) ! {
 	mut seen_regular := false
 	mut has_method := false
 	mut has_path := false
 	mut has_scheme := false
 	mut has_authority := false
+	mut method := ''
+	mut authority := ''
 	for f in headers {
 		if f.name.starts_with(':') {
 			if seen_regular {
@@ -114,6 +149,7 @@ fn h2_validate_request_pseudo(headers []H2HeaderField) ! {
 						return error('empty :method pseudo-header')
 					}
 					has_method = true
+					method = f.value
 				}
 				':path' {
 					if has_path {
@@ -139,6 +175,7 @@ fn h2_validate_request_pseudo(headers []H2HeaderField) ! {
 						return error('duplicate :authority pseudo-header')
 					}
 					has_authority = true
+					authority = f.value
 				}
 				else {
 					return error('unknown request pseudo-header "${f.name}"')
@@ -151,6 +188,15 @@ fn h2_validate_request_pseudo(headers []H2HeaderField) ! {
 				return error(reason)
 			}
 		}
+	}
+	if method == 'CONNECT' {
+		if has_scheme || has_path {
+			return error('CONNECT request must omit :scheme and :path (RFC 9113 §8.5)')
+		}
+		if !has_authority || authority == '' {
+			return error('CONNECT request omits mandatory :authority pseudo-header (RFC 9113 §8.5)')
+		}
+		return
 	}
 	if !has_method || !has_path || !has_scheme {
 		return error('request omits a mandatory pseudo-header (:method/:path/:scheme)')
@@ -204,6 +250,10 @@ mut:
 	closing                  bool
 	idle_conns               &TlsIdleConnTracker = unsafe { nil }
 	idle_handle              int
+	// remote_addr is the `ip:port` of this connection's peer, copied into every
+	// Request built from it (see Request.remote_addr). HTTP/2 multiplexes all
+	// streams over the one connection, so it is a per-connection value.
+	remote_addr string
 }
 
 // mark_locally_reset records that id has been RST_STREAM'd by the server so any
@@ -276,15 +326,16 @@ fn (c &H2ServerConn) classify_stream(stream_id u32) H2StreamState {
 // serve_h2_conn drives a single HTTP/2 server-side connection until the
 // transport closes or a protocol error forces a GOAWAY. `handler` is invoked
 // once per fully-received request stream.
-fn serve_h2_conn(mut transport H2Transport, mut handler Handler) ! {
-	serve_h2_conn_with_idle_tracker(mut transport, mut handler, unsafe { nil }, 0)!
+fn serve_h2_conn(mut transport H2Transport, mut handler Handler, remote_addr string) ! {
+	serve_h2_conn_with_idle_tracker(mut transport, mut handler, unsafe { nil }, 0, remote_addr)!
 }
 
-fn serve_h2_conn_with_idle_tracker(mut transport H2Transport, mut handler Handler, idle_conns &TlsIdleConnTracker, idle_handle int) ! {
+fn serve_h2_conn_with_idle_tracker(mut transport H2Transport, mut handler Handler, idle_conns &TlsIdleConnTracker, idle_handle int, remote_addr string) ! {
 	mut c := &H2ServerConn{
 		transport:   transport
 		idle_conns:  idle_conns
 		idle_handle: idle_handle
+		remote_addr: remote_addr
 	}
 	c.serve(mut handler) or {
 		// Best-effort GOAWAY before bailing. Skip if one was already sent by
@@ -328,7 +379,7 @@ fn (mut c H2ServerConn) serve(mut handler Handler) ! {
 }
 
 fn (mut c H2ServerConn) should_track_idle_read() bool {
-	return c.idle_handle > 0 && c.idle_conns != unsafe { nil }
+	return c.idle_handle > 0 && c.idle_conns != nil
 }
 
 fn (mut c H2ServerConn) read_client_preface() ! {
@@ -847,6 +898,16 @@ fn (mut c H2ServerConn) on_data(frame H2DataFrame, mut handler Handler) ! {
 
 fn (mut c H2ServerConn) run_request(mut s H2ServerStream, mut handler Handler) ! {
 	req := c.build_request(s) or {
+		if err is HeaderLimitError {
+			// The request is not malformed, it has more fields than a Header
+			// holds. It is complete (END_STREAM was received), so it can get an
+			// ordinary response: 431, as veb answers such an HTTP/1.1 request.
+			mut too_many_fields := Response{}
+			too_many_fields.set_status(.request_header_fields_too_large)
+			c.send_response(s.id, too_many_fields, mut handler)!
+			c.streams.delete(s.id)
+			return
+		}
 		c.send_rst_stream(s.id, .protocol_error)!
 		c.mark_locally_reset(s.id)
 		c.streams.delete(s.id)
@@ -900,7 +961,9 @@ fn (mut c H2ServerConn) build_request(s &H2ServerStream) !Request {
 					}
 					content_length = cl
 				}
-				req.header.add_custom(f.name, f.value) or {}
+				// A field that does not fit in the Header (HeaderLimitError) fails
+				// the request: the handler must not get it without that field.
+				req.header.add_custom(f.name, f.value)!
 			}
 		}
 	}
@@ -911,23 +974,28 @@ fn (mut c H2ServerConn) build_request(s &H2ServerStream) !Request {
 	}
 	req.method = method_from_str(method)
 	if authority != '' && !req.header.contains(.host) {
-		req.header.add(.host, authority)
+		// add_custom, not add: the Host field needs a place in the Header as
+		// well, and add drops a field that does not fit.
+		req.header.add_custom(CommonHeader.host.str(), authority)!
 	}
 	// Match the HTTP/1.1 path: req.url is the request-target (the :path
 	// pseudo-header), so handlers see the same shape on both transports.
 	req.url = path
 	req.data = s.body.bytestr()
 	req.host = authority
+	// After the client's own fields are in, so a `remote-addr` field it sent
+	// is dropped rather than left shadowing the real address.
+	req.set_remote_addr(c.remote_addr)
 	return req
 }
 
 fn (mut c H2ServerConn) send_response(stream_id u32, resp Response, mut handler Handler) ! {
 	status := if resp.status_code == 0 { 200 } else { resp.status_code }
 	mut fields := [H2HeaderField{':status', status.str()}]
-	for key in resp.header.keys() {
+	for key in resp.header.unique_keys() {
 		lkey := key.to_lower()
 		// Drop hop-by-hop headers; HTTP/2 forbids them (RFC 9113 §8.2.2).
-		if lkey in h2_conn_specific_headers {
+		if h2_response_field_is_forbidden(lkey) {
 			continue
 		}
 		for val in resp.header.custom_values(key) {
@@ -936,11 +1004,62 @@ fn (mut c H2ServerConn) send_response(stream_id u32, resp Response, mut handler 
 	}
 	body := resp.body.bytes()
 	has_body := body.len > 0
+	trailer_fields := c.h2_outbound_trailer_fields(resp.trailers)
+	has_trailers := trailer_fields.len > 0
+
+	if !has_body && has_trailers {
+		// Trailers-Only: no body separates the response from the trailers, so
+		// both go in one HEADERS block (RFC 9113 §8.1 permits a single HEADERS
+		// frame to carry response and trailer fields together when there is no
+		// DATA in between). This is also the common gRPC "fails immediately"
+		// shape and saves a frame over always splitting.
+		fields << trailer_fields
+		block := c.encoder.encode(fields)
+		c.send_header_block(stream_id, block, true)!
+		return
+	}
+
 	block := c.encoder.encode(fields)
 	c.send_header_block(stream_id, block, !has_body)!
 	if has_body {
-		c.send_body(stream_id, body, mut handler)!
+		c.send_body(stream_id, body, !has_trailers, mut handler)!
 	}
+	// send_body may return early (stream_id no longer in c.streams) if the peer
+	// RST_STREAM'd this stream while we were blocked on flow control. Do not
+	// encode or send trailers in that case: the stream is already torn down on
+	// both ends, and encoding a block that is never transmitted would still
+	// mutate c.encoder's dynamic table, desyncing it from the client's decoder
+	// for every later response on this connection.
+	if has_trailers && stream_id in c.streams {
+		trailer_block := c.encoder.encode(trailer_fields)
+		c.send_header_block(stream_id, trailer_block, true)!
+	}
+}
+
+// h2_outbound_trailer_fields converts handler-authored trailers into wire
+// fields, applying the same RFC 9113 §8.2.2 hop-by-hop filter as the main
+// response headers plus a pseudo-header guard — trailers (like headers) must
+// never carry a pseudo-header field (§8.1) — and the same §8.2.1 forbidden-
+// octet check applied to every inbound field elsewhere in this file
+// (h2_request_field_error, finalize_trailers): a handler-supplied value is
+// wire-bound data too, and Header.add_custom only validates the field NAME,
+// not the value, so nothing upstream of this already rejects an embedded
+// NUL/CR/LF.
+fn (c &H2ServerConn) h2_outbound_trailer_fields(trailers Header) []H2HeaderField {
+	mut fields := []H2HeaderField{}
+	for key in trailers.keys() {
+		lkey := key.to_lower()
+		if lkey.starts_with(':') || h2_response_field_is_forbidden(lkey) {
+			continue
+		}
+		for val in trailers.custom_values(key) {
+			if h2_field_value_has_forbidden_octet(val) {
+				continue
+			}
+			fields << H2HeaderField{lkey, val}
+		}
+	}
+	return fields
 }
 
 fn (mut c H2ServerConn) send_header_block(stream_id u32, block []u8, end_stream bool) ! {
@@ -975,7 +1094,7 @@ fn (mut c H2ServerConn) send_header_block(stream_id u32, block []u8, end_stream 
 	}
 }
 
-fn (mut c H2ServerConn) send_body(stream_id u32, body []u8, mut handler Handler) ! {
+fn (mut c H2ServerConn) send_body(stream_id u32, body []u8, close_stream bool, mut handler Handler) ! {
 	max := int(c.peer.max_frame_size)
 	mut off := 0
 	for off < body.len {
@@ -1009,7 +1128,7 @@ fn (mut c H2ServerConn) send_body(stream_id u32, body []u8, mut handler Handler)
 		c.send_frame(H2DataFrame{
 			stream_id:  stream_id
 			data:       body[off..next]
-			end_stream: next == body.len
+			end_stream: next == body.len && close_stream
 		})!
 		c.send_window -= i64(chunk)
 		if mut s := c.streams[stream_id] {

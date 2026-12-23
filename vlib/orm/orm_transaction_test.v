@@ -331,3 +331,196 @@ fn test_orm_execute_after_commit_fails() {
 	}
 	assert false
 }
+
+@[heap]
+struct CommitFailures {
+mut:
+	commits   int
+	releases  int
+	rollbacks int
+}
+
+// FailingCommitDB fails the next commits/releases without running them, which leaves the
+// transaction or savepoint open, as SQLite does after a busy COMMIT.
+struct FailingCommitDB {
+	sqlite.DB
+mut:
+	failures &CommitFailures = unsafe { nil }
+}
+
+fn (mut db FailingCommitDB) orm_commit() ! {
+	if db.failures.commits > 0 {
+		db.failures.commits--
+		return error_with_code('commit failed', 5)
+	}
+	db.DB.orm_commit()!
+}
+
+fn (mut db FailingCommitDB) orm_release_savepoint(name string) ! {
+	if db.failures.releases > 0 {
+		db.failures.releases--
+		return error_with_code('release failed', 5)
+	}
+	db.DB.orm_release_savepoint(name)!
+}
+
+fn (mut db FailingCommitDB) orm_rollback() ! {
+	if db.failures.rollbacks > 0 {
+		db.failures.rollbacks--
+		return error('rollback failed')
+	}
+	db.DB.orm_rollback()!
+}
+
+fn test_transaction_reports_a_failed_rollback_after_a_failed_commit() {
+	mut failures := &CommitFailures{
+		commits:   1
+		rollbacks: 1
+	}
+	mut db := FailingCommitDB{
+		DB:       setup_tx_db()!
+		failures: failures
+	}
+	defer {
+		db.DB.close() or {}
+	}
+
+	mut msg := ''
+	orm.transaction[int](mut db, insert_callback_user) or { msg = err.msg() }
+	assert msg == 'transaction commit failed: commit failed; rollback failed: rollback failed'
+	db.DB.rollback()!
+	assert count_tx_users(db.DB)! == 0
+}
+
+fn test_transaction_rolls_back_when_commit_fails() {
+	mut failures := &CommitFailures{
+		commits: 1
+	}
+	mut db := FailingCommitDB{
+		DB:       setup_tx_db()!
+		failures: failures
+	}
+	defer {
+		db.DB.close() or {}
+	}
+
+	mut commit_err_code := 0
+	orm.transaction[int](mut db, insert_callback_user) or {
+		commit_err_code = err.code()
+		assert err.msg() == 'commit failed'
+	}
+	assert commit_err_code == 5
+	// the failed transaction was rolled back, so the connection can start a new one
+	orm.transaction[int](mut db, insert_callback_user)!
+	assert count_tx_users(db.DB)! == 1
+}
+
+fn test_nested_transaction_rolls_back_when_release_fails() {
+	mut failures := &CommitFailures{
+		releases: 1
+	}
+	mut db := FailingCommitDB{
+		DB:       setup_tx_db()!
+		failures: failures
+	}
+	defer {
+		db.DB.close() or {}
+	}
+
+	orm.transaction[int](mut db, fn (mut tx orm.Tx) !int {
+		mut nested_err_code := 0
+		tx.transaction[int](nested_success_inner) or { nested_err_code = err.code() }
+		assert nested_err_code == 5
+		return 0
+	})!
+	// the inner insert was rolled back to its savepoint before the outer commit
+	assert count_tx_users(db.DB)! == 0
+}
+
+struct ComplexWhere {
+pub mut:
+	id   int
+	name string
+	rank f32
+}
+
+fn test_create_without_id_field() {
+	db := sqlite.connect(':memory:')!
+
+	sql db {
+		create table ComplexWhere
+	}!
+
+	datas := [
+		ComplexWhere{
+			id:   0
+			name: 'test1'
+			rank: 1.5
+		},
+		ComplexWhere{
+			id:   1
+			name: 'test2'
+			rank: 2.5
+		},
+		ComplexWhere{
+			id:   2
+			name: 'test3'
+			rank: 3.5
+		},
+	]
+
+	for data in datas {
+		sql db {
+			insert data into ComplexWhere
+		}!
+	}
+
+	res := sql db {
+		select from ComplexWhere where name == 'a' && (id > 1 || (rank > 2.5 && rank < 3.33))
+	} or { assert false, err.msg() }
+	assert res.len == 0
+}
+
+pub enum MessageStatus as u8 {
+	ready
+}
+
+pub struct Message[T] {
+	message_id int @[primary; sql: serial]
+	status     MessageStatus
+}
+
+pub struct Queue[T] {
+	conn &sqlite.DB
+}
+
+pub struct Queue_config {
+	path string
+	db   ?sqlite.DB @[omitempty]
+}
+
+pub fn new[T](config Queue_config) !Queue[T] {
+	mut conn := if db := config.db {
+		db
+	} else {
+		sqlite.connect(config.path) or { return error('Failed to connect to database: ${err}') }
+	}
+	mut queue := Queue[T]{
+		conn: &conn
+	}
+	return queue
+}
+
+pub fn (mut self Queue[T]) take() !Message[T] {
+	messages := sql self.conn {
+		select from Message[T] where status == MessageStatus.ready order by message_id limit 1
+	} or { return error('') }
+	message := messages.first()
+	return message
+}
+
+struct Payload {}
+
+fn test_main() {
+	_ := new[Payload](path: ':memory:')!
+}

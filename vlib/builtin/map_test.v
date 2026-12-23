@@ -1,15 +1,21 @@
 import rand
 
 const test_strings = unique_strings(7000, 10)
+const iteration_keys = []string{len: 1000, init: index.str()}
 
 fn unique_strings(arr_len int, str_len int) []string {
 	mut arr := []string{cap: arr_len}
+	mut seen := map[string]bool{}
+	seen.reserve(u32(arr_len))
 	for arr.len < arr_len {
 		str := rand.string(str_len)
-		if str !in arr {
+		if str !in seen {
+			seen[str] = true
 			arr << str
 		}
 	}
+	// The map owns copies of the keys. The original strings stay in arr.
+	unsafe { seen.free() }
 	return arr
 }
 
@@ -269,40 +275,36 @@ fn test_delete() {
 	mut m := map[string]int{}
 	m['one'] = 1
 	m['two'] = 2
-	println(m['two']) // => "2"
 	m.delete('two')
-	println(m['two'].str()) // => 0
 	assert ('two' in m) == false
-	println('two' in m) // => true, on Linux  and Windows  <-- wrong !
 }
 
 fn test_delete_size() {
-	arr := ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+	keys := ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']!
 	mut m := map[string]int{}
 	for _ in 0 .. 10 {
-		for i in 0 .. 10 {
-			m[arr[i]] = i
+		for i, key in keys {
+			m[key] = i
 		}
 		assert m.len == 10
-		println(m.len)
-		for i in 0 .. 10 {
-			m.delete(arr[i])
+		for key in keys {
+			m.delete(key)
 		}
 	}
 }
 
 fn test_nested_for_in() {
 	mut m := map[string]int{}
-	for i in 0 .. 1000 {
-		m[i.str()] = i
+	for i, key in iteration_keys {
+		m[key] = i
 	}
 	mut i := 0
 	for key1, _ in m {
-		assert key1 == i.str()
+		assert key1 == iteration_keys[i]
 		i++
 		mut j := 0
 		for key2, _ in m {
-			assert key2 == j.str()
+			assert key2 == iteration_keys[j]
 			j++
 		}
 	}
@@ -310,12 +312,12 @@ fn test_nested_for_in() {
 
 fn test_delete_in_for_in() {
 	mut m := map[string]string{}
-	for i in 0 .. 1000 {
-		m[i.str()] = i.str()
+	for key in iteration_keys {
+		m[key] = key
 	}
 	mut i := 0
 	for key, _ in m {
-		assert key == i.str()
+		assert key == iteration_keys[i]
 		m.delete(key)
 		i++
 	}
@@ -324,15 +326,16 @@ fn test_delete_in_for_in() {
 }
 
 fn test_set_in_for_in() {
+	keys := ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']!
 	mut m := map[string]string{}
-	for i in 0 .. 10 {
-		m[i.str()] = i.str()
+	for key in keys[..10] {
+		m[key] = key
 	}
 	mut last_key := ''
 	mut i := 0
 	for key, _ in m {
 		m['10'] = '10'
-		assert key == i.str()
+		assert key == keys[i]
 		last_key = key
 		i++
 	}
@@ -341,14 +344,14 @@ fn test_set_in_for_in() {
 
 fn test_delete_and_set_in_for_in() {
 	mut m := map[string]string{}
-	for i in 0 .. 1000 {
-		m[i.str()] = i.str()
+	for key in iteration_keys {
+		m[key] = key
 	}
 	mut i := 0
 	for key, _ in m {
-		assert key == i.str()
+		assert key == iteration_keys[i]
 		m.delete(key)
-		m[key] = i.str()
+		m[key] = iteration_keys[i]
 		if i == 999 {
 			break
 		}
@@ -357,7 +360,7 @@ fn test_delete_and_set_in_for_in() {
 	assert m.len == 1000
 	i = 0
 	for key, _ in m {
-		assert m[key] == i.str()
+		assert m[key] == iteration_keys[i]
 		i++
 	}
 	assert i == 1000
@@ -393,6 +396,18 @@ fn test_map_assign() {
 	c = {
 		's': u16(5)
 		't': 3
+	}
+	assert a == {
+		'x': 12.4
+		'y': 3.0
+	}
+	assert b == {
+		'u': -13
+		'v': 12
+	}
+	assert c == {
+		's': u16(5)
+		't': u16(3)
 	}
 	_ := Mstruct1{{
 		'p': 12
@@ -585,6 +600,26 @@ fn test_map_reserve_keeps_empty_map_valid() {
 	assert moved.values().len == 0
 	assert moved.clone().len == 0
 	unsafe { moved.free() }
+}
+
+fn test_map_move_leaves_source_empty() {
+	mut original := {
+		'abc': 42
+	}
+	moved := original.move()
+	assert moved.len == 1
+	assert original.len == 0
+	assert 'abc' !in original
+	original.clear()
+	assert original.len == 0
+	original.reserve(32)
+	original['def'] = 24
+	assert original == {
+		'def': 24
+	}
+	assert moved == {
+		'abc': 42
+	}
 }
 
 struct MValue {
@@ -1069,4 +1104,106 @@ fn test_map_clear() {
 	s.reset()
 	s.add2(item1)
 	assert s.state.len == 2
+}
+
+fn test_small_map_reads_after_tombstones_and_growth() {
+	mut m := {
+		'first':  11
+		'second': 22
+	}
+	assert m['first'] == 11
+	assert m['second'] or { -1 } == 22
+	assert 'first' in m
+	assert 'missing' !in m
+	assert m['missing'] == 0
+	assert m['missing'] or { -1 } == -1
+	m.delete('first')
+	assert 'first' !in m
+	assert m['first'] or { -1 } == -1
+	assert m['second'] == 22
+	m['third'] = 33
+	assert m['second'] == 22
+	assert m['third'] or { -1 } == 33
+	m.delete('third')
+	assert m['second'] == 22
+	mut copy := m.clone()
+	copy['second'] = 44
+	assert m['second'] == 22
+	assert copy['second'] == 44
+	m.clear()
+	assert 'second' !in m
+	m['new'] = 55
+	assert m['new'] == 55
+	assert m.keys() == ['new']
+
+	mut ints := {
+		7: 'seven'
+		9: 'nine'
+	}
+	assert ints[7] == 'seven'
+	assert ints[9] or { 'absent' } == 'nine'
+	ints.delete(7)
+	assert 7 !in ints
+	assert ints[9] == 'nine'
+	assert ints[7] == ''
+}
+
+fn test_try_put_within_capacity() {
+	mut m := map[string]int{}
+	k := 'a'
+	v := 1
+	// An empty map has no storage yet: try_put never allocates it.
+	assert !m.try_put(k, v)
+	assert m.len == 0
+	m.reserve(4)
+	mut inserted := []string{}
+	for i in 0 .. 100 {
+		key := 'key_${i}'
+		if m.try_put(key, i) {
+			inserted << key
+		} else {
+			break
+		}
+	}
+	assert inserted.len > 0
+	// The refused key was not added, and the map kept everything else.
+	assert m.len == inserted.len
+	assert 'key_${inserted.len}' !in m
+	for i, key in inserted {
+		assert m[key] == i
+	}
+	// An update of an existing key succeeds even at full capacity.
+	first := inserted[0]
+	assert m.try_put(first, 12345)
+	assert m[first] == 12345
+	assert m.len == inserted.len
+	// After the map grows, a new key fits again.
+	m.reserve(u32(m.len * 2 + 1))
+	assert m.try_put('after_growth', 7)
+	assert m['after_growth'] == 7
+	assert m.len == inserted.len + 1
+}
+
+fn test_small_map_lookup_thresholds_and_deleted_slots() {
+	for size in 1 .. 10 {
+		mut values := map[string]int{}
+		keys := ['a', 'bb', 'ccc', 'dddd', 'eeeee', 'ffffff', 'ggggggg', 'hhhhhhhh', 'iiiiiiiii']
+		for i in 0 .. size {
+			values[keys[i]] = i + 1
+		}
+		for i in 0 .. size {
+			assert values[keys[i]] == i + 1
+			assert values[keys[i]] or { -1 } == i + 1
+			assert keys[i] in values
+		}
+		for i in 0 .. size {
+			values.delete(keys[i])
+			assert keys[i] !in values
+			assert values[keys[i]] == 0
+			assert values[keys[i]] or { -1 } == -1
+			for j in i + 1 .. size {
+				assert values[keys[j]] == j + 1
+			}
+		}
+	}
 }

@@ -1,29 +1,30 @@
-@[bar; foo]
+// Whole-string metadata preserves arbitrary legacy names without a schema.
+@['bar'; 'foo']
 fn abc() {
 }
 
-@[foo]
+@['foo']
 struct Foo {
 }
 
-@[bar]
+@['bar']
 fn Foo.bar() {
 }
 
-@[baz]
+@['baz']
 enum EnumFoo {
 	a
 	b
 }
 
-@[iface]
+@['iface']
 interface IFoo {
 }
 
-@[custom]
+@['custom']
 type CustomType = EnumFoo | Foo
 
-fn test_main() {
+fn test_comptime_attributes() {
 	mut c := 0
 	$for f in abc.attributes {
 		dump(f)
@@ -75,4 +76,14 @@ fn test_main() {
 		c++
 	}
 	assert c == 9
+}
+
+@[footer: 'Hello
+World']
+pub struct Config {}
+
+fn test_comptime_multiline_attribute() {
+	$for a in Config.attributes {
+		assert a.arg == 'Hello\nWorld'
+	}
 }

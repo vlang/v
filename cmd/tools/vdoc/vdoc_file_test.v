@@ -2,41 +2,65 @@
 import os
 import rand
 import term
+import v.cmdexec
 import v.util.vtest
 import v.util.diff
 
 const vexe_path = @VEXE
-const vexe = os.quoted_path(vexe_path)
+// Build the fixture tool without production optimizations.
+const doc_args = ['-no-prod-options', 'doc']
 const vroot = os.dir(vexe_path)
 const should_autofix = os.getenv('VAUTOFIX') != ''
+
+// Resolve the launcher-selected binary once for the golden fixtures.
+fn vdoc_golden_command() []string {
+	launcher := [vexe_path, ...doc_args]
+	if os.getenv('VTOOLS_NO_CACHE').trim_space().to_lower() in ['1', 'true', 'yes', 'on'] {
+		return launcher
+	}
+	probe := cmdexec.run_in_merged_with_env(vexe_path, [...doc_args, '--help'], vroot, {
+		'VTOOLS_CACHE_VERBOSE': '1'
+	})
+	assert probe.exit_code == 0, probe.output
+	for line in probe.output.split_into_lines() {
+		for prefix in ['> reusing the cached `vdoc` at `',
+			'> recompiling `vdoc`, because there is no cached binary at `'] {
+			if line.starts_with(prefix) && line.ends_with('`') && line.len > prefix.len + 1 {
+				binary := line[prefix.len..line.len - 1]
+				if os.is_executable(binary) {
+					return [binary, 'doc']
+				}
+			}
+		}
+	}
+	return launcher
+}
 
 fn test_output() {
 	os.setenv('VCOLORS', 'never', true)
 	os.chdir(vroot)!
+	command := vdoc_golden_command()
 	mut total_fails := 0
 	test_files := vtest.filter_vtest_only(os.walk_ext('cmd/tools/vdoc/testdata', '.v'),
 		basepath: vroot
 	)
 	for path in test_files {
 		mut fails := 0
-		qpath := os.quoted_path(path)
 		path_no_ext := path.all_before_last('.')
 		print(path + ' ')
-		fails += check_output('${vexe} doc ${qpath}', path_no_ext + '.out')
-		fails += check_output('${vexe} doc -comments ${qpath}', '${path_no_ext}.unsorted.out',
+		fails += check_output(command, [path], path_no_ext + '.out')
+		fails += check_output(command, ['-comments', path], '${path_no_ext}.unsorted.out',
 			should_sort: false
 		)
-		fails += check_output('${vexe} doc -comments ${qpath}', '${path_no_ext}.comments.out')
-		fails += check_output('${vexe} doc -readme -comments ${qpath}',
-			'${path_no_ext}.readme.comments.out')
+		fails += check_output(command, ['-comments', path], '${path_no_ext}.comments.out')
+		fails += check_output(command, ['-readme', '-comments', path], '${path_no_ext}.readme.comments.out')
 		// test the main 3 different formats:
-		program_dir := os.quoted_path(if os.is_dir(path) { path } else { os.dir(path) })
+		program_dir := if os.is_dir(path) { path } else { os.dir(path) }
 		for fmt in ['html', 'ansi', 'text'] {
-			fails += check_output('${vexe} doc -no-timestamp -f ${fmt} -o - -html-only-contents -readme -comments ${program_dir}',
-				'${path_no_ext}.${fmt}')
+			fails += check_output(command, ['-no-timestamp', '-f', fmt, '-o', '-', '-html-only-contents',
+				'-readme', '-comments', program_dir], '${path_no_ext}.${fmt}')
 		}
-		fails += check_output('${vexe} doc -no-timestamp -f md -o - ${program_dir}',
-			'${path_no_ext}.md')
+		fails += check_output(command, ['-no-timestamp', '-f', 'md', '-o', '-', program_dir], '${path_no_ext}.md')
 		if fails == 0 {
 			println(term.green('OK'))
 		} else {
@@ -54,13 +78,15 @@ fn test_out_path() {
 	// Instead just generate documentation in the v source dir.
 	if os.getenv('CI') == 'true' {
 		default_output_path := os.join_path(vroot, 'vlib', small_pure_v_vlib_module, '_docs')
-		os.execute_opt('${vexe} doc -f html -m vlib/${small_pure_v_vlib_module}')!
+		os.exec_opt([vexe_path, ...doc_args, '-f', 'html', '-m',
+			'vlib/' + '${small_pure_v_vlib_module}'])!
 		final_html_path := os.join_path(default_output_path, '${small_pure_v_vlib_module}.html')
 		assert os.exists(final_html_path), final_html_path
 
 		// Custom out path (no `_docs` subdir).
 		out_dir := os.join_path(vroot, 'vlib', small_pure_v_vlib_module, 'docs')
-		os.execute_opt('${vexe} doc -f html -m -o ${out_dir} ${small_pure_v_vlib_module}')!
+		os.exec_opt([vexe_path, ...doc_args, '-f', 'html', '-m', '-o', out_dir,
+			small_pure_v_vlib_module])!
 		out_html_path := os.join_path(out_dir, '${small_pure_v_vlib_module}.html')
 		assert os.exists(out_html_path), out_html_path
 		os.rmdir_all(out_dir) or {}
@@ -84,7 +110,7 @@ fn test_out_path() {
 	os.cp_all(mod_path, test_mod_path, true) or {}
 
 	// Relative input with default output path.
-	os.execute_opt('${vexe} doc -f html -m ${small_pure_v_vlib_module}')!
+	os.exec_opt([vexe_path, ...doc_args, '-f', 'html', '-m', small_pure_v_vlib_module])!
 	output_path := os.join_path(test_mod_path, '_docs', '${small_pure_v_vlib_module}.html')
 	assert os.exists(output_path), output_path
 
@@ -93,7 +119,7 @@ fn test_out_path() {
 	defer {
 		os.rmdir_all(out_dir) or {}
 	}
-	os.execute_opt('${vexe} doc -f html -m -o ${out_dir} ${small_pure_v_vlib_module}')!
+	os.exec_opt([vexe_path, ...doc_args, '-f', 'html', '-m', '-o', out_dir, small_pure_v_vlib_module])!
 	html_path := os.join_path(out_dir, '${small_pure_v_vlib_module}.html')
 	assert os.exists(html_path), html_path
 }
@@ -120,16 +146,17 @@ struct CheckOutputParams {
 	should_sort bool = true
 }
 
-fn check_output(cmd string, out_path string, opts CheckOutputParams) int {
+fn check_output(command []string, args []string, out_path string, opts CheckOutputParams) int {
 	if !os.exists(out_path) {
 		return 0
 	}
 	mut fails := 0
 	os.setenv('VDOC_SORT', opts.should_sort.str(), true)
 	expected := os.read_file(out_path) or { panic(err) }.replace('\r\n', '\n').trim_space()
-	res := os.execute_opt(cmd) or { panic(err) }
+	res := os.exec_opt([...command, ...args]) or { panic(err) }
 	found := res.output.replace('\r\n', '\n').trim_space()
 	if expected != found {
+		cmd := cmdexec.display(vexe_path, [...doc_args, ...args])
 		print_compare(expected, found)
 		eprintln('>>>           cmd: VDOC_SORT=${opts.should_sort} ${cmd}')
 		eprintln('>>> out_file_path: `${out_path}`')

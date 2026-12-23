@@ -1,54 +1,62 @@
 name: CI Windows TCC
 
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**.bat'
-      - '!**/windows_ci_tcc.yml'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
-  pull_request:
-    paths-ignore:
-      - 'vlib/v3/**'
-      - '**.md'
-      - '**.yml'
-      - '!**.bat'
-      - '!**/windows_ci_tcc.yml'
-      - '!**/windows-install-sqlite.bat'
-      - 'cmd/tools/**'
-      - '!cmd/tools/builders/**.v'
+  workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: windows-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: windows-windows_ci_tcc-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   tcc-windows:
+    if: github.ref == 'refs/heads/master'
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
+      # Stop a failing test session at its first failure instead of
+      # running the whole suite to completion; the remaining files
+      # add no signal.
+      VTEST_FAIL_FAST: '1'
+      # Four test workers fit comfortably: a worker peaks near 0.25 GB and
+      # the runner has 4 CPUs and 16 GB, so this is CPU-bound, not
+      # memory-bound.
+      VJOBS: '4'
       VFLAGS: -cc tcc -no-retry-compilation
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3
       VTEST_SHOW_LONGEST_BY_COMPTIME: 3
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
     steps:
       - uses: actions/checkout@v7
+        id: uses_checkout_v7
+        with:
+          persist-credentials: false
+      - name: Prepare private tool cache
+        run: .\.github\workflows\setup_windows_tool_cache.ps1
       - name: Install OpenSSL
+        id: install_openssl
+        if: ${{ success() && !cancelled() && steps.uses_checkout_v7.outcome == 'success' }}
         run: |
-          choco install openssl -y --no-progress
+          $opensslBin = 'C:\Program Files\OpenSSL\bin'
+          $libDir = 'C:\Program Files\OpenSSL\lib\VC\x64\MD'
+          $cryptoLib = Join-Path $libDir 'libcrypto.lib'
+          $cryptoDef = Join-Path $libDir 'libcrypto.def'
+          if (-not (Test-Path $opensslBin) -or -not (Test-Path $cryptoLib) -or -not (Test-Path $cryptoDef)) {
+            choco install openssl --version=3.5.4 --allow-downgrade -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Chocolatey failed to install OpenSSL 3.5.4 (exit $LASTEXITCODE)"
+            }
+          }
           # choco's openssl package (Win64OpenSSL installer under the hood)
           # deploys to `C:\Program Files\OpenSSL\`, matching
           # ecdsa.c.v/rsa_pss.c.v's SECOND `#flag windows` fallback path --
           # NOT the first one (`...OpenSSL-Win64\...`), confirmed by an
           # actual CI run after guessing wrong the first time.
-          $opensslBin = 'C:\Program Files\OpenSSL\bin'
-          if (-not (Test-Path $opensslBin)) {
-            throw "OpenSSL bin directory not found at $opensslBin after choco install"
+          if (-not (Test-Path $opensslBin) -or -not (Test-Path $cryptoLib) -or -not (Test-Path $cryptoDef)) {
+            throw "OpenSSL installation is incomplete under C:\Program Files\OpenSSL"
           }
           Add-Content -Path $env:GITHUB_PATH -Value $opensslBin
           Write-Host "OpenSSL install:"
@@ -87,7 +95,6 @@ jobs:
           # (`libcrypto-4-x64.dll`) already exists as a real file in bin\
           # (this package ships both v3 and v4 runtime DLLs side by side),
           # so no aliasing is needed once the .def itself is correct.
-          $libDir = 'C:\Program Files\OpenSSL\lib\VC\x64\MD'
           foreach ($name in @('libcrypto', 'libssl')) {
             $defPath = Join-Path $libDir "$name.def"
             if (-not (Test-Path $defPath)) {
@@ -116,69 +123,565 @@ jobs:
             }
           }
       - name: Build with makev.bat -tcc
+        if: ${{ success() && !cancelled() && steps.install_openssl.outcome == 'success' }}
+        id: build_with_makev_bat_tcc
         run: |
           .\makev.bat -tcc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\v.exe symlink
-      - name: Pkg-config regression (TCC dynamic isolation)
-        run: |
-          .\v.exe -cc tcc -no-retry-compilation test vlib\v\checker\pkgconfig_static_mode_test.v
-          if ($LASTEXITCODE -ne 0) {
-            throw "pkg-config TCC isolation regression failed with exit code $LASTEXITCODE"
-          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare optimized V compiler
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
       - name: All code is formatted
-        run: v -silent test-cleancode
-      - name: Test new v.c
+        id: all_code_is_formatted
+        if: ${{ success() && !cancelled() && steps.build_with_makev_bat_tcc.outcome == 'success' }}
         run: |
-          v -o v.c cmd/v
+          .\.github\workflows\setup_windows_tool_cache.ps1 -Verify
+          # Vet and fmt separately so memory retained by the vet session is
+          # released before formatting thousands of source files.
+          $env:VTEST_CLEANCODE_STAGE = 'vet'
+          v -silent test-cleancode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VTEST_CLEANCODE_STAGE = 'fmt'
+          v -silent test-cleancode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and run hello world with -b fastc
+        id: build_and_run_hello_world_with_b_fastc
+        if: ${{ success() && !cancelled() && steps.all_code_is_formatted.outcome == 'success' }}
+        env:
+          # FastC always compiles with the bundled TinyCC and rejects `-cc`.
+          VFLAGS: ''
+        run: |
+          .\v.exe -b fastc -o hello_fastc.exe examples\hello_world.v
+          if ($LASTEXITCODE -ne 0) {
+            throw "v -b fastc failed with exit code $LASTEXITCODE"
+          }
+          $output = (.\hello_fastc.exe | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "hello_fastc.exe failed with exit code $LASTEXITCODE"
+          }
+          if ($output -ne 'Hello, World!') {
+            throw "unexpected -b fastc hello world output: '$output'"
+          }
+          Remove-Item hello_fastc.exe, hello_fastc.c -ErrorAction SilentlyContinue
+      - name: Pkg-config regressions (TCC)
+        id: pkg_config_regression_tcc_dynamic_isolation
+        if: ${{ success() && !cancelled() && steps.build_and_run_hello_world_with_b_fastc.outcome == 'success' }}
+        run: |
+          .\v.exe -cc tcc -no-retry-compilation test vlib/v/pref/pkgconfig_test.v vlib/v/tests/comptime/comptime_if_pkgconfig_test.v
+          if ($LASTEXITCODE -ne 0) {
+            throw "pkg-config TCC regression failed with exit code $LASTEXITCODE"
+          }
+      - name: Local Windows CI runner regressions
+        id: local_windows_ci_runner_regressions
+        if: ${{ success() && !cancelled() && steps.pkg_config_regression_tcc_dynamic_isolation.outcome == 'success' }}
+        run: .\v.exe -silent test ci/windows/
+      - name: Test new v.c
+        id: test_new_v_c
+        if: ${{ success() && !cancelled() && steps.local_windows_ci_runner_regressions.outcome == 'success' }}
+        run: |
+          # V3 keeps native runtime helpers in separate C objects. Generate
+          # without GC or FastC so this direct link needs only the host runtime.
+          v -gc none -d skip_fastc -o v.c cmd/v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $direct_c_flags = @(
-            '-Ithirdparty/zip'
-            '-Ithirdparty/cJSON'
-            '-Ithirdparty/mbedtls/library'
-            '-Ithirdparty/mbedtls/include'
-            '-Ithirdparty/mbedtls/3rdparty/everest/include'
-            '-Ithirdparty/mbedtls/3rdparty/everest/include/everest'
-            '-Ithirdparty/mbedtls/3rdparty/everest/include/everest/kremlib'
-            '-Ithirdparty/vschannel'
+            '-Ithirdparty/stdatomic/win'
+            'vlib/builtin/core_windows.c'
+            'vlib/time/ticks_windows.c'
+            'vlib/v/winthread_helper_windows.c'
+            'vlib/v/modulecache/file_metadata.c'
+            'cmd/v/toolcache_windows_helpers.c'
+            'vlib/sync/thread_helper.c'
+            # TCC's runtime lacks fma; vlib/math imports it from the UCRT with this .def.
+            'vlib/math/fma_windows_tcc.def'
           )
-          # Match makev.bat's Windows stack reserve; the direct TCC-built
-          # compiler can otherwise crash while compiling net.http-heavy scripts.
-          .\thirdparty\tcc\tcc.exe -Werror -w @direct_c_flags -ladvapi32 -lws2_32 -bt10 '-Wl,-stack=33554432' v.c
+          $direct_libraries = @('-ldbghelp', '-lws2_32', '-lbcrypt', '-ladvapi32')
+          if (Test-Path .\thirdparty\tcc\lib\openlibm.o) {
+            $direct_c_flags += '.\thirdparty\tcc\lib\openlibm.o'
+          }
+          .\thirdparty\tcc\tcc.exe -Werror -w -bt10 '-Wl,-stack=33554432' -o v_direct.exe v.c @direct_c_flags @direct_libraries
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\v_direct.exe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install dependencies
+        id: install_dependencies
+        if: ${{ success() && !cancelled() && steps.test_new_v_c.outcome == 'success' }}
         run: |
           v retry -- v setup-freetype
           .\.github\workflows\windows-install-sqlite.bat
       - name: v -g self
-        run: v -g self
+        id: v_g_self
+        if: ${{ success() && !cancelled() && steps.install_dependencies.outcome == 'success' }}
+        run: |
+          # Exercise the debug self-build, then restore the optimized test driver.
+          Copy-Item .\v.exe .\v_optimized_ci.exe
+          try {
+            v -g self
+            if ($LASTEXITCODE -ne 0) { throw "Debug self-build failed (exit $LASTEXITCODE)" }
+            .\v.exe version
+            if ($LASTEXITCODE -ne 0) { throw "Debug compiler failed (exit $LASTEXITCODE)" }
+          } finally {
+            Move-Item .\v_optimized_ci.exe .\v.exe -Force
+          }
       - name: v doctor
+        id: v_doctor
+        if: ${{ success() && !cancelled() && steps.v_g_self.outcome == 'success' }}
         run: |
           v doctor
       - name: Verify `v test` works
+        id: verify_v_test_works
+        if: ${{ success() && !cancelled() && steps.v_doctor.outcome == 'success' }}
         run: |
           v cmd/tools/test_if_v_test_system_works.v
           .\cmd\tools\test_if_v_test_system_works.exe
       - name: Legacy gg import multiwindow isolation
+        id: legacy_gg_import_multiwindow_isolation
+        if: ${{ success() && !cancelled() && steps.verify_v_test_works.outcome == 'success' }}
         run: v test vlib/gg/legacy_import_multiwindow_isolation_test.v
-      - name: Verify `v vlib/v/gen/c/coutput_test.v` works
-        run: v vlib/v/gen/c/coutput_test.v
+      - name: Verify a C generator unit test works
+        id: verify_a_c_generator_unit_test_works
+        if: ${{ success() && !cancelled() && steps.legacy_gg_import_multiwindow_isolation.outcome == 'success' }}
+        run: v vlib/v/gen/c/target_test.v
       - name: Make sure running TCC64 instead of TCC32
+        id: make_sure_running_tcc64_instead_of_tcc32
+        if: ${{ success() && !cancelled() && steps.verify_a_c_generator_unit_test_works.outcome == 'success' }}
         run: v test .github\workflows\make_sure_ci_run_with_64bit_compiler_test.v
       - name: Test ./v doc -v clipboard *BEFORE building tools*
+        id: test_v_doc_v_clipboard_before_building_tools
+        if: ${{ success() && !cancelled() && steps.make_sure_running_tcc64_instead_of_tcc32.outcome == 'success' }}
         run: v doc -v clipboard
       - name: Test v build-tools
-        run: v -silent -W build-tools
+        id: test_v_build_tools
+        if: ${{ success() && !cancelled() && steps.test_v_doc_v_clipboard_before_building_tools.outcome == 'success' }}
+        run: |
+          v -silent -W build-tools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          v -silent test cmd/tools/oldv_test.v
       - name: Test pure V math module
-        run: v -silent -exclude @vlib/math/*.c.v test vlib/math/
+        id: test_pure_v_math_module
+        if: ${{ success() && !cancelled() && steps.test_v_build_tools.outcome == 'success' }}
+        run: v -silent -d pure_v_math -exclude '@vlib\math\*.c.v' test vlib/math/
       - name: Multiwindow render runtime contract
+        id: multiwindow_render_runtime_contract
+        if: ${{ success() && !cancelled() && steps.test_pure_v_math_module.outcome == 'success' }}
         run: .\v.exe -silent vlib\gg\multiwindow_render_runtime_contract_test.v
       - name: Self tests
+        id: self_tests
+        if: ${{ success() && !cancelled() && steps.multiwindow_render_runtime_contract.outcome == 'success' }}
+        env:
+          # Module resolution tests launch multiple nested compiler processes.
+          VTEST_TIMEOUT: '600'
         run: v -silent test-self vlib
       - name: Test v->js
-        run: v -o hi.js examples/js_hello_world.v && node hi.js
+        id: test_v_js
+        if: ${{ success() && !cancelled() && steps.self_tests.outcome == 'success' }}
+        run: v -b js -o hi.js examples/hello_world.v && node hi.js
       - name: Test v binaries
-        run: v build-vbinaries
+        id: test_v_binaries
+        if: ${{ success() && !cancelled() && steps.test_v_js.outcome == 'success' }}
+        # Only the debug builds use TinyCC. `v build-vbinaries` would make the three -prod
+        # builds with MinGW GCC, ~25 minutes that gcc-windows already spends on the same.
+        run: |
+          v -o v_g -g cmd/v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          v -o v_cg -cg cmd/v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build examples
+        id: build_examples
+        if: ${{ success() && !cancelled() && steps.test_v_binaries.outcome == 'success' }}
         run: v build-examples
       - name: Compile and run the veb example (fasthttp) and check its HTML
+        id: compile_and_run_the_veb_example_fasthttp_and_check_its_html
+        if: ${{ success() && !cancelled() && steps.build_examples.outcome == 'success' }}
         run: v run .github/workflows/veb_example_windows_smoke.v
       - name: v2 self compilation
+        id: v2_self_compilation
+        if: ${{ success() && !cancelled() && steps.compile_and_run_the_veb_example_fasthttp_and_check_its_html.outcome == 'success' }}
         run: v -o v2.exe cmd/v && .\v2.exe -o v3.exe cmd/v && .\v3.exe -o v4.exe cmd/v
+
+  tcc-multiwindow:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      # Stop a failing test session at its first failure instead of
+      # running the whole suite to completion; the remaining files
+      # add no signal.
+      VTEST_FAIL_FAST: '1'
+      # Four test workers fit comfortably: a worker peaks near 0.25 GB and
+      # the runner has 4 CPUs and 16 GB, so this is CPU-bound, not
+      # memory-bound.
+      VJOBS: '4'
+      VTEST_SHOW_LONGEST_BY_RUNTIME: 3
+      VTEST_SHOW_LONGEST_BY_COMPTIME: 3
+      VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
+    steps:
+      - uses: actions/checkout@v7
+        id: uses_checkout_v7
+        with:
+          persist-credentials: false
+      - name: Prepare private tool cache
+        run: .\.github\workflows\setup_windows_tool_cache.ps1
+      - name: Build with makev.bat -tcc
+        if: ${{ success() && !cancelled() && steps.uses_checkout_v7.outcome == 'success' }}
+        id: build_with_makev_bat_tcc
+        run: |
+          .\makev.bat -tcc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\v.exe symlink
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare optimized V compiler
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Checkout pinned Windows TCC bundle
+        id: checkout_pinned_windows_tcc_bundle
+        if: ${{ success() && !cancelled() && steps.build_with_makev_bat_tcc.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: vlang/tccbin
+          ref: f48b48b2a2a027ee91cec7634395d1ec48d3e325
+          path: .ci/tccbin-windows-amd64
+          persist-credentials: false
+      - name: Route TCC validation to pinned bundle
+        id: route_tcc_validation_to_pinned_bundle
+        if: ${{ success() && !cancelled() && steps.checkout_pinned_windows_tcc_bundle.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $expectedSha = 'f48b48b2a2a027ee91cec7634395d1ec48d3e325'
+          $bundle = (Resolve-Path '.\.ci\tccbin-windows-amd64').Path
+          $actualSha = (git -C $bundle rev-parse HEAD).Trim()
+          if ($actualSha -cne $expectedSha) {
+            throw "expected tccbin $expectedSha, got $actualSha"
+          }
+
+          $tcc = Join-Path $bundle 'tcc.exe'
+          if (-not (Test-Path -LiteralPath $tcc -PathType Leaf)) {
+            throw "pinned TCC executable is missing: $tcc"
+          }
+
+          $tccLink = Join-Path $env:GITHUB_WORKSPACE 'thirdparty\tcc'
+          if (Test-Path -LiteralPath $tccLink) {
+            Remove-Item -LiteralPath $tccLink -Recurse -Force
+          }
+          New-Item -ItemType Junction -Path $tccLink -Target $bundle | Out-Null
+          $junctionTarget = [string](Get-Item -LiteralPath $tccLink).Target
+          if ([IO.Path]::GetFullPath($junctionTarget) -cne [IO.Path]::GetFullPath($bundle)) {
+            throw "thirdparty/tcc does not target the pinned bundle: $junctionTarget"
+          }
+
+          Add-Content -Path $env:GITHUB_PATH -Value $bundle
+          Add-Content -Path $env:GITHUB_ENV -Value "PINNED_TCC=$tcc"
+          Add-Content -Path $env:GITHUB_ENV `
+            -Value "VFLAGS=-cc $tcc -no-retry-compilation"
+      - name: Verify pinned TCC command resolution
+        id: verify_pinned_tcc_command_resolution
+        if: ${{ success() && !cancelled() && steps.route_tcc_validation_to_pinned_bundle.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $resolvedTcc = (Get-Command tcc.exe -CommandType Application -ErrorAction Stop).Source
+          if ([IO.Path]::GetFullPath($resolvedTcc) -cne [IO.Path]::GetFullPath($env:PINNED_TCC)) {
+            throw "tcc.exe resolved to '$resolvedTcc', expected '$env:PINNED_TCC'"
+          }
+          Write-Host "Pinned TCC command: $resolvedTcc"
+      - name: Legacy gg import multiwindow isolation
+        id: legacy_gg_import_multiwindow_isolation
+        if: ${{ success() && !cancelled() && steps.verify_pinned_tcc_command_resolution.outcome == 'success' }}
+        run: v test vlib/gg/legacy_import_multiwindow_isolation_test.v
+      - name: Public gg Win32 services no-flag contract
+        id: public_gg_win32_services_no_flag_contract
+        if: ${{ success() && !cancelled() && steps.legacy_gg_import_multiwindow_isolation.outcome == 'success' }}
+        run: v test vlib/gg/multiwindow_win32_public_services_contract_windows_test.v
+      - name: Win32 W3 native/public GREEN contracts
+        id: win32_w3_native_public_green_contracts
+        if: ${{ success() && !cancelled() && steps.public_gg_win32_services_no_flag_contract.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          .\.github\workflows\run_multiwindow_win32_w3_green.ps1 -Compiler tcc `
+            -ExpectedCompositeSha256 'd0d7a9b22f096fe0b2ca9946528869c078768307f6ea946b6c3831838f736ad6' `
+            -ExpectedRunnerSha256 '81239b57fe28268ac90008aeb53d6a2f1a1adbe0873e5a4a13465b16984b2715'
+      - name: Multiwindow render runtime contract
+        id: multiwindow_render_runtime_contract
+        if: ${{ success() && !cancelled() && steps.win32_w3_native_public_green_contracts.outcome == 'success' }}
+        run: .\v.exe -silent vlib\gg\multiwindow_render_runtime_contract_test.v
+      - name: Public gg Win32 proven W1 services enabled contract
+        id: public_gg_win32_proven_w1_services_enabled_contract
+        if: ${{ success() && !cancelled() && steps.multiwindow_render_runtime_contract.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $testFile = (Resolve-Path `
+            '.\vlib\gg\multiwindow_win32_public_services_contract_windows_test.v').Path
+          $discoveredTests = @(
+            Select-String -LiteralPath $testFile -Pattern '^fn (test_[A-Za-z0-9_]+)\(\)' |
+              ForEach-Object { $_.Matches[0].Groups[1].Value }
+          )
+          if ($discoveredTests.Count -eq 0) {
+            throw "no public Win32 service tests were discovered in $testFile"
+          }
+          $noFlagOnlyTest = 'test_win32_public_services_stay_disabled_without_opt_in'
+          $diagnosticTest = 'test_win32_public_controls_publish_observed_state_red'
+          $w3GreenTest = 'test_win32_public_monitor_projection_and_event_order_red'
+          $w4RedTest = 'test_win32_public_clipboard_cf_unicodetext_bmp_astral_roundtrip_red'
+          $tests = @(
+            'test_win32_public_hwnd_borrow_route_red'
+            'test_win32_public_conditional_focus_refusal_is_not_a_capability_error_red'
+            'test_win32_public_partial_focus_is_never_reported_as_success_red'
+          )
+          $classifiedTests = @($noFlagOnlyTest) + $tests + @(
+            $diagnosticTest
+            $w3GreenTest
+            $w4RedTest
+          )
+          $missingTests = @(
+            $classifiedTests | Where-Object { $discoveredTests -cnotcontains $_ }
+          )
+          $unclassifiedTests = @(
+            $discoveredTests | Where-Object { $classifiedTests -cnotcontains $_ }
+          )
+          if ($missingTests.Count -ne 0 -or $unclassifiedTests.Count -ne 0) {
+            throw "public Win32 service test classification mismatch: missing=$($missingTests -join ',') unclassified=$($unclassifiedTests -join ',')"
+          }
+
+          foreach ($test in $tests) {
+            Write-Host "W1_TCC_CASE_BEGIN name=$test"
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+            $startInfo.FileName = (Resolve-Path '.\v.exe').Path
+            $startInfo.UseShellExecute = $false
+            $startInfo.RedirectStandardOutput = $true
+            $startInfo.RedirectStandardError = $true
+            $startInfo.CreateNoWindow = $true
+            foreach ($argument in @(
+              '-d', 'gg_multiwindow',
+              '-run-only', $test,
+              'test', $testFile
+            )) {
+              [void]$startInfo.ArgumentList.Add($argument)
+            }
+
+            $process = [System.Diagnostics.Process]::new()
+            $process.StartInfo = $startInfo
+            try {
+              if (-not $process.Start()) {
+                throw "failed to start public Win32 service test $test"
+              }
+              $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+              $stderrTask = $process.StandardError.ReadToEndAsync()
+              $timedOut = -not $process.WaitForExit(45000)
+              if ($timedOut) {
+                $process.Kill($true)
+                [void]$process.WaitForExit(5000)
+              } else {
+                $process.WaitForExit()
+              }
+              $stdout = $stdoutTask.GetAwaiter().GetResult()
+              $stderr = $stderrTask.GetAwaiter().GetResult()
+              if ($stdout) {
+                Write-Host $stdout.TrimEnd()
+              }
+              if ($stderr) {
+                [Console]::Error.WriteLine($stderr.TrimEnd())
+              }
+              $exitCode = if ($timedOut) { 'timeout' } else { [string]$process.ExitCode }
+              Write-Host "W1_TCC_CASE_END name=$test timeout=$timedOut exit=$exitCode"
+              if ($timedOut) {
+                throw "public Win32 service test timed out: $test"
+              }
+              if ($process.ExitCode -ne 0) {
+                throw "first failing public Win32 service test: $test (exit $($process.ExitCode))"
+              }
+              $summaryLines = @(
+                ([string]$stdout -split "\r?\n") |
+                  Where-Object { $_ -cmatch '^Summary for all V _test\.v files:' }
+              )
+              $combinedOutput = ([string]$stdout) + "`n" + ([string]$stderr)
+              $selectionAnomalies = @(
+                ($combinedOutput -split "\r?\n") |
+                  Where-Object { $_ -match '(?i)\bretrying\b|\bSKIP(?:PED)?\b' }
+              )
+              $summaryMatchesSelection = (
+                $summaryLines.Count -eq 1 -and
+                $summaryLines[0] -cmatch '^Summary for all V _test\.v files: 1 passed, 1 total\.' -and
+                $selectionAnomalies.Count -eq 0
+              )
+              if (-not $summaryMatchesSelection) {
+                $foundSummary = if ($summaryLines.Count -eq 0) {
+                  '<none>'
+                } else {
+                  $summaryLines -join ' | '
+                }
+                $foundAnomalies = if ($selectionAnomalies.Count -eq 0) {
+                  '<none>'
+                } else {
+                  $selectionAnomalies -join ' | '
+                }
+                throw "selection/summary mismatch for ${test}: expected exactly one '1 passed, 1 total' summary without skip/retry; summary=$foundSummary anomalies=$foundAnomalies"
+              }
+            } finally {
+              $process.Dispose()
+            }
+          }
+      - name: Package 2 native Win32 RED matrix
+        id: package_2_native_win32_red_matrix
+        if: ${{ success() && !cancelled() && steps.public_gg_win32_proven_w1_services_enabled_contract.outcome == 'success' }}
+        shell: pwsh
+        run: .\.github\workflows\run_multiwindow_win32_package2_red.ps1 -Compiler tcc
+      - name: Win32 W4 clipboard contracts
+        id: win32_w4_clipboard_contracts
+        if: ${{ success() && !cancelled() && steps.package_2_native_win32_red_matrix.outcome == 'success' }}
+        shell: pwsh
+        env:
+          VFLAGS: ''
+        run: |
+          .\.github\workflows\run_multiwindow_win32_w4.ps1 `
+            -Compiler tcc `
+            -Expectation Green `
+            -ExpectedOracleSha256 '2884f7b9b9d9b64852dae48718126368c6bfed9026813298505512bbed3b64ab' `
+            -ExpectedNativeTestSha256 'd394e8641ec422f354de0c611a57a3b86bf0b38ca7691cb2771cb5a00cafde70' `
+            -ExpectedPublicTestSha256 'aae9e07b56175987fb94f794380c1bf0b36c53fb7ef8c7e77efc423879b43234' `
+            -ExpectedNoOptProbeSha256 '288f148ca15b6694481f117c03be5f80c4045baf76d3b0e90db61b5e0596741c' `
+            -ExpectedServiceBackendSha256 '8ad39d63360446ef7049c726544200780eff61ff39917830f7024243dfd363be' `
+            -ExpectedEventDeliverySha256 'd38c868f574c02fc46e047da25e770e5b9f672500d796694b5ef35bf042cdae0' `
+            -ExpectedWin32BackendSha256 '1bd558315d574c192caf85464f25aa29e198d4ea4a4d60fc4f82ffb0e8ed3807' `
+            -ExpectedWin32ServiceBackendSha256 'c7bb97952a49d06216ef33c4a9a1013a01c11a7a16cf32190d85d112024b785c' `
+            -ExpectedWin32ServiceNativeSha256 '2ffc93e245a43c4a557fd7cc66ebcdda8874b9783ec3050ba754657a97efd033' `
+            -ExpectedRedSurfaceSha256 'fe7fa76370ee25883e4da25e72b339daeba9d1b47ff70b8b56b0ada87a0027c6' `
+            -ExpectedGreenSurfaceSha256 'c5dfa0ced430952ea16ba76717182cebb361f2097d58cd7f71bc8cc6c1233fe3' `
+            -ExpectedRunnerSha256 '62d00016717ff8f818d7fd878634b40610356fa139adc473c8fced0752a54d75'
+      - name: Win32 W5 raw-input A0 preflight
+        id: win32_w5_raw_input_a0_preflight
+        if: ${{ success() && !cancelled() && steps.win32_w4_clipboard_contracts.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          .\.github\workflows\run_multiwindow_win32_w5_a0.ps1 -Compiler tcc `
+            -ExpectedHeaderSha256 '9decdc2e825c91da2b9d2ce0c98cb8ccdad5c4800a690863d166135eb188e916' `
+            -ExpectedMainSha256 '5f30869ae97f680032e622273ea69986d612cc82cad2adf53e4c3b1415154301' `
+            -ExpectedTupleSha256 '99ef24bf101dc83543f26f86cb23a80c82607e0f1b35c32e9dbb431368ecc7c4' `
+            -ExpectedRunnerSha256 'ce4da58e24730899f970a7566dc65d82eb0c07d38f74efcaeeb02c450a011b68'
+      - name: Win32 W5 raw-input A1 public GREEN
+        id: win32_w5_raw_input_a1_public_green
+        if: ${{ success() && !cancelled() && steps.win32_w5_raw_input_a0_preflight.outcome == 'success' }}
+        shell: pwsh
+        env:
+          VFLAGS: ''
+        run: |
+          .\.github\workflows\run_multiwindow_win32_w5_a1.ps1 -Compiler tcc `
+            -Expectation Green `
+            -ExpectedTestSha256 '6433293aebf40873ce1ff1932d9dfc128cc5ab387f8bd9b5b22dd0e9f1bc7ff2' `
+            -ExpectedOracleSha256 '7362f17f06ea6b0ab5a64c74abf2407a0e284cbace2c10809a5235d406d16461' `
+            -ExpectedTupleSha256 'af89fd676dd05fa054fc64d3df1e09cb792f56f2a3ec27f26586d6f2bcfe9698' `
+            -ExpectedA0HeaderSha256 '9decdc2e825c91da2b9d2ce0c98cb8ccdad5c4800a690863d166135eb188e916' `
+            -ExpectedA0MainSha256 '5f30869ae97f680032e622273ea69986d612cc82cad2adf53e4c3b1415154301' `
+            -ExpectedA0TupleSha256 '99ef24bf101dc83543f26f86cb23a80c82607e0f1b35c32e9dbb431368ecc7c4' `
+            -ExpectedA0RunnerSha256 'ce4da58e24730899f970a7566dc65d82eb0c07d38f74efcaeeb02c450a011b68' `
+            -ExpectedGgFacadeSha256 '3b3042842f713da99d1e25b144ac7d89637f83c90d99c735267cc85275c3a87b' `
+            -ExpectedGgNoFlagSha256 'ad528c64cf18bce9415dd0e50513fb87d8d0b58c8ac4a99025a5c8955e7d9549' `
+            -ExpectedGgServiceTypesSha256 '9f17334ba5e5aff51f26d55476c83878856a8494a890aa64ee6434a52c1ecfeb' `
+            -ExpectedAppSha256 'af32eec55c119907a8bbf544842131018d36d3887347e26486e067a79d78a946' `
+            -ExpectedTypesSha256 '0a9058ba7928945e24284c867eb6182336ea3b1d41e1337786c71105b1fe93b3' `
+            -ExpectedBackendSha256 '89fd92942d02a2a78d37d4c7698a63813db788a03cced1b80f9c141dc6e373ca' `
+            -ExpectedServiceApiSha256 'b7e4bc26e85f897a72387e82f4a7a3d545f21230be5c6b9df4fa40a4c82b701f' `
+            -ExpectedServiceTypesSha256 'cd8326b81201727618e758d79970b7a77223fd6418e18afda44a526a3b0b4267' `
+            -ExpectedServiceRegistrySha256 'db244497fd23974c1739d6c7a8bc57a2e3137c8765d4bc7f789efd80a59066b7' `
+            -ExpectedEventDeliverySha256 'd38c868f574c02fc46e047da25e770e5b9f672500d796694b5ef35bf042cdae0' `
+            -ExpectedPublicRoutingSurfaceSha256 'e52eae27edfb90fd6b55fb3de6e82e1b541b69ba6de98751d76f707fe095bcad' `
+            -ExpectedServiceBackendSha256 '8ad39d63360446ef7049c726544200780eff61ff39917830f7024243dfd363be' `
+            -ExpectedEventDispatchSha256 '7ef6c7cbd34511d6c19c1a3a269b46876db791b9412bb88e3a8d4dcd543bfd4e' `
+            -ExpectedWin32BackendSha256 '1bd558315d574c192caf85464f25aa29e198d4ea4a4d60fc4f82ffb0e8ed3807' `
+            -ExpectedWin32BackendHelpersSha256 '2265a247f626621d69e823c09a79a5611dd187880120ba493636e73858c74a4d' `
+            -ExpectedWin32ServiceBackendSha256 'c7bb97952a49d06216ef33c4a9a1013a01c11a7a16cf32190d85d112024b785c' `
+            -ExpectedWin32ServiceNativeSha256 '2ffc93e245a43c4a557fd7cc66ebcdda8874b9783ec3050ba754657a97efd033' `
+            -ExpectedGreenProductionSurfaceSha256 'd99ff8b04cb0812181d5fb00393ddae06079b8315f942b32c2fd7fd8fcd5901c' `
+            -ExpectedRunnerSha256 '5891b6765b109d8804cf033336f7c4c0a4bb992fde9479157fbb6e017b7856a4'
+      - name: Public gg Win32 controls/state native diagnostic
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $testFile = (Resolve-Path `
+            '.\vlib\gg\multiwindow_win32_public_services_contract_windows_test.v').Path
+          $test = 'test_win32_public_controls_publish_observed_state_red'
+          $discoveredTests = @(
+            Select-String -LiteralPath $testFile -Pattern '^fn (test_[A-Za-z0-9_]+)\(\)' |
+              ForEach-Object { $_.Matches[0].Groups[1].Value }
+          )
+          if ($discoveredTests -cnotcontains $test) {
+            throw "controls/state native diagnostic test was not discovered: $test"
+          }
+
+          Write-Host "W1_TCC_NATIVE_DIAG_BEGIN name=$test"
+          $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+          $startInfo.FileName = (Resolve-Path '.\v.exe').Path
+          $startInfo.UseShellExecute = $false
+          $startInfo.RedirectStandardOutput = $true
+          $startInfo.RedirectStandardError = $true
+          $startInfo.CreateNoWindow = $true
+          foreach ($argument in @(
+            '-d', 'gg_multiwindow',
+            '-run-only', $test,
+            'test', $testFile
+          )) {
+            [void]$startInfo.ArgumentList.Add($argument)
+          }
+
+          $process = [System.Diagnostics.Process]::new()
+          $process.StartInfo = $startInfo
+          try {
+            if (-not $process.Start()) {
+              throw "failed to start controls/state native diagnostic $test"
+            }
+            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+            $stderrTask = $process.StandardError.ReadToEndAsync()
+            $timedOut = -not $process.WaitForExit(45000)
+            if ($timedOut) {
+              $process.Kill($true)
+              [void]$process.WaitForExit(5000)
+            } else {
+              $process.WaitForExit()
+            }
+            $stdout = $stdoutTask.GetAwaiter().GetResult()
+            $stderr = $stderrTask.GetAwaiter().GetResult()
+            if ($stdout) {
+              Write-Host $stdout.TrimEnd()
+            }
+            if ($stderr) {
+              [Console]::Error.WriteLine($stderr.TrimEnd())
+            }
+            $exitCode = if ($timedOut) { 'timeout' } else { [string]$process.ExitCode }
+            Write-Host "W1_TCC_NATIVE_DIAG_END name=$test timeout=$timedOut exit=$exitCode"
+            if ($timedOut) {
+              throw "controls/state native diagnostic timed out: $test"
+            }
+            if ($process.ExitCode -ne 0) {
+              throw "controls/state native diagnostic failed: $test (exit $($process.ExitCode))"
+            }
+            $summaryLines = @(
+              ([string]$stdout -split "\r?\n") |
+                Where-Object { $_ -cmatch '^Summary for all V _test\.v files:' }
+            )
+            $combinedOutput = ([string]$stdout) + "`n" + ([string]$stderr)
+            $selectionAnomalies = @(
+              ($combinedOutput -split "\r?\n") |
+                Where-Object { $_ -match '(?i)\bretrying\b|\bSKIP(?:PED)?\b' }
+            )
+            $summaryMatchesSelection = (
+              $summaryLines.Count -eq 1 -and
+              $summaryLines[0] -cmatch '^Summary for all V _test\.v files: 1 passed, 1 total\.' -and
+              $selectionAnomalies.Count -eq 0
+            )
+            if (-not $summaryMatchesSelection) {
+              $foundSummary = if ($summaryLines.Count -eq 0) {
+                '<none>'
+              } else {
+                $summaryLines -join ' | '
+              }
+              $foundAnomalies = if ($selectionAnomalies.Count -eq 0) {
+                '<none>'
+              } else {
+                $selectionAnomalies -join ' | '
+              }
+              throw "selection/summary mismatch for ${test}: expected exactly one '1 passed, 1 total' summary without skip/retry; summary=$foundSummary anomalies=$foundAnomalies"
+            }
+          } finally {
+            $process.Dispose()
+          }

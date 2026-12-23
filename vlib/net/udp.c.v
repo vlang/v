@@ -74,7 +74,7 @@ pub fn dial_udp(raddr string) !&UdpConn {
 // }
 
 pub fn (mut c UdpConn) write_ptr(b &u8, len int) !int {
-	remote := c.sock.remote() or { return err_no_udp_remote }
+	remote := c.sock.remote() or { return error_with_code(err_no_udp_remote.msg(), err_no_udp_remote.code()) }
 	return c.write_to_ptr(remote, b, len)
 }
 
@@ -87,16 +87,18 @@ pub fn (mut c UdpConn) write_string(s string) !int {
 }
 
 pub fn (mut c UdpConn) write_to_ptr(addr Addr, b &u8, len int) !int {
-	res := C.sendto(c.sock.handle, b, len, 0, voidptr(&addr), addr.len())
-	if res >= 0 {
-		return res
-	}
-	code := error_code()
-	if code == int(error_ewouldblock) {
-		c.wait_for_write()!
-		socket_error(C.sendto(c.sock.handle, b, len, 0, voidptr(&addr), addr.len()))!
-	} else {
-		wrap_error(code)!
+	for {
+		res := C.sendto(c.sock.handle, b, len, 0, voidptr(&addr), addr.len())
+		if res >= 0 {
+			return res
+		}
+		code := error_code()
+		if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+			c.wait_for_write()!
+		} else {
+			wrap_error(code)!
+			break
+		}
 	}
 	return error('none')
 }
@@ -118,30 +120,24 @@ pub fn (c &UdpConn) read_ptr(buf_ptr &u8, len int) !(int, Addr) {
 			Ip6: Ip6{}
 		}
 	}
-	addr_len := sizeof(Addr)
-	mut res := 0
+	addr_len := u32(sizeof(Addr))
 	if c.is_blocking {
 		// Honor read deadlines/timeouts before entering a blocking recvfrom call.
 		c.wait_for_read()!
-		res = wrap_read_result(C.recvfrom(c.sock.handle, voidptr(buf_ptr), len, 0, voidptr(&addr),
-			&addr_len))!
-	} else {
-		res = wrap_read_result(C.recvfrom(c.sock.handle, voidptr(buf_ptr), len, 0, voidptr(&addr),
-			&addr_len))!
 	}
-	if res > 0 {
-		return res, addr
-	}
-	code := error_code()
-	if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
-		c.wait_for_read()!
-		// same setup as in tcp
-		res = wrap_read_result(C.recvfrom(c.sock.handle, voidptr(buf_ptr), len, 0, voidptr(&addr),
-			&addr_len))!
-		res2 := socket_error(res)!
-		return res2, addr
-	} else {
-		wrap_error(code)!
+	for {
+		res := C.recvfrom(c.sock.handle, voidptr(buf_ptr), len, 0, voidptr(&addr), &addr_len)
+		// A datagram may be empty: 0 bytes is a datagram received, not the end of a stream.
+		if res >= 0 {
+			return res, addr
+		}
+		code := error_code()
+		if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+			c.wait_for_read()!
+		} else {
+			wrap_error(code)!
+			break
+		}
 	}
 	return error('none')
 }
@@ -151,8 +147,9 @@ pub fn (mut c UdpConn) read(mut buf []u8) !(int, Addr) {
 	return c.read_ptr(buf.data, buf.len)!
 }
 
+// read_deadline returns the current read deadline, or an error when it is unset.
 pub fn (c &UdpConn) read_deadline() !time.Time {
-	if c.read_deadline.unix() == 0 {
+	if deadline_set(c.read_deadline) {
 		return c.read_deadline
 	}
 	return error('none')
@@ -162,8 +159,9 @@ pub fn (mut c UdpConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
 
+// write_deadline returns the current write deadline, or an error when it is unset.
 pub fn (c &UdpConn) write_deadline() !time.Time {
-	if c.write_deadline.unix() == 0 {
+	if deadline_set(c.write_deadline) {
 		return c.write_deadline
 	}
 	return error('none')
@@ -337,15 +335,10 @@ pub fn listen_udp(laddr string) !&UdpConn {
 fn new_udp_socket(local_addr Addr) !&UdpSocket {
 	family := local_addr.family()
 
-	sockfd := socket_error(C.socket(i32(family), i32(SocketType.udp), 0))!
+	sockfd := new_socket_handle(family, .udp, 0)!
 	mut s := &UdpSocket{
 		handle: sockfd
 		l:      local_addr
-		r:      Addr{
-			addr: AddrData{
-				Ip6: Ip6{}
-			}
-		}
 	}
 
 	s.set_option_bool(.reuse_addr, true)!
@@ -471,7 +464,8 @@ fn (mut s UdpSocket) set_option_raw(level int, opt int, value voidptr, value_len
 }
 
 fn (mut s UdpSocket) set_option_int(level int, opt int, value int) ! {
-	s.set_option_raw(level, opt, &value, sizeof(int))!
+	v := i32(value) // C socket options are 4-byte `int`; pass i32 storage (sizeof 4)
+	s.set_option_raw(level, opt, &v, sizeof(v))!
 }
 
 // set_option_bool sets a boolean socket option on the UDP socket.

@@ -57,6 +57,14 @@ pub fn load_u64(ptr &u64) u64 {
 	return C.atomic_load_u64(voidptr(ptr))
 }
 
+// compare_and_swap_u64 stores `new` if the atomic value equals `expected`.
+// It reports whether the exchange succeeded.
+@[inline]
+pub fn compare_and_swap_u64(ptr &u64, expected u64, new u64) bool {
+	mut current := expected
+	return C.atomic_compare_exchange_strong_u64(voidptr(ptr), &current, new)
+}
+
 // atomicall set a value
 @[inline]
 pub fn store_i64(ptr &i64, val i64) {
@@ -74,7 +82,18 @@ pub struct AtomicVal[T] {
 	val T
 }
 
-// new_atomic creates a new atomic value of `T` type
+// atomic_value initializes an atomic value for storage inside another owner.
+@[inline]
+pub fn atomic_value[T](val T) AtomicVal[T] {
+	$if T is $int || T is bool || T is voidptr {
+		return AtomicVal[T]{ val: val }
+	} $else {
+		$compile_error('atomic: only support number, bool, and voidptr types')
+	}
+	return AtomicVal[T]{}
+}
+
+// new_atomic creates a new atomic value of `T` type.
 @[inline]
 pub fn new_atomic[T](val T) &AtomicVal[T] {
 	$if T is $int {
@@ -114,8 +133,8 @@ pub fn (mut a AtomicVal[T]) load() T {
 		} else {
 			return int(C.atomic_load_u64(voidptr(&a.val)))
 		}
-	} $else $if T is isize || T is usize {
-		if sizeof(isize) == 4 {
+	} $else $if T is isize || T is uint {
+		if sizeof(int) == 4 {
 			return T(C.atomic_load_u32(voidptr(&a.val)))
 		} else {
 			return T(C.atomic_load_u64(voidptr(&a.val)))
@@ -150,8 +169,8 @@ pub fn (mut a AtomicVal[T]) store(val T) {
 		} else {
 			C.atomic_store_u64(voidptr(&a.val), u64(val))
 		}
-	} $else $if T is isize || T is usize {
-		if sizeof(isize) == 4 {
+	} $else $if T is isize || T is uint {
+		if sizeof(int) == 4 {
 			C.atomic_store_u32(voidptr(&a.val), u32(val))
 		} else {
 			C.atomic_store_u64(voidptr(&a.val), u64(val))
@@ -193,8 +212,8 @@ pub fn (mut a AtomicVal[T]) add(delta T) T {
 			old := C.atomic_fetch_add_u64(voidptr(&a.val), u64(delta))
 			return T(old)
 		}
-	} $else $if T is isize || T is usize {
-		if sizeof(isize) == 4 {
+	} $else $if T is isize || T is uint {
+		if sizeof(int) == 4 {
 			old := C.atomic_fetch_add_u32(voidptr(&a.val), u32(delta))
 			return T(old)
 		} else {
@@ -232,8 +251,8 @@ pub fn (mut a AtomicVal[T]) sub(delta T) T {
 			old := C.atomic_fetch_sub_u64(voidptr(&a.val), u64(delta))
 			return T(old)
 		}
-	} $else $if T is isize || T is usize {
-		if sizeof(isize) == 4 {
+	} $else $if T is isize || T is uint {
+		if sizeof(int) == 4 {
 			old := C.atomic_fetch_sub_u32(voidptr(&a.val), u32(delta))
 			return T(old)
 		} else {
@@ -270,8 +289,8 @@ pub fn (mut a AtomicVal[T]) swap(new T) T {
 			old := C.atomic_exchange_u64(voidptr(&a.val), u64(new))
 			return T(old)
 		}
-	} $else $if T is isize || T is usize {
-		if sizeof(isize) == 4 {
+	} $else $if T is isize || T is uint {
+		if sizeof(int) == 4 {
 			old := C.atomic_exchange_u32(voidptr(&a.val), u32(new))
 			return T(old)
 		} else {
@@ -319,8 +338,8 @@ pub fn (mut a AtomicVal[T]) compare_and_swap(expected T, new T) bool {
 			mut exp := u64(expected)
 			return C.atomic_compare_exchange_strong_u64(voidptr(&a.val), &exp, u64(new))
 		}
-	} $else $if T is isize || T is usize {
-		if sizeof(isize) == 4 {
+	} $else $if T is isize || T is uint {
+		if sizeof(int) == 4 {
 			mut exp := u32(expected)
 			return C.atomic_compare_exchange_strong_u32(voidptr(&a.val), &exp, u32(new))
 		} else {

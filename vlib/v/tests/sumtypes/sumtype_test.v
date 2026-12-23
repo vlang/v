@@ -571,7 +571,9 @@ fn sumtype_match_with_string_interpolation(code int) string {
 				Color { return "shouldn't happen" }
 				f64 { return "shouldn't happen" }
 				bool { return "shouldn't happen" }
-				IntAndStr { return "it's an IntAndStr: ${bar.foo}_${bar.bar}_${bar.baz.foo}_${bar.baz.bar}" }
+				IntAndStr {
+					return "it's an IntAndStr: ${bar.foo}_${bar.bar}_${bar.baz.foo}_${bar.baz.bar}"
+				}
 			}
 		}
 		else {
@@ -609,11 +611,15 @@ struct Empty {}
 
 struct Node {
 	value f64
-	left  Tree
-	right Tree
+	left  &Tree
+	right &Tree
 }
 
 type Tree = Empty | Node
+
+fn tree_ref(tree Tree) &Tree {
+	return &tree
+}
 
 // return size(number of nodes) of BST
 fn size(tree Tree) int {
@@ -628,7 +634,7 @@ fn size(tree Tree) int {
 fn insert(tree Tree, x f64) Tree {
 	match tree {
 		Empty {
-			return Node{x, tree, tree}
+			return Node{x, &Tree(tree), &Tree(tree)}
 		}
 		Node {
 			return if x == tree.value {
@@ -636,12 +642,12 @@ fn insert(tree Tree, x f64) Tree {
 			} else if x < tree.value {
 				Node{
 					...tree
-					left: insert(tree.left, x)
+					left: tree_ref(insert(tree.left, x))
 				}
 			} else {
 				Node{
 					...tree
-					right: insert(tree.right, x)
+					right: tree_ref(insert(tree.right, x))
 				}
 			}
 		}
@@ -685,18 +691,18 @@ fn delete(tree Tree, x f64) Tree {
 				return if x < tree.value {
 					Node{
 						...tree
-						left: delete(tree.left, x)
+						left: tree_ref(delete(tree.left, x))
 					}
 				} else if x > tree.value {
 					Node{
 						...tree
-						right: delete(tree.right, x)
+						right: tree_ref(delete(tree.right, x))
 					}
 				} else {
 					Node{
 						...tree
 						value: min(tree.right)
-						right: delete(tree.right, min(tree.right))
+						right: tree_ref(delete(tree.right, min(tree.right)))
 					}
 				}
 			} else if tree.left is Node {
@@ -705,16 +711,16 @@ fn delete(tree Tree, x f64) Tree {
 				} else {
 					Node{
 						...tree
-						left: delete(tree.left, x)
+						left: tree_ref(delete(tree.left, x))
 					}
 				}
 			} else {
 				if x == tree.value {
-					return tree.right
+					return *tree.right
 				} else {
 					return Node{
 						...tree
-						right: delete(tree.right, x)
+						right: tree_ref(delete(tree.right, x))
 					}
 				}
 			}

@@ -145,7 +145,7 @@ pub fn (r RawElement) inner_element() !Element {
 	if r.tag.class == .universal {
 		return error('inner element from universal class is not availables')
 	}
-	inner_tag := r.inner_tag or { return err }
+	inner_tag := r.inner_tag or { return error('You dont set an inner_tag') }
 	mode := r.mode or { return error('You dont set any mode') }
 	if mode == .explicit {
 		if !r.tag.constructed {
@@ -241,7 +241,7 @@ fn ContextElement.decode_raw(bytes []u8) !(ContextElement, int) {
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('ContextElement: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 	next := content_pos + length
 	// Raw ContextElement, you should provide mode and inner tag.
@@ -283,7 +283,7 @@ fn ContextElement.decode_with_options(bytes []u8, opt string) !(ContextElement, 
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('ContextElement: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 	next := content_pos + length
 

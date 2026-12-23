@@ -1,6 +1,7 @@
 module builtin
 
 import strings
+
 /// Internal representation of `array` type. It is used to implement slices and to make slices behave correctly
 /// it simply stores reference to original array and to index them properly it does index array relative to `index_start`.
 
@@ -29,6 +30,7 @@ fn (mut a array_buffer) make_copy() {
 }
 
 #array_buffer.prototype.make_copy = function() { return array_buffer_make_copy(this) }
+
 // TODO(playX): Should this be implemented fully in JS, use generics or just voidptr?
 fn (a array_buffer) get(ix int) voidptr {
 	mut res := unsafe { nil }
@@ -67,8 +69,12 @@ fn v_sort(mut arr array, comparator fn (voidptr, voidptr) int) {
 	}
 }
 
-// trim trims the array length to "index" without modifying the allocated data. If "index" is greater than len nothing will be changed.
+// trim shortens the array to `index` elements. It panics if `index` is negative.
+// If `index` is at least the current length, the array is unchanged.
 pub fn (mut a array) trim(index int) {
+	if index < 0 {
+		panic('array.trim: negative length')
+	}
 	if index < a.len {
 		a.len = index
 	}
@@ -154,6 +160,7 @@ pub fn (a array) repeat(count int) array {
 
 fn JS.makeEmptyArray() array
 fn JS.makeEmptyJSArray() JS.Array
+
 fn empty_array() array {
 	return JS.makeEmptyArray()
 }
@@ -295,6 +302,7 @@ struct array_iterator {
 #
 #
 #function v_makeSlice(array) { Object.defineProperty(array,'len', {get: function() { return this.arr.len; }, set: function(l) { this.arr.len = l; }}) }
+
 // delete deletes array element at index `i`.
 pub fn (mut a array) delete(i int) {
 	a.delete_many(i, 1)

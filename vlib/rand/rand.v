@@ -6,12 +6,15 @@ module rand
 
 import math.bits
 import rand.config
+import rand.seed as seed_generator
 import rand.wyrand
+import crypto.rand.internal as os_rand
 import time
 
 // PRNG is a common interface for all PRNGs that can be used seamlessly with the rand modules's API.
 // It defines all the methods that a PRNG (in the vlib or custom made) must
 // implement in order to ensure that _all_ functions can be used with the generator.
+// Call `free()` only when the generator and any aliases to its state are no longer in use.
 pub interface PRNG {
 mut:
 	seed(seed_data []u32)
@@ -20,18 +23,30 @@ mut:
 	u32() u32
 	u64() u64
 	block_size() int
+	@[unsafe]
 	free()
 }
 
 // default_rng is used by the module level public APIs like rand.u8() etc.
 __global default_rng &PRNG
+// default_rng_impl and default_rng_wrapper record exactly what init() allocated,
+// so deinit() can release it even after set_rng() installed a caller-owned RNG.
+__global default_rng_impl &wyrand.WyRandRNG
+__global default_rng_wrapper &PRNG
 
-// new_default returns a new instance of the default RNG. If the seed is not provided, the current time will be used to seed the instance.
+// new_default returns a new instance of the default RNG.
+// An omitted or empty seed uses the current time. Explicit seeds are borrowed: the caller
+// retains ownership and may reuse, modify or free the seed after this function returns.
 @[manualfree]
 pub fn new_default(config_ config.PRNGConfigStruct) &PRNG {
 	mut rng := &wyrand.WyRandRNG{}
-	rng.seed(config_.seed_)
-	unsafe { config_.seed_.free() }
+	if config_.seed_.len == 0 {
+		seed_data := seed_generator.time_seed_array(2)
+		rng.seed(seed_data)
+		unsafe { seed_data.free() }
+	} else {
+		rng.seed(config_.seed_)
+	}
 	return &PRNG(rng)
 }
 
@@ -386,12 +401,14 @@ pub fn (mut rng PRNG) f64_in_range(min f64, max f64) !f64 {
 // users or business transactions.
 // (https://news.ycombinator.com/item?id=14526173)
 pub fn (mut rng PRNG) ulid() string {
-	return internal_ulid_at_millisecond(mut rng, u64(time.utc().unix_milli()))
+	return rng.ulid_at_millisecond(u64(time.utc().unix_milli()))
 }
 
 // ulid_at_millisecond does the same as `ulid` but takes a custom Unix millisecond timestamp via `unix_milli`.
 pub fn (mut rng PRNG) ulid_at_millisecond(unix_time_milli u64) string {
-	return internal_ulid_at_millisecond(mut rng, unix_time_milli)
+	rand_1 := rng.u64()
+	rand_2 := rng.u64()
+	return internal_ulid(unix_time_milli, rand_1, rand_2)
 }
 
 // string_from_set returns a string of length `len` containing random characters sampled from the given `charset`.
@@ -710,19 +727,37 @@ const english_letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const hex_chars = '0123456789abcdef'
 const ascii_chars = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\^_`abcdefghijklmnopqrstuvwxyz{|}~'
 
-// ulid generates an unique lexicographically sortable identifier.
+// os_random_u64_pair returns 128 random bits from the operating system. Unlike the
+// default generator, this source is safe to share between threads.
+fn os_random_u64_pair() (u64, u64) {
+	mut buf := []u8{len: 16}
+	os_rand.read(mut buf) or { panic('rand: ${err}') }
+	mut first := u64(0)
+	mut second := u64(0)
+	for i in 0 .. 8 {
+		first = (first << 8) | buf[i]
+		second = (second << 8) | buf[i + 8]
+	}
+	unsafe { buf.free() }
+	return first, second
+}
+
+// ulid generates a unique lexicographically sortable identifier, with random bits
+// from the operating system. For reproducible identifiers, call `ulid_at_millisecond`
+// on a seeded `PRNG` instead.
 // See https://github.com/ulid/spec .
 // Note: ULIDs can leak timing information, if you make them public, because
 // you can infer the rate at which some resource is being created, like
 // users or business transactions.
 // (https://news.ycombinator.com/item?id=14526173)
 pub fn ulid() string {
-	return default_rng.ulid()
+	return ulid_at_millisecond(u64(time.utc().unix_milli()))
 }
 
 // ulid_at_millisecond does the same as `ulid` but takes a custom Unix millisecond timestamp via `unix_milli`.
 pub fn ulid_at_millisecond(unix_time_milli u64) string {
-	return default_rng.ulid_at_millisecond(unix_time_milli)
+	rand_1, rand_2 := os_random_u64_pair()
+	return internal_ulid(unix_time_milli, rand_1, rand_2)
 }
 
 // string_from_set returns a string of length `len` containing random characters sampled from the given `charset`.

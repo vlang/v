@@ -16,6 +16,7 @@ const radix_options = {
 // vfmt on
 pub const digit_bits = 60 // 60bits
 const max_digit = (u64(1) << digit_bits) - u64(1)
+
 // big.Integer
 // -----------
 // It has the following properties:
@@ -43,36 +44,21 @@ fn (mut x Integer) free() {
 }
 
 fn (x Integer) clone() Integer {
-	return Integer{
-		digits:   x.digits.clone()
-		signum:   x.signum
-		is_const: false
+	mut result := Integer{
+		digits: []u64{len: x.digits.len}
+		signum: x.signum
 	}
-}
-
-fn int_signum(value int) int {
-	if value == 0 {
-		return 0
+	// Copy into the result's private buffer without promoting the borrowed receiver.
+	for i, digit in x.digits {
+		unsafe { result.digits[i] = digit }
 	}
-	return if value < 0 { -1 } else { 1 }
+	return result
 }
 
 // integer_from_int creates a new `big.Integer` from the given int value.
+// An `int` can be wider than one digit, so the value goes through `integer_from_i64`.
 pub fn integer_from_int(value int) Integer {
-	if value == 0 {
-		return zero_int
-	}
-	if value == min_int {
-		return Integer{
-			digits: [u64(0x80000000)]
-			signum: -1
-		}
-	} else {
-		return Integer{
-			digits: [u64(iabs(value))]
-			signum: int_signum(value)
-		}
-	}
+	return integer_from_i64(i64(value))
 }
 
 // integer_from_u32 creates a new `big.Integer` from the given u32 value.
@@ -204,17 +190,22 @@ pub fn integer_from_bytes(oinput []u8, config IntegerConfig) Integer {
 
 // integer_from_string creates a new `big.Integer` from the decimal digits specified in the given string.
 // For other bases, use `big.integer_from_radix` instead.
+// Empty strings and a sign without digits return an error.
 pub fn integer_from_string(characters string) !Integer {
 	return integer_from_radix(characters, 10)
 }
 
 // integer_from_radix creates a new `big.Integer` from the given string and radix.
+// A leading sign is allowed, but at least one valid digit is required.
 pub fn integer_from_radix(all_characters string, radix u32) !Integer {
 	if radix < 2 || radix > 36 {
 		return error('math.big: Radix must be between 2 and 36 (inclusive)')
 	}
 	characters := all_characters.to_lower()
 	validate_string(characters, radix)!
+	if radix == 10 {
+		return integer_from_decimal_string(characters)
+	}
 	return integer_from_regular_string(characters, radix)
 }
 
@@ -222,7 +213,24 @@ pub fn integer_from_radix(all_characters string, radix u32) !Integer {
 fn validate_string(characters string, radix u32) ! {
 	sign_present := characters.len > 0 && (characters[0] == `+` || characters[0] == `-`)
 
-	start_index := if sign_present { 1 } else { 0 }
+	mut start_index := if sign_present { 1 } else { 0 }
+
+	// a sign on its own is not a number, nor is an empty string
+	if start_index >= characters.len {
+		return error('math.big: No digits in the given string')
+	}
+
+	// Check decimal digits directly, retaining the generic errors for invalid input.
+	if radix == 10 {
+		mut index := start_index
+		for index < characters.len && characters[index] >= `0` && characters[index] <= `9` {
+			index++
+		}
+		if index == characters.len {
+			return
+		}
+		start_index = index
+	}
 
 	for index := start_index; index < characters.len; index++ {
 		digit := characters[index]
@@ -318,7 +326,7 @@ pub fn (augend Integer) + (addend Integer) Integer {
 	}
 	// Unequal signs
 	if augend.abs_cmp(addend) < 0 {
-		return augend.subtract(addend).neg()
+		return addend.subtract(augend)
 	} else {
 		return augend.subtract(addend)
 	}
@@ -342,14 +350,13 @@ pub fn (minuend Integer) - (subtrahend Integer) Integer {
 }
 
 fn (integer Integer) add(addend Integer) Integer {
-	a := integer.digits
-	b := addend.digits
-	mut storage := []u64{len: imax(a.len, b.len) + 1}
-	add_digit_array(a, b, mut storage)
-	return Integer{
+	mut result := Integer{
 		signum: integer.signum
-		digits: storage
+		digits: []u64{len: imax(integer.digits.len, addend.digits.len) + 1}
 	}
+	// Initialize the new result's private buffer before returning its immutable value.
+	add_digit_array(integer.digits, addend.digits, mut result.digits)
+	return result
 }
 
 fn (integer Integer) subtract(subtrahend Integer) Integer {
@@ -357,13 +364,17 @@ fn (integer Integer) subtract(subtrahend Integer) Integer {
 	if cmp == 0 {
 		return zero_int
 	}
-	a, b := if cmp > 0 { integer, subtrahend } else { subtrahend, integer }
-	mut storage := []u64{len: a.digits.len}
-	subtract_digit_array(a.digits, b.digits, mut storage)
-	return Integer{
-		signum: cmp * a.signum
-		digits: storage
+	mut result := Integer{
+		signum: if cmp > 0 { integer.signum } else { -subtrahend.signum }
+		digits: []u64{len: imax(integer.digits.len, subtrahend.digits.len)}
 	}
+	// Only the newly allocated result buffer is mutated here.
+	if cmp > 0 {
+		subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
+	} else {
+		subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
+	}
+	return result
 }
 
 // * returns the product of the integers `multiplicand` and `multiplier`.
@@ -379,12 +390,13 @@ pub fn (multiplicand Integer) * (multiplier Integer) Integer {
 		return multiplicand.clone()
 	}
 	// The final sign is the product of the signs
-	mut storage := []u64{len: multiplicand.digits.len + multiplier.digits.len}
-	multiply_digit_array(multiplicand.digits, multiplier.digits, mut storage)
-	return Integer{
+	mut result := Integer{
 		signum: multiplicand.signum * multiplier.signum
-		digits: storage
+		digits: []u64{len: multiplicand.digits.len + multiplier.digits.len}
 	}
+	// Only the newly allocated result buffer is mutated here.
+	multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits)
+	return result
 }
 
 // div_mod_internal is an entirely unchecked (in terms of division by zero) method for division.
@@ -530,26 +542,25 @@ fn (a Integer) mask_bits(n u32) Integer {
 		return a
 	}
 
+	mut storage := []u64{len: int(w) + if b == 0 { 0 } else { 1 }}
+	for i in 0 .. storage.len {
+		storage[i] = a.digits[i]
+	}
+	if b != 0 {
+		storage[w] &= ~(u64(-1) << b)
+	}
+	shrink_tail_zeros(mut storage)
+	if storage.len == 0 {
+		return zero_int
+	}
 	return Integer{
-		digits: if b == 0 {
-			mut storage := []u64{len: int(w)}
-			for i := 0; i < storage.len; i++ {
-				storage[i] = a.digits[i]
-			}
-			storage
-		} else {
-			mut storage := []u64{len: int(w) + 1}
-			for i := 0; i < storage.len; i++ {
-				storage[i] = a.digits[i]
-			}
-			storage[w] &= ~(u64(-1) << b)
-			storage
-		}
+		digits: storage
 		signum: 1
 	}
 }
 
 // pow returns the integer `base` raised to the power of the u32 `exponent`.
+@[manualfree]
 pub fn (base Integer) pow(exponent u32) Integer {
 	if exponent == 0 {
 		return one_int
@@ -558,85 +569,107 @@ pub fn (base Integer) pow(exponent u32) Integer {
 		return base.clone()
 	}
 	mut n := exponent
-	mut x := base
+	mut x := base.clone()
 	mut y := one_int
+	// Each product owns its digits; release both the replaced and final temporaries.
+	defer {
+		unsafe {
+			x.free()
+			y.free()
+		}
+	}
 	for n > 1 {
 		if n & 1 == 1 {
-			y *= x
+			next_y := y * x
+			unsafe { y.free() }
+			y = next_y
 		}
-		x *= x
+		next_x := x * x
+		unsafe { x.free() }
+		x = next_x
 		n >>= 1
 	}
 	return x * y
 }
 
-// mod_pow returns the integer `base` raised to the power of the u32 `exponent` modulo the integer `modulus`.
+// mod_pow returns `base` raised to the u64 `exponent`, reduced into [0, |modulus|).
+// WARNING: this method will panic if `modulus == 0`.
 pub fn (base Integer) mod_pow(exponent u64, modulus Integer) Integer {
+	m := modulus.abs()
 	if exponent == 0 {
-		return one_int
+		return one_int.mod_euclid(m)
 	}
+	mut x := base.mod_euclid(m)
 	if exponent == 1 {
-		return base % modulus
+		return x
 	}
 	mut n := exponent
-	mut x := base % modulus
 	mut y := one_int
 	for n > 1 {
 		if n & 1 == 1 {
-			y = (y * x) % modulus
+			y = (y * x) % m
 		}
-		x = (x * x) % modulus
+		x = (x * x) % m
 		n >>= 1
 	}
-	return x * y % modulus
+	return x * y % m
 }
 
-// big_mod_pow returns the integer `base` raised to the power of the integer `exponent` modulo the integer `modulus`.
+// big_mod_pow returns `base` raised to the non-negative `exponent`,
+// reduced into [0, |modulus|). A modulus of zero or absolute value one returns zero.
 @[direct_array_access]
 pub fn (base Integer) big_mod_pow(exponent Integer, modulus Integer) !Integer {
 	if exponent.signum < 0 {
 		return error('math.big: Exponent needs to be non-negative.')
 	}
 
+	m := modulus.abs()
 	// this goes first as otherwise 1 could be returned incorrectly if base == 1
-	if modulus.bit_len() <= 1 {
+	if m.bit_len() <= 1 {
 		return zero_int
 	}
 
-	// x^0 == 1 || 1^x == 1
-	if exponent.signum == 0 || base.bit_len() == 1 {
+	// x^0 == 1
+	if exponent.signum == 0 {
 		return one_int
 	}
 
-	// 0^x == 0 (x != 0 due to previous clause)
-	if base.signum == 0 {
-		return zero_int
-	}
-
-	if exponent.bit_len() == 1 {
-		// x^1 without mod == x
-		if modulus.signum == 0 {
-			return base
+	// Reduce modulo a power of two by masking the low bits of |base|, instead of dividing
+	// a large base. A negative base then maps a nonzero `|base| mod m` to `m - |base| mod m`.
+	x := if m.is_power_of_2() {
+		low := Integer{
+			digits:   base.digits
+			signum:   if base.signum == 0 { 0 } else { 1 }
+			is_const: base.is_const
+		}.mask_bits(u32(m.bit_len() - 1))
+		if base.signum < 0 && low.signum != 0 {
+			m - low
+		} else {
+			low
 		}
-		// x^1 (mod m) === x % m
-		return base % modulus
+	} else {
+		base.mod_euclid(m)
+	}
+	// 0^n == 0 || 1^n == 1 || x^1 == x
+	if x == zero_int || x == one_int || exponent.bit_len() == 1 {
+		return x
 	}
 
 	// the amount of precomputation in windowed exponentiation (done in the montgomery and binary
 	// windowed exponentiation algorithms) is far too costly for small sized exponents, so
 	// we redirect the call to mod_pow
 	return if exponent.digits.len > 1 {
-		if modulus.is_odd() {
+		if m.is_odd() {
 			// modulus is odd, therefore we use the normal
 			// montgomery modular exponentiation algorithm
-			base.mont_odd(exponent, modulus)
-		} else if modulus.is_power_of_2() {
-			base.exp_binary(exponent, modulus)
+			x.mont_odd(exponent, m)
+		} else if m.is_power_of_2() {
+			x.exp_binary(exponent, m)
 		} else {
-			base.mont_even(exponent, modulus)
+			x.mont_even(exponent, m)
 		}
 	} else {
-		base.mod_pow(exponent.digits[0], modulus)
+		x.mod_pow(exponent.digits[0], m)
 	}
 }
 
@@ -682,25 +715,39 @@ pub fn (a Integer) < (b Integer) bool {
 	return if signum < 0 { cmp > 0 } else { cmp < 0 }
 }
 
-// get_bit checks whether the bit at the given index is set.
-@[direct_array_access]
+// get_bit checks whether the bit at the given index is set in the infinite
+// two's-complement representation. Negative integers have set bits above their magnitude.
+@[direct_array_access; ignore_overflow]
 pub fn (a Integer) get_bit(i u32) bool {
 	target_index := i / digit_bits
 	offset := i % digit_bits
 	if target_index >= a.digits.len {
-		return false
+		return a.signum < 0
 	}
-	return (a.digits[target_index] >> offset) & 1 != 0
+	mut digit := a.digits[target_index]
+	if a.signum < 0 {
+		// -a = ~(a - 1); a borrow reaches this digit only when all lower digits are zero.
+		mut borrow := u64(1)
+		for j in 0 .. int(target_index) {
+			if a.digits[j] != 0 {
+				borrow = 0
+				break
+			}
+		}
+		digit = ~(digit - borrow)
+	}
+	return (digit >> offset) & 1 != 0
 }
 
-// set_bit sets the bit at the given index to the given value.
+// set_bit changes a bit of the magnitude, preserving the sign unless the result is zero.
 pub fn (mut a Integer) set_bit(i u32, value bool) {
 	target_index := i / digit_bits
 	offset := i % digit_bits
 
 	if target_index >= a.digits.len {
 		if value {
-			a = one_int.left_shift(i).bitwise_or(a)
+			magnitude := one_int.left_shift(i).bitwise_or(a)
+			a = if a.signum < 0 { magnitude.neg() } else { magnitude }
 		}
 		return
 	}
@@ -711,6 +758,11 @@ pub fn (mut a Integer) set_bit(i u32, value bool) {
 		cloned[target_index] |= u64(1) << offset
 	} else {
 		cloned[target_index] &= ~(u64(1) << offset)
+		shrink_tail_zeros(mut cloned)
+		if cloned.len == 0 {
+			a = zero_int
+			return
+		}
 	}
 
 	a = Integer{
@@ -805,11 +857,13 @@ pub fn (a Integer) left_shift(amount u32) Integer {
 // right_shift returns the integer `a` shifted right by `amount` bits.
 @[direct_array_access]
 pub fn (a Integer) right_shift(amount u32) Integer {
-	if a.signum == 0 {
-		return a
-	}
-	if amount == 0 {
-		return a
+	if a.signum == 0 || amount == 0 {
+		// -autofree frees each result, so it must not share the receiver's digits.
+		$if autofree ? {
+			return a.clone()
+		} $else {
+			return a
+		}
 	}
 	normalised_amount := amount % digit_bits
 	digit_offset := int(amount / digit_bits)
@@ -842,9 +896,16 @@ pub fn (integer Integer) hex() string {
 }
 
 // radix_str returns the string representation of the integer `a` in the specified radix.
+// A radix of 0 returns '0'. It panics if `radix` is 1 or greater than 36.
 pub fn (integer Integer) radix_str(radix u32) string {
 	if integer.signum == 0 || radix == 0 {
 		return '0'
+	}
+	if radix == 1 || radix > 36 {
+		panic('math.big: Radix must be between 2 and 36 (inclusive)')
+	}
+	if radix == 10 {
+		return integer.decimal_str()
 	}
 	return integer.general_radix_str(int(radix))
 }
@@ -896,6 +957,7 @@ fn general_str(quotient Integer, remainder Integer, radix int) string {
 }
 
 // str returns the decimal string representation of the integer `a`.
+// The returned decimal string owns independent storage; zero uses the static '0' literal.
 pub fn (integer Integer) str() string {
 	return integer.radix_str(u32(10))
 }
@@ -1095,10 +1157,10 @@ pub fn (a Integer) gcd_euclid(b Integer) Integer {
 // mod_inverse calculates the multiplicative inverse of the integer `a` in the ring `ℤ/nℤ`.
 // Therefore, the return value `x` satisfies `a * x == 1 (mod m)`.
 // An error is returned if `a` and `n` are not relatively prime, i.e. `gcd(a, n) != 1` or
-// if n <= 1
+// if n <= 1. The inverse is reduced into [0, n), including for negative `a`.
 @[inline]
 pub fn (a Integer) mod_inverse(n Integer) !Integer {
-	return if n.bit_len() <= 1 {
+	return if n <= one_int {
 		error('math.big: Modulus `n` must be greater than 1')
 	} else if a.gcd(n) != one_int {
 		error('math.big: No multiplicative inverse')
@@ -1129,7 +1191,7 @@ fn (a Integer) mod_inv(m Integer) Integer {
 	mut x := one_int
 	mut y := zero_int
 	if b.signum < 0 || b.abs_cmp(n) >= 0 {
-		b = b % n
+		b = b.mod_euclid(n)
 	}
 	mut sign := -1
 

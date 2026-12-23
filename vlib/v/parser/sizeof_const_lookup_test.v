@@ -1,0 +1,155 @@
+module parser
+
+import os
+import strings
+import v.pref
+
+fn test_sizeof_integer_types_do_not_index_sibling_declarations() {
+	names := ['i8', 'i16', 'i32', 'int', 'i64', 'u8', 'u16', 'u32', 'u64', 'uint']
+	mut source := strings.new_builder(256)
+	source.write_string('module main\nfn main() {\n')
+	for name in names {
+		source.write_string2('\t_ = sizeof(', name)
+		source.writeln(')')
+	}
+	source.writeln('}')
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('sizeof_integer_types.v', source.str())
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.value_text() == names[i]
+		assert size.children_count == 0
+	}
+	assert p.translated_sizeof_scanned_modules.len == 0
+}
+
+fn test_sizeof_reserved_types_do_not_index_sibling_declarations() {
+	names := ['bool', 'char', 'f32', 'f64', 'string', 'rune', 'voidptr']
+	expressions := names.map('\t_ = sizeof(${it})').join('\n')
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('sizeof_reserved_types.v', 'module main\nfn main() {\n${expressions}\n}\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.value_text() == names[i]
+		assert size.children_count == 0
+	}
+	// These calls must not trigger a second scan of every file in their module.
+	assert p.translated_sizeof_scanned_modules.len == 0
+}
+
+fn test_sizeof_types_of_the_module_do_not_index_sibling_declarations() {
+	// Like `array` in `builtin`: a type that is not spelled as ordinary V types are.
+	types_path := 'a_types.v'
+	use_path := 'b_use.v'
+	mut p := Parser.new(pref.new_preferences())
+	p.preload_source(types_path, 'module main\nstruct lower_type {\n\tx int\n}\nfn first() { _ = sizeof(lower_type) }\n')
+	p.preload_source(use_path, 'module main\nfn second() { _ = sizeof(lower_type) }\n')
+	p.parse_files([types_path, use_path])
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == 2
+	for size in sizes {
+		assert size.value_text() == 'lower_type'
+		assert size.children_count == 0
+	}
+	// The declaration that the parser already read settles both without a second
+	// scan of every file in the module.
+	assert p.translated_sizeof_scanned_modules.len == 0
+}
+
+fn test_sizeof_types_of_another_module_do_not_hide_a_constant() {
+	type_path := os.join_path('one', 'one.v')
+	const_path := os.join_path('two', 'two.v')
+	mut p := Parser.new(pref.new_preferences())
+	p.preload_source(type_path, 'module one\nstruct lower_type {\n\tx int\n}\n')
+	p.preload_source(const_path, 'module two\nconst lower_type = u8(1)\nfn use() { _ = sizeof(lower_type) }\n')
+	// The same name in the same directory is another module's as well.
+	sibling_path := os.join_path('two', 'other.v')
+	p.preload_source(sibling_path, 'module other\nstruct lower_type {\n\tx int\n}\n')
+	p.parse_files([type_path, sibling_path, const_path])
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == 1
+	assert sizes[0].value_text() == ''
+	assert sizes[0].children_count == 1
+	operand := p.a.node(p.a.child(&sizes[0], 0))
+	assert operand.kind == .ident
+	assert operand.value == 'lower_type'
+}
+
+fn test_sizeof_of_a_builtin_type_does_not_index_builtin() {
+	root := os.join_path(os.vtmp_dir(), 'sizeof_builtin_types_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'array.v')
+	// `builtin` declares these names as types, so none of them is a const there,
+	// and its directory, which every program parses, is not read once more for them.
+	names := ['array', 'mapnode', 'charptr', 'byteptr', 'i128', 'u128']
+	expressions := names.map('\t_ = sizeof(${it})').join('\n')
+	mut p := Parser.new(pref.new_preferences())
+	p.preload_source(path, 'module builtin\nfn check() {\n${expressions}\n}\n')
+	p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.value_text() == names[i]
+		assert size.children_count == 0
+	}
+	assert p.translated_sizeof_scanned_modules.len == 0
+	// Another module can have a const of such a name, and is indexed for it.
+	os.write_file(path, 'module main\nfn main() { _ = sizeof(array) }\n')!
+	mut other_module_parser := Parser.new(pref.new_preferences())
+	other_module_parser.parse_file(path)
+	assert other_module_parser.translated_sizeof_scanned_modules.len == 1
+}
+
+fn test_sizeof_ordinary_constants_keep_expression_operands() {
+	names := ['byte', 'array', 'charptr', 'i128', 'narrow']
+	mut source := 'module main\nfn main() {\n'
+	for name in names {
+		source += '\t_ = sizeof(${name})\n'
+	}
+	source += '}\n'
+	// byte and array are valid const names, including when declared after use.
+	for name in names {
+		source += 'const ${name} = u8(1)\n'
+	}
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('sizeof_const_operands.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := a.nodes.filter(it.kind == .sizeof_expr)
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.value_text() == ''
+		assert size.children_count == 1
+		operand := a.node(a.child(&size, 0))
+		assert operand.kind == .ident
+		assert operand.value == names[i]
+	}
+}
+
+fn test_sizeof_translated_names_keep_expression_operands() {
+	source := '@[translated]
+module main
+const Item = u8(1)
+fn check(int string) { _ = sizeof(int) }
+fn main() { _ = sizeof(Item) }
+'
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('sizeof_translated_operand.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
+	names := ['int', 'Item']
+	assert sizes.len == names.len
+	for i, size in sizes {
+		assert size.children_count == 1
+		operand := p.a.node(p.a.child(&size, 0))
+		assert operand.kind == .ident
+		assert operand.value == names[i]
+	}
+}

@@ -89,11 +89,15 @@ pub fn find_between_pair_rune(input string, start rune, end rune) string {
 // between the *outermost* mark pair is returned. It is expected that `start` and `end`
 // marks are *balanced*, meaning that the amount of `start` marks equal the
 // amount of `end` marks in the `input`. An empty string is returned otherwise.
+// An empty `start` or `end` marker also returns an empty string.
 // Using two identical marks as `start` and `end` results in undefined output behavior.
 // find_between_pair_string is the slowest in the find_between_pair_* function family.
 // Example: assert strings.find_between_pair_string('/*V*/ /*NOT V*/','/*','*/') == 'V'
 // Example: assert strings.find_between_pair_string('s {{X{{Y}}}} s','{{','}}') == 'X{{Y}}'
 pub fn find_between_pair_string(input string, start string, end string) string {
+	if start.len == 0 || end.len == 0 {
+		return ''
+	}
 	mut start_index := -1
 	mut marks := 0
 	start_runes := start.runes()
@@ -144,4 +148,36 @@ pub fn split_capital(s string) []string {
 		res << s#[word_start..]
 	}
 	return res
+}
+
+// strings.repeat returns a string with `n` repetitions of the character `c`.
+// It returns an empty string if `n` is 0 or negative.
+@[direct_array_access]
+pub fn repeat(c u8, n int) string {
+	if n <= 0 {
+		return ''
+	}
+	arr := [c].repeat(n)
+	return arr.bytestr()
+}
+
+// strings.repeat_string returns a string with `n` repetitions of the substring `s`.
+// It returns an empty string if `n` is 0 or negative, or if `s` is empty.
+// Note: strings.repeat, that repeats a single byte, is faster than
+// strings.repeat_string called for a 1 char string.
+@[direct_array_access]
+pub fn repeat_string(s string, n int) string {
+	if n <= 0 || s.len == 0 {
+		return ''
+	}
+	slen := s.len
+	blen := slen * n
+	mut buf := []u8{len: blen}
+	for bi in 0 .. n {
+		bislen := bi * slen
+		for si in 0 .. slen {
+			buf[bislen + si] = s[si]
+		}
+	}
+	return buf.bytestr()
 }

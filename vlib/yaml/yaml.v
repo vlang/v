@@ -24,7 +24,7 @@ pub fn parse_file(path string) !Doc {
 	return parse_text(os.read_file(path)!)
 }
 
-// parse_text parses the YAML document provided in `text`.
+// parse_text parses one YAML document, rejecting undefined aliases and duplicate mapping keys.
 pub fn parse_text(text string) !Doc {
 	mut normalized := text
 	if normalized.contains_u8(`\r`) {
@@ -46,20 +46,27 @@ pub fn parse_text(text string) !Doc {
 			root: null
 		}
 	}
-	if trimmed.starts_with('{') || trimmed.starts_with('[') {
+	// Potential document markers must be handled by the line-oriented parser.
+	if (trimmed.starts_with('{') || trimmed.starts_with('[')) && !trimmed.contains('\n---')
+		&& !trimmed.contains('\n...') {
 		// JSON-superset fast path. `parse_flow_value` already consumes the
 		// flow-style grammar that YAML borrows from JSON, so it builds the
 		// `yaml.Any` tree directly — no second-pass `from_json2` rebuild.
 		// Falls through to the block parser if the body is anything other
 		// than a clean flow document.
-		if val := parse_flow_value(trimmed) {
+		mut flow_owner := Parser{
+			source_len: u64(text.len)
+		}
+		if val := parse_flow_value(trimmed, mut flow_owner) {
+			flow_owner.validate_aliases(val)!
 			return Doc{
 				root: val
 			}
 		}
 	}
 	mut parser := Parser{
-		lines: normalized.split('\n')
+		lines:      normalized.split('\n')
+		source_len: u64(text.len)
 	}
 	return Doc{
 		root: parser.parse()!
@@ -81,9 +88,18 @@ pub fn decode_file[T](path string) !T {
 // encode encodes the value `value` into a YAML string.
 // The generic encode/decode path uses `json2` for field parity.
 pub fn encode[T](value T) string {
-	json_text := json2.encode(value)
-	raw := json2.decode[json2.Any](json_text) or { return '' }
-	return from_json2(raw).to_yaml()
+	// JSON is a subset of YAML and `parse_text` has a fast path for it, so the JSON
+	// text is read back with the YAML parser. Routing it through `json2.Any`
+	// instead would turn every number into an `f64`, which writes integers as
+	// `8080.0` and drops precision for values above 2^53.
+	json := json2.encode(value)
+	doc := parse_text(json) or {
+		if err.msg() == 'yaml: exceeded the maximum nesting depth' {
+			return json
+		}
+		return ''
+	}
+	return doc.to_yaml()
 }
 
 // encode_file encodes `value` as YAML and writes it to `path`.

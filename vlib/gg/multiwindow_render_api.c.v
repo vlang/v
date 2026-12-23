@@ -60,7 +60,9 @@ pub fn (mut app App) set_window_clear_color(id WindowId, color Color) ! {
 	}
 }
 
-// window_readback_capabilities reports the readback operations supported for a window.
+// window_readback_capabilities reports current path availability for one live
+// window. Requests still validate ownership, same-window image scope,
+// single-sample render-target eligibility, and rectangle bounds.
 pub fn (app &App) window_readback_capabilities(id WindowId) !WindowReadbackCapabilities {
 	$if gg_multiwindow ? {
 		return app.window_readback_capabilities_managed(id)
@@ -71,7 +73,9 @@ pub fn (app &App) window_readback_capabilities(id WindowId) !WindowReadbackCapab
 	}
 }
 
-// request_window_capture queues an asynchronous capture of a window's rendered pixels.
+// request_window_capture queues an asynchronous full-target or bounded-region
+// capture. The terminal result is delivered by RunConfig.readback_fn or the
+// canonical window queue; gg has no separate readback drain.
 pub fn (mut app App) request_window_capture(id WindowId, config WindowReadbackConfig) !WindowReadbackId {
 	$if gg_multiwindow ? {
 		return app.request_window_capture_managed(id, config)
@@ -86,21 +90,27 @@ pub fn (mut app App) request_window_capture(id WindowId, config WindowReadbackCo
 // window_id identifies the window that owns this initialization callback.
 pub fn (context &WindowInitContext) window_id() WindowId {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.info.window
 }
 
 // metrics returns the immutable window metrics admitted for initialization.
 pub fn (context &WindowInitContext) metrics() WindowMetrics {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.info.metrics
 }
 
 // render_target_info returns the render-target contract admitted for initialization.
 pub fn (context &WindowInitContext) render_target_info() WindowRenderTargetInfo {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.info.target
 }
 
@@ -118,14 +128,18 @@ pub fn (mut context WindowInitContext) with_resources(f WindowResourceFn) ! {
 // frame_info returns the immutable window and target snapshot bound to this frame callback.
 pub fn (context &WindowContext) frame_info() WindowFrameInfo {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.info
 }
 
 // logical_size returns the current drawable size in logical coordinates.
 pub fn (context &WindowContext) logical_size() WindowLogicalSize {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.info.metrics.logical_size
 }
 
@@ -141,7 +155,9 @@ pub fn (context &WindowContext) logical_bounds() WindowLogicalRect {
 // pixel_bounds returns the current framebuffer rectangle with an origin of zero.
 pub fn (context &WindowContext) pixel_bounds() WindowPixelRect {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return WindowPixelRect{
 		width:  context.info.metrics.framebuffer_size.width
 		height: context.info.metrics.framebuffer_size.height
@@ -229,7 +245,9 @@ pub fn (mut context WindowContext) with_swapchain_sgl(action gfx.PassAction, f W
 	}
 }
 
-// request_image_readback queues an asynchronous readback of a managed image.
+// request_image_readback queues an asynchronous full-image or bounded-region
+// readback of a managed single-sample 2D image created with render_target: true.
+// The result is terminal and ordered.
 pub fn (mut context WindowContext) request_image_readback(id WindowImageId, config WindowReadbackConfig) !WindowReadbackId {
 	$if gg_multiwindow ? {
 		return context.request_image_readback_managed(id, config)
@@ -244,35 +262,45 @@ pub fn (mut context WindowContext) request_image_readback(id WindowImageId, conf
 // window_id identifies the window that owns this cleanup callback.
 pub fn (context &WindowCleanupContext) window_id() WindowId {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.info.window
 }
 
 // metrics returns the final immutable metrics snapshot supplied to cleanup.
 pub fn (context &WindowCleanupContext) metrics() WindowMetrics {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.info.metrics
 }
 
 // render_target_info returns the final render-target contract supplied to cleanup.
 pub fn (context &WindowCleanupContext) render_target_info() WindowRenderTargetInfo {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.info.target
 }
 
 // reason identifies why the window's render lifetime is ending.
 pub fn (context &WindowCleanupContext) reason() WindowCleanupReason {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.cleanup_reason
 }
 
 // graphics_available reports whether managed graphics teardown is still permitted.
 pub fn (context &WindowCleanupContext) graphics_available() bool {
 	multiwindow_render_value_guard()
-	$if gg_multiwindow ? { context.validate_managed_or_panic() }
+	$if gg_multiwindow ? {
+		context.validate_managed_or_panic()
+	}
 	return context.has_graphics
 }
 

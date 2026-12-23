@@ -1,5 +1,10 @@
 module mbedtls
 
+// Keep the static C shims in the same generated translation unit as these
+// standalone wrappers. Module files can be emitted as separate C translation
+// units, so the insert in mbedtls.c.v alone is not visible here.
+#insert "@VEXEROOT/vlib/net/mbedtls/mbedtls_helpers.h"
+
 // build_certificate_chain parses a list of DER-encoded certificates
 // (leaf-first, as TLS 1.3's Certificate message orders them — RFC 8446
 // §4.4.2: "The sender's certificate MUST come in the first
@@ -55,7 +60,7 @@ pub fn build_certificate_chain(der_certs [][]u8) !&C.mbedtls_x509_crt {
 	mut chain := &C.mbedtls_x509_crt{}
 	C.mbedtls_x509_crt_init(chain)
 	for i, der in der_certs {
-		ret := C.mbedtls_x509_crt_parse(chain, der.data, usize(der.len))
+		ret := C.mbedtls_x509_crt_parse(chain, der.data, uint(der.len))
 		if ret != 0 {
 			C.mbedtls_x509_crt_free(chain)
 			return error_with_code('net.mbedtls: failed to parse certificate ${i} of ${der_certs.len} in the chain, mbedtls ret: ${ret}',
@@ -72,6 +77,77 @@ pub fn build_certificate_chain(der_certs [][]u8) !&C.mbedtls_x509_crt {
 // build_certificate_chain call.
 pub fn free_certificate_chain(chain &C.mbedtls_x509_crt) {
 	C.mbedtls_x509_crt_free(chain)
+}
+
+fn C.v_mbedtls_x509_crt_get_sig_md(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_sig_pk(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_sig_pss_mgf1_md(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_sig_pss_salt_len(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_public_key_type(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_public_key_curve_id(&C.mbedtls_x509_crt) int
+
+fn C.v_mbedtls_x509_crt_get_next(&C.mbedtls_x509_crt) &C.mbedtls_x509_crt
+
+fn C.v_mbedtls_x509_crt_is_self_issued(&C.mbedtls_x509_crt) int
+
+// CertificateSignatureInfo describes one parsed X.509 certificate's signature
+// and, when the issuer is present in the chain (or the certificate is
+// self-issued), the issuer public key that created it. The integer algorithm
+// identifiers are the vendored mbedTLS enum values; callers should map only
+// combinations they explicitly support.
+pub struct CertificateSignatureInfo {
+pub:
+	signature_public_key_type  int
+	signature_digest_type      int
+	signature_pss_mgf1_digest  int
+	signature_pss_salt_len     int
+	issuer_public_key_type     int
+	issuer_public_key_curve_id int
+	issuer_known               bool
+	self_issued                bool
+}
+
+// certificate_signature_infos returns signature metadata for every
+// certificate in a parsed chain, in the same leaf-first order as the input.
+// A terminal non-self-issued certificate has `issuer_known == false`: its
+// issuer key was omitted, so an ECDSA curve or RSA-PSS SPKI type cannot be
+// inferred safely from that certificate's signature OID alone.
+pub fn certificate_signature_infos(chain &C.mbedtls_x509_crt) []CertificateSignatureInfo {
+	mut infos := []CertificateSignatureInfo{}
+	mut current := unsafe { chain }
+	for current != unsafe { nil } {
+		next := C.v_mbedtls_x509_crt_get_next(current)
+		self_issued := C.v_mbedtls_x509_crt_is_self_issued(current) == 1
+		mut issuer_public_key_type := -1
+		mut issuer_public_key_curve_id := -1
+		mut issuer_known := false
+		if next != unsafe { nil } {
+			issuer_public_key_type = C.v_mbedtls_x509_crt_get_public_key_type(next)
+			issuer_public_key_curve_id = C.v_mbedtls_x509_crt_get_public_key_curve_id(next)
+			issuer_known = true
+		} else if self_issued {
+			issuer_public_key_type = C.v_mbedtls_x509_crt_get_public_key_type(current)
+			issuer_public_key_curve_id = C.v_mbedtls_x509_crt_get_public_key_curve_id(current)
+			issuer_known = true
+		}
+		infos << CertificateSignatureInfo{
+			signature_public_key_type:  C.v_mbedtls_x509_crt_get_sig_pk(current)
+			signature_digest_type:      C.v_mbedtls_x509_crt_get_sig_md(current)
+			signature_pss_mgf1_digest:  C.v_mbedtls_x509_crt_get_sig_pss_mgf1_md(current)
+			signature_pss_salt_len:     C.v_mbedtls_x509_crt_get_sig_pss_salt_len(current)
+			issuer_public_key_type:     issuer_public_key_type
+			issuer_public_key_curve_id: issuer_public_key_curve_id
+			issuer_known:               issuer_known
+			self_issued:                self_issued
+		}
+		current = unsafe { next }
+	}
+	return infos
 }
 
 // MbedtlsMdType names the subset of mbedtls_md_type_t (md.h) this module's
@@ -138,8 +214,8 @@ pub fn public_key_curve_is_secp256r1(pk &C.mbedtls_pk_context) bool {
 // explicitly accepts MBEDTLS_PK_ECDSA verification requests against an
 // MBEDTLS_PK_ECKEY-typed key, not assumed from the type names alone.
 pub fn verify_ecdsa_signature(pk &C.mbedtls_pk_context, md_alg MbedtlsMdType, hash []u8, signature []u8) ! {
-	ret := C.mbedtls_pk_verify_ext(pk_type_ecdsa, unsafe { nil }, pk, i32(md_alg), hash.data,
-		usize(hash.len), signature.data, usize(signature.len))
+	ret := C.mbedtls_pk_verify_ext(pk_type_ecdsa, nil, pk, i32(md_alg), hash.data,
+		uint(hash.len), signature.data, uint(signature.len))
 	if ret != 0 {
 		return error_with_code('net.mbedtls: ECDSA signature verification failed, mbedtls ret: ${ret}',
 			ret)
@@ -169,7 +245,7 @@ pub fn verify_rsa_pss_signature(pk &C.mbedtls_pk_context, md_alg MbedtlsMdType, 
 		expected_salt_len: hash.len
 	}
 	ret := C.mbedtls_pk_verify_ext(pk_type_rsassa_pss, &opts, pk, i32(md_alg), hash.data,
-		usize(hash.len), signature.data, usize(signature.len))
+		uint(hash.len), signature.data, uint(signature.len))
 	if ret != 0 {
 		return error_with_code('net.mbedtls: RSA-PSS signature verification failed, mbedtls ret: ${ret}',
 			ret)
@@ -179,10 +255,11 @@ pub fn verify_rsa_pss_signature(pk &C.mbedtls_pk_context, md_alg MbedtlsMdType, 
 // verify_certificate_chain validates `chain` (from build_certificate_chain)
 // against `ca_bundle_pem`, one or more trusted CA certificates concatenated
 // in PEM format, AND that `hostname` matches the leaf certificate's
-// SAN/CN. This mirrors SSLConnectConfig.verify's existing contract in this
-// same module: the caller supplies the trust anchor explicitly — there is
-// no OS trust-store lookup anywhere in this codebase today, for any TLS
-// client (HTTP/1.1, HTTP/2, or this QUIC path).
+// SAN/CN. An empty `ca_bundle_pem` selects the default trust store (the OS
+// store, or an application-installed fallback when the OS has none); it never
+// means "skip verification". An explicitly configured but empty CA input must
+// be rejected by the caller before reaching here, so that case stays
+// distinguishable from "not configured".
 //
 // `hostname` is passed straight through as mbedtls_x509_crt_verify's `cn`
 // parameter — mbedTLS itself does the SAN/CN matching (DNS names and IP
@@ -194,12 +271,13 @@ pub fn verify_rsa_pss_signature(pk &C.mbedtls_pk_context, md_alg MbedtlsMdType, 
 // any real certificate's SAN/CN, so a caller that forgets to supply a real
 // hostname fails closed instead of silently disabling verification.
 pub fn verify_certificate_chain(chain &C.mbedtls_x509_crt, ca_bundle_pem string, hostname string) ! {
+	trust_pem := if ca_bundle_pem == '' { default_ca_store()!.pem } else { ca_bundle_pem }
 	mut ca_chain := C.mbedtls_x509_crt{}
 	C.mbedtls_x509_crt_init(&ca_chain)
 	defer {
 		C.mbedtls_x509_crt_free(&ca_chain)
 	}
-	// ca_bundle_pem.str (not .bytes()): mbedtls_x509_crt_parse's PEM path
+	// trust_pem.str (not .bytes()): mbedtls_x509_crt_parse's PEM path
 	// needs a real NUL-terminated buffer (it scans for
 	// "-----BEGIN CERTIFICATE-----" and buf[buflen-1]=='\0'). A V string's
 	// own .str buffer is always NUL-terminated internally for C interop,
@@ -209,8 +287,8 @@ pub fn verify_certificate_chain(chain &C.mbedtls_x509_crt, ca_bundle_pem string,
 	// heap-buffer-overflow in mbedtls_x509_crt_parse). Matches every other
 	// PEM-parsing call site's own convention in this module
 	// (new_sslcerts_in_memory_with_rng et al., which all pass `<string>.str`).
-	parse_ret := C.mbedtls_x509_crt_parse(&ca_chain, ca_bundle_pem.str,
-		usize(ca_bundle_pem.len + 1))
+	parse_ret := C.mbedtls_x509_crt_parse(&ca_chain, trust_pem.str,
+		uint(trust_pem.len + 1))
 	// != 0, not < 0: for a PEM bundle specifically (unlike the DER path in
 	// build_certificate_chain), mbedtls_x509_crt_parse can return a
 	// POSITIVE count of certificates it failed to parse when others in the
@@ -224,8 +302,8 @@ pub fn verify_certificate_chain(chain &C.mbedtls_x509_crt, ca_bundle_pem string,
 	}
 
 	mut flags := u32(0)
-	verify_ret := C.mbedtls_x509_crt_verify(chain, &ca_chain, unsafe { nil }, &char(hostname.str),
-		&flags, unsafe { nil }, unsafe { nil })
+	verify_ret := C.mbedtls_x509_crt_verify(chain, &ca_chain, nil, &char(hostname.str),
+		&flags, nil, nil)
 	if verify_ret != 0 {
 		return error_with_code('net.mbedtls: certificate chain verification failed, mbedtls ret: ${verify_ret}, flags: 0x${flags:x}',
 			verify_ret)

@@ -10,10 +10,12 @@ response bytes with a small, explicit API, and is the parallel backend used by
 - **Native I/O multiplexing**: `epoll` on Linux, `kqueue` on macOS/BSD, IOCP on
   Windows. On Linux each worker owns its own `SO_REUSEPORT` listener (kernel load
   balancing across cores).
-- **Zero per-request allocation on the hot path** (Linux): each connection owns a
-  read buffer and a write buffer that are **reused for its whole lifetime**, and
-  closed connections return their state — buffers included — to a per-worker
-  free-list. No per-connection hash maps, no per-request buffer churn.
+- **Zero per-request allocation on the hot path** (Linux): each connection reuses
+  its normal-sized read and write buffers. Oversized buffers above 64 KiB shrink
+  after their contents are consumed. Each worker retains at most 16 closed
+  connection states for reuse, releasing additional states after traffic bursts. With
+  `-prealloc`, individual allocations cannot be reclaimed, so workers retain all
+  connection states and buffer capacities for reuse instead of repeatedly replacing them.
 - **HTTP/1.1 pipelining**: several requests arriving in one read are framed
   individually and answered into one batched write. TCP-fragmented requests are
   reassembled deterministically via exact-length framing.
@@ -26,8 +28,13 @@ response bytes with a small, explicit API, and is the parallel backend used by
 - **Takeover**: hand a connection off to your own code (SSE / WebSocket) or write
   the response yourself and keep the connection alive.
 - **Zero-copy file bodies**: return a `file_path` and the body is streamed with
-  `sendfile(2)`.
+  `sendfile(2)`. Linux file streaming suppresses SIGPIPE from disconnected clients
+  without changing the application's signal handler or the worker's signal mask.
 - **Graceful shutdown**: drain in-flight responses, then stop.
+
+Linux workers collect up to 256 epoll events per wait. Each worker reserves only that many
+event slots; the listening backlog and connection capacity remain independent of the batch size.
+Timeout sweeps run at most once per 100 ms, independently of the number of ready event batches.
 
 ## Installation
 
@@ -164,8 +171,13 @@ fn handle(req fasthttp.HttpRequest, mut out []u8, ws voidptr, mut ctl fasthttp.R
 ## Configuration
 
 `ServerConfig` fields: `family` (`.ip` / `.ip6`), `port`,
-`max_request_buffer_size` (bounds the request head; an oversized head gets `413`),
-`timeout_in_seconds` (read/write deadlines; a stalled request gets `408`),
+`max_request_buffer_size` (bounds the request head; an oversized head gets `431`),
+`max_request_body_size` (defaults to 64 MiB; set to `0` only to allow unlimited buffered
+request bodies), `timeout_in_seconds` (idle read/write deadlines; a stalled request gets `408`,
+and a response is closed once the server could not write any of it for that long. A large body
+may take longer to send as long as the client keeps draining the socket within each timeout
+interval; like nginx's `send_timeout`, this lets a client that reads a little once per interval
+hold the connection),
 `user_data` (an opaque pointer surfaced as `HttpRequest.user_data`), `handler` /
 `append_handler`, and `make_state`.
 
@@ -185,8 +197,8 @@ handle.shutdown(timeout: 5 * time.second)! // drain in-flight, then stop
 | Platform | Backend | Pooling + pipelining | Append handler | make_state |
 |---|---|---|---|---|
 | Linux   | epoll  | yes | yes | yes |
-| macOS/BSD | kqueue | one request per read | yes | yes |
-| Windows | IOCP   | one request per read | yes | not yet (`run` WIP) |
+| macOS/BSD | kqueue | yes, serial responses | yes | yes |
+| Windows | IOCP   | yes, serial responses | yes | yes |
 
 ## Request-scoped allocation with `-prealloc`
 

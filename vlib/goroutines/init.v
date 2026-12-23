@@ -11,6 +11,7 @@ import runtime
 // init initializes the goroutine scheduler.
 // Creates P's (one per CPU core by default) and the initial M.
 // Translated from Go's schedinit() + procresize().
+@[markused]
 fn init() {
 	// Determine number of processors
 	n := runtime.nr_cpus()
@@ -56,16 +57,22 @@ fn init() {
 	}
 	m0.curg = main_g
 	main_g.m = m0
-
-	// Wire M0 to P0
-	mut p0 := gsched.allp[0]
-	wire_p(mut m0, mut p0)
+	// The main goroutine blocks on this semaphore instead of switching to m0.g0.
+	// (-use-coroutines converts the main thread to a fiber on Windows for its local
+	// scheduler, but main_g still parks on the semaphore rather than on m0.g0.)
+	gsched.main_g = main_g
+	gsched.main_park.init(0)
 
 	// Set the current thread's M
 	set_current_m(m0)
 
-	// Put remaining P's on the idle list
-	for i in 1 .. gomaxprocs {
+	$if is_coroutine ? {
+		init_local_scheduler()
+	}
+
+	// The main thread does not run the scheduling loop. Keep every P available
+	// to workers, including on a machine with only one processor.
+	for i in 0 .. gomaxprocs {
 		pid_put(gsched.allp[i])
 	}
 }
@@ -103,7 +110,7 @@ pub fn shutdown() {
 	// Wake all idle M's so they can exit
 	gsched.mu.acquire()
 	mut mp := gsched.midle
-	for mp != unsafe { nil } {
+	for mp != nil {
 		mp.park.post()
 		mp = mp.sched_link
 	}

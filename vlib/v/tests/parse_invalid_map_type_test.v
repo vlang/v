@@ -1,14 +1,19 @@
-import v.ast
-import v.parser
-import v.pref
+import os
+import v.cmdexec
 
-fn test_parser_map_type() {
-	mut table := ast.new_table()
-	pref_ := pref.Preferences{
-		output_mode: .silent
-		is_fmt:      true
+fn test_parser_map_type() ! {
+	path := os.join_path(os.vtmp_dir(), 'v_invalid_map_type_${os.getpid()}.v')
+	os.write_file(path, 'a := map[*Node]bool')!
+	defer {
+		os.rm(path) or {}
 	}
-	result := parser.parse_text('a := map[*Node]bool', '', mut table, .parse_comments, pref_)
-	println(result)
-	assert true
+
+	// A malformed map type must produce a source diagnostic.
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-no-builtin', '-check-syntax', path], '', {
+		'VFLAGS':  ''
+		'VCOLORS': 'never'
+	})
+	location := os.file_name(path) + ':1:'
+	assert result.exit_code == 1, result.output
+	assert result.output.split_into_lines().any(it.contains(location) && it.contains('error:')), result.output
 }

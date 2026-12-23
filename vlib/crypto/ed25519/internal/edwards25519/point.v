@@ -217,27 +217,15 @@ fn (mut v Point) bytes_generic(mut buf [32]u8) []u8 {
 	y.multiply(v.y, zinv) // y = y / z
 
 	mut out := copy_field_element(mut buf, mut y)
-	unsafe {
-		// out[31] |= u8(x.is_negative() << 7) //original one
-		out[31] |= u8(x.is_negative() * 128) // x << 7 == x * 2^7
-	}
+	// out[31] |= u8(x.is_negative() << 7) //original one
+	out[31] |= u8(x.is_negative() * 128) // x << 7 == x * 2^7
+
 	return out
 }
 
 fn copy_field_element(mut buf [32]u8, mut v Element) []u8 {
-	// this fail in test
-	/*
-	copy(mut buf[..], v.bytes())
+	copy(mut buf, v.bytes())
 	return buf[..]
-	*/
-
-	// this pass the test
-	mut out := []u8{len: 32}
-	for i := 0; i <= buf.len - 1; i++ {
-		out[i] = v.bytes()[i]
-	}
-
-	return out
 }
 
 // Conversions.

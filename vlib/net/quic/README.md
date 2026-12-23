@@ -28,6 +28,43 @@ the exact dependency `net.quic` needs is already proven to build and pass on
 Linux, macOS, and Windows. **Decision: P-256 ECDH is a hard dependency of
 `net.quic`.** No opt-out build flag, no reduced-interop fallback mode.
 
+## Client connection cleanup
+
+After a successful `quic.dial`, use `defer { conn.free() }` to release TLS resources even
+if the handshake stops early. To send a graceful shutdown, call `conn.close` and drive
+the connection through shutdown before freeing it.
+
+## Stream writes
+
+`write_stream` queues data. Each poll sends chunks as flow control and congestion control
+allow. STREAM frames fit in 1,200-byte datagrams even after a connection ID change.
+FIN accompanies the last chunk. A peer's STOP_SENDING discards the unsent suffix.
+The connection permits up to twice its advertised active connection ID limit in unacknowledged
+retirements. Exceeding that bound raises `CONNECTION_ID_LIMIT_ERROR`.
+
+## HTTP/3 response events
+
+A DATA frame can produce several `response_data` events as its bytes arrive. Empty DATA
+frames produce none. A clean stream end inside a frame raises `H3_FRAME_ERROR` once QUIC
+has reassembled all bytes. HEADERS and PUSH_PROMISE payloads over 1 MiB fail the request
+with `H3_EXCESSIVE_LOAD`. Server-initiated bidirectional streams raise `H3_STREAM_CREATION_ERROR`.
+
+## HTTP/3 connection lifetime
+
+Callers that construct an HTTP/3 connection directly with `new_h3_conn` must call `H3Conn.free`
+after the connection will no longer be polled. This releases the OpenSSL and mbedTLS resources
+owned by its QUIC handshake. The method is idempotent, so a `defer` is the simplest cleanup:
+
+```v ignore
+mut h3 := quic.new_h3_conn(mut connection, params)
+defer {
+	h3.free()
+}
+```
+
+The `net.http` HTTP/3 transport performs this cleanup itself; this requirement applies to direct
+`net.quic` users.
+
 CertificateVerify signature verification (ECDSA and RSA-PSS) and certificate
 chain-of-trust validation (including RSA-PKCS1v1.5-signed certificates, still
 common among real-world CAs — `net.quic` advertises this via the
@@ -50,3 +87,11 @@ and verifies a certificate with no `mbedtls_ssl_context` in scope, relying only
 on the module's existing `init()` (`v_mbedtls_threading_setup()`, already
 called automatically on `import net.mbedtls` regardless of whether an
 `SSLConn` is ever constructed).
+
+## QUIC timeout callbacks
+
+Use the latest `PollResult.next_timeout` to schedule `QuicConn.process_timeouts(now)`.
+An acknowledgment can move or cancel a deadline while a callback is queued.
+The connection checks the current loss detection deadline before declaring packets
+lost or sending a probe. An early or stale callback does not advance probe backoff.
+Pending application work, including a queued close, can still produce output.

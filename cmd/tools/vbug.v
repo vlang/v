@@ -13,14 +13,14 @@ fn olog(msg string) {
 
 fn vversion() string {
 	vexe := os.getenv('VEXE')
-	return os.execute('${os.quoted_path(vexe)} version').output.trim_space()
+	return os.exec([vexe, 'version']).output.trim_space()
 }
 
 // get output from `v doctor`
 fn get_vdoctor_output(is_verbose bool) string {
 	vexe := os.getenv('VEXE')
 	verbose_flag := if is_verbose { '-v' } else { '' }
-	result := os.execute('${os.quoted_path(vexe)} ${verbose_flag} doctor')
+	result := os.exec([vexe, ...(os.split_args(verbose_flag) or { panic(err) }), 'doctor'])
 	if result.exit_code != 0 {
 		elog('> unable to get `v doctor` output: ${result.output}')
 		return ''
@@ -31,7 +31,7 @@ fn get_vdoctor_output(is_verbose bool) string {
 fn runv(label string, user_cmd string) os.Result {
 	mut result := os.Result{}
 	elog('> ${label} using: ${term.ecolorize(term.magenta, user_cmd)}')
-	result = os.execute(user_cmd)
+	result = os.exec(os.split_args(user_cmd) or { panic(err) })
 	print(result.output)
 	return result
 }
@@ -68,7 +68,7 @@ fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args 
 	}
 	if result.exit_code == 0 {
 		real_generated_file := os.real_path(generated_file)
-		defer(fn) {
+		defer {
 			os.rm(generated_file) or {
 				if is_verbose {
 					elog('> unable to delete generated file: ${err}')
@@ -143,7 +143,7 @@ fn main() {
 	if os.user_os() == 'windows' {
 		generated_file += '.exe'
 	}
-	build_output := get_v_build_output(is_verbose, is_yes, file_path, user_args, generated_file)
+	build_output := get_v_build_output(is_verbose, is_yes, file_path.clone(), user_args.clone(), generated_file.clone())
 
 	// ask the user if he wants to submit even after an error
 	if !is_yes && (vdoctor_output == '' || file_content == '' || build_output == '') {
@@ -164,7 +164,7 @@ fn main() {
 		confirm_or_exit('Are you sure you want to continue?')
 	}
 
-	report := vbugreport.new_bug_report(file_path, generated_file, user_args, expected_result,
+	report := vbugreport.new_bug_report(file_path.clone(), generated_file, user_args, expected_result,
 		vversion(), vdoctor_output, file_content, build_output)
 	delivery := vbugreport.prepare_bug_report_delivery(report, file_path)
 	if delivery.mode == .local_report {
