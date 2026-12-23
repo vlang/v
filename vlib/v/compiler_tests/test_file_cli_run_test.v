@@ -187,13 +187,11 @@ fn test_directory_test_command_filters_define_suffixes() {
 }
 ')!
 	without_ssl_bin := os.join_path(tmp_dir, 'tests_without_ssl')
-	without_ssl :=
-		os.exec([v_bin, 'test', tmp_dir, '-o', without_ssl_bin])
-	assert without_ssl.exit_code == 0, without_ssl.output
-
 	with_ssl_bin := os.join_path(tmp_dir, 'tests_with_ssl')
-	with_ssl :=
-		os.exec([v_bin, '-d', 'ssl', 'test', tmp_dir, '-o', with_ssl_bin])
+	without_ssl_job := spawn os.exec([v_bin, 'test', tmp_dir, '-o', without_ssl_bin])
+	with_ssl := os.exec([v_bin, '-d', 'ssl', 'test', tmp_dir, '-o', with_ssl_bin])
+	without_ssl := without_ssl_job.wait()
+	assert without_ssl.exit_code == 0, without_ssl.output
 	assert with_ssl.exit_code == 0, with_ssl.output
 }
 
