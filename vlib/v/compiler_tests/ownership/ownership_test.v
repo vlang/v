@@ -83,13 +83,17 @@ fn run_autofree_program(v_bin string, name string, code string) os.Result {
 }
 
 fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
+	return run_ownership_check_c_only_with_flags(v_bin, name, code, [])
+}
+
+fn run_ownership_check_c_only_with_flags(v_bin string, name string, code string, flags []string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	src := os.join_path(tmp_dir, 'main.v')
 	out := os.join_path(tmp_dir, 'out.c')
 	os.write_file(src, code) or { panic(err) }
-	return os.exec([v_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
+	return os.exec([v_bin, '-ownership', ...flags, '-b', 'c', '-o', '${out}', '${src}'])
 }
 
 fn run_autofree_check_c_only(v_bin string, name string, code string) os.Result {
@@ -1048,10 +1052,17 @@ fn main() {
 	assert moved == "text"
 }
 '
-	for flag in ['-ownership', '-autofree'] {
+	flags := ['-ownership', '-autofree']
+	builds := parallel.amap(flags, fn [code] (flag string) os.Result {
+		return run_ownership_check_with_flags(ownership_compiler, 'last_read${flag}', code, [
+			'-gc',
+			'none',
+			flag,
+		])
+	}, workers: 2)
+	for i, flag in flags {
 		name := 'last_read${flag}'
-		build := run_ownership_check_with_flags(ownership_compiler, name, code, ['-gc', 'none',
-			flag])
+		build := builds[i]
 		assert build.exit_code == 0, build.output
 		binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
 		run := os.exec([binary])
@@ -7592,6 +7603,11 @@ fn main() {
 	}
 }
 
+struct MapIndexBuild {
+	binary os.Result
+	c_only os.Result
+}
+
 // A map index read in a generic function moves the value out of its entry, as
 // the same read in a concrete function does. Lowering a specialization must
 // clear the source slot, or replacing the entry frees storage that the moved
@@ -7615,12 +7631,22 @@ fn main() {
 	run[int]()
 }
 "
-	for mode in [['-no-parallel'], []string{}] {
+	modes := [['-no-parallel'], []string{}]
+	builds := parallel.amap(modes, fn [v_bin, name, source] (mode []string) MapIndexBuild {
 		dir_name := '${name}_${mode.len}'
-		result := run_ownership_check_with_flags(v_bin, dir_name, source, ['-ownership', ...mode])
-		assert result.exit_code == 0, result.output
-		c_only := run_ownership_check_c_only(v_bin, '${dir_name}_c', source)
-		assert c_only.exit_code == 0, c_only.output
+		return MapIndexBuild{
+			binary: run_ownership_check_with_flags(v_bin, dir_name, source, [
+				'-ownership',
+				...mode,
+			])
+			c_only: run_ownership_check_c_only_with_flags(v_bin, '${dir_name}_c', source, mode)
+		}
+	}, workers: 2)
+	for i, mode in modes {
+		dir_name := '${name}_${mode.len}'
+		build := builds[i]
+		assert build.binary.exit_code == 0, build.binary.output
+		assert build.c_only.exit_code == 0, build.c_only.output
 		generated := os.read_file(os.join_path(ownership_work_dir, '${dir_name}_c', 'out.c')) or {
 			panic(err)
 		}
