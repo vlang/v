@@ -266,7 +266,24 @@ fn (tc &TypeChecker) ownership_collect_returns(parent &flat.Node, trace_local bo
 				returns[j] = tc.ownership_returned_local_source(parent, i, returns[j])
 			}
 		}
+		// The statements after a block that always returns never run. Such a block is
+		// left by a resolved `$if`, as in `$if autofree { return s.clone() } return s`.
+		// A `goto` can still reach a label after the block.
+		if parent.kind in [.fn_decl, .block] && node.kind == .block && node.children_count > 0
+			&& tc.a.child_node(node, node.children_count - 1).kind == .return_stmt
+			&& !tc.ownership_label_follows(parent, i) {
+			break
+		}
 	}
+}
+
+// ownership_label_follows reports whether a statement after child `index` of `parent` is or
+// contains a label.
+fn (tc &TypeChecker) ownership_label_follows(parent &flat.Node, index int) bool {
+	for i in index + 1 .. parent.children_count {
+		if tc.subtree_contains_kind(tc.a.child(parent, i), .label_stmt) { return true }
+	}
+	return false
 }
 
 // A branch may read the local or transfer it directly to the caller. Storage changes,
