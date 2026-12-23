@@ -1188,9 +1188,6 @@ fn test_wasm_backend_defaults_target_unless_explicit() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	// A compiler built from vlib/v/v.v includes WebAssembly only on request (a35cd0a69f).
-	v_bin := build_driver_cli_v_with_flags(root, ['-compile-backend', 'wasm'])
-
 	default_dir := os.join_path(root, 'default_target')
 	os.mkdir_all(default_dir) or { panic(err) }
 	os.write_file(os.join_path(default_dir, 'main.v'), 'module main
@@ -1208,7 +1205,22 @@ fn main() {
 	}
 	os.write_file(os.join_path(default_dir, 'target_wasm32_emscripten.v'), 'module main\n\nfn wasm_os_selected() {}\n') or { panic(err) }
 	default_output := os.join_path(root, 'default_target.wasm')
-	default_compile := cmdexec.run(v_bin, ['-b', 'wasm', '-o', default_output, default_dir])
+	// The launcher caches a compiler with WebAssembly support. A standalone
+	// driver may lack the backend, and uncached launchers would build it twice.
+	mut v_bin := if os.getenv('VTOOLS_NO_CACHE').trim_space().to_lower() in ['1', 'true', 'yes',
+		'on']
+		|| os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
+		build_driver_cli_v_with_flags(root, ['-compile-backend', 'wasm'])
+	} else {
+		@VEXE
+	}
+	default_args := ['-b', 'wasm', '-o', default_output, default_dir]
+	mut default_compile := cmdexec.run(v_bin, default_args)
+	if v_bin == @VEXE && default_compile.exit_code != 0
+		&& default_compile.output.contains('WebAssembly support is not compiled into this executable') {
+		v_bin = build_driver_cli_v_with_flags(root, ['-compile-backend', 'wasm'])
+		default_compile = cmdexec.run(v_bin, default_args)
+	}
 	assert default_compile.exit_code == 0, default_compile.output
 	assert_driver_wasm_output(default_output)
 
