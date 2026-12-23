@@ -424,8 +424,8 @@ pub const max_name_size = 16
 	assert generated.contains('(Array_fixed_fixture__PointerMode_2*)'), generated
 	assert generated.contains('typedef _v_ret_Array_fixed_fixture__ReturnMode_2 (*_fn_ptr_'), generated
 	assert !generated.contains('Array_fixed_int_2'), generated
-	assert generated.contains('typedef struct __v_option_Array_fixed_callback_payload__Mode_2 (*_fn_ptr_'), generated
-	assert generated.contains('typedef struct __v_result_Array_fixed_callback_payload__Mode_2 (*_fn_ptr_'), generated
+	assert generated.contains('typedef struct __Vo_Array_fixed_callback_payload__Mode_2 (*_fn_ptr_'), generated
+	assert generated.contains('typedef struct __Vr_Array_fixed_callback_payload__Mode_2 (*_fn_ptr_'), generated
 	assert generated.contains('Array_fixed_char_256[256]'), generated
 	assert !generated.contains('Array_fixed_char_fx__max_name_size'), generated
 	for name, expected in {

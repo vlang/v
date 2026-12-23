@@ -459,6 +459,18 @@ fn test_wasm_implicit_main() {
 	run_wasi_expect(wasm, ['hello script'])
 }
 
+fn compile_wasm_modes(dir string, source string, flags ...string) []string {
+	compiler := v_binary()
+	output := os.join_path(dir, 'main.wasm')
+	optimized := os.join_path(dir, 'main_prod.wasm')
+	job := spawn os.exec([compiler, ...flags, '-b', 'wasm', '-o', output, source])
+	prod := os.exec([compiler, '-prod', ...flags, '-b', 'wasm', '-o', optimized, source])
+	normal := job.wait()
+	assert normal.exit_code == 0, normal.output
+	assert prod.exit_code == 0, prod.output
+	return [output, optimized]
+}
+
 fn assert_wasm_source_before_and_after_optimization(name string, source string, checks string) {
 	dir := os.join_path(os.vtmp_dir(), 'wasm_review_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
@@ -474,14 +486,8 @@ const { instance } = await WebAssembly.instantiate(bytes, {});
 const e = instance.exports;
 ${checks}
 ") or { panic(err) }
-	for production in [false, true] {
-		output := os.join_path(dir, 'main_${production}.wasm')
-		mut args := [v_binary(), '-enable-globals', '-b', 'wasm', '-o', output, source_path]
-		if production {
-			args.insert(1, '-prod')
-		}
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
+	for i, output in compile_wasm_modes(dir, source_path, '-enable-globals') {
+		production := i == 1
 		assert_valid_wasm(output)
 		if node := node_path() {
 			execution := run_node(node, runner, output)
@@ -725,22 +731,14 @@ assert.equal(e.runtime_control(), ${native_hash}n);
 }
 
 fn test_wasm_user_hash_runtime_name_in_main() {
-	source := os.join_path(os.vtmp_dir(), 'wasm_user_hash_${os.getpid()}.v')
-	output := os.join_path(os.vtmp_dir(), 'wasm_user_hash_${os.getpid()}.wasm')
-	defer {
-		os.rm(source) or {}
-		os.rm(output) or {}
-	}
+	dir := os.join_path(os.vtmp_dir(), 'wasm_user_hash_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'main.v')
 	os.write_file(source, 'fn wyhash64(a u64, b u64) u64 { return a + b }
 fn main() { println(wyhash64(3, 4)) }
 ') or { panic(err) }
-	for production in [false, true] {
-		mut args := [v_binary(), '-b', 'wasm', '-o', output, source]
-		if production {
-			args.insert(1, '-prod')
-		}
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
+	for output in compile_wasm_modes(dir, source) {
 		assert_valid_wasm(output)
 		run_wasi_expect(output, ['7'])
 	}
@@ -760,14 +758,7 @@ println(callback())
 fn value() int { return 21 }
 pub fn answer() int { return value() * 2 }
 ') or { panic(err) }
-	for production in [false, true] {
-		output := os.join_path(dir, 'main_${production}.wasm')
-		mut args := [v_binary(), '-b', 'wasm', '-o', output, main_v]
-		if production {
-			args.insert(1, '-prod')
-		}
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
+	for output in compile_wasm_modes(dir, main_v) {
 		assert_valid_wasm(output)
 		run_wasi_expect(output, ['42', '42'])
 	}
@@ -1045,15 +1036,7 @@ fn test_wasm_add_example_in_javascript_and_wasmer() {
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	example_dir := os.join_path(os.dir(os.dir(v_dir)), 'examples', 'wasm')
-	for production in [false, true] {
-		output := os.join_path(dir, 'add.wasm')
-		mut args := [v_binary(), '-b', 'wasm', '-o', output]
-		if production {
-			args << '-prod'
-		}
-		args << os.join_path(example_dir, 'add.v')
-		build := os.exec(args)
-		assert build.exit_code == 0, build.output
+	for output in compile_wasm_modes(dir, os.join_path(example_dir, 'add.v')) {
 		assert_valid_wasm(output)
 		if node := node_path() {
 			result := os.exec([node, os.join_path(example_dir, 'add.mjs'), output])
@@ -1077,7 +1060,6 @@ fn test_wasm_host_imports_and_shared_allocator() {
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'host.wasm.v')
-	output := os.join_path(dir, 'host.wasm')
 	runner := os.join_path(dir, 'host.mjs')
 	os.write_file(source, '
 module main
@@ -1136,14 +1118,7 @@ assert.deepEqual([...new Uint8Array(e.memory.buffer, p, 3)], [20, 22, 7]);
 assert.ok(new Uint8Array(e.memory.buffer, r, 100).every(x => x === 9));
 assert.throws(() => e.__v_alloc(-1), WebAssembly.RuntimeError);
 ") or { panic(err) }
-	for production in [false, true] {
-		mut args := [v_binary(), '-b', 'wasm', '-o', output]
-		if production {
-			args << '-prod'
-		}
-		args << source
-		build := os.exec(args)
-		assert build.exit_code == 0, build.output
+	for output in compile_wasm_modes(dir, source) {
 		result := os.exec([node, runner, output])
 		assert result.exit_code == 0, result.output
 	}
@@ -1155,21 +1130,23 @@ fn test_wasm_string_literal_escapes_not_double_decoded() {
 	// a, backslash, n, b and must print verbatim (not as a newline). Compare
 	// against the C backend to avoid escape miscounts.
 	src := "fn main() {\n\tprintln('a\\\\nb')\n\tprintln('c\\nd')\n}\n"
-	src_path := os.join_path(os.vtmp_dir(), 'wasm_esc.v')
+	dir := os.join_path(os.vtmp_dir(), 'wasm_esc_${tempname.unique_token()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	src_path := os.join_path(dir, 'main.v')
 	os.write_file(src_path, src) or { panic(err) }
-	c_bin := os.join_path(os.vtmp_dir(), 'wasm_esc_c')
-	cres :=
-		os.exec([v_bin, '-b', 'c', '-cc', 'clang', '-o', c_bin, src_path])
+	c_bin := os.join_path(dir, 'wasm_esc_c')
+	wasm := os.join_path(dir, 'main.wasm')
+	c_job := spawn os.exec([v_bin, '-b', 'c', '-cc', 'clang', '-o', c_bin, src_path])
+	build := os.exec([v_bin, '-enable-globals', '-b', 'wasm', '-o', wasm, src_path])
+	cres := c_job.wait()
 	assert cres.exit_code == 0, cres.output
+	assert build.exit_code == 0, build.output
+	assert os.exists(wasm)
+	assert_valid_wasm(wasm)
 	cout := os.exec([c_bin])
 	assert cout.exit_code == 0, cout.output
-
-	wasm := compile_to_wasm(v_bin, src, 'wasm_esc')
-	assert_valid_wasm(wasm)
-	node := node_path() or { return }
-	runner := os.join_path(os.vtmp_dir(), 'wasm_run_wasi.mjs')
-	os.write_file(runner, wasi_runner_js) or { panic(err) }
-	wres := run_node(node, runner, wasm)
+	wres := run_wasi(wasm) or { return }
 	assert wres.exit_code == 0, wres.output
 	wlines := wres.output.split_into_lines().map(it.trim_space()).filter(it.len > 0)
 	clines := cout.output.split_into_lines().map(it.trim_space()).filter(it.len > 0)
@@ -1831,6 +1808,21 @@ fn main() {
 	run_wasi_expect(wasm, ['2', '-1', '-2'])
 }
 
+fn assert_wasm_result_rejected(root string, source string, diagnostic string, check_location bool) {
+	compiler := v_binary()
+	outputs := [os.join_path(root, 'main.wasm'), os.join_path(root, 'main_prod.wasm')]
+	job := spawn os.exec([compiler, '-b', 'wasm', '-o', outputs[0], source])
+	prod := os.exec([compiler, '-prod', '-b', 'wasm', '-o', outputs[1], source])
+	for i, res in [job.wait(), prod] {
+		assert res.exit_code != 0, res.output
+		if check_location {
+			assert res.output.contains('main.v:'), res.output
+		}
+		assert res.output.contains(diagnostic), res.output
+		assert !os.exists(outputs[i])
+	}
+}
+
 fn test_wasm_result_panic_propagation_is_rejected() {
 	root := os.join_path(os.vtmp_dir(), 'wasm_result_panic_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -1838,7 +1830,6 @@ fn test_wasm_result_panic_propagation_is_rejected() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.wasm')
 	os.write_file(source, "fn parse() !int {
 	return error('empty')
 }
@@ -1847,17 +1838,7 @@ fn main() {
 	println(value)
 }
 ")!
-	for production in [false, true] {
-		mut args := [v_binary(), '-b', 'wasm', '-o', output, source]
-		if production {
-			args.insert(1, '-prod')
-		}
-		res := os.exec(args)
-		assert res.exit_code != 0, res.output
-		assert res.output.contains('main.v:'), res.output
-		assert res.output.contains('the V wasm backend does not support using `!` to panic with a Result error value yet'), res.output
-		assert !os.exists(output)
-	}
+	assert_wasm_result_rejected(root, source, 'the V wasm backend does not support using `!` to panic with a Result error value yet', true)
 }
 
 fn test_wasm_result_error_value_is_rejected() {
@@ -1867,7 +1848,6 @@ fn test_wasm_result_error_value_is_rejected() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.wasm')
 	os.write_file(source, "fn read_value(ok bool) !int {
 	if !ok { return error('empty') }
 	return 42
@@ -1880,69 +1860,41 @@ fn main() {
 	println(value)
 }
 ")!
-	for production in [false, true] {
-		mut args := [v_binary(), '-b', 'wasm', '-o', output, source]
-		if production {
-			args.insert(1, '-prod')
-		}
-		res := os.exec(args)
-		assert res.exit_code != 0, res.output
-		assert res.output.contains('the V wasm backend does not support reading the Result error value yet'), res.output
-		assert !os.exists(output)
-	}
+	assert_wasm_result_rejected(root, source, 'the V wasm backend does not support reading the Result error value yet', false)
 }
 
 fn test_wasm_result_error_value_in_external_module_is_rejected() {
-	root := os.join_path(os.vtmp_dir(), 'wasm_result_dependency_${os.getpid()}')
-	modules := os.join_path(root, 'modules')
-	program := os.join_path(root, 'program')
-	helper := os.join_path(modules, 'helper', 'helper.v')
-	os.mkdir_all(os.dir(helper))!
+	// Use an installed dependency outside the program without changing VMODULES,
+	// which would make the launcher rebuild the full compiler for every run.
+	helper := os.join_path(tests_dir, 'testdata', 'wasm_result_helper', 'helper.v')
+	program := os.join_path(os.vtmp_dir(), 'wasm_result_dependency_${os.getpid()}')
 	os.mkdir_all(program)!
 	defer {
-		os.rmdir_all(root) or {}
+		os.rmdir_all(program) or {}
 	}
-	os.write_file(helper, "module helper
-fn inner() !int { return error('empty') }
-pub fn read() !int {
-	value := inner() or {
-		println(err.msg())
-		-7
-	}
-	return value
-}
-pub fn read_generic[T](fallback T) !T {
-	if value := inner() {
-		println(value)
-	} else {
-		println(err.msg())
-	}
-	return fallback
-}
-pub fn fallback() !int {
-	value := inner() or { -7 }
-	return value
-}
-")!
 	source := os.join_path(program, 'main.v')
-	output := os.join_path(program, 'main.wasm')
+	outputs := [os.join_path(program, 'main.wasm'), os.join_path(program, 'main_prod.wasm')]
+	compiler := v_binary()
 	mut env := os.environ()
-	env['VMODULES'] = modules
 	env['V_MACOS_V3_NO_FALLBACK'] = '1'
 	for call in ['read()', 'read_generic[int](-7)', 'fallback()'] {
-		os.write_file(source, 'import helper
+		os.write_file(source, 'import v.compiler_tests.testdata.wasm_result_helper as helper
 fn wrapped() !int {
 	value := helper.${call}!
 	return value + 1
 }
 fn main() { println(wrapped() or { -9 }) }
 ')!
-		for production in [false, true] {
+		mut jobs := []thread os.Result{}
+		for i, output in outputs {
 			mut args := ['-nocolor', '-b', 'wasm', '-o', output, source]
-			if production {
+			if i == 1 {
 				args.prepend('-prod')
 			}
-			res := cmdexec.run_in_merged_with_env(v_binary(), args, program, env)
+			jobs << spawn cmdexec.run_in_merged_with_env(compiler, args, program, env)
+		}
+		for i, res in jobs.wait() {
+			output := outputs[i]
 			if call != 'fallback()' {
 				assert res.exit_code != 0, res.output
 				assert res.output.contains('${helper}:'), res.output

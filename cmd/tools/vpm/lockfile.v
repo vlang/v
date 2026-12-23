@@ -232,6 +232,24 @@ fn (mut scope LockScope) begin() {
 	scope.entries = lf.modules
 }
 
+// locked_content_mismatch describes how the module at `path` differs from the
+// content hash `entry` recorded, or returns '' when it matches or when the
+// entry has no hash (a lockfile written before hashes were recorded).
+//
+// The git revision alone is not evidence that what will be imported is what
+// was locked: a checkout can keep its HEAD while files change, and ignored
+// files are invisible to the local-changes guard that protects installs.
+fn locked_content_mismatch(path string, entry LockedModule) string {
+	if entry.hash == '' {
+		return ''
+	}
+	actual := dir_sha256(path) or { return 'cannot be hashed: ${err.msg()}' }
+	if actual != entry.hash {
+		return 'lockfile records `${entry.hash}`, but the installed content hashes to `${actual}`'
+	}
+	return ''
+}
+
 // record adds the resolved state of a freshly installed or updated module `m`
 // to the lock scope of the run. Modules without a dependency string, and
 // modules whose revision cannot be determined, like `hg` checkouts, are not

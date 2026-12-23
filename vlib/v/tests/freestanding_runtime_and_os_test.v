@@ -402,6 +402,20 @@ fn test_freestanding_os_program_runs_without_libc() {
 		[]string{}
 	}
 	inherited_clang := c_compiler_choices.inherits_sanitizer_clang()
+	// Build independent executables together. Defer a possible alias of the
+	// default compiler until its program reports which compiler was used.
+	mut jobs := []thread FreestandingBuild{}
+	for cc in compilers {
+		if c_compiler_choices.matches_default(cc, cc) || (inherited_clang && cc == 'clang') {
+			continue
+		}
+		name := if cc == '' { 'default' } else { cc }
+		jobs << spawn build_freestanding(root, source, name, cc, ...asan_flags)
+	}
+	mut builds := map[string]FreestandingBuild{}
+	for build in jobs.wait() {
+		builds[build.name] = build
+	}
 	mut default_cc := ''
 	mut default_exe := ''
 	for cc in compilers {
@@ -411,7 +425,8 @@ fn test_freestanding_os_program_runs_without_libc() {
 		exe := if reused {
 			default_exe
 		} else {
-			build_freestanding(root, source, name, cc, ...asan_flags)!
+			build := builds[name] or { build_freestanding(root, source, name, cc, ...asan_flags) }
+			build.checked_exe()!
 		}
 		if !reused {
 			run := os.exec([exe, 'first', 'second'])
@@ -447,11 +462,17 @@ fn test_freestanding_program_runs_without_libc() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, freestanding_runtime_probe + '\nfn main() { probe_runtime(arguments()[1..]) }\n')!
-	exe := build_freestanding(root, source, 'default', '')!
+	exe := build_freestanding(root, source, 'default', '').checked_exe()!
 	assert_freestanding_runtime(os.exec([exe, 'first', 'second']), 'default')
 }
 
-fn build_freestanding(root string, source string, name string, cc string, flags ...string) !string {
+struct FreestandingBuild {
+	name   string
+	exe    string
+	result os.Result
+}
+
+fn build_freestanding(root string, source string, name string, cc string, flags ...string) FreestandingBuild {
 	exe := os.join_path(root, 'main_${name}')
 	mut args := [vexe, '-nocache', '-freestanding', ...flags]
 	$if linux {
@@ -465,11 +486,14 @@ fn build_freestanding(root string, source string, name string, cc string, flags 
 		args << ['-cc', cc]
 	}
 	args << ['-o', exe, source]
-	build := os.exec(args)
-	assert build.exit_code == 0, '${name}: ${build.output}'
+	return FreestandingBuild{name, exe, os.exec(args)}
+}
+
+fn (b FreestandingBuild) checked_exe() !string {
+	assert b.result.exit_code == 0, '${b.name}: ${b.result.output}'
 	// A static Linux image has no ELF interpreter.
-	assert !os.read_file(exe)!.contains('ld-linux'), name
-	return exe
+	assert !os.read_file(b.exe)!.contains('ld-linux'), b.name
+	return b.exe
 }
 
 fn assert_freestanding_runtime(run os.Result, name string) {

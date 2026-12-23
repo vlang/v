@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const discarded_call_source = "@[has_globals]
@@ -34,12 +35,19 @@ fn test_autofree_discarded_call_results_are_released() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, discarded_call_source)!
+	mut commands := [][]string{}
 	for flags in [['-autofree'], ['-ownership', '-autofree']] {
 		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-				'none', ...flags, ...mode, 'run', source])
-			assert out.exit_code == 0, '${flags} ${mode}: ${out.output}'
-			assert out.output.trim_space() == 'ok', '${flags} ${mode}: ${out.output}'
+			output := os.join_path(root, 'program_${commands.len}')
+			commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
+				'none', ...flags, ...mode, '-o', output, 'run', source]
 		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, out in results {
+		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
+		assert out.output.trim_space() == 'ok', '${commands[i]}: ${out.output}'
 	}
 }

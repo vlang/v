@@ -1,4 +1,16 @@
+import arrays.parallel
 import os
+
+const argument_modes = [['-no-parallel'], []string{}]
+
+fn run_argument_modes(source string, flags []string) []os.Result {
+	return parallel.amap(argument_modes, fn [source, flags] (mode []string) os.Result {
+		name := if mode.len == 0 { 'parallel' } else { 'serial' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', ...flags, ...mode, '-o',
+			output, 'run', source])
+	}, workers: 2)
+}
 
 fn test_autofree_releases_fresh_literal_arguments() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_literal_arg_${os.getpid()}')
@@ -7,10 +19,9 @@ fn test_autofree_releases_fresh_literal_arguments() {
 	source := os.join_path(root, 'main.c.v')
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/autofree_literal_arg.vv'),
 		source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'track_heap', ...mode, '-o', os.join_path(root, 'program'), 'run',
-			source])
+	for i, out in run_argument_modes(source, ['-no-retry-compilation', '-no-memory-limit', '-d',
+		'track_heap']) {
+		mode := argument_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == '15\nPROBE DROP\nok', out.output
 	}
@@ -91,9 +102,9 @@ fn test_autofree_frees_fresh_print_args() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_print_fresh_arg_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_argument_modes(source, ['-no-retry-compilation', '-no-memory-limit', '-d',
+		'trace_free']) {
+		mode := argument_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'ints':          4
@@ -284,9 +295,8 @@ fn test_autofree_releases_borrowed_fresh_arguments_after_generic_calls() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_generic_temporary_arg_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-nocache', '-autofree', '-gc', 'none', '-d', 'trace_free',
-			...mode, 'run', source])
+	for i, out in run_argument_modes(source, ['-b', 'c', '-d', 'trace_free']) {
+		mode := argument_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.contains('LEFT\nRIGHT\n'), out.output
 		automatic_trace := out.output.all_after('BEGIN automatic_probe\n').all_before('END automatic_probe\n')

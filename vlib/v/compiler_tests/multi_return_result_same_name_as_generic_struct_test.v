@@ -5,7 +5,7 @@
 // instance of `rpc.Response[T]` (C prefix `Response_`). v-analyzer, which has a
 // generic `jsonrpc.Response[T]`, then failed to build `net.http`:
 //
-//	error: unknown type name '__v_result_multi_return_http__Response_bool'
+//	error: unknown type name '__Vr_multi_return_http__Response_bool'
 import os
 
 const vexe = @VEXE

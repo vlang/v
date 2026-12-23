@@ -28,7 +28,7 @@ fn function_value_statuses(program Program, name string, config SolverConfig) ![
 
 fn test_calls_through_function_parameters_are_abstract_calls() ! {
 	config := function_values_config() or { return }
-	program := generate_partial('values.v', '@[no_profile]
+	program := generate_partial('values.v', '@[no_profile; no_trace; reused]
 fn apply(f fn (int) int, x int) int {
 	k := x
 	y := f(x)
@@ -139,5 +139,8 @@ fn test_function_value_audit_cases_are_not_proved() ! {
 	assert r[0] == x
 }
 ', 64)!
-	assert shared.skipped.any(it.function_name == 'check'), shared.skipped.str()
+	assert shared.skipped.len == 0, shared.skipped.str()
+	for goal in shared.obligations.filter(it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status != .proved, goal.description
+	}
 }

@@ -333,27 +333,41 @@ fn test_tcc_cached_consumer_can_install_the_real_sokol_trace_helper() ! {
 	defer { os.rmdir_all(root) or {} }
 	implementation := os.join_path(root, 'implementation.c')
 	consumer := os.join_path(root, 'consumer.c')
-	object := os.join_path(root, 'implementation.o')
-	executable := os.join_path(root, 'consumer' + $if windows { '.exe' } $else { '' })
 	os.write_file(implementation, '#include "sokol_gfx.h"\n')!
 	os.write_file(consumer, '#if defined(SOKOL_IMPL) || defined(SOKOL_DUMMY_BACKEND)\n#error native implementation flags escaped to the consumer\n#endif\n#include "sokol_gfx.h"\n#include "trace_helpers.h"\nint main(void) {\n    sg_desc desc = {0};\n    sg_setup(&desc);\n    if (!v_multiwindow_trace_install()) return 11;\n    sg_commit();\n    if (!strstr(v_multiwindow_trace_snapshot(), "commit")) return 12;\n    v_multiwindow_trace_uninstall();\n    sg_shutdown();\n    return 0;\n}\n')!
 	includes := ['-I', os.join_path(@VEXEROOT, 'thirdparty', 'sokol'), '-I',
 		os.join_path(@VEXEROOT, 'vlib', 'gg', 'testdata', 'multiwindow_sokol_trace')]
-	for defines in [['-DSOKOL_IMPL', '-DSOKOL_DUMMY_BACKEND', '-DSOKOL_TRACE_HOOKS'],
-		['-D', 'SOKOL_IMPL', '-D', 'SOKOL_DUMMY_BACKEND', '-D', 'SOKOL_TRACE_HOOKS']] {
+	mut builds := []thread os.Result{}
+	mut consumers := [][]string{}
+	mut executables := []string{}
+	for i, defines in [
+		['-DSOKOL_IMPL', '-DSOKOL_DUMMY_BACKEND', '-DSOKOL_TRACE_HOOKS'],
+		['-D', 'SOKOL_IMPL', '-D', 'SOKOL_DUMMY_BACKEND', '-D', 'SOKOL_TRACE_HOOKS'],
+	] {
+		object := os.join_path(root, 'implementation_${i}.o')
+		executable := os.join_path(root, 'consumer_${i}' + $if windows { '.exe' } $else { '' })
 		mut flags := includes.clone()
 		flags << defines
 		mut native_args := ['-std=c11', '-Werror']
 		native_args << flags
 		native_args << ['-c', implementation, '-o', object]
-		native := cmdexec.run(cc, native_args)
-		assert native.exit_code == 0, native.output
+		builds << spawn cmdexec.run(cc, native_args)
 		mut consumer_args := ['-std=c11', '-Werror']
 		consumer_args << tcc_cached_main_flags(flags)
 		consumer_args << [consumer, object, '-o', executable]
-		compiled := cmdexec.run(cc, consumer_args)
+		consumers << consumer_args
+		executables << executable
+	}
+	for native in builds.wait() {
+		assert native.exit_code == 0, native.output
+	}
+	mut links := []thread os.Result{}
+	for args in consumers {
+		links << spawn cmdexec.run(cc, args)
+	}
+	for i, compiled in links.wait() {
 		assert compiled.exit_code == 0, compiled.output
-		run := cmdexec.run(executable, [])
+		run := cmdexec.run(executables[i], [])
 		assert run.exit_code == 0, 'trace helper exited ${run.exit_code}: ${run.output}'
 	}
 }
@@ -764,26 +778,20 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 	source := os.join_path(dir, 'hello.v')
 	os.write_file(source, "fn main() {\n\t\$if tinyc { println('wrong compiler branch') } \$else { println('ok') }\n}\n")!
 	exe := os.join_path(dir, 'hello.exe')
-	old_vflags := os.getenv_opt('VFLAGS')
-	old_vosargs := os.getenv_opt('VOSARGS')
-	old_forced_failure := os.getenv_opt('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-	os.setenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE', 'tcc: error: injected for test coverage',
-		true)
+	// The driver checks for presence, so an empty value would still inject a failure.
+	old_failure := os.getenv_opt('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
+	os.unsetenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
 	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		}
-		if value := old_vosargs {
-			os.setenv('VOSARGS', value, true)
-		}
-		if value := old_forced_failure {
+		if value := old_failure {
 			os.setenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE', value, true)
-		} else {
-			os.unsetenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
 		}
 	}
+	compiler_env := {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	}
+	mut implicit_env := compiler_env.clone()
+	implicit_env['V3_TEST_FORCE_IMPLICIT_TCC_FAILURE'] = 'tcc: error: injected for test coverage'
 	mut build_flags := ['-nocache']
 	job := os.getenv('GITHUB_JOB')
 	$if linux && glibc ? {
@@ -799,7 +807,25 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 			implicit_flags << ['-gc', 'none']
 		}
 	}
-	build := cmdexec.run(vexe, ['-v', ...implicit_flags, ...target_args])
+	quiet_exe := os.join_path(dir, 'quiet.exe')
+	// An explicit request bypasses preflight; disabling retries reports TCC's failure.
+	// Use a real missing library because object-based builds bypass the injected seam.
+	explicit_source := os.join_path(dir, 'explicit.v')
+	explicit_exe := os.join_path(dir, 'explicit.exe')
+	os.write_file(explicit_source, "#flag -lV3ExplicitTccMissingLibrary\nfn main() { println('ok') }\n")!
+	explicit_tcc := if os.is_file(bundled_tcc) {
+		bundled_tcc
+	} else {
+		os.find_abs_path_of_executable('tcc')!
+	}
+
+	explicit_job := spawn cmdexec.run_in_merged_with_env(vexe, ['-no-retry-compilation', '-gc',
+		'none', '-cc', explicit_tcc, ...build_flags, '-o', explicit_exe, explicit_source], '', compiler_env)
+	quiet_job := spawn cmdexec.run_in_merged_with_env(vexe, ['-silent', ...implicit_flags, '-o',
+		quiet_exe, source], '', implicit_env)
+	build := cmdexec.run_in_merged_with_env(vexe, ['-v', ...implicit_flags, ...target_args], '', implicit_env)
+	quiet := quiet_job.wait()
+	explicit := explicit_job.wait()
 	assert build.exit_code == 0, build.output
 	assert build.output.contains('warning: implicit tcc could not be used for this build (tcc: error: injected for test coverage)'), build.output
 	assert build.output.count('=== V compiler benchmark ===') == 1, build.output
@@ -808,20 +834,8 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok'
 	// -silent builds keep their output clean even for an injected failure.
-	quiet := cmdexec.run(vexe, ['-silent', ...implicit_flags, ...target_args])
 	assert quiet.exit_code == 0, quiet.output
 	assert !quiet.output.contains('implicit tcc could not be used'), quiet.output
-	// An explicit request bypasses preflight; disabling retries reports TCC's failure.
-	// Use a real missing library because object-based builds bypass the injected seam.
-	os.unsetenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
-	os.write_file(source, "#flag -lV3ExplicitTccMissingLibrary\nfn main() { println('ok') }\n")!
-	explicit_tcc := if os.is_file(bundled_tcc) {
-		bundled_tcc
-	} else {
-		os.find_abs_path_of_executable('tcc')!
-	}
-	explicit := cmdexec.run(vexe, ['-no-retry-compilation', '-gc', 'none', '-cc', explicit_tcc,
-		...build_flags, ...target_args])
 	assert explicit.exit_code != 0, explicit.output
 	assert explicit.output.contains('V3ExplicitTccMissingLibrary'), explicit.output
 	assert !explicit.output.contains('implicit tcc could not be used'), explicit.output
@@ -1106,14 +1120,20 @@ fn test_literal_output_keeps_linux_backtrace_array_iteration_runtime() {
 	os.write_file(source, "fn main() { message := 'Hello, World!'; println(message) }\n")!
 	flags := ['-no-retry-compilation', '-nocache', '-show-timings']
 	for arch in ['amd64', 'arm64'] {
-		for force_bounds in [false, true] {
-			c_path := os.join_path(root, 'hello_${arch}.c')
+		variants := [false, true]
+		mut builds := []thread os.Result{}
+		for force_bounds in variants {
+			c_path := os.join_path(root, 'hello_${arch}_${force_bounds}.c')
 			mut c_args := flags.clone()
 			if force_bounds {
 				c_args << '-force-bounds-checking'
 			}
 			c_args << ['-os', 'linux', '-arch', arch, '-d', 'glibc', '-o', c_path, source]
-			generated := cmdexec.run_with_timeout(vexe, c_args, 120_000)
+			builds << spawn cmdexec.run_with_timeout(vexe, c_args, 120_000)
+		}
+		for i, generated in builds.wait() {
+			force_bounds := variants[i]
+			c_path := os.join_path(root, 'hello_${arch}_${force_bounds}.c')
 			assert generated.exit_code == 0, generated.output
 			output := os.read_file(c_path)!
 			assert output.contains('Array_string__join('), c_path
@@ -1172,6 +1192,7 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 		if mode.len > 0 {
 			compiler_args << ['-gc', mode]
 		}
+		mut commands := [][]string{}
 		for index, snippet in [r"print('\n')", r"print('\r\n')"] {
 			name := 'literal_${mode}_${index}'
 			source := os.join_path(root, '${name}.v')
@@ -1181,7 +1202,26 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 				args << ['-keepc', '-o', os.join_path(root, name)]
 			}
 			args << ['run', source]
-			result := cmdexec.run_with_timeout(vexe, args, 120_000)
+			commands << args
+		}
+		// Allocating programs still need the selected collector's startup and
+		// allocation support, even though literal output does not.
+		runtime_source := os.join_path(root, 'runtime_${mode}.v')
+		os.write_file(runtime_source, 'fn main() {
+	mut values := []string{}
+	values << "runtime"
+	println(values[0])
+}
+')!
+		runtime_c := os.join_path(root, 'runtime_${mode}.c')
+		runtime_args := [...compiler_args, '-o', runtime_c, runtime_source]
+		mut runs := []thread os.Result{}
+		for args in commands {
+			runs << spawn cmdexec.run_with_timeout(vexe, args, 120_000)
+		}
+		generated := cmdexec.run_with_timeout(vexe, runtime_args, 120_000)
+		for index, result in runs.wait() {
+			name := 'literal_${mode}_${index}'
 			assert result.exit_code == 0, result.output
 			expected := if index == 0 { [u8(10)] } else { [u8(13), 10] }
 			// cmdexec captures both streams without trimming newline bytes.
@@ -1196,18 +1236,6 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 				assert !output.contains('gc_runtime_init();'), mode
 			}
 		}
-		// Allocating programs still need the selected collector's startup and
-		// allocation support, even though literal output does not.
-		runtime_source := os.join_path(root, 'runtime_${mode}.v')
-		os.write_file(runtime_source, 'fn main() {
-	mut values := []string{}
-	values << "runtime"
-	println(values[0])
-}
-')!
-		runtime_c := os.join_path(root, 'runtime_${mode}.c')
-		runtime_args := [...compiler_args, '-o', runtime_c, runtime_source]
-		generated := cmdexec.run_with_timeout(vexe, runtime_args, 120_000)
 		assert generated.exit_code == 0, generated.output
 		output := os.read_file(runtime_c)!
 		if mode == 'none' {
