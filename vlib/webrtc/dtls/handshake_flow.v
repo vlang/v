@@ -202,7 +202,7 @@ fn (mut c Conn) run_client(deadline time.Time) ! {
 	// here - after the key share is in the transcript and before the
 	// CertificateVerify is. Deriving it anywhere else gives a hash the peer
 	// will not reproduce.
-	c.derive_secrets()!
+	c.derive_secrets(c.transcript)!
 	keys := c.record_keys()!
 
 	records << c.queue_handshake(c.build_certificate_verify()!)!
@@ -315,6 +315,10 @@ fn (mut c Conn) run_server(deadline time.Time) ! {
 				}
 				.handshake {
 					for message in c.collect_handshake(record)! {
+						if done {
+							return c.reject_handshake(alert_unexpected_message,
+								'the client sent a ${message.handshake_type()} after its Finished')
+						}
 						if message is Finished {
 							peer_finished = message
 							done = true
@@ -352,6 +356,13 @@ fn (mut c Conn) run_server(deadline time.Time) ! {
 			reason: .bad_signature
 			detail: 'the client Finished did not verify'
 		}
+	}
+
+	// without a certificate and proof of its key the peer is
+	// not authenticated (RFC 5763 section 5).
+	if c.remote_certificate == none || !c.certificate_verified {
+		return c.reject_handshake(alert_handshake_failure,
+			'the client did not prove possession of a certificate')
 	}
 
 	// Flight 6: our own ChangeCipherSpec and Finished.

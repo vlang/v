@@ -148,6 +148,15 @@ fn (mut c Conn) send_alert(description u8) {
 	c.send_records(.alert, [[alert_level_fatal, description]]) or {}
 }
 
+// reject_handshake sends a fatal alert and returns the error to fail with.
+fn (mut c Conn) reject_handshake(alert u8, detail string) IError {
+	c.send_alert(alert)
+	return ConnError{
+		reason: .handshake_failure
+		detail: detail
+	}
+}
+
 // receive_records reads one datagram and returns the records in it that are
 // usable: correctly framed, in an epoch we have keys for, not replayed, and
 // decrypted.
@@ -383,6 +392,9 @@ fn (mut c Conn) collect_handshake(record Record) ![]HandshakeMessage {
 		// section 4.2.1, along with the ClientHello that provoked it.
 		if pending.typ != .hello_verify_request {
 			c.append_transcript(pending.typ, c.expected_message_seq, pending.body)
+		}
+		if pending.typ == .client_key_exchange {
+			c.transcript_at_client_key_exchange = c.transcript.clone()
 		}
 		c.log.trace('received ${pending.typ} (seq ${c.expected_message_seq}, ${pending.length} bytes)')
 		out << message
