@@ -197,7 +197,13 @@ fn (mut tc TypeChecker) check_comptime_static_call(id flat.NodeId, node flat.Nod
 		if tc.record_empty_array_generic_call_errors(node, info0) {
 			return
 		}
-		info := tc.specialized_plain_generic_call_info(node, info0)
+		// A reflected selector has no single argument type before unrolling.
+		// Check its binding below and infer generic parameters on the concrete call.
+		info := if loop_kind == 'fields' && tc.comptime_subtree_references_var(id, var_name) {
+			info0
+		} else {
+			tc.specialized_plain_generic_call_info(node, info0)
+		}
 		if info.name in tc.a.disabled_fns
 			|| tc.canonical_symbol(info.name) in tc.a.disabled_fns
 			|| (info.name in tc.source_no_body_fns && !tc.v_source_fn_has_body(info.name)) {

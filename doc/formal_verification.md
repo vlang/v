@@ -488,6 +488,10 @@ expand up to 256 concatenations and conditional choices, counting reused parts e
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
 negative, in order and at most the length, and reads the same bytes.
 
+The branches of an `if`, `match` or `or` that gives a value can run statements and calls, and the
+value can be a number, a string, a struct or an opaque value. A `match` over an enum without `else`
+gives an unknown value for a subject outside the members, which a cast can produce.
+
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
 It skips mutable names for one array, string byte writes, and sequence mutation inside value
 branches.
@@ -708,16 +712,17 @@ An array whose elements are outside the subset, such as `[]string`, keeps its le
 bounds checks, `for` loops, appends and `[]T{}` work, and reading an element gives an opaque
 value.
 
-A `!` or `?` function without a payload, or with an opaque or string payload, is checked like
-a scalar one: `return` or reaching the end succeeds, and `return none` or returning a call
-of a function that returns `IError`, such as `error('${x} failed')`, fails. So does returning
-a struct, as in `return io.Eof{}`, from a `!` function with a scalar, string, array or no
-payload. `return f(x)` of another `?` or `!` call forwards its success or failure. A returned string
-is checked and then opaque to callers. Calls are
-expanded as before. Handlers of such calls can be statement blocks, and
-`f()!` and `f() or { ... }` can be statements. A propagated call fails the current function
-whenever the callee fails, whatever the callee is. A fallback for an opaque payload must
-itself be opaque.
+A `!` or `?` function without a payload, or with an opaque or string payload, is checked like a
+scalar one: `return` or reaching the end succeeds, and `return none` or returning a call of a
+function that returns `IError`, such as `error('${x} failed')`, fails. So does returning a
+struct, as in `return io.Eof{}`, from a `!` function with a scalar, string, array or no
+payload. `return f(x)` of another `?` or `!` call forwards its success or failure. A returned
+string is checked and then opaque to callers. Calls are expanded as before. Handlers of such
+calls can be statement blocks, and `f()!` and `f() or { ... }` can be statements. A propagated
+call fails the current function whenever the callee fails, whatever the callee is. A fallback
+for an opaque payload is checked and then opaque too. `x or { ... }` and `if y := x { ... }`
+also work for an option variable or field `x`: whether it has a value, and the value, are
+unknown.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
 own proof. By default a call gives the mutable local a fresh value of the same shape. An
@@ -888,13 +893,16 @@ their block after an abstract call: other threads can have changed the object be
 was taken. Values read under one lock say nothing about the next one.
 
 One C function can be declared with different V types, for example in `$if` branches. The
-declarations are merged when they have the same number of parameters: a parameter is `mut`
-if any declaration says so, and a result whose declared types disagree is opaque. A value
-converted to an unmodeled type, such as a struct payload of a `!T` result, becomes opaque,
-and `unsafe { nil }` is an opaque pointer. An opaque value converted to a number or `bool`,
-such as `x = C.errno`, is an unknown value of that type. V widens `f32` arguments to `f64`
-parameters exactly, and an integer literal such as the `0` in `return 0` converts to a float
-that represents it exactly.
+declarations are merged when they have the same number of parameters: a parameter is `mut` if
+any declaration says so, and a result whose declared types disagree is opaque. A value
+converted to an unmodeled type, such as a struct payload of a `!T` result, becomes opaque, and
+`unsafe { nil }` is an opaque pointer. An opaque value converted to a number or `bool`, such as
+`x = C.errno`, is an unknown value of that type. V widens `f32` arguments to `f64` parameters
+exactly, and an integer literal such as the `0` in `return 0` converts to a float that
+represents it exactly. An opaque value also becomes an unknown string, array or struct where
+one is expected, and the empty literal `[]` takes the type of its destination. Arithmetic on a
+number and an opaque value has the usual goals and an opaque result, since the opaque value can
+have a wider type.
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.
@@ -927,17 +935,16 @@ abstract call to the struct's operator overload; V derives `!=` from `==` and `>
 ### Scalar matches
 
 In function bodies, `match` statements and value expressions can match an integer or `bool`
-subject against literal values. Integers also support inclusive literal ranges such as
-`0 ... 49`. For an `int` range subtype, the verifier can prove that every reachable value
-matches an arm without an explicit `else`. It checks the final pattern on the path where
-all earlier patterns failed. Integer patterns are restricted to
-unambiguous signed 32-bit magnitudes that fit the subject type; ASCII rune literals such as
-`` `a` `` and the escapes `\n`, `\t`, `\r`, `\0`, `\\` and quotes are accepted as patterns
-and in expressions. Comma-separated literals are supported. The subject is
-evaluated once and only the chosen arm's effects and obligations are reachable. A match value
-must have `int` or `bool` results of the same type in every arm. The verifier rejects
-nonliteral patterns, aggregate patterns, and matches with more than 64 arms. Unsupported
-syntax in any arm still skips the function.
+subject against literal values. Integers also support inclusive literal ranges such as `0 ...
+49`. For an `int` range subtype, the verifier can prove that every reachable value matches an
+arm without an explicit `else`. It checks the final pattern on the path where all earlier
+patterns failed. Integer patterns are restricted to unambiguous signed 32-bit magnitudes that
+fit the subject type; ASCII rune literals such as `` `a` `` and the escapes `\n`, `\t`, `\r`,
+`\0`, `\\` and quotes are accepted as patterns and in expressions. Comma-separated literals are
+supported. The subject is evaluated once and only the chosen arm's effects and obligations are
+reachable. A match value must give a number, a `bool`, a string, a struct or an opaque value in
+every arm. The verifier rejects nonliteral patterns, aggregate patterns, and matches with more
+than 64 arms. Unsupported syntax in any arm still skips the function.
 
 A `match` over a string compares it with string literal patterns, as `==` does, and needs a
 final `else` arm.
@@ -1347,7 +1354,7 @@ A named `spawn` takes a snapshot of scalar arguments to a direct function with a
 The verifier checks preconditions at launch and makes the result available at `.wait()`.
 A second wait on the same path fails verification. Bind the channel and worker handles to
 immutable locals. Use receives and waits as the entire right side of a local declaration or
-assignment. Invariant loops and value branches cannot perform channel operations, spawn, wait
+assignment. Invariant loops cannot perform channel operations, spawn, wait
 or write through references.
 
 The verifier skips handle aliases, channel passing, `close`, `select`, shared state and detached

@@ -9795,6 +9795,11 @@ fn (mut b Builder) source_param_type_name(param flat.Node, fn_name string, modul
 		}
 		return flat.source_type_composition_one(.pointer, payload)
 	}
+	// The checker records the ABI of a mutable option as &?&T. The parsed
+	// &?T would make a guard read the caller's payload pointer as a value.
+	if param.is_mut && param_shape.has(.pointer_option) {
+		return b.checker_param_type_name(fn_name, module_name, idx) or { param.typ }
+	}
 	mut name := if param_shape.has(.pointer) || param_shape.has(.array_type) {
 		param.typ
 	} else {
@@ -10519,6 +10524,12 @@ fn (b &Builder) result_error_type(typ_id TypeID) TypeID {
 fn (b &Builder) is_error_result_expr(id flat.NodeId, value ValueID, result_type TypeID) bool {
 	err_type := b.result_error_type(result_type)
 	if err_type == 0 {
+		return false
+	}
+	// The transformer already wraps explicit failures and propagated errors.
+	// An unwrapped value of the declared payload type is a successful result,
+	// even when that type implements IError.
+	if b.value_type(value) == b.option_value_type(result_type) && b.value_type(value) != b.void_type {
 		return false
 	}
 	if b.is_interface_type_id(err_type) && b.value_type(value) == err_type {
@@ -16333,7 +16344,10 @@ fn (mut b Builder) build_selector_addr(node flat.Node) ValueID {
 	if node.children_count == 0 {
 		return b.m.get_or_add_const(b.m.type_store.get_ptr(b.i8_type), '0')
 	}
-	base_id := b.a.child(&node, 0)
+	mut base_id := b.a.child(&node, 0)
+	for b.a.nodes[int(base_id)].kind == .paren {
+		base_id = b.a.child(&b.a.nodes[int(base_id)], 0)
+	}
 	base := b.a.nodes[int(base_id)]
 	if base.kind == .ident && base.value_text() == 'C' && node.value_text() == 'errno' {
 		return b.native_errno_addr()
@@ -17756,6 +17770,20 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 }
 
 fn (b &Builder) interface_concrete_method_id(impl_id u32, method string) ?int {
+	if direct := b.direct_interface_method_id(impl_id, method) { return direct }
+	if b.tc == unsafe { nil } { return none }
+	// An alias can inherit a method while retaining its own dispatch tag.
+	mut owner := impl_id
+	mut seen := []u32{}
+	for owner !in seen {
+		seen << owner
+		owner = b.tc.type_aliases.type_id(owner) or { return none }
+		if inherited := b.direct_interface_method_id(owner, method) { return inherited }
+	}
+	return none
+}
+
+fn (b &Builder) direct_interface_method_id(impl_id u32, method string) ?int {
 	impl_name := flat.source_type_name(impl_id).trim_left('&')
 	short_name := impl_name.all_after_last('.')
 	for candidate in [

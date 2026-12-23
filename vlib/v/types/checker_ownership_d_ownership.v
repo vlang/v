@@ -270,6 +270,8 @@ mut:
 	ownership_fns                    map[string]bool
 	fresh_array_returns              map[string]bool // function and source file -> all returns are fresh arrays/maps
 	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
+	fresh_string_prescan_fn          string          // function whose string returns are being prescanned
+	fresh_string_prescan_node        flat.Node       // declaration of fresh_string_prescan_fn
 	ownership_fn_params              map[string]bool
 	ownership_fn_returns_param       map[string][]int
 	ownership_fn_array_headers       map[string][]int
@@ -3433,13 +3435,15 @@ fn (tc &TypeChecker) ownership_assoc_local_reads(id flat.NodeId, name string, de
 		}
 		if !tc.valid_node_id(parent) { return false }
 		p := tc.a.nodes[int(parent)]
-		// A builtin string clone reads the old field but owns its own buffer.
+		// A builtin string clone reads the old field but owns its own buffer, as
+		// does the clone of an array whose elements cannot hold an address.
 		// User-defined clone methods may keep a reference to the receiver.
 		if p.kind == .call && p.children_count == 1 && tc.a.child(&p, 0) == child {
 			receiver := tc.ownership_clone_receiver_id(parent)
 			if !tc.valid_node_id(receiver) { return false }
 			typ := tc.expr_type(receiver) or { return false }
 			return typ is String
+				|| (typ is Array && ownership_scalar_cannot_retain_storage(typ.elem_type))
 		}
 		if p.kind == .prefix && p.op == .mul {
 			// As in the projection scan, arithmetic and comparison operands
@@ -4974,8 +4978,14 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 		}
 	}
 	if tc.autofree_mode && tc.ownership_type_returns_string(tc.parse_type(fn_node.typ)) {
+		saved_prescan_fn := st.fresh_string_prescan_fn
+		saved_prescan_node := st.fresh_string_prescan_node
+		st.fresh_string_prescan_fn = fn_name
+		st.fresh_string_prescan_node = fn_node
 		has_return, all_fresh, wraps_buffer := tc.ownership_prescan_fresh_string_returns(fn_node,
 			fn_node, local_types)
+		st.fresh_string_prescan_fn = saved_prescan_fn
+		st.fresh_string_prescan_node = saved_prescan_node
 		if has_return && all_fresh {
 			st.own_summaries()
 			st.fresh_string_returns[fn_name] = true
@@ -5527,14 +5537,21 @@ fn (tc &TypeChecker) ownership_return_type_carries_string(typ Type) bool {
 // concatenation or an interpolation. A literal's free is a no-op, so such a result can be
 // released by a caller that only reads it. The third result reports a return that wraps a
 // buffer the function allocated itself (see ownership_string_wraps_fresh_local_buffer).
+// A returned expression can contain further returns, such as `return if a { x := f() or {
+// return b } g(x) } else { '' }`, and each of those must be new as well.
 fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node, node flat.Node, local_types map[string]Type) (bool, bool, bool) {
 	if node.kind == .return_stmt {
 		if node.children_count != 1 {
 			return true, false, false
 		}
 		expr_id := tc.ownership_unwrap_unsafe_value(tc.a.child(&node, 0))
+		nested_return, nested_fresh, nested_wraps := tc.ownership_prescan_fresh_string_returns(fn_node,
+			*tc.a.child_node(&node, 0), local_types)
+		if !nested_fresh {
+			return true, false, false
+		}
 		if tc.ownership_prescan_return_carries_no_string(expr_id) {
-			return false, true, false
+			return nested_return, true, nested_wraps
 		}
 		if tc.ownership_expr_is_fresh_string(expr_id)
 			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
@@ -5542,13 +5559,15 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id)
 			|| tc.ownership_prescan_unresolved_string_concat(fn_node, expr_id)
 			|| tc.ownership_prescan_builtin_join_call(expr_id, local_types)
-			|| tc.ownership_prescan_method_of_call_result(expr_id, local_types) {
+			|| tc.ownership_prescan_method_of_call_result(expr_id, local_types)
+			|| (tc.autofree_mode && tc.ownership_fresh_string_conditional(expr_id)) {
 			// A returned call result that already owns its storage carries that
 			// ownership to the caller, who must release it. A literal needs none.
-			return true, true, tc.ownership_prescan_expr_carries_owner(expr_id)
+			return true, true, nested_wraps || tc.ownership_prescan_expr_carries_owner(expr_id)
+				|| (tc.autofree_mode && tc.ownership_fresh_string_conditional(expr_id))
 		}
 		wraps_buffer := tc.ownership_string_wraps_fresh_local_buffer(fn_node, expr_id)
-		return true, wraps_buffer, wraps_buffer
+		return true, wraps_buffer, nested_wraps || wraps_buffer
 	}
 	mut has_return := false
 	mut wraps_buffer := false
@@ -6173,8 +6192,13 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
 					}
 				}
 				if info := tc.ownership_prescan_call_info(*node, recv_types) {
-					if tc.ownership_state().fresh_string_returns[info.name] {
-						return true
+					st := tc.ownership_state()
+					if st.fresh_string_returns[info.name] || (info.name != ''
+						&& info.name == st.fresh_string_prescan_fn) {
+						// A callback parameter hides the function with its name.
+						return callee.kind != .ident || st.fresh_string_prescan_fn == ''
+							|| callee.value in st.ownership_fn_value_vars
+							|| !tc.ownership_node_binds_name(st.fresh_string_prescan_node, callee.value)
 					}
 				}
 				return tc.ownership_prescan_builtin_fresh_string_call(*node, map[string]Type{})
@@ -9363,11 +9387,11 @@ fn (mut tc TypeChecker) ownership_prescan_expr_for_owned_calls(id flat.NodeId, m
 		}
 		.if_expr {
 			owned := tc.ownership_prescan_if_expr_for_owned_calls(node, mut owned_locals, mut local_types)
-			return owned || (tc.autofree_mode && tc.ownership_fresh_string_conditional(id))
+			return owned || tc.ownership_prescan_conditional_is_fresh_string(id)
 		}
 		.match_stmt {
 			owned := tc.ownership_prescan_match_expr_for_owned_calls(node, mut owned_locals, mut local_types)
-			return owned || (tc.autofree_mode && tc.ownership_fresh_string_conditional(id))
+			return owned || tc.ownership_prescan_conditional_is_fresh_string(id)
 		}
 		.or_expr {
 			return tc.ownership_prescan_or_expr_for_owned_calls(node, mut owned_locals, mut local_types)
@@ -9406,6 +9430,17 @@ fn (mut tc TypeChecker) ownership_prescan_expr_for_owned_calls(id flat.NodeId, m
 		tc.ownership_prescan_node_for_owned_calls(tc.a.child(&node, i), mut owned_locals, mut local_types)
 	}
 	return false
+}
+
+// ownership_prescan_conditional_is_fresh_string reports an `if` or `match` of new strings that
+// owns its value. A returned one doesn't prove that the function returns new strings, because
+// another `return` can give back a borrowed string. fresh_string_returns decides that.
+fn (mut tc TypeChecker) ownership_prescan_conditional_is_fresh_string(id flat.NodeId) bool {
+	if !tc.autofree_mode || !tc.ownership_fresh_string_conditional(id) { return false }
+	st := tc.ownership_state()
+	return !st.prescan_return_expr || !tc.ownership_type_returns_string(tc.fn_ret_types[st.cur_fn] or {
+		Type(void_)
+	})
 }
 
 fn (mut tc TypeChecker) ownership_prescan_if_expr_for_owned_calls(node flat.Node, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
@@ -11283,6 +11318,16 @@ fn (mut tc TypeChecker) ownership_drop_entries_since_frame(base OwnershipFrame, 
 				optional_wrapper: target.optional_wrapper
 				moved_paths:      tc.ownership_moved_drop_paths(candidate.name, snapshot.moved_vars)
 				escaped_paths:    tc.ownership_target_escaped_paths(target, candidate.name, flat.NodeId(candidate.pos))
+			}
+		}
+	}
+	// A local of the body that a struct update moved still owns the fields that
+	// the update replaced, as at the end of a scope.
+	if tc.autofree_mode && tc.ownership_state().moved_assoc_base_owners.len > 0 {
+		for name, move in snapshot.moved_vars {
+			if ownership_frame_declares_name(snapshot, name)
+				&& !ownership_frames_share_binding(base, snapshot, name) {
+				tc.ownership_delayed_assoc_drops(name, move, mut entries)
 			}
 		}
 	}
@@ -18014,6 +18059,13 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			tc.ownership_move_returned_literal_address_locals(expr_id, id)
 		}
 		tc.ownership_mark_return_aggregate_literal_descendants(st.cur_fn, i, '', expr_id, id)
+		// A conditional of new strings makes the caller an owner only when every other `return`
+		// of the function gives back a new string too.
+		if tc.autofree_mode && tc.ownership_type_returns_string(tc.fn_context.return_type)
+			&& !st.fresh_string_returns[st.cur_fn]
+			&& tc.ownership_fresh_string_conditional(expr_id) {
+			continue
+		}
 		tc.ownership_move_conditional_return_sources(st.cur_fn, i, expr_id, id)
 		if tc.ownership_move_autofree_returned_call_source(st.cur_fn, i, expr_id, id) {
 			continue
@@ -19901,6 +19953,8 @@ fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
 		source_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
 		if !tc.valid_node_id(source_id) { return false }
 		if tc.a.node(source_id).kind != .call { return false }
+		// The prescan has only the last name of an unresolved callee, which is not proof.
+		if tc.ownership.fresh_string_prescan_fn != '' { return false }
 		return tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(source_id))
 	}
 	if node.kind == .match_stmt {
@@ -19942,11 +19996,46 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 		}
 		.if_expr, .match_stmt { return tc.ownership_fresh_string_conditional(clean_id) }
 		.call {
+			if tc.ownership != unsafe { nil } && tc.ownership.fresh_string_prescan_fn != '' {
+				return tc.ownership_prescan_fresh_string_branch_call(node)
+			}
 			return tc.ownership_type_is_string(tc.resolve_type(clean_id))
 				&& tc.ownership_expr_creates_owned_value(clean_id)
 		}
 		else { return false }
 	}
+}
+
+// ownership_prescan_fresh_string_branch_call reports a call of a function that returns new
+// strings, or of the function whose string returns are being prescanned (see
+// fresh_string_prescan_fn), such as `object_id(key[1..])` in a branch of object_id. The
+// prescan has not resolved the call, so only a plain name that is a function of the current
+// module proves the callee. A method, a function of another module or a callback can have the
+// same name and return a borrowed string.
+fn (tc &TypeChecker) ownership_prescan_fresh_string_branch_call(node flat.Node) bool {
+	if node.children_count == 0 { return false }
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .ident { return false }
+	name := tc.local_bare_fn_key(callee.value) or { return false }
+	return_type := tc.fn_ret_types[name] or { return false }
+	if unalias_type(return_type) !is String { return false }
+	if name != tc.ownership.fresh_string_prescan_fn && !tc.ownership_fn_returns_fresh_string(name) {
+		return false
+	}
+	return !tc.ownership_node_binds_name(tc.ownership.fresh_string_prescan_node, callee.value)
+}
+
+// ownership_node_binds_name reports whether `node` can declare a parameter or a local called
+// `name`. Every use of the name other than as the callee of a call counts, so the result can
+// be true for a function that is only passed as a value.
+fn (tc &TypeChecker) ownership_node_binds_name(node flat.Node, name string) bool {
+	if node.kind in [.param, .ident] && node.value == name { return true }
+	for i in 0 .. node.children_count {
+		child := tc.a.child_node(&node, i)
+		if i == 0 && node.kind == .call && child.kind == .ident { continue }
+		if tc.ownership_node_binds_name(*child, name) { return true }
+	}
+	return false
 }
 
 // ownership_unwrapped_fresh_string reports an unwrap of a call that returns fresh strings

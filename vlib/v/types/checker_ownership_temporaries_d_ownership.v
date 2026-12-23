@@ -266,7 +266,24 @@ fn (tc &TypeChecker) ownership_collect_returns(parent &flat.Node, trace_local bo
 				returns[j] = tc.ownership_returned_local_source(parent, i, returns[j])
 			}
 		}
+		// The statements after a block that always returns never run. Such a block is
+		// left by a resolved `$if`, as in `$if autofree { return s.clone() } return s`.
+		// A `goto` can still reach a label after the block.
+		if parent.kind in [.fn_decl, .block] && node.kind == .block && node.children_count > 0
+			&& tc.a.child_node(node, node.children_count - 1).kind == .return_stmt
+			&& !tc.ownership_label_follows(parent, i) {
+			break
+		}
 	}
+}
+
+// ownership_label_follows reports whether a statement after child `index` of `parent` is or
+// contains a label.
+fn (tc &TypeChecker) ownership_label_follows(parent &flat.Node, index int) bool {
+	for i in index + 1 .. parent.children_count {
+		if tc.subtree_contains_kind(tc.a.child(parent, i), .label_stmt) { return true }
+	}
+	return false
 }
 
 // A branch may read the local or transfer it directly to the caller. Storage changes,
@@ -327,6 +344,27 @@ fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name 
 	return tc.ownership_loan_uses_safe(id, name, true, false, OwnershipLoanScan{}, 0, mut budget)
 }
 
+// ownership_or_expr_unwraps_call reports whether `id` is `f() or { ... }`, `f()!` or `f()?`.
+// It gives the value of the call, or of its fallback.
+fn (tc &TypeChecker) ownership_or_expr_unwraps_call(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .or_expr || node.children_count == 0 { return false }
+	operand := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	return tc.valid_node_id(operand) && tc.a.node(operand).kind == .call
+}
+
+// ownership_or_expr_reads_element reports whether the or-expression `node` reads an array
+// element, as `a[i] or { ... }` and `a[i]!` do. Such a read is not cloned: it gives the
+// element itself, which the array still owns. A map read is cloned.
+fn (tc &TypeChecker) ownership_or_expr_reads_element(node &flat.Node) bool {
+	id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	if !tc.valid_node_id(id) { return false }
+	index := tc.a.node(id)
+	return index.kind == .index && index.children_count > 0
+		&& unalias_type(tc.resolve_type(tc.a.child(index, 0))) !is Map
+}
+
 // A returned local transfers its initializer's storage if no intervening use
 // could have replaced or shared it. Check the initializer's fields as usual.
 fn (tc &TypeChecker) ownership_returned_local_source(parent &flat.Node, index int, value flat.NodeId) flat.NodeId {
@@ -350,6 +388,9 @@ fn (tc &TypeChecker) ownership_returned_local_source(parent &flat.Node, index in
 			init := tc.ownership_unwrap_expr(tc.a.child(decl, 1))
 			if tc.valid_node_id(init) && tc.a.node(init).kind in [.struct_init, .call, .string_interp,
 				.infix, .array_literal, .array_init, .map_init, .string_literal, .none_expr] {
+				return init
+			}
+			if tc.ownership_or_expr_unwraps_call(init) {
 				return init
 			}
 		}
@@ -637,7 +678,7 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		.or_expr {
 			// `f() or { fallback }`, `f()!` and `f()?` give the value of the call, or of the
 			// fallback when it does not return or panic.
-			if node.children_count == 0
+			if node.children_count == 0 || tc.ownership_or_expr_reads_element(&node)
 				|| !tc.ownership_value_has_independent_storage(tc.a.child(&node, 0), expected, visiting, depth + 1) {
 				return false
 			}

@@ -22207,7 +22207,7 @@ fn (mut t Transformer) transform_expr_stmt(id NodeId, node Node) []NodeId {
 		}
 	}
 	if child.kind == .or_expr && !t.is_map_index_or_expr(child) && !t.is_array_index_or_expr(child)
-		&& !t.is_string_slice_or_expr(child) && !t.is_channel_receive_or_expr(child) {
+		&& !t.is_slice_or_expr(child) && !t.is_channel_receive_or_expr(child) {
 		if t.is_void_test_propagation(child) {
 			return t.with_pending_before(t.make_expr_stmt(t.preserve_or_expr_for_codegen(child_id, child)))
 		}
@@ -26892,7 +26892,7 @@ fn (mut t Transformer) transform_or_expr(id NodeId, node Node) NodeId {
 	}
 	if t.is_map_index_or_expr(node) { return t.transform_map_index_or_expr(id, node) }
 	if t.is_array_index_or_expr(node) { return t.transform_array_index_or_expr(id, node) }
-	if t.is_string_slice_or_expr(node) { return t.transform_string_slice_or_expr(id, node) }
+	if t.is_slice_or_expr(node) { return t.transform_slice_or_expr(id, node) }
 	if !t.is_optional_type_name(expr_type_source_id_4) {
 		if elided := t.elide_proven_owned_or_expr(node, expr_id, value_type) {
 			return elided
@@ -28210,6 +28210,9 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 			child_type = t.resolve_expr_type(child_id)
 		}
 		iface_name_id := t.resolve_interface_type_name(target_type)
+		if !is_pointer_type(target_type) && t.is_builtin_ierror_interface_name(iface_name_id) {
+			if boxed := t.box_ierror_alias(child_id, target_type) { return boxed }
+		}
 
 		share_source := t.interface_target_should_share_source(child_id, target_type)
 		if is_pointer_type(target_type) && (child_type == flat.source_type_voidptr || child_type == source_type_id('&void'))
@@ -28563,6 +28566,9 @@ fn (mut t Transformer) transform_typeof_expr_mode(id NodeId, node Node, runtime_
 		// for a value that is 128 bits wide. The promotion goes to the wider operand,
 		// and the operands still carry their own types here.
 		typ = t.wide_method_receiver_type(expr_id)
+	}
+	if typ == 0 && expr.kind == .infix {
+		typ = t.raw_infix_operator_decl_return_type(expr) or { u32(0) }
 	}
 	if typ == 0 {
 		typ = t.node_type(expr_id)
@@ -30292,6 +30298,11 @@ fn (t &Transformer) raw_infix_operator_decl_return_type(node Node) ?u32 {
 	}
 	if receiver == 0 {
 		receiver = t.node_type(lhs_id)
+	}
+	if lhs.kind in [.int_literal, .float_literal] {
+		if alias_type := t.operator_alias_type_for_operand(t.child(node, 1), node.op) {
+			receiver = alias_type
+		}
 	}
 	receiver = t.trim_pointer_type(t.trimmed_type_id(receiver))
 	if receiver == 0 { return none }

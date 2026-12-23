@@ -444,10 +444,12 @@ fn (mut g Generator) pointer_target(node &flat.Node, pointer Value) !Value {
 	if pointer.pointee != '' {
 		return g.fresh_scalar(g.source_text(node), g.scalar(node, pointer.pointee)!)
 	}
-	if !pointer.type_name.starts_with('&') || pointer.type_name.len < 2 {
+	// Names of field and result types leave out the `&`.
+	target := pointer.type_name.trim_string_left('&')
+	if target == '' || !(pointer.pointer || pointer.type_name.starts_with('&'))
+		|| target in ['voidptr', 'byteptr', 'charptr'] {
 		return g.failure(node, 'the target type of this pointer is unknown')
 	}
-	target := pointer.type_name[1..]
 	if target == 'string' { return g.fresh_text(g.source_text(node)) }
 	return Value{
 		typ:       .opaque
@@ -536,7 +538,8 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	if left.typ == .opaque {
 		// V only adds an integer to a pointer: `p + i` and `p - i` point
 		// somewhere unmodeled again. Both operands were checked.
-		if op in [.plus, .minus] && right.typ.is_integer() {
+		if op in [.plus, .minus] && right.typ.is_integer() && (left.pointer
+			|| is_pointer_type(left.type_name)) {
 			return Value{
 				typ:       .opaque
 				type_name: left.type_name
@@ -556,6 +559,26 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 				g.unseen_effect(node, true, mut state)!
 			}
 			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
+	}
+	if (left.typ == .opaque) != (right.typ == .opaque) && !g.in_contract
+		&& op in [.plus, .minus, .mul, .div, .mod, .pipe, .amp, .xor] {
+		scalar := if left.typ == .opaque { right } else { left }
+		unmodeled := if left.typ == .opaque { left } else { right }
+		if scalar.typ.is_integer() && !unmodeled.pointer && !is_pointer_type(unmodeled.type_name) {
+			// A number of a type that is not known here, as a field below `x is T`.
+			// Checked with the width of the other operand, an operation that never
+			// overflows is one that cannot overflow in a wider type either. The
+			// result can have the wider type, so nothing is known about it.
+			typ := if scalar.is_literal { Scalar.integer } else { scalar.typ }
+			known := g.coerce(node, scalar, typ, true)!
+			any := g.fresh_scalar(g.source_text(node), typ)
+			if left.typ == .opaque {
+				g.binary(node, op, any, known, mut state)!
+			} else {
+				g.binary(node, op, known, any, mut state)!
+			}
+			return Value{ typ: .opaque }
 		}
 	}
 	if !(left.typ.is_scalar() || left.typ.is_float()) || !(right.typ.is_scalar()

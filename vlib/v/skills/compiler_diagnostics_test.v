@@ -48,3 +48,38 @@ fn test_assert_skill_claim_in_default_and_prod_builds() {
 	assert prod_notices[1].contains('a call that modifies its receiver')
 	assert prod_notices[2].contains('a call with a `mut` argument')
 }
+
+// Keep the empty directory warning in v-workflow/references/FLAGS.md accurate.
+fn test_empty_directory_check() {
+	dir := os.join_path(os.vtmp_dir(), 'skill_empty_directory_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	flags := ['-check', '-W', '-prod']
+	mut checks := []thread os.Result{}
+	for flag in flags {
+		mut args := [@VEXE, '-nocache', '-nocolor', '-check']
+		if flag != '-check' {
+			args << flag
+		}
+		args << dir
+		checks << spawn os.exec(args)
+	}
+	for i, result in checks.wait() {
+		flag := flags[i]
+		severity := if flag == '-check' { 'warning' } else { 'error' }
+		assert result.exit_code == int(flag != '-check'), result.output
+		assert result.output.contains('${severity}: no V source files were found in directory'), result.output
+		assert !result.output.contains('will be built'), result.output
+	}
+}
+
+// SUMTYPES.md promises the missing-else diagnostic for both complete and
+// partial matches on an external non-exhaustive enum.
+fn test_non_exhaustive_enum_skill_diagnostic() {
+	fixture := os.join_path(@VEXEROOT, 'vlib', 'v', 'checker', 'tests', 'modules',
+		'non_exhaustive_enum_external_err', 'main.v')
+	result := os.exec([@VEXE, '-check', fixture])
+	assert result.exit_code != 0, result.output
+	assert result.output.count('error: match on non-exhaustive `Status` from module `amod` must include `else {}`') == 2, result.output
+	assert !result.output.contains('error: match must be exhaustive'), result.output
+}

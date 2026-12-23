@@ -219,7 +219,7 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			}
 		}
 		source := g.expression(g.a.child(owner, 0), mut state)!
-		if source.typ != .array || source.element_type == .opaque {
+		if source.typ !in [.array, .text] {
 			return g.failure(owner, 'array iteration requires an immutable array binding')
 		}
 		_, length := g.slice_range(owner, source, mut state)!
@@ -227,6 +227,7 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		g.iterate_array(node, key, value_id, Value{
 			typ:          .array
 			element_type: source.element_type
+			type_name:    source.type_name
 			term:         g.fresh_array(source.element_type)
 			length:       length
 			fixed_length: -1

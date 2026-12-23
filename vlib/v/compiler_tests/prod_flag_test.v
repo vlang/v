@@ -111,8 +111,14 @@ fn test_c99_flag_system_stdatomic_include_keeps_the_header() {
 		panic(err)
 	}
 
-	out_c := os.join_path(root, 'v_c99_system_stdatomic.c')
-	gen_c := os.exec([@VEXE, '-c99', '${src}', '-o', '${out_c}'])
+	out_c := os.join_path(root, 'generated_stdatomic.c')
+	out_bin := os.join_path(root, 'v_c99_system_stdatomic')
+	gnu_bin := os.join_path(root, 'v_gnu11_system_stdatomic')
+	c99_job := spawn os.exec([@VEXE, '-prod', '-c99', src, '-o', out_bin])
+	gnu_job := spawn os.exec([@VEXE, '-prod', src, '-o', gnu_bin])
+	gen_c := os.exec([@VEXE, '-c99', src, '-o', out_c])
+	compile := c99_job.wait()
+	gnu_compile := gnu_job.wait()
 	assert gen_c.exit_code == 0, gen_c.output
 	c_code := os.read_file(out_c) or { panic(err) }
 	assert c_code.contains('#include <stdatomic.h>'), c_code
@@ -126,16 +132,12 @@ fn test_c99_flag_system_stdatomic_include_keeps_the_header() {
 	assert c_code.contains('static inline u64 atomic_exchange_u64'), c_code
 	assert c_code.contains('static inline bool atomic_compare_exchange_strong_u64'), c_code
 
-	out_bin := os.join_path(root, 'v_c99_system_stdatomic')
-	compile := os.exec([@VEXE, '-prod', '-c99', '${src}', '-o', out_bin])
 	assert compile.exit_code == 0, compile.output
 
 	run := os.exec([out_bin])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'system stdatomic ok'
 
-	gnu_bin := os.join_path(root, 'v_gnu11_system_stdatomic')
-	gnu_compile := os.exec([@VEXE, '-prod', '${src}', '-o', gnu_bin])
 	assert gnu_compile.exit_code == 0, gnu_compile.output
 
 	gnu_run := os.exec([gnu_bin])
