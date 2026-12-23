@@ -198,16 +198,33 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	system_environment['VTMP'] = os.join_path(root, 'system_vtmp')
 	system_environment['V3CACHE'] = os.join_path(root, 'system_cache')
 	build_args := cgen_cache_build_args('-v')
-	for attempt, value in [41, 42] {
-		os.write_file(header, 'static inline int native_value(void) { return ${value}; }\n')!
-		system_args := [...build_args, '-o', os.join_path(root, 'system_${attempt}'), system_source]
-		system_build := spawn run_driver_with_environment(v_bin, system_args, system_environment)
+	values := [41, 42]
+	// Each cache needs two ordered builds, but neither cache depends on the other.
+	system_job := spawn fn [root, v_bin, build_args, system_source, system_environment, values] () []os.Result {
+		mut results := []os.Result{}
+		for attempt in 0 .. values.len {
+			output := os.join_path(root, 'system_${attempt}')
+			results << run_driver_with_environment(v_bin, [...build_args, '-o', output, system_source], system_environment)
+		}
+		return results
+	}()
+	mut users := []os.Result{}
+	for value in values {
+		os.write_file(header, 'static inline int native_value(void) { return ${value}; }\n') or {
+			system_job.wait()
+			panic(err)
+		}
 		output := os.join_path(root, 'user_${value}')
-		user := run_driver_with_environment(v_bin, [...build_args, '-o', output, user_source], environment)
-		system := system_build.wait()
+		users << run_driver_with_environment(v_bin, [...build_args, '-o', output, user_source], environment)
+	}
+	systems := system_job.wait()
+	for attempt, value in values {
+		system := systems[attempt]
 		assert system.exit_code == 0, system.output
 		assert !system.output.contains(bypass), system.output
 		assert attempt == 0 || system.output.contains('cgen (cached)'), system.output
+		user := users[attempt]
+		output := os.join_path(root, 'user_${value}')
 		assert user.exit_code == 0, user.output
 		assert user.output.contains(bypass), user.output
 		assert !user.output.contains('(cached)'), user.output
