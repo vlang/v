@@ -279,8 +279,149 @@ fn check_defaults() {
 	eprintln('END default_fresh')
 }
 
+fn propagate_param(e IError) !int {
+	return with_param(e)!
+}
+
+fn propagate_paren(e IError) !int {
+	return (with_param(e)!)
+}
+
+fn propagate_unsafe(e IError) !int {
+	return unsafe { with_param(e)! }
+}
+
+fn forward_unsafe(e IError) !int {
+	return unsafe { with_param(e) }
+}
+
+fn propagate_if(e IError, i int) !int {
+	return if i > 0 { with_param(e)! } else { coded(1)! }
+}
+
+fn propagate_match(e IError, i int) !int {
+	return match i {
+		0 { coded(1)! }
+		else { with_param(e)! }
+	}
+}
+
+fn propagate_callback(cb fn (IError) !int, e IError) !int {
+	return cb(e)!
+}
+
+struct Callback {
+	cb fn (IError) !int = with_param
+}
+
+fn propagate_field(c Callback, e IError) !int {
+	return c.cb(e)!
+}
+
+interface Failer {
+	fail(e IError) !int
+}
+
+struct ParamFailer {
+	n int
+}
+
+fn (p ParamFailer) fail(e IError) !int {
+	return e
+}
+
+fn propagate_interface(f Failer, e IError) !int {
+	return f.fail(e)!
+}
+
+struct CodeErr {
+	Error
+	n int
+}
+
+// The operands of a new error can propagate an error that is not new.
+fn propagate_in_literal(e IError) !int {
+	return CodeErr{
+		n: with_param(e)!
+	}
+}
+
+fn propagate_in_message(e IError) !int {
+	return error('n: \${with_param(e)!}')
+}
+
+// The error in a smartcast option or sum type belongs to the caller.
+fn option_not_none(o ?MyErr) !int {
+	if o != none {
+		return o
+	}
+	return 1
+}
+
+fn option_early_return(o ?MyErr) !int {
+	if o == none {
+		return 1
+	}
+	return o
+}
+
+fn option_ierror(o ?IError) !int {
+	if o != none {
+		return o
+	}
+	return 1
+}
+
+type ErrOrInt = MyErr | int
+
+fn sum_error(s ErrOrInt) !int {
+	if s is MyErr {
+		return s
+	}
+	return 1
+}
+
+fn propagate_fresh(i int) !int {
+	return interp(i)!
+}
+
+fn check_propagated() {
+	one := os.args.len
+	e := error('kept'.repeat(2 * one))
+	my_err := MyErr{
+		name: 'own'.repeat(2 * one)
+	}
+	mut n := 0
+	for i in 0 .. 3 {
+		n += propagate_param(e) or { 1 }
+		n += propagate_paren(e) or { 1 }
+		n += propagate_unsafe(e) or { 1 }
+		n += forward_unsafe(e) or { 1 }
+		n += propagate_if(e, i) or { 1 }
+		n += propagate_match(e, i) or { 1 }
+		n += propagate_callback(with_param, e) or { 1 }
+		n += propagate_field(Callback{}, e) or { 1 }
+		n += propagate_interface(ParamFailer{}, e) or { 1 }
+		n += propagate_in_literal(e) or { 1 }
+		n += propagate_in_message(e) or { 1 }
+		n += option_not_none(my_err) or { 1 }
+		n += option_early_return(my_err) or { 1 }
+		n += option_ierror(e) or { 1 }
+		n += sum_error(my_err) or { 1 }
+	}
+	assert n == 45
+	assert e.msg() == 'keptkept'
+	assert my_err.name == 'ownown'
+	eprintln('BEGIN propagate_fresh')
+	for i in 0 .. 4 {
+		n += propagate_fresh(i) or { 0 }
+	}
+	eprintln('END propagate_fresh')
+}
+
 fn main() {
 	check_defaults()
+	check_propagated()
 	t := Table{'s'.repeat(2), ['a'.repeat(1), 'b'.repeat(1)]}
 	mut n := 0
 	eprintln('BEGIN interp')
@@ -375,7 +516,7 @@ fn test_autofree_or_fresh_error_callee() {
 		assert out.output.contains('ok'), out.output
 		assert out.output.contains('coded 1; code: 1'), out.output
 		assert out.output.contains('wrapped 30; code: 7'), out.output
-		for name in ['interp', 'custom', 'method', 'propagate', 'coded', 'forward', 'default_fresh'] {
+		for name in ['interp', 'custom', 'method', 'propagate', 'coded', 'forward', 'default_fresh', 'propagate_fresh'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

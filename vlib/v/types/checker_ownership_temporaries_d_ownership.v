@@ -2152,6 +2152,15 @@ fn (tc &TypeChecker) ownership_type_is_error(typ Type) bool {
 	return direct.source_type_id() in impls || clean.source_type_id() in impls
 }
 
+// ownership_type_can_hold_error reports an option, or a sum type with an error variant.
+fn (tc &TypeChecker) ownership_type_can_hold_error(typ Type) bool {
+	clean := unalias_type(unwrap_pointer(unalias_type(typ)))
+	if clean is OptionType { return true }
+	if clean !is SumType { return false }
+	variants := tc.sum_exhaustive_leaf_variants(clean.source_type_id(), 0)
+	return variants.len == 0 || variants.any(tc.ownership_type_is_error(tc.parse_type(it)))
+}
+
 // ownership_errors_are_fresh checks each error that the statements at id return or
 // propagate: `error()` or `error_with_code()` with a new message, a literal of an error
 // type that shares nothing, or a call of a function whose errors are fresh.
@@ -2209,14 +2218,26 @@ fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, retu
 		}
 		return true
 	}
+	if node.kind == .block {
+		// `return unsafe { f() }` returns the last expression of the block.
+		tail := tc.branch_tail_expr_id(value)
+		return tail != value && tc.ownership_child_errors_are_fresh(node, returns_error, path, mut memo)
+			&& tc.ownership_returned_errors_are_fresh(tail, returns_error, path, mut memo)
+	}
+	if node.kind == .lock_expr { return false }
 	typ := tc.resolve_type(value)
+	// The type here is the declared one. After a smartcast such as `if o != none`, or `if s is
+	// MyErr`, an option or a sum type can hold an error that someone else owns.
+	if tc.ownership_type_can_hold_error(typ) { return false }
 	if returns_error || tc.ownership_type_is_error(typ) {
 		return tc.ownership_error_value_is_fresh(value, path, mut memo)
 	}
 	if type_contains_unknown(&typ) || tc.type_text_has_generic_placeholder(typ.source_type_id()) {
 		return false
 	}
-	if !tc.ownership_child_errors_are_fresh(node, returns_error, path, mut memo) { return false }
+	// The value itself can propagate an error, as in `return f()!`, so check it and not only
+	// its children.
+	if !tc.ownership_errors_are_fresh(value, returns_error, path, mut memo) { return false }
 	if unalias_type(typ) is ResultType {
 		return tc.ownership_fresh_errors_call(value, path, mut memo)
 	}
@@ -2227,6 +2248,8 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 	value := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(value) { return false }
 	node := tc.a.node(value)
+	// An operand can propagate another error, as in `return MyErr{code: f()!}`.
+	if !tc.ownership_child_errors_are_fresh(node, false, path, mut memo) { return false }
 	if node.kind == .struct_init {
 		// The bodies are not lowered yet, so the check can look into the functions that
 		// the literal calls, such as a helper that builds one of its fields.
@@ -2246,11 +2269,6 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 				tc.ownership_fresh_argument(message, OwnershipTemporaryCallSpec{})
 					&& tc.ownership_call_result_source_args(message).len == 0
 			}
-		}
-	}
-	for i in 1 .. node.children_count {
-		if !tc.ownership_errors_are_fresh(tc.a.child(node, i), false, path, mut memo) {
-			return false
 		}
 	}
 	return tc.ownership_fresh_errors_call(value, path, mut memo)
