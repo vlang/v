@@ -294,10 +294,10 @@ fn check(s Num, w f64, rows []f64) f64 {
 
 fn test_c_values_cast_to_any_integer() ! {
 	config := findings_config() or { return }
-	program := generate_partial('c.v', 'fn check() u8 {
+	program := generate_partial('c.v', 'fn check(n int) u8 {
 	mask := C.O_CREAT | C.O_EXCL
 	half := C.errno / 2
-	return u8(mask) | u8(half)
+	return u8(mask) | u8(half) | u8(n | C.O_CREAT) | u8(C.O_EXCL)
 }',
 		64)!
 	assert program.skipped.len == 0, program.skipped.str()

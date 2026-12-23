@@ -179,7 +179,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if result := g.c_global_comparison(node, mut state) { return result }
 			if node.op in [.pipe, .amp, .xor] && g.is_c_flags(id, state) {
 				// `C.O_RDWR | C.O_CREAT` is a value of a type that only C knows.
-				return Value{ typ: .opaque }
+				return Value{
+					typ:       .opaque
+					type_name: 'C.flags'
+				}
 			}
 			if node.op in [.pipe, .amp, .xor]
 				&& g.is_c_flags(g.a.child(node, 0), state) != g.is_c_flags(g.a.child(node, 1), state) {
@@ -190,7 +193,14 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				if !value.typ.is_integer() && value.typ != .opaque {
 					return g.failure(node, 'C flags combine with integers')
 				}
-				return Value{ typ: .opaque }
+				return Value{
+					typ:       .opaque
+					type_name: if value.typ.is_integer() || is_c_type(value.type_name) {
+						'C.flags'
+					} else {
+						''
+					}
+				}
 			}
 			pointer := g.pointer_infix(node, mut state)!
 			if pointer.typ != .void { return pointer }
