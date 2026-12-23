@@ -2575,8 +2575,27 @@ fn main() {
 	assert !ok.output.contains('unsafe'), ok.output
 }
 
+struct OwnershipOutputCase {
+	name     string
+	code     string
+	flags    []string
+	expected string
+}
+
+fn check_ownership_outputs(cases []OwnershipOutputCase) {
+	builds := parallel.amap(cases, fn (item OwnershipOutputCase) os.Result {
+		return run_ownership_check_with_flags(ownership_compiler, item.name, item.code, item.flags)
+	}, workers: 3)
+	for i, item in cases {
+		build := builds[i]
+		assert build.exit_code == 0, '${item.name}: ${build.output}'
+		run := os.exec([os.join_path(ownership_work_dir, item.name, 'out')])
+		assert run.exit_code == 0, '${item.name}: ${run.output}'
+		assert run.output.trim_space() == item.expected, '${item.name}: ${run.output}'
+	}
+}
+
 fn test_ownership_mut_param_deref_aliases_caller_storage() {
-	v_bin := ownership_compiler
 	code := '
 fn fill(mut dst []u8) {
 	unsafe {
@@ -2591,17 +2610,10 @@ fn main() {
 	println(a)
 }
 '
-	for name, result in {
-		'mut_param_deref_aliases_ownership': run_ownership_check(v_bin, 'mut_param_deref_aliases_ownership',
-			code)
-		'mut_param_deref_aliases_autofree':  run_autofree_check(v_bin, 'mut_param_deref_aliases_autofree',
-			code)
-	} {
-		assert result.exit_code == 0, result.output
-		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '[42]', run.output
-	}
+	check_ownership_outputs([
+		OwnershipOutputCase{'mut_param_deref_aliases_ownership', code, ['-ownership'], '[42]'},
+		OwnershipOutputCase{'mut_param_deref_aliases_autofree', code, ['-ownership', '-autofree'], '[42]'},
+	])
 }
 
 fn test_ownership_callee_params_are_order_independent() {
@@ -5073,7 +5085,6 @@ fn main() {
 }
 
 fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
-	v_bin := ownership_compiler
 	// The clone-or-reject rule for an interface cast applies to the concrete source
 	// type: a borrowed struct that can be cloned is cloned before it is boxed.
 	code := '
@@ -5113,17 +5124,13 @@ fn main() {
 	println(h.r.name)
 }
 '
-	for name, result in {
-		'borrowed_cloneable_interface_cast_ownership': run_ownership_check(v_bin,
-			'borrowed_cloneable_interface_cast_ownership', code)
-		'borrowed_cloneable_interface_cast_autofree':  run_autofree_check(v_bin,
-			'borrowed_cloneable_interface_cast_autofree', code)
-	} {
-		assert result.exit_code == 0, result.output
-		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
-	}
+	check_ownership_outputs([
+		OwnershipOutputCase{'borrowed_cloneable_interface_cast_ownership', code, ['-ownership'], '8\nrrrr\nrrrr'},
+		OwnershipOutputCase{'borrowed_cloneable_interface_cast_autofree', code, [
+			'-ownership',
+			'-autofree',
+		], '8\nrrrr\nrrrr'},
+	])
 }
 
 fn test_unrelated_zero_argument_result_keeps_local_storage() {
@@ -6816,7 +6823,6 @@ fn main() {
 // A closure returned by a call owns its captured context, so the receiving local
 // must destroy it at scope exit like a local closure literal (issue 34584).
 fn test_returned_closure_destroys_owned_capture() {
-	v_bin := ownership_compiler
 	free_code := r'
 struct Resource {
 	id int
@@ -6866,22 +6872,10 @@ fn main() {
 	println("after")
 }
 '
-	for name, result in {
-		'returned_closure_autofree':  run_autofree_check(v_bin, 'returned_closure_autofree',
-			free_code)
-		'returned_closure_ownership': run_ownership_check(v_bin, 'returned_closure_ownership',
-			drop_code)
-	} {
-		assert result.exit_code == 0, result.output
-		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-		assert run.exit_code == 0, run.output
-		expected := if name == 'returned_closure_autofree' {
-			'7\nresource freed\nafter'
-		} else {
-			'7\nresource dropped\nafter'
-		}
-		assert run.output.trim_space() == expected, run.output
-	}
+	check_ownership_outputs([
+		OwnershipOutputCase{'returned_closure_autofree', free_code, ['-ownership', '-autofree'], '7\nresource freed\nafter'},
+		OwnershipOutputCase{'returned_closure_ownership', drop_code, ['-ownership'], '7\nresource dropped\nafter'},
+	])
 }
 
 // A factory closure that captures a parameter shares the caller's value, so the
@@ -6981,7 +6975,6 @@ fn main() {
 // scope-exit cleanup slot of a later sibling block, which would free that block's locals
 // before they are declared.
 fn test_reassigned_closure_keeps_sibling_block_cleanup() {
-	v_bin := ownership_compiler
 	factory_code := r'
 fn make() fn () int {
 	r := [1, 2, 3]
@@ -7054,24 +7047,11 @@ fn main() {
 	println("after")
 }
 '
-	for name, result in {
-		'reassigned_closure_factory':  run_ownership_check_with_flags(v_bin, 'reassigned_closure_factory',
-			factory_code, ['-autofree'])
-		'reassigned_closure_literal':  run_ownership_check_with_flags(v_bin, 'reassigned_closure_literal',
-			literal_code, ['-autofree'])
-		'reassigned_closure_resource': run_autofree_check(v_bin, 'reassigned_closure_resource',
-			resource_code)
-	} {
-		assert result.exit_code == 0, result.output
-		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-		assert run.exit_code == 0, run.output
-		expected := match name {
-			'reassigned_closure_factory' { '3\n3\nabcabc' }
-			'reassigned_closure_literal' { '3\n2\nabcabc' }
-			else { '3\n3\n7\nresource freed\nafter' }
-		}
-		assert run.output.trim_space() == expected, run.output
-	}
+	check_ownership_outputs([
+		OwnershipOutputCase{'reassigned_closure_factory', factory_code, ['-autofree'], '3\n3\nabcabc'},
+		OwnershipOutputCase{'reassigned_closure_literal', literal_code, ['-autofree'], '3\n2\nabcabc'},
+		OwnershipOutputCase{'reassigned_closure_resource', resource_code, ['-ownership', '-autofree'], '3\n3\n7\nresource freed\nafter'},
+	])
 }
 
 fn test_array_map_interface_box_of_copyable_element_is_owned() {
