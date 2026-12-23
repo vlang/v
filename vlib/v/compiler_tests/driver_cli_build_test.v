@@ -56,27 +56,30 @@ fn test_driver_doc_detection_skips_all_option_values() {
 
 	project_case := os.join_path(root, 'project_case')
 	os.mkdir_all(project_case)!
-	project := run_driver_in_work_folder(v_bin, ['-silent', '-generate-c-project', 'doc', source], project_case)
-	assert project.exit_code == 0, project.output
-	assert os.is_file(os.join_path(project_case, 'doc', 'app.c'))
-
 	file_list_case := os.join_path(root, 'file_list_case')
 	os.mkdir_all(os.join_path(file_list_case, 'doc'))!
 	os.write_file(os.join_path(file_list_case, 'doc', 'extra.v'), "module main\n\nfn doc_option_value() string { return 'option-value-doc' }\n")!
 	file_list_main := os.join_path(file_list_case, 'main.v')
 	os.write_file(file_list_main, 'module main\n\nfn main() { println(doc_option_value()) }\n')!
+	dump_case := os.join_path(root, 'dump-c-flags')
+	os.mkdir_all(dump_case)!
+	dump_output := os.join_path(dump_case, 'out')
+
+	// These option values resolve in separate working directories.
+	project_build := spawn run_driver_in_work_folder(v_bin, ['-silent', '-generate-c-project',
+		'doc', source], project_case)
+	dump_build := spawn run_driver_in_work_folder(v_bin, ['-silent', '-dump-c-flags', 'doc', '-o',
+		dump_output, source], dump_case)
 	file_list := run_driver_in_work_folder(v_bin, ['-silent', '-file-list', 'doc', '-o', 'out',
 		file_list_main], file_list_case)
+	project := project_build.wait()
+	dump_result := dump_build.wait()
+	assert project.exit_code == 0, project.output
+	assert os.is_file(os.join_path(project_case, 'doc', 'app.c'))
 	assert file_list.exit_code == 0, file_list.output
 	file_list_run := cmdexec.run(os.join_path(file_list_case, 'out'), [])
 	assert file_list_run.exit_code == 0, file_list_run.output
 	assert file_list_run.output == 'option-value-doc\n', file_list_run.output
-
-	dump_case := os.join_path(root, 'dump-c-flags')
-	os.mkdir_all(dump_case)!
-	dump_output := os.join_path(dump_case, 'out')
-	dump_result := run_driver_in_work_folder(v_bin, ['-silent', '-dump-c-flags', 'doc', '-o',
-		dump_output, source], dump_case)
 	assert dump_result.exit_code == 0, dump_result.output
 	assert os.is_file(dump_output + $if windows { '.exe' } $else { '' })
 	assert os.is_file(os.join_path(dump_case, 'doc'))
