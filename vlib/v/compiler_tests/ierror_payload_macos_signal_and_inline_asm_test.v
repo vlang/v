@@ -1374,6 +1374,11 @@ fn test_asm_for_another_arch_reports_the_target_mismatch() {
 	assert !generate.output.contains('not supported'), generate.output
 }
 
+struct GuardedAsmBuild {
+	generate os.Result
+	c_source string
+}
+
 fn test_asm_arch_hints_use_spellings_that_compile() {
 	// The header accepts `x86_64`, `ia-32` and `x64`; `$if` does not, so the hint maps them.
 	generate, _ := generate_inline_asm_c_for_arch('arch_alias_program', 'fn main() {
@@ -1410,7 +1415,8 @@ fn test_asm_arch_hints_use_spellings_that_compile() {
 	assert generate.output.contains('`asm ppc64le` block in a build for the `arm64` target; guard the block with `\$if ppc64le {}` or build with `-arch ppc64le`'), generate.output
 	// `x32` is not a spelling the header accepts for x86, so `-arch x86` alone would not help.
 	assert generate.output.contains('`asm x32` block in a build for the `arm64` target; guard the block with `\$if i386 {}`, or write `asm x86 { ... }` and build with `-arch x86`'), generate.output
-	for arch in ['amd64', 'x86', 'riscv64', 'riscv32'] {
+	arches := ['amd64', 'x86', 'riscv64', 'riscv32']
+	builds := parallel.amap(arches, fn (arch string) GuardedAsmBuild {
 		// Every hinted guard compiles, and selects the block only in a build for its own target.
 		guarded, c_source := generate_inline_asm_c_for_arch('arch_alias_guarded_${arch}', 'fn main() {
 	\$if amd64 {
@@ -1435,8 +1441,15 @@ fn test_asm_arch_hints_use_spellings_that_compile() {
 	}
 }
 ', arch)
-		assert guarded.exit_code == 0, '${arch}: ${guarded.output}'
-		assert c_source.contains('"nop\\n\\t"'), '${arch}: ${c_source}'
+		return GuardedAsmBuild{
+			generate: guarded
+			c_source: c_source
+		}
+	}, workers: 4)
+	for i, build in builds {
+		arch := arches[i]
+		assert build.generate.exit_code == 0, '${arch}: ${build.generate.output}'
+		assert build.c_source.contains('"nop\\n\\t"'), '${arch}: ${build.c_source}'
 	}
 }
 
