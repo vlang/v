@@ -307,14 +307,19 @@ fn test_live_export_declarators_preserve_sdk_macros() ! {
 	os.mkdir_all(work)!
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib', 'v', 'compiler_tests', 'testdata', 'export_function_macros', 'live', 'main.c.v')
+	mut binaries := []string{}
+	mut jobs := []thread os.Result{}
 	for optimized in [false, true] {
-		binary := os.join_path(work, 'program')
+		binary := os.join_path(work, if optimized { 'prod' } else { 'debug' })
+		binaries << binary
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', cc, '-live', '-o',
 			binary, source]
 		if optimized { command << '-prod' }
-		build := os.exec(command)
-		assert build.exit_code == 0, build.output
-		run := os.exec([binary])
+		jobs << spawn os.exec(command)
+	}
+	for i, build in jobs.wait() {
+		assert build.exit_code == 0, '${binaries[i]}: ${build.output}'
+		run := os.exec([binaries[i]])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'macro-safe live export passed', run.output
 	}
