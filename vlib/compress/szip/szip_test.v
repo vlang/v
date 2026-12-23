@@ -170,6 +170,101 @@ fn test_zip_folder_empty_file() {
 	assert os.exists(archive)
 }
 
+fn test_create_bytes_round_trip() {
+	mut z := szip.create_bytes(.default_compression)!
+	defer { z.close() }
+	z.open_entry('first.txt')!
+	z.write_entry('first entry content, first entry content, first entry content'.bytes())!
+	z.close_entry()
+	z.open_entry('second.bin')!
+	z.write_entry([u8(0xff), 0, 0xff, 1, 2, 3])!
+	z.close_entry()
+	data := z.to_bytes()!
+	assert data.len > 22
+	assert data[0] == `P` && data[1] == `K`
+	assert z.to_bytes()! == data
+	mut reader := szip.open_bytes(data)!
+	defer { reader.close() }
+	assert reader.total()! == 2
+	reader.open_entry_by_index(0)!
+	assert reader.name() == 'first.txt'
+	assert reader.read_entry_bytes()!.bytestr() == 'first entry content, first entry content, first entry content'
+	reader.open_entry_by_index(1)!
+	assert reader.name() == 'second.bin'
+	second := [u8(0xff), 0, 0xff, 1, 2, 3]
+	assert reader.read_entry_bytes()! == second
+}
+
+fn test_create_bytes_empty_archive() {
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	data := z.to_bytes()!
+	assert data.len == 22
+	mut reader := szip.open_bytes(data)!
+	defer { reader.close() }
+	assert reader.total()! == 0
+}
+
+fn test_to_bytes_rejects_file_archive_and_failed_write() {
+	file_path := os.join_path(zip_root, 'created_file_backed.zip')
+	mut file_zip := szip.open(file_path, .no_compression, .write)!
+	mut rejected := false
+	file_zip.to_bytes() or { rejected = true }
+	assert rejected, 'to_bytes accepted a file-backed archive'
+	file_zip.close()
+
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	z.open_entry('a'.repeat(0x10000))!
+	z.write_entry([u8(1)])!
+	z.close_entry()
+	rejected = false
+	z.to_bytes() or { rejected = true }
+	assert rejected, 'to_bytes accepted an archive whose entry could not be written'
+}
+
+fn test_finished_memory_archive_rejects_new_entries() {
+	for finish_with_close in [false, true] {
+		mut z := szip.create_bytes(.no_compression)!
+		z.open_entry('a')!
+		z.write_entry('first'.bytes())!
+		if finish_with_close {
+			z.close()
+		}
+		data := z.to_bytes()!
+		mut rejected := 0
+		z.write_entry('more'.bytes()) or { rejected += 1 }
+		z.open_entry('b') or {
+			assert err.msg().contains('already finished')
+			rejected++
+		}
+		z.write_entry('hello'.bytes()) or { rejected += 1 }
+		z.close_entry()
+		assert rejected == 3
+		assert z.total()! == 1
+		assert z.to_bytes()! == data
+		z.close()
+		assert z.to_bytes()! == data
+		mut reader := szip.open_bytes(data)!
+		assert reader.total()! == 1
+		reader.open_entry('a')!
+		assert reader.read_entry_bytes()!.bytestr() == 'first'
+		reader.close()
+	}
+}
+
+fn test_failed_memory_archive_stays_failed() {
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	z.open_entry('a'.repeat(0x10000))!
+	mut rejected := 0
+	z.to_bytes() or { rejected += 1 }
+	z.write_entry('hello'.bytes()) or { rejected += 1 }
+	z.open_entry('b') or { rejected += 1 }
+	z.to_bytes() or { rejected += 1 }
+	assert rejected == 4
+}
+
 fn make_archive_bytes() ![]u8 {
 	path := os.join_path(zip_root, 'memory.zip')
 	if os.exists(path) {
