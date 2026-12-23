@@ -208,10 +208,30 @@ fn main() {
 	assert !c_source.contains('} Cursor;'), c_source
 }
 
-fn test_ownership_move_on_assign_and_clone_escape() {
-	v_bin := ownership_compiler
+struct MoveDiagnosticCase {
+	name       string
+	source     string
+	foo_source string
+	expected   string
+}
 
-	fail_user_string_receiver := run_ownership_check(v_bin, 'user_string_receiver_moves', '
+fn check_move_diagnostics(cases []MoveDiagnosticCase) {
+	results := parallel.amap(cases, fn (item MoveDiagnosticCase) os.Result {
+		if item.foo_source == '' {
+			return run_ownership_check(ownership_compiler, item.name, item.source)
+		}
+		return run_ownership_check_with_module(ownership_compiler, item.name, item.source, 'foo', item.foo_source)
+	}, workers: 4)
+	for i, item in cases {
+		result := results[i]
+		assert result.exit_code != 0, item.name
+		assert result.output.contains(item.expected), '${item.name}: ${result.output}'
+	}
+}
+
+fn test_ownership_move_on_assign_and_clone_escape() {
+	check_move_diagnostics([
+		MoveDiagnosticCase{'user_string_receiver_moves', '
 fn (s string) consume() {
 	_ = s
 }
@@ -221,11 +241,8 @@ fn main() {
 	s.consume()
 	println(s)
 }
-	')
-	assert fail_user_string_receiver.exit_code != 0
-	assert fail_user_string_receiver.output.contains('use of moved value: `s`'), fail_user_string_receiver.output
-
-	fail_owned_global_value_receiver := run_ownership_check(v_bin, 'owned_global_value_receiver', '
+	', '', 'use of moved value: `s`'},
+		MoveDiagnosticCase{'owned_global_value_receiver', '
 struct Resource implements Owned {
 	id int
 }
@@ -239,11 +256,8 @@ __global g = Resource{id: 1}
 fn main() {
 	g.consume()
 }
-')
-	assert fail_owned_global_value_receiver.exit_code != 0
-	assert fail_owned_global_value_receiver.output.contains('cannot move owned global `g`'), fail_owned_global_value_receiver.output
-
-	fail_module_owned_return_global := run_ownership_check_with_module(v_bin, 'module_owned_return_global', '
+', '', 'cannot move owned global `g`'},
+		MoveDiagnosticCase{'module_owned_return_global', '
 import foo
 
 fn main() {
@@ -252,7 +266,7 @@ fn main() {
 	_ = x
 	_ = y
 }
-', 'foo', '
+', '
 module foo
 
 pub __global s = make_owned()
@@ -260,11 +274,8 @@ pub __global s = make_owned()
 fn make_owned() string {
 	return "global".to_owned()
 }
-')
-	assert fail_module_owned_return_global.exit_code != 0
-	assert fail_module_owned_return_global.output.contains('cannot move owned global `foo.s`'), fail_module_owned_return_global.output
-
-	fail_module_global_assoc_base := run_ownership_check_with_module(v_bin, 'module_global_assoc_base_owned_descendant', '
+', 'cannot move owned global `foo.s`'},
+		MoveDiagnosticCase{'module_global_assoc_base_owned_descendant', '
 import foo
 
 fn main() {
@@ -273,7 +284,7 @@ fn main() {
 	_ = x
 	_ = y
 }
-', 'foo', '
+', '
 module foo
 
 pub struct Holder {
@@ -283,11 +294,8 @@ pub:
 
 pub __global base = Holder{value: "global".to_owned()}
 pub __global copy = Holder{...base}
-')
-	assert fail_module_global_assoc_base.exit_code != 0
-	assert fail_module_global_assoc_base.output.contains('cannot move owned global `foo.copy.value`'), fail_module_global_assoc_base.output
-
-	fail_qualified_owned_global := run_ownership_check_with_module(v_bin, 'qualified_owned_global', '
+', 'cannot move owned global `foo.copy.value`'},
+		MoveDiagnosticCase{'qualified_owned_global', '
 import foo
 
 fn main() {
@@ -296,7 +304,7 @@ fn main() {
 	_ = x
 	_ = y
 }
-', 'foo', '
+', '
 module foo
 
 pub struct Resource implements Owned {
@@ -304,11 +312,8 @@ pub struct Resource implements Owned {
 }
 
 pub __global g = Resource{id: 1}
-')
-	assert fail_qualified_owned_global.exit_code != 0
-	assert fail_qualified_owned_global.output.contains('cannot move owned global `foo.g`'), fail_qualified_owned_global.output
-
-	fail_aliased_owned_global := run_ownership_check_with_module(v_bin, 'aliased_qualified_owned_global', '
+', 'cannot move owned global `foo.g`'},
+		MoveDiagnosticCase{'aliased_qualified_owned_global', '
 import foo as f
 
 fn main() {
@@ -317,7 +322,7 @@ fn main() {
 	_ = x
 	_ = y
 }
-', 'foo', '
+', '
 module foo
 
 pub struct Resource implements Owned {
@@ -325,9 +330,8 @@ pub struct Resource implements Owned {
 }
 
 pub __global g = Resource{id: 1}
-')
-	assert fail_aliased_owned_global.exit_code != 0
-	assert fail_aliased_owned_global.output.contains('cannot move owned global `foo.g`'), fail_aliased_owned_global.output
+', 'cannot move owned global `foo.g`'},
+	])
 }
 
 fn test_ownership_loop_defer_and_assignment_move_rejections() {
@@ -1277,11 +1281,9 @@ fn main() {
 }
 
 fn test_ownership_returning_owned_value_and_param() {
-	v_bin := ownership_compiler
-
 	// Owning calls copy literals, so their returned copies keep move tracking.
-
-	fail_module_return := run_ownership_check_with_module(v_bin, 'module_return_owned', '
+	check_move_diagnostics([
+		MoveDiagnosticCase{'module_return_owned', '
 import foo
 
 fn main() {
@@ -1290,17 +1292,14 @@ fn main() {
 	println(s1)
 	_ = s2
 }
-', 'foo', "
+', "
 module foo
 
 pub fn make() string {
 	return 'hello'.to_owned()
 }
-")
-	assert fail_module_return.exit_code != 0
-	assert fail_module_return.output.contains('use of moved value: `s1`'), fail_module_return.output
-
-	fail_module_param := run_ownership_check_with_module(v_bin, 'module_return_param', "
+", 'use of moved value: `s1`'},
+		MoveDiagnosticCase{'module_return_param', "
 import foo
 
 fn main() {
@@ -1310,15 +1309,14 @@ fn main() {
 	println(s1)
 	_ = s2
 }
-", 'foo', '
+", '
 module foo
 
 pub fn pass(s string) string {
 	return s
 }
-')
-	assert fail_module_param.exit_code != 0
-	assert fail_module_param.output.contains('use of moved value: `s1`'), fail_module_param.output
+', 'use of moved value: `s1`'},
+	])
 }
 
 struct OwnershipModuleMoveRejection {
