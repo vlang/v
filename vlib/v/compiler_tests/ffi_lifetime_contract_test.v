@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 struct FfiLifetimeCase {
@@ -160,15 +161,18 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 	for case in cases {
 		source := os.join_path(root, '${case.name}.c.v')
 		os.write_file(source, case.source) or { panic(err) }
-		for mode in ['build', 'check'] {
-			mut command := [@VEXE, '-gc', 'none']
+	}
+	for mode in ['build', 'check'] {
+		results := parallel.amap(cases, fn [root, mode] (case FfiLifetimeCase) os.Result {
+			source := os.join_path(root, '${case.name}.c.v')
 			if mode == 'check' {
-				command << '-check'
-			} else {
-				command << ['-o', os.join_path(root, '${case.name}.c')]
+				return os.exec([@VEXE, '-gc', 'none', '-check', source])
 			}
-			command << source
-			result := os.exec(command)
+			output := os.join_path(root, '${case.name}.c')
+			return os.exec([@VEXE, '-gc', 'none', '-o', output, source])
+		}, workers: 4)
+		for i, result in results {
+			case := cases[i]
 			assert (result.exit_code == 0) == case.accepted, '${case.name} ${mode}: ${result.output}'
 			if !case.accepted {
 				assert result.output.contains('ffi'), '${case.name} ${mode}: ${result.output}'
