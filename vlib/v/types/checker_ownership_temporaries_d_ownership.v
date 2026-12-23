@@ -1304,6 +1304,23 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 	return false
 }
 
+// ownership_interp_str_reads_value reports whether an interpolation only reads a value of
+// type `typ`: the value is formatted by its own `str` method, and that method only reads
+// its receiver. A `str` promoted from an embedded struct does not count: the generated
+// `str` of the outer struct formats every field.
+fn (tc &TypeChecker) ownership_interp_str_reads_value(typ Type, depth int) bool {
+	name := resolve_type_name_for_method(&typ)
+	if name == 0 { return false }
+	method := tc.concrete_method_signature_key(name, 'str') or { return false }
+	params := tc.fn_param_types[method] or { return false }
+	if params.len != 1 || params[0] is Pointer
+		|| params[0].source_type_id() != typ.source_type_id()
+		|| (tc.fn_type_modules[method] or { '' }) == 'builtin' {
+		return false
+	}
+	return tc.ownership_parameter_borrow(method, 0, params[0], flat.empty_node, depth + 1)
+}
+
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, depth int) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
@@ -1377,6 +1394,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			}
 			if typ := tc.ownership_param_projection_type(part, parameter, param_type) {
 				if typ is String { continue }
+				// A value of another type is formatted by its `str` method, which makes a
+				// new string.
+				if tc.ownership_interp_str_reads_value(typ, depth) { continue }
 			}
 			if !tc.ownership_param_does_not_escape(part, parameter, param_type, depth) {
 				return false
