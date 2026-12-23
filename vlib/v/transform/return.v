@@ -123,6 +123,8 @@ fn (mut t Transformer) box_ierror_alias(id NodeId, target u32) ?NodeId {
 	source := if by_ref { t.first_child(operand) } else { id }
 	raw := t.raw_var_type_for_expr(source) or { return none }
 	if !t.is_type_alias_name(raw) || !t.tc.named_type_compatible_with_ierror(raw) { return none }
+	// Let normal interface boxing dispatch pointer aliases through their pointee.
+	if is_pointer_type(t.normalize_type_alias(raw)) { return none }
 	typ := if by_ref { pointer_to(raw) } else { raw }
 	return t.cast_to(target, t.cast_to(typ, t.transform_expr(id)))
 }
