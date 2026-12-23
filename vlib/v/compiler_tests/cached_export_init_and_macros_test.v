@@ -281,23 +281,8 @@ fn test_export_function_declarators_preserve_sdk_macros() ! {
 	defer { os.rmdir_all(work) or {} }
 	fixtures := os.join_path(@VEXEROOT, 'vlib', 'v', 'compiler_tests', 'testdata', 'export_function_macros')
 	source := os.join_path(fixtures, 'main.c.v')
-	for optimized in [false, true] {
-		binary := os.join_path(work, 'program')
-		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', cc]
-		if optimized { command << '-prod' }
-		object := os.join_path(work, 'library.o')
-		executable_job := spawn os.exec([...command, '-o', binary, source])
-		object_build := os.exec([...command, '-is_o', '-d', 'export_macro_object', '-o', object,
-			source])
-		build := executable_job.wait()
-		assert build.exit_code == 0, build.output
-		run := os.exec([binary])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'macro-safe C exports passed'
-
-		assert object_build.exit_code == 0, object_build.output
-		host_source := os.join_path(work, 'host.c')
-		os.write_file(host_source, '#include <stdint.h>
+	host_source := os.join_path(work, 'host.c')
+	os.write_file(host_source, '#include <stdint.h>
 #include "sdk.h"
 extern int32_t (v_macro_probe)(void);
 extern int32_t (v_macro_init_count)(void);
@@ -309,9 +294,32 @@ int main(void) {
  return 0;
 }
 ')!
-		host := os.join_path(work, 'host')
-		linked := os.exec([cc, '-Wall', '-Wextra', '-Werror', if optimized { '-O3' } else { '-O0' },
-			'-I', fixtures, host_source, object, '-lm', '-lpthread', '-o', host])
+
+	modes := ['debug', 'prod']
+	binaries := modes.map(os.join_path(work, 'program_${it}'))
+	objects := modes.map(os.join_path(work, 'library_${it}.o'))
+	mut executable_jobs := []thread os.Result{}
+	mut object_jobs := []thread os.Result{}
+	for i, mode in modes {
+		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', cc]
+		if mode == 'prod' { command << '-prod' }
+		executable_jobs << spawn os.exec([...command, '-o', binaries[i], source])
+		object_jobs << spawn os.exec([...command, '-is_o', '-d', 'export_macro_object', '-o',
+			objects[i], source])
+	}
+	builds := executable_jobs.wait()
+	object_builds := object_jobs.wait()
+	for i, mode in modes {
+		assert builds[i].exit_code == 0, '${mode}: ${builds[i].output}'
+		run := os.exec([binaries[i]])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'macro-safe C exports passed'
+
+		assert object_builds[i].exit_code == 0, '${mode}: ${object_builds[i].output}'
+		host := os.join_path(work, 'host_${mode}')
+		linked := os.exec([cc, '-Wall', '-Wextra', '-Werror',
+			if mode == 'prod' { '-O3' } else { '-O0' }, '-I', fixtures, host_source, objects[i],
+			'-lm', '-lpthread', '-o', host])
 		assert linked.exit_code == 0, linked.output
 		consumed := os.exec([host])
 		assert consumed.exit_code == 0, consumed.output
