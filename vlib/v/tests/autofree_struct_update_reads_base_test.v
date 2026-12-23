@@ -48,7 +48,7 @@ fn local(i int) int {
 	return c.name.len + c.key.len + c.value.len
 }
 
-fn appended(n int) []Obj {
+fn appended(n int) int {
 	mut iter := Iter{0, n}
 	mut objects := []Obj{}
 	for {
@@ -59,7 +59,12 @@ fn appended(n int) []Obj {
 			value: object.value.clone()
 		}
 	}
-	return objects
+	mut total := 0
+	for o in objects {
+		assert o.name.starts_with('n')
+		total += o.name.len + o.key.len + o.value.len
+	}
+	return total
 }
 
 fn tagged(i int) int {
@@ -83,11 +88,7 @@ fn main() {
 	eprintln('END local')
 	eprintln('BEGIN loop')
 	for _ in 0 .. 3 {
-		objects := appended(2)
-		for o in objects {
-			assert o.name.starts_with('n')
-			total += o.name.len + o.key.len + o.value.len
-		}
+		total += appended(2)
 	}
 	eprintln('END loop')
 	for i in 0 .. 3 {
