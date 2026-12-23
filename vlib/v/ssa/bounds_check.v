@@ -415,6 +415,14 @@ fn (b &Builder) is_array_header_path(id flat.NodeId) bool {
 	return false
 }
 
+fn (b &Builder) array_store_unwrap_parens(id flat.NodeId) flat.Node {
+	mut node := b.a.nodes[int(id)]
+	for node.kind == .paren && node.children_count > 0 {
+		node = b.a.nodes[int(b.a.child(&node, 0))]
+	}
+	return node
+}
+
 // build_array_store_after_rhs builds `a[i] = rhs` when `rhs` calls a function.
 // Like `array_set` of the C backend, the address of the array and the index are
 // taken first, while the length and the data pointer are read after `rhs`, which
@@ -432,14 +440,11 @@ fn (mut b Builder) build_array_store_after_rhs(lhs_id flat.NodeId, lhs flat.Node
 		|| b.is_fixed_array_type_name(type_name) {
 		return false
 	}
-	mut base := b.a.nodes[int(base_id)]
-	for base.kind == .paren && base.children_count > 0 {
-		base = b.a.nodes[int(b.a.child(&base, 0))]
-	}
+	base := b.array_store_unwrap_parens(base_id)
 	// A dereferenced call already returns the header address. Evaluate it once
 	// before the index and keep the data load after the RHS.
 	deref_call := base.kind == .prefix && base.op == .mul && base.children_count == 1
-		&& b.a.child_node(&base, 0).kind == .call
+		&& b.array_store_unwrap_parens(b.a.child(&base, 0)).kind == .call
 	if !deref_call && !b.is_array_header_path(base_id) {
 		return false
 	}
