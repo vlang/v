@@ -8,9 +8,14 @@ fn test_msvc_rejects_non_windows_targets_before_c_compilation() {
 	source := os.join_path(root, 'hello.v')
 	os.write_file(source, 'fn main() {}')!
 	for target in ['linux', 'macos', 'freebsd'] {
+		mut jobs := []thread os.Result{}
 		for compiler in ['msvc', 'cl', 'cl.exe'] {
-			result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-os', target, '-cc',
-				compiler, '-o', os.join_path(root, 'hello.c'), source])
+			output := os.join_path(root, '${target}_${compiler}.c')
+			jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-os', target, '-cc',
+				compiler, '-o', output, source])
+		}
+		results := jobs.wait()
+		for result in results {
 			assert result.exit_code != 0
 			assert result.output.contains('MSVC requires a Windows target; cannot compile target `${target}`'), result.output
 			assert !result.output.contains('Cannot open include file'), result.output
@@ -356,14 +361,21 @@ fn test_macos_vlibc_thread_ownership_and_raw_imports() ! {
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib/builtin/testdata/macos_vlibc_threads/main.v')
 	for optimized in [false, true] {
+		mut jobs := []thread os.Result{}
+		mut programs := []string{}
 		for autofree in [false, true] {
 			program := os.join_path(work, 'threads-${optimized}-${autofree}')
+			programs << program
 			mut command := [@VEXE, '-no-retry-compilation', '-cc', 'clang', '-gc', 'none',
 				'-freestanding', '-d', 'vlibc', '-enable-globals']
 			if optimized { command << '-prod' }
 			if autofree { command << '-autofree' }
 			command << ['-o', program, source]
-			built := os.exec(command)
+			jobs << spawn os.exec(command)
+		}
+		results := jobs.wait()
+		for i, built in results {
+			program := programs[i]
 			assert built.exit_code == 0, built.output
 			mut process := os.new_process(program)
 			process.set_redirect_stdio()
