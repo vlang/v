@@ -334,8 +334,10 @@ fn test_render_mysql_in_subquery_with_offset_only() {
 	mut outer := new_sql_query('items')
 	outer.items = [SqlSelectItem{ field: 'title' }]
 	outer.where = sql_in_query('id', &inner)
-	sql, _ := render_sql_query(.mysql, '`', false, '?', 1, outer)
-	assert sql == 'SELECT `title` FROM `items` WHERE `id` IN (SELECT * FROM (SELECT `id` FROM `items` OFFSET ?) AS `v_orm_in_subquery`)', sql
+	sql, params := render_sql_query(.mysql, '`', false, '?', 1, outer)
+	assert sql == 'SELECT `title` FROM `items` WHERE `id` IN (SELECT * FROM (SELECT `id` FROM `items` LIMIT 18446744073709551615 OFFSET ?) AS `v_orm_in_subquery`)', sql
+	assert params.len == 1
+	assert (params[0] as int) == 2
 }
 
 fn test_apply_tenant_filter_to_plan() {

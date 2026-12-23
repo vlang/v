@@ -83,15 +83,31 @@ fn test_include_and_then_include_paths() {
 	assert q.include_paths.len == 0
 	assert q.last_include_path.len == 0
 
-	q.then_include('child') or {
+	if _ := q.then_include('child') {
+		assert false, 'the call must fail'
+	} else {
 		assert err.msg() == 'then_include: call `include` before `then_include`'
 	}
-	q.include('') or { assert err.msg() == 'include: expected a direct relationship name' }
-	q.include('a.b') or { assert err.msg() == 'include: expected a direct relationship name' }
-	q.include('missing') or {
+	if _ := q.include('') {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg() == 'include: expected a direct relationship name'
+	}
+	if _ := q.include('a.b') {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg() == 'include: expected a direct relationship name'
+	}
+	if _ := q.include('missing') {
+		assert false, 'the call must fail'
+	} else {
 		assert err.msg().contains('does not exist on `qbparent`')
 	}
-	q.include('name') or { assert err.msg().contains('is not a `@[fkey]` relationship') }
+	if _ := q.include('name') {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains('is not a `@[fkey]` relationship')
+	}
 	q.include('children')!
 	assert q.include_paths[0] == ['children']
 }
@@ -102,20 +118,34 @@ fn test_limit_offset_select_order_and_distinct() {
 	q.limit(2)!
 	assert q.config.has_limit
 	assert q.data.data == [Primitive(2)]
-	q.limit(0) or { assert err.msg().contains('positive integer') }
+	if _ := q.limit(0) {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains('positive integer')
+	}
 	q.offset(0)!
 	assert q.config.has_offset
-	q.offset(-1) or { assert err.msg().contains('integer > 0') }
+	if _ := q.offset(-1) {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains('integer > 0')
+	}
 	q.select('id')!
 	assert q.config.fields == ['id']
-	q.select('missing') or {
+	if _ := q.select('missing') {
+		assert false, 'the call must fail'
+	} else {
 		assert err.msg().contains("has no field's name: `missing`")
 	}
 	q.order(.desc, 'id')!
 	assert q.config.has_order
 	assert q.config.order == 'id'
 	assert q.config.order_type == .desc
-	q.order(.asc, 'missing') or { assert err.msg().contains("has no field's name") }
+	if _ := q.order(.asc, 'missing') {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains("has no field's name")
+	}
 	q.distinct()!
 	assert q.config.has_distinct
 }
@@ -126,11 +156,31 @@ fn test_set_validation_and_data() {
 	q.set('parent_name = ?', 'x')!
 	assert q.data.fields == ['parent_name']
 	assert q.data.data == [Primitive('x')]
-	q.set('') or { assert err.msg().contains('empty `set`') }
-	q.set('parent_name = ?') or { assert err.msg().contains('requires `1` params but got `0`') }
-	q.set('parent_name = 1') or { assert err.msg().contains('syntax error') }
-	q.set('parent_name') or { assert err.msg().contains('syntax error') }
-	q.set('missing = ?', 1) or { assert err.msg().contains("has no field's name") }
+	if _ := q.set('') {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains('empty `set`')
+	}
+	if _ := q.set('parent_name = ?') {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains('requires `1` params but got `0`')
+	}
+	if _ := q.set('parent_name = 1') {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains('syntax error')
+	}
+	if _ := q.set('parent_name') {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains('syntax error')
+	}
+	if _ := q.set('missing = ?', 1) {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains("has no field's name")
+	}
 }
 
 fn test_where_and_or_where_accumulate() {
@@ -142,7 +192,11 @@ fn test_where_and_or_where_accumulate() {
 	q.or_where('id = ?', 2)!
 	assert q.where.fields == ['id', 'id']
 	assert q.where.is_and == [false]
-	q.where('missing = ?', 1) or { assert err.msg().contains("has no field's name") }
+	if _ := q.where('missing = ?', 1) {
+		assert false, 'the call must fail'
+	} else {
+		assert err.msg().contains("has no field's name")
+	}
 }
 
 fn test_reset_clears_state_but_keeps_table() {
@@ -176,19 +230,29 @@ fn test_aggregate_config_and_aggregate_values() {
 	avg := q.build_aggregate_config(.avg, 'id')!
 	assert avg.types == [type_idx['f64']]
 
-	q.build_aggregate_config(.sum, 'parent_name') or {
+	if _ := q.build_aggregate_config(.sum, 'parent_name') {
+		assert false, 'the call must fail'
+	} else {
 		assert err.msg().contains('`sum` requires a numeric field')
 	}
-	q.build_aggregate_config(.avg, 'parent_name') or {
+	if _ := q.build_aggregate_config(.avg, 'parent_name') {
+		assert false, 'the call must fail'
+	} else {
 		assert err.msg().contains('`avg` requires a numeric field')
 	}
-	q.build_aggregate_config(.min, 'missing') or {
+	if _ := q.build_aggregate_config(.min, 'missing') {
+		assert false, 'the call must fail'
+	} else {
 		assert err.msg().contains("has no field's name")
 	}
-	q.build_aggregate_config(.min, 'children') or {
+	if _ := q.build_aggregate_config(.min, 'children') {
+		assert false, 'the call must fail'
+	} else {
 		assert err.msg().contains('`min` requires a numeric, string, or time.Time field')
 	}
-	q.build_aggregate_config(.max, 'children') or {
+	if _ := q.build_aggregate_config(.max, 'children') {
+		assert false, 'the call must fail'
+	} else {
 		assert err.msg().contains('`max` requires a numeric, string, or time.Time field')
 	}
 

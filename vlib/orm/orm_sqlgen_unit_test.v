@@ -536,12 +536,26 @@ fn test_orm_table_gen_unique_default_length_and_comments() {
 	mysql := orm_table_gen(.mysql, table, '`', false, 64, fields, sqlgen_test_sql_from_v,
 		false)!
 	assert mysql.contains('UNIQUE(`email`(64))'), mysql
-	assert mysql.contains("COMMENT 'owner\\'s email'"), mysql
-	assert mysql.ends_with(') COMMENT = \'user \\"accounts\\"\';'), mysql
+	assert mysql.contains("COMMENT 'owner''s email'"), mysql
+	assert mysql.ends_with(') COMMENT = \'user "accounts"\';'), mysql
 
 	pg := orm_table_gen(.pg, table, '"', false, 64, fields, sqlgen_test_sql_from_v, false)!
-	assert pg.contains('\nCOMMENT ON TABLE "users" IS \'user \\"accounts\\"\';'), pg
-	assert pg.contains('\nCOMMENT ON COLUMN "users"."email" IS \'owner\\\'s email\';'), pg
+	assert pg.contains('\nCOMMENT ON TABLE "users" IS \'user "accounts"\';'), pg
+	assert pg.contains('\nCOMMENT ON COLUMN "users"."email" IS \'owner\'\'s email\';'), pg
+
+	quoted := new_table('users', [
+		VAttribute{
+			name:    'comment'
+			has_arg: true
+			arg:     "the owner's accounts"
+			kind:    .string
+		},
+	])
+	quoted_mysql := orm_table_gen(.mysql, quoted, '`', false, 64, fields, sqlgen_test_sql_from_v,
+		false)!
+	assert quoted_mysql.ends_with(") COMMENT = 'the owner''s accounts';"), quoted_mysql
+	quoted_pg := orm_table_gen(.pg, quoted, '"', false, 64, fields, sqlgen_test_sql_from_v, false)!
+	assert quoted_pg.contains('\nCOMMENT ON TABLE "users" IS \'the owner\'\'s accounts\';'), quoted_pg
 }
 
 fn test_orm_table_gen_default_literals() {

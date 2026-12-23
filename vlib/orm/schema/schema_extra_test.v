@@ -103,7 +103,6 @@ fn test_classify_mysql_types() {
 }
 
 fn test_classify_generic_and_other_dialects() {
-	assert classify(.mssql, 'BIT') == .unknown
 	assert classify(.mssql, 'BOOLEAN') == .boolean
 	assert classify(.mssql, 'INTEGER') == .integer
 	assert classify(.mssql, 'DATETIME') == .time

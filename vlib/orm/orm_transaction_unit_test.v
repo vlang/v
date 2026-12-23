@@ -300,17 +300,25 @@ fn test_savepoint_becomes_inactive_with_parent() {
 fn test_uninitialized_tx_and_savepoint() {
 	mut tx := Tx{}
 	assert !tx.is_active()
+	mut commit_failed := false
 	tx.commit() or {
+		commit_failed = true
 		assert err.msg() == 'transaction is not initialized'
 	}
-	tx.savepoint() or {
+	assert commit_failed
+	if _ := tx.savepoint() {
+		assert false, 'an uninitialized transaction must not create savepoints'
+	} else {
 		assert err.msg() == 'transaction is not initialized'
 	}
 	assert tx.last_id() == 0
 	mut sp := Savepoint{}
+	mut release_failed := false
 	sp.release() or {
+		release_failed = true
 		assert err.msg() == 'savepoint is not initialized'
 	}
+	assert release_failed
 }
 
 fn test_tx_forwards_connection_methods() {
