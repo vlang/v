@@ -11,11 +11,12 @@ import v.flat
 
 // OpaqueField is the declared type of a field read from an unmodeled value.
 struct OpaqueField {
-	typ       Scalar
-	type_name string
-	enum_name string
-	pointer   bool
-	pointee   string
+	typ        Scalar
+	alias_name string
+	type_name  string
+	enum_name  string
+	pointer    bool
+	pointee    string
 }
 
 // opaque_operand returns the unmodeled value that `id` names: a local, a
@@ -45,6 +46,19 @@ fn (g &Generator) opaque_operand(id flat.NodeId, state State) ?Value {
 	return none
 }
 
+// field_alias names the type alias that a scalar field was declared with, such
+// as `time.Duration`, whose methods it has.
+fn (g &Generator) field_alias(record string, name string) string {
+	id := g.struct_nodes[record] or { return '' }
+	for field_id in g.a.children_of(g.a.node(id)) {
+		field := g.a.node(field_id)
+		if field.kind == .field_decl && field.value == name {
+			return g.alias_key(field, field.typ_text())
+		}
+	}
+	return ''
+}
+
 // opaque_field returns the declared type of field `name` of the struct type
 // of the unmodeled value `owner`. Integer, Boolean and float fields are
 // modeled; enums and every other type stay opaque.
@@ -59,8 +73,9 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 				// An enum value read from memory can be any value of its backing
 				// type; matches over it already allow values outside the members.
 				return OpaqueField{
-					typ:       field.typ
-					enum_name: field.enum_name
+					typ:        field.typ
+					alias_name: g.field_alias(key, name)
+					enum_name:  field.enum_name
 				}
 			}
 			if field.typ == .text {
@@ -131,7 +146,8 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 		typ := g.scalar(field, text) or { return opaque }
 		if typ.is_integer() || typ == .boolean || typ.is_float() || typ == .text {
 			return OpaqueField{
-				typ: typ
+				typ:        typ
+				alias_name: g.alias_key(field, text)
 			}
 		}
 		return opaque
@@ -195,6 +211,10 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 		return length
 	}
 	field := g.opaque_field(owner, node.value) or {
+		if !g.in_contract && g.constant_stack.len == 0 {
+			// A field of a type that is not known here, as below `x is T`.
+			return Value{ typ: .opaque }
+		}
 		return g.failure(node, 'field `${node.value}` of an unmodeled value has a type outside the verification model')
 	}
 	if field.typ == .text {
@@ -215,7 +235,8 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 	if cached := g.snapshots[key] { return cached }
 	value := Value{
 		...g.fresh_scalar(g.source_text(node), field.typ)
-		enum_name: field.enum_name
+		enum_name:  field.enum_name
+		alias_name: field.alias_name
 	}
 	if root := g.cache_root(g.a.child(node, 0)) {
 		g.snapshot_root(root, state)
@@ -747,9 +768,15 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 			return g.failure(init, 'unsupported struct literal field')
 		}
 		g.forget_value(g.a.child(init, 0), mut state)!
-		if active { marks << g.order_mark(true, state) }
+		if active {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 	}
-	if active { g.check_operand_order(children, marks, state)! }
+	if active {
+		g.join_operands(marks, mut state)
+		g.check_operand_order(children, marks, state)!
+	}
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	return Value{
 		typ:       .opaque
@@ -1056,7 +1083,12 @@ fn (mut g Generator) global_read(node &flat.Node, name string) ?Value {
 	if id == flat.empty_node { return none }
 	decl := g.a.node(id)
 	text := decl.typ_text()
-	if text == '' { return none }
+	if text == '' {
+		return Value{
+			typ:       .opaque
+			type_name: g.initializer_type(module_name, decl)
+		}
+	}
 	if text == 'string' { return g.fresh_text(name) }
 	if text in snapshot_element_names {
 		typ := g.scalar(decl, text) or { return none }
@@ -1068,6 +1100,20 @@ fn (mut g Generator) global_read(node &flat.Node, name string) ?Value {
 	}
 }
 
+// initializer_type names the type of a global declared as `x = Foo{}` or
+// `x = &Foo{}`; it is empty for other initializers.
+fn (g &Generator) initializer_type(module_name string, decl &flat.Node) string {
+	if decl.children_count == 0 || int(g.a.child(decl, 0)) < 0 { return '' }
+	mut value := g.a.child_node(decl, 0)
+	mut prefix := ''
+	if value.kind == .prefix && value.op == .amp && value.children_count == 1 {
+		prefix = '&'
+		value = g.a.child_node(value, 0)
+	}
+	if value.kind != .struct_init { return '' }
+	return g.type_name_in(module_name, prefix + value.value_text())
+}
+
 // global_kind reports how a `__global` named at `node` reads: '' when it is no
 // global with a declared type, 'opaque' when its type is not modeled.
 fn (g &Generator) global_kind(node &flat.Node, name string) string {
@@ -1075,7 +1121,7 @@ fn (g &Generator) global_kind(node &flat.Node, name string) string {
 	id := g.global_decls[g.modules[file]][name] or { return '' }
 	if id == flat.empty_node { return '' }
 	text := g.a.node(id).typ_text()
-	if text == '' { return '' }
+	if text == '' { return 'opaque' }
 	if text == 'string' || text in snapshot_element_names { return 'modeled' }
 	return 'opaque'
 }
@@ -1111,6 +1157,22 @@ fn (g &Generator) writes_unmodeled_memory(lhs flat.NodeId, state State) bool {
 // forgotten. The memory can alias anything exposed to unseen code, so the
 // write acts like an unseen call.
 fn (mut g Generator) unmodeled_write(node &flat.Node, mut state State) ! {
+	g.check_unmodeled_target(node)!
+	g.check_local_effect(node)!
+	g.forget_value(g.a.child(node, 1), mut state)!
+	g.written_value = g.order_mark(g.can_change(g.a.child(node, 1)), state)
+	g.unseen_effect(node, true, mut state)!
+}
+
+// is_global_target reports whether an assignment target is a V or C global, or
+// a field of one. Every read of a global gives a fresh value.
+fn (g &Generator) is_global_target(id flat.NodeId, state State) bool {
+	return g.is_c_global(id, state) || g.is_global_address(id, state)
+}
+
+// check_unmodeled_target rejects a write to a field whose value V or a struct
+// invariant constrains, matched by the name of the field.
+fn (g &Generator) check_unmodeled_target(node &flat.Node) ! {
 	// A write to a field that an invariant can constrain would not be checked.
 	target := g.a.child_node(node, 0)
 	if target.kind == .selector {
@@ -1120,11 +1182,56 @@ fn (mut g Generator) unmodeled_write(node &flat.Node, mut state State) ! {
 					&& g.a.node(it).value == target.value) {
 				return g.failure(node, 'a write to an unmodeled struct can break an invariant of `${record}`')
 			}
+			// V checks the range of `p.percent = x`, which has no goal here.
+			for id in g.a.children_of(g.a.node(decl_id)) {
+				field := g.a.node(id)
+				if field.kind != .field_decl || field.value != target.value { continue }
+				file, _ := g.node_source(field)
+				if g.checked_type(g.modules[file], field.typ_text(), false) {
+					return g.failure(node, 'writes to unmodeled range-typed fields are unsupported')
+				}
+			}
 		}
 	}
+}
+
+// unmodeled_update translates `p.n += x`, `p.items[i] |= x` or `p.n++` for
+// memory outside the model. The old value is any value of the field's type.
+fn (mut g Generator) unmodeled_update(node &flat.Node, mut state State) ! {
+	g.check_unmodeled_target(node)!
 	g.check_local_effect(node)!
-	g.forget_value(g.a.child(node, 1), mut state)!
-	g.written_value = g.order_mark(g.can_change(g.a.child(node, 1)), state)
+	target := g.a.child(node, 0)
+	mut old := g.expression(target, mut state)!
+	if node.kind == .postfix {
+		if !old.typ.is_integer() {
+			return g.failure(node, 'increment requires an integer')
+		}
+		one := Value{
+			term: '(_ bv1 ${g.width(old.typ)})'
+			typ:  old.typ
+		}
+		g.binary(node, if node.op == .inc { flat.Op.plus } else { flat.Op.minus }, old, one, mut
+			state)!
+	} else {
+		value_id := g.a.child(node, 1)
+		active := g.can_change(value_id)
+		mark := g.order_mark(active, state)
+		value := g.expression(value_id, mut state)!
+		if old.typ == .opaque {
+			// The element can be read and written after the value ran.
+			if active { g.check_order(target, g.effects_since(mark, state), state)! }
+			// Only bitwise updates of a value of unknown width have no checks.
+			if node.op !in [.pipe_assign, .amp_assign, .xor_assign]
+				|| (value.typ != .opaque && !value.typ.is_integer()) {
+				return g.failure(node, 'compound assignments to a value of an unknown type are unsupported')
+			}
+		} else {
+			if active {
+				old = g.settle_operand(target, old, g.effects_since(mark, state), state)!
+			}
+			g.assignment_result(node, old, value, mut state)!
+		}
+	}
 	g.unseen_effect(node, true, mut state)!
 }
 

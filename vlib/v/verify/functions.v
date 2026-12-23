@@ -238,13 +238,21 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 	if return_bindings.len == 0 && result_name.starts_with('(') && result_name.ends_with(')') {
 		// Unnamed slots are numbered. Contracts cannot name them.
 		for i, part in result_name[1..result_name.len - 1].split(',') {
-			typ := g.scalar(node, part.trim_space())!
+			typ := g.scalar(node, part.trim_space()) or { Scalar.opaque }
 			if typ != .boolean && !typ.is_integer() && !typ.is_float() {
-				return g.failure(node, 'multiple returns require bool, integer or float slots')
+				// The values are checked when they are returned; callers know
+				// nothing about them.
+				return_bindings = []
+				break
 			}
 			return_bindings << ReturnBinding{ name: i.str(), typ: typ }
 		}
-		if return_bindings.len < 2 { return g.failure(node, 'unsupported multiple return type') }
+		if return_bindings.len < 2 {
+			return_bindings = []
+			if ensures.len > 0 {
+				return g.failure(node, 'postconditions cannot name unmodeled results')
+			}
+		}
 	}
 	mode := if result_name.starts_with('?') || result_name.starts_with('!') {
 		result_name[..1]
@@ -271,7 +279,9 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 		} else {
 			Scalar.opaque
 		}
-	} else if mode == '' && !result_name.starts_with('(') {
+	} else if mode == '' && result_name.starts_with('(') {
+		Scalar.opaque
+	} else if mode == '' {
 		// A result of an unmodeled type is opaque: only opaque values, such as
 		// abstract call results, can be returned, and callers cannot read it.
 		g.scalar(node, result_name) or { Scalar.opaque }
@@ -737,13 +747,15 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
-	if target in g.abstract_targets || (target !in g.functions && target !in g.override_groups
+	if target in g.abstract_targets || (target in g.functions && !worker && concrete == .void
+		&& !g.arguments_fit(g.functions[target], argument_ids, state) && g.can_abstract(target)
+		&& !g.has_checked_parameter(g.functions[target])) || (target !in g.functions && target !in g.override_groups
 		&& g.can_abstract(target)) || (target in g.functions && !named && !worker
 		&& concrete == .void && g.can_abstract(target)
 		&& (g.has_element_address_argument(g.functions[target], argument_ids)
 			|| g.has_opaque_reference_argument(g.functions[target], argument_ids, state))
 		&& !g.has_checked_parameter(g.functions[target])) || (named && target in g.functions
-		&& g.functions[target].return_mode != '' && g.functions[target].return_bindings.len == 0
+		&& g.functions[target].return_bindings.len == 0
 		&& g.can_abstract(target) && !g.has_checked_parameter(g.functions[target])) {
 		// A skipped template is called through its generic signature, even
 		// with a scalar type argument.
@@ -829,7 +841,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	active := argument_ids.len > 1 && argument_ids.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
 	for index, parameter in function.parameters {
-		if active && index > 0 { marks << g.order_mark(true, state) }
+		if active && index > 0 {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 		if parameter.is_mut {
 			name, value := g.mut_argument(node, parameter, argument_ids[index], state)!
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
@@ -893,6 +908,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if active {
 		// C compilers evaluate arguments in either direction.
 		marks << g.order_mark(true, state)
+		g.join_operands(marks, mut state)
 		for changer in 0 .. argument_ids.len {
 			effects := g.order_effects(marks[changer], marks[changer + 1])
 			if effects.changed.len == 0 && !effects.memory { continue }
@@ -1229,6 +1245,23 @@ fn (g &Generator) is_builtin_panic(call &flat.Node, local bool) bool {
 	}
 	callee := g.a.child_node(call, 0)
 	return callee.kind == .ident && callee.value == 'panic' && callee.children_count == 0
+}
+
+// arguments_fit reports whether the `mut` and reference arguments of a call
+// name locals of exactly the parameters' types, as a call of a checked function
+// needs. Other calls only use the signature.
+fn (g &Generator) arguments_fit(function Function, argument_ids []flat.NodeId, state State) bool {
+	if argument_ids.len != function.parameters.len { return true }
+	for index, parameter in function.parameters {
+		argument := g.a.node(argument_ids[index])
+		if parameter.is_mut {
+			g.mut_argument(argument, parameter, argument_ids[index], state) or { return false }
+		} else if parameter.typ == .reference && argument.kind == .ident {
+			binding := state.bindings[argument.value] or { return true }
+			if binding.value.typ == .opaque { return false }
+		}
+	}
+	return true
 }
 
 // scalar_argument returns an unmodeled argument of a scalar parameter, such as

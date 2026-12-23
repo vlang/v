@@ -133,9 +133,10 @@ as `lo, hi = minmax(a, b)`. Returning a multi-value branch expression is not yet
 `a, b := x, y` and `a, b = b, a` evaluate every value before storing any, as V does, for
 scalar, string and struct locals.
 
-Unnamed multiple returns such as `(u64, u64)` are verified too, and their slots may also
-be `f32` or `f64`. Contracts cannot name these slots, so a caller learns nothing about
-the returned values beyond their types.
+Unnamed multiple returns such as `(u64, u64)` are verified too, and their slots may also be
+`f32` or `f64`. Contracts cannot name these slots, so a caller learns nothing about the
+returned values beyond their types. When a slot has another type, as in `(string, int)`, the
+returned values are checked and callers know nothing about them.
 
 The third clause is necessary to specify a maximum: merely returning a value at least as large
 as both inputs would also allow always returning the largest `u32`.
@@ -473,6 +474,8 @@ index is checked against the length after the call. C leaves the order of other 
 in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
 call and another one after it. Such an operand has an unknown value when a call in another
 operand can change it, and the function is skipped when the operand has checks of its own.
+Nothing that one operand establishes, such as the postcondition `n != 0` of `needs(n)`, is used to
+check another one, as in `needs(n) + 10 / n`.
 The same holds for a struct literal that lists its fields in another order than their
 declaration.
 
@@ -486,8 +489,12 @@ A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds ar
 negative, in order and at most the length, and reads the same bytes.
 
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-It skips mutable names for one array, array slices, string byte writes, and sequence
-mutation inside value branches. Allocation and capacity management are outside the proof.
+It skips mutable names for one array, string byte writes, and sequence mutation inside value
+branches.
+
+A slice `a[i..j]` checks its bounds and shares the buffer of `a`: its length is exact, its
+elements are unknown, and it needs an immutable name. `x in values` of an array is an unknown
+result. Allocation and capacity management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build
@@ -689,8 +696,9 @@ string of unknown bytes that runs no V code.
 A value can also become opaque: a cast to a pointer or another unmodeled type, such as
 `voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.
 The value is checked first; a map or handle cannot become opaque. A local that it points to,
-or an array that shares its buffer, escapes. Any other read or write of an opaque value skips
-the function.
+or an array that shares its buffer, escapes. An opaque local or
+field can be named, copied, compared, returned and passed on. Where V needs a number or a `bool`,
+it is an unknown value of that type.
 
 A function whose result type is outside the subset is checked too. Its return expressions are
 evaluated with their obligations and must produce an opaque value, such as the result of an
@@ -825,31 +833,31 @@ and the callee's view of each target is written back; when it returns an array, 
 an opaque value it is not expanded and the targets get fresh values. Passing one local by
 reference twice is skipped.
 
-An array literal of strings or other opaque values has a known length; its elements are
-checked and forgotten, and string elements read back as fresh strings. `&Foo{...}` is an opaque
-value of type `Foo`. A write to a field or element of an opaque value, such as `p.next = q`,
-checks the value and runs like an abstract call, since that memory can alias any exposed
-local; an element write is checked against the array's length, and a compound assignment
-such as `p.x += 1` is skipped. A comparison with a C constant such as `ch == C.EOF` is unknown,
-since C compares in the constant's own type. A constant of an imported module, as
+An array literal of strings or other opaque values has a known length; its elements are checked
+and forgotten, and string elements read back as fresh strings. `&Foo{...}` is an opaque value
+of type `Foo`. A write to a field or element of an opaque value, such as `p.next = q`, checks
+the value and runs like an abstract call, since that memory can alias any exposed local; an
+element write is checked against the array's length, and an update such as `p.x += 1` or
+`p.x++` starts from an unknown value, so it can overflow. Writes to range-typed fields and
+elements of opaque values are skipped. A comparison with a C constant such as `ch == C.EOF` is
+unknown, since C compares in the constant's own type. A constant of an imported module, as
 `time.second`, is evaluated from its initializer in its own module. The pseudo variables `@FN`,
 `@METHOD`, `@MOD`, `@STRUCT`, `@FILE`, `@LINE`, `@COLUMN`, `@FILE_LINE`, `@LOCATION` and `@DIR`
-are strings of unknown bytes.
-A read of a `__global` with a declared type is a fresh value each time, since any thread or
-call can change it. A method with a `mut` receiver on an unmodeled global, as
-`default_rng.u32()`, is an abstract call that can write any memory the caller exposed. A C
-global or macro such as `C.stdout` is an opaque value, and a cast such as `int(C.EOF)` is a
-fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fresh `u32`, and an
-opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
-`a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array
-fresh elements of the same length, and `a.sorted()` and `a.reverse()` return such an array; a
-comparison that can call code runs like an abstract call, and a `sort_with_compare` comparator
-must be a named function. For elements of a builtin type, `a.contains(x)` is a fresh Boolean,
-and `a.index(x)` and `a.last_index(x)` are -1 or an unknown index inside the array.
-`a.join(sep)`, `a.join_lines()`, `[]u8.bytestr()`, `[]u8.hex()` and `[]rune.string()` return new
-strings, which share no memory with a mutable array.
-An enum shorthand argument such as `.not_found` takes the enum of the parameter, and
-`x in [a, b]` compares `x` with each element.
+are strings of unknown bytes. A read of a `__global` with a declared type is a fresh value each
+time, since any thread or call can change it. A method with a `mut` receiver on an unmodeled
+global, as `default_rng.u32()`, is an abstract call that can write any memory the caller
+exposed. A C global or macro such as `C.stdout` is an opaque value, and a cast such as
+`int(C.EOF)` is a fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a
+fresh `u32`, and an opaque parameter of a checked callee accepts any value, such as `none`,
+after checking it. `a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a
+mutable local array fresh elements of the same length, and `a.sorted()` and `a.reverse()`
+return such an array; a comparison that can call code runs like an abstract call, and a
+`sort_with_compare` comparator must be a named function. For elements of a builtin type,
+`a.contains(x)` is a fresh Boolean, and `a.index(x)` and `a.last_index(x)` are -1 or an unknown
+index inside the array. `a.join(sep)`, `a.join_lines()`, `[]u8.bytestr()`, `[]u8.hex()` and
+`[]rune.string()` return new strings, which share no memory with a mutable array. An enum
+shorthand argument such as `.not_found` takes the enum of the parameter, and `x in [a, b]`
+compares `x` with each element.
 
 A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
 resolves by the value's declared type and is an abstract call. `v verify` reads the

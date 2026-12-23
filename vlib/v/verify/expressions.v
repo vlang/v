@@ -20,8 +20,12 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return g.fresh_text(node.value)
 			}
 			if binding := state.bindings[node.value] {
-				if binding.value.typ == .opaque {
+				if binding.value.typ == .opaque && (g.in_contract || g.constant_stack.len > 0) {
 					return g.failure(node, '`${node.value}` has a type outside the verification model')
+				}
+				if binding.value.typ == .opaque && g.smart_cast_roots[node.value] {
+					// Where `x is T` holds, `x` has another type.
+					return Value{ typ: .opaque }
 				}
 				return binding.value
 			}
@@ -177,6 +181,17 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				// `C.O_RDWR | C.O_CREAT` is a value of a type that only C knows.
 				return Value{ typ: .opaque }
 			}
+			if node.op in [.pipe, .amp, .xor]
+				&& g.is_c_flags(g.a.child(node, 0), state) != g.is_c_flags(g.a.child(node, 1), state) {
+				// `flags | C.O_CLOEXEC`
+				flags := g.a.child(node, 0)
+				other := if g.is_c_flags(flags, state) { g.a.child(node, 1) } else { flags }
+				value := g.expression(other, mut state)!
+				if !value.typ.is_integer() && value.typ != .opaque {
+					return g.failure(node, 'C flags combine with integers')
+				}
+				return Value{ typ: .opaque }
+			}
 			pointer := g.pointer_infix(node, mut state)!
 			if pointer.typ != .void { return pointer }
 			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
@@ -194,12 +209,14 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				start := g.order_mark(active, state)
 				mut left := g.size_or_value(left_id, mut state)!
 				middle := g.order_mark(active, state)
+				if active { state.path = start.path }
 				mut right := if right_node.kind == .enum_val {
 					g.enum_member(right_node, left.enum_name)!
 				} else {
 					g.size_or_value(right_id, mut state)!
 				}
 				if active {
+					state.path = g.path_and(middle.path, state.path)
 					left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
 					right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
 				}
@@ -224,8 +241,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return result
 			}
 			middle := g.order_mark(active, state)
+			if active { state.path = start.path }
 			mut right := g.expression(right_id, mut state)!
 			if active {
+				state.path = g.path_and(middle.path, state.path)
 				left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
 				right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
 			}
@@ -273,6 +292,15 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return Value{
 					typ:       .opaque
 					type_name: g.source_text(node)
+				}
+			}
+			if !g.in_contract && g.constant_stack.len == 0 {
+				if value := g.forwarded_opaque(id, state) {
+					return if g.smart_cast_roots[g.address_root(id) or { '' }] {
+						Value{ typ: .opaque }
+					} else {
+						value
+					}
 				}
 			}
 			return g.selector(node, mut state)
@@ -515,6 +543,10 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 				pointer:   left.pointer
 				pointee:   left.pointee
 			}
+		}
+		if op == .minus && left.pointer && is_plain_pointer(left) && is_plain_pointer(right) {
+			// The distance of two pointers.
+			return Value{ typ: .opaque }
 		}
 		if op in [.eq, .ne, .lt, .le, .gt, .ge] && right.typ == .opaque {
 			// Two pointers to scalars compare to an unknown result. Other

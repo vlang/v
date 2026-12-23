@@ -196,6 +196,9 @@ mut:
 	inferred_calls map[string]bool
 	// Counts the writes and calls translated so far.
 	memory_writes int
+	// What evaluating the receiver of the current method call established; its
+	// arguments are checked without it.
+	receiver_path string
 	// The state after the value of the last unmodeled write was evaluated.
 	written_value OrderMark
 	// The outer `err` of each failure handler being translated.
@@ -618,6 +621,11 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 					return g.failure(node, 'void function cannot return a value')
 				}
 			} else {
+				if g.returns_several() {
+					g.return_several(node, mut state)!
+					state.path = 'false'
+					return
+				}
 				if node.children_count != 1 {
 					return g.failure(node, 'return requires one value')
 				}
@@ -723,11 +731,27 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		return g.failure(node, 'only single-variable assignments are supported')
 	}
 	lhs := g.a.child_node(node, 0)
+	if node.kind != .decl_assign && g.is_global_target(g.a.child(node, 0), state) {
+		if lhs.kind == .ident {
+			file, _ := g.node_source(lhs)
+			declaration := g.a.node(g.global_decls[g.modules[file]][lhs.value])
+			if g.checked_type(g.modules[file], declaration.typ_text(), true) {
+				return g.failure(node, 'writes to a global of a checked type are unsupported')
+			}
+		}
+		if node.op == .assign {
+			g.unmodeled_write(node, mut state)!
+		} else {
+			g.unmodeled_update(node, mut state)!
+		}
+		return
+	}
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
 		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
 			// `p.x += 1` would also need the arithmetic checks of the update.
 			if node.op != .assign {
-				return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+				g.unmodeled_update(node, mut state)!
+				return
 			}
 			g.unmodeled_write(node, mut state)!
 			return
