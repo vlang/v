@@ -434,21 +434,25 @@ fn test_macos_to_linux_keeps_boehm_without_an_explicit_architecture() {
 		}
 		os.rmdir_all(dir) or {}
 	}
-	for flags in [[]string{}, ['-gc', 'boehm']] {
-		mut args := [vexe]
-		args << flags
-		args << ['-os', 'linux', '-o', os.join_path(dir, 'out'), src]
-		result := os.exec(args)
+	mut jobs := []thread os.Result{}
+	for i, flags in [[]string{}, ['-gc', 'boehm']] {
+		out := os.join_path(dir, 'out_${i}')
+		jobs << spawn os.exec([vexe, ...flags, '-os', 'linux', '-o', out, src])
+	}
+	results := jobs.wait()
+	for result in results {
 		assert result.output.contains('sysroot'), result.output
 		assert !result.output.contains('cannot keep the Boehm GC'), result.output
 		assert !result.output.contains('without a garbage collector'), result.output
 	}
 	// The bundled collector is selected for the implicit amd64 target. C source without an
 	// explicit mode still has no collector.
-	explicit := cross_generate_with('-os linux -gc boehm', 'gc_linux', runtime_program)
-	assert explicit.contains('\n#define CUSTOM_DEFINE_use_bundled_libgc\n')
-	implicit := cross_generate_with('-os linux', 'gc_linux_default', runtime_program)
-	assert !implicit.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n')
+	snapshots := cross_generate_variants('gc_linux', runtime_program, [
+		'-os linux -gc boehm',
+		'-os linux',
+	])
+	assert snapshots[0].contains('\n#define CUSTOM_DEFINE_use_bundled_libgc\n')
+	assert !snapshots[1].contains('\n#define CUSTOM_DEFINE_gcboehm_full\n')
 }
 
 fn test_cross_output_keeps_a_target_only_first_existing_link_input() {
