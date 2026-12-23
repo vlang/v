@@ -746,10 +746,11 @@ fn test_cross_windows_snapshot_is_c_compiler_independent() {
 	// tcc is the one CI uses first. So `-cc` must not change which headers the
 	// snapshot includes - only the C preprocessor may. See #29146, where
 	// `if g.ccompiler == 'msvc'` made the msvc spelling the only buildable one.
-	mut reference := []string{}
-	for ccompiler in ['msvc', 'gcc', 'clang', 'tcc'] {
-		// Generate one cache-free snapshot per C compiler for the headers and literals.
-		c_code := cross_generate_with('-nocache -cross -os windows -cc ${ccompiler}', 'windows_snapshot_${ccompiler}', 'module main
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_windows_snapshot_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, 'module main
 
 import crypto.rand
 
@@ -760,7 +761,21 @@ fn main() {
 	crypto.rand.read(mut buffer) or {}
 	println(message())
 }
-')
+')!
+	compilers := ['msvc', 'gcc', 'clang', 'tcc']
+	outputs := compilers.map(os.join_path(dir, '${it}.c'))
+	mut jobs := []thread os.Result{}
+	for i, ccompiler in compilers {
+		jobs << spawn os.exec([vexe, '-nocache', '-cross', '-os', 'windows', '-cc', ccompiler,
+			'-o', outputs[i], src])
+	}
+	results := jobs.wait()
+	// Compare in compiler order so MSVC remains the reference.
+	mut reference := []string{}
+	for i, result in results {
+		ccompiler := compilers[i]
+		assert result.exit_code == 0, result.output
+		c_code := os.read_file(outputs[i])!
 		windows_index := c_code.index('#include <windows.h>') or {
 			assert false, '-cc ${ccompiler}: the Windows base header is missing'
 			return
