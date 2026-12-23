@@ -7343,6 +7343,36 @@ fn main() {
 	assert run.output.trim_space().split_into_lines() == ['3', '9'], run.output
 }
 
+// A positional struct field has no name, so its type comes from its index. A
+// scalar array element copied into it does not keep the caller's array alive.
+fn test_autofree_frees_array_element_copied_into_positional_field() {
+	v_bin := ownership_compiler
+	name := 'autofree_positional_field_element_copy'
+	result := run_autofree_check(v_bin, name, "
+struct LikeChar {
+	r    rune
+	wild bool
+}
+
+fn first_char(runes []rune) LikeChar {
+	return LikeChar{runes[0], false}
+}
+
+fn main() {
+	println(first_char('a%b'.runes()).r)
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	body := generated_fn_body(generated, 'int wmain(')
+	assert body.contains('array__free'), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'a', run.output
+}
+
 fn test_autofree_frees_a_clone_projection_temporary() {
 	v_bin := ownership_compiler
 	name := 'autofree_clone_projection_temporary'

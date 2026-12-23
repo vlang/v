@@ -1025,7 +1025,12 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 					return node.value != 'init'
 						|| !tc.ownership_type_reaches_reference(tc.resolve_type(owner), mut seen)
 				}
-				field := tc.struct_field_type_name(tc.resolve_type(owner).source_type_id(), node.value) or {
+				field_name := if node.value != '' {
+					node.value
+				} else {
+					tc.struct_init_positional_field_name(owner, parent) or { return false }
+				}
+				field := tc.struct_field_type_name(tc.resolve_type(owner).source_type_id(), field_name) or {
 					return false
 				}
 				return !tc.ownership_type_reaches_reference(tc.parse_type(field), mut seen)
@@ -1053,6 +1058,22 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 		}
 	}
 	return false
+}
+
+// struct_init_positional_field_name names the field that a positional
+// `field_init` supplies. Positional entries fill the struct's fields in
+// declaration order, so the field index is the number of field entries before it.
+fn (tc &TypeChecker) struct_init_positional_field_name(owner flat.NodeId, field flat.NodeId) ?string {
+	owner_node := tc.a.node(owner)
+	fields := tc.struct_fields_for_init(tc.resolve_type(owner).source_type_id())
+	mut index := 0
+	for i in 0 .. owner_node.children_count {
+		child := tc.a.child(owner_node, i)
+		if child == field { break }
+		if tc.a.node(child).kind == .field_init { index++ }
+	}
+	if index >= fields.len { return none }
+	return fields[index].name
 }
 
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, depth int) bool {
