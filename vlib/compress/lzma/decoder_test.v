@@ -2,12 +2,18 @@ module lzma
 
 import os
 
-const dec_test_names = ['text_default', 'text_lc0_pb0', 'text_lc4_pb4', 'text_lp2_pb1', 'binary_default',
-	'empty', 'one_byte', 'zeros']
+const dec_test_names = ['text.default', 'text.lc0_pb0', 'text.lc4_pb4', 'text.lp2_pb1', 'binary.default',
+	'empty.default', 'one.default', 'zeros.default']
 
 fn dec_test_read(name string) []u8 {
 	path := os.join_path(os.dir(@FILE), 'testdata', name)
 	return os.read_bytes(path) or { panic('cannot read ${path}: ${err}') }
+}
+
+// dec_test_plain returns the expected plaintext shared by all variants of a
+// fixture: the first dot-separated part names the payload.
+fn dec_test_plain(name string) []u8 {
+	return dec_test_read(name.split('.')[0] + '.bin')
 }
 
 fn dec_test_alone_size(data []u8) i64 {
@@ -21,7 +27,7 @@ fn dec_test_alone_size(data []u8) i64 {
 fn test_decode_alone() {
 	for name in dec_test_names {
 		data := dec_test_read(name + '.lzma')
-		expected := dec_test_read(name + '.bin')
+		expected := dec_test_plain(name)
 		props := decode_properties(data[..5])!
 		decoded := decode_lzma1(data[13..], props, dec_test_alone_size(data), default_memlimit)!
 		assert decoded == expected, 'alone case ${name}'
@@ -32,7 +38,7 @@ fn test_decode_raw_end_marker() {
 	for name in dec_test_names {
 		raw := dec_test_read(name + '.raw')
 		props := decode_properties(dec_test_read(name + '.props'))!
-		expected := dec_test_read(name + '.bin')
+		expected := dec_test_plain(name)
 		decoded := decode_lzma1(raw, props, -1, default_memlimit)!
 		assert decoded == expected, 'raw end-marker case ${name}'
 	}
@@ -42,15 +48,15 @@ fn test_decode_raw_expected_size() {
 	for name in dec_test_names {
 		raw := dec_test_read(name + '.raw')
 		props := decode_properties(dec_test_read(name + '.props'))!
-		expected := dec_test_read(name + '.bin')
+		expected := dec_test_plain(name)
 		decoded := decode_lzma1(raw, props, i64(expected.len), default_memlimit)!
 		assert decoded == expected, 'raw sized case ${name}'
 	}
 }
 
 fn test_decode_alone_unknown_size() {
-	data := dec_test_read('alone_unknown.lzma')
-	expected := dec_test_read('alone_unknown.bin')
+	data := dec_test_read('text.unknown_size.lzma')
+	expected := dec_test_read('text.bin')
 	props := decode_properties(data[..5])!
 	assert dec_test_alone_size(data) == -1
 	decoded := decode_lzma1(data[13..], props, -1, default_memlimit)!
@@ -58,15 +64,15 @@ fn test_decode_alone_unknown_size() {
 }
 
 fn test_expected_size_caps_output() {
-	data := dec_test_read('text_default.lzma')
-	expected := dec_test_read('text_default.bin')
+	data := dec_test_read('text.default.lzma')
+	expected := dec_test_read('text.bin')
 	props := decode_properties(data[..5])!
 	decoded := decode_lzma1(data[13..], props, 100, default_memlimit)!
 	assert decoded == expected[..100]
 }
 
 fn test_zero_expected_size() {
-	props := decode_properties(dec_test_read('empty.props'))!
+	props := decode_properties(dec_test_read('empty.default.props'))!
 	decoded := decode_lzma1([]u8{}, props, 0, default_memlimit)!
 	assert decoded.len == 0
 }
@@ -77,9 +83,9 @@ fn test_preset_dict_is_history() {
 }
 
 fn test_reset_keeps_history() {
-	props := decode_properties(dec_test_read('one_byte.props'))!
+	props := decode_properties(dec_test_read('one.default.props'))!
 	mut d := new_lzma1_decoder(props, []u8{}, default_memlimit)!
-	d.decode_chunk(dec_test_read('one_byte.raw'), -1, true)!
+	d.decode_chunk(dec_test_read('one.default.raw'), -1, true)!
 	assert d.output().len == 1
 	d.reset_state()
 	assert d.output().len == 1
@@ -110,8 +116,8 @@ fn test_invalid_properties() {
 }
 
 fn test_truncated_stream_errors() {
-	raw := dec_test_read('text_default.raw')
-	props := decode_properties(dec_test_read('text_default.props'))!
+	raw := dec_test_read('text.default.raw')
+	props := decode_properties(dec_test_read('text.default.props'))!
 	decode_lzma1(raw[..raw.len / 2], props, -1, default_memlimit) or {
 		assert err.msg().contains('invalid lzma stream')
 		return
@@ -140,8 +146,8 @@ fn test_bad_distance_errors() {
 }
 
 fn test_expected_size_too_large_errors() {
-	raw := dec_test_read('one_byte.raw')
-	props := decode_properties(dec_test_read('one_byte.props'))!
+	raw := dec_test_read('one.default.raw')
+	props := decode_properties(dec_test_read('one.default.props'))!
 	decode_lzma1(raw, props, 100, default_memlimit) or {
 		assert err.msg().contains('end marker')
 		return

@@ -8,6 +8,11 @@ fn read_fixture(name string) []u8 {
 	return os.read_bytes(os.join_path(testdata_dir, name)) or { panic(err) }
 }
 
+// plain_of maps a fixture stem (<plain>.<variant>) to its shared plaintext.
+fn plain_of(stem string) string {
+	return stem.split('.')[0] + '.bin'
+}
+
 fn fixture_stems(ext string) []string {
 	mut stems := []string{}
 	for name in os.ls(testdata_dir) or { panic(err) } {
@@ -34,7 +39,7 @@ fn test_alone_fixtures() {
 	assert stems.len >= 9
 	for stem in stems {
 		got := decompress_alone(read_fixture('${stem}.lzma'), default_memlimit)!
-		assert got == read_fixture('${stem}.bin'), stem
+		assert got == read_fixture(plain_of(stem)), stem
 	}
 }
 
@@ -44,48 +49,48 @@ fn test_raw_fixtures() {
 	for stem in stems {
 		props := decode_properties(read_fixture('${stem}.props'))!
 		got := decode_lzma1(read_fixture('${stem}.raw'), props, -1, default_memlimit)!
-		assert got == read_fixture('${stem}.bin'), stem
+		assert got == read_fixture(plain_of(stem)), stem
 	}
 }
 
 fn test_xz_fixtures() {
 	for stem in fixture_stems('.xz') {
-		if stem in ['xz_bcj', 'xz_bad_magic', 'xz_truncated', 'xz_bad_check'] {
+		if stem == 'text.bcj' {
 			continue
 		}
 		got := decode_xz(read_fixture('${stem}.xz'), default_memlimit)!
-		assert got == read_fixture('${stem}.bin'), stem
+		assert got == read_fixture(plain_of(stem)), stem
 	}
 }
 
 fn test_xz_rejects_malformed() {
-	for stem in ['xz_bcj', 'xz_bad_magic', 'xz_truncated', 'xz_bad_check'] {
-		decode_xz(read_fixture('${stem}.xz'), default_memlimit) or { continue }
-		assert false, stem
+	for name in ['text.bcj.xz', 'invalid/bad_magic.xz', 'invalid/truncated.xz', 'invalid/bad_footer.xz'] {
+		decode_xz(read_fixture(name), default_memlimit) or { continue }
+		assert false, name
 	}
 }
 
 fn test_public_auto_detect() {
-	assert decompress(read_fixture('text_default.lzma'))! == read_fixture('text_default.bin')
-	assert decompress(read_fixture('text_default.xz'))! == read_fixture('text_default.bin')
-	assert decompress(read_fixture('alone_unknown.lzma'))! == read_fixture('alone_unknown.bin')
+	assert decompress(read_fixture('text.default.lzma'))! == read_fixture('text.bin')
+	assert decompress(read_fixture('text.default.xz'))! == read_fixture('text.bin')
+	assert decompress(read_fixture('text.unknown_size.lzma'))! == read_fixture('text.bin')
 }
 
 fn test_public_raw_api() {
-	props := decode_properties(read_fixture('text_default.props'))!
-	got := decompress(read_fixture('text_default.raw'),
+	props := decode_properties(read_fixture('text.default.props'))!
+	got := decompress(read_fixture('text.default.raw'),
 		format:        .raw
 		properties:    props
 		expected_size: -1
 	)!
-	assert got == read_fixture('text_default.bin')
+	assert got == read_fixture('text.bin')
 }
 
 fn test_open_reader() {
-	mut r := open(read_fixture('xz_sha256.xz'))
-	assert r.read_all()! == read_fixture('xz_sha256.bin')
+	mut r := open(read_fixture('short_text.sha256.xz'))
+	assert r.read_all()! == read_fixture('short_text.bin')
 	// A finished reader returns the same result again.
-	assert r.read_all()! == read_fixture('xz_sha256.bin')
+	assert r.read_all()! == read_fixture('short_text.bin')
 }
 
 fn test_create_writer() {
@@ -133,7 +138,7 @@ fn test_encoder_raw_roundtrip() {
 }
 
 fn test_memlimit_rejects() {
-	decompress(read_fixture('text_default.xz'), memlimit: 1024) or {
+	decompress(read_fixture('text.default.xz'), memlimit: 1024) or {
 		assert err.msg().contains('memlimit')
 		return
 	}

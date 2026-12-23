@@ -16,84 +16,72 @@ fn xz_expect_decode_error(data []u8, fragment string) {
 
 fn xz_check_fixture(name string) ! {
 	compressed := xz_read_testdata('${name}.xz')!
-	expected := xz_read_testdata('${name}.bin')!
+	expected := xz_read_testdata(name.split('.')[0] + '.bin')!
 	decoded := decode_xz(compressed, default_memlimit)!
 	assert decoded == expected
 }
 
 fn test_xz_text_default() ! {
-	xz_check_fixture('text_default')!
-}
-
-fn test_xz_text_lc0_pb0() ! {
-	xz_check_fixture('text_lc0_pb0')!
-}
-
-fn test_xz_text_lc4_pb4() ! {
-	xz_check_fixture('text_lc4_pb4')!
-}
-
-fn test_xz_text_lp2_pb1() ! {
-	xz_check_fixture('text_lp2_pb1')!
+	xz_check_fixture('text.default')!
 }
 
 fn test_xz_binary_default() ! {
-	xz_check_fixture('binary_default')!
+	xz_check_fixture('binary.default')!
 }
 
 fn test_xz_empty() ! {
-	xz_check_fixture('empty')!
+	xz_check_fixture('empty.default')!
 }
 
 fn test_xz_one_byte() ! {
-	xz_check_fixture('one_byte')!
+	xz_check_fixture('one.default')!
 }
 
 fn test_xz_zeros() ! {
-	xz_check_fixture('zeros')!
+	xz_check_fixture('zeros.default')!
 }
 
 fn test_xz_crc64_check() ! {
-	xz_check_fixture('xz_crc64')!
+	xz_check_fixture('short_text.crc64')!
 }
 
 fn test_xz_sha256_check() ! {
-	xz_check_fixture('xz_sha256')!
+	xz_check_fixture('short_text.sha256')!
 }
 
 fn test_xz_check_none() ! {
-	xz_check_fixture('xz_check_none')!
+	xz_check_fixture('short_text.no_check')!
 }
 
 fn test_xz_concatenated_streams() ! {
-	xz_check_fixture('xz_concat')!
+	xz_check_fixture('concat.streams')!
 }
 
 fn test_xz_rejects_bcj_filter_chain() ! {
-	xz_expect_decode_error(xz_read_testdata('xz_bcj.xz')!, 'filter')
+	xz_expect_decode_error(xz_read_testdata('text.bcj.xz')!, 'filter')
 }
 
 fn test_xz_rejects_bad_magic() ! {
-	xz_expect_decode_error(xz_read_testdata('xz_bad_magic.xz')!, 'magic')
+	xz_expect_decode_error(xz_read_testdata('invalid/bad_magic.xz')!, 'magic')
 }
 
 fn test_xz_rejects_truncated_input() ! {
-	xz_expect_decode_error(xz_read_testdata('xz_truncated.xz')!, 'truncated')
+	xz_expect_decode_error(xz_read_testdata('invalid/truncated.xz')!, 'truncated')
 }
 
 fn test_xz_rejects_corrupted_check() ! {
-	xz_expect_decode_error(xz_read_testdata('xz_bad_check.xz')!, 'invalid xz stream')
+	xz_expect_decode_error(xz_read_testdata('invalid/bad_footer.xz')!, 'invalid xz stream')
 }
 
 fn test_xz_rejects_corrupted_check_field() ! {
-	mut compressed := xz_read_testdata('text_default.xz')!
+	mut compressed := xz_read_testdata('text.default.xz')!
 	// The 8-byte CRC64 check sits right after the compressed data.
 	compressed[116] ^= 0xff
 	xz_expect_decode_error(compressed, 'CRC64')
 }
 
 fn test_xz_rejects_corrupted_index() ! {
-	mut compressed := xz_read_testdata('text_default.xz')!
+	mut compressed := xz_read_testdata('text.default.xz')!
 	// The last four bytes before the stream footer are the Index CRC32.
 	compressed[compressed.len - 16] ^= 0xff
 	xz_expect_decode_error(compressed, 'index')
@@ -108,28 +96,28 @@ fn test_xz_rejects_short_input() {
 }
 
 fn test_xz_stream_padding() ! {
-	compressed := xz_read_testdata('text_default.xz')!
-	expected := xz_read_testdata('text_default.bin')!
+	compressed := xz_read_testdata('text.default.xz')!
+	expected := xz_read_testdata('text.bin')!
 	mut padded := compressed.clone()
 	padded << [u8(0), 0, 0, 0]
 	assert decode_xz(padded, default_memlimit)! == expected
 	// Padding between concatenated streams is allowed too.
-	concat := xz_read_testdata('xz_concat.xz')!
+	concat := xz_read_testdata('concat.streams.xz')!
 	mut with_gap := concat[..120].clone()
 	with_gap << [u8(0), 0, 0, 0]
 	with_gap << concat[120..]
-	assert decode_xz(with_gap, default_memlimit)! == xz_read_testdata('xz_concat.bin')!
+	assert decode_xz(with_gap, default_memlimit)! == xz_read_testdata('concat.bin')!
 }
 
 fn test_xz_rejects_partial_stream_padding() ! {
-	compressed := xz_read_testdata('text_default.xz')!
+	compressed := xz_read_testdata('text.default.xz')!
 	mut padded := compressed.clone()
 	padded << [u8(0), 0]
 	xz_expect_decode_error(padded, 'padding')
 }
 
 fn test_xz_enforces_memlimit() ! {
-	compressed := xz_read_testdata('text_default.xz')!
+	compressed := xz_read_testdata('text.default.xz')!
 	decode_xz(compressed, 1 << 20) or {
 		assert err.msg().contains('memlimit')
 		return
@@ -138,8 +126,8 @@ fn test_xz_enforces_memlimit() ! {
 }
 
 fn test_xz_through_public_api() ! {
-	compressed := xz_read_testdata('text_default.xz')!
-	expected := xz_read_testdata('text_default.bin')!
+	compressed := xz_read_testdata('text.default.xz')!
+	expected := xz_read_testdata('text.bin')!
 	decoded := decompress(compressed, format: .xz)!
 	assert decoded == expected
 }
