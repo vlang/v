@@ -23079,10 +23079,14 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
 			if comptime_for_declares_var_in_value(parent.value, node.typ_text()) {
 				return false
 			}
-			// The static body checks the field types that reach this variant loop.
-			if parts[1] == 'variants' && parent.value.ends_with('|fields') && node.typ_text().ends_with('.typ')
-				&& comptime_for_declares_var_in_value(parent.value, node.typ_text().all_before_last('.')) {
-				return false
+			if parts[1] == 'variants' && node.typ_text().ends_with('.typ') {
+				name := node.typ_text().all_before_last('.')
+				if comptime_for_declares_var_in_value(parent.value, name) {
+					if !parent.value.ends_with('|fields') {
+						break
+					}
+					return tc.check_comptime_field_variant_source(id, node, parent_id, name)
+				}
 			}
 		}
 		next_parent := tc.direct_parent_id(parent_id)
@@ -23097,6 +23101,42 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
 		*unalias_type(unwrap_pointer(tc.parse_type(node.typ)))
 	}
 	return tc.check_comptime_for_resolved_source(id, node, parts[1], source_type)
+}
+
+fn (mut tc TypeChecker) check_comptime_field_variant_source(id flat.NodeId, node flat.Node, owner flat.NodeId, name string) bool {
+	fields := tc.comptime_static_field_cases(tc.a.node(owner).typ)
+	for field in fields.cases {
+		source := unalias_type(unwrap_pointer(tc.parse_type(field.typ)))
+		if source is SumType || !tc.comptime_field_reaches_loop(id, owner, name, field) {
+			continue
+		}
+		if tc.check_comptime_for_resolved_source(id, node, 'variants', *source) {
+			return true
+		}
+	}
+	return false
+}
+
+// A guard on the source field can appear on either side of an intervening loop.
+fn (mut tc TypeChecker) comptime_field_reaches_loop(id flat.NodeId, owner flat.NodeId, name string, field ComptimeStaticFieldCase) bool {
+	mut child := id
+	for child != owner {
+		parent_id := tc.direct_parent_id(child)
+		if !tc.valid_node_id(parent_id) || parent_id == child {
+			break
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind == .comptime_if && comptime_text_references_var(parent.value, name) {
+			cond := tc.comptime_static_subst_field_cond(parent.value, name, field)
+			if taken := tc.comptime_static_eval_field_cond(cond) {
+				if taken != (tc.a.child(parent, 0) == child) {
+					return false
+				}
+			}
+		}
+		child = parent_id
+	}
+	return true
 }
 
 fn (mut tc TypeChecker) check_comptime_for_resolved_source(id flat.NodeId, node flat.Node, kind string, source_type Type) bool {
@@ -23958,15 +23998,6 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		// Check nested reflection loops only after earlier declarations in the
 		// enclosing static body have entered the current scope.
 		tc.check_comptime_for_global_shadowing(id, node)
-		if loop_kind == 'fields' && field_cases.known && node.value.ends_with('|variants')
-			&& node.typ_text() == '${var_name}.typ' {
-			for field in field_cases.cases {
-				source := unalias_type(unwrap_pointer(tc.parse_type(field.typ)))
-				if tc.check_comptime_for_resolved_source(id, node, 'variants', *source) {
-					return
-				}
-			}
-		}
 		tc.check_comptime_for_members(id, node)
 		return
 	}
