@@ -697,8 +697,14 @@ fn main() {
 	output := os.join_path(root, 'ldflags_program')
 	mut environment := os.environ()
 	environment['LDFLAGS'] = '-L "${environment_library_dir}"'
+	missing_output := os.join_path(root, 'ldflags_missing_library')
+	missing_build := spawn cmdexec.run(v_bin, ['-silent', '-nocache', '-ldflags',
+		'-lv_missing_link_library', '-o', missing_output, source])
+	warm_job := spawn cmdexec.run(v_bin, ['-silent', 'run', source])
 	compile := run_driver_with_environment(v_bin, ['-silent', '-showcc', '-nocache', '-ldflags',
 		'-L "${library_dir}"', '-o', output, source], environment)
+	missing := missing_build.wait()
+	warm_run := warm_job.wait()
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('unknown option'), compile.output
 	// The ambient LDFLAGS come first, so an explicitly passed `-ldflags` wins, the
@@ -717,15 +723,11 @@ fn main() {
 	assert run.output.trim_space() == '73'
 
 	// The flags really reach the linker, so an unknown library still fails the build.
-	missing_output := os.join_path(root, 'ldflags_missing_library')
-	missing := cmdexec.run(v_bin, ['-silent', '-nocache', '-ldflags', '-lv_missing_link_library',
-		'-o', missing_output, source])
 	assert missing.exit_code != 0, missing.output
 	assert !os.exists(missing_output)
 
 	// A cached `run` (no `-o`) links through its own path on macOS, so the flags
 	// have to reach that link command and its executable cache key as well.
-	warm_run := cmdexec.run(v_bin, ['-silent', 'run', source])
 	assert warm_run.exit_code == 0, warm_run.output
 	assert warm_run.output.trim_space() == '73'
 	cached_missing := cmdexec.run(v_bin, ['-silent', '-ldflags', '-lv_missing_link_library', 'run',
