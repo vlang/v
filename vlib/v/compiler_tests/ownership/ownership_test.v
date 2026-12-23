@@ -854,7 +854,7 @@ fn main() {
 // second loan on the same place is still live.
 fn test_ownership_dead_plus_live_borrow_still_rejects() {
 	v3_bin := ownership_compiler
-	fail_move := run_ownership_check(v3_bin, 'dead_plus_live_borrow_move', "
+	move_job := spawn run_ownership_check(v3_bin, 'dead_plus_live_borrow_move', "
 struct Conn {
 mut:
 	name    string
@@ -889,10 +889,8 @@ fn main() {
 	start(mut conn)
 }
 ")
-	assert fail_move.exit_code != 0
-	assert fail_move.output.contains('cannot move `conn` because it is borrowed by `t.c`'), fail_move.output
 
-	fail_reassign := run_autofree_check(v3_bin, 'dead_plus_live_borrow_reassign', "
+	reassign_job := spawn run_autofree_check(v3_bin, 'dead_plus_live_borrow_reassign', "
 struct Conn {
 mut:
 	name    string
@@ -926,10 +924,8 @@ fn main() {
 	start(mut conn)
 }
 ")
-	assert fail_reassign.exit_code != 0
-	assert fail_reassign.output.contains('cannot assign to `conn.in_work` because `conn` is borrowed by `t.c`'), fail_reassign.output
 
-	fail_alias := run_ownership_check(v3_bin, 'dead_plus_live_borrow_alias', "
+	alias_job := spawn run_ownership_check(v3_bin, 'dead_plus_live_borrow_alias', "
 fn main() {
 	conn := 'hello'.to_owned()
 	s := &conn
@@ -940,8 +936,6 @@ fn main() {
 	println(other)
 }
 ")
-	assert fail_alias.exit_code != 0
-	assert fail_alias.output.contains('cannot move `conn` because it is borrowed by `t`'), fail_alias.output
 
 	ok_both_dead := run_ownership_check(v3_bin, 'dead_dead_borrow_alias', "
 fn main() {
@@ -954,10 +948,20 @@ fn main() {
 	println(other)
 }
 ")
+	fail_move := move_job.wait()
+	fail_reassign := reassign_job.wait()
+	fail_alias := alias_job.wait()
+	assert fail_move.exit_code != 0
+	assert fail_move.output.contains('cannot move `conn` because it is borrowed by `t.c`'), fail_move.output
+	assert fail_reassign.exit_code != 0
+	assert fail_reassign.output.contains('cannot assign to `conn.in_work` because `conn` is borrowed by `t.c`'), fail_reassign.output
+	assert fail_alias.exit_code != 0
+	assert fail_alias.output.contains('cannot move `conn` because it is borrowed by `t`'), fail_alias.output
 	assert ok_both_dead.exit_code == 0, ok_both_dead.output
 }
 
 fn test_ownership_copied_loan_still_checks_escapes() {
+	mut cases := map[string]string{}
 	for scenario, body in {
 		'array':   'refs := [t]'
 		'return':  'ref := preserve(t)'
@@ -965,7 +969,7 @@ fn test_ownership_copied_loan_still_checks_escapes() {
 	set(mut refs, t)'
 	} {
 		use := if scenario == 'return' { 'ref' } else { 'refs[0]' }
-		result := run_ownership_check(ownership_compiler, 'copied_loan_${scenario}', "
+		cases['copied_loan_${scenario}'] = "
 fn preserve(p &string) &string {
 	return p
 }
@@ -983,8 +987,10 @@ fn main() {
 	println(*${use})
 	println(other)
 }
-")
-		assert result.exit_code != 0, scenario
+"
+	}
+	for name, result in run_ownership_cases(ownership_compiler, '', cases) {
+		assert result.exit_code != 0, name
 		assert result.output.contains('cannot move `conn` because it is borrowed by `t`'), result.output
 	}
 }
