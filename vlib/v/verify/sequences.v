@@ -110,10 +110,11 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
 		return Value{
-			term:      symbol
-			typ:       parameter.typ
-			enum_name: parameter.enum_name
-			type_name: parameter.type_name
+			term:       symbol
+			typ:        parameter.typ
+			enum_name:  parameter.enum_name
+			type_name:  parameter.type_name
+			alias_name: parameter.type_name
 		}
 	}
 	g.uses_arrays = true
@@ -318,6 +319,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		}
 		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
 			// The first element was evaluated; the others are forgotten too.
+			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
 			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
 				state)

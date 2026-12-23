@@ -702,7 +702,12 @@ A value can also become opaque: a cast to a pointer or another unmodeled type, s
 The value is checked first; a map or handle cannot become opaque. A local that it points to,
 or an array that shares its buffer, escapes. An opaque local or
 field can be named, copied, compared, returned and passed on. Where V needs a number or a `bool`,
-it is an unknown value of that type.
+it is an unknown value of that type. So are `f32`, `f64` and `string` fields of opaque values,
+whose operators have their usual goals, such as a nonzero divisor. An integer cast of an opaque
+number has a value-preservation goal that is not provable, since neither its type nor its value is
+known; a pointer or a C value casts to any integer. Arithmetic on two opaque values of unknown
+types is skipped, since it could overflow. `p + n` of a reference to a number gives an opaque
+pointer, and the number escapes.
 
 A function whose result type is outside the subset is checked too. Its return expressions are
 evaluated with their obligations and must produce an opaque value, such as the result of an
@@ -968,8 +973,8 @@ The proof checks each iteration's assertions, arithmetic safety and updates to o
 A zero-iteration loop still has its body checked for unsupported syntax but contributes no
 reachable body effects. Nested ranges count toward a shared budget of 64 expanded iterations
 per function (an empty range consumes one step for validation). Expansion during deferred
-block validation and on each translated exit also counts toward this same budget. Exceeding
-the exact expansion budget skips the function.
+block validation and on each translated exit also counts toward this same budget. A loop that
+does not fit is checked for [one arbitrary iteration](#loops-beyond-the-expansion-budget).
 
 Symbolic bounds may be immutable `int` bindings or `.len` of immutable arrays. The verifier
 expands a guarded iteration for every remaining step in the shared budget and emits a
@@ -977,7 +982,8 @@ separate obligation that no running path can enter another iteration. This is a 
 proof, not an arbitrary-loop induction rule. Use a precondition such as `0 <= n && n <= 64`
 when verifying `for i in 0 .. n`. A failed expansion obligation means the bound was not
 proved, not necessarily that the program has a runtime error. A symbolic loop reserves all
-remaining steps; nested or subsequent expanded loops may therefore be skipped.
+remaining steps, so later loops are checked for one arbitrary iteration, and so is a symbolic
+loop with an expanded loop in its body.
 
 Immutable scalar arrays support `for value in values` and `for index, value in values`.
 Fixed arrays use exact expansion; dynamic arrays require the same bound proof as symbolic
@@ -1060,6 +1066,43 @@ Without the `break`, a large `a` needs up to 32 iterations and the exit goal fai
 counterexample; add invariants to such a loop. Expanded iterations share the function's
 64-step budget with literal ranges. Labelled jumps and jumps out of range or invariant loops
 are unsupported. `x++` and `x--` on a mutable integer local check overflow like `x += 1`.
+
+### Loops beyond the expansion budget
+
+A loop that does not fit into the 64 steps, a loop with a symbolic number of iterations that
+contains another such loop, and a loop after one that used up the budget are translated by one
+arbitrary iteration. It starts in a state that stands for every iteration: a local, field,
+array content or length that an iteration can change has an unknown value there, and everything
+else keeps its value from before the loop. All goals of the body are checked in that state, and
+the code after the loop starts from it with a false guard, or from a `break`.
+
+```v shared
+module properties
+
+pub fn count_equal(a []int, b []int) int {
+	limit := 100
+	mut pairs := 0
+	for x in a {
+		for y in b {
+			if x == y && pairs < limit {
+				pairs++
+			}
+		}
+	}
+	assert limit == 100
+	assert pairs >= 0
+	return pairs
+}
+```
+
+`limit` does not change, so its value is known after the loops. `pairs` is unknown, apart from a
+lower bound: a signed local that a loop only increments, or only adds literals to, stays at or
+above its value before the loop. Each such guess is a goal of its own, `the loop keeps x at or
+above its first value`. A claim that needs more, such as `pairs <= limit`, fails here; use a
+conditional loop with invariants to prove it. Like invariants, one arbitrary iteration proves
+partial correctness and makes no termination claim. Such a loop cannot contain `defer`, and
+changing a map, channel or thread in it skips the function, as does a loop of this kind inside
+a `defer` block or a value branch.
 
 ### Panics
 

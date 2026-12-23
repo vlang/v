@@ -18013,6 +18013,18 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 		signed := int(id) >= 0 && value_type == b.wide_integer_type() && b.is_signed_wide_integer_expr(id)
 		return b.multi_convert(value, param_type, signed)
 	}
+	if param_type == b.wide_integer_type() && value_type != param_type {
+		// 128-bit storage is a two-limb struct, not an int_t, so scalars,
+		// floats, pointers and the multi-integer form all need converting.
+		signed := int(id) >= 0 && b.is_signed_wide_integer_expr(id)
+		if b.is_multi_type(value_type) {
+			return b.multi_convert(value, param_type, signed)
+		}
+		if b.is_int_type(value_type) || b.is_float_type(value_type)
+			|| b.is_pointer_type(value_type) {
+			return b.convert_wide_integer(value, param_type, signed)
+		}
+	}
 	if b.is_int_type(param_type) && b.is_int_type(value_type) {
 		return b.coerce_numeric_value(value, param_type)
 	}

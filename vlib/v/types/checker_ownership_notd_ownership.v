@@ -321,6 +321,22 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(_ flat.NodeId, _ stri
 	return false
 }
 
+// ownership_collect_fresh_errors requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_collect_fresh_errors(_ flat.NodeId) {}
+
+// ownership_finish_fresh_errors requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {}
+
+// ownership_fresh_errors_ready requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
+	return true
+}
+
+// ownership_call_returns_fresh_errors requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_call_returns_fresh_errors(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_fresh_operator_result requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_fresh_operator_result(_ flat.NodeId) bool {
 	return false
