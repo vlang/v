@@ -479,14 +479,16 @@ fn test_driver_propagates_default_compiler_and_hash_pseudos() {
 	name: 'compiler_hash_selection'
 }
 ")!
-		os.write_file(os.join_path(project, 'main.v'), 'module main
+		// Query libc directly so the fixture can check for absent variables without importing os.
+		os.write_file(os.join_path(project, 'main.c.v'), 'module main
 
 import compilerinfo
-import os
+fn C.getenv(const_name &char) &char
 
 fn main() {
 	println(compilerinfo.values().join("|"))
-	println(os.getenv("V_MACOS_V3_VHASH") + "|" + os.getenv("V_MACOS_V3_VCURRENT_HASH"))
+	println(isnil(C.getenv(c"V_MACOS_V3_VHASH")))
+	println(isnil(C.getenv(c"V_MACOS_V3_VCURRENT_HASH")))
 }
 ')!
 		os.write_file(os.join_path(module_dir, 'compilerinfo.v'), 'module compilerinfo
@@ -531,11 +533,11 @@ pub fn values() []string {
 			'-cc', 'clang', '-o', output, 'run', project], environment)
 		self_compile := self_build.wait()
 		assert compile.exit_code == 0, compile.output
-		assert compile.output == 'clang|clang|delegated-build-hash|delegated-current-hash|hash-condition\n|\n', compile.output
+		assert compile.output == 'clang|clang|delegated-build-hash|delegated-current-hash|hash-condition\ntrue\ntrue\n', compile.output
 
 		run := cmdexec.run(output, [])
 		assert run.exit_code == 0, run.output
-		assert run.output == 'clang|clang|delegated-build-hash|delegated-current-hash|hash-condition\n|\n', run.output
+		assert run.output == 'clang|clang|delegated-build-hash|delegated-current-hash|hash-condition\ntrue\ntrue\n', run.output
 
 		second_output := os.join_path(root, 'compiler_hash_selection_second')
 		second_compile := run_driver_with_environment(v_bin, ['-silent', '-no-parallel',
@@ -543,13 +545,13 @@ pub fn values() []string {
 		assert second_compile.exit_code == 0, second_compile.output
 		second_run := cmdexec.run(second_output, [])
 		assert second_run.exit_code == 0, second_run.output
-		assert second_run.output == 'clang|clang|second-build-hash|second-current-hash\n|\n', second_run.output
+		assert second_run.output == 'clang|clang|second-build-hash|second-current-hash\ntrue\ntrue\n', second_run.output
 
 		assert self_compile.exit_code == 0, self_compile.output
 		self_run := cmdexec.run(self_output, [])
 		assert self_run.exit_code == 0, self_run.output
 		checkout_hash := util.githash(@VMODROOT)!
-		assert self_run.output == 'clang|clang|second-build-hash|${checkout_hash}\n|\n', self_run.output
+		assert self_run.output == 'clang|clang|second-build-hash|${checkout_hash}\ntrue\ntrue\n', self_run.output
 	}
 }
 
