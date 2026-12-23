@@ -3,7 +3,8 @@ import time
 import v.cmdexec
 
 fn run_show_timings_compiler(args []string) os.Result {
-	mut compiler_args := ['-no-retry-compilation', '-cc', 'clang', '-nocolor']
+	// These short-lived timing probes can skip linking the GC runtime.
+	mut compiler_args := ['-no-retry-compilation', '-cc', 'clang', '-gc', 'none', '-nocolor']
 	compiler_args << args
 	return cmdexec.run(@VEXE, compiler_args)
 }
