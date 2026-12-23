@@ -1,6 +1,7 @@
 # x.verify
 
-`x.verify` is a finite model checker for safety properties, written in pure V.
+`x.verify` is a finite model checker for safety and liveness properties,
+written in pure V.
 
 A *model* is a small state machine: an initial state, the actions enabled in a
 state, the state each action leads to, and the invariants every state must
@@ -306,6 +307,101 @@ states: 2, edges: 1, depth: 1
 
 Pass `verify.Options{ deadlock: false }` when a state with no enabled action is
 a valid terminal state instead of a bug.
+
+## Liveness
+
+Safety asks whether something bad ever happens. Liveness asks whether
+something good eventually happens. `verify.liveness()` explores the reachable
+graph once, decomposes it into strongly connected components, and looks for a
+fair cycle that breaks the property. A counterexample is a `Lasso`: a `stem`
+from the initial state followed by a `cycle` that repeats forever.
+
+Properties are predicates over states, built with four constructors:
+
+- `verify.eventually(p)`: `<>p`, p holds at least once on every run.
+- `verify.always_eventually(p)`: `[]<>p`, p holds infinitely often.
+- `verify.eventually_always(p)`: `<>[]p`, p holds from some point on.
+- `verify.leads_to(p, q)`: `p ~> q`, every p state is followed by a q state.
+
+Fairness decides which cycles count as fair, because an unfair cycle must not
+produce a counterexample:
+
+- `verify.Fairness.none`: every cycle is fair.
+- `verify.Fairness.weak` (default): every action enabled in every state of the
+  cycle must be taken in the cycle.
+- `verify.Fairness.strong`: every action enabled in some state of the cycle
+  must be taken in the cycle.
+
+Fairness is judged on the repeated cycle, which approximates the usual
+run-based fairness. A terminal state (no enabled action) is a stuttering cycle
+and is always fair. Like `explore`, `liveness` never calls a limited run
+proved: `max_states` or `max_depth` produces `.bounded`, while a counterexample
+found before the limit is still `.violated`. `liveness` ignores `Model.check`:
+run `explore` for safety invariants. Fairness compares actions with `==`, so
+`A` must support equality.
+
+The example below checks a light that must be green infinitely often. Action 0
+toggles the light and action 1 does nothing, so a run that stays red forever is
+not weakly fair: the toggle is enabled in every red state but never taken.
+
+```v
+import x.verify
+
+struct Light {
+mut:
+	green bool
+}
+
+fn start() Light {
+	return Light{ green: true }
+}
+
+fn actions(_ Light) []int {
+	return [0, 1]
+}
+
+fn step(s Light, a int) ?Light {
+	mut n := s
+	if a == 0 {
+		n.green = !n.green
+	}
+	return n
+}
+
+fn key(s Light) string {
+	return s.green.str()
+}
+
+fn check(_ Light) []string {
+	return []
+}
+
+fn main() {
+	model := verify.Model[Light, int]{
+		init:    start
+		actions: actions
+		step:    step
+		key:     key
+		check:   check
+	}
+	proof := verify.liveness(model, verify.always_eventually(fn (s Light) bool {
+		return s.green
+	}), verify.LivenessOptions{})
+	proof.assert_proved()
+	println(proof)
+}
+```
+
+```text
+proved: all 2 reachable states checked
+states: 2, edges: 4, depth: 1
+```
+
+`LivenessProof` mirrors `Proof`: `verdict` is `proved`, `bounded` or
+`violated`, `stats` records the explored graph, `detail` names the violation or
+the limit, and `lasso` holds the counterexample when the verdict is `violated`.
+`Lasso.stem` and `Lasso.cycle` are the action sequences before and inside the
+repeated cycle; `cycle` is empty when the counterexample is a terminal state.
 
 ## Writing a model
 
