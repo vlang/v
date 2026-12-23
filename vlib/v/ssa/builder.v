@@ -10521,6 +10521,12 @@ fn (b &Builder) is_error_result_expr(id flat.NodeId, value ValueID, result_type 
 	if err_type == 0 {
 		return false
 	}
+	// The transformer already wraps explicit failures and propagated errors.
+	// An unwrapped value of the declared payload type is a successful result,
+	// even when that type implements IError.
+	if b.value_type(value) == b.option_value_type(result_type) && b.value_type(value) != b.void_type {
+		return false
+	}
 	if b.is_interface_type_id(err_type) && b.value_type(value) == err_type {
 		return true
 	}
