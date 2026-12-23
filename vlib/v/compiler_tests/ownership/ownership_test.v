@@ -708,7 +708,7 @@ fn test_ownership_dead_borrower_releases_borrow_on_reassign() {
 	v3_bin := ownership_compiler
 	// NLL-lite (see #32455): `s` is never read after `s.run()`, so its loan on
 	// `conn` is dead and the reassignment below must be accepted.
-	ok := run_autofree_check(v3_bin, 'dead_borrow_reassign', "
+	build_job := spawn run_autofree_check(v3_bin, 'dead_borrow_reassign', "
 struct Conn {
 mut:
 	name    string
@@ -738,7 +738,6 @@ fn main() {
 	start(mut conn)
 }
 ")
-	assert ok.exit_code == 0, ok.output
 
 	// A borrower that is read after the reassignment keeps the loan alive.
 	fail := run_autofree_check(v3_bin, 'live_borrow_reassign', "
@@ -772,6 +771,8 @@ fn main() {
 	start(mut conn)
 }
 ")
+	ok := build_job.wait()
+	assert ok.exit_code == 0, ok.output
 	assert fail.exit_code != 0
 	assert fail.output.contains('cannot assign to `conn.in_work` because `conn` is borrowed by `s.c`'), fail.output
 }
@@ -780,7 +781,7 @@ fn main() {
 // move sites: a borrower that is never read after the move must not block it.
 fn test_ownership_dead_borrower_releases_borrow_on_move() {
 	v3_bin := ownership_compiler
-	ok := run_ownership_check(v3_bin, 'dead_borrow_move', "
+	build_job := spawn run_ownership_check(v3_bin, 'dead_borrow_move', "
 struct Conn {
 mut:
 	name    string
@@ -811,7 +812,6 @@ fn main() {
 	start(mut conn)
 }
 ")
-	assert ok.exit_code == 0, ok.output
 
 	fail := run_ownership_check(v3_bin, 'live_borrow_move', "
 struct Conn {
@@ -845,6 +845,8 @@ fn main() {
 	start(mut conn)
 }
 ")
+	ok := build_job.wait()
+	assert ok.exit_code == 0, ok.output
 	assert fail.exit_code != 0
 	assert fail.output.contains('cannot move `conn` because it is borrowed by `s.c`'), fail.output
 }
@@ -6460,11 +6462,7 @@ fn main() {
 }
 '
 	name := 'sum_pointer_payload_moves_with_wrapper'
-	compiled := run_ownership_check(v_bin, name, code)
-	assert compiled.exit_code == 0, compiled.output
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '123', run.output
+	build_job := spawn run_ownership_check(v_bin, name, code)
 
 	// The wrapper itself is still borrowed by `other`, so it cannot move.
 	borrowed := run_ownership_check(v_bin, 'sum_borrowed_wrapper_move', '
@@ -6490,6 +6488,11 @@ fn main() {
 	assert *other == some
 }
 ')
+	compiled := build_job.wait()
+	assert compiled.exit_code == 0, compiled.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '123', run.output
 	assert borrowed.exit_code != 0
 	assert borrowed.output.contains('cannot move `some` because it borrows'), borrowed.output
 }
