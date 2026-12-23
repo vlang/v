@@ -7,6 +7,10 @@ module wasm
 // writes the module, and executes it under node with a WASI host, asserting the
 // exact bytes the program prints. A case is included only when the legacy path
 // supports the construct, so the expected output also pins its semantics.
+//
+// The programs are lowered from the untransformed AST: transform.transform() is
+// not run first. Constructs that rely on it, such as printing a bool as
+// `true`/`false`, are not covered here; the cases print `int(flag)` instead.
 
 import os
 import v.parser
@@ -44,10 +48,8 @@ fn legacy_compile(source string, name string, enable_globals bool) ![]u8 {
 	return metadata.mod.compile()
 }
 
-// legacy_run executes a module and returns what it wrote to fd 1, or '' when
-// node is not available.
-fn legacy_run(name string, bytes []u8) string {
-	node := os.find_abs_path_of_executable('node') or { return '' }
+// legacy_run executes a module with `node` and returns what it wrote to fd 1.
+fn legacy_run(node string, name string, bytes []u8) string {
 	dir := os.join_path(os.vtmp_dir(), 'wasm_legacy_run_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -93,7 +95,16 @@ struct LegacyCase {
 }
 
 fn test_gen_legacy_path_executes_small_programs() {
+	node := os.find_abs_path_of_executable('node') or {
+		eprintln('> node unavailable; skipping legacy execution')
+		return
+	}
 	cases := [
+		LegacyCase{
+			name: 'no_output'
+			src:  'fn main() {}\n'
+			want: ''
+		},
 		LegacyCase{
 			name: 'arith'
 			src:  'fn main() {\n\tprintln(40 + 2)\n}\n'
@@ -166,7 +177,7 @@ fn test_gen_legacy_path_executes_small_programs() {
 				'__global small i8 = i8(-100)\n__global mask u8 = u8(200)\n' +
 				'__global ratio f64 = 2.5 * 2\n__global flag bool = 1 < 2\n\n' +
 				'fn main() {\n\tprintln(seed)\n\tprintln(shifted)\n\tprintln(small)\n' +
-				'\tprintln(mask)\n\tprintln(int(ratio))\n\tprintln(flag)\n}\n'
+				'\tprintln(mask)\n\tprintln(int(ratio))\n\tprintln(int(flag))\n}\n'
 			want:           '42\n16\n-100\n200\n5\n1\n'
 			enable_globals: true
 		},
@@ -180,7 +191,7 @@ fn test_gen_legacy_path_executes_small_programs() {
 		LegacyCase{
 			name: 'shift_ops'
 			src:  'fn main() {\n\tx := 3\n\tprintln(x << 4)\n\tprintln(x >> 1)\n' +
-				'\tw := i64(x)\n\tprintln(w > 1)\n}\n'
+				'\tw := i64(x)\n\tprintln(int(w > 1))\n}\n'
 			want: '48\n1\n1\n'
 		},
 	]
@@ -188,11 +199,7 @@ fn test_gen_legacy_path_executes_small_programs() {
 		bytes := legacy_compile(c.src, c.name, c.enable_globals) or {
 			panic('${c.name}: ${err}')
 		}
-		out := legacy_run(c.name, bytes)
-		if out == '' {
-			eprintln('> node unavailable; skipping legacy execution')
-			return
-		}
+		out := legacy_run(node, c.name, bytes)
 		assert out == c.want, '${c.name}: want ${c.want.bytes()}, got ${out.bytes()}'
 	}
 }
