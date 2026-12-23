@@ -516,7 +516,8 @@ fn test_autofree_or_fresh_error_callee() {
 		assert out.output.contains('ok'), out.output
 		assert out.output.contains('coded 1; code: 1'), out.output
 		assert out.output.contains('wrapped 30; code: 7'), out.output
-		for name in ['interp', 'custom', 'method', 'propagate', 'coded', 'forward', 'default_fresh', 'propagate_fresh'] {
+		for name in ['interp', 'custom', 'method', 'propagate', 'coded', 'forward', 'default_fresh',
+			'propagate_fresh'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
