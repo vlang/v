@@ -254,3 +254,13 @@ fn test_changed_runs_only_affected_tests() {
 	result := run_selection(['test', '--changed', 'changed'])
 	assert_selection_summary(result, 0, '1 passed, 1 total')
 }
+
+fn test_cache_skips_a_passing_test_on_the_second_run() {
+	os.chdir(selection_root)!
+	cache_dir := os.join_path(selection_root, 'verdict cache')
+	first := run_selection(['test', '--cache=${cache_dir}', 'ordinary/pass_test.v'])
+	assert_selection_summary(first, 0, '1 passed, 1 total')
+	second := run_selection(['test', '--cache=${cache_dir}', 'ordinary/pass_test.v'])
+	assert second.exit_code == 0, second.output
+	assert second.output.contains('cache: 1 test file(s) passed from cache'), second.output
+}
