@@ -386,9 +386,13 @@ fn test_raw_profile_and_trace_generation_keeps_hosted_and_arm64_paths() ! {
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(work, 'main.v')
 	os.write_file(source, "fn main() { println('profile report candidate') }\n")!
+	targets := ['raw', 'raw_trace', 'hosted', 'arm64']
 	for prod in [false, true] {
-		for target in ['raw', 'raw_trace', 'hosted', 'arm64'] {
-			output := os.join_path(work, 'report.c')
+		mut jobs := []thread os.Result{}
+		mut outputs := []string{}
+		for target in targets {
+			output := os.join_path(work, 'report_${target}_${prod}.c')
+			outputs << output
 			mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-os',
 				'macos', '-arch', if target == 'arm64' { 'arm64' } else { 'amd64' }, '-profile',
 				os.join_path(work, 'profile "report".txt'), '-o', output]
@@ -396,9 +400,14 @@ fn test_raw_profile_and_trace_generation_keeps_hosted_and_arm64_paths() ! {
 			if target != 'hosted' { command << '-freestanding' }
 			if target == 'raw_trace' { command << '-trace-calls' }
 			command << source
-			built := os.exec(command)
+			jobs << spawn os.exec(command)
+		}
+		results := jobs.wait()
+		// The fragment checks share a scratch file and executable.
+		for i, built in results {
+			target := targets[i]
 			assert built.exit_code == 0, built.output
-			code := os.read_file(output)!
+			code := os.read_file(outputs[i])!
 			report := profile_report_function_body(code, 'vprint_profile_stats')
 			if target.starts_with('raw') {
 				compile_profile_report_fragment(code, 'profile', work, prod)!
