@@ -87,6 +87,10 @@ mut:
 	items []int
 }
 
+fn array_base(mut values []int) &[]int {
+	return &values
+}
+
 fn grow(mut values []int) int {
 	values << 44
 	return 55
@@ -353,6 +357,14 @@ println(p.len.str() + " " + (*p)[3].str())'
 			expected: '4 55'
 		}
 		run_native_array_bounds_case(root, grow_case, []string{})
+		call_case := NativeArrayBoundsCase{
+			name:     'parenthesized_array_call_growth'
+			body:     'mut values := [10, 20, 30]
+(*((array_base(mut values))))[3] = grow(mut values)
+println(values[3])'
+			expected: '55'
+		}
+		run_native_array_bounds_case(root, call_case, []string{})
 		receiver_case := NativeArrayBoundsCase{
 			name:     'pointer_array_receiver_before_rhs'
 			body:     'mut first := [10, 20, 30, 40]
