@@ -37,14 +37,19 @@ fn test_persistent_heap_is_scanned_by_boehm() ! {
 	root := os.join_path(os.vtmp_dir(), 'persistent_heap_gc_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	mut outputs := []string{}
+	mut jobs := []thread os.Result{}
 	for use_prealloc in [false, true] {
 		output := os.join_path(root, 'retention_${use_prealloc}')
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'boehm', '-cc', 'clang', '-o', output]
 		if use_prealloc { command << '-prealloc' }
 		command << os.join_path(@VMODROOT, 'vlib/builtin/testdata/persistent_allocation/gc/main.c.v')
-		built := os.exec(command)
-		assert built.exit_code == 0, built.output
-		ran := os.exec([output])
+		outputs << output
+		jobs << spawn os.exec(command)
+	}
+	for i, built in jobs.wait() {
+		assert built.exit_code == 0, '${outputs[i]}: ${built.output}'
+		ran := os.exec([outputs[i]])
 		assert ran.exit_code == 0, ran.output
 		assert ran.output.trim_space() == 'persistent GC retention ok', ran.output
 	}
