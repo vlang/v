@@ -88,9 +88,15 @@ fn main() {
 	}) == .yes
 }
 ') or { panic(err) }
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, '-gc', 'none', ...(os.split_args(flags) or { panic(err) }), 'run',
-			main_path])
+	modes := ['', '-no-parallel']
+	mut jobs := []thread os.Result{}
+	for i, flags in modes {
+		output := os.join_path(root, 'valid_${i}')
+		jobs << spawn os.exec([@VEXE, '-gc', 'none', ...(os.split_args(flags) or { panic(err) }),
+			'-o', output, 'run', main_path])
+	}
+	for i, result in jobs.wait() {
+		flags := modes[i]
 		assert result.exit_code == 0, 'flags=${flags}: ${result.output}'
 	}
 }
