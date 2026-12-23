@@ -179,24 +179,28 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	// System headers are versioned with the platform and keep the cache.
 	system_source := os.join_path(root, 'system.v')
 	write_module_cache_file(root, 'system.v', 'module main\n\n#include <stddef.h>\n\nfn main() { println(42) }\n')
-	for attempt in 0 .. 2 {
-		system_args := driver_cli_module_cache_args(['-v', '-no-parallel', '-o',
-			os.join_path(root, 'system_${attempt}'), system_source])
-		system := run_driver_with_environment(v_bin, system_args, environment)
-		assert system.exit_code == 0, system.output
-		assert !system.output.contains(bypass), system.output
-		assert attempt == 0 || system.output.contains('cgen (cached)'), system.output
-	}
 
 	// V cannot account for what a user header includes, so it is never cached.
 	header := os.join_path(root, 'native.h')
 	user_source := os.join_path(root, 'user.v')
 	os.write_file(user_source, 'module main\n\n#include "@DIR/native.h"\n\nfn C.native_value() int\n\nfn main() { println(C.native_value() + 1) }\n')!
-	for value in [41, 42] {
+
+	// Keep each cache across attempts, isolated from the other build.
+	mut system_environment := environment.clone()
+	system_environment['VTMP'] = os.join_path(root, 'system_vtmp')
+	system_environment['V3CACHE'] = os.join_path(root, 'system_cache')
+	for attempt, value in [41, 42] {
 		os.write_file(header, 'static inline int native_value(void) { return ${value}; }\n')!
+		system_args := driver_cli_module_cache_args(['-v', '-no-parallel', '-o',
+			os.join_path(root, 'system_${attempt}'), system_source])
+		system_build := spawn run_driver_with_environment(v_bin, system_args, system_environment)
 		output := os.join_path(root, 'user_${value}')
 		user := run_driver_with_environment(v_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
 			'-o', output, user_source]), environment)
+		system := system_build.wait()
+		assert system.exit_code == 0, system.output
+		assert !system.output.contains(bypass), system.output
+		assert attempt == 0 || system.output.contains('cgen (cached)'), system.output
 		assert user.exit_code == 0, user.output
 		assert user.output.contains(bypass), user.output
 		assert !user.output.contains('(cached)'), user.output
