@@ -195,6 +195,7 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 	if unknown { query.set(.unknown_fragment) }
 	if unknown || text in ['array', 'map', 'struct', 'union']
 		|| (text.starts_with('Option') && (text.len == 'Option'.len || text['Option'.len] == `_`))
+		|| text.starts_with('__Vo_')
 		|| (text.starts_with('__v_option') && (text.len == '__v_option'.len
 			|| text['__v_option'.len] == `_`))
 		|| (text.starts_with('Result') && (text.len == 'Result'.len || text['Result'.len] == `_`)) {
@@ -267,12 +268,20 @@ fn source_type_spelling_unusable_decl(text string, shape SourceTypeShape) bool {
 	if pos == text.len {
 		return false
 	}
+	if text[pos] == `_` && source_type_matches_spaced_wrapper(text, pos, '__Vo', false) {
+		return true
+	}
 	token := match text[pos] {
 		`O` { 'Option' }
 		`_` { '__v_option' }
 		`R` { 'Result' }
 		else { return false }
 	}
+	return source_type_matches_spaced_wrapper(text, pos, token, true)
+}
+
+fn source_type_matches_spaced_wrapper(text string, start int, token string, allow_bare bool) bool {
+	mut pos := start
 	for c in token {
 		for pos < text.len && text[pos] == ` ` {
 			pos++
@@ -285,7 +294,7 @@ fn source_type_spelling_unusable_decl(text string, shape SourceTypeShape) bool {
 	for pos < text.len && text[pos] == ` ` {
 		pos++
 	}
-	return pos == text.len || text[pos] == `_`
+	return if pos == text.len { allow_bare } else { text[pos] == `_` }
 }
 
 fn source_type_space(c u8) bool {

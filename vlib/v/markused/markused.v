@@ -3518,9 +3518,11 @@ fn is_test_harness_root_name(name string) bool {
 		|| name.starts_with('testsuite_end__batch_file_')
 }
 
-// is_trivial_literal_output_program reports whether the selected source consists
-// only of literal print calls. It does not depend on semantic collection, so the
-// driver can select its non-generic check path before checking function bodies.
+// is_trivial_literal_output_program reports whether the selected source has no
+// observable output beyond literal print calls: it also accepts empty infinite
+// loops and discarded literals. It does not depend on semantic collection, so
+// the driver can select its non-generic check path before checking function
+// bodies.
 pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[string]bool) bool {
 	if diagnostic_files.len != 1 {
 		return false
@@ -3537,20 +3539,23 @@ pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[s
 		}
 		ids
 	}
+	mut saw_file := false
 	for id in file_ids {
 		node := a.nodes[id]
 		if node.kind != .file || node.value !in diagnostic_files {
 			continue
 		}
+		saw_file = true
 		for i in 0 .. node.children_count {
 			stack << a.child(&node, i)
 		}
 	}
 	if stack.len == 0 {
-		return false
+		return saw_file
 	}
-	mut output_calls := 0
 	mut main_fns := 0
+	mut output_calls := 0
+	mut infinite_loops := 0
 	for stack.len > 0 {
 		id := stack.pop()
 		if int(id) < 0 {
@@ -3582,6 +3587,33 @@ pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[s
 					return false
 				}
 			}
+			.for_stmt {
+				// `for {}` is an empty infinite loop: no output and no runtime.
+				if node.children_count != 3 {
+					return false
+				}
+				for i in 0 .. 3 {
+					if a.child_node(node, i).kind != .empty {
+						return false
+					}
+				}
+				infinite_loops++
+				continue
+			}
+			.decl_assign, .assign {
+				// `_ := literal` discards a value with no side effect.
+				if node.children_count != 2 {
+					return false
+				}
+				target := a.child_node(node, 0)
+				value := a.child_node(node, 1)
+				if target.kind != .ident || target.value != '_'
+					|| value.kind !in [.int_literal, .float_literal, .bool_literal, .char_literal,
+						.string_literal] {
+					return false
+				}
+				continue
+			}
 			else {
 				return false
 			}
@@ -3590,7 +3622,9 @@ pub fn is_trivial_literal_output_program(a &flat.FlatAst, diagnostic_files map[s
 			stack << a.child(node, i)
 		}
 	}
-	return output_calls > 0
+	// Output ordered against an infinite loop is not preserved by the minimal
+	// emitter, which writes every call before the loop.
+	return output_calls == 0 || infinite_loops == 0
 }
 
 // enqueue_main_module_roots supports enqueue main module roots handling for markused.
@@ -4256,7 +4290,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 	}
 	if scan.needs_channel_str_helpers && !scan.enqueued_groups.has(.channel_string) {
 		scan.enqueued_groups.set(.channel_string)
-		for helper in ['string__plus', 'int.str', 'int__str'] {
+		for helper in ['string__plus', 'int.str', 'int__str', 'sync.channel_str'] {
 			enqueue(helper, mut used, mut queue)
 		}
 	}

@@ -485,6 +485,8 @@ pub const node_flag_result_error_message = u8(32)
 pub const node_flag_detached_spawn = u8(64)
 // node_flag_deferred_generic_init defers the struct field checks until the literal is lowered.
 pub const node_flag_deferred_generic_init = u8(64)
+// node_flag_channel_str marks a generated channel formatter call, not a user function.
+pub const node_flag_channel_str = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)

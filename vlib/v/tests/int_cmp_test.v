@@ -27,8 +27,8 @@ fn test_cmp_word_sized_unsigned_with_negative_signed() {
 	assert uint(1) > minus
 	assert rune(97) > minus32
 	assert minus < uint(1)
-	assert isize(-1) < u32(1)
-	assert isize(-1) < uint(0)
+	assert int(-1) < u32(1)
+	assert int(-1) < uint(0)
 	mut runs := 0
 	for i := uint(0); i < minus; i++ {
 		runs++
