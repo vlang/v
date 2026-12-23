@@ -20328,8 +20328,16 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						// reinterpreted and its `len` is not a real bound, so only
 						// genuine array values are forced through the checked path.
 						force_check := g.checked_unsafe && !is_ptr
+						// `-d no_bounds_checking` already removes the check from `array_get`,
+						// so the element is read through the typed data pointer, as the scalar
+						// store fast path does. Race instrumentation and `-checked-unsafe`
+						// still need the helper, and the direct access is only equivalent when
+						// the element C type matches the array's stored element type.
+						unchecked_direct := 'no_bounds_checking' in g.compile_defines
+							&& !g.checked_unsafe && !g.race && !g.vrace
+							&& g.value_c_type(index_type) == g.value_c_type(arr_type.elem_type)
 						skip_bounds_check := !force_check
-							&& (g.direct_array_access || g.unsafe_depth > 0)
+							&& (g.direct_array_access || g.unsafe_depth > 0 || unchecked_direct)
 						// Honor forced checks on generated loop accesses even in unsafe blocks.
 						direct := if node.is_in_range_index() {
 							!g.force_bounds_checking && !g.checked_unsafe
