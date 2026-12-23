@@ -113,16 +113,21 @@ fn test_macos_signal_backend_selection_and_instrumentation_boundary() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nfn main() { os.signal_ignore(.pipe) }\n')!
-	for role in ['raw', 'arm64', 'hosted'] {
-		output := os.join_path(root, '${role}.c')
+	roles := ['raw', 'arm64', 'hosted']
+	outputs := roles.map(os.join_path(root, '${it}.c'))
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-os', 'macos', '-arch',
 			if role == 'arm64' { 'arm64' } else { 'amd64' }]
 		if role != 'hosted' { command << '-freestanding' }
 		if role == 'raw' { command << ['-profile', '-trace-calls'] }
-		command << ['-o', output, source]
-		build := os.exec(command)
-		assert build.exit_code == 0, build.output
-		code := os.read_file(output)!
+		command << ['-o', outputs[i], source]
+		jobs << spawn os.exec(command)
+	}
+	for i, build in jobs.wait() {
+		role := roles[i]
+		assert build.exit_code == 0, '${role}: ${build.output}'
+		code := os.read_file(outputs[i])!
 		assert code.contains('bare_macos_signal(') == (role == 'raw'), role
 		mut found_mask := false
 		for line in code.split_into_lines() {
