@@ -7397,6 +7397,61 @@ fn main() {
 	assert run.output.trim_space() == '4', run.output
 }
 
+// An array literal returned from a function copies each by-value parameter:
+// -autofree clones the owning fields into the new array. The result is owned by
+// the caller even when a field is a reference that the drop never frees, so the
+// caller must free the array and its elements (#35827).
+fn test_autofree_frees_returned_array_literal_of_parameters_with_reference_field() {
+	v_bin := ownership_compiler
+	name := 'autofree_returned_array_literal_reference_field'
+	result := run_autofree_check(v_bin, name, '
+@[heap]
+struct Box {
+	n int
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+fn pair(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn main() {
+	shared_box := &Box{}
+	mut n := 0
+	for i in 0 .. 5 {
+		l := Expr{"l".repeat(i + 1), shared_box}
+		r := Expr{"r".repeat(i + 1), shared_box}
+		args := pair(l, r)
+		n += args.len
+	}
+	println(n)
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	args_at := generated.index('Array args =') or { -1 }
+	assert args_at >= 0, generated
+	// The caller drops the array and its element fields; the shared `box`
+	// reference is not freed by the element drop.
+	free_at := generated.index_after('array__free(&(args))', args_at) or { -1 }
+	assert free_at >= 0, 'missing drop of the returned array:\n${generated}'
+	drop_at := generated.index_after('__v_ownership_drop_Expr', args_at) or { -1 }
+	assert drop_at >= 0, 'missing drop of the returned elements:\n${generated}'
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out') + $if windows {
+		'.exe'
+	} $else {
+		''
+	}])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '10', run.output
+}
+
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
