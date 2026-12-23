@@ -24,6 +24,9 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 			g.uses_floats = true
 			return g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
 		}
+		if value.typ == .opaque {
+			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
+		}
 		if !value.typ.is_float() {
 			return g.failure(node, 'float casts require a floating-point operand')
 		}
@@ -52,6 +55,7 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 	if value.typ.is_float() {
 		return g.float_to_integer(node, value, target, mut state)
 	}
+	if value.typ == .opaque { return g.fresh_scalar(g.source_text(operand), target) }
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}
@@ -112,16 +116,37 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then_id flat.NodeId, else_id flat.NodeId, same_type bool, mut state State) !Value {
 	mut yes := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, condition) }
 	mut no := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(condition)) }
-	mut left := g.value_branch(then_id, mut yes)!
-	mut right := g.value_branch(else_id, mut no)!
+	left := g.value_branch(then_id, mut yes)!
+	right := g.value_branch(else_id, mut no)!
 	if same_type && (left.typ != right.typ || left.enum_name != right.enum_name
 		|| left.alias_name != right.alias_name || left.rune_literal != right.rune_literal) {
 		return g.failure(node, 'the branches of a compile-time conditional value have different types')
 	}
+	g.merge_states(node, condition, yes, no, mut state)!
+	return g.join_values(node, condition, left, right, state)
+}
+
+// join_values selects one of two branch values of one V type.
+fn (mut g Generator) join_values(node &flat.Node, condition string, left_value Value, right_value Value, state State) !Value {
+	mut left := left_value
+	mut right := right_value
+	if left.typ == .opaque || right.typ == .opaque {
+		// One branch is not modeled, or both are: nothing is known.
+		for value in [left, right] {
+			if value.typ in [.dictionary, .channel, .worker] {
+				return g.failure(node, 'a map or handle cannot become an unmodeled value')
+			}
+			// The result can still hold the buffer of a local array.
+			g.escape_value(value, state)
+		}
+		same := left.typ == right.typ && left.type_name == right.type_name
+			&& left.pointer == right.pointer && left.fn_type == right.fn_type
+		return if same { left } else { Value{ typ: .opaque } }
+	}
 	if left.typ != right.typ {
-		if left.is_literal && right.typ.is_integer() {
+		if left.is_literal && (right.typ.is_integer() || right.typ.is_float()) {
 			left = g.coerce(node, left, right.typ, false)!
-		} else if right.is_literal && left.typ.is_integer() {
+		} else if right.is_literal && (left.typ.is_integer() || left.typ.is_float()) {
 			right = g.coerce(node, right, left.typ, false)!
 		} else {
 			return g.failure(node, 'if expression branches have different types')
@@ -129,19 +154,23 @@ fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then
 	}
 	if left.typ == .text {
 		// Either string, byte by byte, with the length of the taken branch.
-		g.merge_states(node, condition, yes, no, mut state)!
-		body := '(ite ${condition} ${left.element_at('i')} ${right.element_at('i')})'
-		known := if left.fixed_length == right.fixed_length { left.fixed_length } else { -1 }
-		return g.text_value(node, body, '(ite ${condition} ${left.length} ${right.length})',
-			known, left.text_parts + right.text_parts + 1)
+		return g.merge_sequence(node, condition, left, right)
 	}
-	if !left.typ.is_scalar() {
+	if left.typ == .record && left.record_name == right.record_name && left.interface_name == ''
+		&& right.interface_name == '' {
+		return g.merge_record(condition, left, right)
+	}
+	if !left.typ.is_scalar() && !left.typ.is_float() {
 		return g.failure(node, 'if expression must produce a scalar value')
 	}
 	left = g.stored_value(left)
 	right = g.stored_value(right)
-	g.merge_states(node, condition, yes, no, mut state)!
-	return g.define('(ite ${condition} ${left.term} ${right.term})', left.typ)
+	joined := g.define('(ite ${condition} ${left.term} ${right.term})', left.typ)
+	return Value{
+		...joined
+		enum_name:  if left.enum_name == right.enum_name { left.enum_name } else { '' }
+		alias_name: if left.alias_name == right.alias_name { left.alias_name } else { '' }
+	}
 }
 
 fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {

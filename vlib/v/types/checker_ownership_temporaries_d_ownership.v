@@ -266,7 +266,24 @@ fn (tc &TypeChecker) ownership_collect_returns(parent &flat.Node, trace_local bo
 				returns[j] = tc.ownership_returned_local_source(parent, i, returns[j])
 			}
 		}
+		// The statements after a block that always returns never run. Such a block is
+		// left by a resolved `$if`, as in `$if autofree { return s.clone() } return s`.
+		// A `goto` can still reach a label after the block.
+		if parent.kind in [.fn_decl, .block] && node.kind == .block && node.children_count > 0
+			&& tc.a.child_node(node, node.children_count - 1).kind == .return_stmt
+			&& !tc.ownership_label_follows(parent, i) {
+			break
+		}
 	}
+}
+
+// ownership_label_follows reports whether a statement after child `index` of `parent` is or
+// contains a label.
+fn (tc &TypeChecker) ownership_label_follows(parent &flat.Node, index int) bool {
+	for i in index + 1 .. parent.children_count {
+		if tc.subtree_contains_kind(tc.a.child(parent, i), .label_stmt) { return true }
+	}
+	return false
 }
 
 // A branch may read the local or transfer it directly to the caller. Storage changes,
@@ -327,6 +344,27 @@ fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name 
 	return tc.ownership_loan_uses_safe(id, name, true, false, OwnershipLoanScan{}, 0, mut budget)
 }
 
+// ownership_or_expr_unwraps_call reports whether `id` is `f() or { ... }`, `f()!` or `f()?`.
+// It gives the value of the call, or of its fallback.
+fn (tc &TypeChecker) ownership_or_expr_unwraps_call(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .or_expr || node.children_count == 0 { return false }
+	operand := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	return tc.valid_node_id(operand) && tc.a.node(operand).kind == .call
+}
+
+// ownership_or_expr_reads_element reports whether the or-expression `node` reads an array
+// element, as `a[i] or { ... }` and `a[i]!` do. Such a read is not cloned: it gives the
+// element itself, which the array still owns. A map read is cloned.
+fn (tc &TypeChecker) ownership_or_expr_reads_element(node &flat.Node) bool {
+	id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	if !tc.valid_node_id(id) { return false }
+	index := tc.a.node(id)
+	return index.kind == .index && index.children_count > 0
+		&& unalias_type(tc.resolve_type(tc.a.child(index, 0))) !is Map
+}
+
 // A returned local transfers its initializer's storage if no intervening use
 // could have replaced or shared it. Check the initializer's fields as usual.
 fn (tc &TypeChecker) ownership_returned_local_source(parent &flat.Node, index int, value flat.NodeId) flat.NodeId {
@@ -350,6 +388,9 @@ fn (tc &TypeChecker) ownership_returned_local_source(parent &flat.Node, index in
 			init := tc.ownership_unwrap_expr(tc.a.child(decl, 1))
 			if tc.valid_node_id(init) && tc.a.node(init).kind in [.struct_init, .call, .string_interp,
 				.infix, .array_literal, .array_init, .map_init, .string_literal, .none_expr] {
+				return init
+			}
+			if tc.ownership_or_expr_unwraps_call(init) {
 				return init
 			}
 		}
@@ -463,6 +504,19 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 			name := tc.resolved_call_name(id) or { '' }
 			if name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code'] {
 				return tc.ownership_fn_declared_in_builtin(name)
+			}
+			// A function that returns an `IError`, such as `return my_error(msg)`, gives
+			// an error, which has no payload, as `error()` does.
+			if typ is ResultType && name != '' {
+				if ret := tc.fn_ret_types[name] {
+					clean_ret := unalias_type(ret)
+					if clean_ret is Interface && clean_ret.source_type_id() in [
+						ownership_source_ierror,
+						ownership_source_builtin_ierror,
+					] {
+						return true
+					}
+				}
 			}
 		}
 		if node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.optional)
@@ -624,7 +678,7 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		.or_expr {
 			// `f() or { fallback }`, `f()!` and `f()?` give the value of the call, or of the
 			// fallback when it does not return or panic.
-			if node.children_count == 0
+			if node.children_count == 0 || tc.ownership_or_expr_reads_element(&node)
 				|| !tc.ownership_value_has_independent_storage(tc.a.child(&node, 0), expected, visiting, depth + 1) {
 				return false
 			}
@@ -866,10 +920,12 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		return false
 	}
 	fn_node := tc.a.node(declaration)
-	if fn_node.skip_ownership_drops()
-		|| tc.declaration_has_attribute(declaration, 'manualfree') {
+	if fn_node.skip_ownership_drops() {
 		return false
 	}
+	// A `@[manualfree]` body makes no implicit copies, so it gets the stricter check of
+	// ownership_manualfree_param_only_read.
+	is_manualfree := tc.declaration_has_attribute(declaration, 'manualfree')
 	mut parameter := ''
 	mut current := 0
 	for j in 0 .. fn_node.children_count {
@@ -882,6 +938,19 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		current++
 	}
 	if parameter == '' { return false }
+	if is_manualfree {
+		// An alias of `string` can define its own `clone` and operators, which can keep the
+		// argument.
+		if param_type !is String { return false }
+		mut has_statement := false
+		for j in 0 .. fn_node.children_count {
+			body := tc.a.child(fn_node, j)
+			if tc.a.node(body).kind == .param { continue }
+			has_statement = true
+			if !tc.ownership_manualfree_param_only_read(body, parameter) { return false }
+		}
+		return has_statement
+	}
 	mut has_body := false
 	for j in 0 .. fn_node.children_count {
 		body := tc.a.child(fn_node, j)
@@ -890,6 +959,82 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		if !tc.ownership_param_does_not_escape(body, parameter, param_type, depth) { return false }
 	}
 	return has_body
+}
+
+// ownership_manualfree_param_only_read reports a `@[manualfree]` body that only reads the
+// string parameter: as a map key (`m[key]`, which a map copies when it stores a key), as the
+// receiver of the builtin `key.clone()`, in a comparison with another `string`, or for `key.len`.
+// Any other use of the parameter can keep it, also an operator that an alias type defines.
+fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parameter string) bool {
+	if !tc.valid_node_id(id) || !tc.ownership_expr_mentions_name(id, parameter) {
+		return true
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.ident {
+			return false
+		}
+		.fn_literal, .lambda_expr, .spawn_expr {
+			return false
+		}
+		.index {
+			if node.children_count == 2 && node.value != 'range' {
+				base_id := tc.a.child(node, 0)
+				key := tc.a.child_node(node, 1)
+				if key.kind == .ident && key.value == parameter
+					&& unalias_type(tc.resolve_type(base_id)) is Map {
+					return tc.ownership_manualfree_param_only_read(base_id, parameter)
+				}
+			}
+		}
+		.call {
+			if node.children_count == 1 {
+				callee := tc.a.child_node(node, 0)
+				if callee.kind == .selector && callee.value == 'clone' && callee.children_count == 1 {
+					recv := tc.a.child_node(callee, 0)
+					if recv.kind == .ident && recv.value == parameter {
+						// A generic template can leave the call unresolved. The receiver is
+						// exactly `string`, so it still names the builtin method.
+						if resolved := tc.resolved_call_name(id) {
+							if resolved != 'string.clone' { return false }
+						}
+						return tc.ownership_fn_declared_in_builtin('string.clone')
+					}
+				}
+			}
+		}
+		.selector {
+			if node.value == 'len' && node.children_count == 1 {
+				base := tc.a.child_node(node, 0)
+				if base.kind == .ident && base.value == parameter {
+					return true
+				}
+			}
+		}
+		.infix {
+			if node.op in [.eq, .ne, .lt, .gt, .le, .ge] && node.children_count == 2 {
+				for i in 0 .. 2 {
+					operand := tc.a.child_node(node, i)
+					if operand.kind == .ident && operand.value == parameter {
+						other := tc.a.child(node, 1 - i)
+						if tc.resolve_type(other) !is String { return false }
+						continue
+					}
+					if !tc.ownership_manualfree_param_only_read(tc.a.child(node, i), parameter) {
+						return false
+					}
+				}
+				return true
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_manualfree_param_only_read(tc.a.child(node, i), parameter) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_param_value_has_nothing_to_free reports a value that a drop does not
@@ -1132,10 +1277,14 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		base_id := tc.a.child(node, 0)
 		if unalias_type(tc.resolve_type(base_id)) is Map
 			&& !tc.ownership_expr_mentions_name(base_id, parameter) {
-			if typ := tc.ownership_param_projection_type(tc.a.child(node, 1), parameter, param_type) {
+			key_id := tc.a.child(node, 1)
+			if typ := tc.ownership_param_projection_type(key_id, parameter, param_type) {
 				if unalias_type(typ) is String || tc.ownership_param_value_has_nothing_to_free(typ) {
 					return true
 				}
+			} else {
+				// Any other key, such as `m[key.clone()]`, is checked as a value.
+				return tc.ownership_param_does_not_escape(key_id, parameter, param_type, depth + 1)
 			}
 		}
 	}

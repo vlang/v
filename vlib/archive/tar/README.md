@@ -35,13 +35,16 @@ fn main() {
 	tar.read_tar_gz_file(path, reader)!
 }
 ```
-For plain archives, use `tar.read_tar_file(path, reader)!`.
+For plain archives, use `tar.read_tar_file(path, reader)!`. An archive already held in memory
+is read the same way with `tar.read_tar_bytes(data, reader)!` or
+`tar.read_tar_gz_bytes(data, reader)!`, without reading a file first.
 
 Look also in `examples` folder the `tar_gz_reader.v` program.
 
 ### Safe Extraction
 
-`extract_tar_file` and `extract_tar_gz_file` write an archive below a destination directory
+`extract_tar_file`, `extract_tar_gz_file`, `extract_tar_bytes` and `extract_tar_gz_bytes` write
+an archive below a destination directory
 with tar-slip protections: absolute paths, `..` components, paths that go through an existing
 symbolic link, Windows reserved device names and alternate data streams are rejected, and
 links, devices and FIFOs are skipped. Extraction creates files exclusively using `file_mode`

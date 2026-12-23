@@ -363,3 +363,62 @@ fn check(s string) {
 }',
 		config)!.filter(it == .proved).len == 3
 }
+
+fn test_operands_do_not_rely_on_each_other() ! {
+	config := raw_config() or { return }
+	for label, use in {
+		'argument':   'z := two(needs(n), 10 / n)'
+		'operand':    'z := needs(n) + 10 / n'
+		'store':      'mut a := [1, 2]
+	a[needs(n) & 1] = 10 / n
+	z := a.len'
+		'literal':    'p := Pair{b: needs(n), a: 10 / n}
+	z := p.a'
+		'membership': 'z := if needs(n) in [10 / n] { 1 } else { 2 }'
+		'slice':      'a := [1, 2, 3]
+	z := a[needs(n) & 1..3 - 1 / n].len'
+	} {
+		program := generate_partial('operands.v', 'struct Pair {
+	a int
+	b int
+}
+fn needs(n int) int
+	ensures
+		result == n && n != 0
+{
+	if n == 0 { panic("zero") }
+	return n
+}
+fn two(a int, b int) int { return a }
+fn check(n int) int {
+	${use}
+	return z
+}',
+			64)!
+		assert program.skipped.all(it.function_name != 'check'), '${label}: ${program.skipped}'
+		divisors := program.obligations.filter(it.function_name == 'check'
+			&& it.description.contains('divisor'))
+		assert divisors.len == 1, label
+		assert check(divisors[0], config)!.status != .proved, label
+	}
+}
+
+fn test_values_of_conditions_and_fields_of_globals() ! {
+	config := raw_config() or { return }
+	assert raw_statuses('fn check(x f64, c bool) {
+	y := if x > 1.0 { x } else { 1.0 }
+	assert y >= 1.0
+	assert y == 1.0
+}',
+		config)! == [Status.proved, .disproved]
+	assert raw_statuses('struct State { mut: n int }
+__global g_state = State{n: 1}
+fn change() { g_state.n = 9 }
+fn check() {
+	a := g_state.n
+	change()
+	assert a == a
+	assert g_state.n == a
+}',
+		config)! == [Status.proved, .disproved]
+}

@@ -1751,7 +1751,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 				asm_sub_rsp_imm8(mut g, 32)
 			}
 			asm_call_rel32(mut g)
-			sym_idx := g.elf.add_undefined('calloc')
+			sym_idx := g.elf.add_undefined(g.c_symbol('calloc'))
 			g.elf.add_text_reloc(u64(g.elf.text_data.len), sym_idx, 4, -4)
 			g.emit_u32(0)
 			if g.target_os == 'windows' {
@@ -2601,9 +2601,13 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 }
 
 // c_symbol resolves a callee name against the freestanding `@[export]`
-// shadow table: a libc-shaped name whose body the binary itself provides
-// emits its internal symbol instead of an undefined libc reference.
+// shadow table and the backend symbol remaps (arena or checked allocator): a
+// libc-shaped name whose body the binary itself provides emits its internal
+// symbol instead of an undefined libc reference.
 fn (g &Gen) c_symbol(name string) string {
+	if mapped := g.m.c_extern_symbols[name] {
+		return mapped
+	}
 	if mapped := g.m.export_c_names[name] {
 		return mapped
 	}
@@ -3276,7 +3280,7 @@ fn (mut g Gen) load_val_to_reg(reg int, val_id int) {
 		// Function pointer: load address of the function
 		name := if val.index >= 0 && val.index < g.m.funcs.len
 			&& g.m.funcs[val.index].is_c_extern {
-			val.name.trim_string_left('C.')
+			g.c_symbol(val.name.trim_string_left('C.'))
 		} else {
 			val.name
 		}

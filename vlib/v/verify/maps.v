@@ -111,6 +111,35 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 			return result
 		}
 	}
+	owner := g.a.child_node(node, 1)
+	local_map := owner.kind == .ident
+		&& (state.bindings[owner.value] or { Binding{} }).value.typ == .dictionary
+	if !local_map {
+		// `x in values` compares `x` with elements; the result is unknown.
+		operands := [g.a.child(node, 0), g.a.child(node, 1)]
+		active := operands.any(g.can_change(it))
+		mut marks := [g.order_mark(active, state)]
+		g.forget_value(operands[0], mut state)!
+		if active {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
+		values := g.expression(operands[1], mut state)!
+		if active {
+			marks << g.order_mark(true, state)
+			g.join_operands(marks, mut state)
+			g.check_operand_order(operands, marks, state)!
+		}
+		if values.typ != .array && !(values.typ == .opaque
+			&& container_kind(values.type_name) in ['array', 'map']) {
+			return g.failure(node, 'expected a local map')
+		}
+		if values.typ == .opaque || (values.element_type == .opaque
+			&& element_type_name(values.type_name) != 'string') {
+			g.unseen_effect(node, true, mut state)!
+		}
+		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
 	table := g.expression(g.a.child(node, 1), mut state)!
 	if table.typ != .dictionary { return g.failure(node, 'expected a local map') }
 	value := g.map_lookup(table, g.a.child(node, 0), mut state)!
@@ -140,11 +169,16 @@ fn (mut g Generator) map_assignment(node &flat.Node, mut state State) ! {
 	if owner.kind != .ident || !binding.is_mut || binding.value.typ != .dictionary {
 		return g.failure(node, 'expected a mutable local map')
 	}
+	before := state.path
 	key := g.map_key(binding.value.key_type, g.a.child(index, 1), mut state)!
+	keyed := state.path
+	split := g.can_change(g.a.child(index, 1))
+	if split { state.path = before }
 	rhs_id := g.a.child(node, 1)
 	active := g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
 	rhs := g.expression(rhs_id, mut state)!
+	if split { state.path = g.path_and(keyed, state.path) }
 	if active { g.check_order(g.a.child(index, 1), g.effects_since(mark, state), state)! }
 	updated := g.map_store(node, binding.value, key, rhs, state.path)!
 	state.bindings[owner.value] = Binding{ is_mut: true, value: updated }
@@ -163,7 +197,17 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 // Like `||`, V stops at the first match, so an element is only evaluated when
 // no earlier one matched. An enum shorthand such as `.ok` takes `x`'s enum.
 fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value {
-	needle := g.expression(g.a.child(node, 0), mut state)!
+	needle_id := g.a.child(node, 0)
+	active := g.can_change(needle_id)
+	before := g.order_mark(active, state)
+	needle := g.expression(needle_id, mut state)!
+	if active {
+		effects := g.effects_since(before, state)
+		for id in g.a.children_of(g.a.child_node(node, 1)) { g.check_order(id, effects, state)! }
+	}
+	// `needs(n) in [10 / n]` can evaluate an element first.
+	established := state.path
+	if active { state.path = before.path }
 	if !needle.typ.is_scalar() {
 		return g.failure(node, 'membership in an array literal requires a scalar value')
 	}
@@ -183,6 +227,7 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 		state.path = g.path_and(state.path, '(or ${matched} ${element_state.path})')
 		matched = g.define('(or ${matched} ${equal.term})', .boolean).term
 	}
+	if active { state.path = g.path_and(established, state.path) }
 	return Value{
 		typ:  .boolean
 		term: matched

@@ -72,8 +72,18 @@ fn (mut g Generator) exact_float_literal(node &flat.Node, text string) !Value {
 
 fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
 	// C converts an integer operand to the floating-point type.
-	left := g.integer_as_float(left_value, right_value.typ)
-	right := g.integer_as_float(right_value, left_value.typ)
+	mut left := g.integer_as_float(left_value, right_value.typ)
+	mut right := g.integer_as_float(right_value, left_value.typ)
+	if left.typ != right.typ && (left.typ == .opaque || right.typ == .opaque) && !g.in_contract {
+		// The other operand has a floating-point type; its value is unknown.
+		known := if left.typ == .opaque { right } else { left }
+		if known.typ != .float64 && op !in [.eq, .ne, .lt, .le, .gt, .ge] {
+			// An `f64` operand widens the operation, so the result has either type.
+			return Value{ typ: .opaque }
+		}
+		if left.typ == .opaque { left = g.fresh_scalar('left operand', right.typ) }
+		if right.typ == .opaque { right = g.fresh_scalar('right operand', left.typ) }
+	}
 	if left.typ != right.typ {
 		return g.failure(node, 'floating-point operands require identical types')
 	}

@@ -23075,9 +23075,19 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
 	mut parent_id := tc.direct_parent_id(id)
 	for tc.valid_node_id(parent_id) {
 		parent := tc.a.node(parent_id)
-		if parent.kind == .comptime_for
-			&& comptime_for_declares_var_in_value(parent.value, node.typ_text()) {
-			return false
+		if parent.kind == .comptime_for {
+			if comptime_for_declares_var_in_value(parent.value, node.typ_text()) {
+				return false
+			}
+			if parts[1] == 'variants' && node.typ_text().ends_with('.typ') {
+				name := node.typ_text().all_before_last('.')
+				if comptime_for_declares_var_in_value(parent.value, name) {
+					if !parent.value.ends_with('|fields') {
+						break
+					}
+					return tc.check_comptime_field_variant_source(id, node, parent_id, name)
+				}
+			}
 		}
 		next_parent := tc.direct_parent_id(parent_id)
 		if next_parent == parent_id {
@@ -23090,14 +23100,54 @@ fn (mut tc TypeChecker) check_comptime_for_source_type(id flat.NodeId, node flat
 	} else {
 		*unalias_type(unwrap_pointer(tc.parse_type(node.typ)))
 	}
+	return tc.check_comptime_for_resolved_source(id, node, parts[1], source_type)
+}
+
+fn (mut tc TypeChecker) check_comptime_field_variant_source(id flat.NodeId, node flat.Node, owner flat.NodeId, name string) bool {
+	fields := tc.comptime_static_field_cases(tc.a.node(owner).typ)
+	for field in fields.cases {
+		source := unalias_type(unwrap_pointer(tc.parse_type(field.typ)))
+		if source is SumType || !tc.comptime_field_reaches_loop(id, owner, name, field) {
+			continue
+		}
+		if tc.check_comptime_for_resolved_source(id, node, 'variants', *source) {
+			return true
+		}
+	}
+	return false
+}
+
+// A guard on the source field can appear on either side of an intervening loop.
+fn (mut tc TypeChecker) comptime_field_reaches_loop(id flat.NodeId, owner flat.NodeId, name string, field ComptimeStaticFieldCase) bool {
+	mut child := id
+	for child != owner {
+		parent_id := tc.direct_parent_id(child)
+		if !tc.valid_node_id(parent_id) || parent_id == child {
+			break
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind == .comptime_if && comptime_text_references_var(parent.value, name) {
+			cond := tc.comptime_static_subst_field_cond(parent.value, name, field)
+			if taken := tc.comptime_static_eval_field_cond(cond) {
+				if taken != (tc.a.child(parent, 0) == child) {
+					return false
+				}
+			}
+		}
+		child = parent_id
+	}
+	return true
+}
+
+fn (mut tc TypeChecker) check_comptime_for_resolved_source(id flat.NodeId, node flat.Node, kind string, source_type Type) bool {
 	mut message := ''
-	if parts[1] == 'fields' && source_type !is Unknown && source_type !is Void
+	if kind == 'fields' && source_type !is Unknown && source_type !is Void
 		&& source_type !is Struct && source_type !is Interface {
 		message = 'iterating over .fields is supported only for structs and interfaces, and ${node.typ_text()} is neither'
-	} else if parts[1] == 'values' && source_type !is Unknown && source_type !is Void
+	} else if kind == 'values' && source_type !is Unknown && source_type !is Void
 		&& source_type !is Enum {
 		message = 'iterating over .values is supported only for enums, and ${node.typ_text()} is not an enum'
-	} else if parts[1] == 'variants' && source_type !is Unknown && source_type !is Void
+	} else if kind == 'variants' && source_type !is Unknown && source_type !is Void
 		&& source_type !is SumType {
 		message = '${flat.source_type_name(flat.source_type_syntax(source_type.source_type_id()).unqualified())} is not Sum type to use with .variants'
 	}
