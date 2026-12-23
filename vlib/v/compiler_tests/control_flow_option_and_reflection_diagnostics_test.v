@@ -68,15 +68,24 @@ const diagnostic_tests_dir = os.dir(@FILE)
 const diagnostic_v_dir = os.dir(diagnostic_tests_dir)
 const diagnostic_v_src = os.join_path(diagnostic_v_dir, 'v.v')
 
-fn wasm_diagnostic_compiler(workspace string) string {
+const wasm_compiler_dir = os.join_path(os.vtmp_dir(), 'v_wasm_compiler_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(wasm_compiler_dir) or {}
+}
+
+fn wasm_diagnostic_compiler() !string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('VFLAGS') == '' && os.is_file(shared) && os.is_executable(shared)
 		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(diagnostic_v_src) {
 		return os.real_path(shared)
 	}
-	v_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
-	build :=
-		os.exec([diagnostic_vexe, '-gc', 'none', '-o', v_bin, diagnostic_v_src])
+	v_bin := os.join_path(wasm_compiler_dir, 'compiler') + $if windows { '.exe' } $else { '' }
+	if os.is_executable(v_bin) {
+		return v_bin
+	}
+	os.mkdir_all(wasm_compiler_dir)!
+	build := os.exec([diagnostic_vexe, '-gc', 'none', '-o', v_bin, diagnostic_v_src])
 	assert build.exit_code == 0, build.output
 	return v_bin
 }
@@ -103,7 +112,7 @@ fn test_wasm_unsupported_aggregate_reports_source_error() {
 	workspace := os.join_path(os.vtmp_dir(), 'v_wasm_diagnostic_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	v_bin := wasm_diagnostic_compiler(workspace)
+	v_bin := wasm_diagnostic_compiler()!
 	// Maps of scalar/string keys are supported now; a nested dynamic array is not.
 	source_path := os.join_path(workspace, 'v_wasm_nested_array_${os.getpid()}.v')
 	output_path := source_path.all_before_last('.') + '.wasm'
@@ -124,7 +133,7 @@ fn test_wasm_unsupported_map_helpers_report_errors() {
 	workspace := os.join_path(os.vtmp_dir(), 'v_wasm_map_diagnostic_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	v_bin := wasm_diagnostic_compiler(workspace)
+	v_bin := wasm_diagnostic_compiler()!
 	map_cases := [
 		['println', "fn main() {\n\tmut m := map[string]int{}\n\tm['a'] = 1\n\tprintln(m)\n}\n",
 			'does not support runtime value formatting yet'],
