@@ -455,8 +455,8 @@ pub fn selected() string {
 }
 ")!
 	output := os.join_path(root, 'debug_file_selection')
-	compile := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-no-memory-limit', '-cg', '-o',
-		output, project])
+	compile := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-no-memory-limit', '-cg', '-gc',
+		'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace', '-o', output, project])
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
