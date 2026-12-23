@@ -28564,6 +28564,9 @@ fn (mut t Transformer) transform_typeof_expr_mode(id NodeId, node Node, runtime_
 		// and the operands still carry their own types here.
 		typ = t.wide_method_receiver_type(expr_id)
 	}
+	if typ == 0 && expr.kind == .infix {
+		typ = t.raw_infix_operator_decl_return_type(expr) or { u32(0) }
+	}
 	if typ == 0 {
 		typ = t.node_type(expr_id)
 	}
@@ -30292,6 +30295,11 @@ fn (t &Transformer) raw_infix_operator_decl_return_type(node Node) ?u32 {
 	}
 	if receiver == 0 {
 		receiver = t.node_type(lhs_id)
+	}
+	if lhs.kind in [.int_literal, .float_literal] {
+		if alias_type := t.operator_alias_type_for_operand(t.child(node, 1), node.op) {
+			receiver = alias_type
+		}
 	}
 	receiver = t.trim_pointer_type(t.trimmed_type_id(receiver))
 	if receiver == 0 { return none }
