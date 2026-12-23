@@ -576,7 +576,7 @@ import v.gen.arm64
 fn main() {}
 	')!
 	output := os.join_path(root, 'arm64_import')
-	compile := cmdexec.run(v_bin, ['-no-memory-limit', '-o', output, source])
+	compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-o', output, source])
 	assert compile.exit_code == 0, compile.output
 }
 
