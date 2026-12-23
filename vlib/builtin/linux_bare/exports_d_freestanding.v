@@ -7,11 +7,14 @@ import math
 // program would override libc's errno accessor and math functions.
 // The math module's portable source family is selected for freestanding Linux,
 // so these ABI exports share its kernels without reaching hosted libm.
-$if freestanding && !i386 {
-	@[export: '__errno_location']
-	@[markused]
-	fn bf_errno_export() &i32 {
-		return &bf_native_errno_cell
+$if freestanding {
+	// The i386 runtime provides __errno_location from its C shim.
+	$if !i386 {
+		@[export: '__errno_location']
+		@[markused]
+		fn bf_errno_export() &i32 {
+			return &bf_native_errno_cell
+		}
 	}
 
 	@[export: 'fabs']

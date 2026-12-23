@@ -52,6 +52,29 @@ pub fn new_sslcerts() &SSLCerts {
 	return &certs
 }
 
+// pk_parse_key_with_password calls mbedtls_pk_parse_key with `password`, or
+// with no password when it is empty: mbedTLS does not support an empty
+// password, and a non-empty password is also accepted for unencrypted keys.
+fn pk_parse_key_with_password(key_ctx &C.mbedtls_pk_context, key &u8, key_len uint, password string, rng &C.mbedtls_ctr_drbg_context) int {
+	if password == '' {
+		return C.mbedtls_pk_parse_key(key_ctx, key, key_len, 0, 0, C.mbedtls_ctr_drbg_random,
+			rng)
+	}
+	return C.mbedtls_pk_parse_key(key_ctx, key, key_len, password.str, uint(password.len),
+		C.mbedtls_ctr_drbg_random, rng)
+}
+
+// pk_parse_keyfile_with_password calls mbedtls_pk_parse_keyfile with
+// `password`, or with no password when it is empty.
+fn pk_parse_keyfile_with_password(key_ctx &C.mbedtls_pk_context, path string, password string, rng &C.mbedtls_ctr_drbg_context) int {
+	if password == '' {
+		return C.mbedtls_pk_parse_keyfile(key_ctx, &char(path.str), 0, C.mbedtls_ctr_drbg_random,
+			rng)
+	}
+	return C.mbedtls_pk_parse_keyfile(key_ctx, &char(path.str), &char(password.str),
+		C.mbedtls_ctr_drbg_random, rng)
+}
+
 // new_sslcerts_in_memory creates a pair of SSL certificates, given their contents (not paths).
 pub fn new_sslcerts_in_memory(verify string, cert string, cert_key string) !&SSLCerts {
 	mut ctr_drbg := C.mbedtls_ctr_drbg_context{}
@@ -60,10 +83,22 @@ pub fn new_sslcerts_in_memory(verify string, cert string, cert_key string) !&SSL
 	defer {
 		free_rng(mut ctr_drbg, mut entropy)
 	}
-	return new_sslcerts_in_memory_with_rng(verify, cert, cert_key, &ctr_drbg)
+	return new_sslcerts_in_memory_with_rng(verify, cert, cert_key, '', &ctr_drbg)
 }
 
-fn new_sslcerts_in_memory_with_rng(verify string, cert string, cert_key string, rng &C.mbedtls_ctr_drbg_context) !&SSLCerts {
+// new_sslcerts_in_memory_with_password creates a pair of SSL certificates
+// from their contents, decrypting an encrypted `cert_key` with `password`.
+pub fn new_sslcerts_in_memory_with_password(verify string, cert string, cert_key string, password string) !&SSLCerts {
+	mut ctr_drbg := C.mbedtls_ctr_drbg_context{}
+	mut entropy := C.mbedtls_entropy_context{}
+	init_rng(mut ctr_drbg, mut entropy)!
+	defer {
+		free_rng(mut ctr_drbg, mut entropy)
+	}
+	return new_sslcerts_in_memory_with_rng(verify, cert, cert_key, password, &ctr_drbg)
+}
+
+fn new_sslcerts_in_memory_with_rng(verify string, cert string, cert_key string, password string, rng &C.mbedtls_ctr_drbg_context) !&SSLCerts {
 	mut certs := new_sslcerts()
 	if verify != '' {
 		ret := C.mbedtls_x509_crt_parse(&certs.cacert, verify.str, verify.len + 1)
@@ -80,8 +115,8 @@ fn new_sslcerts_in_memory_with_rng(verify string, cert string, cert_key string, 
 		}
 	}
 	if cert_key != '' {
-		ret := C.mbedtls_pk_parse_key(&certs.client_key, cert_key.str, cert_key.len + 1, 0, 0,
-			C.mbedtls_ctr_drbg_random, rng)
+		ret := pk_parse_key_with_password(&certs.client_key, cert_key.str,
+			uint(cert_key.len + 1), password, rng)
 		if ret != 0 {
 			return error_with_code('net.mbedtls new_sslcerts_in_memory, mbedtls_pk_parse_key error ret: ${ret}',
 				ret)
@@ -98,10 +133,22 @@ pub fn new_sslcerts_from_file(verify string, cert string, cert_key string) !&SSL
 	defer {
 		free_rng(mut ctr_drbg, mut entropy)
 	}
-	return new_sslcerts_from_file_with_rng(verify, cert, cert_key, &ctr_drbg)
+	return new_sslcerts_from_file_with_rng(verify, cert, cert_key, '', &ctr_drbg)
 }
 
-fn new_sslcerts_from_file_with_rng(verify string, cert string, cert_key string, rng &C.mbedtls_ctr_drbg_context) !&SSLCerts {
+// new_sslcerts_from_file_with_password creates a pair of SSL certificates
+// from their paths, decrypting an encrypted `cert_key` file with `password`.
+pub fn new_sslcerts_from_file_with_password(verify string, cert string, cert_key string, password string) !&SSLCerts {
+	mut ctr_drbg := C.mbedtls_ctr_drbg_context{}
+	mut entropy := C.mbedtls_entropy_context{}
+	init_rng(mut ctr_drbg, mut entropy)!
+	defer {
+		free_rng(mut ctr_drbg, mut entropy)
+	}
+	return new_sslcerts_from_file_with_rng(verify, cert, cert_key, password, &ctr_drbg)
+}
+
+fn new_sslcerts_from_file_with_rng(verify string, cert string, cert_key string, password string, rng &C.mbedtls_ctr_drbg_context) !&SSLCerts {
 	mut certs := new_sslcerts()
 	if verify != '' {
 		ret := C.mbedtls_x509_crt_parse_file(&certs.cacert, &char(verify.str))
@@ -118,14 +165,195 @@ fn new_sslcerts_from_file_with_rng(verify string, cert string, cert_key string, 
 		}
 	}
 	if cert_key != '' {
-		ret := C.mbedtls_pk_parse_keyfile(&certs.client_key, &char(cert_key.str), 0,
-			C.mbedtls_ctr_drbg_random, rng)
+		ret := pk_parse_keyfile_with_password(&certs.client_key, cert_key, password, rng)
 		if ret != 0 {
 			return error_with_code('net.mbedtls new_sslcerts_from_file, mbedtls_pk_parse_keyfile error ret: ${ret}',
 				ret)
 		}
 	}
 	return certs
+}
+
+// new_sslcerts_from_bytes creates a pair of SSL certificates from their bytes
+// (not paths). Each item may be PEM or DER encoded, and an empty item is
+// skipped, as in new_sslcerts_in_memory. mbedTLS copies the parsed material,
+// so the byte slices need not outlive this call.
+pub fn new_sslcerts_from_bytes(verify []u8, cert []u8, cert_key []u8) !&SSLCerts {
+	return new_sslcerts_from_bytes_with_password(verify, cert, cert_key, '')
+}
+
+// new_sslcerts_from_bytes_with_password creates a pair of SSL certificates
+// from their bytes like new_sslcerts_from_bytes, decrypting an encrypted
+// `cert_key` with `password`.
+pub fn new_sslcerts_from_bytes_with_password(verify []u8, cert []u8, cert_key []u8, password string) !&SSLCerts {
+	mut ctr_drbg := C.mbedtls_ctr_drbg_context{}
+	mut entropy := C.mbedtls_entropy_context{}
+	init_rng(mut ctr_drbg, mut entropy)!
+	defer {
+		free_rng(mut ctr_drbg, mut entropy)
+	}
+	return new_sslcerts_from_bytes_with_rng(verify, cert, cert_key, password, &ctr_drbg)
+}
+
+// pem_terminated_bytes returns `data` with a trailing NUL byte for mbedTLS PEM
+// parsing, which requires NUL-terminated input and counts the NUL in the
+// length. An existing trailing NUL is kept, so no second terminator is added.
+fn pem_terminated_bytes(data []u8) []u8 {
+	if data.len == 0 || data[data.len - 1] == 0 {
+		return data
+	}
+	mut buf := data.clone()
+	buf << u8(0)
+	return buf
+}
+
+fn contains_bytes(data []u8, needle string) bool {
+	if needle.len == 0 {
+		return true
+	}
+	if data.len < needle.len {
+		return false
+	}
+	for i in 0 .. data.len - needle.len + 1 {
+		mut matched := true
+		for j in 0 .. needle.len {
+			if data[i + j] != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+// parse_crt_from_bytes parses PEM or DER certificate bytes into `dst`.
+// PEM input must be NUL-terminated with the NUL counted in the length, while
+// DER input must be passed with its exact length: appending a NUL to DER
+// would make mbedTLS read one byte past the slice (see the sniff in
+// mbedtls_x509_crt_parse). Detection therefore mirrors mbedTLS's own: a PEM
+// header means PEM, anything else is DER.
+fn parse_crt_from_bytes(dst &C.mbedtls_x509_crt, data []u8) int {
+	if contains_bytes(data, '-----BEGIN CERTIFICATE-----') {
+		buf := pem_terminated_bytes(data)
+		return C.mbedtls_x509_crt_parse(dst, buf.data, uint(buf.len))
+	}
+	return C.mbedtls_x509_crt_parse(dst, data.data, uint(data.len))
+}
+
+// parse_key_from_bytes parses PEM or DER private key bytes into `dst`,
+// decrypting with `password` when it is non-empty. The PEM/DER split follows
+// parse_crt_from_bytes and the sniff in mbedtls_pk_parse_key.
+fn parse_key_from_bytes(dst &C.mbedtls_pk_context, data []u8, password string, rng &C.mbedtls_ctr_drbg_context) int {
+	if contains_bytes(data, '-----BEGIN ') {
+		buf := pem_terminated_bytes(data)
+		return pk_parse_key_with_password(dst, buf.data, uint(buf.len), password, rng)
+	}
+	return pk_parse_key_with_password(dst, data.data, uint(data.len), password, rng)
+}
+
+fn new_sslcerts_from_bytes_with_rng(verify []u8, cert []u8, cert_key []u8, password string, rng &C.mbedtls_ctr_drbg_context) !&SSLCerts {
+	mut certs := new_sslcerts()
+	if verify.len != 0 {
+		ret := parse_crt_from_bytes(&certs.cacert, verify)
+		if ret != 0 {
+			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_x509_crt_parse error 1 ret: ${ret}',
+				ret)
+		}
+	}
+	if cert.len != 0 {
+		ret := parse_crt_from_bytes(&certs.client_cert, cert)
+		if ret != 0 {
+			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_x509_crt_parse error 2 ret: ${ret}',
+				ret)
+		}
+	}
+	if cert_key.len != 0 {
+		ret := parse_key_from_bytes(&certs.client_key, cert_key, password, rng)
+		if ret != 0 {
+			return error_with_code('net.mbedtls new_sslcerts_from_bytes, mbedtls_pk_parse_key error ret: ${ret}',
+				ret)
+		}
+	}
+	return certs
+}
+
+fn config_has_verify(config SSLConnectConfig) bool {
+	return config.verify != '' || config.verify_bytes.len != 0
+}
+
+fn config_has_client_cert(config SSLConnectConfig) bool {
+	return config.cert != '' || config.cert_key != '' || config.cert_bytes.len != 0
+		|| config.cert_key_bytes.len != 0
+}
+
+fn config_has_certs(config SSLConnectConfig) bool {
+	return config_has_verify(config) || config_has_client_cert(config)
+}
+
+// sslcerts_load_from_config parses the certificates and key configured in
+// `config` into the already-initialised `certs`. Each field is taken from
+// its `*_bytes` form when set (PEM or DER), otherwise from its string form
+// (memory when in_memory_verification is set, otherwise a file path). A
+// pre-loaded CA bundle in `certs.cacert` is kept: parsed certificates append
+// to it, as the client default-CA load relies on.
+fn sslcerts_load_from_config(certs &SSLCerts, config SSLConnectConfig, rng &C.mbedtls_ctr_drbg_context) ! {
+	if config.verify_bytes.len != 0 {
+		ret := parse_crt_from_bytes(&certs.cacert, config.verify_bytes)
+		if ret != 0 {
+			return error_with_code('net.mbedtls sslcerts_load_from_config, failed to parse the verify CA bundle, ret: ${ret}',
+				ret)
+		}
+	} else if config.verify != '' {
+		ret := if config.in_memory_verification {
+			C.mbedtls_x509_crt_parse(&certs.cacert, config.verify.str, uint(config.verify.len + 1))
+		} else {
+			C.mbedtls_x509_crt_parse_file(&certs.cacert, &char(config.verify.str))
+		}
+		if ret != 0 {
+			return error_with_code('net.mbedtls sslcerts_load_from_config, failed to parse the verify CA bundle, ret: ${ret}',
+				ret)
+		}
+	}
+	if config.cert_bytes.len != 0 {
+		ret := parse_crt_from_bytes(&certs.client_cert, config.cert_bytes)
+		if ret != 0 {
+			return error_with_code('net.mbedtls sslcerts_load_from_config, failed to parse the client certificate, ret: ${ret}',
+				ret)
+		}
+	} else if config.cert != '' {
+		ret := if config.in_memory_verification {
+			C.mbedtls_x509_crt_parse(&certs.client_cert, config.cert.str, uint(config.cert.len + 1))
+		} else {
+			C.mbedtls_x509_crt_parse_file(&certs.client_cert, &char(config.cert.str))
+		}
+		if ret != 0 {
+			return error_with_code('net.mbedtls sslcerts_load_from_config, failed to parse the client certificate, ret: ${ret}',
+				ret)
+		}
+	}
+	if config.cert_key_bytes.len != 0 {
+		ret := parse_key_from_bytes(&certs.client_key, config.cert_key_bytes, config.cert_key_password,
+			rng)
+		if ret != 0 {
+			return error_with_code('net.mbedtls sslcerts_load_from_config, failed to parse the client key, ret: ${ret}',
+				ret)
+		}
+	} else if config.cert_key != '' {
+		ret := if config.in_memory_verification {
+			pk_parse_key_with_password(&certs.client_key, config.cert_key.str,
+				uint(config.cert_key.len + 1), config.cert_key_password, rng)
+		} else {
+			pk_parse_keyfile_with_password(&certs.client_key, config.cert_key, config.cert_key_password,
+				rng)
+		}
+		if ret != 0 {
+			return error_with_code('net.mbedtls sslcerts_load_from_config, failed to parse the client key, ret: ${ret}',
+				ret)
+		}
+	}
 }
 
 // cleanup frees the SSL certificates
@@ -269,34 +497,25 @@ fn (mut l SSLListener) init() ! {
 		eprintln(@METHOD)
 	}
 
-	if l.config.cert == '' || l.config.cert_key == '' {
+	if (l.config.cert == '' && l.config.cert_bytes.len == 0)
+		|| (l.config.cert_key == '' && l.config.cert_key_bytes.len == 0) {
 		return error('net.mbedtls SSLListener.init, no certificate or key provided')
 	}
-	if l.config.validate && l.config.verify == '' {
+	if l.config.validate && !config_has_verify(l.config) {
 		return error('net.mbedtls SSLListener.init, no root CA provided')
 	}
 	C.mbedtls_net_init(&l.server_fd)
 	C.mbedtls_ssl_init(&l.ssl)
 	C.mbedtls_ssl_config_init(&l.conf)
 	init_rng(mut l.ctr_drbg, mut l.entropy)!
-	l.certs = &SSLCerts{}
-	C.mbedtls_x509_crt_init(&l.certs.client_cert)
-	C.mbedtls_pk_init(&l.certs.client_key)
+	l.certs = new_sslcerts()
 
 	C.mbedtls_ssl_conf_rng(&l.conf, tls_listener_rng, &l)
 
 	mut ret := 0
 
-	if l.config.in_memory_verification {
-		l.certs = new_sslcerts_in_memory_with_rng(l.config.verify, l.config.cert,
-			l.config.cert_key, &l.ctr_drbg) or {
-			return error('net.mbedtls SSLListener.init, cert failure 1, err: ${err}')
-		}
-	} else {
-		l.certs = new_sslcerts_from_file_with_rng(l.config.verify, l.config.cert,
-			l.config.cert_key, &l.ctr_drbg) or {
-			return error('net.mbedtls SSLListener.init, cert failure 2, err: ${err}')
-		}
+	sslcerts_load_from_config(l.certs, l.config, &l.ctr_drbg) or {
+		return error('net.mbedtls SSLListener.init, cert failure, err: ${err}')
 	}
 
 	if l.config.validate {
@@ -537,7 +756,14 @@ pub:
 	verify   string // the path to a rootca.pem file, containing trusted CA certificate(s)
 	cert     string // the path to a cert.pem file, containing client certificate(s) for the request
 	cert_key string // the path to a key.pem file, containing private keys for the client certificate(s)
-	validate bool   // set this to true, if you want to stop requests, when their certificates are found to be invalid
+	// PEM or DER forms of the three items above, already held in memory.
+	// When a `*_bytes` field is set it takes precedence over its string
+	// counterpart; mbedTLS only, the OpenSSL backend has no such fields.
+	verify_bytes      []u8
+	cert_bytes        []u8
+	cert_key_bytes    []u8
+	cert_key_password string // the password for an encrypted cert_key, empty for none; do not log the config
+	validate          bool   // set this to true, if you want to stop requests, when their certificates are found to be invalid
 
 	in_memory_verification bool // if true, verify, cert, and cert_key are read from memory, not from a file
 
@@ -758,12 +984,11 @@ fn (mut s SSLConn) init() ! {
 	// validate without verify uses the OS trust store; an application
 	// fallback is only consulted when the OS has no store at all.
 	mut default_ca_pem := ''
-	if s.config.validate && s.config.verify == '' {
+	if s.config.validate && !config_has_verify(s.config) {
 		trust := default_ca_store()!
 		default_ca_pem = trust.pem
 	}
-	if s.config.verify != '' || s.config.cert != '' || s.config.cert_key != ''
-		|| default_ca_pem != '' {
+	if config_has_certs(s.config) || default_ca_pem != '' {
 		s.certs = &SSLCerts{}
 		C.mbedtls_x509_crt_init(&s.certs.cacert)
 		C.mbedtls_x509_crt_init(&s.certs.client_cert)
@@ -778,59 +1003,15 @@ fn (mut s SSLConn) init() ! {
 		}
 	}
 
-	if s.config.in_memory_verification {
-		if s.config.verify != '' {
-			parse_ret := C.mbedtls_x509_crt_parse(&s.certs.cacert, s.config.verify.str,
-				s.config.verify.len + 1)
-			if parse_ret != 0 {
-				return error_with_code('net.mbedtls SSLConn.init, failed to parse the verify CA bundle, ret: ${parse_ret}',
-					net.err_tls_certificate_invalid_code)
-			}
-		}
-		if s.config.cert != '' {
-			parse_ret := C.mbedtls_x509_crt_parse(&s.certs.client_cert, s.config.cert.str,
-				s.config.cert.len + 1)
-			if parse_ret != 0 {
-				return error_with_code('net.mbedtls SSLConn.init, failed to parse the client certificate, ret: ${parse_ret}',
-					net.err_tls_certificate_invalid_code)
-			}
-		}
-		if s.config.cert_key != '' {
-			parse_ret := C.mbedtls_pk_parse_key(&s.certs.client_key, s.config.cert_key.str,
-				s.config.cert_key.len + 1, 0, 0, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
-			if parse_ret != 0 {
-				return error_with_code('net.mbedtls SSLConn.init, failed to parse the client key, ret: ${parse_ret}',
-					net.err_tls_certificate_invalid_code)
-			}
-		}
-	} else {
-		if s.config.verify != '' {
-			parse_ret := C.mbedtls_x509_crt_parse_file(&s.certs.cacert, &char(s.config.verify.str))
-			if parse_ret != 0 {
-				return error_with_code('net.mbedtls SSLConn.init, failed to parse the verify CA bundle, ret: ${parse_ret}',
-					net.err_tls_certificate_invalid_code)
-			}
-		}
-		if s.config.cert != '' {
-			parse_ret := C.mbedtls_x509_crt_parse_file(&s.certs.client_cert, &char(s.config.cert.str))
-			if parse_ret != 0 {
-				return error_with_code('net.mbedtls SSLConn.init, failed to parse the client certificate, ret: ${parse_ret}',
-					net.err_tls_certificate_invalid_code)
-			}
-		}
-		if s.config.cert_key != '' {
-			parse_ret := C.mbedtls_pk_parse_keyfile(&s.certs.client_key, &char(s.config.cert_key.str),
-				0, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
-			if parse_ret != 0 {
-				return error_with_code('net.mbedtls SSLConn.init, failed to parse the client key, ret: ${parse_ret}',
-					net.err_tls_certificate_invalid_code)
-			}
+	if s.certs != nil {
+		sslcerts_load_from_config(s.certs, s.config, &s.ctr_drbg) or {
+			return error_with_code(err.msg(), net.err_tls_certificate_invalid_code)
 		}
 	}
 
 	if s.certs != nil {
 		C.mbedtls_ssl_conf_ca_chain(&s.conf, &s.certs.cacert, 0)
-		if s.config.cert != '' || s.config.cert_key != '' {
+		if config_has_client_cert(s.config) {
 			C.mbedtls_ssl_conf_own_cert(&s.conf, &s.certs.client_cert, &s.certs.client_key)
 		}
 	}
@@ -885,21 +1066,29 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 			ret)
 	}
 	s.server_fd.fd = s.handle
-	C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
-		C.mbedtls_net_recv_timeout)
+	// The handshake is the last blocking phase of the connection: make the fd
+	// non-blocking first, so mbedtls returns WANT_READ/WANT_WRITE and the wait
+	// below can park a coroutine on socket readiness.
+	net.set_blocking(s.handle, false)!
+	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
 	ret = C.mbedtls_ssl_handshake(&s.ssl)
 	// WANT_READ/WANT_WRITE are not errors -- mbedtls's own docs require every
-	// caller to retry the handshake call on them. On this blocking BIO each
-	// retry's internal recv already blocks up to read_timeout (via
-	// mbedtls_net_recv_timeout), so a genuinely stalled peer still surfaces
-	// as MBEDTLS_ERR_SSL_TIMEOUT rather than spinning here forever.
+	// caller to retry the handshake call on them. With the non-blocking BIO the
+	// retry waits for readiness first, which parks a coroutine instead of
+	// blocking the scheduler thread; the deadline still ends a stalled peer.
+	handshake_deadline := ssl_read_deadline(s.duration, s.read_deadline)
 	for ret == C.MBEDTLS_ERR_SSL_WANT_READ || ret == C.MBEDTLS_ERR_SSL_WANT_WRITE {
+		remaining := ssl_remaining_timeout(handshake_deadline)
+		if ret == C.MBEDTLS_ERR_SSL_WANT_READ {
+			s.wait_for_read(remaining) or { return err }
+		} else {
+			s.wait_for_write(remaining) or { return err }
+		}
 		ret = C.mbedtls_ssl_handshake(&s.ssl)
 	}
 	if ret != 0 {
 		return tls_handshake_error('SSLConn.connect', ret)
 	}
-	net.set_blocking(s.handle, false)!
 	tcp_conn.is_blocking = false
 	s.opened = true
 	connected = true
@@ -980,12 +1169,21 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 	defer {
 		C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(s.duration))
 	}
+	// A TLS read can need to write as well as receive. Use nonblocking
+	// callbacks in both directions so a wait is retried on WANT_READ/WANT_WRITE
+	// below, where the socket wait can park a coroutine, instead of blocking
+	// inside mbedtls_net_recv_timeout.
+	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
+	defer {
+		C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
+			C.mbedtls_net_recv_timeout)
+	}
 	// s.wait_for_read(deadline - time.now())!
 	for {
 		if deadline.unix() != 0 {
 			remaining := deadline - time.now()
 			if remaining <= 0 {
-				return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, read deadline exceeded (TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)})',
+				return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, read timed out: read deadline exceeded (TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)})',
 					net.err_timed_out_code)
 			}
 			C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(remaining))
@@ -1004,6 +1202,10 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 			match res {
 				C.MBEDTLS_ERR_SSL_WANT_READ {
 					s.wait_for_read(ssl_remaining_timeout(deadline)) or {
+						if err.code() == net.err_timed_out_code {
+							// Let the deadline check above report the TLS timeout.
+							continue
+						}
 						$if trace_ssl ? {
 							eprintln('${@METHOD} ---> res: ${err}, C.MBEDTLS_ERR_SSL_WANT_READ')
 						}
@@ -1012,6 +1214,10 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 				}
 				C.MBEDTLS_ERR_SSL_WANT_WRITE {
 					s.wait_for_write(ssl_remaining_timeout(deadline)) or {
+						if err.code() == net.err_timed_out_code {
+							// Let the deadline check above report the TLS timeout.
+							continue
+						}
 						$if trace_ssl ? {
 							eprintln('${@METHOD} ---> res: ${err}, C.MBEDTLS_ERR_SSL_WANT_WRITE')
 						}

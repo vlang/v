@@ -21,6 +21,9 @@ fn receive(selection Selection) []int {
 	return values
 }
 fn check_channels() {
+	missing := IError(none)
+	assert missing is none
+	assert error("closed") !is none
 	big := int(1) << 40
 	numbers := chan int{cap: 2}
 	select {

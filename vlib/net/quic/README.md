@@ -28,6 +28,12 @@ the exact dependency `net.quic` needs is already proven to build and pass on
 Linux, macOS, and Windows. **Decision: P-256 ECDH is a hard dependency of
 `net.quic`.** No opt-out build flag, no reduced-interop fallback mode.
 
+## Client connection cleanup
+
+After a successful `quic.dial`, use `defer { conn.free() }` to release TLS resources even
+if the handshake stops early. To send a graceful shutdown, call `conn.close` and drive
+the connection through shutdown before freeing it.
+
 ## Stream writes
 
 `write_stream` queues data. Each poll sends chunks as flow control and congestion control

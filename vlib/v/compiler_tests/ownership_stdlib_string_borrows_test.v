@@ -1,4 +1,15 @@
+import arrays.parallel
 import os
+
+const string_modes = [['-no-parallel'], []string{}]
+
+fn run_string_modes(source string, flags []string) []os.Result {
+	return parallel.amap(string_modes, fn [source, flags] (mode []string) os.Result {
+		name := if mode.len == 0 { 'parallel' } else { 'serial' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-nocache', ...flags, ...mode, '-o', output, 'run', source])
+	}, workers: 2)
+}
 
 fn test_ownership_stdlib_string_calls_preserve_borrowed_arguments() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_stdlib_string_borrows_${os.getpid()}')
@@ -91,9 +102,8 @@ fn main() {
 	check_nonowning_string_fallbacks()
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-cc', 'clang', ...mode,
-			'run', source])
+	for i, out in run_string_modes(source, ['-ownership', '-d', 'ownership', '-cc', 'clang']) {
+		mode := string_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space().split_into_lines() == ['readers', 'paths', 'fallbacks'], out.output
 	}
@@ -127,20 +137,31 @@ fn main() {
 	returned_fallback()
 }
 ')!
-		check_ownership_string_argument_moves(source, [], ['value', 'fallback'])
 	} else {
 		os.write_file(source, consumer + 'fn main() {${user_body}}\n')!
-		check_ownership_string_argument_moves(source, [], ['value'])
 	}
-	os.write_file(source, 'fn main() {${fallback_body}}\n')!
-	check_ownership_string_argument_moves(source, ['-no-parallel'], ['fallback'])
+	fallback := os.join_path(root, 'fallback.v')
+	os.write_file(fallback, 'fn main() {${fallback_body}}\n')!
+	results := parallel.amap(string_modes, fn [source, fallback] (mode []string) os.Result {
+		path := if mode.len == 0 { source } else { fallback }
+		return string_argument_moves(path, mode)
+	}, workers: 2)
+	check_ownership_string_argument_moves(results[0], string_modes[0], ['fallback'])
+	check_ownership_string_argument_moves(results[1], string_modes[1], if batch {
+		['value', 'fallback']
+	} else {
+		['value']
+	})
 	if !batch {
-		check_ownership_string_argument_moves(source, [], ['fallback'])
+		check_ownership_string_argument_moves(string_argument_moves(fallback, []), [], ['fallback'])
 	}
 }
 
-fn check_ownership_string_argument_moves(source string, mode []string, names []string) {
-	out := os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', ...mode, '-check', source])
+fn string_argument_moves(source string, mode []string) os.Result {
+	return os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', ...mode, '-check', source])
+}
+
+fn check_ownership_string_argument_moves(out os.Result, mode []string, names []string) {
 	assert out.exit_code != 0, '${mode}: ${out.output}'
 	for name in names {
 		assert out.output.contains('use of moved value: `${name}`'), '${mode}: ${name}: ${out.output}'
@@ -229,9 +250,9 @@ fn main() {
  assert text == '(a,b,c)'
 }
 ")!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
-			'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_string_modes(source, ['-b', 'c', '-no-retry-compilation', '-autofree', '-gc',
+		'none', '-d', 'trace_free']) {
+		mode := string_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		// The named receiver is the lifetime control. Buffer growth inside split
 		// can add frees beyond the slice, result array, and three result strings.

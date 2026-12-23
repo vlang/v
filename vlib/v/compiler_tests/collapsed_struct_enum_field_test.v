@@ -88,9 +88,15 @@ fn main() {
 	}) == .yes
 }
 ') or { panic(err) }
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, '-gc', 'none', ...(os.split_args(flags) or { panic(err) }), 'run',
-			main_path])
+	modes := ['', '-no-parallel']
+	mut jobs := []thread os.Result{}
+	for i, flags in modes {
+		output := os.join_path(root, 'valid_${i}')
+		jobs << spawn os.exec([@VEXE, '-gc', 'none', ...(os.split_args(flags) or { panic(err) }),
+			'-o', output, 'run', main_path])
+	}
+	for i, result in jobs.wait() {
+		flags := modes[i]
 		assert result.exit_code == 0, 'flags=${flags}: ${result.output}'
 	}
 }
@@ -108,9 +114,14 @@ fn main() {
 		buttons: ui2.MessageBoxButtons.yes_no)
 }
 ') or { panic(err) }
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, '-gc', 'none', ...(os.split_args(flags) or { panic(err) }), '-check',
-			main_path])
+	modes := ['', '-no-parallel']
+	mut jobs := []thread os.Result{}
+	for flags in modes {
+		jobs << spawn os.exec([@VEXE, '-gc', 'none', ...(os.split_args(flags) or { panic(err) }),
+			'-check', main_path])
+	}
+	for i, result in jobs.wait() {
+		flags := modes[i]
 		assert result.exit_code != 0, '${name}, flags=${flags}: invalid enum field was accepted'
 		output := result.output.replace('${os.file_name(root)}.ui2.', 'ui2.')
 		assert output.contains(diagnostic), '${name}, flags=${flags}: ${result.output}'

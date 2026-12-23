@@ -1,4 +1,5 @@
 // vtest build: (linux || macos) && !musl? && !self_ubuntu_musl_ci? // needs ucontext
+// vtest vflags: -enable-globals
 module goroutines
 
 fn test_native_atomic_helpers_use_the_supplied_address() {

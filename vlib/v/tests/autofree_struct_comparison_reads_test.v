@@ -111,6 +111,76 @@ fn main() {
 }
 "
 
+// The left operand selects the operator method. An alias of the struct can declare one
+// that keeps an operand, even when the method of the struct only reads them.
+const autofree_alias_comparison_keeps_source = "module main
+
+__global last_eq = ''
+__global last_lt = ''
+
+struct Name {
+	s string
+}
+
+fn (a Name) == (b Name) bool {
+	return a.s == b.s
+}
+
+fn (a Name) < (b Name) bool {
+	return a.s < b.s
+}
+
+type Alias = Name
+
+fn (a Alias) == (b Alias) bool {
+	unsafe {
+		last_eq = b.s
+	}
+	return a.s == b.s
+}
+
+fn (a Alias) < (b Alias) bool {
+	unsafe {
+		last_lt = a.s
+	}
+	return a.s < b.s
+}
+
+struct Holder {
+	a Name
+}
+
+fn make(i int) Holder {
+	return Holder{Name{'x'.repeat(i + 30)}}
+}
+
+fn alias_eq(h Holder) bool {
+	k := Alias(Name{'k'})
+	return k == h.a
+}
+
+fn alias_gt(h Holder) bool {
+	k := Alias(Name{'k'})
+	return k > h.a
+}
+
+fn main() {
+	eprintln('BEGIN alias_eq')
+	if alias_eq(make(0)) {
+		println('unexpected')
+	}
+	eprintln('END alias_eq')
+	assert last_eq == 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+	eprintln('BEGIN alias_gt')
+	if alias_gt(make(1)) {
+		println('unexpected')
+	}
+	eprintln('END alias_gt')
+	assert last_lt == 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -136,6 +206,29 @@ fn test_autofree_struct_comparison_reads() {
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
 			assert allocs > 0, out.output
 			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
+		}
+	}
+}
+
+fn test_autofree_alias_comparison_keeps_operand() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_alias_comparison_keeps_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_alias_comparison_keeps_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-enable-globals', '-d', 'trace_free', '-d', 'trace_malloc', '-d',
+			'trace_vcalloc', 'run', source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		assert !out.output.contains('unexpected'), out.output
+		for name in ['alias_eq', 'alias_gt'] {
+			r := region(out.output, name)
+			assert r.contains('malloc'), out.output
+			// `last_eq` or `last_lt` still names the string of the argument.
+			assert r.count('free ptr:') == 0, '${jobs} ${name}: ${out.output}'
 		}
 	}
 }

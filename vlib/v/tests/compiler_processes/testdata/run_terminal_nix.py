@@ -323,7 +323,13 @@ int leave_app_group(void) { return setpgid(0, getpgid(getppid())); }
         "fn C.ignore_interrupt(i32) i32\nfn C.interrupt_calls() i32\nfn C.close_stdout() i32\nfn C.leave_app_group() i32\n"
         "fn main() { " + reader_branch +
         "mode := os.args[1]; if mode in ['catch', 'parent', 'stop'] { assert C.install_interrupt(i32(os.args[4].int())) == 0 }; "
-        "if mode == 'ignorestop' { assert C.ignore_interrupt(i32(os.args[4].int())) == 0 }; if mode == 'close' { assert C.close_stdout() == 0 }; if mode == 'move' { assert C.leave_app_group() == 0 }; os.write_file(os.args[2], os.getpid().str())!; if mode == 'move' { return }; if mode == 'movestop' { for !os.exists(os.args[2] + '.move') { time.sleep(time.millisecond) }; assert C.leave_app_group() == 0; os.write_file(os.args[2] + '.moved', 'ready')!; for !os.exists(os.args[2] + '.finish') { time.sleep(time.millisecond) } }; "
+        "if mode == 'ignorestop' { assert C.ignore_interrupt(i32(os.args[4].int())) == 0 }; if mode == 'close' { assert C.close_stdout() == 0 }; "
+        "os.write_file(os.args[2], os.getpid().str())!; "
+        "if mode in ['move', 'movestop'] { "
+        "for !os.exists(os.args[2] + '.move') { time.sleep(time.millisecond) }; "
+        "assert C.leave_app_group() == 0; os.write_file(os.args[2] + '.moved', 'ready')!; "
+        "if mode == 'move' { return }; "
+        "for !os.exists(os.args[2] + '.finish') { time.sleep(time.millisecond) } }; "
         "if mode != 'movestop' { mut bytes := []u8{len:4096}; _ = C.read_terminal_line(bytes.data, i32(bytes.len)) }; "
         "if mode == 'parent' { for C.interrupt_calls() == 0 { time.sleep(time.millisecond) } }; "
         "os.write_file(os.args[3], C.interrupt_calls().str())! }\n")
@@ -347,12 +353,14 @@ def extra_foreground_cases():
         peer = int(read_until(b"\r\n").strip())
         compiler = os.getpgid(peer)
         child = int(read_published_text(ready, 45))
-        if mode != "move":
-            wait_foreground(child)
-        if mode == "movestop":
+        # Moving before the driver verifies the child's group can abort launch.
+        # Exercise leaving the group after the terminal handoff in both cases.
+        wait_foreground(child)
+        if mode in ("move", "movestop"):
             Path(str(ready) + ".move").write_text("go")
             read_published_text(Path(str(ready) + ".moved"))
-            assert os.getpgid(child) == compiler
+            if mode == "movestop":
+                assert os.getpgid(child) == compiler
         if mode in ["stop", "ignorestop", "movestop"]:
             send(b"\x1a")
             read_until(b"VPTY> ")

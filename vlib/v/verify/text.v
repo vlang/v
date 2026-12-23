@@ -20,6 +20,18 @@ fn (mut g Generator) text_value(node &flat.Node, body string, length string, kno
 	return Value{ term: symbol, typ: .text, element_type: .unsigned8, length: length, fixed_length: known, text_parts: parts }
 }
 
+// text_of_length returns a string of unknown bytes and a known length.
+fn (mut g Generator) text_of_length(length string) Value {
+	g.uses_arrays = true
+	return Value{
+		typ:          .text
+		element_type: .unsigned8
+		term:         g.fresh_array(.unsigned8)
+		length:       length
+		fixed_length: -1
+	}
+}
+
 fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
 	if op == .plus {
 		length := g.grown_length(node, left.length, right.length, true, mut state)
@@ -78,12 +90,15 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 			continue
 		}
 		value := g.expression(expr_id, mut state)!
+		// A `str` method assumes the struct's invariant.
+		if value.typ == .record { g.record_invariant(child, value, mut state, false)! }
 		if value.typ in [.channel, .worker, .reference, .dictionary] {
 			return g.failure(child, 'interpolating maps, handles or references is unsupported')
 		}
 		// An array alias can define `str`, which can write the array's memory.
 		if value.typ in [.record, .opaque] || (value.typ == .array && value.element_type == .opaque)
-			|| (value.alias_name != '' && g.alias_method(value.alias_name, 'str') != '') {
+			|| (value.alias_name != '' && g.alias_method(value.alias_name, 'str') != '')
+			|| g.hidden_method(value, 'str') != '' {
 			runs_code = true
 			if g.carries_pointers(value) { receives_opaque = true }
 		}
