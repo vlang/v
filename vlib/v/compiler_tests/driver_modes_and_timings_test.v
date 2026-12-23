@@ -65,12 +65,18 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	assert_binary_compiler_timings(warm)
 
 	c_output := os.join_path(root, 'hello.c')
+	checked_job := spawn run_show_timings_compiler(['-show-timings', '-check', source])
+	syntax_job := spawn run_show_timings_compiler(['-show-timings', '-check-syntax', source])
 	c_only := run_show_timings_compiler(['-show-timings', '-o', c_output, source])
+	checked := checked_job.wait()
+	syntax := syntax_job.wait()
 	assert_compiler_timings(c_only, ['parse .v', 'check', 'cgen'])
 	assert os.is_file(c_output)
 	c_source := os.read_file(c_output)!
 	entry_point := $if windows { 'int wmain(' } $else { 'int main(' }
 	assert c_source.contains(entry_point), c_source
+	assert_compiler_timings(checked, ['parse .v', 'check'])
+	assert_compiler_timings(syntax, ['parse'])
 
 	for flags in [['-show-timings', '-silent'], ['-silent', '-show-timings']] {
 		mut args := flags.clone()
@@ -82,11 +88,9 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 
 	stdout_c_job := spawn run_show_timings_compiler(['-show-timings', '-o', '-', source])
 	plain_stdout_c_job := spawn run_show_timings_compiler(['-o', '-', source])
-	checked_job := spawn run_show_timings_compiler(['-show-timings', '-check', source])
-	syntax := run_show_timings_compiler(['-show-timings', '-check-syntax', source])
+	run := run_show_timings_compiler(['-show-timings', 'run', source, '-show-timings'])
 	stdout_c := stdout_c_job.wait()
 	plain_stdout_c := plain_stdout_c_job.wait()
-	checked := checked_job.wait()
 	assert stdout_c.exit_code == 0, stdout_c.output
 	assert stdout_c.output.contains(entry_point), stdout_c.output
 	assert !stdout_c.output.contains('=== V compiler benchmark ==='), stdout_c.output
@@ -94,10 +98,6 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	assert plain_stdout_c.exit_code == 0, plain_stdout_c.output
 	assert stdout_c.output == plain_stdout_c.output, 'timings changed generated C stdout'
 
-	assert_compiler_timings(checked, ['parse .v', 'check'])
-	assert_compiler_timings(syntax, ['parse'])
-
-	run := run_show_timings_compiler(['-show-timings', 'run', source, '-show-timings'])
 	assert_compiler_timings(run, ['parse .v', 'cgen', 'run'])
 	assert 'hello timings' in run.output.split_into_lines(), run.output
 	assert '-show-timings' in run.output.split_into_lines(), run.output
