@@ -932,14 +932,6 @@ fn test_driver_accepts_dispatcher_arguments_and_runs_vsh_files() {
 	os.mkdir(keep_c_dir)!
 	mut keep_c_environment := os.environ()
 	keep_c_environment['VTMP'] = keep_c_dir
-	keep_c_build := run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
-		implicit_program], keep_c_environment)
-	assert keep_c_build.exit_code == 0, keep_c_build.output
-	assert os.read_file(implicit_c)! == 'existing C source'
-	kept_files := kept_c_files(keep_c_dir)
-	assert kept_files.len == 1, kept_files.str()
-	assert os.file_size(kept_files[0]) > 0
-	assert os.file_name(kept_files[0]).starts_with('implicit_build.')
 	keep_c_module_dir := os.join_path(root, 'keepcmod')
 	os.mkdir_all(keep_c_module_dir)!
 	os.write_file(os.join_path(keep_c_module_dir, 'keepcmod.v'), "module keepcmod
@@ -956,20 +948,34 @@ fn main() {
 	println(keepcmod.message())
 }
 ')!
-	keep_c_environment['V3CACHE'] = os.join_path(root, 'keepc_cache')
+	// Isolate retained C files so both -keepc builds can run together.
+	module_tmp := os.join_path(root, 'kept_module_c')
+	os.mkdir(module_tmp)!
+	mut module_environment := keep_c_environment.clone()
+	module_environment['VTMP'] = module_tmp
+	module_environment['V3CACHE'] = os.join_path(root, 'keepc_cache')
 	run_program := os.join_path(root, 'implicit_run.v')
 	run_binary := run_program.all_before_last('.v')
 	os.write_file(run_program, "println('ran once')")!
+	keep_c_job := spawn run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
+		implicit_program], keep_c_environment)
 	run_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', run_program])
 	keep_c_module_build := run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
-		keep_c_module_program], keep_c_environment)
+		keep_c_module_program], module_environment)
 	implicit_run := run_job.wait()
+	keep_c_build := keep_c_job.wait()
+	assert keep_c_build.exit_code == 0, keep_c_build.output
+	assert os.read_file(implicit_c)! == 'existing C source'
+	kept_files := kept_c_files(keep_c_dir)
+	assert kept_files.len == 1, kept_files.str()
+	assert os.file_size(kept_files[0]) > 0
+	assert os.file_name(kept_files[0]).starts_with('implicit_build.')
 	assert keep_c_module_build.exit_code == 0, keep_c_module_build.output
 	keep_c_module_run := cmdexec.run(keep_c_module_binary, [])
 	assert keep_c_module_run.exit_code == 0, keep_c_module_run.output
 	assert keep_c_module_run.output == 'cached module code retained\n', keep_c_module_run.output
 	kept_module_files :=
-		kept_c_files(keep_c_dir).filter(os.file_name(it).starts_with('keepc_modules.'))
+		kept_c_files(module_tmp).filter(os.file_name(it).starts_with('keepc_modules.'))
 	assert kept_module_files.len == 1, kept_module_files.str()
 	kept_module_source := os.read_file(kept_module_files[0])!
 	assert kept_module_source.contains('keepcmod__message'), kept_module_source
