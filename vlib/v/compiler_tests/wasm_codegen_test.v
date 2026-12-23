@@ -474,13 +474,20 @@ const { instance } = await WebAssembly.instantiate(bytes, {});
 const e = instance.exports;
 ${checks}
 ") or { panic(err) }
-	for production in [false, true] {
-		output := os.join_path(dir, 'main_${production}.wasm')
-		mut args := [v_binary(), '-enable-globals', '-b', 'wasm', '-o', output, source_path]
+	modes := [false, true]
+	outputs := modes.map(os.join_path(dir, 'main_${it}.wasm'))
+	mut jobs := []thread os.Result{}
+	for i, production in modes {
+		mut args := [v_binary(), '-enable-globals', '-b', 'wasm', '-o', outputs[i], source_path]
 		if production {
 			args.insert(1, '-prod')
 		}
-		result := os.exec(args)
+		jobs << spawn os.exec(args)
+	}
+	results := jobs.wait()
+	for i, result in results {
+		production := modes[i]
+		output := outputs[i]
 		assert result.exit_code == 0, result.output
 		assert_valid_wasm(output)
 		if node := node_path() {
