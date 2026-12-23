@@ -1436,6 +1436,8 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		return true
 	}
 	// A builtin comparison of strings only reads them, and its result is a bool.
+	// So does a comparison of pointers (such as `p.data.data == ptr`) or of
+	// values that own nothing.
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
 		&& node.children_count == 2 {
 		for i in 0 .. node.children_count {
@@ -1443,11 +1445,33 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
 				if typ is String { continue }
 			}
+			// A field of a builtin type, such as the `data` pointer of an array, is
+			// not a projection that ownership_param_projection_type knows.
+			if tc.a.node(tc.ownership_unwrap_expr(operand)).kind in [.ident, .selector, .index] {
+				typ := tc.resolve_type(operand)
+				if unalias_type(typ) is Pointer || tc.ownership_param_value_has_nothing_to_free(typ) {
+					continue
+				}
+			}
 			if !tc.ownership_param_does_not_escape(operand, parameter, param_type, depth) {
 				return false
 			}
 		}
 		return true
+	}
+	// An append of an array of values that own nothing (such as `buf << p.data`
+	// for a `[]u8`) copies the values into the buffer of the destination.
+	if node.kind == .infix && node.op == .left_shift && node.children_count == 2 {
+		if typ := tc.ownership_param_projection_type(tc.a.child(node, 1), parameter, param_type) {
+			clean := unalias_type(typ)
+			dest := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0))))
+			if clean is Array && dest is Array
+				&& clean.elem_type.source_type_id() == dest.elem_type.source_type_id()
+				&& tc.ownership_param_value_has_nothing_to_free(*clean.elem_type) {
+				return tc.ownership_param_does_not_escape(tc.a.child(node, 0), parameter, param_type,
+					depth)
+			}
+		}
 	}
 	// A builtin container length cannot carry a reference to its storage, even
 	// though an arbitrary machine-sized integer can encode an address.
