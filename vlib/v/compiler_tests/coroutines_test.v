@@ -427,8 +427,11 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
 		generated := os.join_path(dir, 'main.c')
+		prealloc_path := os.join_path(dir, 'prealloc.c')
 		os.write_file(program, 'fn work() {}\nfn main() { go work(); spawn work() }\n')!
-		built := os.exec([@VEXE, '-use-coroutines', '-o', generated, program])
+		build_job := spawn os.exec([@VEXE, '-use-coroutines', '-o', generated, program])
+		prealloc := os.exec([@VEXE, '-use-coroutines', '-prealloc', '-o', prealloc_path, program])
+		built := build_job.wait()
 		assert built.exit_code == 0, built.output
 		code := os.read_file(generated)!
 		assert code.contains('goroutines__init();')
@@ -436,9 +439,8 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 		assert code.contains('__v_coroutine_spawn(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 		assert code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 
-		prealloc := os.exec([@VEXE, '-use-coroutines', '-prealloc', '-o', generated, program])
 		assert prealloc.exit_code == 0, prealloc.output
-		prealloc_code := os.read_file(generated)!
+		prealloc_code := os.read_file(prealloc_path)!
 		assert !prealloc_code.contains('__v_coroutine_spawn(')
 		assert prealloc_code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 	}
