@@ -78,12 +78,18 @@ fn test_freestanding_c_math_exports_and_general_power_operator() {
 		assert rows.len == 854
 		source := os.join_path(root, 'main.c.v')
 		os.write_file(source, freestanding_math_exports_program.replace('@POW_ROWS@', rows.join(','))) or { panic(err) }
-		for mode in ['', '-prod'] {
-			binary := os.join_path(root, 'probe')
-			build := os.exec([@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none', mode,
-				'-o', binary, source])
+		modes := ['', '-prod']
+		binaries := modes.map(os.join_path(root, 'probe${it}'))
+		mut jobs := []thread os.Result{}
+		for i, mode in modes {
+			jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none',
+				mode, '-o', binaries[i], source])
+		}
+		results := jobs.wait()
+		for i, build in results {
+			mode := modes[i]
 			assert build.exit_code == 0, build.output
-			run := os.exec([binary])
+			run := os.exec([binaries[i]])
 			assert run.exit_code == 0, '${mode}: ${run.output}'
 			assert run.output.trim_space() == 'freestanding math exports passed', run.output
 		}
