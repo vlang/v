@@ -815,6 +815,9 @@ fn main() {
 ')!
 	output := os.join_path(root, 'signed_overflow')
 	tcc_output := os.join_path(root, 'signed_overflow_tcc')
+	// The debug link checks do not need the overflow fixture's -O2 directive.
+	debug_source := os.join_path(root, 'debug_link.v')
+	os.write_file(debug_source, 'fn main() {}\n')!
 	cg_output := os.join_path(root, 'signed_overflow_cg')
 	g_output := os.join_path(root, 'signed_overflow_g')
 	c99_c_source := os.join_path(root, 'compat_c99.c')
@@ -858,12 +861,12 @@ fn main() {
 		'-macos-v3-compat-c99', '-o', c99_output, c99_source])
 	prod_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
 		'-o', output, source])
-	cg_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-cg',
-		'-o', cg_output, source])
+	cg_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-no-prod-options',
+		'-showcc', '-cg', '-o', cg_output, debug_source])
 	object_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o',
 		object_output, object_source])
-	g_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-g',
-		'-o', g_output, source])
+	g_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-no-prod-options',
+		'-showcc', '-g', '-o', g_output, debug_source])
 	tcc_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o', tcc_output,
 		source])
 	object_compile := object_build.wait()
