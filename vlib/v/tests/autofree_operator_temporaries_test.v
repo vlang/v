@@ -28,6 +28,10 @@ fn (a Text) + (b Text) Text {
 	return Text{a.s + b.s}
 }
 
+fn (t Text) size() int {
+	return t.s.len
+}
+
 // The result can be one of the operands.
 struct Longest {
 	s string
@@ -39,6 +43,27 @@ fn (a Longest) + (b Longest) Longest {
 
 fn longest(n int) Longest {
 	return Longest{'l'.repeat(n)}
+}
+
+// The operands belong to the defer body, not to the function that returns a value.
+fn text_in_defer(p Text, q Text) int {
+	defer {
+		assert (p + q + p).size() == 3
+	}
+	return 1
+}
+
+fn integer_in_defer(a big.Integer, b big.Integer, early bool) int {
+	defer {
+		if early {
+			assert (a * b + a).int() == 18
+		}
+		for i in 0 .. 2 {
+			assert (a * b - a).int() - i == 12 - i
+		}
+	}
+	if early { return 1 }
+	return 2
 }
 
 fn main() {
@@ -88,6 +113,11 @@ fn main() {
 		assert c.s == 'pqp'
 	}
 	eprintln('END struct')
+	eprintln('BEGIN defer')
+	assert text_in_defer(p, q) == 1
+	assert integer_in_defer(a, b, true) == 1
+	assert integer_in_defer(a, b, false) == 2
+	eprintln('END defer')
 	println('ok')
 }
 "
@@ -111,7 +141,7 @@ fn test_autofree_operator_temporaries() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['chain', 'argument', 'parameter', 'receiver', 'compare', 'struct'] {
+		for name in ['chain', 'argument', 'parameter', 'receiver', 'compare', 'struct', 'defer'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

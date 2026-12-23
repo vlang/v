@@ -51,6 +51,9 @@ fn (mut t Transformer) lower_autofree_temporary_projection(id NodeId) ?NodeId {
 // while a later operand is being evaluated. The normal path disables the defer.
 fn (mut t Transformer) materialize_autofree_temporary(value NodeId, typ u32, mut drops []NodeId) NodeId {
 	owner := t.materialize_autofree_call_arg(value, typ, mut drops)
+	// A `defer` body cannot contain another `defer`: it would run outside the scope of the
+	// temporary. An early exit from an operand there leaks the temporary instead.
+	if t.in_defer_body { return owner }
 	live := t.new_temp('autofree_live')
 	t.pending_stmts << t.make_decl_assign_typed(live, t.make_bool_literal(true), flat.source_type_bool)
 	drop := t.make_call_stmt('drop_owned', [owner])
