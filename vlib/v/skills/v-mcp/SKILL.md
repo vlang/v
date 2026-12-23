@@ -42,6 +42,7 @@ through the resource URIs described in `references/TOOLS.md`.
 | What does this file declare? | `v_symbols` |
 | What is at the cursor? | `v_symbol_at` |
 | Where is this used? | `v_references` |
+| Where is a language rule documented? | `v_doc` with `query`, then `line` |
 | What does this stdlib call take? | `v_stdlib_doc` |
 | Does it compile? | `v_check` |
 | Does it build and link? | `v_build` |

@@ -1,9 +1,10 @@
 module sync
 
+// time_t and long are pointer-sized: 64-bit on amd64, 32-bit on i386.
 pub struct C.timespec {
 pub mut:
-	tv_sec  i64
-	tv_nsec i64
+	tv_sec  int
+	tv_nsec int
 }
 
 fn C.clock_gettime(i32, &C.timespec) i32
@@ -23,8 +24,8 @@ fn sync_mono_now() i64 {
 fn sync_realtime_deadline(timeout i64) C.timespec {
 	mut ts := C.timespec{}
 	C.clock_gettime(C.CLOCK_REALTIME, &ts)
-	ts.tv_sec += timeout / 1_000_000_000
-	ts.tv_nsec += timeout % 1_000_000_000
+	ts.tv_sec += int(timeout / 1_000_000_000)
+	ts.tv_nsec += int(timeout % 1_000_000_000)
 	if ts.tv_nsec >= 1_000_000_000 {
 		ts.tv_nsec -= 1_000_000_000
 		ts.tv_sec++
@@ -38,8 +39,8 @@ fn sync_sleep_nanoseconds(duration i64) {
 		return
 	}
 	mut request := C.timespec{
-		tv_sec:  duration / 1_000_000_000
-		tv_nsec: duration % 1_000_000_000
+		tv_sec:  int(duration / 1_000_000_000)
+		tv_nsec: int(duration % 1_000_000_000)
 	}
 	mut remaining := C.timespec{}
 	for C.nanosleep(&request, &remaining) < 0 {

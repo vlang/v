@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const autofree_struct_field_replacement_source = r"import os
@@ -94,24 +95,31 @@ fn test_autofree_struct_field_replacement_frees_previous_values() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_struct_field_replacement_source)!
+	mut commands := [][]string{}
 	for flags in [['-autofree'], ['-ownership', '-autofree']] {
 		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-				'none', '-d', 'trace_free', ...flags, ...mode, 'run', source])
-			assert out.exit_code == 0, '${flags} ${mode}: ${out.output}'
-			assert out.output.contains('\nok\n'), '${flags} ${mode}: ${out.output}'
-			for region, expected in {
-				'local_s': 1
-				'local_a': 2
-				'local_m': 6
-				'param_s': 1
-				'param_a': 2
-				'param_m': 6
-				'repeat':  27
-			} {
-				trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
-				assert trace.count('free ptr:') == expected, '${flags} ${mode} ${region}: ${out.output}'
-			}
+			output := os.join_path(root, 'program_${commands.len}')
+			commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
+				'none', '-d', 'trace_free', ...flags, ...mode, '-o', output, 'run', source]
+		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, out in results {
+		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
+		assert out.output.contains('\nok\n'), '${commands[i]}: ${out.output}'
+		for region, expected in {
+			'local_s': 1
+			'local_a': 2
+			'local_m': 6
+			'param_s': 1
+			'param_a': 2
+			'param_m': 6
+			'repeat':  27
+		} {
+			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+			assert trace.count('free ptr:') == expected, '${commands[i]} ${region}: ${out.output}'
 		}
 	}
 }

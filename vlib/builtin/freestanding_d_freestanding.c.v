@@ -1042,6 +1042,18 @@ $if freestanding && native && linux {
 		for {}
 	}
 
+	// The native freestanding runtime implements its own write; C code in the
+	// same program (for example V's printing path) expects the libc name.
+	@[export: 'write']
+	@[markused]
+	fn __write(fd int, buf voidptr, count uint) i64 {
+		written, err := bf_write(fd, unsafe { &u8(buf) }, int(count))
+		if err != 0 {
+			return -i64(err)
+		}
+		return i64(written)
+	}
+
 	@[export: 'qsort']
 	@[markused]
 	fn __qsort(base voidptr, nmemb uint, size uint, sort_cb voidptr) {
