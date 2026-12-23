@@ -1479,28 +1479,6 @@ fn main() {
 			source], 'option `-target-libc-headers` requires the C backend')
 	}
 
-	if false_exe := os.find_abs_path_of_executable('false') {
-		// Exercise the final C compiler command without needing runtime objects
-		// to be built by the deliberately failing compiler first.
-		false_cc_source := os.join_path(root, 'false_cc.v')
-		os.write_file(false_cc_source, "fn main() { println('ok') }\n")!
-		custom_prod_build := spawn cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc',
-			'-cc', false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
-		cc_result := cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
-			os.join_path(root, 'false_cc'), false_cc_source])
-		custom_prod_result := custom_prod_build.wait()
-		assert cc_result.exit_code != 0
-		plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
-		feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
-		assert cc_result.output.contains(plain_command) || cc_result.output.contains(feature_command), cc_result.output
-		assert cc_result.output.contains('-O3'), cc_result.output
-		assert cc_result.output.contains('-flto'), cc_result.output
-		assert !cc_result.output.contains('-O2'), cc_result.output
-		assert custom_prod_result.exit_code != 0
-		assert !custom_prod_result.output.contains('-O3'), custom_prod_result.output
-		assert !custom_prod_result.output.contains('-flto'), custom_prod_result.output
-	}
-
 	work_dir := os.join_path(root, 'work')
 	project := os.join_path(root, 'project.with.dots')
 	os.mkdir_all(os.join_path(project, 'one')) or { panic(err) }
@@ -1543,7 +1521,36 @@ pub fn value() int {
 		panic(err)
 	}
 
+	// The failing compiler probes have separate outputs from the project build.
+	false_exe := os.find_abs_path_of_executable('false') or { '' }
+	mut cc_builds := []thread os.Result{}
+	if false_exe != '' {
+		// Exercise the final C compiler command without needing runtime objects
+		// to be built by the deliberately failing compiler first.
+		false_cc_source := os.join_path(root, 'false_cc.v')
+		os.write_file(false_cc_source, "fn main() { println('ok') }\n")!
+		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc', '-cc',
+			false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
+		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
+			os.join_path(root, 'false_cc'), false_cc_source])
+	}
 	compile := cmdexec.run_in(v_bin, [project], work_dir)
+	if cc_builds.len > 0 {
+		results := cc_builds.wait()
+		custom_prod_result := results[0]
+		cc_result := results[1]
+		assert cc_result.exit_code != 0
+		plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
+		feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
+		assert cc_result.output.contains(plain_command) || cc_result.output.contains(feature_command), cc_result.output
+		assert cc_result.output.contains('-O3'), cc_result.output
+		assert cc_result.output.contains('-flto'), cc_result.output
+		assert !cc_result.output.contains('-O2'), cc_result.output
+		assert custom_prod_result.exit_code != 0
+		assert !custom_prod_result.output.contains('-O3'), custom_prod_result.output
+		assert !custom_prod_result.output.contains('-flto'), custom_prod_result.output
+	}
+
 	assert compile.exit_code == 0, compile.output
 	output := driver_cli_executable(os.join_path(project, 'project.with.dots'))
 	assert os.exists(output)
