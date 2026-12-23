@@ -181,6 +181,14 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 	}
 }
 
+fn check_ffi_lifetime_modes(label string, flags []string, source string, output string) {
+	build_job := spawn os.exec([@VEXE, ...flags, '-o', output, source])
+	checked := os.exec([@VEXE, ...flags, '-check', source])
+	built := build_job.wait()
+	assert built.exit_code == 0, '${label} build: ${built.output}'
+	assert checked.exit_code == 0, '${label} check: ${checked.output}'
+}
+
 fn test_ffi_lifetime_contracts_with_autofree() {
 	root := os.join_path(os.vtmp_dir(), 'ffi_lifetime_autofree_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
@@ -194,17 +202,8 @@ fn test_ffi_lifetime_contracts_with_autofree() {
 	for i, program in sources {
 		source := os.join_path(root, 'autofree_${i}.v')
 		os.write_file(source, program) or { panic(err) }
-		for mode in ['build', 'check'] {
-			mut command := [@VEXE, '-autofree']
-			if mode == 'check' {
-				command << '-check'
-			} else {
-				command << ['-o', os.join_path(root, 'autofree_${i}.c')]
-			}
-			command << source
-			result := os.exec(command)
-			assert result.exit_code == 0, 'autofree ${i} ${mode}: ${result.output}'
-		}
+		output := os.join_path(root, 'autofree_${i}.c')
+		check_ffi_lifetime_modes('autofree ${i}', ['-autofree'], source, output)
 	}
 }
 
@@ -225,17 +224,8 @@ fn test_ffi_lifetime_returns_owned_resolves_own_module() {
 			'import resource\nfn main() {\n\tp := resource.acquire()\n\tresource.release(p)\n\tprintln(1)\n}\n') or {
 			panic(err)
 		}
-		for mode in ['build', 'check'] {
-			mut command := [@VEXE, '-gc', 'none']
-			if mode == 'check' {
-				command << '-check'
-			} else {
-				command << ['-o', os.join_path(root, 'owned_${i}.c')]
-			}
-			command << source
-			result := os.exec(command)
-			assert result.exit_code == 0, 'releaser ${releaser} ${mode}: ${result.output}'
-		}
+		output := os.join_path(root, 'owned_${i}.c')
+		check_ffi_lifetime_modes('releaser ${releaser}', ['-gc', 'none'], source, output)
 	}
 }
 
