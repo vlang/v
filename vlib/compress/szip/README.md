@@ -41,6 +41,15 @@ already in memory is opened with `open_bytes(data)` (or `open_bytes_with_limits`
 same rules, without writing it to a file first; the bytes are not copied, so they must not be
 mutated while the archive is open.
 
+Any random-access source works the same way: `open_random_reader(r, size)` takes an
+`io.RandomReader`, such as an `os.File`, a memory-mapped file (`os.mmap_open`) or a network
+range reader, and still reads only the central directory up front, so one small entry of a
+huge archive costs only the bytes it touches. A source that cannot seek (a pipe, a socket, an
+Android AssetManager stream) is read forward instead: `stream_entries(r, handle)` walks the
+entries in archive order with at most one entry in memory, and `find_entry(r, name)` returns
+the first matching entry. Streaming reads local headers in order and does not support
+entries written with a data descriptor.
+
 Trailing bytes after the end record, as left by an interrupted download, are tolerated when
 a plausible end record is found near the end of the file. This fallback ignores an empty end
 record stored inside the archive.
