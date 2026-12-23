@@ -121,23 +121,24 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	assert warm.exit_code == 0, warm.output
 	assert warm.output.contains('cgen (cached)'), warm.output
 
+	// Once the cache is warm, the executable and both C outputs are independent.
+	stripped_c_path := os.join_path(root, 'stripped.c')
+	stripped_job := spawn run_driver_with_environment(v_bin, ['-no-parallel', '-b', 'c', '-o',
+		stripped_c_path, source], environment)
+	no_skip_c_path := os.join_path(root, 'unstripped.c')
+	no_skip_job := spawn run_driver_with_environment(v_bin, ['-no-parallel', '-no-skip-unused',
+		'-b', 'c', '-o', no_skip_c_path, source], environment)
 	no_skip_output := os.join_path(root, 'no_skip')
 	no_skip := run_driver_with_environment(v_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
 		'-no-skip-unused', '-o', no_skip_output, source]), environment)
+	stripped_c := stripped_job.wait()
+	no_skip_c := no_skip_job.wait()
 	assert no_skip.exit_code == 0, no_skip.output
 	assert !no_skip.output.contains('(cached)'), no_skip.output
 	no_skip_run := cmdexec.run(no_skip_output, [])
 	assert no_skip_run.exit_code == 0, no_skip_run.output
 	assert no_skip_run.output == '42\n', no_skip_run.output
 
-	stripped_c_path := os.join_path(root, 'stripped.c')
-	stripped_job := spawn run_driver_with_environment(v_bin, ['-no-parallel', '-b', 'c', '-o',
-		stripped_c_path, source], environment)
-	no_skip_c_path := os.join_path(root, 'no_skip.c')
-	no_skip_job := spawn run_driver_with_environment(v_bin, ['-no-parallel', '-no-skip-unused',
-		'-b', 'c', '-o', no_skip_c_path, source], environment)
-	stripped_c := stripped_job.wait()
-	no_skip_c := no_skip_job.wait()
 	assert stripped_c.exit_code == 0, stripped_c.output
 	assert !os.read_file(stripped_c_path)!.contains('unused_value(')
 	assert no_skip_c.exit_code == 0, no_skip_c.output
