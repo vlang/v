@@ -787,7 +787,18 @@ fn test_driver_run_preserves_stdin() {
 	source := os.join_path(root, 'stdin_program.v')
 	output := os.join_path(root, 'stdin_program')
 	input_file := os.join_path(root, 'input.txt')
-	os.write_file(source, "import os\n\nfn main() { println('read:' + os.input('')) }\n")!
+	os.write_file(source, "fn main() {
+	mut line := []u8{}
+	for {
+		ch := input_character()
+		if ch < 0 || ch == `\\n` {
+			break
+		}
+		line << u8(ch)
+	}
+	println('read:' + line.bytestr())
+}
+")!
 	os.write_file(input_file, 'from-stdin\n')!
 	result := run_driver_with_stdin_file(v_bin, ['-o', output, 'run', source], input_file)
 	assert result.exit_code == 0, result.output
