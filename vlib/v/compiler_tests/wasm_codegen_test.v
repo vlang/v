@@ -1806,6 +1806,21 @@ fn main() {
 	run_wasi_expect(wasm, ['2', '-1', '-2'])
 }
 
+fn assert_wasm_result_rejected(root string, source string, diagnostic string, check_location bool) {
+	compiler := v_binary()
+	outputs := [os.join_path(root, 'main.wasm'), os.join_path(root, 'main_prod.wasm')]
+	job := spawn os.exec([compiler, '-b', 'wasm', '-o', outputs[0], source])
+	prod := os.exec([compiler, '-prod', '-b', 'wasm', '-o', outputs[1], source])
+	for i, res in [job.wait(), prod] {
+		assert res.exit_code != 0, res.output
+		if check_location {
+			assert res.output.contains('main.v:'), res.output
+		}
+		assert res.output.contains(diagnostic), res.output
+		assert !os.exists(outputs[i])
+	}
+}
+
 fn test_wasm_result_panic_propagation_is_rejected() {
 	root := os.join_path(os.vtmp_dir(), 'wasm_result_panic_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -1813,7 +1828,6 @@ fn test_wasm_result_panic_propagation_is_rejected() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.wasm')
 	os.write_file(source, "fn parse() !int {
 	return error('empty')
 }
@@ -1822,17 +1836,7 @@ fn main() {
 	println(value)
 }
 ")!
-	for production in [false, true] {
-		mut args := [v_binary(), '-b', 'wasm', '-o', output, source]
-		if production {
-			args.insert(1, '-prod')
-		}
-		res := os.exec(args)
-		assert res.exit_code != 0, res.output
-		assert res.output.contains('main.v:'), res.output
-		assert res.output.contains('the V wasm backend does not support using `!` to panic with a Result error value yet'), res.output
-		assert !os.exists(output)
-	}
+	assert_wasm_result_rejected(root, source, 'the V wasm backend does not support using `!` to panic with a Result error value yet', true)
 }
 
 fn test_wasm_result_error_value_is_rejected() {
@@ -1842,7 +1846,6 @@ fn test_wasm_result_error_value_is_rejected() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.wasm')
 	os.write_file(source, "fn read_value(ok bool) !int {
 	if !ok { return error('empty') }
 	return 42
@@ -1855,16 +1858,7 @@ fn main() {
 	println(value)
 }
 ")!
-	for production in [false, true] {
-		mut args := [v_binary(), '-b', 'wasm', '-o', output, source]
-		if production {
-			args.insert(1, '-prod')
-		}
-		res := os.exec(args)
-		assert res.exit_code != 0, res.output
-		assert res.output.contains('the V wasm backend does not support reading the Result error value yet'), res.output
-		assert !os.exists(output)
-	}
+	assert_wasm_result_rejected(root, source, 'the V wasm backend does not support reading the Result error value yet', false)
 }
 
 fn test_wasm_result_error_value_in_external_module_is_rejected() {
@@ -1900,7 +1894,8 @@ pub fn fallback() !int {
 }
 ")!
 	source := os.join_path(program, 'main.v')
-	output := os.join_path(program, 'main.wasm')
+	outputs := [os.join_path(program, 'main.wasm'), os.join_path(program, 'main_prod.wasm')]
+	compiler := v_binary()
 	mut env := os.environ()
 	env['VMODULES'] = modules
 	env['V_MACOS_V3_NO_FALLBACK'] = '1'
@@ -1912,12 +1907,16 @@ fn wrapped() !int {
 }
 fn main() { println(wrapped() or { -9 }) }
 ')!
-		for production in [false, true] {
+		mut jobs := []thread os.Result{}
+		for i, output in outputs {
 			mut args := ['-nocolor', '-b', 'wasm', '-o', output, source]
-			if production {
+			if i == 1 {
 				args.prepend('-prod')
 			}
-			res := cmdexec.run_in_merged_with_env(v_binary(), args, program, env)
+			jobs << spawn cmdexec.run_in_merged_with_env(compiler, args, program, env)
+		}
+		for i, res in jobs.wait() {
+			output := outputs[i]
 			if call != 'fallback()' {
 				assert res.exit_code != 0, res.output
 				assert res.output.contains('${helper}:'), res.output
