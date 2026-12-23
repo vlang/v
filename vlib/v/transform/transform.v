@@ -28210,6 +28210,9 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 			child_type = t.resolve_expr_type(child_id)
 		}
 		iface_name_id := t.resolve_interface_type_name(target_type)
+		if !is_pointer_type(target_type) && t.is_builtin_ierror_interface_name(iface_name_id) {
+			if boxed := t.box_ierror_alias(child_id, target_type) { return boxed }
+		}
 
 		share_source := t.interface_target_should_share_source(child_id, target_type)
 		if is_pointer_type(target_type) && (child_type == flat.source_type_voidptr || child_type == source_type_id('&void'))
