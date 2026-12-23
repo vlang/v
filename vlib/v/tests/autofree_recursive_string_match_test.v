@@ -172,6 +172,148 @@ fn main() {
 }
 "
 
+// Each returned `match` or `if` below has new strings or literals as its branch values, but
+// another `return`, in a branch or before the conditional, gives back a string that the user
+// keeps. The same holds for a conditional in a local, an Option or a tuple. Only
+// `all_new` returns a new string from every `return`, so the caller frees only its results.
+const autofree_nested_return_main = "module main
+
+struct User {
+	n string
+}
+
+fn maybe(k int) ?int {
+	if k == 0 {
+		return none
+	}
+	return k
+}
+
+fn mk(k int) string {
+	return 'mk-long-string-\${k}'
+}
+
+fn nested_call(u &User, k int) string {
+	return match k {
+		0 {
+			if u.n.len > 3 {
+				return unsafe { u.n }
+			}
+			mk(k)
+		}
+		else { '' }
+	}
+}
+
+fn nested_or_call(u &User, k int) string {
+	return if k < 5 {
+		x := maybe(k) or { return unsafe { u.n } }
+		mk(x)
+	} else {
+		''
+	}
+}
+
+fn nested_interp(u &User, k int) string {
+	return match k {
+		0 {
+			if u.n.len > 3 {
+				return unsafe { u.n }
+			}
+			'a\${k}'
+		}
+		else { '' }
+	}
+}
+
+fn nested_or_interp(u &User, k int) string {
+	return if k < 5 {
+		x := maybe(k) or { return unsafe { u.n } }
+		'a\${x}'
+	} else {
+		''
+	}
+}
+
+fn earlier_call(u &User, k int) string {
+	if k == 0 {
+		return unsafe { u.n }
+	}
+	return if k == 1 { mk(k) } else { '' }
+}
+
+fn earlier_interp(u &User, k int) string {
+	if k == 0 {
+		return unsafe { u.n }
+	}
+	return if k == 1 { 'a\${k}' } else { '' }
+}
+
+fn local_call(u &User, k int) string {
+	if k == 0 {
+		return unsafe { u.n }
+	}
+	x := if k == 1 { mk(k) } else { '' }
+	return x
+}
+
+fn option_call(u &User, k int) ?string {
+	if k == 0 {
+		return unsafe { u.n }
+	}
+	return if k == 1 { mk(k) } else { '' }
+}
+
+fn tuple_call(u &User, k int) (string, int) {
+	if k == 0 {
+		return unsafe { u.n }, 1
+	}
+	return if k == 1 { mk(k) } else { '' }, 2
+}
+
+fn all_new(k int) string {
+	return if k < 5 {
+		x := maybe(k) or { return 'none \${k}' }
+		mk(x)
+	} else {
+		''
+	}
+}
+
+fn main() {
+	u := &User{
+		n: 'user-xxxxxxxxxxxxxxx \${arguments().len}'
+	}
+	eprintln('KEPT 0x\${voidptr(u.n.str)}')
+	mut total := 0
+	eprintln('BEGIN calls')
+	for _ in 0 .. 3 {
+		a := nested_call(u, 0)
+		b := nested_or_call(u, 0)
+		c := nested_interp(u, 0)
+		d := nested_or_interp(u, 0)
+		e := earlier_call(u, 0)
+		f := earlier_interp(u, 0)
+		g := local_call(u, 0)
+		h := option_call(u, 0) or { '' }
+		i, _ := tuple_call(u, 0)
+		total += a.len + b.len + c.len + d.len + e.len + f.len + g.len + h.len + i.len
+	}
+	eprintln('END calls')
+	mut new_total := 0
+	eprintln('BEGIN new')
+	for i in 0 .. 4 {
+		s := all_new(i % 2)
+		new_total += s.len
+	}
+	eprintln('END new')
+	assert total == 27 * u.n.len
+	assert new_total == 44
+	assert u.n.starts_with('user-xxxxxxxxxxxxxxx ')
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -227,5 +369,29 @@ fn test_autofree_same_name_callee_keeps_borrowed_string() {
 		for ptr in kept {
 			assert !calls.contains('free ptr: ${ptr}'), '${jobs}: ${out.output}'
 		}
+	}
+}
+
+fn test_autofree_nested_return_keeps_borrowed_string() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_nested_return_string_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_nested_return_main) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+			source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		kept := out.output.split_into_lines().filter(it.starts_with('KEPT ')).map(it.all_after(' '))
+		assert kept.len == 1, out.output
+		assert !region(out.output, 'calls').contains('free ptr: ${kept[0]}'), '${jobs}: ${out.output}'
+		new := region(out.output, 'new')
+		allocs := new.split_into_lines().filter(it.starts_with('_v_malloc')
+			|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
+		assert allocs > 0, out.output
+		assert new.count('free ptr:') == allocs, '${jobs}: ${out.output}'
 	}
 }
