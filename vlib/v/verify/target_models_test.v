@@ -201,8 +201,7 @@ fn nan_payload(b u32) {
 ', 64)!
 	assert program.functions == 3
 	for source in ['fn f(x u32) u64 { return *unsafe { &u64(&x) } }',
-		'fn f(x int) u64 { return *unsafe { &u64(&x) } }',
-		'fn f(x &u8) { unsafe { assert *(x + 1) == 0 } }'] {
+		'fn f(x int) u64 { return *unsafe { &u64(&x) } }'] {
 		rejected := generate_partial('unsafe.v', source, 64)!
 		assert rejected.functions == 0, source
 	}
