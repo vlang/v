@@ -248,6 +248,137 @@ fn take_same_in_two_returns() {
 	assert voidptr(d.str) != voidptr(e.str)
 }
 
+struct Outer {
+	two Two
+	s   string
+}
+
+struct Generic[T] {
+	t T
+	s string
+}
+
+fn new_generic[T](t T, n int) Generic[T] {
+	return Generic[T]{t, 'g'.repeat(n)}
+}
+
+// The fields that a struct update does not set still belong to the updated struct.
+fn update_all(o Outer) (string, string) {
+	x := Two{
+		...o.two
+	}
+	return x.schema, x.entity
+}
+
+fn update_two(o Outer, n int) (string, string) {
+	x := Two{
+		...o.two
+		schema: 'n'.repeat(n)
+	}
+	return x.schema, x.entity
+}
+
+fn update_one(o Outer, n int) string {
+	x := Two{
+		...o.two
+		schema: 'n'.repeat(n)
+	}
+	return x.entity
+}
+
+fn update_and_new(o Outer, n int) (string, string) {
+	x := Two{
+		...o.two
+		schema: 'n'.repeat(n)
+	}
+	return x.schema, 'z'.repeat(n)
+}
+
+fn update_of_local(n int) (string, string) {
+	y := new_two(n)
+	x := Two{
+		...y
+		schema: 'n'.repeat(n)
+	}
+	return x.entity, y.entity
+}
+
+fn generic_call(o Outer, n int) string {
+	x := new_generic[Two](o.two, n)
+	return x.s
+}
+
+fn generic_literal(o Outer, n int) string {
+	x := Generic[Two]{o.two, 'g'.repeat(n)}
+	return x.s
+}
+
+fn two_values(o Outer, n int) (string, string) {
+	x, y := new_two(n), o.two
+	return x.schema, y.entity
+}
+
+fn alias_twice(n int, last bool) (string, string) {
+	x := new_two(n)
+	y := x.schema
+	if last {
+		return x.schema, x.entity
+	}
+	return y, y
+}
+
+fn repeated_twice(p string, last bool) (string, string) {
+	y := p.repeat(2)
+	if last {
+		return p.repeat(2), p.repeat(3)
+	}
+	return y, y
+}
+
+fn alias_of_alias(n int, last bool) (string, string) {
+	x := new_two(n)
+	y := x.schema
+	z := y
+	if last {
+		return x.schema, x.entity
+	}
+	return y, z
+}
+
+// Uses strings that a function returned, and frees them before the next check of their source.
+fn use_two(a string, b string, text string) {
+	assert voidptr(a.str) != voidptr(b.str)
+	assert '\${a},\${b}' == text
+}
+
+fn take_updates(o Outer) {
+	a1, b1 := update_all(o)
+	use_two(a1, b1, 'ssss,eeee')
+	a2, b2 := update_two(o, 4)
+	use_two(a2, b2, 'nnnn,eeee')
+	a3 := update_one(o, 4)
+	assert a3 == 'eeee'
+	a4, b4 := update_and_new(o, 4)
+	use_two(a4, b4, 'nnnn,zzzz')
+	a5, b5 := update_of_local(4)
+	assert a5 == 'eeee' && b5 == 'eeee'
+	a6 := generic_call(o, 4)
+	assert a6 == 'gggg'
+	a7 := generic_literal(o, 4)
+	assert a7 == 'gggg'
+	a8, b8 := two_values(o, 4)
+	use_two(a8, b8, 'ssss,eeee')
+}
+
+fn take_aliases() {
+	a1, b1 := alias_twice(4, false)
+	use_two(a1, b1, 'ssss,ssss')
+	a2, b2 := repeated_twice('pp', false)
+	use_two(a2, b2, 'pppp,pppp')
+	a3, b3 := alias_of_alias(4, false)
+	use_two(a3, b3, 'ssss,ssss')
+}
+
 fn concat(n int) (string, string) {
 	x := new_pair(n)
 	eprintln('RETURN')
@@ -334,6 +465,16 @@ fn main() {
 	assert a == 'tttt' && b == 'tttt' && c == 'llll'
 	d, e := same_and_conditional(4, false)
 	assert d == 'tttt' && e == 'tttt'
+	eprintln('BEGIN updates')
+	outer := Outer{new_two(4), 'o'.repeat(4)}
+	for _ in 0 .. 3 {
+		take_updates(outer)
+		eprintln('KEEP 0x\${voidptr(outer.two.schema.str)}')
+		eprintln('KEEP 0x\${voidptr(outer.two.entity.str)}')
+		assert outer.two.schema == 'ssss' && outer.two.entity == 'eeee'
+	}
+	eprintln('END updates')
+	take_aliases()
 	eprintln('BEGIN shared')
 	take_shared()
 	eprintln('END shared')
@@ -375,6 +516,15 @@ fn test_autofree_returned_local_string_fields() {
 			if line.starts_with('free ptr:') {
 				assert line !in freed, '${jobs}: ${out.output}'
 				freed[line] = true
+			}
+		}
+		// `outer` keeps the strings that the updates of its field read.
+		updates := region(out.output, 'updates').split_into_lines()
+		kept := updates.filter(it.starts_with('KEEP ')).map(it.all_after_last(' '))
+		assert kept.len == 6, out.output
+		for line in updates {
+			if line.starts_with('free ptr:') {
+				assert line.all_after_last(' ') !in kept, '${jobs}: ${line}: ${out.output}'
 			}
 		}
 		// These returns give the caller memory of the local that is not a string field, so

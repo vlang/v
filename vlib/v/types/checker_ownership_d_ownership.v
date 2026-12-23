@@ -7672,7 +7672,8 @@ fn (mut tc TypeChecker) ownership_prescan_owned_local_string_field(fn_name strin
 	base_type := unalias_type(local_types[base.value] or { return false })
 	// A struct with its own `free()` keeps its fields, and `return p, p.name` gives the
 	// caller the field inside the struct, not a string of its own.
-	if base_type !is Struct || tc.ownership_type_requires_drop(base_type) {
+	if base_type !is Struct || tc.ownership_type_requires_drop(base_type)
+		|| tc.ownership_local_shares_fields(fn_name, base.value) {
 		return false
 	}
 	return_type := tc.fn_ret_types[fn_name] or { return false }
@@ -7681,6 +7682,182 @@ fn (mut tc TypeChecker) ownership_prescan_owned_local_string_field(fn_name strin
 	}
 	field_type := tc.struct_field_type(base_type.source_type_id(), node.value) or { return false }
 	return unalias_type(field_type) is String
+}
+
+// ownership_fn_body returns the declaration of `fn_name`, or its fn literal or lambda.
+fn (tc &TypeChecker) ownership_fn_body(fn_name string) ?flat.Node {
+	return tc.ownership_fn_literal_node(fn_name) or {
+		decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return none }
+		*tc.a.node(flat.NodeId(decl.idx))
+	}
+}
+
+// ownership_local_shares_fields reports whether the struct local `name` of `fn_name` can share
+// fields with another value: a struct update, such as `x := Two{...b.t, a: s}`, copies the fields
+// that it does not set, so freeing the fields of `x` would free those of `b.t`. The same holds
+// for a local that an update reads, such as `y` in `Two{...y}`, for a value that `x, y := s, b.t`
+// copies, for a generic value that can store its operand, and for a copy of any.
+fn (tc &TypeChecker) ownership_local_shares_fields(fn_name string, name string) bool {
+	body := tc.ownership_fn_body(fn_name) or { return true }
+	mut seen := map[string]bool{}
+	return tc.ownership_name_shares_fields(body, body, name, mut seen)
+}
+
+// ownership_name_shares_fields reports whether `node`, a part of the function `body`, makes the
+// local `name` share fields (see ownership_local_shares_fields).
+fn (tc &TypeChecker) ownership_name_shares_fields(body flat.Node, node flat.Node, name string, mut seen map[string]bool) bool {
+	seen[name] = true
+	if node.kind == .assoc && node.children_count > 0
+		&& tc.ownership_expr_mentions_name(tc.a.child(&node, 0), name) {
+		return true
+	}
+	if node.kind in [.decl_assign, .assign, .selector_assign, .index_assign] {
+		// `a, b := f()` has one value, after the first name.
+		is_multi := node.children_count > 2 && node.children_count % 2 == 0
+		for i := 0; i < node.children_count; i += 2 {
+			if !tc.ownership_expr_mentions_name(tc.a.child(&node, i), name) { continue }
+			for j := 1; j < node.children_count; j += 2 {
+				value_id := tc.ownership_unwrap_expr(tc.a.child(&node, j))
+				if !tc.valid_node_id(value_id) { continue }
+				if (is_multi && tc.a.node(value_id).kind in [.selector, .index])
+					|| tc.ownership_value_shares_fields(body, *tc.a.node(value_id), mut seen) {
+					return true
+				}
+			}
+		}
+	}
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(&node, i)
+		if tc.valid_node_id(child_id)
+			&& tc.ownership_name_shares_fields(body, *tc.a.node(child_id), name, mut seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_value_shares_fields reports whether `value`, which a local of `body` is assigned, has
+// a struct update of storage with another owner, a generic value that can store its operand, or a
+// local that shares fields. The result of a call, such as `...mk()`, has no other owner.
+fn (tc &TypeChecker) ownership_value_shares_fields(body flat.Node, value flat.Node, mut seen map[string]bool) bool {
+	if value.kind == .assoc && value.children_count > 0 {
+		base_id := tc.ownership_unwrap_expr(tc.a.child(&value, 0))
+		if !tc.valid_node_id(base_id) || tc.a.node(base_id).kind != .call { return true }
+	}
+	if tc.ownership_generic_value_can_store_operand(value) { return true }
+	if value.kind == .ident && value.value !in seen
+		&& tc.ownership_name_shares_fields(body, body, value.value, mut seen) {
+		return true
+	}
+	for i in 0 .. value.children_count {
+		child_id := tc.a.child(&value, i)
+		if tc.valid_node_id(child_id)
+			&& tc.ownership_value_shares_fields(body, *tc.a.node(child_id), mut seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_generic_value_can_store_operand reports whether `value` is a generic call or struct
+// literal, such as `mk[Two](b.t)` or `Box[Two]{b.t}`, with an operand that has another owner. The
+// value can hold the operand itself, not a copy.
+fn (tc &TypeChecker) ownership_generic_value_can_store_operand(value flat.Node) bool {
+	if value.kind == .struct_init {
+		type_id := value.source_value_id()
+		base_id := ownership_generic_base_type_name(type_id)
+		if base_id == type_id && type_id !in tc.struct_generic_params
+			&& tc.qualify_type_name(type_id) !in tc.struct_generic_params {
+			return false
+		}
+		for i in 0 .. value.children_count {
+			field := tc.a.child_node(&value, i)
+			if field.kind == .field_init && field.children_count > 0
+				&& tc.ownership_reads_named_storage(tc.a.child(field, 0)) {
+				return true
+			}
+		}
+		return false
+	}
+	if value.kind != .call || value.children_count < 2 { return false }
+	callee := tc.a.child_node(&value, 0)
+	is_generic := match callee.kind {
+		.index {
+			true
+		}
+		.ident {
+			tc.fn_has_generic_params(callee.value)
+				|| tc.fn_has_generic_params(tc.qualify_fn_name(callee.value))
+		}
+		.selector {
+			base := tc.a.child_node(callee, 0)
+			module_name := tc.resolve_import_alias(base.value) or { base.value }
+			tc.fn_has_generic_params('${module_name}.${callee.value}')
+		}
+		else {
+			false
+		}
+	}
+	if !is_generic { return false }
+	for i in 1 .. value.children_count {
+		if tc.ownership_reads_named_storage(tc.a.child(&value, i)) { return true }
+	}
+	return false
+}
+
+// ownership_reads_named_storage reports whether `id` is a variable, a field or an element.
+fn (tc &TypeChecker) ownership_reads_named_storage(id flat.NodeId) bool {
+	value_id := tc.ownership_unwrap_expr(id)
+	return tc.valid_node_id(value_id) && tc.a.node(value_id).kind in [.ident, .selector, .index]
+}
+
+// ownership_local_field_is_inherited reports whether the field `field` of the local `name` is
+// still the one of a value with another owner: `x := Two{...b.t, a: s}` does not set `x.b`, and
+// `x, y := s, b.t` copies each field of `y`.
+fn (tc &TypeChecker) ownership_local_field_is_inherited(node flat.Node, name string, field string) bool {
+	if node.kind in [.decl_assign, .assign]
+		&& node.children_count % 2 == 0 {
+		for i := 0; i + 1 < node.children_count; i += 2 {
+			lhs := tc.a.child_node(&node, i)
+			value_id := tc.ownership_unwrap_expr(tc.a.child(&node, i + 1))
+			if lhs.kind != .ident || lhs.value != name || !tc.valid_node_id(value_id) { continue }
+			value := tc.a.node(value_id)
+			if node.children_count > 2 && value.kind in [.selector, .index] { return true }
+			if value.kind != .assoc || value.children_count == 0 { continue }
+			base_id := tc.ownership_unwrap_expr(tc.a.child(value, 0))
+			if !tc.valid_node_id(base_id) || tc.a.node(base_id).kind !in [.selector, .index] {
+				continue
+			}
+			mut is_set := false
+			for j in 1 .. value.children_count {
+				if tc.a.child_node(value, j).value == field { is_set = true }
+			}
+			if !is_set { return true }
+		}
+	}
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(&node, i)
+		if tc.valid_node_id(child_id)
+			&& tc.ownership_local_field_is_inherited(*tc.a.node(child_id), name, field) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_return_clones_inherited_field reports whether the returned string field `expr_id` of
+// the local `base_name` belongs to another value too, so that the caller needs a copy.
+fn (mut tc TypeChecker) ownership_return_clones_inherited_field(base_name string, expr_id flat.NodeId) bool {
+	field_id := tc.ownership_unwrap_expr(expr_id)
+	if !tc.valid_node_id(field_id) { return false }
+	field_node := tc.a.node(field_id)
+	if field_node.kind != .selector || field_node.children_count != 1
+		|| tc.a.child_node(field_node, 0).kind != .ident
+		|| unalias_type(tc.resolve_type(field_id)) !is String {
+		return false
+	}
+	body := tc.ownership_fn_body(tc.ownership.cur_fn) or { return false }
+	return tc.ownership_local_field_is_inherited(body, base_name, field_node.value)
 }
 
 // ownership_return_keeps_local reports whether a slot of the return `ret` can keep memory of the
@@ -7758,7 +7935,8 @@ fn (mut tc TypeChecker) ownership_return_shares_local_field(base_name string, ex
 	if field_node.kind != .selector || field_node.children_count != 1 { return false }
 	base_type := unalias_type(tc.resolve_type(tc.a.child(field_node, 0)))
 	if base_type !is Struct || tc.ownership_type_requires_drop(base_type)
-		|| !tc.ownership_expr_is_local_string_field(field_id, base_name, base_type.source_type_id()) {
+		|| !tc.ownership_expr_is_local_string_field(field_id, base_name, base_type.source_type_id())
+		|| tc.ownership_local_shares_fields(tc.ownership.cur_fn, base_name) {
 		return false
 	}
 	ret := tc.a.node(return_id)
@@ -7791,7 +7969,8 @@ fn (mut tc TypeChecker) ownership_return_copies_local_fields(base_name string, e
 	}
 	base_type := unalias_type(tc.resolve_type(tc.a.child(field_node, 0)))
 	if tc.a.child_node(field_node, 0).kind != .ident || base_type !is Struct
-		|| tc.ownership_type_requires_drop(base_type) {
+		|| tc.ownership_type_requires_drop(base_type)
+		|| tc.ownership_local_shares_fields(tc.ownership.cur_fn, base_name) {
 		return false
 	}
 	ret := tc.a.node(return_id)
@@ -7810,6 +7989,40 @@ fn (mut tc TypeChecker) ownership_return_copies_local_fields(base_name string, e
 		}
 	}
 	return false
+}
+
+// ownership_return_repeats_owned_string reports whether slot `idx` of the return `ret` gives a
+// string that another slot gives too, in a function whose caller frees the slot: the second `y`
+// of `return y, y`, or the `y` of `return y, z` after `z := y`.
+fn (mut tc TypeChecker) ownership_return_repeats_owned_string(ret flat.Node, idx int) bool {
+	if !tc.autofree_mode || ret.children_count < 2 { return false }
+	name := tc.ownership_returned_ident(ret, idx)
+	if name.len == 0 || unalias_type(tc.resolve_type(tc.a.child(&ret, idx))) !is String {
+		return false
+	}
+	st := tc.ownership_state()
+	if idx !in (st.ownership_fn_return_slots[st.cur_fn] or { []int{} }) { return false }
+	for i in 0 .. idx {
+		if tc.ownership_returned_ident(ret, i) == name { return true }
+	}
+	// An assignment moved the string to another local, which can be in another slot.
+	mut owner := name
+	for _ in 0 .. st.moved_vars.len {
+		owner = (st.moved_vars[owner] or { return false }).moved_to
+		if owner == name { return false }
+		for i in 0 .. ret.children_count {
+			if i != idx && tc.ownership_returned_ident(ret, i) == owner { return true }
+		}
+	}
+	return false
+}
+
+// ownership_returned_ident returns the variable that slot `idx` of the return `ret` gives, or ''.
+fn (tc &TypeChecker) ownership_returned_ident(ret flat.Node, idx int) string {
+	id := tc.ownership_unwrap_expr(tc.a.child(&ret, idx))
+	if !tc.valid_node_id(id) { return '' }
+	node := tc.a.node(id)
+	return if node.kind == .ident { node.value } else { '' }
 }
 
 fn (mut tc TypeChecker) ownership_prescan_add_return_owned_descendants_from_expr(fn_name string, slot_idx int, expr_id flat.NodeId, mut owned_locals map[string]bool, local_types map[string]Type) bool {
@@ -18021,6 +18234,12 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			}
 			continue
 		}
+		// The caller frees each slot, so a second `y` of `return y, y` is a copy.
+		if tc.ownership_return_repeats_owned_string(node, i) {
+			st.borrowed_projection_actions[int(expr_id)] = .clone_value
+			st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(expr_id))] = .clone_value
+			continue
+		}
 		// A `for mut` binding borrows its container slot, so returning it (or a field
 		// of it) returns a copy, like a value read through a `mut` parameter.
 		if projection_action == .clone_value && tc.ownership_expr_reads_mut_loop_binding(expr_id) {
@@ -18082,7 +18301,8 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			base_name := name.all_before_last('.')
 			// The first slot moves the local, so a later slot finds it among the moved ones.
 			shares_field := (base_name in st.owned_vars || base_name in st.moved_vars)
-				&& tc.ownership_return_shares_local_field(base_name, expr_id, id)
+				&& (tc.ownership_return_shares_local_field(base_name, expr_id, id)
+					|| tc.ownership_return_clones_inherited_field(base_name, expr_id))
 			if shares_field {
 				st.borrowed_projection_actions[int(expr_id)] = .clone_value
 				st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(expr_id))] = .clone_value
