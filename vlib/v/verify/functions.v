@@ -107,7 +107,7 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 					|| child.op !in [.none, .dot] || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
 				}
-				if child.value == '_' || child.value in names {
+				if child.value != '_' && child.value in names {
 					return g.failure(child, 'unsupported or duplicate parameter `${child.value}`')
 				}
 				// The body sees a variadic parameter `...T` as `[]T`.
@@ -167,6 +167,8 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 				}
 				parameters << Parameter{
 					...parameter
+					// The body cannot name a parameter `_`.
+					name:   if child.value == '_' { '_${parameters.len}' } else { child.value }
 					is_mut: child.is_mut
 				}
 				names[child.value] = true
@@ -413,6 +415,9 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.definitions = []string{}
 	g.next_symbol = 0
 	g.range_steps_left = max_range_steps
+	g.loop_passes_left = max_loop_translations
+	g.describes_calls = false
+	g.in_arbitrary = false
 	g.deferred = []DeferredBlock{}
 	g.in_defer = false
 	g.validating_defer = false
@@ -630,12 +635,24 @@ fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
 	for id in g.a.children_of(node) {
 		if g.contains_value_branch(id) { has_value_branch = true }
 	}
+	// V can run the statements of `if c { ...; x }` before the other results.
+	operands := g.a.children_of(node)
+	active := operands.any(g.can_change(it))
+	mut marks := [g.order_mark(active, state)]
 	for i, slot in g.return_bindings {
 		value := g.expression(g.a.child(node, i), mut state)!
+		if active {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 		if has_value_branch && value.promoted {
 			return g.failure(node, 'promoted narrow returns beside value branches require typed locals')
 		}
 		bindings[slot.name] = Binding{ value: g.convert_value(node, value, slot.typ, '')! }
+	}
+	if active {
+		g.join_operands(marks, mut state)
+		g.check_operand_order(operands, marks, state)!
 	}
 	// Capture every slot before running user defers.
 	after := g.run_defers(state)!
@@ -712,7 +729,15 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				}
 			}
 			if method := g.abstract_methods[int(callee_id)] {
-				return g.abstract_method_call(node, callee, method, named || worker, mut state)
+				if !named {
+					return g.abstract_method_call(node, callee, method, worker, false, mut state)
+				}
+				g.abstract_outputs = []
+				g.abstract_method_call(node, callee, method, worker, true, mut state)!
+				outputs << g.abstract_outputs
+				return Value{
+					typ: .void
+				}
 			}
 			return g.failure(node, 'unresolved method')
 		}
@@ -892,7 +917,16 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if parameter.typ == .record && value.typ == .reference {
 			value = g.dereference(node, value, state)!
 		}
-		converted := g.convert_value(node, value, parameter.typ, parameter.record_name)!
+		value = g.adopt_shape(node, value, parameter.typ, parameter.record_name, parameter.element_type,
+			parameter.fixed_length, parameter.type_name, state)!
+		mut converted := g.convert_value(node, value, parameter.typ, parameter.record_name)!
+		if converted.typ.is_integer() || converted.typ.is_float() || converted.typ == .boolean {
+			// The body sees the declared type, such as `time.Duration`.
+			converted = Value{
+				...converted
+				alias_name: parameter.type_name
+			}
+		}
 		if converted.typ == .record { g.record_invariant(node, converted, mut state, false)! }
 		param := g.a.node(parameter.node)
 		if condition := g.range_condition(param, param.typ_text(), converted) {
@@ -968,13 +1002,17 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if describable && g.unexpandable[target] {
 			return g.abstract_call(node, target, argument_ids, mut state)
 		}
+		saved_describes := g.describes_calls
+		g.describes_calls = saved_describes || describable
 		mut value := g.inline_result(function, mut contract) or {
+			g.describes_calls = saved_describes
 			if !describable { return err }
 			g.unexpandable[target] = true
 			g.obligations = g.obligations[..saved_obligations].clone()
 			g.range_steps_left = saved_steps
 			return g.abstract_call(node, target, argument_ids, mut state)
 		}
+		g.describes_calls = saved_describes
 		if value.typ == .opaque && value.present != '' && value.type_name == 'string' {
 			// The caller sees a string of unknown bytes, which can be a view of
 			// memory that the arguments reach.
@@ -1118,6 +1156,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	} else if (shares_argument || passes_shared) && result.term != '' {
 		g.escaped_terms[result.term] = true
 	}
+	if result.typ == .array && result.term != '' { g.escaped_terms[result.term] = true }
 	if g.shares_locals && (mut_targets.len > 0 || reference_targets.len > 0) {
 		g.refresh_shared(node, mut state)!
 	}

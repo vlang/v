@@ -50,17 +50,8 @@ fn test_direct_test_file_run_executes_harness() {
 
 	fail_src := os.join_path(tmp_dir, 'failing_test.v')
 	os.write_file(fail_src, 'fn test_failure() {\n\tassert false\n}\n')!
-	fail := cmdexec.run_in(v_bin, ['failing_test.v'], tmp_dir)
-	assert fail.exit_code != 0, fail.output
-	// The failure is reported in the V test runner format (e814006e31).
-	assert fail.output.contains('failing_test.v:2: fn test_failure'), fail.output
-	assert fail.output.contains('assert false'), fail.output
-
 	pass_src := os.join_path(tmp_dir, 'passing_test.v')
 	os.write_file(pass_src, 'fn test_success() {\n\tassert true\n}\n')!
-	pass := cmdexec.run_in(v_bin, ['passing_test.v'], tmp_dir)
-	assert pass.exit_code == 0, pass.output
-
 	module_test_src := os.join_path(tmp_dir, 'module_test.v')
 	os.write_file(module_test_src, 'module helper
 
@@ -69,12 +60,6 @@ fn test_non_main_module() {
 }
 ')!
 	module_test_bin := os.join_path(tmp_dir, 'module_test')
-	module_test_build :=
-		os.exec([v_bin, '-o', module_test_bin, module_test_src])
-	assert module_test_build.exit_code == 0, module_test_build.output
-	module_test_run := os.exec([module_test_bin])
-	assert module_test_run.exit_code == 0, module_test_run.output
-
 	propagation_test_src := os.join_path(tmp_dir, 'propagation_test.v')
 	os.write_file(propagation_test_src, 'import os
 
@@ -84,8 +69,23 @@ fn test_implicit_result_propagation() {
 	os.rm(path)!
 }
 ')!
-	propagation_test :=
-		cmdexec.run_in(v_bin, ['propagation_test.v'], tmp_dir)
+
+	fail_job := spawn cmdexec.run_in(v_bin, ['failing_test.v'], tmp_dir)
+	pass_job := spawn cmdexec.run_in(v_bin, ['passing_test.v'], tmp_dir)
+	propagation_job := spawn cmdexec.run_in(v_bin, ['propagation_test.v'], tmp_dir)
+	module_test_build := os.exec([v_bin, '-o', module_test_bin, module_test_src])
+	fail := fail_job.wait()
+	pass := pass_job.wait()
+	propagation_test := propagation_job.wait()
+
+	assert fail.exit_code != 0, fail.output
+	// The failure is reported in the V test runner format (e814006e31).
+	assert fail.output.contains('failing_test.v:2: fn test_failure'), fail.output
+	assert fail.output.contains('assert false'), fail.output
+	assert pass.exit_code == 0, pass.output
+	assert module_test_build.exit_code == 0, module_test_build.output
+	module_test_run := os.exec([module_test_bin])
+	assert module_test_run.exit_code == 0, module_test_run.output
 	assert propagation_test.exit_code == 0, propagation_test.output
 }
 
@@ -187,13 +187,11 @@ fn test_directory_test_command_filters_define_suffixes() {
 }
 ')!
 	without_ssl_bin := os.join_path(tmp_dir, 'tests_without_ssl')
-	without_ssl :=
-		os.exec([v_bin, 'test', tmp_dir, '-o', without_ssl_bin])
-	assert without_ssl.exit_code == 0, without_ssl.output
-
 	with_ssl_bin := os.join_path(tmp_dir, 'tests_with_ssl')
-	with_ssl :=
-		os.exec([v_bin, '-d', 'ssl', 'test', tmp_dir, '-o', with_ssl_bin])
+	without_ssl_job := spawn os.exec([v_bin, 'test', tmp_dir, '-o', without_ssl_bin])
+	with_ssl := os.exec([v_bin, '-d', 'ssl', 'test', tmp_dir, '-o', with_ssl_bin])
+	without_ssl := without_ssl_job.wait()
+	assert without_ssl.exit_code == 0, without_ssl.output
 	assert with_ssl.exit_code == 0, with_ssl.output
 }
 

@@ -444,6 +444,9 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 
 fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bool {
 	if typ != flat.source_type_string { return false }
+	if name in ['big.Integer.str', 'math.big.Integer.str'] {
+		return tc.ownership_fn_declared_in_big_integer(name)
+	}
 	// `[]string.join` copies its strings into a new allocation (or returns a
 	// literal). The call resolves to `[]string.join`, or to `array.join`.
 	if name in ['array.join', '[]string.join'] {
@@ -498,6 +501,9 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	node := tc.a.nodes[int(id)]
 	mut typ := unalias_type(tc.parse_type(expected))
 	if typ is Unknown || tc.type_text_has_generic_placeholder(expected) { return false }
+	// `a * b` with a struct operator that returns a new value, as a call of that
+	// operator method would.
+	if node.kind == .infix && tc.ownership_fresh_operator_result(id) { return true }
 	if typ is OptionType || typ is ResultType {
 		if node.kind == .none_expr { return true }
 		if node.kind == .call {
@@ -793,7 +799,9 @@ fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node,
 			for i in 0 .. decl.children_count {
 				source := tc.a.child_node(&decl, i)
 				if source.kind == .field_decl && source.value == field.name && source.children_count == 1 {
-					found = tc.ownership_value_has_independent_storage(tc.a.child(source, 0), field_type, visiting, depth + 1)
+					value := tc.a.child(source, 0)
+					found = !tc.ownership_field_default_shares_storage(value, field_type, depth + 1)
+						&& tc.ownership_value_has_independent_storage(value, field_type, visiting, depth + 1)
 					break
 				}
 			}
@@ -803,6 +811,39 @@ fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node,
 		}
 	}
 	return true
+}
+
+// ownership_field_default_shares_storage reports whether a field default gives the
+// storage of another value, such as a const. A literal that omits the field does not
+// clone its default, unlike a value that is written in the literal.
+fn (tc &TypeChecker) ownership_field_default_shares_storage(id flat.NodeId, expected u32, depth int) bool {
+	if !tc.valid_node_id(id) || depth >= 48 { return true }
+	if !tc.ownership_type_requires_destruction(tc.parse_type(expected)) { return false }
+	node := tc.a.node(id)
+	match node.kind {
+		.ident, .selector, .index {
+			typ := tc.resolve_type(id)
+			return type_contains_unknown(&typ) || tc.ownership_type_requires_destruction(typ)
+		}
+		.call, .infix, .string_interp {
+			// The result is a new value, or the caller's proof rejects it.
+			return false
+		}
+		.block, .match_branch {
+			return node.children_count > 0
+				&& tc.ownership_field_default_shares_storage(tc.a.child(node, node.children_count - 1), expected, depth + 1)
+		}
+		else {
+			// The first child of an `if` or `match` is only read.
+			first := if node.kind in [.if_expr, .match_stmt] { 1 } else { 0 }
+			for i in first .. node.children_count {
+				if tc.ownership_field_default_shares_storage(tc.a.child(node, i), expected, depth + 1) {
+					return true
+				}
+			}
+			return false
+		}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_default_has_independent_storage(typ u32, visiting []flat.NodeId, depth int) bool {
@@ -890,14 +931,28 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(name string, inde
 }
 
 fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type, template flat.NodeId, depth int) bool {
+	// These pass the address of the bytes to C code that only hashes them.
+	if index == 0 && ((name == 'hash.sum64_string' && typ is String)
+		|| (name == 'hash.sum64' && unalias_type(typ) is Array)) {
+		return tc.ownership_fn_declared_in_stdlib_module(name, 'hash')
+	}
+	// The bodies of these are not compiled: a call stores the message in the new error without
+	// a copy.
+	if index == 0 && name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code']
+		&& tc.ownership_fn_declared_in_builtin(name) {
+		return false
+	}
 	if depth > 16 || isnil(tc.ownership) || unalias_type(typ) is Pointer { return false }
 	if typ is String && tc.ownership_independent_builtin_call(name, flat.source_type_string) {
 		return true
 	}
+	if tc.ownership_big_integer_method_borrows(name) { return true }
 	decl := if tc.valid_node_id(template) {
 		template
 	} else {
-		target := tc.visible_mutation_fn_decl(name, '') or { return false }
+		target := tc.visible_mutation_fn_decl(name, '') or {
+			return tc.ownership_interface_parameter_borrow(name, index, typ, depth)
+		}
 		flat.NodeId(target.idx)
 	}
 	if summary := tc.ownership.temporary_summaries[int(decl)] {
@@ -912,6 +967,28 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 		return false
 	}
 	return tc.ownership_decl_parameter_does_not_escape(decl, index, typ, depth)
+}
+
+// ownership_interface_parameter_borrow reports whether the method `name` of an
+// interface (such as `Store.put`) borrows its parameter `index`. The dispatch has
+// no body, so it borrows the parameter when the method of each implementation does.
+fn (tc &TypeChecker) ownership_interface_parameter_borrow(name string, index int, typ Type, depth int) bool {
+	if index < 1 || !name.contains('.') { return false }
+	iface_id := flat.source_type_id(name.all_before_last('.'))
+	if iface_id !in tc.interface_names
+		|| iface_id in [ownership_source_ierror, ownership_source_builtin_ierror] {
+		return false
+	}
+	impls := tc.interface_impl_names(iface_id)
+	if impls.len == 0 { return false }
+	method := name.all_after_last('.')
+	for impl in impls {
+		impl_method := tc.concrete_method_signature_key(impl, method) or { return false }
+		if !tc.ownership_parameter_borrow(impl_method, index, typ, flat.empty_node, depth + 1) {
+			return false
+		}
+	}
+	return true
 }
 
 fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.NodeId, param_index int, param_type Type, depth int) bool {
@@ -1047,6 +1124,91 @@ fn (tc &TypeChecker) ownership_param_value_has_nothing_to_free(typ Type) bool {
 	}
 }
 
+// ownership_param_struct_operator_reads reports a struct operator, such as `p.n * k`, that
+// only reads each operand that comes from the parameter.
+fn (tc &TypeChecker) ownership_param_struct_operator_reads(id flat.NodeId, parameter string, param_type Type, depth int) bool {
+	node := tc.a.node(id)
+	if node.kind != .infix || node.children_count != 2 { return false }
+	op := match node.op {
+		.plus { '+' }
+		.minus { '-' }
+		.mul { '*' }
+		.div { '/' }
+		.mod { '%' }
+		else { return false }
+	}
+	// An alias can declare its own operator, so only a plain struct is resolved here.
+	left := tc.resolve_type(tc.a.child(node, 0))
+	if left !is Struct { return false }
+	for i in 0 .. 2 {
+		operand := tc.a.child(node, i)
+		if !tc.ownership_expr_mentions_name(operand, parameter) { continue }
+		if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
+			if typ.source_type_id() != left.source_type_id()
+				|| !tc.ownership_parameter_borrow('${left.name()}.${op}', i, typ, flat.empty_node, depth + 1) {
+				return false
+			}
+			continue
+		}
+		if !tc.ownership_param_does_not_escape(operand, parameter, param_type, depth) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_param_local_reference_reads reports `r := &parameter`, when the function only
+// reads `r`. The reference then gets the same check as the parameter itself.
+fn (tc &TypeChecker) ownership_param_local_reference_reads(id flat.NodeId, parameter string, param_type Type, depth int) bool {
+	node := tc.a.node(id)
+	if node.kind != .decl_assign || node.value != '' || node.children_count != 2 { return false }
+	local := tc.a.child_node(node, 0)
+	reference := tc.a.child_node(node, 1)
+	if local.kind != .ident || local.is_mut || local.value in ['', '_', parameter] {
+		return false
+	}
+	// `x := p.f or { ... }` names the value of an option field of the parameter. The
+	// value gets the same check as the parameter, and the `or` block its own check.
+	if reference.kind == .or_expr && reference.children_count > 0 {
+		option := tc.ownership_param_projection_type(tc.a.child(reference, 0), parameter,
+			param_type) or { return false }
+		if unalias_type(option) !is OptionType { return false }
+		for i in 1 .. reference.children_count {
+			if !tc.ownership_param_does_not_escape(tc.a.child(reference, i), parameter,
+				param_type, depth) {
+				return false
+			}
+		}
+		declaration := tc.diagnostic_enclosing_fn(id)
+		if !tc.valid_node_id(declaration) { return false }
+		return tc.ownership_local_reference_does_not_escape(declaration, id, local.value,
+			unwrap_option_or_result(option), depth)
+	}
+	if reference.kind != .prefix || reference.op != .amp || reference.children_count != 1
+		|| unalias_type(param_type) !is Struct {
+		return false
+	}
+	target := tc.a.child_node(reference, 0)
+	if target.kind != .ident || target.value != parameter { return false }
+	declaration := tc.diagnostic_enclosing_fn(id)
+	if !tc.valid_node_id(declaration) { return false }
+	return tc.ownership_local_reference_does_not_escape(declaration, id, local.value, param_type, depth)
+}
+
+fn (tc &TypeChecker) ownership_local_reference_does_not_escape(id flat.NodeId, decl flat.NodeId, local string, typ Type, depth int) bool {
+	if id == decl || !tc.ownership_expr_mentions_name(id, local) { return true }
+	node := tc.a.node(id)
+	if node.kind in [.fn_decl, .block, .if_expr] {
+		for i in 0 .. node.children_count {
+			if !tc.ownership_local_reference_does_not_escape(tc.a.child(node, i), decl, local, typ, depth) {
+				return false
+			}
+		}
+		return true
+	}
+	return tc.ownership_param_does_not_escape(id, local, typ, depth)
+}
+
 fn (tc &TypeChecker) ownership_builtin_string_read(id flat.NodeId, parameter string, param_type Type) bool {
 	node := tc.a.node(id)
 	callee := tc.a.child_node(node, 0)
@@ -1061,7 +1223,11 @@ fn (tc &TypeChecker) ownership_builtin_string_read(id flat.NodeId, parameter str
 }
 
 fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter string, param_type Type) ?Type {
-	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	mut node := tc.a.node(tc.ownership_unwrap_expr(id))
+	// `unsafe { p.f }` (needed to read a union field) is the same projection as `p.f`.
+	for node.kind == .block && node.value == 'unsafe' && node.children_count == 1 {
+		node = tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, 0)))
+	}
 	if node.kind == .ident && node.value == parameter { return param_type }
 	// An element of an array of the parameter, such as `p.items[i]`. A range
 	// `p.items[1..]` shares the buffer of the parameter, and a gated index is
@@ -1086,6 +1252,29 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 		return Type(int_)
 	}
 	return none
+}
+
+// ownership_param_projection_only_reads reports a chain of fields and elements that starts
+// at the parameter, such as `p.data.data` or `p.rows[i].len`. Its index expressions must
+// not keep the parameter either. A chain that contains a call, such as `m.f(p).n`, does
+// not count, because the callee can keep the parameter.
+fn (tc &TypeChecker) ownership_param_projection_only_reads(id flat.NodeId, parameter string, param_type Type, depth int) bool {
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind == .ident { return node.value == parameter }
+	if node.kind == .selector && node.children_count == 1 {
+		return tc.ownership_param_projection_only_reads(tc.a.child(node, 0), parameter, param_type, depth)
+	}
+	if node.kind != .index || node.children_count != 2 || node.value == 'range'
+		|| node.op == .gated_index {
+		return false
+	}
+	// An index of any other type can be a call of an index method.
+	base := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+	if base !is Array && base !is ArrayFixed && base !is Map && base !is String {
+		return false
+	}
+	return tc.ownership_param_projection_only_reads(tc.a.child(node, 0), parameter, param_type, depth)
+		&& tc.ownership_param_does_not_escape(tc.a.child(node, 1), parameter, param_type, depth)
 }
 
 // ownership_param_strings_map_clone reports `p.f.map(it.clone())`, where `p.f` is a
@@ -1243,6 +1432,23 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 	return false
 }
 
+// ownership_interp_str_reads_value reports whether an interpolation only reads a value of
+// type `typ`: the value is formatted by its own `str` method, and that method only reads
+// its receiver. A `str` promoted from an embedded struct does not count: the generated
+// `str` of the outer struct formats every field.
+fn (tc &TypeChecker) ownership_interp_str_reads_value(typ Type, depth int) bool {
+	name := resolve_type_name_for_method(&typ)
+	if name == 0 { return false }
+	method := tc.concrete_method_signature_key(name, 'str') or { return false }
+	params := tc.fn_param_types[method] or { return false }
+	if params.len != 1 || params[0] is Pointer
+		|| params[0].source_type_id() != typ.source_type_id()
+		|| (tc.fn_type_modules[method] or { '' }) == 'builtin' {
+		return false
+	}
+	return tc.ownership_parameter_borrow(method, 0, params[0], flat.empty_node, depth + 1)
+}
+
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, depth int) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
@@ -1295,6 +1501,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		return tc.ownership_param_does_not_escape(tc.a.child(node, 0), parameter, param_type,
 			depth)
 	}
+	if tc.ownership_param_local_reference_reads(id, parameter, param_type, depth) {
+		return true
+	}
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt, .sql_expr]
 		|| (node.kind == .prefix && node.op == .amp) {
 		return false
@@ -1313,6 +1522,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			}
 			if typ := tc.ownership_param_projection_type(part, parameter, param_type) {
 				if typ is String { continue }
+				// A value of another type is formatted by its `str` method, which makes a
+				// new string.
+				if tc.ownership_interp_str_reads_value(typ, depth) { continue }
 			}
 			if !tc.ownership_param_does_not_escape(part, parameter, param_type, depth) {
 				return false
@@ -1322,6 +1534,22 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(node, 0)
+		// `p.key.bytestr()` copies the bytes into a new string.
+		if node.children_count == 1 && callee.kind == .selector && callee.value == 'bytestr'
+			&& callee.children_count == 1 {
+			resolved := tc.resolved_call_name(id) or { '' }
+			if resolved in ['array.bytestr', '[]u8.bytestr']
+				&& tc.ownership_fn_declared_in_builtin('[]u8.bytestr') {
+				if typ := tc.ownership_param_projection_type(tc.a.child(callee, 0), parameter,
+					param_type)
+				{
+					clean := unalias_type(typ)
+					if clean is Array && !tc.ownership_type_requires_destruction(clean.elem_type) {
+						return true
+					}
+				}
+			}
+		}
 		// `p.bytes()` copies the bytes of a string into a new array.
 		if node.children_count == 1 && callee.kind == .selector && callee.value == 'bytes'
 			&& callee.children_count == 1 {
@@ -1354,13 +1582,19 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			// parameter has a concrete type. An exact String projection still names
 			// the builtin method below; an identifier can name a shadowing function.
 			mut resolved_name := ''
+			mut builtin_clone := true
 			if resolved := tc.resolved_call_name(id) {
-				if resolved !in ['string.clone', 'array.clone'] { return false }
+				// The `clone` method of a type is checked below as any other method: its
+				// receiver must not escape its body.
+				if resolved !in ['string.clone', 'array.clone'] {
+					builtin_clone = false
+				}
 				resolved_name = resolved
 			} else if callee.kind != .selector {
 				return false
 			}
-			if typ := tc.ownership_param_projection_type(receiver, parameter, param_type) {
+			if !builtin_clone {
+			} else if typ := tc.ownership_param_projection_type(receiver, parameter, param_type) {
 				if typ is String && resolved_name != 'array.clone' {
 					return tc.ownership_fn_declared_in_builtin('string.clone')
 				}
@@ -1435,19 +1669,27 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		}
 		return true
 	}
-	// A builtin comparison of strings only reads them, and its result is a bool.
-	// So does a comparison of pointers (such as `p.data.data == ptr`) or of
-	// values that own nothing.
+	// A struct operator is a call of its method, such as `p.n * k`.
+	if tc.ownership_param_struct_operator_reads(id, parameter, param_type, depth) {
+		return true
+	}
+	// A builtin comparison of strings only reads them, and its result is a bool. So
+	// does a comparison of an option with `none`, which only reads its state, and a
+	// comparison of pointers (such as `p.data.data == ptr`) or of values that own nothing.
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
 		&& node.children_count == 2 {
 		for i in 0 .. node.children_count {
 			operand := tc.a.child(node, i)
+			other := tc.a.child_node(node, 1 - i)
 			if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
 				if typ is String { continue }
+				if node.op in [.eq, .ne] && other.kind == .none_expr && unalias_type(typ) is OptionType {
+					continue
+				}
 			}
 			// A field of a builtin type, such as the `data` pointer of an array, is
 			// not a projection that ownership_param_projection_type knows.
-			if tc.a.node(tc.ownership_unwrap_expr(operand)).kind in [.ident, .selector, .index] {
+			if tc.ownership_param_projection_only_reads(operand, parameter, param_type, depth) {
 				typ := tc.resolve_type(operand)
 				if unalias_type(typ) is Pointer || tc.ownership_param_value_has_nothing_to_free(typ) {
 					continue
@@ -1467,9 +1709,31 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			dest := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0))))
 			if clean is Array && dest is Array
 				&& clean.elem_type.source_type_id() == dest.elem_type.source_type_id()
-				&& tc.ownership_param_value_has_nothing_to_free(*clean.elem_type) {
+				&& tc.ownership_param_value_has_nothing_to_free(*clean.elem_type)
+				&& tc.ownership_param_projection_only_reads(tc.a.child(node, 1), parameter, param_type, depth) {
 				return tc.ownership_param_does_not_escape(tc.a.child(node, 0), parameter, param_type,
 					depth)
+			}
+		}
+	}
+	// `x in p.items` only compares x with the elements (or the keys of a map), and its
+	// result is a bool. Elements with an `==` method are not builtin comparisons.
+	if node.kind == .in_expr && node.children_count == 2 {
+		if typ := tc.ownership_param_projection_type(tc.a.child(node, 1), parameter, param_type) {
+			clean := unalias_type(typ)
+			compared := match clean {
+				Array { unalias_type(*clean.elem_type) }
+				Map { unalias_type(*clean.key_type) }
+				else { Type(void_) }
+			}
+			if compared is String || ownership_scalar_cannot_retain_storage(compared) {
+				left := tc.a.child(node, 0)
+				if left_type := tc.ownership_param_projection_type(left, parameter, param_type) {
+					if left_type is String || ownership_scalar_cannot_retain_storage(left_type) {
+						return true
+					}
+				}
+				return tc.ownership_param_does_not_escape(left, parameter, param_type, depth)
 			}
 		}
 	}
@@ -1607,13 +1871,19 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 		return tc.ownership_temporary_fallback_is_fresh(tc.a.child(node, node.children_count - 1))
 	}
 	if node.kind == .string_literal { return true }
+	// A literal fallback, such as `Column{}` in `(f() or { Column{} }).typ`, is a new
+	// value when nothing in it is shared.
+	if node.kind in [.array_literal, .array_init, .map_init, .struct_init] {
+		return tc.ownership_value_has_independent_storage(id, tc.resolve_type(id).source_type_id(),
+			[]flat.NodeId{}, 0)
+	}
 	return tc.ownership_temporary_call_is_fresh(id, OwnershipTemporaryCallSpec{})
 }
 
 // ownership_fresh_argument reports whether a temporary can own the argument's storage.
 // A dynamic function value can shadow a declaration with a fresh-return summary.
 pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
-	if tc.ownership_unwrapped_fresh_string(id) {
+	if tc.ownership_unwrapped_fresh_string(id) || tc.ownership_fresh_operator_result(id) {
 		return true
 	}
 	mut source := id
@@ -1723,6 +1993,49 @@ pub fn (tc &TypeChecker) ownership_call_array_literal_borrows_elements(id flat.N
 	return has_ident
 }
 
+fn (tc &TypeChecker) ownership_fn_declared_in_big_integer(name string) bool {
+	if tc.compiler_vroot == '' { return false }
+	declared_file := tc.fn_type_files[name] or { return false }
+	expected_file := os.join_path(tc.compiler_vroot, 'vlib', 'math', 'big', 'integer.v')
+	return os.real_path(declared_file) == os.real_path(expected_file)
+}
+
+// ownership_big_integer_method_borrows reports the operators of big.Integer and its str().
+// They write the digits of the result through `unsafe` code, so their bodies do not prove
+// that they only read the operands. The result is always a new digit array.
+fn (tc &TypeChecker) ownership_big_integer_method_borrows(name string) bool {
+	if !name.starts_with('big.Integer.') && !name.starts_with('math.big.Integer.') {
+		return false
+	}
+	return name.all_after_last('.') in ['+', '-', '*', '/', '%', '==', '<', 'str']
+		&& tc.ownership_fn_declared_in_big_integer(name)
+}
+
+// ownership_fresh_operator_result reports `a + b` with a struct operator that returns
+// storage that is independent of its operands.
+pub fn (tc &TypeChecker) ownership_fresh_operator_result(id flat.NodeId) bool {
+	if isnil(tc.ownership) || !tc.valid_node_id(id) { return false }
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind != .infix || node.children_count != 2 { return false }
+	op := match node.op {
+		.plus { '+' }
+		.minus { '-' }
+		.mul { '*' }
+		.div { '/' }
+		.mod { '%' }
+		else { return false }
+	}
+	// An alias can declare its own operator, so only a plain struct is resolved here.
+	left := tc.resolve_type(tc.a.child(node, 0))
+	if left !is Struct || !tc.ownership_type_requires_destruction(tc.resolve_type(id)) {
+		return false
+	}
+	name := '${left.name()}.${op}'
+	if tc.ownership_big_integer_method_borrows(name) { return true }
+	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	return tc.ownership.temporary_summaries[decl.idx].independent_result
+}
+
 // ownership_array_literal_element_is_read reports `m[k]` or `a[i]`, where `m` is a map or `a`
 // an array, read without `or`, a range or a gate.
 fn (tc &TypeChecker) ownership_array_literal_element_is_read(id flat.NodeId) bool {
@@ -1738,10 +2051,8 @@ fn (tc &TypeChecker) ownership_array_literal_element_is_read(id flat.NodeId) boo
 // ownership_lowered_string_is_fresh handles calls introduced after source checking,
 // such as the numeric conversion in println(i).
 pub fn (tc &TypeChecker) ownership_lowered_string_is_fresh(name string) bool {
-	if name in ['big.Integer.str', 'math.big.Integer.str'] && tc.compiler_vroot != '' {
-		declared_file := tc.fn_type_files[name] or { return false }
-		expected_file := os.join_path(tc.compiler_vroot, 'vlib', 'math', 'big', 'integer.v')
-		return os.real_path(declared_file) == os.real_path(expected_file)
+	if name in ['big.Integer.str', 'math.big.Integer.str'] {
+		return tc.ownership_fn_declared_in_big_integer(name)
 	}
 	normalized := name.replace('__', '.')
 	// `[]string.str` and `v_map_str` (the C helper behind the str() of a map)
@@ -1871,6 +2182,215 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(id flat.NodeId, name 
 	key_result := ownership_temporary_generic_result_key(flat.NodeId(decl.idx), checked.source_type_id())
 	if proof := st.temporary_generic_results[key_result] { return proof }
 	return st.temporary_summaries[decl.idx].independent_result
+}
+
+fn (tc &TypeChecker) ownership_call_declaration(call flat.NodeId) int {
+	if !tc.valid_node_id(call) || tc.a.node(call).kind != .call { return -1 }
+	name := tc.resolved_call_name(call) or { return -1 }
+	decl := tc.visible_mutation_fn_decl(name, '') or { return -1 }
+	return decl.idx
+}
+
+// ownership_collect_fresh_errors records in fresh_error_decls whether every error that a
+// function can return is a new value that nothing else keeps, so an `or` block that only
+// reads `err` can free it. It reads the body as it was written, so it must run before any body is
+// lowered: the first transform collects every function, then calls
+// ownership_finish_fresh_errors.
+pub fn (mut tc TypeChecker) ownership_collect_fresh_errors(decl flat.NodeId) {
+	if isnil(tc.ownership) || tc.ownership.fresh_errors_ready { return }
+	tc.ownership_fresh_errors_decl(int(decl), []int{}, mut tc.ownership.fresh_error_decls)
+}
+
+// ownership_finish_fresh_errors marks the collected answers as complete. After it they are
+// only read.
+pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {
+	if !isnil(tc.ownership) { tc.ownership.fresh_errors_ready = true }
+}
+
+// ownership_fresh_errors_ready reports whether ownership_finish_fresh_errors was called.
+pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
+	return !isnil(tc.ownership) && tc.ownership.fresh_errors_ready
+}
+
+// ownership_call_returns_fresh_errors reports a call of a function whose errors are new
+// values (see ownership_collect_fresh_errors).
+pub fn (tc &TypeChecker) ownership_call_returns_fresh_errors(call flat.NodeId) bool {
+	if !tc.ownership_fresh_errors_ready() { return false }
+	decl := tc.ownership_call_declaration(call)
+	return decl >= 0 && tc.ownership.fresh_error_decls[decl]
+}
+
+fn (mut tc TypeChecker) ownership_fresh_errors_decl(decl int, visiting []int, mut memo map[int]bool) bool {
+	if fresh := memo[decl] { return fresh }
+	if decl in visiting || visiting.len > 16 || !tc.valid_node_id(flat.NodeId(decl)) {
+		return false
+	}
+	fn_node := tc.a.node(flat.NodeId(decl))
+	if fn_node.kind != .fn_decl || fn_node.skip_ownership_drops() || fn_node.typ == 0
+		|| tc.type_text_has_generic_placeholder(fn_node.typ)
+		|| tc.declaration_has_attribute(flat.NodeId(decl), 'manualfree') {
+		return false
+	}
+	// The body of a generic function does not tell which of its values are errors: in
+	// `fn fail[T](e T) !int { return e }` that depends on T.
+	if tc.ownership_proof_is_in_generic_body([flat.NodeId(decl)]) { return false }
+	clean := unalias_type(tc.parse_type(fn_node.typ))
+	returns_error := tc.ownership_type_is_error(clean)
+	if clean !is ResultType && !returns_error { return false }
+	mut path := visiting.clone()
+	path << decl
+	mut fresh := false
+	for j in 0 .. fn_node.children_count {
+		child := tc.a.child(fn_node, j)
+		if tc.a.node(child).kind == .param { continue }
+		fresh = true
+		if !tc.ownership_errors_are_fresh(child, returns_error, path, mut memo) {
+			fresh = false
+			break
+		}
+	}
+	// An answer that depends on a function that is still being checked is not kept.
+	if visiting.len == 0 || fresh { memo[decl] = fresh }
+	return fresh
+}
+
+fn (mut tc TypeChecker) ownership_fresh_errors_call(call flat.NodeId, path []int, mut memo map[int]bool) bool {
+	decl := tc.ownership_call_declaration(call)
+	return decl >= 0 && tc.ownership_fresh_errors_decl(decl, path, mut memo)
+}
+
+// ownership_type_is_error reports the `IError` interface, a type that implements it, or a
+// pointer to one of these.
+fn (tc &TypeChecker) ownership_type_is_error(typ Type) bool {
+	direct := unwrap_pointer(typ)
+	clean := unwrap_pointer(unalias_type(direct))
+	// A value of another interface can become an `IError` too.
+	if clean is Interface { return true }
+	// An alias can implement `IError` when its base type does not.
+	impls := tc.ierror_impl_names()
+	return direct.source_type_id() in impls || clean.source_type_id() in impls
+}
+
+// ownership_type_can_hold_error reports an option, or a sum type with an error variant.
+fn (tc &TypeChecker) ownership_type_can_hold_error(typ Type) bool {
+	clean := unalias_type(unwrap_pointer(unalias_type(typ)))
+	if clean is OptionType { return true }
+	if clean !is SumType { return false }
+	variants := tc.sum_exhaustive_leaf_variants(clean.source_type_id(), 0)
+	return variants.len == 0 || variants.any(tc.ownership_type_is_error(tc.parse_type(it)))
+}
+
+// ownership_errors_are_fresh checks each error that the statements at id return or
+// propagate: `error()` or `error_with_code()` with a new message, a literal of an error
+// type that shares nothing, or a call of a function whose errors are fresh.
+fn (mut tc TypeChecker) ownership_errors_are_fresh(id flat.NodeId, returns_error bool, path []int, mut memo map[int]bool) bool {
+	if !tc.valid_node_id(id) { return true }
+	node := tc.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .comptime_if, .comptime_for, .asm_stmt] {
+		return false
+	}
+	if node.kind == .or_expr && node.children_count > 0 {
+		if node.value == '?' { return false }
+		if node.value == '!' && !tc.ownership_fresh_errors_call(tc.a.child(node, 0), path, mut memo) {
+			return false
+		}
+	}
+	if node.kind == .return_stmt && node.children_count == 1 {
+		return tc.ownership_returned_errors_are_fresh(tc.a.child(node, 0), returns_error, path, mut memo)
+	}
+	return tc.ownership_child_errors_are_fresh(node, returns_error, path, mut memo)
+}
+
+fn (mut tc TypeChecker) ownership_child_errors_are_fresh(node &flat.Node, returns_error bool, path []int, mut memo map[int]bool) bool {
+	for i in 0 .. node.children_count {
+		if !tc.ownership_errors_are_fresh(tc.a.child(node, i), returns_error, path, mut memo) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_returned_errors_are_fresh checks a returned value: it can be an error, a call
+// whose result is forwarded with its error, an `if` or `match` that gives one of these, or
+// a success value. A value of an unknown type can be any of them.
+fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, returns_error bool, path []int, mut memo map[int]bool) bool {
+	value := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(value) { return false }
+	node := tc.a.node(value)
+	if node.kind in [.if_expr, .match_stmt] {
+		if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }
+		if !tc.ownership_child_errors_are_fresh(node, returns_error, path, mut memo) {
+			return false
+		}
+		for i in 1 .. node.children_count {
+			branch := tc.a.child(node, i)
+			tail := if tc.valid_node_id(branch) && tc.a.node(branch).kind == .if_expr {
+				branch
+			} else {
+				tc.branch_tail_expr_id(branch)
+			}
+			// A branch without a value, such as one that ends in a `return`, was checked above.
+			if tc.valid_node_id(tail) && tc.a.node(tail).kind != .return_stmt
+				&& !tc.ownership_returned_errors_are_fresh(tail, returns_error, path, mut memo) {
+				return false
+			}
+		}
+		return true
+	}
+	if node.kind == .block {
+		// `return unsafe { f() }` returns the last expression of the block.
+		tail := tc.branch_tail_expr_id(value)
+		return tail != value && tc.ownership_child_errors_are_fresh(node, returns_error, path, mut memo)
+			&& tc.ownership_returned_errors_are_fresh(tail, returns_error, path, mut memo)
+	}
+	if node.kind == .lock_expr { return false }
+	typ := tc.resolve_type(value)
+	// The type here is the declared one. After a smartcast such as `if o != none`, or `if s is
+	// MyErr`, an option or a sum type can hold an error that someone else owns.
+	if tc.ownership_type_can_hold_error(typ) { return false }
+	if returns_error || tc.ownership_type_is_error(typ) {
+		return tc.ownership_error_value_is_fresh(value, path, mut memo)
+	}
+	if type_contains_unknown(&typ) || tc.type_text_has_generic_placeholder(typ.source_type_id()) {
+		return false
+	}
+	// The value itself can propagate an error, as in `return f()!`, so check it and not only
+	// its children.
+	if !tc.ownership_errors_are_fresh(value, returns_error, path, mut memo) { return false }
+	if unalias_type(typ) is ResultType {
+		return tc.ownership_fresh_errors_call(value, path, mut memo)
+	}
+	return true
+}
+
+fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []int, mut memo map[int]bool) bool {
+	value := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(value) { return false }
+	node := tc.a.node(value)
+	// An operand can propagate another error, as in `return MyErr{code: f()!}`.
+	if !tc.ownership_child_errors_are_fresh(node, false, path, mut memo) { return false }
+	if node.kind == .struct_init {
+		// The bodies are not lowered yet, so the check can look into the functions that
+		// the literal calls, such as a helper that builds one of its fields.
+		return tc.ownership_value_has_independent_storage(value, tc.resolve_type(value).source_type_id(),
+			path.map(flat.NodeId(it)), 0)
+	}
+	if node.kind != .call || node.children_count < 2 { return false }
+	name := tc.resolved_call_name(value) or { return false }
+	if name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code'] {
+		if !tc.ownership_fn_declared_in_builtin(name) { return false }
+		// The error keeps its message, so the message must be a new string.
+		message := tc.call_arg_value(tc.a.child(node, 1))
+		return match tc.a.node(message).kind {
+			.string_literal { true }
+			.string_interp { tc.ownership_string_interp_allocates(message) }
+			else {
+				tc.ownership_fresh_argument(message, OwnershipTemporaryCallSpec{})
+					&& tc.ownership_call_result_source_args(message).len == 0
+			}
+		}
+	}
+	return tc.ownership_fresh_errors_call(value, path, mut memo)
 }
 
 // ownership_temporary_projection_root identifies an independent owner that can be

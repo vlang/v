@@ -326,8 +326,14 @@ fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value 
 	is_global := operand_node.kind == .ident && operand_node.children_count == 0
 		&& operand_node.value !in state.bindings
 		&& g.global_kind(operand_node, operand_node.value) == 'opaque'
-	if !is_reference && !is_global {
-		g.opaque_operand(operand, state) or { return none }
+	if !is_reference {
+		value := g.opaque_operand(operand, state) or { Value{ typ: .void } }
+		if value.typ == .void && !is_global { return none }
+		// A number of an alias type can overload the comparison with `0`.
+		if !g.is_nil(left) && !g.is_nil(right) && !value.pointer
+			&& !is_pointer_type(value.type_name) {
+			return none
+		}
 	}
 	return g.fresh_scalar(g.source_text(node), .boolean)
 }
@@ -358,6 +364,7 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		operand_id := g.a.child(node, 0)
+		if g.a.node(operand_id).kind == .struct_init { return g.expression(id, mut state)! }
 		if g.is_global_address(operand_id, state) { return address }
 		root := g.address_root(operand_id) or {
 			return g.failure(node, 'an address must point into a local variable')

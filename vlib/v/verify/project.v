@@ -330,6 +330,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		g.signatures[name] = signature
 	}
+	for name, _ in g.signatures {
+		symbol := name.all_after_last('.')
+		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
+	}
 	for raw in inactive_parser.a.file_node_ids {
 		file_node := inactive_parser.a.node(flat.NodeId(raw))
 		for id in inactive_parser.a.children_of(file_node) {

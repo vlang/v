@@ -225,6 +225,8 @@ mut:
 	return_payload   string
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
+	// Operators that some type of the program overloads.
+	overloads map[string]bool
 	// Method calls whose receiver type is known only during translation.
 	abstract_methods map[int]string
 	in_induction     bool
@@ -267,6 +269,12 @@ mut:
 	in_contract       bool
 	assume_safety     bool
 	range_steps_left  int
+	// Passes over loop bodies that one function can still use.
+	loop_passes_left int
+	// Set while translating one arbitrary iteration of a loop.
+	in_arbitrary bool
+	// Set while expanding a call that its signature can describe instead.
+	describes_calls bool
 	// Set for the next abstract call when its receiver, evaluated by the
 	// caller, can carry a pointer.
 	receiver_carries_pointers bool
@@ -629,13 +637,17 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				if node.children_count != 1 {
 					return g.failure(node, 'return requires one value')
 				}
-				value := if g.return_type == .opaque {
+				mut value := if g.return_type == .opaque {
 					g.forwarded_opaque(g.a.child(node, 0), state) or {
 						g.expression(g.a.child(node, 0), mut state)!
 					}
 				} else {
 					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
 				}
+				// The caller receives the array or the reference itself.
+				if g.return_type == .opaque { g.escape_value(value, state) }
+				value = g.adopt_shape(node, value, g.return_type, g.return_record, g.return_element,
+					g.return_fixed, '', state)!
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
 				if g.return_type == .array && (returned.element_type != g.return_element
 					|| returned.fixed_length != g.return_fixed) {
@@ -970,6 +982,10 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 }
 
 fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Value, mut state State) !Value {
+	if node.op != .assign && previous.typ == .float32 && rhs.typ == .opaque {
+		// An `f64` operand widens the operation before the result is stored.
+		return g.fresh_scalar(g.source_text(node), previous.typ)
+	}
 	mut value := rhs
 	if node.op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
 		value = g.coerce(node, value, previous.typ, node.op != .assign)!
@@ -1066,8 +1082,12 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 		} else if original.value.typ in [.array, .text] {
 			g.merge_sequence(node, condition, left.value, right.value)!
 		} else {
-			g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
-				original.value.typ)
+			Value{
+				...g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
+					original.value.typ)
+				enum_name:  original.value.enum_name
+				alias_name: original.value.alias_name
+			}
 		}
 		state.bindings[name] = Binding{
 			value:  value

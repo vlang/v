@@ -5,23 +5,26 @@ fn test_persistent_heap_survives_scoped_allocators() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	fixtures := os.join_path(@VMODROOT, 'vlib/builtin/testdata/persistent_allocation')
-	for scope in ['arena', 'prealloc'] {
+	scopes := ['arena', 'prealloc', 'negative']
+	mut jobs := []thread os.Result{}
+	for scope in scopes {
 		output := os.join_path(root, scope)
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-o', output]
 		if scope == 'prealloc' { command << '-prealloc' }
 		command << os.join_path(fixtures, scope, 'main.v')
-		built := os.exec(command)
-		assert built.exit_code == 0, built.output
-		ran := os.exec([output])
-		assert ran.exit_code == 0, ran.output
-		assert ran.output.trim_space() == 'persistent ${scope} ok', ran.output
+		jobs << spawn os.exec(command)
 	}
-	output := os.join_path(root, 'negative')
-	built := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-o', output,
-		os.join_path(fixtures, 'negative', 'main.v')])
-	assert built.exit_code == 0, built.output
-	ran := os.exec([output])
-	assert ran.exit_code != 0 && ran.output.contains('vcalloc(') && ran.output.contains('< 0'), ran.output
+	for i, built in jobs.wait() {
+		scope := scopes[i]
+		assert built.exit_code == 0, '${scope}: ${built.output}'
+		ran := os.exec([os.join_path(root, scope)])
+		if scope == 'negative' {
+			assert ran.exit_code != 0 && ran.output.contains('vcalloc(') && ran.output.contains('< 0'), ran.output
+		} else {
+			assert ran.exit_code == 0, ran.output
+			assert ran.output.trim_space() == 'persistent ${scope} ok', ran.output
+		}
+	}
 }
 
 fn test_persistent_heap_is_scanned_by_boehm() ! {
@@ -34,14 +37,19 @@ fn test_persistent_heap_is_scanned_by_boehm() ! {
 	root := os.join_path(os.vtmp_dir(), 'persistent_heap_gc_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	mut outputs := []string{}
+	mut jobs := []thread os.Result{}
 	for use_prealloc in [false, true] {
 		output := os.join_path(root, 'retention_${use_prealloc}')
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'boehm', '-cc', 'clang', '-o', output]
 		if use_prealloc { command << '-prealloc' }
 		command << os.join_path(@VMODROOT, 'vlib/builtin/testdata/persistent_allocation/gc/main.c.v')
-		built := os.exec(command)
-		assert built.exit_code == 0, built.output
-		ran := os.exec([output])
+		outputs << output
+		jobs << spawn os.exec(command)
+	}
+	for i, built in jobs.wait() {
+		assert built.exit_code == 0, '${outputs[i]}: ${built.output}'
+		ran := os.exec([outputs[i]])
 		assert ran.exit_code == 0, ran.output
 		assert ran.output.trim_space() == 'persistent GC retention ok', ran.output
 	}

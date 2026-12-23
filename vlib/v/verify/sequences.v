@@ -110,10 +110,11 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
 		return Value{
-			term:      symbol
-			typ:       parameter.typ
-			enum_name: parameter.enum_name
-			type_name: parameter.type_name
+			term:       symbol
+			typ:        parameter.typ
+			enum_name:  parameter.enum_name
+			type_name:  parameter.type_name
+			alias_name: parameter.type_name
 		}
 	}
 	g.uses_arrays = true
@@ -287,7 +288,19 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 
 fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State) !Value {
 	if node.children_count == 0 {
-		return g.failure(node, 'empty inferred array literals require a supported element type')
+		if fixed || g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'empty inferred array literals require a supported element type')
+		}
+		// The destination decides the element type, see `adopt_shape`.
+		g.uses_arrays = true
+		return Value{
+			typ:          .array
+			element_type: .opaque
+			is_literal:   true
+			term:         g.fresh_array(.opaque)
+			length:       '(_ bv0 ${g.word_bits})'
+			fixed_length: -1
+		}
 	}
 	children := g.a.children_of(node)
 	if _ := g.opaque_operand(children[0], state) {
@@ -306,6 +319,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		}
 		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
 			// The first element was evaluated; the others are forgotten too.
+			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
 			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
 				state)
