@@ -542,9 +542,13 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 	mut environment := driver_review_environment()
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 
+	// None of these binaries run. Skip native runtime objects so the first
+	// builds can populate the executable cache without an extra link.
+	flags := ['-silent', '-gc', 'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace']
+	// Literal-only output bypasses the cache.
 	check_source := os.join_path(root, 'check_only.v')
 	check_output := os.join_path(root, 'check_only')
-	os.write_file(check_source, "fn main() {\n\tprintln('cached')\n}\n")!
+	os.write_file(check_source, 'fn main() {\n\tvalues := [1, 2, 3]\n\tprintln(values.len)\n}\n')!
 
 	globals_source := os.join_path(root, 'globals.v')
 	globals_output := os.join_path(root, 'globals')
@@ -558,14 +562,14 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 
 	// Keep the uncached probe independent of the globals cache warmup.
 	uncached_output := os.join_path(root, 'uncached_globals')
-	uncached_job := spawn run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-nocache',
+	uncached_job := spawn run_driver_review_process(v_bin, [...flags, '-no-parallel', '-nocache',
 		'-o', uncached_output, globals_source], environment)
 
 	// Warm the three independent entries before checking each mode against the shared cache.
-	check_build := spawn run_driver_review_process(v_bin, ['-silent', '-o', check_output, check_source], environment)
-	globals_build := spawn run_driver_review_process(v_bin, ['-silent', '-no-parallel',
-		'-enable-globals', '-o', globals_output, globals_source], environment)
-	warm_translated_cache := run_driver_review_process(v_bin, ['-silent', '-translated', '-o',
+	check_build := spawn run_driver_review_process(v_bin, [...flags, '-o', check_output, check_source], environment)
+	globals_build := spawn run_driver_review_process(v_bin, [...flags, '-no-parallel', '-enable-globals',
+		'-o', globals_output, globals_source], environment)
+	warm_translated_cache := run_driver_review_process(v_bin, [...flags, '-translated', '-o',
 		translated_output, translated_source], environment)
 	warm_check_cache := check_build.wait()
 	warm_globals_cache := globals_build.wait()
@@ -576,11 +580,11 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 	assert warm_translated_cache.exit_code == 0, warm_translated_cache.output
 
 	os.write_file(check_output, 'check-only-sentinel')!
-	check_job := spawn run_driver_review_process(v_bin, ['-silent', '-check', '-o', check_output,
+	check_job := spawn run_driver_review_process(v_bin, [...flags, '-check', '-o', check_output,
 		check_source], environment)
-	globals_job := spawn run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-o',
+	globals_job := spawn run_driver_review_process(v_bin, [...flags, '-no-parallel', '-o',
 		globals_output, globals_source], environment)
-	strict_translated := run_driver_review_process(v_bin, ['-silent', '-o', translated_output,
+	strict_translated := run_driver_review_process(v_bin, [...flags, '-o', translated_output,
 		translated_source], environment)
 	check_only := check_job.wait()
 	strict_globals := globals_job.wait()
