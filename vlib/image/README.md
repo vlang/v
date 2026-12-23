@@ -42,7 +42,9 @@ GIF is not registered.
 
 `png.encode(mut writer, img)` and `jpeg.encode(mut writer, img, quality: 85)` write to any
 `io.Writer`, including files. `encode_to_bytes` returns encoded bytes for HTTP responses,
-and `image.decode_bytes` / `image.decode_config_bytes` take encoded bytes already in memory.
+and `image.decode_bytes` / `image.decode_config_bytes` take encoded bytes already in memory;
+`png.decode_bytes` and `jpeg.decode_bytes` (with `decode_config_bytes`) are the per-format
+counterparts of `encode_to_bytes`.
 JPEG quality must be in `1 .. 100` and defaults to 75. PNG uses lossless RGBA encoding.
 The decoders buffer encoded input in memory and propagate reader errors.
 The stb backend does not validate PNG chunk CRCs. Its global vertical-flip settings also

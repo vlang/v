@@ -158,6 +158,25 @@ fn test_codecs_decode_bytes_without_a_file() {
 	assert rejected, 'garbage input was decoded'
 }
 
+fn test_per_format_decode_bytes() {
+	src := image.new_nrgba(image.rect(0, 0, 2, 1))
+	png_bytes := png.encode_to_bytes(src)!
+	png_img := png.decode_bytes(png_bytes)!
+	assert png_img.bounds() == src.bounds()
+	png_cfg := png.decode_config_bytes(png_bytes)!
+	assert png_cfg.width == 2 && png_cfg.height == 1
+
+	jpeg_bytes := jpeg.encode_to_bytes(src)!
+	jpeg_img := jpeg.decode_bytes(jpeg_bytes)!
+	assert jpeg_img.bounds() == src.bounds()
+	jpeg_cfg := jpeg.decode_config_bytes(jpeg_bytes)!
+	assert jpeg_cfg.width == 2 && jpeg_cfg.height == 1
+
+	mut rejected := false
+	png.decode_bytes([u8(1), 2, 3]) or { rejected = true }
+	assert rejected, 'garbage PNG bytes were decoded'
+}
+
 fn test_codecs_propagate_writer_errors_and_reject_zero_writes() {
 	src := image.new_nrgba(image.rect(0, 0, 1, 1))
 	for zero_count in [false, true] {
