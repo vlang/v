@@ -506,19 +506,22 @@ pub fn values() []string {
 
 		environment['V_MACOS_V3_VHASH'] = 'second-build-hash'
 		environment['V_MACOS_V3_VCURRENT_HASH'] = 'second-current-hash'
+		// Keep the two ordinary builds on the same cache. The self-build checks
+		// the checkout hash independently of the bootstrap compiler's current hash.
+		mut self_environment := environment.clone()
+		self_environment['V3CACHE'] = os.join_path(root, 'self_cache')
+		self_output := os.join_path(root, 'compiler_hash_selection_self')
+		self_build := spawn run_driver_with_environment(v_bin, ['-silent', '-no-parallel',
+			'-no-memory-limit', '-building-v', '-cc', 'clang', '-o', self_output, project], self_environment)
 		second_output := os.join_path(root, 'compiler_hash_selection_second')
 		second_compile := run_driver_with_environment(v_bin, ['-silent', '-no-parallel',
 			'-no-memory-limit', '-cc', 'clang', '-o', second_output, project], environment)
+		self_compile := self_build.wait()
 		assert second_compile.exit_code == 0, second_compile.output
 		second_run := cmdexec.run(second_output, [])
 		assert second_run.exit_code == 0, second_run.output
 		assert second_run.output == 'clang|clang|second-build-hash|second-current-hash\n|\n', second_run.output
 
-		// Self-builds must embed the hash of the compiler sources in the checkout,
-		// rather than carrying the bootstrap compiler's hash into the new binary.
-		self_output := os.join_path(root, 'compiler_hash_selection_self')
-		self_compile := run_driver_with_environment(v_bin, ['-silent', '-no-parallel',
-			'-no-memory-limit', '-building-v', '-cc', 'clang', '-o', self_output, project], environment)
 		assert self_compile.exit_code == 0, self_compile.output
 		self_run := cmdexec.run(self_output, [])
 		assert self_run.exit_code == 0, self_run.output
