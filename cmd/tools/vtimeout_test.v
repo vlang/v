@@ -326,6 +326,10 @@ fn test_a_missing_command_exits_with_127() {
 	with_path([file], fn () {
 		check_exit_code(['no_such_command_for_vtimeout'], 127)
 	})
+	// a name with a folder in it is not searched for in PATH
+	with_path([tree_dir], fn () {
+		check_exit_code([os.join_path('missing', 'file')], 127)
+	})
 }
 
 fn test_a_command_that_cannot_be_executed_exits_with_126() {
@@ -334,7 +338,8 @@ fn test_a_command_that_cannot_be_executed_exits_with_126() {
 	file := new_command(os.join_path(dir, name), 'exit 0', false)
 	check_exit_code([file], 126)
 	check_exit_code([dir], 126)
-	with_path([dir], fn [name] () {
+	// every folder of PATH counts, not only the first one
+	with_path([new_run_dir('empty'), dir], fn [name] () {
 		check_exit_code([name], 126)
 	})
 	$if windows {
