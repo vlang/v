@@ -476,8 +476,9 @@ fn scoped_monomorph_compiler(dir string) string {
 	bin := os.join_path(dir, 'compiler' + scoped_monomorph_bin_suffix)
 	// `-prealloc` enables memory-bounded specialization. Use Clang or GCC so the
 	// compiler can enter the parallel specializer on targets where TinyCC cannot.
-	build := os.exec([@VEXE, '-gc', 'none', '-cc', scoped_monomorph_cc(), '-prealloc', '-path',
-		'${scoped_monomorph_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, scoped_monomorph_v_src])
+	build := os.exec([@VEXE, '-gc', 'none', '-cc', scoped_monomorph_cc(), '-parallel-cc', '-prealloc',
+		'-path', '${scoped_monomorph_vlib_dir}' + '|@vlib|@vmodules', '-o', bin,
+		scoped_monomorph_v_src])
 	assert build.exit_code == 0, build.output
 	return bin
 }
