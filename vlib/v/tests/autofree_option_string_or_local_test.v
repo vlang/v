@@ -437,17 +437,241 @@ fn test_autofree_string_used_after_move() {
 		|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
 	assert allocs > 0, out.output
 	assert r.count('free ptr:') == allocs, out.output
+	run_sanitized(root, source, autofree_string_used_after_move_output.split_into_lines())
+}
+
+// run_sanitized builds `source` with the address sanitizer, when it works here, and checks the
+// output of the program without its `BEGIN` and `END` lines.
+fn run_sanitized(root string, source string, expected []string) {
 	if !address_sanitizer_works(root) {
 		eprintln('skipping the address sanitizer build')
 		return
 	}
 	exe := os.join_path(root, 'main.exe')
-	mut sanitized := base.clone()
-	sanitized << ['-cc', 'clang', '-cflags', '-fsanitize=address', '-o', exe, source]
-	build := os.exec(sanitized)
+	build := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', '-cc', 'clang', '-cflags', '-fsanitize=address', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	os.setenv('ASAN_OPTIONS', 'detect_leaks=0', true)
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines().filter(it !in ['BEGIN moved', 'END moved']) == autofree_string_used_after_move_output.split_into_lines(), run.output
+	lines := run.output.trim_space().split_into_lines().filter(!it.starts_with('BEGIN ')
+		&& !it.starts_with('END '))
+	assert lines == expected, run.output
+}
+
+// A function that returns a string parameter from an `if`, `match` or `or` expression, or
+// through a local set from one, returns a copy, because its caller frees both the argument and
+// the result. An append that a `goto` runs again gives each element its own string.
+const autofree_conditional_param_return_source = "module main
+
+const word = 'k'.repeat(3)
+
+fn key(i int) ?string {
+	if i < 0 {
+		return none
+	}
+	return 'x\${i}'
+}
+
+fn pick_if(a string, b string) string {
+	return if a.len > 1 { a } else { b }
+}
+
+fn pick_match(a string, b string) string {
+	return match a.len {
+		0 { b }
+		else { a }
+	}
+}
+
+fn pick_literal(a string) string {
+	return if a.len > 0 { a } else { 'none' }
+}
+
+fn pick_nested(a string, b string) string {
+	return if a.len > 9 {
+		if b.len > 1 { b } else { word }
+	} else if b.len > 1 {
+		a
+	} else {
+		word
+	}
+}
+
+fn pick_const(a string, b string) string {
+	if a.len > 9 {
+		return a
+	}
+	return if b.len > 1 { word } else { 'none' }
+}
+
+fn pick_or(a string) string {
+	return key(-1) or { a }
+}
+
+fn pick_option(a string, b string) ?string {
+	return if a.len > 1 { a } else { b }
+}
+
+fn pick_local(a string, b string) string {
+	x := if a.len > 1 { a } else { b }
+	return x
+}
+
+fn pick_local_match(a string, b string) string {
+	x := match a.len {
+		0 { b }
+		else { a }
+	}
+	return x
+}
+
+fn pick_local_literal(a string) string {
+	mut x := ''
+	x = if a.len > 1 { a } else { 'none' }
+	return if x.len > 1 { x } else { 'short' }
+}
+
+fn returned(kind int, i int, text string) string {
+	s := key(i) or { '' }
+	return match kind {
+		0 { pick_if(s, text) }
+		1 { pick_match(s, text) }
+		2 { pick_literal(s) }
+		3 { pick_nested(s, text) }
+		4 { pick_const(s, text) }
+		5 { pick_or(s) }
+		6 { pick_option(s, text) or { '' } }
+		7 { pick_local(s, text) }
+		8 { pick_local_match(s, text) }
+		else { pick_local_literal(s) }
+	}
+}
+
+fn returned_if(i int, text string) string {
+	s := key(i) or { '' }
+	return pick_if(s, text)
+}
+
+fn returned_match(i int, text string) string {
+	s := key(i) or { '' }
+	return pick_match(s, text)
+}
+
+fn returned_literal(i int) string {
+	s := key(i) or { '' }
+	return pick_literal(s)
+}
+
+fn returned_local(i int, text string) string {
+	s := key(i) or { '' }
+	return pick_local(s, text)
+}
+
+fn printed(i int, text string) {
+	s := key(i) or { '' }
+	x := pick_if(s, text)
+	y := pick_match(s, text)
+	z := pick_literal(s)
+	v := pick_local(s, text)
+	println('\${x} \${y} \${z} \${v} \${s}')
+}
+
+fn appended_by_goto(i int) string {
+	mut parts := []string{}
+	s := key(i) or { '' }
+	again:
+	parts << s
+	if parts.len < 3 {
+		unsafe {
+			goto again
+		}
+	}
+	return parts.join('-')
+}
+
+fn main() {
+	text := 'ab'.repeat(2)
+	for i in -1 .. 2 {
+		for kind in 0 .. 10 {
+			println(returned(kind, i, text))
+		}
+		println(returned_if(i, text))
+		println(returned_match(i, text))
+		println(returned_literal(i))
+		println(returned_local(i, text))
+		printed(i, text)
+		println(appended_by_goto(i))
+	}
+	println(text + word)
+}
+"
+
+const autofree_conditional_param_return_output = [
+	'abab',
+	'abab',
+	'none',
+	'',
+	'kkk',
+	'',
+	'abab',
+	'abab',
+	'abab',
+	'none',
+	'abab',
+	'abab',
+	'none',
+	'abab',
+	'abab abab none abab ',
+	'--',
+	'x0',
+	'x0',
+	'x0',
+	'x0',
+	'kkk',
+	'x0',
+	'x0',
+	'x0',
+	'x0',
+	'x0',
+	'x0',
+	'x0',
+	'x0',
+	'x0',
+	'x0 x0 x0 x0 x0',
+	'x0-x0-x0',
+	'x1',
+	'x1',
+	'x1',
+	'x1',
+	'kkk',
+	'x1',
+	'x1',
+	'x1',
+	'x1',
+	'x1',
+	'x1',
+	'x1',
+	'x1',
+	'x1',
+	'x1 x1 x1 x1 x1',
+	'x1-x1-x1',
+	'ababkkk',
+]
+
+fn test_autofree_conditional_param_return() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_conditional_param_return_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_conditional_param_return_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', 'run', source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		lines := out.output.trim_space().split_into_lines()
+		assert lines == autofree_conditional_param_return_output, '${jobs}: ${out.output}'
+		run_sanitized(root, source, autofree_conditional_param_return_output)
+	}
 }
