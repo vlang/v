@@ -9795,6 +9795,11 @@ fn (mut b Builder) source_param_type_name(param flat.Node, fn_name string, modul
 		}
 		return flat.source_type_composition_one(.pointer, payload)
 	}
+	// The checker records the ABI of a mutable option as &?&T. The parsed
+	// &?T would make a guard read the caller's payload pointer as a value.
+	if param.is_mut && param_shape.has(.pointer_option) {
+		return b.checker_param_type_name(fn_name, module_name, idx) or { param.typ }
+	}
 	mut name := if param_shape.has(.pointer) || param_shape.has(.array_type) {
 		param.typ
 	} else {
