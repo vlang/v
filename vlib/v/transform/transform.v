@@ -21161,10 +21161,11 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 			field_type_id := field_type.source_type_id()
 			field := t.make_named_selector(tmp_name, field_name, field_type_id)
 			target_type := t.multi_assign_slot_target_type(lhs_id, lhs, field_type_id)
+			was_moved := t.tc.ownership_assignment_reinitializes_moved_value(lhs_id)
 			if t.assignment_sum_target(target_type) != 0 {
 				// Replace the declared sum storage just as a single assignment does,
 				// including variant wrapping, ownership and narrowing invalidation.
-				assignment := if node.skip_ownership_drops()
+				assignment := if node.skip_ownership_drops() || was_moved
 					|| t.tc.ownership_expr_moves_storage(rhs_id, lhs_id) {
 					t.make_assign_without_ownership_drop(lhs_id, field)
 				} else {
@@ -21177,7 +21178,7 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 			}
 			mut lvalue := t.transform_lvalue(lhs_id)
 			t.drain_pending(mut result)
-			if (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+			if !was_moved && (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
 				|| (!node.skip_ownership_drops() && t.autofree_call_returns_fresh_owned(rhs_id)))
 				&& t.tc.ownership_type_requires_destruction(field_type) {
 				lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
@@ -21246,6 +21247,10 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 	if !isnil(t.tc) {
 		for i in 0 .. lhs_count {
 			lhs_id := t.multi_assign_lhs_id(node, i)
+			if t.tc.ownership_assignment_reinitializes_moved_value(lhs_id) {
+				lhs_was_moved[i] = true
+				continue
+			}
 			for j in 0 .. rhs_count {
 				rhs_id := t.multi_assign_rhs_id(node, j)
 				if t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
