@@ -956,26 +956,6 @@ fn test_driver_accepts_dispatcher_arguments_and_runs_vsh_files() {
 	implicit_c := implicit_binary_base + '.c'
 	os.write_file(implicit_program, "println('implicit')")!
 	os.write_file(implicit_c, 'existing C source')!
-	dispatcher_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-cstrict', '-skip-running',
-		'build', '-o', binary, program])
-	implicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', implicit_program])
-	showcc_binary := os.join_path(root, 'showcc_build')
-	showcc_build := cmdexec.run(v_bin, ['-silent', '-showcc', '-no-parallel', '-o', showcc_binary,
-		implicit_program])
-	build := dispatcher_job.wait()
-	implicit_build := implicit_job.wait()
-	assert build.exit_code == 0, build.output
-	assert !os.exists(binary + '.c')
-	built := cmdexec.run(binary, [])
-	assert built.exit_code == 0, built.output
-	assert built.output == 'built\n', built.output
-	assert implicit_build.exit_code == 0, implicit_build.output
-	assert os.is_file(implicit_binary)
-	assert os.read_file(implicit_c)! == 'existing C source'
-	assert showcc_build.exit_code == 0, showcc_build.output
-	assert showcc_build.output.contains('  > '), showcc_build.output
-	assert !showcc_build.output.contains('=== V compiler benchmark ==='), showcc_build.output
-	assert !showcc_build.output.contains('MB RSS'), showcc_build.output
 	keep_c_dir := os.join_path(root, 'kept_c')
 	os.mkdir(keep_c_dir)!
 	mut keep_c_environment := os.environ()
@@ -1005,13 +985,42 @@ fn main() {
 	run_program := os.join_path(root, 'implicit_run.v')
 	run_binary := run_program.all_before_last('.v')
 	os.write_file(run_program, "println('ran once')")!
+
+	// The isolated module build can overlap both builds of implicit_program.
+	module_job := spawn run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
+		keep_c_module_program], module_environment)
+	dispatcher_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-cstrict', '-skip-running',
+		'build', '-o', binary, program])
+	implicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', implicit_program])
+	showcc_binary := os.join_path(root, 'showcc_build')
+	showcc_build := cmdexec.run(v_bin, ['-silent', '-showcc', '-no-parallel', '-o', showcc_binary,
+		implicit_program])
+	build := dispatcher_job.wait()
+	implicit_build := implicit_job.wait()
+	// Check the implicit output before -keepc reuses its path.
+	implicit_exists := os.is_file(implicit_binary)
+	original_c := os.read_file(implicit_c) or {
+		module_job.wait()
+		panic(err)
+	}
 	keep_c_job := spawn run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
 		implicit_program], keep_c_environment)
-	run_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', run_program])
-	keep_c_module_build := run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
-		keep_c_module_program], module_environment)
-	implicit_run := run_job.wait()
+	implicit_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', run_program])
 	keep_c_build := keep_c_job.wait()
+	keep_c_module_build := module_job.wait()
+
+	assert build.exit_code == 0, build.output
+	assert !os.exists(binary + '.c')
+	built := cmdexec.run(binary, [])
+	assert built.exit_code == 0, built.output
+	assert built.output == 'built\n', built.output
+	assert implicit_build.exit_code == 0, implicit_build.output
+	assert implicit_exists
+	assert original_c == 'existing C source'
+	assert showcc_build.exit_code == 0, showcc_build.output
+	assert showcc_build.output.contains('  > '), showcc_build.output
+	assert !showcc_build.output.contains('=== V compiler benchmark ==='), showcc_build.output
+	assert !showcc_build.output.contains('MB RSS'), showcc_build.output
 	assert keep_c_build.exit_code == 0, keep_c_build.output
 	assert os.read_file(implicit_c)! == 'existing C source'
 	kept_files := kept_c_files(keep_c_dir)
