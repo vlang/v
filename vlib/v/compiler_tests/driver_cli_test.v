@@ -150,15 +150,48 @@ fn main() {
 	abc()
 }
 ')!
+	selective_source := os.join_path(root, 'profile_selective.v')
+	os.write_file(selective_source, 'module main
+
+@[inline]
+fn inline_fn() {
+	println("inline")
+}
+
+fn leaf() {
+	println("leaf")
+}
+
+fn selected() {
+	leaf()
+	leaf()
+	inline_fn()
+}
+
+fn ignored() {
+	leaf()
+}
+
+fn main() {
+	ignored()
+	selected()
+}
+')!
+	selective_binary := os.join_path(root, 'profile_selective')
+	selective_profile := os.join_path(root, 'profile_selective.txt')
+
 	api_binary := os.join_path(root, 'profile_api')
 	api_profile := os.join_path(root, 'profile_api.txt')
 	missing_profile := os.join_path(root, 'missing', 'profile.txt')
 	missing_profile_binary := os.join_path(root, 'missing_profile')
+	selective_build := spawn cmdexec.run(v_bin, ['-silent', '-profile-fns', 'main__selected',
+		'-profile-no-inline', '-profile', selective_profile, '-o', selective_binary, selective_source])
 	api_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', api_profile, '-o', api_binary,
 		api_source])
 	missing_profile_compile := cmdexec.run(v_bin, ['-silent', '-profile', missing_profile, '-o',
 		missing_profile_binary, api_source])
 	api_compile := api_build.wait()
+	selective_compile := selective_build.wait()
 
 	assert api_compile.exit_code == 0, api_compile.output
 	api_run := cmdexec.run(api_binary, [])
@@ -272,14 +305,6 @@ fn main() {
 	assert v_profile_counter(reset_output, 'main__main') == 1, reset_output
 	assert v_profile_counter(reset_output, 'main__abc') == 1, reset_output
 
-	reset_c := os.join_path(root, 'profile_reset.c')
-	reset_c_compile := cmdexec.run(v_bin, ['-silent', '-d', 'no_profile_startup', '-profile',
-		reset_profile, '-o', reset_c, api_source])
-	assert reset_c_compile.exit_code == 0, reset_c_compile.output
-	reset_c_source := os.read_file(reset_c)!
-	reset_body := reset_c_source.all_after('void vreset_profile_stats(void) {').all_before('\n}')
-	assert reset_body.contains('_only_current = 0.0;'), reset_body
-
 	no_main_source := os.join_path(root, 'profile_no_main.v')
 	os.write_file(no_main_source, "@[export: 'profiled_answer']
 pub fn profiled_answer() int {
@@ -291,6 +316,9 @@ pub fn profiled_answer() int {
 	shared_c := os.join_path(root, 'profile_shared.c')
 	shared_profile := os.join_path(root, 'profile_shared.txt')
 	synthetic_main_c := os.join_path(root, 'profile_synthetic_main.c')
+	reset_c := os.join_path(root, 'profile_reset.c')
+	reset_c_build := spawn cmdexec.run(v_bin, ['-silent', '-d', 'no_profile_startup', '-profile',
+		reset_profile, '-o', reset_c, api_source])
 	// The C is linked by a plain `cc` below, without the runtime objects that V links in
 	// itself: the Boehm GC (the default since 02ab53a091) and the native segfault handler
 	// object (aae3f51f7d).
@@ -302,6 +330,12 @@ pub fn profiled_answer() int {
 		synthetic_main_c, no_main_source])
 	no_main_compile := no_main_build.wait()
 	shared_compile := shared_build.wait()
+
+	reset_c_compile := reset_c_build.wait()
+	assert reset_c_compile.exit_code == 0, reset_c_compile.output
+	reset_c_source := os.read_file(reset_c)!
+	reset_body := reset_c_source.all_after('void vreset_profile_stats(void) {').all_before('\n}')
+	assert reset_body.contains('_only_current = 0.0;'), reset_body
 
 	assert no_main_compile.exit_code == 0, no_main_compile.output
 	no_main_c_source := os.read_file(no_main_c)!
@@ -335,37 +369,6 @@ int main(void) {
 	synthetic_main_c_source := os.read_file(synthetic_main_c)!
 	assert synthetic_main_c_source.count('atexit(vprint_profile_stats);') == 1, synthetic_main_c_source
 
-	selective_source := os.join_path(root, 'profile_selective.v')
-	os.write_file(selective_source, 'module main
-
-@[inline]
-fn inline_fn() {
-	println("inline")
-}
-
-fn leaf() {
-	println("leaf")
-}
-
-fn selected() {
-	leaf()
-	leaf()
-	inline_fn()
-}
-
-fn ignored() {
-	leaf()
-}
-
-fn main() {
-	ignored()
-	selected()
-}
-')!
-	selective_binary := os.join_path(root, 'profile_selective')
-	selective_profile := os.join_path(root, 'profile_selective.txt')
-	selective_compile := cmdexec.run(v_bin, ['-silent', '-profile-fns', 'main__selected',
-		'-profile-no-inline', '-profile', selective_profile, '-o', selective_binary, selective_source])
 	assert selective_compile.exit_code == 0, selective_compile.output
 	selective_run := cmdexec.run(selective_binary, [])
 	assert selective_run.exit_code == 0, selective_run.output
