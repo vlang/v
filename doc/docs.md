@@ -11154,7 +11154,8 @@ output:
 ```
 
 `$` is always literal text in `$html`: `${name}` is rendered as written and is not
-interpolated, so JS template literals inside `<script>` need no escaping. HTML comments
+interpolated, so JS template literals inside `<script>` need no escaping. `//` is not a
+comment in `$html` templates; it is literal text. HTML comments
 in `.html` templates, including multi-line comments, are literal: `@{...}` inside
 `<!-- ... -->` is not interpolated. Write `@@` for a literal `@`. `.html` and `.htm`
 files passed to `$html` use HTML mode; every other extension (`.txt`, `.svg`, etc.) uses
@@ -11198,7 +11199,7 @@ non-blank line is `@params` declares its parameter list; without `@params` the t
 is a zero-argument function and cannot see the caller's locals. Passing arguments to a
 template without `@params` is a compile-time error. The `@params` line is not rendered.
 Only one `@params` line is allowed; a second one is a compile-time error. A leading HTML
-comment may precede it; a trailing `//` comment on the `@params` line is ignored:
+comment may precede it:
 
 ```html
 @params name string, count int

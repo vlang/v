@@ -755,7 +755,10 @@ fn reset_template_probe(mut probe &Parser) {
 // own import parser, so aliases, selective imports, keywords and diagnostics match V.
 // The caller supplies a reusable probe Parser to avoid allocating one per header line.
 fn parse_template_import_line(mut probe &Parser, path string, trimmed string, line_no int, line_start int) (TemplateImport, string) {
-	directive := strip_template_line_comment(trimmed)
+	directive := trimmed
+	if directive.contains('//') {
+		return TemplateImport{}, 'unexpected text after `@import`; use `@import module`, `@import module as alias` or `@import module { Name }`'
+	}
 	rest := directive['@import'.len..].trim_space()
 	if rest.len == 0 {
 		return TemplateImport{}, '`@import` requires a module path, e.g. `@import views`'
@@ -812,8 +815,8 @@ fn parse_template_import_line(mut probe &Parser, path string, trimmed string, li
 }
 
 // parse_template_header parses the leading header of a typed template: blank lines,
-// comments, `@import` directives and the optional `@params` declaration, in any order before
-// the first content line. CSS `@import` lines stay literal content.
+// leading HTML comments, `@import` directives and the optional `@params` declaration, in
+// any order before the first content line. CSS `@import` lines stay literal content.
 fn parse_template_header(path string) (TemplateHeader, []TemplateHeaderDiagnostic) {
 	source := os.read_file(path) or { return TemplateHeader{}, []TemplateHeaderDiagnostic{} }
 	mut probe := Parser.new(pref.new_preferences())
@@ -827,8 +830,8 @@ fn parse_template_header_lines(path string, lines []string) (TemplateHeader, []T
 
 // header_skip_lines_for_content_plans marks header lines that must not be scanned as
 // template content when computing opaque ranges. Without it a `<script>` inside an
-// `@import` trailing comment or a `//` header comment would switch the whole body to
-// raw-text mode for the misplaced-directive checks.
+// `@import` line or an HTML header comment would switch the whole body to raw-text mode
+// for the misplaced-directive checks.
 fn header_skip_lines_for_content_plans(lines []string, simple_text bool) map[int]bool {
 	mut skip := map[int]bool{}
 	mut in_comment := false
@@ -848,7 +851,7 @@ fn header_skip_lines_for_content_plans(lines []string, simple_text bool) map[int
 			}
 			continue
 		}
-		if trimmed.len == 0 || trimmed.starts_with('//') {
+		if trimmed.len == 0 {
 			skip[line_index + 1] = true
 			continue
 		}
@@ -892,7 +895,7 @@ fn parse_template_header_lines_with_probe(path string, lines []string, mut probe
 			}
 			continue
 		}
-		if trimmed.len == 0 || trimmed.starts_with('//') {
+		if trimmed.len == 0 {
 			continue
 		}
 		line_start := line.index(trimmed) or { 0 }
@@ -922,7 +925,7 @@ fn parse_template_header_lines_with_probe(path string, lines []string, mut probe
 					}
 				} else {
 					params_seen = true
-					text := strip_template_line_comment(trimmed['@params'.len..].trim_space())
+					text := trimmed['@params'.len..].trim_space()
 					mut column := 1
 					if text.len > 0 {
 						if at := line.index(text) {
@@ -1175,50 +1178,6 @@ fn is_template_params_line(trimmed string) bool {
 		return false
 	}
 	return trimmed.len == '@params'.len || trimmed['@params'.len].is_space()
-}
-
-// strip_template_line_comment removes a trailing `// ...` comment from a `@params`
-// declaration without touching `//` inside a quoted default value.
-fn strip_template_line_comment(s string) string {
-	mut in_sq := false
-	mut in_dq := false
-	mut i := 0
-	for i + 1 < s.len {
-		ch := s[i]
-		if ch == `\\` {
-			i += 2
-			continue
-		}
-		if in_sq {
-			if ch == `'` {
-				in_sq = false
-			}
-			i++
-			continue
-		}
-		if in_dq {
-			if ch == `"` {
-				in_dq = false
-			}
-			i++
-			continue
-		}
-		if ch == `'` {
-			in_sq = true
-			i++
-			continue
-		}
-		if ch == `"` {
-			in_dq = true
-			i++
-			continue
-		}
-		if ch == `/` && s[i + 1] == `/` {
-			return s[..i].trim_space()
-		}
-		i++
-	}
-	return s
 }
 
 // template_module_alias returns the in-file alias of x.templating.html, or '' when the

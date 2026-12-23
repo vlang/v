@@ -172,7 +172,8 @@ It's also possible to use properties of structs here like `@{my_struct.prop}`.
 
 `$html` uses `@{my_var}` only. In `.html` templates, `@(...)` and bare `@my_var` are
 veb syntax and are reported as errors there. In `$html`, a literal `@` is `@@`; `$` is
-always literal text, so `${my_var}` is rendered as written. HTML comments in `.html`
+always literal text, so `${my_var}` is rendered as written; `//` is not a comment and is
+also literal text. HTML comments in `.html`
 templates, including multi-line comments, are literal: `@{...}` inside `<!-- ... -->`
 is not interpolated. `@endif` and `@endfor` are accepted as aliases of `@end`.
 

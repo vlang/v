@@ -124,9 +124,10 @@ fn test_template_header_diagnostics() {
 	comment_path := os.join_path(root, 'comment.html')
 	os.write_file(comment_path, '@import math // trailing comment\n<p>ok</p>\n')!
 	comment_header, comment_diags := parse_template_header(comment_path)
-	assert comment_diags.len == 0
-	assert comment_header.imports.len == 1
-	assert comment_header.imports[0].end == '@import math'.len
+	assert comment_diags.len == 1
+	assert comment_diags[0].kind == .import_invalid
+	assert comment_diags[0].message.contains('unexpected text after `@import`')
+	assert comment_header.imports.len == 0
 
 	semicolon_path := os.join_path(root, 'semicolon.html')
 	os.write_file(semicolon_path, '@import math;\n<p>ok</p>\n')!
@@ -394,7 +395,7 @@ fn test_template_header_simple_text_comment_does_not_hide_misplaced_params() {
 	assert diagnostics[0].line == 2
 }
 
-fn test_template_header_comment_script_does_not_hide_misplaced_import() {
+fn test_template_header_invalid_import_script_does_not_hide_misplaced_import() {
 	root := tmpl_header_test_root('header_script_comment')
 	defer {
 		os.rmdir_all(root) or {}
@@ -402,10 +403,32 @@ fn test_template_header_comment_script_does_not_hide_misplaced_import() {
 	path := os.join_path(root, 'page.html')
 	os.write_file(path, '@import math // <script>\n<p>ok</p>\n@import os\n')!
 	header, diagnostics := parse_template_header(path)
-	assert header.imports.len == 1
-	assert diagnostics.len == 1
-	assert diagnostics[0].kind == .import_misplaced
-	assert diagnostics[0].line == 3
+	assert header.imports.len == 0
+	assert diagnostics.len == 2
+	assert diagnostics[0].kind == .import_invalid
+	assert diagnostics[0].line == 1
+	assert diagnostics[1].kind == .import_misplaced
+	assert diagnostics[1].line == 3
+}
+
+fn test_template_header_double_slash_is_not_a_comment() {
+	root := tmpl_header_test_root('double_slash_literal')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	content_path := os.join_path(root, 'content.html')
+	os.write_file(content_path, '// note\n@params name string\n<p>@{name}</p>\n')!
+	content_header, content_diags := parse_template_header(content_path)
+	assert content_header.params.text == ''
+	assert content_diags.len == 1
+	assert content_diags[0].kind == .params_misplaced
+	assert content_diags[0].line == 2
+
+	params_path := os.join_path(root, 'params.html')
+	os.write_file(params_path, '@params name string // note\n<p>@{name}</p>\n')!
+	params_header, params_diags := parse_template_header(params_path)
+	assert params_diags.len == 0
+	assert params_header.params.text == 'name string // note'
 }
 
 fn test_legacy_template_builder_name_checks_template_lines() {
