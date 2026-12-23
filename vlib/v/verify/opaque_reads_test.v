@@ -649,6 +649,77 @@ fn check(bs []B) {
 	}
 }
 '
+	'loop over a field that the body grows':   'struct S {
+mut:
+	items []int
+}
+fn grow(mut s S) {
+	s.items << 9
+}
+fn check(mut s S) {
+	if s.items.len != 1 {
+		return
+	}
+	mut n := 0
+	for _ in s.items {
+		grow(mut s)
+		n++
+		if n > 2 {
+			break
+		}
+	}
+	assert n < 2
+}
+'
+	'loop over a field whose element changes': 'struct S {
+mut:
+	items []int
+}
+fn set(mut s S) {
+	s.items[1] = 7
+}
+fn check(mut s S) {
+	if s.items.len != 2 || s.items[1] != 2 {
+		return
+	}
+	for i, x in s.items {
+		if i == 0 {
+			set(mut s)
+		} else {
+			assert x == 2
+		}
+	}
+}
+'
+	'length of a field after a writing loop':  'struct S {
+mut:
+	items []int
+}
+fn grow(mut s S) {
+	s.items << 9
+}
+fn check(mut s S) {
+	n := s.items.len
+	for _ in s.items {
+		grow(mut s)
+		break
+	}
+	assert s.items.len == n
+}
+'
+}
+
+// Loops over fields whose bodies write are checked, not skipped.
+fn test_loops_over_fields_that_the_body_writes() ! {
+	config := opaque_reads_config() or { return }
+	for label in ['loop over a field that the body grows', 'loop over a field whose element changes',
+		'length of a field after a writing loop'] {
+		program := generate_partial('field_loop.c.v', snapshot_audit_cases[label], 64)!
+		assert !program.skipped.any(it.function_name == 'check'), label
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
 }
 
 fn test_snapshots_never_outlive_a_write() ! {
@@ -1767,4 +1838,291 @@ fn chain(s &State) bool {
 	config := opaque_reads_config() or { return }
 	// An enum value read from memory can be outside its members.
 	assert statuses(program, 'kind_code', config)! == [Status.disproved]
+}
+
+const nested_array_source = 'fn total(elems [][]u8) i64 {
+	mut n := i64(0)
+	for e in elems {
+		assert e.len >= 0
+		n += e.len
+	}
+	return n
+}
+fn same(elems [][]u8) {
+	if elems.len < 2 {
+		return
+	}
+	assert elems[0].len == elems[1].len
+}
+fn moved(elems [][]u8, i int, j int) {
+	if i < 0 || j < 0 || i >= elems.len || j >= elems.len {
+		return
+	}
+	mut k := i
+	a := elems[k].len
+	k = j
+	assert elems[k].len == a
+}
+'
+
+// Elements of nested arrays keep their array type, so `e.len` is a fresh
+// length that never relates two elements.
+fn test_elements_of_nested_arrays_have_lengths() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('nested.v', nested_array_source, 64)!
+	for name in ['total', 'same', 'moved'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'same', config)!.any(it != .proved)
+	assert statuses(program, 'moved', config)!.any(it != .proved)
+}
+
+const alias_result_source = 'type Dur = i64
+fn (d Dur) half() i64 {
+	return i64(d) / 2
+}
+fn C.elapsed() Dur
+fn check() i64 {
+	h := C.elapsed().half()
+	assert h == 0
+	return h
+}
+'
+
+// An unknown result of an alias type, such as `time.Duration`, keeps the
+// alias, so its methods resolve.
+fn test_unknown_results_keep_their_alias() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('alias_result.c.v', alias_result_source, 64)!
+	assert !program.skipped.any(it.function_name == 'check')
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const range_receiver_source = 'type Small = int in 0..10
+fn (s Small) pick() int {
+	a := [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+	return a[int(s)]
+}
+fn C.get_big() Small
+fn check() int {
+	x := C.get_big()
+	return x.pick()
+}
+'
+
+// V checks a range-typed receiver when the method is entered, so an unknown
+// value of a range alias cannot call its methods as an abstract call.
+fn test_unknown_range_receivers_are_not_abstract() ! {
+	program := generate_partial('range_receiver.c.v', range_receiver_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
+}
+
+const call_loop_source = 'fn make() []int {
+	return [1, 2]
+}
+fn check() {
+	mut seen := []int{}
+	for x in make() {
+		seen << x
+	}
+	assert seen.len < 3 || seen[0] == 1
+}
+'
+
+// A loop over a call result whose body writes reads unknown elements: a
+// shared buffer can change between iterations.
+fn test_loops_over_call_results_that_the_body_writes() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('call_loop.v', call_loop_source, 64)!
+	assert !program.skipped.any(it.function_name == 'check')
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const slice_loop_source = 'fn count(a []int) int {
+	if a.len == 0 || a.len > 4 {
+		return 0
+	}
+	mut n := 0
+	for _ in a[1..] {
+		n++
+	}
+	assert n == a.len - 1
+	return n
+}
+fn check(mut a []int) {
+	if a.len != 3 || a[2] != 5 {
+		return
+	}
+	for i, e in a[1..] {
+		a[2] = 9
+		if i == 1 {
+			assert e == 5
+		}
+	}
+}
+'
+
+// A loop over a slice has the slice's length; its elements are unknown, as
+// the body can write the shared buffer.
+fn test_loops_over_slices() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('slice_loop.v', slice_loop_source, 64)!
+	for name in ['count', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'count', config)!.all(it == .proved)
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const map_loop_source = 'struct Set {
+	elements map[string]bool
+	counts   map[int]int
+}
+fn total(s Set) int {
+	mut n := 0
+	for k, _ in s.elements {
+		if k.len > 0 && n < 1000 {
+			n++
+		}
+	}
+	return n
+}
+fn check(s Set) {
+	for k, v in s.counts {
+		assert v == k
+	}
+}
+'
+
+// `for k, v in m` over an unmodeled map binds unknown keys and values.
+fn test_loops_over_unmodeled_maps() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('map_loop.v', map_loop_source, 64)!
+	for name in ['total', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const slice_bound_effect_source = 'fn grow(mut a []int) int {
+	a << 9
+	return 0
+}
+fn check(mut a []int) {
+	if a.len != 2 {
+		return
+	}
+	mut n := 0
+	for _ in a[(grow(mut a) & 0)..] {
+		n++
+	}
+	assert n == 2
+}
+'
+
+// A slice bound that writes the array, as `a[f(mut a)..]`, is evaluated
+// before V slices the array, so the loop is rejected.
+fn test_slice_loop_bounds_that_write_are_rejected() ! {
+	program := generate_partial('slice_bound.v', slice_bound_effect_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
+}
+
+const embedded_field_source = 'struct Options {
+	pretty bool
+	depth  int
+}
+struct Enc {
+	Options
+	out []u8
+}
+fn C.get_enc() &Enc
+fn depth_of() int {
+	e := C.get_enc()
+	if e.pretty {
+		return e.depth
+	}
+	return 0
+}
+fn whole() bool {
+	e := C.get_enc()
+	o := e.Options
+	_ = o
+	return e.pretty
+}
+fn check() {
+	e := C.get_enc()
+	assert e.depth == 0
+}
+'
+
+// Fields of an embedded struct are promoted, as in V, and the embedded value
+// itself is read by its type name; both are unknown.
+fn test_fields_of_embedded_structs_of_unmodeled_values() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('embedded.c.v', embedded_field_source, 64)!
+	for name in ['depth_of', 'whole', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const fallible_mut_source = 'struct Pool {
+mut:
+	free []int
+	n    int
+}
+fn (mut p Pool) take() !int {
+	if p.free.len == 0 {
+		return error("empty")
+	}
+	p.n++
+	return p.free[0]
+}
+fn use(mut p Pool) !int {
+	x := p.take()!
+	return x
+}
+fn check(mut p Pool) {
+	p.n = 5
+	_ := p.take() or { 0 }
+	assert p.n == 5
+}
+'
+
+// A fallible call with `mut` arguments goes through its signature: the
+// arguments get fresh values.
+fn test_fallible_calls_with_mut_arguments() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('fallible_mut.v', fallible_mut_source, 64)!
+	for name in ['use', 'check'] {
+		assert !program.skipped.any(it.function_name == name), name
+	}
+	assert statuses(program, 'check', config)!.any(it != .proved)
+}
+
+const fallible_invariant_source = 'struct Span {
+mut:
+	lo int
+	hi int
+} invariant lo >= 0 && hi >= lo && hi - lo < 3
+fn (mut s Span) width() !int {
+	a := [0, 1, 2]
+	return a[s.hi - s.lo]
+}
+fn check() int {
+	mut s := Span{
+		lo: 0
+		hi: 1
+	}
+	s.hi = 10
+	x := s.width() or { 0 }
+	return x
+}
+'
+
+// The callee's proof assumes a struct invariant of its arguments, which only
+// an expanded call checks, so such a fallible call is not abstract.
+fn test_fallible_calls_with_invariant_arguments_are_not_abstract() ! {
+	program := generate_partial('fallible_invariant.v', fallible_invariant_source, 64)!
+	assert program.skipped.any(it.function_name == 'check')
 }

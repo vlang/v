@@ -1,0 +1,154 @@
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:21:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+   19 |     }
+   20 |     unsafe {
+   21 |         println(p[0])
+      |                 ^
+   22 |     }
+   23 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:40:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+   38 |     }
+   39 |     unsafe {
+   40 |         println(p[0])
+      |                 ^
+   41 |     }
+   42 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:63:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+   61 |     }
+   62 |     unsafe {
+   63 |         println(p[0])
+      |                 ^
+   64 |     }
+   65 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:76:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+   74 |     for _ in 0 .. 2 {
+   75 |         unsafe {
+   76 |             println(p[0])
+      |                     ^
+   77 |         }
+   78 |         a.pop()
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:92:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+   90 |     for _ in 0 .. 2 {
+   91 |         unsafe {
+   92 |             println(p[0])
+      |                     ^
+   93 |         }
+   94 |         if cond {
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:175:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  173 |     a.reset()
+  174 |     unsafe {
+  175 |         println(p[0])
+      |                 ^
+  176 |     }
+  177 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:197:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  195 |     a.reset()
+  196 |     unsafe {
+  197 |         println(p[0])
+      |                 ^
+  198 |     }
+  199 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:218:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  216 |     a.reset()
+  217 |     unsafe {
+  218 |         println(p[0])
+      |                 ^
+  219 |     }
+  220 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:238:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  236 |     a.reset()
+  237 |     unsafe {
+  238 |         println(p[0])
+      |                 ^
+  239 |     }
+  240 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:264:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  262 |     a.reset()
+  263 |     unsafe {
+  264 |         println(p[0])
+      |                 ^
+  265 |     }
+  266 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:331:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  329 |     for _ in 0 .. 2 {
+  330 |         unsafe {
+  331 |             println(p[0])
+      |                     ^
+  332 |         }
+  333 |         p = malloc(16)
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:387:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  385 |         }
+  386 |         unsafe {
+  387 |             println(p[0])
+      |                     ^
+  388 |         }
+  389 |         a.reset()
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:420:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  418 |     for _ in 0 .. 2 {
+  419 |         unsafe {
+  420 |             println(p[0])
+      |                     ^
+  421 |         }
+  422 |         if cond {
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:534:11: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  532 |     }
+  533 |     unsafe {
+  534 |         println(p[0])
+      |                 ^
+  535 |     }
+  536 | }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:546:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  544 |     for _ in 0 .. 2 {
+  545 |         unsafe {
+  546 |             println(p[0])
+      |                     ^
+  547 |         }
+  548 |         if cond {
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:563:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  561 |     for {
+  562 |         unsafe {
+  563 |             println(p[0])
+      |                     ^
+  564 |         }
+  565 |         if cond {
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:581:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  579 |     outer: for _ in 0 .. 2 {
+  580 |         unsafe {
+  581 |             println(p[0])
+      |                     ^
+  582 |         }
+  583 |         for {
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:601:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  599 |     for i in 0 .. 5 {
+  600 |         unsafe {
+  601 |             println(p[0])
+      |                     ^
+  602 |         }
+  603 |         value := values[i] or { break }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:674:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  672 |         }
+  673 |         unsafe {
+  674 |             println(p[0])
+      |                     ^
+  675 |         }
+  676 |         a.reset()
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:693:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  691 |         }
+  692 |         unsafe {
+  693 |             println(p[0])
+      |                     ^
+  694 |         }
+  695 |         a.reset()
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:715:13: warning: `q` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  713 |             a.reset()
+  714 |             unsafe {
+  715 |                 println(q[0])
+      |                         ^
+  716 |             }
+  717 |         }
+vlib/v/checker/tests/prealloc_scope_path_warn.vv:743:12: warning: `p` was allocated in a prealloc/arena scope that `arena.Arena.reset` invalidated; clone/copy it before resetting or freeing the scope
+  741 |         a.reset()
+  742 |         unsafe {
+  743 |             println(p[0])
+      |                     ^
+  744 |         }
+  745 |     }

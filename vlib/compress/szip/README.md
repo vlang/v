@@ -30,7 +30,10 @@ Opening an archive for reading only reads its central directory. Each entry is r
 decompressed and checked when it is asked for, so damage to an entry's local header or
 data is reported by that read rather than by `open`. `open_lazy(name)` is the same as
 `open(name, .no_compression, .read_only)`. `read_entry_bytes` returns the checked bytes
-of the current entry, without sizing a buffer from the central directory first.
+of the current entry, without sizing a buffer from the central directory first. An archive
+already in memory is opened with `open_bytes(data)` (or `open_bytes_with_limits`) under the
+same rules, without writing it to a file first; the bytes are not copied, so they must not be
+mutated while the archive is open.
 
 Trailing bytes after the end record, as left by an interrupted download, are tolerated when
 a plausible end record is found near the end of the file. This fallback ignores an empty end
@@ -47,8 +50,8 @@ applies the bounds of `Limits`: the entry count and header sizes when the archiv
 the compressed and uncompressed entry sizes, expansion ratio and total size read when an
 entry is read. Decompression
 stops as soon as an entry passes its declared size. A bound that is hit returns a
-`LimitExceeded` error, and the other entries remain readable. `open_with_limits` raises or
-lowers the bounds:
+`LimitExceeded` error, and the other entries remain readable. `open_with_limits` (and
+`open_bytes_with_limits`) raises or lowers the bounds:
 
 ```v
 import compress.szip

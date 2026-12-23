@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 
 const borrowed_range_compiler_args = [@VEXE, '-no-memory-limit', '-nocache', '-ownership']
@@ -157,6 +158,26 @@ fn check_array_ranges() {
 '
 }
 
+fn build_ownership_fixtures(root string, input string, extra_flags []string) []string {
+	mut outputs := []string{}
+	mut commands := [][]string{}
+	for mode in [['-no-parallel'], []string{}] {
+		name := if mode.len > 0 { 'program_serial' } else { 'program_parallel' }
+		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
+		outputs << output
+		args := [...borrowed_range_compiler_args, ...extra_flags, '-cc', 'clang', ...mode, '-o',
+			output, input]
+		commands << args
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 2)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+	}
+	return outputs
+}
+
 fn test_borrowed_array_and_string_range_references() {
 	root := os.join_path(os.vtmp_dir(), 'borrowed_range_references_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -164,26 +185,21 @@ fn test_borrowed_array_and_string_range_references() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, '@[has_globals]\nmodule main\n\nimport os\n\n' +
 		borrowed_array_range_fixture() + '\n' + borrowed_string_range_fixture())!
-	for mode in [['-no-parallel'], []string{}] {
-		name := if mode.len > 0 { 'program_serial' } else { 'program_parallel' }
-		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-		compile := os.exec([...borrowed_range_compiler_args, '-cc', 'clang', ...mode, '-o', output,
-			source])
-		assert compile.exit_code == 0, '${mode}: ${compile.output}'
+	for output in build_ownership_fixtures(root, source, []string{}) {
 		array_run := os.exec([output, 'arrays'])
-		assert array_run.exit_code == 0, '${mode}: ${array_run.output}'
-		assert array_run.output.trim_space().split_into_lines() == ['range owner', 'parameter header'], '${mode}: ${array_run.output}'
+		assert array_run.exit_code == 0, '${output}: ${array_run.output}'
+		assert array_run.output.trim_space().split_into_lines() == ['range owner', 'parameter header'], '${output}: ${array_run.output}'
 		run := os.exec([output])
-		assert run.exit_code == 0, '${mode}: ${run.output}'
-		assert run.output.trim_space().split_into_lines() == ['headers', 'evaluation order'], '${mode}: ${run.output}'
+		assert run.exit_code == 0, '${output}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == ['headers', 'evaluation order'], '${output}: ${run.output}'
 		valid := os.exec([output, '1', '3'])
-		assert valid.exit_code == 0, '${mode}: ${valid.output}'
-		assert valid.output.trim_space() == 'bounds', '${mode}: ${valid.output}'
+		assert valid.exit_code == 0, '${output}: ${valid.output}'
+		assert valid.output.trim_space() == 'bounds', '${output}: ${valid.output}'
 		for bounds in [[-1, 2], [0, 5], [3, 2], [5, 5], [0, -1]] {
 			start, end := bounds[0], bounds[1]
 			invalid := os.exec([output, start.str(), end.str()])
-			assert invalid.exit_code != 0, '${mode}: ${bounds}: ${invalid.output}'
-			assert invalid.output.contains('substr(${start}, ${end}) out of bounds (len=4) s=abcd'), '${mode}: ${bounds}: ${invalid.output}'
+			assert invalid.exit_code != 0, '${output}: ${bounds}: ${invalid.output}'
+			assert invalid.output.contains('substr(${start}, ${end}) out of bounds (len=4) s=abcd'), '${output}: ${bounds}: ${invalid.output}'
 		}
 	}
 }
@@ -236,15 +252,22 @@ fn escaped['a](values []Resource) &'a []Resource { return &values[1..] }",
 	check_borrowed_range_rejections(root, [...escapes, ...borrowed_range_source_loan_rejections()])!
 }
 
+const ownership_check_modes = [['-no-parallel'], []string{}]
+
+fn check_ownership_modes(args []string, input string) []os.Result {
+	return parallel.amap(ownership_check_modes, fn [args, input] (mode []string) os.Result {
+		return os.exec([...args, ...mode, '-check', input])
+	}, workers: 2)
+}
+
 fn check_borrowed_range_rejections(root string, cases []BorrowedRangeRejection) ! {
-	modes := [['-no-parallel'], []string{}]
 	// Custom flags can change import resolution or limit diagnostics.
 	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
 		source := os.join_path(root, 'main.v')
 		for case in cases {
 			os.write_file(source, case.source)!
-			for mode in modes {
-				compile := os.exec([...borrowed_range_compiler_args, ...mode, '-check', source])
+			for i, compile in check_ownership_modes(borrowed_range_compiler_args, source) {
+				mode := ownership_check_modes[i]
 				assert compile.exit_code != 0, '${mode}: ${case.source}\n${compile.output}'
 				assert compile.output.contains(case.expected), '${mode}: ${case.source}\n${compile.output}'
 			}
@@ -261,10 +284,10 @@ fn check_borrowed_range_rejections(root string, cases []BorrowedRangeRejection) 
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	for mode in modes {
-		// A single check must report every fixture's error past the default display limit.
-		compile := os.exec([...borrowed_range_compiler_args, ...mode, '-message-limit', '100',
-			'-check', root])
+	// A single check must report every fixture's error past the default display limit.
+	args := [...borrowed_range_compiler_args, '-message-limit', '100']
+	for mode_index, compile in check_ownership_modes(args, root) {
+		mode := ownership_check_modes[mode_index]
 		assert compile.exit_code != 0, '${mode}: ${compile.output}'
 		diagnostics := compile.output.split_into_lines().filter(it.contains('error: '))
 		for i, case in cases {
@@ -583,13 +606,9 @@ fn check_heap_receivers() {
  assert drops == 8
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		output := os.join_path(root, 'program_${mode.len}')
-		compile := os.exec([@VEXE, '-no-memory-limit', '-nocache', '-ownership', '-d', 'ownership',
-			'-cc', 'clang', ...mode, '-o', output, root])
-		assert compile.exit_code == 0, '${mode}: ${compile.output}'
+	for output in build_ownership_fixtures(root, root, ['-d', 'ownership']) {
 		run := os.exec([output])
-		assert run.exit_code == 0, '${mode}: ${run.output}'
+		assert run.exit_code == 0, '${output}: ${run.output}'
 	}
 }
 
@@ -664,6 +683,28 @@ fn main() {
 }
 '
 
+fn check_and_run_generic_fixture(compiler string, dir string, input string, ownership []string) {
+	mut commands := [][]string{}
+	mut outputs := []string{}
+	for mode in [['-no-parallel'], []string{}] {
+		flags := ['-no-memory-limit', '-nocache', '-gc', 'none', ...ownership, ...mode]
+		output := os.join_path(dir, 'program_${mode.len}')
+		outputs << output
+		commands << [compiler, ...flags, '-check', input]
+		commands << [compiler, ...flags, '-cc', 'clang', '-o', output, input]
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+	}
+	for output in outputs {
+		run := os.exec([output])
+		assert run.exit_code == 0, '${output}: ${run.output}'
+	}
+}
+
 fn test_generic_call_returns_keep_borrowed_and_nominal_types() {
 	root := os.join_path(os.vtmp_dir(), 'generic_call_returns_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
@@ -706,16 +747,7 @@ fn main() {
 		} else {
 			os.write_file(source, alias_call_returns_fixture)!
 		}
-		for mode in [['-no-parallel'], []string{}] {
-			flags := ['-no-memory-limit', '-nocache', '-gc', 'none', ...ownership, ...mode]
-			check := os.exec([compiler, ...flags, '-check', input])
-			assert check.exit_code == 0, '${flags}: ${check.output}'
-			output := os.join_path(dir, 'program_${mode.len}')
-			compile := os.exec([compiler, ...flags, '-cc', 'clang', '-o', output, input])
-			assert compile.exit_code == 0, '${flags}: ${compile.output}'
-			run := os.exec([output])
-			assert run.exit_code == 0, '${flags}: ${run.output}'
-		}
+		check_and_run_generic_fixture(compiler, dir, input, ownership)
 	}
 }
 
@@ -737,9 +769,9 @@ fn main() { _ = Stats{}; owner := model.new_sink(7); _ = invalid(&owner); check_
 fn invalid_missing_method[T](sink &marked_model.Sink[T]) int { return sink.stats().missing_method() }
 fn check_missing_method() { owner := marked_model.new_sink(7); _ = invalid_missing_method(&owner) }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		check := os.exec([compiler, '-no-memory-limit', '-nocache', '-gc', 'none', '-ownership',
-			...mode, '-check', root])
+	args := [compiler, '-no-memory-limit', '-nocache', '-gc', 'none', '-ownership']
+	for i, check in check_ownership_modes(args, root) {
+		mode := ownership_check_modes[i]
 		assert check.exit_code != 0, '${mode}: ${check.output}'
 		diagnostics := check.output.split_into_lines().filter(it.contains('error: unknown method or field:'))
 		assert diagnostics.any(it.contains('main.v:') && it.contains('.clone`')), '${mode}: ${check.output}'
@@ -752,17 +784,39 @@ fn test_named_generic_type_cast_retains_cast_behavior() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	compiler := @VEXE
 	os.write_file(source, imported_stats_named_cast_fixture)!
-	for mode in ['-no-parallel', ''] {
-		flags := '-no-memory-limit -nocache -gc none ${mode}'
-		check := os.execute('${os.quoted_path(compiler)} ${flags} -check ${os.quoted_path(source)}')
-		assert check.exit_code == 0, '${flags}: ${check.output}'
-		output := os.join_path(root, 'program_${mode.len}')
-		compile := os.execute('${os.quoted_path(compiler)} ${flags} -cc clang -o ${os.quoted_path(output)} ${os.quoted_path(source)}')
-		assert compile.exit_code == 0, '${flags}: ${compile.output}'
-		run := os.execute(os.quoted_path(output))
-		assert run.exit_code == 0, '${flags}: ${run.output}'
+	check_and_run_generic_fixture(@VEXE, root, source, []string{})
+}
+
+struct BorrowedViewCase {
+	source         string
+	expected_error string
+}
+
+fn check_borrowed_views(root string, cases []BorrowedViewCase) ! {
+	modes := [['-no-parallel'], []string{}]
+	mut commands := [][]string{}
+	for i, fixture in cases {
+		dir := os.join_path(root, 'case_${i}')
+		os.mkdir(dir)!
+		source := os.join_path(dir, 'main.v')
+		os.write_file(source, fixture.source)!
+		for mode in modes {
+			args := [...borrowed_range_compiler_args, ...mode, '-check', source]
+			commands << args
+		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, result in results {
+		fixture := cases[i / modes.len]
+		if fixture.expected_error == '' {
+			assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+		} else {
+			assert result.exit_code != 0, '${commands[i]}: ${fixture.source}'
+			assert result.output.contains(fixture.expected_error), '${commands[i]}: ${result.output}'
+		}
 	}
 }
 
@@ -770,7 +824,6 @@ fn test_borrowed_field_returns_keep_their_source_live() {
 	root := os.join_path(os.vtmp_dir(), 'borrowed_field_return_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	buffer_code := "
 struct Buffer {
 mut:
@@ -798,33 +851,31 @@ fn (reference BufferRef['a]) as_slice['a]() &'a []u8 {
  return reference.buffer.as_slice()
 }
 "
-	for mode in [['-no-parallel'], []string{}] {
-		args := [...borrowed_range_compiler_args, ...mode, '-check', source]
-		os.write_file(source, buffer_code + "
+	check_borrowed_views(root, [
+		BorrowedViewCase{
+			source:         buffer_code + "
 fn escaped['a]() &'a []u8 {
  buffer := Buffer{bytes: [u8(1)]}
  return buffer.forwarded()
 }
 
 fn main() { println(escaped().len) }
-")!
-		escape := os.exec(args)
-		assert escape.exit_code != 0, '${mode}: ${escape.output}'
-		assert escape.output.contains('cannot return a reference to local storage `buffer`'), '${mode}: ${escape.output}'
-
-		os.write_file(source, buffer_code + '
+"
+			expected_error: 'cannot return a reference to local storage `buffer`'
+		},
+		BorrowedViewCase{
+			source:         buffer_code + '
 fn main() {
  mut buffer := Buffer{bytes: [u8(1)]}
  view := buffer.as_slice()
  buffer.clear()
  assert view.len == 1
 }
-')!
-		mutation := os.exec(args)
-		assert mutation.exit_code != 0, '${mode}: ${mutation.output}'
-		assert mutation.output.contains('borrowed as immutable'), '${mode}: ${mutation.output}'
-
-		os.write_file(source, buffer_code + '
+'
+			expected_error: 'borrowed as immutable'
+		},
+		BorrowedViewCase{
+			source: buffer_code + '
 fn main() {
  mut buffer := Buffer{bytes: [u8(1)]}
  {
@@ -836,17 +887,15 @@ fn main() {
  }
  buffer.clear()
 }
-')!
-		valid := os.exec(args)
-		assert valid.exit_code == 0, '${mode}: ${valid.output}'
-	}
+'
+		},
+	])!
 }
 
 fn test_unwrapped_views_keep_their_input_borrowed() {
 	root := os.join_path(os.vtmp_dir(), 'borrowed_option_view_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	view_code := "
 struct View['a] {
  bytes &'a []u8
@@ -857,21 +906,20 @@ fn view['a](bytes &'a []u8) ?View['a] {
  return View{bytes: bytes}
 }
 "
-	for mode in [['-no-parallel'], []string{}] {
-		args := [...borrowed_range_compiler_args, ...mode, '-check', source]
-		os.write_file(source, view_code + '
+	check_borrowed_views(root, [
+		BorrowedViewCase{
+			source:         view_code + '
 fn main() {
  mut bytes := [u8(1)]
  text := view(&bytes) or { panic("missing view") }
  bytes[0] = 2
  assert text.bytes.len == 1
 }
-')!
-		mutation := os.exec(args)
-		assert mutation.exit_code != 0, '${mode}: ${mutation.output}'
-		assert mutation.output.contains('`bytes` is borrowed by `text.bytes`'), '${mode}: ${mutation.output}'
-
-		os.write_file(source, view_code + '
+'
+			expected_error: '`bytes` is borrowed by `text.bytes`'
+		},
+		BorrowedViewCase{
+			source: view_code + '
 fn main() {
  mut bytes := [u8(1)]
  {
@@ -880,8 +928,7 @@ fn main() {
  }
  bytes[0] = 2
 }
-')!
-		valid := os.exec(args)
-		assert valid.exit_code == 0, '${mode}: ${valid.output}'
-	}
+'
+		},
+	])!
 }

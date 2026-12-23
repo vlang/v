@@ -5,6 +5,7 @@ module main
 
 import flag
 import os
+import runtime
 import strings
 import time
 import v.verify
@@ -22,6 +23,7 @@ fn run_verification(args []string) int {
 	solver_override := fp.string('solver', 0, '', 'path to the selected solver executable')
 	timeout := fp.int('timeout-ms', 0, 60000, 'emergency wall-clock watchdog per solver invocation')
 	resource_limit := fp.int('resource-limit', 0, 1_000_000, 'deterministic solver work budget per query')
+	jobs_option := fp.int('jobs', 0, 0, 'solver processes to run at once; 0 uses every CPU, or VJOBS')
 	cache_dir := fp.string('cache-dir', 0, '', 'trusted local directory for caching proved exact queries')
 	check_c_backend := fp.bool('check-c-backend', 0, false, 'compare a single unsigned bitwise function with the emitted C')
 	_ = fp.bool('experimental-ranges', 0, false, 'accepted for compatibility, ranges are enabled by default')
@@ -50,6 +52,11 @@ fn run_verification(args []string) int {
 		eprintln(fp.usage())
 		return 2
 	}
+	if jobs_option < 0 || jobs_option > 1024 {
+		eprintln('v verify: --jobs must be between 0 and 1024')
+		return 2
+	}
+	jobs := if jobs_option == 0 { runtime.nr_jobs() } else { jobs_option }
 	if timeout < 1 || timeout > 3_600_000 {
 		eprintln('v verify: --timeout-ms must be between 1 and 3600000')
 		return 2
@@ -117,83 +124,52 @@ fn run_verification(args []string) int {
 		resource_limit: u64(resource_limit)
 		cache_dir:      cache_dir
 	}
-	mut proved := 0
-	mut disproved := 0
-	mut unknown := 0
-	mut cached := 0
-	mut remaining := map[string]int{}
-	mut unproved_functions := map[string]bool{}
-	mut infeasible_functions := map[string]bool{}
-	mut solver_session := verify.Solver{}
-	if obligations.len > 0 {
-		solver_session = verify.new_solver(config) or {
-			eprintln('v verify: ${err}')
-			return 2
-		}
+	mut counts := &ResultCounts{}
+	verify.check_all(obligations, config, jobs, fn [mut counts] (result verify.CheckResult) {
+		counts.report(result)
+	}) or {
+		eprintln('v verify: ${err}')
+		return 2
 	}
-	for obligation in obligations {
-		key := obligation.function_name
-		remaining[key]++
-	}
-	for obligation in obligations {
-		mut blocked := []string{}
-		for dependency in obligation.dependencies {
-			key := dependency
-			if unproved_functions[key] || remaining[key] > 0 {
-				blocked << '`${dependency}`'
-			}
-		}
-		result := if infeasible_functions[obligation.function_name] {
-			verify.CheckResult{
-				obligation: obligation
-				status:     .unknown
-				detail:     'precondition satisfiability was not established; body proof is blocked'
-			}
-		} else if blocked.len > 0 {
-			verify.CheckResult{
-				obligation: obligation
-				status:     .unknown
-				detail:     'depends on unproved contracts in ${blocked.join(', ')}'
-			}
-		} else {
-			solver_session.check(obligation) or {
-				eprintln('${obligation.file}:${obligation.line}:${obligation.column}: ${obligation.description}: ${err}')
-				return 2
-			}
-		}
-		key := obligation.function_name
-		remaining[key]--
-		if result.status != .proved {
-			unproved_functions[key] = true
-			if obligation.kind == .precondition_satisfiable { infeasible_functions[key] = true }
-		}
-		location := '${obligation.file}:${obligation.line}:${obligation.column}'
-		description := obligation.description.replace('\n', ' ').replace('\r', ' ')
-		match result.status {
-			.proved {
-				proved++
-				if result.cached { cached++ }
-				suffix := if result.cached { ' (cached)' } else { '' }
-				println('${location}: proved ${description} in `${obligation.function_name}`${suffix}')
-			}
-			.disproved {
-				disproved++
-				eprintln('${location}: ${description} can fail in `${obligation.function_name}`')
-				eprintln('  ${result.detail}')
-			}
-			.unknown {
-				unknown++
-				eprintln('${location}: ${description} not proved in `${obligation.function_name}`')
-				eprintln('  ${result.detail}')
-			}
-		}
-	}
-	println('${proved} proved, ${disproved} disproved, ${unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${cached} cached')
-	if disproved + unknown > 0 { return 1 }
+	println('${counts.proved} proved, ${counts.disproved} disproved, ${counts.unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${counts.cached} cached')
+	if counts.disproved + counts.unknown > 0 { return 1 }
 	return if program.skipped.len > 0 && (!allow_skips || program.requires_coverage) {
 		3
 	} else {
 		0
+	}
+}
+
+struct ResultCounts {
+mut:
+	proved    int
+	disproved int
+	unknown   int
+	cached    int
+}
+
+// report prints and counts one result.
+fn (mut c ResultCounts) report(result verify.CheckResult) {
+	obligation := result.obligation
+	location := '${obligation.file}:${obligation.line}:${obligation.column}'
+	description := obligation.description.replace('\n', ' ').replace('\r', ' ')
+	match result.status {
+		.proved {
+			c.proved++
+			if result.cached { c.cached++ }
+			suffix := if result.cached { ' (cached)' } else { '' }
+			println('${location}: proved ${description} in `${obligation.function_name}`${suffix}')
+		}
+		.disproved {
+			c.disproved++
+			eprintln('${location}: ${description} can fail in `${obligation.function_name}`')
+			eprintln('  ${result.detail}')
+		}
+		.unknown {
+			c.unknown++
+			eprintln('${location}: ${description} not proved in `${obligation.function_name}`')
+			eprintln('  ${result.detail}')
+		}
 	}
 }
 
@@ -209,8 +185,6 @@ fn write_queries(path string, content string) ! {
 }
 
 fn compile_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string, backend_function string) !string {
-	compiler := os.getenv_opt('VEXE') or { @VEXE }
-	mut process := os.new_process(compiler)
 	mut checker_args := ['-b', 'c', '-shared', '-no-skip-unused']
 	if backend_function == '' {
 		checker_args << '-check'
@@ -222,7 +196,26 @@ fn compile_snapshot(snapshot string, directory string, search_paths []string, so
 	}
 	if search_paths.len > 0 { checker_args << ['-path', search_paths.join('|')] }
 	checker_args << snapshot
-	process.set_args(checker_args)
+	code, output, emitted := run_compiler(checker_args, directory, backend_function != '')!
+	if code != 0 {
+		mut replacements := []string{}
+		for path, original in source_paths {
+			relative := os.path_rel(directory, path) or { path }
+			replacements << [path, original, relative, original]
+		}
+		diagnostic := output.trim_space().replace_each(replacements)
+		if backend_function != '' { return error('C emission failed:\n${diagnostic}') }
+		return error('V type checking failed:\n${diagnostic}')
+	}
+	return emitted
+}
+
+// run_compiler runs the compiler in `directory` and returns its exit code, its
+// output, and what it wrote to stdout when `keep_stdout` is set.
+fn run_compiler(args []string, directory string, keep_stdout bool) !(int, string, string) {
+	compiler := os.getenv_opt('VEXE') or { @VEXE }
+	mut process := os.new_process(compiler)
+	process.set_args(args)
 	process.set_work_folder(directory)
 	mut environment := os.environ()
 	// The proof models the default host semantics, independently of VFLAGS.
@@ -242,7 +235,7 @@ fn compile_snapshot(snapshot string, directory string, search_paths []string, so
 		alive := process.is_alive()
 		stdout := process.stdout_read()
 		stderr := process.stderr_read()
-		if backend_function != '' { emitted.write_string(stdout) }
+		if keep_stdout { emitted.write_string(stdout) }
 		output.write_string(stdout)
 		output.write_string(stderr)
 		if !alive && stdout.len == 0 && stderr.len == 0 {
@@ -253,18 +246,7 @@ fn compile_snapshot(snapshot string, directory string, search_paths []string, so
 		}
 	}
 	process.wait()
-	code := process.code
-	if code != 0 {
-		mut replacements := []string{}
-		for path, original in source_paths {
-			relative := os.path_rel(directory, path) or { path }
-			replacements << [path, original, relative, original]
-		}
-		diagnostic := output.str().trim_space().replace_each(replacements)
-		if backend_function != '' { return error('C emission failed:\n${diagnostic}') }
-		return error('V type checking failed:\n${diagnostic}')
-	}
-	return emitted.str()
+	return process.code, output.str(), emitted.str()
 }
 
 fn smt_queries(obligations []verify.Obligation) string {

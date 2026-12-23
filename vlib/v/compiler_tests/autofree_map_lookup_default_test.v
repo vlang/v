@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 
 fn test_map_struct_lookup_defaults_do_not_leak() {
@@ -16,13 +17,19 @@ fn check_lookup(fixture string, modes [][]string) ! {
 	source := os.join_path(root, 'main.c.v')
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/${fixture}.vv'),
 		source)!
+	mut commands := [][]string{}
 	for flags in modes {
 		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-				'none', '-d', 'track_heap', ...flags, ...mode, '-o', os.join_path(root, 'program'),
-				'run', source])
-			assert out.exit_code == 0, '${flags} ${mode}: ${out.output}'
-			assert out.output.trim_space() == 'ok', out.output
+			output := os.join_path(root, 'program_${commands.len}')
+			commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
+				'none', '-d', 'track_heap', ...flags, ...mode, '-o', output, 'run', source]
 		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, out in results {
+		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
+		assert out.output.trim_space() == 'ok', '${commands[i]}: ${out.output}'
 	}
 }

@@ -44,7 +44,7 @@ fn test_recursive_function_variant_stores_projects_and_calls() {
 type Expr = Fun | int
 
 struct Fun {
-	f fn (int) int
+	f fn (int) int @[required]
 }
 
 fn test_sumtype_with_struct_fn_field_call() {

@@ -3,7 +3,7 @@ type Func = fn (string) string
 struct Struct[T] {
 	a T
 mut:
-	func Func
+	func Func = fn (s string) string { return s }
 }
 
 fn (st Struct[T]) foo[T](s string) string {

@@ -811,8 +811,8 @@ fn (mut g Gen) gen_func(func_idx int) {
 				continue
 			}
 			// The closure trampoline passes captured data in d17. Preserve it
-			// across SIMD argument copies until the lifted function reads it.
-			preserve_context := func.name.contains('__anon_fn_')
+			// across SIMD argument copies until the closure or method wrapper reads it.
+			preserve_context := func.name.contains('__anon_fn_') || func.name.starts_with('__ssa_mvwrap_')
 			if preserve_context {
 				g.emit32(asm_fmov_x_d(Reg(15), 17))
 			}
