@@ -279,6 +279,29 @@ fn main() {
 }
 ```
 
+A field whose type is a sum type can list its variants. Narrow the field type
+with `$if field.typ is $sumtype` first:
+
+```v
+type Choice = int | string
+
+struct Example {
+	choice Choice
+}
+
+fn main() {
+	mut names := []string{}
+	$for field in Example.fields {
+		$if field.typ is $sumtype {
+			$for variant in field.typ.variants {
+				names << typeof(variant.typ).name
+			}
+		}
+	}
+	assert names == ['int', 'string']
+}
+```
+
 ## $embed_file
 
 `$embed_file` returns an `EmbedFileData`, not a string: call `.to_string()` or

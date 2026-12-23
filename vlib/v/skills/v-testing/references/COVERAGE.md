@@ -133,6 +133,9 @@ symlink to a test file outside that directory is refused too.
 
 `--dry-run` prints what it would write and writes nothing.
 
+`--fail-under <pct>` exits non-zero when total line coverage is below the
+percentage, or when no points matched, so CI can gate on it.
+
 **`--write-tests` requires `--filter`.** A coverage directory holds every file a
 run reached, so without a filter it would write beside sources you never named.
 The tool refuses rather than guessing.
