@@ -22458,6 +22458,8 @@ fn (mut t Transformer) build_source_parent_index() {
 	}
 	mut decls := map[string][]int{}
 	mut fn_offsets := map[int][]int{}
+	// The first transform reads the bodies before they are lowered.
+	collect_fresh_errors := !isnil(t.tc) && t.tc.autofree_mode && !t.tc.ownership_fresh_errors_ready()
 	mut if_exprs := map[int][]int{}
 	mut shared_names := map[string]bool{}
 	mut has_shared_decls := false
@@ -22480,6 +22482,9 @@ fn (mut t Transformer) build_source_parent_index() {
 			if !isnil(t.tc) && t.tc.autofree_mode && source_type_name(node.typ).starts_with('!')
 				&& t.returns_fresh_errors(*node, *node) {
 				t.fresh_error_fns[node.pos.id][node.value_text()] = true
+			}
+			if collect_fresh_errors {
+				t.tc.ownership_collect_fresh_errors(NodeId(parent_id))
 			}
 		}
 		if node.kind in [.param, .field_decl] && has_shape(node.typ, .shared_type) {
@@ -22508,6 +22513,9 @@ fn (mut t Transformer) build_source_parent_index() {
 		mut sorted := offsets.clone()
 		sorted.sort()
 		fn_offsets[file_id] = sorted
+	}
+	if collect_fresh_errors {
+		t.tc.ownership_finish_fresh_errors()
 	}
 	t.local_decl_nodes_by_name = decls.move()
 	t.fn_decl_offsets_by_file = fn_offsets.move()

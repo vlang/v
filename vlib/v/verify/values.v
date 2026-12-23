@@ -11,8 +11,8 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 	}
 	// `u64(p)` of a pointer or another unmodeled value is any integer.
 	if target.is_integer() {
-		if _ := g.opaque_operand(operand_id, state) {
-			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
+		if value := g.opaque_operand(operand_id, state) {
+			return g.cast_unmodeled(node, operand_id, value, target, mut state)
 		}
 	}
 	if target.is_float() {
@@ -55,13 +55,53 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 	if value.typ.is_float() {
 		return g.float_to_integer(node, value, target, mut state)
 	}
-	if value.typ == .opaque { return g.fresh_scalar(g.source_text(operand), target) }
+	if value.typ == .opaque {
+		return g.cast_unmodeled(node, operand_id, value, target, mut state)
+	}
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}
 	if value.typ == target && !value.promoted { return g.stored_value(value) }
 	g.safety(node, 'cast to ${target.name()} is in range', g.cast_condition(value, target), mut state)
 	return g.define(g.resize(value.term, g.actual_type(value), target), target)
+}
+
+// cast_unmodeled casts an unmodeled value to an integer. The bits of a pointer and
+// the values of C are any integer. Another number has a type and a value that are
+// not known, as a field below `x is T`, so nothing shows that it fits.
+fn (mut g Generator) cast_unmodeled(node &flat.Node, operand_id flat.NodeId, value Value, target Scalar, mut state State) !Value {
+	text := g.source_text(g.a.node(operand_id))
+	if value.pointer || is_pointer_type(value.type_name) || is_c_type(value.type_name)
+		|| g.is_c_call(operand_id) {
+		return g.fresh_scalar(text, target)
+	}
+	if value.type_name in ['f32', 'f64'] {
+		number := g.fresh_scalar(text, if value.type_name == 'f32' {
+			Scalar.float32
+		} else {
+			.float64
+		})
+		return g.float_to_integer(node, number, target, mut state)
+	}
+	fits := g.fresh_scalar('${text} fits', .boolean)
+	g.safety(node, 'cast to ${target.name()} is in range', fits.term, mut state)
+	return g.fresh_scalar(text, target)
+}
+
+// is_c_type reports whether a type name is the one of a C type or value.
+fn is_c_type(name string) bool {
+	return name.starts_with('C.')
+}
+
+// is_c_call reports whether an expression is a call of a C function.
+fn (g &Generator) is_c_call(id flat.NodeId) bool {
+	node := g.a.node(g.unwrap_value(id))
+	if node.kind != .call || node.children_count == 0 { return false }
+	callee := g.a.child_node(node, 0)
+	if callee.kind == .ident { return is_c_type(callee.value) }
+	if callee.kind != .selector || callee.children_count != 1 { return false }
+	owner := g.a.child_node(callee, 0)
+	return owner.kind == .ident && owner.value == 'C'
 }
 
 fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative bool, target Scalar, mut state State) !Value {

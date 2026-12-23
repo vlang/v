@@ -116,6 +116,9 @@ pub fn (mut c Client) binding() !netaddr.SocketAddr {
 	return resp.reflexive_address()!
 }
 
+// connection_reset_code is WSAECONNRESET, which only Winsock returns for UDP.
+const connection_reset_code = 10054
+
 // transact sends a request and returns the matching response, retransmitting on
 // the configured schedule until one arrives.
 pub fn (mut c Client) transact(mut req stun.Message, opts stun.EncodeOptions) !stun.Message {
@@ -138,7 +141,15 @@ pub fn (mut c Client) transact(mut req stun.Message, opts stun.EncodeOptions) !s
 			}
 			c.conn.set_read_timeout(remaining)
 			mut buf := []u8{len: max_datagram}
-			n, _ := c.conn.read(mut buf) or { break }
+			n, _ := c.conn.read(mut buf) or {
+				// Windows reports an ICMP "port unreachable" as a reset of the
+				// UDP socket. It is unauthenticated, so like any other noise it
+				// must not cut the wait for a response short.
+				if err.code() == connection_reset_code {
+					continue
+				}
+				break
+			}
 
 			resp := stun.Message.decode(buf[..n]) or {
 				// Anything that is not a STUN message on this socket is noise

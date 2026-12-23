@@ -2,7 +2,11 @@ module ice
 
 import webrtc.netaddr
 
-#flag windows -liphlpapi
+// The bundled TinyCC has no import library for iphlpapi.dll. The header loads
+// the one function it needs from the DLL at run time there.
+$if !tinyc {
+	#flag windows -liphlpapi
+}
 
 #include "@VMODROOT/ice/interfaces_windows.h"
 

@@ -97,7 +97,8 @@ pub fn (a IpAddr) with_zone(zone string) IpAddr {
 // zero-value IpAddr is not valid, which makes an uninitialised field detectable.
 @[inline]
 pub fn (a IpAddr) is_valid() bool {
-	return a.family.octet_len() > 0 && a.octets.len == a.family.octet_len()
+	// The family of a zero value is not an enum value, so octet_len has no result for it.
+	return a.family in [.ipv4, .ipv6] && a.octets.len == a.family.octet_len()
 }
 
 // is_unspecified reports whether the address is all zeros (0.0.0.0 or ::).
