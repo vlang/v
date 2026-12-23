@@ -8420,7 +8420,12 @@ db.tables()!         // list all user table names
 db.columns('users')! // column names for a table
 db.schema('users')!  // CREATE statement(s)
 db.db_size()!        // file size in bytes
+db.to_bytes()!       // serialize the main database to a byte image
 ```
+
+A database can also be reopened from such a byte image with
+`sqlite.connect_from_bytes(bytes)`, which returns a writable in-memory
+database owning a copy of the image; no database file is needed.
 
 ### Using the `sqlite` VPM package
 V also maintains the [`sqlite`](https://vpm.vlang.io/packages/sqlite) VPM package.
