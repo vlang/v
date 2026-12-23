@@ -950,7 +950,9 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 	decl := if tc.valid_node_id(template) {
 		template
 	} else {
-		target := tc.visible_mutation_fn_decl(name, '') or { return false }
+		target := tc.visible_mutation_fn_decl(name, '') or {
+			return tc.ownership_interface_parameter_borrow(name, index, typ, depth)
+		}
 		flat.NodeId(target.idx)
 	}
 	if summary := tc.ownership.temporary_summaries[int(decl)] {
@@ -965,6 +967,28 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 		return false
 	}
 	return tc.ownership_decl_parameter_does_not_escape(decl, index, typ, depth)
+}
+
+// ownership_interface_parameter_borrow reports whether the method `name` of an
+// interface (such as `Store.put`) borrows its parameter `index`. The dispatch has
+// no body, so it borrows the parameter when the method of each implementation does.
+fn (tc &TypeChecker) ownership_interface_parameter_borrow(name string, index int, typ Type, depth int) bool {
+	if index < 1 || !name.contains('.') { return false }
+	iface_id := flat.source_type_id(name.all_before_last('.'))
+	if iface_id !in tc.interface_names
+		|| iface_id in [ownership_source_ierror, ownership_source_builtin_ierror] {
+		return false
+	}
+	impls := tc.interface_impl_names(iface_id)
+	if impls.len == 0 { return false }
+	method := name.all_after_last('.')
+	for impl in impls {
+		impl_method := tc.concrete_method_signature_key(impl, method) or { return false }
+		if !tc.ownership_parameter_borrow(impl_method, index, typ, flat.empty_node, depth + 1) {
+			return false
+		}
+	}
+	return true
 }
 
 fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.NodeId, param_index int, param_type Type, depth int) bool {
