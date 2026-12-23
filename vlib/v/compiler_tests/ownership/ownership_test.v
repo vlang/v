@@ -1,5 +1,6 @@
 module ownership
 
+import arrays.parallel
 import os
 import v.tempname
 
@@ -5640,6 +5641,18 @@ fn main() {
 	}
 }
 
+fn run_ownership_cases(v_bin string, prelude string, cases map[string]string) map[string]os.Result {
+	names := cases.keys()
+	results := parallel.amap(names, fn [v_bin, prelude, cases] (name string) os.Result {
+		return run_ownership_check(v_bin, name, prelude + cases[name])
+	}, workers: 4)
+	mut by_name := map[string]os.Result{}
+	for i, name in names {
+		by_name[name] = results[i]
+	}
+	return by_name
+}
+
 fn test_interface_loop_view_binding_cannot_move_out() {
 	v_bin := ownership_compiler
 	// An interface loop binding is a shallow view of its container slot: moving it
@@ -5824,8 +5837,7 @@ fn main() {
 }
 '
 	}
-	for name, body in cases {
-		result := run_ownership_check(v_bin, name, prelude + body)
+	for name, result in run_ownership_cases(v_bin, prelude, cases) {
 		assert result.exit_code != 0, '${name}: ${result.output}'
 		assert result.output.contains('cannot copy borrowed'), '${name}: ${result.output}'
 	}
@@ -5849,8 +5861,7 @@ fn main() {
 }
 '
 	}
-	for name, body in temporaries {
-		result := run_ownership_check(v_bin, name, prelude + body)
+	for name, result in run_ownership_cases(v_bin, prelude, temporaries) {
 		assert result.exit_code != 0, '${name}: ${result.output}'
 		assert result.output.contains('cannot iterate over ownership-bearing'), '${name}: ${result.output}'
 	}
@@ -5979,8 +5990,7 @@ fn main() {
 }
 '
 	}
-	for name, body in cases {
-		result := run_ownership_check(v_bin, name, prelude + body)
+	for name, result in run_ownership_cases(v_bin, prelude, cases) {
 		assert result.exit_code != 0, '${name}: ${result.output}'
 		assert result.output.contains('cannot copy borrowed'), '${name}: ${result.output}'
 	}
@@ -6136,8 +6146,7 @@ fn main() {
 }
 '
 	}
-	for name, body in cases {
-		result := run_ownership_check(v_bin, name, prelude + body)
+	for name, result in run_ownership_cases(v_bin, prelude, cases) {
 		assert result.exit_code != 0, '${name}: ${result.output}'
 		// `w := v` re-lends the mutable guard borrow, which conflicts with the guard itself.
 		assert result.output.contains('cannot copy borrowed')
