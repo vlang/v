@@ -403,6 +403,34 @@ fn test_legacy_css_line_escapes_dollar_interpolation() {
 	assert escape_tmpl_css_line(r'a { color: ${x}; }') == r'a { color: \${x}; }'
 }
 
+fn test_typed_html_params_prefix_with_punctuation_is_content() {
+	lines := ['@params: keep me', '<p>ok</p>']
+	res := parse_typed_html_lines('t.html', lines, map[int]bool{}, false)
+	assert res.diagnostics.len == 0
+	assert res.lines[0].kind == .content
+	assert res.lines[0].text == '@params: keep me'
+}
+
+fn test_typed_html_directive_allows_braces_in_header() {
+	lines := ["@if {'a': 1} == {'a': 1}", '<p>ok</p>', '@end']
+	res := parse_typed_html_lines('t.html', lines, map[int]bool{}, false)
+	assert res.diagnostics.len == 0
+	assert res.lines[0].kind == .directive
+	assert res.lines[0].directive.kind == .if_
+	assert res.lines[0].directive.header == "{'a': 1} == {'a': 1}"
+	assert !res.lines[0].directive.has_inline_body
+	assert !res.lines[0].directive.opens_brace_block
+
+	inline_lines := ["@if x == {'a': 1} { <p>@{x}</p> }"]
+	inline_res := parse_typed_html_lines('t.html', inline_lines, map[int]bool{}, false)
+	assert inline_res.diagnostics.len == 0
+	directive := inline_res.lines[0].directive
+	assert directive.header == "x == {'a': 1}"
+	assert directive.has_inline_body
+	assert directive.inline_body == '<p>@{x}</p>'
+	assert directive.closes_inline_block
+}
+
 fn test_nested_template_call_issue_ignores_string_literals() {
 	assert nested_template_call_issues("@{'$html(1)'}").len == 0
 	assert nested_template_call_issues(r'@{"$tmpl(x)"}').len == 0

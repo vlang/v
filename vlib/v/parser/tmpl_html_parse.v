@@ -325,6 +325,105 @@ fn match_typed_html_directive(src string, pos int, last_markup_end int, simple_t
 	return none
 }
 
+fn typed_html_directive_header_word(prefix string) string {
+	mut end := prefix.len
+	for end > 0 && prefix[end - 1].is_space() {
+		end--
+	}
+	mut start := end
+	for start > 0 && is_tmpl_ident_part(prefix[start - 1]) {
+		start--
+	}
+	return prefix[start..end]
+}
+
+fn typed_html_directive_header_is_complete(prefix string) bool {
+	trimmed := prefix.trim_space()
+	if trimmed.len == 0 {
+		return false
+	}
+	for op in ['==', '!=', '<=', '>=', '&&', '||', '+=', '-=', '*=', '/=', '%=', '<<', '>>', '&^'] {
+		if trimmed.ends_with(op) {
+			return false
+		}
+	}
+	last := trimmed[trimmed.len - 1]
+	if last in [`=`, `+`, `-`, `*`, `/`, `%`, `<`, `>`, `!`, `&`, `|`, `^`, `~`, `?`, `:`, `,`,
+		`.`] {
+		return false
+	}
+	word := typed_html_directive_header_word(trimmed)
+	return word !in ['in', 'is', 'as', 'or', 'and', 'not']
+}
+
+fn typed_html_inline_body_open(line string, start int, end int, allow_empty_header bool) int {
+	mut paren_depth := 0
+	mut bracket_depth := 0
+	mut quote := u8(0)
+	mut i := start
+	for i < end {
+		ch := line[i]
+		if quote != 0 {
+			if ch == `\\` {
+				i += 2
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		if ch in [`'`, `"`, `\``] {
+			quote = ch
+			i++
+			continue
+		}
+		if ch == `(` {
+			paren_depth++
+			i++
+			continue
+		}
+		if ch == `)` {
+			if paren_depth > 0 {
+				paren_depth--
+			}
+			i++
+			continue
+		}
+		if ch == `[` {
+			bracket_depth++
+			i++
+			continue
+		}
+		if ch == `]` {
+			if bracket_depth > 0 {
+				bracket_depth--
+			}
+			i++
+			continue
+		}
+		if ch == `{` && paren_depth == 0 && bracket_depth == 0 {
+			if i == start && allow_empty_header {
+				return i
+			}
+			prefix := line[start..i].trim_space()
+			has_space_before := i > start && line[i - 1].is_space()
+			if has_space_before && typed_html_directive_header_is_complete(prefix) {
+				return i
+			}
+			close := find_tmpl_balanced_end(line, i, `{`, `}`)
+			if close < 0 || close > end {
+				return -1
+			}
+			i = close
+			continue
+		}
+		i++
+	}
+	return -1
+}
+
 fn parse_typed_html_directive(line string, rel_pos int, m TypedHtmlDirectiveMatch) TypedHtmlDirective {
 	raw_tail := line[rel_pos + m.name_len..]
 	trimmed := raw_tail.trim_space()
@@ -346,19 +445,18 @@ fn parse_typed_html_directive(line string, rel_pos int, m TypedHtmlDirectiveMatc
 		header = line[tail_start..tail_end - 1].trim_space()
 		directive.opens_brace_block = true
 	} else if trimmed.ends_with('}') {
-		close_pos := trimmed.last_index('}') or { -1 }
-		open_pos := trimmed.index('{') or { -1 }
-		if close_pos > open_pos && open_pos >= 0 {
-			header = line[tail_start..tail_start + open_pos].trim_space()
-			body_raw := line[tail_start + open_pos + 1..tail_start + close_pos]
+		open_pos := typed_html_inline_body_open(line, tail_start, tail_end, m.kind == .else_)
+		if open_pos >= 0 {
+			header = line[tail_start..open_pos].trim_space()
+			body_raw := line[open_pos + 1..tail_end - 1]
 			directive.inline_body = body_raw.trim_space()
 			body_lead := if directive.inline_body.len > 0 {
 				body_raw.index(directive.inline_body) or { 0 }
 			} else {
 				0
 			}
-			directive.inline_body_pos = tail_start + open_pos + 1 + body_lead
-			directive.has_inline_body = open_pos + 1 < close_pos
+			directive.inline_body_pos = open_pos + 1 + body_lead
+			directive.has_inline_body = open_pos + 1 < tail_end - 1
 			directive.opens_brace_block = true
 			directive.closes_inline_block = true
 		}
@@ -579,8 +677,7 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 				c.advance_to(line_end)
 				continue
 			}
-			if state == .html && trimmed.starts_with('@params')
-				&& (trimmed.len == 7 || !is_tmpl_ident_part(trimmed[7])) {
+			if state == .html && is_template_params_line(trimmed) {
 				plans[line_idx].kind = .skip
 				seg_start = line_end
 				if line_end < source.len && source[line_end] == `\n` {
