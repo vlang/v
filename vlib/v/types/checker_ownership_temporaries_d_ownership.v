@@ -1035,13 +1035,16 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 
 // ownership_interp_str_reads_value reports whether an interpolation only reads a value of
 // type `typ`: the value is formatted by its own `str` method, and that method only reads
-// its receiver.
+// its receiver. A `str` promoted from an embedded struct does not count: the generated
+// `str` of the outer struct formats every field.
 fn (tc &TypeChecker) ownership_interp_str_reads_value(typ Type, depth int) bool {
 	name := resolve_type_name_for_method(&typ)
 	if name == 0 { return false }
 	method := tc.concrete_method_signature_key(name, 'str') or { return false }
 	params := tc.fn_param_types[method] or { return false }
-	if params.len != 1 || params[0] is Pointer || (tc.fn_type_modules[method] or { '' }) == 'builtin' {
+	if params.len != 1 || params[0] is Pointer
+		|| params[0].source_type_id() != typ.source_type_id()
+		|| (tc.fn_type_modules[method] or { '' }) == 'builtin' {
 		return false
 	}
 	return tc.ownership_parameter_borrow(method, 0, params[0], flat.empty_node, depth + 1)
