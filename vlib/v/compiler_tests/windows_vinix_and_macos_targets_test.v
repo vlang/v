@@ -155,13 +155,20 @@ fn test_macos_signal_identity_selects_kernel_only_for_raw_amd64() ! {
 	os.write_file(source, 'import os\nfn main() { println(os.is_main_thread()) }\n')!
 	for target_os in ['macos', 'ios'] {
 		for arch in ['amd64', 'arm64'] {
-			for freestanding in [false, true] {
-				output := os.join_path(root, '${target_os}_${arch}_${freestanding}.c')
+			modes := [false, true]
+			outputs := modes.map(os.join_path(root, '${target_os}_${arch}_${it}.c'))
+			mut jobs := []thread os.Result{}
+			for i, freestanding in modes {
 				mut command := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os',
 					target_os, '-arch', arch]
 				if freestanding { command << '-freestanding' }
-				command << ['-o', output, source]
-				built := os.exec(command)
+				command << ['-o', outputs[i], source]
+				jobs << spawn os.exec(command)
+			}
+			results := jobs.wait()
+			for i, built in results {
+				freestanding := modes[i]
+				output := outputs[i]
 				assert built.exit_code == 0, '${target_os}, ${arch}, freestanding=${freestanding}: ${built.output}'
 				code := os.read_file(output)!
 				// iOS currently selects signal_default.c.v, rather than Darwin's
@@ -387,8 +394,10 @@ fn test_macos_shared_object_and_hosted_threads_keep_the_hosts_tls() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn twice(value int) int { return value * 2 }\nfn main() { task := spawn twice(21); println(task.wait()) }\n')!
-	for role in ['hosted', 'shared', 'object', 'explicit_host'] {
-		output := os.join_path(root, '${role}.c')
+	roles := ['hosted', 'shared', 'object', 'explicit_host']
+	outputs := roles.map(os.join_path(root, '${it}.c'))
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
 		mut command := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os', 'macos',
 			'-arch', 'amd64', '-enable-globals']
 		match role {
@@ -397,10 +406,14 @@ fn test_macos_shared_object_and_hosted_threads_keep_the_hosts_tls() ! {
 			'explicit_host' { command << ['-freestanding', '-d', 'v_bare_no_startup'] }
 			else {}
 		}
-		command << ['-o', output, source]
-		built := os.exec(command)
+		command << ['-o', outputs[i], source]
+		jobs << spawn os.exec(command)
+	}
+	results := jobs.wait()
+	for i, built in results {
+		role := roles[i]
 		assert built.exit_code == 0, '${role}: ${built.output}'
-		code := os.read_file(output)!
+		code := os.read_file(outputs[i])!
 		assert code.contains('pthread_create(&result.handle,'), role
 		assert !code.contains('v_bare_thread_create(start, arg,'), role
 		assert !code.contains('bare_macos_tls_activate('), role
