@@ -1,5 +1,9 @@
 module readline
 
+import os
+
+#include <sys/wait.h>
+
 fn C.clearerr(stream &C.FILE)
 
 // test_analyse_treats_rune_255_as_character checks that U+00FF (ÿ) is
@@ -142,4 +146,50 @@ fn test_prompt_width_ignores_ansi_escape_codes() {
 	assert prompt_width('sql> ') == 5
 	assert prompt_width('\x1b[90msql> \x1b[0m') == 5
 	assert prompt_width('\x1b[1;34m数据\x1b[0m> ') == 6
+}
+
+// test_suspend_does_not_stop_the_shell runs `suspend` like a program that a
+// shell with job control started: in its own process group, as a child of the
+// shell. The program must stop, but the shell must go on. `VCHILD` is set, since
+// `v` sets it for the REPL that it starts.
+fn test_suspend_does_not_stop_the_shell() {
+	old_vchild := os.getenv_opt('VCHILD')
+	os.setenv('VCHILD', 'true', true)
+	defer {
+		if value := old_vchild {
+			os.setenv('VCHILD', value, true)
+		} else {
+			os.unsetenv('VCHILD')
+		}
+	}
+	shell := os.fork()
+	assert shell >= 0
+	if shell == 0 {
+		C.setpgid(0, 0)
+		program := os.fork()
+		if program == 0 {
+			C.setpgid(0, 0)
+			mut r := Readline{}
+			r.suspend()
+			C._exit(1)
+		}
+		mut status := 0
+		waited := C.waitpid(program, &status, C.WUNTRACED)
+		C.kill(program, C.SIGKILL)
+		C._exit(if waited == program && is_stopped(status) { 0 } else { 1 })
+	}
+	mut status := 0
+	waited := C.waitpid(shell, &status, C.WUNTRACED)
+	if is_stopped(status) {
+		C.kill(shell, C.SIGKILL)
+		C.waitpid(shell, unsafe { nil }, 0)
+	}
+	assert waited == shell
+	assert !is_stopped(status), 'suspend stopped the shell'
+	assert status == 0, 'suspend did not stop the program'
+}
+
+// is_stopped does the same as the C macro `WIFSTOPPED`.
+fn is_stopped(status int) bool {
+	return status & 0xff == 0x7f
 }
