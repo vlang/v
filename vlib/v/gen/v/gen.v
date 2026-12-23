@@ -3953,7 +3953,11 @@ fn (mut g Gen) compact_match_branch(branch &flat.Node, body []flat.NodeId) {
 
 fn (mut g Gen) defer_stmt(id flat.NodeId) {
 	n := g.a.node(id)
-	prefix := if n.value == 'function' { 'defer(fn) {' } else { 'defer {' }
+	prefix := match n.value {
+		'function' { 'defer(fn) {' }
+		'errdefer' { 'errdefer {' }
+		else { 'defer {' }
+	}
 	mut stmts := []flat.NodeId{}
 	if n.children_count > 0 {
 		stmts = g.a.children_of(g.a.child_node(n, 0))
