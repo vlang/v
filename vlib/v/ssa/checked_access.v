@@ -83,6 +83,87 @@ fn (mut b Builder) emit_c_buffer_check(ptr ValueID, size ValueID, write bool) {
 	b.emit3(.call, b.void_type, fn_ref, base, len)
 }
 
+// emit_checked_call_target validates the target of an indirect call against
+// the function table main registers at startup, so a corrupted function
+// pointer cannot jump into the middle of code or into data.
+fn (mut b Builder) emit_checked_call_target(block BlockID, target ValueID) {
+	if !b.checked_unsafe || b.in_checked_unsafe_runtime() {
+		return
+	}
+	fn_id := b.fn_ids['cu_check_call_target'] or { return }
+	target_type := b.resolve_type(flat.source_type_voidptr)
+	arg := if b.value_type(target) == target_type {
+		target
+	} else {
+		b.block_instr1(.bitcast, block, target_type, target)
+	}
+	fn_ref := b.m.add_value(.func_ref, b.void_type, 'cu_check_call_target', fn_id)
+	b.m.add_instr(.call, block, b.void_type, [fn_ref, arg])
+}
+
+// emit_call_target_registration registers the address of every emitted V
+// function at the start of main, then seals the table. It runs after all
+// bodies are built, so the set of functions is final.
+fn (mut b Builder) emit_call_target_registration() {
+	if !b.checked_unsafe {
+		return
+	}
+	main_id := b.fn_ids['main'] or { return }
+	if main_id < 0 || main_id >= b.m.funcs.len || b.m.funcs[main_id].blocks.len == 0 {
+		return
+	}
+	register_id := b.fn_ids['cu_call_target_register'] or { return }
+	seal_id := b.fn_ids['cu_call_targets_seal'] or { return }
+	entry := b.m.funcs[main_id].blocks[0]
+	start := b.m.blocks[entry].instrs.len
+	register_ref := b.m.add_value(.func_ref, b.void_type, 'cu_call_target_register', register_id)
+	mut target_ids := []int{}
+	mut chosen := []bool{len: b.m.funcs.len}
+	for i, f in b.m.funcs {
+		if f.is_c_extern || f.blocks.len == 0 {
+			continue
+		}
+		target_ids << i
+		chosen[i] = true
+	}
+	// A C function whose address the program takes can be an indirect call
+	// target too, as in `release := FnRelease(C.free)`. Register only those:
+	// registering every extern would force the linker to resolve symbols the
+	// program never uses.
+	for instr in b.m.instrs {
+		for j, op in instr.operands {
+			if instr.is_block_operand(j) || instr.is_definition_operand(j) {
+				continue
+			}
+			val := b.m.values[op]
+			if instr.op in [.call, .call_sret] && j == 0 {
+				continue
+			}
+			if val.kind != .func_ref || val.index < 0 || val.index >= b.m.funcs.len
+				|| !b.m.funcs[val.index].is_c_extern || chosen[val.index] {
+				continue
+			}
+			target_ids << val.index
+			chosen[val.index] = true
+		}
+	}
+	for i in target_ids {
+		target := b.m.add_value(.func_ref, b.void_type, b.m.funcs[i].name, i)
+		b.m.add_instr(.call, entry, b.void_type, [register_ref, target])
+	}
+	seal_ref := b.m.add_value(.func_ref, b.void_type, 'cu_call_targets_seal', seal_id)
+	b.m.add_instr(.call, entry, b.void_type, [seal_ref])
+	if start == 0 {
+		return
+	}
+	// The registrations were appended; move them before main's first statement
+	// so no indirect call can run first.
+	mut reordered := []ValueID{cap: b.m.blocks[entry].instrs.len}
+	reordered << b.m.blocks[entry].instrs[start..]
+	reordered << b.m.blocks[entry].instrs[..start]
+	b.m.blocks[entry].instrs = reordered
+}
+
 // emit_c_call_buffer_checks validates the buffer arguments of the C library
 // calls whose size argument SSA knows, before the call runs. Unknown calls,
 // and the checked runtime itself, are left alone.

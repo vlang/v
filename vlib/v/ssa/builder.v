@@ -490,6 +490,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 	if b.m.target.ptr_size == 8 {
 		b.build_native_test_main(opts.test_files, opts.test_run_only)
 		b.build_native_initialization()
+		b.emit_call_target_registration()
 	}
 	// A freestanding program links no libc, so there is no pthread TLS to lower
 	// thread-local variables onto; its single-threaded runtime uses globals.
@@ -16570,10 +16571,12 @@ fn (mut b Builder) generate_spawn_trampoline(func_id int, packet_type TypeID, re
 	if never_returns {
 		// Arguments have been copied out of the packet before the terminating call.
 		b.block_instr2(.call, entry, b.void_type, free_ref, packet_raw)
+		b.emit_checked_call_target(entry, args[0])
 		b.m.add_instr(.call_indirect, entry, ret_type, args)
 		b.block_instr0(.unreachable, entry, b.void_type)
 		return
 	}
+	b.emit_checked_call_target(entry, args[0])
 	result := b.m.add_instr(.call_indirect, entry, ret_type, args)
 	b.block_instr2(.call, entry, b.void_type, free_ref, packet_raw)
 	if ret_type == b.void_type || detached {
@@ -16745,6 +16748,7 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			if closure_addr := b.global_vars[global_name] {
 				getter_addr := b.get_field_ptr(closure_addr, 'closure_get_data')
 				getter := b.emit1(.load, b.deref_type(getter_addr), getter_addr)
+				b.emit_checked_call_target(b.cur_block, getter)
 				return b.emit1(.call_indirect, b.m.type_store.get_ptr(b.i8_type), getter)
 			}
 		}
@@ -18600,6 +18604,7 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 		}
 		args << arg
 	}
+	b.emit_checked_call_target(b.cur_block, callee)
 	result := b.m.add_instr(.call_indirect, b.cur_block, abi_result_type, args)
 	// A function value or closure can panic like a direct callee.
 	b.emit_panic_check()

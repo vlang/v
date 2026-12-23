@@ -11741,9 +11741,10 @@ use-after-free accesses panic instead of corrupting memory, and indexing also
 validates the final address against the tracked allocation, so a corrupted or
 torn array or string header cannot turn the length check into an out-of-bounds
 access. The native backends (`-b amd64`, `-b arm64`) also use the checked
-allocator, but pointer access checks (`p[i]`, `*p`, `p.field`) are still only
-enforced by the C backend. Native builds with a garbage collector, `-prealloc`
-or `-freestanding` keep the index bounds checks only.
+allocator, and validate pointer indexing and dereferences (`p[i]`, `*p`)
+against it, so an out-of-bounds or use-after-free pointer access panics instead
+of touching adjacent or stale memory. Native builds with a garbage collector,
+`-prealloc` or `-freestanding` keep the index bounds checks only.
 
 Explicit `C.malloc` and `C.free` calls keep using the C heap and are not
 tracked. Free such memory with `C.free`: passing it to V's `free` panics, unless
@@ -11752,6 +11753,12 @@ the program is built with `-d checked_unsafe_allow_foreign_free`.
 Pointer field accesses (`p.field`) are validated against the tracked allocation
 too, so reading or writing a field after `free` panics instead of touching stale
 memory.
+
+The native backends also check the buffer arguments of well-known C calls
+(`memcpy`, `memmove`, `memset`, `memcmp`, `read`, `write`) and the target of
+every indirect call, which must be the address of a V function. The checks are
+best effort: C libraries stay unchecked and a pointer read back from memory has
+lost its origin.
 
 > [!NOTE]
 > This is work in progress.
