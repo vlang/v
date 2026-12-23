@@ -13,6 +13,8 @@ Options:
                       Range: 1 to 4294967295. Units differ by solver/version.
   --timeout-ms N      Emergency wall-clock watchdog, not the proof budget.
                       Default: 60000. Range: 1 to 3600000 milliseconds.
+  --jobs N            Solver processes to run at once. Default: 0, which uses
+                      VJOBS or every CPU. Range: 0 to 1024.
   --cache-dir DIR     Opt into trusted local caching of exact proved queries.
                       Cache keys include solver identity, query, and limits.
   --allow-skips       Permit success for a checked subset. Skips stay visible.

@@ -1912,7 +1912,10 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 			return cloned
 		}
 	}
-	return t.make_compiler_default_borrowed_clone_value(value_id, typ_id, true)
+	// The type's own `clone()` can't copy its receiver by calling itself.
+	in_own_clone := t.cur_fn_name.ends_with('.clone')
+		&& t.tc.ownership_copies_own_clone_receiver_fields(t.cur_fn_decl_idx, source_id, t.tc.parse_type(typ_id))
+	return t.make_compiler_default_borrowed_clone_value(value_id, typ_id, !in_own_clone)
 }
 
 // A fixed-array slice already receives an independent clone at this boundary.

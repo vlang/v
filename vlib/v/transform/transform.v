@@ -18938,6 +18938,12 @@ fn (t &Transformer) pointer_value_assign_rhs_matches(lhs_value_type_raw u32, lhs
 		base_comparison_type_id := t.qualified_optional_base(lhs_value_type_id)
 		return rhs_type_id == base_comparison_type_id || t.type_alias_targets_type(base_comparison_type_id, rhs_type_id)
 	}
+	// A numeric right-hand side is a value, never a pointer to rebind the lvalue
+	// to: the checker accepts any numeric widening the C compiler would, such as
+	// `x = x + n` with `x int` and `n i64`.
+	if t.is_numeric_stringify_type(lhs_value_type_id) && t.is_numeric_stringify_type(rhs_type_id) {
+		return true
+	}
 	return false
 }
 
@@ -30641,7 +30647,13 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 				if node.op == .mul && child_type_shape.has(.pointer) {
 					return t.trim_pointer_type(child_type)
 				}
-				if node.op in [.plus, .minus, .bit_not] { return child_type }
+				if node.op in [.plus, .minus, .bit_not] {
+					if is_pointer_type(child_type)
+						&& t.infix_pointer_has_value_semantics(t.unwrap_parens(child_id)) {
+						return t.trim_pointer_type(child_type)
+					}
+					return child_type
+				}
 			}
 			return 0
 		}
@@ -30692,7 +30704,15 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 					return flat.source_type_bool
 				}
 				lhs_id, rhs_id := t.operands(node)
-				lhs_type := t.node_type(lhs_id)
+				mut lhs_type := t.node_type(lhs_id)
+				// A value local in pointer storage (a `[mut x]` capture alias, a
+				// heap-promoted local, a `for mut` binding) reads as its pointee in an
+				// expression, so `x + 1` is arithmetic on the value, not pointer
+				// arithmetic on the storage slot.
+				if is_pointer_type(lhs_type)
+					&& t.infix_pointer_has_value_semantics(t.unwrap_parens(lhs_id)) {
+					lhs_type = t.trim_pointer_type(lhs_type)
+				}
 				ret_type := t.infix_struct_operator_result_type(node, lhs_type)
 
 				if ret_type != 0 { return ret_type }
@@ -30702,7 +30722,11 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 				if node.op == .plus && lhs_type == flat.source_type_string {
 					return flat.source_type_string
 				}
-				rhs_type := t.node_type(rhs_id)
+				mut rhs_type := t.node_type(rhs_id)
+				if is_pointer_type(rhs_type)
+					&& t.infix_pointer_has_value_semantics(t.unwrap_parens(rhs_id)) {
+					rhs_type = t.trim_pointer_type(rhs_type)
+				}
 				if node.op == .plus && rhs_type == flat.source_type_string {
 					return flat.source_type_string
 				}

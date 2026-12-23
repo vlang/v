@@ -32,7 +32,15 @@ fn testsuite_end() {
 fn test_eval_integer_parsing() ! {
 	path := os.join_path(eval_cli_dir, 'loop.v')
 	exe := path.all_before_last('.')
-	os.write_file(path, 'fn main() {
+	// Reuse the builtin width assertions without initializing unrelated test data.
+	source := os.read_file(os.join_path(@VROOT, 'vlib', 'builtin', 'string_int_test.v'))!
+	start := source.index('fn test_string_int_uses_target_width() {') or { return error('missing target width test') }
+	end := source.index_after('\n}', start) or { return error('missing target width test terminator') }
+	os.write_file(path, 'import strconv
+
+${source[start..end + 2]}
+
+fn main() {
 	for s in ["0", "7", "-7", "+7", "127", "128", "-128", "-129", "32767", "32768",
 		"-32768", "-32769", "2147483647", "2147483648", "-2147483648", "-2147483649",
 		"3000000000", "9223372036854775807", "9223372036854775808", "-9223372036854775808",
@@ -47,18 +55,6 @@ fn test_eval_integer_parsing() ! {
 		println(s.int())
 		println(s.i64())
 	}
-}
-')!
-	parse_path := os.join_path(eval_cli_dir, 'parse.v')
-	// Reuse the builtin width assertions without initializing unrelated test data.
-	source := os.read_file(os.join_path(@VROOT, 'vlib', 'builtin', 'string_int_test.v'))!
-	start := source.index('fn test_string_int_uses_target_width() {') or { return error('missing target width test') }
-	end := source.index_after('\n}', start) or { return error('missing target width test terminator') }
-	os.write_file(parse_path, 'import strconv
-
-${source[start..end + 2]}
-
-fn main() {
 	assert "7".i64() == i64(7)
 	assert strconv.parse_int("7", 0, 0)! == i64(7)
 	assert strconv.parse_int("-0x8000000000000000", 0, 64)! == min_i64
@@ -76,20 +72,19 @@ fn main() {
 }
 ')!
 
-	// Only the C executable needs to wait for another probe.
+	// Run the same conversion and parsing checks through both backends.
 	commands := [
 		[@VEXE, '-b', 'c', '-o', exe, path],
 		[eval_cli_compiler, '-b', 'eval', path],
-		[eval_cli_compiler, '-b', 'eval', parse_path],
 	]
-	results := parallel.amap(commands, os.exec, workers: 4)
+	results := parallel.amap(commands, os.exec, workers: 2)
 	for i, result in results {
 		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 	}
 	c := os.exec([exe])
 	assert c.exit_code == 0, c.output
 	assert results[1].output == c.output
-	assert results[2].output.trim_space() == 'parsed', results[2].output
+	assert c.output.trim_space().ends_with('\nparsed'), c.output
 }
 
 fn assert_linux_arm64_object(path string) {
