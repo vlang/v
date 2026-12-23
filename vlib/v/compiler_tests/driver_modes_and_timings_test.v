@@ -410,13 +410,14 @@ fn main() {
 }
 ')!
 
+	// The arithmetic probes do not need the GC runtime.
 	mut overflow_jobs := []thread os.Result{}
 	for output in overflow_outputs {
 		overflow_jobs << spawn run_driver_review_process(v_bin, ['-silent', '-nocache',
-			'-check-overflow', '-o', output, output + '.v'], driver_review_environment())
+			'-check-overflow', '-gc', 'none', '-o', output, output + '.v'], driver_review_environment())
 	}
 	ignored_overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache',
-		'-check-overflow', '-o', ignored_overflow_output, ignored_overflow_source],
+		'-check-overflow', '-gc', 'none', '-o', ignored_overflow_output, ignored_overflow_source],
 		driver_review_environment())
 	overflow_results := overflow_jobs.wait()
 	for i, overflow_compile in overflow_results {
