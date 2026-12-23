@@ -381,37 +381,33 @@ fn main() {
 	// Header-native inputs intentionally disable the Clang module cache. These
 	// equivalent function-like defines are tracked in its compiler-flag key.
 	macros := '-Dmacroapi__natural(x)=(sdk_cached_tick(),(macroapi__natural)(x)) -Dsdk_cached_renamed(x)=(sdk_cached_tick(),(sdk_cached_renamed)(x))'
-	variables := ['V3CACHE', 'V3_INTERNAL_CACHE_FORCE_SOURCE', 'V3_CACHE_FORCE_SOURCE',
-		'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', 'VFLAGS', 'VOSARGS', 'CFLAGS', 'LDFLAGS']
-	mut previous := map[string]string{}
-	for name in variables {
-		if value := os.getenv_opt(name) { previous[name] = value }
-		os.unsetenv(name)
-	}
-	defer {
-		for name in variables {
-			if value := previous[name] { os.setenv(name, value, true) } else { os.unsetenv(name) }
+	previous := prepare_cached_export_environment()
+	defer { restore_cached_export_environment(previous) }
+	modes := ['debug', 'prod']
+	caches := modes.map(os.join_path(work, '${it}_cache'))
+	binaries := modes.map(os.join_path(work, 'cached_program_${it}'))
+	mut objects := map[string]string{}
+	// Keep the cold and warm passes ordered within each independent cache.
+	for warm in [false, true] {
+		mut jobs := []thread os.Result{}
+		for i, mode in modes {
+			mut args := ['-no-retry-compilation', '-gc', 'none', '-cc', cc, '-show-timings', '-cflags',
+				macros, '-o', binaries[i], source]
+			if mode == 'prod' { args << '-prod' }
+			jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+				'V3CACHE': caches[i]
+			})
 		}
-	}
-	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
-	for optimized in [false, true] {
-		cache := os.join_path(work, if optimized { 'prod_cache' } else { 'debug_cache' })
-		os.setenv('V3CACHE', cache, true)
-		mut objects := map[string]string{}
-		for warm in [false, true] {
-			binary := os.join_path(work, 'cached_program')
-			mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', cc, '-show-timings',
-				'-cflags', macros, '-o', binary, source]
-			if optimized { command << '-prod' }
-			build := os.exec(command)
-			assert build.exit_code == 0, build.output
+		for i, build in jobs.wait() {
+			cache := caches[i]
+			assert build.exit_code == 0, '${modes[i]} warm=${warm}: ${build.output}'
 			mut current := map[string]string{}
 			for path in os.walk_ext(cache, '.o') {
 				if os.file_name(path).starts_with('macroapi_') {
 					current[path] = sha256.hexhash(os.read_file(path)!)
 				}
 			}
-			if optimized {
+			if modes[i] == 'prod' {
 				// Production builds bypass the module cache: the exports and their
 				// macros are compiled with the program, cold and warm alike.
 				assert current.len == 0, 'module objects in ${cache}: ${build.output}'
@@ -426,7 +422,7 @@ fn main() {
 					objects = current.clone()
 				}
 			}
-			run := os.exec([binary])
+			run := os.exec([binaries[i]])
 			assert run.exit_code == 0, run.output
 			assert run.output.trim_space() == 'cached macro-safe exports passed'
 		}
