@@ -196,6 +196,9 @@ mut:
 	inferred_calls map[string]bool
 	// Counts the writes and calls translated so far.
 	memory_writes int
+	// What evaluating the receiver of the current method call established; its
+	// arguments are checked without it.
+	receiver_path string
 	// The state after the value of the last unmodeled write was evaluated.
 	written_value OrderMark
 	// The outer `err` of each failure handler being translated.

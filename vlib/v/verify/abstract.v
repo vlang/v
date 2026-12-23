@@ -1143,6 +1143,15 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 // abstract_method_call resolves `receiver.method(...)` by the receiver's type and
 // translates it as an abstract call.
 fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, mut state State) !Value {
+	outer := g.receiver_path
+	g.receiver_path = ''
+	defer { g.receiver_path = outer }
+	value := g.receiver_method_call(node, callee, method, restricted, mut state)!
+	if g.receiver_path != '' { state.path = g.path_and(g.receiver_path, state.path) }
+	return value
+}
+
+fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, mut state State) !Value {
 	if restricted || callee.children_count != 1 {
 		return g.failure(node, 'unsupported method receiver')
 	}
@@ -1166,11 +1175,19 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		record
 	} else {
 		peeked = false
-		if g.can_change(receiver_id) && g.a.children_of(node)[1..].any(g.can_panic(it)) {
-			// `needs(n).add(10 / n)` can check the argument first.
-			return g.failure(node, 'an argument with checks beside a receiver that runs code is unsupported')
+		// `needs(n).add(10 / n)` can evaluate the argument first.
+		active := node.children_count > 1 && g.can_change(receiver_id)
+		before := g.order_mark(active, state)
+		evaluated := g.expression(receiver_id, mut state)!
+		if active {
+			effects := g.effects_since(before, state)
+			for argument in g.a.children_of(node)[1..] {
+				if g.can_panic(argument) { g.check_order(argument, effects, state)! }
+			}
+			g.receiver_path = state.path
+			state.path = before.path
 		}
-		g.expression(receiver_id, mut state)!
+		evaluated
 	}
 	if value.enum_name != '' && method in ['has', 'all'] && node.children_count == 2
 		&& '${value.enum_name}.${method}' !in g.signatures {

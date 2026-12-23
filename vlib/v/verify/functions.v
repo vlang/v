@@ -747,7 +747,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
-	if target in g.abstract_targets || (target !in g.functions && target !in g.override_groups
+	if target in g.abstract_targets || (target in g.functions && !worker && concrete == .void
+		&& !g.arguments_fit(g.functions[target], argument_ids, state) && g.can_abstract(target)
+		&& !g.has_checked_parameter(g.functions[target])) || (target !in g.functions && target !in g.override_groups
 		&& g.can_abstract(target)) || (target in g.functions && !named && !worker
 		&& concrete == .void && g.can_abstract(target)
 		&& (g.has_element_address_argument(g.functions[target], argument_ids)
@@ -1243,6 +1245,23 @@ fn (g &Generator) is_builtin_panic(call &flat.Node, local bool) bool {
 	}
 	callee := g.a.child_node(call, 0)
 	return callee.kind == .ident && callee.value == 'panic' && callee.children_count == 0
+}
+
+// arguments_fit reports whether the `mut` and reference arguments of a call
+// name locals of exactly the parameters' types, as a call of a checked function
+// needs. Other calls only use the signature.
+fn (g &Generator) arguments_fit(function Function, argument_ids []flat.NodeId, state State) bool {
+	if argument_ids.len != function.parameters.len { return true }
+	for index, parameter in function.parameters {
+		argument := g.a.node(argument_ids[index])
+		if parameter.is_mut {
+			g.mut_argument(argument, parameter, argument_ids[index], state) or { return false }
+		} else if parameter.typ == .reference && argument.kind == .ident {
+			binding := state.bindings[argument.value] or { return true }
+			if binding.value.typ == .opaque { return false }
+		}
+	}
+	return true
 }
 
 // scalar_argument returns an unmodeled argument of a scalar parameter, such as
