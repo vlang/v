@@ -811,6 +811,7 @@ fn main() { app := sample.App{}; println(reflected[sample.App](&app)) }
 	assert private_result.output.contains('method `sample.App.secret` is private'), private_result.output
 
 	check_direct_unbound_values_require_mut(root, source_path, c_path)!
+	mut commands := [][]string{}
 	for body in [
 		'import sample
 fn reflected[T](mut app T) {
@@ -876,12 +877,18 @@ fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
 			[body]
 		}
 		for invocation in invocations {
-			os.write_file(source_path, invocation + '\n')!
-			missing_mut := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-o', c_path,
-				source_path])
-			assert missing_mut.exit_code != 0, missing_mut.output
-			assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
+			path := os.join_path(root, 'missing_mut_${commands.len}.v')
+			output := os.join_path(root, 'missing_mut_${commands.len}.c')
+			os.write_file(path, invocation + '\n')!
+			commands << [@VEXE, '-no-retry-compilation', '-nocache', '-o', output, path]
 		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, missing_mut in results {
+		assert missing_mut.exit_code != 0, '${commands[i].last()}: ${missing_mut.output}'
+		assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
 	}
 	os.write_file(source_path, 'import sample
 struct Holder[T] {
