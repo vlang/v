@@ -1236,10 +1236,14 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		base_id := tc.a.child(node, 0)
 		if unalias_type(tc.resolve_type(base_id)) is Map
 			&& !tc.ownership_expr_mentions_name(base_id, parameter) {
-			if typ := tc.ownership_param_projection_type(tc.a.child(node, 1), parameter, param_type) {
+			key_id := tc.a.child(node, 1)
+			if typ := tc.ownership_param_projection_type(key_id, parameter, param_type) {
 				if unalias_type(typ) is String || tc.ownership_param_value_has_nothing_to_free(typ) {
 					return true
 				}
+			} else {
+				// Any other key, such as `m[key.clone()]`, is checked as a value.
+				return tc.ownership_param_does_not_escape(key_id, parameter, param_type, depth + 1)
 			}
 		}
 	}
