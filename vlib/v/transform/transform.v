@@ -17042,11 +17042,11 @@ fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_i
 		return false
 	}
 	if node.kind == .assoc && node.children_count > 0 {
-		// A move clears the source slot. A clone gives the update independent
-		// storage. In either case, still inspect the replacement fields below.
-		base_id := t.a.child(&node, 0)
-		if !t.tc.ownership_index_read_moves_value(t.unwrap_parens(base_id))
-			&& !t.autofree_clones_indexed_assoc_base(base_id) {
+		// The update reuses the target's storage only when its base is that
+		// storage. A base with its own storage, such as a local deep copy of the
+		// element, leaves the target's old value to be dropped.
+		base_id := t.unwrap_parens(t.a.child(&node, 0))
+		if t.tc.ownership_expr_moves_storage(base_id, target_id) {
 			return true
 		}
 	}
