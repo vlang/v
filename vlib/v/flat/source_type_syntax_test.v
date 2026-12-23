@@ -436,7 +436,7 @@ fn test_source_type_syntax_cgen_and_reflection_queries_keep_malformed_behavior()
 		u32(0),
 	]
 	assert source_type_syntax(source_type_id('(T,)')).reflection_tuple_parts() == [source_type_id('T')]
-	assert source_type_syntax(source_type_id('__v_ result _T')).cgen_decl_unusable()
+	assert source_type_syntax(source_type_id('__V r _T')).cgen_decl_unusable()
 	assert source_type_syntax(source_type_id('[3]void')).cgen_decl_unusable()
 	assert !source_type_syntax(source_type_id('Result')).cgen_decl_unusable()
 	assert source_type_syntax(source_type_id('SomeResult')).result_suffix()
@@ -478,16 +478,16 @@ fn test_source_type_syntax_c_pointer_count_includes_interior_stars() {
 }
 
 fn test_source_type_syntax_c_abi_prefixes_use_raw_spelling() {
-	for spelling in ['__v_result', '__v_result_T', '__v_resultsuffix'] {
+	for spelling in ['__v_result', '__Vr_T', '__v_resultsuffix'] {
 		assert source_type_syntax(source_type_id(spelling)).c_result_prefix()
 	}
-	for spelling in ['', '__v_resul', ' __v_result_T', 'mod.__v_result_T'] {
+	for spelling in ['', '__v_resul', ' __Vr_T', 'mod.__Vr_T'] {
 		assert !source_type_syntax(source_type_id(spelling)).c_result_prefix()
 	}
-	for spelling in ['__v_option_', '__v_option_T', '__v_option_[T'] {
+	for spelling in ['__Vo_', '__Vo_T', '__Vo_[T'] {
 		assert source_type_syntax(source_type_id(spelling)).c_option_prefix()
 	}
-	for spelling in ['__v_option', ' __v_option_T', 'mod.__v_option_T'] {
+	for spelling in ['__v_option', ' __Vo_T', 'mod.__Vo_T'] {
 		assert !source_type_syntax(source_type_id(spelling)).c_option_prefix()
 	}
 	for spelling in ['multi_return_', 'multi_return_T', 'multi_return_[T'] {

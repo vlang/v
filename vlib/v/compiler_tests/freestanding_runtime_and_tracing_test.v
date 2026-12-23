@@ -78,12 +78,18 @@ fn test_freestanding_c_math_exports_and_general_power_operator() {
 		assert rows.len == 854
 		source := os.join_path(root, 'main.c.v')
 		os.write_file(source, freestanding_math_exports_program.replace('@POW_ROWS@', rows.join(','))) or { panic(err) }
-		for mode in ['', '-prod'] {
-			binary := os.join_path(root, 'probe')
-			build := os.exec([@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none', mode,
-				'-o', binary, source])
+		modes := ['', '-prod']
+		binaries := modes.map(os.join_path(root, 'probe${it}'))
+		mut jobs := []thread os.Result{}
+		for i, mode in modes {
+			jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none',
+				mode, '-o', binaries[i], source])
+		}
+		results := jobs.wait()
+		for i, build in results {
+			mode := modes[i]
 			assert build.exit_code == 0, build.output
-			run := os.exec([binary])
+			run := os.exec([binaries[i]])
 			assert run.exit_code == 0, '${mode}: ${run.output}'
 			assert run.output.trim_space() == 'freestanding math exports passed', run.output
 		}
@@ -236,9 +242,11 @@ fn test_freestanding_real_path_matches_hosted_filesystem_resolution() ! {
 	mut arguments := []string{}
 	for path in paths { arguments << [path, os.real_path(path)] }
 	source := os.join_path(@VEXEROOT, 'vlib/os/testdata/freestanding_realpath/main.c.v')
+	modes := ['hosted', 'bare', 'syscalls', 'autofree']
 	for optimized in [false, true] {
-		for mode in ['hosted', 'bare', 'syscalls', 'autofree'] {
-			binary := os.join_path(root, '${mode}_${optimized}')
+		binaries := modes.map(os.join_path(root, '${it}_${optimized}'))
+		mut jobs := []thread os.Result{}
+		for i, mode in modes {
 			mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-arch',
 				arch]
 			if optimized { command << '-prod' }
@@ -251,10 +259,14 @@ fn test_freestanding_real_path_matches_hosted_filesystem_resolution() ! {
 						'-ldflags', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free']
 				}
 			}
-			command << ['-o', binary, source]
-			built := os.exec(command)
+			command << ['-o', binaries[i], source]
+			jobs << spawn os.exec(command)
+		}
+		results := jobs.wait()
+		for i, built in results {
+			mode := modes[i]
 			assert built.exit_code == 0, '${mode}: ${built.output}'
-			ran := os.exec([binary, ...arguments])
+			ran := os.exec([binaries[i], ...arguments])
 			assert ran.exit_code == 0, '${mode}: ${ran.output}'
 			assert ran.output.trim_space() == 'freestanding real_path passed', ran.output
 		}
@@ -386,9 +398,13 @@ fn test_raw_profile_and_trace_generation_keeps_hosted_and_arm64_paths() ! {
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(work, 'main.v')
 	os.write_file(source, "fn main() { println('profile report candidate') }\n")!
+	targets := ['raw', 'raw_trace', 'hosted', 'arm64']
 	for prod in [false, true] {
-		for target in ['raw', 'raw_trace', 'hosted', 'arm64'] {
-			output := os.join_path(work, 'report.c')
+		mut jobs := []thread os.Result{}
+		mut outputs := []string{}
+		for target in targets {
+			output := os.join_path(work, 'report_${target}_${prod}.c')
+			outputs << output
 			mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-os',
 				'macos', '-arch', if target == 'arm64' { 'arm64' } else { 'amd64' }, '-profile',
 				os.join_path(work, 'profile "report".txt'), '-o', output]
@@ -396,9 +412,14 @@ fn test_raw_profile_and_trace_generation_keeps_hosted_and_arm64_paths() ! {
 			if target != 'hosted' { command << '-freestanding' }
 			if target == 'raw_trace' { command << '-trace-calls' }
 			command << source
-			built := os.exec(command)
+			jobs << spawn os.exec(command)
+		}
+		results := jobs.wait()
+		// The fragment checks share a scratch file and executable.
+		for i, built in results {
+			target := targets[i]
 			assert built.exit_code == 0, built.output
-			code := os.read_file(output)!
+			code := os.read_file(outputs[i])!
 			report := profile_report_function_body(code, 'vprint_profile_stats')
 			if target.starts_with('raw') {
 				compile_profile_report_fragment(code, 'profile', work, prod)!

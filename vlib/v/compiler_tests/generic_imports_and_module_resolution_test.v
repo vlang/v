@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import v.tempname
 
@@ -392,9 +393,10 @@ fn helper() {}
 		panic(err)
 	}
 
-	for flags in ['-no-parallel', '-building-v'] {
-		result := os.exec([@VEXE, '-nocache', ...(os.split_args(flags) or { panic(err) }), '-o',
-			output, root])
+	results := parallel.amap(['-no-parallel', '-building-v'], fn [root, output] (flag string) os.Result {
+		return os.exec([@VEXE, '-nocache', flag, '-o', output + flag, root])
+	}, workers: 2)
+	for result in results {
 		assert result.exit_code != 0, result.output
 		for unresolved in [module_name, empty_module_name] {
 			message := 'cannot import module "${unresolved}" (not found)'
@@ -413,7 +415,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	root := os.join_path(os.vtmp_dir(), 'v_modules_layout_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	output := os.join_path(root, 'program')
 	hint := 'the virtual `modules/` directory is no longer searched for modules.'
 
 	// A plain import moves the module directory itself. The project directory
@@ -421,14 +422,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	plain_root := os.join_path(root, 'plain project')
 	write_modules_layout_module(plain_root, os.join_path('modules', 'helper'), 'helper')
 	write_modules_layout_main(plain_root, 'helper')
-	plain := os.exec([@VEXE, '-nocache', '-o', output, os.join_path(plain_root, 'main.v')])
-	assert plain.exit_code != 0, plain.output
-	assert plain.output.contains('cannot import module "helper" (not found)'), plain.output
-	assert plain.output.contains(hint), plain.output
-	plain_real := os.real_path(plain_root)
-	plain_source := os.join_path(plain_real, 'modules', 'helper')
-	plain_target := os.join_path(plain_real, 'helper')
-	assert plain.output.contains(modules_layout_expected_move(plain_source, plain_target)), plain.output
 
 	// A source file buried in the project does not reach the directory either:
 	// the walk up from it looks for the module's path under each level, not for a
@@ -439,13 +432,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 		panic(err)
 	}
 	write_modules_layout_main(os.join_path(nested_root, 'src'), 'helper')
-	nested := os.exec([@VEXE, '-nocache', '-o', output, '${nested_root}' + '/src/main.v'])
-	assert nested.exit_code != 0, nested.output
-	assert nested.output.contains('cannot import module "helper" (not found)'), nested.output
-	assert nested.output.contains(hint), nested.output
-	nested_real := os.real_path(nested_root)
-	assert nested.output.contains(modules_layout_expected_move(os.join_path(nested_real,
-		'modules', 'helper'), os.join_path(nested_real, 'helper'))), nested.output
 
 	// A directory whose only source is disabled for this build is not a module
 	// the move would recover, so it must not be advertised as one.
@@ -456,10 +442,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 		panic(err)
 	}
 	write_modules_layout_main(disabled_root, 'disabled_helper')
-	disabled := os.exec([@VEXE, '-nocache', '-o', output, '${disabled_root}' + '/main.v'])
-	assert disabled.exit_code != 0, disabled.output
-	assert disabled.output.contains('cannot import module "disabled_helper" (not found)'), disabled.output
-	assert !disabled.output.contains(hint), disabled.output
 
 	// A `modules/` directory above the importer's own project belongs to whatever
 	// lives there, not to the importer. Resolution would not have taken it, so the
@@ -472,7 +454,36 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 		panic(err)
 	}
 	write_modules_layout_main(foreign_app, 'stranger')
-	foreign := os.exec([@VEXE, '-nocache', '-o', output, '${foreign_app}' + '/main.v'])
+
+	projects := [plain_root, os.join_path(nested_root, 'src'), disabled_root, foreign_app]
+	results := parallel.amap(projects, fn (project string) os.Result {
+		return os.exec([@VEXE, '-nocache', '-o', os.join_path(project, 'program'),
+			os.join_path(project, 'main.v')])
+	}, workers: 4)
+
+	plain := results[0]
+	assert plain.exit_code != 0, plain.output
+	assert plain.output.contains('cannot import module "helper" (not found)'), plain.output
+	assert plain.output.contains(hint), plain.output
+	plain_real := os.real_path(plain_root)
+	plain_source := os.join_path(plain_real, 'modules', 'helper')
+	plain_target := os.join_path(plain_real, 'helper')
+	assert plain.output.contains(modules_layout_expected_move(plain_source, plain_target)), plain.output
+
+	nested := results[1]
+	assert nested.exit_code != 0, nested.output
+	assert nested.output.contains('cannot import module "helper" (not found)'), nested.output
+	assert nested.output.contains(hint), nested.output
+	nested_real := os.real_path(nested_root)
+	assert nested.output.contains(modules_layout_expected_move(os.join_path(nested_real,
+		'modules', 'helper'), os.join_path(nested_real, 'helper'))), nested.output
+
+	disabled := results[2]
+	assert disabled.exit_code != 0, disabled.output
+	assert disabled.output.contains('cannot import module "disabled_helper" (not found)'), disabled.output
+	assert !disabled.output.contains(hint), disabled.output
+
+	foreign := results[3]
 	assert foreign.exit_code != 0, foreign.output
 	assert foreign.output.contains('cannot import module "stranger" (not found)'), foreign.output
 	assert !foreign.output.contains(hint), foreign.output
@@ -505,7 +516,7 @@ fn test_eager_import_resolution_matches_authoritative_resolution() {
 	root := os.join_path(os.vtmp_dir(), 'v_eager_import_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	output := os.join_path(root, 'program')
+	mut expected := map[string]string{}
 	precedence_root := os.join_path(root, 'precedence')
 	local_arrays_dir := os.join_path(precedence_root, 'arrays')
 	os.mkdir_all(local_arrays_dir) or { panic(err) }
@@ -527,12 +538,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	precedence_build :=
-		os.exec([@VEXE, '-nocache', '-building-v', '-o', output, '${precedence_root}' + '/main.v'])
-	assert precedence_build.exit_code == 0, precedence_build.output
-	precedence_run := os.exec([output])
-	assert precedence_run.exit_code == 0, precedence_run.output
-	assert precedence_run.output.trim_space() == 'local arrays', precedence_run.output
+	expected[precedence_root] = 'local arrays'
 
 	string_root := os.join_path(root, 'string_literal')
 	bridge_dir := os.join_path(string_root, 'eager_string_bridge')
@@ -563,12 +569,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	string_build := os.exec([@VEXE, '-nocache', '-building-v', '-o', output,
-		'${string_root}' + '/main.v'])
-	assert string_build.exit_code == 0, string_build.output
-	string_run := os.exec([output])
-	assert string_run.exit_code == 0, string_run.output
-	assert string_run.output.trim_space() == 'before\nimport eager_string_literal_trap\nafter', string_run.output
+	expected[string_root] = 'before\nimport eager_string_literal_trap\nafter'
 
 	collision_root := os.join_path(root, 'suffix_collision')
 	plain_bar_dir := os.join_path(collision_root, 'bar')
@@ -615,12 +616,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	collision_build :=
-		os.exec([@VEXE, '-nocache', '-building-v', '-o', output, '${collision_root}' + '/main.v'])
-	assert collision_build.exit_code == 0, collision_build.output
-	collision_run := os.exec([output])
-	assert collision_run.exit_code == 0, collision_run.output
-	assert collision_run.output.trim_space() == 'plain bar\ndotted bar', collision_run.output
+	expected[collision_root] = 'plain bar\ndotted bar'
 
 	alias_root := os.join_path(root, 'module_alias')
 	legacy_dir := os.join_path(alias_root, 'legacy')
@@ -665,12 +661,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	alias_build := os.exec([@VEXE, '-nocache', '-building-v', '-o', output,
-		'${alias_root}' + '/main.v'])
-	assert alias_build.exit_code == 0, alias_build.output
-	alias_run := os.exec([output])
-	assert alias_run.exit_code == 0, alias_run.output
-	assert alias_run.output.trim_space() == '42', alias_run.output
+	expected[alias_root] = '42'
 
 	dotted_root := os.join_path(root, 'dotted_suffix_collision')
 	a_bar_dir := os.join_path(dotted_root, 'a', 'bar')
@@ -729,12 +720,20 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	dotted_build := os.exec([@VEXE, '-nocache', '-building-v', '-o', output,
-		'${dotted_root}' + '/main.v'])
-	assert dotted_build.exit_code == 0, dotted_build.output
-	dotted_run := os.exec([output])
-	assert dotted_run.exit_code == 0, dotted_run.output
-	assert dotted_run.output.trim_space() == 'a.bar\nb.bar', dotted_run.output
+	expected[dotted_root] = 'a.bar\nb.bar'
+
+	projects := expected.keys()
+	builds := parallel.amap(projects, fn (project string) os.Result {
+		return os.exec([@VEXE, '-nocache', '-building-v', '-o', os.join_path(project, 'program'),
+			os.join_path(project, 'main.v')])
+	}, workers: 4)
+	for i, project in projects {
+		build := builds[i]
+		assert build.exit_code == 0, build.output
+		result := os.exec([os.join_path(project, 'program')])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == expected[project], result.output
+	}
 }
 
 // A dotted import binds its last segment in the importing file, so `import
@@ -997,7 +996,7 @@ fn test_imported_module_fn_short_name_does_not_pollute_builtin_return_type() {
 	assert generated.contains('collisionmod__new_map_data_T_v_int'), generated
 	assert generated.contains('localmod__helper()'), generated
 	assert generated.contains('localmod__run(command, args)'), generated
-	assert generated.contains('__v_result_localmod__Item localmod__load_item(void);'), generated
+	assert generated.contains('__Vr_localmod__Item localmod__load_item(void);'), generated
 	assert !generated.contains('localmod__run(&command, args)'), generated
 	assert !generated.contains('collisionmod__Node_int* new_map_data('), generated
 	assert !generated.contains('Array_fixed_collisionmod__Node_int* new_map_data('), generated
@@ -1211,6 +1210,30 @@ fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
+	// A bare import reaches the neighbouring project. Only the dotted name
+	// reaches the module alongside foo in the modules directory.
+	imports := ['bar', 'modules.bar']
+	expected := ['from the neighbour project', 'from the modules directory']
+	mut roots := []string{}
+	for name in imports {
+		dir := os.join_path(root, 'case_${name}')
+		write_modules_lookup_project(dir, name)
+		roots << dir
+	}
+	builds := parallel.amap(roots, fn (dir string) os.Result {
+		empty_modules := os.join_path(dir, 'emptymodules')
+		return os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
+			os.join_path(dir, 'app'), '-b', 'c', '-o', os.join_path(dir, 'modules_root_prog')])
+	})
+	for i, build in builds {
+		assert build.exit_code == 0, build.output
+		run := os.exec([os.join_path(roots[i], 'modules_root_prog')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == expected[i], '${imports[i]}: ${run.output}'
+	}
+}
+
+fn write_modules_lookup_project(root string, name string) {
 	project_dir := os.join_path(root, 'app')
 	foo_dir := os.join_path(project_dir, 'modules', 'foo')
 	nested_bar_dir := os.join_path(project_dir, 'modules', 'bar')
@@ -1249,38 +1272,12 @@ fn main() {
 
 	empty_modules := os.join_path(root, 'emptymodules')
 	os.mkdir_all(empty_modules) or { panic(err) }
-	exe := os.join_path(root, 'modules_root_prog')
-
-	// A bare `bar` climbs out of `modules/` without stopping in it, and reaches the
-	// neighbour -- the directory next to `foo` is not what the name means.
 	os.write_file(os.join_path(foo_dir, 'foo.v'), 'module foo
 
-import bar
+import ${name}
 
 pub fn value() string {
 	return bar.value()
 }
 ') or { panic(err) }
-	bare := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules', project_dir,
-		'-b', 'c', '-o', exe])
-	assert bare.exit_code == 0, bare.output
-	bare_run := os.exec([exe])
-	assert bare_run.exit_code == 0, bare_run.output
-	assert bare_run.output.trim_space() == 'from the neighbour project', bare_run.output
-
-	// The neighbour in `modules/` is reached by the name the layout gives it.
-	os.write_file(os.join_path(foo_dir, 'foo.v'), 'module foo
-
-import modules.bar
-
-pub fn value() string {
-	return bar.value()
-}
-') or { panic(err) }
-	dotted := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
-		project_dir, '-b', 'c', '-o', exe])
-	assert dotted.exit_code == 0, dotted.output
-	dotted_run := os.exec([exe])
-	assert dotted_run.exit_code == 0, dotted_run.output
-	assert dotted_run.output.trim_space() == 'from the modules directory', dotted_run.output
 }

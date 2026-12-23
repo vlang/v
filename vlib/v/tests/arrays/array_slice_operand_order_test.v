@@ -51,6 +51,30 @@ fn grow(mut counter Counter) []int {
 	return [0, 1, 2, 3]
 }
 
+fn next_bound(mut counter Counter) !int {
+	counter.n++
+	return counter.n
+}
+
+fn replace_items(mut holder OrderedFields) !int {
+	holder.items = [9]
+	return 0
+}
+
+fn test_slice_or_captures_operands_before_propagated_bounds() {
+	mut counter := Counter{}
+	values := grow(mut counter)[counter.n..next_bound(mut counter)!] or { [4] }
+	assert values == [1]
+	assert counter.n == 2
+
+	mut holder := OrderedFields{
+		items: [10, 20]
+	}
+	prefix := holder.items[replace_items(mut holder)!..1] or { [4] }
+	assert prefix == [10]
+	assert holder.items == [9]
+}
+
 fn pair(a int, b int) int {
 	return a * 10 + b
 }

@@ -12958,6 +12958,7 @@ pub fn run(args []string) {
 	mut target_libc_headers := false
 	mut force_bounds_checking := false
 	mut checked_unsafe := false
+	mut hide_warnings := false
 	mut print_v_files := false
 	mut print_watched_files := false
 	mut only_check_syntax := false
@@ -13617,11 +13618,13 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-W' {
 			warns_are_errors = true
+			hide_warnings = false
 			i++
 		} else if args[i] == '-w' {
 			// Per-test flags are appended after suite-wide flags, so `-w` must
 			// neutralize an earlier `-W` for tests with known warnings.
 			warns_are_errors = false
+			hide_warnings = true
 			i++
 		} else if args[i] == '-N' {
 			notes_are_errors = true
@@ -14039,10 +14042,15 @@ pub fn run(args []string) {
 		target_arch = v_windows_c_compiler_target_arch(c_compiler, target_arch,
 			environment_c_flags, user_c_flags)
 	}
+	// The collector depends on the target, so an implicit architecture, such as
+	// Linux amd64 on Apple Silicon, must be known before the collector is selected.
+	compatibility_host := pref.host_target()
+	target_arch = v_target_arch_for_request(compatibility_host, target_os, target_arch,
+		target_arch_explicit, c_compiler_explicit)
 	// Compiler bootstraps use the arena. A hosted C self-build can explicitly
 	// opt out of the arena and select Boehm for large imported graphs.
 	compiler_without_gc := building_v && !v_compiler_requests_boehm(backend, gc_mode, no_prealloc)
-	c_source_output := cross_output || output_file.ends_with('.c')
+	c_source_output := cross_output || output_file == '-' || output_file.ends_with('.c')
 		|| pref.normalized_os(target_os.trim_space().to_lower()) == 'cross'
 	disable_gc := v_configure_runtime_gc(compiler_without_gc, cross_output, c_source_output,
 		target_os, target_arch, backend, gc_mode, mut user_defines, mut compile_values)
@@ -14119,9 +14127,6 @@ pub fn run(args []string) {
 		&& pref.normalized_os(target_os.trim_space().to_lower()) == 'wasm32_emscripten' {
 		target_arch = 'wasm32'
 	}
-	compatibility_host := pref.host_target()
-	target_arch = v_target_arch_for_request(compatibility_host, target_os, target_arch,
-		target_arch_explicit, c_compiler_explicit)
 	if backend == 'arm64' && !target_arch_explicit {
 		// The native arm64 backend emits only arm64 code, so an implicit
 		// architecture follows it: `$if arm64` and arm64 asm blocks must be
@@ -14162,6 +14167,19 @@ pub fn run(args []string) {
 	target := pref.target_from(target_os, target_arch) or {
 		eprintln(err.msg())
 		exit(1)
+	}
+	builds_executable := !c_source_output && !check_only && !only_check_syntax && !print_v_files
+		&& !print_watched_files
+	if !building_v && builds_executable
+		&& v_gc_cross_target_drops_boehm(target.os, target.arch, backend, gc_mode) {
+		if gc_mode != '' {
+			eprintln(v_gc_cross_target_diagnostic(target.os, target.arch, gc_mode))
+			exit(1)
+		}
+		// A freestanding build has no collector by default on its own target either.
+		if !hide_warnings && 'freestanding' !in user_defines {
+			eprintln(v_gc_cross_target_diagnostic(target.os, target.arch, gc_mode))
+		}
 	}
 	if 'is_coroutine' in user_defines
 		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux',
@@ -14667,6 +14685,23 @@ pub fn run(args []string) {
 		}
 		// Keep the signal-context ABI out of portable compiler snapshots.
 		record_user_define(mut user_defines, mut compile_values, 'no_segfault_handler')
+	}
+	if checked_unsafe && is_native_ssa_backend(backend)
+		&& user_defines.any(it in ['gcboehm', 'vgc', 'prealloc', 'freestanding']) {
+		// The `checked_unsafe` define selects builtin's checked allocator, which
+		// replaces libc's heap only: like the C backend, builds with a collector,
+		// an arena or a freestanding runtime keep their own allocator. The SSA
+		// index bounds checks (`prefs.checked_unsafe`) stay active.
+		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
+	}
+	if checked_unsafe && is_native_ssa_backend(backend) {
+		// Say which half of the mode is missing instead of letting a hardening
+		// build believe that all checks are active.
+		if 'checked_unsafe' in user_defines {
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds and manual memory checks; pointer access checks are not enforced yet')
+		} else {
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
+		}
 	}
 	prefs.user_defines = user_defines
 	prefs.compile_values = compile_values.clone()
@@ -18403,6 +18438,8 @@ pub fn run(args []string) {
 				use_native_c_sources: true
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				checked_unsafe:       prefs.checked_unsafe
+				freestanding:         'freestanding' in prefs.user_defines
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
@@ -18590,13 +18627,11 @@ pub fn run(args []string) {
 			no_std:                no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
-		// Like cgo, read the C constants that the builder does not know from the
-		// C compiler even when the built-in linker links the program: system
-		// headers alone (`C.FIONREAD`, `C.KERN_SUCCESS`) need no system linker.
+		// The C compiler can resolve header constants for standalone objects
+		// and internally linked executables without invoking a system linker.
 		mut arm64_unknown_c_constants := []string{}
 		$if !skip_arm64 ? {
-			if target.os == 'macos' && !is_o && arm64_link_mode == .internal
-				&& !trivial_literal_output {
+			if target.os == 'macos' && arm64_link_mode == .internal && !trivial_literal_output {
 				arm64_unknown_c_constants = arm64_c_constant_names(a).filter(!ssa.has_native_platform_constant(it,
 					ssa.TargetData{
 						os:   prefs.target.os
@@ -18684,6 +18719,8 @@ pub fn run(args []string) {
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				checked_unsafe:       prefs.checked_unsafe
+				freestanding:         'freestanding' in prefs.user_defines
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{
@@ -27817,7 +27854,7 @@ fn implicit_import_file_flags(a &flat.FlatAst, first int, end int) u8 {
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
-				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
+				|| (node.kind in [.ident, .array_init] && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {
@@ -27914,7 +27951,7 @@ fn scan_implicit_imports(a &flat.FlatAst, end_node int, mut scan ImplicitImportS
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
-				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
+				|| (node.kind in [.ident, .array_init] && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {
