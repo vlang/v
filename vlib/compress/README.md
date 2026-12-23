@@ -17,6 +17,7 @@ At the moment, the following compression algorithms are implemented:
   - lzma2
   - lzss
   - lzw
+- `compress.lzma`
 - `compress.snappy`
 - `compress.zlib`
 - `compress.zstd`
