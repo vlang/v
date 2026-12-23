@@ -1111,6 +1111,11 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 		target := g.alias_method(receiver.alias_name, method)
 		if target != '' { return target }
 	}
+	hidden := if receiver.typ == .array { '' } else { g.hidden_method(receiver, method) }
+	if hidden != '' {
+		// `str` returns a string of any type; other methods can differ.
+		return if method == 'str' { hidden } else { '' }
+	}
 	if receiver.typ != .opaque && receiver.type_name != ''
 		&& '${receiver.type_name}.${method}' in g.signatures {
 		return '${receiver.type_name}.${method}'
@@ -1236,7 +1241,8 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	target := g.abstract_method_target(value, method)
 	if method == 'str' && node.children_count == 1 && value.typ == .array
-		&& value.alias_name == '' && builtin_elements(value.type_name) {
+		&& value.alias_name == '' && builtin_elements(value.type_name)
+		&& g.hidden_method(value, 'str') == '' {
 		// The generated `str` of an array of builtin scalars runs no V code.
 		return g.fresh_text(g.source_text(node))
 	}

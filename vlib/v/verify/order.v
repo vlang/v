@@ -17,6 +17,22 @@ fn (g &Generator) can_change(id flat.NodeId) bool {
 		|| is_append(node) {
 		return true
 	}
+	// An operator overload is a call. The operand types are not known here, so
+	// every operator that some type of the program overloads can be one.
+	if node.kind == .in_expr && g.overloads['=='] { return true }
+	if node.kind == .infix && g.overloads.len > 0 {
+		symbol := match node.op {
+			.plus { '+' }
+			.minus { '-' }
+			.mul { '*' }
+			.div { '/' }
+			.mod { '%' }
+			.eq, .ne { '==' }
+			.lt, .gt, .le, .ge { '<' }
+			else { '' }
+		}
+		if symbol != '' && g.overloads[symbol] { return true }
+	}
 	return g.a.children_of(node).any(g.can_change(it))
 }
 

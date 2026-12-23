@@ -415,6 +415,9 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.definitions = []string{}
 	g.next_symbol = 0
 	g.range_steps_left = max_range_steps
+	g.loop_passes_left = max_loop_translations
+	g.describes_calls = false
+	g.in_arbitrary = false
 	g.deferred = []DeferredBlock{}
 	g.in_defer = false
 	g.validating_defer = false
@@ -999,13 +1002,17 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if describable && g.unexpandable[target] {
 			return g.abstract_call(node, target, argument_ids, mut state)
 		}
+		saved_describes := g.describes_calls
+		g.describes_calls = saved_describes || describable
 		mut value := g.inline_result(function, mut contract) or {
+			g.describes_calls = saved_describes
 			if !describable { return err }
 			g.unexpandable[target] = true
 			g.obligations = g.obligations[..saved_obligations].clone()
 			g.range_steps_left = saved_steps
 			return g.abstract_call(node, target, argument_ids, mut state)
 		}
+		g.describes_calls = saved_describes
 		if value.typ == .opaque && value.present != '' && value.type_name == 'string' {
 			// The caller sees a string of unknown bytes, which can be a view of
 			// memory that the arguments reach.
