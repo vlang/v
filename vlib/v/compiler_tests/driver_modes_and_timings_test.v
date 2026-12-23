@@ -545,9 +545,10 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 	os.write_file(translated_source,
 		'module main\n\nfn next() int {\n\tmut static value := 0\n\tvalue++\n\treturn value\n}\n\nfn main() {\n\tprintln(next())\n}\n')!
 
-	uncached_strict_globals := run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-nocache',
-		'-o', globals_output, globals_source], environment)
-	assert uncached_strict_globals.exit_code != 0, uncached_strict_globals.output
+	// Keep the uncached probe independent of the globals cache warmup.
+	uncached_output := os.join_path(root, 'uncached_globals')
+	uncached_job := spawn run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-nocache',
+		'-o', uncached_output, globals_source], environment)
 
 	// Warm the three independent entries before checking each mode against the shared cache.
 	check_build := spawn run_driver_review_process(v_bin, ['-silent', '-o', check_output, check_source], environment)
@@ -557,6 +558,8 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 		translated_output, translated_source], environment)
 	warm_check_cache := check_build.wait()
 	warm_globals_cache := globals_build.wait()
+	uncached_strict_globals := uncached_job.wait()
+	assert uncached_strict_globals.exit_code != 0, uncached_strict_globals.output
 	assert warm_check_cache.exit_code == 0, warm_check_cache.output
 	assert warm_globals_cache.exit_code == 0, warm_globals_cache.output
 	assert warm_translated_cache.exit_code == 0, warm_translated_cache.output
