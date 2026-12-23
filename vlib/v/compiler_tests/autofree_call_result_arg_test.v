@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const autofree_call_result_arg_source = '@[has_globals]
@@ -169,6 +170,13 @@ fn main() {
 }
 '
 
+fn run_autofree_call_cases(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', ...args])
+	}, workers: 2)
+}
+
 // A fresh string returned by a call and passed straight to another call is freed
 // after that call, when the callee only reads its parameter or stores a copy:
 // results of functions that return a concatenation or an interpolation, string
@@ -181,9 +189,14 @@ fn test_autofree_frees_fresh_call_result_args() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_call_result_arg_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', ...mode, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	mut commands := [][]string{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		commands << ['-d', 'trace_free', '-d', 'trace_malloc', ...mode, '-o', output, 'run', source]
+	}
+	for i, out in run_autofree_call_cases(commands) {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		kinds := out.output.all_after('BEGIN kinds\n').all_before('END kinds\n')
 		mut allocs := 0
@@ -246,18 +259,19 @@ fn test_autofree_assert_reports_call_result_with_fresh_args() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_call_result_assert_source)!
-	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-		'-gc', 'none', 'run', source])
-	assert out.exit_code != 0, out.output
-	assert out.output.contains('assert f(g(x)) == 99'), out.output
-	assert out.output.contains('left value: f(g(x)) = 5'), out.output
-	assert out.output.contains('right value: 99'), out.output
 	// The outer call of this operand only borrows a temporary that was already released.
 	source2 := os.join_path(root, 'nested.v')
 	os.write_file(source2, autofree_call_result_assert_source.replace('if x.len == 4 {',
 		'if x.len == 0 {'))!
-	out2 := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-		'-gc', 'none', 'run', source2])
+	results := run_autofree_call_cases([
+		['-o', os.join_path(root, 'direct'), 'run', source],
+		['-o', os.join_path(root, 'nested'), 'run', source2],
+	])
+	out, out2 := results[0], results[1]
+	assert out.exit_code != 0, out.output
+	assert out.output.contains('assert f(g(x)) == 99'), out.output
+	assert out.output.contains('left value: f(g(x)) = 5'), out.output
+	assert out.output.contains('right value: 99'), out.output
 	assert out2.exit_code != 0, out2.output
 	assert out2.output.contains('left value: same(up(g(x))) = ABAB!'), out2.output
 	assert out2.output.contains('right value: "no" = no'), out2.output

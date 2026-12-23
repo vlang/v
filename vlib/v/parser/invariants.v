@@ -61,12 +61,13 @@ fn (mut p Parser) check_constructors(id flat.NodeId, invariants map[string]flat.
 	if int(id) < 0 { return }
 	n := *p.a.node(id)
 	for i in 0 .. n.children_count { p.check_constructors(p.a.child(n, i), invariants) }
-	if n.kind == .struct_init && n.value_text() in invariants {
-		if !p.dynamic_predicates[invariants[n.value_text()]] && p.literal_invariant_fails(n, p.a.node(invariants[n.value_text()])) {
-			p.module_error('literal violates invariant of `${n.value_text()}`', n.pos)
+	if n.kind == .struct_init {
+		name := n.value_text()
+		condition := invariants[name] or { return }
+		if condition !in p.dynamic_predicates && p.literal_invariant_fails(n, p.a.node(condition)) {
+			p.module_error('literal violates invariant of `${name}`', n.pos)
 		}
 		value := p.add_node(n)
-		name := n.value_text()
 		callee := p.invariant_callee(name, n)
 		p.a.nodes[id] = flat.Node{ kind: .call, children_start: p.add_children2(callee, value), children_count: 2, pos: n.pos }
 	}

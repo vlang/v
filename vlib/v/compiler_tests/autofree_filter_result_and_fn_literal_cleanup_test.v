@@ -1,4 +1,16 @@
+import arrays.parallel
 import os
+
+const autofree_modes = [['-no-parallel'], []string{}]
+
+fn run_autofree_modes(source string, flags []string) []os.Result {
+	return parallel.amap(autofree_modes, fn [source, flags] (mode []string) os.Result {
+		name := if mode.len > 0 { 'serial' } else { 'parallel' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			...flags, ...mode, '-o', output, 'run', source])
+	}, workers: 2)
+}
 
 const autofree_filter_result_source = r"fn plain(keys []int) int {
  nums := keys.filter(it < 100)
@@ -113,9 +125,8 @@ fn test_autofree_releases_filter_results_and_preserves_sources() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_filter_result_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_autofree_modes(source, ['-d', 'trace_free']) {
+		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'plain':       1
@@ -168,9 +179,8 @@ fn main() {
  assert values[2].data[0] == 33
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			...mode, 'run', source])
+	for i, out in run_autofree_modes(source, []string{}) {
+		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 	os.write_file(source, 'interface Resource {
@@ -364,9 +374,8 @@ fn test_autofree_releases_array_buffers_from_append_branches() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_array_append_branch_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_autofree_modes(source, ['-no-memory-limit', '-d', 'trace_free']) {
+		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		// Capacity is reserved before each region, so each append frees exactly the
 		// returned array buffer. Its string elements stay alive in the destination.
@@ -591,9 +600,8 @@ fn test_autofree_preserves_literal_cleanup_identity() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_fn_literal_cleanup_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_autofree_modes(source, ['-no-memory-limit', '-d', 'trace_free']) {
+		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'named':           3

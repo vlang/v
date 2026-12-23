@@ -95,7 +95,7 @@ Core file mappings retain standalone declarations on verified 64-bit targets, in
 mapping flags and the synchronization function signature. Other targets and programs using
 explicit C headers or custom libc headers keep platform-header ownership.
 
-Regular generated C declares interned strings with `_SL(_str_N, "...", byte_length)`.
+Regular generated C declares interned strings with `_SL(_sN, "...", byte_length)`.
 The macro expands to a `static const string` with a plain brace initializer. V supplies the byte
 length, including embedded NUL bytes, so the C compiler needs no compound literal or `sizeof`.
 Literal IDs remain ordinary identifiers so they do not expand C struct member names. This form also

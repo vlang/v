@@ -39,20 +39,10 @@ pub:
 // new_raw_socket creates a new raw socket with the given configuration.
 // Raw sockets typically require elevated privileges (root/administrator).
 pub fn new_raw_socket(config RawSocketConfig) !&RawConn {
-	sockfd := socket_error(C.socket(i32(config.family), i32(SocketType.raw), i32(config.protocol)))!
+	sockfd := new_socket_handle(config.family, .raw, int(config.protocol))!
 	mut s := &RawSocket{
 		handle:   sockfd
 		protocol: config.protocol
-		l:        Addr{
-			addr: AddrData{
-				Ip6: Ip6{}
-			}
-		}
-		r:        Addr{
-			addr: AddrData{
-				Ip6: Ip6{}
-			}
-		}
 	}
 
 	$if net_nonblocking_sockets ? {

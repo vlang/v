@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const vlibc_os_file_operations = $embed_file('testdata/vlibc_os_file_operations.vv')
@@ -155,6 +156,28 @@ fn vlibc_os_compile_args(freestanding bool, optimized bool) []string {
 	return args
 }
 
+struct VlibcOsBuild {
+	exe       string
+	optimized bool
+	result    os.Result
+}
+
+fn build_vlibc_os_variant(source string, exe string, freestanding bool, optimized bool) VlibcOsBuild {
+	mut args := vlibc_os_compile_args(freestanding, optimized)
+	args << ['-o', exe, source]
+	return VlibcOsBuild{exe, optimized, os.exec(args)}
+}
+
+// Only the builds are independent. The executables share files and symlinks.
+fn build_vlibc_os_variants(source string, root string, freestanding bool) []VlibcOsBuild {
+	mut jobs := []thread VlibcOsBuild{}
+	for optimized in [false, true] {
+		exe := os.join_path(root, 'program_${freestanding}_${optimized}')
+		jobs << spawn build_vlibc_os_variant(source, exe, freestanding, optimized)
+	}
+	return jobs.wait()
+}
+
 fn test_vlibc_os_file_operations() {
 	$if !(linux || macos || freebsd || openbsd || netbsd || dragonfly || solaris) {
 		return
@@ -174,12 +197,11 @@ fn test_vlibc_os_file_operations() {
 	// The Linux freestanding builds exercise this probe in vlibc_linux_test.v.
 	modes := $if linux { [false] } $else { [false, true] }
 	for freestanding in modes {
-		for optimized in [false, true] {
-			exe := os.join_path(root, 'main_${freestanding}_${optimized}')
-			mut args := vlibc_os_compile_args(freestanding, optimized)
-			args << ['-o', exe, source]
-			build := os.exec(args)
-			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'
+		for build in build_vlibc_os_variants(source, root, freestanding) {
+			exe := build.exe
+			optimized := build.optimized
+			assert build.result.exit_code == 0, '${exe}: ${build.result.output}'
+
 			run := os.exec(['/bin/sh', '-c', 'umask 0; exec "$@"', 'sh', exe, path, missing, link,
 				os.getwd(), os.hostname()!])
 			assert run.exit_code == 0, '${freestanding}/${optimized}: ${run.output}'
@@ -248,13 +270,11 @@ fn test_vlibc_os_rm_file_dir_and_symlink() {
 	os.write_file(keep, 'x')!
 	link := os.join_path(root, 'dirlink')
 	for freestanding in [false, true] {
-		for optimized in [false, true] {
+		for build in build_vlibc_os_variants(source, root, freestanding) {
+			exe := build.exe
+			optimized := build.optimized
+			assert build.result.exit_code == 0, '${exe}: ${build.result.output}'
 			os.symlink(target, link)!
-			exe := os.join_path(root, 'rm_${freestanding}_${optimized}')
-			mut args := vlibc_os_compile_args(freestanding, optimized)
-			args << ['-o', exe, source]
-			build := os.exec(args)
-			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'
 			run := os.exec([exe, root, link])
 			assert run.exit_code == 0, '${freestanding}/${optimized}: ${run.output}'
 			assert run.output == 'rm ok\n', run.output
@@ -278,12 +298,11 @@ fn test_vlibc_os_fork_execve() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, vlibc_process_program)!
-	for optimized in [false, true] {
-		exe := os.join_path(root, 'process_${optimized}')
-		mut args := vlibc_os_compile_args(false, optimized)
-		args << ['-o', exe, source]
-		build := os.exec(args)
-		assert build.exit_code == 0, '${optimized}: ${build.output}'
+	for build in build_vlibc_os_variants(source, root, false) {
+		exe := build.exe
+		optimized := build.optimized
+		assert build.result.exit_code == 0, '${exe}: ${build.result.output}'
+
 		run := os.exec([exe, os.getgid().str(), os.getegid().str()])
 		assert run.exit_code == 0, '${optimized}: ${run.output}'
 		assert run.output == 'process ok\n', run.output
@@ -332,12 +351,16 @@ fn test_os_portable_c_drops_inactive_vlibc_branches() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nfn main() { println(os.getwd()) }')!
-	for target in ['linux', 'macos'] {
+	targets := ['linux', 'macos']
+	results := parallel.amap(targets, fn [root, source] (target string) os.Result {
 		output := os.join_path(root, '${target}.c')
-		result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-cross', '-os', target,
-			'-o', output, source])
-		assert result.exit_code == 0, result.output
-		code := os.read_file(output)!
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-cross', '-os', target, '-o',
+			output, source])
+	}, workers: 2)
+	for i, result in results {
+		target := targets[i]
+		assert result.exit_code == 0, '${target}: ${result.output}'
+		code := os.read_file(os.join_path(root, '${target}.c'))!
 		assert code.contains('os__getwd(')
 		assert !code.contains('vlibc_getcwd(')
 		assert !code.contains('vlibc_sys_gettid(')
@@ -352,12 +375,16 @@ fn test_vlibc_bsd_chmod_passes_fchmodat_flag() ! {
 	os.write_file(source, 'import os\nfn main() { os.chmod(os.args[1], 0o600) or { panic(err) } }')!
 	// fchmodat takes a 4th flag argument on these kernels; sys_call3 would leave
 	// it uninitialised, so chmod could fail or act on the symlink itself.
-	for target in ['freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris'] {
+	targets := ['freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris']
+	results := parallel.amap(targets, fn [root, source] (target string) os.Result {
 		output := os.join_path(root, '${target}.c')
-		result := os.exec([@VEXE, '-nocache', '-d', 'vlibc', '-os', target, '-arch', 'amd64', '-o',
+		return os.exec([@VEXE, '-nocache', '-d', 'vlibc', '-os', target, '-arch', 'amd64', '-o',
 			output, source])
+	}, workers: 3)
+	for i, result in results {
+		target := targets[i]
 		assert result.exit_code == 0, '${target}: ${result.output}'
-		code := os.read_file(output)!
+		code := os.read_file(os.join_path(root, '${target}.c'))!
 		start := code.index('vlibc_chmod(string path, u64 mode) {') or {
 			assert false, '${target}: vlibc_chmod was not generated'
 			return

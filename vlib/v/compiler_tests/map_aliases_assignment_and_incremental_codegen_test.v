@@ -819,7 +819,7 @@ fn main() {
 	assert compact.contains('map__get_or_set(m_ref,'), generated
 	assert compact.contains('.Inner.values'), generated
 	assert compact.contains('map__get_or_set(&nested,'), generated
-	assert !compact.contains('(m_ref)[_str_'), generated
+	assert !compact.contains('(m_ref)[_s'), generated
 }
 
 const fallback_reason = 'external C inputs cannot be assigned to cache units'

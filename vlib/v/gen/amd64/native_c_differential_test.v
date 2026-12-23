@@ -183,7 +183,17 @@ fn main() {
 
 fn test_native_fixed_arrays_match_c() {
 	differential_case('fixed_arrays', r'module main
+fn replacement() [16]u8 {
+	return [16]u8{init: u8(index + 1)}
+}
+fn replace(mut dst [16]u8) {
+	dst = replacement()
+}
 fn main() {
+	mut dst := [16]u8{}
+	replace(mut dst)
+	println(dst[0])
+	println(dst[15])
 	mut a := [4]int{}
 	for i in 0 .. 4 {
 		a[i] = i * i
