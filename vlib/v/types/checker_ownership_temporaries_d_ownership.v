@@ -1119,10 +1119,11 @@ fn (tc &TypeChecker) ownership_param_strings_map_clone(node flat.Node, callee fl
 // ownership_param_array_map_copies reports `p.f.map(expr)`, where `p.f` is an array
 // of the parameter and `expr` does not let `it` (an element of `p.f`) escape, such
 // as `p.f.map(T{it.name.clone()})`. The result is a new array, and its elements
-// share no storage with the parameter.
+// share no storage with the parameter. `p.f.any(expr)` and `p.f.all(expr)` only
+// read the elements: their result is a bool.
 fn (tc &TypeChecker) ownership_param_array_map_copies(node flat.Node, callee flat.Node, parameter string, param_type Type, depth int) bool {
-	if depth >= 16 || node.children_count != 2 || callee.kind != .selector || callee.value != 'map'
-		|| callee.children_count != 1 || parameter == 'it' {
+	if depth >= 16 || node.children_count != 2 || callee.kind != .selector
+		|| callee.value !in ['map', 'any', 'all'] || callee.children_count != 1 || parameter == 'it' {
 		return false
 	}
 	typ := tc.ownership_param_projection_type(tc.a.child(&callee, 0), parameter, param_type) or {
