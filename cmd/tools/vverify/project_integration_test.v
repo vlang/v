@@ -33,7 +33,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	directory := project_test_directory()
 	defer { os.rmdir_all(directory) or {} }
 	path := os.join_path(directory, 'mixed.v')
-	os.write_file(path, 'module mixed\nstruct Box { value f64 }\nfn safe(x int) { assert x == x }\nfn unsupported(x Box) f64 { return x.value }')!
+	os.write_file(path, 'module mixed\nfn safe(x int) { assert x == x }\nfn unsupported(x int) int {\nadd := fn (y int) int { return y + 1 }\nreturn add(x)\n}')!
 	result := project_verify(['--solver', solver, path])
 	assert result.exit_code == 3, result.output
 	assert result.output.contains('proved assertion'), result.output
@@ -401,4 +401,34 @@ fn test_project_checker_does_not_accept_live_repairs_to_a_bad_snapshot() ! {
 		return
 	}
 	assert false, 'type checking used the repaired live file instead of the discovered snapshot'
+}
+
+fn test_builtin_and_modules_that_use_yaml_pass_the_type_check() ! {
+	vlib := vlib_directory()
+	project := load_verification_project([os.join_path(vlib, 'builtin')])!
+	// V accepts more in `builtin` than in a program; a function with a real type
+	// error keeps it, so that the verifier skips the function.
+	errors := project.sources.map(it.type_errors.len).filter(it > 0)
+	assert errors.len > 0
+	for source in project.sources {
+		for problem in source.type_errors {
+			assert problem.line > 0
+			assert !is_builtin_privilege(problem.message), problem.message
+		}
+	}
+	check_project_sources(project)!
+	check_project_sources(load_verification_project([os.join_path(vlib, 'yaml')])!)!
+}
+
+fn test_builtin_privileges_do_not_hide_type_errors() {
+	for message in ['struct name `array` must begin with capital letter',
+		'pointer indexing is only allowed in `unsafe` blocks',
+		'cannot use `u64` as `int` in argument 1 to `vcalloc`'] {
+		assert is_builtin_privilege(message), message
+	}
+	for message in ['mismatched types `string` and `int`',
+		'cannot use `string` as type `int` in return argument',
+		'cannot use `string` as `int` in argument 1 to `f`', 'undefined ident: `x`'] {
+		assert !is_builtin_privilege(message), message
+	}
 }

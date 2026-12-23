@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
@@ -148,18 +149,22 @@ fn check_contextual_enum_branch() {
 	choose("invalid", mut args) or { assert err.msg() == "unrecognized" }
 }
 ')!
+	mut commands := [][]string{}
 	for ownership in [[]string{}, ['-ownership', '-d', 'ownership']] {
 		for mode in [[]string{}, ['-no-parallel']] {
-			result := os.exec([@VEXE, '-nocache', ...ownership, ...mode, 'run', root])
-			assert result.exit_code == 0, '${ownership} ${mode}: ${result.output}'
+			output := os.join_path(root, 'program_${commands.len}')
+			commands << [@VEXE, '-nocache', ...ownership, ...mode, '-o', output, 'run', root]
 		}
+	}
+	for i, result in run_ownership_commands(commands) {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
 	}
 }
 
 // An `?T` field (T in another module) must not be expanded into a runtime
 // default of its base struct when generating the default element of a
 // `[]Outer{cap: n}` array. Cross-module `normalize_type_alias` used to strip
-// the `?`, emitting `(__v_option_ig__IErr){<IErr fields>}` — invalid C, since the
+// the `?`, emitting `(__Vo_ig__IErr){<IErr fields>}` — invalid C, since the
 // optional wrapper has fields `ok`/`err`/`value`, not the base struct's fields.
 fn test_optional_field_runtime_default_is_none_cross_module() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
@@ -396,10 +401,14 @@ fn check_borrowed_array_fields() {
 	println("borrowed array fields")
 }
 ')!
+	mut commands := [][]string{}
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-cc', 'clang', ...mode,
-			'run', root])
-		assert out.exit_code == 0, '${mode}: ${out.output}'
+		output := os.join_path(root, 'program_${commands.len}')
+		commands << [@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-cc', 'clang', ...mode,
+			'-o', output, 'run', root]
+	}
+	for i, out in run_ownership_commands(commands) {
+		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
 		assert out.output.split_into_lines() == ['ok', 'borrowed array fields'], out.output
 	}
 }
@@ -422,6 +431,12 @@ fn test_ownership_if_guard_rejects_dereferenced_nonoptional_value() {
 	assert out.output.contains('expression should either return an Option or a Result'), out.output
 }
 
+fn run_ownership_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+}
+
 fn test_generic_alias_call_returns_reject_unknown_members() {
 	root := os.join_path(os.vtmp_dir(), 'generic_alias_missing_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -433,35 +448,40 @@ fn new_span() Span { return Span(3) }
 fn invalid[T](value T) f64 { _ = value; span := new_span(); return span.missing_method() }
 fn main() { _ = invalid(1) }
 ')!
-	for ownership in ['', '-ownership'] {
+	mut commands := [][]string{}
+	for ownership in [[]string{}, ['-ownership']] {
 		compiler := if ownership.len > 0 {
 			os.getenv_opt('VTEST_OWNERSHIP_COMPILER') or { @VEXE }
 		} else {
 			@VEXE
 		}
-		for parallel in ['', '-no-parallel'] {
-			flags := '-no-memory-limit -nocache -gc none ${ownership} ${parallel}'
-			check := os.execute('${os.quoted_path(compiler)} ${flags} -check ${os.quoted_path(source)}')
-			assert check.exit_code != 0, '${flags}: ${check.output}'
-			assert check.output.contains('unknown method or field:'), check.output
-			assert check.output.contains('.missing_method`'), check.output
+		for mode in [[]string{}, ['-no-parallel']] {
+			commands << [compiler, '-no-memory-limit', '-nocache', '-gc', 'none', ...ownership,
+				...mode, '-check', source]
 		}
+	}
+	for i, check in run_ownership_commands(commands) {
+		assert check.exit_code != 0, '${commands[i]}: ${check.output}'
+		assert check.output.contains('unknown method or field:'), check.output
+		assert check.output.contains('.missing_method`'), check.output
 	}
 }
 
-fn run_mut_receiver_reference_return(name string, source string, ownership bool, compiler_flags ...string) os.Result {
-	root := os.join_path(os.vtmp_dir(),
-		'v_mut_receiver_reference_return_${name}_${ownership}_${os.getpid()}')
+fn run_mut_receiver_reference_return(name string, source string, compiler_flags ...string) []os.Result {
+	root := os.join_path(os.vtmp_dir(), 'v_mut_receiver_reference_return_${name}_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	path := os.join_path(root, 'main.v')
-	out := os.join_path(root, 'out')
 	os.write_file(path, source) or { panic(err) }
-	flags := if ownership { ['-d', 'ownership', '-ownership'] } else { []string{} }
-	return os.exec([@VEXE, '-no-memory-limit', '-nocache', ...flags, ...compiler_flags, '-o', out,
-		'run', path])
+	mut commands := [][]string{}
+	for flags in [[]string{}, ['-d', 'ownership', '-ownership']] {
+		out := os.join_path(root, if flags.len == 0 { 'regular' } else { 'ownership' })
+		commands << [@VEXE, '-no-memory-limit', '-nocache', ...flags, ...compiler_flags, '-o',
+			out, 'run', path]
+	}
+	return run_ownership_commands(commands)
 }
 
 fn test_mut_receiver_reference_return_is_borrowed_in_ownership_mode() {
@@ -491,15 +511,11 @@ fn main() {
 	assert builder.value == 44
 }
 '
-	for ownership in [false, true] {
-		result := run_mut_receiver_reference_return('builder', source, ownership)
-		if ownership {
-			assert result.exit_code == 0, result.output
-		} else {
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('might be stored on stack'), result.output
-		}
-	}
+	results := run_mut_receiver_reference_return('builder', source)
+	regular, ownership := results[0], results[1]
+	assert regular.exit_code != 0, regular.output
+	assert regular.output.contains('might be stored on stack'), regular.output
+	assert ownership.exit_code == 0, ownership.output
 }
 
 fn test_generic_mut_receiver_reference_return_is_borrowed_in_ownership_mode() {
@@ -522,8 +538,7 @@ fn main() {
 	assert builder.value == 43
 }
 '
-	for ownership in [false, true] {
-		result := run_mut_receiver_reference_return('generic', source, ownership)
+	for result in run_mut_receiver_reference_return('generic', source) {
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -564,10 +579,8 @@ fn main() {
 	check_immutable()
 }
 '
-	for ownership in [false, true] {
-		// Keep both diagnostics visible if VFLAGS supplies a lower limit.
-		result := run_mut_receiver_reference_return('restrictions', source, ownership, '-message-limit',
-			'-1')
+	// Keep both diagnostics visible if VFLAGS supplies a lower limit.
+	for result in run_mut_receiver_reference_return('restrictions', source, '-message-limit', '-1') {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('might be stored on stack. Consider declaring `ParameterBuilder` as `@[heap]`'), result.output
 		assert result.output.contains('`builder` is immutable, declare it with `mut`'), result.output
@@ -967,14 +980,19 @@ fn check_borrowed_string_iteration() {
  assert pattern == "[abc]"
 }
 ')!
+	mut commands := [][]string{}
+	mut outputs := []string{}
 	for mode in [['-no-parallel'], []string{}] {
 		for ownership in [[]string{}, ['-ownership', '-d', 'ownership']] {
 			output := os.join_path(root, 'program_${mode.len}_${ownership.len}')
-			compile := os.exec([@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', ...mode,
-				...ownership, '-o', output, root])
-			assert compile.exit_code == 0, '${mode} ${ownership}: ${compile.output}'
-			run := os.exec([output])
-			assert run.exit_code == 0, '${mode} ${ownership}: ${run.output}'
+			outputs << output
+			commands << [@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', ...mode, ...ownership,
+				'-o', output, root]
 		}
+	}
+	for i, compile in run_ownership_commands(commands) {
+		assert compile.exit_code == 0, '${commands[i]}: ${compile.output}'
+		run := os.exec([outputs[i]])
+		assert run.exit_code == 0, '${commands[i]}: ${run.output}'
 	}
 }

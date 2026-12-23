@@ -10,3 +10,8 @@ pub mut:
 pub fn (s SomeStruct) some_method() int {
 	return 999 + s.x + s.y + s.z
 }
+
+pub enum Mode as u8 {
+	normal
+	compact
+}

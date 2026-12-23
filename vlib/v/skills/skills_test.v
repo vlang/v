@@ -743,7 +743,10 @@ fn test_bundled_skill_examples_pass_check_md() ! {
 		_, body := split_front_matter(skills.strip_bom(content))
 		os.write_file(os.join_path_single(dir, '${skill.name}.md'), body)!
 	}
-	result := cmdexec.run_with_timeout(@VEXE, ['check-md', '-silent', dir], 180_000)
+	// Pass the flag through VFLAGS so the nested formatter also skips production builds.
+	result, _ := cmdexec.run_merged_timed_with_env(@VEXE, ['check-md', '-silent', dir], 180_000, {
+		'VFLAGS': (os.getenv('VFLAGS') + ' -no-prod-options').trim_space()
+	}, true)
 	assert result.exit_code == 0, result.output
 }
 
