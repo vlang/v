@@ -18,6 +18,19 @@ pub fn read_tar_gz_file(path string, reader Reader) ! {
 	read_tar_blocks(all_blocks, reader)!
 }
 
+// read_tar_bytes reads all the blocks of the tar archive in `data` with a given
+// reader, without reading a file first.
+pub fn read_tar_bytes(data []u8, reader Reader) ! {
+	read_tar_blocks(data, reader)!
+}
+
+// read_tar_gz_bytes decompresses the tar.gz archive in `data` and reads all
+// the blocks with a given reader, without reading a file first.
+pub fn read_tar_gz_bytes(data []u8, reader Reader) ! {
+	all_blocks := gzip.decompress(data)!
+	read_tar_blocks(all_blocks, reader)!
+}
+
 fn read_tar_blocks(all_blocks []u8, reader Reader) ! {
 	mut untar := Untar{
 		reader: reader

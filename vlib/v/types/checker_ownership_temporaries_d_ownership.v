@@ -890,6 +890,11 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(name string, inde
 }
 
 fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type, template flat.NodeId, depth int) bool {
+	// These pass the address of the bytes to C code that only hashes them.
+	if index == 0 && ((name == 'hash.sum64_string' && typ is String)
+		|| (name == 'hash.sum64' && unalias_type(typ) is Array)) {
+		return tc.ownership_fn_declared_in_stdlib_module(name, 'hash')
+	}
 	if depth > 16 || isnil(tc.ownership) || unalias_type(typ) is Pointer { return false }
 	if typ is String && tc.ownership_independent_builtin_call(name, flat.source_type_string) {
 		return true
@@ -1047,6 +1052,39 @@ fn (tc &TypeChecker) ownership_param_value_has_nothing_to_free(typ Type) bool {
 	}
 }
 
+// ownership_param_local_reference_reads reports `r := &parameter`, when the function only
+// reads `r`. The reference then gets the same check as the parameter itself.
+fn (tc &TypeChecker) ownership_param_local_reference_reads(id flat.NodeId, parameter string, param_type Type, depth int) bool {
+	node := tc.a.node(id)
+	if node.kind != .decl_assign || node.value != '' || node.children_count != 2 { return false }
+	local := tc.a.child_node(node, 0)
+	reference := tc.a.child_node(node, 1)
+	if local.kind != .ident || local.is_mut || local.value in ['', '_', parameter]
+		|| reference.kind != .prefix || reference.op != .amp || reference.children_count != 1
+		|| unalias_type(param_type) !is Struct {
+		return false
+	}
+	target := tc.a.child_node(reference, 0)
+	if target.kind != .ident || target.value != parameter { return false }
+	declaration := tc.diagnostic_enclosing_fn(id)
+	if !tc.valid_node_id(declaration) { return false }
+	return tc.ownership_local_reference_does_not_escape(declaration, id, local.value, param_type, depth)
+}
+
+fn (tc &TypeChecker) ownership_local_reference_does_not_escape(id flat.NodeId, decl flat.NodeId, local string, typ Type, depth int) bool {
+	if id == decl || !tc.ownership_expr_mentions_name(id, local) { return true }
+	node := tc.a.node(id)
+	if node.kind in [.fn_decl, .block, .if_expr] {
+		for i in 0 .. node.children_count {
+			if !tc.ownership_local_reference_does_not_escape(tc.a.child(node, i), decl, local, typ, depth) {
+				return false
+			}
+		}
+		return true
+	}
+	return tc.ownership_param_does_not_escape(id, local, typ, depth)
+}
+
 fn (tc &TypeChecker) ownership_builtin_string_read(id flat.NodeId, parameter string, param_type Type) bool {
 	node := tc.a.node(id)
 	callee := tc.a.child_node(node, 0)
@@ -1061,7 +1099,11 @@ fn (tc &TypeChecker) ownership_builtin_string_read(id flat.NodeId, parameter str
 }
 
 fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter string, param_type Type) ?Type {
-	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	mut node := tc.a.node(tc.ownership_unwrap_expr(id))
+	// `unsafe { p.f }` (needed to read a union field) is the same projection as `p.f`.
+	for node.kind == .block && node.value == 'unsafe' && node.children_count == 1 {
+		node = tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, 0)))
+	}
 	if node.kind == .ident && node.value == parameter { return param_type }
 	// An element of an array of the parameter, such as `p.items[i]`. A range
 	// `p.items[1..]` shares the buffer of the parameter, and a gated index is
@@ -1243,6 +1285,23 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 	return false
 }
 
+// ownership_interp_str_reads_value reports whether an interpolation only reads a value of
+// type `typ`: the value is formatted by its own `str` method, and that method only reads
+// its receiver. A `str` promoted from an embedded struct does not count: the generated
+// `str` of the outer struct formats every field.
+fn (tc &TypeChecker) ownership_interp_str_reads_value(typ Type, depth int) bool {
+	name := resolve_type_name_for_method(&typ)
+	if name == 0 { return false }
+	method := tc.concrete_method_signature_key(name, 'str') or { return false }
+	params := tc.fn_param_types[method] or { return false }
+	if params.len != 1 || params[0] is Pointer
+		|| params[0].source_type_id() != typ.source_type_id()
+		|| (tc.fn_type_modules[method] or { '' }) == 'builtin' {
+		return false
+	}
+	return tc.ownership_parameter_borrow(method, 0, params[0], flat.empty_node, depth + 1)
+}
+
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, depth int) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
@@ -1295,6 +1354,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		return tc.ownership_param_does_not_escape(tc.a.child(node, 0), parameter, param_type,
 			depth)
 	}
+	if tc.ownership_param_local_reference_reads(id, parameter, param_type, depth) {
+		return true
+	}
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt, .sql_expr]
 		|| (node.kind == .prefix && node.op == .amp) {
 		return false
@@ -1313,6 +1375,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			}
 			if typ := tc.ownership_param_projection_type(part, parameter, param_type) {
 				if typ is String { continue }
+				// A value of another type is formatted by its `str` method, which makes a
+				// new string.
+				if tc.ownership_interp_str_reads_value(typ, depth) { continue }
 			}
 			if !tc.ownership_param_does_not_escape(part, parameter, param_type, depth) {
 				return false
@@ -1322,6 +1387,22 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(node, 0)
+		// `p.key.bytestr()` copies the bytes into a new string.
+		if node.children_count == 1 && callee.kind == .selector && callee.value == 'bytestr'
+			&& callee.children_count == 1 {
+			resolved := tc.resolved_call_name(id) or { '' }
+			if resolved in ['array.bytestr', '[]u8.bytestr']
+				&& tc.ownership_fn_declared_in_builtin('[]u8.bytestr') {
+				if typ := tc.ownership_param_projection_type(tc.a.child(callee, 0), parameter,
+					param_type)
+				{
+					clean := unalias_type(typ)
+					if clean is Array && !tc.ownership_type_requires_destruction(clean.elem_type) {
+						return true
+					}
+				}
+			}
+		}
 		// `p.bytes()` copies the bytes of a string into a new array.
 		if node.children_count == 1 && callee.kind == .selector && callee.value == 'bytes'
 			&& callee.children_count == 1 {
@@ -1354,13 +1435,19 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			// parameter has a concrete type. An exact String projection still names
 			// the builtin method below; an identifier can name a shadowing function.
 			mut resolved_name := ''
+			mut builtin_clone := true
 			if resolved := tc.resolved_call_name(id) {
-				if resolved !in ['string.clone', 'array.clone'] { return false }
+				// The `clone` method of a type is checked below as any other method: its
+				// receiver must not escape its body.
+				if resolved !in ['string.clone', 'array.clone'] {
+					builtin_clone = false
+				}
 				resolved_name = resolved
 			} else if callee.kind != .selector {
 				return false
 			}
-			if typ := tc.ownership_param_projection_type(receiver, parameter, param_type) {
+			if !builtin_clone {
+			} else if typ := tc.ownership_param_projection_type(receiver, parameter, param_type) {
 				if typ is String && resolved_name != 'array.clone' {
 					return tc.ownership_fn_declared_in_builtin('string.clone')
 				}
@@ -1583,6 +1670,12 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 		return tc.ownership_temporary_fallback_is_fresh(tc.a.child(node, node.children_count - 1))
 	}
 	if node.kind == .string_literal { return true }
+	// A literal fallback, such as `Column{}` in `(f() or { Column{} }).typ`, is a new
+	// value when nothing in it is shared.
+	if node.kind in [.array_literal, .array_init, .map_init, .struct_init] {
+		return tc.ownership_value_has_independent_storage(id, tc.resolve_type(id).source_type_id(),
+			[]flat.NodeId{}, 0)
+	}
 	return tc.ownership_temporary_call_is_fresh(id, OwnershipTemporaryCallSpec{})
 }
 
