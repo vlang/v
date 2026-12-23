@@ -63,6 +63,26 @@ s := db.schema('users')!
 size := db.db_size()!
 ```
 
+# In-Memory Images
+
+`to_bytes()` serializes the main database to a detached byte image, and
+`connect_from_bytes` reopens such an image (or any other SQLite database file
+image) as a writable in-memory database, with no file involved:
+
+```v
+import db.sqlite
+
+mut db := sqlite.connect(':memory:') or { panic(err) }
+db.exec('create table t (x text)')!
+db.exec("insert into t values ('hi')")!
+bytes := db.to_bytes()!
+mut db2 := sqlite.connect_from_bytes(bytes) or { panic(err) }
+assert db2.q_string('select x from t')! == 'hi'
+```
+
+The image is copied into SQLite-owned memory, freed when the reopened database
+is closed, so the source bytes need not outlive the call.
+
 # Interactive CLI
 
 V includes a built-in SQLite CLI as a replacement for `sqlite3`:

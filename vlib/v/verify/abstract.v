@@ -246,8 +246,8 @@ fn (mut g Generator) check_array_result_sharing(node &flat.Node, argument_ids []
 			}
 			continue
 		}
-		if ((binding.value.typ == .array && binding.value.fixed_length < 0)
-			|| (binding.value.typ == .record && operand != id)) {
+		if (binding.value.typ == .array && binding.value.fixed_length < 0)
+			|| (binding.value.typ == .record && operand != id) {
 			g.share_local(node, root)!
 			// Unseen code that receives the result can write the local through it.
 			g.escaped[root] = true
