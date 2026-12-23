@@ -166,7 +166,7 @@ pub fn (mut d DataChannel) send(data []u8, is_string bool) ! {
 // recv returns the next message, waiting up to timeout.
 //
 // Unread messages take up a receive window that all channels of the connection
-// share, thus, a channel that is never read can stall the others.
+// share, so a channel that is never read can stall the others.
 pub fn (mut d DataChannel) recv(timeout time.Duration) !DataChannelMessage {
 	mut channel := d.channel
 	if channel == unsafe { nil } {
