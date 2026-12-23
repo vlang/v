@@ -377,6 +377,9 @@ mut:
 	// borrowed_branch_depth counts the conditionals being collected whose branches only
 	// borrow names or yield literals (see ownership_conditional_branches_only_borrow).
 	borrowed_branch_depth int
+	// copied_conditional_result is set while collecting a conditional whose result the
+	// caller frees, so a branch that yields a borrowed name gives the result a copy.
+	copied_conditional_result bool
 	// unwrapped_call_id is the call whose `!`/`?`/`or { }` unwrapped success value is being
 	// collected as a local's value, or -1.
 	unwrapped_call_id flat.NodeId = -1
@@ -7098,15 +7101,14 @@ fn (tc &TypeChecker) ownership_autofree_copies_string_parameter(id flat.NodeId, 
 	return tc.ownership_autofree_copies_value_parameter(id, typ)
 }
 
-// ownership_autofree_returns_value_param_copy_in_body is the aggregate counterpart of
+// ownership_autofree_returns_value_param_copy_in_body is the counterpart of
 // ownership_autofree_returns_string_param_copy_in_body for fn literals and lambdas: a
 // literal that returns its by-value parameter also returns storage that its caller (for
 // example `array.map`, which passes borrowed elements) keeps owning, so the returned
 // value needs an independent copy. A named function keeps the caller-side handling of
 // returned parameters, which moves a fresh argument into the result without a copy.
 fn (tc &TypeChecker) ownership_autofree_returns_value_param_copy_in_body(id flat.NodeId, typ Type) bool {
-	if !tc.autofree_mode || unalias_type(typ) is String
-		|| !tc.ownership_type_requires_destruction(typ) {
+	if !tc.autofree_mode || !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
 	if _ := tc.fn_ret_types[tc.ownership.cur_fn] {
@@ -16671,7 +16673,14 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 	mut moved_sources := []OwnershipConditionalMoveSource{}
 	prev_root := tc.ownership_state().conditional_result_root
 	tc.ownership_state().conditional_result_root = cond_id
+	prev_copied := tc.ownership_state().copied_conditional_result
+	// `x := if c { a } else { b }; return x` returns a copy, as `x := a; return x` does.
+	tc.ownership_state().copied_conditional_result = tc.autofree_mode
+		&& !tc.ownership_cur_fn_is_manualfree() && !lhs_name.contains_any('.[')
+		&& tc.ownership_type_requires_destruction(lhs_type)
+		&& tc.ownership_local_is_returned(flat.NodeId(tc.cur_fn_node_id), lhs_name)
 	mut marked := tc.ownership_collect_conditional_result(lhs_name, cond_id, lhs_type, pos, mut moved_sources)
+	tc.ownership_state().copied_conditional_result = prev_copied
 	tc.ownership_state().conditional_result_root = prev_root
 	for move in moved_sources {
 		target_name := lhs_name + move.target_suffix
@@ -16705,6 +16714,7 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 		return false
 	}
 	if tc.autofree_mode && tc.a.nodes[int(if_id)].kind in [.if_expr, .match_stmt]
+		&& !tc.ownership_state().copied_conditional_result
 		&& tc.ownership_conditional_branches_only_borrow(if_id, 0) {
 		// No branch makes the result an owner, so it stays a borrow and a branch that
 		// yields a name the function doesn't own needs no copy.
@@ -16789,6 +16799,54 @@ fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, 
 	}
 
 	return tc.ownership_collect_expr_result(lhs_name, if_id, lhs_type, pos, mut moved_sources)
+}
+
+// ownership_local_is_returned reports whether a `return` in the subtree `id` yields the local
+// `name` itself, directly or from a branch of an `if`, `match` or `or` expression.
+fn (tc &TypeChecker) ownership_local_is_returned(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
+		if (node.kind == .return_stmt && tc.ownership_value_can_be_name(child_id, name, 0))
+			|| tc.ownership_local_is_returned(child_id, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_value_can_be_name reports whether the expression `id` yields the local `name`
+// itself on some path.
+fn (tc &TypeChecker) ownership_value_can_be_name(id flat.NodeId, name string, depth int) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if depth > 32 || !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	match node.kind {
+		.ident {
+			return node.value == name
+		}
+		.block {
+			return tc.ownership_value_can_be_name(tc.branch_tail_expr_id(clean_id), name, depth + 1)
+		}
+		.if_expr, .match_stmt, .or_expr {
+			first := if node.kind == .or_expr { 0 } else { 1 }
+			for i in first .. node.children_count {
+				if tc.ownership_value_can_be_name(tc.branch_tail_expr_id(tc.a.child(node, i)), name,
+					depth + 1) {
+					return true
+				}
+			}
+			return false
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // ownership_conditional_has_uncopied_param_branch reports whether any branch of the `if` or
@@ -19017,8 +19075,17 @@ fn (mut tc TypeChecker) ownership_move_conditional_return_sources(fn_name string
 	}
 	tmp_name := '${fn_name}__return_conditional_${slot_idx}_${int(pos)}'
 	mut moved_sources := []OwnershipConditionalMoveSource{}
-	mut marked := tc.ownership_collect_conditional_result(tmp_name, cond_id, tc.resolve_type(cond_id), pos, mut moved_sources)
 	mut st := tc.ownership_state()
+	// The callers of a function that returns new strings free this result too, so it cannot
+	// be a parameter or another string that the function does not own. A fn literal has no
+	// summary that tells its callers about a returned parameter.
+	prev_copied := st.copied_conditional_result
+	st.copied_conditional_result = tc.autofree_mode && !tc.ownership_cur_fn_is_manualfree()
+		&& tc.ownership_type_is_string(tc.resolve_type(cond_id))
+		&& (slot_idx in (st.ownership_fn_return_slots[fn_name] or { []int{} })
+			|| tc.ownership_fn_literal_node(fn_name) != none)
+	mut marked := tc.ownership_collect_conditional_result(tmp_name, cond_id, tc.resolve_type(cond_id), pos, mut moved_sources)
+	st.copied_conditional_result = prev_copied
 	for move in moved_sources {
 		tc.ownership_reject_global_move(move.source, pos, fn_name, true)
 		if tc.ownership_move_var_result(move.source, fn_name, pos, true, fn_name, false) {
@@ -19175,8 +19242,12 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	}
 	// A local declared outside a loop and assigned in it, as in
 	// `mut s := ''; for { s = f(); arr << s }`, is also read by the next iteration, whose
-	// assignment frees the previous value.
-	decl_frame := tc.ownership_decl_frame_index(name)
+	// assignment frees the previous value. A `for v in m` variable is new in each iteration.
+	decl_frame := if tc.ownership_reads_for_in_variable(clean_id, name) {
+		-1
+	} else {
+		tc.ownership_decl_frame_index(name)
+	}
 	mut owned_outside := false
 	for group in st.branch_groups {
 		if group.base.cur_fn != st.cur_fn {
@@ -19209,10 +19280,44 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	return true
 }
 
+// ownership_reads_for_in_variable reports whether `name`, read by `id`, is a variable that an
+// enclosing `for ... in` declares.
+fn (tc &TypeChecker) ownership_reads_for_in_variable(id flat.NodeId, name string) bool {
+	mut child_id := id
+	for {
+		parent_id := tc.direct_parent_id(child_id)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
+			return false
+		}
+		for i in 0 .. parent.children_count {
+			sibling_id := tc.a.child(parent, i)
+			if sibling_id == child_id {
+				break
+			}
+			if parent.kind == .for_in_stmt && i < 2 && tc.ownership_expr_names_local(sibling_id, name) {
+				return true
+			}
+			if tc.ownership_node_declares_local(tc.a.node(sibling_id), name) {
+				return false
+			}
+		}
+		child_id = parent_id
+	}
+	return false
+}
+
 // ownership_local_is_used_later reports whether the local `name`, read by `id`, is named again
 // by code that can run after that read: by a later node of the scopes up to its declaration, or
-// by an earlier `defer`. An assignment counts, because it may run on only some paths.
+// by an earlier `defer`. An assignment counts, because it may run on only some paths. In a
+// function with a `goto`, any node can run again after the read, including the read itself.
 fn (tc &TypeChecker) ownership_local_is_used_later(id flat.NodeId, name string) bool {
+	if tc.has_goto_nodes && tc.subtree_contains_kind(flat.NodeId(tc.cur_fn_node_id), .goto_stmt) {
+		return true
+	}
 	mut child_id := id
 	for {
 		parent_id := tc.direct_parent_id(child_id)
@@ -22107,6 +22212,19 @@ pub fn (tc &TypeChecker) note_generated_ownership_copy(source flat.NodeId, gener
 	if moves_index_value {
 		cache.generated_ownership_copies.index_move_reads[int(generated)] = true
 	}
+}
+
+// note_generated_borrowed_read makes transform copy the borrowed value that `generated`, a
+// node of a generic instance, reads (see note_generated_ownership_copy).
+pub fn (tc &TypeChecker) note_generated_borrowed_read(generated flat.NodeId) {
+	if isnil(tc.type_cache) {
+		return
+	}
+	mut cache := tc.type_cache
+	if isnil(cache.generated_ownership_copies) {
+		cache.generated_ownership_copies = &GeneratedOwnershipCopies{}
+	}
+	cache.generated_ownership_copies.borrowed_projection_reads[int(generated)] = true
 }
 
 // generated_projection_index_needs_clone covers generic template clones whose map or
