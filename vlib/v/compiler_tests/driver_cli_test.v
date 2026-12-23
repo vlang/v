@@ -85,21 +85,27 @@ fn main() {
 	}
 	assert_driver_n_diagnostics(cmdexec.run(v_bin, args), false)
 
-	assert_driver_n_diagnostics(cmdexec.run(v_bin, ['-n', '-nocolor', '-check', source]), true)
+	check_job := spawn cmdexec.run(v_bin, ['-n', '-nocolor', '-check', source])
 
 	// Reproduce the reported directory build without treating the dot as
 	// an option value, or changing the test process's working directory.
-	directory := cmdexec.run_in(v_bin, ['-n', '-nocolor', '-o', output, '.'], source_dir)
-	assert_driver_n_diagnostics(directory, true)
+	directory_output := os.join_path(root, 'directory_program')
+	directory_job := spawn cmdexec.run_in(v_bin, ['-n', '-nocolor', '-o', directory_output, '.'], source_dir)
 
 	// VFLAGS is merged into the arguments by the `v` launcher (cmd/v `merged_v_args`); the
 	// compiler built from vlib/v/v.v reads only its own arguments.
 	mut environment := os.environ()
 	environment['VFLAGS'] = '-n'
-	assert_driver_n_diagnostics(run_driver_with_environment(@VEXE, args, environment), true)
+	launcher_job := spawn run_driver_with_environment(@VEXE, args, environment)
 
 	// A second -n after the run target belongs to the program, not V.
 	run := cmdexec.run(v_bin, ['-n', '-nocolor', 'run', source, '-n'])
+	checked := check_job.wait()
+	directory := directory_job.wait()
+	launcher := launcher_job.wait()
+	assert_driver_n_diagnostics(checked, true)
+	assert_driver_n_diagnostics(directory, true)
+	assert_driver_n_diagnostics(launcher, true)
 	assert_driver_n_diagnostics(run, true)
 	assert '-n' in run.output.split_into_lines(), run.output
 
