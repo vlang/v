@@ -3080,13 +3080,24 @@ const shape_coverage_programs = {
 	'match_option_arms':  "struct DictHeader {\nmut:\n\tn         int\n\tis_sorted ?bool\n}\n\nstruct DataHeader {\nmut:\n\tn        int\n\tencoding string\n}\n\nstruct DataHeaderV2 {\nmut:\n\tn          int\n\tstatistics ?string\n}\n\nenum PageType {\n\tindex_page\n\tdictionary_page\n\tdata_page\n\tdata_page_v2\n}\n\nstruct PageHeader {\nmut:\n\ttyp  PageType\n\tdict ?DictHeader\n\tdata ?DataHeader\n\tv2   ?DataHeaderV2\n}\n\nfn consume(n int) !int {\n\tif n < 0 {\n\t\treturn error('negative')\n\t}\n\treturn n\n}\n\nfn take(header &PageHeader) ! {\n\tmatch header.typ {\n\t\t.index_page {}\n\t\t.dictionary_page {\n\t\t\thead := header.dict or { return error('no dictionary header') }\n\t\t\tsorted := head.is_sorted or { false }\n\t\t\tif sorted {\n\t\t\t\treturn error('sorted')\n\t\t\t}\n\t\t\tconsume(head.n)!\n\t\t}\n\t\t.data_page {\n\t\t\thead := header.data or { return error('no data header') }\n\t\t\tif head.encoding == '' {\n\t\t\t\treturn error('no encoding')\n\t\t\t}\n\t\t\tconsume(head.n)!\n\t\t}\n\t\t.data_page_v2 {\n\t\t\thead := header.v2 or { return error('no v2 header') }\n\t\t\tstats := head.statistics or { '' }\n\t\t\t_ = stats\n\t\t\tconsume(head.n)!\n\t\t}\n\t}\n}\n\nfn main() {\n\th := PageHeader{\n\t\ttyp:  .data_page\n\t\tdata: DataHeader{\n\t\t\tn:        1\n\t\t\tencoding: 'plain'\n\t\t}\n\t}\n\ttake(&h) or { println(err) }\n\tprintln('ok')\n}\n"
 }
 
+struct ShapeBuildResults {
+	dropped os.Result
+	freed   os.Result
+}
+
 fn test_ownership_and_autofree_build_every_program_shape() {
-	v_bin := ownership_compiler
-	for name, code in shape_coverage_programs {
-		dropped := run_ownership_check(v_bin, 'shape_drop_${name}', code)
-		assert dropped.exit_code == 0, '${name} under -ownership:\n${dropped.output}'
-		freed := run_autofree_check(v_bin, 'shape_free_${name}', code)
-		assert freed.exit_code == 0, '${name} under -autofree:\n${freed.output}'
+	names := shape_coverage_programs.keys()
+	results := parallel.amap(names, fn (name string) ShapeBuildResults {
+		code := shape_coverage_programs[name]
+		return ShapeBuildResults{
+			dropped: run_ownership_check(ownership_compiler, 'shape_drop_${name}', code)
+			freed:   run_autofree_check(ownership_compiler, 'shape_free_${name}', code)
+		}
+	}, workers: 4)
+	for i, result in results {
+		name := names[i]
+		assert result.dropped.exit_code == 0, '${name} under -ownership:\n${result.dropped.output}'
+		assert result.freed.exit_code == 0, '${name} under -autofree:\n${result.freed.output}'
 	}
 }
 
@@ -5633,8 +5644,7 @@ fn main() {
 }
 '
 	}
-	for name, code in cases {
-		result := run_ownership_check(v_bin, name, code)
+	for name, result in run_ownership_cases(v_bin, '', cases) {
 		assert result.exit_code == 0, '${name}: ${result.output}'
 		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
 		assert run.exit_code == 0, '${name}: ${run.output}'
