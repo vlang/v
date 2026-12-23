@@ -16598,10 +16598,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		// Custom destructors retain the old aggregate-replacement behavior: a moved
 		// slot is zeroed, but a user destructor need not accept that empty value.
 		// Builtin-owned fields (string, array, map) release their previous value.
+		// A field of a struct type that declares its own `free` also releases its
+		// previous value, as a local of that type does.
 		// Pointer sums carry an explicit runtime owner flag and release their allocation.
 		autofree_aggregate_lvalue := t.tc.autofree_enabled()
 			&& node.kind in [.selector_assign, .index_assign]
 			&& t.autofree_index_has_custom_drop(lhs_type)
+			&& !(node.kind == .selector_assign && t.autofree_struct_declares_drop(lhs_type))
 			&& !pointer_sum_replacement
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
@@ -16771,6 +16774,18 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 
 // Deferred transform workers can have a read-only ownership snapshot. Inspect
 // the drop methods directly without writing into the checker's per-module cache.
+// autofree_struct_declares_drop reports a struct type (not an option, interface
+// or container) whose own destructor is its only one, such as a struct with a
+// `free` method.
+fn (t &Transformer) autofree_struct_declares_drop(typ types.Type) bool {
+	$if ownership ? {
+		value := types.unalias_type(typ)
+		if value !is types.Struct { return false }
+		return t.tc.ownership_drop_methods_for_type(typ) == [value.source_type_id()]
+	}
+	return false
+}
+
 fn (t &Transformer) autofree_index_has_custom_drop(typ types.Type) bool {
 	$if ownership ? {
 		return t.tc.ownership_drop_methods_for_type(typ).len > 0
