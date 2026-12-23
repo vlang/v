@@ -948,8 +948,10 @@ fn send_client_flight(mut c Conn, flight ClientFlight) ![]u8 {
 		verify_data: verify_data(c.master_secret, c.transcript_hash(), true)
 	}
 	finished_records := c.queue_handshake(finished)!
-	keys := c.record_keys()!
-	c.send_change_cipher_spec(RecordCipher.new(keys.client)!)!
+	if c.master_secret.len > 0 {
+		keys := c.record_keys()!
+		c.send_change_cipher_spec(RecordCipher.new(keys.client)!)!
+	}
 	c.send_records(.handshake, finished_records)!
 	c.send_records(.application_data, ['data'.bytes()])!
 
@@ -1009,6 +1011,8 @@ fn test_server_requires_the_client_certificate_and_its_proof() {
 	certificate := Certificate.generate()!
 	// turning off the fingerprint comparison must not turn off anything else
 	for skip in [false, true] {
+		// A Finished with no ClientKeyExchange in front of it.
+		check_client_flight(ClientFlight{}, certificate, skip, alert_handshake_failure)!
 		check_client_flight(ClientFlight{
 			messages: [.client_key_exchange]
 		}, certificate, skip, alert_handshake_failure)!

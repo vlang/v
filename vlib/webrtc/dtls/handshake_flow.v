@@ -348,6 +348,13 @@ fn (mut c Conn) run_server(deadline time.Time) ! {
 		}
 	}
 
+	// without a certificate and proof of its key, the peer is not authenticated
+	// (RFC 5763 section 5).
+	if c.remote_certificate == none || !c.certificate_verified {
+		return c.reject_handshake(alert_handshake_failure,
+			'the client did not prove possession of a certificate')
+	}
+
 	expected :=
 		verify_data(c.master_secret, transcript_hash_of(c.transcript_at_peer_finished), true)
 	if !constant_time_equal(received.verify_data, expected) {
@@ -356,13 +363,6 @@ fn (mut c Conn) run_server(deadline time.Time) ! {
 			reason: .bad_signature
 			detail: 'the client Finished did not verify'
 		}
-	}
-
-	// without a certificate and proof of its key the peer is
-	// not authenticated (RFC 5763 section 5).
-	if c.remote_certificate == none || !c.certificate_verified {
-		return c.reject_handshake(alert_handshake_failure,
-			'the client did not prove possession of a certificate')
 	}
 
 	// Flight 6: our own ChangeCipherSpec and Finished.
