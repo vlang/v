@@ -75,9 +75,25 @@ fn main() {
 	output := os.join_path(root, 'program')
 	args := ['-nocolor', '-o', output, source]
 
+	error_source := os.join_path(root, 'error.v')
+	os.write_file(error_source, 'fn show(notice_only int) {
+	println(missing_value)
+}
+
+fn main() {
+	show(1)
+}
+')!
+	// A hidden notice must not consume the one diagnostic slot and
+	// prevent the actual error from being printed.
+	error_job := spawn cmdexec.run(v_bin, ['-n', '-nocolor', '-check', '-message-limit', '1',
+		error_source])
+
 	// Populate the cache, hide notices on repeated builds, then show them
 	// again. Suppression must not discard diagnostics from the cache.
-	assert_driver_n_diagnostics(cmdexec.run(v_bin, args), false)
+	initial := cmdexec.run(v_bin, args)
+	failed := error_job.wait()
+	assert_driver_n_diagnostics(initial, false)
 	for _ in 0 .. 2 {
 		mut hidden_args := ['-n']
 		hidden_args << args
@@ -108,19 +124,6 @@ fn main() {
 	assert_driver_n_diagnostics(launcher, true)
 	assert_driver_n_diagnostics(run, true)
 	assert '-n' in run.output.split_into_lines(), run.output
-
-	error_source := os.join_path(root, 'error.v')
-	os.write_file(error_source, 'fn show(notice_only int) {
-	println(missing_value)
-}
-
-fn main() {
-	show(1)
-}
-')!
-	// A hidden notice must not consume the one diagnostic slot and
-	// prevent the actual error from being printed.
-	failed := cmdexec.run(v_bin, ['-n', '-nocolor', '-check', '-message-limit', '1', error_source])
 	assert failed.exit_code != 0, failed.output
 	assert failed.output.contains('error:'), failed.output
 	assert failed.output.contains('missing_value'), failed.output
