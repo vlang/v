@@ -6585,7 +6585,7 @@ fn test_borrowed_drop_operator_operands_are_cloned_or_rejected() {
 	// An overloaded operator lowers to a call whose by-value parameters are
 	// owned and dropped by the callee. A borrowed operand must not be a shallow
 	// copy of live storage.
-	reject := run_ownership_check(v_bin, 'borrowed_drop_operator_reject', '
+	rejection_job := spawn run_ownership_check(v_bin, 'borrowed_drop_operator_reject', '
 struct Resource implements Drop {
 	id  int
 	ptr voidptr
@@ -6617,8 +6617,6 @@ fn main() {
 	println(compare(&a, &b))
 }
 ')
-	assert reject.exit_code != 0
-	assert reject.output.contains('cannot copy borrowed'), reject.output
 
 	// With a compatible clone() each operand owns an independent copy, so the
 	// operator and the original owners each drop their own storage once.
@@ -6677,6 +6675,9 @@ fn main() {
 	println("after")
 }
 ')
+	reject := rejection_job.wait()
+	assert reject.exit_code != 0
+	assert reject.output.contains('cannot copy borrowed'), reject.output
 	assert cloned.exit_code == 0, cloned.output
 	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_drop_operator_clone', 'out')])
 	assert run.exit_code == 0, run.output
@@ -6689,7 +6690,7 @@ fn test_borrowed_drop_string_interp_field_is_cloned_or_rejected() {
 	v_bin := ownership_compiler
 	// Interpolating a borrowed field calls its value-receiver str(), which owns
 	// and drops its parameter.
-	reject := run_ownership_check(v_bin, 'borrowed_drop_interp_reject', '
+	rejection_job := spawn run_ownership_check(v_bin, 'borrowed_drop_interp_reject', '
 struct Resource implements Drop {
 	id  int
 	ptr voidptr
@@ -6718,8 +6719,6 @@ fn main() {
 	println(render(&h))
 }
 ')
-	assert reject.exit_code != 0
-	assert reject.output.contains('cannot copy borrowed'), reject.output
 
 	cloned := run_ownership_check(v_bin, 'borrowed_drop_interp_clone', '
 struct Resource implements Drop {
@@ -6759,6 +6758,9 @@ fn main() {
 	println("after")
 }
 ')
+	reject := rejection_job.wait()
+	assert reject.exit_code != 0
+	assert reject.output.contains('cannot copy borrowed'), reject.output
 	assert cloned.exit_code == 0, cloned.output
 	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_drop_interp_clone', 'out')])
 	assert run.exit_code == 0, run.output
@@ -6771,7 +6773,7 @@ fn test_interface_value_receiver_drop_payload_is_rejected() {
 	v_bin := ownership_compiler
 	// The dispatcher passes a shallow copy of the boxed payload to a by-value
 	// method; with an explicit Drop both the callee and the box destroy it.
-	res := run_ownership_check(v_bin, 'interface_value_receiver_drop', '
+	rejection_job := spawn run_ownership_check(v_bin, 'interface_value_receiver_drop', '
 interface Runner {
 	id() int
 }
@@ -6799,8 +6801,6 @@ fn main() {
 	println("after")
 }
 ')
-	assert res.exit_code != 0
-	assert res.output.contains('declare the method with a reference receiver'), res.output
 
 	// A reference receiver dispatches through the box without copying it.
 	ok := run_ownership_check(v_bin, 'interface_reference_receiver_drop', '
@@ -6831,6 +6831,9 @@ fn main() {
 	println("after")
 }
 ')
+	res := rejection_job.wait()
+	assert res.exit_code != 0
+	assert res.output.contains('declare the method with a reference receiver'), res.output
 	assert ok.exit_code == 0, ok.output
 	run := os.exec([os.join_path(ownership_work_dir, 'interface_reference_receiver_drop', 'out')])
 	assert run.exit_code == 0, run.output
