@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import v.tempname
 import time
@@ -1511,6 +1512,12 @@ struct MoreArchAsmCase {
 	expected    string
 }
 
+struct MoreArchAsmResult {
+	generate      os.Result
+	found         bool
+	extra_operand bool
+}
+
 fn test_inline_asm_c_lowering_more_arches() {
 	cases := [
 		MoreArchAsmCase{'arm32', 'ldr out, [ptr]', 'ldr %[out], [%[ptr]]'},
@@ -1523,7 +1530,7 @@ fn test_inline_asm_c_lowering_more_arches() {
 		MoreArchAsmCase{'loongarch64', 'ld.d out, [ptr]', 'ld.d %[out], %[ptr], 0'},
 		MoreArchAsmCase{'sparc64', 'ldx [ptr], out', 'ldx [%[ptr]], %[out]'},
 	]
-	for i, case in cases {
+	results := parallel.amap(cases, fn (case MoreArchAsmCase) MoreArchAsmResult {
 		source := 'struct Words {
 	first u64
 	second u64
@@ -1541,9 +1548,18 @@ fn main() {
 	_ = out
 }
 '
-		generate, c_source := generate_inline_asm_c_for_arch('more_arches_${i}', source, case.arch)
-		assert generate.exit_code == 0, '${case.arch}: ${generate.output}'
-		assert c_source.contains(case.expected), '${case.arch}: expected ${case.expected}'
-		assert !c_source.contains(case.expected + ','), '${case.arch}: unexpected extra operand'
+		name := 'more_arches_${tempname.unique_token()}'
+		generate, c_source := generate_inline_asm_c_for_arch(name, source, case.arch)
+		return MoreArchAsmResult{
+			generate:      generate
+			found:         c_source.contains(case.expected)
+			extra_operand: c_source.contains(case.expected + ',')
+		}
+	}, workers: 4)
+	for i, result in results {
+		case := cases[i]
+		assert result.generate.exit_code == 0, '${case.arch}: ${result.generate.output}'
+		assert result.found, '${case.arch}: expected ${case.expected}'
+		assert !result.extra_operand, '${case.arch}: unexpected extra operand'
 	}
 }
