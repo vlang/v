@@ -5690,8 +5690,31 @@ fn (r &Res) name() string {
 	return r.s
 }
 '
+	// Start both programs that need linking before the rejection cases.
 	cases := {
-		'interface_loop_view_push':                    r'
+		'interface_loop_view_readonly':                 r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	mut total := 0
+	for v in values {
+		_ = v
+		total += v.name().len
+	}
+	println(total)
+}
+'
+		'interface_loop_view_smartcast_local_readonly': r'
+fn main() {
+	values := [Value(Res{s: "a".repeat(3)})]
+	for v in values {
+		if v is Res {
+			w := Value(v)
+			println(w.name())
+		}
+	}
+}
+'
+		'interface_loop_view_push':                     r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -5701,7 +5724,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_copy_push':               r'
+		'interface_loop_view_copy_push':                r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -5712,7 +5735,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_map_loop_view_push':                r'
+		'interface_map_loop_view_push':                 r'
 fn main() {
 	values := {
 		"k": Value(Res{s: "a".repeat(3)})
@@ -5724,7 +5747,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_smartcast_push':          r'
+		'interface_loop_view_smartcast_push':           r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -5736,7 +5759,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_smartcast_rebox':         r'
+		'interface_loop_view_smartcast_rebox':          r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -5748,7 +5771,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_map_set':                 r'
+		'interface_loop_view_map_set':                  r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut m := map[string]Value{}
@@ -5758,7 +5781,7 @@ fn main() {
 	println(m.len)
 }
 '
-		'interface_loop_view_smartcast_local_rebox':   r'
+		'interface_loop_view_smartcast_local_rebox':    r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -5771,7 +5794,7 @@ fn main() {
 	println(keep.len)
 }
 '
-		'interface_loop_view_smartcast_local_copy':    r'
+		'interface_loop_view_smartcast_local_copy':     r'
 fn run() []Value {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -5789,7 +5812,7 @@ fn main() {
 	println(k[0].name())
 }
 '
-		'interface_loop_view_closure_capture':         r'
+		'interface_loop_view_closure_capture':          r'
 fn pick() fn () string {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut f := fn () string {
@@ -5808,7 +5831,7 @@ fn main() {
 	println(f())
 }
 '
-		'interface_loop_view_closure_capture_local':   r'
+		'interface_loop_view_closure_capture_local':    r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut fs := []fn () string{}
@@ -5820,7 +5843,7 @@ fn main() {
 	println(fs.len)
 }
 '
-		'interface_loop_view_smartcast_local_capture': r'
+		'interface_loop_view_smartcast_local_capture':  r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut fs := []fn () string{}
@@ -5835,7 +5858,7 @@ fn main() {
 	println(fs.len)
 }
 '
-		'interface_loop_view_smartcast_local_map_set': r'
+		'interface_loop_view_smartcast_local_map_set':  r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut m := map[string]Value{}
@@ -5848,22 +5871,14 @@ fn main() {
 	println(m.len)
 }
 '
-	}
-	for name, result in run_ownership_cases(v_bin, prelude, cases) {
-		assert result.exit_code != 0, '${name}: ${result.output}'
-		assert result.output.contains('cannot copy borrowed'), '${name}: ${result.output}'
-	}
-	// A temporary container has no name for its view bindings to borrow from, so
-	// iterating it stays rejected instead of failing later at link time.
-	temporaries := {
-		'interface_loop_view_temp_array': r'
+		'interface_loop_view_temp_array':               r'
 fn main() {
 	for v in [Value(Res{s: "a".repeat(3)})] {
 		println(v.name())
 	}
 }
 '
-		'interface_loop_view_temp_map':   r'
+		'interface_loop_view_temp_map':                 r'
 fn main() {
 	for _, v in {
 		"k": Value(Res{s: "a".repeat(3)})
@@ -5872,30 +5887,7 @@ fn main() {
 	}
 }
 '
-	}
-	for name, result in run_ownership_cases(v_bin, prelude, temporaries) {
-		assert result.exit_code != 0, '${name}: ${result.output}'
-		assert result.output.contains('cannot iterate over ownership-bearing'), '${name}: ${result.output}'
-	}
-	readonly := prelude + r'
-fn main() {
-	values := [Value(Res{s: "a".repeat(3)})]
-	mut total := 0
-	for v in values {
-		_ = v
-		total += v.name().len
-	}
-	println(total)
-}
-'
-	ok := run_ownership_check(v_bin, 'interface_loop_view_readonly', readonly)
-	assert ok.exit_code == 0, ok.output
-	run := os.exec([os.join_path(ownership_work_dir, 'interface_loop_view_readonly', 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '3', run.output
-	// Returning a local copied from a smartcast view escapes the container's storage.
-	returned := run_ownership_check(v_bin, 'interface_loop_view_smartcast_local_return',
-		prelude + r'
+		'interface_loop_view_smartcast_local_return':   r'
 fn run() ?Value {
 	values := [Value(Res{s: "a".repeat(3)})]
 	for v in values {
@@ -5911,29 +5903,30 @@ fn main() {
 	k := run() or { return }
 	println(k.name())
 }
-')
-	assert returned.exit_code != 0, returned.output
-	assert returned.output.contains('values'), returned.output
-	// A local copied from a smartcast view stays a view: reading it is still fine.
-	readonly_local := prelude + r'
-fn main() {
-	values := [Value(Res{s: "a".repeat(3)})]
-	for v in values {
-		if v is Res {
-			w := Value(v)
-			println(w.name())
-		}
-	}
-}
 '
-	ok_local := run_ownership_check(v_bin, 'interface_loop_view_smartcast_local_readonly',
-		readonly_local)
-	assert ok_local.exit_code == 0, ok_local.output
-	run_local := os.exec([
-		os.join_path(ownership_work_dir, 'interface_loop_view_smartcast_local_readonly', 'out'),
-	])
-	assert run_local.exit_code == 0, run_local.output
-	assert run_local.output.trim_space() == 'aaa', run_local.output
+	}
+	for name, result in run_ownership_cases(v_bin, prelude, cases) {
+		// A local copied from a smartcast view can still be read.
+		if name in ['interface_loop_view_readonly', 'interface_loop_view_smartcast_local_readonly'] {
+			assert result.exit_code == 0, '${name}: ${result.output}'
+			run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+			assert run.exit_code == 0, '${name}: ${run.output}'
+			expected := if name == 'interface_loop_view_readonly' { '3' } else { 'aaa' }
+			assert run.output.trim_space() == expected, '${name}: ${run.output}'
+			continue
+		}
+		expected := match name {
+			// A temporary container has no name for its view bindings to borrow from.
+			'interface_loop_view_temp_array', 'interface_loop_view_temp_map' {
+				'cannot iterate over ownership-bearing'
+			}
+			// Returning a local copied from a smartcast view escapes the container's storage.
+			'interface_loop_view_smartcast_local_return' { 'values' }
+			else { 'cannot copy borrowed' }
+		}
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains(expected), '${name}: ${result.output}'
+	}
 }
 
 fn test_interface_deref_argument_cannot_be_retained_by_callee() {
