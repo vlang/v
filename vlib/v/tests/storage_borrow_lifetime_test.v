@@ -125,7 +125,7 @@ fn audit_mutable_store(value int, mut sink AuditSink) &int {
 }
 
 struct AuditCallback {
-	audit_storage fn (&AuditEnvelope) &AuditEnvelope
+	audit_storage fn (&AuditEnvelope) &AuditEnvelope @[required]
 }
 
 fn audit_callback_identity(input &AuditEnvelope) &AuditEnvelope { return input }

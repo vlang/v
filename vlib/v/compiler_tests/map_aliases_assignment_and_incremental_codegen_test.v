@@ -695,19 +695,22 @@ fn main() {
 	println(m['a'].items[0].task.id)
 }
 ")!
-	for mode in ['', '-nocache', '-no-parallel'] {
-		output := os.join_path(root, 'app')
-		mut args := [@VEXE, '-o', output]
-		if mode != '' {
-			args << mode
-		}
-		args << source
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
-		run := os.exec([output])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 't1', run.output
-	}
+	output := os.join_path(root, 'app')
+	uncached_output := os.join_path(root, 'app_uncached')
+	uncached_job := spawn os.exec([@VEXE, '-o', uncached_output, '-nocache', source])
+	normal := os.exec([@VEXE, '-o', output, source])
+	uncached := uncached_job.wait()
+	check_heap_map_assignment(normal, output)
+	check_heap_map_assignment(uncached, uncached_output)
+	serial := os.exec([@VEXE, '-o', output, '-no-parallel', source])
+	check_heap_map_assignment(serial, output)
+}
+
+fn check_heap_map_assignment(result os.Result, output string) {
+	assert result.exit_code == 0, result.output
+	run := os.exec([output])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 't1', run.output
 }
 
 fn test_pointer_map_index_is_preserved_in_multi_return_lvalue() {
@@ -819,7 +822,7 @@ fn main() {
 	assert compact.contains('map__get_or_set(m_ref,'), generated
 	assert compact.contains('.Inner.values'), generated
 	assert compact.contains('map__get_or_set(&nested,'), generated
-	assert !compact.contains('(m_ref)[_str_'), generated
+	assert !compact.contains('(m_ref)[_s'), generated
 }
 
 const fallback_reason = 'external C inputs cannot be assigned to cache units'

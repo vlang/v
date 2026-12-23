@@ -381,7 +381,7 @@ mut:
 }
 
 fn new_stream_socket(socket_path string) !StreamSocket {
-	handle := net.socket_error(C.socket(i32(net.AddrFamily.unix), i32(net.SocketType.tcp), 0))!
+	handle := net.new_socket_handle(.unix, .tcp, 0)!
 	mut s := StreamSocket{
 		handle:      handle
 		socket_path: socket_path

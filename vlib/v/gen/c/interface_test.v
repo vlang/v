@@ -386,6 +386,64 @@ fn test_posix_target_literal_output_has_no_includes() {
 	}
 }
 
+fn test_empty_program_uses_minimal_output_like_a_literal() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('// empty program\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for an empty program')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		if target_os == 'windows' {
+			assert code.contains('int wmain(void) {'), code
+		} else {
+			assert code.contains('int main(void) {'), code
+		}
+		assert code.contains('return 0;'), code
+	}
+}
+
+fn test_empty_infinite_loop_uses_minimal_output() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('fn main() {\n\tfor {}\n}\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for an empty infinite loop')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		assert code.contains('for (;;) {'), code
+		assert !code.contains('return 0;'), code
+	}
+}
+
+fn test_discarded_literal_uses_minimal_output() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('fn main() {\n\t_ := 123\n}\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for a discarded literal')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		assert code.contains('return 0;'), code
+	}
+}
+
+fn test_output_ordered_with_an_infinite_loop_keeps_the_runtime() {
+	target := pref.target_from('linux', 'amd64') or { panic(err) }
+	if _ := literal_output_source_for_target('fn main() {\n\tprintln("before")\n\tfor {}\n}\n',
+		target, 'gcc') {
+		assert false, 'output before an infinite loop must keep the runtime'
+	}
+	if _ := literal_output_source_for_target('fn main() {\n\tfor {}\n\tprintln("after")\n}\n',
+		target, 'gcc') {
+		assert false, 'output after an infinite loop must keep the runtime'
+	}
+	if _ := literal_output_source_for_target('fn main() {\n\tfor {\n\t\tprintln("x")\n\t}\n}\n',
+		target, 'gcc') {
+		assert false, 'a loop with a body is not an empty infinite loop'
+	}
+}
+
 fn test_windows_literal_hello_has_no_headers_or_gc() {
 	code := windows_literal_output_source('fn main() { println("hello world") }') or {
 		panic('Windows ASCII hello must use minimal output')
@@ -1042,7 +1100,6 @@ fn test_string_literal_macros_preserve_c_names() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
 	header := os.join_path(root, 'binding.h')
-	binary := os.join_path(root, 'main')
 	// The function must not expand the helper, and the header's own `_SL` macro
 	// must still be defined after the literal table: without it the call returns 40.
 	os.write_file(header, 'static inline int _SL(void) { return 40; }\n#define _SL() (_SL() + 2)\n')!
@@ -1071,22 +1128,29 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
-	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc', '-o',
-		binary]
+	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc']
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// Keep the inferred define order to share the module cache.
 			compiler_flags << '-glibc'
 		}
 	}
-	for mode in modes {
-		mut flags := [...compiler_flags, ...mode]
+	mut jobs := []thread os.Result{}
+	mut binaries := []string{}
+	for i, mode in modes {
+		binary := os.join_path(root, 'main_${i}')
+		binaries << binary
+		mut flags := [...compiler_flags, '-o', binary, ...mode]
 		$if linux {
 			if '-nocache' in mode && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
 				flags << ['-d', 'no_segfault_handler']
 			}
 		}
-		compiled := cmdexec.run(@VEXE, [...flags, source])
+		jobs << spawn cmdexec.run(@VEXE, [...flags, source])
+	}
+	builds := jobs.wait()
+	for i, compiled in builds {
+		mode := modes[i]
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		if '-parallel-cc' in mode {
 			// Opaque header ownership requires the single-unit fallback.
@@ -1094,7 +1158,7 @@ fn main() {
 			assert !compiled.output.contains('unit_0.c'), compiled.output
 			assert !compiled.output.contains('unit_1.c'), compiled.output
 		}
-		run := cmdexec.run(binary, [])
+		run := cmdexec.run(binaries[i], [])
 		assert run.exit_code == 0, run.output
 		assert run.output == 'member 8, 11\nbinding: 42\n', run.output
 	}
@@ -1244,15 +1308,16 @@ fn main() {
 }
 ")!
 	c_file := os.join_path(dir, 'windows.c')
-	generated := cmdexec.run(@VEXE, ['-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
+	generation := spawn cmdexec.run(@VEXE, ['-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
 		'-o', c_file, source])
+	binary := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
+	compiled := cmdexec.run(@VEXE, ['-no-retry-compilation', '-nocache', '-gc', 'none', '-cc',
+		@CCOMPILER, '-o', binary, source])
+	generated := generation.wait()
 	assert generated.exit_code == 0, generated.output
 	c_source := os.read_file(c_file)!
 	assert validate.utf8_string(c_source)
 	assert c_source.contains('\\3777')
-	binary := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
-	compiled := cmdexec.run(@VEXE, ['-no-retry-compilation', '-nocache', '-gc', 'none', '-cc',
-		@CCOMPILER, '-o', binary, source])
 	assert compiled.exit_code == 0, compiled.output
 	ran := cmdexec.run(binary, [])
 	assert ran.exit_code == 0, ran.output

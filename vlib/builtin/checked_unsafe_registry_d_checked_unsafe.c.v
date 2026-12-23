@@ -212,9 +212,9 @@ fn cu_check_access(ptr voidptr, size int, write bool) {
 		return
 	}
 	addr := unsafe { u64(ptr) }
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	r := cu_registry_find(addr)
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 	if r.kind == .none {
 		// Stack, C memory or an untracked allocation: V knows no bounds here.
 		return
@@ -241,6 +241,44 @@ pub fn cu_check_write(ptr voidptr, size int) {
 	cu_check_access(ptr, size, true)
 }
 
+// cu_checked_offset validates that `size` bytes at `base + offset` lie inside
+// the live tracked allocation that contains `base`, and returns that address.
+// The check is anchored at `base`, so an offset that walks out of one object
+// into another is rejected even when the final address is itself in a live
+// range. Untracked bases (stack, C memory, string literals) are accepted
+// unchanged.
+@[inline; markused]
+pub fn cu_checked_offset(base voidptr, offset u64, size u64, is_write bool) voidptr {
+	addr := unsafe { u64(base) }
+	if addr == 0 {
+		cu_panic('null pointer access')
+	}
+	cu_lock()
+	mut r := cu_registry_find(addr)
+	if r.kind == .none && addr > 0 {
+		// A one-past-the-end base still belongs to the range that ends there.
+		boundary := cu_registry_find(addr - 1)
+		if boundary.kind != .none && boundary.upper == addr {
+			r = boundary
+		}
+	}
+	cu_unlock()
+	end := addr + offset
+	if end < addr {
+		cu_panic('pointer index overflow')
+	}
+	if r.kind == .none {
+		return unsafe { voidptr(end) }
+	}
+	if r.kind == .freed {
+		cu_panic('use of freed memory')
+	}
+	if end < r.lower || end > r.upper || size > r.upper - end {
+		cu_panic(if is_write { 'out of bounds memory write' } else { 'out of bounds memory read' })
+	}
+	return unsafe { voidptr(end) }
+}
+
 // cu_checked_index validates `index` for a pointer access `ptr[index]` and
 // returns it unchanged, so it can be used as the subscript of an lvalue access
 // without breaking assignability. Bounds are checked against the allocation
@@ -253,7 +291,7 @@ pub fn cu_checked_index(ptr voidptr, index i64, elem_size i64) i64 {
 		return index
 	}
 	addr := unsafe { u64(ptr) }
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	mut r := cu_registry_find(addr)
 	if r.kind == .none && addr > 0 {
 		// A one-past-the-end base still belongs to the range that ends there.
@@ -262,7 +300,7 @@ pub fn cu_checked_index(ptr voidptr, index i64, elem_size i64) i64 {
 			r = boundary
 		}
 	}
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 	if r.kind == .none {
 		// Stack, C memory or an untracked allocation: V knows no bounds here.
 		return index
