@@ -380,6 +380,20 @@ fn test_hidden_template_import_is_recognized() {
 	assert !user_import.is_hidden_template_import()
 }
 
+fn test_template_header_simple_text_comment_does_not_hide_misplaced_params() {
+	root := tmpl_header_test_root('txt_comment_params')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	path := os.join_path(root, 'page.txt')
+	os.write_file(path, '<!-- literal\n@params x string\n<p>@{x}</p>\n')!
+	header, diagnostics := parse_template_header(path)
+	assert header.params.text == ''
+	assert diagnostics.len == 1
+	assert diagnostics[0].kind == .params_misplaced
+	assert diagnostics[0].line == 2
+}
+
 fn test_template_header_comment_script_does_not_hide_misplaced_import() {
 	root := tmpl_header_test_root('header_script_comment')
 	defer {

@@ -75,14 +75,19 @@ fn html_template_path_candidates(base_dir string, path string) []string {
 	return candidates
 }
 
-// html_template_missing_extension reports whether `path` only failed to resolve because it
-// omits the extension, i.e. `${path}.html` does exist next to it. Used to turn a plain
-// "not found" into an actionable hint.
-fn html_template_missing_extension(base_dir string, path string) bool {
+// html_template_missing_extension returns the extension (`.html` or `.htm`) that makes
+// `path` resolve when it omits one. Used to turn a plain "not found" into an actionable
+// hint.
+fn html_template_missing_extension(base_dir string, path string) string {
 	if os.file_ext(path).len > 0 {
-		return false
+		return ''
 	}
-	return resolve_html_template_path_in(base_dir, path + '.html') != none
+	for ext in ['.html', '.htm'] {
+		if resolve_html_template_path_in(base_dir, path + ext) != none {
+			return ext
+		}
+	}
+	return ''
 }
 
 // next_html_template_call skips escaped sigils and `@{...}` expressions in template text.
@@ -115,20 +120,87 @@ fn next_html_template_call(line string, start int) ?int {
 // emits the partial's function, while remapping a generated line only needs the same text
 // and must stay silent (a second report would duplicate every diagnostic, and a second
 // emission would duplicate the function).
+struct HtmlTemplateExpansionSpan {
+	expanded_start int
+	expanded_end   int
+	original_start int
+	original_end   int
+}
+
+struct HtmlTemplateExpansion {
+	text  string
+	spans []HtmlTemplateExpansionSpan
+}
+
+// map_html_expansion_span translates a span in the expanded template text back to the
+// original template text. Unchanged chunks map byte-for-byte; an `@include` replacement
+// maps to the original call range.
+fn map_html_expansion_span(spans []HtmlTemplateExpansionSpan, start int, end int) (int, int) {
+	for span in spans {
+		if start >= span.expanded_start && start < span.expanded_end {
+			if span.expanded_end - span.expanded_start == span.original_end - span.original_start {
+				delta := start - span.expanded_start
+				mut mapped_end := end - span.expanded_start
+				if mapped_end < 0 {
+					mapped_end = 0
+				}
+				max_end := span.original_end - span.original_start
+				if mapped_end > max_end {
+					mapped_end = max_end
+				}
+				return span.original_start + delta, span.original_start + mapped_end
+			}
+			return span.original_start, span.original_end
+		}
+	}
+	return start, end
+}
+
 fn (mut p Parser) expand_html_template_calls_offset(line string, source_file string, line_no int, report bool, base_offset int) string {
+	return p.expand_html_template_calls_mapped(line, source_file, line_no, report, base_offset).text
+}
+
+fn (mut p Parser) expand_html_template_calls_mapped(line string, source_file string, line_no int, report bool, base_offset int) HtmlTemplateExpansion {
 	if !line.contains('@include(') {
-		return line
+		return HtmlTemplateExpansion{
+			text:  line
+			spans: [HtmlTemplateExpansionSpan{
+				expanded_start: 0
+				expanded_end:   line.len
+				original_start: 0
+				original_end:   line.len
+			}]
+		}
 	}
 	root := os.real_path(source_file)
 	base_dir := os.dir(root)
 	mut out := strings.new_builder(line.len + 32)
+	mut spans := []HtmlTemplateExpansionSpan{}
 	mut i := 0
 	for {
 		pos := next_html_template_call(line, i) or {
-			out.write_string(line[i..])
+			if i < line.len {
+				start := out.len
+				out.write_string(line[i..])
+				spans << HtmlTemplateExpansionSpan{
+					expanded_start: start
+					expanded_end:   out.len
+					original_start: i
+					original_end:   line.len
+				}
+			}
 			break
 		}
-		out.write_string(line[i..pos])
+		if pos > i {
+			start := out.len
+			out.write_string(line[i..pos])
+			spans << HtmlTemplateExpansionSpan{
+				expanded_start: start
+				expanded_end:   out.len
+				original_start: i
+				original_end:   pos
+			}
+		}
 		open := pos + '@include'.len
 		close := find_tmpl_balanced_end(line, open, `(`, `)`)
 		if close < 0 {
@@ -141,7 +213,14 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 					message: "`@include` requires a call, e.g. `@include('path', args)`"
 				}
 			}
+			start := out.len
 			out.write_string(line[pos..])
+			spans << HtmlTemplateExpansionSpan{
+				expanded_start: start
+				expanded_end:   out.len
+				original_start: pos
+				original_end:   line.len
+			}
 			break
 		}
 		call_args := line[open + 1..close - 1]
@@ -156,7 +235,14 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 					message: "`@include` requires a template path, e.g. `@include('path', args)`"
 				}
 			}
+			start := out.len
 			out.write_string(line[pos..close])
+			spans << HtmlTemplateExpansionSpan{
+				expanded_start: start
+				expanded_end:   out.len
+				original_start: pos
+				original_end:   close
+			}
 			i = close
 			continue
 		}
@@ -172,7 +258,14 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 					message: "`@include` template path must be a string literal, e.g. `@include('path', args)`"
 				}
 			}
+			start := out.len
 			out.write_string(line[pos..close])
+			spans << HtmlTemplateExpansionSpan{
+				expanded_start: start
+				expanded_end:   out.len
+				original_start: pos
+				original_end:   close
+			}
 			i = close
 			continue
 		}
@@ -182,8 +275,9 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 		if resolved.len == 0 {
 			if report {
 				mut message := '`@include` template "${path}" not found'
-				if html_template_missing_extension(base_dir, path) {
-					message += '; the path must include the file extension, did you mean "${path}.html"?'
+				ext := html_template_missing_extension(base_dir, path)
+				if ext.len > 0 {
+					message += '; the path must include the file extension, did you mean "${path}${ext}"?'
 				}
 				p.pending_template_diagnostics << TemplateDiagnostic{
 					path:    source_file
@@ -236,14 +330,31 @@ fn (mut p Parser) expand_html_template_calls_offset(line string, source_file str
 			}
 		}
 		if fn_name.len == 0 {
+			start := out.len
 			out.write_string(line[pos..close])
+			spans << HtmlTemplateExpansionSpan{
+				expanded_start: start
+				expanded_end:   out.len
+				original_start: pos
+				original_end:   close
+			}
 			i = close
 			continue
 		}
+		start := out.len
 		out.write_string('@{${fn_name}(${args})}')
+		spans << HtmlTemplateExpansionSpan{
+			expanded_start: start
+			expanded_end:   out.len
+			original_start: pos + 1
+			original_end:   close
+		}
 		i = close
 	}
-	return out.str()
+	return HtmlTemplateExpansion{
+		text:  out.str()
+		spans: spans
+	}
 }
 
 // html_template_directives are the `@name` spellings that are directives in `$html`.
@@ -376,9 +487,14 @@ fn html_interpolation_issues_in(text string, offset int, mut issues []HtmlInterp
 				i = end
 				continue
 			}
-			if ident in ['import', 'params'] {
-				i = text.len
-				continue
+			if at_boundary && (ident == 'import' || ident == 'params')
+				&& text[..i].trim_space().len == 0 {
+				rest := text[i..]
+				if (ident == 'import' && is_template_import_line(rest))
+					|| (ident == 'params' && is_template_params_line(rest)) {
+					i = text.len
+					continue
+				}
 			}
 			if ident !in html_template_directives {
 				if at_boundary {
@@ -660,19 +776,19 @@ fn parse_template_header_lines(path string, lines []string) (TemplateHeader, []T
 // template content when computing opaque ranges. Without it a `<script>` inside an
 // `@import` trailing comment or a `//` header comment would switch the whole body to
 // raw-text mode for the misplaced-directive checks.
-fn header_skip_lines_for_content_plans(lines []string) map[int]bool {
+fn header_skip_lines_for_content_plans(lines []string, simple_text bool) map[int]bool {
 	mut skip := map[int]bool{}
 	mut in_comment := false
 	for line_index, line in lines {
 		trimmed := line.trim_space()
-		if in_comment {
+		if !simple_text && in_comment {
 			skip[line_index + 1] = true
 			if trimmed.contains('-->') {
 				in_comment = false
 			}
 			continue
 		}
-		if trimmed.starts_with('<!--') {
+		if !simple_text && trimmed.starts_with('<!--') {
 			skip[line_index + 1] = true
 			if !trimmed.contains('-->') {
 				in_comment = true
@@ -711,13 +827,13 @@ fn parse_template_header_lines_with_probe(path string, lines []string, mut probe
 	mut seen_imports := map[string]bool{}
 	for line_index, line in lines {
 		trimmed := line.trim_space()
-		if in_comment {
+		if !simple_text && in_comment {
 			if trimmed.contains('-->') {
 				in_comment = false
 			}
 			continue
 		}
-		if trimmed.starts_with('<!--') {
+		if !simple_text && trimmed.starts_with('<!--') {
 			if !trimmed.contains('-->') {
 				in_comment = true
 			}
@@ -732,7 +848,7 @@ fn parse_template_header_lines_with_probe(path string, lines []string, mut probe
 		if !in_header && (is_misplaced_import || is_misplaced_params) {
 			if !content_plans_ready {
 				content_plans = parse_typed_html_lines(path, lines,
-					header_skip_lines_for_content_plans(lines), simple_text).lines
+					header_skip_lines_for_content_plans(lines, simple_text), simple_text).lines
 				content_plans_ready = true
 			}
 			if line_index < content_plans.len

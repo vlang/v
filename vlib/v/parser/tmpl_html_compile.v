@@ -34,10 +34,103 @@ fn (mut p Parser) report_typed_html_text_diagnostics(path string, line int, text
 	}
 }
 
+// render_html_text renders one `$html` text slice, expanding `@include(...)` calls.
+fn (mut p Parser) render_html_text(text string, source_file string, line_no int, helper string, simple_text bool, report bool, base_offset int) string {
+	mut spans := []TemplateInterpolationSpan{}
+	return p.render_html_text_impl(text, source_file, line_no, helper, simple_text, report,
+		base_offset, false, mut spans)
+}
+
+// render_html_text_with_spans renders one `$html` text slice, expanding `@include(...)`
+// calls and recording each generated interpolation span in `spans`.
+fn (mut p Parser) render_html_text_with_spans(text string, source_file string, line_no int, helper string, simple_text bool, report bool, base_offset int, mut spans []TemplateInterpolationSpan) string {
+	return p.render_html_text_impl(text, source_file, line_no, helper, simple_text, report,
+		base_offset, true, mut spans)
+}
+
+fn (mut p Parser) render_html_text_impl(text string, source_file string, line_no int, helper string, simple_text bool, report bool, base_offset int, collect_spans bool, mut spans []TemplateInterpolationSpan) string {
+	if report {
+		p.report_typed_html_text_diagnostics(source_file, line_no, text, base_offset, simple_text)
+	}
+	expanded := p.expand_html_template_calls_mapped(text, source_file, line_no, report, base_offset)
+	if !collect_spans {
+		return tmpl_line_content(expanded.text, .html, helper)
+	}
+	mut expanded_spans := []TemplateInterpolationSpan{}
+	rendered := tmpl_html_line_content_with_spans(expanded.text, helper, 0, mut expanded_spans)
+	for span in expanded_spans {
+		original_start, original_end := map_html_expansion_span(expanded.spans, span.template_start,
+			span.template_end)
+		spans << TemplateInterpolationSpan{
+			generated_start: span.generated_start
+			generated_end:   span.generated_end
+			template_start:  base_offset + original_start
+			template_end:    base_offset + original_end
+		}
+	}
+	return rendered
+}
+
+// render_typed_html_segments_with_spans renders one `$html` line plan and records the
+// generated interpolation spans relative to the returned string.
+fn (mut p Parser) render_typed_html_segments_with_spans(plan TypedHtmlLinePlan, helper string, simple_text bool, report bool, mut spans []TemplateInterpolationSpan) string {
+	return p.render_typed_html_segments_impl(plan, helper, simple_text, report, true, mut spans)
+}
+
+fn (mut p Parser) render_typed_html_segments_impl(plan TypedHtmlLinePlan, helper string, simple_text bool, report bool, collect_spans bool, mut spans []TemplateInterpolationSpan) string {
+	mut out := strings.new_builder(plan.text.len + 16)
+	for seg in plan.segments {
+		text := plan.text[seg.start..seg.end]
+		match seg.kind {
+			.comment {
+				out.write_string(escape_tmpl_comment_line(text, .html))
+			}
+			.raw {
+				if !collect_spans {
+					out.write_string(tmpl_line_content(text, .html, helper))
+					continue
+				}
+				base := out.len
+				mut seg_spans := []TemplateInterpolationSpan{}
+				rendered := tmpl_html_line_content_with_spans(text, helper, seg.start, mut seg_spans)
+				for span in seg_spans {
+					spans << TemplateInterpolationSpan{
+						generated_start: base + span.generated_start
+						generated_end:   base + span.generated_end
+						template_start:  span.template_start
+						template_end:    span.template_end
+					}
+				}
+				out.write_string(rendered)
+			}
+			.text {
+				base := out.len
+				mut seg_spans := []TemplateInterpolationSpan{}
+				rendered := p.render_html_text_impl(text, plan.path, plan.line, helper,
+					simple_text, report, seg.start, collect_spans, mut seg_spans)
+				for span in seg_spans {
+					spans << TemplateInterpolationSpan{
+						generated_start: base + span.generated_start
+						generated_end:   base + span.generated_end
+						template_start:  span.template_start
+						template_end:    span.template_end
+					}
+				}
+				out.write_string(rendered)
+			}
+		}
+	}
+	return out.str()
+}
+
 // render_typed_html_segments renders the segments of one line plan, concatenating them
 // into one V string chunk. Text segments expand `@include(...)`; raw segments keep it
 // literal; comment segments are escaped without interpolation.
 fn (mut p Parser) render_typed_html_segments(plan TypedHtmlLinePlan, mode TmplMode, helper string, simple_text bool, report bool) string {
+	if mode == .html {
+		mut spans := []TemplateInterpolationSpan{}
+		return p.render_typed_html_segments_impl(plan, helper, simple_text, report, false, mut spans)
+	}
 	mut out := strings.new_builder(plan.text.len + 16)
 	for seg in plan.segments {
 		text := plan.text[seg.start..seg.end]
@@ -69,6 +162,10 @@ fn (mut p Parser) render_typed_html_inline_body(plan TypedHtmlLinePlan, body str
 	mut offset := plan.directive.inline_body_pos
 	if offset < 0 {
 		offset = 0
+	}
+	if mode == .html {
+		return p.render_html_text(body, plan.path, plan.line, helper, simple_text, true,
+			offset)
 	}
 	p.report_typed_html_text_diagnostics(plan.path, plan.line, body, offset, simple_text)
 	expanded := p.expand_html_template_calls_offset(body, plan.path, plan.line, true, offset)

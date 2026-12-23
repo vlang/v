@@ -1,0 +1,5 @@
+import x.templating.html
+
+fn main() {
+	println($html('tmpl_html_comment_include_pos_err.html'))
+}

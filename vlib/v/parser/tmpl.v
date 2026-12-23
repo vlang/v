@@ -473,13 +473,24 @@ fn tmpl_write_escaped_interpolation(mut sb strings.Builder, content string, help
 // `@{expr}` is routed through `helper` and `${...}`/`$` are literal text. `.text` mode
 // leaves both raw.
 fn tmpl_line_content(line string, mode TmplMode, helper string) string {
+	mut spans := []TemplateInterpolationSpan{}
+	return tmpl_line_content_with_spans(line, mode, helper, 0, false, mut spans)
+}
+
+// tmpl_html_line_content_with_spans renders `$html` template text and records the span
+// of each generated interpolation in `spans`.
+fn tmpl_html_line_content_with_spans(line string, helper string, base_offset int, mut spans []TemplateInterpolationSpan) string {
+	return tmpl_line_content_with_spans(line, .html, helper, base_offset, true, mut spans)
+}
+
+fn tmpl_line_content_with_spans(line string, mode TmplMode, helper string, base_offset int, collect_spans bool, mut spans []TemplateInterpolationSpan) string {
 	mut rewritten_line := line
 	if mode != .html {
 		// `$html` has no veb `@expr(...)` interpolation syntax: leave `@` text as
 		// written. `@include(...)` calls are expanded before line content rendering.
 		rewritten_line = rewrite_complex_template_at_expressions(rewritten_line)
+		rewritten_line = escape_bare_tmpl_dollar_interpolations(rewritten_line)
 	}
-	rewritten_line = escape_bare_tmpl_dollar_interpolations(rewritten_line)
 	mut sb := strings.new_builder(rewritten_line.len + 16)
 	mut i := 0
 	for i < rewritten_line.len {
@@ -491,8 +502,30 @@ fn tmpl_line_content(line string, mode TmplMode, helper string) string {
 			if expr_end != -1 {
 				if mode == .html {
 					if ch == `@` {
+						generated_start := sb.len
 						tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1],
 							helper)
+						generated_end := sb.len
+						if collect_spans {
+							mut template_start := i + 2
+							mut template_end := expr_end - 1
+							for template_start < template_end
+								&& rewritten_line[template_start].is_space() {
+								template_start++
+							}
+							for template_end > template_start
+								&& rewritten_line[template_end - 1].is_space() {
+								template_end--
+							}
+							if template_start < template_end {
+								spans << TemplateInterpolationSpan{
+									generated_start: generated_start
+									generated_end:   generated_end
+									template_start:  base_offset + template_start
+									template_end:    base_offset + template_end
+								}
+							}
+						}
 						i = expr_end
 						continue
 					}
@@ -667,6 +700,7 @@ struct TemplateControlSourceMap {
 	inline_mode      string
 	column_delta     int
 	directive_offset int
+	inline_body_pos  int
 	has_inline_body  bool
 }
 
@@ -805,6 +839,7 @@ fn template_control_source_map(line string, mode TmplMode, helper string) ?Templ
 			}
 			column_delta:     pos + 1
 			directive_offset: pos
+			inline_body_pos:  control.inline_body_pos
 			has_inline_body:  control.has_inline_body
 		}
 	}
@@ -825,6 +860,7 @@ fn template_control_source_map(line string, mode TmplMode, helper string) ?Templ
 			}
 			column_delta:     pos + 1
 			directive_offset: pos
+			inline_body_pos:  control.inline_body_pos
 			has_inline_body:  control.has_inline_body
 		}
 	}
@@ -845,6 +881,7 @@ fn template_control_source_map(line string, mode TmplMode, helper string) ?Templ
 			}
 			column_delta:     pos - 1
 			directive_offset: pos
+			inline_body_pos:  control.inline_body_pos
 			has_inline_body:  control.has_inline_body
 		}
 	}
@@ -863,6 +900,25 @@ struct TemplateSourceLine {
 	line int
 mut:
 	state TmplState
+}
+
+// TemplateInterpolationSpan maps a generated V interpolation in a rendered template line
+// back to the expression range in the template source line.
+struct TemplateInterpolationSpan {
+	generated_start int
+	generated_end   int
+	template_start  int
+	template_end    int
+}
+
+struct TemplateLineMapping {
+	is_control                bool
+	control_column_delta      int
+	interpolation_skip_offset int
+	spans                     []TemplateInterpolationSpan
+	span_generated_offset     int
+	template_offset           int
+	use_explicit_spans        bool
 }
 
 // TemplateRequest records a typed template needed by a parsed file. Requests are merged
@@ -1476,8 +1532,11 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 			.html { 'HTML template "${arg}" not found' }
 			.text { 'template file "${arg}" not found' }
 		}
-		if mode == .html && html_template_missing_extension(base_dir, arg) {
-			message += '; the path must include the file extension, did you mean "${arg}.html"?'
+		if mode == .html {
+			ext := html_template_missing_extension(base_dir, arg)
+			if ext.len > 0 {
+				message += '; the path must include the file extension, did you mean "${arg}${ext}"?'
+			}
 		}
 		if had_arg && arg_pos.end >= arg_pos.offset {
 			p.record_diagnostic_span(message, arg_pos.offset, arg_pos.end)
@@ -1867,12 +1926,18 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	mut control_map := []bool{len: generated_lines.len}
 	mut control_column_delta := []int{len: generated_lines.len}
 	mut interpolation_skip_offset := []int{len: generated_lines.len, init: -1}
+	mut line_spans := [][]TemplateInterpolationSpan{len: generated_lines.len}
+	mut line_span_offset := []int{len: generated_lines.len}
+	mut line_template_offset := []int{len: generated_lines.len}
+	mut line_use_spans := []bool{len: generated_lines.len}
 	// Each template line is rendered once. The search below compares a template
 	// line with every generated line until one matches, and rendering it again
 	// for each comparison made remapping quadratic in the template's length.
 	context_name := p.veb_context_name()
 	mut rendered_plain := []string{cap: source_lines.len}
 	mut rendered_mode := []string{cap: source_lines.len}
+	mut rendered_spans := [][]TemplateInterpolationSpan{cap: source_lines.len}
+	mut inline_spans := [][]TemplateInterpolationSpan{cap: source_lines.len}
 	mut controls := []TemplateControlSourceMap{cap: source_lines.len}
 	mut has_control := []bool{cap: source_lines.len}
 	if mode == .html {
@@ -1894,17 +1959,24 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			if plan.kind == .content {
 				rendered_plain << p.render_typed_html_segments(plan, .text, '', simple_text,
 					false)
-				rendered_mode << p.render_typed_html_segments(plan, mode, helper, simple_text,
-					false)
+				mut content_spans := []TemplateInterpolationSpan{}
+				rendered_mode << p.render_typed_html_segments_with_spans(plan, helper, simple_text,
+					false, mut content_spans)
+				rendered_spans << content_spans
+				inline_spans << []TemplateInterpolationSpan{}
 				controls << TemplateControlSourceMap{}
 				has_control << false
 				continue
 			}
 			prefix_plain := p.render_typed_html_segments(plan, .text, '', simple_text, false)
-			prefix_mode := p.render_typed_html_segments(plan, mode, helper, simple_text, false)
+			mut prefix_spans := []TemplateInterpolationSpan{}
+			prefix_mode := p.render_typed_html_segments_with_spans(plan, helper, simple_text,
+				false, mut prefix_spans)
 			rendered_plain << prefix_plain
 			rendered_mode << prefix_mode
+			rendered_spans << prefix_spans
 			d := plan.directive
+			mut in_spans := []TemplateInterpolationSpan{}
 			if plan.kind == .directive && d.kind in [.if_, .for_, .else_] {
 				mut inline_plain := ''
 				mut inline_mode := ''
@@ -1913,7 +1985,8 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 					expanded := p.expand_html_template_calls_offset(d.inline_body, source_line.path,
 						source_line.line, false, offset)
 					inline_plain = tmpl_line_content(expanded, .text, '')
-					inline_mode = tmpl_line_content(expanded, mode, helper)
+					inline_mode = p.render_html_text_with_spans(d.inline_body, source_line.path,
+						source_line.line, helper, simple_text, false, offset, mut in_spans)
 				}
 				generated := match d.kind {
 					.if_ { 'if ${d.header} {' }
@@ -1927,6 +2000,7 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 					inline_mode:      inline_mode
 					column_delta:     column_delta
 					directive_offset: d.start
+					inline_body_pos:  d.inline_body_pos
 					has_inline_body:  d.has_inline_body
 				}
 				has_control << true
@@ -1940,12 +2014,15 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 				controls << TemplateControlSourceMap{}
 				has_control << false
 			}
+			inline_spans << in_spans
 		}
 	} else {
 		for source_line in source_lines {
 			expanded_template_line := expand_veb_tr_shorthand(source_line.text, context_name)
 			rendered_plain << tmpl_line_content(expanded_template_line, .text, '')
 			rendered_mode << tmpl_line_content(expanded_template_line, mode, helper)
+			rendered_spans << []TemplateInterpolationSpan{}
+			inline_spans << []TemplateInterpolationSpan{}
 			if control := template_control_source_map(source_line.text, mode, helper) {
 				controls << control
 				has_control << true
@@ -1967,6 +2044,9 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			mut column_delta := 0
 			mut directive_offset := -1
 			mut control_has_inline_body := false
+			mut matched_inline_plain := ''
+			mut matched_inline_mode := ''
+			mut matched_inline_template_offset := 0
 			if has_control[template_index] {
 				control := controls[template_index]
 				matches_control = generated_line.trim_space() == control.generated
@@ -1977,6 +2057,13 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 				column_delta = control.column_delta
 				directive_offset = control.directive_offset
 				control_has_inline_body = control.has_inline_body
+				matched_inline_plain = control.inline_plain
+				matched_inline_mode = control.inline_mode
+				matched_inline_template_offset = if control.inline_body_pos >= 0 {
+					control.inline_body_pos
+				} else {
+					0
+				}
 			}
 			if matches_content || matches_control || matches_inline_body {
 				source_line_map[generated_index] = template_index
@@ -1985,6 +2072,50 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 				control_column_delta[generated_index] = column_delta
 				if matches_inline_body {
 					interpolation_skip_offset[generated_index] = directive_offset
+				}
+				if mode == .html {
+					mut selected_spans := []TemplateInterpolationSpan{}
+					mut selected_offset := 0
+					mut selected_template_offset := 0
+					mut selected := false
+					if matches_inline_body {
+						if matched_inline_mode.len > 0 {
+							if idx := generated_line.index(matched_inline_mode) {
+								selected_spans = inline_spans[template_index]
+								selected_offset = idx
+								selected_template_offset = matched_inline_template_offset
+								selected = true
+							}
+						}
+						if !selected && matched_inline_plain.len > 0 {
+							if idx := generated_line.index(matched_inline_plain) {
+								selected_spans = inline_spans[template_index]
+								selected_offset = idx
+								selected_template_offset = matched_inline_template_offset
+								selected = true
+							}
+						}
+					}
+					if !selected && matches_content {
+						if mode_rendered.len > 0 {
+							if idx := generated_line.index(mode_rendered) {
+								selected_spans = rendered_spans[template_index]
+								selected_offset = idx
+								selected = true
+							}
+						}
+						if !selected && plain.len > 0 {
+							if idx := generated_line.index(plain) {
+								selected_spans = rendered_spans[template_index]
+								selected_offset = idx
+								selected = true
+							}
+						}
+					}
+					line_spans[generated_index] = selected_spans
+					line_span_offset[generated_index] = selected_offset
+					line_template_offset[generated_index] = selected_template_offset
+					line_use_spans[generated_index] = selected
 				}
 				template_search_start = if (matches_control && control_has_inline_body)
 					|| (matches_content && has_control[template_index]) {
@@ -2046,7 +2177,16 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 		}
 		source_line := source_lines[source_line_map[line_index]]
 		registered := registered_sources[source_line.path] or { continue }
-		mapped := template_mapped_pos(registered.file, registered.lines, source_line.line, generated_lines[line_index], generated_position.column, node.pos.end - node.pos.offset, registered.id, control_map[line_index], control_column_delta[line_index], interpolation_skip_offset[line_index], mode == .html)
+		mapping := TemplateLineMapping{
+			is_control:                control_map[line_index]
+			control_column_delta:      control_column_delta[line_index]
+			interpolation_skip_offset: interpolation_skip_offset[line_index]
+			spans:                     line_spans[line_index]
+			span_generated_offset:     line_span_offset[line_index]
+			template_offset:           line_template_offset[line_index]
+			use_explicit_spans:        line_use_spans[line_index]
+		}
+		mapped := template_mapped_pos(registered.file, registered.lines, source_line.line, generated_lines[line_index], generated_position.column, node.pos.end - node.pos.offset, registered.id, mode == .html, mapping)
 		p.a.nodes[index] = flat.Node{
 			...node
 			pos: mapped
@@ -2065,7 +2205,16 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 		}
 		source_line := source_lines[source_line_map[line_index]]
 		registered := registered_sources[source_line.path] or { continue }
-		mapped := template_mapped_pos(registered.file, registered.lines, source_line.line, generated_lines[line_index], generated_position.column, diagnostic.pos.end - diagnostic.pos.offset, registered.id, control_map[line_index], control_column_delta[line_index], interpolation_skip_offset[line_index], mode == .html)
+		mapping := TemplateLineMapping{
+			is_control:                control_map[line_index]
+			control_column_delta:      control_column_delta[line_index]
+			interpolation_skip_offset: interpolation_skip_offset[line_index]
+			spans:                     line_spans[line_index]
+			span_generated_offset:     line_span_offset[line_index]
+			template_offset:           line_template_offset[line_index]
+			use_explicit_spans:        line_use_spans[line_index]
+		}
+		mapped := template_mapped_pos(registered.file, registered.lines, source_line.line, generated_lines[line_index], generated_position.column, diagnostic.pos.end - diagnostic.pos.offset, registered.id, mode == .html, mapping)
 		p.diagnostics[index] = Diagnostic{
 			...diagnostic
 			file:   source_line.path
@@ -2157,7 +2306,7 @@ fn (p &Parser) template_action_name() string {
 	return short
 }
 
-fn template_mapped_pos(template_file &token.File, template_lines []string, line int, generated_line string, generated_column int, generated_len int, template_id int, is_control bool, control_column_delta int, interpolation_skip_offset int, html_mode bool) token.Pos {
+fn template_mapped_pos(template_file &token.File, template_lines []string, line int, generated_line string, generated_column int, generated_len int, template_id int, html_mode bool, mapping TemplateLineMapping) token.Pos {
 	if line <= 0 || line > template_lines.len {
 		return token.new_pos(template_id, 0)
 	}
@@ -2165,13 +2314,31 @@ fn template_mapped_pos(template_file &token.File, template_lines []string, line 
 	mut column := int_max(1, generated_column)
 	mut span_start := column - 1
 	mut span_len := int_max(1, generated_len)
-	if is_control {
-		column = int_max(1, generated_column + control_column_delta)
+	if mapping.is_control {
+		column = int_max(1, generated_column + mapping.control_column_delta)
 		span_start = column - 1
+	} else if html_mode && mapping.use_explicit_spans {
+		relative_column := generated_column - 1 - mapping.span_generated_offset
+		mut mapped := false
+		for span in mapping.spans {
+			if relative_column >= span.generated_start && relative_column < span.generated_end {
+				column = span.template_start + 2
+				span_start = span.template_start
+				span_len = int_max(1, span.template_end - span.template_start)
+				mapped = true
+				break
+			}
+		}
+		if !mapped {
+			raw_column := mapping.template_offset + int_max(0, relative_column)
+			column = int_max(1, raw_column + 1)
+			span_start = int_min(raw_column, int_max(0, raw_line.len - 1))
+			span_len = 1
+		}
 	} else {
 		interpolation_index := generated_template_interpolation_index(generated_line, generated_column)
-		if at := template_interpolation_offset(raw_line, interpolation_index, interpolation_skip_offset,
-			html_mode) {
+		if at := template_interpolation_offset(raw_line, interpolation_index,
+			mapping.interpolation_skip_offset, html_mode) {
 			if expr_start, expr_end := template_interpolation_expr_span(raw_line, at) {
 				column = expr_start + 2
 				span_start = expr_start
@@ -2184,12 +2351,22 @@ fn template_mapped_pos(template_file &token.File, template_lines []string, line 
 	return token.new_span(template_id, start, start + span_len).with_reported_column(column)
 }
 
+fn template_dollar_is_escaped(line string, pos int) bool {
+	mut backslashes := 0
+	mut i := pos - 1
+	for i >= 0 && line[i] == `\\` {
+		backslashes++
+		i--
+	}
+	return backslashes % 2 == 1
+}
+
 fn generated_template_interpolation_index(line string, column int) int {
 	mut index := 0
 	mut found := false
 	target := int_max(0, column - 1)
 	for i := 0; i + 1 < line.len && i <= target; i++ {
-		if line[i] == `$` && line[i + 1] == `{` {
+		if line[i] == `$` && line[i + 1] == `{` && !template_dollar_is_escaped(line, i) {
 			if found {
 				index++
 			} else {
@@ -2204,8 +2381,40 @@ fn template_interpolation_offset(line string, wanted int, skip_offset int, html_
 	mut index := 0
 	mut i := 0
 	for i + 1 < line.len {
+		if html_mode {
+			if line[i] != `@` {
+				i++
+				continue
+			}
+			if i == skip_offset {
+				i += 2
+				continue
+			}
+			next := line[i + 1]
+			if next == `@` {
+				i += 2
+				continue
+			}
+			is_call := next == `i` && line[i..].starts_with('@include(')
+			if next != `{` && !is_call {
+				i++
+				continue
+			}
+			if index == wanted {
+				return i
+			}
+			index++
+			if next == `{` {
+				end := find_tmpl_balanced_end(line, i + 1, `{`, `}`)
+				i = if end > i { end } else { i + 1 }
+			} else {
+				end := find_tmpl_balanced_end(line, i + '@include'.len, `(`, `)`)
+				i = if end > i { end } else { i + 1 }
+			}
+			continue
+		}
 		is_at_interpolation := line[i] == `@`
-		is_dollar_interpolation := !html_mode && line[i] == `$` && line[i + 1] == `{`
+		is_dollar_interpolation := line[i] == `$` && line[i + 1] == `{`
 		if !is_at_interpolation && !is_dollar_interpolation {
 			i++
 			continue

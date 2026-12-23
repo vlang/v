@@ -11162,7 +11162,8 @@ simple text mode: `@{...}`, control directives, and `@include(...)` still work, 
 tags, comments, and raw-text elements are not parsed and the `@` diagnostics above do not
 run. Write `@@include(...)` for a literal `@include(...)` in simple text mode. In `.svg`,
 `<script>`, `<style>`, and CDATA are not treated as raw text: directives and `@{...}`
-interpolation apply inside them as in the rest of the template. `@endif` and `@endfor` are accepted as aliases of `@end`.
+interpolation apply inside them as in the rest of the template. `@endif` and `@endfor`
+are accepted as aliases of `@end`.
 `@js`/`@css` are `$tmpl`/veb conveniences, not `$html` directives: write
 `<script src="...">` / `<link rel="stylesheet" href="...">` explicitly. `@import`
 inside `<style>` or after the first content line is plain CSS; `@import` in the
