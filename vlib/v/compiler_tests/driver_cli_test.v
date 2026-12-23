@@ -797,34 +797,6 @@ fn main() {
 	tcc_output := os.join_path(root, 'signed_overflow_tcc')
 	cg_output := os.join_path(root, 'signed_overflow_cg')
 	g_output := os.join_path(root, 'signed_overflow_g')
-	prod_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
-		'-o', output, source])
-	tcc_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o', tcc_output,
-		source])
-	cg_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-cg',
-		'-o', cg_output, source])
-	g_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-g',
-		'-o', g_output, source])
-	prod_compile := prod_build.wait()
-	tcc_compile := tcc_build.wait()
-	cg_compile := cg_build.wait()
-
-	assert prod_compile.exit_code == 0, prod_compile.output
-	assert prod_compile.output.contains('-fwrapv'), prod_compile.output
-	run := cmdexec.run(output, [])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'false\nfalse\n', run.output
-
-	assert tcc_compile.exit_code == 0, tcc_compile.output
-	assert tcc_compile.output.contains('tcc.exe'), tcc_compile.output
-	assert tcc_compile.output.contains('-fwrapv'), tcc_compile.output
-
-	assert cg_compile.exit_code == 0, cg_compile.output
-	assert cg_compile.output.contains('-Wl,-export_dynamic'), cg_compile.output
-
-	assert g_compile.exit_code == 0, g_compile.output
-	assert !g_compile.output.contains('-Wl,-export_dynamic'), g_compile.output
-
 	c99_c_source := os.join_path(root, 'compat_c99.c')
 	os.write_file(c99_c_source, '#if !defined(__STDC_VERSION__) || __STDC_VERSION__ != 199901L
 #error expected strict C99
@@ -848,8 +820,37 @@ fn main() {
 }
 ")!
 	c99_output := os.join_path(root, 'compat_c99')
-	c99_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
+	c99_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
 		'-macos-v3-compat-c99', '-o', c99_output, c99_source])
+	prod_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
+		'-o', output, source])
+	cg_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-cg',
+		'-o', cg_output, source])
+	g_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-g',
+		'-o', g_output, source])
+	tcc_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o', tcc_output,
+		source])
+	prod_compile := prod_build.wait()
+	tcc_compile := tcc_build.wait()
+	cg_compile := cg_build.wait()
+	c99_compile := c99_build.wait()
+
+	assert prod_compile.exit_code == 0, prod_compile.output
+	assert prod_compile.output.contains('-fwrapv'), prod_compile.output
+	run := cmdexec.run(output, [])
+	assert run.exit_code == 0, run.output
+	assert run.output == 'false\nfalse\n', run.output
+
+	assert tcc_compile.exit_code == 0, tcc_compile.output
+	assert tcc_compile.output.contains('tcc.exe'), tcc_compile.output
+	assert tcc_compile.output.contains('-fwrapv'), tcc_compile.output
+
+	assert cg_compile.exit_code == 0, cg_compile.output
+	assert cg_compile.output.contains('-Wl,-export_dynamic'), cg_compile.output
+
+	assert g_compile.exit_code == 0, g_compile.output
+	assert !g_compile.output.contains('-Wl,-export_dynamic'), g_compile.output
+
 	assert c99_compile.exit_code == 0, c99_compile.output
 	assert c99_compile.output.contains('-std=c99'), c99_compile.output
 	assert !c99_compile.output.contains('-std=gnu11'), c99_compile.output
