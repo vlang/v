@@ -1076,6 +1076,21 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 		}
 		return none
 	}
+	// `p.items.first()` and `p.items.last()` read an element, as `p.items[i]` does.
+	if node.kind == .call && node.children_count == 1 {
+		callee := tc.a.child_node(node, 0)
+		if callee.kind == .selector && callee.children_count == 1
+			&& callee.value in ['first', 'last'] {
+			// An alias of an array type can have its own `first` or `last` method.
+			base := tc.ownership_param_projection_type(tc.a.child(callee, 0), parameter, param_type) or {
+				return none
+			}
+			if base is Array {
+				return *base.elem_type
+			}
+		}
+		return none
+	}
 	if node.kind != .selector || node.children_count != 1 { return none }
 	base := unalias_type(tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) or { return none })
 	if base is Struct {
