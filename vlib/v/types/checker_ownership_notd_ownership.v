@@ -334,6 +334,11 @@ pub fn (tc &TypeChecker) ownership_call_returns_fresh_errors(_ flat.NodeId) bool
 	return false
 }
 
+// ownership_fresh_operator_result requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_fresh_operator_result(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_temporary_projection_root requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_temporary_projection_root(_ flat.NodeId, _ OwnershipTemporaryCallSpec) ?flat.NodeId {
 	return none
