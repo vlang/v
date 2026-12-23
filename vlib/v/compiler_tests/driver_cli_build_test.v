@@ -1046,10 +1046,6 @@ fn main() {
 	enabled_by_define()
 }
 ')!
-	debug_define_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-d', 'debug', 'run',
-		debug_define_program])
-	assert debug_define_run.exit_code == 0, debug_define_run.output
-	assert debug_define_run.output == 'attribute debug\n', debug_define_run.output
 	crun_module_dir := os.join_path(root, 'crunmod')
 	crun_module_file := os.join_path(crun_module_dir, 'crunmod.v')
 	os.mkdir_all(crun_module_dir)!
@@ -1067,7 +1063,37 @@ println(os.executable().ends_with('.vsh'))
 println(crunmod.message())
 println(os.args[1..].join('|'))
 ")!
+	explicit_run_source := os.join_path(root, 'explicit_run_script.vsh')
+	explicit_run_binary := driver_cli_executable(explicit_run_source.all_before_last('.vsh'))
+	os.write_file(explicit_run_source, "println('explicit run')")!
+	compile_only_source := os.join_path(root, 'compile_only.vsh')
+	compile_only_binary := driver_cli_executable(compile_only_source.all_before_last('.vsh'))
+	run_marker := os.join_path(root, 'compile_only_ran')
+	os.write_file(compile_only_source, "import os
+
+os.write_file('${run_marker}', 'ran')!
+")!
+
+	debug_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-d', 'debug', 'run',
+		debug_define_program])
+	explicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', explicit_run_source])
+	skip_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-skip-running',
+		compile_only_source])
 	run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'one', '--two'])
+	debug_define_run := debug_job.wait()
+	explicit_run := explicit_job.wait()
+	skip_run := skip_job.wait()
+
+	assert debug_define_run.exit_code == 0, debug_define_run.output
+	assert debug_define_run.output == 'attribute debug\n', debug_define_run.output
+	assert explicit_run.exit_code == 0, explicit_run.output
+	assert explicit_run.output == 'explicit run\n', explicit_run.output
+	assert !os.exists(explicit_run_binary)
+	assert skip_run.exit_code == 0, skip_run.output
+	assert os.is_file(compile_only_binary)
+	assert !os.exists(run_marker)
+	os.rm(compile_only_binary)!
+
 	assert run.exit_code == 0, run.output
 	assert run.output == 'false\ncached module\none|--two\n', run.output
 	script_binary := driver_cli_executable(source.all_before_last('.vsh'))
@@ -1101,31 +1127,12 @@ pub fn message() string {
 	return 'rebuilt module'
 }
 ")!
+	build_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'build', compile_only_source])
 	rebuilt_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'new'])
+	build_script := build_job.wait()
 	assert rebuilt_run.exit_code == 0, rebuilt_run.output
 	assert rebuilt_run.output == 'false\nrebuilt module\nnew\n', rebuilt_run.output
 	assert os.file_last_mod_unix(script_binary) != cache_stamp
-	explicit_run_source := os.join_path(root, 'explicit_run_script.vsh')
-	explicit_run_binary := driver_cli_executable(explicit_run_source.all_before_last('.vsh'))
-	os.write_file(explicit_run_source, "println('explicit run')")!
-	compile_only_source := os.join_path(root, 'compile_only.vsh')
-	compile_only_binary := driver_cli_executable(compile_only_source.all_before_last('.vsh'))
-	run_marker := os.join_path(root, 'compile_only_ran')
-	os.write_file(compile_only_source, "import os
-
-os.write_file('${run_marker}', 'ran')!
-")!
-	explicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', explicit_run_source])
-	skip_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-skip-running', compile_only_source])
-	explicit_run := explicit_job.wait()
-	assert explicit_run.exit_code == 0, explicit_run.output
-	assert explicit_run.output == 'explicit run\n', explicit_run.output
-	assert !os.exists(explicit_run_binary)
-	assert skip_run.exit_code == 0, skip_run.output
-	assert os.is_file(compile_only_binary)
-	assert !os.exists(run_marker)
-	os.rm(compile_only_binary)!
-	build_script := cmdexec.run(v_bin, ['-silent', '-no-parallel', 'build', compile_only_source])
 	assert build_script.exit_code == 0, build_script.output
 	assert os.is_file(compile_only_binary)
 	assert !os.exists(run_marker)
