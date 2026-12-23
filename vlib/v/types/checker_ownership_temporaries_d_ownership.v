@@ -442,6 +442,16 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 	return independent
 }
 
+// ownership_builtin_string_reader reports a builtin string method that only
+// reads its receiver and its string arguments, and returns a value that has no
+// pointer to them, such as `s.starts_with(p)`. The proof cannot see this in
+// their bodies, because they compare the bytes with C functions.
+fn (tc &TypeChecker) ownership_builtin_string_reader(name string) bool {
+	return name in ['string.starts_with', 'string.ends_with', 'string.contains', 'string.contains_any',
+		'string.index', 'string.last_index', 'string.count', 'string.compare']
+		&& tc.ownership_fn_declared_in_stdlib_module(name, 'builtin')
+}
+
 fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bool {
 	if typ != flat.source_type_string { return false }
 	// `[]string.join` copies its strings into a new allocation (or returns a
@@ -891,7 +901,8 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(name string, inde
 
 fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type, template flat.NodeId, depth int) bool {
 	if depth > 16 || isnil(tc.ownership) || unalias_type(typ) is Pointer { return false }
-	if typ is String && tc.ownership_independent_builtin_call(name, flat.source_type_string) {
+	if typ is String && (tc.ownership_independent_builtin_call(name, flat.source_type_string)
+		|| tc.ownership_builtin_string_reader(name)) {
 		return true
 	}
 	decl := if tc.valid_node_id(template) {
