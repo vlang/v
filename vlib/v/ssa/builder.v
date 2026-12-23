@@ -17627,6 +17627,7 @@ fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id 
 	b.cur_func = func_id
 	b.cur_func_ret_type = ret_type
 	entry := b.m.add_block(func_id, 'interface_dispatch')
+	b.cur_block = entry
 	mut args := []ValueID{cap: param_types.len}
 	for typ in param_types {
 		args << b.func_add_argument(func_id, typ, 'arg${args.len}')
