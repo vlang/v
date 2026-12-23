@@ -300,6 +300,7 @@ fn (mut t Transformer) autofree_receiver_is_fresh(receiver flat.NodeId) bool {
 	if !t.tc.ownership_fresh_argument(receiver, t.autofree_generic_return_spec(receiver, false)) {
 		return false
 	}
+	if t.tc.ownership_fresh_operator_result(receiver) { return true }
 	node := t.a.node(receiver)
 	if node.kind == .index && index_node_is_range(t.a, node) && t.tc.resolve_type(receiver) is types.String {
 		return true
