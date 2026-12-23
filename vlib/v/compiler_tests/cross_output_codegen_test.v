@@ -62,10 +62,16 @@ fn test_cross_output_keeps_checker_errors_for_the_selected_target() {
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'm.v')
 	os.write_file(src, 'fn main() {\n\t\$if windows {\n\t\tmissing_windows_value()\n\t} \$else {\n\t\tmissing_posix_value()\n\t}\n}\n')!
-	for target in ['linux', 'windows'] {
+	targets := ['linux', 'windows']
+	mut jobs := []thread os.Result{}
+	for target in targets {
 		out := os.join_path(dir, '${target}.c')
-		result := os.exec([vexe, '-no-retry-compilation', '-building-v', '-cross', '-os', '${target}',
-			'-o', '${out}', '${src}'])
+		jobs << spawn os.exec([vexe, '-no-retry-compilation', '-building-v', '-cross', '-os', target,
+			'-o', out, src])
+	}
+	results := jobs.wait()
+	for i, result in results {
+		target := targets[i]
 		assert result.exit_code != 0, result.output
 		selected := if target == 'windows' {
 			'missing_windows_value'
@@ -353,11 +359,12 @@ fn test_cross_gc_diagnostic_is_only_for_executables_of_valid_targets() {
 	out := os.join_path(dir, 'out')
 	target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
 	// `-o -` writes C to stdout: an explicit mode reaches it, as for `-o out.c`.
-	explicit := os.exec([vexe, '-gc', 'boehm', '-os', target_os, '-o', '-', src])
+	explicit_job := spawn os.exec([vexe, '-gc', 'boehm', '-os', target_os, '-o', '-', src])
+	implicit := os.exec([vexe, '-os', target_os, '-o', '-', src])
+	explicit := explicit_job.wait()
 	assert explicit.exit_code == 0, explicit.output
 	assert explicit.output.contains('\n#define CUSTOM_DEFINE_gcboehm\n')
 	assert !explicit.output.contains('cannot keep the Boehm GC')
-	implicit := os.exec([vexe, '-os', target_os, '-o', '-', src])
 	assert implicit.exit_code == 0, implicit.output
 	assert !implicit.output.contains('without a garbage collector')
 	assert !implicit.output.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n')
@@ -369,11 +376,14 @@ fn test_cross_gc_diagnostic_is_only_for_executables_of_valid_targets() {
 	// The missing C compiler stops these builds after the collector is selected.
 	// A native freestanding build has no collector by default either.
 	missing_cc := os.join_path(dir, 'missing_cc')
-	for flags in [['-freestanding'], ['-w']] {
-		mut args := [vexe]
-		args << flags
-		args << ['-cc', missing_cc, '-os', target_os, '-arch', 'arm64', '-o', out, src]
-		result := os.exec(args)
+	mut jobs := []thread os.Result{}
+	for flag in ['-freestanding', '-w'] {
+		output := os.join_path(dir, 'out${flag}')
+		jobs << spawn os.exec([vexe, flag, '-cc', missing_cc, '-os', target_os, '-arch', 'arm64',
+			'-o', output, src])
+	}
+	results := jobs.wait()
+	for result in results {
 		assert !result.output.contains('without a garbage collector'), result.output
 	}
 }
