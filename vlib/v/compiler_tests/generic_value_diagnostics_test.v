@@ -1,11 +1,10 @@
+import arrays.parallel
 import os
 import v.compiler_tests.method_form
 
 fn test_generic_value_errors_are_reported_before_c_generation() ! {
 	dir := os.join_path(os.vtmp_dir(), 'generic_value_errors_${os.getpid()}')
-	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'main.v')
 	program := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'compiler_tests', 'testdata',
 		'generic_value_errors.vv'))!
 	methods := method_form.of(program) or { panic('missing generic method fixture') }
@@ -22,18 +21,24 @@ fn test_generic_value_errors_are_reported_before_c_generation() ! {
 		'46:7: error: cannot assign a `none` value to a variable',
 		'64:7: error: `string` must be initialized',
 	]
-	for fixture in [program, methods.source] {
+	mut commands := [][]string{}
+	for index, fixture in [program, methods.source] {
+		root := os.join_path(dir, 'fixture_${index}')
+		os.mkdir_all(root)!
+		source := os.join_path(root, 'main.v')
 		os.write_file(source, fixture)!
-		mut jobs := []thread os.Result{}
 		for i, flags in [['-check'], ['-no-parallel', '-check'], []string{}] {
-			jobs << spawn os.exec([@VEXE, '-nocolor', '-message-limit', '100', ...flags, '-o',
-				os.join_path(dir, 'program_${i}'), source])
+			commands << [@VEXE, '-nocolor', '-message-limit', '100', ...flags, '-o',
+				os.join_path(root, 'program_${i}'), source]
 		}
-		for result in jobs.wait() {
-			assert result.exit_code == 1, result.output
-			assert !result.output.contains('C compilation error'), result.output
-			errors := result.output.split_into_lines().filter(it.contains(': error: ')).map(it.all_after('main.v:'))
-			assert errors == expected, result.output
-		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for result in results {
+		assert result.exit_code == 1, result.output
+		assert !result.output.contains('C compilation error'), result.output
+		errors := result.output.split_into_lines().filter(it.contains(': error: ')).map(it.all_after('main.v:'))
+		assert errors == expected, result.output
 	}
 }
