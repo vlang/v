@@ -3,18 +3,22 @@ module builtin
 
 // Indirect-call target table for checked-unsafe builds.
 //
-// The native SSA builder registers the address of every emitted V function at
-// the start of main, then seals the table. An indirect call checks its target
-// against the table first, so a corrupted function pointer cannot jump into
-// the middle of a function, into data, or into the stack.
+// The native SSA builder registers the address of every emitted V function and
+// the range of the program's V globals at the start of main, then seals the
+// table. An indirect call checks its target first, so a corrupted function
+// pointer cannot jump into the middle of a V function, into V globals, or into
+// a V allocation.
 //
-// Registration is bounded and never rejects a valid target: if the table
-// overflows, or the program never registers (a library with no main), the
-// checks accept every target. Like the live-range registry, the table is
-// static, so no allocation happens while the program is starting.
+// A valid target is never rejected. Only addresses known to be bad are: V
+// cannot know every C function, `dlsym` result, closure thunk or JIT-compiled
+// function, so any other address is accepted. If the table overflows, or the
+// program never registers (a library with no main), every target is accepted.
+// Like the live-range registry, the table is static, so no allocation happens
+// while the program is starting.
 
 const cu_call_targets_max = 1 << 16
-const cu_call_target_pages_max = 1 << 10
+// No supported system maps code this low, so these are integers, not addresses.
+const cu_call_target_min_addr = u64(1 << 16)
 
 // The states of the target table.
 const cu_call_targets_open = 0
@@ -25,12 +29,11 @@ const cu_call_targets_overflow = 2
 // and _vinit runs after main has registered the targets. C zero-initializes
 // the table before any code.
 __global (
-	cu_call_targets          [cu_call_targets_max]u64
-	cu_call_targets_len      u32
-	cu_call_targets_state    u8
-	cu_call_target_page_lo   [cu_call_target_pages_max]u64
-	cu_call_target_page_hi   [cu_call_target_pages_max]u64
-	cu_call_target_pages_len u32
+	cu_call_targets       [cu_call_targets_max]u64
+	cu_call_targets_len   u32
+	cu_call_targets_state u8
+	cu_call_data_lower    u64
+	cu_call_data_upper    u64
 )
 
 // cu_call_target_register adds `target` to the table. Called once per V
@@ -54,7 +57,7 @@ pub fn cu_call_target_register(target voidptr) {
 fn cu_call_targets_sift_down(root int, end int) {
 	mut r := root
 	for {
-		child := 2 * r + 1
+		mut child := 2 * r + 1
 		if child > end {
 			break
 		}
@@ -105,22 +108,16 @@ pub fn cu_call_targets_seal() {
 	cu_call_targets_state = cu_call_targets_sealed
 }
 
-// cu_call_target_register_page allows indirect calls into the executable page
-// [start, start + size), where the closure allocator writes its thunks. It is
-// called before any thunk in the page is handed out, and pages are append-only.
+// cu_call_targets_set_data records the range of the program's V globals, from
+// `first` to the end of `last`, which is `last_size` bytes long. The native
+// backends emit them contiguously, so nothing callable lies in between.
 @[markused]
-pub fn cu_call_target_register_page(start voidptr, size int) {
-	if size <= 0 || cu_call_target_pages_len >= cu_call_target_pages_max {
-		return
-	}
-	idx := int(cu_call_target_pages_len)
-	lo := u64(start)
-	cu_call_target_page_lo[idx] = lo
-	cu_call_target_page_hi[idx] = lo + u64(size)
-	cu_call_target_pages_len++
+pub fn cu_call_targets_set_data(first voidptr, last voidptr, last_size int) {
+	cu_call_data_lower = u64(first)
+	cu_call_data_upper = u64(last) + u64(last_size)
 }
 
-// cu_check_call_target panics when `target` is not the address of a V
+// cu_check_call_target panics when `target` cannot be the address of a
 // function. It is called before every indirect call in checked code.
 @[markused]
 pub fn cu_check_call_target(target voidptr) {
@@ -142,12 +139,20 @@ pub fn cu_check_call_target(target voidptr) {
 			hi = mid
 		}
 	}
-	// Closure calls target machine-code thunks that the closure allocator
-	// copies into its own executable pages at runtime.
-	for i in 0 .. int(cu_call_target_pages_len) {
-		if addr >= cu_call_target_page_lo[i] && addr < cu_call_target_page_hi[i] {
-			return
-		}
+	mut bad := addr < cu_call_target_min_addr
+		|| (addr >= cu_call_data_lower && addr < cu_call_data_upper)
+	if cu_call_targets_len > 0 {
+		// The native backends emit all V functions contiguously, so an address
+		// between the first and the last one is inside a function body.
+		bad = bad || (addr > cu_call_targets[0]
+			&& addr < cu_call_targets[int(cu_call_targets_len) - 1])
 	}
-	cu_panic('invalid indirect call target')
+	if !bad {
+		cu_lock()
+		bad = cu_registry_find(addr).kind != .none
+		cu_unlock()
+	}
+	if bad {
+		cu_panic('invalid indirect call target')
+	}
 }

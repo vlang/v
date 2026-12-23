@@ -16759,7 +16759,8 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			if closure_addr := b.global_vars[global_name] {
 				getter_addr := b.get_field_ptr(closure_addr, 'closure_get_data')
 				getter := b.emit1(.load, b.deref_type(getter_addr), getter_addr)
-				b.emit_checked_call_target(b.cur_block, getter)
+				// No target check here: the thunk passes the context in a volatile
+				// register, which any call before the getter can clobber.
 				return b.emit1(.call_indirect, b.m.type_store.get_ptr(b.i8_type), getter)
 			}
 		}

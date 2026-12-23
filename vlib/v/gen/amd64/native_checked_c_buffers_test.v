@@ -45,9 +45,23 @@ fn test_amd64_checked_unsafe_c_buffers() {
 				expected:  'out of bounds memory write'
 				exit_code: 1
 			},
+			CheckedCBufferCase{
+				// libc allocates the buffer of `getcwd(NULL, size)`.
+				name:      'getcwd_null'
+				body:      'buf := unsafe { C.getcwd(nil, 4096) }\nprintln(buf != unsafe { nil })\nunsafe { C.free(buf) }'
+				expected:  'true'
+				exit_code: 0
+			},
+			CheckedCBufferCase{
+				name:      'os_getwd'
+				body:      'println(os.getwd().len > 0)'
+				expected:  'true'
+				exit_code: 0
+			},
 		]
 		for c in cases {
-			os.write_file(source, 'fn main() {\n${c.body}\n}\n')!
+			import_line := if c.body.contains('os.') { 'import os\n\n' } else { '' }
+			os.write_file(source, import_line + 'fn main() {\n${c.body}\n}\n')!
 			args := [@VEXE, '-gc', 'none', '-checked-unsafe', '-b', 'amd64', '-o', binary, source]
 			compiled := native_fixture.run('amd64', @VEXE, checked_c_buffers_compiler, args)
 			assert compiled.exit_code == 0, '${c.name}: ${compiled.output}'

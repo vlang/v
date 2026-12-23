@@ -45,6 +45,31 @@ fn test_amd64_checked_unsafe_call_targets() {
 				expected:  'invalid indirect call target'
 				exit_code: 1
 			},
+			CallTargetCase{
+				name:      'function_body_target'
+				body:      'type Fn = fn (int) int\nfn first(x int) int {\n\treturn x + 1\n}\nfn main() {\n\tf := unsafe { Fn(voidptr(u64(voidptr(first)) + 4)) }\n\tprintln(f(1))\n}'
+				expected:  'invalid indirect call target'
+				exit_code: 1
+			},
+			CallTargetCase{
+				name:      'global_target'
+				body:      '@[has_globals]\nmodule main\n\ntype Fn = fn (int) int\n__global counter = 5\nfn main() {\n\tf := unsafe { Fn(voidptr(&counter)) }\n\tprintln(f(counter))\n}'
+				expected:  'invalid indirect call target'
+				exit_code: 1
+			},
+			CallTargetCase{
+				name:      'heap_target'
+				body:      'type Fn = fn (int) int\nfn main() {\n\tf := unsafe { Fn(voidptr(malloc(64))) }\n\tprintln(f(1))\n}'
+				expected:  'invalid indirect call target'
+				exit_code: 1
+			},
+			CallTargetCase{
+				// The address of a C function found at run time is a valid target.
+				name:      'dlsym_target'
+				body:      "import dl\n\ntype FnAbs = fn (i32) i32\nfn main() {\n\th := dl.open('libc.so.6', dl.rtld_now)\n\tf := unsafe { FnAbs(dl.sym(h, 'abs')) }\n\tprintln(f(-5))\n}"
+				expected:  '5'
+				exit_code: 0
+			},
 		]
 		for c in cases {
 			os.write_file(source, c.body)!

@@ -69,7 +69,12 @@ fn (mut b Builder) emit_c_buffer_check(ptr ValueID, size ValueID, write bool) {
 	if b.m.values[size].kind == .constant && b.m.values[size].name == '0' {
 		return
 	}
-	name := if write { 'cu_check_write' } else { 'cu_check_read' }
+	b.emit_c_buffer_check_call(if write { 'cu_check_write' } else { 'cu_check_read' }, ptr,
+		size)
+}
+
+// emit_c_buffer_check_call calls the runtime check `name` with a buffer and its size.
+fn (mut b Builder) emit_c_buffer_check_call(name string, ptr ValueID, size ValueID) {
 	fn_id := b.fn_ids[name] or { return }
 	ptr_type := b.resolve_type(flat.source_type_voidptr)
 	base := if b.value_type(ptr) == ptr_type {
@@ -85,7 +90,7 @@ fn (mut b Builder) emit_c_buffer_check(ptr ValueID, size ValueID, write bool) {
 
 // emit_checked_call_target validates the target of an indirect call against
 // the function table main registers at startup, so a corrupted function
-// pointer cannot jump into the middle of code or into data.
+// pointer cannot jump into the middle of a V function or into V data.
 fn (mut b Builder) emit_checked_call_target(block BlockID, target ValueID) {
 	if !b.checked_unsafe || b.in_checked_unsafe_runtime() {
 		return
@@ -102,8 +107,9 @@ fn (mut b Builder) emit_checked_call_target(block BlockID, target ValueID) {
 }
 
 // emit_call_target_registration registers the address of every emitted V
-// function at the start of main, then seals the table. It runs after all
-// bodies are built, so the set of functions is final.
+// function and the range of the V globals at the start of main, then seals the
+// table. It runs after all bodies are built, so the set of functions is final.
+// C functions need no entry: the check accepts addresses outside V's own code.
 fn (mut b Builder) emit_call_target_registration() {
 	if !b.checked_unsafe {
 		return
@@ -117,40 +123,14 @@ fn (mut b Builder) emit_call_target_registration() {
 	entry := b.m.funcs[main_id].blocks[0]
 	start := b.m.blocks[entry].instrs.len
 	register_ref := b.m.add_value(.func_ref, b.void_type, 'cu_call_target_register', register_id)
-	mut target_ids := []int{}
-	mut chosen := []bool{len: b.m.funcs.len}
 	for i, f in b.m.funcs {
 		if f.is_c_extern || f.blocks.len == 0 {
 			continue
 		}
-		target_ids << i
-		chosen[i] = true
-	}
-	// A C function whose address the program takes can be an indirect call
-	// target too, as in `release := FnRelease(C.free)`. Register only those:
-	// registering every extern would force the linker to resolve symbols the
-	// program never uses.
-	for instr in b.m.instrs {
-		for j, op in instr.operands {
-			if instr.is_block_operand(j) || instr.is_definition_operand(j) {
-				continue
-			}
-			val := b.m.values[op]
-			if instr.op in [.call, .call_sret] && j == 0 {
-				continue
-			}
-			if val.kind != .func_ref || val.index < 0 || val.index >= b.m.funcs.len
-				|| !b.m.funcs[val.index].is_c_extern || chosen[val.index] {
-				continue
-			}
-			target_ids << val.index
-			chosen[val.index] = true
-		}
-	}
-	for i in target_ids {
-		target := b.m.add_value(.func_ref, b.void_type, b.m.funcs[i].name, i)
+		target := b.m.add_value(.func_ref, b.void_type, f.name, i)
 		b.m.add_instr(.call, entry, b.void_type, [register_ref, target])
 	}
+	b.emit_call_target_data_range(entry)
 	seal_ref := b.m.add_value(.func_ref, b.void_type, 'cu_call_targets_seal', seal_id)
 	b.m.add_instr(.call, entry, b.void_type, [seal_ref])
 	if start == 0 {
@@ -162,6 +142,38 @@ fn (mut b Builder) emit_call_target_registration() {
 	reordered << b.m.blocks[entry].instrs[start..]
 	reordered << b.m.blocks[entry].instrs[..start]
 	b.m.blocks[entry].instrs = reordered
+}
+
+// emit_call_target_data_range registers the range of the V globals, which the
+// backends emit contiguously and in order.
+fn (mut b Builder) emit_call_target_data_range(entry BlockID) {
+	set_data_id := b.fn_ids['cu_call_targets_set_data'] or { return }
+	mut first := -1
+	mut last := -1
+	for i, global in b.m.globals {
+		// References to a per-thread global are lowered to its slot, not to the data section.
+		if global.linkage == .external || native_global_is_thread_local(global.name) {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		last = i
+	}
+	if first < 0 {
+		return
+	}
+	set_data_ref := b.m.add_value(.func_ref, b.void_type, 'cu_call_targets_set_data', set_data_id)
+	last_size := b.m.get_or_add_const(b.resolve_type(flat.source_type_int),
+		'${b.m.type_size(b.m.globals[last].typ)}')
+	b.m.add_instr(.call, entry, b.void_type, [set_data_ref, b.global_ref(first), b.global_ref(last),
+		last_size])
+}
+
+// global_ref returns a value for the address of the global with index `id`.
+fn (mut b Builder) global_ref(id int) ValueID {
+	global := b.m.globals[id]
+	return b.m.add_value(.global, b.m.type_store.get_ptr(global.typ), global.name, id)
 }
 
 // emit_c_call_buffer_checks validates the buffer arguments of the C library
@@ -226,8 +238,9 @@ fn (mut b Builder) emit_c_call_buffer_checks(name string, args []ValueID) {
 			}
 		}
 		'getcwd' {
+			// `getcwd(NULL, size)` is valid: libc allocates the buffer.
 			if args.len >= 3 {
-				b.emit_c_buffer_check(args[1], args[2], true)
+				b.emit_c_buffer_check_call('cu_check_write_or_null', args[1], args[2])
 			}
 		}
 		'readlink' {

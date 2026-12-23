@@ -11736,7 +11736,7 @@ panics instead of reading or writing adjacent memory. The mode is off by
 default, changes no semantics of valid accesses, and is meant for tests, fuzzing
 and hardening builds. It composes with `-gc none` and with sanitizer flags
 (`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
-affect `C.` calls, which stay outside V's bounds information.
+affect `C.` calls, except for the native backend checks described below.
 
 With the C backend and `-gc none`, the mode also checks manual memory
 management: V allocations are tracked, so double frees, invalid frees and
@@ -11753,15 +11753,22 @@ Explicit `C.malloc` and `C.free` calls keep using the C heap and are not
 tracked. Free such memory with `C.free`: passing it to V's `free` panics, unless
 the program is built with `-d checked_unsafe_allow_foreign_free`.
 
-Pointer field accesses (`p.field`) are validated against the tracked allocation
-too, so reading or writing a field after `free` panics instead of touching stale
-memory.
+The C backend validates pointer field accesses (`p.field`) against the tracked
+allocation too, so reading or writing a field after `free` panics instead of
+touching stale memory. The native backends do not check them yet.
 
-The native backends also check the buffer arguments of well-known C calls
-(`memcpy`, `memmove`, `memset`, `memcmp`, `read`, `write`) and the target of
-every indirect call, which must be the address of a V function. The checks are
-best effort: C libraries stay unchecked and a pointer read back from memory has
-lost its origin.
+The native backends also check the buffer arguments of well-known C calls:
+`memcpy`, `memmove`, `memset`, `memcmp`, `strncpy`, `snprintf`, `vsnprintf`,
+`read`, `pread`, `write`, `pwrite`, `recv`, `recvfrom`, `send`, `sendto`,
+`fread`, `fwrite`, `fgets`, `getcwd` and `readlink`.
+
+Indirect calls panic on the native backends when the target cannot be a function:
+a null or very low address, a V allocation, a V global, or an address inside the
+body of a V function. Every other target is accepted, including closures, C
+functions and functions found at run time with `dl.sym`.
+
+The checks are best effort: C libraries stay unchecked and a pointer read back
+from memory has lost its origin.
 
 > [!NOTE]
 > This is work in progress.

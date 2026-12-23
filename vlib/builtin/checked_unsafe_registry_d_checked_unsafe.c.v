@@ -243,6 +243,15 @@ pub fn cu_check_write(ptr voidptr, size int) {
 	cu_check_access(ptr, size, true)
 }
 
+// cu_check_write_or_null is cu_check_write for a buffer that may be null, like
+// that of `getcwd`, which then allocates the result itself.
+@[markused]
+pub fn cu_check_write_or_null(ptr voidptr, size int) {
+	if ptr != unsafe { nil } {
+		cu_check_access(ptr, size, true)
+	}
+}
+
 // cu_checked_offset validates that `size` bytes at `base + offset` lie inside
 // the live tracked allocation that contains `base`, and returns that address.
 // The check is anchored at `base`, so an offset that walks out of one object
