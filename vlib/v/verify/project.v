@@ -22,6 +22,16 @@ pub:
 	// A signature file of a declaration that this build leaves out, as in
 	// `impl_d_flag.v`. It only describes functions no other source declares.
 	is_inactive bool
+	// Errors of V's type checker in this file. A function that contains one is
+	// skipped, and so is what depends on its body.
+	type_errors []SourceError
+}
+
+// SourceError is an error that V's type checker reports at a line of a file.
+pub struct SourceError {
+pub:
+	line    int
+	message string
 }
 
 // SkippedFunction describes a function for which no proof is claimed.
@@ -114,6 +124,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut source_texts := map[string]string{}
 	mut modules := map[string]string{}
 	mut imports := map[string]map[string]string{}
+	mut type_errors := map[string][]SourceError{}
+	for input in sources {
+		if input.type_errors.len > 0 { type_errors[input.file] = input.type_errors }
+	}
 	mut dependency_files := map[string]bool{}
 	mut signature_parser := parser.Parser.new(prefs)
 	mut signature_modules := map[string]string{}
@@ -316,6 +330,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		g.signatures[name] = signature
 	}
+	for name, _ in g.signatures {
+		symbol := name.all_after_last('.')
+		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
+	}
 	for raw in inactive_parser.a.file_node_ids {
 		file_node := inactive_parser.a.node(flat.NodeId(raw))
 		for id in inactive_parser.a.children_of(file_node) {
@@ -402,6 +420,13 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		if end <= int(original.pos.offset) {
 			// Operator overloads such as `==` record no end; use the matching `}`.
 			end = function_body_end(file, g.source, int(original.pos.offset), prefs)
+		}
+		first_line, _ := source_position(g.source, original.pos.offset)
+		last_line, _ := source_position(g.source, end)
+		invalid := type_errors[file].filter(it.line >= first_line && it.line <= last_line)
+		if invalid.len > 0 {
+			failures[name] = 'V type checking reports: ${invalid[0].message}'
+			continue
 		}
 		function_preflight(file, g.source, int(original.pos.offset), end, prefs) or {
 			failures[name] = err.msg()

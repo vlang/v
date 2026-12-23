@@ -216,6 +216,19 @@ fn test_vectored_output_header_is_redeclared_only_for_the_shipped_binding() {
 	assert !g.core_native_header_is_redeclared(source, '<sys/uio.h>')
 }
 
+fn test_random_source_header_is_redeclared_on_ios_and_dragonfly() {
+	mut a := flat.FlatAst{}
+	mut g := FlatGen.new()
+	g.a = &a
+	g.compiler_vroot = '/vroot'
+	for target in ['ios', 'dragonfly'] {
+		g.set_target(pref.target_from(target, 'arm64')!)
+		source := '/vroot/vlib/crypto/rand/internal/rand_${target}.c.v'
+		assert g.core_native_header_is_redeclared(source, '<stdlib.h>'), target
+		assert !g.core_native_header_is_redeclared(source, '<custom.h>'), target
+	}
+}
+
 fn test_vectored_output_header_preserves_native_context_and_sdk_ownership() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)

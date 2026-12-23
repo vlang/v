@@ -56,7 +56,7 @@ fn test_interface_fields() {
 }
 
 struct Nofun {
-	foo fn (int) int
+	foo fn (int) int @[required]
 }
 
 interface NofunInterface {

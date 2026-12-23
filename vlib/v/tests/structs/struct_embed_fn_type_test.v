@@ -48,7 +48,7 @@ fn (f CommandFn) one() string {
 }
 
 struct CommandSet {
-	CommandFn
+	CommandFn = run_command
 }
 
 fn run_command(name string) string {
@@ -75,6 +75,9 @@ fn test_embed_named_fn_type_promotes_methods() {
 
 fn test_embed_named_fn_type_zero_init() {
 	mut cmd := CommandSet{}
-	cmd.CommandFn = run_command
 	assert cmd.one() == 'one'
+	cmd.CommandFn = fn (name string) string {
+		return 'updated ${name}'
+	}
+	assert cmd.one() == 'updated one'
 }

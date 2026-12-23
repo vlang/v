@@ -196,10 +196,15 @@ mut:
 	inferred_calls map[string]bool
 	// Counts the writes and calls translated so far.
 	memory_writes int
+	// What evaluating the receiver of the current method call established; its
+	// arguments are checked without it.
+	receiver_path string
 	// The state after the value of the last unmodeled write was evaluated.
 	written_value OrderMark
 	// The outer `err` of each failure handler being translated.
 	err_scopes []ErrScope
+	// Fallible callees whose body could not be expanded at some call.
+	unexpandable map[string]bool
 	// Set once a call result can share memory with a local that the function
 	// can write directly. Such a write then refreshes shared results.
 	shares_locals bool
@@ -220,6 +225,8 @@ mut:
 	return_payload   string
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
+	// Operators that some type of the program overloads.
+	overloads map[string]bool
 	// Method calls whose receiver type is known only during translation.
 	abstract_methods map[int]string
 	in_induction     bool
@@ -239,6 +246,7 @@ mut:
 	// `__global` declarations by module and name.
 	global_decls      map[string]map[string]flat.NodeId
 	constant_values   map[string]Value
+	constant_leaks    &ConstantLeaks = unsafe { nil }
 	constant_stack    []string
 	function_name     string
 	return_mode       string
@@ -261,6 +269,12 @@ mut:
 	in_contract       bool
 	assume_safety     bool
 	range_steps_left  int
+	// Passes over loop bodies that one function can still use.
+	loop_passes_left int
+	// Set while translating one arbitrary iteration of a loop.
+	in_arbitrary bool
+	// Set while expanding a call that its signature can describe instead.
+	describes_calls bool
 	// Set for the next abstract call when its receiver, evaluated by the
 	// caller, can carry a pointer.
 	receiver_carries_pointers bool
@@ -269,8 +283,11 @@ mut:
 	abstract_outputs_wanted bool
 	// Locals checked with `x is T` in the current function, which V can
 	// smart-cast to a variant with methods of its own.
-	smart_cast_roots     map[string]bool
-	abstract_outputs     []Value
+	smart_cast_roots map[string]bool
+	abstract_outputs []Value
+	// Whether a destructured call of a `!(A, B)` or `?(A, B)` function
+	// succeeded; empty for other calls.
+	abstract_present     string
 	deferred             []DeferredBlock
 	in_defer             bool
 	validating_defer     bool
@@ -612,16 +629,25 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 					return g.failure(node, 'void function cannot return a value')
 				}
 			} else {
+				if g.returns_several() {
+					g.return_several(node, mut state)!
+					state.path = 'false'
+					return
+				}
 				if node.children_count != 1 {
 					return g.failure(node, 'return requires one value')
 				}
-				value := if g.return_type == .opaque {
+				mut value := if g.return_type == .opaque {
 					g.forwarded_opaque(g.a.child(node, 0), state) or {
 						g.expression(g.a.child(node, 0), mut state)!
 					}
 				} else {
 					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
 				}
+				// The caller receives the array or the reference itself.
+				if g.return_type == .opaque { g.escape_value(value, state) }
+				value = g.adopt_shape(node, value, g.return_type, g.return_record, g.return_element,
+					g.return_fixed, '', state)!
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
 				if g.return_type == .array && (returned.element_type != g.return_element
 					|| returned.fixed_length != g.return_fixed) {
@@ -640,6 +666,10 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				}
 				if is_append(expr) {
 					g.append_element(expr, mut state)!
+					return
+				}
+				if expr.kind == .lock_expr {
+					g.lock_block(expr, mut state)!
 					return
 				}
 				if expr.kind == .postfix && expr.op in [.inc, .dec] {
@@ -679,6 +709,24 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 	}
 }
 
+// lock_block translates `lock x { ... }` and `rlock x { ... }`. The shared
+// objects are not modeled, and other threads can have changed them, and what
+// they point to, before the lock was taken.
+fn (mut g Generator) lock_block(node &flat.Node, mut state State) ! {
+	if node.children_count < 1 { return g.failure(node, 'unsupported lock block') }
+	children := g.a.children_of(node)
+	for id in children[..children.len - 1] {
+		g.opaque_operand(id, state) or {
+			return g.failure(node, 'a lock requires an unmodeled shared object')
+		}
+	}
+	body := children.last()
+	if g.a.node(body).kind != .block { return g.failure(node, 'unsupported lock block') }
+	g.unseen_effect(node, true, mut state)!
+	g.statement(body, mut state)!
+	g.memory_write()
+}
+
 fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	count := node.value.int()
 	if node.kind == .decl_assign && count >= 2 && node.value == count.str()
@@ -695,11 +743,27 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		return g.failure(node, 'only single-variable assignments are supported')
 	}
 	lhs := g.a.child_node(node, 0)
+	if node.kind != .decl_assign && g.is_global_target(g.a.child(node, 0), state) {
+		if lhs.kind == .ident {
+			file, _ := g.node_source(lhs)
+			declaration := g.a.node(g.global_decls[g.modules[file]][lhs.value])
+			if g.checked_type(g.modules[file], declaration.typ_text(), true) {
+				return g.failure(node, 'writes to a global of a checked type are unsupported')
+			}
+		}
+		if node.op == .assign {
+			g.unmodeled_write(node, mut state)!
+		} else {
+			g.unmodeled_update(node, mut state)!
+		}
+		return
+	}
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
 		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
 			// `p.x += 1` would also need the arithmetic checks of the update.
 			if node.op != .assign {
-				return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+				g.unmodeled_update(node, mut state)!
+				return
 			}
 			g.unmodeled_write(node, mut state)!
 			return
@@ -715,6 +779,14 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			g.expression(rhs, mut state)!
 		}
 		return
+	}
+	if lhs.kind == .prefix && lhs.op == .mul && lhs.children_count == 1 && node.op == .assign {
+		if pointer := g.opaque_operand(g.a.child(lhs, 0), state) {
+			if pointer.pointer {
+				g.unmodeled_write(node, mut state)!
+				return
+			}
+		}
 	}
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
@@ -818,6 +890,16 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 			return g.failure(node, 'multiple assignment has the wrong number of values')
 		}
 		values = outputs.clone()
+	} else if children.len == count + 1 && g.a.node(children[1]).kind == .or_expr {
+		// `a, b := f()!` and `a, b := f() or { return }`.
+		targets << children[0]
+		targets << children[2..]
+		mut outputs := []Value{}
+		g.destructure_outcome(g.a.node(children[1]), mut state, mut outputs)!
+		if outputs.len != count {
+			return g.failure(node, 'multiple assignment has the wrong number of values')
+		}
+		values = outputs.clone()
 	} else if children.len == 2 * count {
 		for i in 0 .. count {
 			targets << children[2 * i]
@@ -900,6 +982,10 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 }
 
 fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Value, mut state State) !Value {
+	if node.op != .assign && previous.typ == .float32 && rhs.typ == .opaque {
+		// An `f64` operand widens the operation before the result is stored.
+		return g.fresh_scalar(g.source_text(node), previous.typ)
+	}
 	mut value := rhs
 	if node.op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
 		value = g.coerce(node, value, previous.typ, node.op != .assign)!
@@ -996,8 +1082,12 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 		} else if original.value.typ in [.array, .text] {
 			g.merge_sequence(node, condition, left.value, right.value)!
 		} else {
-			g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
-				original.value.typ)
+			Value{
+				...g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
+					original.value.typ)
+				enum_name:  original.value.enum_name
+				alias_name: original.value.alias_name
+			}
 		}
 		state.bindings[name] = Binding{
 			value:  value

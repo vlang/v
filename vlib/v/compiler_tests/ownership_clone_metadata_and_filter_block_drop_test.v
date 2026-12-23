@@ -441,8 +441,8 @@ fn ownership_runtime_bootstrap(root string, suffix string) string {
 	// Compile the optional ownership helpers with normal value semantics. The
 	// bare frontend permits this bootstrap for either compiler entry point.
 	bootstrap := os.join_path(root, 'bootstrap${suffix}')
-	build := os.exec([@VEXE, '-no-retry-compilation', '-cc', 'clang', '-gc', 'none', '-path',
-		'${ownership_runtime_vlib_dir}|@vlib|@vmodules', '-o', bootstrap, source])
+	build := os.exec([@VEXE, '-no-retry-compilation', '-parallel-cc', '-cc', 'clang', '-gc', 'none',
+		'-path', '${ownership_runtime_vlib_dir}|@vlib|@vmodules', '-o', bootstrap, source])
 	assert build.exit_code == 0, build.output
 	return bootstrap
 }
@@ -489,9 +489,9 @@ import v.types
 fn main() { types.run_runtime_tests() }
 ')!
 	executable := os.join_path(root, 'runtime_metadata${suffix}')
-	compiled := os.exec([bootstrap, '-no-retry-compilation', '-cc', 'clang', '-d', 'ownership',
-		'-prealloc', '-path', '${overlay_vlib}|${ownership_runtime_vlib_dir}|@vlib|@vmodules',
-		'-o', executable, entry])
+	compiled := os.exec([bootstrap, '-no-retry-compilation', '-parallel-cc', '-cc', 'clang', '-d',
+		'ownership', '-prealloc', '-path',
+		'${overlay_vlib}|${ownership_runtime_vlib_dir}|@vlib|@vmodules', '-o', executable, entry])
 	assert compiled.exit_code == 0, compiled.output
 	result := os.exec([executable])
 	assert result.exit_code == 0, result.output
@@ -681,9 +681,15 @@ fn test_ownership_filter_branch_keeps_block_cleanup_after_the_loop() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, ownership_filter_block_drop_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-ownership', '-gc', 'none',
-			...mode, '-o', os.join_path(root, 'program'), 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	mut jobs := []thread os.Result{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-ownership', '-gc',
+			'none', ...mode, '-o', output, 'run', source])
+	}
+	for i, out in jobs.wait() {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.contains('double string.free()'), '${mode}: ${out.output}'
 		assert out.output.trim_space() == '11', '${mode}: ${out.output}'

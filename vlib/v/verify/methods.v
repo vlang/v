@@ -84,7 +84,8 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		if node.children_count < 1 || node.value_text() != '' {
 			return g.failure(node, 'unsupported call expression')
 		}
-		callee := g.a.child_node(node, 0)
+		callee_id := g.callee_id(node)
+		callee := g.a.node(callee_id)
 		mut target := callee.value
 		if _ := g.c_builtin_call(callee) {
 			for child in g.a.children_of(node)[1..] {
@@ -101,7 +102,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			&& 'C' !in locals {
 			// `C.name(...)` calls a C prototype; it is translated as an abstract call.
 			target = 'C.${callee.value}'
-			g.method_targets[int(g.a.child(node, 0))] = target
+			g.method_targets[int(callee_id)] = target
 		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
 			if owner == '' && callee.value in ['clone', 'wait'] && node.children_count == 1 {
@@ -111,7 +112,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			if owner == '' {
 				// Resolved against builtin signatures once the receiver type is known.
-				g.abstract_methods[int(g.a.child(node, 0))] = callee.value
+				g.abstract_methods[int(callee_id)] = callee.value
 				for child in g.a.children_of(node)[1..] {
 					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 				}
@@ -127,13 +128,13 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			if target !in g.functions && target !in g.signatures && target !in g.override_groups
 				&& g.function_field(record, callee.value) != none {
 				// `s.callback(x)` calls the function that a field holds.
-				g.abstract_methods[int(g.a.child(node, 0))] = callee.value
+				g.abstract_methods[int(callee_id)] = callee.value
 				for child in g.a.children_of(node)[1..] {
 					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 				}
 				return ''
 			}
-			g.method_targets[int(g.a.child(node, 0))] = target
+			g.method_targets[int(callee_id)] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
 			return g.failure(node, 'unsupported indirect call')
 		}
