@@ -14698,7 +14698,7 @@ pub fn run(args []string) {
 		// Say which half of the mode is missing instead of letting a hardening
 		// build believe that all checks are active.
 		if 'checked_unsafe' in user_defines {
-			eprintln('warning: -checked-unsafe on the native backend keeps index bounds and manual memory checks; pointer access checks are not enforced yet')
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds, manual memory checks and pointer checks; pointer field accesses (`p.field`) are not checked yet')
 		} else {
 			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
 		}

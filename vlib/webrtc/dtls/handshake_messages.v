@@ -234,13 +234,14 @@ fn (mut c Conn) apply_client_message(message HandshakeMessage) ! {
 			c.accept_peer_certificate(message)!
 		}
 		ClientKeyExchange {
-			c.peer_ecdh = parse_peer_point(message.public_key) or {
+			share := parse_peer_point(message.public_key) or {
 				c.send_alert(alert_illegal_parameter)
 				return ConnError{
 					reason: .handshake_failure
 					detail: 'the client key share is not a valid P-256 point'
 				}
 			}
+			c.set_peer_share(share)
 			// Derive here, not later: RFC 7627's session hash covers the
 			// handshake up to and including this message, and collect_handshake
 			// has just appended it. Waiting until the ChangeCipherSpec would
@@ -283,6 +284,9 @@ fn (mut c Conn) accept_peer_certificate(message CertificateMessage) ! {
 			reason: .bad_certificate
 			detail: 'the peer certificate did not parse: ${err.msg()}'
 		}
+	}
+	if previous := c.remote_certificate {
+		previous.free()
 	}
 	c.remote_certificate = parsed
 
@@ -338,13 +342,14 @@ fn (mut c Conn) accept_server_key_exchange(message ServerKeyExchange) ! {
 		}
 	}
 
-	c.peer_ecdh = parse_peer_point(message.public_key) or {
+	share := parse_peer_point(message.public_key) or {
 		c.send_alert(alert_illegal_parameter)
 		return ConnError{
 			reason: .handshake_failure
 			detail: 'the server key share is not a valid P-256 point'
 		}
 	}
+	c.set_peer_share(share)
 }
 
 // verify_certificate_verify checks that the peer signed the transcript with the
@@ -371,6 +376,14 @@ fn (mut c Conn) verify_certificate_verify(message CertificateVerify) ! {
 			detail: 'the CertificateVerify did not verify; the peer does not hold the key for its certificate'
 		}
 	}
+}
+
+// set_peer_share records the peer's key share, in place of any earlier one.
+fn (mut c Conn) set_peer_share(share ecdsa.PublicKey) {
+	if previous := c.peer_ecdh {
+		previous.free()
+	}
+	c.peer_ecdh = share
 }
 
 // parse_peer_point decodes an uncompressed P-256 point.

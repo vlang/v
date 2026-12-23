@@ -205,11 +205,13 @@ fn cu_registry_find(ptr u64) CuRangeLookup {
 }
 
 fn cu_check_access(ptr voidptr, size int, write bool) {
-	if ptr == unsafe { nil } {
-		cu_panic('null pointer access')
-	}
+	// A zero-length access touches nothing: C allows a null pointer then,
+	// as in memcpy(dst, src, 0).
 	if size <= 0 {
 		return
+	}
+	if ptr == unsafe { nil } {
+		cu_panic('null pointer access')
 	}
 	addr := unsafe { u64(ptr) }
 	cu_lock()
@@ -239,6 +241,15 @@ pub fn cu_check_read(ptr voidptr, size int) {
 @[markused]
 pub fn cu_check_write(ptr voidptr, size int) {
 	cu_check_access(ptr, size, true)
+}
+
+// cu_check_write_or_null is cu_check_write for a buffer that may be null, like
+// that of `getcwd`, which then allocates the result itself.
+@[markused]
+pub fn cu_check_write_or_null(ptr voidptr, size int) {
+	if ptr != unsafe { nil } {
+		cu_check_access(ptr, size, true)
+	}
 }
 
 // cu_checked_offset validates that `size` bytes at `base + offset` lie inside

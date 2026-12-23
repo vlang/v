@@ -8,7 +8,9 @@ mut:
 	result_type        u32
 	independent_result bool
 	fresh_array_buffer bool
-	parameters         []OwnershipParameterProof
+	// copies_result: see ownership_returns_copy_values
+	copies_result bool
+	parameters    []OwnershipParameterProof
 }
 
 struct OwnershipParameterProof {
@@ -41,6 +43,8 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 				&& !tc.type_text_has_generic_placeholder(result.source_type_id()) {
 				summary.result_type = result.source_type_id()
 				summary.independent_result, summary.fresh_array_buffer = tc.ownership_return_storage(id, summary.result_type, []flat.NodeId{})
+				summary.copies_result = summary.independent_result
+					|| tc.ownership_returns_copy_values(id, summary.result_type)
 			}
 		}
 		for i, typ in params {
@@ -209,6 +213,34 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 		if !independent && !buffer { break }
 	}
 	return independent, buffer
+}
+
+// ownership_returns_copy_values reports a function whose every return is independent
+// storage, or a projection such as `return t.columns[i]` for which the check of the body
+// recorded a copy. Such a copy can share reference fields with its source. A default drop
+// does not follow them, but a custom free() can, so the result must hold no type that has
+// a custom free() without a clone().
+fn (mut tc TypeChecker) ownership_returns_copy_values(id flat.NodeId, typ u32) bool {
+	if !tc.autofree_mode { return false }
+	payload := unalias_type(unwrap_option_or_result(unalias_type(tc.parse_type(typ))))
+	mut seen := map[u32]bool{}
+	if !tc.ownership_type_requires_destruction(payload)
+		|| tc.ownership_default_clone_missing_method(payload) != none
+		|| tc.ownership_type_has_drop_without_clone(payload, mut seen) {
+		return false
+	}
+	mut returns := []flat.NodeId{}
+	tc.ownership_collect_returns(tc.a.node(id), true, mut returns)
+	for value in returns {
+		source := tc.ownership_unwrap_expr(value)
+		if tc.valid_node_id(source) && tc.a.node(source).kind in [.ident, .selector, .index]
+			&& tc.ownership_expr_is_borrowed_projection(source)
+			&& unalias_type(tc.resolve_type(source)).source_type_id() == payload.source_type_id() {
+			continue
+		}
+		if !tc.ownership_value_has_independent_storage(value, typ, [id], 0) { return false }
+	}
+	return returns.len > 0
 }
 
 // ownership_return_is_error reports whether a return value of a `![]T` or `?[]T`
@@ -1863,8 +1895,9 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
-			&& tc.ownership_call_result_source_args(source).len == 0
-			&& tc.ownership_independent_call_storage(source, []flat.NodeId{})
+			&& ((tc.ownership_call_result_source_args(source).len == 0
+				&& tc.ownership_independent_call_storage(source, []flat.NodeId{}))
+				|| tc.ownership_call_result_copies_params(source, name))
 	}
 	return false
 }
@@ -2187,6 +2220,23 @@ pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(id flat.NodeId, inpu
 	}
 	return tc.ownership_checked_fresh_string(source) || tc.ownership_expr_creates_owned_value(source)
 		|| tc.ownership_independent_call_storage(source, []flat.NodeId{})
+}
+
+// ownership_call_result_copies_params reports a function that returns parts of its
+// by-value parameters, such as `return t.columns[i]`, and whose every return path gives
+// the caller a value that it can free (see ownership_returns_copy_values).
+fn (tc &TypeChecker) ownership_call_result_copies_params(id flat.NodeId, name string) bool {
+	if isnil(tc.ownership) || !tc.autofree_mode { return false }
+	key := tc.fn_ownership_names[name] or { name }
+	st := tc.ownership
+	if st.ownership_fn_returns_param[key].len > 0 || st.ownership_fn_return_params[key].len > 0
+		|| st.ownership_fn_return_param_descs[key].len == 0 || !st.ownership_fns[key]
+		|| 0 !in st.ownership_fn_return_slots[key] {
+		return false
+	}
+	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	summary := st.temporary_summaries[decl.idx] or { return false }
+	return summary.copies_result && summary.result_type == tc.resolve_type(id).source_type_id()
 }
 
 // ownership_discarded_call_is_owned requires a positive return proof. A destructible
