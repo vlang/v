@@ -1017,16 +1017,15 @@ fn main() {
 	$if !windows {
 		interrupted_program := os.join_path(root, 'interrupted_run.v')
 		interrupted_binary := interrupted_program.all_before_last('.v')
-		interrupted_marker := os.join_path(root, 'interrupted_run_started')
-		os.write_file(interrupted_program, "import os
-
-fn main() {
-	os.write_file('${interrupted_marker}', os.getpid().str()) or { exit(2) }
+		os.write_file(interrupted_program, "fn main() {
+	println('interrupted_run_pid=' + v_getpid().str())
+	flush_stdout()
 	for {}
 }
 ")!
 		mut interrupted_run := os.new_process(v_bin)
 		interrupted_run.use_pgroup = true
+		interrupted_run.set_redirect_stdio_merged()
 		interrupted_run.set_args(['-silent', '-no-parallel', 'run', interrupted_program])
 		// A test runner started as a background job of a non-interactive shell
 		// ignores SIGINT, and the driver keeps an inherited ignore for the program
@@ -1037,11 +1036,16 @@ fn main() {
 		interrupted_run.run()
 		os.signal_opt(.int, previous_int_handler)!
 		mut program_pid := 0
+		mut startup := ''
 		pid_wait := time.new_stopwatch()
 		for pid_wait.elapsed() < 60 * time.second {
-			program_pid = (os.read_file(interrupted_marker) or { '' }).int()
-			if program_pid > 0 {
-				break
+			chunk := interrupted_run.stdout_read()
+			if chunk != '' {
+				startup += chunk
+				if startup.contains('interrupted_run_pid=') && startup.ends_with('\n') {
+					program_pid = startup.after('interrupted_run_pid=').int()
+					break
+				}
 			}
 			if !interrupted_run.is_alive() {
 				break
@@ -1053,7 +1057,7 @@ fn main() {
 				interrupted_run.signal_pgkill()
 			}
 			interrupted_run.wait()
-			run_error := interrupted_run.err
+			run_error := interrupted_run.err + startup
 			interrupted_run.close()
 			assert false, 'interrupted run did not start: ${run_error}'
 		}
