@@ -307,8 +307,10 @@ fn test_macos_vlibc_threads_select_raw_or_host_runtime() ! {
 	os.mkdir_all(work)!
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib/builtin/testdata/macos_vlibc_threads/main.v')
-	for role in ['raw', 'arm64', 'explicit_host', 'shared', 'object'] {
-		output := os.join_path(work, '${role}.c')
+	roles := ['raw', 'arm64', 'explicit_host', 'shared', 'object']
+	outputs := roles.map(os.join_path(work, '${it}.c'))
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
 		mut command := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os', 'macos',
 			'-arch', if role == 'arm64' { 'arm64' } else { 'amd64' }, '-freestanding', '-enable-globals',
 			'-d', 'vlibc']
@@ -318,10 +320,14 @@ fn test_macos_vlibc_threads_select_raw_or_host_runtime() ! {
 			'object' { command << '-is_o' }
 			else {}
 		}
-		command << ['-o', output, source]
-		built := os.exec(command)
+		command << ['-o', outputs[i], source]
+		jobs << spawn os.exec(command)
+	}
+	results := jobs.wait()
+	for i, built in results {
+		role := roles[i]
 		assert built.exit_code == 0, '${role}: ${built.output}'
-		code := os.read_file(output)!
+		code := os.read_file(outputs[i])!
 		if role == 'raw' {
 			assert code.contains('t.thread = bare_thread_create('), role
 			assert !code.contains('pthread_create(&t.thread,'), role
