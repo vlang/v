@@ -107,7 +107,7 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 					|| child.op !in [.none, .dot] || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
 				}
-				if child.value == '_' || child.value in names {
+				if child.value != '_' && child.value in names {
 					return g.failure(child, 'unsupported or duplicate parameter `${child.value}`')
 				}
 				// The body sees a variadic parameter `...T` as `[]T`.
@@ -167,6 +167,8 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 				}
 				parameters << Parameter{
 					...parameter
+					// The body cannot name a parameter `_`.
+					name:   if child.value == '_' { '_${parameters.len}' } else { child.value }
 					is_mut: child.is_mut
 				}
 				names[child.value] = true
@@ -712,7 +714,15 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				}
 			}
 			if method := g.abstract_methods[int(callee_id)] {
-				return g.abstract_method_call(node, callee, method, named || worker, mut state)
+				if !named {
+					return g.abstract_method_call(node, callee, method, worker, false, mut state)
+				}
+				g.abstract_outputs = []
+				g.abstract_method_call(node, callee, method, worker, true, mut state)!
+				outputs << g.abstract_outputs
+				return Value{
+					typ: .void
+				}
 			}
 			return g.failure(node, 'unresolved method')
 		}
@@ -892,6 +902,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if parameter.typ == .record && value.typ == .reference {
 			value = g.dereference(node, value, state)!
 		}
+		value = g.adopt_shape(node, value, parameter.typ, parameter.record_name, parameter.element_type,
+			parameter.fixed_length, parameter.type_name, state)!
 		converted := g.convert_value(node, value, parameter.typ, parameter.record_name)!
 		if converted.typ == .record { g.record_invariant(node, converted, mut state, false)! }
 		param := g.a.node(parameter.node)

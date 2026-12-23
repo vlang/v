@@ -221,6 +221,17 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 			return g.map_lookup(owner, g.a.child(node, 1), mut state)
 		}
 	}
+	// `x or { ... }` and `if y := x { ... }` of an option variable or field.
+	if option := g.opaque_operand(id, state) {
+		if payload := option_payload(option.type_name) {
+			label := g.source_text(node)
+			value := g.fresh_of_type(node, payload, label)!
+			return Value{
+				...value
+				present: g.fresh_scalar('${label} has a value', .boolean).term
+			}
+		}
+	}
 	if node.kind == .call && node.children_count > 0 {
 		mut outputs := []Value{}
 		value := g.call_with_results(node, mut state, false, false, mut outputs)!
@@ -235,6 +246,19 @@ struct ErrScope {
 	had   bool
 	outer Binding
 	loops int
+}
+
+// option_payload returns `mod.Foo` for the option type `mod.?Foo`.
+fn option_payload(type_name string) ?string {
+	mark := type_name.index('?') or { return none }
+	prefix := type_name[..mark]
+	payload := type_name[mark + 1..]
+	if payload == '' || (prefix != '' && !prefix.ends_with('.')) { return none }
+	return if payload in builtin_type_names || payload.all_before('[').contains('.') {
+		payload
+	} else {
+		prefix + payload
+	}
 }
 
 fn restore_err(mut state State, had bool, outer Binding) {
@@ -316,16 +340,10 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 			return g.failure(handler, 'expected an unmodeled fallback value')
 		}
 		g.statements(g.a.children_of(handler)[..count - 1], mut failed)!
-		g.forwarded_opaque(g.a.child(inner, 0), failed) or {
-			fallback := g.expression(g.a.child(inner, 0), mut failed)!
-			if fallback.typ != .opaque {
-				return g.failure(handler, 'expected an unmodeled fallback value')
-			}
-			fallback
-		}
+		g.forget_value(g.a.child(inner, 0), mut failed)!
 		restore_err(mut failed, had_err, outer_err)
 		g.merge_states(node, value.present, success, failed, mut state)!
-		return Value{ typ: .opaque }
+		return payload
 	}
 	fallback := g.value_branch(g.a.child(node, 1), mut failed)!
 	other := g.convert_value(node, fallback, payload.typ, '')!

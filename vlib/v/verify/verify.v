@@ -629,13 +629,15 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				if node.children_count != 1 {
 					return g.failure(node, 'return requires one value')
 				}
-				value := if g.return_type == .opaque {
+				mut value := if g.return_type == .opaque {
 					g.forwarded_opaque(g.a.child(node, 0), state) or {
 						g.expression(g.a.child(node, 0), mut state)!
 					}
 				} else {
 					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
 				}
+				value = g.adopt_shape(node, value, g.return_type, g.return_record, g.return_element,
+					g.return_fixed, '', state)!
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
 				if g.return_type == .array && (returned.element_type != g.return_element
 					|| returned.fixed_length != g.return_fixed) {

@@ -358,6 +358,7 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		operand_id := g.a.child(node, 0)
+		if g.a.node(operand_id).kind == .struct_init { return g.expression(id, mut state)! }
 		if g.is_global_address(operand_id, state) { return address }
 		root := g.address_root(operand_id) or {
 			return g.failure(node, 'an address must point into a local variable')

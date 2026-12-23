@@ -262,7 +262,7 @@ fn (g &Generator) holds_buffer(value Value) bool {
 // share_local records that a call result can share memory with a local that
 // the function can write directly.
 fn (mut g Generator) share_local(node &flat.Node, name string) ! {
-	if g.in_induction || g.in_value_branch || g.in_contract || g.constant_stack.len > 0 {
+	if g.in_induction || g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'an array or string result can share storage with the mutable `${name}`')
 	}
 	g.shares_locals = true
@@ -315,7 +315,7 @@ fn (g &Generator) is_shared_view(binding Binding) bool {
 // copies, which the write cannot change.
 fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
 	// An invariant loop refreshes the shared values at its head too.
-	if !g.in_induction || g.in_value_branch || g.in_contract || g.constant_stack.len > 0 {
+	if !g.in_induction || g.in_contract || g.constant_stack.len > 0 {
 		g.check_local_effect(node)!
 	}
 	// `s.name = x` sets the field itself, whose bytes are those of `x`.
@@ -466,8 +466,20 @@ fn (g &Generator) abstract_arguments(node &flat.Node, name string, signature Sig
 				typ: parameter.typ[3..]
 			}
 			for id in positional[index..] {
-				if g.a.node(id).kind == .prefix && g.a.node(id).value == '...' {
-					return g.failure(g.a.node(id), 'spread arguments of abstract calls are unsupported')
+				spread := g.a.node(id)
+				if spread.kind == .prefix && spread.value == '...' {
+					// `f(...values)` passes the array itself.
+					if spread.children_count != 1 {
+						return g.failure(spread, 'unsupported spread argument')
+					}
+					matched << AbstractArgument{
+						parameter: SignatureParameter{
+							...parameter
+							typ: '[]' + element.typ
+						}
+						id:        g.a.child(spread, 0)
+					}
+					continue
 				}
 				matched << AbstractArgument{
 					parameter: element
@@ -1142,16 +1154,16 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 
 // abstract_method_call resolves `receiver.method(...)` by the receiver's type and
 // translates it as an abstract call.
-fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, mut state State) !Value {
+fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, named bool, mut state State) !Value {
 	outer := g.receiver_path
 	g.receiver_path = ''
 	defer { g.receiver_path = outer }
-	value := g.receiver_method_call(node, callee, method, restricted, mut state)!
+	value := g.receiver_method_call(node, callee, method, restricted, named, mut state)!
 	if g.receiver_path != '' { state.path = g.path_and(g.receiver_path, state.path) }
 	return value
 }
 
-fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, mut state State) !Value {
+fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, named bool, mut state State) !Value {
 	if restricted || callee.children_count != 1 {
 		return g.failure(node, 'unsupported method receiver')
 	}
@@ -1247,6 +1259,13 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]
+	if named {
+		g.abstract_outputs_wanted = true
+		g.abstract_outputs = []
+	}
+	defer {
+		if named { g.abstract_outputs_wanted = false }
+	}
 	if peeked {
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}

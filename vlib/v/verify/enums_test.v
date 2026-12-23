@@ -57,9 +57,8 @@ fn sum(a V2, b V2) V2 { return a + b }
 
 fn test_enums_unsafe_interpolation_and_operators() ! {
 	program := generate_partial('enums.v', enum_source, 64)!
-	assert program.skipped.len == 1, program.skipped.str()
-	// Computed member values are not modeled.
-	assert program.skipped[0].function_name == 'computed'
+	// Members with computed values are not modeled; comparing one is unknown.
+	assert program.skipped.len == 0, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'label' && it.description.contains('addition'))
 	assert program.obligations.any(it.function_name == 'get' && it.description.contains('in bounds'))
 	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
@@ -76,11 +75,6 @@ fn test_enums_unsafe_interpolation_and_operators() ! {
 	for obligation in program.obligations.filter(it.function_name == 'pen') {
 		assert check(obligation, config)!.status == .proved, obligation.description
 	}
-}
-
-fn test_enum_members_need_a_context() ! {
-	program := generate_partial('context.v', 'enum Color {
-	red
 }
 fn f() bool {
 	x := .red
