@@ -436,27 +436,6 @@ fn pr_27962_write_source(root string, name string, source string) string {
 	return path
 }
 
-fn pr_27962_compile_and_run(root string, name string, source string) string {
-	source_path := pr_27962_write_source(root, name, source)
-	binary_path := os.join_path(root, name)
-	compile :=
-		os.exec([@VEXE, '-silent', '-nocache', '-o', binary_path, source_path])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([binary_path])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
-
-fn pr_27962_generate_c(root string, name string, source string, flags string) string {
-	source_path := pr_27962_write_source(root, name, source)
-	c_path := os.join_path(root, '${name}.c')
-	compile :=
-		os.exec([@VEXE, '-silent', '-nocache', ...(os.split_args(flags) or { panic(err) }), '-o',
-			c_path, source_path])
-	assert compile.exit_code == 0, compile.output
-	return os.read_file(c_path) or { panic(err) }
-}
-
 fn test_pr_27962_regressions_are_fixed_in_v3() {
 	root := os.join_path(os.vtmp_dir(), 'v_pr_27962_${tempname.unique_token()}')
 	os.mkdir(root)!
@@ -464,7 +443,7 @@ fn test_pr_27962_regressions_are_fixed_in_v3() {
 		os.rmdir_all(root) or {}
 	}
 
-	output := pr_27962_compile_and_run(root, 'compiler_regressions', '
+	source := pr_27962_write_source(root, 'compiler_regressions', '
 fn run_option_callback[T](callback fn () T) ?T {
 	mut result := T{}
 	result = callback()
@@ -535,9 +514,8 @@ fn main() {
 	println("ok")
 }
 ')
-	assert output == 'ok'
 
-	runtime_source := '
+	runtime_source := pr_27962_write_source(root, 'runtime_stack', '
 import sync
 import time
 
@@ -550,9 +528,30 @@ fn main() {
 	timer := sync.new_timer(time.nanosecond)
 	_ = <-timer.c
 }
-'
-	custom_stack_c := pr_27962_generate_c(root, 'runtime_custom_stack', runtime_source,
-		'-thread-stack-size 4194304')
+')
+	x86_source := pr_27962_write_source(root, 'runtime_x86_stack', 'fn main() { println(42) }\n')
+	binary := os.join_path(root, 'compiler_regressions')
+	custom_path := os.join_path(root, 'runtime_custom_stack.c')
+	x86_path := os.join_path(root, 'runtime_x86_stack.c')
+	windows_path := os.join_path(root, 'runtime_windows.c')
+	commands := [
+		['-o', binary, source],
+		['-thread-stack-size', '4194304', '-o', custom_path, runtime_source],
+		['-arch', 'i386', '-o', x86_path, x86_source],
+		['-os', 'windows', '-arch', 'amd64', '-o', windows_path, runtime_source],
+	]
+	mut jobs := []thread os.Result{}
+	for args in commands {
+		jobs << spawn os.exec([@VEXE, '-silent', '-nocache', ...args])
+	}
+	for i, build in jobs.wait() {
+		assert build.exit_code == 0, '${commands[i]}: ${build.output}'
+	}
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok'
+
+	custom_stack_c := os.read_file(custom_path)!
 	stack_define := '#define V_THREAD_STACK_SIZE 4194304'
 	define_index := custom_stack_c.index(stack_define) or {
 		assert false, custom_stack_c
@@ -566,11 +565,10 @@ fn main() {
 		}
 	assert define_index < stack_size_index
 
-	x86_c := pr_27962_generate_c(root, 'runtime_x86_stack', 'fn main() { println(42) }\n', '-arch i386')
+	x86_c := os.read_file(x86_path)!
 	assert x86_c.contains('#define V_THREAD_STACK_SIZE 2097152'), x86_c
 
-	windows_c := pr_27962_generate_c(root, 'runtime_windows', runtime_source,
-		'-os windows -arch amd64')
+	windows_c := os.read_file(windows_path)!
 	assert windows_c.contains('#define V_THREAD_STACK_SIZE 8388608'), windows_c
 	assert windows_c.contains('SleepConditionVariableSRW'), windows_c
 }
