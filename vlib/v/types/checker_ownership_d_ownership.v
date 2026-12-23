@@ -3435,13 +3435,15 @@ fn (tc &TypeChecker) ownership_assoc_local_reads(id flat.NodeId, name string, de
 		}
 		if !tc.valid_node_id(parent) { return false }
 		p := tc.a.nodes[int(parent)]
-		// A builtin string clone reads the old field but owns its own buffer.
+		// A builtin string clone reads the old field but owns its own buffer, as
+		// does the clone of an array whose elements cannot hold an address.
 		// User-defined clone methods may keep a reference to the receiver.
 		if p.kind == .call && p.children_count == 1 && tc.a.child(&p, 0) == child {
 			receiver := tc.ownership_clone_receiver_id(parent)
 			if !tc.valid_node_id(receiver) { return false }
 			typ := tc.expr_type(receiver) or { return false }
 			return typ is String
+				|| (typ is Array && ownership_scalar_cannot_retain_storage(typ.elem_type))
 		}
 		if p.kind == .prefix && p.op == .mul {
 			// As in the projection scan, arithmetic and comparison operands
@@ -11182,6 +11184,16 @@ fn (mut tc TypeChecker) ownership_drop_entries_since_frame(base OwnershipFrame, 
 				optional_wrapper: target.optional_wrapper
 				moved_paths:      tc.ownership_moved_drop_paths(candidate.name, snapshot.moved_vars)
 				escaped_paths:    tc.ownership_target_escaped_paths(target, candidate.name, flat.NodeId(candidate.pos))
+			}
+		}
+	}
+	// A local of the body that a struct update moved still owns the fields that
+	// the update replaced, as at the end of a scope.
+	if tc.autofree_mode && tc.ownership_state().moved_assoc_base_owners.len > 0 {
+		for name, move in snapshot.moved_vars {
+			if ownership_frame_declares_name(snapshot, name)
+				&& !ownership_frames_share_binding(base, snapshot, name) {
+				tc.ownership_delayed_assoc_drops(name, move, mut entries)
 			}
 		}
 	}
