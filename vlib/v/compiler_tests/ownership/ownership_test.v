@@ -602,8 +602,8 @@ fn main() {
 }
 
 fn test_ownership_reassigned_reference_releases_old_borrow() {
-	v3_bin := ownership_compiler
-	ok := run_ownership_check(v3_bin, 'reassign_ref_releases_borrow', "
+	cases := {
+		'reassign_ref_releases_borrow':   "
 fn main() {
 	mut s := 's'.to_owned()
 	mut t := 't'.to_owned()
@@ -613,10 +613,8 @@ fn main() {
 	println(u)
 	_ = r
 }
-")
-	assert ok.exit_code == 0, ok.output
-
-	ok_block := run_ownership_check(v3_bin, 'block_borrow_released', "
+"
+		'block_borrow_released':          "
 fn main() {
 	s := 'hello'.to_owned()
 	{
@@ -626,10 +624,8 @@ fn main() {
 	u := s
 	println(u)
 }
-")
-	assert ok_block.exit_code == 0, ok_block.output
-
-	fail_borrow_before_owned := run_ownership_check(v3_bin, 'borrow_before_owned_reassign', "
+"
+		'borrow_before_owned_reassign':   "
 fn main() {
 	mut s := ''
 	r := &s
@@ -638,11 +634,8 @@ fn main() {
 	_ = r
 	_ = t
 }
-")
-	assert fail_borrow_before_owned.exit_code != 0
-	assert fail_borrow_before_owned.output.contains('cannot assign to `s` because it is borrowed by `r`'), fail_borrow_before_owned.output
-
-	fail_paren_borrow := run_ownership_check(v3_bin, 'parenthesized_borrow_then_move', "
+"
+		'parenthesized_borrow_then_move': "
 fn main() {
 	s := 'hello'.to_owned()
 	r := (&s)
@@ -650,11 +643,8 @@ fn main() {
 	_ = r
 	_ = t
 }
-")
-	assert fail_paren_borrow.exit_code != 0
-	assert fail_paren_borrow.output.contains('cannot move `s` because it is borrowed by `r`'), fail_paren_borrow.output
-
-	fail_array_stored_borrow := run_ownership_check(v3_bin, 'array_stored_borrow_then_move', "
+"
+		'array_stored_borrow_then_move':  "
 fn main() {
 	s := 'hello'.to_owned()
 	arr := [&s]
@@ -662,11 +652,8 @@ fn main() {
 	_ = arr
 	_ = t
 }
-")
-	assert fail_array_stored_borrow.exit_code != 0
-	assert fail_array_stored_borrow.output.contains('cannot move `s` because it is borrowed by `arr[0]`'), fail_array_stored_borrow.output
-
-	fail_struct_stored_borrow := run_ownership_check(v3_bin, 'struct_stored_borrow_then_move', "
+"
+		'struct_stored_borrow_then_move': "
 struct Holder {
 	p &string
 }
@@ -678,11 +665,8 @@ fn main() {
 	_ = h
 	_ = t
 }
-")
-	assert fail_struct_stored_borrow.exit_code != 0
-	assert fail_struct_stored_borrow.output.contains('cannot move `s` because it is borrowed by `h.p`'), fail_struct_stored_borrow.output
-
-	fail_alias := run_ownership_check(v3_bin, 'reference_alias_keeps_borrow', "
+"
+		'reference_alias_keeps_borrow':   "
 fn main() {
 	s := 's'.to_owned()
 	other := 'other'.to_owned()
@@ -693,9 +677,23 @@ fn main() {
 	println(u)
 	_ = r2
 }
-")
-	assert fail_alias.exit_code != 0
-	assert fail_alias.output.contains('cannot move `s` because it is borrowed by `r2`'), fail_alias.output
+"
+	}
+	expected_errors := {
+		'borrow_before_owned_reassign':   'cannot assign to `s` because it is borrowed by `r`'
+		'parenthesized_borrow_then_move': 'cannot move `s` because it is borrowed by `r`'
+		'array_stored_borrow_then_move':  'cannot move `s` because it is borrowed by `arr[0]`'
+		'struct_stored_borrow_then_move': 'cannot move `s` because it is borrowed by `h.p`'
+		'reference_alias_keeps_borrow':   'cannot move `s` because it is borrowed by `r2`'
+	}
+	for name, result in run_ownership_cases(ownership_compiler, '', cases) {
+		if expected := expected_errors[name] {
+			assert result.exit_code != 0, name
+			assert result.output.contains(expected), '${name}: ${result.output}'
+		} else {
+			assert result.exit_code == 0, '${name}: ${result.output}'
+		}
+	}
 }
 
 fn test_ownership_dead_borrower_releases_borrow_on_reassign() {
@@ -5012,53 +5010,34 @@ fn main() {
 }
 
 fn test_ownership_unwaited_spawn_handle_is_rejected() {
-	v_bin := ownership_compiler
-	fail := run_ownership_check(v_bin, 'spawn_handle_never_waited', '
+	prelude := '
 fn work() int {
 	return 7
 }
-
+'
+	cases := {
+		'spawn_handle_never_waited':         '
 fn main() {
 	{
 		t := spawn work()
 	}
 	println(1)
 }
-')
-	assert fail.exit_code != 0
-	assert fail.output.contains('thread handle `t` is never waited; call `t.wait()` or pass it on'), fail.output
-
-	discarded := run_ownership_check(v_bin, 'spawn_handle_explicitly_discarded', '
-fn work() int {
-	return 7
-}
-
+'
+		'spawn_handle_explicitly_discarded': '
 fn main() {
 	t := spawn work()
 	_ = t
 	println(1)
 }
-')
-	assert discarded.exit_code != 0
-	assert discarded.output.contains('thread handle `t` is never waited; call `t.wait()` or pass it on'), discarded.output
-
-	waited := run_ownership_check(v_bin, 'spawn_handle_waited', '
-fn work() int {
-	return 7
-}
-
+'
+		'spawn_handle_waited':               '
 fn main() {
 	t := spawn work()
 	println(t.wait())
 }
-')
-	assert waited.exit_code == 0, waited.output
-
-	deferred := run_ownership_check(v_bin, 'spawn_handle_waited_in_defer', '
-fn work() int {
-	return 7
-}
-
+'
+		'spawn_handle_waited_in_defer':      '
 fn main() {
 	t := spawn work()
 	defer {
@@ -5066,20 +5045,22 @@ fn main() {
 	}
 	println(1)
 }
-')
-	assert deferred.exit_code == 0, deferred.output
-
-	discarded_spawn := run_ownership_check(v_bin, 'spawn_handle_not_bound', '
-fn work() int {
-	return 7
-}
-
+'
+		'spawn_handle_not_bound':            '
 fn main() {
 	_ := spawn work()
 	println(1)
 }
-')
-	assert discarded_spawn.exit_code == 0, discarded_spawn.output
+'
+	}
+	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
+		if name in ['spawn_handle_never_waited', 'spawn_handle_explicitly_discarded'] {
+			assert result.exit_code != 0, name
+			assert result.output.contains('thread handle `t` is never waited; call `t.wait()` or pass it on'), '${name}: ${result.output}'
+		} else {
+			assert result.exit_code == 0, '${name}: ${result.output}'
+		}
+	}
 }
 
 fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
