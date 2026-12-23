@@ -22207,7 +22207,7 @@ fn (mut t Transformer) transform_expr_stmt(id NodeId, node Node) []NodeId {
 		}
 	}
 	if child.kind == .or_expr && !t.is_map_index_or_expr(child) && !t.is_array_index_or_expr(child)
-		&& !t.is_string_slice_or_expr(child) && !t.is_channel_receive_or_expr(child) {
+		&& !t.is_slice_or_expr(child) && !t.is_channel_receive_or_expr(child) {
 		if t.is_void_test_propagation(child) {
 			return t.with_pending_before(t.make_expr_stmt(t.preserve_or_expr_for_codegen(child_id, child)))
 		}
@@ -26892,7 +26892,7 @@ fn (mut t Transformer) transform_or_expr(id NodeId, node Node) NodeId {
 	}
 	if t.is_map_index_or_expr(node) { return t.transform_map_index_or_expr(id, node) }
 	if t.is_array_index_or_expr(node) { return t.transform_array_index_or_expr(id, node) }
-	if t.is_string_slice_or_expr(node) { return t.transform_string_slice_or_expr(id, node) }
+	if t.is_slice_or_expr(node) { return t.transform_slice_or_expr(id, node) }
 	if !t.is_optional_type_name(expr_type_source_id_4) {
 		if elided := t.elide_proven_owned_or_expr(node, expr_id, value_type) {
 			return elided
