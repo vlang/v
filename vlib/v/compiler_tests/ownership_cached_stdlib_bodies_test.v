@@ -28,7 +28,8 @@ fn main() {
 ")!
 		build := os.exec([@VEXE, '-ownership', '-gc', 'none', '-v', '-o', executable, source])
 		assert build.exit_code == 0, build.output
-		if name == 'warm' {
+		// The default C compiler on Windows builds without the module cache.
+		if name == 'warm' && os.user_os() != 'windows' {
 			assert build.output.split_into_lines().any(it.trim_space().starts_with('.vh files:')
 				&& it.replace('\\', '/').contains('/veb_')), build.output
 		}
