@@ -67,6 +67,193 @@ fn take_same_after_array() {
 	assert xs[0] == 'xxxx' && a == 'mmmm' && b == 'mmmm'
 }
 
+struct Pair {
+	t string
+	u string
+}
+
+fn new_pair(n int) Pair {
+	return Pair{'t'.repeat(n), 'u'.repeat(n)}
+}
+
+struct WithOne {
+	t   string
+	one One
+}
+
+fn new_with_one(n int) WithOne {
+	return WithOne{'t'.repeat(n), new_one(n)}
+}
+
+struct WithTwo {
+	t   string
+	two Two
+}
+
+fn new_with_two(n int) WithTwo {
+	return WithTwo{'t'.repeat(n), new_two(n)}
+}
+
+struct WithArray {
+	t  string
+	xs []string
+}
+
+fn new_with_array(n int) WithArray {
+	return WithArray{'t'.repeat(n), ['x'.repeat(n)]}
+}
+
+struct WithMap {
+	t string
+	m map[string]string
+}
+
+fn new_with_map(n int) WithMap {
+	return WithMap{'t'.repeat(n), {
+		'k': 'v'.repeat(n)
+	}}
+}
+
+struct WithOption {
+	t string
+	o ?string
+}
+
+fn new_with_option(n int) WithOption {
+	return WithOption{'t'.repeat(n), 'p'.repeat(n)}
+}
+
+fn nested_field(n int) (string, string) {
+	x := new_with_one(n)
+	eprintln('RETURN')
+	return x.t, x.one.s
+}
+
+fn nested_fields(n int) (string, string, string) {
+	x := new_with_two(n)
+	eprintln('RETURN')
+	return x.t, x.two.schema, x.two.entity
+}
+
+fn struct_update(n int) (string, Two) {
+	x := new_with_two(n)
+	eprintln('RETURN')
+	return x.t, Two{
+		...x.two
+		schema: 'n'
+	}
+}
+
+fn conditional(n int) (string, string) {
+	x := new_pair(n)
+	eprintln('RETURN')
+	return x.t, if n > 1 { x.u } else { 'm' }
+}
+
+fn struct_literal(n int) (string, One) {
+	x := new_pair(n)
+	eprintln('RETURN')
+	return x.t, One{x.u}
+}
+
+fn array_literal(n int) (string, []string) {
+	x := new_pair(n)
+	eprintln('RETURN')
+	return x.t, [x.u]
+}
+
+fn array_element(n int) (string, string) {
+	x := new_with_array(n)
+	eprintln('RETURN')
+	return x.t, x.xs[0]
+}
+
+fn map_element(n int) (string, string) {
+	x := new_with_map(n)
+	eprintln('RETURN')
+	return x.t, x.m['k']
+}
+
+fn option_field(n int) (string, string) {
+	x := new_with_option(n)
+	eprintln('RETURN')
+	return x.t, x.o or { 'no' }
+}
+
+// Reports the strings that a call returned, and checks their text after more allocations.
+fn use(a string, b string, text string) {
+	eprintln('USED 0x\${voidptr(a.str)}')
+	eprintln('USED 0x\${voidptr(b.str)}')
+	for i in 0 .. 8 {
+		filler := 'q'.repeat(3 + i % 3)
+		assert filler.len > 0
+	}
+	assert a == 'tttt' && b == text
+}
+
+fn take_shared() {
+	a1, b1 := nested_field(4)
+	use(a1, b1, 'oooo')
+	a2, b2, c2 := nested_fields(4)
+	use(a2, b2, 'ssss')
+	use(a2, c2, 'eeee')
+	a3, b3 := struct_update(4)
+	use(a3, b3.entity, 'eeee')
+	assert b3.schema == 'n'
+	a4, b4 := conditional(4)
+	use(a4, b4, 'uuuu')
+	a5, b5 := struct_literal(4)
+	use(a5, b5.s, 'uuuu')
+	a6, b6 := array_literal(4)
+	use(a6, b6[0], 'uuuu')
+	a7, b7 := array_element(4)
+	use(a7, b7, 'xxxx')
+	a8, b8 := map_element(4)
+	use(a8, b8, 'vvvv')
+	a9, b9 := option_field(4)
+	use(a9, b9, 'pppp')
+	a10, b10 := concat(4)
+	use(a10, b10, 'ttttuuuu')
+}
+
+fn length_and_clone(n int) (string, int, string) {
+	two := new_two(n)
+	return two.schema, two.entity.len, two.entity.clone()
+}
+
+// Both returns make the caller free the slots, so the slots of the first one must not share
+// a string.
+fn same_and_nested(n int, last bool) (string, string, string) {
+	x := new_with_one(n)
+	if last {
+		return x.t, x.t, x.one.s
+	}
+	return x.t, x.t, 'l'.repeat(n)
+}
+
+fn same_and_conditional(n int, last bool) (string, string) {
+	x := new_pair(n)
+	if last {
+		return x.t, if n > 3 { x.t } else { 'm' }
+	}
+	return x.t, x.t
+}
+
+fn take_same_in_two_returns() {
+	a, b, c := same_and_nested(4, true)
+	assert a == 'tttt' && b == 'tttt' && c == 'oooo'
+	assert voidptr(a.str) != voidptr(b.str)
+	d, e := same_and_conditional(4, true)
+	assert d == 'tttt' && e == 'tttt'
+	assert voidptr(d.str) != voidptr(e.str)
+}
+
+fn concat(n int) (string, string) {
+	x := new_pair(n)
+	eprintln('RETURN')
+	return x.t, x.t + x.u
+}
+
 type Coll = int
 
 fn (c Coll) name() Ident {
@@ -136,6 +323,20 @@ fn main() {
 	eprintln('BEGIN twice_after_array')
 	take_same_after_array()
 	eprintln('END twice_after_array')
+	eprintln('BEGIN length_and_clone')
+	for _ in 0 .. 3 {
+		a, b, c := length_and_clone(4)
+		assert a == 'ssss' && b == 4 && c == 'eeee'
+	}
+	eprintln('END length_and_clone')
+	take_same_in_two_returns()
+	a, b, c := same_and_nested(4, false)
+	assert a == 'tttt' && b == 'tttt' && c == 'llll'
+	d, e := same_and_conditional(4, false)
+	assert d == 'tttt' && e == 'tttt'
+	eprintln('BEGIN shared')
+	take_shared()
+	eprintln('END shared')
 	println('ok')
 }
 "
@@ -159,7 +360,8 @@ fn test_autofree_returned_local_string_fields() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['fields', 'alias', 'one', 'twice', 'twice_other', 'twice_option'] {
+		for name in ['fields', 'alias', 'one', 'twice', 'twice_other', 'twice_option',
+			'length_and_clone'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
@@ -175,5 +377,20 @@ fn test_autofree_returned_local_string_fields() {
 				freed[line] = true
 			}
 		}
+		// These returns give the caller memory of the local that is not a string field, so
+		// the function must not free the local.
+		mut freed_by_return := map[string]bool{}
+		mut used := 0
+		for line in region(out.output, 'shared').split_into_lines() {
+			if line == 'RETURN' {
+				freed_by_return.clear()
+			} else if line.starts_with('free ptr:') {
+				freed_by_return[line.all_after_last(' ')] = true
+			} else if line.starts_with('USED ') {
+				used++
+				assert line.all_after_last(' ') !in freed_by_return, '${jobs}: ${line} is freed: ${out.output}'
+			}
+		}
+		assert used == 22, out.output
 	}
 }
