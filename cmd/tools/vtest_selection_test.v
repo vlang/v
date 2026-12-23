@@ -58,6 +58,11 @@ fn testsuite_begin() {
 		'// vtest build: selection_missing_define?\n' + failing)
 	os.setenv('GITHUB_ACTIONS', 'true', true)
 	os.chdir(selection_root)!
+	os.write_file(os.join_path(selection_root, '.gitignore'), '*.exe\n*.executed\n')!
+	os.exec_opt(['git', 'init', '-q'])!
+	os.exec_opt(['git', 'add', '.'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'fixtures'])!
 }
 
 fn selection_other_os() string {
@@ -235,4 +240,17 @@ fn test_architecture_suffix_uses_the_vflags_target() {
 	incompatible := run_selection(['-arch', pref.host_arch(), 'test',
 		'target_arch/invalid_test.${other_arch}.v'])
 	assert_selection_summary(incompatible, 0, '1 skipped, 1 total')
+}
+
+fn test_changed_runs_only_affected_tests() {
+	os.chdir(selection_root)!
+	content := "import os\nfn test_selected() { os.write_file(@FILE + '.executed', 'passed')!; assert true }\n"
+	write_selection_fixture('changed/one_test.v', content)
+	write_selection_fixture('changed/two_test.v', content)
+	os.exec_opt(['git', 'add', 'changed'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'changed fixtures'])!
+	os.write_file(os.join_path(selection_root, 'changed', 'one_test.v'), content + '// modified\n')!
+	result := run_selection(['test', '--changed', 'changed'])
+	assert_selection_summary(result, 0, '1 passed, 1 total')
 }
