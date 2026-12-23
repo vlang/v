@@ -47,18 +47,22 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	os.write_file(source, "import os\nfn main() {\n\tprintln('hello timings')\n\tif os.args.len > 1 {\n\t\tprintln(os.args[1..].join('|'))\n\t}\n}\n")!
 	output := os.join_path(root, 'hello')
 
-	plain := run_show_timings_compiler(['-nocache', '-o', output, source])
+	// Only the cold and warm builds share an output and rely on cache ordering.
+	plain_job := spawn run_show_timings_compiler(['-nocache', '-o', os.join_path(root, 'plain'),
+		source])
+	nocache_job := spawn run_show_timings_compiler(['-show-timings', '-nocache', '-o',
+		os.join_path(root, 'uncached'), source])
+	cold := run_show_timings_compiler(['-show-timings', '-o', output, source])
+	plain := plain_job.wait()
+	nocache := nocache_job.wait()
 	assert plain.exit_code == 0, plain.output
 	assert plain.output == '', plain.output
+	assert_binary_compiler_timings(nocache)
 
-	// Exercise both source parsing and cache reuse with the flag on its own.
-	cold := run_show_timings_compiler(['-show-timings', '-o', output, source])
 	assert_binary_compiler_timings(cold)
 	assert !cold.output.contains('hello timings'), cold.output
 	warm := run_show_timings_compiler(['-show-timings', '-o', output, source])
 	assert_binary_compiler_timings(warm)
-	nocache := run_show_timings_compiler(['-show-timings', '-nocache', '-o', output, source])
-	assert_binary_compiler_timings(nocache)
 
 	c_output := os.join_path(root, 'hello.c')
 	c_only := run_show_timings_compiler(['-show-timings', '-o', c_output, source])
@@ -76,18 +80,21 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 		assert silent.output == '', silent.output
 	}
 
-	stdout_c := run_show_timings_compiler(['-show-timings', '-o', '-', source])
+	stdout_c_job := spawn run_show_timings_compiler(['-show-timings', '-o', '-', source])
+	plain_stdout_c_job := spawn run_show_timings_compiler(['-o', '-', source])
+	checked_job := spawn run_show_timings_compiler(['-show-timings', '-check', source])
+	syntax := run_show_timings_compiler(['-show-timings', '-check-syntax', source])
+	stdout_c := stdout_c_job.wait()
+	plain_stdout_c := plain_stdout_c_job.wait()
+	checked := checked_job.wait()
 	assert stdout_c.exit_code == 0, stdout_c.output
 	assert stdout_c.output.contains(entry_point), stdout_c.output
 	assert !stdout_c.output.contains('=== V compiler benchmark ==='), stdout_c.output
 	assert !stdout_c.output.contains('[ttime]'), stdout_c.output
-	plain_stdout_c := run_show_timings_compiler(['-o', '-', source])
 	assert plain_stdout_c.exit_code == 0, plain_stdout_c.output
 	assert stdout_c.output == plain_stdout_c.output, 'timings changed generated C stdout'
 
-	checked := run_show_timings_compiler(['-show-timings', '-check', source])
 	assert_compiler_timings(checked, ['parse .v', 'check'])
-	syntax := run_show_timings_compiler(['-show-timings', '-check-syntax', source])
 	assert_compiler_timings(syntax, ['parse'])
 
 	run := run_show_timings_compiler(['-show-timings', 'run', source, '-show-timings'])
@@ -107,13 +114,18 @@ fn test_verbose_specialization_profiles_build_and_diagnostic_child() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'fn twice[T](x T) T { return x + x }\nfn main() { println(twice(21)) }\n')!
-	output := os.join_path(root, 'main.c')
 	mut env := os.environ()
 	env['VFLAGS'] = ''
-	for child_mode in ['', 'process'] {
-		env['V_CHECK_INSTANCES_IN_BUILD'] = child_mode
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-v', '-o', output, source], root,
-			env)
+	env['V_CHECK_INSTANCES_IN_BUILD'] = ''
+	default_job := spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-v', '-o',
+		os.join_path(root, 'default.c'), source], root, env)
+	mut process_env := env.clone()
+	process_env['V_CHECK_INSTANCES_IN_BUILD'] = 'process'
+	process_job := spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-v', '-o',
+		os.join_path(root, 'process.c'), source], root, process_env)
+	summary := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-show-timings', '-o',
+		os.join_path(root, 'summary.c'), source], root, process_env)
+	for result in [default_job.wait(), process_job.wait()] {
 		assert result.exit_code == 0, result.output
 		lines := result.output.split_into_lines()
 		for phase in ['build', 'diagnostic child'] {
@@ -129,9 +141,6 @@ fn test_verbose_specialization_profiles_build_and_diagnostic_child() {
 				&& !it.contains('calls=0 ')), result.output
 		}
 	}
-	summary := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-show-timings', '-o', output,
-		source],
-		root, env)
 	assert_compiler_timings(summary, ['monomorphize'])
 }
 
@@ -229,7 +238,7 @@ int main(void) {
 
 	cross_c_source := os.join_path(root, 'cross_target.v')
 	cross_c_output := os.join_path(root, 'cross_target.c')
-	os.write_file(cross_c_source, 'fn main() {}\n')!
+	os.write_file(cross_c_source, 'fn main() { println(42) }\n')!
 	cross_target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
 	cross_c_compile := run_driver_review_process(v_bin, ['-nocache', '-os', cross_target_os, '-o',
 		cross_c_output, cross_c_source], driver_review_environment())
@@ -492,38 +501,46 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 	check_source := os.join_path(root, 'check_only.v')
 	check_output := os.join_path(root, 'check_only')
 	os.write_file(check_source, "fn main() {\n\tprintln('cached')\n}\n")!
-	warm_check_cache := run_driver_review_process(v_bin, ['-silent', '-o', check_output, check_source], environment)
-	assert warm_check_cache.exit_code == 0, warm_check_cache.output
-	os.write_file(check_output, 'check-only-sentinel')!
-	check_only := run_driver_review_process(v_bin, ['-silent', '-check', '-o', check_output,
-		check_source], environment)
-	assert check_only.exit_code == 0, check_only.output
-	assert os.read_file(check_output)! == 'check-only-sentinel'
 
 	globals_source := os.join_path(root, 'globals.v')
 	globals_output := os.join_path(root, 'globals')
 	os.write_file(globals_source,
 		'module main\n\n__global cached_global int\n\nfn main() {\n\tcached_global = 42\n\tprintln(cached_global)\n}\n')!
-	uncached_strict_globals := run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-nocache',
-		'-o', globals_output, globals_source], environment)
-	assert uncached_strict_globals.exit_code != 0, uncached_strict_globals.output
-	warm_globals_cache := run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-enable-globals',
-		'-o', globals_output, globals_source], environment)
-	assert warm_globals_cache.exit_code == 0, warm_globals_cache.output
-	strict_globals := run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-o',
-		globals_output, globals_source], environment)
-	assert strict_globals.exit_code != 0, strict_globals.output
-	assert strict_globals.output.contains('use `v -enable-globals ...` to enable globals'), strict_globals.output
 
 	translated_source := os.join_path(root, 'translated.v')
 	translated_output := os.join_path(root, 'translated')
 	os.write_file(translated_source,
 		'module main\n\nfn next() int {\n\tmut static value := 0\n\tvalue++\n\treturn value\n}\n\nfn main() {\n\tprintln(next())\n}\n')!
+
+	uncached_strict_globals := run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-nocache',
+		'-o', globals_output, globals_source], environment)
+	assert uncached_strict_globals.exit_code != 0, uncached_strict_globals.output
+
+	// Warm the three independent entries before checking each mode against the shared cache.
+	check_build := spawn run_driver_review_process(v_bin, ['-silent', '-o', check_output, check_source], environment)
+	globals_build := spawn run_driver_review_process(v_bin, ['-silent', '-no-parallel',
+		'-enable-globals', '-o', globals_output, globals_source], environment)
 	warm_translated_cache := run_driver_review_process(v_bin, ['-silent', '-translated', '-o',
 		translated_output, translated_source], environment)
+	warm_check_cache := check_build.wait()
+	warm_globals_cache := globals_build.wait()
+	assert warm_check_cache.exit_code == 0, warm_check_cache.output
+	assert warm_globals_cache.exit_code == 0, warm_globals_cache.output
 	assert warm_translated_cache.exit_code == 0, warm_translated_cache.output
+
+	os.write_file(check_output, 'check-only-sentinel')!
+	check_job := spawn run_driver_review_process(v_bin, ['-silent', '-check', '-o', check_output,
+		check_source], environment)
+	globals_job := spawn run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-o',
+		globals_output, globals_source], environment)
 	strict_translated := run_driver_review_process(v_bin, ['-silent', '-o', translated_output,
 		translated_source], environment)
+	check_only := check_job.wait()
+	strict_globals := globals_job.wait()
+	assert check_only.exit_code == 0, check_only.output
+	assert os.read_file(check_output)! == 'check-only-sentinel'
+	assert strict_globals.exit_code != 0, strict_globals.output
+	assert strict_globals.output.contains('use `v -enable-globals ...` to enable globals'), strict_globals.output
 	assert strict_translated.exit_code != 0, strict_translated.output
 	assert strict_translated.output.contains('static variables are supported only in -translated mode'), strict_translated.output
 }

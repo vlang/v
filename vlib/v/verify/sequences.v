@@ -9,6 +9,9 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	// The AST spells a `mut x T` parameter's type as `&T`.
 	written := if node.is_mut && node.typ_text().starts_with('&') {
 		node.typ_text()[1..]
+	} else if node.typ_text().starts_with('...') {
+		// A variadic parameter `...T` is an array `[]T`.
+		'[]' + node.typ_text()[3..]
 	} else {
 		node.typ_text()
 	}
@@ -87,11 +90,13 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 	if parameter.typ == .opaque {
 		node := g.a.node(parameter.node)
 		file, _ := g.node_source(node)
+		fn_type, fn_module := g.function_type(g.modules[file], node.typ_text()) or { '', '' }
 		return Value{
 			typ:       .opaque
 			type_name: g.type_name_in(g.modules[file], node.typ_text())
 			pointer:   is_pointer_type(node.typ_text())
-			fn_type:   if node.typ_text().starts_with('fn') { node.typ_text() } else { '' }
+			fn_type:   fn_type
+			fn_module: fn_module
 			pointee:   scalar_pointee(node.typ_text())
 		}
 	}
@@ -227,11 +232,24 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'indexing requires an array or string')
 	}
 	index_bits := g.checked_index(node, value, mut state)!
-	return g.read_element(node, value, index_bits)
+	// The element is read after the index was evaluated.
+	current := if g.can_change(g.a.child(node, 1)) {
+		g.reread_sequence(g.a.child(node, 0), value, state) or { value }
+	} else {
+		value
+	}
+	return g.read_element(node, current, index_bits)
 }
 
 fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
-	index := g.expression(g.a.child(node, 1), mut state)!
+	index_id := g.a.child(node, 1)
+	active := g.can_change(index_id)
+	mark := g.order_mark(active, state)
+	index := g.expression(index_id, mut state)!
+	// `a[f(mut a)]` takes the length before or after the call.
+	if active && g.reread_sequence(g.a.child(node, 0), value, state) == none {
+		g.check_order(g.a.child(node, 0), g.effects_since(mark, state), state)!
+	}
 	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
 	index_type := g.actual_type(index)
 	index64 := g.resize(index.term, index_type, .unsigned64)
@@ -393,7 +411,7 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 		return g.failure(node, 'constant/global declaration requires unsupported resolution')
 	}
 	key := int(id).str()
-	if value := g.constant_values[key] { return value }
+	if value := g.constant_values[key] { return g.current_constant(name, value) }
 	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
 	if g.validating_defer && g.constant_stack.len == 0 {
 		g.validation_constants << DeferredConstant{
@@ -417,7 +435,7 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 		return g.failure(initializer, 'promoted narrow constant initializers require an explicit cast')
 	}
 	g.constant_values[key] = value
-	return value
+	return g.current_constant(name, value)
 }
 
 fn (g &Generator) builtin_bound(node &flat.Node, name string) !Value {
@@ -469,20 +487,46 @@ fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 	if value.typ != .text {
 		return g.failure(node, 'array slices share their buffer and are not supported')
 	}
+	start, length := g.slice_range(node, value, mut state)!
+	if value.text_parts + 1 > max_text_parts {
+		// A long chain of slices keeps the length and forgets the bytes.
+		return g.text_of_length(length)
+	}
+	body := value.element_at('(bvadd i ${start})')
+	return g.text_value(node, body, length, -1, value.text_parts + 1)
+}
+
+// slice_range checks the bounds of `value[low..high]` and returns the start and
+// the length of the slice as `int` terms.
+fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) !(string, string) {
 	length64 := g.resize(value.length, .integer, .unsigned64)
+	active := g.can_change(g.a.child(node, 1))
+		|| (node.children_count == 3 && g.can_change(g.a.child(node, 2)))
+	mark := g.order_mark(active, state)
 	low := g.slice_bound(node, g.a.child(node, 1), '(_ bv0 64)', mut state)!
 	high := if node.children_count == 3 {
 		g.slice_bound(node, g.a.child(node, 2), length64, mut state)!
 	} else {
 		length64
 	}
+	if active {
+		effects := g.effects_since(mark, state)
+		bounds := g.a.children_of(node)[1..]
+		for operand in bounds {
+			if !g.can_change(operand) || bounds.all(g.can_change(it)) {
+				g.check_order(operand, effects, state)!
+			}
+		}
+		if g.reread_sequence(g.a.child(node, 0), value, state) == none {
+			g.check_order(g.a.child(node, 0), effects, state)!
+		}
+	}
 	bounds := '(and (bvule ${low} ${high}) (bvule ${high} ${length64}))'
 	g.safety(node, 'slice bounds are in range', bounds, mut state)
 	state.path = g.path_and(state.path, bounds)
 	start := g.resize(low, .unsigned64, .integer)
 	length := g.resize('(bvsub ${high} ${low})', .unsigned64, .integer)
-	body := value.element_at('(bvadd i ${start})')
-	return g.text_value(node, body, length, -1, value.text_parts + 1)
+	return start, length
 }
 
 // slice_bound returns one bound of a slice as a 64-bit term that the caller

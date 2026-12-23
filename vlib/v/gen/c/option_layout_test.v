@@ -26,8 +26,8 @@ fn test_option_and_result_have_distinct_layouts() {
 	option_layout := '{ bool ok; i64 value; }'
 	result_layout := '{ intptr_t ok; union { IError err; i64 value; }; }'
 	expected := [
-		'typedef struct __v_option_i64 ${option_layout} __v_option_i64;',
-		'typedef struct __v_result_i64 ${result_layout} __v_result_i64;',
+		'typedef struct __Vo_i64 ${option_layout} __Vo_i64;',
+		'typedef struct __Vr_i64 ${result_layout} __Vr_i64;',
 	]
 	assert g.sb.str().split_into_lines() == expected
 }
@@ -54,26 +54,26 @@ fn test_option_with_pointer_payload_has_pointer_sized_ok() {
 	g.tc = &tc
 	g.interfaces[flat.source_type_id('IError')] = []string{}
 	for value_type in ['string', 'Array', 'map', 'u8*', 'sample__Node'] {
-		assert g.emit_optional_typedef('__v_option_${value_type}', value_type)
+		assert g.emit_optional_typedef('__Vo_${value_type}', value_type)
 	}
-	g.needed_optional_types.set_id('__v_option_string', flat.source_type_id('string'))
-	assert g.emit_optional_typedef('__v_option___v_option_string', '__v_option_string')
+	g.needed_optional_types.set_id('__Vo_string', flat.source_type_id('string'))
+	assert g.emit_optional_typedef('__Vo___Vo_string', '__Vo_string')
 	for value_type in ['u8', 'i32', 'bool', 'sample__Pos'] {
-		assert g.emit_optional_typedef('__v_option_${value_type}', value_type)
+		assert g.emit_optional_typedef('__Vo_${value_type}', value_type)
 	}
-	assert g.emit_optional_typedef('__v_result_u8', 'u8')
+	assert g.emit_optional_typedef('__Vr_u8', 'u8')
 	assert g.sb.str().split_into_lines() == [
-		'typedef struct __v_option_string { intptr_t ok; string value; } __v_option_string;',
-		'typedef struct __v_option_Array { intptr_t ok; Array value; } __v_option_Array;',
-		'typedef struct __v_option_map { intptr_t ok; map value; } __v_option_map;',
-		'typedef struct __v_option_u8* { intptr_t ok; u8* value; } __v_option_u8*;',
-		'typedef struct __v_option_sample__Node { intptr_t ok; sample__Node value; } __v_option_sample__Node;',
-		'typedef struct __v_option___v_option_string { intptr_t ok; __v_option_string value; } __v_option___v_option_string;',
-		'typedef struct __v_option_u8 { bool ok; u8 value; } __v_option_u8;',
-		'typedef struct __v_option_i32 { bool ok; i32 value; } __v_option_i32;',
-		'typedef struct __v_option_bool { bool ok; bool value; } __v_option_bool;',
-		'typedef struct __v_option_sample__Pos { bool ok; sample__Pos value; } __v_option_sample__Pos;',
-		'typedef struct __v_result_u8 { intptr_t ok; union { IError err; u8 value; }; } __v_result_u8;',
+		'typedef struct __Vo_string { intptr_t ok; string value; } __Vo_string;',
+		'typedef struct __Vo_Array { intptr_t ok; Array value; } __Vo_Array;',
+		'typedef struct __Vo_map { intptr_t ok; map value; } __Vo_map;',
+		'typedef struct __Vo_u8* { intptr_t ok; u8* value; } __Vo_u8*;',
+		'typedef struct __Vo_sample__Node { intptr_t ok; sample__Node value; } __Vo_sample__Node;',
+		'typedef struct __Vo___Vo_string { intptr_t ok; __Vo_string value; } __Vo___Vo_string;',
+		'typedef struct __Vo_u8 { bool ok; u8 value; } __Vo_u8;',
+		'typedef struct __Vo_i32 { bool ok; i32 value; } __Vo_i32;',
+		'typedef struct __Vo_bool { bool ok; bool value; } __Vo_bool;',
+		'typedef struct __Vo_sample__Pos { bool ok; sample__Pos value; } __Vo_sample__Pos;',
+		'typedef struct __Vr_u8 { intptr_t ok; union { IError err; u8 value; }; } __Vr_u8;',
 	]
 }
 
@@ -103,7 +103,7 @@ fn main() { _ := value() or { First{} } }
 ')
 	mut first_ast := g.a
 	defer { first_ast.free_parents() }
-	assert first.contains('typedef struct __v_option_main__First { bool ok; main__First value; }')
+	assert first.contains('typedef struct __Vo_main__First { bool ok; main__First value; }')
 	first_type_count := g.tc.structs.len + g.tc.sum_types.ids.len
 	second := generate_option_layout_reuse_source(mut g, 'struct Second { s string }
 fn value() ?Second { return Second{} }
@@ -112,7 +112,7 @@ fn main() { _ := value() or { Second{} } }
 	defer { g.a.free_parents() }
 	// Equal type counts must still rebuild the payload index for the new checker.
 	assert g.tc.structs.len + g.tc.sum_types.ids.len == first_type_count
-	assert second.contains('typedef struct __v_option_main__Second { intptr_t ok; main__Second value; }')
+	assert second.contains('typedef struct __Vo_main__Second { intptr_t ok; main__Second value; }')
 }
 
 // The typedefs of a compiled program, whose payload names are spelled the way the C
@@ -183,11 +183,11 @@ fn main() {
 	generated := os.read_file(output)!
 	for payload in ['main__Node', 'main__Box_string', 'main__SharedCounter', 'chan', 'Words',
 		'Array_fixed_string_2', 'multi_return_string_bool'] {
-		assert generated.contains('typedef struct __v_option_${payload} { intptr_t ok; ${payload} value; }'), payload
+		assert generated.contains('typedef struct __Vo_${payload} { intptr_t ok; ${payload} value; }'), payload
 	}
 	for payload in ['main__Plain', 'main__Box_int', 'main__Packed', 'main__WrapPacked', 'Num',
 		'Array_fixed_i64_2', 'PackedOnly'] {
-		assert generated.contains('typedef struct __v_option_${payload} { bool ok; ${payload} value; }'), payload
+		assert generated.contains('typedef struct __Vo_${payload} { bool ok; ${payload} value; }'), payload
 	}
 	assert generated.contains('struct Words {\n\tintptr_t typ;\n\tunion {')
 	assert generated.contains('struct SharedSum {\n\tintptr_t typ;\n\tunion {')

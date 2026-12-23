@@ -1,5 +1,6 @@
 module driver
 
+import arrays.parallel
 import os
 
 // A directory build that collects no V source files at all used to succeed
@@ -8,40 +9,34 @@ import os
 // build. The compiler now warns, naming the directory, in that case. A
 // directory that does hold sources, with or without a v.mod, must not warn.
 
-fn test_build_of_empty_directory_warns_about_missing_sources() {
-	dir := os.join_path(os.vtmp_dir(), 'v_empty_directory_build_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	out := os.join_path(dir, 'empty_program')
-	result := os.exec([@VEXE, '-nocache', '-nocolor', '-o', out, dir])
-	assert result.exit_code == 0, result.output
-	assert result.output.contains('warning: no V source files were found in directory'), result.output
-	assert result.output.contains(dir), result.output
-}
+fn test_directory_build_warns_only_when_sources_are_missing() {
+	root := os.join_path(os.vtmp_dir(), 'v_empty_directory_build_${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	empty := os.join_path(root, 'empty')
+	vmod_only := os.join_path(root, 'vmod_only')
+	sourced := os.join_path(root, 'sourced')
+	dirs := [empty, vmod_only, sourced]
+	for dir in dirs {
+		os.mkdir_all(dir)!
+	}
+	os.write_file(os.join_path(vmod_only, 'v.mod'), "module demo\n\nname: 'demo'\nversion: '0.1.0'\n")!
+	// A directory of V sources is a valid build target without a v.mod.
+	os.write_file(os.join_path(sourced, 'main.v'), "fn main() {\n\tprintln('hello')\n}\n")!
 
-fn test_build_of_vmod_only_directory_warns_about_missing_sources() {
-	dir := os.join_path(os.vtmp_dir(), 'v_vmod_only_build_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	os.write_file(os.join_path(dir, 'v.mod'), "module demo\n\nname: 'demo'\nversion: '0.1.0'\n")!
-	out := os.join_path(dir, 'empty_program')
-	result := os.exec([@VEXE, '-nocache', '-nocolor', '-o', out, dir])
-	assert result.exit_code == 0, result.output
-	assert result.output.contains('warning: no V source files were found in directory'), result.output
-	assert result.output.contains(dir), result.output
-}
-
-fn test_build_of_directory_with_sources_does_not_warn() {
-	dir := os.join_path(os.vtmp_dir(), 'v_sourced_directory_build_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	// No v.mod on purpose: a directory of .v files is a legitimate build
-	// target (single directory programs and examples rely on it).
-	os.write_file(os.join_path(dir, 'main.v'), "fn main() {\n\tprintln('hello')\n}\n")!
-	out := os.join_path(dir, 'program')
-	result := os.exec([@VEXE, '-nocache', '-nocolor', '-o', out, dir])
-	assert result.exit_code == 0, result.output
-	assert !result.output.contains('no V source files were found'), result.output
+	results := parallel.amap(dirs, fn (dir string) os.Result {
+		out := os.join_path(dir, 'program')
+		return os.exec([@VEXE, '-nocache', '-nocolor', '-o', out, dir])
+	}, workers: 3)
+	for i, result in results {
+		dir := dirs[i]
+		assert result.exit_code == 0, result.output
+		if dir == sourced {
+			assert !result.output.contains('no V source files were found'), result.output
+		} else {
+			assert result.output.contains('warning: no V source files were found in directory'), result.output
+			assert result.output.contains(dir), result.output
+		}
+	}
 }
 
 fn test_empty_directory_json_diagnostics() {

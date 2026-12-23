@@ -72,7 +72,13 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 					pointer:   true
 				}
 			}
+			if node.op == .mul {
+				if pointer := g.opaque_operand(g.a.child(node, 0), state) {
+					return g.pointer_target(node, pointer)
+				}
+			}
 			value := g.expression(g.a.child(node, 0), mut state)!
+			if node.op == .mul && value.typ == .opaque { return g.pointer_target(node, value) }
 			if node.op == .mul && value.typ == .reference {
 				return g.dereference(node, value, state)
 			}
@@ -167,6 +173,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			}
 			if result := g.opaque_nil_comparison(node, state) { return result }
 			if result := g.c_global_comparison(node, mut state) { return result }
+			if node.op in [.pipe, .amp, .xor] && g.is_c_flags(id, state) {
+				// `C.O_RDWR | C.O_CREAT` is a value of a type that only C knows.
+				return Value{ typ: .opaque }
+			}
 			pointer := g.pointer_infix(node, mut state)!
 			if pointer.typ != .void { return pointer }
 			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
@@ -178,15 +188,29 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 					left := g.enum_member(left_node, right.enum_name)!
 					return g.binary(node, node.op, left, right, mut state)
 				}
-				left := g.size_or_value(g.a.child(node, 0), mut state)!
-				right := if right_node.kind == .enum_val {
+				left_id := g.a.child(node, 0)
+				right_id := g.a.child(node, 1)
+				active := g.can_change(left_id) || g.can_change(right_id)
+				start := g.order_mark(active, state)
+				mut left := g.size_or_value(left_id, mut state)!
+				middle := g.order_mark(active, state)
+				mut right := if right_node.kind == .enum_val {
 					g.enum_member(right_node, left.enum_name)!
 				} else {
-					g.size_or_value(g.a.child(node, 1), mut state)!
+					g.size_or_value(right_id, mut state)!
+				}
+				if active {
+					left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
+					right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
 				}
 				return g.binary(node, node.op, left, right, mut state)
 			}
-			left := g.expression(g.a.child(node, 0), mut state)!
+			left_id := g.a.child(node, 0)
+			right_id := g.a.child(node, 1)
+			active := node.op !in [.logical_and, .logical_or]
+				&& (g.can_change(left_id) || g.can_change(right_id))
+			start := g.order_mark(active, state)
+			mut left := g.expression(left_id, mut state)!
 			if node.op in [.logical_and, .logical_or] {
 				if left.typ != .boolean {
 					return g.failure(node, 'boolean operator requires bool operands')
@@ -199,7 +223,12 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				g.merge_states(node, guard, evaluated, skipped, mut state)!
 				return result
 			}
-			right := g.expression(g.a.child(node, 1), mut state)!
+			middle := g.order_mark(active, state)
+			mut right := g.expression(right_id, mut state)!
+			if active {
+				left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
+				right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
+			}
 			result := g.binary(node, node.op, left, right, mut state)!
 			// `Flag.a | Flag.b` is still a value of the flag enum.
 			if node.op in [.pipe, .amp, .xor] && left.enum_name != ''
@@ -249,6 +278,8 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.selector(node, mut state)
 		}
 		.struct_init { return g.struct_literal(node, mut state) }
+		.assoc { return g.struct_update(node, mut state) }
+		.comptime_if { return g.comptime_value(node, mut state) }
 		.or_expr { return g.handle_outcome(node, mut state) }
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
@@ -274,7 +305,17 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			}
 			return g.failure(node, 'unsupported verification expression `block`')
 		}
-		.char_literal { return g.rune_literal(node) }
+		.char_literal {
+			if !g.source_text(node).starts_with('`') {
+				// A C string literal is a pointer to constant bytes.
+				return Value{
+					typ:       .opaque
+					type_name: 'charptr'
+					pointer:   true
+				}
+			}
+			return g.rune_literal(node)
+		}
 		.is_expr { return g.type_check(node, state) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
@@ -293,6 +334,11 @@ fn (g &Generator) rune_literal(node &flat.Node) !Value {
 			`n` { 10 }
 			`t` { 9 }
 			`r` { 13 }
+			`a` { 7 }
+			`b` { 8 }
+			`f` { 12 }
+			`v` { 11 }
+			`e` { 27 }
 			`0` { 0 }
 			`\\`, `'`, `"`, `\`` { int(text[1]) }
 			else { -1 }
@@ -364,14 +410,55 @@ fn (g &Generator) integer_literal(node &flat.Node, negative bool) !Value {
 // pointer_infix translates arithmetic and comparisons whose left operand is
 // an unmodeled pointer local or field, as `p + i` or `p == q`. It returns a
 // `void` value for other expressions.
+// pointer_target reads `*p` of an unmodeled pointer in `unsafe` code: any value
+// of the type that it points to.
+fn (mut g Generator) pointer_target(node &flat.Node, pointer Value) !Value {
+	if pointer.pointee != '' {
+		return g.fresh_scalar(g.source_text(node), g.scalar(node, pointer.pointee)!)
+	}
+	if !pointer.type_name.starts_with('&') || pointer.type_name.len < 2 {
+		return g.failure(node, 'the target type of this pointer is unknown')
+	}
+	target := pointer.type_name[1..]
+	if target == 'string' { return g.fresh_text(g.source_text(node)) }
+	return Value{
+		typ:       .opaque
+		type_name: target
+		pointer:   is_pointer_type(target)
+		pointee:   scalar_pointee(target)
+	}
+}
+
+// is_c_flags reports whether an expression only combines C constants, C globals
+// and integer literals with `|`, `&` and `^`.
+fn (g &Generator) is_c_flags(id flat.NodeId, state State) bool {
+	node := g.a.node(g.unwrap_value(id))
+	if node.kind == .infix && node.children_count == 2 && node.op in [.pipe, .amp, .xor] {
+		left := g.a.child(node, 0)
+		right := g.a.child(node, 1)
+		return (g.is_c_flags(left, state) || g.a.node(left).kind == .int_literal)
+			&& (g.is_c_flags(right, state) || g.a.node(right).kind == .int_literal)
+			&& !(g.a.node(left).kind == .int_literal && g.a.node(right).kind == .int_literal)
+	}
+	return g.is_c_global(g.unwrap_value(id), state)
+}
+
 fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
 	skip := Value{
 		typ: .void
 	}
 	if node.op !in [.plus, .minus, .eq, .ne, .lt, .le, .gt, .ge] { return skip }
 	left := g.opaque_operand(g.a.child(node, 0), state) or { return skip }
-	if !left.pointer { return skip }
 	right_id := g.a.child(node, 1)
+	if !left.pointer {
+		// Two unmodeled values, as generic `T` operands, compare to an
+		// unknown result; `binary` runs a possible overload as unseen code.
+		if node.op in [.plus, .minus] { return skip }
+		right := g.opaque_operand(right_id, state) or { return skip }
+		// An overload with `&` receivers would get the operands' addresses.
+		g.escape_operand_roots(node, state)
+		return g.binary(node, node.op, left, right, mut state)
+	}
 	if node.op in [.plus, .minus] {
 		if _ := g.opaque_operand(right_id, state) {
 			return skip
@@ -389,6 +476,16 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	if (left.promoted || right.promoted) && g.contains_value_branch(g.a.child(node, 1)) {
 		return g.failure(node, 'promoted narrow operands beside value branches require explicit typed variables')
 	}
+	if (left.typ == .opaque) != (right.typ == .opaque) && op in [.eq, .ne, .lt, .le, .gt, .ge] {
+		scalar := if left.typ == .opaque { right } else { left }
+		if scalar.typ.is_integer() || scalar.typ.is_float() || scalar.typ == .boolean {
+			// `C.read(fd, p, n) == 0` compares a value that is not known. An
+			// alias can overload the operator, which runs unseen code.
+			unmodeled := if left.typ == .opaque { left } else { right }
+			if !is_plain_pointer(unmodeled) { g.unseen_effect(node, true, mut state)! }
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
+	}
 	if left.typ.is_float() || right.typ.is_float() {
 		return g.float_binary(node, op, left, right, mut state)
 	}
@@ -403,6 +500,9 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if left.typ == .record && right.typ == .record && left.record_name == right.record_name
 		&& left.interface_name == '' && right.interface_name == '' {
+		// An overload assumes the invariant of both operands.
+		g.record_invariant(node, left, mut state, false)!
+		g.record_invariant(node, right, mut state, false)!
 		return g.operator_overload(node, op, left, mut state)
 	}
 	if left.typ == .opaque {

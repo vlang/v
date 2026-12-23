@@ -28,6 +28,9 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 		}
 	}
 	subject := g.stored_value(g.expression(g.a.child(node, 0), mut state)!)
+	if subject.typ == .text {
+		return g.string_match(node, subject, wants_value, mut state)
+	}
 	if subject.typ != .boolean && !subject.typ.is_integer() {
 		return g.failure(node, 'match subject must be an integer or bool')
 	}
@@ -287,4 +290,50 @@ fn (g &Generator) type_pattern_text(node &flat.Node) ?string {
 		}
 	}
 	return none
+}
+
+// string_match translates `match s { 'a', 'b' { ... } else { ... } }`. Each
+// pattern is a string literal, whose known length makes the comparison exact.
+fn (mut g Generator) string_match(node &flat.Node, subject Value, wants_value bool, mut state State) !Value {
+	children := g.a.children_of(node)
+	mut arms := []MatchArm{}
+	for i in 1 .. children.len {
+		branch := g.a.node(children[i])
+		if branch.kind != .match_branch {
+			return g.failure(branch, 'unsupported match arm')
+		}
+		parts := g.a.children_of(branch)
+		if branch.value == 'else' {
+			if i != children.len - 1 {
+				return g.failure(branch, 'match else arm must be last')
+			}
+			arms << MatchArm{
+				node:  children[i]
+				guard: 'true'
+				body:  parts
+			}
+			continue
+		}
+		count := branch.value.int()
+		if count <= 0 || count > parts.len || i == children.len - 1 {
+			return g.failure(branch, 'a string match requires a final else arm')
+		}
+		mut guard := 'false'
+		for pattern_id in parts[..count] {
+			pattern := g.a.node(pattern_id)
+			if pattern.kind != .string_literal {
+				return g.failure(pattern, 'string match patterns must be string literals')
+			}
+			literal := g.string_literal(pattern)!
+			equal := g.string_operation(pattern, .eq, subject, literal, mut state)!
+			guard = g.path_or(guard, equal.term)
+		}
+		arms << MatchArm{
+			node:  children[i]
+			guard: guard
+			body:  parts[count..]
+		}
+	}
+	if arms.len == 0 { return g.failure(node, 'match has no arms') }
+	return g.match_chain(node, arms, wants_value, mut state)
 }

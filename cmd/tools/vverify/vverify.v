@@ -209,8 +209,6 @@ fn write_queries(path string, content string) ! {
 }
 
 fn compile_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string, backend_function string) !string {
-	compiler := os.getenv_opt('VEXE') or { @VEXE }
-	mut process := os.new_process(compiler)
 	mut checker_args := ['-b', 'c', '-shared', '-no-skip-unused']
 	if backend_function == '' {
 		checker_args << '-check'
@@ -222,7 +220,26 @@ fn compile_snapshot(snapshot string, directory string, search_paths []string, so
 	}
 	if search_paths.len > 0 { checker_args << ['-path', search_paths.join('|')] }
 	checker_args << snapshot
-	process.set_args(checker_args)
+	code, output, emitted := run_compiler(checker_args, directory, backend_function != '')!
+	if code != 0 {
+		mut replacements := []string{}
+		for path, original in source_paths {
+			relative := os.path_rel(directory, path) or { path }
+			replacements << [path, original, relative, original]
+		}
+		diagnostic := output.trim_space().replace_each(replacements)
+		if backend_function != '' { return error('C emission failed:\n${diagnostic}') }
+		return error('V type checking failed:\n${diagnostic}')
+	}
+	return emitted
+}
+
+// run_compiler runs the compiler in `directory` and returns its exit code, its
+// output, and what it wrote to stdout when `keep_stdout` is set.
+fn run_compiler(args []string, directory string, keep_stdout bool) !(int, string, string) {
+	compiler := os.getenv_opt('VEXE') or { @VEXE }
+	mut process := os.new_process(compiler)
+	process.set_args(args)
 	process.set_work_folder(directory)
 	mut environment := os.environ()
 	// The proof models the default host semantics, independently of VFLAGS.
@@ -242,7 +259,7 @@ fn compile_snapshot(snapshot string, directory string, search_paths []string, so
 		alive := process.is_alive()
 		stdout := process.stdout_read()
 		stderr := process.stderr_read()
-		if backend_function != '' { emitted.write_string(stdout) }
+		if keep_stdout { emitted.write_string(stdout) }
 		output.write_string(stdout)
 		output.write_string(stderr)
 		if !alive && stdout.len == 0 && stderr.len == 0 {
@@ -253,18 +270,7 @@ fn compile_snapshot(snapshot string, directory string, search_paths []string, so
 		}
 	}
 	process.wait()
-	code := process.code
-	if code != 0 {
-		mut replacements := []string{}
-		for path, original in source_paths {
-			relative := os.path_rel(directory, path) or { path }
-			replacements << [path, original, relative, original]
-		}
-		diagnostic := output.str().trim_space().replace_each(replacements)
-		if backend_function != '' { return error('C emission failed:\n${diagnostic}') }
-		return error('V type checking failed:\n${diagnostic}')
-	}
-	return emitted.str()
+	return process.code, output.str(), emitted.str()
 }
 
 fn smt_queries(obligations []verify.Obligation) string {

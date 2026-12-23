@@ -141,7 +141,11 @@ fn (mut g Generator) map_assignment(node &flat.Node, mut state State) ! {
 		return g.failure(node, 'expected a mutable local map')
 	}
 	key := g.map_key(binding.value.key_type, g.a.child(index, 1), mut state)!
-	rhs := g.expression(g.a.child(node, 1), mut state)!
+	rhs_id := g.a.child(node, 1)
+	active := g.can_change(rhs_id)
+	mark := g.order_mark(active, state)
+	rhs := g.expression(rhs_id, mut state)!
+	if active { g.check_order(g.a.child(index, 1), g.effects_since(mark, state), state)! }
 	updated := g.map_store(node, binding.value, key, rhs, state.path)!
 	state.bindings[owner.value] = Binding{ is_mut: true, value: updated }
 }
