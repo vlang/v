@@ -6579,6 +6579,10 @@ fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string,
 		|| tc.ownership_fn_keeps_value_semantics(*fn_node) {
 		return false
 	}
+	if param_idx == 0 && tc.ownership_own_clone_receiver(decl.idx, typ) != ''
+		&& !tc.ownership_own_clone_copies_fields(typ) {
+		return false
+	}
 	param := tc.visible_mutation_fn_param(decl, param_idx) or { return false }
 	return !param.is_mut && param.op != .amp
 		&& !tc.ownership_subtree_rebinds_parameter(flat.NodeId(decl.idx), param.value)
@@ -6820,50 +6824,7 @@ fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u
 			if tc.ownership_type_has_clone_method(&clean_type) {
 				return true
 			}
-			// A handwritten free() or Drop may release what a shared `&T`
-			// field points to, or a resource found through an id or a file
-			// descriptor that the copy shares with its source. It is only
-			// independent when it reaches no reference and only frees the
-			// receiver's own value fields.
-			name := clean.source_type_id()
-			if tc.ownership_type_has_explicit_drop(name) {
-				mut reach_seen := map[u32]bool{}
-				if tc.ownership_type_reaches_reference(clean, mut reach_seen) {
-					return false
-				}
-				mut drop_seen := map[u32]bool{}
-				if !tc.ownership_explicit_drop_frees_own_fields(clean, mut drop_seen) {
-					return false
-				}
-			}
-			if flat.source_type_query(name).has(.c_prefix) || name in tc.unions
-				|| tc.type_text_has_generic_placeholder(name) {
-				return false
-			}
-			if seen[name] { return true }
-			seen[name] = true
-			for field in tc.struct_fields_for_type(name) {
-				if tc.struct_field_is_shared(name, field.name) {
-					return false
-				}
-				field_type := unalias_type(field.typ)
-				if field_type is Pointer {
-					continue
-				}
-				if field_type is OptionType {
-					if unalias_type(field_type.base_type) is Pointer {
-						continue
-					}
-					if !tc.ownership_copy_drop_is_independent(field_type.base_type, mut seen) {
-						return false
-					}
-					continue
-				}
-				if !tc.ownership_copy_drop_is_independent(field.typ, mut seen) {
-					return false
-				}
-			}
-			return true
+			return tc.ownership_field_copy_drop_is_independent(clean, mut seen)
 		}
 		SumType {
 			// The copy clones the variant, like ownership_copy_has_independent_storage.
@@ -6886,6 +6847,143 @@ fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u
 			return tc.ownership_copy_has_independent_storage(clean, mut seen)
 		}
 	}
+}
+
+// ownership_field_copy_drop_is_independent is ownership_copy_drop_is_independent for a
+// copy of `clean` that is made field by field, even when the struct has its own clone().
+fn (tc &TypeChecker) ownership_field_copy_drop_is_independent(clean Struct, mut seen map[u32]bool) bool {
+	// A handwritten free() or Drop may release what a shared `&T`
+	// field points to, or a resource found through an id or a file
+	// descriptor that the copy shares with its source. It is only
+	// independent when it reaches no reference and only frees the
+	// receiver's own value fields.
+	name := clean.source_type_id()
+	if tc.ownership_type_has_explicit_drop(name)
+		&& !tc.ownership_autofree_drop_frees_own_fields(clean) {
+		return false
+	}
+	if flat.source_type_query(name).has(.c_prefix) || name in tc.unions
+		|| tc.type_text_has_generic_placeholder(name) {
+		return false
+	}
+	if seen[name] { return true }
+	seen[name] = true
+	for field in tc.struct_fields_for_type(name) {
+		if tc.struct_field_is_shared(name, field.name) {
+			return false
+		}
+		field_type := unalias_type(field.typ)
+		if field_type is Pointer {
+			continue
+		}
+		if field_type is OptionType {
+			if unalias_type(field_type.base_type) is Pointer {
+				continue
+			}
+			if !tc.ownership_copy_drop_is_independent(field_type.base_type, mut seen) {
+				return false
+			}
+			continue
+		}
+		if !tc.ownership_copy_drop_is_independent(field.typ, mut seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_own_clone_receiver returns the receiver name when the function at `decl_idx`
+// is the `clone()` method of `typ`, and '' otherwise. An implicit copy of the receiver
+// inside that method can't call the method, which would call itself without end.
+fn (tc &TypeChecker) ownership_own_clone_receiver(decl_idx int, typ Type) string {
+	if !tc.valid_node_id(flat.NodeId(decl_idx)) {
+		return ''
+	}
+	fn_node := tc.a.node(flat.NodeId(decl_idx))
+	if fn_node.kind != .fn_decl || !fn_node.value.ends_with('.clone') {
+		return ''
+	}
+	struct_type := unalias_type(typ)
+	if struct_type !is Struct {
+		return ''
+	}
+	receiver := tc.child_of_kind(fn_node, 0, .param) or { return '' }
+	if receiver.is_mut {
+		return ''
+	}
+	receiver_type := unalias_type(unwrap_pointer(tc.parse_type(receiver.typ)))
+	return if semantic_types_equal(receiver_type, struct_type) { receiver.value } else { '' }
+}
+
+// ownership_own_clone_copies_fields reports whether a copy of `typ` made field by field
+// owns all of its storage. The `clone()` of such a type copies its receiver that way; the
+// one of any other type shares the receiver's storage, as the source code says.
+fn (tc &TypeChecker) ownership_own_clone_copies_fields(typ Type) bool {
+	clean := unalias_type(typ)
+	if clean !is Struct {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	return tc.ownership_field_copy_drop_is_independent(clean as Struct, mut seen)
+}
+
+// ownership_reads_own_clone_receiver reports whether `id` reads the whole receiver of the
+// `clone()` method of `typ` at `decl_idx`: `v`, `*v`, or a local set from one of them.
+fn (tc &TypeChecker) ownership_reads_own_clone_receiver(decl_idx int, id flat.NodeId, typ Type) bool {
+	receiver := tc.ownership_own_clone_receiver(decl_idx, typ)
+	return receiver != '' && tc.ownership_expr_reads_name(decl_idx, id, receiver, 0)
+}
+
+fn (tc &TypeChecker) ownership_expr_reads_name(decl_idx int, id flat.NodeId, name string, depth int) bool {
+	mut node := tc.a.node(tc.ownership_unwrap_expr(id))
+	for node.children_count == 1 && ((node.kind == .prefix && node.op == .mul)
+		|| (node.kind == .block && node.value == 'unsafe')) {
+		node = tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, 0)))
+	}
+	if node.kind != .ident {
+		return false
+	}
+	return node.value == name || (depth < 8
+		&& tc.ownership_local_is_set_from(decl_idx, flat.NodeId(decl_idx), node.value, name, depth + 1))
+}
+
+fn (tc &TypeChecker) ownership_local_is_set_from(decl_idx int, id flat.NodeId, local string, name string, depth int) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return false
+	}
+	if node.kind == .decl_assign && node.children_count == 2 {
+		lhs := tc.a.child_node(node, 0)
+		if lhs.kind == .ident && lhs.value == local {
+			return tc.ownership_expr_reads_name(decl_idx, tc.a.child(node, 1), name, depth)
+		}
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_local_is_set_from(decl_idx, tc.a.child(node, i), local, name, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_shares_own_clone_receiver reports whether `id` reads the receiver of the
+// `clone()` being checked and a copy of it would share storage with the receiver. Such a
+// copy stays an alias that nothing frees.
+fn (tc &TypeChecker) ownership_shares_own_clone_receiver(id flat.NodeId, typ Type) bool {
+	return tc.autofree_mode && tc.ownership_reads_own_clone_receiver(tc.cur_fn_node_id, id, typ)
+		&& !tc.ownership_own_clone_copies_fields(typ)
+}
+
+// ownership_copies_own_clone_receiver_fields reports whether an implicit copy of `id` in
+// the function at `decl_idx` has to be made field by field, because `id` reads the
+// receiver of the type's own `clone()`.
+pub fn (tc &TypeChecker) ownership_copies_own_clone_receiver_fields(decl_idx int, id flat.NodeId, typ Type) bool {
+	return tc.autofree_mode && tc.valid_node_id(id)
+		&& tc.ownership_reads_own_clone_receiver(decl_idx, id, typ)
+		&& tc.ownership_own_clone_copies_fields(typ)
 }
 
 // ownership_autofree_copies_pointer_receiver_field is
@@ -13563,6 +13661,12 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	// element, so the local neither moves it out of the container nor drops it.
 	if tc.autofree_mode && lhs_name != rhs_name && !lhs_name.contains_any('.[')
 		&& tc.ownership_expr_is_value_param_element(rhs_id) {
+		st.owned_vars.delete(lhs_name)
+		st.owned_var_types.delete(lhs_name)
+		return
+	}
+	if !lhs_name.contains_any('.[') && tc.name_has_local_binding(lhs_name)
+		&& tc.ownership_shares_own_clone_receiver(rhs_id, lhs_type) {
 		st.owned_vars.delete(lhs_name)
 		st.owned_var_types.delete(lhs_name)
 		return
@@ -21292,6 +21396,8 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 	mut action := OwnershipBorrowedProjectionAction.clone_value
 	if is_string_view {
 		action = .string_view
+	} else if tc.ownership_shares_own_clone_receiver(clean_id, typ) {
+		action = .not_borrowed
 	} else if bad_type := tc.ownership_borrowed_copy_missing_clone(clean_id, typ) {
 		tc.record_error(.assignment_mismatch, 'cannot copy borrowed `${typ.name()}` value: `${bad_type}` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer', pos)
 		action = .reject_copy

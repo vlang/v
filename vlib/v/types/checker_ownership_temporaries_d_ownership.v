@@ -1099,7 +1099,11 @@ fn (tc &TypeChecker) ownership_builtin_string_read(id flat.NodeId, parameter str
 }
 
 fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter string, param_type Type) ?Type {
-	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	mut node := tc.a.node(tc.ownership_unwrap_expr(id))
+	// `unsafe { p.f }` (needed to read a union field) is the same projection as `p.f`.
+	for node.kind == .block && node.value == 'unsafe' && node.children_count == 1 {
+		node = tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, 0)))
+	}
 	if node.kind == .ident && node.value == parameter { return param_type }
 	// An element of an array of the parameter, such as `p.items[i]`. A range
 	// `p.items[1..]` shares the buffer of the parameter, and a gated index is
@@ -1411,13 +1415,19 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			// parameter has a concrete type. An exact String projection still names
 			// the builtin method below; an identifier can name a shadowing function.
 			mut resolved_name := ''
+			mut builtin_clone := true
 			if resolved := tc.resolved_call_name(id) {
-				if resolved !in ['string.clone', 'array.clone'] { return false }
+				// The `clone` method of a type is checked below as any other method: its
+				// receiver must not escape its body.
+				if resolved !in ['string.clone', 'array.clone'] {
+					builtin_clone = false
+				}
 				resolved_name = resolved
 			} else if callee.kind != .selector {
 				return false
 			}
-			if typ := tc.ownership_param_projection_type(receiver, parameter, param_type) {
+			if !builtin_clone {
+			} else if typ := tc.ownership_param_projection_type(receiver, parameter, param_type) {
 				if typ is String && resolved_name != 'array.clone' {
 					return tc.ownership_fn_declared_in_builtin('string.clone')
 				}
