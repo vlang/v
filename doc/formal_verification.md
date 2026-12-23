@@ -1422,6 +1422,10 @@ Arithmetic that mixes a composed literal with a narrower typed operand still nee
 
 ## Solver results and trust
 
+`v verify` runs one solver process per CPU; `--jobs N` or the `VJOBS` environment variable sets
+another number. Results are always reported in source order. The number of jobs does not change the
+work budget of a query, but an overloaded machine can make the `--timeout-ms` watchdog fire.
+
 The primary budget is `--resource-limit`, defaulting to 1,000,000 solver work units per query.
 Allowed values are 1 through 4,294,967,295. Z3 receives `:rlimit`; cvc5 receives `--rlimit-per`.
 These count solver work rather than elapsed time. Units are specific to a solver build and
