@@ -190,12 +190,26 @@ fn main() {
 	api_profile := os.join_path(root, 'profile_api.txt')
 	missing_profile := os.join_path(root, 'missing', 'profile.txt')
 	missing_profile_binary := os.join_path(root, 'missing_profile')
+	no_main_source := os.join_path(root, 'profile_no_main.v')
+	os.write_file(no_main_source, "@[export: 'profiled_answer']
+pub fn profiled_answer() int {
+	return 42
+}
+")!
+	no_main_c := os.join_path(root, 'profile_no_main.c')
+	no_main_profile := os.join_path(root, 'profile_no_main.txt')
+	// The C is linked by a plain `cc` below, without the runtime objects that V links in
+	// itself: the Boehm GC (the default since 02ab53a091) and the native segfault handler
+	// object (aae3f51f7d).
+	no_main_build := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-d', 'no_segfault_handler',
+		'-d', 'no_main', '-profile', no_main_profile, '-o', no_main_c, no_main_source])
 	selective_build := spawn cmdexec.run(v_bin, ['-silent', '-profile-fns', 'main__selected',
 		'-profile-no-inline', '-profile', selective_profile, '-o', selective_binary, selective_source])
 	api_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', api_profile, '-o', api_binary,
 		api_source])
 	missing_profile_compile := cmdexec.run(v_bin, ['-silent', '-profile', missing_profile, '-o',
 		missing_profile_binary, api_source])
+	no_main_compile := no_main_build.wait()
 	api_compile := api_build.wait()
 	selective_compile := selective_build.wait()
 
@@ -311,54 +325,45 @@ fn main() {
 	assert v_profile_counter(reset_output, 'main__main') == 1, reset_output
 	assert v_profile_counter(reset_output, 'main__abc') == 1, reset_output
 
-	no_main_source := os.join_path(root, 'profile_no_main.v')
-	os.write_file(no_main_source, "@[export: 'profiled_answer']
-pub fn profiled_answer() int {
-	return 42
+	assert no_main_compile.exit_code == 0, no_main_compile.output
+	no_main_c_source := os.read_file(no_main_c)!
+	no_main_init_body :=
+		no_main_c_source.all_after('static void _vno_main_init_caller(void) {').all_before('\n}')
+	assert no_main_init_body.contains('atexit(vprint_profile_stats);'), no_main_init_body
+	no_main_host_source := os.join_path(root, 'profile_no_main_host.c')
+	no_main_host := os.join_path(root, 'profile_no_main_host')
+	mut no_main_host_compile := os.Result{}
+	$if !windows {
+		os.write_file(no_main_host_source, 'extern int profiled_answer(void);
+int main(void) {
+	return profiled_answer() == 42 ? 0 : 1;
 }
-")!
-	no_main_c := os.join_path(root, 'profile_no_main.c')
-	no_main_profile := os.join_path(root, 'profile_no_main.txt')
+')!
+	}
 	shared_c := os.join_path(root, 'profile_shared.c')
 	shared_profile := os.join_path(root, 'profile_shared.txt')
 	synthetic_main_c := os.join_path(root, 'profile_synthetic_main.c')
 	reset_c := os.join_path(root, 'profile_reset.c')
 	reset_c_build := spawn cmdexec.run(v_bin, ['-silent', '-d', 'no_profile_startup', '-profile',
 		reset_profile, '-o', reset_c, api_source])
-	// The C is linked by a plain `cc` below, without the runtime objects that V links in
-	// itself: the Boehm GC (the default since 02ab53a091) and the native segfault handler
-	// object (aae3f51f7d).
-	no_main_build := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-d', 'no_segfault_handler',
-		'-d', 'no_main', '-profile', no_main_profile, '-o', no_main_c, no_main_source])
 	shared_build := spawn cmdexec.run(v_bin, ['-silent', '-shared', '-profile', shared_profile,
 		'-o', shared_c, no_main_source])
-	synthetic_main_compile := cmdexec.run(v_bin, ['-silent', '-profile', no_main_profile, '-o',
+	synthetic_main_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', no_main_profile, '-o',
 		synthetic_main_c, no_main_source])
-	no_main_compile := no_main_build.wait()
+	$if !windows {
+		cc := os.getenv_opt('CC') or { 'cc' }
+		no_main_host_compile = cmdexec.run(cc, ['-std=gnu11', '-w', no_main_c, no_main_host_source,
+			'-lpthread', '-lm', '-o', no_main_host])
+	}
+	synthetic_main_compile := synthetic_main_build.wait()
 	shared_compile := shared_build.wait()
-
 	reset_c_compile := reset_c_build.wait()
 	assert reset_c_compile.exit_code == 0, reset_c_compile.output
 	reset_c_source := os.read_file(reset_c)!
 	reset_body := reset_c_source.all_after('void vreset_profile_stats(void) {').all_before('\n}')
 	assert reset_body.contains('_only_current = 0.0;'), reset_body
 
-	assert no_main_compile.exit_code == 0, no_main_compile.output
-	no_main_c_source := os.read_file(no_main_c)!
-	no_main_init_body :=
-		no_main_c_source.all_after('static void _vno_main_init_caller(void) {').all_before('\n}')
-	assert no_main_init_body.contains('atexit(vprint_profile_stats);'), no_main_init_body
 	$if !windows {
-		no_main_host_source := os.join_path(root, 'profile_no_main_host.c')
-		os.write_file(no_main_host_source, 'extern int profiled_answer(void);
-int main(void) {
-	return profiled_answer() == 42 ? 0 : 1;
-}
-')!
-		no_main_host := os.join_path(root, 'profile_no_main_host')
-		cc := os.getenv_opt('CC') or { 'cc' }
-		no_main_host_compile := cmdexec.run(cc, ['-std=gnu11', '-w', no_main_c, no_main_host_source,
-			'-lpthread', '-lm', '-o', no_main_host])
 		assert no_main_host_compile.exit_code == 0, no_main_host_compile.output
 		no_main_host_run := cmdexec.run(no_main_host, [])
 		assert no_main_host_run.exit_code == 0, no_main_host_run.output
