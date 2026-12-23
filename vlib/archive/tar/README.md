@@ -35,7 +35,10 @@ fn main() {
 	tar.read_tar_gz_file(path, reader)!
 }
 ```
-For plain archives, use `tar.read_tar_file(path, reader)!`. An archive already held in memory
+For plain archives, use `tar.read_tar_file(path, reader)!`. A plain archive from a
+non-seekable stream is read with `tar.read_tar_reader(r, reader)!`, one 512-byte block at a
+time, and extracted with `tar.extract_tar_reader(r, dest, options)!`; the archive is never
+held in memory as a whole. An archive already held in memory
 is read the same way with `tar.read_tar_bytes(data, reader)!` or
 `tar.read_tar_gz_bytes(data, reader)!`, without reading a file first.
 
