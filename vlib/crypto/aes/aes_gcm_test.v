@@ -473,3 +473,45 @@ fn test_aes_gcm_free_releases_state() ! {
 	assert g.decrypt(out, nonce, []u8{})! == plaintext
 	unsafe { g.free() }
 }
+
+fn test_aes_gcm_rejects_a_wrong_key_length() {
+	for n in [0, 8, 15, 17, 20, 23, 25, 31, 33] {
+		if _ := new_aes_gcm([]u8{len: n}) {
+			assert false, 'a ${n} byte key must be rejected'
+		} else {
+			assert err.msg() == 'AES-GCM key must be 16, 24 or 32 bytes, got ${n}'
+		}
+	}
+}
+
+fn test_aes_gcm_rejects_a_wrong_nonce_length() ! {
+	mut g := new_aes_gcm([]u8{len: 16})!
+	sealed := g.encrypt('vlang'.bytes(), []u8{len: gcm_nonce_size}, []u8{})!
+	// The empty nonce comes last: without the check, it makes the nonce read crash.
+	for n in [11, 13, 16, 0] {
+		nonce := []u8{len: n}
+		if _ := g.encrypt('vlang'.bytes(), nonce, []u8{}) {
+			assert false, 'encrypt must reject a ${n} byte nonce'
+		} else {
+			assert err.msg() == 'AES-GCM nonce must be 12 bytes'
+		}
+		if _ := g.decrypt(sealed, nonce, []u8{}) {
+			assert false, 'decrypt must reject a ${n} byte nonce'
+		} else {
+			assert err.msg() == 'AES-GCM nonce must be 12 bytes'
+		}
+	}
+	unsafe { g.free() }
+}
+
+fn test_aes_gcm_rejects_a_ciphertext_shorter_than_the_tag() ! {
+	mut g := new_aes_gcm([]u8{len: 16})!
+	for n in [0, 1, gcm_tag_size - 1] {
+		if _ := g.decrypt([]u8{len: n}, []u8{len: gcm_nonce_size}, []u8{}) {
+			assert false, 'a ${n} byte ciphertext must be rejected'
+		} else {
+			assert err.msg() == 'AES-GCM ciphertext shorter than tag'
+		}
+	}
+	unsafe { g.free() }
+}
