@@ -2,7 +2,9 @@ import os
 
 // With -autofree, `s := f() or { ... }` owns s when f returns new `?string` values and the `or`
 // block yields a literal, a new string or returns. So s is freed, or moved into an array.
-// A `?string` function that returns a borrowed string still keeps it alive.
+// A `?string` function that returns a borrowed string still keeps it alive. A local that is
+// appended, reassigned from an `or` block with a borrowed fallback and appended again never
+// frees an element that the array owns.
 const autofree_option_string_or_local_source = "module main
 
 fn key(i int) ?string {
@@ -37,6 +39,86 @@ fn joined(n int, text string) string {
 	return parts.join(', ')
 }
 
+fn result_key(i int) !string {
+	return key(i) or { return error('no key') }
+}
+
+fn reassigned(i int, text string) string {
+	mut parts := []string{cap: 4}
+	mut s := key(i) or { '' }
+	parts << s
+	s = key(i - 1) or { text }
+	parts << s
+	s = key(i + 1) or { '' }
+	parts << s
+	s = 'w\${i}'
+	parts << s
+	return parts.join('-')
+}
+
+fn result_reassigned(i int, text string) string {
+	mut parts := []string{cap: 4}
+	mut s := result_key(i) or { text }
+	parts << s
+	s = result_key(i - 1) or { text }
+	parts << s
+	s = if i > 5 { text } else { 'n\${i}' }
+	parts << s
+	s = result_key(i + 1) or { text }
+	parts << s
+	return parts.join('-')
+}
+
+fn early_return(i int, text string) string {
+	mut parts := []string{cap: 4}
+	mut s := key(i) or { return text }
+	parts << s
+	s = key(i - 1) or { parts[0] }
+	parts << s
+	s += key(i - 1) or { text }
+	parts << s
+	s = key(i + 1) or { '' }
+	parts << s
+	return parts.join('-')
+}
+
+fn swapped(i int, text string) string {
+	mut parts := []string{cap: 4}
+	mut s := key(i) or { '' }
+	mut t := key(i + 1) or { '' }
+	parts << s
+	parts << t
+	s, t = key(i - 1) or { text }, key(i + 2) or { text }
+	parts << s
+	parts << t
+	s = key(i + 3) or { '' }
+	t = key(i + 4) or { '' }
+	return parts.join('-') + s + t
+}
+
+fn looped(n int, text string) string {
+	mut parts := []string{cap: n}
+	mut s := ''
+	for k in 0 .. n {
+		s = key(k - 1) or { text }
+		parts << s
+	}
+	return parts.join('-')
+}
+
+fn looped_literal(n int) string {
+	mut parts := []string{cap: n}
+	mut s := ''
+	for k in 0 .. n {
+		if k == 1 {
+			continue
+		}
+		s = key(k) or { '' }
+		parts << s
+	}
+	return parts.join('-') + s
+}
+
 fn main() {
 	mut total := 0
 	t := 'ab'.repeat(2)
@@ -57,11 +139,36 @@ fn main() {
 		total += w.len
 	}
 	eprintln('END borrowed')
+	eprintln('BEGIN reassigned')
+	for i in 0 .. 2 {
+		println(reassigned(i, t))
+		println(result_reassigned(i, t))
+		println(early_return(i, t))
+		println(swapped(i, t))
+	}
+	eprintln('END reassigned')
+	eprintln('BEGIN looped')
+	println(looped(3, t))
+	println(looped_literal(4))
+	eprintln('END looped')
 	assert words[0] == 'cdcd'
 	assert total == 60
 	println('ok')
 }
 "
+
+const autofree_option_string_or_local_lines = [
+	'x0-abab-x1-w0',
+	'x0-abab-n0-x1',
+	'x0-x0-x0abab-x1',
+	'x0-x1-abab-x2x3x4',
+	'x1-x0-x2-w1',
+	'x1-x0-n1-x2',
+	'x1-x0-x0x0-x2',
+	'x1-x2-x0-x3x4x5',
+	'abab-x0-x1',
+	'x0-x2-x3x3',
+]
 
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
@@ -82,7 +189,10 @@ fn test_autofree_option_string_or_local() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['local', 'append', 'borrowed'] {
+		for line in autofree_option_string_or_local_lines {
+			assert out.output.contains('${line}\n'), '${line}: ${out.output}'
+		}
+		for name in ['local', 'append', 'borrowed', 'reassigned', 'looped'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

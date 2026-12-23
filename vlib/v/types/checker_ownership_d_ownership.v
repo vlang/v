@@ -11953,6 +11953,20 @@ fn (mut tc TypeChecker) ownership_end_branch_group() {
 	}
 }
 
+// ownership_drop_pending_branch_moves forgets the moves of `name` that value branches
+// (`if`, `match` and `or` expressions) recorded before `name` gets a new value. These moves
+// are merged after the assignment, and would mark the new value as moved: `s` in
+// `arr << s; s = f() or { d }` would stay a moved name, so the next `arr << s` would not
+// record its move, and the assignment after it would free the element of `arr`.
+fn (mut tc TypeChecker) ownership_drop_pending_branch_moves(name string) {
+	mut st := tc.ownership_state()
+	for mut group in st.pending_value_branch_groups {
+		for mut branch in group.branches {
+			branch.moved_vars.delete(name)
+		}
+	}
+}
+
 fn (mut tc TypeChecker) ownership_merge_branch_scope_frames(group OwnershipBranchGroup) {
 	if group.branches.len == 0 {
 		return
@@ -13039,6 +13053,7 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 					tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
 				}
 				tc.ownership_release_borrower(lhs_name)
+				tc.ownership_drop_pending_branch_moves(lhs_name)
 				tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 			} else {
 				tc.ownership_after_struct_compound_assign(lhs_id, lhs_name, lhs_type, op, assign_id)
@@ -13380,6 +13395,7 @@ fn (mut tc TypeChecker) ownership_commit_multi_assign_temp(temp_name string, lhs
 	tc.ownership_release_borrower(lhs_name)
 	mut st := tc.ownership_state()
 	st.moved_vars.delete(lhs_name)
+	tc.ownership_drop_pending_branch_moves(lhs_name)
 	tc.ownership_clear_descendant_state(lhs_name)
 	if length := st.array_lengths[temp_name] {
 		st.array_lengths[lhs_name] = length
@@ -13459,6 +13475,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 	mut st := tc.ownership_state()
 	st.moved_vars.delete(lhs_name)
+	tc.ownership_drop_pending_branch_moves(lhs_name)
 	if lhs_name != rhs_name {
 		tc.ownership_clear_descendant_state(lhs_name)
 	}
@@ -18299,9 +18316,17 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	if name !in st.owned_vars {
 		return false
 	}
+	// A local declared outside a loop and assigned in it, as in
+	// `mut s := ''; for { s = f(); arr << s }`, is also read by the next iteration, whose
+	// assignment frees the previous value.
+	decl_frame := tc.ownership_decl_frame_index(name)
 	mut owned_outside := false
 	for group in st.branch_groups {
-		if group.base.cur_fn == st.cur_fn && name in group.base.owned_vars {
+		if group.base.cur_fn != st.cur_fn {
+			continue
+		}
+		if name in group.base.owned_vars || (group.is_loop && decl_frame >= 0
+			&& decl_frame < group.base.scope_frames.len) {
 			owned_outside = true
 			break
 		}
