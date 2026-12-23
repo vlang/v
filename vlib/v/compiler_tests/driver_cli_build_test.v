@@ -1513,25 +1513,6 @@ fn main() {
 	// vab parses the dump line by line, so a value-taking flag keeps its value on its line.
 	assert '-I "${dump_include_dir}"' in dumped_c_flags, dumped_c_flags.str()
 
-	assert_driver_cli_failure(v_bin, ['--bogus'], 'unknown option `--bogus`')
-	assert_driver_cli_failure(v_bin, ['-o'], 'option `-o` requires a value')
-	assert_driver_cli_failure(v_bin, ['-b', 'bogus', source], 'unknown backend `bogus`')
-	assert_driver_cli_failure(v_bin, ['-b', 'ppc64le', source], 'unknown backend `ppc64le`')
-	assert_driver_cli_failure(v_bin, ['-compile-backend', 'ppc64le', source],
-		'unknown compile backend `ppc64le`')
-	assert_driver_cli_failure(v_bin, ['-gc', 'bogus', source], 'unknown garbage collection mode `-gc bogus`')
-	assert_driver_cli_failure(v_bin, ['-d', 'gcboehm', source], 'v3 programs must not use a garbage collector')
-	assert_driver_cli_failure(v_bin, ['-dvgc', source], 'v3 programs must not use a garbage collector')
-	assert_driver_cli_failure(v_bin, [source, source], 'multiple input paths are not supported')
-	assert_driver_cli_failure(v_bin, ['-compile-backend', 'bogus', source], 'unknown compile backend `bogus`')
-	assert_driver_cli_failure(v_bin, ['-target-libc-headers', '-os', 'cross', '-o', c_output, source], 'option `-target-libc-headers` does not support portable cross output')
-	assert_driver_cli_failure(v_bin, ['-target-libc-headers', '-cross', '-o', c_output, source],
-		'option `-target-libc-headers` does not support portable cross output')
-	for backend in ['fastc', 'arm64', 'wasm', 'eval', 'js'] {
-		assert_driver_cli_failure(v_bin, ['-b', backend, '-target-libc-headers', '-o', c_output,
-			source], 'option `-target-libc-headers` requires the C backend')
-	}
-
 	work_dir := os.join_path(root, 'work')
 	project := os.join_path(root, 'project.with.dots')
 	os.mkdir_all(os.join_path(project, 'one')) or { panic(err) }
@@ -1587,7 +1568,29 @@ pub fn value() int {
 		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
 			os.join_path(root, 'false_cc'), false_cc_source])
 	}
-	compile := cmdexec.run_in(v_bin, [project], work_dir)
+	project_build := spawn cmdexec.run_in(v_bin, [project], work_dir)
+
+	// Check invalid options while the independent project and compiler probes build.
+	assert_driver_cli_failure(v_bin, ['--bogus'], 'unknown option `--bogus`')
+	assert_driver_cli_failure(v_bin, ['-o'], 'option `-o` requires a value')
+	assert_driver_cli_failure(v_bin, ['-b', 'bogus', source], 'unknown backend `bogus`')
+	assert_driver_cli_failure(v_bin, ['-b', 'ppc64le', source], 'unknown backend `ppc64le`')
+	assert_driver_cli_failure(v_bin, ['-compile-backend', 'ppc64le', source],
+		'unknown compile backend `ppc64le`')
+	assert_driver_cli_failure(v_bin, ['-gc', 'bogus', source], 'unknown garbage collection mode `-gc bogus`')
+	assert_driver_cli_failure(v_bin, ['-d', 'gcboehm', source], 'v3 programs must not use a garbage collector')
+	assert_driver_cli_failure(v_bin, ['-dvgc', source], 'v3 programs must not use a garbage collector')
+	assert_driver_cli_failure(v_bin, [source, source], 'multiple input paths are not supported')
+	assert_driver_cli_failure(v_bin, ['-compile-backend', 'bogus', source], 'unknown compile backend `bogus`')
+	assert_driver_cli_failure(v_bin, ['-target-libc-headers', '-os', 'cross', '-o', c_output, source], 'option `-target-libc-headers` does not support portable cross output')
+	assert_driver_cli_failure(v_bin, ['-target-libc-headers', '-cross', '-o', c_output, source],
+		'option `-target-libc-headers` does not support portable cross output')
+	for backend in ['fastc', 'arm64', 'wasm', 'eval', 'js'] {
+		assert_driver_cli_failure(v_bin, ['-b', backend, '-target-libc-headers', '-o', c_output,
+			source], 'option `-target-libc-headers` requires the C backend')
+	}
+
+	compile := project_build.wait()
 	if cc_builds.len > 0 {
 		results := cc_builds.wait()
 		custom_prod_result := results[0]
