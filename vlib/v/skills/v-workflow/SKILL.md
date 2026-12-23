@@ -79,6 +79,8 @@ non-zero code as a plain failure. See [v-verify](../v-verify/SKILL.md).
 | Does it pass? | `v -stats test dir/` |
 | Are the contracts proved? | `v verify file.v` |
 | Only some tests | `VTEST_ONLY='pattern' v test file_test.v` |
+| Only affected tests | `v test --changed[=base] dir/` |
+| Reuse passed tests | `v test --cache[=dir] dir/` |
 | Does the V repo pass its fmt and vet gate? | `v -silent test-cleancode` |
 | Anything suspicious? | `v vet -W file.v` |
 | What does this symbol resolve to? | `v where Symbol` |
