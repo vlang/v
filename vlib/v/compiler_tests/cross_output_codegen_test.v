@@ -30,6 +30,29 @@ fn cross_generate_with(flags string, name string, source string) string {
 	return os.read_file(out) or { panic(err) }
 }
 
+fn cross_generate_variants(name string, source string, variants []string) []string {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_output_${name}_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, source) or { panic(err) }
+	mut jobs := []thread os.Result{}
+	mut outputs := []string{}
+	for i, flags in variants {
+		out := os.join_path(dir, 'out_${i}.c')
+		outputs << out
+		args := os.split_args(flags) or { panic(err) }
+		jobs << spawn os.exec([vexe, ...args, '-o', out, src])
+	}
+	results := jobs.wait()
+	mut snapshots := []string{}
+	for i, result in results {
+		assert result.exit_code == 0, '${variants[i]}: ${result.output}'
+		snapshots << os.read_file(outputs[i]) or { panic(err) }
+	}
+	return snapshots
+}
+
 fn test_cross_output_resolves_top_level_declarations_for_the_host() {
 	// A declaration cannot be wrapped in `#if` by the C backend, which collects
 	// nested functions, types, constants and globals directly. Keeping both
@@ -47,9 +70,9 @@ fn test_cross_output_resolves_top_level_declarations_for_the_host() {
 
 fn test_cross_output_validates_calls_against_the_selected_target_declarations() {
 	source := 'module main\n\n\$if windows {\n\tfn windows_value() int { return 7 }\n} \$else {\n\tfn posix_value() int { return 42 }\n}\n\nfn main() {\n\t\$if windows {\n\t\tprintln(windows_value())\n\t} \$else {\n\t\tprintln(posix_value())\n\t}\n}\n'
-	for flags in ['-no-retry-compilation -cross -os linux',
-		'-no-retry-compilation -cross -os windows -cc msvc'] {
-		c_code := cross_generate_with(flags, 'selected_calls', source)
+	variants := ['-no-retry-compilation -cross -os linux',
+		'-no-retry-compilation -cross -os windows -cc msvc']
+	for _, c_code in cross_generate_variants('selected_calls', source, variants) {
 		assert c_code.contains('windows_value('), 'the preserved Windows branch is missing'
 		assert c_code.contains('posix_value('), 'the preserved POSIX branch is missing'
 		assert c_code.contains('#if defined(_WIN32)'), 'the preserved calls are not guarded'
@@ -301,14 +324,16 @@ fn test_cross_output_keeps_an_explicit_boehm_gc() {
 	// reach it. It was dropped, and the C built without any collector. The flags
 	// of every branch are kept, so OpenBSD's `$first_existing` libgc paths must
 	// not stop the generation either. See #31421.
-	for flags in ['-os cross -gc boehm', '-cross -gc boehm', '-os windows -gc boehm'] {
-		c_code := cross_generate_with(flags, 'gc', runtime_program)
+	explicit_flags := ['-os cross -gc boehm', '-cross -gc boehm', '-os windows -gc boehm']
+	for i, c_code in cross_generate_variants('gc', runtime_program, explicit_flags) {
+		flags := explicit_flags[i]
 		assert c_code.contains('\n#define CUSTOM_DEFINE_gcboehm\n'), '${flags}: ${c_code.all_before('typedef')}'
 		assert c_code.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n'), flags
 	}
 	// The default still builds without libgc.
-	for flags in ['-os cross', '-cross'] {
-		c_code := cross_generate_with(flags, 'gc_default', runtime_program)
+	default_flags := ['-os cross', '-cross']
+	for i, c_code in cross_generate_variants('gc_default', runtime_program, default_flags) {
+		flags := default_flags[i]
 		assert !c_code.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n'), flags
 	}
 }
@@ -432,8 +457,9 @@ fn test_cross_output_keeps_a_target_only_first_existing_link_input() {
 	// a module that links a C library gets a prototype from it. Without one, the target C
 	// compiler sees an implicit declaration.
 	source := "module main\n\n#flag \$first_existing('/nonexistent-v3-target/lib/libvfoo.a')\n\nfn C.vfoo_answer() int\n\nfn main() {\n\tprintln(C.vfoo_answer())\n}\n"
-	for flags in ['-os cross', '-cross'] {
-		c_code := cross_generate_with(flags, 'target_link', source)
+	variants := ['-os cross', '-cross']
+	for i, c_code in cross_generate_variants('target_link', source, variants) {
+		flags := variants[i]
 		assert c_code.contains('\nint vfoo_answer(void);\n'), flags
 	}
 }
@@ -466,8 +492,9 @@ fn test_cross_output_leaves_the_atomic_helpers_to_the_windows_tcc_header() {
 	// `redefinition of 'ManualInterlockedExchangeAdd8'`.
 	// A program that prints only literals gets minimal C without the V runtime,
 	// so the helpers are checked in a program that needs it.
-	for flags in ['-cross -os windows -cc msvc', '-os cross', '-os windows -cc gcc'] {
-		c_code := cross_generate_with(flags, 'atomics', runtime_program)
+	variants := ['-cross -os windows -cc msvc', '-os cross', '-os windows -cc gcc']
+	for i, c_code in cross_generate_variants('atomics', runtime_program, variants) {
+		flags := variants[i]
 		guard := '#if !(defined(_WIN32) && (defined(__TINYC__) || (defined(_MSC_VER) && !defined(__clang__))))'
 		definition := 'static inline byte atomic_fetch_add_byte('
 		at := c_code.index(definition) or {
