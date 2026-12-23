@@ -5554,8 +5554,10 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			return nested_return, true, nested_wraps
 		}
 		// A returned string constant is cloned for the caller (see
-		// ownership_expr_reads_const_storage), so the caller owns the result.
-		if tc.autofree_mode && tc.ownership_prescan_returns_const_string(expr_id) {
+		// ownership_expr_reads_const_storage), so the caller owns the result. An `unsafe`
+		// block around it returns the constant itself.
+		if tc.autofree_mode
+			&& tc.ownership_prescan_returns_const_string(fn_node, tc.a.child(&node, 0)) {
 			return true, true, false
 		}
 		if tc.ownership_expr_is_fresh_string(expr_id)
@@ -5667,16 +5669,48 @@ fn (mut tc TypeChecker) ownership_prescan_unresolved_string_concat(fn_node flat.
 	}
 }
 
-// ownership_prescan_returns_const_string reports a return of a module constant of type string.
-fn (mut tc TypeChecker) ownership_prescan_returns_const_string(id flat.NodeId) bool {
+// ownership_prescan_returns_const_string reports a return of a module constant of type string
+// that the body check clones for the caller. The specialized bodies of a generic function or of
+// a method of a generic type return the constant itself. No scope has the locals of the body
+// yet, so a name that the function declares anywhere counts as a local.
+fn (mut tc TypeChecker) ownership_prescan_returns_const_string(fn_node flat.Node, id flat.NodeId) bool {
 	clean_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(clean_id) { return false }
 	node := tc.a.node(clean_id)
 	if node.kind != .ident || !tc.ownership_ident_names_const(node.value) { return false }
-	typ := tc.const_types[node.value] or {
-		tc.const_types[tc.qualify_name(node.value)] or { return false }
+	// Main constants have bare keys, which other modules do not see.
+	key := tc.const_key_for_name(node.value) or { return false }
+	typ := tc.const_types[key] or { return false }
+	return unalias_type(typ) is String && tc.infer_decl_generic_param_ids(fn_node).len == 0
+		&& !tc.ownership_fn_declares_local(fn_node, node.value)
+}
+
+// ownership_fn_declares_local reports whether `fn_node` has a parameter, a closure capture or
+// a local called `name`, which includes the payload that a match pattern binds.
+fn (tc &TypeChecker) ownership_fn_declares_local(fn_node flat.Node, name string) bool {
+	for i in 0 .. fn_node.children_count {
+		child_id := tc.a.child(&fn_node, i)
+		child := tc.a.node(child_id)
+		if (child.kind == .ident && child.value == name)
+			|| tc.ownership_subtree_has_param(child_id, name)
+			|| tc.ownership_subtree_rebinds_parameter(child_id, name) {
+			return true
+		}
 	}
-	return unalias_type(typ) is String
+	return false
+}
+
+// ownership_subtree_has_param reports a parameter or a match payload binding called `name`
+// outside nested functions.
+fn (tc &TypeChecker) ownership_subtree_has_param(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr] { return false }
+	if node.kind == .param && node.value == name { return true }
+	for i in 0 .. node.children_count {
+		if tc.ownership_subtree_has_param(tc.a.child(node, i), name) { return true }
+	}
+	return false
 }
 
 // ownership_prescan_return_carries_no_string reports a `return error(...)`, `return none` or
