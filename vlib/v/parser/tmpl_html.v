@@ -125,6 +125,7 @@ struct HtmlTemplateExpansionSpan {
 	expanded_end   int
 	original_start int
 	original_end   int
+	is_replacement bool
 }
 
 struct HtmlTemplateExpansion {
@@ -138,7 +139,7 @@ struct HtmlTemplateExpansion {
 fn map_html_expansion_span(spans []HtmlTemplateExpansionSpan, start int, end int) (int, int) {
 	for span in spans {
 		if start >= span.expanded_start && start < span.expanded_end {
-			if span.expanded_end - span.expanded_start == span.original_end - span.original_start {
+			if !span.is_replacement {
 				delta := start - span.expanded_start
 				mut mapped_end := end - span.expanded_start
 				if mapped_end < 0 {
@@ -348,6 +349,7 @@ fn (mut p Parser) expand_html_template_calls_mapped(line string, source_file str
 			expanded_end:   out.len
 			original_start: pos + 1
 			original_end:   close
+			is_replacement: true
 		}
 		i = close
 	}

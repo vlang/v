@@ -261,9 +261,12 @@ fn scan_typed_html_tag_at(src string, start int) ?TypedHtmlTag {
 	return none
 }
 
-fn is_typed_html_directive_start(src string, pos int, last_markup_end int) bool {
+fn is_typed_html_directive_start(src string, pos int, last_markup_end int, simple_text bool) bool {
 	if pos <= 0 {
 		return true
+	}
+	if simple_text {
+		return !is_tmpl_ident_part(src[pos - 1])
 	}
 	mut i := pos - 1
 	for i >= 0 && src[i] in [` `, `\t`, `\r`] {
@@ -294,11 +297,11 @@ fn is_typed_html_directive_end(src string, pos int) bool {
 	return src[pos] in [` `, `\t`, `\r`, `\n`, `(`, `{`]
 }
 
-fn match_typed_html_directive(src string, pos int, last_markup_end int) ?TypedHtmlDirectiveMatch {
+fn match_typed_html_directive(src string, pos int, last_markup_end int, simple_text bool) ?TypedHtmlDirectiveMatch {
 	if pos < 0 || pos >= src.len || src[pos] != `@` {
 		return none
 	}
-	if !is_typed_html_directive_start(src, pos, last_markup_end) {
+	if !is_typed_html_directive_start(src, pos, last_markup_end, simple_text) {
 		return none
 	}
 	if src[pos..].starts_with('@endif') && is_typed_html_directive_end(src, pos + 6) {
@@ -372,6 +375,155 @@ fn parse_typed_html_directive(line string, rel_pos int, m TypedHtmlDirectiveMatc
 // returns one plan per original source line. Raw elements, comments, multiline opening
 // tags and directives are resolved in source order, so a directive after raw content on
 // the same line is recognized without re-scanning the line in codegen.
+fn typed_html_inline_add_segment(mut segments []TypedHtmlSegment, start int, end int, kind TypedHtmlSegmentKind) {
+	if end > start {
+		segments << TypedHtmlSegment{
+			kind:  kind
+			start: start
+			end:   end
+		}
+	}
+}
+
+// typed_html_inline_body_segments classifies one-line inline directive bodies into text,
+// comment and raw-text segments, matching the full-line parser for comments and raw
+// elements while keeping directives inside the body literal.
+fn typed_html_inline_body_segments(body string, simple_text bool) []TypedHtmlSegment {
+	mut segments := []TypedHtmlSegment{}
+	if body.len == 0 {
+		return segments
+	}
+	if simple_text {
+		segments << TypedHtmlSegment{
+			kind:  .text
+			start: 0
+			end:   body.len
+		}
+		return segments
+	}
+	mut c := new_tmpl_cursor('', body)
+	mut state := TypedHtmlParseState.html
+	mut seg_start := 0
+	mut raw_name := ''
+	for !c.eof() {
+		match state {
+			.html {
+				ch := c.peek()
+				if ch == `<` {
+					if c.starts_with('<!--') {
+						typed_html_inline_add_segment(mut segments, seg_start, c.pos, .text)
+						seg_start = c.pos
+						state = .comment
+						c.advance(4)
+						continue
+					}
+					if tag := scan_typed_html_tag_at(body, c.pos) {
+						if !tag.closing && !tag.self_closing && typed_html_is_raw_tag(tag.name) {
+							typed_html_inline_add_segment(mut segments, seg_start, tag.end, .text)
+							raw_name = tag.name
+							c.advance_to(tag.end)
+							seg_start = c.pos
+							state = typed_html_raw_state(tag.name)
+							continue
+						}
+						c.advance_to(tag.end)
+						continue
+					}
+					c.advance(1)
+					continue
+				}
+				if ch == `@` {
+					if c.peek_at(1) == `@` {
+						c.advance(2)
+						continue
+					}
+					if c.peek_at(1) == `{` {
+						bal := find_tmpl_balanced_end(body, c.pos + 1, `{`, `}`)
+						if bal > c.pos {
+							c.advance_to(bal)
+							continue
+						}
+						c.advance(1)
+						continue
+					}
+					if c.peek_at(1) == `(` {
+						bal := find_tmpl_balanced_end(body, c.pos + 1, `(`, `)`)
+						if bal > c.pos {
+							c.advance_to(bal)
+							continue
+						}
+						c.advance(1)
+						continue
+					}
+					if c.starts_with('@include(') {
+						bal := find_tmpl_balanced_end(body, c.pos + 8, `(`, `)`)
+						if bal > c.pos {
+							c.advance_to(bal)
+							continue
+						}
+						c.advance(1)
+						continue
+					}
+					c.advance(1)
+					continue
+				}
+				c.advance(1)
+			}
+			.comment {
+				if c.starts_with('-->') {
+					c.advance(3)
+					typed_html_inline_add_segment(mut segments, seg_start, c.pos, .comment)
+					seg_start = c.pos
+					state = .html
+					continue
+				}
+				c.advance(1)
+			}
+			else {
+				if c.peek() == `@` && c.peek_at(1) == `@` {
+					c.advance(2)
+					continue
+				}
+				if c.peek() == `@` && c.peek_at(1) == `{` {
+					bal := find_tmpl_balanced_end(body, c.pos + 1, `{`, `}`)
+					if bal > c.pos {
+						c.advance_to(bal)
+						continue
+					}
+					c.advance(1)
+					continue
+				}
+				if c.peek() == `<` && c.peek_at(1) == `/` {
+					if typed_html_starts_with_ignore_case(body, c.pos, '</${raw_name}') {
+						after := c.pos + 2 + raw_name.len
+						if after < body.len && (body[after] == `>` || body[after] == ` `
+							|| body[after] == `\t` || body[after] == `\r`
+							|| body[after] == `\n` || body[after] == `/`) {
+							if tag := scan_typed_html_tag_at(body, c.pos) {
+								c.advance_to(tag.end)
+								typed_html_inline_add_segment(mut segments, seg_start, c.pos,
+									.raw)
+								seg_start = c.pos
+								state = .html
+								continue
+							}
+						}
+					}
+				}
+				c.advance(1)
+			}
+		}
+	}
+	if seg_start < c.pos {
+		segments << TypedHtmlSegment{
+			kind:  typed_html_segment_kind_for_state(state)
+			start: seg_start
+			end:   c.pos
+		}
+	}
+	return segments
+}
+
 fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bool, simple_text bool) TypedHtmlParseResult {
 	mut result := TypedHtmlParseResult{}
 	if raw_lines.len == 0 {
@@ -392,6 +544,7 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 	mut seg_start := 0
 	mut last_markup_end := -1
 	mut block_stack := []TypedHtmlOpenBlock{}
+	last_tag_close := source.last_index('>') or { -1 }
 	mut raw_open_start := 0
 	mut raw_open_end := 0
 	mut raw_open_line := 0
@@ -473,22 +626,30 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 						c.advance(4)
 						continue
 					}
-					if tag := scan_typed_html_tag_at(source, c.pos) {
-						if !tag.closing && !tag.self_closing && typed_html_is_raw_tag(tag.name) {
-							typed_html_add_segment(mut plans, raw_lines, starts, seg_start, tag.end, .text)
-							raw_open_start = c.pos
-							raw_open_end = tag.end
-							raw_open_line = c.line
-							raw_name = tag.name
+					mut probe := c.pos + 1
+					if probe < source.len && source[probe] == `/` {
+						probe++
+					}
+					is_tag_start := probe < source.len && source[probe].is_letter()
+					if is_tag_start && c.pos < last_tag_close {
+						if tag := scan_typed_html_tag_at(source, c.pos) {
+							if !tag.closing && !tag.self_closing && typed_html_is_raw_tag(tag.name) {
+								typed_html_add_segment(mut plans, raw_lines, starts, seg_start,
+									tag.end, .text)
+								raw_open_start = c.pos
+								raw_open_end = tag.end
+								raw_open_line = c.line
+								raw_name = tag.name
+								c.advance_to(tag.end)
+								last_markup_end = c.pos
+								state = typed_html_raw_state(tag.name)
+								seg_start = c.pos
+								continue
+							}
 							c.advance_to(tag.end)
 							last_markup_end = c.pos
-							state = typed_html_raw_state(tag.name)
-							seg_start = c.pos
 							continue
 						}
-						c.advance_to(tag.end)
-						last_markup_end = c.pos
-						continue
 					}
 					c.advance(1)
 					continue
@@ -527,7 +688,7 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 						c.advance(1)
 						continue
 					}
-					if m := match_typed_html_directive(source, c.pos, last_markup_end) {
+					if m := match_typed_html_directive(source, c.pos, last_markup_end, simple_text) {
 						line_start := starts[line_idx]
 						line_end := line_start + raw_lines[line_idx].len
 						rel_pos := c.pos - line_start
@@ -570,7 +731,8 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 								message: '`@end` without a matching `@if` or `@for` block'
 							}
 							invalid_directive = true
-						} else if d.kind == .else_ && block_stack.len == 0 {
+						} else if d.kind == .else_ && (block_stack.len == 0
+							|| block_stack.last().name != '@if') {
 							result.diagnostics << TemplateDiagnostic{
 								path:    path
 								line:    line_idx + 1
@@ -674,14 +836,16 @@ fn parse_typed_html_lines(path string, raw_lines []string, skip_lines map[int]bo
 						if after < source.len && (source[after] == `>` || source[after] == ` `
 							|| source[after] == `\t` || source[after] == `\r`
 							|| source[after] == `\n` || source[after] == `/`) {
-							if tag := scan_typed_html_tag_at(source, c.pos) {
-								c.advance_to(tag.end)
-								last_markup_end = c.pos
-								typed_html_add_segment(mut plans, raw_lines, starts, seg_start,
-									c.pos, .raw)
-								seg_start = c.pos
-								state = .html
-								continue
+							if c.pos < last_tag_close {
+								if tag := scan_typed_html_tag_at(source, c.pos) {
+									c.advance_to(tag.end)
+									last_markup_end = c.pos
+									typed_html_add_segment(mut plans, raw_lines, starts, seg_start,
+										c.pos, .raw)
+									seg_start = c.pos
+									state = .html
+									continue
+								}
 							}
 						}
 					}

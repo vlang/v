@@ -230,3 +230,18 @@ fn test_html_literal_at_text_is_not_a_directive() {
 	out := $html('tmpl_html/literal_at_text.html').str()
 	assert out.trim_space() == '<p>contact user@if.com and hello @for world</p>'
 }
+
+fn test_html_inline_body_keeps_comment_and_raw_includes_literal() {
+	out := $html('tmpl_html/inline_comment_raw.html', true).str()
+	assert out.contains("<!-- @include('missing.html') -->")
+	assert out.contains("<script>@include('missing.html')</script>")
+}
+
+fn test_html_simple_text_prefix_directive_renders() {
+	shown := $html('tmpl_html/prefix_if.txt', true).str()
+	assert shown.contains('Hello')
+	assert shown.contains('yes')
+	hidden := $html('tmpl_html/prefix_if.txt', false).str()
+	assert hidden.contains('Hello')
+	assert !hidden.contains('yes')
+}

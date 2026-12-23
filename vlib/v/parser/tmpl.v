@@ -372,7 +372,7 @@ fn escape_tmpl_comment_line(line string, mode TmplMode) string {
 // escape_tmpl_css_line prepares one line inside <style> for the generated V string literal.
 fn escape_tmpl_css_line(line string) string {
 	transformed := line.replace(r'.$', r'.@')
-	return escape_tmpl_literal_text(transformed, false)
+	return escape_tmpl_literal_text(transformed, true)
 }
 
 // tmpl_interp_format_split splits an `@{expr:fmt}` interpolation body at its
@@ -1181,7 +1181,7 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, mode
 	source.write_string(tmpl_str_start)
 
 	mut state := TmplState.simple
-	if is_html_template_path(template_file) {
+	if os.file_ext(template_file).to_lower_ascii() == '.html' {
 		state = .html
 	}
 	mut in_html_comment := false
@@ -1947,6 +1947,8 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			if idx >= html_plans.len {
 				rendered_plain << ''
 				rendered_mode << ''
+				rendered_spans << []TemplateInterpolationSpan{}
+				inline_spans << []TemplateInterpolationSpan{}
 				controls << TemplateControlSourceMap{}
 				has_control << false
 				continue
@@ -1982,11 +1984,16 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 				mut inline_mode := ''
 				if d.has_inline_body {
 					offset := if d.inline_body_pos >= 0 { d.inline_body_pos } else { 0 }
-					expanded := p.expand_html_template_calls_offset(d.inline_body, source_line.path,
-						source_line.line, false, offset)
-					inline_plain = tmpl_line_content(expanded, .text, '')
-					inline_mode = p.render_html_text_with_spans(d.inline_body, source_line.path,
-						source_line.line, helper, simple_text, false, offset, mut in_spans)
+					inline_plan := TypedHtmlLinePlan{
+						path:     source_line.path
+						line:     source_line.line
+						text:     d.inline_body
+						segments: typed_html_inline_body_segments(d.inline_body, simple_text)
+					}
+					inline_plain = p.render_typed_html_segments(inline_plan, .text, '',
+						simple_text, false)
+					inline_mode = p.render_html_inline_body(d.inline_body, source_line.path,
+						source_line.line, helper, simple_text, false, offset, true, mut in_spans)
 				}
 				generated := match d.kind {
 					.if_ { 'if ${d.header} {' }
@@ -2322,7 +2329,7 @@ fn template_mapped_pos(template_file &token.File, template_lines []string, line 
 		mut mapped := false
 		for span in mapping.spans {
 			if relative_column >= span.generated_start && relative_column < span.generated_end {
-				column = span.template_start + 2
+				column = span.template_start + 1
 				span_start = span.template_start
 				span_len = int_max(1, span.template_end - span.template_start)
 				mapped = true

@@ -22,7 +22,7 @@ fn test_html_explicit_span_maps_to_template_expression() {
 		use_explicit_spans: true
 	}
 	pos := template_mapped_pos(file, lines, 1, r'xx${helper(missing)}', 12, 7, 1, true, mapping)
-	assert pos.reported_column() == 14
+	assert pos.reported_column() == 13
 	assert pos.offset == 12
 	assert pos.end == 19
 }
@@ -57,4 +57,17 @@ fn test_html_explicit_span_inline_body_fallback_uses_template_offset() {
 	assert pos.reported_column() == 11
 	assert pos.offset == 10
 	assert pos.end == 11
+}
+
+fn test_html_include_replacement_maps_to_call_when_lengths_match() {
+	spans := [HtmlTemplateExpansionSpan{
+		expanded_start: 5
+		expanded_end:   25
+		original_start: 6
+		original_end:   26
+		is_replacement: true
+	}]
+	start, end := map_html_expansion_span(spans, 8, 12)
+	assert start == 6
+	assert end == 26
 }

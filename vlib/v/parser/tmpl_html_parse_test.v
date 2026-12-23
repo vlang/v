@@ -328,3 +328,77 @@ fn test_typed_html_end_directive_rejects_trailing_text() {
 	assert res.lines[2].kind == .directive
 	assert res.lines[2].directive.kind == .end_
 }
+
+fn test_typed_html_else_after_for_is_rejected() {
+	lines := ['@for x in xs {', '<p>@{x}</p>', '@else { <p>none</p> }', '@end']
+	res := parse_typed_html_lines('t.html', lines, map[int]bool{}, false)
+	assert res.diagnostics.len == 1
+	assert res.diagnostics[0].message.contains('`@else` without a matching `@if` block')
+	assert res.lines[2].kind == .content
+}
+
+fn test_typed_html_inline_body_segments_keep_comment_and_raw_includes_literal() {
+	comment := "<!-- @include('missing.html') -->"
+	comment_segments := typed_html_inline_body_segments(comment, false)
+	assert comment_segments.len == 1
+	assert comment_segments[0].kind == .comment
+
+	raw := "<script>@include('missing.html')</script>"
+	raw_segments := typed_html_inline_body_segments(raw, false)
+	assert raw_segments.len == 2
+	assert raw_segments[0].kind == .text
+	assert raw_segments[1].kind == .raw
+	assert raw[raw_segments[1].start..raw_segments[1].end] == "@include('missing.html')</script>"
+
+	plain_segments := typed_html_inline_body_segments("@include('x.html')", true)
+	assert plain_segments.len == 1
+	assert plain_segments[0].kind == .text
+
+	mut p := Parser.new(pref.new_preferences())
+	mut comment_spans := []TemplateInterpolationSpan{}
+	rendered_comment := p.render_html_inline_body(comment, 't.html', 1, 'html.filter',
+		false, true, 0, false, mut comment_spans)
+	assert rendered_comment.contains('@include')
+	assert p.pending_template_diagnostics.len == 0
+	mut raw_spans := []TemplateInterpolationSpan{}
+	rendered_raw := p.render_html_inline_body(raw, 't.html', 1, 'html.filter', false,
+		true, 0, false, mut raw_spans)
+	assert rendered_raw.contains('@include')
+	assert p.pending_template_diagnostics.len == 0
+}
+
+fn test_typed_html_simple_text_prefix_directive_is_supported() {
+	lines := ['Hello @if ok', '<p>yes</p>', '@end']
+	res := parse_typed_html_lines('t.txt', lines, map[int]bool{}, true)
+	assert res.diagnostics.len == 0
+	assert res.lines[0].kind == .directive
+	assert res.lines[0].directive.kind == .if_
+	assert res.lines[0].directive.header == 'ok'
+	assert segment_texts(res.lines[0]) == ['Hello ']
+}
+
+fn test_typed_html_missing_tag_close_does_not_hide_directives() {
+	lines := ['<a <a', '@if ok', 'yes', '@end']
+	res := parse_typed_html_lines('t.html', lines, map[int]bool{}, false)
+	assert res.diagnostics.len == 0
+	assert res.lines[0].kind == .content
+	assert res.lines[1].kind == .directive
+	assert res.lines[1].directive.kind == .if_
+	assert res.lines[1].directive.header == 'ok'
+}
+
+fn test_typed_html_unclosed_quote_tag_does_not_hide_later_tag() {
+	lines := ['<a " <script>@if true</script>']
+	res := parse_typed_html_lines('t.html', lines, map[int]bool{}, false)
+	assert res.diagnostics.len == 0
+	assert res.lines[0].kind == .content
+	assert res.lines[0].segments.len == 2
+	assert res.lines[0].segments[0].kind == .text
+	assert res.lines[0].segments[1].kind == .raw
+	assert res.lines[0].text[res.lines[0].segments[1].start..res.lines[0].segments[1].end] == '@if true</script>'
+}
+
+fn test_legacy_css_line_escapes_dollar_interpolation() {
+	assert escape_tmpl_css_line(r'a { color: $x; }') == r'a { color: \$x; }'
+	assert escape_tmpl_css_line(r'a { color: ${x}; }') == r'a { color: \${x}; }'
+}

@@ -1,0 +1,4 @@
+@params ok bool
+Hello @if ok
+yes
+@end

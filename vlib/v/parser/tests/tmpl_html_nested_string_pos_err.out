@@ -1,4 +1,4 @@
-vlib/v/parser/tests/tmpl_html_nested_string_pos_err.html:2:7: error: undefined ident: `missing`
+vlib/v/parser/tests/tmpl_html_nested_string_pos_err.html:2:6: error: undefined ident: `missing`
     1 | @params lit string
     2 | <p>@{"${lit}" + missing}</p>
       |      ~~~~~~~~~~~~~~~~~~

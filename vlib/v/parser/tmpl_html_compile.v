@@ -74,10 +74,10 @@ fn (mut p Parser) render_html_text_impl(text string, source_file string, line_no
 // render_typed_html_segments_with_spans renders one `$html` line plan and records the
 // generated interpolation spans relative to the returned string.
 fn (mut p Parser) render_typed_html_segments_with_spans(plan TypedHtmlLinePlan, helper string, simple_text bool, report bool, mut spans []TemplateInterpolationSpan) string {
-	return p.render_typed_html_segments_impl(plan, helper, simple_text, report, true, mut spans)
+	return p.render_typed_html_segments_impl(plan, helper, simple_text, report, true, 0, mut spans)
 }
 
-fn (mut p Parser) render_typed_html_segments_impl(plan TypedHtmlLinePlan, helper string, simple_text bool, report bool, collect_spans bool, mut spans []TemplateInterpolationSpan) string {
+fn (mut p Parser) render_typed_html_segments_impl(plan TypedHtmlLinePlan, helper string, simple_text bool, report bool, collect_spans bool, base_offset int, mut spans []TemplateInterpolationSpan) string {
 	mut out := strings.new_builder(plan.text.len + 16)
 	for seg in plan.segments {
 		text := plan.text[seg.start..seg.end]
@@ -92,7 +92,8 @@ fn (mut p Parser) render_typed_html_segments_impl(plan TypedHtmlLinePlan, helper
 				}
 				base := out.len
 				mut seg_spans := []TemplateInterpolationSpan{}
-				rendered := tmpl_html_line_content_with_spans(text, helper, seg.start, mut seg_spans)
+				rendered := tmpl_html_line_content_with_spans(text, helper, base_offset + seg.start,
+					mut seg_spans)
 				for span in seg_spans {
 					spans << TemplateInterpolationSpan{
 						generated_start: base + span.generated_start
@@ -107,7 +108,7 @@ fn (mut p Parser) render_typed_html_segments_impl(plan TypedHtmlLinePlan, helper
 				base := out.len
 				mut seg_spans := []TemplateInterpolationSpan{}
 				rendered := p.render_html_text_impl(text, plan.path, plan.line, helper,
-					simple_text, report, seg.start, collect_spans, mut seg_spans)
+					simple_text, report, base_offset + seg.start, collect_spans, mut seg_spans)
 				for span in seg_spans {
 					spans << TemplateInterpolationSpan{
 						generated_start: base + span.generated_start
@@ -129,7 +130,8 @@ fn (mut p Parser) render_typed_html_segments_impl(plan TypedHtmlLinePlan, helper
 fn (mut p Parser) render_typed_html_segments(plan TypedHtmlLinePlan, mode TmplMode, helper string, simple_text bool, report bool) string {
 	if mode == .html {
 		mut spans := []TemplateInterpolationSpan{}
-		return p.render_typed_html_segments_impl(plan, helper, simple_text, report, false, mut spans)
+		return p.render_typed_html_segments_impl(plan, helper, simple_text, report, false, 0,
+			mut spans)
 	}
 	mut out := strings.new_builder(plan.text.len + 16)
 	for seg in plan.segments {
@@ -155,6 +157,17 @@ fn (mut p Parser) render_typed_html_segments(plan TypedHtmlLinePlan, mode TmplMo
 	return out.str()
 }
 
+fn (mut p Parser) render_html_inline_body(body string, source_file string, line_no int, helper string, simple_text bool, report bool, base_offset int, collect_spans bool, mut spans []TemplateInterpolationSpan) string {
+	plan := TypedHtmlLinePlan{
+		path:     source_file
+		line:     line_no
+		text:     body
+		segments: typed_html_inline_body_segments(body, simple_text)
+	}
+	return p.render_typed_html_segments_impl(plan, helper, simple_text, report, collect_spans,
+		base_offset, mut spans)
+}
+
 fn (mut p Parser) render_typed_html_inline_body(plan TypedHtmlLinePlan, body string, mode TmplMode, helper string, simple_text bool) string {
 	if body.len == 0 {
 		return ''
@@ -164,8 +177,9 @@ fn (mut p Parser) render_typed_html_inline_body(plan TypedHtmlLinePlan, body str
 		offset = 0
 	}
 	if mode == .html {
-		return p.render_html_text(body, plan.path, plan.line, helper, simple_text, true,
-			offset)
+		mut spans := []TemplateInterpolationSpan{}
+		return p.render_html_inline_body(body, plan.path, plan.line, helper, simple_text, true,
+			offset, false, mut spans)
 	}
 	p.report_typed_html_text_diagnostics(plan.path, plan.line, body, offset, simple_text)
 	expanded := p.expand_html_template_calls_offset(body, plan.path, plan.line, true, offset)
