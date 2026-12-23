@@ -86,6 +86,12 @@ fn test_effects_inside_chosen_values() ! {
 fn test_match_values_of_every_type() ! {
 	config := chosen_config() or { return }
 	assert chosen_statuses(chosen_types + "fn check(c Color, n int, x f64) {
+	// A cast can give a value outside the members.
+	w := match c {
+		.red { 1 }
+		.green { 2 }
+	}
+	assert w == 1 || w == 2
 	s := match n {
 		1 { 'one' }
 		2 { 'two' }
@@ -105,14 +111,8 @@ fn test_match_values_of_every_type() ! {
 	}
 	assert z.n == 1 || z.n == 2
 	assert z.n == 1
-	// A cast can give a value outside the members.
-	w := match c {
-		.red { 1 }
-		.green { 2 }
-	}
-	assert w == 1 || w == 2
 }",
-		config)! == [Status.proved, .disproved, .proved, .disproved, .proved, .disproved, .disproved]
+		config)! == [Status.disproved, .proved, .disproved, .proved, .disproved, .proved, .disproved]
 }
 
 fn test_numbers_of_an_unknown_type_can_overflow() ! {

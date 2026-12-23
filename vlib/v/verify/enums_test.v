@@ -76,11 +76,3 @@ fn test_enums_unsafe_interpolation_and_operators() ! {
 		assert check(obligation, config)!.status == .proved, obligation.description
 	}
 }
-fn f() bool {
-	x := .red
-	return true
-}
-', 64)!
-	assert program.skipped.len == 1
-	assert program.skipped[0].reason.contains('needs an enum type')
-}
