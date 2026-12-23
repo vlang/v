@@ -103,7 +103,38 @@ fn main() {
 		panic(err)
 	}
 	bin := os.join_path(root, 'v_c_identifier_hygiene_input')
-	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
+	csym_src := os.join_path(root, 'v_c_identifier_hygiene_csym.v')
+	os.write_file(csym_src, 'fn C.unix(i64) i64
+
+fn main() {
+	println(int_str(int(C.unix(10))))
+}
+') or {
+		panic(err)
+	}
+	csym_c := os.join_path(root, 'v_c_identifier_hygiene_csym.c')
+
+	mut commands := [[@VEXE, src, '-b', 'c', '-o', bin], [@VEXE, csym_src, '-b', 'c', '-o', csym_c]]
+	objc_bin := os.join_path(root, 'v_c_identifier_hygiene_objc')
+	$if macos {
+		objc_src := os.join_path(root, 'v_c_identifier_hygiene_objc.m')
+		os.write_file(objc_src,
+			'#include <Cocoa/Cocoa.h>\n\nint v_point_sum(main__V3PointUnique p) {\n\treturn p.x + 1;\n}\n') or {
+			panic(err)
+		}
+		objc_v := os.join_path(root, 'v_c_identifier_hygiene_objc.v')
+		os.write_file(objc_v,
+			'#flag darwin -fobjc-arc\n#flag darwin -framework Cocoa\n#include "${objc_src}"\n\nstruct V3PointUnique {\n\tx int\n}\n\nfn C.v_point_sum(V3PointUnique) int\n\nfn main() {\n\tprintln(int_str(C.v_point_sum(V3PointUnique{x: 8})))\n}\n') or {
+			panic(err)
+		}
+		commands << [@VEXE, objc_v, '-b', 'c', '-o', objc_bin]
+	}
+	mut jobs := []thread os.Result{}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	results := jobs.wait()
+	compile := results[0]
 	assert compile.exit_code == 0, compile.output
 
 	c_code := os.read_file(bin + '.c') or { panic(err) }
@@ -139,17 +170,7 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '124\n3\n5\n15'
 
-	csym_src := os.join_path(root, 'v_c_identifier_hygiene_csym.v')
-	os.write_file(csym_src, 'fn C.unix(i64) i64
-
-fn main() {
-	println(int_str(int(C.unix(10))))
-}
-') or {
-		panic(err)
-	}
-	csym_c := os.join_path(root, 'v_c_identifier_hygiene_csym.c')
-	csym_compile := os.exec([@VEXE, '${csym_src}', '-b', 'c', '-o', '${csym_c}'])
+	csym_compile := results[1]
 	assert csym_compile.exit_code == 0, csym_compile.output
 	csym_code := os.read_file(csym_c) or { panic(err) }
 	assert csym_code.contains('unix(10)'), csym_code
@@ -157,18 +178,7 @@ fn main() {
 	assert !csym_code.contains('C.unix'), csym_code
 
 	$if macos {
-		objc_src := os.join_path(root, 'v_c_identifier_hygiene_objc.m')
-		os.write_file(objc_src,
-			'#include <Cocoa/Cocoa.h>\n\nint v_point_sum(main__V3PointUnique p) {\n\treturn p.x + 1;\n}\n') or {
-			panic(err)
-		}
-		objc_v := os.join_path(root, 'v_c_identifier_hygiene_objc.v')
-		os.write_file(objc_v,
-			'#flag darwin -fobjc-arc\n#flag darwin -framework Cocoa\n#include "${objc_src}"\n\nstruct V3PointUnique {\n\tx int\n}\n\nfn C.v_point_sum(V3PointUnique) int\n\nfn main() {\n\tprintln(int_str(C.v_point_sum(V3PointUnique{x: 8})))\n}\n') or {
-			panic(err)
-		}
-		objc_bin := os.join_path(root, 'v_c_identifier_hygiene_objc')
-		objc_compile := os.exec([@VEXE, '${objc_v}', '-b', 'c', '-o', objc_bin])
+		objc_compile := results[2]
 		assert objc_compile.exit_code == 0, objc_compile.output
 		objc_code := os.read_file(objc_bin + '.c') or { panic(err) }
 		type_pos := objc_code.index('struct main__V3PointUnique {') or { -1 }

@@ -24,37 +24,51 @@ fn test_packed_integer_backends() {
 		os.write_file(runner, packed_wasi_runner)!
 		targets << ['js', 'wasm']
 	}
-	for target in targets {
-		output := os.join_path(dir, 'packed.' + target)
-		result := packed_run(target, source, output, runner, node)
+	results := packed_run(targets, source, dir, runner, node)
+	for i, result in results {
+		target := targets[i]
 		assert result.exit_code == 0, '${target} failed\n${result.output}'
 		assert result.output.trim_space() == expected.trim_space(), target
-		for statement in ['i := -1\n\ta[i] = 4', 'i := 8\n\tprintln(int(a[i]))',
-			'i := u65(1) << 64\n\ta[i] = 4', 'i := u65(1) << 64\n\tprintln(int(a[i]))',
-			'i := u65(1) << 64\n\ta[1 + i] = 4', 'i := u65(1) << 64\n\ta[i + 1] = 4'] {
-			bad := os.join_path(dir, 'bounds.v')
-			os.write_file(bad, 'fn main() {\n\tmut a := [8]u7{packed: true}\n\ta[1] = 17\n\t${statement}\n}\n')!
-			failed := packed_run(target, bad, output, runner, node)
+	}
+	for statement in ['i := -1\n\ta[i] = 4', 'i := 8\n\tprintln(int(a[i]))',
+		'i := u65(1) << 64\n\ta[i] = 4', 'i := u65(1) << 64\n\tprintln(int(a[i]))',
+		'i := u65(1) << 64\n\ta[1 + i] = 4', 'i := u65(1) << 64\n\ta[i + 1] = 4'] {
+		bad := os.join_path(dir, 'bounds.v')
+		os.write_file(bad, 'fn main() {\n\tmut a := [8]u7{packed: true}\n\ta[1] = 17\n\t${statement}\n}\n')!
+		failures := packed_run(targets, bad, dir, runner, node)
+		for i, failed in failures {
+			target := targets[i]
 			assert failed.exit_code != 0, '${target} accepted ${statement}'
 			assert failed.output.contains('out of range') || failed.output.contains('out of bounds'), '${target} ${failed.output}'
 		}
 	}
 }
 
-fn packed_run(target string, source string, output string, runner string, node string) os.Result {
-	mut args := [@VEXE, '-no-parallel', '-b', target]
-	if target == 'eval' {
+fn packed_run(targets []string, source string, dir string, runner string, node string) []os.Result {
+	mut jobs := []thread os.Result{}
+	for target in targets {
+		mut args := [@VEXE, '-no-parallel', '-b', target]
+		if target != 'eval' {
+			args << ['-o', os.join_path(dir, 'packed.' + target)]
+		}
 		args << source
-		return os.exec(args)
+		jobs << spawn os.exec(args)
 	}
-	args << ['-o', output, source]
-	build := os.exec(args)
-	assert build.exit_code == 0, '${target} compile failed\n${build.output}'
-	return match target {
-		'js' { os.exec([node, output]) }
-		'wasm' { os.exec([node, '--no-warnings', runner, output]) }
-		else { os.exec([output]) }
+	mut results := jobs.wait()
+	for i, target in targets {
+		if target == 'eval' {
+			continue
+		}
+		build := results[i]
+		assert build.exit_code == 0, '${target} compile failed\n${build.output}'
+		output := os.join_path(dir, 'packed.' + target)
+		results[i] = match target {
+			'js' { os.exec([node, output]) }
+			'wasm' { os.exec([node, '--no-warnings', runner, output]) }
+			else { os.exec([output]) }
+		}
 	}
+	return results
 }
 
 const packed_wasi_runner = "const { WASI } = require('node:wasi');

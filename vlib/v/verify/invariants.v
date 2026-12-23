@@ -75,6 +75,7 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	}
 	// The head stands for any iteration, after any writes of the body.
 	g.memory_epoch++
+	if g.shares_locals { g.refresh_shared(node, mut state)! }
 	g.loop_conditions(invariants, 'assume', mut state)!
 	guard := g.expression(parts[1], mut state)!
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }

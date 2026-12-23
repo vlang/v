@@ -64,6 +64,12 @@ fn (g &Generator) enum_info(node &flat.Node, name string) ?EnumInfo {
 // enum_member returns the value of `.member` for the enum `enum_name`.
 fn (g &Generator) enum_member(node &flat.Node, enum_name string) !Value {
 	info := g.enums[enum_name] or {
+		if enum_name == '' && !g.in_contract && g.constant_stack.len == 0 {
+			// The context has a type that is not modeled; a member is a constant.
+			return Value{
+				typ: .opaque
+			}
+		}
 		return g.failure(node, '`.${node.value}` needs an enum type from its context')
 	}
 	value := info.members[node.value] or {
