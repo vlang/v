@@ -1,4 +1,4 @@
-/* Export the existing Linux random helper for the AMD64 native linker. */
+/* Export the existing Linux random helper for the native backends. */
 #define v_crypto_getrandom v_crypto_getrandom_inline
 #include "getrandom_linux.h"
 #undef v_crypto_getrandom

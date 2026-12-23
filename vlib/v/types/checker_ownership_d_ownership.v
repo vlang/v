@@ -260,6 +260,8 @@ mut:
 	temporary_summaries              map[int]OwnershipTemporarySummary
 	temporary_generic_results        map[u64]bool
 	temporaries_ready                bool
+	fresh_error_decls                map[int]bool
+	fresh_errors_ready               bool
 	drop_frees_own_fields            map[u32]bool
 	owned_vars                       map[string]flat.NodeId
 	owned_var_types                  flat.TypeTextBindings

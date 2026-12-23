@@ -7613,6 +7613,9 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		// `headerless_crypto_getrandom_helper` replaces getrandom_linux.h, and the
 		// headerless preamble owns SYS_getrandom, errno and getentropy's types.
 		'crypto/rand/internal/rand_darwin.c.v' { return include_arg == '<sys/random.h>' }
+		'crypto/rand/internal/rand_dragonfly.c.v', 'crypto/rand/internal/rand_ios.c.v' {
+			return include_arg == '<stdlib.h>'
+		}
 		'crypto/rand/internal/rand_linux.c.v', 'crypto/rand/internal/rand_android.c.v' {
 			return include_arg in ['<errno.h>', '<sys/random.h>', '<sys/syscall.h>', '<unistd.h>']
 				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/crypto/rand/internal/getrandom_linux.h'
@@ -24258,6 +24261,10 @@ fn (mut g FlatGen) headerless_linux_syscall_constants() {
 	g.writeln('#define SYS_getrandom 278')
 	g.writeln('#elif defined(__mips64) && defined(__LP64__)')
 	g.writeln('#define SYS_getrandom 5313')
+	g.writeln('#elif defined(__s390x__)')
+	g.writeln('#define SYS_getrandom 349')
+	g.writeln('#elif defined(__powerpc__)')
+	g.writeln('#define SYS_getrandom 359')
 	g.writeln('#else')
 	g.writeln('#define SYS_getrandom 278')
 	g.writeln('#endif')
