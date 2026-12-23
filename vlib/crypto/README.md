@@ -111,7 +111,7 @@ fn main() {
 
 An `hmac.Hmac` keeps states that are equivalent to its key. Wipe them with
 `unsafe { mac.wipe() }` when you are done with the key. See the README of `crypto.hmac`.
-An AES cipher keeps round keys that are equivalent to its key; `free()` wipes them too.
+An AES cipher keeps round keys that are equivalent to its key; `wipe()` wipes them.
 See the README of `crypto.aes`.
 
 ### AES
@@ -145,7 +145,7 @@ fn main() {
 
 	// wipe the round keys once the key is no longer needed
 	if mut cipher is aes.AesCipher {
-		unsafe { cipher.free() }
+		unsafe { cipher.wipe() }
 	}
 }
 ```

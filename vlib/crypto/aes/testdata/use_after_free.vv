@@ -5,7 +5,7 @@ import os
 fn main() {
 	mut block := aes.new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
 	if mut block is aes.AesCipher {
-		unsafe { block.free() }
+		unsafe { block.wipe() }
 	}
 	mut out := []u8{len: aes.block_size}
 	input := []u8{len: aes.block_size}

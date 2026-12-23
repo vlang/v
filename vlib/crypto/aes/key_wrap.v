@@ -18,10 +18,10 @@ fn check_key_wrap_kek(kek []u8) ! {
 	}
 }
 
-// free_key_wrap_cipher wipes the round keys of the KEK, then releases them.
-fn free_key_wrap_cipher(mut block cipher.Block) {
+// wipe_key_wrap_cipher wipes the round keys of the KEK, then releases them.
+fn wipe_key_wrap_cipher(mut block cipher.Block) {
 	if mut block is AesCipher {
-		unsafe { block.free() }
+		unsafe { block.wipe() }
 	}
 }
 
@@ -42,7 +42,7 @@ pub fn key_wrap(kek []u8, plaintext []u8) ![]u8 {
 	}
 	mut block := new_cipher(kek)!
 	defer {
-		free_key_wrap_cipher(mut block)
+		wipe_key_wrap_cipher(mut block)
 	}
 	n := plaintext.len / 8
 	mut a := key_wrap_iv.clone()
@@ -75,7 +75,7 @@ pub fn key_unwrap(kek []u8, wrapped []u8) ![]u8 {
 	}
 	mut block := new_cipher(kek)!
 	defer {
-		free_key_wrap_cipher(mut block)
+		wipe_key_wrap_cipher(mut block)
 	}
 	n := wrapped.len / 8 - 1
 	mut a := wrapped[..8].clone()

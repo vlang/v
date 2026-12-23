@@ -471,7 +471,7 @@ fn test_aes_gcm_free_releases_state() ! {
 	plaintext := 'vlang'.bytes()
 	out := g.encrypt(plaintext, nonce, []u8{})!
 	assert g.decrypt(out, nonce, []u8{})! == plaintext
-	unsafe { g.free() }
+	unsafe { g.wipe() }
 }
 
 fn test_aes_gcm_rejects_a_wrong_key_length() {
@@ -501,7 +501,7 @@ fn test_aes_gcm_rejects_a_wrong_nonce_length() ! {
 			assert err.msg() == 'AES-GCM nonce must be 12 bytes'
 		}
 	}
-	unsafe { g.free() }
+	unsafe { g.wipe() }
 }
 
 fn test_aes_gcm_rejects_a_ciphertext_shorter_than_the_tag() ! {
@@ -513,7 +513,7 @@ fn test_aes_gcm_rejects_a_ciphertext_shorter_than_the_tag() ! {
 			assert err.msg() == 'AES-GCM ciphertext shorter than tag'
 		}
 	}
-	unsafe { g.free() }
+	unsafe { g.wipe() }
 }
 
 // with_fake_len returns a 1-byte array that reports `n` bytes, so that the size limits can be
@@ -554,5 +554,5 @@ fn test_aes_gcm_size_limits() ! {
 	g.decrypt(small, bad_nonce, with_fake_len(4294967295)) or { got << err.msg() }
 	assert got == [pt_error, nonce_error, ead_error, nonce_error, ct_error, nonce_error, dad_error,
 		nonce_error]
-	unsafe { g.free() }
+	unsafe { g.wipe() }
 }

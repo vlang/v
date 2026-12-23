@@ -8,8 +8,9 @@ on the AES block through `crypto.cipher`.
 - `aes.new_cipher(key) !cipher.Block` returns the raw AES block cipher.
 - `aes.new_aes_gcm(key) !&AesGcm` returns a GCM AEAD with `nonce_size()`,
   `overhead()`, `encrypt(plaintext, nonce, ad)` and `decrypt(ciphertext, nonce, ad)`.
-  `unsafe { gcm.free() }` wipes the round keys and the GHASH key, then releases the cipher.
-  `encrypt` and `decrypt` return an error after it. The caller still owns the `&AesGcm` itself.
+  `unsafe { gcm.wipe() }` wipes the round keys and the GHASH key, then releases the cipher (with
+  `-prealloc` it wipes them but releases nothing). `encrypt` and `decrypt` return an error after
+  it. The caller still owns the `&AesGcm` itself.
 - `aes.block_size` is the AES block size in bytes (16).
 - `aes.key_wrap(kek, key)` and `aes.key_unwrap(kek, wrapped)` implement AES Key Wrap (RFC 3394).
   They wipe their own copies of the round keys and of the unwrapped key. The key that
@@ -18,7 +19,7 @@ on the AES block through `crypto.cipher`.
 ## Wiping the key
 
 The round keys of a cipher are equivalent to its key. `aes.new_cipher` returns a
-`cipher.Block`, which has no `free` method, so check for `aes.AesCipher` to wipe them:
+`cipher.Block`, which has no `wipe` method, so check for `aes.AesCipher` to wipe them:
 
 ```v
 import crypto.aes
@@ -28,15 +29,21 @@ fn main() {
 	mut out := []u8{len: aes.block_size}
 	block.encrypt(mut out, []u8{len: aes.block_size})
 	if mut block is aes.AesCipher {
-		unsafe { block.free() }
+		unsafe { block.wipe() }
 	}
 }
 ```
 
-The cipher that `free` was called on panics if it is used again. A copy of the `AesCipher` made
-before `free`, for example with `block as aes.AesCipher`, does not: it still points at the round
-keys, which `free` wiped and released, so using it reads released memory. Do not keep such copies.
+After `wipe`, the cipher panics if it is used again, and so does every copy of it, for example one
+made with `block as aes.AesCipher`: all copies share the round keys. A second `wipe` does nothing.
+With `-prealloc` the round keys are wiped but their memory is not released. AES-GCM wipes the
+working values that give the key back, such as E(K, J0) and the expected tag, before it returns.
 Local working values on the stack and in registers are not wiped.
+
+`free()` on `AesCipher` and `AesGcm` is deprecated and does what `wipe()` does. The method is
+not called `free` any more because `-autofree` calls a method of that name on a copy by itself,
+which would wipe the keys of the cipher still in use. Until `free()` is removed, `-autofree`
+refuses a direct value copy of an `AesCipher`, and a copy a function returns wipes the original.
 
 The nonce must be unique for every message encrypted with the same key, and
 the additional data (`ad`) passed to `decrypt` must match the one used for
@@ -54,6 +61,6 @@ fn main() {
 	assert encrypted.len == plaintext.len + gcm.overhead()
 	decrypted := gcm.decrypt(encrypted, nonce, []u8{}) or { panic(err) }
 	assert decrypted == plaintext
-	unsafe { gcm.free() }
+	unsafe { gcm.wipe() }
 }
 ```

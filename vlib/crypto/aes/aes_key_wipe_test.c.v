@@ -39,8 +39,8 @@ fn add_pattern(secret []u8) {
 fn round_key_bytes(key []u8) ([]u8, []u8) {
 	block := new_cipher(key) or { panic(err) }
 	c := block as &AesCipher
-	enc := unsafe { (&u8(c.enc.data)).vbytes(c.enc.len * 4).clone() }
-	dec := unsafe { (&u8(c.dec.data)).vbytes(c.dec.len * 4).clone() }
+	enc := unsafe { (&u8(c.keys.enc.data)).vbytes(c.keys.enc.len * 4).clone() }
+	dec := unsafe { (&u8(c.keys.dec.data)).vbytes(c.keys.dec.len * 4).clone() }
 	return enc, dec
 }
 
@@ -50,7 +50,21 @@ fn add_round_key_patterns(key []u8) {
 	add_pattern(dec)
 }
 
+// skip_prealloc reports whether to skip: with `-prealloc` the allocation hooks see the arena's
+// blocks, not the cipher's memory, so the controls fail and a search that finds nothing proves
+// nothing. aes_free_test.v checks the wipe under `-prealloc`.
+fn skip_prealloc() bool {
+	$if prealloc {
+		eprintln('skipping: the heap search cannot see into -prealloc arenas')
+		return true
+	}
+	return false
+}
+
 fn test_key_scan_sees_the_round_keys() {
+	if skip_prealloc() {
+		return
+	}
 	key := []u8{len: 32, init: u8(index * 7 + 1)}
 	C.key_scan_reset()
 	add_round_key_patterns(key)
@@ -58,11 +72,14 @@ fn test_key_scan_sees_the_round_keys() {
 	mut block := new_cipher(key) or { panic(err) }
 	assert C.key_scan_end() == 0b1111, 'the round keys are not where this test looks'
 	if mut block is AesCipher {
-		unsafe { block.free() }
+		unsafe { block.wipe() }
 	}
 }
 
-fn test_cipher_free_leaves_no_key() {
+fn test_cipher_wipe_leaves_no_key() {
+	if skip_prealloc() {
+		return
+	}
 	for n in [16, 24, 32] {
 		key := []u8{len: n, init: u8(index * 7 + 1)}
 		C.key_scan_reset()
@@ -70,14 +87,17 @@ fn test_cipher_free_leaves_no_key() {
 		C.key_scan_begin()
 		mut block := new_cipher(key) or { panic(err) }
 		if mut block is AesCipher {
-			unsafe { block.free() }
+			unsafe { block.wipe() }
 		}
 		found := C.key_scan_end()
 		assert found == 0, '${n} byte key: found ${found:b}'
 	}
 }
 
-fn test_gcm_free_leaves_no_key() {
+fn test_gcm_wipe_leaves_no_key() {
+	if skip_prealloc() {
+		return
+	}
 	for n in [16, 24, 32] {
 		key := []u8{len: n, init: u8(index * 7 + 1)}
 		mut h := [16]u8{}
@@ -92,11 +112,73 @@ fn test_gcm_free_leaves_no_key() {
 		nonce := []u8{len: gcm_nonce_size, init: u8(index)}
 		ciphertext := g.encrypt('message'.bytes(), nonce, []u8{}) or { panic(err) }
 		assert g.decrypt(ciphertext, nonce, []u8{}) or { panic(err) } == 'message'.bytes()
-		unsafe { g.free() }
+		unsafe { g.wipe() }
 		found := C.key_scan_end()
 		assert found == 0, '${n} byte key: found ${found:b}'
 		if mut reference is AesCipher {
-			unsafe { reference.free() }
+			unsafe { reference.wipe() }
+		}
+	}
+}
+
+fn xor_blocks(a []u8, b []u8) []u8 {
+	return []u8{len: a.len, init: a[index] ^ b[index]}
+}
+
+// GCM's working values give the key back with public data: E(K, J0) beside the public tag yields
+// H, and so do the GHASH value S and the correct tag of a rejected message. The last keystream
+// block, which counter mode leaves in its buffer, gives the plaintext back from the ciphertext.
+fn test_gcm_leaves_no_working_value() {
+	if skip_prealloc() {
+		return
+	}
+	for n in [16, 24, 32] {
+		key := []u8{len: n, init: u8(index * 7 + 1)}
+		nonce := []u8{len: gcm_nonce_size, init: u8(index)}
+		plaintext := 'a message of some length, 40 bytes long'.bytes()
+		mut j0 := []u8{len: block_size}
+		copy(mut j0, nonce)
+		j0[15] = 1
+		// 40 bytes take the counters 2, 3 and 4
+		mut ctr_last := j0.clone()
+		ctr_last[15] = 4
+		mut reference := new_cipher(key) or { panic(err) }
+		mut ekj0 := []u8{len: block_size}
+		reference.encrypt(mut ekj0, j0)
+		mut ks_last := []u8{len: block_size}
+		reference.encrypt(mut ks_last, ctr_last)
+		mut ref_gcm := new_aes_gcm(key) or { panic(err) }
+		good := ref_gcm.encrypt(plaintext, nonce, []u8{}) or { panic(err) }
+		mut changed := plaintext.clone()
+		changed[0] ^= 0x55
+		forged_full := ref_gcm.encrypt(changed, nonce, []u8{}) or { panic(err) }
+		forged_tag := forged_full[forged_full.len - gcm_tag_size..].clone()
+		good_tag := good[good.len - gcm_tag_size..].clone()
+		// the message as sent, with its first byte changed: its correct tag is `forged_tag`
+		mut tampered := good.clone()
+		tampered[0] ^= 0x55
+		C.key_scan_reset()
+		add_pattern(ekj0)
+		add_pattern(forged_tag)
+		add_pattern(xor_blocks(good_tag, ekj0))
+		add_pattern(xor_blocks(forged_tag, ekj0))
+		add_pattern(ks_last)
+		C.key_scan_begin()
+		mut g := new_aes_gcm(key) or { panic(err) }
+		ciphertext := g.encrypt(plaintext, nonce, []u8{}) or { panic(err) }
+		assert ciphertext == good
+		assert g.decrypt(ciphertext, nonce, []u8{}) or { panic(err) } == plaintext
+		if _ := g.decrypt(tampered, nonce, []u8{}) {
+			assert false, 'a changed message must not decrypt'
+		}
+		unsafe { g.wipe() }
+		found := C.key_scan_end()
+		assert found == 0, '${n} byte key: found ${found:b}'
+		unsafe {
+			ref_gcm.wipe()
+		}
+		if mut reference is AesCipher {
+			unsafe { reference.wipe() }
 		}
 	}
 }
@@ -119,7 +201,7 @@ fn wrap_with_iv(kek []u8, plaintext []u8, iv []u8) []u8 {
 		}
 	}
 	if mut block is AesCipher {
-		unsafe { block.free() }
+		unsafe { block.wipe() }
 	}
 	mut out := a.clone()
 	out << r
@@ -127,6 +209,9 @@ fn wrap_with_iv(kek []u8, plaintext []u8, iv []u8) []u8 {
 }
 
 fn test_key_wrap_leaves_no_key() {
+	if skip_prealloc() {
+		return
+	}
 	for n in [16, 24, 32] {
 		kek := []u8{len: n, init: u8(index * 7 + 1)}
 		secret := []u8{len: 32, init: u8(index * 3 + 2)}
@@ -160,24 +245,48 @@ fn test_key_wrap_leaves_no_key() {
 	}
 }
 
-fn test_gcm_free_releases_the_cipher() {
+fn test_gcm_wipe_releases_the_cipher() {
+	if skip_prealloc() {
+		return
+	}
 	C.key_scan_reset()
 	C.key_scan_begin()
 	mut g := new_aes_gcm([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
-	cipher := voidptr(g.block as &AesCipher)
+	c := g.block as &AesCipher
+	cipher, keys := voidptr(c), voidptr(c.keys)
 	assert C.key_scan_is_live(cipher) == 1, 'the cipher is not where this test looks'
-	unsafe { g.free() }
-	assert C.key_scan_is_live(cipher) == 0, 'free did not release the cipher'
+	assert C.key_scan_is_live(keys) == 1, 'the round keys are not where this test looks'
+	unsafe { g.wipe() }
+	assert C.key_scan_is_live(cipher) == 0, 'wipe did not release the cipher'
+	assert C.key_scan_is_live(keys) == 0, 'wipe did not release the round keys'
 	C.key_scan_end()
 }
 
-fn test_gcm_free_twice_is_safe() {
+fn test_cipher_wipe_releases_the_round_keys() {
+	if skip_prealloc() {
+		return
+	}
+	C.key_scan_reset()
+	C.key_scan_begin()
+	mut block := new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
+	c := block as &AesCipher
+	enc, dec := c.keys.enc.data, c.keys.dec.data
+	assert C.key_scan_is_live(enc) == 1 && C.key_scan_is_live(dec) == 1, 'the round keys are not where this test looks'
+	if mut block is AesCipher {
+		unsafe { block.wipe() }
+	}
+	assert C.key_scan_is_live(enc) == 0, 'wipe did not release the encryption round keys'
+	assert C.key_scan_is_live(dec) == 0, 'wipe did not release the decryption round keys'
+	C.key_scan_end()
+}
+
+fn test_gcm_wipe_twice_is_safe() {
 	mut g := new_aes_gcm([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
 	unsafe {
-		g.free()
-		g.free()
+		g.wipe()
+		g.wipe()
 	}
 	if _ := g.encrypt([u8(1)], []u8{len: gcm_nonce_size}, []u8{}) {
-		assert false, 'encrypt must fail after free'
+		assert false, 'encrypt must fail after wipe'
 	}
 }

@@ -19,7 +19,7 @@ pub const gcm_tag_size = 16
 // gcm_nonce_size is the size of the GCM nonce in bytes (only support 96-bit nonce variant).
 pub const gcm_nonce_size = 12
 
-const gcm_used_after_free = 'AES-GCM: used after free'
+const gcm_used_after_wipe = 'AES-GCM: used after wipe'
 
 // maximum plaintext length per invocation GCM: MUST be <= 2^36 - 32 octets.
 const max_plaintext_size = u64(1) << 36 - 32
@@ -38,7 +38,7 @@ pub struct AesGcm implements cipher.AEAD {
 mut:
 	block cipher.Block
 	h     [16]u8 // GHASH subkey H = E(K, 0^128)
-	// freed is set by `free`, after which `encrypt` and `decrypt` fail
+	// freed is set by `wipe`, after which `encrypt` and `decrypt` fail
 	freed bool
 }
 
@@ -51,17 +51,18 @@ pub fn new_aes_gcm(key []u8) !&AesGcm {
 		block: new_cipher(key)!
 	}
 	// H is computed in place: a local array that is sliced here is copied to the heap,
-	// where `free` does not wipe it.
+	// where `wipe` does not wipe it.
 	zero := [16]u8{}
 	g.block.encrypt(mut g.h[..], zero[..])
 	return g
 }
 
-// free wipes the round keys and the GHASH subkey of `g`, which are equivalent to the key, then
+// wipe wipes the round keys and the GHASH subkey of `g`, which are equivalent to the key, then
 // releases the cipher. `encrypt` and `decrypt` return an error after it, and a second call does
-// nothing. The caller still owns the `&AesGcm` itself.
+// nothing. With `-prealloc` the cipher is wiped but not released. The caller still owns the
+// `&AesGcm` itself.
 @[unsafe]
-pub fn (mut g AesGcm) free() {
+pub fn (mut g AesGcm) wipe() {
 	if g.freed {
 		return
 	}
@@ -70,12 +71,22 @@ pub fn (mut g AesGcm) free() {
 	unsafe { subtle.secure_zero_memory(&g.h[0], g.h.len) }
 	if g.block is AesCipher {
 		mut c := g.block as &AesCipher
-		// `AesCipher.free` wipes the round keys also with `-prealloc`.
-		c.free()
+		keys := c.keys
+		c.wipe()
+		// `g` made the cipher and holds the only handle to it.
 		$if !prealloc {
+			free(keys)
 			free(c)
 		}
 	}
+}
+
+// free wipes and releases the state of `g`, as `wipe` does.
+@[deprecated: 'use AesGcm.wipe() instead']
+@[deprecated_after: '2027-06-30']
+@[unsafe]
+pub fn (mut g AesGcm) free() {
+	unsafe { g.wipe() }
 }
 
 // nonce_size returns the size of nonce (in bytes).
@@ -90,11 +101,11 @@ pub fn (g &AesGcm) overhead() int {
 
 // encrypt encrypts `plaintext` with the given 12-byte `nonce` and additional
 // authenticated data `ad`, returning ciphertext with the 16-byte tag appended.
-// It returns an error after `free`.
+// It returns an error after `wipe`.
 @[direct_array_access]
 pub fn (g &AesGcm) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 	if g.freed {
-		return error(gcm_used_after_free)
+		return error(gcm_used_after_wipe)
 	}
 	// In V language, unlike C and Go, int is always a 32 bit integer, so technically safe
 	// to assume if the arrays length not would exceed 32-bit integer (its maybe changed on the future).
@@ -122,21 +133,23 @@ pub fn (g &AesGcm) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 	g.ghash_update(mut s, out[..plaintext.len])
 	g.ghash_block(mut s, len_block(ad.len, plaintext.len))
 
+	// ks = E(K, J0) gives H back with the public tag, and slicing puts it on the heap: wipe it.
 	mut ks := [16]u8{}
 	g.block.encrypt(mut ks[..], j0[..])
 	for i in 0 .. block_size {
 		out[plaintext.len + i] = s[i] ^ ks[i]
 	}
+	unsafe { subtle.secure_zero_memory(&ks[0], ks.len) }
 	return out
 }
 
 // decrypt verifies and decrypts `ciphertext` (which must include the trailing
 // 16-byte tag) using `nonce` and additional authenticated data `ad`.
-// It returns an error after `free`.
+// It returns an error after `wipe`.
 @[direct_array_access]
 pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	if g.freed {
-		return error(gcm_used_after_free)
+		return error(gcm_used_after_wipe)
 	}
 	// Check the array size for safety
 	if u64(ciphertext.len) > max_ciphertext_size {
@@ -160,14 +173,21 @@ pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	g.ghash_update(mut s, ct)
 	g.ghash_block(mut s, len_block(ad.len, ct.len))
 
-	mut expected := [16]u8{}
+	// ks = E(K, J0) and the expected tag give H back with public data. Slicing puts ks on the heap,
+	// and a fixed array passed as a slice would be copied there, so `expected` is an array: wipe
+	// both before either return.
+	mut expected := []u8{len: block_size}
 	mut ks := [16]u8{}
 	g.block.encrypt(mut ks[..], j0[..])
 	for i in 0 .. block_size {
 		expected[i] = s[i] ^ ks[i]
 	}
 	// constant_time_compare returns 1 when the tags match and 0 when they differ.
-	if subtle.constant_time_compare(expected[..], tag) == 0 {
+	// unsafe: a view of `expected`, not a copy, so that the wipe below reaches every byte.
+	tag_ok := subtle.constant_time_compare(unsafe { expected[..] }, tag)
+	unsafe { subtle.secure_zero_memory(&ks[0], ks.len) }
+	subtle.secure_zero(mut expected)
+	if tag_ok == 0 {
 		return error('AES-GCM authentication failed')
 	}
 	mut ctr := j0
@@ -221,6 +241,8 @@ fn (g &AesGcm) gctr(mut out []u8, icb [16]u8, input []u8) {
 		inc32(mut ctr)
 		off += block_size
 	}
+	// The keystream gives the input back from the output, and slicing puts it on the heap.
+	unsafe { subtle.secure_zero_memory(&ks[0], ks.len) }
 }
 
 // Helpers
