@@ -22,9 +22,11 @@ const max_chunk = 65534 // positions are stored + 1 in u16, 0 meaning none
 const max_hash_bits = 15
 // Search effort. json-comp scores rps / (bytes per response)^2; swept on the three
 // /json shapes of the profile with the real dataset, these maximize it. Against depth
-// 8 and inserts up to 16 they take a fifth off the time for 1.6% more bytes.
+// 8 and inserts up to 16 they take a fifth off the time for 1.6% more bytes; a lazy
+// step only under 16 bytes, against 32, runs 4% fewer instructions for the same bytes.
 const search_depth = 4 // chain links tried per position
-const nice_match = 32 // a match this long ends the search and the lazy step
+const nice_match = 32 // a match this long ends the search
+const lazy_match = 16 // a match this long is taken without the lazy step
 const good_match = 8 // past this, the lazy step searches a quarter as deep
 const max_insert = 4 // longer matches enter only their first position into the chains
 
@@ -248,7 +250,7 @@ fn (mut d Deflater) chunk(src &u8, n int, last bool) {
 			continue
 		}
 		// lazy step: a longer match one byte on is worth a literal now
-		for len < nice_match && i + 1 <= limit {
+		for len < lazy_match && i + 1 <= limit {
 			len2, dist2 := find(head, prev, src, n, i + 1, shift, if len >= good_match {
 				search_depth / 4
 			} else {
@@ -286,7 +288,7 @@ fn (mut d Deflater) chunk(src &u8, n int, last bool) {
 
 @[inline]
 fn insert(head &u16, prev &u16, src &u8, i int, shift int) {
-	h := (unsafe { load32(src + i) } * 0x1e35a7bd) >> shift
+	h := C.viltrum_shr32(unsafe { load32(src + i) } * 0x1e35a7bd, shift)
 	unsafe {
 		prev[i] = head[h]
 		head[h] = u16(i + 1)
@@ -297,7 +299,7 @@ fn insert(head &u16, prev &u16, src &u8, i int, shift int) {
 // min_match, and enters i into the chains.
 @[direct_array_access; inline]
 fn find(head &u16, prev &u16, src &u8, n int, i int, shift int, depth_max int) (int, int) {
-	h := (unsafe { load32(src + i) } * 0x1e35a7bd) >> shift
+	h := C.viltrum_shr32(unsafe { load32(src + i) } * 0x1e35a7bd, shift)
 	mut cand := 0
 	unsafe {
 		cand = int(head[h])
@@ -504,13 +506,13 @@ fn (mut d Deflater) block(src &u8, n int, ns int, last bool) {
 		len := int((e >> 16) & 0x1ff)
 		ls := int(len_sym[len])
 		lbits := unsafe { ll[257 + ls] }
-		_ = w.put(u32(unsafe { lc[257 + ls] }) | u32(len - int(len_base[ls])) << lbits, lbits +
-			len_xbits[ls])
+		lx := C.viltrum_shl32(u32(len - int(len_base[ls])), lbits)
+		_ = w.put(u32(unsafe { lc[257 + ls] }) | lx, lbits + len_xbits[ls])
 		dist := int(e & 0xffff)
 		ds := int((e >> 25) & 31)
 		dbits := unsafe { dl[ds] }
-		_ = w.put(u32(unsafe { dc[ds] }) | u32(dist - int(dist_base[ds])) << dbits, dbits +
-			dist_xbits[ds])
+		dx := C.viltrum_shl32(u32(dist - int(dist_base[ds])), dbits)
+		_ = w.put(u32(unsafe { dc[ds] }) | dx, dbits + dist_xbits[ds])
 	}
 	_ = w.put(unsafe { lc[256] }, unsafe { ll[256] })
 	d.w = w
@@ -582,7 +584,7 @@ mut:
 // put appends the low n bits of v (n <= 32), LSB first.
 @[inline]
 fn (mut w BitWriter) put(v u32, n int) bool {
-	w.buf |= u64(v) << w.cnt
+	w.buf |= C.viltrum_shl64(u64(v), w.cnt)
 	w.cnt += n
 	if w.cnt >= 32 {
 		unsafe {
@@ -731,6 +733,8 @@ fn huff_lengths(mut keys [288]u32, freq &u32, n int, max_bits int, lens &u8) {
 // bits), so any correct sort gives the same order. Insertion sort was a fifth of a
 // JSON page's block: a literal alphabet uses about 80 symbols. Past a few dozen keys
 // this is an LSD radix sort, a byte per pass, as many passes as the largest key needs.
+// The keys come in ascending symbol order and the radix sort is stable, so it starts
+// at the frequency (bit 9): sorting the symbol bits again would not change the order.
 @[direct_array_access]
 fn sort_keys(mut keys [288]u32, m int) {
 	if m <= 24 {
@@ -750,7 +754,7 @@ fn sort_keys(mut keys [288]u32, m int) {
 		top |= keys[k]
 	}
 	mut tmp := [288]u32{}
-	mut shift := u32(0)
+	mut shift := u32(9)
 	for shift < 32 && (top >> shift) != 0 {
 		mut count := [257]int{}
 		for k in 0 .. m {
@@ -817,6 +821,11 @@ fn canonical(lens &u8, n int, codes &u16) bool {
 }
 
 #include "@VMODROOT/http1/crc32_clmul.h"
+#include "@VMODROOT/http1/shift.h"
+
+fn C.viltrum_shl64(x u64, n int) u64
+fn C.viltrum_shl32(x u32, n int) u32
+fn C.viltrum_shr32(x u32, n int) u32
 
 fn C.viltrum_have_clmul() int
 fn C.viltrum_crc32_clmul(crc u32, p &u8, n u64) u32
@@ -836,8 +845,7 @@ fn crc32(p &u8, n int) u32 {
 		c = C.viltrum_crc32_clmul(c, p, u64(i))
 	}
 	for i + 8 <= n {
-		// the xor inside the block: V master drops the parentheses around `unsafe { a | b } ^ c`
-		lo := unsafe { (u32(p[i]) | u32(p[i + 1]) << 8 | u32(p[i + 2]) << 16 | u32(p[i + 3]) << 24) ^ c }
+		lo := unsafe { u32(p[i]) | u32(p[i + 1]) << 8 | u32(p[i + 2]) << 16 | u32(p[i + 3]) << 24 } ^ c
 		hi := unsafe { u32(p[i + 4]) | u32(p[i + 5]) << 8 | u32(p[i + 6]) << 16 | u32(p[i + 7]) << 24 }
 		c = crc_table[7 * 256 + (lo & 0xff)] ^ crc_table[6 * 256 + ((lo >> 8) & 0xff)] ^ crc_table[5 * 256 + ((lo >> 16) & 0xff)] ^ crc_table[4 * 256 + (lo >> 24)] ^ crc_table[3 * 256 +
 			(hi & 0xff)] ^ crc_table[2 * 256 + ((hi >> 8) & 0xff)] ^ crc_table[256 +

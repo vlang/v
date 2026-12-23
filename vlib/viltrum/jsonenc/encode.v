@@ -95,7 +95,17 @@ fn encode[T](mut out []u8, val T) bool {
 		// By name or its @[json: 'name'], as x.json2 does by default.
 		$for member in T.values {
 			if member.value == val {
-				_ = write_string(mut out, field_attrs(member.name, member.attrs).name)
+				mut a := jsondoc.Attrs{
+					name: member.name
+				}
+				$if new_int ? {
+					$for x in member.attributes {
+						a.read(x.name, x.has_arg, x.arg)
+					}
+				} $else {
+					a = jsondoc.text_attrs(member.name, member.attrs)
+				}
+				_ = write_string(mut out, a.name)
 			}
 		}
 	} $else $if T.unaliased_typ is $sumtype {
@@ -120,80 +130,124 @@ fn encode[T](mut out []u8, val T) bool {
 }
 
 // write_doc writes a parsed document's value as it is. A float keeps a fraction or an
-// exponent, so it does not read back as an int.
-fn write_doc(mut out []u8, v jsondoc.Value) bool {
-	match v.kind() {
-		.null {
-			_ = push(mut out, 'null')
-		}
-		.bool {
-			if v.as_bool() {
-				_ = push(mut out, 'true')
-			} else {
-				_ = push(mut out, 'false')
+// exponent, so it does not read back as an int, and goes back as the decimal it was
+// read as when the parser kept it that way (Value.as_decimal).
+//
+// It walks the document with a stack of open arrays and objects rather than a call
+// per value: most values are leaves, and the call was a tenth of the writer. Past
+// doc_depth levels it recurses, with a fresh stack.
+@[direct_array_access]
+fn write_doc(mut out []u8, root jsondoc.Value) bool {
+	mut st := [doc_depth]DocFrame{}
+	mut top := 0
+	mut v := root
+	for {
+		match v.kind() {
+			.string {
+				_ = write_string(mut out, v.as_string())
 			}
-		}
-		.int {
-			_ = write_i64(mut out, v.as_int())
-		}
-		.float {
-			_ = write_doc_float(mut out, v.as_f64())
-		}
-		.string {
-			_ = write_string(mut out, v.as_string())
-		}
-		.array {
-			_ = put(mut out, `[`)
-			for i in 0 .. v.len() {
-				if i > 0 {
-					_ = put(mut out, `,`)
+			.int {
+				_ = write_i64(mut out, v.as_int())
+			}
+			.float {
+				// a parsed float goes back with the digits it came with: the same
+				// decimal, so the same double, with no rounding to binary and back
+				m, e, neg, ok := v.as_decimal()
+				if ok {
+					_ = write_decimal(mut out, m, e, neg)
+				} else {
+					_ = write_doc_float(mut out, v.as_f64())
 				}
-				_ = write_doc(mut out, v.at(i))
 			}
-			_ = put(mut out, `]`)
-		}
-		.object {
-			_ = put(mut out, `{`)
-			for i in 0 .. v.len() {
-				if i > 0 {
-					_ = put(mut out, `,`)
+			.bool {
+				if v.as_bool() {
+					_ = push(mut out, 'true')
+				} else {
+					_ = push(mut out, 'false')
 				}
-				_ = write_string(mut out, v.key(i))
-				_ = put(mut out, `:`)
-				_ = write_doc(mut out, v.value(i))
 			}
-			_ = put(mut out, `}`)
+			.null {
+				_ = push(mut out, 'null')
+			}
+			.array, .object {
+				if top == doc_depth {
+					_ = write_doc(mut out, v)
+				} else {
+					obj := v.kind() == .object
+					_ = put(mut out, if obj { `{` } else { `[` })
+					st[top] = DocFrame{
+						v:   v
+						n:   v.len()
+						obj: obj
+					}
+					top++
+				}
+			}
+		}
+
+		// on to the next item of the innermost open array or object, closing the
+		// ones that are done
+		for top > 0 && st[top - 1].i == st[top - 1].n {
+			top--
+			_ = put(mut out, if st[top].obj { `}` } else { `]` })
+		}
+		if top == 0 {
+			return true
+		}
+		t := top - 1
+		i := st[t].i
+		st[t].i = i + 1
+		if i > 0 {
+			_ = put(mut out, `,`)
+		}
+		if st[t].obj {
+			_ = write_string(mut out, st[t].v.key(i))
+			_ = put(mut out, `:`)
+			v = st[t].v.value(i)
+		} else {
+			v = st[t].v.at(i)
 		}
 	}
-
 	return true
+}
+
+// doc_depth is how many open arrays and objects write_doc keeps on its own stack.
+const doc_depth = 64
+
+// DocFrame is an array or object write_doc is in: i of its n items are written.
+struct DocFrame {
+	v   jsondoc.Value
+	n   int
+	obj bool
+mut:
+	i int
 }
 
 const pow10_f64 = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14,
 	1e15, 1e16, 1e17]!
 const pow10_u64 = [u64(1), 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
 	10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000,
-	10000000000000000, 100000000000000000]!
+	10000000000000000, 100000000000000000, 1000000000000000000, 10000000000000000000]!
 
 // write_doc_float writes a document's float as plain decimals when it has few: the first
 // p for which f * 10^p is a whole number x below 2^53 with x / 10^p == f, where both are
 // exact doubles, so the text reads back as f (its reader rounds x / 10^p correctly too).
-// That takes no printf for the fractions JSON bodies carry. Others are written with 17
-// significant digits. Either way the text keeps a fraction or an exponent: it reads
-// back as a float, not an int.
+// That is cheapest for the short fractions JSON bodies carry (prices, coordinates); the
+// others go through Grisu2 (grisu.v). Either way the text keeps a fraction or an
+// exponent: it reads back as a float, not an int.
 @[direct_array_access]
 fn write_doc_float(mut out []u8, f f64) bool {
 	a := math.abs(f)
-	for p in 0 .. pow10_f64.len {
+	for p in 0 .. 8 { // past 7 places Grisu2 is cheaper than more tries
 		x := a * pow10_f64[p]
-		if x >= 9007199254740992.0 {
+		if !(x < 9007199254740992.0) { // NaN and infinities too: C's cast of them is undefined
 			break
 		}
-		if x == math.floor(x) && x / pow10_f64[p] == a {
+		n := C.viltrum_f2u(x)
+		if f64(n) == x && x / pow10_f64[p] == a {
 			if math.signbit(f) {
 				_ = put(mut out, `-`)
 			}
-			n := u64(x)
 			_ = write_u64(mut out, n / pow10_u64[p])
 			_ = put(mut out, `.`)
 			if p == 0 {
@@ -211,18 +265,7 @@ fn write_doc_float(mut out []u8, f f64) bool {
 	if math.is_nan(f) || math.is_inf(f, 0) {
 		return push(mut out, 'null')
 	}
-	// 17 significant digits always read back as the same double: not always the
-	// shortest text, but one printf instead of write_float's search with strtod
-	mut tmp := [32]u8{}
-	start := out.len
-	_ = put_many(mut out, &tmp[0], unsafe { C.snprintf(&char(&tmp[0]), 32, c'%.17g', f) })
-	for i in start .. out.len {
-		c := out[i]
-		if c == `.` || c == `e` || c == `n` {
-			return true
-		}
-	}
-	return push(mut out, '.0')
+	return write_grisu(mut out, f)
 }
 
 // encode_variant writes a sum type's value; a struct gets a `"_type"` member naming
@@ -252,14 +295,32 @@ fn fields[T](mut out []u8, val T, was_first bool) bool {
 		$if field.is_embed {
 			first = fields(mut out, val.$(field.name), first)
 		} $else {
+			mut plain := true
+			$if new_int ? {
+				$for _ in field.attributes {
+					plain = false
+				}
+			} $else {
+				plain = field.attrs.len == 0
+			}
 			// No attributes, not an option or pointer: always written, as before #110. The
 			// checks are constants in the generated C; the general path cost json/50 +25% Ir.
-			if field.attrs.len == 0 && !field.is_option && field.indirections == 0 {
+			if plain && !field.is_option && field.indirections == 0 {
 				_ = key(mut out, field.name, first)
 				first = false
 				_ = encode(mut out, val.$(field.name))
 			} else {
-				a := field_attrs(field.name, field.attrs)
+				// here, not above: V 0.5.2 walks a struct in scope at every call (+1.6% on json/50)
+				mut a := jsondoc.Attrs{
+					name: field.name
+				}
+				$if new_int ? {
+					$for x in field.attributes {
+						a.read(x.name, x.has_arg, x.arg)
+					}
+				} $else {
+					a = jsondoc.text_attrs(field.name, field.attrs)
+				}
 				if !a.skip && keep(val.$(field.name), a.omitempty, a.keep_null) {
 					_ = key(mut out, a.name, first)
 					first = false
@@ -279,54 +340,6 @@ fn fields[T](mut out []u8, val T, was_first bool) bool {
 	return first
 }
 
-// field_attrs reads a field's (or enum value's) attributes as x.json2 does: its key,
-// and whether to skip it, leave it out when empty, or write null for none. A field
-// without attributes never gets here: fields() writes it directly.
-// A struct, not a multi-return: V master (12-07) types the first name of a multi-return
-// destructured inside $for as the whole tuple.
-struct Attrs {
-	name      string
-	skip      bool
-	omitempty bool
-	keep_null bool
-	raw       bool
-}
-
-fn field_attrs(name string, attrs []string) Attrs {
-	mut key_name := name
-	mut omitempty := false
-	mut keep_null := false
-	mut raw := false
-	for a in attrs {
-		if a == 'raw' {
-			raw = true
-		} else if a == 'skip' {
-			return Attrs{
-				name: name
-				skip: true
-			}
-		} else if a == 'omitempty' {
-			omitempty = true
-		} else if a == 'required' || a == 'json_null' {
-			keep_null = true
-		} else if a.starts_with('json:') {
-			key_name = attr_value(a)
-			if key_name == '-' {
-				return Attrs{
-					name: name
-					skip: true
-				}
-			}
-		}
-	}
-	return Attrs{
-		name:      key_name
-		omitempty: omitempty
-		keep_null: keep_null
-		raw:       raw
-	}
-}
-
 // write_raw writes a @[raw] string field: JSON text, as vlib json decodes into one,
 // written as it is; empty, it is null.
 fn write_raw(mut out []u8, s string) bool {
@@ -334,23 +347,6 @@ fn write_raw(mut out []u8, s string) bool {
 		return push(mut out, 'null')
 	}
 	return push(mut out, s)
-}
-
-// attr_value is the text after `json:`, unquoted, as a view into a.
-fn attr_value(a string) string {
-	mut i := 5
-	mut j := a.len
-	for i < j && a[i] == ` ` {
-		i++
-	}
-	for j > i && a[j - 1] == ` ` {
-		j--
-	}
-	if j - i > 1 && (a[i] == `'` || a[i] == `"`) && a[j - 1] == a[i] {
-		i++
-		j--
-	}
-	return unsafe { tos(a.str + i, j - i) }
 }
 
 // short_name drops the module from a type name, as x.json2's `_type` does.
@@ -499,10 +495,10 @@ const hex_digits = '0123456789abcdef'
 
 // write_string escapes per RFC 8259: quote, backslash and control bytes. UTF-8
 // passes through unchanged. A string with nothing to escape, the usual case, goes
-// out quotes and all behind one capacity check.
-@[direct_array_access]
+// out quotes and all behind one capacity check, inlined; the rest takes the call.
+@[direct_array_access; inline]
 fn write_string(mut out []u8, s string) bool {
-	mut i := next_special(s, 0)
+	i := next_special(s, 0)
 	if i == s.len && room(out, s.len + 2) {
 		unsafe {
 			mut p := &u8(out.data) + out.len
@@ -513,6 +509,14 @@ fn write_string(mut out []u8, s string) bool {
 		}
 		return true
 	}
+	return write_string_escaped(mut out, s, i)
+}
+
+// write_string_escaped writes s from first, its first byte to escape, or all of s when
+// out had no room.
+@[direct_array_access; noinline]
+fn write_string_escaped(mut out []u8, s string, first int) bool {
+	mut i := first
 	_ = put(mut out, `"`)
 	mut run := 0
 	for i < s.len {
@@ -557,10 +561,17 @@ fn write_string(mut out []u8, s string) bool {
 }
 
 // next_special is the index of the first byte of s at or after from that needs
-// escaping, s.len for none. Eight bytes a turn, then the tail one by one.
+// escaping, s.len for none. 16 bytes a turn with SSE2, then eight; the tail is the last eight bytes of s
+// again when this call has already found their bytes before i clean (an escape below
+// from would flag, and could flag the bytes above it). The rest goes a byte at a time.
 @[direct_array_access; inline]
 fn next_special(s string, from int) int {
 	mut i := from
+	$if amd64 && !tinyc {
+		if s.len - i >= 16 {
+			i = skip16(s, i)
+		}
+	}
 	for i + 8 <= s.len {
 		m := special8(unsafe { s.str + i })
 		if m != 0 {
@@ -568,14 +579,51 @@ fn next_special(s string, from int) int {
 		}
 		i += 8
 	}
+	if i < s.len && s.len - 8 >= from {
+		m := special8(unsafe { s.str + s.len - 8 })
+		if m != 0 {
+			return s.len - 8 + (bits.trailing_zeros_64(m) >> 3)
+		}
+		return s.len
+	}
 	for i < s.len {
-		c := s[i]
-		if c < 0x20 || c == `"` || c == `\\` {
+		if escaped[s[i]] != 0 {
 			return i
 		}
 		i++
 	}
 	return s.len
+}
+
+// skip16 returns the first byte of s at or after from that needs escaping, or where
+// fewer than 16 are left: SSE2, 16 bytes a turn. Out of line, so that the short strings
+// most bodies carry pay one comparison for it in next_special, inlined everywhere.
+@[direct_array_access; noinline]
+fn skip16(s string, from int) int {
+	mut i := from
+	$if amd64 && !tinyc {
+		for i + 16 <= s.len {
+			m := C.viltrum_json_special16(unsafe { s.str + i })
+			if m != 0 {
+				return i + bits.trailing_zeros_32(m)
+			}
+			i += 16
+		}
+	}
+	return i
+}
+
+// escaped flags the bytes write_string escapes: quote, backslash and control bytes.
+const escaped = make_escaped()
+
+fn make_escaped() [256]u8 {
+	mut t := [256]u8{}
+	for c in 0 .. 0x20 {
+		t[c] = 1
+	}
+	t[`"`] = 1
+	t[`\\`] = 1
+	return t
 }
 
 // special8 flags (bit 7 of each byte) which of the eight bytes at p are a quote, a
@@ -586,7 +634,7 @@ fn next_special(s string, from int) int {
 fn special8(p &u8) u64 {
 	mut w := u64(0)
 	// Callers ensure eight readable bytes. The lowest byte must come first.
-	unsafe { vmemcpy(&w, p, 8) }
+	unsafe { C.memcpy(&w, p, 8) }
 	$if big_endian {
 		w = bits.reverse_bytes_64(w)
 	}
@@ -607,8 +655,42 @@ fn make_digit_pairs() [200]u8 {
 	return t
 }
 
-@[direct_array_access]
+// write_u64 writes n in decimal straight into out, from its last digit back, when 20
+// bytes fit: a scratch array costs its zeroing and a memcpy call per number. Inlined,
+// like key(): most numbers are a few digits, and a call cost as much as writing them.
+@[direct_array_access; inline]
 fn write_u64(mut out []u8, n u64) bool {
+	if !room(out, 20) {
+		return write_u64_slow(mut out, n)
+	}
+	// the bit scan costs more than two compares for the small numbers most bodies carry
+	digits := if n < 100 { 1 + int(n >= 10) } else { C.viltrum_digits64(n) }
+	unsafe {
+		mut p := &u8(out.data) + out.len + digits
+		mut v := n
+		for v >= 100 {
+			r := int(v % 100) * 2
+			v /= 100
+			p -= 2
+			p[0] = digit_pairs[r]
+			p[1] = digit_pairs[r + 1]
+		}
+		if v >= 10 {
+			r := int(v) * 2
+			p -= 2
+			p[0] = digit_pairs[r]
+			p[1] = digit_pairs[r + 1]
+		} else {
+			p--
+			p[0] = u8(`0` + v)
+		}
+		out.len += digits
+	}
+	return true
+}
+
+@[direct_array_access; noinline]
+fn write_u64_slow(mut out []u8, n u64) bool {
 	mut tmp := [20]u8{}
 	mut i := 20
 	mut v := n
@@ -632,6 +714,7 @@ fn write_u64(mut out []u8, n u64) bool {
 	return true
 }
 
+@[inline]
 fn write_i64(mut out []u8, n i64) bool {
 	if n < 0 {
 		_ = put(mut out, `-`)
@@ -641,8 +724,13 @@ fn write_i64(mut out []u8, n i64) bool {
 }
 
 #include <stdlib.h>
+#include "@VMODROOT/jsondoc/scan.h"
+#include "@VMODROOT/jsondoc/mul128.h"
 
 fn C.strtod(&char, voidptr) f64
+fn C.viltrum_json_special16(p &u8) u32
+fn C.viltrum_digits64(n u64) int
+fn C.viltrum_f2u(x f64) u64
 
 // write_float prints the shortest of %.15g, %.16g, %.17g that parses back to the same
 // value (f32: %.6g to %.9g, compared as f32); NaN and infinities are null.

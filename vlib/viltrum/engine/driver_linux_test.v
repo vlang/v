@@ -276,3 +276,211 @@ fn test_engine_shutdown_with_parked_request() {
 	time.sleep(300 * time.millisecond)
 	assert true
 }
+
+@[heap]
+struct Ticks {
+mut:
+	n int
+}
+
+struct WakeDriver {
+mut:
+	t &Ticks
+}
+
+fn (mut d WakeDriver) readable(mut io driver.DriverIo, fd int) {}
+
+fn (mut d WakeDriver) writable(mut io driver.DriverIo, fd int) {}
+
+fn (mut d WakeDriver) tick(mut io driver.DriverIo, now u64) {
+	d.t.n++
+}
+
+fn (mut d WakeDriver) close(mut io driver.DriverIo) {}
+
+// A factory may ask for its first tick: wake_at works from the factory too.
+fn test_wake_at_from_the_factory() {
+	mut ticks := &Ticks{}
+	addr := free_addr()
+	mut stop := engine.new_stop()
+	defer {
+		stop.request()
+	}
+	mut app := viltrum.new()
+	app.server_options(viltrum.Options{ workers: 1, stop: stop })
+	app.driver(fn [ticks] (mut io driver.DriverIo) !driver.Driver {
+		io.wake_at(time.sys_mono_now() + 50 * u64(time.millisecond))
+		return &WakeDriver{
+			t: ticks
+		}
+	})
+	app.get('/slow', slow_handler)
+	spawn app.serve([viltrum.Listener{ addr: addr }])
+	time.sleep(300 * time.millisecond)
+	assert ticks.n == 1 // the one the factory asked for
+	assert http1_get(addr, '/slow').contains('500') // served: no SockDriver here
+}
+
+// server_options after app.driver keeps the driver: the id app.driver returned still
+// names it.
+fn test_server_options_keep_the_drivers() {
+	addr := free_addr()
+	mut factory := &SockFactory{}
+	mut stop := engine.new_stop()
+	defer {
+		stop.request()
+	}
+	mut app := viltrum.new()
+	app.driver(factory.make)
+	app.server_options(viltrum.Options{ workers: 1, stop: stop })
+	app.get('/slow', slow_handler)
+	spawn app.serve([viltrum.Listener{ addr: addr }])
+	for _ in 0 .. 100 {
+		if factory.peer_fd != 0 {
+			break
+		}
+		time.sleep(10 * time.millisecond)
+	}
+	mut result := &[]string{}
+	spawn http1_get_async(mut result, addr, '/slow')
+	fake_db_reply(factory.peer_fd, 1)
+	time.sleep(300 * time.millisecond)
+	assert result.len == 1
+	unsafe {
+		assert result[0].contains('slow ok'), result[0]
+	}
+}
+
+struct CloseDriver {
+mut:
+	fd     int
+	closed &Ticks
+}
+
+fn (mut d CloseDriver) readable(mut io driver.DriverIo, fd int) {}
+
+fn (mut d CloseDriver) writable(mut io driver.DriverIo, fd int) {}
+
+fn (mut d CloseDriver) tick(mut io driver.DriverIo, now u64) {}
+
+// close asks its io for what an open driver may
+fn (mut d CloseDriver) close(mut io driver.DriverIo) {
+	io.wake_at(0)
+	io.watch(d.fd, true, true)
+	io.unwatch(d.fd)
+	d.closed.n++
+}
+
+// A driver's close may call its io as tick does: at shutdown that does nothing, and
+// the server stops.
+fn test_driver_close_may_use_its_io() {
+	mut closed := &Ticks{}
+	mut sv := [2]int{}
+	C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sv[0])
+	fd := sv[0]
+	addr := free_addr()
+	mut stop := engine.new_stop()
+	mut app := viltrum.new()
+	app.server_options(viltrum.Options{ workers: 1, stop: stop })
+	app.driver(fn [fd, closed] (mut io driver.DriverIo) !driver.Driver {
+		return &CloseDriver{
+			fd:     fd
+			closed: closed
+		}
+	})
+	app.get('/slow', slow_handler)
+	th := spawn app.serve([viltrum.Listener{ addr: addr }])
+	time.sleep(200 * time.millisecond)
+	stop.request()
+	th.wait() or { panic(err) }
+	assert closed.n == 1
+}
+
+// An fd of -1 (a client library's socket before it has one, as PQsocket gives) is
+// ignored by watch and unwatch, from the factory as from a callback: the worker serves on.
+fn test_driver_io_ignores_a_negative_fd() {
+	addr := free_addr()
+	mut stop := engine.new_stop()
+	defer {
+		stop.request()
+	}
+	mut app := viltrum.new()
+	app.server_options(viltrum.Options{ workers: 1, stop: stop })
+	app.driver(fn (mut io driver.DriverIo) !driver.Driver {
+		io.watch(-1, true, true)
+		io.unwatch(-1)
+		return &WakeDriver{
+			t: &Ticks{}
+		}
+	})
+	app.get('/slow', slow_handler)
+	spawn app.serve([viltrum.Listener{ addr: addr }])
+	time.sleep(200 * time.millisecond)
+	assert http1_get(addr, '/slow').contains('500') // served: no SockDriver here
+}
+
+// KeptDriver keeps the io its factory got and resumes from tick what handlers queued.
+struct KeptDriver {
+mut:
+	io     driver.DriverIo
+	queued []driver.Ticket
+}
+
+fn (mut d KeptDriver) readable(mut io driver.DriverIo, fd int) {}
+
+fn (mut d KeptDriver) writable(mut io driver.DriverIo, fd int) {}
+
+fn (mut d KeptDriver) tick(mut io driver.DriverIo, now u64) {
+	for t in d.queued {
+		io.resume(t, 7)
+	}
+	d.queued.clear()
+}
+
+fn (mut d KeptDriver) close(mut io driver.DriverIo) {}
+
+fn kept_done(mut c viltrum.Ctx, arg u64) {
+	r := c.resumed()
+	if r.err == driver.ResumedErr.none && r.val == 7 {
+		c.text(200, 'kept ok')
+		return
+	}
+	c.text(200, 'kept err')
+}
+
+fn kept_handler(mut c http1.Ctx) {
+	mut d := c.driver(driver.DriverId{})
+	if mut d is KeptDriver {
+		d.queued << c.park(3000, kept_done, 0)
+		d.io.wake_at(0) // a handler has no io of its own: the kept one asks for a tick this turn
+		return
+	}
+	c.text(500, 'no driver')
+}
+
+// A driver may keep its io and use it from a handler on its worker; what its tick
+// resumes is answered on the next turn, not after the worker's next wait (up to 1 s).
+fn test_kept_io_and_resume_from_tick() {
+	addr := free_addr()
+	mut stop := engine.new_stop()
+	defer {
+		stop.request()
+	}
+	mut app := viltrum.new()
+	app.server_options(viltrum.Options{ workers: 1, stop: stop })
+	app.driver(fn (mut io driver.DriverIo) !driver.Driver {
+		return &KeptDriver{
+			io: io
+		}
+	})
+	app.get('/slow', kept_handler)
+	spawn app.serve([viltrum.Listener{ addr: addr }])
+	time.sleep(200 * time.millisecond)
+	for _ in 0 .. 3 {
+		sw := time.new_stopwatch()
+		r := http1_get(addr, '/slow')
+		ms := sw.elapsed().milliseconds()
+		assert r.contains('kept ok'), r
+		assert ms < 300, '${ms} ms'
+	}
+}

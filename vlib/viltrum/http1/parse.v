@@ -376,8 +376,18 @@ fn name_error(buf []u8, p int, limit int) IError {
 // and returns the index of the CR. A bare CR or LF, or no CRLF before limit, is an
 // error, as is a byte outside printable ASCII. The pass goes 8 bytes at a time to the
 // next byte that needs a look: a space, a control, DEL, non-ASCII or '?'.
-@[direct_array_access]
 fn parse_request_line(buf []u8, limit int, mut h Head) !int {
+	mut e := HttpError{}
+	le := request_line(buf, limit, mut h, mut e)
+	if le < 0 {
+		return refuse(e.status, e.reason)
+	}
+	return le
+}
+
+// request_line is parse_request_line without the Result: -2 with the reason in rej.
+@[direct_array_access]
+fn request_line(buf []u8, limit int, mut h Head, mut rej HttpError) int {
 	mut sp1 := -1
 	mut sp2 := -1
 	mut qm := -1 // the first '?' in the target
@@ -423,31 +433,31 @@ fn parse_request_line(buf []u8, limit int, mut h Head) !int {
 			} else if sp2 < 0 {
 				sp2 = at
 			} else {
-				return refuse(400, 'bad request line')
+				return rej.take(refuse(400, 'bad request line'))
 			}
 			continue
 		}
 		if c == `\r` {
 			if k >= limit {
-				return refuse(400, 'unterminated line')
+				return rej.take(refuse(400, 'unterminated line'))
 			}
 			if buf[k] != `\n` {
-				return refuse(400, 'bare cr')
+				return rej.take(refuse(400, 'bare cr'))
 			}
 			le = at
 			break
 		}
 		if c == `\n` {
-			return refuse(400, 'bare lf')
+			return rej.take(refuse(400, 'bare lf'))
 		}
 		// a request line is ASCII: raw UTF-8 in the target must be percent-encoded
-		return refuse(400, 'bad request line')
+		return rej.take(refuse(400, 'bad request line'))
 	}
 	if le < 0 {
-		return refuse(400, 'unterminated line')
+		return rej.take(refuse(400, 'unterminated line'))
 	}
 	if sp1 <= 0 || sp2 < 0 || sp2 == sp1 + 1 || sp2 == le - 1 {
-		return refuse(400, 'bad request line')
+		return rej.take(refuse(400, 'bad request line'))
 	}
 	h.method_raw = Span{
 		start: 0
@@ -477,7 +487,7 @@ fn parse_request_line(buf []u8, limit int, mut h Head) !int {
 	if !known {
 		for j in 0 .. sp1 {
 			if !is_tchar(buf[j]) {
-				return refuse(400, 'bad method')
+				return rej.take(refuse(400, 'bad method'))
 			}
 		}
 		meth = method_of(str_view(buf, 0, sp1))
@@ -503,10 +513,10 @@ fn parse_request_line(buf []u8, limit int, mut h Head) !int {
 				h.minor = 1
 				vok = true
 			} else {
-				return refuse(505, 'http version not supported')
+				return rej.take(refuse(505, 'http version not supported'))
 			}
 		} else {
-			return refuse(400, 'bad version')
+			return rej.take(refuse(400, 'bad version'))
 		}
 	}
 	ts := sp1 + 1
@@ -517,7 +527,7 @@ fn parse_request_line(buf []u8, limit int, mut h Head) !int {
 	if sp2 - ts == 1 && buf[ts] == `*` {
 		// asterisk-form is for OPTIONS only (RFC 9112 3.2.4)
 		if h.method != .options {
-			return refuse(400, 'asterisk-form without OPTIONS')
+			return rej.take(refuse(400, 'asterisk-form without OPTIONS'))
 		}
 		h.path = Span{
 			start: ts
@@ -537,7 +547,7 @@ fn parse_request_line(buf []u8, limit int, mut h Head) !int {
 		} else if has_prefix_ci(t, 'https://') {
 			8
 		} else {
-			return refuse(400, 'bad request target')
+			return rej.take(refuse(400, 'bad request target'))
 		}
 		ps = ts + skip
 		for ps < sp2 && buf[ps] != `/` && buf[ps] != `?` {
@@ -674,8 +684,22 @@ fn eq_ci_span(buf []u8, a Span, b string) bool {
 
 // parse_head_fast indexes the first request head in buf and returns its end offset.
 // An incomplete head returns an error with code -1.
-@[direct_array_access]
 pub fn parse_head_fast(buf []u8, mut h Head) !int {
+	mut e := HttpError{}
+	n := head_fast(buf, mut h, mut e)
+	if n == -1 {
+		return error_with_code('incomplete', -1)
+	}
+	if n < 0 {
+		return refuse(e.status, e.reason)
+	}
+	return n
+}
+
+// head_fast is parse_head_fast without the Result: -1 for an incomplete head, -2 for a
+// refused one with the reason in rej.
+@[direct_array_access]
+fn head_fast(buf []u8, mut h Head, mut rej HttpError) int {
 	h.nfields = 0
 	h.host_seen = false
 	h.chunked = false
@@ -684,27 +708,25 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 	mut length_seen := false
 	mut conn_close := false
 	mut conn_keep := false
-	le := parse_request_line(buf, buf.len, mut h) or {
-		if err.msg() == 'unterminated line' {
-			return error_with_code('incomplete', -1)
-		}
-		return err
+	le := request_line(buf, buf.len, mut h, mut rej)
+	if le < 0 {
+		return if rej.reason == 'unterminated line' { -1 } else { -2 }
 	}
 	mut p := le + 2
 	for {
 		if p >= buf.len {
-			return error_with_code('incomplete', -1)
+			return -1
 		}
 		if buf[p] == `\r` && p + 1 >= buf.len {
-			return error_with_code('incomplete', -1)
+			return -1
 		}
 		if p + 1 < buf.len && buf[p] == `\r` && buf[p + 1] == `\n` {
 			head_end := p + 2
 			if h.chunked && length_seen {
-				return refuse(400, 'content-length with transfer-encoding')
+				return rej.take(refuse(400, 'content-length with transfer-encoding'))
 			}
 			if h.chunked && h.minor == 0 {
-				return refuse(400, 'transfer-encoding on HTTP/1.0')
+				return rej.take(refuse(400, 'transfer-encoding on HTTP/1.0'))
 			}
 			h.keep_alive = if h.minor == 1 { !conn_close } else { conn_keep && !conn_close }
 			return head_end
@@ -730,9 +752,9 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 			colon = scan_field_name(buf, p, buf.len)
 			if colon == p || colon == buf.len || buf[colon] != `:` {
 				if colon == buf.len {
-					return error_with_code('incomplete', -1)
+					return -1
 				}
-				return name_error(buf, p, buf.len)
+				return rej.take(name_error(buf, p, buf.len))
 			}
 			kind = match_known_header(buf, p, colon - p)
 		}
@@ -742,17 +764,17 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 		}
 		e := value_end(buf, vs, buf.len)
 		if e >= buf.len {
-			return error_with_code('incomplete', -1)
+			return -1
 		}
 		if e + 1 >= buf.len {
-			return error_with_code('incomplete', -1)
+			return -1
 		}
 		if buf[e] != `\r` || buf[e + 1] != `\n` {
 			bad := line_end_at(buf, p, buf.len)
 			if bad < 0 {
-				return line_error(bad)
+				return rej.take(line_error(bad))
 			}
-			return refuse(400, if kind == 1 { 'bad host' } else { 'bad header value' })
+			return rej.take(refuse(400, if kind == 1 { 'bad host' } else { 'bad header value' }))
 		}
 		mut ve := e
 		for ve > vs && (buf[ve - 1] == ` ` || buf[ve - 1] == `\t`) {
@@ -760,26 +782,26 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 		}
 		if kind == 1 {
 			if ve == vs {
-				return refuse(400, 'empty host')
+				return rej.take(refuse(400, 'empty host'))
 			}
 			mut k := vs
 			for k + 8 <= ve {
 				if !hostchars[buf[k]] || !hostchars[buf[k + 1]] || !hostchars[buf[k + 2]]
 					|| !hostchars[buf[k + 3]] || !hostchars[buf[k + 4]] || !hostchars[buf[k + 5]]
 					|| !hostchars[buf[k + 6]] || !hostchars[buf[k + 7]] {
-					return refuse(400, 'bad host')
+					return rej.take(refuse(400, 'bad host'))
 				}
 				k += 8
 			}
 			for k < ve {
 				if !hostchars[buf[k]] {
-					return refuse(400, 'bad host')
+					return rej.take(refuse(400, 'bad host'))
 				}
 				k++
 			}
 		}
 		if h.nfields == max_fields {
-			return refuse(431, 'too many header fields')
+			return rej.take(refuse(431, 'too many header fields'))
 		}
 		name := Span{
 			start: p
@@ -791,39 +813,39 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 		}
 		if kind == 1 {
 			if h.host_seen {
-				return refuse(400, 'duplicate framing header')
+				return rej.take(refuse(400, 'duplicate framing header'))
 			}
 			h.host_seen = true
 		} else if kind == 2 {
 			if length_seen {
-				return refuse(400, 'duplicate framing header')
+				return rej.take(refuse(400, 'duplicate framing header'))
 			}
 			length_seen = true
 			if ve - vs == 0 {
-				return refuse(400, 'empty content-length')
+				return rej.take(refuse(400, 'empty content-length'))
 			}
 			mut cl := 0
 			if ve - vs == 1 {
 				if buf[vs] < `0` || buf[vs] > `9` {
-					return refuse(400, 'bad content-length')
+					return rej.take(refuse(400, 'bad content-length'))
 				}
 				cl = int(buf[vs] - `0`)
 			} else if ve - vs == 2 {
 				if buf[vs] < `0` || buf[vs] > `9` || buf[vs + 1] < `0` || buf[vs + 1] > `9` {
-					return refuse(400, 'bad content-length')
+					return rej.take(refuse(400, 'bad content-length'))
 				}
 				cl = int(buf[vs] - `0`) * 10 + int(buf[vs + 1] - `0`)
 			} else if ve - vs == 3 {
 				if buf[vs] < `0` || buf[vs] > `9` || buf[vs + 1] < `0` || buf[vs + 1] > `9`
 					|| buf[vs + 2] < `0` || buf[vs + 2] > `9` {
-					return refuse(400, 'bad content-length')
+					return rej.take(refuse(400, 'bad content-length'))
 				}
 				cl = (int(buf[vs] - `0`) * 10 + int(buf[vs + 1] - `0`)) * 10 + int(buf[vs + 2] -
 					`0`)
 			} else {
 				for j in vs .. ve {
 					if buf[j] < `0` || buf[j] > `9` {
-						return refuse(400, 'bad content-length')
+						return rej.take(refuse(400, 'bad content-length'))
 					}
 				}
 				// i64, checked every digit: in an int, 42949672965 wraps to 5, and this path
@@ -832,7 +854,7 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 				for j in vs .. ve {
 					big = big * 10 + i64(buf[j] - `0`)
 					if big > 1 << 30 {
-						return refuse(413, 'content-length too large')
+						return rej.take(refuse(413, 'content-length too large'))
 					}
 				}
 				cl = int(big)
@@ -840,15 +862,15 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 			h.content_length = cl
 		} else if kind == 3 {
 			if h.chunked {
-				return refuse(400, 'duplicate transfer-encoding')
+				return rej.take(refuse(400, 'duplicate transfer-encoding'))
 			}
 			if ve - vs != 7 {
-				return refuse(400, 'bad transfer-encoding')
+				return rej.take(refuse(400, 'bad transfer-encoding'))
 			}
 			lit := 'chunked'
 			for j in 0 .. 7 {
 				if buf[vs + j] | 0x20 != lit[j] {
-					return refuse(400, 'bad transfer-encoding')
+					return rej.take(refuse(400, 'bad transfer-encoding'))
 				}
 			}
 			h.chunked = true
@@ -878,5 +900,5 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 		h.nfields++
 		p = e + 2
 	}
-	return error_with_code('incomplete', -1)
+	return -1
 }

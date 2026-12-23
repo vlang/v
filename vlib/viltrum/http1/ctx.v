@@ -49,6 +49,9 @@ pub mut:
 	file_fd   int = -1
 	file_off  i64
 	file_left i64
+	// or, over HTTP/2 and HTTP/3 (proto 2, 3), its file_left bytes in the file cache,
+	// which their engines frame from there: one copy less than through out
+	file_mem &u8 = unsafe { nil }
 	// deferred response (after): the engine reads these once the chain returns
 	deferred    bool
 	defer_ms    int
@@ -66,14 +69,12 @@ pub mut:
 	// the reply a fetch callback reads (fetched), and its head (fetched_header)
 	reply      Fetched
 	reply_head []u8
-	// query (pg.v): a deferred response that a database's result ends. The bound
-	// parameters are back to back in qparams, their lengths in qlens (-1 is NULL).
-	querying   bool
-	query_stmt Statement
-	qparams    []u8
-	qlens      [16]int // pg_max_params
-	nq         int     // past pg_max_params when too many were bound
-	qres       Queried
+	// query (pg.v): the parameters bound for the next db_query or redis, back to back
+	// in qparams, their lengths in qlens (-1 is NULL); qres is what set_queried left
+	qparams []u8
+	qlens   [16]int // pg_max_params
+	nq      int     // past pg_max_params when too many were bound
+	qres    Queried
 	// WebSocket upgrade (ws_upgrade): the engine takes the connection over after a 101
 	ws       &WsHandler = unsafe { nil }
 	ws_proto int
@@ -103,6 +104,10 @@ pub mut:
 	stream_id    u32 // 0 for HTTP/1.1, else the HTTP/2 stream
 	proto        u8  // 0 HTTP/1.x, 2 HTTP/2, 3 HTTP/3: what protocol() reports
 	park_serial  u32 // the serial this request's wait gets if it parks
+	// one turn is a run of requests that had all been read before its first stat; the
+	// engine starts the next one, and clears stat_share after each request
+	stat_turn  u64
+	stat_share bool // the request being served may use, and leave, a stat of this turn
 mut:
 	extra  [16]HeaderPair
 	nextra int
@@ -136,6 +141,8 @@ mut:
 	fcache       []CachedFile
 	fcache_idx   map[string]int // slot + 1
 	fcache_bytes int
+	// what stat said of the paths static_files looked at last (share_stats)
+	stats []PathStat
 }
 
 pub fn Ctx.new() Ctx {
@@ -158,7 +165,6 @@ pub fn (mut c Context) begin(msg []u8) {
 	c.deferred = false
 	c.defer_token = 0
 	c.fetching = false
-	c.querying = false
 	c.parking = false
 	c.nq = 0
 	unsafe {
@@ -169,6 +175,7 @@ pub fn (mut c Context) begin(msg []u8) {
 	c.capture = false
 	c.wrote = false
 	c.file_fd = -1
+	c.file_mem = unsafe { nil }
 	c.close_after = !c.head.keep_alive
 	c.idx = 0
 	c.nextra = 0
@@ -415,6 +422,7 @@ pub fn (mut c Context) begin_resumed(method Method, minor int, keep_alive bool) 
 	c.head.path = Span{}
 	c.head.query = Span{}
 	c.head.nfields = 0
+	c.stat_turn++ // the callback may change a file, as a handler may
 	c.begin(view(c.buf, 0, 0))
 }
 
@@ -587,7 +595,8 @@ pub fn (mut c Context) driver(id driver.DriverId) driver.Driver {
 // DriverIo.resume, or with an error through resume_err. cb(mut c, arg) then runs on
 // this worker with the result in c.resumed(); after ms it runs with .timeout. As with
 // after, the request is gone by then: pass what cb needs in arg. cb may park again.
-// Works on HTTP/1.1 and HTTP/2.
+// Works on HTTP/1.1 and HTTP/2. A negative ms sets no timer: the driver keeps its own
+// deadlines and must resume every ticket it takes (viltrum.pg does).
 pub fn (mut c Context) park(ms int, cb Resume, arg u64) driver.Ticket {
 	if c.responded || c.deferred {
 		$if viltrum_debug ? {

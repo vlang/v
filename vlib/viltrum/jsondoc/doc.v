@@ -4,8 +4,10 @@ import math
 import math.bits
 
 #include <stdlib.h>
+#include "@VMODROOT/jsondoc/scan.h"
 
 fn C.strtod(&char, voidptr) f64
+fn C.viltrum_json_special16(p &u8) u32
 
 // Kind is what a JSON value is.
 pub enum Kind as u8 {
@@ -25,14 +27,15 @@ pub const max_depth = 512
 // Node is one value. For a string, off and n are where its bytes are (in the source when
 // raw, else in strs); for an array or object, where its children are in kids (an
 // object's members as key node, value node pairs), how many items or members it has, and
-// in num its room in kids once changed (0 from parse: just its children; edit.v).
+// in num its room in kids once changed (0 from parse: just its children; edit.v). A raw
+// float is the decimal parse read: num * 10^i32(off), negative when n is 1.
 struct Node {
 mut:
 	kind Kind
 	raw  bool
 	n    u32
 	off  u32
-	num  u64 // bool 0/1, int as i64 bits, float as f64 bits
+	num  u64 // bool 0/1, int as i64 bits, float as f64 bits (raw: its decimal digits)
 }
 
 // Doc is a parsed JSON document (docs/design/2.x-json-doc.md). Parsing again replaces what
@@ -83,7 +86,7 @@ pub fn (mut d Doc) parse(src []u8) ?Value {
 fn (mut d Doc) skip_ws() {
 	for d.pos < d.src.len {
 		c := d.src[d.pos]
-		if c != ` ` && c != `\n` && c != `\r` && c != `\t` {
+		if c > ` ` || (c != ` ` && c != `\n` && c != `\r` && c != `\t`) {
 			return
 		}
 		d.pos++
@@ -281,14 +284,7 @@ fn (mut d Doc) string_node() u32 {
 	start := d.pos + 1
 	mut i := start
 	for i < d.src.len {
-		for i + 8 <= d.src.len {
-			m := special8(unsafe { &u8(d.src.data) + i })
-			if m != 0 {
-				i += bits.trailing_zeros_64(m) >> 3 // the first special byte
-				break
-			}
-			i += 8
-		}
+		i = d.plain_end(i)
 		if i >= d.src.len {
 			break
 		}
@@ -326,14 +322,7 @@ fn (mut d Doc) string_node() u32 {
 	mut o := off
 	mut run := start // the unescaped bytes from run to i go out in one copy
 	for i < d.src.len {
-		for i + 8 <= d.src.len {
-			m := special8(unsafe { &u8(d.src.data) + i })
-			if m != 0 {
-				i += bits.trailing_zeros_64(m) >> 3 // the first special byte
-				break
-			}
-			i += 8
-		}
+		i = d.plain_end(i)
 		if i >= d.src.len {
 			break
 		}
@@ -419,6 +408,32 @@ fn (mut d Doc) string_node() u32 {
 	return 0
 }
 
+// plain_end returns where the first quote, backslash or control byte is at or after
+// from, or the last eight bytes' start: 16 bytes a turn with SSE2, eight with special8.
+// It reads past the string into what follows, never past src.
+@[direct_array_access; inline]
+fn (d &Doc) plain_end(from int) int {
+	mut i := from
+	n := d.src.len
+	$if amd64 && !tinyc {
+		for i + 16 <= n {
+			m := C.viltrum_json_special16(unsafe { &u8(d.src.data) + i })
+			if m != 0 {
+				return i + bits.trailing_zeros_32(m)
+			}
+			i += 16
+		}
+	}
+	for i + 8 <= n {
+		m := special8(unsafe { &u8(d.src.data) + i })
+		if m != 0 {
+			return i + int(bits.trailing_zeros_64(m) >> 3)
+		}
+		i += 8
+	}
+	return i
+}
+
 // special8 flags (bit 7 of each byte) which of the eight bytes at p are a quote, a
 // backslash or below 0x20: the has-less and has-zero word tests. Bytes above a flagged
 // one may be flagged wrongly, never the lowest, so the lowest set bit finds the first
@@ -427,7 +442,7 @@ fn (mut d Doc) string_node() u32 {
 fn special8(p &u8) u64 {
 	mut w := u64(0)
 	// Callers ensure eight readable bytes. The lowest byte must come first.
-	unsafe { vmemcpy(&w, p, 8) }
+	unsafe { C.memcpy(&w, p, 8) }
 	$if big_endian {
 		w = bits.reverse_bytes_64(w)
 	}
@@ -490,8 +505,9 @@ fn is_digit(c u8) bool {
 	return c >= `0` && c <= `9`
 }
 
-// number reads -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? at pos. Without a fraction
-// or an exponent it is an int, unless it does not fit i64.
+// number reads -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? at pos, gathering its first
+// 19 significant digits as it goes. Without a fraction or an exponent it is an int,
+// unless it does not fit i64.
 @[direct_array_access]
 fn (mut d Doc) number() u32 {
 	start := d.pos
@@ -505,14 +521,24 @@ fn (mut d Doc) number() u32 {
 		d.bad = true
 		return 0
 	}
+	mut m := u64(0) // the first 19 significant digits: below 10^19, so no overflow
+	mut nd := 0 // significant digits seen; past 19, m is short of the number
+	mut e10 := 0 // m * 10^e10 is the number unless cut
+	mut cut := false // a nonzero digit past the first 19 significant ones was dropped
 	if d.src[i] == `0` {
 		i++
 	} else {
 		for i < n && is_digit(d.src[i]) {
+			if nd < 19 {
+				m = m * 10 + u64(d.src[i] - `0`)
+			} else {
+				e10++
+				cut = cut || d.src[i] != `0`
+			}
+			nd++
 			i++
 		}
 	}
-	int_end := i
 	mut frac := false
 	if i < n && d.src[i] == `.` {
 		i++
@@ -521,49 +547,73 @@ fn (mut d Doc) number() u32 {
 			return 0
 		}
 		for i < n && is_digit(d.src[i]) {
+			c := d.src[i]
+			if nd == 0 && c == `0` {
+				e10-- // a leading zero
+			} else if nd < 19 {
+				m = m * 10 + u64(c - `0`)
+				nd++
+				e10--
+			} else {
+				nd++
+				cut = cut || c != `0`
+			}
 			i++
 		}
 		frac = true
 	}
 	if i < n && (d.src[i] == `e` || d.src[i] == `E`) {
 		i++
+		mut eneg := false
 		if i < n && (d.src[i] == `+` || d.src[i] == `-`) {
+			eneg = d.src[i] == `-`
 			i++
 		}
 		if i >= n || !is_digit(d.src[i]) {
 			d.bad = true
 			return 0
 		}
+		mut x := 0
 		for i < n && is_digit(d.src[i]) {
+			if x < 100000 {
+				x = x * 10 + int(d.src[i] - `0`)
+			}
 			i++
 		}
+		e10 += if eneg { -x } else { x }
 		frac = true
 	}
 	d.pos = i
-	if !frac {
-		mut v := u64(0)
-		mut fits := true
-		first := if neg { start + 1 } else { start }
-		for j in first .. int_end {
-			digit := u64(d.src[j] - `0`)
-			if v > (max_u64 - digit) / 10 {
-				fits = false
-				break
-			}
-			v = v * 10 + digit
-		}
+	if !frac && nd <= 19 {
 		limit := if neg { u64(max_i64) + 1 } else { u64(max_i64) }
-		if fits && v <= limit {
-			x := if neg { -i64(v - 1) - 1 } else { i64(v) }
+		if m <= limit {
+			x := if neg { -i64(m - 1) - 1 } else { i64(m) }
 			return d.add(Node{
 				kind: .int
 				num:  u64(x)
 			})
 		}
 	}
-	mut f, exact := d.clinger(start, i)
+	sig := if nd > 19 { 19 } else { nd }
+	if !cut && e10 >= -340 && sig + e10 <= 308 {
+		// kept as the decimal it was read as, m * 10^e10 (below 10^308, so a double holds
+		// it): as_f64 rounds it when asked, and the writer prints its digits back. Zeros
+		// past 19 digits drop nothing, so what the writer prints is read as the same decimal.
+		return d.add(Node{
+			kind: .float
+			raw:  true
+			n:    if neg { u32(1) } else { u32(0) }
+			off:  u32(e10)
+			num:  m
+		})
+	}
+	mut f := 0.0
+	mut exact := false
+	if !cut {
+		f, exact = decimal_f64(m, e10)
+	}
 	if !exact {
-		f = d.strtod(start, i)
+		f = math.abs(d.strtod(start, i))
 	}
 	if math.is_inf(f, 0) {
 		d.bad = true // past the range of a double
@@ -571,75 +621,36 @@ fn (mut d Doc) number() u32 {
 	}
 	return d.add(Node{
 		kind: .float
-		num:  math.f64_bits(f)
+		num:  math.f64_bits(if neg { -f } else { f })
 	})
+}
+
+// decimal_f64 is m * 10^e10 rounded to the nearest double; false when it takes strtod.
+fn decimal_f64(m u64, e10 int) (f64, bool) {
+	if m == 0 {
+		return 0.0, true
+	}
+	if m <= 9007199254740992 && e10 >= -22 && e10 <= 22 {
+		// Clinger's fast path: m and 10^|e10| are exact doubles, so one multiplication
+		// or division rounds correctly
+		return if e10 < 0 { f64(m) / pow10[-e10] } else { f64(m) * pow10[e10] }, true
+	}
+	return eisel_lemire(m, e10, false)
+}
+
+// decimal_node_f64 is the double nearest a float node kept as a decimal.
+fn decimal_node_f64(n &Node) f64 {
+	e10 := int(i32(n.off))
+	mut f, exact := decimal_f64(n.num, e10)
+	if !exact {
+		s := '${n.num}e${e10}' // cold: past Eisel-Lemire's reach, about one double in 10^4
+		f = C.strtod(&char(s.str), unsafe { nil })
+	}
+	return if n.n == 1 { -f } else { f }
 }
 
 const pow10 = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14,
 	1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22]!
-
-// clinger reads src[s..e], a number checked by number(), when it has at most 15
-// significant digits and a power of ten of at most 22 either way (Clinger's fast path):
-// both are exact doubles, so one multiplication or division rounds correctly, as
-// strtod would. false for any other number, which strtod reads.
-@[direct_array_access]
-fn (d &Doc) clinger(s int, e int) (f64, bool) {
-	mut i := s
-	neg := d.src[i] == `-`
-	if neg {
-		i++
-	}
-	mut m := u64(0)
-	mut nd := 0
-	mut e10 := 0
-	mut in_frac := false
-	for i < e {
-		c := d.src[i]
-		if c == `.` {
-			in_frac = true
-			i++
-			continue
-		}
-		if c == `e` || c == `E` {
-			break
-		}
-		if m != 0 || c != `0` {
-			nd++
-			if nd > 15 {
-				return 0, false
-			}
-		}
-		m = m * 10 + u64(c - `0`)
-		if in_frac {
-			e10--
-		}
-		i++
-	}
-	if i < e {
-		i++
-		mut eneg := false
-		if d.src[i] == `+` {
-			i++
-		} else if d.src[i] == `-` {
-			eneg = true
-			i++
-		}
-		mut x := 0
-		for i < e {
-			x = x * 10 + int(d.src[i] - `0`)
-			if x > 1000 {
-				return 0, false
-			}
-			i++
-		}
-		e10 += if eneg { -x } else { x }
-	}
-	if e10 < -22 || e10 > 22 {
-		return 0, false
-	}
-	f := if e10 < 0 { f64(m) / pow10[-e10] } else { f64(m) * pow10[e10] }
-	return if neg { -f } else { f }, true
-}
 
 // strtod reads src[s..e], a number checked by number(), as a double: through a copy
 // ending in NUL, since src need not end after it.
@@ -752,7 +763,7 @@ pub fn (v Value) as_int() i64 {
 	n := v.node()
 	return match n.kind {
 		.int { i64(n.num) }
-		.float { i64(math.f64_from_bits(n.num)) }
+		.float { i64(v.as_f64()) }
 		else { 0 }
 	}
 }
@@ -761,10 +772,31 @@ pub fn (v Value) as_int() i64 {
 pub fn (v Value) as_f64() f64 {
 	n := v.node()
 	return match n.kind {
-		.int { f64(i64(n.num)) }
-		.float { math.f64_from_bits(n.num) }
-		else { 0 }
+		.int {
+			f64(i64(n.num))
+		}
+		.float {
+			if n.raw {
+				decimal_node_f64(n)
+			} else {
+				math.f64_from_bits(n.num)
+			}
+		}
+		else {
+			0
+		}
 	}
+}
+
+// as_decimal is a float as parse read it: m * 10^e exactly, negative when neg, m below
+// 10^19. ok is false for any other value, and for floats not kept that way: made by
+// new_float, or read with more than 19 significant digits or at 10^308 and past.
+pub fn (v Value) as_decimal() (u64, int, bool, bool) {
+	n := v.node()
+	if n.kind != .float || !n.raw {
+		return 0, 0, false, false
+	}
+	return n.num, int(i32(n.off)), n.n == 1, true
 }
 
 // as_bool is true for true, false for anything else.

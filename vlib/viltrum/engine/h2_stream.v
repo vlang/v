@@ -20,7 +20,7 @@ fn (mut w Worker) h2_st_open(mut c Conn, id u32, send_win i64) {
 	hd := x.st
 	sse := x.st_sse
 	x.st = unsafe { nil }
-	if !w.h2_respond(mut c, id, -1, 0, 0, send_win, true) {
+	if !w.h2_respond(mut c, id, -1, 0, 0, send_win, true, unsafe { nil }) {
 		return
 	}
 	mut h := c.h2
@@ -53,6 +53,7 @@ fn (mut w Worker) h2_st_lend(mut c Conn, i int) &http1.Stream {
 		}
 		slot.out_off = 0
 	}
+	w.ctx.stat_turn++ // the callback may change a file
 	mut s := &w.st
 	s.out = slot.out
 	s.data = slot.st_data

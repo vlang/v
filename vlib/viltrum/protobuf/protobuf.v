@@ -33,9 +33,19 @@ pub fn decode[T](b []u8, mut val T) bool {
 fn message[T](mut out []u8, val T) bool {
 	mut next := 1
 	$for field in T.fields {
-		// The attrs check is a constant in the generated C. A field with attributes costs
-		// an array per use: V 0.5.2 builds field.attrs on every $for turn.
-		num := if field.attrs.len == 0 { next } else { field_number(field.attrs, next) }
+		// Why both: see jsondoc.Attrs. The attrs check is a constant in the generated C.
+		mut num := next
+		$if new_int ? {
+			$for x in field.attributes {
+				num = field_number(x.name, x.arg, num)
+			}
+		} $else {
+			if field.attrs.len > 0 {
+				for x in field.attrs {
+					num = field_number(x, '', num)
+				}
+			}
+		}
 		if num > 0 {
 			next = num + 1
 			_ = field_value(mut out, num, val.$(field.name))
@@ -44,24 +54,30 @@ fn message[T](mut out []u8, val T) bool {
 	return true
 }
 
-// field_number numbers a field the way V numbers enum values: one past the field before
-// it, or N with @[pb: N]. 0 for @[pb: '-'], which keeps the field off the wire.
-fn field_number(attrs []string, next int) int {
-	for a in attrs {
-		if a.len > 3 && a[0] == `p` && a[1] == `b` && a[2] == `:` {
-			mut n := 0
-			for k in 3 .. a.len {
-				d := a[k]
-				if d >= `0` && d <= `9` {
-					n = n * 10 + int(d - `0`)
-				} else if d != ` ` {
-					return 0 // '-', or anything that is not a number
-				}
-			}
-			return n
+// field_number is N when the attribute is @[pb: N], 0 when it is @[pb: '-'], which keeps the
+// field off the wire, and num for any other: a field without one is numbered the way V
+// numbers enum values, one past the field before it. The attribute comes as `pb` and its
+// argument, or whole in name.
+fn field_number(name string, arg string, num int) int {
+	s := if name == 'pb' {
+		arg
+	} else if name.starts_with('pb:') {
+		unsafe { tos(name.str + 3, name.len - 3) }
+	} else {
+		''
+	}
+	if s.len == 0 {
+		return num
+	}
+	mut n := 0
+	for d in s {
+		if d >= `0` && d <= `9` {
+			n = n * 10 + int(d - `0`)
+		} else if d != ` ` {
+			return 0 // '-', or anything that is not a number
 		}
 	}
-	return next
+	return n
 }
 
 // field_value writes one field unless it holds its default (proto3 leaves those out);
@@ -230,7 +246,18 @@ fn decode_message[T](b []u8, start int, end int, mut val T) bool {
 		mut done := false
 		mut next := 1
 		$for field in T.fields {
-			fnum := if field.attrs.len == 0 { next } else { field_number(field.attrs, next) }
+			mut fnum := next
+			$if new_int ? {
+				$for x in field.attributes {
+					fnum = field_number(x.name, x.arg, fnum)
+				}
+			} $else {
+				if field.attrs.len > 0 {
+					for x in field.attrs {
+						fnum = field_number(x, '', fnum)
+					}
+				}
+			}
 			if fnum > 0 {
 				next = fnum + 1
 			}
