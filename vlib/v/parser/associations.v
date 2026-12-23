@@ -156,6 +156,7 @@ fn (mut p Parser) associate_expr(id flat.NodeId, scope &AssociationScope, mut ar
 
 fn (mut p Parser) associate_args(call flat.Node, decl flat.Node, scope &AssociationScope, prefix string) {
 	mut params := []string{}
+	mut leading := ''
 	mut trailing := ''
 	mut optional_prefix := true
 	for id in p.a.children_of(decl) {
@@ -164,21 +165,19 @@ fn (mut p Parser) associate_args(call flat.Node, decl flat.Node, scope &Associat
 		if param.op == .dot { continue }
 		if trailing != '' && !trailing.starts_with('?') { optional_prefix = false }
 		trailing = param.typ_text()
+		if params.len == 0 { leading = trailing }
 		params << param.value
 	}
 	if params.len == 0 { return }
-	if params.len == 1 && params[0] != p.a.child_node(call, 1).value { return }
-	// A short struct argument can follow omitted option parameters. Preserve
-	// field syntax even when a field shares the final parameter's name.
-	// Let the checker diagnose required positional arguments before a short struct.
-	if optional_prefix || p.a.child_node(call, 1).value !in params {
-		if record := scope.records[prefix + trailing] {
-			first := p.a.child_node(call, 1).value
-			for child in p.a.children_of(record) {
-				field := p.a.node(child)
-				if field.kind == .field_decl && field.value == first { return }
-			}
-		}
+	first := p.a.child_node(call, 1).value
+	if params.len == 1 && params[0] != first { return }
+	// A short struct can precede positional arguments or follow omitted options.
+	// Leave field initializers intact for the checker to infer the concrete type.
+	if first !in params {
+		if p.association_has_field(scope, prefix, leading, first) { return }
+		if p.association_has_field(scope, prefix, trailing, first) { return }
+	} else if optional_prefix && p.association_has_field(scope, prefix, trailing, first) {
+		return
 	}
 	mut values := []flat.NodeId{len: params.len, init: flat.empty_node}
 	for i in 1 .. call.children_count {
@@ -197,4 +196,13 @@ fn (mut p Parser) associate_args(call flat.Node, decl flat.Node, scope &Associat
 		}
 	}
 	for i, value in values { p.a.children[call.children_start + i + 1] = value }
+}
+
+fn (p &Parser) association_has_field(scope &AssociationScope, prefix string, typ string, name string) bool {
+	record := scope.records[prefix + typ.trim_left('&').all_before('[')] or { return false }
+	for child in p.a.children_of(record) {
+		field := p.a.node(child)
+		if field.kind == .field_decl && field.value == name { return true }
+	}
+	return false
 }

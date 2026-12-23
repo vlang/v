@@ -320,6 +320,11 @@ fn test_runtime_helpers_remain_used_when_module_qualified() {
 	}
 }
 
+fn test_native_timespec_uses_word_sized_fields() {
+	assert native_c_struct_field_type('C.timespec', 'tv_sec') or { u32(0) } == flat.source_type_isize
+	assert native_c_struct_field_type('C.timespec', 'tv_nsec') or { u32(0) } == flat.source_type_isize
+}
+
 // test_native_c_tm_uses_the_platform_abi_layout validates this v3 regression case.
 fn test_native_c_tm_uses_the_platform_abi_layout() {
 	assert native_c_struct_field_type('C.tm', 'tm_gmtoff') or { u32(0) } == flat.source_type_i64

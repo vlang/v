@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const autofree_temporary_receiver_source = r"import time
@@ -184,15 +185,25 @@ fn main() {
 }
 "
 
+const receiver_modes = [['-no-parallel'], []string{}]
+
+fn run_receiver_modes(source string, flags []string) []os.Result {
+	return parallel.amap(receiver_modes, fn [source, flags] (mode []string) os.Result {
+		name := if mode.len > 0 { 'serial' } else { 'parallel' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
+			'none', ...flags, ...mode, '-o', output, 'run', source])
+	}, workers: 2)
+}
+
 fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_temporary_receiver_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_temporary_receiver_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
-			'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_receiver_modes(source, ['-d', 'trace_free']) {
+		mode := receiver_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'temporary':       2
@@ -281,10 +292,9 @@ fn test_autofree_temporary_receivers_with_address_sanitizer() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_temporary_receiver_asan_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-no-memory-limit', '-nocache',
-			'-cc', 'clang', '-autofree', '-gc', 'none', '-cflags', '-fsanitize=address -g', ...mode,
-			'run', source])
+	for i, out in run_receiver_modes(source, ['-no-memory-limit', '-cc', 'clang', '-cflags',
+		'-fsanitize=address -g']) {
+		mode := receiver_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }

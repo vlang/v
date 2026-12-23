@@ -9,7 +9,7 @@ fn unusable_decl_space_oracle(text string) bool {
 	}
 	clean := text.replace(' ', '')
 	return clean in ['Option', '__v_option', 'Result'] || clean.starts_with('Option_')
-		|| clean.starts_with('__v_option_') || clean.starts_with('Result_')
+		|| clean.starts_with('__Vo_') || clean.starts_with('__v_option_') || clean.starts_with('Result_')
 }
 
 fn assert_unusable_decl_space_oracle(text string) {
@@ -54,7 +54,8 @@ fn test_unusable_decl_keeps_non_space_bytes_and_raw_checks_exact() {
 		'array ', ' map', 'ma p', 'struct', 'struct\t', 'union', 'union\t', 'typeof(', 'typeof( ',
 		'typeof(value)', 'typeof (value)', 'TYPEOF(value)', 'Option_unknown', 'O ptionunk nown',
 		'option', '__V_option', 'result', '?Option', '&Result', 'O', '__v_optio', 'Resul', 'OptionThing',
-		'Option[T]', '__v_optionThing', 'Resultant', 'O  p t i o n  _ int'] {
+		'__Vo', '__Vo_T', '_ _ V o _ int', 'Option[T]', '__v_optionThing', 'Resultant',
+		'O  p t i o n  _ int'] {
 		assert_unusable_decl_space_oracle(text)
 	}
 }

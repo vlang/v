@@ -2302,6 +2302,7 @@ You can only modify their elements in place.
 Assigning a fixed size array to a new variable copies its elements. For example, given an
 immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
 Elements that contain references can still share the data they point to.
+Equality compares floating-point elements by value, so positive and negative zero compare equal.
 
 A type alias for a fixed size array accepts the same `init:` field as the underlying type.
 
@@ -9305,6 +9306,7 @@ For each dependency, the lockfile records:
   commit time and the short SHA, like `v0.0.0-20240102150405-0123456789ab`
 - `revision`: the full SHA of the installed commit
 - `url`: the source the package was cloned from
+- `hash`: the SHA256 of the content of the package, without VCS metadata
 
 Without a lock entry, `v install` updates an already installed dependency to its
 latest revision. With one, it installs the locked revision instead, and puts an
@@ -9313,6 +9315,10 @@ revision first when needed. A dependency whose string in `v.mod`, or whose
 source, no longer matches its entry is resolved anew, and its entry is replaced.
 `v install --locked` fails instead of resolving anything anew, e.g. to check in
 CI that the lockfile is complete and up to date.
+
+`v install` also fails when the files of an installed dependency do not match the
+recorded `hash`, even if its checkout is at the locked revision. Run `v install -f`
+in the project directory to replace it with the locked content.
 
 To move a locked dependency forward, run `v update [package]` or `v upgrade`
 inside the project: the installed checkout moves to the latest revision of the
@@ -11729,6 +11735,20 @@ and hardening builds. It composes with `-gc none` and with sanitizer flags
 (`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
 affect `C.` calls, which stay outside V's bounds information.
 
+With the C backend and `-gc none`, the mode also checks manual memory
+management: V allocations are tracked, so double frees, invalid frees and
+use-after-free accesses panic instead of corrupting memory, and indexing also
+validates the final address against the tracked allocation, so a corrupted or
+torn array or string header cannot turn the length check into an out-of-bounds
+access. The native backends (`-b amd64`, `-b arm64`) also use the checked
+allocator, but pointer access checks (`p[i]`, `*p`, `p.field`) are still only
+enforced by the C backend. Native builds with a garbage collector, `-prealloc`
+or `-freestanding` keep the index bounds checks only.
+
+Explicit `C.malloc` and `C.free` calls keep using the C heap and are not
+tracked. Free such memory with `C.free`: passing it to V's `free` panics, unless
+the program is built with `-d checked_unsafe_allow_foreign_free`.
+
 Pointer field accesses (`p.field`) are validated against the tracked allocation
 too, so reading or writing a field after `free` panics instead of touching stale
 memory.
@@ -12481,6 +12501,11 @@ println(f()) // prints 45
 ## Cross compilation
 
 Cross compilation is supported for Windows, Linux and FreeBSD.
+
+Cross-compiled executables run without Boehm GC, except for Linux amd64 executables built
+on macOS, for which V compiles its bundled collector. For every other target, an explicit
+Boehm `-gc` mode is rejected, and the default prints a warning. Build natively for the target
+to keep the collector.
 
 To cross compile your project simply run:
 
