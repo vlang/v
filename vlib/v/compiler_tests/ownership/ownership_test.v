@@ -7623,8 +7623,13 @@ fn main() {
 }
 '
 	}
+	mut programs := map[string]string{}
 	for name, code in cases {
-		result := run_ownership_check(ownership_compiler, 'stdlib_read_only_borrow_${name}', code)
+		programs['stdlib_read_only_borrow_${name}'] = code
+	}
+	results := run_ownership_cases(ownership_compiler, '', programs)
+	for name in cases.keys() {
+		result := results['stdlib_read_only_borrow_${name}']
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
 }
