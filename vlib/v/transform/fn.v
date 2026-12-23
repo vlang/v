@@ -5579,27 +5579,28 @@ fn (mut t Transformer) make_array_literal_typed(values []NodeId, typ_id u32) Nod
 	return t.add_with_children(values, Node{ kind: .array_literal, typ: typ_id })
 }
 
-// smartcast_replaces_alias_str only selects scalar payloads of value sum aliases.
-// Keep pointer-backed and shared bindings and aggregate payloads on their existing path,
-// even when that path still fails, and preserve every applicable str method.
+// smartcast_replaces_alias_str selects scalar payloads of narrowed sum aliases.
+// A pointer to an alias is projected to the same scalar as a value alias.
+// Mutable loop bindings still read the whole element through their storage.
 fn (mut t Transformer) smartcast_replaces_alias_str(expr_id NodeId, alias_id u32, sc SmartcastContext) bool {
 	node := t.node_value(expr_id)
 	if node.kind != .ident || node.value == t.cur_fn_receiver_name_text()
-		|| is_pointer_type(t.var_type(node.value)) {
+		|| t.pointer_value_rvalues[node.value] {
 		return false
 	}
 	// Shared interpolation reads the wrapper's whole value, even in a smartcast branch.
 	if has_shape(t.trimmed_type_id(t.raw_var_type(node.value)), .shared_type) {
 		return false
 	}
-	base := t.alias_str_resolved_base_type(alias_id)
+	alias := t.trim_pointer_type(alias_id)
+	base := t.alias_str_resolved_base_type(alias)
 	variant := t.normalize_type_alias(t.smartcast_target_type(sc))
 	if variant !in stringify_narrow_integer_types
 		&& variant !in [flat.source_type_bool, flat.source_type_f32, flat.source_type_f64,
 			flat.source_type_string] {
 		return false
 	}
-	if _, _ := t.alias_custom_str_method_in_chain(alias_id) { return false }
+	if _, _ := t.alias_custom_str_method_in_chain(alias) { return false }
 	if _, _, _ := t.generic_receiver_str_method(base) { return false }
 	aggregate := t.stringify_aggregate_type_name(base) or { return false }
 	return t.aggregate_str_method_name(aggregate) == none
