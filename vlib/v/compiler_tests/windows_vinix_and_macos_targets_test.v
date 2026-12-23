@@ -369,9 +369,9 @@ fn test_macos_vlibc_thread_ownership_and_raw_imports() ! {
 	os.mkdir_all(work)!
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib/builtin/testdata/macos_vlibc_threads/main.v')
+	mut jobs := []thread os.Result{}
+	mut programs := []string{}
 	for optimized in [false, true] {
-		mut jobs := []thread os.Result{}
-		mut programs := []string{}
 		for autofree in [false, true] {
 			program := os.join_path(work, 'threads-${optimized}-${autofree}')
 			programs << program
@@ -382,29 +382,29 @@ fn test_macos_vlibc_thread_ownership_and_raw_imports() ! {
 			command << ['-o', program, source]
 			jobs << spawn os.exec(command)
 		}
-		results := jobs.wait()
-		for i, built in results {
-			program := programs[i]
-			assert built.exit_code == 0, built.output
-			mut process := os.new_process(program)
-			process.set_redirect_stdio()
-			process.run()
-			deadline := time.sys_mono_now() + 10 * i64(time.second)
-			for process.is_alive() && time.sys_mono_now() < deadline {
-				time.sleep(time.millisecond)
-			}
-			if process.is_alive() { process.signal_kill() }
-			process.wait()
-			output := process.stdout_slurp() + process.stderr_slurp()
-			code := process.code
-			process.close()
-			assert code == 0 && output == 'vlibc thread ownership passed\n', output
-			$if amd64 {
-				undefined := os.exec(['nm', '-u', program])
-				assert undefined.exit_code == 0 && undefined.output.trim_space() == '', undefined.output
-				loads := os.exec(['otool', '-l', program])
-				assert loads.exit_code == 0 && !loads.output.contains('LC_LOAD_DYLIB'), loads.output
-			}
+	}
+	results := jobs.wait()
+	for i, built in results {
+		program := programs[i]
+		assert built.exit_code == 0, built.output
+		mut process := os.new_process(program)
+		process.set_redirect_stdio()
+		process.run()
+		deadline := time.sys_mono_now() + 10 * i64(time.second)
+		for process.is_alive() && time.sys_mono_now() < deadline {
+			time.sleep(time.millisecond)
+		}
+		if process.is_alive() { process.signal_kill() }
+		process.wait()
+		output := process.stdout_slurp() + process.stderr_slurp()
+		code := process.code
+		process.close()
+		assert code == 0 && output == 'vlibc thread ownership passed\n', output
+		$if amd64 {
+			undefined := os.exec(['nm', '-u', program])
+			assert undefined.exit_code == 0 && undefined.output.trim_space() == '', undefined.output
+			loads := os.exec(['otool', '-l', program])
+			assert loads.exit_code == 0 && !loads.output.contains('LC_LOAD_DYLIB'), loads.output
 		}
 	}
 }
