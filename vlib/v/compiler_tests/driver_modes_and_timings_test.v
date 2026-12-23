@@ -472,12 +472,6 @@ fn main() {
 	assert notice_error.output.contains('error:'), notice_error.output
 	assert notice_error.output.contains('unused function'), notice_error.output
 
-	parser_warning_prod := run_driver_review_process(v_bin, ['-silent', '-nocache', '-prod', '-o',
-		parser_warning_output, parser_warning_source], driver_review_environment())
-	assert parser_warning_prod.exit_code != 0, parser_warning_prod.output
-	assert parser_warning_prod.output.contains('error:'), parser_warning_prod.output
-	assert parser_warning_prod.output.contains('use e.g. `typeof(expr).name`'), parser_warning_prod.output
-
 	clean_impure_text_source := os.join_path(root, 'clean_impure_text.v')
 	clean_impure_text_output := os.join_path(root, 'clean_impure_text')
 	os.write_file(clean_impure_text_source,
@@ -498,6 +492,8 @@ fn main() {
 	os.write_file(import_interop_file,
 		'module impurejs\n\nfn JS.do_work()\n\npub fn call_js() { JS.do_work() }\n')!
 
+	parser_warning_prod_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-prod',
+		'-o', parser_warning_output, parser_warning_source], driver_review_environment())
 	clean_impure_text_job := spawn run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W',
 		'-o', clean_impure_text_output, clean_impure_text_source], driver_review_environment())
 	directory_impure_job := spawn run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W',
@@ -508,6 +504,11 @@ fn main() {
 		driver_review_environment())
 	clean_impure_text := clean_impure_text_job.wait()
 	directory_impure := directory_impure_job.wait()
+	parser_warning_prod := parser_warning_prod_job.wait()
+
+	assert parser_warning_prod.exit_code != 0, parser_warning_prod.output
+	assert parser_warning_prod.output.contains('error:'), parser_warning_prod.output
+	assert parser_warning_prod.output.contains('use e.g. `typeof(expr).name`'), parser_warning_prod.output
 
 	assert clean_impure_text.exit_code == 0, clean_impure_text.output
 
