@@ -1726,26 +1726,6 @@ fn test_driver_cli_opt_level_flags() {
 			// -no-prod-options drops automatic flags but keeps the explicit level.
 			OptLevelProbe{'explicit', ['-prod', '-no-prod-options', '-Oz'], ['-Oz'], ['-O3', '-flto']},
 		]
-		results := parallel.amap(probes, fn [v_bin, false_exe, root, source] (probe OptLevelProbe) os.Result {
-			target := os.join_path(root, 'opt_probe_' + probe.name)
-			return cmdexec.run(v_bin, ['-showcc', '-cc', false_exe, '-o', target, ...probe.extra,
-				source])
-		}, workers: 4)
-		for i, probe in probes {
-			result := results[i]
-			assert result.exit_code != 0
-			// The C command itself must be on display: bare flag substrings
-			// also match driver diagnostics, which prove nothing was compiled.
-			plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
-			feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
-			assert result.output.contains(plain_command) || result.output.contains(feature_command), result.output
-			for flag in probe.want {
-				assert result.output.contains(flag), result.output
-			}
-			for flag in probe.unwanted {
-				assert !result.output.contains(flag), result.output
-			}
-		}
 		// The same level through -cflags agrees with the explicit one: a real
 		// build succeeds. (showcc with a deliberately failing -cc cannot be
 		// used here: runtime objects under novel user flags miss the object
@@ -1767,9 +1747,31 @@ fn test_driver_cli_opt_level_flags() {
 		$if windows {
 			agreed_output += '.exe'
 		}
-		agreed := run_driver_with_environment(v_bin, ['-O1', '-o', agreed_output, source],
+		agreed_build := spawn run_driver_with_environment(v_bin, ['-O1', '-o', agreed_output, source],
 			cflags_same)
+		// Leave two of the four worker slots for the executable builds above.
+		results := parallel.amap(probes, fn [v_bin, false_exe, root, source] (probe OptLevelProbe) os.Result {
+			target := os.join_path(root, 'opt_probe_' + probe.name)
+			return cmdexec.run(v_bin, ['-showcc', '-cc', false_exe, '-o', target, ...probe.extra,
+				source])
+		}, workers: 2)
 		same := same_build.wait()
+		agreed := agreed_build.wait()
+		for i, probe in probes {
+			result := results[i]
+			assert result.exit_code != 0
+			// The C command itself must be on display: bare flag substrings
+			// also match driver diagnostics, which prove nothing was compiled.
+			plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
+			feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
+			assert result.output.contains(plain_command) || result.output.contains(feature_command), result.output
+			for flag in probe.want {
+				assert result.output.contains(flag), result.output
+			}
+			for flag in probe.unwanted {
+				assert !result.output.contains(flag), result.output
+			}
+		}
 		assert same.exit_code == 0, same.output
 		assert os.is_file(same_output)
 		same_run := cmdexec.run(same_output, [])
