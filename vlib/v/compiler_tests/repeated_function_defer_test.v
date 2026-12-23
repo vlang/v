@@ -43,11 +43,24 @@ fn early_exit(n int) {
 		}
 	}
 }
+fn expression_binding(n int) {
+	result := match n {
+		1 {
+			mut value := 30
+			defer(fn) { println(value) }
+			value++
+			value + 1
+		}
+		else { 0 }
+	}
+	println(result)
+}
 fn main() {
 	repeated(0)
 	repeated(2)
 	bindings()
 	early_exit(2)
+	expression_binding(1)
 }
 ")!
 	mut backends := ['fastc']
@@ -63,6 +76,6 @@ fn main() {
 		})
 		assert res.exit_code == 0, res.output
 		assert res.output.trim_space().split_into_lines() == ['end', 'end', 'b', 'b', 'a', 'a',
-			'11', '11', '5', '5', '5', '5', '5', '22', '22'], backend
+			'11', '11', '5', '5', '5', '5', '5', '22', '22', '32', '31'], backend
 	}
 }
