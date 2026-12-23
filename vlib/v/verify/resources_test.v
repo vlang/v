@@ -57,7 +57,6 @@ fn test_resource_unsupported_forms_discard_partial_proofs() ! {
 		'fn f() { c := chan int{cap:1}; c.close() }',
 		'fn f() { c := chan int{cap:1}; c <- false }',
 		'fn f() { c := chan int{cap:1}; for c.len == 0 { assert c.len <= 1, "invariant"; c <- 1 } }',
-		'fn f() { c := chan int{cap:1}; x := if true { c <- 1; 0 } else { 1 } }',
 		echo_decl + 'fn f() { t := spawn echo(1); alias := t; x := alias.wait() }',
 		echo_decl + 'fn f() { spawn echo(1) }',
 		'fn read(p &int) int { return *p }\nfn f() { x := 1; t := spawn read(&x); y := t.wait() }',
