@@ -8293,15 +8293,21 @@ fn (mut tc TypeChecker) check_unused_import_diagnostics() {
 	tc.cur_module = final_module
 }
 
-// node_uses_qualified_attribute reports whether the attributes of `id`, or of
+// node_uses_imported_attribute reports whether the attributes of `id`, or of
 // its struct fields or enum values, name a schema of `qualifier` or
 // `module_path`, as the dotted form `@[mod.Skip]` of a custom attribute does
-// (vlang/rfcs#35).
-fn (tc &TypeChecker) node_uses_qualified_attribute(id flat.NodeId, qualifier string, module_path string) bool {
-	if qualifier.len == 0 && module_path.len == 0 {
+// (vlang/rfcs#35), or one of the `selective_names`, as `@[Skip]` does after
+// `import mod { Skip }`.
+fn (tc &TypeChecker) node_uses_imported_attribute(id flat.NodeId, qualifier string, module_path string, selective_names []string) bool {
+	if qualifier.len == 0 && module_path.len == 0 && selective_names.len == 0 {
 		return false
 	}
-	if attribute_pieces_name_module(tc.declaration_attributes[int(id)], qualifier, module_path) {
+	pieces := tc.declaration_attributes[int(id)]
+	if attribute_pieces_name_module(pieces, qualifier, module_path) {
+		return true
+	}
+	if selective_names.len > 0 && pieces.len > 0
+		&& attribute_pieces_name_selective_import(pieces, tc.declaration_attribute_kinds[int(id)], selective_names) {
 		return true
 	}
 	node := tc.a.node(id)
@@ -8323,7 +8329,8 @@ fn (tc &TypeChecker) node_uses_qualified_attribute(id flat.NodeId, qualifier str
 		if child.kind == .field_decl {
 			meta = meta[1..]
 		}
-		if attribute_pieces_name_module(meta, qualifier, module_path) {
+		if attribute_pieces_name_module(meta, qualifier, module_path)
+			|| attribute_pieces_name_selective_import(meta, child.attribute_kinds_id(), selective_names) {
 			return true
 		}
 	}
@@ -8337,6 +8344,34 @@ fn attribute_pieces_name_module(pieces []string, qualifier string, module_path s
 		name := raw.all_before(':').trim_space()
 		idx := name.last_index('.') or { continue }
 		if name[..idx] == qualifier || name[..idx] == module_path {
+			return true
+		}
+	}
+	return false
+}
+
+// attribute_pieces_name_selective_import reports whether an attribute use names
+// one of `selective_names` without a module, as `@[Skip]` does. Call arguments
+// and quoted attributes (`@['Skip']`) name no schema. `kinds_id` is the spelling
+// id of the comma-separated piece kinds, or 0 when they are not known.
+fn attribute_pieces_name_selective_import(pieces []string, kinds_id u32, selective_names []string) bool {
+	if selective_names.len == 0 || pieces.len == 0 {
+		return false
+	}
+	kinds := if kinds_id != 0 {
+		flat.source_type_name(kinds_id).split(',').map(it.int())
+	} else {
+		[]int{}
+	}
+	mut i := 0
+	for i < pieces.len {
+		start := i
+		i = flat.attribute_use_end(kinds, i)
+		if start < kinds.len && kinds[start] & flat.attribute_kind_no_arg != 0 {
+			continue
+		}
+		base := pieces[start].all_before(':').trim_space()
+		if flat.attribute_schema_name_candidate(base) && base in selective_names {
 			return true
 		}
 	}
@@ -8630,9 +8665,10 @@ fn (tc &TypeChecker) import_is_used(import_id flat.NodeId, import_node flat.Node
 			|| (value_has_dot && type_text_contains_qualified_import(value_text, module_path))) {
 			return true
 		}
-		// A module-qualified attribute name (`@[mod.Skip]`) is a use of the
-		// module even though no selector expression names it (vlang/rfcs#35).
-		if tc.node_uses_qualified_attribute(flat.NodeId(idx), alias_text, module_path) {
+		// A module-qualified attribute name (`@[mod.Skip]`), or the bare name of a
+		// selectively imported schema (`@[Skip]`), is a use of the module even
+		// though no selector expression names it (vlang/rfcs#35).
+		if tc.node_uses_imported_attribute(flat.NodeId(idx), alias_text, module_path, selective_names) {
 			return true
 		}
 		for constraint_id in node.generic_constraint_ids() {
@@ -20177,7 +20213,16 @@ fn (tc &TypeChecker) attribute_unknown_hint(name string, module string) string {
 
 // attribute_use_schema resolves a schema in the scope where its name was written.
 fn (tc &TypeChecker) attribute_use_schema(name string, module string, file string) ?AttributeSchema {
-	resolved := flat.source_type_name(tc.resolve_imported_type_text_in_file(flat.source_type_id(name), file))
+	name_id := flat.source_type_id(name)
+	mut resolved_id := tc.resolve_imported_type_text_in_file(name_id, file)
+	if !flat.source_type_shape(resolved_id).has(.dotted) {
+		// A bare name can be brought into scope by a selective import
+		// (`import encoder { XML }`), which the file imports resolve too.
+		if selective_id := tc.resolve_selective_import_type_symbol_in_file_id(name_id, file) {
+			resolved_id = selective_id
+		}
+	}
+	resolved := flat.source_type_name(resolved_id)
 	short := resolved.all_after_last('.')
 	qualifier := if resolved.contains('.') { resolved.all_before_last('.') } else { '' }
 	for schema in tc.attribute_schemas[short] or { []AttributeSchema{} } {
