@@ -14,6 +14,10 @@ mut:
 struct OwnershipParameterProof {
 	type_id  u32
 	borrowed bool
+	// buffer_borrowed is true when the callee keeps no part of an array argument's
+	// buffer, even if it keeps storage that the elements refer to (see
+	// ownership_parameter_borrows_array_buffer).
+	buffer_borrowed bool
 }
 
 // ownership_prepare_temporaries records source-level proofs before lowering rewrites calls
@@ -44,9 +48,18 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 				summary.parameters << OwnershipParameterProof{}
 				continue
 			}
+			borrowed := tc.ownership_decl_parameter_does_not_escape(id, i, typ, 0)
+			mut buffer_borrowed := borrowed
+			clean := unalias_type(typ)
+			if !borrowed && clean is Array && tc.ownership_type_requires_destruction(clean.elem_type) {
+				tc.ownership.buffer_proof = true
+				buffer_borrowed = tc.ownership_decl_parameter_does_not_escape(id, i, typ, 0)
+				tc.ownership.buffer_proof = false
+			}
 			summary.parameters << OwnershipParameterProof{
-				type_id:  typ.source_type_id()
-				borrowed: tc.ownership_decl_parameter_does_not_escape(id, i, typ, 0)
+				type_id:         typ.source_type_id()
+				borrowed:        borrowed
+				buffer_borrowed: buffer_borrowed
 			}
 		}
 		tc.ownership.temporary_summaries[decl.idx] = summary
@@ -466,6 +479,11 @@ fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool 
 		|| tc.ownership_default_clone_missing_method(typ) != none {
 		return false
 	}
+	// A clone never shares the buffer of the value that it copies. Only the
+	// storage that pointers in the value refer to can stay shared.
+	if tc.ownership.buffer_proof {
+		return true
+	}
 	mut seen := map[u32]bool{}
 	return tc.ownership_copy_has_independent_storage(typ, mut seen)
 }
@@ -877,6 +895,20 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 // ownership_parameter_borrows_temporary proves that a call cannot retain the argument.
 // A specialization may supply a concrete type absent from the original signature.
 // Only an intact generic template can provide a missing proof after preparation.
+// ownership_parameter_borrows_array_buffer reports whether the function `name` keeps no
+// part of the buffer of its array parameter `index`. A temporary array of borrowed
+// elements (such as `f([a, b])`) owns only its buffer, so the caller can free the
+// buffer after the call even when the callee keeps clones of the elements that share
+// storage through pointers.
+pub fn (tc &TypeChecker) ownership_parameter_borrows_array_buffer(name string, index int, typ Type) bool {
+	if isnil(tc.ownership) || unalias_type(typ) !is Array { return false }
+	target := tc.visible_mutation_fn_decl(name, '') or { return false }
+	summary := tc.ownership.temporary_summaries[target.idx] or { return false }
+	if index < 0 || index >= summary.parameters.len { return false }
+	proof := summary.parameters[index]
+	return proof.type_id != 0 && proof.type_id == typ.source_type_id() && proof.buffer_borrowed
+}
+
 pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(name string, index int, typ Type, template flat.NodeId) bool {
 	if typ is String {
 		if index > 0 && name in ['strings.Builder.write_string', 'strings.Builder.write_string2'] {
@@ -904,7 +936,7 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 		if index >= 0 && index < summary.parameters.len {
 			proof := summary.parameters[index]
 			if proof.type_id != 0 && proof.type_id == typ.source_type_id() {
-				return proof.borrowed
+				return proof.borrowed || (tc.ownership.buffer_proof && proof.buffer_borrowed)
 			}
 		}
 	}
