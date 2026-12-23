@@ -94,6 +94,12 @@ fn test_driver_doc_detection_skips_all_option_values() {
 	assert limit.output.contains('invalid message limit: doc'), limit.output
 }
 
+// Avoid linking unrelated runtime components in the cache fixtures.
+fn cgen_cache_build_args() []string {
+	return driver_cli_module_cache_args(['-v', '-no-parallel', '-gc', 'none', '-d',
+		'no_segfault_handler', '-d', 'no_backtrace'])
+}
+
 fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	root := os.join_path(os.vtmp_dir(), 'v_driver_no_skip_unused_cache_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -109,9 +115,7 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	environment['VTMP'] = os.join_path(root, 'vtmp')
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 
-	// Keep the runtime small while testing which user functions survive code generation.
-	build_args := driver_cli_module_cache_args(['-v', '-no-parallel', '-gc', 'none', '-d',
-		'no_segfault_handler', '-d', 'no_backtrace'])
+	build_args := cgen_cache_build_args()
 	cold_output := os.join_path(root, 'cold')
 	cold := run_driver_with_environment(v_bin, [...build_args, '-o', cold_output, source], environment)
 	assert cold.exit_code == 0, cold.output
@@ -191,14 +195,13 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	mut system_environment := environment.clone()
 	system_environment['VTMP'] = os.join_path(root, 'system_vtmp')
 	system_environment['V3CACHE'] = os.join_path(root, 'system_cache')
+	build_args := cgen_cache_build_args()
 	for attempt, value in [41, 42] {
 		os.write_file(header, 'static inline int native_value(void) { return ${value}; }\n')!
-		system_args := driver_cli_module_cache_args(['-v', '-no-parallel', '-o',
-			os.join_path(root, 'system_${attempt}'), system_source])
+		system_args := [...build_args, '-o', os.join_path(root, 'system_${attempt}'), system_source]
 		system_build := spawn run_driver_with_environment(v_bin, system_args, system_environment)
 		output := os.join_path(root, 'user_${value}')
-		user := run_driver_with_environment(v_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
-			'-o', output, user_source]), environment)
+		user := run_driver_with_environment(v_bin, [...build_args, '-o', output, user_source], environment)
 		system := system_build.wait()
 		assert system.exit_code == 0, system.output
 		assert !system.output.contains(bypass), system.output
