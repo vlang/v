@@ -1378,7 +1378,9 @@ fn main() {
 	debug_build := spawn cmdexec.run(v_bin, ['-g', '-o', debug_output, debug_source])
 	wasm_c_output := os.join_path(root, 'hello_emscripten.c')
 	wasm_build := spawn cmdexec.run(v_bin, ['-os', 'wasm32_emscripten', '-o', wasm_c_output, source])
-	bits_compile := cmdexec.run(v_bin, ['-prod', '-o', bits_output, bits_source])
+	// Keep production optimization for mul_64 without linking unrelated runtime support.
+	bits_compile := cmdexec.run(v_bin, ['-prod', '-gc', 'none', '-d', 'no_segfault_handler', '-d',
+		'no_backtrace', '-o', bits_output, bits_source])
 	release_compile := release_build.wait()
 	debug_compile := debug_build.wait()
 	wasm_compile := wasm_build.wait()
