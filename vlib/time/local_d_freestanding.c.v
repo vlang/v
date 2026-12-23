@@ -1,7 +1,7 @@
 @[has_globals]
 module time
 
-$if (linux || (macos && amd64)) && !native && !i386 {
+$if (linux || (macos && amd64)) && !native {
 	const bare_min_epoch = i64(-9223372036854775807) - 1
 	const bare_max_epoch = i64(9223372036854775807)
 

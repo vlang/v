@@ -386,6 +386,64 @@ fn test_posix_target_literal_output_has_no_includes() {
 	}
 }
 
+fn test_empty_program_uses_minimal_output_like_a_literal() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('// empty program\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for an empty program')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		if target_os == 'windows' {
+			assert code.contains('int wmain(void) {'), code
+		} else {
+			assert code.contains('int main(void) {'), code
+		}
+		assert code.contains('return 0;'), code
+	}
+}
+
+fn test_empty_infinite_loop_uses_minimal_output() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('fn main() {\n\tfor {}\n}\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for an empty infinite loop')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		assert code.contains('for (;;) {'), code
+		assert !code.contains('return 0;'), code
+	}
+}
+
+fn test_discarded_literal_uses_minimal_output() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('fn main() {\n\t_ := 123\n}\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for a discarded literal')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		assert code.contains('return 0;'), code
+	}
+}
+
+fn test_output_ordered_with_an_infinite_loop_keeps_the_runtime() {
+	target := pref.target_from('linux', 'amd64') or { panic(err) }
+	if _ := literal_output_source_for_target('fn main() {\n\tprintln("before")\n\tfor {}\n}\n',
+		target, 'gcc') {
+		assert false, 'output before an infinite loop must keep the runtime'
+	}
+	if _ := literal_output_source_for_target('fn main() {\n\tfor {}\n\tprintln("after")\n}\n',
+		target, 'gcc') {
+		assert false, 'output after an infinite loop must keep the runtime'
+	}
+	if _ := literal_output_source_for_target('fn main() {\n\tfor {\n\t\tprintln("x")\n\t}\n}\n',
+		target, 'gcc') {
+		assert false, 'a loop with a body is not an empty infinite loop'
+	}
+}
+
 fn test_windows_literal_hello_has_no_headers_or_gc() {
 	code := windows_literal_output_source('fn main() { println("hello world") }') or {
 		panic('Windows ASCII hello must use minimal output')

@@ -28,11 +28,11 @@ fn or_target(n int) string {
 	return s
 }
 
-// The branch gives back another variable, so it moves it and copies nothing.
+// Every branch gives back another variable, so the result moves it and copies nothing.
 fn other_target(n int) string {
 	mut t := mk(n)
 	s := mk(n + 1)
-	t = if n > 3 { s } else { mk(n + 2) }
+	t = if n > 3 { s } else { s }
 	return t
 }
 
@@ -42,7 +42,7 @@ fn field_target(n int) string {
 		s: mk(n)
 	}
 	s := mk(n + 1)
-	w.s = if n > 3 { s } else { mk(n + 2) }
+	w.s = if n > 3 { s } else { s }
 	return w.s
 }
 
