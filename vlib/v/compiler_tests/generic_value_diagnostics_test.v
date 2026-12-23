@@ -24,9 +24,12 @@ fn test_generic_value_errors_are_reported_before_c_generation() ! {
 	]
 	for fixture in [program, methods.source] {
 		os.write_file(source, fixture)!
-		for flags in [['-check'], ['-no-parallel', '-check'], []string{}] {
-			result := os.exec([@VEXE, '-nocolor', '-message-limit', '100', ...flags, '-o',
-				os.join_path(dir, 'program'), source])
+		mut jobs := []thread os.Result{}
+		for i, flags in [['-check'], ['-no-parallel', '-check'], []string{}] {
+			jobs << spawn os.exec([@VEXE, '-nocolor', '-message-limit', '100', ...flags, '-o',
+				os.join_path(dir, 'program_${i}'), source])
+		}
+		for result in jobs.wait() {
 			assert result.exit_code == 1, result.output
 			assert !result.output.contains('C compilation error'), result.output
 			errors := result.output.split_into_lines().filter(it.contains(': error: ')).map(it.all_after('main.v:'))
