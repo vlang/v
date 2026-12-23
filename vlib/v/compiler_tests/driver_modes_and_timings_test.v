@@ -201,12 +201,6 @@ fn main() {
 	mut environment := driver_review_environment()
 	environment['CFLAGS'] = '-I "${include_dir}" -DV3_REVIEW_ENV=1'
 	environment['LDFLAGS'] = '-L "${lib_dir}" -lreview_env'
-	environment_compile := run_driver_review_process(v_bin, ['-nocache', '-cc', 'cc', '-o',
-		environment_output, environment_source], environment)
-	assert environment_compile.exit_code == 0, environment_compile.output
-	environment_run := cmdexec.run(environment_output, [])
-	assert environment_run.exit_code == 0, environment_run.output
-	assert environment_run.output == '73\n', environment_run.output
 
 	object_source := os.join_path(root, 'unit.v')
 	os.write_file(object_source, "module main
@@ -217,10 +211,19 @@ pub fn answer() int {
 }
 ")!
 	object_output := os.join_path(root, 'unit.o')
+
+	environment_job := spawn run_driver_review_process(v_bin, ['-nocache', '-cc', 'cc', '-o',
+		environment_output, environment_source], environment)
 	// Boehm GC is the default, and its runtime is not linked into a plain `cc`
 	// probe, so the object is built without a collector.
 	object_compile := run_driver_review_process(v_bin, ['-nocache', '-cc', 'cc', '-gc', 'none',
 		'-o', object_output, object_source], driver_review_environment())
+	environment_compile := environment_job.wait()
+	assert environment_compile.exit_code == 0, environment_compile.output
+	environment_run := cmdexec.run(environment_output, [])
+	assert environment_run.exit_code == 0, environment_run.output
+	assert environment_run.output == '73\n', environment_run.output
+
 	assert object_compile.exit_code == 0, object_compile.output
 	assert os.is_file(object_output)
 	probe_source := os.join_path(root, 'object_probe.c')
