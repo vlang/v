@@ -6,6 +6,10 @@ struct MatchArm {
 	node  flat.NodeId
 	guard string
 	body  []flat.NodeId
+	// A sum type arm binds the subject to its variant while the arm runs.
+	rebind_name  string
+	rebind_value Value
+	saved_value  Value
 }
 
 fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state State) !Value {
@@ -15,7 +19,18 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 	if g.in_contract || node.is_mut || node.children_count < 2 || node.children_count > 65 {
 		return g.failure(node, 'unsupported scalar match (requires at most 64 arms)')
 	}
+	subject_node := g.a.child_node(node, 0)
+	if subject_node.kind == .ident && subject_node.children_count == 0 {
+		if binding := state.bindings[subject_node.value] {
+			if binding.value.typ == .opaque {
+				return g.sum_type_match(node, subject_node.value, binding, wants_value, mut state)
+			}
+		}
+	}
 	subject := g.stored_value(g.expression(g.a.child(node, 0), mut state)!)
+	if subject.typ == .text {
+		return g.string_match(node, subject, wants_value, mut state)
+	}
 	if subject.typ != .boolean && !subject.typ.is_integer() {
 		return g.failure(node, 'match subject must be an integer or bool')
 	}
@@ -149,6 +164,18 @@ fn (mut g Generator) match_chain(node &flat.Node, arms []MatchArm, wants_value b
 
 fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) !Value {
 	outer_names := state.bindings.keys()
+	if arm.rebind_name != '' {
+		state.bindings[arm.rebind_name] = Binding{
+			value: arm.rebind_value
+		}
+	}
+	defer {
+		if arm.rebind_name != '' {
+			state.bindings[arm.rebind_name] = Binding{
+				value: arm.saved_value
+			}
+		}
+	}
 	mut value := Value{ typ: .void }
 	if wants_value {
 		value = g.value_statements(g.a.node(arm.node), arm.body, mut state)!
@@ -165,4 +192,148 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 		}
 	}
 	return value
+}
+
+// sum_type_match translates `match x { A { ... } B { ... } else { ... } }` for
+// an immutable local `x` of an unmodeled type, such as a sum type. Which arm
+// runs is unknown; V checks that the arms cover every variant. In an arm of
+// one type, V smart-casts `x` to that variant: a builtin scalar or string is a
+// fresh value of it, any other variant an unmodeled value of its type.
+fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Binding, wants_value bool, mut state State) !Value {
+	if binding.is_mut {
+		return g.failure(node, 'a match over a mutable unmodeled value is unsupported')
+	}
+	children := g.a.children_of(node)
+	selector := g.fresh_scalar('arm of ${g.source_text(node)}', .integer)
+	file, _ := g.node_source(node)
+	mut arms := []MatchArm{}
+	for i in 1 .. children.len {
+		branch := g.a.node(children[i])
+		if branch.kind != .match_branch {
+			return g.failure(branch, 'unsupported match arm')
+		}
+		parts := g.a.children_of(branch)
+		guard := '(= ${selector.term} (_ bv${i} ${g.word_bits}))'
+		if branch.value == 'else' {
+			if i != children.len - 1 {
+				return g.failure(branch, 'match else arm must be last')
+			}
+			arms << MatchArm{
+				node:  children[i]
+				guard: guard
+				body:  parts
+			}
+			continue
+		}
+		count := branch.value.int()
+		if count <= 0 || count > parts.len {
+			return g.failure(branch, 'unsupported match arm')
+		}
+		mut arm := MatchArm{
+			node:  children[i]
+			guard: guard
+			body:  parts[count..]
+		}
+		if count == 1 {
+			// `break` or `continue` would carry the arm's binding out of the
+			// arm with the loop state.
+			if parts[count..].any(g.contains_jump(it)) {
+				return g.failure(branch, 'break or continue in a smart-cast match arm is unsupported')
+			}
+			text := g.type_pattern_text(g.a.node(parts[0])) or {
+				return g.failure(branch, 'unsupported match type pattern')
+			}
+			variant := if text == 'string' {
+				g.fresh_text(name)
+			} else if text in builtin_type_names && text != 'rune' {
+				g.fresh_scalar(name, g.scalar(g.a.node(parts[0]), text)!)
+			} else {
+				Value{
+					typ:       .opaque
+					type_name: g.type_name_in(g.modules[file], text)
+					pointer:   is_pointer_type(text)
+					pointee:   scalar_pointee(text)
+				}
+			}
+			arm = MatchArm{
+				...arm
+				rebind_name:  name
+				rebind_value: variant
+				saved_value:  binding.value
+			}
+		}
+		arms << arm
+	}
+	if arms.len == 0 { return g.failure(node, 'match has no arms') }
+	return g.match_chain(node, arms, wants_value, mut state)
+}
+
+fn (g &Generator) contains_jump(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.break_stmt, .continue_stmt] { return true }
+	for child in g.a.children_of(node) {
+		if g.contains_jump(child) { return true }
+	}
+	return false
+}
+
+// type_pattern_text spells a match type pattern, as `int`, `Pt` or `json2.Null`.
+fn (g &Generator) type_pattern_text(node &flat.Node) ?string {
+	if node.kind == .ident && node.children_count == 0 && node.value_text() != '' {
+		return node.value_text()
+	}
+	if node.kind == .selector && node.children_count == 1 {
+		owner := g.a.child_node(node, 0)
+		if owner.kind == .ident && owner.children_count == 0 && owner.value_text() != '' {
+			return '${owner.value_text()}.${node.value_text()}'
+		}
+	}
+	return none
+}
+
+// string_match translates `match s { 'a', 'b' { ... } else { ... } }`. Each
+// pattern is a string literal, whose known length makes the comparison exact.
+fn (mut g Generator) string_match(node &flat.Node, subject Value, wants_value bool, mut state State) !Value {
+	children := g.a.children_of(node)
+	mut arms := []MatchArm{}
+	for i in 1 .. children.len {
+		branch := g.a.node(children[i])
+		if branch.kind != .match_branch {
+			return g.failure(branch, 'unsupported match arm')
+		}
+		parts := g.a.children_of(branch)
+		if branch.value == 'else' {
+			if i != children.len - 1 {
+				return g.failure(branch, 'match else arm must be last')
+			}
+			arms << MatchArm{
+				node:  children[i]
+				guard: 'true'
+				body:  parts
+			}
+			continue
+		}
+		count := branch.value.int()
+		if count <= 0 || count > parts.len || i == children.len - 1 {
+			return g.failure(branch, 'a string match requires a final else arm')
+		}
+		mut guard := 'false'
+		for pattern_id in parts[..count] {
+			pattern := g.a.node(pattern_id)
+			if pattern.kind != .string_literal {
+				return g.failure(pattern, 'string match patterns must be string literals')
+			}
+			literal := g.string_literal(pattern)!
+			equal := g.string_operation(pattern, .eq, subject, literal, mut state)!
+			guard = g.path_or(guard, equal.term)
+		}
+		arms << MatchArm{
+			node:  children[i]
+			guard: guard
+			body:  parts[count..]
+		}
+	}
+	if arms.len == 0 { return g.failure(node, 'match has no arms') }
+	return g.match_chain(node, arms, wants_value, mut state)
 }

@@ -581,7 +581,7 @@ fn test_recursive_local_call() {
 }
 
 fn test_strftime() {
-	assert '1980 July 11' == local_time_to_test.strftime('%Y %B %d')
+	assert '1980 July 11 21:23:42' == local_time_to_test.strftime('%Y %B %d %H:%M:%S')
 
 	assert '1980 July 11' == utc_time_to_test.strftime('%Y %B %d')
 }

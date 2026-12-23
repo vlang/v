@@ -1467,17 +1467,14 @@ fn (mut g Gen) gen_instr(val_id int) {
 						asm_imul_rax_rcx(mut g)
 					}
 					.sdiv {
-						asm_cqo(mut g)
-						asm_idiv_rcx(mut g)
+						g.gen_signed_division_overflow_guard(.sdiv)
 					}
 					.udiv {
 						asm_xor_rdx_rdx(mut g)
 						asm_div_rcx(mut g)
 					}
 					.srem {
-						asm_cqo(mut g)
-						asm_idiv_rcx(mut g)
-						asm_mov_rax_rdx(mut g)
+						g.gen_signed_division_overflow_guard(.srem)
 					}
 					.urem {
 						asm_xor_rdx_rdx(mut g)
@@ -1754,7 +1751,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 				asm_sub_rsp_imm8(mut g, 32)
 			}
 			asm_call_rel32(mut g)
-			sym_idx := g.elf.add_undefined('calloc')
+			sym_idx := g.elf.add_undefined(g.c_symbol('calloc'))
 			g.elf.add_text_reloc(u64(g.elf.text_data.len), sym_idx, 4, -4)
 			g.emit_u32(0)
 			if g.target_os == 'windows' {
@@ -2439,6 +2436,34 @@ fn (mut g Gen) gen_integer_shift(op ssa.OpCode, lhs_id int, rhs_id int, result_i
 	g.store_reg_to_val(0, result_id)
 }
 
+// gen_signed_division_overflow_guard emits `idiv rcx` with the one quotient
+// that does not fit in a signed 64-bit result guarded: min_i64 / -1 traps on
+// x86 (#DE), while V and the C backend wrap the quotient to min_i64 and give 0
+// for the remainder. The operands are in rax (dividend) and rcx (divisor).
+fn (mut g Gen) gen_signed_division_overflow_guard(op ssa.OpCode) {
+	asm_cmp_rcx_imm8(mut g, 0xff) // cmp rcx, -1
+	asm_jne_rel32(mut g)
+	jne_disp := g.elf.text_data.len
+	g.emit_u32(0)
+	if op == .srem {
+		asm_xor_eax_eax(mut g)
+	} else {
+		asm_neg_rax(mut g)
+	}
+	asm_jmp_rel32(mut g)
+	jmp_disp := g.elf.text_data.len
+	g.emit_u32(0)
+	normal := g.elf.text_data.len
+	g.write_u32(jne_disp, u32(normal - (jne_disp + 4)))
+	asm_cqo(mut g)
+	asm_idiv_rcx(mut g)
+	if op == .srem {
+		asm_mov_rax_rdx(mut g)
+	}
+	done := g.elf.text_data.len
+	g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
+}
+
 // Branch to a shared cold panic path before executing hardware division.
 fn (mut g Gen) emit_integer_zero_check(op ssa.OpCode, divisor ssa.ValueID) {
 	// Standalone SSA modules need not supply V's runtime.
@@ -2576,9 +2601,13 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 }
 
 // c_symbol resolves a callee name against the freestanding `@[export]`
-// shadow table: a libc-shaped name whose body the binary itself provides
-// emits its internal symbol instead of an undefined libc reference.
+// shadow table and the backend symbol remaps (arena or checked allocator): a
+// libc-shaped name whose body the binary itself provides emits its internal
+// symbol instead of an undefined libc reference.
 fn (g &Gen) c_symbol(name string) string {
+	if mapped := g.m.c_extern_symbols[name] {
+		return mapped
+	}
 	if mapped := g.m.export_c_names[name] {
 		return mapped
 	}
@@ -3251,7 +3280,7 @@ fn (mut g Gen) load_val_to_reg(reg int, val_id int) {
 		// Function pointer: load address of the function
 		name := if val.index >= 0 && val.index < g.m.funcs.len
 			&& g.m.funcs[val.index].is_c_extern {
-			val.name.trim_string_left('C.')
+			g.c_symbol(val.name.trim_string_left('C.'))
 		} else {
 			val.name
 		}

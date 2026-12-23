@@ -208,8 +208,13 @@ NB: the build flags are shared with the run command too:
     blocks and `@[direct_array_access]` functions, and enables checked manual memory
     management: with `-gc none`, allocations are tracked, so double frees, invalid frees and
     use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
-    and hardening builds. Note: this option overrides -no-bounds-checking . Pointer field
-    accesses are checked against the tracked allocation as well.
+    and hardening builds. Note: this option overrides -no-bounds-checking . With `-gc none`,
+    indexes are also validated against the tracked allocation. Pointer field accesses are
+    checked against the tracked allocation as well. The native backends also use
+    the checked allocator, but pointer access checks (`p[i]`, `*p`, `p.field`) are
+    still only enforced by the C backend. Native builds with a garbage collector,
+    -prealloc or -freestanding keep the index bounds checks only.
+    Explicit `C.malloc`/`C.free` calls keep using the C heap and are not tracked.
 
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
