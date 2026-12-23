@@ -444,6 +444,9 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 
 fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bool {
 	if typ != flat.source_type_string { return false }
+	if name in ['big.Integer.str', 'math.big.Integer.str'] {
+		return tc.ownership_fn_declared_in_big_integer(name)
+	}
 	// `[]string.join` copies its strings into a new allocation (or returns a
 	// literal). The call resolves to `[]string.join`, or to `array.join`.
 	if name in ['array.join', '[]string.join'] {
@@ -899,6 +902,7 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 	if typ is String && tc.ownership_independent_builtin_call(name, flat.source_type_string) {
 		return true
 	}
+	if tc.ownership_big_integer_method_borrows(name) { return true }
 	decl := if tc.valid_node_id(template) {
 		template
 	} else {
@@ -1050,6 +1054,39 @@ fn (tc &TypeChecker) ownership_param_value_has_nothing_to_free(typ Type) bool {
 		Struct, FnType { !tc.ownership_type_requires_destruction(typ) }
 		else { false }
 	}
+}
+
+// ownership_param_struct_operator_reads reports a struct operator, such as `p.n * k`, that
+// only reads each operand that comes from the parameter.
+fn (tc &TypeChecker) ownership_param_struct_operator_reads(id flat.NodeId, parameter string, param_type Type, depth int) bool {
+	node := tc.a.node(id)
+	if node.kind != .infix || node.children_count != 2 { return false }
+	op := match node.op {
+		.plus { '+' }
+		.minus { '-' }
+		.mul { '*' }
+		.div { '/' }
+		.mod { '%' }
+		else { return false }
+	}
+	// An alias can declare its own operator, so only a plain struct is resolved here.
+	left := tc.resolve_type(tc.a.child(node, 0))
+	if left !is Struct { return false }
+	for i in 0 .. 2 {
+		operand := tc.a.child(node, i)
+		if !tc.ownership_expr_mentions_name(operand, parameter) { continue }
+		if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
+			if typ.source_type_id() != left.source_type_id()
+				|| !tc.ownership_parameter_borrow('${left.name()}.${op}', i, typ, flat.empty_node, depth + 1) {
+				return false
+			}
+			continue
+		}
+		if !tc.ownership_param_does_not_escape(operand, parameter, param_type, depth) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_param_local_reference_reads reports `r := &parameter`, when the function only
@@ -1522,6 +1559,10 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		}
 		return true
 	}
+	// A struct operator is a call of its method, such as `p.n * k`.
+	if tc.ownership_param_struct_operator_reads(id, parameter, param_type, depth) {
+		return true
+	}
 	// A builtin comparison of strings only reads them, and its result is a bool.
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
 		&& node.children_count == 2 {
@@ -1682,7 +1723,7 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 // ownership_fresh_argument reports whether a temporary can own the argument's storage.
 // A dynamic function value can shadow a declaration with a fresh-return summary.
 pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
-	if tc.ownership_unwrapped_fresh_string(id) {
+	if tc.ownership_unwrapped_fresh_string(id) || tc.ownership_fresh_operator_result(id) {
 		return true
 	}
 	mut source := id
@@ -1792,6 +1833,49 @@ pub fn (tc &TypeChecker) ownership_call_array_literal_borrows_elements(id flat.N
 	return has_ident
 }
 
+fn (tc &TypeChecker) ownership_fn_declared_in_big_integer(name string) bool {
+	if tc.compiler_vroot == '' { return false }
+	declared_file := tc.fn_type_files[name] or { return false }
+	expected_file := os.join_path(tc.compiler_vroot, 'vlib', 'math', 'big', 'integer.v')
+	return os.real_path(declared_file) == os.real_path(expected_file)
+}
+
+// ownership_big_integer_method_borrows reports the operators of big.Integer and its str().
+// They write the digits of the result through `unsafe` code, so their bodies do not prove
+// that they only read the operands. The result is always a new digit array.
+fn (tc &TypeChecker) ownership_big_integer_method_borrows(name string) bool {
+	if !name.starts_with('big.Integer.') && !name.starts_with('math.big.Integer.') {
+		return false
+	}
+	return name.all_after_last('.') in ['+', '-', '*', '/', '%', '==', '<', 'str']
+		&& tc.ownership_fn_declared_in_big_integer(name)
+}
+
+// ownership_fresh_operator_result reports `a + b` with a struct operator that returns
+// storage that is independent of its operands.
+pub fn (tc &TypeChecker) ownership_fresh_operator_result(id flat.NodeId) bool {
+	if isnil(tc.ownership) || !tc.valid_node_id(id) { return false }
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind != .infix || node.children_count != 2 { return false }
+	op := match node.op {
+		.plus { '+' }
+		.minus { '-' }
+		.mul { '*' }
+		.div { '/' }
+		.mod { '%' }
+		else { return false }
+	}
+	// An alias can declare its own operator, so only a plain struct is resolved here.
+	left := tc.resolve_type(tc.a.child(node, 0))
+	if left !is Struct || !tc.ownership_type_requires_destruction(tc.resolve_type(id)) {
+		return false
+	}
+	name := '${left.name()}.${op}'
+	if tc.ownership_big_integer_method_borrows(name) { return true }
+	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	return tc.ownership.temporary_summaries[decl.idx].independent_result
+}
+
 // ownership_array_literal_element_is_read reports `m[k]` or `a[i]`, where `m` is a map or `a`
 // an array, read without `or`, a range or a gate.
 fn (tc &TypeChecker) ownership_array_literal_element_is_read(id flat.NodeId) bool {
@@ -1807,10 +1891,8 @@ fn (tc &TypeChecker) ownership_array_literal_element_is_read(id flat.NodeId) boo
 // ownership_lowered_string_is_fresh handles calls introduced after source checking,
 // such as the numeric conversion in println(i).
 pub fn (tc &TypeChecker) ownership_lowered_string_is_fresh(name string) bool {
-	if name in ['big.Integer.str', 'math.big.Integer.str'] && tc.compiler_vroot != '' {
-		declared_file := tc.fn_type_files[name] or { return false }
-		expected_file := os.join_path(tc.compiler_vroot, 'vlib', 'math', 'big', 'integer.v')
-		return os.real_path(declared_file) == os.real_path(expected_file)
+	if name in ['big.Integer.str', 'math.big.Integer.str'] {
+		return tc.ownership_fn_declared_in_big_integer(name)
 	}
 	normalized := name.replace('__', '.')
 	// `[]string.str` and `v_map_str` (the C helper behind the str() of a map)
