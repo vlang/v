@@ -19550,6 +19550,11 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 			&& tc.ownership_fn_declared_in_builtin('[]string.join') {
 			return true
 		}
+		// `[]u8.bytestr` copies the bytes into a new buffer, which `tos` wraps.
+		if name in ['array.bytestr', '[]u8.bytestr']
+			&& tc.ownership_fn_declared_in_builtin('[]u8.bytestr') {
+			return true
+		}
 	}
 	if tc.ownership_sum_value_creates_owner(id, tc.resolve_type(id)) {
 		return true
