@@ -240,20 +240,6 @@ int main(void) {
 	cross_c_output := os.join_path(root, 'cross_target.c')
 	os.write_file(cross_c_source, 'fn main() { println(42) }\n')!
 	cross_target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
-	cross_c_compile := run_driver_review_process(v_bin, ['-nocache', '-os', cross_target_os, '-o',
-		cross_c_output, cross_c_source], driver_review_environment())
-	assert cross_c_compile.exit_code == 0, cross_c_compile.output
-	assert os.is_file(cross_c_output)
-	// A cross build still emits a complete program; the entry point is the target's
-	// own (Windows programs are generated with the wide `wmain`).
-	cross_c_text := os.read_file(cross_c_output)!
-	cross_entry_point := if cross_target_os == 'windows' {
-		'int wmain(int argc, wchar_t** argv)'
-	} else {
-		'int main(int argc, char** argv)'
-	}
-	assert cross_c_text.contains(cross_entry_point), cross_entry_point
-
 	first_root := os.join_path(root, 'modules_first')
 	second_root := os.join_path(root, 'modules_second')
 	os.mkdir_all(os.join_path(first_root, 'chosen'))!
@@ -280,14 +266,6 @@ fn main() {
 }
 ')!
 	path_output := os.join_path(root, 'path_order')
-	path_compile := run_driver_review_process(v_bin, ['-nocache', '-path',
-		'${second_root}|${first_root}|@vlib', '-o', path_output, path_source],
-		driver_review_environment())
-	assert path_compile.exit_code == 0, path_compile.output
-	path_run := cmdexec.run(path_output, [])
-	assert path_run.exit_code == 0, path_run.output
-	assert path_run.output == '82\n', path_run.output
-
 	printfn_source := os.join_path(root, 'printfn.v')
 	os.write_file(printfn_source, 'module main
 
@@ -304,17 +282,45 @@ fn main() {
 }
 ')!
 	printfn_output := os.join_path(root, 'printfn.c')
-	printfn_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
+	main_printfn_output := os.join_path(root, 'printfn_main.c')
+
+	// These uncached builds write separate outputs. Join them before checking results.
+	cross_c_job := spawn run_driver_review_process(v_bin, ['-nocache', '-os', cross_target_os,
+		'-o', cross_c_output, cross_c_source], driver_review_environment())
+	printfn_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
 		'main__selected', '-o', printfn_output, printfn_source], driver_review_environment())
+	main_printfn_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
+		'main__main', '-o', main_printfn_output, printfn_source], driver_review_environment())
+	path_compile := run_driver_review_process(v_bin, ['-nocache', '-path',
+		'${second_root}|${first_root}|@vlib', '-o', path_output, path_source],
+		driver_review_environment())
+	cross_c_compile := cross_c_job.wait()
+	printfn_compile := printfn_job.wait()
+	main_printfn_compile := main_printfn_job.wait()
+
+	assert cross_c_compile.exit_code == 0, cross_c_compile.output
+	assert os.is_file(cross_c_output)
+	// A cross build still emits a complete program; the entry point is the target's
+	// own (Windows programs are generated with the wide `wmain`).
+	cross_c_text := os.read_file(cross_c_output)!
+	cross_entry_point := if cross_target_os == 'windows' {
+		'int wmain(int argc, wchar_t** argv)'
+	} else {
+		'int main(int argc, char** argv)'
+	}
+	assert cross_c_text.contains(cross_entry_point), cross_entry_point
+
+	assert path_compile.exit_code == 0, path_compile.output
+	path_run := cmdexec.run(path_output, [])
+	assert path_run.exit_code == 0, path_run.output
+	assert path_run.output == '82\n', path_run.output
+
 	assert printfn_compile.exit_code == 0, printfn_compile.output
 	assert printfn_compile.output.contains('selected('), printfn_compile.output
 	assert !printfn_compile.output.contains('ignored('), printfn_compile.output
 	generated_c := os.read_file(printfn_output)!
 	assert generated_c.contains('selected(')
 	assert generated_c.contains('ignored(')
-	main_printfn_output := os.join_path(root, 'printfn_main.c')
-	main_printfn_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
-		'main__main', '-o', main_printfn_output, printfn_source], driver_review_environment())
 	assert main_printfn_compile.exit_code == 0, main_printfn_compile.output
 	host_entry_point := $if windows {
 		'int wmain(int argc, wchar_t** argv)'
