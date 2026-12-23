@@ -124,6 +124,21 @@ fn sorted_default_fixture_vars(code string, call_suffix string) []string {
 	return vars
 }
 
+struct SortedDefaultBuild {
+	program   string
+	compiled  os.Result
+	generated os.Result
+}
+
+fn build_sorted_default_fixture(root string, source string, flags []string) SortedDefaultBuild {
+	tag := flags.join('_').replace('-', '')
+	program := os.join_path(root, 'main_${tag}')
+	args := [@VEXE, '-nocache', '-gc', 'none', ...flags, '-o']
+	compiled := os.exec([...args, program, source])
+	generated := os.exec([...args, '${program}.c', source])
+	return SortedDefaultBuild{program, compiled, generated}
+}
+
 fn test_ownership_borrowed_call_receivers_are_not_dropped_and_fresh_results_are() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_sorted_default_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -134,19 +149,20 @@ fn test_ownership_borrowed_call_receivers_are_not_dropped_and_fresh_results_are(
 	os.write_file(os.join_path(root, 'defaults', 'defaults.v'), sorted_default_fixture_defaults) or {
 		panic(err)
 	}
-	for flags in [['-ownership'], ['-ownership', '-no-parallel'], ['-autofree'],
-		['-ownership', '-autofree']] {
-		tag := flags.join('_').replace('-', '')
-		program := os.join_path(root, 'main_${tag}')
-		compiled := os.exec([@VEXE, '-nocache', '-gc', 'none', ...flags, '-o', program, source])
-		assert compiled.exit_code == 0, '${flags}: ${compiled.output}'
-		run := os.exec([program])
+	modes := [['-ownership'], ['-ownership', '-no-parallel'], ['-autofree'],
+		['-ownership', '-autofree']]
+	mut jobs := []thread SortedDefaultBuild{}
+	for flags in modes {
+		jobs << spawn build_sorted_default_fixture(root, source, flags)
+	}
+	for i, build in jobs.wait() {
+		flags := modes[i]
+		assert build.compiled.exit_code == 0, '${flags}: ${build.compiled.output}'
+		run := os.exec([build.program])
 		assert run.exit_code == 0, '${flags}: ${run.output}'
 		assert run.output.trim_space() == 'ok', '${flags}: ${run.output}'
-		c_file := os.join_path(root, 'main_${tag}.c')
-		generated := os.exec([@VEXE, '-nocache', '-gc', 'none', ...flags, '-o', c_file, source])
-		assert generated.exit_code == 0, '${flags}: ${generated.output}'
-		code := os.read_file(c_file)!
+		assert build.generated.exit_code == 0, '${flags}: ${build.generated.output}'
+		code := os.read_file('${build.program}.c')!
 		compact := code.replace('\t', '').replace(' ', '').replace('\n', '')
 		mut borrowed := sorted_default_fixture_vars(code, 'global_source();')
 		borrowed << sorted_default_fixture_vars(code, 'defaults__source();')

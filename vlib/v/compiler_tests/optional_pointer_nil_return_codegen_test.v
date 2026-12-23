@@ -89,13 +89,13 @@ fn main() {
 	assert !compile.output.contains('C compilation failed'), compile.output
 
 	c_code := os.read_file(bin + '.c') or { panic(err) }
-	assert c_code.contains('return (__v_option_main__Tptr){.ok = true, .value = V_NULL};'), c_code
-	assert c_code.contains('__v_option_main__Tptr _t')
-		&& c_code.contains('= (__v_option_main__Tptr){.ok = true, .value =')
+	assert c_code.contains('return (__Vo_main__Tptr){.ok = true, .value = V_NULL};'), c_code
+	assert c_code.contains('__Vo_main__Tptr _t')
+		&& c_code.contains('= (__Vo_main__Tptr){.ok = true, .value =')
 		&& c_code.contains('V_NULL};'), c_code
 
-	assert c_code.contains('return (__v_option_main__Tptr){.ok = false};'), c_code
-	assert c_code.contains('return (__v_result_main__Tptr){.ok = false, .err = (IError)'), c_code
+	assert c_code.contains('return (__Vo_main__Tptr){.ok = false};'), c_code
+	assert c_code.contains('return (__Vr_main__Tptr){.ok = false, .err = (IError)'), c_code
 
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output

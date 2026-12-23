@@ -76,22 +76,17 @@ fn test_c_compiler_output_name_uses_target_postfix() {
 }
 
 fn scan_implicit_import_source(name string, source string) ImplicitImportScan {
-	path := os.join_path(os.temp_dir(), 'v_implicit_import_${name}_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
-	a := p.parse_file(path)
+	a := p.parse_text('v_implicit_import_${name}.v', source)
 	mut scan := ImplicitImportScan{}
 	scan_implicit_imports(a, a.nodes.len, mut scan)
 	return scan
 }
 
 fn test_continued_implicit_scan_reads_its_seeded_imports() {
-	path := os.join_path(os.temp_dir(), 'v_implicit_import_continue_${os.getpid()}.v')
-	os.write_file(path, '
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_text('v_implicit_import_continue.v', '
 fn run(f fn () int) int {
 	return f()
 }
@@ -101,13 +96,7 @@ fn use(x int) int {
 		return x
 	})
 }
-') or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
-	prefs := pref.new_preferences()
-	mut p := parser.Parser.new(prefs)
-	mut a := p.parse_file(path)
+')
 	mut scan := seed_implicit_imports(mut a, false, false)
 	assert scan.needs_closure && scan.has_closure
 	seeded := a.nodes.len
@@ -350,17 +339,12 @@ fn use(flag bool, text string, items map[string]Item) int {
 // scan_implicit_import_source_after_builtin scans `source` as the code of a user
 // that follows `builtin_file`, a source of builtin.
 fn scan_implicit_import_source_after_builtin(name string, builtin_file string, source string) ImplicitImportScan {
-	path := os.join_path(os.temp_dir(), 'v_implicit_import_${name}_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
 	p.parse_file(os.join_path(@VEXEROOT, 'vlib', 'builtin', builtin_file))
 	mut a := p.a
 	a.user_code_start = a.nodes.len
-	p.parse_file(path)
+	p.parse_text('v_implicit_import_${name}.v', source)
 	mut scan := ImplicitImportScan{}
 	scan_implicit_imports(a, a.nodes.len, mut scan)
 	return scan

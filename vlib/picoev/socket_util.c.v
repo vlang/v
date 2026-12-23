@@ -100,9 +100,8 @@ fn fatal_socket_error(fd int) bool {
 
 // listen creates a listening tcp socket and returns its file descriptor.
 fn listen(config Config) !int {
-	// not using the `net` modules sockets, because not all socket options are defined
-	fd := C.socket(i32(config.family), i32(net.SocketType.tcp), 0)
-	if fd == -1 {
+	// not using `net.TcpSocket`, because not all socket options are defined
+	fd := net.new_socket_handle(config.family, .tcp, 0) or {
 		return error('Failed to create socket')
 	}
 	trace_fd('listen: ${fd}')

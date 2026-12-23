@@ -51,6 +51,9 @@ fn (mut t Transformer) lower_autofree_temporary_projection(id NodeId) ?NodeId {
 // while a later operand is being evaluated. The normal path disables the defer.
 fn (mut t Transformer) materialize_autofree_temporary(value NodeId, typ u32, mut drops []NodeId) NodeId {
 	owner := t.materialize_autofree_call_arg(value, typ, mut drops)
+	// A `defer` body cannot contain another `defer`: it would run outside the scope of the
+	// temporary. An early exit from an operand there leaks the temporary instead.
+	if t.in_defer_body { return owner }
 	live := t.new_temp('autofree_live')
 	t.pending_stmts << t.make_decl_assign_typed(live, t.make_bool_literal(true), flat.source_type_bool)
 	drop := t.make_call_stmt('drop_owned', [owner])
@@ -89,4 +92,50 @@ fn (mut t Transformer) lower_autofree_projection_comparison(id NodeId, node Node
 	rhs := t.materialize_autofree_projection_borrow(right, mut drops) or { t.transform_expr(right) }
 	comparison := t.copy_node_with_children(node, [lhs, rhs])
 	return t.finish_autofree_call_args(t.transform_expr(comparison), t.node_type(id), drops)
+}
+
+// lower_autofree_struct_operator frees the temporary operands of a struct operator, such as
+// `a * b` in `a * b + c`. The operator must be proven to only read both operands.
+fn (mut t Transformer) lower_autofree_struct_operator(id NodeId, node Node) ?NodeId {
+	if t.cur_fn_manualfree || t.in_spawn_expr || node.children_count != 2 { return none }
+	left, right := t.operands(node)
+	// A failed assert prints both operands, so they must stay valid after the comparison.
+	if t.assert_watch.active && t.assert_watch.ids == [int(left), int(right)]! { return none }
+	typ := t.tc.resolve_type(left)
+	if typ !is types.Struct || !t.tc.ownership_type_requires_destruction(typ)
+		|| t.tc.resolve_type(right).source_type_id() != typ.source_type_id() {
+		return none
+	}
+	free_left := t.autofree_struct_operand_is_fresh(left)
+	free_right := t.autofree_struct_operand_is_fresh(right)
+	if !free_left && !free_right { return none }
+	info := t.struct_operator_call_info_for_operand(typ.source_type_id(), node.op, false) or { return none }
+	params := t.tc.fn_param_types[info.name] or { return none }
+	if params.len != 2 { return none }
+	for i, param in params {
+		if param.source_type_id() != typ.source_type_id()
+			|| !t.tc.ownership_parameter_borrows_temporary(info.name, i, param, flat.empty_node) {
+			return none
+		}
+	}
+	mut drops := []NodeId{}
+	mut lhs := t.transform_expr(left)
+	if free_left {
+		lhs = t.materialize_autofree_temporary(lhs, typ.source_type_id(), mut drops)
+	} else if free_right {
+		// The left operand is evaluated first.
+		lhs = t.snapshot_transformed_expr_for_reuse(lhs, typ.source_type_id(), 'autofree_op_left')
+	}
+	mut rhs := t.transform_expr(right)
+	if free_right {
+		rhs = t.materialize_autofree_temporary(rhs, typ.source_type_id(), mut drops)
+	}
+	operation := t.copy_node_with_children(node, [lhs, rhs])
+	return t.finish_autofree_call_args(t.transform_expr(operation), t.node_type(id), drops)
+}
+
+fn (mut t Transformer) autofree_struct_operand_is_fresh(id NodeId) bool {
+	return t.tc.ownership_fresh_operator_result(id)
+		|| (t.node_value(t.unwrap_parens(id)).kind == .call
+			&& t.tc.ownership_temporary_call_is_fresh(id, t.autofree_generic_return_spec(id, false)))
 }

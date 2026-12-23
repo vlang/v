@@ -63,12 +63,20 @@ fn test_for_in_map_call_container_is_evaluated_once() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, map_call_container_fixture) or { panic(err) }
-	for flags in [[]string{}, ['-ownership'], ['-autofree']] {
+	modes := [[]string{}, ['-ownership'], ['-autofree']]
+	mut jobs := []thread os.Result{}
+	mut programs := []string{}
+	for flags in modes {
 		tag := if flags.len == 0 { 'default' } else { flags.join('_').replace('-', '') }
 		program := os.join_path(root, 'main_${tag}')
-		compiled := os.exec([@VEXE, '-nocache', ...flags, '-o', program, source])
+		programs << program
+		jobs << spawn os.exec([@VEXE, '-nocache', ...flags, '-o', program, source])
+	}
+	results := jobs.wait()
+	for i, compiled in results {
+		flags := modes[i]
 		assert compiled.exit_code == 0, '${flags}: ${compiled.output}'
-		run := os.exec([program])
+		run := os.exec([programs[i]])
 		assert run.exit_code == 0, '${flags}: ${run.output}'
 		assert run.output.trim_space() == 'ok', '${flags}: ${run.output}'
 	}
