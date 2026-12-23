@@ -58,6 +58,12 @@ recursively.
 `v -stats test folder` - same, but will also produce timing reports
 about how fast each test_ function in each _test.v file ran.
 
+`v test --changed folder` - same, but only the test files whose dependency cone,
+or the test file itself, intersects the files changed since `HEAD`; use
+`--changed=base` to compare against another Git ref. The changed set covers the
+committed range, the index, the working tree and untracked files. A test file
+whose cone cannot be computed is kept, never silently skipped.
+
 Each run has its own session folder, `tsession_*` in `VTMP`, and the tests get it as their `VTMP`.
 This applies to `v file_test.v` too. The folder is removed after the run, except that a failed
 `v test` keeps the files that its tests left there, without executables, objects and libraries.

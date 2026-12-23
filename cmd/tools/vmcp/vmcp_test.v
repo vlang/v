@@ -2787,6 +2787,28 @@ fn test_affected_tracks_deleted_modules_by_exact_directory() {
 	assert bad.contains('Could not determine changes'), bad
 }
 
+// `changed` narrows a `v_test_run` to the tests a Git change can reach, the
+// same selection `v_affected` reports. two_test.v asserts false, so a run that
+// does not select it exits 0, while one that runs it exits 1.
+fn test_test_run_changed_runs_only_affected_tests() {
+	root := git_affected_root('test_changed')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	dir := os.join_path(root, 'changed')
+	os.mkdir_all(dir)!
+	one := os.join_path(dir, 'one_test.v')
+	os.write_file(one, 'module changed\n\nfn test_one() {\n\tassert true\n}\n')!
+	os.write_file(os.join_path(dir, 'two_test.v'),
+		'module changed\n\nfn test_two() {\n\tassert false\n}\n')!
+	git_commit_all(root)
+	os.write_file(one, 'module changed\n\nfn test_one() {\n\tassert true\n}\n// modified\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_test_run', '{"path": "changed", "changed": ""}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
+}
+
 // verify_spec returns the catalogue entry for `v_verify`.
 fn verify_spec() ToolSpec {
 	for spec in tool_specs() {
