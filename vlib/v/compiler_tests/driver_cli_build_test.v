@@ -95,8 +95,8 @@ fn test_driver_doc_detection_skips_all_option_values() {
 }
 
 // Avoid linking unrelated runtime components in the cache fixtures.
-fn cgen_cache_build_args() []string {
-	return driver_cli_module_cache_args(['-v', '-no-parallel', '-gc', 'none', '-d',
+fn cgen_cache_build_args(verbosity string) []string {
+	return driver_cli_module_cache_args([verbosity, '-no-parallel', '-gc', 'none', '-d',
 		'no_segfault_handler', '-d', 'no_backtrace'])
 }
 
@@ -115,7 +115,7 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	environment['VTMP'] = os.join_path(root, 'vtmp')
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 
-	build_args := cgen_cache_build_args()
+	build_args := cgen_cache_build_args('-v')
 	cold_output := os.join_path(root, 'cold')
 	cold := run_driver_with_environment(v_bin, [...build_args, '-o', cold_output, source], environment)
 	assert cold.exit_code == 0, cold.output
@@ -195,7 +195,7 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	mut system_environment := environment.clone()
 	system_environment['VTMP'] = os.join_path(root, 'system_vtmp')
 	system_environment['V3CACHE'] = os.join_path(root, 'system_cache')
-	build_args := cgen_cache_build_args()
+	build_args := cgen_cache_build_args('-v')
 	for attempt, value in [41, 42] {
 		os.write_file(header, 'static inline int native_value(void) { return ${value}; }\n')!
 		system_args := [...build_args, '-o', os.join_path(root, 'system_${attempt}'), system_source]
@@ -899,13 +899,14 @@ fn main() {
 ')!
 	mut environment := os.environ()
 	environment['V3CACHE'] = os.join_path(root, 'cache')
+	build_args := cgen_cache_build_args('-silent')
 	first_output := os.join_path(root, 'first')
-	first := run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-cc', 'cc', '-skip-running',
-		'-o', first_output, first_source], environment)
+	first := run_driver_with_environment(v_bin, [...build_args, '-skip-running', '-o', first_output,
+		first_source], environment)
 	assert first.exit_code == 0, first.output
 	second_output := os.join_path(root, 'second')
-	second := run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-cc', 'cc',
-		'-skip-running', '-o', second_output, second_source], environment)
+	second := run_driver_with_environment(v_bin, [...build_args, '-skip-running', '-o', second_output,
+		second_source], environment)
 	assert second.exit_code == 0, second.output
 	run := cmdexec.run(second_output, [])
 	assert run.exit_code == 0, run.output
