@@ -38,7 +38,9 @@ struct Function {
 	name            string
 	file            string
 	parameters      []Parameter
-	result_type     Scalar
+	// Two parameters, one of them `mut`, can name the same memory.
+	aliased     bool
+	result_type Scalar
 	// Element type and fixed length of a string or scalar array result.
 	result_element Scalar
 	result_fixed   int = -1
@@ -103,8 +105,12 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 					ignored_receiver = child.value
 					continue
 				}
-				if body.len > 0 || requires.len + ensures.len + return_bindings.len > 0
-					|| child.op !in [.none, .dot] || child.children_count != 0 {
+				// The captures of a function literal come before its parameters.
+				if (body.len > 0 && node.kind != .fn_literal)
+					|| requires.len + ensures.len + return_bindings.len > 0 || child.op !in [
+					.none,
+					.dot,
+				] || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
 				}
 				if child.value != '_' && child.value in names {
@@ -217,15 +223,20 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 			}
 		}
 	}
+	mut aliased := false
 	if parameters.any(it.is_mut) {
 		// Two `mut` parameters, or a `mut` and a `&` parameter, can name
-		// overlapping caller memory, so updates through one would be invisible
-		// in the other. An immutable array parameter can share a `mut` array's
-		// buffer.
+		// overlapping caller memory, so an update through one can change the
+		// other. An immutable array parameter can share a `mut` array's buffer.
+		// Every write then changes all memory of the caller. An invariant could
+		// be broken through the other name, which no check would see.
 		for i, first in parameters {
 			for second in parameters[i + 1..] {
 				if (first.is_mut || second.is_mut) && g.parameters_may_alias(first, second) {
-					return g.failure(node, 'a mut parameter beside another mut or reference parameter can alias it')
+					if g.holds_invariant(first) || g.holds_invariant(second) {
+						return g.failure(node, 'a mut parameter beside another mut or reference parameter can alias a struct with an invariant')
+					}
+					aliased = true
 				}
 			}
 		}
@@ -327,6 +338,7 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 		node:             id
 		name:             node.value
 		parameters:       parameters
+		aliased:          aliased
 		result_type:      result_type
 		requires:         requires
 		ensures:          ensures
@@ -437,9 +449,12 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.escaped_headers = map[string]bool{}
 	g.escaped_terms = map[string]bool{}
 	g.shares_locals = false
+	g.aliases_memory = false
 	g.err_scopes = []ErrScope{}
 	g.array_ranges = map[string]ArrayRange{}
 	g.snapshots = map[string]Value{}
+	g.read_scope = ''
+	g.it_scope = ''
 	g.snapshot_roots = map[string]bool{}
 	g.memory_epoch++
 	mut dependencies := []string{}
@@ -464,6 +479,15 @@ fn (mut g Generator) check_body(function Function) ! {
 	}
 	g.entry_bindings = state.bindings.clone()
 	g.shares_locals = g.parameters_share_memory(function, state)
+	if function.aliased {
+		g.shares_locals = true
+		g.aliases_memory = true
+		for parameter in function.parameters {
+			if parameter.is_mut || parameter.typ == .array {
+				g.escape_local(parameter.name, state)
+			}
+		}
+	}
 	for clause_id in function.requires {
 		condition := g.contract_condition(clause_id, mut state, false)!
 		state.path = g.path_and(state.path, condition.term)
@@ -509,6 +533,7 @@ fn (mut g Generator) contract_condition(clause_id flat.NodeId, mut state State, 
 }
 
 fn (mut g Generator) check_return(return_node &flat.Node, value Value, state State) ! {
+	if g.in_literal { return }
 	if g.inline_exit.active {
 		g.capture_inline_exit(state.path, value)
 		return
@@ -689,9 +714,8 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, worker bool, mut outputs []Value) !Value {
-	// The callee can write unmodeled memory, and an expanded body reuses
-	// names of the caller.
-	g.memory_write()
+	// The callee can write unmodeled memory, once the arguments were read, and an
+	// expanded body reuses names of the caller.
 	defer {
 		g.memory_write()
 	}
@@ -760,6 +784,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				return Value{
 					typ: .void
 				}
+			}
+			if !named && !worker && callee.children_count == 1 {
+				return g.abstract_method_call(node, callee, callee.value, false, false, mut state)
 			}
 			return g.failure(node, 'unresolved method')
 		}
@@ -1005,6 +1032,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	// The callee's body and contract name its own parameters, which can
 	// spell the same paths as the caller's arguments.
 	g.memory_epoch++
+	saved_read_scope := g.read_scope
+	g.next_symbol++
+	g.read_scope = g.next_symbol.str()
+	defer { g.read_scope = saved_read_scope }
 	mut contract := State{ bindings: argument_bindings, path: state.path }
 	expand := !mut_call && (callee.kind in [.selector, .index]
 		|| function.parameters.any(it.typ == .reference || it.record_name in g.interfaces)
@@ -1121,7 +1152,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			type_name:    function.result_type_name
 		}, true, mut contract)
 		// A defer could change the buffer after the return guard.
-		if result.typ == .array && function.body.len > 0 && !function.body.any(g.a.node(it).kind == .defer_stmt) {
+		if result.typ == .array && function.body.len > 0 && !function.body.any(g.contains_defer(it)) {
 			g.register_array_range(g.a.node(function.node), result)
 		}
 		contract.bindings['result'] = Binding{ value: result }
@@ -1141,6 +1172,15 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			type_name: function.result_type.name()
 		}
 		contract.bindings['result'] = Binding{ value: result }
+	}
+	// The callee proves its postconditions for what its arrays and strings hold
+	// at the return, which it can have written.
+	if function.ensures.len > 0 && g.callee_writes_shared(target) {
+		for name, binding in contract.bindings {
+			if !binding.is_mut && name != 'result' {
+				contract.bindings[name] = Binding{ value: g.rewritten_buffers(binding.value) }
+			}
+		}
 	}
 	// Other callees must be proved independently. For a self-call these
 	// are induction hypotheses for the strictly smaller argument.
@@ -1176,6 +1216,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			updated := state.bindings[name].value
 			if updated.typ == .record { g.record_invariant(node, updated, mut state, true)! }
 		}
+	}
+	if mut_targets.len > 0 {
+		g.share_targets(node, target, true, mut_targets, argument_ids.len > 1, state)!
 	}
 	if g.callee_writes_shared(target) {
 		g.call_effects(node, argument_ids, mut state)!
@@ -1283,7 +1326,8 @@ fn (mut g Generator) havoc_value(name string, value Value, mut state State) Valu
 	return match value.typ {
 		.record { g.symbolic_record(value.record_name, '${name} after call') }
 		.array, .text { g.loop_sequence('${name} after call', value, true, mut state) }
-		.opaque { value }
+		// Unseen code cannot change which local a reference names.
+		.opaque, .reference { value }
 		else { g.fresh_scalar('${name} after call', value.typ) }
 	}
 }
@@ -1582,6 +1626,31 @@ fn (g &Generator) checked_type(module_name string, typ string, invariants bool) 
 // function value can be any function or closure of the caller's, so it can
 // write any memory the caller exposed, like an opaque argument.
 fn (mut g Generator) function_value_call(node &flat.Node, callee Value, restricted bool, mut state State) !Value {
+	if callee.fn_type == '' && !restricted && callee.typ == .opaque && !g.in_contract
+		&& !g.declares_checked_types() {
+		// Any function: its result has the kind that the use of the call needs.
+		arguments := g.a.children_of(node)[1..]
+		active := arguments.len > 1 && arguments.any(g.can_change(it))
+		mut marks := [g.order_mark(active, state)]
+		for argument in arguments {
+			if active { restart_operand(marks, mut state) }
+			g.hand_over(argument, mut state)!
+			if active { marks << g.order_mark(true, state) }
+		}
+		if active {
+			g.join_operands(marks, mut state)
+			g.check_operand_order(arguments, marks, state)!
+		}
+		g.unseen_effect(node, true, mut state)!
+		return Value{
+			typ:     .opaque
+			present: if g.outcome_call == int(g.a.child(node, 0)) {
+				g.fresh_scalar('the call succeeded', .boolean).term
+			} else {
+				''
+			}
+		}
+	}
 	if callee.fn_type == '' || restricted {
 		return g.failure(node, 'calls through local bindings are unsupported')
 	}
@@ -1720,6 +1789,26 @@ fn (g &Generator) has_element_address_argument(function Function, argument_ids [
 		argument := g.a.node(argument_ids[index])
 		if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1
 			&& g.a.child_node(argument, 0).kind !in [.ident, .struct_init] {
+			return true
+		}
+	}
+	return false
+}
+
+// holds_invariant reports whether a parameter names a struct with an `invariant`,
+// or an interface value that can point to one.
+fn (g &Generator) holds_invariant(parameter Parameter) bool {
+	if parameter.record_name == '' { return false }
+	if parameter.record_name in g.interfaces {
+		return g.declares_checked_types()
+	}
+	return g.record_holds_invariant(parameter.record_name, 0)
+}
+
+fn (g &Generator) record_holds_invariant(record string, depth int) bool {
+	if depth > 8 || g.has_invariant(record) { return true }
+	for _, field in g.structs[record] {
+		if field.typ == .record && g.record_holds_invariant(field.record_name, depth + 1) {
 			return true
 		}
 	}

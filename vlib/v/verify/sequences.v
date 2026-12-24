@@ -469,6 +469,9 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 			typ:       .opaque
 			type_name: if initializer.kind == .struct_init {
 				g.type_name_in(g.modules[initializer_file], initializer.value_text())
+			} else if initializer.kind == .map_init {
+				// The types of the keys and the values are not needed.
+				'map[]'
 			} else {
 				''
 			}

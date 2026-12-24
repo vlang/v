@@ -635,8 +635,91 @@ fn (mut g Generator) store_field(name string, value Value, field string, term st
 	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
 }
 
+// nested_field returns the local struct and the key of `out.min.x`, a field of
+// a struct field.
+fn (g &Generator) nested_field(node &flat.Node, state State) !(string, string, StructField) {
+	lhs := g.a.node(g.a.child(node, 0))
+	owner_id := g.a.child(lhs, 0)
+	message := 'field assignment requires a mutable local struct'
+	mut root := g.address_root(owner_id) or { return g.failure(lhs, message) }
+	mut binding := state.bindings[root] or { return g.failure(lhs, message) }
+	if !binding.is_mut { return g.failure(lhs, message) }
+	owner := g.record_path(owner_id, state) or { return g.failure(lhs, message) }
+	key := g.field_key(g.a.child(node, 0)) or { return g.failure(lhs, message) }
+	if binding.value.typ == .reference {
+		g.check_local_effect(node)!
+		root = binding.value.target
+		binding = state.bindings[root] or { return g.failure(lhs, message) }
+		if !binding.is_mut { return g.failure(lhs, 'reference target is immutable') }
+	}
+	if binding.value.typ != .record || binding.value.interface_name != ''
+		|| owner.interface_name != '' || g.has_invariant(owner.record_name) {
+		return g.failure(lhs, message)
+	}
+	field := g.structs[owner.record_name][lhs.value] or {
+		return g.failure(lhs, 'unknown struct field `${lhs.value}`')
+	}
+	return root, key, field
+}
+
+// assign_nested_field translates `out.min.x = v`, `out.min.x += v` and
+// `out.min.x++` of a mutable local struct.
+fn (mut g Generator) assign_nested_field(node &flat.Node, mut state State) ! {
+	lhs_id := g.a.child(node, 0)
+	lhs := g.a.node(lhs_id)
+	name, key, field := g.nested_field(node, state)!
+	step := node.kind == .postfix
+	rhs_id := if step { flat.empty_node } else { g.a.child(node, 1) }
+	active := !step && node.op != .assign && g.can_change(rhs_id)
+	mark := g.order_mark(active, state)
+	rhs := if step { Value{} } else { g.expression(rhs_id, mut state)! }
+	mut old := g.field_value(lhs, g.record_path(g.a.child(lhs, 0), state) or {
+		return g.failure(lhs, 'field assignment requires a mutable local struct')
+	})!
+	if active { old = g.settle_operand(lhs_id, old, g.effects_since(mark, state), state)! }
+	value := state.bindings[name].value
+	mut fields := value.fields.clone()
+	if old.typ in [.record, .array, .text] {
+		if step || node.op != .assign {
+			return g.failure(node, 'compound assignment to a struct or array field')
+		}
+		g.set_field(node, mut fields, key, field, rhs)!
+	} else if step {
+		if !old.typ.is_integer() {
+			return g.failure(lhs, 'increment requires a mutable integer field')
+		}
+		one := Value{
+			term: '(_ bv1 ${g.width(old.typ)})'
+			typ:  old.typ
+		}
+		result := g.binary(node, if node.op == .inc { flat.Op.plus } else { flat.Op.minus }, old,
+			one, mut state)!
+		fields[key] = g.stored_value(Value{ ...result, typ: old.typ }).term
+	} else {
+		fields[key] = g.assignment_result(node, old, rhs, mut state)!.term
+	}
+	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
+}
+
 fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
+	if g.a.child_node(lhs, 0).kind == .selector {
+		g.assign_nested_field(node, mut state)!
+		return
+	}
 	name := g.field_owner(node, lhs, state)!
+	if state.bindings[name].value.typ == .opaque {
+		// A field of the object behind a local reference.
+		if node.op == .assign {
+			g.unmodeled_write(node, mut state)!
+		} else {
+			g.unmodeled_update(node, mut state)!
+		}
+		return
+	}
+	if state.bindings[name].value.typ in [.array, .text] {
+		g.assign_header(node, lhs, name, mut state)!
+		return
+	}
 	rhs_id := g.a.child(node, 1)
 	active := node.op != .assign && g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
@@ -659,11 +742,68 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	g.store_field(name, value, lhs.value, result.term, mut state)
 }
 
+// assign_header translates `buf.len = n`, `buf.flags |= f` and `buf.data = p` of a
+// local array or string, as `unsafe` code writes them.
+fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string, mut state State) ! {
+	if g.in_value_branch || g.in_contract || g.constant_stack.len > 0
+		|| state.bindings[name].value.fixed_length >= 0 {
+		return g.failure(lhs, 'expected a struct field')
+	}
+	rhs_id := g.a.child(node, 1)
+	if g.can_change(rhs_id) && node.op != .assign {
+		return g.failure(node, 'the value depends on the evaluation order of a call that changes it')
+	}
+	if lhs.value == 'len' {
+		rhs := g.expression(rhs_id, mut state)!
+		value := state.bindings[name].value
+		result := g.assignment_result(node, Value{ typ: .integer, term: value.length }, rhs, mut
+			state)!
+		nonnegative := '(bvsge ${result.term} (_ bv0 ${g.word_bits}))'
+		g.safety(node, 'length is not negative', nonnegative, mut state)
+		state.path = g.path_and(state.path, nonnegative)
+		// Elements behind the old length are any memory.
+		term := g.fresh_array(value.element_type)
+		if g.escaped_terms[value.term] || g.escaped[name] { g.escaped_terms[term] = true }
+		state.bindings[name] = Binding{
+			is_mut: true
+			value:  Value{
+				...value
+				term:   term
+				length: result.term
+			}
+		}
+		return
+	}
+	if lhs.value !in ['flags', 'cap', 'offset', 'element_size', 'is_lit', 'data', 'str'] {
+		return g.failure(lhs, 'expected a struct field')
+	}
+	g.forget_value(rhs_id, mut state)!
+	if lhs.value in ['data', 'str'] {
+		// The buffer is any memory now.
+		value := state.bindings[name].value
+		g.shares_locals = true
+		g.aliases_memory = true
+		term := g.fresh_array(value.element_type)
+		g.escaped_terms[term] = true
+		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, term: term } }
+		g.escape_local(name, state)
+		g.unseen_effect(node, true, mut state)!
+	}
+}
+
 // increment_field translates `s.field++` and `s.field--` on a mutable local
 // struct, including the overflow obligation.
 fn (mut g Generator) increment_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
 	if lhs.children_count != 1 { return g.failure(node, 'increment requires a local variable') }
+	if g.a.child_node(lhs, 0).kind == .selector {
+		g.assign_nested_field(node, mut state)!
+		return
+	}
 	name := g.field_owner(node, lhs, state)!
+	if state.bindings[name].value.typ == .opaque {
+		g.unmodeled_update(node, mut state)!
+		return
+	}
 	value, old := g.mutable_field(lhs, name, state)!
 	if !old.typ.is_integer() {
 		return g.failure(lhs, 'increment requires a mutable integer field')

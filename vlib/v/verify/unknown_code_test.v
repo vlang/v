@@ -737,3 +737,318 @@ fn check() {
 		assert check(goal, config)!.status != .proved, goal.description
 	}
 }
+
+fn test_mut_parameters_can_name_the_same_memory() ! {
+	expect('fn check(mut a []int, mut b []int) {
+	if a.len == 0 || b.len == 0 { return }
+	a[0] = 1
+	n := b.len
+	b[0] = 2
+	assert b.len == n
+	assert a[0] == 1
+}', ['b.len == n'], ['a[0] == 1'])!
+	expect('fn check(mut a []int, mut b []int) {
+	n := b.len
+	a << 1
+	assert b.len == n
+}', []string{}, ['sequence length', 'b.len == n'])!
+	expect('struct P { mut: x int y int }
+fn check(mut a P, mut b P) {
+	a.x = 1
+	b.x = 2
+	assert a.x == 1
+}', []string{}, ['a.x == 1'])!
+	expect('struct P { mut: x int y int }
+fn check(mut a P, b &P) {
+	y := b.x
+	a.x = 1
+	assert b.x == y
+}', []string{}, ['b.x == y'])!
+}
+
+fn test_writes_through_a_mutable_view_reach_the_array() ! {
+	expect('fn check() {
+	mut a := [1, 2, 3, 4]
+	mut v := unsafe { a[1..3] }
+	assert v.len == 2
+	a[1] = 9
+	assert v[0] == 2
+}', ['v.len == 2'], ['v[0] == 2'])!
+	expect('fn check(mut a []int) {
+	if a.len < 4 { return }
+	a[1] = 5
+	mut v := unsafe { a[1..3] }
+	v[0] = 6
+	assert a.len >= 4
+	assert a[1] == 5
+}', ['a.len >= 4'], ['a[1] == 5'])!
+	// Only the second iteration writes through the view.
+	expect('fn check() {
+	mut a := [1, 2, 3, 4]
+	mut v := [5]
+	for _ in 0 .. 2 {
+		v[0] = 7
+		assert a[0] == 1
+		v = unsafe { a[..] }
+		if v.len == 0 { return }
+	}
+}', []string{}, ['a[0] == 1'])!
+}
+
+fn test_mutable_places_are_forgotten() ! {
+	expect('fn fill(mut b []int) { if b.len > 0 { b[0] = 3 } }
+fn check() {
+	mut a := [1, 2, 3]
+	fill(mut a[1..])
+	assert a.len == 3
+	assert a[1] == 2
+}', ['a.len == 3'], ['a[1] == 2'])!
+	expect('fn check(s string) {
+	mut r := s.clone()
+	if r.len > 0 {
+		y := r[0]
+		unsafe { r.str[0] = 1 }
+		assert r[0] == y
+	}
+}', []string{}, ['r[0] == y'])!
+	expect('fn check(p &int, q &int, x int) {
+	y := *q
+	unsafe { *p = x }
+	assert *q == y
+}', []string{}, ['*q == y'])!
+}
+
+fn test_nested_fields_are_assigned() ! {
+	expect('struct P { mut: x int y int }
+struct R { mut: min P max P }
+fn check(p P) {
+	mut r := R{}
+	r.min.x = 5
+	r.max.x = 7
+	r.min.x += 2
+	assert r.min.x == 7
+	assert r.max.x == 7
+	r.max = p
+	assert r.max.y == p.y
+	assert r.min.y == 1
+}', ['r.min.x == 7', 'r.max.x == 7', 'r.max.y == p.y'], ['r.min.y == 1'])!
+	expect('fn check(mut b []u8, n int) {
+	if n < 0 || n > b.len { return }
+	unsafe { b.len = n }
+	assert b.len == n
+}', ['b.len == n'], []string{})!
+}
+
+fn test_a_defer_runs_at_the_end_of_its_block() ! {
+	expect('fn check(c bool) {
+	mut x := 1
+	if c {
+		defer { x = 5 }
+		x = 2
+		assert x == 2
+	}
+	assert !c || x == 5
+	assert x == 2
+}', ['assert x == 2', '!c || x == 5'], ['assert x == 2'])!
+	expect('fn check(c bool) {
+	mut x := 1
+	for _ in 0 .. 2 {
+		defer { x = 0 }
+		x = 2
+		if c { x = 3 }
+	}
+	assert x == 0
+	assert x == 3
+}', ['x == 0'], ['x == 3'])!
+}
+
+fn test_function_literals_are_checked_where_they_are_written() ! {
+	expect('fn takes(f fn (int) int) int { return f(3) }
+fn check(k int) {
+	f := fn [k] (a int) int {
+		if a > 0 && a < 10 { assert a + 1 > 1 }
+		assert k == 2
+		return 0
+	}
+	takes(f)
+}', ['a + 1 > 1'], ['k == 2'])!
+	expect('fn takes(f fn (int) int) int { return f(3) }
+fn check() {
+	mut s := [0, 0, 0]
+	f := fn [mut s] (a int) int {
+		if s.len > 0 { s[0] = 3 }
+		return a / a
+	}
+	takes(f)
+	assert s.len == 3
+	assert s[0] == 0
+}', ['s.len == 3'], ['divisor is nonzero', 's[0] == 0'])!
+}
+
+fn test_option_guards_without_a_name_and_with_mut() ! {
+	expect('fn maybe(x int) ?int { if x > 2 { return x } return none }
+fn check(x int) {
+	z := if _ := maybe(x) { 1 } else { 2 }
+	assert z > 0
+	if mut y := maybe(x) {
+		y = 4
+		assert y == 4
+	}
+	assert z == 1
+}', ['z > 0', 'y == 4'], ['z == 1'])!
+	expect('fn check(a []int, i int) {
+	x := a[i] or { 0 }
+	assert x == x
+	assert x == 0
+}', ['x == x'], ['x == 0'])!
+}
+
+fn test_stored_integers_and_literals_convert_as_in_c() ! {
+	expect('fn check(n u64, m i32) {
+	mut a := [i64(1), 2]
+	a[0] = n
+	assert a[1] == 2
+	assert a[0] >= 0
+	mut b := [u64(1)]
+	b[0] = m
+	assert m < 0 || b[0] <= 2147483647
+	assert b[0] < 2147483647
+}', ['a[1] == 2', 'm < 0 || b[0] <= 2147483647'], ['a[0] >= 0', 'assert b[0] < 2147483647'])!
+	expect('fn check(n int) f32
+	ensures result == f32(n)
+	ensures f64(result) == f64(n)
+{ return n }', ['result == f32(n)'], ['f64(result) == f64(n)'])!
+	expect('fn check() f32
+	ensures result == f32(0.1)
+	ensures f64(result) == 0.1
+{ return 0.1 }', ['result == f32(0.1)'], ['f64(result) == 0.1'])!
+	expect('fn check(x f32, y f64) {
+	assert x <= x || x != x
+	assert x == y
+}', ['x <= x || x != x'], ['x == y'])!
+}
+
+fn test_match_patterns_can_be_constants() ! {
+	expect('const limit = u8(3)
+fn check(x u8) {
+	r := match x { limit { 5 } u8(4) { 8 } else { 9 } }
+	assert x != 3 || r == 5
+	assert r != 9
+}', ['x != 3 || r == 5'], ['r != 9'])!
+}
+
+fn test_an_inner_element_is_not_the_outer_one() ! {
+	expect('struct In { n int }
+fn check(a []In, b []In) bool {
+	return a.any(it.n != 0 && b.any(10 / it.n > 0))
+}',
+		[]string{}, ['divisor is nonzero'])!
+	expect('struct In { n int }
+fn check(a []In) bool {
+	return a.any(it.n != 0 && 10 / it.n > 0)
+}', ['divisor is nonzero'],
+		[]string{})!
+}
+
+fn test_mixed_signs_of_wide_integers_are_not_guessed() ! {
+	for op in ['+', '-', '*', '/', '^'] {
+		program := generate_partial('mixed.v', 'fn check(u u32, n int) int {
+	x := u ${op} n
+	return 10 / int(x)
+}',
+			64)!
+		assert program.skipped.any(it.function_name == 'check'), op
+	}
+}
+
+fn test_a_callee_can_give_a_mut_array_another_buffer() ! {
+	for callee in ['b = unsafe { a }', 'p := &b\n unsafe { *p = a }', 'inner(a, mut b)'] {
+		expect('fn inner(a []int, mut b []int) { b = unsafe { a } }
+fn share(a []int, mut b []int) { ${callee} }
+fn check() {
+	mut a := [1, 2, 3]
+	mut b := [0]
+	share(a, mut b)
+	a[0] = 5
+	if b.len > 0 { b[0] = 0 }
+	assert a.len == 3
+	assert a[0] == 5
+}',
+			['a.len == 3'], ['a[0] == 5'])!
+	}
+	expect('fn share(a []int, mut b []int) { b = unsafe { a } }
+fn check() {
+	mut a := [1, 2, 3]
+	mut b := [0]
+	f := share
+	f(a, mut b)
+	a[0] = 5
+	if b.len > 0 { b[0] = 0 }
+	assert a[0] == 5
+}', []string{}, ['a[0] == 5'])!
+	// Element writes and appends add no name for a buffer.
+	expect('fn fill(n int, mut b []int) {
+	if b.len > 0 { b[0] = n }
+	b << n
+	b = []int{}
+}
+fn check() {
+	mut b := [0]
+	mut c := [1]
+	fill(2, mut b)
+	c[0] = 5
+	if b.len > 0 { b[0] = 0 }
+	assert c[0] == 5
+}', [
+		'c[0] == 5',
+	], []string{})!
+}
+
+fn test_postconditions_describe_what_the_callee_wrote() ! {
+	expect('fn first(a []int) int
+	requires a.len == 2
+	ensures result == a[0]
+{
+	mut c := unsafe { a }
+	c[0] = 0
+	return a[0]
+}
+fn check() {
+	a := [1, 2]
+	x := first(a)
+	assert x == 1
+}',
+		[]string{}, ['x == 1'])!
+}
+
+fn test_a_nested_defer_can_break_the_range_of_a_result() ! {
+	expect('type Pos = int in 1..100
+fn mk(n int) []Pos {
+	mut a := []Pos{len: 1, init: 1}
+	p := &int(a.data)
+	if n > 0 {
+		defer { unsafe { p[0] = 0 } }
+		return a
+	}
+	return a
+}
+fn check() {
+	a := mk(1)
+	if a.len > 0 { assert int(a[0]) > 0 }
+}',
+		[]string{}, ['int(a[0]) > 0'])!
+}
+
+fn test_a_captured_reference_keeps_its_target() ! {
+	expect('struct Cell { mut: v int }
+fn show(x int) { _ := x }
+fn check(c bool) {
+	mut p := Cell{ v: 1 }
+	q := &p
+	f := fn [q] () { show(q.v) }
+	if c { f() }
+	assert c || p.v == 1
+	assert p.v == 1
+}',
+		['c || p.v == 1'], ['assert p.v == 1'])!
+}

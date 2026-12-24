@@ -220,8 +220,18 @@ fn recompile_v_with_cstrict_gcc() {
 	exec_args(['v', '-cc', 'gcc', '-cg', '-cstrict', '-o', 'vstrict', 'cmd/v'])
 }
 
+// memcheck_v_compiling_itself runs the compiler under Valgrind while it generates its own C.
+// Memcheck's time follows the number of executed instructions, and an unoptimized compiler
+// executes over twice as many as an `-O1` one. Splitting the C build keeps `-O1` cheap to build.
+// The Boehm GC scans uninitialized memory on purpose, so it stays off as in the bootstrap build.
+fn memcheck_v_compiling_itself() {
+	exec_args(['v', '-gc', 'none', '-parallel-cc', '-cflags', '-O1', '-o', 'v_memcheck', 'cmd/v'])
+	exec_args(['valgrind', '--error-exitcode=1', './v_memcheck', '-o', 'v.c', 'cmd/v'])
+	exec_args(['rm', '-f', 'v_memcheck'])
+}
+
 fn valgrind_v_c_gcc() {
-	exec_args(['valgrind', '--error-exitcode=1', 'v', '-o', 'v.c', 'cmd/v'])
+	memcheck_v_compiling_itself()
 }
 
 fn run_sanitizers_gcc() {
@@ -356,7 +366,7 @@ fn recompile_v_with_cstrict_clang() {
 }
 
 fn valgrind_clang() {
-	exec_args(['valgrind', '--error-exitcode=1', 'v', '-o', 'v.c', 'cmd/v'])
+	memcheck_v_compiling_itself()
 	exec_args(['rm', '-f', 'v.c'])
 }
 

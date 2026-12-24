@@ -86,6 +86,25 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 				guard = g.path_or(guard, inside.term)
 				continue
 			}
+			if pattern.kind in [.ident, .selector, .cast_expr] && subject.typ.is_integer()
+				&& subject.enum_name == '' {
+				// A constant, as `fc_read_coils`, or a cast such as `u8(34)`.
+				if g.can_change(pattern_id) && !g.is_c_flags(pattern_id, state) {
+					return g.failure(pattern, 'match pattern must be an integer literal atom')
+				}
+				constant := g.expression(pattern_id, mut state)!
+				if !constant.typ.is_integer() && constant.typ != .opaque {
+					return g.failure(pattern, 'match pattern must be an integer literal atom')
+				}
+				equal := if constant.typ == .opaque || constant.typ != subject.typ
+					&& !(constant.is_literal || constant.typ.is_unsigned() == subject.typ.is_unsigned()) {
+					g.fresh_scalar(g.source_text(pattern), .boolean)
+				} else {
+					g.binary(pattern, .eq, subject, constant, mut state)!
+				}
+				guard = g.path_or(guard, equal.term)
+				continue
+			}
 			value := if pattern.kind == .enum_val {
 				g.enum_member(pattern, subject.enum_name)!
 			} else if pattern.kind == .selector && pattern.children_count == 1
@@ -340,6 +359,10 @@ fn (g &Generator) type_pattern_text(node &flat.Node) ?string {
 		if owner.kind == .ident && owner.children_count == 0 && owner.value_text() != '' {
 			return '${owner.value_text()}.${node.value_text()}'
 		}
+	}
+	if node.kind in [.array_init, .map_init] && node.children_count == 0 {
+		text := if node.typ_text() != '' { node.typ_text() } else { node.value_text() }
+		if text.starts_with('[]') || text.starts_with('map[') { return text }
 	}
 	return none
 }

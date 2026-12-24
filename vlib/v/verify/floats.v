@@ -142,7 +142,22 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		if right.typ == .opaque { right = g.fresh_scalar('right operand', left.typ) }
 	}
 	if left.typ != right.typ {
-		return g.failure(node, 'floating-point operands require identical types')
+		if !left.typ.is_float() || !right.typ.is_float() || g.in_contract {
+			return g.failure(node, 'floating-point operands require identical types')
+		}
+		// A literal takes the type of an `f32` operand, or C widens that operand, so
+		// the result is not known. A zero divisor is one in both types.
+		if op in [.eq, .ne, .lt, .le, .gt, .ge] {
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
+		if op !in [.plus, .minus, .mul, .div] {
+			return g.failure(node, 'unsupported floating-point operation')
+		}
+		if op == .div {
+			g.safety(node, 'floating-point divisor is nonzero', '(not (fp.isZero ${right.term}))', mut
+				state)
+		}
+		return Value{ typ: .opaque }
 	}
 	args := '${left.term} ${right.term}'
 	if op in [.eq, .ne] {
