@@ -11418,6 +11418,22 @@ fn (tc &TypeChecker) ownership_fn_literal_node(fn_name string) ?flat.Node {
 	return *node
 }
 
+// ownership_fn_literal_captures_owned_value reports whether a lifted function literal
+// captures an owned value whose lifetime is already managed by the closure context.
+pub fn (tc &TypeChecker) ownership_fn_literal_captures_owned_value(id flat.NodeId) bool {
+	if tc.autofree_mode || tc.ownership == unsafe { nil } || !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	for i in 0 .. node.children_count {
+		child := tc.a.node(tc.a.child(node, i))
+		if child.kind == .ident && child.value.len > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ownership_fn_literal_cleanup_name retains the checked identity of a lifted
 // function literal, including literals nested in another lifted function.
 pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(id flat.NodeId, enclosing_fn string, module_name string) string {

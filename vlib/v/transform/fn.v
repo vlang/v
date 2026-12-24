@@ -12771,7 +12771,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	t.in_defer_body = false
 	defer { t.in_defer_body = old_in_defer_body }
 	name := t.new_fn_literal_name()
-	if !isnil(t.tc) {
+	if !isnil(t.tc) && !t.tc.ownership_fn_literal_captures_owned_value(_id) {
 		ownership_name := t.tc.ownership_fn_literal_cleanup_name(_id, t.cur_fn_name, t.cur_module)
 		if ownership_name.len > 0 {
 			t.tc.ensure_private_transform_signatures()

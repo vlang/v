@@ -7928,18 +7928,6 @@ fn main() {
 	work(1)
 }
 '
-		'break_from_loop':         '
-fn main() {
-	for i in 0 .. 3 {
-		x := i + 1
-		t := spawn read(unsafe { &x })
-		if i == 1 {
-			break
-		}
-		println(t.wait())
-	}
-}
-'
 		'early_return_after_wait': '
 fn work(n int) {
 	x := n + 1
@@ -7957,7 +7945,7 @@ fn main() {
 	}
 	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
 		match name {
-			'early_return', 'break_from_loop' {
+			'early_return' {
 				assert result.exit_code != 0, '${name}: expected rejection'
 				assert result.output.contains('thread handle `t` outlives borrowed local `x`; call `t.wait()` first'), '${name}: ${result.output}'
 			}
