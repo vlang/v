@@ -51,10 +51,17 @@ pub fn (err IError) str() string {
 		}
 	}
 	c := err.code()
+	msg := err.msg()
 	if c > 0 {
-		return err.msg() + '; code: ' + c.str()
+		s := msg + '; code: ' + c.str()
+		$if autofree ? {
+			// `err.msg()` returns a new string under -autofree, which the
+			// concatenation copies without consuming.
+			unsafe { msg.free() }
+		}
+		return s
 	}
-	return err.msg()
+	return msg
 }
 
 // Error is the empty default implementation of `IError`.

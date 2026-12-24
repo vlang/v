@@ -3881,6 +3881,16 @@ fn (mut tc TypeChecker) ownership_note_guard_call_slots(cond_id flat.NodeId) {
 		return
 	}
 	if payload !is MultiReturn {
+		// `if _ := f()` has no binding to own the payload, so the dropped
+		// call result needs its destructor registered for the generated drop.
+		name := tc.ownership_call_name(call_id)
+		if name.len > 0 && tc.ownership_discarded_call_is_owned(call_id, name) {
+			tc.ownership_note_drop_types(tc.ownership_state().cur_fn, [
+				OwnershipDropEntry{
+					type_name: unalias_type(payload).source_type_id()
+				},
+			])
+		}
 		return
 	}
 	multi := payload as MultiReturn
@@ -21750,6 +21760,10 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(fn_name string) bool {
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(fn_name string) bool {
 	if tc.ownership == unsafe { nil } || fn_name == '' {
 		return false
+	}
+	if tc.autofree_mode && fn_name in ['IError.str', 'builtin.IError.str']
+		&& tc.ownership_fn_declared_in_builtin('IError.str') {
+		return true
 	}
 	name := tc.fn_ownership_names[fn_name] or { fn_name }
 	return tc.ownership.fresh_string_returns[name]
