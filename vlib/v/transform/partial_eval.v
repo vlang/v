@@ -37,6 +37,14 @@ pub struct PartialEvalConfig {
 pub:
 	consts    map[string]ConstValue
 	fn_consts map[string]ConstValue
+pub mut:
+	// targets restricts the pass to these function names (qualified or bare).
+	// Empty means every function.
+	targets map[string]bool
+	// param_bindings fixes parameters to constants per function name.
+	param_bindings map[string]map[string]ConstValue
+	// param_refs fixes parameters to the fields of a named constant.
+	param_refs map[string]map[string]string
 }
 
 // PartialEvalResult reports what one pass changed.
@@ -47,6 +55,8 @@ pub mut:
 	folded_expressions int
 	pruned_branches    int
 	seen_ifs           int
+	// seen_targets lists the functions the pass visited when targets are set.
+	seen_targets []string
 }
 
 // partial_eval runs the pass over every file root of `a`.
@@ -74,6 +84,13 @@ struct PartialEvalScope {
 	// bare name cannot be resolved by its text and is never substituted.
 	ambiguous bool
 	locals    map[string]bool
+	// bindings fixes parameters of the function being rewritten.
+	bindings map[string]ConstValue
+}
+
+// binding returns the constant a name is bound to, if any.
+fn (s &PartialEvalScope) binding(name string) ?ConstValue {
+	return s.bindings[name] or { none }
 }
 
 // implicit_local_names are bound by the compiler without a declaration: `err`
@@ -257,13 +274,38 @@ fn collect_const_values(a &flat.FlatAst, id flat.NodeId, mod string, mut consts 
 	if node.kind == .const_field {
 		kids := a.children_of(node)
 		if kids.len > 0 {
+			prefix := '${mod}.${node.value_text()}'
 			if value := literal_value(a, kids[0]) {
-				consts['${mod}.${node.value_text()}'] = value
+				consts[prefix] = value
+			} else if a.node(kids[0]).kind == .struct_init {
+				collect_struct_field_values(a, kids[0], prefix, mut consts)
 			}
 		}
 	}
 	for child in a.children_of(node) {
 		collect_const_values(a, child, mod, mut consts)
+	}
+}
+
+// collect_struct_field_values records the literal leaves of a struct literal
+// as `prefix.field.subfield` paths.
+fn collect_struct_field_values(a &flat.FlatAst, id flat.NodeId, prefix string, mut consts map[string]ConstValue) {
+	node := a.node(id)
+	if node.kind == .field_init {
+		name := node.value_text()
+		kids := a.children_of(node)
+		if kids.len > 0 {
+			child := kids[0]
+			if value := literal_value(a, child) {
+				consts['${prefix}.${name}'] = value
+			} else {
+				collect_struct_field_values(a, child, '${prefix}.${name}', mut consts)
+			}
+		}
+		return
+	}
+	for child in a.children_of(node) {
+		collect_struct_field_values(a, child, prefix, mut consts)
 	}
 }
 
@@ -338,10 +380,27 @@ fn eval_const_expr(a &flat.FlatAst, id flat.NodeId, consts map[string]ConstValue
 	match node.kind {
 		.ident {
 			name := node.value_text()
+			if bound := scope.binding(name) {
+				return bound
+			}
 			if scope.is_local(name) {
 				return none
 			}
 			return consts[scope.key(name)] or { none }
+		}
+		.selector {
+			path := selector_path(a, id)
+			if path != '' {
+				if bound := scope.binding(path) {
+					return bound
+				}
+				if !scope.ambiguous {
+					if value := consts['${scope.mod}.${path}'] {
+						return value
+					}
+				}
+			}
+			return none
 		}
 		.paren {
 			kids := a.children_of(node)
@@ -369,10 +428,29 @@ fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfi
 	match node.kind {
 		.ident {
 			name := node.value_text()
+			if bound := scope.binding(name) {
+				result.folded_idents++
+				return const_node(mut a, bound)
+			}
 			if !scope.is_local(name) {
 				if value := config.consts[scope.key(name)] {
 					result.folded_idents++
 					return const_node(mut a, value)
+				}
+			}
+		}
+		.selector {
+			path := selector_path(a, id)
+			if path != '' {
+				if bound := scope.binding(path) {
+					result.folded_idents++
+					return const_node(mut a, bound)
+				}
+				if !scope.ambiguous {
+					if value := config.consts['${scope.mod}.${path}'] {
+						result.folded_idents++
+						return const_node(mut a, value)
+					}
 				}
 			}
 		}
@@ -433,10 +511,46 @@ fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfi
 			return id
 		}
 		.fn_decl {
+			fn_name := node.value_text()
+			qualified := '${scope.mod}.${fn_name}'
+			if config.targets.len > 0 && qualified !in config.targets && fn_name !in config.targets {
+				// Keep the children untouched: this function is out of scope.
+				return id
+			}
+			result.seen_targets << qualified
+			if fn_name != qualified {
+				result.seen_targets << fn_name
+			}
+			mut bindings := map[string]ConstValue{}
+			if bound := config.param_bindings[qualified] {
+				bindings = bound.clone()
+			} else if bound := config.param_bindings[fn_name] {
+				bindings = bound.clone()
+			}
+			mut refs := map[string]string{}
+			if r := config.param_refs[qualified] {
+				refs = r.clone()
+			} else if r := config.param_refs[fn_name] {
+				refs = r.clone()
+			}
+			for param_name, ref in refs {
+				prefix := scope.key(ref)
+				if prefix == '' {
+					continue
+				}
+				for key, value in config.consts {
+					if key == prefix {
+						bindings[param_name] = value
+					} else if key.starts_with(prefix + '.') {
+						bindings['${param_name}${key[prefix.len..]}'] = value
+					}
+				}
+			}
 			fn_scope := PartialEvalScope{
 				mod:       scope.mod
 				ambiguous: scope.ambiguous
 				locals:    fn_local_names(a, id)
+				bindings:  bindings
 			}
 			partial_eval_children(mut a, id, config, fn_scope, mut result)
 			return id
@@ -745,4 +859,116 @@ fn int_literal_value(text string) ?i64 {
 
 fn bool_to_int(value bool) int {
 	return if value { 1 } else { 0 }
+}
+
+// parse_const_value parses a scalar V literal accepted by -partial-eval-arg:
+// booleans, decimal integers and unescaped string literals.
+pub fn parse_const_value(text string) ?ConstValue {
+	value := text.trim_space()
+	if value == '' {
+		return none
+	}
+	if value == 'true' || value == 'false' {
+		return ConstValue{
+			kind:  .bool_literal
+			value: value
+		}
+	}
+	if value.len >= 2 {
+		if (value.starts_with("'") && value.ends_with("'"))
+			|| (value.starts_with('"') && value.ends_with('"')) {
+			inner := value[1..value.len - 1]
+			if inner.contains('\\') {
+				return none
+			}
+			return ConstValue{
+				kind:  .string_literal
+				value: inner
+			}
+		}
+	}
+	if parsed := int_literal_value(value) {
+		return ConstValue{
+			kind:  .int_literal
+			value: parsed.str()
+		}
+	}
+	return none
+}
+
+// parse_const_arg parses `name=value`.
+pub fn parse_const_arg(text string) !(string, ConstValue) {
+	idx := text.index_u8(`=`)
+	if idx <= 0 {
+		return error('expected name=value, got `${text}`')
+	}
+	name := text[..idx]
+	value := parse_const_value(text[idx + 1..]) or {
+		return error('cannot parse the value of `${name}` as a scalar literal')
+	}
+	return name, value
+}
+
+// configure_partial_eval applies target selection and parameter bindings.
+pub fn configure_partial_eval(mut config PartialEvalConfig, targets []string, args []string) ! {
+	mut target_set := map[string]bool{}
+	for target in targets {
+		target_set[target] = true
+	}
+	config.targets = target_set
+	mut literal_args := []string{}
+	mut refs := map[string]string{}
+	for arg in args {
+		if arg.contains('=') {
+			literal_args << arg
+		} else {
+			refs[arg] = arg
+		}
+	}
+	config.param_bindings = const_arg_bindings(targets, literal_args)!
+	mut param_refs := map[string]map[string]string{}
+	if refs.len > 0 {
+		if targets.len == 0 {
+			return error('constant arguments require at least one target')
+		}
+		for target in targets {
+			param_refs[target] = refs.clone()
+		}
+	}
+	config.param_refs = param_refs
+}
+
+// selector_path returns `recv.field` for a one-level selector on a plain ident.
+fn selector_path(a &flat.FlatAst, id flat.NodeId) string {
+	node := a.node(id)
+	kids := a.children_of(node)
+	if kids.len == 0 {
+		return ''
+	}
+	recv := a.node(kids[0])
+	if recv.kind != .ident {
+		return ''
+	}
+	return '${recv.value_text()}.${node.value_text()}'
+}
+
+// const_arg_bindings turns the target and `name=value` lists into per-function
+// parameter bindings.
+pub fn const_arg_bindings(targets []string, args []string) !map[string]map[string]ConstValue {
+	mut bindings := map[string]map[string]ConstValue{}
+	if args.len == 0 {
+		return bindings
+	}
+	if targets.len == 0 {
+		return error('constant arguments require at least one target')
+	}
+	mut parsed := map[string]ConstValue{}
+	for arg in args {
+		name, value := parse_const_arg(arg)!
+		parsed[name] = value
+	}
+	for target in targets {
+		bindings[target] = parsed.clone()
+	}
+	return bindings
 }

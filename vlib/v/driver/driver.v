@@ -12931,6 +12931,8 @@ pub fn run(args []string) {
 	mut meta_limit := u64(1_000_000)
 	mut verbose := false
 	mut partial_eval := false
+	mut partial_eval_targets := []string{}
+	mut partial_eval_args := []string{}
 	mut show_timings := false
 	mut show_instructions := false
 	mut show_regalloc_stats := false
@@ -13470,6 +13472,18 @@ pub fn run(args []string) {
 		} else if args[i] == '-partial-eval' {
 			partial_eval = true
 			i++
+		} else if args[i].starts_with('-partial-eval-target=') {
+			partial_eval_targets << args[i].all_after('=')
+			i++
+		} else if args[i].starts_with('-partial-eval-arg=') {
+			partial_eval_args << args[i].all_after('=')
+			i++
+		} else if args[i] == '-partial-eval-target' && i + 1 < args.len {
+			partial_eval_targets << args[i + 1]
+			i += 2
+		} else if args[i] == '-partial-eval-arg' && i + 1 < args.len {
+			partial_eval_args << args[i + 1]
+			i += 2
 		} else if args[i] == '-v' {
 			verbose = true
 			i++
@@ -14763,6 +14777,8 @@ pub fn run(args []string) {
 	prefs.no_preludes = no_preludes
 	prefs.verbose = verbose
 	prefs.partial_eval = partial_eval
+	prefs.partial_eval_targets = partial_eval_targets.clone()
+	prefs.partial_eval_args = partial_eval_args.clone()
 	if verbose {
 		eprintln('v.pref.lookup_path: ${os.join_path(prefs.vroot, 'vlib')}')
 	}
@@ -17604,8 +17620,19 @@ pub fn run(args []string) {
 		// statements are no longer `if_expr` nodes, and const declarations may no
 		// longer be reachable from the file roots.
 		if partial_eval {
-			pe_config := transform.collect_partial_eval_config(a)
+			mut pe_config := transform.collect_partial_eval_config(a)
+			transform.configure_partial_eval(mut pe_config, partial_eval_targets,
+				partial_eval_args) or {
+				eprintln('partial evaluation: ${err.msg()}')
+				exit(2)
+			}
 			pe_result := transform.partial_eval(mut a, pe_config)
+			for pe_target in partial_eval_targets {
+				if pe_target !in pe_result.seen_targets {
+					eprintln('partial evaluation: target `${pe_target}` was not found')
+					exit(2)
+				}
+			}
 			if verbose {
 				eprintln('  [partial_eval] ifs: ${pe_result.seen_ifs}, pruned: ${pe_result.pruned_branches}, folded: ${pe_result.folded_expressions} exprs, ${pe_result.folded_calls} calls, ${pe_result.folded_idents} idents')
 			}
