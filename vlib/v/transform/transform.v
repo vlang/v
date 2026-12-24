@@ -24286,7 +24286,7 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 		// temp would fix an untyped literal's type before the re-dispatch converts it
 		// to the other operand's type (`res_f32()! == -1.2` compared as f64).
 		pending_start := t.pending_stmts.len
-		new_lhs := if lhs_is_value_branch {
+		mut new_lhs := if lhs_is_value_branch {
 			t.materialize_value_branch_operand(infix_lhs_id)
 		} else if rhs_is_value_branch && t.operand_needs_ordering_snapshot(infix_lhs_id) {
 			if literal := t.materialize_comparison_literal(node.op, infix_lhs_id, infix_rhs_id) {
@@ -24301,6 +24301,17 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 			}
 		} else {
 			infix_lhs_id
+		}
+		// Under -autofree an operand can be reported as hoisting although its lowering leaves a
+		// call inline: `make(mut h).col.name` only borrows the field. Snapshot it before the
+		// other operand is spilled, so that the call still runs first.
+		if lhs_is_value_branch && !isnil(t.tc) && t.tc.autofree_mode
+			&& !t.is_stable_expr_for_reuse(new_lhs) && t.operand_needs_ordering_snapshot(new_lhs)
+			&& !t.is_value_match_or_if_operand(new_lhs)
+			&& (rhs_is_value_branch || (!t.is_stable_expr_for_reuse(infix_rhs_id)
+				&& !t.is_pure_constant_expr(infix_rhs_id)))
+			&& !t.translated_fixed_array_pointer_lvalue(infix_lhs_id, infix_rhs_id) {
+			new_lhs = t.snapshot_expr_for_reuse(new_lhs)
 		}
 		mut lhs_pending := []NodeId{}
 		if t.pending_stmts.len > pending_start {

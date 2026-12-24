@@ -264,6 +264,143 @@ fn main() {
 }
 "
 
+// A call that only lends its result to `+` must still run before the right operand, for a
+// struct with a `&T` field and for a plain one.
+const autofree_projection_order_source = "module main
+
+struct Extra {
+	v int
+}
+
+struct Col {
+	name string
+	tags []string
+	ex   ?&Extra
+}
+
+struct Plain {
+	name string
+	tags []string
+}
+
+struct Tab {
+	columns []Col
+	plains  []Plain
+}
+
+struct Wrap {
+	col Col
+	n   int
+}
+
+struct WrapPlain {
+	col Plain
+	n   int
+}
+
+struct Holder {
+mut:
+	n      int
+	cols   []Col
+	plains []Plain
+}
+
+fn (mut h Holder) count(t Tab) Wrap {
+	h.n++
+	return Wrap{
+		col: t.columns[0]
+	}
+}
+
+fn (mut h Holder) count_plain(t Tab) WrapPlain {
+	h.n++
+	return WrapPlain{
+		col: t.plains[0]
+	}
+}
+
+fn (mut h Holder) keep(t Tab) Wrap {
+	h.cols << t.columns[0]
+	return Wrap{
+		col: t.columns[0]
+	}
+}
+
+fn (mut h Holder) keep_plain(t Tab) WrapPlain {
+	h.plains << t.plains[0]
+	return WrapPlain{
+		col: t.plains[0]
+	}
+}
+
+fn (mut h Holder) next() int {
+	h.n++
+	return h.n
+}
+
+fn count_ref(mut h Holder, t Tab) string {
+	return h.count(t).col.name + '\${h.n}'
+}
+
+fn count_plain(mut h Holder, t Tab) string {
+	return h.count_plain(t).col.name + '\${h.n}'
+}
+
+fn keep_ref(mut h Holder, t Tab) string {
+	return h.keep(t).col.name + h.cols[h.cols.len - 1].name
+}
+
+fn keep_plain(mut h Holder, t Tab) string {
+	return h.keep_plain(t).col.name + h.plains[h.plains.len - 1].name
+}
+
+fn nested(mut h Holder, t Tab) string {
+	return '\${h.n}' + h.count(t).col.name + '\${h.n}' + h.count_plain(t).col.name + '\${h.n}'
+}
+
+fn both(mut h Holder, t Tab) string {
+	return h.count(t).col.tags[h.n - 1] + h.count_plain(t).col.tags[h.n - 1]
+}
+
+fn numbers(mut h Holder, t Tab) int {
+	return h.count(t).col.name.len * 100 + h.next()
+}
+
+fn arrays(mut h Holder, t Tab) bool {
+	return h.keep(t).col.tags == h.cols[h.cols.len - 1].tags
+}
+
+fn main() {
+	t := Tab{
+		columns: [Col{'a'.repeat(3), ['x'.repeat(2), 'y'.repeat(2), 'z'.repeat(2)], &Extra{7}}]
+		plains:  [Plain{'p'.repeat(3), ['q'.repeat(2), 'r'.repeat(2), 's'.repeat(2)]}]
+	}
+	mut out := []string{}
+	mut h := Holder{}
+	for _ in 0 .. 3 {
+		out << count_ref(mut h, t)
+	}
+	h.n = 0
+	for _ in 0 .. 3 {
+		out << count_plain(mut h, t)
+	}
+	for _ in 0 .. 2 {
+		out << keep_ref(mut h, t)
+		out << keep_plain(mut h, t)
+	}
+	h.n = 0
+	out << nested(mut h, t)
+	h.n = 0
+	out << both(mut h, t)
+	h.n = 0
+	out << numbers(mut h, t).str()
+	h.cols.clear()
+	out << arrays(mut h, t).str()
+	println(out.join(' '))
+	assert t.columns[0].name == 'aaa' && t.plains[0].name == 'ppp'
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -312,5 +449,13 @@ fn test_autofree_returned_copy_projection_keeps_shared_storage() {
 			r := region(output, name)
 			assert r.count('free ptr:') <= allocations(r), '${jobs} ${name}: ${output}'
 		}
+	}
+}
+
+fn test_autofree_projection_keeps_operand_order() {
+	for jobs in ['1', '4'] {
+		output := run_with_traces('projection_order', autofree_projection_order_source, jobs)
+		expected := 'aaa1 aaa2 aaa3 ppp1 ppp2 ppp3 aaaaaa pppppp aaaaaa pppppp 0aaa1ppp2 xxrr 302 true'
+		assert output.split_into_lines().any(it.trim_space() == expected), '${jobs}: ${output}'
 	}
 }
