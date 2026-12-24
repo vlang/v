@@ -100,8 +100,8 @@ fn test_autofree_returned_option_string_method_call() {
 }
 
 // A cast, `unsafe`, a string alias and an array `init:` can give the string of a local another
-// name. A local with the result of a method that returns another method call must not free it
-// then. The functions are made for `string` and for `?string` methods.
+// name, as can the caller of a function that returns it. A local with the result of a method that
+// returns another method call must not free it then. The functions are made for `string` and for `?string` methods.
 const autofree_passed_string_shared_head = "module main
 
 type Str = string
@@ -202,6 +202,18 @@ fn KIND_reassigned_local(e E) string {
 	return x
 }
 
+fn KIND_returned(e E) string {
+	s := VALUE
+	return s
+}
+
+fn KIND_returned_local(e E) string {
+	s := KIND_returned(e)
+	x := cast(s)
+	println(x)
+	return x
+}
+
 fn KIND_array_init(e E) string {
 	s := VALUE
 	x := []string{len: 2, init: s}
@@ -223,6 +235,7 @@ fn KIND_all(e E) {
 	println(KIND_unsafe_argument(e))
 	println(KIND_unsafe_local(e))
 	println(KIND_reassigned_local(e))
+	println(KIND_returned_local(e))
 	println(KIND_array_init(e))
 }
 '
@@ -243,7 +256,7 @@ fn test_autofree_passed_string_shared() {
 			kind).replace('VALUE', value)
 		calls += '\t${kind}_all(E{7})\n'
 		s := 'x7'
-		expected << [s, s, s + s, s, s, s, s, s, s, s, s, s]
+		expected << [s, s, s + s, s, s, s, s, s, s, s, s, s, s, s]
 		expected << ["['${s}', '${s}']", "['${s}', '${s}']", s.repeat(4)]
 	}
 	text += '\nfn main() {\n${calls}}\n'

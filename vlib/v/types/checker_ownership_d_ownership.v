@@ -17137,8 +17137,9 @@ fn (tc &TypeChecker) ownership_option_string_targets_are_safe(fn_id flat.NodeId,
 // ownership_option_string_uses_are_safe reports whether no read of the local `name` in `id`, a
 // part of the function `fn_id`, can give its storage another name that outlives it: `name` is
 // only read by operators, interpolations, printing and string methods, stored in a container or
-// a field that takes its own copy, returned, or copied to a local for which the same holds. A cast,
-// `unsafe`, an array `init:`, or an argument of another call can share the storage.
+// a field that takes its own copy, or copied to a local for which the same holds. A cast,
+// `unsafe`, an array `init:`, or an argument of another call can share the storage. So can the
+// caller of a function that returns `name`, because it would own the result without this check.
 // `is_pointer` checks the reads `*name` of a pointer to such a string instead.
 fn (tc &TypeChecker) ownership_option_string_uses_are_safe(fn_id flat.NodeId, id flat.NodeId, name string, is_pointer bool, mut seen map[string]bool) bool {
 	node := tc.a.node(id)
@@ -17199,12 +17200,6 @@ fn (tc &TypeChecker) ownership_option_string_use_is_safe(fn_id flat.NodeId, id f
 		}
 		.in_expr {
 			return true
-		}
-		.return_stmt {
-			// `return s` moves the string to the caller.
-			function := tc.a.node(fn_id)
-			return !is_pointer && node.children_count == 1 && function.kind == .fn_decl
-				&& function.typ_text() in ['string', '?string', '!string']
 		}
 		.match_stmt {
 			return idx == 0
