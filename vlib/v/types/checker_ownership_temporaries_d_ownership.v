@@ -2001,7 +2001,6 @@ fn (tc &TypeChecker) ownership_branch_values_borrowed(id flat.NodeId, parameter 
 		}
 	}
 }
-}
 
 // ownership_param_strings_map_clone reports `p.f.map(it.clone())`, where `p.f` is a
 // `[]string` of the parameter. The result is a new array of new strings, so it
