@@ -711,6 +711,11 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			return g.failure(node, 'calls through local bindings are unsupported')
 		}
 	} else if callee.kind == .selector {
+		if int(callee_id) !in g.method_targets
+			&& g.conditional_functions.keys().any(it.ends_with('.${callee.value}')) {
+			// The method can be one that some builds do not call.
+			return g.failure(node, 'unsupported call of a function with an `if` attribute')
+		}
 		if callee.children_count == 1 {
 			if root := g.address_root(g.a.child(callee, 0)) {
 				if g.smart_cast_roots[root] {
@@ -735,6 +740,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 						...value
 						term: g.array_term(value.element_type, value.term)
 					}
+				}
+				if value.typ == .opaque && container_kind(value.type_name) in ['array', 'map']
+					&& !value.pointer && !g.alias_defines_method('clone') {
+					return value
 				}
 				// A string clone has the same bytes in a new buffer.
 				if value.typ == .text && !g.alias_defines_method('clone') {
@@ -771,6 +780,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	}
 	argument_ids << g.a.children_of(node)[1..]
 	argument_ids = argument_ids.map(g.unwrap_value(it))
+	if g.conditional_functions[target] {
+		return g.conditional_call(node, target, argument_ids, named || worker, mut state)
+	}
 	for id in argument_ids { g.check_forwarded_arrays(id, state)! }
 	if instantiated {
 		if named || worker || !g.can_abstract(target) {
@@ -797,7 +809,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		&& (g.has_element_address_argument(g.functions[target], argument_ids)
 			|| g.has_opaque_reference_argument(g.functions[target], argument_ids, state))
 		&& !g.has_checked_parameter(g.functions[target])) || (named && target in g.functions
-		&& g.functions[target].return_bindings.len == 0
+		&& (g.functions[target].return_bindings.len == 0
+			|| g.functions[target].parameters.any(it.typ == .reference || it.is_mut))
 		&& g.can_abstract(target) && !g.has_checked_parameter(g.functions[target])) {
 		// A skipped template is called through its generic signature, even
 		// with a scalar type argument.

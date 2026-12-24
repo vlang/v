@@ -47,26 +47,27 @@ $if false { fn conditional() { assert false } }
 ', 64)!
 	// A declaration inside a top-level `$if` is checked whichever branch the
 	// target selects, so its failing assertion is reported rather than erased.
-	assert program.functions == 3
-	assert program.obligations.len == 3
-	assert program.skipped.len == 2
-	assert program.skipped.any(it.function_name == 'disabled' && it.reason.contains('attribute'))
-	assert program.skipped.any(it.function_name == 'hidden_statement' && it.reason.contains('unsupported'))
+	assert program.functions == 5
+	assert program.skipped.len == 0
+	assert program.obligations.any(it.function_name == 'disabled')
+	// Both assertions are goals: the build can select the branch.
+	assert program.obligations.filter(it.function_name == 'hidden_statement').len == 2
+	assert program.obligations.len == 6
 	assert program.obligations.any(it.function_name == 'conditional')
 	translated := generate_partial('translated.v', '@[translated]\nmodule main\nfn x() { assert true }', 64)!
 	assert translated.functions == 0
 	assert translated.skipped.len == 1
 }
 
-fn test_partial_generation_rejects_recursion_without_losing_other_functions() ! {
+fn test_partial_generation_checks_mutual_recursion_by_signatures() ! {
 	program := generate_partial('recursive.v', 'fn a() { b() }
 fn b() { a() }
 fn safe() { assert true }
 ', 64)!
-	// One side of the cycle is skipped; the other calls it abstractly.
-	assert program.functions == 2
+	// One call of the cycle is abstract.
+	assert program.functions == 3
 	assert program.obligations.len == 1
-	assert program.skipped.len == 1
+	assert program.skipped.len == 0
 }
 
 fn test_project_contracts_cross_files_and_imported_public_functions() ! {

@@ -33,7 +33,7 @@ fn g(x int) { assert x == x }
 	assert skip_reason(forced, 'f') != ''
 	conditional := generate_partial('conditional_attribute.v', '@[if trace ?]\nfn f() { assert true }',
 		64)!
-	assert skip_reason(conditional, 'f').contains('attribute')
+	assert conditional.functions == 1, conditional.skipped.str()
 }
 
 fn test_rune_literals_compare_and_match_as_character_constants() ! {

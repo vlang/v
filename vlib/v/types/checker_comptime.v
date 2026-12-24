@@ -3313,11 +3313,15 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 		tc.ownership_note_spawn_storage(*child)
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if child.kind == .call && tc.autofree_mode && tc.errors.len == error_count {
+			tc.ownership_autofree_detach_spawn_args(id, child_id, *child)
+		}
+	}
 	if child.kind == .call && tc.new_error_kind_since(error_count, .unknown_fn)
 		&& !tc.call_targets_later_local_binding(child) {
 		tc.record_error_at(.assignment_mismatch, 'invalid expr', child_id, child.pos)
 	}
-	_ = id
 }
 
 fn (tc &TypeChecker) call_targets_later_local_binding(call flat.Node) bool {
