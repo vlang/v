@@ -53,7 +53,9 @@ fn flatten_route_info[A](app &A, routes map[string]Route) []RouteInfo {
 			mut schemas := []map[string]json2.Any{}
 			$for param in method.params {
 				// Classify reflected parameter types directly; param.typ is not a generic value.
-				$if param.typ is u64 {
+				$if param.typ is $pointer {
+					// A declared request context is not a route parameter.
+				} $else $if param.typ is u64 {
 					schemas << openapi_integer_schema(u64(0))
 				} $else $if param.typ is uint {
 					schemas << openapi_integer_schema(uint(0))
@@ -75,7 +77,6 @@ fn flatten_route_info[A](app &A, routes map[string]Route) []RouteInfo {
 					}
 				}
 			}
-			if schemas.len > 0 { schemas = schemas[1..] }
 			parameter_schemas[method.name] = schemas
 		}
 	}
