@@ -463,7 +463,7 @@ fn convert_html_rgb_n(in_col string) u32 {
 ```
 
 Other utilities are `get_group_by_name` and `get_group_bounds_by_name`,
-that return the string of a group using its `name`:
+that return the string and the boundaries of a group using its `name`:
 
 ```v ignore
 txt := 'my used string....'
@@ -482,16 +482,16 @@ These functions are helpers to query the captured groups
 
 ```v ignore
 // get_group_bounds_by_name get a group boundaries by its name
-pub fn (re RE) get_group_bounds_by_name(group_name string) (int, int)
+pub fn (re &RE) get_group_bounds_by_name(group_name string) (int, int)
 
-// get_group_by_name gets a group string by its name
+// get_group_by_name get a group string by its name
 pub fn (re &RE) get_group_by_name(in_txt string, group_name string) string
 
-// get_group_by_id get a group boundaries by its id
-pub fn (re RE) get_group_bounds_by_id(group_id int) (int,int)
+// get_group_bounds_by_id get a group boundaries by its id
+pub fn (re &RE) get_group_bounds_by_id(group_id int) (int, int)
 
 // get_group_by_id get a group string by its id
-pub fn (re RE) get_group_by_id(in_txt string, group_id int) string
+pub fn (re &RE) get_group_by_id(in_txt string, group_id int) string
 
 struct Re_group {
 pub:
@@ -500,7 +500,7 @@ pub:
 }
 
 // get_group_list return a list of Re_group for the found groups
-pub fn (re RE) get_group_list() []Re_group
+pub fn (re &RE) get_group_list() []Re_group
 ```
 
 ## Flags
@@ -539,8 +539,8 @@ A `RE` struct can be created manually if needed.
 #### **Simplified initializer**
 
 ```v ignore
-// regex create a regex object from the query string and compile it
-pub fn regex_opt(in_query string) ?RE
+// regex_opt create new RE object from RE pattern string
+pub fn regex_opt(pattern string) !RE
 ```
 
 #### **Base initializer**
@@ -570,7 +570,7 @@ These are the matching functions
 
 ```v ignore
 // match_string try to match the input string, return start and end index if found else start is -1
-pub fn (mut re RE) match_string(in_txt string) (int, int)
+pub fn (re &RE) match_string(in_txt string) (int, int)
 ```
 
 ## Find and Replace
@@ -604,7 +604,7 @@ For example, an empty pattern splits `ab` into `['a', 'b']`.
 ```v ignore
 // replace return a string where the matches are replaced with the repl_str string,
 // this function supports groups in the replace string
-pub fn (re &RE) replace(in_txt string, repl string) string
+pub fn (re &RE) replace(in_txt string, repl_str string) string
 ```
 
 replace string can include groups references:
