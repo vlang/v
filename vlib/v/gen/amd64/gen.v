@@ -854,7 +854,12 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 				slot_offset = (slot_offset + 15) & ~0xF
 				slot_offset += alloc_size
 				g.alloca_offsets[val_id] = -slot_offset
-				slot_offset += 8 // Slot for the pointer
+				// The frame address can be formed at its use. Keep the
+				// object clear of the following scalar's eight-byte slot.
+				slot_offset += 8
+				if g.optimize_runtime {
+					continue
+				}
 				g.stack_map[val_id] = -slot_offset
 			}
 
@@ -1029,6 +1034,11 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 			}
 			if g.optimize_runtime && i + 1 == blk.instrs.len {
 				term := g.m.instrs[g.m.values[val_id].index]
+				if term.op == .br {
+					g.emit_condition_test(term.operands[0])
+					g.emit_branch_from_flags(term, cc_ne, next)
+					continue
+				}
 				if term.op == .jmp && term.operands[0] == next {
 					g.emit_phi_edge_copies(blk_id, next)
 					continue
@@ -1081,6 +1091,7 @@ fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 	mut pos := 0
 	mut starts := map[int]int{}
 	mut back_edges := []ssa.LiveRange{}
+	mut barriers := []int{}
 	for block_id in func.blocks {
 		starts[block_id] = pos + 1
 		for value_id in g.m.blocks[block_id].instrs {
@@ -1090,6 +1101,12 @@ fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 				continue
 			}
 			instr := g.m.instrs[value.index]
+			// Call setup overwrites argument registers before the call.
+			// Inline assembly can also consume them as scratch registers.
+			if instr.op in [.call, .call_sret, .call_indirect, .go_call, .spawn_call, .heap_alloc,
+				.inline_asm, .ret] {
+				barriers << pos
+			}
 			for oi, operand_id in instr.operands {
 				if instr.is_successor_operand(oi) {
 					if start := starts[operand_id] {
@@ -1113,15 +1130,24 @@ fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 	}
 	mut scan := ssa.new_register_scan(saved_registers.len)
 	for id in phis {
-		g.assign_register(mut scan, id, 0, pos + 1, 0)
+		g.needs_temporary_register(mut scan, id, 0, pos + 1, 0)
 	}
 	for id in func.params {
 		if g.reg_use_stamps[id] == g.reg_stamp {
-			g.assign_register(mut scan, id, 0, ssa.live_range_end(0, g.reg_last_use[id], back_edges), 2)
+			g.needs_temporary_register(mut scan, id, 0, ssa.live_range_end(0, g.reg_last_use[id], back_edges), 2)
 		}
 	}
+	// Use the same scan for short-lived spills within a single block.
+	// Only R8 and R9 are volatile on both ABIs.
+	mut temps := ssa.new_register_scan(if g.target_os == 'windows' {
+		2
+	} else {
+		temporary_registers.len
+	})
+	mut barrier := 0
 	pos = 0
 	for block in func.blocks {
+		block_end := pos + g.m.blocks[block].instrs.len
 		for id in g.m.blocks[block].instrs {
 			pos++
 			if g.reg_use_stamps[id] != g.reg_stamp || g.m.values[id].kind != .instruction
@@ -1129,7 +1155,15 @@ fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 				continue
 			}
 			end := ssa.live_range_end(pos, g.reg_last_use[id], back_edges)
-			g.assign_register(mut scan, id, pos, end, 0)
+			if !g.needs_temporary_register(mut scan, id, pos, end, 0) || end > block_end || g.reg_use_counts[id] != 1 {
+				continue
+			}
+			for barrier < barriers.len && barriers[barrier] <= pos {
+				barrier++
+			}
+			if barrier == barriers.len || end < barriers[barrier] {
+				g.allocate_home(mut temps, temporary_registers, id, pos, end, 1)
+			}
 		}
 	}
 	if g.regalloc_stats_enabled {
@@ -1141,23 +1175,29 @@ fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 
 const saved_registers = [int(rbx), int(r12), int(r13), int(r14), int(r15)]
 
-fn (mut g Gen) assign_register(mut scan ssa.RegisterScan, id int, start int, end int, bonus int) {
-	score := g.register_candidate_score(id, g.reg_use_counts[id]) or { return }
+const temporary_registers = [int(r8), int(r9), int(rsi), int(rdi)]
+
+fn (mut g Gen) needs_temporary_register(mut scan ssa.RegisterScan, id int, start int, end int, bonus int) bool {
+	score := g.register_candidate_score(id, g.reg_use_counts[id]) or { return false }
 	if g.regalloc_stats_enabled {
 		g.regalloc_candidates++
 	}
-	slot, victim := scan.allocate(id, start, end, score + bonus)
-	if slot < 0 {
-		return
+	slot := g.allocate_home(mut scan, saved_registers, id, start, end, score + bonus)
+	if slot == g.used_regs.len {
+		g.used_regs << saved_registers[slot]
 	}
+	return slot < 0
+}
+
+fn (mut g Gen) allocate_home(mut scan ssa.RegisterScan, bank []int, id int, start int, end int, score int) int {
+	slot, victim := scan.allocate(id, start, end, score)
 	if victim >= 0 {
 		g.reg_map.delete(victim)
 	}
-	reg := saved_registers[slot]
-	if slot == g.used_regs.len {
-		g.used_regs << reg
+	if slot >= 0 {
+		g.reg_map[id] = bank[slot]
 	}
-	g.reg_map[id] = reg
+	return slot
 }
 
 fn (g &Gen) register_candidate_score(value_id int, use_count int) ?int {
@@ -1251,11 +1291,17 @@ fn (mut g Gen) try_compare_branch(id int, term_id int, next int) bool {
 		return false
 	}
 	cmp := g.m.instrs[g.m.values[id].index]
-	mut cc := integer_condition(cmp.op)
+	cc := integer_condition(cmp.op)
 	if cc == 0 || g.is_float_type(g.m.values[cmp.operands[0]].typ) {
 		return false
 	}
 	g.emit_integer_binary(cmp.op, cmp.operands[0], cmp.operands[1], id)
+	g.emit_branch_from_flags(term, cc, next)
+	return true
+}
+
+fn (mut g Gen) emit_branch_from_flags(term ssa.Instruction, condition u8, next int) {
+	mut cc := condition
 	mut taken := int(term.operands[1])
 	mut other := int(term.operands[2])
 	if taken == next {
@@ -1269,7 +1315,15 @@ fn (mut g Gen) try_compare_branch(id int, term_id int, next int) bool {
 	if other != next {
 		g.emit_jmp(other)
 	}
-	return true
+}
+
+fn (mut g Gen) emit_condition_test(id int) {
+	if reg := g.reg_map[id] {
+		asm_test_reg_reg(mut g, Reg(reg))
+	} else {
+		g.load_val_to_reg(0, id)
+		asm_test_rax_rax(mut g)
+	}
 }
 
 fn (mut g Gen) gen_instr(val_id int) {
@@ -1605,6 +1659,14 @@ fn (mut g Gen) gen_instr(val_id int) {
 			} else {
 				// Sized scalar store
 				store_size := if dst_elem_size > 0 { dst_elem_size } else { src_size }
+				if g.optimize_runtime && store_size == 8 {
+					src := g.reg_map[src_id] or { int(rax) }
+					// Form the address first. Materializing a literal uses RAX.
+					base, disp := g.memory_address(ptr_id)
+					g.load_val_to_reg(src, src_id)
+					asm_reg_mem(mut g, 0x89, Reg(src), base, disp)
+					return
+				}
 				g.load_val_to_reg(0, src_id) // Val -> RAX
 				g.load_val_to_reg(1, ptr_id) // Ptr -> RCX
 				match store_size {
@@ -1653,6 +1715,15 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if load_size <= 0 {
 				load_size = 8
 			}
+			if g.optimize_runtime && load_size == 8 {
+				base, disp := g.memory_address(ptr_id)
+				dst := g.reg_map[val_id] or { int(rax) }
+				asm_reg_mem(mut g, 0x8b, Reg(dst), base, disp)
+				if dst == int(rax) {
+					g.store_reg_to_val(dst, val_id)
+				}
+				return
+			}
 			g.load_val_to_reg(1, ptr_id) // Ptr -> RCX
 			match load_size {
 				1 {
@@ -1692,48 +1763,31 @@ fn (mut g Gen) gen_instr(val_id int) {
 		}
 		.alloca {
 			off := g.alloca_offsets[val_id]
-			// lea rax, [rbp + off]
-			if off >= -128 && off <= 127 {
-				asm_lea_rax_rbp_disp8(mut g, i8(off))
-			} else {
-				asm_lea_rax_rbp_disp32(mut g, off)
-			}
-			// Zero-initialize large fixed array allocas.
-			// The SSA builder skips element-by-element zero-init for arrays > 16 elements,
-			// so the codegen must bulk-zero them here (matching the ARM64 backend).
-			alloca_val := g.m.values[val_id]
-			if alloca_val.typ > 0 && alloca_val.typ < g.m.type_store.types.len {
-				alloca_ptr_type := g.m.type_store.types[alloca_val.typ]
-				if alloca_ptr_type.kind == .ptr_t && alloca_ptr_type.elem_type > 0
-					&& alloca_ptr_type.elem_type < g.m.type_store.types.len {
-					elem_typ := g.m.type_store.types[alloca_ptr_type.elem_type]
-					if elem_typ.kind == .array_t && elem_typ.len > 16 {
-						arr_size := g.type_size(alloca_ptr_type.elem_type)
-						if arr_size > 0 {
-							// rax already has the alloca address from lea above.
-							// Use rep stosb: rdi=dest, rcx=count, al=0
-							// Win64 preserves RDI. R11 is volatile and unused during the fill.
-							if g.target_os == 'windows' {
-								asm_mov_reg_reg(mut g, r11, rdi)
-							}
-							asm_mov_reg_reg(mut g, rdi, rax)
-							asm_xor_reg_reg(mut g, rax) // al = 0
-							asm_mov_reg_imm32(mut g, rcx, u32(arr_size))
-							asm_rep_stosb(mut g)
-							if g.target_os == 'windows' {
-								asm_mov_reg_reg(mut g, rdi, r11)
-							}
-							// Reload alloca address into rax (rep stosb clobbers rdi)
-							if off >= -128 && off <= 127 {
-								asm_lea_rax_rbp_disp8(mut g, i8(off))
-							} else {
-								asm_lea_rax_rbp_disp32(mut g, off)
-							}
-						}
+			elem := g.m.type_store.types[g.m.values[val_id].typ].elem_type
+			typ := g.m.type_store.types[elem]
+			// The builder leaves large fixed arrays for the backend to clear.
+			if typ.kind == .array_t && typ.len > 16 {
+				size := g.type_size(elem)
+				if g.optimize_runtime {
+					g.emit_zero_stack_range(off, size)
+				} else {
+					asm_lea_rbp_disp(mut g, rax, off)
+					if g.target_os == 'windows' {
+						asm_mov_reg_reg(mut g, r11, rdi)
+					}
+					asm_mov_reg_reg(mut g, rdi, rax)
+					asm_xor_reg_reg(mut g, rax)
+					asm_mov_reg_imm32(mut g, rcx, u32(size))
+					asm_rep_stosb(mut g)
+					if g.target_os == 'windows' {
+						asm_mov_reg_reg(mut g, rdi, r11)
 					}
 				}
 			}
-			g.store_reg_to_val(0, val_id)
+			if !g.optimize_runtime {
+				asm_lea_rbp_disp(mut g, rax, off)
+				g.store_reg_to_val(0, val_id)
+			}
 		}
 		.heap_alloc {
 			// Heap-allocate memory: calloc(1, sizeof(T))
@@ -1770,6 +1824,24 @@ fn (mut g Gen) gen_instr(val_id int) {
 			g.store_reg_to_val(0, val_id)
 		}
 		.get_element_ptr {
+			if g.optimize_runtime {
+				index := g.m.values[instr.operands[1]]
+				if index.kind == .constant && g.m.type_store.types[index.typ].kind == .int_t {
+					delta := g.integer_constant_value(index)
+					base, disp := g.memory_address(instr.operands[0])
+					offset := i64(disp) + delta
+					if offset >= -2147483648 && offset <= 2147483647 {
+						dst := g.reg_map[val_id] or { int(rax) }
+						if offset != 0 || int(base) != dst {
+							asm_reg_mem(mut g, 0x8d, Reg(dst), base, int(offset))
+						}
+						if dst == int(rax) {
+							g.store_reg_to_val(dst, val_id)
+						}
+						return
+					}
+				}
+			}
 			// V3's SSA builder already computes byte offsets for struct fields
 			// and scaled array indexes, matching the ARM64 backend.
 			g.load_val_to_reg(0, instr.operands[0])
@@ -1828,13 +1900,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 			true_blk := int(instr.operands[1])
 			false_blk := int(instr.operands[2])
 
-			// Test condition register directly if register-allocated
-			if reg := g.reg_map[cond_id] {
-				asm_test_reg_reg(mut g, Reg(reg))
-			} else {
-				g.load_val_to_reg(0, cond_id)
-				asm_test_rax_rax(mut g)
-			}
+			g.emit_condition_test(cond_id)
 
 			// Route each edge through a small stub so phi copies run only for the
 			// selected successor.
@@ -3148,6 +3214,18 @@ fn (mut g Gen) load_f32_operand_bits(val_id int, reg int) {
 	g.load_val_to_reg(reg, val_id)
 }
 
+// memory_address returns a directly encodable address, using RCX for spilled pointers.
+fn (mut g Gen) memory_address(id int) (Reg, int) {
+	if reg := g.reg_map[id] {
+		return Reg(reg), 0
+	}
+	if off := g.alloca_offsets[id] {
+		return rbp, off
+	}
+	g.load_val_to_reg(int(rcx), id)
+	return rcx, 0
+}
+
 fn (mut g Gen) load_val_to_reg(reg int, val_id int) {
 	val := g.m.values[val_id]
 	if val.kind == .constant {
@@ -3293,7 +3371,9 @@ fn (mut g Gen) load_val_to_reg(reg int, val_id int) {
 		g.elf.add_text_reloc(u64(g.elf.text_data.len), sym_idx, 2, -4)
 		g.emit_u32(0)
 	} else {
-		if reg_idx := g.reg_map[val_id] {
+		if g.optimize_runtime && val.kind == .instruction && g.m.instrs[val.index].op == .alloca {
+			asm_lea_rbp_disp(mut g, Reg(reg), g.alloca_offsets[val_id])
+		} else if reg_idx := g.reg_map[val_id] {
 			if reg_idx != reg {
 				asm_mov_reg_reg(mut g, Reg(reg), Reg(reg_idx))
 			}
@@ -3623,14 +3703,7 @@ fn (mut g Gen) load_address_of_val_to_reg(reg int, val_id int) {
 	}
 	offset := g.stack_map[val_id]
 	if offset != 0 {
-		if offset >= -128 && offset <= 127 {
-			asm_lea_rax_rbp_disp8(mut g, i8(offset))
-		} else {
-			asm_lea_rax_rbp_disp32(mut g, offset)
-		}
-		if reg != 0 {
-			asm_mov_reg_reg(mut g, Reg(reg), rax)
-		}
+		asm_lea_rbp_disp(mut g, Reg(reg), offset)
 		return
 	}
 	// Fallback: value already holds a pointer.

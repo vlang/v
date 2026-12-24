@@ -415,3 +415,14 @@ fn test_inline_string_fields_start_at_the_aggregate_address() {
 	assert g.elf.text_data[..4] == [u8(0x48), 0x89, 0x45, 0xe8]
 	assert g.elf.text_data[g.elf.text_data.len - 4..] == [u8(0x48), 0x89, 0x45, 0xf8]
 }
+
+fn test_amd64_extended_memory_registers_and_displacement_boundaries() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	asm_reg_mem(mut g, 0x8b, r8, r12, 0)
+	asm_reg_mem(mut g, 0x89, r15, r13, 0)
+	asm_reg_mem(mut g, 0x8d, rcx, r12, -128)
+	asm_reg_mem(mut g, 0x8d, r14, rbx, 128)
+	assert g.elf.text_data == [u8(0x4d), 0x8b, 0x04, 0x24, 0x4d, 0x89, 0x7d, 0x00, 0x49, 0x8d,
+		0x4c, 0x24, 0x80, 0x4c, 0x8d, 0xb3, 0x80, 0, 0, 0]
+}

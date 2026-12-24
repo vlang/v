@@ -86,3 +86,51 @@ fn test_register_arithmetic_preserves_wide_constants_and_extended_registers() {
 	assert g.elf.text_data == [u8(0x48), 0xb9, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0x49, 0x21,
 		0xcc]
 }
+
+fn test_amd64_spills_can_use_argument_registers_only_before_call_setup() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	ext := m.new_function('consume', 0)
+	m.func_set_c_extern(ext, true)
+	ref := m.add_value(.func_ref, 0, 'consume', ext)
+	f := m.new_function('pressure', word)
+	entry := m.add_block(f, 'entry')
+	mut args := [ref]
+	for i in 0 .. saved_registers.len {
+		param := m.add_value(.argument, word, 'p', i)
+		m.func_add_param(f, param)
+		args << param
+	}
+	one := m.get_or_add_const(word, '1')
+	short := m.add_instr(.add, entry, word, [args[1], one])
+	across := m.add_instr(.sub, entry, word, [short, one])
+	input := m.add_instr(.add, entry, word, [args[2], one])
+	args << input
+	m.add_instr(.call, entry, 0, args)
+	m.add_instr(.ret, entry, 0, [across])
+	mut g := Gen.new_with_options(m, optimize_runtime: true)
+	g.gen()
+	assert g.reg_map[short] == int(r8)
+	assert input in g.stack_map
+	assert across in g.stack_map
+}
+
+fn test_amd64_stack_field_uses_one_lea_and_loads_into_its_register() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	pair := m.type_store.get_array(word, 2)
+	f := m.new_function('field', word)
+	entry := m.add_block(f, 'entry')
+	local := m.add_instr(.alloca, entry, m.type_store.get_ptr(pair), [])
+	field := m.add_instr(.get_element_ptr, entry, m.type_store.get_ptr(word), [local,
+		m.get_or_add_const(word, '8')])
+	result := m.add_instr(.load, entry, word, [field])
+	m.add_instr(.ret, entry, 0, [result])
+	mut g := Gen.new_with_options(m, optimize_runtime: true)
+	g.gen()
+	assert local !in g.stack_map
+	start := g.block_offsets[entry]
+	// lea rbx, [rbp + offset + 8] and mov rbx, [rbx]
+	assert g.elf.text_data[start..start + 7] == [u8(0x48), 0x8d, 0x5d, u8(g.alloca_offsets[local] + 8),
+		0x48, 0x8b, 0x1b]
+}
