@@ -739,9 +739,11 @@ def check_sanitizer_compilers(workflow):
     for name, row in rows.items():
         require(field(row, "cc", 12) == name.split("-")[1], f"{name} compiler changed")
         require(field(row, "sanitizer", 12) == sanitizers[name], f"{name} sanitizer changed")
+        require("-O2" in field(row, "optimize", 12), f"{name} compiler must stay optimized")
     require(field(producer, "VFLAGS", 6) == "-cc ${{ matrix.cc }} -cflags -fno-omit-frame-pointer", "compiler flags changed")
-    build = ("GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -compile-backend fastc"
-             " -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v")
+    # Without -flto: it optimized the single C file twice, and a build took 8 to 18 minutes.
+    build = ("GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -no-prod-options -compile-backend fastc"
+             " ${{ matrix.optimize }} -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v")
     command_step(producer, build)
     require(producer.index(build) < producer.index("sha256sum v > v.sha256") < producer.index("upload-artifact"),
             "publish the instrumented compilers with their checksums")

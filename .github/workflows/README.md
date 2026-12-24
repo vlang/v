@@ -164,7 +164,8 @@ QEMU as well as the final optimized C build. `bootstrap_emulated.sh` rejects the
 architecture or cross compiler, and RISC-V retains its atomic link flags and bundled collector.
 Bootstrap, update, prebuilt-release and compiler-under-test checks retain their specific build
 recipes; ordinary tests use the optimized
-driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`. Compiler
+driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`, with `-O2` and
+without link-time optimization, which only repeats the work for their single C file. Compiler
 self-build checks use separate executables or restore the optimized driver afterward. Setup still
 provisions TCC, libgc and bootstrap sources.
 

@@ -558,7 +558,9 @@ pub fn fileno(cfile voidptr) int {
 	}
 }
 
-// vpopen system starts the specified command, waits for it to complete, and returns its code.
+// vpopen starts the specified command through the shell and returns a C FILE*
+// to read its standard output. It does not wait for the command to finish: the
+// exit code is returned by vpclose, which also closes the FILE*.
 fn vpopen(path string) voidptr {
 	// *C.FILE {
 	$if windows {

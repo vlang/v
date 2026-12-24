@@ -6,6 +6,7 @@
 // Public API:
 //   compress(input []u8) []u8
 //   decompress(input []u8) ![]u8
+//   decompress_bounded(input []u8, max_output_size u64) ![]u8
 
 module snappy
 
@@ -68,6 +69,18 @@ pub fn compress(input []u8) []u8 {
 // decompress decompresses a Snappy-compressed slice.
 // It returns the original bytes, or an error if the data is malformed.
 pub fn decompress(input []u8) ![]u8 {
+	return decompress_bounded(input, 0)
+}
+
+// decompress_bounded decompresses a Snappy-compressed slice like decompress,
+// but additionally rejects a declared uncompressed length above `max_output_size`
+// before allocating the output buffer.
+// `max_output_size` 0 means only the built-in expansion bound applies.
+pub fn decompress_bounded(input []u8, max_output_size u64) ![]u8 {
+	return decompress_impl(input, max_output_size)
+}
+
+fn decompress_impl(input []u8, max_output_size u64) ![]u8 {
 	// Read the varint-encoded uncompressed length from the header.
 	ulen, hdr_end, ok := read_uvarint(input, 0)
 	if !ok {
@@ -83,6 +96,9 @@ pub fn decompress(input []u8) ![]u8 {
 	// before allocating, so a few header bytes cannot request gigabytes.
 	if u64(ilen) > u64(input.len - hdr_end) * max_expansion_ratio {
 		return error('snappy: declared length ${ilen} exceeds the maximum expansion of the input')
+	}
+	if max_output_size > 0 && u64(ilen) > max_output_size {
+		return error('snappy: declared length ${ilen} exceeds max_output_size ${max_output_size}')
 	}
 
 	// Use a pre-sized buffer with a write cursor instead of dynamic appends.

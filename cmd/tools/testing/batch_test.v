@@ -288,7 +288,7 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 		'f_test.v':      'module util\n// vtest build: present_python?\nfn test_f() {}\n'
 		'g_test.c.v':    'module util\nfn test_g() {}\n'
 		'h_test.v':      'module util\nfn test_h() { os.setenv("X", "1", true) }\n'
-		'global_test.v': 'module util\nfn test_global() {}\n'
+		'global_test.v': 'module util\n__global g_x int\nfn test_global() {}\n'
 		'i_test.v':      'module main\nfn test_i() {}\n'
 		'j_test.v':      '#flag -lm\nfn test_j() {}\n'
 		'k_test.v':      'module util\n\$if linux {\n\tconst it = 1\n}\nfn test_k() {}\n'
@@ -991,16 +991,25 @@ fn test_NAME_edited() {}
 }
 
 // A file with `global` in its path is compiled with `-enable-globals`, apart from the others
-// unless the session passes that for all files.
+// unless the session passes that for all files, or only its name says `global`.
 fn test_units_keep_global_files_apart_only_without_enable_globals() ! {
 	root := batch_test_root('paths')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
+	folder := os.join_path(root, 'globals')
+	os.mkdir_all(folder)!
 	mut paths := []string{}
-	for name in ['a_test.v', 'b_global_test.v', 'c_test.v'] {
+	for name, source in {
+		'a_test.v':         'fn test_a() {}\n'
+		'b_global_test.v':  '__global b_count = 0\nfn test_b() {}\n'
+		'c_test.v':         'fn test_c() {}\n'
+		'd_global_test.v':  "// Not a __global.\nfn test_d() {\n\tassert '__global d = 0' != ''\n}\n"
+		'globals/e_test.v': '__global e_count = 0\nfn test_e() {}\n'
+		'globals/f_test.v': 'fn test_f() {}\n'
+	} {
 		path := os.join_path(root, name)
-		os.write_file(path, 'fn test_${name[0].ascii_str()}() {}\n')!
+		os.write_file(path, source)!
 		paths << path
 	}
 	mut ts := TestSession{
@@ -1009,9 +1018,10 @@ fn test_units_keep_global_files_apart_only_without_enable_globals() ! {
 		exec_mode:         .compile_and_run
 		build_environment: build_constraint.new_environment(['macos'], [])
 	}
-	assert ts.test_units(paths) == ['${paths[0]}\n${paths[2]}', paths[1]]
+	folder_batch := paths[4..].join('\n')
+	assert ts.test_units(paths) == ['${paths[0]}\n${paths[2]}\n${paths[3]}', paths[1], folder_batch]
 	ts.vargs = '-gc none -enable-globals'
-	assert ts.test_units(paths) == [paths.join('\n')]
+	assert ts.test_units(paths) == [paths[..4].join('\n'), folder_batch]
 }
 
 // Tests that import the compiler's modules, or the network ones, share their binaries with

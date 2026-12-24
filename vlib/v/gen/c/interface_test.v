@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module c
 
 import encoding.utf8.validate

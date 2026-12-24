@@ -4806,14 +4806,10 @@ fn v_parallel_c_declaration_header(prefix string, vroot string) (string, string)
 		}
 		if !in_native_directives { continue }
 		if argument := v_include_directive_argument(line) {
-			// These compiler-owned interfaces have no mutable static storage.
-			// Their contracts are explicit; their bodies are never inspected here.
-			guard := '"' + c_include_path(os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h')) + '"'
-			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
-			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
-			normalized := argument.replace('\\', '/')
-			if reason.len == 0 && !argument.starts_with('<') && normalized != guard
-				&& normalized != poll_interface {
+			// V never opens a header to look for state, so only system headers and the
+			// headers of the explicit stateless contract can be repeated in every unit.
+			if reason.len == 0 && !argument.starts_with('<')
+				&& !v_parallel_c_stateless_include(argument, vroot) {
 				reason = 'native include ${argument} may contain shared state'
 			}
 		}
