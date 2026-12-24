@@ -112,6 +112,14 @@ struct OwnershipParameterProof {
 	buffer_borrowed bool
 }
 
+// OwnershipCheckedArg names the generic or variadic parameter that an argument is passed to.
+struct OwnershipCheckedArg {
+	decl  int
+	param int
+	// struct_type is the parameter type when the string is a named argument, a field of it.
+	struct_type u32
+}
+
 // ownership_prepare_temporaries records source-level proofs before lowering rewrites calls
 // and returns. A fresh array buffer need not own its elements. A recursive drop needs both.
 pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
@@ -193,8 +201,85 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 			tc.ownership.drop_frees_own_fields[type_id] = tc.ownership_autofree_drop_frees_own_fields(typ)
 		}
 	}
+	// A generic body stores a string as a `T`, without a copy, and a variadic parameter shares
+	// the arguments. A named argument is stored in a struct that the callee gets. Copy the
+	// argument at the call, unless the callee only reads it.
+	mut only_read := map[u64]bool{}
+	for id, arg in tc.ownership.autofree_checked_args {
+		key := (u64(arg.decl) << 32) | u64(u32(arg.param))
+		if key !in only_read {
+			only_read[key] = tc.ownership_checked_param_is_read(arg)
+		}
+		if !only_read[key] {
+			tc.ownership.borrowed_projection_actions[id] = .clone_value
+		}
+	}
 	tc.ownership.temporaries_ready = true
 	tc.ownership_prepare_field_drops()
+}
+
+fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bool {
+	fn_node := tc.a.node(flat.NodeId(arg.decl))
+	mut current := 0
+	mut variadic := ''
+	for i in 0 .. fn_node.children_count {
+		child := tc.a.child_node(fn_node, i)
+		if child.kind != .param {
+			continue
+		}
+		if current == arg.param {
+			if arg.struct_type != 0 {
+				return !flat.source_type_name(child.typ).starts_with('...')
+					&& !tc.type_text_has_generic_placeholder(child.typ)
+					&& tc.ownership_decl_parameter_does_not_escape(flat.NodeId(arg.decl),
+						arg.param, tc.parse_type(arg.struct_type), 0)
+			}
+			if !flat.source_type_name(child.typ).starts_with('...') {
+				return tc.ownership_decl_parameter_does_not_escape(flat.NodeId(arg.decl),
+					arg.param, tc.parse_type(flat.source_type_string), 0)
+			}
+			if tc.type_text_has_generic_placeholder(child.typ) {
+				return false
+			}
+			variadic = child.value
+		}
+		current++
+	}
+	if variadic == '' {
+		return false
+	}
+	for i in 0 .. fn_node.children_count {
+		child_id := tc.a.child(fn_node, i)
+		if tc.a.node(child_id).kind != .param && tc.ownership_variadic_is_shared(child_id, variadic) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_variadic_is_shared reports whether `id` uses the array of the variadic parameter
+// `name` as a value, as in `return name`. Reading its length or one element, looping over it
+// and searching or joining it do not share the strings in the array.
+fn (tc &TypeChecker) ownership_variadic_is_shared(id flat.NodeId, name string) bool {
+	node := tc.a.node(id)
+	if node.kind == .ident {
+		return node.value == name
+	}
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
+		child := tc.a.node(child_id)
+		if child.kind == .ident && child.value == name
+			&& ((node.kind == .selector && node.value in ['len', 'join', 'contains', 'index', 'clone',
+				'str'])
+				|| (node.kind == .index && node.value != 'range' && i == 0)
+				|| (node.kind == .for_in_stmt && i == 2) || node.kind == .in_expr) {
+			continue
+		}
+		if tc.ownership_variadic_is_shared(child_id, name) {
+			return true
+		}
+	}
+	return false
 }
 
 fn ownership_temporary_generic_result_key(decl flat.NodeId, typ u32) u64 {
