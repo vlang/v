@@ -2597,6 +2597,7 @@ fn (mut tc TypeChecker) check_match_branch_tail_type_diagnostics(id flat.NodeId,
 		tc.check_general_match_branch_tail_types(id, node, tails)
 		return
 	}
+	mut has_other_tail := false
 	for i in 1 .. tails.len {
 		tail_id := tails[i]
 		tail := tc.a.node(tail_id)
@@ -2609,17 +2610,19 @@ fn (mut tc TypeChecker) check_match_branch_tail_type_diagnostics(id flat.NodeId,
 			continue
 		}
 		literal := tc.integer_literal_source(tail_id) or {
-			// A tail that is neither a cast nor an integer literal (a struct
-			// value, say) was skipped here, leaving the mismatch for the C
-			// compiler. The general check diagnoses it against the cast type.
-			tc.check_general_match_branch_tail_types(id, node, tails)
-			return
+			has_other_tail = true
+			continue
 		}
 		type_range := integer_type_range(cast_type) or { continue }
 		if integer_literal_outside_range(literal.replace('_', ''), type_range) {
 			tc.record_error_at(.if_branch_mismatch, '${literal} does not fit the range of `${cast_type.name()}`', tail_id, tail.pos)
 			return
 		}
+	}
+	// The loop above only knows casts and integer literals. Let the general check
+	// compare any other tail, e.g. a struct value, with the cast type.
+	if has_other_tail {
+		tc.check_general_match_branch_tail_types(id, node, tails)
 	}
 }
 
