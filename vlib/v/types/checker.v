@@ -13069,6 +13069,9 @@ fn (mut tc TypeChecker) check_top_level_signature(node_id flat.NodeId, node flat
 			}
 			tc.check_decl_type_strings(node_id, node)
 			tc.check_struct_implements(node_id, node)
+			if tc.declaration_has_attribute(node_id, 'sendable') {
+				tc.check_sendable_struct_decl(node_id, node)
+			}
 		}
 		.type_decl, .interface_decl {
 			tc.check_attribute_marker_target(node_id, node)
@@ -19057,6 +19060,7 @@ const builtin_attribute_names = [
 	'secret',
 	'section',
 	'send',
+	'sendable',
 	'serial',
 	'serialize',
 	'short',

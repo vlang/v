@@ -1,0 +1,7 @@
+vlib/v/checker/tests/sendable_conditional_capture_err.vv:11:15: error: spawned closure capture `p` of type `Parcel[&int]` is not sendable: field `value` of `Parcel[&int]` is not sendable: reference `&int` is not sendable (pointers cannot be transferred)
+    9 |         value: &value
+   10 |     }
+   11 |     mut f := fn [p] () int {
+      |                  ^
+   12 |         return *p.value
+   13 |     }
