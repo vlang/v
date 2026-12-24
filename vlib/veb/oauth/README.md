@@ -6,7 +6,7 @@ for an access token.
 - `Context{token_url, client_id, client_secret, redirect_uri, token_post_type}`
   describes the OAuth provider. `get_token(code)` posts the code to
   `token_url` and returns the response body (usually JSON containing the
-  access token), or an empty string when the request fails.
+  access token), or an error when the request fails.
 - `Request{client_id, client_secret, code, state}` describes an incoming
   callback request.
 - `TokenPostType` selects whether the token request is sent as `.form`
@@ -22,7 +22,7 @@ fn main() {
 		client_secret: 'client-secret'
 		redirect_uri:  'http://localhost:8080/callback'
 	}
-	token := ctx.get_token('authorization-code')
+	token := ctx.get_token('authorization-code') or { panic(err) }
 	println(token)
 }
 ```
