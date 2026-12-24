@@ -17075,6 +17075,9 @@ fn (mut t Transformer) lower_discarded_spawn_value(id NodeId) ?[]NodeId {
 // lower_discarded_value lowers the value `id` of a `_` target to statements that only
 // evaluate it.
 fn (mut t Transformer) lower_discarded_value(id NodeId) []NodeId {
+	if !isnil(t.tc) {
+		if lowered := t.lower_discarded_closure_value(id) { return lowered }
+	}
 	if lowered := t.lower_discarded_spawn_value(id) { return lowered }
 	if lowered := t.lower_discarded_owned_call_value(id) { return lowered }
 	value := t.transform_expr(id)
