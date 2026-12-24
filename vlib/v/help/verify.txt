@@ -10,6 +10,12 @@ Options:
   --baseline FILE     Compare proof queries with a previous --agent JSON report.
   --only NAME         Check one exact function name and its dependencies.
   --equivalent REF    Compare --only NAME against a scalar reference function.
+  --emit-certificate FILE
+                      Save a bitwise equivalence truth table after a proof.
+  --check-certificate FILE
+                      Replay the table on the same source without a solver.
+                      Both options require --only and --equivalent, one file,
+                      and two bitwise u32 or u64 functions with 1 to 8 inputs.
   --build FILE        Build a new executable from the snapshot after full success.
                       Requires one input, no unseen calls, no partial coverage.
   --solver-kind KIND  z3 (default) or cvc5.
@@ -130,6 +136,6 @@ Exit status:
   2  Invalid input, malformed syntax, type errors, or a solver/tool error.
   3  Partial coverage, or no functions checked, without a proof/tool failure.
 
-The solver and optional local cache are trusted, without independent proof
-certificates. Replay expects unsat for proofs, sat for feasible preconditions;
+Ordinary SMT checks trust the solver and optional local cache. SMT replay
+expects unsat for proofs, sat for feasible preconditions;
 callee obligations must also succeed. See doc/formal_verification.md.

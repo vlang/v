@@ -60,3 +60,36 @@ fn main() { down(3) }")!
 	again := os.exec([...verify, '--build', output, source])
 	assert again.exit_code == 2, again.output
 }
+
+fn test_bitwise_certificate_replay_needs_no_solver_and_rejects_tampering() ! {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	dir := os.join_path(os.vtmp_dir(), 'verify_certificate_' + rand.uuid_v4())
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'masks.v')
+	certificate := os.join_path(dir, 'mask.proof')
+	code := 'module main
+fn reference(x u32) u32 { return x & 3 }
+fn optimized(y u32) u32 { return 3 & y }'
+	os.write_file(source, code)!
+	args := [@VEXE, '-no-prod-options', 'verify', '--agent', '--only', 'optimized', '--equivalent',
+		'reference']
+	create := [...args, '--solver', solver, '--emit-certificate', certificate, source]
+	written := os.exec(create)
+	assert written.exit_code == 0, written.output
+	assert os.exec(create).exit_code == 2
+	original := os.read_file(certificate)!
+	check := [...args, '--solver', os.join_path(dir, 'missing'), '--check-certificate', certificate,
+		source]
+	replayed := os.exec(check)
+	assert replayed.exit_code == 0, replayed.output
+	assert replayed.output.contains('"certificate_checked":true')
+	assert original.ends_with('1 3\n')
+	os.write_file(certificate, original.replace('1 3\n', '1 2\n'))!
+	assert os.exec(check).exit_code == 2
+	os.write_file(certificate, original)!
+	os.write_file(source, code + '\n')!
+	assert os.exec(check).exit_code == 2
+	os.write_file(source, code.replace('3 & y', '2 & y'))!
+	assert os.exec(check).exit_code == 2
+}

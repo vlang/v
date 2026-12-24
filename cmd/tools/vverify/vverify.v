@@ -41,6 +41,8 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	fp.usage_example('[options] file.v|directory [...]')
 	build := fp.string('build', 0, '', 'build a new executable from the checked snapshot after a complete proof run')
 	report.agent = fp.bool('agent', 0, false, 'return a JSON proof report with unresolved goals and their context')
+	emit_certificate := fp.string('emit-certificate', 0, '', 'write a truth table for a proved bitwise equivalence')
+	check_certificate := fp.string('check-certificate', 0, '', 'check a bitwise truth table against the source without a solver')
 	baseline := fp.string('baseline', 0, '', 'compare proof queries with a prior --agent report')
 	report.equivalent = fp.string('equivalent', 0, '', 'compare the function selected with --only against this scalar reference')
 	report.only = fp.string('only', 0, '', 'verify one exact function name and its dependencies')
@@ -89,9 +91,19 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	if emit_smt != '' && os.exists(emit_smt) {
 		return report.invalid('refusing to overwrite `${emit_smt}`')
 	}
-	for name in ['only', 'equivalent', 'build', 'baseline'] {
+	for name in ['only', 'equivalent', 'build', 'baseline', 'emit-certificate', 'check-certificate'] {
 		if args.contains('--${name}=') || args.contains('--${name}') && args.contains('') {
 			return report.invalid('--${name} requires a nonempty value')
+		}
+	}
+	certifying := emit_certificate != '' || check_certificate != ''
+	if certifying {
+		if report.only == '' || report.equivalent == '' || allow_skips || build != ''
+			|| check_c_backend || (emit_certificate != '' && check_certificate != '') {
+			return report.invalid('choose one certificate option with --only and --equivalent, without partial checks or builds')
+		}
+		if emit_certificate != '' && (os.exists(emit_certificate) || emit_certificate == emit_smt) {
+			return report.invalid('expected a fresh certificate output path')
 		}
 	}
 	if baseline != '' && !report.agent {
@@ -154,12 +166,34 @@ fn verify_args(args []string, mut report VerificationReport) int {
 		}
 		obligations << goal
 	}
+	mut certificate := ''
+	if certifying {
+		inputs := project.inputs()
+		if inputs.len != 1 || program.skipped.len != 0 || program.functions != 2
+			|| obligations.len != 1 || obligations[0].kind != .proof || obligations[0].open_hole
+			|| obligations[0].function_name != report.only {
+			return report.invalid('certificates require one file and a single equivalence goal')
+		}
+		if check_certificate != '' {
+			certificate = verify.bitwise_certificate(inputs[0].file, inputs[0].source, report.only, report.equivalent) or {
+				return report.invalid(err.msg())
+			}
+			// Compare canonical bytes. Never interpret instructions or expressions from a certificate.
+			if os.file_size(check_certificate) != u64(certificate.len) {
+				return report.invalid('missing or mismatched bitwise certificate')
+			}
+			content := os.read_file(check_certificate) or { return report.invalid(err.msg()) }
+			if content != certificate {
+				return report.invalid('bitwise certificate does not match the source')
+			}
+		}
+	}
 	functions := program.functions
 	if report.agent {
 		report.index_queries(obligations, baseline) or { return report.invalid(err.msg()) }
 	}
 	if emit_smt != '' {
-		write_queries(emit_smt, smt_queries(obligations)) or {
+		write_proof_file(emit_smt, smt_queries(obligations)) or {
 			return report.invalid('cannot write `${emit_smt}`: ${err}')
 		}
 	}
@@ -171,16 +205,31 @@ fn verify_args(args []string, mut report VerificationReport) int {
 		cache_dir:      cache_dir
 	}
 
-	verify.check_all(obligations, config, jobs, fn [mut report] (result verify.CheckResult) {
-		report.report(result)
-	}) or {
-		return report.invalid('${err}')
+	if check_certificate != '' {
+		report.certificate_checked = true
+		report.report(verify.CheckResult{ obligation: obligations[0], status: .proved })
+		if !report.agent { println('checked bitwise certificate without a solver') }
+	} else {
+		verify.check_all(obligations, config, jobs, fn [mut report] (result verify.CheckResult) {
+			report.report(result)
+		}) or {
+			return report.invalid('${err}')
+		}
 	}
 	if !report.agent {
 		println('${report.proved} proved, ${report.disproved} disproved, ${report.unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${report.cached} cached')
 	}
 	if report.disproved + report.unknown > 0 { return 1 }
 	if program.skipped.len > 0 && (!allow_skips || program.requires_coverage) { return 3 }
+	if emit_certificate != '' {
+		input := project.inputs()[0]
+		certificate = verify.bitwise_certificate(input.file, input.source, report.only, report.equivalent) or {
+			return report.invalid(err.msg())
+		}
+		write_proof_file(emit_certificate, certificate) or { return report.invalid(err.msg()) }
+		report.certificate_written = emit_certificate
+		if !report.agent { println('wrote bitwise certificate to `${emit_certificate}`') }
+	}
 	if build != '' {
 		compile_project_snapshot(project, '', build) or { return report.invalid(err.msg()) }
 		report.built = build
@@ -192,26 +241,28 @@ fn verify_args(args []string, mut report VerificationReport) int {
 @[heap]
 struct VerificationReport {
 mut:
-	agent             bool
-	only              string
-	equivalent        string
-	exit_code         int
-	result            string
-	message           string
-	functions_checked int
-	checked_names     []string
-	query_hashes      map[string]string
-	changed_queries   []string
-	removed_functions []string
-	abstract_callers  []string
-	built             string
-	skipped           int
-	omissions         []verify.SkippedFunction
-	goals             []verify.CheckResult
-	proved            int
-	disproved         int
-	unknown           int
-	cached            int
+	agent               bool
+	certificate_checked bool
+	certificate_written string
+	only                string
+	equivalent          string
+	exit_code           int
+	result              string
+	message             string
+	functions_checked   int
+	checked_names       []string
+	query_hashes        map[string]string
+	changed_queries     []string
+	removed_functions   []string
+	abstract_callers    []string
+	built               string
+	skipped             int
+	omissions           []verify.SkippedFunction
+	goals               []verify.CheckResult
+	proved              int
+	disproved           int
+	unknown             int
+	cached              int
 }
 
 // Only compare proof tasks. A previous report must never authorize a cached
@@ -287,14 +338,14 @@ fn (mut c VerificationReport) report(result verify.CheckResult) {
 	}
 }
 
-fn write_queries(path string, content string) ! {
+fn write_proof_file(path string, content string) ! {
 	// Check again atomically: a file may have appeared during type checking.
 	mut output := os.open_file(path, 'wx')!
 	defer {
 		output.close()
 	}
 	if output.write_string(content)! != content.len {
-		return error('incomplete SMT-LIB output')
+		return error('incomplete proof output')
 	}
 }
 

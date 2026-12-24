@@ -448,6 +448,33 @@ fn optimized(y u32) u32 {
 }
 ```
 
+### Replaying bitwise equivalence without a solver
+
+Save just the two functions above as `masks.v`. Generate a certificate with the solver,
+then check it against the same source bytes on a machine with V.
+
+```sh
+v verify --only optimized --equivalent reference --emit-certificate masks.proof masks.v
+v verify --only optimized --equivalent reference --check-certificate masks.proof masks.v
+```
+
+The file must contain exactly two functions in module `main`. Each takes one to eight
+parameters and returns a single expression. Use the same type throughout, either `u32` or
+`u64`. Expressions can use parameters, parentheses, integer masks from 0 to 2147483647,
+and `&`, `|`, `^` and `~`. Calls, shifts, arithmetic and contracts are outside this subset.
+
+Each output bit depends only on the input bits at its position. For each row, bit zero
+of the row number selects the first parameter, bit one the second, and so on. A set bit
+assigns an all-ones word to that input, and a clear bit assigns zero. This covers every
+input combination at each bit position, even with position-dependent masks.
+
+The certificate records a format version, source digest, function names, word type,
+parameter count and the common result for every row. Replay type-checks the snapshot
+and recomputes both expressions from the V syntax tree. It checks the exact table bytes
+without consulting a solver or the proof cache. A changed source or table fails with exit 2.
+With `--agent`, successful replay sets `certificate_checked`. Generation requires a new file.
+The parser and type checker remain trusted. This check covers source equivalence only.
+
 ## Run the verifier
 
 Install [Z3](https://github.com/Z3Prover/z3) or [cvc5](https://cvc5.github.io/). Save one of the
@@ -1742,8 +1769,8 @@ records are memoized answers, not independently checkable certificates. Summarie
 | `2` | Invalid input, malformed syntax, type error, or solver/tool error |
 | `3` | Incomplete coverage, or no functions checked, without a proof/tool failure |
 
-A proof depends on the V parser and checker, this translation, and the selected solver. The
-command trusts the solver's result; it does not independently check a proof certificate.
+Ordinary SMT proofs depend on the V parser and checker, this translation and the selected
+solver. The bitwise certificate mode described above independently checks its narrow subset.
 cvc5's ability to produce certificates is separate from this backend integration. Its
 [CPC proof documentation][cvc5-proofs] describes external checking and incomplete proof steps.
 

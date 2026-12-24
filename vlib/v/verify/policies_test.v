@@ -214,3 +214,19 @@ fn caller(x int) {
 		assert result.status == (if i == 1 { Status.proved } else { Status.disproved }), result.detail
 	}
 }
+
+fn test_bitwise_certificate_checks_all_rows_and_rejects_other_operators() ! {
+	source := 'module main
+fn fast(a u32, b u32) u32 { return (a ^ b) & 3 }
+fn spec_mask(y u32, x u32) u32 { return ((y | x) & ~(y & x)) & 3 }'
+	table := bitwise_certificate('mask.v', source, 'fast', 'spec_mask')!
+	assert table.ends_with('u32 2\n0 0\n1 3\n2 3\n3 0\n'), table
+	wide := source.replace('u32', 'u64').replace(' & 3', '')
+	rows := bitwise_certificate('wide.v', wide, 'fast', 'spec_mask')!
+	assert rows.contains('1 18446744073709551615\n')
+	for wrong in [source.replace('a ^ b', 'a | b'), source.replace('a ^ b', 'a + b'),
+		source.replace('a ^ b', 'a << b'), source.replace('a ^ b', 'a ^ a')] {
+		bitwise_certificate('bad.v', wrong, 'fast', 'spec_mask') or { continue }
+		assert false, wrong
+	}
+}
