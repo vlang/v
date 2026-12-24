@@ -1211,6 +1211,46 @@ fn integer_condition(op ssa.OpCode) u8 {
 	}
 }
 
+// emit_integer_binary uses a dying left operand in place when the result
+// shares its register. Narrow arithmetic still needs normalization in RAX.
+// A compare only writes flags and can always read the left operand in place.
+fn (mut g Gen) emit_integer_binary(op ssa.OpCode, lhs int, rhs int, result int) int {
+	opcode := match op {
+		.add { u8(0x01) }
+		.or_ { u8(0x09) }
+		.and_ { u8(0x21) }
+		.sub { u8(0x29) }
+		.xor { u8(0x31) }
+		else { u8(0x39) } // cmp
+	}
+	mut dst := int(rax)
+	if g.optimize_runtime {
+		if reg := g.reg_map[lhs] {
+			if opcode == 0x39 || (g.reg_map[result] == reg && g.m.type_store.types[g.m.values[result].typ].width == 64) {
+				dst = reg
+			}
+		}
+	}
+	g.load_val_to_reg(dst, lhs)
+	if g.optimize_runtime {
+		val := g.m.values[rhs]
+		if val.kind == .constant && !val.name.starts_with('"') && !g.is_float_type(val.typ) {
+			imm := g.integer_constant_value(val)
+			if imm >= i64(-2147483648) && imm <= 2147483647 {
+				asm_binary_reg_imm(mut g, opcode, Reg(dst), int(imm))
+				return dst
+			}
+		}
+		if reg := g.reg_map[rhs] {
+			asm_binary_reg_reg(mut g, opcode, Reg(dst), Reg(reg))
+			return dst
+		}
+	}
+	g.load_val_to_reg(int(rcx), rhs)
+	asm_binary_reg_reg(mut g, opcode, Reg(dst), rcx)
+	return dst
+}
+
 // try_compare_branch keeps a single-use integer comparison in FLAGS. Production
 // SSA has already moved phi copies onto the incoming edges.
 fn (mut g Gen) try_compare_branch(id int, term_id int, next int) bool {
@@ -1226,9 +1266,7 @@ fn (mut g Gen) try_compare_branch(id int, term_id int, next int) bool {
 	if cc == 0 || g.is_float_type(g.m.values[cmp.operands[0]].typ) {
 		return false
 	}
-	g.load_val_to_reg(0, cmp.operands[0])
-	g.load_val_to_reg(1, cmp.operands[1])
-	asm_cmp_rax_rcx(mut g)
+	g.emit_integer_binary(cmp.op, cmp.operands[0], cmp.operands[1], id)
 	mut taken := int(term.operands[1])
 	mut other := int(term.operands[2])
 	if taken == next {
@@ -1474,6 +1512,17 @@ fn (mut g Gen) gen_instr(val_id int) {
 					asm_and_al_cl(mut g)
 				}
 				asm_movzx_rax_al(mut g)
+			} else if op in [.add, .sub, .and_, .or_, .xor] || integer_condition(op) != 0 {
+				dst := g.emit_integer_binary(op, instr.operands[0], instr.operands[1], val_id)
+				cc := integer_condition(op)
+				if cc != 0 {
+					asm_setcc_al_movzx(mut g, cc)
+					g.store_reg_to_val(0, val_id)
+					return
+				}
+				if dst != int(rax) {
+					return
+				}
 			} else {
 				if op in [.shl, .ashr, .lshr] {
 					g.gen_integer_shift(op, instr.operands[0], instr.operands[1], val_id)
@@ -1486,12 +1535,6 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 
 				match op {
-					.add {
-						asm_add_rax_rcx(mut g)
-					}
-					.sub {
-						asm_sub_rax_rcx(mut g)
-					}
 					.mul {
 						asm_imul_rax_rcx(mut g)
 					}
@@ -1509,29 +1552,6 @@ fn (mut g Gen) gen_instr(val_id int) {
 						asm_xor_rdx_rdx(mut g)
 						asm_div_rcx(mut g)
 						asm_mov_rax_rdx(mut g)
-					}
-					.and_ {
-						asm_and_rax_rcx(mut g)
-					}
-					.or_ {
-						asm_or_rax_rcx(mut g)
-					}
-					.xor {
-						asm_xor_rax_rcx(mut g)
-					}
-					.shl {
-						asm_shl_rax_cl(mut g)
-					}
-					.ashr {
-						asm_sar_rax_cl(mut g)
-					}
-					.lshr {
-						asm_shr_rax_cl(mut g)
-					}
-					.eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt, .ule, .uge {
-						asm_cmp_rax_rcx(mut g)
-						cc := integer_condition(op)
-						asm_setcc_al_movzx(mut g, cc)
 					}
 					else {}
 				}

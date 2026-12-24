@@ -122,16 +122,7 @@ fn asm_add_rsp_imm32(mut g Gen, imm u32) {
 
 // add rax, rcx
 fn asm_add_rax_rcx(mut g Gen) {
-	g.emit(0x48)
-	g.emit(0x01)
-	g.emit(0xC8)
-}
-
-// sub rax, rcx
-fn asm_sub_rax_rcx(mut g Gen) {
-	g.emit(0x48)
-	g.emit(0x29)
-	g.emit(0xC8)
+	asm_binary_reg_reg(mut g, 0x01, rax, rcx)
 }
 
 // imul rax, rcx
@@ -178,25 +169,9 @@ fn asm_mov_rax_rdx(mut g Gen) {
 
 // === Logical ===
 
-// and rax, rcx
-fn asm_and_rax_rcx(mut g Gen) {
-	g.emit(0x48)
-	g.emit(0x21)
-	g.emit(0xC8)
-}
-
 // or rax, rcx
 fn asm_or_rax_rcx(mut g Gen) {
-	g.emit(0x48)
-	g.emit(0x09)
-	g.emit(0xC8)
-}
-
-// xor rax, rcx
-fn asm_xor_rax_rcx(mut g Gen) {
-	g.emit(0x48)
-	g.emit(0x31)
-	g.emit(0xC8)
+	asm_binary_reg_reg(mut g, 0x09, rax, rcx)
 }
 
 // xor eax, eax (clear rax, 2 bytes, also clears AL for variadic calls)
@@ -276,9 +251,7 @@ fn asm_imul_rcx_rax(mut g Gen) {
 
 // cmp rax, rcx
 fn asm_cmp_rax_rcx(mut g Gen) {
-	g.emit(0x48)
-	g.emit(0x39)
-	g.emit(0xC8)
+	asm_binary_reg_reg(mut g, 0x39, rax, rcx)
 }
 
 // cmp rcx, imm8
@@ -863,6 +836,11 @@ fn asm_lea_reg_rip(mut g Gen, reg Reg) {
 
 // mov dst, src (64-bit, handles REX)
 fn asm_mov_reg_reg(mut g Gen, dst Reg, src Reg) {
+	asm_binary_reg_reg(mut g, 0x89, dst, src)
+}
+
+// Register form with the destination in r/m and the source in reg.
+fn asm_binary_reg_reg(mut g Gen, opcode u8, dst Reg, src Reg) {
 	dst_hw := g.map_reg(int(dst))
 	src_hw := g.map_reg(int(src))
 	mut rex := u8(0x48)
@@ -873,8 +851,23 @@ fn asm_mov_reg_reg(mut g Gen, dst Reg, src Reg) {
 		rex |= 1
 	}
 	g.emit(rex)
-	g.emit(0x89)
+	g.emit(opcode)
 	g.emit(0xC0 | ((src_hw & 7) << 3) | (dst_hw & 7))
+}
+
+// Group 1 encodes bits 5:3 of the register opcode in ModR/M.reg.
+// Both immediate forms sign-extend their operand to 64 bits.
+fn asm_binary_reg_imm(mut g Gen, opcode u8, dst Reg, imm int) {
+	reg := g.map_reg(int(dst))
+	g.emit(0x48 | (reg >> 3))
+	short := imm >= -128 && imm <= 127
+	g.emit(if short { u8(0x83) } else { u8(0x81) })
+	g.emit(0xc0 | (opcode & 0x38) | (reg & 7))
+	if short {
+		g.emit(u8(imm))
+	} else {
+		g.emit_u32(u32(imm))
+	}
 }
 
 // === Move Immediate ===
