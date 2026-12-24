@@ -117,6 +117,8 @@ see also `v help build`.
       the targets it supports, and never beside a custom bare directory.
       On Linux amd64/arm64, C shared libraries remain allowed. Use
       `-ldflags -static` to request static linking explicitly.
+      On macOS arm64, use the native arm64 backend (`-b arm64`), which retains
+      libSystem; the C backend standalone runtime is amd64-only.
 
    -syscalls, -bare
       Use the freestanding V runtime with libc available for C interoperability.

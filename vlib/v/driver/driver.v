@@ -14066,6 +14066,16 @@ pub fn run(args []string) {
 		// A library/object is initialized by its host and has no process entry.
 		record_user_define(mut user_defines, mut compile_values, 'v_bare_no_startup')
 	}
+	if 'freestanding' in user_defines && backend == 'c'
+		&& pref.normalized_os(target_os) in ['macos', 'darwin']
+		&& pref.normalized_arch(target_arch) == 'arm64' {
+		// macos_bare's standalone startup, abort trap and signal entry are
+		// amd64-only; macOS arm64 keeps libSystem and uses the native arm64
+		// backend. See vlib/builtin/README.vlibc.md.
+		eprintln('v: `-freestanding` on macOS/arm64 is supported by the native arm64 backend (-b arm64), which retains libSystem')
+		eprintln('(the C backend standalone macos_bare runtime is amd64-only)')
+		exit(1)
+	}
 	if !is_shared && !is_o && 'freestanding' in user_defines {
 		if v_needs_vlibc_shim(user_defines) {
 			record_user_define(mut user_defines, mut compile_values, 'v_bare_shim_environment')
