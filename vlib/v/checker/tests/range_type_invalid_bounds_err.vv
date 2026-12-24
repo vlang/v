@@ -1,0 +1,6 @@
+@[range: '1-10']
+type Bad = u8
+
+fn main() {
+	_ := Bad(5)
+}

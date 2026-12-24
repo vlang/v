@@ -1,0 +1,6 @@
+@[range: '0..10']
+type Small = i64
+
+fn main() {
+	_ := Small(5)
+}

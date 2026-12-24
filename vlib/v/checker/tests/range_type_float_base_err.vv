@@ -1,0 +1,6 @@
+@[range: '0..1']
+type Ratio = f64
+
+fn main() {
+	_ := Ratio(0.5)
+}

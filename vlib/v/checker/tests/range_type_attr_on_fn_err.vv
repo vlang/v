@@ -1,0 +1,6 @@
+@[range: '1..10']
+fn take() {
+}
+
+fn main() {
+}

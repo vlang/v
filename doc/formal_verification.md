@@ -34,6 +34,10 @@ A dynamic conversion evaluates the operand once and panics if it falls outside t
 The verifier assumes the bounds on entry to a function and checks conversions and arguments.
 Removing the precondition from `narrow` lets the solver find a counterexample.
 
+Distinct refinement types written `@[range: '1..65535'] type Port = u16` are also
+supported by the compiler. They are distinct from the base type and provide a fallible
+`Port.from(value)` constructor; see [Type aliases](docs.md#type-aliases).
+
 Use `pub type Percent = int in 0..100` to export the range. With `import units as u`,
 use `u.Percent(n)` for a checked conversion and `u.Percent.max` for the upper bound.
 The compiler checks explicit conversions, direct arguments, returns, reassignment

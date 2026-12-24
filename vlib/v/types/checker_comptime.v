@@ -5016,6 +5016,32 @@ fn (tc &TypeChecker) translated_pointer_cast_node(id flat.NodeId, node flat.Node
 	}
 }
 
+// check_range_const_cast rejects a statically known value that falls outside the
+// inclusive bounds of a range type, including values propagated from constants.
+fn (mut tc TypeChecker) check_range_const_cast(id flat.NodeId, node flat.Node, child_id flat.NodeId, bounds string) {
+	value_id := tc.range_checked_value_id(child_id)
+	value := tc.const_int_expr(value_id, tc.cur_module, []string{}) or { return }
+	low := bounds.all_before('..').int()
+	high := bounds.all_after('..').int()
+	if value < low || value > high {
+		tc.record_error_at(.assignment_mismatch, 'value ${value} outside ${node.value_text()} range ${bounds}',
+			id, tc.a.node(value_id).pos)
+	}
+}
+
+// range_checked_value_id unwraps the runtime range check inserted around a
+// dynamic cast operand so constant operands can still be validated at compile time.
+fn (tc &TypeChecker) range_checked_value_id(child_id flat.NodeId) flat.NodeId {
+	child := tc.a.node(child_id)
+	if child.kind == .call && child.children_count == 4 {
+		callee := tc.a.child_node(child, 0)
+		if callee.kind == .ident && callee.value == 'v_checked_range' {
+			return tc.a.child(child, 1)
+		}
+	}
+	return child_id
+}
+
 fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	child_id := tc.first_child_id(&node) or { return }
 	target := tc.parse_type(node.source_value_id())
@@ -5067,6 +5093,11 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 				tc.check_integer_literal_cast_overflow(id, node, child_id, target)
 				return
 			}
+		}
+	}
+	if target is Alias {
+		if bounds := tc.integer_ranges[target.name_id] {
+			tc.check_range_const_cast(id, node, child_id, bounds)
 		}
 	}
 	if node.source_value_id() == checker_tail_source_any {
