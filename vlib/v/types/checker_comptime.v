@@ -2639,7 +2639,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		$if ownership ? {
 			defer_append_rhs := node.kind == .infix && node.op == .left_shift
 				&& node.children_count >= 2 && i == 1
-				&& unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0))) is Array
+				&& unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(&node, 0))) is Array
 			if has_infix_expected {
 				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, infix_expected, defer_append_rhs)
 			} else if node.kind == .infix && node.op == .left_shift && i == 1 {
@@ -2753,7 +2753,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		}
 		if node.kind == .infix && node.op == .left_shift && node.children_count >= 2 {
 			array_id := tc.a.child(&node, 0)
-			if unwrap_pointer(tc.resolve_type(array_id)) is Array {
+			if unalias_and_unwrap_pointer_type(tc.resolve_type(array_id)) is Array {
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {
