@@ -234,6 +234,11 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		}, body, mut state)!
 		return
 	}
+	evaluated := g.loop_array_value(owner_id, body, mut state)!
+	if evaluated.typ == .array {
+		g.iterate_array(node, key, value_id, evaluated, body, mut state)!
+		return
+	}
 	binding := state.bindings[owner.value] or {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
@@ -254,6 +259,62 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	g.loop_array_owner = owner.value
 	defer { g.loop_array_owner = saved_owner }
 	g.iterate_array(node, key, value_id, array, body, mut state)!
+}
+
+// loop_array_value evaluates an array that V reads once before the loop, such as
+// `os.ls(path)!`, a constant, or a local of an unmodeled array type. The body can
+// change the elements, so their values are unknown where it writes. It gives
+// a `void` value for other loops.
+fn (mut g Generator) loop_array_value(owner_id flat.NodeId, body []flat.NodeId, mut state State) !Value {
+	other := Value{ typ: .void }
+	owner := g.a.node(owner_id)
+	writes := body.any(g.may_write(it))
+	if owner.kind == .ident && owner.children_count == 0 {
+		if binding := state.bindings[owner.value] {
+			if binding.value.typ != .opaque || (binding.is_mut && writes)
+				|| g.smart_cast_roots[owner.value] {
+				return other
+			}
+		} else if g.global_kind(owner, owner.value) != '' {
+			return other
+		}
+	} else if owner.kind !in [.or_expr, .selector] || (owner.kind == .selector && writes) {
+		return other
+	}
+	value := g.expression(owner_id, mut state)!
+	if value.typ == .array {
+		return if writes && value.element_type != .opaque {
+			Value{ ...value, term: g.fresh_array(value.element_type) }
+		} else {
+			value
+		}
+	}
+	if value.typ != .opaque || value.pointer || container_kind(value.type_name) != 'array' {
+		return other
+	}
+	count := container_text(value.type_name)[1..].all_before(']')
+	if count != '' && (count.len > 9 || !count.bytes().all(it.is_digit())) { return other }
+	type_name := value.type_name.replace_once('[${count}]', '[]')
+	element_name := element_type_name(type_name)
+	element := if element_name in snapshot_element_names {
+		g.scalar(owner, element_name)!
+	} else {
+		Scalar.opaque
+	}
+	g.uses_arrays = true
+	return Value{
+		typ:          .array
+		element_type: element
+		type_name:    type_name
+		term:         g.fresh_array(element)
+		length:       if count != '' {
+			'(_ bv${count} ${g.word_bits})'
+		} else {
+			half := g.fresh_scalar('${g.source_text(owner)}.len', .integer)
+			g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer).term
+		}
+		fixed_length: -1
+	}
 }
 
 // iterate_array expands a loop over the elements of `array`.
