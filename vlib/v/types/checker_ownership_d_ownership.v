@@ -22610,10 +22610,15 @@ pub fn (tc &TypeChecker) note_generated_ownership_copy(source flat.NodeId, gener
 	if moves_index_value {
 		cache.generated_ownership_copies.index_move_reads[int(generated)] = true
 	}
+	if tc.generated_read_shares_literals(source) {
+		cache.generated_ownership_copies.literal_sharing_reads[int(generated)] = true
+	}
 }
 
 // note_generated_borrowed_read makes transform copy the borrowed value that `generated`, a
-// node of a generic instance, reads (see note_generated_ownership_copy).
+// node of a generic instance, reads (see note_generated_ownership_copy). The copy shares string
+// literals: the instance can read a stored string without copying it and then free the slot,
+// which is safe for a literal but not for a copy of it.
 pub fn (tc &TypeChecker) note_generated_borrowed_read(generated flat.NodeId) {
 	if isnil(tc.type_cache) {
 		return
@@ -22623,6 +22628,18 @@ pub fn (tc &TypeChecker) note_generated_borrowed_read(generated flat.NodeId) {
 		cache.generated_ownership_copies = &GeneratedOwnershipCopies{}
 	}
 	cache.generated_ownership_copies.borrowed_projection_reads[int(generated)] = true
+	cache.generated_ownership_copies.literal_sharing_reads[int(generated)] = true
+}
+
+// generated_read_shares_literals reports whether the copy of the value that `id` reads may share
+// string literals (see note_generated_borrowed_read).
+pub fn (tc &TypeChecker) generated_read_shares_literals(id flat.NodeId) bool {
+	if isnil(tc.type_cache) || isnil(tc.type_cache.generated_ownership_copies) {
+		return false
+	}
+	copies := tc.type_cache.generated_ownership_copies
+	return copies.literal_sharing_reads.len > 0 && (copies.literal_sharing_reads[int(id)]
+		|| copies.literal_sharing_reads[int(tc.ownership_unwrap_expr(id))])
 }
 
 // generated_projection_index_needs_clone covers generic template clones whose map or
