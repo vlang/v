@@ -4,6 +4,11 @@ import os
 import v.gen.c as cgen
 import v.pref
 
+fn test_v_output_dir_resolves_a_not_yet_existing_relative_output_dir() {
+	assert v_output_dir('dist/a') == os.join_path(os.getwd(), 'dist')
+	assert v_output_dir('a') == os.getwd()
+}
+
 fn test_v_embed_incbin_supported_keeps_the_array_form_where_no_object_is_linked() {
 	assert v_embed_incbin_supported('linux', 'linux', 'gcc', 'c', false, false, false, false,
 		[])
