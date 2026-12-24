@@ -138,6 +138,14 @@ fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
 			// A part hoisted to keep evaluation order is owned like its initializer.
 			return g.owned_interp_part_temps[node.value]
 		}
+		if node.kind == .selector && node.children_count == 1 && node.value == 'value' {
+			// The payload of an unwrapped option is owned like the option itself.
+			base := g.a.child_node(&node, 0)
+			if base.kind == .ident {
+				return g.owned_interp_part_temps[base.value]
+			}
+			return false
+		}
 		if node.kind != .call {
 			return false
 		}
