@@ -156,6 +156,10 @@ checksums. The four Clang AddressSanitizer shards without GC use the regular sha
 to instrument the full `test-self vlib` suite. They can start alongside the instrumented
 compiler builds and refresh the APT lists while setting up the compiler and bundled TCC.
 
+The `gcc-linux` and `clang-linux` jobs run Memcheck, which uses a single core, next to their
+other steps: `background_task.sh start` launches it, and the last step of the job waits for it,
+prints its output and fails if it failed.
+
 Alpine/musl, non-Termux Android and BSD build natively. The QEMU riscv64 and s390x jobs
 cross-compile the VC snapshot on the x86 host, then execute it in the target container to
 export the bootstrap compiler's C project. The host builds that project with Ubuntu's cross

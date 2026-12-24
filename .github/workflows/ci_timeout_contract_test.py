@@ -140,6 +140,24 @@ def check_linux(workflow):
             "steps.test_pure_v_math_module.outcome == 'success'" in field(examples, "if", 8),
             f"{compiler} examples must still run after the serial checks",
         )
+        check_background_valgrind(serial, compiler)
+
+
+def check_background_valgrind(lane, compiler):
+    script = "sh .github/workflows/background_task.sh"
+    task = {"gcc": "valgrind_v_c_gcc", "clang": "valgrind_clang"}[compiler]
+    start = f"{script} start valgrind v run ci/linux_ci.vsh {task}"
+    wait = f"{script} wait valgrind"
+    for command in (start, wait):
+        step = command_step(lane, command)
+        require("continue-on-error:" not in step, f"{compiler} Valgrind must be able to fail the job")
+        require("success()" in field(step, "if", 8), f"{compiler} Valgrind must always run")
+    dependencies = f"v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_{compiler}"
+    require(lane.index(dependencies) < lane.index(start), f"{compiler} Valgrind needs its package")
+    require(lane.index(start) < lane.index(f"v run ci/linux_ci.vsh run_sanitizers_{compiler}"),
+            f"{compiler} Valgrind must run next to the other checks")
+    require(not re.search(r"^      - ", lane[lane.index(wait):], re.MULTILINE),
+            f"{compiler} must wait for Valgrind in its last step")
 
 
 def check_macos_self_tests(workflow):
