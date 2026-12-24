@@ -116,14 +116,12 @@ fn format_float_magnitude(magnitude string, p BF_param) string {
 	} else {
 		0
 	}
-	pad := p.pad_ch.ascii_str().repeat(padding)
-	if p.align == .left {
-		return sign + decimal_digits + pad
+	left, right := align_padding(padding, p.align)
+	if p.align == .right && p.pad_ch == `0` {
+		return sign + p.pad_ch.ascii_str().repeat(left) + decimal_digits
 	}
-	if p.pad_ch == `0` {
-		return sign + pad + decimal_digits
-	}
-	return pad + sign + decimal_digits
+	return p.pad_ch.ascii_str().repeat(left) + sign + decimal_digits +
+		p.pad_ch.ascii_str().repeat(right)
 }
 
 fn exact_float_fixed(f f64, requested_precision int) string {

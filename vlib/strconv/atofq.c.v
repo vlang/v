@@ -96,7 +96,7 @@ pub fn atof_quick(s string) f64 {
 			i++
 		}
 		if exp_sign == 1 {
-			if exp > pos_exp.len {
+			if exp >= pos_exp.len {
 				if sign > 0 {
 					f.u = double_plus_infinity
 				} else {
@@ -110,7 +110,7 @@ pub fn atof_quick(s string) f64 {
 			// C.printf("exp: %d  [0x%016llx] %f,",exp,pos_exp[exp],tmp_mul)
 			f.f = unsafe { f.f * tmp_mul.f }
 		} else {
-			if exp > neg_exp.len {
+			if exp >= neg_exp.len {
 				if sign > 0 {
 					f.u = double_plus_zero
 				} else {

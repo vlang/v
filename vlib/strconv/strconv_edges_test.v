@@ -17,6 +17,19 @@ fn test_atof_quick_exponent_overflow_and_underflow() {
 	assert atof_quick('1e-0400') == 0.0
 }
 
+// The exponent tables end at 1e308 and 1e-323: the first exponent past each
+// table must saturate instead of indexing one element past its end.
+fn test_atof_quick_exponent_at_table_limit() {
+	assert atof_quick('1e308') == 1e308
+	assert atof_quick('1e309') == math.inf(1)
+	assert atof_quick('-1e309') == math.inf(-1)
+	assert atof_quick('1e-323') > 0.0
+	assert atof_quick('1e-324') == 0.0
+	neg_zero := atof_quick('-1e-324')
+	assert neg_zero == 0.0
+	assert math.signbit(neg_zero)
+}
+
 // A 65th binary digit overflows an u64, and parse_uint reports it.
 fn test_binary_overflow_is_reported() {
 	all_ones := '1'.repeat(65)

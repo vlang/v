@@ -58,6 +58,29 @@ fn test_chan_buffered() {
 	assert chan_len(c) == 0
 }
 
+// An element larger than max_u16 bytes: the channel must keep its full size,
+// not truncate it to 16 bits.
+struct BigElem {
+	payload [70000]u8
+	marker  u32
+}
+
+fn test_chan_large_element() {
+	assert sizeof(BigElem) > 65535
+	c := chan_make(int(sizeof(BigElem)), 1)
+	mut sent := BigElem{}
+	sent.payload[0] = u8(7)
+	sent.payload[69999] = u8(9)
+	sent.marker = 0xdeadbeef
+	assert chan_send(c, voidptr(&sent), false)
+	mut received := BigElem{}
+	got, ok := chan_recv(c, voidptr(&received), false)
+	assert got && ok
+	assert received.marker == 0xdeadbeef
+	assert received.payload[0] == 7
+	assert received.payload[69999] == 9
+}
+
 // Test channel close
 fn test_chan_close() {
 	c := chan_make(int(sizeof(int)), 1)
