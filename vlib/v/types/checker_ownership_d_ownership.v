@@ -2189,6 +2189,9 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 	mut entries := []OwnershipDropEntry{}
 	for i := frame.decl_order.len; i > 0; i-- {
 		name := frame.decl_order[i - 1]
+		if tc.ownership_name_outlives_fn(name) {
+			continue
+		}
 		if entry := tc.ownership_live_drop_entry_in_scope(name, true) {
 			entries << entry
 		} else if tc.autofree_mode && st.moved_assoc_base_owners.len > 0 {
@@ -3389,7 +3392,7 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 	st := tc.ownership_state()
 	mut candidates := []OwnershipDropCandidate{}
 	for name, pos in st.owned_vars {
-		if !name.contains('.') && !name.contains('[') {
+		if !name.contains('.') && !name.contains('[') && !tc.ownership_name_outlives_fn(name) {
 			candidates << OwnershipDropCandidate{
 				name: name
 				pos:  int(pos)
@@ -3399,6 +3402,12 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 	candidates.sort(a.pos > b.pos)
 	mut entries := []OwnershipDropEntry{}
 	for candidate in candidates {
+		// A forward `goto` can jump over a declaration, leaving its local
+		// uninitialized at the function's cleanup. Such a slot must not be
+		// dropped.
+		if tc.ownership_decl_bypassed_by_goto(flat.NodeId(candidate.pos)) {
+			continue
+		}
 		if entry := tc.ownership_live_drop_entry(candidate.name) {
 			entries << entry
 		}
@@ -3411,6 +3420,51 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 		}
 	}
 	return entries
+}
+
+// ownership_decl_bypassed_by_goto reports whether a `goto` in the current function
+// jumps from before the declaration at `decl_pos` to a label at or after it. The
+// declaration is then skipped on that path, so the function cleanup must not drop it.
+fn (tc &TypeChecker) ownership_decl_bypassed_by_goto(decl_pos flat.NodeId) bool {
+	if !tc.has_goto_nodes || int(decl_pos) < 0 {
+		return false
+	}
+	fn_id := flat.NodeId(tc.cur_fn_node_id)
+	if !tc.valid_node_id(fn_id) {
+		return false
+	}
+	mut labels := map[string]int{}
+	mut gotos := []GotoRef{}
+	tc.ownership_collect_goto_nodes(fn_id, mut labels, mut gotos)
+	for jump in gotos {
+		if label_pos := labels[jump.label] {
+			if jump.pos < int(decl_pos) && int(decl_pos) <= label_pos {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+struct GotoRef {
+	pos   int
+	label string
+}
+
+fn (tc &TypeChecker) ownership_collect_goto_nodes(id flat.NodeId, mut labels map[string]int, mut gotos []GotoRef) {
+	node := tc.checked_node(id) or { return }
+	match node.kind {
+		.goto_stmt {
+			gotos << GotoRef{ pos: int(id), label: node.value }
+		}
+		.label_stmt {
+			labels[node.value] = int(id)
+		}
+		else {}
+	}
+	for child in tc.a.children_of(node) {
+		tc.ownership_collect_goto_nodes(child, mut labels, mut gotos)
+	}
 }
 
 // ownership_assoc_guard identifies a branch-dependent update and its local base.
@@ -4231,7 +4285,6 @@ fn (mut tc TypeChecker) ownership_collect_global_decl(cur_module string, node fl
 		tc.cur_file = source_file.name
 	}
 	tc.cur_module = cur_module
-	mut st := tc.ownership_state()
 	for i in 0 .. node.children_count {
 		field := tc.a.child_node(&node, i)
 		mut typ := *tc.parse_type(field.typ)
@@ -4249,12 +4302,7 @@ fn (mut tc TypeChecker) ownership_collect_global_decl(cur_module string, node fl
 		if field.value.len > 0 {
 			qname := ownership_qualify_name(cur_module, field.value)
 			if tc.ownership_type_is_owned(typ) || init_owned {
-				type_name_id := typ.source_type_id()
-				st.own_summaries()
-				st.owned_globals.set_id(qname, type_name_id)
-				if qname == field.value {
-					st.owned_globals.set_id(field.value, type_name_id)
-				}
+				tc.ownership_mark_owned_global(field.value, qname, '', typ.source_type_id())
 			}
 			if field.children_count > 0 {
 				tc.ownership_collect_global_init_descendants(field.value, qname, tc.a.child(field, 0))
@@ -4354,6 +4402,11 @@ fn (mut tc TypeChecker) ownership_mark_owned_global(name string, qname string, s
 	if qname == name {
 		st.owned_globals.set_id(name + suffix, type_name_id)
 	}
+	// Replacing an owned global drops its old value, so markused must keep the
+	// destructor even though the global itself has no function-exit cleanup site.
+	tc.ownership_note_drop_types('', [OwnershipDropEntry{
+		type_name: type_name_id
+	}])
 }
 
 fn (mut tc TypeChecker) ownership_collect_global_struct_init_descendants(name string, qname string, suffix string, node flat.Node, init_type Type, skip_fields map[string]bool) bool {
@@ -22715,7 +22768,7 @@ fn (mut tc TypeChecker) ownership_mark_owned_name(name string, type_name_id u32,
 		return
 	}
 	// A `__global` or a `static` local outlives the function, which must not drop its value.
-	if tc.autofree_mode && tc.ownership_autofree_name_outlives_fn(name) {
+	if tc.ownership_name_outlives_fn(name) {
 		return
 	}
 	mut st := tc.ownership_state()
@@ -22728,9 +22781,10 @@ fn (mut tc TypeChecker) ownership_mark_owned_name(name string, type_name_id u32,
 	st.moved_vars.delete(name)
 }
 
-// ownership_autofree_name_outlives_fn reports whether the storage `name` (or its root, for a
+// ownership_name_outlives_fn reports whether the storage `name` (or its root, for a
 // field or element path) belongs to a `__global` or a `static` local of the current function.
-fn (mut tc TypeChecker) ownership_autofree_name_outlives_fn(name string) bool {
+// Such values are released with the program, not when a function or scope ends.
+fn (tc &TypeChecker) ownership_name_outlives_fn(name string) bool {
 	root_end := name.index_any('.[')
 	root := if root_end > 0 { name[..root_end] } else { name }
 	st := tc.ownership_state()
@@ -22738,6 +22792,10 @@ fn (mut tc TypeChecker) ownership_autofree_name_outlives_fn(name string) bool {
 		return true
 	}
 	return tc.global_names.len > 0 && tc.ident_is_global_binding(root)
+}
+
+fn (mut tc TypeChecker) ownership_autofree_name_outlives_fn(name string) bool {
+	return tc.ownership_name_outlives_fn(name)
 }
 
 fn (mut tc TypeChecker) ownership_type_name_for_var(name string) u32 {
