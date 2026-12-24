@@ -15321,6 +15321,11 @@ fn (mut tc TypeChecker) ownership_mark_repeated_array_init_clone(id flat.NodeId)
 	if clean_id != id {
 		st.borrowed_projection_actions[int(clean_id)] = .clone_value
 	}
+	// A plain owned local keeps strict ownership's move semantics when used as the
+	// initializer, even though lowering clones the value for every element.
+	if node.kind == .ident && node.value in st.owned_vars {
+		_ = tc.ownership_move_var_result(node.value, 'array element', id, false, '', false)
+	}
 }
 
 fn (mut tc TypeChecker) ownership_consume_array_init_expr(node flat.Node) {
