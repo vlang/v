@@ -1396,18 +1396,58 @@ pub fn zip_folder(folder string, zip_file string, opt ZipFolderOptions) ! {
 	zip.flush()!
 }
 
+// ExtractOptions controls how extract_zip_to_dir_with_options reads an archive
+// and lays out what it extracts.
+@[params]
+pub struct ExtractOptions {
+pub:
+	// strip_single_root removes the one top-level directory that every entry
+	// shares: an archive of `v/vlib/a.txt` and `v/cmd/b.txt` extracts as
+	// `vlib/a.txt` and `cmd/b.txt`. Names with no common first path component,
+	// empty names aside, are left unchanged. The root directory entry itself
+	// becomes empty and is skipped.
+	strip_single_root bool
+	// limits bounds what the archive may declare and expand to while it is
+	// read. The zero value applies the default `Limits`, like `open` does.
+	limits Limits
+}
+
 // extract_zip_to_dir extracts entries beneath dir and reports invalid paths or I/O failures.
 pub fn extract_zip_to_dir(file string, dir string) !bool {
+	return extract_zip_to_dir_with_options(file, dir, ExtractOptions{})
+}
+
+// extract_zip_to_dir_with_options extracts entries beneath dir like
+// extract_zip_to_dir, reading the archive with opt.limits and, when
+// opt.strip_single_root is set, removing the common top-level directory of
+// the entry names before they are validated and extracted.
+pub fn extract_zip_to_dir_with_options(file string, dir string, opt ExtractOptions) !bool {
 	if !os.is_dir(dir) {
 		return error('szip: cannot open directory for extracting, directory not exists')
 	}
 	root := os.real_path(dir)
-	mut z := open(file, .no_compression, .read_only)!
+	mut z := open_with_limits(file, .no_compression, .read_only, opt.limits)!
 	defer { z.close() }
+	mut prefix := ''
+	if opt.strip_single_root {
+		mut entry_names := []string{cap: z.entries.len}
+		for e in z.entries {
+			entry_names << e.name
+		}
+		prefix = single_root_prefix(entry_names)
+	}
+	mut names := []string{cap: z.entries.len}
+	for e in z.entries {
+		names << strip_root_prefix(e.name, prefix)
+	}
 	mut dirs := []int{}
 	for i in 0 .. z.entries.len {
 		z.open_entry_by_index(i)!
-		target := extraction_path(root, z.name())!
+		if names[i] == '' && z.entries[i].name != '' {
+			z.close_entry()
+			continue
+		}
+		target := extraction_path(root, names[i])!
 		if z.is_dir()! {
 			os.mkdir_all(target)!
 			dirs << i
@@ -1421,15 +1461,61 @@ pub fn extract_zip_to_dir(file string, dir string) !bool {
 	// Directories get their metadata last, deepest first whatever their order in
 	// the archive: creating their contents changes their modification time, and
 	// a directory made read-only could not receive them.
-	dirs.sort_with_compare(fn [z] (a &int, b &int) int {
-		da := z.entries[*a].name.trim_right('/').count('/')
-		db := z.entries[*b].name.trim_right('/').count('/')
+	dirs.sort_with_compare(fn [names] (a &int, b &int) int {
+		da := names[*a].trim_right('/').count('/')
+		db := names[*b].trim_right('/').count('/')
 		return db - da
 	})
 	for i in dirs {
-		restore_metadata(extraction_path(root, z.entries[i].name)!, z.entries[i])!
+		restore_metadata(extraction_path(root, names[i])!, z.entries[i])!
 	}
 	return true
+}
+
+// single_root_prefix returns the first path component shared by every
+// non-empty name, or '' when they share none. Only a plain directory name is
+// returned: a component that is empty, `.`, `..`, drive-qualified, or
+// otherwise not a plain name is never stripped, so stripping cannot turn an
+// unsafe name into a safe one.
+fn single_root_prefix(names []string) string {
+	mut prefix := ''
+	mut found := false
+	for name in names {
+		trimmed := name.trim_right('/')
+		if trimmed == '' {
+			continue
+		}
+		slash := trimmed.index_u8(`/`)
+		first := if slash < 0 { trimmed } else { trimmed[..slash] }
+		if first == '' || first == '.' || first == '..' {
+			return ''
+		}
+		if first.contains(':') || first.contains('\\') || first.contains_u8(0) {
+			return ''
+		}
+		if !found {
+			prefix = first
+			found = true
+		} else if first != prefix {
+			return ''
+		}
+	}
+	return prefix
+}
+
+// strip_root_prefix removes prefix and the '/' after it from name. The root
+// entry itself becomes empty, and the caller skips it.
+fn strip_root_prefix(name string, prefix string) string {
+	if prefix == '' {
+		return name
+	}
+	if name == prefix {
+		return ''
+	}
+	if name.starts_with(prefix + '/') {
+		return name[prefix.len + 1..]
+	}
+	return name
 }
 
 // restore_metadata applies the permission bits and the modification time of an

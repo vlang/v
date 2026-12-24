@@ -106,6 +106,8 @@ pub fn (mut u Untar) read_single_block(block []u8) !ReadResult {
 
 fn (mut u Untar) read_header() ! {
 	u.size = int(u.extract_octal(124, 12))
+	// the mode field is 8 octal bytes at offset 100; a malformed or empty field yields 0
+	u.read.mode = u32(u.extract_octal(100, 8))
 	header := u.buffer[156] // pos 0x9c
 	block_header := BlockHeader.from(header) or {
 		u.read.special = .unknown
