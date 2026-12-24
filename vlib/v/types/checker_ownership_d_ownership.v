@@ -16614,7 +16614,11 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		tc.ownership_mark_owned(lhs_name, init_type, pos)
 		marked = true
 	} else if base_name.len > 0 {
-		tc.ownership_reject_global_move(base_name, pos, lhs_name, false)
+		// A struct update through a pointer (`Conf{...p}`) only reads through the
+		// pointer; it does not move the pointer's borrowed target.
+		if !(tc.resolve_type(base_id) is types.Pointer) {
+			tc.ownership_reject_global_move(base_name, pos, lhs_name, false)
+		}
 		mut st := tc.ownership_state()
 		// Under -autofree the fields the literal doesn't set are copied from the
 		// variable, which is still used, and freed, by its owner.
