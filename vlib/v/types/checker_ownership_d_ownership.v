@@ -7,6 +7,7 @@ import v.flat
 import v.gen.c.naming
 import v.util
 import v.vmod
+import v.workers
 
 const ownership_source_iclone = flat.source_type_id('IClone')
 const ownership_source_ierror = flat.source_type_id('IError')
@@ -277,10 +278,15 @@ mut:
 	// `?string` calls count as well, or the calls that the prescan cannot type yet, such as the
 	// method call in `return e.inner()`. Their results are owned by a local that passes
 	// ownership_option_string_uses_are_safe. Everywhere else they are borrowed.
-	option_string_returns            map[string]bool
-	fresh_string_prescan_fn          string    // function whose string returns are being prescanned
-	fresh_string_prescan_node        flat.Node // declaration of fresh_string_prescan_fn
-	return_prescan_decl              int       // top-level declaration whose returns are being prescanned
+	option_string_returns     map[string]bool
+	fresh_string_prescan_fn   string    // function whose string returns are being prescanned
+	fresh_string_prescan_node flat.Node // declaration of fresh_string_prescan_fn
+	// prescan_return_slots has the owned return slots that the prescan found, while
+	// ownership_settle_return_summaries runs, and settled_return_fns the functions whose
+	// return summaries it completed. Both are read-only, and shared by all forks.
+	prescan_return_slots             map[string][]int
+	settled_return_fns               map[string]bool
+	return_prescan_decl              int // top-level declaration whose returns are being prescanned
 	ownership_fn_params              map[string]bool
 	ownership_fn_returns_param       map[string][]int
 	ownership_fn_array_headers       map[string][]int
@@ -611,7 +617,7 @@ enum OwnershipPrescanMapReturns {
 }
 
 fn (mut st OwnershipState) mark_fn_return_owned(fn_name string) {
-	if fn_name == '' || st.ownership_fns[fn_name] {
+	if fn_name == '' || st.ownership_fns[fn_name] || st.settled_return_fns[fn_name] {
 		return
 	}
 	st.own_summary_maps(ownership_summary_fns)
@@ -708,6 +714,8 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		moved_vars:                       map[string]MovedVar{}
 		borrowed_vars:                    map[string][]BorrowInfo{}
 		ownership_fns:                    src.ownership_fns
+		prescan_return_slots:             src.prescan_return_slots
+		settled_return_fns:               src.settled_return_fns
 		fresh_array_returns:              src.fresh_array_returns
 		fresh_string_returns:             src.fresh_string_returns
 		option_string_returns:            src.option_string_returns
@@ -4909,6 +4917,196 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 			'ownership return-alias inference')
 	}
 	tc.timing_profile('  [ttime]   ownership return prescan ${rounds} rounds')
+}
+
+// ownership_settle_return_summaries completes what callers know about the results of each
+// function, before any body is checked for real. The prescan proves the simple cases, but the
+// check of a body also finds results that the body moves to its caller. A caller would see
+// those only when its callee happened to be checked first, so the locals that -autofree frees
+// would depend on the order of the declarations, and on whether the check is parallel.
+//
+// Each round checks bodies on disposable forks and keeps only their owned results. A function
+// that got a new one queues its callers for the next round. The summaries are then frozen, so
+// each caller of the real check sees the same ones.
+fn (mut tc TypeChecker) ownership_settle_return_summaries(parallel bool) {
+	saved_resolution_mode := tc.resolution_type_mode
+	saved_file := tc.cur_file
+	saved_module := tc.cur_module
+	tc.resolution_type_mode = false
+	mut items := []CheckWorkItem{}
+	mut names := []string{}
+	mut item_by_name := map[string]int{}
+	mut item_by_node := map[int]int{}
+	for item in tc.collect_parallel_check_items() {
+		node := tc.a.nodes[item.fn_idx]
+		if node.skip_ownership_drops() || !tc.ownership_fn_can_return_owner(node, item) {
+			continue
+		}
+		name := ownership_qualify_fn_decl_name(item.module, node.value)
+		item_by_name[name] = items.len
+		item_by_node[item.fn_idx] = items.len
+		names << name
+		items << item
+	}
+	mut st := tc.ownership_state()
+	st.own_summaries()
+	st.prescan_return_slots = ownership_clone_int_lists(st.ownership_fn_return_slots)
+	mut callers := [][]int{len: items.len}
+	mut pending := []int{len: items.len, init: index}
+	max_rounds := ownership_prescan_max_rounds(items.len)
+	for round := 1; pending.len > 0 && round <= max_rounds; round++ {
+		sw := time.new_stopwatch()
+		before := pending.map(tc.ownership_owned_result_count(names[it]))
+		edges := tc.ownership_settle_round(pending.map(items[it]), parallel)
+		for edge in edges {
+			callee := item_by_name[edge.callee] or { continue }
+			caller := item_by_node[edge.caller]
+			if caller !in callers[callee] {
+				callers[callee] << caller
+			}
+		}
+		mut queued := []bool{len: items.len}
+		mut changed := 0
+		for i, item_idx in pending {
+			if tc.ownership_owned_result_count(names[item_idx]) == before[i] {
+				continue
+			}
+			changed++
+			for caller in callers[item_idx] {
+				queued[caller] = true
+			}
+		}
+		tc.timing_profile('  [ttime]   ck own settle ${round}: ${pending.len} checked, ${changed} changed, ${f64(sw.elapsed().microseconds()) / 1000.0:.2f} ms')
+		pending = []int{}
+		for item_idx, is_queued in queued {
+			if is_queued {
+				pending << item_idx
+			}
+		}
+	}
+	st = tc.ownership_state()
+	st.prescan_return_slots = map[string][]int{}
+	for name in names {
+		st.settled_return_fns[name] = true
+	}
+	tc.resolution_type_mode = saved_resolution_mode
+	tc.cur_file = saved_file
+	tc.cur_module = saved_module
+}
+
+// ownership_fn_can_return_owner is false for a function whose result owns no storage.
+fn (mut tc TypeChecker) ownership_fn_can_return_owner(node flat.Node, item CheckWorkItem) bool {
+	if node.typ == 0 || node.typ == flat.source_type_void {
+		return false
+	}
+	tc.cur_file = item.file
+	tc.cur_module = item.module
+	typ := unalias_type(tc.parse_type(node.typ))
+	if typ is OptionType || typ is ResultType {
+		payload := contextual_payload_type(typ) or { return false }
+		return !returned_value_is_scalar_copy(payload)
+	}
+	return !returned_value_is_scalar_copy(typ)
+}
+
+// ownership_owned_result_count counts the owned results that callers of `name` know about.
+// They only grow, so an equal count means that nothing changed.
+fn (tc &TypeChecker) ownership_owned_result_count(name string) int {
+	st := tc.ownership
+	return int(st.ownership_fns[name]) + (st.ownership_fn_return_slots[name] or { []int{} }).len +
+		(st.ownership_fn_return_descs[name] or { []OwnershipReturnDescendant{} }).len
+}
+
+// OwnershipSettleEdge is a call that a settling round found in the function `caller`.
+struct OwnershipSettleEdge {
+	caller int // node of the calling function
+	callee string
+}
+
+struct OwnershipSettleArgs {
+	items []CheckWorkItem
+mut:
+	worker &TypeChecker
+	scope  voidptr
+	scoped bool
+}
+
+fn ownership_settle_thread(arg voidptr) voidptr {
+	mut args := unsafe { &OwnershipSettleArgs(arg) }
+	args.scope = check_worker_scope_begin(args.scoped)
+	args.worker.check_fn_items_serial(args.items)
+	check_worker_scope_leave(args.scope)
+	return unsafe { nil }
+}
+
+// ownership_settle_round checks `items`, merges their owned results, and returns the calls
+// that they make. The forks share one copy of the node caches, in which each body writes only
+// its own nodes (see fork_for_parallel_check), so nothing else reaches the real check.
+fn (mut tc TypeChecker) ownership_settle_round(items []CheckWorkItem, parallel bool) []OwnershipSettleEdge {
+	mut pool := &workers.Pool(unsafe { nil })
+	if parallel {
+		mut ast := unsafe { tc.a }
+		pool = unsafe { ensure_checker_worker_pool(mut ast) }
+	}
+	mut n_jobs := if isnil(pool) { 1 } else { check_job_count(pool.size() + 1, items.len) }
+	n_jobs = parallel_check_jobs_for_cost(int_min(n_jobs, max_scoped_check_jobs), items)
+	setup_scope := check_worker_scope_begin(tc.scope_parallel_check_workers)
+	resolved_calls := tc.resolved_calls.clone()
+	resolved_call_set := tc.resolved_call_set.clone()
+	statement_nodes := tc.statement_nodes.clone()
+	expr_type_values := tc.expr_type_values.clone()
+	expr_type_set := tc.expr_type_set.clone()
+	checking_nodes := tc.checking_nodes.clone()
+	mut args := []OwnershipSettleArgs{cap: n_jobs}
+	for chunk in split_check_items(items, n_jobs) {
+		mut worker := tc.fork_for_parallel_check()
+		unsafe {
+			worker.resolved_calls = resolved_calls
+			worker.resolved_call_set = resolved_call_set
+			worker.statement_nodes = statement_nodes
+			worker.expr_type_values = expr_type_values
+			worker.expr_type_set = expr_type_set
+			worker.checking_nodes = checking_nodes
+		}
+		args << OwnershipSettleArgs{
+			items:  chunk
+			worker: worker
+			scoped: tc.scope_parallel_check_workers
+		}
+	}
+	mut tasks := []workers.Task{cap: n_jobs}
+	for i in 0 .. args.len {
+		tasks << workers.Task{
+			run:        ownership_settle_thread
+			arg:        unsafe { voidptr(&args[i]) }
+			force_sync: i == 0
+		}
+	}
+	check_worker_scope_leave(setup_scope)
+	if args.len == 1 {
+		ownership_settle_thread(unsafe { voidptr(&args[0]) })
+	} else {
+		pool.run(tasks)
+	}
+	mut edges := []OwnershipSettleEdge{}
+	mut dst := tc.ownership_state()
+	for arg in args {
+		for item in arg.items {
+			for id in arg.worker.direct_dependency_ids(item.fn_idx) {
+				edges << OwnershipSettleEdge{
+					caller: item.fn_idx
+					callee: arg.worker.symbol_name(id).clone()
+				}
+			}
+		}
+		src := arg.worker.ownership
+		ownership_merge_bool_map(mut dst.ownership_fns, src.ownership_fns)
+		ownership_merge_int_lists(mut dst.ownership_fn_return_slots, src.ownership_fn_return_slots)
+		ownership_merge_return_descs(mut dst.ownership_fn_return_descs, src.ownership_fn_return_descs)
+		check_worker_scope_free(arg.scope)
+	}
+	check_worker_scope_free(setup_scope)
+	return edges
 }
 
 fn (mut tc TypeChecker) ownership_return_prescan_fn_state_count(name string) int {
@@ -9472,7 +9670,7 @@ fn (mut tc TypeChecker) ownership_add_fn_return_param_slot(fn_name string, param
 fn (mut tc TypeChecker) ownership_add_fn_return_slot(fn_name string, slot_idx int) {
 	mut st := tc.ownership_state()
 	existing := st.ownership_fn_return_slots[fn_name] or { []int{} }
-	if slot_idx in existing {
+	if slot_idx in existing || st.settled_return_fns[fn_name] {
 		return
 	}
 	st.own_summary_maps(ownership_summary_fn_return_slots)
@@ -9487,6 +9685,12 @@ fn (mut tc TypeChecker) ownership_add_fn_return_descendant(fn_name string, slot_
 		return
 	}
 	mut st := tc.ownership_state()
+	// A caller owns only the parts that descendants name, so they must not narrow a slot
+	// that the prescan found to be owned as a whole.
+	if st.settled_return_fns[fn_name]
+		|| slot_idx in (st.prescan_return_slots[fn_name] or { []int{} }) {
+		return
+	}
 	for desc in st.ownership_fn_return_descs[fn_name] or { []OwnershipReturnDescendant{} } {
 		if desc.slot_idx == slot_idx && desc.suffix == suffix {
 			return
