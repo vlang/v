@@ -144,7 +144,8 @@ class EmulatedBootstrapTest(unittest.TestCase):
                 self.assertEqual(calls[1]["args"], ["--no-print-directory", "latest_tcc"])
                 self.assertEqual(calls[2]["args"], ["-version"])
                 args = calls[-1]["args"]
-                self.assertEqual(args[:5], ["-no-parallel", "-gc", "none", "-cc", "gcc"])
+                self.assertEqual(args[:4], ["-gc", "none", "-cc", "gcc"])
+                self.assertNotIn("-no-parallel", args)
                 self.assertIn("-glibc", args)
                 self.assertIsNone(calls[-1]["vflags"])
                 self.assertEqual("-latomic" in args, arch == "riscv64")
