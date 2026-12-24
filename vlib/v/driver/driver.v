@@ -2497,7 +2497,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		stats.temporary_objects << msvc_obj
 		return msvc_obj
 	}
-	if !v_native_compiler_cacheable_in_root(compiler, stats.vroot)
+	if !v_native_object_compiler_cacheable_in_root(compiler, stats.vroot)
 		|| !v_native_compiler_args_cacheable(compiler, args) {
 		trace_c_object_cache('bypass', os.base(obj_path), 'the C compiler command is outside the native cache contract', 0)
 		return compile_build_local_c_object(obj_path, source_file, compiler, args, uncached_dir, mut stats)
@@ -14066,16 +14066,6 @@ pub fn run(args []string) {
 		// A library/object is initialized by its host and has no process entry.
 		record_user_define(mut user_defines, mut compile_values, 'v_bare_no_startup')
 	}
-	if 'freestanding' in user_defines && backend == 'c'
-		&& pref.normalized_os(target_os) in ['macos', 'darwin']
-		&& pref.normalized_arch(target_arch) == 'arm64' {
-		// macos_bare's standalone startup, abort trap and signal entry are
-		// amd64-only; macOS arm64 keeps libSystem and uses the native arm64
-		// backend. See vlib/builtin/README.vlibc.md.
-		eprintln('v: `-freestanding` on macOS/arm64 is supported by the native arm64 backend (-b arm64), which retains libSystem')
-		eprintln('(the C backend standalone macos_bare runtime is amd64-only)')
-		exit(1)
-	}
 	if !is_shared && !is_o && 'freestanding' in user_defines {
 		if v_needs_vlibc_shim(user_defines) {
 			record_user_define(mut user_defines, mut compile_values, 'v_bare_shim_environment')
@@ -14708,7 +14698,7 @@ pub fn run(args []string) {
 		// Say which half of the mode is missing instead of letting a hardening
 		// build believe that all checks are active.
 		if 'checked_unsafe' in user_defines {
-			eprintln('warning: -checked-unsafe on the native backend keeps index bounds and manual memory checks; pointer access checks are not enforced yet')
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds, manual memory checks and pointer checks; pointer field accesses (`p.field`) are not checked yet')
 		} else {
 			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
 		}
@@ -15434,7 +15424,19 @@ pub fn run(args []string) {
 				'openbsd' { 'openbsd_bare' }
 				'netbsd' { 'netbsd_bare' }
 				'dragonfly' { 'dragonfly_bare' }
-				'macos', 'darwin' { 'macos_bare' }
+				'macos', 'darwin' {
+					// Portable output keeps the bodies of macos_bare's `$if amd64`
+					// files, whose startup, abort trap and signal entry have no
+					// arm64 version. Native arm64 builds drop them and keep libSystem.
+					if prefs.output_cross_c && prefs.backend == 'c' && prefs.target.arch == 'arm64'
+						&& 'freestanding' in prefs.user_defines
+						&& 'v_bare_libc' !in prefs.user_defines {
+						eprintln('v: portable C output (`-cross`, `-os cross`) does not support -freestanding for a macos arm64 target')
+						eprintln('(its standalone runtime is amd64-only; build without `-cross` to keep libSystem on arm64, or pass `-arch amd64`)')
+						exit(1)
+					}
+					'macos_bare'
+				}
 				'android', 'termux' { 'linux_bare' }
 				'solaris' { 'solaris_bare' }
 				'vinix' { 'linux_bare' }
@@ -16756,8 +16758,8 @@ pub fn run(args []string) {
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
 		// Freestanding startup and exported libc functions execute the full runtime
 		// even when main only prints a literal. Keep their generated helpers.
-		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64']
-			&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
+		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64',
+			'x86'] && 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
 			freestanding_literal_output = true
 			trivial_literal_output = false
 		}
@@ -18637,13 +18639,11 @@ pub fn run(args []string) {
 			no_std:                no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
-		// Like cgo, read the C constants that the builder does not know from the
-		// C compiler even when the built-in linker links the program: system
-		// headers alone (`C.FIONREAD`, `C.KERN_SUCCESS`) need no system linker.
+		// The C compiler can resolve header constants for standalone objects
+		// and internally linked executables without invoking a system linker.
 		mut arm64_unknown_c_constants := []string{}
 		$if !skip_arm64 ? {
-			if target.os == 'macos' && !is_o && arm64_link_mode == .internal
-				&& !trivial_literal_output {
+			if target.os == 'macos' && arm64_link_mode == .internal && !trivial_literal_output {
 				arm64_unknown_c_constants = arm64_c_constant_names(a).filter(!ssa.has_native_platform_constant(it,
 					ssa.TargetData{
 						os:   prefs.target.os

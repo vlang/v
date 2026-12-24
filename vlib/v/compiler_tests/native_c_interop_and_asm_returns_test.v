@@ -469,7 +469,7 @@ fn test_ordinary_functions_still_require_a_v_return_and_naked_returns_are_type_c
 	root := os.join_path(os.vtmp_dir(), 'naked_asm_diagnostics_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	for name, source in {
+	cases := {
 		'ordinary':   'fn work() int {}
 fn main() { println(work()) }
 '
@@ -477,10 +477,19 @@ fn main() { println(work()) }
 fn work() int { return "wrong" }
 fn main() { println(work()) }
 '
-	} {
+	}
+	for name, source in cases {
+		os.write_file(os.join_path(root, '${name}.v'), source)!
+	}
+	names := cases.keys()
+	mut jobs := []thread os.Result{}
+	for name in names {
 		path := os.join_path(root, '${name}.v')
-		os.write_file(path, source)!
-		checked := os.exec([@VEXE, '-check', path])
+		jobs << spawn os.exec([@VEXE, '-check', path])
+	}
+	results := jobs.wait()
+	for i, checked in results {
+		name := names[i]
 		assert checked.exit_code != 0, checked.output
 		if name == 'ordinary' {
 			assert checked.output.contains('missing return at end of function `work`'), checked.output
@@ -523,17 +532,21 @@ pub fn anchor() int { return 7 }
 ')!
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import bindings\nfn main() { assert bindings.anchor() == 7 }\n')!
+	uncached_output := os.join_path(root, 'uncached.c')
 	output := os.join_path(root, 'main.c')
-	for nocache in [true, false, false] {
-		mut args := [@VEXE, '-b', 'c', '-gc', 'none', '-o', output]
-		if nocache {
-			args << '-nocache'
-		}
-		args << source
-		result := os.exec(args)
-		assert result.exit_code == 0, result.output
-		assert os.read_file(output)!.split_into_lines().any(it.ends_with(' kept_native_symbol(void);'))
-	}
+	args := [@VEXE, '-b', 'c', '-gc', 'none']
+	uncached_job := spawn os.exec([...args, '-nocache', '-o', uncached_output, source])
+	cached_args := [...args, '-o', output, source]
+	first := os.exec(cached_args)
+	uncached := uncached_job.wait()
+	check_kept_native_symbol(uncached, uncached_output)!
+	check_kept_native_symbol(first, output)!
+	check_kept_native_symbol(os.exec(cached_args), output)!
+}
+
+fn check_kept_native_symbol(result os.Result, output string) ! {
+	assert result.exit_code == 0, result.output
+	assert os.read_file(output)!.split_into_lines().any(it.ends_with(' kept_native_symbol(void);'))
 }
 
 fn test_c23_boolean_keywords_compile_and_run() {

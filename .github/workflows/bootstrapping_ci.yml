@@ -53,10 +53,32 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: make -j4
+      - name: Build and check the optimized test compiler
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          # Use the bounded parallel build already used by the portability producer.
+          # prepare_v.sh retains its exported-project fallback if that build fails.
+          if [ "$RUNNER_OS" = Linux ]; then
+            export V_CI_VPROD_PARALLEL_CC=1 VJOBS=3
+          fi
+          V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh
+          ./v run examples/hello_world.v
+          ./v -o vprod-selfcheck cmd/v
+          ./vprod-selfcheck run examples/hello_world.v
+          # `make` replaces ./v with an unoptimized compiler in the next step.
+          cp v "$RUNNER_TEMP/optimized-v"
       - name: Test bootstrapping (v.c can be compiled and run with -os cross)
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          # same_vc reports whether two snapshots are the same C, except for the path of the
+          # compiler that generated them, which `v_vexe` holds.
+          same_vc() {
+            LC_ALL=C sed 's|v_vexe = ".*"|v_vexe = ""|' "$1" > "$RUNNER_TEMP/vc-first" &&
+              LC_ALL=C sed 's|v_vexe = ".*"|v_vexe = ""|' "$2" > "$RUNNER_TEMP/vc-second" &&
+              cmp "$RUNNER_TEMP/vc-first" "$RUNNER_TEMP/vc-second"
+          }
           ls -la v vc/v.c
           ./v -os cross -o vc/v.c cmd/v
           # shellcheck disable=SC2086
@@ -73,24 +95,32 @@ jobs:
           make local=1
           ls -la v vc/v.c v_from_vc v_from_vc_produced_native_v
           ./v_from_vc_produced_native_v -os cross -o vc/v.c cmd/v
-          ### do it a second time, just in case:
-          # shellcheck disable=SC2086
-          clang -o v_from_vc2 vc/v.c $B_LFLAGS
-          ls -lart v_from_vc2
-          ./v_from_vc2 version
-          ./v_from_vc2 run examples/hello_world.v
-          ./v_from_vc2 -o v_from_vc_produced_native_v2 cmd/v
-          ./v_from_vc_produced_native_v2 run examples/hello_world.v
+          if same_vc "$first_vc" vc/v.c && [ "$(cc --version)" = "$(clang --version)" ]; then
+            echo "The second snapshot has the same C, and cc is clang: its chain would repeat the first one."
+          else
+            ### do it a second time, just in case:
+            # shellcheck disable=SC2086
+            clang -o v_from_vc2 vc/v.c $B_LFLAGS
+            ls -lart v_from_vc2
+            ./v_from_vc2 version
+            ./v_from_vc2 run examples/hello_world.v
+            ./v_from_vc2 -o v_from_vc_produced_native_v2 cmd/v
+            ./v_from_vc_produced_native_v2 run examples/hello_world.v
+            ls -la v_from_vc2 v_from_vc_produced_native_v2
+          fi
           # Both bootstrap chains run their own binaries. Rebuild with make
           # again only when its generated C input changed.
-          if ! cmp -s "$first_vc" vc/v.c; then
+          if ! same_vc "$first_vc" vc/v.c; then
             make local=1
           fi
           ls -la v vc/v.c
           ls -la v_from_vc v_from_vc_produced_native_v
-          ls -la v_from_vc2 v_from_vc_produced_native_v2
           # oldv copies this checkout before switching to a historical VC commit.
           git -C vc restore -- v.c
+      - name: Restore the optimized test compiler
+        if: runner.os != 'Windows'
+        shell: bash
+        run: cp "$RUNNER_TEMP/optimized-v" v
       - name: Ensure V master is available
         if: runner.os != 'Windows' && github.ref_name != 'master'
         shell: bash
@@ -264,19 +294,6 @@ jobs:
             exit 1
           fi
           ./v -o v2 cmd/v && ./v2 -o v3 cmd/v
-      - name: Build and check the optimized test compiler
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          # Use the bounded parallel build already used by the portability producer.
-          # prepare_v.sh retains its exported-project fallback if that build fails.
-          if [ "$RUNNER_OS" = Linux ]; then
-            export V_CI_VPROD_PARALLEL_CC=1 VJOBS=3
-          fi
-          V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh
-          ./v run examples/hello_world.v
-          ./v -o vprod-selfcheck cmd/v
-          ./vprod-selfcheck run examples/hello_world.v
       - name: Check code formatting
         if: runner.os != 'Windows'
         shell: bash

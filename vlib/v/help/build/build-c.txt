@@ -13,6 +13,22 @@ see also `v help build`.
       Officially supported/tested C compilers include:
       `clang`, `gcc`, `tcc` (also accepted as `tinyc`), `mingw-w64` and `msvc`.
 
+   -parallel-cc
+      Compile the generated C in several units in parallel, instead of as one
+      translation unit. It applies to the C backend with a compiler other than
+      TinyCC or MSVC, and not with `-o file.o`/`-is_o`, coverage, profiling or
+      `-trace-calls`.
+      The number of C jobs follows the available CPUs (`VJOBS` limits it), and
+      is capped at 8; set `V3_PARALLEL_CC_JOBS` to raise the cap.
+      With `-prod`, LTO is skipped and the units are optimized separately, which
+      trades cross-unit optimization for parallel C compilation.
+      The module cache is disabled for these builds, because imported bodies
+      are compiled together. Compiled units are cached separately, under
+      `V3CACHE` or the V temporary directory.
+      A quoted native header, other than the compiler's allowlisted ones, may
+      hold shared state. The build then falls back to one C unit, and prints a
+      warning unless `-silent` is given.
+
    -glibc
    -musl
       Pin the C library that the generated program is expected to link against.
@@ -117,8 +133,8 @@ see also `v help build`.
       the targets it supports, and never beside a custom bare directory.
       On Linux amd64/arm64, C shared libraries remain allowed. Use
       `-ldflags -static` to request static linking explicitly.
-      On macOS arm64, use the native arm64 backend (`-b arm64`), which retains
-      libSystem; the C backend standalone runtime is amd64-only.
+      A native macOS arm64 build retains libSystem. Portable C output (`-cross`
+      or `-os cross`) does not support `-freestanding` for a macOS arm64 target.
 
    -syscalls, -bare
       Use the freestanding V runtime with libc available for C interoperability.

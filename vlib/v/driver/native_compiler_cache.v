@@ -22,15 +22,70 @@ fn v_native_compiler_cacheable_in_root(compiler string, vroot string) bool {
 		if !v_system_compiler_path(path, resolved) {
 			return false
 		}
-		// These settings can redirect a system driver to external tools.
-		for name in ['GCC_EXEC_PREFIX', 'COMPILER_PATH', 'DEVELOPER_DIR', 'TOOLCHAINS'] {
-			if os.getenv(name) != '' {
-				return false
+		if v_compiler_tools_are_redirected() {
+			return false
+		}
+	}
+	return v_is_native_executable(resolved)
+}
+
+// v_native_object_compiler_cacheable_in_root reports whether the native object cache can rely on
+// `compiler`. Next to the compilers that every cache trusts, these are the GCC installations of
+// Windows, which are in a directory of the user's choice. Without this, each build of a program
+// with a MinGW GCC compiles the garbage collector and the other native helpers again.
+fn v_native_object_compiler_cacheable_in_root(compiler string, vroot string) bool {
+	if v_native_compiler_cacheable_in_root(compiler, vroot) {
+		return true
+	}
+	$if windows {
+		path := os.find_abs_path_of_executable(compiler) or { return false }
+		resolved := os.real_path(path)
+		return v_is_gcc_installation_driver(resolved) && !v_compiler_tools_are_redirected()
+			&& v_is_native_executable(resolved)
+	}
+	return false
+}
+
+// v_is_gcc_installation_driver reports whether `path` is the driver of a complete GCC installation
+// for Windows: `<root>/bin/gcc.exe`, with the compiler proper that this driver starts,
+// `cc1.exe`, below the same root. A launcher (of Scoop, Chocolatey or ccache, for example) is an
+// executable with the same name, but it has no such files next to it, and can start anything.
+fn v_is_gcc_installation_driver(path string) bool {
+	normalized := path.replace('\\', '/')
+	name := normalized.all_after_last('/').to_lower_ascii()
+	if name !in ['gcc.exe', 'g++.exe', 'cc.exe', 'c++.exe'] && !name.ends_with('-w64-mingw32-gcc.exe')
+		&& !name.ends_with('-w64-mingw32-g++.exe') {
+		return false
+	}
+	bin := normalized.all_before_last('/')
+	if bin.all_after_last('/').to_lower_ascii() != 'bin' {
+		return false
+	}
+	root := bin.all_before_last('/')
+	for library in ['libexec', 'lib'] {
+		// <root>/libexec/gcc/x86_64-w64-mingw32/15.2.0/cc1.exe
+		machines := os.join_path(root, library, 'gcc')
+		for machine in os.ls(machines) or { continue } {
+			versions := os.join_path(machines, machine)
+			for version in os.ls(versions) or { continue } {
+				if os.is_file(os.join_path(versions, version, 'cc1.exe')) {
+					return true
+				}
 			}
 		}
 	}
-	// Even trusted directories can hold a shell shim. Read only the file magic.
-	magic := v_read_file_start(resolved, 4).hex()
+	return false
+}
+
+// v_compiler_tools_are_redirected reports settings that make a compiler driver start other tools
+// than its own.
+fn v_compiler_tools_are_redirected() bool {
+	return ['GCC_EXEC_PREFIX', 'COMPILER_PATH', 'DEVELOPER_DIR', 'TOOLCHAINS'].any(os.getenv(it) != '')
+}
+
+// v_is_native_executable reads the file magic: even trusted directories can hold a shell shim.
+fn v_is_native_executable(path string) bool {
+	magic := v_read_file_start(path, 4).hex()
 	return magic in ['7f454c46', 'cffaedfe', 'feedfacf', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca'] || magic.starts_with('4d5a')
 }
 

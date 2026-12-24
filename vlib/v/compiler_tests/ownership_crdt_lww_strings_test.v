@@ -84,8 +84,15 @@ fn main() {
 	assert (map_newer.get() or { map[string]string{} })["k"] == "two"
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-gc', 'none', ...mode, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	mut jobs := []thread os.Result{}
+	for i, mode in modes {
+		output := os.join_path(root, 'crdt_${i}')
+		jobs << spawn os.exec([@VEXE, '-nocache', '-ownership', '-gc', 'none', ...mode, '-o', output,
+			'run', source])
+	}
+	for i, out in jobs.wait() {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }

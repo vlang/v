@@ -12,6 +12,22 @@ struct MapEntry {
 
 const max_map_entries = 64
 
+// unmodeled_map_literal translates the literal of a map with other keys or
+// values, such as `map[string]string{}`. Nothing is known about its entries.
+fn (mut g Generator) unmodeled_map_literal(node &flat.Node, name string, mut state State) !Value {
+	file, _ := g.node_source(node)
+	children := g.a.children_of(node)
+	if g.in_contract || g.checked_type(g.modules[file], name, true)
+		|| (children.len > 1 && children.any(g.can_change(it))) {
+		return g.failure(node, 'unsupported map initializer')
+	}
+	for child in children { g.forget_value(child, mut state)! }
+	return Value{
+		typ:       .opaque
+		type_name: g.type_name_in(g.modules[file], name)
+	}
+}
+
 fn (mut g Generator) map_literal(node &flat.Node, mut state State) !Value {
 	if node.children_count % 2 != 0 || g.constant_stack.len > 0 {
 		return g.failure(node, 'unsupported map initializer')
@@ -19,12 +35,18 @@ fn (mut g Generator) map_literal(node &flat.Node, mut state State) !Value {
 	mut key_type := Scalar.integer
 	mut element := Scalar.integer
 	name := node.value_text()
+	if name.starts_with('map[string]') && g.has_variable_keys(node) {
+		return g.unmodeled_map_literal(node, name, mut state)
+	}
 	if name != '' {
 		if !name.starts_with('map[') || !name.contains(']') {
 			return g.failure(node, 'invalid map type')
 		}
-		key_type = g.scalar(node, name[4..].all_before(']'))!
-		element = g.scalar(node, name.all_after(']'))!
+		key_type = g.scalar(node, name[4..].all_before(']')) or { Scalar.void }
+		element = g.scalar(node, name.all_after(']')) or { Scalar.void }
+		if key_type !in [.integer, .text] || (!element.is_integer() && element != .boolean) {
+			return g.unmodeled_map_literal(node, name, mut state)
+		}
 	} else if node.children_count == 0 {
 		return g.failure(node, 'map requires a key and element type')
 	} else if g.a.child_node(node, 0).kind == .string_literal {
@@ -33,19 +55,89 @@ fn (mut g Generator) map_literal(node &flat.Node, mut state State) !Value {
 	if key_type !in [.integer, .text] || (!element.is_integer() && element != .boolean) {
 		return g.failure(node, 'expected int or literal string keys and scalar values')
 	}
+	children := g.a.children_of(node)
+	if children.any(g.can_change(it)) && children.any(g.builds_container(it)) {
+		return g.unmodeled_entries(node, mut state)
+	}
+	start := g.checkpoint(state)
+	if name == '' {
+		// The first entry gives the type of the map.
+		first_key := g.a.child(node, 0)
+		key_known := key_type == .text || g.expression(first_key, mut state)!.typ == .integer
+		first := g.expression(g.a.child(node, 1), mut state)!
+		if !key_known || (!first.typ.is_integer() && first.typ != .boolean) {
+			if g.in_contract || g.declares_checked_types() {
+				return g.failure(node, 'map values must be scalar')
+			}
+			g.escape_value(first, state)
+			g.restore(start, mut state)
+			return g.unmodeled_entries(node, mut state)
+		}
+		element = first.typ
+		g.restore(start, mut state)
+	}
 	mut table := Value{ typ: .dictionary, key_type: key_type, element_type: element, length: '(_ bv0 ${g.word_bits})' }
 	for i := 0; i < node.children_count; i += 2 {
 		key := g.map_key(key_type, g.a.child(node, i), mut state)!
 		value := g.expression(g.a.child(node, i + 1), mut state)!
-		if i == 0 && name == '' {
-			if !value.typ.is_integer() && value.typ != .boolean {
-				return g.failure(node, 'map values must be scalar')
-			}
-			table = Value{ ...table, element_type: value.typ }
-		}
 		table = g.map_store(node, table, key, value, state.path)!
 	}
 	return table
+}
+
+// unmodeled_entries evaluates the keys and values of a map literal and returns a map
+// of a type that is not known here.
+fn (mut g Generator) unmodeled_entries(node &flat.Node, mut state State) !Value {
+	children := g.a.children_of(node)
+	if children.any(g.can_change(it)) {
+		// The entries are evaluated in any order.
+		active := true
+		mut marks := [g.order_mark(active, state)]
+		for id in children {
+			g.forget_value(id, mut state)!
+			marks << g.order_mark(active, state)
+			restart_operand(marks, mut state)
+		}
+		g.join_operands(children, marks, mut state)
+		g.check_operand_goals(children, marks, state)!
+	} else {
+		for id in children { g.forget_value(id, mut state)! }
+	}
+	return Value{ typ: .opaque, type_name: 'map[]' }
+}
+
+// has_variable_keys reports whether the function looks up a string key that is no
+// literal in the map that the declaration of the literal `node` names.
+fn (g &Generator) has_variable_keys(node &flat.Node) bool {
+	function := g.functions[g.function_name] or { return false }
+	name := g.declared_name(function.node, node) or { return false }
+	return g.uses_variable_key(function.node, name)
+}
+
+fn (g &Generator) declared_name(id flat.NodeId, value &flat.Node) ?string {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
+	node := g.a.node(id)
+	if node.kind == .decl_assign && node.children_count == 2
+		&& voidptr(g.a.child_node(node, 1)) == voidptr(value) {
+		return g.a.child_node(node, 0).value
+	}
+	for child in g.a.children_of(node) {
+		if found := g.declared_name(child, value) { return found }
+	}
+	return none
+}
+
+fn (g &Generator) uses_variable_key(id flat.NodeId, name string) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.index, .in_expr] && node.children_count == 2 {
+		owner := g.a.child_node(node, if node.kind == .index { 0 } else { 1 })
+		key := g.a.child_node(node, if node.kind == .index { 1 } else { 0 })
+		if owner.kind == .ident && owner.value == name && key.kind != .string_literal {
+			return true
+		}
+	}
+	return g.a.children_of(node).any(g.uses_variable_key(it, name))
 }
 
 fn (mut g Generator) map_key(typ Scalar, id flat.NodeId, mut state State) !string {
@@ -111,6 +203,34 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 			return result
 		}
 	}
+	owner := g.a.child_node(node, 1)
+	local_map := owner.kind == .ident
+		&& (state.bindings[owner.value] or { Binding{} }).value.typ == .dictionary
+	if !local_map {
+		// `x in values` compares `x` with elements; the result is unknown.
+		operands := [g.a.child(node, 0), g.a.child(node, 1)]
+		active := operands.any(g.can_change(it))
+		mut marks := [g.order_mark(active, state)]
+		g.forget_value(operands[0], mut state)!
+		if active {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
+		values := g.expression(operands[1], mut state)!
+		if active {
+			marks << g.order_mark(true, state)
+			g.join_operands(operands, marks, mut state)
+			g.check_operand_goals(operands, marks, state)!
+		}
+		if values.typ != .array && (values.typ != .opaque || values.pointer) {
+			return g.failure(node, 'expected a local map')
+		}
+		if values.typ == .opaque || (values.element_type == .opaque
+			&& element_type_name(values.type_name) != 'string') {
+			g.unseen_effect(node, true, mut state)!
+		}
+		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
 	table := g.expression(g.a.child(node, 1), mut state)!
 	if table.typ != .dictionary { return g.failure(node, 'expected a local map') }
 	value := g.map_lookup(table, g.a.child(node, 0), mut state)!
@@ -140,11 +260,16 @@ fn (mut g Generator) map_assignment(node &flat.Node, mut state State) ! {
 	if owner.kind != .ident || !binding.is_mut || binding.value.typ != .dictionary {
 		return g.failure(node, 'expected a mutable local map')
 	}
+	before := state.path
 	key := g.map_key(binding.value.key_type, g.a.child(index, 1), mut state)!
+	keyed := state.path
+	split := g.can_change(g.a.child(index, 1))
+	if split { state.path = before }
 	rhs_id := g.a.child(node, 1)
 	active := g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
 	rhs := g.expression(rhs_id, mut state)!
+	if split { state.path = g.path_and(keyed, state.path) }
 	if active { g.check_order(g.a.child(index, 1), g.effects_since(mark, state), state)! }
 	updated := g.map_store(node, binding.value, key, rhs, state.path)!
 	state.bindings[owner.value] = Binding{ is_mut: true, value: updated }
@@ -163,14 +288,39 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 // Like `||`, V stops at the first match, so an element is only evaluated when
 // no earlier one matched. An enum shorthand such as `.ok` takes `x`'s enum.
 fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value {
-	needle := g.expression(g.a.child(node, 0), mut state)!
-	if !needle.typ.is_scalar() {
+	needle_id := g.a.child(node, 0)
+	active := g.can_change(needle_id)
+	before := g.order_mark(active, state)
+	needle := g.expression(needle_id, mut state)!
+	if active {
+		effects := g.effects_since(before, state)
+		for id in g.a.children_of(g.a.child_node(node, 1)) { g.check_order(id, effects, state)! }
+	}
+	// `needs(n) in [10 / n]` can evaluate an element first.
+	established := state.path
+	if active { state.path = before.path }
+	literal := g.a.child_node(node, 1)
+	if needle.typ == .opaque && !g.in_contract && g.constant_stack.len == 0
+		&& !g.a.children_of(literal).any(g.can_change(it)) {
+		// Comparisons of an unmodeled value, which can be operator overloads.
+		for id in g.a.children_of(literal) {
+			mut element_state := State{ bindings: state.bindings.clone(), path: state.path }
+			g.forget_value(id, mut element_state)!
+		}
+		if !is_plain_pointer(needle) && !g.computed_enums[needle.type_name] {
+			g.unseen_effect(node, true, mut state)!
+		}
+		if active { state.path = g.path_and(established, state.path) }
+		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
+	if !needle.typ.is_scalar() && needle.typ != .text {
 		return g.failure(node, 'membership in an array literal requires a scalar value')
 	}
-	literal := g.a.child_node(node, 1)
 	mut matched := 'false'
 	for id in g.a.children_of(literal) {
-		if g.contains_call(id) {
+		// Strings are only joined by `+`, which nothing overloads for them.
+		joins := needle.typ == .text && !g.moves_target(id)
+		if g.can_change(id) && !joins && !g.is_c_flags(id, state) {
 			return g.failure(node, 'membership in an array literal with calls is unsupported')
 		}
 		mut element_state := State{
@@ -183,6 +333,7 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 		state.path = g.path_and(state.path, '(or ${matched} ${element_state.path})')
 		matched = g.define('(or ${matched} ${equal.term})', .boolean).term
 	}
+	if active { state.path = g.path_and(established, state.path) }
 	return Value{
 		typ:  .boolean
 		term: matched

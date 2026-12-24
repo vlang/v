@@ -16,6 +16,15 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		g.c_style_loop(node, parts, mut state)!
 		return
 	}
+	if parts.len == 3 && node.value == '' && !g.contains_value_branch(parts[1]) {
+		// `for condition {}` waits.
+		g.in_induction = saved
+		g.arbitrary_loop(node, ArbitraryLoop{
+			form:      .conditional
+			condition: parts[1]
+		}, 'a loop without a body is unsupported here', mut state)!
+		return
+	}
 	if parts.len < 4 || node.value != '' || g.a.node(parts[0]).kind != .empty
 		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty
 		|| g.contains_value_branch(parts[1]) {
@@ -152,6 +161,10 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 		for child in g.a.children_of(node)[1..] {
 			argument := g.a.node(child)
 			if argument.is_mut { writes[argument.value] = true }
+			// The callee can write through an address.
+			if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1 {
+				writes[g.a.child_node(argument, 0).value] = true
+			}
 		}
 	}
 	if node.kind == .asm_stmt {

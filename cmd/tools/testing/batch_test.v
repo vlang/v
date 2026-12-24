@@ -339,6 +339,50 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 	assert ts.test_units(paths) == paths
 }
 
+// Tests of a program that is slow to compile can say that they restore what they change.
+fn test_units_batch_main_tests_that_allow_it() ! {
+	root := batch_test_root('allowed')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	allowed := '// vtest batch: allowed\nmodule main\n'
+	files := {
+		'a_test.v':       'module main\nfn test_a() {}\n'
+		'b_test.v':       allowed + 'fn test_b() { os.setenv("X", "1", true) }\n'
+		'c_test.v':       allowed + 'import v.driver\nfn test_c() { assert os.args.len > 0 }\n'
+		'cache_d_test.v': allowed + "fn test_d() { assert args() == ['-nocache'] }\n"
+		// Without the line each of those runs on its own.
+		'e_test.v':       'module main\nfn test_e() { os.setenv("X", "1", true) }\n'
+		'f_test.v':       'module main\n// vtest batch: allowed or so\nfn test_f() { os.chdir("x") or {} }\n'
+		// The line does not cover a program that ends or starts itself, or hooks around tests.
+		'g_test.v':       allowed + 'fn test_g() { exit(0) }\n'
+		'h_test.v':       allowed + 'fn test_h() { os.system(os.executable()) }\n'
+		'i_test.v':       allowed + 'fn before_each() {}\nfn test_i() {}\n'
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	mut ts := TestSession{
+		vexe:         os.executable()
+		will_compile: true
+		exec_mode:    .compile_and_run
+	}
+	assert ts.test_units(paths) == [
+		'${paths[0]}\n${paths[1]}\n${paths[2]}\n${paths[3]}',
+		paths[4],
+		paths[5],
+		paths[6],
+		paths[7],
+		paths[8],
+	]
+	assert test_file_import_group(files['c_test.v'], 'main') == ''
+	assert test_file_import_group('module main\nimport v.driver\n', 'main') == 'compiler'
+	assert test_file_import_group('// vtest batch: allowed\nimport v.driver\n', '') == 'compiler'
+}
+
 fn test_units_keep_native_compiler_directives_apart() ! {
 	root := batch_test_root('includes')!
 	defer {
@@ -1031,4 +1075,19 @@ fn test_units_batch_files_that_declare_constants_of_one_name() ! {
 		build_environment: build_constraint.new_environment(['macos'], [])
 	}
 	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}', paths[2], paths[3]]
+}
+
+fn test_batch_timeout_grows_with_the_files_that_start_programs() {
+	plain := 'fn test_a() {}\n'
+	mention := "// os.exec( in a comment\nfn test_a() { assert 'x' == 'x' }\n"
+	starts := 'import os\nfn test_a() { os.exec([@VEXE]) }\n'
+	assert test_batch_timeout_s(300, []string{len: 16, init: plain}) == 300
+	assert test_batch_timeout_s(300, []string{len: 16, init: mention}) == 300
+	assert test_batch_timeout_s(300, [starts, plain, plain]) == 300
+	assert test_batch_timeout_s(300, [starts, plain, starts]) == 600
+	assert test_batch_timeout_s(300, []string{len: 16, init: starts}) == 900
+	assert test_batch_timeout_s(600, []string{len: 16, init: starts}) == 900
+	// A limit that is already long, or turned off, stays.
+	assert test_batch_timeout_s(3600, []string{len: 16, init: starts}) == 3600
+	assert test_batch_timeout_s(0, []string{len: 16, init: starts}) == 0
 }
