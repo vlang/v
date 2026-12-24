@@ -1,9 +1,9 @@
 import os
 
-// With -autofree, a function that returns its by-value struct parameter on one path and
-// another value on another path returns a copy of the parameter, so the caller owns
+// With -autofree, a function that returns its by-value struct parameter on one path and an
+// update of a parameter on another path returns a copy of the parameter, so the caller owns
 // every result and does not clone it again. Array, map and sum type parameters are passed
-// through.
+// through, and the caller copies the result of every other function.
 const autofree_mixed_param_return_source = "module main
 
 struct Id {
@@ -471,7 +471,7 @@ fn by_generic_fn[T](t T, f bool, id Id) Id {
 	return id
 }
 
-// The strings of these literals are copies.
+// The strings of these literals are copies, but the caller still clones the results.
 fn owned_methods(h Holder, f bool, id Id) Id {
 	if f {
 		return Id{h.nm(), id.b.trim_left('z')}
@@ -954,7 +954,7 @@ fn new_dyn(s string) Dyn {
 	}
 }
 
-// Every default is a new value here, so the caller owns the literal.
+// Every default is a new value here, but the caller still clones the literal.
 fn by_plain(n int, v Plain) Plain {
 	if n < 2 {
 		return Plain{
@@ -1182,6 +1182,280 @@ fn main() {
 }
 "
 
+// The parts of a literal that is returned in an `unsafe` block are not copied, so such a
+// function does not own all of its results. The caller copies them, as it does for an update
+// that is not known to store only new strings.
+const autofree_mixed_param_return_unsafe_source = "module main
+
+type MyS = string
+
+fn (a MyS) + (b MyS) MyS {
+	return if a.len > 0 { a } else { b }
+}
+
+struct Id {
+	a string
+	b string
+	n int
+}
+
+fn mk(s string) Id {
+	return Id{s.repeat(2), s.repeat(3), 0}
+}
+
+fn by_literal(n int, id Id) Id {
+	unsafe {
+		if n == 0 {
+			return Id{id.a, id.b, n}
+		}
+		return id
+	}
+}
+
+fn by_outside(n int, id Id) Id {
+	unsafe {
+		if n == 0 {
+			return Id{id.a, id.b, n}
+		}
+	}
+	return id
+}
+
+fn by_match(n int, id Id) Id {
+	unsafe {
+		match n {
+			0 { return Id{id.a, id.b, n} }
+			else { return id }
+		}
+	}
+}
+
+fn by_result(n int, id Id) !Id {
+	unsafe {
+		if n == 0 {
+			return Id{id.a, id.b, n}
+		}
+		return id
+	}
+}
+
+fn by_defer(n int, id Id) Id {
+	defer {
+		eprintln('defer')
+	}
+	unsafe {
+		if n == 0 {
+			return Id{id.a, id.b, n}
+		}
+		return id
+	}
+}
+
+fn by_local(n int, id Id) Id {
+	if n == 0 {
+		unsafe {
+			x := id.a
+			return Id{x, id.b, n}
+		}
+	}
+	return id
+}
+
+fn by_update(n int, id Id) Id {
+	unsafe {
+		if n == 0 {
+			return Id{
+				...id
+				b: 'x'
+			}
+		}
+		return id
+	}
+}
+
+fn by_branch(n int, id Id) Id {
+	return if n == 0 {
+		Id{
+			...id
+			b: 'x'
+		}
+	} else {
+		unsafe { id }
+	}
+}
+
+// An update can also store a field without a new string.
+fn by_field(n int, id Id) Id {
+	if n == 0 {
+		return Id{
+			...id
+			b: id.a
+		}
+	}
+	return id
+}
+
+// The interpolation of a single part can be the part itself.
+fn by_single(n int, id Id) Id {
+	if n == 0 {
+		return Id{
+			...id
+			b: '\${id.a}'
+		}
+	}
+	return id
+}
+
+// The `+` of a string alias can return one of its operands.
+fn by_plus(n int, id Id) Id {
+	if n == 0 {
+		return Id{
+			...id
+			b: MyS(id.a) + MyS('')
+		}
+	}
+	return id
+}
+
+// The caller owns every result of these functions.
+fn update_strings(n int, id Id, s string) Id {
+	if n == 0 {
+		return Id{
+			...id
+			b: id.a + s + 'x'
+		}
+	}
+	if n == 1 {
+		return Id{
+			...id
+			a: '\${id.b}\${n}'
+		}
+	}
+	return id
+}
+
+fn strings_len(n int, id Id, s string) int {
+	r := update_strings(n, id, s)
+	return r.a.len + r.b.len
+}
+
+fn update_number(n int, id Id, s string) Id {
+	return match n {
+		0 {
+			Id{
+				...id
+				n: s.len
+			}
+		}
+		else {
+			id
+		}
+	}
+}
+
+fn number_len(n int, id Id, s string) int {
+	r := update_number(n, id, s)
+	return r.a.len + r.b.len
+}
+
+fn main() {
+	id := mk('i')
+	s := 's'.repeat(2)
+	mut n := 0
+	eprintln('BEGIN literal')
+	for i in 0 .. 4 {
+		r := by_literal(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END literal')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN outside')
+	for i in 0 .. 4 {
+		r := by_outside(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END outside')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN match')
+	for i in 0 .. 4 {
+		r := by_match(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END match')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN result')
+	for i in 0 .. 4 {
+		r := by_result(i % 2, id) or { panic(err) }
+		println(r.a + r.b)
+	}
+	eprintln('END result')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN defer')
+	for i in 0 .. 4 {
+		r := by_defer(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END defer')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN local')
+	for i in 0 .. 4 {
+		r := by_local(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END local')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN update')
+	for i in 0 .. 4 {
+		r := by_update(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END update')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN branch')
+	for i in 0 .. 4 {
+		r := by_branch(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END branch')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN field')
+	for i in 0 .. 4 {
+		r := by_field(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END field')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN single')
+	for i in 0 .. 4 {
+		r := by_single(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END single')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN plus')
+	for i in 0 .. 4 {
+		r := by_plus(i % 2, id)
+		println(r.a + r.b)
+	}
+	eprintln('END plus')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN strings')
+	for i in 0 .. 6 {
+		n += strings_len(i % 3, id, s)
+	}
+	eprintln('END strings')
+	assert id.a == 'ii' && id.b == 'iii' && s == 'ss'
+	eprintln('BEGIN number')
+	for i in 0 .. 6 {
+		n += number_len(i % 3, id, s)
+	}
+	eprintln('END number')
+	assert id.a == 'ii' && id.b == 'iii' && s == 'ss'
+	assert n == 68
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -1240,15 +1514,10 @@ fn test_autofree_mixed_param_return_string_parts() {
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
 		for name in ['callback', 'field', 'closure', 'generic', 'manualfree', 'tos', 'local_tos',
-			'branch', 'nested', 'generic_fn', 'local'] {
+			'branch', 'nested', 'generic_fn', 'local', 'methods', 'calls', 'reads'] {
 			// A leak is acceptable here, but a free of the argument's storage is not.
 			allocs, frees := count_allocs_and_frees(region(out.output, name))
 			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
-		}
-		for name in ['methods', 'calls', 'reads'] {
-			allocs, frees := count_allocs_and_frees(region(out.output, name))
-			assert allocs > 0, out.output
-			assert frees == allocs, '${jobs} ${name}: ${out.output}'
 		}
 	}
 }
@@ -1292,15 +1561,39 @@ fn test_autofree_mixed_param_return_defaults() {
 		assert out.output.contains('ok'), out.output
 		for name in ['default_field', 'default_empty', 'default_struct', 'default_fn', 'default_nested',
 			'default_embedded', 'default_fixed', 'default_elements', 'default_call', 'alias_literal',
-			'alias_nested', 'alias_element'] {
+			'alias_nested', 'alias_element', 'plain'] {
 			// A leak is acceptable here, but a free of storage that is still in use is not.
 			allocs, frees := count_allocs_and_frees(region(out.output, name))
 			assert allocs > 0, out.output
 			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
 		}
-		// The literal owns a default that is a string literal or empty.
-		allocs, frees := count_allocs_and_frees(region(out.output, 'plain'))
-		assert allocs > 0, out.output
-		assert frees == allocs, '${jobs} plain: ${out.output}'
+	}
+}
+
+fn test_autofree_mixed_param_return_unsafe() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_mixed_param_return_unsafe_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_mixed_param_return_unsafe_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+			source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		for name in ['literal', 'outside', 'match', 'result', 'defer', 'local', 'update', 'branch',
+			'field', 'single', 'plus'] {
+			// A leak is acceptable here, but a free of storage that is still in use is not.
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
+			assert allocs > 0, out.output
+			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
+		}
+		for name in ['strings', 'number'] {
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
+			assert allocs > 0, out.output
+			assert frees == allocs, '${jobs} ${name}: ${out.output}'
+		}
 	}
 }
