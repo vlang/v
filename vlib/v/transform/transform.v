@@ -11362,6 +11362,15 @@ fn (t &Transformer) method_value_has_pointer_receiver(id NodeId) bool {
 // then change the observed receiver value.
 fn (t &Transformer) method_receiver_is_reference(call_id NodeId, base_id NodeId, method string) bool {
 	if isnil(t.tc) { return false }
+	// Cgen intrinsic array methods take `&array` and mutate the receiver header
+	// directly (`a.delete(if ...)`), even when no resolved V method name is recorded.
+	// They must preserve the receiver's lvalue identity like a `mut` receiver.
+	if is_array_type(t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id))))
+		&& method in ['clear', 'delete', 'delete_last', 'delete_many', 'drop', 'ensure_cap', 'free',
+			'insert', 'insert_many', 'pop', 'pop_left', 'prepend', 'prepend_many', 'reverse_in_place',
+			'sort', 'sort_with_compare', 'trim'] {
+		return true
+	}
 	method_name := t.tc.resolved_call_name(call_id) or {
 		t.resolve_receiver_method_name(base_id, method)
 	}
