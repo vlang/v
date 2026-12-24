@@ -15420,7 +15420,19 @@ pub fn run(args []string) {
 				'openbsd' { 'openbsd_bare' }
 				'netbsd' { 'netbsd_bare' }
 				'dragonfly' { 'dragonfly_bare' }
-				'macos', 'darwin' { 'macos_bare' }
+				'macos', 'darwin' {
+					// Portable output keeps the bodies of macos_bare's `$if amd64`
+					// files, whose startup, abort trap and signal entry have no
+					// arm64 version. Native arm64 builds drop them and keep libSystem.
+					if prefs.output_cross_c && prefs.backend == 'c' && prefs.target.arch == 'arm64'
+						&& 'freestanding' in prefs.user_defines
+						&& 'v_bare_libc' !in prefs.user_defines {
+						eprintln('v: portable C output (`-cross`, `-os cross`) does not support -freestanding for a macos arm64 target')
+						eprintln('(its standalone runtime is amd64-only; build without `-cross` to keep libSystem on arm64, or pass `-arch amd64`)')
+						exit(1)
+					}
+					'macos_bare'
+				}
 				'android', 'termux' { 'linux_bare' }
 				'solaris' { 'solaris_bare' }
 				'vinix' { 'linux_bare' }

@@ -279,8 +279,11 @@ computation:
 - The directly written minimum signed integer is rejected; use `~2147483647`
   on a 32-bit target or `~9223372036854775807` on a 64-bit target.
 - For untyped signed literals, base-prefixed values must be at most `2147483647`.
-- Decimal magnitudes from `2147483648` through `4294967295` are rejected
+- Decimal magnitudes from `2147483648` through `4294967295` are ambiguous
   because of compiler-dependent unsigned typing.
+- Contracts and constants reject these literals. In a function body they have
+  an unknown value, and an untyped shift that does not fit 32 bits, as
+  `1 << 40`, is a goal that always fails.
 - On a 64-bit target, literal-only `+`, `-` and `*` require operands and results
   that fit in a signed 32-bit integer.
 - On a 32-bit target, literal-only arithmetic is rejected; bind wide operands to

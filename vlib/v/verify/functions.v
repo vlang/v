@@ -432,6 +432,10 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.inputs = []Input{}
 	g.definitions = []string{}
 	g.next_symbol = 0
+	if g.with_context {
+		g.source_facts.clear()
+		g.conjunctions.clear()
+	}
 	g.range_steps_left = max_range_steps
 	g.loop_passes_left = max_loop_translations
 	g.describes_calls = false
@@ -493,9 +497,13 @@ fn (mut g Generator) check_body(function Function) ! {
 	}
 	for clause_id in function.requires {
 		condition := g.contract_condition(clause_id, mut state, false)!
+		g.record_fact(condition.term, g.a.child_node(g.a.node(clause_id), 0))
 		state.path = g.path_and(state.path, condition.term)
 	}
 	if function.requires.len > 0 { g.precondition_feasibility(node, state.path) }
+	if g.implementation != '' && function.name == g.implementation {
+		g.expected_result = g.evaluate_reference(function, state.path)!
+	}
 	for id in function.body {
 		if int(id) >= 0 && int(id) < g.a.nodes.len && g.a.node(id).kind == .defer_stmt {
 			g.register_defer(g.a.node(id), mut state)!
@@ -576,6 +584,18 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 		path:     after.path
 	}
 	if value.typ != .void { post.bindings['result'] = Binding{ value: g.stored_value(returned) } }
+	if g.functions[g.function_name].result_type.is_float() && 'no_nan' in g.policies[g.function_name] {
+		// Nothing is known about a value that the proof does not model.
+		number := if returned.typ.is_float() {
+			'(not (fp.isNaN ${returned.term}))'
+		} else {
+			'false'
+		}
+		g.obligation(return_node, 'returned value is not NaN', number, post.path)
+	}
+	if g.implementation != '' && g.function_name == g.implementation {
+		g.obligation(return_node, 'result equals `${g.reference}`', '(= ${post.bindings['result'].value.term} ${g.expected_result})', post.path)
+	}
 	g.check_postconditions(return_node, mut post)!
 }
 
@@ -742,6 +762,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if target in state.bindings {
 			return g.failure(node, 'calls through local bindings are unsupported')
 		}
+	} else if callee.kind == .selector && callee.children_count == 2 && callee.value == '$' {
+		if named || worker { return g.failure(node, 'unsupported compile-time method call') }
+		return g.reflected_call(node, callee, mut state)
 	} else if callee.kind == .selector {
 		if int(callee_id) !in g.method_targets
 			&& g.conditional_functions.keys().any(it.ends_with('.${callee.value}')) {
@@ -1438,6 +1461,9 @@ fn (mut g Generator) builtin_panic(call &flat.Node, mut state State) ! {
 	if message.typ !in [.text, .opaque] {
 		return g.failure(call, 'panic requires a string message')
 	}
+	if g.forbids_panic() {
+		g.obligation(call, 'explicit panic is unreachable', 'false', state.path)
+	}
 	state.path = 'false'
 }
 
@@ -1700,6 +1726,36 @@ fn (mut g Generator) unknown_call(node &flat.Node, mut state State) !Value {
 			''
 		}
 	}
+}
+
+// reflected_call translates `x.$method(a)`: it can call any method.
+fn (mut g Generator) reflected_call(node &flat.Node, callee &flat.Node, mut state State) !Value {
+	conditional := g.conditional_functions.keys().any(it.contains('.') && !is_c_type(it))
+	if g.declares_checked_types()
+		|| (conditional && g.a.children_of(node)[1..].any(g.can_change(it))) {
+		return g.failure(node, 'unsupported compile-time method call')
+	}
+	for name, signature in g.signatures {
+		// Only a method can be called this way.
+		if !name.contains('.') || is_c_type(name) { continue }
+		if signature.has_requires || g.takes_checked_type(signature) {
+			return g.failure(node, 'a compile-time method call can have preconditions')
+		}
+	}
+	receiver := g.a.child(callee, 0)
+	root := g.address_root(receiver) or { '' }
+	if root !in state.bindings || g.can_change(receiver) {
+		return g.failure(node, 'a compile-time method call requires a local receiver')
+	}
+	g.forget_value(receiver, mut state)!
+	g.expose_place(callee, receiver, state)!
+	if g.a.node(receiver).kind == .ident {
+		g.share_targets(callee, '', false, [root], true, state)!
+		if state.bindings[root].value.typ == .reference {
+			g.release_reference(g.a.node(receiver), mut state)!
+		}
+	}
+	return g.unknown_call(node, mut state)
 }
 
 // abstract_results is `abstract_call` for a call with several results.

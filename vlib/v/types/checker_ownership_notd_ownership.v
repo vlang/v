@@ -147,6 +147,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
 	return false
 }
 
+// ownership_builtin_returns_fresh_string reports no fresh builtin results without ownership checking.
+pub fn (tc &TypeChecker) ownership_builtin_returns_fresh_string(_ string) bool {
+	return false
+}
+
 // ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false

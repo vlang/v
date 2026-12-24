@@ -69,11 +69,12 @@ struct CseFrame {
 mut:
 	child    int
 	undo_len int
+	memory   int
 }
 
 // common_subexpression_elimination expects dominators computed for the current
 // control flow.
-fn common_subexpression_elimination(mut m ssa.Module) {
+fn common_subexpression_elimination(mut m ssa.Module, reuse_loads bool) {
 	mut available := map[u64]ssa.ValueID{}
 	mut undo := []u64{}
 	for fi in 0 .. m.funcs.len {
@@ -85,7 +86,7 @@ fn common_subexpression_elimination(mut m ssa.Module) {
 		mut stack := [CseFrame{
 			block: m.funcs[fi].blocks[0]
 		}]
-		cse_block(mut m, stack[0].block, mut available, mut undo)
+		stack[0].memory = cse_block(mut m, stack[0].block, reuse_loads, 0, mut available, mut undo)
 		stack[0].undo_len = 0
 		for stack.len > 0 {
 			top := stack.len - 1
@@ -94,9 +95,18 @@ fn common_subexpression_elimination(mut m ssa.Module) {
 				child := int(children[stack[top].child])
 				stack[top].child++
 				mark := undo.len
-				cse_block(mut m, child, mut available, mut undo)
+				// Only the direct, sole predecessor can pass on its loads.
+				// A join may have a write on a path outside this tree edge.
+				preds := m.blocks[child].preds
+				incoming := if preds.len == 1 && preds[0] == stack[top].block {
+					stack[top].memory
+				} else {
+					-1 - child
+				}
+				memory := cse_block(mut m, child, reuse_loads, incoming, mut available, mut undo)
 				stack << CseFrame{
 					block:    child
+					memory:   memory
 					undo_len: mark
 				}
 				continue
@@ -109,17 +119,32 @@ fn common_subexpression_elimination(mut m ssa.Module) {
 	}
 }
 
-fn cse_block(mut m ssa.Module, blk_id int, mut available map[u64]ssa.ValueID, mut undo []u64) {
+fn cse_block(mut m ssa.Module, blk_id int, reuse_loads bool, incoming int, mut available map[u64]ssa.ValueID, mut undo []u64) int {
+	mut memory := incoming
 	for val_id in m.blocks[blk_id].instrs {
 		val := m.values[val_id]
 		if val.kind != .instruction {
 			continue
 		}
 		instr := m.instrs[val.index]
-		if !cse_is_pure(instr.op) {
+		mut key := u64(0)
+		if cse_is_pure(instr.op) {
+			key = cse_key(val.typ, instr)
+		} else if !reuse_loads {
+			continue
+		} else if instr.op == .store || memory_operation_may_write(instr.op)
+			|| instr.atomic_ord != .not_atomic {
+			memory = int(val_id)
+			continue
+		} else if instr.op == .load && instr.operands.len == 1 && val.uses.len > 0
+			&& memory_is_scalar(m, val.typ) {
+			// Forwarding a pointer can make the next field addresses identical
+			// during this walk. Pack the address and memory version losslessly.
+			// Writes use positive instruction IDs and joins use negative block IDs.
+			key = (u64(u32(memory)) << 32) | u64(u32(instr.operands[0]))
+		} else {
 			continue
 		}
-		key := cse_key(val.typ, instr)
 		if existing := available[key] {
 			if cse_same(m, existing, val_id) {
 				m.replace_uses(val_id, existing)
@@ -131,4 +156,5 @@ fn cse_block(mut m ssa.Module, blk_id int, mut available map[u64]ssa.ValueID, mu
 		available[key] = val_id
 		undo << key
 	}
+	return memory
 }
