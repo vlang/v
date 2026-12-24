@@ -30,7 +30,20 @@ fn allocation_growth[D](h fn () D) u64 {
 	return C.hmac_test_allocation_count() - before
 }
 
+// skip_prealloc reports whether to skip: with `-prealloc` an allocation takes memory from the
+// arena without the hook seeing it, so the control fails and a count of 0 proves nothing.
+fn skip_prealloc() bool {
+	$if prealloc {
+		eprintln('skipping: the allocation hook does not see -prealloc arenas')
+		return true
+	}
+	return false
+}
+
 fn test_allocation_counter_observes_a_real_allocation() {
+	if skip_prealloc() {
+		return
+	}
 	before := C.hmac_test_allocation_count()
 	// Own this probe allocation and release it after verifying the hook.
 	allocation := unsafe { malloc(1) }
@@ -39,6 +52,9 @@ fn test_allocation_counter_observes_a_real_allocation() {
 }
 
 fn test_reset_write_and_sum_into_do_not_allocate() {
+	if skip_prealloc() {
+		return
+	}
 	sha1_allocations := allocation_growth(sha1.new)
 	assert sha1_allocations == 0, 'sha1: ${sha1_allocations} allocations'
 	sha256_allocations := allocation_growth(sha256.new)

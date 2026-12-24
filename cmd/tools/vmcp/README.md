@@ -9,6 +9,9 @@ It registers only `v_check` and `v_stdlib_doc` and shortens the startup instruct
 Set the client command to `v` and its arguments to `["mcp", "serve", "--compact"]`.
 Omit `--compact` to restore the full catalog.
 
+Pass `agent: true` to `v_verify` for a structured `report` with unresolved goals.
+Set `only` to an exact function name to verify that function and its proof dependencies.
+Add `equivalent` to compare it with a named scalar reference function.
 Configure the solver for `v_verify` with `Z3_EXE`, `CVC5_EXE` or the server PATH.
 Clients can select `z3` or `cvc5` through `solver_kind`. Exit 1 gives `unproved`.
 Check the `disproved` and `unknown` counts to distinguish the outcomes.
