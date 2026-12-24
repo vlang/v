@@ -204,3 +204,13 @@ fn (mut g Generator) flag_method(node &flat.Node, place_id flat.NodeId, flags Va
 	g.unseen_effect(node, true, mut state)!
 	return Value{ typ: .void }
 }
+
+// position evaluates the index of an element of raw memory. One of a type that is
+// not known here is any integer.
+fn (mut g Generator) position(id flat.NodeId, mut state State) !Value {
+	index := g.expression(id, mut state)!
+	if index.typ == .opaque && !index.pointer && !g.in_contract && g.constant_stack.len == 0 {
+		return g.fresh_scalar(g.source_text(g.a.node(id)), .integer)
+	}
+	return index
+}

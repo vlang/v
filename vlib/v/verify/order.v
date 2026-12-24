@@ -13,24 +13,17 @@ fn (g &Generator) can_change(id flat.NodeId) bool {
 	if g.contains_call(id) { return true }
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind in [.assign, .index_assign, .selector_assign, .postfix, .asm_stmt]
+	if node.kind in [.assign, .index_assign, .selector_assign, .postfix, .asm_stmt, .spawn_expr]
 		|| is_append(node) {
 		return true
 	}
+	// Other threads run while the program waits for a value.
+	if node.kind == .prefix && node.op == .arrow { return true }
 	// An operator overload is a call. The operand types are not known here, so
 	// every operator that some type of the program overloads can be one.
 	if node.kind == .in_expr && g.overloads['=='] { return true }
 	if node.kind == .infix && g.overloads.len > 0 {
-		symbol := match node.op {
-			.plus { '+' }
-			.minus { '-' }
-			.mul { '*' }
-			.div { '/' }
-			.mod { '%' }
-			.eq, .ne { '==' }
-			.lt, .gt, .le, .ge { '<' }
-			else { '' }
-		}
+		symbol := operator_symbol(node.op)
 		if symbol != '' && g.overloads[symbol]
 			&& !g.a.children_of(node).all(g.is_plain_number(it)) {
 			return true
@@ -252,7 +245,49 @@ fn (g &Generator) is_plain_concatenation(id flat.NodeId) bool {
 // settle_operand returns the value of an operand whatever the order in which
 // it and the code behind `effects` run.
 fn (mut g Generator) settle_operand(id flat.NodeId, value Value, goals OperandGoals, effects OrderEffects, state State) !Value {
-	return g.settle_value(id, value, g.checked_operand(id, goals, effects, state), effects, state)!
+	checked := g.checked_operand(id, goals, effects, state)
+		&& !(g.reads_changed(id, effects, state) && g.recheck_operand(id, goals, state))
+	return g.settle_value(id, value, checked, effects, state)!
+}
+
+// recheck_operand repeats the goals of an operand for the values it can read once
+// other operands changed them: each of those can be any value. It reports whether
+// the goals so far and these cover every order. A goal of the code that receives the
+// operand, such as a range of a parameter, is not repeated.
+fn (mut g Generator) recheck_operand(id flat.NodeId, goals OperandGoals, state State) bool {
+	if g.can_change(id) || g.in_contract || g.constant_stack.len > 0 { return false }
+	for goal in g.obligations[goals.before.goals..goals.after.goals] {
+		if goal.safety_path == '' || !g.contains_node(id, goal.safety_node) { return false }
+	}
+	mut after := State{
+		bindings: state.bindings.clone()
+		path:     goals.start.path
+	}
+	for name, _ in g.effects_since(goals.start, state).changed {
+		binding := after.bindings[name]
+		if binding.value.typ !in [.record, .array, .text] && !binding.value.typ.is_scalar()
+			&& !binding.value.typ.is_float() {
+			return false
+		}
+		after.bindings[name] = Binding{
+			...binding
+			value: g.havoc_value(name, binding.value, mut after)
+		}
+	}
+	g.memory_write()
+	count := g.obligations.len
+	g.forgotten_value(id, mut after) or {
+		g.obligations = g.obligations[..count].clone()
+		return false
+	}
+	return true
+}
+
+// contains_node reports whether `goal` is an expression inside another one.
+fn (g &Generator) contains_node(id flat.NodeId, goal voidptr) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return voidptr(node) == goal || g.a.children_of(node).any(g.contains_node(it, goal))
 }
 
 // settle_value is `settle_operand` for a value whose goals the caller knows: `checked`
@@ -333,13 +368,19 @@ fn (g &Generator) check_operand_order(operands []flat.NodeId, marks []OrderMark,
 // check_operand_goals is `check_operand_order` for operands whose values are not
 // used: only an operand with goals of its own must not read what another one
 // changes.
-fn (g &Generator) check_operand_goals(operands []flat.NodeId, marks []OrderMark, state State) ! {
+fn (mut g Generator) check_operand_goals(operands []flat.NodeId, marks []OrderMark, state State) ! {
 	for changer in 0 .. marks.len - 1 {
 		effects := g.order_effects(marks[changer], marks[changer + 1])
 		if effects.changed.len == 0 && !effects.memory { continue }
 		for index, id in operands {
-			if index != changer && (index + 1 >= marks.len
-				|| g.checked_operand(id, OperandGoals{marks[0], marks[index], marks[index + 1]}, effects, state)) {
+			if index == changer { continue }
+			if index + 1 >= marks.len {
+				g.check_order(id, effects, state)!
+				continue
+			}
+			goals := OperandGoals{marks[0], marks[index], marks[index + 1]}
+			if g.checked_operand(id, goals, effects, state) && g.reads_changed(id, effects, state)
+				&& !g.recheck_operand(id, goals, state) {
 				g.check_order(id, effects, state)!
 			}
 		}

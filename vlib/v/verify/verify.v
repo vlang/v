@@ -288,7 +288,12 @@ mut:
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
 	// `__global` declarations by module and name.
-	global_decls    map[string]map[string]flat.NodeId
+	global_decls map[string]map[string]flat.NodeId
+	// Functions whose signature names a type of a file that this build leaves out.
+	hidden_functions map[string]bool
+	flag_enums       map[string]bool
+	// The number of results that a destructured call must have.
+	outputs_wanted  int
 	constant_values map[string]Value
 	constant_leaks  &ConstantLeaks = unsafe { nil }
 	constant_stack  []string
@@ -423,7 +428,9 @@ pub fn generate(file string, source string, word_bits int) !Program {
 // depends on paths, names and the build, so they read as strings of unknown
 // bytes.
 const string_pseudo_variables = ['@FN', '@METHOD', '@MOD', '@STRUCT', '@FILE', '@LINE', '@COLUMN',
-	'@FILE_LINE', '@LOCATION', '@DIR']
+	'@FILE_LINE', '@LOCATION', '@DIR', '@OS', '@CCOMPILER', '@VHASH', '@VCURRENTHASH', '@VEXE',
+	'@VEXEROOT', '@VMODROOT', '@VMODHASH', '@VMOD_FILE', '@BUILD_DATE', '@BUILD_TIME',
+	'@BUILD_TIMESTAMP', '@PLATFORM']
 
 fn is_compile_time_name(lit string) bool {
 	// `@BACKEND` is decided in `$if` conditions; other uses fail translation.
@@ -753,6 +760,10 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 					g.spawn_statement(expr, mut state)!
 					return
 				}
+				if expr.kind == .select_stmt {
+					g.select_statement(expr, mut state)!
+					return
+				}
 				if expr.kind == .lock_expr {
 					g.lock_block(expr, mut state)!
 					return
@@ -896,7 +907,7 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		}
 	}
 	if lhs.kind == .prefix && lhs.op == .mul && lhs.children_count == 1 && node.op == .assign
-		&& !g.can_change(g.a.child(lhs, 0)) && !g.declares_checked_types()
+		&& !g.moves_target(g.a.child(lhs, 0)) && !g.declares_checked_types()
 		&& node.kind == .assign {
 		// `*p = x` writes the target of a reference or any other memory.
 		g.check_local_effect(node)!
@@ -926,7 +937,7 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	} else {
 		Value{}
 	}
-	value := if wide.term != '' {
+	mut value := if wide.term != '' {
 		wide
 	} else {
 		g.assignment_value(node, mut state) or {
@@ -952,8 +963,13 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		if value.typ == .array && value.fixed_length < 0 {
 			g.check_array_source(g.a.child(node, 1), value, node.is_mut || lhs.is_mut, state)!
 		}
+		mut stored := g.stored_value(value)
+		if value.typ == .reference && (node.is_mut || lhs.is_mut)
+			&& g.is_reassigned(g.a.node(g.current_node), lhs.value) {
+			stored = g.pointer_value(value, state) or { stored }
+		}
 		state.bindings[lhs.value] = Binding{
-			value:  g.stored_value(value)
+			value:  stored
 			is_mut: node.is_mut || lhs.is_mut
 		}
 		return
@@ -972,6 +988,11 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	if previous.value.typ in [.array, .text] && g.in_value_branch {
 		return g.failure(node, 'sequence mutations inside value branches are unsupported')
+	}
+	if node.op == .assign && value.typ == .opaque && !value.pointer
+		&& previous.value.typ in [.array, .text] {
+		value = g.adopt_shape(node, value, previous.value.typ, '', previous.value.element_type,
+			previous.value.fixed_length, previous.value.type_name, state)!
 	}
 	if previous.value.typ == .array {
 		if node.op != .assign || value.typ != .array || value.element_type != previous.value.element_type
@@ -1040,6 +1061,7 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		targets << children[0]
 		targets << children[2..]
 		mut outputs := []Value{}
+		g.outputs_wanted = count
 		g.call_with_results(g.a.node(call_id), mut state, true, false, mut outputs)!
 		if outputs.len != count {
 			return g.failure(node, 'multiple assignment has the wrong number of values')
@@ -1050,6 +1072,7 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		targets << children[0]
 		targets << children[2..]
 		mut outputs := []Value{}
+		g.outputs_wanted = count
 		g.destructure_outcome(g.a.node(children[1]), mut state, mut outputs)!
 		if outputs.len != count {
 			return g.failure(node, 'multiple assignment has the wrong number of values')
@@ -1184,6 +1207,9 @@ fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Valu
 		return g.fresh_scalar(g.source_text(node), previous.typ)
 	}
 	mut value := rhs
+	if node.op != .assign && node.children_count == 2 {
+		value = g.adopt_shift(g.a.child(node, 1), infix_operator(node.op), value, previous.typ)
+	}
 	// `x *= n` with a float `x` converts an integer `n` as `x * n` does.
 	converts := previous.typ.is_float() && value.typ.is_integer() && !value.is_literal
 		&& node.op in [.plus_assign, .minus_assign, .mul_assign, .div_assign]
@@ -1193,23 +1219,31 @@ fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Valu
 	}
 	mut result := value
 	if node.op != .assign {
-		op := match node.op {
-			.plus_assign { flat.Op.plus }
-			.minus_assign { flat.Op.minus }
-			.mul_assign { flat.Op.mul }
-			.div_assign { flat.Op.div }
-			.mod_assign { flat.Op.mod }
-			.amp_assign { flat.Op.amp }
-			.pipe_assign { flat.Op.pipe }
-			.xor_assign { flat.Op.xor }
-			.left_shift_assign { flat.Op.left_shift }
-			.right_shift_assign { flat.Op.right_shift }
-			.right_shift_unsigned_assign { flat.Op.right_shift_unsigned }
-			else { return g.failure(node, 'unsupported assignment operator `${node.op}`') }
+		op := infix_operator(node.op)
+		if op == .none {
+			return g.failure(node, 'unsupported assignment operator `${node.op}`')
 		}
 		result = g.binary(node, op, previous, value, mut state)!
 	}
 	return g.stored_value(Value{ ...result, typ: previous.typ })
+}
+
+// infix_operator returns the operator that a compound assignment applies.
+fn infix_operator(op flat.Op) flat.Op {
+	return match op {
+		.plus_assign { flat.Op.plus }
+		.minus_assign { flat.Op.minus }
+		.mul_assign { flat.Op.mul }
+		.div_assign { flat.Op.div }
+		.mod_assign { flat.Op.mod }
+		.amp_assign { flat.Op.amp }
+		.pipe_assign { flat.Op.pipe }
+		.xor_assign { flat.Op.xor }
+		.left_shift_assign { flat.Op.left_shift }
+		.right_shift_assign { flat.Op.right_shift }
+		.right_shift_unsigned_assign { flat.Op.right_shift_unsigned }
+		else { flat.Op.none }
+	}
 }
 
 fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
@@ -1363,6 +1397,7 @@ fn (mut g Generator) obligation(node &flat.Node, description string, condition s
 
 fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut state State) ! {
 	mut outputs := []Value{}
+	g.outputs_wanted = count
 	g.call_with_results(g.a.child_node(node, 1), mut state, true, false, mut outputs)!
 	if outputs.len != count {
 		return g.failure(node, 'named return destructuring has the wrong number of bindings')

@@ -346,7 +346,21 @@ fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, m
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
 	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
-	if last.kind == .return_stmt || g.ends_program(last, state) {
+	if last.kind == .block && last.value == 'unsafe' && last.children_count > 0 {
+		if g.is_nil(children.last()) {
+			return Value{
+				typ:     .opaque
+				pointer: true
+			}
+		}
+		outer_names := state.bindings.keys()
+		value := g.value_statements(last, g.a.children_of(last), mut state)!
+		for name in state.bindings.keys() {
+			if name !in outer_names { state.bindings.delete(name) }
+		}
+		return value
+	}
+	if last.kind in [.return_stmt, .break_stmt, .continue_stmt] || g.ends_program(last, state) {
 		g.statement(children.last(), mut state)!
 		return Value{
 			typ: .void

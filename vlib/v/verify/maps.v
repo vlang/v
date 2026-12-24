@@ -318,7 +318,9 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 	}
 	mut matched := 'false'
 	for id in g.a.children_of(literal) {
-		if g.can_change(id) && !g.is_c_flags(id, state) {
+		// Strings are only joined by `+`, which nothing overloads for them.
+		joins := needle.typ == .text && !g.moves_target(id)
+		if g.can_change(id) && !joins && !g.is_c_flags(id, state) {
 			return g.failure(node, 'membership in an array literal with calls is unsupported')
 		}
 		mut element_state := State{

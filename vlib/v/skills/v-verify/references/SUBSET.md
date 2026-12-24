@@ -118,6 +118,29 @@ pub fn check_typed_range(n u32, mut items []Item) {
 }
 ```
 
+`break` and `continue` can end a branch that gives a value, and `match true`
+checks its conditions in order:
+
+```v shared
+module properties
+
+pub fn check_branches(limit int) {
+	mut last := 0
+	for i in 0 .. 4 {
+		value := if i != 1 { i } else { continue }
+		last = value
+		assert i != 1
+	}
+	assert last == 3
+	kind := match true {
+		limit < 0 { -1 }
+		limit == 0 { 0 }
+		else { 1 }
+	}
+	assert kind != 1 || limit > 0
+}
+```
+
 ## Unmodeled values and `mut` parameters
 
 A parameter, field, result or array element of a type outside the subset is

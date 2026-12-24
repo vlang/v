@@ -165,7 +165,7 @@ fn caller() u32 { assert true; return value(1) }
 		SourceFile{
 			file:        'pkg/value.c.v'
 			source:      'module pkg
-fn value(y u32) u32 { return y }
+fn value(x u64) u64 { return x }
 '
 			module_name: 'pkg'
 		},

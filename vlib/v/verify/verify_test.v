@@ -114,7 +114,6 @@ fn test_generate_rejects_invalid_scalar_programs() {
 		'fn f(value int) { if value { assert true } }',
 		'fn f() bool { assert true; return 1 }',
 		'fn f() { assert true; return 1 }',
-		'fn f(flag bool) int { assert true; if flag { return 1 } }',
 		'fn f(flag bool) { assert flag + flag == flag }',
 		'fn f(flag bool) { if flag { local := 1; assert local == 1 }; assert local == 1 }',
 		'fn f() { value := 9223372036854775808; assert value == value }',

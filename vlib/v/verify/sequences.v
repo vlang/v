@@ -163,6 +163,7 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	}
 	if value.typ == .reference {
 		target := g.dereference(node, value, state)!
+		if target.typ == .opaque { return g.opaque_selector(node, target, mut state) }
 		if target.typ != .record { return g.failure(node, 'expected a struct reference') }
 		return g.field_value(node, target)
 	}
@@ -185,6 +186,10 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 			return g.fresh_scalar(g.source_text(node), .integer)
 		}
 		if node.value == 'flags' { return Value{ typ: .opaque, type_name: array_flags_type } }
+	}
+	if node.value == 'is_lit' && value.typ == .text && !g.in_contract && g.constant_stack.len == 0 {
+		// Whether a string is a literal or was freed is not modeled.
+		return g.fresh_scalar(g.source_text(node), .integer)
 	}
 	if node.value != 'len' || value.typ !in [.array, .text, .dictionary] {
 		return g.failure(node, 'expected a struct field or array or string length')
@@ -221,7 +226,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		if !target.value.typ.is_integer() || target.value.enum_name != '' {
 			return g.failure(node, 'indexing a reference requires an integer target')
 		}
-		index := g.expression(g.a.child(node, 1), mut state)!
+		index := g.position(g.a.child(node, 1), mut state)!
 		if !index.typ.is_integer() {
 			return g.failure(node, 'an element index must be an integer')
 		}
@@ -230,7 +235,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	if value.typ == .opaque && value.pointee != '' {
 		// `p[i]` reads unmodeled memory in `unsafe` code: any value of the
 		// pointee type. V does not check the index.
-		index := g.expression(g.a.child(node, 1), mut state)!
+		index := g.position(g.a.child(node, 1), mut state)!
 		if !index.typ.is_integer() {
 			return g.failure(node, 'an element index must be an integer')
 		}
@@ -452,8 +457,7 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 	}
 	key := int(id).str()
 	if value := g.constant_values[key] {
-		g.check_initialized(node, name, id, scope)!
-		return g.current_constant(name, value)
+		return g.initialized_value(node, name, g.current_constant(name, value), id, scope)
 	}
 	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
 	if g.validating_defer && g.constant_stack.len == 0 {
@@ -503,8 +507,7 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 		return g.failure(initializer, 'promoted narrow constant initializers require an explicit cast')
 	}
 	g.constant_values[key] = value
-	g.check_initialized(node, name, id, scope)!
-	return g.current_constant(name, value)
+	return g.initialized_value(node, name, g.current_constant(name, value), id, scope)
 }
 
 fn (g &Generator) builtin_bound(node &flat.Node, name string) !Value {

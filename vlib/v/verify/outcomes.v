@@ -402,20 +402,29 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 		// The fallback must itself be an unmodeled value, such as a forwarded one.
 		count := int(handler.children_count)
 		inner := g.a.child_node(handler, count - 1)
-		if inner.kind != .expr_stmt || inner.children_count != 1 {
+		last_id := if inner.kind == .block && inner.value == 'unsafe' {
+			g.a.child(handler, count - 1)
+		} else if inner.kind == .expr_stmt && inner.children_count == 1 {
+			g.a.child(inner, 0)
+		} else {
+			flat.empty_node
+		}
+		if last_id == flat.empty_node {
 			return g.failure(handler, 'expected an unmodeled fallback value')
 		}
 		if g.a.children_of(handler).any(g.a.node(it).kind == .defer_stmt) {
 			return g.failure(handler, 'a defer in a value branch is unsupported')
 		}
 		g.statements(g.a.children_of(handler)[..count - 1], mut failed)!
-		g.forget_value(g.a.child(inner, 0), mut failed)!
+		g.forget_value(last_id, mut failed)!
 		restore_err(mut failed, had_err, outer_err)
 		g.merge_states(node, value.present, success, failed, mut state)!
 		return payload
 	}
 	fallback := g.value_branch(g.a.child(node, 1), mut failed)!
-	other := g.convert_value(node, fallback, payload.typ, '')!
+	shaped := g.adopt_shape(node, fallback, payload.typ, payload.record_name, payload.element_type,
+		payload.fixed_length, payload.type_name, failed)!
+	other := g.convert_value(node, shaped, payload.typ, '')!
 	restore_err(mut failed, had_err, outer_err)
 	g.merge_states(node, value.present, success, failed, mut state)!
 	if payload.typ in [.text, .array] {

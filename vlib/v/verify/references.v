@@ -118,3 +118,58 @@ fn (mut g Generator) reference_argument(parameter Parameter, id flat.NodeId, mut
 	}
 	return bind_reference(parameter, value, mut bindings), ref.target
 }
+
+// is_reassigned reports whether some statement assigns another value to a local.
+fn (g &Generator) is_reassigned(node &flat.Node, name string) bool {
+	children := g.a.children_of(node)
+	if node.kind == .postfix && children.len == 1 && g.a.node(children[0]).kind == .ident
+		&& g.a.node(children[0]).value == name {
+		return true
+	}
+	if node.kind == .assign {
+		// Several targets are listed in pairs with the values, or after a call.
+		for index, id in children {
+			if index % 2 == 1 && node.value == '' { continue }
+			if int(id) >= 0 && g.a.node(id).kind == .ident && g.a.node(id).value == name {
+				return true
+			}
+		}
+	}
+	return children.any(int(it) >= 0 && g.is_reassigned(g.a.node(it), name))
+}
+
+// pointer_value turns a reference to a local struct or parameter into a pointer to
+// unmodeled memory, for a variable that can point to other objects later. Unseen code
+// can write the object from here on, as every write through the pointer does.
+fn (mut g Generator) pointer_value(value Value, state State) ?Value {
+	target := state.bindings[value.target] or { return none }
+	if target.value.typ.is_integer() || target.value.typ.is_float() {
+		g.escape_value(value, state)
+		return Value{
+			typ:       .opaque
+			pointer:   true
+			type_name: target.value.typ.name()
+			pointee:   target.value.typ.name()
+		}
+	}
+	if target.value.typ != .record || target.value.interface_name != ''
+		|| g.has_invariant(target.value.record_name) {
+		return none
+	}
+	g.escape_value(value, state)
+	return Value{
+		typ:       .opaque
+		pointer:   true
+		type_name: '&${target.value.record_name}'
+	}
+}
+
+// moves_target reports whether evaluating a pointer can change something. Pointer
+// arithmetic, as `p + i`, has no overload.
+fn (g &Generator) moves_target(id flat.NodeId) bool {
+	node := g.a.node(g.unwrap_value(id))
+	if node.kind == .infix && node.op in [.plus, .minus] {
+		return g.a.children_of(node).any(g.moves_target(it))
+	}
+	return g.can_change(g.unwrap_value(id))
+}
