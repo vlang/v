@@ -11159,6 +11159,23 @@ fn (mut g FlatGen) gen_translated_numeric_compound_value(lhs_text string, lhs_id
 
 fn (mut g FlatGen) gen_checked_integer_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type types.Type, rhs_type types.Type, op flat.Op) bool {
 	value_type := g.assign_rhs_expected_type(lhs_id, lhs_type)
+	if g.fn_overflow_saturating() {
+		sat_helper := g.integer_overflow_sat_helper(value_type, op) or { return false }
+		sat_c_type := g.value_c_type(value_type)
+		if sat_c_type.len == 0 {
+			return false
+		}
+		sat_address := g.tmp_name()
+		g.write('{ ${sat_c_type}* ${sat_address} = &(')
+		if g.assign_lhs_needs_deref(lhs_id, lhs_type, rhs_type, op) {
+			g.write('*')
+		}
+		gen_expr_lvalue(mut g, lhs_id)
+		g.write('); *${sat_address} = ${sat_helper}(*${sat_address}, ')
+		g.gen_expr_with_expected_type(rhs_id, value_type)
+		g.writeln('); }')
+		return true
+	}
 	helper := g.integer_overflow_helper(value_type, op) or { return false }
 	c_type := g.value_c_type(value_type)
 	if c_type.len == 0 {
@@ -11194,7 +11211,11 @@ fn (mut g FlatGen) compound_division_operands(lhs_id flat.NodeId, rhs_id flat.No
 	}
 	// Preserve the divisor's width until the quotient or remainder is stored.
 	// Checked arithmetic uses the destination type's overflow helper.
-	operand_type := if g.overflow_checks_active() { value_type } else { rhs_type }
+	operand_type := if g.overflow_checks_active() || g.fn_overflow_saturating() {
+		value_type
+	} else {
+		rhs_type
+	}
 	divisor := g.checked_int_kind(operand_type) or { return none }
 	bounds := g.checked_integer_bounds(value_type) or { return none }
 	return operand_type, if divisor.unsigned { '' } else { bounds.min_value }
