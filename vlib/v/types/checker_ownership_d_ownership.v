@@ -260,6 +260,7 @@ mut:
 	temporary_summaries              map[int]OwnershipTemporarySummary
 	temporary_generic_results        map[u64]bool
 	temporaries_ready                bool
+	buffer_proof                     bool // see OwnershipParameterProof.buffer_borrowed
 	fresh_error_decls                map[int]bool
 	fresh_errors_ready               bool
 	drop_frees_own_fields            map[u32]bool
