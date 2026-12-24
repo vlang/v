@@ -30,6 +30,31 @@ fn (mut g Generator) spawn_worker(node &flat.Node, mut state State) !Value {
 	return Value{ typ: .worker, term: payload.term, element_type: payload.typ, joined: 'false', completion: worker.path }
 }
 
+// spawn_statement translates `spawn f(mut x, y)` without a handle. The thread is
+// unseen code that keeps every argument.
+fn (mut g Generator) spawn_statement(node &flat.Node, mut state State) ! {
+	g.check_local_effect(node)!
+	call := if node.children_count == 1 { g.a.child_node(node, 0) } else { node }
+	if call.kind != .call || call.children_count == 0 {
+		return g.failure(node, 'expected a direct worker call')
+	}
+	callee := g.a.child_node(call, 0)
+	if callee.kind != .ident || callee.children_count != 0 || callee.value in state.bindings {
+		return g.failure(node, 'expected a spawned function')
+	}
+	signature := g.signatures[callee.value] or { return g.failure(node, 'unknown worker') }
+	if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
+		|| g.conditional_functions[callee.value] {
+		return g.failure(node, 'a spawned function with preconditions, range or invariant parameters is unsupported')
+	}
+	arguments := g.a.children_of(call)[1..]
+	if arguments.len > 1 && arguments.any(g.can_change(it)) {
+		return g.failure(node, 'use explicit locals for spawn arguments with branches or effects')
+	}
+	for argument in arguments { g.hand_over(argument, mut state)! }
+	g.unseen_effect(node, true, mut state)!
+}
+
 fn (mut g Generator) wait_worker(callee &flat.Node, mut state State) !Value {
 	owner := g.a.child_node(callee, 0)
 	worker := g.handle(owner, .worker, state)!

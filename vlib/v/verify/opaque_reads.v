@@ -215,26 +215,42 @@ fn (mut g Generator) opaque_index(node &flat.Node, owner Value, mut state State)
 			present: ''
 		}
 	}
-	if kind != 'array' { return g.failure(node, 'indexing requires an array or string') }
-	text := container_text(owner.type_name)
-	count := text[1..].all_before(']')
-	length := if count == '' {
-		g.unknown_length(node, owner, state)
-	} else {
-		if !count.bytes().all(it.is_digit()) || count.len > 9 {
-			return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
+	if kind != 'array' {
+		if g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'indexing requires an array or string')
 		}
-		'(_ bv${count} ${g.word_bits})'
+		// A map or an array of a type that is not known here. A missing key of a map
+		// runs the defaults of a struct value; an array has bounds.
+		index := g.forgotten_value(g.a.child(node, 1), mut state)!
+		if index.typ.is_integer() || index.typ == .opaque {
+			fits := g.fresh_scalar('${g.source_text(node)} exists', .boolean)
+			g.safety(node, 'element index is in bounds', fits.term, mut state)
+			state.path = g.path_and(state.path, fits.term)
+		}
+		g.unseen_effect(node, false, mut state)!
+		return Value{ typ: .opaque }
 	}
+	count := container_text(owner.type_name)[1..].all_before(']')
+	length := g.unmodeled_length(node, owner, state)!
 	g.checked_index(node, Value{ ...owner, length: length }, mut state)!
 	return g.unknown_value(node, element_type_name(owner.type_name.replace_once('[${count}]', '[]')))
+}
+
+// unmodeled_length gives the length of the unmodeled array that `node` indexes.
+fn (mut g Generator) unmodeled_length(node &flat.Node, owner Value, state State) !string {
+	count := container_text(owner.type_name)[1..].all_before(']')
+	if count == '' { return g.unknown_length(node, owner, state) }
+	if !count.bytes().all(it.is_digit()) || count.len > 9 {
+		return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
+	}
+	return '(_ bv${count} ${g.word_bits})'
 }
 
 // unknown_length gives the length of an unmodeled array: one value for every read
 // of the same expression while no code can change it.
 fn (mut g Generator) unknown_length(node &flat.Node, owner Value, state State) string {
 	array := g.a.child(node, 0)
-	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(g.a.node(array))}.len'
+	key := '${g.read_key(owner, g.a.node(array))}.len'
 	if cached := g.snapshots[key] { return cached.term }
 	half := g.fresh_scalar('${g.source_text(g.a.node(array))}.len', .integer)
 	length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer)
@@ -243,6 +259,19 @@ fn (mut g Generator) unknown_length(node &flat.Node, owner Value, state State) s
 		g.snapshots[key] = length
 	}
 	return length.term
+}
+
+// read_key names a read of unmodeled memory. The same spelling reads the same
+// value until the next write, within one function and one element `it`.
+fn (g &Generator) read_key(owner Value, node &flat.Node) string {
+	it_scope := if g.it_scope != '' && g.names_element(node) { g.it_scope } else { '' }
+	return '${g.memory_epoch}|${g.read_scope}|${it_scope}|${owner.type_name}|${g.source_text(node)}'
+}
+
+fn (g &Generator) names_element(node &flat.Node) bool {
+	if node.kind == .ident && node.value == 'it' { return true }
+	return g.a.children_of(node).any(int(it) >= 0 && int(it) < g.a.nodes.len
+		&& g.names_element(g.a.node(it)))
 }
 
 // unknown_value gives any value of a named type.
@@ -269,7 +298,7 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 			}
 		}
 		// One length per path and memory epoch, like a snapshot.
-		key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
+		key := g.read_key(owner, node)
 		if cached := g.snapshots[key] { return cached }
 		half := g.fresh_scalar(g.source_text(node), .integer)
 		length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer)
@@ -300,7 +329,7 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 			pointee:   field.pointee
 		}
 	}
-	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
+	key := g.read_key(owner, node)
 	if cached := g.snapshots[key] { return cached }
 	value := Value{
 		...g.fresh_scalar(g.source_text(node), field.typ)
@@ -640,7 +669,7 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	} else {
 		Scalar.opaque
 	}
-	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
+	key := g.read_key(owner, node)
 	if cached := g.snapshots[key] { return cached }
 	root := g.cache_root(id) or { return none }
 	g.snapshot_root(root, state)
@@ -864,7 +893,23 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	if container_text(type_name) == 'string' && 'string' in g.struct_nodes {
 		return g.string_header(node, mut state)
 	}
-	if is_c_type(node.value_text()) {
+	resolved := g.resolved_type_text(g.modules[file], node.value_text())
+	if node.value_text() in g.current_generics || node.value_text().starts_with('chan ') {
+		// `T{}` runs the defaults of any struct, which can have an invariant.
+		is_channel := node.value_text().starts_with('chan ')
+		if g.in_contract || g.constant_stack.len > 0 || node.children_count > 1
+			|| (is_channel && node.children_count == 1
+				&& g.a.child_node(g.a.child_node(node, 0), 0).kind != .int_literal)
+			|| (!is_channel && (node.children_count > 0 || g.declares_checked_types())) {
+			return g.failure(node, 'unsupported struct literal')
+		}
+		if !is_channel { g.unseen_effect(node, true, mut state)! }
+		return Value{
+			typ:       .opaque
+			type_name: type_name
+		}
+	}
+	if is_c_type(node.value_text()) || is_c_type(resolved) {
 		// A struct that C declares: the literal sets fields and zeroes the rest.
 		for id in g.a.children_of(node) {
 			init := g.a.node(id)
@@ -875,7 +920,7 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 		}
 		return Value{
 			typ:       .opaque
-			type_name: node.value_text()
+			type_name: resolved
 		}
 	}
 	decl_id := g.struct_nodes[type_name.all_before('[')] or {

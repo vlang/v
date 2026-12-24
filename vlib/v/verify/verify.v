@@ -220,9 +220,26 @@ mut:
 	err_scopes []ErrScope
 	// Fallible callees whose body could not be expanded at some call.
 	unexpandable map[string]bool
+	// shares_targets caches `can_share_target` for every function.
+	shares_targets map[string]bool
+	// read_scope separates the names of a callee, or `it`, from the same names
+	// of the code around it in the keys of `snapshots`.
+	read_scope string
+	it_scope   string
 	// Set once a call result can share memory with a local that the function
 	// can write directly. Such a write then refreshes shared results.
 	shares_locals bool
+	// aliases_memory reports that a local array or a parameter can name memory
+	// that other values name too, so every direct write acts like unseen code.
+	aliases_memory bool
+	// outcome_call is the callee of a call whose failure is handled, as in `f()!`.
+	outcome_call int = -1
+	// mut_place_id is the argument `mut a[i]` or `mut b[n..]` being evaluated.
+	mut_place_id int = -1
+	// refreshes_memory is set while such a write refreshes the values.
+	refreshes_memory bool
+	// writes_scalar is set while the write is one of an array element.
+	writes_scalar bool
 	// Set for the outermost `or` of a statement, whose payload is not used.
 	discards_payload bool
 	// Counts the unseen effects, which can change memory outside the model.
@@ -259,18 +276,20 @@ mut:
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
 	// `__global` declarations by module and name.
-	global_decls      map[string]map[string]flat.NodeId
-	constant_values   map[string]Value
-	constant_leaks    &ConstantLeaks = unsafe { nil }
-	constant_stack    []string
-	function_name     string
-	return_mode       string
-	return_type       Scalar
-	return_element    Scalar
-	return_fixed      int = -1
-	return_bindings   []ReturnBinding
-	return_record     string
-	inline_exit       InlineExit
+	global_decls    map[string]map[string]flat.NodeId
+	constant_values map[string]Value
+	constant_leaks  &ConstantLeaks = unsafe { nil }
+	constant_stack  []string
+	function_name   string
+	return_mode     string
+	return_type     Scalar
+	return_element  Scalar
+	return_fixed    int = -1
+	return_bindings []ReturnBinding
+	return_record   string
+	inline_exit     InlineExit
+	// in_literal is set while the body of a function literal is checked.
+	in_literal        bool
 	inline_steps_left int
 	inputs            []Input
 	definitions       []string
@@ -542,9 +561,31 @@ fn (mut g Generator) define(term string, typ Scalar) Value {
 }
 
 fn (mut g Generator) statements(ids []flat.NodeId, mut state State) ! {
-	for id in ids {
-		g.statement(id, mut state)!
+	count := g.deferred.len
+	for index, id in ids {
+		if int(id) >= 0 && int(id) < g.a.nodes.len && g.a.node(id).kind == .defer_stmt {
+			g.nested_defer(g.a.node(id), ids[index + 1..], mut state) or {
+				g.deferred = g.deferred[..count].clone()
+				return err
+			}
+			continue
+		}
+		g.statement(id, mut state) or {
+			g.deferred = g.deferred[..count].clone()
+			return err
+		}
 	}
+	if g.deferred.len == count { return }
+	// The end of a block runs its defers; a `return` inside it ran them all.
+	if state.path != 'false' {
+		after := g.run_defers_from(count, state) or {
+			g.deferred = g.deferred[..count].clone()
+			return err
+		}
+		state.bindings = after.bindings.clone()
+		state.path = after.path
+	}
+	g.deferred = g.deferred[..count].clone()
 }
 
 fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
@@ -696,6 +737,10 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 					g.append_element(expr, mut state)!
 					return
 				}
+				if expr.kind == .spawn_expr {
+					g.spawn_statement(expr, mut state)!
+					return
+				}
 				if expr.kind == .lock_expr {
 					g.lock_block(expr, mut state)!
 					return
@@ -834,6 +879,19 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			}
 		}
 	}
+	if lhs.kind == .prefix && lhs.op == .mul && lhs.children_count == 1 && node.op == .assign
+		&& !g.can_change(g.a.child(lhs, 0)) && !g.declares_checked_types()
+		&& node.kind == .assign {
+		// `*p = x` writes the target of a reference or any other memory.
+		g.check_local_effect(node)!
+		pointer := g.forgotten_value(g.a.child(lhs, 0), mut state)!
+		if pointer.typ != .reference && !(pointer.typ == .opaque && pointer.pointer) {
+			return g.failure(lhs, 'assignment requires a local variable')
+		}
+		g.forget_value(g.a.child(node, 1), mut state)!
+		g.unseen_effect(node, true, mut state)!
+		return
+	}
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}
@@ -876,7 +934,7 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			return g.failure(node, 'map aliases are unsupported')
 		}
 		if value.typ == .array && value.fixed_length < 0 {
-			g.check_array_source(g.a.child(node, 1), node.is_mut || lhs.is_mut, state)!
+			g.check_array_source(g.a.child(node, 1), value, node.is_mut || lhs.is_mut, state)!
 		}
 		state.bindings[lhs.value] = Binding{
 			value:  g.stored_value(value)
@@ -904,20 +962,43 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			|| value.fixed_length != previous.value.fixed_length {
 			return g.failure(node, 'array assignment requires matching element types and shape')
 		}
-		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), true, state)! }
+		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), value, true, state)! }
 		bounds := previous.value.element_bounds
 		g.check_range_elements(node, bounds, value, 'assigned', bounds, mut state)
 		state.bindings[lhs.value] = Binding{ value: Value{ ...value, element_bounds: bounds }, is_mut: true }
 		return
 	}
 	if previous.value.typ == .record {
+		if node.op == .assign && value.typ == .opaque && !value.pointer
+			&& previous.value.interface_name == ''
+			&& previous.value.record_name !in g.interfaces
+			&& !g.record_holds_invariant(previous.value.record_name, 0) {
+			// V accepted the value, so it is some struct of this type.
+			state.bindings[lhs.value] = Binding{
+				value:  g.symbolic_record(previous.value.record_name, lhs.value)
+				is_mut: true
+			}
+			return
+		}
 		if node.op != .assign || value.record_name != previous.value.record_name {
 			return g.failure(node, 'expected assignment of the same struct type')
 		}
 		state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
 		return
 	}
+	if previous.value.typ == .opaque && node.op == .assign && value.typ != .opaque
+		&& previous.value.fn_type == '' && value.typ !in [.dictionary, .channel, .worker]
+		&& value.interface_name == '' {
+		// The value, which can point to a local, is no longer modeled.
+		g.escape_value(value, state)
+		return
+	}
 	mut old := previous.value
+	if old.typ == .opaque && node.op in [.plus_assign, .minus_assign] && old.pointer
+		&& (value.typ.is_integer() || (value.typ == .opaque && !value.pointer)) {
+		// `p += n` points to other unmodeled memory.
+		return
+	}
 	if active {
 		// `x += f(mut x)` can read `x` on either side of the call.
 		old = g.settle_operand(g.a.child(node, 0), old, g.effects_since(mark, state), state)!
@@ -937,12 +1018,13 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 	mut targets := []flat.NodeId{}
 	mut values := []Value{}
 	start := g.order_mark(children.any(g.can_change(it)), state)
-	if children.len == count + 1 && g.a.node(children[1]).kind == .call {
+	call_id := if children.len == count + 1 { g.unwrap_value(children[1]) } else { flat.empty_node }
+	if children.len == count + 1 && g.a.node(call_id).kind == .call {
 		// `a, b = f()` of a call with several results.
 		targets << children[0]
 		targets << children[2..]
 		mut outputs := []Value{}
-		g.call_with_results(g.a.node(children[1]), mut state, true, false, mut outputs)!
+		g.call_with_results(g.a.node(call_id), mut state, true, false, mut outputs)!
 		if outputs.len != count {
 			return g.failure(node, 'multiple assignment has the wrong number of values')
 		}
@@ -984,17 +1066,28 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		// A later value can run a call that writes the bytes of this one.
 		value := g.reread_buffers(values[i], start, state)
 		if lhs.kind != .ident || lhs.children_count != 0 {
-			return g.failure(lhs, 'multiple assignment requires local variables')
+			if node.kind == .decl_assign || lhs.kind !in [.index, .selector] {
+				return g.failure(lhs, 'multiple assignment requires local variables')
+			}
+			for other in targets {
+				target := g.a.node(other)
+				if target.kind == .ident && g.mentions_ident(target_id, target.value) {
+					return g.failure(lhs, 'a target of a multiple assignment depends on another one')
+				}
+			}
+			g.store_place(lhs, target_id, value, mut state)!
+			continue
 		}
 		if lhs.value == '_' { continue }
 		if seen[lhs.value] {
 			return g.failure(lhs, 'a variable can be assigned once per multiple assignment')
 		}
 		seen[lhs.value] = true
-		if value.typ in [.array, .dictionary, .channel, .worker, .reference, .void]
+		if value.typ in [.dictionary, .channel, .worker, .reference, .void]
 			|| value.interface_name != '' || value.record_name in g.interfaces {
 			return g.failure(lhs, 'multiple assignment of this value type is unsupported')
 		}
+		if value.typ == .array && value.fixed_length < 0 { g.alias_array(lhs, value, state)! }
 		if node.kind == .decl_assign {
 			if lhs.value in state.bindings {
 				return g.failure(lhs, 'variable `${lhs.value}` is already declared')
@@ -1010,6 +1103,17 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		}
 		if !previous.is_mut {
 			return g.failure(lhs, 'cannot assign to immutable variable `${lhs.value}`')
+		}
+		if previous.value.typ == .array && value.typ == .array
+			&& previous.value.element_type == value.element_type
+			&& previous.value.fixed_length == value.fixed_length
+			&& previous.value.element_bounds == '' && !g.in_value_branch {
+			state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+			continue
+		}
+		if previous.value.typ == .opaque && previous.value.fn_type == '' && value.typ != .opaque {
+			g.escape_value(value, state)
+			continue
 		}
 		if previous.value.typ in [.array, .dictionary, .channel, .worker, .reference]
 			|| previous.value.interface_name != '' || previous.value.record_name in g.interfaces {
@@ -1036,6 +1140,26 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 			is_mut: true
 		}
 	}
+}
+
+// store_place stores one value of `a[i], a[j] = a[j], a[i]` in memory that is no
+// local: the index is checked, and everything the function can reach through
+// the same memory gets unknown values.
+fn (mut g Generator) store_place(lhs &flat.Node, id flat.NodeId, value Value, mut state State) ! {
+	if value.typ in [.dictionary, .channel, .worker, .void] || g.can_change(id)
+		|| g.declares_checked_types() || g.in_value_branch {
+		return g.failure(lhs, 'multiple assignment requires local variables')
+	}
+	// V stores to a map without looking the key up.
+	owner := g.opaque_operand(g.a.child(lhs, 0), state) or { Value{} }
+	if lhs.kind == .index && container_kind(owner.type_name) == 'map' {
+		g.forget_value(g.a.child(lhs, 1), mut state)!
+	} else {
+		g.forget_value(id, mut state)!
+	}
+	g.escape_value(value, state)
+	g.expose_place(lhs, id, state)!
+	g.unseen_effect(lhs, true, mut state)!
 }
 
 fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Value, mut state State) !Value {
@@ -1083,14 +1207,15 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 	if guard.kind == .decl_assign && guard.children_count == 2 && guard.value == '' {
 		lhs := g.a.child_node(guard, 0)
 		name = lhs.value
-		if lhs.kind != .ident || name in state.bindings || name in ['_', ''] || lhs.is_mut || guard.is_mut {
-			return g.failure(guard, 'expected one fresh immutable guard binding')
+		if lhs.kind != .ident || name in state.bindings || name == '' {
+			return g.failure(guard, 'expected one fresh guard binding')
 		}
 		outcome := g.outcome(g.a.child(guard, 1), mut state)!
+		g.check_guard_payload(guard, lhs, outcome, state)!
 		condition = Value{ typ: .boolean, term: outcome.present }
 		payload = Value{ ...outcome, present: '' }
 	} else {
-		condition = g.expression(g.a.child(node, 0), mut state)!
+		condition = g.known_condition(node, g.expression(g.a.child(node, 0), mut state)!)
 	}
 	if condition.typ != .boolean {
 		return g.failure(node, 'if condition must have type bool')
@@ -1099,7 +1224,10 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, condition.term)
 	}
-	if name != '' { yes.bindings[name] = Binding{ value: payload } }
+	if name !in ['', '_'] {
+		lhs := g.a.child_node(guard, 0)
+		yes.bindings[name] = Binding{ value: payload, is_mut: guard.is_mut || lhs.is_mut }
+	}
 	g.statement(g.a.child(node, 1), mut yes)!
 	mut no := State{
 		bindings: state.bindings.clone()
@@ -1230,7 +1358,7 @@ fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut stat
 		// A dynamic array result can share its buffer with another result or
 		// a constant, like any call result that becomes mutable.
 		if (node.is_mut || lhs.is_mut) && value.typ == .array && value.fixed_length < 0 {
-			return g.failure(lhs, 'mutable array aliases are unsupported, use .clone()')
+			g.alias_array(lhs, value, state)!
 		}
 		state.bindings[lhs.value] = Binding{
 			value:  value

@@ -3,22 +3,56 @@ module verify
 import v.flat
 
 // Dynamic array assignment can share storage. Only a fresh literal or clone
-// may become mutable, and no local may keep an alias to a mutable array.
-fn (g &Generator) check_array_source(id flat.NodeId, mutable bool, state State) ! {
+// has a buffer of its own; another array that becomes mutable, or an alias of a
+// mutable one, makes every later write change all arrays.
+fn (mut g Generator) check_array_source(id flat.NodeId, value Value, mutable bool, state State) ! {
 	inner := g.unwrap_value(id)
 	if inner != id {
-		g.check_array_source(inner, mutable, state)!
+		g.check_array_source(inner, value, mutable, state)!
 		return
 	}
 	node := g.a.node(id)
-	g.check_forwarded_arrays(id, state)!
 	if node.kind in [.array_literal, .array_init] { return }
 	if node.kind == .call && node.children_count == 1 {
 		callee := g.a.child_node(node, 0)
 		if callee.kind == .selector && callee.value == 'clone' { return }
 	}
-	if mutable || (node.kind == .ident && state.bindings[node.value].is_mut) {
-		return g.failure(node, 'mutable array aliases are unsupported, use .clone()')
+	forwarded := node.kind in [.block, .comptime_if, .if_expr, .match_stmt, .or_expr]
+	if mutable || forwarded || (node.kind == .ident && state.bindings[node.value].is_mut) {
+		if forwarded && !mutable {
+			g.check_forwarded_arrays(id, state) or { g.alias_array(node, value, state)! }
+			return
+		}
+		g.alias_array(node, value, state)!
+	}
+}
+
+// alias_array records that `value`, which becomes a local array, can share its
+// buffer with any array or struct that the function can reach.
+fn (mut g Generator) alias_array(node &flat.Node, value Value, state State) ! {
+	// The contents of an array of strings, pointers or maps are not modeled,
+	// and no other array the proof models can share its buffer.
+	element := element_type_name(value.type_name)
+	if value.element_type == .opaque && (element == 'string' || element.starts_with('&')
+		|| element.starts_with('map[') || element.starts_with('[]')) {
+		return
+	}
+	if g.in_induction || g.in_contract || g.constant_stack.len > 0 || g.in_value_branch {
+		return g.failure(node, 'mutable array aliases are unsupported here, use .clone()')
+	}
+	g.shares_locals = true
+	g.aliases_memory = true
+	if value.term != '' { g.escaped_terms[value.term] = true }
+	for name, binding in state.bindings {
+		if binding.value.typ == .array {
+			g.escape_local(name, state)
+			if binding.value.term != '' && binding.value.fixed_length < 0 {
+				g.escaped_terms[binding.value.term] = true
+			}
+		} else if binding.value.typ == .record
+			&& g.record_leaves(binding.value.record_name, '', 0).any(it.field.typ == .array) {
+			g.escaped[name] = true
+		}
 	}
 }
 
@@ -279,7 +313,10 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 			}
 			'array' {
 				snapshot := g.snapshot(g.a.child(lhs, 0), state) or {
-					return g.failure(node, 'unsupported write to an unmodeled array')
+					Value{
+						...unmodeled
+						length: g.unmodeled_length(lhs, unmodeled, state)!
+					}
 				}
 				mut index := g.checked_index(lhs, snapshot, mut state)!
 				rhs_id := g.a.child(node, 1)
@@ -325,6 +362,26 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 			g.check_order(g.a.child(lhs, 1), g.order_effects(mark, g.written_value), state)!
 		}
 		return
+	}
+	if owner.kind == .selector && owner.children_count == 1 && owner.value in ['str', 'data']
+		&& node.op == .assign && g.a.child_node(owner, 0).kind == .ident {
+		if buffer := state.bindings[g.a.child_node(owner, 0).value] {
+			if buffer.value.typ == .text || (buffer.value.typ == .array && owner.value == 'data') {
+				// `s.str[i] = b` writes raw memory in `unsafe` code, without a check.
+				if children_change := g.a.children_of(node).filter(g.can_change(it))[0] {
+					return g.failure(g.a.node(children_change), 'the order of a call and a write to an array element is unspecified')
+				}
+				index := g.expression(g.a.child(lhs, 1), mut state)!
+				if !index.typ.is_integer() {
+					return g.failure(node, 'an element index must be an integer')
+				}
+				g.forget_value(g.a.child(node, 1), mut state)!
+				g.check_local_effect(node)!
+				g.escape_local(g.a.child_node(owner, 0).value, state)
+				g.unseen_effect(node, true, mut state)!
+				return
+			}
+		}
 	}
 	if owner.kind == .selector && owner.children_count == 1 {
 		g.write_field_element(node, lhs, owner, mut state)!
