@@ -19,7 +19,7 @@ pub const gcm_tag_size = 16
 // gcm_nonce_size is the size of the GCM nonce in bytes (only support 96-bit nonce variant).
 pub const gcm_nonce_size = 12
 
-const gcm_used_after_wipe = 'AES-GCM: used after wipe'
+const gcm_used_after_wipe = 'AES-GCM: used after wipe, or not made by new_aes_gcm'
 
 // maximum plaintext length per invocation GCM: MUST be <= 2^36 - 32 octets.
 const max_plaintext_size = u64(1) << 36 - 32
@@ -32,14 +32,23 @@ const max_ciphertext_size = u64(1) << 36 - 16
 // as an additional authenticated data included into output, not act as a primary input.
 const max_aad_size = max_u32
 
-// AesGcm holds the AES block cipher and the derived GHASH subkey for a key.
+// AesGcm is AES-GCM for one key. Every copy of an `AesGcm` value shares one state, so `wipe`
+// through any of them stops them all.
 @[heap; noinit]
 pub struct AesGcm implements cipher.AEAD {
 mut:
-	block cipher.Block
-	h     [16]u8 // GHASH subkey H = E(K, 0^128)
-	// freed is set by `wipe`, after which `encrypt` and `decrypt` fail
-	freed bool
+	state &GcmState = unsafe { nil }
+}
+
+// GcmState is the state that every copy of one `AesGcm` shares.
+@[heap]
+struct GcmState {
+mut:
+	// cipher is nil after `wipe`.
+	cipher &AesCipher = unsafe { nil }
+	h      [16]u8 // GHASH subkey H = E(K, 0^128)
+	// wiped is set by `wipe`, after which `encrypt` and `decrypt` fail
+	wiped bool
 }
 
 // new_aes_gcm builds AES-GCM state for a 16, 24 or 32-byte key.
@@ -47,38 +56,53 @@ pub fn new_aes_gcm(key []u8) !&AesGcm {
 	if key.len != 16 && key.len != 24 && key.len != 32 {
 		return error('AES-GCM key must be 16, 24 or 32 bytes, got ${key.len}')
 	}
-	mut g := &AesGcm{
-		block: new_cipher(key)!
+	mut s := &GcmState{
+		cipher: new_cipher_generic(key)
 	}
 	// H is computed in place: a local array that is sliced here is copied to the heap,
 	// where `wipe` does not wipe it.
 	zero := [16]u8{}
-	g.block.encrypt(mut g.h[..], zero[..])
-	return g
+	s.cipher.encrypt(mut s.h[..], zero[..])
+	return &AesGcm{
+		state: s
+	}
 }
 
 // wipe wipes the round keys and the GHASH subkey of `g`, which are equivalent to the key, then
-// releases the cipher. `encrypt` and `decrypt` return an error after it, and a second call does
-// nothing. With `-prealloc` the cipher is wiped but not released. The caller still owns the
-// `&AesGcm` itself.
+// releases the cipher. It acts for every copy of `g`: `encrypt` and `decrypt` return an error
+// after it through any of them, and a second call through any of them does nothing. With
+// `-prealloc` the cipher is wiped but not released. The state the copies share stays allocated,
+// with nothing secret left in it; the caller still owns the `&AesGcm` itself.
 @[unsafe]
 pub fn (mut g AesGcm) wipe() {
-	if g.freed {
+	mut s := g.state
+	if s == unsafe { nil } || s.wiped {
 		return
 	}
-	g.freed = true
-	// unsafe: `g.h` is 16 bytes inside `g`.
-	unsafe { subtle.secure_zero_memory(&g.h[0], g.h.len) }
-	if g.block is AesCipher {
-		mut c := g.block as &AesCipher
-		keys := c.keys
-		c.wipe()
-		// `g` made the cipher and holds the only handle to it.
-		$if !prealloc {
+	s.wiped = true
+	// unsafe: `s.h` is 16 bytes inside `s`.
+	unsafe { subtle.secure_zero_memory(&s.h[0], s.h.len) }
+	mut c := s.cipher
+	s.cipher = unsafe { nil }
+	keys := c.keys
+	unsafe { c.wipe() }
+	// `new_aes_gcm` made the cipher, and only this state points at it.
+	$if !prealloc {
+		unsafe {
 			free(keys)
 			free(c)
 		}
 	}
+}
+
+// live_state returns the state of `g`, or an error after `wipe` or for an `AesGcm` that
+// `new_aes_gcm` did not make.
+fn (g &AesGcm) live_state() !&GcmState {
+	s := g.state
+	if s == unsafe { nil } || s.wiped {
+		return error(gcm_used_after_wipe)
+	}
+	return s
 }
 
 // nonce_size returns the size of nonce (in bytes).
@@ -96,9 +120,7 @@ pub fn (g &AesGcm) overhead() int {
 // It returns an error after `wipe`.
 @[direct_array_access]
 pub fn (g &AesGcm) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
-	if g.freed {
-		return error(gcm_used_after_wipe)
-	}
+	st := g.live_state()!
 	// In V language, unlike C and Go, int is always a 32 bit integer, so technically safe
 	// to assume if the arrays length not would exceed 32-bit integer (its maybe changed on the future).
 	// For safety purposes, we check agains the limit.
@@ -118,16 +140,16 @@ pub fn (g &AesGcm) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 	// The output buffer owns both the ciphertext and the appended tag, so the
 	// counter-mode pass writes straight into it (no throwaway ciphertext).
 	mut out := []u8{len: plaintext.len + gcm_tag_size}
-	g.gctr(mut out[..plaintext.len], ctr, plaintext)
+	st.gctr(mut out[..plaintext.len], ctr, plaintext)
 
 	mut s := [16]u8{}
-	g.ghash_update(mut s, ad)
-	g.ghash_update(mut s, out[..plaintext.len])
-	g.ghash_block(mut s, len_block(ad.len, plaintext.len))
+	st.ghash_update(mut s, ad)
+	st.ghash_update(mut s, out[..plaintext.len])
+	st.ghash_block(mut s, len_block(ad.len, plaintext.len))
 
 	// ks = E(K, J0) gives H back with the public tag, and slicing puts it on the heap: wipe it.
 	mut ks := [16]u8{}
-	g.block.encrypt(mut ks[..], j0[..])
+	st.cipher.encrypt(mut ks[..], j0[..])
 	for i in 0 .. block_size {
 		out[plaintext.len + i] = s[i] ^ ks[i]
 	}
@@ -140,9 +162,7 @@ pub fn (g &AesGcm) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 // It returns an error after `wipe`.
 @[direct_array_access]
 pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
-	if g.freed {
-		return error(gcm_used_after_wipe)
-	}
+	st := g.live_state()!
 	// Check the array size for safety
 	if u64(ciphertext.len) > max_ciphertext_size {
 		return error('AES-GCM decrypt: ciphertext size exceed the limit')
@@ -161,16 +181,16 @@ pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	j0 := j0_from_nonce(nonce)
 
 	mut s := [16]u8{}
-	g.ghash_update(mut s, ad)
-	g.ghash_update(mut s, ct)
-	g.ghash_block(mut s, len_block(ad.len, ct.len))
+	st.ghash_update(mut s, ad)
+	st.ghash_update(mut s, ct)
+	st.ghash_block(mut s, len_block(ad.len, ct.len))
 
 	// ks = E(K, J0) and the expected tag give H back with public data. Slicing puts ks on the heap,
 	// and a fixed array passed as a slice would be copied there, so `expected` is an array: wipe
 	// both before either return.
 	mut expected := []u8{len: block_size}
 	mut ks := [16]u8{}
-	g.block.encrypt(mut ks[..], j0[..])
+	st.cipher.encrypt(mut ks[..], j0[..])
 	for i in 0 .. block_size {
 		expected[i] = s[i] ^ ks[i]
 	}
@@ -185,14 +205,14 @@ pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	mut ctr := j0
 	inc32(mut ctr)
 	mut out := []u8{len: ct.len}
-	g.gctr(mut out, ctr, ct)
+	st.gctr(mut out, ctr, ct)
 	return out
 }
 
 // ghash_update feeds `data` into the running GHASH value `acc`, zero-padding the
 // final partial block as GCM requires.
 @[direct_array_access]
-fn (g &AesGcm) ghash_update(mut acc [16]u8, data []u8) {
+fn (s &GcmState) ghash_update(mut acc [16]u8, data []u8) {
 	mut off := 0
 	for off < data.len {
 		mut blk := [16]u8{}
@@ -200,24 +220,24 @@ fn (g &AesGcm) ghash_update(mut acc [16]u8, data []u8) {
 		for j in 0 .. n {
 			blk[j] = data[off + j]
 		}
-		g.ghash_block(mut acc, blk)
+		s.ghash_block(mut acc, blk)
 		off += block_size
 	}
 }
 
 // ghash_block absorbs one full 16-byte block into the running GHASH value.
 @[direct_array_access]
-fn (g &AesGcm) ghash_block(mut acc [16]u8, block [16]u8) {
+fn (s &GcmState) ghash_block(mut acc [16]u8, block [16]u8) {
 	for j in 0 .. block_size {
 		acc[j] ^= block[j]
 	}
-	acc = gf_mult(acc, g.h)
+	acc = gf_mult(acc, s.h)
 }
 
 // gctr applies the GCM counter mode to `input` starting from counter block
 // `icb`, writing the keystream-XORed output into `out`.
 @[direct_array_access]
-fn (g &AesGcm) gctr(mut out []u8, icb [16]u8, input []u8) {
+fn (s &GcmState) gctr(mut out []u8, icb [16]u8, input []u8) {
 	if input.len == 0 {
 		return
 	}
@@ -225,7 +245,7 @@ fn (g &AesGcm) gctr(mut out []u8, icb [16]u8, input []u8) {
 	mut ks := [16]u8{}
 	mut off := 0
 	for off < input.len {
-		g.block.encrypt(mut ks[..], ctr[..])
+		s.cipher.encrypt(mut ks[..], ctr[..])
 		n := if input.len - off < block_size { input.len - off } else { block_size }
 		for j in 0 .. n {
 			out[off + j] = input[off + j] ^ ks[j]

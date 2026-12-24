@@ -1,14 +1,8 @@
 // Used by aes_free_test.v: copies of one cipher after `wipe` on one of them. `copy_after_orig` and
 // `orig_after_copy` must stop with a panic and never print `used`; `both` must print
-// `both wiped`, and `kept` must print `kept: same`.
+// `both wiped`. wipe_kept.vv has the copies of a cipher that is never wiped.
 import crypto.aes
-import crypto.cipher
 import os
-
-// as_value returns a value copy of the cipher.
-fn as_value(b cipher.Block) aes.AesCipher {
-	return b as aes.AesCipher
-}
 
 fn main() {
 	key := []u8{len: 16, init: u8(index + 1)}
@@ -36,17 +30,6 @@ fn main() {
 				unsafe { block.wipe() }
 			}
 			println('both wiped')
-			return
-		}
-		'kept' {
-			// never wiped: the program must keep working, whatever the compiler frees
-			x := as_value(block)
-			assert x.block_size() == aes.block_size
-			fresh := aes.new_cipher(key) or { panic(err) }
-			mut want := []u8{len: aes.block_size}
-			fresh.encrypt(mut want, input)
-			block.encrypt(mut out, input)
-			println(if out == want { 'kept: same' } else { 'kept: differs' })
 			return
 		}
 		else {

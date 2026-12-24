@@ -1,18 +1,23 @@
-// Used by aes_free_test.v: it must stop with a panic, and never print `used`.
+// Used by aes_free_test.v: it must stop with a panic, and never print `used`. `encrypt` and
+// `decrypt` use a wiped cipher; `zero_encrypt` uses a cipher that `new_cipher` did not make.
 import crypto.aes
+import crypto.cipher
 import os
 
 fn main() {
-	mut block := aes.new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
-	if mut block is aes.AesCipher {
-		unsafe { block.wipe() }
+	mut block := cipher.Block([]aes.AesCipher{len: 1}[0])
+	if os.args[1] != 'zero_encrypt' {
+		block = aes.new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
+		if mut block is aes.AesCipher {
+			unsafe { block.wipe() }
+		}
 	}
 	mut out := []u8{len: aes.block_size}
 	input := []u8{len: aes.block_size}
-	if os.args[1] == 'encrypt' {
-		block.encrypt(mut out, input)
-	} else {
+	if os.args[1] == 'decrypt' {
 		block.decrypt(mut out, input)
+	} else {
+		block.encrypt(mut out, input)
 	}
 	println('used: ${out}')
 }

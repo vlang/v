@@ -9,8 +9,10 @@ on the AES block through `crypto.cipher`.
 - `aes.new_aes_gcm(key) !&AesGcm` returns a GCM AEAD with `nonce_size()`,
   `overhead()`, `encrypt(plaintext, nonce, ad)` and `decrypt(ciphertext, nonce, ad)`.
   `unsafe { gcm.wipe() }` wipes the round keys and the GHASH key, then releases the cipher (with
-  `-prealloc` it wipes them but releases nothing). `encrypt` and `decrypt` return an error after
-  it. The caller still owns the `&AesGcm` itself.
+  `-prealloc` it wipes them but releases nothing). It acts for every copy of the `AesGcm` value:
+  after it, `encrypt` and `decrypt` return an error through any copy, and a second `wipe`
+  through any copy does nothing. The small state the copies share stays allocated, with nothing
+  secret left in it, and the caller still owns the `&AesGcm` itself.
 - `aes.block_size` is the AES block size in bytes (16).
 - `aes.key_wrap(kek, key)` and `aes.key_unwrap(kek, wrapped)` implement AES Key Wrap (RFC 3394).
   They wipe their own copies of the round keys and of the unwrapped key. The key that
@@ -38,7 +40,9 @@ After `wipe`, the cipher panics if it is used again, and so does every copy of i
 made with `block as aes.AesCipher`: all copies share the round keys. A second `wipe` does nothing.
 With `-prealloc` the round keys are wiped but their memory is not released. AES-GCM wipes the
 working values that give the key back, such as E(K, J0) and the expected tag, before it returns.
-Local working values on the stack and in registers are not wiped.
+Local working values on the stack and in registers are not wiped. A mode from `crypto.cipher`
+keeps its own buffer, which `wipe` does not reach: a CTR stream goes on using the keystream it
+has left from the last block, and panics only when it needs a new one.
 
 The method is called `wipe`, not `free`, because `-autofree` calls a method named `free` on a
 copy by itself, which would wipe the keys of a cipher still in use. `AesCipher.free()` and

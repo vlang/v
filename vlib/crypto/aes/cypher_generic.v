@@ -3,11 +3,9 @@
 // that can be found in the LICENSE file.
 module aes
 
-import crypto.cipher
-
-// new_cipher_generic creates and returns a new cipher.Block
+// new_cipher_generic creates and returns a new cipher for a key of a valid size.
 // this is the generiv v version, no arch optimisations
-fn new_cipher_generic(key []u8) cipher.Block {
+fn new_cipher_generic(key []u8) &AesCipher {
 	n := key.len + 28
 	mut keys := &RoundKeys{
 		enc: []u32{len: n}

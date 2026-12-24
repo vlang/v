@@ -252,7 +252,7 @@ fn test_gcm_wipe_releases_the_cipher() {
 	C.key_scan_reset()
 	C.key_scan_begin()
 	mut g := new_aes_gcm([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
-	c := g.block as &AesCipher
+	c := g.state.cipher
 	cipher, keys := voidptr(c), voidptr(c.keys)
 	assert C.key_scan_is_live(cipher) == 1, 'the cipher is not where this test looks'
 	assert C.key_scan_is_live(keys) == 1, 'the round keys are not where this test looks'
@@ -297,6 +297,84 @@ fn test_key_wrap_cipher_wipe_releases_the_cipher() {
 	assert C.key_scan_is_live(cipher) == 0, 'the key wrap helper did not release the cipher'
 	assert C.key_scan_is_live(keys) == 0, 'the key wrap helper did not release the round keys'
 	C.key_scan_end()
+}
+
+// gcm_h returns the GHASH subkey H = E(K, 0^128) for `key`, computed with a cipher of its own.
+fn gcm_h(key []u8) [16]u8 {
+	mut h := [16]u8{}
+	zero := [16]u8{}
+	mut reference := new_cipher(key) or { panic(err) }
+	reference.encrypt(mut h[..], zero[..])
+	if mut reference is AesCipher {
+		unsafe { reference.wipe() }
+	}
+	return h
+}
+
+// GcmHolder keeps a value copy of an AesGcm in heap memory.
+struct GcmHolder {
+mut:
+	g AesGcm
+}
+
+// A value copy of an AesGcm (`*g`, or a field that holds one) must behave like the original
+// after `wipe` through either of them: encrypt and decrypt return the error, a second wipe through
+// the other one does nothing, and nothing points at memory that `wipe` released.
+fn test_gcm_copy_after_wipe() {
+	for n in [16, 24, 32] {
+		key := []u8{len: n, init: u8(index * 7 + 1)}
+		nonce := []u8{len: gcm_nonce_size}
+		for wiped_first in ['original', 'copy'] {
+			mut g := new_aes_gcm(key) or { panic(err) }
+			mut holder := &GcmHolder{
+				g: *g
+			}
+			if wiped_first == 'original' {
+				unsafe { g.wipe() }
+			} else {
+				unsafe { holder.g.wipe() }
+			}
+			// Another cipher, whose round keys start with 0x5a5a5a5a, takes any memory that
+			// the wipe released and something still points at.
+			other := new_aes_gcm([]u8{len: 16, init: 0x5a}) or { panic(err) }
+			assert !'${g}'.contains('1515870810'), '${n} ${wiped_first}: the wiped AesGcm shows another cipher'
+			assert !'${holder.g}'.contains('1515870810'), '${n} ${wiped_first}: the copy shows another cipher'
+			for which, h in [g, &holder.g] {
+				if _ := h.encrypt([u8(1)], nonce, []u8{}) {
+					assert false, '${n} ${wiped_first}: encrypt through handle ${which} did not fail'
+				}
+				if _ := h.decrypt([]u8{len: 20}, nonce, []u8{}) {
+					assert false, '${n} ${wiped_first}: decrypt through handle ${which} did not fail'
+				}
+			}
+			unsafe {
+				g.wipe()
+				holder.g.wipe()
+			}
+			assert other.encrypt([u8(1)], nonce, []u8{}) or { panic(err) }.len == 17
+		}
+	}
+}
+
+// After `wipe` through the original, a copy of an AesGcm in heap memory must not keep H.
+fn test_gcm_copy_keeps_no_h() {
+	if skip_prealloc() {
+		return
+	}
+	for n in [16, 24, 32] {
+		key := []u8{len: n, init: u8(index * 7 + 1)}
+		h := gcm_h(key)
+		C.key_scan_reset()
+		C.key_scan_add(&h[0], 16)
+		C.key_scan_begin()
+		mut g := new_aes_gcm(key) or { panic(err) }
+		holder := &GcmHolder{
+			g: *g
+		}
+		unsafe { g.wipe() }
+		found := C.key_scan_end()
+		assert found == 0, '${n} byte key: H stays in the copy at ${voidptr(holder)}'
+	}
 }
 
 fn test_gcm_wipe_twice_is_safe() {

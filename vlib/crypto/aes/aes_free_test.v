@@ -33,6 +33,8 @@ fn test_cipher_wipe_wipes_the_round_keys_with_prealloc() {
 		unsafe { c.wipe() }
 		assert zero_words(enc, enc_len)
 		assert zero_words(dec, dec_len)
+		// The memory is not released, but the cipher no longer points at it.
+		assert c.keys.enc.len == 0 && c.keys.dec.len == 0
 		// a second call does nothing
 		unsafe { c.wipe() }
 	}
@@ -44,12 +46,14 @@ fn test_gcm_wipe_wipes_the_state_with_prealloc() {
 		return
 	}
 	mut g := new_aes_gcm([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
-	c := g.block as &AesCipher
+	c := g.state.cipher
 	enc, enc_len := &u32(c.keys.enc.data), c.keys.enc.len
-	assert !zero_words(&u32(&g.h[0]), 4)
+	h := &u32(&g.state.h[0])
+	assert !zero_words(h, 4)
 	unsafe { g.wipe() }
-	assert zero_words(&u32(&g.h[0]), 4)
+	assert zero_words(h, 4)
 	assert zero_words(enc, enc_len)
+	assert g.state.cipher == unsafe { nil }, 'the state still points at the cipher'
 	nonce := []u8{len: gcm_nonce_size}
 	if _ := g.encrypt([u8(1)], nonce, []u8{}) {
 		assert false, 'encrypt must fail after wipe'
@@ -120,16 +124,17 @@ fn test_cipher_used_after_wipe_panics() {
 	}
 	for mode, flags in modes {
 		exe := build_prog(dir, mode, flags, os.join_path(testdata, 'use_after_free.vv'))
-		for op in ['encrypt', 'decrypt'] {
+		for op in ['encrypt', 'decrypt', 'zero_encrypt'] {
 			res := os.exec([exe, op])
 			assert res.exit_code != 0, '${mode} ${op}: ${res.output}'
 			assert res.output.contains('crypto.aes: cipher used after wipe'), '${mode} ${op}: ${res.output}'
 			assert !res.output.contains('used:'), '${mode} ${op}: ${res.output}'
 		}
-		// A test run under `-autofree` starts its own compiler, which also checks ownership and
-		// refuses the copies in this program as moves. The `autofree` row above still runs them.
-		$if autofree {
-			continue
+		// A copy of a cipher that is never wiped must not wipe its keys when it goes away.
+		kept := build_prog(dir, 'kept_${mode}', flags, os.join_path(testdata, 'wipe_kept.vv'))
+		for op in ['helper', 'returned'] {
+			res := os.exec([kept, op])
+			assert res.exit_code == 0 && res.output.contains('kept: same'), '${mode} ${op}: ${res.output}'
 		}
 		copies := build_prog(dir, 'copies_${mode}', flags, os.join_path(testdata, 'wipe_copies.vv'))
 		for op in ['copy_after_orig', 'orig_after_copy'] {
@@ -140,7 +145,5 @@ fn test_cipher_used_after_wipe_panics() {
 		}
 		both := os.exec([copies, 'both'])
 		assert both.exit_code == 0 && both.output.contains('both wiped'), '${mode} both: ${both.output}'
-		kept := os.exec([copies, 'kept'])
-		assert kept.exit_code == 0 && kept.output.contains('kept: same'), '${mode} kept: ${kept.output}'
 	}
 }

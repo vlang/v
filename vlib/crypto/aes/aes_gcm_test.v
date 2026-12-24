@@ -462,16 +462,46 @@ fn test_aes_gcm_aead_contract() ! {
 	}
 }
 
-fn test_aes_gcm_free_releases_state() ! {
-	key_bytes := [16]u8{}
-	key := unsafe { (&key_bytes[0]).vbytes(key_bytes.len) }
-	nonce_bytes := [12]u8{}
-	nonce := unsafe { (&nonce_bytes[0]).vbytes(nonce_bytes.len) }
-	mut g := new_aes_gcm(key)!
+// After `wipe` through one copy of an AesGcm value, every copy returns the error, and a wipe
+// through another copy does nothing, in every memory mode this file is run in.
+fn test_aes_gcm_wipe_stops_every_copy() ! {
+	key := []u8{len: 16, init: u8(index + 1)}
+	nonce := []u8{len: gcm_nonce_size}
 	plaintext := 'vlang'.bytes()
-	out := g.encrypt(plaintext, nonce, []u8{})!
-	assert g.decrypt(out, nonce, []u8{})! == plaintext
-	unsafe { g.wipe() }
+	for wiped_first in ['original', 'copy'] {
+		mut g := new_aes_gcm(key)!
+		mut c := *g
+		out := c.encrypt(plaintext, nonce, []u8{})!
+		assert g.decrypt(out, nonce, []u8{})! == plaintext
+		if wiped_first == 'original' {
+			unsafe { g.wipe() }
+		} else {
+			unsafe { c.wipe() }
+		}
+		for which, h in [g, &c] {
+			if _ := h.encrypt(plaintext, nonce, []u8{}) {
+				assert false, '${wiped_first}: encrypt through handle ${which} did not fail'
+			} else {
+				assert err.msg().contains('AES-GCM: used after wipe'), err.msg()
+			}
+			if _ := h.decrypt(out, nonce, []u8{}) {
+				assert false, '${wiped_first}: decrypt through handle ${which} did not fail'
+			}
+		}
+		unsafe {
+			g.wipe()
+			c.wipe()
+		}
+	}
+}
+
+// An AesGcm that `new_aes_gcm` did not make returns the error, and `wipe` on it does nothing.
+fn test_aes_gcm_zero_value_returns_an_error() {
+	mut gs := []AesGcm{len: 1}
+	if _ := gs[0].encrypt([u8(1)], []u8{len: gcm_nonce_size}, []u8{}) {
+		assert false, 'encrypt on the zero value did not fail'
+	}
+	unsafe { gs[0].wipe() }
 }
 
 fn test_aes_gcm_rejects_a_wrong_key_length() {
