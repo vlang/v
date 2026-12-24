@@ -12,6 +12,9 @@ fn C.socketpair(domain i32, typ i32, protocol i32, sockets &i32) i32
 
 fn C.shutdown(fd i32, how i32) i32
 
+// Generous so that a loaded machine does not fail the tests; passing runs never wait this long.
+const edge_io_timeout = 10 * time.second
+
 struct EdgeLinger {
 	l_onoff  i32
 	l_linger i32
@@ -54,6 +57,18 @@ fn read_edge_until_contains(mut conn net.TcpConn, marker string) !string {
 		}
 	}
 	return raw
+}
+
+// wait_for_active_requests polls until the server tracks `expected` active requests, and
+// returns the last count seen (which differs from `expected` after a timeout).
+fn wait_for_active_requests(server &Server, expected int) int {
+	sw := time.new_stopwatch()
+	mut count := server.active_request_count()
+	for count != expected && sw.elapsed() < edge_io_timeout {
+		time.sleep(5 * time.millisecond)
+		count = server.active_request_count()
+	}
+	return count
 }
 
 fn recv_edge_available(fd int) string {
@@ -792,23 +807,20 @@ fn test_process_events_shutdown_closes_new_requests_and_drains_active() ! {
 
 	// Keep a second idle keep-alive connection tracked before shutdown starts.
 	mut idle_conn := net.dial_tcp(addr)!
-	idle_conn.set_read_timeout(2 * time.second)
-	idle_conn.set_write_timeout(2 * time.second)
+	idle_conn.set_read_timeout(edge_io_timeout)
+	idle_conn.set_write_timeout(edge_io_timeout)
 	idle_conn.write_string('GET /normal HTTP/1.1\r\nHost: x\r\n\r\n')!
 	assert read_edge_until_contains(mut idle_conn, 'ok')!.contains('200 OK')
+	// The worker sends the response before it marks the request inactive. Wait for that, or
+	// the count below could still belong to this request instead of the parked one.
+	assert wait_for_active_requests(server, 0) == 0
 
 	// A parked large response keeps active_request_count() > 0 during shutdown.
 	mut active_conn := net.dial_tcp(addr)!
-	active_conn.set_read_timeout(2 * time.second)
-	active_conn.set_write_timeout(2 * time.second)
+	active_conn.set_read_timeout(edge_io_timeout)
+	active_conn.set_write_timeout(edge_io_timeout)
 	active_conn.write_string('GET /big HTTP/1.1\r\nHost: x\r\n\r\n')!
-	for _ in 0 .. 200 {
-		if server.active_request_count() > 0 {
-			break
-		}
-		time.sleep(5 * time.millisecond)
-	}
-	assert server.active_request_count() == 1
+	assert wait_for_active_requests(server, 1) == 1
 
 	mut shutting_down := server.shutting_down
 	shutting_down.store(true)
@@ -847,8 +859,8 @@ fn test_process_events_handles_hangup_and_stale_readiness() ! {
 	worker_thread := spawn process_events(server, epoll_fd, listen_fd)
 
 	mut conn := net.dial_tcp(listener.addr()!.str())!
-	conn.set_read_timeout(2 * time.second)
-	conn.set_write_timeout(2 * time.second)
+	conn.set_read_timeout(edge_io_timeout)
+	conn.set_write_timeout(edge_io_timeout)
 	conn.write_string('GET / HTTP/1.1\r\nHost: x\r\n\r\n')!
 	response := read_edge_until_contains(mut conn, 'ok')!
 	assert response.contains('200 OK'), response
