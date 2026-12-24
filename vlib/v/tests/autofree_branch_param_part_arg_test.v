@@ -3,12 +3,18 @@ import os
 // With -autofree, an `if` or `match` argument that gives a part of the
 // parameter in one branch, and another string in the other, is only read
 // when the callee only reads its argument. So the caller frees the struct
-// that it passed.
+// that it passed. When only the condition reads the parameter, the argument
+// holds no part of it, so the callee can also take a pointer or keep the value.
 const autofree_branch_param_part_arg_source = "module main
 
 struct Id {
 	catalog string
 	entity  string
+	n       int
+}
+
+struct Env {
+	k int
 }
 
 fn copy_of(s string) string {
@@ -42,8 +48,36 @@ fn len_match(id Id) int {
 	return r.catalog.len + r.entity.len
 }
 
+fn with_env(env &Env, name string) int {
+	return env.k + name.len
+}
+
+fn cond_pointer(id Id, e1 &Env, e2 &Env) int {
+	return with_env(if id.n > 0 { e1 } else { e2 }, id.entity)
+}
+
+@[manualfree]
+fn pick(a string, name string) string {
+	if name.len == 0 {
+		return 'none'
+	}
+	return a
+}
+
+fn cond_kept(id Id, x string, y string) string {
+	return pick(if id.n > 0 { x } else { y }, id.entity)
+}
+
+fn subject_kept(id Id, x string, y string) string {
+	return pick(match id.n {
+		0 { y }
+		else { x }
+	}, id.entity)
+}
+
 fn make_id(i int) Id {
 	return Id{
+		n:      i
 		entity: 'x'.repeat(i + 1)
 	}
 }
@@ -60,7 +94,30 @@ fn main() {
 		total += len_match(make_id(i))
 	}
 	eprintln('END match')
-	println(if total == 30 { 'ok' } else { total.str() })
+	e1 := &Env{
+		k: 10
+	}
+	e2 := &Env{
+		k: 20
+	}
+	eprintln('BEGIN cond_pointer')
+	for i in 0 .. 3 {
+		total += cond_pointer(make_id(i), e1, e2)
+	}
+	eprintln('END cond_pointer')
+	x := 'xx'
+	y := 'y'
+	eprintln('BEGIN cond_kept')
+	for i in 0 .. 3 {
+		total += cond_kept(make_id(i), x, y).len
+	}
+	eprintln('END cond_kept')
+	eprintln('BEGIN subject_kept')
+	for i in 0 .. 3 {
+		total += subject_kept(make_id(i), x, y).len
+	}
+	eprintln('END subject_kept')
+	println(if total == 86 { 'ok' } else { total.str() })
 }
 "
 
@@ -83,7 +140,7 @@ fn test_autofree_branch_param_part_arg() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['if', 'match'] {
+		for name in ['if', 'match', 'cond_pointer', 'cond_kept', 'subject_kept'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

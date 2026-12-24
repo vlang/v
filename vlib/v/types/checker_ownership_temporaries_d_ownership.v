@@ -1428,11 +1428,13 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 					arg := if i == 0 { tc.a.child(callee, 0) } else { tc.a.child(node, i) }
 					if !tc.ownership_expr_mentions_name(arg, parameter) { continue }
 					arg_type := tc.ownership_param_projection_type(arg, parameter, param_type) or {
+						// A constructor may already have copied this source parameter, or only
+						// the condition of an `if` or `match` argument reads it. The argument
+						// then holds no part of the parameter, so the callee may keep it.
+						if tc.ownership_param_does_not_escape(arg, parameter, param_type, depth + 1) {
+							continue
+						}
 						tc.ownership_param_branch_projection_type(arg, parameter, param_type, depth + 1) or {
-							// A constructor may already have copied this source parameter.
-							if tc.ownership_param_does_not_escape(arg, parameter, param_type, depth + 1) {
-								continue
-							}
 							safe = false
 							break
 						}
