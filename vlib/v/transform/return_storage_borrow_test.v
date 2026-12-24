@@ -421,13 +421,8 @@ fn test_consumed_result_keeps_proven_storage_borrows_without_losing_embedded_ali
 		for i, node in a.nodes {
 			if node.kind != .fn_decl { continue }
 			used[node.value] = true
-			// Direct receiver reads in returned slice bounds remain conservative.
-			if node.value == 'Cols.slice_direct' {
-				summary := t.fixed_array_borrow_params[i] or { []bool{} }
-				assert summary.len == 0 || !summary[0], node.value
-			}
-			if node.value in ['Cols.is_zero', 'zero_from_cols', 'Cols.slice', 'Envelope.retain',
-				'retain_argument'] {
+			if node.value in ['Cols.is_zero', 'zero_from_cols', 'Cols.slice', 'Cols.slice_direct',
+				'Envelope.retain', 'retain_argument'] {
 				summary := t.fixed_array_borrow_params[i] or { []bool{} }
 				assert summary.len > 0, node.value
 				assert summary[0], node.value
@@ -437,12 +432,13 @@ fn test_consumed_result_keeps_proven_storage_borrows_without_losing_embedded_ali
 		assert t.monomorph_errors.len == 0, t.monomorph_errors.str()
 		mut gen := cgen.FlatGen.new()
 		generated := gen.gen_with_used(a, used, &tc)
-		for name in ['read_receiver', 'read_argument', 'read_unwrapped', 'read_slice'] {
+		for name in ['read_receiver', 'read_argument', 'read_unwrapped', 'read_slice',
+			'read_slice_direct'] {
 			body := call_storage_borrow_result_function_body(generated, name)
 			assert !body.contains('memdup('), '${name}: ${body}'
 		}
 		for name in ['retain_payload', 'retain_indirect_receiver', 'retain_indirect_argument',
-			'retain_loop_receiver', 'retain_loop_argument', 'escaping_receiver', 'read_slice_direct'] {
+			'retain_loop_receiver', 'retain_loop_argument', 'escaping_receiver'] {
 			body := call_storage_borrow_result_function_body(generated, name)
 			if name.starts_with('retain_') {
 				assert body.split_into_lines().any(it.contains('local =') && it.contains('memdup(')), body

@@ -797,7 +797,8 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 		}
 	}
 	if node.kind in [.selector, .index] {
-		if node.value == 'range' || node.children_count == 0 { return false }
+		if node.children_count == 0 { return false }
+		if node.value == 'range' { return t.slice_bounds_borrow(node, param, mut dependencies) }
 		if node.kind == .index {
 			if t.expr_is_overloaded_index_result(id) { return false }
 			base_id := t.first_child(node)
@@ -832,6 +833,23 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 		writes_storage := i == 0 && ((node.kind in [.assign, .selector_assign, .index_assign])
 			|| (node.kind == .postfix && node.op in [.inc, .dec]))
 		if !t.fixed_array_param_use_borrows(t.child(node, i), param, writes_storage, mut dependencies) {
+			return false
+		}
+	}
+	return true
+}
+
+// slice_bounds_borrow reports a slice `items[p.start..p.end]` that uses the parameter only in its
+// bounds. The result refers to `items`, so it holds no reference to the parameter.
+fn (mut t Transformer) slice_bounds_borrow(node &Node, param string, mut dependencies []BorrowParamRef) bool {
+	base_id := t.first_child(node)
+	if t.fixed_array_expr_mentions_param(base_id, param) { return false }
+	base := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(t.fixed_array_borrow_type(base_id) or {
+		return false
+	})))
+	if base !is types.Array && base !is types.ArrayFixed && base !is types.String { return false }
+	for i in 1 .. node.children_count {
+		if !t.fixed_array_param_use_borrows(t.child(node, i), param, false, mut dependencies) {
 			return false
 		}
 	}
