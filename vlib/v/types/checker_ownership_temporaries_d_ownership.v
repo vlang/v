@@ -1430,10 +1430,11 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 			return true
 		}
 		.call {
-			if !allow_calls || node.children_count == 0 {
-				return false
-			}
+			if node.children_count == 0 { return false }
 			name := tc.resolved_call_name(id) or { return false }
+			// The builtin `clone()` of an array always allocates a buffer.
+			if name == 'array.clone' && tc.ownership_fn_declared_in_builtin(name) { return true }
+			if !allow_calls { return false }
 			decl := tc.visible_mutation_fn_decl(name, '') or { return false }
 			return tc.ownership.temporary_summaries[decl.idx].fresh_array_buffer
 		}
