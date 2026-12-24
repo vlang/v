@@ -1491,6 +1491,33 @@ fn (tc &TypeChecker) if_guard_query_bindings(cond flat.Node) []LocalBinding {
 	return result
 }
 
+// ident_is_if_guard_binding reports whether the identifier `id` is in the branch
+// of an `if x := opt {` guard that binds its name.
+fn (tc &TypeChecker) ident_is_if_guard_binding(id flat.NodeId, name_id u32) bool {
+	mut current := id
+	mut parent_id := tc.direct_parent_id(current)
+	for tc.valid_node_id(parent_id) {
+		parent := tc.a.node(parent_id)
+		if parent.kind == .fn_decl {
+			return false
+		}
+		if parent.kind == .if_expr && parent.children_count > 1 && tc.a.child(parent, 1) == current {
+			cond := tc.a.child_node(parent, 0)
+			if cond.kind == .decl_assign && cond.children_count > 1 {
+				for lhs_id in tc.if_guard_lhs_ids(*cond) {
+					lhs := tc.a.node(lhs_id)
+					if lhs.kind == .ident && lhs.name_id() == name_id {
+						return true
+					}
+				}
+			}
+		}
+		current = parent_id
+		parent_id = tc.direct_parent_id(current)
+	}
+	return false
+}
+
 fn (tc &TypeChecker) if_guard_unknown_bindings(lhs_ids []flat.NodeId, is_mut bool) []LocalBinding {
 	mut result := []LocalBinding{}
 	for lhs_id in lhs_ids {
@@ -20780,6 +20807,11 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				}
 			}
 			if typ := tc.fn_value_type(name) {
+				if tc.ident_is_if_guard_binding(id, name_id) {
+					// The query runs outside the checked scope of the guard. The
+					// type of the function would be wrong, and it would be memoized.
+					return unknown_type_quoting('unknown identifier', name)
+				}
 				return typ
 			}
 			if tc.selective_import_symbol_is_ambiguous(name) {

@@ -18,6 +18,17 @@ fn test_optional_compiler_inherits_launcher_build_mode() {
 	}
 }
 
+fn test_ci_jobs_build_the_fastc_helper_without_prod() {
+	for ownership in [false, true] {
+		plain := full_compiler_build_args(ownership, false)
+		optimized := full_compiler_build_args(ownership, true)
+		assert '-prod' in optimized
+		assert optional_compiler_build_args(optimized, 'docker-ubuntu-musl') == plain
+		assert '-prod' in optional_compiler_build_args(optimized, '')
+		assert '-prod' in optional_compiler_build_args(optimized, 'sanitize-memory-clang')
+	}
+}
+
 fn test_full_compiler_dispatch_respects_argument_boundaries() {
 	for args in [
 		['-compile-backend', 'arm64', 'cmd/v'],

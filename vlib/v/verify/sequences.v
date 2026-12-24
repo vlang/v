@@ -110,10 +110,11 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
 		return Value{
-			term:      symbol
-			typ:       parameter.typ
-			enum_name: parameter.enum_name
-			type_name: parameter.type_name
+			term:       symbol
+			typ:        parameter.typ
+			enum_name:  parameter.enum_name
+			type_name:  parameter.type_name
+			alias_name: parameter.type_name
 		}
 	}
 	g.uses_arrays = true
@@ -228,6 +229,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
 		return Value{ ...found, present: '' }
 	}
+	if value.typ == .opaque { return g.opaque_index(node, value, mut state) }
 	if value.typ !in [.array, .text] {
 		return g.failure(node, 'indexing requires an array or string')
 	}
@@ -318,6 +320,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		}
 		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
 			// The first element was evaluated; the others are forgotten too.
+			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
 			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
 				state)
@@ -417,19 +420,35 @@ fn (mut g Generator) imported_constant(node &flat.Node, state State) ?Value {
 }
 
 fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]flat.NodeId) !Value {
-	id := scope[name] or { return g.builtin_bound(node, name) }
+	id := scope[name] or {
+		file, _ := g.node_source(node)
+		if value := g.function_name_value(qualified_function(g.modules[file], name)) {
+			return value
+		}
+		return g.function_name_value(name) or { return g.builtin_bound(node, name) }
+	}
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		if value := g.global_read(node, name) { return value }
 		return g.failure(node, 'constant/global declaration requires unsupported resolution')
 	}
 	key := int(id).str()
-	if value := g.constant_values[key] { return g.current_constant(name, value) }
+	if value := g.constant_values[key] {
+		g.check_initialized(node, name, id, scope)!
+		return g.current_constant(name, value)
+	}
 	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
 	if g.validating_defer && g.constant_stack.len == 0 {
 		g.validation_constants << DeferredConstant{
 			node: *node
 			name: name
 		}
+	}
+	if value := g.called_constant(id, name) {
+		if value.typ == .opaque && g.in_contract {
+			return g.failure(node, '`${name}` has a type outside the verification model')
+		}
+		g.constant_values[key] = value
+		return value
 	}
 	initializer := g.a.node(id)
 	initializer_file := g.node_files[int(initializer.pos.id)] or { g.file }
@@ -447,6 +466,7 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 		return g.failure(initializer, 'promoted narrow constant initializers require an explicit cast')
 	}
 	g.constant_values[key] = value
+	g.check_initialized(node, name, id, scope)!
 	return g.current_constant(name, value)
 }
 

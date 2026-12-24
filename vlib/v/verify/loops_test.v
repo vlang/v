@@ -21,10 +21,9 @@ fn test_literal_range_loop_generation() ! {
 
 fn test_literal_range_loop_unsupported_forms_fail_closed() {
 	cases := [
-		'fn f() { for i in 0 .. 65 { assert i >= 0 } }',
+		'fn f() { for i in 0 .. 65 { defer { assert i >= 0 } } }',
 		'fn f(n u32) { for i in 0 .. n { assert i >= 0 } }',
 		'fn f() { for i in 0 .. 0 { defer { assert false } } }',
-		'fn f() { for i in 0 .. 8 { for j in 0 .. 8 { assert i == j } } }',
 		'fn f() { for i in 0 .. 1 { assert i == 0 }; assert i == 0 }',
 	]
 	for source in cases {
@@ -123,7 +122,8 @@ fn test_literal_range_loop_exact_budget_and_partial_rollback() ! {
 				for i in 0 .. 8 {
 					for j in 0 .. 7 { assert i >= 0 && j >= 0 }
 				}
-				for k in 0 .. 1 { assert k == 0 }
+				mut m := map[string]int{}
+				for k in 0 .. 1 { m["a"] = k }
 			}
 			fn caller() { over_budget(); assert true }', bits)!
 		assert program.functions == 2
@@ -133,7 +133,7 @@ fn test_literal_range_loop_exact_budget_and_partial_rollback() ! {
 		assert program.obligations.filter(it.function_name == 'caller').all(it.dependencies.len == 0)
 		assert program.skipped.len == 1
 		assert program.skipped.any(it.function_name == 'over_budget'
-			&& it.reason.contains('expansion budget exceeded'))
+			&& it.reason.contains('beyond the expansion budget changes'))
 	}
 }
 

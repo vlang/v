@@ -83,7 +83,7 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 	node := g.a.node(id)
 	generics := if opaque_generics { declared_generics(g.a, node) } else { node.generic_params() }
 	template_name := if opaque_generics { '' } else { generics[0] or { '' } }
-	if (generics.len > 1 && !opaque_generics) || node.is_static_type_method() || node.is_mut {
+	if (generics.len > 1 && !opaque_generics) || node.is_mut {
 		return g.failure(node, 'unsupported function declaration')
 	}
 	mut parameters := []Parameter{}
@@ -297,7 +297,11 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 		if payload == .text { Scalar.opaque } else { payload }
 	}
 	if mode != '' && (return_bindings.len + requires.len + ensures.len != 0
-		|| (!result_type.is_integer() && result_type !in [.boolean, .void, .opaque])) {
+		|| (!result_type.is_integer() && !result_type.is_float() && result_type !in [
+			.boolean,
+			.void,
+			.opaque,
+		])) {
 		return g.failure(node, 'expected an option or result with a scalar payload and no contracts')
 	}
 	if parameters.any(it.record_name in g.interfaces) && requires.len + ensures.len + return_bindings.len != 0 {
@@ -400,6 +404,8 @@ fn (mut g Generator) check_body(function Function) ! {
 		g.source = g.sources[function.file]
 	}
 	node := g.a.node(function.node)
+	g.current_node = function.node
+	g.comptime_scope = ''
 	g.function_name = function.name
 	g.return_mode = function.return_mode
 	g.return_type = function.result_type
@@ -415,6 +421,9 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.definitions = []string{}
 	g.next_symbol = 0
 	g.range_steps_left = max_range_steps
+	g.loop_passes_left = max_loop_translations
+	g.describes_calls = false
+	g.in_arbitrary = false
 	g.deferred = []DeferredBlock{}
 	g.in_defer = false
 	g.validating_defer = false
@@ -705,7 +714,14 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if callee.children_count == 1 {
 			if root := g.address_root(g.a.child(callee, 0)) {
 				if g.smart_cast_roots[root] {
-					return g.failure(node, 'methods of a value checked with `is` are unsupported')
+					if named || worker {
+						return g.failure(node, 'methods of a value checked with `is` are unsupported')
+					}
+					receiver_id := g.a.child(callee, 0)
+					start := g.order_mark(true, state)
+					receiver := g.forgotten_value(receiver_id, mut state)!
+					return g.unknown_method_call(node, receiver_id, receiver, callee.value, start, mut
+						state)
 				}
 			}
 		}
@@ -748,6 +764,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	} else if callee.value in state.bindings {
 		return g.function_value_call(node, state.bindings[callee.value].value, named || worker, mut
 			state)
+	}
+	if g.is_interface_method(target)
+		&& g.has_checked_function(g.signatures[target].parameters.len) {
+		return g.failure(node, 'interface methods with range or invariant parameters are unsupported')
 	}
 	argument_ids << g.a.children_of(node)[1..]
 	argument_ids = argument_ids.map(g.unwrap_value(it))
@@ -999,13 +1019,17 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if describable && g.unexpandable[target] {
 			return g.abstract_call(node, target, argument_ids, mut state)
 		}
+		saved_describes := g.describes_calls
+		g.describes_calls = saved_describes || describable
 		mut value := g.inline_result(function, mut contract) or {
+			g.describes_calls = saved_describes
 			if !describable { return err }
 			g.unexpandable[target] = true
 			g.obligations = g.obligations[..saved_obligations].clone()
 			g.range_steps_left = saved_steps
 			return g.abstract_call(node, target, argument_ids, mut state)
 		}
+		g.describes_calls = saved_describes
 		if value.typ == .opaque && value.present != '' && value.type_name == 'string' {
 			// The caller sees a string of unknown bytes, which can be a view of
 			// memory that the arguments reach.
@@ -1479,6 +1503,20 @@ fn (g &Generator) takes_checked_type(signature Signature) bool {
 	return false
 }
 
+// has_checked_function reports whether a function with as many parameters takes a
+// range or a struct with an `invariant`. V accepts it for a function type or an
+// interface method that declares the plain type.
+fn (g &Generator) has_checked_function(count int) bool {
+	if !g.declares_checked_types() { return false }
+	for name, signature in g.signatures {
+		if signature.parameters.len == count && !name.starts_with('fn value ')
+			&& g.takes_checked_type(signature) {
+			return true
+		}
+	}
+	return false
+}
+
 // declares_checked_types reports whether any loaded source declares an integer
 // range or a struct with an `invariant`.
 fn (g &Generator) declares_checked_types() bool {
@@ -1537,7 +1575,7 @@ fn (mut g Generator) function_value_call(node &flat.Node, callee Value, restrict
 	signature := fn_type_signature(callee.fn_type, callee.fn_module) or {
 		return g.failure(node, 'unsupported function type `${callee.fn_type}`')
 	}
-	if g.takes_checked_type(signature) {
+	if g.takes_checked_type(signature) || g.has_checked_function(signature.parameters.len) {
 		return g.failure(node, 'function values with range or invariant parameters are unsupported')
 	}
 	// Results resolve in the module that spells the type.

@@ -45,8 +45,6 @@ fn test_resource_unsupported_forms_discard_partial_proofs() ! {
 		'fn f() { mut x := 1; mut p := &x; *p = 2 }',
 		'fn f() { x := 1; p := &x; q := &p }',
 		'fn f() { mut x := 1; y := 2; mut p := &x; p = &y }',
-		'fn f() &int { x := 1; return &x }',
-		'fn f() { x := 1; p := &x; assert p == p }',
 		'fn f() { x := 1; { p := &x }; assert *p == x }',
 		cell_decl + 'fn f() { mut p := &Cell{}; for p.value < 2 { assert p.value <= 2, "invariant"; p.value += 1 } }',
 		cell_decl + 'fn f(p &Cell) { mut alias := p; alias.value = 1 }',

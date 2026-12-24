@@ -490,6 +490,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 	if b.m.target.ptr_size == 8 {
 		b.build_native_test_main(opts.test_files, opts.test_run_only)
 		b.build_native_initialization()
+		b.emit_call_target_registration()
 	}
 	// A freestanding program links no libc, so there is no pthread TLS to lower
 	// thread-local variables onto; its single-threaded runtime uses globals.
@@ -16197,7 +16198,9 @@ fn (mut b Builder) build_prefix(node flat.Node, id flat.NodeId) ValueID {
 			if fixed_type_name := b.fixed_array_expr_type_name(child_id) {
 				return b.emit1(.bitcast, b.resolve_type(fixed_type_name), val)
 			}
-			return b.emit1(.load, b.deref_type(val), val)
+			elem_type := b.deref_type(val)
+			b.emit_checked_deref(val, elem_type)
+			return b.emit1(.load, elem_type, val)
 		}
 		else {
 			return val
@@ -16315,7 +16318,9 @@ fn (mut b Builder) build_lvalue_addr(id flat.NodeId) ValueID {
 		}
 		.prefix {
 			if node.op == .mul && node.children_count > 0 {
-				return b.build_expr(b.a.child(&node, 0))
+				ptr := b.build_expr(b.a.child(&node, 0))
+				b.emit_checked_deref(ptr, b.deref_type(ptr))
+				return ptr
 			}
 		}
 		else {}
@@ -16577,10 +16582,12 @@ fn (mut b Builder) generate_spawn_trampoline(func_id int, packet_type TypeID, re
 	if never_returns {
 		// Arguments have been copied out of the packet before the terminating call.
 		b.block_instr2(.call, entry, b.void_type, free_ref, packet_raw)
+		b.emit_checked_call_target(entry, args[0])
 		b.m.add_instr(.call_indirect, entry, ret_type, args)
 		b.block_instr0(.unreachable, entry, b.void_type)
 		return
 	}
+	b.emit_checked_call_target(entry, args[0])
 	result := b.m.add_instr(.call_indirect, entry, ret_type, args)
 	b.block_instr2(.call, entry, b.void_type, free_ref, packet_raw)
 	if ret_type == b.void_type || detached {
@@ -16752,6 +16759,8 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			if closure_addr := b.global_vars[global_name] {
 				getter_addr := b.get_field_ptr(closure_addr, 'closure_get_data')
 				getter := b.emit1(.load, b.deref_type(getter_addr), getter_addr)
+				// No target check here: the thunk passes the context in a volatile
+				// register, which any call before the getter can clobber.
 				return b.emit1(.call_indirect, b.m.type_store.get_ptr(b.i8_type), getter)
 			}
 		}
@@ -17383,6 +17392,9 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	if resolved_name in ['new_map', 'new_map_aligned'] && args.len >= 7 {
 		args = b.fix_native_map_callback_args(node, mut args)
 	}
+	if is_c_call {
+		b.emit_c_call_buffer_checks(resolved_name, args)
+	}
 	result := b.m.add_instr(.call, b.cur_block, ret_type, args)
 	if b.call_never_returns(id, resolved_name, is_c_call) {
 		b.end_never_returning_call()
@@ -18013,6 +18025,18 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 		signed := int(id) >= 0 && value_type == b.wide_integer_type() && b.is_signed_wide_integer_expr(id)
 		return b.multi_convert(value, param_type, signed)
 	}
+	if param_type == b.wide_integer_type() && value_type != param_type {
+		// 128-bit storage is a two-limb struct, not an int_t, so scalars,
+		// floats, pointers and the multi-integer form all need converting.
+		signed := int(id) >= 0 && b.is_signed_wide_integer_expr(id)
+		if b.is_multi_type(value_type) {
+			return b.multi_convert(value, param_type, signed)
+		}
+		if b.is_int_type(value_type) || b.is_float_type(value_type)
+			|| b.is_pointer_type(value_type) {
+			return b.convert_wide_integer(value, param_type, signed)
+		}
+	}
 	if b.is_int_type(param_type) && b.is_int_type(value_type) {
 		return b.coerce_numeric_value(value, param_type)
 	}
@@ -18619,6 +18643,7 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 		}
 		args << arg
 	}
+	b.emit_checked_call_target(b.cur_block, callee)
 	result := b.m.add_instr(.call_indirect, b.cur_block, abi_result_type, args)
 	// A function value or closure can panic like a direct callee.
 	b.emit_panic_check()
@@ -20021,14 +20046,7 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				return b.emit1(.load, elem_type, elem_ptr)
 			}
 			elem_type := if base_type.elem_type > 0 { base_type.elem_type } else { b.i8_type }
-			elem_size := b.m.type_size(elem_type)
-			offset := if elem_size > 1 {
-				elem_size_const := b.m.get_or_add_const(b.i64_type, '${elem_size}')
-				b.emit2(.mul, b.i64_type, index, elem_size_const)
-			} else {
-				index
-			}
-			elem_ptr := b.emit2(.add, base_typ, base, offset)
+			elem_ptr := b.pointer_index_addr(base, base_typ, index, elem_type)
 			return b.emit1(.load, elem_type, elem_ptr)
 		}
 	}
@@ -20205,14 +20223,7 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 				return b.build_array_data_index_addr(base, index, elem_type)
 			}
 			elem_type := if base_type.elem_type > 0 { base_type.elem_type } else { b.i8_type }
-			elem_size := b.m.type_size(elem_type)
-			offset := if elem_size > 1 {
-				elem_size_const := b.m.get_or_add_const(b.i64_type, '${elem_size}')
-				b.emit2(.mul, b.i64_type, index, elem_size_const)
-			} else {
-				index
-			}
-			return b.emit2(.add, base_typ, base, offset)
+			return b.pointer_index_addr(base, base_typ, index, elem_type)
 		}
 	}
 	b.emit_array_value_bounds_check(header.length, index, check_kind)
