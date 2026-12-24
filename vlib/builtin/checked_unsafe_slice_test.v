@@ -2,16 +2,25 @@ module builtin
 
 import os
 
-fn run_checked_slice(source string, tag string) !os.Result {
+fn run_checked_slice_with(source string, tag string, flags []string) !os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'checked_slice_${tag}_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, source)!
 	exe := os.join_path(dir, 'main' + if os.user_os() == 'windows' { '.exe' } else { '' })
-	compile := os.exec([@VEXE, '-gc', 'none', '-checked-unsafe', '-o', exe, path])
+	compile := os.exec([@VEXE, ...flags, '-o', exe, path])
 	assert compile.exit_code == 0, compile.output
 	return os.exec([exe])
+}
+
+fn run_checked_slice(source string, tag string) !os.Result {
+	return run_checked_slice_with(source, tag, ['-gc', 'none', '-checked-unsafe'])
+}
+
+fn run_checked_native_slice(source string, tag string) !os.Result {
+	return run_checked_slice_with(source, tag,
+		['-gc', 'none', '-checked-unsafe', '-b', 'amd64'])
 }
 
 const slice_torn_last_source = '
@@ -56,25 +65,34 @@ fn main() {
 }
 '
 
-fn test_checked_substr_rejects_a_torn_length() {
-	res := run_checked_slice(slice_torn_substr_source, 'substr')!
+fn assert_torn_slice_rejected(source string, tag string) ! {
+	res := run_checked_slice(source, tag)!
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
+	$if linux && amd64 {
+		native := run_checked_native_slice(source, '${tag}_native')!
+		assert native.exit_code != 0, native.output
+		assert native.output.contains('checked-unsafe: out of bounds pointer access'), native.output
+	}
+}
+
+fn test_checked_substr_rejects_a_torn_length() {
+	assert_torn_slice_rejected(slice_torn_substr_source, 'substr')!
 }
 
 fn test_checked_last_rejects_a_torn_length() {
-	res := run_checked_slice(slice_torn_last_source, 'last')!
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
+	assert_torn_slice_rejected(slice_torn_last_source, 'last')!
 }
 
 fn test_checked_slice_rejects_a_torn_length() {
-	res := run_checked_slice(slice_torn_slice_source, 'slice')!
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
+	assert_torn_slice_rejected(slice_torn_slice_source, 'slice')!
 }
 
 fn test_checked_slice_and_last_accept_valid_views() {
 	res := run_checked_slice(slice_valid_source, 'valid')!
 	assert res.exit_code == 0, res.output
+	$if linux && amd64 {
+		native := run_checked_native_slice(slice_valid_source, 'valid_native')!
+		assert native.exit_code == 0, native.output
+	}
 }
