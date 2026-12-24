@@ -786,22 +786,36 @@ fn native_c_struct_abi(struct_name string, target TargetData) ?NativeCStructAbi 
 			field_types: flat.TypeTextList.from_names([if pointer_size == 8 { 'u64' } else { 'u32' }])
 		}
 	}
-	if struct_name == 'C.pthread_mutex_t' {
+	if struct_name == 'C.sem_t' {
+		// Linux glibc sem_t is 32 bytes; other targets keep the previous estimate.
+		size := if target.is_linux() { '[4]u64' } else { '[16]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[8]u64'])
+			field_types: flat.TypeTextList.from_names([size])
+		}
+	}
+	if struct_name == 'C.pthread_mutex_t' {
+		// Linux glibc pthread_mutex_t is 40 bytes.
+		size := if target.is_linux() { '[5]u64' } else { '[8]u64' }
+		return NativeCStructAbi{
+			field_names: ['opaque']
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.pthread_rwlock_t' {
+		// Linux glibc pthread_rwlock_t is 56 bytes.
+		size := if target.is_linux() { '[7]u64' } else { '[25]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[25]u64'])
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.pthread_rwlockattr_t' {
+		// Linux glibc pthread_rwlockattr_t is 8 bytes.
+		size := if target.is_linux() { '[1]u64' } else { '[3]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[3]u64'])
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.pthread_cond_t' {
@@ -811,9 +825,11 @@ fn native_c_struct_abi(struct_name string, target TargetData) ?NativeCStructAbi 
 		}
 	}
 	if struct_name == 'C.pthread_condattr_t' {
+		// Linux glibc pthread_condattr_t is 8 bytes.
+		size := if target.is_linux() { '[1]u64' } else { '[2]u64' }
 		return NativeCStructAbi{
 			field_names: ['opaque']
-			field_types: flat.TypeTextList.from_names(['[2]u64'])
+			field_types: flat.TypeTextList.from_names([size])
 		}
 	}
 	if struct_name == 'C.task_basic_info' {
@@ -2537,6 +2553,15 @@ fn (mut b Builder) register_functions() {
 							}
 						}
 					}
+					// Channel parameters are passed by pointer (reference type), mirroring
+					// the built function signature. Without this, fn_types records the
+					// struct type while the built function takes a pointer, and call-site
+					// coercion emits a spurious load that corrupts the channel pointer.
+					if typ_name_source_id != 0
+						&& flat.source_type_shape(typ_name_source_id).has(.channel_type)
+						&& !b.is_pointer_type(param_type) {
+						param_type = b.m.type_store.get_ptr(param_type)
+					}
 					param_types << param_type
 					param_idx++
 				}
@@ -2621,7 +2646,9 @@ fn (mut b Builder) register_functions() {
 	if b.m.target.ptr_size == 8 { b.register_native_runtime_helpers() }
 	if b.m.target.ptr_size == 8 { b.register_native_allocation_helpers() }
 	if b.m.target.ptr_size == 8 { b.register_native_header_helpers() }
-	if b.m.target.ptr_size == 8 { b.register_native_signal_helpers() }
+	if b.m.target.ptr_size == 8 {
+		b.register_native_signal_helpers()
+	}
 	if b.m.target.ptr_size == 8 { b.register_native_worker_helpers() }
 	// The source-fn registration above registered every `@[export]` body;
 	// now rebind the libc extern names it shadows.
@@ -6824,6 +6851,12 @@ fn (b &Builder) target_lowers_atomics() bool {
 	return b.m.target.arch == 'arm64'
 }
 
+// Buffered channel operations can call the sync runtime on the 64-bit native
+// targets. Concurrent execution still requires real atomic instructions.
+fn (b &Builder) target_lowers_channels() bool {
+	return b.m.target.arch in ['amd64', 'arm64', 'riscv64', 'loongarch64']
+}
+
 fn (mut b Builder) generate_atomic_load_body(func_id int, typ TypeID) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_typ := b.m.type_store.get_ptr(typ)
@@ -9817,6 +9850,12 @@ fn (mut b Builder) source_param_type_name(param flat.Node, fn_name string, modul
 	if param.is_mut && param.op == .amp && flat.source_type_shape(name).has(.pointer) {
 		name = flat.source_type_composition_one(.pointer, name)
 	}
+	// Mut method receivers (e.g. mut ch Channel) are passed by pointer in V.
+	// Convert value receivers to pointer types so the SSA backend dereferences
+	// them correctly instead of treating the pointer as the struct itself.
+	if param.is_mut && idx == 0 && !flat.source_type_shape(name).has(.pointer) {
+		name = flat.source_type_composition_one(.pointer, name)
+	}
 	return name
 }
 
@@ -10082,15 +10121,25 @@ fn (mut b Builder) build_function(node_index int, module_name string) {
 			typ_name_source_id_2 := typ_name_source_id
 
 			mut typ := b.resolve_type_in_module(typ_name_source_id, module_name)
+			is_channel_param := typ_name_source_id != 0
+				&& flat.source_type_shape(typ_name_source_id).has(.channel_type)
 			if checked := b.checker_param_type(node.value_text(), module_name, param_index) {
-				if checked is types.SumType || (checked is types.Struct
+				if (checked is types.SumType || (checked is types.Struct
 					&& b.source_is_sum_type(flat.source_type_name(checked.source_type_id())))
-					|| checker_type_is_function(checked) {
+					|| checker_type_is_function(checked)) && !is_channel_param {
 					typ = b.ssa_type_from_checker_type(checked)
 					if flat.source_type_shape(child.typ).has(.shared_type) {
 						typ = b.m.type_store.get_ptr(typ)
 					}
 				}
+			}
+			if is_channel_param && !b.is_pointer_type(typ) {
+				typ = b.m.type_store.get_ptr(typ)
+			}
+			mut is_mut_value_param := false
+			if child.is_mut && !b.is_pointer_type(typ) {
+				is_mut_value_param = true
+				typ = b.m.type_store.get_ptr(typ)
 			}
 			param_val := b.m.add_value(.argument, typ, child.value_text(), b.m.funcs[func_id].params.len)
 			mut f := b.m.funcs[func_id]
@@ -10104,10 +10153,11 @@ fn (mut b Builder) build_function(node_index int, module_name string) {
 			if (child.is_mut || flat.source_type_shape(child.typ).has(.shared_type))
 				&& b.is_pointer_type(typ) {
 				b.mut_param_names[child.value_text()] = true
-			}
-			if child.is_mut && (child.op == .amp || child.is_mut_builtin_pointer_param())
-				&& b.is_pointer_type(typ) {
-				b.mut_pointer_params[child.value_text()] = b.m.type_store.types[typ].elem_type
+				if is_mut_value_param {
+					b.mut_pointer_params[child.value_text()] = b.m.type_store.types[typ].elem_type
+				} else if b.is_pointer_type(typ) {
+					b.mut_pointer_params[child.value_text()] = b.m.type_store.types[typ].elem_type
+				}
 			}
 			param_index++
 		}
@@ -10892,21 +10942,27 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 			TypeID(0)
 		}
 		if declared_storage_type > 0 {
-			rhs_val = b.coerce_expr_for_type(rhs_id, rhs_val, declared_storage_type)
-			value_typ := b.value_type(rhs_val)
-			// A scalar declared type must not retype an aggregate value: an
-			// unresolved declared type falls back to i64, and promoting a
-			// 12-byte string to an 8-byte i64 slot corrupts the stack and makes
-			// the print path stringify the struct as an integer.
-			value_is_aggregate := value_typ > 0
-				&& b.m.type_store.types[value_typ].kind in [.struct_t, .array_t]
-			if value_typ == declared_storage_type
-				|| ((b.is_int_type(declared_storage_type)
-					|| b.is_float_type(declared_storage_type)
-					|| b.is_pointer_type(declared_storage_type)) && !value_is_aggregate) {
-				// `__map_val := make_ref()` declared as `Kind` holds the loaded
-				// `Kind`, not the `&Kind` it was initialized from.
-				rhs_type = declared_storage_type
+			mut is_channel := false
+			if declared_type_source_id != 0 && flat.source_type_shape(declared_type_source_id).has(.channel_type) {
+				is_channel = true
+			}
+			if !is_channel {
+				rhs_val = b.coerce_expr_for_type(rhs_id, rhs_val, declared_storage_type)
+				value_typ := b.value_type(rhs_val)
+				// A scalar declared type must not retype an aggregate value: an
+				// unresolved declared type falls back to i64, and promoting a
+				// 12-byte string to an 8-byte i64 slot corrupts the stack and makes
+				// the print path stringify the struct as an integer.
+				value_is_aggregate := value_typ > 0
+					&& b.m.type_store.types[value_typ].kind in [.struct_t, .array_t]
+				if value_typ == declared_storage_type
+					|| ((b.is_int_type(declared_storage_type)
+						|| b.is_float_type(declared_storage_type)
+						|| b.is_pointer_type(declared_storage_type)) && !value_is_aggregate) {
+					// `__map_val := make_ref()` declared as `Kind` holds the loaded
+					// `Kind`, not the `&Kind` it was initialized from.
+					rhs_type = declared_storage_type
+				}
 			}
 		}
 		if int(rhs_id) >= 0 && b.a.nodes[int(rhs_id)].kind == .nil_literal && lhs.typ != 0 {
@@ -14501,7 +14557,7 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 		b.m.errors << '${location}error: malformed infix expression `${node.op}` with ${node.children_count} operand(s)'
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
-	if node.op == .arrow && b.target_lowers_atomics()
+	if node.op == .arrow && b.target_lowers_channels()
 		&& b.build_channel_send(b.a.child(&node, 0), b.a.child(&node, 1)) {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
@@ -16093,7 +16149,7 @@ fn (mut b Builder) build_prefix(node flat.Node, id flat.NodeId) ValueID {
 	if node.value == 'shared' {
 		return b.build_lvalue_addr(b.a.child(&node, 0))
 	}
-	if node.op == .arrow && b.target_lowers_atomics() {
+	if node.op == .arrow && b.target_lowers_channels() {
 		if received := b.build_channel_receive(b.a.child(&node, 0)) {
 			return received
 		}
@@ -17197,6 +17253,10 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			resolved_name = actual_name
 			fn_idx = stub_id
 			is_method = true
+		} else if stub_id := b.register_builtin_method_stub(actual_name, id, node) {
+			resolved_name = actual_name
+			fn_idx = stub_id
+			is_method = true
 		} else if stub_id := b.register_missing_call_stub(actual_name, id, node, base_id,
 			is_method) {
 			resolved_name = actual_name
@@ -17810,6 +17870,43 @@ fn (b &Builder) direct_interface_method_id(impl_id u32, method string) ?int {
 		}
 	}
 	return none
+}
+
+// register_builtin_method_stub registers checker-known runtime methods that the
+// SSA backend does not lower yet, notably channel try_push/try_pop. The stub
+// keeps the call ABI and result type so native code generation can complete.
+fn (mut b Builder) register_builtin_method_stub(name string, call_id flat.NodeId, node flat.Node) ?int {
+	if !name.contains('.') {
+		return none
+	}
+	receiver_name := name.all_before_last('.')
+	if !receiver_name.starts_with('chan ') {
+		return none
+	}
+	if existing := b.fn_ids[name] {
+		return existing
+	}
+	mut params := []TypeID{cap: node.children_count}
+	// Channel methods take the channel by pointer (mut receiver)
+	channel_ptr_type := b.m.type_store.get_ptr(b.resolve_type(flat.source_type_id(receiver_name)))
+	params << channel_ptr_type
+	for i in 1 .. node.children_count {
+		arg_id := b.a.child(&node, i)
+		arg_type_name := b.checked_expr_type_name(arg_id)
+		params << if arg_type_name != 0 {
+			b.resolve_type(arg_type_name)
+		} else {
+			b.i64_type
+		}
+	}
+	ret_type := b.call_expr_result_type(call_id, node)
+	func_id := b.register_synthetic_function(name, ret_type, params)
+	if name.contains('Channel.') && (name.contains('try_push') || name.contains('try_pop_from_select') || name.contains('try_pop_impl')) {
+		mut f := b.m.funcs[func_id]
+		f.is_c_extern = true
+		b.m.funcs[func_id] = f
+	}
+	return func_id
 }
 
 // register_missing_call_stub materializes a checker-validated call whose native
@@ -19438,11 +19535,38 @@ fn (b &Builder) should_pass_ident_addr_for_ptr_param(addr ValueID, param_type Ty
 	return arg.kind !in [.ptr_t, .func_t]
 }
 
+// build_channel_len_closed lowers ch.len and ch.closed property access to
+// direct Channel field reads, mirroring the C backend's inline expansion
+// (Channel.len returns read_avail; closed tests the closed flag). Returns
+// none when the base is not a channel, letting the caller fall back to
+// generic field handling.
+fn (mut b Builder) build_channel_len_closed(base_id flat.NodeId, addr ValueID, field_name string) ?ValueID {
+	if field_name != 'len' && field_name != 'closed' {
+		return none
+	}
+	type_name_id := b.checked_expr_type_name(base_id)
+	if type_name_id == 0 {
+		return none
+	}
+	if !flat.source_type_name(type_name_id).starts_with('chan ') {
+		return none
+	}
+	if field_name == 'len' {
+		field_ptr := b.get_field_ptr(addr, 'read_avail')
+		len_val := b.emit1(.load, b.u32_type, field_ptr)
+		return b.coerce_numeric_value(len_val, b.i32_type)
+	}
+	field_ptr := b.get_field_ptr(addr, 'closed')
+	closed_val := b.emit1(.load, b.u16_type, field_ptr)
+	zero := b.m.get_or_add_const(b.u16_type, '0')
+	return b.emit2(.ne, b.i1_type, closed_val, zero)
+}
+
 fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 	if b.has_packed_arrays && node.value_text() == 'len' && node.children_count > 0 {
 		if info := b.packed_array_info(b.a.child(&node, 0)) { return b.multi_int(info.len) }
 	}
-	if b.target_lowers_atomics() && node.value_text() in ['closed', 'len', 'cap'] {
+	if b.target_lowers_channels() && node.value_text() in ['closed', 'len', 'cap'] {
 		if property := b.build_channel_property(node) {
 			return property
 		}
@@ -19575,6 +19699,11 @@ fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 			if field_name == 'len' && b.is_map_related_type(b.deref_type(addr)) {
 				return b.load_map_len(addr)
 			}
+			if field_name in ['len', 'closed'] {
+				if len_val := b.build_channel_len_closed(base_id, addr, field_name) {
+					return len_val
+				}
+			}
 			if field := b.load_smartcast_sum_selector(addr, base_id, field_name) {
 				return field
 			}
@@ -19599,6 +19728,11 @@ fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 		return b.emit1(.load, b.deref_type(field_ptr), field_ptr)
 	}
 	base_val := b.build_expr(base_id)
+	if field_name in ['len', 'closed'] {
+		if len_val := b.build_channel_len_closed(base_id, base_val, field_name) {
+			return len_val
+		}
+	}
 	base_typ := b.value_type(base_val)
 	if field_name == 'len' && b.is_map_related_type(base_typ) {
 		if b.is_pointer_type(base_typ) {
@@ -19611,10 +19745,21 @@ fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 	if base_typ > 0 && base_typ < b.m.type_store.types.len {
 		base_type := b.m.type_store.types[base_typ]
 		if base_type.kind == .ptr_t && base_type.elem_type > 0
-			&& base_type.elem_type < b.m.type_store.types.len
-			&& b.m.type_store.types[base_type.elem_type].kind == .struct_t {
-			field_ptr := b.get_field_ptr(base_val, field_name)
-			return b.load_selector_field(node, base_type.elem_type, field_ptr)
+			&& base_type.elem_type < b.m.type_store.types.len {
+			elem_type := b.m.type_store.types[base_type.elem_type]
+			// Handle double-pointer (reference types like channels)
+			if elem_type.kind == .ptr_t && elem_type.elem_type > 0
+				&& elem_type.elem_type < b.m.type_store.types.len
+				&& b.m.type_store.types[elem_type.elem_type].kind == .struct_t {
+				// Dereference once to get the struct pointer
+				deref_val := b.emit1(.load, base_type.elem_type, base_val)
+				field_ptr := b.get_field_ptr(deref_val, field_name)
+				return b.load_selector_field(node, elem_type.elem_type, field_ptr)
+			}
+			if elem_type.kind == .struct_t {
+				field_ptr := b.get_field_ptr(base_val, field_name)
+				return b.load_selector_field(node, base_type.elem_type, field_ptr)
+			}
 		}
 	}
 	if base_typ > 0 && base_typ < b.m.type_store.types.len
@@ -20401,7 +20546,7 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 		return b.build_fixed_array_init(node)
 	}
 	type_shape := flat.source_type_shape(type_id)
-	if type_shape.has(.channel_type) && b.target_lowers_atomics() {
+	if type_shape.has(.channel_type) && b.target_lowers_channels() {
 		if channel := b.build_channel_init(node) {
 			return channel
 		}
@@ -21257,6 +21402,10 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 	}
 	if name_id == ssa_strings_builder_source_type {
 		return b.array_type
+	}
+	// C.atomic_uintptr_t is a typedef for void* (8 bytes on 64-bit)
+	if flat.source_type_name(name_id) == 'C.atomic_uintptr_t' {
+		return b.u64_type
 	}
 	if shape.has(.map_type) || name_id in [ssa_map_source_type, ssa_nominal_map_source_type] {
 		return b.map_type
