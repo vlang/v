@@ -105,13 +105,20 @@ pub fn (mut u Untar) read_single_block(block []u8) !ReadResult {
 }
 
 fn (mut u Untar) read_header() ! {
+	u.read.long_path = unsafe { nil }
 	u.size = int(u.extract_octal(124, 12))
 	header := u.buffer[156] // pos 0x9c
 	block_header := BlockHeader.from(header) or {
+		u.long_path = unsafe { nil }
 		u.read.special = .unknown
 		u.read.path_len = 0
 		u.reader.other_block(mut u.read, 'size:${u.size}')
 		return
+	}
+	// A GNU `L` long-name entry applies only to the immediately following file
+	// header. Discard it when any other header type arrives.
+	if block_header != .file {
+		u.long_path = unsafe { nil }
 	}
 	match block_header {
 		.dir {
@@ -130,6 +137,7 @@ fn (mut u Untar) read_header() ! {
 			u.read.special = .no
 			if u.long_path != unsafe { nil } {
 				u.read.set_long_path(u.long_path)
+				u.long_path = unsafe { nil }
 				if u.size > 0 {
 					u.state = .data
 				}
