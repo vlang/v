@@ -10620,8 +10620,9 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		return t.make_ident(out_name)
 	}
 	if clean_id == flat.source_type_string {
-		t.mark_fn_used('string__clone')
-		return t.make_call_typed('string__clone', [source], flat.source_type_string)
+		clone_fn := if t.clone_shares_literals { 'string__clone_static' } else { 'string__clone' }
+		t.mark_fn_used(clone_fn)
+		return t.make_call_typed(clone_fn, [source], flat.source_type_string)
 	}
 	// A borrowed error, such as a module-level `IError` constant, is copied with the
 	// dynamic error clone: whoever receives the copy may free it, never the shared original.

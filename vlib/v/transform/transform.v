@@ -325,6 +325,7 @@ mut:
 	temp_counter                        int
 	global_temp_counter                 int
 	pending_stmts                       []NodeId
+	clone_shares_literals               bool // see make_borrowed_read_clone
 	smartcast_stack                     []SmartcastContext
 	generic_typeof_smartcasts           []SmartcastContext // narrowings of the generic body being cloned, for its `typeof` fold
 	invalidated_smartcasts              map[string]bool

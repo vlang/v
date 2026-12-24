@@ -1097,3 +1097,137 @@ fn test_autofree_option_string_shared() {
 	assert out.output.trim_space().split_into_lines() == expected, out.output
 	run_sanitized(root, source, expected)
 }
+
+// A generic container that returns a string and then overwrites or removes its slot keeps the
+// literals that it stores: a copy of one would be freed with the slot.
+const autofree_generic_container_source = "module main
+
+import datatypes
+
+struct Box[T] {
+mut:
+	items []T
+	v     T
+	m     map[string]T
+}
+
+fn (mut b Box[T]) add(t T) {
+	b.items << t
+	b.v = t
+	b.m['k'] = t
+}
+
+fn (mut b Box[T]) add_all(list ...T) {
+	b.items << list
+}
+
+fn (mut b Box[T]) add_optional(t ?T) {
+	b.items << t or { return }
+}
+
+fn (mut b Box[T]) replace_first(t T) T {
+	old := b.items[0]
+	b.items[0] = t
+	return old
+}
+
+fn (mut b Box[T]) replace_v(t T) T {
+	old := b.v
+	b.v = t
+	return old
+}
+
+fn (mut b Box[T]) replace_m(t T) T {
+	old := b.m['k'] or { t }
+	b.m['k'] = t
+	return old
+}
+
+fn (mut b Box[T]) take() T {
+	old := b.items[0]
+	b.items.delete(0)
+	return old
+}
+
+fn boxes() {
+	mut b := Box[string]{}
+	b.add('one')
+	println(b.replace_first('two'))
+	println(b.replace_v('three'))
+	println(b.replace_m('four'))
+	b.add_all('five', 'six')
+	b.add_optional('seven')
+	for _ in 0 .. 4 {
+		println(b.take())
+	}
+	println(b.v)
+	println(b.m)
+}
+
+fn containers() ! {
+	mut heap := datatypes.MinHeap[string]{}
+	heap.insert('beta')
+	heap.insert('alpha')
+	heap.insert('gamma')
+	for _ in 0 .. 3 {
+		println(heap.pop()!)
+	}
+	mut deque := datatypes.new_deque[string]()
+	deque.push_back('front')
+	deque.push_back('back')
+	println(deque.pop_front()!)
+	println(deque.pop_back()!)
+	mut slots := datatypes.new_slot_map[string]()
+	key := slots.insert('slot')
+	println(slots.remove(key) or { 'none' })
+	mut bimap := datatypes.new_bimap[string, string]()
+	bimap.set('k', 'v')!
+	println(bimap.delete_value('v'))
+	println(bimap.len())
+	mut queue := datatypes.new_indexed_priority_queue[string, int]()
+	queue.push('late', 2)!
+	queue.push('early', 1)!
+	println(queue.pop()!)
+	println(queue.pop()!)
+}
+
+// The containers copy allocated strings, which the caller frees.
+fn allocated(i int) ! {
+	a := 'a\${i}'
+	b := 'b\${i}'
+	mut stack := datatypes.Stack[string]{}
+	stack.push(a)
+	stack.push(b)
+	println(stack.pop()!)
+	println(stack.peek()!)
+	mut ring := datatypes.new_ringbuffer[string](2)
+	ring.push(a)!
+	ring.push(b)!
+	println(ring.pop()!)
+	println(ring.pop()!)
+	println(a + b)
+}
+
+fn main() {
+	boxes()
+	containers()!
+	allocated(1)!
+}
+"
+
+const autofree_generic_container_output = ['one', 'one', 'one', 'two', 'five', 'six', 'seven',
+	'three', "{'k': 'four'}", 'alpha', 'beta', 'gamma', 'front', 'back', 'slot', 'true', '0', 'early',
+	'late', 'b1', 'a1', 'a1', 'b1', 'a1b1']
+
+fn test_autofree_generic_container() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_generic_container_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_generic_container_source) or { panic(err) }
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', 'run', source])
+	assert out.exit_code == 0, out.output
+	assert out.output.trim_space().split_into_lines() == autofree_generic_container_output, out.output
+	run_sanitized(root, source, autofree_generic_container_output)
+}
