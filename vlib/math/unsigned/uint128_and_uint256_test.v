@@ -159,7 +159,7 @@ fn test_uint128_separators() {
 	]
 
 	for ts in test_strings {
-		with := unsigned.uint128_from_dec_str(ts) or {
+		parsed := unsigned.uint128_from_dec_str(ts) or {
 			assert false, 'invalid Uint128 string ${ts}'
 			panic('')
 		}
@@ -169,7 +169,7 @@ fn test_uint128_separators() {
 			panic('')
 		}
 
-		assert with == without
+		assert parsed == without
 	}
 }
 
@@ -516,7 +516,7 @@ fn test_uint256_separators() {
 	]
 
 	for ts in test_strings {
-		with := unsigned.uint256_from_dec_str(ts) or {
+		parsed := unsigned.uint256_from_dec_str(ts) or {
 			assert false, 'invalid Uint256 string ${ts}'
 			panic('')
 		}
@@ -526,7 +526,7 @@ fn test_uint256_separators() {
 			panic('')
 		}
 
-		assert with == without
+		assert parsed == without
 	}
 }
 

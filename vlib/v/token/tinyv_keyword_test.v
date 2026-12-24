@@ -32,6 +32,7 @@ fn test_from_string_tinyv_recognises_every_keyword_it_tables() {
 		'rlock':      Token.key_rlock
 		'spawn':      Token.key_spawn
 		'union':      Token.key_union
+		'with':       Token.key_with
 		'assert':     Token.key_assert
 		'atomic':     Token.key_atomic
 		'import':     Token.key_import

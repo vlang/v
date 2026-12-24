@@ -9585,6 +9585,17 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, typ)
 		return
 	}
+	// `context` names the thread-local implicit context when no ordinary
+	// binding shadows it. Resolve the bare ident to the `__v_context` global in
+	// builtin, so locals named `context` keep their meaning.
+	if name == 'context' {
+		mut rewritten := node
+		rewritten.value = '__v_context'
+		mut tree := unsafe { tc.a }
+		tree.set_node(id, rewritten)
+		tc.register_synth_type(id, *tc.parse_type(flat.source_type_id('ImplicitContext')))
+		return
+	}
 	if tc.should_diagnose(id) {
 		if _ := tc.future_local_decl_id(name, id) {
 			tc.record_error(.unknown_ident, 'undefined variable `${name}` (used before declaration)', id)

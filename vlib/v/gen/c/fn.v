@@ -1058,6 +1058,35 @@ fn (g &FlatGen) has_exported_dll_main() bool {
 	return false
 }
 
+// main_context_param_name returns the name of main's implicit context
+// parameter, or '' when main declares none. The C entry inlines main's body, so
+// the parameter is materialized there from the runtime context.
+fn (g &FlatGen) main_context_param_name() string {
+	mut cur_module := ''
+	for node_idx in g.top_level_nodes() {
+		node := g.a.nodes[node_idx]
+		if node.kind == .file {
+			cur_module = ''
+			continue
+		}
+		if node.kind == .module_decl {
+			cur_module = node.value
+			continue
+		}
+		if node.kind != .fn_decl || node.value != 'main' || cur_module !in ['', 'main'] {
+			continue
+		}
+		for i := 0; i < node.children_count; i++ {
+			child := g.a.child_node(&node, i)
+			if child.kind != .param {
+				break
+			}
+			return child.value
+		}
+	}
+	return ''
+}
+
 fn (g &FlatGen) has_entry_main() bool {
 	mut cur_module := ''
 	for node_idx in g.top_level_nodes() {
@@ -4898,6 +4927,20 @@ fn (g &FlatGen) empty_spawn_value() string {
 	return '(__v_thread){0}'
 }
 
+// write_spawn_call starts the spawn being emitted. A thread spawn packs the
+// parent context alongside the wrapper and argument, so the new thread starts
+// with the context copied at spawn time (RFC 036 binding rule 5). Coroutines
+// share the OS thread and keep the direct call.
+fn (mut g FlatGen) write_spawn_call(wrapper string, arg string) {
+	if g.spawn_coroutine {
+		g.write('${g.spawn_start_fn()}(${wrapper}, (void*)(${arg}), NULL)')
+		return
+	}
+	tmp := g.tmp_count
+	g.tmp_count++
+	g.write('({ SpawnContextArgs* _sc${tmp} = (SpawnContextArgs*)__v_thread_alloc(sizeof(SpawnContextArgs)); _sc${tmp}->entry = ${wrapper}; _sc${tmp}->arg = (void*)(${arg}); _sc${tmp}->ctx = __v_context; ${g.spawn_start_fn()}(__v_spawn_context_entry, (void*)_sc${tmp}, __v_thread_free); })')
+}
+
 fn (mut g FlatGen) gen_spawn_expr(node flat.Node) {
 	g.needs_thread_runtime = true
 	// The transformer marks a spawn whose handle is discarded; start its thread
@@ -5098,7 +5141,7 @@ fn (mut g FlatGen) gen_spawn_expr(node flat.Node) {
 		g.write(g.empty_spawn_value())
 		return
 	}
-	g.write('${g.spawn_start_fn()}(${wrapper}, (void*)(${arg_expr}), NULL)')
+	g.write_spawn_call(wrapper, arg_expr)
 }
 
 fn (g &FlatGen) spawn_selector_fn_value_type(callee_id flat.NodeId, fn_node flat.Node) ?types.FnType {
@@ -5355,7 +5398,8 @@ fn (mut g FlatGen) emit_args_spawn_expr(cfn string, args []SpawnPackedArg, ret_c
 	for i, capture in captures {
 		g.write_spawn_capture_init(tmp, i, capture)
 	}
-	g.write('${g.spawn_start_fn()}(${wrapper}, (void*)_sa${tmp}, __v_thread_free); })')
+	g.write_spawn_call(wrapper, '_sa${tmp}')
+	g.write('; })')
 }
 
 fn (mut g FlatGen) ensure_fn_value_spawn_wrapper(fn_ct string, args []SpawnPackedArg, ret_ct string, captures []SpawnClosureCapture, destroys_fn bool) (string, string) {
@@ -5435,7 +5479,8 @@ fn (mut g FlatGen) emit_fn_value_spawn_expr(call_id flat.NodeId, fn_node flat.No
 	for i, capture in captures {
 		g.write_spawn_capture_init(tmp, i, capture)
 	}
-	g.write('${g.spawn_start_fn()}(${wrapper}, (void*)_sa${tmp}, __v_thread_free); })')
+	g.write_spawn_call(wrapper, '_sa${tmp}')
+	g.write('; })')
 }
 
 fn (mut g FlatGen) write_spawn_packed_arg_init(tmp int, idx int, arg SpawnPackedArg) {
@@ -6208,6 +6253,10 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 			}
 			g.gen_profile_registration()
 			g.gen_executable_cleanup_registration()
+		}
+		context_name := g.main_context_param_name()
+		if context_name.len > 0 {
+			g.writeln('\tImplicitContext ${context_name} = __v_context;')
 		}
 		g.gen_live_initialization()
 	} else {

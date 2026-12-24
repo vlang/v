@@ -247,8 +247,8 @@ fn test_files_honours_the_test_filter_and_the_limit() {
 	os.write_file(probe_path('extra_test.v'), 'module main\n')!
 	without := tool_files(ws, '{"include_tests":false}')
 	assert !without.contains('extra_test.v'), without
-	with := tool_files(ws, '{"include_tests":true}')
-	assert with.contains('extra_test.v'), with
+	with_tests := tool_files(ws, '{"include_tests":true}')
+	assert with_tests.contains('extra_test.v'), with_tests
 	limited := tool_files(ws, '{"limit":1}')
 	assert field(replace_all(limited, '\t', ''), 'returned') == '1', limited
 	assert field(replace_all(limited, '\t', ''), 'truncated') != '0', limited

@@ -141,23 +141,23 @@ fn test_a_record_reads_back_the_errors_of_the_instances_after_its_entries() {
 	for e in errors {
 		write_incremental_instance_error(mut b, e.key, e.d)
 	}
-	with := b.str()
-	again := decode_incremental_record(with) or { panic('the record with them reads as none') }
+	encoded := b.str()
+	again := decode_incremental_record(encoded) or { panic('the record with them reads as none') }
 	assert again.instances_known
 	assert again.instances == errors
 	assert again.entries.len == 1
 	assert again.details(0) == record.details(0)
 	// They are not known when their lines are not all there, nor when a line
 	// follows them; the entries are read all the same.
-	second := with.index('\ni\t3\t') or { panic('no second error') }
-	for cut in [with.len - 1, second + 1, text.len + 5] {
-		cut_short := decode_incremental_record(with[..cut]) or {
+	second := encoded.index('\ni\t3\t') or { panic('no second error') }
+	for cut in [encoded.len - 1, second + 1, text.len + 5] {
+		cut_short := decode_incremental_record(encoded[..cut]) or {
 			panic('cut at ${cut}: the record reads as none')
 		}
 		assert !cut_short.instances_known, 'cut at ${cut}'
 		assert cut_short.entries.len == 1
 	}
-	after := decode_incremental_record(with + 'i\t0\tfirst\n') or {
+	after := decode_incremental_record(encoded + 'i\t0\tfirst\n') or {
 		panic('the record reads as none')
 	}
 	assert !after.instances_known

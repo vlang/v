@@ -437,12 +437,12 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 		assert code.contains('goroutines__init();')
 		assert code.contains('__v_coroutine_try_spawn(')
 		assert code.contains('__v_coroutine_spawn(work_thread_wrapper_detached, (void*)(NULL), NULL)')
-		assert code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
+		assert code.contains('__v_thread_spawn_detached(__v_spawn_context_entry,')
 
 		assert prealloc.exit_code == 0, prealloc.output
 		prealloc_code := os.read_file(prealloc_path)!
 		assert !prealloc_code.contains('__v_coroutine_spawn(')
-		assert prealloc_code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
+		assert prealloc_code.contains('__v_thread_spawn_detached(__v_spawn_context_entry,')
 	}
 }
 

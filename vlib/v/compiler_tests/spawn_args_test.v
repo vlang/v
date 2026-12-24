@@ -98,7 +98,7 @@ fn check_spawn_free_arguments(c_code string, compact string) {
 	assert compact.contains('typedefstruct{free_args__Counter*a0;i64a1;i64a2;}free_args__add_thread_args;'), c_code
 	assert entry.contains('->a0=c;'), entry
 	// A discarded handle starts detached.
-	assert entry.contains('__v_thread_spawn_detached(free_args__add_args_thread_wrapper_detached,(void*)_sa'), entry
+	assert entry.contains('->entry=free_args__add_args_thread_wrapper_detached;'), entry
 	assert c_code.contains('free_args__add(__v_spawn_args->a0, __v_spawn_args->a1, __v_spawn_args->a2)'), c_code
 }
 
@@ -107,7 +107,7 @@ fn check_spawn_method_arguments(c_code string, compact string) {
 	entry := spawn_args_compact_c(spawn_args_entry(c_code, 'method_args'))
 	assert compact.contains('typedefstruct{method_args__Counter*a0;i64a1;}method_args__Counter__bump_thread_args;'), c_code
 	assert entry.contains('->a0=c;'), entry
-	assert entry.contains('__v_thread_spawn_detached(method_args__Counter__bump_args_thread_wrapper_detached,(void*)_sa'), entry
+	assert entry.contains('->entry=method_args__Counter__bump_args_thread_wrapper_detached;'), entry
 	assert c_code.contains('method_args__Counter__bump(__v_spawn_args->a0, __v_spawn_args->a1)'), c_code
 }
 
@@ -117,7 +117,7 @@ fn check_spawn_value_receiver(c_code string, compact string) {
 	assert compact.contains('typedefstruct{value_receiver__Greetera0;}value_receiver__Greeter__greet_thread_args;'), c_code
 	assert entry.contains('->a0=g;'), entry
 	assert !entry.contains('->a0=&g;'), entry
-	assert entry.contains('__v_thread_spawn_detached(value_receiver__Greeter__greet_args_thread_wrapper_detached,(void*)_sa'), entry
+	assert entry.contains('->entry=value_receiver__Greeter__greet_args_thread_wrapper_detached;'), entry
 	assert c_code.contains('value_receiver__Greeter__greet(__v_spawn_args->a0)'), c_code
 	assert !c_code.contains('(value_receiver__Greeter)arg'), c_code
 }
@@ -153,8 +153,15 @@ fn check_spawn_checked_result(c_code string) {
 // The named closure remains caller-owned and can be reused after join.
 fn check_spawn_captured_fn_value(c_code string, compact string) {
 	entry := spawn_args_entry(c_code, 'captured_fn_value')
-	wrapper_name := entry.all_after('__v_thread_spawn(').all_before(',')
-	assert wrapper_name.starts_with('fn_value_args_thread_wrapper'), entry
+	mut wrapper_name := ''
+	for part in entry.split('->entry = ') {
+		name := part.all_before(';').trim_space()
+		if name.starts_with('fn_value_args_thread_wrapper') {
+			wrapper_name = name
+			break
+		}
+	}
+	assert wrapper_name.len > 0, entry
 	assert entry.contains('fn_value_thread_args_'), entry
 	assert compact.contains('f;}fn_value_thread_args_'), c_code
 	wrapper := spawn_args_wrapper(c_code, wrapper_name)
@@ -168,13 +175,13 @@ fn check_spawn_captured_fn_value(c_code string, compact string) {
 fn check_discarded_spawn(c_code string, compact string) {
 	entry := spawn_args_entry(c_code, 'discarded_spawn')
 	assert c_code.contains('static __v_thread __v_thread_spawn_detached(__v_thread_start_fn start, void* arg, void (*cleanup)(void*))'), c_code
-	assert compact.count('__v_thread_spawn_detached(discarded_spawn__work_thread_wrapper_detached,') == 4, c_code
-	assert compact.count('__v_thread_spawn_detached(discarded_spawn__answer_thread_wrapper_detached,') == 1, c_code
-	assert compact.contains('__v_thread_spawn_detached(discarded_spawn__add_args_thread_wrapper_detached,(void*)_sa'), c_code
+	assert compact.count('->entry=discarded_spawn__work_thread_wrapper_detached;') == 4, c_code
+	assert compact.count('->entry=discarded_spawn__answer_thread_wrapper_detached;') == 1, c_code
+	assert compact.contains('->entry=discarded_spawn__add_args_thread_wrapper_detached;'), c_code
 	// The spawn nested in the arguments is joined by wait_for.
-	assert compact.contains('__v_thread_spawn_detached(discarded_spawn__wait_for_args_thread_wrapper_detached,(void*)_sa'), c_code
-	assert compact.count('__v_thread_spawn(discarded_spawn__answer_thread_wrapper,') == 3, c_code
-	assert compact.contains('__v_threadt=__v_thread_spawn(discarded_spawn__answer_thread_wrapper,'), c_code
+	assert compact.contains('->entry=discarded_spawn__wait_for_args_thread_wrapper_detached;'), c_code
+	assert compact.count('->entry=discarded_spawn__answer_thread_wrapper;') == 3, c_code
+	assert compact.contains('__v_threadt=({'), c_code
 	array_wrapper := spawn_args_wrapper(c_code, 'discarded_spawn__make_array_thread_wrapper_detached')
 	assert array_wrapper.contains('(void)arg; void* __v_signal_stack = __v_thread_signal_stack_enter(&arg); Array __tr = discarded_spawn__make_array();'), array_wrapper
 	assert array_wrapper.contains('array__free(&(__tr));'), array_wrapper
@@ -202,20 +209,20 @@ fn check_discarded_nested_results(c_code string) {
 
 fn check_discarded_aggregate_spawns(c_code string) {
 	entry := spawn_args_compact_c(spawn_args_entry(c_code, 'discarded_aggregate'))
-	assert entry.count('__v_thread_spawn_detached(discarded_aggregate__answer_thread_wrapper_detached,') == 8, entry
+	assert entry.count('->entry=discarded_aggregate__answer_thread_wrapper_detached;') == 10, entry
 	// Compared spawns keep their handles until the comparison finishes.
-	assert entry.count('__v_thread_spawn_comparable(discarded_aggregate__answer_thread_wrapper_detached,') == 2, entry
-	assert entry.count('__v_thread_spawn(discarded_aggregate__answer_thread_wrapper,') == 2, entry
+	assert entry.count('->entry=discarded_aggregate__answer_thread_wrapper;') == 2, entry
 }
 
 // A discarded conditional detaches spawns in its value branches. A branch
 // yielding an existing handle leaves it joinable for a later wait().
 fn check_discarded_conditional_spawns(c_code string) {
 	entry := spawn_args_compact_c(spawn_args_entry(c_code, 'discarded_conditional'))
-	assert entry.count('__v_thread_spawn_detached(discarded_conditional__work_thread_wrapper_detached,') == 6, entry
-	assert entry.count('__v_thread_spawn_detached(discarded_conditional__other_thread_wrapper_detached,') == 6, entry
-	assert !entry.contains('__v_thread_spawn(discarded_conditional__other_thread_wrapper,'), entry
-	assert entry.contains('__v_threadt=__v_thread_spawn(discarded_conditional__work_thread_wrapper,'), entry
+	assert entry.count('->entry=discarded_conditional__work_thread_wrapper_detached;') == 6, entry
+	assert entry.count('->entry=discarded_conditional__other_thread_wrapper_detached;') == 6, entry
+	assert !entry.contains('->entry=discarded_conditional__other_thread_wrapper;'), entry
+	assert entry.contains('__v_threadt=({'), entry
+	assert entry.contains('->entry=discarded_conditional__work_thread_wrapper;'), entry
 	assert entry.count('(void)(t);') == 2, entry
 }
 
