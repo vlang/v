@@ -30,12 +30,25 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		|| g.contains_value_branch(parts[1]) {
 		return g.failure(node, 'unsupported loop, expected a condition and a leading invariant')
 	}
+	mut measure := ''
 	mut end := 3
 	for end < parts.len {
 		clause := g.a.node(parts[end])
 		if clause.kind != .assert_stmt || clause.children_count != 2 { break }
 		message := g.a.child_node(clause, 1)
-		if message.kind != .string_literal || message.value != 'invariant' { break }
+		if message.kind != .string_literal || message.value !in ['invariant', 'decreases'] { break }
+		if message.value == 'decreases' {
+			expr := g.a.child_node(clause, 0)
+			if measure != '' || expr.kind != .infix || expr.op != .ge || expr.children_count != 2
+				|| g.a.child_node(expr, 0).kind != .ident || g.a.child_node(expr, 1).kind != .int_literal
+				|| g.a.child_node(expr, 1).value != '0' {
+				return g.failure(clause, "expected one loop measure: assert n >= 0, 'decreases'")
+			}
+			measure = g.a.child_node(expr, 0).value
+			if measure !in state.bindings || !state.bindings[measure].value.typ.is_integer() {
+				return g.failure(clause, 'loop measure must be an integer binding')
+			}
+		}
 		if g.contains_value_branch(g.a.child(clause, 0)) {
 			return g.failure(clause, 'value branches in loop invariants are unsupported')
 		}
@@ -45,6 +58,9 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		g.in_induction = saved
 		g.expanded_loop(node, parts[1], parts[3..], mut state)!
 		return
+	}
+	if 'total' in g.policies[g.function_name] && measure == '' {
+		return g.failure(node, 'total functions require a decreasing measure for invariant loops')
 	}
 	// Jumps out of an induction body are not modeled.
 	g.loop_frames << LoopFrame{}
@@ -98,6 +114,12 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		if name !in state.bindings { iteration.bindings.delete(name) }
 	}
 	g.loop_conditions(invariants, 'preservation', mut iteration)!
+	if measure != '' {
+		before := state.bindings[measure].value
+		after := iteration.bindings[measure].value
+		op := if before.typ.is_unsigned() { 'bvult' } else { 'bvslt' }
+		g.obligation(node, 'loop decreases `${measure}`', '(${op} ${after.term} ${before.term})', iteration.path)
+	}
 	// Only a failed guard reaches the continuation. Early returns were
 	// checked in the iteration, and do not have to re-establish the invariant.
 	state.path = g.path_and(state.path, negate(guard.term))

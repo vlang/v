@@ -4,6 +4,8 @@
 module main
 
 import flag
+import crypto.sha256
+import json2
 import os
 import runtime
 import strings
@@ -15,10 +17,33 @@ fn main() {
 }
 
 fn run_verification(args []string) int {
+	mut report := &VerificationReport{}
+	code := verify_args(args, mut report)
+	if report.agent {
+		report.exit_code = code
+		report.result = match code {
+			0 {
+				if report.skipped > 0 { 'partial' } else { 'proved' }
+			}
+			1 { 'unproved' }
+			3 { 'incomplete' }
+			else { 'invalid' }
+		}
+		println(json2.encode(report))
+	}
+	return code
+}
+
+fn verify_args(args []string, mut report VerificationReport) int {
 	mut fp := flag.new_flag_parser(args)
 	fp.application('v verify')
 	fp.description('Experimental formal verification of contracts, assertions and arithmetic safety in V.\nUses Z3 or cvc5. See `v help verify` for the supported language and proof scope.')
 	fp.usage_example('[options] file.v|directory [...]')
+	build := fp.string('build', 0, '', 'build a new executable from the checked snapshot after a complete proof run')
+	report.agent = fp.bool('agent', 0, false, 'return a JSON proof report with unresolved goals and their context')
+	baseline := fp.string('baseline', 0, '', 'compare proof queries with a prior --agent report')
+	report.equivalent = fp.string('equivalent', 0, '', 'compare the function selected with --only against this scalar reference')
+	report.only = fp.string('only', 0, '', 'verify one exact function name and its dependencies')
 	solver_kind_name := fp.string('solver-kind', 0, 'z3', 'solver backend: z3 or cvc5')
 	solver_override := fp.string('solver', 0, '', 'path to the selected solver executable')
 	timeout := fp.int('timeout-ms', 0, 60000, 'emergency wall-clock watchdog per solver invocation')
@@ -30,15 +55,13 @@ fn run_verification(args []string) int {
 	allow_skips := fp.bool('allow-skips', 0, false, 'allow success for partial coverage when at least one function was checked')
 	emit_smt := fp.string('emit-smt', 0, '', 'also save proof queries to a new SMT-LIB file')
 	files := fp.finalize() or {
-		eprintln('v verify: ${err}')
-		return 2
+		return report.invalid('${err}')
 	}
 	solver_kind := match solver_kind_name {
 		'z3' { verify.SolverKind.z3 }
 		'cvc5' { verify.SolverKind.cvc5 }
 		else {
-			eprintln('v verify: --solver-kind must be z3 or cvc5, got `${solver_kind_name}`')
-			return 2
+			return report.invalid('--solver-kind must be z3 or cvc5, got `${solver_kind_name}`')
 		}
 	}
 	solver := if solver_override != '' {
@@ -49,72 +72,95 @@ fn run_verification(args []string) int {
 		os.getenv_opt('CVC5_EXE') or { 'cvc5' }
 	}
 	if files.len == 0 {
+		if report.agent { return report.invalid('expected a file or directory') }
 		eprintln(fp.usage())
 		return 2
 	}
 	if jobs_option < 0 || jobs_option > 1024 {
-		eprintln('v verify: --jobs must be between 0 and 1024')
-		return 2
+		return report.invalid('--jobs must be between 0 and 1024')
 	}
 	jobs := if jobs_option == 0 { runtime.nr_jobs() } else { jobs_option }
 	if timeout < 1 || timeout > 3_600_000 {
-		eprintln('v verify: --timeout-ms must be between 1 and 3600000')
-		return 2
+		return report.invalid('--timeout-ms must be between 1 and 3600000')
 	}
 	if resource_limit < 1 || u64(resource_limit) > 4_294_967_295 {
-		eprintln('v verify: --resource-limit must be between 1 and 4294967295')
-		return 2
+		return report.invalid('--resource-limit must be between 1 and 4294967295')
 	}
 	if emit_smt != '' && os.exists(emit_smt) {
-		eprintln('v verify: refusing to overwrite `${emit_smt}`')
-		return 2
+		return report.invalid('refusing to overwrite `${emit_smt}`')
+	}
+	for name in ['only', 'equivalent', 'build', 'baseline'] {
+		if args.contains('--${name}=') || args.contains('--${name}') && args.contains('') {
+			return report.invalid('--${name} requires a nonempty value')
+		}
+	}
+	if baseline != '' && !report.agent {
+		return report.invalid('--baseline requires --agent')
+	}
+	if build != '' && (report.only != '' || allow_skips || check_c_backend || files.len != 1 || os.exists(build)) {
+		return report.invalid('--build needs a new output path and one complete selection without --only, --allow-skips or --check-c-backend')
+	}
+	if report.only != '' && check_c_backend {
+		return report.invalid('--only cannot be used with --check-c-backend')
 	}
 	project := load_verification_project(files) or {
-		eprintln('v verify: ${err}')
-		return 2
+		return report.invalid('${err}')
 	}
-	program := verify.generate_sources(project.sources, int(sizeof(int)) * 8) or {
-		eprintln('v verify: ${err}')
-		return 2
+	program := verify.generate_selected(project.sources, int(sizeof(int)) * 8,
+		only:         report.only
+		equivalent:   report.equivalent
+		with_context: report.agent
+	) or {
+		return report.invalid('${err}')
 	}
-	for skipped in program.skipped {
-		eprintln('${skipped.file}:${skipped.line}:${skipped.column}: skipped `${skipped.function_name}`: ${skipped.reason}')
+	report.functions_checked = program.functions
+	report.checked_names = program.checked_names
+	report.abstract_callers = program.abstract_callers
+	if build != '' && program.abstract_callers.len > 0 {
+		return report.invalid('--build cannot verify calls with unseen effects in ${program.abstract_callers.join(', ')}')
+	}
+	report.skipped = program.skipped.len
+	report.omissions = program.skipped
+	if !report.agent {
+		if report.equivalent != '' { println('comparing with reference `${report.equivalent}`') }
+		if report.only != '' { println('selected `${report.only}` and its dependencies only') }
+		for skipped in program.skipped {
+			eprintln('${skipped.file}:${skipped.line}:${skipped.column}: skipped `${skipped.function_name}`: ${skipped.reason}')
+		}
 	}
 	if program.selected_functions == 0 {
+		if report.agent { return 3 }
 		eprintln('0 functions checked from the selection; ${program.skipped.len} skipped; verification is incomplete')
 		return 3
 	}
 	check_project_sources(project) or {
-		eprintln('v verify: ${err}')
-		return 2
+		return report.invalid('${err}')
 	}
 	mut obligations := program.obligations.clone()
 	if check_c_backend {
 		inputs := project.inputs()
 		if inputs.len != 1 || program.skipped.len != 0 {
-			eprintln('v verify: --check-c-backend requires a single source file with no skips')
-			return 2
+			return report.invalid('--check-c-backend requires a single source file with no skips')
 		}
 		input := inputs[0]
 		translation := verify.prepare_c_translation(input.file, input.source) or {
-			eprintln('v verify: ${err}')
-			return 2
+			return report.invalid('${err}')
 		}
-		emitted := compile_project_snapshot(project, translation.function_name) or {
-			eprintln('v verify: ${err}')
-			return 2
+		emitted := compile_project_snapshot(project, translation.function_name, '') or {
+			return report.invalid('${err}')
 		}
 		goal := translation.obligation(emitted) or {
-			eprintln('v verify: ${err}')
-			return 2
+			return report.invalid('${err}')
 		}
 		obligations << goal
 	}
 	functions := program.functions
+	if report.agent {
+		report.index_queries(obligations, baseline) or { return report.invalid(err.msg()) }
+	}
 	if emit_smt != '' {
 		write_queries(emit_smt, smt_queries(obligations)) or {
-			eprintln('v verify: cannot write `${emit_smt}`: ${err}')
-			return 2
+			return report.invalid('cannot write `${emit_smt}`: ${err}')
 		}
 	}
 	config := verify.SolverConfig{
@@ -124,32 +170,90 @@ fn run_verification(args []string) int {
 		resource_limit: u64(resource_limit)
 		cache_dir:      cache_dir
 	}
-	mut counts := &ResultCounts{}
-	verify.check_all(obligations, config, jobs, fn [mut counts] (result verify.CheckResult) {
-		counts.report(result)
+
+	verify.check_all(obligations, config, jobs, fn [mut report] (result verify.CheckResult) {
+		report.report(result)
 	}) or {
-		eprintln('v verify: ${err}')
-		return 2
+		return report.invalid('${err}')
 	}
-	println('${counts.proved} proved, ${counts.disproved} disproved, ${counts.unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${counts.cached} cached')
-	if counts.disproved + counts.unknown > 0 { return 1 }
-	return if program.skipped.len > 0 && (!allow_skips || program.requires_coverage) {
-		3
-	} else {
-		0
+	if !report.agent {
+		println('${report.proved} proved, ${report.disproved} disproved, ${report.unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${report.cached} cached')
 	}
+	if report.disproved + report.unknown > 0 { return 1 }
+	if program.skipped.len > 0 && (!allow_skips || program.requires_coverage) { return 3 }
+	if build != '' {
+		compile_project_snapshot(project, '', build) or { return report.invalid(err.msg()) }
+		report.built = build
+		if !report.agent { println('built `${build}` from the checked snapshot') }
+	}
+	return 0
 }
 
-struct ResultCounts {
+@[heap]
+struct VerificationReport {
 mut:
-	proved    int
-	disproved int
-	unknown   int
-	cached    int
+	agent             bool
+	only              string
+	equivalent        string
+	exit_code         int
+	result            string
+	message           string
+	functions_checked int
+	checked_names     []string
+	query_hashes      map[string]string
+	changed_queries   []string
+	removed_functions []string
+	abstract_callers  []string
+	built             string
+	skipped           int
+	omissions         []verify.SkippedFunction
+	goals             []verify.CheckResult
+	proved            int
+	disproved         int
+	unknown           int
+	cached            int
+}
+
+// Only compare proof tasks. A previous report must never authorize a cached
+// answer or change which obligations are checked.
+fn (mut report VerificationReport) index_queries(goals []verify.Obligation, baseline string) ! {
+	mut by_function := map[string][]string{}
+	for goal in goals {
+		key := '${goal.kind}:${goal.open_hole}:${goal.dependencies.join(',')}:'
+		by_function[goal.function_name] << sha256.hexhash(key + goal.smtlib)
+	}
+	for name in report.checked_names {
+		report.query_hashes[name] = sha256.hexhash(by_function[name].join(''))
+	}
+	if baseline == '' { return }
+	previous := json2.decode[QueryIndex](os.read_file(baseline)!)!
+	if !previous.agent || previous.query_hashes.len == 0 {
+		return error('--baseline requires a previous agent report with a query index')
+	}
+	for name in report.checked_names {
+		if previous.query_hashes[name] != report.query_hashes[name] {
+			report.changed_queries << name
+		}
+	}
+	for name in previous.query_hashes.keys() {
+		if name !in report.query_hashes { report.removed_functions << name }
+	}
+	report.removed_functions.sort()
+}
+
+struct QueryIndex {
+	agent        bool
+	query_hashes map[string]string
+}
+
+fn (mut c VerificationReport) invalid(message string) int {
+	c.message = message
+	if !c.agent { eprintln('v verify: ${message}') }
+	return 2
 }
 
 // report prints and counts one result.
-fn (mut c ResultCounts) report(result verify.CheckResult) {
+fn (mut c VerificationReport) report(result verify.CheckResult) {
 	obligation := result.obligation
 	location := '${obligation.file}:${obligation.line}:${obligation.column}'
 	description := obligation.description.replace('\n', ' ').replace('\r', ' ')
@@ -158,15 +262,25 @@ fn (mut c ResultCounts) report(result verify.CheckResult) {
 			c.proved++
 			if result.cached { c.cached++ }
 			suffix := if result.cached { ' (cached)' } else { '' }
-			println('${location}: proved ${description} in `${obligation.function_name}`${suffix}')
+			if !c.agent {
+				println('${location}: proved ${description} in `${obligation.function_name}`${suffix}')
+			}
 		}
 		.disproved {
 			c.disproved++
+			if c.agent {
+				c.goals << result
+				return
+			}
 			eprintln('${location}: ${description} can fail in `${obligation.function_name}`')
 			eprintln('  ${result.detail}')
 		}
 		.unknown {
 			c.unknown++
+			if c.agent {
+				c.goals << result
+				return
+			}
 			eprintln('${location}: ${description} not proved in `${obligation.function_name}`')
 			eprintln('  ${result.detail}')
 		}
@@ -184,9 +298,11 @@ fn write_queries(path string, content string) ! {
 	}
 }
 
-fn compile_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string, backend_function string) !string {
+fn compile_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string, backend_function string, executable string) !string {
 	mut checker_args := ['-b', 'c', '-shared', '-no-skip-unused']
-	if backend_function == '' {
+	if executable != '' {
+		checker_args = ['-b', 'c', '-o', executable]
+	} else if backend_function == '' {
 		checker_args << '-check'
 	} else {
 		// Request only the function text on stdout. Stop at the C source
@@ -204,6 +320,7 @@ fn compile_snapshot(snapshot string, directory string, search_paths []string, so
 			replacements << [path, original, relative, original]
 		}
 		diagnostic := output.trim_space().replace_each(replacements)
+		if executable != '' { return error('build failed:\n${diagnostic}') }
 		if backend_function != '' { return error('C emission failed:\n${diagnostic}') }
 		return error('V type checking failed:\n${diagnostic}')
 	}
@@ -252,6 +369,9 @@ fn run_compiler(args []string, directory string, keep_stdout bool) !(int, string
 fn smt_queries(obligations []verify.Obligation) string {
 	mut output := strings.new_builder(1024)
 	for obligation in obligations {
+		if obligation.open_hole {
+			output.writeln('; open proof hole: replay cannot complete verification')
+		}
 		output.writeln('(reset)')
 		location := '${obligation.file}:${obligation.line}:${obligation.column}'.replace('\n', ' ').replace('\r', ' ')
 		description := obligation.description.replace('\n', ' ').replace('\r', ' ')

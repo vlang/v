@@ -432,6 +432,10 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.inputs = []Input{}
 	g.definitions = []string{}
 	g.next_symbol = 0
+	if g.with_context {
+		g.source_facts.clear()
+		g.conjunctions.clear()
+	}
 	g.range_steps_left = max_range_steps
 	g.loop_passes_left = max_loop_translations
 	g.describes_calls = false
@@ -493,9 +497,13 @@ fn (mut g Generator) check_body(function Function) ! {
 	}
 	for clause_id in function.requires {
 		condition := g.contract_condition(clause_id, mut state, false)!
+		g.record_fact(condition.term, g.a.child_node(g.a.node(clause_id), 0))
 		state.path = g.path_and(state.path, condition.term)
 	}
 	if function.requires.len > 0 { g.precondition_feasibility(node, state.path) }
+	if g.implementation != '' && function.name == g.implementation {
+		g.expected_result = g.evaluate_reference(function, state.path)!
+	}
 	for id in function.body {
 		if int(id) >= 0 && int(id) < g.a.nodes.len && g.a.node(id).kind == .defer_stmt {
 			g.register_defer(g.a.node(id), mut state)!
@@ -576,6 +584,12 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 		path:     after.path
 	}
 	if value.typ != .void { post.bindings['result'] = Binding{ value: g.stored_value(returned) } }
+	if value.typ.is_float() && 'no_nan' in g.policies[g.function_name] {
+		g.obligation(return_node, 'returned value is not NaN', '(not (fp.isNaN ${returned.term}))', post.path)
+	}
+	if g.implementation != '' && g.function_name == g.implementation {
+		g.obligation(return_node, 'result equals `${g.reference}`', '(= ${post.bindings['result'].value.term} ${g.expected_result})', post.path)
+	}
 	g.check_postconditions(return_node, mut post)!
 }
 
@@ -1437,6 +1451,9 @@ fn (mut g Generator) builtin_panic(call &flat.Node, mut state State) ! {
 	message := g.expression(g.a.child(call, 1), mut state)!
 	if message.typ !in [.text, .opaque] {
 		return g.failure(call, 'panic requires a string message')
+	}
+	if g.forbids_panic() {
+		g.obligation(call, 'explicit panic is unreachable', 'false', state.path)
 	}
 	state.path = 'false'
 }

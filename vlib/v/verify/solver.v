@@ -36,12 +36,22 @@ pub enum Status {
 	disproved
 }
 
+// ModelValue identifies one symbolic input in a counterexample.
+pub struct ModelValue {
+pub:
+	name      string
+	symbol    string
+	type_name string
+	value     string
+}
+
 // CheckResult records the outcome of one proof obligation.
 pub struct CheckResult {
 pub:
-	obligation Obligation
-	status     Status = .unknown
-	detail     string
+	obligation     Obligation
+	status         Status = .unknown
+	detail         string
+	counterexample []ModelValue
 	// cached is true only for an exact proof query reused from cache_dir.
 	cached bool
 }
@@ -101,6 +111,9 @@ pub fn new_solver(config SolverConfig) !Solver {
 // check evaluates an obligation with the session's configuration and proof cache.
 // As with the free check function, callers must enforce Obligation.dependencies.
 pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
+	if obligation.open_hole {
+		return CheckResult{ obligation: obligation, status: .unknown, detail: 'open proof hole' }
+	}
 	if solver.executable == '' { return error('create a verification solver with new_solver') }
 	config := solver.config
 	executable := solver.executable
@@ -193,7 +206,7 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 			detail:     'a counterexample exists; retrieving its values timed out'
 		}
 	}
-	model := parse_counterexample(model_output, obligation.inputs) or {
+	model := model_values(model_output, obligation.inputs) or {
 		return CheckResult{
 			obligation: obligation
 			status:     .disproved
@@ -201,9 +214,10 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 		}
 	}
 	return CheckResult{
-		obligation: obligation
-		status:     .disproved
-		detail:     model
+		obligation:     obligation
+		status:         .disproved
+		detail:         format_model(model)
+		counterexample: model
 	}
 }
 
@@ -409,6 +423,14 @@ fn (mut reader ModelReader) expect(expected string) ! {
 }
 
 fn parse_counterexample(output SolverOutput, inputs []Input) !string {
+	return format_model(model_values(output, inputs)!)
+}
+
+fn format_model(model []ModelValue) string {
+	return 'counterexample:\n' + model.map('  ${it.name} = ${it.value} (${it.type_name})').join('\n')
+}
+
+fn model_values(output SolverOutput, inputs []Input) ![]ModelValue {
 	validate_solver_exit(output)!
 	// Solvers on Windows end their lines with CRLF, and `fields` splits only on
 	// space, tab and `\n`, so `sat\r` never matches `sat`. Every CR becomes a
@@ -420,19 +442,19 @@ fn parse_counterexample(output SolverOutput, inputs []Input) !string {
 	}
 	reader.expect('sat')!
 	reader.expect('(')!
-	mut values := []string{}
+	mut values := []ModelValue{}
 	for input in inputs {
 		reader.expect('(')!
 		reader.expect(input.symbol)!
 		value := reader.scalar(input.type_name)!
 		reader.expect(')')!
-		values << '  ${input.name} = ${value} (${input.type_name})'
+		values << ModelValue{input.name, input.symbol, input.type_name, value}
 	}
 	reader.expect(')')!
 	if reader.index != reader.tokens.len {
 		return error('unexpected trailing solver output')
 	}
-	return 'counterexample:\n' + values.join('\n')
+	return values
 }
 
 fn (mut reader ModelReader) scalar(type_name string) !string {

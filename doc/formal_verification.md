@@ -155,7 +155,7 @@ aggregate equality. Function calls, interpolation, globals, compile-time executi
 remain unsupported until they can be checked by an effect analysis. Methods require a void
 return and a `modifies` clause. Generics, unnamed multiple returns, default parameters,
 pointers, and option/result signatures are unsupported.
-The plain `@[inline]` attribute is accepted; other attributes on contracted functions are rejected.
+Contracted functions accept bare `inline`, `never_panics`, `no_io`, `no_nan` and `total` attributes.
 The static verifier's subset is narrower than the runtime contract language.
 
 ### Reusable specification predicates
@@ -331,6 +331,122 @@ backend; other backends reject contracts explicitly.
 
 The runtime body can use ordinary V features beyond the verifier's subset. Compiling a contract
 does not establish a proof; run `v verify` to check it statically.
+
+## Focused verification and checked builds
+
+`v verify --only down --agent .` checks one exact root name and its proof dependencies.
+Use the name printed by the verifier, including any module or target suffix. The compiler
+still type-checks the source selection. A missing name fails. A successful focused run
+makes no claim about unrelated functions. Reuse `--cache-dir` across edits for exact proofs.
+
+`--agent` writes one JSON report. Check `exit_code`, `result`, `only`, `checked_names` and
+`omissions` before accepting it. A successful run with allowed omissions says `partial`.
+`abstract_callers` lists checked functions whose effects include unseen calls.
+`goals` contains unresolved results, including the source position, description, symbolic
+path and condition, SMT-LIB definitions, dependency names and typed counterexample values
+when available. Input symbols connect terms to source names. The `known` list gives source
+expressions for recognized assumptions along this path. Use the SMT terms to distinguish
+successive values of a mutable local. Unknown results can include
+blocked goals. An open goal does not by itself establish a bug.
+
+Save a report and run `v verify --agent --baseline previous.json .` after an edit.
+The verifier compares `query_hashes` per checked function. The `changed_queries` list
+includes new functions and functions with different solver tasks. The `removed_functions`
+list shows names no longer checked, including those outside the new selection.
+These are changes to proof queries. A source edit may leave the queries unchanged.
+The baseline never supplies proof results or disables checking.
+
+Use `v verify --build ./app .` to build one project snapshot only after verification succeeds.
+The command rejects focused checks, allowed skips, the C comparison mode, calls with unseen
+effects and existing output paths. Output must support a hard link from the temporary directory.
+This gate builds the selected sources under the same host assumptions as verification.
+It does not prove the compiler, executable, external code, runtime or environment correct.
+Ordinary builds continue to work without a solver.
+
+### Stronger function checks
+
+The following attributes request additional checks in `v verify`. They restrict functions to
+a subset with immutable scalar or sequence inputs, scalar or void results, local operations,
+conditional loops and direct calls with matching guarantees. An unsupported annotated root
+prevents success even with `--allow-skips`. Ordinary compilation does not run these proofs.
+
+- `@[never_panics]` requires every explicit panic to be unreachable under the preconditions.
+- `@[no_io]` restricts the body and its callees to modeled computation without I/O calls.
+- `@[total]` requires both guarantees and termination. It assumes sufficient stack and memory.
+- `@[no_nan]` checks binary floating-point arithmetic and returned floats for NaN.
+  Inputs may still be NaN, so returning an input directly can fail the check.
+
+An invariant loop in a total function needs a leading `assert i >= 0, 'decreases'`.
+This is a runtime assertion like other loop invariants. The verifier also checks that the
+integer binding strictly decreases on each continuing iteration.
+
+```v
+@[total]
+fn down(n int)
+	requires
+		n >= 0
+{
+	mut i := n
+	for i > 0 {
+		assert i >= 0, 'decreases'
+		i--
+	}
+}
+```
+
+### Local proof steps
+
+Use a dedicated `$if v_proof ?` block for immutable scalar bindings and assertions.
+Ordinary builds omit it unless you explicitly pass `-d v_proof`. The verifier checks its
+expressions on the current path. Names and assumptions stay inside the block. A literal
+label beginning with `hole:` leaves a goal open, even if a solver could prove it. Remove
+the prefix to require a proof. Holes never establish facts for later steps.
+
+```v
+fn check_sign(x int) {
+	$if v_proof ? {
+		nonnegative := x >= 0
+		assert nonnegative || x < 0, 'hole: sign'
+	}
+}
+```
+
+A proof block can check every index of an exclusive integer range. The solver chooses
+an arbitrary index in the range. An empty range satisfies the assertion vacuously.
+Use immutable `int` bounds, nonnegative integer literals or array lengths.
+
+```v
+fn check_indices(items []int) {
+	$if v_proof ? {
+		for i in 0 .. items.len {
+			assert i >= 0 && i < items.len
+		}
+	}
+}
+```
+
+Use a separate `@[total]` function with immutable scalar parameters, no result and an
+`ensures` clause as a lemma. Call it as a statement inside a proof block. The verifier checks
+the lemma as a dependency, checks its preconditions at the call and makes its postconditions
+available to subsequent steps in the block.
+
+### Comparing a function with a reference
+
+Run `v verify --only optimized --equivalent reference .` to prove equality at every return.
+Use matching immutable Boolean or integer inputs, in order, and a matching scalar result.
+Both functions must be nonrecursive and have no preconditions or calls. The implementation
+must meet the totality checks. The reference is a single expression over its parameters
+and literals. It can live in a different source file in the same module.
+
+```v
+fn reference(x u32) u32 {
+	return x & 3
+}
+
+fn optimized(y u32) u32 {
+	return 3 & y
+}
+```
 
 ## Run the verifier
 
@@ -654,7 +770,8 @@ The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals. The `noinline`,
 `manualfree`, `markused`, `unsafe`, `must_use`, `deprecated`, `deprecated_after`,
 `no_profile`, `no_trace` and `reused` attributes do not change a body's meaning and are
-accepted too. A call to a `noreturn` function is treated as a call that can return. The body
+accepted too. Verification attributes add the stronger checks described above.
+A call to a `noreturn` function is treated as a call that can return. The body
 of an `@[if flag ?]` function is checked, and its calls, with their arguments, can happen or not.
 Functions with other attributes are skipped. The `has_globals`, `generated`,
 `manualfree`, `deprecated` and `deprecated_after` module attributes are accepted; uses of
@@ -1179,8 +1296,8 @@ a `defer` block or a value branch.
 ### Panics
 
 A call of the builtin `panic(message)` ends its path. The message is evaluated, but no defer
-or postcondition runs after it, since the program terminates. An explicit panic is a specified
-outcome, not a safety goal; use a precondition to prove that it is unreachable. Implicit
+or postcondition runs after it, since the program terminates. By default, an explicit panic ends
+that path. Use `@[never_panics]` or `@[total]` to prove it unreachable. Implicit
 panics, such as an out-of-bounds index, remain proof obligations.
 
 ### Scalar sizes and C absolute value

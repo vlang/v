@@ -6,6 +6,12 @@ and reports skipped functions with reasons. Cross-file and imported public
 calls use verified callee contracts; skipped or failed callees block callers.
 
 Options:
+  --agent             Report unresolved goals and counterexamples as JSON.
+  --baseline FILE     Compare proof queries with a previous --agent JSON report.
+  --only NAME         Check one exact function name and its dependencies.
+  --equivalent REF    Compare --only NAME against a scalar reference function.
+  --build FILE        Build a new executable from the snapshot after full success.
+                      Requires one input, no unseen calls, no partial coverage.
   --solver-kind KIND  z3 (default) or cvc5.
   --solver PATH       Solver executable. Defaults to Z3_EXE or CVC5_EXE for
                       the selected kind, then z3 or cvc5 on PATH.
@@ -73,6 +79,12 @@ Declarations in target-suffixed files such as x.v, x.c.v and x.arm64.v are each
 checked as name@file; calls depend on all of them. asm arm64 blocks with mul,
 umulh, adds and adc are modeled on arm64 hosts. The only unsafe form is the
 same-size reinterpretation *unsafe { &u32(&f) }, which trusts the C compiler.
+
+Use @[never_panics], @[no_io], @[no_nan] and @[total] on supported functions
+to request stronger checks. In invariant loops, assert i >= 0, 'decreases'
+checks a descending integer measure. Use $if v_proof ? blocks for local
+proofs, range checks and lemma calls. An assertion labeled 'hole: name'
+remains an open goal. See doc/formal_verification.md for limits.
 
 Contracts use Boolean expressions after the function signature:
   requires index >= 0 && index < values.len
