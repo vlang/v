@@ -3811,6 +3811,17 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		tc.ownership_mark_owned(name, typ, pos)
 		return
 	}
+	// The result of a call has no other owner, for example a new string.
+	if tc.autofree_mode && tc.valid_node_id(source_id) {
+		call_id := tc.ownership_unwrap_expr(source_id)
+		call_name := tc.ownership_call_name(call_id)
+		if tc.a.node(call_id).kind == .call && tc.ownership_type_requires_destruction(typ)
+			&& (tc.ownership_fn_returns_fresh_string(call_name)
+				|| tc.ownership_fn_returns_fresh_owned(call_name)) {
+			tc.ownership_mark_owned(name, typ, pos)
+			return
+		}
+	}
 	st.owned_vars.delete(name)
 	st.owned_var_types.delete(name)
 }
@@ -18159,7 +18170,8 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 		// parameter) or another name the function doesn't own gives the result its own
 		// copy, so dropping the result doesn't free the caller's value.
 		if tc.autofree_mode && (node.kind == .ident
-			|| (node.kind == .selector && tc.ownership_expr_projects_value_param(id)))
+			|| (node.kind == .selector && (tc.ownership_expr_projects_value_param(id)
+				|| tc.ownership_branch_declares_name(id, name.all_before('.')))))
 			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
 			tc.ownership_mark_owned(lhs_name, source_type, pos)
 			return true
@@ -18236,7 +18248,7 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 		}
 		.ident {
 			name := node.value
-			if name.len == 0 || name == '_' {
+			if name.len == 0 || name == '_' || tc.ownership_branch_declares_name(id, name) {
 				return false
 			}
 			st := tc.ownership
@@ -18253,6 +18265,40 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 			return false
 		}
 	}
+}
+
+// ownership_branch_declares_name is true if a branch of the conditional value that contains `id`
+// declares `name`, with `:=` or as the variable of a guard. The branch frees such a local when it
+// ends, so the conditional cannot give a borrow of it.
+fn (tc &TypeChecker) ownership_branch_declares_name(id flat.NodeId, name string) bool {
+	mut child := id
+	mut parent := tc.direct_parent_id(id)
+	for tc.valid_node_id(parent) {
+		node := tc.a.node(parent)
+		if node.kind !in [.block, .match_branch, .if_expr, .match_stmt, .paren, .or_expr, .expr_stmt,
+			.selector] {
+			return false
+		}
+		if node.kind in [.block, .match_branch] {
+			for i in 0 .. node.children_count {
+				if tc.ownership_decl_declares_name(tc.a.child(node, i), name) { return true }
+			}
+		}
+		if node.kind == .if_expr && node.children_count > 1 && tc.a.child(node, 1) == child
+			&& tc.ownership_decl_declares_name(tc.a.child(node, 0), name) {
+			return true
+		}
+		child = parent
+		parent = tc.direct_parent_id(parent)
+	}
+	return false
+}
+
+fn (tc &TypeChecker) ownership_decl_declares_name(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .decl_assign || node.children_count < 2 { return false }
+	return tc.ownership_lhs_name(tc.a.child(node, 0)) == name
 }
 
 // ownership_autofree_clone_branch_name marks the branch value at `expr_id` (`id` once
