@@ -3860,6 +3860,14 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.take_scope_ownership_drop_count(node.value[consume_scope_drops_block_prefix.len..].int())
 				return
 			}
+			if g.cur_fn_is_naked && g.block_is_only_asm(&node) {
+				// Clang accepts nothing but asm statements in a naked function, so
+				// not even the braces of a selected `$if` arm may surround them.
+				for i in 0 .. node.children_count {
+					g.gen_node(g.a.child(&node, i))
+				}
+				return
+			}
 			iteration_start := g.begin_comptime_for_iteration(node.value)
 			g.writeln('{')
 			g.push_scope()
@@ -4751,6 +4759,26 @@ fn (mut g FlatGen) gen_unsupported_node(node flat.Node) {
 		''
 	}
 	eprintln('gen_node: unsupported node kind: ${node.kind}; fn=${g.cur_fn_name}; source=${source_name}:${node.pos.offset}; value=${node.value}; typ=${node.typ_text()}; op=${node.op}; children=${node.children_count}')
+}
+
+// block_is_only_asm reports whether `node` holds only asm statements, directly or
+// in nested blocks and `$if` arms, so its C needs no scope of its own.
+fn (g &FlatGen) block_is_only_asm(node &flat.Node) bool {
+	for i in 0 .. node.children_count {
+		child := g.a.child_node(node, i)
+		match child.kind {
+			.asm_stmt, .empty {}
+			.block, .comptime_if {
+				if !g.block_is_only_asm(child) {
+					return false
+				}
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return node.children_count > 0
 }
 
 // gen_comptime_branch_stmts emits one retained `$if` branch. The branch keeps its
@@ -8912,6 +8940,12 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 			g.gen_multi_return_decl(node)
 			return
 		}
+		if g.a.nodes[int(g.a.child(&node, 1))].typ == 0 {
+			// The checker skipped this arm of a `$if`, which portable cross output
+			// still emits inside #if/#else, so its multi-return call has no type to
+			// declare against. The C preprocessor drops the arm for the real target.
+			return
+		}
 	}
 	mut bad_decl_child := node.children_count % 2 == 1
 	for i in 0 .. node.children_count {
@@ -8939,6 +8973,10 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 			// initializer made a new string, as it would free the part inline.
 			g.owned_interp_part_temps[lhs.value] = g.string_join_part_is_owned(g.a.child(&node,
 				1))
+		} else if lhs.kind == .ident && lhs.value.starts_with('__interp_owned_') {
+			// The transformer knows that this part is the new string of an unwrapped
+			// call (see string_interp_part_is_fresh_or_value).
+			g.owned_interp_part_temps[lhs.value] = true
 		}
 	}
 	decl_prefix := if node.value == 'static' {
