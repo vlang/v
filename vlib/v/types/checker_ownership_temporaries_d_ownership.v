@@ -128,6 +128,12 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	tc.ownership.temporary_summaries = map[int]OwnershipTemporarySummary{}
 	tc.ownership.temporary_generic_results = map[u64]bool{}
 	for name, params in tc.fn_param_types {
+		// C declarations have no V body to prove ownership from, and looking up
+		// their short name can pick a V function with the same name (`C.rmdir`
+		// vs `os.rmdir`), poisoning that function's temporary summary.
+		if name.starts_with('C.') {
+			continue
+		}
 		decl := tc.visible_mutation_fn_decl(name, '') or { continue }
 		if decl.idx in tc.ownership.temporary_summaries { continue }
 		id := flat.NodeId(decl.idx)
@@ -1647,6 +1653,30 @@ fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parame
 							if resolved != 'string.clone' { return false }
 						}
 						return tc.ownership_fn_declared_in_builtin('string.clone')
+					}
+				}
+			}
+			if resolved := tc.resolved_call_name(id) {
+				// `@[ffi: noescape]` promises that the C callee does not keep the argument.
+				if summary := tc.c_noescape_params[resolved] {
+					if summary.len == node.children_count - 1 {
+						for i in 1 .. node.children_count {
+							if tc.ownership_expr_mentions_name(tc.a.child(node, i), parameter)
+								&& !summary[i - 1] {
+								return false
+							}
+						}
+						return true
+					}
+				}
+				// `path.replace(...)` reads a string parameter and returns a new string.
+				if resolved == 'string.replace' && node.children_count >= 2 {
+					callee := tc.a.child_node(node, 0)
+					if callee.kind == .selector && callee.children_count == 1 {
+						recv := tc.a.child_node(callee, 0)
+						if recv.kind == .ident && recv.value == parameter {
+							return true
+						}
 					}
 				}
 			}
