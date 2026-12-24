@@ -2846,7 +2846,10 @@ fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base
 	}
 	snapshot := method == 'in' && (base_pending.len > 0 || t.operand_hoists_value_branch(base_id))
 	name := if contains { 'contains' } else { method }
-	needle := t.stable_membership_needle(needle_id, elem_type, '${name}_needle', snapshot)
+	mut needle_drops := []NodeId{}
+	needle := t.owned_search_needle(needle_id, elem_type, base_pending.len > 0, mut needle_drops) or {
+		t.stable_membership_needle(needle_id, elem_type, '${name}_needle', snapshot)
+	}
 	t.drain_pending(mut prefix)
 	prefix << base_pending
 	result_name := t.new_temp(if contains { 'Ct' } else { name })
@@ -2896,6 +2899,7 @@ fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base
 	then_block := t.make_block_skip_scope_drops([t.make_assign(result, value)])
 	loop_body << t.make_if_with_skip_ownership_drops(found, then_block, t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, src)
+	prefix << needle_drops
 	t.pending_stmts << prefix
 	return t.make_ident(result_name)
 }
@@ -2924,6 +2928,26 @@ fn (mut t Transformer) stable_array_expr_for_membership(id NodeId, raw_type_id u
 		storage_type = transformed_type
 	}
 	return t.stable_transformed_expr_for_reuse(expr, storage_type, 'in_arr')
+}
+
+// owned_search_needle keeps a new string that is the needle of an array search in a temporary
+// that `drops` frees after the search. `exits` is true when a later operand can leave the
+// function before that.
+fn (mut t Transformer) owned_search_needle(id NodeId, elem_type_id u32, exits bool, mut drops []NodeId) ?NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr
+		|| elem_type_id != flat.source_type_string || t.tc.resolve_type(id) !is types.String {
+		return none
+	}
+	// A failed assert prints the needle after the search.
+	if t.assert_watch.active || !t.tc.ownership_fresh_argument(id, t.autofree_generic_return_spec(id, false)) {
+		return none
+	}
+	value := t.transform_expr_for_type(id, elem_type_id)
+	return if exits {
+		t.materialize_autofree_temporary(value, elem_type_id, mut drops)
+	} else {
+		t.materialize_autofree_call_arg(value, elem_type_id, mut drops)
+	}
 }
 
 fn (mut t Transformer) stable_membership_needle(id NodeId, elem_type_id u32, prefix string, snapshot bool) NodeId {
