@@ -6,6 +6,9 @@ import io
 // Read reports io.Eof once the buffer is empty; Write implements io.Writer.
 // Mirrors Go's bytes.Buffer (simplified): it has no Grow, Next, ReadFrom,
 // WriteTo or rune methods, and bytes returns a copy.
+// The seek, read_from and write_to positions are relative to the unread
+// window (offset 0 is the current read cursor), because consumed bytes may
+// be reclaimed by advance.
 pub struct Buffer {
 mut:
 	buf []u8
@@ -89,12 +92,84 @@ pub fn (mut b Buffer) read(mut p []u8) !int {
 	return n
 }
 
-// read_byte consumes the next byte or returns an error if empty.
+// read_byte consumes the next byte or returns io.Eof if empty.
 pub fn (mut b Buffer) read_byte() !u8 {
 	if b.len() == 0 {
-		return error('bytes.Buffer: empty')
+		return io.Eof{}
 	}
 	c := b.buf[b.pos]
 	b.advance(1)
 	return c
 }
+
+// seek sets the read cursor relative to the start of the unread window
+// (.start), the current cursor (.current), or the end of unread bytes (.end).
+// It returns an error if the resulting position is negative or past the end.
+pub fn (mut b Buffer) seek(pos i64, mode io.SeekMode) ! {
+	base := match mode {
+		.start { i64(0) }
+		.current { i64(0) }
+		.end { i64(b.len()) }
+	}
+	target := base + pos
+	if target < 0 || target > i64(b.len()) {
+		return error('bytes.Buffer: seek position out of range')
+	}
+	b.pos += int(target)
+}
+
+// read_from reads up to buf.len bytes at offset pos in the unread window
+// without moving the sequential read cursor. It returns 0 at or past the end.
+pub fn (b Buffer) read_from(pos u64, mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if pos >= u64(b.len()) {
+		return 0
+	}
+	available := b.len() - int(pos)
+	n := if buf.len < available { buf.len } else { available }
+	base := b.pos + int(pos)
+	for i in 0 .. n {
+		buf[i] = b.buf[base + i]
+	}
+	return n
+}
+
+// write_to writes buf at offset pos in the unread window without moving the
+// sequential read cursor. It overwrites existing bytes and grows the buffer
+// when the write extends past the end, but rejects pos past the current end
+// so no uninitialized gap is introduced.
+// unsafe mutates the borrowed slice header because io.RandomWriter's receiver
+// is immutable.
+pub fn (b &Buffer) write_to(pos u64, buf []u8) !int {
+	if pos > u64(b.len()) {
+		return error('bytes.Buffer: write_to position out of range')
+	}
+	if buf.len == 0 {
+		return 0
+	}
+	start := b.pos + int(pos)
+	available := b.buf.len - start
+	unsafe {
+		if buf.len > available {
+			b.buf.grow_len(buf.len - available)
+		}
+		for i in 0 .. buf.len {
+			b.buf[start + i] = buf[i]
+		}
+	}
+	return buf.len
+}
+
+// peek returns a copy of the next n unread bytes without advancing the
+// read cursor, or an error when fewer than n bytes are available.
+pub fn (mut b Buffer) peek(n int) ![]u8 {
+	if n < 0 || n > b.len() {
+		return error('bytes.Buffer: peek underflow')
+	}
+	return b.buf[b.pos..b.pos + n].clone()
+}
+
+// close is a no-op for an in-memory buffer; it is idempotent.
+pub fn (mut b Buffer) close() {}

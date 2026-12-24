@@ -30,9 +30,8 @@ __global (
 
 // PeekReader is an io.Reader that can also peek ahead without consuming bytes.
 pub interface PeekReader {
-mut:
-	read(mut buf []u8) !int
-	peek(n int) ![]u8
+	io.Reader
+	io.Peeker
 }
 
 struct BufferedPeekReader {

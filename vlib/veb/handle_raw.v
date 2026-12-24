@@ -4,28 +4,6 @@ import io
 import net.http
 import os
 
-// RawRequestReader is an in-memory `io.Reader` over raw request bytes, so
-// `handle_raw` can feed them through the same buffered wire reader the server
-// uses, without opening a socket.
-struct RawRequestReader {
-	data []u8
-mut:
-	pos int
-}
-
-fn (mut r RawRequestReader) read(mut buf []u8) !int {
-	if r.pos >= r.data.len {
-		return io.Eof{}
-	}
-	mut n := buf.len
-	if n > r.data.len - r.pos {
-		n = r.data.len - r.pos
-	}
-	copy(mut buf, r.data[r.pos..r.pos + n])
-	r.pos += n
-	return n
-}
-
 // handle_raw feeds raw HTTP request bytes through the real wire parser
 // (`read_request_from_buffered_reader`, the same reader the server accepts
 // connections with) and the veb dispatcher, returning the raw response bytes.
@@ -50,9 +28,9 @@ pub fn handle_raw[A, X](mut app A, raw []u8) []u8 {
 		controllers_sorted: controllers_sorted
 		routes:             &routes
 	}
-	mut source := RawRequestReader{
-		data: raw
-	}
+	// Use the canonical in-memory byte reader so raw requests take the same
+	// io.Reader path as every other buffered wire source, without a socket.
+	source := io.new_bytes_reader(raw)
 	mut reader := io.new_buffered_reader(reader: source, cap: 1024)
 	defer {
 		unsafe { reader.free() }

@@ -35,7 +35,7 @@ pub fn copy_n(mut dst Writer, mut src Reader, n i64) !i64 {
 	for remaining > 0 {
 		to_read := if remaining < i64(buf.len) { int(remaining) } else { buf.len }
 		nr := src.read(mut buf[..to_read]) or {
-			if err is Eof {
+			if is_eof(err) {
 				return error('io: unexpected EOF after ${written} of ${n} bytes')
 			}
 			return err
@@ -69,7 +69,7 @@ pub fn copy_buffer(mut dst Writer, mut src Reader, mut buf []u8) !i64 {
 	mut written := i64(0)
 	for {
 		nr := src.read(mut buf) or {
-			if err is Eof {
+			if is_eof(err) {
 				break
 			}
 			return err

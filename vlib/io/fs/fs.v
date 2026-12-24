@@ -355,3 +355,47 @@ pub fn walk_dir(filesystem FS, root string, cb os.WalkDirFn) ! {
 		}
 	}
 }
+
+// WriteFileFS can replace the contents of a named file in one operation.
+pub interface WriteFileFS {
+	write_file(name string, data []u8) !
+}
+
+// CreateFS can create or truncate a named file and return a writable handle.
+pub interface CreateFS {
+	create(name string) !File
+}
+
+// create creates or truncates `name` in `filesystem` and returns a writable
+// handle. It validates `name` and requires the backend to implement `CreateFS`.
+pub fn create(filesystem FS, name string) !File {
+	if !valid_path(name) {
+		return error('fs: invalid path `${name}`')
+	}
+	if filesystem is CreateFS {
+		creator := filesystem as CreateFS
+		return creator.create(name)
+	}
+	return error('fs: `${name}` does not support create')
+}
+
+// write_file replaces the contents of `name` in `filesystem` with `data`.
+// Backends implementing `WriteFileFS` handle the write directly; otherwise
+// `create` obtains a writable handle and the data is written through it.
+pub fn write_file(filesystem FS, name string, data []u8) ! {
+	if !valid_path(name) {
+		return error('fs: invalid path `${name}`')
+	}
+	if filesystem is WriteFileFS {
+		writer := filesystem as WriteFileFS
+		return writer.write_file(name, data)
+	}
+	mut file := create(filesystem, name)!
+	defer {
+		file.close()
+	}
+	mut writer := file as io.Writer
+	io.write_all(mut writer, data) or {
+		return error('fs: write_file `${name}`: ${err}')
+	}
+}

@@ -35,3 +35,40 @@ two bytes encoding `é` count as two bytes, not one character.
 
 `count` panics if its result exceeds the maximum `int`. `join`, `repeat`, and `replace`
 panic if their result length exceeds that limit, before allocating the result.
+
+## In-memory streams
+
+`bytes.new_buffer()` creates an empty growable `Buffer`;
+`bytes.new_buffer_with_bytes(b)` creates one holding a copy of `b`.
+`bytes.new_reader(b)` creates a read-only `Reader` over a copy of `b`.
+Both types are in-memory streams that implement the unified `io` interfaces:
+
+- `Buffer` implements `io.Reader`, `io.Writer`, `io.ReaderWriter`, `io.Seeker`,
+  `io.RandomReader`, `io.RandomWriter`, `io.RandomReadWriter`, `io.Peeker`,
+  `io.ByteReader`, `io.Resetter`, `io.Sized`, `io.Bytes`, `io.Closer` and their
+  composite interfaces such as `io.ReadWriteSeekCloser`.
+- `Reader` implements `io.Reader`, `io.Seeker`, `io.RandomReader`, `io.Peeker`,
+  `io.ByteReader`, `io.Sized`, `io.Bytes`, `io.Closer` and `io.ReadCloser`.
+
+`read` fills the caller's buffer with unread bytes and reports `io.Eof` once
+drained. `read_byte` returns `io.Eof` on an empty buffer or reader.
+`read_from(pos, mut buf) !int` reads at `pos` without moving the sequential
+cursor and returns 0 at or past the end. `seek` repositions the cursor;
+`Buffer.seek`, `Buffer.read_from` and `Buffer.write_to` use positions relative
+to the unread window (offset 0 is the current read cursor), because consumed
+prefixes may be reclaimed. `Reader.seek` and `Reader.read_from` use absolute
+offsets into the input slice. `close()` is a no-op and idempotent. `Buffer.reset()`
+discards all contents; `Reader.reset(b)` replaces the data with a copy of `b`.
+
+```v
+import bytes
+import io
+
+mut buf := bytes.new_buffer()
+io.write_all(mut buf, 'hello'.bytes())!
+assert io.read_all(reader: buf, read_to_end_of_stream: true)! == 'hello'.bytes()
+mut r := bytes.new_reader('world'.bytes())
+mut out := bytes.new_buffer()
+io.cp(mut r, mut out)!
+assert out.str() == 'world'
+```

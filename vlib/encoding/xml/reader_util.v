@@ -69,22 +69,22 @@ fn eof_error(err IError, msg string) IError {
 	return err
 }
 
+// FullBufferReader keeps the historical `contents`-based constructor used by
+// xml helpers and tests, delegating reads to the canonical io.BytesReader.
 struct FullBufferReader {
 	contents []u8
 mut:
 	position int
 }
 
-@[direct_array_access]
+// read delegates to io.BytesReader, preserving its EOF and short-read behavior.
 fn (mut fbr FullBufferReader) read(mut buf []u8) !int {
-	if fbr.position >= fbr.contents.len {
-		return io.Eof{}
-	}
 	remaining := fbr.contents.len - fbr.position
-	n := if buf.len < remaining { buf.len } else { remaining }
-	unsafe {
-		vmemcpy(&u8(buf.data), &u8(fbr.contents.data) + fbr.position, n)
+	mut delegate := io.new_bytes_reader(fbr.contents[fbr.position..])
+	res := delegate.read(mut buf) or {
+		fbr.position += remaining - delegate.len()
+		return err
 	}
-	fbr.position += n
-	return n
+	fbr.position += remaining - delegate.len()
+	return res
 }
