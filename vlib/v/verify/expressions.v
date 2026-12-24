@@ -19,6 +19,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.value in string_pseudo_variables {
 				return g.fresh_text(node.value)
 			}
+			if node.value.starts_with('$') && node.value.contains('(') {
+				return g.comptime_call_value(node, mut state)
+			}
 			if binding := state.bindings[node.value] {
 				if binding.value.typ == .opaque && (g.in_contract || g.constant_stack.len > 0) {
 					return g.failure(node, '`${node.value}` has a type outside the verification model')
@@ -148,6 +151,15 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 						}
 					}
 					else {}
+				}
+			}
+			if value.typ == .opaque && !value.pointer && !g.in_contract && g.constant_stack.len == 0 {
+				if node.op == .not { return g.fresh_scalar(g.source_text(node), .boolean) }
+				if node.op == .bit_not {
+					return Value{
+						typ:       .opaque
+						type_name: if is_c_type(value.type_name) { value.type_name } else { '' }
+					}
 				}
 			}
 			return g.failure(node, 'unsupported prefix operator `${node.op}` for this type')
@@ -289,6 +301,12 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if view in g.interfaces { return g.interface_cast(node, view, mut state) }
 			if g.unmodeled_cast(node) { return g.unmodeled_cast_value(node, mut state) }
 			target := g.scalar(node, node.value_text())!
+			if wide := g.wide_literal(g.a.child(node, 0), target) {
+				if _ := g.range_condition(node, node.value_text(), wide) {
+				} else {
+					return wide
+				}
+			}
 			value := g.cast(node, g.a.child(node, 0), target, mut state)!
 			if condition := g.range_condition(node, node.value_text(), value) {
 				g.safety(node, 'value in ${node.value_text()} range', condition, mut state)
@@ -302,6 +320,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			callee := g.a.child_node(node, 0)
 			if builtin := g.c_builtin_call(callee) { return g.c_builtin(node, builtin, mut state) }
 			if callee.kind == .ident && scalar_cast_name(callee.value) && node.children_count == 2 {
+				if wide := g.wide_literal(g.a.child(node, 1), g.scalar(callee, callee.value)!) {
+					return wide
+				}
 				return g.cast(node, g.a.child(node, 1), g.scalar(callee, callee.value)!, mut state)
 			}
 			return g.call(node, mut state)
@@ -309,6 +330,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.if_expr { return g.if_value(node, mut state) }
 		.match_stmt { return g.scalar_match(node, true, mut state) }
 		.selector {
+			if is_dynamic_field(node) { return g.dynamic_field(node, mut state) }
 			if value := g.qualified_enum_member(node, state) { return value }
 			if snapshot := g.snapshot(id, state) { return snapshot }
 			if g.is_c_global(id, state) {
@@ -368,6 +390,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			}
 			return g.rune_literal(node)
 		}
+		.as_expr { return g.type_assertion(node, mut state) }
 		.is_expr { return g.type_check(node, state) }
 		.sizeof_expr { return g.size_or_value(id, mut state) }
 		else {

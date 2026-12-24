@@ -62,11 +62,11 @@ fn test_method_resolution_across_files_and_failed_dependencies() ! {
 				fn (b Box) recurse() { b.recurse() }'
 		},
 	], 64)!
-	// Calls to the skipped methods are abstract, so their callers are checked
-	// without depending on them.
-	assert program.functions == 4, program.skipped.str()
-	assert program.skipped.len == 2
-	assert program.skipped.all(it.function_name in ['app.Other.get', 'app.Box.recurse'])
+	// Calls to the skipped method and to the recursive one are abstract, so their
+	// callers are checked without depending on them.
+	assert program.functions == 5, program.skipped.str()
+	assert program.skipped.len == 1
+	assert program.skipped[0].function_name == 'app.Other.get'
 	assert program.obligations.filter(it.function_name == 'app.good').all(it.dependencies == [
 		'app.Box.get',
 	])

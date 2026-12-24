@@ -144,10 +144,65 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 	if node.children_count != 3 {
 		return g.failure(node, 'if expressions require an else branch')
 	}
+	if g.a.child_node(node, 0).kind == .decl_assign { return g.guarded_value(node, mut state) }
 	condition := g.expression(g.a.child(node, 0), mut state)!
 	if condition.typ != .boolean { return g.failure(node, 'if condition must have type bool') }
 	return g.join_value_branches(node, condition.term, g.a.child(node, 1), g.a.child(node, 2),
 		false, mut state)
+}
+
+// guarded_value translates `if x := f() { a } else { b }` used as a value.
+fn (mut g Generator) guarded_value(node &flat.Node, mut state State) !Value {
+	guard := g.a.child_node(node, 0)
+	lhs := g.a.child_node(guard, 0)
+	if guard.children_count != 2 || guard.value != '' || guard.is_mut || lhs.kind != .ident
+		|| lhs.is_mut || lhs.value == '' || lhs.value in state.bindings {
+		return g.failure(guard, 'expected one fresh immutable guard binding')
+	}
+	outcome := g.outcome(g.a.child(guard, 1), mut state)!
+	mut yes := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, outcome.present)
+	}
+	mut no := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, negate(outcome.present))
+	}
+	if lhs.value != '_' {
+		yes.bindings[lhs.value] = Binding{
+			value: Value{
+				...outcome
+				present: ''
+			}
+		}
+	}
+	left := g.value_branch(g.a.child(node, 1), mut yes)!
+	had_err := 'err' in no.bindings
+	outer_err := no.bindings['err'] or { Binding{} }
+	no.bindings['err'] = Binding{
+		value: error_value()
+	}
+	g.err_scopes << ErrScope{
+		had:   had_err
+		outer: outer_err
+		loops: g.loop_frames.len
+	}
+	right := g.value_branch(g.a.child(node, 2), mut no) or {
+		g.err_scopes.delete_last()
+		return err
+	}
+	g.err_scopes.delete_last()
+	restore_err(mut no, had_err, outer_err)
+	return g.join_branches(node, outcome.present, left, right, yes, no, mut state)
+}
+
+// join_branches selects the value of the branch that `condition` takes. A branch
+// that leaves the function, as `else { return }`, has no value.
+fn (mut g Generator) join_branches(node &flat.Node, condition string, left Value, right Value, yes State, no State, mut state State) !Value {
+	g.merge_states(node, condition, yes, no, mut state)!
+	if left.typ == .void && yes.path == 'false' { return right }
+	if right.typ == .void && no.path == 'false' { return left }
+	return g.join_values(node, condition, left, right, state)
 }
 
 // join_value_branches evaluates two branches of a conditional expression and
@@ -159,12 +214,13 @@ fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then
 	mut no := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(condition)) }
 	left := g.value_branch(then_id, mut yes)!
 	right := g.value_branch(else_id, mut no)!
-	if same_type && (left.typ != right.typ || left.enum_name != right.enum_name
+	leaves := (left.typ == .void && yes.path == 'false')
+		|| (right.typ == .void && no.path == 'false')
+	if same_type && !leaves && (left.typ != right.typ || left.enum_name != right.enum_name
 		|| left.alias_name != right.alias_name || left.rune_literal != right.rune_literal) {
 		return g.failure(node, 'the branches of a compile-time conditional value have different types')
 	}
-	g.merge_states(node, condition, yes, no, mut state)!
-	return g.join_values(node, condition, left, right, state)
+	return g.join_branches(node, condition, left, right, yes, no, mut state)
 }
 
 // join_values selects one of two branch values of one V type.
@@ -234,10 +290,26 @@ fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, m
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
 	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
+	if last.kind == .return_stmt || g.ends_program(last, state) {
+		g.statement(children.last(), mut state)!
+		return Value{
+			typ: .void
+		}
+	}
 	if last.kind != .expr_stmt || last.children_count != 1 {
 		return g.failure(last, 'value branch must end in a scalar expression')
 	}
 	return g.expression(g.a.child(last, 0), mut state)
+}
+
+// ends_program reports whether a statement is a call of V's `panic` or `exit`, or a
+// `$compile_error`.
+fn (g &Generator) ends_program(node &flat.Node, state State) bool {
+	if node.kind != .expr_stmt || node.children_count != 1 { return false }
+	call := g.a.child_node(node, 0)
+	return call.kind == .call && (call.value == '__v_compile_error'
+		|| g.is_builtin_panic(call, 'panic' in state.bindings)
+		|| g.is_builtin_exit(call, 'exit' in state.bindings))
 }
 
 // float_to_integer translates `int(x)` of a float, which C truncates toward

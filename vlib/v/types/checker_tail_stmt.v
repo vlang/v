@@ -10052,7 +10052,10 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		child := tc.a.nodes[int(child_id)]
 		if node.op == .not && child.kind == .array_literal {
 			array_expected := unwrap_option_or_result(expected)
-			if tc.receiver_compatible(tc.resolve_expr(child_id, array_expected), array_expected) {
+			// An interface accepts the literal, but the literal is still the fixed array that
+			// has to be boxed. Recorded as the interface, it would look boxed already.
+			if unalias_type(array_expected) !is Interface
+				&& tc.receiver_compatible(tc.resolve_expr(child_id, array_expected), array_expected) {
 				return tc.adopt_expr_type(id, expected_raw)
 			}
 			mut fixed_expected := array_expected

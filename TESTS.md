@@ -141,8 +141,10 @@ start programs.
 
 A test program that exceeds the wall limit is killed and fails. The default is 300 seconds.
 Set `VTEST_TIMEOUT` or pass `-timeout <seconds>` to change it, or use `0` to disable the limit.
-`VTEST_RUN_TIMEOUT` sets the limit when `VTEST_TIMEOUT` is unset. For a timed-out batch, the
-runner names its files, shows its last output, and runs the files one by one.
+`VTEST_RUN_TIMEOUT` sets the limit when `VTEST_TIMEOUT` is unset. A batch with several files that
+start programs gets up to three times the limit, at most 900 seconds unless the limit itself is
+longer. For a timed-out batch, the runner names its files, shows its last output, and runs the
+files one by one.
 
 `vlib/v/test_all.vsh` passes neighbouring test files of one directory to one `v test`. With
 `VTEST_FAILED_LIST=path`, `v test` writes the files that failed to `path`, one per line; the script

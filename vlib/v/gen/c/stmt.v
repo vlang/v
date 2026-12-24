@@ -4524,6 +4524,15 @@ fn (mut g FlatGen) gen_assert_value_string(id flat.NodeId) {
 			return
 		}
 	}
+	if typ is types.Interface && !g.is_ierror_type_name(typ.source_type_id()) {
+		// Every type implements an empty interface. Printing only those the program boxed
+		// keeps an assertion from carrying the printers of all its types.
+		value := g.interface_dynamic_str_expr(typ, expr, true, mut stack) or {
+			g.interface_str_lit('<value>')
+		}
+		g.write(value)
+		return
+	}
 	value := g.interface_implicit_str_expr(typ, expr, false, mut stack) or {
 		g.interface_str_lit('<value>')
 	}
