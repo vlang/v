@@ -51,3 +51,27 @@ fn test_autofree_does_not_drop_failed_result_or_absent_option() {
 	}
 	assert false
 }
+
+struct ProjectionName {
+	name string
+}
+
+fn projection_name(n int) ProjectionName {
+	return ProjectionName{ name: 'n'.repeat(n) }
+}
+
+fn projection_in_defer(n int, mut seen []bool) string {
+	defer {
+		seen << projection_name(n).name.len == projection_name(n + 1).name.len
+		seen << projection_name(n).name == projection_name(n).name
+	}
+	if n == 0 { return 'early' }
+	return 'late'
+}
+
+fn test_autofree_projection_in_defer_of_value_returning_function() {
+	mut seen := []bool{}
+	assert projection_in_defer(0, mut seen) == 'early'
+	assert projection_in_defer(3, mut seen) == 'late'
+	assert seen == [false, true, false, true]
+}

@@ -6,6 +6,27 @@ module builtin
 fn C.checked_unsafe_lock_acquire()
 fn C.checked_unsafe_lock_release()
 
+// The native backends have no C translation unit for the helpers above, so they
+// call the platform's zero-initialized lock directly, under private names that
+// cannot clash with a program's own declarations.
+@[c: 'os_unfair_lock_lock']
+fn C.cu_os_unfair_lock_lock(lock voidptr)
+
+@[c: 'os_unfair_lock_unlock']
+fn C.cu_os_unfair_lock_unlock(lock voidptr)
+
+@[c: 'AcquireSRWLockExclusive']
+fn C.cu_acquire_srw_lock(lock voidptr)
+
+@[c: 'ReleaseSRWLockExclusive']
+fn C.cu_release_srw_lock(lock voidptr)
+
+@[c: 'pthread_mutex_lock']
+fn C.cu_pthread_mutex_lock(lock voidptr) i32
+
+@[c: 'pthread_mutex_unlock']
+fn C.cu_pthread_mutex_unlock(lock voidptr) i32
+
 // Checked-unsafe allocator: the manual-memory half of `-checked-unsafe`
 // (`-d checked_unsafe`). See RFC vlang/rfcs#41 and vlang/v#34304.
 //
@@ -42,7 +63,49 @@ mut:
 __global (
 	cu_quarantine     [cu_quarantine_slots]voidptr
 	cu_quarantine_len u32
+	// Storage of the native backends' lock, see cu_native_lock_ptr.
+	cu_native_lock    [18]u64
 )
+
+// cu_native_lock_ptr returns the native backends' lock, which holds a
+// `pthread_mutex_t`. Native object files do not align every global, while a
+// contended wait on a misaligned lock is an error, so align the address here.
+@[inline]
+fn cu_native_lock_ptr() voidptr {
+	return unsafe { voidptr((u64(&cu_native_lock[0]) + 15) & ~u64(15)) }
+}
+
+// cu_lock acquires the process-wide checked-unsafe lock.
+@[inline]
+fn cu_lock() {
+	$if native ? {
+		$if macos {
+			C.cu_os_unfair_lock_lock(cu_native_lock_ptr())
+		} $else $if windows {
+			C.cu_acquire_srw_lock(cu_native_lock_ptr())
+		} $else {
+			C.cu_pthread_mutex_lock(cu_native_lock_ptr())
+		}
+	} $else {
+		C.checked_unsafe_lock_acquire()
+	}
+}
+
+// cu_unlock releases the process-wide checked-unsafe lock.
+@[inline]
+fn cu_unlock() {
+	$if native ? {
+		$if macos {
+			C.cu_os_unfair_lock_unlock(cu_native_lock_ptr())
+		} $else $if windows {
+			C.cu_release_srw_lock(cu_native_lock_ptr())
+		} $else {
+			C.cu_pthread_mutex_unlock(cu_native_lock_ptr())
+		}
+	} $else {
+		C.checked_unsafe_lock_release()
+	}
+}
 
 // cu_panic reports a checked-unsafe violation through V's normal panic path.
 @[noreturn]
@@ -118,9 +181,9 @@ fn cu_alloc_aligned(n int, align int, can_fail bool) &u8 {
 	h.upper = h.lower + u64(n)
 	h.offset = offset
 	_ht_alloc(payload, n)
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	cu_registry_insert(h.lower, h.upper)
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 	return payload
 }
 
@@ -160,10 +223,10 @@ fn cu_realloc(b &u8, n int) &u8 {
 		cu_free(b)
 		return copy
 	}
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	new_base := cu_platform_realloc(voidptr(h), size)
 	if new_base == unsafe { nil } {
-		C.checked_unsafe_lock_release()
+		cu_unlock()
 		_memory_panic('realloc', n)
 	}
 	nh := unsafe { &CheckedHeader(new_base) }
@@ -173,7 +236,7 @@ fn cu_realloc(b &u8, n int) &u8 {
 	nh.offset = 0
 	cu_registry_remove(old_lower, old_upper)
 	cu_registry_insert(nh.lower, nh.upper)
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 	payload := unsafe { &u8(nh) + cu_header_size }
 	_ht_alloc(payload, n)
 	return payload
@@ -186,9 +249,9 @@ fn cu_free(ptr voidptr) {
 	}
 	// Resolve the pointer in the registry first: the lookup only reads our own
 	// table, while reading a header just below an arbitrary pointer could fault.
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	r := cu_registry_find(unsafe { u64(ptr) })
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 	if r.kind == .none {
 		$if checked_unsafe_allow_foreign_free ? {
 			cu_platform_free(ptr)
@@ -212,10 +275,10 @@ fn cu_free(ptr voidptr) {
 	unsafe { C.memset(ptr, 0xFD, int(upper - lower)) }
 	h.magic = cu_freed_magic
 	h.upper = h.lower
-	C.checked_unsafe_lock_acquire()
+	cu_lock()
 	cu_registry_mark_freed(lower, upper)
 	cu_quarantine_push_locked(ptr, lower, upper)
-	C.checked_unsafe_lock_release()
+	cu_unlock()
 }
 
 // cu_quarantine_push_locked keeps a freed block unreachable for as long as
@@ -233,4 +296,56 @@ fn cu_quarantine_push_locked(ptr voidptr, lower u64, upper u64) {
 		h := cu_header(ptr)
 		cu_platform_free(unsafe { voidptr(u64(h) - h.offset) })
 	}
+}
+
+// v_checked_malloc is the native backends' checked allocation entry point.
+// The i64 parameters match the libc externs that SSA redirects here. Explicit
+// `C.malloc`/`C.free` calls are not redirected.
+@[markused]
+pub fn v_checked_malloc(n i64) voidptr {
+	return unsafe { voidptr(cu_alloc(int(n))) }
+}
+
+// v_checked_calloc returns `count * size` zeroed bytes, or nil on overflow.
+@[markused]
+pub fn v_checked_calloc(count i64, size i64) voidptr {
+	total := count * size
+	if count < 0 || size < 0 || (count != 0 && total / count != size) {
+		return unsafe { nil }
+	}
+	return unsafe { voidptr(cu_calloc(int(total), false)) }
+}
+
+// v_checked_realloc resizes a block of the checked allocator.
+@[markused]
+pub fn v_checked_realloc(ptr voidptr, n i64) voidptr {
+	return unsafe { voidptr(cu_realloc(&u8(ptr), int(n))) }
+}
+
+// v_checked_aligned_alloc returns `n` bytes at a multiple of `align`.
+@[markused]
+pub fn v_checked_aligned_alloc(align i64, n i64) voidptr {
+	return unsafe { voidptr(cu_alloc_aligned(int(n), int(align), false)) }
+}
+
+// v_checked_posix_memalign stores `n` bytes at a multiple of `align` in `out`,
+// and returns a C error number, like posix_memalign.
+@[markused]
+pub fn v_checked_posix_memalign(out &voidptr, align u64, n u64) i32 {
+	res := cu_alloc_aligned(int(n), int(align), true)
+	if isnil(res) {
+		return 12 // ENOMEM
+	}
+	unsafe {
+		*out = voidptr(res)
+	}
+	return 0
+}
+
+// v_checked_free releases a block through the checked allocator, which
+// validates its header first. Foreign memory needs
+// -d checked_unsafe_allow_foreign_free, like the C backend.
+@[markused]
+pub fn v_checked_free(ptr voidptr) {
+	cu_free(ptr)
 }

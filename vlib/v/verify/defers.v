@@ -36,7 +36,6 @@ fn (mut g Generator) validate_defer(body flat.NodeId, state State) ! {
 	input_start := g.inputs.len
 	definition_start := g.definitions.len
 	obligation_start := g.obligations.len
-	saved_symbol := g.next_symbol
 	saved_arrays := g.uses_arrays
 	saved_constants := g.constant_values.clone()
 	g.validation_constants = []DeferredConstant{}
@@ -53,11 +52,13 @@ fn (mut g Generator) validate_defer(body flat.NodeId, state State) ! {
 	g.inputs = g.inputs[..input_start].clone()
 	g.definitions = g.definitions[..definition_start].clone()
 	g.obligations = g.obligations[..obligation_start].clone()
-	g.next_symbol = saved_symbol
 	// Deliberately keep the range expansion budget consumed by validation:
 	// it limits all translation work, including scratch passes and exits.
 	g.uses_arrays = saved_arrays
 	g.constant_values = saved_constants.clone()
+	// Snapshots and element ranges of the scratch pass name discarded symbols. A
+	// new epoch hides the snapshots, and symbols are never reused.
+	g.memory_epoch++
 
 	// Constant initializers are checked unconditionally, even for references
 	// in an unreachable defer. Replay only the new outermost constant lookups

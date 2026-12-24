@@ -25,6 +25,8 @@ be; pass `-retry-timeouts`, or set VTEST_RETRY_TIMEOUT=1, to retry it. That
 holds for a retry too: when a test with `// vtest retry: N` fails, and one of
 its retries times out, the test fails there and the retries left are not run.
 The limit covers running the compiled test, not compiling it.
+Test files built into one program that start other programs share a longer limit: up to three
+times SECONDS, but at most 900 seconds unless SECONDS itself is more.
 Interrupting `v test` itself (Ctrl-C, or SIGTERM) ends the tests that are running under the
 limit, together with the processes they started, before `v test` exits.
 On Windows the test and the processes it started share a job object, which is what ends them
@@ -86,6 +88,21 @@ should see something like this:
  Summary for all V _test.v files: 2 passed, 2 total. Runtime: 185 ms, on 2
  parallel jobs.
 ```
+
+NB 6: Test batching:
+Compatible _test.v files of a module are compiled into one binary, and their
+tests run one file after another in it, which avoids repeating the
+parse/check/transform work of the module under test for every file. Files that
+change the environment or the working directory, read os.args, call exit, use
+before_each/after_each, or have native directives, run on their own. When a
+batch fails, its files are run again one by one, so failures are reported per
+file.
+These environment variables control it:
+    VTEST_BATCH_SIZE          Max files in a batch.
+    VTEST_MODULE_BATCH_SIZE   Max internal tests in a batch.
+    VTEST_NO_BATCH=1          Run every file on its own.
+    VTEST_BATCH_MEMORY_LIMIT   Memory limit of a batch in MiB (default 4096).
+    VTEST_LIST_UNITS=path     Run nothing; list the units to build in `path`.
 
 See [TESTS.md](https://github.com/vlang/v/blob/master/TESTS.md) for more
 information about how to test V itself.

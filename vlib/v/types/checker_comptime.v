@@ -197,7 +197,13 @@ fn (mut tc TypeChecker) check_comptime_static_call(id flat.NodeId, node flat.Nod
 		if tc.record_empty_array_generic_call_errors(node, info0) {
 			return
 		}
-		info := tc.specialized_plain_generic_call_info(node, info0)
+		// A reflected selector has no single argument type before unrolling.
+		// Check its binding below and infer generic parameters on the concrete call.
+		info := if loop_kind == 'fields' && tc.comptime_subtree_references_var(id, var_name) {
+			info0
+		} else {
+			tc.specialized_plain_generic_call_info(node, info0)
+		}
 		if info.name in tc.a.disabled_fns
 			|| tc.canonical_symbol(info.name) in tc.a.disabled_fns
 			|| (info.name in tc.source_no_body_fns && !tc.v_source_fn_has_body(info.name)) {
@@ -3305,11 +3311,15 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 		}
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if child.kind == .call && tc.autofree_mode && tc.errors.len == error_count {
+			tc.ownership_autofree_detach_spawn_args(id, child_id, *child)
+		}
+	}
 	if child.kind == .call && tc.new_error_kind_since(error_count, .unknown_fn)
 		&& !tc.call_targets_later_local_binding(child) {
 		tc.record_error_at(.assignment_mismatch, 'invalid expr', child_id, child.pos)
 	}
-	_ = id
 }
 
 fn (tc &TypeChecker) call_targets_later_local_binding(call flat.Node) bool {

@@ -1,0 +1,739 @@
+module verify
+
+import os
+
+// Calls, constants and values whose type or code the proof does not know.
+
+fn unknown_code_config() ?SolverConfig {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return none
+	}
+	return SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 10000
+	}
+}
+
+// verdicts lists the goals of `check` that are proved and that can fail.
+fn verdicts(source string, config SolverConfig) !([]string, []string) {
+	program := generate_partial('unknown.v', source, 64)!
+	assert !program.skipped.any(it.function_name == 'check'), program.skipped.str()
+	mut proved := []string{}
+	mut failing := []string{}
+	for goal in program.obligations.filter(it.function_name == 'check') {
+		if check(goal, config)!.status == .proved {
+			proved << goal.description
+		} else {
+			failing << goal.description
+		}
+	}
+	return proved, failing
+}
+
+fn expect(source string, proved []string, failing []string) ! {
+	config := unknown_code_config() or { return }
+	is_proved, can_fail := verdicts(source, config)!
+	for text in proved {
+		assert is_proved.any(it.contains(text)), '${text} in ${source}: ${can_fail}'
+	}
+	assert can_fail.len == failing.len, '${can_fail} in ${source}'
+	for text in failing {
+		assert can_fail.any(it.contains(text)), '${text} in ${source}: ${can_fail}'
+	}
+}
+
+fn test_static_methods_are_functions() ! {
+	expect('struct Size { w int }
+fn Size.square(n int) Size { return Size{n / 0} }
+fn check(n int) {
+	s := Size.square(4)
+	assert s.w == n || s.w != n
+	assert s.w == 4
+}', [
+		's.w == n || s.w != n',
+	], ['s.w == 4'])!
+	program := generate_partial('static.v', 'struct Size { w int }
+fn Size.part(n int, d int) Size { return Size{n / d} }',
+		64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.any(it.description.contains('nonzero'))
+}
+
+fn test_float_payloads() ! {
+	expect('fn half(n int) !f64 {
+	if n == 0 { return error("zero") }
+	return 0.5
+}
+fn check(n int) {
+	x := half(n) or { 1.0 }
+	assert x > 0.25
+	assert x < 0.75
+}', [
+		'x > 0.25',
+	], ['x < 0.75'])!
+}
+
+fn test_a_constant_of_a_call_has_one_unknown_value() ! {
+	expect('const seed = compute()
+fn compute() int { return 7 }
+fn check() {
+	first := seed
+	compute()
+	assert first == seed
+	assert seed == 7
+}', [
+		'first == seed',
+	], ['seed == 7'])!
+}
+
+fn test_sizes_in_arithmetic() ! {
+	expect('fn check(n u32) {
+	if n < 10 {
+		x := sizeof(u64) * n + sizeof(u8)
+		assert x <= 73
+		assert x <= 72
+	}
+}', [
+		'x <= 73',
+	], ['x <= 72'])!
+	for expression in ['sizeof(u32) << n', '~sizeof(u32)', '(sizeof(u32) * 2) << n'] {
+		program := generate_partial('wide.v', 'fn check(n u32) u64 { return u64(${expression}) }',
+			64)!
+		assert program.skipped.len == 1, expression
+	}
+}
+
+fn test_lengths_of_nested_arrays() ! {
+	source := 'struct Grid {
+mut:
+	rows [][]int
+}
+fn check(mut g Grid, h Grid) int {
+	mut k := 0
+	if g.rows.len > 1 && g.rows[1].len > 2 {
+		CODE
+		return g.rows[1][2]
+	}
+	return 0
+}'
+	expect(source.replace('CODE', 'k = 1'), ['g.rows[1][2]'], [])!
+	expect(source.replace('CODE', 'g = h'), ['g.rows[1]'], ['g.rows[1]', 'g.rows[1][2]'])!
+	expect(source.replace('CODE', 'g.rows[1] = h.rows[1]'), ['g.rows[1]'], [
+		'h.rows[1]',
+		'g.rows[1]',
+		'g.rows[1][2]',
+	])!
+}
+
+fn test_methods_of_a_narrowed_value_can_write_what_they_receive() ! {
+	source := 'struct Cat { n int }
+struct Dog { n int }
+type Pet = Cat | Dog
+fn (c Cat) keep(items []int, p &int) int { return 1 }
+fn check(p Pet) {
+	mut items := [7]
+	mut x := 7
+	other := 7
+	if p is Cat {
+		r := p.keep(items, &x)
+		assert CLAIM
+	}
+}'
+	expect(source.replace('CLAIM', 'other == 7'), ['other == 7'], [])!
+	for claim in ['items[0] == 7', 'x == 7', 'r == 1'] {
+		expect(source.replace('CLAIM', claim), [], [claim])!
+	}
+}
+
+fn test_addresses_escape() ! {
+	expect('fn C.use(p voidptr)
+fn check(n int) {
+	mut x := n
+	y := n
+	p := voidptr(&x)
+	C.use(p)
+	assert y == n
+	assert x == n
+}', [
+		'y == n',
+	], ['x == n'])!
+}
+
+fn test_messages_of_assertions_are_checked_where_they_fail() ! {
+	expect("fn check(a []int, n int) {
+	if a.len > 2 {
+		assert n < 3, 'have \${a[1]}'
+		assert n < 4, 'have \${a[3]}'
+	}
+}", [
+		'a[1]',
+	], ['n < 3'])!
+}
+
+fn test_wide_literals_take_the_type_of_the_other_operand() ! {
+	expect('fn check(x u64, y i64) {
+	mut low := x
+	low &= 0xffff_ffff
+	assert low <= 0xffffffff
+	assert (x & 0x7000000000000000) != 0x7000000000000001
+	assert y < 0xffffffff
+}', [
+		'low <= 0xffffffff',
+		'0x7000000000000001',
+	], ['y < 0xffffffff'])!
+}
+
+fn test_every_instantiation_of_a_compile_time_type_check() ! {
+	expect('fn check[T](x T) int {
+	mut n := 0
+	$if T is int {
+		n = 1
+	} $else {
+		n = 2
+	}
+	assert n > 0
+	assert n == 1
+	return n
+}
+fn use() int { return check("a") }', [
+		'n > 0',
+	], ['n == 1'])!
+}
+
+fn test_a_match_on_an_unmodeled_enum_can_run_any_arm() ! {
+	expect('enum Family {
+	ip4 = C.AF_INET
+	ip6 = C.AF_INET6
+}
+fn family() Family { return .ip4 }
+fn check() {
+	r := match family() {
+		.ip4 { 1 }
+		.ip6 { 2 }
+	}
+	c := match family() {
+		.ip4 { 3 }
+		else { 4 }
+	}
+	assert c >= 3 && c <= 4
+	assert r == 1
+}', [
+		'c >= 3',
+	], ['r == 1'])!
+}
+
+fn test_loops_over_constants_and_fallible_results() ! {
+	expect('const sizes = [3, 4]
+fn load() ![]int { return [1] }
+fn check() ! {
+	mut sum := 0
+	for x in sizes { sum += x }
+	assert sum == 7
+	mut last := 0
+	for y in load()! { last = y / 2 }
+	assert last == 0
+}', [
+		'sum == 7',
+	], ['last == 0'])!
+}
+
+fn test_reads_of_unions_forget_other_fields() ! {
+	expect('union Bits {
+mut:
+	i u32
+	f f32
+}
+fn check(x u32) {
+	mut b := Bits{ i: x }
+	first := unsafe { b.i }
+	b.f = 1.0
+	assert unsafe { b.i } == first
+}', [], [
+		'b.i } == first',
+	])!
+}
+
+// The programs of these tests once had no failing goal.
+
+fn test_a_mut_parameter_can_be_reached_by_another_pointer() ! {
+	source := 'struct Node {
+mut:
+	x int
+	r []int
+}
+fn check(h []&Node, mut n Node) int {
+	if h.len == 0 || n.x <= 0 { return 0 }
+	if h[0].x == 0 || h[0].r.len == 0 { return 0 }
+	CODE
+	return READ
+}'
+	for code in ['n.x--', 'n = Node{}'] {
+		expect(source.replace('CODE', code).replace('READ', '10 / h[0].x'), [], [
+			'divisor is nonzero',
+		])!
+	}
+	expect(source.replace('CODE', 'n = Node{}').replace('READ', 'h[0].r[0]'), [], [
+		'h[0].r[0]',
+	])!
+}
+
+fn test_addresses_of_elements_check_their_indexes() ! {
+	source := 'struct Point { x int }
+struct Grid { pts []Point }
+fn check(g &Grid, s Grid, i int, d int) &int {
+	return VALUE
+}'
+	expect(source.replace('VALUE', '&g.pts[i].x'), [], ['g.pts[i]'])!
+	expect(source.replace('VALUE', '&s.pts[i].x'), [], ['s.pts[i]'])!
+	expect(source.replace('VALUE', '&g.pts[10 / d].x'), [], ['nonzero', 'g.pts[10 / d]'])!
+}
+
+fn test_constants_of_sizes_keep_their_c_type() ! {
+	program := generate_partial('sizes.v', 'const size = sizeof(u32)
+const copy = size
+fn check() u64 { return u64(~size) }
+fn other() u64 { return u64(~copy) }',
+		64)!
+	assert program.skipped.len == 2, program.skipped.str()
+}
+
+fn test_operands_of_unknown_methods_have_no_order() ! {
+	program := generate_partial('order.v', 'struct Counter {
+mut:
+	n int
+}
+fn (mut c Counter) clear() int {
+	c.n = 0
+	return 1
+}
+struct Cat { n int }
+struct Dog { n int }
+type Pet = Cat | Dog
+fn (c Cat) feed(x int, y int) int { return 1 }
+fn check(p Pet, mut c Counter) int {
+	if c.n == 0 { return 0 }
+	if p is Cat { return p.feed(10 / c.n, c.clear()) }
+	return 0
+}',
+		64)!
+	assert program.skipped.any(it.function_name == 'check' && it.reason.contains('evaluation order')), program.skipped.str()
+}
+
+fn test_hidden_range_parameters_skip_the_caller() ! {
+	for source in [
+		'fn check(f fn (int) int) int { return f(11) }',
+		'interface Setter { set(p int) int }
+struct Level { n int }
+fn (l Level) set(p Percent) int { return 1 }
+fn check(s Setter) int { return s.set(11) }',
+		'fn C.run(f voidptr)
+fn check() { C.run(voidptr(half)) }',
+	] {
+		program := generate_partial('hidden.v', 'type Percent = int in 0 .. 10
+fn half(p Percent) int { return int(p) / 2 }
+' +
+			source, 64)!
+		assert program.skipped.any(it.function_name == 'check'), source
+	}
+}
+
+fn test_expanded_calls_do_not_share_a_compile_time_type_check() ! {
+	source := 'fn kind[T](x T) int { $if T is int { return 1 } $else { return 2 } }
+fn check() { assert kind[int](1) == kind[u8](1) }'
+	expect(source, [], ['kind[int](1) == kind[u8](1)'])!
+	expect('fn check[T](x T) {
+	mut n := 0
+	$if is_T_int ? { n++ }
+	$if T is int { n++ }
+	assert n != 1
+	assert n <= 2
+}',
+		['n <= 2'], ['n != 1'])!
+}
+
+fn test_constants_can_be_read_before_they_are_initialized() ! {
+	// V does not order `first` after `items`: the read is behind a function value or
+	// an interface method.
+	for source in [
+		'const first = apply(last)
+fn apply(f fn () int) int { return f() }
+fn last() int { return items[2] }',
+		'const first = apply(fn () int { return last() })
+fn apply(f fn () int) int { return f() }
+fn last() int { return inner() }
+fn inner() int { return items[2] }',
+		'struct Hook { run fn () int = last }
+const first = start(Hook{})
+fn start(h Hook) int { return h.run() }
+fn last() int { return items[2] }',
+		'interface Named { name() int }
+struct Dog {}
+fn (d Dog) name() int { return items[2] }
+fn describe(n Named) int { return n.name() }
+const first = describe(Dog{})',
+	] {
+		program := generate_partial('early.v', '${source}\nconst items = [4, 5, 6]', 64)!
+		assert program.skipped.any(it.reason.contains('can read `items` before')), source
+		assert !program.obligations.any(it.description.contains('items[2]')), source
+	}
+	// Direct calls are ordered, and a literal needs no code.
+	program := generate_partial('ordered.v', 'const first = last() + apply(limit)
+const items = [4, 5, 6]
+const size = 2 * 4
+fn apply(f fn () int) int { return f() }
+fn last() int { return items[2] }
+fn limit() int { return size }',
+		64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.any(it.description.contains('items[2]'))
+}
+
+// Code whose meaning is chosen at compile time, recursion without a measure and
+// branches that leave a value.
+
+fn test_loops_over_metadata_check_one_arbitrary_member() ! {
+	expect('fn check[T](x T, d int) int {
+	mut kind := 0
+	$for field in T.fields {
+		assert field.name.len >= 0
+		$if field.typ is string {
+			kind = 1
+		} $else {
+			assert kind == 0
+		}
+		kind = kind / d
+	}
+	assert kind == 0
+	return kind
+}
+fn main() { check("a", 1) }', [
+		'field.name.len >= 0',
+	], ['kind == 0', 'divisor is nonzero', 'kind == 0'])!
+}
+
+fn test_loop_jumps_out_of_a_metadata_loop_are_skipped() ! {
+	program := generate_partial('jump.v', 'fn check[T](x T) int {
+	for i in 0 .. 3 {
+		$for field in T.fields {
+			if i == 1 { continue }
+		}
+	}
+	return 0
+}
+fn main() { check("a") }',
+		64)!
+	assert program.skipped.any(it.reason.contains('loop jumps out of a `$for`')), program.skipped.str()
+}
+
+fn test_fields_named_at_compile_time_are_unknown() ! {
+	expect('fn check[T](x T, s string) T {
+	mut out := $zero(T)
+	$for field in T.fields {
+		$if field.name == "id" && field.typ is $int {
+			out.$(field.name) = s.len
+		} $else $if field.is_embed {
+			_ := field.attrs.len
+		} $else {
+			assert s.len == 0
+		}
+	}
+	return out
+}
+struct Id { id int }
+fn main() { check(Id{}, "a") }', [], [
+		's.len == 0',
+	])!
+}
+
+fn test_compile_time_questions_about_a_type_have_one_answer() ! {
+	expect('fn check[T](x T) {
+	mut kind := 0
+	$if T is $int { kind = 1 } $else { kind = 2 }
+	$if T is $int { assert kind == 1 }
+	$if T !is $int { assert kind == 2 }
+	$if T is $float { assert kind == 9 }
+	$if T in [string, int] { kind = 3 }
+	$if T !in [string, int] { assert kind < 3 }
+}
+fn main() { check("a") }', [
+		'kind == 1',
+		'kind == 2',
+		'kind < 3',
+	], ['kind == 9'])!
+}
+
+fn test_variables_of_one_name_can_have_two_types() ! {
+	expect('fn check(c bool) {
+	mut kind := 0
+	if c {
+		a := 1
+		_ := a
+		$if a is int { kind = 1 }
+	}
+	if c {
+		a := "x"
+		_ := a
+		$if a is int { kind = 5 } $else { assert kind == 0 }
+	}
+}', [], [
+		'kind == 0',
+	])!
+}
+
+fn test_a_selected_compile_error_is_no_program() ! {
+	expect('fn check[T](x T) int {
+	$if T is string { return 1 } $else { $compile_error("only strings") }
+	assert false
+	return 0
+}
+fn main() { check("a") }', [
+		'assert false',
+	], [])!
+}
+
+fn test_defines_have_any_value_of_their_type() ! {
+	expect('const depth = $d("depth", 10)
+fn check() int {
+	n := $d("size", 10)
+	name := $d("name", "abc")
+	assert name.len >= 0
+	assert depth == depth
+	assert name.len == 3
+	assert depth == 10
+	return 100 / n
+}', [
+		'name.len >= 0',
+		'depth == depth',
+	], ['name.len == 3', 'depth == 10', 'divisor is nonzero'])!
+	program := generate_partial('length.v', 'const depth = $d("depth", 2)
+fn check() int {
+	a := [depth]int{}
+	return a[1]
+}',
+		64)!
+	assert program.skipped.any(it.function_name == 'check'), program.skipped.str()
+}
+
+fn test_recursion_without_a_measure_uses_the_signature() ! {
+	expect('struct Node {
+	last bool
+	next &Node = unsafe { nil }
+}
+fn check(n &Node) int {
+	if n.last { return 0 }
+	rest := check(n.next)
+	assert rest == rest
+	assert rest >= 0
+	return 1
+}', [
+		'rest == rest',
+	], ['rest >= 0'])!
+	expect('fn check(s string) bool {
+	if s.len == 0 { return true }
+	r := other(s)
+	assert r
+	return r
+}
+fn other(s string) bool { return check(s) }', [], [
+		'assert r',
+	])!
+	// An induction hypothesis still needs a measure.
+	program := generate_partial('contract.v', '@[requires: s.len > 0]
+fn check(s string) bool { return check(s) }',
+		64)!
+	assert program.skipped.len == 1, program.skipped.str()
+}
+
+fn test_branches_that_leave_have_no_value() ! {
+	expect('fn check(n int) !int {
+	x := if n > 5 { n } else { return error("small") }
+	assert x > 5
+	y := match n {
+		6 { 1 }
+		7 { return 2 }
+		8 { panic("eight") }
+		else { 3 }
+	}
+	assert n != 7 && n != 8
+	assert y == 3
+	return x / (n - 9)
+}', [
+		'x > 5',
+		'n != 7 && n != 8',
+	], ['y == 3', 'divisor is nonzero'])!
+}
+
+fn test_guards_of_values() ! {
+	expect('fn find(n int) ?int {
+	if n > 3 { return n }
+	return none
+}
+fn check(n int) ?int {
+	x := if y := find(n) { y } else { 7 }
+	assert x > 3
+	assert x == 7
+	z := if y := find(n) { y } else { return none }
+	assert n > 3
+	return z
+}', [
+		'x > 3',
+		'n > 3',
+	], ['x == 7'])!
+}
+
+fn test_type_assertions_can_panic() ! {
+	expect('type Any = int | string
+fn check(a Any) int {
+	n := a as int
+	s := a as string
+	assert s.len >= 0
+	assert s.len == n
+	return n
+}', [
+		's.len >= 0',
+	], ['`a as int` holds', '`a as string` holds', 's.len == n'])!
+}
+
+fn test_maps_of_other_values_are_unknown() ! {
+	expect('fn check(k string) {
+	mut m := map[string]string{}
+	assert m.len >= 0
+	m[k] = "a"
+	assert m.len == 1
+	assert m[k] == "a"
+}', [
+		'm.len >= 0',
+	], ['m.len == 1', 'm[k] =='])!
+}
+
+fn test_generic_and_local_calls_forward_failures() ! {
+	expect('fn load[T](x T) !T { return x }
+fn run(callback fn () !int) !int { return callback() }
+fn check[T](x T) !T {
+	assert false
+	return load[T](x)
+}
+fn main() { check(1) or {} }', [], [
+		'assert false',
+	])!
+	program := generate_partial('forward.v', 'fn run(callback fn () !int) !int { return callback() }',
+		64)!
+	assert program.skipped.len == 0, program.skipped.str()
+}
+
+fn test_calls_that_a_build_can_leave_out() ! {
+	expect('@[if trace ?]
+fn note(mut n []int) { n << 1 }
+fn check() {
+	mut items := [1]
+	note(mut items)
+	assert items.len >= 0
+	assert items.len == 1
+	assert items.len == 2
+}', [
+		'items.len >= 0',
+	], ['items.len == 1', 'items.len == 2'])!
+}
+
+fn test_writes_to_fields_of_elements() ! {
+	expect('struct Node { mut: left int }
+struct Tree { mut: nodes []Node }
+fn check(mut t Tree, i int) {
+	t.nodes[i].left = 3
+	assert t.nodes[i].left == 3
+}', [], [
+		'index',
+		'index',
+		'.left == 3',
+	])!
+}
+
+fn test_lengths_named_by_constants() ! {
+	expect('const size = 4
+fn check(i int) int {
+	a := [size]int{}
+	assert a.len == 4
+	assert a[3] == 0
+	return a[i]
+}', [
+		'a.len == 4',
+		'a[3] == 0',
+	], ['index'])!
+}
+
+fn test_constants_that_are_not_evaluated_are_unknown() ! {
+	expect('const selected = match 1 {
+	1 { 10 }
+	else { 20 }
+}
+fn check() {
+	assert selected == 10
+	assert selected == 20
+}', [], [
+		'selected == 10',
+		'selected == 20',
+	])!
+}
+
+fn test_arguments_of_calls_that_a_build_can_leave_out() ! {
+	expect('@[if trace ?]
+fn note(n int) {}
+fn check(d int) int {
+	mut x := d
+	note(unsafe { x = 3
+		x })
+	assert x == 3 || x == d
+	return 10 / x
+}', [
+		'x == 3 || x == d',
+	], ['divisor is nonzero'])!
+}
+
+fn test_bodies_over_elements_can_run_zero_times() ! {
+	expect('fn check(a []int, n int) int {
+	x := a.any(it > if n != 0 { 0 } else { return 5 })
+	assert x || !x
+	return 10 / n
+}', [
+		'x || !x',
+	], ['divisor is nonzero'])!
+}
+
+fn test_assignments_in_operands_are_not_dropped() ! {
+	for body in [
+		'z := s in ["a", unsafe { x = 0\n "q" }]\n _ := z',
+		'z := []string{len: 3, init: unsafe { x = 0\n "a" }}\n _ := z',
+		'z := spawn work(unsafe { x = 0\n x })\n _ := z.wait()',
+	] {
+		program := generate_partial('operands.v', 'fn work(n int) int { return n }
+fn check(s string) int {
+	mut x := 1
+	${body}
+	return 10 / x
+}',
+			64)!
+		assert program.skipped.any(it.function_name == 'check'), body
+	}
+}
+
+fn test_defaults_of_an_unknown_type_are_unseen_code() ! {
+	program := generate_partial('defaults.v', 'struct Def { x int }
+fn pick(a int, d Def) int
+	ensures result == a
+{ return a }
+fn check() {
+	mut n := 1
+	p := unsafe { &n }
+	y := pick(n, $zero(Def))
+	assert y == 1
+	_ := p
+}',
+		64)!
+	config := unknown_code_config() or { return }
+	for goal in program.obligations.filter(it.function_name == 'check') {
+		assert check(goal, config)!.status != .proved, goal.description
+	}
+}

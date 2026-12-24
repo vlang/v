@@ -431,8 +431,11 @@ client.close()
 ```
 
 If the server rejects the revision with -32022, the client reads
-`data.supported`, switches to the first revision listed and retries once — the
-2025-11-25 handshake runs normally from there.
+`data.supported`, switches to the first `ClientConfig.supported_versions` entry
+the server listed and retries once — the 2025-11-25 handshake runs normally from
+there. A server that does not implement `server/discover` gets the handshake with
+the first entry older than 2026-07-28; without such an entry, the client returns
+the discover error.
 
 ### Listening for notifications
 

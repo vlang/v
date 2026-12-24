@@ -721,14 +721,14 @@ fn main() {
 ')
 	warning_cache_dir := os.join_path(root, 'warning_cache')
 	warning_output := os.join_path(root, 'warning_nonstrict')
-	warning_result :=
-		os.exec(['env', 'V3CACHE=' + '${warning_cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
-			'-enable-globals', '-o', warning_output, main_file])
+	warning_job := spawn os.exec(['env', 'V3CACHE=' + '${warning_cache_dir}', v_bin, '-cc', 'cc',
+		'-show-timings', '-enable-globals', '-o', warning_output, main_file])
 
 	no_cache_output := os.join_path(root, 'strict_nocache')
 	no_cache_result :=
 		os.exec([v_bin, '-cc', 'cc', '-show-timings', '-enable-globals', '-strict', '-nocache',
 			'-o', no_cache_output, main_file])
+	warning_result := warning_job.wait()
 	assert no_cache_result.exit_code != 0, no_cache_result.output
 	assert no_cache_result.output.contains('cached_strict_implicit_helper'), no_cache_result.output
 	if warning_result.exit_code == 0 {

@@ -48,6 +48,20 @@ fn main() {
 	}
 }
 
+fn test_arm64_object_resolves_c_header_constants() ! {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_object_constants_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		source := os.join_path(root, 'main.c.v')
+		output := os.join_path(root, 'main.o')
+		os.write_file(source, '#include <limits.h>\nfn main() { println(C.CHAR_BIT) }')!
+		result := cmdexec.run(@VEXE, ['-b', 'arm64', '-gc', 'none', '-o', output, source])
+		assert result.exit_code == 0, result.output
+		assert os.file_size(output) > 0
+	}
+}
+
 fn test_arm64_reports_unresolved_c_constants() {
 	$if macos && arm64 {
 		root := os.join_path(os.vtmp_dir(), 'arm64_c_constants_${os.getpid()}')

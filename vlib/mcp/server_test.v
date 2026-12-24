@@ -249,6 +249,37 @@ fn test_server_http_sessions_and_delete() {
 	server_thread.wait() or {}
 }
 
+// Session ids are generated from a thread-safe source and the existence check
+// and insert share one lock section, so concurrent requests never collide.
+fn session_ids_worker(n int) []string {
+	mut server := new_server(
+		name:    'race-server'
+		version: '0.0.1'
+	)
+	mut ids := []string{}
+	for _ in 0 .. n {
+		ids << server.create_http_session().id
+	}
+	return ids
+}
+
+fn test_concurrent_http_session_ids_are_unique() {
+	mut threads := []thread []string{}
+	for _ in 0 .. 4 {
+		threads << spawn session_ids_worker(250)
+	}
+	mut seen := map[string]bool{}
+	mut total := 0
+	for ids in threads.wait() {
+		for id in ids {
+			total++
+			assert id !in seen, 'duplicate session id ${id}'
+			seen[id] = true
+		}
+	}
+	assert total == 1000
+}
+
 fn http_initialize(url string) !(string, http.Header) {
 	mut header := http.new_header(http.HeaderConfig{
 		key:   .content_type

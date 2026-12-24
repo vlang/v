@@ -1449,3 +1449,18 @@ fn test_comptime_schema_instance_narrowing_does_not_change_legacy_metadata_or_si
 	assert subst_attribute_schema_field_cond('attr.name', 'attr', narrowed) == "'/home'"
 	assert narrowed.schema.values == instances[1].schema.values
 }
+
+fn test_reflected_field_capture_is_removed_before_closure_lowering() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	row := a.add_val(.ident, 'row')
+	field := a.add_val(.ident, 'field')
+	literal := t.add_with_children([row, field], flat.Node{ kind: .fn_literal })
+	cloned := t.clone_field_subst(literal, 'field', FieldMeta{ name: 'count' }) or {
+		panic('missing closure')
+	}
+	result := a.node(cloned)
+	assert result.children_count == 1
+	assert a.child_node(result, 0).value == 'row'
+}
