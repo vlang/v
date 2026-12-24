@@ -11418,10 +11418,10 @@ fn (tc &TypeChecker) ownership_fn_literal_node(fn_name string) ?flat.Node {
 	return *node
 }
 
-// ownership_fn_literal_cleanup_name retains the checked identity of an autofree
-// literal, including literals nested in another lifted function.
+// ownership_fn_literal_cleanup_name retains the checked identity of a lifted
+// function literal, including literals nested in another lifted function.
 pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(id flat.NodeId, enclosing_fn string, module_name string) string {
-	if tc.ownership == unsafe { nil } || !tc.autofree_mode {
+	if tc.ownership == unsafe { nil } {
 		return ''
 	}
 	parent_name := ownership_qualify_fn_decl_name(module_name, enclosing_fn)
@@ -12046,6 +12046,7 @@ fn (mut tc TypeChecker) ownership_add_loop_continue_snapshot(label string) {
 		if ownership_loop_group_matches(st.branch_groups[group_idx], label) {
 			base := st.branch_groups[group_idx].base
 			tc.ownership_record_loop_control_drops(base, snapshot)
+			tc.ownership_check_thread_borrows_at_early_exit(base.scope_frames)
 			st.branch_groups[group_idx].continues << ownership_frame_without_loop_locals(base, snapshot)
 			return
 		}
@@ -12066,6 +12067,7 @@ fn (mut tc TypeChecker) ownership_add_loop_branch_frame(frame OwnershipFrame, la
 			} else {
 				tc.ownership_record_loop_control_drops(base, frame)
 			}
+			tc.ownership_check_thread_borrows_at_early_exit(base.scope_frames)
 			st.branch_groups[group_idx].branches << ownership_frame_without_loop_locals(base, frame)
 			return
 		}
@@ -19946,6 +19948,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		tc.ownership_state().path_active = false
 		return
 	}
+	tc.ownership_check_thread_borrows_at_early_exit([])
 	entries := tc.ownership_live_drop_entries_after_return_defers()
 	st = tc.ownership_state()
 	st.own_drop_records()
@@ -19997,6 +20000,7 @@ fn (mut tc TypeChecker) ownership_record_propagation_drops() {
 		return
 	}
 	return_type := unalias_type(tc.fn_context.return_type)
+	tc.ownership_check_thread_borrows_at_early_exit([])
 	// The generated failure return runs defers before subsequent lexical scopes.
 	// Record their nested scopes in the same order as an explicit return does.
 	entries := if return_type is OptionType || return_type is ResultType {

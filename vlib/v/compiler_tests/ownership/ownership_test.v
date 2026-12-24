@@ -7905,3 +7905,107 @@ fn main() {
 		'end',
 	], run.output
 }
+
+// A spawned thread handle must still be joined on early exits (#35952).
+fn test_ownership_spawn_borrow_early_return() {
+	prelude := '
+fn read(p &int) int {
+	return *p
+}
+'
+	cases := {
+		'early_return':            '
+fn work(n int) {
+	x := n + 1
+	t := spawn read(unsafe { &x })
+	if n == 1 {
+		return
+	}
+	println(t.wait())
+}
+
+fn main() {
+	work(1)
+}
+'
+		'break_from_loop':         '
+fn main() {
+	for i in 0 .. 3 {
+		x := i + 1
+		t := spawn read(unsafe { &x })
+		if i == 1 {
+			break
+		}
+		println(t.wait())
+	}
+}
+'
+		'early_return_after_wait': '
+fn work(n int) {
+	x := n + 1
+	t := spawn read(unsafe { &x })
+	println(t.wait())
+	if n == 1 {
+		return
+	}
+}
+
+fn main() {
+	work(1)
+}
+'
+	}
+	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
+		match name {
+			'early_return', 'break_from_loop' {
+				assert result.exit_code != 0, '${name}: expected rejection'
+				assert result.output.contains('thread handle `t` outlives borrowed local `x`; call `t.wait()` first'), '${name}: ${result.output}'
+			}
+			else {
+				assert result.exit_code == 0, '${name}: ${result.output}'
+			}
+		}
+	}
+}
+
+// Owned locals in function literals and generic functions still run drop()
+// when the function returns (#35955).
+fn test_ownership_drop_in_fn_literal_and_generic() {
+	v_bin := ownership_compiler
+	name := 'drop_fn_literal_generic'
+	source := r"
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+
+fn generic[T](value T) {
+	c := Conn{2}
+	println('generic ${c.id}')
+}
+
+fn main() {
+	f := fn () {
+		c := Conn{1}
+		println('literal ${c.id}')
+	}
+	f()
+	generic[string]('x')
+	println('end')
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		'literal 1',
+		'close 1',
+		'generic 2',
+		'close 2',
+		'end',
+	], run.output
+}
