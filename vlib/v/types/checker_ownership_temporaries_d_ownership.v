@@ -208,8 +208,9 @@ fn (mut tc TypeChecker) ownership_returns_copy_values(id flat.NodeId, typ u32) (
 }
 
 // ownership_loop_value_is_copy reports whether `value`, the operand of `return col` or of
-// `out << col`, is the variable of a loop such as `for col in t.columns`. That variable is a
-// clone of the element, made before the body runs, and the statement moves it out. The rest
+// `out << col`, is the variable of a loop such as `for col in t.columns`, or the key of a
+// loop such as `for k, _ in m`. That variable is a clone of the element or key, made before
+// the body runs, and the statement moves it out. The rest
 // of the body may only compare the variable, or return it: any other use could share its
 // storage or replace it.
 fn (tc &TypeChecker) ownership_loop_value_is_copy(decl flat.NodeId, value flat.NodeId, payload Type) bool {
@@ -231,15 +232,17 @@ fn (tc &TypeChecker) ownership_loop_value_is_copy(decl flat.NodeId, value flat.N
 			if tc.ownership_expr_names_local(key, name) || tc.ownership_expr_names_local(val, name) {
 				binding := if tc.valid_node_id(val) { val } else { key }
 				// `for mut` and a range have no copied value.
-				if node.value != '3' || node.op == .amp
-					|| !tc.ownership_expr_names_local(binding, name) {
-					return false
-				}
+				if node.value != '3' || node.op == .amp { return false }
 				container := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 2))))
+				is_key := !tc.ownership_expr_names_local(binding, name)
+				// The index of an array has nothing to free, but a map key is a copy too.
+				if is_key && container !is Map { return false }
 				elem := match container {
 					Array { *container.elem_type }
 					ArrayFixed { *container.elem_type }
-					Map { *container.value_type }
+					Map {
+						if is_key { *container.key_type } else { *container.value_type }
+					}
 					else { return false }
 				}
 				if unalias_type(elem).source_type_id() != payload.source_type_id() {
@@ -731,6 +734,25 @@ fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool 
 	return tc.ownership_copy_has_independent_storage(typ, mut seen)
 }
 
+// ownership_copy_can_be_dropped reports whether the caller can free a copy of `typ` that a
+// function returns. Unlike ownership_independent_clone, the copy can share what a `&T` field
+// refers to, because a default drop does not follow the field. That is only valid for the
+// result of a call: an argument that the copy still refers to must stay alive. A handwritten
+// clone() can point such a field into the copy itself, so it needs the stricter check.
+fn (tc &TypeChecker) ownership_copy_can_be_dropped(typ Type) bool {
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_default_clone_missing_method(typ) != none {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_copy_has_independent_storage(typ, mut seen) { return true }
+	if !tc.autofree_mode { return false }
+	mut clone_seen := map[u32]bool{}
+	if tc.ownership_default_clone_calls_method(typ, mut clone_seen) { return false }
+	mut drop_seen := map[u32]bool{}
+	return tc.ownership_copy_drop_is_independent(typ, mut drop_seen)
+}
+
 // ownership_default_clone_calls_method reports whether a clone of `typ` can call a
 // handwritten clone() method, of `typ` itself or of a value inside it. Fields that own
 // nothing count too, because the default clone also calls their clone() methods.
@@ -900,11 +922,19 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	}
 	if !tc.ownership_type_requires_destruction(typ) { return true }
 	// typ is the payload of an option or result.
-	if node.kind in [.ident, .selector, .index] && tc.ownership_independent_clone(id, typ)
-		&& !tc.ownership_proof_is_in_generic_body(visiting) {
+	if node.kind in [.ident, .selector, .index] && tc.ownership_expr_is_borrowed_projection(id)
+		&& tc.ownership_copy_can_be_dropped(typ) && !tc.ownership_proof_is_in_generic_body(visiting) {
 		return true
 	}
 	match node.kind {
+		.ident {
+			// `return col` of a loop value gives the caller the copy that the loop made.
+			mut seen := map[u32]bool{}
+			return tc.autofree_mode && visiting.len > 0
+				&& !tc.ownership_type_has_drop_without_clone(typ, mut seen)
+				&& tc.ownership_copy_can_be_dropped(typ)
+				&& tc.ownership_loop_value_is_copy(visiting.last(), id, typ)
+		}
 		.paren, .expr_stmt, .field_init {
 			return node.children_count == 1 && tc.ownership_value_has_independent_storage(tc.a.child(&node, 0), expected, visiting, depth + 1)
 		}
