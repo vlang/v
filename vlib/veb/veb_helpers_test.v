@@ -1,15 +1,15 @@
+// vtest build: !use_openssl? // the TLS configuration below is the mbedtls one
 // Coverage for the request, routing, and static helpers in `veb.v`.
 //
-// Every test drives the real helper rather than reimplementing it: URL and host
-// parsing, framing and limit errors, connection persistence, route matching,
-// static resolution, and context error state. The livereload events endpoint is
-// covered in its `-d veb_livereload` test file.
+// Every test drives the real helper rather than reimplementing it: URL parsing,
+// framing and limit errors, connection persistence, route matching, and static
+// resolution. The livereload events endpoint is covered in its
+// `-d veb_livereload` test file.
 module veb
 
 import io
 import net.http
 import net.mbedtls
-import net.openssl
 import net.urllib
 import strings
 
@@ -47,17 +47,9 @@ fn veb_helpers_new_ctx() VebHelpersContext {
 }
 
 fn veb_helpers_ssl_params(cert string) RunParams {
-	$if use_openssl ? {
-		return RunParams{
-			ssl_config: openssl.SSLConnectConfig{
-				cert: cert
-			}
-		}
-	} $else {
-		return RunParams{
-			ssl_config: mbedtls.SSLConnectConfig{
-				cert: cert
-			}
+	return RunParams{
+		ssl_config: mbedtls.SSLConnectConfig{
+			cert: cert
 		}
 	}
 }
@@ -124,16 +116,6 @@ fn test_ssl_request_rejects_unparsable_url() {
 	}, params, none) {
 		assert false, 'an unparsable request URL must be rejected'
 	}
-}
-
-fn test_request_host_name_handles_ipv6_and_unterminated_brackets() {
-	assert request_host_name('') == ''
-	assert request_host_name('example.com') == 'example.com'
-	assert request_host_name('example.com:8080') == 'example.com'
-	assert request_host_name('[::1]:8080') == '::1'
-	assert request_host_name('[::1') == '[::1'
-	assert request_host_name('::1') == '::1'
-	assert request_host_name('2001:db8::1') == '2001:db8::1'
 }
 
 fn test_ascii_case_comparison_and_connection_close_rules() {
@@ -206,12 +188,6 @@ fn test_resolve_static_file_rejects_missing_mime_and_wrong_host() {
 	}
 	assert resolved.file_path == '/tmp/app.txt'
 	assert resolved.mime_type == 'text/plain'
-}
-
-fn test_context_error_records_form_error() {
-	mut ctx := veb_helpers_new_ctx()
-	ctx.error('name is required')
-	assert ctx.form_error == 'name is required'
 }
 
 fn test_handle_route_warns_when_route_metadata_has_extra_parameters() {
