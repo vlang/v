@@ -25,7 +25,9 @@ fn find_client_sockets(client_port u16, found chan ClientSockets) {
 	mut sockets := 0
 	mut inheritable := false
 	for handle := 4; handle < 20_000; handle += 4 {
-		port := net.addr_from_socket_handle(handle).port() or { continue }
+		// Most handles are no sockets, and those have no address.
+		addr := net.addr_from_socket_handle(handle) or { continue }
+		port := addr.port() or { continue }
 		if port != client_port {
 			continue
 		}
