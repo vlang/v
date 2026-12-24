@@ -47,35 +47,8 @@ fn branch_len(o Opts, name Id) int {
 	return y.a.len
 }
 
-fn main() {
-	id := Id{'a'.repeat(2), 'b'.repeat(2)}
-	mut n := 0
-	eprintln('BEGIN if')
-	for i in 0 .. 4 {
-		n += if_len(Opts{i % 2 == 0}, id)
-	}
-	eprintln('END if')
-	eprintln('BEGIN branch')
-	for i in 0 .. 4 {
-		n += branch_len(Opts{i % 2 == 0}, id)
-	}
-	eprintln('END branch')
-	assert id.a == 'aa' && id.b == 'bb'
-	assert n == 16
-	println(n)
-	println('ok')
-}
-"
-
-// The other path can hand the argument back, so its result is not known to be new. The
+// Below, the other path can hand the argument back, so its result is not known to be new. The
 // caller must not free it without a copy of its own.
-const autofree_aliased_param_return_source = "module main
-
-struct Id {
-	a string
-	b string
-}
-
 struct Outer {
 	id Id
 	n  string
@@ -186,13 +159,26 @@ fn by_literal(cb Cb, f bool, o Outer) Outer {
 }
 
 fn main() {
+	mixed := Id{'a'.repeat(2), 'b'.repeat(2)}
+	mut n := 0
+	eprintln('BEGIN if')
+	for i in 0 .. 4 {
+		n += if_len(Opts{i % 2 == 0}, mixed)
+	}
+	eprintln('END if')
+	eprintln('BEGIN branch')
+	for i in 0 .. 4 {
+		n += branch_len(Opts{i % 2 == 0}, mixed)
+	}
+	eprintln('END branch')
+	assert mixed.a == 'aa' && mixed.b == 'bb'
+	assert n == 16
 	id := mk('i')
 	id2 := mk('j')
 	o := Outer{mk('o'), 'n'.repeat(3)}
 	h := Holder{}
 	cbs := [Cb(same)]
 	m := Mapper(Same{})
-	mut n := 0
 	eprintln('BEGIN callback')
 	for i in 0 .. 4 {
 		r := by_callback(same, i % 2 == 0, id)
@@ -229,12 +215,12 @@ fn main() {
 		n += r.b.len
 	}
 	eprintln('END local')
-	eprintln('BEGIN if')
+	eprintln('BEGIN callback_if')
 	for i in 0 .. 4 {
 		r := by_if(same, i % 2 == 0, id)
 		n += r.b.len
 	}
-	eprintln('END if')
+	eprintln('END callback_if')
 	eprintln('BEGIN three')
 	for i in 0 .. 6 {
 		r := by_three(same, i % 3, id)
@@ -267,23 +253,6 @@ fn region(output string, name string) string {
 	return output.all_after('BEGIN ${name}\n').all_before('END ${name}\n')
 }
 
-// run_traced returns the output of `source`, compiled with VJOBS=`jobs` and with a trace of
-// its allocations and frees.
-fn run_traced(name string, source string, jobs string) string {
-	root := os.join_path(os.vtmp_dir(), 'autofree_${name}_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, source) or { panic(err) }
-	os.setenv('VJOBS', jobs, true)
-	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-		'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
-		path])
-	assert out.exit_code == 0, '${jobs}: ${out.output}'
-	assert out.output.contains('ok'), out.output
-	return out.output
-}
-
 fn count_allocs_and_frees(trace string) (int, int) {
 	allocs := trace.split_into_lines().filter(it.starts_with('_v_malloc')
 		|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
@@ -291,24 +260,28 @@ fn count_allocs_and_frees(trace string) (int, int) {
 }
 
 fn test_autofree_mixed_param_return() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_mixed_param_return_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_mixed_param_return_source) or { panic(err) }
 	for jobs in ['1', '4'] {
-		output := run_traced('mixed_param_return', autofree_mixed_param_return_source, jobs)
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+			source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
 		for name in ['if', 'branch'] {
-			allocs, frees := count_allocs_and_frees(region(output, name))
-			assert allocs > 0, output
-			assert frees == allocs, '${jobs} ${name}: ${output}'
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
+			assert allocs > 0, out.output
+			assert frees == allocs, '${jobs} ${name}: ${out.output}'
 		}
-	}
-}
-
-fn test_autofree_aliased_param_return() {
-	for jobs in ['1', '4'] {
-		output := run_traced('aliased_param_return', autofree_aliased_param_return_source, jobs)
-		for name in ['callback', 'field', 'index', 'interface', 'wrapper', 'local', 'if', 'three',
-			'params', 'literal'] {
+		for name in ['callback', 'field', 'index', 'interface', 'wrapper', 'local', 'callback_if',
+			'three', 'params', 'literal'] {
 			// A leak is acceptable here, but a free of the argument's storage is not.
-			allocs, frees := count_allocs_and_frees(region(output, name))
-			assert frees <= allocs, '${jobs} ${name}: ${output}'
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
+			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
 		}
 	}
 }
