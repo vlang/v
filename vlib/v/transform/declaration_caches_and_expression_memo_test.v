@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module transform
 
 import os

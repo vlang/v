@@ -53,7 +53,9 @@ fn balance_equality_chains(mut m ssa.Module) {
 			mut tree := SwitchTree{
 				leaf_of: []ssa.BlockID{len: cases.len}
 			}
-			root := build_switch_tree(mut m, fi, x, cases, sorted, default, mut tree)
+			root := build_membership_test(mut m, fi, x, cases, default, mut tree) or {
+				build_switch_tree(mut m, fi, x, cases, sorted, default, mut tree)
+			}
 			// The phis of the targets and the default now see the leaves as
 			// predecessors instead of the chain blocks.
 			for i, c in cases {
@@ -210,6 +212,39 @@ struct SwitchTree {
 mut:
 	leaf_of       []ssa.BlockID
 	default_preds []ssa.BlockID
+}
+
+// A set of small integers with a common destination fits in one word.
+// ARM64 lowers lshr with an unsigned bounds check, so negative inputs and
+// counts of 64 or more give zero instead of wrapping modulo 64.
+fn build_membership_test(mut m ssa.Module, fi int, x ssa.ValueID, cases []SwitchCase, default ssa.BlockID, mut tree SwitchTree) ?ssa.BlockID {
+	target := cases[0].target
+	mut mask := u64(0)
+	for c in cases {
+		if c.target != target || c.value < 0 || c.value >= 64 {
+			return none
+		}
+		mask |= u64(1) << c.value
+	}
+	// Distinct hits may supply different values to a phi.
+	for id in m.blocks[target].instrs {
+		v := m.values[id]
+		if v.kind == .instruction && m.instrs[v.index].op == .phi {
+			return none
+		}
+	}
+	word := m.type_store.get_uint(64)
+	leaf := m.add_block(fi, 'switch_mask')
+	bits := m.get_or_add_const(word, mask.str())
+	shifted := m.add_instr(.lshr, leaf, word, [bits, x])
+	low := m.add_instr(.and_, leaf, word, [shifted, m.get_or_add_const(word, '1')])
+	hit := m.add_instr(.ne, leaf, m.type_store.get_int(1), [low, m.get_or_add_const(word, '0')])
+	m.add_instr(.br, leaf, 0, [hit, ssa.ValueID(target), ssa.ValueID(default)])
+	for i in 0 .. cases.len {
+		tree.leaf_of[i] = leaf
+	}
+	tree.default_preds << leaf
+	return leaf
 }
 
 // build_switch_tree returns the root of a search over the cases listed by

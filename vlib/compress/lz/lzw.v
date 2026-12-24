@@ -41,6 +41,12 @@ pub fn decompress_lzw(data []u8) ![]u8 {
 		}
 		return error('invalid lzw stream: missing codes')
 	}
+	// Reject a declared length the payload cannot possibly produce; the length
+	// is then enforced as a running cap, but the dictionary output can still
+	// grow quadratically with the input.
+	if u64(expected_len) > max_dictionary_output(payload.len) {
+		return error('invalid lzw stream: declared length ${expected_len} is impossible for the payload')
+	}
 
 	mut dict := map[int][]u8{}
 	for i in 0 .. 256 {
@@ -77,6 +83,9 @@ pub fn decompress_lzw(data []u8) ![]u8 {
 			return error('invalid lzw stream: unknown code')
 		}
 
+		if i64(out.len) + i64(entry.len) > expected_len {
+			return error('invalid lzw stream: output exceeds declared length')
+		}
 		out << entry
 		mut new_entry := word.clone()
 		new_entry << entry[0]

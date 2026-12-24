@@ -25,6 +25,10 @@ allow. A contract that compiles is not a contract that is proved.
 
 | You want | Command |
 | --- | --- |
+| Get JSON for one function and its dependencies | `v verify --agent --only down .` |
+| Find changed proof queries | `v verify --agent --baseline previous.json .` |
+| Compare scalar functions | `v verify --only optimized --equivalent reference .` |
+| Build after verification | `v verify --build ./app .` |
 | Prove one file | `v verify file.v` |
 | Prove module range subtypes | `v verify .` |
 | Prove a module directory | `v verify path/to/module` |
@@ -69,6 +73,20 @@ Exit 0 is a claim about the obligations that were generated, not a functional
 specification: a supported function with no contracts, assertions or risky
 arithmetic may generate none. The summary line and the skip list are part of the
 answer, so read them before saying a file is verified.
+
+Use `@[never_panics]` to make reachable explicit panics fail verification.
+A `@[total]` function can use `assert i >= 0, 'decreases'` in a countdown loop.
+
+## Working through a failed proof
+
+1. Run `v verify --agent --only NAME .`. Check `only` and `functions_checked`
+   to confirm the scope. Save the JSON as `previous.json`.
+2. Read `goals`. For a failing case, inspect `obligation.path_condition` and
+   the values in `counterexample`. Try the inputs in a regression test before editing.
+3. Run the same command with `--baseline previous.json`. Inspect `changed_queries`
+   to see which proof tasks changed. Recheck the failing case even when that list is empty.
+4. Remove the focus and verify the whole selection before reporting module coverage.
+   Use `--build` with a fresh output path if you need an executable.
 
 ## Choosing proof obligations
 

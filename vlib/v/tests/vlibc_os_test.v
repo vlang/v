@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const vlibc_os_file_operations = $embed_file('testdata/vlibc_os_file_operations.vv')
@@ -350,12 +351,16 @@ fn test_os_portable_c_drops_inactive_vlibc_branches() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nfn main() { println(os.getwd()) }')!
-	for target in ['linux', 'macos'] {
+	targets := ['linux', 'macos']
+	results := parallel.amap(targets, fn [root, source] (target string) os.Result {
 		output := os.join_path(root, '${target}.c')
-		result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-cross', '-os', target,
-			'-o', output, source])
-		assert result.exit_code == 0, result.output
-		code := os.read_file(output)!
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-cross', '-os', target, '-o',
+			output, source])
+	}, workers: 2)
+	for i, result in results {
+		target := targets[i]
+		assert result.exit_code == 0, '${target}: ${result.output}'
+		code := os.read_file(os.join_path(root, '${target}.c'))!
 		assert code.contains('os__getwd(')
 		assert !code.contains('vlibc_getcwd(')
 		assert !code.contains('vlibc_sys_gettid(')
@@ -370,12 +375,16 @@ fn test_vlibc_bsd_chmod_passes_fchmodat_flag() ! {
 	os.write_file(source, 'import os\nfn main() { os.chmod(os.args[1], 0o600) or { panic(err) } }')!
 	// fchmodat takes a 4th flag argument on these kernels; sys_call3 would leave
 	// it uninitialised, so chmod could fail or act on the symlink itself.
-	for target in ['freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris'] {
+	targets := ['freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris']
+	results := parallel.amap(targets, fn [root, source] (target string) os.Result {
 		output := os.join_path(root, '${target}.c')
-		result := os.exec([@VEXE, '-nocache', '-d', 'vlibc', '-os', target, '-arch', 'amd64', '-o',
+		return os.exec([@VEXE, '-nocache', '-d', 'vlibc', '-os', target, '-arch', 'amd64', '-o',
 			output, source])
+	}, workers: 3)
+	for i, result in results {
+		target := targets[i]
 		assert result.exit_code == 0, '${target}: ${result.output}'
-		code := os.read_file(output)!
+		code := os.read_file(os.join_path(root, '${target}.c'))!
 		start := code.index('vlibc_chmod(string path, u64 mode) {') or {
 			assert false, '${target}: vlibc_chmod was not generated'
 			return

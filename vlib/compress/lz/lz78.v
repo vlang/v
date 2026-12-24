@@ -37,7 +37,14 @@ pub fn compress_lz78(data []u8) ![]u8 {
 // decompress_lz78 decompresses data produced by compress_lz78.
 pub fn decompress_lz78(data []u8) ![]u8 {
 	payload, expected_len := unwrap_payload(data, .lz78)!
-	mut out := []u8{cap: int(expected_len)}
+	// Reject a declared length the payload cannot possibly produce. The
+	// declared length is then enforced as a running cap, but it is never used
+	// to size the output buffer: the format's real output can grow
+	// quadratically with the input, so the header is not trusted for that.
+	if u64(expected_len) > max_dictionary_output(payload.len) {
+		return error('invalid lz78 stream: declared length ${expected_len} is impossible for the payload')
+	}
+	mut out := []u8{}
 	mut dict := map[int][]u8{}
 	mut next_index := 1
 	mut pos := 0
@@ -73,6 +80,9 @@ pub fn decompress_lz78(data []u8) ![]u8 {
 			return error('invalid lz78 stream: bad suffix flag')
 		}
 
+		if i64(out.len) + i64(phrase.len) > expected_len {
+			return error('invalid lz78 stream: output exceeds declared length')
+		}
 		out << phrase
 		dict[next_index] = phrase
 		next_index++

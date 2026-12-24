@@ -102,6 +102,11 @@ fn check_new(name string, key_len int, hash_func fn ([]u8) []u8, block_size int)
 	C.key_scan_reset()
 	if key_len > block_size {
 		add_key_patterns(hash_func(key.clone()))
+		// The last partial block of the original key can survive SHA padding.
+		tail := key_len % block_size
+		if tail >= part_size {
+			add_pattern(key[key_len - tail..])
+		}
 	} else {
 		add_key_patterns(key.clone())
 	}
@@ -121,12 +126,20 @@ fn test_new_leaves_no_key() {
 	if skip_prealloc() {
 		return
 	}
-	for n in [16, 63, 64, 65, 200] {
+	// A custom block size can also put the padded key in the digest's last partial block.
+	check_new('sha1', 16, sha1.sum, 16)
+	check_new('sha256', 16, sha256.sum256, 16)
+	check_new('sha512', 16, sha512.sum512, 16)
+	for n in [16, 63, 64, 65, 84, 200] {
 		check_new('sha1', n, sha1.sum, sha1.block_size)
+		check_new('sha224', n, sha256.sum224, sha256.block_size)
 		check_new('sha256', n, sha256.sum256, sha256.block_size)
 	}
-	for n in [16, 127, 128, 129, 300] {
+	for n in [16, 127, 128, 129, 148, 300] {
+		check_new('sha384', n, sha512.sum384, sha512.block_size)
 		check_new('sha512', n, sha512.sum512, sha512.block_size)
+		check_new('sha512_224', n, sha512.sum512_224, sha512.block_size)
+		check_new('sha512_256', n, sha512.sum512_256, sha512.block_size)
 	}
 }
 

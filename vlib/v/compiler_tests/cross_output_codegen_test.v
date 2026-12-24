@@ -30,6 +30,29 @@ fn cross_generate_with(flags string, name string, source string) string {
 	return os.read_file(out) or { panic(err) }
 }
 
+fn cross_generate_variants(name string, source string, variants []string) []string {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_output_${name}_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, source) or { panic(err) }
+	mut jobs := []thread os.Result{}
+	mut outputs := []string{}
+	for i, flags in variants {
+		out := os.join_path(dir, 'out_${i}.c')
+		outputs << out
+		args := os.split_args(flags) or { panic(err) }
+		jobs << spawn os.exec([vexe, ...args, '-o', out, src])
+	}
+	results := jobs.wait()
+	mut snapshots := []string{}
+	for i, result in results {
+		assert result.exit_code == 0, '${variants[i]}: ${result.output}'
+		snapshots << os.read_file(outputs[i]) or { panic(err) }
+	}
+	return snapshots
+}
+
 fn test_cross_output_resolves_top_level_declarations_for_the_host() {
 	// A declaration cannot be wrapped in `#if` by the C backend, which collects
 	// nested functions, types, constants and globals directly. Keeping both
@@ -47,9 +70,9 @@ fn test_cross_output_resolves_top_level_declarations_for_the_host() {
 
 fn test_cross_output_validates_calls_against_the_selected_target_declarations() {
 	source := 'module main\n\n\$if windows {\n\tfn windows_value() int { return 7 }\n} \$else {\n\tfn posix_value() int { return 42 }\n}\n\nfn main() {\n\t\$if windows {\n\t\tprintln(windows_value())\n\t} \$else {\n\t\tprintln(posix_value())\n\t}\n}\n'
-	for flags in ['-no-retry-compilation -cross -os linux',
-		'-no-retry-compilation -cross -os windows -cc msvc'] {
-		c_code := cross_generate_with(flags, 'selected_calls', source)
+	variants := ['-no-retry-compilation -cross -os linux',
+		'-no-retry-compilation -cross -os windows -cc msvc']
+	for _, c_code in cross_generate_variants('selected_calls', source, variants) {
 		assert c_code.contains('windows_value('), 'the preserved Windows branch is missing'
 		assert c_code.contains('posix_value('), 'the preserved POSIX branch is missing'
 		assert c_code.contains('#if defined(_WIN32)'), 'the preserved calls are not guarded'
@@ -62,10 +85,16 @@ fn test_cross_output_keeps_checker_errors_for_the_selected_target() {
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'm.v')
 	os.write_file(src, 'fn main() {\n\t\$if windows {\n\t\tmissing_windows_value()\n\t} \$else {\n\t\tmissing_posix_value()\n\t}\n}\n')!
-	for target in ['linux', 'windows'] {
+	targets := ['linux', 'windows']
+	mut jobs := []thread os.Result{}
+	for target in targets {
 		out := os.join_path(dir, '${target}.c')
-		result := os.exec([vexe, '-no-retry-compilation', '-building-v', '-cross', '-os', '${target}',
-			'-o', '${out}', '${src}'])
+		jobs << spawn os.exec([vexe, '-no-retry-compilation', '-building-v', '-cross', '-os', target,
+			'-o', out, src])
+	}
+	results := jobs.wait()
+	for i, result in results {
+		target := targets[i]
 		assert result.exit_code != 0, result.output
 		selected := if target == 'windows' {
 			'missing_windows_value'
@@ -79,6 +108,88 @@ fn test_cross_output_keeps_checker_errors_for_the_selected_target() {
 		}
 		assert result.output.contains('unknown function: ${selected}'), result.output
 		assert !result.output.contains('unknown function: ${inactive}'), result.output
+	}
+}
+
+fn test_cross_output_keeps_untyped_multi_return_declarations_in_inactive_branches() {
+	// The checker skips the arm of a `$if` that does not match the target, so a
+	// multi return call there has no type. Portable cross output still emits the
+	// arm inside #if/#else, and codegen must not reject it as an odd declaration.
+	source := 'module main\n\n\$if !macos {\n\tfn C.multi() (int, int)\n}\n\nfn value() int {\n\t\$if macos {\n\t\treturn 1\n\t} \$else {\n\t\t_, code := C.multi()\n\t\treturn code\n\t}\n}\n\nfn main() {\n\tprintln(value())\n}\n'
+	c_code := cross_generate_with('-no-retry-compilation -cross -os macos -arch amd64',
+		'inactive_multi_return', source)
+	assert c_code.contains('value'), c_code
+}
+
+const naked_comptime_arms_source = 'module main
+
+@[_naked]
+fn naked_value() i32 {
+	\$if amd64 {
+		asm volatile amd64 {
+			mov eax, 42
+			ret
+		}
+	} \$else \$if arm64 {
+		asm volatile arm64 {
+			mov w0, #42
+			ret
+		}
+	}
+}
+
+fn main() {
+	println(naked_value())
+}
+'
+
+fn test_naked_function_with_comptime_arms_has_no_nested_c_blocks() {
+	// Clang rejects every non-asm statement in a naked function, including the
+	// braces of a block around the asm of a `$if` arm.
+	native_c := cross_generate_with('-os macos -arch arm64 -gc none', 'naked_arms',
+		naked_comptime_arms_source)
+	native_body := function_body(native_c, 'i32 naked_value(void) {')
+	assert native_body.contains('mov w0, #42'), native_body
+	assert !native_body.contains('%eax'), native_body
+	assert !native_body.contains('{') && !native_body.contains('}'), native_body
+	for arch in ['amd64', 'arm64'] {
+		c_code := cross_generate_with('-no-retry-compilation -cross -os macos -arch ${arch} -gc none',
+			'naked_cross_arms_${arch}', naked_comptime_arms_source)
+		body := function_body(c_code, 'i32 naked_value(void) {')
+		assert body.contains('#if defined(__V_amd64)'), body
+		assert body.contains('mov w0, #42'), body
+		assert body.contains('mov \$42, %eax'), body
+		assert !body.contains('{') && !body.contains('}'), body
+	}
+}
+
+fn test_naked_function_with_comptime_arms_runs_on_macos() {
+	$if !macos {
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'v_naked_arms_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, naked_comptime_arms_source)!
+	exe := os.join_path(dir, 'naked')
+	res := os.exec([vexe, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	run := os.exec([exe])
+	assert run.exit_code == 0 && run.output.trim_space() == '42', run.output
+}
+
+fn test_cross_output_generates_the_macos_vlibc_runtime() {
+	// The runtime holds asm for both architectures. Each arm is guarded, so the
+	// arm of the other architecture is neither checked for the selected target
+	// nor emitted without a preprocessor condition.
+	source := 'module main\n\nimport os\nimport time\n\nfn main() {\n\tprintln(os.getpid() > 0 && time.ticks() > 0)\n}\n'
+	for arch in ['amd64', 'arm64'] {
+		for mode in ['-d vlibc', '-d syscalls'] {
+			c_code := cross_generate_with('-no-retry-compilation -cross -os macos -arch ${arch} ${mode}',
+				'macos_runtime_${arch}', source)
+			assert c_code.contains('#if defined(__V_amd64)'), '${arch} ${mode}'
+		}
 	}
 }
 
@@ -295,14 +406,16 @@ fn test_cross_output_keeps_an_explicit_boehm_gc() {
 	// reach it. It was dropped, and the C built without any collector. The flags
 	// of every branch are kept, so OpenBSD's `$first_existing` libgc paths must
 	// not stop the generation either. See #31421.
-	for flags in ['-os cross -gc boehm', '-cross -gc boehm', '-os windows -gc boehm'] {
-		c_code := cross_generate_with(flags, 'gc', runtime_program)
+	explicit_flags := ['-os cross -gc boehm', '-cross -gc boehm', '-os windows -gc boehm']
+	for i, c_code in cross_generate_variants('gc', runtime_program, explicit_flags) {
+		flags := explicit_flags[i]
 		assert c_code.contains('\n#define CUSTOM_DEFINE_gcboehm\n'), '${flags}: ${c_code.all_before('typedef')}'
 		assert c_code.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n'), flags
 	}
 	// The default still builds without libgc.
-	for flags in ['-os cross', '-cross'] {
-		c_code := cross_generate_with(flags, 'gc_default', runtime_program)
+	default_flags := ['-os cross', '-cross']
+	for i, c_code in cross_generate_variants('gc_default', runtime_program, default_flags) {
+		flags := default_flags[i]
 		assert !c_code.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n'), flags
 	}
 }
@@ -353,11 +466,12 @@ fn test_cross_gc_diagnostic_is_only_for_executables_of_valid_targets() {
 	out := os.join_path(dir, 'out')
 	target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
 	// `-o -` writes C to stdout: an explicit mode reaches it, as for `-o out.c`.
-	explicit := os.exec([vexe, '-gc', 'boehm', '-os', target_os, '-o', '-', src])
+	explicit_job := spawn os.exec([vexe, '-gc', 'boehm', '-os', target_os, '-o', '-', src])
+	implicit := os.exec([vexe, '-os', target_os, '-o', '-', src])
+	explicit := explicit_job.wait()
 	assert explicit.exit_code == 0, explicit.output
 	assert explicit.output.contains('\n#define CUSTOM_DEFINE_gcboehm\n')
 	assert !explicit.output.contains('cannot keep the Boehm GC')
-	implicit := os.exec([vexe, '-os', target_os, '-o', '-', src])
 	assert implicit.exit_code == 0, implicit.output
 	assert !implicit.output.contains('without a garbage collector')
 	assert !implicit.output.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n')
@@ -369,11 +483,14 @@ fn test_cross_gc_diagnostic_is_only_for_executables_of_valid_targets() {
 	// The missing C compiler stops these builds after the collector is selected.
 	// A native freestanding build has no collector by default either.
 	missing_cc := os.join_path(dir, 'missing_cc')
-	for flags in [['-freestanding'], ['-w']] {
-		mut args := [vexe]
-		args << flags
-		args << ['-cc', missing_cc, '-os', target_os, '-arch', 'arm64', '-o', out, src]
-		result := os.exec(args)
+	mut jobs := []thread os.Result{}
+	for flag in ['-freestanding', '-w'] {
+		output := os.join_path(dir, 'out${flag}')
+		jobs << spawn os.exec([vexe, flag, '-cc', missing_cc, '-os', target_os, '-arch', 'arm64',
+			'-o', output, src])
+	}
+	results := jobs.wait()
+	for result in results {
 		assert !result.output.contains('without a garbage collector'), result.output
 	}
 }
@@ -399,21 +516,25 @@ fn test_macos_to_linux_keeps_boehm_without_an_explicit_architecture() {
 		}
 		os.rmdir_all(dir) or {}
 	}
-	for flags in [[]string{}, ['-gc', 'boehm']] {
-		mut args := [vexe]
-		args << flags
-		args << ['-os', 'linux', '-o', os.join_path(dir, 'out'), src]
-		result := os.exec(args)
+	mut jobs := []thread os.Result{}
+	for i, flags in [[]string{}, ['-gc', 'boehm']] {
+		out := os.join_path(dir, 'out_${i}')
+		jobs << spawn os.exec([vexe, ...flags, '-os', 'linux', '-o', out, src])
+	}
+	results := jobs.wait()
+	for result in results {
 		assert result.output.contains('sysroot'), result.output
 		assert !result.output.contains('cannot keep the Boehm GC'), result.output
 		assert !result.output.contains('without a garbage collector'), result.output
 	}
 	// The bundled collector is selected for the implicit amd64 target. C source without an
 	// explicit mode still has no collector.
-	explicit := cross_generate_with('-os linux -gc boehm', 'gc_linux', runtime_program)
-	assert explicit.contains('\n#define CUSTOM_DEFINE_use_bundled_libgc\n')
-	implicit := cross_generate_with('-os linux', 'gc_linux_default', runtime_program)
-	assert !implicit.contains('\n#define CUSTOM_DEFINE_gcboehm_full\n')
+	snapshots := cross_generate_variants('gc_linux', runtime_program, [
+		'-os linux -gc boehm',
+		'-os linux',
+	])
+	assert snapshots[0].contains('\n#define CUSTOM_DEFINE_use_bundled_libgc\n')
+	assert !snapshots[1].contains('\n#define CUSTOM_DEFINE_gcboehm_full\n')
 }
 
 fn test_cross_output_keeps_a_target_only_first_existing_link_input() {
@@ -422,8 +543,9 @@ fn test_cross_output_keeps_a_target_only_first_existing_link_input() {
 	// a module that links a C library gets a prototype from it. Without one, the target C
 	// compiler sees an implicit declaration.
 	source := "module main\n\n#flag \$first_existing('/nonexistent-v3-target/lib/libvfoo.a')\n\nfn C.vfoo_answer() int\n\nfn main() {\n\tprintln(C.vfoo_answer())\n}\n"
-	for flags in ['-os cross', '-cross'] {
-		c_code := cross_generate_with(flags, 'target_link', source)
+	variants := ['-os cross', '-cross']
+	for i, c_code in cross_generate_variants('target_link', source, variants) {
+		flags := variants[i]
 		assert c_code.contains('\nint vfoo_answer(void);\n'), flags
 	}
 }
@@ -456,8 +578,9 @@ fn test_cross_output_leaves_the_atomic_helpers_to_the_windows_tcc_header() {
 	// `redefinition of 'ManualInterlockedExchangeAdd8'`.
 	// A program that prints only literals gets minimal C without the V runtime,
 	// so the helpers are checked in a program that needs it.
-	for flags in ['-cross -os windows -cc msvc', '-os cross', '-os windows -cc gcc'] {
-		c_code := cross_generate_with(flags, 'atomics', runtime_program)
+	variants := ['-cross -os windows -cc msvc', '-os cross', '-os windows -cc gcc']
+	for i, c_code in cross_generate_variants('atomics', runtime_program, variants) {
+		flags := variants[i]
 		guard := '#if !(defined(_WIN32) && (defined(__TINYC__) || (defined(_MSC_VER) && !defined(__clang__))))'
 		definition := 'static inline byte atomic_fetch_add_byte('
 		at := c_code.index(definition) or {
@@ -736,10 +859,11 @@ fn test_cross_windows_snapshot_is_c_compiler_independent() {
 	// tcc is the one CI uses first. So `-cc` must not change which headers the
 	// snapshot includes - only the C preprocessor may. See #29146, where
 	// `if g.ccompiler == 'msvc'` made the msvc spelling the only buildable one.
-	mut reference := []string{}
-	for ccompiler in ['msvc', 'gcc', 'clang', 'tcc'] {
-		// Generate one cache-free snapshot per C compiler for the headers and literals.
-		c_code := cross_generate_with('-nocache -cross -os windows -cc ${ccompiler}', 'windows_snapshot_${ccompiler}', 'module main
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_windows_snapshot_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, 'module main
 
 import crypto.rand
 
@@ -750,7 +874,21 @@ fn main() {
 	crypto.rand.read(mut buffer) or {}
 	println(message())
 }
-')
+')!
+	compilers := ['msvc', 'gcc', 'clang', 'tcc']
+	outputs := compilers.map(os.join_path(dir, '${it}.c'))
+	mut jobs := []thread os.Result{}
+	for i, ccompiler in compilers {
+		jobs << spawn os.exec([vexe, '-nocache', '-cross', '-os', 'windows', '-cc', ccompiler,
+			'-o', outputs[i], src])
+	}
+	results := jobs.wait()
+	// Compare in compiler order so MSVC remains the reference.
+	mut reference := []string{}
+	for i, result in results {
+		ccompiler := compilers[i]
+		assert result.exit_code == 0, result.output
+		c_code := os.read_file(outputs[i])!
 		windows_index := c_code.index('#include <windows.h>') or {
 			assert false, '-cc ${ccompiler}: the Windows base header is missing'
 			return

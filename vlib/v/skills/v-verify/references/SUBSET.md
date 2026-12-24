@@ -56,7 +56,8 @@ the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
 
 String slices check that their bounds are in order and within the string, and
-read the same bytes. Array slices share their buffer and are skipped.
+read the same bytes. Array slices share their buffer: the length is known, the
+elements are not.
 
 ```v shared
 module properties
@@ -91,6 +92,52 @@ pub fn check_loops(values [2]int, n int) {
 		assert i == 0
 		break
 	}
+}
+```
+
+When only the first bound of a range is a literal, the loop variable has the
+type of the last bound: `i` is a `u32` below, so `i < n` needs no cast. Loops
+over other ranges, unmodeled arrays and maps, `for mut` loops and endless loops
+are checked for one arbitrary iteration, without a termination claim.
+
+```v shared
+module properties
+
+struct Item {
+mut:
+	n int
+}
+
+pub fn check_typed_range(n u32, mut items []Item) {
+	for i in 0 .. n {
+		assert i < n
+	}
+	for mut item in items {
+		item.n = 0
+	}
+}
+```
+
+`break` and `continue` can end a branch that gives a value, and `match true`
+checks its conditions in order:
+
+```v shared
+module properties
+
+pub fn check_branches(limit int) {
+	mut last := 0
+	for i in 0 .. 4 {
+		value := if i != 1 { i } else { continue }
+		last = value
+		assert i != 1
+	}
+	assert last == 3
+	kind := match true {
+		limit < 0 { -1 }
+		limit == 0 { 0 }
+		else { 1 }
+	}
+	assert kind != 1 || limit > 0
 }
 ```
 

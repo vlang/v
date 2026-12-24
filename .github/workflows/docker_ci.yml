@@ -220,6 +220,9 @@ jobs:
           ./v -cc musl-gcc -gc none -d use_bundled_libgc -showcc -silent -no-retry-compilation vlib/x/crypto/slhdsa/usage_test.v
           ./v -cc musl-gcc -gc none -d use_bundled_libgc -showcc -silent -no-retry-compilation vlib/x/crypto/slhdsa/base_test.v
       - name: Test V fixed tests
+        env:
+          # The driver flag tests run multiple uncached musl builds per test program.
+          VTEST_TIMEOUT: '900'
         run: |
           export PATH="$RUNNER_TEMP/musl-cxx:$PATH"
           # Expose the kernel UAPI for x.spi without adding glibc's headers to musl.

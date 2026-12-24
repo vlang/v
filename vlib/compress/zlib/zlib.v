@@ -8,8 +8,16 @@ pub fn compress(data []u8) ![]u8 {
 }
 
 // decompress decompresses zlib-compressed data.
+// It is unbounded: use decompress_bounded for data of unknown origin.
 pub fn decompress(data []u8) ![]u8 {
 	return deflate.decompress_zlib(data)
+}
+
+// decompress_bounded decompresses zlib-compressed data, failing when the output
+// exceeds `limit` bytes. Use it for data of unknown origin, where a small input
+// can expand to an arbitrarily large output.
+pub fn decompress_bounded(data []u8, limit int) ![]u8 {
+	return deflate.decompress_zlib_bounded(data, limit)
 }
 
 // decompress_with_callback decompresses a zlib stream (RFC 1950) using a callback for chunked delivery.

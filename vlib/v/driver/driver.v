@@ -2497,7 +2497,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		stats.temporary_objects << msvc_obj
 		return msvc_obj
 	}
-	if !v_native_compiler_cacheable_in_root(compiler, stats.vroot)
+	if !v_native_object_compiler_cacheable_in_root(compiler, stats.vroot)
 		|| !v_native_compiler_args_cacheable(compiler, args) {
 		trace_c_object_cache('bypass', os.base(obj_path), 'the C compiler command is outside the native cache contract', 0)
 		return compile_build_local_c_object(obj_path, source_file, compiler, args, uncached_dir, mut stats)
@@ -4806,14 +4806,10 @@ fn v_parallel_c_declaration_header(prefix string, vroot string) (string, string)
 		}
 		if !in_native_directives { continue }
 		if argument := v_include_directive_argument(line) {
-			// These compiler-owned interfaces have no mutable static storage.
-			// Their contracts are explicit; their bodies are never inspected here.
-			guard := '"' + c_include_path(os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h')) + '"'
-			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
-			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
-			normalized := argument.replace('\\', '/')
-			if reason.len == 0 && !argument.starts_with('<') && normalized != guard
-				&& normalized != poll_interface {
+			// V never opens a header to look for state, so only system headers and the
+			// headers of the explicit stateless contract can be repeated in every unit.
+			if reason.len == 0 && !argument.starts_with('<')
+				&& !v_parallel_c_stateless_include(argument, vroot) {
 				reason = 'native include ${argument} may contain shared state'
 			}
 		}
@@ -13750,12 +13746,6 @@ pub fn run(args []string) {
 			exit(1)
 		}
 	}
-	if checked_unsafe && is_native_ssa_backend(backend) {
-		// The `checked_unsafe` define selects builtin's checked allocator, which
-		// calls C lock helpers that the native backends do not link. They keep
-		// only the SSA index bounds checks (`prefs.checked_unsafe`).
-		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
-	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
 		ansi.set_colors_enabled(false)
@@ -14671,12 +14661,6 @@ pub fn run(args []string) {
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.checked_unsafe = checked_unsafe
-	if checked_unsafe && backend in ['amd64', 'arm64'] {
-		// The native backends currently implement the bounds-check half of the
-		// mode. Say so instead of letting a hardening build believe that the
-		// allocator and pointer checks are active.
-		eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only; manual memory and pointer checks are not enforced yet')
-	}
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -14697,6 +14681,23 @@ pub fn run(args []string) {
 		}
 		// Keep the signal-context ABI out of portable compiler snapshots.
 		record_user_define(mut user_defines, mut compile_values, 'no_segfault_handler')
+	}
+	if checked_unsafe && is_native_ssa_backend(backend)
+		&& user_defines.any(it in ['gcboehm', 'vgc', 'prealloc', 'freestanding']) {
+		// The `checked_unsafe` define selects builtin's checked allocator, which
+		// replaces libc's heap only: like the C backend, builds with a collector,
+		// an arena or a freestanding runtime keep their own allocator. The SSA
+		// index bounds checks (`prefs.checked_unsafe`) stay active.
+		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
+	}
+	if checked_unsafe && is_native_ssa_backend(backend) {
+		// Say which half of the mode is missing instead of letting a hardening
+		// build believe that all checks are active.
+		if 'checked_unsafe' in user_defines {
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds, manual memory checks and pointer checks; pointer field accesses (`p.field`) are not checked yet')
+		} else {
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
+		}
 	}
 	prefs.user_defines = user_defines
 	prefs.compile_values = compile_values.clone()
@@ -16741,8 +16742,8 @@ pub fn run(args []string) {
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
 		// Freestanding startup and exported libc functions execute the full runtime
 		// even when main only prints a literal. Keep their generated helpers.
-		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64']
-			&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
+		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64',
+			'x86'] && 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
 			freestanding_literal_output = true
 			trivial_literal_output = false
 		}
@@ -18622,13 +18623,11 @@ pub fn run(args []string) {
 			no_std:                no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
-		// Like cgo, read the C constants that the builder does not know from the
-		// C compiler even when the built-in linker links the program: system
-		// headers alone (`C.FIONREAD`, `C.KERN_SUCCESS`) need no system linker.
+		// The C compiler can resolve header constants for standalone objects
+		// and internally linked executables without invoking a system linker.
 		mut arm64_unknown_c_constants := []string{}
 		$if !skip_arm64 ? {
-			if target.os == 'macos' && !is_o && arm64_link_mode == .internal
-				&& !trivial_literal_output {
+			if target.os == 'macos' && arm64_link_mode == .internal && !trivial_literal_output {
 				arm64_unknown_c_constants = arm64_c_constant_names(a).filter(!ssa.has_native_platform_constant(it,
 					ssa.TargetData{
 						os:   prefs.target.os

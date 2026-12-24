@@ -9,7 +9,13 @@ fn test_windows_workflow_validation_plans() {
 		job := read_job(root, compiler)!
 		assert job.env['VFLAGS'].contains('-cc ${compiler}')
 		assert job.env['VTEST_FAIL_FAST'] == '1'
-		assert job.steps[0].id == 'all_code_is_formatted'
+		// GCC and MSVC jobs wait for bootstrap-windows, which checks the format of all files.
+		first_step := if compiler == 'tcc' {
+			'all_code_is_formatted'
+		} else {
+			'vet_and_fmt_tools_work'
+		}
+		assert job.steps[0].id == first_step
 		self_tests := job.steps.filter(it.id == 'self_tests')
 		if compiler in ['gcc', 'msvc'] {
 			// GCC's and MSVC's full V self-tests moved to dedicated sharded jobs;

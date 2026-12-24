@@ -56,7 +56,8 @@ pub:
 @[params]
 pub struct DecompressParams {
 pub:
-	verify_crc bool = true
+	verify_crc      bool = true
+	max_output_size u64 // Maximum total decompressed bytes across all streams; 0 means unlimited.
 }
 
 // compress compresses `src` into a bzip2 byte stream.
@@ -343,6 +344,9 @@ pub fn decompress(src []u8, params DecompressParams) ![]u8 {
 			}
 		}
 		stream_crc = rotate_left_1(stream_crc) ^ block_crc
+		if params.max_output_size > 0 && u64(out.len) + u64(plain.len) > params.max_output_size {
+			return error('bzip2: decompressed output exceeds max_output_size limit of ${params.max_output_size} bytes')
+		}
 		out << plain
 	}
 	return error('bzip2: unexpected end of stream')

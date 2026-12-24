@@ -39,7 +39,20 @@ fn (mut g Generator) c_style_loop(node &flat.Node, parts []flat.NodeId, mut stat
 	}
 	// A loop without a condition must leave through `break` or `return`.
 	if g.a.node(parts[1]).kind == .empty && !parts[3..].any(g.can_leave_loop(it, 0)) {
-		return g.failure(node, 'unsupported loop, expected a condition and a leading invariant')
+		// Nothing after it runs.
+		outer := state.bindings.keys()
+		if g.a.node(parts[0]).kind != .empty { g.statement(parts[0], mut state)! }
+		g.arbitrary_loop(node, ArbitraryLoop{
+			form:      .conditional
+			body:      parts[3..]
+			condition: parts[1]
+			post:      parts[2]
+		}, 'an endless loop is unsupported here', mut state)!
+		for name in state.bindings.keys() {
+			if name !in outer { state.bindings.delete(name) }
+		}
+		state.path = 'false'
+		return
 	}
 	outer_names := state.bindings.keys()
 	if g.a.node(parts[0]).kind != .empty { g.statement(parts[0], mut state)! }
@@ -57,7 +70,7 @@ fn (mut g Generator) loop_guard(node &flat.Node, condition_id flat.NodeId, mut s
 			term: 'true'
 		}
 	}
-	guard := g.expression(condition_id, mut state)!
+	guard := g.known_condition(node, g.expression(condition_id, mut state)!)
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
 	return guard
 }
@@ -71,7 +84,15 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 	} else {
 		max_expanded_loop_steps
 	}
-	if steps == 0 { return g.failure(node, 'loop expansion budget exceeded') }
+	if steps == 0 || g.prefers_arbitrary(body, false) {
+		g.arbitrary_loop(node, ArbitraryLoop{
+			form:      .conditional
+			body:      body
+			condition: condition_id
+			post:      post_id
+		}, 'loop expansion budget exceeded', mut state)!
+		return
+	}
 	g.range_steps_left -= steps
 	outer_names := state.bindings.keys()
 	mut exits := []State{}
@@ -156,13 +177,17 @@ fn (mut g Generator) loop_jump(node &flat.Node, mut state State) ! {
 	if node.value != '' || node.children_count != 0 {
 		return g.failure(node, 'labelled loop jumps are unsupported')
 	}
-	if g.loop_frames.len == 0 || !g.loop_frames.last().active || g.in_defer
-		|| g.in_value_branch {
+	if g.loop_frames.len == 0 || !g.loop_frames.last().active || g.in_defer {
 		return g.failure(node, 'loop jumps are supported only in expanded loops')
 	}
-	jumped := State{
+	mut jumped := State{
 		bindings: state.bindings.clone()
 		path:     state.path
+	}
+	for i := g.err_scopes.len - 1; i >= 0; i-- {
+		scope := g.err_scopes[i]
+		if scope.loops < g.loop_frames.len { break }
+		restore_err(mut jumped, scope.had, scope.outer)
 	}
 	index := g.loop_frames.len - 1
 	if node.kind == .break_stmt {
@@ -177,8 +202,27 @@ fn (mut g Generator) loop_jump(node &flat.Node, mut state State) ! {
 // its overflow obligation.
 fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 	target := g.a.child_node(node, 0)
+	if node.children_count == 1 && (g.is_global_target(g.a.child(node, 0), state)
+		|| (target.kind == .selector && g.writes_unmodeled_memory(g.a.child(node, 0), state))
+		|| (target.kind == .index && target.children_count == 2
+			&& g.opaque_operand(g.a.child(target, 0), state) != none)
+		|| g.is_unknown_place(g.a.child(node, 0), state)) {
+		g.unmodeled_update(node, mut state)!
+		return
+	}
+	if node.children_count == 1 && target.kind == .selector && target.children_count == 1
+		&& g.selects_element(g.a.child(target, 0)) {
+		g.assign_element_field(node, g.a.child(target, 0), mut state)!
+		return
+	}
 	if node.children_count == 1 && target.kind == .selector {
 		return g.increment_field(node, target, mut state)
+	}
+	if node.children_count == 1 && target.kind == .index && target.children_count == 2
+		&& target.value == '' && g.a.child_node(target, 0).kind == .ident
+		&& g.a.child_node(target, 0).value in state.bindings {
+		g.increment_element(node, target, mut state)!
+		return
 	}
 	if node.children_count != 1 || target.kind != .ident {
 		return g.failure(node, 'increment requires a local variable')
@@ -186,17 +230,15 @@ fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 	previous := state.bindings[target.value] or {
 		return g.failure(target, 'unknown variable `${target.value}`')
 	}
-	if !previous.is_mut || !previous.value.typ.is_integer() {
+	if !previous.is_mut {
 		return g.failure(target, 'increment requires a mutable integer variable')
 	}
-	one := Value{
-		term: '(_ bv1 ${g.width(previous.value.typ)})'
-		typ:  previous.value.typ
+	if previous.value.typ == .opaque {
+		// What was read through the old pointer is not what the new one names.
+		g.memory_epoch++
 	}
-	op := if node.op == .inc { flat.Op.plus } else { flat.Op.minus }
-	result := g.binary(node, op, previous.value, one, mut state)!
 	state.bindings[target.value] = Binding{
-		value:  g.stored_value(Value{ ...result, typ: previous.value.typ })
+		value:  g.stepped(node, previous.value, mut state)!
 		is_mut: true
 	}
 }
