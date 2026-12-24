@@ -829,14 +829,14 @@ fn test_round() {
 	}
 }
 
-fn fn_test_round_sig() {
+fn test_round_sig_values() {
 	assert round_sig(4.3239437319748394, -1) == 4.3239437319748394
-	assert round_sig(4.3239437319748394, 0) == 4.0000000000000000
-	assert round_sig(4.3239437319748394, 1) == 4.3000000000000000
-	assert round_sig(4.3239437319748394, 2) == 4.3200000000000000
-	assert round_sig(4.3239437319748394, 3) == 4.3240000000000000
-	assert round_sig(4.3239437319748394, 6) == 4.3239440000000000
-	assert round_sig(4.3239437319748394, 12) == 4.323943731975
+	assert round_sig(4.3239437319748394, 0) == 4.3239437319748394
+	assert round_sig(4.3239437319748394, 1) == 4.0
+	assert round_sig(4.3239437319748394, 2) == 4.3
+	assert round_sig(4.3239437319748394, 3) == 4.32
+	assert round_sig(4.3239437319748394, 6) == 4.32394
+	assert round_sig(4.3239437319748394, 12) == 4.32394373197
 	assert round_sig(4.3239437319748394, 17) == 4.3239437319748394
 }
 
@@ -1007,6 +1007,12 @@ fn test_digits() {
 	assert digits(234, base: 7).reverse() == [4, 5, 3]
 
 	assert digits(67432, base: 12).reverse() == [3, 3, 0, 3, 4]
+
+	// i64 min: the magnitude (2^63) must be taken without overflowing i64
+	assert digits(min_i64, reverse: true) == [-9, 2, 2, 3, 3, 7, 2, 0, 3, 6, 8, 5, 4, 7, 7, 5,
+		8, 0, 8]
+	assert digits(min_i64) == [8, 0, 8, 5, 7, 7, 4, 5, 8, 6, 3, 0, 2, 7, 3, 3, 2, 2, -9]
+	assert digits(min_i64).len == count_digits(min_i64)
 }
 
 // Check that math functions of high angle values
