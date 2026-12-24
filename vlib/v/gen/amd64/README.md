@@ -7,6 +7,14 @@ become dead. Use `-show-regalloc-stats` to see how many values received register
 The backend is experimental and currently uses no garbage collector.
 Debug builds include native backtrace helpers.
 
+Optimizing the full compiler can exceed the default compiler memory limit. On a Linux AMD64
+host with enough RAM, you can raise the limit for this build alone. For example,
+
+```sh
+./v -memory-limit 32G -prod -b amd64 -show-regalloc-stats -o v-amd64 cmd/v
+./v-amd64 version
+```
+
 For macOS and Windows x86-64 the backend writes relocatable objects only (Mach-O and PE/COFF):
 `./v -b amd64 -os macos -o program.o program.v`. Link the object with the target toolchain.
 Without an explicit `-o file.o` output, these targets are rejected.
