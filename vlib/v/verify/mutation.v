@@ -100,10 +100,17 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	}
 	// Zero values of other types can run their defaults.
 	file, _ := g.node_source(node)
-	if element == .opaque && (fixed_length > 0 || len_id != flat.empty_node)
+	runs_defaults := element == .opaque && (fixed_length > 0 || len_id != flat.empty_node)
 		&& init_id == flat.empty_node
-		&& g.type_runs_code(g.modules[file], node.value_text(), 0) {
-		return g.failure(node, 'array elements with computed defaults are unsupported')
+		&& g.type_runs_code(g.modules[file], node.value_text(), 0)
+	if runs_defaults {
+		if g.in_contract || g.constant_stack.len > 0
+			|| [len_id, cap_id].any(it != flat.empty_node && g.can_change(it)) {
+			return g.failure(node, 'array elements with computed defaults are unsupported')
+		}
+		// The default of an element is unseen code that can run before the length
+		// is evaluated or after it.
+		g.unseen_effect(node, true, mut state)!
 	}
 	mut length := '(_ bv${if fixed { fixed_length } else { 0 }} ${g.word_bits})'
 	operands := [len_id, cap_id, init_id].filter(it != flat.empty_node)
@@ -144,7 +151,7 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	// `init` runs once per element, so only when the length is positive. In a
 	// dynamic array, `index` and `it` name the element's index.
 	if init_id != flat.empty_node && (g.mentions_ident(init_id, 'index')
-		|| (!fixed && g.mentions_ident(init_id, 'it')) || g.contains_call(init_id)) {
+		|| (!fixed && g.mentions_ident(init_id, 'it')) || g.can_change(init_id)) {
 		return g.failure(node, 'array init expressions with calls, `index` or `it` are unsupported')
 	}
 	positive := '(bvsgt ${length} (_ bv0 ${g.word_bits}))'
@@ -155,6 +162,7 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	if element == .opaque {
 		// Elements of other types are not modeled; `init` is still checked.
 		if init_id != flat.empty_node { g.forget_value(init_id, mut filled)! }
+		if runs_defaults { g.unseen_effect(node, true, mut state)! }
 		// The declared type names the methods of `[]string{}` and the like.
 		return Value{
 			typ:          .array
@@ -194,7 +202,10 @@ fn (g &Generator) mentions_ident(id flat.NodeId, name string) bool {
 fn (g &Generator) contains_call(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind in [.call, .string_interp, .struct_init, .array_init, .map_init] { return true }
+	if node.kind in [.call, .string_interp, .struct_init, .array_init, .map_init]
+		|| runs_type_defaults(node) {
+		return true
+	}
 	// A C macro can expand to code with effects.
 	if node.kind == .selector && node.children_count == 1 && g.a.child_node(node, 0).kind == .ident
 		&& g.a.child_node(node, 0).value == 'C' {

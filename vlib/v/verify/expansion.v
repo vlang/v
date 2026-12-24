@@ -198,6 +198,11 @@ fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 		g.unmodeled_update(node, mut state)!
 		return
 	}
+	if node.children_count == 1 && target.kind == .selector && target.children_count == 1
+		&& g.selects_element(g.a.child(target, 0)) {
+		g.assign_element_field(node, g.a.child(target, 0), mut state)!
+		return
+	}
 	if node.children_count == 1 && target.kind == .selector {
 		return g.increment_field(node, target, mut state)
 	}

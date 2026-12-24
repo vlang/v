@@ -44,10 +44,9 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 		length_text := name[1..end]
 		mut fixed_length := -1
 		if length_text != '' {
-			length := strconv.parse_uint(length_text, 10, 31) or {
+			fixed_length = g.array_length(context, length_text) or {
 				return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
 			}
-			fixed_length = int(length)
 		}
 		mut element := g.scalar(context, name[end + 1..]) or { Scalar.opaque }
 		if !element.is_integer() && element != .boolean && !element.is_float() {
@@ -149,6 +148,8 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	if constant := g.imported_constant(node, state) {
 		return constant
 	}
+	if value := g.imported_function_value(node, state) { return value }
+	if value := g.type_name_value(node, mut state) { return value }
 	value := g.expression(g.a.child(node, 0), mut state)!
 	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
 		return g.raw_pointer(node, value, state)
@@ -457,7 +458,22 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 	g.constant_stack << key
 	defer { g.constant_stack.delete_last() }
 	mut constant_state := State{}
-	mut value := g.expression(id, mut constant_state)!
+	saved_branch := g.in_value_branch
+	saved_enum := g.expected_enum
+	mut value := g.expression(id, mut constant_state) or {
+		if g.in_contract || g.constant_stack.len > 1 { return err }
+		g.in_value_branch = saved_branch
+		g.expected_enum = saved_enum
+		// Nothing is known about a constant that the model cannot evaluate.
+		Value{
+			typ:       .opaque
+			type_name: if initializer.kind == .struct_init {
+				g.type_name_in(g.modules[initializer_file], initializer.value_text())
+			} else {
+				''
+			}
+		}
+	}
 	// The C backend materializes every byte constant, while other scalar
 	// constants can be macros or storage depending on address/field-name use.
 	// Reject promoted expressions whose value would differ at that boundary.
@@ -489,16 +505,66 @@ fn (g &Generator) builtin_bound(node &flat.Node, name string) !Value {
 	return Value{ term: term, typ: typ }
 }
 
+// array_length gives the length of a fixed array type: a decimal literal, or a
+// constant such as `buffer_size` of the module that spells the type at `node`.
+fn (g &Generator) array_length(node &flat.Node, text string) ?int {
+	if text != '' && text.bytes().all(it.is_digit()) {
+		return int(strconv.parse_uint(text, 10, 31) or { return none })
+	}
+	file, _ := g.node_source(node)
+	mut module_name := g.modules[file]
+	if text.contains('.') {
+		module_name = g.file_imports[file][text.all_before('.')] or { return none }
+	}
+	value := g.static_integer(g.module_constants[module_name][text.all_after('.')] or {
+		return none
+	}, module_name, 0) or { return none }
+	return if value >= 0 && value <= max_i32 { int(value) } else { none }
+}
+
+// static_integer evaluates a constant initializer such as `4 * page_size`.
+fn (g &Generator) static_integer(id flat.NodeId, module_name string, depth int) ?i64 {
+	if int(id) < 0 || int(id) >= g.a.nodes.len || depth > 16 { return none }
+	node := g.a.node(id)
+	match node.kind {
+		.int_literal {
+			value := (g.integer_literal(node, false) or { return none }).literal_integer
+			return if value >= 0 && value <= max_i32 { value } else { none }
+		}
+		.paren {
+			if node.children_count != 1 { return none }
+			return g.static_integer(g.a.child(node, 0), module_name, depth + 1)
+		}
+		.ident {
+			return g.static_integer(g.module_constants[module_name][node.value] or { return none }, module_name,
+				depth + 1)
+		}
+		.infix {
+			if node.children_count != 2 || node.op !in [.plus, .minus, .mul] { return none }
+			left := g.static_integer(g.a.child(node, 0), module_name, depth + 1)?
+			right := g.static_integer(g.a.child(node, 1), module_name, depth + 1)?
+			value := match node.op {
+				.plus { left + right }
+				.minus { left - right }
+				else { left * right }
+			}
+			return if value >= 0 && value <= max_i32 { value } else { none }
+		}
+		else {
+			return none
+		}
+	}
+}
+
 // array_shape returns the element type and fixed length (-1 for dynamic) of a
 // scalar array type such as `[]u8` or `[4]int`.
 fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
 	end := name.index(']') or { return g.failure(node, 'invalid array type') }
 	mut fixed_length := -1
 	if end > 1 {
-		length := strconv.parse_uint(name[1..end], 10, 31) or {
+		fixed_length = g.array_length(node, name[1..end]) or {
 			return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
 		}
-		fixed_length = int(length)
 	}
 	element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
 	if !element.is_integer() && element != .boolean && !element.is_float() {

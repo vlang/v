@@ -1115,7 +1115,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	// cleanup the session folder, if everything was ok:
 	if ts.benchmark.nfail == 0 {
 		if ts.rm_binaries {
-			os.rmdir_all(ts.vtmp_dir) or {}
+			testsession.remove_tree(ts.vtmp_dir) or {}
 		}
 	}
 	ts.session_lock.release()
