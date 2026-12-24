@@ -1,0 +1,7 @@
+vlib/v/checker/tests/guarded_by_no_else_unlock_err.vv:15:4: error: `s.value` is guarded by `mu` and needs explicit lock `s.mu`
+   13 |         s.mu.unlock()
+   14 |     }
+   15 |     s.value = 42
+      |       ~~~~~
+   16 | }
+   17 |
