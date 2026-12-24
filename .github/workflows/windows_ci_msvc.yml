@@ -114,15 +114,17 @@ jobs:
         uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
-      - name: All code is formatted
-        id: all_code_is_formatted
+      - name: The vet and fmt tools work with MSVC
+        id: vet_and_fmt_tools_work
         if: ${{ success() && !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          # bootstrap-windows, which this job needs, checks all files with `v test-cleancode`.
           .\.github\workflows\setup_windows_tool_cache.ps1 -Verify
-          v -silent test-cleancode
+          v fmt -verify cmd/tools/vfmt.v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and run hello world with -b fastc
         id: build_and_run_hello_world_with_b_fastc
-        if: ${{ success() && !cancelled() && steps.all_code_is_formatted.outcome == 'success' }}
+        if: ${{ success() && !cancelled() && steps.vet_and_fmt_tools_work.outcome == 'success' }}
         env:
           # FastC always compiles with the bundled TinyCC and rejects `-cc`.
           VFLAGS: ''
