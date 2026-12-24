@@ -23025,6 +23025,51 @@ fn (t &Transformer) comptime_condition_int_value(raw string) ?int {
 	return t.type_index(resolved, t.cur_module)
 }
 
+// resolve_selective_import_type_spelling replaces short type names selected by
+// the current file's imports with their qualified spelling, including inside
+// arrays, maps and pointers, so `$if T is Time` matches a selectively imported
+// `Time` the same way as `$if T is time.Time`.
+fn (t &Transformer) resolve_selective_import_type_spelling(id u32) u32 {
+	if isnil(t.tc) || id == 0 || t.tc.cur_file.len == 0 {
+		return id
+	}
+	syntax := source_type_syntax(id)
+	shape := source_type_shape(id)
+	if shape.has(.array_type) {
+		base := syntax.raw_base()
+		resolved := t.resolve_selective_import_type_spelling(base)
+		return if resolved == base {
+			id
+		} else {
+			flat.source_type_composition_one(.array, resolved)
+		}
+	}
+	if shape.has(.map_type) && syntax.bracket_closed() {
+		key := t.resolve_selective_import_type_spelling(syntax.bracket_raw_inner())
+		val := t.resolve_selective_import_type_spelling(syntax.bracket_suffix())
+		if key == syntax.bracket_raw_inner() && val == syntax.bracket_suffix() { return id }
+		return flat.source_type_composition_two(.map, key, val)
+	}
+	if shape.has(.pointer) {
+		base := syntax.raw_base()
+		resolved := t.resolve_selective_import_type_spelling(base)
+		return if resolved == base {
+			id
+		} else {
+			flat.source_type_composition_one(.pointer, resolved)
+		}
+	}
+	if is_dotted_type(id) || shape.has(.option_type) || shape.has(.result_type) {
+		return id
+	}
+	if candidates := t.tc.file_selective_import_ids(t.tc.cur_file, id) {
+		for candidate in candidates {
+			if !(t.tc.parse_type(candidate) is types.Unknown) { return candidate }
+		}
+	}
+	return id
+}
+
 fn (mut t Transformer) comptime_type_matches(actual string, expected string) ?bool {
 	return t.comptime_type_matches_id(source_type_id(actual), source_type_id(expected))
 }
@@ -23040,7 +23085,7 @@ fn (mut t Transformer) comptime_type_matches_id(actual u32, expected u32) ?bool 
 	expected_id := if source_type_name(expected).ends_with('.pointee_type') {
 		t.comptime_condition_actual_type_id(expected)
 	} else {
-		t.trimmed_type_id(expected)
+		t.resolve_selective_import_type_spelling(t.trimmed_type_id(expected))
 	}
 	if clean_actual_id == 0 || expected_id == 0 || comptime_condition_is_unresolved_value_ident_id(clean_actual_id) {
 		return none
