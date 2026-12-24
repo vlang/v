@@ -11,8 +11,7 @@ fn is_literal_error(a &flat.FlatAst, node &flat.Node) bool {
 // for the conditional that joins the exits of an expanded call.
 fn (g &Generator) absent(typ Scalar) Value {
 	if typ in [.void, .opaque] { return Value{ typ: typ, present: 'false' } }
-	term := if typ == .boolean { 'false' } else { '(_ bv0 ${g.width(typ)})' }
-	return Value{ typ: typ, term: term, present: 'false' }
+	return Value{ typ: typ, term: g.zero_term(typ), present: 'false' }
 }
 
 fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {

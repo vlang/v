@@ -76,6 +76,13 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 					pointer:   true
 				}
 			}
+			if node.op in [.minus, .bit_not] && g.has_wide_size(g.a.child(node, 0)) {
+				return g.failure(node, 'the C type of `sizeof` is wider than its V type here')
+			}
+			if node.op == .amp && !g.in_contract && g.constant_stack.len == 0 {
+				// The address of a local, or of a part of one, that is passed on.
+				return g.forgotten_value(id, mut state)
+			}
 			if node.op == .mul {
 				if pointer := g.opaque_operand(g.a.child(node, 0), state) {
 					return g.pointer_target(node, pointer)
@@ -149,6 +156,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if result := g.wide_literal_infix(node, mut state) { return result }
 			if node.op in [.eq, .ne] {
 				left_node := g.a.child_node(node, 0)
 				right_node := g.a.child_node(node, 1)
@@ -234,6 +242,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			}
 			left_id := g.a.child(node, 0)
 			right_id := g.a.child(node, 1)
+			if node.op == .left_shift && g.has_wide_size(left_id) {
+				return g.failure(node, 'the C type of `sizeof` is wider than its V type here')
+			}
 			active := node.op !in [.logical_and, .logical_or]
 				&& (g.can_change(left_id) || g.can_change(right_id))
 			start := g.order_mark(active, state)
@@ -358,6 +369,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.rune_literal(node)
 		}
 		.is_expr { return g.type_check(node, state) }
+		.sizeof_expr { return g.size_or_value(id, mut state) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}
@@ -446,6 +458,65 @@ fn (g &Generator) integer_literal(node &flat.Node, negative bool) !Value {
 		literal_integer: if negative { -i64(value) } else { i64(value) }
 		literal_atom:    true
 	}
+}
+
+// wide_literal gives a hexadecimal, octal or binary literal above 2147483647 the
+// integer type of the other operand. C gives such a literal an unsigned or wider
+// type, in which it has the same value.
+fn (g &Generator) wide_literal(id flat.NodeId, typ Scalar) ?Value {
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count == 1 && node.value == '' {
+		return g.wide_literal(g.a.child(node, 0), typ)
+	}
+	text := node.value.replace('_', '').to_lower_ascii()
+	if node.kind != .int_literal || text.len < 3 || text[0] != `0` || text[1] !in [
+		`x`,
+		`o`,
+		`b`,
+	] {
+		return none
+	}
+	base := match text[1] {
+		`x` { 16 }
+		`o` { 8 }
+		else { 2 }
+	}
+	value := strconv.parse_uint(text[2..], base, 64) or { return none }
+	if value <= 2147483647 || !typ.is_integer() || g.width(typ) < 32 || value > g.maximum(typ) {
+		return none
+	}
+	return Value{
+		term: '(_ bv${value} ${g.width(typ)})'
+		typ:  typ
+	}
+}
+
+fn (g &Generator) is_wide_literal(id flat.NodeId) bool {
+	g.wide_literal(id, .unsigned64) or { return false }
+	return true
+}
+
+// wide_literal_infix translates an operation of an integer and a wide literal, such
+// as `word & 0x8080808080808080`. It gives none for other operations.
+fn (mut g Generator) wide_literal_infix(node &flat.Node, mut state State) ?Value {
+	if node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .eq, .ne, .lt, .le, .gt,
+		.ge] {
+		return none
+	}
+	for index in 0 .. 2 {
+		literal := g.a.child(node, index)
+		if !g.is_wide_literal(literal) { continue }
+		if g.contains_value_branch(g.a.child(node, 1 - index)) { return none }
+		other := g.expression(g.a.child(node, 1 - index), mut state) or { return none }
+		if other.is_literal || other.promoted { return none }
+		value := g.wide_literal(literal, other.typ) or { return none }
+		return if index == 0 {
+			g.binary(node, node.op, value, other, mut state) or { return none }
+		} else {
+			g.binary(node, node.op, other, value, mut state) or { return none }
+		}
+	}
+	return none
 }
 
 // pointer_infix translates arithmetic and comparisons whose left operand is

@@ -34,6 +34,7 @@ fn (mut g Generator) collect_enum(node &flat.Node, name string) {
 				(g.integer_literal(g.a.child_node(literal, 0), true) or { return }).literal_integer
 			} else {
 				// Computed member values are not modeled; the enum stays opaque.
+				g.computed_enums[name] = true
 				return
 			}
 		}
@@ -94,7 +95,15 @@ fn (g &Generator) qualified_enum_member(node &flat.Node, state State) ?Value {
 		return none
 	}
 	key := g.enum_key(owner, owner.value)
-	if key == '' { return none }
+	if key == '' {
+		// `Family.ip` with `ip = C.AF_INET`: a constant that only C knows.
+		computed := g.type_key_at(owner, owner.value)
+		if !g.computed_enums[computed] || g.in_contract || g.constant_stack.len > 0 { return none }
+		return Value{
+			typ:       .opaque
+			type_name: computed
+		}
+	}
 	return g.enum_member(node, key) or { return none }
 }
 
