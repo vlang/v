@@ -51,6 +51,8 @@ mut:
 	next_id     u16 = 1
 	closed      bool
 	connected   bool
+	reading     bool // read_loop runs, and closes conn when it ends
+	released    bool // conn was closed; guarded by write_mu
 	last_write  time.Time
 	reader_done chan bool
 }
@@ -101,6 +103,7 @@ pub fn (mut c Client) connect() !ConnAck {
 	}
 	c.state_mu.lock()
 	c.connected = true
+	c.reading = true
 	c.state_mu.unlock()
 	spawn read_loop(mut c)
 	spawn ping_loop(mut c)
@@ -240,7 +243,10 @@ fn (c &Client) notify_disconnect(reason ?IError) {
 	}
 }
 
-// close_connection closes the transport and marks the client closed.
+// close_connection marks the client closed and ends the connection. While the
+// reader thread uses a TCP socket, it is only shut down here: read_loop closes
+// it. Otherwise the reader could continue on a new connection that got the
+// same file descriptor.
 fn (mut c Client) close_connection() bool {
 	c.state_mu.lock()
 	if c.closed {
@@ -252,14 +258,32 @@ fn (mut c Client) close_connection() bool {
 	channels := c.pending.values()
 	c.pending.clear()
 	c.incoming.clear()
+	if c.reading && c.conn is net.TcpConn {
+		// read_loop cannot release the socket before state_mu is unlocked.
+		net.shutdown(c.conn.sock.handle)
+	}
+	release := !c.reading || c.conn !is net.TcpConn
 	c.state_mu.unlock()
 	for ch in channels {
 		ch.try_push(Ack{
 			closed: true
 		})
 	}
-	c.conn.close() or {}
+	if release {
+		c.release_connection()
+	}
 	return true
+}
+
+// release_connection closes the transport once, when no write is in progress.
+fn (mut c Client) release_connection() {
+	c.write_mu.lock()
+	defer { c.write_mu.unlock() }
+	if c.released {
+		return
+	}
+	c.released = true
+	c.conn.close() or {}
 }
 
 // allocate_pending reserves a packet identifier and registers ch for its
@@ -444,6 +468,9 @@ fn (mut c Client) write_packet(p Packet) ! {
 	data := p.encode(c.options.connect.version)!
 	c.write_mu.lock()
 	defer { c.write_mu.unlock() }
+	if c.released {
+		return err_closed
+	}
 	write_all(mut c.conn, data)!
 	c.last_write = time.now()
 }
@@ -514,6 +541,11 @@ fn read_loop(mut c Client) {
 			break
 		}
 	}
+	// Wait for a close_connection that is shutting the socket down.
+	c.state_mu.lock()
+	c.reading = false
+	c.state_mu.unlock()
+	c.release_connection()
 	c.reader_done.try_push(true)
 }
 

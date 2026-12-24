@@ -143,10 +143,10 @@ fn test_all() {
 	checker_with_check_option_tests := get_tests_in_dir(checker_with_check_option_dir, false)
 
 	if os.user_os() == 'linux' {
+		// Each fixture now runs once and writes to its own executable path.
 		mut su_tasks := Tasks{
-			vexe:          vexe
-			parallel_jobs: 1
-			label:         '-skip-unused tests'
+			vexe:  vexe
+			label: '-skip-unused tests'
 		}
 		su_tasks.add('', su_dir, ' run ', '.run.out', su_dir_tests, false)
 		su_tasks.run()

@@ -187,8 +187,19 @@ pub fn (tc &TypeChecker) ownership_expr_is_borrowed_projection(_ flat.NodeId) bo
 	return false
 }
 
-// note_generated_borrowed_projection_copy needs no clone metadata without ownership checking.
-pub fn (tc &TypeChecker) note_generated_borrowed_projection_copy(_ flat.NodeId, _ flat.NodeId) {}
+// ownership_copies_own_clone_receiver_fields reports no implicit copies when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_copies_own_clone_receiver_fields(_ int, _ flat.NodeId, _ Type) bool {
+	return false
+}
+
+// note_generated_ownership_copy needs no clone metadata without ownership checking.
+pub fn (tc &TypeChecker) note_generated_ownership_copy(_ flat.NodeId, _ flat.NodeId) {}
+
+// note_generated_borrowed_read needs no clone metadata without ownership checking.
+pub fn (tc &TypeChecker) note_generated_borrowed_read(_ flat.NodeId) {}
+
+// generated_read_shares_literals reports no clone metadata without ownership checking.
+pub fn (tc &TypeChecker) generated_read_shares_literals(_ flat.NodeId) bool { return false }
 
 // ownership_expr_clones_borrowed_storage reports no clone metadata when ownership is disabled.
 pub fn (tc &TypeChecker) ownership_expr_clones_borrowed_storage(_ flat.NodeId) bool {
@@ -263,6 +274,11 @@ pub fn (tc &TypeChecker) ownership_append_moved_source(_ flat.NodeId) ?string {
 	return none
 }
 
+// ownership_parameter_borrows_array_buffer requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_parameter_borrows_array_buffer(_ string, _ int, _ Type) bool {
+	return false
+}
+
 // ownership_parameter_borrows_temporary requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(_ string, _ int, _ Type, _ flat.NodeId) bool {
 	return false
@@ -310,6 +326,27 @@ pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(_ flat.NodeId, _ u32
 
 // ownership_discarded_call_is_owned requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(_ flat.NodeId, _ string) bool {
+	return false
+}
+
+// ownership_collect_fresh_errors requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_collect_fresh_errors(_ flat.NodeId) {}
+
+// ownership_finish_fresh_errors requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_finish_fresh_errors() {}
+
+// ownership_fresh_errors_ready requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
+	return true
+}
+
+// ownership_call_returns_fresh_errors requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_call_returns_fresh_errors(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_fresh_operator_result requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_fresh_operator_result(_ flat.NodeId) bool {
 	return false
 }
 

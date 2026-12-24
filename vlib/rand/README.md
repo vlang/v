@@ -70,7 +70,12 @@ Otherwise, there is feature parity between the generator functions and the top-l
 `uuid_v7()` and `UUIDSession.next()` encode Unix milliseconds in the 48-bit timestamp
 field required by [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562.html#section-5.7).
 Sessions use the 12-bit `rand_a` field for a 6-bit submillisecond fraction and
-a 6-bit counter that wraps after 64 calls; random bits come from the default PRNG.
+a 6-bit counter that wraps after 64 calls.
+
+The top-level `uuid_v4()`, `uuid_v7()`, `ulid()` and `ulid_at_millisecond()` functions and
+`UUIDSession.next()` take their random bits from the operating system, not from the default PRNG.
+`rand.seed()` and `rand.set_rng()` do not affect them. These functions panic if the system can not
+provide random bytes. For reproducible ULIDs, call `ulid_at_millisecond()` on a seeded generator.
 
 # General Background
 

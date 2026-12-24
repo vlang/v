@@ -281,6 +281,21 @@ fn asm_cmp_rax_rcx(mut g Gen) {
 	g.emit(0xC8)
 }
 
+// cmp rcx, imm8
+fn asm_cmp_rcx_imm8(mut g Gen, imm u8) {
+	g.emit(0x48)
+	g.emit(0x83)
+	g.emit(0xF9)
+	g.emit(imm)
+}
+
+// neg rax
+fn asm_neg_rax(mut g Gen) {
+	g.emit(0x48)
+	g.emit(0xF7)
+	g.emit(0xD8)
+}
+
 // test rax, rax
 fn asm_test_rax_rax(mut g Gen) {
 	g.emit(0x48)

@@ -2426,6 +2426,35 @@ fn test_string_reader_composes_with_multi_reader_and_read_all() {
 	assert data.bytestr() == 'ab'
 }
 
+fn test_bytes_reader() {
+	mut r := new_bytes_reader([u8(0), 0xff, `a`, `b`])
+	mut buf := []u8{len: 3}
+	n := r.read(mut buf) or { 0 }
+	assert n == 3
+	assert buf[0] == 0 && buf[1] == 0xff && buf[2] == `a`
+	assert r.len() == 1
+	r.reset([u8(9), 8])
+	assert r.len() == 2
+}
+
+fn test_bytes_reader_returns_eof_when_exhausted() {
+	mut r := new_bytes_reader([u8(7)])
+	mut buf := []u8{len: 1}
+	assert r.read(mut buf)! == 1
+	assert buf[0] == 7
+	r.read(mut buf) or {
+		assert err is Eof
+		return
+	}
+	assert false, 'expected Eof after BytesReader is exhausted'
+}
+
+fn test_bytes_reader_read_all_binary() {
+	data := [u8(0), 1, 0, 0xff, 254]
+	mut r := new_bytes_reader(data)
+	assert read_all(ReadAllConfig{ reader: r })! == data
+}
+
 fn test_empty_read_is_a_noop_for_every_reader() {
 	mut empty := []u8{}
 	mut limited := limited_reader(new_string_reader('abc'), 2)
