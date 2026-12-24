@@ -270,6 +270,9 @@ jobs:
       - name: Self tests
         id: self_tests
         if: ${{ success() && !cancelled() && steps.multiwindow_render_runtime_contract.outcome == 'success' }}
+        env:
+          # Module resolution tests launch multiple nested compiler processes.
+          VTEST_TIMEOUT: '600'
         run: v -silent test-self vlib
       - name: Test v->js
         id: test_v_js

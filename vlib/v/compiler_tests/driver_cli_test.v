@@ -75,34 +75,6 @@ fn main() {
 	output := os.join_path(root, 'program')
 	args := ['-nocolor', '-o', output, source]
 
-	// Populate the cache, hide notices on repeated builds, then show them
-	// again. Suppression must not discard diagnostics from the cache.
-	assert_driver_n_diagnostics(cmdexec.run(v_bin, args), false)
-	for _ in 0 .. 2 {
-		mut hidden_args := ['-n']
-		hidden_args << args
-		assert_driver_n_diagnostics(cmdexec.run(v_bin, hidden_args), true)
-	}
-	assert_driver_n_diagnostics(cmdexec.run(v_bin, args), false)
-
-	assert_driver_n_diagnostics(cmdexec.run(v_bin, ['-n', '-nocolor', '-check', source]), true)
-
-	// Reproduce the reported directory build without treating the dot as
-	// an option value, or changing the test process's working directory.
-	directory := cmdexec.run_in(v_bin, ['-n', '-nocolor', '-o', output, '.'], source_dir)
-	assert_driver_n_diagnostics(directory, true)
-
-	// VFLAGS is merged into the arguments by the `v` launcher (cmd/v `merged_v_args`); the
-	// compiler built from vlib/v/v.v reads only its own arguments.
-	mut environment := os.environ()
-	environment['VFLAGS'] = '-n'
-	assert_driver_n_diagnostics(run_driver_with_environment(@VEXE, args, environment), true)
-
-	// A second -n after the run target belongs to the program, not V.
-	run := cmdexec.run(v_bin, ['-n', '-nocolor', 'run', source, '-n'])
-	assert_driver_n_diagnostics(run, true)
-	assert '-n' in run.output.split_into_lines(), run.output
-
 	error_source := os.join_path(root, 'error.v')
 	os.write_file(error_source, 'fn show(notice_only int) {
 	println(missing_value)
@@ -114,7 +86,44 @@ fn main() {
 ')!
 	// A hidden notice must not consume the one diagnostic slot and
 	// prevent the actual error from being printed.
-	failed := cmdexec.run(v_bin, ['-n', '-nocolor', '-check', '-message-limit', '1', error_source])
+	error_job := spawn cmdexec.run(v_bin, ['-n', '-nocolor', '-check', '-message-limit', '1',
+		error_source])
+
+	// Populate the cache, hide notices on repeated builds, then show them
+	// again. Suppression must not discard diagnostics from the cache.
+	initial := cmdexec.run(v_bin, args)
+	failed := error_job.wait()
+	assert_driver_n_diagnostics(initial, false)
+	for _ in 0 .. 2 {
+		mut hidden_args := ['-n']
+		hidden_args << args
+		assert_driver_n_diagnostics(cmdexec.run(v_bin, hidden_args), true)
+	}
+	assert_driver_n_diagnostics(cmdexec.run(v_bin, args), false)
+
+	check_job := spawn cmdexec.run(v_bin, ['-n', '-nocolor', '-check', source])
+
+	// Reproduce the reported directory build without treating the dot as
+	// an option value, or changing the test process's working directory.
+	directory_output := os.join_path(root, 'directory_program')
+	directory_job := spawn cmdexec.run_in(v_bin, ['-n', '-nocolor', '-o', directory_output, '.'], source_dir)
+
+	// VFLAGS is merged into the arguments by the `v` launcher (cmd/v `merged_v_args`); the
+	// compiler built from vlib/v/v.v reads only its own arguments.
+	mut environment := os.environ()
+	environment['VFLAGS'] = '-n'
+	launcher_job := spawn run_driver_with_environment(@VEXE, args, environment)
+
+	// A second -n after the run target belongs to the program, not V.
+	run := cmdexec.run(v_bin, ['-n', '-nocolor', 'run', source, '-n'])
+	checked := check_job.wait()
+	directory := directory_job.wait()
+	launcher := launcher_job.wait()
+	assert_driver_n_diagnostics(checked, true)
+	assert_driver_n_diagnostics(directory, true)
+	assert_driver_n_diagnostics(launcher, true)
+	assert_driver_n_diagnostics(run, true)
+	assert '-n' in run.output.split_into_lines(), run.output
 	assert failed.exit_code != 0, failed.output
 	assert failed.output.contains('error:'), failed.output
 	assert failed.output.contains('missing_value'), failed.output
@@ -150,15 +159,62 @@ fn main() {
 	abc()
 }
 ')!
+	selective_source := os.join_path(root, 'profile_selective.v')
+	os.write_file(selective_source, 'module main
+
+@[inline]
+fn inline_fn() {
+	println("inline")
+}
+
+fn leaf() {
+	println("leaf")
+}
+
+fn selected() {
+	leaf()
+	leaf()
+	inline_fn()
+}
+
+fn ignored() {
+	leaf()
+}
+
+fn main() {
+	ignored()
+	selected()
+}
+')!
+	selective_binary := os.join_path(root, 'profile_selective')
+	selective_profile := os.join_path(root, 'profile_selective.txt')
+
 	api_binary := os.join_path(root, 'profile_api')
 	api_profile := os.join_path(root, 'profile_api.txt')
 	missing_profile := os.join_path(root, 'missing', 'profile.txt')
 	missing_profile_binary := os.join_path(root, 'missing_profile')
+	no_main_source := os.join_path(root, 'profile_no_main.v')
+	os.write_file(no_main_source, "@[export: 'profiled_answer']
+pub fn profiled_answer() int {
+	return 42
+}
+")!
+	no_main_c := os.join_path(root, 'profile_no_main.c')
+	no_main_profile := os.join_path(root, 'profile_no_main.txt')
+	// The C is linked by a plain `cc` below, without the runtime objects that V links in
+	// itself: the Boehm GC (the default since 02ab53a091) and the native segfault handler
+	// object (aae3f51f7d).
+	no_main_build := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-d', 'no_segfault_handler',
+		'-d', 'no_main', '-profile', no_main_profile, '-o', no_main_c, no_main_source])
+	selective_build := spawn cmdexec.run(v_bin, ['-silent', '-profile-fns', 'main__selected',
+		'-profile-no-inline', '-profile', selective_profile, '-o', selective_binary, selective_source])
 	api_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', api_profile, '-o', api_binary,
 		api_source])
 	missing_profile_compile := cmdexec.run(v_bin, ['-silent', '-profile', missing_profile, '-o',
 		missing_profile_binary, api_source])
+	no_main_compile := no_main_build.wait()
 	api_compile := api_build.wait()
+	selective_compile := selective_build.wait()
 
 	assert api_compile.exit_code == 0, api_compile.output
 	api_run := cmdexec.run(api_binary, [])
@@ -272,53 +328,45 @@ fn main() {
 	assert v_profile_counter(reset_output, 'main__main') == 1, reset_output
 	assert v_profile_counter(reset_output, 'main__abc') == 1, reset_output
 
-	reset_c := os.join_path(root, 'profile_reset.c')
-	reset_c_compile := cmdexec.run(v_bin, ['-silent', '-d', 'no_profile_startup', '-profile',
-		reset_profile, '-o', reset_c, api_source])
-	assert reset_c_compile.exit_code == 0, reset_c_compile.output
-	reset_c_source := os.read_file(reset_c)!
-	reset_body := reset_c_source.all_after('void vreset_profile_stats(void) {').all_before('\n}')
-	assert reset_body.contains('_only_current = 0.0;'), reset_body
-
-	no_main_source := os.join_path(root, 'profile_no_main.v')
-	os.write_file(no_main_source, "@[export: 'profiled_answer']
-pub fn profiled_answer() int {
-	return 42
-}
-")!
-	no_main_c := os.join_path(root, 'profile_no_main.c')
-	no_main_profile := os.join_path(root, 'profile_no_main.txt')
-	shared_c := os.join_path(root, 'profile_shared.c')
-	shared_profile := os.join_path(root, 'profile_shared.txt')
-	synthetic_main_c := os.join_path(root, 'profile_synthetic_main.c')
-	// The C is linked by a plain `cc` below, without the runtime objects that V links in
-	// itself: the Boehm GC (the default since 02ab53a091) and the native segfault handler
-	// object (aae3f51f7d).
-	no_main_build := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-d', 'no_segfault_handler',
-		'-d', 'no_main', '-profile', no_main_profile, '-o', no_main_c, no_main_source])
-	shared_build := spawn cmdexec.run(v_bin, ['-silent', '-shared', '-profile', shared_profile,
-		'-o', shared_c, no_main_source])
-	synthetic_main_compile := cmdexec.run(v_bin, ['-silent', '-profile', no_main_profile, '-o',
-		synthetic_main_c, no_main_source])
-	no_main_compile := no_main_build.wait()
-	shared_compile := shared_build.wait()
-
 	assert no_main_compile.exit_code == 0, no_main_compile.output
 	no_main_c_source := os.read_file(no_main_c)!
 	no_main_init_body :=
 		no_main_c_source.all_after('static void _vno_main_init_caller(void) {').all_before('\n}')
 	assert no_main_init_body.contains('atexit(vprint_profile_stats);'), no_main_init_body
+	no_main_host_source := os.join_path(root, 'profile_no_main_host.c')
+	no_main_host := os.join_path(root, 'profile_no_main_host')
+	mut no_main_host_compile := os.Result{}
 	$if !windows {
-		no_main_host_source := os.join_path(root, 'profile_no_main_host.c')
 		os.write_file(no_main_host_source, 'extern int profiled_answer(void);
 int main(void) {
 	return profiled_answer() == 42 ? 0 : 1;
 }
 ')!
-		no_main_host := os.join_path(root, 'profile_no_main_host')
+	}
+	shared_c := os.join_path(root, 'profile_shared.c')
+	shared_profile := os.join_path(root, 'profile_shared.txt')
+	synthetic_main_c := os.join_path(root, 'profile_synthetic_main.c')
+	reset_c := os.join_path(root, 'profile_reset.c')
+	reset_c_build := spawn cmdexec.run(v_bin, ['-silent', '-d', 'no_profile_startup', '-profile',
+		reset_profile, '-o', reset_c, api_source])
+	shared_build := spawn cmdexec.run(v_bin, ['-silent', '-shared', '-profile', shared_profile,
+		'-o', shared_c, no_main_source])
+	synthetic_main_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', no_main_profile, '-o',
+		synthetic_main_c, no_main_source])
+	$if !windows {
 		cc := os.getenv_opt('CC') or { 'cc' }
-		no_main_host_compile := cmdexec.run(cc, ['-std=gnu11', '-w', no_main_c, no_main_host_source,
+		no_main_host_compile = cmdexec.run(cc, ['-std=gnu11', '-w', no_main_c, no_main_host_source,
 			'-lpthread', '-lm', '-o', no_main_host])
+	}
+	synthetic_main_compile := synthetic_main_build.wait()
+	shared_compile := shared_build.wait()
+	reset_c_compile := reset_c_build.wait()
+	assert reset_c_compile.exit_code == 0, reset_c_compile.output
+	reset_c_source := os.read_file(reset_c)!
+	reset_body := reset_c_source.all_after('void vreset_profile_stats(void) {').all_before('\n}')
+	assert reset_body.contains('_only_current = 0.0;'), reset_body
+
+	$if !windows {
 		assert no_main_host_compile.exit_code == 0, no_main_host_compile.output
 		no_main_host_run := cmdexec.run(no_main_host, [])
 		assert no_main_host_run.exit_code == 0, no_main_host_run.output
@@ -335,37 +383,6 @@ int main(void) {
 	synthetic_main_c_source := os.read_file(synthetic_main_c)!
 	assert synthetic_main_c_source.count('atexit(vprint_profile_stats);') == 1, synthetic_main_c_source
 
-	selective_source := os.join_path(root, 'profile_selective.v')
-	os.write_file(selective_source, 'module main
-
-@[inline]
-fn inline_fn() {
-	println("inline")
-}
-
-fn leaf() {
-	println("leaf")
-}
-
-fn selected() {
-	leaf()
-	leaf()
-	inline_fn()
-}
-
-fn ignored() {
-	leaf()
-}
-
-fn main() {
-	ignored()
-	selected()
-}
-')!
-	selective_binary := os.join_path(root, 'profile_selective')
-	selective_profile := os.join_path(root, 'profile_selective.txt')
-	selective_compile := cmdexec.run(v_bin, ['-silent', '-profile-fns', 'main__selected',
-		'-profile-no-inline', '-profile', selective_profile, '-o', selective_binary, selective_source])
 	assert selective_compile.exit_code == 0, selective_compile.output
 	selective_run := cmdexec.run(selective_binary, [])
 	assert selective_run.exit_code == 0, selective_run.output
@@ -576,7 +593,7 @@ import v.gen.arm64
 fn main() {}
 	')!
 	output := os.join_path(root, 'arm64_import')
-	compile := cmdexec.run(v_bin, ['-no-memory-limit', '-o', output, source])
+	compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-o', output, source])
 	assert compile.exit_code == 0, compile.output
 }
 
@@ -694,8 +711,19 @@ fn main() {
 	output := os.join_path(root, 'ldflags_program')
 	mut environment := os.environ()
 	environment['LDFLAGS'] = '-L "${environment_library_dir}"'
-	compile := run_driver_with_environment(v_bin, ['-silent', '-showcc', '-nocache', '-ldflags',
+	missing_output := os.join_path(root, 'ldflags_missing_library')
+	missing_build := spawn cmdexec.run(v_bin, ['-silent', '-nocache', '-ldflags',
+		'-lv_missing_link_library', '-o', missing_output, source])
+	build := spawn run_driver_with_environment(v_bin, ['-silent', '-showcc', '-nocache', '-ldflags',
 		'-L "${library_dir}"', '-o', output, source], environment)
+
+	// A cached `run` (no `-o`) links through its own path on macOS, so the flags
+	// have to reach that link command and its executable cache key as well.
+	warm_run := cmdexec.run(v_bin, ['-silent', 'run', source])
+	cached_missing := cmdexec.run(v_bin, ['-silent', '-ldflags', '-lv_missing_link_library', 'run',
+		source])
+	missing := missing_build.wait()
+	compile := build.wait()
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('unknown option'), compile.output
 	// The ambient LDFLAGS come first, so an explicitly passed `-ldflags` wins, the
@@ -714,19 +742,11 @@ fn main() {
 	assert run.output.trim_space() == '73'
 
 	// The flags really reach the linker, so an unknown library still fails the build.
-	missing_output := os.join_path(root, 'ldflags_missing_library')
-	missing := cmdexec.run(v_bin, ['-silent', '-nocache', '-ldflags', '-lv_missing_link_library',
-		'-o', missing_output, source])
 	assert missing.exit_code != 0, missing.output
 	assert !os.exists(missing_output)
 
-	// A cached `run` (no `-o`) links through its own path on macOS, so the flags
-	// have to reach that link command and its executable cache key as well.
-	warm_run := cmdexec.run(v_bin, ['-silent', 'run', source])
 	assert warm_run.exit_code == 0, warm_run.output
 	assert warm_run.output.trim_space() == '73'
-	cached_missing := cmdexec.run(v_bin, ['-silent', '-ldflags', '-lv_missing_link_library', 'run',
-		source])
 	assert cached_missing.exit_code != 0, cached_missing.output
 
 	assert_driver_cli_failure(v_bin, ['-ldflags'], 'option `-ldflags` requires a value')
@@ -795,36 +815,11 @@ fn main() {
 ')!
 	output := os.join_path(root, 'signed_overflow')
 	tcc_output := os.join_path(root, 'signed_overflow_tcc')
+	// The debug link checks do not need the overflow fixture's -O2 directive.
+	debug_source := os.join_path(root, 'debug_link.v')
+	os.write_file(debug_source, 'fn main() {}\n')!
 	cg_output := os.join_path(root, 'signed_overflow_cg')
 	g_output := os.join_path(root, 'signed_overflow_g')
-	prod_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
-		'-o', output, source])
-	tcc_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o', tcc_output,
-		source])
-	cg_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-cg',
-		'-o', cg_output, source])
-	g_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc', '-g',
-		'-o', g_output, source])
-	prod_compile := prod_build.wait()
-	tcc_compile := tcc_build.wait()
-	cg_compile := cg_build.wait()
-
-	assert prod_compile.exit_code == 0, prod_compile.output
-	assert prod_compile.output.contains('-fwrapv'), prod_compile.output
-	run := cmdexec.run(output, [])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'false\nfalse\n', run.output
-
-	assert tcc_compile.exit_code == 0, tcc_compile.output
-	assert tcc_compile.output.contains('tcc.exe'), tcc_compile.output
-	assert tcc_compile.output.contains('-fwrapv'), tcc_compile.output
-
-	assert cg_compile.exit_code == 0, cg_compile.output
-	assert cg_compile.output.contains('-Wl,-export_dynamic'), cg_compile.output
-
-	assert g_compile.exit_code == 0, g_compile.output
-	assert !g_compile.output.contains('-Wl,-export_dynamic'), g_compile.output
-
 	c99_c_source := os.join_path(root, 'compat_c99.c')
 	os.write_file(c99_c_source, '#if !defined(__STDC_VERSION__) || __STDC_VERSION__ != 199901L
 #error expected strict C99
@@ -848,20 +843,12 @@ fn main() {
 }
 ")!
 	c99_output := os.join_path(root, 'compat_c99')
-	c99_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
-		'-macos-v3-compat-c99', '-o', c99_output, c99_source])
-	assert c99_compile.exit_code == 0, c99_compile.output
-	assert c99_compile.output.contains('-std=c99'), c99_compile.output
-	assert !c99_compile.output.contains('-std=gnu11'), c99_compile.output
-	c99_run := cmdexec.run(c99_output, [])
-	assert c99_run.exit_code == 0, c99_run.output
-	assert c99_run.output == '99\n', c99_run.output
-
-	native_object := os.join_path(root, 'compat_c99.o')
+	// Keep the prebuilt object separate from the C99 source build.
+	native_object := os.join_path(root, 'prebuilt.o')
 	native_object_compile := cmdexec.run('cc', ['-std=c99', '-c', c99_c_source, '-o', native_object])
 	assert native_object_compile.exit_code == 0, native_object_compile.output
 	object_source := os.join_path(root, 'compat_object.v')
-	os.write_file(object_source, '#flag @DIR/compat_c99.o
+	os.write_file(object_source, '#flag @DIR/prebuilt.o
 
 fn C.v_compat_c99_probe() int
 
@@ -870,8 +857,46 @@ fn main() {
 }
 ')!
 	object_output := os.join_path(root, 'compat_object')
-	object_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o',
+	c99_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
+		'-macos-v3-compat-c99', '-o', c99_output, c99_source])
+	prod_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-showcc',
+		'-o', output, source])
+	cg_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-no-prod-options',
+		'-showcc', '-cg', '-o', cg_output, debug_source])
+	object_build := spawn cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o',
 		object_output, object_source])
+	g_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-prod', '-no-prod-options',
+		'-showcc', '-g', '-o', g_output, debug_source])
+	tcc_compile := cmdexec.run(v_bin, ['-nocache', '-no-memory-limit', '-showcc', '-o', tcc_output,
+		source])
+	object_compile := object_build.wait()
+	prod_compile := prod_build.wait()
+	cg_compile := cg_build.wait()
+	c99_compile := c99_build.wait()
+
+	assert prod_compile.exit_code == 0, prod_compile.output
+	assert prod_compile.output.contains('-fwrapv'), prod_compile.output
+	run := cmdexec.run(output, [])
+	assert run.exit_code == 0, run.output
+	assert run.output == 'false\nfalse\n', run.output
+
+	assert tcc_compile.exit_code == 0, tcc_compile.output
+	assert tcc_compile.output.contains('tcc.exe'), tcc_compile.output
+	assert tcc_compile.output.contains('-fwrapv'), tcc_compile.output
+
+	assert cg_compile.exit_code == 0, cg_compile.output
+	assert cg_compile.output.contains('-Wl,-export_dynamic'), cg_compile.output
+
+	assert g_compile.exit_code == 0, g_compile.output
+	assert !g_compile.output.contains('-Wl,-export_dynamic'), g_compile.output
+
+	assert c99_compile.exit_code == 0, c99_compile.output
+	assert c99_compile.output.contains('-std=c99'), c99_compile.output
+	assert !c99_compile.output.contains('-std=gnu11'), c99_compile.output
+	c99_run := cmdexec.run(c99_output, [])
+	assert c99_run.exit_code == 0, c99_run.output
+	assert c99_run.output == '99\n', c99_run.output
+
 	assert object_compile.exit_code == 0, object_compile.output
 	assert !object_compile.output.contains('tcc.exe'), object_compile.output
 	object_run := cmdexec.run(object_output, [])
@@ -910,8 +935,18 @@ fn main() {
 ')!
 	project_dir := os.join_path(root, r'project $with spaces')
 	project_dump := os.join_path(root, 'project_flags.txt')
-	generate := cmdexec.run(v_bin, ['-silent', '-cc', cc, '-prod', '-dump-c-flags', project_dump,
-		'-generate-c-project', project_dir, source])
+	generate_job := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-cc', cc, '-prod',
+		'-dump-c-flags', project_dump, '-generate-c-project', project_dir, source])
+	backslash_project_dir := os.join_path(root, r'project\backslash')
+	mut backslash_generate := os.Result{}
+	$if !windows {
+		backslash_generate = cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-generate-c-project',
+			backslash_project_dir, source])
+	}
+	generate := generate_job.wait()
+	$if !windows {
+		assert backslash_generate.exit_code == 0, backslash_generate.output
+	}
 	assert generate.exit_code == 0, generate.output
 	build_command := os.read_file(os.join_path(project_dir, 'build_command.txt'))!
 	project_flags := os.read_lines(project_dump)!
@@ -928,17 +963,11 @@ fn main() {
 	assert !batch_command.contains("'${project_dir}"), batch_command
 	makefile := os.read_file(os.join_path(project_dir, 'Makefile'))!
 	assert makefile.contains(r'project $$with spaces'), makefile
-	backslash_project_dir := os.join_path(root, r'project\backslash')
-	$if !windows {
-		backslash_generate := cmdexec.run(v_bin, ['-silent', '-generate-c-project',
-			backslash_project_dir, source])
-		assert backslash_generate.exit_code == 0, backslash_generate.output
-	}
 	// Each project has its own output. Keep make and the script sequential within each one.
 	bin_output := os.join_path(root, 'effective_flags')
 	bin_dump := os.join_path(root, 'binary_flags.txt')
-	binary_build := spawn cmdexec.run(v_bin, ['-silent', '-cc', cc, '-prod', '-showcc', '-dump-c-flags',
-		bin_dump, '-o', bin_output, source])
+	binary_build := spawn cmdexec.run(v_bin, ['-silent', '-gc', 'none', '-cc', cc, '-prod', '-showcc',
+		'-dump-c-flags', bin_dump, '-o', bin_output, source])
 	mut compile := os.Result{}
 	$if windows {
 		batch_build := cmdexec.run(os.join_path(project_dir, 'build.bat'), [])
@@ -948,13 +977,12 @@ fn main() {
 		make_job := spawn cmdexec.run('make', ['-C', project_dir])
 		backslash_build := cmdexec.run('sh', [os.join_path(backslash_project_dir, 'build.sh')])
 		make_build := make_job.wait()
-		compile = binary_build.wait()
-		assert make_build.exit_code == 0, make_build.output
-		assert backslash_build.exit_code == 0, backslash_build.output
-
 		backslash_job := spawn cmdexec.run('make', ['-C', backslash_project_dir])
 		project_build := cmdexec.run('sh', [os.join_path(project_dir, 'build.sh')])
 		backslash_make := backslash_job.wait()
+		compile = binary_build.wait()
+		assert make_build.exit_code == 0, make_build.output
+		assert backslash_build.exit_code == 0, backslash_build.output
 		assert project_build.exit_code == 0, project_build.output
 		assert backslash_make.exit_code == 0, backslash_make.output
 	}

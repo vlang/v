@@ -160,6 +160,10 @@ fn new_cached_auto_str_probe(name string) !CachedAutoStrProbe {
 // build builds `source`, as the program `name`, with the module cache of the probe,
 // and returns what the program printed.
 fn (probe CachedAutoStrProbe) build(cc string, name string, source string) string {
+	return probe.run_build(probe.compile(cc, name, source))
+}
+
+fn (probe CachedAutoStrProbe) compile(cc string, name string, source string) os.Result {
 	main_file := os.join_path(probe.app, '${name}.v')
 	os.write_file(main_file, source) or { panic(err) }
 	mut process := os.new_process(@VEXE)
@@ -171,10 +175,14 @@ fn (probe CachedAutoStrProbe) build(cc string, name string, source string) strin
 	output := process.stdout_slurp() + process.stderr_slurp()
 	code := process.code
 	process.close()
-	assert code == 0, output
+	return os.Result{ exit_code: code, output: output }
+}
+
+fn (probe CachedAutoStrProbe) run_build(build os.Result) string {
+	assert build.exit_code == 0, build.output
 	// A program that defines a helper that a cached object defines too fails to
 	// link, and the build then starts over without the object.
-	assert !output.contains('rejected cached V build artifacts'), output
+	assert !build.output.contains('rejected cached V build artifacts'), build.output
 	run := os.exec([probe.executable])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
@@ -201,12 +209,22 @@ fn test_cached_object_finds_the_auto_str_helper_that_its_code_calls() ! {
 	cc := cached_auto_str_cc() or { return }
 	probe := new_cached_auto_str_probe('module_call')!
 	defer { os.rmdir_all(probe.root) or {} }
-	assert probe.build(cc, 'toml_program', toml_stringifies_in_program) == 'Any(1)'
-	assert probe.has_object('toml')
-	assert probe.build(cc, 'toml_module', toml_stringifies_in_module) == 'Any(1)'
-	assert probe.build(cc, 'program', stringifies_in_program) == 'Value(1)\nValue(2)'
+	toml := new_cached_auto_str_probe('toml_call')!
+	defer { os.rmdir_all(toml.root) or {} }
+	// Warm the two independent caches together before testing their module headers.
+	toml_program := spawn toml.compile(cc, 'toml_program', toml_stringifies_in_program)
+	program := probe.compile(cc, 'program', stringifies_in_program)
+	toml_program_output := toml.run_build(toml_program.wait())
+	assert toml_program_output == 'Any(1)'
+	assert toml.has_object('toml')
+	assert probe.run_build(program) == 'Value(1)\nValue(2)'
 	assert probe.has_object('cachedstr')
-	assert probe.build(cc, 'module', stringifies_in_module) == '7'
+
+	toml_module := spawn toml.compile(cc, 'toml_module', toml_stringifies_in_module)
+	module_build := probe.compile(cc, 'module', stringifies_in_module)
+	toml_module_output := toml.run_build(toml_module.wait())
+	assert toml_module_output == 'Any(1)'
+	assert probe.run_build(module_build) == '7'
 }
 
 // A program that asks for the auto-str helper that a cached object calls does not
@@ -278,6 +296,11 @@ pub fn touch() {}
 	}
 }
 
+struct CachedCheckerCase {
+	output      string
+	environment map[string]string
+}
+
 fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel() {
 	// Embedded text and bytes exercise generic calls in cached builtin bodies.
 	// Cold/warm builds with default and four workers also cover metadata ownership
@@ -325,23 +348,35 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 			compiler_flags << ['-d', 'no_segfault_handler']
 		}
 	}
+	mut cases := []CachedCheckerCase{}
 	for jobs in ['', '4'] {
-		cache := os.join_path(root, 'cache_' + if jobs.len == 0 { 'default' } else { jobs })
-		environment := {
-			'VFLAGS':                ''
-			'VOSARGS':               ''
-			'VJOBS':                 jobs
-			'V3CACHE':               cache
-			'V3_CACHE_FORCE_SOURCE': ''
+		name := if jobs.len == 0 { 'default' } else { jobs }
+		cases << CachedCheckerCase{
+			output:      os.join_path(root, 'probe_${name}' + $if windows { '.exe' } $else { '' })
+			environment: {
+				'VFLAGS':                ''
+				'VOSARGS':               ''
+				'VJOBS':                 jobs
+				'V3CACHE':               os.join_path(root, 'cache_${name}')
+				'V3_CACHE_FORCE_SOURCE': ''
+			}
 		}
-		for index in 0 .. 2 {
-			output := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
-			build := cmdexec.run_in_merged_with_env(@VEXE, [...compiler_flags, '-o', output, source], '', environment)
+	}
+	// Each worker count has its own cache and executable. Finish both cold builds before reuse.
+	for index in 0 .. 2 {
+		mut builds := []thread os.Result{}
+		for tc in cases {
+			builds << spawn cmdexec.run_in_merged_with_env(@VEXE, [...compiler_flags, '-o', tc.output,
+				source], '', tc.environment)
+		}
+		for i, build in builds.wait() {
+			tc := cases[i]
+			jobs := tc.environment['VJOBS']
 			assert build.exit_code == 0, 'VJOBS=${jobs}, build ${index}: ${build.output}'
-			run := cmdexec.run_in_merged_with_env(output, [], '', environment)
+			run := cmdexec.run_in_merged_with_env(tc.output, [], '', tc.environment)
 			assert run.exit_code == 0, run.output
 			assert run.output.trim_space() == '${payload.len}:${payload.len}'
-			objects := os.walk_ext(cache, '.o')
+			objects := os.walk_ext(tc.environment['V3CACHE'], '.o')
 			assert objects.any(os.file_name(it).starts_with('builtin_')), objects.str()
 		}
 	}

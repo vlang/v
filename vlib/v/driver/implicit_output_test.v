@@ -19,22 +19,6 @@ fn implicit_output_test_root() !string {
 }
 
 fn implicit_output_compile(args []string) os.Result {
-	old_vflags := os.getenv_opt('VFLAGS')
-	old_vosargs := os.getenv_opt('VOSARGS')
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		} else {
-			os.unsetenv('VFLAGS')
-		}
-		if value := old_vosargs {
-			os.setenv('VOSARGS', value, true)
-		} else {
-			os.unsetenv('VOSARGS')
-		}
-	}
 	vexe := @VEXE
 	// Use the host C compiler, not a bundled TinyCC or a compatibility retry.
 	cc := $if windows { 'gcc' } $else { 'cc' }
@@ -52,7 +36,11 @@ fn implicit_output_compile(args []string) os.Result {
 		}
 	}
 	command << args
-	return cmdexec.run_with_timeout(vexe, command, 120_000)
+	result, _ := cmdexec.run_merged_timed_with_env(vexe, command, 120_000, {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	}, true)
+	return result
 }
 
 fn implicit_output_binary(source string) string {
@@ -139,7 +127,7 @@ fn test_default_output_for_project_directory_avoids_child_directory_collision() 
 	assert !os.exists(expected)
 }
 
-fn test_compiling_extensionless_input_preserves_source_and_existing_run_output() {
+fn test_extensionless_inputs_preserve_sources_and_manage_outputs() {
 	root := implicit_output_test_root()!
 	defer {
 		os.rmdir_all(root) or { panic(err) }
@@ -147,7 +135,25 @@ fn test_compiling_extensionless_input_preserves_source_and_existing_run_output()
 	source := os.join_path(root, 'compile me')
 	output := implicit_output_binary(source)
 	os.write_file(source, implicit_output_source)!
-	build := implicit_output_compile([source])
+	// Match the mktemp-style input used by the Termux OS probe.
+	temporary := os.join_path(root, 'tmp.abcdef')
+	temp_output := implicit_output_binary(temporary)
+	os.write_file(temporary, implicit_output_source)!
+	script := os.join_path(root, 'script')
+	chosen := os.join_path(root, 'chosen output' + $if windows { '.exe' } $else { '' })
+	os.write_file(script, implicit_output_source)!
+	bad_source := os.join_path(root, 'broken')
+	bad_text := 'fn main() { unknown_implicit_output_function() }\n'
+	os.write_file(bad_source, bad_text)!
+
+	build_job := spawn implicit_output_compile([source])
+	temp_job := spawn implicit_output_compile(['run', temporary])
+	explicit_job := spawn implicit_output_compile(['-o', chosen, 'run', script])
+	failed := implicit_output_compile([bad_source])
+	build := build_job.wait()
+	temp_run := temp_job.wait()
+	explicit_run := explicit_job.wait()
+
 	assert build.exit_code == 0, build.output
 	assert os.read_file(source)! == implicit_output_source
 	assert os.is_file(output), build.output
@@ -160,44 +166,19 @@ fn test_compiling_extensionless_input_preserves_source_and_existing_run_output()
 	assert rerun.output.contains('IMPLICIT_OUTPUT_RAN'), rerun.output
 	assert os.is_file(output)
 	assert os.read_file(source)! == implicit_output_source
-}
 
-fn test_running_temporary_input_preserves_source_and_cleans_implicit_output() {
-	root := implicit_output_test_root()!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	// Match the mktemp-style input used by the Termux OS probe.
-	source := os.join_path(root, 'tmp.abcdef')
-	output := implicit_output_binary(source)
-	os.write_file(source, implicit_output_source)!
-	run := implicit_output_compile(['run', source])
-	assert run.exit_code == 37, run.output
-	assert run.output.contains('IMPLICIT_OUTPUT_RAN'), run.output
-	assert os.read_file(source)! == implicit_output_source
-	assert !os.exists(output)
-	assert !os.exists(output + '.c')
-}
+	assert temp_run.exit_code == 37, temp_run.output
+	assert temp_run.output.contains('IMPLICIT_OUTPUT_RAN'), temp_run.output
+	assert os.read_file(temporary)! == implicit_output_source
+	assert !os.exists(temp_output)
+	assert !os.exists(temp_output + '.c')
 
-fn test_explicit_output_and_failed_compilation_preserve_extensionless_source() {
-	root := implicit_output_test_root()!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	source := os.join_path(root, 'script')
-	output := os.join_path(root, 'chosen output' + $if windows { '.exe' } $else { '' })
-	os.write_file(source, implicit_output_source)!
-	run := implicit_output_compile(['-o', output, 'run', source])
-	assert run.exit_code == 37, run.output
-	assert run.output.contains('IMPLICIT_OUTPUT_RAN'), run.output
-	assert os.is_file(output)
-	assert !os.exists(implicit_output_binary(source))
-	assert os.read_file(source)! == implicit_output_source
+	assert explicit_run.exit_code == 37, explicit_run.output
+	assert explicit_run.output.contains('IMPLICIT_OUTPUT_RAN'), explicit_run.output
+	assert os.is_file(chosen)
+	assert !os.exists(implicit_output_binary(script))
+	assert os.read_file(script)! == implicit_output_source
 
-	bad_source := os.join_path(root, 'broken')
-	bad_text := 'fn main() { unknown_implicit_output_function() }\n'
-	os.write_file(bad_source, bad_text)!
-	failed := implicit_output_compile([bad_source])
 	assert failed.exit_code != 0, failed.output
 	assert failed.output.contains('unknown_implicit_output_function'), failed.output
 	assert os.read_file(bad_source)! == bad_text

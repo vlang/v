@@ -255,17 +255,20 @@ fn selected_mode() string { return "ownership" }
 	os.write_file(os.join_path(root, 'selected_notd_ownership.v'), 'module main
 $compile_error("ownership flag selected the non-ownership file")
 ')!
-	for flag in ['-ownership', '--ownership', '-autofree'] {
-		results := parallel.amap(ownership_build_modes, fn [root, flag] (mode []string) os.Result {
-			output := ownership_output(os.join_path(root, 'app'), mode)
-			return os.exec([@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', flag, ...mode,
-				'-o', output, 'run', root])
-		}, workers: 2)
-		for i, out in results {
-			mode := ownership_build_modes[i]
-			assert out.exit_code == 0, '${flag} ${mode}: ${out.output}'
-			assert out.output.trim_space() == 'ok', out.output
+	mut commands := [][]string{}
+	for i, flag in ['-ownership', '--ownership', '-autofree'] {
+		for mode in ownership_build_modes {
+			output := ownership_output(os.join_path(root, 'app_${i}'), mode)
+			commands << [@VEXE, '-no-memory-limit', '-nocache', '-cc', 'clang', flag, ...mode,
+				'-o', output, 'run', root]
 		}
+	}
+	results := parallel.amap(commands, fn (command []string) os.Result {
+		return os.exec(command)
+	}, workers: 3)
+	for i, out in results {
+		assert out.exit_code == 0, '${commands[i]}: ${out.output}'
+		assert out.output.trim_space() == 'ok', out.output
 	}
 }
 

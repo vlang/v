@@ -197,6 +197,12 @@ directories on Windows, and leave the attributes as they were when the removal f
 `os.rmdir_all()` continues after deletion errors and
 returns the first failure's message and code.
 
+A plain Windows path cannot reach an item whose name ends in a dot or a space, or is that of
+a device such as `NUL`. `os.windows_extended_path()`, which exists only on Windows, gives a
+path the `\\?\` form, through which such items below it are reached, except that a share may
+refuse the names of devices. Not every path gets that form: check that the result starts with
+`\\?\` before you pass it to `os.rmdir_all()` to remove a folder that can hold such names.
+
 `os.walk()` reports files only, and `os.walk_with_context()` reports directories
 too but cannot skip them, so neither lets you say "do not descend into this one",
 and a large tree has to be read in full. `os.walk_dir()` reports every entry,

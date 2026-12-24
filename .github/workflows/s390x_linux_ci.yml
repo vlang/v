@@ -107,9 +107,10 @@ jobs:
             V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=install sh .github/workflows/prepare_v.sh
             # V3 is the default compiler on Linux. Keep bootstrap fallback-compatible,
             # then make ordinary test compilation fail instead of silently retrying V1.
-            # gc_production_test builds three optimized executables with GCC under QEMU.
-            # Allow those nested builds an hour while keeping shorter limits elsewhere.
-            VTEST_RUN_TIMEOUT=3600 ./v test vlib/builtin
+            # gc_production_test builds three optimized executables with GCC under QEMU, and
+            # needs less than 23 minutes. A batch of vlib/builtin tests can hang under QEMU,
+            # and the job waits for it until this limit.
             export VTEST_RUN_TIMEOUT=1800
+            ./v test vlib/builtin
             ./v test vlib/os vlib/encoding/binary
             ./v test vlib/v/tests/fns/closure_test.v

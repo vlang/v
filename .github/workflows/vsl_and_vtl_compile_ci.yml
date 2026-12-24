@@ -131,8 +131,9 @@ jobs:
         backend: [pure, cblas]
       fail-fast: false
     runs-on: ${{ matrix.os }}
-    # The macOS pure lane completed in 26m46s after two 25-minute cancellations.
-    timeout-minutes: ${{ matrix.os == 'macos-15' && matrix.backend == 'pure' && 40 || 25 }}
+    # The lanes take 15 to 23 minutes, and one macOS lane took 26m46s. A slow package mirror
+    # adds 6 minutes, which cancelled a Linux lane at 25 minutes.
+    timeout-minutes: 40
     env:
       VFLAGS: -no-parallel
       VJOBS: 1
@@ -212,6 +213,7 @@ jobs:
       - name: Adapt VTL to the unsafe PRNG release method
         run: |
           sed -i.bak 's/^\([[:space:]]*\)generator\.rng\.free()$/\1unsafe { generator.rng.free() }/' "$HOME/.vmodules/vtl/rand.v"
+          sed -i.bak 's/^\([[:space:]]*\)reference\.free()$/\1unsafe { reference.free() }/' "$HOME/.vmodules/vtl/rand_generator_state_test.v"
       - name: Skip optional Vulkan examples on macOS
         if: runner.os == 'macOS'
         run: |

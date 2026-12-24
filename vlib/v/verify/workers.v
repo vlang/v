@@ -20,8 +20,8 @@ fn (mut g Generator) spawn_worker(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'workers require scalar value parameters and a scalar result')
 	}
 	for id in g.a.children_of(call)[1..] {
-		if g.contains_value_branch(id) {
-			return g.failure(node, 'use explicit locals for branching spawn arguments')
+		if g.contains_value_branch(id) || g.can_change(id) {
+			return g.failure(node, 'use explicit locals for spawn arguments with branches or effects')
 		}
 	}
 	mut worker := State{ bindings: state.bindings.clone(), path: state.path }

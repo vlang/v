@@ -35,7 +35,7 @@ fn run_fixed_array_borrow_fixture(binary string) {
 	assert run.output.trim_space() == 'OK', run.output
 }
 
-fn test_fixed_array_scalar_read_write_callees_borrow_stack_storage() {
+fn test_fixed_array_scalar_read_write_callees_borrow_stack_storage() ! {
 	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
@@ -82,7 +82,12 @@ fn main() {
  println("OK")
 }
 ')!
-	source, binary := build_fixed_array_borrow_fixture(root, [])!
+	warning_job := spawn os.exec([@VEXE, '-warn-about-allocs', '-o', c_path, source_path])
+	source, binary := build_fixed_array_borrow_fixture(root, []) or {
+		warning_job.wait()
+		return err
+	}
+	warnings := warning_job.wait()
 	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method'] {
 		body := fixed_array_borrow_body(source, name)
 		assert body.len > 0, name
@@ -93,7 +98,6 @@ fn main() {
 		assert body.contains('memdup('), body
 	}
 	run_fixed_array_borrow_fixture(binary)
-	warnings := os.exec([@VEXE, '-warn-about-allocs', '-o', c_path, source_path])
 	assert warnings.exit_code == 0, warnings.output
 	assert warnings.output.contains('local moved to the heap: its fixed array storage may escape'), warnings.output
 }
