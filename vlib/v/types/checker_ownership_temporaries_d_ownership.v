@@ -892,6 +892,12 @@ fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bo
 	return tc.ownership_fn_declared_in_stdlib_module(name, module_name)
 }
 
+// ownership_builtin_returns_fresh_string reports a builtin such as `string.to_upper`,
+// which always returns a new string, though its body does not prove it.
+pub fn (tc &TypeChecker) ownership_builtin_returns_fresh_string(name string) bool {
+	return tc.ownership_independent_builtin_call(name, flat.source_type_string)
+}
+
 fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool {
 	if !tc.ownership_expr_is_borrowed_projection(id) || !tc.ownership_type_requires_destruction(typ)
 		|| tc.ownership_default_clone_missing_method(typ) != none {
