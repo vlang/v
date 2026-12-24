@@ -1,4 +1,5 @@
 import arena
+import context
 
 fn ordinary_read() u64 {
 	return u64(context.allocator.handle)
@@ -17,7 +18,9 @@ fn contextless_calls_helper() u64 {
 fn test_contextless_boundary_does_not_observe_ambient_override() {
 	mut a := arena.new(arena.Config{})
 	defer { a.free() }
-	with a.allocator() {
+	with
+	a.allocator()
+	{
 		assert ordinary_read() != 0
 		assert contextless_read() == 0
 		assert contextless_calls_helper() == 0

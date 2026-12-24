@@ -1,4 +1,5 @@
 import arena
+import context
 
 @[heap]
 struct Trace {
@@ -33,14 +34,18 @@ fn (g &Guard) leave_context() {
 }
 
 fn run_nested(t &Trace) {
-	with Provider{
+	with
+	Provider{
 		name: 'outer'
 		t:    t
-	} {
-		with Provider{
+	}
+	{
+		with
+		Provider{
 			name: 'inner'
 			t:    t
-		} {
+		}
+		{
 			t.add('body')
 		}
 		t.add('between')
@@ -54,10 +59,12 @@ fn test_nested_with_restores_in_reverse_order() {
 }
 
 fn early_return(t &Trace) {
-	with Provider{
+	with
+	Provider{
 		name: 'p'
 		t:    t
-	} {
+	}
+	{
 		return
 	}
 }
@@ -74,7 +81,9 @@ fn test_with_scopes_arena_allocator() {
 	alloc := a.allocator()
 	assert !alloc.is_current()
 	assert context.allocator.handle == unsafe { nil }
-	with alloc {
+	with
+	alloc
+	{
 		assert alloc.is_current()
 		assert context.allocator.handle == alloc.context_allocator().handle
 	}
@@ -91,7 +100,9 @@ fn test_context_is_forwarded_to_helpers() {
 	mut a := arena.new(arena.Config{})
 	defer { a.free() }
 	alloc := a.allocator()
-	with alloc {
+	with
+	alloc
+	{
 		assert helper_reads_context() == u64(alloc.context_allocator().handle)
 	}
 	assert helper_reads_context() == 0
@@ -108,7 +119,9 @@ fn test_function_value_uses_invocation_context() {
 	defer { a.free() }
 	f := value_reads_context
 	assert f() == 0
-	with a.allocator() {
+	with
+	a.allocator()
+	{
 		assert f() != 0
 	}
 	assert f() == 0
@@ -120,7 +133,9 @@ fn test_defer_inside_with_observes_override() {
 	mut a := arena.new(arena.Config{})
 	defer { a.free() }
 	mut seen := u64(0)
-	with a.allocator() {
+	with
+	a.allocator()
+	{
 		defer { seen = u64(context.allocator.handle) }
 	}
 	assert seen != 0
@@ -139,7 +154,9 @@ fn test_spawn_copies_context_at_spawn_time() {
 	outside := spawn spawned_read()
 	outside_value := outside.wait()
 	assert outside_value == 0
-	with a.allocator() {
+	with
+	a.allocator()
+	{
 		inside := spawn spawned_read()
 		inside_value := inside.wait()
 		assert inside_value == u64(a.allocator().context_allocator().handle)
