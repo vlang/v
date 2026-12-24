@@ -14876,6 +14876,24 @@ fn (mut tc TypeChecker) ownership_transfer_owned_descendants_to_param_with_suffi
 	return moved_any
 }
 
+// ownership_forget_descendants removes the tracked fields and elements of `name`, so that a
+// move of `name` transfers the whole value, also after one of its fields was moved.
+fn (mut tc TypeChecker) ownership_forget_descendants(name string) {
+	mut st := tc.ownership_state()
+	mut descendants := []string{}
+	for owned_name, _ in st.owned_vars {
+		if ownership_storage_key_is_descendant(owned_name, name) { descendants << owned_name }
+	}
+	for moved_name, _ in st.moved_vars {
+		if ownership_storage_key_is_descendant(moved_name, name) { descendants << moved_name }
+	}
+	for descendant in descendants {
+		st.owned_vars.delete(descendant)
+		st.owned_var_types.delete(descendant)
+		st.moved_vars.delete(descendant)
+	}
+}
+
 fn (mut tc TypeChecker) ownership_owned_descendant_names(prefix string) []string {
 	if prefix == '' {
 		return []string{}
@@ -18546,7 +18564,14 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		if tc.autofree_mode && name.contains('.')
 			&& tc.ownership_type_requires_destruction(tc.resolve_type(expr_id))
 			&& !tc.sum_escape_has_pointer_variant(tc.resolve_type(expr_id)) {
-			base_name := name.all_before_last('.')
+			mut base_name := name.all_before_last('.')
+			// A field of a field (`o.mid.leaf`) belongs to the local `o`, which the function
+			// would free whole, also when `o.mid` is tracked as an owner of its own.
+			root_name := name.all_before('.')
+			if base_name != root_name && !name.contains('[') && root_name in st.owned_vars {
+				base_name = root_name
+				tc.ownership_forget_descendants(root_name)
+			}
 			// The first slot moves the local, so a later slot finds it among the moved ones.
 			shares_field := (base_name in st.owned_vars || base_name in st.moved_vars)
 				&& (tc.ownership_return_shares_local_field(base_name, expr_id, id)
