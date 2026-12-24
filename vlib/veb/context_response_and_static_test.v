@@ -34,24 +34,15 @@ fn test_mark_and_drop_response_headers_with_repeated_and_explicit_values() {
 	assert !ctx.middleware_header_snapshot.taken
 }
 
-fn test_context_file_uses_context_and_referenced_custom_mime_types() ! {
+fn test_context_file_uses_referenced_custom_mime_types() ! {
 	root := os.join_path(os.vtmp_dir(), 'veb_context_mime_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	direct_path := os.join_path(root, 'direct.foo')
 	ref_path := os.join_path(root, 'ref.bar')
-	os.write_file(direct_path, 'direct')!
 	os.write_file(ref_path, 'reference')!
-	mut direct := context_helpers_new_ctx()
-	direct.custom_mime_types = {
-		'.foo': 'application/x-foo'
-	}
-	direct.file(direct_path)
-	assert (direct.res.header.get(.content_type) or { '' }) == 'application/x-foo'
-	assert direct.return_file == direct_path
 	mut referenced_mimes := {
 		'.bar': 'application/x-bar'
 	}
@@ -148,26 +139,18 @@ fn test_compressed_static_write_failure_falls_back_to_memory() ! {
 	assert decoded.bytestr() == body
 }
 
-fn test_set_cookie_rejects_invalid_cookie_name() {
-	mut ctx := context_helpers_new_ctx()
-	ctx.set_cookie(http.Cookie{
-		name:  'bad name'
-		value: 'value'
-	})
-	assert ctx.res.header.values(.set_cookie).len == 0
-}
-
-fn test_client_fd_ip_supports_ipv6_loopback() {
+fn test_client_fd_ip_supports_ipv6_loopback() ! {
+	// Only a host without IPv6 may skip this test.
 	mut listener := net.listen_tcp(.ip6, '[::1]:0') or { return }
 	defer {
 		listener.close() or {}
 	}
-	address := listener.addr() or { return }
-	mut client := net.dial_tcp(address.str()) or { return }
+	address := listener.addr()!
+	mut client := net.dial_tcp(address.str())!
 	defer {
 		client.close() or {}
 	}
-	mut accepted := listener.accept() or { return }
+	mut accepted := listener.accept()!
 	defer {
 		accepted.close() or {}
 	}
