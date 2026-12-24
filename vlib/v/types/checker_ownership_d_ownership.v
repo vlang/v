@@ -18149,6 +18149,17 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			tc.ownership_mark_owned(lhs_name, source_type, pos)
 			return true
 		}
+		// The function frees the whole local after the branches, also in the branches that do
+		// not yield its field, so `return if c { b.f } else { x }` gives a copy of the field.
+		if tc.autofree_mode && node.kind == .selector
+			&& name.all_before('.') in tc.ownership_state().owned_vars
+			&& tc.ownership_value_is_in_branch(id)
+			&& !tc.ownership_projection_reads_through_pointer(id)
+			&& tc.ownership_projection_has_implicit_drops(id)
+			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
+			tc.ownership_mark_owned(lhs_name, source_type, pos)
+			return true
+		}
 		if tc.ownership_collect_named_conditional_move_sources(name, mut moved_sources) {
 			return true
 		}
@@ -23871,6 +23882,22 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_field_read(id flat.NodeId
 		st_mut.borrowed_projection_actions[int(clean_id)] = .clone_value
 	}
 	return true
+}
+
+// ownership_value_is_in_branch reports whether `id` is the value of a branch of an `if` or a
+// `match`. The success value of an `or` is not: it is the only one that can move.
+fn (tc &TypeChecker) ownership_value_is_in_branch(id flat.NodeId) bool {
+	mut cur := tc.direct_parent_id(id)
+	for _ in 0 .. 64 {
+		if !tc.valid_node_id(cur) { return false }
+		node := tc.a.node(cur)
+		if node.kind in [.if_expr, .match_stmt] { return true }
+		if node.kind !in [.paren, .or_expr, .match_branch, .block, .expr_stmt, .cast_expr] {
+			return false
+		}
+		cur = tc.direct_parent_id(cur)
+	}
+	return false
 }
 
 // ownership_expr_is_returned_value reports whether `id` is the value of a `return`,
