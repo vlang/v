@@ -198,61 +198,11 @@ fn __exit(code int) {
 	sys_exit(code)
 }
 
-// bare_qsort_swap exchanges two elements of `size` raw bytes.
-fn bare_qsort_swap(first &u8, second &u8, size int) {
-	for i in 0 .. size {
-		temporary := unsafe { first[i] }
-		unsafe {
-			first[i] = second[i]
-			second[i] = temporary
-		}
-	}
-}
-
-// bare_qsort_sift restores the max-heap property of the subtree rooted at
-// `root` within the first `end` elements. Elements are compared through the
-// caller's C callback, which receives pointers to the element storage.
-fn bare_qsort_sift(base &u8, root int, end int, size int, compare FnSortCB) {
-	mut current := root
-	for {
-		child := 2 * current + 1
-		if child > end {
-			break
-		}
-		if child + 1 <= end
-			&& compare(voidptr(base + child * size), voidptr(base + (child + 1) * size)) < 0 {
-			child++
-		}
-		if compare(voidptr(base + current * size), voidptr(base + child * size)) >= 0 {
-			break
-		}
-		bare_qsort_swap(base + current * size, base + child * size, size)
-		current = child
-	}
-}
-
-// __qsort is the C qsort ABI. An iterative heapsort keeps bounded stack space
-// and needs no allocation, and the callback is the only thing C supplies.
+// __qsort sorts with the heapsort in bare_qsort_d_freestanding.c.v, which every
+// non-Linux bare runtime shares.
 @[export: 'qsort']
 fn __qsort(base voidptr, nmemb uint, size uint, sort_cb C.qsort_callback_func) {
-	if nmemb < 2 || size == 0 {
-		return
-	}
-	compare := unsafe { FnSortCB(sort_cb) }
-	count := int(nmemb)
-	item := int(size)
-	bytes := unsafe { &u8(base) }
-	mut start := count / 2 - 1
-	for start >= 0 {
-		bare_qsort_sift(bytes, start, count - 1, item, compare)
-		start--
-	}
-	mut end := count - 1
-	for end > 0 {
-		bare_qsort_swap(bytes, bytes + end * item, item)
-		bare_qsort_sift(bytes, 0, end - 1, item, compare)
-		end--
-	}
+	bare_qsort(base, nmemb, size, sort_cb)
 }
 
 fn sys_read(fd i64, buf &u8, count u64) (i64, VlibcErrno) {
