@@ -550,6 +550,13 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 		g.capture_inline_exit(state.path, value)
 		return
 	}
+	if 'isolated' in g.policies[g.function_name] {
+		for name, binding in state.bindings {
+			if binding.value.typ == .worker {
+				g.obligation(return_node, 'worker `${name}` is joined before return', binding.value.joined, state.path)
+			}
+		}
+	}
 	// The return value is already captured. User defers run before
 	// the postcondition, with the bindings visible at their declaration.
 	mut return_state := state
@@ -589,6 +596,7 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 	}
 	if g.implementation != '' && g.function_name == g.implementation {
 		g.obligation(return_node, 'result equals `${g.reference}`', '(= ${post.bindings['result'].value.term} ${g.expected_result})', post.path)
+		g.mark_replay(g.reference)
 	}
 	g.check_postconditions(return_node, mut post)!
 }
@@ -1454,6 +1462,7 @@ fn (mut g Generator) builtin_panic(call &flat.Node, mut state State) ! {
 	}
 	if g.forbids_panic() {
 		g.obligation(call, 'explicit panic is unreachable', 'false', state.path)
+		g.mark_replay('')
 	}
 	state.path = 'false'
 }

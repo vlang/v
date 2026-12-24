@@ -74,6 +74,13 @@ fn (mut g Generator) arithmetic_safety(node &flat.Node, op flat.Op, left Value, 
 		name := if op == .div { 'division' } else { 'remainder' }
 		nonzero := '(not (= ${right.term} (_ bv0 ${width})))'
 		g.safety(node, '${name} divisor is nonzero', nonzero, mut state)
+		if !g.assume_safety && g.with_context && node.children_count == 2 {
+			divisor := g.a.child_node(node, 1)
+			if divisor.kind == .ident {
+				last := g.obligations.len - 1
+				g.obligations[last] = Obligation{ ...g.obligations[last], candidate: 'assert ${divisor.value} != 0' }
+			}
+		}
 		if !unsigned {
 			negative_one := '(bvnot (_ bv0 ${width}))'
 			condition := '(not (and (= ${left.term} ${g.minimum_bits(left.typ)}) (= ${right.term} ${negative_one})))'
