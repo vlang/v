@@ -3860,6 +3860,14 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.take_scope_ownership_drop_count(node.value[consume_scope_drops_block_prefix.len..].int())
 				return
 			}
+			if g.cur_fn_is_naked && g.block_is_only_asm(&node) {
+				// Clang accepts nothing but asm statements in a naked function, so
+				// not even the braces of a selected `$if` arm may surround them.
+				for i in 0 .. node.children_count {
+					g.gen_node(g.a.child(&node, i))
+				}
+				return
+			}
 			iteration_start := g.begin_comptime_for_iteration(node.value)
 			g.writeln('{')
 			g.push_scope()
@@ -4524,6 +4532,15 @@ fn (mut g FlatGen) gen_assert_value_string(id flat.NodeId) {
 			return
 		}
 	}
+	if typ is types.Interface && !g.is_ierror_type_name(typ.source_type_id()) {
+		// Every type implements an empty interface. Printing only those the program boxed
+		// keeps an assertion from carrying the printers of all its types.
+		value := g.interface_dynamic_str_expr(typ, expr, true, mut stack) or {
+			g.interface_str_lit('<value>')
+		}
+		g.write(value)
+		return
+	}
 	value := g.interface_implicit_str_expr(typ, expr, false, mut stack) or {
 		g.interface_str_lit('<value>')
 	}
@@ -4742,6 +4759,26 @@ fn (mut g FlatGen) gen_unsupported_node(node flat.Node) {
 		''
 	}
 	eprintln('gen_node: unsupported node kind: ${node.kind}; fn=${g.cur_fn_name}; source=${source_name}:${node.pos.offset}; value=${node.value}; typ=${node.typ_text()}; op=${node.op}; children=${node.children_count}')
+}
+
+// block_is_only_asm reports whether `node` holds only asm statements, directly or
+// in nested blocks and `$if` arms, so its C needs no scope of its own.
+fn (g &FlatGen) block_is_only_asm(node &flat.Node) bool {
+	for i in 0 .. node.children_count {
+		child := g.a.child_node(node, i)
+		match child.kind {
+			.asm_stmt, .empty {}
+			.block, .comptime_if {
+				if !g.block_is_only_asm(child) {
+					return false
+				}
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return node.children_count > 0
 }
 
 // gen_comptime_branch_stmts emits one retained `$if` branch. The branch keeps its
@@ -8903,6 +8940,12 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 			g.gen_multi_return_decl(node)
 			return
 		}
+		if g.a.nodes[int(g.a.child(&node, 1))].typ == 0 {
+			// The checker skipped this arm of a `$if`, which portable cross output
+			// still emits inside #if/#else, so its multi-return call has no type to
+			// declare against. The C preprocessor drops the arm for the real target.
+			return
+		}
 	}
 	mut bad_decl_child := node.children_count % 2 == 1
 	for i in 0 .. node.children_count {
@@ -8930,6 +8973,10 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 			// initializer made a new string, as it would free the part inline.
 			g.owned_interp_part_temps[lhs.value] = g.string_join_part_is_owned(g.a.child(&node,
 				1))
+		} else if lhs.kind == .ident && lhs.value.starts_with('__interp_owned_') {
+			// The transformer knows that this part is the new string of an unwrapped
+			// call (see string_interp_part_is_fresh_or_value).
+			g.owned_interp_part_temps[lhs.value] = true
 		}
 	}
 	decl_prefix := if node.value == 'static' {
@@ -10579,6 +10626,20 @@ fn (mut g FlatGen) gen_fixed_array_address_to_byte_pointer_assign(lhs_id flat.No
 	return true
 }
 
+// fixed_array_literal returns the fixed array literal `id`, without its parentheses, and
+// its type.
+fn (mut g FlatGen) fixed_array_literal(id flat.NodeId) ?(flat.NodeId, types.ArrayFixed) {
+	mut value_id := id
+	mut node := g.a.node(value_id)
+	for node.kind == .paren && node.children_count == 1 {
+		value_id = g.a.child(node, 0)
+		node = g.a.node(value_id)
+	}
+	if node.kind != .array_literal { return none }
+	fixed := array_fixed_type(g.usable_expr_type(value_id)) or { return none }
+	return value_id, fixed
+}
+
 // gen_assign emits assign output for c.
 @[direct_array_access]
 fn (mut g FlatGen) gen_assign(node flat.Node) {
@@ -10607,7 +10668,12 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 		if lhs.kind == .ident && lhs.value == '_' {
 			if !g.gen_race_blank_read(rhs_id) && !g.gen_autofree_discarded_owned_call(rhs_id, rhs_for_alias) {
 				g.write('(void)(')
-				g.gen_expr(rhs_id)
+				if value_id, fixed := g.fixed_array_literal(rhs_id) {
+					// A bare `{1, 2}` initializer is not a C expression.
+					g.gen_fixed_array_data_arg(value_id, fixed)
+				} else {
+					g.gen_expr(rhs_id)
+				}
 				g.writeln(');')
 			}
 		} else if node.op == .left_shift_assign && lhs.kind == .ident

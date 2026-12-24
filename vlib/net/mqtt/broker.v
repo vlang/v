@@ -31,27 +31,43 @@ pub mut:
 	max_queued int = 1024
 }
 
-// ConnHandle owns a connection and closes it exactly once, from any thread.
-// Without it, the reader, the writer and stop would each close the same
-// socket, and a second close could hit a reused file descriptor.
+// ConnHandle owns a connection. Any thread can interrupt it, but only the
+// reader thread closes it, when no thread uses the socket anymore: closing it
+// earlier would let the reader or the writer continue on a new connection
+// that got the same file descriptor.
 @[heap]
 struct ConnHandle {
 mut:
-	mu     &sync.Mutex = unsafe { nil }
-	conn   net.Connection
-	closed bool
+	mu       &sync.Mutex = unsafe { nil } // guards closed
+	write_mu &sync.Mutex = unsafe { nil } // held during a write, taken before mu
+	conn     &net.TcpConn
+	closed   bool
 }
 
 // new_conn_handle wraps conn in a close-once handle.
-fn new_conn_handle(conn net.Connection) &ConnHandle {
+fn new_conn_handle(conn &net.TcpConn) &ConnHandle {
 	return &ConnHandle{
-		mu:   &sync.Mutex{}
-		conn: conn
+		mu:       &sync.Mutex{}
+		write_mu: &sync.Mutex{}
+		conn:     conn
 	}
 }
 
-// close closes the connection unless another thread already did.
+// interrupt ends the connection for both sides, which wakes a blocked read or
+// write. The reader thread then closes the socket.
+fn (mut h ConnHandle) interrupt() {
+	h.mu.lock()
+	defer { h.mu.unlock() }
+	if !h.closed {
+		net.shutdown(h.conn.sock.handle)
+	}
+}
+
+// close closes the socket. Only the reader thread calls it, after its last read.
 fn (mut h ConnHandle) close() {
+	h.interrupt()
+	h.write_mu.lock()
+	defer { h.write_mu.unlock() }
 	h.mu.lock()
 	defer { h.mu.unlock() }
 	if h.closed {
@@ -61,10 +77,14 @@ fn (mut h ConnHandle) close() {
 	h.conn.close() or {}
 }
 
-// connection returns the underlying connection for reads and writes. The
-// value is never replaced, only closed through close.
-fn (h &ConnHandle) connection() net.Connection {
-	return h.conn
+// write sends all of data, unless the connection is closed.
+fn (mut h ConnHandle) write(data []u8) ! {
+	h.write_mu.lock()
+	defer { h.write_mu.unlock() }
+	if h.closed {
+		return err_closed
+	}
+	write_all(mut h.conn, data)!
 }
 
 // ClientSession is the broker state for one connected client.
@@ -81,7 +101,7 @@ mut:
 	outgoing      map[u16]Publish
 	incoming      map[u16]Publish
 	next_id       u16
-	last_seen     time.Time
+	last_seen     u64 // monotonic, so clock changes do not expire clients
 	closed        bool
 }
 
@@ -181,7 +201,7 @@ pub fn (mut b Broker) stop() {
 	b.listener.close() or {}
 	for i in 0 .. guards.len {
 		mut guard := guards[i]
-		guard.close()
+		guard.interrupt()
 	}
 	for i in 0 .. outboxes.len {
 		outboxes[i].close()
@@ -226,14 +246,14 @@ fn broker_housekeeping(mut b Broker) {
 // the session cleanup (including the will).
 fn (mut b Broker) expire_clients() {
 	mut expired := []&ConnHandle{}
-	now := time.now()
 	b.mu.lock()
+	now := time.sys_mono_now()
 	for id in b.clients.keys() {
 		mut s := b.clients[id] or { continue }
 		if s.closed || s.keep_alive <= 0 {
 			continue
 		}
-		if now - s.last_seen > s.keep_alive * 3 / 2 {
+		if now - s.last_seen > u64(s.keep_alive * 3 / 2) {
 			s.closed = true
 			expired << s.guard
 		}
@@ -241,7 +261,7 @@ fn (mut b Broker) expire_clients() {
 	b.mu.unlock()
 	for i in 0 .. expired.len {
 		mut guard := expired[i]
-		guard.close()
+		guard.interrupt()
 	}
 }
 
@@ -293,14 +313,14 @@ fn (mut b Broker) open_session(guard &ConnHandle, options ConnectOptions) !&Clie
 		subscriptions: map[string]Subscription{}
 		outgoing:      map[u16]Publish{}
 		incoming:      map[u16]Publish{}
-		last_seen:     time.now()
+		last_seen:     time.sys_mono_now()
 	}
 	b.clients[client_id] = session
 	b.mu.unlock()
 	for i in 0 .. replaced.len {
 		mut old := replaced[i]
 		mut old_guard := old.guard
-		old_guard.close()
+		old_guard.interrupt()
 		old.outbox.close()
 		if w := old.will {
 			b.publish_will(client_id, w)
@@ -351,7 +371,7 @@ fn (mut b Broker) touch(client_id string, generation int) {
 	defer { b.mu.unlock() }
 	mut s := b.clients[client_id] or { return }
 	if s.generation == generation {
-		s.last_seen = time.now()
+		s.last_seen = time.sys_mono_now()
 	}
 }
 
@@ -377,7 +397,7 @@ fn (mut b Broker) force_close(client_id string, generation int) {
 	}
 	s.closed = true
 	mut guard := s.guard
-	guard.close()
+	guard.interrupt()
 }
 
 // accept_message stores a retained message and routes it to subscribers.
@@ -592,28 +612,14 @@ fn handle_connection(mut b Broker, mut conn net.TcpConn) {
 // broker_writer drains one client's outbox. It is the only thread that writes
 // to that client's socket.
 fn broker_writer(mut guard ConnHandle, outbox chan []u8) {
-	mut conn := guard.connection()
 	for {
 		data := <-outbox or { break }
 		if data.len == 0 {
 			break
 		}
-		mut written := 0
-		mut failed := false
-		for written < data.len {
-			n := conn.write(data[written..]) or {
-				failed = true
-				break
-			}
-			if n == 0 {
-				failed = true
-				break
-			}
-			written += n
-		}
-		if failed {
+		guard.write(data) or {
 			// Wake the reader, which is blocked on the same connection.
-			guard.close()
+			guard.interrupt()
 			break
 		}
 	}

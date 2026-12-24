@@ -152,6 +152,10 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 		for child in g.a.children_of(node)[1..] {
 			argument := g.a.node(child)
 			if argument.is_mut { writes[argument.value] = true }
+			// The callee can write through an address.
+			if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1 {
+				writes[g.a.child_node(argument, 0).value] = true
+			}
 		}
 	}
 	if node.kind == .asm_stmt {

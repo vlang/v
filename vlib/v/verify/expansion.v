@@ -71,7 +71,15 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 	} else {
 		max_expanded_loop_steps
 	}
-	if steps == 0 { return g.failure(node, 'loop expansion budget exceeded') }
+	if steps == 0 || g.prefers_arbitrary(body, false) {
+		g.arbitrary_loop(node, ArbitraryLoop{
+			form:      .conditional
+			body:      body
+			condition: condition_id
+			post:      post_id
+		}, 'loop expansion budget exceeded', mut state)!
+		return
+	}
 	g.range_steps_left -= steps
 	outer_names := state.bindings.keys()
 	mut exits := []State{}
@@ -188,6 +196,11 @@ fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 			&& g.opaque_operand(g.a.child(target, 0), state) != none
 			&& container_kind(g.opaque_operand(g.a.child(target, 0), state) or { Value{} }.type_name) != 'map')) {
 		g.unmodeled_update(node, mut state)!
+		return
+	}
+	if node.children_count == 1 && target.kind == .selector && target.children_count == 1
+		&& g.selects_element(g.a.child(target, 0)) {
+		g.assign_element_field(node, g.a.child(target, 0), mut state)!
 		return
 	}
 	if node.children_count == 1 && target.kind == .selector {

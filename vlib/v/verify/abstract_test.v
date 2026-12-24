@@ -60,7 +60,7 @@ fn text(x int) int { return x.str().len }
 
 fn test_calls_to_skipped_functions_do_not_skip_the_caller() ! {
 	program := abstract_program('fn hard(xs []string) int {
-	assert xs.len > 0, "assertion messages are unsupported"
+	for {}
 	return xs.len
 }
 fn caller(xs []string, d int) int {
@@ -81,7 +81,7 @@ fn test_abstract_calls_with_ambiguous_results_and_shared_handles() ! {
 fn C.value() u32
 fn ambiguous() int { return C.value() }
 fn hard(values map[string]int) int {
-	assert values.len >= 0, "assertion messages are unsupported"
+	for {}
 	return 0
 }
 fn sharing() int {

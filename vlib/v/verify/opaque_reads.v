@@ -67,6 +67,7 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 	// A reference such as `&Node[T]` reads the fields of its target.
 	key := owner.type_name.trim_left('&').all_before('[')
 	if key == '' || key in g.interfaces { return none }
+	if key in metadata_types.values() && key !in g.structs { return metadata_field(name) }
 	if fields := g.structs[key] {
 		if field := fields[name] {
 			if field.typ.is_integer() || field.typ == .boolean || field.typ.is_float() {
@@ -190,6 +191,74 @@ fn container_text(type_name string) string {
 	return ''
 }
 
+// opaque_index reads an element of an unmodeled array, map or string that is not a
+// local or a field of one, such as `rows[0]` of `rows := grid[n]`, or of a pointer.
+fn (mut g Generator) opaque_index(node &flat.Node, owner Value, mut state State) !Value {
+	kind := container_kind(owner.type_name)
+	if owner.pointer {
+		// `p[i]` of `p &Foo` reads unmodeled memory in `unsafe` code, without a
+		// check of the index.
+		target := owner.type_name.trim_string_left('&')
+		if target in ['', 'voidptr', 'byteptr', 'charptr'] || (kind != '' && target != 'string') {
+			return g.failure(node, 'the target type of this pointer is unknown')
+		}
+		index := g.expression(g.a.child(node, 1), mut state)!
+		if !index.typ.is_integer() {
+			return g.failure(node, 'an element index must be an integer')
+		}
+		return g.unknown_value(node, target)
+	}
+	if kind == 'map' {
+		found := g.opaque_map_read(node, owner, mut state)!
+		return Value{
+			...found
+			present: ''
+		}
+	}
+	if kind != 'array' { return g.failure(node, 'indexing requires an array or string') }
+	text := container_text(owner.type_name)
+	count := text[1..].all_before(']')
+	length := if count == '' {
+		g.unknown_length(node, owner, state)
+	} else {
+		if !count.bytes().all(it.is_digit()) || count.len > 9 {
+			return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
+		}
+		'(_ bv${count} ${g.word_bits})'
+	}
+	g.checked_index(node, Value{ ...owner, length: length }, mut state)!
+	return g.unknown_value(node, element_type_name(owner.type_name.replace_once('[${count}]', '[]')))
+}
+
+// unknown_length gives the length of an unmodeled array: one value for every read
+// of the same expression while no code can change it.
+fn (mut g Generator) unknown_length(node &flat.Node, owner Value, state State) string {
+	array := g.a.child(node, 0)
+	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(g.a.node(array))}.len'
+	if cached := g.snapshots[key] { return cached.term }
+	half := g.fresh_scalar('${g.source_text(g.a.node(array))}.len', .integer)
+	length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer)
+	if root := g.cache_root(array) {
+		g.snapshot_root(root, state)
+		g.snapshots[key] = length
+	}
+	return length.term
+}
+
+// unknown_value gives any value of a named type.
+fn (mut g Generator) unknown_value(node &flat.Node, type_name string) !Value {
+	if type_name == 'string' { return g.fresh_text(g.source_text(node)) }
+	if type_name in snapshot_element_names {
+		return g.fresh_scalar(g.source_text(node), g.scalar(node, type_name)!)
+	}
+	return Value{
+		typ:       .opaque
+		type_name: type_name.trim_string_left('&')
+		pointer:   is_pointer_type(type_name)
+		pointee:   scalar_pointee(type_name)
+	}
+}
+
 // opaque_selector reads `.len` or a scalar field of an unmodeled value.
 fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state State) !Value {
 	if node.value == 'len' && container_kind(owner.type_name) != '' {
@@ -289,6 +358,27 @@ fn (mut g Generator) type_check(node &flat.Node, state State) !Value {
 	return g.fresh_scalar(g.source_text(node), .boolean)
 }
 
+// type_assertion translates `x as T`. V panics where `x` holds another type,
+// and nothing here shows which one it holds.
+fn (mut g Generator) type_assertion(node &flat.Node, mut state State) !Value {
+	target := node.value_text()
+	if node.children_count != 1 || target == '' || g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'unsupported type assertion')
+	}
+	value := g.forgotten_value(g.a.child(node, 0), mut state)!
+	if value.typ != .opaque {
+		return g.failure(node, 'type assertions require an unmodeled value')
+	}
+	file, _ := g.node_source(node)
+	if g.checked_type(g.modules[file], target, true) {
+		return g.failure(node, 'assertions of a checked type are unsupported')
+	}
+	label := '${g.source_text(g.a.child_node(node, 0))} as ${target}'
+	holds := g.fresh_scalar('${label} holds', .boolean)
+	g.safety(node, '`${label}` holds', holds.term, mut state)
+	return g.fresh_of_type(node, g.type_name_in(g.modules[file], target), label)
+}
+
 // scalar_pointee returns `T` for a pointer type `&T` to a builtin scalar,
 // whose elements `p[i]` read as values of `T`.
 fn scalar_pointee(type_text string) string {
@@ -326,8 +416,14 @@ fn (mut g Generator) opaque_nil_comparison(node &flat.Node, state State) ?Value 
 	is_global := operand_node.kind == .ident && operand_node.children_count == 0
 		&& operand_node.value !in state.bindings
 		&& g.global_kind(operand_node, operand_node.value) == 'opaque'
-	if !is_reference && !is_global {
-		g.opaque_operand(operand, state) or { return none }
+	if !is_reference {
+		value := g.opaque_operand(operand, state) or { Value{ typ: .void } }
+		if value.typ == .void && !is_global { return none }
+		// A number of an alias type can overload the comparison with `0`.
+		if !g.is_nil(left) && !g.is_nil(right) && !value.pointer
+			&& !is_pointer_type(value.type_name) {
+			return none
+		}
 	}
 	return g.fresh_scalar(g.source_text(node), .boolean)
 }
@@ -358,6 +454,7 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		operand_id := g.a.child(node, 0)
+		if g.a.node(operand_id).kind == .struct_init { return g.expression(id, mut state)! }
 		if g.is_global_address(operand_id, state) { return address }
 		root := g.address_root(operand_id) or {
 			return g.failure(node, 'an address must point into a local variable')
@@ -367,6 +464,10 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 		}
 		if binding.value.typ in [.channel, .worker, .dictionary] {
 			return g.failure(node, 'unsupported address of a map or handle')
+		}
+		if binding.value.typ in [.reference, .opaque] && g.has_index(operand_id) {
+			// V checks the indexes of `&s.items[i]`, and evaluates them.
+			g.expression(operand_id, mut state)!
 		}
 		if binding.value.typ == .reference {
 			if g.a.node(g.unwrap_value(operand_id)).kind == .ident {
@@ -399,6 +500,12 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 	}
 	g.escape_value(value, state)
 	return value
+}
+
+// has_index reports whether an operand of `&` contains an index.
+fn (g &Generator) has_index(id flat.NodeId) bool {
+	node := g.a.node(id)
+	return node.kind == .index || g.a.children_of(node).any(g.has_index(it))
 }
 
 // escape_value marks the locals that an evaluated value can point to as
@@ -564,6 +671,7 @@ const snapshot_element_names = ['u8', 'byte', 'u16', 'u32', 'u64', 'i8', 'i16', 
 fn (g &Generator) may_write(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
+	if runs_type_defaults(node) { return true }
 	match node.kind {
 		.call, .spawn_expr, .index_assign, .selector_assign, .lock_expr, .asm_stmt, .sql_expr,
 		.string_interp {
@@ -579,9 +687,18 @@ fn (g &Generator) may_write(id flat.NodeId) bool {
 				if node.kind != .postfix && index % 2 == 1 { continue }
 				target := g.a.node(child)
 				if target.kind == .prefix && target.op == .mul { return true }
-				if target.kind in [.ident, .selector, .index, .paren] {
-					root := g.address_root(child) or { return true }
-					if g.snapshot_roots[root] || g.escaped[root] { return true }
+				if target.kind in [.selector, .index, .paren] && node.kind != .decl_assign {
+					// The object can be reached by another pointer too.
+					return true
+				}
+				if target.kind == .ident {
+					if g.snapshot_roots[target.value] || g.escaped[target.value] { return true }
+					// The caller of a function can hold a pointer to what it passes as
+					// `mut`. An expanded body has its own names for such parameters.
+					if node.kind != .decl_assign && (g.inline_exit.active
+						|| g.entry_bindings[target.value].is_mut) {
+						return true
+					}
 				}
 			}
 		}
@@ -627,8 +744,8 @@ fn (mut g Generator) fresh_text(name string) Value {
 }
 
 // cache_root names the local that roots a path of plain field selections,
-// such as `b` of `b.buf`. Paths with an index, such as `t.nodes[i]`, are not
-// cached: the index can change without a write to memory.
+// such as `b` of `b.buf` or `b.rows[0]`. Paths with another index, such as
+// `t.nodes[i]`, are not cached: the index can change without a write to memory.
 fn (g &Generator) cache_root(id flat.NodeId) ?string {
 	node := g.a.node(id)
 	return match node.kind {
@@ -642,6 +759,14 @@ fn (g &Generator) cache_root(id flat.NodeId) ?string {
 		}
 		.paren, .selector {
 			if node.children_count == 1 { g.cache_root(g.a.child(node, 0)) } else { none }
+		}
+		.index {
+			if node.children_count == 2 && node.value == '' && node.op == .none
+				&& g.a.child_node(node, 1).kind == .int_literal {
+				g.cache_root(g.a.child(node, 0))
+			} else {
+				none
+			}
 		}
 		else {
 			none
@@ -739,8 +864,22 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	if container_text(type_name) == 'string' && 'string' in g.struct_nodes {
 		return g.string_header(node, mut state)
 	}
+	if is_c_type(node.value_text()) {
+		// A struct that C declares: the literal sets fields and zeroes the rest.
+		for id in g.a.children_of(node) {
+			init := g.a.node(id)
+			if init.kind != .field_init || init.children_count != 1 || g.can_change(id) {
+				return g.failure(init, 'unsupported struct literal field')
+			}
+			g.forget_value(g.a.child(init, 0), mut state)!
+		}
+		return Value{
+			typ:       .opaque
+			type_name: node.value_text()
+		}
+	}
 	decl_id := g.struct_nodes[type_name.all_before('[')] or {
-		return g.failure(node, 'unsupported struct literal')
+		g.union_nodes[type_name] or { return g.failure(node, 'unsupported struct literal') }
 	}
 	// V checks the range of a field value, which no obligation would cover.
 	decl_file, _ := g.node_source(g.a.node(decl_id))
@@ -929,7 +1068,33 @@ fn (g &Generator) type_name_in(module_name string, declared string) string {
 		}
 		resolved = out.bytestr()
 	}
-	return type_key(module_name, g.selective_type_names(module_name, resolved))
+	return type_key(module_name, g.selective_type_names(module_name, g.decimal_lengths(module_name,
+		resolved)))
+}
+
+// decimal_lengths replaces a constant that names the length of a fixed array, as
+// in `[buffer_size]u8`, by its value.
+fn (g &Generator) decimal_lengths(module_name string, text string) string {
+	if !text.contains('[') { return text }
+	mut out := ''
+	mut rest := text
+	for {
+		start := rest.index('[') or { break }
+		end := rest.index_after(']', start) or { break }
+		name := rest[start + 1..end]
+		out += rest[..start + 1]
+		// `Box[T]` and `map[K]V` name types.
+		is_length := start == 0 || !(rest[start - 1].is_letter() || rest[start - 1].is_digit()
+			|| rest[start - 1] == `_`)
+		value := if is_length && name in g.module_constants[module_name] {
+			g.static_integer(g.module_constants[module_name][name], module_name, 0) or { -1 }
+		} else {
+			-1
+		}
+		out += if value >= 0 { value.str() } else { name }
+		rest = rest[end..]
+	}
+	return out + rest
 }
 
 // selective_type_names qualifies names imported as `import m { Foo }`. A name
@@ -1164,6 +1329,34 @@ fn (mut g Generator) unmodeled_write(node &flat.Node, mut state State) ! {
 	g.unseen_effect(node, true, mut state)!
 }
 
+// selects_element reports whether a field owner is an element of an array, or
+// a field of one, as in `t.nodes[i].left`.
+fn (g &Generator) selects_element(id flat.NodeId) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.selector, .paren { node.children_count == 1 && g.selects_element(g.a.child(node, 0)) }
+		.index { node.children_count == 2 && node.value == '' && node.op == .none }
+		else { false }
+	}
+}
+
+// assign_element_field translates `t.nodes[i].left = x`. The elements of an array of
+// structs are not modeled, so only the index and the value have goals.
+fn (mut g Generator) assign_element_field(node &flat.Node, owner_id flat.NodeId, mut state State) ! {
+	if g.can_change(owner_id) || (node.children_count > 1 && g.can_change(g.a.child(node, 1))) {
+		return g.failure(node, 'the order of a call and a write to an array element is unspecified')
+	}
+	if node.op != .assign {
+		g.unmodeled_update(node, mut state)!
+		return
+	}
+	owner := g.expression(owner_id, mut state)!
+	if owner.typ != .opaque {
+		return g.failure(node, 'field assignment requires a mutable local struct')
+	}
+	g.unmodeled_write(node, mut state)!
+}
+
 // is_global_target reports whether an assignment target is a V or C global, or
 // a field of one. Every read of a global gives a fresh value.
 fn (g &Generator) is_global_target(id flat.NodeId, state State) bool {
@@ -1176,16 +1369,20 @@ fn (g &Generator) check_unmodeled_target(node &flat.Node) ! {
 	// A write to a field that an invariant can constrain would not be checked.
 	target := g.a.child_node(node, 0)
 	if target.kind == .selector {
+		// `x.$(field.name)` can be any field.
+		any_field := is_dynamic_field(target)
 		for record, decl_id in g.struct_nodes {
 			if g.has_invariant(record)
 				&& g.a.children_of(g.a.node(decl_id)).any(g.a.node(it).kind == .field_decl
-					&& g.a.node(it).value == target.value) {
+					&& (any_field || g.a.node(it).value == target.value)) {
 				return g.failure(node, 'a write to an unmodeled struct can break an invariant of `${record}`')
 			}
 			// V checks the range of `p.percent = x`, which has no goal here.
 			for id in g.a.children_of(g.a.node(decl_id)) {
 				field := g.a.node(id)
-				if field.kind != .field_decl || field.value != target.value { continue }
+				if field.kind != .field_decl || (!any_field && field.value != target.value) {
+					continue
+				}
 				file, _ := g.node_source(field)
 				if g.checked_type(g.modules[file], field.typ_text(), false) {
 					return g.failure(node, 'writes to unmodeled range-typed fields are unsupported')

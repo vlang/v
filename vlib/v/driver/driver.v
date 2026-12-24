@@ -14698,7 +14698,7 @@ pub fn run(args []string) {
 		// Say which half of the mode is missing instead of letting a hardening
 		// build believe that all checks are active.
 		if 'checked_unsafe' in user_defines {
-			eprintln('warning: -checked-unsafe on the native backend keeps index bounds and manual memory checks; pointer access checks are not enforced yet')
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds, manual memory checks and pointer checks; pointer field accesses (`p.field`) are not checked yet')
 		} else {
 			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
 		}
@@ -16746,8 +16746,8 @@ pub fn run(args []string) {
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
 		// Freestanding startup and exported libc functions execute the full runtime
 		// even when main only prints a literal. Keep their generated helpers.
-		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64']
-			&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
+		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64',
+			'x86'] && 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
 			freestanding_literal_output = true
 			trivial_literal_output = false
 		}
@@ -18627,13 +18627,11 @@ pub fn run(args []string) {
 			no_std:                no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
-		// Like cgo, read the C constants that the builder does not know from the
-		// C compiler even when the built-in linker links the program: system
-		// headers alone (`C.FIONREAD`, `C.KERN_SUCCESS`) need no system linker.
+		// The C compiler can resolve header constants for standalone objects
+		// and internally linked executables without invoking a system linker.
 		mut arm64_unknown_c_constants := []string{}
 		$if !skip_arm64 ? {
-			if target.os == 'macos' && !is_o && arm64_link_mode == .internal
-				&& !trivial_literal_output {
+			if target.os == 'macos' && arm64_link_mode == .internal && !trivial_literal_output {
 				arm64_unknown_c_constants = arm64_c_constant_names(a).filter(!ssa.has_native_platform_constant(it,
 					ssa.TargetData{
 						os:   prefs.target.os

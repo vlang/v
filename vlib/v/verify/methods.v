@@ -35,13 +35,14 @@ fn (mut g Generator) resolve_calls(name string) ! {
 				measure = g.a.child_node(clause, 0).value
 			}
 		}
-		if measure == '' {
+		// Without a measure, the function calls itself through its signature.
+		if measure == '' && !g.can_abstract(name) {
 			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
 		}
 	}
 	g.functions[name] = Function{
 		...function
-		calls:         calls.filter(it != name)
+		calls:         if measure == '' { calls } else { calls.filter(it != name) }
 		generic_calls: generic_calls
 		measure:       measure
 	}
@@ -80,7 +81,11 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		return ''
 	}
+	if node.kind == .comptime_for {
+		locals[node.value.all_before('|')] = ''
+	}
 	if node.kind == .call {
+		if node.value == '__v_compile_error' { return '' }
 		if node.children_count < 1 || node.value_text() != '' {
 			return g.failure(node, 'unsupported call expression')
 		}
@@ -210,6 +215,9 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	saved_payload := g.return_payload
 	saved_branch := g.in_value_branch
 	saved_defer := g.in_defer
+	saved_scope := g.comptime_scope
+	g.next_symbol++
+	g.comptime_scope = g.next_symbol.str()
 	g.inline_exit = InlineExit{ active: true }
 	g.return_mode = function.return_mode
 	g.return_type = function.result_type
@@ -233,6 +241,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.return_enum = saved_enum
 		g.in_value_branch = saved_branch
 		g.in_defer = saved_defer
+		g.comptime_scope = saved_scope
 	}
 	for id in function.body {
 		// The standalone body proof checks defers. They cannot change
