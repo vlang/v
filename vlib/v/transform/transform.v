@@ -339,6 +339,7 @@ mut:
 	monomorph_errors                    []string
 	monomorph_error_seen                map[string]bool
 	in_spawn_expr                       bool
+	in_defer_body                       bool
 	has_spawn_expr                      bool
 	discarded_aggregate_spawns          map[int]bool
 	in_const_init                       bool
@@ -13326,6 +13327,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.cur_fn_receiver_name = u32(0)
 	old_is_generic := t.cur_fn_is_generic
 	old_manualfree := t.cur_fn_manualfree
+	old_in_defer_body := t.in_defer_body
+	t.in_defer_body = false
 	old_value_semantics := t.cur_fn_value_semantics
 	t.cur_fn_is_generic = if t.skip_generics {
 		false
@@ -13601,6 +13604,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.smartcast_reestablishment_event_ids.clear()
 	t.cur_fn_is_generic = old_is_generic
 	t.cur_fn_manualfree = old_manualfree
+	t.in_defer_body = old_in_defer_body
 	t.cur_fn_value_semantics = old_value_semantics
 	t.cur_fn_receiver_name = old_receiver_name_id
 	t.cur_fn_source_file = old_source_file
@@ -15625,14 +15629,16 @@ fn (mut t Transformer) transform_return_child(child_id NodeId, child_index int, 
 			return t.clone_borrowed_storage_projection(return_child_id, t.transform_expr_for_type(return_child_id, target_type), target_type)
 		}
 		if t.sum_types.contains(resolved_payload_type) {
-			return t.clone_borrowed_storage_projection(return_child_id, t.wrap_sum_value_for_storage(return_child_id, resolved_payload_type), resolved_payload_type)
+			clone_source := t.branch_value_clone_source(return_child_id, resolved_payload_type)
+			return t.clone_borrowed_storage_projection(clone_source, t.wrap_sum_value_for_storage(return_child_id, resolved_payload_type), t.returned_clone_type(return_child_id, clone_source, resolved_payload_type))
 		}
 		return t.transform_return_value_for_storage(return_child_id, payload_type)
 	}
 	resolved_target_type := t.resolve_sum_name(target_type)
 	if target_type != 0 && t.sum_types.contains(resolved_target_type) {
 		sum_storage_type_source_id, _ := t.concrete_sum_name_and_variants(target_type)
-		return t.clone_borrowed_storage_projection(return_child_id, t.transform_sum_value_for_storage(return_child_id, sum_storage_type_source_id), sum_storage_type_source_id)
+		clone_source := t.branch_value_clone_source(return_child_id, sum_storage_type_source_id)
+		return t.clone_borrowed_storage_projection(clone_source, t.transform_sum_value_for_storage(return_child_id, sum_storage_type_source_id), sum_storage_type_source_id)
 	}
 	if target_type != 0 {
 		return t.transform_return_value_for_storage(return_child_id, target_type)
@@ -15642,11 +15648,24 @@ fn (mut t Transformer) transform_return_child(child_id NodeId, child_index int, 
 
 fn (mut t Transformer) transform_return_value_for_storage(source_id NodeId, target_type u32) NodeId {
 	clone_const_map := is_map_type(t.normalize_type_alias(target_type)) && t.returned_const_map(source_id)
+	clone_source := t.branch_value_clone_source(source_id, target_type)
 	value := t.transform_expr_for_type(source_id, target_type)
 	if clone_const_map {
 		return t.make_compiler_default_borrowed_clone_value(value, target_type, true)
 	}
-	return t.clone_borrowed_storage_projection(source_id, value, target_type)
+	return t.clone_borrowed_storage_projection(clone_source, value, t.returned_clone_type(source_id,
+		clone_source, target_type))
+}
+
+// returned_clone_type returns the type of the copy that a returned value gets. In
+// `return if c { unsafe { opt } } else { ... }` the block forwards a whole Option or Result,
+// so the copy keeps that wrapper instead of having the payload type.
+fn (t &Transformer) returned_clone_type(source_id NodeId, clone_source NodeId, target_type u32) u32 {
+	if clone_source != source_id {
+		source_type := t.node_type(clone_source)
+		if t.is_optional_type_name(source_type) { return t.qualify_optional_type(source_type) }
+	}
+	return target_type
 }
 
 fn (t &Transformer) return_child_target_type(child_index int, total_children int) u32 {
@@ -17342,7 +17361,7 @@ fn (mut t Transformer) update_option_assignment_smartcast(lhs_id NodeId, rhs_id 
 	// Assigning a payload keeps an unwrap already in force, or establishes one
 	// after replacing a value known to be none. Outside such a region the variable
 	// stays a plain `?T`: re-reading it must still yield the option, or `if v := a`
-	// initialises an `__v_option_T` from a payload and `'${a}'` prints the payload
+	// initialises an `__Vo_T` from a payload and `'${a}'` prints the payload
 	// instead of `Option(...)`.
 	was_unwrapped := if sc := t.find_smartcast(key) {
 		sc.sum_type_name == option_unwrap_marker_id
@@ -18922,6 +18941,12 @@ fn (t &Transformer) pointer_value_assign_rhs_matches(lhs_value_type_raw u32, lhs
 	if t.is_optional_type_name(lhs_value_type_id) {
 		base_comparison_type_id := t.qualified_optional_base(lhs_value_type_id)
 		return rhs_type_id == base_comparison_type_id || t.type_alias_targets_type(base_comparison_type_id, rhs_type_id)
+	}
+	// A numeric right-hand side is a value, never a pointer to rebind the lvalue
+	// to: the checker accepts any numeric widening the C compiler would, such as
+	// `x = x + n` with `x int` and `n i64`.
+	if t.is_numeric_stringify_type(lhs_value_type_id) && t.is_numeric_stringify_type(rhs_type_id) {
+		return true
 	}
 	return false
 }
@@ -22192,7 +22217,7 @@ fn (mut t Transformer) transform_expr_stmt(id NodeId, node Node) []NodeId {
 		}
 	}
 	if child.kind == .or_expr && !t.is_map_index_or_expr(child) && !t.is_array_index_or_expr(child)
-		&& !t.is_string_slice_or_expr(child) && !t.is_channel_receive_or_expr(child) {
+		&& !t.is_slice_or_expr(child) && !t.is_channel_receive_or_expr(child) {
 		if t.is_void_test_propagation(child) {
 			return t.with_pending_before(t.make_expr_stmt(t.preserve_or_expr_for_codegen(child_id, child)))
 		}
@@ -22423,6 +22448,8 @@ fn (mut t Transformer) build_source_parent_index() {
 	}
 	mut decls := map[string][]int{}
 	mut fn_offsets := map[int][]int{}
+	// The first transform reads the bodies before they are lowered.
+	collect_fresh_errors := !isnil(t.tc) && t.tc.autofree_mode && !t.tc.ownership_fresh_errors_ready()
 	mut if_exprs := map[int][]int{}
 	mut shared_names := map[string]bool{}
 	mut has_shared_decls := false
@@ -22445,6 +22472,9 @@ fn (mut t Transformer) build_source_parent_index() {
 			if !isnil(t.tc) && t.tc.autofree_mode && source_type_name(node.typ).starts_with('!')
 				&& t.returns_fresh_errors(*node, *node) {
 				t.fresh_error_fns[node.pos.id][node.value_text()] = true
+			}
+			if collect_fresh_errors {
+				t.tc.ownership_collect_fresh_errors(NodeId(parent_id))
 			}
 		}
 		if node.kind in [.param, .field_decl] && has_shape(node.typ, .shared_type) {
@@ -22473,6 +22503,9 @@ fn (mut t Transformer) build_source_parent_index() {
 		mut sorted := offsets.clone()
 		sorted.sort()
 		fn_offsets[file_id] = sorted
+	}
+	if collect_fresh_errors {
+		t.tc.ownership_finish_fresh_errors()
 	}
 	t.local_decl_nodes_by_name = decls.move()
 	t.fn_decl_offsets_by_file = fn_offsets.move()
@@ -23415,6 +23448,8 @@ fn (mut t Transformer) transform_defer_stmt(id NodeId, node Node) []NodeId {
 	body_id := t.first_child(node)
 	if body_id < 0 { return [id] }
 	body := t.node_value(body_id)
+	old_in_defer_body := t.in_defer_body
+	t.in_defer_body = true
 	new_body := if body.kind == .block {
 		t.transform_block_expr(body_id, body)
 	} else if t.is_stmt_kind_id(int(body.kind)) {
@@ -23422,6 +23457,7 @@ fn (mut t Transformer) transform_defer_stmt(id NodeId, node Node) []NodeId {
 	} else {
 		t.make_block([t.transform_expr(body_id)])
 	}
+	t.in_defer_body = old_in_defer_body
 	new_id := if t.rewrite_one_child_in_place(id, new_body) {
 		id
 	} else {
@@ -24064,6 +24100,7 @@ fn (mut t Transformer) materialize_value_branch_operand_for_type(id NodeId, targ
 fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	if !isnil(t.tc) && t.tc.autofree_mode {
 		if value := t.lower_autofree_projection_comparison(id, node) { return value }
+		if value := t.lower_autofree_struct_operator(id, node) { return value }
 	}
 	if node.children_count < 2 { return id }
 	if node.op == .arrow {
@@ -26877,7 +26914,7 @@ fn (mut t Transformer) transform_or_expr(id NodeId, node Node) NodeId {
 	}
 	if t.is_map_index_or_expr(node) { return t.transform_map_index_or_expr(id, node) }
 	if t.is_array_index_or_expr(node) { return t.transform_array_index_or_expr(id, node) }
-	if t.is_string_slice_or_expr(node) { return t.transform_string_slice_or_expr(id, node) }
+	if t.is_slice_or_expr(node) { return t.transform_slice_or_expr(id, node) }
 	if !t.is_optional_type_name(expr_type_source_id_4) {
 		if elided := t.elide_proven_owned_or_expr(node, expr_id, value_type) {
 			return elided
@@ -28195,6 +28232,9 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 			child_type = t.resolve_expr_type(child_id)
 		}
 		iface_name_id := t.resolve_interface_type_name(target_type)
+		if !is_pointer_type(target_type) && t.is_builtin_ierror_interface_name(iface_name_id) {
+			if boxed := t.box_ierror_alias(child_id, target_type) { return boxed }
+		}
 
 		share_source := t.interface_target_should_share_source(child_id, target_type)
 		if is_pointer_type(target_type) && (child_type == flat.source_type_voidptr || child_type == source_type_id('&void'))
@@ -28548,6 +28588,9 @@ fn (mut t Transformer) transform_typeof_expr_mode(id NodeId, node Node, runtime_
 		// for a value that is 128 bits wide. The promotion goes to the wider operand,
 		// and the operands still carry their own types here.
 		typ = t.wide_method_receiver_type(expr_id)
+	}
+	if typ == 0 && expr.kind == .infix {
+		typ = t.raw_infix_operator_decl_return_type(expr) or { u32(0) }
 	}
 	if typ == 0 {
 		typ = t.node_type(expr_id)
@@ -29120,7 +29163,7 @@ fn (mut t Transformer) apply_smartcast_contexts(base NodeId, typ_id u32, context
 				current_type = view_param.payload
 				continue
 			}
-			// current is the __v_option_T struct value itself. Type annotations on
+			// current is the __Vo_T struct value itself. Type annotations on
 			// the rebuilt expr may already report the smartcast base type (which
 			// can be a pointer and would make cgen emit `->`), so pin the node's
 			// type back to the option before selecting `.value` from it.
@@ -30278,6 +30321,11 @@ fn (t &Transformer) raw_infix_operator_decl_return_type(node Node) ?u32 {
 	if receiver == 0 {
 		receiver = t.node_type(lhs_id)
 	}
+	if lhs.kind in [.int_literal, .float_literal] {
+		if alias_type := t.operator_alias_type_for_operand(t.child(node, 1), node.op) {
+			receiver = alias_type
+		}
+	}
 	receiver = t.trim_pointer_type(t.trimmed_type_id(receiver))
 	if receiver == 0 { return none }
 	for candidate in t.operator_receiver_candidates(receiver) {
@@ -30615,7 +30663,13 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 				if node.op == .mul && child_type_shape.has(.pointer) {
 					return t.trim_pointer_type(child_type)
 				}
-				if node.op in [.plus, .minus, .bit_not] { return child_type }
+				if node.op in [.plus, .minus, .bit_not] {
+					if is_pointer_type(child_type)
+						&& t.infix_pointer_has_value_semantics(t.unwrap_parens(child_id)) {
+						return t.trim_pointer_type(child_type)
+					}
+					return child_type
+				}
 			}
 			return 0
 		}
@@ -30666,7 +30720,15 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 					return flat.source_type_bool
 				}
 				lhs_id, rhs_id := t.operands(node)
-				lhs_type := t.node_type(lhs_id)
+				mut lhs_type := t.node_type(lhs_id)
+				// A value local in pointer storage (a `[mut x]` capture alias, a
+				// heap-promoted local, a `for mut` binding) reads as its pointee in an
+				// expression, so `x + 1` is arithmetic on the value, not pointer
+				// arithmetic on the storage slot.
+				if is_pointer_type(lhs_type)
+					&& t.infix_pointer_has_value_semantics(t.unwrap_parens(lhs_id)) {
+					lhs_type = t.trim_pointer_type(lhs_type)
+				}
 				ret_type := t.infix_struct_operator_result_type(node, lhs_type)
 
 				if ret_type != 0 { return ret_type }
@@ -30676,7 +30738,11 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 				if node.op == .plus && lhs_type == flat.source_type_string {
 					return flat.source_type_string
 				}
-				rhs_type := t.node_type(rhs_id)
+				mut rhs_type := t.node_type(rhs_id)
+				if is_pointer_type(rhs_type)
+					&& t.infix_pointer_has_value_semantics(t.unwrap_parens(rhs_id)) {
+					rhs_type = t.trim_pointer_type(rhs_type)
+				}
 				if node.op == .plus && rhs_type == flat.source_type_string {
 					return flat.source_type_string
 				}

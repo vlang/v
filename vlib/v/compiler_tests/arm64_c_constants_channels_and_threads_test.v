@@ -48,6 +48,20 @@ fn main() {
 	}
 }
 
+fn test_arm64_object_resolves_c_header_constants() ! {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_object_constants_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		source := os.join_path(root, 'main.c.v')
+		output := os.join_path(root, 'main.o')
+		os.write_file(source, '#include <limits.h>\nfn main() { println(C.CHAR_BIT) }')!
+		result := cmdexec.run(@VEXE, ['-b', 'arm64', '-gc', 'none', '-o', output, source])
+		assert result.exit_code == 0, result.output
+		assert os.file_size(output) > 0
+	}
+}
+
 fn test_arm64_reports_unresolved_c_constants() {
 	$if macos && arm64 {
 		root := os.join_path(os.vtmp_dir(), 'arm64_c_constants_${os.getpid()}')
@@ -496,7 +510,9 @@ fn main() {
 	println('len \${numbers.len} cap \${numbers.cap} closed \${numbers.closed}')
 	numbers <- 9
 	println('len \${numbers.len}')
+	println(numbers)
 	numbers.close()
+	println(numbers)
 	println('closed \${numbers.closed}')
 
 	queue := chan Job{cap: 1}
@@ -547,9 +563,41 @@ empty
 timeout
 len 0 cap 1 closed false
 len 1
+chan int{
+    cap: 1, closed: false
+}
+chan int{
+    cap: 1, closed: true
+}
 closed true
 nonblocking
 [1, 2, 3]'
+
+fn test_channel_formatter_does_not_shadow_user_calls_on_arm64() {
+	$if macos && arm64 {
+		// Only the array element type requests the channel runtime here.
+		source := os.join_path(os.vtmp_dir(), 'arm64_channel_str_${os.getpid()}.v')
+		defer {
+			os.rm(source) or {}
+		}
+		os.write_file(source, 'fn v_chan_str(x int, y int) string {
+	return (x + y).str()
+}
+
+fn main() {
+	channels := []chan int{len: 1}
+	println(channels[0])
+	println(v_chan_str(1, 2))
+}') or { panic(err) }
+		for flags in [['-b', 'arm64'], ['-prod', '-b', 'arm64']] {
+			mut args := flags.clone()
+			args << ['-nocache', 'run', source]
+			run := cmdexec.run(@VEXE, args)
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == 'chan int(nil)\n3', run.output
+		}
+	}
+}
 
 fn test_channels_and_select_work_on_arm64() {
 	$if macos && arm64 {
@@ -745,7 +793,7 @@ fn run_arm64_threads(name string, source string, flags []string) string {
 
 fn test_thread_array_wait_skips_empty_handles() {
 	$if macos && arm64 {
-		output := run_arm64_threads('empty_handles', "fn worker(n int) int {
+		output := run_arm64_threads('empty_handles', 'fn worker(n int) int {
 	return n
 }
 
@@ -755,7 +803,7 @@ fn main() {
 	threads << spawn worker(9)
 	println(threads.wait())
 }
-", ['-gc', 'none'])
+', ['-gc', 'none'])
 		assert output == '[0, 7, 0, 9]'
 	}
 }

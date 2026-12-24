@@ -44,6 +44,18 @@ fn test_enum_reference_identity_stays_pointer_identity() {
 	assert second_ref != .off
 }
 
+fn test_enum_reference_compares_zero_as_an_address() {
+	x := MapStatus.off
+	p := &x
+	assert p != 0
+	assert 0 != p
+	assert !(p == 0)
+	assert !(0 == p)
+	value := MapStatus.off
+	assert p == value
+	assert value == p
+}
+
 fn test_alias_enum_map_reference_comparison() {
 	data := {
 		'a': MapStatusAlias(MapStatus.on)

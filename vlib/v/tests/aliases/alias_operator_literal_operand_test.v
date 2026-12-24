@@ -18,7 +18,8 @@ fn test_int_alias_operator_with_literal_on_either_side() {
 	right := c * 2
 	assert typeof(left).name == 'Counter'
 	assert typeof(right).name == 'Counter'
-	assert typeof(2 * c).name == typeof(c * 2).name
+	assert typeof(2 * c).name == 'Counter'
+	assert typeof(c * 2).name == 'Counter'
 	assert 2 * c * c == Counter(2003003)
 	// Without an operator method the literal keeps its plain int type.
 	assert 2 + c == 5
@@ -32,6 +33,7 @@ fn test_float_alias_operator_with_literal_on_either_side() {
 	right := r * 2
 	assert typeof(left).name == 'Ratio'
 	assert typeof(right).name == 'Ratio'
-	assert typeof(2 * r).name == typeof(r * 2).name
+	assert typeof(2 * r).name == 'Ratio'
+	assert typeof(r * 2).name == 'Ratio'
 	assert 2 * r * r == Ratio(2003003.0)
 }

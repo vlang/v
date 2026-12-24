@@ -14,7 +14,7 @@ fn test_function_interpolation() {
 }
 
 struct Info {
-	aa fn () string
+	aa fn () string @[required]
 	bb int
 }
 

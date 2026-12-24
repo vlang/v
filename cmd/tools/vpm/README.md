@@ -109,6 +109,9 @@ Complete project resolution drops lock entries for dependencies no longer reacha
 The lockfile format remains version 1, with an optional package-content SHA256 hash.
 Independent clones exclude VCS metadata and hash relative paths, file bytes and symlink targets.
 Hash mismatches stop locked installation before any installed checkout changes.
+An installed checkout at the locked revision has to match the hash too, including files that Git
+ignores. Otherwise `v install` fails without changing the lockfile, and `v install -f` in the
+project directory replaces the checkout with the locked content.
 
 ## Updating constrained projects
 

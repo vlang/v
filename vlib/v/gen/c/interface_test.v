@@ -1100,7 +1100,6 @@ fn test_string_literal_macros_preserve_c_names() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
 	header := os.join_path(root, 'binding.h')
-	binary := os.join_path(root, 'main')
 	// The function must not expand the helper, and the header's own `_SL` macro
 	// must still be defined after the literal table: without it the call returns 40.
 	os.write_file(header, 'static inline int _SL(void) { return 40; }\n#define _SL() (_SL() + 2)\n')!
@@ -1129,22 +1128,29 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
-	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc', '-o',
-		binary]
+	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc']
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// Keep the inferred define order to share the module cache.
 			compiler_flags << '-glibc'
 		}
 	}
-	for mode in modes {
-		mut flags := [...compiler_flags, ...mode]
+	mut jobs := []thread os.Result{}
+	mut binaries := []string{}
+	for i, mode in modes {
+		binary := os.join_path(root, 'main_${i}')
+		binaries << binary
+		mut flags := [...compiler_flags, '-o', binary, ...mode]
 		$if linux {
 			if '-nocache' in mode && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
 				flags << ['-d', 'no_segfault_handler']
 			}
 		}
-		compiled := cmdexec.run(@VEXE, [...flags, source])
+		jobs << spawn cmdexec.run(@VEXE, [...flags, source])
+	}
+	builds := jobs.wait()
+	for i, compiled in builds {
+		mode := modes[i]
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		if '-parallel-cc' in mode {
 			// Opaque header ownership requires the single-unit fallback.
@@ -1152,7 +1158,7 @@ fn main() {
 			assert !compiled.output.contains('unit_0.c'), compiled.output
 			assert !compiled.output.contains('unit_1.c'), compiled.output
 		}
-		run := cmdexec.run(binary, [])
+		run := cmdexec.run(binaries[i], [])
 		assert run.exit_code == 0, run.output
 		assert run.output == 'member 8, 11\nbinding: 42\n', run.output
 	}
@@ -1302,15 +1308,16 @@ fn main() {
 }
 ")!
 	c_file := os.join_path(dir, 'windows.c')
-	generated := cmdexec.run(@VEXE, ['-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
+	generation := spawn cmdexec.run(@VEXE, ['-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
 		'-o', c_file, source])
+	binary := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
+	compiled := cmdexec.run(@VEXE, ['-no-retry-compilation', '-nocache', '-gc', 'none', '-cc',
+		@CCOMPILER, '-o', binary, source])
+	generated := generation.wait()
 	assert generated.exit_code == 0, generated.output
 	c_source := os.read_file(c_file)!
 	assert validate.utf8_string(c_source)
 	assert c_source.contains('\\3777')
-	binary := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
-	compiled := cmdexec.run(@VEXE, ['-no-retry-compilation', '-nocache', '-gc', 'none', '-cc',
-		@CCOMPILER, '-o', binary, source])
 	assert compiled.exit_code == 0, compiled.output
 	ran := cmdexec.run(binary, [])
 	assert ran.exit_code == 0, ran.output

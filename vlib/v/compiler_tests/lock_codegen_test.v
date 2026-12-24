@@ -70,8 +70,7 @@ fn lock_codegen_counter_fn_fragment(c_code string, name string, return_type stri
 	body_start := rest.index(') {') or { return rest }
 	after_body_start := rest[body_start + 3..]
 	mut next_fn := after_body_start.len
-	for marker in ['\nvoid ', '\nint ', '\ni64 ', '\nstring ', '\nArray_', '\n__v_option_',
-		'\n__v_result_'] {
+	for marker in ['\nvoid ', '\nint ', '\ni64 ', '\nstring ', '\nArray_', '\n__Vo_', '\n__Vr_'] {
 		if idx := after_body_start.index(marker) {
 			if idx < next_fn {
 				next_fn = idx
@@ -198,7 +197,7 @@ fn assert_lock_if_tail_value_set_before_unlock(c_code string) {
 }
 
 fn assert_lock_question_defer_runs_before_error_return(c_code string, name string) {
-	fragment := lock_codegen_counter_fn_fragment(c_code, name, '__v_result_i64')
+	fragment := lock_codegen_counter_fn_fragment(c_code, name, '__Vr_i64')
 	assert fragment.len > 0, c_code
 	defer_idx := fragment.index('->val = 2;') or { -1 }
 	assert defer_idx >= 0, fragment
@@ -467,13 +466,13 @@ fn main() {
 	_ := Holder{}
 }
 ')
-	assert c_code.contains('struct __shared____v_option_i64 {'), c_code
-	assert c_code.contains('\t__v_option_i64 val;'), c_code
-	assert c_code.contains('struct __shared____v_option_string {'), c_code
-	assert c_code.contains('\t__v_option_string val;'), c_code
-	assert c_code.contains('\t__shared____v_option_i64* a;'), c_code
-	assert c_code.contains('\t__shared____v_option_string* b;'), c_code
-	assert !c_code.contains('struct __shared____v_option_i64 {\n\tsync__RwMutex mtx;\n\t__v_option_string val;'), c_code
+	assert c_code.contains('struct __shared____Vo_i64 {'), c_code
+	assert c_code.contains('\t__Vo_i64 val;'), c_code
+	assert c_code.contains('struct __shared____Vo_string {'), c_code
+	assert c_code.contains('\t__Vo_string val;'), c_code
+	assert c_code.contains('\t__shared____Vo_i64* a;'), c_code
+	assert c_code.contains('\t__shared____Vo_string* b;'), c_code
+	assert !c_code.contains('struct __shared____Vo_i64 {\n\tsync__RwMutex mtx;\n\t__Vo_string val;'), c_code
 }
 
 fn test_shared_wrapper_uses_gc_aware_allocator() {

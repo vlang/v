@@ -150,7 +150,7 @@ fn (mut g FlatGen) gen_struct_field_expr(value_id flat.NodeId, expected types.Ty
 	if g.gen_pointer_value_struct_field(value_id, expected) {
 		return
 	}
-	// A `mut opt ?T` parameter is stored as `__v_option_T*` in C. Struct fields
+	// A `mut opt ?T` parameter is stored as `__Vo_T*` in C. Struct fields
 	// hold the option value itself, so read through that ABI pointer before the
 	// generic optional conversion path treats it as an already-materialized
 	// option.
@@ -5877,11 +5877,18 @@ fn (g &FlatGen) struct_decl_alignment_for_init_names(type_name_id u32, fallback_
 	return none
 }
 
-fn struct_decl_alignment_attr(align StructDeclAlignment) string {
-	if align.value.len == 0 {
-		return '__attribute__((aligned))'
+fn (g &FlatGen) struct_decl_alignment_attr(align StructDeclAlignment) string {
+	// glibc can define __attribute__(x) to nothing under TinyCC. Its alternate
+	// spelling survives that macro even when headers precede the declaration.
+	attr := if g.tcc_program_unit || g.ccompiler == 'tinyc' || g.ccompiler.to_lower().contains('tcc') {
+		'__attribute'
+	} else {
+		'__attribute__'
 	}
-	return '__attribute__((aligned(${align.value})))'
+	if align.value.len == 0 {
+		return '${attr}((aligned))'
+	}
+	return '${attr}((aligned(${align.value})))'
 }
 
 // struct_decl_alignment_declspec is MSVC's spelling of a struct alignment. A bare
@@ -7780,7 +7787,7 @@ fn (mut g FlatGen) struct_decls() {
 			}
 			// An interface struct embeds its declared data fields by value, so the
 			// field types must be fully defined first (same constraint as structs).
-			// Option/result fields embed their payload by value in the __v_option_T
+			// Option/result fields embed their payload by value in the __Vo_T
 			// typedef, so the dependency is the payload type, not the wrapper.
 			for field in g.tc.interface_field_list(name_id) {
 				if interface_field_type_contains_self_by_value(field.typ, name_id) {
@@ -8367,7 +8374,7 @@ fn (mut g FlatGen) emit_struct(name string) {
 			}
 		}
 		if has_align && g.ccompiler != 'msvc' {
-			g.writeln('} ${struct_decl_alignment_attr(align)};')
+			g.writeln('} ${g.struct_decl_alignment_attr(align)};')
 		} else {
 			g.writeln('};')
 		}

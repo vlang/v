@@ -1436,6 +1436,14 @@ fn sql_string_literal(sql_dialect SQLDialect, value string) !string {
 	return "'" + value.replace("'", "''") + "'"
 }
 
+// sql_comment_literal renders a table or column comment as a quoted SQL string literal.
+// Doubling single quotes works in every dialect and in every MySQL sql_mode, while a
+// backslash does not escape a quote in standard SQL. Backslashes are passed through.
+fn sql_comment_literal(comment string) string {
+	return "'" + comment.replace("'", "''") + "'"
+}
+
+// orm_table_gen generates the SQL that creates `table` for the given dialect.
 pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults bool, def_unique_len int, fields []TableField, sql_from_v fn (int) !string,
 	alternative bool) !string {
 	// vsql has no `IF NOT EXISTS`: its driver looks the table up before creating it.
@@ -1467,7 +1475,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 		match attr.name {
 			'comment' {
 				if attr.arg != '' && attr.kind == .string {
-					table_comment = attr.arg.replace('"', '\\"')
+					table_comment = attr.arg
 				}
 			}
 			'index' {
@@ -1594,7 +1602,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 				}
 				'comment' {
 					if attr.arg != '' && attr.kind == .string {
-						field_comment = attr.arg.replace("'", "\\'")
+						field_comment = attr.arg
 						field_comments[field_name] = field_comment
 					}
 				}
@@ -1625,7 +1633,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 			}
 		}
 		if sql_dialect == .mysql && field_comment != '' {
-			stmt += " COMMENT '${field_comment}'"
+			stmt += ' COMMENT ${sql_comment_literal(field_comment)}'
 		}
 		if !nullable {
 			stmt += ' NOT NULL'
@@ -1684,17 +1692,17 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 	}
 	str += ')'
 	if sql_dialect == .mysql && table_comment != '' {
-		str += " COMMENT = '${table_comment}'"
+		str += ' COMMENT = ${sql_comment_literal(table_comment)}'
 	}
 	str += ';'
 
 	if sql_dialect in [.pg, .h2] {
 		quote := '"'
 		if table_comment != '' {
-			str += "\nCOMMENT ON TABLE ${quote}${table.name}${quote} IS '${table_comment}';"
+			str += '\nCOMMENT ON TABLE ${quote}${table.name}${quote} IS ${sql_comment_literal(table_comment)};'
 		}
 		for f, c in field_comments {
-			str += "\nCOMMENT ON COLUMN ${quote}${table.name}${quote}.${quote}${f}${quote} IS '${c}';"
+			str += '\nCOMMENT ON COLUMN ${quote}${table.name}${quote}.${quote}${f}${quote} IS ${sql_comment_literal(c)};'
 		}
 	}
 	if sql_dialect in [.pg, .sqlite, .h2] && index_fields.len > 0 {

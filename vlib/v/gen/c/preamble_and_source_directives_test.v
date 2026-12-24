@@ -1901,14 +1901,21 @@ fn test_darwin_task_api_runs_with_headerless_and_explicit_sdk_bindings() ! {
 	root := os.join_path(os.vtmp_dir(), 'v_mach_task_api_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
 	program := '@[typedef]\nstruct C.task_t {}\nstruct C.task_basic_info { resident_size u64 }\nfn C.mach_task_self() C.task_t\nfn C.task_info(C.task_t, i32, &int, &u32) i32\nfn main() {\n mut info := C.task_basic_info{}\n mut count := u32(C.MACH_TASK_BASIC_INFO_COUNT)\n status := C.task_info(C.mach_task_self(), C.TASK_BASIC_INFO, unsafe { &int(&info) }, &count)\n assert status == C.KERN_SUCCESS\n assert info.resident_size > 0\n println("\${sizeof(C.task_basic_info)}:\${__offsetof(C.task_basic_info, resident_size)}:\${u32(C.MACH_TASK_BASIC_INFO_COUNT)}:\${i32(C.TASK_BASIC_INFO)}")\n}\n'
-	mut layouts := []string{}
+	mut sources := []string{}
 	for explicit_header in [false, true] {
 		prefix := if explicit_header { '#include <mach/mach.h>\n' } else { '' }
+		source := os.join_path(root, 'main_${explicit_header}.c.v')
 		os.write_file(source, prefix + program)!
-		ran := run_source_directive_probe(['-cc', cc, '-cstrict', '-gc', 'none', '-nocache',
+		sources << source
+	}
+	mut runs := []thread os.Result{}
+	for source in sources {
+		runs << spawn run_source_directive_probe(['-cc', cc, '-cstrict', '-gc', 'none', '-nocache',
 			'-no-retry-compilation', 'run', source])
+	}
+	mut layouts := []string{}
+	for ran in runs.wait() {
 		assert ran.exit_code == 0, ran.output
 		layouts << ran.output.trim_space()
 	}
@@ -1944,12 +1951,14 @@ fn test_target_libc_headers_own_generated_errno_declarations() ! {
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'main.v')
-	output := os.join_path(dir, 'main.c')
 	os.write_file(source, 'fn main() { println(1) }\n')!
 	// Pin a supported Linux bare runtime. Writing `.c` output only generates C;
 	// no Linux toolchain is needed, even when the host is Windows or macOS.
 	for freestanding in [false, true] {
-		for target_headers in [false, true] {
+		variants := [false, true]
+		mut builds := []thread os.Result{}
+		for target_headers in variants {
+			output := os.join_path(dir, 'main_${freestanding}_${target_headers}.c')
 			mut args := ['-no-retry-compilation', '-gc', 'none', '-nocache', '-os', 'linux', '-arch',
 				'amd64']
 			if freestanding {
@@ -1959,7 +1968,11 @@ fn test_target_libc_headers_own_generated_errno_declarations() ! {
 				args << '-target-libc-headers'
 			}
 			args << ['-o', output, source]
-			result := run_source_directive_probe(args)
+			builds << spawn run_source_directive_probe(args)
+		}
+		for i, result in builds.wait() {
+			target_headers := variants[i]
+			output := os.join_path(dir, 'main_${freestanding}_${target_headers}.c')
 			assert result.exit_code == 0, result.output
 			generated := os.read_file(output)!
 			// Bare native facade headers also select SDK declaration ownership.

@@ -712,7 +712,7 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 		// which the zeroed array element already provides. Never expand it into a
 		// runtime default of its base struct: cross-module `normalize_type_alias`
 		// can strip the `?`/`!`, which would otherwise emit the base struct's
-		// fields into the optional wrapper (`(__v_option_T){<T fields>}`).
+		// fields into the optional wrapper (`(__Vo_T){<T fields>}`).
 		raw_field_type := if field.raw_typ != 0 { field.raw_typ } else { field.typ }
 		field_is_optional := field_type_shape.has(.optional)
 			|| has_shape(raw_field_type, .optional)
@@ -1912,7 +1912,10 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 			return cloned
 		}
 	}
-	return t.make_compiler_default_borrowed_clone_value(value_id, typ_id, true)
+	// The type's own `clone()` can't copy its receiver by calling itself.
+	in_own_clone := t.cur_fn_name.ends_with('.clone')
+		&& t.tc.ownership_copies_own_clone_receiver_fields(t.cur_fn_decl_idx, source_id, t.tc.parse_type(typ_id))
+	return t.make_compiler_default_borrowed_clone_value(value_id, typ_id, !in_own_clone)
 }
 
 // A fixed-array slice already receives an independent clone at this boundary.

@@ -1,5 +1,17 @@
+import arrays.parallel
 import os
 import x
+
+const compound_modes = [['-no-parallel'], []string{}]
+
+fn run_compound_modes(source string, flags []string) []os.Result {
+	return parallel.amap(compound_modes, fn [source, flags] (mode []string) os.Result {
+		name := if mode.len == 0 { 'parallel' } else { 'serial' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', ...flags, ...mode, '-o', output, 'run', source])
+	}, workers: 2)
+}
 
 const autofree_struct_compound_assign_source = r"fn C.big_heap_start()
 fn C.big_heap_stop()
@@ -164,10 +176,8 @@ fn test_autofree_releases_replaced_struct_compound_assignment_storage() {
 	compiler_flags := if compiler == '' { []string{} } else { ['-cc', compiler] }
 	cflags := os.getenv('VTEST_CFLAGS')
 	cflags_args := if cflags == '' { []string{} } else { ['-cflags', cflags] }
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'track_heap', ...compiler_flags, ...cflags_args, ...mode, 'run',
-			source])
+	for i, out in run_compound_modes(source, ['-d', 'track_heap', ...compiler_flags, ...cflags_args]) {
+		mode := compound_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }
@@ -269,9 +279,8 @@ fn test_autofree_replaces_string_compound_assignment_owners() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_string_compound_assign_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_compound_modes(source, ['-d', 'trace_free']) {
+		mode := compound_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'temporary':         3
