@@ -621,6 +621,31 @@ fn (mut g FlatGen) gen_loop_control_copybacks(label string) {
 	}
 }
 
+// gen_loop_early_exit_cleanups releases the temporaries of the loops that a
+// labelled break or continue leaves. It runs after the defers and drops of the
+// exit, which can still read a loop value that refers to a temporary. A continue
+// keeps the target loop alive for its next iteration, and an unlabelled break
+// reaches the statement after the loop, so both keep the target loop's own
+// temporaries. A labelled break jumps past that statement, so it releases them too.
+fn (mut g FlatGen) gen_loop_early_exit_cleanups(label string, is_break bool) {
+	target_depth := g.branch_target_loop_depth(label)
+	for i := g.loop_early_exit_cleanups.len - 1; i >= 0; i-- {
+		cleanup := g.loop_early_exit_cleanups[i]
+		if cleanup.loop_depth > target_depth
+			|| (is_break && label.len > 0 && cleanup.loop_depth == target_depth) {
+			g.writeln(cleanup.stmt)
+		}
+	}
+}
+
+// gen_all_loop_early_exit_cleanups releases every loop temporary still live in
+// the function, for a return or an error propagation.
+fn (mut g FlatGen) gen_all_loop_early_exit_cleanups() {
+	for i := g.loop_early_exit_cleanups.len - 1; i >= 0; i-- {
+		g.writeln(g.loop_early_exit_cleanups[i].stmt)
+	}
+}
+
 fn (mut g FlatGen) gen_return_loop_control_copybacks() {
 	for i := g.loop_control_copybacks.len - 1; i >= 0; i-- {
 		g.writeln(g.loop_control_copybacks[i].stmt)
@@ -922,6 +947,8 @@ fn (mut g FlatGen) gen_return_cleanup() {
 	g.gen_fn_exit_lock_leaves_and_defers()
 	g.gen_profile_fn_exit()
 	g.gen_current_return_ownership_drops()
+	// Defers and drops can still read a loop value that refers to a loop temporary.
+	g.gen_all_loop_early_exit_cleanups()
 }
 
 // gen_fn_exit_lock_leaves_and_defers emits what leaving the function from inside its
@@ -3507,7 +3534,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			}
 			has_return_cleanup := g.has_pending_defers() || g.active_locks.len > 0
 				|| g.profile_fn_active || g.cur_return_drops.len > 0
-				|| g.loop_control_copybacks.len > 0
+				|| g.loop_control_copybacks.len > 0 || g.loop_early_exit_cleanups.len > 0
 			if node.children_count > 0 && has_return_cleanup {
 				g.gen_return_with_defers(node)
 				g.expected_enum = 0
@@ -3836,6 +3863,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			} else {
 				g.gen_loop_control_cleanup(node.value, defer_end)
 			}
+			g.gen_loop_early_exit_cleanups(node.value, true)
 			if node.value.len > 0 {
 				g.writeln('goto ${g.loop_control_c_label(node.value, false)};')
 			} else {
@@ -3846,6 +3874,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.gen_loop_control_copybacks(node.value)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
 			g.gen_loop_control_cleanup(node.value, defer_end)
+			g.gen_loop_early_exit_cleanups(node.value, false)
 			if node.value.len > 0 {
 				g.writeln('${g.labelled_continue_skip_drops_var(node.value)} = true;')
 				g.writeln('goto ${g.loop_control_c_label(node.value, true)};')

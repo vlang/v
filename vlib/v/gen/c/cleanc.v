@@ -499,6 +499,16 @@ struct LoopControlCopyback {
 	stmt       string
 }
 
+// LoopEarlyExitCleanup is a statement that releases a loop-owned temporary, such as
+// the snapshot of a map that the body deletes from. It runs when control leaves the
+// loop without reaching the code after it: a return, an error propagation, or a
+// labelled break/continue of an outer loop. A plain break or continue of the loop
+// itself keeps it, because the statement after the loop releases it there.
+struct LoopEarlyExitCleanup {
+	loop_depth int
+	stmt       string
+}
+
 struct MapLoopCopybackGuard {
 	map_ref   string
 	key_ref   string
@@ -1348,6 +1358,7 @@ mut:
 	loop_defer_starts               []int
 	loop_label_defer_starts         map[string]int
 	loop_control_copybacks          []LoopControlCopyback
+	loop_early_exit_cleanups        []LoopEarlyExitCleanup
 	map_loop_copyback_guards        []MapLoopCopybackGuard
 	emitted_loop_break_labels       map[string]bool
 	goto_label_c_names              map[string]string
@@ -2286,6 +2297,7 @@ pub fn FlatGen.new() FlatGen {
 		loop_defer_starts:                  []int{}
 		loop_label_defer_starts:            map[string]int{}
 		loop_control_copybacks:             []LoopControlCopyback{}
+		loop_early_exit_cleanups:           []LoopEarlyExitCleanup{}
 		map_loop_copyback_guards:           []MapLoopCopybackGuard{}
 		goto_label_lock_scopes:             map[string][]int{}
 		ownership_seen_return_sources:      map[string]bool{}
@@ -4583,6 +4595,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.loop_defer_starts = []int{}
 	g.loop_label_defer_starts.clear()
 	g.loop_control_copybacks = []LoopControlCopyback{}
+	g.loop_early_exit_cleanups = []LoopEarlyExitCleanup{}
 	g.map_loop_copyback_guards = []MapLoopCopybackGuard{}
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
