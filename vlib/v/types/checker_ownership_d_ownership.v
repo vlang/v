@@ -254,8 +254,16 @@ mut:
 	scope_id     flat.NodeId = flat.NodeId(-1)
 }
 
+// OwnershipLexicalScope identifies one use of a pooled scope.
+struct OwnershipLexicalScope {
+	scope    &Scope = unsafe { nil }
+	lifetime int
+}
+
 struct OwnershipState {
 mut:
+	// defer_lexical_scopes lists the scopes around each registered `defer`, innermost first.
+	defer_lexical_scopes map[int][]OwnershipLexicalScope
 	// Completed before lowering and shared read-only by code generation forks.
 	temporary_summaries       map[int]OwnershipTemporarySummary
 	temporary_generic_results map[u64]bool
@@ -1988,6 +1996,44 @@ fn (mut tc TypeChecker) ownership_register_defer_stmt(id flat.NodeId) {
 		}
 	}
 	st.scope_frames[scope_idx].defer_stmts << id
+	mut lexical_scopes := []OwnershipLexicalScope{}
+	mut scope := tc.cur_scope
+	for scope != unsafe { nil } {
+		lexical_scopes << OwnershipLexicalScope{
+			scope:    scope
+			lifetime: scope.lifetime
+		}
+		scope = scope.parent
+	}
+	st.defer_lexical_scopes[int(id)] = lexical_scopes
+}
+
+// ownership_check_defer_body_at_exit checks a deferred body again at an exit. A name in it
+// means the binding that is visible where the `defer` is written, not the `err` of an `or`
+// block or another local around the exit. A `defer(fn)` can outlive its block, so the check
+// uses the innermost scope around the `defer` that is still open.
+fn (mut tc TypeChecker) ownership_check_defer_body_at_exit(id flat.NodeId, node flat.Node) {
+	exit_scope := tc.cur_scope
+	st := tc.ownership_state()
+	if lexical_scopes := st.defer_lexical_scopes[int(id)] {
+		tc.cur_scope = ownership_open_lexical_scope(lexical_scopes, exit_scope)
+	}
+	tc.check_defer_body_at_lexical_unsafe_context(id, node)
+	tc.cur_scope = exit_scope
+}
+
+fn ownership_open_lexical_scope(lexical_scopes []OwnershipLexicalScope, exit_scope &Scope) &Scope {
+	for lexical in lexical_scopes {
+		// Only the local pointer is reassigned; the scopes remain read-only.
+		mut scope := unsafe { &Scope(exit_scope) }
+		for scope != unsafe { nil } {
+			if voidptr(scope) == voidptr(lexical.scope) && scope.lifetime == lexical.lifetime {
+				return scope
+			}
+			scope = scope.parent
+		}
+	}
+	return unsafe { &Scope(exit_scope) }
 }
 
 fn (mut tc TypeChecker) ownership_run_scope_defers() {
@@ -2010,7 +2056,7 @@ fn (mut tc TypeChecker) ownership_run_scope_defers() {
 			continue
 		}
 		defer_node := tc.a.nodes[int(defer_id)]
-		tc.check_defer_body_at_lexical_unsafe_context(defer_id, defer_node)
+		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
 	}
 }
 
@@ -2045,7 +2091,7 @@ fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []Owne
 			continue
 		}
 		defer_node := tc.a.nodes[int(defer_id)]
-		tc.check_defer_body_at_lexical_unsafe_context(defer_id, defer_node)
+		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
 	}
 	entries := tc.ownership_live_drop_entries()
 	tc.ownership_restore_frame(frame)
