@@ -71,6 +71,11 @@ fn main() {
 }
 ```
 
+`extract_entry_streaming`, which `extract_zip_to_dir` uses, decodes an entry into a private
+temporary directory next to the destination, without holding the decoded entry in memory. The
+destination is replaced only after the size and checksum are verified, so a damaged entry
+leaves an existing file untouched.
+
 Opening an entry by name in read-only mode returns an error when that entry is missing.
 `extract_zip_to_dir` rejects paths outside the destination and paths containing symbolic links.
 Extraction and the `zip_files` and `zip_folder` helpers propagate filesystem errors.

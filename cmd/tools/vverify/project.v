@@ -172,15 +172,19 @@ fn load_verification_project(paths []string) !VerificationProject {
 }
 
 fn check_project_sources(project VerificationProject) ! {
-	compile_project_snapshot(project, '')!
+	compile_project_snapshot(project, '', '')!
 }
 
-fn compile_project_snapshot(project VerificationProject, backend_function string) !string {
+fn compile_project_snapshot(project VerificationProject, backend_function string, build string) !string {
 	// The process id keeps concurrent runs apart even when their time-seeded
 	// UUIDs coincide.
 	directory := os.join_path(os.temp_dir(), 'v_verify_project_${os.getpid()}_${rand.uuid_v4()}')
 	os.mkdir(directory, mode: 0o700)!
 	defer { os.rmdir_all(directory) or {} }
+	mut executable := ''
+	if build != '' {
+		executable = os.join_path(directory, 'verified_output' + $if windows { '.exe' } $else { '' })
+	}
 	dependencies := os.join_path(directory, 'dependencies')
 	os.mkdir(dependencies, mode: 0o700)!
 	mut copied := map[string]string{}
@@ -229,6 +233,9 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 	search_paths << '@vmodules'
 	mut output := ''
 	for module_name in project.root_modules {
+		if build != '' && in_place_roots[module_name] {
+			return error('--build requires a project outside vlib')
+		}
 		if project.module_directories[module_name] == builtin_root(vlib) {
 			// `builtin_type_errors` checked it when the project was loaded.
 			if backend_function != '' {
@@ -241,7 +248,7 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 		} else {
 			root_paths[module_name]
 		}
-		output = compile_snapshot(root, directory, search_paths, copied, backend_function)!
+		output = compile_snapshot(root, directory, search_paths, copied, backend_function, executable)!
 		if backend_function != '' { break }
 	}
 	for input in in_place {
@@ -249,6 +256,10 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 		if current != input.source {
 			return error('`${input.file}` changed during verification')
 		}
+	}
+	if executable != '' {
+		// Publish only after compilation and snapshot checks. link never replaces an existing file.
+		os.link(executable, build)!
 	}
 	return output
 }

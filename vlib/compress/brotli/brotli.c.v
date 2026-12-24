@@ -223,6 +223,7 @@ pub fn compress(data []u8, params CompressParams) ![]u8 {
 }
 
 // decompress decompresses a Brotli stream and returns the decompressed bytes.
+// It is unbounded: use decompress_bounded when decoding untrusted input.
 pub fn decompress(data []u8, _ DecompressParams) ![]u8 {
 	mut buffer := DecompressedBuffer{}
 	mut keep_data := false
@@ -232,6 +233,47 @@ pub fn decompress(data []u8, _ DecompressParams) ![]u8 {
 		}
 	}
 	decompress_with_callback(data, append_decompressed_chunk, voidptr(&buffer))!
+	keep_data = true
+	return buffer.data
+}
+
+struct BoundedDecompressedBuffer {
+mut:
+	data     []u8
+	limit    int
+	exceeded bool
+}
+
+fn append_bounded_decompressed_chunk(chunk []u8, userdata voidptr) int {
+	mut buffer := unsafe { &BoundedDecompressedBuffer(userdata) }
+	if chunk.len > buffer.limit - buffer.data.len {
+		buffer.exceeded = true
+		return 0
+	}
+	buffer.data << chunk
+	return chunk.len
+}
+
+// decompress_bounded decompresses a Brotli stream and returns the decompressed bytes,
+// failing once the output would exceed `limit` bytes. A negative `limit` is an error,
+// and a `limit` of 0 permits only empty output.
+pub fn decompress_bounded(data []u8, limit int) ![]u8 {
+	if limit < 0 {
+		return error('brotli: decompress limit must not be negative')
+	}
+	mut buffer := BoundedDecompressedBuffer{
+		limit: limit
+	}
+	mut keep_data := false
+	defer {
+		if !keep_data {
+			unsafe { buffer.data.free() }
+		}
+	}
+	decompress_with_callback(data, append_bounded_decompressed_chunk, voidptr(&buffer))!
+	if buffer.exceeded {
+		return error('brotli: decompressed output exceeds the limit of ${limit} bytes')
+	}
 	keep_data = true
 	return buffer.data
 }

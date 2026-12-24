@@ -123,6 +123,23 @@ pub fn generate_partial(file string, source string, word_bits int) !Program {
 // Unsupported functions and their callers are skipped. Callers must type-check the same
 // sources, enforce obligation dependencies, and report skipped functions as incomplete coverage.
 pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
+	return generate_selected(sources, word_bits)
+}
+
+// Selection narrows proof generation and optionally compares a scalar implementation
+// against a separate reference function on the same symbolic inputs.
+@[params]
+pub struct Selection {
+pub:
+	only         string
+	equivalent   string
+	with_context bool
+}
+
+// generate_selected verifies one exact root name and its dependencies, or all
+// roots when only is empty. The compiler must still check the complete snapshot.
+pub fn generate_selected(sources []SourceFile, word_bits int, selection Selection) !Program {
+	only := selection.only
 	if word_bits !in [32, 64] {
 		return error('verification requires a 32-bit or 64-bit int target')
 	}
@@ -303,6 +320,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	}
 	mut g := Generator{
 		global_decls: globals
+		with_context: selection.with_context
 		a:            a
 		word_bits:    word_bits
 		node_files:   node_files
@@ -407,6 +425,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		g.constant_scopes[file] = constants[module_name]
 	}
 	g.module_constants = constants.clone()
+	mut roots := map[string]bool{}
 	mut failures := map[string]string{}
 	mut function_modules := map[string]string{}
 	for id in functions {
@@ -418,6 +437,17 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		name := member_names[int(id)] or { qualified_function(module_name, original.value) }
 		a.nodes[int(id)].value = name
 		function_modules[name] = module_name
+		if !dependency_files[file] && (only == '' || only == name || selection.equivalent == name) {
+			roots[name] = true
+		}
+		for attr in attributes[int(id)] {
+			if attribute_name(attr) in proof_attributes {
+				if attr !in proof_attributes {
+					return error('verification attribute `${attr}` takes no arguments')
+				}
+				g.policies[name] << attr
+			}
+		}
 		if original.op == .arrow { public_functions[name] = true }
 		if module_name in unsupported_modules {
 			failures[name] = unsupported_modules[module_name]
@@ -443,7 +473,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		mut unsupported_attribute := ''
 		for attr in attributes[int(id)] {
-			if !is_neutral_function_attribute(attr) {
+			if attr !in proof_attributes && !is_neutral_function_attribute(attr) {
 				unsupported_attribute = attr
 				break
 			}
@@ -489,11 +519,21 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for name in g.functions.keys() {
 		g.resolve_calls(name) or { failures[name] = err.msg() }
 	}
+	if selection.equivalent != '' {
+		if selection.equivalent !in roots {
+			return error('unknown reference function `${selection.equivalent}`')
+		}
+		g.prepare_reference(only, selection.equivalent)!
+	}
+	if only != '' {
+		if only !in roots { return error('no selected function named `${only}`') }
+		skipped = skipped.filter(it.function_name == only)
+	}
 	// A skipped body cannot establish a contract. Walk only the dependency closure
 	// of selected functions, and discard every partially emitted obligation.
 	mut colors := map[string]int{}
 	for name in g.functions.keys() {
-		if name !in failures && !dependency_files[g.functions[name].file] {
+		if name !in failures && name in roots {
 			g.order_supported_function(name, mut colors, mut failures)
 		}
 	}
@@ -503,13 +543,14 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut reachable := map[string]bool{}
 	for name in g.order.reverse() {
 		function := g.functions[name]
-		if dependency_files[function.file] && name !in reachable { continue }
+		if name !in roots && name !in reachable { continue }
 		reachable[name] = true
 		for callee in function.calls { reachable[callee] = true }
 	}
 	g.order = g.order.filter(it in reachable)
 	g.collect_generic_types()
 	g.collect_early_functions()
+	mut checked_names := []string{}
 	mut checked := 0
 	mut selected_checked := 0
 	for name in g.order {
@@ -535,13 +576,14 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		g.source = source_texts[function.file]
 		g.constants = constants[function_modules[name]]
 		start := g.obligations.len
-		g.function(function) or {
+		g.verify_policy_and_body(function) or {
 			g.obligations = g.obligations[..start].clone()
 			failures[name] = err.msg()
 			continue
 		}
+		checked_names << name
 		checked++
-		if !dependency_files[function.file] {
+		if name in roots {
 			selected_checked++
 			covered[function_modules[name]] = true
 		}
@@ -552,12 +594,13 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		// skips its caller instead.
 		if node.value !in failures || node.kind == .c_fn_decl { continue }
 		file := function_files[int(id)]
-		if dependency_files[file] { continue }
+		if node.value !in roots && (only == '' || node.value !in reachable) { continue }
 		line, column := source_position(source_texts[file], node.pos.offset)
 		skipped << SkippedFunction{node.value, file, line, column, failures[node.value]}
 	}
-	mut required := false
+	mut required := selection.equivalent != ''
 	for omission in skipped {
+		if g.policies[omission.function_name].len > 0 { required = true }
 		module_name := modules[omission.file]
 		level := levels[module_name] or { continue }
 		if !covered[module_name] || level in ['silver', 'gold', 'platinum']
@@ -566,7 +609,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			break
 		}
 	}
-	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required }
+	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required, checked_names: checked_names, abstract_callers: checked_names.filter(g.calls_unseen[it]) }
 }
 
 // is_source_override_group mirrors the compiler's acceptance of one declaration
@@ -1051,6 +1094,7 @@ fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 		line:          line
 		column:        column
 		description:   'preconditions are satisfiable'
+		condition:     path
 		smtlib:        '(set-logic ${logic})\n' + g.definitions.join('\n') + '\n(assert ${path})\n(check-sat)\n'
 		inputs:        g.inputs.clone()
 	}
