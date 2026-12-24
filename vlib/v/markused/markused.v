@@ -45,15 +45,15 @@ const lowered_runtime_seeds = ['new_array_from_c_array_aligned', 'new_array_from
 	'charptr.vstring_with_len', 'byteptr.vstring', 'byteptr.vstring_with_len', 'byteptr.vbytes',
 	'voidptr.vbytes', '[]rune.string', 'map.set', 'map.exists', 'map.get', 'map.get_check',
 	'map.get_and_set', 'map.delete', 'map.clone', 'map.clear', 'map.keys', 'map.values', 'map.reserve',
-	'map_map_eq', 'memdup', 'memdup_align', 'strings.Builder.write_ptr', 'strings.Builder.write_runes',
-	'strings.Builder.free', 'strconv.format_int', 'strconv.format_uint', 'strconv.Dec32.get_string_32',
-	'strconv.Dec64.get_string_64', 'bool.str', 'int.str', 'u64.str', 'rune.str', 'string.+', 'ptr_str',
-	'os.join_path_single', 'panic', 'u8.is_letter', 'u8.is_capital', 'string.is_capital',
-	'string.to_lower_ascii', 'rune.to_lower', 'Array_u8__bytestr', 'Array_u8__hex', 'data_to_hex_string',
-	'map_hash_string', 'map_hash_int_1', 'map_hash_int_2', 'map_hash_int_16', 'map_eq_string',
-	'map_eq_int_1', 'map_eq_int_2', 'map_eq_int_16', 'map_clone_string', 'map_clone_int_1',
-	'map_clone_int_2', 'map_clone_int_16', 'map_free_string', '[]string.join', 'Array_string__join',
-	'embed_file.Decoder.decompress', 'embed_file.join_chunks', 'exit', 'v_exit']
+	'map_map_eq', 'memdup', 'memdup_align', 'memdup_noscan', 'strings.Builder.write_ptr',
+	'strings.Builder.write_runes', 'strings.Builder.free', 'strconv.format_int', 'strconv.format_uint',
+	'strconv.Dec32.get_string_32', 'strconv.Dec64.get_string_64', 'bool.str', 'int.str', 'u64.str',
+	'rune.str', 'string.+', 'ptr_str', 'os.join_path_single', 'panic', 'u8.is_letter', 'u8.is_capital',
+	'string.is_capital', 'string.to_lower_ascii', 'rune.to_lower', 'Array_u8__bytestr', 'Array_u8__hex',
+	'data_to_hex_string', 'map_hash_string', 'map_hash_int_1', 'map_hash_int_2', 'map_hash_int_16',
+	'map_eq_string', 'map_eq_int_1', 'map_eq_int_2', 'map_eq_int_16', 'map_clone_string',
+	'map_clone_int_1', 'map_clone_int_2', 'map_clone_int_16', 'map_free_string', '[]string.join',
+	'Array_string__join', 'embed_file.Decoder.decompress', 'embed_file.join_chunks', 'exit', 'v_exit']
 
 // float_runtime_seeds format the floats of a program that can have them.
 const float_runtime_seeds = ['f32.str', 'f64.str', 'strconv__f32_to_str_l', 'strconv__f64_to_str_l',
