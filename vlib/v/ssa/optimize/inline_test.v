@@ -116,3 +116,34 @@ fn test_inline_keeps_successive_calls_before_original_successor() {
 		assert jump.operands == [ssa.ValueID(blocks[i + 1])]
 	}
 }
+
+fn test_inlining_a_continuation_replaces_arguments_in_an_already_inlined_successor() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	inc := m.new_function('inc', word)
+	x := m.add_value(.argument, word, 'x', 0)
+	m.func_add_param(inc, x)
+	body := m.add_block(inc, 'entry')
+	one := m.get_or_add_const(word, '1')
+	add := m.add_instr(.add, body, word, [x, one])
+	m.add_instr(.ret, body, 0, [add])
+	caller := m.new_function('caller', word)
+	entry := m.add_block(caller, 'entry')
+	next := m.add_block(caller, 'next')
+	ref := m.add_value(.func_ref, word, 'inc', inc)
+	first := m.add_instr(.call, entry, word, [ref, one])
+	second := m.add_instr(.call, entry, word, [ref, first])
+	m.add_instr(.jmp, entry, 0, [ssa.ValueID(next)])
+	third := m.add_instr(.call, next, word, [ref, second])
+	ret := m.add_instr(.ret, next, 0, [third])
+	// Inlining first queues the rest of entry behind next. The copy of
+	// inc in next must be updated when second is eventually inlined.
+	inline_functions(mut m)
+	mut result := m.instrs[m.values[ret].index].operands[0]
+	for _ in 0 .. 3 {
+		op := m.instrs[m.values[result].index]
+		assert op.op == .add
+		result = op.operands[0]
+	}
+	assert result == one
+}

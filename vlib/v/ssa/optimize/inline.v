@@ -340,10 +340,17 @@ fn inline_call(mut m ssa.Module, caller int, blk_id int, at int, callee int) ?in
 			instr := m.instrs[m.values[originals[bi][vi]].index]
 			mut fresh := m.instrs[m.values[new_id].index]
 			for oi, operand in instr.operands {
-				fresh.operands[oi] = if instr.is_value_operand(oi) {
-					value_map[int(operand)] or { operand }
-				} else {
-					ssa.ValueID(block_map[int(operand)] or { int(operand) })
+				if !instr.is_value_operand(oi) {
+					fresh.operands[oi] = ssa.ValueID(block_map[int(operand)] or { int(operand) })
+					continue
+				}
+				mapped := value_map[int(operand)] or { operand }
+				fresh.operands[oi] = mapped
+				// A caller argument can be the result of a call in a queued
+				// continuation. Its replacement must see this new use before
+				// the pass rebuilds all use lists. Returns become jumps below.
+				if instr.op != .ret && m.values[operand].kind == .argument {
+					m.add_value_user(mapped, new_id)
 				}
 			}
 			if instr.op == .ret {
