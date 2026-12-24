@@ -21050,8 +21050,7 @@ fn (mut tc TypeChecker) ownership_interface_method_returns_owned(fn_name string)
 		return false
 	}
 	iface_id := flat.source_type_id(fn_name.all_before_last('.'))
-	if iface_id !in tc.interface_names
-		|| iface_id in [ownership_source_ierror, ownership_source_builtin_ierror] {
+	if iface_id !in tc.interface_names {
 		return false
 	}
 	impls := tc.interface_impl_names(iface_id)
@@ -21063,22 +21062,39 @@ fn (mut tc TypeChecker) ownership_interface_method_returns_owned(fn_name string)
 	// implementation can be scanned after the caller.
 	mut names := []string{cap: impls.len}
 	for impl in impls {
-		impl_name := flat.source_type_name(impl)
-		name := if '${impl_name}.${method}' in tc.ownership_return_item_by_name {
-			'${impl_name}.${method}'
-		} else {
-			'${impl_name.all_after('main.')}.${method}'
+		name := tc.ownership_implementation_method_name(flat.source_type_name(impl), method, 0) or {
+			return false
 		}
 		tc.ownership_record_return_dependency(name)
 		names << name
 	}
 	st := tc.ownership_state()
 	for name in names {
-		if name !in st.ownership_fns {
+		// A method that returns only literals and new strings has nothing of its receiver.
+		if name !in st.ownership_fns && !st.fresh_string_returns[name] {
 			return false
 		}
 	}
 	return true
+}
+
+// ownership_implementation_method_name is the name of the function that `method` of the type
+// `type_name` calls. The type can have the method from an embedded struct, such as `Error`.
+fn (tc &TypeChecker) ownership_implementation_method_name(type_name string, method string, depth int) ?string {
+	short_name := type_name.all_after('main.')
+	for name in ['${type_name}.${method}', '${short_name}.${method}'] {
+		if name in tc.fn_type_files { return name }
+	}
+	if depth > 8 { return none }
+	for field in tc.struct_fields_for_type(flat.source_type_id(type_name)) {
+		if field.is_embed {
+			embedded := unalias_type(unwrap_pointer(field.typ)).name()
+			if name := tc.ownership_implementation_method_name(embedded, method, depth + 1) {
+				return name
+			}
+		}
+	}
+	return none
 }
 
 fn (mut tc TypeChecker) ownership_mark_from_array_element_method(lhs_name string, node flat.Node, pos flat.NodeId) bool {
