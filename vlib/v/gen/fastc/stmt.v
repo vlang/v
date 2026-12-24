@@ -226,6 +226,13 @@ fn (g &Parser) defer_loop_jump_stays_inside() bool {
 }
 
 fn (mut g Parser) parse_statement() !bool {
+	if g.tok == .name && g.lit == 'errdefer' {
+		// Peek without consuming so an identifier named `errdefer` stays valid.
+		mut peek_scanner := g.s
+		if peek_scanner.scan() in [.lcbr, .lpar] {
+			return g.unsupported('`errdefer`; use the C backend')
+		}
+	}
 	if g.skip_disabled_function_statement()! {
 		return false
 	}
