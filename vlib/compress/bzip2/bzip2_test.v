@@ -161,6 +161,39 @@ fn test_decompress_checks_the_crc_of_a_later_stream() {
 	assert false
 }
 
+fn test_decompress_max_output_size() {
+	src := []u8{len: 2 << 20}
+	compressed := compress(src)!
+	over_limit := decompress(compressed, max_output_size: 1 << 20) or {
+		assert err.msg().contains('max_output_size')
+		[]u8{}
+	}
+	assert over_limit.len == 0
+	at_limit := decompress(compressed, max_output_size: 2 << 20)!
+	assert at_limit == src
+	unlimited := decompress(compressed)!
+	assert unlimited == src
+	// The cap is cumulative across concatenated streams.
+	mut joined := compressed.clone()
+	joined << compressed
+	joined_over_limit := decompress(joined, max_output_size: 2 << 20) or {
+		assert err.msg().contains('max_output_size')
+		[]u8{}
+	}
+	assert joined_over_limit.len == 0
+	joined_at_limit := decompress(joined, max_output_size: 4 << 20)!
+	assert joined_at_limit.len == 2 * src.len
+	// The test owns every returned buffer.
+	unsafe {
+		compressed.free()
+		joined.free()
+		at_limit.free()
+		unlimited.free()
+		joined_at_limit.free()
+		src.free()
+	}
+}
+
 fn test_selector_count_limit_boundaries() {
 	below_limit := selector_count_from_symbol_count(900050) or { panic(err) }
 	at_limit := selector_count_from_symbol_count(900100) or { panic(err) }

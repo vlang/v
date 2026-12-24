@@ -88,3 +88,30 @@ fn test_arm64_inlines_a_function_with_a_switch() {
 	assert switch_count('arm64') == 0
 	assert switch_count('amd64') == 1
 }
+
+fn test_inline_keeps_successive_calls_before_original_successor() {
+	mut m := ssa.Module.new()
+	callee := m.new_function('main.helper', 0)
+	first := m.add_block(callee, 'entry')
+	last := m.add_block(callee, 'exit')
+	m.add_instr(.jmp, first, 0, [ssa.ValueID(last)])
+	m.add_instr(.ret, last, 0, [])
+	caller := m.new_function('main.caller', 0)
+	entry := m.add_block(caller, 'entry')
+	exit := m.add_block(caller, 'exit')
+	ref := m.add_value(.func_ref, 0, 'main.helper', callee)
+	m.add_instr(.call, entry, 0, [ref])
+	m.add_instr(.call, entry, 0, [ref])
+	m.add_instr(.jmp, entry, 0, [ssa.ValueID(exit)])
+	m.add_instr(.ret, exit, 0, [])
+	inline_functions(mut m)
+	blocks := m.funcs[caller].blocks
+	assert blocks.len == 8
+	assert blocks.first() == entry
+	assert blocks.last() == exit
+	for i in 0 .. blocks.len - 1 {
+		jump := m.instrs[m.values[m.blocks[blocks[i]].instrs.last()].index]
+		assert jump.op == .jmp
+		assert jump.operands == [ssa.ValueID(blocks[i + 1])]
+	}
+}

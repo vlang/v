@@ -2019,10 +2019,8 @@ User-defined struct methods named `map` keep their declared return type, includi
 Additionally, `.any()` and `.all()` can be used to conveniently test
 for elements that satisfy a condition.
 
-Predicate evaluation can depend on the backend. The default C backend evaluates
-each element's predicate. With `-b fastc`, `.any()` stops at the first match and
-`.all()` stops at the first rejection. Use predicates without side effects for
-consistent behavior across backends.
+The default C and FastC backends evaluate the predicate for every element, even
+when an earlier element has already determined the result of `.any()` or `.all()`.
 
 ```v
 nums := [1, 2, 3]
@@ -7842,9 +7840,10 @@ so this is opt-in because queue contention can cost more than it saves on small 
 GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
 `-d vgc_mark_stats` makes the default marker update the mark-phase counters returned by
 `vgc_mark_stats()`; without it (and without `-d vgc_greentea`) they stay zero, so the default
-collector does not pay for them. Pointer-free backing
-storage, such as arrays and maps whose elements contain no pointers, is allocated in noscan
-spans, so the marker does not trace it. VGC remains opt-in; Boehm stays the default.
+collector does not pay for them.
+`-d vgc_phase_stats` makes every collection print the time of its phases to stderr, in nanoseconds.
+Pointer-free backing storage, such as arrays and maps whose elements contain no pointers, is
+allocated in noscan spans, so the marker does not trace it. VGC remains opt-in; Boehm stays the default.
 
 The second way is autofree, enabled with `-autofree`. For values whose lifetime the compiler
 can prove, it inserts the necessary `free()` calls at compile time; the exact share of
@@ -8434,7 +8433,12 @@ db.tables()!         // list all user table names
 db.columns('users')! // column names for a table
 db.schema('users')!  // CREATE statement(s)
 db.db_size()!        // file size in bytes
+db.to_bytes()!       // serialize the main database to a byte image
 ```
+
+A database can also be reopened from such a byte image with
+`sqlite.connect_from_bytes(bytes)`, which returns a writable in-memory
+database owning a copy of the image; no database file is needed.
 
 ### Using the `sqlite` VPM package
 V also maintains the [`sqlite`](https://vpm.vlang.io/packages/sqlite) VPM package.
@@ -9318,6 +9322,7 @@ For each dependency, the lockfile records:
   commit time and the short SHA, like `v0.0.0-20240102150405-0123456789ab`
 - `revision`: the full SHA of the installed commit
 - `url`: the source the package was cloned from
+- `hash`: the SHA256 of the content of the package, without VCS metadata
 
 Without a lock entry, `v install` updates an already installed dependency to its
 latest revision. With one, it installs the locked revision instead, and puts an
@@ -9326,6 +9331,10 @@ revision first when needed. A dependency whose string in `v.mod`, or whose
 source, no longer matches its entry is resolved anew, and its entry is replaced.
 `v install --locked` fails instead of resolving anything anew, e.g. to check in
 CI that the lockfile is complete and up to date.
+
+`v install` also fails when the files of an installed dependency do not match the
+recorded `hash`, even if its checkout is at the locked revision. Run `v install -f`
+in the project directory to replace it with the locked content.
 
 To move a locked dependency forward, run `v update [package]` or `v upgrade`
 inside the project: the installed checkout moves to the latest revision of the
@@ -11740,20 +11749,39 @@ panics instead of reading or writing adjacent memory. The mode is off by
 default, changes no semantics of valid accesses, and is meant for tests, fuzzing
 and hardening builds. It composes with `-gc none` and with sanitizer flags
 (`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
-affect `C.` calls, which stay outside V's bounds information.
+affect `C.` calls, except for the native backend checks described below.
 
 With the C backend and `-gc none`, the mode also checks manual memory
 management: V allocations are tracked, so double frees, invalid frees and
 use-after-free accesses panic instead of corrupting memory, and indexing also
 validates the final address against the tracked allocation, so a corrupted or
 torn array or string header cannot turn the length check into an out-of-bounds
-access. The native backends (`-b amd64`, `-b arm64`) currently keep the index
-bounds checks only and print a warning about the checks that are not enforced
-there yet.
+access. The native backends (`-b amd64`, `-b arm64`) also use the checked
+allocator, and validate pointer indexing and dereferences (`p[i]`, `*p`)
+against it, so an out-of-bounds or use-after-free pointer access panics instead
+of touching adjacent or stale memory. Native builds with a garbage collector,
+`-prealloc` or `-freestanding` keep the index bounds checks only.
 
-Pointer field accesses (`p.field`) are validated against the tracked allocation
-too, so reading or writing a field after `free` panics instead of touching stale
-memory.
+Explicit `C.malloc` and `C.free` calls keep using the C heap and are not
+tracked. Free such memory with `C.free`: passing it to V's `free` panics, unless
+the program is built with `-d checked_unsafe_allow_foreign_free`.
+
+The C backend validates pointer field accesses (`p.field`) against the tracked
+allocation too, so reading or writing a field after `free` panics instead of
+touching stale memory. The native backends do not check them yet.
+
+The native backends also check the buffer arguments of well-known C calls:
+`memcpy`, `memmove`, `memset`, `memcmp`, `strncpy`, `snprintf`, `vsnprintf`,
+`read`, `pread`, `write`, `pwrite`, `recv`, `recvfrom`, `send`, `sendto`,
+`fread`, `fwrite`, `fgets`, `getcwd` and `readlink`.
+
+Indirect calls panic on the native backends when the target cannot be a function:
+a null or very low address, a V allocation, a V global, or an address inside the
+body of a V function. Every other target is accepted, including closures, C
+functions and functions found at run time with `dl.sym`.
+
+The checks are best effort: C libraries stay unchecked and a pointer read back
+from memory has lost its origin.
 
 > [!NOTE]
 > This is work in progress.
@@ -12504,6 +12532,11 @@ println(f()) // prints 45
 
 Cross compilation is supported for Windows, Linux and FreeBSD.
 
+Cross-compiled executables run without Boehm GC, except for Linux amd64 executables built
+on macOS, for which V compiles its bundled collector. For every other target, an explicit
+Boehm `-gc` mode is rejected, and the default prints a warning. Build natively for the target
+to keep the collector.
+
 To cross compile your project simply run:
 
 ```shell
@@ -12893,10 +12926,9 @@ ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` 
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
 `#postinclude`, because its linker cannot link those sources yet. Use the C backend for them.
-ARM64 knows a fixed set of platform C constants. When producing a macOS ARM64 executable,
-it can ask the C toolchain for additional constants from the build's C includes and flags.
-Use the C backend if the native executable build still reports an unresolved C constant.
-Standalone ARM64 object output uses the known constants available to the native backend.
+ARM64 knows a fixed set of platform C constants. For macOS ARM64 executables and
+standalone objects, it can also ask the C toolchain for constants from the build's
+C includes and flags. Use the C backend if a constant still cannot be resolved.
 The supported set includes the memory-order and pthread compatibility constants used by
 V's synchronization runtime.
 The supported signal and terminal constants also include `C.SIGSTOP` and `C.BRKINT`.

@@ -405,7 +405,7 @@ fn check_bad_project(name string, compile os.Result, expected string) {
 
 fn test_compiler_vexe_env_uses_running_executable() {
 	v_bin := build_v3()
-	c_source := gen_c(v_bin, 'compiler_vexe_env', 'fn main() {}')
+	c_source := gen_c(v_bin, 'compiler_vexe_env', 'fn main() { println(42) }')
 	assert !c_source.contains('v_vexe_target')
 	assert !c_source.contains('fopen(v_src')
 	assert !c_source.contains('v_checkout_vexe')

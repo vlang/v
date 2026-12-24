@@ -907,6 +907,39 @@ fn test_client_publish_and_subscribe() ! {
 	client.disconnect()!
 }
 
+// disconnect must not free the file descriptor while the reader thread can still
+// use it: the reader would take the bytes of the next connection that gets it.
+fn test_disconnect_keeps_the_socket_until_the_reader_ends() ! {
+	address := start_broker()!
+	entered := chan bool{cap: 1}
+	resume := chan bool{cap: 1}
+	mut client := dial_tcp(address, ClientOptions{
+		connect:    ConnectOptions{
+			client_id:  'reader-client'
+			keep_alive: 30 * time.second
+		}
+		on_message: fn [entered, resume] (topic string, payload []u8) {
+			entered <- true
+			_ := <-resume
+		}
+	})!
+	client.subscribe_topics(['reader/topic'], .at_most_once)!
+	client.publish_string('reader/topic', 'x', .at_most_once, false)!
+	in_handler := <-entered
+	assert in_handler
+	// The reader thread is inside the message handler now.
+	client.disconnect()!
+	assert !client.is_connected()
+	client.write_mu.lock()
+	released_early := client.released
+	client.write_mu.unlock()
+	resume <- true
+	reader_ended := <-client.reader_done
+	assert reader_ended
+	assert !released_early
+	assert client.released
+}
+
 fn test_client_qos2_publish() ! {
 	address := start_broker()!
 	messages := chan Publish{cap: 10}

@@ -288,27 +288,34 @@ fn assert_self_c_directory_bindings(code string) {
 	assert code.starts_with('DIR* opendir(') || code.contains('\nDIR* opendir('), 'the CLI needs the pointer-returning POSIX opendir binding'
 }
 
-fn assert_self_c_compiler_owned_includes(code string) {
-	allowed := '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"'
-	// Only slice lines containing an include marker. Compiler string literals can
-	// also contain that text, so check that it starts the trimmed line.
-	mut next := 0
+// Keep complete lines so markers in compiler string literals stay distinguishable
+// from directives. Splitting the entire compiler snapshot allocates every line.
+fn self_c_lines_containing(code string, marker string, offset int) []string {
+	mut lines := []string{}
+	mut next := offset
 	for {
-		include := code.index_after('#include', next) or { break }
-		mut start := include
+		pos := code.index_after(marker, next) or { break }
+		mut start := pos
 		for start > 0 && code[start - 1] !in [`\n`, `\r`] {
 			start--
 		}
-		mut end := include + '#include'.len
+		mut end := pos + marker.len
 		for end < code.len && code[end] !in [`\n`, `\r`] {
 			end++
 		}
-		line := code[start..end]
+		lines << code[start..end]
+		next = end + 1
+	}
+	return lines
+}
+
+fn assert_self_c_compiler_owned_includes(code string) {
+	allowed := '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"'
+	for line in self_c_lines_containing(code, '#include', 0) {
 		trimmed := line.trim_space()
 		if trimmed.starts_with('#include') {
 			assert trimmed == allowed, line
 		}
-		next = end + 1
 	}
 }
 
@@ -353,8 +360,12 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	portable := os.read_file(portable_file)!
 	assert_self_c_directory_bindings(portable)
 	// Portable snapshots also carry a header-based variant for 32-bit hosts.
-	headerless := libc_variant_source(portable, true)
-	headers := libc_variant_source(portable, false)
+	// Both the merge guards and the directives checked below contain '#'.
+	assert portable.starts_with(headerless_libc_prologue)
+	lines := self_c_lines_containing(portable, '#', headerless_libc_prologue.len)
+	directives := headerless_libc_prologue + lines.join('\n')
+	headerless := libc_variant_source(directives, true)
+	headers := libc_variant_source(directives, false)
 	assert headerless.contains('#define CUSTOM_DEFINE_v3_headerless_bootstrap')
 	assert !headers.contains('#define CUSTOM_DEFINE_v3_headerless_bootstrap')
 	assert headers.contains('\n#include <stdint.h>\n')
@@ -521,7 +532,8 @@ fn main() {
 	assert brotli.exit_code == 0, brotli.output
 	assert os.read_file(brotli_c)!.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
 	assert generated.exit_code == 0, generated.output
-	assert os.read_file(c_file)!.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
+	includes := self_c_lines_containing(os.read_file(c_file)!, '#include', 0)
+	assert includes.all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
 	for run in results {
 		assert run.exit_code == 0, run.output
 		assert run.output == 'OK\n', run.output

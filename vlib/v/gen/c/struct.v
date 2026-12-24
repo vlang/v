@@ -5877,11 +5877,18 @@ fn (g &FlatGen) struct_decl_alignment_for_init_names(type_name_id u32, fallback_
 	return none
 }
 
-fn struct_decl_alignment_attr(align StructDeclAlignment) string {
-	if align.value.len == 0 {
-		return '__attribute__((aligned))'
+fn (g &FlatGen) struct_decl_alignment_attr(align StructDeclAlignment) string {
+	// glibc can define __attribute__(x) to nothing under TinyCC. Its alternate
+	// spelling survives that macro even when headers precede the declaration.
+	attr := if g.tcc_program_unit || g.ccompiler == 'tinyc' || g.ccompiler.to_lower().contains('tcc') {
+		'__attribute'
+	} else {
+		'__attribute__'
 	}
-	return '__attribute__((aligned(${align.value})))'
+	if align.value.len == 0 {
+		return '${attr}((aligned))'
+	}
+	return '${attr}((aligned(${align.value})))'
 }
 
 // struct_decl_alignment_declspec is MSVC's spelling of a struct alignment. A bare
@@ -8388,7 +8395,7 @@ fn (mut g FlatGen) emit_struct(name string) {
 			}
 		}
 		if has_align && g.ccompiler != 'msvc' {
-			g.writeln('} ${struct_decl_alignment_attr(align)};')
+			g.writeln('} ${g.struct_decl_alignment_attr(align)};')
 		} else {
 			g.writeln('};')
 		}

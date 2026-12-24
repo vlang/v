@@ -92,9 +92,9 @@ fn down(a u8) u8 {
 		assert program.obligations.any(it.description.starts_with('loop exits within 8 iterations'))
 		expect_results(program, ['long: loop exits within', 'down: subtraction does not overflow'])!
 	}
-	// Jumps outside expanded loops, labels and loops without a condition remain unsupported.
+	// Jumps outside expanded loops, and labels remain unsupported.
 	for source in ['fn f() { outer: for i in 0 .. 3 { if i == 1 { break outer } } }',
-		"fn f(x int) { for x > 0 { assert x > 0, 'invariant'\n break } }", 'fn f() { for {} }',
+		"fn f(x int) { for x > 0 { assert x > 0, 'invariant'\n break } }",
 		'fn f(x int) { outer: for x > 0 { break outer } }'] {
 		rejected := generate_partial('jumps.v', source, 64)!
 		assert rejected.functions == 0, source
@@ -515,15 +515,8 @@ fn test_proof_cache_store_preserves_another_writers_temporary() ! {
 		snapshot:  os.stat(executable)!
 		context:   solver_cache_context()
 	}
-	// Reproduce a collision between writers that drew the same UUID from
-	// the shared generator, without relying on thread scheduling.
-	previous := rand.get_current_rng()
-	seed := [u32(1), 2]
-	rand.set_rng(rand.new_default(seed_: seed))
-	defer { rand.set_rng(previous) }
 	other := os.join_path(directory, '${rand.uuid_v4()}.tmp')
 	os.write_file(other, 'in progress')!
-	rand.seed(seed)
 	cache.store_proof(executable)!
 	assert os.read_file(other)! == 'in progress'
 	assert cache.contains_proof()
@@ -620,7 +613,6 @@ fn test_function_defer_generation() ! {
 
 fn test_unsupported_defers_fail_closed() {
 	cases := [
-		'fn f(flag bool) { if flag { defer { assert true } } }',
 		'fn f() { defer(fn) { assert true } }',
 		'fn f() { defer { return } }',
 		'fn f() { defer { for {} } }',

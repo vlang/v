@@ -91,6 +91,12 @@ fields gives the destination its own copy. This also applies to a loop variable
 destroyed at the end of each iteration. A field that owns a custom resource
 needs a compatible `clone()` method to be copied this way.
 
+A string local or parameter that a call stores is copied, so its owner can still free it. This
+applies to the value of `insert`, `prepend`, `try_insert`, `try_push` and `push_many`, to a
+parameter sent to a channel, to the arguments of a spawned call, and to an argument of a generic
+or variadic parameter or a named argument (`f(name: s)`), unless the callee is proven to only
+read it. These copies share string literals, which are never freed.
+
 ## Temporary call results
 
 Before lowering, the ownership checker records which parameters only borrow their

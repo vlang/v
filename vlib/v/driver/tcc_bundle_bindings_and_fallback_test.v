@@ -778,26 +778,20 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 	source := os.join_path(dir, 'hello.v')
 	os.write_file(source, "fn main() {\n\t\$if tinyc { println('wrong compiler branch') } \$else { println('ok') }\n}\n")!
 	exe := os.join_path(dir, 'hello.exe')
-	old_vflags := os.getenv_opt('VFLAGS')
-	old_vosargs := os.getenv_opt('VOSARGS')
-	old_forced_failure := os.getenv_opt('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-	os.setenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE', 'tcc: error: injected for test coverage',
-		true)
+	// The driver checks for presence, so an empty value would still inject a failure.
+	old_failure := os.getenv_opt('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
+	os.unsetenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
 	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		}
-		if value := old_vosargs {
-			os.setenv('VOSARGS', value, true)
-		}
-		if value := old_forced_failure {
+		if value := old_failure {
 			os.setenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE', value, true)
-		} else {
-			os.unsetenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
 		}
 	}
+	compiler_env := {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	}
+	mut implicit_env := compiler_env.clone()
+	implicit_env['V3_TEST_FORCE_IMPLICIT_TCC_FAILURE'] = 'tcc: error: injected for test coverage'
 	mut build_flags := ['-nocache']
 	job := os.getenv('GITHUB_JOB')
 	$if linux && glibc ? {
@@ -814,9 +808,24 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 		}
 	}
 	quiet_exe := os.join_path(dir, 'quiet.exe')
-	quiet_job := spawn cmdexec.run(vexe, ['-silent', ...implicit_flags, '-o', quiet_exe, source])
-	build := cmdexec.run(vexe, ['-v', ...implicit_flags, ...target_args])
+	// An explicit request bypasses preflight; disabling retries reports TCC's failure.
+	// Use a real missing library because object-based builds bypass the injected seam.
+	explicit_source := os.join_path(dir, 'explicit.v')
+	explicit_exe := os.join_path(dir, 'explicit.exe')
+	os.write_file(explicit_source, "#flag -lV3ExplicitTccMissingLibrary\nfn main() { println('ok') }\n")!
+	explicit_tcc := if os.is_file(bundled_tcc) {
+		bundled_tcc
+	} else {
+		os.find_abs_path_of_executable('tcc')!
+	}
+
+	explicit_job := spawn cmdexec.run_in_merged_with_env(vexe, ['-no-retry-compilation', '-gc',
+		'none', '-cc', explicit_tcc, ...build_flags, '-o', explicit_exe, explicit_source], '', compiler_env)
+	quiet_job := spawn cmdexec.run_in_merged_with_env(vexe, ['-silent', ...implicit_flags, '-o',
+		quiet_exe, source], '', implicit_env)
+	build := cmdexec.run_in_merged_with_env(vexe, ['-v', ...implicit_flags, ...target_args], '', implicit_env)
 	quiet := quiet_job.wait()
+	explicit := explicit_job.wait()
 	assert build.exit_code == 0, build.output
 	assert build.output.contains('warning: implicit tcc could not be used for this build (tcc: error: injected for test coverage)'), build.output
 	assert build.output.count('=== V compiler benchmark ===') == 1, build.output
@@ -827,17 +836,6 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 	// -silent builds keep their output clean even for an injected failure.
 	assert quiet.exit_code == 0, quiet.output
 	assert !quiet.output.contains('implicit tcc could not be used'), quiet.output
-	// An explicit request bypasses preflight; disabling retries reports TCC's failure.
-	// Use a real missing library because object-based builds bypass the injected seam.
-	os.unsetenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
-	os.write_file(source, "#flag -lV3ExplicitTccMissingLibrary\nfn main() { println('ok') }\n")!
-	explicit_tcc := if os.is_file(bundled_tcc) {
-		bundled_tcc
-	} else {
-		os.find_abs_path_of_executable('tcc')!
-	}
-	explicit := cmdexec.run(vexe, ['-no-retry-compilation', '-gc', 'none', '-cc', explicit_tcc,
-		...build_flags, ...target_args])
 	assert explicit.exit_code != 0, explicit.output
 	assert explicit.output.contains('V3ExplicitTccMissingLibrary'), explicit.output
 	assert !explicit.output.contains('implicit tcc could not be used'), explicit.output

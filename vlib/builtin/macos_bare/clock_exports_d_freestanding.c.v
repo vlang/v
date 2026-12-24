@@ -11,10 +11,12 @@ $if amd64 && !native {
 	@[typedef]
 	struct C.VMacClockTime {}
 
+	// int is 64-bit on the macOS targets, matching the SDK long fields, and
+	// keeps this declaration identical to the one in os, sync and time.
 	pub struct C.timespec {
 	pub mut:
-		tv_sec  i64
-		tv_nsec i64
+		tv_sec  int
+		tv_nsec int
 	}
 
 	struct C.timeval {}

@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module c
 
 import os
@@ -288,7 +289,7 @@ fn test_windows_msvc_builds_a_program_without_its_own_headers() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'bare.v')
-	os.write_file(source, 'fn main() {}\n')!
+	os.write_file(source, 'fn main() { println(42) }\n')!
 	// Build first: an installed but unusable Visual Studio is reported by the
 	// driver before any C is compiled, and is a reason to skip, not to fail.
 	exe := os.join_path(root, 'bare.exe')

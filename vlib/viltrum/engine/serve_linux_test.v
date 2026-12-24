@@ -765,9 +765,9 @@ fn test_deferred_responses_concurrently() {
 	mut sent := []u64{}
 	for i in 0 .. n {
 		mut c := dial(addr)
+		sent << time.sys_mono_now()
 		c.write_string('GET /delay/${delay_for(i)} HTTP/1.1\r\nHost: x\r\n\r\n') or { panic(err) }
 		conns << c
-		sent << time.sys_mono_now()
 	}
 	mut q := dial(addr)
 	t0 := time.sys_mono_now()

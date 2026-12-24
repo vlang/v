@@ -31,22 +31,20 @@ fn test_uncached_c_output_does_not_probe_native_headers() {
 		directives << '#${directive} "@DIR/${name}"'
 	}
 	source := os.join_path(root, 'main.c.v')
-	output := os.join_path(root, 'main.c')
+	outputs := [os.join_path(root, 'main.c'), os.join_path(root, 'serial.c')]
 	os.write_file(source, 'module main
 import crypto.sha3
 ${directives.join('\n')}
 fn main() { println(sha3.sum512([]u8{})) }
 ')!
-	for serial in [false, true] {
-		mut args := ['-nocache', '-cc', c_compiler, '-o', output]
-		if serial {
-			args << '-no-parallel'
-		}
-		args << source
-		result := cmdexec.run(@VEXE, args)
+	args := ['-nocache', '-cc', c_compiler]
+	parallel_job := spawn cmdexec.run(@VEXE, [...args, '-o', outputs[0], source])
+	serial := cmdexec.run(@VEXE, [...args, '-o', outputs[1], '-no-parallel', source])
+	parallel_result := parallel_job.wait()
+	for i, result in [parallel_result, serial] {
 		assert result.exit_code == 0, result.output
 		assert !os.exists(probe_log), 'C emission unexpectedly invoked the native compiler'
-		generated := os.read_file(output)!
+		generated := os.read_file(outputs[i])!
 		assert generated.contains('v_')
 		assert generated.contains('sha3__sum512')
 		for header in headers {
@@ -87,7 +85,7 @@ fn main() {
 	println(C.get_inserted_foo(&inserted))
 }
 ')!
-	output := os.join_path(root, 'main')
+	outputs := [os.join_path(root, 'cached'), os.join_path(root, 'uncached')]
 	mut compilers := [[]string{}]
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
@@ -95,23 +93,20 @@ fn main() {
 	if (os.find_abs_path_of_executable(explicit_cc) or { '' }) != '' {
 		compilers << ['-cc', explicit_cc]
 	}
-	mut build_flags := ['-o', output]
+	mut build_flags := []string{}
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			build_flags << '-glibc'
 		}
 	}
-	for uncached in [false, true] {
-		for cc_flags in compilers {
-			mut args := build_flags.clone()
-			if uncached {
-				args << '-nocache'
-			}
-			args << cc_flags
-			args << source
-			compiled := cmdexec.run(@VEXE, args)
+	for cc_flags in compilers {
+		args := [...build_flags, ...cc_flags, source]
+		cached_job := spawn cmdexec.run(@VEXE, ['-o', outputs[0], ...args])
+		uncached := cmdexec.run(@VEXE, ['-o', outputs[1], '-nocache', ...args])
+		cached := cached_job.wait()
+		for i, compiled in [cached, uncached] {
 			assert compiled.exit_code == 0, compiled.output
-			run := cmdexec.run(output, []string{})
+			run := cmdexec.run(outputs[i], []string{})
 			assert run.exit_code == 0, run.output
 			assert run.output.split_into_lines() == ['3', '5'], run.output
 		}
@@ -167,24 +162,29 @@ fn test_missing_bundled_gc_library_reports_setup_failure() {
 	assert result.output.contains('-gc none'), result.output
 	assert !result.output.contains('This is a V compiler bug'), result.output
 	assert !result.output.contains('retrying with'), result.output
-	without_gc := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-cc', 'cc', '-gc', 'none',
-		'-no-retry-compilation', 'run', source], root, compiler_env)
-	assert without_gc.exit_code == 0, without_gc.output
-	assert without_gc.output.trim_space() == 'hello', without_gc.output
-	generated_c := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-gc', 'boehm', '-o',
-		os.join_path(root, 'main.c'), source], root, compiler_env)
-	assert generated_c.exit_code == 0, generated_c.output
-	object := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-gc', 'boehm', '-cc', 'cc',
-		'-o', os.join_path(root, 'main.o'), source], root, compiler_env)
-	assert object.exit_code == 0, object.output
-	assert os.is_file(os.join_path(root, 'main.c'))
-	assert os.is_file(os.join_path(root, 'main.o'))
 	// Allocation-free literal output does not need the missing collector.
 	literal_source := os.join_path(root, 'literal.v')
 	os.write_file(literal_source, "fn main() { println('hello') }\n")!
 	assert !os.exists(os.join_path(root, 'thirdparty', 'tcc', 'lib', 'libgc.a'))
+
+	without_gc_job := spawn cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-cc', 'cc',
+		'-gc', 'none', '-no-retry-compilation', 'run', source], root, compiler_env)
+	generated_c_job := spawn cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-gc', 'boehm',
+		'-o', os.join_path(root, 'main.c'), source], root, compiler_env)
+	object_job := spawn cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-gc', 'boehm', '-cc',
+		'cc', '-o', os.join_path(root, 'main.o'), source], root, compiler_env)
 	literal := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-cc', 'cc', '-gc', 'boehm',
 		'-no-retry-compilation', 'run', literal_source], root, compiler_env)
+	without_gc := without_gc_job.wait()
+	generated_c := generated_c_job.wait()
+	object := object_job.wait()
+
+	assert without_gc.exit_code == 0, without_gc.output
+	assert without_gc.output.trim_space() == 'hello', without_gc.output
+	assert generated_c.exit_code == 0, generated_c.output
+	assert object.exit_code == 0, object.output
+	assert os.is_file(os.join_path(root, 'main.c'))
+	assert os.is_file(os.join_path(root, 'main.o'))
 	assert literal.exit_code == 0, literal.output
 	assert literal.output == 'hello\n', literal.output
 }
@@ -219,9 +219,12 @@ fn test_unsupported_windows_target_exits_with_its_error() {
 	// The link step rejects the target after C generation, while helper threads
 	// still release its arenas. The process used to crash at exit with a
 	// segmentation fault in most runs, so try a few times.
-	for _ in 0 .. 3 {
-		res := run_windows_cross_build(['-nocache', '-os', 'windows', '-arch', 'arm64', '-o',
-			os.join_path(dir, 'main.exe'), source])
+	mut builds := []thread os.Result{}
+	for i in 0 .. 3 {
+		builds << spawn run_windows_cross_build(['-nocache', '-os', 'windows', '-arch', 'arm64',
+			'-o', os.join_path(dir, 'main_${i}.exe'), source])
+	}
+	for res in builds.wait() {
 		assert res.exit_code == 1, res.output
 		assert res.output.contains('linking target windows/arm64 from host'), res.output
 		assert !res.output.contains('signal'), res.output
@@ -325,14 +328,15 @@ fn main() {
 	assert y.str() == "1"
 }
 ') or { panic(err) }
-	output := os.join_path(root, 'out.c')
-	args := ['-b', 'c', '-o', output, root]
+	strict_output := os.join_path(root, 'strict.c')
+	strict_job := spawn cmdexec.run(@VEXE, ['-W', '-b', 'c', '-o', strict_output, root])
 	program := os.join_path(root, 'program')
 	built := $if macos || linux {
 		cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-b', 'c', '-o', program, root])
 	} $else {
-		cmdexec.run(@VEXE, args)
+		cmdexec.run(@VEXE, ['-b', 'c', '-o', os.join_path(root, 'out.c'), root])
 	}
+	strict := strict_job.wait()
 	assert built.exit_code == 0, built.output
 	assert built.output.contains('`isize` is deprecated; use `int` instead'), built.output
 	assert built.output.contains('`usize` is deprecated; use `uint` instead'), built.output
@@ -342,7 +346,6 @@ fn main() {
 		ran := cmdexec.run(program, [])
 		assert ran.exit_code == 0, ran.output
 	}
-	strict := cmdexec.run(@VEXE, ['-W', ...args])
 	assert strict.exit_code != 0, strict.output
 	assert strict.output.contains('error: `isize` is deprecated; use `int` instead'), strict.output
 	assert strict.output.contains('error: `usize` is deprecated; use `uint` instead'), strict.output
@@ -379,11 +382,14 @@ fn test_fastc_does_not_warn_about_a_mention_in_a_comment_or_string() {
 	assert !built.output.contains('is deprecated; use'), built.output
 }
 
-fn test_nested_explicit_generic_arguments_use_canonical_integer_names() {
-	root := os.join_path(os.vtmp_dir(), 'nested_legacy_integer_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
+fn test_legacy_generic_arguments_and_modern_integer_library_calls() {
+	root := os.join_path(os.vtmp_dir(), 'integer_calls_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+	legacy := os.join_path(root, 'legacy')
+	modern := os.join_path(root, 'modern')
+	os.mkdir_all(legacy) or { panic(err) }
+	os.mkdir_all(modern) or { panic(err) }
+	os.write_file(os.join_path(legacy, 'main.v'), 'module main
 struct Box[T] { value T }
 fn identity[T](value T) T { return value }
 fn main() {
@@ -393,18 +399,7 @@ fn main() {
 	assert nested.value.value == 456
 }
 ') or { panic(err) }
-	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-o', program, root])
-	assert built.exit_code == 0, built.output
-	ran := cmdexec.run(program, [])
-	assert ran.exit_code == 0, ran.output
-}
-
-fn test_modern_integer_library_calls_do_not_emit_legacy_type_warnings() {
-	root := os.join_path(os.vtmp_dir(), 'modern_integer_libraries_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
+	os.write_file(os.join_path(modern, 'main.v'), 'module main
 import strconv
 import sync
 import encoding.binary
@@ -416,11 +411,18 @@ fn main() {
 	assert binary.encode_binary(int(-42))!.len == 8
 }
 ') or { panic(err) }
-	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-nocache', '-o', program,
-		root])
-	assert built.exit_code == 0, built.output
-	assert !built.output.contains('is deprecated; use'), built.output
-	ran := cmdexec.run(program, [])
-	assert ran.exit_code == 0, ran.output
+
+	flags := deprecated_integer_runtime_flags()
+	legacy_program := os.join_path(legacy, 'program')
+	modern_program := os.join_path(modern, 'program')
+	legacy_job := spawn cmdexec.run(@VEXE, [...flags, '-o', legacy_program, legacy])
+	modern_build := cmdexec.run(@VEXE, [...flags, '-nocache', '-o', modern_program, modern])
+	legacy_build := legacy_job.wait()
+	assert legacy_build.exit_code == 0, legacy_build.output
+	assert modern_build.exit_code == 0, modern_build.output
+	assert !modern_build.output.contains('is deprecated; use'), modern_build.output
+	for program in [legacy_program, modern_program] {
+		ran := cmdexec.run(program, [])
+		assert ran.exit_code == 0, ran.output
+	}
 }

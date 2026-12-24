@@ -6225,6 +6225,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 		g.write(g.fn_decl_noreturn_prefix(node_id))
 		naked_prefix := g.fn_decl_naked_prefix(node_id)
 		is_naked_fn = naked_prefix.len > 0
+		g.cur_fn_is_naked = is_naked_fn
 		g.write(naked_prefix)
 		g.write(g.fn_decl_c_attribute(node_id))
 		g.write(g.fn_return_type_name(ret_type))
@@ -6305,6 +6306,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 			g.gen_node(id)
 		}
 	}
+	g.cur_fn_is_naked = false
 	g.gen_all_defers()
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
@@ -19321,6 +19323,11 @@ fn (g &FlatGen) should_emit_c_extern_decl_from_file(cfn string, source_file stri
 		// SDK header in the same source file cannot declare their private facade.
 		return true
 	}
+	// iOS print/println call the Objective-C bridge in thirdparty/ios/ios.m, which no
+	// included header declares: the prototype must come from the V binding in cfns.c.v.
+	if cfn == 'WrappedNSLog' {
+		return g.target.os == 'ios'
+	}
 	// These stdlib bindings remain necessary when unrelated modules use headers.
 	// In particular, some Linux headers hide pipe2 unless GNU feature macros are enabled.
 	if g.c_source_file_is_in_vlib(source_file)
@@ -20181,6 +20188,7 @@ const c_winapi_extern_symbols = {
 	'GetForegroundWindow':             true
 	'GetFullPathName':                 true
 	'GetFullPathNameW':                true
+	'GetHandleInformation':            true
 	'GetLastError':                    true
 	'GetLongPathName':                 true
 	'GetLongPathNameW':                true
@@ -20300,6 +20308,7 @@ const c_winapi_extern_symbols = {
 // leaves them to it only when the unit includes it (see c_unit_includes_winsock2).
 const c_winsock2_extern_symbols = {
 	'WSAAddressToStringA': true
+	'WSACleanup':          true
 	'WSAGetLastError':     true
 	'WSAIoctl':            true
 	'WSARecv':             true

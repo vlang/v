@@ -1831,7 +1831,18 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node Node, lhs_id N
 
 fn (mut t Transformer) clone_borrowed_array_append_value(source_id NodeId, value NodeId, elem_type_id u32) NodeId {
 	if !t.array_append_clones_borrowed_value(source_id, elem_type_id) { return value }
-	return t.make_compiler_default_borrowed_clone_value(value, elem_type_id, true)
+	return t.make_borrowed_read_clone(source_id, value, elem_type_id, true)
+}
+
+// make_borrowed_read_clone clones `value`, which `source_id` reads. A read that
+// copy_generic_string_params marked, or an argument that a call stores, shares string literals
+// instead of copying them.
+fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32, allow_method bool) NodeId {
+	old_shares_literals := t.clone_shares_literals
+	t.clone_shares_literals = !isnil(t.tc) && t.tc.generated_read_shares_literals(source_id)
+	cloned := t.make_compiler_default_borrowed_clone_value(value, typ_id, allow_method)
+	t.clone_shares_literals = old_shares_literals
+	return cloned
 }
 
 // array_append_clones_borrowed_value reports whether a single-element append
@@ -1920,7 +1931,10 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 			return cloned
 		}
 	}
-	return t.make_compiler_default_borrowed_clone_value(value_id, typ_id, true)
+	// The type's own `clone()` can't copy its receiver by calling itself.
+	in_own_clone := t.cur_fn_name.ends_with('.clone')
+		&& t.tc.ownership_copies_own_clone_receiver_fields(t.cur_fn_decl_idx, source_id, t.tc.parse_type(typ_id))
+	return t.make_borrowed_read_clone(source_id, value_id, typ_id, !in_own_clone)
 }
 
 // A fixed-array slice already receives an independent clone at this boundary.
@@ -2454,7 +2468,7 @@ fn (mut t Transformer) clone_borrowed_assignment_value(source_id NodeId, value N
 		|| !t.compiler_default_clone_type_needs_work(typ_id) {
 		return cloned
 	}
-	return t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
+	return t.make_borrowed_read_clone(source_id, value, typ_id, true)
 }
 
 // clean_array_append_lhs_type transforms clean array append lhs type data for transform.
@@ -2694,7 +2708,9 @@ fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_t
 	if insert {
 		args << t.transform_expr_for_type(t.child(node, 1), flat.source_type_int)
 	}
-	value := t.transform_expr_for_type(t.child(node, value_slot), elem_type_id)
+	value_id := t.child(node, value_slot)
+	value := t.clone_borrowed_storage_projection(value_id, t.transform_expr_for_type(value_id, elem_type_id),
+		elem_type_id)
 	value_name := t.new_temp(arr_val_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
 	args << t.make_prefix(.amp, t.make_ident(value_name))
@@ -2703,10 +2719,27 @@ fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_t
 	return t.make_call_typed(target, args, flat.source_type_bool)
 }
 
+// pushed_local_copy returns the address of a copy of `s` for `a.push_many(&s, 1)`, when the
+// ownership checker decided that the owner of the string local `s` still frees it.
+fn (mut t Transformer) pushed_local_copy(value_id NodeId, elem_type_id u32) NodeId {
+	address_id := t.unwrap_parens(value_id)
+	address := t.node_value(address_id)
+	if address.kind != .prefix || address.op != .amp || address.children_count != 1
+		|| !t.borrowed_projection_clone_required(address_id, elem_type_id) {
+		return value_id
+	}
+	source := t.transform_expr(t.first_child(address))
+	copy_name := t.new_temp(arr_val_temp_prefix)
+	t.set_var_type(copy_name, elem_type_id)
+	t.pending_stmts << t.make_decl_assign_typed(copy_name, t.make_borrowed_read_clone(address_id, source,
+		elem_type_id, true), elem_type_id)
+	return t.make_prefix(.amp, t.make_ident_typed(copy_name, elem_type_id))
+}
+
 fn (mut t Transformer) lower_array_push_many_call(node Node, fn_node Node, base_type_id u32, elem_type_id u32) ?NodeId {
 	if node.children_count < 3 || fn_node.children_count == 0 { return none }
 	base_id := t.first_child(fn_node)
-	value_id := t.child(node, 1)
+	value_id := t.pushed_local_copy(t.child(node, 1), elem_type_id)
 	count_id := t.child(node, 2)
 	base := if t.owned_array_slice_detach_needed(elem_type_id) {
 		t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(base_id))

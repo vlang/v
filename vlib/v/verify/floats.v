@@ -70,12 +70,94 @@ fn (mut g Generator) exact_float_literal(node &flat.Node, text string) !Value {
 	return g.define('((_ to_fp 11 53) RNE ${real})', .float64)
 }
 
+// has_declared_float reports whether an operand of an operator node has a declared
+// type. A literal, or a constant or expression of literals, takes the type of the
+// other operand instead.
+fn (g &Generator) has_declared_float(node &flat.Node, index int, state &State) bool {
+	if node.kind !in [.infix, .assign, .selector_assign, .index_assign] || node.children_count != 2 {
+		return false
+	}
+	return g.is_declared_float(g.a.child(node, index), state)
+}
+
+fn (g &Generator) is_declared_float(id flat.NodeId, state &State) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident {
+			binding := state.bindings[node.value] or { return false }
+			!binding.value.typ.is_integer()
+		}
+		// `math.pi` is a constant of another module, which can be a literal.
+		.selector {
+			object := g.a.child_node(node, 0)
+			object.kind != .ident || object.value in state.bindings
+		}
+		.index, .call, .cast_expr { true }
+		.paren, .prefix { g.is_declared_float(g.a.child(node, 0), state) }
+		// Of an operation, only locals count: the type of another integer operand
+		// is not known here.
+		.infix {
+			g.a.children_of(node).any(g.is_declared_local(it, state))
+		}
+		else { false }
+	}
+}
+
+fn (g &Generator) is_declared_local(id flat.NodeId, state &State) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident { g.is_declared_float(id, state) }
+		.paren, .prefix, .infix { g.a.children_of(node).any(g.is_declared_local(it, state)) }
+		else { false }
+	}
+}
+
 fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
 	// C converts an integer operand to the floating-point type.
-	left := g.integer_as_float(left_value, right_value.typ)
-	right := g.integer_as_float(right_value, left_value.typ)
+	mut left := g.integer_as_float(left_value, right_value.typ)
+	mut right := g.integer_as_float(right_value, left_value.typ)
+	if left.typ != right.typ && (left.typ == .opaque || right.typ == .opaque) && !g.in_contract {
+		// The other operand has a floating-point type; its value is unknown.
+		known := if left.typ == .opaque { right } else { left }
+		unmodeled := if left.typ == .opaque { left } else { right }
+		// A declared `f64` operand widens the operation.
+		widens := known.typ == .float64 && (unmodeled.type_name == 'f64'
+			|| g.has_declared_float(node, if left.typ == .opaque { 1 } else { 0 }, state))
+		if !widens
+			&& op !in [.eq, .ne, .lt, .le, .gt, .ge] {
+			// An `f32` operand may be widened by the other operand, and a literal
+			// takes its type, so the result has either type.
+			if op == .div {
+				divisor := if right.typ == .opaque {
+					g.fresh_scalar('right operand', known.typ)
+				} else {
+					right
+				}
+				g.safety(node, 'floating-point divisor is nonzero', '(not (fp.isZero ${divisor.term}))', mut
+					state)
+			}
+			return Value{ typ: .opaque }
+		}
+		if left.typ == .opaque { left = g.fresh_scalar('left operand', right.typ) }
+		if right.typ == .opaque { right = g.fresh_scalar('right operand', left.typ) }
+	}
 	if left.typ != right.typ {
-		return g.failure(node, 'floating-point operands require identical types')
+		if !left.typ.is_float() || !right.typ.is_float() || g.in_contract {
+			return g.failure(node, 'floating-point operands require identical types')
+		}
+		// A literal takes the type of an `f32` operand, or C widens that operand, so
+		// the result is not known. A zero divisor is one in both types.
+		if op in [.eq, .ne, .lt, .le, .gt, .ge] {
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
+		if op !in [.plus, .minus, .mul, .div] {
+			return g.failure(node, 'unsupported floating-point operation')
+		}
+		if op == .div {
+			g.safety(node, 'floating-point divisor is nonzero', '(not (fp.isZero ${right.term}))', mut
+				state)
+		}
+		return Value{ typ: .opaque }
 	}
 	args := '${left.term} ${right.term}'
 	if op in [.eq, .ne] {
@@ -99,7 +181,11 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		else { return g.failure(node, 'unsupported floating-point operation') }
 	}
 	result := if op in [.lt, .le, .gt, .ge] { Scalar.boolean } else { left.typ }
-	return g.define('(fp.${operation} ${args})', result)
+	value := g.define('(fp.${operation} ${args})', result)
+	if result.is_float() && 'no_nan' in g.policies[g.function_name] && !g.in_contract {
+		g.safety(node, 'floating-point result is not NaN', '(not (fp.isNaN ${value.term}))', mut state)
+	}
+	return value
 }
 
 fn (mut g Generator) integer_as_float(value Value, other Scalar) Value {

@@ -2273,7 +2273,6 @@ fn (mut t Transformer) make_clear_map_ptr_value(ptr_name string, value_type_id u
 	return t.make_assign(stored, t.zero_value_for_type(value_type_id))
 }
 
-// lower_map_or_body_to_stmts converts lower map or body to stmts data for transform.
 // unsafe_block_value returns the expression of an `unsafe` block that has only one
 // expression, such as `unsafe { nil }`.
 fn (mut t Transformer) unsafe_block_value(node Node) ?NodeId {
@@ -2291,6 +2290,17 @@ fn (mut t Transformer) unsafe_block_value(node Node) ?NodeId {
 	return value_id
 }
 
+// transform_map_or_value lowers the value of the `or` block of a map index. The value gets
+// the copy that ownership analysis recorded for it, as the branch of an `if` expression does.
+// The fallback of `&m[k] or { ptr }` is a pointer, which is never copied.
+fn (mut t Transformer) transform_map_or_value(id NodeId, target_type_id u32) NodeId {
+	if target_type_id == 0 || is_pointer_type(target_type_id) {
+		return t.transform_expr(id)
+	}
+	return t.transform_if_branch_value(id, target_type_id)
+}
+
+// lower_map_or_body_to_stmts converts lower map or body to stmts data for transform.
 fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
@@ -2315,7 +2325,11 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name st
 			&& t.is_optional_type_name(t.cur_fn_ret_type) {
 			return [t.make_none_return_stmt()]
 		}
-		return [t.make_assign(t.make_ident(target_name), t.transform_expr(body_id))]
+		value := t.transform_map_or_value(body_id, target_type_id)
+		mut result := []NodeId{}
+		t.drain_pending(mut result)
+		result << t.make_assign(t.make_ident(target_name), value)
+		return result
 	}
 	mut result := []NodeId{}
 	if body.children_count == 0 { return result }
@@ -2338,7 +2352,7 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name st
 		// would not assign the target, and it would take the drops of a source scope.
 		if is_last && target_name != '' {
 			if value_id := t.unsafe_block_value(child) {
-				value := t.transform_expr(value_id)
+				value := t.transform_map_or_value(value_id, target_type_id)
 				t.drain_pending(mut result)
 				result << t.make_named_assign(target_name, value)
 				continue
@@ -2370,7 +2384,7 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name st
 				t.drain_pending(mut result)
 				result << expanded
 			} else {
-				value := t.transform_expr(inner_id)
+				value := t.transform_map_or_value(inner_id, target_type_id)
 				t.drain_pending(mut result)
 				result << t.make_named_assign(target_name, value)
 			}
