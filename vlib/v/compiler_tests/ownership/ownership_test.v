@@ -7838,6 +7838,8 @@ fn main() {
 	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['1', '2', '7', '7'], run.output
+}
+
 // test_autofree_yaml_parser_indexed_receiver_field_store covers #34576: the
 // autofree lowering of an indexed store into an array field of a mutable
 // receiver (`p.lines[p.idx] = ...`) stabilized the array through a pointer
