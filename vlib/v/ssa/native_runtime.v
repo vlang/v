@@ -25,7 +25,6 @@ fn (mut b Builder) generate_native_map_get_and_set_body(func_id int) {
 // Native maps have a different storage layout from the C runtime. Backtraces use
 // the platform unwinder directly rather than TinyCC's embedded runtime.
 fn (mut b Builder) register_native_runtime_helpers() {
-	b.register_native_telemetry_helpers()
 	for name in ['map_map_eq', 'v_map_map_eq'] {
 		eq_id := b.register_synthetic_function(name, b.i1_type, [b.map_type, b.map_type])
 		b.generate_native_map_eq_body(eq_id)

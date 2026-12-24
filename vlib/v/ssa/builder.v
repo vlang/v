@@ -552,6 +552,14 @@ fn (mut b Builder) register_types() {
 			continue
 		}
 		if node.kind == .struct_decl {
+			// Linux AMD64 passes pthread_t in a single integer register. The
+			// empty typedef declaration in v.workers is an opaque handle.
+			if node.value_text() == 'C.pthread_t' && b.m.target.is_linux()
+				&& b.m.target.is_amd64() && b.m.target.ptr_size == 8 {
+				typ_id := b.struct_type_id_for_decl(node.source_value_id(), cur_module)
+				b.m.type_store.types[typ_id] = b.m.type_store.types[b.u64_type]
+				continue
+			}
 			mut is_packed := 'packed' in node.typ_text().split(',')
 			if node_idx + 1 < b.a.nodes.len {
 				attr := b.a.nodes[node_idx + 1]
@@ -2604,13 +2612,22 @@ fn (mut b Builder) register_functions() {
 		b.register_at_exit_runtime()
 	}
 	b.register_embed_file_interface_stubs()
-	b.register_pthread_compat_stubs()
+	// Linked runtime objects already define these helpers. Emitting the SSA
+	// fallbacks too would give each symbol two definitions.
+	if !b.use_native_c_sources {
+		b.register_pthread_compat_stubs()
+		b.register_modulecache_stubs()
+		if b.m.target.ptr_size == 8 {
+			b.register_native_worker_helpers()
+			b.register_native_telemetry_helpers()
+		}
+	}
+	b.register_rwlockattr_stub()
 	b.register_prealloc_allocator_stubs()
 	b.register_prealloc_atomic_stubs()
 	b.register_atomic_builtin_stubs()
 	b.register_process_capture_helpers()
 	b.register_file_check_stubs()
-	b.register_modulecache_stubs()
 	b.register_fd_macro_stubs()
 	b.register_signal_macro_stubs()
 	b.register_os_stat_stubs()
@@ -2622,7 +2639,6 @@ fn (mut b Builder) register_functions() {
 	if b.m.target.ptr_size == 8 { b.register_native_allocation_helpers() }
 	if b.m.target.ptr_size == 8 { b.register_native_header_helpers() }
 	if b.m.target.ptr_size == 8 { b.register_native_signal_helpers() }
-	if b.m.target.ptr_size == 8 { b.register_native_worker_helpers() }
 	// The source-fn registration above registered every `@[export]` body;
 	// now rebind the libc extern names it shadows.
 	b.bind_export_fn_shadows()
@@ -7224,8 +7240,11 @@ fn (mut b Builder) register_pthread_compat_stubs() {
 			b.generate_const_body_with_params(create_id, b.i32_type, '11', p_create)
 		}
 	}
+}
+
+fn (mut b Builder) register_rwlockattr_stub() {
 	mut p_setkind := []TypeID{}
-	p_setkind << ptr_i8
+	p_setkind << b.m.type_store.get_ptr(b.i8_type)
 	p_setkind << b.i32_type
 	if setkind_id := b.register_runtime_c_function('pthread_rwlockattr_setkind_np', b.i32_type,
 		p_setkind) {

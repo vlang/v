@@ -349,3 +349,44 @@ fn new_map() int { return new_map_data() }
 	}
 	assert runtime_map
 }
+
+fn test_linux_amd64_uses_linked_runtime_helpers_and_scalar_pthread_handles() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_text('linked_workers.v', 'module main
+@[typedef]
+struct C.pthread_t {}
+fn C.v_pthread_zero() C.pthread_t
+fn C.v_pthread_is_current(worker C.pthread_t) int
+fn C.v_pthread_create_with_stack(worker &C.pthread_t, stack_size uint, start voidptr, arg voidptr) int
+fn C.v_bench_peak_rss_kb() i64
+fn C.v_modulecache_file_metadata(path &char, flags int, a &u64, b &u64, c &u64, d &u64, e &u64, f &u64, g &u64) int
+fn main() {
+	C.v_pthread_is_current(C.v_pthread_zero())
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
+		target:               TargetData{ os: 'linux', arch: 'amd64' }
+		use_native_c_sources: true
+	})
+	mut found := map[string]bool{}
+	for f in m.funcs {
+		name := f.name.trim_string_left('C.')
+		if name !in ['v_pthread_zero', 'v_pthread_is_current', 'v_pthread_create_with_stack',
+			'v_bench_peak_rss_kb', 'v_modulecache_file_metadata'] {
+			continue
+		}
+		assert f.is_c_extern, f.name
+		if name == 'v_pthread_zero' {
+			typ := f.typ
+			assert m.type_store.types[typ].kind == .int_t
+			assert m.type_size(typ) == 8
+		}
+		found[name] = true
+	}
+	assert found.len == 5, found.str()
+}
