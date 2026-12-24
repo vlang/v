@@ -1468,6 +1468,12 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_array_buffer(name string, i
 // A specialization may supply a concrete type absent from the original signature.
 // Only an intact generic template can provide a missing proof after preparation.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(name string, index int, typ Type, template flat.NodeId) bool {
+	return tc.ownership_parameter_borrow(name, index, typ, template, 0)
+}
+
+// ownership_parameter_borrow also answers for a parameter that a function passes
+// on to another call, so the functions known to only read a string are checked here.
+fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type, template flat.NodeId, depth int) bool {
 	if typ is String {
 		if index > 0 && name in ['strings.Builder.write_string', 'strings.Builder.write_string2'] {
 			return tc.ownership_fn_declared_in_stdlib_module(name, 'strings')
@@ -1476,10 +1482,6 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(name string, inde
 			return tc.ownership_fn_declared_in_builtin(name)
 		}
 	}
-	return tc.ownership_parameter_borrow(name, index, typ, template, 0)
-}
-
-fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type, template flat.NodeId, depth int) bool {
 	// These pass the address of the bytes to C code that only hashes them.
 	if index == 0 && ((name == 'hash.sum64_string' && typ is String)
 		|| (name == 'hash.sum64' && unalias_type(typ) is Array)) {
