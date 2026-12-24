@@ -9,20 +9,20 @@ import time
 // pool. For operations that must run on the same physical connection
 // (LISTEN/NOTIFY, session-scoped prepared statements, manual transactions),
 // use `db.conn()` to pin a conn or `db.begin()` to start a transaction.
-pub struct DB {
-mut:
-	pool &Pool = unsafe { nil }
-}
+// DB is declared in db_notd_ownership.v or db_d_ownership.v: ownership builds
+// add the `Drop` marker that closes the pool at scope exit.
 
 // connect creates a new pool and opens an initial connection to verify the
-// config works. The returned `&DB` is safe to share between threads.
-pub fn connect(config Config, pcfg PoolConfig) !&DB {
+// config works. The returned `DB` is safe to share between threads; take
+// `&db` to share it. In ownership builds the handle is move-only and closes
+// its pool when it leaves scope.
+pub fn connect(config Config, pcfg PoolConfig) !DB {
 	return connect_with_conninfo(config.conninfo()!, pcfg)!
 }
 
 // connect_with_conninfo is the conninfo-string variant of `connect`.
-pub fn connect_with_conninfo(conninfo string, pcfg PoolConfig) !&DB {
-	mut db := &DB{
+pub fn connect_with_conninfo(conninfo string, pcfg PoolConfig) !DB {
+	mut db := DB{
 		pool: new_pool(conninfo, pcfg)
 	}
 	// Fail fast if the conninfo is wrong, rather than at first query.
@@ -32,17 +32,18 @@ pub fn connect_with_conninfo(conninfo string, pcfg PoolConfig) !&DB {
 }
 
 // connect_direct opens a single physical PostgreSQL connection without
-// creating an internal connection pool. The returned `&Conn` is not safe for
-// concurrent use by multiple V threads; callers are responsible for calling
+// creating an internal connection pool. The returned `Conn` is not safe for
+// concurrent use by multiple V threads. In ownership builds it closes the
+// native connection when it leaves scope; otherwise callers call
 // `conn.close()` when done.
-pub fn connect_direct(config Config) !&Conn {
+pub fn connect_direct(config Config) !Conn {
 	return connect_direct_with_conninfo(config.conninfo()!)!
 }
 
 // connect_direct_with_conninfo is the conninfo-string variant of `connect_direct`.
-pub fn connect_direct_with_conninfo(conninfo string) !&Conn {
+pub fn connect_direct_with_conninfo(conninfo string) !Conn {
 	slot := connect_slot(conninfo)!
-	return &Conn{
+	return Conn{
 		conn:       slot.handle
 		created_at: slot.created_at
 		bad:        slot.bad

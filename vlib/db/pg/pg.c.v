@@ -68,19 +68,8 @@ $if windows {
 
 #include "@VMODROOT/vlib/db/pg/compatibility.h"
 
-// Conn is a single libpq connection. It is NOT safe for concurrent use by
-// multiple V threads (libpq enforces serial use of `PGconn*`). Use it pinned
-// for operations that require a specific connection (LISTEN/NOTIFY, prepared
-// statements scoped to the session, manual transactions). For pooled,
-// thread-safe access prefer `DB`, which checks out a Conn per call.
-@[heap]
-pub struct Conn {
-mut:
-	conn       voidptr = nil
-	pool       &Pool   = nil
-	created_at time.Time
-	bad        bool
-}
+// Conn is declared in conn_notd_ownership.v or conn_d_ownership.v: ownership
+// builds add the `Drop` marker that closes the connection at scope exit.
 
 pub struct Row {
 pub mut:

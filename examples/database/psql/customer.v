@@ -13,7 +13,7 @@ struct Customer {
 const dash = '----------------------------------------------------------------'
 
 fn main() {
-	db := pg.connect(
+	mut db := pg.connect(
 		host:   'localhost' // or '127.0.0.1'
 		user:   'postgres'
 		dbname: 'customerdb'

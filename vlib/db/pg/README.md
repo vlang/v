@@ -157,10 +157,12 @@ The SSL fields map to libpq's `sslmode`, `sslcert`, `sslkey`, `sslrootcert`, and
 
 ## Thread Safety & Connection Pool
 
-`pg.connect()` returns a `&DB` that is safe to share across V threads. Internally
-`DB` holds a pool of `Conn` objects (one libpq `PGconn*` each); every method on
-`DB` transparently checks a `Conn` out of the pool for the duration of the call
-and returns it when done. This matches Go's `database/sql.DB` model.
+`pg.connect()` returns a `DB` that is safe to share across V threads (take `&db`
+to share it). Internally `DB` holds a pool of `Conn` objects (one libpq
+`PGconn*` each); every method on `DB` transparently checks a `Conn` out of the
+pool for the duration of the call and returns it when done. This matches Go's
+`database/sql.DB` model. In `-ownership` builds `DB` and `Conn` implement
+`Drop`, so an owned handle closes its pool or connection when it leaves scope.
 
 ```v ignore
 mut db := pg.connect(pg.Config{ ... })!
