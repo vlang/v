@@ -13,6 +13,8 @@ Options:
                       Range: 1 to 4294967295. Units differ by solver/version.
   --timeout-ms N      Emergency wall-clock watchdog, not the proof budget.
                       Default: 60000. Range: 1 to 3600000 milliseconds.
+  --jobs N            Solver processes to run at once. Default: 0, which uses
+                      VJOBS or every CPU. Range: 0 to 1024.
   --cache-dir DIR     Opt into trusted local caching of exact proved queries.
                       Cache keys include solver identity, query, and limits.
   --allow-skips       Permit success for a checked subset. Skips stay visible.
@@ -86,7 +88,8 @@ this safety policy. Bounds proofs do not remove runtime checks in builds.
 Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges and expanded loops share a
-64-step expansion budget. General loop termination, labelled jumps, decreases
+64-step expansion budget; loops beyond it are checked for one arbitrary
+iteration, without a termination claim. General loop termination, labelled jumps, decreases
 clauses, old(), mutable receivers, shared mutable arrays, mutual recursion,
 escaping pointers, shared channels, manual memory management, inferred generic
 calls, dynamic dispatch through interface parameters, other unsafe code and

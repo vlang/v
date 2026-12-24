@@ -7613,6 +7613,9 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		// `headerless_crypto_getrandom_helper` replaces getrandom_linux.h, and the
 		// headerless preamble owns SYS_getrandom, errno and getentropy's types.
 		'crypto/rand/internal/rand_darwin.c.v' { return include_arg == '<sys/random.h>' }
+		'crypto/rand/internal/rand_dragonfly.c.v', 'crypto/rand/internal/rand_ios.c.v' {
+			return include_arg == '<stdlib.h>'
+		}
 		'crypto/rand/internal/rand_linux.c.v', 'crypto/rand/internal/rand_android.c.v' {
 			return include_arg in ['<errno.h>', '<sys/random.h>', '<sys/syscall.h>', '<unistd.h>']
 				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/crypto/rand/internal/getrandom_linux.h'
@@ -20325,8 +20328,16 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						// reinterpreted and its `len` is not a real bound, so only
 						// genuine array values are forced through the checked path.
 						force_check := g.checked_unsafe && !is_ptr
+						// `-d no_bounds_checking` already removes the check from `array_get`,
+						// so the element is read through the typed data pointer, as the scalar
+						// store fast path does. Race instrumentation and `-checked-unsafe`
+						// still need the helper, and the direct access is only equivalent when
+						// the element C type matches the array's stored element type.
+						unchecked_direct := 'no_bounds_checking' in g.compile_defines
+							&& !g.checked_unsafe && !g.race && !g.vrace
+							&& g.value_c_type(index_type) == g.value_c_type(arr_type.elem_type)
 						skip_bounds_check := !force_check
-							&& (g.direct_array_access || g.unsafe_depth > 0)
+							&& (g.direct_array_access || g.unsafe_depth > 0 || unchecked_direct)
 						// Honor forced checks on generated loop accesses even in unsafe blocks.
 						direct := if node.is_in_range_index() {
 							!g.force_bounds_checking && !g.checked_unsafe
@@ -22505,6 +22516,11 @@ fn (mut g FlatGen) system_libc_headers() {
 	g.writeln('#endif')
 	g.writeln('#ifdef __APPLE__')
 	for header in apple_preamble_headers {
+		if header == 'mach/mach_vm.h' && g.target.os == 'ios' {
+			// The iOS SDK rejects <mach/mach_vm.h>; <mach/mach.h> is available and
+			// declares what the generated program may call there.
+			continue
+		}
 		g.writeln('#include <${header}>')
 	}
 	g.writeln('#endif')
@@ -24258,6 +24274,10 @@ fn (mut g FlatGen) headerless_linux_syscall_constants() {
 	g.writeln('#define SYS_getrandom 278')
 	g.writeln('#elif defined(__mips64) && defined(__LP64__)')
 	g.writeln('#define SYS_getrandom 5313')
+	g.writeln('#elif defined(__s390x__)')
+	g.writeln('#define SYS_getrandom 349')
+	g.writeln('#elif defined(__powerpc__)')
+	g.writeln('#define SYS_getrandom 359')
 	g.writeln('#else')
 	g.writeln('#define SYS_getrandom 278')
 	g.writeln('#endif')

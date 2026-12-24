@@ -2,6 +2,7 @@
 // lasts until the local's last use, not the end of its scope. The plain struct borrow was
 // already accepted before; the field and method reads, the mutable smartcast reference and
 // the borrower declared in a loop are what ownership_loan_ends_before now also accepts.
+import arrays.parallel
 import os
 
 const borrow_last_use_flags = ['-autofree -check', '-ownership -d ownership -check']
@@ -74,11 +75,28 @@ fn borrow_last_use_check(name string, code string) []os.Result {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, code) or { panic(err) }
-	mut results := []os.Result{}
+	mut jobs := []thread os.Result{}
 	for flags in borrow_last_use_flags {
-		results << os.exec([@VEXE, '-nocache', ...flags.split(' '), source])
+		jobs << spawn os.exec([@VEXE, '-nocache', ...flags.split(' '), source])
 	}
-	return results
+	return jobs.wait()
+}
+
+fn check_rejected_borrows(cases map[string]string, borrower string) {
+	names := cases.keys()
+	// Two fixtures at a time, each checked in both compiler modes.
+	results := parallel.amap(names, fn [cases] (name string) []os.Result {
+		body := cases[name]
+		return borrow_last_use_check(name, borrow_last_use_types +
+			'\nfn start(mut conn Conn) {\n${body}\n}\n')
+	}, workers: 2)
+	for i, outputs in results {
+		name := names[i]
+		for out in outputs {
+			assert out.exit_code != 0, '${name}: ${out.output}'
+			assert out.output.contains('because `conn` is borrowed by `${borrower}`'), '${name}: ${out.output}'
+		}
+	}
 }
 
 fn test_a_struct_borrow_ends_after_its_last_use() {
@@ -262,13 +280,7 @@ fn test_a_borrow_still_used_later_is_rejected() {
 		println(s.c.name)
 	}'
 	}
-	for name, body in cases {
-		for out in borrow_last_use_check(name, borrow_last_use_types +
-			'\nfn start(mut conn Conn) {\n${body}\n}\n') {
-			assert out.exit_code != 0, '${name}: ${out.output}'
-			assert out.output.contains('because `conn` is borrowed by `s.c`'), '${name}: ${out.output}'
-		}
-	}
+	check_rejected_borrows(cases, 's.c')
 }
 
 fn test_a_mutable_borrow_ends_after_its_last_use() {
@@ -291,11 +303,5 @@ fn start(mut conn Conn) {
 		conn.in_work = true
 	}'
 	}
-	for name, body in cases {
-		for out in borrow_last_use_check(name, borrow_last_use_types +
-			'\nfn start(mut conn Conn) {\n${body}\n}\n') {
-			assert out.exit_code != 0, '${name}: ${out.output}'
-			assert out.output.contains('because `conn` is borrowed by `p`'), '${name}: ${out.output}'
-		}
-	}
+	check_rejected_borrows(cases, 'p')
 }

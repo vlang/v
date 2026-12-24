@@ -76,6 +76,13 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 					pointer:   true
 				}
 			}
+			if node.op in [.minus, .bit_not] && g.has_wide_size(g.a.child(node, 0)) {
+				return g.failure(node, 'the C type of `sizeof` is wider than its V type here')
+			}
+			if node.op == .amp && !g.in_contract && g.constant_stack.len == 0 {
+				// The address of a local, or of a part of one, that is passed on.
+				return g.forgotten_value(id, mut state)
+			}
 			if node.op == .mul {
 				if pointer := g.opaque_operand(g.a.child(node, 0), state) {
 					return g.pointer_target(node, pointer)
@@ -149,6 +156,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if result := g.wide_literal_infix(node, mut state) { return result }
 			if node.op in [.eq, .ne] {
 				left_node := g.a.child_node(node, 0)
 				right_node := g.a.child_node(node, 1)
@@ -179,7 +187,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if result := g.c_global_comparison(node, mut state) { return result }
 			if node.op in [.pipe, .amp, .xor] && g.is_c_flags(id, state) {
 				// `C.O_RDWR | C.O_CREAT` is a value of a type that only C knows.
-				return Value{ typ: .opaque }
+				return Value{
+					typ:       .opaque
+					type_name: 'C.flags'
+				}
 			}
 			if node.op in [.pipe, .amp, .xor]
 				&& g.is_c_flags(g.a.child(node, 0), state) != g.is_c_flags(g.a.child(node, 1), state) {
@@ -190,7 +201,14 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				if !value.typ.is_integer() && value.typ != .opaque {
 					return g.failure(node, 'C flags combine with integers')
 				}
-				return Value{ typ: .opaque }
+				return Value{
+					typ:       .opaque
+					type_name: if value.typ.is_integer() || is_c_type(value.type_name) {
+						'C.flags'
+					} else {
+						''
+					}
+				}
 			}
 			pointer := g.pointer_infix(node, mut state)!
 			if pointer.typ != .void { return pointer }
@@ -224,11 +242,17 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			}
 			left_id := g.a.child(node, 0)
 			right_id := g.a.child(node, 1)
+			if node.op == .left_shift && g.has_wide_size(left_id) {
+				return g.failure(node, 'the C type of `sizeof` is wider than its V type here')
+			}
 			active := node.op !in [.logical_and, .logical_or]
 				&& (g.can_change(left_id) || g.can_change(right_id))
 			start := g.order_mark(active, state)
 			mut left := g.expression(left_id, mut state)!
 			if node.op in [.logical_and, .logical_or] {
+				if left.typ == .opaque && !left.pointer && !g.in_contract {
+					left = g.fresh_scalar(g.source_text(g.a.node(left_id)), .boolean)
+				}
 				if left.typ != .boolean {
 					return g.failure(node, 'boolean operator requires bool operands')
 				}
@@ -345,6 +369,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.rune_literal(node)
 		}
 		.is_expr { return g.type_check(node, state) }
+		.sizeof_expr { return g.size_or_value(id, mut state) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}
@@ -435,6 +460,65 @@ fn (g &Generator) integer_literal(node &flat.Node, negative bool) !Value {
 	}
 }
 
+// wide_literal gives a hexadecimal, octal or binary literal above 2147483647 the
+// integer type of the other operand. C gives such a literal an unsigned or wider
+// type, in which it has the same value.
+fn (g &Generator) wide_literal(id flat.NodeId, typ Scalar) ?Value {
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count == 1 && node.value == '' {
+		return g.wide_literal(g.a.child(node, 0), typ)
+	}
+	text := node.value.replace('_', '').to_lower_ascii()
+	if node.kind != .int_literal || text.len < 3 || text[0] != `0` || text[1] !in [
+		`x`,
+		`o`,
+		`b`,
+	] {
+		return none
+	}
+	base := match text[1] {
+		`x` { 16 }
+		`o` { 8 }
+		else { 2 }
+	}
+	value := strconv.parse_uint(text[2..], base, 64) or { return none }
+	if value <= 2147483647 || !typ.is_integer() || g.width(typ) < 32 || value > g.maximum(typ) {
+		return none
+	}
+	return Value{
+		term: '(_ bv${value} ${g.width(typ)})'
+		typ:  typ
+	}
+}
+
+fn (g &Generator) is_wide_literal(id flat.NodeId) bool {
+	g.wide_literal(id, .unsigned64) or { return false }
+	return true
+}
+
+// wide_literal_infix translates an operation of an integer and a wide literal, such
+// as `word & 0x8080808080808080`. It gives none for other operations.
+fn (mut g Generator) wide_literal_infix(node &flat.Node, mut state State) ?Value {
+	if node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .eq, .ne, .lt, .le, .gt,
+		.ge] {
+		return none
+	}
+	for index in 0 .. 2 {
+		literal := g.a.child(node, index)
+		if !g.is_wide_literal(literal) { continue }
+		if g.contains_value_branch(g.a.child(node, 1 - index)) { return none }
+		other := g.expression(g.a.child(node, 1 - index), mut state) or { return none }
+		if other.is_literal || other.promoted { return none }
+		value := g.wide_literal(literal, other.typ) or { return none }
+		return if index == 0 {
+			g.binary(node, node.op, value, other, mut state) or { return none }
+		} else {
+			g.binary(node, node.op, other, value, mut state) or { return none }
+		}
+	}
+	return none
+}
+
 // pointer_infix translates arithmetic and comparisons whose left operand is
 // an unmodeled pointer local or field, as `p + i` or `p == q`. It returns a
 // `void` value for other expressions.
@@ -444,10 +528,12 @@ fn (mut g Generator) pointer_target(node &flat.Node, pointer Value) !Value {
 	if pointer.pointee != '' {
 		return g.fresh_scalar(g.source_text(node), g.scalar(node, pointer.pointee)!)
 	}
-	if !pointer.type_name.starts_with('&') || pointer.type_name.len < 2 {
+	// Names of field and result types leave out the `&`.
+	target := pointer.type_name.trim_string_left('&')
+	if target == '' || !(pointer.pointer || pointer.type_name.starts_with('&'))
+		|| target in ['voidptr', 'byteptr', 'charptr'] {
 		return g.failure(node, 'the target type of this pointer is unknown')
 	}
-	target := pointer.type_name[1..]
 	if target == 'string' { return g.fresh_text(g.source_text(node)) }
 	return Value{
 		typ:       .opaque
@@ -498,9 +584,71 @@ fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
 	return g.binary(node, node.op, left, right, mut state)
 }
 
+// known_operand gives an unmodeled operand whose type follows from its
+// declaration or its use an unknown value of that type, so that the operation has
+// its usual goals, such as a nonzero divisor.
+fn (mut g Generator) known_operand(node &flat.Node, op flat.Op, value Value, other Value) Value {
+	if value.typ != .opaque || value.pointer || value.present != '' { return value }
+	if op in [.logical_and, .logical_or] {
+		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
+	if value.type_name == 'string' && (other.typ == .text || (other.typ == .opaque
+		&& other.type_name == 'string' && !other.pointer)) {
+		return g.fresh_text(g.source_text(node))
+	}
+	if value.type_name in ['f32', 'f64'] && other.typ == .opaque && !other.pointer
+		&& other.type_name in ['f32', 'f64', ''] {
+		return g.fresh_scalar(g.source_text(node), if value.type_name == 'f32' {
+			Scalar.float32
+		} else {
+			.float64
+		})
+	}
+	return value
+}
+
+// unmodeled_binary translates operations on unmodeled operands that cannot
+// panic, or gives a `void` value. Arithmetic on values of an unknown type stays
+// unsupported: it can overflow or divide by zero.
+fn (mut g Generator) unmodeled_binary(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
+	unsupported := Value{ typ: .void }
+	if g.in_contract { return unsupported }
+	kinds := [Scalar.opaque, .reference, .text, .array, .record]
+	if left.typ !in kinds || right.typ !in kinds { return unsupported }
+	if left.present != '' || right.present != '' { return unsupported }
+	if op in [.pipe, .amp, .xor] && left.typ == .opaque && right.typ == .opaque && !left.pointer
+		&& !right.pointer {
+		// Bitwise operators cannot be overloaded.
+		return Value{
+			typ:       .opaque
+			type_name: if left.type_name == right.type_name
+				|| (is_c_type(left.type_name) && is_c_type(right.type_name)) {
+				left.type_name
+			} else {
+				''
+			}
+		}
+	}
+	if op !in [.eq, .ne, .lt, .le, .gt, .ge] { return unsupported }
+	// The comparison can run an overload of the operands or their elements,
+	// which is unseen code that can get their addresses.
+	for value in [left, right] {
+		if value.interface_name != '' { return unsupported }
+		if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
+	}
+	g.escape_operand_roots(node, state)
+	g.unseen_effect(node, true, mut state)!
+	return g.fresh_scalar(g.source_text(node), .boolean)
+}
+
 fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
 	mut left := left_value
 	mut right := right_value
+	if left.typ in [.opaque, .text, .float32, .float64, .boolean]
+		&& right.typ in [.opaque, .text, .float32, .float64, .boolean] && !g.in_contract {
+		left = g.known_operand(node, op, left_value, right_value)
+		right = g.known_operand(node, op, right_value, left_value)
+	}
 	if (left.promoted || right.promoted) && g.contains_value_branch(g.a.child(node, 1)) {
 		return g.failure(node, 'promoted narrow operands beside value branches require explicit typed variables')
 	}
@@ -536,7 +684,8 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	if left.typ == .opaque {
 		// V only adds an integer to a pointer: `p + i` and `p - i` point
 		// somewhere unmodeled again. Both operands were checked.
-		if op in [.plus, .minus] && right.typ.is_integer() {
+		if op in [.plus, .minus] && right.typ.is_integer() && (left.pointer
+			|| is_pointer_type(left.type_name)) {
 			return Value{
 				typ:       .opaque
 				type_name: left.type_name
@@ -558,8 +707,48 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 			return g.fresh_scalar(g.source_text(node), .boolean)
 		}
 	}
+	if (left.typ == .opaque) != (right.typ == .opaque) && !g.in_contract
+		&& op in [.plus, .minus, .mul, .div, .mod, .pipe, .amp, .xor] {
+		scalar := if left.typ == .opaque { right } else { left }
+		unmodeled := if left.typ == .opaque { left } else { right }
+		if scalar.typ.is_integer() && !unmodeled.pointer && !is_pointer_type(unmodeled.type_name) {
+			// A number of a type that is not known here, as a field below `x is T`.
+			// Checked with the width of the other operand, an operation that never
+			// overflows is one that cannot overflow in a wider type either. The
+			// result can have the wider type, so nothing is known about it.
+			typ := if scalar.is_literal { Scalar.integer } else { scalar.typ }
+			known := g.coerce(node, scalar, typ, true)!
+			any := g.fresh_scalar(g.source_text(node), typ)
+			if left.typ == .opaque {
+				g.binary(node, op, any, known, mut state)!
+			} else {
+				g.binary(node, op, known, any, mut state)!
+			}
+			return Value{
+				typ:       .opaque
+				// A result with a C value stays one.
+				type_name: if is_c_type(unmodeled.type_name) { unmodeled.type_name } else { '' }
+			}
+		}
+	}
+	if op in [.plus, .minus] && left.typ == .reference && right.typ.is_integer() && !g.in_contract {
+		if target := state.bindings[left.target] {
+			if target.value.typ.is_integer() || target.value.typ.is_float() {
+				// `p + n` points somewhere unmodeled, maybe at the target again.
+				g.escape_local(left.target, state)
+				return Value{
+					typ:       .opaque
+					type_name: target.value.typ.name()
+					pointer:   true
+					pointee:   target.value.typ.name()
+				}
+			}
+		}
+	}
 	if !(left.typ.is_scalar() || left.typ.is_float()) || !(right.typ.is_scalar()
 		|| right.typ.is_float()) {
+		value := g.unmodeled_binary(node, op, left, right, mut state)!
+		if value.typ != .void { return value }
 		return g.failure(node, 'container comparisons and operators are unsupported')
 	}
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] && left.typ != right.typ {

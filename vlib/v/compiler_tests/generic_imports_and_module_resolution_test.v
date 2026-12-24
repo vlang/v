@@ -1210,6 +1210,30 @@ fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
+	// A bare import reaches the neighbouring project. Only the dotted name
+	// reaches the module alongside foo in the modules directory.
+	imports := ['bar', 'modules.bar']
+	expected := ['from the neighbour project', 'from the modules directory']
+	mut roots := []string{}
+	for name in imports {
+		dir := os.join_path(root, 'case_${name}')
+		write_modules_lookup_project(dir, name)
+		roots << dir
+	}
+	builds := parallel.amap(roots, fn (dir string) os.Result {
+		empty_modules := os.join_path(dir, 'emptymodules')
+		return os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
+			os.join_path(dir, 'app'), '-b', 'c', '-o', os.join_path(dir, 'modules_root_prog')])
+	})
+	for i, build in builds {
+		assert build.exit_code == 0, build.output
+		run := os.exec([os.join_path(roots[i], 'modules_root_prog')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == expected[i], '${imports[i]}: ${run.output}'
+	}
+}
+
+fn write_modules_lookup_project(root string, name string) {
 	project_dir := os.join_path(root, 'app')
 	foo_dir := os.join_path(project_dir, 'modules', 'foo')
 	nested_bar_dir := os.join_path(project_dir, 'modules', 'bar')
@@ -1248,38 +1272,12 @@ fn main() {
 
 	empty_modules := os.join_path(root, 'emptymodules')
 	os.mkdir_all(empty_modules) or { panic(err) }
-	exe := os.join_path(root, 'modules_root_prog')
-
-	// A bare `bar` climbs out of `modules/` without stopping in it, and reaches the
-	// neighbour -- the directory next to `foo` is not what the name means.
 	os.write_file(os.join_path(foo_dir, 'foo.v'), 'module foo
 
-import bar
+import ${name}
 
 pub fn value() string {
 	return bar.value()
 }
 ') or { panic(err) }
-	bare := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules', project_dir,
-		'-b', 'c', '-o', exe])
-	assert bare.exit_code == 0, bare.output
-	bare_run := os.exec([exe])
-	assert bare_run.exit_code == 0, bare_run.output
-	assert bare_run.output.trim_space() == 'from the neighbour project', bare_run.output
-
-	// The neighbour in `modules/` is reached by the name the layout gives it.
-	os.write_file(os.join_path(foo_dir, 'foo.v'), 'module foo
-
-import modules.bar
-
-pub fn value() string {
-	return bar.value()
-}
-') or { panic(err) }
-	dotted := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
-		project_dir, '-b', 'c', '-o', exe])
-	assert dotted.exit_code == 0, dotted.output
-	dotted_run := os.exec([exe])
-	assert dotted_run.exit_code == 0, dotted_run.output
-	assert dotted_run.output.trim_space() == 'from the modules directory', dotted_run.output
 }

@@ -73,3 +73,18 @@ fn test_shadowed_err_type_is_used_for_every_payload_binding() {
 	assert value.msg() == 'multi payload'
 	assert recovered_non_error_payload() or { panic('unexpected failure: ${err}') } == 42
 }
+
+fn stored_error_payload() !IError {
+	value := error('stored')
+	return value
+}
+
+fn test_stored_error_payload_is_successful() {
+	value := stored_error_payload() or { panic(err) }
+	assert value.msg() == 'stored'
+	failing_error_payload() or {
+		assert err.msg() == 'outer failure'
+		return
+	}
+	assert false
+}

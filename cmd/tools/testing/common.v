@@ -747,18 +747,23 @@ pub fn (mut ts TestSession) exec_env(args []string, env map[string]string, mtc M
 // processes it started are killed, and the second result is true. The output of a killed run is
 // what it had written until then. The child gets the variables of `env` with or without a limit.
 pub fn (mut ts TestSession) exec_timed(args []string, env map[string]string, mtc MessageThreadContext) (os.Result, bool) {
+	return ts.exec_with_limit(args, env, ts.timeout_s, mtc)
+}
+
+// exec_with_limit is exec_timed with a limit of `timeout_s` seconds; 0 means no limit.
+fn (mut ts TestSession) exec_with_limit(args []string, env map[string]string, timeout_s int, mtc MessageThreadContext) (os.Result, bool) {
 	mut test_env := env.clone()
 	// This also reaches child compiler invocations and tests run as one batch.
 	test_env['V_C_ERROR_BUG_REPORT_DISABLED'] = '1'
-	if ts.timeout_s <= 0 {
+	if timeout_s <= 0 {
 		return ts.exec_env(args, test_env, mtc), false
 	}
 	if show_cmd {
 		shown_env := '${test_env} '
-		ts.append_message(.info, '> execute cmd: ${shown_env}${args.join(' ')} (limit ${ts.timeout_s} s)',
+		ts.append_message(.info, '> execute cmd: ${shown_env}${args.join(' ')} (limit ${timeout_s} s)',
 			mtc)
 	}
-	return cmdexec.run_merged_timed_with_env(args[0], args[1..], i64(ts.timeout_s) * 1000,
+	return cmdexec.run_merged_timed_with_env(args[0], args[1..], i64(timeout_s) * 1000,
 		test_env, false)
 }
 

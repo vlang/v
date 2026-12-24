@@ -43,6 +43,34 @@ fn main() {
 }
 "
 
+const autofree_discard_multi_decl_source = r"struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println('freed ${r.id}')
+}
+
+fn make(id int) Resource {
+	return Resource{id: id}
+}
+
+fn number(n int) int {
+	println('number ${n}')
+	return n
+}
+
+fn main() {
+	{
+		a, _ := number(1), make(2)
+		_, b := make(3), number(4)
+		println(a + b)
+	}
+	println('after')
+}
+"
+
 // run_autofree_discard_program compiles and runs `source_text` under both
 // autofree modes, expecting the destructor of the discarded value to run once.
 fn run_autofree_discard_program(name string, source_text string, expected string) ! {
@@ -68,4 +96,9 @@ fn test_autofree_discarded_single_return_is_released() {
 
 fn test_autofree_discarded_multi_return_slot_is_released() {
 	run_autofree_discard_program('multi', autofree_discard_multi_return_source, 'multi freed 7\n1\nafter\n')!
+}
+
+fn test_autofree_discarded_multi_decl_value_is_released() {
+	run_autofree_discard_program('multi_decl', autofree_discard_multi_decl_source,
+		'number 1\nfreed 2\nfreed 3\nnumber 4\n5\nafter\n')!
 }

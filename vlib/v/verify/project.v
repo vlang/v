@@ -330,6 +330,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		g.signatures[name] = signature
 	}
+	for name, _ in g.signatures {
+		symbol := name.all_after_last('.')
+		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
+	}
 	for raw in inactive_parser.a.file_node_ids {
 		file_node := inactive_parser.a.node(flat.NodeId(raw))
 		for id in inactive_parser.a.children_of(file_node) {
@@ -469,6 +473,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	}
 	g.order = g.order.filter(it in reachable)
 	g.collect_generic_types()
+	g.collect_early_functions()
 	mut checked := 0
 	mut selected_checked := 0
 	for name in g.order {
@@ -745,6 +750,14 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 					return error('imported function `${name}` is not public')
 				}
 				a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
+			} else if owner.children_count <= 1 {
+				// `Matrix.identity()` and `svg.Matrix.identity()` call a static method.
+				name := static_method_name(a, owner, callee.value, module_name, imports, locals)
+				if name in declarations
+					&& (name.starts_with(qualified_function(module_name, owner.value))
+						|| public_functions[name]) {
+					a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
+				}
 			}
 		}
 	}
@@ -777,6 +790,22 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 	for child in a.children_of(&node) {
 		resolve_call_targets(mut a, child, module_name, imports, declarations, public_functions, locals)!
 	}
+}
+
+// static_method_name names the function that `Type.method` or `module.Type.method`
+// calls if the owner is a type.
+fn static_method_name(a &flat.FlatAst, owner &flat.Node, method string, module_name string, imports map[string]string, locals map[string]bool) string {
+	marker := flat.static_type_method_name_marker
+	if owner.kind == .ident && owner.children_count == 0 && owner.value !in locals {
+		return qualified_function(module_name, '${owner.value}${marker}${method}')
+	}
+	if owner.kind == .selector && owner.children_count == 1 {
+		root := a.child_node(owner, 0)
+		if root.kind == .ident && root.value in imports && root.value !in locals {
+			return qualified_function(imports[root.value], '${owner.value}${marker}${method}')
+		}
+	}
+	return ''
 }
 
 // collect_conditional_functions finds the function declarations in every branch
