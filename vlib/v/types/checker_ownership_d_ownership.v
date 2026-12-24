@@ -5944,6 +5944,18 @@ fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id
 				else { return none }
 			}
 		}
+		.selector {
+			if node.children_count == 0 || node.value.len == 0 {
+				return none
+			}
+			base := tc.ownership_prescan_param_value_type(fn_node, tc.a.child(node, 0),
+				depth + 1)?
+			clean := unalias_type(unwrap_pointer(base))
+			if clean !is Struct {
+				return none
+			}
+			return tc.struct_field_type(clean.source_type_id(), node.value)
+		}
 		else {
 			return none
 		}
@@ -21853,7 +21865,19 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 	node := tc.a.node(clean_id)
 	match node.kind {
 		.string_literal { return true }
-		.string_interp { return tc.ownership_string_interp_allocates(clean_id) }
+		.string_interp {
+			if tc.ownership_string_interp_allocates(clean_id) {
+				return true
+			}
+			// During the return prescan, parameter/field types are not resolved yet.
+			if tc.ownership != unsafe { nil } && tc.ownership.fresh_string_prescan_fn != '' {
+				if decl := tc.visible_mutation_fn_decl(tc.ownership.fresh_string_prescan_fn, '') {
+					return tc.ownership_prescan_param_interp_allocates(tc.a.node(flat.NodeId(decl.idx)),
+						clean_id)
+				}
+			}
+			return false
+		}
 		.block {
 			return node.children_count > 0
 				&& tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))
