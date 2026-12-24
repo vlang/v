@@ -176,12 +176,12 @@ and macOS producers of the compilers build it too, as `<sha>-<platform>-shared-v
 (`build_test_compilers.sh`). The setup action installs both and names them in
 `V3_TEST_UNIT_SHARED_V3`, `V3_TEST_UNIT_SHARED_V3_OWNERSHIP` and `V3_TEST_UNIT_V3_SRC`, so that
 `v test` sessions and the unit job use them instead of building V; each unit shard receives a
-private copy. Windows sessions still build their own. Compiler unit tests use four runner
-groups, each with four workers, for sixteen disjoint shards. The counts are fixed across
-runners, and whole test-binary batches stay together. A failed group does not cancel the
-others. Each job compiles the harness once and runs it directly so its compiler does not remain
-resident during testing. It builds the modules that nearly every unit test compiles, builtin first,
-with
+private copy. Windows sessions still build their own, and Intel macOS has no job that runs
+tests. Compiler unit tests use four runner groups, each with four workers, for sixteen disjoint
+shards. The counts are fixed across runners, and whole test-binary batches stay together. A
+failed group does not cancel the others. Each job compiles the harness once and runs it directly
+so its compiler does not remain resident during testing. It builds the modules that nearly every
+unit test compiles, builtin first, with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
 and every batch starts from a copy of it. These jobs use static `--shard i/16` selection;
 `--claims` requires a shared filesystem and would ignore that selection. A standalone
