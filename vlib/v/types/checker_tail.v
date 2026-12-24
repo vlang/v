@@ -8164,9 +8164,13 @@ pub fn (tc &TypeChecker) array_accessor_result_is_borrowed(id flat.NodeId) bool 
 		break
 	}
 	if final_field == flat.empty_node {
-		return false
+		// The element itself, as in `names.last() == 'x'`, follows the rules of a string field.
+		if tc.array_accessor_elem_type(tc.a.node(id)) !is String {
+			return false
+		}
+		final_field = id
 	}
-	raw_final_type := tc.resolve_type(final_field)
+	raw_final_type := if final_field == id { Type(string_) } else { tc.resolve_type(final_field) }
 	final_type := unalias_type(raw_final_type)
 	if !tc.ownership_type_requires_destruction(final_type)
 		&& !tc.array_accessor_type_contains_pointer(final_type) {
@@ -8511,6 +8515,31 @@ fn (tc &TypeChecker) array_accessor_type_has_custom_str_method(typ &Type) bool {
 	return method_module != 'builtin'
 }
 
+// array_accessor_elem_type is the element type of the array that a call of `first()` or `last()`
+// reads, or Void for any other node.
+fn (tc &TypeChecker) array_accessor_elem_type(node &flat.Node) Type {
+	if node.kind != .call || node.children_count != 1 { return Type(void_) }
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.value !in ['first', 'last'] || callee.children_count != 1 {
+		return Type(void_)
+	}
+	base := unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0)))
+	return if base is Array { *base.elem_type } else { Type(void_) }
+}
+
+// array_accessor_call_is_stable reports a call of the builtin `first()` or `last()` that does
+// not run user code: it only reads the array, also when it clones the element.
+fn (tc &TypeChecker) array_accessor_call_is_stable(id flat.NodeId, node &flat.Node) bool {
+	elem_type := tc.array_accessor_elem_type(node)
+	if elem_type is Void
+		|| (tc.resolved_call_name(id) or { '' }) !in ['', 'array.first', 'array.last'] {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	return !tc.accessor_calls_user_code(elem_type, .clone, .none, mut seen)
+		&& tc.array_accessor_borrow_sibling_is_stable(tc.a.child(tc.a.child_node(node, 0), 0))
+}
+
 fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) bool {
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .directive && node.value == 'string_interp_format' {
@@ -8552,6 +8581,9 @@ fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) boo
 	}
 	if node.kind == .selector && tc.array_accessor_method_value_clone_can_run_user_code(id) {
 		return false
+	}
+	if tc.array_accessor_call_is_stable(id, node) {
+		return true
 	}
 	if node.kind !in [.paren, .selector, .index, .prefix, .cast_expr, .as_expr, .is_expr, .in_expr,
 		.infix, .range] {
@@ -10038,9 +10070,9 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		if clean_array := array_like_type_for_method(clean, fn_node.value) {
 			match fn_node.value {
 				'first', 'last', 'pop', 'pop_left' {
-					if fn_node.value in ['first', 'last']
-						&& !tc.array_accessor_result_is_borrowed(id) {
-						if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
+					if fn_node.value in ['first', 'last'] {
+						bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) or { '' }
+						if bad_type != '' && !tc.array_accessor_result_is_borrowed(id) {
 							tc.record_error(.call_arg_mismatch, 'cannot return an independent array element: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 						}
 					}
