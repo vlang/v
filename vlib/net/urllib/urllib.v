@@ -443,13 +443,24 @@ fn get_scheme(rawurl string) !string {
 // If sep does not occur in s then s and the empty string is returned.
 fn split(s string, sep u8, cutc bool) (string, string) {
 	i := s.index_u8(sep)
-	if i < 0 {
-		return s, ''
+	$if ownership ? {
+		// `s` is consumed here, so the returned views must own independent copies.
+		if i < 0 {
+			return s.clone(), ''
+		}
+		if cutc {
+			return s[..i].clone(), s[i + 1..].clone()
+		}
+		return s[..i].clone(), s[i..].clone()
+	} $else {
+		if i < 0 {
+			return s, ''
+		}
+		if cutc {
+			return s[..i], s[i + 1..]
+		}
+		return s[..i], s[i..]
 	}
-	if cutc {
-		return s[..i], s[i + 1..]
-	}
-	return s[..i], s[i..]
 }
 
 // parse parses rawurl into a URL structure.
