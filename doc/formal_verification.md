@@ -309,8 +309,13 @@ the decrease check even if the postcondition would otherwise follow. All checks 
 before callers can rely on the result.
 
 This rules out infinite chains of direct self-calls. It makes no guarantee about available
-stack space or termination of loops. Mutual recursion, recursive methods, custom measures
-and recursion without an integer parameter are unsupported.
+stack space or termination of loops.
+
+A function without an integer parameter, such as one that walks a tree, and functions that
+call each other are checked too. Such a self-call, or one call of the cycle, is an abstract
+call: its result is unknown, its postconditions are not assumed, and nothing is claimed about
+termination. When the callee has a `requires` clause or a range-typed parameter, the function
+is skipped.
 
 ## Runtime behavior
 
@@ -630,7 +635,7 @@ The command stops at C source generation without running the user program.
 Cross-target verification is not exposed. The proof model and compiler check use the standard
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
-Functions using unsupported loop forms, mutual recursion, function values, 128-bit arithmetic,
+Functions using unsupported loop forms, function values, 128-bit arithmetic,
 other multiple assignments, unsupported `match` forms, globals, shared memory, unsupported
 `defer` forms, other unsafe code or assembly, or other compile-time constructs are skipped.
 This also applies to unsupported code in unreachable branches.
@@ -639,8 +644,9 @@ The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals. The `noinline`,
 `manualfree`, `markused`, `unsafe`, `must_use`, `deprecated`, `deprecated_after`,
 `no_profile`, `no_trace` and `reused` attributes do not change a body's meaning and are
-accepted too. A call to a `noreturn` function is treated as a call that can return. Other
-function attributes, such as `@[if flag ?]`, are skipped. The `has_globals`, `generated`,
+accepted too. A call to a `noreturn` function is treated as a call that can return. The body
+of an `@[if flag ?]` function is checked, and its calls, with their arguments, can happen or not.
+Functions with other attributes are skipped. The `has_globals`, `generated`,
 `manualfree`, `deprecated` and `deprecated_after` module attributes are accepted; uses of
 globals are still skipped. Other module attributes, such as `translated`, block verification of
 the file.
@@ -870,6 +876,14 @@ index inside the array. `a.join(sep)`, `a.join_lines()`, `[]u8.bytestr()`, `[]u8
 `[]rune.string()` return new strings, which share no memory with a mutable array. An enum
 shorthand argument such as `.not_found` takes the enum of the parameter, and `x in [a, b]`
 compares `x` with each element.
+
+`x as T` gives an unknown value of type `T`. V panics when `x` holds another type, so the
+assertion is a goal, which nothing in the model can prove. The literal of a map whose keys or
+values are outside the model, as `map[string]string{}`, is an opaque map.
+
+A branch of an `if` or `match` value can leave the function or the program, as in
+`x := if n > 0 { n } else { return error('empty') }`. An `if` value also accepts a guard, as
+`x := if y := find(n) { y } else { 0 }`.
 
 A constant whose initializer calls a function, as `const started = time.now()`, has one unknown
 value of the function's result type. The name of a function that is not called, as in
@@ -1190,14 +1204,23 @@ Other flags, such as `tinyc`, `clang`, `debug`, `prod` and `-d` defines, are not
 the proof. Each becomes a free Boolean, so every branch it allows must verify, and the
 result holds for every C compiler and define that selects the same source files. Branches
 that the host target cannot compile are not translated. `@BACKEND == 'c'` is true and
-`@BACKEND != 'c'` is false, because the proof models the C backend. Other compile-time
-comparisons are unsupported, apart from type checks: `$if T is int` in a generic function holds
-for some instantiations, so both branches are checked, and `T` stays an unknown type in them. Two
+`@BACKEND != 'c'` is false, because the proof models the C backend. `$if T is int`, `$if T in
+[int, string]` and comparisons of metadata, as `T.name == 'x'`, hold for some instantiations of a
+generic function, so both branches are checked, and `T` stays an unknown type in them. Two
 calls of one function can take different branches. An `$if` with an `$else` is also accepted as a
 value, as in `flags := $if debug { 1 } $else { 0 }`: an undecided one can have the value of either
 branch, and both branches must have the same type. When a function returns only inside `$if`
 blocks, as in `$if foo ? { return 1 }` and `$if !foo ? { return 2 }`, one goal checks that they
 cover every build.
+
+The body of `$for field in T.fields`, and of the loops over `methods`, `params`, `values`,
+`variants` and `attributes`, is checked once for an arbitrary member, like a [loop beyond the
+expansion budget](#loops-beyond-the-expansion-budget). `field.name` and the other metadata have
+unknown values, `x.$(field.name)` is a field of an unknown type, and a `break` or `continue` out of
+the body skips the function. `$d('name', 5)` is any value of the type of its default, which `-d`
+can replace, and `$zero(T)` and `$new(T)` give an opaque value. A branch that reaches
+`$compile_error` belongs to no program, so nothing after it is a goal there. `x.$method()`,
+`$env`, `$embed_file` and `$tmpl` are unsupported.
 
 Code under a flag can call functions of a file that this build leaves out, such as
 `impl_d_flag.v`. `v verify` reads only the signatures of these files. A call to such a

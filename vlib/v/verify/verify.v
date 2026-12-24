@@ -167,6 +167,8 @@ mut:
 	method_modules map[string][]string
 	// Tells the type parameters of an expanded call from those of its caller.
 	comptime_scope string
+	// Functions with an attribute such as `@[if trace ?]`.
+	conditional_functions map[string]bool
 	// The declaration of the function that is being checked.
 	current_node flat.NodeId = flat.empty_node
 	// Type aliases by qualified name, to the target type as written.
@@ -607,6 +609,9 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 		.for_stmt {
 			g.invariant_loop(node, mut state)!
 		}
+		.comptime_for {
+			g.metadata_loop(node, mut state)!
+		}
 		.break_stmt, .continue_stmt {
 			g.loop_jump(node, mut state)!
 		}
@@ -711,6 +716,11 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				return g.failure(node, 'unsupported expression statement')
 			}
 			call := g.a.child_node(node, 0)
+			if call.value == '__v_compile_error' {
+				// The build fails where this branch is selected.
+				state.path = 'false'
+				return
+			}
 			if g.is_builtin_panic(call, 'panic' in state.bindings) {
 				g.builtin_panic(call, mut state)!
 				return
@@ -781,6 +791,15 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		}
 		return
 	}
+	if is_dynamic_field(lhs) && node.kind != .decl_assign {
+		g.dynamic_field(lhs, mut state)!
+		if node.op != .assign {
+			g.unmodeled_update(node, mut state)!
+			return
+		}
+		g.unmodeled_write(node, mut state)!
+		return
+	}
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
 		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
 			// `p.x += 1` would also need the arithmetic checks of the update.
@@ -789,6 +808,10 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 				return
 			}
 			g.unmodeled_write(node, mut state)!
+			return
+		}
+		if g.selects_element(g.a.child(lhs, 0)) {
+			g.assign_element_field(node, g.a.child(lhs, 0), mut state)!
 			return
 		}
 		g.assign_field(node, lhs, mut state)!
@@ -1021,7 +1044,11 @@ fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Valu
 		return g.fresh_scalar(g.source_text(node), previous.typ)
 	}
 	mut value := rhs
-	if node.op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
+	// `x *= n` with a float `x` converts an integer `n` as `x * n` does.
+	converts := previous.typ.is_float() && value.typ.is_integer() && !value.is_literal
+		&& node.op in [.plus_assign, .minus_assign, .mul_assign, .div_assign]
+	if !converts
+		&& node.op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
 		value = g.coerce(node, value, previous.typ, node.op != .assign)!
 	}
 	mut result := value

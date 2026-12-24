@@ -1240,6 +1240,16 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		|| (value.typ == .opaque && container_kind(value.type_name) == 'array')) {
 		return g.element_predicate_call(node, value, method, mut state)
 	}
+	if method in ['keys', 'values'] && node.children_count == 1 && !named && value.typ == .opaque
+		&& container_kind(value.type_name) == 'map' && !g.alias_defines_method(method) {
+		// A new array of the keys or the values. V implements both without calls.
+		element := if method == 'keys' {
+			map_key_type_name(value.type_name)
+		} else {
+			map_value_type_name(value.type_name)
+		}
+		if element != '' { return Value{ typ: .opaque, type_name: '[]${element}' } }
+	}
 	target := g.abstract_method_target(value, method)
 	if method == 'str' && node.children_count == 1 && value.typ == .array
 		&& value.alias_name == '' && builtin_elements(value.type_name)
@@ -1251,6 +1261,11 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		&& method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted', 'sorted_with_compare',
 			'reverse'] {
 		return g.array_order_method(node, receiver, value, method, mut state)
+	}
+	if value.typ == .opaque && !named && container_kind(value.type_name) == 'array'
+		&& target !in g.signatures && method in ['sort', 'sort_with_compare', 'reverse_in_place',
+		'sorted', 'sorted_with_compare', 'reverse'] {
+		return g.unmodeled_order_method(node, value, method, mut state)
 	}
 	if value.alias_name == '' && node.children_count == 2 && method in ['contains', 'index',
 		'last_index']
@@ -1443,16 +1458,24 @@ fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method
 			pointer:   is_pointer_type(element_name)
 		}
 	}
-	saved := state.bindings['it'] or { Binding{} }
-	had_it := 'it' in state.bindings
-	state.bindings['it'] = Binding{
+	// An empty array never runs the body, so its effects and facts, as after
+	// `return`, only hold where it did run.
+	ran := g.fresh_scalar('${g.source_text(node)} has an element', .boolean).term
+	mut iteration := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, ran)
+	}
+	iteration.bindings['it'] = Binding{
 		value: element
 	}
-	result := g.expression(body_id, mut state) or {
-		if had_it { state.bindings['it'] = saved } else { state.bindings.delete('it') }
-		return err
+	result := g.expression(body_id, mut iteration)!
+	if result.typ == .void { return g.failure(node, 'expected a value of every element') }
+	if saved := state.bindings['it'] { iteration.bindings['it'] = saved }
+	skipped := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, negate(ran))
 	}
-	if had_it { state.bindings['it'] = saved } else { state.bindings.delete('it') }
+	g.merge_states(node, ran, iteration, skipped, mut state)!
 	if method != 'map' && result.typ != .boolean {
 		return g.failure(node, 'expected a Boolean condition over `it`')
 	}
@@ -1487,7 +1510,7 @@ fn (g &Generator) assigns_locals(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	if node.kind in [.assign, .decl_assign, .selector_assign, .index_assign]
-		|| (node.kind == .postfix && node.op in [.inc, .dec]) {
+		|| (node.kind == .postfix && node.op in [.inc, .dec]) || is_append(node) {
 		return true
 	}
 	for child in g.a.children_of(node) {
@@ -1915,4 +1938,59 @@ fn declared_generics(a &flat.FlatAst, node &flat.Node) []string {
 		break
 	}
 	return names
+}
+
+// unmodeled_order_method translates `keys.sort()` and similar methods of an unmodeled
+// array. The comparison of two elements can run code.
+fn (mut g Generator) unmodeled_order_method(node &flat.Node, value Value, method string, mut state State) !Value {
+	g.check_local_effect(node)!
+	for argument in g.a.children_of(node)[1..] {
+		if method.ends_with('_with_compare') {
+			g.forget_value(argument, mut state)!
+		} else if !g.is_plain_comparison(argument) {
+			return g.failure(node, 'unsupported comparison in `${method}`')
+		}
+	}
+	g.unseen_effect(node, true, mut state)!
+	return if method in ['sort', 'sort_with_compare', 'reverse_in_place'] {
+		Value{ typ: .void }
+	} else {
+		Value{ ...value, pointer: false, pointee: '' }
+	}
+}
+
+// is_plain_comparison reports whether an expression such as `a.name < b.name` has
+// nothing to check.
+fn (g &Generator) is_plain_comparison(id flat.NodeId) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident { true }
+		.selector, .paren { node.children_count == 1 && g.is_plain_comparison(g.a.child(node, 0)) }
+		.infix {
+			node.op in [.lt, .gt, .le, .ge, .eq, .ne, .logical_and, .logical_or]
+				&& g.a.children_of(node).all(g.is_plain_comparison(it))
+		}
+		else { false }
+	}
+}
+
+// conditional_call translates a call of an `@[if flag ?]` function, which some builds
+// leave out with its arguments. Whether this build does is not known.
+fn (mut g Generator) conditional_call(node &flat.Node, target string, arguments []flat.NodeId, returns bool, mut state State) !Value {
+	if returns || !g.can_abstract(target) || g.signatures[target].result !in ['', 'void'] {
+		return g.failure(node, 'unsupported call of a function with an `if` attribute')
+	}
+	// The arguments of a call that the build leaves out are not evaluated either.
+	called := g.fresh_scalar('the build calls ${target}', .boolean).term
+	mut yes := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, called)
+	}
+	result := g.abstract_call(node, target, arguments, mut yes)!
+	no := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, negate(called))
+	}
+	g.merge_states(node, called, yes, no, mut state)!
+	return result
 }
