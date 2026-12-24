@@ -257,28 +257,26 @@ mut:
 struct OwnershipState {
 mut:
 	// Completed before lowering and shared read-only by code generation forks.
-	temporary_summaries       map[int]OwnershipTemporarySummary
-	temporary_generic_results map[u64]bool
-	temporaries_ready         bool
-	fresh_error_decls         map[int]bool
-	fresh_errors_ready        bool
-	drop_frees_own_fields     map[u32]bool
-	owned_vars                map[string]flat.NodeId
-	owned_var_types           flat.TypeTextBindings
-	moved_vars                map[string]MovedVar
-	borrowed_vars             map[string][]BorrowInfo
-	thread_borrows            map[string][]ThreadHandleBorrow
-	thread_handles            map[string]flat.NodeId
-	ownership_fns             map[string]bool
-	fresh_array_returns       map[string]bool // function and source file -> all returns are fresh arrays/maps
-	fresh_string_returns      map[string]bool // function -> all returns are new strings or literals
-	// option_string_returns holds the functions whose returns are all new strings only when the
-	// `?string` calls count as well. Their results are owned by a local that passes
-	// ownership_option_string_uses_are_safe. Everywhere else they are borrowed.
-	option_string_returns            map[string]bool
-	fresh_string_prescan_fn          string    // function whose string returns are being prescanned
-	fresh_string_prescan_node        flat.Node // declaration of fresh_string_prescan_fn
-	return_prescan_decl              int       // top-level declaration whose returns are being prescanned
+	temporary_summaries              map[int]OwnershipTemporarySummary
+	temporary_generic_results        map[u64]bool
+	temporaries_ready                bool
+	buffer_proof                     bool // see OwnershipParameterProof.buffer_borrowed
+	fresh_error_decls                map[int]bool
+	fresh_errors_ready               bool
+	drop_frees_own_fields            map[u32]bool
+	owned_vars                       map[string]flat.NodeId
+	owned_var_types                  flat.TypeTextBindings
+	moved_vars                       map[string]MovedVar
+	borrowed_vars                    map[string][]BorrowInfo
+	thread_borrows                   map[string][]ThreadHandleBorrow
+	thread_handles                   map[string]flat.NodeId
+	ownership_fns                    map[string]bool
+	fresh_array_returns              map[string]bool // function and source file -> all returns are fresh arrays/maps
+	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
+	option_string_returns            map[string]bool // like fresh_string_returns, but `?string` calls count too; see ownership_option_string_uses_are_safe
+	fresh_string_prescan_fn          string          // function whose string returns are being prescanned
+	fresh_string_prescan_node        flat.Node       // declaration of fresh_string_prescan_fn
+	return_prescan_decl              int             // top-level declaration whose returns are being prescanned
 	ownership_fn_params              map[string]bool
 	ownership_fn_returns_param       map[string][]int
 	ownership_fn_array_headers       map[string][]int
