@@ -14406,7 +14406,7 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
 		}
 		if capture.kind == .ident && capture.value.len > 0 {
 			capture_type := tc.cur_scope.lookup_id(capture.name_id()) or { continue }
-			if tc.type_has_declaration_attribute(capture_type, 'nocopy') {
+			if capture_type !is Pointer && tc.type_has_declaration_attribute(capture_type, 'nocopy') {
 				capture_id := tc.a.child(&node, i)
 				tc.record_value_error(.assignment_mismatch, 'cannot capture @[nocopy] struct by value: use a reference instead', capture_id)
 			}

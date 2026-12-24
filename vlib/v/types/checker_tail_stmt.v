@@ -5027,8 +5027,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			} else {
 				builtin_void_type
 			}
-			if expected !is Pointer && tc.type_has_declaration_attribute(expected, 'nocopy') {
-				tc.record_error_at(.assignment_mismatch, 'cannot copy @[nocopy] struct: use a reference instead', value_id, tc.a.node(value_id).pos)
+			// A fresh constructor or struct literal does not copy an existing `@[nocopy]` value.
+			if expected !is Pointer && value_node.kind in [.ident, .selector, .index]
+				&& tc.type_has_declaration_attribute(expected, 'nocopy') {
+				tc.record_error_at(.assignment_mismatch, 'cannot copy @[nocopy] struct: use a reference instead', value_id, value_node.pos)
 			}
 			// Like V1, a `@[heap]` struct may retain a pointer parameter in its fields.
 			if expected is Pointer && !tc.type_has_declaration_attribute(Type(init_struct), 'heap') {

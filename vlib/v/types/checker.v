@@ -20576,7 +20576,7 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		}
 		if default_id := tc.first_child_id(field) {
 			default := tc.a.node(default_id)
-			if tc.type_has_declaration_attribute(field_type_raw, 'nocopy') {
+			if field_type_raw !is Pointer && tc.type_has_declaration_attribute(field_type_raw, 'nocopy') {
 				tc.record_error_at(.assignment_mismatch, 'cannot copy @[nocopy] struct: use a reference instead', default_id, default.pos)
 			}
 			if source_field_decl_is_mut(*field) && field_type is Map && default.kind == .ident
