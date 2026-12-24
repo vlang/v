@@ -52,8 +52,10 @@ fn retained_c_file(name string) string {
 fn build_and_run(name string, flags string) (os.Result, string) {
 	exe := os.join_path(incbin_workspace, name)
 	main_file := os.join_path(incbin_workspace, 'main.v')
-	build := os.exec([incbin_vexe, '-prod', '-showcc', ...(os.split_args(flags) or { panic(err) }),
-		'-o', exe, main_file])
+	// Keep production embedding and cache selection, but skip C optimization
+	// when checking how the payload is stored and linked.
+	build := os.exec([incbin_vexe, '-prod', '-no-prod-options', '-showcc',
+		...(os.split_args(flags) or { panic(err) }), '-o', exe, main_file])
 	assert build.exit_code == 0, build.output
 	// V writes the executable next to the `-o` name, adding `.exe` on Windows, and
 	// `os.exec` does not add it, so name the file that is actually there. The `-o`

@@ -28,6 +28,18 @@ pub fn decode_config(reader io.Reader) !image.Config {
 	return internal.decode_config(reader, signature)
 }
 
+// decode_bytes reads a PNG from an encoded byte slice into an eight-bit,
+// non-premultiplied NRGBA image.
+pub fn decode_bytes(data []u8) !image.Image {
+	return decode(io.new_string_reader(data.bytestr()))
+}
+
+// decode_config_bytes reads the color model and dimensions of an encoded PNG
+// byte slice without decompressing pixels.
+pub fn decode_config_bytes(data []u8) !image.Config {
+	return decode_config(io.new_string_reader(data.bytestr()))
+}
+
 // encode_to_bytes encodes img as a lossless, eight-bit RGBA PNG.
 pub fn encode_to_bytes(img image.Image) ![]u8 {
 	return internal.encode(img, false, 0)

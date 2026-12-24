@@ -99,13 +99,16 @@ fn main() {
 }
 
 fn test_concrete_private_methods_remain_private_through_values_and_pointers() {
+	mut jobs := []thread !os.Result{}
 	for i, source in [
 		'fn main() { r := holder.Record{}; println(r.read()) }',
 		'fn main() { r := &holder.Record{}; println(r.read()) }',
 		'fn main() { mut r := holder.Record{}; println(r.change()) }',
 		'fn main() { mut r := &holder.Record{}; println(r.change()) }',
 	] {
-		result := compile_interface_visibility_case('private_${i}', source, false)!
+		jobs << spawn compile_interface_visibility_case('private_${i}', source, false)
+	}
+	for result in jobs.wait()! {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('is private'), result.output
 		assert result.output.contains('Record.'), result.output
@@ -122,12 +125,15 @@ fn main() { println(holder.consume_hidden(Reader{})) }
 }
 
 fn test_private_interface_default_methods_remain_private() {
+	mut jobs := []thread !os.Result{}
 	for i, name in ['Downloader', 'InheritedDownloader'] {
-		result := compile_interface_visibility_case('private_default_${i}', 'fn inspect(r holder.${name}) int {
+		jobs << spawn compile_interface_visibility_case('private_default_${i}', 'fn inspect(r holder.${name}) int {
  return r.hidden_default()
 }
 fn main() {}
-', false)!
+', false)
+	}
+	for result in jobs.wait()! {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('is private'), result.output
 		assert result.output.contains('hidden_default'), result.output
@@ -470,8 +476,9 @@ fn scoped_monomorph_compiler(dir string) string {
 	bin := os.join_path(dir, 'compiler' + scoped_monomorph_bin_suffix)
 	// `-prealloc` enables memory-bounded specialization. Use Clang or GCC so the
 	// compiler can enter the parallel specializer on targets where TinyCC cannot.
-	build := os.exec([@VEXE, '-gc', 'none', '-cc', scoped_monomorph_cc(), '-prealloc', '-path',
-		'${scoped_monomorph_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, scoped_monomorph_v_src])
+	build := os.exec([@VEXE, '-gc', 'none', '-cc', scoped_monomorph_cc(), '-parallel-cc', '-prealloc',
+		'-path', '${scoped_monomorph_vlib_dir}' + '|@vlib|@vmodules', '-o', bin,
+		scoped_monomorph_v_src])
 	assert build.exit_code == 0, build.output
 	return bin
 }
@@ -630,8 +637,6 @@ fn compile_interface_return_batch(output_path string, cases []InterfaceReturnCas
 }
 
 fn run_interface_return_batch(output_path string, cases []InterfaceReturnCase) {
-	compile := compile_interface_return_batch(output_path, cases)
-	assert compile.exit_code == 0, compile.output
 	for case in cases {
 		run := os.exec([output_path, case.name])
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
@@ -639,8 +644,7 @@ fn run_interface_return_batch(output_path string, cases []InterfaceReturnCase) {
 	}
 }
 
-fn check_interface_return_rejections(output_path string, cases []InterfaceReturnCase) {
-	compile := compile_interface_return_batch(output_path, cases)
+fn check_interface_return_rejections(compile os.Result, cases []InterfaceReturnCase) {
 	assert compile.exit_code != 0, compile.output
 	mut errors := map[string][]string{}
 	for line in compile.output.split_into_lines() {
@@ -659,7 +663,7 @@ fn test_interface_method_return_only_accepts_alias_equivalence() {
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 
-	run_interface_return_batch(os.join_path(root, 'accepted', 'program'), [
+	accepted := [
 		InterfaceReturnCase{
 			name:     'chained_alias'
 			source:   'type Value = int\n\ntype ChainedValue = Value\n\ninterface Provider {\n\tvalue() int\n}\n\nstruct AliasedValue {}\n\nfn (a AliasedValue) value() ChainedValue {\n\treturn 42\n}\n\nfn main() {\n\tprovider := Provider(AliasedValue{})\n\tprintln(provider.value())\n}\n'
@@ -685,9 +689,8 @@ fn test_interface_method_return_only_accepts_alias_equivalence() {
 			source:   'type Msg = string\n\ntype Cmd = fn () ?Msg\n\ntype EquivalentCmd = fn () ?Msg\n\ninterface Model {\n\tupdate(msg Msg) !(Model, ?Cmd)\n}\n\nstruct ExampleModel {}\n\nfn (_ ExampleModel) update(msg Msg) !(Model, ?EquivalentCmd) {\n\t_ = msg\n\tpanic("not implemented")\n}\n\nfn main() {\n\t_ := Model(ExampleModel{})\n\tprintln("ok")\n}\n'
 			expected: 'ok'
 		},
-	])
-
-	check_interface_return_rejections(os.join_path(root, 'rejected', 'program'), [
+	]
+	rejected := [
 		InterfaceReturnCase{
 			name:     'wrapped_fn_component_alias'
 			source:   'type MyInt = int\n\ntype MathOp = fn (int, int) int\n\ntype AliasedMathOp = fn (MyInt, MyInt) MyInt\n\ninterface Calculator {\n\tget_operation() ?AliasedMathOp\n}\n\nstruct SimpleCalc {}\n\nfn (s SimpleCalc) get_operation() ?MathOp {\n\treturn fn (a int, b int) int {\n\t\treturn a + b\n\t}\n}\n\nfn main() {\n\t_ := Calculator(SimpleCalc{})\n}\n'
@@ -708,5 +711,12 @@ fn test_interface_method_return_only_accepts_alias_equivalence() {
 			source:   'interface Provider {\n\tvalue() f32\n}\n\nstruct WideValue {}\n\nfn (w WideValue) value() f64 {\n\treturn 42.0\n}\n\nfn main() {\n\t_ := Provider(WideValue{})\n}\n'
 			expected: 'expected return type `f32`'
 		},
-	])
+	]
+	program := os.join_path(root, 'accepted', 'program')
+	accepted_job := spawn compile_interface_return_batch(program, accepted)
+	rejected_result := compile_interface_return_batch(os.join_path(root, 'rejected', 'program'), rejected)
+	accepted_result := accepted_job.wait()
+	assert accepted_result.exit_code == 0, accepted_result.output
+	run_interface_return_batch(program, accepted)
+	check_interface_return_rejections(rejected_result, rejected)
 }

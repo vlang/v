@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const autofree_builder_cleanup_source = 'import strings
@@ -58,19 +59,36 @@ fn main() {
 }
 '
 
+const builder_modes = [['-no-parallel'], []string{}]
+
+fn run_builder_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+}
+
+fn trace_autofree_modes(source string) []os.Result {
+	mut extra_args := []string{}
+	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
+		extra_args << ['-cflags', '-fsanitize=address -g']
+	}
+	mut commands := [][]string{}
+	for i, mode in builder_modes {
+		output := os.join_path(os.dir(source), 'program_${i}')
+		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', output, 'run', source]
+	}
+	return run_builder_commands(commands)
+}
+
 fn test_autofree_releases_builder_and_independent_str_results() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_builder_cleanup_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_builder_cleanup_source)!
-	mut extra_args := []string{}
-	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
-		extra_args << ['-cflags', '-fsanitize=address -g']
-	}
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, 'run', source])
+	for i, out in trace_autofree_modes(source) {
+		mode := builder_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'simple':   2
@@ -178,11 +196,27 @@ fn test_builder_str_returns_do_not_promote_receiver_storage() {
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "builder_str_escape" }')!
 	source := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'builder_str_escape')
-	for mode in [['-no-parallel'], []string{}] {
-		os.write_file(source, builder_str_escape_source + builder_str_escape_main)!
-		run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-autofree',
-			'-gc', 'none', '-b', 'c', ...mode, '-o', program, 'run', source])
+	os.write_file(source, builder_str_escape_source + builder_str_escape_main)!
+	// Generate C for the negative cases without executing the borrowed string
+	// or leaking the escaped builder.
+	negative_source := os.join_path(root, 'negative.v')
+	os.write_file(negative_source, builder_str_escape_source + builder_str_escape_negative_main)!
+	mut commands := [][]string{}
+	mut programs := []string{}
+	for i, mode in builder_modes {
+		program := os.join_path(root, 'builder_str_escape_${i}')
+		programs << program
+		flags := [@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-autofree', '-gc',
+			'none', '-b', 'c', ...mode, '-o']
+		run_args := [...flags, program, 'run', source]
+		negative_args := [...flags, '${program}_negative.c', negative_source]
+		commands << run_args
+		commands << negative_args
+	}
+	results := run_builder_commands(commands)
+	for i, mode in builder_modes {
+		program := programs[i]
+		run := results[2 * i]
 		assert run.exit_code == 0, '${mode}: ${run.output}'
 		generated := os.read_file('${program}.c')!
 		for name in ['builder_direct', 'builder_temporary', 'builder_manualfree',
@@ -191,14 +225,9 @@ fn test_builder_str_returns_do_not_promote_receiver_storage() {
 			assert !body.contains('memdup('), '${mode} ${name}: ${body}'
 		}
 
-		// These cases require durable receiver storage. Generate their C without
-		// executing the borrowed string or leaking the escaped builder.
-		os.write_file(source, builder_str_escape_source + builder_str_escape_negative_main)!
-		negative_c := os.join_path(root, 'builder_str_escape_negative.c')
-		compile := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-autofree',
-			'-gc', 'none', '-b', 'c', ...mode, '-o', negative_c, source])
+		compile := results[2 * i + 1]
 		assert compile.exit_code == 0, '${mode}: ${compile.output}'
-		negative := os.read_file(negative_c)!
+		negative := os.read_file('${program}_negative.c')!
 		for name in ['borrowed_builder_string', 'escaping_builder'] {
 			body := builder_str_escape_function_body(negative, name)
 			assert body.contains('memdup('), '${mode} ${name}: ${body}'
@@ -294,13 +323,8 @@ fn test_autofree_owns_conditional_strings_with_fresh_or_literal_arms() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_conditional_string_source)!
-	mut extra_args := []string{}
-	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
-		extra_args << ['-cflags', '-fsanitize=address -g']
-	}
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, 'run', source])
+	for i, out in trace_autofree_modes(source) {
+		mode := builder_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		fresh := out.output.all_after('BEGIN fresh\n').all_before('END fresh\n')
 		assert fresh.count('free ptr:') == 3, '${mode}: ${out.output}'

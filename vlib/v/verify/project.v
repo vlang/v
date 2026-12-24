@@ -19,6 +19,19 @@ pub:
 	is_dependency bool
 	// Signature files, such as `builtin`, only describe callees for abstract calls.
 	signatures_only bool
+	// A signature file of a declaration that this build leaves out, as in
+	// `impl_d_flag.v`. It only describes functions no other source declares.
+	is_inactive bool
+	// Errors of V's type checker in this file. A function that contains one is
+	// skipped, and so is what depends on its body.
+	type_errors []SourceError
+}
+
+// SourceError is an error that V's type checker reports at a line of a file.
+pub struct SourceError {
+pub:
+	line    int
+	message string
 }
 
 // SkippedFunction describes a function for which no proof is claimed.
@@ -111,10 +124,21 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut source_texts := map[string]string{}
 	mut modules := map[string]string{}
 	mut imports := map[string]map[string]string{}
+	mut type_errors := map[string][]SourceError{}
+	for input in sources {
+		if input.type_errors.len > 0 { type_errors[input.file] = input.type_errors }
+	}
 	mut dependency_files := map[string]bool{}
 	mut signature_parser := parser.Parser.new(prefs)
 	mut signature_modules := map[string]string{}
+	mut inactive_parser := parser.Parser.new(prefs)
+	mut inactive_modules := map[string]string{}
 	for input in sources {
+		if input.is_inactive {
+			inactive_parser.parse_text(input.file, input.source)
+			inactive_modules[input.file] = input.module_name
+			continue
+		}
 		if input.signatures_only {
 			signature_parser.parse_text(input.file, input.source)
 			signature_modules[input.file] = input.module_name
@@ -294,6 +318,31 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	// They also show which aliases overload operators, before types resolve.
 	collect_signatures(signature_parser.a, signature_modules, true, mut g.signatures)
 	collect_signatures(a, modules, false, mut g.signatures)
+	mut inactive_signatures := map[string]Signature{}
+	collect_signatures(inactive_parser.a, inactive_modules, true, mut inactive_signatures)
+	// Types that these files declare can carry ranges or invariants, also
+	// through aliases, which are not loaded.
+	inactive_types := inactive_parser.a.nodes.filter(it.kind in [.type_decl, .struct_decl]).map(it.value)
+	for name, signature in inactive_signatures {
+		if name in g.signatures || name in declarations
+			|| signature.parameters.any(type_names(it.typ).any(it.all_after_last('.') in inactive_types)) {
+			continue
+		}
+		g.signatures[name] = signature
+	}
+	for name, _ in g.signatures {
+		symbol := name.all_after_last('.')
+		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
+	}
+	for raw in inactive_parser.a.file_node_ids {
+		file_node := inactive_parser.a.node(flat.NodeId(raw))
+		for id in inactive_parser.a.children_of(file_node) {
+			node := inactive_parser.a.node(id)
+			if node.kind != .fn_decl || node.op != .arrow { continue }
+			name := qualified_function(inactive_modules[file_node.value], node.value)
+			if name in g.signatures && name !in declarations { public_functions[name] = true }
+		}
+	}
 	g.collect_structs(false, attributes)!
 	c_decls := g.standard_c_decls()
 	// The compiler accepts one declaration per target-specific file of a family,
@@ -372,6 +421,13 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			// Operator overloads such as `==` record no end; use the matching `}`.
 			end = function_body_end(file, g.source, int(original.pos.offset), prefs)
 		}
+		first_line, _ := source_position(g.source, original.pos.offset)
+		last_line, _ := source_position(g.source, end)
+		invalid := type_errors[file].filter(it.line >= first_line && it.line <= last_line)
+		if invalid.len > 0 {
+			failures[name] = 'V type checking reports: ${invalid[0].message}'
+			continue
+		}
 		function_preflight(file, g.source, int(original.pos.offset), end, prefs) or {
 			failures[name] = err.msg()
 			continue
@@ -417,6 +473,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	}
 	g.order = g.order.filter(it in reachable)
 	g.collect_generic_types()
+	g.collect_early_functions()
 	mut checked := 0
 	mut selected_checked := 0
 	for name in g.order {
@@ -686,11 +743,21 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 			owner := a.node(owner_id)
 			if owner.kind == .ident && owner.value in imports && owner.value !in locals {
 				name := qualified_function(imports[owner.value], callee.value)
-				if name !in declarations { return error('unavailable imported function `${name}`') }
+				if name !in declarations && name !in public_functions {
+					return error('unavailable imported function `${name}`')
+				}
 				if !public_functions[name] {
 					return error('imported function `${name}` is not public')
 				}
 				a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
+			} else if owner.children_count <= 1 {
+				// `Matrix.identity()` and `svg.Matrix.identity()` call a static method.
+				name := static_method_name(a, owner, callee.value, module_name, imports, locals)
+				if name in declarations
+					&& (name.starts_with(qualified_function(module_name, owner.value))
+						|| public_functions[name]) {
+					a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
+				}
 			}
 		}
 	}
@@ -723,6 +790,22 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 	for child in a.children_of(&node) {
 		resolve_call_targets(mut a, child, module_name, imports, declarations, public_functions, locals)!
 	}
+}
+
+// static_method_name names the function that `Type.method` or `module.Type.method`
+// calls if the owner is a type.
+fn static_method_name(a &flat.FlatAst, owner &flat.Node, method string, module_name string, imports map[string]string, locals map[string]bool) string {
+	marker := flat.static_type_method_name_marker
+	if owner.kind == .ident && owner.children_count == 0 && owner.value !in locals {
+		return qualified_function(module_name, '${owner.value}${marker}${method}')
+	}
+	if owner.kind == .selector && owner.children_count == 1 {
+		root := a.child_node(owner, 0)
+		if root.kind == .ident && root.value in imports && root.value !in locals {
+			return qualified_function(imports[root.value], '${owner.value}${marker}${method}')
+		}
+	}
+	return ''
 }
 
 // collect_conditional_functions finds the function declarations in every branch
@@ -841,7 +924,7 @@ fn is_neutral_module_attribute(attr string) bool {
 fn is_neutral_function_attribute(attr string) bool {
 	return attribute_name(attr) in ['inline', 'noinline', 'direct_array_access', 'ignore_overflow',
 		'manualfree', 'markused', 'unsafe', 'must_use', 'deprecated', 'deprecated_after', 'no_profile',
-		'noreturn']
+		'no_trace', 'reused', 'noreturn']
 }
 
 // directive_changes_v_semantics reports whether a `#` directive can change the C

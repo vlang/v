@@ -11,8 +11,8 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 	}
 	// `u64(p)` of a pointer or another unmodeled value is any integer.
 	if target.is_integer() {
-		if _ := g.opaque_operand(operand_id, state) {
-			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
+		if value := g.opaque_operand(operand_id, state) {
+			return g.cast_unmodeled(node, operand_id, value, target, mut state)
 		}
 	}
 	if target.is_float() {
@@ -23,6 +23,9 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 			conversion := if value.typ.is_unsigned() { 'to_fp_unsigned' } else { 'to_fp' }
 			g.uses_floats = true
 			return g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
+		}
+		if value.typ == .opaque {
+			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
 		}
 		if !value.typ.is_float() {
 			return g.failure(node, 'float casts require a floating-point operand')
@@ -52,12 +55,54 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 	if value.typ.is_float() {
 		return g.float_to_integer(node, value, target, mut state)
 	}
+	if value.typ == .opaque {
+		return g.cast_unmodeled(node, operand_id, value, target, mut state)
+	}
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}
 	if value.typ == target && !value.promoted { return g.stored_value(value) }
 	g.safety(node, 'cast to ${target.name()} is in range', g.cast_condition(value, target), mut state)
 	return g.define(g.resize(value.term, g.actual_type(value), target), target)
+}
+
+// cast_unmodeled casts an unmodeled value to an integer. The bits of a pointer and
+// the values of C are any integer. Another number has a type and a value that are
+// not known, as a field below `x is T`, so nothing shows that it fits.
+fn (mut g Generator) cast_unmodeled(node &flat.Node, operand_id flat.NodeId, value Value, target Scalar, mut state State) !Value {
+	text := g.source_text(g.a.node(operand_id))
+	if value.pointer || is_pointer_type(value.type_name) || is_c_type(value.type_name)
+		|| g.computed_enums[value.type_name]
+		|| g.is_c_call(operand_id) {
+		return g.fresh_scalar(text, target)
+	}
+	if value.type_name in ['f32', 'f64'] {
+		number := g.fresh_scalar(text, if value.type_name == 'f32' {
+			Scalar.float32
+		} else {
+			.float64
+		})
+		return g.float_to_integer(node, number, target, mut state)
+	}
+	fits := g.fresh_scalar('${text} fits', .boolean)
+	g.safety(node, 'cast to ${target.name()} is in range', fits.term, mut state)
+	return g.fresh_scalar(text, target)
+}
+
+// is_c_type reports whether a type name is the one of a C type or value.
+fn is_c_type(name string) bool {
+	return name.starts_with('C.')
+}
+
+// is_c_call reports whether an expression is a call of a C function.
+fn (g &Generator) is_c_call(id flat.NodeId) bool {
+	node := g.a.node(g.unwrap_value(id))
+	if node.kind != .call || node.children_count == 0 { return false }
+	callee := g.a.child_node(node, 0)
+	if callee.kind == .ident { return is_c_type(callee.value) }
+	if callee.kind != .selector || callee.children_count != 1 { return false }
+	owner := g.a.child_node(callee, 0)
+	return owner.kind == .ident && owner.value == 'C'
 }
 
 fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative bool, target Scalar, mut state State) !Value {
@@ -101,14 +146,48 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 	}
 	condition := g.expression(g.a.child(node, 0), mut state)!
 	if condition.typ != .boolean { return g.failure(node, 'if condition must have type bool') }
-	mut yes := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, condition.term) }
-	mut no := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(condition.term)) }
-	mut left := g.value_branch(g.a.child(node, 1), mut yes)!
-	mut right := g.value_branch(g.a.child(node, 2), mut no)!
+	return g.join_value_branches(node, condition.term, g.a.child(node, 1), g.a.child(node, 2),
+		false, mut state)
+}
+
+// join_value_branches evaluates two branches of a conditional expression and
+// selects the value of the one that `condition` takes. V gives both branches of
+// an `if` one type, but it compiles only one branch of an `$if`, whose value
+// keeps its own type, so `same_type` requires that the types agree.
+fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then_id flat.NodeId, else_id flat.NodeId, same_type bool, mut state State) !Value {
+	mut yes := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, condition) }
+	mut no := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(condition)) }
+	left := g.value_branch(then_id, mut yes)!
+	right := g.value_branch(else_id, mut no)!
+	if same_type && (left.typ != right.typ || left.enum_name != right.enum_name
+		|| left.alias_name != right.alias_name || left.rune_literal != right.rune_literal) {
+		return g.failure(node, 'the branches of a compile-time conditional value have different types')
+	}
+	g.merge_states(node, condition, yes, no, mut state)!
+	return g.join_values(node, condition, left, right, state)
+}
+
+// join_values selects one of two branch values of one V type.
+fn (mut g Generator) join_values(node &flat.Node, condition string, left_value Value, right_value Value, state State) !Value {
+	mut left := left_value
+	mut right := right_value
+	if left.typ == .opaque || right.typ == .opaque {
+		// One branch is not modeled, or both are: nothing is known.
+		for value in [left, right] {
+			if value.typ in [.dictionary, .channel, .worker] {
+				return g.failure(node, 'a map or handle cannot become an unmodeled value')
+			}
+			// The result can still hold the buffer of a local array.
+			g.escape_value(value, state)
+		}
+		same := left.typ == right.typ && left.type_name == right.type_name
+			&& left.pointer == right.pointer && left.fn_type == right.fn_type
+		return if same { left } else { Value{ typ: .opaque } }
+	}
 	if left.typ != right.typ {
-		if left.is_literal && right.typ.is_integer() {
+		if left.is_literal && (right.typ.is_integer() || right.typ.is_float()) {
 			left = g.coerce(node, left, right.typ, false)!
-		} else if right.is_literal && left.typ.is_integer() {
+		} else if right.is_literal && (left.typ.is_integer() || left.typ.is_float()) {
 			right = g.coerce(node, right, left.typ, false)!
 		} else {
 			return g.failure(node, 'if expression branches have different types')
@@ -116,25 +195,30 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 	}
 	if left.typ == .text {
 		// Either string, byte by byte, with the length of the taken branch.
-		g.merge_states(node, condition.term, yes, no, mut state)!
-		body := '(ite ${condition.term} ${left.element_at('i')} ${right.element_at('i')})'
-		known := if left.fixed_length == right.fixed_length { left.fixed_length } else { -1 }
-		return g.text_value(node, body, '(ite ${condition.term} ${left.length} ${right.length})',
-			known, left.text_parts + right.text_parts + 1)
+		return g.merge_sequence(node, condition, left, right)
 	}
-	if !left.typ.is_scalar() {
+	if left.typ == .record && left.record_name == right.record_name && left.interface_name == ''
+		&& right.interface_name == '' {
+		return g.merge_record(condition, left, right)
+	}
+	if !left.typ.is_scalar() && !left.typ.is_float() {
 		return g.failure(node, 'if expression must produce a scalar value')
 	}
 	left = g.stored_value(left)
 	right = g.stored_value(right)
-	g.merge_states(node, condition.term, yes, no, mut state)!
-	return g.define('(ite ${condition.term} ${left.term} ${right.term})', left.typ)
+	joined := g.define('(ite ${condition} ${left.term} ${right.term})', left.typ)
+	return Value{
+		...joined
+		enum_name:  if left.enum_name == right.enum_name { left.enum_name } else { '' }
+		alias_name: if left.alias_name == right.alias_name { left.alias_name } else { '' }
+	}
 }
 
 fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .if_expr { return g.if_value(node, mut state) }
 	if node.kind == .match_stmt { return g.scalar_match(node, true, mut state) }
+	if node.kind == .comptime_if { return g.comptime_value(node, mut state) }
 	if node.kind != .block || node.value != '' || node.children_count == 0 {
 		return g.failure(node, 'unsupported value branch')
 	}

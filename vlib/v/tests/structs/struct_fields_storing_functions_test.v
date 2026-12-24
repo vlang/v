@@ -10,7 +10,7 @@ fn async_cb(b []u8, mut res []u8) int {
 struct Ep_arg {
 mut:
 	sfd int
-	cb  Async_cb
+	cb  Async_cb @[required]
 }
 
 fn test_struct_fn_field_can_be_used_directly() {

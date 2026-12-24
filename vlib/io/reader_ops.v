@@ -143,6 +143,50 @@ pub fn (mut r StringReader) reset(s string) {
 	r.pos = 0
 }
 
+// BytesReader reads a byte slice and reports Eof once it is exhausted
+// (Go's bytes.Reader, read-only direction). The slice is not copied, so it
+// must not be mutated while it is being read.
+pub struct BytesReader {
+mut:
+	data []u8
+	pos  int
+}
+
+// new_bytes_reader returns a BytesReader that reads from data.
+pub fn new_bytes_reader(data []u8) BytesReader {
+	return BytesReader{
+		data: data
+	}
+}
+
+// read implements Reader for BytesReader. It copies up to buf.len unread
+// bytes into buf and returns Eof when no bytes remain.
+pub fn (mut r BytesReader) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if r.pos >= r.data.len {
+		return Eof{}
+	}
+	n := if buf.len < r.data.len - r.pos { buf.len } else { r.data.len - r.pos }
+	for i in 0 .. n {
+		buf[i] = r.data[r.pos + i]
+	}
+	r.pos += n
+	return n
+}
+
+// len returns the number of unread bytes.
+pub fn (r BytesReader) len() int {
+	return r.data.len - r.pos
+}
+
+// reset makes r read from data, starting at its first byte.
+pub fn (mut r BytesReader) reset(data []u8) {
+	r.data = data
+	r.pos = 0
+}
+
 // SectionReader reads a fixed window of an underlying reader and then
 // reports Eof, without the RandomReader tracking of Go's io.SectionReader
 // (read-only direction).

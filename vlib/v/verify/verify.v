@@ -116,6 +116,8 @@ struct Value {
 	// The declared type of a function-typed parameter, as `fn (int) bool`,
 	// through which calls are abstract calls.
 	fn_type string
+	// The module whose names `fn_type` uses.
+	fn_module string
 	// The builtin scalar type a `&T` pointer points to, such as `u8` for
 	// `s.str`; empty for other pointers.
 	pointee string
@@ -156,12 +158,25 @@ mut:
 	structs         map[string]map[string]StructField
 	method_targets  map[int]string
 	enums           map[string]EnumInfo
+	// Enums with a member whose value is computed, as from a C constant.
+	computed_enums map[string]bool
+	// Declarations of functions that can run before the constants of their module
+	// are initialized.
+	early_functions map[int]bool
+	// The modules other than `builtin` that declare a function or method of a name.
+	method_modules map[string][]string
+	// Tells the type parameters of an expanded call from those of its caller.
+	comptime_scope string
+	// The declaration of the function that is being checked.
+	current_node flat.NodeId = flat.empty_node
 	// Type aliases by qualified name, to the target type as written.
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
 	// Every struct declaration that is not declared twice, by qualified name.
 	struct_nodes map[string]flat.NodeId
+	// The same for unions, whose fields are never read.
+	union_nodes map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
 	// Locals whose memory an abstract call received, by address or buffer.
@@ -193,7 +208,23 @@ mut:
 	// Bare names of functions called without explicit type arguments.
 	inferred_calls map[string]bool
 	// Counts the writes and calls translated so far.
-	memory_writes  int
+	memory_writes int
+	// What evaluating the receiver of the current method call established; its
+	// arguments are checked without it.
+	receiver_path string
+	// The state after the value of the last unmodeled write was evaluated.
+	written_value OrderMark
+	// The outer `err` of each failure handler being translated.
+	err_scopes []ErrScope
+	// Fallible callees whose body could not be expanded at some call.
+	unexpandable map[string]bool
+	// Set once a call result can share memory with a local that the function
+	// can write directly. Such a write then refreshes shared results.
+	shares_locals bool
+	// Set for the outermost `or` of a statement, whose payload is not used.
+	discards_payload bool
+	// Counts the unseen effects, which can change memory outside the model.
+	memory_effects int
 	snapshots      map[string]Value
 	snapshot_roots map[string]bool
 	// The array that the innermost `for x in array` loop iterates.
@@ -201,10 +232,14 @@ mut:
 	// The array whose `.len` bounds the innermost range loop being expanded.
 	loop_bound_owner string
 	// The enum that a `.member` expression resolves against, if any.
-	expected_enum    string
-	return_enum      string
+	expected_enum string
+	return_enum   string
+	// The declared payload type of a `!T` or `?T` function.
+	return_payload   string
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
+	// Operators that some type of the program overloads.
+	overloads map[string]bool
 	// Method calls whose receiver type is known only during translation.
 	abstract_methods map[int]string
 	in_induction     bool
@@ -224,6 +259,7 @@ mut:
 	// `__global` declarations by module and name.
 	global_decls      map[string]map[string]flat.NodeId
 	constant_values   map[string]Value
+	constant_leaks    &ConstantLeaks = unsafe { nil }
 	constant_stack    []string
 	function_name     string
 	return_mode       string
@@ -246,6 +282,12 @@ mut:
 	in_contract       bool
 	assume_safety     bool
 	range_steps_left  int
+	// Passes over loop bodies that one function can still use.
+	loop_passes_left int
+	// Set while translating one arbitrary iteration of a loop.
+	in_arbitrary bool
+	// Set while expanding a call that its signature can describe instead.
+	describes_calls bool
 	// Set for the next abstract call when its receiver, evaluated by the
 	// caller, can carry a pointer.
 	receiver_carries_pointers bool
@@ -254,8 +296,11 @@ mut:
 	abstract_outputs_wanted bool
 	// Locals checked with `x is T` in the current function, which V can
 	// smart-cast to a variant with methods of its own.
-	smart_cast_roots     map[string]bool
-	abstract_outputs     []Value
+	smart_cast_roots map[string]bool
+	abstract_outputs []Value
+	// Whether a destructured call of a `!(A, B)` or `?(A, B)` function
+	// succeeded; empty for other calls.
+	abstract_present     string
 	deferred             []DeferredBlock
 	in_defer             bool
 	validating_defer     bool
@@ -325,6 +370,7 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		g.order_function(name, mut colors)!
 	}
 	g.collect_generic_types()
+	g.collect_early_functions()
 	for name in g.order {
 		g.function(g.functions[name])!
 	}
@@ -500,6 +546,13 @@ fn (mut g Generator) statements(ids []flat.NodeId, mut state State) ! {
 }
 
 fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
+	g.translate_statement(id, mut state)!
+	if g.shares_locals && g.writes_local_memory(g.a.node(id), state) {
+		g.refresh_shared(g.a.node(id), mut state)!
+	}
+}
+
+fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		return error('${g.file}: missing or invalid verification statement')
 	}
@@ -521,14 +574,23 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			g.assignment(node, mut state)!
 		}
 		.assert_stmt {
-			if node.children_count != 1 {
-				return g.failure(node, 'assertion messages are unsupported in verification')
+			if node.children_count !in [1, 2] {
+				return g.failure(node, 'unsupported assertion')
 			}
 			condition := g.assertion_condition(g.a.child(node, 0), mut state)!
 			if condition.typ != .boolean {
 				return g.failure(node, 'assertion condition must have type bool')
 			}
 			g.assertion(node, condition.term, state.path)
+			if node.children_count == 2 {
+				// The message is only evaluated when the assertion fails, which
+				// ends the program.
+				mut failed := State{
+					bindings: state.bindings.clone()
+					path:     g.path_and(state.path, negate(condition.term))
+				}
+				g.forget_value(g.a.child(node, 1), mut failed)!
+			}
 			// Execution only continues when a preceding assertion succeeded. Its
 			// obligation was emitted before adding this assumption.
 			state.path = g.path_and(state.path, condition.term)
@@ -590,16 +652,25 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 					return g.failure(node, 'void function cannot return a value')
 				}
 			} else {
+				if g.returns_several() {
+					g.return_several(node, mut state)!
+					state.path = 'false'
+					return
+				}
 				if node.children_count != 1 {
 					return g.failure(node, 'return requires one value')
 				}
-				value := if g.return_type == .opaque {
+				mut value := if g.return_type == .opaque {
 					g.forwarded_opaque(g.a.child(node, 0), state) or {
 						g.expression(g.a.child(node, 0), mut state)!
 					}
 				} else {
 					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
 				}
+				// The caller receives the array or the reference itself.
+				if g.return_type == .opaque { g.escape_value(value, state) }
+				value = g.adopt_shape(node, value, g.return_type, g.return_record, g.return_element,
+					g.return_fixed, '', state)!
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
 				if g.return_type == .array && (returned.element_type != g.return_element
 					|| returned.fixed_length != g.return_fixed) {
@@ -620,12 +691,18 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 					g.append_element(expr, mut state)!
 					return
 				}
+				if expr.kind == .lock_expr {
+					g.lock_block(expr, mut state)!
+					return
+				}
 				if expr.kind == .postfix && expr.op in [.inc, .dec] {
 					g.increment(expr, mut state)!
 					return
 				}
 				if expr.kind == .or_expr {
 					// `f()!` and `f() or { ... }` statements discard the payload.
+					g.discards_payload = true
+					defer { g.discards_payload = false }
 					g.expression(g.a.child(node, 0), mut state)!
 					return
 				}
@@ -638,12 +715,39 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 				g.builtin_panic(call, mut state)!
 				return
 			}
+			if g.is_builtin_exit(call, 'exit' in state.bindings) {
+				// The program ends without running defers or postconditions.
+				code := g.expression(g.a.child(call, 1), mut state)!
+				if !code.typ.is_integer() && code.typ != .opaque {
+					return g.failure(call, 'exit requires an integer code')
+				}
+				state.path = 'false'
+				return
+			}
 			g.expression(g.a.child(node, 0), mut state)!
 		}
 		else {
 			return g.failure(node, 'unsupported verification statement `${node.kind}`')
 		}
 	}
+}
+
+// lock_block translates `lock x { ... }` and `rlock x { ... }`. The shared
+// objects are not modeled, and other threads can have changed them, and what
+// they point to, before the lock was taken.
+fn (mut g Generator) lock_block(node &flat.Node, mut state State) ! {
+	if node.children_count < 1 { return g.failure(node, 'unsupported lock block') }
+	children := g.a.children_of(node)
+	for id in children[..children.len - 1] {
+		g.opaque_operand(id, state) or {
+			return g.failure(node, 'a lock requires an unmodeled shared object')
+		}
+	}
+	body := children.last()
+	if g.a.node(body).kind != .block { return g.failure(node, 'unsupported lock block') }
+	g.unseen_effect(node, true, mut state)!
+	g.statement(body, mut state)!
+	g.memory_write()
 }
 
 fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
@@ -662,11 +766,27 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		return g.failure(node, 'only single-variable assignments are supported')
 	}
 	lhs := g.a.child_node(node, 0)
+	if node.kind != .decl_assign && g.is_global_target(g.a.child(node, 0), state) {
+		if lhs.kind == .ident {
+			file, _ := g.node_source(lhs)
+			declaration := g.a.node(g.global_decls[g.modules[file]][lhs.value])
+			if g.checked_type(g.modules[file], declaration.typ_text(), true) {
+				return g.failure(node, 'writes to a global of a checked type are unsupported')
+			}
+		}
+		if node.op == .assign {
+			g.unmodeled_write(node, mut state)!
+		} else {
+			g.unmodeled_update(node, mut state)!
+		}
+		return
+	}
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
 		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
 			// `p.x += 1` would also need the arithmetic checks of the update.
 			if node.op != .assign {
-				return g.failure(node, 'compound assignments into unmodeled memory are unsupported')
+				g.unmodeled_update(node, mut state)!
+				return
 			}
 			g.unmodeled_write(node, mut state)!
 			return
@@ -683,6 +803,14 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		}
 		return
 	}
+	if lhs.kind == .prefix && lhs.op == .mul && lhs.children_count == 1 && node.op == .assign {
+		if pointer := g.opaque_operand(g.a.child(lhs, 0), state) {
+			if pointer.pointer {
+				g.unmodeled_write(node, mut state)!
+				return
+			}
+		}
+	}
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}
@@ -692,9 +820,22 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	} else {
 		''
 	}
-	value := g.assignment_value(node, mut state) or {
-		g.expected_enum = saved_enum
-		return err
+	active := node.op != .assign && g.can_change(g.a.child(node, 1))
+	mark := g.order_mark(active, state)
+	wide := if node.kind == .assign && node.op !in [.left_shift_assign, .right_shift_assign,
+		.right_shift_unsigned_assign] {
+		// `mask &= 0xffffffff`
+		g.wide_literal(g.a.child(node, 1), state.bindings[lhs.value].value.typ) or { Value{} }
+	} else {
+		Value{}
+	}
+	value := if wide.term != '' {
+		wide
+	} else {
+		g.assignment_value(node, mut state) or {
+			g.expected_enum = saved_enum
+			return err
+		}
 	}
 	g.expected_enum = saved_enum
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }
@@ -753,8 +894,13 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
 		return
 	}
+	mut old := previous.value
+	if active {
+		// `x += f(mut x)` can read `x` on either side of the call.
+		old = g.settle_operand(g.a.child(node, 0), old, g.effects_since(mark, state), state)!
+	}
 	state.bindings[lhs.value] = Binding{
-		value:  g.assignment_result(node, previous.value, value, mut state)!
+		value:  g.assignment_result(node, old, value, mut state)!
 		is_mut: true
 	}
 }
@@ -767,12 +913,23 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 	children := g.a.children_of(node)
 	mut targets := []flat.NodeId{}
 	mut values := []Value{}
+	start := g.order_mark(children.any(g.can_change(it)), state)
 	if children.len == count + 1 && g.a.node(children[1]).kind == .call {
 		// `a, b = f()` of a call with several results.
 		targets << children[0]
 		targets << children[2..]
 		mut outputs := []Value{}
 		g.call_with_results(g.a.node(children[1]), mut state, true, false, mut outputs)!
+		if outputs.len != count {
+			return g.failure(node, 'multiple assignment has the wrong number of values')
+		}
+		values = outputs.clone()
+	} else if children.len == count + 1 && g.a.node(children[1]).kind == .or_expr {
+		// `a, b := f()!` and `a, b := f() or { return }`.
+		targets << children[0]
+		targets << children[2..]
+		mut outputs := []Value{}
+		g.destructure_outcome(g.a.node(children[1]), mut state, mut outputs)!
 		if outputs.len != count {
 			return g.failure(node, 'multiple assignment has the wrong number of values')
 		}
@@ -801,7 +958,8 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 	mut seen := map[string]bool{}
 	for i, target_id in targets {
 		lhs := g.a.node(target_id)
-		value := values[i]
+		// A later value can run a call that writes the bytes of this one.
+		value := g.reread_buffers(values[i], start, state)
 		if lhs.kind != .ident || lhs.children_count != 0 {
 			return g.failure(lhs, 'multiple assignment requires local variables')
 		}
@@ -858,6 +1016,10 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 }
 
 fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Value, mut state State) !Value {
+	if node.op != .assign && previous.typ == .float32 && rhs.typ == .opaque {
+		// An `f64` operand widens the operation before the result is stored.
+		return g.fresh_scalar(g.source_text(node), previous.typ)
+	}
 	mut value := rhs
 	if node.op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
 		value = g.coerce(node, value, previous.typ, node.op != .assign)!
@@ -923,6 +1085,10 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 			no.bindings['err'] = Binding{
 				value: error_value()
 			}
+			g.err_scopes << ErrScope{ had: had_err, outer: outer_err, loops: g.loop_frames.len }
+		}
+		defer {
+			if name != '' { g.err_scopes.delete_last() }
 		}
 		g.statement(g.a.child(node, 2), mut no)!
 		if name != '' { restore_err(mut no, had_err, outer_err) }
@@ -950,8 +1116,12 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 		} else if original.value.typ in [.array, .text] {
 			g.merge_sequence(node, condition, left.value, right.value)!
 		} else {
-			g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
-				original.value.typ)
+			Value{
+				...g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
+					original.value.typ)
+				enum_name:  original.value.enum_name
+				alias_name: original.value.alias_name
+			}
 		}
 		state.bindings[name] = Binding{
 			value:  value

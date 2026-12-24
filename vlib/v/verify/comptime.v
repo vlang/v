@@ -88,12 +88,12 @@ fn comptime_split(text string, op string) (string, string, bool) {
 
 // comptime_condition translates a preserved `$if` condition into a Boolean
 // SMT term over `ct_` atoms, folding the facts fixed by the host target.
-fn comptime_condition(text string, mut atoms []string) !string {
+fn comptime_condition(text string, scope string, mut atoms []string) !string {
 	c := comptime_strip_parens(text)
 	left_or, right_or, has_or := comptime_split(c, '||')
 	if has_or {
-		l := comptime_condition(left_or, mut atoms)!
-		r := comptime_condition(right_or, mut atoms)!
+		l := comptime_condition(left_or, scope, mut atoms)!
+		r := comptime_condition(right_or, scope, mut atoms)!
 		if l == 'true' || r == 'true' { return 'true' }
 		if l == 'false' { return r }
 		if r == 'false' { return l }
@@ -101,8 +101,8 @@ fn comptime_condition(text string, mut atoms []string) !string {
 	}
 	left_and, right_and, has_and := comptime_split(c, '&&')
 	if has_and {
-		l := comptime_condition(left_and, mut atoms)!
-		r := comptime_condition(right_and, mut atoms)!
+		l := comptime_condition(left_and, scope, mut atoms)!
+		r := comptime_condition(right_and, scope, mut atoms)!
 		if l == 'false' || r == 'false' { return 'false' }
 		if l == 'true' { return r }
 		if r == 'true' { return l }
@@ -121,9 +121,25 @@ fn comptime_condition(text string, mut atoms []string) !string {
 		return error('compile-time comparisons are unsupported in verification')
 	}
 	if c.starts_with('!') {
-		return negate(comptime_condition(c[1..], mut atoms)!)
+		return negate(comptime_condition(c[1..], scope, mut atoms)!)
 	}
 	if c in ['true', 'false'] { return c }
+	// `T is int` holds for some instantiations. Both branches are checked, in
+	// which `T` stays an unknown type. `scope` names an expanded call, whose `T` can
+	// be another type than the one of its caller.
+	for operator in [' !is ', ' is '] {
+		if !c.contains(operator) { continue }
+		left := c.all_before(operator).trim_space()
+		right := c.all_after(operator).trim_space()
+		if !is_comptime_flag_name(left) || right == '' || right.contains(' is ') { break }
+		// `!` cannot be part of the name of a user define.
+		mut atom := 'ct_is!${scope}!${left}!'
+		for ch in right {
+			atom += if ch.is_letter() || ch.is_digit() { ch.ascii_str() } else { '_${ch.hex()}_' }
+		}
+		if atom !in atoms { atoms << atom }
+		return if operator == ' is ' { atom } else { negate(atom) }
+	}
 	// `name?` reads a user define, which the build may or may not pass.
 	name := if c.ends_with('?') { c[..c.len - 1].trim_space() } else { c }
 	if !is_comptime_flag_name(name) {
@@ -142,7 +158,7 @@ fn (g &Generator) comptime_live_branches(id flat.NodeId) ![]flat.NodeId {
 		return g.failure(node, 'unsupported compile-time conditional')
 	}
 	mut atoms := []string{}
-	condition := comptime_condition(node.value, mut atoms) or { return g.failure(node, err.msg()) }
+	condition := comptime_condition(node.value, g.comptime_scope, mut atoms) or { return g.failure(node, err.msg()) }
 	mut live := []flat.NodeId{}
 	if condition != 'false' { live << g.a.child(node, 0) }
 	if condition != 'true' && node.children_count == 2 {
@@ -164,7 +180,7 @@ fn (mut g Generator) comptime_branch(node &flat.Node, mut state State) ! {
 		return g.failure(node, 'unsupported compile-time conditional')
 	}
 	mut atoms := []string{}
-	condition := comptime_condition(node.value, mut atoms) or { return g.failure(node, err.msg()) }
+	condition := comptime_condition(node.value, g.comptime_scope, mut atoms) or { return g.failure(node, err.msg()) }
 	for atom in atoms {
 		declaration := '(declare-fun ${atom} () Bool)'
 		if declaration !in g.definitions { g.definitions << declaration }
@@ -198,4 +214,30 @@ fn (mut g Generator) comptime_else(id flat.NodeId, mut state State) ! {
 	} else {
 		g.statement(id, mut state)!
 	}
+}
+
+// comptime_value translates `$if` used as an expression, whose value is the
+// one of the branch that the build selects.
+fn (mut g Generator) comptime_value(node &flat.Node, mut state State) !Value {
+	if node.children_count != 2 {
+		return g.failure(node, 'a compile-time conditional value requires an else branch')
+	}
+	mut atoms := []string{}
+	condition := comptime_condition(node.value, g.comptime_scope, mut atoms) or { return g.failure(node, err.msg()) }
+	then_id := g.a.child(node, 0)
+	else_id := g.a.child(node, 1)
+	if condition in ['true', 'false'] {
+		// The other branch is not part of the program.
+		outer_names := state.bindings.keys()
+		value := g.value_branch(if condition == 'true' { then_id } else { else_id }, mut state)!
+		for name in state.bindings.keys() {
+			if name !in outer_names { state.bindings.delete(name) }
+		}
+		return value
+	}
+	for atom in atoms {
+		declaration := '(declare-fun ${atom} () Bool)'
+		if declaration !in g.definitions { g.definitions << declaration }
+	}
+	return g.join_value_branches(node, condition, then_id, else_id, true, mut state)
 }

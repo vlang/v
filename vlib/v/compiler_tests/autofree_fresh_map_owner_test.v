@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const autofree_fresh_map_owner_source = r"fn mk() map[string]string {
@@ -172,6 +173,16 @@ fn trace_region(output string, region string) string {
 	return output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 }
 
+const map_owner_modes = [['-no-parallel'], []string{}]
+const map_owner_compiler = [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+	'-gc', 'none']
+
+fn run_map_owner_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+}
+
 // Under -autofree, a map local set from a call that returns a new map (a map literal or a
 // local that owns its map) or from `.clone()` owns that map and drops it at scope exit,
 // like a map literal local. `unsafe { *p }` copies stay borrows; `unsafe { p.free() }`
@@ -182,9 +193,14 @@ fn test_autofree_drops_fresh_map_owners() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_fresh_map_owner_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+	mut commands := [][]string{}
+	for i, mode in map_owner_modes {
+		output := os.join_path(root, 'program_${i}')
+		args := [...map_owner_compiler, '-d', 'trace_free', ...mode, '-o', output, 'run', source]
+		commands << args
+	}
+	for i, out in run_map_owner_commands(commands) {
+		mode := map_owner_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.contains('\nok\n'), '${mode}: ${out.output}'
 		frees := fn [out] (region string) int {
@@ -214,18 +230,27 @@ fn test_autofree_keeps_reassigned_map_returns_borrowed() {
 	callees := autofree_reassigned_map_source[caller_source.len..]
 	for program in [autofree_reassigned_map_source, callees + caller_source] {
 		os.write_file(source, program)!
-		for mode in [['-no-parallel'], []string{}] {
-			c_file := os.join_path(root, 'main.c')
-			gen := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-				'-gc', 'none', ...mode, '-o', c_file, source])
+		mut commands := [][]string{}
+		mut c_files := []string{}
+		for i, mode in map_owner_modes {
+			c_file := os.join_path(root, 'generated_${i}.c')
+			c_files << c_file
+			output := os.join_path(root, 'program_${i}')
+			generate := [...map_owner_compiler, ...mode, '-o', c_file, source]
+			run := [...map_owner_compiler, ...mode, '-o', output, 'run', source]
+			commands << generate
+			commands << run
+		}
+		results := run_map_owner_commands(commands)
+		for i, mode in map_owner_modes {
+			gen := results[2 * i]
 			assert gen.exit_code == 0, '${mode}: ${gen.output}'
-			c_code := os.read_file(c_file)!
+			c_code := os.read_file(c_files[i])!
 			caller := c_code.all_after('main__use_reassigned(map* src) {').all_before('\n}\n')
 			for name in ['a', 'b', 'c', 'd', 'e', 'f'] {
 				assert !caller.contains('map__free(&(${name}))'), '${mode}: ${caller}'
 			}
-			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-				'-gc', 'none', ...mode, 'run', source])
+			out := results[2 * i + 1]
 			assert out.exit_code == 0, '${mode}: ${out.output}'
 			assert out.output.contains('ok'), '${mode}: ${out.output}'
 		}

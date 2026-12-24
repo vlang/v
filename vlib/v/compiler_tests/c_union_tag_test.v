@@ -5,14 +5,20 @@ fn test_header_owned_c_union_tags_preserve_layout_and_native_abi() ! {
 	os.mkdir_all(work)!
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib', 'v', 'compiler_tests', 'testdata', 'c_union_tags', 'main.c.v')
-	for role in ['debug', 'prod'] {
-		program := os.join_path(work, role) + $if windows { '.exe' } $else { '' }
+	roles := ['debug', 'prod']
+	suffix := $if windows { '.exe' } $else { '' }
+	programs := roles.map(os.join_path(work, it) + suffix)
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none']
 		if role == 'prod' { command << '-prod' }
-		command << ['-o', program, source]
-		compiled := os.exec(command)
+		command << ['-o', programs[i], source]
+		jobs << spawn os.exec(command)
+	}
+	for i, compiled in jobs.wait() {
+		role := roles[i]
 		assert compiled.exit_code == 0, '${role}: ${compiled.output}'
-		result := os.exec([program])
+		result := os.exec([programs[i]])
 		assert result.exit_code == 0, '${role}: ${result.output}'
 		assert result.output.trim_space() == 'C union tags preserve native layout and ABI'
 	}
