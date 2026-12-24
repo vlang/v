@@ -92,9 +92,19 @@ Operations that accept a `context.Context` stop waiting for pool capacity when t
 is canceled or its deadline passes: `Pool.acquire_ctx`, `DB.acquire_ctx`, `DB.exec_ctx`,
 `DB.exec_one_ctx`, and `DB.exec_param_many_ctx`. Cancellation is checked before checkout,
 while waiting for capacity, after checkout, and before the query starts. The context's own
-error (`context canceled` or `context deadline exceeded`) is returned unchanged. A query
-that has already started cannot be interrupted, because `Driver` has no interrupt hook; its
-connection is still released when the operation returns.
+error (`context canceled` or `context deadline exceeded`) is returned unchanged.
+
+While a query runs, the context-aware operations also watch for cancellation. A driver that
+implements the optional `InterruptDriver.interrupt()` hook is interrupted when the context
+fires, and the operation returns the context error instead of any rows. The interrupted
+connection is discarded rather than returned to the pool: the statement may have stopped
+mid-way, and an interrupt that arrives just after a statement finished applies to the next
+statement on that connection. SQLite implements the hook with `sqlite3_interrupt` and
+PostgreSQL with libpq's `PQgetCancel`/`PQcancel`. MySQL is not implemented: killing the
+query over its own connection does not abort it (measured: the statement runs to completion).
+The MSSQL adapter cannot implement it either: each statement handle lives only inside its
+`exec` call, so another thread has nothing to cancel. Those queries therefore finish before
+the context-aware operation returns, as before; their connection is still released.
 
 Use a checked-out `Conn` to pin several statements to one session. `new_orm_conn` and
 `new_orm_tx` adapt pinned connections for the ORM; see [ORM adapter](#orm-adapter).
