@@ -20,3 +20,18 @@ fn test_generic_fn_param_keeps_main_type_identity() {
 fn test_generic_interface_result_keeps_main_type_identity() {
 	assert namelib.sample[Json](JGen{}).x == 7
 }
+
+fn test_generic_array_element_keeps_main_type_identity() {
+	c := namelib.Config[Json]{
+		list: [Json{3}]
+	}
+	assert c.index().x == 3
+	assert c.index_local().x == 3
+	assert c.iterate().x == 3
+	assert c.forward().x == 3
+	assert namelib.index_fn[Json](c).x == 3
+	nested := namelib.Config[namelib.Config[Json]]{
+		list: [c]
+	}
+	assert namelib.nested[Json](nested).x == 3
+}
