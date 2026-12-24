@@ -1843,6 +1843,13 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeI
 				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), mut ids)
 			}
 		}
+		.cast_expr, .call {
+			if tc.autofree_mode {
+				if payload := tc.ownership_sum_constructor_payload(id) {
+					tc.ownership_collect_deferred_aggregate_ids(payload, mut ids)
+				}
+			}
+		}
 		else {}
 	}
 }
@@ -14356,11 +14363,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		}
 	}
 	if tc.ownership_sum_value_creates_owner(rhs_id, lhs_type) {
-		// An update wrapped in a sum also moves (or copies) the inherited fields of
-		// its base, as an update that is not wrapped does.
-		if tc.autofree_mode && tc.valid_node_id(payload) && tc.a.node(payload).kind == .assoc {
-			tc.ownership_mark_assoc_literal_fields_with_mode(lhs_name, payload, assign_id, true)
-		}
+		tc.ownership_mark_sum_literal_payload(lhs_name, payload, assign_id, true)
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -16084,6 +16087,16 @@ fn (tc &TypeChecker) ownership_struct_decl_node(struct_name_id u32) ?flat.Node {
 	return none
 }
 
+// ownership_mark_sum_literal_payload marks the parts of the literal that a sum type constructor
+// wraps, as in `Data(Match{ name: p.name })`. The sum value owns them, so a field, an element or
+// an inherited field that is read from other storage is moved or copied, as it is without the
+// constructor.
+fn (mut tc TypeChecker) ownership_mark_sum_literal_payload(target_name string, payload flat.NodeId, pos flat.NodeId, clear_unowned bool) {
+	if tc.autofree_mode {
+		tc.ownership_mark_aggregate_literal_storage(target_name, payload, pos, clear_unowned)
+	}
+}
+
 fn (mut tc TypeChecker) ownership_mark_aggregate_literal_storage(target_name string, expr_id flat.NodeId, pos flat.NodeId, clear_unowned bool) bool {
 	if !tc.valid_node_id(expr_id) {
 		return false
@@ -16271,10 +16284,7 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	}
 	if payload := tc.ownership_sum_constructor_payload(id) {
 		tc.ownership_clone_dropped_local_fields_in(payload)
-		// An update wrapped in a sum also transfers the inherited fields of its base.
-		if tc.autofree_mode && tc.valid_node_id(payload) && tc.a.node(payload).kind == .assoc {
-			tc.ownership_mark_assoc_literal_fields_with_mode(target_name, payload, pos, clear_unowned)
-		}
+		tc.ownership_mark_sum_literal_payload(target_name, payload, pos, clear_unowned)
 	}
 	if tc.ownership_mark_aggregate_literal_storage(target_name, id, pos, clear_unowned) {
 		return true
@@ -17094,6 +17104,9 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	if tc.ownership_mark_aggregate_literal_storage(lhs_name, id, pos, false) {
 		return true
 	}
+	if payload := tc.ownership_sum_constructor_payload(id) {
+		tc.ownership_mark_sum_literal_payload(lhs_name, payload, pos, false)
+	}
 	// A branch yielding `b.f` of a local `b` that is dropped as a whole gives the result
 	// a copy, as `x := b.f` does.
 	if tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id)) {
@@ -17666,7 +17679,10 @@ fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_n
 	if fn_name == '' || slot_idx < 0 || !tc.valid_node_id(expr_id) {
 		return false
 	}
-	id := tc.ownership_unwrap_expr(expr_id)
+	mut id := tc.ownership_unwrap_expr(expr_id)
+	if tc.autofree_mode {
+		id = tc.ownership_sum_constructor_payload(id) or { id }
+	}
 	if !tc.valid_node_id(id) {
 		return false
 	}
