@@ -43,10 +43,10 @@ pub:
 	dependencies []string
 mut:
 	// The path condition and the expression of a safety goal.
-	safety_path string
-	safety_node voidptr
+	safety_path string  @[skip]
+	safety_node voidptr @[skip]
 	// Whether the goal is about numbers that are not known: see `open_goal`.
-	for_all bool
+	for_all bool @[skip]
 }
 
 // Program contains proof conditions and explicit coverage gaps for selected source snapshots.
