@@ -210,6 +210,9 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	saved_payload := g.return_payload
 	saved_branch := g.in_value_branch
 	saved_defer := g.in_defer
+	saved_scope := g.comptime_scope
+	g.next_symbol++
+	g.comptime_scope = g.next_symbol.str()
 	g.inline_exit = InlineExit{ active: true }
 	g.return_mode = function.return_mode
 	g.return_type = function.result_type
@@ -233,6 +236,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.return_enum = saved_enum
 		g.in_value_branch = saved_branch
 		g.in_defer = saved_defer
+		g.comptime_scope = saved_scope
 	}
 	for id in function.body {
 		// The standalone body proof checks defers. They cannot change

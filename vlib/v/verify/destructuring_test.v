@@ -119,7 +119,9 @@ fn check(s Shape) int {
 	return 0
 }
 ", 64)!
-	assert smart.skipped.any(it.function_name == 'check' && it.reason.contains('checked with `is`'))
+	// Either method can be the one that runs, so nothing is known about the result.
+	assert smart.skipped.len == 0, smart.skipped.str()
+	assert !smart.obligations.any(it.function_name == 'check' && it.dependencies.len > 0)
 }
 
 fn test_mutable_destructured_arrays_are_rejected() ! {
