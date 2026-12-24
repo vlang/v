@@ -232,6 +232,7 @@ mut:
 	types            flat.TypeTextBindings
 	defer_stmts      []flat.NodeId
 	goto_reentered   bool
+	error_exit       bool
 }
 
 struct CallFrame {
@@ -1469,6 +1470,9 @@ fn (mut e Eval) call_function(module_name string, fn_name string, args []Value) 
 		e.call_stack.delete(e.call_stack.len - 1)
 		return e.unresolved_goto_error(body_ids, signal.label, '${target_module}.${fn_name}')
 	}
+	if e.signal_is_error_exit(signal, node.typ) && e.scopes.len > 0 {
+		e.scopes[e.scopes.len - 1].error_exit = true
+	}
 	e.run_deferred_stmts()!
 	mutated_args := e.collect_mutated_param_args(params, args)
 	adapted_values := if signal.kind == .return_ {
@@ -1732,6 +1736,28 @@ fn (mut e Eval) register_defer_stmt(id flat.NodeId) {
 	}
 }
 
+// signal_is_error_exit reports whether a function's flow signal is a failing
+// `!T` / `?T` return, which is the condition that runs `errdefer` blocks.
+fn (e &Eval) signal_is_error_exit(signal FlowSignal, return_type u32) bool {
+	if signal.kind != .return_ || signal.values.len == 0 || return_type == 0 {
+		return false
+	}
+	shape := flat.source_type_shape(return_type)
+	value := signal.values[0]
+	if shape.has(.option_type) {
+		// `none` is represented by a void value; successful values are payloads.
+		return value is VoidValue
+	}
+	if shape.has(.result_type) {
+		if value is StructValue && value.wrapper == .result {
+			is_error := value.fields['is_error'] or { void_value() }
+			return is_error is bool && is_error
+		}
+		return e.result_value_is_error(value, flat.source_type_syntax(return_type).raw_base())
+	}
+	return false
+}
+
 fn (mut e Eval) run_deferred_stmts() ! {
 	if e.scopes.len == 0 {
 		return
@@ -1739,9 +1765,13 @@ fn (mut e Eval) run_deferred_stmts() ! {
 	scope_idx := e.scopes.len - 1
 	if e.scopes[scope_idx].defer_stmts.len == 0 { return }
 	defer_stmts := e.scopes[scope_idx].defer_stmts.clone()
+	error_exit := e.scopes[scope_idx].error_exit
 	e.scopes[scope_idx].defer_stmts = []flat.NodeId{}
 	for defer_id in e.deferred_execution_order(defer_stmts) {
 		defer_node := e.node(defer_id)
+		if defer_node.value == 'errdefer' && !error_exit {
+			continue
+		}
 		signal := e.exec_stmts(e.children(defer_node))!
 		if signal.kind != .normal {
 			return error('v.eval: unexpected `${signal.kind}` escaped defer')
@@ -4615,6 +4645,9 @@ fn (mut e Eval) call_fn_value(fv FnValue, args []Value) !CallResult {
 		e.close_scope_for_flow(signal)!
 		e.call_stack.delete(e.call_stack.len - 1)
 		return e.unresolved_goto_error(children[body_start..], signal.label, 'anonymous function')
+	}
+	if e.signal_is_error_exit(signal, node.typ) && e.scopes.len > 0 {
+		e.scopes[e.scopes.len - 1].error_exit = true
 	}
 	e.run_deferred_stmts()!
 	mutated_args := e.collect_mutated_param_args(params, args)
