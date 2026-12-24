@@ -3,6 +3,7 @@
 // that can be found in the LICENSE file.
 module http
 
+import io
 import time
 
 // --- HTTP/2 (RFC 7540 / 7541) file map -----------------------------------------
@@ -42,9 +43,7 @@ const h2_conn_read_chunk = 16 * 1024
 // the connection testable without a socket). Its method signatures match
 // net.ssl.SSLConn, so an SSLConn satisfies it directly.
 pub interface H2Transport {
-mut:
-	read(mut buf []u8) !int
-	write(buf []u8) !int
+	io.ReaderWriter
 }
 
 // H2PeerSettings holds the peer's SETTINGS, with HTTP/2 defaults.

@@ -121,8 +121,8 @@ pub fn (mut b ByteBuffer) put_bytes(data []u8) {
 	b.buf << data
 }
 
-// peek reserves n unread bytes, erroring on underflow.
-fn (b &ByteBuffer) peek(n int) ! {
+// require checks that n unread bytes are available, erroring on underflow.
+fn (b &ByteBuffer) require(n int) ! {
 	if n < 0 || n > b.remaining() {
 		return error('io: ByteBuffer underflow')
 	}
@@ -130,7 +130,7 @@ fn (b &ByteBuffer) peek(n int) ! {
 
 // get_u8 consumes one byte.
 pub fn (mut b ByteBuffer) get_u8() !u8 {
-	b.peek(1)!
+	b.require(1)!
 	v := b.buf[b.pos]
 	b.pos++
 	return v
@@ -138,7 +138,7 @@ pub fn (mut b ByteBuffer) get_u8() !u8 {
 
 // get_u16_be consumes a big-endian u16.
 pub fn (mut b ByteBuffer) get_u16_be() !u16 {
-	b.peek(2)!
+	b.require(2)!
 	v := u16(b.buf[b.pos]) << 8 | u16(b.buf[b.pos + 1])
 	b.pos += 2
 	return v
@@ -146,7 +146,7 @@ pub fn (mut b ByteBuffer) get_u16_be() !u16 {
 
 // get_u16_le consumes a little-endian u16.
 pub fn (mut b ByteBuffer) get_u16_le() !u16 {
-	b.peek(2)!
+	b.require(2)!
 	v := u16(b.buf[b.pos]) | u16(b.buf[b.pos + 1]) << 8
 	b.pos += 2
 	return v
@@ -154,7 +154,7 @@ pub fn (mut b ByteBuffer) get_u16_le() !u16 {
 
 // get_u32_be consumes a big-endian u32.
 pub fn (mut b ByteBuffer) get_u32_be() !u32 {
-	b.peek(4)!
+	b.require(4)!
 	v := u32(b.buf[b.pos]) << 24 | u32(b.buf[b.pos + 1]) << 16 | u32(b.buf[b.pos + 2]) << 8 | u32(b.buf[b.pos + 3])
 	b.pos += 4
 	return v
@@ -162,7 +162,7 @@ pub fn (mut b ByteBuffer) get_u32_be() !u32 {
 
 // get_u32_le consumes a little-endian u32.
 pub fn (mut b ByteBuffer) get_u32_le() !u32 {
-	b.peek(4)!
+	b.require(4)!
 	v := u32(b.buf[b.pos]) | u32(b.buf[b.pos + 1]) << 8 | u32(b.buf[b.pos + 2]) << 16 | u32(b.buf[b.pos + 3]) << 24
 	b.pos += 4
 	return v
@@ -170,7 +170,7 @@ pub fn (mut b ByteBuffer) get_u32_le() !u32 {
 
 // get_u64_be consumes a big-endian u64.
 pub fn (mut b ByteBuffer) get_u64_be() !u64 {
-	b.peek(8)!
+	b.require(8)!
 	v := u64(b.buf[b.pos]) << 56 | u64(b.buf[b.pos + 1]) << 48 | u64(b.buf[b.pos + 2]) << 40 | u64(b.buf[b.pos + 3]) << 32 | u64(b.buf[b.pos + 4]) << 24 | u64(b.buf[b.pos + 5]) << 16 | u64(b.buf[b.pos + 6]) << 8 | u64(b.buf[b.pos + 7])
 	b.pos += 8
 	return v
@@ -178,7 +178,7 @@ pub fn (mut b ByteBuffer) get_u64_be() !u64 {
 
 // get_u64_le consumes a little-endian u64.
 pub fn (mut b ByteBuffer) get_u64_le() !u64 {
-	b.peek(8)!
+	b.require(8)!
 	v := u64(b.buf[b.pos]) | u64(b.buf[b.pos + 1]) << 8 | u64(b.buf[b.pos + 2]) << 16 | u64(b.buf[b.pos + 3]) << 24 | u64(b.buf[b.pos + 4]) << 32 | u64(b.buf[b.pos + 5]) << 40 | u64(b.buf[b.pos + 6]) << 48 | u64(b.buf[b.pos + 7]) << 56
 	b.pos += 8
 	return v
@@ -186,8 +186,136 @@ pub fn (mut b ByteBuffer) get_u64_le() !u64 {
 
 // get_bytes consumes n raw bytes.
 pub fn (mut b ByteBuffer) get_bytes(n int) ![]u8 {
-	b.peek(n)!
+	b.require(n)!
 	out := b.buf[b.pos..b.pos + n].clone()
 	b.pos += n
 	return out
 }
+
+// peek returns a copy of up to n unread bytes without advancing the read
+// cursor, or an error when n is negative.
+pub fn (mut b ByteBuffer) peek(n int) ![]u8 {
+	if n < 0 {
+		return error('io.ByteBuffer: negative peek count')
+	}
+	count := if n < b.remaining() { n } else { b.remaining() }
+	return b.buf[b.pos..b.pos + count].clone()
+}
+
+// read_byte consumes the next unread byte, or returns Eof when drained.
+pub fn (mut b ByteBuffer) read_byte() !u8 {
+	if b.pos >= b.buf.len {
+		return Eof{}
+	}
+	return b.get_u8()
+}
+
+// write_string appends the UTF-8 bytes of s at the end of the buffer and
+// returns the number of bytes written.
+pub fn (mut b ByteBuffer) write_string(s string) !int {
+	if s.len == 0 {
+		return 0
+	}
+	b.buf << s.bytes()
+	return s.len
+}
+
+// read implements io.Reader: it consumes up to buf.len bytes from the read
+// cursor pos and reports Eof when pos reaches the end. Puts (including write)
+// always append at the end of buf, so written bytes are immediately readable
+// after flip or a seek back.
+pub fn (mut b ByteBuffer) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if b.pos >= b.buf.len {
+		return Eof{}
+	}
+	n := if buf.len < b.buf.len - b.pos { buf.len } else { b.buf.len - b.pos }
+	for i in 0 .. n {
+		buf[i] = b.buf[b.pos + i]
+	}
+	b.pos += n
+	return n
+}
+
+// write implements io.Writer: it appends buf at the end of the buffer without
+// moving the read cursor pos, matching put_bytes.
+pub fn (mut b ByteBuffer) write(buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	b.buf << buf
+	return buf.len
+}
+
+// seek sets the read cursor pos relative to .start, .current or .end of the
+// buffered data, returning an error if the resulting position is out of range.
+pub fn (mut b ByteBuffer) seek(pos i64, mode SeekMode) ! {
+	base := match mode {
+		.start { i64(0) }
+		.current { i64(b.pos) }
+		.end { i64(b.buf.len) }
+	}
+	target := base + pos
+	if target < 0 || target > i64(b.buf.len) {
+		return error('io.ByteBuffer: seek position out of range')
+	}
+	b.pos = int(target)
+}
+
+// read_from reads up to buf.len bytes at absolute offset pos without moving
+// the sequential read cursor. It returns 0 at or past the end of the data.
+pub fn (b &ByteBuffer) read_from(pos u64, mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if pos >= u64(b.buf.len) {
+		return 0
+	}
+	available := b.buf.len - int(pos)
+	n := if buf.len < available { buf.len } else { available }
+	for i in 0 .. n {
+		buf[i] = b.buf[int(pos) + i]
+	}
+	return n
+}
+
+// write_to writes buf at absolute offset pos without moving the read cursor.
+// It overwrites existing bytes and grows the buffer when the write extends
+// past the end, but rejects pos past the current end to avoid gaps.
+// unsafe mutates the borrowed slice header because io.RandomWriter's receiver
+// is immutable.
+pub fn (b &ByteBuffer) write_to(pos u64, buf []u8) !int {
+	if pos > u64(b.buf.len) {
+		return error('io.ByteBuffer: write_to position out of range')
+	}
+	if buf.len == 0 {
+		return 0
+	}
+	start := int(pos)
+	available := b.buf.len - start
+	unsafe {
+		if buf.len > available {
+			b.buf.grow_len(buf.len - available)
+		}
+		for i in 0 .. buf.len {
+			b.buf[start + i] = buf[i]
+		}
+	}
+	return buf.len
+}
+
+// bytes returns a copy of all buffered bytes (both consumed and unread),
+// matching len.
+pub fn (b &ByteBuffer) bytes() []u8 {
+	return b.buf.clone()
+}
+
+// reset discards all buffered bytes and resets the read cursor, matching clear.
+pub fn (mut b ByteBuffer) reset() {
+	b.clear()
+}
+
+// close is a no-op for an in-memory byte buffer; it is idempotent.
+pub fn (mut b ByteBuffer) close() {}

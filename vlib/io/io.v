@@ -1,7 +1,5 @@
 module io
 
-import os
-
 // CopySettings provides additional options to io.cp
 @[params]
 pub struct CopySettings {
@@ -11,21 +9,9 @@ pub mut:
 
 // cp copies from `src` to `dst` until `src` returns Eof.
 // Other read errors and all write errors are returned to the caller.
-@[manualfree]
+// A nonpositive `params.buffer_size` falls back to a 32 KiB buffer.
 pub fn cp(mut src Reader, mut dst Writer, params CopySettings) ! {
-	mut buf := []u8{len: params.buffer_size}
-	defer {
-		unsafe {
-			buf.free()
-		}
-	}
-	for {
-		bytes := src.read(mut buf) or {
-			if err is Eof || err is os.Eof {
-				break
-			}
-			return err
-		}
-		dst.write(buf[..bytes]) or { return err }
-	}
+	buf_len := if params.buffer_size > 0 { params.buffer_size } else { 32 * 1024 }
+	mut buf := []u8{len: buf_len}
+	copy_buffer(mut dst, mut src, mut buf)!
 }
