@@ -226,6 +226,25 @@ fn resolve_registry_module(url string, name string, mut errors []string) {
 		errors << 'Skipping module `${name}`, since the registry at `${url}` does not hold it.'
 		return
 	}
+	// Verify the metadata against the index before reading any of it. A
+	// registry that serves no index is tolerated only when it is neither one
+	// of the default registries nor one this client has pinned.
+	index_check := registry_index_check(url) or {
+		errors << 'Skipping module `${name}`, since the registry at `${url}` could not be verified: ${err.msg()}'
+		return
+	}
+	if index_check.verified {
+		entry := index_check.index.modules[name] or {
+			errors << 'Skipping module `${name}`, since the registry at `${url}` does not list it in its signed index.'
+			return
+		}
+		for version in versions {
+			if !entry.versions.any(it.version == version) {
+				errors << 'Skipping module `${name}`, since the registry at `${url}` lists `${version}`, which its signed index does not contain.'
+				return
+			}
+		}
+	}
 	// The list is ordered highest version first, so the first version whose
 	// metadata answers and is not yanked is the newest one this registry can
 	// serve: a yanked version is one it withdrew, and installing one is exactly
@@ -236,6 +255,13 @@ fn resolve_registry_module(url string, name string, mut errors []string) {
 		}
 		if mod.yanked {
 			continue
+		}
+		if index_check.verified {
+			entry := index_check.index.modules[name] or { continue }
+			if !entry.versions.any(it.version == mod.version && it.checksum == mod.checksum) {
+				errors << 'The registry at `${url}` served `${mod.name}@${mod.version}` with a checksum its signed index does not record.'
+				return
+			}
 		}
 		// A registry module carries no repository url, and installing one means
 		// downloading and unpacking its archive, which nothing here does. Report
