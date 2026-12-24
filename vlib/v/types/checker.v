@@ -7774,7 +7774,14 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 	if resolution && shape.has(.dotted) {
 		// Keep concrete caller types locked while resolving a foreign generic body.
 		// Generic bases retain their canonical specialization spelling below.
-		if tc.cur_module != 'main' && tc.cur_module.len > 0
+		// The reading module is the active one, or the file's when an unscoped
+		// resolution view parses compiler-produced text without rebasing bare names.
+		lock_module := if tc.cur_module.len > 0 {
+			tc.cur_module
+		} else {
+			tc.file_modules[tc.cur_file] or { '' }
+		}
+		if lock_module != 'main' && lock_module.len > 0
 			&& syntax.main_base() != 0 && !flat.source_type_shape(syntax.main_base()).has(.dotted) {
 			base_id := syntax.main_base()
 			if _ := tc.resolve_import_alias('main') {
