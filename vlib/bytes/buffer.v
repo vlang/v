@@ -162,13 +162,14 @@ pub fn (b &Buffer) write_to(pos u64, buf []u8) !int {
 	return buf.len
 }
 
-// peek returns a copy of the next n unread bytes without advancing the
-// read cursor, or an error when fewer than n bytes are available.
+// peek returns a copy of up to n unread bytes without advancing the read
+// cursor, or an error when n is negative.
 pub fn (mut b Buffer) peek(n int) ![]u8 {
-	if n < 0 || n > b.len() {
-		return error('bytes.Buffer: peek underflow')
+	if n < 0 {
+		return error('bytes.Buffer: negative peek count')
 	}
-	return b.buf[b.pos..b.pos + n].clone()
+	available := if n < b.len() { n } else { b.len() }
+	return b.buf[b.pos..b.pos + available].clone()
 }
 
 // close is a no-op for an in-memory buffer; it is idempotent.

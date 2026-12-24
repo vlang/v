@@ -76,13 +76,15 @@ pub fn (r Reader) read_from(pos u64, mut buf []u8) !int {
 	return n
 }
 
-// peek returns a copy of the next n unread bytes without advancing the
-// read cursor, or an error when fewer than n bytes are available.
+// peek returns a copy of up to n unread bytes without advancing the read
+// cursor, or an error when n is negative.
 pub fn (mut r Reader) peek(n int) ![]u8 {
-	if n < 0 || n > r.data.len - r.pos {
-		return error('bytes.Reader: peek underflow')
+	if n < 0 {
+		return error('bytes.Reader: negative peek count')
 	}
-	return r.data[r.pos..r.pos + n].clone()
+	remaining := r.data.len - r.pos
+	available := if n < remaining { n } else { remaining }
+	return r.data[r.pos..r.pos + available].clone()
 }
 
 // read_byte consumes the next byte or returns io.Eof when exhausted.

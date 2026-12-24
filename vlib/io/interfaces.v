@@ -23,7 +23,9 @@ mut:
 }
 
 // Peeker is implemented by readers that can inspect up to n upcoming bytes
-// without advancing the read position.
+// without advancing the read position. A negative n is an error; when fewer
+// than n bytes remain, implementations return the available bytes (possibly
+// empty) or an Eof error.
 pub interface Peeker {
 mut:
 	peek(n int) ![]u8

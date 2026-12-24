@@ -52,6 +52,8 @@ Both types are in-memory streams that implement the unified `io` interfaces:
 
 `read` fills the caller's buffer with unread bytes and reports `io.Eof` once
 drained. `read_byte` returns `io.Eof` on an empty buffer or reader.
+`peek(n)` returns a copy of up to `n` unread bytes without moving the cursor,
+and errors only for negative `n`.
 `read_from(pos, mut buf) !int` reads at `pos` without moving the sequential
 cursor and returns 0 at or past the end. `seek` repositions the cursor;
 `Buffer.seek`, `Buffer.read_from` and `Buffer.write_to` use positions relative

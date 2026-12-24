@@ -17,7 +17,9 @@ Optional capabilities are grouped into small interfaces:
 - `Closer`: `close()` releases a handle; it returns nothing and is idempotent
   for in-memory streams.
 - `Flusher`: `flush() !` forwards buffered bytes to the underlying writer.
-- `Peeker`: `peek(n int) ![]u8` inspects upcoming bytes without advancing.
+- `Peeker`: `peek(n int) ![]u8` inspects up to `n` upcoming bytes without
+  advancing; a negative `n` is an error, and fewer than `n` available bytes
+  return the available bytes or `Eof`.
 - `ByteReader`: `read_byte() !u8` consumes one byte.
 - `StringWriter`: `write_string(s string) !int` writes a UTF-8 string.
 - `Resetter`: `reset()` returns a stream to an empty initial state.

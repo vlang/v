@@ -192,11 +192,14 @@ pub fn (mut b ByteBuffer) get_bytes(n int) ![]u8 {
 	return out
 }
 
-// peek returns a copy of the next n unread bytes without advancing the
-// read cursor, or an error when fewer than n bytes are available.
+// peek returns a copy of up to n unread bytes without advancing the read
+// cursor, or an error when n is negative.
 pub fn (mut b ByteBuffer) peek(n int) ![]u8 {
-	b.require(n)!
-	return b.buf[b.pos..b.pos + n].clone()
+	if n < 0 {
+		return error('io.ByteBuffer: negative peek count')
+	}
+	count := if n < b.remaining() { n } else { b.remaining() }
+	return b.buf[b.pos..b.pos + count].clone()
 }
 
 // read_byte consumes the next unread byte, or returns Eof when drained.

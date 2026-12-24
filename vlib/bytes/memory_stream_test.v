@@ -196,11 +196,7 @@ fn test_buffer_peek_and_eof_behaviour() {
 	assert got_err
 	assert empty.read_from(0, mut out)! == 0
 	assert empty.peek(0)!.len == 0
-	got_err = false
-	empty.peek(1) or {
-		got_err = true
-	}
-	assert got_err, 'expected peek underflow on empty buffer'
+	assert empty.peek(1)!.len == 0
 	assert empty.write_to(0, fixture('ab'))! == 2
 	assert empty.bytes() == fixture('ab')
 
@@ -210,16 +206,12 @@ fn test_buffer_peek_and_eof_behaviour() {
 	peeked[0] = `Z`
 	assert b.bytes() == fixture('abc')
 	assert b.peek(3)! == fixture('abc')
-	got_err = false
-	b.peek(4) or {
-		got_err = true
-	}
-	assert got_err, 'expected peek underflow'
+	assert b.peek(4)! == fixture('abc')
 	got_err = false
 	b.peek(-1) or {
 		got_err = true
 	}
-	assert got_err, 'expected peek underflow for negative n'
+	assert got_err, 'expected peek error for negative n'
 
 	// Sequential reads must fill caller storage even when passed as an unsafe view.
 	mut dst := []u8{len: 3}
@@ -292,11 +284,7 @@ fn test_reader_unified_operations() {
 		got_err = true
 	}
 	assert got_err
-	got_err = false
-	r.peek(1) or {
-		got_err = true
-	}
-	assert got_err, 'expected peek underflow'
+	assert r.peek(1)!.len == 0
 	r.close()
 	r.close()
 	r.seek(0, .start)!

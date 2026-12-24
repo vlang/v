@@ -158,15 +158,12 @@ fn test_string_reader_unified_operations() {
 	}
 	assert got_err
 	got_err = false
-	r.peek(1) or {
-		got_err = true
-	}
-	assert got_err, 'expected peek underflow'
+	assert r.peek(1)!.len == 0
 	got_err = false
 	r.peek(-1) or {
 		got_err = true
 	}
-	assert got_err, 'expected peek underflow for negative n'
+	assert got_err, 'expected peek error for negative n'
 	r.close()
 	r.close()
 	r.seek(0, .start)!
@@ -206,10 +203,7 @@ fn test_bytes_reader_unified_operations() {
 	}
 	assert got_err
 	got_err = false
-	r.peek(1) or {
-		got_err = true
-	}
-	assert got_err, 'expected peek underflow'
+	assert r.peek(1)!.len == 0
 	r.close()
 	r.reset(sample_bytes('ab'))
 	assert r.bytes() == sample_bytes('ab')
@@ -239,11 +233,7 @@ fn test_byte_buffer_io_methods() {
 	assert b.write(sample_bytes('gh'))! == 2
 	assert b.bytes() == sample_bytes('abcdefgh')
 	assert b.peek(2)! == sample_bytes('bc')
-	got_err = false
-	b.peek(8) or {
-		got_err = true
-	}
-	assert got_err, 'expected peek underflow for unread bytes'
+	assert b.peek(8)! == sample_bytes('bcdefgh')
 
 	mut three := []u8{len: 3}
 	assert b.read_from(3, mut three)! == 3
