@@ -82,7 +82,7 @@ fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, sha
 		source := os.read_file(file) or { '' }
 		module_name := self_test_source_module(source)
 		group := if module_name in ['', 'main'] {
-			vtest.test_import_group(source)
+			testing.test_file_import_group(source, module_name)
 		} else {
 			''
 		}

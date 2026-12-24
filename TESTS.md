@@ -122,6 +122,13 @@ calls to suite hooks, changes to the environment or working directory, reference
 arguments or `exit`, and `$if threads` run on their own. Files with native directives or exported
 symbols also run on their own because those settings affect the whole binary.
 
+The line `// vtest batch: allowed` lets a `module main` test share a binary although it changes the
+environment or the working directory, reads `os.args`, or names flags like `-nocache`. Such a test
+must put what it changes back after each of its test functions, and may not expect certain process
+arguments. It is for tests of a program that is slow to compile: those of `cmd/v` each took the
+time to compile the whole compiler. Files that use `exit`, `os.executable()`, `before_each` or
+`after_each` still run on their own.
+
 When a batch fails to compile or to run, its files run again one by one, so failures are reported
 for each file. Set `VTEST_MODULE_BATCH_SIZE` to limit the number of internal tests in a binary.
 An explicit `VTEST_BATCH_SIZE` sets the limit for test programs and also for internal
