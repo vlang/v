@@ -10579,6 +10579,20 @@ fn (mut g FlatGen) gen_fixed_array_address_to_byte_pointer_assign(lhs_id flat.No
 	return true
 }
 
+// fixed_array_literal returns the fixed array literal `id`, without its parentheses, and
+// its type.
+fn (mut g FlatGen) fixed_array_literal(id flat.NodeId) ?(flat.NodeId, types.ArrayFixed) {
+	mut value_id := id
+	mut node := g.a.node(value_id)
+	for node.kind == .paren && node.children_count == 1 {
+		value_id = g.a.child(node, 0)
+		node = g.a.node(value_id)
+	}
+	if node.kind != .array_literal { return none }
+	fixed := array_fixed_type(g.usable_expr_type(value_id)) or { return none }
+	return value_id, fixed
+}
+
 // gen_assign emits assign output for c.
 @[direct_array_access]
 fn (mut g FlatGen) gen_assign(node flat.Node) {
@@ -10607,7 +10621,12 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 		if lhs.kind == .ident && lhs.value == '_' {
 			if !g.gen_race_blank_read(rhs_id) && !g.gen_autofree_discarded_owned_call(rhs_id, rhs_for_alias) {
 				g.write('(void)(')
-				g.gen_expr(rhs_id)
+				if value_id, fixed := g.fixed_array_literal(rhs_id) {
+					// A bare `{1, 2}` initializer is not a C expression.
+					g.gen_fixed_array_data_arg(value_id, fixed)
+				} else {
+					g.gen_expr(rhs_id)
+				}
 				g.writeln(');')
 			}
 		} else if node.op == .left_shift_assign && lhs.kind == .ident
