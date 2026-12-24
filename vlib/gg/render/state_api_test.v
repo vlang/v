@@ -1,3 +1,4 @@
+// vtest build: !musl? && !self_ubuntu_musl_ci? // needs X11/GL headers
 module render
 
 import math
