@@ -280,7 +280,7 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 			'call':        3
 			'same':        2
 			'swapped':     2
-			'aliased':     2
+			'aliased':     3
 			'cloned':      3
 			'ordered':     4
 			'conditional': 2
