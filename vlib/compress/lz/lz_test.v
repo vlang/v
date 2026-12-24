@@ -92,6 +92,40 @@ fn test_match_offset_too_large_fails() {
 	assert false
 }
 
+fn test_declared_length_cannot_force_allocation() {
+	// A tiny stream whose header declares 2^40 uncompressed bytes must be
+	// rejected before anything is allocated: the payload can produce at most a
+	// few hundred bytes for the profile formats, and only a handful for the
+	// dictionary formats.
+	for format in [Format.lz4, .lzma, .lz78, .lzw] {
+		mut corrupt := []u8{cap: stream_magic.len + 1 + 10}
+		corrupt << stream_magic
+		corrupt << u8(format)
+		encode_uvarint(mut corrupt, u64(1) << 40)
+		corrupt << u8(0) // one literal control byte, with no literal data
+		if _ := decompress(corrupt, format) {
+			assert false, '${format} accepted a huge declared length'
+		} else {
+			assert err.msg().contains('declared length'), '${format}: ${err.msg()}'
+		}
+	}
+}
+
+fn test_output_beyond_declared_length_fails() {
+	// A literal run of ten bytes in a stream that declares only four.
+	mut corrupt := []u8{cap: stream_magic.len + 13}
+	corrupt << stream_magic
+	corrupt << u8(Format.lz77)
+	encode_uvarint(mut corrupt, u64(4))
+	corrupt << u8(9) // literal control: 10 literal bytes follow
+	corrupt << []u8{len: 10, init: u8(`A`)}
+	decompress_lz77(corrupt) or {
+		assert err.msg().contains('output exceeds declared length')
+		return
+	}
+	assert false
+}
+
 fn test_high_entropy_roundtrip_large_window_formats() {
 	mut data := []u8{len: 128 * 1024}
 	mut state := u32(0x9e3779b9)
