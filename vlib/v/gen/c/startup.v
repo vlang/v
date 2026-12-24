@@ -75,6 +75,24 @@ fn startup_templates() []StartupTemplate {
 			guard:  'defined(__APPLE__) && defined(__x86_64__)'
 			c_text: startup_macos_amd64()
 		},
+		StartupTemplate{
+			os:     'windows'
+			arch:   'amd64'
+			guard:  'defined(_WIN32) && defined(__x86_64__)'
+			c_text: startup_windows_entry()
+		},
+		StartupTemplate{
+			os:     'windows'
+			arch:   'arm64'
+			guard:  'defined(_WIN32) && defined(__aarch64__)'
+			c_text: startup_windows_entry()
+		},
+		StartupTemplate{
+			os:     'windows'
+			arch:   'x86'
+			guard:  'defined(_WIN32) && defined(__i386__)'
+			c_text: startup_windows_entry()
+		},
 	]
 }
 
@@ -309,6 +327,25 @@ fn startup_macos_amd64() string {
 	"retq\n"
 	".subsections_via_symbols\n"
 );'
+}
+
+// startup_windows_entry returns the PE entry for Windows bare programs. The
+// loader enters it without CRT startup, so it derives the wide argv from the
+// process parameters itself, runs the generated wmain and terminates the
+// process with wmain's result. wmain is declared without a prototype because
+// cgen may give it a void or an (argc, argv) parameter list.
+fn startup_windows_entry() string {
+	return r'#ifdef _WIN32
+__declspec(dllimport) void __stdcall ExitProcess(unsigned int);
+int wmain();
+void v_windows_entry(void) {
+	int v_argc = 0;
+	void** v_argv = 0;
+	v_bare_windows_args(&v_argc, &v_argv);
+	ExitProcess((unsigned int)wmain(v_argc, v_argv));
+}
+#endif
+'
 }
 
 // startup_target_matches follows the bare runtime selected by the driver.

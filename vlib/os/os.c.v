@@ -332,7 +332,12 @@ pub fn truncate(path string, len u64) ! {
 // Note that use of this on symbolic links on Windows returns always 0.
 pub fn file_size(path string) u64 {
 	attr := stat(path) or {
-		eprintln('os.file_size() Cannot determine file-size: ' + posix_get_error_msg(C.errno))
+		$if freestanding || syscalls {
+			eprintln('os.file_size() Cannot determine file-size: ' +
+				posix_get_error_msg(bf_last_errno()))
+		} $else {
+			eprintln('os.file_size() Cannot determine file-size: ' + posix_get_error_msg(C.errno))
+		}
 		return 0
 	}
 	return attr.size
@@ -341,7 +346,13 @@ pub fn file_size(path string) u64 {
 // rename_dir renames the folder from `src` to `dst`.
 // Use mv to move or rename a file in a platform independent manner.
 pub fn rename_dir(src string, dst string) ! {
-	$if windows {
+	$if freestanding || syscalls {
+		code := bf_rename(src, dst)
+		if code != 0 {
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
+				code)
+		}
+	} $else $if windows {
 		w_src := src.replace('/', '\\')
 		w_dst := dst.replace('/', '\\')
 		ret := C._wrename(w_src.to_wide(), w_dst.to_wide())
@@ -391,7 +402,13 @@ pub fn rename_dir(src string, dst string) ! {
 //   missing `dst` is created. POSIX refuses it, with `ENOTDIR` when a file is at `dst`; when
 //   nothing is, Linux gives `ENOTDIR` and macOS `ENOENT`.
 pub fn rename(src string, dst string) ! {
-	$if windows {
+	$if freestanding || syscalls {
+		code := bf_rename(src, dst)
+		if code != 0 {
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
+				code)
+		}
+	} $else $if windows {
 		w_src := src.replace('/', '\\').to_wide()
 		w_dst := dst.replace('/', '\\').to_wide()
 		defer {
@@ -408,12 +425,6 @@ pub fn rename(src string, dst string) ! {
 				msg:  'failed to rename ${src} to ${dst}: ${get_error_msg(code)}'
 				code: code
 			)
-		}
-	} $else $if freestanding || syscalls {
-		code := bf_rename(src, dst)
-		if code != 0 {
-			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
-				code)
 		}
 	} $else $if vlibc ? {
 		e := vlibc_rename(src, dst)
@@ -2043,7 +2054,15 @@ pub:
 // Message defaults to POSIX error message for the error code
 @[inline; manualfree]
 pub fn error_posix(e SystemError) IError {
-	code := if e.code == error_code_not_set { C.errno } else { e.code }
+	code := if e.code == error_code_not_set {
+		$if freestanding || syscalls {
+			bf_last_errno()
+		} $else {
+			C.errno
+		}
+	} else {
+		e.code
+	}
 	message := if e.msg == '' { posix_get_error_msg(code) } else { e.msg }
 	return error_with_code(message, code)
 }

@@ -33,13 +33,20 @@ fn C._fstat64(fd int, buffer voidptr) int
 // C._wstat64() can be used on 32- and 64-bit Windows per
 // https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/stat-functions?view=msvc-170
 pub fn stat(path string) !Stat {
-	mut s := C.__stat64{}
-	w_path := path.to_wide()
-	defer {
-		unsafe { free(w_path) }
-	}
-	unsafe {
-		res := C._wstat64(w_path, &s)
+	$if freestanding {
+		stx, e := bf_stat(path, true)
+		if e != 0 {
+			return error_with_code(posix_get_error_msg(e), e)
+		}
+		return fsys_stat_from_norm(stx)
+	} $else {
+		mut s := C.__stat64{}
+		w_path := path.to_wide()
+		defer {
+			unsafe { free(w_path) }
+		}
+		unsafe {
+			res := C._wstat64(w_path, &s)
 		if res != 0 {
 			original_error := error_posix()
 			path_end := windows_stat_path_end(path)
@@ -76,6 +83,7 @@ pub fn stat(path string) !Stat {
 			}
 		}
 		return st
+	}
 	}
 }
 

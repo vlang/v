@@ -795,6 +795,12 @@ fn (mut g FlatGen) c_main_declaration(force_main_console bool) string {
 	}
 	g.windows_entry_point_generated = true
 	g.windows_gui_entry_point = g.is_gui_app(force_main_console)
+	if 'freestanding' in g.compile_defines {
+		// The bare PE entry calls `wmain` and links the console subsystem; there
+		// is no GUI startup to hand a `wWinMain` to.
+		g.windows_gui_entry_point = false
+		return 'int wmain(int argc, wchar_t** argv) {'
+	}
 	if !g.windows_gui_entry_point {
 		return 'int wmain(int argc, wchar_t** argv) {'
 	}
@@ -20104,6 +20110,7 @@ const c_winapi_extern_symbols = {
 	'ReleaseSRWLockExclusive':         true
 	'ReleaseSRWLockShared':            true
 	'SetFileTime':                     true
+	'SystemTimeToFileTime':            true
 	'SystemTimeToTzSpecificLocalTime': true
 	'UpdateResourceW':                 true
 	'VirtualQuery':                    true
@@ -20203,6 +20210,7 @@ const c_winapi_extern_symbols = {
 	'GetShortPathNameW':               true
 	'GetStdHandle':                    true
 	'GetSystemMetrics':                true
+	'GetSystemTime':                   true
 	'GetSystemTimeAsFileTime':         true
 	'GetTempFileNameW':                true
 	'GetTempPathW':                    true
@@ -20321,7 +20329,10 @@ const c_winsock2_extern_symbols = {
 // windows.h, because a supported SDK header can omit them (see GetTickCount64 above).
 // Their prototype still needs the WINAPI calling convention.
 const c_winapi_unlisted_symbols = {
-	'GetTickCount64': true
+	'CreateToolhelp32Snapshot': true
+	'GetTickCount64':           true
+	'Process32FirstW':          true
+	'Process32NextW':           true
 }
 
 // c_is_winapi_calling_convention_symbol reports whether V's prototype of `cfn`

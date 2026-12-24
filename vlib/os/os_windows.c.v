@@ -796,6 +796,11 @@ pub fn ls(path string) ![]string {
 	if path == '' {
 		return error('ls() expects a folder, not an empty string')
 	}
+	$if freestanding {
+		// The bare runtime owns directory enumeration: kernel32 only, with
+		// POSIX-normalized errors.
+		return fsys_ls(path)
+	}
 	mut find_file_data := Win32finddata{}
 	mut dir_files := []string{}
 	// We can also check if the handle is valid. but using is_dir instead
@@ -1286,6 +1291,13 @@ pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
 	}
+	$if freestanding {
+		e := bf_mkdir(path, u64(params.mode))
+		if e != 0 {
+			return error_with_code('mkdir failed for "${path}": ${posix_get_error_msg(e)}', e)
+		}
+		return
+	}
 	// real_path drops a device prefix, and the rest can name another directory. `/` is replaced as
 	// in exists and is_dir, so that they find the directory that is made here.
 	apath := if has_device_prefix(path) { path.replace('/', '\\') } else { real_path(path) }
@@ -1628,9 +1640,18 @@ pub fn symlink(origin string, target string) ! {
 }
 
 // readlink reads the target of a symbolic link.
-// TODO: implement this for windows too.
 pub fn readlink(path string) !string {
-	return error('${@METHOD} not yet supported on windows')
+	$if freestanding {
+		mut d := [4096]u8{}
+		nr, e := bf_readlink(path, &d[0], d.len)
+		if e != 0 {
+			return error_with_code(fsys_errno_message(e), e)
+		}
+		return unsafe { (&d[0]).vstring_with_len(nr).clone() }
+	} $else {
+		// TODO: implement this for windows too.
+		return error('${@METHOD} not yet supported on windows')
+	}
 }
 
 // link creates a hard link and preserves the Win32 error code on failure.
@@ -1740,10 +1761,14 @@ pub fn (mut f File) close() {
 		return
 	}
 	f.is_opened = false
-	cfile := f.cfile
-	f.cfile = unsafe { nil }
-	C.fflush(cfile)
-	C.fclose(cfile)
+	$if freestanding {
+		bf_close(f.fd)
+	} $else {
+		cfile := f.cfile
+		f.cfile = unsafe { nil }
+		C.fflush(cfile)
+		C.fclose(cfile)
+	}
 }
 
 pub struct ExceptionRecord {
@@ -1851,12 +1876,22 @@ pub fn ensure_folder_is_writable(folder string) ! {
 
 @[inline]
 pub fn getpid() int {
-	return C._getpid()
+	$if freestanding {
+		return bf_getpid()
+	} $else {
+		return C._getpid()
+	}
 }
 
+// getppid returns the parent process id on the freestanding runtime. The
+// hosted Windows build has no parent id to report and keeps returning 0.
 @[inline]
 pub fn getppid() int {
-	return 0
+	$if freestanding {
+		return bf_getppid()
+	} $else {
+		return 0
+	}
 }
 
 @[inline]
