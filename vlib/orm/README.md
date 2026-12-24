@@ -844,8 +844,10 @@ relationships use the existing ORM lookup-column mapping.
 This changes the Function Call API's previous implicit relationship loading:
 relationships are now populated only when requested. SQL-like `sql db { ... }`
 queries retain their existing implicit loading, including selects without an
-explicit field list. `where` continues to filter the root entity; includes do not
-add joins or related-entity predicates.
+explicit field list; their to-one relationships are joined into the parent query
+with a `LEFT JOIN`, while collections use one batched query per level. `where`
+continues to filter the root entity; includes do not add joins or related-entity
+predicates.
 
 When a SQL-like query loads an optional struct relationship, a null lookup key or
 a missing related row leaves the field as `none`. If the lookup fails, for example
