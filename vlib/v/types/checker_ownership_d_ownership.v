@@ -14172,6 +14172,28 @@ fn (mut tc TypeChecker) ownership_note_unowned_reassignment(lhs_name string, lhs
 	}
 }
 
+// ownership_index_assign_target_is_owned_array reports whether `lhs_id` indexes an
+// owned array (rather than a map or a container reached through a pointer), so
+// overwriting its element can drop the previous value.
+fn (tc &TypeChecker) ownership_index_assign_target_is_owned_array(lhs_id flat.NodeId) bool {
+	if !tc.valid_node_id(lhs_id) {
+		return false
+	}
+	mut base_id := lhs_id
+	for _ in 0 .. 16 {
+		node := tc.a.node(base_id)
+		if node.kind != .index || node.value == 'range' || node.children_count == 0 {
+			break
+		}
+		base_id = tc.a.child(node, 0)
+	}
+	if base_id == lhs_id {
+		return false
+	}
+	base := unalias_type(unwrap_pointer(tc.resolve_type(base_id)))
+	return base is Array || base is ArrayFixed
+}
+
 fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type Type, rhs_type Type, op flat.Op, assign_id flat.NodeId) {
 	if tc.ownership_effects_disabled() {
 		return
@@ -14197,7 +14219,9 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 		}
 		return
 	}
-	if tc.autofree_mode && tc.a.node(lhs_id).kind == .selector && tc.ownership_type_is_custom_drop_struct(lhs_type) {
+	if tc.autofree_mode && tc.ownership_type_is_custom_drop_struct(lhs_type)
+		&& (tc.a.node(lhs_id).kind == .selector
+			|| tc.ownership_index_assign_target_is_owned_array(lhs_id)) {
 		mut field_st := tc.ownership_state()
 		field_type := unalias_type(lhs_type).source_type_id()
 		field_st.field_drop_assigns[int(assign_id)] = field_type
@@ -19852,6 +19876,16 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
 				tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
 			}
+			continue
+		}
+		// Under -autofree, globals outlive the function. When another return gives
+		// the caller fresh owned storage, returning a global must give a copy too,
+		// otherwise the caller would release the global's own buffer.
+		if tc.autofree_mode && name.len > 0 && tc.ident_is_global_binding(name)
+			&& st.ownership_fns[st.cur_fn]
+			&& tc.ownership_type_requires_destruction(tc.resolve_type(expr_id)) {
+			st.borrowed_projection_actions[int(expr_id)] = .clone_value
+			st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(expr_id))] = .clone_value
 			continue
 		}
 		if name.len > 0 {

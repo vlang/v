@@ -11878,10 +11878,9 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 	// A body with V's value semantics shares the elements it removes. Only `free` keeps
 	// its header reset below, without destroying the elements.
 	if t.cur_fn_value_semantics && method != 'free' { return none }
-	// V1 autofree treats clear() after a bulk append as an ownership transfer:
-	// the destination retains the element storage while clear() only resets the
-	// source header. Explicit ownership mode instead destroys removed elements.
-	if method == 'clear' && t.tc.autofree_enabled() { return none }
+	// An array that owns its buffer drops the elements it clears. Arrays that
+	// share a buffer through slice views are skipped by the needs_unique_shrink
+	// guard below, as in explicit ownership mode.
 	base := t.stable_expr_for_reuse(base_id)
 	clean_base_type := (if base_is_pointer {
 		raw_base(base_type_id)
