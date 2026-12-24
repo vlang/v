@@ -355,8 +355,23 @@ fn (s &NoAllocScan) type_name(id flat.NodeId, parameters map[string]u32) u32 {
 	node := s.tc.a.node(id)
 	if node.typ != 0 { return node.typ }
 	if node.kind == .ident {
-		typ := parameters[node.value] or { flat.source_type_unknown }
-		return if typ == 0 { flat.source_type_unknown } else { typ }
+		if typ := parameters[node.value] {
+			return if typ == 0 { flat.source_type_unknown } else { typ }
+		}
+		if key := s.tc.shadowed_builtin_const_key(node.value) {
+			if typ := s.tc.const_types[key] { return typ.source_type_id() }
+		}
+		qname := s.tc.qualify_name(node.value)
+		if typ := s.tc.const_types[qname] {
+			if s.tc.bare_const_key_is_visible(qname) { return typ.source_type_id() }
+		}
+		if typ := s.tc.const_types[node.value] {
+			if s.tc.bare_const_key_is_visible(node.value) { return typ.source_type_id() }
+		}
+		if key := s.tc.main_const_key(node.value) {
+			if typ := s.tc.const_types[key] { return typ.source_type_id() }
+		}
+		return flat.source_type_unknown
 	}
 	if node.kind == .selector && node.value in ['len', 'cap'] { return flat.source_type_int }
 	if node.kind in [.struct_init, .cast_expr] && node.source_value_id() != 0 {
