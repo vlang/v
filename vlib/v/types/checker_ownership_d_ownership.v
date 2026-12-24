@@ -16889,8 +16889,8 @@ fn (tc &TypeChecker) ownership_option_string_targets_are_safe(fn_id flat.NodeId,
 // ownership_option_string_uses_are_safe reports whether no read of the local `name` in `id`, a
 // part of the function `fn_id`, can give its storage another name that outlives it: `name` is
 // only read by operators, interpolations, printing and string methods, stored in a container or
-// a field that takes its own copy, or copied to a local for which the same holds. A cast,
-// `unsafe`, `return`, an array `init:`, or an argument of another call can share the storage.
+// a field that takes its own copy, returned, or copied to a local for which the same holds. A cast,
+// `unsafe`, an array `init:`, or an argument of another call can share the storage.
 // `is_pointer` checks the reads `*name` of a pointer to such a string instead.
 fn (tc &TypeChecker) ownership_option_string_uses_are_safe(fn_id flat.NodeId, id flat.NodeId, name string, is_pointer bool, mut seen map[string]bool) bool {
 	node := tc.a.node(id)
@@ -16944,12 +16944,19 @@ fn (tc &TypeChecker) ownership_option_string_use_is_safe(fn_id flat.NodeId, id f
 		}
 		.infix {
 			if node.op == .left_shift {
-				return idx == 1 && tc.ownership_type_is_string_array(tc.a.child(node, 0))
+				return idx == 1
+					&& tc.ownership_is_string_array_storage(fn_id, tc.a.child(node, 0))
 			}
 			return node.op in [.plus, .eq, .ne, .lt, .gt, .le, .ge]
 		}
 		.in_expr {
 			return true
+		}
+		.return_stmt {
+			// `return s` moves the string to the caller.
+			function := tc.a.node(fn_id)
+			return !is_pointer && node.children_count == 1 && function.kind == .fn_decl
+				&& function.typ_text() in ['string', '?string', '!string']
 		}
 		.match_stmt {
 			return idx == 0
@@ -16977,7 +16984,7 @@ fn (tc &TypeChecker) ownership_option_string_use_is_safe(fn_id flat.NodeId, id f
 			}
 			return idx > 0 && callee.kind == .selector && callee.value in ['insert', 'prepend']
 				&& callee.children_count > 0
-				&& tc.ownership_type_is_string_array(tc.a.child(callee, 0))
+				&& tc.ownership_is_string_array_storage(fn_id, tc.a.child(callee, 0))
 		}
 		.array_literal, .field_init {
 			// The new array or struct has its own copy of `s` in `x := [s]` and `x := T{ f: s }`.
@@ -16992,7 +16999,7 @@ fn (tc &TypeChecker) ownership_option_string_use_is_safe(fn_id flat.NodeId, id f
 					return false
 				}
 				if field_type !is String { return false }
-			} else if !tc.ownership_type_is_string_array(id) {
+			} else if !tc.ownership_is_string_array_storage(fn_id, id) {
 				return false
 			}
 			return tc.a.node(tc.direct_parent_id(value_id)).kind == .decl_assign
@@ -17004,7 +17011,8 @@ fn (tc &TypeChecker) ownership_option_string_use_is_safe(fn_id flat.NodeId, id f
 			if node.kind != .decl_assign && node.op !in [.assign, .plus_assign] { return false }
 			lhs := tc.a.node(lhs_ids[0])
 			if lhs_ids.len == 1 && lhs.kind in [.selector, .index] {
-				return tc.resolve_type(lhs_ids[0]) is String
+				return tc.resolve_type(lhs_ids[0]) is String || (lhs.kind == .index
+					&& tc.ownership_is_string_array_storage(fn_id, tc.a.child(lhs, 0)))
 			}
 			return tc.ownership_option_string_targets_are_safe(fn_id, id, mut seen)
 		}
@@ -17024,11 +17032,63 @@ fn (tc &TypeChecker) ownership_option_string_use_is_safe(fn_id flat.NodeId, id f
 	}
 }
 
-// ownership_type_is_string_array reports whether `id` is an array whose elements are `string`,
-// and not an alias of it.
+// ownership_type_is_string_array reports whether `id` is a `[]string`. An alias of that type, or
+// of its elements, does not take a copy of a string that is added to it.
 fn (tc &TypeChecker) ownership_type_is_string_array(id flat.NodeId) bool {
-	typ := unalias_type(tc.resolve_type(id))
+	typ := tc.resolve_type(id)
 	return typ is Array && typ.elem_type is String
+}
+
+// ownership_is_string_array_storage reports whether `id` is a `[]string`, like
+// ownership_type_is_string_array. It also accepts a local of `fn_id` whose declaration was not
+// checked yet, when every declaration of its name has such a value, and a literal that starts
+// with a string local of that kind.
+fn (tc &TypeChecker) ownership_is_string_array_storage(fn_id flat.NodeId, id flat.NodeId) bool {
+	if tc.ownership_type_is_string_array(id) { return true }
+	node := tc.a.node(id)
+	if node.kind == .array_literal && node.children_count > 0 {
+		return tc.ownership_later_local_has_type(fn_id, tc.a.child(node, 0), false)
+	}
+	return tc.ownership_later_local_has_type(fn_id, id, true)
+}
+
+// ownership_later_local_has_type reports whether `id` names a local of `fn_id` without a known
+// type whose declarations all have a `[]string` value, or a `string` one without `is_array`.
+fn (tc &TypeChecker) ownership_later_local_has_type(fn_id flat.NodeId, id flat.NodeId, is_array bool) bool {
+	node := tc.a.node(id)
+	if node.kind != .ident || tc.resolve_type(id) !is Unknown { return false }
+	declared, all_match := tc.ownership_local_decl_types(fn_id, node.value, is_array)
+	return declared && all_match
+}
+
+// ownership_local_decl_types reports whether `id` has a declaration `name := ...`, and whether
+// every one of them has a value of the type that ownership_later_local_has_type wants.
+fn (tc &TypeChecker) ownership_local_decl_types(id flat.NodeId, name string, is_array bool) (bool, bool) {
+	node := tc.a.node(id)
+	if node.kind == .decl_assign {
+		lhs_ids := tc.multi_assign_lhs_ids(node)
+		for i, lhs_id in lhs_ids {
+			lhs := tc.a.node(lhs_id)
+			if lhs.kind != .ident || lhs.value != name { continue }
+			// `x, y := f()` has fewer values than names.
+			if node.children_count != 2 * lhs_ids.len { return true, false }
+			value_id := tc.a.child(node, 2 * i + 1)
+			return true, if is_array {
+				tc.ownership_type_is_string_array(value_id)
+			} else {
+				tc.resolve_type(value_id) is String
+			}
+		}
+	}
+	mut declared := false
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
+		if !tc.valid_node_id(child_id) { continue }
+		child_declared, all_match := tc.ownership_local_decl_types(child_id, name, is_array)
+		if !all_match { return true, false }
+		declared = declared || child_declared
+	}
+	return declared, true
 }
 
 fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rhs_id flat.NodeId, lhs_type Type, pos flat.NodeId) bool {

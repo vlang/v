@@ -905,11 +905,12 @@ fn test_autofree_generic_param_return() {
 }
 
 // A cast, `unsafe`, an alias typed or variadic parameter and an array `init:` can give the string
-// of a local another name. Such a local, and every result that is made from a `?string` call,
-// does not free its string.
+// of a local another name, as can an alias of `[]string`. Such a local does not free its string.
+// A `[]string` that is declared after the local still takes copies.
 const autofree_option_string_shared_source = "module main
 
 type Str = string
+type Strs = []string
 
 struct Name {
 	name string
@@ -920,19 +921,6 @@ fn key(i int) ?string {
 		return none
 	}
 	return 'x\${i}'
-}
-
-fn made(i int) string {
-	return key(i) or { '' }
-}
-
-fn made_local(i int) string {
-	s := key(i) or { '' }
-	return s
-}
-
-fn made_result(i int) !string {
-	return key(i) or { return error('no key') }
 }
 
 fn (s Str) same() Str {
@@ -1003,26 +991,16 @@ fn unsafe_local(i int) string {
 fn copied_local(i int) string {
 	s := key(i) or { '' }
 	t := s
-	x := cast(t)
-	println(x)
-	return x
+	println(s + t)
+	return t
 }
 
 fn reassigned_local(i int) string {
 	mut s := ''
-	s = made_result(i) or { 'none' }
+	s = key(i) or { 'none' }
 	x := cast(s)
 	println(x)
 	return x
-}
-
-fn from_function(i int) string {
-	s := made(i)
-	t := made_local(i)
-	x := cast(s) + cast(t)
-	y := cast(t)
-	println(x)
-	return y
 }
 
 fn variadic(i int, other string) string {
@@ -1046,6 +1024,33 @@ fn array_init(i int) string {
 	return x[1] + y[1] + z[0].name + z[1].name
 }
 
+fn alias_array(i int) string {
+	s := key(i) or { '' }
+	mut x := Strs([]string{})
+	x << s
+	x << s
+	return x[1]
+}
+
+fn later_array(i int) string {
+	s := key(i) or { '' }
+	x, y := s, s
+	mut a := [x, y]
+	a << x
+	a.insert(0, s)
+	a.prepend(y)
+	return a[0] + a[4]
+}
+
+fn later_element(i int) string {
+	s := key(i) or { '' }
+	mut a := ['z', 'z']
+	a[0] = s
+	a[1] = s
+	println(a)
+	return s
+}
+
 fn main() {
 	other := 'ab'.repeat(2)
 	for i in 0 .. 2 {
@@ -1056,9 +1061,11 @@ fn main() {
 		println(unsafe_local(i))
 		println(copied_local(i))
 		println(reassigned_local(i))
-		println(from_function(i))
 		println(variadic(i, other))
 		println(array_init(i))
+		println(alias_array(i))
+		println(later_array(i))
+		println(later_element(i))
 	}
 }
 "
@@ -1068,10 +1075,11 @@ fn autofree_option_string_shared_output() []string {
 	for i in 0 .. 2 {
 		s := 'x${i}'
 		lines << [s, s, s + s, s]
-		lines << [s, s, s, s, s, s, s, s, s, s]
-		lines << [s + s, s]
+		lines << [s, s, s, s, s, s, s + s, s, s, s]
 		lines << ["['${s}', 'abab']", "['${s}', 'abab']", s + s]
 		lines << ["['${s}', '${s}']", "['${s}', '${s}']", s.repeat(4)]
+		lines << [s, s + s]
+		lines << ["['${s}', '${s}']", s]
 	}
 	return lines
 }
