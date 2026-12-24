@@ -1,8 +1,27 @@
+import os
 import strings
 
 type MyInt = int
 
 const maxn = 100000
+
+const byte_at_probe_arg = '--vtest-byte-at-out-of-bounds'
+
+fn testsuite_begin() {
+	if os.args.len != 2 || os.args[1] != byte_at_probe_arg {
+		return
+	}
+	mut b := strings.new_builder(1)
+	b.write_string('abc')
+	println(b.byte_at(10))
+	exit(0)
+}
+
+fn test_builder_byte_at_panics_out_of_bounds() {
+	res := os.exec([os.executable(), byte_at_probe_arg])
+	assert res.exit_code != 0
+	assert res.output.contains('strings.Builder.byte_at'), res.output
+}
 
 fn test_sb() {
 	mut sb := strings.new_builder(100)
@@ -507,6 +526,34 @@ fn test_builder_indent() {
 		sb.indent(t.input, t.param)
 		assert sb.str() == t.output
 	}
+}
+
+fn test_builder_indent_keeps_utf8_intact() {
+	mut sb := strings.new_builder(64)
+	sb.indent('héllo{x}', indent_count: 2)
+	assert sb.str() == 'héllo{\n  x\n}'
+
+	// 3 and 4 byte runes
+	mut sb2 := strings.new_builder(64)
+	sb2.indent('€😀{y}', indent_count: 2)
+	assert sb2.str() == '€😀{\n  y\n}'
+}
+
+fn test_builder_indent_handles_quotes_and_escapes() {
+	// An apostrophe inside a word does not open a string literal.
+	mut sb := strings.new_builder(64)
+	sb.indent("don't {x}", indent_count: 2)
+	assert sb.str() == "don't {\n  x\n}"
+
+	// A quote preceded by an escaped backslash is not escaped itself.
+	mut sb2 := strings.new_builder(64)
+	sb2.indent('"a\\\\" {x}', indent_count: 2)
+	assert sb2.str() == '"a\\\\" {\n  x\n}'
+
+	// An escaped quote does not close the string.
+	mut sb3 := strings.new_builder(64)
+	sb3.indent('"a\\"b" {x}', indent_count: 2)
+	assert sb3.str() == '"a\\"b" {\n  x\n}'
 }
 
 // The UTF-8 encoding of U+FFFD, the replacement character.

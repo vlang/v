@@ -184,9 +184,12 @@ pub fn (mut b Builder) transfer_to(mut target Builder) {
 }
 
 // byte_at returns a byte, located at a given index `i`.
-// Note: it can panic, if there are not enough bytes in the strings builder yet.
+// It panics, if `i` is negative or there are not enough bytes in the strings builder yet.
 @[inline]
 pub fn (b &Builder) byte_at(n int) u8 {
+	if n < 0 || n >= b.len {
+		panic('strings.Builder.byte_at: index ${n} out of range [0..${b.len})')
+	}
 	return unsafe { (&[]u8(b))[n] }
 }
 
@@ -536,23 +539,55 @@ pub fn (mut b Builder) indent(s string, param IndentParam) {
 	mut indent_level := param.starting_level
 	mut string_char := `\0`
 	mut at_line_start := true
-	for i := 0; i < s.len; i++ {
-		c := rune(s[i])
+	mut escaped := false
+	mut prev_rune := rune(0)
+	mut after_block_start := false
+	// Iterate by rune, not by byte, so that multi-byte UTF-8 characters are
+	// written back unchanged instead of being re-encoded byte by byte.
+	for c in s.runes() {
+		if after_block_start {
+			after_block_start = false
+			// Check for empty block (e.g., {})
+			// Empty blocks stay on the same line
+			if c == param.block_end {
+				b.write_rune(c)
+				prev_rune = c
+				continue
+			}
+			// Non-empty block: increase indentation and add newline
+			indent_level++
+			b.write_rune(`\n`)
+			at_line_start = true
+		}
 		match state {
 			// Normal state: process characters outside of string literals
 			.normal {
 				match c {
 					`"`, `'` { // Note: quote characters for editor display "
-						state = .in_string
-						string_char = c
-						// Add indentation if at the start of a line
-						if at_line_start {
-							b.write_repeated_rune(param.indent_char,
-								indent_level * param.indent_count)
-							at_line_start = false
+						// An apostrophe inside a word, as in `don't`, is not a string
+						// delimiter; treating it as one would leave the scanner in a
+						// string until the end of the input.
+						if c == `'` && prev_rune < 128
+							&& (u8(prev_rune).is_alnum() || prev_rune == `_`) {
+							if at_line_start {
+								b.write_repeated_rune(param.indent_char,
+									indent_level * param.indent_count)
+								at_line_start = false
+							}
+							b.write_rune(c)
+						} else {
+							state = .in_string
+							string_char = c
+							escaped = false
+							// Add indentation if at the start of a line
+							if at_line_start {
+								b.write_repeated_rune(param.indent_char,
+									indent_level * param.indent_count)
+								at_line_start = false
+							}
+							// Write the opening quote
+							b.write_rune(c)
 						}
-						// Write the opening quote
-						b.write_rune(c)
 					}
 					param.block_start {
 						// Start of a new block
@@ -565,18 +600,8 @@ pub fn (mut b Builder) indent(s string, param IndentParam) {
 
 						// Write the block start character
 						b.write_rune(c)
-
-						// Check for empty block (e.g., {})
-						// Empty blocks stay on the same line
-						if i + 1 < s.len && s[i + 1] == param.block_end {
-							b.write_rune(param.block_end)
-							i++
-						} else {
-							// Non-empty block: increase indentation and add newline
-							indent_level++
-							b.write_rune(`\n`)
-							at_line_start = true
-						}
+						// The next rune decides whether this is an empty block.
+						after_block_start = true
 					}
 					param.block_end {
 						// End of a block
@@ -624,15 +649,24 @@ pub fn (mut b Builder) indent(s string, param IndentParam) {
 				// Inside a string literal: preserve all characters as-is
 				b.write_rune(c)
 
-				// Check for string termination
-				// The character must match the opening quote and not be escaped
-				if c == string_char {
-					if s[i - 1] != `\\` {
-						state = .normal
-						string_char = `\0`
-					}
+				// Check for string termination.
+				// The character must match the opening quote and not be escaped.
+				// A backslash toggles the escaped flag, so an escaped backslash
+				// (`\\`) does not escape the quote that follows it.
+				if escaped {
+					escaped = false
+				} else if c == `\\` {
+					escaped = true
+				} else if c == string_char {
+					state = .normal
+					string_char = `\0`
 				}
 			}
 		}
+		prev_rune = c
+	}
+	if after_block_start {
+		// The input ended right after an opening block delimiter.
+		b.write_rune(`\n`)
 	}
 }
