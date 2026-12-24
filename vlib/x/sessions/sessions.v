@@ -1,10 +1,11 @@
 module sessions
 
+import crypto.rand
 import crypto.sha256
 import crypto.hmac
 import encoding.base64
+import encoding.hex
 import net.http
-import rand
 import time
 
 const session_id_length = 32
@@ -12,7 +13,10 @@ const session_id_length = 32
 // new_session_id creates and returns a random session id and its signed version.
 // You can directly use the signed version as a cookie value
 pub fn new_session_id(secret []u8) (string, string) {
-	sid := rand.hex(session_id_length)
+	random := rand.bytes(session_id_length / 2) or {
+		panic('new_session_id: failed to read random bytes: ${err}')
+	}
+	sid := hex.encode(random, hex.EncodeParams{})
 
 	hashed := hmac.new(secret, sid.bytes(), sha256.sum, sha256.block_size)
 
@@ -198,7 +202,11 @@ pub fn (s &Sessions[T]) get_session_id[X](ctx X) ?string {
 		// check the Set-Cookie headers on the response for a session id
 		for cookie in ctx.res.cookies() {
 			if cookie.name == s.cookie_options.cookie_name {
-				return cookie.value
+				sid, valid := verify_session_id(cookie.value, s.secret)
+				if valid {
+					return sid
+				}
+				return none
 			}
 		}
 
