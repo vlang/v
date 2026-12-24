@@ -4332,7 +4332,7 @@ fn (mut b Builder) register_string_plus_stubs() {
 	if many_id := b.register_runtime_function('string_plus_many', b.str_type, p_many) {
 		b.generate_string_plus_many_body(many_id)
 	}
-	if b.m.target.arch == 'arm64' {
+	if b.m.target.uses_native_ssa() {
 		for n in 3 .. max_short_join_parts + 1 {
 			b.register_short_string_join(n)
 		}
@@ -4379,7 +4379,7 @@ fn (mut b Builder) register_short_string_join(n int) {
 // copy of a borrowed/interior buffer use emit_make_owned_string.
 fn (mut b Builder) emit_make_string(block_id BlockID, data ValueID, len64 ValueID, is_lit int) ValueID {
 	is_lit_const := b.m.get_or_add_const(b.resolve_type(flat.source_type_int), is_lit.str())
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		return b.block_instr3(.inline_string_init, block_id, b.str_type, data, len64, is_lit_const)
 	}
 	ptr_string := b.m.type_store.get_ptr(b.str_type)
@@ -5338,7 +5338,7 @@ fn (mut b Builder) register_map_runtime_stubs() {
 		b.generate_map_find_body(find_id)
 	}
 
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
 		probe := b.register_synthetic_function('v_map_find_for_insert', b.i64_type, [
 			ptr_map,
@@ -5842,7 +5842,7 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 	// A fresh map has no dense storage. Keep its clone lazy too, while
 	// still copying the key callbacks and alignment metadata below.
 	mut ready := blk_clone
-	if b.m.target.arch == 'arm64' {
+	if b.m.target.uses_native_ssa() {
 		storage := b.m.add_block(func_id, 'map_clone_storage')
 		ready = b.m.add_block(func_id, 'map_clone_metadata')
 		zero := b.m.get_or_add_const(b.i64_type, '0')
@@ -5930,7 +5930,7 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 		b.block_instr1(.jmp, blk_bitmap, b.void_type, ValueID(blk_ready))
 	}
 
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		// calloc already gave the empty clone a valid zero-length index.
 		rebuild := b.m.add_block(func_id, 'map_clone_index')
 		done := b.m.add_block(func_id, 'map_clone_done')
@@ -7884,15 +7884,15 @@ fn (mut b Builder) generate_new_map_body(func_id int, keys_are_bytes bool) {
 		eq_ptr := b.map_state_field_ptr(entry, state, 10)
 		clone_ptr := b.map_state_field_ptr(entry, state, 11)
 		free_ptr := b.map_state_field_ptr(entry, state, 12)
-		// ARM64 hashes and compares 4- and 8-byte keys inline when the map has
+		// Both native targets hash and compare 4- and 8-byte keys inline when the map has
 		// no callbacks. The builtin integer callbacks would only add an
 		// indirect call to every lookup and comparison.
-		stored_hash := if b.m.target.arch == 'arm64' {
+		stored_hash := if b.m.target.uses_native_ssa() {
 			b.drop_builtin_map_callbacks(entry, hash_fn, ['map_hash_int_4', 'map_hash_int_8'])
 		} else {
 			hash_fn
 		}
-		stored_eq := if b.m.target.arch == 'arm64' {
+		stored_eq := if b.m.target.uses_native_ssa() {
 			b.drop_builtin_map_callbacks(entry, eq_fn, ['map_eq_int_4', 'map_eq_int_8'])
 		} else {
 			eq_fn
@@ -8079,7 +8079,7 @@ fn (mut b Builder) generate_map_find_body(func_id int) {
 
 // generate_map_exists_body supports generate map exists body handling for Builder.
 fn (mut b Builder) generate_map_exists_body(func_id int) {
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		b.generate_native_map_find_body(func_id, .exists)
 		return
 	}
@@ -8097,7 +8097,7 @@ fn (mut b Builder) generate_map_exists_body(func_id int) {
 
 // generate_map_get_body supports generate map get body handling for Builder.
 fn (mut b Builder) generate_map_get_body(func_id int) {
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		b.generate_native_map_find_body(func_id, .get)
 		return
 	}
@@ -8129,7 +8129,7 @@ fn (mut b Builder) generate_map_get_body(func_id int) {
 
 // generate_map_get_check_body supports generate map get check body handling for Builder.
 fn (mut b Builder) generate_map_get_check_body(func_id int) {
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		b.generate_native_map_find_body(func_id, .get_check)
 		return
 	}
@@ -8241,7 +8241,7 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 	val_size_arg := b.func_add_argument(func_id, b.i64_type, 'val_size')
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 
-	tag_slot := if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	tag_slot := if b.m.target.uses_native_ssa() {
 		b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.i64_type))
 	} else {
 		ValueID(0)
@@ -8419,7 +8419,7 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 			slots := b.block_instr1(.load, commit, ptr_i8, b.map_state_field_ptr(commit, state, 6))
 			dest := b.block_instr2(.add, commit, b.m.type_store.get_ptr(b.i64_type), slots, offset)
 			tag := b.block_instr1(.load, commit, b.i64_type, tag_slot)
-			word := b.arm64_map_slot(commit, len, tag)
+			word := b.native_map_slot(commit, len, tag)
 			b.block_instr2(.store, commit, b.void_type, word, dest)
 			b.block_instr2(.store, commit, b.void_type, new_len, b.map_state_field_ptr(commit, state, 8))
 			b.block_instr0(.ret, commit, b.void_type)
@@ -20468,7 +20468,7 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 		// Keep native string fields in SSA form until the descriptor is consumed.
 		// Evaluate explicit fields and defaults in the usual source order.
 		typ := b.m.type_store.types[typ_id]
-		direct := b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8
+		direct := b.m.target.uses_native_ssa()
 			&& (typ_id == b.str_type || struct_name_id == flat.source_type_string)
 			&& typ.field_names == ['str', 'len', 'is_lit'] && typ.fields.len == 3
 			&& b.m.struct_field_size(typ_id, 0) == 8 && b.m.struct_field_size(typ_id, 1) == 8
@@ -21027,7 +21027,7 @@ fn (mut b Builder) build_string_interp(node flat.Node) ValueID {
 	// A single join avoids allocating and copying each growing prefix.
 	// Evaluate parts in source order and pass their addresses individually
 	// for short joins or as a contiguous array for longer ones.
-	join := b.m.target.arch == 'arm64' && n >= 3 && 'string_plus_many' in b.fn_ids
+	join := b.m.target.uses_native_ssa() && n >= 3 && 'string_plus_many' in b.fn_ids
 	short := join && n <= max_short_join_parts
 	mut args := []ValueID{}
 	if short {

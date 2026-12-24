@@ -415,3 +415,32 @@ fn main() {
 	assert m.linked_c_externs['v_pthread_is_current']
 	assert 'v_bench_peak_rss_kb' !in m.linked_c_externs
 }
+
+fn test_native_targets_share_string_joins_and_map_probes() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_text('native_join.v', r'module main
+fn label(n int, element string) string {
+	return "[${n}]${element}"
+}
+fn main() {
+	println(label(4, "int"))
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	for arch in ['amd64', 'arm64'] {
+		m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{ target: TargetData{ arch: arch, os: 'linux' } })
+		assert m.funcs.any(it.name == 'v_map_find_for_insert')
+		assert m.instrs.any(it.op == .inline_string_init)
+		mut joined := false
+		for ins in m.instrs {
+			if ins.op == .call && m.values[ins.operands[0]].name == 'v_string_join_4' {
+				joined = true
+			}
+		}
+		assert joined, arch
+	}
+}
