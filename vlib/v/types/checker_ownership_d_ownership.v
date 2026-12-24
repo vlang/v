@@ -362,13 +362,20 @@ mut:
 	receiver_alias_clone_reads     map[int]bool
 	borrowed_projection_actions    map[int]OwnershipBorrowedProjectionAction
 	// autofree_checked_args records, per string argument of a generic or a variadic parameter
-	// and per string in a named argument,
-	// the declaration and the index of the parameter that ownership_prepare_temporaries checks.
+	// and per string in a named argument, the declaration and the index of the parameter that
+	// ownership_prepare_temporaries checks.
 	autofree_checked_args map[int]OwnershipCheckedArg
 	// literal_sharing_args holds the string locals and parameters that are copied because a call
 	// stores them. The copy shares string literals: a generic callee can return a stored string
 	// and then free its slot, which is safe for a literal but not for a copy of it.
 	literal_sharing_args map[int]bool
+	// field_drop_assigns maps each assignment to a field that the ownership analysis saw to
+	// the type of the field, a struct with its own destructor. The bodies of generic functions
+	// are not analyzed.
+	field_drop_assigns map[int]u32
+	// field_drop_types has the types whose field assignments may drop the previous value (see
+	// ownership_prepare_field_drops).
+	field_drop_types map[u32]bool
 	// append_element_move_sources records, per append RHS node, the source
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
@@ -564,6 +571,7 @@ fn new_ownership_state() &OwnershipState {
 		drop_scope_counts:                map[string]int{}
 		or_body_scope_slots:              map[int]int{}
 		drop_type_names:                  map[u32]bool{}
+		field_drop_assigns:               map[int]u32{}
 		value_receiver_methods:           map[string]bool{}
 		owned_globals:                    flat.TypeTextBindings{}
 		array_lengths:                    map[string]int{}
@@ -751,6 +759,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		drop_scope_counts:                map[string]int{}
 		or_body_scope_slots:              map[int]int{}
 		drop_type_names:                  map[u32]bool{}
+		field_drop_assigns:               map[int]u32{}
 		value_receiver_methods:           src.value_receiver_methods
 		owned_globals:                    src.owned_globals
 		array_lengths:                    map[string]int{}
@@ -1042,6 +1051,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.or_body_scope_slots = src.or_body_scope_slots
 	result.drop_records_shared = true
 	result.drop_type_names = src.drop_type_names.clone()
+	result.field_drop_assigns = src.field_drop_assigns.clone()
 	result.array_lengths = src.array_lengths.clone()
 	result.ownership_fn_value_vars = src.ownership_fn_value_vars.clone()
 	result.cur_fn = src.cur_fn
@@ -1566,6 +1576,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 		dst.or_body_scope_slots[id] = slots
 	}
 	ownership_merge_source_type_set(mut dst.drop_type_names, src.drop_type_names)
+	for id, typ in src.field_drop_assigns {
+		dst.field_drop_assigns[id] = typ
+	}
 	for id, consumed in src.owned_sum_drop_reads {
 		if consumed {
 			dst.owned_sum_drop_reads[id] = true
@@ -14183,6 +14196,18 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 			}
 		}
 		return
+	}
+	if tc.autofree_mode && tc.a.node(lhs_id).kind == .selector && tc.ownership_type_is_custom_drop_struct(lhs_type) {
+		mut field_st := tc.ownership_state()
+		field_type := unalias_type(lhs_type).source_type_id()
+		field_st.field_drop_assigns[int(assign_id)] = field_type
+		// Lowering can call the destructor even if no other value of the type is dropped.
+		// Unused functions are removed before ownership_prepare_field_drops decides that.
+		tc.ownership_note_drop_types(field_st.cur_fn, [
+			OwnershipDropEntry{
+				type_name: field_type
+			},
+		])
 	}
 	if lhs_name.len == 0 {
 		tc.ownership_consume_expr(rhs_id, 'assignment target', assign_id)

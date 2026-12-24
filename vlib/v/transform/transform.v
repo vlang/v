@@ -16618,11 +16618,15 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		// Custom destructors retain the old aggregate-replacement behavior: a moved
 		// slot is zeroed, but a user destructor need not accept that empty value.
 		// Builtin-owned fields (string, array, map) release their previous value.
+		// A field of a struct type that declares its own `free` also releases its
+		// previous value, as a local of that type does, unless that value is zero.
 		// Pointer sums carry an explicit runtime owner flag and release their allocation.
-		autofree_aggregate_lvalue := t.tc.autofree_enabled()
+		custom_drop_lvalue := t.tc.autofree_enabled()
 			&& node.kind in [.selector_assign, .index_assign]
-			&& t.autofree_index_has_custom_drop(lhs_type)
-			&& !pointer_sum_replacement
+			&& t.autofree_index_has_custom_drop(lhs_type) && !pointer_sum_replacement
+		custom_drop_field := custom_drop_lvalue && node.kind == .selector_assign
+			&& t.autofree_field_assign_drops_previous(id, lhs_id, lhs_type)
+		autofree_aggregate_lvalue := custom_drop_lvalue && !custom_drop_field
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
 			&& t.tc.ownership_type_requires_destruction(lhs_type)
@@ -16708,6 +16712,9 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				if fallback > 0 {
 					result << t.make_if_with_skip_ownership_drops(t.make_ident('__map_fallback_${fallback}'), t.make_block(drops), t.make_empty())
 					result << t.make_named_assign('__map_fallback_${fallback}', t.make_bool_literal(true))
+				} else if custom_drop_field {
+					result << t.make_if_with_skip_ownership_drops(t.make_value_is_set_check(lvalue,
+						tmp_type), t.make_block(drops), t.make_empty())
 				} else {
 					result << drops
 				}
@@ -16796,6 +16803,67 @@ fn (t &Transformer) autofree_index_has_custom_drop(typ types.Type) bool {
 		return t.tc.ownership_drop_methods_for_type(typ).len > 0
 	}
 	return false
+}
+
+// autofree_field_assign_drops_previous reports whether `id`, the assignment of a `typ` to the
+// field `lhs_id`, releases the previous value. That needs a struct (not an option, interface or
+// container) whose own destructor is its only one, such as a struct with a `free` method.
+// The value leaks instead when something may share its storage (see
+// ownership_prepare_field_drops), in a destructor, and for a type that is converted to an
+// interface, which shares the storage of the converted value.
+fn (t &Transformer) autofree_field_assign_drops_previous(id NodeId, lhs_id NodeId, typ types.Type) bool {
+	$if ownership ? {
+		if !t.tc.ownership_field_assign_drops_previous(id, typ) { return false }
+		value := types.unalias_type(typ)
+		if value !is types.Struct || t.cur_fn_name.ends_with('.free') || t.cur_fn_name.ends_with('.drop')
+			|| t.tc.ownership_drop_methods_for_type(typ) != [value.source_type_id()]
+			|| t.type_is_boxed(typ) {
+			return false
+		}
+		mut base_id := lhs_id
+		for t.valid_node_id(base_id) {
+			node := t.node_value(base_id)
+			if node.kind !in [.selector, .index, .paren, .prefix, .cast_expr, .as_expr]
+				|| node.children_count == 0 {
+				break
+			}
+			base_id = t.first_child(node)
+			if t.type_is_boxed(t.tc.parse_type(t.original_expr_type(base_id))) { return false }
+		}
+		return true
+	}
+	return false
+}
+
+// type_is_boxed reports whether the program converts a value of `typ` to any interface.
+fn (t &Transformer) type_is_boxed(typ types.Type) bool {
+	value := types.unalias_type(types.unwrap_all_pointers(typ))
+	if value !is types.Struct { return false }
+	name := value.source_type_id()
+	mut names := [name, unqualified_type(name), source_type_id(c_name(source_type_name(name)))]
+	if has_shape(name, .bracketed) {
+		base := transform_trimmed_type_id(source_type_syntax(name).generic_base())
+		names << [base, unqualified_type(base), source_type_id(c_name(source_type_name(base)))]
+	}
+	for boxed_types in [&t.interface_boxed_types, &t.interface_boxed_types_late] {
+		for key, boxed in *boxed_types {
+			if boxed && u32(key) in names { return true }
+		}
+	}
+	return false
+}
+
+// make_value_is_set_check tests whether any byte of the struct at `lvalue` is set: the first
+// byte is, or one byte differs from the next. A zero value owns nothing, and a destructor
+// need not accept one.
+fn (mut t Transformer) make_value_is_set_check(lvalue NodeId, typ u32) NodeId {
+	byte_ptr := pointer_to(flat.source_type_u8)
+	first := t.make_index(t.cast_to(byte_ptr, t.make_prefix(.amp, lvalue)), t.make_int_literal(0), flat.source_type_u8)
+	next := t.make_index(t.cast_to(byte_ptr, t.make_prefix(.amp, lvalue)), t.make_int_literal(1), flat.source_type_u8)
+	size := t.make_infix(.minus, t.make_sizeof_type(typ), t.make_int_literal(1))
+	differs := t.make_call_typed('C.memcmp', [t.make_prefix(.amp, lvalue), t.make_prefix(.amp, next),
+		size], flat.source_type_int)
+	return t.make_infix(.logical_or, t.make_infix(.ne, first, t.make_int_literal(0)), t.make_infix(.ne, differs, t.make_int_literal(0)))
 }
 
 // assignment_reuses_owned_storage keeps retained fields alive while a replacement is
@@ -24301,7 +24369,7 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 		// temp would fix an untyped literal's type before the re-dispatch converts it
 		// to the other operand's type (`res_f32()! == -1.2` compared as f64).
 		pending_start := t.pending_stmts.len
-		new_lhs := if lhs_is_value_branch {
+		mut new_lhs := if lhs_is_value_branch {
 			t.materialize_value_branch_operand(infix_lhs_id)
 		} else if rhs_is_value_branch && t.operand_needs_ordering_snapshot(infix_lhs_id) {
 			if literal := t.materialize_comparison_literal(node.op, infix_lhs_id, infix_rhs_id) {
@@ -24316,6 +24384,17 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 			}
 		} else {
 			infix_lhs_id
+		}
+		// Under -autofree an operand can be reported as hoisting although its lowering leaves a
+		// call inline: `make(mut h).col.name` only borrows the field. Snapshot it before the
+		// other operand is spilled, so that the call still runs first.
+		if lhs_is_value_branch && !isnil(t.tc) && t.tc.autofree_mode
+			&& !t.is_stable_expr_for_reuse(new_lhs) && t.operand_needs_ordering_snapshot(new_lhs)
+			&& !t.is_value_match_or_if_operand(new_lhs)
+			&& (rhs_is_value_branch || (!t.is_stable_expr_for_reuse(infix_rhs_id)
+				&& !t.is_pure_constant_expr(infix_rhs_id)))
+			&& !t.translated_fixed_array_pointer_lvalue(infix_lhs_id, infix_rhs_id) {
+			new_lhs = t.snapshot_expr_for_reuse(new_lhs)
 		}
 		mut lhs_pending := []NodeId{}
 		if t.pending_stmts.len > pending_start {
