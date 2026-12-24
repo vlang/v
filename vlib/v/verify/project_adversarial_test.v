@@ -132,7 +132,7 @@ fn test_project_real_base64_source_keeps_supported_helpers_and_skips_the_rest() 
 	assert program.functions > 0
 	assert program.skipped.len > 0
 	assert program.obligations.any(it.function_name == 'encoding.base64.assemble64')
-	assert program.skipped.any(it.function_name == 'encoding.base64.decode_strict')
+	assert program.obligations.any(it.function_name == 'encoding.base64.decode_strict')
 }
 
 fn test_project_directives_in_one_file_block_the_whole_module() ! {

@@ -192,19 +192,33 @@ fn (g &Generator) is_static_constant(id flat.NodeId, scope map[string]flat.NodeI
 	}
 }
 
-// check_initialized rejects a read of a constant that can run before the constant
-// has its value.
-fn (g &Generator) check_initialized(node &flat.Node, name string, id flat.NodeId, scope map[string]flat.NodeId) ! {
-	if !g.early_functions[int(g.current_node)] || g.is_static_constant(id, scope, 0) { return }
-	// Nothing is known about the value of an unmodeled constant or of a call.
-	if value := g.constant_values[int(id).str()] {
-		if value.typ == .opaque || g.is_called_constant(id) { return }
+// initialized_value returns the value of a constant, or any value of its type for a
+// read that can run before the constant has its value.
+fn (mut g Generator) initialized_value(node &flat.Node, name string, value Value, id flat.NodeId, scope map[string]flat.NodeId) !Value {
+	if !g.early_functions[int(g.current_node)] || g.is_static_constant(id, scope, 0) {
+		return value
 	}
+	// Nothing is known about the value of an unmodeled constant or of a call.
+	if value.typ == .opaque || g.is_called_constant(id) { return value }
 	own_file, _ := g.node_source(g.a.node(g.current_node))
 	file, _ := g.node_source(g.a.node(id))
-	if g.modules[own_file] == g.modules[file] {
-		return g.failure(node, 'this function can read `${name}` before it is initialized')
+	if g.modules[own_file] != g.modules[file] { return value }
+	if !g.in_contract && g.constant_stack.len == 0 && !g.validating_defer {
+		if value.typ.is_integer() || value.typ.is_float() || value.typ == .boolean {
+			return Value{
+				...g.fresh_scalar(name, value.typ)
+				enum_name:  value.enum_name
+				alias_name: value.alias_name
+			}
+		}
+		if value.typ == .text { return g.fresh_text(name) }
+		if value.typ == .record && value.interface_name == ''
+			&& value.record_name !in g.interfaces && !g.has_invariant(value.record_name) {
+			return g.symbolic_record(value.record_name, name)
+		}
+		if value.typ in [.array, .dictionary] { return Value{ typ: .opaque } }
 	}
+	return g.failure(node, 'this function can read `${name}` before it is initialized')
 }
 
 // is_called_constant reports whether `called_constant` gave the value of a constant.

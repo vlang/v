@@ -33,6 +33,22 @@ fn verdicts(source string, config SolverConfig) !([]string, []string) {
 	return proved, failing
 }
 
+// expect_unproved requires that `check` is skipped for its evaluation order or that one
+// of its goals about `text` can fail.
+fn expect_unproved(source string, text string) ! {
+	program := generate_partial('unordered.v', source, 64)!
+	if program.skipped.any(it.function_name == 'check') {
+		assert program.skipped.any(it.reason.contains('evaluation order')), source
+		return
+	}
+	config := unknown_code_config() or { return }
+	mut unproved := 0
+	for goal in program.obligations.filter(it.function_name == 'check' && it.description.contains(text)) {
+		if check(goal, config)!.status != .proved { unproved++ }
+	}
+	assert unproved > 0, source
+}
+
 fn expect(source string, proved []string, failing []string) ! {
 	config := unknown_code_config() or { return }
 	is_proved, can_fail := verdicts(source, config)!
@@ -301,7 +317,7 @@ fn other() u64 { return u64(~copy) }',
 }
 
 fn test_operands_of_unknown_methods_have_no_order() ! {
-	program := generate_partial('order.v', 'struct Counter {
+	expect_unproved('struct Counter {
 mut:
 	n int
 }
@@ -318,8 +334,7 @@ fn check(p Pet, mut c Counter) int {
 	if p is Cat { return p.feed(10 / c.n, c.clear()) }
 	return 0
 }',
-		64)!
-	assert program.skipped.any(it.function_name == 'check' && it.reason.contains('evaluation order')), program.skipped.str()
+		'nonzero')!
 }
 
 fn test_hidden_range_parameters_skip_the_caller() ! {
@@ -708,14 +723,14 @@ fn test_assignments_in_operands_are_not_dropped() ! {
 		'z := []string{len: 3, init: unsafe { x = 0\n "a" }}\n _ := z',
 		'z := spawn work(unsafe { x = 0\n x })\n _ := z.wait()',
 	] {
-		program := generate_partial('operands.v', 'fn work(n int) int { return n }
+		source := 'fn work(n int) int { return n }
 fn check(s string) int {
 	mut x := 1
 	${body}
 	return 10 / x
-}',
-			64)!
-		assert program.skipped.any(it.function_name == 'check'), body
+}'
+		program := generate_partial('operands.v', source, 64)!
+		if !program.skipped.any(it.function_name == 'check') { expect_unproved(source, 'nonzero')! }
 	}
 }
 
@@ -1070,10 +1085,9 @@ fn test_goals_of_an_operand_hold_for_one_evaluation_order() ! {
 	// C can call `bump` before it reads `p.x`.
 	for body in ['return needs(p.x) & bump(mut p)', 'return 10 / p.x & bump(mut p)',
 		'return if p.x > 0 { 10 / n } else { 1 } & bump(mut p)'] {
-		program := generate_partial('order.v', '${ordered_operands}fn check(n int) int {\n	mut p := P{ x: 5 }\n	${body}\n}',
-			64)!
-		assert program.skipped.any(it.function_name == 'check'
-			&& it.reason.contains('evaluation order')), body
+		text := if body.contains('needs') { 'precondition' } else { 'nonzero' }
+		expect_unproved('${ordered_operands}fn check(n int) int {\n	mut p := P{ x: 5 }\n	${body}\n}',
+			text)!
 	}
 	// `n / 2` reads nothing that `bump` changes.
 	expect('${ordered_operands}fn check(n int) {
@@ -1141,16 +1155,14 @@ fn check() {
 	for body in ['q := Q{ n: 10 / p.n, xs: [zero(mut p)] }\n	_ = q',
 		"s := '\${10 / p.n} \${[zero(mut p)]}'\n	_ = s",
 		'm := { 1: 10 / p.n, 2: [zero(mut p)][0] }\n	_ = m'] {
-		program := generate_partial('hoisted.v', 'struct P { mut: n int }
+		expect_unproved('struct P { mut: n int }
 struct Q { n int xs []int }
 fn zero(mut p P) int { p.n = 0 return 1 }
 fn check() {
 	mut p := P{ n: 1 }
 	${body}
 }',
-			64)!
-		assert program.skipped.any(it.function_name == 'check'
-			&& it.reason.contains('evaluation order')), body
+			'nonzero')!
 	}
 }
 
@@ -1347,4 +1359,364 @@ fn check(i int) {
 	C.usep(&tab[i])
 }',
 		['tab[1]'], ['tab[i]'])!
+}
+
+fn test_calls_of_functions_that_are_not_loaded() ! {
+	expect('fn check(n int) {
+	mut a := [1, 2]
+	b := hidden(n)
+	c, d := hidden(n)
+	assert a.len == 2
+	assert c == d
+}',
+		['a.len == 2'], ['c == d'])!
+	expect('struct P { mut: x int }
+fn check(mut p P) {
+	p.x = 3
+	hidden(mut p)
+	assert p.x == 3
+}',
+		[]string{}, ['p.x == 3'])!
+}
+
+fn test_flag_enums_start_at_zero() ! {
+	expect('@[flag]
+enum Show { name version }
+fn check() {
+	mut s := Show.zero()
+	assert s == Show.zero()
+	s.set(.name)
+	assert s != Show.zero()
+	assert s == Show.version
+}',
+		['s == Show.zero()', 's != Show.zero()'], ['s == Show.version'])!
+}
+
+fn test_compound_assignments_of_mixed_integers() ! {
+	expect('fn check(a u32, idx u32, b u8) {
+	mut x := a
+	if idx < 31 {
+		x |= 1 << idx
+		assert x & (u32(1) << idx) != 0
+		x &= ~(1 << idx)
+		assert x & (u32(1) << idx) == 0
+	}
+	mut sum := 5
+	sum += b
+	assert sum >= 5
+	assert sum == 5
+}',
+		['x & (u32(1) << idx) != 0', 'x & (u32(1) << idx) == 0', 'sum >= 5'], ['sum == 5'])!
+}
+
+fn test_stored_integers_are_narrowed() ! {
+	expect('fn check(n int) {
+	mut a := [2]u8{}
+	if n >= 0 && n < 10 {
+		a[0] = n + `0`
+		assert a[0] >= `0` && a[0] <= `9`
+	}
+	a[1] = n & 1023
+	assert a[1] == n & 255
+	assert a[1] == n & 1023
+}',
+		['a[0] >= `0`', 'a[1] == n & 255'], ['a[1] == n & 1023'])!
+}
+
+fn test_operands_before_a_call_that_changes_them() ! {
+	expect('struct P { mut: x int }
+fn zero(mut p P) int { p.x = 0 return 1 }
+fn check(mut p P) int {
+	if p.x != 0 {
+		return 10 / p.x + zero(mut p)
+	}
+	return p.x / 2 + zero(mut p)
+}',
+		['p.x / 2'], ['divisor is nonzero: 10 / p.x', 'overflow: 10 / p.x', 'overflow: p.x / 2'])!
+}
+
+fn test_functions_that_may_end_without_a_result() ! {
+	expect('fn check(n int) int {
+	for i in 0 .. 3 {
+		if i == n || i == 2 { return i }
+	}
+}',
+		['returns on every path'], []string{})!
+	expect('fn check(n int) int {
+	for i in 0 .. 3 {
+		if i == n { return i }
+	}
+}',
+		[]string{}, ['returns on every path'])!
+}
+
+fn test_select_runs_any_ready_arm() ! {
+	expect('fn check(a chan int, b chan int, n int) {
+	mut r := 0
+	select {
+		x := <-a {
+			r = 1
+			_ = x
+		}
+		b <- n {
+			r = 2
+		}
+	}
+	assert r == 1 || r == 2
+	assert r == 1
+}',
+		['r == 1 || r == 2'], ['r == 1'])!
+	expect('fn check(a chan int) {
+	mut r := 7
+	select {
+		_ := <-a {
+			return
+		}
+		else {
+			r = 8
+		}
+	}
+	assert r == 8
+	assert r == 7
+}',
+		['r == 8'], ['r == 7'])!
+}
+
+fn test_references_that_are_assigned_again() ! {
+	expect('struct P { mut: x int }
+fn check() {
+	mut p := P{x: 1}
+	mut q := P{x: 2}
+	mut r := &p
+	r.x = 5
+	r = &q
+	r.x = 6
+	assert q.x == 2
+}',
+		[]string{}, ['q.x == 2'])!
+	expect('struct P { mut: x int }
+fn check(a &P) {
+	before := a.x
+	unsafe {
+		a.x = 3
+	}
+	assert a.x == before
+}',
+		[]string{}, ['a.x == before'])!
+	expect('fn check(p &u8, n int) {
+	mut c := 0
+	mut q := unsafe { p }
+	unsafe {
+		if *q == 0 {
+			q++
+			c++
+		}
+	}
+	assert c <= 1
+	assert p == q
+}',
+		['c <= 1'], ['p == q'])!
+}
+
+fn test_writes_through_a_pointer() ! {
+	expect('struct Cell { mut: value int }
+fn check(p &Cell) {
+	before := p.value
+	mut alias := p
+	alias.value = 1
+	assert p.value == before
+}',
+		[]string{}, ['p.value == before'])!
+	expect('fn check(p &u8, i int, b &int) {
+	before := *b
+	mut a := [1, 2]
+	unsafe {
+		*(p + i) = 3
+	}
+	assert a[0] == 1
+	assert *b == before
+}',
+		['a[0] == 1'], ['*b == before'])!
+	expect('struct Grid { mut: rows [][]int n int }
+fn check(mut g Grid, i int) {
+	g.rows[i][0] = 4
+	g.n = 3
+	assert g.n == 3
+}',
+		['g.n == 3'], ['g.rows[i]', 'g.rows[i][0]'])!
+}
+
+fn test_matches_of_fields_and_mutable_values() ! {
+	expect('struct A { mut: n int }
+type Num = A | int | string
+struct Holder { v Num }
+fn check(h Holder, mut n Num) {
+	r := match h.v {
+		int { 1 }
+		string { 2 }
+		else { 3 }
+	}
+	assert r >= 1 && r <= 3
+	match mut n {
+		A { n.n = 4 }
+		else {}
+	}
+	assert r == 1
+}',
+		['r >= 1 && r <= 3'], ['r == 1'])!
+}
+
+fn test_matches_with_conditions() ! {
+	expect('fn check(a f64) {
+	mut p := 0
+	r := match true {
+		a < 1.0 {
+			p = 1
+			p
+		}
+		a < 2.0 && p == 0 { 2 }
+		else { 3 }
+	}
+	assert (r == 1) == (p == 1)
+	assert r != 2 || a >= 1.0
+	assert r != 3
+}',
+		['(r == 1) == (p == 1)', 'r != 2 || a >= 1.0'], ['r != 3'])!
+}
+
+fn test_jumps_as_the_value_of_a_branch() ! {
+	expect('fn check() {
+	mut s := 0
+	for i in 0 .. 4 {
+		mut k := 0
+		k = if i != 1 { 5 } else { continue }
+		s += k
+		assert i != 1
+	}
+	assert s == 15
+	assert s == 20
+}',
+		['i != 1', 's == 15'], ['s == 20'])!
+	expect('fn check() {
+	mut s := 0
+	for i in 0 .. 4 {
+		mut k := 0
+		k = if i != 2 { 5 } else { break }
+		s += k
+	}
+	assert s == 10
+	assert s == 15
+}',
+		['s == 10'], ['s == 15'])!
+}
+
+fn test_division_of_literals() ! {
+	expect('fn check() {
+	assert 7 / 2 == 3
+	assert -7 / 2 == -3
+	assert -7 % 2 == -1
+	assert 7 / 2 == 4
+}',
+		['7 / 2 == 3', '-7 / 2 == -3', '-7 % 2 == -1'], ['7 / 2 == 4'])!
+}
+
+fn test_arrays_with_numbered_elements() ! {
+	expect('fn check(n int) {
+	if n > 0 && n < 100 {
+		a := []int{len: n, init: index * 2}
+		assert a.len == n
+		b := []int{len: n, init: 10 / index}
+		assert a[0] == 1 && b.len == n
+	}
+}',
+		['index * 2', 'a.len == n'], ['nonzero: 10 / index', 'a[0] == 1'])!
+}
+
+fn test_sorting_with_a_closure() ! {
+	expect('fn check(n int) {
+	mut a := [3, 1, 2]
+	a.sort_with_compare(fn (x &int, y &int) int { return if *x < *y { -1 } else { 1 } })
+	assert a.len == 3
+	assert a[0] == 3
+}',
+		['a.len == 3'], ['a[0] == 3'])!
+}
+
+fn test_values_that_are_only_partly_known() ! {
+	expect('struct P { 
+mut:
+	name string
+	th   thread
+	x    int
+}
+fn work(n int) {}
+fn check(mut p P, a string) {
+	p.name = "ab"
+	p.name += "c"
+	assert p.name.len == 3
+	p.th = spawn work(3)
+	p.x = 3
+	assert p.x == 3
+	s := @OS
+	assert s == "linux"
+}',
+		['p.name.len == 3', 'p.x == 3'], ['s == "linux"'])!
+	expect('fn check(a string, b string) {
+	if a.len < 10 && b.len < 10 {
+		r := (a + b) in ["ab", "cd"]
+		assert r == (a + b == "ab" || a + b == "cd")
+		assert r
+	}
+}',
+		['r == (a + b == "ab"'], ['assert r'])!
+}
+
+fn test_long_strings_keep_their_length() ! {
+	expect('fn check() {
+	mut s := "x"
+	for _ in 0 .. 10 { s += s }
+	assert s.len == 1024
+	assert s[5] == `x`
+}',
+		['s.len == 1024'], ['s[5] == `x`'])!
+}
+
+fn test_a_call_can_point_a_reference_at_another_object() ! {
+	declarations := 'struct P { mut: n int }
+fn retarget(mut r &P, q &P) { r = unsafe { q } }
+'
+	for call in ['retarget(mut r, &y)', 'hidden(mut r, &y)', 'f := retarget\n	f(mut r, &y)'] {
+		expect('${declarations}fn check() {
+	mut x := P{ n: 1 }
+	mut y := P{ n: 0 }
+	mut r := &x
+	${call}
+	x.n = 5
+	assert x.n == 5
+	assert r.n == 5
+}',
+			['x.n == 5'], ['r.n == 5'])!
+	}
+}
+
+fn test_an_array_stored_in_an_array_is_shared() ! {
+	expect('fn check() {
+	mut x := [1, 2]
+	mut a := [2][]int{}
+	a[0] = x
+	mut b := a[0]
+	if b.len > 1 { b[1] = 6 }
+	assert x.len == 2
+	assert x[1] == 2
+}',
+		['x.len == 2'], ['b[1]', 'x[1] == 2'])!
+	program := generate_partial('maps.v', 'fn check() {
+	x := { "a": 1 }
+	mut a := [2]map[string]int{}
+	unsafe { a[0] = x }
+	a[0]["a"] = 5
+	assert x["a"] == 1
+}',
+		64)!
+	assert program.skipped.len == 1
 }

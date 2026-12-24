@@ -24,7 +24,9 @@ fn test_target_features_fail_closed() ! {
 }
 
 fn uses_abstract_c_result(obligation Obligation) bool {
-	return obligation.inputs.any(it.name.starts_with('result of C.'))
+	// The comparison itself is unknown for a C function without a declaration.
+	return obligation.inputs.any(it.name.starts_with('result of C.')
+		|| it.name.starts_with('C.'))
 }
 
 fn test_abs_model_requires_same_module_and_unmodified_declaration() ! {

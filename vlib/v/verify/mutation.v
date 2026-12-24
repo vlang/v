@@ -187,8 +187,30 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	if element.is_float() { g.uses_floats = true }
 	// `init` runs once per element, so only when the length is positive. In a
 	// dynamic array, `index` and `it` name the element's index.
-	if init_id != flat.empty_node && (g.mentions_ident(init_id, 'index')
-		|| (!fixed && g.mentions_ident(init_id, 'it')) || g.can_change(init_id)) {
+	numbered := init_id != flat.empty_node && (g.mentions_ident(init_id, 'index')
+		|| (!fixed && g.mentions_ident(init_id, 'it')))
+	if numbered && !g.can_change(init_id) && !g.in_contract && g.constant_stack.len == 0
+		&& 'index' !in state.bindings && 'it' !in state.bindings {
+		// Checked for any index of an element. The elements are not known.
+		position := g.fresh_scalar('index', .integer)
+		mut one := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(if active { marks[0].path } else { state.path }, '(bvult ${position.term} ${length})')
+		}
+		one.bindings['index'] = Binding{ value: position }
+		one.bindings['it'] = Binding{ value: position }
+		g.forget_value(init_id, mut one)!
+		if element == .opaque && runs_defaults { g.unseen_effect(node, true, mut state)! }
+		return Value{
+			typ:          .array
+			element_type: element
+			term:         g.fresh_array(element)
+			length:       length
+			fixed_length: fixed_length
+			type_name:    if element == .opaque { text } else { '' }
+		}
+	}
+	if numbered || (init_id != flat.empty_node && g.can_change(init_id)) {
 		return g.failure(node, 'array init expressions with calls, `index` or `it` are unsupported')
 	}
 	positive := '(bvsgt ${length} (_ bv0 ${g.word_bits}))'
@@ -273,6 +295,19 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 		return g.failure(owner, 'expected a mutable array local outside a value branch')
 	}
 	return binding.value
+}
+
+// settle_target checks the index of `p[10 / x] = f(mut x)`, which can be evaluated on
+// either side of the call. `indexed` is what its first check established.
+fn (mut g Generator) settle_target(id flat.NodeId, goals OperandGoals, indexed string, active bool, split bool, mark OrderMark, mut state State) ! {
+	written := g.order_effects(mark, g.written_value)
+	changed := active && (written.memory || written.changed.len > 0)
+		&& g.reads_changed(id, written, state)
+	if changed && g.checked_operand(id, goals, written, state)
+		&& !g.recheck_operand(id, goals, state) {
+		return g.failure(g.a.node(id), order_message)
+	}
+	if split && !changed { state.path = g.path_and(indexed, state.path) }
 }
 
 // Indexed writes to a local map go to the map model; all others are array writes.
@@ -367,13 +402,8 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		indexed := state.path
 		if split { state.path = before }
 		g.unmodeled_write(node, mut state)!
-		if split { state.path = g.path_and(indexed, state.path) }
-		// `p[10 / x] = f(mut x)` can evaluate the index on either side of the call.
-		written := g.order_effects(mark, g.written_value)
-		index_id := g.a.child(lhs, 1)
-		if active && g.checked_operand(index_id, OperandGoals{start, start, chosen}, written, state) {
-			g.check_order(index_id, written, state)!
-		}
+		g.settle_target(g.a.child(lhs, 1), OperandGoals{start, start, chosen}, indexed, active, split, mark, mut
+			state)!
 		return
 	}
 	if owner.kind == .selector && owner.children_count == 1 && owner.value in ['str', 'data']
@@ -384,7 +414,7 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				if children_change := g.a.children_of(node).filter(g.can_change(it))[0] {
 					return g.failure(g.a.node(children_change), 'the order of a call and a write to an array element is unspecified')
 				}
-				index := g.expression(g.a.child(lhs, 1), mut state)!
+				index := g.position(g.a.child(lhs, 1), mut state)!
 				if !index.typ.is_integer() {
 					return g.failure(node, 'an element index must be an integer')
 				}
@@ -399,6 +429,31 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	if g.is_unknown_place(g.a.child(node, 0), state) {
 		g.write_place(node, mut state)!
 		return
+	}
+	if owner.kind == .ident && owner.children_count == 0 && !g.in_contract {
+		if binding := state.bindings[owner.value] {
+			if binding.value.typ == .reference && !g.declares_checked_types() {
+				// `p[i] = v` writes raw memory in `unsafe` code, without a check.
+				if g.a.children_of(node).any(g.can_change(it)) {
+					return g.failure(node, 'the order of a call and a write to an array element is unspecified')
+				}
+				g.forget_value(g.a.child(lhs, 1), mut state)!
+				g.forget_value(g.a.child(node, 1), mut state)!
+				g.check_local_effect(node)!
+				g.escape_value(binding.value, state)
+				g.unseen_effect(node, true, mut state)!
+				return
+			}
+		}
+	}
+	if owner.kind == .index && !g.declares_checked_types() {
+		// `s.rows[i][j] = v`
+		root := g.address_root(g.a.child(lhs, 0)) or { '' }
+		if state.bindings[root].value.typ in [.record, .array, .opaque] {
+			g.expose_place(lhs, g.a.child(node, 0), state)!
+			g.write_place(node, mut state)!
+			return
+		}
 	}
 	if owner.kind == .selector && owner.children_count == 1 {
 		g.write_field_element(node, lhs, owner, mut state)!
@@ -438,6 +493,12 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		if node.op != .assign {
 			return g.failure(node, 'compound assignment to an unmodeled element')
 		}
+		if rhs.typ in [.dictionary, .channel, .worker] {
+			return g.failure(node, 'a map or handle cannot become an unmodeled value')
+		}
+		// The element is `x` itself: `a[0][1] = 6` writes to `x` after `a[0] = x`.
+		g.escape_value(rhs, state)
+		g.escaped[owner.value] = true
 		g.store_element(owner.value, array, index, '', array.length, mut state)
 		return
 	}

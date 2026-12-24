@@ -158,10 +158,10 @@ fn test_method_expansion_budget_and_partial_rollback() ! {
 		fn exact(b Box) { for _ in 0 .. 64 { assert b.get() == b.x } }
 		fn over(b Box) { for _ in 0 .. 64 { assert b.get() == b.x }; assert b.get() == b.x }
 		fn caller(b Box) { over(b) }', 64)!
-	// `caller` makes an abstract call to the skipped `over`.
-	assert program.functions == 3, program.skipped.str()
-	assert program.skipped.len == 1
-	assert program.skipped.any(it.function_name == 'over' && it.reason.contains('expansion budget'))
-	assert program.obligations.len == 64
-	assert program.obligations.all(it.function_name == 'exact')
+	// The last call in `over` has an unknown result: no calls are left to expand.
+	assert program.functions == 4, program.skipped.str()
+	assert program.skipped.len == 0
+	assert program.obligations.filter(it.function_name == 'exact').len == 64
+	assert program.obligations.filter(it.function_name == 'over').len == 65
+	assert program.obligations.last().inputs.any(it.name.starts_with('result of'))
 }

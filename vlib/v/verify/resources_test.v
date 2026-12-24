@@ -43,10 +43,8 @@ fn test_reference_snapshots_resolve_value_methods() ! {
 fn test_resource_unsupported_forms_discard_partial_proofs() ! {
 	for source in [
 		'fn f() { x := 1; p := &x; q := &p }',
-		'fn f() { mut x := 1; y := 2; mut p := &x; p = &y }',
 		'fn f() { x := 1; { p := &x }; assert *p == x }',
 		cell_decl + 'fn f() { mut p := &Cell{}; for p.value < 2 { assert p.value <= 2, "invariant"; p.value += 1 } }',
-		cell_decl + 'fn f(p &Cell) { mut alias := p; alias.value = 1 }',
 		'fn f() { c := chan int{}; c <- 1 }',
 		'fn f() { c := chan i64{cap:268435456}; c <- 1 }',
 		'fn f(n int) { c := chan int{cap:n}; c <- 1 }',

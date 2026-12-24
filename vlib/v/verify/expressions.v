@@ -423,7 +423,8 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.rune_literal(node)
 		}
 		.as_expr { return g.type_assertion(node, mut state) }
-		.is_expr { return g.type_check(node, state) }
+		.spawn_expr { return g.spawned_value(node, mut state) }
+		.is_expr { return g.type_check(node, mut state) }
 		.fn_literal { return g.function_literal(id, mut state) }
 		.sizeof_expr { return g.size_or_value(id, mut state) }
 		else {
@@ -641,6 +642,17 @@ fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
 	return g.binary(node, node.op, left, right, mut state)
 }
 
+fn (g &Generator) points_somewhere(value Value) bool {
+	return value.typ == .reference || (value.typ == .opaque && value.pointer)
+}
+
+// points_to_number reports whether a pointer has a target of a builtin number type.
+fn (g &Generator) points_to_number(value Value, state State) bool {
+	if value.typ != .reference { return is_plain_pointer(value) }
+	target := state.bindings[value.target] or { return false }
+	return target.value.typ.is_integer() || target.value.typ.is_float()
+}
+
 // known_operand gives an unmodeled operand whose type follows from its
 // declaration or its use an unknown value of that type, so that the operation has
 // its usual goals, such as a nonzero divisor.
@@ -648,6 +660,10 @@ fn (mut g Generator) known_operand(node &flat.Node, op flat.Op, value Value, oth
 	if value.typ != .opaque || value.pointer || value.present != '' { return value }
 	if op in [.logical_and, .logical_or] {
 		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
+	if op == .plus && !other.pointer && ((value.type_name == '' && other.type_name == 'string')
+		|| (value.type_name == 'string' && other.type_name == '')) {
+		return g.fresh_text(g.source_text(node))
 	}
 	if value.type_name == '' && other.typ == .text && op == .plus {
 		// V only adds a string to a string.
@@ -794,9 +810,15 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 				pointee:   left.pointee
 			}
 		}
-		if op == .minus && left.pointer && is_plain_pointer(left) && is_plain_pointer(right) {
-			// The distance of two pointers.
-			return Value{ typ: .opaque }
+		if op == .plus && left.pointer && right.typ == .opaque && !right.pointer
+			&& !is_pointer_type(right.type_name) {
+			// An integer of a type that is not known here.
+			return Value{
+				typ:       .opaque
+				type_name: left.type_name
+				pointer:   true
+				pointee:   left.pointee
+			}
 		}
 		if op in [.eq, .ne, .lt, .le, .gt, .ge] && right.typ == .opaque {
 			// Two pointers to scalars compare to an unknown result. Other
@@ -832,6 +854,22 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 				// A result with a C value stays one.
 				type_name: if is_c_type(unmodeled.type_name) { unmodeled.type_name } else { '' }
 			}
+		}
+	}
+	if op == .minus && !g.in_contract && g.points_somewhere(left) && g.points_somewhere(right) {
+		// The distance of two pointers, unless their targets overload `-`.
+		if !g.points_to_number(left, state) || !g.points_to_number(right, state) {
+			g.escape_operand_roots(node, state)
+			g.unseen_effect(node, true, mut state)!
+		}
+		return Value{ typ: .opaque }
+	}
+	if left.typ == .opaque && !left.pointer && right.typ != .reference && !g.in_contract
+		&& g.constant_stack.len == 0 && op in [.plus, .minus, .mul, .div, .mod] {
+		// An overload of the declared type of the left operand.
+		record := left.type_name.all_before('[')
+		if g.signatures['${record}.${operator_symbol(op)}'] or { Signature{} }.parameters.len == 2 {
+			return g.operator_overload(node, op, Value{ ...left, record_name: record }, mut state)
 		}
 	}
 	if op in [.plus, .minus] && left.typ == .reference && right.typ.is_integer() && !g.in_contract {
@@ -914,7 +952,21 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if op in [.div, .mod] {
 		if left.is_literal && right.is_literal {
-			return g.failure(node, 'literal-only division and remainder are unsupported; use typed variables')
+			dividend, divisor := left.literal_integer, right.literal_integer
+			if left.typ != .integer || right.typ != .integer || divisor == 0 || dividend < -max_i32
+				|| dividend > max_i32 || divisor < -max_i32 || divisor > max_i32 {
+				return g.failure(node, 'literal-only division and remainder are unsupported; use typed variables')
+			}
+			// Both are 32-bit `int` values in C, which divides like V here.
+			quotient := if op == .div { dividend / divisor } else { dividend % divisor }
+			magnitude := if quotient < 0 { -quotient } else { quotient }
+			term := '(_ bv${magnitude} ${g.word_bits})'
+			return Value{
+				term:            if quotient < 0 { '(bvneg ${term})' } else { term }
+				typ:             .integer
+				is_literal:      true
+				literal_integer: quotient
+			}
 		}
 		left = g.stored_value(left)
 		right = g.stored_value(right)

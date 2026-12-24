@@ -83,8 +83,9 @@ in ensures. Impossible requires clauses fail a separate satisfiability query;
 body and dependent proofs remain blocked when that query cannot succeed.
 
 Automatic checks cover integer overflow, zero divisors, lossy integer casts,
-shift counts, and element bounds. Intentional wrapping/truncation can fail
-this safety policy. Bounds proofs do not remove runtime checks in builds.
+shift counts, element bounds, and a missing return. Intentional
+wrapping/truncation can fail this safety policy. Bounds proofs do not remove
+runtime checks in builds.
 
 Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are

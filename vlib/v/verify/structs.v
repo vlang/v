@@ -387,7 +387,9 @@ fn (mut g Generator) adopt_shape(node &flat.Node, value Value, target Scalar, re
 			term:         g.fresh_array(element)
 		}
 	}
-	if value.typ != .opaque { return value }
+	// `array{ data: p, len: n }` as a `[]T`, or no value after a `noreturn` call.
+	is_array_header := value.typ == .record && value.record_name == 'array' && target == .array
+	if value.typ !in [.opaque, .void] && !is_array_header { return value }
 	label := g.source_text(node)
 	match target {
 		.text {
@@ -716,10 +718,14 @@ fn (mut g Generator) assign_nested_field(node &flat.Node, mut state State) ! {
 	value := state.bindings[name].value
 	mut fields := value.fields.clone()
 	if old.typ in [.record, .array, .text] {
-		if step || node.op != .assign {
+		if step || (node.op != .assign && (node.op != .plus_assign || old.typ != .text)) {
 			return g.failure(node, 'compound assignment to a struct or array field')
 		}
-		g.set_field(node, mut fields, key, field, g.adopt_field(node, rhs, field, state)!)!
+		mut stored := g.adopt_field(node, rhs, field, state)!
+		if node.op == .plus_assign {
+			stored = g.string_operation(node, .plus, old, stored, mut state)!
+		}
+		g.set_field(node, mut fields, key, field, stored)!
 	} else if step {
 		if !old.typ.is_integer() {
 			return g.failure(lhs, 'increment requires a mutable integer field')
@@ -737,7 +743,34 @@ fn (mut g Generator) assign_nested_field(node &flat.Node, mut state State) ! {
 	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
 }
 
+// writes_through_reference reports whether a field assignment writes an object that
+// the function only has an immutable reference to, as `unsafe` code can, or a field
+// at some depth of a value of an unknown type.
+fn (g &Generator) writes_through_reference(id flat.NodeId, state State) bool {
+	mut node := g.a.node(id)
+	if node.kind != .selector { return false }
+	for node.kind in [.selector, .paren] && node.children_count == 1 {
+		node = g.a.child_node(node, 0)
+	}
+	if node.kind != .ident || node.children_count != 0 { return false }
+	binding := state.bindings[node.value] or { return false }
+	if binding.value.typ == .opaque { return true }
+	if binding.value.typ != .reference { return false }
+	target := state.bindings[binding.value.target] or { return false }
+	return (!binding.is_mut || !target.is_mut) && !(target.value.typ == .record
+		&& g.has_invariant(target.value.record_name))
+}
+
 fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
+	if g.writes_through_reference(g.a.child(node, 0), state) {
+		// Every reference target gets a fresh value, like after unseen code.
+		if node.op == .assign && node.kind != .postfix {
+			g.unmodeled_write(node, mut state)!
+		} else {
+			g.unmodeled_update(node, mut state)!
+		}
+		return
+	}
 	if g.a.child_node(lhs, 0).kind == .selector {
 		g.assign_nested_field(node, mut state)!
 		return
@@ -766,12 +799,16 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 		old = g.settle_value(g.a.child(node, 0), old, false, g.effects_since(mark, state), state)!
 	}
 	if old.typ in [.record, .array, .text] {
-		if node.op != .assign {
+		if node.op != .assign && (node.op != .plus_assign || old.typ != .text) {
 			return g.failure(node, 'compound assignment to a struct or array field')
 		}
 		mut fields := value.fields.clone()
 		layout := g.structs[value.record_name][lhs.value]
-		g.set_field(node, mut fields, lhs.value, layout, g.adopt_field(node, rhs, layout, state)!)!
+		mut stored := g.adopt_field(node, rhs, layout, state)!
+		if node.op == .plus_assign {
+			stored = g.string_operation(node, .plus, old, stored, mut state)!
+		}
+		g.set_field(node, mut fields, lhs.value, layout, stored)!
 		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
 		return
 	}

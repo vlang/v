@@ -37,7 +37,10 @@ struct Signature {
 fn merge_signature(name string, previous Signature, current Signature) Signature {
 	if previous.ambiguous || current.ambiguous
 		|| previous.parameters.len != current.parameters.len {
-		return Signature{ ambiguous: true }
+		return Signature{
+			ambiguous:    true
+			has_requires: previous.has_requires || current.has_requires
+		}
 	}
 	is_c := name.starts_with('C.')
 	mut parameters := []SignatureParameter{}
@@ -180,7 +183,11 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 	for child_id in a.children_of(node) {
 		child := a.node(child_id)
 		if child.kind != .param { continue }
-		if child.op !in [.none, .dot] || child.children_count != 0 { return none }
+		// `mut p &T` passes the address of a pointer.
+		is_mut_pointer := child.op == .amp && child.is_mut
+		if (child.op !in [.none, .dot] && !is_mut_pointer) || child.children_count != 0 {
+			return none
+		}
 		typ := if generics.len > 0 {
 			replace_type_names(child.typ_text(), generics, unresolved_type)
 		} else {
@@ -188,7 +195,11 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 		}
 		parameters << SignatureParameter{
 			name:   child.value
-			typ:    if child.is_mut && typ.starts_with('&') { typ[1..] } else { typ }
+			typ:    if child.is_mut && !is_mut_pointer && typ.starts_with('&') {
+				typ[1..]
+			} else {
+				typ
+			}
 			is_mut: child.is_mut
 		}
 	}
@@ -680,6 +691,14 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 				}
 				writes_references = true
 			}
+			if binding.value.typ == .reference && !g.declares_checked_types() {
+				// `&r.items[i]` points into memory behind the reference `r`.
+				g.forget_value(operand_id, mut state)!
+				g.escape_value(binding.value, state)
+				receives_opaque = true
+				writes_references = true
+				continue
+			}
 			if binding.value.typ in [.reference, .channel, .worker, .dictionary] {
 				return g.failure(argument, 'abstract calls cannot receive maps, handles or references')
 			}
@@ -718,6 +737,15 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 						return g.failure(argument, 'reference target is out of scope')
 					}
 					g.check_local_effect(node)!
+					pointer_type := g.aliases[parameter.typ] or { parameter.typ }
+					// The type of a function value does not tell `mut r &T` from `mut r T`.
+					if (parameter.is_mut && pointer_type.starts_with('&'))
+						|| (argument.is_mut && name.starts_with('fn value ')) {
+						g.release_reference(argument, mut state)!
+						receives_opaque = true
+						writes_references = true
+						continue
+					}
 					if target !in changed { changed << target }
 					writes_references = true
 					continue
@@ -728,12 +756,22 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					return g.failure(argument, 'abstract calls cannot receive local maps')
 				}
 				if parameter.is_mut {
-					if !binding.is_mut || binding.value.typ !in [.record, .array]
-						&& !binding.value.typ.is_scalar() && !binding.value.typ.is_float() {
+					if binding.value.typ !in [.record, .array] && !binding.value.typ.is_scalar()
+						&& !binding.value.typ.is_float() {
 						return g.failure(argument, 'a mut argument of an abstract call must be a mutable local struct, array or scalar')
 					}
 					g.check_local_effect(node)!
 					changed << argument.value
+					if !binding.is_mut && binding.value.typ == .array {
+						// `unsafe { items.free() }` of an immutable array, which others can share.
+						for other, shared in state.bindings {
+							if shared.value.typ == .array && shared.value.term == binding.value.term
+								&& other !in changed {
+								changed << other
+								escape_after << other
+							}
+						}
+					}
 					// The callee can keep a pointer into a `mut` argument, such as
 					// `&b[0]`, and a later unseen call can write through it.
 					escape_after << argument.value
@@ -1514,7 +1552,24 @@ fn (mut g Generator) hand_over(id flat.NodeId, mut state State) ! {
 	defer { g.mut_place_id = saved }
 	g.forget_value(id, mut state)!
 	g.expose_place(node, id, state)!
-	if node.kind == .ident { g.share_targets(node, '', false, [node.value], true, state)! }
+	if node.kind == .ident {
+		g.share_targets(node, '', false, [node.value], true, state)!
+		if state.bindings[node.value].value.typ == .reference {
+			g.release_reference(node, mut state)!
+		}
+	}
+}
+
+// release_reference ends what is known about the target of the reference `r` that a
+// call receives as `mut r`: the callee can make `r` point to another object.
+fn (mut g Generator) release_reference(node &flat.Node, mut state State) ! {
+	binding := state.bindings[node.value]
+	state.bindings[node.value] = Binding{
+		...binding
+		value: g.pointer_value(binding.value, state) or {
+			return g.failure(node, 'a call can assign to the reference `${node.value}`')
+		}
+	}
 }
 
 // is_interface_method reports whether a signature is declared by an interface.
@@ -1757,16 +1812,8 @@ fn (g &Generator) record_path(id flat.NodeId, state State) ?Value {
 // `!=` from `==` and `>`, `<=` and `>=` from `<`; the fresh Boolean result
 // covers the negated and swapped forms too. Both operands are already checked.
 fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, mut state State) !Value {
-	symbol := match op {
-		.plus { '+' }
-		.minus { '-' }
-		.mul { '*' }
-		.div { '/' }
-		.mod { '%' }
-		.eq, .ne { '==' }
-		.lt, .gt, .le, .ge { '<' }
-		else { return g.failure(node, 'unsupported struct operator `${op}`') }
-	}
+	symbol := operator_symbol(op)
+	if symbol == '' { return g.failure(node, 'unsupported struct operator `${op}`') }
 	name := '${left.record_name}.${symbol}'
 	signature := g.signatures[name] or {
 		if op in [.eq, .ne] && !g.in_contract && g.constant_stack.len == 0 {
@@ -1777,7 +1824,8 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 		}
 		return g.failure(node, 'struct operator `${symbol}` has no overload')
 	}
-	if signature.ambiguous || signature.parameters.len != 2 {
+	if signature.ambiguous || signature.parameters.len != 2 || signature.has_requires
+		|| g.takes_checked_type(signature) {
 		return g.failure(node, 'struct operator `${symbol}` cannot be abstracted')
 	}
 	result := g.abstract_value(node, name, signature.result, mut state)!
@@ -2061,7 +2109,11 @@ fn (mut g Generator) array_order_method(node &flat.Node, receiver &flat.Node, va
 	for argument in argument_ids {
 		if g.contains_closure(argument) || (method.ends_with('with_compare')
 			&& g.a.node(argument).kind != .ident) {
-			return g.failure(node, 'sorting with a closure or computed comparator is unsupported')
+			if g.in_contract || g.constant_stack.len > 0 {
+				return g.failure(node, 'sorting with a closure or computed comparator is unsupported')
+			}
+			g.forget_value(argument, mut state)!
+			continue
 		}
 		if method.ends_with('with_compare') && g.a.node(argument).value in state.bindings {
 			return g.failure(node, 'sorting with a comparator variable is unsupported')
@@ -2188,4 +2240,18 @@ fn (mut g Generator) conditional_call(node &flat.Node, target string, arguments 
 	}
 	g.merge_states(node, called, yes, no, mut state)!
 	return result
+}
+
+// operator_symbol names the overload that implements an operator.
+fn operator_symbol(op flat.Op) string {
+	return match op {
+		.plus { '+' }
+		.minus { '-' }
+		.mul { '*' }
+		.div { '/' }
+		.mod { '%' }
+		.eq, .ne { '==' }
+		.lt, .gt, .le, .ge { '<' }
+		else { '' }
+	}
 }

@@ -13,7 +13,13 @@ fn (value Value) element_at(index string) string {
 const max_text_parts = 256
 
 fn (mut g Generator) text_value(node &flat.Node, body string, length string, known int, parts int) !Value {
-	if parts > max_text_parts { return g.failure(node, 'string expansion budget exceeded') }
+	if parts > max_text_parts {
+		if g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'string expansion budget exceeded')
+		}
+		// Only the length of a longer concatenation is known.
+		return g.text_of_length(length)
+	}
 	symbol := 't${g.next_symbol}'
 	g.next_symbol++
 	g.definitions << '(define-fun ${symbol} ((i ${g.sort(.integer)})) (_ BitVec 8) ${body})'

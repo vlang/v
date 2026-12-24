@@ -55,6 +55,17 @@ fn (mut g Generator) spawn_statement(node &flat.Node, mut state State) ! {
 	g.unseen_effect(node, true, mut state)!
 }
 
+// spawned_value translates `s.thread = spawn f(x)`: the thread is not modeled.
+fn (mut g Generator) spawned_value(node &flat.Node, mut state State) !Value {
+	if g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'expected a direct worker call')
+	}
+	g.spawn_statement(node, mut state)!
+	return Value{
+		typ: .opaque
+	}
+}
+
 fn (mut g Generator) wait_worker(callee &flat.Node, mut state State) !Value {
 	owner := g.a.child_node(callee, 0)
 	worker := g.handle(owner, .worker, state)!
