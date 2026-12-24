@@ -51,7 +51,21 @@ fn add_key_patterns(key []u8) {
 	add_pattern(xored(key.clone(), 0x5c))
 }
 
+// skip_prealloc reports whether to skip: with `-prealloc` the allocation hooks see the arena's
+// blocks, not the digests' memory, so the controls fail and a search that finds nothing proves
+// nothing. The sha*_free_test.v files check the wipe under `-prealloc`.
+fn skip_prealloc() bool {
+	$if prealloc {
+		eprintln('skipping: the heap search cannot see into -prealloc arenas')
+		return true
+	}
+	return false
+}
+
 fn test_key_scan_sees_what_is_left() {
+	if skip_prealloc() {
+		return
+	}
 	secret := []u8{len: 32, init: u8(index * 7 + 1)}
 	C.key_scan_reset()
 	add_pattern(secret.clone())
@@ -104,6 +118,9 @@ fn check_new(name string, key_len int, hash_func fn ([]u8) []u8, block_size int)
 }
 
 fn test_new_leaves_no_key() {
+	if skip_prealloc() {
+		return
+	}
 	for n in [16, 63, 64, 65, 200] {
 		check_new('sha1', n, sha1.sum, sha1.block_size)
 		check_new('sha256', n, sha256.sum256, sha256.block_size)
@@ -162,15 +179,18 @@ fn check_hmac[D](name string, h fn () D, hash_func fn ([]u8) []u8, key_len int) 
 	mut freed := hmac.new_hmac(h, key)
 	freed.write(message) or { panic(err) }
 	freed.sum_into(mut out)
-	unsafe { freed.free() }
+	unsafe { freed.wipe() }
 	// a second call must do nothing
-	unsafe { freed.free() }
+	unsafe { freed.wipe() }
 	found := C.key_scan_end()
-	assert found == 0, '${name}, ${key_len} byte key, after free: found ${found:b}'
+	assert found == 0, '${name}, ${key_len} byte key, after wipe: found ${found:b}'
 	assert key == before
 }
 
 fn test_hmac_leaves_no_key() {
+	if skip_prealloc() {
+		return
+	}
 	for n in [16, 63, 64, 65, 100, 200] {
 		check_hmac('sha1', sha1.new, sha1.sum, n)
 		check_hmac('sha224', sha256.new224, sha256.sum224, n)
@@ -207,6 +227,9 @@ fn check_digest_free[D](name string, h fn () D, written int) {
 
 // The search looks at memory right before it is released, so a wipe that comes after that is noticed.
 fn test_digest_free_leaves_no_secret() {
+	if skip_prealloc() {
+		return
+	}
 	for n in [40, 64] {
 		check_digest_free('sha1', sha1.new, n)
 		check_digest_free('sha224', sha256.new224, n)

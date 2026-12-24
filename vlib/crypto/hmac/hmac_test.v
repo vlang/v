@@ -599,10 +599,20 @@ fn test_new_wipes_every_byte_of_the_padded_keys() {
 	}
 }
 
-fn test_free_accepts_an_hmac_that_was_not_set_up() {
+fn test_wipe_accepts_an_hmac_that_was_not_set_up() {
 	mut m := Hmac[&sha256.Digest]{}
 	unsafe {
-		m.free()
-		m.free()
+		m.wipe()
+		m.wipe()
 	}
+}
+
+// After `wipe` through one copy, no copy points at the digests that `wipe` released.
+fn test_wipe_leaves_no_pointer_to_the_digests() {
+	mut m := new_hmac(sha256.new, []u8{len: 32, init: u8(index)})
+	c := *m
+	unsafe { m.wipe() }
+	s := c.state
+	assert s.wiped
+	assert isnil(s.inner) && isnil(s.outer) && isnil(s.work), 'a digest pointer is left after wipe'
 }
