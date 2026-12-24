@@ -31,7 +31,6 @@ case "$*" in
     '-o vprealloc -prealloc cmd/v') cp "$0" vprealloc ;;
     'run examples/hello_world.v') ;;
     '-o v3 cmd/v') cp "$0" v3 ;;
-    '-o v4 cmd/v') cp "$0" v4 ;;
     '-d debug_malloc -d debug_realloc -o vdebug1 cmd/v') ;;
     # The prealloc test groups run with the flags each one needs.
     '-prealloc -gc none'*) ;;

@@ -282,6 +282,7 @@ fn (t &Transformer) multi_if_assign_target_was_moved(tail GuardReturnTail, index
 	} else {
 		tail.assign_lhs_ids[index]
 	}
+	if t.tc.ownership_assignment_reinitializes_moved_value(lhs_id) { return true }
 	if tail.assign_original_lhs_ids.len > 0
 		&& t.expr_root_ident_name(lhs_id) in tail.assign_shadowed_names {
 		// A read of a generated binding does not move the shadowed destination.
@@ -2224,11 +2225,43 @@ fn (t &Transformer) if_value_branch_tail_has_no_value(id NodeId) bool {
 
 // transform_if_branch_value transforms transform if branch value data for transform.
 fn (mut t Transformer) transform_if_branch_value(id NodeId, target_type_id u32) NodeId {
+	source_id := t.branch_value_clone_source(id, target_type_id)
 	if t.is_sum_type_name(target_type_id) {
-		return t.clone_borrowed_projection(id, t.wrap_sum_value_for_storage(id, target_type_id), target_type_id)
+		return t.clone_borrowed_projection(source_id, t.wrap_sum_value_for_storage(id,
+			target_type_id), target_type_id)
 	}
 	if converted := t.fixed_array_value_to_dynamic(id, target_type_id) { return converted }
-	return t.clone_borrowed_storage_projection(id, t.transform_expr_for_type(id, target_type_id), target_type_id)
+	return t.clone_borrowed_storage_projection(source_id, t.transform_expr_for_type(id, target_type_id), target_type_id)
+}
+
+// branch_value_clone_source returns the node whose recorded ownership action applies to the
+// branch value `id`. The checker looks through a tail `unsafe { value }` block and records the
+// copy on `value`. A local that the block itself declares moves out of the block instead.
+fn (t &Transformer) branch_value_clone_source(id NodeId, target_type_id u32) NodeId {
+	mut cur := t.unwrap_parens(id)
+	for t.valid_node_id(cur) {
+		block := t.a.node(cur)
+		if block.kind != .block || block.value != 'unsafe' || block.children_count == 0 {
+			break
+		}
+		mut tail_id := t.last_child(block)
+		if t.a.node(tail_id).kind == .expr_stmt && t.a.node(tail_id).children_count == 1 {
+			tail_id = t.first_child(t.a.node(tail_id))
+		}
+		cur = t.unwrap_parens(tail_id)
+		if !t.valid_node_id(cur) { return id }
+		tail := t.a.node(cur)
+		if tail.kind != .ident { continue }
+		for i in 0 .. block.children_count - 1 {
+			stmt := t.a.node(t.child(block, i))
+			if stmt.kind != .decl_assign { continue }
+			for j in 0 .. stmt.children_count {
+				lhs := t.a.node(t.child(stmt, j))
+				if lhs.kind == .ident && lhs.value == tail.value { return id }
+			}
+		}
+	}
+	return if t.borrowed_projection_clone_required(cur, target_type_id) { cur } else { id }
 }
 
 // transform_is_condition transforms an `x is Type` condition node into the

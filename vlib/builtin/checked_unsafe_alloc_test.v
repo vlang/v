@@ -210,6 +210,21 @@ fn test_checked_alloc_access_check_rejects_null() {
 	assert res.output.contains('checked-unsafe: null pointer access'), res.output
 }
 
+const alloc_check_zero_source = '
+fn main() {
+	unsafe {
+		cu_check_read(voidptr(0), 0)
+		cu_check_write(voidptr(0), 0)
+	}
+}
+'
+
+fn test_checked_alloc_access_check_allows_zero_size() {
+	// C permits a null pointer when the length is zero, as in memcpy(d, s, 0).
+	res := run_checked_alloc(alloc_check_zero_source, 'check_zero')!
+	assert res.exit_code == 0, res.output
+}
+
 const alloc_index_oob_source = '
 fn main() {
 	p := unsafe { malloc(16) }
@@ -341,5 +356,109 @@ fn main() {
 
 fn test_checked_alloc_is_thread_safe() {
 	res := run_checked_alloc(alloc_threads_source, 'threads')!
+	assert res.exit_code == 0, res.output
+}
+
+// A torn header pairs one object's data pointer with another object's length.
+// The index check trusts the length, so the allocation check is what rejects it.
+
+const alloc_torn_array_read_source = '
+fn main() {
+	mut a := [1, 2, 3]
+	unsafe { a.len = 1_000_000 }
+	println(a[999_999])
+}
+'
+
+const alloc_torn_array_store_source = '
+fn main() {
+	mut a := [1, 2, 3]
+	unsafe { a.len = 1_000_000 }
+	a[999_999] = 7
+}
+'
+
+const alloc_torn_string_source = '
+fn main() {
+	original := "abc".clone()
+	s := string{
+		str: original.str
+		len: 1_000_000
+	}
+	println(s[999_999])
+}
+'
+
+const alloc_torn_slice_source = '
+fn main() {
+	a := [1, 2, 3, 4]
+	mut s := a[1..3]
+	unsafe { s.len = 1_000_000 }
+	println(s[999_999])
+}
+'
+
+const alloc_torn_external_buffer_source = '
+fn main() {
+	buf := unsafe { malloc(32) }
+	mut arr := []u8{}
+	unsafe {
+		arr.data = buf
+		arr.len = 64
+		arr.cap = 64
+	}
+	println(unsafe { arr[32] })
+}
+'
+
+const alloc_index_valid_source = '
+fn main() {
+	a := [10, 20, 30]
+	println(a[2])
+	s := "abc"
+	println(s[2])
+	lit := "literal"
+	println(lit[1])
+	f := [1, 2, 3]!
+	println(f[2])
+	mut sl := a[1..]
+	println(sl[1])
+	empty := []int{}
+	assert empty.len == 0
+}
+'
+
+fn test_checked_index_rejects_torn_array_length_read() {
+	res := run_checked_alloc(alloc_torn_array_read_source, 'torn_read')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: out of bounds memory read'), res.output
+}
+
+fn test_checked_index_rejects_torn_array_length_store() {
+	res := run_checked_alloc(alloc_torn_array_store_source, 'torn_store')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: out of bounds memory write'), res.output
+}
+
+fn test_checked_index_rejects_torn_string_length() {
+	res := run_checked_alloc(alloc_torn_string_source, 'torn_string')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: out of bounds memory read'), res.output
+}
+
+fn test_checked_index_rejects_torn_slice_length() {
+	res := run_checked_alloc(alloc_torn_slice_source, 'torn_slice')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: out of bounds memory read'), res.output
+}
+
+fn test_checked_index_rejects_torn_external_buffer_length() {
+	res := run_checked_alloc(alloc_torn_external_buffer_source, 'torn_buffer')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: out of bounds memory read'), res.output
+}
+
+fn test_checked_index_accepts_untracked_and_valid_bases() {
+	res := run_checked_alloc(alloc_index_valid_source, 'index_valid')!
 	assert res.exit_code == 0, res.output
 }

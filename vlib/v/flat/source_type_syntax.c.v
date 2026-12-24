@@ -4072,7 +4072,7 @@ fn source_type_syntax_cgen_collect_args(raw string, mut candidates []u32) {
 fn source_type_syntax_cgen_declaration(raw string) (bool, bool) {
 	clean := if raw.contains(' ') { raw.replace(' ', '') } else { raw }
 	authority := clean in ['Option', '__v_option', '__v_result'] || clean.starts_with('Option_')
-		|| clean.starts_with('__v_option_') || clean.starts_with('__v_result_')
+		|| clean.starts_with('__Vo_') || clean.starts_with('__Vr_')
 	unusable := authority || clean == 'void' || clean.starts_with('void[')
 		|| clean.ends_with(']void') || clean.contains(']void[')
 	return unusable, authority
@@ -4863,8 +4863,8 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		cgen_decl_authority:                cgen_decl_authority
 		generic_encoded_fragment:           raw.contains('_T_')
 		fn_ptr_encoded_prefix:              raw.starts_with('_fn_ptr_')
-		c_result_prefix:                    raw.starts_with('__v_result')
-		c_option_prefix:                    raw.starts_with('__v_option_')
+		c_result_prefix:                    raw.starts_with('__v_result') || raw.starts_with('__Vr_')
+		c_option_prefix:                    raw.starts_with('__Vo_')
 		c_multi_return_prefix:              raw.starts_with('multi_return_')
 		c_lower_map_prefix:                 raw.starts_with('map_') && !raw.starts_with('map__')
 		open_generic_receiver_marker:       source_type_syntax_open_generic_receiver_marker(raw)
@@ -5234,8 +5234,8 @@ fn source_type_syntax_name(id u32, raw string, first_dot int, last_dot int) Sour
 		cgen_decl_authority:            cgen_decl_authority
 		generic_encoded_fragment:       raw.contains('_T_')
 		fn_ptr_encoded_prefix:          raw.starts_with('_fn_ptr_')
-		c_result_prefix:                raw.starts_with('__v_result')
-		c_option_prefix:                raw.starts_with('__v_option_')
+		c_result_prefix:                raw.starts_with('__v_result') || raw.starts_with('__Vr_')
+		c_option_prefix:                raw.starts_with('__Vo_')
 		c_multi_return_prefix:          raw.starts_with('multi_return_')
 		c_lower_map_prefix:             raw.starts_with('map_') && !raw.starts_with('map__')
 		open_generic_receiver_marker:   open_generic_receiver_marker

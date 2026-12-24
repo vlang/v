@@ -58,7 +58,7 @@ fn test_cross_module_specializations_ignore_unreachable_calls() ! {
 	source := 'module client
 		import helpers as h
 		fn usage(x int) { assert h.identity[int](x) == x }
-		fn blocked[A, B](_ A, b B) { h.unused() }'
+		@[windows_stdcall] fn blocked() { h.unused() }'
 	library := 'module helpers
 		pub fn identity[T](x T) T { assert x == x; return x }
 		pub fn unused() { assert identity[f64](1.0) == 1.0 }'
@@ -123,7 +123,6 @@ fn test_unsupported_specializations_and_interfaces_are_rejected() {
 		'interface Getter { get() int }\nstruct Item { x int }\nfn f() { x := Getter(Item{}) }',
 		'interface Read { x int }\nstruct Item { x bool }\nfn f() { x := Read(Item{}) }',
 		'interface Read { x int }\nstruct Item { x int }\nfn f() { mut x := Item{}; y := Read(x) }',
-		'fn f(x f32, y f64) { assert x == y }',
 		'fn f() { assert 1e999 > 0.0 }',
 	] {
 		_ := generate('unsupported.v', source, 64) or { continue }

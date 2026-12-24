@@ -1,5 +1,7 @@
 module grpc
 
+import encoding.base64
+import encoding.protobuf
 import net.http
 
 // Native gRPC server over V's HTTP/2 stack. Where ConnectServer speaks the
@@ -15,6 +17,10 @@ import net.http
 // API.
 
 const grpc_content_type = 'application/grpc+proto'
+
+const status_details_key = 'grpc-status-details-bin'
+
+const any_type_prefix = 'type.googleapis.com/'
 
 // GrpcService is the native-gRPC dispatch a generated `<Name>Service` satisfies
 // (alongside Service, the Connect one): a list of request message payloads in,
@@ -153,9 +159,31 @@ fn grpc_error(status Status, ctx ServerContext) http.Response {
 	if status.message != '' {
 		trailers.add_custom('grpc-message', percent_encode(status.message)) or {}
 	}
+	if status.details.len > 0 && !status.is_ok() && status_details_key !in ctx.resp_trailers {
+		trailers.add_custom(status_details_key, encode_status_details(status)) or {}
+	}
 	apply_trailing(mut trailers, ctx)
 	resp.trailers = trailers
 	return resp
+}
+
+// encode_status_details renders status as a grpc-status-details-bin value: a
+// serialized google.rpc.Status in base64, unpadded as the spec recommends.
+fn encode_status_details(status Status) string {
+	mut p := protobuf.new_packer()
+	p.write_int32(1, i32(status.code))
+	if status.message != '' {
+		p.write_bytes(2, status.message.bytes())
+	}
+	for d in status.details {
+		mut any := protobuf.new_packer()
+		any.write_bytes(1, (any_type_prefix + d.type_name).bytes())
+		if d.value.len > 0 {
+			any.write_bytes(2, d.value)
+		}
+		p.write_message(3, any.bytes())
+	}
+	return base64.encode(p.bytes()).trim_right('=')
 }
 
 // apply_leading writes leading response metadata as ordinary headers; repeated

@@ -109,6 +109,51 @@ fn test_extracts_tar_gz() {
 	assert os.read_file(os.join_path(out, 'gz.txt'))! == 'ok'
 }
 
+fn test_read_and_extract_tar_bytes_without_a_file() {
+	dir := os.join_path(os.vtmp_dir(), 'tar_bytes_${os.getpid()}')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	archive := ex_archive([ex_header('dir/', `5`, 0), ex_header('dir/a.txt', `0`, 5), ex_data('hello')])
+	mut reader := &TestReader{}
+	read_tar_bytes(archive, reader)!
+	assert reader.texts['dir/a.txt'] == 'hello'
+	out := os.join_path(dir, 'out')
+	files := extract_tar_bytes(archive, out, ExtractOptions{})!
+	assert files.len == 1
+	assert os.read_file(os.join_path(out, 'dir/a.txt'))! == 'hello'
+}
+
+fn test_read_and_extract_tar_gz_bytes_without_a_file() {
+	dir := os.join_path(os.vtmp_dir(), 'tar_gz_bytes_${os.getpid()}')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	archive := ex_archive([ex_header('gz.txt', `0`, 2), ex_data('ok')])
+	gz := gzip.compress(archive)!
+	mut reader := &TestReader{}
+	read_tar_gz_bytes(gz, reader)!
+	assert reader.texts['gz.txt'] == 'ok'
+	out := os.join_path(dir, 'out')
+	files := extract_tar_gz_bytes(gz, out, ExtractOptions{})!
+	assert files.len == 1
+	assert os.read_file(os.join_path(out, 'gz.txt'))! == 'ok'
+}
+
+fn test_tar_bytes_rejects_invalid_data() {
+	mut rejected := 0
+	read_tar_bytes([u8(1), 2, 3], &TestReader{}) or { rejected += 1 }
+	read_tar_gz_bytes([u8(1), 2, 3], &TestReader{}) or { rejected += 1 }
+	archive := ex_archive([ex_header('a.txt', `0`, 5), ex_data('hello')])
+	truncated := archive[..600].clone()
+	read_tar_bytes(truncated, &TestReader{}) or { rejected += 1 }
+	assert rejected == 3
+	// Empty plain bytes are an end of file, not an error, matching the file API.
+	mut empty_reader := &TestReader{}
+	read_tar_bytes([]u8{}, empty_reader)!
+	assert empty_reader.files.len == 0
+}
+
 fn test_rejects_path_traversal() {
 	dir := os.join_path(os.vtmp_dir(), 'tar_extract_traversal_${os.getpid()}')
 	defer {

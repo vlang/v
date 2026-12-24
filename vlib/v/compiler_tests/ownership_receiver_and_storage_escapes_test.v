@@ -1,3 +1,4 @@
+import arrays.parallel
 import json2
 import os
 
@@ -28,6 +29,23 @@ fn mut_receiver_escape_function(name string, expression string) string {
 ${binding}\treturn ${expression}
 }
 '
+}
+
+const receiver_modes = ['-no-parallel', '']
+
+fn run_receiver_modes(source string) []os.Result {
+	return parallel.amap(receiver_modes, fn [source] (mode string) os.Result {
+		output := os.join_path(os.dir(source), 'program${mode}')
+		return os.exec([...mut_receiver_escape_args, '-cc', 'clang',
+			...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source])
+	}, workers: 2)
+}
+
+fn check_receiver_modes(source string, flags ...string) []os.Result {
+	return parallel.amap(receiver_modes, fn [source, flags] (mode string) os.Result {
+		return os.exec([...mut_receiver_escape_args, ...(os.split_args(mode) or { panic(err) }),
+			...flags, '-check', source])
+	}, workers: 2)
 }
 
 fn test_ownership_mut_receiver_returns_keep_local_storage_checks() {
@@ -156,8 +174,8 @@ fn main() {
 	assert deep_heap_reference().value == 42
 }
 ' + mut_receiver_deep_alias_functions('Builder', 'deep_heap_reference', true))!
-	for mode in [['-no-parallel'], []string{}] {
-		result := os.exec([...mut_receiver_escape_args, '-cc', 'clang', ...mode, 'run', source])
+	for i, result in run_receiver_modes(source) {
+		mode := receiver_modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 	}
 }
@@ -292,9 +310,8 @@ fn test_ownership_wrapped_receiver_references_cannot_escape_local_storage() {
 		fixture, call := wrapped_receiver_escape_fixture(case, 'escaped')
 		os.write_file(source, wrapped_receiver_escape_declarations + fixture +
 			'fn main() { mut drops := 0; ${call} }\n')!
-		for mode in ['-no-parallel', ''] {
-			// Rejected fixtures are checked only: their returned pointers would be dangling.
-			out := os.execute('${os.quoted_path(@VEXE)} -nocache -ownership -d ownership ${mode} -check ${os.quoted_path(source)}')
+		// Never run rejected fixtures, since their pointers would dangle.
+		for out in check_receiver_modes(source) {
 			assert out.exit_code != 0, '${case.typ}: ${case.expression}: ${out.output}'
 			assert out.output.contains('cannot return a reference to local storage'), '${case.typ}: ${case.expression}: ${out.output}'
 		}
@@ -310,10 +327,9 @@ fn check_wrapped_receiver_escape_batch(root string, cases []WrappedReceiverRetur
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n' +
 		wrapped_receiver_escape_declarations + '\nfn main() {\n${calls.join('\n')}\n}\n')!
-	for mode in [['-no-parallel'], []string{}] {
-		// JSON diagnostics include every error, even above the text diagnostic limit.
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', ...mode, '-json-errors',
-			'-check', root])
+	// JSON diagnostics include every error, even above the text diagnostic limit.
+	for index, out in check_receiver_modes(root, '-json-errors') {
+		mode := receiver_modes[index]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		mut rejected := map[string]bool{}
 		for line in out.output.split_into_lines() {
@@ -422,8 +438,8 @@ fn main() {
 	assert local_text().text == "keep me"
 }
 ')!
-	for mode in ['-no-parallel', ''] {
-		out := os.execute('${os.quoted_path(@VEXE)} -nocache -ownership -d ownership -cc clang ${mode} run ${os.quoted_path(source)}')
+	for i, out in run_receiver_modes(source) {
+		mode := receiver_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }
@@ -548,6 +564,21 @@ pub fn check() {
 }
 
 fn run_owned_storage_checks(root string, fixtures map[string]string) ! {
+	for mode in receiver_modes {
+		dir := os.join_path(root, 'fixture${mode}')
+		os.mkdir(dir)!
+		write_owned_storage_fixture(dir, fixtures, mode == '')!
+	}
+	results := parallel.amap(receiver_modes, fn [root] (mode string) os.Result {
+		return os.exec([...mut_receiver_escape_args, '-no-retry-compilation',
+			...(os.split_args(mode) or { panic(err) }), 'run', os.join_path(root, 'fixture${mode}')])
+	}, workers: 2)
+	for i, result in results {
+		assert result.exit_code == 0, '${receiver_modes[i]}: ${result.output}'
+	}
+}
+
+fn write_owned_storage_fixture(root string, fixtures map[string]string, recursive bool) ! {
 	mut imports := []string{cap: fixtures.len}
 	mut calls := []string{cap: fixtures.len}
 	for name, fixture in fixtures {
@@ -561,12 +592,8 @@ fn run_owned_storage_checks(root string, fixtures map[string]string) ! {
 	source := 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n\n' +
 		chained_receiver
 	main := os.join_path(root, 'main.v')
-	for mode in ['-no-parallel', ''] {
-		// The recursive setter cycle exercises the default checker.
-		os.write_file(main, if mode == '' { source + recursive_setters } else { source })!
-		result := run_owned_storage_summary(root, mode, 'run')
-		assert result.exit_code == 0, '${mode}: ${result.output}'
-	}
+	// The recursive setter cycle exercises the default checker.
+	os.write_file(main, if recursive { source + recursive_setters } else { source })!
 }
 
 fn test_ownership_storage_rejects_escaping_local_references() {
@@ -858,8 +885,8 @@ fn check_owned_storage_rejections(root string, cases []OwnedStorageRejection) ! 
 		source := os.join_path(root, 'main.v')
 		for case in cases {
 			os.write_file(source, case.fixture)!
-			for mode in ['-no-parallel', ''] {
-				result := run_owned_storage_summary(source, mode, '-check')
+			for index, result in check_receiver_modes(source, '-no-retry-compilation') {
+				mode := receiver_modes[index]
 				assert result.exit_code != 0, '${mode}: ${case.fixture}\n${result.output}'
 				assert case.expected.any(result.output.contains(it)), '${mode}: ${case.fixture}\n${result.output}'
 			}
@@ -877,8 +904,8 @@ fn check_owned_storage_rejections(root string, cases []OwnedStorageRejection) ! 
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(batch, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	for mode in ['-no-parallel', ''] {
-		result := run_owned_storage_summary(batch, mode, '-check', '-json-errors')
+	for index, result in check_receiver_modes(batch, '-no-retry-compilation', '-json-errors') {
+		mode := receiver_modes[index]
 		assert result.exit_code != 0, '${mode}: ${result.output}'
 		mut errors := map[string]string{}
 		for line in result.output.split_into_lines() {
@@ -896,11 +923,4 @@ fn check_owned_storage_rejections(root string, cases []OwnedStorageRejection) ! 
 			assert case.expected.any(messages.contains(it)), '${mode}: ${case.fixture}\n${result.output}'
 		}
 	}
-}
-
-fn run_owned_storage_summary(source string, mode string, command string, flags ...string) os.Result {
-	mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-ownership', '-d', 'ownership']
-	if mode != '' { args << mode }
-	args << [...flags, command, source]
-	return os.exec(args)
 }

@@ -146,6 +146,45 @@ fn sniff(mut r PeekReader) !Format {
 	return error(err_format)
 }
 
+// SliceReader reads an in-memory byte slice as an io.Reader for decode_bytes.
+struct SliceReader {
+	data []u8
+mut:
+	pos int
+}
+
+// read implements io.Reader for SliceReader.
+fn (mut r SliceReader) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
+// decode_bytes decodes an image from an encoded byte slice in a registered
+// format. It is the in-memory counterpart of decode, for data that is already
+// held in memory; the format packages must be imported to register a format,
+// as with decode.
+pub fn decode_bytes(data []u8) !(Image, string) {
+	return decode(SliceReader{
+		data: data
+	})
+}
+
+// decode_config_bytes decodes the color model and dimensions of an encoded
+// byte slice in a registered format. It is the in-memory counterpart of
+// decode_config.
+pub fn decode_config_bytes(data []u8) !(Config, string) {
+	return decode_config(SliceReader{
+		data: data
+	})
+}
+
 // decode decodes an image from a registered format.
 pub fn decode(reader io.Reader) !(Image, string) {
 	mut r := as_reader(reader)

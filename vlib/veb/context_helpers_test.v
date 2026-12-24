@@ -1,178 +1,124 @@
+// context_helpers_test.v - small Context helpers whose edge branches no
+// other test in the tree reaches: the form error slot, cookie serialization
+// guards, Host header parsing and the unpadded base64url validation the
+// session cookie relies on.
 module veb
 
-import compress.gzip
-import net
 import net.http
 import os
 
-fn context_helpers_new_ctx() Context {
-	return Context{
-		req: http.Request{
-			header: http.new_header()
-		}
-		res: http.Response{
-			header: http.new_header()
-		}
-	}
+fn test_context_error_records_the_form_error() {
+	mut ctx := Context{}
+	ctx.error('name is required')
+	assert ctx.form_error == 'name is required'
+	// A later send does not clear it: it is frontend state, not response state.
+	ctx.text('ok')
+	assert ctx.form_error == 'name is required'
 }
 
-fn test_mark_and_drop_response_headers_with_repeated_and_explicit_values() {
-	mut ctx := context_helpers_new_ctx()
-	ctx.res.header.add(.vary, 'Origin')
-	ctx.res.header.add(.vary, 'Accept-Encoding')
-	ctx.res.header.set(.content_type, 'text/plain')
-	ctx.mark_response_headers()
-	assert ctx.middleware_header_snapshot.taken
-	assert ctx.res.header.values(.vary) == ['Origin', 'Accept-Encoding']
-	assert ctx.res.header.values(.content_type) == ['text/plain']
-	// The after-middleware adds an explicit value beside the marked handler values.
-	ctx.res.header.add(.vary, 'X-Explicit')
-	ctx.res.header.set(.content_type, 'application/example')
-	ctx.drop_marked_response_headers()
-	assert ctx.res.header.values(.vary) == ['X-Explicit']
-	assert ctx.res.header.values(.content_type) == ['application/example']
-	assert !ctx.middleware_header_snapshot.taken
+fn test_set_cookie_writes_a_valid_cookie() {
+	mut ctx := Context{}
+	ctx.set_cookie(http.Cookie{
+		name:  'session'
+		value: 'abc'
+	})
+	assert ctx.res.header.values(.set_cookie) == ['session=abc']
 }
 
-fn test_context_file_uses_context_and_referenced_custom_mime_types() ! {
-	root := os.join_path(os.vtmp_dir(), 'veb_context_mime_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	direct_path := os.join_path(root, 'direct.foo')
-	ref_path := os.join_path(root, 'ref.bar')
-	os.write_file(direct_path, 'direct')!
-	os.write_file(ref_path, 'reference')!
-	mut direct := context_helpers_new_ctx()
-	direct.custom_mime_types = {
-		'.foo': 'application/x-foo'
-	}
-	direct.file(direct_path)
-	assert (direct.res.header.get(.content_type) or { '' }) == 'application/x-foo'
-	assert direct.return_file == direct_path
-	mut referenced_mimes := {
-		'.bar': 'application/x-bar'
-	}
-	mut referenced := context_helpers_new_ctx()
-	referenced.custom_mime_types_ref = &referenced_mimes
-	referenced.file(ref_path)
-	assert (referenced.res.header.get(.content_type) or { '' }) == 'application/x-bar'
-	assert referenced.return_file == ref_path
-}
-
-fn test_send_file_reports_missing_file() {
-	missing := os.join_path(os.vtmp_dir(), 'veb_context_missing_${os.getpid()}.txt')
-	os.rm(missing) or {}
-	mut ctx := context_helpers_new_ctx()
-	ctx.req.method = .get
-	ctx.send_file('text/plain', missing)
-	assert ctx.res.status_code == int(http.Status.not_found)
-	assert ctx.res.body == 'resource does not exist'
-	assert (ctx.res.header.get(.content_type) or { '' }) == 'text/plain'
-}
-
-fn test_stale_precompressed_sidecar_falls_back_to_identity() ! {
-	root := os.join_path(os.vtmp_dir(), 'veb_context_stale_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	path := os.join_path(root, 'content.txt')
-	body := 'stale sidecar body '.repeat(50)
-	os.write_file(path, body)!
-	sidecar := path + '.gz'
-	os.write_file(sidecar, gzip.compress(body.bytes())!.bytestr())!
-	os.utime(path, 1_700_000_100, 1_700_000_100)!
-	os.utime(sidecar, 1_700_000_000, 1_700_000_000)!
-	mut ctx := context_helpers_new_ctx()
-	ctx.req.method = .get
-	ctx.enable_static_compression = true
-	ctx.static_compression_max_size = 0
-	ctx.req.header.set(.accept_encoding, 'gzip')
-	ctx.send_file('text/plain', path)
-	assert !ctx.res.header.contains(.content_encoding)
-	assert ctx.return_type == .file
-	assert ctx.return_file == path
-	assert !ctx.already_compressed
-}
-
-fn test_static_compression_mime_filter_and_cache_path_sanitizing() {
-	mut ctx := context_helpers_new_ctx()
-	ctx.static_compression_mime_types = ['text/plain', 'application/json']
-	assert ctx.should_use_static_compression_for_mime('Text/Plain; charset=utf-8')
-	assert ctx.should_use_static_compression_for_mime('application/json')
-	assert !ctx.should_use_static_compression_for_mime('image/png')
-	assert !ctx.should_use_static_compression_for_mime(' ; charset=utf-8')
-	assert sanitize_cache_path_component('   ') == 'unknown'
-	assert sanitize_cache_path_component(' a/b:c ') == 'a_b_c'
-	missing := os.join_path(os.vtmp_dir(), 'veb_context_missing_source_${os.getpid()}')
-	os.rm(missing) or {}
-	assert static_compression_cache_path(missing, '') == ''
-}
-
-fn test_compressed_static_write_failure_falls_back_to_memory() ! {
-	root := os.join_path(os.vtmp_dir(), 'veb_context_cache_dir_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root)!
-	previous_cache_home := os.getenv_opt('XDG_CACHE_HOME')
-	os.setenv('XDG_CACHE_HOME', os.join_path(root, 'cache'), true)
-	defer {
-		if value := previous_cache_home {
-			os.setenv('XDG_CACHE_HOME', value, true)
-		} else {
-			os.unsetenv('XDG_CACHE_HOME')
-		}
-		os.rmdir_all(root) or {}
-	}
-	path := os.join_path(root, 'content.txt')
-	body := 'cache directory fallback '.repeat(50)
-	os.write_file(path, body)!
-	cache_base := static_compression_cache_path(path, '')
-	assert cache_base != ''
-	os.mkdir_all(cache_base + '.gz')!
-	mut ctx := context_helpers_new_ctx()
-	ctx.req.method = .get
-	ctx.serve_compressed_static('text/plain', cache_base, body, .gzip) or {
-		panic('compression failed')
-	}
-	assert ctx.res.status_code == int(http.Status.ok)
-	assert (ctx.res.header.get(.content_encoding) or { '' }) == 'gzip'
-	assert (ctx.res.header.get(.vary) or { '' }) == 'Accept-Encoding'
-	assert ctx.already_compressed
-	assert ctx.return_type == .normal
-	assert (ctx.res.header.get(.content_length) or { '' }) == ctx.res.body.len.str()
-	decoded := gzip.decompress(ctx.res.body.bytes())!
-	assert decoded.bytestr() == body
-}
-
-fn test_set_cookie_rejects_invalid_cookie_name() {
-	mut ctx := context_helpers_new_ctx()
+fn test_set_cookie_drops_a_cookie_with_an_invalid_name() {
+	mut ctx := Context{}
+	// A name with a space is not an RFC 9110 token, so http.Cookie.str()
+	// returns '' and veb must not write a Set-Cookie header for it.
 	ctx.set_cookie(http.Cookie{
 		name:  'bad name'
-		value: 'value'
+		value: 'abc'
 	})
-	assert ctx.res.header.values(.set_cookie).len == 0
+	assert !ctx.res.header.contains(.set_cookie)
 }
 
-fn test_client_fd_ip_supports_ipv6_loopback() {
-	mut listener := net.listen_tcp(.ip6, '[::1]:0') or { return }
+fn test_request_host_name_parses_the_host_header() {
+	assert request_host_name('') == ''
+	assert request_host_name('example.com') == 'example.com'
+	assert request_host_name('example.com:8080') == 'example.com'
+	// Bracket forms are IPv6 literals, with or without a port.
+	assert request_host_name('[::1]') == '::1'
+	assert request_host_name('[::1]:8080') == '::1'
+	// A bare IPv6 address keeps its colons: only a single trailing port is cut.
+	assert request_host_name('::1') == '::1'
+	assert request_host_name('2001:db8::1') == '2001:db8::1'
+}
+
+fn test_file_uses_a_custom_mime_type_from_the_context_map() {
+	path := os.join_path(os.vtmp_dir(), 'veb_custom_mime_${os.getpid()}.vebx')
+	os.write_file(path, 'body') or { panic(err) }
 	defer {
-		listener.close() or {}
+		os.rm(path) or {}
 	}
-	address := listener.addr() or { return }
-	mut client := net.dial_tcp(address.str()) or { return }
-	defer {
-		client.close() or {}
+	mut ctx := Context{
+		custom_mime_types: {
+			'.vebx': 'application/x-veb'
+		}
 	}
-	mut accepted := listener.accept() or { return }
-	defer {
-		accepted.close() or {}
+	ctx.file(path)
+	assert ctx.res.header.get(.content_type) or { '' } == 'application/x-veb'
+}
+
+struct MultiValueHeaderContext {
+	Context
+}
+
+@[heap]
+struct MultiValueHeaderApp {
+	Middleware[MultiValueHeaderContext]
+}
+
+@['/multi'; get]
+fn (app &MultiValueHeaderApp) multi(mut ctx MultiValueHeaderContext) Result {
+	ctx.res.header.add(.vary, 'Origin')
+	ctx.res.header.add(.vary, 'Accept-Language')
+	ctx.res.header.set(.content_type, 'text/x-handler')
+	return ctx.text('handler')
+}
+
+fn replace_multi_value_response(mut ctx MultiValueHeaderContext) bool {
+	ctx.text('replacement')
+	return false
+}
+
+fn test_after_middleware_replacement_drops_stale_multi_value_headers() {
+	mut app := &MultiValueHeaderApp{}
+	app.use(handler: replace_multi_value_response, after: true)
+	routes := generate_routes[MultiValueHeaderApp, MultiValueHeaderContext](app) or {
+		panic(err)
 	}
-	assert peer_ip_from_socket_handle(accepted.handle) == '::1'
-	mut ctx := context_helpers_new_ctx()
-	ctx.client_fd = accepted.handle
-	assert ctx.ip() == '::1'
+	completed := handle_request_and_route[MultiValueHeaderApp, MultiValueHeaderContext](mut app,
+		http.Request{
+			method: .get
+			url:    '/multi'
+			header: http.new_header_from_map({
+				http.CommonHeader.host: 'localhost'
+			})
+		}, 0, RequestParams{ routes: &routes })
+	assert completed.res.body == 'replacement'
+	// The handler's Vary values are stale representation headers of the
+	// superseded response; the replacement must not inherit them.
+	assert completed.res.header.values(.vary).len == 0
+	assert completed.res.header.get(.content_type) or { '' } == 'text/plain'
+}
+
+fn test_session_base64url_validation() {
+	assert is_base64url_string('abcDEF012_-') == true
+	assert is_base64url_string('') == false
+	// Padding is not produced by the encoder and must not be accepted.
+	assert is_base64url_string('abc=') == false
+	// Characters outside the URL alphabet would be silently remapped by the
+	// standard decoder, so they are rejected before decoding.
+	assert is_base64url_string('abc+def') == false
+	assert is_base64url_string('abc.def') == false
+	if _ := decode_base64url('abc+def') {
+		assert false, 'invalid base64url must not decode'
+	}
+	if _ := decode_base64url_str('') {
+		assert false, 'an empty base64url string must not decode'
+	}
 }

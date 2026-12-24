@@ -65,3 +65,13 @@ fn test_value_and_pointer_operand_order_in_expressions() {
 	assert found == 2
 	assert l.calls == ['L', 'L']
 }
+
+fn test_nil_pointer_and_struct_value_equality() {
+	absent := unsafe { &EqOrderNode(nil) }
+	mut l := EqOrderLog{}
+	assert !(absent == l.val('a', 1))
+	assert !(l.val('b', 1) == absent)
+	assert absent != l.val('c', 1)
+	assert l.val('d', 1) != absent
+	assert l.calls == ['a', 'b', 'c', 'd']
+}
