@@ -435,10 +435,11 @@ mut:
 // same-named locals of sibling blocks stay apart; other bindings are keyed by name.
 struct OwnershipEscapeScan {
 mut:
-	escapes  map[string][]string
-	decl_ids map[string][]int
-	visible  map[string]int
-	undo     []OwnershipEscapeScanUndo
+	escapes        map[string][]string
+	borrowed_roots map[string][]string
+	decl_ids       map[string][]int
+	visible        map[string]int
+	undo           []OwnershipEscapeScanUndo
 }
 
 struct OwnershipEscapeScanUndo {
@@ -2273,9 +2274,6 @@ fn (tc &TypeChecker) ownership_moved_drop_paths(root string, moved_vars map[stri
 // strict-ownership drop leaves every such projection to whoever received it. This can
 // leak a field the body only cloned, but never releases storage that left the local.
 fn (mut tc TypeChecker) ownership_target_escaped_paths(target OwnershipDropTarget, name string, decl_pos flat.NodeId) []string {
-	if !target.local_aggregate {
-		return []string{}
-	}
 	fn_id := tc.cur_fn_node_id
 	if !tc.valid_node_id(flat.NodeId(fn_id)) {
 		// Without a body to inspect, keep the local alive rather than guess.
@@ -2289,8 +2287,20 @@ fn (mut tc TypeChecker) ownership_target_escaped_paths(target OwnershipDropTarge
 		st.projection_escapes = scan
 	}
 	scan := &st.projection_escapes
-	mut paths := (scan.escapes[name] or { []string{} }).clone()
+	// Borrowed C strings must never be released, in either ownership mode.
+	mut paths := (scan.borrowed_roots[name] or { []string{} }).clone()
 	decl_ids := scan.decl_ids[name] or { []int{} }
+	if int(decl_pos) in decl_ids {
+		paths << scan.borrowed_roots['${int(decl_pos)}\x01${name}'] or { []string{} }
+	} else {
+		for decl_id in decl_ids {
+			paths << scan.borrowed_roots['${decl_id}\x01${name}'] or { []string{} }
+		}
+	}
+	if !target.local_aggregate {
+		return paths
+	}
+	paths << (scan.escapes[name] or { []string{} })
 	if int(decl_pos) in decl_ids {
 		paths << scan.escapes['${int(decl_pos)}\x01${name}'] or { []string{} }
 	} else {
@@ -2373,6 +2383,26 @@ fn (tc &TypeChecker) ownership_scan_projection_escapes(id flat.NodeId, value boo
 					tc.ownership_scan_projection_escapes(lhs_id, false, mut out)
 				}
 			}
+			// A literal that stores a borrowed C string keeps a non-owning value
+			// in an aggregate whose destructor would otherwise free C memory.
+			if lhs_ids.len == 1 && node.children_count == lhs_ids.len + 1
+				&& tc.valid_node_id(lhs_ids[0]) && tc.a.nodes[int(lhs_ids[0])].kind == .ident {
+				lhs_name := tc.a.nodes[int(lhs_ids[0])].value
+				rhs_id := tc.a.child(&node, lhs_ids.len)
+				rhs_node := tc.a.node(rhs_id)
+				if rhs_node.kind == .struct_init {
+					for i in 0 .. rhs_node.children_count {
+						field := tc.a.child_node(rhs_node, i)
+						if field.kind == .field_init && field.value.len > 0 && field.children_count > 0
+							&& tc.ownership_subtree_has_borrowed_c_string(tc.a.child(field, 0), 0) {
+							ownership_add_borrowed_root_escape(mut out, lhs_name, '.${field.value}')
+						}
+					}
+				} else if rhs_node.kind in [.array_literal, .map_init]
+					&& tc.ownership_subtree_has_borrowed_c_string(rhs_id, 0) {
+					ownership_add_borrowed_root_escape(mut out, lhs_name, '[*]')
+				}
+			}
 		}
 		.block, .if_expr, .for_stmt, .for_in_stmt, .match_branch, .fn_literal, .lambda_expr,
 		.or_expr, .select_branch, .comptime_if, .comptime_for, .lock_expr, .defer_stmt {
@@ -2426,6 +2456,13 @@ fn (tc &TypeChecker) ownership_scan_projection_escapes(id flat.NodeId, value boo
 			}
 		}
 		.infix {
+			if node.op == .left_shift && node.children_count == 2
+				&& tc.ownership_subtree_has_borrowed_c_string(tc.a.child(&node, 1), 0) {
+				root, _ := tc.ownership_projection_root_path(tc.a.child(&node, 0))
+				if root.len > 0 {
+					ownership_add_borrowed_root_escape(mut out, root, '[*]')
+				}
+			}
 			for i in 0 .. node.children_count {
 				// `array << value` stores the right operand; other operators read in place.
 				operand_value := node.op == .left_shift && i == 1
@@ -2459,6 +2496,13 @@ fn (tc &TypeChecker) ownership_scan_projection_escapes(id flat.NodeId, value boo
 			}
 		}
 		.assign, .selector_assign, .index_assign, .match_stmt {
+			if node.kind != .match_stmt && node.children_count == 2
+				&& tc.ownership_subtree_has_borrowed_c_string(tc.a.child(&node, 1), 0) {
+				root, path := tc.ownership_projection_root_path(tc.a.child(&node, 0))
+				if root.len > 0 && path.len > 0 {
+					ownership_add_borrowed_root_escape(mut out, root, path)
+				}
+			}
 			// The assignment target and the match subject are read in place.
 			for i in 0 .. node.children_count {
 				tc.ownership_scan_projection_escapes(tc.a.child(&node, i), i > 0, mut out)
@@ -2495,12 +2539,68 @@ fn (tc &TypeChecker) ownership_scan_projection_chain_indexes(id flat.NodeId, mut
 	}
 }
 
+// ownership_expr_is_borrowed_c_string_call reports whether `id` is a `vstring` or
+// `vstring_with_len` call over C memory, whose result stays borrowed: V did not
+// allocate the bytes, so an owner must not free them.
+fn (tc &TypeChecker) ownership_expr_is_borrowed_c_string_call(id flat.NodeId) bool {
+	clean := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean) || tc.a.node(clean).kind != .call {
+		return false
+	}
+	name := tc.ownership_call_name(clean)
+	if name.all_after_last('.') !in ['vstring', 'vstring_with_len'] {
+		return false
+	}
+	call := tc.a.node(clean)
+	if call.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(call, 0)
+	if callee.kind != .selector || callee.children_count == 0 {
+		return false
+	}
+	if unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0))) == tc.resolve_type(tc.a.child(callee, 0)) {
+		return false
+	}
+	return !tc.ownership_fn_returns_fresh_string(name)
+}
+
+fn (tc &TypeChecker) ownership_subtree_has_borrowed_c_string(id flat.NodeId, depth int) bool {
+	if !tc.valid_node_id(id) || depth > 32 {
+		return false
+	}
+	if tc.ownership_expr_is_borrowed_c_string_call(id) {
+		return true
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_subtree_has_borrowed_c_string(tc.a.child(&node, i), depth + 1) {
+			return true
+		}
+	}
+	return false
+}
+
 fn ownership_add_projection_escape(mut out OwnershipEscapeScan, root string, path string) {
 	key := if decl_id := out.visible[root] { '${decl_id}\x01${root}' } else { root }
 	mut paths := out.escapes[key] or { []string{} }
 	if path !in paths {
 		paths << path
 		out.escapes[key] = paths
+	}
+}
+
+// ownership_add_borrowed_root_escape records a projection that holds a borrowed
+// value (such as a C string wrapped by vstring) that its owner must not free.
+fn ownership_add_borrowed_root_escape(mut out OwnershipEscapeScan, root string, path string) {
+	key := if decl_id := out.visible[root] { '${decl_id}\x01${root}' } else { root }
+	mut paths := out.borrowed_roots[key] or { []string{} }
+	if path !in paths {
+		paths << path
+		out.borrowed_roots[key] = paths
 	}
 }
 
@@ -3800,14 +3900,19 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	global_field := source_name.contains('.') && !source_name.contains('[')
 		&& tc.ident_is_global_binding(source_name.all_before('.'))
 		&& tc.a.node(tc.ownership_unwrap_expr(source_id)).kind == .selector
-	// An optional field reached through a pointer or `mut` parameter belongs to its
-	// caller. Copy the wrapper's payload as for an ordinary borrowed field read, rather
-	// than moving it out and clearing the caller's option. A map lookup guard through a
-	// borrowed alias (`if val := t[k]`) is not an option wrapper; it keeps the move check.
-	if source_name.len > 0 && (global_field || tc.ownership_projection_reads_through_pointer(source_id))
+	retained_guard_source := global_field || (source_name.len > 0 && !source_name.contains('[')
+		&& (tc.ownership_name_outlives_fn(source_name.all_before('.'))
+			|| (!source_name.contains('.') && source_name in st.owned_vars
+				&& tc.ident_is_mutable_lvalue(source_name))))
+	// An optional field reached through a pointer, a `mut` option local, a global or a
+	// static belongs to its retained owner. Copy the wrapper's payload as for an
+	// ordinary borrowed field read, rather than moving it out and clearing the option.
+	// A map lookup guard through a borrowed alias (`if val := t[k]`) is not an option
+	// wrapper; it keeps the move check.
+	if source_name.len > 0 && (retained_guard_source || tc.ownership_projection_reads_through_pointer(source_id))
 		&& tc.ownership_type_requires_destruction(typ)
 		&& !tc.ownership_guard_source_is_map_lookup(source_id) {
-		action := tc.ownership_projection_action(source_id, pos, global_field)
+		action := tc.ownership_projection_action(source_id, pos, retained_guard_source)
 		if action == .clone_value {
 			tc.ownership_mark_owned(name, typ, pos)
 			return
