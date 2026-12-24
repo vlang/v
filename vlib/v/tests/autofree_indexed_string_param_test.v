@@ -8,6 +8,18 @@ fn is_high(s string) bool {
 	return s.len > 0 && s[0] >= 0xCC
 }
 
+fn starts_with_digit(s string) bool {
+	return s.len > 0 && s[0].is_digit()
+}
+
+fn takes_byte(b u8) bool {
+	return b.is_digit()
+}
+
+fn starts_with_digit_arg(s string) bool {
+	return s.len > 0 && takes_byte(s[0])
+}
+
 fn below(s string) bool {
 	for i in 0 .. s.len {
 		if s[i] >= 0xCC {
@@ -53,6 +65,8 @@ fn run(l string) {
 	eprintln('BEGIN index')
 	for _ in 0 .. 2 {
 		assert !is_high(mk(l))
+		assert !starts_with_digit(mk(l))
+		assert !starts_with_digit_arg(mk(l))
 		assert below(mk(l))
 		bs := first_bytes(mk(l), 2)
 		joined := cat(mk(l), mk('cd'))

@@ -2115,11 +2115,13 @@ fn (tc &TypeChecker) ownership_param_projects_element(id flat.NodeId) bool {
 // in a ?&T slot, borrows the array even though the element itself owns nothing.
 fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 	mut seen := map[u32]bool{}
+	mut cur := id
 	mut parent := tc.direct_parent_id(id)
 	for tc.valid_node_id(parent) {
 		node := tc.a.node(parent)
 		match node.kind {
 			.paren, .expr_stmt, .if_expr, .match_stmt, .match_branch, .block {
+				cur = parent
 				parent = tc.direct_parent_id(parent)
 			}
 			.return_stmt {
@@ -2172,8 +2174,52 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 			.array_literal, .map_init, .cast_expr, .prefix {
 				return !tc.ownership_type_reaches_reference(tc.resolve_type(parent), mut seen)
 			}
+			.selector {
+				// `s[0].is_digit()` uses the byte as a method receiver. Keep walking so
+				// the call can decide whether that receiver is passed by value.
+				if node.children_count >= 1 && tc.a.child(node, 0) == cur {
+					cur = parent
+					parent = tc.direct_parent_id(parent)
+				} else {
+					return false
+				}
+			}
+			.call {
+				return tc.ownership_call_projection_is_copy(cur, parent, mut seen)
+			}
 			else { return false }
 		}
+	}
+	return false
+}
+
+// ownership_call_projection_is_copy reports whether `arg` is passed by value to `call`.
+// A `u8` copied from a string cannot keep that string, unless the callee takes a
+// reference such as `&u8`.
+fn (tc &TypeChecker) ownership_call_projection_is_copy(arg flat.NodeId, call_id flat.NodeId, mut seen map[u32]bool) bool {
+	name := tc.resolved_call_name(call_id) or { return false }
+	params := tc.fn_param_types[name] or { return false }
+	call := tc.a.node(call_id)
+	if call.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(call, 0)
+	// The receiver of `s[0].is_digit()` is the selector itself once the walk has
+	// moved up from the index, or the index if the selector was skipped.
+	if callee.kind == .selector && (tc.a.child(call, 0) == arg
+		|| (callee.children_count >= 1 && tc.a.child(callee, 0) == arg)) {
+		return params.len > 0 && !tc.ownership_type_reaches_reference(params[0], mut seen)
+	}
+	offset := if callee.kind == .selector { 1 } else { 0 }
+	for i in 1 .. call.children_count {
+		if tc.a.child(call, i) != arg {
+			continue
+		}
+		pidx := i - 1 + offset
+		if pidx >= params.len {
+			return false
+		}
+		return !tc.ownership_type_reaches_reference(params[pidx], mut seen)
 	}
 	return false
 }
