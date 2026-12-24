@@ -1869,6 +1869,27 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 		field_type := tc.struct_field_type_name(base.source_type_id(), node.value) or { return none }
 		return *tc.parse_type(field_type)
 	}
+	// Inside a `match` or `is` branch, a field of the narrowed sum variant is read
+	// through the sum parameter (`a.text` for `a Any` narrowed to `Name`).
+	if base is SumType {
+		variants := tc.sum_types.type_ids(ownership_generic_base_type_name(base.source_type_id())) or {
+			return none
+		}
+		mut found := Type(void_)
+		for variant in variants {
+			v := unwrap_pointer(tc.parse_type(tc.concrete_sum_variant_name(base.source_type_id(),
+				variant)))
+			if v is Struct {
+				if field_type := tc.struct_field_type_name(v.source_type_id(), node.value) {
+					if found != Type(void_) && found.source_type_id() != field_type {
+						return none
+					}
+					found = *tc.parse_type(field_type)
+				}
+			}
+		}
+		if found != Type(void_) { return found }
+	}
 	if node.value == 'len' && (base is String || base is Array || base is Map) {
 		return Type(int_)
 	}
@@ -1989,6 +2010,36 @@ fn (tc &TypeChecker) ownership_param_fresh_array_method(node flat.Node, callee f
 		&& tc.ownership_param_does_not_escape(mapped, parameter, param_type, next)
 }
 
+// ownership_param_literal_only_reads reports whether `id` is a struct or sum literal
+// whose mentions of `parameter` are only safe projections (strings or values that own
+// nothing) copied into fields. The literal itself retains none of the parameter's
+// storage; only the callee receiving it could.
+fn (tc &TypeChecker) ownership_param_literal_only_reads(id flat.NodeId, parameter string, param_type Type, depth int) bool {
+	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
+	if depth > 16 || !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	match node.kind {
+		.struct_init, .cast_expr, .paren, .expr_stmt, .field_init {
+			for i in 0 .. node.children_count {
+				if !tc.ownership_param_literal_only_reads(tc.a.child(node, i), parameter, param_type,
+					depth + 1) {
+					return false
+				}
+			}
+			return true
+		}
+		.ident, .selector, .index {
+			if typ := tc.ownership_param_projection_type(id, parameter, param_type) {
+				return typ is String || tc.ownership_param_value_has_nothing_to_free(typ)
+			}
+			return false
+		}
+		else {
+			return tc.ownership_param_does_not_escape(id, parameter, param_type, depth + 1)
+		}
+	}
+}
+
 // ownership_param_for_in_reads_elements returns where the body of the loop
 // `for k, v in parameter` starts, when the loop only reads the elements of the
 // array or map parameter: each loop variable is a string or a value that owns
@@ -2012,13 +2063,18 @@ fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, param
 	} else {
 		return none
 	}
+	// `for name in values` binds the element at child 0 and leaves child 1 empty;
+	// `for i, name in values` puts the index/key at child 0 and the element at 1.
+	if tc.a.child_node(node, 1).kind == .empty {
+		var_types[0] = var_types[1]
+	}
 	for i in 0 .. 2 {
 		var := tc.a.child_node(node, i)
+		if var.kind == .empty || (var.kind == .ident && var.value in ['', '_']) {
+			continue
+		}
 		if var.kind != .ident {
 			return none
-		}
-		if var.value in ['', '_'] {
-			continue
 		}
 		if var.value == parameter {
 			return none
@@ -2028,13 +2084,34 @@ fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, param
 			return none
 		}
 		for j in 3 .. node.children_count {
-			if !tc.ownership_param_does_not_escape(tc.a.child(node, j), var.value, var_type,
-				depth) {
+			if !tc.ownership_param_loop_var_does_not_escape(tc.a.child(node, j), var.value,
+				var_type, param_type, depth) {
 				return none
 			}
 		}
 	}
 	return 3
+}
+
+// ownership_param_loop_var_does_not_escape checks a `for in` loop body under -autofree,
+// where appending an owning loop binding (`found << name`) clones the element into the
+// destination array instead of sharing the source container's storage.
+fn (tc &TypeChecker) ownership_param_loop_var_does_not_escape(id flat.NodeId, var string, var_type Type, param_type Type, depth int) bool {
+	if !tc.valid_node_id(id) { return true }
+	node := tc.a.node(id)
+	if tc.autofree_mode && node.kind == .infix && node.op == .left_shift
+		&& node.children_count == 2
+		&& tc.ownership_expr_names_local(tc.a.child(node, 1), var)
+		&& tc.ownership_type_requires_destruction(var_type) {
+		return tc.ownership_param_does_not_escape(tc.a.child(node, 0), var, var_type, depth)
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_param_loop_var_does_not_escape(tc.a.child(node, i), var, var_type,
+			param_type, depth) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_param_projects_element reports whether the projection `id` goes through an
@@ -2145,6 +2222,26 @@ fn (tc &TypeChecker) ownership_interp_str_reads_value(typ Type, depth int) bool 
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, depth int) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
+	// An `if` condition or a `match` subject only reads a projection of the parameter;
+	// its branches are still checked below for escapes.
+	if node.kind in [.if_expr, .match_stmt] && node.children_count > 0 {
+		subject_id := tc.a.child(node, 0)
+		subject := tc.a.node(subject_id)
+		read_id := if subject.kind == .decl_assign && subject.children_count > 1 {
+			tc.a.child(subject, 1)
+		} else {
+			subject_id
+		}
+		if tc.ownership_param_projection_type(read_id, parameter, param_type) != none {
+			for i in 1 .. node.children_count {
+				if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type,
+					depth) {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	if node.kind in [.ident, .selector, .index] {
 		if typ := tc.ownership_param_projection_type(id, parameter, param_type) {
 			if tc.ownership_independent_clone(id, typ) {
@@ -2320,21 +2417,34 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				for i in first .. node.children_count {
 					arg := if i == 0 { tc.a.child(callee, 0) } else { tc.a.child(node, i) }
 					if !tc.ownership_expr_mentions_name(arg, parameter) { continue }
-					arg_type := tc.ownership_param_projection_type(arg, parameter, param_type) or {
-						// A constructor may already have copied this source parameter, or only
-						// the condition of an `if` or `match` argument reads it. The argument
-						// then holds no part of the parameter, so the callee may keep it.
-						if tc.ownership_param_does_not_escape(arg, parameter, param_type, depth + 1) {
-							continue
-						}
-						tc.ownership_param_branch_projection_type(arg, parameter, param_type, depth + 1) or {
+					index := i - 1 + offset
+					if index < 0 || index >= params.len {
+						safe = false
+						break
+					}
+					callee_borrows := tc.ownership_parameter_borrow(name, index, params[index],
+						flat.empty_node, depth + 1)
+					if arg_type := tc.ownership_param_projection_type(arg, parameter, param_type) {
+						if arg_type.source_type_id() != params[index].source_type_id()
+							|| !callee_borrows {
 							safe = false
 							break
 						}
+						continue
 					}
-					index := i - 1 + offset
-					if arg_type.source_type_id() != params[index].source_type_id()
-						|| !tc.ownership_parameter_borrow(name, index, params[index], flat.empty_node, depth + 1) {
+					// A struct or sum literal embedding a projection of the parameter
+					// passes that part to the callee, which only reads it.
+					if tc.autofree_mode && callee_borrows
+						&& tc.ownership_param_literal_only_reads(arg, parameter, param_type, depth + 1) {
+						continue
+					}
+					// A constructor may already have copied this source parameter, or only
+					// the condition of an `if` or `match` argument reads it. The argument
+					// then holds no part of the parameter, so the callee may keep it.
+					if tc.ownership_param_does_not_escape(arg, parameter, param_type, depth + 1) {
+						continue
+					}
+					tc.ownership_param_branch_projection_type(arg, parameter, param_type, depth + 1) or {
 						safe = false
 						break
 					}

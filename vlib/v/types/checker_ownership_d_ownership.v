@@ -5950,12 +5950,46 @@ fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id
 	}
 }
 
+// ownership_string_wraps_fresh_call_buffer reports whether `id` wraps a buffer returned
+// directly by a builtin allocation call, as in `unsafe { tos(malloc_noscan(n), n) }` or
+// `unsafe { tos(memdup(&buf[i], len), len) }` used by integer `.hex()`. No local
+// declaration needs to be tracked: the buffer is fresh at the return itself.
+fn (tc &TypeChecker) ownership_string_wraps_fresh_call_buffer(id flat.NodeId) bool {
+	call_id := tc.ownership_unwrap_unsafe_value(id)
+	if !tc.valid_node_id(call_id) { return false }
+	call := tc.a.node(call_id)
+	if call.kind != .call || call.children_count < 2 { return false }
+	callee := tc.a.child_node(call, 0)
+	if callee.kind != .ident || callee.value !in ['tos', 'tos2', 'tos3', 'tos4', 'tos5']
+		|| !tc.ownership_call_is_builtin(call_id, callee.value) {
+		return false
+	}
+	mut buffer_id := tc.ownership_unwrap_unsafe_value(tc.a.child(call, 1))
+	for tc.valid_node_id(buffer_id) {
+		node := tc.a.node(buffer_id)
+		if node.kind != .cast_expr || node.children_count != 1 { break }
+		buffer_id = tc.ownership_unwrap_unsafe_value(tc.a.child(node, 0))
+	}
+	if !tc.valid_node_id(buffer_id) { return false }
+	alloc := tc.a.node(buffer_id)
+	if alloc.kind != .call || alloc.children_count == 0 { return false }
+	alloc_callee := tc.a.child_node(alloc, 0)
+	return alloc_callee.kind == .ident
+		&& alloc_callee.value in ['malloc', 'malloc_noscan', 'malloc_uninit', 'malloc_string_buffer',
+			'vcalloc', 'vcalloc_noscan', 'memdup', 'memdup_noscan', 'memdup_uncollectable',
+			'memdup_align']
+		&& tc.ownership_call_is_builtin(buffer_id, alloc_callee.value)
+}
+
 // ownership_string_wraps_fresh_local_buffer reports whether `id` makes a string with
 // `vstring`, `vstring_with_len` or `tos`..`tos5` over a local that the function itself
 // fills with a new allocation. These constructors reuse the buffer instead of copying it,
 // so every other use of the local must be one that cannot keep the pointer: see
 // ownership_buffer_uses_are_local.
 fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node, id flat.NodeId) bool {
+	if tc.ownership_string_wraps_fresh_call_buffer(id) {
+		return true
+	}
 	buffer_id := tc.ownership_buffer_string_source(id) or { return false }
 	name := tc.a.node(buffer_id).value
 	mut decls := 0
@@ -6506,6 +6540,11 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 	}
 	if node.kind == .string_interp {
 		return tc.ownership_string_interp_allocates(tc.ownership_unwrap_expr(id))
+	}
+	// A string range `s[a..b]` copies the bytes into a new string, just like `s.substr(a, b)`.
+	if node.kind == .index && node.value == 'range' && node.op != .gated_index
+		&& node.children_count > 0 && tc.resolve_type(id) is String {
+		return true
 	}
 	if node.kind == .assoc && node.children_count > 0 {
 		// `T{...base, f: v}` copies a field or an element of another value with its
@@ -24477,16 +24516,25 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 	if !tc.valid_node_id(clean_id) {
 		return
 	}
+	// `return values[0]!` wraps the element in a Result. The returned payload
+	// still borrows the parameter's element storage, so the clone decision must
+	// be recorded on the inner projection too.
+	mut inner_id := clean_id
+	if tc.a.node(clean_id).kind == .or_expr && tc.a.node(clean_id).value in ['!', '?']
+		&& clean_id >= 0 && tc.a.node(clean_id).children_count > 0 {
+		inner_id = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(clean_id), 0))
+	}
 	mut st := tc.ownership_state()
 	if int(id) in st.borrowed_projection_actions
-		|| int(clean_id) in st.borrowed_projection_actions {
+		|| int(clean_id) in st.borrowed_projection_actions
+		|| int(inner_id) in st.borrowed_projection_actions {
 		return
 	}
 	if tc.ownership_mark_returned_assoc_param_base(clean_id) {
 		return
 	}
 	typ := tc.resolve_type(clean_id)
-	if !tc.ownership_expr_projects_value_param(clean_id) {
+	if !tc.ownership_expr_projects_value_param(inner_id) {
 		if !(tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
 			|| tc.ownership_autofree_returns_string_param_copy_in_body(clean_id, typ)
 			|| tc.ownership_autofree_returns_value_param_copy_in_body(clean_id, typ)
@@ -24503,6 +24551,7 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 	}
 	st.borrowed_projection_actions[int(id)] = .clone_value
 	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	st.borrowed_projection_actions[int(inner_id)] = .clone_value
 }
 
 // A returned struct update of a by-value parameter (`return T{...p}`) keeps the
