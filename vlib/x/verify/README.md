@@ -502,6 +502,12 @@ fn main() {
 replaces only `step`. `BreakReport` records each mutant's `Kill` with its
 `Proof`, lists `survived` names, and offers `assert_all_killed()` for tests.
 
+`verify.breaks_liveness(mutants, property, options)` is the liveness counterpart:
+it runs `liveness` on each mutant and reports which ones are killed by a
+`.violated` fair counterexample (including a terminal state that never satisfies
+`eventually P`). `LiveBreakReport` mirrors `BreakReport` with `LivenessProof`
+values.
+
 ## Writing a model
 
 - `key` must return the same string for behaviorally equivalent states and
