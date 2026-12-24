@@ -1,7 +1,7 @@
 module datatypes
 
 fn slot_map_must_get[T](m &SlotMap[T], key SlotKey) T {
-	return m.get(key) or { panic('expected live slot in test') }
+	return *(m.get(key) or { panic('expected live slot in test') })
 }
 
 fn test_slot_map_initial_state() {

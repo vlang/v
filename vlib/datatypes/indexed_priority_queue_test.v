@@ -32,9 +32,9 @@ fn test_indexed_priority_queue_push_peek_and_pop() ! {
 	assert q.is_empty() == false
 	assert q.contains('a') == true
 	assert q.contains('d') == false
-	assert (q.priority('a') or { -1 }) == 10
-	assert (q.priority('b') or { -1 }) == 20
-	assert (q.priority('c') or { -1 }) == 30
+	assert *(q.priority('a') or { panic('missing') }) == 10
+	assert *(q.priority('b') or { panic('missing') }) == 20
+	assert *(q.priority('c') or { panic('missing') }) == 30
 	assert q.priority('d') == none
 
 	assert q.peek()! == 'a'
@@ -58,7 +58,7 @@ fn test_indexed_priority_queue_duplicate_and_missing_key_errors() ! {
 		assert err.msg() == 'datatypes: IndexedPriorityQueue key already exists'
 	}
 	assert q.len() == 1
-	assert (q.priority('a') or { -1 }) == 10
+	assert *(q.priority('a') or { panic('missing') }) == 10
 	if _ := q.update('missing', 1) {
 		return error('expected update of missing key to fail')
 	} else {
@@ -82,12 +82,12 @@ fn test_indexed_priority_queue_update_restores_order() ! {
 
 	// Raising the root priority moves it down.
 	q.update('a', 45)!
-	assert (q.priority('a') or { -1 }) == 45
+	assert *(q.priority('a') or { panic('missing') }) == 45
 	assert q.peek()! == 'b'
 
 	// Lowering a leaf priority moves it to the root.
 	q.update('d', 5)!
-	assert (q.priority('d') or { -1 }) == 5
+	assert *(q.priority('d') or { panic('missing') }) == 5
 	assert q.peek()! == 'd'
 	assert q.pop()! == 'd'
 
@@ -216,14 +216,14 @@ fn test_indexed_priority_queue_randomized_order_against_reference() ! {
 	assert q.len() == expected.len
 	for key, _ in expected {
 		assert q.contains(key) == true
-		assert (q.priority(key) or { -1 }) == expected[key]
+		assert *(q.priority(key) or { panic('missing') }) == expected[key]
 	}
 
 	mut last_priority := -1000
 	mut popped := 0
 	for !q.is_empty() {
 		key := q.peek()!
-		priority := (q.priority(key) or { -1 })
+		priority := *(q.priority(key) or { panic('missing') })
 		assert priority >= last_priority
 		assert expected[key] == priority
 		assert q.pop()! == key

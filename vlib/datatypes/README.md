@@ -54,11 +54,11 @@ elements; nonpositive counts return an empty array.
 `new_indexed_priority_queue[K, P]()` creates an empty minimum-priority queue with unique
 keys. Keys must be valid V map keys, and priorities must support `<` with a consistent
 total order; floating-point NaN priorities are unsupported. `push(key, priority)` inserts
-a new key and errors if it already exists. `priority(key) ?P` returns the current priority,
-and `update(key, priority)` changes it while restoring heap order and errors if the key is
-missing. `peek() !K` and `pop() !K` return the key with the smallest priority; `remove(key)`
-deletes a key and returns whether it was present. `contains(key)`, `len()`, `is_empty()`,
-and `clear()` complete the container API.
+a new key and errors if it already exists. `priority(key) ?&P` returns a reference to the
+current priority, and `update(key, priority)` changes it while restoring heap order and
+errors if the key is missing. `peek() !K` and `pop() !K` return the key with the smallest
+priority; `remove(key)` deletes a key and returns whether it was present.
+`contains(key)`, `len()`, `is_empty()`, and `clear()` complete the container API.
 
 ## Directed graphs
 
@@ -138,9 +138,9 @@ lists.
 ## SlotMap
 
 `new_slot_map[V]()` creates an empty generational arena storing values of type `V`.
-`insert(value) SlotKey` returns a stable handle; `get(key) ?V`, `contains(key)`,
-and `set(key, value) bool` access live entries. Removing an entry with
-`remove(key) ?V` returns its value and invalidates the handle; freed slots are
+`insert(value) SlotKey` returns a stable handle; `get(key) ?&V` returns a reference to a
+live value, and `contains(key)` and `set(key, value) bool` access live entries. Removing an
+entry with `remove(key) ?V` returns its value and invalidates the handle; freed slots are
 reused by later inserts with an incremented generation, so stale handles never
 resolve to new values. `clear()` invalidates every existing handle while keeping
 the map reusable. `keys()` and `values()` return live entries in slot order, and

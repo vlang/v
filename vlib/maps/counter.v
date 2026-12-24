@@ -88,20 +88,29 @@ pub fn new_default_map[K, V](factory fn () V) DefaultMap[K, V] {
 	}
 }
 
-// get returns the value for key, creating it with the factory on first access.
-pub fn (mut d DefaultMap[K, V]) get(key K) V {
+// get returns a reference to the value for key, creating it with the factory
+// on first access. The reference is valid while the map is not mutated.
+pub fn (mut d DefaultMap[K, V]) get(key K) &V {
 	if key !in d.m {
-		d.m[key] = d.create()
+		// Bind the factory result first: assigning `d.m[key] = d.create()`
+		// directly drops the store in a generic body under -ownership.
+		created := d.create()
+		d.m[key] = created
 	}
-	return d.m[key]
+	// A map value can move when the map grows, so its address needs `unsafe`;
+	// the caller must keep the map unmodified while the reference is used.
+	return unsafe { &d.m[key] }
 }
 
-// get_opt returns the value for key, or none if absent (no creation).
-pub fn (d &DefaultMap[K, V]) get_opt(key K) ?V {
+// get_opt returns a reference to the value for key, or none if absent (no
+// creation). The reference is valid while the map is not mutated.
+pub fn (d &DefaultMap[K, V]) get_opt(key K) ?&V {
 	if key !in d.m {
 		return none
 	}
-	return d.m[key]
+	// A map value can move when the map grows, so its address needs `unsafe`;
+	// the caller must keep the map unmodified while the reference is used.
+	return unsafe { &d.m[key] }
 }
 
 // set stores value under key.
