@@ -92,6 +92,10 @@ pub mut:
 mut:
 	directory_offset u64
 	limits           Limits
+	// data holds an archive opened from memory by `open_bytes`, which
+	// `read_at` serves instead of `file`; `file_size` is then `data.len`.
+	data   []u8
+	memory bool
 	// The archive being read is accessed by offset, so opening it only reads
 	// its central directory and an entry is decompressed when it is read.
 	file       os.File
@@ -105,7 +109,11 @@ mut:
 	out_dir  string
 	out_path string
 	out_pos  u64
-	finished bool
+	// out_buf/out_memory: when out_memory, the archive is built in out_buf
+	// instead of being streamed to out_path; out_pos then equals out_buf.len.
+	out_buf    []u8
+	out_memory bool
+	finished   bool
 }
 
 // helper: deflate level int
@@ -176,6 +184,42 @@ pub fn open_lazy(name string) !&Zip {
 	return open(name, .no_compression, .read_only)
 }
 
+// create_bytes creates an empty archive to be built in memory, instead of at
+// a path. Entries are added with open_entry/write_entry/close_entry as for a
+// file archive, and the finished archive bytes are returned by to_bytes.
+// The whole archive is held in memory, so use open for large archives.
+pub fn create_bytes(level CompressionLevel) !&Zip {
+	return &Zip{
+		mode:       .write
+		level:      level
+		out_memory: true
+	}
+}
+
+// open_bytes opens an archive already held in memory for reading, applying
+// the default `Limits` to what it reads. Only the central directory is
+// read; each entry is decompressed when it is read, as with `open_lazy`.
+// The bytes are not copied, so the caller must not mutate them while the
+// archive is open.
+pub fn open_bytes(data []u8) !&Zip {
+	return open_bytes_with_limits(data, Limits{})
+}
+
+// open_bytes_with_limits opens an archive in memory like `open_bytes`,
+// applying `limits` to what it reads.
+pub fn open_bytes_with_limits(data []u8, limits Limits) !&Zip {
+	mut z := &Zip{
+		mode:      .read_only
+		level:     .no_compression
+		limits:    limits
+		data:      data
+		memory:    true
+		file_size: u64(data.len)
+	}
+	z.parse() or { return parse_error(err) }
+	return z
+}
+
 fn parse_error(err IError) IError {
 	if err is LimitExceeded {
 		return err
@@ -222,11 +266,20 @@ fn (mut z Zip) discard_output() {
 		os.rmdir(z.out_dir) or {}
 		z.out_path = ''
 	}
+	z.out_buf.clear()
 	z.finished = true
 }
 
 fn (mut z Zip) write_out(data []u8) ! {
 	if data.len == 0 {
+		return
+	}
+	if z.out_memory {
+		if z.finished {
+			return error('the archive is finished')
+		}
+		z.out_buf << data
+		z.out_pos += u64(data.len)
 		return
 	}
 	n := z.out.write(data)!
@@ -241,6 +294,9 @@ fn (mut z Zip) write_out(data []u8) ! {
 fn (mut z Zip) read_at(pos u64, n int) ![]u8 {
 	if n < 0 || pos > z.file_size || u64(n) > z.file_size - pos {
 		return error('read past the end of the archive')
+	}
+	if z.memory {
+		return z.data[int(pos)..int(pos) + n].clone()
 	}
 	mut buf := []u8{len: n}
 	mut done := 0
@@ -286,6 +342,31 @@ fn (mut z Zip) directory_bytes(mut cd DirectoryReader, n int) ![]u8 {
 	start := int(cd.pos - cd.buf_start)
 	cd.pos += u64(n)
 	return cd.buf[start..start + n]
+}
+
+// check_not_finished returns an error when an archive built in memory was
+// finished by to_bytes or close, so nothing can be added after its end record.
+fn (z &Zip) check_not_finished() ! {
+	if z.out_memory && z.finished {
+		return error('szip: archive is already finished')
+	}
+}
+
+// to_bytes finishes an archive created with create_bytes, sealing any open
+// entry, and returns its bytes. It is the error-reporting counterpart of
+// close for memory archives: call it instead of close when write errors must
+// be returned. A later call returns the same bytes, and close afterwards is
+// harmless. No entry can be added to a finished archive: open_entry and
+// write_entry return an error. A file-backed archive returns an error.
+pub fn (mut z Zip) to_bytes() ![]u8 {
+	if !z.out_memory {
+		return error('szip: archive is not memory-backed')
+	}
+	z.flush()!
+	if z.out_buf.len == 0 {
+		return error('szip: write failed: the archive was not completely written')
+	}
+	return z.out_buf.clone()
 }
 
 // close flushes pending entries; use zip_files or zip_folder when write errors must be returned.
@@ -543,6 +624,7 @@ pub fn (mut z Zip) open_entry(name string) ! {
 		return error('szip: entry name is empty')
 	}
 	if z.mode == .write || z.mode == .append {
+		z.check_not_finished()!
 		// Opening an entry closes the previous one, so only the last entry can
 		// still be open.
 		if z.entries.len > 0 {
@@ -640,7 +722,7 @@ fn (mut z Zip) read_current_data() ![]u8 {
 	if !e.sealed {
 		return e.data.clone()
 	}
-	if !e.retained || !z.file_open {
+	if !e.retained || (!z.file_open && !z.memory) {
 		return error('szip: entry has already been written to the archive')
 	}
 	z.limits.check_entry(e.name, e.csize, e.size, z.total_read)!
@@ -931,6 +1013,7 @@ pub fn (mut z Zip) write_entry(data []u8) ! {
 	if z.mode == .read_only {
 		return error('szip: archive is read-only')
 	}
+	z.check_not_finished()!
 	if z.current < 0 || z.current >= z.entries.len {
 		return error('szip: no current entry')
 	}
@@ -1022,10 +1105,13 @@ fn (mut z Zip) flush() ! {
 	if z.finished {
 		return
 	}
-	z.finished = true
 	z.write_directory() or {
 		z.discard_output()
 		return err
+	}
+	z.finished = true
+	if z.out_memory {
+		return
 	}
 	z.out.flush()
 	z.out.close()

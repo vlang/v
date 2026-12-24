@@ -105,10 +105,8 @@ const function_value_audit_cases = {
 	ensures
 		result > x
 {
-	g := fn (a int) int {
-		return a - 1
-	}
-	return g(x)
+	select {}
+	return x - 1
 }
 fn check(x int) {
 	if x > 1000 {
@@ -139,5 +137,8 @@ fn test_function_value_audit_cases_are_not_proved() ! {
 	assert r[0] == x
 }
 ', 64)!
-	assert shared.skipped.any(it.function_name == 'check'), shared.skipped.str()
+	assert shared.skipped.len == 0, shared.skipped.str()
+	for goal in shared.obligations.filter(it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status != .proved, goal.description
+	}
 }

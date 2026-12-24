@@ -178,21 +178,19 @@ $if (freestanding || syscalls) && !native && !i386 {
 
 	// No prologue may move the seventh/eighth arguments from the kernel's
 	// incoming C-ABI stack slots. All transport policy remains in ordinary V.
-	$if amd64 {
-		@[_naked; no_profile; no_trace]
-		fn mac_kernel_msg2(_message voidptr, _options u64, _bits_size u64, _ports u64,
-			_voucher_id u64, _descriptors_reply u64, _receive_size u64, _timeout u64) i32 {
+	// One definition with a guarded body: a function declared inside a comptime
+	// branch is parsed for every target, and its asm would be checked there.
+	@[_naked; no_profile; no_trace]
+	fn mac_kernel_msg2(_message voidptr, _options u64, _bits_size u64, _ports u64,
+		_voucher_id u64, _descriptors_reply u64, _receive_size u64, _timeout u64) i32 {
+		$if amd64 {
 			asm volatile amd64 {
 				mov r10, rcx
 				mov eax, 16777263
 				syscall
 				ret
 			}
-		}
-	} $else {
-		@[_naked; no_profile; no_trace]
-		fn mac_kernel_msg2(_message voidptr, _options u64, _bits_size u64, _ports u64,
-			_voucher_id u64, _descriptors_reply u64, _receive_size u64, _timeout u64) i32 {
+		} $else $if arm64 {
 			asm volatile arm64 {
 				mov x16, #-47
 				svc #0x80

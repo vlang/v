@@ -139,18 +139,14 @@ fn test_brotli_invalid_stream() {
 	assert false
 }
 
-fn test_msan_unpoison_links_to_a_runtime_without_dynamic_exports() ! {
-	$if !linux && !macos {
-		return
-	}
-	if !is_available() {
+fn start_msan_linkage_probe(root string) ![]thread os.Result {
+	mut jobs := []thread os.Result{}
+	if !brotli_test_libraries_available {
 		eprintln('skipping compress.brotli MSan linkage test; libbrotli is not available')
-		return
+		return jobs
 	}
-	compiler := os.find_abs_path_of_executable('clang') or { return }
-	root := os.join_path(os.vtmp_dir(), 'brotli_msan_linkage_${os.getpid()}')
+	compiler := os.find_abs_path_of_executable('clang') or { return jobs }
 	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
 	header := os.join_path(root, 'runtime.h')
 	os.write_file(header, '#include <stddef.h>\nvoid __msan_unpoison(const volatile void *ptr, size_t len);\n' +
 		'int brotli_msan_calls(void);\nint brotli_msan_exported(void);\n')!
@@ -169,12 +165,12 @@ fn test_msan_unpoison_links_to_a_runtime_without_dynamic_exports() ! {
 		' assert C.brotli_msan_exported() == 0\n}\n')!
 	// Exercise the feature-selected linkage on hosts without a MemorySanitizer
 	// runtime. The hidden mock deliberately cannot be found using dlsym.
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-nocache', '-gc', 'none',
+	jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-nocache', '-gc', 'none',
 		'-cflags', '-D__has_feature(x)=x -Dmemory_sanitizer=1 -Wno-builtin-macro-redefined', 'run',
 		source], @VEXEROOT, {
 		'VFLAGS': ''
 	})
-	assert result.exit_code == 0, result.output
+	return jobs
 }
 
 // Keep Clang as the normal regression compiler; constrained CI can select
@@ -221,14 +217,22 @@ fn test_module_cache_objects_ignore_program_units() ! {
 	assert module_cache_test_objects(root) != objects
 }
 
-fn test_brotli_and_web_imports_retain_the_module_cache() ! {
+fn test_brotli_msan_linkage_and_web_import_module_cache() ! {
 	$if !linux && !macos {
 		return
 	}
-	compiler := module_cache_test_compiler() or { return }
 	root := os.join_path(os.vtmp_dir(), 'brotli_web_cache_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	// The hidden MSan runtime uses -nocache and its own source directory.
+	// Join it before cleanup even when a cache check fails or is skipped.
+	msan := start_msan_linkage_probe(os.join_path(root, 'msan'))!
+	defer {
+		for result in msan.wait() {
+			assert result.exit_code == 0, result.output
+		}
+	}
+	compiler := module_cache_test_compiler() or { return }
 	cache := os.join_path(root, 'cache')
 	environment := {
 		'VFLAGS':         ''

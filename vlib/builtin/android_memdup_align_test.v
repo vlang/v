@@ -92,7 +92,7 @@ fn test_android_memdup_align_small_alignments() {
 	shim := os.join_path(root, 'shim.c')
 	os.write_file(shim, android_host_runtime_shim)!
 	exe := os.join_path(root, 'probe')
-	build := cmdexec.run('gcc', ['-w', '-O0', '-o', exe, android_c, shim, '-lm'])
+	build := cmdexec.run('gcc', ['-w', '-O0', '-o', exe, android_c, shim, '-pthread', '-lm'])
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(exe, [])
 	assert run.exit_code == 0, run.output

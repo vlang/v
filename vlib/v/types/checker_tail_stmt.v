@@ -1491,6 +1491,33 @@ fn (tc &TypeChecker) if_guard_query_bindings(cond flat.Node) []LocalBinding {
 	return result
 }
 
+// ident_is_if_guard_binding reports whether the identifier `id` is in the branch
+// of an `if x := opt {` guard that binds its name.
+fn (tc &TypeChecker) ident_is_if_guard_binding(id flat.NodeId, name_id u32) bool {
+	mut current := id
+	mut parent_id := tc.direct_parent_id(current)
+	for tc.valid_node_id(parent_id) {
+		parent := tc.a.node(parent_id)
+		if parent.kind == .fn_decl {
+			return false
+		}
+		if parent.kind == .if_expr && parent.children_count > 1 && tc.a.child(parent, 1) == current {
+			cond := tc.a.child_node(parent, 0)
+			if cond.kind == .decl_assign && cond.children_count > 1 {
+				for lhs_id in tc.if_guard_lhs_ids(*cond) {
+					lhs := tc.a.node(lhs_id)
+					if lhs.kind == .ident && lhs.name_id() == name_id {
+						return true
+					}
+				}
+			}
+		}
+		current = parent_id
+		parent_id = tc.direct_parent_id(current)
+	}
+	return false
+}
+
 fn (tc &TypeChecker) if_guard_unknown_bindings(lhs_ids []flat.NodeId, is_mut bool) []LocalBinding {
 	mut result := []LocalBinding{}
 	for lhs_id in lhs_ids {
@@ -10025,7 +10052,10 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		child := tc.a.nodes[int(child_id)]
 		if node.op == .not && child.kind == .array_literal {
 			array_expected := unwrap_option_or_result(expected)
-			if tc.receiver_compatible(tc.resolve_expr(child_id, array_expected), array_expected) {
+			// An interface accepts the literal, but the literal is still the fixed array that
+			// has to be boxed. Recorded as the interface, it would look boxed already.
+			if unalias_type(array_expected) !is Interface
+				&& tc.receiver_compatible(tc.resolve_expr(child_id, array_expected), array_expected) {
 				return tc.adopt_expr_type(id, expected_raw)
 			}
 			mut fixed_expected := array_expected
@@ -20780,6 +20810,11 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				}
 			}
 			if typ := tc.fn_value_type(name) {
+				if tc.ident_is_if_guard_binding(id, name_id) {
+					// The query runs outside the checked scope of the guard. The
+					// type of the function would be wrong, and it would be memoized.
+					return unknown_type_quoting('unknown identifier', name)
+				}
 				return typ
 			}
 			if tc.selective_import_symbol_is_ambiguous(name) {

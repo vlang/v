@@ -29,6 +29,14 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 - **G reuse**: Dead goroutines are recycled to reduce allocation
 - **Netpoller**: On Linux, socket waits park on epoll instead of blocking the scheduler
 
+### Platforms
+
+Coroutines run on Linux, macOS and Windows. On Linux/aarch64 the runtime was
+exercised under QEMU user-mode emulation: a cross-built `v` compiled and ran the
+full coroutine test suite for aarch64, so that path is tested but not on real
+hardware. macOS uses ucontext (or the AArch64 context switch) and Windows uses
+fibers.
+
 ## Usage
 
 Build with `-use-coroutines` and call `coroutines.sleep()` to yield to the main

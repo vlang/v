@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module main
 
 import json2 as json

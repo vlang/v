@@ -318,15 +318,19 @@ fn test_dial_write_timeout_when_peer_stops_reading() ! {
 	assert filled, 'the stalled peer never filled the socket buffers'
 	// One full record is more than the few KiB that can still fit after the fill, and
 	// it is all that gets encrypted: an unoptimized build needs about 2 s for 16 KiB, so
-	// 64 KiB alone came close to the watchdog even without a sanitizer.
+	// 64 KiB alone came close to the watchdog even without a sanitizer. Windows can still
+	// take a whole record when the socket buffer drained a little during the encryption,
+	// so write again until the buffers are full.
 	conn.sock.set_write_timeout(100 * time.millisecond)
-	conn.write([]u8{len: 16 * 1024}) or {
-		release <- true
-		result := <-res_ch
-		assert result == 'OK'
-		assert err.msg().contains(net.err_timed_out.msg())
-		assert conn.closed
-		return
+	for _ in 0 .. 8 {
+		conn.write([]u8{len: 16 * 1024}) or {
+			release <- true
+			result := <-res_ch
+			assert result == 'OK'
+			assert err.msg().contains(net.err_timed_out.msg())
+			assert conn.closed
+			return
+		}
 	}
 	release <- true
 	assert false, 'expected a write timeout with a stalled peer'
@@ -818,6 +822,9 @@ fn garbage_type_script(mut c net.TcpConn) ! {
 	if ch_rec.content_type != .handshake {
 		return error('expected a handshake record first, got ${ch_rec.content_type}')
 	}
+	// Closing a socket with unread data resets the connection, and Windows then drops the
+	// record below before the client reads it.
+	_ := scripted_read_record(mut c)! // client dummy CCS
 	// [type=99] [version 0x0303] [length 0]
 	c.write([u8(99), 0x03, 0x03, 0x00, 0x00]) or { return err }
 }

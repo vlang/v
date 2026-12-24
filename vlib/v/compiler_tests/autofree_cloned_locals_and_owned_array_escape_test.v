@@ -1,4 +1,16 @@
+import arrays.parallel
 import os
+
+const autofree_modes = [['-no-parallel'], []string{}]
+
+fn run_autofree_modes(source string, define string, extra_args []string) []os.Result {
+	return parallel.amap(autofree_modes, fn [source, define, extra_args] (mode []string) os.Result {
+		name := if mode.len == 0 { 'parallel' } else { 'serial' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', define, ...mode, ...extra_args, '-o', output, 'run', source])
+	}, workers: 2)
+}
 
 const autofree_if_return_cloned_locals_source = r"fn own(s string) string {
 	return s.clone()
@@ -95,9 +107,8 @@ fn test_autofree_if_return_frees_cloned_locals_after_the_condition() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_if_return_cloned_locals_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_autofree_modes(source, 'trace_free', []string{}) {
+		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'compare':  4
@@ -129,10 +140,8 @@ fn test_autofree_owned_array_elements_outlive_the_array() {
 	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
 		extra_args << ['-cflags', '-fsanitize=address -g']
 	}
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'track_heap', ...mode, ...extra_args, '-o',
-			os.join_path(root, 'program'), 'run', source])
+	for i, out in run_autofree_modes(source, 'track_heap', extra_args) {
+		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == 'ok', '${mode}: ${out.output}'
 	}

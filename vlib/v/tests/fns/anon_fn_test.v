@@ -11,7 +11,7 @@ fn test_go_anon_fn() {
 
 struct AnonFnWrapper {
 mut:
-	fn_ fn () bool
+	fn_ fn () bool = fn () bool { return false }
 }
 
 fn test_anon_assign_struct() {

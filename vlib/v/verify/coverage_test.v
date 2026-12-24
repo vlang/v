@@ -33,7 +33,7 @@ fn g(x int) { assert x == x }
 	assert skip_reason(forced, 'f') != ''
 	conditional := generate_partial('conditional_attribute.v', '@[if trace ?]\nfn f() { assert true }',
 		64)!
-	assert skip_reason(conditional, 'f').contains('attribute')
+	assert conditional.functions == 1, conditional.skipped.str()
 }
 
 fn test_rune_literals_compare_and_match_as_character_constants() ! {
@@ -110,7 +110,7 @@ fn swap(mut a int, mut b int) { a, b = b, a }
 fn same(mut a []u8, b []u8) { a[0] = 1 }
 fn caller() { mut c := Counter{}; c.bump() }
 ', 64)!
-	assert program.functions == 5, program.skipped.str()
+	assert program.functions == 7, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'Counter.bump'
 		&& it.description.contains('c.n++'))
 	assert program.obligations.any(it.function_name == 'inc')
@@ -119,8 +119,9 @@ fn caller() { mut c := Counter{}; c.bump() }
 	// expansion goal is generated and cannot hold.
 	assert program.obligations.any(it.function_name == 'grow'
 		&& it.description.starts_with('symbolic loop expansion is sufficient'))
-	assert skip_reason(program, 'swap').contains('alias')
-	assert skip_reason(program, 'same').contains('alias')
+	// Both parameters can name the same memory, see `unknown_code_test.v`.
+	assert skip_reason(program, 'swap') == ''
+	assert skip_reason(program, 'same') == ''
 	// The caller's `c` gets a fresh value after the call.
 	assert skip_reason(program, 'caller') == ''
 }

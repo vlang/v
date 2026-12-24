@@ -32,7 +32,7 @@ $if (freestanding || syscalls) && !native && !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if arm64 {
 			number := -i64(index)
 			asm volatile arm64 {
 				mov x0, a1

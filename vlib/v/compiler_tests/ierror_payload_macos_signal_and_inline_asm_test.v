@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 import v.tempname
 import time
@@ -82,28 +83,38 @@ fn test_ierror_free_calls_concrete_cleanup_before_freeing_the_object() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	binary := os.join_path(root, 'main')
 	os.write_file(source, ierror_free_payload_source)!
-	// Repeated cached builds exercise dispatch generation beside the entry program.
-	for mode in [[]string{}, []string{}, ['-nocache'], ['-nocache', '-no-parallel']] {
-		compile := os.exec([@VEXE, '-b', 'c', '-gc', 'none', '-d', 'trace_free', '-no-retry-compilation',
-			...mode, '-o', binary, source])
-		assert compile.exit_code == 0, '${mode}: ${compile.output}'
-		result := os.exec([binary])
-		assert result.exit_code == 0, '${mode}: ${result.output}'
-		assert result.output.count('custom cleanup') == 3, '${mode}: ${result.output}'
-		for region, expected in {
-			'pointer':   2
-			'value':     2
-			'promoted':  2
-			'message':   2
-			'plain':     1
-			'sentinels': 0
-			'none':      1
-		} {
-			trace := result.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
-			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${result.output}'
-		}
+	modes := [[]string{}, ['-nocache'], ['-nocache', '-no-parallel']]
+	binaries := ['main', 'uncached', 'uncached_serial'].map(os.join_path(root, it))
+	compile := fn [source, modes, binaries] (i int) os.Result {
+		mode := modes[i]
+		return os.exec([@VEXE, '-b', 'c', '-gc', 'none', '-d', 'trace_free', '-no-retry-compilation',
+			...mode, '-o', binaries[i], source])
+	}
+	// Run the first cached build before repeating it alongside the independent uncached builds.
+	check_ierror_free_payload(compile(0), binaries[0], modes[0])
+	builds := parallel.amap([0, 1, 2], compile, workers: 3)
+	for i, build in builds {
+		check_ierror_free_payload(build, binaries[i], modes[i])
+	}
+}
+
+fn check_ierror_free_payload(compile os.Result, binary string, mode []string) {
+	assert compile.exit_code == 0, '${mode}: ${compile.output}'
+	result := os.exec([binary])
+	assert result.exit_code == 0, '${mode}: ${result.output}'
+	assert result.output.count('custom cleanup') == 3, '${mode}: ${result.output}'
+	for region, expected in {
+		'pointer':   2
+		'value':     2
+		'promoted':  2
+		'message':   2
+		'plain':     1
+		'sentinels': 0
+		'none':      1
+	} {
+		trace := result.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+		assert trace.count('free ptr:') == expected, '${mode} ${region}: ${result.output}'
 	}
 }
 
@@ -113,16 +124,21 @@ fn test_macos_signal_backend_selection_and_instrumentation_boundary() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nfn main() { os.signal_ignore(.pipe) }\n')!
-	for role in ['raw', 'arm64', 'hosted'] {
-		output := os.join_path(root, '${role}.c')
+	roles := ['raw', 'arm64', 'hosted']
+	outputs := roles.map(os.join_path(root, '${it}.c'))
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-os', 'macos', '-arch',
 			if role == 'arm64' { 'arm64' } else { 'amd64' }]
 		if role != 'hosted' { command << '-freestanding' }
 		if role == 'raw' { command << ['-profile', '-trace-calls'] }
-		command << ['-o', output, source]
-		build := os.exec(command)
-		assert build.exit_code == 0, build.output
-		code := os.read_file(output)!
+		command << ['-o', outputs[i], source]
+		jobs << spawn os.exec(command)
+	}
+	for i, build in jobs.wait() {
+		role := roles[i]
+		assert build.exit_code == 0, '${role}: ${build.output}'
+		code := os.read_file(outputs[i])!
 		assert code.contains('bare_macos_signal(') == (role == 'raw'), role
 		mut found_mask := false
 		for line in code.split_into_lines() {
@@ -455,11 +471,9 @@ fn test_inline_asm_c_lowering_preserves_named_operands_and_runs() {
 	}
 	source_path := '${inline_asm_tmp_path('program')}.v'
 	c_path := '${inline_asm_tmp_path('program')}.c'
-	bin_path := inline_asm_tmp_path('program')
 	defer {
 		os.rm(source_path) or {}
 		os.rm(c_path) or {}
-		os.rm(bin_path + $if windows { '.exe' } $else { '' }) or {}
 	}
 	os.write_file(source_path, source) or { panic(err) }
 	generate := run_inline_asm_c(['-enable-globals', '-cc', 'clang', '-o', c_path, source_path])
@@ -505,8 +519,18 @@ fn test_inline_asm_c_lowering_preserves_named_operands_and_runs() {
 		compilers << 'gcc'
 	}
 	assert compilers.len > 0, 'inline asm requires GCC or a compatible Clang'
-	for compiler in compilers {
-		compile := run_inline_asm_c(['-enable-globals', '-cc', compiler, '-o', bin_path, source_path])
+	defer {
+		for compiler in compilers {
+			bin_path := inline_asm_tmp_path('program_${compiler}')
+			os.rm(bin_path + $if windows { '.exe' } $else { '' }) or {}
+		}
+	}
+	builds := parallel.amap(compilers, fn [source_path] (compiler string) os.Result {
+		bin_path := inline_asm_tmp_path('program_${compiler}')
+		return run_inline_asm_c(['-enable-globals', '-cc', compiler, '-o', bin_path, source_path])
+	}, workers: 2)
+	for i, compile in builds {
+		bin_path := inline_asm_tmp_path('program_${compilers[i]}')
 		assert compile.exit_code == 0, compile.output
 		run := os.exec([bin_path])
 		assert run.exit_code == 0, run.output
@@ -1360,6 +1384,11 @@ fn test_asm_for_another_arch_reports_the_target_mismatch() {
 	assert !generate.output.contains('not supported'), generate.output
 }
 
+struct GuardedAsmBuild {
+	generate os.Result
+	c_source string
+}
+
 fn test_asm_arch_hints_use_spellings_that_compile() {
 	// The header accepts `x86_64`, `ia-32` and `x64`; `$if` does not, so the hint maps them.
 	generate, _ := generate_inline_asm_c_for_arch('arch_alias_program', 'fn main() {
@@ -1396,7 +1425,8 @@ fn test_asm_arch_hints_use_spellings_that_compile() {
 	assert generate.output.contains('`asm ppc64le` block in a build for the `arm64` target; guard the block with `\$if ppc64le {}` or build with `-arch ppc64le`'), generate.output
 	// `x32` is not a spelling the header accepts for x86, so `-arch x86` alone would not help.
 	assert generate.output.contains('`asm x32` block in a build for the `arm64` target; guard the block with `\$if i386 {}`, or write `asm x86 { ... }` and build with `-arch x86`'), generate.output
-	for arch in ['amd64', 'x86', 'riscv64', 'riscv32'] {
+	arches := ['amd64', 'x86', 'riscv64', 'riscv32']
+	builds := parallel.amap(arches, fn (arch string) GuardedAsmBuild {
 		// Every hinted guard compiles, and selects the block only in a build for its own target.
 		guarded, c_source := generate_inline_asm_c_for_arch('arch_alias_guarded_${arch}', 'fn main() {
 	\$if amd64 {
@@ -1421,8 +1451,15 @@ fn test_asm_arch_hints_use_spellings_that_compile() {
 	}
 }
 ', arch)
-		assert guarded.exit_code == 0, '${arch}: ${guarded.output}'
-		assert c_source.contains('"nop\\n\\t"'), '${arch}: ${c_source}'
+		return GuardedAsmBuild{
+			generate: guarded
+			c_source: c_source
+		}
+	}, workers: 4)
+	for i, build in builds {
+		arch := arches[i]
+		assert build.generate.exit_code == 0, '${arch}: ${build.generate.output}'
+		assert build.c_source.contains('"nop\\n\\t"'), '${arch}: ${build.c_source}'
 	}
 }
 
@@ -1506,6 +1543,12 @@ struct MoreArchAsmCase {
 	expected    string
 }
 
+struct MoreArchAsmResult {
+	generate      os.Result
+	found         bool
+	extra_operand bool
+}
+
 fn test_inline_asm_c_lowering_more_arches() {
 	cases := [
 		MoreArchAsmCase{'arm32', 'ldr out, [ptr]', 'ldr %[out], [%[ptr]]'},
@@ -1518,7 +1561,7 @@ fn test_inline_asm_c_lowering_more_arches() {
 		MoreArchAsmCase{'loongarch64', 'ld.d out, [ptr]', 'ld.d %[out], %[ptr], 0'},
 		MoreArchAsmCase{'sparc64', 'ldx [ptr], out', 'ldx [%[ptr]], %[out]'},
 	]
-	for i, case in cases {
+	results := parallel.amap(cases, fn (case MoreArchAsmCase) MoreArchAsmResult {
 		source := 'struct Words {
 	first u64
 	second u64
@@ -1536,9 +1579,18 @@ fn main() {
 	_ = out
 }
 '
-		generate, c_source := generate_inline_asm_c_for_arch('more_arches_${i}', source, case.arch)
-		assert generate.exit_code == 0, '${case.arch}: ${generate.output}'
-		assert c_source.contains(case.expected), '${case.arch}: expected ${case.expected}'
-		assert !c_source.contains(case.expected + ','), '${case.arch}: unexpected extra operand'
+		name := 'more_arches_${tempname.unique_token()}'
+		generate, c_source := generate_inline_asm_c_for_arch(name, source, case.arch)
+		return MoreArchAsmResult{
+			generate:      generate
+			found:         c_source.contains(case.expected)
+			extra_operand: c_source.contains(case.expected + ',')
+		}
+	}, workers: 4)
+	for i, result in results {
+		case := cases[i]
+		assert result.generate.exit_code == 0, '${case.arch}: ${result.generate.output}'
+		assert result.found, '${case.arch}: expected ${case.expected}'
+		assert !result.extra_operand, '${case.arch}: unexpected extra operand'
 	}
 }

@@ -1791,6 +1791,10 @@ fn (mut g Gen) emit_restore_callee_pairs() {
 	}
 	if post {
 		g.emit32(asm_ldp_pair_post(Reg(20 + 2 * count), Reg(19 + 2 * count), i32(2 * pairs)))
+	} else if g.stack_size >= 4096 {
+		// FP still points at the saved frame record. MOV SP, FP avoids
+		// materializing the frame size on each return path.
+		g.emit32(asm_add_imm(sp, fp, 0))
 	} else if g.stack_size > 0 {
 		g.emit_add_sp(g.stack_size)
 	}
