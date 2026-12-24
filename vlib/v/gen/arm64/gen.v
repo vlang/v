@@ -5778,28 +5778,32 @@ fn (mut g Gen) emit_sub_sp(size int) {
 	}
 }
 
-// emit_frame_allocation reserves a function's frame. Without a register
-// allocator frames can pass the guard page of a thread's stack, so a frame
-// larger than a page touches every page on the way down: a stack overflow must
-// fault, not write past the guard. x9 and x10 are scratch here (AAPCS64). Go
-// checks the stack limit in its prologues (stacksplit in cmd/internal/obj/arm64/
-// obj7.go) because its stacks grow; with fixed stacks, this probe loop is the
-// one in Zig's lib/compiler_rt/stack_probe.zig.
+// Touch every full page to avoid jumping over a stack guard. The frame
+// size is known, so only large frames need a counted loop.
 fn (mut g Gen) emit_frame_allocation(size int) {
 	page := if g.m.target.os == 'linux' { 4096 } else { 16384 }
-	if size < page {
-		g.emit_sub_sp(size)
-		return
+	pages := size / page
+	step := asm_sub_imm_lsl12(sp, sp, u32(page >> 12))
+	if pages <= 2 {
+		for _ in 0 .. pages {
+			g.emit32(step)
+			g.emit32(asm_str(xzr, sp))
+		}
+	} else {
+		g.emit_mov_imm(9, i64(pages))
+		g.emit32(step)
+		g.emit32(asm_str(xzr, sp))
+		g.emit32(asm_subs_imm(Reg(9), Reg(9), 1))
+		g.emit32(asm_b_cond(cond_ne, -3))
 	}
-	g.emit_mov_imm(9, i64(size))
-	g.emit_mov_imm(10, i64(page))
-	g.emit32(asm_subs_reg(Reg(31), Reg(9), Reg(10))) // cmp x9, x10
-	g.emit32(asm_b_cond(cond_lo, 5)) // b.lo done
-	g.emit32(asm_sub_sp_reg(Reg(10)))
-	g.emit32(0xF90003FF) // str xzr, [sp]
-	g.emit32(asm_sub_reg(Reg(9), Reg(9), Reg(10)))
-	g.emit32(asm_b(-5)) // back to the cmp
-	g.emit32(asm_sub_sp_reg(Reg(9)))
+	// A partial Darwin page can still exceed the unshifted immediate.
+	tail := size % page
+	if tail >= 4096 {
+		g.emit32(asm_sub_imm_lsl12(sp, sp, u32(tail >> 12)))
+	}
+	if tail & 4095 != 0 {
+		g.emit32(asm_sub_imm(sp, sp, u32(tail & 4095)))
+	}
 }
 
 // emit_add_sp emits emit add sp output for arm64.

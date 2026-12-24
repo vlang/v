@@ -973,3 +973,31 @@ fn test_darwin_c_variadic_float32_is_promoted_before_storing() {
 	assert asm_fmov_x_d(Reg(8), 16) in g.text_words
 	assert asm_str(Reg(8), sp) in g.text_words
 }
+
+fn test_large_frame_probes_and_restore() {
+	for target in ['linux', 'macos'] {
+		mut m := ssa.Module.new()
+		m.target = ssa.TargetData{ arch: 'arm64', os: target }
+		mut g := Gen.new(m)
+		page := if target == 'linux' { 4096 } else { 16384 }
+		step := asm_sub_imm_lsl12(sp, sp, u32(page >> 12))
+		touch := asm_str(xzr, sp)
+		g.emit_frame_allocation(page)
+		assert g.text_words == [step, touch]
+		g.text_words.clear()
+		g.emit_frame_allocation(2 * page + 16)
+		assert g.text_words == [step, touch, step, touch, asm_sub_imm(sp, sp, 16)]
+		g.text_words.clear()
+		g.stack_size = 3 * page + 32
+		g.emit_frame_allocation(g.stack_size)
+		g.emit_function_return()
+		assert g.text_words == [asm_movz(Reg(9), 3), step, touch, asm_subs_imm(Reg(9), Reg(9), 1),
+			asm_b_cond(cond_ne, -3), asm_sub_imm(sp, sp, 32), asm_add_imm(sp, fp, 0),
+			asm_ldp_fp_lr_post(), asm_ret()]
+		if target == 'macos' {
+			g.text_words.clear()
+			g.emit_frame_allocation(page - 16)
+			assert g.text_words == [asm_sub_imm_lsl12(sp, sp, 3), asm_sub_imm(sp, sp, 4080)]
+		}
+	}
+}
