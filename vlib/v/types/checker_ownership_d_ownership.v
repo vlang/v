@@ -5082,15 +5082,7 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 		if node.children_count != 1 {
 			return true, false
 		}
-		id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
-		expr := tc.a.node(id)
-		if expr.kind == .call {
-			return true, tc.ownership_prescan_builtin_bytes_call(*expr, local_types)
-		}
-		if expr.kind !in [.array_literal, .array_init] {
-			return true, false
-		}
-		return true, tc.ownership_prescan_fresh_array_element(id, local_types)
+		return true, tc.ownership_prescan_fresh_array_value(tc.a.child(&node, 0), local_types)
 	}
 	mut has_return := false
 	for i in 0 .. node.children_count {
@@ -5105,6 +5097,65 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 		has_return = has_return || found
 	}
 	return has_return, true
+}
+
+// ownership_prescan_fresh_array_value reports a returned array that nothing else keeps: a
+// literal of fresh elements, a copy, or the result of a function whose every return is such
+// an array.
+fn (mut tc TypeChecker) ownership_prescan_fresh_array_value(value flat.NodeId, local_types map[string]Type) bool {
+	id := tc.ownership_unwrap_expr(value)
+	expr := tc.a.node(id)
+	if expr.kind == .array_literal {
+		return tc.ownership_prescan_fresh_array_element(id, tc.ownership_prescan_returned_element_types(*expr, local_types))
+	}
+	if expr.kind == .array_init {
+		return tc.ownership_prescan_fresh_array_element(id, local_types)
+	}
+	if expr.kind != .call {
+		return false
+	}
+	if tc.ownership_prescan_builtin_bytes_call(*expr, local_types) {
+		return true
+	}
+	mut owned_locals := map[string]bool{}
+	mut types := local_types.clone()
+	if tc.ownership_prescan_expr_is_owned_filter_or_map_call(id, mut owned_locals, mut types)
+		|| tc.ownership_prescan_expr_is_owned_clone_call(id, mut owned_locals, mut types) {
+		return true
+	}
+	info := tc.ownership_prescan_call_info(*expr, local_types) or { return false }
+	decl_file := tc.fn_type_files[info.name] or { tc.cur_file }
+	return tc.ownership_state().fresh_array_returns['${info.name}\x01${decl_file}']
+}
+
+// ownership_prescan_returned_element_types adds the variables of the returned literal `[x]`
+// that local_types does not have, such as a local of an inner block. A variable in the
+// literal has the element type of the result. A sum type or an interface can instead be
+// made from a different type, so those stay unknown.
+fn (mut tc TypeChecker) ownership_prescan_returned_element_types(literal flat.Node, local_types map[string]Type) map[string]Type {
+	mut types := local_types.clone()
+	result := unalias_type(tc.fn_ret_types[tc.ownership_state().cur_fn] or { return types })
+	if result !is Array { return types }
+	element := unalias_type(result.elem_type)
+	if element !is Struct && element !is String { return types }
+	for i in 0 .. literal.children_count {
+		element_id := tc.ownership_unwrap_expr(tc.a.child(&literal, i))
+		node := tc.a.node(element_id)
+		if node.kind == .ident && node.value.len > 0 && node.value !in types
+			&& tc.ownership_prescan_name_is_local(element_id, node.value) or { false } {
+			types[node.value] = result.elem_type
+		}
+	}
+	return types
+}
+
+// ownership_prescan_field_has_no_storage reports a field of a struct literal whose declared
+// type has nothing to free, whatever value the literal gives it.
+fn (mut tc TypeChecker) ownership_prescan_field_has_no_storage(literal flat.NodeId, field &flat.Node) bool {
+	if field.kind != .field_init || field.value.len == 0 { return false }
+	typ := tc.struct_field_type(unalias_type(tc.resolve_type(literal)).source_type_id(),
+		field.value) or { return false }
+	return typ !is Unknown && !tc.ownership_type_requires_destruction(typ)
 }
 
 // A parallel worker may check a caller before the function that builds the array.
@@ -5145,7 +5196,8 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 				rhs = tc.a.child(rhs_node, 0)
 			}
 			if declared || tc.a.node(rhs).kind !in [.array_init, .array_literal]
-				|| !tc.ownership_array_uses_only_append(*tc.a.node(rhs), result.value, false) {
+				|| !tc.ownership_array_uses_only_append(*tc.a.node(rhs), result.value, false,
+					local_types) {
 				return false
 			}
 			typ := unalias_type(tc.resolve_type(rhs))
@@ -5160,7 +5212,8 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 				return false
 			}
 			declared = true
-		} else if !tc.ownership_array_uses_only_append(*child, result.value, declared) {
+		} else if !tc.ownership_array_uses_only_append(*child, result.value, declared,
+			local_types) {
 			return false
 		} else if elems_need_proof
 			&& !tc.ownership_prescan_appends_are_fresh(fn_node, *child, result.value, []string{},
@@ -5326,6 +5379,7 @@ fn (mut tc TypeChecker) ownership_prescan_appended_value_is_fresh(id flat.NodeId
 	if node.kind == .struct_init && unalias_type(tc.resolve_type(id)) is Struct {
 		for i in 0 .. node.children_count {
 			field := tc.a.child_node(node, i)
+			if tc.ownership_prescan_field_has_no_storage(id, field) { continue }
 			if field.kind != .field_init || field.children_count != 1
 				|| !tc.ownership_prescan_appended_field_is_fresh(tc.a.child(field, 0), loop_values, loop_types) {
 				return false
@@ -5541,15 +5595,30 @@ fn (mut tc TypeChecker) ownership_prescan_container_type(fn_node flat.Node, id f
 	return tc.struct_field_type(clean.source_type_id(), node.value)
 }
 
+fn (tc &TypeChecker) ownership_prescan_mentions_local(node flat.Node, name string) bool {
+	if node.kind in [.ident, .param] && node.value == name { return true }
+	for i in 0 .. node.children_count {
+		if tc.ownership_prescan_mentions_local(*tc.a.child_node(&node, i), name) { return true }
+	}
+	return false
+}
+
 // An earlier return, alias or reassignment invalidates the freshness proof.
-fn (tc &TypeChecker) ownership_array_uses_only_append(node flat.Node, name string, declared bool) bool {
+fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name string, declared bool, local_types map[string]Type) bool {
 	if node.kind == .return_stmt {
-		// An early `return []` gives the caller a new empty array instead.
-		return node.children_count == 1
-			&& tc.ownership_prescan_array_is_empty(tc.a.child(&node, 0))
+		// An early `return []` or `return [item]` gives the caller a different new array instead.
+		if node.children_count != 1 { return false }
+		value := tc.a.child(&node, 0)
+		return tc.ownership_prescan_array_is_empty(value)
+			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, local_types)
+				&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
+	}
+	if node.kind in [.fn_literal, .lambda_expr] {
+		// A return in it is not a return of the function, so only a use of the array counts.
+		return !tc.ownership_prescan_mentions_local(node, name)
 	}
 	for i in 0 .. node.children_count {
 		child := tc.a.child_node(&node, i)
@@ -5561,7 +5630,7 @@ fn (tc &TypeChecker) ownership_array_uses_only_append(node flat.Node, name strin
 			&& tc.ownership_prescan_array_method_receiver(*child, name) != '' {
 			continue
 		}
-		if !tc.ownership_array_uses_only_append(*child, name, declared) {
+		if !tc.ownership_array_uses_only_append(*child, name, declared, local_types) {
 			return false
 		}
 	}
@@ -5708,10 +5777,41 @@ fn (mut tc TypeChecker) ownership_prescan_builtin_join_call(id flat.NodeId, loca
 		return false
 	}
 	recv_id := tc.a.child(callee, 0)
+	if tc.ownership_prescan_is_builtin_map_call(recv_id) {
+		return tc.ownership_only_strings_have_array_method('join')
+	}
 	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
 	clean := unalias_type(recv_type)
 	return clean is Array && unalias_type(clean.elem_type) is String
 		&& tc.ownership_fn_declared_in_builtin('[]string.join')
+}
+
+// ownership_prescan_is_builtin_map_call reports `items.map(it.name)`. The receiver may have no
+// type yet, but the `it` of the argument is only for the builtin `map`, which gives an array.
+fn (tc &TypeChecker) ownership_prescan_is_builtin_map_call(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	if node.kind != .call || node.children_count != 2 {
+		return false
+	}
+	callee := tc.a.child_node(node, 0)
+	return callee.kind == .selector && callee.value == 'map'
+		&& tc.ownership_prescan_mentions_local(*tc.a.child_node(node, 1), 'it')
+}
+
+// ownership_only_strings_have_array_method reports that the builtin method of `[]string` is the
+// only method of an array with this name, so the elements do not need a type to resolve it.
+fn (tc &TypeChecker) ownership_only_strings_have_array_method(method string) bool {
+	builtin_name := '[]string.${method}'
+	for name, _ in tc.fn_ret_types {
+		if name.starts_with('[]') && name.ends_with('.${method}') && name != builtin_name {
+			return false
+		}
+	}
+	return tc.ownership_fn_declared_in_builtin(builtin_name)
 }
 
 // ownership_prescan_unresolved_string_concat reports a returned `a + b` of a function that
@@ -6528,6 +6628,7 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 		for i in 0 .. node.children_count {
 			mut value_id := tc.a.child(node, i)
 			field := tc.a.node(value_id)
+			if tc.ownership_prescan_field_has_no_storage(id, field) { continue }
 			if field.kind == .field_init {
 				if field.children_count != 1 {
 					return false
@@ -6549,16 +6650,24 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 		return false
 	}
 	if node.kind == .call {
-		if tc.ownership_prescan_builtin_fresh_string_call(*node, local_types) {
+		if tc.ownership_prescan_builtin_fresh_string_call(*node, local_types)
+			|| tc.ownership_prescan_builtin_join_call(id, local_types) {
+			return true
+		}
+		mut owned_locals := map[string]bool{}
+		mut types := local_types.clone()
+		if tc.autofree_mode
+			&& tc.ownership_prescan_expr_is_owned_clone_call(id, mut owned_locals, mut types) {
 			return true
 		}
 		// A call that returns a new value, such as the `.str()` of a number or a
 		// function whose every return is a new string or an owned value built from
-		// none of its arguments.
+		// none of its arguments, or from copies of parts of them.
 		if info := tc.ownership_prescan_call_info(*node, local_types) {
 			if tc.ownership_builtin_fresh_copy_call_name(info.name)
 				|| tc.ownership_state().fresh_string_returns[info.name]
-				|| tc.ownership_fn_returns_fresh_owned(info.name) {
+				|| tc.ownership_fn_returns_fresh_owned(info.name)
+				|| tc.ownership_call_result_copies_params(id, info.name) {
 				return true
 			}
 		}
@@ -6570,7 +6679,98 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 			tc.resolve_type(id)
 		}
 	}
-	return typ !is Unknown && !tc.ownership_type_requires_destruction(typ)
+	if typ !is Unknown && !tc.ownership_type_requires_destruction(typ) { return true }
+	return node.kind == .ident && (tc.ownership_prescan_is_fresh_local(id, node.value, local_types) || tc.ownership_prescan_is_literal_const(id, node.value))
+}
+
+// ownership_prescan_is_fresh_local reports an immutable local that a block around `id` declares
+// with a new value. A literal takes that value, or copies it when the local is used again.
+fn (mut tc TypeChecker) ownership_prescan_is_fresh_local(id flat.NodeId, name string, local_types map[string]Type) bool {
+	if !tc.autofree_mode || name.len == 0 { return false }
+	mut current := tc.ownership_unwrap_expr(id)
+	for {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) || parent_id == current { return false }
+		parent := tc.a.node(parent_id)
+		for i in 0 .. parent.children_count {
+			child_id := tc.a.child(parent, i)
+			if child_id == current { break }
+			if !tc.valid_node_id(child_id) { continue }
+			child := tc.a.node(child_id)
+			if child.value == name && child.kind in [.param, .ident] { return false }
+			if child.kind != .decl_assign { continue }
+			for lhs_id in tc.multi_assign_lhs_ids(*child) {
+				if !tc.ownership_expr_names_local(lhs_id, name) { continue }
+				return child.children_count == 2 && !child.is_mut && !tc.a.node(lhs_id).is_mut
+					&& tc.ownership_prescan_value_can_be_copied(tc.a.child(child, 1), local_types)
+					&& tc.ownership_prescan_fresh_array_element(tc.a.child(child, 1), local_types)
+			}
+		}
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] { return false }
+		current = parent_id
+	}
+	return false
+}
+
+// ownership_prescan_value_can_be_copied reports a value of a type that V can clone. Two uses of
+// a value with a custom `free()` and no `clone()` share it, so an array cannot own both.
+fn (mut tc TypeChecker) ownership_prescan_value_can_be_copied(id flat.NodeId, local_types map[string]Type) bool {
+	if tc.ownership_prescan_builtin_join_call(id, local_types) { return true }
+	mut value := tc.ownership_unwrap_expr(id)
+	for tc.valid_node_id(value) && tc.a.node(value).kind in [.or_expr, .postfix]
+		&& tc.a.node(value).children_count > 0 {
+		value = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(value), 0))
+	}
+	typ := unalias_type(unwrap_option_or_result(tc.ownership_prescan_declared_type(value, local_types) or {
+		tc.resolve_type(value)
+	}))
+	if typ is Unknown || typ is Pointer || typ is SumType || typ is Interface { return false }
+	return tc.ownership_default_clone_missing_method(typ) == none
+}
+
+// ownership_prescan_is_literal_const reports a constant that is a string literal. To free a
+// literal does nothing, so an array can own it.
+fn (tc &TypeChecker) ownership_prescan_is_literal_const(id flat.NodeId, name string) bool {
+	if !tc.autofree_mode || tc.ownership_prescan_name_is_local(id, name) or { true } {
+		return false
+	}
+	key := tc.const_key_for_name(name) or { return false }
+	expr := tc.const_exprs[key] or { return false }
+	return tc.valid_node_id(expr) && tc.a.node(tc.ownership_unwrap_expr(expr)).kind == .string_literal
+}
+
+// ownership_prescan_name_is_local reports a parameter, a loop variable or a declaration of
+// `name` in the function around `id`. It gives none when it cannot find that function.
+fn (tc &TypeChecker) ownership_prescan_name_is_local(id flat.NodeId, name string) ?bool {
+	mut current := id
+	for {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) || parent_id == current {
+			return none
+		}
+		parent := tc.a.node(parent_id)
+		for i in 0 .. parent.children_count {
+			child_id := tc.a.child(parent, i)
+			if child_id == current {
+				break
+			}
+			if tc.valid_node_id(child_id) {
+				child := tc.a.node(child_id)
+				if child.kind in [.param, .ident] && child.value == name {
+					return true
+				}
+				if child.kind == .decl_assign
+					&& tc.multi_assign_lhs_ids(*child).any(tc.ownership_expr_names_local(it, name)) {
+					return true
+				}
+			}
+		}
+		if parent.kind == .fn_decl {
+			return false
+		}
+		current = parent_id
+	}
+	return none
 }
 
 // ownership_prescan_block_leaves reports an `or` block that ends with `continue`, `break` or
