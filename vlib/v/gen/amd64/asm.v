@@ -1344,6 +1344,13 @@ fn asm_ud2(mut g Gen) {
 	g.emit(0x0B)
 }
 
+// asm_rep_words copies RCX words with REP MOVSQ or fills them from RAX with REP STOSQ.
+fn asm_rep_words(mut g Gen, fill bool) {
+	g.emit(0xf3)
+	g.emit(0x48)
+	g.emit(if fill { u8(0xab) } else { u8(0xa5) })
+}
+
 // rep stosb (memset: rdi=dest, rcx=count, al=value)
 fn asm_rep_stosb(mut g Gen) {
 	g.emit(0xF3)

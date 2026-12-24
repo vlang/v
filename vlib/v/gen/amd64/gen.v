@@ -820,6 +820,7 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 					slot_offset = (slot_offset + 7) & ~0x7
 					slot_offset += actual_size
 					g.stack_map[op] = -slot_offset
+					slot_offset += 8
 				}
 			}
 		}
@@ -855,18 +856,6 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 				g.alloca_offsets[val_id] = -slot_offset
 				slot_offset += 8 // Slot for the pointer
 				g.stack_map[val_id] = -slot_offset
-			}
-
-			if instr.op == .inline_string_init {
-				mut string_size := g.type_size(instr.typ)
-				if string_size <= 0 {
-					string_size = 24
-				}
-				slot_offset = (slot_offset + 15) & ~0xF
-				slot_offset += string_size
-				slot_offset += 8 // pointer slot
-				g.stack_map[val_id] = -slot_offset
-				continue
 			}
 
 			if instr.op == .insertvalue || instr.op == .struct_init {
@@ -1590,23 +1579,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			if g.is_zero_const(src_id) && g.is_aggregate_type(dst_type) {
 				g.load_val_to_reg(int(r11), ptr_id)
-				asm_xor_reg_reg(mut g, rax)
-				// Compact fields can end partway through a word. Leave the
-				// following field intact, even for an implicit zero initializer.
-				mut off := 0
-				for off + 8 <= dst_elem_size {
-					asm_mov_mem_base_disp_rax(mut g, r11, off)
-					off += 8
-				}
-				if dst_elem_size - off >= 4 {
-					asm_store_dword_base_disp(mut g, r11, off)
-					off += 4
-				}
-				if dst_elem_size - off >= 2 {
-					asm_store_word_base_disp(mut g, r11, off)
-					off += 2
-				}
-				if off < dst_elem_size { asm_store_byte_base_disp(mut g, r11, off) }
+				g.emit_zero_memory(r11, dst_elem_size)
 				return
 			}
 
@@ -2356,8 +2329,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 			len_id := instr.operands[1]
 			is_lit_id := instr.operands[2]
 
-			base_offset := g.stack_map[val_id]
-			struct_offset := base_offset + 8 // string data lives above pointer slot
+			// Like struct_init, the SSA value is the aggregate itself.
+			struct_offset := g.stack_map[val_id]
 			str_off, _ := g.struct_field_offset_and_size(instr.typ, 0, 0, 8)
 			len_off, len_size := g.struct_field_offset_and_size(instr.typ, 1, 8, 8)
 			is_lit_off, is_lit_size := g.struct_field_offset_and_size(instr.typ, 2, 16,
@@ -2374,10 +2347,6 @@ fn (mut g Gen) gen_instr(val_id int) {
 			// Store is_lit field
 			g.load_val_to_reg(0, is_lit_id)
 			g.emit_sized_store_rbp(struct_offset + is_lit_off, is_lit_size)
-
-			// Return pointer to struct
-			asm_lea_rax_rbp_disp32(mut g, struct_offset)
-			g.store_reg_to_val(0, val_id)
 		}
 		.select {
 			if instr.operands.len >= 3 {
@@ -3140,12 +3109,7 @@ fn (mut g Gen) copy_indirect_param_from_reg(param_id int, src_reg int) {
 		asm_mov_reg_reg(mut g, r10, Reg(src_reg))
 	}
 	g.load_address_of_val_to_reg(int(r11), param_id)
-	num_chunks := (param_size + 7) / 8
-	for i := 0; i < num_chunks; i++ {
-		disp := i * 8
-		asm_mov_rax_mem_base_disp(mut g, r10, disp)
-		asm_mov_mem_base_disp_rax(mut g, r11, disp)
-	}
+	g.emit_copy_memory(r11, r10, param_size)
 }
 
 fn (mut g Gen) load_float_bits_to_reg(val_id int, reg int) {
@@ -3577,52 +3541,67 @@ fn (mut g Gen) emit_sized_load_base_disp(base Reg, disp int, size int) {
 	}
 }
 
-// emit_copy_memory copies exactly `size` bytes without reading or writing past
-// either aggregate. Struct sizes are not always multiples of eight.
+// emit_copy_memory copies exactly size bytes, including partial final words.
 fn (mut g Gen) emit_copy_memory(dst Reg, src Reg, size int) {
+	g.emit_memory_range(dst, 0, src, size, false)
+}
+
+fn (mut g Gen) emit_zero_memory(dst Reg, size int) {
+	asm_xor_reg_reg(mut g, rax)
+	g.emit_memory_range(dst, 0, rax, size, true)
+}
+
+// emit_memory_range uses REP for large aggregates. Preserve the incoming
+// argument registers when copying parameters and the hidden result pointer
+// when returning a struct. Neither the copy nor the fill may round up.
+fn (mut g Gen) emit_memory_range(dst Reg, disp int, src Reg, size int, zero bool) {
 	mut offset := 0
+	if g.optimize_runtime && size >= 64 {
+		asm_push(mut g, rdi)
+		asm_push(mut g, rcx)
+		if !zero {
+			asm_push(mut g, rsi)
+			asm_mov_reg_reg(mut g, rsi, src)
+		}
+		if dst == rbp {
+			asm_lea_rbp_disp(mut g, rdi, disp)
+		} else if dst != rdi {
+			asm_mov_reg_reg(mut g, rdi, dst)
+		}
+		asm_mov_reg_imm32(mut g, rcx, u32(size / 8))
+		asm_rep_words(mut g, zero)
+		if !zero {
+			asm_pop(mut g, rsi)
+		}
+		asm_pop(mut g, rcx)
+		asm_pop(mut g, rdi)
+		offset = size / 8 * 8
+	}
 	for offset + 8 <= size {
-		g.emit_sized_load_base_disp(src, offset, 8)
-		asm_mov_mem_base_disp_rax(mut g, dst, offset)
+		if !zero { g.emit_sized_load_base_disp(src, offset, 8) }
+		asm_mov_mem_base_disp_rax(mut g, dst, disp + offset)
 		offset += 8
 	}
-	remaining := size - offset
-	if remaining >= 4 {
-		g.emit_sized_load_base_disp(src, offset, 4)
-		asm_store_dword_base_disp(mut g, dst, offset)
+	if size - offset >= 4 {
+		if !zero { g.emit_sized_load_base_disp(src, offset, 4) }
+		asm_store_dword_base_disp(mut g, dst, disp + offset)
 		offset += 4
 	}
 	if size - offset >= 2 {
-		g.emit_sized_load_base_disp(src, offset, 2)
-		asm_store_word_base_disp(mut g, dst, offset)
+		if !zero { g.emit_sized_load_base_disp(src, offset, 2) }
+		asm_store_word_base_disp(mut g, dst, disp + offset)
 		offset += 2
 	}
 	if offset < size {
-		g.emit_sized_load_base_disp(src, offset, 1)
-		asm_store_byte_base_disp(mut g, dst, offset)
+		if !zero { g.emit_sized_load_base_disp(src, offset, 1) }
+		asm_store_byte_base_disp(mut g, dst, disp + offset)
 	}
 }
 
-// emit_zero_stack_range clears exactly `size` bytes of a frame object.
+// emit_zero_stack_range clears exactly size bytes of a frame object.
 fn (mut g Gen) emit_zero_stack_range(offset int, size int) {
 	asm_xor_reg_reg(mut g, rax)
-	mut cursor := 0
-	for cursor + 8 <= size {
-		asm_store_rbp_disp_reg(mut g, offset + cursor, rax)
-		cursor += 8
-	}
-	remaining := size - cursor
-	if remaining >= 4 {
-		asm_store_rbp_disp32_reg32(mut g, offset + cursor, rax)
-		cursor += 4
-	}
-	if size - cursor >= 2 {
-		asm_store_rbp_disp16_reg16(mut g, offset + cursor, rax)
-		cursor += 2
-	}
-	if cursor < size {
-		asm_store_rbp_disp8_reg8(mut g, offset + cursor, rax)
-	}
+	g.emit_memory_range(rbp, offset, rax, size, true)
 }
 
 fn (mut g Gen) load_address_of_val_to_reg(reg int, val_id int) {
