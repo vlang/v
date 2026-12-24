@@ -99,8 +99,7 @@ mut:
 	memory bool
 	// rnd holds an archive opened from a random-access source by
 	// `open_random_reader`, which `read_at` serves instead of `file`.
-	rnd           io.RandomReader
-	random_source bool
+	rnd ?io.RandomReader
 	// The archive being read is accessed by offset, so opening it only reads
 	// its central directory and an entry is decompressed when it is read.
 	file       os.File
@@ -239,12 +238,11 @@ pub fn open_random_reader(r io.RandomReader, size u64) !&Zip {
 // applying `limits` to what it reads.
 pub fn open_random_reader_with_limits(r io.RandomReader, size u64, limits Limits) !&Zip {
 	mut z := &Zip{
-		mode:          .read_only
-		level:         .no_compression
-		limits:        limits
-		rnd:           r
-		random_source: true
-		file_size:     size
+		mode:      .read_only
+		level:     .no_compression
+		limits:    limits
+		rnd:       r
+		file_size: size
 	}
 	z.parse() or { return parse_error(err) }
 	return z
@@ -328,12 +326,12 @@ fn (mut z Zip) read_at(pos u64, n int) ![]u8 {
 	if z.memory {
 		return z.data[int(pos)..int(pos) + n].clone()
 	}
-	if z.random_source {
+	if rnd := z.rnd {
 		mut rbuf := []u8{len: n}
 		mut rdone := 0
 		for rdone < n {
 			mut chunk := unsafe { rbuf[rdone..] }
-			got := z.rnd.read_from(pos + u64(rdone), mut chunk) or {
+			got := rnd.read_from(pos + u64(rdone), mut chunk) or {
 				return error('cannot read the archive: ${err.msg()}')
 			}
 			if got <= 0 {
@@ -761,7 +759,7 @@ pub fn (mut z Zip) index() !int {
 // check_readable reports whether the sealed entry `e` can be read back from the
 // opened archive, a file or bytes in memory, within the limits.
 fn (z &Zip) check_readable(e ZipEntry) ! {
-	if !e.retained || (!z.file_open && !z.memory && !z.random_source) {
+	if !e.retained || (!z.file_open && !z.memory && z.rnd == none) {
 		return error('szip: entry has already been written to the archive')
 	}
 	z.limits.check_entry(e.name, e.csize, e.size, z.total_read)!
