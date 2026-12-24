@@ -282,6 +282,7 @@ fn (t &Transformer) multi_if_assign_target_was_moved(tail GuardReturnTail, index
 	} else {
 		tail.assign_lhs_ids[index]
 	}
+	if t.tc.ownership_assignment_reinitializes_moved_value(lhs_id) { return true }
 	if tail.assign_original_lhs_ids.len > 0
 		&& t.expr_root_ident_name(lhs_id) in tail.assign_shadowed_names {
 		// A read of a generated binding does not move the shadowed destination.

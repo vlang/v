@@ -325,6 +325,7 @@ mut:
 	temp_counter                        int
 	global_temp_counter                 int
 	pending_stmts                       []NodeId
+	clone_shares_literals               bool // see make_borrowed_read_clone
 	smartcast_stack                     []SmartcastContext
 	generic_typeof_smartcasts           []SmartcastContext // narrowings of the generic body being cloned, for its `typeof` fold
 	invalidated_smartcasts              map[string]bool
@@ -20977,7 +20978,7 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		} else {
 			u32(0)
 		}
-		rhs := t.transform_expr(rhs_id)
+		mut rhs := t.transform_expr(rhs_id)
 		mut prelude := []NodeId{}
 		t.drain_pending(mut prelude)
 		// Promoted locals use pointers for storage, but a copied binding reads the value.
@@ -21011,6 +21012,11 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		}
 		if typ == 0 && lhs.typ != 0 {
 			typ = lhs.typ
+		}
+		// A copied local that stays an owner gives the new binding its own storage.
+		if typ != 0 && rhs_node.kind in [.ident, .paren] {
+			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, typ)
+			t.drain_pending(mut prelude)
 		}
 		lowered_rhs << rhs
 		rhs_types << if typ != 0 {
@@ -21197,10 +21203,11 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 			field_type_id := field_type.source_type_id()
 			field := t.make_named_selector(tmp_name, field_name, field_type_id)
 			target_type := t.multi_assign_slot_target_type(lhs_id, lhs, field_type_id)
+			was_moved := t.tc.ownership_assignment_reinitializes_moved_value(lhs_id)
 			if t.assignment_sum_target(target_type) != 0 {
 				// Replace the declared sum storage just as a single assignment does,
 				// including variant wrapping, ownership and narrowing invalidation.
-				assignment := if node.skip_ownership_drops()
+				assignment := if node.skip_ownership_drops() || was_moved
 					|| t.tc.ownership_expr_moves_storage(rhs_id, lhs_id) {
 					t.make_assign_without_ownership_drop(lhs_id, field)
 				} else {
@@ -21213,7 +21220,7 @@ fn (mut t Transformer) try_expand_multi_return_assign(node Node) ?[]NodeId {
 			}
 			mut lvalue := t.transform_lvalue(lhs_id)
 			t.drain_pending(mut result)
-			if (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+			if !was_moved && (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
 				|| (!node.skip_ownership_drops() && t.autofree_call_returns_fresh_owned(rhs_id)))
 				&& t.tc.ownership_type_requires_destruction(field_type) {
 				lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
@@ -21282,6 +21289,10 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 	if !isnil(t.tc) {
 		for i in 0 .. lhs_count {
 			lhs_id := t.multi_assign_lhs_id(node, i)
+			if t.tc.ownership_assignment_reinitializes_moved_value(lhs_id) {
+				lhs_was_moved[i] = true
+				continue
+			}
 			for j in 0 .. rhs_count {
 				rhs_id := t.multi_assign_rhs_id(node, j)
 				if t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
