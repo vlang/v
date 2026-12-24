@@ -169,6 +169,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut duplicate_functions := map[string]bool{}
 	mut declaration_groups := map[string][]flat.NodeId{}
 	mut public_functions := map[string]bool{}
+	mut conditional_functions := map[string]bool{}
 	mut constants := map[string]map[string]flat.NodeId{}
 	mut globals := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
@@ -245,6 +246,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 				declarations[name] = id
 				declaration_groups[name] << id
 				public_functions[name] = a.node(id).op == .arrow
+				if attributes[int(id)].any(it.starts_with('if ')) {
+					conditional_functions[name] = true
+				}
 				functions << id
 				function_files[int(id)] = file
 			}
@@ -294,6 +298,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		sources:      source_texts
 		modules:      modules
 	}
+	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
@@ -329,6 +334,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			continue
 		}
 		g.signatures[name] = signature
+	}
+	for name, _ in g.signatures {
+		symbol := name.all_after_last('.')
+		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
 	}
 	for raw in inactive_parser.a.file_node_ids {
 		file_node := inactive_parser.a.node(flat.NodeId(raw))
@@ -469,6 +478,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	}
 	g.order = g.order.filter(it in reachable)
 	g.collect_generic_types()
+	g.collect_early_functions()
 	mut checked := 0
 	mut selected_checked := 0
 	for name in g.order {
@@ -659,6 +669,12 @@ fn (mut g Generator) order_supported_function(name string, mut colors map[string
 	colors[name] = 1
 	mut abstracted := []string{}
 	for callee in function.calls {
+		if colors[callee] == 1 && g.can_abstract(callee) {
+			// Recursion without a measure. The call uses the signature of the callee
+			// only, and the proof claims nothing about termination.
+			abstracted << callee
+			continue
+		}
 		if !g.order_supported_function(callee, mut colors, mut failures) {
 			if g.can_abstract(callee) {
 				abstracted << callee
@@ -745,6 +761,14 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 					return error('imported function `${name}` is not public')
 				}
 				a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
+			} else if owner.children_count <= 1 {
+				// `Matrix.identity()` and `svg.Matrix.identity()` call a static method.
+				name := static_method_name(a, owner, callee.value, module_name, imports, locals)
+				if name in declarations
+					&& (name.starts_with(qualified_function(module_name, owner.value))
+						|| public_functions[name]) {
+					a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
+				}
 			}
 		}
 	}
@@ -777,6 +801,22 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 	for child in a.children_of(&node) {
 		resolve_call_targets(mut a, child, module_name, imports, declarations, public_functions, locals)!
 	}
+}
+
+// static_method_name names the function that `Type.method` or `module.Type.method`
+// calls if the owner is a type.
+fn static_method_name(a &flat.FlatAst, owner &flat.Node, method string, module_name string, imports map[string]string, locals map[string]bool) string {
+	marker := flat.static_type_method_name_marker
+	if owner.kind == .ident && owner.children_count == 0 && owner.value !in locals {
+		return qualified_function(module_name, '${owner.value}${marker}${method}')
+	}
+	if owner.kind == .selector && owner.children_count == 1 {
+		root := a.child_node(owner, 0)
+		if root.kind == .ident && root.value in imports && root.value !in locals {
+			return qualified_function(imports[root.value], '${owner.value}${marker}${method}')
+		}
+	}
+	return ''
 }
 
 // collect_conditional_functions finds the function declarations in every branch
@@ -816,6 +856,11 @@ fn function_body_end(file string, source string, start int, prefs &pref.Preferen
 	return -1
 }
 
+// comptime_names lists the names that translation supports after `$`: the kinds
+// of types in `T is $int`, and calls. `x.$name` stays unsupported.
+const comptime_names = ['int', 'float', 'array', 'array_fixed', 'array_dynamic', 'map', 'option',
+	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error']
+
 fn function_preflight(file string, source string, start int, end int, prefs &pref.Preferences) ! {
 	if start < 0 || end <= start || end > source.len {
 		return error('function has no reliable source span')
@@ -827,7 +872,8 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 		tok := s.scan()
 		if tok == .eof { break }
 		// Statement `$if` chains are preserved and evaluated for the host target.
-		if previous == .dollar && tok !in [.key_if, .key_else] {
+		if previous == .dollar && tok !in [.key_if, .key_else, .key_for, .key_struct, .key_interface,
+			.key_enum, .lpar] && !(tok == .name && s.lit in comptime_names) {
 			return error('unsupported verification syntax `$${if tok == .name {
 				s.lit
 			} else {
@@ -890,12 +936,13 @@ fn is_neutral_module_attribute(attr string) bool {
 // is_neutral_function_attribute reports whether a function attribute leaves the
 // function's V semantics unchanged. Bounds and overflow goals stay in force for
 // `direct_array_access` and `ignore_overflow`. A call to a `noreturn` function
-// is still treated as one that can return, which only adds paths. Conditional
-// (`if flag ?`), export and calling-convention attributes remain unsupported.
+// is still treated as one that can return, which only adds paths. A build can
+// leave out the calls of a conditional (`if flag ?`) function, see
+// `conditional_call`. Export and calling-convention attributes remain unsupported.
 fn is_neutral_function_attribute(attr string) bool {
-	return attribute_name(attr) in ['inline', 'noinline', 'direct_array_access', 'ignore_overflow',
-		'manualfree', 'markused', 'unsafe', 'must_use', 'deprecated', 'deprecated_after', 'no_profile',
-		'no_trace', 'reused', 'noreturn']
+	return attr.starts_with('if ') || attribute_name(attr) in ['inline', 'noinline',
+		'direct_array_access', 'ignore_overflow', 'manualfree', 'markused', 'unsafe', 'must_use',
+		'deprecated', 'deprecated_after', 'no_profile', 'no_trace', 'reused', 'noreturn']
 }
 
 // directive_changes_v_semantics reports whether a `#` directive can change the C

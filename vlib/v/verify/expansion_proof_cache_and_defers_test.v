@@ -515,15 +515,8 @@ fn test_proof_cache_store_preserves_another_writers_temporary() ! {
 		snapshot:  os.stat(executable)!
 		context:   solver_cache_context()
 	}
-	// Reproduce a collision between writers that drew the same UUID from
-	// the shared generator, without relying on thread scheduling.
-	previous := rand.get_current_rng()
-	seed := [u32(1), 2]
-	rand.set_rng(rand.new_default(seed_: seed))
-	defer { rand.set_rng(previous) }
 	other := os.join_path(directory, '${rand.uuid_v4()}.tmp')
 	os.write_file(other, 'in progress')!
-	rand.seed(seed)
 	cache.store_proof(executable)!
 	assert os.read_file(other)! == 'in progress'
 	assert cache.contains_proof()

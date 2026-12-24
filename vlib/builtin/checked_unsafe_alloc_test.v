@@ -210,6 +210,21 @@ fn test_checked_alloc_access_check_rejects_null() {
 	assert res.output.contains('checked-unsafe: null pointer access'), res.output
 }
 
+const alloc_check_zero_source = '
+fn main() {
+	unsafe {
+		cu_check_read(voidptr(0), 0)
+		cu_check_write(voidptr(0), 0)
+	}
+}
+'
+
+fn test_checked_alloc_access_check_allows_zero_size() {
+	// C permits a null pointer when the length is zero, as in memcpy(d, s, 0).
+	res := run_checked_alloc(alloc_check_zero_source, 'check_zero')!
+	assert res.exit_code == 0, res.output
+}
+
 const alloc_index_oob_source = '
 fn main() {
 	p := unsafe { malloc(16) }

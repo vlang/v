@@ -1,6 +1,6 @@
 // vtest build: macos && arm64
 
-module arm64
+module main
 
 import os
 import v.util.vtest.native_fixture

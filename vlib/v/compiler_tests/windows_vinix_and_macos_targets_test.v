@@ -152,51 +152,60 @@ fn main() {
 }
 '
 
+struct DarwinIdentityMode {
+	arch         string
+	freestanding bool
+}
+
 fn test_macos_signal_identity_selects_kernel_only_for_raw_amd64() ! {
 	root := os.join_path(os.vtmp_dir(), 'macos_signal_identity_selection_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nfn main() { println(os.is_main_thread()) }\n')!
+	modes := [
+		DarwinIdentityMode{'amd64', false},
+		DarwinIdentityMode{'amd64', true},
+		DarwinIdentityMode{'arm64', false},
+		DarwinIdentityMode{'arm64', true},
+	]
 	for target_os in ['macos', 'ios'] {
-		for arch in ['amd64', 'arm64'] {
-			modes := [false, true]
-			outputs := modes.map(os.join_path(root, '${target_os}_${arch}_${it}.c'))
-			mut jobs := []thread os.Result{}
-			for i, freestanding in modes {
-				mut command := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os',
-					target_os, '-arch', arch]
-				if freestanding { command << '-freestanding' }
-				command << ['-o', outputs[i], source]
-				jobs << spawn os.exec(command)
+		outputs := modes.map(os.join_path(root, '${target_os}_${it.arch}_${it.freestanding}.c'))
+		mut jobs := []thread os.Result{}
+		for i, mode in modes {
+			mut command := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-os',
+				target_os, '-arch', mode.arch]
+			if mode.freestanding { command << '-freestanding' }
+			command << ['-o', outputs[i], source]
+			jobs << spawn os.exec(command)
+		}
+		results := jobs.wait()
+		for i, built in results {
+			arch := modes[i].arch
+			freestanding := modes[i].freestanding
+			output := outputs[i]
+			assert built.exit_code == 0, '${target_os}, ${arch}, freestanding=${freestanding}: ${built.output}'
+			code := os.read_file(output)!
+			// iOS currently selects signal_default.c.v, rather than Darwin's
+			// helper. Preserve that backend's existing identity selection too.
+			definition := if target_os == 'ios' {
+				'bool os__is_main_thread(void) {'
+			} else {
+				'u64 os__signal_thread_id(void) {'
 			}
-			results := jobs.wait()
-			for i, built in results {
-				freestanding := modes[i]
-				output := outputs[i]
-				assert built.exit_code == 0, '${target_os}, ${arch}, freestanding=${freestanding}: ${built.output}'
-				code := os.read_file(output)!
-				// iOS currently selects signal_default.c.v, rather than Darwin's
-				// helper. Preserve that backend's existing identity selection too.
-				definition := if target_os == 'ios' {
-					'bool os__is_main_thread(void) {'
-				} else {
-					'u64 os__signal_thread_id(void) {'
-				}
-				start := code.index(definition) or {
-					return error('missing Darwin thread identity definition in ${output}')
-				}
-				body := code[start..].all_before('\n}')
-				if target_os == 'ios' && freestanding {
-					assert !code.contains('u64 os__signal_thread_id(void) {'), target_os
-					assert body.contains('return os__g_main_thread_id == bf_gettid();'), body
-				} else if target_os == 'macos' && freestanding && arch == 'amd64' {
-					assert body.contains('bf_gettid()'), body
-					assert !body.contains('pthread_self()'), body
-				} else {
-					assert body.contains('pthread_self()'), body
-					assert !body.contains('bf_gettid()'), body
-				}
+			start := code.index(definition) or {
+				return error('missing Darwin thread identity definition in ${output}')
+			}
+			body := code[start..].all_before('\n}')
+			if target_os == 'ios' && freestanding {
+				assert !code.contains('u64 os__signal_thread_id(void) {'), target_os
+				assert body.contains('return os__g_main_thread_id == bf_gettid();'), body
+			} else if target_os == 'macos' && freestanding && arch == 'amd64' {
+				assert body.contains('bf_gettid()'), body
+				assert !body.contains('pthread_self()'), body
+			} else {
+				assert body.contains('pthread_self()'), body
+				assert !body.contains('bf_gettid()'), body
 			}
 		}
 	}
@@ -360,9 +369,9 @@ fn test_macos_vlibc_thread_ownership_and_raw_imports() ! {
 	os.mkdir_all(work)!
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib/builtin/testdata/macos_vlibc_threads/main.v')
+	mut jobs := []thread os.Result{}
+	mut programs := []string{}
 	for optimized in [false, true] {
-		mut jobs := []thread os.Result{}
-		mut programs := []string{}
 		for autofree in [false, true] {
 			program := os.join_path(work, 'threads-${optimized}-${autofree}')
 			programs << program
@@ -373,29 +382,29 @@ fn test_macos_vlibc_thread_ownership_and_raw_imports() ! {
 			command << ['-o', program, source]
 			jobs << spawn os.exec(command)
 		}
-		results := jobs.wait()
-		for i, built in results {
-			program := programs[i]
-			assert built.exit_code == 0, built.output
-			mut process := os.new_process(program)
-			process.set_redirect_stdio()
-			process.run()
-			deadline := time.sys_mono_now() + 10 * i64(time.second)
-			for process.is_alive() && time.sys_mono_now() < deadline {
-				time.sleep(time.millisecond)
-			}
-			if process.is_alive() { process.signal_kill() }
-			process.wait()
-			output := process.stdout_slurp() + process.stderr_slurp()
-			code := process.code
-			process.close()
-			assert code == 0 && output == 'vlibc thread ownership passed\n', output
-			$if amd64 {
-				undefined := os.exec(['nm', '-u', program])
-				assert undefined.exit_code == 0 && undefined.output.trim_space() == '', undefined.output
-				loads := os.exec(['otool', '-l', program])
-				assert loads.exit_code == 0 && !loads.output.contains('LC_LOAD_DYLIB'), loads.output
-			}
+	}
+	results := jobs.wait()
+	for i, built in results {
+		program := programs[i]
+		assert built.exit_code == 0, built.output
+		mut process := os.new_process(program)
+		process.set_redirect_stdio()
+		process.run()
+		deadline := time.sys_mono_now() + 10 * i64(time.second)
+		for process.is_alive() && time.sys_mono_now() < deadline {
+			time.sleep(time.millisecond)
+		}
+		if process.is_alive() { process.signal_kill() }
+		process.wait()
+		output := process.stdout_slurp() + process.stderr_slurp()
+		code := process.code
+		process.close()
+		assert code == 0 && output == 'vlibc thread ownership passed\n', output
+		$if amd64 {
+			undefined := os.exec(['nm', '-u', program])
+			assert undefined.exit_code == 0 && undefined.output.trim_space() == '', undefined.output
+			loads := os.exec(['otool', '-l', program])
+			assert loads.exit_code == 0 && !loads.output.contains('LC_LOAD_DYLIB'), loads.output
 		}
 	}
 }

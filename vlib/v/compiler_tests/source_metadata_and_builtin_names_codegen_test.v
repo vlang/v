@@ -204,13 +204,15 @@ fn test_prod_embed_file_keeps_bytes_after_source_removed() {
 	os.write_file(payload, 'original payload')!
 	src := os.join_path(tmp_dir, 'main.v')
 	bin := os.join_path(tmp_dir, 'main')
+	// Production programs omit assertions, so check the embedded bytes in the test.
 	os.write_file(src,
-		"fn main() {\n\tdata := \$embed_file('payload.txt')\n\tassert data.to_string() == 'original payload'\n}\n")!
-	result := os.exec([@VEXE, '-prod', '${src}', '-o', bin])
+		"fn main() {\n\tdata := \$embed_file('payload.txt')\n\tprint(data.to_string())\n}\n")!
+	result := os.exec([@VEXE, '-prod', '-no-prod-options', src, '-o', bin])
 	assert result.exit_code == 0, result.output
 	os.rm(payload)!
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
+	assert run.output == 'original payload', run.output
 }
 
 // The runtime's own `array` struct is typed into C under that name, and a local that

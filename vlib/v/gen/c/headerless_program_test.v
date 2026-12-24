@@ -532,7 +532,8 @@ fn main() {
 	assert brotli.exit_code == 0, brotli.output
 	assert os.read_file(brotli_c)!.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
 	assert generated.exit_code == 0, generated.output
-	assert os.read_file(c_file)!.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
+	includes := self_c_lines_containing(os.read_file(c_file)!, '#include', 0)
+	assert includes.all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
 	for run in results {
 		assert run.exit_code == 0, run.output
 		assert run.output == 'OK\n', run.output

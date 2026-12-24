@@ -19321,6 +19321,11 @@ fn (g &FlatGen) should_emit_c_extern_decl_from_file(cfn string, source_file stri
 		// SDK header in the same source file cannot declare their private facade.
 		return true
 	}
+	// iOS print/println call the Objective-C bridge in thirdparty/ios/ios.m, which no
+	// included header declares: the prototype must come from the V binding in cfns.c.v.
+	if cfn == 'WrappedNSLog' {
+		return g.target.os == 'ios'
+	}
 	// These stdlib bindings remain necessary when unrelated modules use headers.
 	// In particular, some Linux headers hide pipe2 unless GNU feature macros are enabled.
 	if g.c_source_file_is_in_vlib(source_file)

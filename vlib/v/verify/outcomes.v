@@ -11,8 +11,7 @@ fn is_literal_error(a &flat.FlatAst, node &flat.Node) bool {
 // for the conditional that joins the exits of an expanded call.
 fn (g &Generator) absent(typ Scalar) Value {
 	if typ in [.void, .opaque] { return Value{ typ: typ, present: 'false' } }
-	term := if typ == .boolean { 'false' } else { '(_ bv0 ${g.width(typ)})' }
-	return Value{ typ: typ, term: term, present: 'false' }
+	return Value{ typ: typ, term: g.zero_term(typ), present: 'false' }
 }
 
 fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
@@ -25,7 +24,7 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		return
 	}
 	if node.children_count != 1 { return g.failure(node, 'expected one option or result value') }
-	id := g.a.child(node, 0)
+	id := g.unwrap_value(g.a.child(node, 0))
 	expr := g.a.node(id)
 	if (g.return_mode == '?' && expr.kind == .none_expr)
 		|| (g.return_mode == '!' && is_literal_error(g.a, expr) && 'error' !in g.functions && 'error' !in state.bindings) {
@@ -69,7 +68,9 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 	}
 	if g.return_mode != '' && expr.kind == .call && expr.children_count > 0
 		&& int(g.callee_id(expr)) !in g.method_targets
-		&& int(g.callee_id(expr)) in g.abstract_methods && !g.in_contract
+		&& (int(g.callee_id(expr)) in g.abstract_methods
+			|| (g.a.child_node(expr, 0).kind == .ident
+				&& g.a.child_node(expr, 0).value in state.bindings)) && !g.in_contract
 		&& g.constant_stack.len == 0 && !expr.is_mut {
 		// `return c.exec(q)` of a method that only the receiver's value
 		// resolves forwards a failure like a known fallible call.
@@ -101,6 +102,8 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, g.absent(g.return_type), state)!
 		return
 	}
+	// The caller receives the array or the reference itself.
+	if g.return_type == .opaque { g.escape_value(value, state) }
 	payload := g.convert_value(node, value, g.return_type, '')!
 	g.check_return(node, Value{ ...payload, present: present }, state)!
 }
@@ -192,9 +195,15 @@ fn (g &Generator) call_is_fallible(node &flat.Node) bool {
 	if node.kind != .call || node.children_count < 1 { return false }
 	callee_id := g.callee_id(node)
 	callee := g.a.node(callee_id)
-	target := g.method_targets[int(callee_id)] or {
-		if callee.kind != .ident || callee.children_count != 0 { return false }
-		callee.value
+	target := if callee.kind == .index {
+		// `decode[T](x)`
+		name, _ := g.generic_target(callee) or { return false }
+		name
+	} else {
+		g.method_targets[int(callee_id)] or {
+			if callee.kind != .ident || callee.children_count != 0 { return false }
+			callee.value
+		}
 	}
 	if function := g.functions[target] {
 		return function.return_mode != ''
@@ -221,6 +230,17 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 			return g.map_lookup(owner, g.a.child(node, 1), mut state)
 		}
 	}
+	// `x or { ... }` and `if y := x { ... }` of an option variable or field.
+	if option := g.opaque_operand(id, state) {
+		if payload := option_payload(option.type_name) {
+			label := g.source_text(node)
+			value := g.fresh_of_type(node, payload, label)!
+			return Value{
+				...value
+				present: g.fresh_scalar('${label} has a value', .boolean).term
+			}
+		}
+	}
 	if node.kind == .call && node.children_count > 0 {
 		mut outputs := []Value{}
 		value := g.call_with_results(node, mut state, false, false, mut outputs)!
@@ -235,6 +255,19 @@ struct ErrScope {
 	had   bool
 	outer Binding
 	loops int
+}
+
+// option_payload returns `mod.Foo` for the option type `mod.?Foo`.
+fn option_payload(type_name string) ?string {
+	mark := type_name.index('?') or { return none }
+	prefix := type_name[..mark]
+	payload := type_name[mark + 1..]
+	if payload == '' || (prefix != '' && !prefix.ends_with('.')) { return none }
+	return if payload in builtin_type_names || payload.all_before('[').contains('.') {
+		payload
+	} else {
+		prefix + payload
+	}
 }
 
 fn restore_err(mut state State, had bool, outer Binding) {
@@ -316,16 +349,10 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 			return g.failure(handler, 'expected an unmodeled fallback value')
 		}
 		g.statements(g.a.children_of(handler)[..count - 1], mut failed)!
-		g.forwarded_opaque(g.a.child(inner, 0), failed) or {
-			fallback := g.expression(g.a.child(inner, 0), mut failed)!
-			if fallback.typ != .opaque {
-				return g.failure(handler, 'expected an unmodeled fallback value')
-			}
-			fallback
-		}
+		g.forget_value(g.a.child(inner, 0), mut failed)!
 		restore_err(mut failed, had_err, outer_err)
 		g.merge_states(node, value.present, success, failed, mut state)!
-		return Value{ typ: .opaque }
+		return payload
 	}
 	fallback := g.value_branch(g.a.child(node, 1), mut failed)!
 	other := g.convert_value(node, fallback, payload.typ, '')!

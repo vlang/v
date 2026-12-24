@@ -3,15 +3,13 @@ module ssa
 import v.flat
 
 // initialize_deferred_stmts collects every defer body of a function, in
-// document order, and gives it an i1 activation slot. The slot records whether
-// the defer statement was reached; scoped emission resets it after the body
-// ran, so a defer in a loop runs once per iteration.
+// document order. Lexical defers use a flag reset at scope exit. A defer(fn)
+// can be reached repeatedly before function exit, so it needs a count.
 fn (mut b Builder) initialize_deferred_stmts(body_ids []flat.NodeId) {
 	mut pending := []flat.NodeId{}
 	for i := body_ids.len; i > 0; i-- {
 		pending << body_ids[i - 1]
 	}
-	zero := b.m.get_or_add_const(b.i1_type, '0')
 	for pending.len > 0 {
 		id := pending.pop()
 		if !b.valid_node_id(id) {
@@ -25,7 +23,9 @@ fn (mut b Builder) initialize_deferred_stmts(body_ids []flat.NodeId) {
 			if node.children_count > 0 {
 				body_id := b.a.child(&node, 0)
 				if body_id !in b.defer_active_slots {
-					active := b.emit0(.alloca, b.m.type_store.get_ptr(b.i1_type))
+					slot_type := if node.value == 'function' { b.i64_type } else { b.i1_type }
+					zero := b.m.get_or_add_const(slot_type, '0')
+					active := b.emit0(.alloca, b.m.type_store.get_ptr(slot_type))
 					b.emit2(.store, b.void_type, zero, active)
 					b.defer_body_ids << body_id
 					b.defer_active_slots[body_id] = active
@@ -68,11 +68,15 @@ fn (mut b Builder) pop_defer_scope(emit bool) {
 fn (mut b Builder) activate_deferred_stmt(body_id flat.NodeId, function_scoped bool) {
 	if active := b.defer_active_slots[body_id] {
 		b.defer_body_enabled[body_id] = true
+		if function_scoped {
+			count := b.emit1(.load, b.i64_type, active)
+			one := b.m.get_or_add_const(b.i64_type, '1')
+			b.emit2(.store, b.void_type, b.emit2(.add, b.i64_type, count, one), active)
+			return
+		}
 		one := b.m.get_or_add_const(b.i1_type, '1')
 		b.emit2(.store, b.void_type, one, active)
-		if !function_scoped {
-			b.defer_registrations << body_id
-		}
+		b.defer_registrations << body_id
 	}
 }
 
@@ -114,13 +118,26 @@ fn (mut b Builder) emit_deferred_body(body_id flat.NodeId) {
 	defer {
 		b.defer_emission_depth--
 	}
-	active := b.emit1(.load, b.i1_type, active_slot)
+	slot_type := b.m.type_store.types[b.value_type(active_slot)].elem_type
+	counted := slot_type == b.i64_type
+	check_block := if counted { b.m.add_block(b.cur_func, 'defer_check') } else { b.cur_block }
+	if counted {
+		b.emit1(.jmp, b.void_type, ValueID(check_block))
+		b.cur_block = check_block
+	}
+	zero := b.m.get_or_add_const(slot_type, '0')
+	pending := b.emit1(.load, slot_type, active_slot)
+	active := if counted { b.emit2(.ne, b.i1_type, pending, zero) } else { pending }
 	run_block := b.m.add_block(b.cur_func, 'defer_run')
 	next_block := b.m.add_block(b.cur_func, 'defer_next')
 	b.emit3(.br, b.void_type, active, ValueID(run_block), ValueID(next_block))
 	b.cur_block = run_block
-	zero := b.m.get_or_add_const(b.i1_type, '0')
-	b.emit2(.store, b.void_type, zero, active_slot)
+	remaining := if counted {
+		b.emit2(.sub, slot_type, pending, b.m.get_or_add_const(slot_type, '1'))
+	} else {
+		zero
+	}
+	b.emit2(.store, b.void_type, remaining, active_slot)
 	body := b.a.nodes[int(body_id)]
 	if body.kind == .block {
 		for j in 0 .. body.children_count {
@@ -133,7 +150,7 @@ fn (mut b Builder) emit_deferred_body(body_id flat.NodeId) {
 		b.build_stmt(body_id)
 	}
 	if !b.current_block_terminated() {
-		b.emit1(.jmp, b.void_type, ValueID(next_block))
+		b.emit1(.jmp, b.void_type, ValueID(if counted { check_block } else { next_block }))
 	}
 	b.cur_block = next_block
 }

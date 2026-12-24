@@ -18,15 +18,27 @@ fn test_production_if_conditions_keep_required_conditional_groups() {
 	return 1
 }
 fn main() {
-	assert choose(false) == 0
-	assert choose(true) == 1
+	// Production programs omit assertions.
+	if choose(false) != 0 { panic("wrong false branch") }
+	if choose(true) != 1 { panic("wrong true branch") }
 }
 ')!
 	// TinyCC cannot build -prod binaries; use host GCC for TinyCC lanes.
 	prod_cc := if @CCOMPILER in ['tcc', 'tinyc'] { 'gcc' } else { @CCOMPILER }
-	for mode in ['-no-parallel', ''] {
-		result := os.execute('${os.quoted_path(@VEXE)} -no-memory-limit -nocache -prod -cc ${prod_cc} ${mode} run ${os.quoted_path(source)}')
-		assert result.exit_code == 0, '${mode}: ${result.output}'
+	// Exercise production condition checks without optimizing the generated C.
+	modes := ['-no-parallel', '']
+	mut jobs := []thread os.Result{}
+	for i, mode in modes {
+		mut args := [@VEXE, '-no-memory-limit', '-nocache', '-prod', '-no-prod-options', '-cc',
+			prod_cc]
+		if mode != '' {
+			args << mode
+		}
+		args << ['-o', os.join_path(root, 'choose_${i}'), 'run', source]
+		jobs << spawn os.exec(args)
+	}
+	for i, result in jobs.wait() {
+		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
 	}
 	os.write_file(source, 'fn choose(enabled bool) bool {
 	if (enabled) { return true }
@@ -34,16 +46,19 @@ fn main() {
 }
 fn main() { assert choose(true) }
 ')!
-	result := os.execute('${os.quoted_path(@VEXE)} -nocache -prod -check ${os.quoted_path(source)}')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('unnecessary `()` in `if` condition'), result.output
-	os.write_file(source, 'fn choose(enabled bool) bool {
+	nested_source := os.join_path(root, 'nested.v')
+	os.write_file(nested_source, 'fn choose(enabled bool) bool {
 	if (if enabled { true } else { false }) { return true }
 	return false
 }
 fn main() { assert choose(true) }
 ')!
-	nested := os.execute('${os.quoted_path(@VEXE)} -nocache -prod -check ${os.quoted_path(source)}')
+	check := [@VEXE, '-nocache', '-prod', '-check']
+	job := spawn os.exec([...check, source])
+	nested := os.exec([...check, nested_source])
+	result := job.wait()
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('unnecessary `()` in `if` condition'), result.output
 	assert nested.exit_code != 0, nested.output
 	assert nested.output.contains('cannot start with a parenthesized `if` expression'), nested.output
 }
@@ -53,15 +68,24 @@ const diagnostic_tests_dir = os.dir(@FILE)
 const diagnostic_v_dir = os.dir(diagnostic_tests_dir)
 const diagnostic_v_src = os.join_path(diagnostic_v_dir, 'v.v')
 
-fn wasm_diagnostic_compiler(workspace string) string {
+const wasm_compiler_dir = os.join_path(os.vtmp_dir(), 'v_wasm_compiler_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(wasm_compiler_dir) or {}
+}
+
+fn wasm_diagnostic_compiler() !string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('VFLAGS') == '' && os.is_file(shared) && os.is_executable(shared)
 		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(diagnostic_v_src) {
 		return os.real_path(shared)
 	}
-	v_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
-	build :=
-		os.exec([diagnostic_vexe, '-gc', 'none', '-o', v_bin, diagnostic_v_src])
+	v_bin := os.join_path(wasm_compiler_dir, 'compiler') + $if windows { '.exe' } $else { '' }
+	if os.is_executable(v_bin) {
+		return v_bin
+	}
+	os.mkdir_all(wasm_compiler_dir)!
+	build := os.exec([diagnostic_vexe, '-gc', 'none', '-o', v_bin, diagnostic_v_src])
 	assert build.exit_code == 0, build.output
 	return v_bin
 }
@@ -88,7 +112,7 @@ fn test_wasm_unsupported_aggregate_reports_source_error() {
 	workspace := os.join_path(os.vtmp_dir(), 'v_wasm_diagnostic_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	v_bin := wasm_diagnostic_compiler(workspace)
+	v_bin := wasm_diagnostic_compiler()!
 	// Maps of scalar/string keys are supported now; a nested dynamic array is not.
 	source_path := os.join_path(workspace, 'v_wasm_nested_array_${os.getpid()}.v')
 	output_path := source_path.all_before_last('.') + '.wasm'
@@ -109,7 +133,7 @@ fn test_wasm_unsupported_map_helpers_report_errors() {
 	workspace := os.join_path(os.vtmp_dir(), 'v_wasm_map_diagnostic_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	v_bin := wasm_diagnostic_compiler(workspace)
+	v_bin := wasm_diagnostic_compiler()!
 	map_cases := [
 		['println', "fn main() {\n\tmut m := map[string]int{}\n\tm['a'] = 1\n\tprintln(m)\n}\n",
 			'does not support runtime value formatting yet'],
@@ -796,6 +820,7 @@ fn main() { app := sample.App{}; println(reflected[sample.App](&app)) }
 	assert private_result.output.contains('method `sample.App.secret` is private'), private_result.output
 
 	check_direct_unbound_values_require_mut(root, source_path, c_path)!
+	mut commands := [][]string{}
 	for body in [
 		'import sample
 fn reflected[T](mut app T) {
@@ -861,12 +886,18 @@ fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
 			[body]
 		}
 		for invocation in invocations {
-			os.write_file(source_path, invocation + '\n')!
-			missing_mut := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-o', c_path,
-				source_path])
-			assert missing_mut.exit_code != 0, missing_mut.output
-			assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
+			path := os.join_path(root, 'missing_mut_${commands.len}.v')
+			output := os.join_path(root, 'missing_mut_${commands.len}.c')
+			os.write_file(path, invocation + '\n')!
+			commands << [@VEXE, '-no-retry-compilation', '-nocache', '-o', output, path]
 		}
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 4)
+	for i, missing_mut in results {
+		assert missing_mut.exit_code != 0, '${commands[i].last()}: ${missing_mut.output}'
+		assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
 	}
 	os.write_file(source_path, 'import sample
 struct Holder[T] {

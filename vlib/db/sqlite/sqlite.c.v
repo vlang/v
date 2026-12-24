@@ -49,6 +49,10 @@ pub const sqlite_open_subjournal = 0x00002000
 pub const sqlite_open_super_journal = 0x00004000
 pub const sqlite_open_wal = 0x00080000
 
+pub const sqlite_deserialize_freeonclose = 0x01
+pub const sqlite_deserialize_resizeable = 0x02
+pub const sqlite_deserialize_readonly = 0x04
+
 pub enum SyncMode {
 	off
 	normal
@@ -190,6 +194,12 @@ fn C.sqlite3_errmsg(&C.sqlite3) &char
 
 fn C.sqlite3_free(voidptr)
 
+fn C.sqlite3_malloc64(i64) voidptr
+
+fn C.sqlite3_serialize(&C.sqlite3, &char, &i64, u32) &u8
+
+fn C.sqlite3_deserialize(&C.sqlite3, &char, &u8, i64, i64, u32) i32
+
 fn C.sqlite3_changes(&C.sqlite3) i32
 
 fn C.sqlite3_get_autocommit(&C.sqlite3) i32
@@ -212,6 +222,92 @@ pub fn connect(path string) !DB {
 		conn:    db
 		is_open: true
 	}
+}
+
+// connect_from_bytes opens a database from a byte image previously produced
+// by to_bytes (or any other SQLite database file image), without needing a
+// file. The bytes are copied into SQLite-owned memory, which SQLite frees
+// when the database is closed, so `data` need not outlive this call and the
+// result is a regular writable in-memory database. Call outside a transaction.
+pub fn connect_from_bytes(data []u8) !DB {
+	if data.len < 16 || data[..16].bytestr() != 'SQLite format 3\x00' {
+		return &SQLError{
+			msg:  'sqlite: not a SQLite database image'
+			code: int(Result.notadb)
+		}
+	}
+	mut db := connect(':memory:')!
+	// The buffer must come from SQLite's own allocator: FREEONCLOSE makes
+	// SQLite free it, and RESIZEABLE may realloc it. The 20 trailing bytes
+	// are the slack sqlite3_deserialize asks for on malformed input.
+	buf_ptr := C.sqlite3_malloc64(i64(data.len + 20))
+	if buf_ptr == nil {
+		db.close() or {}
+		return &SQLError{
+			msg:  'sqlite: out of memory deserializing database image'
+			code: sqlite_error
+		}
+	}
+	unsafe {
+		vmemcpy(buf_ptr, data.data, data.len)
+	}
+	mut buf := unsafe { (&u8(buf_ptr)).vbytes(data.len + 20) }
+	if buf.len >= 20 {
+		// A WAL-mode image cannot be used as-is after deserializing; marking
+		// the copy rollback-journal makes it readable and writable again.
+		buf[18] = 1
+		buf[19] = 1
+	}
+	code := C.sqlite3_deserialize(db.conn, 0, &u8(buf_ptr), i64(data.len), i64(data.len + 20),
+		sqlite_deserialize_freeonclose | sqlite_deserialize_resizeable)
+	if code != 0 {
+		// With FREEONCLOSE, SQLite has already freed `buf_ptr`, including on
+		// failure, so it must not be freed again here.
+		msg := unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
+		db.close() or {}
+		return &SQLError{
+			msg:  msg
+			code: code
+		}
+	}
+	return db
+}
+
+// to_bytes serializes the main database to a detached byte image that
+// connect_from_bytes can reopen, without writing a file. The result is a
+// copy the caller owns; call outside a transaction.
+pub fn (db &DB) to_bytes() ![]u8 {
+	if !db.is_open {
+		return &SQLError{
+			msg:  'sqlite: database is not open'
+			code: sqlite_error
+		}
+	}
+	mut size := i64(0)
+	ptr := C.sqlite3_serialize(db.conn, 0, &size, 0)
+	if ptr == nil {
+		return &SQLError{
+			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
+			code: sqlite_error
+		}
+	}
+	defer {
+		C.sqlite3_free(ptr)
+	}
+	if size == 0 {
+		return []u8{}
+	}
+	if size < 0 || size > i64(max_int) {
+		return &SQLError{
+			msg:  'sqlite: serialized database image is too large'
+			code: sqlite_error
+		}
+	}
+	mut out := []u8{len: int(size)}
+	unsafe {
+		vmemcpy(out.data, ptr, int(size))
+	}
+	return out
 }
 
 // close Closes the DB.

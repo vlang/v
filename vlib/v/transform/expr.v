@@ -3898,6 +3898,11 @@ fn (mut t Transformer) make_interface_semantic_eq_expr(lhs NodeId, rhs NodeId, i
 	}
 	for impl_id in impl_names {
 		if !t.interface_boxed_type_marked(iface_id, impl_id) { continue }
+		// The box scan also marks the container of a boxed `map[K]V` and the generic
+		// base of a boxed `Box[int]`. No value has either type, and neither can be compared.
+		if impl_id == expr_map_type_id || t.interface_auto_str_impl_is_open_generic(impl_id) {
+			continue
+		}
 		type_id := t.interface_impl_type_id(iface_id, impl_id) or { continue }
 		impl_pointer_id := pointer_to(impl_id)
 		lhs_object := t.cast_to(impl_pointer_id, t.make_selector(lhs_value, '_object', flat.source_type_voidptr))
