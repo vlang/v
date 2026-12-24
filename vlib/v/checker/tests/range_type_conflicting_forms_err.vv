@@ -1,0 +1,6 @@
+@[range: '1..10']
+type Port = int in 1..10
+
+fn main() {
+	_ := Port(5)
+}
