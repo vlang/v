@@ -105,8 +105,10 @@ fn ensures(requires int) int { return requires }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
-fn test_function_contracts_allow_only_the_bare_inline_attribute() {
+fn test_function_contracts_allow_inline_and_verification_attributes() {
 	for source in [
+		'@[total]\nfn f(value int) int requires value > 0 ensures result == value { return value }',
+		'@[never_panics; no_io; no_nan]\nfn f(value int) int ensures result == value { return value }',
 		'@[inline]\nfn f(value int) int requires value > 0 ensures result == value { return value }',
 		'@[if true]\nfn ordinary() {}\n@[inline]\nfn f(value int) int ensures result == value { return value }',
 	] {

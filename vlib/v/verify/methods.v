@@ -75,6 +75,14 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		return ''
 	}
 	if node.kind == .comptime_if {
+		if is_proof_block(node) {
+			// Lemmas must be checked before their callers even in erased code.
+			mut proof_locals := locals.clone()
+			for child in g.a.children_of(node) {
+				g.collect_calls(child, mut proof_locals, mut calls, mut generic_calls)!
+			}
+			return ''
+		}
 		// Branches the host target cannot compile are not part of the program.
 		for branch in g.comptime_live_branches(id)! {
 			g.collect_calls(branch, mut locals, mut calls, mut generic_calls)!
