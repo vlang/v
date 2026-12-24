@@ -2275,6 +2275,27 @@ fn (mut t Transformer) transform_is_condition(cond_id NodeId) NodeId {
 	return t.transform_is_expr(cond_id, cond)
 }
 
+// transform_boolean_condition loads a mutable capture's bool value in a condition.
+// Unlike an assignment or argument, a condition has no expected-type load in cgen.
+fn (mut t Transformer) transform_boolean_condition(id NodeId) NodeId {
+	mut value_id := id
+	for value_id >= 0 {
+		node := t.node_value(value_id)
+		if node.kind == .paren && node.children_count == 1
+			&& node.value !in ['__v_comptime', '__v_comptime_value'] {
+			value_id = t.first_child(node)
+			continue
+		}
+		if node.kind == .ident && t.pointer_value_rvalues[node.value_text()] {
+			if storage := t.pointer_storage_expr_for_value_target(value_id, flat.source_type_bool) {
+				return t.make_prefix_typed(.mul, storage, flat.source_type_bool)
+			}
+		}
+		break
+	}
+	return t.transform_expr_for_type(id, flat.source_type_bool)
+}
+
 // transform_and_chain_smartcasts lowers short-circuit operands under the
 // narrowing implied by the left operand, true for && and false for ||.
 fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
@@ -2285,7 +2306,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 		// Not an && chain -- preserve bare smartcast checks and fully transform
 		// ordinary conditions.
 		if cond.kind == .is_expr { return t.transform_is_condition(cond_id) }
-		return t.transform_expr_for_type(cond_id, flat.source_type_bool)
+		return t.transform_boolean_condition(cond_id)
 	}
 	if cond.children_count < 2 { return cond_id }
 	lhs_id, rhs_id := t.operands(cond)
@@ -2374,7 +2395,7 @@ fn (mut t Transformer) transform_plain_if_branches(id NodeId, node Node) NodeId 
 	has_else := node.children_count >= 3
 	else_id := if has_else { t.child(node, 2) } else { flat.empty_node }
 
-	new_cond_id := t.transform_expr_for_type(cond_id, flat.source_type_bool)
+	new_cond_id := t.transform_boolean_condition(cond_id)
 	cond_pending := t.take_pending()
 	mut new_then_id := flat.empty_node
 	mut new_else_id := flat.empty_node
