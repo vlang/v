@@ -557,15 +557,19 @@ jobs:
           - name: undefined-clang
             cc: clang
             sanitizer: undefined
+            optimize: -cflags "-O2 -mllvm -inline-threshold=75"
           - name: undefined-gcc
             cc: gcc
             sanitizer: undefined
+            optimize: -cflags -O2
           - name: address-gcc
             cc: gcc
             sanitizer: address,pointer-compare,pointer-subtract
+            optimize: -cflags -O2
           - name: address-clang
             cc: clang
             sanitizer: address
+            optimize: -cflags "-O2 -mllvm -inline-threshold=75"
     env:
       VFLAGS: -cc ${{ matrix.cc }} -cflags -fno-omit-frame-pointer
       VJOBS: '2'
@@ -579,7 +583,9 @@ jobs:
       - name: Build V with -fsanitize=${{ matrix.sanitizer }}
         # Include FastC like `v -prod self` does. Without it, every FastC test makes this -prod
         # compiler build its full optional compiler with -prod, which takes longer than a test may.
-        run: GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -compile-backend fastc -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v
+        # -no-prod-options leaves out -flto, which optimizes the only C file of V a second time.
+        # Keep the -O2 and the inlining limit that -prod uses for such a large file.
+        run: GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -no-prod-options -compile-backend fastc ${{ matrix.optimize }} -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v
       - name: Stage the instrumented compiler
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
