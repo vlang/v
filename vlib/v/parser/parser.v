@@ -1,5 +1,8 @@
 module parser
 
+import compress.gzip
+import compress.zlib
+import hash.fnv1a
 import os
 import strconv
 import strings
@@ -9387,15 +9390,18 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 	apath := p.embed_file_abs_path(rel_path)
 	len := if apath.len > 0 && os.is_file(apath) { int(os.file_size(apath)) } else { 0 }
 	path_value := if int(path_expr) >= 0 { path_expr } else { p.add_val_id(5, rel_path) }
+	// An embedded payload is never re-read from disk, so its absolute path would
+	// only leak the build machine's layout into the binary.
+	needs_runtime_path := !p.embed_file_payload_is_embedded()
 	mut field_ids := [
 		p.embed_file_field('path', path_value),
-		p.embed_file_field('apath', p.add_val_id(5, apath)),
+		p.embed_file_field('apath', p.add_val_id(5, if needs_runtime_path { apath } else { '' })),
 		p.embed_file_field('len', p.add_val_id(1, len.str())),
 	]
-	if payload := p.embed_file_uncompressed_data(apath, embed_start) {
-		field_ids << p.embed_file_field('uncompressed', p.embed_file_payload_cast(payload, flat.source_type_id('&u8')))
+	if payload := p.embed_file_payload(apath, compression_type, embed_start) {
+		field_ids << p.embed_payload_fields(payload)
 	}
-	if compression_type !in ['none', 'zlib'] {
+	if compression_type !in ['none', 'zlib', 'gzip'] {
 		field_ids << p.a.add_node(flat.Node{
 			kind:  .directive
 			value: 'embed_invalid_compression:${compression_type}'
@@ -9412,18 +9418,19 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 	})
 }
 
-// embed_file_uncompressed_data materializes the embedded file's bytes into the AST, so
-// that the generated C carries them and `EmbedFileData.data()` needs no IO. A plain debug
-// build skips it and re-reads `apath` at runtime instead, to keep rebuilds cheap.
-// Portable `-os cross` output cannot do that: `apath` names a directory on the machine
-// that generated the snapshot, and the snapshot is compiled and run somewhere else. That
-// is how `vc/v.c` bootstraps V, so a portable snapshot always embeds the bytes.
+// embed_file_payload_is_embedded reports whether this build carries the embedded
+// files' bytes in the binary instead of re-reading them from `apath` at runtime.
+// A plain debug build reloads them, to keep rebuilds cheap. Portable `-os cross`
+// output cannot do that: `apath` names a directory on the machine that generated
+// the snapshot, and the snapshot is compiled and run somewhere else. That is how
+// `vc/v.c` bootstraps V, so a portable snapshot always embeds the bytes.
 // Freestanding programs have no runtime file reload either, so they always
 // carry their payloads, including in development builds.
-// A build of the compiler embeds them too. The files it embeds are the C headers that it
-// copies into every program, and its source tree changes under it: after a `git pull`,
-// the executable that has to rebuild V would otherwise generate C from the new headers.
-fn (mut p Parser) embed_file_uncompressed_data(apath string, source_start int) ?flat.NodeId {
+// A build of the compiler embeds them too. The files it embeds are the C headers
+// that it copies into every program, and its source tree changes under it: after
+// a `git pull`, the executable that has to rebuild V would otherwise generate C
+// from the new headers.
+fn (p &Parser) embed_file_payload_is_embedded() bool {
 	mut embed := p.prefs.is_prod || p.prefs.output_cross_c || p.prefs.building_v
 		|| 'freestanding' in p.prefs.user_defines
 	if p.prefs.target.os == 'android' {
@@ -9433,24 +9440,84 @@ fn (mut p Parser) embed_file_uncompressed_data(apath string, source_start int) ?
 		// startup. Embed the bytes, like a portable `-os cross` snapshot does.
 		embed = true
 	}
-	if !embed {
+	return embed
+}
+
+// EmbedPayload is the compile time payload of one embedded file. `data` is an
+// embed_payload string literal holding either the file bytes or their compressed
+// form when `compression_type` is not 'none'.
+struct EmbedPayload {
+	data             flat.NodeId
+	compression_type string
+	compressed_len   int
+	// hash is the FNV-1a hash of the uncompressed contents.
+	hash u64
+}
+
+// embed_file_uncompressed_data materializes the embedded file's bytes into the
+// AST, without compression. Development builds, which reload the file from disk,
+// get none. It is the plain entry point used by parser tests; the embed
+// expressions call embed_file_payload instead.
+fn (mut p Parser) embed_file_uncompressed_data(apath string, source_start int) ?flat.NodeId {
+	payload := p.embed_file_payload(apath, 'none', source_start) or { return none }
+	return payload.data
+}
+
+// embed_file_payload materializes an embedded file for this build. When the
+// caller asked for compression and the compressed form is smaller, the payload
+// holds the compressed bytes and the runtime decoder expands them on first use.
+fn (mut p Parser) embed_file_payload(apath string, compression_type string, source_start int) ?EmbedPayload {
+	if !p.embed_file_payload_is_embedded() {
 		return none
 	}
 	if apath.len == 0 || !os.is_file(apath) {
 		p.record_diagnostic_span('cannot embed file "${apath}": not a regular file', source_start, p.prev_tok_end)
 		return none
 	}
-	bytes := os.read_bytes(apath) or {
+	mut bytes := os.read_bytes(apath) or {
 		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
 		return none
 	}
+	mut payload_bytes := bytes
+	mut stored_compression := 'none'
+	mut compressed := []u8{}
+	if compression_type == 'zlib' {
+		compressed = zlib.compress(bytes) or { []u8{} }
+	} else if compression_type == 'gzip' {
+		compressed = gzip.compress(bytes) or { []u8{} }
+	}
+	if compressed.len > 0 && compressed.len < bytes.len {
+		payload_bytes = compressed.clone()
+		stored_compression = compression_type
+	}
 	// Flagged, so that the literal table skips it: only the embed codegen reads
 	// this node, and an interned copy would repeat the payload verbatim.
-	return p.add_node(flat.Node{
-		kind:  .string_literal
-		value: bytes.bytestr().clone()
-		flags: flat.node_flag_embed_payload
-	})
+	return EmbedPayload{
+		data:             p.add_node(flat.Node{
+			kind:  .string_literal
+			value: payload_bytes.bytestr().clone()
+			flags: flat.node_flag_embed_payload
+		})
+		compression_type: stored_compression
+		compressed_len:   if stored_compression == 'none' { 0 } else { payload_bytes.len }
+		hash:             fnv1a.sum64(bytes)
+	}
+}
+
+// embed_payload_fields builds the EmbedFileData fields that carry `payload`.
+fn (mut p Parser) embed_payload_fields(payload EmbedPayload) []flat.NodeId {
+	if payload.compression_type == 'none' {
+		return [
+			p.embed_file_field('uncompressed', p.embed_file_payload_cast(payload.data,
+				flat.source_type_id('&u8'))),
+		]
+	}
+	return [
+		p.embed_file_field('compression_type', p.add_val_id(5, payload.compression_type)),
+		p.embed_file_field('compressed_len', p.add_val_id(1, payload.compressed_len.str())),
+		p.embed_file_field('compressed', p.embed_file_payload_cast(payload.data,
+			flat.source_type_id('&u8'))),
+	]
 }
 
 // embed_file_payload_cast points the payload field at `payload`. The backend

@@ -3,6 +3,8 @@ module veb
 import compress.gzip
 import compress.zstd
 import hash
+import io
+import io.fs
 import net
 import net.http
 import os
@@ -657,6 +659,92 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 		ctx.return_file = file_path
 	}
 	return result
+}
+
+// read_fs_file_opt reads `path` from `filesystem`, returning none when it does
+// not exist, so callers can probe optional sibling files. It goes through the
+// base `FS.open` contract: a filesystem defined outside `io.fs` cannot rely on
+// the `ReadFileFS` cast being dispatchable.
+fn read_fs_file_opt(filesystem fs.FS, path string) ?[]u8 {
+	mut file := filesystem.open(path) or { return none }
+	defer {
+		file.close()
+	}
+	reader := file as io.Reader
+	data := io.read_all(
+		reader:                reader
+		read_to_end_of_stream: true
+	) or {
+		return none
+	}
+	return data
+}
+
+// send_fs_file serves `path` from an `io.fs` filesystem as a static response.
+// The body is read into memory, since an `io.fs` filesystem has no file
+// descriptor for the zero-copy transfer `send_file` uses. A pre-compressed
+// sibling (`<path>.zst` or `<path>.gz`) in the same filesystem is served when
+// the client accepts it and static compression is enabled for its MIME type.
+fn (mut ctx Context) send_fs_file(content_type string, filesystem fs.FS, path string) Result {
+	// Start from a clean slate, like send_file does.
+	ctx.discard_superseded_response()
+	mut file := filesystem.open(path) or {
+		eprintln('[veb] error while trying to open file: ${err.msg()}')
+		ctx.res.set_status(.not_found)
+		return ctx.text('resource does not exist')
+	}
+	defer {
+		file.close()
+	}
+	reader := file as io.Reader
+	data := io.read_all(
+		reader:                reader
+		read_to_end_of_stream: true
+	) or {
+		eprintln('[veb] error while trying to read file: ${err.msg()}')
+		ctx.res.set_status(.internal_server_error)
+		return ctx.text('could not read resource')
+	}
+	accept_encoding := ctx.req.header.values(.accept_encoding).join(',')
+	should_compress := ctx.should_use_static_compression_for_mime(content_type)
+	use_zstd := should_compress && client_accepts_encoding(accept_encoding, 'zstd')
+		&& (ctx.enable_static_zstd || ctx.enable_static_compression)
+	use_gzip := should_compress && client_accepts_encoding(accept_encoding, 'gzip')
+		&& (ctx.enable_static_gzip || ctx.enable_static_compression)
+	if use_zstd {
+		if compressed := read_fs_file_opt(filesystem, path + '.zst') {
+			return ctx.send_fs_encoded(content_type, compressed, 'zstd')
+		}
+	}
+	if use_gzip {
+		if compressed := read_fs_file_opt(filesystem, path + '.gz') {
+			return ctx.send_fs_encoded(content_type, compressed, 'gzip')
+		}
+	}
+	ctx.vary_static_encoding()
+	if result := ctx.encoded_if_none_match_star() {
+		return result
+	}
+	ctx.res.header.set(.content_length, data.len.str())
+	if ctx.req.method == .head {
+		return ctx.send_response_to_client(content_type, '')
+	}
+	return ctx.send_response_to_client(content_type, data.bytestr())
+}
+
+// send_fs_encoded serves an already compressed body read from a filesystem.
+fn (mut ctx Context) send_fs_encoded(content_type string, compressed []u8, encoding_name string) Result {
+	ctx.res.header.set(.content_encoding, encoding_name)
+	ctx.res.header.set(.vary, 'Accept-Encoding')
+	ctx.already_compressed = true
+	if result := ctx.encoded_if_none_match_star() {
+		return result
+	}
+	ctx.res.header.set(.content_length, compressed.len.str())
+	if ctx.req.method == .head {
+		return ctx.send_response_to_client(content_type, '')
+	}
+	return ctx.send_response_to_client(content_type, compressed.bytestr())
 }
 
 fn normalize_static_compression_mime_type(mime_type string) string {

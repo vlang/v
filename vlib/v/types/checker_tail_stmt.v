@@ -25,6 +25,7 @@ const checker_tail_source_struct = flat.source_type_id('struct')
 const checker_tail_source_embed_file_data = flat.source_type_id('embed_file.EmbedFileData')
 const checker_tail_source_embedded_file = flat.source_type_id('embed_file.EmbeddedFile')
 const checker_tail_source_embedded_fs = flat.source_type_id('embed_file.EmbeddedFS')
+const checker_tail_source_embed_rule = flat.source_type_id('embed_file.EmbedRule')
 const checker_tail_source_chan = flat.source_type_id('chan')
 const checker_tail_source_thread_void = flat.source_type_id('thread void')
 const checker_tail_source_thread_result_marker = flat.source_type_id('thread !')
@@ -4555,7 +4556,8 @@ fn (tc &TypeChecker) struct_init_is_synthetic_embed(id flat.NodeId) bool {
 	node := tc.a.node(id)
 	if node.kind != .struct_init
 		|| node.source_value_id() !in [checker_tail_source_embed_file_data,
-			checker_tail_source_embedded_file, checker_tail_source_embedded_fs] {
+			checker_tail_source_embedded_file, checker_tail_source_embedded_fs,
+			checker_tail_source_embed_rule] {
 		return false
 	}
 	source := tc.source_text_for_node(id)
@@ -4612,7 +4614,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		child := tc.a.node(child_id)
 		if child.kind == .directive && child.value.starts_with('embed_invalid_compression:') {
 			compression_type := child.value.all_after(':')
-			tc.record_error_at(.unknown_type, 'not supported compression type: .${compression_type}. supported: .none, .zlib', child_id, child.pos)
+			tc.record_error_at(.unknown_type, 'not supported compression type: .${compression_type}. supported: .none, .zlib, .gzip', child_id, child.pos)
 			return
 		}
 	}

@@ -29,6 +29,21 @@ mut:
 	close()
 }
 
+// SeekFile is a File that can move its read position.
+pub interface SeekFile {
+	File
+mut:
+	seek(pos i64, mode os.SeekMode) !
+}
+
+// ReadAtFile is a File that can read at an offset without moving its read
+// position, which lets several readers share one file.
+pub interface ReadAtFile {
+	File
+mut:
+	read_at(mut buf []u8, offset i64) !int
+}
+
 // FS opens slash-separated paths that pass `valid_path`.
 pub interface FS {
 	open(name string) !File
@@ -128,6 +143,68 @@ pub fn read_file(filesystem FS, name string) ![]u8 {
 		reader:                reader
 		read_to_end_of_stream: true
 	)
+}
+
+// read_file_range reads at most `len` bytes of the named file, starting at
+// `offset`. It uses `ReadAtFile` or `SeekFile` when the file supports them, and
+// reads the whole file otherwise. A short result means the file ended.
+pub fn read_file_range(filesystem FS, name string, offset i64, len int) ![]u8 {
+	if offset < 0 || len < 0 {
+		return error('fs: invalid read range')
+	}
+	mut file := filesystem.open(name)!
+	defer {
+		file.close()
+	}
+	mut buf := []u8{len: len}
+	if mut file is ReadAtFile {
+		mut total := 0
+		for total < len {
+			// A view of the caller's buffer, not a copy: read_at fills it.
+			mut rest := unsafe { buf[total..] }
+			n := file.read_at(mut rest, offset + i64(total)) or {
+				if err is io.Eof {
+					break
+				}
+				return err
+			}
+			if n == 0 {
+				break
+			}
+			total += n
+		}
+		return buf[..total]
+	}
+	if mut file is SeekFile {
+		file.seek(offset, .start)!
+		mut total := 0
+		for total < len {
+			// A view of the caller's buffer, not a copy: read_at fills it.
+			mut rest := unsafe { buf[total..] }
+			n := file.read(mut rest) or {
+				if err is io.Eof {
+					break
+				}
+				return err
+			}
+			if n == 0 {
+				break
+			}
+			total += n
+		}
+		return buf[..total]
+	}
+	reader := file as io.Reader
+	all := io.read_all(
+		reader:                reader
+		read_to_end_of_stream: true
+	)!
+	if offset >= all.len {
+		return []u8{}
+	}
+	start := int(offset)
+	end := if start + len > all.len { all.len } else { start + len }
+	return all[start..end].clone()
 }
 
 // read_dir reads and sorts the named directory from `filesystem`.
