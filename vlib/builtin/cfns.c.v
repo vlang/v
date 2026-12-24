@@ -95,14 +95,17 @@ fn C.strlen(const_s &char) uint
 fn C.isdigit(c i32) bool
 
 // stdio.h
+@[noescape: 'c, t']
 fn C.popen(c &char, t &char) voidptr
 
 // <libproc.h>
 fn C.proc_pidpath(i32, voidptr, i32) i32
 
+@[noescape: 'const_path']
 fn C.realpath(const_path &char, resolved_path &char) &char
 
 // fn C.chmod(byteptr, mode_t) int
+@[noescape: 'path']
 fn C.chmod(path &char, mode u32) i32
 
 @[markused]
@@ -145,6 +148,7 @@ $if windows {
 }
 
 // Coverage and profiling writers call these without a V AST reference.
+@[noescape: 'const_filename, const_mode']
 @[markused]
 fn C.fopen(const_filename &char, const_mode &char) &C.FILE
 
@@ -223,24 +227,31 @@ fn C.setenv(const_name &char, const_value &char, overwrite i32) i32
 
 fn C.unsetenv(&char) i32
 
+@[noescape: 'path']
 fn C.access(path &char, amode i32) i32
 
+@[noescape: 'filename']
 fn C.remove(filename &char) i32
 
+@[noescape: 'path']
 fn C.rmdir(path &char) i32
 
+@[noescape: 'path']
 fn C.chdir(path &char) i32
 
 fn C.rewind(stream &C.FILE) i32
 
 fn C.ftell(&C.FILE) C.ptrdiff_t
 
-fn C.stat(&char, voidptr) i32
+@[noescape: 'path']
+fn C.stat(path &char, buf voidptr) i32
 
+@[noescape: 'path']
 fn C.lstat(path &char, buf &C.stat) i32
 
 fn C.statvfs(const_path &char, buf &C.statvfs) i32
 
+@[noescape: 'old_filename, new_filename']
 fn C.rename(old_filename &char, new_filename &char) i32
 
 fn C.fgets(str &char, n i32, stream &C.FILE) &char
@@ -272,11 +283,13 @@ fn C.usleep(usec u32) i32
 pub struct C.DIR {
 }
 
-fn C.opendir(&char) &C.DIR
+@[noescape: 'path']
+fn C.opendir(path &char) &C.DIR
 
 fn C.closedir(dirp &C.DIR) i32
 
 // fn C.mkdir(path &char, mode mode_t) int
+@[noescape: 'path']
 fn C.mkdir(path &char, mode u32) i32
 
 // C.rand returns a pseudorandom integer from 0 (inclusive) to C.RAND_MAX (exclusive)
