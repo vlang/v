@@ -9999,10 +9999,15 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 	match node.kind {
 		.ident {
 			if typ := t.pointer_value_expr_type(id) { return typ }
-			typ_id := t.var_type(node.value_text())
-			if typ_id != 0 {
-				raw_typ := t.raw_var_type(node.value_text())
-				return if raw_typ != 0 { raw_typ } else { typ_id }
+			// var_types belongs to the last transformed function, so consulting it
+			// during the monomorphize scan can borrow a name from an earlier
+			// function (see generic_call_arg_type_for_inference).
+			if !(t.in_monomorphize_scan && t.cloning_generic_fn_depth == 0) {
+				typ_id := t.var_type(node.value_text())
+				if typ_id != 0 {
+					raw_typ := t.raw_var_type(node.value_text())
+					return if raw_typ != 0 { raw_typ } else { typ_id }
+				}
 			}
 			if decl_type := t.local_decl_type_before(node.value_text(), id) {
 				return decl_type
@@ -10019,11 +10024,33 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 			if alias_type := t.array_literal_alias_type(node) {
 				return alias_type
 			}
+			if t.in_monomorphize_scan && t.cloning_generic_fn_depth == 0 && !isnil(t.tc)
+				&& node.children_count > 0 {
+				if checked := t.tc.expr_type(t.first_child(node)) {
+					checked_id := checked.source_type_id()
+					if generic_inference_arg_type_usable(checked_id)
+						&& !(t.tc.parse_type(checked_id) is types.MultiReturn) {
+						return array_of(checked_id)
+					}
+				}
+			}
 			if node.children_count > 0 {
 				child_id := t.first_child(node)
 				mut elem_type := t.generic_arg_expr_type(child_id)
 				if elem_type == 0 {
 					elem_type = t.node_type(child_id)
+				}
+				// Variables bound by a multi-return call can retain the whole tuple
+				// spelling on their identifier. The checker knows the element's
+				// individual type, which is what the array literal holds.
+				if !isnil(t.tc) && t.tc.parse_type(elem_type) is types.MultiReturn {
+					if checked := t.tc.expr_type(child_id) {
+						checked_id := checked.source_type_id()
+						if generic_inference_arg_type_usable(checked_id)
+							&& !(t.tc.parse_type(checked_id) is types.MultiReturn) {
+							elem_type = checked_id
+						}
+					}
 				}
 				if elem_type != 0 { return array_of(elem_type) }
 			}
@@ -10256,7 +10283,29 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 			}
 		}
 		if t.mut_value_ident_nodes[int(id)] && generic_inference_arg_type_usable(node.typ) {
+			if is_pointer_type(node.typ) && !isnil(t.tc) {
+				// A `mut` captured variable is stored behind a pointer in the
+				// lowered closure, but the language-level argument is its value.
+				if checked := t.tc.expr_type(id) {
+					checked_id := checked.source_type_id()
+					if generic_inference_arg_type_usable(checked_id)
+						&& !is_pointer_type(checked_id) {
+						return checked_id
+					}
+				}
+			}
 			return node.typ
+		}
+		// A captured `mut` variable is stored behind a pointer in the lowered
+		// closure, but its language-level type is the pointee.
+		if !isnil(t.tc) && (is_pointer_type(node.typ)
+			|| is_pointer_type(t.refined_node_types[int(id)] or { u32(0) })) {
+			if checked := t.tc.expr_type(id) {
+				checked_id := checked.source_type_id()
+				if generic_inference_arg_type_usable(checked_id) && !is_pointer_type(checked_id) {
+					return checked_id
+				}
+			}
 		}
 		if refined_id := t.refined_node_types[int(id)] {
 			if refined_id != 0 && !t.generic_arg_is_unresolved(refined_id) { return refined_id }
