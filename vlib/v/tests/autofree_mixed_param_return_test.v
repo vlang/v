@@ -167,6 +167,17 @@ fn by_three(cb Cb, n int, id Id) Id {
 	return id
 }
 
+// An `if` whose branches are all parameters does not copy them.
+fn by_params(n int, id Id, id2 Id) Id {
+	if n == 0 {
+		return if id.a.len > 100 { id } else { id2 }
+	}
+	if n == 1 {
+		return Id{id.b, id.a}
+	}
+	return id
+}
+
 fn by_literal(cb Cb, f bool, o Outer) Outer {
 	if f {
 		return Outer{cb(o.id), o.n}
@@ -176,6 +187,7 @@ fn by_literal(cb Cb, f bool, o Outer) Outer {
 
 fn main() {
 	id := mk('i')
+	id2 := mk('j')
 	o := Outer{mk('o'), 'n'.repeat(3)}
 	h := Holder{}
 	cbs := [Cb(same)]
@@ -229,6 +241,12 @@ fn main() {
 		n += r.b.len
 	}
 	eprintln('END three')
+	eprintln('BEGIN params')
+	for i in 0 .. 6 {
+		r := by_params(i % 3, id, id2)
+		n += r.b.len
+	}
+	eprintln('END params')
 	eprintln('BEGIN literal')
 	for i in 0 .. 4 {
 		r := by_literal(same, i % 2 == 0, o)
@@ -236,6 +254,7 @@ fn main() {
 	}
 	eprintln('END literal')
 	assert id.a == 'ii' && id.b == 'iii'
+	assert id2.a == 'jj' && id2.b == 'jjj'
 	assert o.id.a == 'oo' && o.id.b == 'ooo' && o.n == 'nnn'
 	println(n)
 	println('ok')
@@ -286,7 +305,7 @@ fn test_autofree_aliased_param_return() {
 	for jobs in ['1', '4'] {
 		output := run_traced('aliased_param_return', autofree_aliased_param_return_source, jobs)
 		for name in ['callback', 'field', 'index', 'interface', 'wrapper', 'local', 'if', 'three',
-			'literal'] {
+			'params', 'literal'] {
 			// A leak is acceptable here, but a free of the argument's storage is not.
 			allocs, frees := count_allocs_and_frees(region(output, name))
 			assert frees <= allocs, '${jobs} ${name}: ${output}'

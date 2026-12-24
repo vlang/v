@@ -7296,14 +7296,15 @@ fn (tc &TypeChecker) ownership_returned_value(decl_id flat.NodeId, expr_id flat.
 		.if_expr, .match_stmt {
 			// Without an `else`, a missing branch has no value.
 			if node.kind == .if_expr && node.children_count < 3 { return .unknown }
+			mut result := OwnershipReturnedValue.failure
 			for i in 1 .. node.children_count {
 				tail := tc.branch_tail_expr_id(tc.a.child(node, i))
-				if tc.ownership_returned_value(decl_id, tail, typ, params, depth) == .unknown {
-					return .unknown
-				}
+				result = ownership_join_returned_values(result, tc.ownership_returned_value(decl_id,
+					tail, typ, params, depth))
 			}
-			// A branch that gives a parameter copies it.
-			return .fresh
+			// A branch copies a parameter only when another branch gives a new value (see
+			// ownership_conditional_branches_only_borrow).
+			return if result == .param { .unknown } else { result }
 		}
 		.call {
 			return tc.ownership_returned_call_value(decl_id, id, typ, params, depth)
@@ -7363,9 +7364,9 @@ fn (tc &TypeChecker) ownership_literal_owns_its_parts(id flat.NodeId, typ Type, 
 	node := tc.a.node(id)
 	clean := unalias_type(typ)
 	mut struct_id := clean.source_type_id()
-	if node.kind in [.struct_init, .assoc] && node.value.len > 0 {
+	if node.kind in [.struct_init, .assoc] && node.source_value_id() != 0 {
 		// The literal can be a variant of a returned sum type.
-		struct_id = unalias_type(tc.parse_type(node.value)).source_type_id()
+		struct_id = unalias_type(tc.parse_type(node.source_value_id())).source_type_id()
 	}
 	for i in 0 .. node.children_count {
 		child_id := tc.a.child(node, i)
