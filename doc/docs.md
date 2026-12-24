@@ -7841,6 +7841,11 @@ GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
 `-d vgc_mark_stats` makes the default marker update the mark-phase counters returned by
 `vgc_mark_stats()`; without it (and without `-d vgc_greentea`) they stay zero, so the default
 collector does not pay for them.
+Two environment variables tune the vgc collector at startup, like Go's `GOGC` and `GOMEMLIMIT`:
+`VGC_PERCENT` sets how much the heap may grow past its live size before a collection runs
+(100 by default, so the heap doubles), and `VGC_MIN_HEAP` sets the smallest heap goal in bytes
+(256 MB by default; 0 turns the floor off, which suits long-running programs with a small live
+set). A variable holding anything but a plain non-negative integer is ignored.
 `-d vgc_phase_stats` makes every collection print the time of its phases to stderr, in nanoseconds.
 
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
