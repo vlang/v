@@ -1605,6 +1605,15 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 		if tc.a.node(body).kind == .param { continue }
 		has_body = true
 		if !tc.ownership_param_does_not_escape(body, parameter, param_type, depth) { return false }
+		// Statements after a block that always returns (a resolved `$if`, as in
+		// `$if autofree { return s.clone() } return s`) never run, unless a later
+		// label makes them reachable by `goto`.
+		body_node := tc.a.node(body)
+		if body_node.kind == .block && body_node.children_count > 0
+			&& tc.a.child_node(body_node, body_node.children_count - 1).kind == .return_stmt
+			&& !tc.ownership_label_follows(fn_node, j) {
+			break
+		}
 	}
 	return has_body
 }
@@ -2104,9 +2113,9 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 				return node.children_count == 2
 					&& !tc.ownership_type_reaches_reference(tc.resolve_type(tc.a.child(node, 0)), mut seen)
 			}
-			.infix {
+			.infix, .in_expr {
 				// An append stores the element in the array, so its element type is the
-				// destination. An append itself has no value type.
+				// destination. `in` / `!in` only compares the element and yields a bool.
 				mut dest := tc.resolve_type(parent)
 				if node.op == .left_shift && node.children_count == 2 {
 					left := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0))))

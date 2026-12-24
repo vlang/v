@@ -2266,6 +2266,8 @@ fn returned_value_is_scalar_copy(typ Type) bool {
 	value_type := unalias_type(typ)
 	return value_type is Primitive || value_type is Char || value_type is Rune
 		|| value_type is ISize || value_type is USize || value_type is Enum
+		|| value_type is FnType
+		|| (value_type is types.Pointer && value_type.base_type is types.Void)
 }
 
 // Returned wrappers and aggregates can contain the same borrowed pointers as a direct return.
