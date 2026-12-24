@@ -12,28 +12,6 @@ permissions:
   contents: read
 
 jobs:
-  performance-compare-with-master:
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Environment info
-        run: echo "$VFLAGS $GITHUB_SHA $GITHUB_REF"
-      - name: Name the local git branch
-        run: git checkout -b the_v_pr_branch
-      - name: Build local v
-        uses: ./.github/actions/setup-v
-      - name: V version
-        run: ./v version
-      - name: Build the repeat tool
-        run: ./v cmd/tools/vrepeat.v
-      - name: Run compare_pr_to_master.v
-        run: VREPEAT_SILENT=1 ./v run .github/workflows/compare_pr_to_master.v
-
   prevent-gpl-licenses:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
@@ -60,32 +38,24 @@ jobs:
           cd ..
           diff -d -a -U 2 --color=always gpl_res_vmaster gpl_res_vnew
 
+  # Compares the compiler with the one of a day ago and with absolute time limits.
+  # To compare a branch with master in detail, run compare_pr_to_master.v locally.
   performance-regressions:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 25
     env:
+      CC: gcc
       VFLAGS: -cc gcc
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Environment info
-        run: echo "$VFLAGS $GITHUB_SHA $GITHUB_REF"
+          fetch-depth: 0
       - name: Build local v
         uses: ./.github/actions/setup-v
-      - name: Clone & Build previous vmaster/v
-        run: |
-          ./v retry -- git clone --depth=1 https://github.com/vlang/v vmaster/
-          (cd vmaster && sh ../.github/workflows/prepare_v.sh)
-      - name: V versions
-        run: ./v version && ./vmaster/v version
-      - name: Build the repeat tool
-        run: ./v cmd/tools/vrepeat.v
-      - name: Repeat -o hw.c examples/hello_world.v
-        run: ./v repeat --max_time 400 --series 3 --runs 20 --nmins 2 --nmaxs 5 --warmup 3 --fail_percent 10 -t 'cd {T} ; ./v -o hw.c examples/hello_world.v' . ./vmaster
-      - name: Repeat -o v.c cmd/v
-        run: ./v repeat --max_time 12000 --series 3 --runs 20 --nmins 2 --nmaxs 5 --warmup 3 --fail_percent 10 -t 'cd {T} ; ./v -o v.c cmd/v' . ./vmaster
+      - name: Compare with the compiler of a day ago
+        run: sh .github/workflows/performance_regressions.sh
 
   misc-tooling:
     if: github.ref == 'refs/heads/master'
