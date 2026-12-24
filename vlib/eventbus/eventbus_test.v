@@ -190,6 +190,31 @@ fn test_unsubscribe_reveiver() {
 	assert call_of_on_test_with_receiver == 0
 }
 
+__global calls_of_on_many_receivers = 0
+
+fn on_many_receivers(receiver &FakeReceiver, ev &EventData, sender voidptr) {
+	assert receiver.ok == false
+	assert ev.data == 'hello'
+	assert sender != 0
+	calls_of_on_many_receivers++
+}
+
+fn test_publish_deduplicates_more_than_twenty_receivers() {
+	reset_ncalls()
+	calls_of_on_many_receivers = 0
+	mut eb := eventbus.new[string]()
+	mut receivers := []&FakeReceiver{cap: 25}
+	for _ in 0 .. 25 {
+		receivers << &FakeReceiver{}
+	}
+	for r in receivers {
+		eb.subscriber.subscribe_method('many', on_many_receivers, r)
+		eb.subscriber.subscribe_method('many', on_many_receivers, r)
+	}
+	eb.publish('many', eb, &EventData{'hello', 1})
+	assert calls_of_on_many_receivers == receivers.len, 'got ${calls_of_on_many_receivers} calls, want ${receivers.len}'
+}
+
 fn on_test_without_receiver(receiver voidptr, ev &EventData, sender voidptr) {
 	calls_of_on_test_without_receiver++
 	eprintln('>> ${@LOCATION:-80s} | receiver: ${voidptr(receiver):16} | sender: ${sender:16} | ev.data: ${ev.data} | ev.n: ${ev.n}')

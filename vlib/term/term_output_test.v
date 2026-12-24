@@ -254,6 +254,12 @@ fn test_strip_ansi_removes_a_charset_selection_prefix() {
 	assert strip_ansi('\x1b%Gabc') == 'abc'
 }
 
+fn test_strip_ansi_removes_an_osc_sequence_with_a_non_digit_payload() {
+	assert strip_ansi('\x1b]abc\x07link') == 'link'
+	assert strip_ansi('\x1b]abc\x1b\\link') == 'link'
+	assert strip_ansi('\x1b]abc') == ''
+}
+
 fn test_strip_ansi_leaves_an_unterminated_osc_nothing_to_emit() {
 	// the rest of the string is part of the sequence, since it is never ended
 	assert strip_ansi('\x1b]0;12abc') == ''
