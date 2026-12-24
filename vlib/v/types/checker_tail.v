@@ -5191,9 +5191,6 @@ fn (mut tc TypeChecker) check_struct_builder_call(id flat.NodeId, node flat.Node
 }
 
 fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
-	$if ownership ? {
-		tc.ownership_note_manual_free(node)
-	}
 	if tc.fn_context.return_type.is_meta_type() && tc.check_struct_builder_call(id, node) {
 		return
 	}

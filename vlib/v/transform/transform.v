@@ -16807,17 +16807,16 @@ fn (t &Transformer) autofree_index_has_custom_drop(typ types.Type) bool {
 // autofree_field_assign_drops_previous reports whether `id`, the assignment of a `typ` to the
 // field `lhs_id`, releases the previous value. That needs a struct (not an option, interface or
 // container) whose own destructor is its only one, such as a struct with a `free` method.
-// The value leaks instead when the program may still reach or free it in another way: in a
-// destructor, in a generic function, for a type that is freed or shared by hand (see
-// ownership_note_manual_storage) and for a type that is converted to an interface, which
-// shares the storage of the converted value.
+// The value leaks instead when something may share its storage (see
+// ownership_prepare_field_drops), in a destructor, and for a type that is converted to an
+// interface, which shares the storage of the converted value.
 fn (t &Transformer) autofree_field_assign_drops_previous(id NodeId, lhs_id NodeId, typ types.Type) bool {
 	$if ownership ? {
-		if !t.tc.ownership_field_assign_is_analyzed(id) { return false }
+		if !t.tc.ownership_field_assign_drops_previous(id, typ) { return false }
 		value := types.unalias_type(typ)
 		if value !is types.Struct || t.cur_fn_name.ends_with('.free') || t.cur_fn_name.ends_with('.drop')
 			|| t.tc.ownership_drop_methods_for_type(typ) != [value.source_type_id()]
-			|| t.tc.ownership_field_drop_is_blocked(typ, false) || t.type_is_boxed(typ) {
+			|| t.type_is_boxed(typ) {
 			return false
 		}
 		mut base_id := lhs_id
@@ -16828,10 +16827,7 @@ fn (t &Transformer) autofree_field_assign_drops_previous(id NodeId, lhs_id NodeI
 				break
 			}
 			base_id = t.first_child(node)
-			base_type := t.tc.parse_type(t.original_expr_type(base_id))
-			if t.tc.ownership_field_drop_is_blocked(base_type, true) || t.type_is_boxed(base_type) {
-				return false
-			}
+			if t.type_is_boxed(t.tc.parse_type(t.original_expr_type(base_id))) { return false }
 		}
 		return true
 	}

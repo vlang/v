@@ -4756,9 +4756,6 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		tc.check_generic_fn_chained_bare_struct_method_inference(node)
 		tc.check_generic_fn_struct_init_type_args(node)
 		tc.check_generic_fn_constraint_members(node)
-		$if ownership ? {
-			tc.ownership_note_generic_body_storage(node, generic_params)
-		}
 	}
 	signature_has_bare_generic_type := tc.fn_decl_has_bare_generic_signature_type(node)
 	should_check_generic_body := generic_params.len == 0

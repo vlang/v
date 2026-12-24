@@ -307,6 +307,895 @@ fn main() {
 }
 "
 
+// Copies that are clones do not keep the previous value from being freed.
+const autofree_custom_drop_field_cloned_source = "module main
+
+struct Buf {
+mut:
+	s string
+}
+
+@[unsafe]
+fn (mut b Buf) free() {
+	unsafe { b.s.free() }
+}
+
+struct Slot {
+mut:
+	value Buf
+}
+
+fn (s &Slot) get() Buf {
+	return s.value
+}
+
+fn (mut s Slot) set(b Buf) {
+	s.value = b
+}
+
+fn copies() {
+	mut s := Slot{
+		value: Buf{'q'.repeat(20)}
+	}
+	x := s.value
+	y := s.get()
+	s.value = Buf{'a'.repeat(20)}
+	s.set(y)
+	s.value = Buf{'b'.repeat(20)}
+	s.value.s = x.s
+	assert x.s == 'q'.repeat(20)
+	assert y.s == x.s
+	assert s.value.s == x.s
+}
+
+fn main() {
+	eprintln('BEGIN copies')
+	copies()
+	eprintln('END copies')
+	println('ok')
+}
+"
+
+// These copy a field or a part of it without a clone, or replace the field while the copy is
+// in use. Each case has its own types, since one blocked type would hide another case.
+const autofree_custom_drop_field_copied_source = "module main
+
+fn text(c string) string {
+	return c.repeat(20)
+}
+
+struct MultiDeclBuf {
+mut:
+	s string
+}
+
+fn new_multi_decl_buf(c string) MultiDeclBuf {
+	return MultiDeclBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b MultiDeclBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct MultiDeclSlot {
+mut:
+	value MultiDeclBuf
+	other MultiDeclBuf
+}
+
+fn new_multi_decl_slot() MultiDeclSlot {
+	return MultiDeclSlot{
+		value: new_multi_decl_buf('q')
+		other: new_multi_decl_buf('o')
+	}
+}
+
+fn multi_decl() {
+	mut s := new_multi_decl_slot()
+	a, b := s.value, 1
+	s.value = new_multi_decl_buf('z')
+	assert a.s == text('q')
+	assert b == 1
+}
+
+struct MultiDeclPartBuf {
+mut:
+	s string
+}
+
+fn new_multi_decl_part_buf(c string) MultiDeclPartBuf {
+	return MultiDeclPartBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b MultiDeclPartBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct MultiDeclPartSlot {
+mut:
+	value MultiDeclPartBuf
+	other MultiDeclPartBuf
+}
+
+fn new_multi_decl_part_slot() MultiDeclPartSlot {
+	return MultiDeclPartSlot{
+		value: new_multi_decl_part_buf('q')
+		other: new_multi_decl_part_buf('o')
+	}
+}
+
+fn multi_decl_part() {
+	mut s := new_multi_decl_part_slot()
+	a, b := s.value.s, 1
+	s.value = new_multi_decl_part_buf('z')
+	assert a == text('q')
+	assert b == 1
+}
+
+struct MultiAssignBuf {
+mut:
+	s string
+}
+
+fn new_multi_assign_buf(c string) MultiAssignBuf {
+	return MultiAssignBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b MultiAssignBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct MultiAssignSlot {
+mut:
+	value MultiAssignBuf
+	other MultiAssignBuf
+}
+
+fn new_multi_assign_slot() MultiAssignSlot {
+	return MultiAssignSlot{
+		value: new_multi_assign_buf('q')
+		other: new_multi_assign_buf('o')
+	}
+}
+
+fn multi_assign() {
+	mut s := new_multi_assign_slot()
+	mut x := new_multi_assign_buf('x')
+	mut n := 0
+	x, n = s.value, 2
+	s.value = new_multi_assign_buf('z')
+	assert x.s == text('q')
+	assert n == 2
+}
+
+struct UpdateBuf {
+mut:
+	s string
+}
+
+fn new_update_buf(c string) UpdateBuf {
+	return UpdateBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b UpdateBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct UpdateSlot {
+mut:
+	value UpdateBuf
+	other UpdateBuf
+}
+
+fn new_update_slot() UpdateSlot {
+	return UpdateSlot{
+		value: new_update_buf('q')
+		other: new_update_buf('o')
+	}
+}
+
+fn update() {
+	mut s := new_update_slot()
+	t := UpdateSlot{
+		...s
+	}
+	s.value = new_update_buf('z')
+	assert t.value.s == text('q')
+}
+
+struct UpdateOtherBuf {
+mut:
+	s string
+}
+
+fn new_update_other_buf(c string) UpdateOtherBuf {
+	return UpdateOtherBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b UpdateOtherBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct UpdateOtherSlot {
+mut:
+	value UpdateOtherBuf
+	other UpdateOtherBuf
+}
+
+fn new_update_other_slot() UpdateOtherSlot {
+	return UpdateOtherSlot{
+		value: new_update_other_buf('q')
+		other: new_update_other_buf('o')
+	}
+}
+
+fn update_other() {
+	mut s := new_update_other_slot()
+	t := UpdateOtherSlot{
+		...s
+		other: new_update_other_buf('t')
+	}
+	s.value = new_update_other_buf('z')
+	assert t.value.s == text('q')
+}
+
+struct UpdateRefBuf {
+mut:
+	s string
+}
+
+fn new_update_ref_buf(c string) UpdateRefBuf {
+	return UpdateRefBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b UpdateRefBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct UpdateRefSlot {
+mut:
+	value UpdateRefBuf
+	other UpdateRefBuf
+}
+
+fn new_update_ref_slot() UpdateRefSlot {
+	return UpdateRefSlot{
+		value: new_update_ref_buf('q')
+		other: new_update_ref_buf('o')
+	}
+}
+
+fn update_ref() {
+	mut s := new_update_ref_slot()
+	t := &UpdateRefSlot{
+		...s
+		other: new_update_ref_buf('t')
+	}
+	s.value = new_update_ref_buf('z')
+	assert t.value.s == text('q')
+}
+
+struct HeapLiteralBuf {
+mut:
+	s string
+}
+
+fn new_heap_literal_buf(c string) HeapLiteralBuf {
+	return HeapLiteralBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b HeapLiteralBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct HeapLiteralSlot {
+mut:
+	value HeapLiteralBuf
+	other HeapLiteralBuf
+}
+
+fn new_heap_literal_slot() HeapLiteralSlot {
+	return HeapLiteralSlot{
+		value: new_heap_literal_buf('q')
+		other: new_heap_literal_buf('o')
+	}
+}
+
+fn heap_literal() {
+	s := new_heap_literal_slot()
+	mut h := &HeapLiteralSlot{
+		value: s.value
+	}
+	h.value = new_heap_literal_buf('z')
+	assert s.value.s == text('q')
+}
+
+struct HeapCopyBuf {
+mut:
+	s string
+}
+
+fn new_heap_copy_buf(c string) HeapCopyBuf {
+	return HeapCopyBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b HeapCopyBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct HeapCopySlot {
+mut:
+	value HeapCopyBuf
+	other HeapCopyBuf
+}
+
+fn new_heap_copy_slot() HeapCopySlot {
+	return HeapCopySlot{
+		value: new_heap_copy_buf('q')
+		other: new_heap_copy_buf('o')
+	}
+}
+
+fn heap_copy() {
+	mut h := &HeapCopySlot{
+		value: new_heap_copy_buf('h')
+	}
+	h2 := &HeapCopySlot{
+		value: h.value
+	}
+	h.value = new_heap_copy_buf('z')
+	assert h2.value.s == text('h')
+}
+
+struct HeapStringBuf {
+mut:
+	s string
+}
+
+fn new_heap_string_buf(c string) HeapStringBuf {
+	return HeapStringBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b HeapStringBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct HeapStringSlot {
+mut:
+	value HeapStringBuf
+	other HeapStringBuf
+}
+
+fn new_heap_string_slot() HeapStringSlot {
+	return HeapStringSlot{
+		value: new_heap_string_buf('q')
+		other: new_heap_string_buf('o')
+	}
+}
+
+fn heap_string() {
+	x := text('x')
+	mut h := &HeapStringSlot{
+		value: HeapStringBuf{x}
+	}
+	h.value = new_heap_string_buf('z')
+	assert x == text('x')
+}
+
+struct NestedLiteralBuf {
+mut:
+	s string
+}
+
+fn new_nested_literal_buf(c string) NestedLiteralBuf {
+	return NestedLiteralBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b NestedLiteralBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct NestedLiteralSlot {
+mut:
+	value NestedLiteralBuf
+	other NestedLiteralBuf
+}
+
+fn new_nested_literal_slot() NestedLiteralSlot {
+	return NestedLiteralSlot{
+		value: new_nested_literal_buf('q')
+		other: new_nested_literal_buf('o')
+	}
+}
+
+struct WrapNestedLiteralSlot {
+	inner NestedLiteralSlot
+	p     &NestedLiteralSlot
+}
+
+fn nested_literal() {
+	mut s := new_nested_literal_slot()
+	w := WrapNestedLiteralSlot{
+		inner: s
+		p:     &NestedLiteralSlot{
+			value: s.value
+		}
+	}
+	s.value = new_nested_literal_buf('z')
+	assert w.inner.value.s == text('q')
+	assert w.p.value.s == text('q')
+}
+
+struct VariadicBuf {
+mut:
+	s string
+}
+
+fn new_variadic_buf(c string) VariadicBuf {
+	return VariadicBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b VariadicBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct VariadicSlot {
+mut:
+	value VariadicBuf
+	other VariadicBuf
+}
+
+fn new_variadic_slot() VariadicSlot {
+	return VariadicSlot{
+		value: new_variadic_buf('q')
+		other: new_variadic_buf('o')
+	}
+}
+
+fn list_variadic_buf(b ...VariadicBuf) []VariadicBuf {
+	return b
+}
+
+fn variadic() {
+	mut s := new_variadic_slot()
+	x := list_variadic_buf(s.value, s.other)
+	s.value = new_variadic_buf('z')
+	assert x[0].s == text('q')
+}
+
+struct GenericGetBuf {
+mut:
+	s string
+}
+
+fn new_generic_get_buf(c string) GenericGetBuf {
+	return GenericGetBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b GenericGetBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct GenericGetSlot {
+mut:
+	value GenericGetBuf
+	other GenericGetBuf
+}
+
+fn new_generic_get_slot() GenericGetSlot {
+	return GenericGetSlot{
+		value: new_generic_get_buf('q')
+		other: new_generic_get_buf('o')
+	}
+}
+
+struct GetGenericGetSlot[T] {
+mut:
+	v T
+}
+
+fn (g GetGenericGetSlot[T]) take() T {
+	return g.v
+}
+
+fn generic_get() {
+	mut g := GetGenericGetSlot[GenericGetBuf]{
+		v: new_generic_get_buf('g')
+	}
+	x := g.take()
+	g.v = new_generic_get_buf('y')
+	assert x.s == text('g')
+}
+
+struct GenericSetBuf {
+mut:
+	s string
+}
+
+fn new_generic_set_buf(c string) GenericSetBuf {
+	return GenericSetBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b GenericSetBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct GenericSetSlot {
+mut:
+	value GenericSetBuf
+	other GenericSetBuf
+}
+
+fn new_generic_set_slot() GenericSetSlot {
+	return GenericSetSlot{
+		value: new_generic_set_buf('q')
+		other: new_generic_set_buf('o')
+	}
+}
+
+struct SetGenericSetSlot[T] {
+mut:
+	v T
+}
+
+fn (mut g SetGenericSetSlot[T]) put(v T) {
+	g.v = v
+}
+
+fn generic_set() {
+	mut g := SetGenericSetSlot[GenericSetBuf]{
+		v: new_generic_set_buf('g')
+	}
+	x := new_generic_set_buf('x')
+	g.put(x)
+	g.v = new_generic_set_buf('w')
+	assert x.s == text('x')
+}
+
+struct GenericPushBuf {
+mut:
+	s string
+}
+
+fn new_generic_push_buf(c string) GenericPushBuf {
+	return GenericPushBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b GenericPushBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct GenericPushSlot {
+mut:
+	value GenericPushBuf
+	other GenericPushBuf
+}
+
+fn new_generic_push_slot() GenericPushSlot {
+	return GenericPushSlot{
+		value: new_generic_push_buf('q')
+		other: new_generic_push_buf('o')
+	}
+}
+
+fn push_generic_push_buf[T](mut a []T, v T) {
+	a << v
+}
+
+fn generic_push() {
+	mut s := new_generic_push_slot()
+	mut a := []GenericPushBuf{}
+	push_generic_push_buf(mut a, s.value)
+	s.value = new_generic_push_buf('z')
+	assert a[0].s == text('q')
+}
+
+struct GenericFirstBuf {
+mut:
+	s string
+}
+
+fn new_generic_first_buf(c string) GenericFirstBuf {
+	return GenericFirstBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b GenericFirstBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct GenericFirstSlot {
+mut:
+	value GenericFirstBuf
+	other GenericFirstBuf
+}
+
+fn new_generic_first_slot() GenericFirstSlot {
+	return GenericFirstSlot{
+		value: new_generic_first_buf('q')
+		other: new_generic_first_buf('o')
+	}
+}
+
+fn first_generic_first_buf[T](a []T) T {
+	return a[0]
+}
+
+fn generic_first() {
+	mut s := new_generic_first_slot()
+	a := [new_generic_first_buf('a')]
+	s.value = first_generic_first_buf(a)
+	s.value = new_generic_first_buf('z')
+	assert a[0].s == text('a')
+}
+
+struct FnValueBuf {
+mut:
+	s string
+}
+
+fn new_fn_value_buf(c string) FnValueBuf {
+	return FnValueBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b FnValueBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct FnValueSlot {
+mut:
+	value FnValueBuf
+	other FnValueBuf
+}
+
+fn new_fn_value_slot() FnValueSlot {
+	return FnValueSlot{
+		value: new_fn_value_buf('q')
+		other: new_fn_value_buf('o')
+	}
+}
+
+type FnFnValueBuf = fn (b FnValueBuf) FnValueBuf
+
+fn same_fn_value_buf(b FnValueBuf) FnValueBuf {
+	return b
+}
+
+fn call_fn_value_buf(f FnFnValueBuf, b FnValueBuf) FnValueBuf {
+	return f(b)
+}
+
+fn fn_value() {
+	mut s := new_fn_value_slot()
+	x := call_fn_value_buf(same_fn_value_buf, s.value)
+	s.value = new_fn_value_buf('z')
+	assert x.s == text('q')
+}
+
+struct ReplacedInCallBuf {
+mut:
+	s string
+}
+
+fn new_replaced_in_call_buf(c string) ReplacedInCallBuf {
+	return ReplacedInCallBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b ReplacedInCallBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct ReplacedInCallSlot {
+mut:
+	value ReplacedInCallBuf
+	other ReplacedInCallBuf
+}
+
+fn new_replaced_in_call_slot() ReplacedInCallSlot {
+	return ReplacedInCallSlot{
+		value: new_replaced_in_call_buf('q')
+		other: new_replaced_in_call_buf('o')
+	}
+}
+
+fn (mut s ReplacedInCallSlot) put(b ReplacedInCallBuf) string {
+	s.value = new_replaced_in_call_buf('z')
+	return b.s + '!'
+}
+
+fn replaced_in_call() {
+	mut s := new_replaced_in_call_slot()
+	assert s.put(s.value) == text('q') + '!'
+}
+
+struct ReplacedInOperandBuf {
+mut:
+	s string
+}
+
+fn new_replaced_in_operand_buf(c string) ReplacedInOperandBuf {
+	return ReplacedInOperandBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b ReplacedInOperandBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct ReplacedInOperandSlot {
+mut:
+	value ReplacedInOperandBuf
+	other ReplacedInOperandBuf
+}
+
+fn new_replaced_in_operand_slot() ReplacedInOperandSlot {
+	return ReplacedInOperandSlot{
+		value: new_replaced_in_operand_buf('q')
+		other: new_replaced_in_operand_buf('o')
+	}
+}
+
+fn (mut s ReplacedInOperandSlot) next() string {
+	s.value = new_replaced_in_operand_buf('z')
+	return '!'
+}
+
+fn replaced_in_operand() {
+	mut s := new_replaced_in_operand_slot()
+	assert s.value.s + s.next() == text('q') + '!'
+}
+
+struct LoopBuf {
+mut:
+	s string
+}
+
+fn new_loop_buf(c string) LoopBuf {
+	return LoopBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b LoopBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct LoopSlot {
+mut:
+	value LoopBuf
+	other LoopBuf
+}
+
+fn new_loop_slot() LoopSlot {
+	return LoopSlot{
+		value: new_loop_buf('q')
+		other: new_loop_buf('o')
+	}
+}
+
+fn loop() {
+	mut l := [new_loop_slot()]
+	for x in l {
+		l[0].value = new_loop_buf('z')
+		assert x.value.s == text('q')
+	}
+}
+
+struct ArrayMethodsBuf {
+mut:
+	s string
+}
+
+fn new_array_methods_buf(c string) ArrayMethodsBuf {
+	return ArrayMethodsBuf{
+		s: text(c)
+	}
+}
+
+@[unsafe]
+fn (mut b ArrayMethodsBuf) free() {
+	unsafe { b.s.free() }
+}
+
+struct ArrayMethodsSlot {
+mut:
+	value ArrayMethodsBuf
+	other ArrayMethodsBuf
+}
+
+fn new_array_methods_slot() ArrayMethodsSlot {
+	return ArrayMethodsSlot{
+		value: new_array_methods_buf('q')
+		other: new_array_methods_buf('o')
+	}
+}
+
+fn array_methods() {
+	mut s := new_array_methods_slot()
+	mut a := []ArrayMethodsBuf{}
+	a.insert(0, s.value)
+	s.value = new_array_methods_buf('z')
+	assert a[0].s == text('q')
+}
+
+fn main() {
+	multi_decl()
+	multi_decl_part()
+	multi_assign()
+	update()
+	update_other()
+	update_ref()
+	heap_literal()
+	heap_copy()
+	heap_string()
+	nested_literal()
+	variadic()
+	generic_get()
+	generic_set()
+	generic_push()
+	generic_first()
+	fn_value()
+	replaced_in_call()
+	replaced_in_operand()
+	loop()
+	array_methods()
+	println('ok')
+}
+"
+
 // A field whose value is zero holds nothing, and its destructor need not accept that.
 const autofree_custom_drop_zero_field_source = "module main
 
@@ -421,6 +1310,25 @@ fn test_autofree_custom_drop_field_assign_keeps_shared_values() {
 	}
 }
 
+fn test_autofree_custom_drop_field_assign_keeps_copied_values() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_custom_drop_field_copied_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_custom_drop_field_copied_source) or { panic(err) }
+	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
+		asan := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-cc', 'clang', '-cflags', '-fsanitize=address -g', 'run', source])
+		assert asan.exit_code == 0, asan.output
+	}
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := run_traced(source)
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+	}
+}
+
 fn test_autofree_custom_drop_field_assign_skips_zero_value() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_custom_drop_field_zero_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
@@ -433,4 +1341,19 @@ fn test_autofree_custom_drop_field_assign_skips_zero_value() {
 	r := region(out.output, 'zero')
 	assert count_allocations(r) == 2, out.output
 	assert r.count('free ptr:') == 2, out.output
+}
+
+fn test_autofree_custom_drop_field_assign_frees_after_clones() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_custom_drop_field_cloned_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_custom_drop_field_cloned_source) or { panic(err) }
+	out := run_traced(source)
+	assert out.exit_code == 0, out.output
+	assert out.output.contains('ok'), out.output
+	r := region(out.output, 'copies')
+	allocs := count_allocations(r)
+	assert allocs > 0, out.output
+	assert r.count('free ptr:') == allocs, out.output
 }
