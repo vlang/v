@@ -16609,6 +16609,10 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		// `x := values[i]`, and copies a clone of it.
 		tc.ownership_mark_owned(lhs_name, init_type, pos)
 		marked = true
+	} else if tc.ownership_clone_value_param_field_store('&.', base_id) {
+		// The caller still owns the field of its argument, so the update copies it.
+		tc.ownership_mark_owned(lhs_name, init_type, pos)
+		marked = true
 	} else if base_name.len > 0 {
 		tc.ownership_reject_global_move(base_name, pos, lhs_name, false)
 		mut st := tc.ownership_state()
@@ -23773,7 +23777,7 @@ fn (mut tc TypeChecker) ownership_clone_value_param_field_store(target_name stri
 	}
 	clean_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .selector
-		|| !tc.ownership_expr_projects_value_param(clean_id) {
+		|| !tc.ownership_expr_projects_value_param_storage(clean_id, true) {
 		return false
 	}
 	typ := tc.resolve_type(clean_id)
@@ -24482,7 +24486,8 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 		return
 	}
 	typ := tc.resolve_type(clean_id)
-	if !tc.ownership_expr_projects_value_param(clean_id) {
+	// The caller frees its argument also when it passes an owned value for this part.
+	if !tc.ownership_expr_projects_value_param_storage(clean_id, true) {
 		if !(tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
 			|| tc.ownership_autofree_returns_string_param_copy_in_body(clean_id, typ)
 			|| tc.ownership_autofree_returns_value_param_copy_in_body(clean_id, typ)
@@ -24530,6 +24535,13 @@ fn (mut tc TypeChecker) ownership_mark_returned_assoc_param_base(id flat.NodeId)
 // directly by a visible by-value parameter, rather than by an owned descendant or a local
 // that shadows the parameter's name.
 fn (tc &TypeChecker) ownership_expr_projects_value_param(id flat.NodeId) bool {
+	return tc.ownership_expr_projects_value_param_storage(id, false)
+}
+
+// ownership_expr_projects_value_param_storage is ownership_expr_projects_value_param, and
+// with `allow_owned` it also accepts a parameter whose fields a caller passes as owned
+// values. Under -autofree the caller frees its argument in that case too.
+fn (tc &TypeChecker) ownership_expr_projects_value_param_storage(id flat.NodeId, allow_owned bool) bool {
 	mut cur := id
 	mut has_projection := false
 	for tc.valid_node_id(cur) {
@@ -24539,7 +24551,7 @@ fn (tc &TypeChecker) ownership_expr_projects_value_param(id flat.NodeId) bool {
 			continue
 		}
 		if node.kind == .ident {
-			if !has_projection || node.value in tc.ownership.owned_vars {
+			if !has_projection || (!allow_owned && node.value in tc.ownership.owned_vars) {
 				return false
 			}
 			param_owner := tc.fn_context.value_param_owners[node.value] or { return false }
@@ -24555,7 +24567,7 @@ fn (tc &TypeChecker) ownership_expr_projects_value_param(id flat.NodeId) bool {
 			return false
 		}
 		name := tc.ownership_expr_ident_name(cur)
-		if name.len > 0 && name in tc.ownership.owned_vars {
+		if !allow_owned && name.len > 0 && name in tc.ownership.owned_vars {
 			return false
 		}
 		base := tc.a.child(&node, 0)
