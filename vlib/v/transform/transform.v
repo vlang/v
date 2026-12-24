@@ -31766,12 +31766,13 @@ enum MatchUse {
 }
 
 struct MatchTarget {
-	use_kind      MatchUse
-	name          string
-	typ           u32
-	source_return NodeId
+	use_kind          MatchUse
+	name              string
+	typ               u32
+	source_return     NodeId
 	// The type of a subject temporary that each branch frees before its body, or 0.
-	subject_drop u32
+	subject_drop      u32
+	extra_return_vals []NodeId
 }
 
 fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branches []NodeId, idx int, target MatchTarget) NodeId {
@@ -31791,7 +31792,8 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 	mut ids := t.named_variant_binding_decls(subject, branch)
 	mut body := flat.empty_node
 	if target.use_kind == .return_value {
-		body = t.match_branch_return_block(branch, count, target.typ, target.source_return, ids)
+		body = t.match_branch_return_block(branch, count, target.typ, target.source_return, ids,
+			target.extra_return_vals)
 	} else {
 		for i in count .. branch.children_count {
 			ids << t.child(branch, i)
@@ -31901,7 +31903,8 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
 		.statement { t.make_block(t.transform_scope_stmts(ids)) }
 		.value { t.if_value_branch_block(t.make_block(ids), target.name, target.typ) }
 		.return_value {
-			t.match_branch_return_block(branch, count, target.typ, target.source_return, ids)
+			t.match_branch_return_block(branch, count, target.typ, target.source_return, ids,
+				target.extra_return_vals)
 		}
 	}
 	t.array_dsl_multitype_depth--

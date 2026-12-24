@@ -1087,7 +1087,7 @@ fn (t &Transformer) match_branch_tuple_parts(branch Node, body_start_idx int, co
 }
 
 // match_branch_return_block supports match branch return block handling for Transformer.
-fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int, ret_typ_id u32, source_return_id NodeId, prelude []NodeId) NodeId {
+fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int, ret_typ_id u32, source_return_id NodeId, prelude []NodeId, extra_return_vals []NodeId) NodeId {
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
@@ -1099,11 +1099,13 @@ fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int
 	if body_ids.len == 0 {
 		return t.make_block([]NodeId{})
 	}
-	tuple_count := t.current_return_multi_count()
+	tuple_count := t.current_return_multi_count() - extra_return_vals.len
 	if tuple_count > 1 {
 		if parts := t.match_branch_tuple_parts(branch, body_start_idx, tuple_count) {
 			mut all := t.transform_stmts(parts.prefix)
-			ret_vals := t.return_values_from_ids(parts.values)
+			mut ret_ids := parts.values.clone()
+			ret_ids << extra_return_vals
+			ret_vals := t.return_values_from_ids(ret_ids)
 			t.drain_pending(mut all)
 			all << t.make_transformed_return_values(ret_vals, ret_typ_id, source_return_id)
 			return t.make_block(all)
@@ -1131,7 +1133,8 @@ fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int
 	}
 	tail_expr_node := t.node_value(tail_expr)
 	if tail_expr_node.kind in [.if_expr, .match_stmt] {
-		nested_return := t.make_transformed_return(tail_expr, ret_typ_id, source_return_id)
+		nested_return := t.make_transformed_return_values(t.return_values_with_extra(tail_expr,
+			extra_return_vals), ret_typ_id, source_return_id)
 		for stmt in t.transform_stmt(nested_return) {
 			all << stmt
 		}
@@ -1153,19 +1156,24 @@ fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int
 		all << ret
 		return t.make_block(all)
 	}
-	mut ret_val := t.transform_return_child(actual_tail, 0, 1)
-	direct_fn_value := tail_expr_node.kind == .ident && t.is_optional_type_name(ret_typ_id)
-		&& t.is_fn_pointer_type_name(t.normalize_type_alias(t.optional_base_type(ret_typ_id)))
-		&& t.resolved_ident_fn_value(tail_expr, tail_expr_node.value) != none
-	if t.is_optional_type_name(ret_typ_id) && tail_expr_node.kind != .none_expr
-		&& !t.is_error_call(tail_expr_node) && direct_fn_value {
-		// Match branch tails have already been transformed to the payload type.
-		// Preserve that fact explicitly so C generation does not have to recover
-		// a contextual Option/Result from the original function-value expression.
-		ret_val = t.make_optional_some(ret_val, t.qualify_optional_type(ret_typ_id))
+	ret_vals := if extra_return_vals.len > 0 {
+		t.return_values_with_extra(actual_tail, extra_return_vals)
+	} else {
+		mut ret_val := t.transform_return_child(actual_tail, 0, 1)
+		direct_fn_value := tail_expr_node.kind == .ident && t.is_optional_type_name(ret_typ_id)
+			&& t.is_fn_pointer_type_name(t.normalize_type_alias(t.optional_base_type(ret_typ_id)))
+			&& t.resolved_ident_fn_value(tail_expr, tail_expr_node.value) != none
+		if t.is_optional_type_name(ret_typ_id) && tail_expr_node.kind != .none_expr
+			&& !t.is_error_call(tail_expr_node) && direct_fn_value {
+			// Match branch tails have already been transformed to the payload type.
+			// Preserve that fact explicitly so C generation does not have to recover
+			// a contextual Option/Result from the original function-value expression.
+			ret_val = t.make_optional_some(ret_val, t.qualify_optional_type(ret_typ_id))
+		}
+		[ret_val]
 	}
 	t.drain_pending(mut all)
-	all << t.make_transformed_return(ret_val, ret_typ_id, source_return_id)
+	all << t.make_transformed_return_values(ret_vals, ret_typ_id, source_return_id)
 	return t.make_block(all)
 }
 
@@ -1270,16 +1278,21 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 	for i in 1 .. val.children_count {
 		branches << t.child(val, i)
 	}
+	mut extra_return_vals := []NodeId{}
+	for i in 1 .. node.children_count {
+		extra_return_vals << t.child(node, i)
+	}
 	ret_typ := (if t.cur_fn_ret_type != 0 {
 		t.cur_fn_ret_type
 	} else {
 		node.typ
 	})
 	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
-		use_kind:      .return_value
-		typ:           ret_typ
-		source_return: source_return_id
-		subject_drop:  subject_drop
+		use_kind:          .return_value
+		typ:               ret_typ
+		source_return:     source_return_id
+		subject_drop:      subject_drop
+		extra_return_vals: extra_return_vals
 	})
 	return result
 }
