@@ -307,6 +307,26 @@ def check_bsd_compilers(workflow):
     require("install_shared_v.sh tools-compiler v" in consumers, "musl jobs verify their compiler")
 
 
+def check_docker_ubuntu_musl(workflow):
+    producer = job(workflow, "docker-ubuntu-musl-compiler")
+    consumers = job(workflow, "docker-ubuntu-musl")
+    require("\n    needs:" not in producer, "the musl compiler must not wait for tests")
+    require(field(consumers, "needs", 4) == "docker-ubuntu-musl-compiler", "musl tests need their compiler")
+    require("    container: &ubuntu_musl_container\n" in producer and "    container: *ubuntu_musl_container\n" in consumers,
+            "musl compiler and tests need one container")
+    artifact = "          name: v-ubuntu-musl-${{ github.sha }}\n"
+    require(producer.count(artifact) == 1 and consumers.count(artifact) == 1, "musl compiler of this commit")
+    require("-o v cmd/v" not in consumers and "v self" not in consumers, "musl shards must not build V")
+    shards = axis(consumers, "shard")
+    require(shards == list(map(str, range(len(shards)))), "musl tests must schedule every shard")
+    require(field(consumers, "VTEST_SELF_SHARD_COUNT", 6) == f"'{len(shards)}'", "musl shard count")
+    require(field(consumers, "VTEST_SELF_SHARD_INDEX", 6) == "${{ matrix.shard }}", "musl shard index")
+    require(consumers.index("install_shared_v.sh shared-compiler v") < consumers.index("./v -silent test-self vlib"),
+            "verify and install the musl compiler before its use")
+    step = script_step(consumers, "./v -silent test-self vlib")
+    require("\n        if:" not in step, "every musl shard runs its part of the library tests")
+
+
 def check_windows_gcc(workflow):
     lane = job(workflow, "gcc-windows-self-tests")
     require(axis(lane, "shard") == ["0", "1", "2", "3"], "Windows GCC must schedule all four shards")
@@ -2638,6 +2658,7 @@ if __name__ == "__main__":
     check_macos((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_openbsd((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_bsd_compilers((ROOT / ".github/workflows/tools_ci.yml").read_text())
+    check_docker_ubuntu_musl((ROOT / ".github/workflows/docker_ci.yml").read_text())
     check_windows_gcc((ROOT / ".github/workflows/windows_ci_gcc.yml").read_text())
     check_windows_msvc((ROOT / ".github/workflows/windows_ci_msvc.yml").read_text())
     sanitized = (ROOT / ".github/workflows/sanitized_ci.yml").read_text()
