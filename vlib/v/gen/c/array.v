@@ -2152,21 +2152,29 @@ fn (mut g FlatGen) scalar_array_store_helper() {
 }
 
 // scalar_array_compound_store_helper is the compound counterpart of the typed
-// store: the operands are evaluated once in the same order, the successful path
-// updates the element in place, and an out-of-range index reaches array__set()
-// without an out-of-bounds read first.
+// store. The RHS can change the element or resize the array, so the old value is
+// read before it runs, and the bounds and the destination are resolved again for
+// the store. A bad index panics in array_get() before the RHS has any effect.
 fn (mut g FlatGen) scalar_array_compound_store_helper() {
 	store_base := '__internal_symbol_scalar_compound_store_base_##N'
 	store_index := '__internal_symbol_scalar_compound_store_index_##N'
 	store_value := '__internal_symbol_scalar_compound_store_value_##N'
-	g.write('#define __internal_symbol_scalar_compound_store(T, N, A, I, OP, V) do { Array* ${store_base} = (A); i64 ${store_index} = (I); T ${store_value} = (V); ')
-	if 'no_bounds_checking' !in g.compile_defines {
-		g.write('if (${store_index} >= 0 && ${store_index} < ${store_base}->len) { ')
+	checked := 'no_bounds_checking' !in g.compile_defines
+	in_bounds := '${store_index} >= 0 && ${store_index} < ${store_base}->len'
+	g.write('#define __internal_symbol_scalar_compound_store(T, N, A, I, OP, V) do { Array* ${store_base} = (A); i64 ${store_index} = (I); ')
+	element := '((T*)${store_base}->data)[${store_index}]'
+	if checked {
+		g.write('T ${store_value} = ${in_bounds} ? ${element} : *(T*)array_get(*${store_base}, ${store_index}); ')
+	} else {
+		g.write('T ${store_value} = ${element}; ')
 	}
-	g.write('((T*)${store_base}->data)[${store_index}] OP ${store_value}; ')
-	if 'no_bounds_checking' !in g.compile_defines {
-		// The index is out of range here, so array__set() panics before it
-		// touches the value; the element is never read out of bounds.
+	// One expression, like a plain infix, so that the C compiler rounds both alike.
+	g.write('${store_value} = ${store_value} OP (V); ')
+	if checked {
+		g.write('if (${in_bounds}) { ')
+	}
+	g.write('${element} = ${store_value}; ')
+	if checked {
 		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
 	}
 	g.writeln('} while (0)')
@@ -2215,7 +2223,7 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 	g.write('), (')
 	g.gen_array_index_operand(idx_id)
 	if compound_op != '' {
-		g.write('), ${compound_op}=, (')
+		g.write('), ${compound_op}, (')
 	} else {
 		g.write('), (')
 	}

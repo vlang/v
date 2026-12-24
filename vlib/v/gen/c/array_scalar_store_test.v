@@ -238,11 +238,15 @@ fn test_compound_scalar_store_has_a_typed_success_path() {
 	assert helper.contains('->len'), helper
 	// The index keeps its 64-bit width, like the plain store.
 	assert helper.contains('i64 __internal_symbol_scalar_compound_store_index_'), helper
-	// The element is only read in the in-bounds branch; an out-of-range index
-	// goes to array__set(), which panics before touching any element.
-	else_branch := helper.all_after('} else {').all_before('} while')
-	assert !else_branch.contains('->data'), else_branch
-	assert else_branch.contains('array__set('), else_branch
+	// A bad index panics before the element is read and before the RHS runs.
+	before_rhs := helper.all_before(' OP (V)')
+	assert before_rhs.contains('->len ? ((T*)'), before_rhs
+	assert before_rhs.contains(' : *(T*)array_get('), before_rhs
+	// The RHS may resize the array, so the store checks the bounds again.
+	after_rhs := helper.all_after(' OP (V)')
+	assert after_rhs.contains('->len) { '), after_rhs
+	assert after_rhs.contains('->data)['), after_rhs
+	assert after_rhs.contains('else { array__set('), after_rhs
 }
 
 // The fast path must not change the values the program computes.
@@ -251,6 +255,104 @@ fn test_compound_scalar_store_keeps_its_result() {
 	input := os.join_path(scalar_array_root, 'main.v')
 	executed := cmdexec.run(@VEXE, ['-gc', 'none', 'run', input])
 	assert executed.exit_code == 0, executed.output
+}
+
+// The RHS of a compound store can change the element or resize the array. The
+// old value is read first, and the store goes to the current buffer.
+fn test_compound_scalar_store_with_a_rhs_that_changes_the_array() {
+	os.mkdir_all(scalar_array_root)!
+	input := os.join_path(scalar_array_root, 'rhs_effects.v')
+	os.write_file(input, "
+import os
+
+fn change(mut a []int) int {
+	a[0] = 100
+	return 5
+}
+
+fn change_float(mut a []f64) f64 {
+	a[0] = 100
+	return 5
+}
+
+fn change_byte(mut a []u8) u8 {
+	a[0] = 100
+	return 10
+}
+
+fn grow(mut a []int) int {
+	for i in 0 .. 1000 {
+		a << i
+	}
+	a[0] = 100
+	return 5
+}
+
+fn shrink(mut a []int) int {
+	a.clear()
+	println('rhs ran')
+	return 5
+}
+
+fn main() {
+	mut a := [1]
+	match os.args[1] {
+		'shrink' {
+			a[0] += shrink(mut a)
+			println('stored')
+		}
+		'bad_index' {
+			a[os.args.len] += shrink(mut a)
+			println('stored')
+		}
+		else {
+			a[0] += change(mut a)
+			assert a == [6]
+			a = [1]
+			a[0] -= change(mut a)
+			assert a == [-4]
+			a = [2]
+			a[0] *= change(mut a)
+			assert a == [10]
+			mut f := [1.5]
+			f[0] += change_float(mut f)
+			assert f == [6.5]
+			mut b := [u8(250)]
+			b[0] += change_byte(mut b)
+			assert b == [u8(4)]
+			a = [1]
+			a[0] += grow(mut a)
+			assert a.len == 1001
+			assert a[0] == 6
+			assert a[1000] == 999
+			println('values ok')
+		}
+	}
+}
+")!
+	for i, flags in [[]string{}, ['-cc', 'cc']] {
+		// Keep the MSVC job on its own compiler.
+		if flags.len > 0 && os.user_os() == 'windows' {
+			continue
+		}
+		exe := os.join_path(scalar_array_root, 'rhs_effects_${i}.exe')
+		compiled := cmdexec.run(@VEXE, [...flags, '-gc', 'none', '-o', exe, input])
+		assert compiled.exit_code == 0, compiled.output
+		values := cmdexec.run(exe, ['values'])
+		assert values.exit_code == 0, values.output
+		assert values.output.contains('values ok'), values.output
+		// The array is empty when the store runs, so the store must panic.
+		shrunk := cmdexec.run(exe, ['shrink'])
+		assert shrunk.exit_code != 0, shrunk.output
+		assert shrunk.output.contains('rhs ran'), shrunk.output
+		assert shrunk.output.contains('index out of range'), shrunk.output
+		assert !shrunk.output.contains('stored'), shrunk.output
+		// A bad index panics before the RHS has any effect.
+		bad := cmdexec.run(exe, ['bad_index'])
+		assert bad.exit_code != 0, bad.output
+		assert bad.output.contains('index out of range'), bad.output
+		assert !bad.output.contains('rhs ran'), bad.output
+	}
 }
 
 fn test_scalar_append_has_a_typed_spare_capacity_path() {
@@ -286,7 +388,10 @@ fn test_scalar_store_respects_disabled_bounds_checking() {
 	compound_helper := scalar_array_helper(generated, 'compound_store')
 	assert compound_helper.contains('->data'), compound_helper
 	assert !compound_helper.contains('->len'), compound_helper
+	assert !compound_helper.contains('array_get('), compound_helper
 	assert !compound_helper.contains('array__set('), compound_helper
+	// The old value is still read before the RHS runs.
+	assert compound_helper.all_before(' OP (V)').contains('->data)['), compound_helper
 }
 
 fn test_scalar_fast_paths_are_shared_across_statements() {
