@@ -2335,6 +2335,12 @@ fn (t &Transformer) interface_box_source_type(id NodeId) types.Type {
 	if typ := t.tc.expr_type(id) {
 		if typ !is types.Unknown { return typ }
 	}
+	return t.interface_box_declared_type(id) or { t.tc.resolve_type(id) }
+}
+
+// interface_box_declared_type returns the type the parameter or local that the identifier `id`
+// names was declared with, found in the statements before it, or none for another expression.
+fn (t &Transformer) interface_box_declared_type(id NodeId) ?types.Type {
 	source_id := t.unwrap_parens(id)
 	source := t.a.node(source_id)
 	if source.kind == .ident {
@@ -2366,7 +2372,28 @@ fn (t &Transformer) interface_box_source_type(id NodeId) types.Type {
 			cursor = parent_id
 		}
 	}
-	return t.tc.resolve_type(id)
+	return none
+}
+
+// interface_box_option_source_type returns the declared type of the value `id` that is
+// boxed into an option of an interface: a parameter, a local, a global or a struct field.
+// It returns none for another expression, whose recorded type the caller keeps.
+fn (t &Transformer) interface_box_option_source_type(id NodeId) ?types.Type {
+	if declared := t.interface_box_declared_type(id) {
+		return declared
+	}
+	source_id := t.unwrap_parens(id)
+	source := t.a.node(source_id)
+	if source.kind == .ident {
+		if typ_id := t.global_ident_type(source.value_text()) {
+			return *t.tc.parse_type(typ_id)
+		}
+		return none
+	}
+	if typ_id := t.raw_selector_field_type(source_id) {
+		return *t.tc.parse_type(typ_id)
+	}
+	return none
 }
 
 // collect_interface_array_insert_boxes records concrete elements before array mutation lowering.
@@ -2896,6 +2923,16 @@ fn (mut t Transformer) collect_interface_boxed_value(id NodeId, expected types.T
 		}
 		types.OptionType {
 			actual := unalias_type(t.tc.expr_type(id) or { t.tc.resolve_type(id) })
+			// The checker records the target `?Interface` as the type of a value it
+			// converts to it, so `?&T` boxed into `?Interface` keeps only the interface.
+			// The declared type of the variable still names `T`.
+			if actual is types.OptionType
+				&& t.resolve_interface_type_name(actual.base_type.source_type_id()) != 0 {
+				if declared := t.interface_box_option_source_type(id) {
+					t.collect_interface_boxed_type(declared, expected)
+					return
+				}
+			}
 			if actual is types.OptionType {
 				t.collect_interface_boxed_type(actual.base_type, expected.base_type)
 			} else {

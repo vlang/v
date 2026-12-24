@@ -1544,6 +1544,27 @@ fn test_absorb_scoped_batch_replays_overlay_into_master_checker() {
 	assert tc.fn_param_types['main.generated'][0] == types.Type(types.int_)
 }
 
+// test_absorb_scoped_batch_adopts_batch_checker_errors verifies that an error the checker of a
+// scoped batch records reaches the master's checker once.
+fn test_absorb_scoped_batch_adopts_batch_checker_errors() {
+	mut a := flat.FlatAst.new()
+	node_id := a.add_node(flat.Node{
+		kind:  .ident
+		value: 'value'
+	})
+	mut tc := types.TypeChecker.new(&a)
+	tc.record_transform_error(node_id, token.Pos{ offset: 1 }, 'reported by the master')
+	mut master := new_transformer(mut a, &tc, map[string]bool{})
+	mut batch_tc := tc.fork_for_parallel_transform(&a)
+	mut batch := master.fork_scoped_batch_worker(&a, batch_tc)
+	batch_tc.record_transform_error(node_id, token.Pos{ offset: 2 }, 'reported by the batch')
+	batch_tc.record_transform_error(node_id, token.Pos{ offset: 1 }, 'reported by the master')
+
+	master.absorb_scoped_batch(batch, unsafe { nil }, batch.a.nodes.len)
+	assert tc.errors.map(it.msg) == ['reported by the master', 'reported by the batch']
+	assert tc.errors[1].node == node_id
+}
+
 fn test_frozen_interface_boxed_types_are_read_only_in_skip_generics_workers() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
