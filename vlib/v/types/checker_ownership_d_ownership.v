@@ -375,7 +375,8 @@ mut:
 	field_drop_assigns map[int]u32
 	// field_drop_types has the types whose field assignments may drop the previous value (see
 	// ownership_prepare_field_drops).
-	field_drop_types map[u32]bool
+	field_drop_types     map[u32]bool
+	moved_branch_results map[int]bool
 	// append_element_move_sources records, per append RHS node, the source
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
@@ -2187,8 +2188,16 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 	index := st.drop_scope_counts[frame.cur_fn] or { 0 }
 	st.drop_scope_counts[frame.cur_fn] = index + 1
 	mut entries := []OwnershipDropEntry{}
+	moved_result := tc.ownership_scope_moves_result(frame.scope_id)
 	for i := frame.decl_order.len; i > 0; i-- {
 		name := frame.decl_order[i - 1]
+		if name == moved_result {
+			if _ := tc.ownership_live_drop_entry_in_scope(name, true) {
+				tail := tc.ownership_unwrap_expr(tc.branch_tail_expr_id(frame.scope_id))
+				st.moved_branch_results[int(tail)] = true
+			}
+			continue
+		}
 		if entry := tc.ownership_live_drop_entry_in_scope(name, true) {
 			entries << entry
 		} else if tc.autofree_mode && st.moved_assoc_base_owners.len > 0 {
@@ -18155,6 +18164,12 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			ownership_add_conditional_move_source(mut moved_sources, name, '')
 			return true
 		}
+		// The scope of the branch gave its local to the result (see
+		// ownership_scope_moves_result).
+		if tc.ownership_state().moved_branch_results[int(id)] {
+			tc.ownership_mark_owned(lhs_name, source_type, pos)
+			return true
+		}
 		// Under `-autofree` a branch that yields a parameter (or a field of a by-value
 		// parameter) or another name the function doesn't own gives the result its own
 		// copy, so dropping the result doesn't free the caller's value.
@@ -18260,9 +18275,18 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 // usable clone, and a type with its own `free()` but no `clone()` are left as they are.
 fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId, id flat.NodeId, typ Type) bool {
 	if tc.ownership_state().borrowed_branch_depth > 0
-		|| !tc.ownership_type_requires_destruction(typ) {
+		|| !tc.ownership_type_requires_destruction(typ)
+		|| !tc.ownership_branch_value_has_clone(id, typ) {
 		return false
 	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(expr_id)] = .clone_value
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	return true
+}
+
+// ownership_branch_value_has_clone reports whether the value of a branch can be cloned.
+fn (mut tc TypeChecker) ownership_branch_value_has_clone(id flat.NodeId, typ Type) bool {
 	mut pointer_sums := map[u32]bool{}
 	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut pointer_sums) {
 		return false
@@ -18274,10 +18298,22 @@ fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId
 	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) {
 		return false
 	}
-	mut st := tc.ownership_state()
-	st.borrowed_projection_actions[int(expr_id)] = .clone_value
-	st.borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_scope_moves_result returns the local that the block or match branch `scope_id`
+// gives as its value, if the value cannot be cloned. The result then takes over the storage
+// of the local, so the scope must not drop it.
+fn (mut tc TypeChecker) ownership_scope_moves_result(scope_id flat.NodeId) string {
+	if !tc.autofree_mode || tc.a.node(scope_id).kind !in [.block, .match_branch] { return '' }
+	tail := tc.ownership_unwrap_expr(tc.branch_tail_expr_id(scope_id))
+	if !tc.valid_node_id(tail) || tc.a.node(tail).kind != .ident { return '' }
+	typ := tc.resolve_type(tail)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_branch_value_has_clone(tail, typ) {
+		return ''
+	}
+	return tc.a.node(tail).value
 }
 
 // ownership_conditional_yields_name reports whether every branch of the `if`, `match` or
