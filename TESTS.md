@@ -264,9 +264,11 @@ The macOS tray example is built as a project on macOS and excluded on other host
 
 When `VFLAGS` selects TinyCC, `v build-vbinaries` uses an installed GCC or Clang for its
 production variants. Debug variants retain TinyCC. Other compiler selections are preserved.
-The five builds run side by side, up to `VJOBS`, while their estimated memory (8 GB for a
-production build with debug information, 4 GB without, 2 GB for a debug build) stays within three
-quarters of the physical memory; on a 16 GB machine two production builds overlap.
+The four builds run side by side, up to `VJOBS`, while their estimated memory stays within three
+quarters of the physical memory. A production build is expected to use 3 GB with GCC. With other
+compilers it is 5 GB, or 9 GB with debug information. A debug build is expected to use 2 GB. So on
+a 16 GB machine all the builds overlap with GCC, but only one production build runs at a time with
+Clang or MSVC.
 
 ## Formatting tests
 
