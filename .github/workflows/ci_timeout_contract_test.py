@@ -365,19 +365,16 @@ def check_windows_msvc(workflow):
     require(tests not in serial and "steps.self_tests" not in serial, "Windows MSVC serial checks depend on moved tests")
 
 
-def check_sanitizer_matrix(lane, sharded, standalone, shard_count=4):
+def check_sanitizer_matrix(lane, sharded, shard_count=4):
     matrix = lane.split("\n    name:", 1)[0]
     require(axis(matrix, "name") == sharded, "wrong sharded sanitizer suites")
     require(axis(matrix, "shard") == list(map(str, range(shard_count))), "sanitizers must schedule every shard")
     require("exclude:" not in matrix, "sanitizer matrix must retain all shards")
     entries = [entry.split("\n", 1) for entry in re.split(r"^          - name: ", matrix, flags=re.M)[1:]]
-    require(sorted(name for name, _ in entries) == sorted(sharded + standalone), "sanitizer coverage changed")
+    require(sorted(name for name, _ in entries) == sorted(sharded), "sanitizer coverage changed")
     for name, row in entries:
         require("            shard:" not in row, f"{name} must not override individual shards")
-        if name in sharded:
-            require(field(row, "shard_count", 12) == str(shard_count), f"{name} shard count")
-        else:
-            require("            shard_count:" not in row, f"{name} must run its full suite")
+        require(field(row, "shard_count", 12) == str(shard_count), f"{name} shard count")
         if name == "memory-clang":
             require(field(row, "cc", 12) == "clang", f"{name} compiler changed")
             require(field(row, "sanitizer", 12) == "memory", f"{name} sanitizer changed")
@@ -395,7 +392,7 @@ def check_sanitizer_matrix(lane, sharded, standalone, shard_count=4):
                     "ASan without GC flags changed")
             require(field(row, "lsan_options", 12) == "detect_leaks=0",
                     "ASan without GC must keep leak detection disabled")
-        elif name in sharded:
+        else:
             sanitizer, cc = name.split("-")
             require(field(row, "cc", 12) == cc, f"{name} compiler changed")
             require(field(row, "sanitizer", 12) == sanitizer, f"{name} sanitizer changed")
@@ -405,11 +402,11 @@ def check_sanitizer_matrix(lane, sharded, standalone, shard_count=4):
 
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
-    check_sanitizer_matrix(lane, ["address-gcc"], ["address-clang"])
+    check_sanitizer_matrix(lane, ["address-gcc", "address-clang"])
     undefined = job(workflow, "sanitize-undefined-linux")
-    check_sanitizer_matrix(undefined, ["undefined-clang", "undefined-gcc"], [])
+    check_sanitizer_matrix(undefined, ["undefined-clang", "undefined-gcc"])
     memory = job(workflow, "sanitize-memory-linux")
-    check_sanitizer_matrix(memory, ["memory-clang"], [], shard_count=5)
+    check_sanitizer_matrix(memory, ["memory-clang"], shard_count=5)
     require(field(memory, "runs-on", 4) == "ubuntu-24.04", "MSan needs its Clang 18 runner")
     require("\n    needs:" not in memory, "MSan library shards can start alongside the compiler builds")
     for suite in (undefined, memory):
@@ -707,7 +704,7 @@ def check_sanitizer_shards(workflow):
                    "${{ matrix.sanitizer == 'undefined' && matrix.shard == 0 }}")
     routed_command(
         lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -silent build-examples',
-        "${{ matrix.name == 'address-clang' || (matrix.name == 'address-gcc' && matrix.shard == 0) }}",
+        "${{ matrix.sanitizer == 'address' && matrix.shard == 0 }}",
     )
     setup_action = "uses: ./.github/actions/setup-v"
     setup = next(step for step in lane.split("\n      - ") if step.startswith(setup_action + "\n"))
@@ -767,7 +764,7 @@ def check_sanitizer_compilers(workflow):
 
 def check_asan_without_gc(workflow):
     lane = job(workflow, "sanitize-address-clang-without-gc")
-    check_sanitizer_matrix(lane, ["address-clang-without-gc"], [])
+    check_sanitizer_matrix(lane, ["address-clang-without-gc"])
     require("\n    needs:" not in lane, "ASan without GC does not use an instrumented compiler")
     require(field(lane, "runs-on", 4) == "ubuntu-22.04", "ASan without GC runner changed")
     require(field(lane, "fail-fast", 6) == "false", "ASan without GC must run all shards")
