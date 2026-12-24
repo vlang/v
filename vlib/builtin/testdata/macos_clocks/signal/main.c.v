@@ -5,8 +5,8 @@ import sync.stdatomic
 
 pub struct C.timespec {
 pub mut:
-	tv_sec  i64
-	tv_nsec i64
+	tv_sec  int
+	tv_nsec int
 }
 
 fn C.nanosleep(const_request &C.timespec, remaining &C.timespec) i32
@@ -44,7 +44,7 @@ fn interrupted_sleep() [4]i64 {
 	require_sleep(bf_last_errno() == 9)
 	require_sleep(raw_signal.set_mask(old_mask) == 0)
 	stdatomic.store_u64(&sleep_done, 1)
-	return [i64(code), i64(native_error), remaining.tv_sec, remaining.tv_nsec]!
+	return [i64(code), i64(native_error), i64(remaining.tv_sec), i64(remaining.tv_nsec)]!
 }
 
 fn main() {
