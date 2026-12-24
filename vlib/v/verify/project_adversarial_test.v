@@ -162,16 +162,20 @@ fn test_project_directives_in_one_file_block_the_whole_module() ! {
 }
 
 fn test_project_comptime_constants_are_not_trusted_as_parsed_literals() ! {
-	for initializer in [r"$env('VERIFY_CONFIG')", r"$d('verify_config', 'text')"] {
-		program := generate_partial('constant.v', 'const setting = ${initializer}
-		fn configured() { assert setting.len >= 0 }
-		fn safe(value int) { assert value == value }
-		', 64)!
-		assert program.functions == 1, program.skipped.str()
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'configured'
-		assert program.obligations.len == 1
-	}
+	program := generate_partial('constant.v', r"const setting = $env('VERIFY_CONFIG')
+	fn configured() { assert setting.len >= 0 }
+	fn safe(value int) { assert value == value }
+	", 64)!
+	assert program.functions == 1, program.skipped.str()
+	assert program.skipped.len == 1
+	assert program.skipped[0].function_name == 'configured'
+	assert program.obligations.len == 1
+	// `$d` has an unknown value, see `unknown_code_test.v`.
+	defined := generate_partial('define.v', r"const setting = $d('verify_config', 'text')
+	fn configured() { assert setting.len >= 0 }
+	", 64)!
+	assert defined.functions == 1, defined.skipped.str()
+	assert defined.obligations.len == 1
 }
 
 fn test_project_alias_operators_remain_outside_builtin_integer_model() ! {

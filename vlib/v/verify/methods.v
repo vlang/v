@@ -35,13 +35,14 @@ fn (mut g Generator) resolve_calls(name string) ! {
 				measure = g.a.child_node(clause, 0).value
 			}
 		}
-		if measure == '' {
+		// Without a measure, the function calls itself through its signature.
+		if measure == '' && !g.can_abstract(name) {
 			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
 		}
 	}
 	g.functions[name] = Function{
 		...function
-		calls:         calls.filter(it != name)
+		calls:         if measure == '' { calls } else { calls.filter(it != name) }
 		generic_calls: generic_calls
 		measure:       measure
 	}
@@ -80,7 +81,11 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		return ''
 	}
+	if node.kind == .comptime_for {
+		locals[node.value.all_before('|')] = ''
+	}
 	if node.kind == .call {
+		if node.value == '__v_compile_error' { return '' }
 		if node.children_count < 1 || node.value_text() != '' {
 			return g.failure(node, 'unsupported call expression')
 		}

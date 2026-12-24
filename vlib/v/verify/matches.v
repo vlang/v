@@ -188,11 +188,11 @@ fn (mut g Generator) match_chain(node &flat.Node, arms []MatchArm, wants_value b
 	} else {
 		g.match_chain(node, arms[1..], wants_value, mut no)!
 	}
-	g.merge_states(node, condition, yes, no, mut state)!
 	if !wants_value {
+		g.merge_states(node, condition, yes, no, mut state)!
 		return Value{ typ: .void }
 	}
-	return g.join_values(node, condition, left, right, state)
+	return g.join_branches(node, condition, left, right, yes, no, mut state)
 }
 
 // any_value_like returns an unknown value of the type of another one.
@@ -228,8 +228,9 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 	mut value := Value{ typ: .void }
 	if wants_value {
 		value = g.value_statements(g.a.node(arm.node), arm.body, mut state)!
-		if value.typ in [.array, .dictionary, .channel, .worker, .reference, .void]
-			|| value.interface_name != '' {
+		leaves := value.typ == .void && state.path == 'false'
+		if !leaves && (value.typ in [.array, .dictionary, .channel, .worker, .reference, .void]
+			|| value.interface_name != '') {
 			return g.failure(g.a.node(arm.node), 'match arms must give a scalar, a string or a struct')
 		}
 		if value.typ.is_integer() && !value.is_literal { value = g.stored_value(value) }

@@ -24,7 +24,7 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		return
 	}
 	if node.children_count != 1 { return g.failure(node, 'expected one option or result value') }
-	id := g.a.child(node, 0)
+	id := g.unwrap_value(g.a.child(node, 0))
 	expr := g.a.node(id)
 	if (g.return_mode == '?' && expr.kind == .none_expr)
 		|| (g.return_mode == '!' && is_literal_error(g.a, expr) && 'error' !in g.functions && 'error' !in state.bindings) {
@@ -68,7 +68,9 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 	}
 	if g.return_mode != '' && expr.kind == .call && expr.children_count > 0
 		&& int(g.callee_id(expr)) !in g.method_targets
-		&& int(g.callee_id(expr)) in g.abstract_methods && !g.in_contract
+		&& (int(g.callee_id(expr)) in g.abstract_methods
+			|| (g.a.child_node(expr, 0).kind == .ident
+				&& g.a.child_node(expr, 0).value in state.bindings)) && !g.in_contract
 		&& g.constant_stack.len == 0 && !expr.is_mut {
 		// `return c.exec(q)` of a method that only the receiver's value
 		// resolves forwards a failure like a known fallible call.
@@ -193,9 +195,15 @@ fn (g &Generator) call_is_fallible(node &flat.Node) bool {
 	if node.kind != .call || node.children_count < 1 { return false }
 	callee_id := g.callee_id(node)
 	callee := g.a.node(callee_id)
-	target := g.method_targets[int(callee_id)] or {
-		if callee.kind != .ident || callee.children_count != 0 { return false }
-		callee.value
+	target := if callee.kind == .index {
+		// `decode[T](x)`
+		name, _ := g.generic_target(callee) or { return false }
+		name
+	} else {
+		g.method_targets[int(callee_id)] or {
+			if callee.kind != .ident || callee.children_count != 0 { return false }
+			callee.value
+		}
 	}
 	if function := g.functions[target] {
 		return function.return_mode != ''
