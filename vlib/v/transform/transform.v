@@ -25689,6 +25689,7 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 	mut temps := []NodeId{cap: node.children_count}
 	mut hoisting := false
 	for i in 0 .. node.children_count {
+		fresh_or_value := t.string_interp_part_is_fresh_or_value(t.child(node, i))
 		mut part := t.transform_string_interp_part(t.child(node, i))
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
 			&& t.string_interp_result_is_stored(id) {
@@ -25707,11 +25708,13 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 			// Earlier parts had no prelude; bind them to temps first so their side effects
 			// still happen before this part's hoisted statements.
 			for earlier in inline_parts {
-				temps << t.hoist_string_interp_part(earlier, node.children_count > 1, generated_start)
+				temps << t.hoist_string_interp_part(earlier, node.children_count > 1, generated_start,
+					false)
 			}
 		}
 		t.pending_stmts << part_stmts
-		temps << t.hoist_string_interp_part(part, node.children_count > 1, generated_start)
+		temps << t.hoist_string_interp_part(part, node.children_count > 1, generated_start,
+			fresh_or_value)
 	}
 	// The interp's own statements must run after any pending the surrounding context queued.
 	mut interp_stmts := []NodeId{}
@@ -25795,7 +25798,7 @@ fn (t &Transformer) source_child_is_branch_value(parent_id int, child_idx int) b
 // Snapshot integer values before later parts run, but leave their conversions
 // visible to the C backend's interpolation buffers. Hoisting the converted string
 // instead allocates an untracked temporary under autofree.
-fn (mut t Transformer) hoist_string_interp_part(part_id NodeId, multipart bool, generated_start int) NodeId {
+fn (mut t Transformer) hoist_string_interp_part(part_id NodeId, multipart bool, generated_start int, fresh bool) NodeId {
 	part := t.node_value(part_id)
 	if multipart && int(part_id) >= generated_start && part.kind == .call
 		&& !part.pos.is_valid() && part.children_count >= 2 {
@@ -25822,9 +25825,40 @@ fn (mut t Transformer) hoist_string_interp_part(part_id NodeId, multipart bool, 
 			}
 		}
 	}
-	name := t.new_temp('interp_part')
+	// The C backend frees an `interp_owned` part after the join, as it frees a
+	// new string that is a part inline.
+	name := t.new_temp(if fresh { 'interp_owned' } else { 'interp_part' })
 	t.pending_stmts << t.make_decl_assign_typed(name, part_id, flat.source_type_string)
 	return t.make_ident(name)
+}
+
+// string_interp_part_is_fresh_or_value reports a part `f() or { ... }`, `f()?` or
+// `f()!` (without a format) whose call returns a new string, and whose fallback
+// exits or is a string literal. The lowering hoists the unwrapped value into a
+// temporary, which is then a new string, as the call is when it is a part inline.
+fn (t &Transformer) string_interp_part_is_fresh_or_value(id NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_enabled() || int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.node_value(t.unwrap_parens(id))
+	if node.kind != .or_expr || node.children_count == 0 { return false }
+	call_id := t.unwrap_parens(t.first_child(&node))
+	if t.node_value(call_id).kind != .call { return false }
+	if t.tc.resolve_type(t.unwrap_parens(id)) !is types.String { return false }
+	name := t.tc.resolved_call_name(call_id) or { return false }
+	if !t.tc.ownership_fn_returns_fresh_string(name) && !t.tc.ownership_fn_returns_fresh_owned(name) {
+		return false
+	}
+	if node.value in ['!', '?'] || node.children_count < 2 { return true }
+	fallback := t.node_value(t.child(&node, 1))
+	if fallback.kind != .block || fallback.children_count == 0 { return false }
+	if t.tc.fn_body_definitely_returns(fallback) { return true }
+	mut last := t.node_value(t.last_child(&fallback))
+	if last.kind == .expr_stmt && last.children_count == 1 {
+		last = t.node_value(t.first_child(&last))
+	}
+	// A literal has is_lit set, so the C backend does not free it.
+	return last.kind == .string_literal
 }
 
 // Keep converted operands together: a concatenation chain adds two AST nodes
