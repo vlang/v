@@ -137,17 +137,17 @@ fn test_every_tool_is_named_and_described() {
 	// gap in the catalogue; a tool here that this list omits is a silent addition.
 	for expected in ['v_project_info', 'v_modules', 'v_files', 'v_ast', 'v_symbols', 'v_symbol_at',
 		'v_references', 'v_stdlib_doc', 'v_doc', 'v_check', 'v_verify', 'v_build', 'v_fmt_check',
-		'v_vet', 'v_affected', 'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills',
-		'v_run', 'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
+		'v_vet', 'v_affected', 'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_abi_layout',
+		'v_abi_diff', 'v_skills', 'v_run', 'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
 		assert expected in names, '${expected} is missing from the catalogue'
 	}
 }
 
 // Limit the unencoded catalogue strings separately from the complete response.
 // These are UTF-8 byte budgets, not model-specific token counts.
-const max_catalogue_content_bytes = 14000
+const max_catalogue_content_bytes = 16000
 
-const max_tools_list_response_bytes = 17000
+const max_tools_list_response_bytes = 19000
 
 // The optional `v_vls` tool, registered only when `vls` is installed, has its
 // own small allowance on top of the budgets above. The budgets themselves are
@@ -187,7 +187,7 @@ fn test_read_only_keeps_only_the_safe_tools() {
 	}
 	// Every read-only tool survives.
 	for name in ['v_project_info', 'v_symbols', 'v_ast', 'v_references', 'v_check', 'v_verify',
-		'v_skills', 'v_eval', 'v_vls'] {
+		'v_abi_layout', 'v_abi_diff', 'v_skills', 'v_eval', 'v_vls'] {
 		assert name in kept, '${name} should be available in read-only mode'
 	}
 }
@@ -733,6 +733,134 @@ fn test_veb_routes_reports_a_missing_main() {
 	}
 	answer := call_tool_on(ws, 'v_veb_routes', '{}')
 	assert answer.contains('"error"'), answer
+}
+
+const abi_fixture = 'module main\n\n' +
+	"@[export: 'native_add']\n" +
+	'pub fn add(a int, b int) int {\n\treturn a + b\n}\n\n' +
+	'@[packed]\npub struct Packed {\n\ta u8\n\tb i32\n}\n\n' +
+	'pub struct Header {\n\tflag bool\n\tcount u16\n\tptr &u8\n' +
+	'\ttag string\n\titems [3]u16\n}\n\n' +
+	'pub struct Nested {\n\tinner Header\n\tdata []u8\n\tsize f64\n}\n'
+
+fn abi_struct_json(answer string, name string) map[string]json.Any {
+	parsed := json.decode[map[string]json.Any](answer) or { panic(answer) }
+	for item in parsed['structs']!.as_array() {
+		m := item.as_map()
+		if m['name']!.str() == name {
+			return m
+		}
+	}
+	panic('struct ${name} is missing from ${answer}')
+}
+
+fn abi_field_json(layout map[string]json.Any, name string) map[string]json.Any {
+	for item in layout['fields']!.as_array() {
+		m := item.as_map()
+		if m['name']!.str() == name {
+			return m
+		}
+	}
+	panic('field ${name} is missing from ${layout.str()}')
+}
+
+fn test_abi_layout_computes_offsets_and_exports() {
+	ws := probe_workspace()
+	os.write_file(probe_path('abi.v'), abi_fixture)!
+	answer := call_tool_on(ws, 'v_abi_layout', '{"target":"linux-amd64","source":"abi.v"}')
+	parsed := json.decode[map[string]json.Any](answer) or { panic(answer) }
+	assert parsed['target']!.str() == 'linux-amd64'
+	assert parsed['pointer_size']!.int() == 8
+	assert parsed['note']!.str().contains('not a cross-compiled binary check')
+	assert parsed['structs']!.as_array().len == 3
+	packed := abi_struct_json(answer, 'Packed')
+	assert packed['size']!.int() == 5
+	assert packed['align']!.int() == 1
+	assert packed['packed']!.bool()
+	assert abi_field_json(packed, 'b')['offset']!.int() == 1
+	header := abi_struct_json(answer, 'Header')
+	assert header['size']!.int() == 40
+	assert header['align']!.int() == 8
+	assert abi_field_json(header, 'flag')['offset']!.int() == 0
+	assert abi_field_json(header, 'count')['offset']!.int() == 2
+	assert abi_field_json(header, 'ptr')['offset']!.int() == 8
+	assert abi_field_json(header, 'tag')['offset']!.int() == 16
+	assert abi_field_json(header, 'tag')['size']!.int() == 16
+	assert abi_field_json(header, 'items')['offset']!.int() == 32
+	assert abi_field_json(header, 'items')['size']!.int() == 6
+	nested := abi_struct_json(answer, 'Nested')
+	assert nested['size']!.int() == 72
+	assert abi_field_json(nested, 'data')['offset']!.int() == 40
+	assert abi_field_json(nested, 'size')['offset']!.int() == 64
+	exports := parsed['exports']!.as_array()
+	assert exports.len == 1
+	assert exports[0].as_map()['name']!.str() == 'add'
+	assert exports[0].as_map()['symbol']!.str() == 'native_add'
+	assert exports[0].as_map()['signature']!.str().contains('a int, b int')
+}
+
+fn test_abi_layout_honours_filter_sources_and_errors() {
+	ws := probe_workspace()
+	os.write_file(probe_path('abi.v'), abi_fixture)!
+	filtered := call_tool_on(ws, 'v_abi_layout', '{"target":"generic-32","source":"abi.v","filter":"H"}')
+	parsed := json.decode[map[string]json.Any](filtered) or { panic(filtered) }
+	assert parsed['pointer_size']!.int() == 4
+	assert parsed['structs']!.as_array().len == 1
+	header32 := abi_struct_json(filtered, 'Header')
+	assert header32['size']!.int() == 24
+	assert header32['align']!.int() == 4
+	assert parsed['exports']!.as_array().len == 0
+	listed := call_tool_on(ws, 'v_abi_layout', '{"target":"linux-arm64","sources":["abi.v"]}')
+	assert json.decode[map[string]json.Any](listed, strict: true)!['pointer_size']!.int() == 8
+	bad_target := call_tool_on(ws, 'v_abi_layout', '{"target":"mips-orb","source":"abi.v"}')
+	assert bad_target.contains('"error"'), bad_target
+	bad_path := call_tool_on(ws, 'v_abi_layout', '{"source":"missing.v"}')
+	assert bad_path.contains('"error"'), bad_path
+}
+
+fn test_abi_diff_reports_changed_aggregates_and_fields() {
+	ws := probe_workspace()
+	os.write_file(probe_path('abi.v'), abi_fixture)!
+	answer := call_tool_on(ws, 'v_abi_diff',
+		'{"source":"abi.v","from_target":"generic-32","to_target":"linux-amd64"}')
+	parsed := json.decode[map[string]json.Any](answer) or { panic(answer) }
+	assert parsed['note']!.str().contains('not a cross-compiled binary check')
+	summary := parsed['summary']!.as_map()
+	assert summary['structs']!.int() == 3
+	assert summary['changed_structs']!.int() == 2
+	assert summary['unchanged_structs']!.int() == 1
+	assert parsed['unchanged']!.as_array().map(it.str()) == ['Packed']
+	diffs := parsed['diffs']!.as_array()
+	assert diffs.len == 2
+	header := diffs[0].as_map()
+	assert header['name']!.str() == 'Header'
+	assert header['from_size']!.int() == 24
+	assert header['to_size']!.int() == 40
+	assert header['from_align']!.int() == 4
+	assert header['to_align']!.int() == 8
+	mut shifted := 0
+	for f in header['fields']!.as_array() {
+		if f.as_map()['name']!.str() == 'ptr' {
+			assert f.as_map()['from_offset']!.int() == 4
+			assert f.as_map()['to_offset']!.int() == 8
+			shifted++
+		}
+	}
+	assert shifted == 1
+	assert summary['changed_fields']!.int() > 0
+}
+
+fn test_abi_layout_reports_unresolved_field_types() {
+	ws := probe_workspace()
+	os.write_file(probe_path('dynamic.v'),
+		'module main\n\npub struct Dynamic {\n\ta int\n\topt ?int\n}\n')!
+	answer := call_tool_on(ws, 'v_abi_layout', '{"target":"linux-amd64","source":"dynamic.v"}')
+	parsed := json.decode[map[string]json.Any](answer) or { panic(answer) }
+	assert parsed['unresolved']!.as_array().len == 1
+	decl := abi_struct_json(answer, 'Dynamic')
+	assert !decl['complete']!.bool()
+	assert abi_field_json(decl, 'a')['offset']!.int() == 0
+	assert abi_field_json(decl, 'opt')['reason']!.str() == 'unsupported type'
 }
 
 fn test_skills_lists_the_catalog_and_the_install_state() {
@@ -1435,12 +1563,43 @@ fn wire_server_env(vls_path string) map[string]string {
 	return env
 }
 
+struct WirePrompt {
+	name string
+}
+
+struct WirePromptListResult {
+	prompts []WirePrompt
+}
+
+struct WirePromptListResponse {
+	id     int
+	result WirePromptListResult
+}
+
+struct WirePromptMessage {
+	role    string
+	content map[string]json.Any
+}
+
+struct WirePromptResult {
+	messages []WirePromptMessage
+}
+
+struct WirePromptResponse {
+	id     int
+	result WirePromptResult
+}
+
 fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 	root := probe_root()!
 	input := os.join_path(root, 'mcp_requests.jsonl')
 	os.write_file(input, '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${mcp.protocol_version}","capabilities":{},"clientInfo":{"name":"schema-test","version":"1"}}}\n' +
 		'{"jsonrpc":"2.0","method":"notifications/initialized"}\n' +
-		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')!
+		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' +
+		'{"jsonrpc":"2.0","id":3,"method":"prompts/list"}\n' +
+		'{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"verify_c_abi_layout","arguments":{"path":"src/abi.v"}}}\n' +
+		'{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"audit_noalloc_safety","arguments":{"path":"src"}}}\n' +
+		'{"jsonrpc":"2.0","id":6,"method":"prompts/get","params":{"name":"check_freestanding_compat","arguments":{"path":"src"}}}\n')!
 	stub_vls := write_stub_vls(root)!
 	for with_vls in [false, true] {
 		for read_only in [false, true] {
@@ -1456,10 +1615,40 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 			assert process.code == 0, errors
 			process.close()
 			mut listed := false
+			mut prompt_listed := false
+			mut prompt_fetches := 0
 			assert output.ends_with('\n'), output
 			for line in output.split('\n') {
 				if line == '' { continue }
-				response := json.decode[WireToolListResponse](line, strict: true)!
+				if line.contains('"method":"prompts/list"') || line.contains('"prompts":[') {
+					prompt := json.decode[WirePromptListResponse](line) or { continue }
+					if prompt.id == 3 {
+						prompt_listed = true
+						got := prompt.result.prompts.map(it.name)
+						assert got == ['audit_noalloc_safety', 'verify_c_abi_layout',
+							'check_freestanding_compat'], '${got}'
+					}
+				}
+				if line.contains('"id":4') || line.contains('"id":5') || line.contains('"id":6') {
+					fetched := json.decode[WirePromptResponse](line)!
+					prompt_fetches++
+					assert fetched.result.messages.len == 1
+					assert fetched.result.messages[0].role == 'user'
+					text_value := fetched.result.messages[0].content['text'] or { json.Any('') }
+					text := text_value.str()
+					assert text.contains('v_check'), text
+					assert text.contains('v_abi_layout'), text
+					assert text.contains('v_abi_diff'), text
+					assert text.contains('-gc none'), text
+					if fetched.id == 5 {
+						assert text.contains('src'), text
+					} else if fetched.id == 6 {
+						assert text.contains('"freestanding"'), text
+					} else {
+						assert text.contains('src/abi.v'), text
+					}
+				}
+				response := json.decode[WireToolListResponse](line, strict: true) or { continue }
 				if response.id != 2 { continue }
 				listed = true
 				response_bytes := line.len + 1 // Include the stdio framing LF.
@@ -1472,7 +1661,7 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 					properties := raw_tool.as_map()
 					assert 'title' !in properties, 'tools/list must omit the redundant title for ${properties['name']!.str()}'
 				}
-				expected := (if read_only { 22 } else { 25 }) + (if with_vls { 1 } else { 0 })
+				expected := (if read_only { 24 } else { 27 }) + (if with_vls { 1 } else { 0 })
 				assert response.result.tools.len == expected, line
 				for tool in response.result.tools {
 					schema_type := tool.input_schema['type'] or { panic('missing schema type for ${tool.name}') }
@@ -1487,6 +1676,8 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 				}
 			}
 			assert listed, output
+			assert prompt_listed, output
+			assert prompt_fetches == 3, output
 		}
 	}
 }

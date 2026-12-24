@@ -68,6 +68,8 @@ pub fn tool_specs_for(with_vls bool) []ToolSpec {
 	// Environment and skills.
 	specs << spec_doctor()
 	specs << spec_veb_routes()
+	specs << spec_abi_layout()
+	specs << spec_abi_diff()
 	specs << spec_skills()
 	// VLS delegation, only when vls is installed.
 	if with_vls {
@@ -104,6 +106,10 @@ pub fn register_all(mut server mcp.Server, ws &Workspace) ! {
 	}
 	if registered == 0 {
 		return error('v mcp: no tools registered')
+	}
+	// Audit prompts are read-only checklists; skip them in --compact mode.
+	if !ws.compact {
+		register_prompts(mut server)!
 	}
 }
 

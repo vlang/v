@@ -34,6 +34,15 @@ passing that text approves the edit instead of previewing it.
 Only the tools that genuinely compile or run something start the compiler; the
 rest answer from the parsed source.
 
+`v_abi_layout` and `v_abi_diff` model C-ABI struct sizes, alignments and field
+offsets for a chosen target from the flat AST, and report `@[export]` functions.
+They are static source-level models, not cross-compiled binary checks.
+
+The server also publishes three read-only audit prompts through `prompts/list`
+and `prompts/get`: `audit_noalloc_safety`, `verify_c_abi_layout` and
+`check_freestanding_compat`. Each returns step-by-step instructions that name the
+tools and compiler flags to run, without changing any files.
+
 Registering with a coding agent:
 
   v mcp install                   print the entry for every client it finds
