@@ -7180,11 +7180,12 @@ fn (tc &TypeChecker) ownership_autofree_returns_value_param_copy_in_body(id flat
 // ownership_autofree_returns_mixed_param_copy reports `return p` of a by-value parameter
 // in a named function that also returns a new value, such as a struct literal. The caller
 // cannot tell which one it gets, so under -autofree the return copies `p`, and the caller
-// owns every result. A function that returns only its parameters, or a value that may
-// alias its argument, keeps the caller-side handling (see
-// ownership_autofree_returns_value_param_copy_in_body).
+// owns every result. This covers only structs: the caller does not drop every owned array,
+// map or sum type result, so a copy of such a parameter would leak. A function that returns
+// only its parameters, or a value that may alias its argument, keeps the caller-side
+// handling (see ownership_autofree_returns_value_param_copy_in_body).
 fn (tc &TypeChecker) ownership_autofree_returns_mixed_param_copy(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
-	if !tc.autofree_mode || unalias_type(typ) is String
+	if !tc.autofree_mode || unalias_type(typ) !is Struct
 		|| !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}

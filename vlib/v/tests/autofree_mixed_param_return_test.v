@@ -2,7 +2,8 @@ import os
 
 // With -autofree, a function that returns its by-value struct parameter on one path and
 // another value on another path returns a copy of the parameter, so the caller owns
-// every result and does not clone it again.
+// every result and does not clone it again. Array, map and sum type parameters are passed
+// through.
 const autofree_mixed_param_return_source = "module main
 
 struct Id {
@@ -158,6 +159,62 @@ fn by_literal(cb Cb, f bool, o Outer) Outer {
 	return o
 }
 
+// The caller does not drop every owned array, map or sum type, so a copy of the parameter
+// would leak: these keep passing it through.
+struct Empty {}
+
+type Sum = Empty | Id
+
+fn strings_or_new(a []string, s string) []string {
+	if a.len == 0 {
+		return [s]
+	}
+	return a
+}
+
+fn ids_or_new(a []Id) []Id {
+	if a.len == 0 {
+		return [Id{'x', 'y'}]
+	}
+	return a
+}
+
+fn map_or_new(m map[string]Id, id Id) map[string]Id {
+	if m.len == 0 {
+		return {
+			'k': id
+		}
+	}
+	return m
+}
+
+fn sum_or_new(n int, s Sum, x string) Sum {
+	if n < 0 {
+		return Id{x, x}
+	}
+	return s
+}
+
+fn strings_len(a []string) int {
+	l := strings_or_new(a, 'qq')
+	return l.len
+}
+
+fn ids_len(a []Id) int {
+	l := ids_or_new(a)
+	return l.len
+}
+
+fn map_len(m map[string]Id, id Id) int {
+	l := map_or_new(m, id)
+	return l.len
+}
+
+fn sum_len(n int, s Sum) int {
+	l := sum_or_new(n, s, 'qq')
+	return if l is Id { l.b.len } else { 0 }
+}
+
 fn main() {
 	mixed := Id{'a'.repeat(2), 'b'.repeat(2)}
 	mut n := 0
@@ -242,6 +299,38 @@ fn main() {
 	assert id.a == 'ii' && id.b == 'iii'
 	assert id2.a == 'jj' && id2.b == 'jjj'
 	assert o.id.a == 'oo' && o.id.b == 'ooo' && o.n == 'nnn'
+	strs := ['s'.repeat(2), 't'.repeat(3)]
+	ids := [mk('p'), mk('q')]
+	id_map := {
+		'm': mk('m')
+	}
+	sum := Sum(mk('u'))
+	mut total := 0
+	eprintln('BEGIN array')
+	for _ in 0 .. 4 {
+		total += strings_len(strs)
+	}
+	eprintln('END array')
+	eprintln('BEGIN struct_array')
+	for _ in 0 .. 4 {
+		total += ids_len(ids)
+	}
+	eprintln('END struct_array')
+	eprintln('BEGIN map')
+	for _ in 0 .. 4 {
+		total += map_len(id_map, id)
+	}
+	eprintln('END map')
+	eprintln('BEGIN sum')
+	for i in 0 .. 4 {
+		total += sum_len(i, sum)
+	}
+	eprintln('END sum')
+	assert total == 32
+	assert strs == ['ss', 'ttt']
+	assert ids[0].a == 'pp' && ids[1].b == 'qqq'
+	assert id_map['m'].a == 'mm' && id_map['m'].b == 'mmm'
+	assert sum is Id && sum.a == 'uu' && sum.b == 'uuu'
 	println(n)
 	println('ok')
 }
@@ -275,6 +364,11 @@ fn test_autofree_mixed_param_return() {
 		for name in ['if', 'branch'] {
 			allocs, frees := count_allocs_and_frees(region(out.output, name))
 			assert allocs > 0, out.output
+			assert frees == allocs, '${jobs} ${name}: ${out.output}'
+		}
+		for name in ['array', 'struct_array', 'map', 'sum'] {
+			// Passing the parameter through must not leave a copy that nothing frees.
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
 			assert frees == allocs, '${jobs} ${name}: ${out.output}'
 		}
 		for name in ['callback', 'field', 'index', 'interface', 'wrapper', 'local', 'callback_if',
