@@ -8939,6 +8939,10 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 			// initializer made a new string, as it would free the part inline.
 			g.owned_interp_part_temps[lhs.value] = g.string_join_part_is_owned(g.a.child(&node,
 				1))
+		} else if lhs.kind == .ident && lhs.value.starts_with('__interp_owned_') {
+			// The transformer knows that this part is the new string of an unwrapped
+			// call (see string_interp_part_is_fresh_or_value).
+			g.owned_interp_part_temps[lhs.value] = true
 		}
 	}
 	decl_prefix := if node.value == 'static' {
