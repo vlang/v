@@ -104,6 +104,48 @@ fn main() {
 }
 ```
 
+## Message-passing models
+
+`det.Queue[T]` is a small FIFO mailbox for shared model state. It is ordinary
+value-like state: the scheduler does not intercept it, and a task that needs to
+wait for a message returns `step_yield()` when `pop()` is `none`. That keeps
+waiting explicit and explores all orderings between senders and receivers:
+
+```v
+import x.det
+
+struct Mailbox {
+mut:
+	inbox det.Queue[int]
+	lost  int
+}
+
+fn make_mailbox() det.Model[Mailbox] {
+	mut m := det.new_model(Mailbox{}, det.Config{ seed: 4, max_steps: 20 })
+	m.go('sender', fn (mut ctx det.Context[Mailbox]) det.Step {
+		ctx.shared.inbox.push(1)
+		return det.step_finish()
+	})
+	m.go('receiver', fn (mut ctx det.Context[Mailbox]) det.Step {
+		if _ := ctx.shared.inbox.pop() {
+			return det.step_finish()
+		}
+		ctx.shared.lost++
+		return det.step_finish()
+	})
+	m.check_with(fn (mut ctx det.Context[Mailbox]) bool {
+		return ctx.shared.lost == 0
+	})
+	return m
+}
+
+fn main() {
+	res := det.explore(make_mailbox, det.ExploreConfig{ max_steps: 20, max_schedules: 100 })
+	assert res.status == .invariant_failed
+	println('premature receiver: ${res.names}')
+}
+```
+
 ## Determinism contract
 
 `x.det` is deterministic only for tasks that:
