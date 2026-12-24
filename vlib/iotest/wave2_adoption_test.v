@@ -139,3 +139,14 @@ fn test_wave2_xml_with_canonical_bytes_reader() {
 		assert err.msg() == 'XML document is empty.'
 	}
 }
+
+fn test_iotest_adapters_conform_to_unified_io() {
+	assert is_io_reader[OneByteReader]()
+	assert is_io_reader[HalfReader]()
+	assert is_io_reader[DataErrReader]()
+	assert is_io_reader[ErrReader]()
+	assert is_io_writer[OneByteWriter]()
+	assert is_io_writer[HalfWriter]()
+	assert is_io_writer[ErrWriter]()
+	assert is_io_writer[TruncateWriter]()
+}
