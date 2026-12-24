@@ -115,6 +115,17 @@ fn mcp_text_of(json_text string) string {
 	return ''
 }
 
+fn test_card_for_builds_a_valid_server_card() {
+	card := card_for('https://example.com/')
+	card.validate() or { panic(err.msg()) }
+	assert card.remotes.len == 1
+	assert card.remotes[0].url == 'https://example.com/mcp'
+	assert card.remotes[0].supported_protocol_versions == [
+		mcp.protocol_version_2025_11_25,
+		mcp.protocol_version_2026_07_28,
+	]
+}
+
 fn test_server_config_honours_the_protocol_version() {
 	ws := probe_workspace()
 	assert server_config(ws, '').protocol_version == mcp.protocol_version
@@ -752,6 +763,36 @@ fn test_bundled_skills_are_published_as_resources() {
 	mut server := mcp.new_server(server_config(ws, ''))
 	register_resources(mut server, ws) or { panic(err) }
 	assert skills.catalog(ws.vroot).len > 0
+}
+
+fn test_installed_skill_sources_are_the_project_and_the_user() {
+	sources := installed_skill_sources('/work')
+	assert sources.len == 2
+	assert sources[0].prefix == 'project'
+	assert sources[0].dir == skills.target_dir(.project_root, '/work')
+	assert sources[1].prefix == 'global'
+	assert sources[1].dir == skills.target_dir(.home_dir, '')
+	// Distinct prefixes keep equal skill names in different sources apart.
+	assert sources[0].prefix != sources[1].prefix
+}
+
+fn test_installed_project_skills_are_published_with_their_own_prefix() {
+	root := probe_root()!
+	project_skill := os.join_path(root, '.agents', 'skills', 'project-probe')
+	os.mkdir_all(project_skill)!
+	os.write_file(os.join_path(project_skill, 'SKILL.md'),
+		'---\nname: project-probe\ndescription: A project skill.\n---\n')!
+	mut client := mcp.connect_stdio(@VEXE, wire_server_args(root, true), mcp.ClientConfig{
+		stateless_2026: true
+	})!
+	client.initialize()!
+	defer {
+		client.close()
+	}
+	list := client.list_skills()!
+	uris := list.skills.map(it.uri)
+	assert 'skill://v-lang/SKILL.md' in uris, uris.join(', ')
+	assert 'skill://project/project-probe/SKILL.md' in uris, uris.join(', ')
 }
 
 fn test_eval_runs_a_snippet() {

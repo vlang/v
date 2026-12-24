@@ -88,10 +88,14 @@ field also updates values initialized with that field name.
 Every installed help text is listed as a readable `v://help/<topic>` resource.
 The `v://help/{topic}` template describes those same registered topics.
 
-The skills bundled with the compiler are published through the MCP Skills
-extension: `skills/list` enumerates them, and every skill file is readable as a
-`skill://<name>/<path>` resource. `resources/directory/read` lists a skill
-directory's direct children.
+The skills bundled with the compiler, and the ones installed in the project's
+`.agents/skills` or the user's `~/.agents/skills`, are published through the MCP
+Skills extension: `skills/list` enumerates them, and every skill file is
+readable as a `skill://<prefix>/<name>/<path>` resource. The prefix is empty for
+a bundled skill and `project` or `global` for an installed one, so equal names
+in different sources stay distinct. `resources/directory/read` lists a skill
+directory's direct children. A broken installed skill is skipped with a note on
+standard error rather than failing the server.
 
 ## Serving a directory
 

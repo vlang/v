@@ -356,6 +356,11 @@ pub mut:
 	}
 	capabilities     string = '{}'
 	headers          map[string]string
+	// auth, when set, supplies the bearer token of every HTTP request. The
+	// transport asks it for a token before each request and refreshes it once
+	// when the server answers with HTTP 401. See OAuthClientCredentials and
+	// IdentityAssertionAuthorizationGrant in auth.v.
+	auth ?AuthProvider
 	// max_stdio_frame_bytes limits inbound stdio bytes before the LF delimiter.
 	// Nonpositive values use the default.
 	max_stdio_frame_bytes int = default_max_stdio_frame_bytes
@@ -1055,6 +1060,8 @@ mut:
 	header           http.Header
 	session_id       string
 	protocol_version string
+	// auth, when set, supplies the bearer token of every request.
+	auth ?AuthProvider
 	// stateless_2026 switches the transport to the sessionless 2026-07-28
 	// request shape: the per-request `Mcp-Method` / `Mcp-Name` headers and no
 	// MCP-Session-Id.
@@ -1081,6 +1088,7 @@ fn new_http_transport(url string, config ClientConfig) !HttpTransport {
 	return HttpTransport{
 		url:            url
 		header:         header
+		auth:           config.auth
 		stateless_2026: stateless_2026
 	}
 }
@@ -1114,12 +1122,7 @@ fn (mut transport HttpTransport) send(message string) ! {
 			header.set_custom(mcp_protocol_version_header, transport.protocol_version)!
 		}
 	}
-	response := http.fetch(
-		method: .post
-		url:    transport.url
-		data:   message
-		header: header
-	)!
+	response := transport.post_with_auth(message, mut header)!
 	if session_id := response.header.get_custom(mcp_session_id_header) {
 		transport.session_id = session_id
 	}
@@ -1171,6 +1174,40 @@ fn read_negotiated_version(body string) string {
 	return result.protocol_version
 }
 
+// authorize attaches the bearer token of the configured auth provider, if any.
+fn (mut transport HttpTransport) authorize(mut header http.Header) ! {
+	if mut provider := transport.auth {
+		token := provider.access_token()!
+		header.set(.authorization, 'Bearer ${token}')
+	}
+}
+
+// post_with_auth posts `message` with the bearer token of the configured auth
+// provider, retrying once with a fresh token when the server answers 401.
+fn (mut transport HttpTransport) post_with_auth(message string, mut header http.Header) !http.Response {
+	transport.authorize(mut header)!
+	mut response := http.fetch(
+		method: .post
+		url:    transport.url
+		data:   message
+		header: header
+	)!
+	if response.status_code != 401 {
+		return response
+	}
+	if mut provider := transport.auth {
+		token := provider.refresh_token() or { return response }
+		header.set(.authorization, 'Bearer ${token}')
+		response = http.fetch(
+			method: .post
+			url:    transport.url
+			data:   message
+			header: header
+		)!
+	}
+	return response
+}
+
 fn (mut transport HttpTransport) receive() !string {
 	if transport.pending.len == 0 {
 		return error('mcp.http: no pending messages are available')
@@ -1190,6 +1227,7 @@ fn (mut transport HttpTransport) close() {
 	}
 	mut header := transport.header
 	header.set_custom(mcp_session_id_header, transport.session_id) or { return }
+	transport.authorize(mut header) or {}
 	http.fetch(
 		method: .delete
 		url:    transport.url

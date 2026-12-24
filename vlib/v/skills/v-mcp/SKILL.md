@@ -11,6 +11,10 @@ compiler exposed as tools: it calls the parser and the formatter **in process**,
 it answers correctly about code that does not compile yet. `v_check` runs the
 compiler itself, so its answer is the one a build would give.
 
+`--protocol-version` picks the preferred revision (`2025-11-25` by default, or
+`2026-07-28`), and `--public-url` publishes a Server Card at
+`<url>/mcp/server-card`, which `v mcp card` prints or fetches.
+
 ```json
 {
   "mcpServers": {
@@ -21,8 +25,11 @@ compiler itself, so its answer is the one a build would give.
 
 For just `v_check` and `v_stdlib_doc`, use `v mcp serve --compact`.
 
-Use `skills/list` to discover the compiler's bundled skills. Read their files
-through the resource URIs described in `references/TOOLS.md`.
+Use `skills/list` to discover the compiler's bundled skills and the ones
+installed for this project or user. Read their files through the resource URIs
+described in `references/TOOLS.md`. Installed skills are published under the
+`project` and `global` URI prefixes, and `v skills add <name> --from <server>`
+installs a skill that another MCP server advertises.
 
 ## Resource Routing
 

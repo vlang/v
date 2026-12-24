@@ -3,6 +3,28 @@
 `v skills list` reads the bundled catalog from the invoking compiler's source
 tree, including when the command itself runs from the tool cache.
 
+## Reading skills from an MCP server
+
+`v skills list --from` and `v skills add <name> --from` read a live MCP server
+instead of the bundled catalog. Select the server the way `v mcp mount` does:
+`--http URL`, or `--stdio -- CMD ARGS...` with everything after `--` belonging
+to the server.
+
+```sh
+v skills list --from --http http://localhost:8000/mcp
+v skills add v-lang --from --stdio -- npx -y some-mcp-server
+```
+
+`list` prints what the server advertises in `skills/list`, including the URI of
+each skill and whether it is already installed. `add` fetches the named skill
+with `skills/get`, reads every file through `resources/read`, and checks each
+file's SHA-256 digest and size against the manifest before writing it; a
+mismatch is refused and nothing is installed. A skill with dynamic resources is
+walked with `resources/directory/read`. The extension's limits of 512 files and
+16 MiB apply. Installations land in `.agents/skills/<name>/`, or
+`~/.agents/skills/<name>/` with `--global`, and keep the `--force`, `--dry-run`
+and provenance behavior of a bundled install.
+
 Install only the skills the work needs, into the project that needs them.
 Coding agents can include skill names and descriptions in their context and
 load the full instructions when needed. `v skills add v-lang` in one project

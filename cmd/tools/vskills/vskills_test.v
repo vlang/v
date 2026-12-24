@@ -6,6 +6,9 @@
 
 module main
 
+import crypto.sha256
+import json2 as json
+import mcp
 import os
 import v.skills
 
@@ -494,4 +497,271 @@ fn test_update_holds_back_an_unreadable_local_edit() {
 	assert out.errors.join('\n').contains('not updated'), out.text()
 	os.chmod(installed, 0o600)!
 	assert os.read_file(installed)! == 'local work'
+}
+
+// --- Reading skills from an MCP server ---
+
+// serve_probe marks the child process the --from tests start: the test binary
+// re-runs itself as a fake MCP server over stdio.
+const serve_probe = '--vskills-test-serve'
+
+// testsuite_begin serves the fake MCP server when this test binary is started
+// as a child process; otherwise it does nothing and the tests run normally.
+fn testsuite_begin() {
+	if os.args.len < 4 || os.args[1] != serve_probe {
+		return
+	}
+	serve_probe_command(os.args[2], os.args[3], os.args[4..])
+	exit(0)
+}
+
+// serve_probe_command runs the fake server: `mode` picks what it advertises and
+// `root` holds the skill directories it reads.
+fn serve_probe_command(mode string, root string, names []string) {
+	mut server := mcp.new_server(
+		name:                  'vskills-test'
+		version:               '0.0.1'
+		enable_skills:         true
+		enable_directory_read: true
+	)
+	match mode {
+		'dir' {
+			for name in names {
+				server.add_skill_dir('', os.join_path_single(root, name)) or { panic(err) }
+			}
+		}
+		'bad-digest', 'bad-size' {
+			add_broken_skill(mut server, os.join_path_single(root, names[0]), mode == 'bad-size') or {
+				panic(err)
+			}
+		}
+		'empty' {}
+		else {
+			panic('unknown probe mode `${mode}`')
+		}
+	}
+	server.serve_stdio() or { panic(err) }
+}
+
+// add_broken_skill registers one skill whose manifest disagrees with the
+// content it serves, so the client's verification has something to reject.
+fn add_broken_skill(mut server mcp.Server, dir string, bad_size bool) ! {
+	name := os.file_name(dir)
+	content := os.read_file(os.join_path_single(dir, skills.entry_file))!
+	digest := 'sha256:${sha256.hexhash(content)}'
+	server.add_skill(mcp.Skill{
+		uri:         'skill://${name}/${skills.entry_file}'
+		frontmatter: '{"name":"${name}","description":"A broken skill."}'
+		resources:   json.encode([
+			mcp.SkillResource{
+				uri:    'skill://${name}/${skills.entry_file}'
+				digest: if bad_size { digest } else { 'sha256:${'0'.repeat(64)}' }
+				size:   if bad_size { content.len + 1 } else { content.len }
+			},
+		])
+	}, fn [content] (_ mcp.Context, uri string) !mcp.ReadResourceResult {
+		return mcp.ReadResourceResult{
+			contents: [
+				mcp.ResourceContents{
+					uri:       uri
+					mime_type: 'text/markdown'
+					text:      content
+				},
+			]
+		}
+	}) or { panic(err) }
+}
+
+// remote_tree builds a project root plus a directory of skills a fake server
+// can advertise, and returns both.
+fn remote_tree() !(string, string) {
+	root := project()
+	remote := os.join_path(test_root, 'remote')
+	for name in ['alpha', 'beta'] {
+		dir := os.join_path_single(remote, name)
+		os.mkdir_all(os.join_path_single(dir, 'references'))!
+		os.write_file(os.join_path_single(dir, skills.entry_file),
+			'---\nname: ${name}\ndescription: The remote ${name}.\n---\n\n# remote ${name}\n')!
+		os.write_file(os.join_path(dir, 'references', 'remote-note.md'), 'remote note\n')!
+	}
+	return root, remote
+}
+
+// remote_args spells the server selection for the fake server.
+fn remote_args(mode string, remote string, names []string) []string {
+	mut args := ['--from', '--stdio', '--', os.executable(), serve_probe, mode, remote]
+	args << names
+	return args
+}
+
+// remote_run runs `command` against the fake server.
+fn remote_run(root string, command []string, mode string, remote string, names []string) Output {
+	mut args := command.clone()
+	args << remote_args(mode, remote, names)
+	return run_at(root, root, args)
+}
+
+fn test_list_from_a_stdio_server_prints_the_advertised_skills() {
+	root, remote := remote_tree()!
+	out := remote_run(root, ['list'], 'dir', remote, ['alpha'])
+	assert out.code == 0, out.text()
+	text := out.lines.join('\n')
+	assert text.contains('remote: stdio server'), text
+	assert text.contains('alpha'), text
+	assert text.contains('The remote alpha.'), text
+	assert text.contains('skill://alpha/SKILL.md'), text
+	assert text.contains('status:'), text
+}
+
+fn test_add_from_a_stdio_server_installs_the_skill() {
+	root, remote := remote_tree()!
+	out := remote_run(root, ['add', 'alpha'], 'dir', remote, ['alpha'])
+	assert out.code == 0, out.text()
+	assert out.lines.join('\n').contains('alpha: installed 2 file(s)'), out.text()
+	assert os.read_file(entry_of(root, 'alpha'))!.contains('# remote alpha')
+	assert os.is_file(os.join_path(installed_dir(root, 'alpha'), 'references', 'remote-note.md'))
+}
+
+fn test_list_from_reports_an_installed_skill() {
+	root, remote := remote_tree()!
+	assert remote_run(root, ['add', 'alpha'], 'dir', remote, ['alpha']).code == 0
+	out := remote_run(root, ['list'], 'dir', remote, ['alpha'])
+	assert out.lines.join('\n').contains('status: project'), out.text()
+}
+
+fn test_add_from_refuses_a_digest_mismatch() {
+	root, remote := remote_tree()!
+	out := remote_run(root, ['add', 'alpha'], 'bad-digest', remote, ['alpha'])
+	assert out.code != 0, out.text()
+	assert out.errors.join('\n').contains('digest mismatch'), out.text()
+	assert !os.is_dir(installed_dir(root, 'alpha')), 'unverified bytes were installed'
+}
+
+fn test_add_from_refuses_a_size_mismatch() {
+	root, remote := remote_tree()!
+	out := remote_run(root, ['add', 'alpha'], 'bad-size', remote, ['alpha'])
+	assert out.code != 0, out.text()
+	assert out.errors.join('\n').contains('size mismatch'), out.text()
+	assert !os.is_dir(installed_dir(root, 'alpha')), 'unverified bytes were installed'
+}
+
+fn test_add_from_rejects_an_unadvertised_name() {
+	root, remote := remote_tree()!
+	out := remote_run(root, ['add', 'gamma'], 'dir', remote, ['alpha'])
+	assert out.code != 0, out.text()
+	assert out.errors.join('\n').contains('does not advertise `gamma`'), out.text()
+}
+
+fn test_list_from_a_server_without_skills_says_so() {
+	root, remote := remote_tree()!
+	out := remote_run(root, ['list'], 'empty', remote, [])
+	assert out.code == 0, out.text()
+	assert out.lines.join('\n').contains('advertises no skills'), out.text()
+}
+
+fn test_from_needs_a_server_and_only_works_for_list_and_add() {
+	root, _ := remote_tree()!
+	missing := run(root, 'list', '--from')
+	assert missing.code != 0, missing.text()
+	assert missing.errors.join('\n').contains('--from needs a server'), missing.text()
+	wrong := run(root, 'remove', 'alpha', '--from', '--http', 'http://example.com/mcp')
+	assert wrong.code != 0, wrong.text()
+	assert wrong.errors.join('\n').contains('only supported by list and add'), wrong.text()
+}
+
+fn test_from_reports_a_missing_target_value() {
+	root, _ := remote_tree()!
+	out := run(root, 'list', '--from', '--http')
+	assert out.code != 0, out.text()
+	assert out.errors.join('\n').contains('--http needs a URL'), out.text()
+}
+
+fn test_http_without_from_is_still_an_unknown_option() {
+	root, _ := remote_tree()!
+	out := run(root, 'list', '--http', 'http://example.com/mcp')
+	assert out.code != 0, out.text()
+	assert out.errors.join('\n').contains('unknown option `--http`'), out.text()
+}
+
+fn test_parse_options_reads_the_remote_selection() {
+	http := parse_options(['--from', '--http', 'https://example.com/mcp', '--name', 'docs',
+		'--bearer-token-env', 'TOKEN', 'alpha'], '/p')
+	assert http.from
+	assert http.server.uri == 'https://example.com/mcp'
+	assert http.server.name == 'docs'
+	assert http.server.bearer_token_env == 'TOKEN'
+	assert http.names == ['alpha']
+	stdio := parse_options(['alpha', '--from', '--stdio', '--', 'npx', '-y', 'server'], '/p')
+	assert stdio.from
+	assert stdio.server.uri == 'stdio://'
+	assert stdio.server.command == ['npx', '-y', 'server']
+	// Everything after `--` belongs to the server.
+	assert stdio.names == ['alpha']
+	// A separator that is not part of a stdio target is ignored, as before.
+	local := parse_options(['--', '--global', 'alpha'], '/p')
+	assert !local.from
+	assert local.scope == .home_dir
+	assert local.names == ['alpha']
+}
+
+fn test_remote_marker_names_each_scope() {
+	assert remote_marker('alpha', [], []) == 'not installed'
+	assert remote_marker('alpha', ['alpha'], []) == 'project'
+	assert remote_marker('alpha', [], ['alpha']) == 'global'
+	assert remote_marker('alpha', ['alpha'], ['alpha']) == 'project, global'
+}
+
+// MockTransport answers the client's requests from a scripted queue.
+struct MockTransport {
+mut:
+	incoming []string
+	sent     []string
+}
+
+fn (mut t MockTransport) send(message string) ! {
+	t.sent << message
+}
+
+fn (mut t MockTransport) receive() !string {
+	if t.incoming.len == 0 {
+		return error('no scripted reply left')
+	}
+	message := t.incoming[0]
+	t.incoming = t.incoming[1..].clone()
+	return message
+}
+
+fn (mut t MockTransport) close() {}
+
+fn test_a_dynamic_skill_is_walked_through_its_directories() {
+	mut transport := &MockTransport{
+		incoming: [
+			'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"${mcp.protocol_version}","capabilities":{},"serverInfo":{"name":"mock","version":"1"}}}',
+			'{"jsonrpc":"2.0","id":2,"result":{"resources":[{"uri":"skill://demo/SKILL.md","name":"SKILL.md","size":9},{"uri":"skill://demo/references","name":"references","mimeType":"${mcp.directory_mime_type}"}]}}',
+			'{"jsonrpc":"2.0","id":3,"result":{"resources":[{"uri":"skill://demo/references/note.md","name":"note.md","size":5}]}}',
+		]
+	}
+	mut client := mcp.new_client(transport, mcp.ClientConfig{})
+	client.initialize()!
+	skill := mcp.Skill{
+		uri:         'skill://demo/SKILL.md'
+		frontmatter: '{"name":"demo","description":"A demo."}'
+		resources:   '"dynamic"'
+	}
+	files := remote_manifest(mut client, skill)!
+	assert files.len == 2, '${files.len}'
+	assert files[0].uri == 'skill://demo/SKILL.md'
+	assert files[0].has_size && files[0].size == 9
+	assert files[1].uri == 'skill://demo/references/note.md'
+}
+
+fn test_relative_paths_that_could_escape_are_refused() {
+	inside := remote_relative_path('skill://demo', 'skill://demo/references/note.md')!
+	assert inside == 'references/note.md', inside
+	for bad in ['skill://other/SKILL.md', 'skill://demo/../victim', 'skill://demo/a//b',
+		'skill://demo/a\\b', 'skill://demo/C:/x'] {
+		if relative := remote_relative_path('skill://demo', bad) {
+			assert false, '`${bad}` was accepted as `${relative}`'
+		}
+	}
 }

@@ -325,6 +325,10 @@ pub:
 	annotations   ToolAnnotations
 	icons         []Icon @[omitempty]
 	execution     ToolExecution
+pub mut:
+	// meta is the tool's `_meta` object as raw JSON. The MCP Apps extension
+	// puts its metadata under the `ui` member (see `Tool.attach_ui_meta`).
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // Resource describes a concrete MCP resource exposed by the server.
@@ -338,6 +342,11 @@ pub:
 	size        ?int
 	icons       []Icon @[omitempty]
 	annotations Annotations
+pub mut:
+	// meta is the resource's `_meta` object as raw JSON. The MCP Apps
+	// extension puts its metadata under the `ui` member (see
+	// `Resource.attach_ui_meta`).
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // ResourceTemplate describes a parameterized MCP resource URI template.
@@ -359,6 +368,9 @@ pub:
 	mime_type string @[json: mimeType; omitempty]
 	text      string @[omitempty]
 	blob      string @[omitempty]
+	// meta is the contents `_meta` object as raw JSON. A UI resource repeats
+	// its `_meta.ui` (CSP, permissions) here so the host can sandbox it.
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // ReadResourceResult is returned by `resources/read`.
@@ -405,6 +417,9 @@ pub:
 	content            string @[omitempty; raw]
 	structured_content string @[json: structuredContent; omitempty; raw]
 	is_error           bool   @[json: isError]
+	// task, when set, makes the call task-augmented: the server answers with a
+	// CreateTaskResult instead of this tool result.
+	task ?Task @[skip]
 }
 
 // ToolHandler handles `tools/call` for a registered tool.
@@ -489,6 +504,13 @@ pub:
 	// Skills extension and lets clients call `resources/directory/read`.
 	// Disabled by default.
 	enable_directory_read bool
+	// enable_tasks declares the MCP Tasks extension and lets clients call
+	// `tasks/get`, `tasks/update` and `tasks/cancel`. Disabled by default.
+	enable_tasks bool
+	// enable_ui declares the MCP Apps extension
+	// (`io.modelcontextprotocol/ui`), whose tools link to `ui://` view
+	// resources. Disabled by default.
+	enable_ui bool
 	// allowed_origins lists the Origin header values accepted on Streamable
 	// HTTP. Use `*` to accept any origin (NOT recommended). When empty the
 	// server only accepts requests without an Origin header or from the
@@ -659,6 +681,11 @@ mut:
 	// registrations are finite and never stored here; only stdio ones, which
 	// live on the shared stdout channel, are.
 	listen_subscriptions map[string]ListenSubscription
+	// tasks holds the registry of the Tasks extension, keyed by task id. It
+	// lives in the shared state because a task outlives the request that
+	// created it and is changed by later tasks/get, tasks/update and
+	// tasks/cancel requests.
+	tasks map[string]RegisteredTask
 	// response_signals carries one semaphore per in-flight server-initiated
 	// request, keyed by `pending_signal_key(session_id, request_id)`.
 	// `wait_for_response` blocks on it (with a deadline) and
@@ -808,6 +835,10 @@ mut:
 	enable_logging        bool
 	enable_skills         bool
 	enable_directory_read bool
+	enable_ui             bool
+	has_server_card       bool
+	server_card           ServerCard
+	enable_tasks          bool
 	notification_handler  NotificationHandler = unsafe { nil }
 	skills                map[string]RegisteredSkill
 	skill_uris            []string
@@ -850,6 +881,8 @@ pub fn new_server(config ServerConfig) Server {
 		enable_logging:             config.enable_logging
 		enable_skills:              config.enable_skills
 		enable_directory_read:      config.enable_directory_read
+		enable_tasks:               config.enable_tasks
+		enable_ui:                  config.enable_ui
 		notification_handler:       config.notification_handler
 		tools:                      map[string]RegisteredTool{}
 		resources:                  map[string]RegisteredResource{}
@@ -863,6 +896,7 @@ pub fn new_server(config ServerConfig) Server {
 		state:                      ServerState{
 			sessions:             map[string]Session{}
 			listen_subscriptions: map[string]ListenSubscription{}
+			tasks:                map[string]RegisteredTask{}
 		}
 	}
 }
@@ -882,6 +916,7 @@ pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 		annotations:   tool.annotations
 		icons:         tool.icons
 		execution:     tool.execution
+		meta:          tool.meta
 	}
 	s.tools[tool.name] = RegisteredTool{
 		tool:    normalized
@@ -1638,6 +1673,9 @@ fn encode_tool(tool Tool) string {
 	if tool.execution.task_support != '' {
 		fields << '"execution":{"taskSupport":${json.encode(tool.execution.task_support)}}'
 	}
+	if tool.meta.trim_space() != '' {
+		fields << '"_meta":${tool.meta.trim_space()}'
+	}
 	return '{${fields.join(',')}}'
 }
 
@@ -2169,6 +2207,15 @@ fn (mut s Server) handle_request_impl(req Request, scope RequestScope) !HandledR
 			}
 			return s.handle_skills_get(req)
 		}
+		'tasks/get' {
+			return s.handle_tasks_get(req, ctx, scope)
+		}
+		'tasks/update' {
+			return s.handle_tasks_update(req, ctx, scope)
+		}
+		'tasks/cancel' {
+			return s.handle_tasks_cancel(req, ctx, scope)
+		}
 		'resources/templates/list' {
 			return s.handle_resource_templates_list(req)
 		}
@@ -2269,6 +2316,17 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 		}
 	}
 	entry := s.tools[params.name]
+	if entry.tool.execution.task_support == 'required' {
+		// A tool that can only run as a task is refused up front for a client
+		// that cannot handle a task handle, before any work starts.
+		capability_error := s.task_required_error(ctx)
+		if capability_error.code != 0 {
+			return ProtocolError{
+				response_error: capability_error
+				request_id:     req.id
+			}
+		}
+	}
 	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or {
 		if err is ProtocolError {
 			return err
@@ -2284,6 +2342,19 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 		}
 		return HandledRequest{
 			response: response_with_json(req.id, encode_tool_result(tool_error_result(err.msg())))
+		}
+	}
+	if task := result.task {
+		capability_error := s.task_required_error(ctx)
+		if capability_error.code != 0 {
+			return ProtocolError{
+				response_error: capability_error
+				request_id:     req.id
+			}
+		}
+		fresh := s.task(task.task_id) or { task }
+		return HandledRequest{
+			response: response_with_json(req.id, encode_create_task_result(fresh))
 		}
 	}
 	return HandledRequest{
@@ -2765,13 +2836,15 @@ fn (s &Server) capabilities_json(version string) string {
 		return normalize_capabilities(s.capabilities_override)
 	}
 	mut parts := []string{}
+	mut extension_parts := []string{}
 	if s.tool_names.len != 0 {
 		parts << '"tools":{"listChanged":true}'
 	}
 	if s.resource_uris.len != 0 || s.resource_template_ids.len != 0 || s.enable_skills
-		|| s.skills.len != 0 {
-		// The Skills extension depends on the Resources primitive, so a server
-		// that declares it must also declare `resources`.
+		|| s.skills.len != 0 || s.enable_ui {
+		// The Skills and MCP Apps extensions depend on the Resources
+		// primitive, so a server that declares either must also declare
+		// `resources`.
 		parts << '"resources":{"listChanged":true,"subscribe":true}'
 	}
 	if s.prompt_names.len != 0 {
@@ -2788,7 +2861,21 @@ fn (s &Server) capabilities_json(version string) string {
 		// Skills extension is specified against that revision. Directory reads
 		// are a setting of the extension, so they are advertised only with it.
 		settings := if s.enable_directory_read { '{"directoryRead":true}' } else { '{}' }
-		parts << '"extensions":{"${skills_extension}":${settings}}'
+		extension_parts << '"${skills_extension}":${settings}'
+	}
+	if s.enable_tasks && version == protocol_version_2026_07_28 {
+		// The Tasks extension has no settings: an empty object declares it.
+		extension_parts << '"${tasks_extension}":{}'
+	}
+	if s.enable_ui {
+		// MCP Apps is negotiated through the initialize `extensions` map on
+		// every revision (its spec shows it on 2024-11-05), so it is not tied
+		// to 2026-07-28 like the Skills extension. A server declares the
+		// extension with an empty settings object.
+		extension_parts << '"${ui_extension}":{}'
+	}
+	if extension_parts.len != 0 {
+		parts << '"extensions":{${extension_parts.join(',')}}'
 	}
 	return '{${parts.join(',')}}'
 }
@@ -3067,6 +3154,9 @@ pub:
 	prompts_list_changed   bool     @[json: promptsListChanged]
 	resources_list_changed bool     @[json: resourcesListChanged]
 	resource_uris          []string @[json: resourceSubscriptions]
+	// task_ids opts into `notifications/tasks` for the named tasks. It needs
+	// the Tasks extension to be declared by the client.
+	task_ids []string @[json: taskIds]
 }
 
 // SubscriptionListenParams is the payload of a `subscriptions/listen` request.
@@ -3087,17 +3177,20 @@ mut:
 // is_empty reports whether a filter asks for nothing at all.
 fn (f SubscriptionFilter) is_empty() bool {
 	return !f.tools_list_changed && !f.prompts_list_changed
-		&& !f.resources_list_changed && f.resource_uris.len == 0
+		&& !f.resources_list_changed && f.resource_uris.len == 0 && f.task_ids.len == 0
 }
 
 // wants reports whether a notification kind belongs on this subscription's
-// stream. `uri` is only meaningful for `notifications/resources/updated`.
-fn (f SubscriptionFilter) wants(method string, uri string) bool {
+// stream. `subject` is the notification-specific identifier: the resource URI
+// for `notifications/resources/updated` and the task id for
+// `notifications/tasks`.
+fn (f SubscriptionFilter) wants(method string, subject string) bool {
 	return match method {
 		'notifications/tools/list_changed' { f.tools_list_changed }
 		'notifications/prompts/list_changed' { f.prompts_list_changed }
 		'notifications/resources/list_changed' { f.resources_list_changed }
-		'notifications/resources/updated' { uri in f.resource_uris }
+		'notifications/resources/updated' { subject in f.resource_uris }
+		'notifications/tasks' { subject in f.task_ids }
 		else { false }
 	}
 }
@@ -3117,6 +3210,9 @@ fn encode_subscription_filter(filter SubscriptionFilter) string {
 	}
 	if filter.resource_uris.len != 0 {
 		fields << '"resourceSubscriptions":${json.encode(filter.resource_uris)}'
+	}
+	if filter.task_ids.len != 0 {
+		fields << '"taskIds":${json.encode(filter.task_ids)}'
 	}
 	if fields.len == 0 {
 		return '{}'
@@ -3179,6 +3275,21 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 			request_id:     req.id
 		}
 	}
+	if filter.task_ids.len != 0 {
+		// Task status notifications are part of the Tasks extension, so the
+		// client must have declared it on this request.
+		client_capabilities := if session := scope.session {
+			session.client_capabilities
+		} else {
+			''
+		}
+		if !client_declares_extension(client_capabilities, tasks_extension) {
+			return ProtocolError{
+				response_error: missing_task_capability_error()
+				request_id:     req.id
+			}
+		}
+	}
 	// The acknowledgement names only what this server can actually produce: a
 	// list-changed kind with nothing in the registry is omitted, as the schema
 	// specifies. Resource URIs are dynamic, so those are honored as requested.
@@ -3208,6 +3319,7 @@ fn (s &Server) honored_subscription_filter(filter SubscriptionFilter) Subscripti
 		resources_list_changed: filter.resources_list_changed
 			&& (s.resource_uris.len != 0 || s.resource_template_ids.len != 0)
 		resource_uris:          filter.resource_uris.clone()
+		task_ids:               if s.enable_tasks { filter.task_ids.clone() } else { []string{} }
 	}
 }
 
@@ -3240,14 +3352,15 @@ fn (mut s Server) queue_stdio_notification(message string) {
 // subscription that asked for it, tagged with that subscription's id. It only
 // reaches subscriptions that opted in, and never carries a request-scoped
 // notification (progress, log message) which belongs to a single request.
-fn (mut s Server) fan_out_listen_notification(method string, params_json string, uri string) {
+// `subject` identifies the resource or task the notification is about.
+fn (mut s Server) fan_out_listen_notification(method string, params_json string, subject string) {
 	lock s.state {
 		if s.state.listen_subscriptions.len == 0 || stdio_session_id !in s.state.sessions {
 			return
 		}
 		mut messages := []string{}
 		for _, subscription in s.state.listen_subscriptions {
-			if !subscription.honored.wants(method, uri) {
+			if !subscription.honored.wants(method, subject) {
 				continue
 			}
 			messages << build_notification_message(method,
@@ -3845,6 +3958,12 @@ fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Resp
 // handle_http_request serves one MCP request received by a host HTTP server,
 // letting an existing server own the port instead of `serve_http`.
 pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
+	if s.has_server_card && req.method == .get && req.url.all_before('?') == s.server_card_path() {
+		// Cards are public, read-only metadata, so wide-open CORS is intended.
+		mut response := json_http_response(.ok, s.server_card_json(), default_content_type)
+		response.header.set_custom('Access-Control-Allow-Origin', '*') or {}
+		return response
+	}
 	if req.url.all_before('?') != s.http_path {
 		return json_http_response(.not_found, '', '')
 	}
@@ -4038,20 +4157,23 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	return json_http_response(.ok, body, content_type)
 }
 
-// NamedTargetParams reads the tool/resource/prompt identifier of a request
-// whose `Mcp-Name` header must agree with the body.
+// NamedTargetParams reads the tool/resource/prompt/task identifier of a
+// request whose `Mcp-Name` header must agree with the body.
 struct NamedTargetParams {
-	name string
-	uri  string
+	name    string
+	uri     string
+	task_id string @[json: taskId]
 }
 
-// method_target_field names the params field holding the tool, resource or
-// prompt a method addresses, or an empty string when the method addresses none.
+// method_target_field names the params field holding the tool, resource,
+// prompt or task a method addresses, or an empty string when the method
+// addresses none.
 fn method_target_field(method string) string {
 	return match method {
 		'tools/call' { 'name' }
 		'resources/read' { 'uri' }
 		'prompts/get' { 'name' }
+		'tasks/get', 'tasks/update', 'tasks/cancel' { 'taskId' }
 		else { '' }
 	}
 }
@@ -4080,7 +4202,11 @@ fn validate_stateless_headers(req http.Request, envelope MessageEnvelope) ?Respo
 	target := decode_optional_params[NamedTargetParams](envelope.params) or {
 		NamedTargetParams{}
 	}
-	body_name := if field == 'uri' { target.uri } else { target.name }
+	body_name := match field {
+		'uri' { target.uri }
+		'taskId' { target.task_id }
+		else { target.name }
+	}
 	if name != body_name {
 		return header_mismatch_error('`${mcp_name_header}` contradicts the request body.')
 	}
