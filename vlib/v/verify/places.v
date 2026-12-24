@@ -157,8 +157,10 @@ fn (mut g Generator) flag_method(node &flat.Node, place_id flat.NodeId, flags Va
 		return g.failure(node, 'flag updates are unsupported here')
 	}
 	argument := g.a.children_of(node)[1]
-	if g.can_change(argument) || g.can_change(place_id) { return g.failure(node, order_message) }
+	if g.can_change(place_id) { return g.failure(node, order_message) }
+	mark := g.order_mark(g.can_change(argument), state)
 	flag := g.expecting_enum(argument, flags.enum_name, mut state)!
+	if g.can_change(argument) { g.check_order(place_id, g.effects_since(mark, state), state)! }
 	if flag.typ != flags.typ { return g.failure(node, 'expected a flag of the same enum') }
 	updated := match method {
 		'set' { '(bvor ${flags.term} ${flag.term})' }

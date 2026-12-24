@@ -663,6 +663,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			// `&x`, `&x.f` or `&x.items[i]`: the operand is checked like a read,
 			// and the local it points into gets a fresh value after the call.
 			operand_id := if implicit { argument_id } else { g.a.child(argument, 0) }
+			if g.a.node(operand_id).kind in [.struct_init, .assoc] {
+				// A new object, which only the callee keeps.
+				g.forget_value(operand_id, mut state)!
+				receives_opaque = true
+				continue
+			}
 			if g.is_global_address(operand_id, state) {
 				// Every read of a global gives a fresh value, so a write through
 				// the pointer changes nothing that the proof knows.
@@ -899,7 +905,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		Value{
 			typ: .void
 		}
-	} else if signature.result_unknown {
+	} else if signature.result_unknown || (signature.result == 'voidptr'
+		&& name in ['array.first', 'array.last', 'array.pop', 'array.pop_left']) {
+		// The signature of `a.pop()` does not name the type of the element.
 		Value{ typ: .opaque }
 	} else if has_inferred {
 		// `abs(x)` for `fn abs[T](a T) T` returns a fresh value of `x`'s type.
@@ -1006,7 +1014,11 @@ fn (g &Generator) address_root(id flat.NodeId) ?string {
 			if node.children_count == 0 { node.value } else { none }
 		}
 		.paren, .selector {
-			if node.children_count == 1 { g.address_root(g.a.child(node, 0)) } else { none }
+			if node.children_count == 1 || is_dynamic_field(node) {
+				g.address_root(g.a.child(node, 0))
+			} else {
+				none
+			}
 		}
 		.index {
 			if node.children_count == 2 { g.address_root(g.a.child(node, 0)) } else { none }
@@ -1287,7 +1299,9 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		if active {
 			effects := g.effects_since(before, state)
 			for argument in g.a.children_of(node)[1..] {
-				if g.can_panic(argument) { g.check_order(argument, effects, state)! }
+				if g.can_panic(argument) && !g.recheck_before(argument, before, effects, state) {
+					g.check_order(argument, effects, state)!
+				}
 			}
 			g.receiver_path = state.path
 			state.path = before.path
@@ -1376,7 +1390,13 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
 	}
 	if target == '' || !g.can_abstract(target) {
-		return g.failure(callee, 'unsupported method receiver')
+		if named || value.typ in [.dictionary, .channel, .worker, .void]
+			|| value.interface_name != '' && g.has_invariant(value.record_name) {
+			return g.failure(callee, 'unsupported method receiver')
+		}
+		// One of several declarations, or a method of a type that is not loaded.
+		g.expose_place(callee, receiver_id, state)!
+		return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
 	}
 	// The method that runs can be a checked one, whose proof assumes the
 	// ranges and invariants of its parameters.
@@ -1469,12 +1489,23 @@ fn (mut g Generator) expose_place(node &flat.Node, id flat.NodeId, state State) 
 // known here, as below `x is T` or of an embedded interface. Any method of that name
 // can run. Its result has an unknown type.
 fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeId, receiver Value, method string, start OrderMark, mut state State) !Value {
+	if (receiver.typ.is_scalar() || receiver.typ.is_float()) && receiver.type_name == ''
+		&& receiver.alias_name == '' && receiver.enum_name == '' {
+		// The type is known, and it has no such method.
+		return g.failure(node, 'unsupported method receiver')
+	}
 	mut results := map[string]bool{}
 	for name, signature in g.signatures {
 		if !name.ends_with('.${method}') || is_c_type(name) { continue }
 		// The type of the receiver is not known, so neither is the callee.
-		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature) {
+		if (signature.ambiguous && g.declares_checked_types()) || signature.has_requires
+			|| g.takes_checked_type(signature) {
 			return g.failure(node, 'unsupported method receiver')
+		}
+		if signature.ambiguous {
+			// Its results differ, so the use of the call tells what it gives.
+			for kind in ['value', 'payload'] { results[kind] = true }
+			continue
 		}
 		results[if signature.result in ['', 'void'] {
 			'none'
@@ -1487,8 +1518,11 @@ fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeI
 		}] = true
 	}
 	arguments := g.a.children_of(node)[1..]
-	if results.len == 0 || g.in_contract {
-		return g.failure(node, 'unsupported method receiver')
+	if g.in_contract { return g.failure(node, 'unsupported method receiver') }
+	if results.len == 0 {
+		// A method that no loaded file declares.
+		if g.declares_checked_types() { return g.failure(node, 'unsupported method receiver') }
+		for kind in ['value', 'payload'] { results[kind] = true }
 	}
 	fails := g.outcome_call == int(g.a.child(node, 0))
 	if results.len > 1 {

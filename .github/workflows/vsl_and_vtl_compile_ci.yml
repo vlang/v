@@ -179,8 +179,8 @@ jobs:
         backend: [pure, cblas]
       fail-fast: false
     runs-on: ${{ matrix.os }}
-    # The lanes take 15 to 23 minutes, and one macOS lane took 26m46s. A slow package mirror
-    # adds 6 minutes, which cancelled a Linux lane at 25 minutes.
+    # The lanes took 15 to 27 minutes when every test file was compiled on its own. A slow
+    # package mirror adds 6 minutes.
     timeout-minutes: 40
     env:
       VFLAGS: -no-parallel
@@ -270,8 +270,21 @@ jobs:
             mv "$file" "${file%.v}_not_ci.v"
           done
       - name: Test VTL with ${{ matrix.backend }} backend
+        env:
+          # Linux runners have four CPUs, macOS runners three and 7 GB of memory.
+          VJOBS: ${{ runner.os == 'macOS' && '3' || '4' }}
         run: |
-          # Keep upstream's scoped discovery, example builds, and smoke runs.
+          # By default upstream runs one `v test` for every file, and each compiles all of VTL.
+          # In one session V compiles up to 32 tests of a package into one program, with up to
+          # 1.2 GB of memory. --full selects that, for the same test files.
+          options=(--full --skip-examples)
+          if [ "$VTL_CI_BACKEND" = cblas ]; then
+            options+=(--use-cblas)
+          fi
+          "$HOME/.vmodules/vtl/bin/test" "${options[@]}"
+      - name: Compile the VTL examples with ${{ matrix.backend }} backend
+        run: |
+          # Keep upstream's discovery of the examples.
           # The PATH adapter assigns each target to one shard without raising VJOBS.
           shard_bin="$RUNNER_TEMP/vtl-shard-bin"
           mkdir -p "$shard_bin"
@@ -281,8 +294,8 @@ jobs:
           export VTL_CI_PATH="$PATH"
           export PATH="$shard_bin:$PATH"
           case "$VTL_CI_BACKEND" in
-            pure) options=() ;;
-            cblas) options=(--use-cblas) ;;
+            pure) options=(--examples-only) ;;
+            cblas) options=(--examples-only --use-cblas) ;;
             *)
               echo "Unsupported VTL backend: $VTL_CI_BACKEND" >&2
               exit 1
@@ -320,3 +333,13 @@ jobs:
             }
           done
           exit "$status"
+      - name: Run the VTL smoke examples with ${{ matrix.backend }} backend
+        run: |
+          # Upstream runs these after its default test mode, but not with the options above.
+          options=()
+          if [ "$VTL_CI_BACKEND" = cblas ]; then
+            options+=(-d cblas)
+          fi
+          for example in nn_cifar10_tiny_synth nn_cifar10_f32_tiny_synth; do
+            ./v ${options[@]+"${options[@]}"} run "$HOME/.vmodules/vtl/examples/$example/main.v"
+          done
