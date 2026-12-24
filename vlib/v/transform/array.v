@@ -1980,10 +1980,23 @@ fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value
 	// A by-value array parameter stored in a struct literal or assignment keeps
 	// its own owner at the call site, so the copy must always clone its storage,
 	// not only when the source happens to be a slice view.
-	by_value_param := source.kind == .ident && !isnil(t.tc)
-		&& t.var_type(source.value) != 0 && !t.mut_param_values[source.value]
+	by_value_param := source.kind == .ident && t.source_is_by_value_param(source.value)
 	return t.clone_owned_array_storage_value(value, typ_id,
 		t.array_storage_source_is_mut_param(source_id) || by_value_param)
+}
+
+fn (t &Transformer) source_is_by_value_param(name string) bool {
+	if name.len == 0 || t.cur_fn_decl_idx < 0 || t.cur_fn_decl_idx >= t.a.nodes.len {
+		return false
+	}
+	fn_node := t.a.nodes[t.cur_fn_decl_idx]
+	for i in 0 .. fn_node.children_count {
+		p := t.a.child_node(&fn_node, i)
+		if p.kind == .param && p.value == name {
+			return !p.is_mut && p.op != .amp
+		}
+	}
+	return false
 }
 
 // Mutable array parameters also borrow through option/result and sum wrappers,
