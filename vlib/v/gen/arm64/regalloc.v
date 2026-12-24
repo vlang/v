@@ -634,6 +634,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		} else {
 			g.ra_block_last[bi] + 1
 		}
+		g.ra_incoming_end[bi] = entry_prefix
 		for val_id in g.m.blocks[blk_id].instrs {
 			val := g.m.values[val_id]
 			if val.kind == .instruction {
@@ -810,20 +811,25 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		last_read := 2 * iv.end + int(iv.crosses)
 		range_clobber_free := !starts_at_clobber && (clobber == g.ra_clobbers.len || last_read <= g.ra_clobbers[clobber])
 		if range_clobber_free || iv.clobber_free {
+			// After a clobber, any parameter still needed must already have
+			// a separate home. Only use the defining block's limit for local
+			// intervals, since a widened interval may cover another path.
+			bi := g.ra_value_block[iv.value - g.slot_value_base]
+			released := !iv.crosses && iv.start >= g.ra_incoming_end[bi]
+			first_arg := if released { 1 } else { first_free_arg }
 			// A direct call reads scalar arguments in ABI order. Place the
 			// last use in its destination if no earlier argument can overwrite it.
 			if !iv.crosses && clobber < g.ra_clobbers.len && last_read == g.ra_clobbers[clobber] {
-				bi := g.ra_value_block[iv.value - g.slot_value_base]
 				ids := g.m.blocks[func.blocks[bi]].instrs
 				call := g.m.instrs[g.m.values[ids[iv.end - g.ra_block_first[bi]]].index]
 				arg := g.scalar_call_register(call, iv.value)
 				// x0 is reserved between calls. An incoming parameter can
 				// still own it until the last instruction before the call.
-				if arg == 0 && (!retained_x0 || iv.start + 1 == iv.end) {
+				if arg == 0 && (!retained_x0 || released || iv.start + 1 == iv.end) {
 					g.regalloc_assign_home(iv.value, 1, 0)
 					continue
 				}
-				if arg >= first_free_arg && busy_until[11 - arg] <= iv.start {
+				if arg >= first_arg && busy_until[11 - arg] <= iv.start {
 					g.regalloc_assign_home(iv.value, arg + 1, 0)
 					busy_until[11 - arg] = iv.end
 					continue
@@ -833,7 +839,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			for i in 0 .. busy_until.len {
 				// x7 down to x1, encoded as 8 down to 2. A last use at
 				// a call can overlap an earlier argument register write.
-				if i >= 4 && (!range_clobber_free || 11 - i < first_free_arg || (clobber < g.ra_clobbers.len
+				if i >= 4 && (!range_clobber_free || 11 - i < first_arg || (clobber < g.ra_clobbers.len
 					&& 2 * iv.end == g.ra_clobbers[clobber])) {
 					break
 				}
@@ -1424,6 +1430,7 @@ fn (mut g Gen) ensure_regalloc_tables(func &ssa.Function) {
 		new_len := arm64_max_int(func.blocks.len, arm64_max_int(16, g.ra_block_first.len * 2))
 		g.ra_block_first = []int{len: new_len}
 		g.ra_block_last = []int{len: new_len}
+		g.ra_incoming_end = []int{len: new_len}
 		g.ra_clobber_start = []int{len: new_len + 1}
 		g.ra_pred_start = []int{len: new_len + 1}
 		g.ra_live_stamp = []int{len: new_len}

@@ -348,6 +348,46 @@ fn test_scalar_arguments_stay_in_registers_only_until_a_call() {
 	}
 }
 
+fn test_reuse_argument_registers_only_on_paths_after_a_call() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	f := m.new_function('choose', word)
+	a := m.add_value(.argument, word, 'a', 0)
+	b := m.add_value(.argument, word, 'b', 1)
+	m.func_add_param(f, a)
+	m.func_add_param(f, b)
+	entry := m.add_block(f, 'entry')
+	called := m.add_block(f, 'called')
+	next := m.add_block(f, 'next')
+	bypass := m.add_block(f, 'bypass')
+	callee := m.new_function('consume', word)
+	target := m.add_value(.func_ref, word, 'consume', callee)
+	one := m.get_or_add_const(word, '1')
+	two := m.get_or_add_const(word, '2')
+	m.add_instr(.br, entry, 0, [a, ssa.ValueID(called), ssa.ValueID(bypass)])
+	m.add_instr(.call, called, word, [target, one, two])
+	left := m.add_instr(.add, called, word, [one, two])
+	right := m.add_instr(.sub, called, word, [two, one])
+	m.add_instr(.call, called, word, [target, left, right])
+	m.add_instr(.jmp, called, 0, [ssa.ValueID(next)])
+	key := m.add_instr(.add, next, word, [one, two])
+	result := m.add_instr(.call, next, word, [target, one, key])
+	m.add_instr(.ret, next, 0, [result])
+	// This block follows the calls in layout, but still reads the incoming x1.
+	early := m.add_instr(.add, bypass, word, [one, two])
+	sum := m.add_instr(.add, bypass, word, [a, b])
+	other := m.add_instr(.call, bypass, word, [target, sum, early])
+	m.add_instr(.ret, bypass, 0, [other])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	assert g.value_home_reg(a) == 1
+	assert g.value_home_reg(b) == 2
+	assert g.value_home_reg(early) != 2
+	assert g.value_home_reg(left) == 1
+	assert g.value_home_reg(right) == 2
+	assert g.value_home_reg(key) == 2
+}
+
 fn test_madd_folds_only_adjacent_single_use_full_width_products() {
 	for mode in ['index', 'narrow', 'reuse', 'double', 'gap'] {
 		mut m := ssa.Module.new()

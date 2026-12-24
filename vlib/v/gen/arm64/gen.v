@@ -36,6 +36,7 @@ mut:
 	ra_block_index   []int
 	ra_block_first   []int
 	ra_block_last    []int
+	ra_incoming_end  []int
 	ra_pred_start    []int
 	ra_preds         []int
 	ra_live_stamp    []int
