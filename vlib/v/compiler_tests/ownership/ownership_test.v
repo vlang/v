@@ -7858,3 +7858,50 @@ fn main() {
 ")
 	assert ok.exit_code == 0, ok.output
 }
+
+// Custom iterator loop bindings own the value returned by next() and must be
+// dropped at the end of each iteration (#35963).
+fn test_ownership_custom_iterator_loop_variable_drop() {
+	v_bin := ownership_compiler
+	name := 'custom_iterator_loop_variable_drop'
+	source := r"
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+
+struct Pool {
+mut:
+	i int
+}
+
+fn (mut p Pool) next() ?Conn {
+	if p.i >= 2 {
+		return none
+	}
+	p.i++
+	return Conn{p.i}
+}
+
+fn main() {
+	for c in Pool{} {
+		println('use ${c.id}')
+	}
+	println('end')
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		'use 1',
+		'close 1',
+		'use 2',
+		'close 2',
+		'end',
+	], run.output
+}

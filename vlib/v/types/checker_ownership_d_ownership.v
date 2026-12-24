@@ -12728,7 +12728,31 @@ fn (mut tc TypeChecker) ownership_bind_for_in_vars(key_id flat.NodeId, val_id fl
 	} else {
 		''
 	}
-	tc.ownership_bind_for_in_var_from_storage(target_name, source_name, target_id, clones_storage_binding)
+	if tc.ownership_bind_for_in_var_from_storage(target_name, source_name, target_id, clones_storage_binding) {
+		return
+	}
+	// A custom iterator's `next()` returns a fresh owned value each iteration.
+	// Unlike array or map bindings, its element has no container slot to move from.
+	if !clones_storage_binding && source_name == '' && target_name != '' && target_name != '_' {
+		if info := tc.iterator_for_in_next_call_info(clean) {
+			if elem_type := iterator_for_in_elem_type_from_next_return(info.return_type) {
+				if unalias_type(elem_type) !is Pointer && tc.ownership_type_requires_destruction(elem_type) {
+					target_type := tc.resolve_type(target_id)
+					if target_type == elem_type {
+						tc.ownership_note_decl(target_name)
+						tc.ownership_clear_descendant_state(target_name)
+						{
+							mut st := tc.ownership_state()
+							st.owned_vars.delete(target_name)
+							st.owned_var_types.delete(target_name)
+							st.moved_vars.delete(target_name)
+						}
+						tc.ownership_mark_owned_name(target_name, elem_type.source_type_id(), target_id)
+					}
+				}
+			}
+		}
+	}
 }
 
 // ownership_for_in_mut_value_type returns the element type stored by a `for mut`
