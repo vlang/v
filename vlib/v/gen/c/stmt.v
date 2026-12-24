@@ -1320,9 +1320,18 @@ fn (mut g FlatGen) gen_ownership_partial_drop_value(typ types.Type, expr string,
 	clean := unalias_type(typ)
 	if clean is types.Array || clean is types.ArrayFixed {
 		// Lowering clears the slot of a moved element, so the container can still be
-		// destroyed. A projection moved out of an element is not cleared.
+		// destroyed. A projection moved out of an element is not cleared. Elements
+		// with their own `drop()` must not be dropped again in the cleared slot.
 		if escaped_paths.len == 0 && moved_paths.all(ownership_moved_path_is_element(it)) {
-			g.gen_ownership_drop_value(typ, expr, 0)
+			mut skip_indices := []string{}
+			for path in moved_paths {
+				key := path[1..path.len - 1]
+				if !ownership_drop_index_is_literal(key) {
+					return
+				}
+				skip_indices << key
+			}
+			g.gen_ownership_drop_array_with_skips(clean, expr, skip_indices)
 		}
 		return
 	}
@@ -1466,6 +1475,81 @@ fn (g &FlatGen) ownership_escape_reaches_storage(typ types.Type, path string, de
 // element, such as `[0]` or `[*]`, rather than a part of an element.
 fn ownership_moved_path_is_element(path string) bool {
 	return path.len >= 3 && path[0] == `[` && path.index_u8(`]`) == path.len - 1
+}
+
+// ownership_drop_index_is_literal reports whether `key` is a canonical integer
+// element index (such as `0`) rather than a dynamic `[*]` projection.
+fn ownership_drop_index_is_literal(key string) bool {
+	if key.len == 0 {
+		return false
+	}
+	for c in key {
+		if c < `0` || c > `9` {
+			return false
+		}
+	}
+	return true
+}
+
+// gen_ownership_drop_array_with_skips destroys an owning array while omitting the
+// element slots whose values were moved out (cleared to zero) earlier.
+fn (mut g FlatGen) gen_ownership_drop_array_with_skips(typ types.Type, expr string, skip_indices []string) {
+	idx := g.tmp_count
+	g.tmp_count++
+	mut cond := ''
+	mut skip_conds := []string{}
+	for key in skip_indices {
+		skip_conds << '_drop_i${idx} != ${key}'
+	}
+	if skip_conds.len > 0 {
+		cond = skip_conds.join(' && ')
+	}
+	match typ {
+		types.Array {
+			g.writeln('if (((${expr}).flags & ArrayFlags__is_slice) == 0) {')
+			g.indent++
+			if g.ownership_type_requires_destruction(typ.elem_type, 1) {
+				elem_ct := g.value_c_type(typ.elem_type)
+				g.writeln('for (int _drop_i${idx} = 0; _drop_i${idx} < (${expr}).len; _drop_i${idx}++) {')
+				g.indent++
+				if cond.len > 0 {
+					g.writeln('if (${cond}) {')
+					g.indent++
+				}
+				mut expanding := map[u64]bool{}
+				g.gen_ownership_drop_value_inner(typ.elem_type,
+					'*((${elem_ct}*)array_get(${expr}, _drop_i${idx}))', 1, mut expanding)
+				if cond.len > 0 {
+					g.indent--
+					g.writeln('}')
+				}
+				g.indent--
+				g.writeln('}')
+			}
+			g.writeln('array__free(&(${expr}));')
+			g.indent--
+			g.writeln('}')
+		}
+		types.ArrayFixed {
+			if g.ownership_type_requires_destruction(typ.elem_type, 1) {
+				g.writeln('for (int _drop_i${idx} = 0; _drop_i${idx} < ${typ.len}; _drop_i${idx}++) {')
+				g.indent++
+				if cond.len > 0 {
+					g.writeln('if (${cond}) {')
+					g.indent++
+				}
+				mut expanding := map[u64]bool{}
+				g.gen_ownership_drop_value_inner(typ.elem_type, '(${expr})[_drop_i${idx}]', 1, mut expanding)
+				if cond.len > 0 {
+					g.indent--
+					g.writeln('}')
+				}
+				g.indent--
+				g.writeln('}')
+			}
+		}
+		else {}
+	}
 }
 
 // ownership_drop_expansion_key keeps aggregate kinds separate from source spelling IDs.
