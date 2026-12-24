@@ -33,6 +33,8 @@ builtin.
 | Random inputs for a property | `quick.check` with a generator |
 | Only some files | `VTEST_ONLY='http' v test dir/` |
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
+| Only affected tests | `v test --changed[=base] dir/` |
+| Reuse passed tests | `v test --cache[=dir] dir/` |
 | Hide passing tests | `v -silent test dir/` |
 | Timings | `v -stats test dir/` |
 | Line coverage | `v -no-skip-unused -coverage vcov/ test dir/` then `v cover vcov/` |
@@ -154,6 +156,8 @@ The full suite is slow. Filter it rather than paying for all of it:
 ```bash
 VTEST_ONLY='http' v test dir/          # only files whose path contains http
 VTEST_ONLY_FN='test_login' v test dir/ # only functions matching
+v test --changed dir/                 # only tests affected by changed files
+v test --cache dir/                   # reuse tests that already passed
 v -silent test dir/                    # hide passing tests
 v -stats test dir/                     # add timings
 ```

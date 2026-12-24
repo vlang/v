@@ -58,6 +58,11 @@ recursively.
 `v -stats test folder` - same, but will also produce timing reports
 about how fast each test_ function in each _test.v file ran.
 
+`v test --changed[=base] folder` runs only the test files affected by files
+changed since `base` (default `HEAD`). `v test --cache[=dir] folder` reuses a
+passing verdict when the compiler, flags, test source and complete dependency
+cone are unchanged; a miss, a failure or an unreadable manifest always reruns.
+
 Each run has its own session folder, `tsession_*` in `VTMP`, and the tests get it as their `VTMP`.
 This applies to `v file_test.v` too. The folder is removed after the run, except that a failed
 `v test` keeps the files that its tests left there, without executables, objects and libraries.
