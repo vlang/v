@@ -876,6 +876,312 @@ fn main() {
 }
 "
 
+// A literal does not copy the default of a field that it leaves out, and a literal that is
+// spelled with a struct alias does not copy its parts, so neither owns all of its parts.
+const autofree_mixed_param_return_defaults_source = "module main
+
+struct Id {
+	a string
+	b string
+}
+
+type AId = Id
+
+__global gid Id
+
+struct Dyn {
+	a string
+	b string = gid.a
+}
+
+struct WithId {
+	n  string
+	id Id = gid
+}
+
+struct WithCall {
+	a string
+	b string = gfield()
+}
+
+struct Box {
+	d Dyn
+	n string
+}
+
+struct Embedded {
+	Dyn
+	n string
+}
+
+struct Fixed {
+	n string
+	f [2]Dyn
+}
+
+struct Items {
+	n string
+	l []Dyn
+}
+
+struct WithAlias {
+	id AId
+	n  string
+}
+
+struct AliasItems {
+	l []AId
+	n string
+}
+
+struct Plain {
+	a string
+	b string = 'lit'
+	c string
+}
+
+fn mk(s string) Id {
+	return Id{s.repeat(2), s.repeat(3)}
+}
+
+fn gfield() string {
+	return gid.a
+}
+
+fn new_dyn(s string) Dyn {
+	return Dyn{
+		a: s
+	}
+}
+
+// Every default is a new value here, so the caller owns the literal.
+fn by_plain(n int, v Plain) Plain {
+	if n < 2 {
+		return Plain{
+			a: v.a
+		}
+	}
+	return v
+}
+
+fn plain_len(n int, v Plain) int {
+	r := by_plain(n, v)
+	return r.a.len + r.b.len
+}
+
+fn by_default_field(n int, v Dyn) Dyn {
+	if n < 2 {
+		return Dyn{a: v.a}
+	}
+	return v
+}
+
+fn by_default_empty(n int, v Dyn) Dyn {
+	if n < 2 {
+		return Dyn{}
+	}
+	return v
+}
+
+fn by_default_struct(n int, v WithId) WithId {
+	if n < 2 {
+		return WithId{n: v.n}
+	}
+	return v
+}
+
+fn by_default_fn(n int, v WithCall) WithCall {
+	if n < 2 {
+		return WithCall{a: v.a}
+	}
+	return v
+}
+
+fn by_default_nested(n int, v Box) Box {
+	if n < 2 {
+		return Box{n: v.n}
+	}
+	return v
+}
+
+fn by_default_embedded(n int, v Embedded) Embedded {
+	if n < 2 {
+		return Embedded{n: v.n}
+	}
+	return v
+}
+
+fn by_default_fixed(n int, v Fixed) Fixed {
+	if n < 2 {
+		return Fixed{n: v.n}
+	}
+	return v
+}
+
+fn by_default_elements(n int, v Items) Items {
+	if n < 2 {
+		return Items{n: v.n, l: []Dyn{len: 1}}
+	}
+	return v
+}
+
+fn by_default_call(n int, v Dyn) Dyn {
+	if n < 2 {
+		return new_dyn(v.a)
+	}
+	return v
+}
+
+fn by_alias_literal(n int, v AId) AId {
+	if n < 2 {
+		return AId{v.a, v.b}
+	}
+	return v
+}
+
+fn by_alias_nested(n int, v WithAlias) WithAlias {
+	if n < 2 {
+		return WithAlias{id: AId{v.id.a, v.id.b}, n: v.n}
+	}
+	return v
+}
+
+fn by_alias_element(n int, v AliasItems) AliasItems {
+	if n < 2 {
+		return AliasItems{l: [AId{v.n, v.n}], n: v.n}
+	}
+	return v
+}
+
+fn main() {
+	gid = mk('J')
+	default_field := Dyn{'d'.repeat(2), 'e'.repeat(3)}
+	eprintln('BEGIN default_field')
+	for i in 0 .. 6 {
+		r := by_default_field(i % 3, default_field)
+		println(r.a + r.b)
+	}
+	eprintln('END default_field')
+	assert default_field.a + default_field.b == 'ddeee'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	default_empty := Dyn{'d'.repeat(2), 'e'.repeat(3)}
+	eprintln('BEGIN default_empty')
+	for i in 0 .. 6 {
+		r := by_default_empty(i % 3, default_empty)
+		println(r.a + r.b)
+	}
+	eprintln('END default_empty')
+	assert default_empty.a + default_empty.b == 'ddeee'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	default_struct := WithId{'n'.repeat(2), mk('q')}
+	eprintln('BEGIN default_struct')
+	for i in 0 .. 6 {
+		r := by_default_struct(i % 3, default_struct)
+		println(r.n + r.id.a + r.id.b)
+	}
+	eprintln('END default_struct')
+	assert default_struct.n + default_struct.id.a + default_struct.id.b == 'nnqqqqq'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	default_fn := WithCall{'c'.repeat(2), 'f'.repeat(3)}
+	eprintln('BEGIN default_fn')
+	for i in 0 .. 6 {
+		r := by_default_fn(i % 3, default_fn)
+		println(r.a + r.b)
+	}
+	eprintln('END default_fn')
+	assert default_fn.a + default_fn.b == 'ccfff'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	default_nested := Box{Dyn{'d'.repeat(2), 'e'.repeat(3)}, 'n'.repeat(2)}
+	eprintln('BEGIN default_nested')
+	for i in 0 .. 6 {
+		r := by_default_nested(i % 3, default_nested)
+		println(r.n + r.d.a + r.d.b)
+	}
+	eprintln('END default_nested')
+	assert default_nested.n + default_nested.d.a + default_nested.d.b == 'nnddeee'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	default_embedded := Embedded{
+		Dyn: Dyn{'d'.repeat(2), 'e'.repeat(3)}
+		n:   'n'.repeat(2)
+	}
+	eprintln('BEGIN default_embedded')
+	for i in 0 .. 6 {
+		r := by_default_embedded(i % 3, default_embedded)
+		println(r.n + r.a + r.b)
+	}
+	eprintln('END default_embedded')
+	assert default_embedded.n + default_embedded.a + default_embedded.b == 'nnddeee'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	default_fixed := Fixed{'n'.repeat(2), [Dyn{'d'.repeat(2), 'e'.repeat(3)}, Dyn{'d'.repeat(2), 'e'.repeat(3)}]!}
+	eprintln('BEGIN default_fixed')
+	for i in 0 .. 6 {
+		r := by_default_fixed(i % 3, default_fixed)
+		println(r.n + r.f[1].b)
+	}
+	eprintln('END default_fixed')
+	assert default_fixed.n + default_fixed.f[1].b == 'nneee'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	default_elements := Items{'n'.repeat(2), [Dyn{'d'.repeat(2), 'e'.repeat(3)}]}
+	eprintln('BEGIN default_elements')
+	for i in 0 .. 6 {
+		r := by_default_elements(i % 3, default_elements)
+		println(r.n + r.l[0].b)
+	}
+	eprintln('END default_elements')
+	assert default_elements.n + default_elements.l[0].b == 'nneee'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	default_call := Dyn{'d'.repeat(2), 'e'.repeat(3)}
+	eprintln('BEGIN default_call')
+	for i in 0 .. 6 {
+		r := by_default_call(i % 3, default_call)
+		println(r.a + r.b)
+	}
+	eprintln('END default_call')
+	assert default_call.a + default_call.b == 'ddeee'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	alias_literal := AId(mk('i'))
+	eprintln('BEGIN alias_literal')
+	for i in 0 .. 6 {
+		r := by_alias_literal(i % 3, alias_literal)
+		println(r.a + r.b)
+	}
+	eprintln('END alias_literal')
+	assert alias_literal.a + alias_literal.b == 'iiiii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	alias_nested := WithAlias{mk('i'), 'n'.repeat(2)}
+	eprintln('BEGIN alias_nested')
+	for i in 0 .. 6 {
+		r := by_alias_nested(i % 3, alias_nested)
+		println(r.n + r.id.a + r.id.b)
+	}
+	eprintln('END alias_nested')
+	assert alias_nested.n + alias_nested.id.a + alias_nested.id.b == 'nniiiii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	alias_element := AliasItems{[AId(mk('i'))], 'n'.repeat(2)}
+	eprintln('BEGIN alias_element')
+	for i in 0 .. 6 {
+		r := by_alias_element(i % 3, alias_element)
+		println(r.n + r.l[0].b)
+	}
+	eprintln('END alias_element')
+	assert alias_element.n + alias_element.l[0].b == 'nniii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ'
+	plain := Plain{
+		a: 'p'.repeat(2)
+		b: 'q'.repeat(3)
+	}
+	mut n := 0
+	eprintln('BEGIN plain')
+	for i in 0 .. 6 {
+		n += plain_len(i % 3, plain)
+	}
+	eprintln('END plain')
+	assert n == 30
+	assert plain.a == 'pp' && plain.b == 'qqq'
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -968,5 +1274,33 @@ fn test_autofree_mixed_param_return_borrowed_parts() {
 			assert allocs > 0, out.output
 			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
 		}
+	}
+}
+
+fn test_autofree_mixed_param_return_defaults() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_mixed_param_return_defaults_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_mixed_param_return_defaults_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-enable-globals', '-autofree', '-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc',
+			'-d', 'trace_vcalloc', 'run', source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		for name in ['default_field', 'default_empty', 'default_struct', 'default_fn', 'default_nested',
+			'default_embedded', 'default_fixed', 'default_elements', 'default_call', 'alias_literal',
+			'alias_nested', 'alias_element'] {
+			// A leak is acceptable here, but a free of storage that is still in use is not.
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
+			assert allocs > 0, out.output
+			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
+		}
+		// The literal owns a default that is a string literal or empty.
+		allocs, frees := count_allocs_and_frees(region(out.output, 'plain'))
+		assert allocs > 0, out.output
+		assert frees == allocs, '${jobs} plain: ${out.output}'
 	}
 }

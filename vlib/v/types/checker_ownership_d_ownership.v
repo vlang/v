@@ -7472,9 +7472,22 @@ fn (tc &TypeChecker) ownership_literal_owns_its_parts(decl_id flat.NodeId, id fl
 	node := tc.a.node(id)
 	clean := unalias_type(typ)
 	mut struct_id := clean.source_type_id()
-	if node.kind in [.struct_init, .assoc] && node.source_value_id() != 0 {
+	if node.kind in [.struct_init, .assoc] {
 		// The literal can be a variant of a returned sum type.
-		struct_id = unalias_type(tc.parse_type(node.source_value_id())).source_type_id()
+		written := if node.source_value_id() != 0 {
+			tc.parse_type(node.source_value_id())
+		} else {
+			typ
+		}
+		// A literal that is spelled with a struct alias stores its parts without copies.
+		if written !is Struct { return false }
+		struct_id = written.source_type_id()
+	}
+	if node.kind == .struct_init && !tc.ownership_omitted_fields_are_new(node, struct_id) {
+		return false
+	}
+	if node.kind == .array_init && !tc.ownership_implicit_elements_are_new(node, clean) {
+		return false
 	}
 	for i in 0 .. node.children_count {
 		child_id := tc.a.child(node, i)
@@ -7529,6 +7542,98 @@ fn (tc &TypeChecker) ownership_literal_owns_its_parts(decl_id flat.NodeId, id fl
 		}
 	}
 	return true
+}
+
+// max_implicit_default_depth bounds how many nested structs the checks of implicit defaults
+// follow.
+const max_implicit_default_depth = 16
+
+// ownership_omitted_fields_are_new reports whether the fields that a struct literal leaves out
+// get new values. The default expression of such a field is stored without a copy, so it can
+// share its storage with a global.
+fn (tc &TypeChecker) ownership_omitted_fields_are_new(node &flat.Node, struct_id u32) bool {
+	fields := tc.struct_fields_for_type(struct_id)
+	if struct_id in tc.unions || (fields.len == 0 && struct_id !in tc.structs) { return false }
+	mut written := map[string]bool{}
+	for i in 0 .. node.children_count {
+		child := tc.a.child_node(node, i)
+		if child.kind == .field_init && child.value.len > 0 {
+			written[child.value] = true
+		} else if i < fields.len {
+			written[fields[i].name] = true
+		}
+	}
+	for field in fields {
+		if !written[field.name] && !tc.ownership_field_default_is_new(struct_id, field, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_implicit_elements_are_new reports whether the elements that an array
+// initializer without `init:` creates are new values.
+fn (tc &TypeChecker) ownership_implicit_elements_are_new(node &flat.Node, typ Type) bool {
+	mut has_len := typ is ArrayFixed
+	for i in 0 .. node.children_count {
+		child := tc.a.child_node(node, i)
+		if child.kind != .field_init || child.value == 'init' { return true }
+		if child.value == 'len' { has_len = true }
+	}
+	if !has_len { return true }
+	if typ is Array { return tc.ownership_type_default_is_new(*typ.elem_type, 0) }
+	return tc.ownership_type_default_is_new(typ, 0)
+}
+
+// ownership_field_default_is_new reports whether an omitted field gets a new value. Only
+// literals without parts prove this for a declared default.
+fn (tc &TypeChecker) ownership_field_default_is_new(struct_id u32, field &StructField, depth int) bool {
+	if unalias_type(field.typ) !is String && !tc.ownership_type_requires_destruction(field.typ) {
+		return true
+	}
+	if !field.has_default { return tc.ownership_type_default_is_new(field.typ, depth) }
+	decl := tc.source_struct_decl_for_name(struct_id) or { return false }
+	for i in 0 .. decl.children_count {
+		source := tc.a.child_node(&decl, i)
+		if source.kind != .field_decl || source.value != field.name { continue }
+		if source.children_count != 1 { return false }
+		value := tc.a.node(tc.ownership_unwrap_expr(tc.a.child(source, 0)))
+		return match value.kind {
+			.string_literal, .none_expr { true }
+			.array_literal, .array_init, .map_init {
+				value.children_count == 0
+					&& unalias_type(field.typ) !is ArrayFixed
+			}
+			else { false }
+		}
+	}
+	return false
+}
+
+// ownership_type_default_is_new reports whether the implicit default of a type is a new value.
+fn (tc &TypeChecker) ownership_type_default_is_new(typ Type, depth int) bool {
+	if depth >= max_implicit_default_depth { return false }
+	clean := unalias_type(typ)
+	if clean is String || clean is Array || clean is Map || clean is OptionType
+		|| clean is ResultType {
+		return true
+	}
+	if !tc.ownership_type_requires_destruction(clean) { return true }
+	if clean is ArrayFixed {
+		return tc.ownership_type_default_is_new(*clean.elem_type, depth + 1)
+	}
+	if clean is Struct {
+		struct_id := clean.source_type_id()
+		fields := tc.struct_fields_for_type(struct_id)
+		if struct_id in tc.unions || (fields.len == 0 && struct_id !in tc.structs) {
+			return false
+		}
+		for field in fields {
+			if !tc.ownership_field_default_is_new(struct_id, field, depth + 1) { return false }
+		}
+		return true
+	}
+	return false
 }
 
 fn (tc &TypeChecker) ownership_literal_part_is_independent(decl_id flat.NodeId, expr_id flat.NodeId, typ Type, params map[string]bool) bool {
