@@ -118,16 +118,39 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	wraps_payload := result !is Array
 	mut buffer := independent && payload is Array
 	for value in returns {
-		independent = independent && tc.ownership_value_has_independent_storage(value, typ, path, 0)
+		cloned_param := tc.ownership_returned_mut_array_param(decl, value, payload)
+		independent = independent
+			&& (cloned_param || tc.ownership_value_has_independent_storage(value, typ, path, 0))
 		if buffer && wraps_payload && tc.ownership_return_is_error(value) {
 			continue
 		}
-		buffer = buffer && (tc.ownership_fresh_array_buffer(value, false)
+		buffer = buffer && (cloned_param || tc.ownership_fresh_array_buffer(value, false)
 			|| tc.ownership_call_returns_fresh_buffer(value, path)
 			|| tc.ownership_returned_local_fresh_buffer(decl, value, path))
 		if !independent && !buffer { break }
 	}
 	return independent, buffer
+}
+
+// ownership_returned_mut_array_param reports `return values` of a `mut values []T`
+// parameter. With -autofree the return clones the array and its elements (see
+// array_storage_source_is_mut_param in the transformer), so the result owns its storage.
+fn (tc &TypeChecker) ownership_returned_mut_array_param(decl flat.Node, value flat.NodeId, payload Type) bool {
+	if !tc.autofree_mode || payload !is Array || !tc.ownership_type_requires_destruction(payload) {
+		return false
+	}
+	id := tc.ownership_unwrap_expr(value)
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .ident { return false }
+	for i in 0 .. decl.children_count {
+		param := tc.a.child_node(&decl, i)
+		if param.kind == .param && param.value == node.value {
+			// An explicit `mut values &[]T` keeps the identity of the caller's array.
+			return param.is_mut && param.op != .amp
+		}
+	}
+	return false
 }
 
 // ownership_returns_copy_values reports a function whose every return is independent
@@ -533,6 +556,19 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	node := tc.a.nodes[int(id)]
 	mut typ := unalias_type(tc.parse_type(expected))
 	if typ is Unknown || tc.type_text_has_generic_placeholder(expected) { return false }
+	// A value of a variant that is stored as a sum type is boxed: the sum type holds a
+	// copy of it on the heap, which owns the storage of the value. So the value gets the
+	// check of its variant, such as `Data{...}` for a field of type `Data | int`.
+	if typ is SumType {
+		variant := unalias_type(tc.resolve_type(id))
+		if variant !is SumType && variant !is Unknown && variant !is Pointer
+			&& variant.source_type_id() in (tc.sum_types.type_ids(ownership_generic_base_type_name(typ.source_type_id())) or {
+				[]u32{}
+			}) {
+			return tc.ownership_value_has_independent_storage(id, variant.source_type_id(),
+				visiting, depth + 1)
+		}
+	}
 	// `a * b` with a struct operator that returns a new value, as a call of that
 	// operator method would.
 	if node.kind == .infix && tc.ownership_fresh_operator_result(id) { return true }
@@ -892,6 +928,19 @@ fn (mut tc TypeChecker) ownership_default_has_independent_storage(typ u32, visit
 	}
 	if clean is Struct && clean.source_type_id() !in tc.unions {
 		return tc.ownership_struct_has_independent_storage(flat.Node{}, clean.source_type_id(), visiting, depth + 1)
+	}
+	// The default of a sum type is the default of one of its variants.
+	if clean is SumType {
+		variants := tc.sum_types.type_ids(ownership_generic_base_type_name(clean.source_type_id())) or {
+			return false
+		}
+		if variants.len == 0 { return false }
+		for variant in variants {
+			if !tc.ownership_default_has_independent_storage(variant, visiting, depth + 1) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -1303,6 +1352,29 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 	return none
 }
 
+// ownership_param_projection_only_reads reports a chain of fields and elements that starts
+// at the parameter, such as `p.data.data` or `p.rows[i].len`. Its index expressions must
+// not keep the parameter either. A chain that contains a call, such as `m.f(p).n`, does
+// not count, because the callee can keep the parameter.
+fn (tc &TypeChecker) ownership_param_projection_only_reads(id flat.NodeId, parameter string, param_type Type, depth int) bool {
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind == .ident { return node.value == parameter }
+	if node.kind == .selector && node.children_count == 1 {
+		return tc.ownership_param_projection_only_reads(tc.a.child(node, 0), parameter, param_type, depth)
+	}
+	if node.kind != .index || node.children_count != 2 || node.value == 'range'
+		|| node.op == .gated_index {
+		return false
+	}
+	// An index of any other type can be a call of an index method.
+	base := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+	if base !is Array && base !is ArrayFixed && base !is Map && base !is String {
+		return false
+	}
+	return tc.ownership_param_projection_only_reads(tc.a.child(node, 0), parameter, param_type, depth)
+		&& tc.ownership_param_does_not_escape(tc.a.child(node, 1), parameter, param_type, depth)
+}
+
 // ownership_param_strings_map_clone reports `p.f.map(it.clone())`, where `p.f` is a
 // `[]string` of the parameter. The result is a new array of new strings, so it
 // shares no storage with the parameter.
@@ -1427,6 +1499,19 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 				if tc.a.node(owner).kind == .array_init {
 					return node.value != 'init'
 						|| !tc.ownership_type_reaches_reference(tc.resolve_type(owner), mut seen)
+				}
+				if node.value.len == 0 {
+					// A positional field, as in `T{a[i], b}`, has the type of the field at
+					// its position, as check_struct_init_shape matches them.
+					owner_node := tc.a.node(owner)
+					fields := tc.struct_fields_for_init(tc.resolve_type(owner).source_type_id())
+					for i in 0 .. owner_node.children_count {
+						if tc.a.child(owner_node, i) == parent {
+							return i < fields.len
+								&& !tc.ownership_type_reaches_reference(fields[i].typ, mut seen)
+						}
+					}
+					return false
 				}
 				field := tc.struct_field_type_name(tc.resolve_type(owner).source_type_id(), node.value) or {
 					return false
@@ -1700,8 +1785,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		return true
 	}
 	// A builtin comparison of strings only reads them, and its result is a bool. So
-	// does a comparison of an option with `none`, which only reads its state, and a
-	// comparison of structs whose operator method only reads them.
+	// does a comparison of an option with `none`, which only reads its state, a
+	// comparison of structs whose operator method only reads them, and a comparison of
+	// pointers (such as `p.data.data == ptr`) or of values that own nothing.
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
 		&& node.children_count == 2 {
 		for i in 0 .. node.children_count {
@@ -1714,11 +1800,34 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 					continue
 				}
 			}
+			// A field of a builtin type, such as the `data` pointer of an array, is
+			// not a projection that ownership_param_projection_type knows.
+			if tc.ownership_param_projection_only_reads(operand, parameter, param_type, depth) {
+				typ := tc.resolve_type(operand)
+				if unalias_type(typ) is Pointer || tc.ownership_param_value_has_nothing_to_free(typ) {
+					continue
+				}
+			}
 			if !tc.ownership_param_does_not_escape(operand, parameter, param_type, depth) {
 				return false
 			}
 		}
 		return true
+	}
+	// An append of an array of values that own nothing (such as `buf << p.data`
+	// for a `[]u8`) copies the values into the buffer of the destination.
+	if node.kind == .infix && node.op == .left_shift && node.children_count == 2 {
+		if typ := tc.ownership_param_projection_type(tc.a.child(node, 1), parameter, param_type) {
+			clean := unalias_type(typ)
+			dest := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0))))
+			if clean is Array && dest is Array
+				&& clean.elem_type.source_type_id() == dest.elem_type.source_type_id()
+				&& tc.ownership_param_value_has_nothing_to_free(*clean.elem_type)
+				&& tc.ownership_param_projection_only_reads(tc.a.child(node, 1), parameter, param_type, depth) {
+				return tc.ownership_param_does_not_escape(tc.a.child(node, 0), parameter, param_type,
+					depth)
+			}
+		}
 	}
 	// `x in p.items` only compares x with the elements (or the keys of a map), and its
 	// result is a bool. Elements with an `==` method are not builtin comparisons.

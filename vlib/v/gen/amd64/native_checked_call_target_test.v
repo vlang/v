@@ -1,5 +1,5 @@
 // vtest build: linux && amd64
-module amd64
+module main
 
 import os
 import v.util.vtest.native_fixture

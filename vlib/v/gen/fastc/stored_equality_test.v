@@ -1,4 +1,4 @@
-module fastc
+module main
 
 struct StoredEqualityValue45 {
 	key     int
