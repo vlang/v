@@ -533,7 +533,9 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	if name in g.interfaces { return g.failure(node, 'unsupported struct update') }
 	if base.typ == .opaque {
 		// A base of the same type supplies every other field, so no default runs.
-		if base.type_name.trim_left('&') != type_name || type_name == '' {
+		if type_name == '' || (base.type_name.trim_left('&') !in ['', type_name]
+			&& g.aliases[base.type_name.trim_left('&')] or { '' } != type_name
+			&& g.aliases[type_name] or { '' } != base.type_name.trim_left('&')) {
 			return g.failure(node, 'a struct update requires a base of the same type')
 		}
 	} else if base.typ != .record || base.record_name != name || base.interface_name != '' {
@@ -868,6 +870,10 @@ fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string,
 // increment_field translates `s.field++` and `s.field--` on a mutable local
 // struct, including the overflow obligation.
 fn (mut g Generator) increment_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
+	if g.writes_through_reference(g.a.child(node, 0), state) {
+		g.unmodeled_update(node, mut state)!
+		return
+	}
 	if lhs.children_count != 1 { return g.failure(node, 'increment requires a local variable') }
 	if g.a.child_node(lhs, 0).kind == .selector {
 		g.assign_nested_field(node, mut state)!
@@ -971,6 +977,13 @@ fn (g &Generator) set_field(node &flat.Node, mut fields map[string]string, key s
 			fields['${key}#len'] = value.length
 		}
 		.array {
+			if value.typ == .array && value.element_type != field.element_type
+				&& value.fixed_length >= 0 && value.fixed_length == field.fixed_length
+				&& !g.in_contract && !g.declares_checked_types() {
+				// Elements that are not modeled as numbers, or of a wider type.
+				fields[key] = g.fresh_array(field.element_type)
+				return
+			}
 			if value.typ != .array || value.element_type != field.element_type
 				|| value.fixed_length != field.fixed_length {
 				return g.failure(node, 'array value does not match the field `${key}`')

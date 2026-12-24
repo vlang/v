@@ -58,6 +58,9 @@ mut:
 	keys map[string]bool
 	// Arrays and strings that can share memory with escaped locals.
 	shared map[string]bool
+	// Unmodeled locals whose type is not known to be the same in all iterations. The
+	// value says whether one of them is a pointer.
+	vague map[string]bool
 }
 
 struct LoopFacts {
@@ -331,7 +334,12 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 	for name, binding in entry.bindings {
 		value := binding.value
 		mut fresh := value
-		if value.typ == .record {
+		if name in changes.vague {
+			fresh = Value{
+				typ:     .opaque
+				pointer: changes.vague[name]
+			}
+		} else if value.typ == .record {
 			mut fields := value.fields.clone()
 			mut modeled := map[string]bool{}
 			for leaf in g.record_leaves(value.record_name, '', 0) {
@@ -379,10 +387,18 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 // add_changes records the locals whose value differs between the start and the
 // end of an iteration, and reports whether any of them was not known.
 fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut changes LoopChanges) !bool {
-	known := changes.keys.len + changes.shared.len
+	known := changes.keys.len + changes.shared.len + changes.vague.len
+	mut points := false
 	for name, binding in head.bindings {
 		before := binding.value
 		after := back.bindings[name] or { return g.failure(node, 'lost loop binding `${name}`') }.value
+		if can_be_vague(before) && can_be_vague(after)
+			&& (name in changes.vague || changes_kind(before, after)) {
+			pointer := before.pointer || after.pointer
+			if name in changes.vague && pointer && !changes.vague[name] { points = true }
+			changes.vague[name] = changes.vague[name] || pointer
+			continue
+		}
 		if before.typ != after.typ || before.interface_name != after.interface_name
 			|| before.record_name != after.record_name || before.element_type != after.element_type {
 			return g.failure(node, 'a loop beyond the expansion budget changes the kind of `${name}`')
@@ -413,10 +429,7 @@ fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut ch
 				changes.shared[name] = true
 			}
 		} else if before.typ == .opaque {
-			if before.pointer != after.pointer || before.pointee != after.pointee
-				|| before.term != after.term || before.present != after.present
-				|| before.fn_type != after.fn_type || (before.type_name != ''
-				&& after.type_name !in ['', before.type_name]) {
+			if changes_kind(before, after) {
 				return g.failure(node, 'a loop beyond the expansion budget changes the kind of `${name}`')
 			}
 		} else if before.typ.is_scalar() || before.typ.is_float() {
@@ -438,7 +451,22 @@ fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut ch
 			}
 		}
 	}
-	return changes.keys.len + changes.shared.len != known
+	return points
+		|| changes.keys.len + changes.shared.len + changes.vague.len != known
+}
+
+// changes_kind reports whether the unmodeled value `after` does not fit what is known
+// about `before`.
+fn changes_kind(before Value, after Value) bool {
+	return before.pointer != after.pointer || before.pointee != after.pointee
+		|| before.term != after.term || before.present != after.present
+		|| before.fn_type != after.fn_type
+		|| (before.type_name != '' && after.type_name !in ['', before.type_name])
+}
+
+// can_be_vague reports whether a value of an unknown type can stand for a value.
+fn can_be_vague(value Value) bool {
+	return value.typ == .opaque && value.interface_name == '' && value.present == ''
 }
 
 // loop_facts collects what translating an iteration can establish for all of

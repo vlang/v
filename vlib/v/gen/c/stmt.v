@@ -8997,10 +8997,11 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 	}
 	if node.children_count == 2 && g.autofree_string_join_parts() {
 		lhs := g.a.child_node(&node, 0)
-		if lhs.kind == .ident
-			&& (lhs.value.starts_with('__interp_part_') || lhs.value.starts_with('__Ov_')
-				|| lhs.value.starts_with('__Oo_')) {
-			// The string join that reads a hoisted part frees it only when the
+		if lhs.kind == .ident && (lhs.value.starts_with('__interp_part_')
+			|| lhs.value.starts_with('__Ov_') || lhs.value.starts_with('__Oo_')
+			|| lhs.value.starts_with('__autofree_call_result_')) {
+			// The string join that reads a hoisted part, or the result of a call
+			// whose temporary arguments are already freed, frees it only when the
 			// initializer made a new string, as it would free the part inline.
 			// Unwrapped option payloads are owned through their source call.
 			g.owned_interp_part_temps[lhs.value] = g.string_join_part_is_owned(g.a.child(&node,
