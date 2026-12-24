@@ -2761,6 +2761,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 			if tc.ownership_checks_threads() {
 				tc.ownership_check_thread_expr(rhs, 'channel send')
 			}
+			tc.ownership_note_manual_storage(rhs)
 			tc.ownership_consume_expr(rhs, 'channel send', id)
 		}
 	}
@@ -3309,6 +3310,7 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 		if child.kind == .call && tc.ownership_checks_threads() {
 			tc.ownership_check_spawn(child_id, *child)
 		}
+		tc.ownership_note_spawn_storage(*child)
 	}
 	tc.check_node(child_id)
 	if child.kind == .call && tc.new_error_kind_since(error_count, .unknown_fn)
@@ -14990,6 +14992,7 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 		tc.unsafe_depth++
 	}
 	$if ownership ? {
+		if is_unsafe { tc.ownership_note_unsafe_read(id) }
 		tc.ownership_mark_scope_node(id)
 	}
 	if node.value == 'comma_exprs' {

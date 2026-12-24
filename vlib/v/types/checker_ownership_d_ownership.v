@@ -355,6 +355,13 @@ mut:
 	owned_sum_drop_reads           map[int]bool
 	receiver_alias_clone_reads     map[int]bool
 	borrowed_projection_actions    map[int]OwnershipBorrowedProjectionAction
+	// field_drop_blocks lists struct types whose storage a program shares or frees by
+	// hand (see ownership_note_manual_storage). True blocks the drop of every field in
+	// the type too, false only the drop of a whole value of it.
+	field_drop_blocks map[u32]bool
+	// field_drop_assigns holds the assignments to a field that the ownership analysis saw.
+	// The bodies of generic functions are not analyzed.
+	field_drop_assigns map[int]bool
 	// append_element_move_sources records, per append RHS node, the source
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
@@ -541,6 +548,8 @@ fn new_ownership_state() &OwnershipState {
 		drop_scope_counts:                map[string]int{}
 		or_body_scope_slots:              map[int]int{}
 		drop_type_names:                  map[u32]bool{}
+		field_drop_blocks:                map[u32]bool{}
+		field_drop_assigns:               map[int]bool{}
 		value_receiver_methods:           map[string]bool{}
 		owned_globals:                    flat.TypeTextBindings{}
 		array_lengths:                    map[string]int{}
@@ -725,6 +734,8 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		drop_scope_counts:                map[string]int{}
 		or_body_scope_slots:              map[int]int{}
 		drop_type_names:                  map[u32]bool{}
+		field_drop_blocks:                map[u32]bool{}
+		field_drop_assigns:               map[int]bool{}
 		value_receiver_methods:           src.value_receiver_methods
 		owned_globals:                    src.owned_globals
 		array_lengths:                    map[string]int{}
@@ -1012,6 +1023,8 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.or_body_scope_slots = src.or_body_scope_slots
 	result.drop_records_shared = true
 	result.drop_type_names = src.drop_type_names.clone()
+	result.field_drop_blocks = src.field_drop_blocks.clone()
+	result.field_drop_assigns = src.field_drop_assigns.clone()
 	result.array_lengths = src.array_lengths.clone()
 	result.ownership_fn_value_vars = src.ownership_fn_value_vars.clone()
 	result.cur_fn = src.cur_fn
@@ -1533,6 +1546,12 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 		dst.or_body_scope_slots[id] = slots
 	}
 	ownership_merge_source_type_set(mut dst.drop_type_names, src.drop_type_names)
+	for typ, whole in src.field_drop_blocks {
+		if whole || typ !in dst.field_drop_blocks { dst.field_drop_blocks[typ] = whole }
+	}
+	for id, _ in src.field_drop_assigns {
+		dst.field_drop_assigns[id] = true
+	}
 	for id, consumed in src.owned_sum_drop_reads {
 		if consumed {
 			dst.owned_sum_drop_reads[id] = true
@@ -3493,6 +3512,279 @@ pub fn (tc &TypeChecker) ownership_drop_methods_for_type(typ Type) []u32 {
 	mut names := []u32{}
 	tc.ownership_collect_drop_type_names(typ, mut names, mut map[u32]bool{}, false)
 	return names
+}
+
+// ownership_note_manual_storage records under -autofree the types in the value `id` whose
+// storage outlives, or is released before, the variable or field that holds it: the value
+// is copied without a clone (sent on a channel, passed to a new thread or read in an
+// `unsafe` block) or is freed by hand. A field assignment
+// must not drop a previous value of such a type, which another copy may use or which may
+// already be free; it leaks instead. The record is by type, so it also covers a free or a
+// send in another function than the assignment.
+fn (mut tc TypeChecker) ownership_note_manual_storage(id flat.NodeId) {
+	if !tc.autofree_mode || !tc.valid_node_id(id) {
+		return
+	}
+	tc.ownership_block_field_drops_in(tc.resolve_type(id))
+	// Freeing `o.r.p` also leaves the values around it, such as `o.r`, partly freed.
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if !ownership_node_projects_storage(node) {
+			break
+		}
+		cur = tc.a.child(node, 0)
+		base := unalias_type(unwrap_all_pointers(tc.resolve_type(cur)))
+		if base is Struct {
+			name := base.source_type_id()
+			mut st := tc.ownership_state()
+			if name !in st.field_drop_blocks { st.field_drop_blocks[name] = false }
+		}
+	}
+}
+
+// ownership_note_generic_body_storage does the work of ownership_note_manual_storage for the
+// body of the generic function `node`, whose expressions have no types yet: it blocks the
+// types of the parameters that the body frees by hand or sends. A parameter of an open type
+// blocks every type, which is recorded under the id 0.
+fn (mut tc TypeChecker) ownership_note_generic_body_storage(node flat.Node, generic_params map[u32]bool) {
+	if !tc.autofree_mode || ownership_fn_is_destructor(node.value) {
+		return
+	}
+	mut roots := map[string]bool{}
+	for child_id in tc.a.children_of(&node) {
+		if tc.a.node(child_id).kind != .param {
+			tc.ownership_collect_manual_storage_roots(child_id, mut roots)
+		}
+	}
+	if roots.len == 0 {
+		return
+	}
+	mut params := []flat.Node{}
+	for child_id in tc.a.children_of(&node) {
+		if tc.a.node(child_id).kind == .param { params << *tc.a.node(child_id) }
+	}
+	// A root that is not a parameter is a local, which can alias any of them.
+	has_local := roots.keys().any(fn [params] (root string) bool {
+		return !params.any(it.value == root)
+	})
+	for param in params {
+		if !has_local && !roots[param.value] {
+			continue
+		}
+		clean := unalias_type(unwrap_all_pointers(tc.parse_type(param.typ)))
+		if clean is Struct && clean.source_type_id() !in generic_params {
+			mut st := tc.ownership_state()
+			for name in ownership_marker_name_candidates(clean.source_type_id()) {
+				st.field_drop_blocks[name] = true
+			}
+		} else if clean !is Struct && roots[param.value]
+			&& !tc.type_text_has_generic_placeholder(clean.source_type_id()) {
+			tc.ownership_block_field_drops_in(clean)
+		} else if roots[param.value] {
+			mut st := tc.ownership_state()
+			st.field_drop_blocks[0] = true
+		}
+	}
+}
+
+// ownership_collect_manual_storage_roots collects the variables at the root of the values
+// that the unchecked subtree `id` frees by hand, sends or passes to a new thread.
+fn (tc &TypeChecker) ownership_collect_manual_storage_roots(id flat.NodeId, mut roots map[string]bool) {
+	if !tc.valid_node_id(id) {
+		return
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind == .infix && node.op == .arrow && node.children_count > 1 {
+		tc.ownership_collect_root_name(tc.a.child(&node, 1), mut roots)
+	} else if node.kind == .block && tc.ownership_expr_is_unsafe_storage_read(id) {
+		tc.ownership_collect_root_name(tc.branch_tail_expr_id(id), mut roots)
+	} else if node.kind == .spawn_expr && node.children_count > 0 {
+		for arg_id in tc.children_from(tc.a.child_node(&node, 0), 1) {
+			tc.ownership_collect_root_name(tc.call_arg_value(arg_id), mut roots)
+		}
+	} else if node.kind == .call {
+		for value_id in tc.ownership_manual_free_values(node) {
+			tc.ownership_collect_root_name(value_id, mut roots)
+		}
+	}
+	for child_id in tc.a.children_of(&node) {
+		tc.ownership_collect_manual_storage_roots(child_id, mut roots)
+	}
+}
+
+fn (tc &TypeChecker) ownership_collect_root_name(id flat.NodeId, mut roots map[string]bool) {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident {
+			roots[node.value] = true
+			return
+		}
+		if !ownership_node_projects_storage(node) {
+			return
+		}
+		cur = tc.a.child(node, 0)
+	}
+}
+
+// ownership_node_projects_storage reports whether the value of `node` is, or is part of, the
+// storage of its first child.
+fn ownership_node_projects_storage(node &flat.Node) bool {
+	return node.children_count > 0 && node.kind in [.selector, .index, .paren, .prefix, .cast_expr,
+		.as_expr, .expr_stmt, .block]
+}
+
+// ownership_block_field_drops_in blocks the field drops of every struct held by a `typ`.
+fn (mut tc TypeChecker) ownership_block_field_drops_in(typ Type) {
+	clean := unalias_type(unwrap_all_pointers(typ))
+	match clean {
+		Array {
+			tc.ownership_block_field_drops_in(*clean.elem_type)
+		}
+		ArrayFixed {
+			tc.ownership_block_field_drops_in(*clean.elem_type)
+		}
+		Map {
+			tc.ownership_block_field_drops_in(*clean.value_type)
+		}
+		OptionType {
+			tc.ownership_block_field_drops_in(*clean.base_type)
+		}
+		ResultType {
+			tc.ownership_block_field_drops_in(*clean.base_type)
+		}
+		Struct {
+			name := clean.source_type_id()
+			mut st := tc.ownership_state()
+			if st.field_drop_blocks[name] {
+				return
+			}
+			st.field_drop_blocks[name] = true
+			for field in tc.struct_fields_for_type(name) {
+				if unalias_type(field.typ) !is Pointer {
+					tc.ownership_block_field_drops_in(field.typ)
+				}
+			}
+		}
+		SumType {
+			for variant in tc.sum_types.type_ids(ownership_generic_base_type_name(clean.source_type_id())) or {
+				[]u32{}
+			} {
+				variant_type := tc.parse_type(variant)
+				if unalias_type(variant_type) !is SumType {
+					tc.ownership_block_field_drops_in(variant_type)
+				}
+			}
+		}
+		else {}
+	}
+}
+
+// ownership_note_manual_free records the values that the call `node` frees by hand or sends.
+// A destructor is skipped: it frees the fields of a value that is going away.
+fn (mut tc TypeChecker) ownership_note_manual_free(node flat.Node) {
+	if !tc.autofree_mode || (tc.valid_node_id(flat.NodeId(tc.cur_fn_node_id))
+		&& ownership_fn_is_destructor(tc.a.nodes[tc.cur_fn_node_id].value)) {
+		return
+	}
+	for value_id in tc.ownership_manual_free_values(node) {
+		tc.ownership_note_manual_storage(value_id)
+	}
+}
+
+// ownership_manual_free_values returns the values that the call `node` frees by hand with
+// `x.free()`, `x.drop()`, `x.close()`, `free(x)` or a function named after `free`, or
+// sends with `ch.try_push(x)`.
+fn (tc &TypeChecker) ownership_manual_free_values(node flat.Node) []flat.NodeId {
+	mut values := []flat.NodeId{}
+	if node.children_count == 0 {
+		return values
+	}
+	callee := tc.a.child_node(&node, 0)
+	name := callee.value
+	if callee.kind !in [.ident, .selector] || !(name in ['drop', 'drop_owned', 'close', 'try_push']
+		|| name.contains('free')) {
+		return values
+	}
+	if callee.kind == .selector && callee.children_count > 0 && name != 'try_push' {
+		values << tc.a.child(callee, 0)
+	}
+	for arg_id in tc.children_from(&node, 1) {
+		values << tc.call_arg_value(arg_id)
+	}
+	return values
+}
+
+// ownership_note_spawn_storage records the values that a new thread receives as shallow
+// copies in the arguments of the spawned `call`.
+fn (mut tc TypeChecker) ownership_note_spawn_storage(call flat.Node) {
+	if !tc.autofree_mode || call.children_count == 0 {
+		return
+	}
+	callee := tc.a.child_node(&call, 0)
+	mut values := tc.children_from(&call, 1).map(tc.call_arg_value(it))
+	if callee.kind == .selector && callee.children_count > 0 { values << tc.a.child(callee, 0) }
+	for value_id in values {
+		if unalias_type(tc.resolve_type(value_id)) !is Pointer {
+			tc.ownership_note_manual_storage(value_id)
+		}
+	}
+}
+
+// ownership_note_unsafe_read records the storage that the `unsafe` block `id` reads as a
+// value, such as `x := unsafe { o.value }`, since autofree does not clone it. A read that
+// is only the base of a selector or an operand is over before any assignment.
+fn (mut tc TypeChecker) ownership_note_unsafe_read(id flat.NodeId) {
+	if !tc.autofree_mode || !tc.ownership_expr_is_unsafe_storage_read(id) {
+		return
+	}
+	parent := tc.direct_parent_id(id)
+	if tc.valid_node_id(parent) && (tc.a.node(parent).kind == .selector
+		|| (tc.a.node(parent).kind == .infix && tc.a.node(parent).op !in [.arrow, .left_shift])) {
+		return
+	}
+	tc.ownership_note_manual_storage(tc.branch_tail_expr_id(id))
+}
+
+// ownership_fn_is_destructor reports whether `name` is a `free` or `drop` method.
+fn ownership_fn_is_destructor(name string) bool {
+	return name.ends_with('.free') || name.ends_with('.drop')
+}
+
+// ownership_type_is_custom_drop_struct reports whether `typ` is a struct with its own
+// destructor.
+fn (tc &TypeChecker) ownership_type_is_custom_drop_struct(typ Type) bool {
+	clean := unalias_type(typ)
+	return clean is Struct && tc.ownership_type_has_explicit_drop(clean.source_type_id())
+}
+
+// ownership_field_assign_is_analyzed reports whether the ownership analysis saw the
+// assignment `id` to a field with its own destructor. Without the analysis nothing copied
+// the values that other variables still share with the field.
+pub fn (tc &TypeChecker) ownership_field_assign_is_analyzed(id flat.NodeId) bool {
+	return tc.ownership != unsafe { nil } && tc.ownership.field_drop_assigns[int(id)]
+}
+
+// ownership_field_drop_is_blocked reports whether an assignment to a field may not drop the
+// previous value, of type `typ`, because the program may share or free it by hand (see
+// ownership_note_manual_storage). `is_base` is set for the type of a struct around the field.
+pub fn (tc &TypeChecker) ownership_field_drop_is_blocked(typ Type, is_base bool) bool {
+	if tc.ownership == unsafe { nil } || tc.ownership.field_drop_blocks[0] {
+		return true
+	}
+	clean := unalias_type(unwrap_all_pointers(typ))
+	if clean !is Struct {
+		return clean is Unknown
+	}
+	for name in ownership_marker_name_candidates(clean.source_type_id()) {
+		if whole := tc.ownership.field_drop_blocks[name] {
+			if whole || !is_base {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ownership_note_discarded_expr_drop_types keeps the destructor of a call result
@@ -13704,6 +13996,10 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 			}
 		}
 		return
+	}
+	if tc.autofree_mode && tc.a.node(lhs_id).kind == .selector && tc.ownership_type_is_custom_drop_struct(lhs_type) {
+		mut field_st := tc.ownership_state()
+		field_st.field_drop_assigns[int(assign_id)] = true
 	}
 	if lhs_name.len == 0 {
 		tc.ownership_consume_expr(rhs_id, 'assignment target', assign_id)
