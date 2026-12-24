@@ -112,9 +112,9 @@ pub fn (mut p Parser) is_empty() bool {
 	return p.data.len == 0
 }
 
-// read_from read up to buf.len bytes from reader r, places them into buf and then appends
+// read_from_reader read up to buf.len bytes from reader r, places them into buf and then appends
 // to current Parser data.
-fn (mut p Parser) read_from(mut r io.Reader, mut buf []u8) !int {
+fn (mut p Parser) read_from_reader(mut r io.Reader, mut buf []u8) !int {
 	n := r.read(mut buf)!
 	p.data << buf
 
@@ -133,6 +133,77 @@ fn parse[T](data []u8, callback fn (mut p Parser) !T) !T {
 	p.finish()!
 	return result
 }
+
+// read copies up to buf.len bytes from the front of the remaining input into
+// buf and consumes them, returning io.Eof once the input is drained.
+pub fn (mut p Parser) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if p.data.len == 0 {
+		return io.Eof{}
+	}
+	n := if buf.len < p.data.len { buf.len } else { p.data.len }
+	for i in 0 .. n {
+		buf[i] = p.data[i]
+	}
+	// Borrow the unread tail directly instead of cloning it on every read.
+	p.data = unsafe { p.data[n..] }
+	return n
+}
+
+// read_from copies up to buf.len bytes at absolute offset pos within the
+// remaining input without advancing the sequential read position. It returns
+// 0 at or past the end.
+pub fn (p Parser) read_from(pos u64, mut buf []u8) !int {
+	if buf.len == 0 || pos >= u64(p.data.len) {
+		return 0
+	}
+	start := int(pos)
+	avail := p.data.len - start
+	n := if buf.len < avail { buf.len } else { avail }
+	for i in 0 .. n {
+		buf[i] = p.data[start + i]
+	}
+	return n
+}
+
+// read_byte consumes the next byte or returns io.Eof when drained.
+pub fn (mut p Parser) read_byte() !u8 {
+	if p.data.len == 0 {
+		return io.Eof{}
+	}
+	b := p.data[0]
+	// Borrow the unread tail directly instead of cloning it on every read.
+	p.data = unsafe { p.data[1..] }
+	return b
+}
+
+// peek returns a copy of up to n remaining bytes without consuming them;
+// it errors only when n is negative.
+pub fn (p Parser) peek(n int) ![]u8 {
+	if n < 0 {
+		return error('asn1.Parser: negative peek count')
+	}
+	count := if n < p.data.len { n } else { p.data.len }
+	if count == 0 {
+		return []u8{}
+	}
+	return p.data[..count].clone()
+}
+
+// len returns the number of remaining unread bytes.
+pub fn (p Parser) len() int {
+	return p.data.len
+}
+
+// bytes returns a copy of the remaining unread bytes.
+pub fn (p Parser) bytes() []u8 {
+	return p.data.clone()
+}
+
+// close is a no-op for an in-memory parser; it is idempotent.
+pub fn (mut p Parser) close() {}
 
 /*
 fn strip_tlv(data []u8) !(Element, []u8) {
