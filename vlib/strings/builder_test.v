@@ -556,6 +556,29 @@ fn test_builder_indent_handles_quotes_and_escapes() {
 	assert sb3.str() == '"a\\"b" {\n  x\n}'
 }
 
+fn test_builder_indent_tells_literal_prefixes_from_apostrophes() {
+	for input, expected in {
+		// The content of a prefixed string literal is preserved.
+		"r'{a}'":        "r'{a}'"
+		"b'{'":          "b'{'"
+		"c'}' {b}":      "c'}' {\n  b\n}"
+		"j'{a}'":        "j'{a}'"
+		"js'{a}' {b}":   "js'{a}' {\n  b\n}"
+		"x: r'{a}' {b}": "x: r'{a}' {\n  b\n}"
+		"f{a:r'}'}":     "f{\n  a:r'}'\n}"
+		// The same letters at the end of a longer word do not form a prefix.
+		"her' {x}":      "her' {\n  x\n}"
+		"_r' {x}":       "_r' {\n  x\n}"
+		"njs' {x}":      "njs' {\n  x\n}"
+		"it's {x}":      "it's {\n  x\n}"
+		"{I'm {x}}":     "{\n  I'm {\n    x\n  }\n}"
+	} {
+		mut sb := strings.new_builder(64)
+		sb.indent(input, indent_count: 2)
+		assert sb.str() == expected, input
+	}
+}
+
 // The UTF-8 encoding of U+FFFD, the replacement character.
 const replacement = 'efbfbd'
 

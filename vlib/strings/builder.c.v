@@ -508,6 +508,26 @@ enum IndentState {
 	in_string // Inside a string literal, ignoring formatting characters
 }
 
+// is_indent_word_rune reports whether `r` is an ASCII letter, a digit or an underscore.
+fn is_indent_word_rune(r rune) bool {
+	return r < 128 && (u8(r).is_alnum() || r == `_`)
+}
+
+// is_apostrophe_in_word reports whether the single quote at `runes[pos]` continues a word,
+// as in `don't`. It is false after a whole word that is a string literal prefix: r, c, b, j or js.
+fn is_apostrophe_in_word(runes []rune, pos int) bool {
+	if pos == 0 || !is_indent_word_rune(runes[pos - 1]) {
+		return false
+	}
+	last := runes[pos - 1]
+	if pos == 1 || !is_indent_word_rune(runes[pos - 2]) {
+		return last !in [`r`, `c`, `b`, `j`]
+	}
+	is_js := last == `s` && runes[pos - 2] == `j`
+		&& (pos == 2 || !is_indent_word_rune(runes[pos - 3]))
+	return !is_js
+}
+
 // indent formats a string by applying structured indentation based on block delimiters.
 // It processes the input string `s` and writes the formatted output to the `Builder` `b`.
 // The function preserves content inside string literals (both single and double quotes) and
@@ -520,6 +540,8 @@ enum IndentState {
 // 4. Keeps empty blocks (e.g., {}) on the same line.
 // 5. Inserts newlines after `block_start` and before `block_end` (except for empty blocks).
 // 6. Maintains existing line breaks from the input.
+// 7. Treats an apostrophe inside a word (e.g. `don't`) as text, not as the start of a string
+//    literal. A quote after a literal prefix (e.g. `r'{a}'`) still starts one.
 //
 // Example:
 // ```v
@@ -540,18 +562,17 @@ pub fn (mut b Builder) indent(s string, param IndentParam) {
 	mut string_char := `\0`
 	mut at_line_start := true
 	mut escaped := false
-	mut prev_rune := rune(0)
 	mut after_block_start := false
 	// Iterate by rune, not by byte, so that multi-byte UTF-8 characters are
 	// written back unchanged instead of being re-encoded byte by byte.
-	for c in s.runes() {
+	runes := s.runes()
+	for i, c in runes {
 		if after_block_start {
 			after_block_start = false
 			// Check for empty block (e.g., {})
 			// Empty blocks stay on the same line
 			if c == param.block_end {
 				b.write_rune(c)
-				prev_rune = c
 				continue
 			}
 			// Non-empty block: increase indentation and add newline
@@ -567,8 +588,7 @@ pub fn (mut b Builder) indent(s string, param IndentParam) {
 						// An apostrophe inside a word, as in `don't`, is not a string
 						// delimiter; treating it as one would leave the scanner in a
 						// string until the end of the input.
-						if c == `'` && prev_rune < 128
-							&& (u8(prev_rune).is_alnum() || prev_rune == `_`) {
+						if c == `'` && is_apostrophe_in_word(runes, i) {
 							if at_line_start {
 								b.write_repeated_rune(param.indent_char,
 									indent_level * param.indent_count)
@@ -663,7 +683,6 @@ pub fn (mut b Builder) indent(s string, param IndentParam) {
 				}
 			}
 		}
-		prev_rune = c
 	}
 	if after_block_start {
 		// The input ended right after an opening block delimiter.
