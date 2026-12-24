@@ -60,11 +60,15 @@ fn vschannel_looks_like_connect_failure_response(response_text string) bool {
 }
 
 // vschannel_is_certificate_rejection reports whether an SChannel status, as
-// vschannel reports it (a sign-extended 32-bit HRESULT), says that the server's
-// certificate was rejected. The codes are those of winerror.h for a certificate
-// that is untrusted, expired, revoked, misused, malformed or for another name.
-// Revocation servers that cannot be reached are left out: another attempt may
-// reach them.
+// vschannel reports it (a sign-extended 32-bit HRESULT), says that a certificate
+// was rejected. The codes are those of winerror.h for a certificate that is
+// untrusted, distrusted, expired, revoked, misused, malformed or for another
+// name. Most come from vschannel's own check of the server's certificate, but
+// SChannel gives some of them (SEC_E_UNTRUSTED_ROOT, SEC_E_CERT_UNKNOWN,
+// SEC_E_CERT_EXPIRED, CRYPT_E_REVOKED) also for a fatal alert the server sends,
+// such as one that rejects the client's certificate. Either way another attempt
+// meets the same certificate. Revocation servers that cannot be reached are left
+// out: another attempt may reach them.
 fn vschannel_is_certificate_rejection(err_code int) bool {
 	return u32(err_code) in [
 		u32(0x80090322), // SEC_E_WRONG_PRINCIPAL
@@ -90,6 +94,7 @@ fn vschannel_is_certificate_rejection(err_code int) bool {
 		0x800b010d, // CERT_E_UNTRUSTEDTESTROOT
 		0x800b010f, // CERT_E_CN_NO_MATCH
 		0x800b0110, // CERT_E_WRONG_USAGE
+		0x800b0111, // TRUST_E_EXPLICIT_DISTRUST
 		0x800b0112, // CERT_E_UNTRUSTEDCA
 		0x800b0113, // CERT_E_INVALID_POLICY
 		0x800b0114, // CERT_E_INVALID_NAME
@@ -98,8 +103,10 @@ fn vschannel_is_certificate_rejection(err_code int) bool {
 
 // vschannel_request_error turns a vschannel status into the error a request
 // returns. A certificate rejection gets net.err_tls_certificate_invalid_code,
-// as net.mbedtls gives it, so that a request is not retried for it; the message
-// keeps the SChannel status.
+// the code net.mbedtls gives when it rejects the server's certificate, so that a
+// request is not retried for it; the message keeps the SChannel status. Unlike
+// net.mbedtls, it also covers a fatal certificate alert from the server (see
+// vschannel_is_certificate_rejection).
 fn vschannel_request_error(err_code int) IError {
 	if vschannel_should_report_connect_failure(err_code) {
 		return vschannel_connect_error(err_code)

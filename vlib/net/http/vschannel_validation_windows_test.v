@@ -16,9 +16,11 @@ const vschannel_test_trusted_ca_path = @VEXEROOT + '/examples/ssl_server/cert/ca
 // `verify`, it trusts only this file. Without `verify` it would look up the
 // machine's trust store (SSL_CERT_FILE, then SSL_CERT_DIR, then the Windows
 // ROOT store), and a store it cannot read or parse fails SSLConn.init before it
-// dials, so the test would depend on the machine. The vschannel backend ignores
-// `verify` and validates against the Windows certificate store, which does not
-// hold the server's issuer either.
+// dials, so the test would depend on the machine. The vschannel backend
+// validates against the Windows certificate store, which does not hold the
+// server's issuer either, and reads `verify` only when its handshake fails with
+// SEC_E_INVALID_TOKEN and it redoes the request through net.ssl (net.mbedtls
+// by default).
 const vschannel_test_untrusted_ca_path = @VEXEROOT + '/vlib/net/testdata/localhost_test_cert.pem'
 const vschannel_test_url_host = 'localhost'
 // vschannel_test_server_timeout bounds how long a test waits for the server's
@@ -122,8 +124,11 @@ fn test_vschannel_accepts_untrusted_certificate_when_validation_is_disabled() {
 // test_vschannel_accepts_certificate_from_trusted_issuer_when_validation_is_enabled
 // is the control for the rejection test below: the same server, URL and
 // `validate: true`, with the issuer as the trust anchor, must succeed. It runs
-// only with -d no_vschannel, because the vschannel backend ignores `verify`
-// and the issuer is not in the Windows certificate store.
+// only with -d no_vschannel, because the vschannel backend does not take the
+// issuer from `verify` and the issuer is not in the Windows certificate store.
+// So no test here shows that vschannel accepts a good certificate: a vschannel
+// build that rejected every certificate while validating would still pass this
+// file.
 fn test_vschannel_accepts_certificate_from_trusted_issuer_when_validation_is_enabled() {
 	$if no_vschannel ? {
 		port, request_seen := start_vschannel_test_https_server()!
@@ -157,6 +162,10 @@ fn test_vschannel_rejects_certificate_from_untrusted_issuer_when_validation_is_e
 		// Both backends give a certificate rejection this code, and fetch does
 		// not retry it, so the error is the rejection itself and not the result
 		// of a later attempt against a server that has stopped accepting.
+		// On the vschannel backend this also shows that the rejection came from
+		// vschannel and not from its net.mbedtls fallback: the fallback would need a
+		// second connection, which the server does not accept, so it would fail to
+		// connect instead.
 		assert err.code() == net.err_tls_certificate_invalid_code, 'fetch failed for another reason: ${fetch_err}'
 		return
 	}

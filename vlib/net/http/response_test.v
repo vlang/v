@@ -460,9 +460,10 @@ fn test_vschannel_request_error_keeps_other_codes() {
 	assert err.code() == 42
 }
 
-// The codes come from winerror.h; each is one SChannel or CertVerify* result
-// that rejects the server's certificate, so a retry cannot succeed. vschannel
-// reports a 32-bit HRESULT, so it arrives here sign-extended.
+// The codes come from winerror.h; each is an SChannel or CertVerify* result that
+// rejects a certificate (the server's, or, for an alert the server sends, the
+// one it was shown), so a retry cannot succeed. vschannel reports a 32-bit
+// HRESULT, so it arrives here sign-extended.
 fn test_vschannel_request_error_marks_certificate_rejections() {
 	for status, name in {
 		u32(0x80090322): 'SEC_E_WRONG_PRINCIPAL'
@@ -488,6 +489,7 @@ fn test_vschannel_request_error_marks_certificate_rejections() {
 		0x800b010d:      'CERT_E_UNTRUSTEDTESTROOT'
 		0x800b010f:      'CERT_E_CN_NO_MATCH'
 		0x800b0110:      'CERT_E_WRONG_USAGE'
+		0x800b0111:      'TRUST_E_EXPLICIT_DISTRUST'
 		0x800b0112:      'CERT_E_UNTRUSTEDCA'
 		0x800b0113:      'CERT_E_INVALID_POLICY'
 		0x800b0114:      'CERT_E_INVALID_NAME'
@@ -499,8 +501,9 @@ fn test_vschannel_request_error_marks_certificate_rejections() {
 	}
 }
 
-// A revocation server that cannot be reached, and the token error that has its
-// own handshake fallback, may succeed on another attempt: they keep their code.
+// A revocation server that cannot be reached, the token error that has its own
+// handshake fallback, and TLS failures that say nothing about a certificate may
+// succeed on another attempt: they keep their code.
 fn test_vschannel_request_error_keeps_retryable_tls_codes() {
 	for status, name in {
 		u32(0x800b010e): 'CERT_E_REVOCATION_FAILURE'
@@ -508,6 +511,8 @@ fn test_vschannel_request_error_keeps_retryable_tls_codes() {
 		0x80092013:      'CRYPT_E_REVOCATION_OFFLINE'
 		0x80090353:      'SEC_E_REVOCATION_OFFLINE_C'
 		0x80090308:      'SEC_E_INVALID_TOKEN'
+		0x80090326:      'SEC_E_ILLEGAL_MESSAGE'
+		0x80090330:      'SEC_E_DECRYPT_FAILURE'
 	} {
 		err := vschannel_request_error(int(i32(status)))
 		assert err.code() == int(i32(status)), name

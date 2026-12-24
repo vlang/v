@@ -423,6 +423,10 @@ On Windows, HTTPS uses Schannel first. If its handshake returns `SEC_E_INVALID_T
 (mbedTLS by default). This happens before sending any HTTP request bytes and also applies
 to pooled connections. Other Schannel errors, including certificate failures, propagate.
 Errors after sending a request do not trigger this backend fallback.
+A rejected certificate, whether Schannel rejected the server's or a fatal alert from the
+server rejected one, returns `net.err_tls_certificate_invalid_code`, the code mbedTLS gives
+for a rejected server certificate, and the request is not retried. The message keeps the
+Schannel status.
 
 The retry preserves certificate validation, configured certificates, HTTP/2 negotiation,
 request headers, method, and body. `-d no_vschannel` continues to select `net.ssl` directly.
