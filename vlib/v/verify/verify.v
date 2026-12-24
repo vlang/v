@@ -158,12 +158,25 @@ mut:
 	structs         map[string]map[string]StructField
 	method_targets  map[int]string
 	enums           map[string]EnumInfo
+	// Enums with a member whose value is computed, as from a C constant.
+	computed_enums map[string]bool
+	// Declarations of functions that can run before the constants of their module
+	// are initialized.
+	early_functions map[int]bool
+	// The modules other than `builtin` that declare a function or method of a name.
+	method_modules map[string][]string
+	// Tells the type parameters of an expanded call from those of its caller.
+	comptime_scope string
+	// The declaration of the function that is being checked.
+	current_node flat.NodeId = flat.empty_node
 	// Type aliases by qualified name, to the target type as written.
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
 	// Every struct declaration that is not declared twice, by qualified name.
 	struct_nodes map[string]flat.NodeId
+	// The same for unions, whose fields are never read.
+	union_nodes map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
 	// Locals whose memory an abstract call received, by address or buffer.
@@ -357,6 +370,7 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		g.order_function(name, mut colors)!
 	}
 	g.collect_generic_types()
+	g.collect_early_functions()
 	for name in g.order {
 		g.function(g.functions[name])!
 	}
@@ -560,14 +574,23 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			g.assignment(node, mut state)!
 		}
 		.assert_stmt {
-			if node.children_count != 1 {
-				return g.failure(node, 'assertion messages are unsupported in verification')
+			if node.children_count !in [1, 2] {
+				return g.failure(node, 'unsupported assertion')
 			}
 			condition := g.assertion_condition(g.a.child(node, 0), mut state)!
 			if condition.typ != .boolean {
 				return g.failure(node, 'assertion condition must have type bool')
 			}
 			g.assertion(node, condition.term, state.path)
+			if node.children_count == 2 {
+				// The message is only evaluated when the assertion fails, which
+				// ends the program.
+				mut failed := State{
+					bindings: state.bindings.clone()
+					path:     g.path_and(state.path, negate(condition.term))
+				}
+				g.forget_value(g.a.child(node, 1), mut failed)!
+			}
 			// Execution only continues when a preceding assertion succeeded. Its
 			// obligation was emitted before adding this assumption.
 			state.path = g.path_and(state.path, condition.term)
@@ -799,9 +822,20 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	active := node.op != .assign && g.can_change(g.a.child(node, 1))
 	mark := g.order_mark(active, state)
-	value := g.assignment_value(node, mut state) or {
-		g.expected_enum = saved_enum
-		return err
+	wide := if node.kind == .assign && node.op !in [.left_shift_assign, .right_shift_assign,
+		.right_shift_unsigned_assign] {
+		// `mask &= 0xffffffff`
+		g.wide_literal(g.a.child(node, 1), state.bindings[lhs.value].value.typ) or { Value{} }
+	} else {
+		Value{}
+	}
+	value := if wide.term != '' {
+		wide
+	} else {
+		g.assignment_value(node, mut state) or {
+			g.expected_enum = saved_enum
+			return err
+		}
 	}
 	g.expected_enum = saved_enum
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }

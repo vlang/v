@@ -1086,6 +1086,23 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 	return tc.ownership_decl_parameter_does_not_escape(decl, index, typ, depth)
 }
 
+// ownership_param_struct_comparison_reads reports operand i of a comparison of structs
+// when the operator method that the comparison calls only reads the operand. Its
+// result is a bool. `a != b` calls `a == b`, `a > b` calls `b < a`, `a <= b` calls
+// `b < a` and `a >= b` calls `a < b`.
+fn (tc &TypeChecker) ownership_param_struct_comparison_reads(node flat.Node, i int, typ Type, depth int) bool {
+	// The left operand selects the method, and an alias can declare its own operator, so
+	// only two operands of the same plain struct are resolved here.
+	left := tc.resolve_type(tc.a.child(&node, 0))
+	if left !is Struct || typ !is Struct || typ.source_type_id() != left.source_type_id() {
+		return false
+	}
+	op := if node.op in [.eq, .ne] { '==' } else { '<' }
+	index := if node.op in [.gt, .le] { 1 - i } else { i }
+	return tc.ownership_parameter_borrow('${typ.name()}.${op}', index, typ, flat.empty_node,
+		depth + 1)
+}
+
 // ownership_interface_parameter_borrow reports whether the method `name` of an
 // interface (such as `Store.put`) borrows its parameter `index`. The dispatch has
 // no body, so it borrows the parameter when the method of each implementation does.
@@ -1768,7 +1785,8 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		return true
 	}
 	// A builtin comparison of strings only reads them, and its result is a bool. So
-	// does a comparison of an option with `none`, which only reads its state.
+	// does a comparison of an option with `none`, which only reads its state, and a
+	// comparison of structs whose operator method only reads them.
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
 		&& node.children_count == 2 {
 		for i in 0 .. node.children_count {
@@ -1776,6 +1794,7 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			other := tc.a.child_node(node, 1 - i)
 			if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
 				if typ is String { continue }
+				if tc.ownership_param_struct_comparison_reads(node, i, typ, depth) { continue }
 				if node.op in [.eq, .ne] && other.kind == .none_expr && unalias_type(typ) is OptionType {
 					continue
 				}

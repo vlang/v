@@ -903,3 +903,189 @@ fn test_autofree_generic_param_return() {
 	assert out.output.trim_space().split_into_lines() == expected, out.output
 	run_sanitized(root, source, expected)
 }
+
+// A cast, `unsafe`, an alias typed or variadic parameter and an array `init:` can give the string
+// of a local another name. Such a local, and every result that is made from a `?string` call,
+// does not free its string.
+const autofree_option_string_shared_source = "module main
+
+type Str = string
+
+struct Name {
+	name string
+}
+
+fn key(i int) ?string {
+	if i < 0 {
+		return none
+	}
+	return 'x\${i}'
+}
+
+fn made(i int) string {
+	return key(i) or { '' }
+}
+
+fn made_local(i int) string {
+	s := key(i) or { '' }
+	return s
+}
+
+fn made_result(i int) !string {
+	return key(i) or { return error('no key') }
+}
+
+fn (s Str) same() Str {
+	return s
+}
+
+fn same_alias(s Str) Str {
+	return s
+}
+
+fn alias_to_string(s Str) string {
+	return s
+}
+
+fn cast(s string) string {
+	return string(s)
+}
+
+fn in_unsafe(s string) string {
+	return unsafe { s }
+}
+
+fn args(a ...string) []string {
+	return a
+}
+
+fn nested_args(a ...string) []string {
+	return args(...a)
+}
+
+fn alias_method(i int) string {
+	s := key(i) or { '' }
+	x := Str(s)
+	y := x.same()
+	println(y)
+	return string(y)
+}
+
+fn alias_argument(i int) string {
+	s := key(i) or { '' }
+	x := string(same_alias(s))
+	y := alias_to_string(s)
+	println(x + y)
+	return y
+}
+
+fn cast_argument(i int) string {
+	s := key(i) or { '' }
+	x := cast(s)
+	println(x)
+	return x
+}
+
+fn unsafe_argument(i int) string {
+	s := key(i) or { '' }
+	x := in_unsafe(s)
+	println(x)
+	return x
+}
+
+fn unsafe_local(i int) string {
+	s := key(i) or { '' }
+	x := unsafe { s }
+	println(x)
+	return x
+}
+
+fn copied_local(i int) string {
+	s := key(i) or { '' }
+	t := s
+	x := cast(t)
+	println(x)
+	return x
+}
+
+fn reassigned_local(i int) string {
+	mut s := ''
+	s = made_result(i) or { 'none' }
+	x := cast(s)
+	println(x)
+	return x
+}
+
+fn from_function(i int) string {
+	s := made(i)
+	t := made_local(i)
+	x := cast(s) + cast(t)
+	y := cast(t)
+	println(x)
+	return y
+}
+
+fn variadic(i int, other string) string {
+	s := key(i) or { '' }
+	x := args(s, other)
+	y := nested_args(s, other)
+	println(x)
+	println(y)
+	return x[0] + y[0]
+}
+
+fn array_init(i int) string {
+	s := key(i) or { '' }
+	x := []string{len: 2, init: s}
+	y := [2]string{init: s}
+	z := []Name{len: 2, init: Name{
+		name: s
+	}}
+	println(x)
+	println(y)
+	return x[1] + y[1] + z[0].name + z[1].name
+}
+
+fn main() {
+	other := 'ab'.repeat(2)
+	for i in 0 .. 2 {
+		println(alias_method(i))
+		println(alias_argument(i))
+		println(cast_argument(i))
+		println(unsafe_argument(i))
+		println(unsafe_local(i))
+		println(copied_local(i))
+		println(reassigned_local(i))
+		println(from_function(i))
+		println(variadic(i, other))
+		println(array_init(i))
+	}
+}
+"
+
+fn autofree_option_string_shared_output() []string {
+	mut lines := []string{}
+	for i in 0 .. 2 {
+		s := 'x${i}'
+		lines << [s, s, s + s, s]
+		lines << [s, s, s, s, s, s, s, s, s, s]
+		lines << [s + s, s]
+		lines << ["['${s}', 'abab']", "['${s}', 'abab']", s + s]
+		lines << ["['${s}', '${s}']", "['${s}', '${s}']", s.repeat(4)]
+	}
+	return lines
+}
+
+fn test_autofree_option_string_shared() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_option_string_shared_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_option_string_shared_source) or { panic(err) }
+	expected := autofree_option_string_shared_output()
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', 'run', source])
+	assert out.exit_code == 0, out.output
+	assert out.output.trim_space().split_into_lines() == expected, out.output
+	run_sanitized(root, source, expected)
+}

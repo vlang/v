@@ -66,8 +66,14 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
 			// Union fields reinterpret each other's bytes and are never read.
-			if node.kind == .struct_decl && !node.typ_text().split(',').contains('union') {
-				if name in seen {
+			if node.kind == .struct_decl {
+				if node.typ_text().split(',').contains('union') {
+					if name in seen {
+						g.union_nodes.delete(name)
+					} else {
+						g.union_nodes[name] = id
+					}
+				} else if name in seen {
 					g.struct_nodes.delete(name)
 				} else {
 					g.struct_nodes[name] = id

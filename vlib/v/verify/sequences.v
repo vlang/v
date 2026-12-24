@@ -229,6 +229,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
 		return Value{ ...found, present: '' }
 	}
+	if value.typ == .opaque { return g.opaque_index(node, value, mut state) }
 	if value.typ !in [.array, .text] {
 		return g.failure(node, 'indexing requires an array or string')
 	}
@@ -419,19 +420,35 @@ fn (mut g Generator) imported_constant(node &flat.Node, state State) ?Value {
 }
 
 fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]flat.NodeId) !Value {
-	id := scope[name] or { return g.builtin_bound(node, name) }
+	id := scope[name] or {
+		file, _ := g.node_source(node)
+		if value := g.function_name_value(qualified_function(g.modules[file], name)) {
+			return value
+		}
+		return g.function_name_value(name) or { return g.builtin_bound(node, name) }
+	}
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		if value := g.global_read(node, name) { return value }
 		return g.failure(node, 'constant/global declaration requires unsupported resolution')
 	}
 	key := int(id).str()
-	if value := g.constant_values[key] { return g.current_constant(name, value) }
+	if value := g.constant_values[key] {
+		g.check_initialized(node, name, id, scope)!
+		return g.current_constant(name, value)
+	}
 	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
 	if g.validating_defer && g.constant_stack.len == 0 {
 		g.validation_constants << DeferredConstant{
 			node: *node
 			name: name
 		}
+	}
+	if value := g.called_constant(id, name) {
+		if value.typ == .opaque && g.in_contract {
+			return g.failure(node, '`${name}` has a type outside the verification model')
+		}
+		g.constant_values[key] = value
+		return value
 	}
 	initializer := g.a.node(id)
 	initializer_file := g.node_files[int(initializer.pos.id)] or { g.file }
@@ -449,6 +466,7 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 		return g.failure(initializer, 'promoted narrow constant initializers require an explicit cast')
 	}
 	g.constant_values[key] = value
+	g.check_initialized(node, name, id, scope)!
 	return g.current_constant(name, value)
 }
 
