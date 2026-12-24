@@ -28,6 +28,18 @@ fn test_atof_quick_exponent_at_table_limit() {
 	neg_zero := atof_quick('-1e-324')
 	assert neg_zero == 0.0
 	assert math.signbit(neg_zero)
+	// Exponents that do not fit in an int must not wrap back into the tables.
+	assert atof_quick('1e9999999999999999999') == math.inf(1)
+	assert atof_quick('-1e9999999999999999999') == math.inf(-1)
+	assert atof_quick('1e18446744073709551626') == math.inf(1)
+	assert atof_quick('1e-9999999999999999999') == 0.0
+	assert atof_quick('1e-18446744073709551626') == 0.0
+	// A zero mantissa stays zero, whatever the exponent is.
+	assert atof_quick('0e309') == 0.0
+	assert atof_quick('0e9999999999999999999') == 0.0
+	neg_zero_mantissa := atof_quick('-0e309')
+	assert neg_zero_mantissa == 0.0
+	assert math.signbit(neg_zero_mantissa)
 }
 
 // A 65th binary digit overflows an u64, and parse_uint reports it.

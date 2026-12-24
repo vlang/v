@@ -61,6 +61,7 @@ fn test_chan_buffered() {
 // An element larger than max_u16 bytes: the channel must keep its full size,
 // not truncate it to 16 bits.
 struct BigElem {
+mut:
 	payload [70000]u8
 	marker  u32
 }
