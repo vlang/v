@@ -34,6 +34,7 @@ fn (mut g Generator) collect_enum(node &flat.Node, name string) {
 				(g.integer_literal(g.a.child_node(literal, 0), true) or { return }).literal_integer
 			} else {
 				// Computed member values are not modeled; the enum stays opaque.
+				g.computed_enums[name] = true
 				return
 			}
 		}
@@ -64,6 +65,12 @@ fn (g &Generator) enum_info(node &flat.Node, name string) ?EnumInfo {
 // enum_member returns the value of `.member` for the enum `enum_name`.
 fn (g &Generator) enum_member(node &flat.Node, enum_name string) !Value {
 	info := g.enums[enum_name] or {
+		if enum_name == '' && !g.in_contract && g.constant_stack.len == 0 {
+			// The context has a type that is not modeled; a member is a constant.
+			return Value{
+				typ: .opaque
+			}
+		}
 		return g.failure(node, '`.${node.value}` needs an enum type from its context')
 	}
 	value := info.members[node.value] or {
@@ -88,7 +95,15 @@ fn (g &Generator) qualified_enum_member(node &flat.Node, state State) ?Value {
 		return none
 	}
 	key := g.enum_key(owner, owner.value)
-	if key == '' { return none }
+	if key == '' {
+		// `Family.ip` with `ip = C.AF_INET`: a constant that only C knows.
+		computed := g.type_key_at(owner, owner.value)
+		if !g.computed_enums[computed] || g.in_contract || g.constant_stack.len > 0 { return none }
+		return Value{
+			typ:       .opaque
+			type_name: computed
+		}
+	}
 	return g.enum_member(node, key) or { return none }
 }
 
@@ -140,6 +155,50 @@ fn (g &Generator) alias_key(node &flat.Node, name string) string {
 
 const overloadable_operators = ['+', '-', '*', '/', '%', '==', '!=', '<', '>', '<=', '>=', '^',
 	'|', '&', '<<', '>>']
+
+// hidden_method names a method of an enum or a type alias that takes the place of
+// the builtin `method` if `value` has that type. Operations and merges forget
+// the declared type of a scalar or a string, so that method can be the one that
+// runs.
+fn (g &Generator) hidden_method(value Value, method string) string {
+	if value.typ == .array && value.alias_name == '' && value.element_type != .opaque {
+		return g.hidden_method(Value{ typ: value.element_type }, method)
+	}
+	if value.alias_name != ''
+		|| !(value.typ.is_scalar() || value.typ.is_float() || value.typ == .text) {
+		return ''
+	}
+	if value.enum_name != '' {
+		own := '${value.enum_name}.${method}'
+		return if own in g.signatures { own } else { '' }
+	}
+	for key, info in g.enums {
+		if info.base == value.typ && '${key}.${method}' in g.signatures {
+			return '${key}.${method}'
+		}
+	}
+	for key, _ in g.aliases {
+		if '${key}.${method}' !in g.signatures { continue }
+		mut target := key
+		for _ in 0 .. 8 {
+			declared := g.alias_nodes[target] or { break }
+			node := g.a.node(declared)
+			next := g.alias_key(node, g.aliases[target])
+			if next != '' {
+				target = next
+				continue
+			}
+			if value.typ == .text {
+				if g.aliases[target] == 'string' { return '${key}.${method}' }
+				break
+			}
+			typ := g.scalar(node, g.aliases[target]) or { break }
+			if typ == value.typ { return '${key}.${method}' }
+			break
+		}
+	}
+	return ''
+}
 
 // alias_defines_method reports whether any type alias declares `method`, which
 // then takes the place of the builtin method of the same name.

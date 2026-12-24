@@ -269,20 +269,38 @@ fn (m Module) install(mut scope LockScope) InstallResult {
 		exit(1)
 	}
 	if m.is_installed {
+		mut is_locked_candidate := false
 		if !m.is_resolution_update {
 			if entry := scope.locked_entry(m.requested, m.url) {
-				if head_revision(m.tmp_path) == entry.revision && head_revision(m.install_path) != entry.revision {
-					println('Restoring `${m.name}` to the locked revision `${entry.revision}` ...')
-					(m.vcs or { settings.vcs }).checkout(m.install_path, entry.revision) or {
-						vpm_error('failed to restore `${m.name}`: ${err.msg()}')
+				is_locked_candidate = head_revision(m.tmp_path) == entry.revision
+				// `--force` replaces the checkout below, whatever it holds.
+				if is_locked_candidate && !settings.is_force {
+					// The installed checkout drifted from the locked revision: put the
+					// project back on the lock. The local-changes guard above already
+					// refused checkouts holding work that would be lost.
+					is_drifted := head_revision(m.install_path) != entry.revision
+					if is_drifted {
+						println('Restoring `${m.name}` to the locked revision `${entry.revision}` ...')
+						(m.vcs or { settings.vcs }).checkout(m.install_path, entry.revision) or {
+							vpm_error('failed to restore `${m.name}`: ${err.msg()}')
+							return .failed
+						}
+					}
+					// Check before anything records the installed content as locked.
+					content_mismatch := locked_content_mismatch(m.install_path, entry)
+					if content_mismatch != '' {
+						// The advice is not in `details`, since those are only shown with `-v`.
+						vpm_error('refusing to use `${m.name}`: ${content_mismatch}. ${m.reinstall_advice()}')
 						return .failed
 					}
-					scope.record(m)
-					m.install_prepared_binaries() or {
-						vpm_error(err.msg())
-						return .failed
+					if is_drifted {
+						scope.record(m)
+						m.install_prepared_binaries() or {
+							vpm_error(err.msg())
+							return .failed
+						}
+						return .skipped
 					}
-					return .skipped
 				}
 			}
 		}
@@ -300,35 +318,12 @@ fn (m Module) install(mut scope LockScope) InstallResult {
 		// Case: installed, but not an explicit version. Update instead of continuing the installation,
 		// unless the lockfile of the project in scope records the module: installs honor
 		// the locked revision, and moving it forward is what `v update` is for.
-		if m.version == '' && m.installed_version == '' && !m.is_resolved {
-			// The lock only applies while the project still asks for the
-			// dependency string and source it was recorded under; a changed one
-			// falls through to the update below and is then locked anew.
-			if entry := scope.locked_entry(m.requested, m.url) {
-				installed_revision := head_revision(m.install_path)
-				if installed_revision == entry.revision {
-					verbose_println('`${m.name}` is already installed at the locked revision `${entry.revision}`.')
-					m.install_prepared_binaries() or {
-						vpm_error(err.msg())
-						return .failed
-					}
-					return .skipped
-				}
-				// The installed checkout drifted from the locked revision: put the
-				// project back on the lock, fetching the revision when the checkout
-				// is older than it. The local-changes guard above already refused
-				// checkouts holding work that would be lost.
-				println('Restoring `${m.name}` to the locked revision `${entry.revision}` ...')
-				(m.vcs or { settings.vcs }).checkout(m.install_path, entry.revision) or {
-					vpm_error('failed to restore `${m.name}` to the locked revision `${entry.revision}` in `${m.install_path_fmted}`: ${err.msg()}')
-					return .failed
-				}
-				m.install_prepared_binaries() or {
-					vpm_error(err.msg())
-					return .failed
-				}
-				return .skipped
-			}
+		// Without `--force` a locked module was handled above; with it, the
+		// checkout is replaced by the locked revision below.
+		// The lock only applies while the project still asks for the dependency
+		// string and source it was recorded under; a changed one is updated here
+		// and then locked anew.
+		if m.version == '' && m.installed_version == '' && !m.is_resolved && !is_locked_candidate {
 			if m.is_external && m.url.starts_with('http://') {
 				vpm_update([
 					m.install_path.all_after(settings.vmodules_path).trim_left(os.path_separator).replace(os.path_separator, '.'),
@@ -395,6 +390,18 @@ fn (m Module) install(mut scope LockScope) InstallResult {
 	}
 	scope.record(m)
 	return .installed
+}
+
+// reinstall_advice tells how to replace the installed checkout of a locked module.
+// The name of a module is not enough: one that is requested by URL or path is not
+// known to the registry, and only a run in the project honors its lockfile.
+fn (m Module) reinstall_advice() string {
+	command := if settings.is_local {
+		'v install --local -f ${os.quoted_path(m.requested)}'
+	} else {
+		'v install -f'
+	}
+	return 'Reinstall it by running `${command}` in the project directory.'
 }
 
 fn install_path_is_in_vmodules(install_path string, vmodules_path string) bool {

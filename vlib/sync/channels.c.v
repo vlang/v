@@ -209,7 +209,7 @@ pub fn (mut ch Channel) close(errs ...IError) {
 
 @[inline]
 fn (ch &Channel) closed_error() IError {
-	if ch.close_err !is None__ {
+	if ch.close_err !is none {
 		return ch.close_err
 	}
 	return error('channel closed')
@@ -225,6 +225,15 @@ pub fn (mut ch Channel) len() int {
 		return n
 	}
 	return int(C.atomic_load_u32(&ch.read_avail))
+}
+
+// channel_str formats a channel for native backends, including nil channels.
+fn channel_str(ch &Channel, elem string) string {
+	if isnil(ch) {
+		return 'chan ${elem}(nil)'
+	}
+	closed := C.atomic_load_u16(&ch.closed) != 0
+	return 'chan ${elem}{\n    cap: ${ch.cap}, closed: ${closed}\n}'
 }
 
 @[inline]

@@ -25,7 +25,7 @@ fn test_native_prod_optimizations_match_expected_output() {
 		build := native_fixture.run('arm64', @VEXE, native_test_compiler, ['env', 'VFLAGS=', @VEXE,
 			'-prod', '-b', 'arm64', '-gc', 'none', '-prealloc', '-nocache', '-o', output, path])
 		assert build.exit_code == 0, build.output
-		run := os.execute(output)
+		run := os.exec([output])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space().split_into_lines() == ['15', '15204265544333524439',
 			'12728163220216855018', '2420', '1 2 99 1099 77 2 141', 'int', 'int', 'none', '6 3 100',

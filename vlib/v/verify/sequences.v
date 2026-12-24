@@ -9,6 +9,9 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	// The AST spells a `mut x T` parameter's type as `&T`.
 	written := if node.is_mut && node.typ_text().starts_with('&') {
 		node.typ_text()[1..]
+	} else if node.typ_text().starts_with('...') {
+		// A variadic parameter `...T` is an array `[]T`.
+		'[]' + node.typ_text()[3..]
 	} else {
 		node.typ_text()
 	}
@@ -87,11 +90,13 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 	if parameter.typ == .opaque {
 		node := g.a.node(parameter.node)
 		file, _ := g.node_source(node)
+		fn_type, fn_module := g.function_type(g.modules[file], node.typ_text()) or { '', '' }
 		return Value{
 			typ:       .opaque
 			type_name: g.type_name_in(g.modules[file], node.typ_text())
 			pointer:   is_pointer_type(node.typ_text())
-			fn_type:   if node.typ_text().starts_with('fn') { node.typ_text() } else { '' }
+			fn_type:   fn_type
+			fn_module: fn_module
 			pointee:   scalar_pointee(node.typ_text())
 		}
 	}
@@ -105,10 +110,11 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
 		return Value{
-			term:      symbol
-			typ:       parameter.typ
-			enum_name: parameter.enum_name
-			type_name: parameter.type_name
+			term:       symbol
+			typ:        parameter.typ
+			enum_name:  parameter.enum_name
+			type_name:  parameter.type_name
+			alias_name: parameter.type_name
 		}
 	}
 	g.uses_arrays = true
@@ -148,7 +154,7 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 		return g.raw_pointer(node, value, state)
 	}
 	// An element of an unmodeled array, as in `t.nodes[i].left`.
-	if value.typ == .opaque && value.type_name != '' {
+	if value.typ == .opaque {
 		return g.opaque_selector(node, value, mut state)
 	}
 	if value.typ == .reference {
@@ -223,15 +229,29 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
 		return Value{ ...found, present: '' }
 	}
+	if value.typ == .opaque { return g.opaque_index(node, value, mut state) }
 	if value.typ !in [.array, .text] {
 		return g.failure(node, 'indexing requires an array or string')
 	}
 	index_bits := g.checked_index(node, value, mut state)!
-	return g.read_element(node, value, index_bits)
+	// The element is read after the index was evaluated.
+	current := if g.can_change(g.a.child(node, 1)) {
+		g.reread_sequence(g.a.child(node, 0), value, state) or { value }
+	} else {
+		value
+	}
+	return g.read_element(node, current, index_bits)
 }
 
 fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
-	index := g.expression(g.a.child(node, 1), mut state)!
+	index_id := g.a.child(node, 1)
+	active := g.can_change(index_id)
+	mark := g.order_mark(active, state)
+	index := g.expression(index_id, mut state)!
+	// `a[f(mut a)]` takes the length before or after the call.
+	if active && g.reread_sequence(g.a.child(node, 0), value, state) == none {
+		g.check_order(g.a.child(node, 0), g.effects_since(mark, state), state)!
+	}
 	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
 	index_type := g.actual_type(index)
 	index64 := g.resize(index.term, index_type, .unsigned64)
@@ -269,7 +289,19 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 
 fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State) !Value {
 	if node.children_count == 0 {
-		return g.failure(node, 'empty inferred array literals require a supported element type')
+		if fixed || g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'empty inferred array literals require a supported element type')
+		}
+		// The destination decides the element type, see `adopt_shape`.
+		g.uses_arrays = true
+		return Value{
+			typ:          .array
+			element_type: .opaque
+			is_literal:   true
+			term:         g.fresh_array(.opaque)
+			length:       '(_ bv0 ${g.word_bits})'
+			fixed_length: -1
+		}
 	}
 	children := g.a.children_of(node)
 	if _ := g.opaque_operand(children[0], state) {
@@ -288,6 +320,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		}
 		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
 			// The first element was evaluated; the others are forgotten too.
+			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
 			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
 				state)
@@ -387,19 +420,35 @@ fn (mut g Generator) imported_constant(node &flat.Node, state State) ?Value {
 }
 
 fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]flat.NodeId) !Value {
-	id := scope[name] or { return g.builtin_bound(node, name) }
+	id := scope[name] or {
+		file, _ := g.node_source(node)
+		if value := g.function_name_value(qualified_function(g.modules[file], name)) {
+			return value
+		}
+		return g.function_name_value(name) or { return g.builtin_bound(node, name) }
+	}
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		if value := g.global_read(node, name) { return value }
 		return g.failure(node, 'constant/global declaration requires unsupported resolution')
 	}
 	key := int(id).str()
-	if value := g.constant_values[key] { return value }
+	if value := g.constant_values[key] {
+		g.check_initialized(node, name, id, scope)!
+		return g.current_constant(name, value)
+	}
 	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
 	if g.validating_defer && g.constant_stack.len == 0 {
 		g.validation_constants << DeferredConstant{
 			node: *node
 			name: name
 		}
+	}
+	if value := g.called_constant(id, name) {
+		if value.typ == .opaque && g.in_contract {
+			return g.failure(node, '`${name}` has a type outside the verification model')
+		}
+		g.constant_values[key] = value
+		return value
 	}
 	initializer := g.a.node(id)
 	initializer_file := g.node_files[int(initializer.pos.id)] or { g.file }
@@ -417,7 +466,8 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 		return g.failure(initializer, 'promoted narrow constant initializers require an explicit cast')
 	}
 	g.constant_values[key] = value
-	return value
+	g.check_initialized(node, name, id, scope)!
+	return g.current_constant(name, value)
 }
 
 fn (g &Generator) builtin_bound(node &flat.Node, name string) !Value {
@@ -466,23 +516,77 @@ fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'unsupported slice expression')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
-	if value.typ != .text {
-		return g.failure(node, 'array slices share their buffer and are not supported')
+	if value.typ == .array { return g.array_view(node, value, mut state) }
+	if value.typ != .text { return g.failure(node, 'slicing requires an array or a string') }
+	start, length := g.slice_range(node, value, mut state)!
+	if value.text_parts + 1 > max_text_parts {
+		// A long chain of slices keeps the length and forgets the bytes.
+		return g.text_of_length(length)
 	}
+	body := value.element_at('(bvadd i ${start})')
+	return g.text_value(node, body, length, -1, value.text_parts + 1)
+}
+
+// array_view models `a[low..high]`, which shares the buffer of `a`: its length
+// is exact and its elements are unknown. Writes to a local array refresh every
+// view, and unseen code that receives the view can write the array.
+fn (mut g Generator) array_view(node &flat.Node, value Value, mut state State) !Value {
+	if g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'array slices share their buffer and are not supported here')
+	}
+	_, length := g.slice_range(node, value, mut state)!
+	if root := g.address_root(g.a.child(node, 0)) {
+		if binding := state.bindings[root] {
+			if binding.is_mut { g.share_local(node, root)! }
+			g.escaped[root] = true
+		}
+	}
+	g.shares_locals = true
+	term := g.fresh_array(value.element_type)
+	g.escaped_terms[term] = true
+	return Value{
+		...value
+		term:         term
+		length:       length
+		fixed_length: -1
+	}
+}
+
+// slice_range checks the bounds of `value[low..high]` and returns the start and
+// the length of the slice as `int` terms.
+fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) !(string, string) {
 	length64 := g.resize(value.length, .integer, .unsigned64)
+	active := g.can_change(g.a.child(node, 1))
+		|| (node.children_count == 3 && g.can_change(g.a.child(node, 2)))
+	mark := g.order_mark(active, state)
+	before := state.path
 	low := g.slice_bound(node, g.a.child(node, 1), '(_ bv0 64)', mut state)!
+	lowered := state.path
+	if active { state.path = before }
 	high := if node.children_count == 3 {
 		g.slice_bound(node, g.a.child(node, 2), length64, mut state)!
 	} else {
 		length64
+	}
+	if active {
+		state.path = g.path_and(lowered, state.path)
+		effects := g.effects_since(mark, state)
+		bounds := g.a.children_of(node)[1..]
+		for operand in bounds {
+			if !g.can_change(operand) || bounds.all(g.can_change(it)) {
+				g.check_order(operand, effects, state)!
+			}
+		}
+		if g.reread_sequence(g.a.child(node, 0), value, state) == none {
+			g.check_order(g.a.child(node, 0), effects, state)!
+		}
 	}
 	bounds := '(and (bvule ${low} ${high}) (bvule ${high} ${length64}))'
 	g.safety(node, 'slice bounds are in range', bounds, mut state)
 	state.path = g.path_and(state.path, bounds)
 	start := g.resize(low, .unsigned64, .integer)
 	length := g.resize('(bvsub ${high} ${low})', .unsigned64, .integer)
-	body := value.element_at('(bvadd i ${start})')
-	return g.text_value(node, body, length, -1, value.text_parts + 1)
+	return start, length
 }
 
 // slice_bound returns one bound of a slice as a 64-bit term that the caller

@@ -31,7 +31,7 @@ fn create_masking_key() ![]u8 {
 }
 
 // new_uuid_v4 returns a random version 4 UUID string, like `rand.uuid_v4()`,
-// but it is safe to call from several threads at once (it does not use the global `rand` generator).
+// but it returns an error instead of panicking when the OS random source fails.
 fn new_uuid_v4() !string {
 	mut b := rand.bytes(16)!
 	b[6] = (b[6] & 0x0f) | 0x40

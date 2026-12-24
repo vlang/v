@@ -318,6 +318,10 @@ fn (g &Parser) infer_boolean_binary_expression_type(tokens []FastcExpressionToke
 	operator := tokens[operator_index].tok
 	mut left_type := fastc_normalize_inferred_type(g.infer_expression_type_range(tokens, start, operator_index)!)
 	if operator in [.key_is, .not_is] {
+		if operator_index + 2 == end && tokens[operator_index + 1].tok == .key_none
+			&& left_type == fastc_type_ierror {
+			return flat.source_type_bool
+		}
 		right_type := (g.type_from_expression_tokens(tokens[operator_index + 1..end]) or {
 			return g.unsupported('type test `${operator.str()}` with an undeclared target type')
 		})

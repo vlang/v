@@ -1209,7 +1209,7 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			expected_ct := g.tc.c_type(typ)
 			// An option local that was given a plain value (`s = 'x'`) can be recorded
 			// with the value's type; its payload is dropped through the option.
-			if !optional_wrapper && local_ct.starts_with('__v_option_')
+			if !optional_wrapper && local_ct.starts_with('__Vo_')
 				&& types.unalias_type(typ) !is types.OptionType {
 				optional_wrapper = true
 			}
@@ -4524,6 +4524,15 @@ fn (mut g FlatGen) gen_assert_value_string(id flat.NodeId) {
 			return
 		}
 	}
+	if typ is types.Interface && !g.is_ierror_type_name(typ.source_type_id()) {
+		// Every type implements an empty interface. Printing only those the program boxed
+		// keeps an assertion from carrying the printers of all its types.
+		value := g.interface_dynamic_str_expr(typ, expr, true, mut stack) or {
+			g.interface_str_lit('<value>')
+		}
+		g.write(value)
+		return
+	}
 	value := g.interface_implicit_str_expr(typ, expr, false, mut stack) or {
 		g.interface_str_lit('<value>')
 	}
@@ -7686,7 +7695,7 @@ fn (g &FlatGen) option_c_name_for_base(base &types.Type) string {
 	if inner_ct == 'int' {
 		return '__v_option'
 	}
-	return '__v_option_' + inner_ct.replace('*', 'ptr').replace(' ', '_')
+	return naming.optional_payload_name(inner_ct, false)
 }
 
 fn (g &FlatGen) expr_is_nil_pointer_payload(id flat.NodeId, base &types.Type) bool {
@@ -7808,7 +7817,7 @@ fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.N
 		return false
 	}
 	if g.call_is_optional_failure_constructor(node) && g.cur_fn_ret_is_optional {
-		// gen_expr wraps a bare `error(...)` in the function's `__v_option_T`, so a temp
+		// gen_expr wraps a bare `error(...)` in the function's `__Vo_T`, so a temp
 		// declared as the call's own type would be initialised from the wrapper.
 		return false
 	}
@@ -10579,6 +10588,20 @@ fn (mut g FlatGen) gen_fixed_array_address_to_byte_pointer_assign(lhs_id flat.No
 	return true
 }
 
+// fixed_array_literal returns the fixed array literal `id`, without its parentheses, and
+// its type.
+fn (mut g FlatGen) fixed_array_literal(id flat.NodeId) ?(flat.NodeId, types.ArrayFixed) {
+	mut value_id := id
+	mut node := g.a.node(value_id)
+	for node.kind == .paren && node.children_count == 1 {
+		value_id = g.a.child(node, 0)
+		node = g.a.node(value_id)
+	}
+	if node.kind != .array_literal { return none }
+	fixed := array_fixed_type(g.usable_expr_type(value_id)) or { return none }
+	return value_id, fixed
+}
+
 // gen_assign emits assign output for c.
 @[direct_array_access]
 fn (mut g FlatGen) gen_assign(node flat.Node) {
@@ -10607,7 +10630,12 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 		if lhs.kind == .ident && lhs.value == '_' {
 			if !g.gen_race_blank_read(rhs_id) && !g.gen_autofree_discarded_owned_call(rhs_id, rhs_for_alias) {
 				g.write('(void)(')
-				g.gen_expr(rhs_id)
+				if value_id, fixed := g.fixed_array_literal(rhs_id) {
+					// A bare `{1, 2}` initializer is not a C expression.
+					g.gen_fixed_array_data_arg(value_id, fixed)
+				} else {
+					g.gen_expr(rhs_id)
+				}
 				g.writeln(');')
 			}
 		} else if node.op == .left_shift_assign && lhs.kind == .ident
@@ -11145,7 +11173,7 @@ fn (mut g FlatGen) gen_optional_abi_assignment(lhs_id flat.NodeId, rhs_id flat.N
 	} else {
 		// Struct fields use the ordinary optional ABI (`?int` is `__v_option`),
 		// while a specialized generic callee deliberately returns the concrete
-		// ABI (`__v_option_int`). Convert at the assignment boundary just as local
+		// ABI (`__Vo_int`). Convert at the assignment boundary just as local
 		// storage does above.
 		g.optional_type_name(lhs_optional)
 	}
@@ -12196,8 +12224,8 @@ fn (g &FlatGen) optional_payload_c_type_for_optional_ct(opt_ct string, fallback 
 		return payload
 	}
 	prefix_len := match true {
-		opt_ct.starts_with('__v_option_') { '__v_option_'.len }
-		opt_ct.starts_with('__v_result_') { '__v_result_'.len }
+		opt_ct.starts_with('__Vo_') { '__Vo_'.len }
+		opt_ct.starts_with('__Vr_') { '__Vr_'.len }
 		else { return fallback }
 	}
 	payload := opt_ct[prefix_len..]
