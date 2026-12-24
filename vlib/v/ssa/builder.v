@@ -16397,6 +16397,7 @@ fn (mut b Builder) build_selector_addr(node flat.Node) ValueID {
 			// or `(&Struct(ptr)).field` lvalue. Index straight off the pointer; if the
 			// pointee struct type is known the cast keeps it, otherwise re-derive it.
 			ptr_val := b.coerce_struct_ptr_for_field(base_val, base_id)
+			b.emit_checked_deref(ptr_val, b.deref_type(ptr_val))
 			return b.get_field_ptr(ptr_val, node.value_text())
 		}
 	}
@@ -19619,6 +19620,9 @@ fn (mut b Builder) build_selector(id flat.NodeId, node flat.Node) ValueID {
 		if base_type.kind == .ptr_t && base_type.elem_type > 0
 			&& base_type.elem_type < b.m.type_store.types.len
 			&& b.m.type_store.types[base_type.elem_type].kind == .struct_t {
+			// Validate the pointee of a pointer-base selector read, which does
+			// not go through build_arrow_selector_base_ptr.
+			b.emit_checked_deref(base_val, base_type.elem_type)
 			field_ptr := b.get_field_ptr(base_val, field_name)
 			return b.load_selector_field(node, base_type.elem_type, field_ptr)
 		}
@@ -21075,6 +21079,9 @@ fn (mut b Builder) get_field_ptr(base_addr ValueID, field_name string) ValueID {
 	for b.is_pointer_type(owner) {
 		address = b.emit1(.load, owner, address)
 		owner = b.deref_type(address)
+		// A pointer read back from a slot has lost its origin; validate its
+		// pointee before applying any field offset.
+		b.emit_checked_deref(address, owner)
 	}
 	if owner > 0 && owner < b.m.type_store.types.len {
 		storage_field := if owner == b.map_type && field_name == 'data' {
