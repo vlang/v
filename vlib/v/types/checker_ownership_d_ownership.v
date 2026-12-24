@@ -7532,9 +7532,9 @@ fn (tc &TypeChecker) ownership_literal_owns_its_parts(decl_id flat.NodeId, id fl
 }
 
 fn (tc &TypeChecker) ownership_literal_part_is_independent(decl_id flat.NodeId, expr_id flat.NodeId, typ Type, params map[string]bool) bool {
-	if unalias_type(typ) is String {
-		return tc.ownership_string_is_independent(decl_id, expr_id, .stored, 0)
-	}
+	if typ is String { return tc.ownership_string_is_independent(decl_id, expr_id, .stored, 0) }
+	// A literal can store the value of a string alias without a copy.
+	if unalias_type(typ) is String { return false }
 	if !tc.ownership_type_requires_destruction(typ) { return true }
 	mut id := tc.ownership_unwrap_expr(expr_id)
 	if !tc.valid_node_id(id) { return false }
@@ -7580,11 +7580,16 @@ fn (tc &TypeChecker) ownership_string_is_independent(decl_id flat.NodeId, expr_i
 			return node.op == .plus
 		}
 		.ident {
-			return use == .stored || (use == .returned
-				&& tc.ownership_local_string_is_independent(decl_id, node.value, depth))
+			if use == .uncopied { return false }
+			if use == .stored && !tc.ownership_fn_binds_name(decl_id, node.value) {
+				// A literal copies a const. The storage of a global stays with the global.
+				typ := tc.const_type_for_name(node.value) or { return false }
+				return typ is String
+			}
+			return tc.ownership_local_string_is_independent(decl_id, node.value, depth)
 		}
 		.selector, .index {
-			return use != .uncopied && tc.ownership_expr_ident_root(id) != ''
+			return use != .uncopied && tc.ownership_string_read_is_copied(decl_id, id)
 		}
 		.if_expr, .match_stmt {
 			if node.kind == .if_expr && node.children_count < 3 { return false }
@@ -7626,6 +7631,28 @@ fn (tc &TypeChecker) ownership_string_tail_is_independent(decl_id flat.NodeId, b
 		|| tc.ownership_string_is_independent(decl_id, tail, use, depth)
 }
 
+// ownership_string_read_is_copied reports whether -autofree copies the field, element or
+// slice `id` that the function `decl_id` returns or stores in a literal. A slice is always
+// a new string. A field or an element is copied only when it is read through a by-value
+// parameter or a const and declared as `string`: a read through a global, a string alias, or
+// a local that can share its storage with another value gives back the storage itself.
+fn (tc &TypeChecker) ownership_string_read_is_copied(decl_id flat.NodeId, id flat.NodeId) bool {
+	root := tc.ownership_expr_ident_root(id)
+	if root == '' { return false }
+	node := tc.a.node(id)
+	if node.kind == .index && (node.value == 'range'
+		|| (node.children_count > 1 && tc.a.child_node(node, 1).kind == .range)) {
+		return true
+	}
+	// Type names in another file can mean something else.
+	if tc.ownership_fn_decl_file(*tc.a.node(decl_id)) != tc.cur_file { return false }
+	if param := tc.ownership_fn_param(tc.a.node(decl_id), root) {
+		if param.is_mut || param.op == .amp { return false }
+	}
+	typ := tc.ownership_declared_type(decl_id, id, 0) or { return false }
+	return typ is String
+}
+
 // ownership_expr_ident_root returns the name that a chain of field and element reads starts
 // with, or '' when it starts with another expression, such as a call.
 fn (tc &TypeChecker) ownership_expr_ident_root(expr_id flat.NodeId) string {
@@ -7639,15 +7666,17 @@ fn (tc &TypeChecker) ownership_expr_ident_root(expr_id flat.NodeId) string {
 	return ''
 }
 
-// ownership_local_string_is_independent reports whether the return of `name` gives an
-// independent string: the return copies a by-value parameter and moves a local, so every
-// value of the local has to be independent.
+// ownership_local_string_is_independent reports whether a return of `name`, or a literal
+// that stores it, has an independent string: both copy a by-value `string` parameter, but
+// not one of an alias type, and both can move a local, so every value of the local has to be
+// independent.
 fn (tc &TypeChecker) ownership_local_string_is_independent(decl_id flat.NodeId, name string, depth int) bool {
 	mut values := []flat.NodeId{}
 	if !tc.ownership_collect_local_values(decl_id, name, mut values) { return false }
 	fn_node := tc.a.node(decl_id)
 	if param := tc.ownership_fn_param(fn_node, name) {
 		return values.len == 0 && !param.is_mut && param.op != .amp
+			&& tc.parse_type(param.typ) is String
 	}
 	for value in values {
 		if !tc.ownership_string_is_independent(decl_id, value, .returned, depth + 1) {
@@ -7732,7 +7761,8 @@ fn (tc &TypeChecker) ownership_call_string_is_independent(decl_id flat.NodeId, i
 		return false
 	}
 	ret := tc.fn_ret_types[name] or { return false }
-	if unalias_type(unwrap_option_or_result(unalias_type(ret))) !is String { return false }
+	// The return of a string alias gives back a parameter without a copy.
+	if unwrap_option_or_result(ret) !is String { return false }
 	mut returns := []flat.NodeId{}
 	tc.ownership_collect_returns(callee, false, mut returns)
 	for value in returns {
@@ -7788,8 +7818,8 @@ fn (tc &TypeChecker) ownership_fn_binds_name(decl_id flat.NodeId, name string) b
 	return tc.ownership_subtree_rebinds_parameter(decl_id, name)
 }
 
-// ownership_declared_type returns the type of a parameter, of a field or element read from
-// one, of a string, or of the result of a direct call, as the declarations give it.
+// ownership_declared_type returns the type of a parameter or a const, of a field or element
+// read from one, of a string, or of the result of a direct call, as the declarations give it.
 fn (tc &TypeChecker) ownership_declared_type(decl_id flat.NodeId, expr_id flat.NodeId, depth int) ?Type {
 	id := tc.ownership_unwrap_expr(expr_id)
 	if depth > max_independent_string_depth || !tc.valid_node_id(id) { return none }
@@ -7800,7 +7830,9 @@ fn (tc &TypeChecker) ownership_declared_type(decl_id flat.NodeId, expr_id flat.N
 		}
 		.ident {
 			if tc.ownership_subtree_rebinds_parameter(decl_id, node.value) { return none }
-			param := tc.ownership_fn_param(tc.a.node(decl_id), node.value)?
+			param := tc.ownership_fn_param(tc.a.node(decl_id), node.value) or {
+				return tc.const_type_for_name(node.value)
+			}
 			return tc.parse_type(param.typ)
 		}
 		.selector {

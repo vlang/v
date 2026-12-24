@@ -471,7 +471,7 @@ fn by_generic_fn[T](t T, f bool, id Id) Id {
 	return id
 }
 
-// These literals own their strings.
+// The strings of these literals are copies.
 fn owned_methods(h Holder, f bool, id Id) Id {
 	if f {
 		return Id{h.nm(), id.b.trim_left('z')}
@@ -493,7 +493,8 @@ fn owned_reads(m map[string]string, f bool, id Id) Id {
 	return id
 }
 
-fn owned_local(cb fn (string) string, f bool, id Id) Id {
+// The local moves into the literal, and the callback can give the argument back.
+fn stored_local(cb fn (string) string, f bool, id Id) Id {
 	if f {
 		x := cb(id.a)
 		return Id{x, id.b + 'q'}
@@ -517,7 +518,7 @@ fn reads_len(m map[string]string, f bool, id Id) int {
 }
 
 fn local_len(f bool, id Id) int {
-	r := owned_local(named, f, id)
+	r := stored_local(named, f, id)
 	return r.b.len
 }
 
@@ -624,6 +625,257 @@ fn main() {
 }
 "
 
+// A field of a global, a string alias, an element of a local that shares its array, and a local
+// that holds the value of an `if` are stored in a literal without a copy, so a literal with one of
+// them does not own all of its parts.
+const autofree_mixed_param_return_borrowed_parts_source = "module main
+
+type MyS = string
+
+struct Id {
+	a string
+	b string
+}
+
+struct Wrap {
+	id Id
+}
+
+__global gid Id
+__global gw Wrap
+__global gs string
+
+fn mk(s string) Id {
+	return Id{s.repeat(2), s.repeat(3)}
+}
+
+@[manualfree]
+fn man(s string) string {
+	return s
+}
+
+fn gfield() string {
+	return gid.a
+}
+
+fn same(m MyS) MyS {
+	return m
+}
+
+fn via_alias(m MyS) string {
+	return same(m)
+}
+
+fn (m MyS) same() MyS {
+	return m
+}
+
+fn via_method(m MyS) string {
+	return m.same()
+}
+
+fn array_alias(a []string) string {
+	x := unsafe { a }
+	return x[0]
+}
+
+fn by_global_field(n int, id Id) Id {
+	if n < 2 {
+		return Id{gid.a, id.b}
+	}
+	return id
+}
+
+fn by_global_fields(n int, id Id) Id {
+	if n < 2 {
+		return Id{gid.a, gid.b}
+	}
+	return id
+}
+
+fn by_nested_global(n int, id Id) Id {
+	if n < 2 {
+		return Id{gw.id.a, id.b}
+	}
+	return id
+}
+
+fn by_global_fn(n int, id Id) Id {
+	if n < 2 {
+		return Id{gfield(), id.b}
+	}
+	return id
+}
+
+fn by_global_string(n int, id Id) Id {
+	if n < 2 {
+		return Id{gs, id.b}
+	}
+	return id
+}
+
+fn by_global_local(n int, id Id) Id {
+	if n < 2 {
+		x := gid.a
+		return Id{x, id.b}
+	}
+	return id
+}
+
+fn by_alias_fn(n int, id Id) Id {
+	if n < 2 {
+		return Id{via_alias(id.a), id.b}
+	}
+	return id
+}
+
+fn by_alias_method(n int, id Id) Id {
+	if n < 2 {
+		return Id{via_method(MyS(id.a)), id.b}
+	}
+	return id
+}
+
+fn by_array_alias(n int, id Id) Id {
+	if n < 2 {
+		return Id{array_alias([id.a]), id.b}
+	}
+	return id
+}
+
+fn by_mixed_local(n int, id Id) Id {
+	if n < 2 {
+		x := if n == 0 { man(id.a) } else { id.a }
+		return Id{x, id.b}
+	}
+	return id
+}
+
+fn by_mixed_update(n int, id Id) Id {
+	if n < 2 {
+		x := if n == 0 { man(id.a) } else { id.a }
+		return Id{
+			...id
+			a: x
+		}
+	}
+	return id
+}
+
+fn by_mixed_chain(n int, id Id) Id {
+	if n < 2 {
+		x := if n == 0 { man(id.a) } else { id.a }
+		y := x
+		return Id{y, id.b}
+	}
+	return id
+}
+
+fn main() {
+	gid = mk('J')
+	gw = Wrap{mk('W')}
+	gs = 's'.repeat(4)
+	id := mk('i')
+	eprintln('BEGIN global_field')
+	for i in 0 .. 6 {
+		r := by_global_field(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END global_field')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN global_fields')
+	for i in 0 .. 6 {
+		r := by_global_fields(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END global_fields')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN nested_global')
+	for i in 0 .. 6 {
+		r := by_nested_global(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END nested_global')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN global_fn')
+	for i in 0 .. 6 {
+		r := by_global_fn(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END global_fn')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN global_string')
+	for i in 0 .. 6 {
+		r := by_global_string(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END global_string')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN global_local')
+	for i in 0 .. 6 {
+		r := by_global_local(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END global_local')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN alias_fn')
+	for i in 0 .. 6 {
+		r := by_alias_fn(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END alias_fn')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN alias_method')
+	for i in 0 .. 6 {
+		r := by_alias_method(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END alias_method')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN array_alias')
+	for i in 0 .. 6 {
+		r := by_array_alias(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END array_alias')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN mixed_local')
+	for i in 0 .. 6 {
+		r := by_mixed_local(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END mixed_local')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN mixed_update')
+	for i in 0 .. 6 {
+		r := by_mixed_update(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END mixed_update')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	eprintln('BEGIN mixed_chain')
+	for i in 0 .. 6 {
+		r := by_mixed_chain(i % 3, id)
+		println(r.a + r.b)
+	}
+	eprintln('END mixed_chain')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert gid.a == 'JJ' && gid.b == 'JJJ' && gw.id.a == 'WW' && gs == 'ssss'
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -691,6 +943,30 @@ fn test_autofree_mixed_param_return_string_parts() {
 			allocs, frees := count_allocs_and_frees(region(out.output, name))
 			assert allocs > 0, out.output
 			assert frees == allocs, '${jobs} ${name}: ${out.output}'
+		}
+	}
+}
+
+fn test_autofree_mixed_param_return_borrowed_parts() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_mixed_param_return_borrowed_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_mixed_param_return_borrowed_parts_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-enable-globals', '-autofree', '-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc',
+			'-d', 'trace_vcalloc', 'run', source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		for name in ['global_field', 'global_fields', 'nested_global', 'global_fn', 'global_string',
+			'global_local', 'alias_fn', 'alias_method', 'array_alias', 'mixed_local', 'mixed_update',
+			'mixed_chain'] {
+			// A leak is acceptable here, but a free of storage that is still in use is not.
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
+			assert allocs > 0, out.output
+			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
 		}
 	}
 }
