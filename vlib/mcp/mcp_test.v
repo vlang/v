@@ -26,9 +26,14 @@ fn testsuite_begin() {
 	exit(0)
 }
 
-// run_graceful_exit_probe waits for EOF on stdin, the stdio shutdown signal,
-// and only then records that it exited on its own.
+// graceful_exit_probe_ready is the message of a probe that has started.
+const graceful_exit_probe_ready = '{"jsonrpc":"2.0","method":"ready"}'
+
+// run_graceful_exit_probe reports that it runs, waits for EOF on stdin, the stdio
+// shutdown signal, and only then records that it exited on its own.
 fn run_graceful_exit_probe(marker_path string) ! {
+	println(graceful_exit_probe_ready)
+	flush_stdout()
 	mut stdin_reader := os.stdin()
 	mut buf := []u8{len: 1024}
 	for {
@@ -1127,7 +1132,10 @@ fn test_process_transport_close_closes_stdin_before_terminating() {
 	}
 	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'graceful', marker],
 		0)!
-	time.sleep(100 * time.millisecond) // let the child start and block on stdin
+	// close() ends a server that is still running a short time after its stdin was closed.
+	// A busy machine can need longer than that to start the child, so wait until it runs.
+	ready := transport.receive()!
+	assert ready == graceful_exit_probe_ready
 	transport.close()
 	mut content := ''
 	for _ in 0 .. 100 {
