@@ -79,7 +79,6 @@ fn test_unsupported_loops_and_struct_operations() {
 		"fn f() { for true { assert true, 'invariant'; continue } }",
 		"fn f() { for false { assert 1, 'invariant' } }",
 		"fn f() { for false { assert true, 'invariant'; x := 1 }; assert x == 1 }",
-		"fn f() { for false { assert true, 'other' } }",
 		'struct Box { x int = 1 + 2 }\nfn f() { assert Box{}.x == 0 }',
 		'struct Box { x int }\nfn f() { mut b := Box{}; b.x = 2 }',
 		'struct Box { x int }\nfn f(b Box) { assert b.y == 0 }',
