@@ -41,8 +41,11 @@ pub fn (info OsFileInfo) is_dir() bool {
 }
 
 // OsFile adapts an `os.File` to `fs.File` by providing `stat() !FileInfo` and
-// `close()`, with an optional path for `stat` and `read_dir`. `os.File` itself
-// is left unchanged.
+// `close()`, with an optional path for `stat` and `read_dir`. It also bridges
+// the legacy `os.Eof`/void-flush signatures of `os.File` to the unified io
+// interfaces (`Reader`, `Writer`, `Seeker`, `RandomReader`, `RandomWriter`,
+// `Peeker`, `ByteReader`, `StringWriter`, `Flusher`, `Closer`). `os.File`
+// itself is left unchanged.
 pub struct OsFile {
 	path_ string
 	file  os.File
@@ -99,6 +102,80 @@ pub fn (mut f OsFile) read(mut buf []u8) !int {
 		}
 		return err
 	}
+}
+
+// write writes `buf` through the underlying `os.File` and returns the count.
+pub fn (mut f OsFile) write(buf []u8) !int {
+	return f.file.write(buf)
+}
+
+// write_string writes `s` through the underlying `os.File` and returns the
+// number of UTF-8 bytes written.
+pub fn (mut f OsFile) write_string(s string) !int {
+	return f.file.write_string(s)
+}
+
+// write_to writes `buf` at `pos` without moving the sequential cursor.
+// unsafe obtains a mutable view of the wrapped handle because
+// io.RandomWriter's receiver is immutable.
+pub fn (f &OsFile) write_to(pos u64, buf []u8) !int {
+	mut handle := unsafe { &f.file }
+	return handle.write_to(pos, buf)
+}
+
+// read_from reads up to `buf.len` bytes at `pos` without moving the sequential
+// cursor, returning 0 at or past the end of the file.
+// unsafe obtains a mutable view of the wrapped handle because
+// io.RandomReader's receiver is immutable.
+pub fn (f &OsFile) read_from(pos u64, mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	mut handle := unsafe { &f.file }
+	saved := handle.tell() or { return err }
+	handle.seek(i64(pos), .start) or { return err }
+	n := handle.read(mut buf) or {
+		handle.seek(saved, .start) or {}
+		if err is os.Eof {
+			return 0
+		}
+		return err
+	}
+	handle.seek(saved, .start) or { return err }
+	return n
+}
+
+// peek returns up to `n` bytes from the current cursor without advancing it;
+// it errors only for negative `n`.
+pub fn (mut f OsFile) peek(n int) ![]u8 {
+	if n < 0 {
+		return error('fs: negative peek count for OsFile')
+	}
+	if n == 0 {
+		return []u8{}
+	}
+	saved := f.file.tell() or { return err }
+	mut out := []u8{len: n}
+	read := f.read(mut out) or {
+		f.file.seek(saved, .start) or {}
+		return err
+	}
+	f.file.seek(saved, .start) or { return err }
+	return out[..read].clone()
+}
+
+// read_byte consumes the next byte from the underlying `os.File`, returning
+// `io.Eof` at end of file.
+pub fn (mut f OsFile) read_byte() !u8 {
+	mut b := [u8(0)]
+	f.read(mut b)!
+	return b[0]
+}
+
+// flush forwards buffered bytes in the underlying `os.File`, adapting its
+// void-returning flush to the `io.Flusher` contract.
+pub fn (mut f OsFile) flush() ! {
+	f.file.flush()
 }
 
 // seek repositions the underlying `os.File`.

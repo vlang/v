@@ -76,3 +76,33 @@ fn main() {
 	assert fs.read_file(filesystem, 'notes/out.txt') or { panic(err) }.bytestr() == 'world'
 }
 ```
+
+## OsFS
+
+`new_os_fs(root string) !&OsFS` returns a disk-backed `FS` rooted at an existing
+directory (relative roots are resolved to absolute paths). It implements all of
+the interfaces above with slash-separated paths validated by `valid_path`;
+backslashes are treated as separators on Windows so names cannot escape root.
+`open` returns an `OsFile` (`fs.File`, `fs.ReadDirFile`, `io.ReaderWriter`,
+`io.Seeker`, `io.RandomReader`, `io.RandomWriter`, `io.Peeker`, `io.ByteReader`,
+`io.StringWriter`, `io.Flusher`, `io.Closer`), `stat` and `read_dir` use
+`os.stat`/`os.ls`/`os.lstat`, and `glob` matches wildcards within one path
+element like `MemFS.glob`. `create` creates or truncates via
+`os.open_file(full, 'w+', 0o666)` and returns a writable handle;
+`write_file` replaces a file's contents, creating missing parent directories.
+
+```v
+import io.fs
+import os
+
+fn main() {
+	filesystem := fs.new_os_fs(os.temp_dir()) or { panic(err) }
+	fs.write_file(filesystem, 'v_io_fs_example/hello.txt', 'hello'.bytes()) or {
+		panic(err)
+	}
+	contents := fs.read_file(filesystem, 'v_io_fs_example/hello.txt') or {
+		panic(err)
+	}
+	assert contents.bytestr() == 'hello'
+}
+```
