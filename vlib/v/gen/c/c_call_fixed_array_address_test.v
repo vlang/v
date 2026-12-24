@@ -69,12 +69,12 @@ fn test_address_of_fixed_array_struct_passed_to_c_stays_on_the_stack() {
 	assert !c_body.contains('memdup('), c_body
 	v_body := generated_body(generated, 'u8 view_with_v(void)')
 	assert v_body.contains('memdup('), v_body
-	stat_body := generated_body(generated, '__v_result_os__Stat os__stat(string path)')
+	stat_body := generated_body(generated, '__Vr_os__Stat os__stat(string path)')
 	stat_local := $if windows { 'struct __stat64 s = ' } $else { 'struct stat s = ' }
 	assert stat_body.contains(stat_local), stat_body
 	assert !stat_body.contains('memdup('), stat_body
 	$if !windows {
-		lstat_body := generated_body(generated, '__v_result_os__Stat os__lstat(string path)')
+		lstat_body := generated_body(generated, '__Vr_os__Stat os__lstat(string path)')
 		assert lstat_body.contains(stat_local), lstat_body
 		assert !lstat_body.contains('memdup('), lstat_body
 	}

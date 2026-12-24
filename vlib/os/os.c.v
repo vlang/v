@@ -1476,7 +1476,7 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 		if C.getcwd(buf, size) == unsafe { nil } {
 			return 0
 		}
-		mut dst := &u8(buf)
+		mut dst := unsafe { &u8(buf) } // buf holds `size` bytes
 		cwd_len := int(unsafe { C.strlen(&char(dst)) })
 		// getcwd wrote a NUL-terminated string into dst.
 		if cwd_len == 0 || unsafe { dst[0] } != `/` || cwd_len + 1 + fpath.len >= size {

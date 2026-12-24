@@ -81,34 +81,39 @@ fn main() { println(twice(21)) }
 			build_args << '-nocache'
 		}
 		build_args << ['-o', child, os.join_path(vroot, 'cmd', 'v')]
-		build := fastc_bootstrap_run(compiler, build_args, vroot)
-		assert build.exit_code == 0, 'generation ${generation}: ${build.output}'
-		assert os.is_executable(child), 'generation ${generation}: missing compiler ${child}'
-		compiler = child
-		if generation == 1 {
+		mut build := os.Result{}
+		if generation == 2 {
 			// A parallel check runs worker lanes in arenas of their own, which CI's
 			// `VJOBS=1` skips; compile the compiler itself with the C backend on
 			// several jobs once. A FastC-built compiler boxes sum payloads outside
 			// those arenas and crashed here after the pass-2 lanes' arenas were
 			// released (#30881).
+			build_job := spawn fastc_bootstrap_run(compiler, build_args, vroot)
 			mut env := fastc_bootstrap_env(compiler)
 			env['VJOBS'] = '4'
-			cmd_v_c := os.join_path(root, 'cmd_v_${generation}.c')
+			cmd_v_c := os.join_path(root, 'cmd_v_1.c')
 			cmd_v_build := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-o', cmd_v_c,
 				os.join_path(vroot, 'cmd', 'v')], vroot, env)
-			assert cmd_v_build.exit_code == 0, 'parallel C build of cmd/v in generation ${generation}: ${cmd_v_build.output}'
-			assert os.file_size(cmd_v_c) > 0, 'generation ${generation}: missing ${cmd_v_c}'
+			build = build_job.wait()
+			assert cmd_v_build.exit_code == 0, 'parallel C build of cmd/v in generation 1: ${cmd_v_build.output}'
+			assert os.file_size(cmd_v_c) > 0, 'generation 1: missing ${cmd_v_c}'
 			os.rm(cmd_v_c) or {}
+		} else {
+			build = fastc_bootstrap_run(compiler, build_args, vroot)
 		}
+		assert build.exit_code == 0, 'generation ${generation}: ${build.output}'
+		assert os.is_executable(child), 'generation ${generation}: missing compiler ${child}'
+		compiler = child
 		c_program := os.join_path(root, 'hello_${generation}')
-		c_build := fastc_bootstrap_run(compiler, ['-b', 'c', '-nocache', '-o', c_program, c_source], vroot)
+		c_job := spawn fastc_bootstrap_run(compiler, ['-b', 'c', '-nocache', '-o', c_program, c_source], vroot)
+		fastc_program := os.join_path(root, 'fastc_${generation}')
+		fastc_build := fastc_bootstrap_run(compiler, ['-b', 'fastc', '-nocache', '-o', fastc_program,
+			fastc_source], vroot)
+		c_build := c_job.wait()
 		assert c_build.exit_code == 0, 'C backend in generation ${generation}: ${c_build.output}'
 		c_run := cmdexec.run(c_program, [])
 		assert c_run.exit_code == 0, c_run.output
 		assert c_run.output.trim_space() == 'hello from c', c_run.output
-		fastc_program := os.join_path(root, 'fastc_${generation}')
-		fastc_build := fastc_bootstrap_run(compiler, ['-b', 'fastc', '-nocache', '-o', fastc_program,
-			fastc_source], vroot)
 		assert fastc_build.exit_code == 0, 'FastC backend in generation ${generation}: ${fastc_build.output}'
 		fastc_run := cmdexec.run(fastc_program, [])
 		assert fastc_run.exit_code == 0, fastc_run.output

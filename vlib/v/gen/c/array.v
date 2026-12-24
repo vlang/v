@@ -1314,7 +1314,7 @@ fn (mut g FlatGen) ensure_thread_arr_wait_fn(ret_name_id u32) string {
 		}
 	}
 	// Match the ABI return type the spawn wrapper stores (gen_spawn_expr): an
-	// option/result payload is `__v_option_T`, a fixed-array payload its `_v_ret_*`
+	// option/result payload is `__Vo_T`, a fixed-array payload its `_v_ret_*`
 	// wrapper — not the bare `c_type`, or the malloc'd and read-back layouts diverge.
 	ret_ct := if is_void {
 		'void'
@@ -2154,7 +2154,7 @@ fn (mut g FlatGen) scalar_array_store_helper() {
 // avoiding a byte-copy helper on the successful scalar assignment path.
 fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Array, base_id flat.NodeId, idx_id flat.NodeId, c_elem string, is_ptr bool) bool {
 	if node.op != .assign || !array_elem_can_use_scalar_store(arr_type.elem_type)
-		|| g.array_assign_base_is_shared_value_selector(base_id) {
+		|| g.checked_unsafe || g.array_assign_base_is_shared_value_selector(base_id) {
 		return false
 	}
 	tmp := g.tmp_count
@@ -2291,8 +2291,8 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 	// store uses it: a source local named `array` hides the lowercase C typedef.
 	tmp := g.tmp_count
 	g.tmp_count++
-	array_tmp := '__internal_symbol_array_store_base_${tmp}'
-	index_tmp := '__internal_symbol_array_store_index_${tmp}'
+	array_tmp := '__internal_symbol_ab_${tmp}'
+	index_tmp := '__internal_symbol_ai_${tmp}'
 	g.write('{ Array* ${array_tmp} = ')
 	if is_ptr {
 		g.gen_expr(base_id)
@@ -2308,7 +2308,7 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 	lhs_text := '(*((${c_elem}*)((${array_tmp})->data) + (${index_tmp})))'
 	// The RHS may grow the array. Finish computing the value before resolving
 	// the final element address, so no pointer into the old allocation survives.
-	value_text := '__internal_symbol_array_store_value_${tmp}'
+	value_text := '__internal_symbol_av_${tmp}'
 	g.write('${c_elem} ${value_text} = ')
 	if assign_op == .assign {
 		g.gen_expr_with_expected_type(rhs_id, elem_type)
@@ -2530,7 +2530,7 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			if method_name := g.assign_struct_operator_method(arr_type.elem_type, node.op) {
 				// The RHS can change the element or grow the array. Snapshot the
 				// receiver before evaluating it, just like a direct element store.
-				value_text := '__internal_symbol_array_store_value_${tmp}'
+				value_text := '__internal_symbol_av_${tmp}'
 				g.write('; ${c_elem} ${value_text} = *(${c_elem}*)array_get(*_a${tmp}, _i${tmp}); ')
 				g.write('${value_text} = ')
 				g.gen_array_compound_operator(method_name, value_text, arr_type.elem_type,

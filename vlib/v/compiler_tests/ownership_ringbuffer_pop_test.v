@@ -37,11 +37,17 @@ fn test_ownership_ringbuffer_pop_clears_the_popped_slot() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, ownership_ringbuffer_pop_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-			'none', '-ownership', ...mode, 'run', source])
-		assert out.exit_code == 0, '${mode}: ${out.output}'
-		assert out.output.trim_space() == 'ok', '${mode}: ${out.output}'
+	modes := [['-no-parallel'], []string{}]
+	mut jobs := []thread os.Result{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-gc', 'none', '-ownership', ...mode, '-o', output, 'run', source])
+	}
+	results := jobs.wait()
+	for i, out in results {
+		assert out.exit_code == 0, '${modes[i]}: ${out.output}'
+		assert out.output.trim_space() == 'ok', '${modes[i]}: ${out.output}'
 	}
 }
 

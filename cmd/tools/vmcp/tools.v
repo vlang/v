@@ -54,6 +54,7 @@ pub fn tool_specs_for(with_vls bool) []ToolSpec {
 	specs << spec_symbol_at()
 	specs << spec_references()
 	specs << spec_stdlib_doc()
+	specs << spec_doc()
 	// Does it build, and do its contracts hold.
 	specs << spec_check()
 	specs << spec_build()

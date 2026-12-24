@@ -71,7 +71,15 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 	} else {
 		max_expanded_loop_steps
 	}
-	if steps == 0 { return g.failure(node, 'loop expansion budget exceeded') }
+	if steps == 0 || g.prefers_arbitrary(body, false) {
+		g.arbitrary_loop(node, ArbitraryLoop{
+			form:      .conditional
+			body:      body
+			condition: condition_id
+			post:      post_id
+		}, 'loop expansion budget exceeded', mut state)!
+		return
+	}
 	g.range_steps_left -= steps
 	outer_names := state.bindings.keys()
 	mut exits := []State{}
@@ -160,9 +168,14 @@ fn (mut g Generator) loop_jump(node &flat.Node, mut state State) ! {
 		|| g.in_value_branch {
 		return g.failure(node, 'loop jumps are supported only in expanded loops')
 	}
-	jumped := State{
+	mut jumped := State{
 		bindings: state.bindings.clone()
 		path:     state.path
+	}
+	for i := g.err_scopes.len - 1; i >= 0; i-- {
+		scope := g.err_scopes[i]
+		if scope.loops < g.loop_frames.len { break }
+		restore_err(mut jumped, scope.had, scope.outer)
 	}
 	index := g.loop_frames.len - 1
 	if node.kind == .break_stmt {
@@ -177,6 +190,14 @@ fn (mut g Generator) loop_jump(node &flat.Node, mut state State) ! {
 // its overflow obligation.
 fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 	target := g.a.child_node(node, 0)
+	if node.children_count == 1 && (g.is_global_target(g.a.child(node, 0), state)
+		|| (target.kind == .selector && g.writes_unmodeled_memory(g.a.child(node, 0), state))
+		|| (target.kind == .index && target.children_count == 2
+			&& g.opaque_operand(g.a.child(target, 0), state) != none
+			&& container_kind(g.opaque_operand(g.a.child(target, 0), state) or { Value{} }.type_name) != 'map')) {
+		g.unmodeled_update(node, mut state)!
+		return
+	}
 	if node.children_count == 1 && target.kind == .selector {
 		return g.increment_field(node, target, mut state)
 	}

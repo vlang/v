@@ -496,7 +496,9 @@ fn test_dial_and_key_discard_recovery() {
 		transport_parameters: QuicTransportParameters{}
 	}, u64(0))!
 	defer {
-		c.handshake.free()
+		c.free()
+		assert c.handshake.freed
+		c.free()
 	}
 	assert dg.bytes.len >= min_initial_datagram_size
 	assert c.state() == .handshaking
