@@ -1257,6 +1257,14 @@ fn test_mask8x8() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u8(0)
+		for i in 0 .. 8 {
+			if p[i] {
+				want_bits |= u8(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x8 and', m.and(o).to_array()[..], []bool{len: 8, init: p[index] && q[index]})
 		check_mask('Mask8x8 or', m.or(o).to_array()[..], []bool{len: 8, init: p[index] || q[index]})
 		check_mask('Mask8x8 xor', m.xor(o).to_array()[..], []bool{len: 8, init: p[index] != q[index]})
@@ -1286,6 +1294,14 @@ fn test_mask8x16() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u16(0)
+		for i in 0 .. 16 {
+			if p[i] {
+				want_bits |= u16(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x16 and', m.and(o).to_array()[..], []bool{len: 16, init: p[index] && q[index]})
 		check_mask('Mask8x16 or', m.or(o).to_array()[..], []bool{len: 16, init: p[index] || q[index]})
 		check_mask('Mask8x16 xor', m.xor(o).to_array()[..], []bool{len: 16, init: p[index] != q[index]})
@@ -1315,6 +1331,14 @@ fn test_mask8x32() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u32(0)
+		for i in 0 .. 32 {
+			if p[i] {
+				want_bits |= u32(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x32 and', m.and(o).to_array()[..], []bool{len: 32, init: p[index] && q[index]})
 		check_mask('Mask8x32 or', m.or(o).to_array()[..], []bool{len: 32, init: p[index] || q[index]})
 		check_mask('Mask8x32 xor', m.xor(o).to_array()[..], []bool{len: 32, init: p[index] != q[index]})
@@ -1344,6 +1368,14 @@ fn test_mask8x64() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u64(0)
+		for i in 0 .. 64 {
+			if p[i] {
+				want_bits |= u64(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x64 and', m.and(o).to_array()[..], []bool{len: 64, init: p[index] && q[index]})
 		check_mask('Mask8x64 or', m.or(o).to_array()[..], []bool{len: 64, init: p[index] || q[index]})
 		check_mask('Mask8x64 xor', m.xor(o).to_array()[..], []bool{len: 64, init: p[index] != q[index]})

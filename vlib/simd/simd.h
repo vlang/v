@@ -101,6 +101,35 @@ static inline void v_simd_sqrt_f64(const double *a, double *out, int n) {
 	for (; i < n; i++) out[i] = sqrt(a[i]);
 }
 
+
+static inline uint64_t v_simd_mask_bitmask_i8(const int8_t *m, int n) {
+	uint64_t r = 0;
+#if defined(V_SIMD_HAS_SSE2)
+	switch (n) {
+	case 8:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadl_epi64((const __m128i *)m)) & 0xff;
+		break;
+	case 16:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)m));
+		break;
+	case 32:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)m));
+		r |= (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)(m + 16))) << 16;
+		break;
+	case 64:
+		for (int i = 0; i < 64; i += 16) {
+			r |= (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)(m + i))) << i;
+		}
+		break;
+	}
+#else
+	for (int i = 0; i < n; i++) {
+		if (m[i] != 0) r |= (uint64_t)1 << i;
+	}
+#endif
+	return r;
+}
+
 static inline void v_simd_add_f32(const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
