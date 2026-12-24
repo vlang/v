@@ -73,6 +73,204 @@ fn main() {
 }
 "
 
+// The elements that outlive their array are copies, so `rows.free()` and the end of a scope
+// free only the elements of `rows`.
+const autofree_retained_elements_source = "import os
+
+struct Row {
+	name string
+	tags []string
+}
+
+struct Box[T] {
+mut:
+	items []T
+}
+
+fn make_rows(n int) []Row {
+	mut rows := []Row{}
+	for i in 0 .. n {
+		rows << Row{'n'.repeat(i + 5), ['t'.repeat(i + 5)]}
+	}
+	return rows
+}
+
+fn make_strings(n int) []string {
+	mut names := []string{}
+	for i in 0 .. n {
+		names << 's'.repeat(i + 5)
+	}
+	return names
+}
+
+fn check(row Row, n int) {
+	assert row.name == 'n'.repeat(n) && row.tags == ['t'.repeat(n)]
+}
+
+fn slice_or_free(n int) Row {
+	mut rows := make_rows(n)
+	x := rows[1..][0] or { return Row{} }
+	unsafe { rows.free() }
+	return x
+}
+
+fn index_or_free(n int) Row {
+	mut rows := make_rows(n)
+	if rows[1..].len == 0 {
+		return Row{}
+	}
+	x := rows[1] or { return Row{} }
+	unsafe { rows.free() }
+	return x
+}
+
+fn index_or_scope(n int) Row {
+	rows := make_rows(n)
+	x := rows[1..][0] or { return Row{} }
+	return x
+}
+
+fn index_or_return(n int) Row {
+	rows := make_rows(n)
+	return rows[1] or { Row{} }
+}
+
+fn option_element_or(n int) string {
+	mut names := []?string{}
+	names << 'a'.repeat(n)
+	names << 'b'.repeat(n + 1)
+	x := names[1] or { 'none' }
+	return x
+}
+
+fn deferred_free(n int) Row {
+	mut rows := make_rows(n)
+	defer { unsafe { rows.free() } }
+	return rows[1..][0]
+}
+
+fn slice_element_return(n int) Row {
+	rows := make_rows(n)
+	return rows[1..][0]
+}
+
+fn join_rows(a []Row, b []Row) []Row {
+	mut out := a.clone()
+	out << b
+	return out
+}
+
+fn join_strings(a []string, b []string) []string {
+	mut out := a.clone()
+	out << b
+	return out
+}
+
+fn append_rows(mut out []Row, b []Row) {
+	out << b
+}
+
+fn joined_then_free(n int) []Row {
+	mut rows := make_rows(n)
+	out := join_rows(rows[1..], rows[..1])
+	unsafe { rows.free() }
+	return out
+}
+
+fn joined_whole(n int) []Row {
+	rows := make_rows(n)
+	return join_rows(rows, rows)
+}
+
+fn joined_strings(n int) []string {
+	names := make_strings(n)
+	return join_strings(names[1..], names)
+}
+
+fn appended(n int) []Row {
+	rows := make_rows(n)
+	mut out := []Row{}
+	append_rows(mut out, rows)
+	append_rows(mut out, rows)
+	return out
+}
+
+fn (mut b Box[T]) take() T {
+	x := b.items[1..][0]
+	unsafe { b.items.free() }
+	b.items = []T{}
+	return x
+}
+
+fn (mut b Box[T]) take_tail() []T {
+	mut out := []T{}
+	out << b.items[1..]
+	unsafe { b.items.free() }
+	return out
+}
+
+fn retained(n int) {
+	a := slice_or_free(n)
+	check(a, 6)
+	b := index_or_free(n)
+	check(b, 6)
+	c := index_or_scope(n)
+	check(c, 6)
+	d := index_or_return(n)
+	check(d, 6)
+	e := option_element_or(n)
+	assert e == 'b'.repeat(n + 1)
+	f := deferred_free(n)
+	check(f, 6)
+	g := slice_element_return(n)
+	check(g, 6)
+}
+
+fn joined(n int) {
+	a := joined_then_free(n)
+	assert a.len == n
+	check(a[0], 6)
+	check(a[n - 1], 5)
+	b := joined_whole(n)
+	assert b.len == 2 * n
+	check(b[1], 6)
+	check(b[n + 1], 6)
+	c := joined_strings(n)
+	assert c.len == 2 * n - 1 && c[0] == 's'.repeat(6) && c[n - 1] == 's'.repeat(5)
+	d := appended(n)
+	assert d.len == 2 * n
+	check(d[1], 6)
+	check(d[n + 1], 6)
+}
+
+fn main() {
+	n := os.args.len + 3
+	eprintln('BEGIN retained')
+	for _ in 0 .. 3 {
+		retained(n)
+	}
+	eprintln('END retained')
+	eprintln('BEGIN joined')
+	for _ in 0 .. 3 {
+		joined(n)
+	}
+	eprintln('END joined')
+	// The checker does not see the types of a generic body, so these can leak.
+	mut b := Box[Row]{
+		items: make_rows(n)
+	}
+	x := b.take()
+	check(x, 6)
+	mut t := Box[Row]{
+		items: make_rows(n)
+	}
+	tail := t.take_tail()
+	assert tail.len == n - 1
+	check(tail[0], 6)
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -80,11 +278,20 @@ fn region(output string, name string) string {
 }
 
 fn test_autofree_free_after_slice() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_free_after_slice_${os.getpid()}')
+	check_frees('free_after_slice', autofree_free_after_slice_source, ['free'])
+}
+
+fn test_autofree_retained_elements() {
+	check_frees('retained_elements', autofree_retained_elements_source, ['retained', 'joined'])
+}
+
+// check_frees runs `program` and checks that it frees each allocation of `regions` once.
+fn check_frees(name string, program string, regions []string) {
+	root := os.join_path(os.vtmp_dir(), 'autofree_${name}_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_free_after_slice_source) or { panic(err) }
+	os.write_file(source, program) or { panic(err) }
 	for jobs in ['1', '4'] {
 		os.setenv('VJOBS', jobs, true)
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
@@ -92,12 +299,18 @@ fn test_autofree_free_after_slice() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['free'] {
-			r := region(out.output, name)
+		for part in regions {
+			r := region(out.output, part)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
 			assert allocs > 0, out.output
-			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
+			assert r.count('free ptr:') == allocs, '${jobs} ${part}: ${out.output}'
 		}
+	}
+	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
+		asan := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-cc', 'clang', '-cflags', '-fsanitize=address -g', 'run', source])
+		assert asan.exit_code == 0, asan.output
+		assert asan.output.contains('ok'), asan.output
 	}
 }

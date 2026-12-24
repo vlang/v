@@ -15576,8 +15576,9 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 	}
 	if name !in tc.ownership.owned_vars {
 		// The destination frees the elements that it takes, so a local that a later
-		// statement reads keeps its own.
-		return tc.ownership_moved_local_read_later(clean_id, name)
+		// statement reads keeps its own. The caller still frees a by-value parameter.
+		return (tc.ownership_reads_visible_value_parameter(clean_id)
+			|| tc.ownership_moved_local_read_later(clean_id, name))
 			&& tc.ownership_autofree_clone_local_read(elem_id)
 	}
 	return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
@@ -24254,7 +24255,7 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				current = tc.a.child(node, 0)
 			}
 			.index {
-				if node.value == 'range' || node.children_count == 0 {
+				if node.children_count == 0 {
 					return false
 				}
 				base := tc.a.child(node, 0)
@@ -24262,7 +24263,10 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				if base_type !is Array && base_type !is ArrayFixed {
 					return false
 				}
-				has_index = true
+				// An element of the slice `rows[1..]` is an element of `rows`.
+				if node.value != 'range' {
+					has_index = true
+				}
 				current = base
 			}
 			.ident {

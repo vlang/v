@@ -11967,7 +11967,10 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 		}
 		// `free()` releases the buffer also when the array was sliced before, so it drops the
 		// elements then too, as the end of a scope does. The other methods keep the buffer.
-		shared_method := if method == 'free' && t.tc.autofree_mode {
+		// The checker sees only `T` in the body of a generic instance, so a value that it read
+		// from the array was not copied and can still share an element (a leak is safe there).
+		shared_method := if method == 'free' && t.tc.autofree_mode
+			&& t.active_specialization_args.ids.len == 0 {
 			'is_slice_view'
 		} else {
 			'needs_unique_shrink'
