@@ -1409,8 +1409,6 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	// The checker asks for a copy of the base when it must stay where it is (-autofree
 	// copying a variable that its owner still uses and frees).
 	clone_base := !is_pointer_type(base_type) && t.borrowed_projection_clone_required(base_id, base_type)
-	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
-		&& t.tc.ownership_assoc_base_moves_value(base_id))
 	// The assignment target itself is the base: its fields can be updated in
 	// place instead of copying the whole struct into a temporary.
 	inplace_target := if int(id) == t.inplace_assoc_node_id && t.inplace_assoc_target.len > 0
@@ -1420,8 +1418,18 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		''
 	}
 	inplace := inplace_target.len > 0
+	// A reference base is dereferenced into the result, so the reference's target keeps
+	// owning its fields. Give the result independent clones of the inherited ones.
+	pointer_base := is_pointer_type(base_type) && !(base_node.kind == .ident
+		&& t.pointer_value_rvalues[base_node.value])
+	pointer_base_clone := pointer_base && !inplace && !isnil(t.tc) && t.tc.autofree_enabled()
+		&& !t.cur_fn_manualfree && assoc_type != 0
+		&& t.compiler_default_clone_type_needs_work(assoc_type)
+	cleanup_base := clone_base || pointer_base_clone
+		|| (!isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+			&& t.tc.ownership_assoc_base_moves_value(base_id))
 	mut drop_fields := map[string]bool{}
-	if clone_base {
+	if clone_base || pointer_base_clone {
 		// Every replaced field of the copy is owned by the copy alone.
 		for i in 1 .. node.children_count {
 			field := t.a.child_node(node, i)
@@ -1478,8 +1486,9 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	transformed_base_type_shape := source_type_shape(transformed_base_type)
 	base_is_loaded_pointer_value := base_node.kind == .ident
 		&& t.pointer_value_rvalues[base_node.value]
-	base := if is_pointer_type(base_type) && transformed_base_type_shape.has(.pointer)
-		&& !base_is_loaded_pointer_value {
+	deref_base := is_pointer_type(base_type) && transformed_base_type_shape.has(.pointer)
+		&& !base_is_loaded_pointer_value
+	base := if deref_base {
 		t.make_prefix(.mul, transformed_base)
 	} else if clone_base {
 		t.clone_borrowed_projection(base_id, transformed_base, base_type)
@@ -1487,9 +1496,20 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		transformed_base
 	}
 	t.drain_pending(mut prelude)
+	mut base_value := base
+	if pointer_base_clone {
+		if deref_base {
+			base_value = t.make_compiler_default_clone_value(base, assoc_type, true)
+			t.drain_pending(mut prelude)
+		} else {
+			// The base was not dereferenced, so no inherited field is a shared
+			// copy that the result would have to release.
+			drop_fields.clear()
+		}
+	}
 	if inplace {
 		// The target already holds the base value; only the overrides are written.
-	} else if init_base := t.assoc_mapped_base_init(base, base_type, assoc_type, mut prelude) {
+	} else if init_base := t.assoc_mapped_base_init(base_value, base_type, assoc_type, mut prelude) {
 		// A cross-type spread can leave target fields uninitialized until their overrides.
 		// Only a same-type moved base owns every field that can be replaced below.
 		drop_fields.clear()
@@ -1503,7 +1523,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 				t.first_child(field))
 		}
 	} else {
-		prelude << t.make_decl_assign_typed(tmp_name, base, assoc_type)
+		prelude << t.make_decl_assign_typed(tmp_name, base_value, assoc_type)
 	}
 
 	for i in 1 .. node.children_count {
