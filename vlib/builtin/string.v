@@ -590,9 +590,9 @@ fn (s string) replace_each_byte(vals []string) string {
 			unsafe { buf[pos] = c }
 			pos++
 		} else {
-			with := vals[idx]
-			unsafe { vmemcpy(buf + pos, with.str, with.len) }
-			pos += with.len
+			sub := vals[idx]
+			unsafe { vmemcpy(buf + pos, sub.str, sub.len) }
+			pos += sub.len
 		}
 	}
 	unsafe {
@@ -601,7 +601,7 @@ fn (s string) replace_each_byte(vals []string) string {
 	}
 }
 
-fn (s string) replace_sparse_byte(key u8, with string, new_len int) string {
+fn (s string) replace_sparse_byte(key u8, sub string, new_len int) string {
 	// The caller counted every occurrence and checked the exact output size.
 	mut buf := unsafe { malloc_string_buffer(new_len + 1) }
 	mut start := 0
@@ -614,9 +614,9 @@ fn (s string) replace_sparse_byte(key u8, with string, new_len int) string {
 		}
 		unsafe {
 			vmemcpy(buf + pos, s.str + start, offset)
-			vmemcpy(buf + pos + offset, with.str, with.len)
+			vmemcpy(buf + pos + offset, sub.str, sub.len)
 		}
-		pos += offset + with.len
+		pos += offset + sub.len
 		start += offset + 1
 	}
 	unsafe {
