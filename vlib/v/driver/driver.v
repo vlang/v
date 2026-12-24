@@ -11620,6 +11620,17 @@ fn is_native_ssa_backend(backend string) bool {
 	return backend in ['arm64', 'amd64']
 }
 
+// native_checked_unsafe_warning reports the checks missing from a native
+// -checked-unsafe build whose checked allocator define was dropped, or '' when
+// all checks are active. Native Boehm support is currently macOS arm64 only:
+// other native `-gc boehm` builds have no collector and keep the allocator.
+fn native_checked_unsafe_warning(user_defines []string) string {
+	if 'checked_unsafe' in user_defines {
+		return ''
+	}
+	return 'warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory, pointer and C buffer checks are disabled by a garbage collector, -prealloc or -freestanding (native Boehm support is currently macOS arm64 only)'
+}
+
 fn input_uses_minimal_literal_output_builtin(input_file string, prefs &pref.Preferences, is_test_command bool, is_checker_fixture bool) bool {
 	if prefs.backend != 'c' && !is_native_ssa_backend(prefs.backend) {
 		return false
@@ -14695,12 +14706,9 @@ pub fn run(args []string) {
 		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
 	}
 	if checked_unsafe && is_native_ssa_backend(backend) {
-		// Say which half of the mode is missing instead of letting a hardening
-		// build believe that all checks are active.
-		if 'checked_unsafe' in user_defines {
-			eprintln('warning: -checked-unsafe on the native backend keeps index bounds, manual memory checks and pointer checks; pointer field accesses (`p.field`) are not checked yet')
-		} else {
-			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
+		warning := native_checked_unsafe_warning(user_defines)
+		if warning.len > 0 {
+			eprintln(warning)
 		}
 	}
 	prefs.user_defines = user_defines

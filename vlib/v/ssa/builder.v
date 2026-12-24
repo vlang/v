@@ -16453,16 +16453,22 @@ fn (b &Builder) pointer_cast_struct_name(id flat.NodeId) ?u32 {
 }
 
 fn (mut b Builder) build_arrow_selector_base_ptr(base_id flat.NodeId, base flat.Node) ValueID {
+	mut ptr := ValueID(-1)
 	if base.kind == .ident {
 		if addr := b.vars.get(base.value_text()) {
-			return b.emit1(.load, b.deref_type(addr), addr)
+			ptr = b.emit1(.load, b.deref_type(addr), addr)
 		}
-	}
-	if base.kind == .selector && b.selector_has_addressable_root(&base) {
+	} else if base.kind == .selector && b.selector_has_addressable_root(&base) {
 		base_addr := b.build_selector_addr(base)
-		return b.emit1(.load, b.deref_type(base_addr), base_addr)
+		ptr = b.emit1(.load, b.deref_type(base_addr), base_addr)
 	}
-	return b.build_expr(base_id)
+	if ptr < 0 {
+		ptr = b.build_expr(base_id)
+	}
+	// Validate the full pointee before any field offset is applied, so a field
+	// read or write on freed or out-of-bounds memory panics like `*p` does.
+	b.emit_checked_deref(ptr, b.deref_type(ptr))
+	return ptr
 }
 
 // build_spawn_expr transfers evaluated call arguments to a pthread trampoline.

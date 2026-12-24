@@ -11745,18 +11745,19 @@ use-after-free accesses panic instead of corrupting memory, and indexing also
 validates the final address against the tracked allocation, so a corrupted or
 torn array or string header cannot turn the length check into an out-of-bounds
 access. The native backends (`-b amd64`, `-b arm64`) also use the checked
-allocator, and validate pointer indexing and dereferences (`p[i]`, `*p`)
-against it, so an out-of-bounds or use-after-free pointer access panics instead
-of touching adjacent or stale memory. Native builds with a garbage collector,
-`-prealloc` or `-freestanding` keep the index bounds checks only.
+allocator, and validate pointer accesses (`p[i]`, `*p`, `p.field`) against it,
+so an out-of-bounds or use-after-free pointer access panics instead of touching
+adjacent or stale memory. Native Boehm support is currently macOS arm64 only;
+only builds with an actual garbage collector, `-prealloc` or `-freestanding`
+drop the checked allocator and keep the index bounds checks only.
 
 Explicit `C.malloc` and `C.free` calls keep using the C heap and are not
 tracked. Free such memory with `C.free`: passing it to V's `free` panics, unless
 the program is built with `-d checked_unsafe_allow_foreign_free`.
 
-The C backend validates pointer field accesses (`p.field`) against the tracked
-allocation too, so reading or writing a field after `free` panics instead of
-touching stale memory. The native backends do not check them yet.
+Both the C and native backends validate pointer field accesses (`p.field`)
+against the tracked allocation, so reading or writing a field after `free`
+panics instead of touching stale memory.
 
 The native backends also check the buffer arguments of well-known C calls:
 `memcpy`, `memmove`, `memset`, `memcmp`, `strncpy`, `snprintf`, `vsnprintf`,
