@@ -5653,11 +5653,11 @@ fn (mut g FlatGen) gen_type_declaration_block() {
 	g.struct_decls()
 	g.fixed_array_typedefs()
 	g.sum_pointer_slot_typedefs()
+	g.multi_return_typedefs()
+	g.optional_typedefs()
 	g.type_alias_decls_at_phase(false, true)
 	g.fn_ptr_typedefs()
 	g.type_alias_decls_at_phase(true, true)
-	g.multi_return_typedefs()
-	g.optional_typedefs()
 	g.gen_ownership_recursive_drop_helper_forward_decls()
 }
 
@@ -18134,8 +18134,9 @@ fn (g &FlatGen) const_ident_c_name(name string) string {
 	} else {
 		'${mod}.${name}'
 	}
-	if qualified in g.tc.fn_ret_types {
+	if qualified in g.tc.fn_ret_types || (g.tc.autofree_mode && name in g.tc.fn_ret_types) {
 		// V distinguishes value and call lookup; C needs distinct storage symbols.
+		// In -autofree mode main's functions can be keyed by their bare name.
 		return '_const_${g.cname(qualified)}'
 	}
 	if name.contains('.') {
