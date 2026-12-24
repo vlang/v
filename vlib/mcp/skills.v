@@ -639,7 +639,7 @@ fn (mut s Server) read_skill_resource(req Request, ctx Context, skill_uri string
 			}
 		}
 		return HandledRequest{
-			response: response_with_json(req.id, encode_value(result))
+			response: response_with_json(req.id, encode_read_resource_result(result))
 		}
 	}
 	if uri !in entry.paths {
@@ -673,7 +673,7 @@ fn (mut s Server) read_skill_resource(req Request, ctx Context, skill_uri string
 		}
 	}
 	return HandledRequest{
-		response: response_with_json(req.id, encode_value(ReadResourceResult{
+		response: response_with_json(req.id, encode_read_resource_result(ReadResourceResult{
 			contents: [resource_contents_from_bytes(uri, mime_type, served)]
 		}))
 	}

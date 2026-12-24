@@ -448,8 +448,10 @@ keeps that distinction. `subscription_id_of` returns decoded string IDs and
 numeric IDs as text for display.
 The call returns when its matching acknowledgment arrives, without waiting for
 the live stdio subscription to close. Notifications read while awaiting later
-responses remain available through `take_notifications`. HTTP listen requests
-use `Accept: text/event-stream` to agree with the server's subscription transport.
+responses remain available through `take_notifications`. Every POST lists both
+`application/json` and `text/event-stream`, and a listen is served as SSE
+whenever the client accepts `text/event-stream`, since its acknowledgment has to
+arrive before the response that closes it.
 
 ```v oksyntax
 import mcp
@@ -552,7 +554,9 @@ but `mount` returns an error.
 
 2026-07-28 stateless requests additionally require `Mcp-Method` (and
 `Mcp-Name` where it applies) on every POST, and never receive an
-`MCP-Session-Id`.
+`MCP-Session-Id`. Their errors follow the transport's status rules: an
+unimplemented method is `404`, a missing client capability `400`, and a
+malformed request body too.
 
 ## Tests
 

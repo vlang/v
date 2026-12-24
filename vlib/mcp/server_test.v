@@ -1351,7 +1351,8 @@ fn test_http_stateless_rejects_removed_methods() {
 			data:   stateless_request(1, method, '', '', '')
 			header: stateless_http_header(method, '')
 		})
-		assert response.status_code == 200
+		// An unimplemented method is a 404 on the Streamable HTTP transport.
+		assert response.status_code == 404
 		assert decode_response(response.body)!.error.code == method_not_found.code
 	}
 }
@@ -1434,13 +1435,18 @@ fn test_stdio_stateless_logs_need_a_requested_log_level() {
 	silent := server.dispatch_message(stateless_request(1, 'tools/call', 'shout', '', ''),
 		stdio_session_id, .stdio)!
 	assert decode_response(silent.response)!.error.code == 0
-	// stdio has no response stream, so the request-scoped notification is
-	// simply dropped, and no session is left behind to buffer it.
+	// Without a requested log level the request-scoped notification is not
+	// produced, and no session is left behind to buffer it.
+	assert silent.events.len == 0
 	assert !server.session_exists(stdio_session_id)
 
 	logged := server.dispatch_message(stateless_request(2, 'tools/call', 'shout', 'debug', ''),
 		stdio_session_id, .stdio)!
 	assert decode_response(logged.response)!.error.code == 0
+	// The event is handed back for the stdio transport to write before the
+	// response, since the ephemeral session is gone afterwards.
+	assert logged.events.len == 1
+	assert logged.events[0].body.contains('notifications/message')
 	assert !server.session_exists(stdio_session_id)
 }
 
@@ -1711,13 +1717,33 @@ fn test_http_listen_returns_a_finite_sse_stream() {
 
 fn test_http_listen_requires_sse_acceptance() {
 	mut server, url := spawn_stateless_server()!
+	mut header := stateless_http_header('subscriptions/listen', '')
+	header.set(.accept, 'application/json')
+	response := http.fetch(
+		method: .post
+		url:    url
+		data:   listen_request(1, true, false, false, [])
+		header: header
+	)!
+	assert response.status_code == 406
+	server.close()
+}
+
+fn test_http_listen_serves_sse_for_a_json_capable_accept() {
+	mut server, url := spawn_stateless_server()!
+	// The client MUST list both media types, so an equal-weight Accept is the
+	// normal case and must still get the SSE stream listen needs.
 	response := http.fetch(
 		method: .post
 		url:    url
 		data:   listen_request(1, true, false, false, [])
 		header: stateless_http_header('subscriptions/listen', '')
 	)!
-	assert response.status_code == 406
+	assert response.status_code == 200
+	assert response.header.get(.content_type)?.starts_with(event_stream_content_type)
+	messages := parse_sse_messages(response.body)!
+	assert messages.len == 2
+	assert decode_notification(messages[0])!.method == listen_acknowledged_method
 	server.close()
 }
 
@@ -1911,8 +1937,9 @@ fn test_stateless_request_requires_client_capabilities_in_meta() {
 		params: missing
 	}.encode(), stdio_session_id, .stdio)!
 	response := decode_response(dispatch.response)!
-	assert response.error.code == invalid_request.code
-	assert response.error.code == -32600
+	// A missing required field is invalid params, not an invalid request.
+	assert response.error.code == invalid_params.code
+	assert response.error.code == -32602
 	// The message names the key that is missing.
 	assert response.error.message.contains(meta_client_capabilities_key)
 
@@ -2464,4 +2491,387 @@ fn test_origin_is_allowed_accepts_loopback_and_configured_origins() {
 	assert !restricted.origin_is_allowed('http://localhost:3000')
 	wildcard := new_server(name: 'origin', version: '0', allowed_origins: ['*'])
 	assert wildcard.origin_is_allowed('https://anything.example')
+}
+
+fn test_dispatch_rejects_invalid_jsonrpc_framing() {
+	mut server := new_server(name: 'framing-server', version: '1.0.0')
+	unusable_ids := [
+		'{"jsonrpc":"2.0","id":null,"method":"ping"}',
+		'{"jsonrpc":"2.0","id":true,"method":"ping"}',
+		'{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}',
+		'{"jsonrpc":"2.0","id":1.5,"method":"ping"}',
+	]
+	for raw in unusable_ids {
+		mut seen := false
+		server.dispatch_message(raw, stdio_session_id, .stdio) or {
+			seen = true
+			assert err.code() == invalid_request.code, raw
+			request_id := if err is ProtocolError { err.request_id } else { '' }
+			assert request_id == '', raw
+		}
+		assert seen, raw
+	}
+	// A wrong or absent jsonrpc member is rejected, but a usable id is echoed.
+	mut seen := false
+	server.dispatch_message('{"jsonrpc":"1.0","id":5,"method":"ping"}', stdio_session_id,
+		.stdio) or {
+		seen = true
+		assert err.code() == invalid_request.code
+		request_id := if err is ProtocolError { err.request_id } else { '' }
+		assert request_id == '5'
+	}
+	assert seen
+	seen = false
+	server.dispatch_message('{"id":6,"method":"ping"}', stdio_session_id, .stdio) or {
+		seen = true
+		assert err.code() == invalid_request.code
+		request_id := if err is ProtocolError { err.request_id } else { '' }
+		assert request_id == '6'
+	}
+	assert seen
+	// An id-less message is still a notification, not an invalid request.
+	dispatch := server.dispatch_message('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}',
+		stdio_session_id, .stdio)!
+	assert !dispatch.has_response
+}
+
+fn test_http_error_responses_echo_the_request_id() {
+	mut server := new_stateless_test_server()!
+	// An unsupported version is rejected before dispatch, but the id is readable.
+	mut header := stateless_http_header('tools/list', '')
+	header.set_custom(mcp_protocol_version_header, '1999-01-01')!
+	body := Request{
+		id:     encode_id(14)
+		method: 'tools/list'
+		params: '{"_meta":{"${meta_protocol_version_key}":"1999-01-01"}}'
+	}.encode()
+	mut response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   body
+		header: header
+	})
+	assert response.status_code == 400
+	decoded := decode_response(response.body)!
+	assert decoded.id == '14'
+	assert decoded.error.code == unsupported_protocol_version.code
+
+	// A header/body version mismatch on the stateless path.
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   stateless_request(15, 'tools/list', '', '', '')
+		header: build_stateless_header(protocol_version_2025_11_25, 'tools/list', '')
+	})
+	assert response.status_code == 400
+	assert decode_response(response.body)!.id == '15'
+	assert decode_response(response.body)!.error.code == header_mismatch.code
+
+	// A missing Mcp-Method header.
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   stateless_request(16, 'tools/list', '', '', '')
+		header: build_stateless_header(protocol_version_2026_07_28, '', '')
+	})
+	assert response.status_code == 400
+	assert decode_response(response.body)!.id == '16'
+	assert decode_response(response.body)!.error.code == header_mismatch.code
+	server.close()
+}
+
+fn test_http_stateless_reports_malformed_2026_requests() {
+	mut server := new_stateless_test_server()!
+	meta := '"${meta_protocol_version_key}":"${protocol_version_2026_07_28}"'
+	// A batch is an invalid request, an undecodable body a parse error.
+	for body, expected in {
+		'[{"jsonrpc":"2.0","id":8,"method":"tools/list"}]': invalid_request.code
+		'{"jsonrpc":"2.0","id":7,':                         parse_error.code
+	} {
+		response := server.handle_http_request(http.Request{
+			method: .post
+			url:    '/mcp'
+			data:   body
+			header: stateless_http_header('tools/list', '')
+		})
+		assert response.status_code == 400, body
+		assert decode_response(response.body)!.error.code == expected, body
+	}
+	// Missing `_meta` members are invalid params, not header mismatches.
+	missing_capabilities := Request{
+		id:     encode_id(2)
+		method: 'tools/list'
+		params: '{"_meta":{${meta}}}'
+	}.encode()
+	mut response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   missing_capabilities
+		header: stateless_http_header('tools/list', '')
+	})
+	assert response.status_code == 400
+	assert decode_response(response.body)!.error.code == invalid_params.code
+
+	// A null capabilities member counts as missing.
+	null_capabilities := Request{
+		id:     encode_id(4)
+		method: 'tools/list'
+		params: '{"_meta":{${meta},"${meta_client_capabilities_key}":null}}'
+	}.encode()
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   null_capabilities
+		header: stateless_http_header('tools/list', '')
+	})
+	assert decode_response(response.body)!.error.code == invalid_params.code
+
+	// A mistyped logLevel is rejected instead of hiding the whole `_meta`.
+	bad_log_level := '{"jsonrpc":"2.0","id":6,"method":"tools/list","params":{"_meta":{${meta},"${meta_client_capabilities_key}":{},"${meta_log_level_key}":5}}}'
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   bad_log_level
+		header: stateless_http_header('tools/list', '')
+	})
+	decoded := decode_response(response.body)!
+	assert decoded.error.code == invalid_params.code
+	assert decoded.id == '6'
+
+	// An unknown logLevel is rejected too.
+	unknown_log_level := '{"jsonrpc":"2.0","id":6,"method":"tools/list","params":{"_meta":{${meta},"${meta_client_capabilities_key}":{},"${meta_log_level_key}":"verbose"}}}'
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   unknown_log_level
+		header: stateless_http_header('tools/list', '')
+	})
+	assert decode_response(response.body)!.error.code == invalid_params.code
+
+	// An unsupported header version wins over the body version.
+	mut header := stateless_http_header('tools/list', '')
+	header.set_custom(mcp_protocol_version_header, '2099-01-01')!
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   stateless_request(9, 'tools/list', '', '', '')
+		header: header
+	})
+	unsupported := decode_response(response.body)!
+	assert unsupported.error.code == unsupported_protocol_version.code
+	assert unsupported.error.data.contains('"supported"')
+}
+
+fn test_http_stateless_maps_error_codes_to_statuses() {
+	mut server := new_stateless_test_server()!
+	// -32601: a method that 2026-07-28 removed.
+	mut response := server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   stateless_request(1, 'ping', '', '', '')
+		header: stateless_http_header('ping', '')
+	})
+	assert response.status_code == 404
+	assert decode_response(response.body)!.error.code == method_not_found.code
+	assert decode_response(response.body)!.id == '1'
+
+	// -32021: a handler that needs a capability the client did not declare.
+	server.add_tool(Tool{ name: 'needs_sampling' }, fn (_ Context, _ string) !ToolResult {
+		return missing_required_client_capability.err()
+	})!
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   stateless_request(2, 'tools/call', 'needs_sampling', '', '')
+		header: stateless_http_header('tools/call', 'needs_sampling')
+	})
+	assert response.status_code == 400
+	assert decode_response(response.body)!.error.code == missing_required_client_capability.code
+	assert decode_response(response.body)!.id == '2'
+
+	// Any other error keeps 200.
+	response = server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		data:   stateless_request(3, 'tools/call', 'unknown', '', '')
+		header: stateless_http_header('tools/call', 'unknown')
+	})
+	assert response.status_code == 200
+	assert decode_response(response.body)!.error.code == invalid_params.code
+	server.close()
+}
+
+struct CapturingWriter {
+mut:
+	chunks []string
+}
+
+fn (mut w CapturingWriter) write(buf []u8) !int {
+	w.chunks << buf.bytestr()
+	return buf.len
+}
+
+fn test_stdio_2026_request_events_precede_the_response() {
+	mut server := new_server(name: 'events-server', version: '1.0.0', enable_logging: true)
+	srv := &server
+	server.add_tool(Tool{ name: 'work' }, fn [srv] (ctx Context, _ string) !ToolResult {
+		ctx.notify_progress(1, 2, 'half')
+		mut s := unsafe { srv }
+		s.notify_log(.info, 'work', '"hello"')
+		return tool_text_result('done')
+	})!
+	mut writer := &CapturingWriter{}
+	mut output := &StdioOutput{
+		writer: writer
+	}
+	work := chan string{cap: 1}
+	work <- Request{
+		id:     encode_id(1)
+		method: 'tools/call'
+		params: '{"name":"work","arguments":{},"_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{},"progressToken":"p1","${meta_log_level_key}":"debug"}}'
+	}.encode()
+	work.close()
+	server.handle_stdio_messages(work, mut output, stdio_session_id, .stdio)!
+	lines := writer.chunks.join('').split_into_lines().filter(it != '')
+	assert lines.len == 3, lines.str()
+	assert lines[0].contains('notifications/progress'), lines.str()
+	assert lines[1].contains('notifications/message'), lines.str()
+	assert lines[2].contains('"id":1'), lines.str()
+}
+
+fn test_2026_request_rejects_server_initiated_requests() {
+	mut server := new_server(name: 'mrtr-server', version: '1.0.0')
+	server.add_tool(Tool{ name: 'roots' }, fn (ctx Context, _ string) !ToolResult {
+		ctx.list_roots(2 * time.second) or {
+			return tool_text_result(err.msg())
+		}
+		return tool_text_result('answered')
+	})!
+	sw := time.new_stopwatch()
+	dispatch := server.dispatch_message(Request{
+		id:     encode_id(1)
+		method: 'tools/call'
+		params: '{"name":"roots","arguments":{},"_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}","${meta_client_capabilities_key}":{"roots":{}}}}'
+	}.encode(), stdio_session_id, .stdio)!
+	result := decode_response(dispatch.response)!.decode_result[ToolResult]()!
+	assert result.content.contains('require_roots'), result.content
+	// The request is refused at once instead of waiting for the timeout.
+	assert sw.elapsed().milliseconds() < 1000, 'the call waited ${sw.elapsed().milliseconds()} ms'
+}
+
+fn test_tool_call_and_prompt_get_reject_invalid_params() {
+	mut server := new_server(name: 'params-server', version: '1.0.0')
+	server.add_tool(Tool{ name: 'echo' }, fn (_ Context, args string) !ToolResult {
+		return tool_text_result('got ${args}')
+	})!
+	server.add_prompt(Prompt{
+		name:      'greet'
+		arguments: [
+			PromptArgument{
+				name:     'who'
+				required: true
+			},
+		]
+	}, fn (_ Context, args string) !GetPromptResult {
+		return GetPromptResult{
+			messages: [prompt_text_message('user', 'args=${args}')]
+		}
+	})!
+	server.add_completion(CompletionRef{ ref_type: 'ref/prompt', name: 'greet' }, 'who',
+		fn (_ Context, _ string, _ string) !CompletionResult {
+			return CompletionResult{
+				values: ['world']
+			}
+		})!
+	// Register a 2025-11-25 session so the stateful path serves the requests.
+	server.dispatch_message(Request{
+		id:     encode_id(0)
+		method: 'initialize'
+		params: encode_initialize_params(InitializeParams{
+			protocol_version: protocol_version
+			capabilities:     '{}'
+			client_info:      Implementation{
+				name:    'c'
+				version: '1'
+			}
+		})
+	}.encode(), stdio_session_id, .stdio)!
+	server.dispatch_message(new_notification('notifications/initialized', empty).encode(),
+		stdio_session_id, .stdio)!
+	requests := [
+		'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":[1,2]}}',
+		'{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"greet"}}',
+		'{"jsonrpc":"2.0","id":3,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"nope"},"argument":{"name":"who","value":"w"}}}',
+		'{"jsonrpc":"2.0","id":4,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"greet"}}}',
+	]
+	for raw in requests {
+		dispatch := server.dispatch_message(raw, stdio_session_id, .stdio)!
+		assert decode_response(dispatch.response)!.error.code == invalid_params.code, raw
+	}
+	// The valid forms still succeed.
+	valid := server.dispatch_message('{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"greet","arguments":{"who":"V"}}}',
+		stdio_session_id, .stdio)!
+	assert decode_response(valid.response)!.error.code == 0
+}
+
+fn test_add_tool_rejects_invalid_schemas_and_names() {
+	mut server := new_server(name: 'tool-validation', version: '1.0.0')
+	handler := noop_tool_handler
+	invalid := [
+		Tool{
+			name: ' padded '
+		},
+		Tool{
+			name:         'str'
+			input_schema: '{"type":"string"}'
+		},
+		Tool{
+			name:         'nul'
+			input_schema: 'null'
+		},
+		Tool{
+			name:          'bad'
+			output_schema: 'not json'
+		},
+	]
+	for tool in invalid {
+		mut rejected := false
+		server.add_tool(tool, handler) or {
+			rejected = true
+		}
+		assert rejected, tool.name
+	}
+	// A valid object schema is accepted.
+	server.add_tool(Tool{
+		name:         'ok'
+		input_schema: '{"type":"object","properties":{"x":{"type":"string"}}}'
+	}, handler)!
+	assert 'ok' in server.tools
+}
+
+fn test_resources_read_keeps_empty_text() {
+	mut server := new_server(name: 'empty-resource', version: '1.0.0')
+	initialize_stdio_session(mut server)!
+	server.add_resource(Resource{
+		uri:       'file:///empty.txt'
+		name:      'empty'
+		mime_type: 'text/plain'
+	}, fn (_ Context, uri string) !ReadResourceResult {
+		return ReadResourceResult{
+			contents: [
+				ResourceContents{
+					uri:       uri
+					mime_type: 'text/plain'
+					text:      ''
+				},
+			]
+		}
+	})!
+	dispatch := server.dispatch_message(new_request(1, 'resources/read', ReadResourceParams{
+		uri: 'file:///empty.txt'
+	}).encode(), stdio_session_id, .stdio)!
+	response := decode_response(dispatch.response)!
+	assert response.error.code == 0
+	assert response.result.contains('"text":""'), response.result
+	assert response.result.contains('"mimeType":"text/plain"'), response.result
 }

@@ -338,6 +338,71 @@ fn decode_envelope(raw string) !MessageEnvelope {
 	return json.decode_standard[MessageEnvelope](raw) or { return err }
 }
 
+// is_json_integer reports whether `value` is a JSON integer token: an
+// optional minus followed by digits, with no fraction or exponent. MCP allows
+// only strings and integers as request ids.
+fn is_json_integer(value string) bool {
+	if value.len == 0 {
+		return false
+	}
+	mut i := 0
+	if value[0] == `-` {
+		i++
+	}
+	if i >= value.len {
+		return false
+	}
+	if value[i] == `0` {
+		return i == value.len - 1
+	}
+	for ; i < value.len; i++ {
+		if !value[i].is_digit() {
+			return false
+		}
+	}
+	return true
+}
+
+// request_id_is_usable reports whether a raw `id` member is a JSON string or
+// integer, the only types MCP allows. `null`, booleans, objects, arrays and
+// non-integers are not usable ids.
+fn request_id_is_usable(id string) bool {
+	trimmed := id.trim_space()
+	if trimmed.len == 0 || trimmed == null.str() {
+		return false
+	}
+	if trimmed[0] == json_quote {
+		return true
+	}
+	return is_json_integer(trimmed)
+}
+
+// validate_jsonrpc_envelope enforces the JSON-RPC 2.0 framing MCP requires of
+// every inbound message: the jsonrpc member must be "2.0", and a present id
+// must be a string or an integer. An absent id is a valid notification.
+fn validate_jsonrpc_envelope(envelope MessageEnvelope) ?ResponseError {
+	if envelope.jsonrpc != jsonrpc_version {
+		return invalid_request
+	}
+	id := envelope.id.trim_space()
+	if id == '' {
+		return none
+	}
+	if !request_id_is_usable(id) {
+		return invalid_request
+	}
+	return none
+}
+
+// usable_envelope_id returns the id to echo in an error response, or '' when
+// it cannot be used (absent, null or of an invalid type), which encodes as null.
+fn usable_envelope_id(envelope MessageEnvelope) string {
+	if request_id_is_usable(envelope.id) {
+		return envelope.id
+	}
+	return ''
+}
+
 // Transport is the boundary between MCP messages and the wire format.
 pub interface Transport {
 mut:
@@ -493,6 +558,12 @@ pub fn (mut c Client) send_request(request Request) !Response {
 		}
 		retry := c.build_input_retry(request, response)!
 		if retry.method.len == 0 {
+			// The client declares no extensions, so `complete` and
+			// `input_required` are the only result types it can understand.
+			result_type := result_type_of(response.result)
+			if response.error.code == 0 && result_type != result_type_complete {
+				return error('mcp.Client: unsupported resultType `${result_type}`')
+			}
 			return response
 		}
 		current = retry
@@ -689,11 +760,18 @@ fn (mut c Client) inject_stateless_meta(request Request) Request {
 	if c.config.baggage.trim_space() != '' {
 		fields << '"baggage":${json.encode(c.config.baggage.trim_space())}'
 	}
+	// Merge into an existing `_meta` instead of appending a second member:
+	// duplicated `_meta` keys are resolved differently by each parser, and
+	// most of them keep only one of the two objects.
+	mut params := request.params.trim_space()
+	if json_object_body(params) == none {
+		params = '{}'
+	}
 	return Request{
 		jsonrpc: request.jsonrpc
 		id:      request.id
 		method:  request.method
-		params:  merge_params(request.params, '"_meta":{${fields.join(',')}}')
+		params:  with_object_meta_members(params, fields)
 	}
 }
 
@@ -741,7 +819,10 @@ struct ResultTypeEnvelope {
 // re-encoded verbatim.
 struct InputRequestsEnvelope {
 	input_requests map[string]json.Any @[json: inputRequests]
-	request_state  string              @[json: requestState]
+	// request_state is optional: a result may carry only the state a later
+	// retry echoes, without asking for input yet. The optional keeps an
+	// explicitly empty value from being treated as absent.
+	request_state ?string @[json: requestState]
 }
 
 // build_input_retry answers a MRTR result by running the registered handlers
@@ -765,15 +846,20 @@ fn (mut c Client) build_input_retry(original Request, response Response) !Reques
 		}
 		responses << '${json.encode(key)}:${answer}'
 	}
-	if responses.len == 0 {
-		return error('mcp.Client: input_required result without inputRequests')
+	if responses.len == 0 && wrapper.request_state == none {
+		return error('mcp.Client: input_required result without inputRequests or requestState')
 	}
-	mut extra_fields := ['"inputResponses":{${responses.join(',')}}']
-	if wrapper.request_state != '' {
-		extra_fields << '"requestState":${json.encode(wrapper.request_state)}'
+	mut extra_fields := []string{}
+	if responses.len != 0 {
+		extra_fields << '"inputResponses":{${responses.join(',')}}'
 	}
+	if request_state := wrapper.request_state {
+		extra_fields << '"requestState":${json.encode(request_state)}'
+	}
+	// The spec requires a fresh id for the retry: it is an independent
+	// request, and the loop waits for the id it sent.
 	return Request{
-		id:     original.id
+		id:     encode_id(c.next_request_id())
 		method: original.method
 		params: merge_params(original.params, extra_fields.join(','))
 	}
@@ -1089,13 +1175,9 @@ fn (mut transport HttpTransport) send(message string) ! {
 	mut header := transport.header
 	header.set(.content_type, default_content_type)
 	method := transport.request_method(message)
-	if method == 'subscriptions/listen' {
-		// An HTTP listen stream is only served as a finite SSE response; the
-		// stateless server gate rejects a JSON capable Accept for it.
-		header.set(.accept, event_stream_content_type)
-	} else {
-		header.set(.accept, streamable_http_accept)
-	}
+	// Both media types on every POST, as the transport requires; the server
+	// picks SSE for a listen stream even when JSON is equally acceptable.
+	header.set(.accept, streamable_http_accept)
 	if transport.stateless_2026 {
 		// The 2026-07-28 headers mirror the body, so a mismatch is impossible
 		// by construction. The version comes from the `_meta` the client just
@@ -1120,6 +1202,11 @@ fn (mut transport HttpTransport) send(message string) ! {
 		data:   message
 		header: header
 	)!
+	if response.status_code >= 400 {
+		messages := error_response_messages(response)!
+		transport.pending << messages
+		return
+	}
 	if session_id := response.header.get_custom(mcp_session_id_header) {
 		transport.session_id = session_id
 	}
@@ -1131,11 +1218,36 @@ fn (mut transport HttpTransport) send(message string) ! {
 	messages := parse_http_response_messages(response)!
 	if messages.len != 0 {
 		transport.pending << messages
-		return
 	}
-	if response.status_code >= 400 {
-		return error('mcp.http: server returned HTTP ${response.status_code} without an MCP payload')
+}
+
+// is_jsonrpc_message reports whether `raw` decodes as a JSON-RPC 2.0
+// message, so an HTTP error body is not queued as one.
+fn is_jsonrpc_message(raw string) bool {
+	envelope := decode_envelope(raw) or { return false }
+	return envelope.jsonrpc == jsonrpc_version
+}
+
+// error_response_messages extracts the messages of an HTTP error response.
+// A 4xx may still carry a real JSON-RPC error, which is the answer the caller
+// has to see. Anything else is an HTTP-level failure, and its body is not an
+// MCP message: the returned error reports the status instead of trying to
+// decode it, with the `WWW-Authenticate` challenge when the server sent one.
+fn error_response_messages(response http.Response) ![]string {
+	messages := parse_http_response_messages(response) or { []string{} }
+	valid := messages.filter(is_jsonrpc_message(it))
+	if valid.len != 0 {
+		return valid
 	}
+	mut detail := 'mcp.http: server returned HTTP ${response.status_code}'
+	if challenge := response.header.get(.www_authenticate) {
+		detail += ' (WWW-Authenticate: ${challenge})'
+	}
+	body := response.body.trim_space()
+	if body != '' {
+		detail += ': ${body}'
+	}
+	return error(detail)
 }
 
 // request_version reads the 2026-07-28 protocol version a message declares in
