@@ -553,7 +553,7 @@ fn test_a_ctrl_break_counts_when_the_command_ends_by_itself_on_windows() {
 
 // Where a process is started by a fork, as on macOS, the new one has the signal handlers of
 // `v timeout` and no process group of its own for a moment. The signal must end it then too.
-// On macOS about 1 signal in 2000 is still lost, when it comes right as the command is executed.
+// On macOS about 1 such signal in 3000 is still lost (3 of 9000 runs); why is not known.
 fn test_a_signal_while_the_command_starts_is_not_lost() {
 	$if windows {
 		return
