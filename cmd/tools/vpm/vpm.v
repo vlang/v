@@ -15,7 +15,7 @@ const settings = init_settings()
 const default_vpm_server_urls = ['https://vpm.vlang.io', 'https://vpm.url4e.com']
 const vpm_server_urls = rand.shuffle_clone(default_vpm_server_urls) or { [] } // ensure that all queries are distributed fairly
 const valid_vpm_commands = ['help', 'search', 'install', 'link', 'update', 'upgrade', 'outdated',
-	'audit', 'list', 'remove', 'show', 'unlink', 'why', 'vendor', 'registry']
+	'audit', 'attest', 'list', 'remove', 'show', 'unlink', 'why', 'vendor', 'registry']
 const excluded_dirs = ['.cache', 'vlib']
 
 fn main() {
@@ -75,6 +75,9 @@ fn main() {
 		}
 		'audit' {
 			vpm_audit(query)
+		}
+		'attest' {
+			vpm_attest(query)
 		}
 		'list' {
 			vpm_list()

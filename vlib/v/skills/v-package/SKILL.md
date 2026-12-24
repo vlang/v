@@ -19,6 +19,7 @@ v install <module>   # install a package
 v update             # update the installed packages
 v outdated           # which installed packages have a newer version
 v audit              # which installed packages match a security advisory
+v attest <module>    # sign an installed module's content hash
 v list               # what is installed
 v remove <module>    # remove a package
 v show <module>      # information about a package
