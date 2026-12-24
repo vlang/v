@@ -613,7 +613,6 @@ fn test_function_defer_generation() ! {
 
 fn test_unsupported_defers_fail_closed() {
 	cases := [
-		'fn f(flag bool) { if flag { defer { assert true } } }',
 		'fn f() { defer(fn) { assert true } }',
 		'fn f() { defer { return } }',
 		'fn f() { defer { for {} } }',

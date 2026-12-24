@@ -33,7 +33,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	directory := project_test_directory()
 	defer { os.rmdir_all(directory) or {} }
 	path := os.join_path(directory, 'mixed.v')
-	os.write_file(path, 'module mixed\nfn safe(x int) { assert x == x }\nfn unsupported(x int) int {\nadd := fn (y int) int { return y + 1 }\nreturn add(x)\n}')!
+	os.write_file(path, 'module mixed\nfn safe(x int) { assert x == x }\nfn unsupported(x int) int {\nfor {}\nreturn x\n}')!
 	result := project_verify(['--solver', solver, path])
 	assert result.exit_code == 3, result.output
 	assert result.output.contains('proved assertion'), result.output

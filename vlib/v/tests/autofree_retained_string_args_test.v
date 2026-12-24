@@ -375,3 +375,138 @@ fn test_autofree_retained_string_args() {
 		assert variadic.count('free ptr:') == variadic.count('malloc_noscan'), variadic
 	}
 }
+
+// A generic container can return a stored string and then free its slot. That is safe for a
+// literal, which is never freed, so the copy that such a call stores must stay a literal.
+const autofree_stored_literal_source = "module main
+
+import datatypes
+
+type Sum = int | string
+
+struct Box[T] {
+mut:
+	items []T
+}
+
+fn (mut b Box[T]) add(t T) {
+	b.items << t
+}
+
+fn (mut b Box[T]) add_all(list ...T) {
+	b.items << list
+}
+
+fn (mut b Box[T]) replace_first(t T) T {
+	old := b.items[0]
+	b.items[0] = t
+	return old
+}
+
+fn (mut b Box[T]) take() T {
+	old := b.items[0]
+	b.items.delete(0)
+	return old
+}
+
+fn swap[T](mut a []T, t T) T {
+	old := a[0]
+	a[0] = t
+	return old
+}
+
+fn insert_param(mut h datatypes.MinHeap[string], s string) {
+	h.insert(s)
+}
+
+fn boxes(flag bool) {
+	mut b := Box[string]{}
+	s := 'one'
+	t := 'two'
+	b.add(s)
+	println(b.replace_first(t))
+	b.add_all(s, t)
+	b.add(if flag { s } else { t })
+	b.items.insert(0, s)
+	b.items.prepend(t)
+	unsafe { b.items.push_many(&s, 1) }
+	for b.items.len > 0 {
+		println(b.take())
+	}
+	mut a := ['x']
+	println(swap(mut a, s))
+	println(swap(mut a, t))
+	println(a)
+	println(s + t)
+}
+
+fn sums() {
+	mut b := Box[Sum]{}
+	s := 'sum'
+	b.add(Sum(s))
+	println(b.replace_first(s))
+	println(b.take())
+}
+
+fn containers() ! {
+	mut heap := datatypes.MinHeap[string]{}
+	mut s := 'beta'
+	heap.insert(s)
+	s = 'alpha'
+	heap.insert(s)
+	insert_param(mut heap, 'gamma')
+	for _ in 0 .. 3 {
+		println(heap.pop()!)
+	}
+	front := 'front'
+	back := 'back'
+	mut deque := datatypes.new_deque[string]()
+	deque.push_back(front)
+	deque.push_back(back)
+	println(deque.pop_front()!)
+	println(deque.pop_back()!)
+	mut slots := datatypes.new_slot_map[string]()
+	key := slots.insert(front)
+	println(slots.remove(key) or { 'none' })
+	mut bimap := datatypes.new_bimap[string, string]()
+	bimap.set(front, back)!
+	println(bimap.delete_value(back))
+	mut queue := datatypes.new_indexed_priority_queue[string, int]()
+	queue.push(back, 2)!
+	queue.push(front, 1)!
+	println(queue.pop()!)
+	println(queue.pop()!)
+}
+
+fn main() {
+	boxes(true)
+	sums()
+	containers()!
+}
+"
+
+const autofree_stored_literal_output = ['one', 'two', 'one', 'two', 'one', 'two', 'one', 'one',
+	'x', 'one', "['two']", 'onetwo', "Sum('sum')", "Sum('sum')", 'alpha', 'beta', 'gamma', 'front',
+	'back', 'front', 'true', 'front', 'back']
+
+fn test_autofree_stored_literal() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_stored_literal_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_stored_literal_source) or { panic(err) }
+	mut sanitizer_flags := [[]string{}]
+	$if macos {
+		sanitizer_flags << ['-cc', 'clang', '-cflags', '-fsanitize=address']
+	}
+	os.setenv('ASAN_OPTIONS', 'detect_leaks=0', true)
+	for flags in sanitizer_flags {
+		mut command := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none']
+		command << flags
+		command << ['run', source]
+		out := os.exec(command)
+		assert out.exit_code == 0, out.output
+		assert out.output.trim_space().split_into_lines() == autofree_stored_literal_output, out.output
+	}
+}

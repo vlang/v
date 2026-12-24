@@ -85,7 +85,7 @@ A string local or parameter that a call stores is copied, so its owner can still
 applies to the value of `insert`, `prepend`, `try_insert`, `try_push` and `push_many`, to a
 parameter sent to a channel, to the arguments of a spawned call, and to an argument of a generic
 or variadic parameter or a named argument (`f(name: s)`), unless the callee is proven to only
-read it.
+read it. These copies share string literals, which are never freed.
 
 ## Temporary call results
 

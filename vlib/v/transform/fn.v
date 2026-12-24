@@ -10683,6 +10683,10 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		// site: a recursive sum type such as `toml.Any` would otherwise expand a large switch
 		// (one arm per variant, recursively) at each site and overflow the AST. The helper body
 		// is synthesized exactly once (see build_default_clone_helper_fn).
+		// The helper copies string literals, so a clone that shares them can't use it.
+		if t.clone_shares_literals {
+			return t.make_compiler_default_sum_clone_value(source, clean_id)
+		}
 		return t.request_default_clone_helper(source, clean_id)
 	}
 	info := t.lookup_struct_info(clean_id) or { return source }

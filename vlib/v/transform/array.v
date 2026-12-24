@@ -1827,7 +1827,8 @@ fn (mut t Transformer) clone_borrowed_array_append_value(source_id NodeId, value
 }
 
 // make_borrowed_read_clone clones `value`, which `source_id` reads. A read that
-// copy_generic_string_params marked shares string literals instead of copying them.
+// copy_generic_string_params marked, or an argument that a call stores, shares string literals
+// instead of copying them.
 fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32, allow_method bool) NodeId {
 	old_shares_literals := t.clone_shares_literals
 	t.clone_shares_literals = !isnil(t.tc) && t.tc.generated_read_shares_literals(source_id)
@@ -2722,7 +2723,7 @@ fn (mut t Transformer) pushed_local_copy(value_id NodeId, elem_type_id u32) Node
 	source := t.transform_expr(t.first_child(address))
 	copy_name := t.new_temp(arr_val_temp_prefix)
 	t.set_var_type(copy_name, elem_type_id)
-	t.pending_stmts << t.make_decl_assign_typed(copy_name, t.make_compiler_default_borrowed_clone_value(source,
+	t.pending_stmts << t.make_decl_assign_typed(copy_name, t.make_borrowed_read_clone(address_id, source,
 		elem_type_id, true), elem_type_id)
 	return t.make_prefix(.amp, t.make_ident_typed(copy_name, elem_type_id))
 }
