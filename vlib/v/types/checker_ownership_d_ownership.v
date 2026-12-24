@@ -23535,6 +23535,21 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 			return .reject_copy
 		}
 	}
+	// A global or static outlives the call that reads it. A consumer that takes
+	// ownership (a return, an assignment, an append or a literal element) must
+	// receive an independent clone, so a later replacement of the global cannot
+	// free the value the consumer still holds.
+	if tc.autofree_mode && tc.ownership_expr_reads_outliving_storage(clean_id) {
+		outliving_type := tc.ownership_projection_value_type(clean_id)
+		mut copy_seen := map[u32]bool{}
+		if tc.ownership_copy_has_independent_storage(outliving_type, mut copy_seen) {
+			st.borrowed_projection_actions[int(id)] = .clone_value
+			if clean_id != id {
+				st.borrowed_projection_actions[int(clean_id)] = .clone_value
+			}
+			return .clone_value
+		}
+	}
 	is_string_view := tc.ownership_expr_is_string_view(id)
 	if !retained && !is_string_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
@@ -23554,6 +23569,27 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		st.borrowed_projection_actions[int(clean_id)] = action
 	}
 	return action
+}
+
+// ownership_expr_reads_outliving_storage reports whether `id` reads an owned
+// value from a `__global` or a `static` local of the current function.
+fn (tc &TypeChecker) ownership_expr_reads_outliving_storage(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind !in [.ident, .selector, .index] {
+		return false
+	}
+	root, _ := tc.ownership_projection_root_path(id)
+	if root.len == 0 || !tc.ownership_name_outlives_fn(root) {
+		return false
+	}
+	if !tc.ownership_type_requires_destruction(tc.resolve_type(id)) {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	return tc.ownership_copy_has_independent_storage(tc.resolve_type(id), mut seen)
 }
 
 // ownership_smartcast_view_missing_clone reports the type that cannot be cloned when `id`
@@ -23877,6 +23913,10 @@ fn (mut tc TypeChecker) ownership_clone_autofree_aggregate_alias(id flat.NodeId,
 			&& (!aggregate_storage || !tc.ownership_autofree_copies_string_parameter(id, typ)))
 		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
 		return false
+	}
+	if tc.ownership_expr_reads_outliving_storage(id) {
+		tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
+		return true
 	}
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 	return true
