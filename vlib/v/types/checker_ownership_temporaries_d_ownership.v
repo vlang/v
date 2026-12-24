@@ -1088,10 +1088,21 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 	return none
 }
 
+// ownership_calls_builtin_array_method reports whether the call `id` of the method
+// `name` on an array of type `receiver` runs the builtin array method. A user can
+// declare a method of the same name on the array type or on an alias of it.
+fn (tc &TypeChecker) ownership_calls_builtin_array_method(id flat.NodeId, receiver Type, name string) bool {
+	if tc.alias_declares_method(receiver, name) {
+		return false
+	}
+	resolved := tc.resolved_call_name(id) or { return true }
+	return resolved == 'array.${name}'
+}
+
 // ownership_param_strings_map_clone reports `p.f.map(it.clone())`, where `p.f` is a
 // `[]string` of the parameter. The result is a new array of new strings, so it
 // shares no storage with the parameter.
-fn (tc &TypeChecker) ownership_param_strings_map_clone(node flat.Node, callee flat.Node, parameter string, param_type Type) bool {
+fn (tc &TypeChecker) ownership_param_strings_map_clone(id flat.NodeId, node flat.Node, callee flat.Node, parameter string, param_type Type) bool {
 	if node.children_count != 2 || callee.kind != .selector || callee.value != 'map'
 		|| callee.children_count != 1 {
 		return false
@@ -1100,7 +1111,8 @@ fn (tc &TypeChecker) ownership_param_strings_map_clone(node flat.Node, callee fl
 		return false
 	}
 	clean := unalias_type(typ)
-	if clean !is Array || unalias_type(*(clean as Array).elem_type) !is String {
+	if clean !is Array || unalias_type(*(clean as Array).elem_type) !is String
+		|| !tc.ownership_calls_builtin_array_method(id, typ, 'map') {
 		return false
 	}
 	arg := tc.a.node(tc.ownership_unwrap_expr(tc.a.child(&node, 1)))
@@ -1121,7 +1133,7 @@ fn (tc &TypeChecker) ownership_param_strings_map_clone(node flat.Node, callee fl
 // as `p.f.map(T{it.name.clone()})`. The result is a new array, and its elements
 // share no storage with the parameter. `p.f.any(expr)` and `p.f.all(expr)` only
 // read the elements: their result is a bool.
-fn (tc &TypeChecker) ownership_param_array_map_copies(node flat.Node, callee flat.Node, parameter string, param_type Type, depth int) bool {
+fn (tc &TypeChecker) ownership_param_array_map_copies(id flat.NodeId, node flat.Node, callee flat.Node, parameter string, param_type Type, depth int) bool {
 	if depth >= 16 || node.children_count != 2 || callee.kind != .selector
 		|| callee.value !in ['map', 'any', 'all'] || callee.children_count != 1 || parameter == 'it' {
 		return false
@@ -1130,7 +1142,7 @@ fn (tc &TypeChecker) ownership_param_array_map_copies(node flat.Node, callee fla
 		return false
 	}
 	clean := unalias_type(typ)
-	if clean !is Array {
+	if clean !is Array || !tc.ownership_calls_builtin_array_method(id, typ, callee.value) {
 		return false
 	}
 	mapped := tc.ownership_unwrap_expr(tc.a.child(&node, 1))
@@ -1338,8 +1350,8 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				}
 			}
 		}
-		if tc.ownership_param_strings_map_clone(node, callee, parameter, param_type)
-			|| tc.ownership_param_array_map_copies(node, callee, parameter, param_type, depth) {
+		if tc.ownership_param_strings_map_clone(id, node, callee, parameter, param_type)
+			|| tc.ownership_param_array_map_copies(id, node, callee, parameter, param_type, depth) {
 			return true
 		}
 		mut receiver := flat.empty_node
