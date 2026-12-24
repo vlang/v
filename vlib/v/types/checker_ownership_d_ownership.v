@@ -5824,7 +5824,7 @@ fn (mut tc TypeChecker) ownership_prescan_expr_carries_owner(id flat.NodeId) boo
 // `'${n}'` or `'${counts[key]}'`, whose part is a parameter of `fn_node` or an element of
 // one, and whose type has a builtin `str()` that allocates. The return prescan runs before
 // the body is checked, so the part's type comes from the parameter declaration.
-fn (mut tc TypeChecker) ownership_prescan_param_interp_allocates(fn_node flat.Node, id flat.NodeId) bool {
+fn (tc &TypeChecker) ownership_prescan_param_interp_allocates(fn_node flat.Node, id flat.NodeId) bool {
 	mut cur := id
 	for tc.valid_node_id(cur) && tc.a.node(cur).kind == .paren && tc.a.node(cur).children_count > 0 {
 		cur = tc.a.child(tc.a.node(cur), 0)
@@ -5906,7 +5906,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_value_param_field(fn_node flat
 
 // ownership_prescan_param_value_type returns the type of a parameter of `fn_node` read by
 // `id`, directly or through an array or map index, while the body is not checked yet.
-fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id flat.NodeId, depth int) ?Type {
+fn (tc &TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id flat.NodeId, depth int) ?Type {
 	if depth > 8 || !tc.valid_node_id(id) {
 		return none
 	}
@@ -5930,6 +5930,14 @@ fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id
 				}
 			}
 			return none
+		}
+		.selector {
+			if node.children_count != 1 { return none }
+			owner := unalias_type(unwrap_pointer(tc.ownership_prescan_param_value_type(fn_node,
+				tc.a.child(node, 0), depth + 1)?))
+			if owner !is Struct { return none }
+			field_type := tc.struct_field_type_name(owner.source_type_id(), node.value)?
+			return tc.parse_type(field_type)
 		}
 		.index {
 			if node.value == 'range' || node.children_count < 2 {
@@ -21845,7 +21853,12 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 	node := tc.a.node(clean_id)
 	match node.kind {
 		.string_literal { return true }
-		.string_interp { return tc.ownership_string_interp_allocates(clean_id) }
+		.string_interp {
+			// During the prescan, a field of a parameter has no type yet.
+			return tc.ownership_string_interp_allocates(clean_id)
+				|| (tc.ownership != unsafe { nil } && tc.ownership.fresh_string_prescan_fn != ''
+					&& tc.ownership_prescan_param_interp_allocates(tc.ownership.fresh_string_prescan_node, clean_id))
+		}
 		.block {
 			return node.children_count > 0
 				&& tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))
