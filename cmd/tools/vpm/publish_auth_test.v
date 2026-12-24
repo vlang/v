@@ -23,6 +23,19 @@ fn test_short_module_name_and_repo_url_normalization() {
 	assert strip_git_suffix('https://github.com/vlang/v.git') == 'https://github.com/vlang/v'
 	assert auth_header_value('site-tok') == 'Bearer site-tok'
 	assert auth_header_value('Bearer site-tok') == 'Bearer site-tok'
+	mut name, mut version := split_published_version('demo@1.0.0')
+	assert name == 'demo' && version == '1.0.0'
+	name, version = split_published_version('publisher.demo@v1.2.3')
+	assert name == 'publisher.demo' && version == 'v1.2.3'
+	name, version = split_published_version('no-version')
+	assert name == '' && version == ''
+}
+
+fn test_publish_categories_parsing() {
+	slugs := publish_categories(['publish', '--categories=web, db', '--category=database',
+		'--category=../escape', '--category=web'])
+	assert slugs == ['web', 'db', 'database']
+	assert publish_categories(['publish']).len == 0
 }
 
 fn test_make_stored_zip_has_valid_headers_and_crc() {

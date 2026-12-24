@@ -287,10 +287,17 @@ directory with restrictive permissions (`VPM_CONFIG_DIR` overrides that
 directory). `VPM_TOKEN` or `VPM_TOKEN_<HOST>` takes precedence for CI; both send
 `Authorization: Bearer <token>`.
 
+Trust boundary: `--method=github-token` sends your GitHub token to the
+configured VPM site in exchange for a site-scoped VPM token. Use it only with
+a site you trust; `device` and `loopback` never expose a GitHub token to the
+VPM site.
+
 `v publish` registers or updates the module in the current directory on the VPM
 catalog site, using the GitHub URL from `v.mod` and `git remote get-url origin`.
 The site verifies your push access to the repository, including organization
-repositories. Pass `--dry-run` to inspect the request before sending it.
+repositories. `--categories=web,db` or repeatable `--category=slug` set package
+categories; omitting both leaves existing categories unchanged on update. Pass
+`--dry-run` to inspect the request before sending it.
 
 ```sh
 v publish
@@ -304,4 +311,14 @@ in `v.mod`. `v registry serve` accepts these uploads when a token from the VPM
 site is presented; the registry checks the account and repository push access
 against the site before storing an archive. `VPM_REGISTRY_AUTH_SITE` selects the
 site used for that check.
+
+Registry versions can be marked yanked or restored with:
+
+```sh
+v yank demo@1.0.0 --registry https://registry.example.com
+v unyank demo@1.0.0 --registry https://registry.example.com
+```
+
+`--repository` overrides the backing GitHub repository URL when the command is
+not run inside the module's checkout.
 

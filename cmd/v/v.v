@@ -141,7 +141,7 @@ fn main() {
 		&& command !in ['version', '-version', '--version', 'help', '-h', '--help', 'new', 'init',
 			'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search', 'show',
 			'unlink', 'update', 'upgrade', 'vlib-docs', 'get', 'interpret', 'login', 'logout',
-			'whoami', 'publish']
+			'whoami', 'publish', 'yank', 'unyank']
 		&& pref.tcc_with_prod_requested(compiler_args) {
 		eprintln('tcc is not allowed with -prod')
 		exit(1)
@@ -169,7 +169,7 @@ fn main() {
 	if command in external_commands
 		|| command in ['new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit',
 			'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs',
-			'login', 'logout', 'whoami', 'publish'] {
+			'login', 'logout', 'whoami', 'publish', 'yank', 'unyank'] {
 		if command == 'test' {
 			runs := project_test_runs(args, command_index)
 			if runs.len > 1 {
@@ -536,7 +536,7 @@ fn find_command(args []string) (int, string) {
 			|| arg in ['version', '-version', '--version', 'help', '-h', '--help', 'get', 'interpret',
 				'new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit', 'remove',
 				'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs', 'login',
-				'logout', 'whoami', 'publish'] {
+				'logout', 'whoami', 'publish', 'yank', 'unyank'] {
 			return i, arg
 		}
 		if !arg.starts_with('-') {
@@ -641,7 +641,8 @@ fn run_external_tool(args []string, command_index int, command string) {
 			'vcreate'
 		}
 		'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search', 'show',
-		'unlink', 'update', 'upgrade', 'why', 'vendor', 'login', 'logout', 'whoami', 'publish' {
+		'unlink', 'update', 'upgrade', 'why', 'vendor', 'login', 'logout', 'whoami', 'publish',
+		'yank', 'unyank' {
 			'vpm'
 		}
 		'vlib-docs' {

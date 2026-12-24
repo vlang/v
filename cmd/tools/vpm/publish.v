@@ -52,7 +52,10 @@ fn vpm_publish(query []string) {
 		vpm_error('v.mod has no valid module name.')
 		exit(1)
 	}
-	registry := cmdline.option(args, '--registry', os.getenv_opt('VPM_REGISTRY') or { '' })
+	mut registry := cli_option(args, '--registry')
+	if registry == '' {
+		registry = os.getenv_opt('VPM_REGISTRY') or { '' }
+	}
 	if registry != '' {
 		publish_to_registry(normalize_server_url(registry), mod, short_name, repo_url, target_dir, args)
 	} else {
@@ -128,6 +131,9 @@ fn publish_to_catalog(origin string, mod vmod.Manifest, short_name string, repo_
 	form.set('name', short_name)
 	form.set('url', repo_url)
 	form.set('description', mod.description)
+	for slug in publish_categories(args) {
+		form.set('category_${slug}', '1')
+	}
 	full_name := '${repo_owner(repo_url)}.${short_name}'
 	exists := catalog_package_exists(origin, full_name, token)
 	method := if exists { http.Method.put } else { http.Method.post }
@@ -155,6 +161,64 @@ fn publish_to_catalog(origin string, mod vmod.Manifest, short_name string, repo_
 	println('${verb} ${full_name} on ${origin}.')
 }
 
+// cli_option reads a flag in either `--flag value` or `--flag=value` form.
+fn cli_option(args []string, flag string) string {
+	val := cmdline.option(args, flag, '')
+	if val != '' {
+		return val
+	}
+	prefix := '${flag}='
+	for arg in args {
+		if arg.starts_with(prefix) {
+			return arg[prefix.len..]
+		}
+	}
+	return ''
+}
+
+fn cli_options(args []string, flag string) []string {
+	mut values := cmdline.options(args, flag)
+	prefix := '${flag}='
+	for arg in args {
+		if arg.starts_with(prefix) {
+			values << arg[prefix.len..]
+		}
+	}
+	return values
+}
+
+// publish_categories collects category slugs from --categories=a,b and
+// repeatable --category=slug. An empty list means "leave categories unchanged"
+// on update, matching the site API's distinction from an empty web form.
+fn publish_categories(args []string) []string {
+	mut slugs := []string{}
+	for raw in cli_option(args, '--categories').split(',') {
+		slug := raw.trim_space()
+		if valid_category_slug(slug) && slug !in slugs {
+			slugs << slug
+		}
+	}
+	for slug in cli_options(args, '--category') {
+		if valid_category_slug(slug) && slug !in slugs {
+			slugs << slug
+		}
+	}
+	return slugs
+}
+
+fn valid_category_slug(slug string) bool {
+	if slug == '' || slug.len > 40 {
+		return false
+	}
+	for c in slug {
+		if !((c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`)
+			|| (c >= `0` && c <= `9`) || c == `-` || c == `_`) {
+			return false
+		}
+	}
+	return true
+}
+
 fn catalog_package_exists(origin string, full_name string, token string) bool {
 	resp := vpm_auth_request(.get,
 		'${origin}/api/packages/${urllib.query_escape(full_name)}', '', token) or { return false }
@@ -171,7 +235,7 @@ fn publish_to_registry(registry string, mod vmod.Manifest, short_name string, re
 		vpm_error('not logged in to ${publish_site_url()}; run `v login` first.')
 		exit(1)
 	}
-	mut version := cmdline.option(args, '--version', '')
+	mut version := cli_option(args, '--version')
 	if version == '' {
 		version = git_exact_tag(dir)
 	}

@@ -1,0 +1,11 @@
+Mark a published registry version as yanked without deleting its archive.
+
+Usage: v yank MODULE@VERSION --registry URL [--repository URL] [--dry-run]
+
+MODULE@VERSION names the version to yank, for example `demo@1.0.0`. A VPM site
+token from `v login` is required. --repository identifies the backing GitHub
+repository; when omitted it is taken from git origin or v.mod in the current
+directory. VPM_REGISTRY can be used instead of --registry.
+
+A yanked version stays downloadable for existing lockfiles but is no longer
+selected as a new dependency.
