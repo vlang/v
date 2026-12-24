@@ -18,10 +18,22 @@ fn check_key_wrap_kek(kek []u8) ! {
 	}
 }
 
-// wipe_key_wrap_cipher wipes the round keys of the KEK, then releases them.
+// wipe_key_wrap_cipher wipes the round keys of the KEK, then releases them and the cipher, as
+// `AesGcm.wipe` does. `block` must not be used after it.
 fn wipe_key_wrap_cipher(mut block cipher.Block) {
-	if mut block is AesCipher {
-		unsafe { block.wipe() }
+	// A copy of the interface value, not of the cipher: it points at the same `AesCipher`.
+	b := block
+	if b is AesCipher {
+		mut c := b as &AesCipher
+		keys := c.keys
+		unsafe { c.wipe() }
+		// The caller made the cipher and holds the only handle to it.
+		$if !prealloc {
+			unsafe {
+				free(keys)
+				free(c)
+			}
+		}
 	}
 }
 

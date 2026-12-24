@@ -71,6 +71,22 @@ fn test_wipe_on_the_zero_value_does_nothing() {
 	assert c.keys == unsafe { nil }
 }
 
+// A second `wipe` must do nothing. After the first one the round keys are empty arrays, so a
+// second pass over them would leave no trace: the test puts marked words in their place, and a
+// second wipe must leave them as they are.
+fn test_second_wipe_does_nothing() {
+	mut block := new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
+	mut c := block as &AesCipher
+	unsafe { c.wipe() }
+	assert c.keys.wiped
+	c.keys.enc = []u32{len: 4, init: 7}
+	c.keys.dec = []u32{len: 4, init: 9}
+	unsafe { c.wipe() }
+	assert c.keys.enc == [u32(7), 7, 7, 7]
+	assert c.keys.dec == [u32(9), 9, 9, 9]
+	assert c.keys.wiped
+}
+
 // build_prog builds `prog` with `flags` into `dir` and returns the program's path.
 fn build_prog(dir string, name string, flags []string, prog string) string {
 	exe := os.join_path(dir, name)
@@ -110,13 +126,9 @@ fn test_cipher_used_after_wipe_panics() {
 			assert res.output.contains('crypto.aes: cipher used after wipe'), '${mode} ${op}: ${res.output}'
 			assert !res.output.contains('used:'), '${mode} ${op}: ${res.output}'
 		}
-		// While the deprecated `AesCipher.free` exists, `-autofree` refuses a copy of the cipher and
-		// frees a returned copy itself, which wipes the original. A test run under `-autofree`
-		// builds with that compiler also here. Run the copies when `free` is removed.
+		// A test run under `-autofree` starts its own compiler, which also checks ownership and
+		// refuses the copies in this program as moves. The `autofree` row above still runs them.
 		$if autofree {
-			continue
-		}
-		if mode == 'autofree' {
 			continue
 		}
 		copies := build_prog(dir, 'copies_${mode}', flags, os.join_path(testdata, 'wipe_copies.vv'))

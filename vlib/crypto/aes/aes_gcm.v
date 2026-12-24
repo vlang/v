@@ -81,14 +81,6 @@ pub fn (mut g AesGcm) wipe() {
 	}
 }
 
-// free wipes and releases the state of `g`, as `wipe` does.
-@[deprecated: 'use AesGcm.wipe() instead']
-@[deprecated_after: '2027-06-30']
-@[unsafe]
-pub fn (mut g AesGcm) free() {
-	unsafe { g.wipe() }
-}
-
 // nonce_size returns the size of nonce (in bytes).
 pub fn (g &AesGcm) nonce_size() int {
 	return gcm_nonce_size

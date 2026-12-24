@@ -40,10 +40,9 @@ With `-prealloc` the round keys are wiped but their memory is not released. AES-
 working values that give the key back, such as E(K, J0) and the expected tag, before it returns.
 Local working values on the stack and in registers are not wiped.
 
-`free()` on `AesCipher` and `AesGcm` is deprecated and does what `wipe()` does. The method is
-not called `free` any more because `-autofree` calls a method of that name on a copy by itself,
-which would wipe the keys of the cipher still in use. Until `free()` is removed, `-autofree`
-refuses a direct value copy of an `AesCipher`, and a copy a function returns wipes the original.
+The method is called `wipe`, not `free`, because `-autofree` calls a method named `free` on a
+copy by itself, which would wipe the keys of a cipher still in use. `AesCipher.free()` and
+`AesGcm.free()` were removed: call `wipe()` instead.
 
 The nonce must be unique for every message encrypted with the same key, and
 the additional data (`ad`) passed to `decrypt` must match the one used for

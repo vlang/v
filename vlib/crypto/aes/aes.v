@@ -62,13 +62,6 @@ pub fn (mut c AesCipher) wipe() {
 	c.keys.dec = []u32{}
 }
 
-// free wipes the round keys of `c` and releases them, as `wipe` does.
-@[deprecated: 'use AesCipher.wipe() instead']
-@[deprecated_after: '2027-06-30']
-pub fn (mut c AesCipher) free() {
-	unsafe { c.wipe() }
-}
-
 // round_keys returns the round keys of `c`, and panics after `wipe`.
 @[inline]
 fn (c &AesCipher) round_keys() &RoundKeys {

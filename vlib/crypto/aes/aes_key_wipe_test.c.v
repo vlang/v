@@ -280,6 +280,25 @@ fn test_cipher_wipe_releases_the_round_keys() {
 	C.key_scan_end()
 }
 
+// key_wrap and key_unwrap make a cipher of their own for the KEK and hold its only handle: the
+// helper they wipe it with must release the cipher and its round keys too, as AES-GCM does.
+fn test_key_wrap_cipher_wipe_releases_the_cipher() {
+	if skip_prealloc() {
+		return
+	}
+	C.key_scan_reset()
+	C.key_scan_begin()
+	mut block := new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
+	c := block as &AesCipher
+	cipher, keys := voidptr(c), voidptr(c.keys)
+	assert C.key_scan_is_live(cipher) == 1, 'the cipher is not where this test looks'
+	assert C.key_scan_is_live(keys) == 1, 'the round keys are not where this test looks'
+	wipe_key_wrap_cipher(mut block)
+	assert C.key_scan_is_live(cipher) == 0, 'the key wrap helper did not release the cipher'
+	assert C.key_scan_is_live(keys) == 0, 'the key wrap helper did not release the round keys'
+	C.key_scan_end()
+}
+
 fn test_gcm_wipe_twice_is_safe() {
 	mut g := new_aes_gcm([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
 	unsafe {
