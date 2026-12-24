@@ -17,6 +17,14 @@ struct CheckedAccessCase {
 	exit_code int
 }
 
+const checked_access_structs = '
+struct Node {
+mut:
+	v int
+	pad [6]int
+}
+'
+
 fn test_arm64_checked_unsafe_pointer_access() {
 	$if macos && arm64 {
 		root := os.join_path(os.vtmp_dir(), 'arm64_checked_access_${os.getpid()}')
@@ -45,9 +53,33 @@ fn test_arm64_checked_unsafe_pointer_access() {
 				expected:  ''
 				exit_code: 0
 			},
+			CheckedAccessCase{
+				name:      'field_after_free'
+				body:      'mut n := &Node{ v: 77 }\nunsafe { free(n) }\nmut m := &Node{ v: 1234 }\nprintln(n.v)\nprintln(m.v)'
+				expected:  'use of freed memory'
+				exit_code: 1
+			},
+			CheckedAccessCase{
+				name:      'field_write_after_free'
+				body:      'mut n := &Node{ v: 77 }\nunsafe { free(n) }\nn.v = 9'
+				expected:  'use of freed memory'
+				exit_code: 1
+			},
+			CheckedAccessCase{
+				name:      'field_oob'
+				body:      'p := unsafe { &Node(malloc(sizeof(int))) }\nprintln(p.v)'
+				expected:  'out of bounds pointer access'
+				exit_code: 1
+			},
+			CheckedAccessCase{
+				name:      'field_valid'
+				body:      'mut n := &Node{ v: 77 }\nn.v = 88\nprintln(n.v)\nmut s := Node{ v: 5 }\np := &s\nprintln(p.v)'
+				expected:  '88'
+				exit_code: 0
+			},
 		]
 		for c in cases {
-			os.write_file(source, 'fn main() {\n${c.body}\n}\n')!
+			os.write_file(source, '${checked_access_structs}\nfn main() {\n${c.body}\n}\n')!
 			args := [@VEXE, '-gc', 'none', '-checked-unsafe', '-b', 'arm64', '-o', binary, source]
 			compiled := native_fixture.run('arm64', @VEXE, checked_access_compiler, args)
 			assert compiled.exit_code == 0, '${c.name}: ${compiled.output}'
