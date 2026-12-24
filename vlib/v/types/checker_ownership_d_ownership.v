@@ -389,6 +389,9 @@ mut:
 	// copied_conditional_result is set while collecting a conditional whose result the
 	// caller frees, so a branch that yields a borrowed name gives the result a copy.
 	copied_conditional_result bool
+	// leaked_strings holds the string locals, as `function\x01name`, that do not own the new
+	// string of an option_string_returns call. A container that stores one gets a copy.
+	leaked_strings map[string]bool
 	// option_strings_owned is set while option_string_returns counts as fresh_string_returns.
 	option_strings_owned bool
 	// unwrapped_call_id is the call whose `!`/`?`/`or { }` unwrapped success value is being
@@ -1009,6 +1012,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.owned_vars = src.owned_vars.clone()
 	result.owned_var_types = src.owned_var_types.clone()
 	result.moved_vars = src.moved_vars.clone()
+	result.leaked_strings = src.leaked_strings.clone()
 	result.borrowed_vars = ownership_clone_borrows(src.borrowed_vars)
 	result.ownership_fn_literal_ret_types = src.ownership_fn_literal_ret_types.clone()
 	for key, values in src.ownership_fn_literal_param_types {
@@ -14388,7 +14392,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	// needs no cleanup. rhs_node already looks through parentheses.
 	if tc.autofree_mode && rhs_node.kind != .string_literal && tc.a.node(lhs_id).kind == .ident
 		&& unalias_type(lhs_type) is String && (tc.ownership_expr_is_fresh_string(rhs_id)
-		|| tc.ownership_owns_option_string_call(rhs_id)) {
+		|| tc.ownership_owns_option_string_call(rhs_id, tc.a.node(lhs_id).value)) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -16562,10 +16566,13 @@ fn (mut tc TypeChecker) ownership_mark_autofree_field_copy(target_name string, e
 // ownership_store_clones_moved_local stores a copy of the local `name` in `target_name` under
 // -autofree when an earlier store already moved it, as in `arr << s; m[k] = s`. The local
 // stays readable after that move, but the first container frees the value, so a second
-// container that shares it would free it again. An empty `target_name` is a target without
+// container that shares it would free it again. A container also gets a copy of one of the
+// leaked_strings, which can have another name. An empty `target_name` is a target without
 // a storage name, such as a field of a call result.
 fn (mut tc TypeChecker) ownership_store_clones_moved_local(target_name string, expr_id flat.NodeId, name string, pos flat.NodeId) bool {
-	if !tc.autofree_mode || name !in tc.ownership_state().moved_vars {
+	if !tc.autofree_mode || (name !in tc.ownership_state().moved_vars
+		&& ((target_name != '' && !target_name.contains_any('.['))
+			|| !tc.ownership_is_leaked_string(name))) {
 		return false
 	}
 	clean_id := tc.ownership_unwrap_expr(expr_id)
@@ -16813,8 +16820,9 @@ fn (mut tc TypeChecker) ownership_alias_storage(lhs_name string, rhs_name string
 }
 
 // ownership_owns_option_string_call reports whether the locals that the call `id` is assigned to
-// own its result, when only option_string_returns proves that the result is a new string.
-fn (mut tc TypeChecker) ownership_owns_option_string_call(id flat.NodeId) bool {
+// own its result, when only option_string_returns proves that the result is a new string. If they
+// do not, `lhs_name` is one of the leaked_strings.
+fn (mut tc TypeChecker) ownership_owns_option_string_call(id flat.NodeId, lhs_name string) bool {
 	clean_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .call { return false }
 	mut st := tc.ownership_state()
@@ -16823,7 +16831,17 @@ fn (mut tc TypeChecker) ownership_owns_option_string_call(id flat.NodeId) bool {
 	st.option_strings_owned = true
 	is_fresh := tc.ownership_expr_is_fresh_string(clean_id)
 	st.option_strings_owned = prev_option_strings
-	return is_fresh && tc.ownership_target_owns_option_strings(clean_id)
+	if !is_fresh { return false }
+	if tc.ownership_target_owns_option_strings(clean_id) { return true }
+	st.leaked_strings['${st.cur_fn}\x01${lhs_name}'] = true
+	return false
+}
+
+// ownership_is_leaked_string reports whether the local `name` is one of the leaked_strings.
+fn (tc &TypeChecker) ownership_is_leaked_string(name string) bool {
+	st := tc.ownership
+	return st != unsafe { nil } && st.leaked_strings.len > 0
+		&& st.leaked_strings['${st.cur_fn}\x01${name}']
 }
 
 // ownership_target_owns_option_strings reports whether the new strings that `?string` calls give
@@ -17031,6 +17049,15 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 		tc.ownership_mark_owned(lhs_name, lhs_type, pos)
 		return true
 	}
+	if tc.autofree_mode && !tc.ownership_state().option_strings_owned
+		&& tc.ownership_state().option_string_returns.len > 0 && !lhs_name.contains_any('.[') {
+		mut st := tc.ownership_state()
+		st.option_strings_owned = true
+		if tc.ownership_fresh_string_conditional(cond_id) {
+			st.leaked_strings['${st.cur_fn}\x01${lhs_name}'] = true
+		}
+		st.option_strings_owned = false
+	}
 	mut moved_sources := []OwnershipConditionalMoveSource{}
 	prev_root := tc.ownership_state().conditional_result_root
 	tc.ownership_state().conditional_result_root = cond_id
@@ -17076,7 +17103,7 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 	}
 	if tc.autofree_mode && tc.a.nodes[int(if_id)].kind in [.if_expr, .match_stmt]
 		&& !tc.ownership_state().copied_conditional_result
-		&& tc.ownership_conditional_branches_only_borrow(if_id, 0) {
+		&& tc.ownership_conditional_branches_only_borrow(if_id, lhs_name.contains_any('.['), 0) {
 		// No branch makes the result an owner, so it stays a borrow and a branch that
 		// yields a name the function doesn't own needs no copy.
 		tc.ownership_state().borrowed_branch_depth++
@@ -17537,7 +17564,7 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 // `match` expression `id`, including nested ones, yields a literal or a plain name that the
 // function doesn't own, as in `if flag { text } else { "literal" }`. Such a result is never
 // an owner, so -autofree doesn't need to copy a borrowed branch value into it.
-fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, depth int) bool {
+fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, is_store bool, depth int) bool {
 	if depth > 16 || !tc.valid_node_id(id) {
 		return false
 	}
@@ -17554,8 +17581,8 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 			} else {
 				tc.branch_tail_expr_id(else_id)
 			}
-			return tc.ownership_conditional_branches_only_borrow(then_tail, depth + 1)
-				&& tc.ownership_conditional_branches_only_borrow(else_tail, depth + 1)
+			return tc.ownership_conditional_branches_only_borrow(then_tail, is_store, depth + 1)
+				&& tc.ownership_conditional_branches_only_borrow(else_tail, is_store, depth + 1)
 		}
 		.match_stmt {
 			mut branches := 0
@@ -17565,7 +17592,7 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 					continue
 				}
 				branches++
-				if !tc.ownership_conditional_branches_only_borrow(tc.branch_tail_expr_id(branch_id),
+				if !tc.ownership_conditional_branches_only_borrow(tc.branch_tail_expr_id(branch_id), is_store,
 					depth + 1) {
 					return false
 				}
@@ -17574,7 +17601,7 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 		}
 		.paren {
 			return node.children_count == 1
-				&& tc.ownership_conditional_branches_only_borrow(tc.a.child(&node, 0), depth + 1)
+				&& tc.ownership_conditional_branches_only_borrow(tc.a.child(&node, 0), is_store, depth + 1)
 		}
 		.string_literal {
 			return true
@@ -17591,6 +17618,7 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 			// A local that a container already took over is freed with that container, so
 			// another container that stores this result needs its own copy.
 			return name !in st.owned_vars && name !in st.moved_vars
+				&& !(is_store && tc.ownership_is_leaked_string(name))
 				&& tc.ownership_owned_descendant_names(name).len == 0
 		}
 		else {
