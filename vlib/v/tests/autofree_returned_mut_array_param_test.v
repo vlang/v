@@ -284,9 +284,8 @@ fn test_autofree_returned_shared_array_is_freed_once() {
 		source := os.join_path(root, '${program}.v')
 		os.write_file(source, text) or { panic(err) }
 		if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
-			asan := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
-				'-autofree', '-gc', 'none', '-cc', 'clang', '-cflags', '-fsanitize=address -g',
-				'run', source])
+			asan := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+				'-gc', 'none', '-cc', 'clang', '-cflags', '-fsanitize=address -g', 'run', source])
 			assert asan.exit_code == 0, '${program}: ${asan.output}'
 		}
 		out := run_traced(source)

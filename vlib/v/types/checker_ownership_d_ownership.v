@@ -7180,7 +7180,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_new_array(value flat.NodeId, l
 	}
 	return tc.a.node(id).kind in [.array_literal, .array_init]
 		&& (tc.ownership_prescan_array_is_empty(id)
-		|| tc.ownership_prescan_fresh_array_element(id, local_types))
+			|| tc.ownership_prescan_fresh_array_element(id, local_types))
 }
 
 // ownership_autofree_returns_string_param_copy_in_body is
