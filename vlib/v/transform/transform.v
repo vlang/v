@@ -3156,6 +3156,19 @@ fn new_transformer_view(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[str
 	}
 }
 
+// mark_drop_owned_used keeps the destructor that a synthetic `drop_owned` call
+// lowers to. The checker records drop sites only for source calls, so a call
+// the transform builds after checking has to mark its own destructor used.
+fn (mut t Transformer) mark_drop_owned_used(type_name_id u32) {
+	$if ownership ? {
+		if isnil(t.tc) || type_name_id == 0 { return }
+		method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+		for receiver in t.tc.ownership_drop_methods_for_type(t.tc.parse_type(type_name_id)) {
+			t.mark_fn_used_name('${flat.source_type_name(receiver)}.${method}')
+		}
+	}
+}
+
 fn (mut t Transformer) mark_fn_used_name(name string) {
 	if name == '' { return }
 	cache_slot := t.used_fn_name_cache_probe(name)

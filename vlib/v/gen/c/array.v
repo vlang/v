@@ -830,26 +830,16 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 			data_str = literal
 		}
 		aligned := g.tc.requires_aligned_allocation(fixed.elem_type)
-		allocator := if aligned {
-			'new_array_from_c_array_aligned'
-		} else {
-			'new_array_from_c_array'
-		}
-		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { '' }
+		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { ', 0' }
 		len_val := g.fixed_array_len_value(fixed)
-		copy_expr := '${allocator}(${len_val}, ${len_val}, sizeof(${c_elem}), &(${data_str})[0]${alignment_arg})'
 		if gated {
-			// Route gated fixed-array slices through the clamped slice_ni on a
-			// heap copy of the fixed data, matching dynamic-array semantics.
-			g.write('array__slice_ni(${copy_expr}, ${start_str}, ${end_str})')
+			// Clamped bounds, matching dynamic-array slice_ni semantics.
+			g.write('new_array_from_c_array_range_ni(${len_val}, sizeof(${c_elem}), &(${data_str})[0], ${start_str}, ${end_str}${alignment_arg})')
 			return
 		}
-		// Copy the complete fixed array before slicing so the runtime slice helper
-		// validates both bounds and the returned slice owns stable storage.
-		array_tmp := g.tmp_name()
-		start_tmp := g.tmp_name()
-		end_tmp := g.tmp_name()
-		g.write('({ Array ${array_tmp} = ${copy_expr}; int ${start_tmp} = (${start_str}); int ${end_tmp} = (${end_str}); array_slice(${array_tmp}, ${start_tmp}, ${end_tmp}); })')
+		// Allocate only the selected elements: the result owns its storage, unlike
+		// a slice of a temporary copy of the whole fixed array (#35421).
+		g.write('new_array_from_c_array_range(${len_val}, sizeof(${c_elem}), &(${data_str})[0], ${start_str}, ${end_str}${alignment_arg})')
 	} else if is_array {
 		arr_str := if is_ptr { '*${base_str}' } else { base_str }
 		if g.race {

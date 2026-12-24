@@ -2586,6 +2586,7 @@ fn (mut t Transformer) clone_map_assignment_rhs_if_needed(value NodeId, rhs_id N
 fn (mut t Transformer) append_map_value_drop_before_set(map_expr NodeId, map_type_id u32, key_name string, value_type_name_id u32, mut result []NodeId) {
 	if isnil(t.tc) || t.cur_fn_value_semantics { return }
 	if !t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type_name_id)) { return }
+	t.mark_drop_owned_used(value_type_name_id)
 	ptr_name := t.new_temp('map_old_value')
 	ptr := t.make_map_get_check_expr(map_expr, map_type_id, key_name)
 	result << t.make_decl_assign_typed(ptr_name, ptr, flat.source_type_voidptr)
@@ -3049,6 +3050,7 @@ fn (mut t Transformer) append_owned_lvalue_drop_before_assign_if(lvalue NodeId, 
 		|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(type_name_id)) {
 		return
 	}
+	t.mark_drop_owned_used(type_name_id)
 	drop_stmt := t.make_expr_stmt(t.make_call_typed('drop_owned', [lvalue], flat.source_type_void))
 	if guard >= 0 {
 		result << t.make_if_with_skip_ownership_drops(guard, t.make_block_skip_scope_drops([drop_stmt]), t.make_empty())

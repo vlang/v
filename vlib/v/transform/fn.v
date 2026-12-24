@@ -3971,6 +3971,14 @@ fn (mut t Transformer) transform_implicit_ref_arg(arg_id NodeId, param_type_id u
 			arg_type = concrete_type
 		}
 	}
+	// A smartcast expression is typed as its sum storage, but the branch reads
+	// the variant; a reference to it must be taken at the variant type.
+	if sc := t.find_smartcast_for_expr(arg_id) {
+		target := t.smartcast_target_type(sc)
+		if target != 0 {
+			arg_type = target
+		}
+	}
 	if arg_type == 0 {
 		arg_type = t.resolve_expr_type(arg_id)
 	}

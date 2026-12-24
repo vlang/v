@@ -495,6 +495,60 @@ fn new_array_from_c_array(len int, cap int, elm_size int, c_array voidptr) array
 	return arr
 }
 
+// Private function, used by V (`fixed[start..end]`): an owning array holding a
+// copy of the selected elements of a C array. Unlike a slice of a temporary
+// copy, its storage belongs to the result, so `free()` releases it (#35421).
+fn new_array_from_c_array_range(len int, elem_size int, c_array voidptr, start int, _end int, alignment uint) array {
+	end := if _end == max_i64 || _end == max_i32 { len } else { _end }
+	$if !no_bounds_checking {
+		if start > end {
+			panic('array.slice: invalid slice index (start>end):' + impl_i64_to_string(i64(start)) +
+				', ' + impl_i64_to_string(end))
+		}
+		if end > len {
+			panic('array.slice: slice bounds out of range (' + impl_i64_to_string(end) + ' >= ' +
+				impl_i64_to_string(len) + ')')
+		}
+		if start < 0 {
+			panic('array.slice: slice bounds out of range (start<0):' + impl_i64_to_string(start))
+		}
+	}
+	selected := end - start
+	data := unsafe { &u8(c_array) + u64(start) * u64(elem_size) }
+	if alignment > 16 {
+		return new_array_from_c_array_aligned(selected, selected, elem_size, data, alignment)
+	}
+	return new_array_from_c_array(selected, selected, elem_size, data)
+}
+
+// Private function, used by V (`fixed#[start..end]`): the clamped form of
+// new_array_from_c_array_range, matching `slice_ni` (#35421).
+fn new_array_from_c_array_range_ni(len int, elem_size int, c_array voidptr, _start int, _end int, alignment uint) array {
+	mut end := _end
+	mut start := _start
+	if start < 0 {
+		start = len + start
+		if start < 0 {
+			start = 0
+		}
+	}
+	if end < 0 {
+		end = len + end
+		if end < 0 {
+			end = 0
+		}
+	}
+	if end >= len {
+		end = len
+	}
+	if start >= len || start > end {
+		return array{
+			element_size: elem_size
+		}
+	}
+	return new_array_from_c_array_range(len, elem_size, c_array, start, end, alignment)
+}
+
 // Private function, used by V (`merged := [...base, 4, 5]`).
 // `base` is already an independent (typed/deep) clone produced by the caller
 // (cgen emits `array_clone_static_to_depth(base, depth)`), so this helper just
