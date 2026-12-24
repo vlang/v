@@ -22,6 +22,33 @@ fn check(values &map[string]Entry, key string, replace bool, mut calls []int) {
 	assert entry.names.len == 0
 }
 
+// The lookup owns the interpolated key and frees it.
+fn check_address(values &map[string]Entry, start string, end string, len int) {
+	entry := unsafe { &values['${start}${end}'] }
+	assert entry.names.len == len
+}
+
+// A key the lookup does not own stays with the caller.
+fn check_borrowed_key(values &map[string]Entry, key string) {
+	entry := unsafe { &values[key] }
+	assert entry.names.len == 1
+	assert key == 'hit'
+}
+
+fn fresh_counts() map[string]int {
+	return {
+		'one': 1
+	}
+}
+
+// The map that a call returns is freed after the lookup, so the address is that of a copy.
+fn check_fresh_map_address() {
+	present := unsafe { &fresh_counts()['one'] }
+	missing := unsafe { &fresh_counts()['two'] }
+	assert *present == 1
+	assert *missing == 0
+}
+
 fn replace_entry(values &map[string]Entry, key string, mut calls []int) {
 	mut entry := Entry{}
 	entry = unsafe { source(values, mut calls)[key] }
@@ -48,6 +75,15 @@ fn main() {
 			assert values.len == 1
 		}
 	}
+	C.interpolation_heap_start()
+	check_address(&values, 'h', 'it', 1)
+	assert C.interpolation_heap_stop() == 0
+	key := 'hit'.clone()
+	check_borrowed_key(&values, key)
+	assert key == 'hit'
+	C.interpolation_heap_start()
+	check_fresh_map_address()
+	assert C.interpolation_heap_stop() == 0
 	assert calls[0] == 8
 	stored := values['hit'] or { panic('missing entry') }
 	unsafe {
