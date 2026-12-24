@@ -1620,6 +1620,36 @@ fn test_skill_manifest_refreshes_after_disk_edit() {
 	assert 'skill://pdf-processing/references' in server.skill_dirs
 }
 
+// A digest mismatch must not fall back to stale bytes when the manifest
+// refresh fails: resources/read reports a protocol error instead.
+fn test_read_skill_resource_refuses_stale_bytes_when_refresh_fails() {
+	dir := skills_create_fixture()!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut server := new_server(
+		name:          'skills-server'
+		version:       '1.0.0'
+		enable_skills: true
+	)
+	server.add_skill_dir('', dir)!
+	skills_initialize(mut server)!
+	skill_uri := 'skill://pdf-processing/SKILL.md'
+	uri := 'skill://pdf-processing/references/FORMS.md'
+	// Force a digest mismatch while keeping the file readable on disk.
+	mut entry := server.skills[skill_uri]
+	entry.digests[uri] = 'sha256:${'0'.repeat(64)}'
+	// Make refresh_skill_dir fail deterministically.
+	entry.dir = os.join_path(dir, 'removed-skill-root')
+	server.skills[skill_uri] = entry
+	assert server.skills[skill_uri].digests[uri] == 'sha256:${'0'.repeat(64)}'
+	read := server.dispatch_message(new_request(2, 'resources/read', ReadResourceParams{
+		uri: uri
+	}).encode(), stdio_session_id, .stdio)!
+	resp := decode_response(read.response)!
+	assert resp.error.code == internal_error.code, 'expected a protocol error on refresh failure, got: ${read.response}'
+}
+
 fn test_extension_is_not_advertised_for_directory_reads_alone() {
 	mut server := new_server(
 		name:                  'directory-only'

@@ -25,9 +25,11 @@ pub:
 	referrer_policy string = 'strict-origin-when-cross-origin'
 }
 
-// set_headers writes the configured security headers onto the response. It
-// replaces any value already set, so a handler that sets e.g. its own
-// `Content-Security-Policy` keeps it and the middleware only fills the rest.
+// set_headers writes the configured security headers onto the response,
+// overwriting any value already set for those headers. Because the middleware
+// runs before route handlers, a handler that later sets e.g. its own
+// `Content-Security-Policy` replaces the configured default, while headers
+// the handler does not touch keep their configured values.
 pub fn (options &SecureHeadersOptions) set_headers(mut ctx Context) {
 	if options.content_security_policy != '' {
 		ctx.res.header.set_custom('Content-Security-Policy', options.content_security_policy) or {}
