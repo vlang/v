@@ -127,13 +127,13 @@ are serialized by the pool. `Stmt.close()` releases every prepared handle and is
 idempotent; using the statement after close returns an error.
 
 A driver can implement `PrepareDriver`, a `Driver` that adds
-`prepare(query) !PreparedStmt`, to provide real prepared statements. SQLite does.
-Drivers without it remain fully usable: their `Stmt` operations call
-`exec_param_many` on each checkout, so nothing is cached and the driver prepares
-the query for every execution. Prepared handles belong to their physical
-connection and are released before that connection is discarded or closed. A
-`PrepareDriver`'s `reset()` must keep its prepared statements valid; the pool
-reuses them across checkouts.
+`prepare(query) !PreparedStmt`, to provide real prepared statements. SQLite,
+MSSQL, PostgreSQL, and MySQL do. Drivers without it remain fully usable: their
+`Stmt` operations call `exec_param_many` on each checkout, so nothing is cached
+and the driver prepares the query for every execution. Prepared handles belong
+to their physical connection and are released before that connection is
+discarded or closed. A `PrepareDriver`'s `reset()` must keep its prepared
+statements valid; the pool reuses them across checkouts.
 
 ## Rows iterator and typed scan
 

@@ -7,6 +7,7 @@ $if db_mysql ? {
 }
 $if db_pg ? {
 	import db.pg
+	import sync
 }
 $if db_mssql ? {
 	import db.mssql
@@ -352,7 +353,11 @@ $if db_mysql ? {
 	}
 
 	fn (mut driver MysqlDriver) reset() ! {
-		driver.conn.reset()!
+		// mysql_reset_connection() releases prepared statements, but the pool
+		// keeps this connection's statements across checkouts, and a
+		// PrepareDriver's reset() must keep them valid. Drain pending results
+		// instead; session cleanup stays the caller's job.
+		driver.conn.use_result()
 	}
 
 	fn (mut driver MysqlDriver) transaction(command TransactionCommand, name string) ! {
@@ -362,13 +367,52 @@ $if db_mysql ? {
 	fn (mut driver MysqlDriver) close() ! {
 		driver.conn.close()!
 	}
+
+	@[heap]
+	struct MysqlPreparedStmt {
+	mut:
+		stmt   mysql.StmtHandle
+		closed bool
+	}
+
+	fn (mut prepared MysqlPreparedStmt) exec(params []string) ![]DriverRow {
+		if prepared.closed {
+			return error('db: prepared statement is closed')
+		}
+		return mysql_row_set_to_rows(prepared.stmt.execute_result(params)!)
+	}
+
+	fn (mut prepared MysqlPreparedStmt) exec_one(params []string) !DriverRow {
+		rows := prepared.exec(params)!
+		if rows.len == 0 {
+			return error('db: query returned no rows')
+		}
+		return rows[0]
+	}
+
+	fn (mut prepared MysqlPreparedStmt) close() ! {
+		if prepared.closed {
+			return
+		}
+		prepared.closed = true
+		prepared.stmt.close()
+	}
+
+	fn (mut driver MysqlDriver) prepare(query string) !PreparedStmt {
+		handle := driver.conn.prepare(query)!
+		return &MysqlPreparedStmt{
+			stmt: handle
+		}
+	}
 }
 
 $if db_pg ? {
 	@[heap]
 	struct PgDriver {
 	mut:
-		conn &pg.Conn = unsafe { nil }
+		conn         &pg.Conn    = unsafe { nil }
+		stmt_mu      &sync.Mutex = sync.new_mutex()
+		next_stmt_id int
 	}
 
 	fn pg_config_from_driver_config(config DriverConfig) !pg.Config {
@@ -450,6 +494,58 @@ $if db_pg ? {
 
 	fn (mut driver PgDriver) close() ! {
 		driver.conn.close()!
+	}
+
+	@[heap]
+	struct PgPreparedStmt {
+	mut:
+		conn       &pg.Conn = unsafe { nil }
+		name       string
+		num_params int
+		closed     bool
+	}
+
+	fn (mut prepared PgPreparedStmt) exec(params []string) ![]DriverRow {
+		if prepared.closed {
+			return error('db: prepared statement is closed')
+		}
+		if params.len != prepared.num_params {
+			return error('db: prepared statement `${prepared.name}` expects ${prepared.num_params} parameter(s), got ${params.len}')
+		}
+		return pg_result_to_rows(prepared.conn.exec_prepared_result(prepared.name, params)!)
+	}
+
+	fn (mut prepared PgPreparedStmt) exec_one(params []string) !DriverRow {
+		rows := prepared.exec(params)!
+		if rows.len == 0 {
+			return error('db: query returned no rows')
+		}
+		return rows[0]
+	}
+
+	fn (mut prepared PgPreparedStmt) close() ! {
+		if prepared.closed {
+			return
+		}
+		prepared.closed = true
+		prepared.conn.deallocate(prepared.name)!
+	}
+
+	fn (mut driver PgDriver) prepare(query string) !PreparedStmt {
+		// Statement names are session-scoped, so they only have to be unique
+		// for this physical connection, and this driver owns exactly one.
+		driver.stmt_mu.lock()
+		driver.next_stmt_id++
+		stmt_id := driver.next_stmt_id
+		driver.stmt_mu.unlock()
+		name := 'v_db_stmt_${stmt_id}'
+		num_params := pg_placeholder_count(query)
+		driver.conn.prepare(name, query, num_params)!
+		return &PgPreparedStmt{
+			conn:       driver.conn
+			name:       name
+			num_params: num_params
+		}
 	}
 }
 
@@ -543,5 +639,46 @@ $if db_mssql ? {
 
 	fn (mut driver MssqlDriver) close() ! {
 		driver.conn.close()
+	}
+
+	@[heap]
+	struct MssqlPreparedStmt {
+	mut:
+		stmt   mssql.PreparedStmt
+		closed bool
+	}
+
+	fn (mut prepared MssqlPreparedStmt) exec(params []string) ![]DriverRow {
+		if prepared.closed {
+			return error('db: prepared statement is closed')
+		}
+		mut nullable := []?string{cap: params.len}
+		for param in params {
+			nullable << param
+		}
+		return mssql_result_to_rows(prepared.stmt.exec(nullable)!)
+	}
+
+	fn (mut prepared MssqlPreparedStmt) exec_one(params []string) !DriverRow {
+		rows := prepared.exec(params)!
+		if rows.len == 0 {
+			return error('db: query returned no rows')
+		}
+		return rows[0]
+	}
+
+	fn (mut prepared MssqlPreparedStmt) close() ! {
+		if prepared.closed {
+			return
+		}
+		prepared.closed = true
+		prepared.stmt.close()
+	}
+
+	fn (mut driver MssqlDriver) prepare(query string) !PreparedStmt {
+		stmt := driver.conn.prepare(query)!
+		return &MssqlPreparedStmt{
+			stmt: stmt
+		}
 	}
 }
