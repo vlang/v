@@ -84,9 +84,10 @@ fn switch_count(arch string) int {
 	return calls
 }
 
-fn test_arm64_inlines_a_function_with_a_switch() {
+fn test_native_inlines_a_function_with_a_switch() {
 	assert switch_count('arm64') == 0
-	assert switch_count('amd64') == 1
+	assert switch_count('amd64') == 0
+	assert switch_count('wasm32') == 1
 }
 
 fn test_inline_keeps_successive_calls_before_original_successor() {

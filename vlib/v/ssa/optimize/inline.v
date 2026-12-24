@@ -15,15 +15,15 @@ import v.ssa
 
 const inline_budget = 40
 // Allow more room for annotated accessors while still bounding each caller.
-const arm64_inline_budget = 75
-const arm64_hinted_budget = 200
+const native_inline_budget = 75
+const native_hinted_budget = 200
 // A native array descriptor fits in six words.
-const arm64_inline_struct_limit = 48
+const native_inline_struct_limit = 48
 const inline_call_cost = 12
 const inline_caller_growth_limit = 4000
 // A callee this cheap costs about as much as the call it replaces, so the
 // caller growth limit does not apply to it.
-const arm64_inline_tiny_cost = 75
+const native_inline_tiny_cost = 75
 
 fn inline_functions(mut m ssa.Module) {
 	mut state := []u8{len: m.funcs.len}
@@ -96,18 +96,18 @@ fn inline_function_cost(m &ssa.Module, fi int) (int, string) {
 		|| func.name in m.noinline_fns {
 		return -1, 'not inlinable'
 	}
-	hinted := m.target.arch == 'arm64' && func.name in m.inline_fns
-	struct_limit := if hinted { 2 * arm64_inline_struct_limit } else { arm64_inline_struct_limit }
+	hinted := m.target.uses_native_ssa() && func.name in m.inline_fns
+	struct_limit := if hinted { 2 * native_inline_struct_limit } else { native_inline_struct_limit }
 	struct_result := func.typ != 0 && !is_inline_scalar(m, func.typ) && m.type_store.types[func.typ].kind != .void_t
-	if struct_result && (m.target.arch != 'arm64' || m.type_store.types[func.typ].kind != .struct_t
+	if struct_result && (!m.target.uses_native_ssa() || m.type_store.types[func.typ].kind != .struct_t
 		|| m.type_size(func.typ) > struct_limit) {
 		return -1, 'non-scalar return type'
 	}
 	mut returned := false
 	budget := if hinted {
-		arm64_hinted_budget
-	} else if m.target.arch == 'arm64' {
-		arm64_inline_budget
+		native_hinted_budget
+	} else if m.target.uses_native_ssa() {
+		native_inline_budget
 	} else {
 		inline_budget
 	}
@@ -122,7 +122,7 @@ fn inline_function_cost(m &ssa.Module, fi int) (int, string) {
 		if is_inline_scalar(m, typ) { continue }
 		// Small by-value structs can be substituted directly when the
 		// argument type matches. Account for the possible copy in words.
-		if m.target.arch != 'arm64' || typ <= 0 || typ >= m.type_store.types.len
+		if !m.target.uses_native_ssa() || typ <= 0 || typ >= m.type_store.types.len
 			|| m.type_store.types[typ].kind != .struct_t || m.type_size(typ) > struct_limit {
 			return -1, 'non-scalar parameter'
 		}
@@ -150,7 +150,7 @@ fn inline_function_cost(m &ssa.Module, fi int) (int, string) {
 					return -1, 'unsupported instruction'
 				}
 				.switch_ {
-					if m.target.arch != 'arm64' {
+					if !m.target.uses_native_ssa() {
 						return -1, 'unsupported instruction'
 					}
 					cost++
@@ -199,7 +199,7 @@ fn inline_calls_in(mut m ssa.Module, caller int, costs []int) {
 				at++
 				continue
 			}
-			tiny := m.target.arch == 'arm64' && costs[callee] <= arm64_inline_tiny_cost
+			tiny := m.target.uses_native_ssa() && costs[callee] <= native_inline_tiny_cost
 			if callee == caller || costs[callee] < 0 {
 				at++
 				continue
@@ -242,9 +242,9 @@ fn inline_arguments_match(m &ssa.Module, call_id ssa.ValueID, callee int) bool {
 		arg := m.values[instr.operands[i + 1]]
 		target := m.values[param].typ
 		if arg.typ == target { continue }
-		// The ARM64 ABI passes typed pointers and void pointers alike.
+		// Both native ABIs pass typed pointers and void pointers alike.
 		// Preserve the formal pointee type inside the cloned body.
-		if m.target.arch != 'arm64' || arg.typ <= 0 || target <= 0
+		if !m.target.uses_native_ssa() || arg.typ <= 0 || target <= 0
 			|| m.type_store.types[arg.typ].kind != .ptr_t || m.type_store.types[target].kind != .ptr_t {
 			return false
 		}

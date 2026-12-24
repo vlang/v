@@ -4102,10 +4102,6 @@ fn input_is_v_compiler_entry(input_file string) bool {
 	return normalized.ends_with('/vlib/v/v.v')
 }
 
-// amd64_prod_ssa_optimizer_max_values bounds the global optimizer's peak memory.
-// Larger modules retain production register allocation and optimized C inputs.
-const amd64_prod_ssa_optimizer_max_values = 1_000_000
-
 struct Amd64NativeSupport {
 	source string
 	object string
@@ -18451,25 +18447,8 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			b.step('ssa build')
-			b.metric('SSA values before optimize', m.values.len, 'values')
-			b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
-			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
-
-			run_ssa_optimizer := is_prod && m.values.len <= amd64_prod_ssa_optimizer_max_values
-			if run_ssa_optimizer {
-				m.fallbacks.enabled = report_native_fallbacks
-				optimize.optimize(mut m)
-				native_optimizer_ran = true
-				if report_native_fallbacks {
-					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-						native_fallback_counts)
-				}
-				b.step('optimize')
-			} else if is_prod && verbose {
-				eprintln('amd64: skipping global SSA optimizer for ${m.values.len} values to bound compiler memory')
-			}
-			m.release_codegen_analysis_metadata()
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			native_optimizer_ran = is_prod
 
 			mut g := amd64.Gen.new_with_options(m, amd64.GenOptions{
 				optimize_runtime: is_prod
@@ -18734,25 +18713,8 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			b.step('ssa build')
-			b.metric('SSA values before optimize', m.values.len, 'values')
-			b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
-			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
-
-			if is_prod {
-				m.fallbacks.enabled = report_native_fallbacks
-				optimize.optimize(mut m)
-				native_optimizer_ran = true
-				if report_native_fallbacks {
-					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-						native_fallback_counts)
-				}
-				b.step('optimize')
-				b.metric('SSA values after optimize', m.values.len, 'values')
-				b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
-				b.metric('SSA blocks after optimize', m.blocks.len, 'blocks')
-			}
-			m.release_codegen_analysis_metadata()
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			native_optimizer_ran = is_prod
 
 			mut g := arm64.Gen.new(m)
 			if prefs.show_regalloc_stats {
@@ -32680,6 +32642,26 @@ fn print_native_fallbacks(lines []string, counts map[string]int, show_stats bool
 }
 
 $if !skip_ssa ? {
+	fn optimize_native_ssa(mut m ssa.Module, mut b bench.Bench, is_prod bool, report bool, mut lines []string, mut counts map[string]int) {
+		b.step('ssa build')
+		b.metric('SSA values before optimize', m.values.len, 'values')
+		b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
+		b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
+
+		if is_prod {
+			m.fallbacks.enabled = report
+			optimize.optimize(mut m)
+			if report {
+				record_native_fallbacks(m.fallbacks, mut lines, mut counts)
+			}
+			b.step('optimize')
+			b.metric('SSA values after optimize', m.values.len, 'values')
+			b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
+			b.metric('SSA blocks after optimize', m.blocks.len, 'blocks')
+		}
+		m.release_codegen_analysis_metadata()
+	}
+
 	// record_native_fallbacks copies the optimizer's notes into plain data the
 	// driver report can print after the SSA module is gone.
 	fn record_native_fallbacks(log &ssa.FallbackLog, mut lines []string, mut counts map[string]int) {

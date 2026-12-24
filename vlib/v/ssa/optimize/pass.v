@@ -231,7 +231,7 @@ fn (p MemoryPass) label() string {
 
 fn (p MemoryPass) run(mut m ssa.Module, mut _ctx PassContext) {
 	optimize_memory(mut m)
-	if m.target.arch == 'arm64' {
+	if m.target.uses_native_ssa() {
 		// Forwarding makes repeated loads, and the compares on them, the same.
 		common_subexpression_elimination(mut m)
 	}
@@ -250,7 +250,7 @@ fn (p SimplifyPhi2Pass) label() string {
 fn (p SimplifyPhi2Pass) run(mut m ssa.Module, mut _ctx PassContext) {
 	// Promotion and forwarding can expose constant conditions in inlined
 	// code. Remove dead edges before generating the phi copies for them.
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		simplify_phi_nodes(mut m)
 		return
 	}

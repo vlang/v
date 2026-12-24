@@ -42,12 +42,12 @@ pub mut:
 	pending_labels map[int][]int
 
 	// Register allocation
-	reg_map         map[int]int
-	used_regs       []int
-	reg_use_counts  []int
-	reg_use_stamps  []int
-	reg_seen_stamps []int
-	reg_stamp       int
+	reg_map        map[int]int
+	used_regs      []int
+	reg_use_counts []int
+	reg_use_stamps []int
+	reg_last_use   []int
+	reg_stamp      int
 	// Register allocation statistics, collected with -show-regalloc-stats.
 	regalloc_stats_enabled bool
 	regalloc_functions     int
@@ -67,11 +67,6 @@ struct CCallArg {
 	reg         int
 	on_stack    bool
 	promote_f32 bool
-}
-
-struct RegCandidate {
-	value_id int
-	score    int
 }
 
 // new creates an x86-64 generator for an SSA module without runtime optimizations.
@@ -584,7 +579,7 @@ pub fn (mut g Gen) gen() {
 	value_count := g.m.values.len
 	g.reg_use_counts = []int{len: value_count}
 	g.reg_use_stamps = []int{len: value_count}
-	g.reg_seen_stamps = []int{len: value_count}
+	g.reg_last_use = []int{len: value_count}
 	g.has_panic = g.m.funcs.any(it.name == 'panic' && !it.is_c_extern && it.blocks.len > 0)
 	for func in g.m.funcs {
 		g.gen_func(func)
@@ -1024,7 +1019,7 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 		}
 	}
 
-	for blk_id in func.blocks {
+	for bi, blk_id in func.blocks {
 		blk := g.m.blocks[blk_id]
 		g.block_offsets[blk_id] = g.elf.text_data.len - g.curr_offset
 
@@ -1037,7 +1032,19 @@ fn (mut g Gen) gen_func(func ssa.Function) {
 			}
 		}
 
-		for val_id in blk.instrs {
+		next := if bi + 1 < func.blocks.len { int(func.blocks[bi + 1]) } else { -1 }
+		for i, val_id in blk.instrs {
+			if g.optimize_runtime && i + 2 == blk.instrs.len
+				&& g.try_compare_branch(val_id, blk.instrs.last(), next) {
+				break
+			}
+			if g.optimize_runtime && i + 1 == blk.instrs.len {
+				term := g.m.instrs[g.m.values[val_id].index]
+				if term.op == .jmp && term.operands[0] == next {
+					g.emit_phi_edge_copies(blk_id, next)
+					continue
+				}
+			}
 			g.gen_instr(val_id)
 		}
 	}
@@ -1073,123 +1080,95 @@ fn (g &Gen) dump_function(func ssa.Function) {
 	}
 }
 
-// allocate_scalar_registers keeps the hottest scalar SSA values in
-// callee-saved registers during production builds.
+// allocate_scalar_registers reuses callee-saved registers after the last read.
+// Lowered phis can be assigned on several edges. Reserve their homes throughout
+// the function. Ordinary SSA definitions have just one starting position.
 fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 	if !g.optimize_runtime {
 		return
 	}
 	g.reg_stamp++
-	stamp := g.reg_stamp
-	registers := [int(rbx), int(r12), int(r13), int(r14)]
-	mut candidates := []RegCandidate{}
+	mut phis := []int{}
+	mut pos := 0
+	mut starts := map[int]int{}
+	mut back_edges := []ssa.LiveRange{}
 	for block_id in func.blocks {
+		starts[block_id] = pos + 1
 		for value_id in g.m.blocks[block_id].instrs {
+			pos++
 			value := g.m.values[value_id]
 			if value.kind != .instruction {
 				continue
 			}
 			instr := g.m.instrs[value.index]
 			for oi, operand_id in instr.operands {
-				if !instr.is_value_operand(oi) || operand_id <= 0
-					|| operand_id >= g.reg_use_counts.len {
+				if instr.is_successor_operand(oi) {
+					if start := starts[operand_id] {
+						back_edges << ssa.LiveRange{ start: start, end: pos }
+					}
+				}
+				if !instr.is_value_operand(oi) || operand_id <= 0 || operand_id >= g.reg_use_counts.len {
 					continue
 				}
-				if g.reg_use_stamps[operand_id] != stamp {
-					g.reg_use_stamps[operand_id] = stamp
-					g.reg_use_counts[operand_id] = 1
-				} else {
-					g.reg_use_counts[operand_id]++
+				if g.reg_use_stamps[operand_id] != g.reg_stamp {
+					g.reg_use_stamps[operand_id] = g.reg_stamp
+					g.reg_use_counts[operand_id] = 0
+					if g.m.values[operand_id].kind == .phi_result {
+						phis << operand_id
+					}
 				}
+				g.reg_use_counts[operand_id]++
+				g.reg_last_use[operand_id] = pos
 			}
 		}
 	}
-	for param_id in func.params {
-		if param_id <= 0 || param_id >= g.reg_seen_stamps.len
-			|| g.reg_seen_stamps[param_id] == stamp {
-			continue
-		}
-		g.reg_seen_stamps[param_id] = stamp
-		use_count := if g.reg_use_stamps[param_id] == stamp {
-			g.reg_use_counts[param_id]
-		} else {
-			0
-		}
-		if score := g.register_candidate_score(param_id, use_count) {
-			candidates << RegCandidate{
-				value_id: param_id
-				score:    score + 2
-			}
+	mut scan := ssa.new_register_scan(saved_registers.len)
+	for id in phis {
+		g.assign_register(mut scan, id, 0, pos + 1, 0)
+	}
+	for id in func.params {
+		if g.reg_use_stamps[id] == g.reg_stamp {
+			g.assign_register(mut scan, id, 0, ssa.live_range_end(0, g.reg_last_use[id], back_edges), 2)
 		}
 	}
-	for block_id in func.blocks {
-		for value_id in g.m.blocks[block_id].instrs {
-			if value_id <= 0 || value_id >= g.reg_seen_stamps.len
-				|| g.reg_seen_stamps[value_id] == stamp {
+	pos = 0
+	for block in func.blocks {
+		for id in g.m.blocks[block].instrs {
+			pos++
+			if g.reg_use_stamps[id] != g.reg_stamp || g.m.values[id].kind != .instruction
+				|| g.reg_last_use[id] <= pos {
 				continue
 			}
-			g.reg_seen_stamps[value_id] = stamp
-			use_count := if g.reg_use_stamps[value_id] == stamp {
-				g.reg_use_counts[value_id]
-			} else {
-				0
-			}
-			if score := g.register_candidate_score(value_id, use_count) {
-				candidates << RegCandidate{
-					value_id: value_id
-					score:    score
-				}
-			}
-			value := g.m.values[value_id]
-			if value.kind == .instruction {
-				instr := g.m.instrs[value.index]
-				for oi, operand_id in instr.operands {
-					if !instr.is_value_operand(oi) || operand_id <= 0
-						|| operand_id >= g.reg_seen_stamps.len {
-						continue
-					}
-					if g.reg_seen_stamps[operand_id] == stamp {
-						continue
-					}
-					g.reg_seen_stamps[operand_id] = stamp
-					operand_use_count := if g.reg_use_stamps[operand_id] == stamp {
-						g.reg_use_counts[operand_id]
-					} else {
-						0
-					}
-					if score := g.register_candidate_score(operand_id, operand_use_count) {
-						candidates << RegCandidate{
-							value_id: operand_id
-							score:    score
-						}
-					}
-				}
-			}
+			end := ssa.live_range_end(pos, g.reg_last_use[id], back_edges)
+			g.assign_register(mut scan, id, pos, end, 0)
 		}
-	}
-	mut assigned := []bool{len: candidates.len}
-	for register in registers {
-		mut best := -1
-		mut best_score := 0
-		for index, candidate in candidates {
-			if !assigned[index] && candidate.score > best_score {
-				best = index
-				best_score = candidate.score
-			}
-		}
-		if best < 0 {
-			break
-		}
-		assigned[best] = true
-		g.reg_map[candidates[best].value_id] = register
-		g.used_regs << register
 	}
 	if g.regalloc_stats_enabled {
 		g.regalloc_functions++
-		g.regalloc_candidates += candidates.len
 		g.regalloc_assigned += g.reg_map.len
 		g.regalloc_callee_saved += g.used_regs.len
 	}
+}
+
+const saved_registers = [int(rbx), int(r12), int(r13), int(r14), int(r15)]
+
+fn (mut g Gen) assign_register(mut scan ssa.RegisterScan, id int, start int, end int, bonus int) {
+	score := g.register_candidate_score(id, g.reg_use_counts[id]) or { return }
+	if g.regalloc_stats_enabled {
+		g.regalloc_candidates++
+	}
+	slot, victim := scan.allocate(id, start, end, score + bonus)
+	if slot < 0 {
+		return
+	}
+	if victim >= 0 {
+		g.reg_map.delete(victim)
+	}
+	reg := saved_registers[slot]
+	if slot == g.used_regs.len {
+		g.used_regs << reg
+	}
+	g.reg_map[id] = reg
 }
 
 fn (g &Gen) register_candidate_score(value_id int, use_count int) ?int {
@@ -1214,6 +1193,56 @@ fn (g &Gen) register_candidate_score(value_id int, use_count int) ?int {
 		}
 	}
 	return use_count
+}
+
+fn integer_condition(op ssa.OpCode) u8 {
+	return match op {
+		.eq { cc_e }
+		.ne { cc_ne }
+		.lt { cc_l }
+		.gt { cc_g }
+		.le { cc_le }
+		.ge { cc_ge }
+		.ult { cc_b }
+		.ugt { cc_a }
+		.ule { cc_be }
+		.uge { cc_ae }
+		else { u8(0) }
+	}
+}
+
+// try_compare_branch keeps a single-use integer comparison in FLAGS. Production
+// SSA has already moved phi copies onto the incoming edges.
+fn (mut g Gen) try_compare_branch(id int, term_id int, next int) bool {
+	if g.reg_use_counts[id] != 1 || g.m.values[id].kind != .instruction {
+		return false
+	}
+	term := g.m.instrs[g.m.values[term_id].index]
+	if term.op != .br || term.operands[0] != id {
+		return false
+	}
+	cmp := g.m.instrs[g.m.values[id].index]
+	mut cc := integer_condition(cmp.op)
+	if cc == 0 || g.is_float_type(g.m.values[cmp.operands[0]].typ) {
+		return false
+	}
+	g.load_val_to_reg(0, cmp.operands[0])
+	g.load_val_to_reg(1, cmp.operands[1])
+	asm_cmp_rax_rcx(mut g)
+	mut taken := int(term.operands[1])
+	mut other := int(term.operands[2])
+	if taken == next {
+		taken, other = other, taken
+		cc ^= 1
+	}
+	// Jcc rel32 uses the same condition nibble as SETcc.
+	g.emit(0x0f)
+	g.emit(cc - 0x10)
+	g.emit_branch_offset(taken)
+	if other != next {
+		g.emit_jmp(other)
+	}
+	return true
 }
 
 fn (mut g Gen) gen_instr(val_id int) {
@@ -1501,19 +1530,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					.eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt, .ule, .uge {
 						asm_cmp_rax_rcx(mut g)
-						cc := match op {
-							.eq { cc_e }
-							.ne { cc_ne }
-							.lt { cc_l }
-							.gt { cc_g }
-							.le { cc_le }
-							.ge { cc_ge }
-							.ult { cc_b }
-							.ugt { cc_a }
-							.ule { cc_be }
-							.uge { cc_ae }
-							else { cc_e }
-						}
+						cc := integer_condition(op)
 						asm_setcc_al_movzx(mut g, cc)
 					}
 					else {}
@@ -1846,13 +1863,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 				asm_cmp_rax_rcx(mut g)
 				asm_je_rel32(mut g)
 				target_idx := int(instr.operands[i + 1])
-				if off := g.block_offsets[target_idx] {
-					rel := off - (g.elf.text_data.len - g.curr_offset + 4)
-					g.emit_u32(u32(rel))
-				} else {
-					g.record_pending_label(target_idx)
-					g.emit_u32(0)
-				}
+				g.emit_branch_offset(target_idx)
 			}
 			def_idx := int(instr.operands[1])
 			g.emit_jmp(def_idx)
@@ -2984,6 +2995,10 @@ fn (g Gen) selected_opcode(instr ssa.Instruction) ssa.OpCode {
 
 fn (mut g Gen) emit_jmp(target_idx int) {
 	asm_jmp_rel32(mut g)
+	g.emit_branch_offset(target_idx)
+}
+
+fn (mut g Gen) emit_branch_offset(target_idx int) {
 	if off := g.block_offsets[target_idx] {
 		rel := off - (g.elf.text_data.len - g.curr_offset + 4)
 		g.emit_u32(u32(rel))

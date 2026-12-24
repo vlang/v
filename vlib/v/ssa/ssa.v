@@ -520,6 +520,13 @@ pub fn (t TargetData) is_linux() bool {
 	}
 }
 
+// uses_native_ssa reports whether the target uses the direct native pipeline.
+// An unspecified target keeps the generic pipeline, even on a native host.
+@[inline]
+pub fn (t TargetData) uses_native_ssa() bool {
+	return t.arch in ['arm64', 'amd64', 'x64'] && t.ptr_size == 8
+}
+
 // is_amd64 reports whether the target architecture is amd64. An empty arch means
 // the compiler host, like an empty os in is_linux.
 pub fn (t TargetData) is_amd64() bool {
