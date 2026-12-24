@@ -3664,6 +3664,41 @@ source order of the blocks. Each execution reads its bindings at function exit.
 For example, registering an `a` block and then a `b` block on each of two loop
 iterations runs the blocks in the order `b, b, a, a`.
 
+#### errdefer {}
+
+`errdefer` mirrors `defer`, but its block runs only when the surrounding scope
+exits with an error: an error `return`, a propagated `?`/`!`, an
+`or { return err }` block, or returning a failed `!T` value. It does not run
+when the scope exits normally, and it does not run on `panic` or `exit`.
+
+```v
+import os
+
+fn write_two(path string, a int, b int) ! {
+	mut f := os.create(path)!
+	errdefer {
+		// Runs only when write_two returns an error after this point,
+		// so the file is closed on every failure path.
+		f.close()
+	}
+	f.writeln('${a}')!
+	if b < 0 {
+		return error('b must not be negative')
+	}
+	f.writeln('${b}')!
+	f.close()
+}
+```
+
+`errdefer` shares the LIFO order of `defer`: on an error exit both run in
+reverse registration order, so an `errdefer` registered after a `defer` runs
+first. On a normal exit only the `defer` blocks run. Like `defer`, `errdefer`
+is block scoped: one written in a loop body or in a nested block is discarded
+when that block ends normally, and only runs if that block exits with an error.
+
+`errdefer` is a contextual keyword: it is recognized at the start of a
+statement followed by `{`, and remains usable as an identifier elsewhere.
+
 #### Recovering from panics
 
 On supported C backend targets (the default), in a program that calls

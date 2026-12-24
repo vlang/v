@@ -7778,12 +7778,24 @@ fn (mut g FlatGen) gen_defer_at(index int) {
 	if is_contract && !g.in_contract_return_cleanup {
 		return
 	}
+	is_errdefer := g.defer_is_errdefer[body_id] or { false }
+	if is_errdefer && g.defer_error_exit.len == 0 {
+		return
+	}
 	mut frame := ''
-	if g.cur_fn_panic_owner && !is_contract {
+	if !is_errdefer && g.cur_fn_panic_owner && !is_contract {
 		frame = g.panic_frame_name(int(body_id))
 		g.writeln('panic_frame_pop(&${frame});')
 	}
+	if is_errdefer {
+		g.writeln('if (${g.defer_error_exit}) {')
+		g.indent++
+	}
 	g.gen_defer_block(body_id, frame)
+	if is_errdefer {
+		g.indent--
+		g.writeln('}')
+	}
 }
 
 fn (mut g FlatGen) gen_defer_block(body_id flat.NodeId, frame string) {
@@ -7890,7 +7902,7 @@ fn (g &FlatGen) node_defers(id flat.NodeId) bool {
 			continue
 		}
 		node := unsafe { &g.a.nodes[int(cur)] }
-		if node.kind == .defer_stmt {
+		if node.kind == .defer_stmt && node.value != errdefer_value {
 			return true
 		}
 		if cur != id && node.kind in [.fn_decl, .c_fn_decl, .fn_literal] {

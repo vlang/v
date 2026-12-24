@@ -16,6 +16,7 @@ const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
 const ownership_propagation_sync_expr_value = '__v_ownership_propagation_sync'
 const propagation_return_value = '__v_propagation_return'
+const errdefer_value = 'errdefer'
 const pending_loop_label_marker = '__v_pending_loop_label:'
 const skip_scope_drops_block_value = '__v_skip_scope_drops'
 const comptime_for_iteration_block_value = '__v_comptime_for_iteration'
@@ -1084,7 +1085,11 @@ fn (mut g FlatGen) gen_propagation_return_cleanup() {
 	entries := g.take_propagation_ownership_drops()
 	old_drops := g.cur_return_drops.clone()
 	g.cur_return_drops = entries
+	// Every caller of this returns a propagated failure, so errdefers run.
+	old_error_exit := g.defer_error_exit
+	g.defer_error_exit = 'true'
 	g.gen_return_cleanup()
+	g.defer_error_exit = old_error_exit
 	g.cur_return_drops = old_drops
 }
 
@@ -3833,8 +3838,15 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.fn_defers << id
 			} else {
 				body_id := g.a.child(&node, 0)
-				if g.cur_fn_panic_owner && node.value != flat.fn_contract_runtime_marker {
+				is_errdefer := node.value == errdefer_value
+				// An errdefer never runs while a panic unwinds, so it links no
+				// panic frame.
+				if !is_errdefer && g.cur_fn_panic_owner
+					&& node.value != flat.fn_contract_runtime_marker {
 					g.gen_block_defer_panic_frame(body_id)
+				}
+				if is_errdefer {
+					g.defer_is_errdefer[body_id] = true
 				}
 				g.defers << body_id
 			}
@@ -6313,7 +6325,14 @@ fn (mut g FlatGen) gen_return_with_defers(node flat.Node) {
 	tmp := g.tmp_name()
 	g.gen_return_expr_loop_control_copybacks()
 	g.writeln('${ct} ${tmp} = ${expr};')
+	// The temp is the optional/result container when the function returns one,
+	// so a failed value is exactly the error exit that errdefers wait for.
+	old_error_exit := g.defer_error_exit
+	if g.cur_fn_ret_is_optional {
+		g.defer_error_exit = '!${tmp}.ok'
+	}
 	g.gen_return_cleanup_with_result(tmp)
+	g.defer_error_exit = old_error_exit
 	g.writeln('return ${tmp};')
 }
 
