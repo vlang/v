@@ -194,6 +194,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		}
 	}
 	tc.ownership.temporaries_ready = true
+	tc.ownership_prepare_field_drops()
 }
 
 fn ownership_temporary_generic_result_key(decl flat.NodeId, typ u32) u64 {
