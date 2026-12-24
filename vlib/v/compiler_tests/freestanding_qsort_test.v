@@ -118,8 +118,8 @@ fn test_bare_qsort_sorts() ! {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, qsort_program)!
 	executable := os.join_path(root, 'main')
-	built := os.exec([vexe, '-freestanding', '-gc', 'none', '-b', 'c', '-cc', 'cc', '-o',
-		executable, source])
+	built := os.exec([vexe, '-freestanding', '-gc', 'none', '-b', 'c', '-cc', 'cc', '-o', executable,
+		source])
 	assert built.exit_code == 0, built.output
 	ran := os.exec([executable])
 	assert ran.exit_code == 0, ran.output
