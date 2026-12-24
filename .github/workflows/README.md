@@ -290,7 +290,8 @@ object paths stay below `MAX_PATH`. `VTMP` uses the same short root so test sess
 and their isolated module caches also fit within the native tools' path limits.
 The main jobs verify that a second `v vet` invocation reuses its compiled tool. The bootstrap
 and TinyCC jobs do so before starting `test-cleancode`; the GCC and MSVC jobs only check that
-the tools work with their compiler, as the bootstrap has checked all files. A cache rejected because of directory ownership or permissions
+the tools work with their compiler, as the bootstrap has checked all files. A cache rejected
+because of directory ownership or permissions
 would otherwise rebuild the tool for every input until the job times out.
 
 Pkg-config steps run the current compiler's argument-query and compile-time detection
