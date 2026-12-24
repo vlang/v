@@ -2071,11 +2071,17 @@ fn (tc &TypeChecker) ownership_param_projects_element(id flat.NodeId) bool {
 fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 	mut seen := map[u32]bool{}
 	mut parent := tc.direct_parent_id(id)
+	mut child := id
 	for tc.valid_node_id(parent) {
 		node := tc.a.node(parent)
 		match node.kind {
 			.paren, .expr_stmt, .if_expr, .match_stmt, .match_branch, .block {
+				child = parent
 				parent = tc.direct_parent_id(parent)
+			}
+			.selector, .call {
+				param := tc.ownership_value_call_param(parent, child) or { return false }
+				return !tc.ownership_type_reaches_reference(param, mut seen)
 			}
 			.return_stmt {
 				parent = tc.diagnostic_enclosing_fn(parent)
@@ -2131,6 +2137,29 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 		}
 	}
 	return false
+}
+
+// ownership_value_call_param returns the type of the parameter that the call `parent` passes
+// `id` to. `parent` is the selector of a method call when `id` is the receiver.
+fn (tc &TypeChecker) ownership_value_call_param(parent flat.NodeId, id flat.NodeId) ?Type {
+	is_receiver := tc.a.node(parent).kind == .selector
+	call := if is_receiver { tc.direct_parent_id(parent) } else { parent }
+	if !tc.valid_node_id(call) { return none }
+	node := tc.a.node(call)
+	if node.kind != .call || node.children_count == 0 || (is_receiver && tc.a.child(node, 0) != parent) {
+		return none
+	}
+	name := tc.resolved_call_name(call) or { return none }
+	params := tc.fn_param_types[name] or { return none }
+	if tc.fn_generic_params[name].len > 0 || tc.fn_variadic[name] { return none }
+	if is_receiver { return if params.len > 0 { params[0] } else { none } }
+	// The receiver of a method comes before the arguments.
+	offset := params.len - (int(node.children_count) - 1)
+	if offset !in [0, 1] { return none }
+	for i in 1 .. node.children_count {
+		if tc.a.child(node, i) == id { return params[i - 1 + offset] }
+	}
+	return none
 }
 
 // ownership_interp_str_reads_value reports whether an interpolation only reads a value of
