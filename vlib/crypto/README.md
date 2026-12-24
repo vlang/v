@@ -110,7 +110,7 @@ fn main() {
 ```
 
 An `hmac.Hmac` keeps states that are equivalent to its key. Wipe them with
-`unsafe { mac.free() }` when you are done with the key. See the README of `crypto.hmac`.
+`unsafe { mac.wipe() }` when you are done with the key. See the README of `crypto.hmac`.
 
 ### AES
 

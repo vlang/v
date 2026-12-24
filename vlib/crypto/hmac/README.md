@@ -15,8 +15,10 @@ Two APIs are available:
 - `hmac.equal(mac1, mac2)` compares two MACs in constant time.
 
 Both APIs wipe their temporary copies of the key. An `Hmac` keeps states that are equivalent to
-the key: call its `free` method to wipe them when you are done. Your own key array is never
-changed, so wipe it yourself with `crypto.subtle.secure_zero`.
+the key: call its `wipe` method to wipe them when you are done. Every copy of an `Hmac` value
+shares them, so after `wipe` through any copy, using any copy panics, and a second `wipe` does
+nothing. The method is not called `free`, so that `-autofree` never calls it by itself. Your own
+key array is never changed, so wipe it yourself with `crypto.subtle.secure_zero`.
 
 What the hash functions leave in memory is not wiped:
 
@@ -42,6 +44,6 @@ fn main() {
 
 	assert hmac.equal(out, mac)
 	// wipe the keyed states
-	unsafe { h.free() }
+	unsafe { h.wipe() }
 }
 ```
