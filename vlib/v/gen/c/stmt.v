@@ -1322,7 +1322,42 @@ fn (mut g FlatGen) gen_ownership_partial_drop_value(typ types.Type, expr string,
 		// Lowering clears the slot of a moved element, so the container can still be
 		// destroyed. A projection moved out of an element is not cleared.
 		if escaped_paths.len == 0 && moved_paths.all(ownership_moved_path_is_element(it)) {
-			g.gen_ownership_drop_value(typ, expr, 0)
+			mut moved_indices := []int{}
+			mut has_dynamic_index := false
+			for path in moved_paths {
+				if path == '[*]' {
+					has_dynamic_index = true
+					break
+				}
+				if idx := ownership_moved_path_index(path) {
+					moved_indices << idx
+				}
+			}
+			// A custom Drop destructor is not skipped when lowering clears a moved
+			// element slot, so destroy only the elements that were not moved out.
+			if !has_dynamic_index && moved_indices.len == moved_paths.len && clean is types.Array
+				&& g.ownership_struct_destructor_method(clean.elem_type.source_type_id()).len > 0 {
+				idx := g.tmp_count
+				g.tmp_count++
+				g.writeln('if (((${expr}).flags & ArrayFlags__is_slice) == 0) {')
+				g.indent++
+				g.writeln('for (int _drop_i${idx} = 0; _drop_i${idx} < (${expr}).len; _drop_i${idx}++) {')
+				g.indent++
+				if moved_indices.len > 0 {
+					conds := moved_indices.map('_drop_i${idx} == ${it}').join(' || ')
+					g.writeln('if (${conds}) { continue; }')
+				}
+				elem_ct := g.value_c_type(clean.elem_type)
+				g.gen_ownership_drop_value(clean.elem_type,
+					'*((${elem_ct}*)array_get(${expr}, _drop_i${idx}))', 0)
+				g.indent--
+				g.writeln('}')
+				g.writeln('array__free(&(${expr}));')
+				g.indent--
+				g.writeln('}')
+			} else {
+				g.gen_ownership_drop_value(typ, expr, 0)
+			}
 		}
 		return
 	}
@@ -1466,6 +1501,17 @@ fn (g &FlatGen) ownership_escape_reaches_storage(typ types.Type, path string, de
 // element, such as `[0]` or `[*]`, rather than a part of an element.
 fn ownership_moved_path_is_element(path string) bool {
 	return path.len >= 3 && path[0] == `[` && path.index_u8(`]`) == path.len - 1
+}
+
+fn ownership_moved_path_index(path string) ?int {
+	if !ownership_moved_path_is_element(path) {
+		return none
+	}
+	inner := path[1..path.len - 1]
+	if !inner.is_int() {
+		return none
+	}
+	return inner.int()
 }
 
 // ownership_drop_expansion_key keeps aggregate kinds separate from source spelling IDs.
