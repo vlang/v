@@ -1,4 +1,4 @@
-module c
+module main
 
 import os
 
@@ -108,6 +108,44 @@ fn test_checked_unsafe_overrides_no_bounds_checking() {
 	], 'override')!
 	assert res.exit_code != 0
 	assert res.output.contains('index out of range'), res.output
+}
+
+const in_range_loop_source = '
+fn main() {
+	a := [1, 2, 3]
+	mut total := 0
+	for i in 0 .. a.len {
+		total += a[i]
+	}
+	println(total)
+}
+'
+
+const scalar_store_source = '
+@[noinline]
+fn idx() int {
+	return 1
+}
+
+fn main() {
+	mut a := [1, 2, 3]
+	a[idx()] = 42
+	println(a)
+}
+'
+
+fn test_checked_unsafe_checks_in_range_loop_indexes() {
+	checked := checked_unsafe_c_output(in_range_loop_source, ['-checked-unsafe'], 'loop_on')!
+	unchecked := checked_unsafe_c_output(in_range_loop_source, [], 'loop_off')!
+	assert checked.contains('array_get(a, i)'), 'checked loop did not use the checked accessor'
+	assert !unchecked.contains('array_get(a, i)'), 'unchecked loop used the checked accessor'
+}
+
+fn test_checked_unsafe_disables_the_scalar_store_fast_path() {
+	checked := checked_unsafe_c_output(scalar_store_source, ['-checked-unsafe'], 'store_on')!
+	unchecked := checked_unsafe_c_output(scalar_store_source, [], 'store_off')!
+	assert !checked.contains('__internal_symbol_scalar_store(i64,'), 'checked store kept the raw fast path'
+	assert unchecked.contains('__internal_symbol_scalar_store(i64,'), 'unchecked store lost its fast path'
 }
 
 const field_access_prelude = '

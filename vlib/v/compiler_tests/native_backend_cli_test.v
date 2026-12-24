@@ -42,6 +42,16 @@ fn run_native_backend_cli(args []string, root string, vflags string) os.Result {
 	})
 }
 
+// run_native_backend_cli_tool launches a `cmd/tools/` program without the launcher's cache. The
+// cache would first make a `-prod` build of the tool for this new compiler, and one more for each
+// VFLAGS value, which takes far longer than the few short runs here.
+fn run_native_backend_cli_tool(args []string, root string, vflags string) os.Result {
+	return cmdexec.run_in_merged_with_env(native_backend_cli_compiler, args, root, {
+		'VFLAGS':          vflags
+		'VTOOLS_NO_CACHE': '1'
+	})
+}
+
 fn test_native_backend_aliases_match_the_host_backend() {
 	if !native_backend_cli_can_run() {
 		return
@@ -175,7 +185,7 @@ fn test_native_backend_aliases_apply_to_vflags_and_test_programs() {
 			vflags)
 		assert overridden.exit_code == 0, overridden.output
 		assert overridden.output.trim_space() == 'c', overridden.output
-		tested := run_native_backend_cli(['-silent', 'test', test_source], root, vflags)
+		tested := run_native_backend_cli_tool(['-silent', 'test', test_source], root, vflags)
 		assert tested.exit_code == 0, tested.output
 	}
 }
@@ -210,7 +220,7 @@ fn test_native_backend_aliases_run_native_suffixed_tests() {
 	for alias in [['-native'], ['-b', 'native'], ['-b', pref.host_arch()]] {
 		mut args := alias.clone()
 		args << ['test', source]
-		result := run_native_backend_cli(args, root, '')
+		result := run_native_backend_cli_tool(args, root, '')
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('NATIVE_SUFFIX_EXECUTED'), result.output
 	}
@@ -227,7 +237,7 @@ fn test_native_backend_vflags_are_forwarded_to_tests_once() {
 	for alias in ['-native', '-b native'] {
 		vflags := '${alias} -cflags ${os.quoted_path(cflags)}'
 		// Strict test mode merges VFLAGS only when the launcher has not already forwarded it.
-		result := run_native_backend_cli(['-b', 'c', 'test', source], root, vflags)
+		result := run_native_backend_cli_tool(['-b', 'c', 'test', source], root, vflags)
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('NATIVE_VFLAGS_EXECUTED'), result.output
 		hints := result.output.split_into_lines().filter(it.contains('To reproduce just failure'))
@@ -239,15 +249,28 @@ fn test_native_backend_vflags_are_forwarded_to_tests_once() {
 }
 
 fn test_native_backend_aliases_allow_help_and_formatting() {
-	missing := os.join_path(os.vtmp_dir(), 'missing_native_input_${os.getpid()}.v')
+	root := os.join_path(os.vtmp_dir(), 'native_backend_fmt_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	missing := os.join_path(root, 'missing_native_input.v')
+	// The formatter is the largest tool here: build it once for all aliases, in a private cache.
+	// Selecting TinyCC skips the `-prod` build that the launcher would otherwise try first.
+	fmt_environment := {
+		'VFLAGS':           ''
+		'VTOOLS_CACHE_DIR': os.join_path(root, 'tools')
+	}
+	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	fmt_compiler_args := if os.is_executable(tcc) { ['-cc', 'tcc'] } else { []string{} }
 	for alias in native_backend_aliases {
 		mut help_args := alias.clone()
 		help_args << ['help', 'build-c']
 		help_result := run_native_backend_cli(help_args, '', '')
 		assert help_result.exit_code == 0, help_result.output
-		mut fmt_args := alias.clone()
+		mut fmt_args := fmt_compiler_args.clone()
+		fmt_args << alias
 		fmt_args << ['fmt', missing]
-		fmt_result := run_native_backend_cli(fmt_args, '', '')
+		fmt_result := cmdexec.run_in_merged_with_env(native_backend_cli_compiler, fmt_args, '',
+			fmt_environment)
 		assert fmt_result.exit_code == 1, fmt_result.output
 		assert fmt_result.output.contains('vfmt error:'), fmt_result.output
 		assert fmt_result.output.contains('does not exist'), fmt_result.output
@@ -259,7 +282,7 @@ fn test_native_backend_spelling_in_completion_arguments() {
 	for alias in native_backend_aliases {
 		mut args := ['complete', 'bash', 'v']
 		args << alias
-		result := run_native_backend_cli(args, '', '')
+		result := run_native_backend_cli_tool(args, '', '')
 		assert result.exit_code == 0, result.output
 		assert !result.output.contains('has been replaced'), result.output
 	}

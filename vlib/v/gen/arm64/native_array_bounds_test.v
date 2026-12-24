@@ -1,4 +1,4 @@
-module arm64
+module main
 
 import os
 
@@ -85,6 +85,10 @@ fn generic_direct_set[T](mut values []T, index int, value T) {
 struct Holder {
 mut:
 	items []int
+}
+
+fn array_base(mut values []int) &[]int {
+	return &values
 }
 
 fn grow(mut values []int) int {
@@ -353,6 +357,14 @@ println(p.len.str() + " " + (*p)[3].str())'
 			expected: '4 55'
 		}
 		run_native_array_bounds_case(root, grow_case, []string{})
+		call_case := NativeArrayBoundsCase{
+			name:     'parenthesized_array_call_growth'
+			body:     'mut values := [10, 20, 30]
+(*((array_base(mut values))))[3] = grow(mut values)
+println(values[3])'
+			expected: '55'
+		}
+		run_native_array_bounds_case(root, call_case, []string{})
 		receiver_case := NativeArrayBoundsCase{
 			name:     'pointer_array_receiver_before_rhs'
 			body:     'mut first := [10, 20, 30, 40]
@@ -412,6 +424,21 @@ fn test_native_no_bounds_and_unsafe_allow_logical_oob_within_capacity() {
 			expected: '40'
 		}
 		run_native_array_bounds_case(root, unsafe_case, []string{})
+	}
+}
+
+fn test_native_checked_unsafe_bounds_check() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_checked_unsafe_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		case := NativeArrayBoundsCase{
+			name:     'checked_unsafe_stale_capacity_read'
+			body:     'mut values := [10, 20, 30, 40]\nvalues.pop()\nunsafe { println(values[3]) }'
+			expected: 'array.get: index out of range'
+			panics:   true
+		}
+		run_native_array_bounds_case(root, case, ['-checked-unsafe'])
 	}
 }
 

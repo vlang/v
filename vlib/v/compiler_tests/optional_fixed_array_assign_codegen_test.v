@@ -120,7 +120,7 @@ fn main() {
 	field_signature := 'void assign_array_field(void) {'
 	assert c_code.contains(field_signature), c_code
 	field_body := c_code.all_after(field_signature).all_before('\n}')
-	assert field_body.contains('foo.data = ({ __v_option_'), field_body
+	assert field_body.contains('foo.data = ({ __Vo_'), field_body
 	assert field_body.contains('memcpy(') && field_body.contains('.value, (make_array()).ret_arr'), field_body
 	map_signature := 'void compare_map_index(void) {'
 	assert c_code.contains(map_signature), c_code

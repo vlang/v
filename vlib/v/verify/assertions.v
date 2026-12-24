@@ -16,6 +16,22 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	left_node := g.a.node(left_id)
 	right_node := g.a.node(right_id)
+	if (g.is_wide_literal(left_id) && g.assertion_operand_pure(right_id))
+		|| (g.is_wide_literal(right_id) && g.assertion_operand_pure(left_id)) {
+		return g.expression(id, mut state)
+	}
+	for index, literal in [left_id, right_id] {
+		if !g.is_wide_literal(literal) { continue }
+		// The other operand is captured in its storage type, which is also the
+		// type of the literal.
+		captured := g.stored_value(g.expression(g.a.child(node, 1 - index), mut state)!)
+		value := g.wide_literal(literal, captured.typ) or { break }
+		return if index == 0 {
+			g.binary(node, node.op, value, captured, mut state)
+		} else {
+			g.binary(node, node.op, captured, value, mut state)
+		}
+	}
 	if (left_node.kind == .enum_val && g.assertion_operand_pure(right_id))
 		|| (right_node.kind == .enum_val && g.assertion_operand_pure(left_id)) {
 		// An enum member resolves against the other operand. Neither side is
@@ -76,7 +92,7 @@ fn (g &Generator) assertion_operand_constant(id flat.NodeId) bool {
 fn (g &Generator) contains_value_branch(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind in [.if_expr, .match_stmt, .or_expr] { return true }
+	if node.kind in [.if_expr, .match_stmt, .or_expr, .comptime_if] { return true }
 	for child in g.a.children_of(node) {
 		if g.contains_value_branch(child) { return true }
 	}

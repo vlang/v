@@ -1,6 +1,8 @@
-module ssa
+module main
 
 import os
+import strings
+import time
 import v.util.vtest.native_fixture
 
 // CompareValue is one value of an integer type: its source text, and its 64-bit two's complement.
@@ -104,47 +106,56 @@ fn compare_result(operator string, order int) bool {
 // and then the number it made, and that number. It compares every value of every type with every
 // other, plain (`a < b`) and, unless `a` has its highest value, as a sum (`a + 1 < b`).
 fn comparison_source(translated bool) (string, int) {
-	mut out := if translated { '@[translated]\n' } else { '' }
-	out += 'module main\n\n'
-	out += 'fn check(text string, got bool, want bool) int {\n\tif got != want {\n\t\tprintln(text)\n\t}\n\treturn 1\n}\n\n'
-	mut body := ''
+	mut out := strings.new_builder(512 * 1024)
+	if translated {
+		out.writeln('@[translated]')
+	}
+	out.write_string('module main\n\n')
+	mut body := strings.new_builder(512 * 1024)
 	mut count := 0
 	for left_type in compare_types {
 		for right_type in compare_types {
-			mut lines := ''
+			name := '${left_type.name}_${right_type.name}'
 			pair := if left_type.is_unsigned {
 				'${right_type.name} ${left_type.name}'
 			} else {
 				'${left_type.name} ${right_type.name}'
 			}
-			for left in left_type.values {
-				for right in right_type.values {
-					lines += '\ta = ${left_type.name}(${left.text})\n\tb = ${right_type.name}(${right.text})\n'
-					for added in [u64(0), 1] {
-						if added == 1 && left.text == left_type.values.last().text {
-							continue
-						}
+			operators := if pair in unequal_pairs {
+				compare_operators[2..]
+			} else {
+				compare_operators
+			}
+			// Compile each typed expression once. Each call supplies one expected byte per operator.
+			for added in [u64(0), 1] {
+				sum := if added == 1 { ' + 1' } else { '' }
+				check := 'check_${name}_${added}'
+				out.writeln('fn ${check}(a ${left_type.name}, b ${right_type.name}, left string, right string, want string) int {')
+				for i, operator in operators {
+					out.writeln('	if (a${sum} ${operator} b) != (want[${i}] == `1`) {')
+					out.writeln("		println(left + ' ${operator} ' + right)")
+					out.writeln('	}')
+				}
+				out.writeln('	return ${operators.len}\n}\n')
+				for left in left_type.values {
+					if added == 1 && left.text == left_type.values.last().text {
+						continue
+					}
+					for right in right_type.values {
 						order := compare_order(left_type, left.bits + added, right_type, right.bits, translated)
-						sum := if added == 1 { ' + 1' } else { '' }
-						for operator in compare_operators {
-							if operator in ['==', '!='] && pair in unequal_pairs {
-								continue
-							}
-							label := '${left_type.name} ${left.text}${sum} ${operator} ${right_type.name} ${right.text}'
-							want := compare_result(operator, order)
-							lines += "\tn += check('${label}', a${sum} ${operator} b, ${want})\n"
-							count++
+						mut want := ''
+						for operator in operators {
+							want += if compare_result(operator, order) { '1' } else { '0' }
 						}
+						body.writeln("	n += ${check}(${left_type.name}(${left.text}), ${right_type.name}(${right.text}), '${left_type.name} ${left.text}${sum}', '${right_type.name} ${right.text}', '${want}')")
+						count += operators.len
 					}
 				}
 			}
-			name := '${left_type.name}_${right_type.name}'
-			out += 'fn ${name}() int {\n\tmut n := 0\n\tmut a := ${left_type.name}(0)\n\tmut b := ${right_type.name}(0)\n${lines}\treturn n\n}\n\n'
-			body += '\tn += ${name}()\n'
 		}
 	}
-	out += 'fn main() {\n\tmut n := 0\n${body}\tprintln(n)\n}\n'
-	return out, count
+	out.write_string('fn main() {\n\tmut n := 0\n${body.str()}\tprintln(n)\n}\n')
+	return out.str(), count
 }
 
 fn native_backend() string {
@@ -157,22 +168,45 @@ fn native_backend() string {
 	return ''
 }
 
+const comparison_compiler = os.join_path(os.vtmp_dir(), 'native_mixed_sign_compiler_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rm(comparison_compiler) or {}
+}
+
 fn run_natively(name string, source string) string {
-	base := os.join_path(os.vtmp_dir(), 'native_mixed_sign_${name}_${os.getpid()}')
-	compiler := '${base}_compiler'
+	return run_native_comparisons(name, [source])[0]
+}
+
+fn run_native_comparisons(name string, sources []string) []string {
+	backend := native_backend()
+	compiler := native_fixture.compiler_path(backend, @VEXE, comparison_compiler)
+	mut paths := []string{}
 	defer {
-		os.rm('${base}.v') or {}
-		os.rm(base) or {}
-		os.rm(compiler) or {}
+		for path in paths {
+			os.rm('${path}.v') or {}
+			os.rm(path) or {}
+		}
 	}
-	os.write_file('${base}.v', source) or { panic(err) }
+	for i, source in sources {
+		path := os.join_path(os.vtmp_dir(), 'native_mixed_sign_${name}_${i}_${os.getpid()}')
+		paths << path
+		os.write_file('${path}.v', source) or { panic(err) }
+	}
 	// The outer VFLAGS must not reach this build: -prod refuses the program with i64(0xffff_ffff_ffff_ffff).
-	built := native_fixture.run(native_backend(), @VEXE, compiler, ['env', 'VFLAGS=', @VEXE, '-b',
-		native_backend(), '-nocache', '-o', base, '${base}.v'])
-	assert built.exit_code == 0, built.output
-	ran := os.exec([base])
-	assert ran.exit_code == 0, ran.output
-	return ran.output.trim_space()
+	mut builds := []thread os.Result{}
+	for path in paths {
+		builds << spawn os.exec(['env', 'VFLAGS=', compiler, '-b', backend, '-nocache', '-o', path,
+			'${path}.v'])
+	}
+	mut outputs := []string{}
+	for i, built in builds.wait() {
+		assert built.exit_code == 0, built.output
+		ran := os.exec([paths[i]])
+		assert ran.exit_code == 0, ran.output
+		outputs << ran.output.trim_space()
+	}
+	return outputs
 }
 
 fn test_native_comparison_of_every_integer_type_pair_is_by_value() {
@@ -317,8 +351,12 @@ fn main() {
 	println('done')
 }
 "
-	assert run_natively('above', program.replace('TRANSLATED', 'false')) == 'done'
-	assert run_natively('above_c', '@[translated]\n' + program.replace('TRANSLATED', 'true')) == 'done'
+	outputs := run_native_comparisons('above', [
+		program.replace('TRANSLATED', 'false'),
+		'@[translated]\n' + program.replace('TRANSLATED', 'true'),
+	])
+	assert outputs[0] == 'done'
+	assert outputs[1] == 'done'
 }
 
 // An enum compares as the type after its `as`, or as C's int. The C backend leaves a char, which is
@@ -413,8 +451,9 @@ fn main() {
 	println('done')
 }
 "
-	assert run_natively('chars', chars) == 'done'
-	assert run_natively('chars_c', '@[translated]\n' + chars) == 'done'
+	outputs := run_native_comparisons('chars', [chars, '@[translated]\n' + chars])
+	assert outputs[0] == 'done'
+	assert outputs[1] == 'done'
 	sums := '@[translated]
 module main
 
@@ -624,8 +663,12 @@ fn main() {
 	println('done')
 }
 "
-	assert run_natively('width', program.replace('TRANSLATED', 'false')) == 'done'
-	assert run_natively('width_c', '@[translated]\n' + program.replace('TRANSLATED', 'true')) == 'done'
+	outputs := run_native_comparisons('width', [
+		program.replace('TRANSLATED', 'false'),
+		'@[translated]\n' + program.replace('TRANSLATED', 'true'),
+	])
+	assert outputs[0] == 'done'
+	assert outputs[1] == 'done'
 }
 
 // A long sum keeps C's type in a translated file: `u + 1 + 1 ...` with u u32 is unsigned.
@@ -645,8 +688,9 @@ fn main() {
 	run(-1, 1)
 }
 "
-	assert run_natively('long_sum', program) == 'true\ntrue'
-	assert run_natively('long_sum_c', '@[translated]\n' + program) == 'false\nfalse'
+	outputs := run_native_comparisons('long_sum', [program, '@[translated]\n' + program])
+	assert outputs[0] == 'true\ntrue'
+	assert outputs[1] == 'false\nfalse'
 }
 
 // A constant keeps C's type however many other constants define it.
@@ -669,8 +713,9 @@ fn main() {
 	run(-1, 1, 4294967296)
 }
 '
-	assert run_natively('chain', program) == 'true\ntrue\nfalse'
-	assert run_natively('chain_c', '@[translated]\n' + program) == 'false\nfalse\nfalse'
+	outputs := run_native_comparisons('chain', [program, '@[translated]\n' + program])
+	assert outputs[0] == 'true\ntrue\nfalse'
+	assert outputs[1] == 'false\nfalse\nfalse'
 }
 
 // In C a rune literal and a constant such as `zero` are an int, so a digit below it gives a negative difference.
@@ -707,6 +752,8 @@ variable: false
 i12: 4294967246 4294967246 4294967200 false false
 by a literal: '
 	// The C backend divides by a rune literal in 32 unsigned bits.
-	assert run_natively('rune_constant', program) == expected + '89478485'
-	assert run_natively('rune_constant_c', '@[translated]\nmodule main\n' + program) == expected + '0'
+	outputs := run_native_comparisons('rune_constant', [program,
+		'@[translated]\nmodule main\n' + program])
+	assert outputs[0] == expected + '89478485'
+	assert outputs[1] == expected + '0'
 }

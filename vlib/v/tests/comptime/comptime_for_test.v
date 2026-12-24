@@ -398,12 +398,12 @@ struct UnannotatedFields {
 
 fn test_break_and_continue_compile_in_reflected_attribute_loops() {
 	$for field in UnannotatedFields.fields {
-		for attr in field.attrs {
+		for attr in field.attributes {
 			break
 		}
 	}
 	$for field in UnannotatedFields.fields {
-		for attr in field.attrs {
+		for attr in field.attributes {
 			continue
 		}
 	}

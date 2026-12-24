@@ -1,6 +1,6 @@
 module main
 
-import arrays
+import arrays.parallel
 import os
 
 fn test_module_profiles() ! {
@@ -27,11 +27,6 @@ fn main() {
  n := <-a
  assert n == 2
 }")!
-	rejected_job := spawn os.exec([@VEXE, '-check', rejected_path])
-	valid := os.exec([@VEXE, 'run', path])
-	rejected := rejected_job.wait()
-	assert rejected.exit_code != 0 && rejected.output.contains('ravenscar workers'), rejected.output
-	assert valid.exit_code == 0, valid.output
 	indirect_path := os.join_path(root, 'indirect.v')
 	os.write_file(indirect_path, "@[profile: 'ravenscar']
 module main
@@ -41,21 +36,32 @@ fn main() {
  t := spawn task(1)
  t.wait()
 }")!
-	os.write_file(path, "@[profile: 'ravenscar']
+	channel_path := os.join_path(root, 'channel.v')
+	os.write_file(channel_path, "@[profile: 'ravenscar']
 module main
 fn worker(c chan []int) { c <- [3] }
 fn main(){ c := chan []int{cap:1} t := spawn worker(c) t.wait() }
 ")!
-	indirect_job := spawn os.exec([@VEXE, '-check', indirect_path])
-	channel := os.exec([@VEXE, '-check', path])
-	indirect := indirect_job.wait()
+	commands := [
+		[@VEXE, 'run', path],
+		[@VEXE, '-check', rejected_path],
+		[@VEXE, '-check', indirect_path],
+		[@VEXE, '-check', channel_path],
+	]
+	results := parallel.amap(commands, os.exec, workers: 3)
+	valid := results[0]
+	rejected := results[1]
+	indirect := results[2]
+	channel := results[3]
+	assert rejected.exit_code != 0 && rejected.output.contains('ravenscar workers'), rejected.output
+	assert valid.exit_code == 0, valid.output
 	assert indirect.exit_code != 0 && indirect.output.contains('direct worker'), indirect.output
 	assert channel.exit_code != 0 && channel.output.contains('channel payloads'), channel.output
 	solver := os.find_abs_path_of_executable('z3') or { return }
 	os.write_file(path, "@[verify: 'silver']
 module sample
 fn checked(n int) { assert n == n }
-fn unsupported() { for {} }")!
+fn unsupported() { outer: for { break outer } }")!
 	proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, '--allow-skips',
 		path])
 	assert proof.exit_code == 3 && proof.output.contains('1 skipped'), proof.output
@@ -76,7 +82,7 @@ fn test_module_proof_levels() ! {
 		os.write_file(path, "@[verify: '${level}']
 module sample
 fn checked(n int) { assert n == n }
-pub fn unsupported() { for {} }")!
+pub fn unsupported() { outer: for { break outer } }")!
 		expected[path] = code
 	}
 	for level, visibility in {
@@ -94,16 +100,14 @@ ${visibility}fn identity(n int) int${clause} { return n }")!
 		}
 	}
 	// Bound the number of simultaneous verifier and solver processes.
-	for paths in arrays.chunk(expected.keys(), 3) {
-		mut workers := []thread os.Result{}
-		for path in paths {
-			workers << spawn os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver,
-				'--allow-skips', path])
-		}
-		for i, proof in workers.wait() {
-			path := paths[i]
-			assert proof.exit_code == expected[path], '${path}: ${proof.output}'
-		}
+	paths := expected.keys()
+	proofs := parallel.amap(paths, fn [solver] (path string) os.Result {
+		return os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, '--allow-skips',
+			path])
+	}, workers: 3)
+	for i, proof in proofs {
+		path := paths[i]
+		assert proof.exit_code == expected[path], '${path}: ${proof.output}'
 	}
 }
 
@@ -125,15 +129,6 @@ fn test_ravenscar_worker_results_and_project_modules() ! {
 		cases[dir] = expected
 		os.write_file(os.join_path(dir, 'main.v'), profile + source + '\nfn main() { t := spawn worker() println(t.wait()) }')!
 	}
-	mut workers := []thread os.Result{}
-	for dir, _ in cases {
-		workers << spawn os.exec([@VEXE, '-check', dir])
-	}
-	messages := cases.values()
-	for i, bad in workers.wait() {
-		expected := messages[i]
-		assert bad.exit_code != 0 && bad.output.contains(expected), bad.output
-	}
 	source := 'import storage as s
 fn worker() int { return s.read() }
 fn main() { t := spawn worker() assert t.wait() == 1 }
@@ -141,16 +136,31 @@ fn main() { t := spawn worker() assert t.wait() == 1 }
 	file := os.join_path(lib, 'storage.v')
 	os.write_file(file, '@[has_globals]\nmodule storage\n__global total int\npub fn read() int { return total }')!
 	os.write_file(entry, profile + source)!
-	check_job := spawn os.exec([@VEXE, '-check', root])
-	serial := os.exec([@VEXE, '-no-parallel', '-check', root])
-	for bad in [check_job.wait(), serial] {
+	// Run the valid project independently while checking the mutable storage variant.
+	valid := os.join_path(root, 'valid')
+	os.mkdir_all(os.join_path(valid, 'storage'))!
+	os.write_file(os.join_path(valid, 'storage', 'storage.v'), 'module storage\npub fn read() int { return 1 }')!
+	os.write_file(os.join_path(valid, 'main.v'), profile + source)!
+	mut commands := [
+		[@VEXE, 'run', valid],
+		[@VEXE, '-check', root],
+		[@VEXE, '-no-parallel', '-check', root],
+	]
+	for dir, _ in cases {
+		commands << [@VEXE, '-check', dir]
+	}
+	results := parallel.amap(commands, os.exec, workers: 3)
+	ok := results[0]
+	assert ok.exit_code == 0, ok.output
+	messages := cases.values()
+	for i, bad in results[3..] {
+		expected := messages[i]
+		assert bad.exit_code != 0 && bad.output.contains(expected), bad.output
+	}
+	for bad in results[1..3] {
 		assert bad.exit_code != 0 && bad.output.contains('ravenscar prohibits mutable globals'), bad.output
 	}
 	os.write_file(entry, 'module main\n' + source)!
 	normal := os.exec([@VEXE, '-check', root])
 	assert normal.exit_code == 0, normal.output
-	os.write_file(file, 'module storage\npub fn read() int { return 1 }')!
-	os.write_file(entry, profile + source)!
-	ok := os.exec([@VEXE, 'run', root])
-	assert ok.exit_code == 0, ok.output
 }

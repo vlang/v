@@ -82,7 +82,7 @@ fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, sha
 		source := os.read_file(file) or { '' }
 		module_name := self_test_source_module(source)
 		group := if module_name in ['', 'main'] {
-			vtest.test_import_group(source)
+			testing.test_file_import_group(source, module_name)
 		} else {
 			''
 		}
@@ -497,6 +497,7 @@ const skip_dirs_on_ubuntu_musl = [
 	'vlib/sokol/audio', // requires musl-native ALSA headers
 	'vlib/sokol/gfx', // sokol_app.h requires musl-native OpenGL and X11 headers
 	'vlib/sokol/sapp', // the sapp module includes sokol_app.h, which needs X11/Xlib.h
+	'vlib/sokol/sfons', // imports sokol.sgl, whose sokol_app.h needs GL/gl.h
 	'vlib/gg/canvas',
 ]
 
