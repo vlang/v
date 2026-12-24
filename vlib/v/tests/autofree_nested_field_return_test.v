@@ -73,6 +73,10 @@ fn (mut b Box) stored(p Outer, n int) Leaf {
 	return o.mid.leaf
 }
 
+fn check(l Leaf, n int) {
+	assert l.name == 'a'.repeat(n), l.name
+}
+
 fn main() {
 	for i in 1 .. 20 {
 		leaf := nested(i)
@@ -89,10 +93,14 @@ fn main() {
 		mut box := Box{}
 		stored_leaf := box.stored(outer, i)
 		reused := 'y'.repeat(i)
-		for l in [param_leaf, outer.mid.leaf, reference_leaf, deep.outer.mid.leaf, mid.leaf, slot_leaf,
-			stored_leaf, box.mid.leaf] {
-			assert l.name == 'a'.repeat(i), l.name
-		}
+		check(param_leaf, i)
+		check(outer.mid.leaf, i)
+		check(reference_leaf, i)
+		check(deep.outer.mid.leaf, i)
+		check(mid.leaf, i)
+		check(slot_leaf, i)
+		check(stored_leaf, i)
+		check(box.mid.leaf, i)
 		assert mid.label == 'l'.repeat(i), mid.label
 		assert slot_label == 'l'.repeat(i), slot_label
 		assert reused.len == i
