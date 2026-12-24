@@ -18347,7 +18347,11 @@ fn (mut b Builder) build_array_pop_call(id flat.NodeId, base_id flat.NodeId) Val
 	len32 := b.block_load_native_int(b.cur_block, len_ptr)
 	len64 := b.emit1(.zext, b.i64_type, len32)
 	one := b.m.get_or_add_const(b.i64_type, '1')
-	index := b.emit2(.sub, b.i64_type, len64, one)
+	mut index := b.emit2(.sub, b.i64_type, len64, one)
+	// The header length may be torn: anchor `last()` at `data` before calling
+	// array_get, which the arm64 backend lowers inline without its SSA body.
+	data := b.load_struct_field_from_value(base, b.array_type, 'data')
+	index = b.emit_checked_index(data, index, b.m.type_size(elem_type))
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
 	elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
@@ -18390,13 +18394,15 @@ fn (mut b Builder) build_array_pop_left_call(id flat.NodeId, base_id flat.NodeId
 fn (mut b Builder) build_array_first_last_call(id flat.NodeId, base_id flat.NodeId, method string) ValueID {
 	base := b.build_expr(base_id)
 	elem_type := b.array_method_elem_type(id, base_id)
-	index := if method == 'last' {
+	mut index := if method == 'last' {
 		len := b.load_struct_field_from_value(base, b.array_type, 'len')
 		one := b.m.get_or_add_const(b.i64_type, '1')
 		b.emit2(.sub, b.i64_type, len, one)
 	} else {
 		b.m.get_or_add_const(b.i64_type, '0')
 	}
+	data := b.load_struct_field_from_value(base, b.array_type, 'data')
+	index = b.emit_checked_index(data, index, b.m.type_size(elem_type))
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
 	elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
