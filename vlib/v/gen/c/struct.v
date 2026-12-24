@@ -1764,7 +1764,7 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 		} else if g.tc.requires_aligned_allocation(g.tc.parse_type(lookup_name)) || g.global_fixed_array_type_has_aligned_struct(g.tc.parse_type(lookup_name), mut seen) {
 			g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name}));})')
 		} else {
-			g.write(' memdup(&${tmp}, sizeof(${name}));})')
+			g.write(' ${g.heap_copy_fn(g.tc.parse_type(lookup_name))}(&${tmp}, sizeof(${name}));})')
 		}
 	} else {
 		g.write(' ${tmp};})')
@@ -1999,6 +1999,16 @@ fn (mut g FlatGen) gen_pointer_struct_init(node flat.Node, init_value u32) {
 	g.gen_heap_struct_init(heap_node)
 }
 
+// heap_copy_fn names the C allocation helper for a heap copy of `typ`.
+// Pointer-free values use memdup_noscan, so a conservative GC neither scans
+// them nor keeps unrelated objects alive through stale-looking bytes.
+fn (g &FlatGen) heap_copy_fn(typ types.Type) string {
+	if g.tc.allocation_layout(&typ).has(.scanned) {
+		return 'memdup'
+	}
+	return 'memdup_noscan'
+}
+
 // gen_heap_struct_init emits heap struct init output for c.
 fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	cpp_start := g.sb.len
@@ -2031,7 +2041,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	if clean_init_type is types.SumType {
 		sum_ct := g.value_c_type(clean_init_type)
 		sum_name := g.resolve_sum_name(clean_init_type.source_type_id())
-		g.write('(${sum_ct}*)memdup(&(${sum_ct}){')
+		g.write('(${sum_ct}*)${g.heap_copy_fn(clean_init_type)}(&(${sum_ct}){')
 		for i in 0 .. node.children_count {
 			field := g.a.child_node(&node, i)
 			if i > 0 {
@@ -2054,7 +2064,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 		if alignment := g.global_fixed_array_pointer_alignment(clean_init_type) {
 			g.write('(${name}*)v_aligned_memdup(&(${name})${initializer}, sizeof(${name}), ${alignment})')
 		} else {
-			g.write('(${name}*)memdup(&(${name})${initializer}, sizeof(${name}))')
+			g.write('(${name}*)${g.heap_copy_fn(clean_init_type)}(&(${name})${initializer}, sizeof(${name}))')
 		}
 		return
 	}
@@ -2127,7 +2137,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 			g.write(if use_vgc_typed {
 				'(${name}*)vgc_memdup_typed(&(${name}){'
 			} else {
-				'(${name}*)memdup(&(${name}){'
+				'(${name}*)${g.heap_copy_fn(clean_init_type)}(&(${name}){'
 			})
 		}
 	}
