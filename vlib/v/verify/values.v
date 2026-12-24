@@ -72,6 +72,7 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 fn (mut g Generator) cast_unmodeled(node &flat.Node, operand_id flat.NodeId, value Value, target Scalar, mut state State) !Value {
 	text := g.source_text(g.a.node(operand_id))
 	if value.pointer || is_pointer_type(value.type_name) || is_c_type(value.type_name)
+		|| g.computed_enums[value.type_name]
 		|| g.is_c_call(operand_id) {
 		return g.fresh_scalar(text, target)
 	}
