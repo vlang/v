@@ -263,6 +263,7 @@ fn test_der_parser_rejects_non_canonical_input() {
 
 fn test_certificate_generation_and_fingerprint() {
 	certificate := Certificate.generate(common_name: 'test-cert')!
+	defer { certificate.free() }
 	assert certificate.der.len > 100
 
 	// The fingerprint is over the DER, so it must be stable across calls and
@@ -279,13 +280,17 @@ fn test_certificate_generation_and_fingerprint() {
 
 fn test_certificates_are_distinct() {
 	first := Certificate.generate()!
+	defer { first.free() }
 	second := Certificate.generate()!
+	defer { second.free() }
 	assert !first.fingerprint(.sha256).matches(second.fingerprint(.sha256))
 }
 
 fn test_certificate_round_trips_through_the_parser() {
 	certificate := Certificate.generate(common_name: 'round-trip')!
+	defer { certificate.free() }
 	parsed := parse_certificate(certificate.der)!
+	defer { parsed.free() }
 
 	assert parsed.der == certificate.der
 	assert parsed.not_before < parsed.not_after
@@ -298,6 +303,7 @@ fn test_certificate_round_trips_through_the_parser() {
 
 fn test_certificate_parser_rejects_malformed_input() {
 	certificate := Certificate.generate()!
+	defer { certificate.free() }
 	parse_certificate([]u8{}) or {
 		parse_certificate(certificate.der[..20]) or {
 			mut trailing := certificate.der.clone()
@@ -637,8 +643,18 @@ fn test_key_block_split_order() {
 
 struct HandshakePair {
 mut:
-	client &Conn
-	server &Conn
+	client             &Conn
+	server             &Conn
+	client_certificate Certificate
+	server_certificate Certificate
+}
+
+// close closes both ends and frees the certificates that run_handshake made.
+fn (mut p HandshakePair) close() {
+	p.client.close()
+	p.server.close()
+	p.client_certificate.free()
+	p.server_certificate.free()
 }
 
 fn run_handshake(client_config Config, server_config Config) !HandshakePair {
@@ -681,13 +697,16 @@ fn run_handshake(client_config Config, server_config Config) !HandshakePair {
 	server_thread.wait()!
 
 	return HandshakePair{
-		client: client
-		server: server
+		client:             client
+		server:             server
+		client_certificate: client_certificate
+		server_certificate: server_certificate
 	}
 }
 
 fn test_full_handshake_over_a_pipe() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 
 	assert pair.client.state() == .connected
 	assert pair.server.state() == .connected
@@ -701,6 +720,7 @@ fn test_full_handshake_over_a_pipe() {
 
 fn test_handshake_negotiates_an_srtp_profile() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 
 	client_profile := pair.client.selected_srtp_profile()?
 	server_profile := pair.server.selected_srtp_profile()?
@@ -711,6 +731,7 @@ fn test_handshake_negotiates_an_srtp_profile() {
 
 fn test_srtp_keying_material_matches_on_both_sides() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 
 	// The exporter output must be identical, or the two endpoints would key
 	// SRTP differently and every packet would fail authentication.
@@ -719,6 +740,7 @@ fn test_srtp_keying_material_matches_on_both_sides() {
 
 fn test_srtp_contexts_interoperate() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 
 	mut client_out, mut client_in := pair.client.srtp_contexts()!
 	mut server_out, mut server_in := pair.server.srtp_contexts()!
@@ -743,12 +765,14 @@ fn test_srtp_profile_negotiation_picks_the_common_one() {
 	}, Config{
 		srtp_profiles: [srtp.Profile.aes128_cm_hmac_sha1_80]
 	})!
+	defer { pair.close() }
 	assert pair.client.selected_srtp_profile()? == .aes128_cm_hmac_sha1_80
 	assert pair.server.selected_srtp_profile()? == .aes128_cm_hmac_sha1_80
 }
 
 fn test_application_data_flows_both_ways() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 
 	message := 'hello over DTLS'.bytes()
 	pair.client.write(message)!
@@ -761,6 +785,7 @@ fn test_application_data_flows_both_ways() {
 
 fn test_message_boundaries_are_preserved() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 
 	for i in 0 .. 5 {
 		pair.client.write([]u8{len: 10 + i, init: u8(i)})!
@@ -778,7 +803,9 @@ fn test_handshake_survives_packet_loss() {
 	mut client_pipe, mut server_pipe := new_pipe_pair()
 
 	client_certificate := Certificate.generate()!
+	defer { client_certificate.free() }
 	server_certificate := Certificate.generate()!
+	defer { server_certificate.free() }
 
 	mut client := Conn.new(client_pipe,
 		role:                .client
@@ -786,12 +813,14 @@ fn test_handshake_survives_packet_loss() {
 		remote_fingerprints: [server_certificate.fingerprint(.sha256)]
 		retransmit_interval: 50 * time.millisecond
 	)!
+	defer { client.close() }
 	mut server := Conn.new(server_pipe,
 		role:                .server
 		certificate:         server_certificate
 		remote_fingerprints: [client_certificate.fingerprint(.sha256)]
 		retransmit_interval: 50 * time.millisecond
 	)!
+	defer { server.close() }
 
 	// Drop the first datagram each side sends.
 	client_pipe.drop(1)
@@ -814,7 +843,9 @@ fn test_handshake_fails_on_fingerprint_mismatch() {
 	mut client_pipe, mut server_pipe := new_pipe_pair()
 
 	server_certificate := Certificate.generate()!
+	defer { server_certificate.free() }
 	impostor := Certificate.generate()!
+	defer { impostor.free() }
 
 	mut client := Conn.new(client_pipe,
 		role:                .client
@@ -822,6 +853,7 @@ fn test_handshake_fails_on_fingerprint_mismatch() {
 		handshake_timeout:   3 * time.second
 		retransmit_interval: 50 * time.millisecond
 	)!
+	defer { client.close() }
 	mut server := Conn.new(server_pipe,
 		role:                                   .server
 		certificate:                            server_certificate
@@ -829,6 +861,7 @@ fn test_handshake_fails_on_fingerprint_mismatch() {
 		handshake_timeout:                      3 * time.second
 		retransmit_interval:                    50 * time.millisecond
 	)!
+	defer { server.close() }
 
 	server_thread := spawn fn (mut c Conn) {
 		c.handshake() or {}
@@ -855,7 +888,8 @@ fn test_conn_requires_a_fingerprint_or_an_explicit_opt_out() {
 	Conn.new(pipe, role: .client) or {
 		assert err is ConnError
 		mut other, mut other_peer := new_pipe_pair()
-		Conn.new(other, role: .client, insecure_skip_fingerprint_verification: true)!
+		mut accepted := Conn.new(other, role: .client, insecure_skip_fingerprint_verification: true)!
+		accepted.close()
 		return
 	}
 	assert false, 'a connection with no fingerprints and no opt-out must be refused'
@@ -863,6 +897,7 @@ fn test_conn_requires_a_fingerprint_or_an_explicit_opt_out() {
 
 fn test_handshake_cannot_be_run_twice() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 	pair.client.handshake() or {
 		assert err is ConnError
 		if err is ConnError {
@@ -876,6 +911,7 @@ fn test_handshake_cannot_be_run_twice() {
 fn test_read_and_write_before_the_handshake_are_refused() {
 	mut pipe, mut unused_peer := new_pipe_pair()
 	mut conn := Conn.new(pipe, role: .client, insecure_skip_fingerprint_verification: true)!
+	defer { conn.close() }
 
 	conn.write('x'.bytes()) or {
 		conn.read(10 * time.millisecond) or {
@@ -889,6 +925,7 @@ fn test_read_and_write_before_the_handshake_are_refused() {
 
 fn test_write_refuses_oversized_messages() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 	limit := pair.client.max_write()
 	assert limit > 1000
 
@@ -902,12 +939,14 @@ fn test_write_refuses_oversized_messages() {
 
 fn test_local_certificate_is_reported_for_signalling() {
 	certificate := Certificate.generate()!
+	defer { certificate.free() }
 	mut pipe, mut unused_peer := new_pipe_pair()
 	mut conn := Conn.new(pipe,
 		role:                                   .client
 		certificate:                            certificate
 		insecure_skip_fingerprint_verification: true
 	)!
+	defer { conn.close() }
 	// The fingerprint an application must publish in its SDP.
 	assert conn.local_certificate().fingerprint(.sha256).matches(certificate.fingerprint(.sha256))
 }
@@ -937,7 +976,9 @@ fn test_handshake_survives_a_lost_change_cipher_spec() {
 	mut client_pipe, mut server_pipe := new_pipe_pair()
 
 	client_certificate := Certificate.generate()!
+	defer { client_certificate.free() }
 	server_certificate := Certificate.generate()!
+	defer { server_certificate.free() }
 
 	mut client := Conn.new(client_pipe,
 		role:                .client
@@ -946,6 +987,7 @@ fn test_handshake_survives_a_lost_change_cipher_spec() {
 		handshake_timeout:   5 * time.second
 		retransmit_interval: 50 * time.millisecond
 	)!
+	defer { client.close() }
 	mut server := Conn.new(server_pipe,
 		role:                .server
 		certificate:         server_certificate
@@ -953,6 +995,7 @@ fn test_handshake_survives_a_lost_change_cipher_spec() {
 		handshake_timeout:   5 * time.second
 		retransmit_interval: 50 * time.millisecond
 	)!
+	defer { server.close() }
 
 	client_pipe.drop_next_change_cipher_spec()
 
@@ -975,7 +1018,9 @@ fn test_handshake_reads_a_finished_coalesced_with_its_change_cipher_spec() {
 	mut client_pipe, mut server_pipe := new_pipe_pair()
 
 	client_certificate := Certificate.generate()!
+	defer { client_certificate.free() }
 	server_certificate := Certificate.generate()!
+	defer { server_certificate.free() }
 
 	mut client := Conn.new(client_pipe,
 		role:                .client
@@ -984,6 +1029,7 @@ fn test_handshake_reads_a_finished_coalesced_with_its_change_cipher_spec() {
 		handshake_timeout:   5 * time.second
 		retransmit_interval: 50 * time.millisecond
 	)!
+	defer { client.close() }
 	mut server := Conn.new(server_pipe,
 		role:                .server
 		certificate:         server_certificate
@@ -991,6 +1037,7 @@ fn test_handshake_reads_a_finished_coalesced_with_its_change_cipher_spec() {
 		handshake_timeout:   5 * time.second
 		retransmit_interval: 50 * time.millisecond
 	)!
+	defer { server.close() }
 
 	server_pipe.coalesce_next_change_cipher_spec()
 
@@ -1007,6 +1054,7 @@ fn test_handshake_reads_a_finished_coalesced_with_its_change_cipher_spec() {
 
 fn test_close_sends_one_protected_warning() {
 	mut pair := run_handshake(Config{}, Config{})!
+	defer { pair.close() }
 	before := pair.client.send_sequence
 	pair.client.close()
 	pair.client.close()
@@ -1034,6 +1082,7 @@ fn test_close_sends_one_protected_warning() {
 fn test_close_before_handshake_sends_nothing() {
 	mut pipe, _ := new_pipe_pair()
 	mut conn := Conn.new(pipe, role: .client, insecure_skip_fingerprint_verification: true)!
+	defer { conn.close() }
 	conn.close()
 	assert conn.state() == .closed
 	assert pipe.sent == 0
@@ -1047,6 +1096,7 @@ fn test_close_interrupts_server_waiting_for_client_hello() {
 		retransmit_interval:                    20 * time.millisecond
 		handshake_timeout:                      5 * time.second
 	)!
+	defer { conn.close() }
 	handshake := spawn fn (mut c Conn) ! {
 		c.handshake()!
 	}(mut conn)

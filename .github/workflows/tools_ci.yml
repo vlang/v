@@ -405,6 +405,9 @@ jobs:
       VTEST_SELF_SHARD_COUNT: '3'
       VTEST_SHOW_START: '1'
       VTEST_SHOW_LONGEST_BY_TOTALTIME: '3'
+      # Three GCC builds of cmd/v tests at once (toolcache, launcher and launcher_helpers, each
+      # of the whole compiler) ran out of memory in 12 GiB.
+      VJOBS: ${{ matrix.cc == 'gcc' && '2' || '3' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -426,15 +429,15 @@ jobs:
         with:
           operating_system: freebsd
           version: '15.1'
-          # GCC peaks at about 2 GiB compiling the cmd/v tests, which build the whole
-          # compiler; three of them ran out of memory in 8 GiB. The host has 16 GiB.
+          # GCC needs the most memory for the cmd/v tests, which build the whole compiler
+          # (see VJOBS). The host has 16 GiB.
           memory: ${{ matrix.cc == 'gcc' && '12G' || '8G' }}
-          # The four-vCPU host leaves one CPU for the runner. Three test
+          # The four-vCPU host leaves one CPU for the runner. Three TCC or Clang test
           # workers fit the compiler test runner's memory budget in 8 GiB.
           cpu_count: 3
           shell: sh
           sync_files: runner-to-vm
-          environment_variables: VFLAGS V_CI_SUITE VTEST_SELF_SHARD_INDEX VTEST_SELF_SHARD_COUNT VTEST_SHOW_START VTEST_SHOW_LONGEST_BY_TOTALTIME
+          environment_variables: VFLAGS VJOBS V_CI_SUITE VTEST_SELF_SHARD_INDEX VTEST_SELF_SHARD_COUNT VTEST_SHOW_START VTEST_SHOW_LONGEST_BY_TOTALTIME
 
       - name: Tests tools on FreeBSD with ${{ matrix.cc }}
         shell: cpa.sh {0}

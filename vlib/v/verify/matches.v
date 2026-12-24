@@ -33,11 +33,12 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 	if subject.typ == .text {
 		return g.string_match(node, subject, wants_value, mut state)
 	}
-	if subject.typ != .boolean && !subject.typ.is_integer() {
+	children := g.a.children_of(node)
+	unmodeled := subject.typ == .opaque && children[1..].all(g.has_constant_patterns(it))
+	if subject.typ != .boolean && !subject.typ.is_integer() && !unmodeled {
 		return g.failure(node, 'match subject must be an integer or bool')
 	}
 	mut arms := []MatchArm{}
-	children := g.a.children_of(node)
 	for i in 1 .. children.len {
 		branch := g.a.node(children[i])
 		if branch.kind != .match_branch {
@@ -58,7 +59,8 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 		count := branch.value.int()
 		// A statement match over an enum may list members without `else`. A
 		// value outside them, from a cast, runs no arm, as in the C backend.
-		implicit_else := i == children.len - 1 && subject.enum_name != ''
+		implicit_else := i == children.len - 1
+			&& (subject.enum_name != '' || unmodeled)
 		prove_coverage := subject.typ == .integer && subject.enum_name == ''
 		if count <= 0 || count > parts.len || (i == children.len - 1 && !implicit_else && !prove_coverage) {
 			return g.failure(branch, 'scalar match requires a final else arm')
@@ -66,6 +68,12 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 		mut guard := 'false'
 		for pattern_id in parts[..count] {
 			pattern := g.a.node(pattern_id)
+			if unmodeled {
+				// Which arm runs for an unmodeled value is not known.
+				unknown := g.fresh_scalar(g.source_text(pattern), .boolean)
+				guard = g.path_or(guard, unknown.term)
+				continue
+			}
 			if pattern.kind == .range {
 				if !subject.typ.is_integer() || subject.enum_name != '' || pattern.children_count != 2
 					|| pattern.value !in ['', '...'] {
@@ -112,6 +120,20 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 		}
 	}
 	return g.match_chain(node, arms, wants_value, mut state)
+}
+
+// has_constant_patterns reports whether the patterns of a match arm are literals or
+// enum members, which are compared without running code. Other patterns, such as
+// types, give the subject another type in the arm.
+fn (g &Generator) has_constant_patterns(id flat.NodeId) bool {
+	branch := g.a.node(id)
+	if branch.kind != .match_branch { return false }
+	if branch.value == 'else' { return true }
+	parts := g.a.children_of(branch)
+	count := branch.value.int()
+	if count <= 0 || count > parts.len { return false }
+	return parts[..count].all(g.a.node(it).kind in [.enum_val, .int_literal, .string_literal,
+		.char_literal, .bool_literal])
 }
 
 fn (g &Generator) match_literal(node &flat.Node, typ Scalar) !Value {

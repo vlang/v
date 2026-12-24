@@ -1186,6 +1186,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	if restricted || callee.children_count != 1 {
 		return g.failure(node, 'unsupported method receiver')
 	}
+	start := g.order_mark(true, state)
 	receiver_id := g.unwrap_value(g.a.child(callee, 0))
 	receiver := g.a.node(receiver_id)
 	g.check_forwarded_arrays(receiver_id, state)!
@@ -1262,12 +1263,17 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 			return g.function_value_call(node, field, false, mut state)
 		}
 	}
+	if target !in g.signatures && !named && value.typ in [.opaque, .reference] {
+		return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
+	}
 	if target == '' || !g.can_abstract(target) {
 		return g.failure(callee, 'unsupported method receiver')
 	}
 	// The method that runs can be a checked one, whose proof assumes the
 	// ranges and invariants of its parameters.
-	if (target in g.functions && g.functions[target].requires.len > 0)
+	if (g.is_interface_method(target)
+		&& g.has_checked_function(g.signatures[target].parameters.len))
+		|| (target in g.functions && g.functions[target].requires.len > 0)
 		|| (target in g.functions || g.is_interface_method(target))
 			&& g.takes_checked_type(g.signatures[target]) {
 		return g.failure(callee, 'methods with preconditions, range or invariant parameters are unsupported here')
@@ -1312,6 +1318,61 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		parameters:  signature.parameters[1..]
 		result_from: signature.result_from - 1
 	}, argument_ids[1..], mut state)
+}
+
+// unknown_method_call translates a call of a method of a value whose type is not
+// known here, as below `x is T` or of an embedded interface. Any method of that name
+// can run. Its result has an unknown type.
+fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeId, receiver Value, method string, start OrderMark, mut state State) !Value {
+	mut results := map[string]bool{}
+	for name, signature in g.signatures {
+		if !name.ends_with('.${method}') || is_c_type(name) { continue }
+		// The type of the receiver is not known, so neither is the callee.
+		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature) {
+			return g.failure(node, 'unsupported method receiver')
+		}
+		results[if signature.result in ['', 'void'] {
+			'none'
+		} else if signature.result == '!' || signature.result == '?' {
+			'outcome'
+		} else if signature.result[0] in [`!`, `?`] {
+			'payload'
+		} else {
+			'value'
+		}] = true
+	}
+	arguments := g.a.children_of(node)[1..]
+	if results.len != 1 || arguments.any(g.a.node(it).is_mut) || g.in_contract {
+		return g.failure(node, 'unsupported method receiver')
+	}
+	g.escape_value(receiver, state)
+	if root := g.address_root(receiver_id) { g.escape_local(root, state) }
+	mut operands := [receiver_id]
+	operands << arguments
+	if arguments.len > 0 && operands.any(g.can_change(it)) {
+		// C evaluates the receiver and the arguments in any order.
+		mut marks := [start, g.order_mark(true, state)]
+		for argument in arguments {
+			restart_operand(marks, mut state)
+			g.forget_value(argument, mut state)!
+			marks << g.order_mark(true, state)
+		}
+		g.join_operands(marks, mut state)
+		g.check_operand_order(operands, marks, state)!
+	} else {
+		for argument in arguments { g.forget_value(argument, mut state)! }
+	}
+	g.unseen_effect(node, true, mut state)!
+	if 'none' in results { return Value{ typ: .void } }
+	present := if 'value' in results {
+		''
+	} else {
+		g.fresh_scalar('result of ${method} succeeded', .boolean).term
+	}
+	return Value{
+		typ:     if 'outcome' in results { Scalar.void } else { .opaque }
+		present: present
+	}
 }
 
 // is_interface_method reports whether a signature is declared by an interface.

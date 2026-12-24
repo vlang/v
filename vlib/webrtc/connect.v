@@ -139,6 +139,7 @@ fn (mut pc PeerConnection) connect_dtls() ! {
 	pc.mu.lock()
 	if pc.closed {
 		pc.mu.unlock()
+		conn.close()
 		return PeerError{ reason: .closed, detail: 'closed before DTLS handshake' }
 	}
 	pc.dtls_conn = conn
