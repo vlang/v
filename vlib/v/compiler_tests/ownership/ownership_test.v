@@ -7397,6 +7397,71 @@ fn main() {
 	assert run.output.trim_space() == '4', run.output
 }
 
+// A returned call result owns its storage when the callee returns a new string
+// through a projection of a map loop binding, or of a parameter. The caller
+// releases it instead of treating it as a borrow of the argument.
+fn test_autofree_frees_string_returned_through_call_projection() {
+	v_bin := ownership_compiler
+	name := 'autofree_fresh_string_return_projection'
+	result := run_autofree_check(v_bin, name, '
+struct Ident {
+	name string
+}
+
+fn (e Ident) id() string {
+	return "\${e.name}.x"
+}
+
+struct Table {
+	columns []Ident
+}
+
+fn column_id(tables map[string]&Table) string {
+	for _, table in tables {
+		return table.columns[0].id()
+	}
+	return ""
+}
+
+fn from_ref(t &Table) string {
+	return t.columns[0].id()
+}
+
+fn use_column_id(tables map[string]&Table) int {
+	id := column_id(tables)
+	return id.len
+}
+
+fn use_from_ref(t &Table) int {
+	id := from_ref(t)
+	return id.len
+}
+
+fn main() {
+	tables := {
+		"t": &Table{
+			columns: [Ident{"c0"}]
+		}
+	}
+	t := &Table{
+		columns: [Ident{"c0"}]
+	}
+	println(use_column_id(tables) + use_from_ref(t))
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	for signature in ['main__use_column_id(map tables) {', 'main__use_from_ref(main__Table* t) {'] {
+		body := generated_fn_body(generated, signature)
+		assert body.contains('string__free(&(id))'), '${signature}: ${body}'
+	}
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '8', run.output
+}
+
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
