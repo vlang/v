@@ -17016,11 +17016,17 @@ fn (mut t Transformer) try_lower_discarded_spawn_assign(node Node) ?[]NodeId {
 // try_lower_discarded_owned_call lowers `_ := call()` and `_ = call()` to an expression
 // statement so the ownership-aware discarded-call cleanup releases an owned result.
 fn (mut t Transformer) try_lower_discarded_owned_call(node Node) ?[]NodeId {
-	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return none }
 	if node.children_count != 2 || (node.kind == .assign && node.op != .assign) { return none }
 	lhs := t.first_child_node(node)
 	if lhs.kind != .ident || lhs.value_text() != '_' { return none }
-	value_id := t.skip_discarded_spawn_parens(t.child(node, 1))
+	return t.lower_discarded_owned_call_value(t.child(node, 1))
+}
+
+// lower_discarded_owned_call_value lowers the value `id` of a `_` target when it is a
+// call whose result the ownership-aware cleanup may have to release.
+fn (mut t Transformer) lower_discarded_owned_call_value(id NodeId) ?[]NodeId {
+	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return none }
+	value_id := t.skip_discarded_spawn_parens(id)
 	if t.a.node(value_id).kind != .call { return none }
 	stmt := t.make_expr_stmt(value_id)
 	return t.transform_expr_stmt(stmt, t.node_value(stmt))
@@ -17064,6 +17070,15 @@ fn (mut t Transformer) lower_discarded_spawn_value(id NodeId) ?[]NodeId {
 		return t.with_pending_before(t.make_expr_stmt(transformed))
 	}
 	return none
+}
+
+// lower_discarded_value lowers the value `id` of a `_` target to statements that only
+// evaluate it.
+fn (mut t Transformer) lower_discarded_value(id NodeId) []NodeId {
+	if lowered := t.lower_discarded_spawn_value(id) { return lowered }
+	if lowered := t.lower_discarded_owned_call_value(id) { return lowered }
+	value := t.transform_expr(id)
+	return t.with_pending_before(t.make_assign(t.make_ident('_'), value))
 }
 
 // collect_discarded_aggregate_spawns finds fresh handles held only by a discarded
@@ -20946,6 +20961,13 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		lhs_id := t.multi_assign_lhs_id(node, i)
 		rhs_id := t.multi_assign_rhs_id(node, i)
 		lhs := t.node_value(lhs_id)
+		if lhs.kind == .ident && lhs.value_text() == '_' {
+			// Nothing is declared, but the value still has to be evaluated in its turn.
+			rhs_preludes << t.lower_discarded_value(rhs_id)
+			lowered_rhs << flat.empty_node
+			rhs_types << u32(0)
+			continue
+		}
 		rhs_node := t.node_value(rhs_id)
 		generic_rhs_typ := if rhs_node.kind == .call {
 			t.concrete_generic_call_return_type(rhs_id, rhs_node)
@@ -21002,7 +21024,7 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		for j in 0 .. i {
 			lhs := t.a.nodes[int(t.multi_assign_lhs_id(node, j))]
 			if lhs.kind != .ident || lhs.value_text() == '_' { continue }
-			if t.expr_uses_ident(lowered_rhs[i], lhs.value_text()) {
+			if int(lowered_rhs[i]) >= 0 && t.expr_uses_ident(lowered_rhs[i], lhs.value_text()) {
 				snapshot_rhs = true
 			}
 			for prelude in rhs_preludes[i] {
@@ -21018,7 +21040,8 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 			result << rhs_preludes[i]
 			rhs_preludes[i] = []NodeId{}
 			lhs := t.a.nodes[int(t.multi_assign_lhs_id(node, i))]
-			if lhs.kind != .ident || lhs.value_text() == '_' {
+			if lhs.kind == .ident && lhs.value_text() == '_' { continue }
+			if lhs.kind != .ident {
 				result << t.make_expr_stmt(lowered_rhs[i])
 				continue
 			}
