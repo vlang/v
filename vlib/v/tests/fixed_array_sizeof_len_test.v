@@ -1,11 +1,11 @@
 struct Sized {
-	pad   [64 - sizeof([4]u64) % 64]u8
+	pad [64 - sizeof([4]u64) % 64]u8
 mut:
 	value [4]u64
 }
 
 struct Padded[T] {
-	pad   [64 - sizeof(T) % 64]u8
+	pad [64 - sizeof(T) % 64]u8
 mut:
 	value T
 }
