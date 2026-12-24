@@ -215,6 +215,8 @@ fn (g &Generator) call_is_fallible(node &flat.Node) bool {
 // Only the immediate handler can see the presence flag. Ordinary expressions
 // cannot accidentally use the dummy payload of a failed call or lookup.
 fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
+	inner := g.unwrap_value(id)
+	if inner != id { return g.outcome(inner, mut state) }
 	node := g.a.node(id)
 	if g.in_contract || g.constant_stack.len > 0 || node.is_mut {
 		return g.failure(node, 'unsupported fallible expression')
@@ -229,6 +231,40 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 		if owner.typ == .dictionary {
 			return g.map_lookup(owner, g.a.child(node, 1), mut state)
 		}
+		if owner.typ in [.array, .text, .opaque] && !owner.pointer {
+			// `a[i] or { ... }` fails out of bounds, and a map of a type that is not
+			// known here fails for a missing key.
+			index := g.forgotten_value(g.a.child(node, 1), mut state)!
+			present := g.fresh_scalar('${g.source_text(node)} exists', .boolean).term
+			if owner.typ != .opaque && index.typ != .opaque && !index.typ.is_integer() {
+				return g.failure(node, 'an element index must be an integer')
+			}
+			value := if owner.typ == .text {
+				g.fresh_scalar(g.source_text(node), .unsigned8)
+			} else if owner.typ == .array && owner.element_type != .opaque {
+				g.fresh_scalar(g.source_text(node), owner.element_type)
+			} else {
+				name := element_type_name(owner.type_name)
+				if name == '' { Value{ typ: .opaque } } else { g.unknown_value(node, name)! }
+			}
+			return Value{
+				...value
+				present: present
+			}
+		}
+	}
+	if node.kind == .prefix && node.op == .arrow && node.children_count == 1 {
+		if channel := g.opaque_operand(g.a.child(node, 0), state) {
+			// `<-ch or { ... }` fails once the channel is closed and empty. Other
+			// threads run while it waits.
+			g.unseen_effect(node, true, mut state)!
+			name := container_text_after(channel.type_name, 'chan ')
+			value := if name == '' { Value{ typ: .opaque } } else { g.unknown_value(node, name)! }
+			return Value{
+				...value
+				present: g.fresh_scalar('${g.source_text(node)} succeeded', .boolean).term
+			}
+		}
 	}
 	// `x or { ... }` and `if y := x { ... }` of an option variable or field.
 	if option := g.opaque_operand(id, state) {
@@ -240,13 +276,34 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 				present: g.fresh_scalar('${label} has a value', .boolean).term
 			}
 		}
+		if option.type_name == '' && !option.pointer && node.kind in [.ident, .selector] {
+			// V only accepts an option here; its type is not known.
+			return Value{
+				typ:     .opaque
+				present: g.fresh_scalar('${g.source_text(node)} has a value', .boolean).term
+			}
+		}
 	}
 	if node.kind == .call && node.children_count > 0 {
 		mut outputs := []Value{}
+		saved := g.outcome_call
+		g.outcome_call = int(g.a.child(node, 0))
+		defer { g.outcome_call = saved }
 		value := g.call_with_results(node, mut state, false, false, mut outputs)!
 		if value.present != '' { return value }
 	}
 	return g.failure(node, 'expected a fallible call or map lookup')
+}
+
+// container_text_after returns `T` for a type such as `chan T` or `mod.chan T`.
+fn container_text_after(type_name string, prefix string) string {
+	if !type_name.contains(prefix) { return '' }
+	before := type_name.all_before(prefix)
+	name := type_name.all_after_first(prefix)
+	if before == '' || name in builtin_type_names || name == 'string' || name.contains('.') {
+		return name
+	}
+	return if before.ends_with('.') && !before.contains(' ') { before + name } else { '' }
 }
 
 // ErrScope is what `err` named outside a failure handler, and how many loops
@@ -347,6 +404,9 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 		inner := g.a.child_node(handler, count - 1)
 		if inner.kind != .expr_stmt || inner.children_count != 1 {
 			return g.failure(handler, 'expected an unmodeled fallback value')
+		}
+		if g.a.children_of(handler).any(g.a.node(it).kind == .defer_stmt) {
+			return g.failure(handler, 'a defer in a value branch is unsupported')
 		}
 		g.statements(g.a.children_of(handler)[..count - 1], mut failed)!
 		g.forget_value(g.a.child(inner, 0), mut failed)!

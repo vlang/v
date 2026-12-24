@@ -110,11 +110,33 @@ fn (mut g Generator) coerce(node &flat.Node, value Value, target Scalar, infix b
 		term := '(_ bv${magnitude} ${g.width(target)})'
 		return Value{ term: if negative { '(bvneg ${term})' } else { term }, typ: target }
 	}
-	if target.is_integer() && value.typ.is_integer() && target.is_unsigned() == value.typ.is_unsigned()
-		&& g.width(target) >= g.width(value.typ) {
+	if target.is_integer() && value.typ.is_integer()
+		&& ((target.is_unsigned() == value.typ.is_unsigned()
+			&& g.width(target) >= g.width(value.typ)) || (!infix && g.widens(value.typ, target))) {
 		return Value{ term: g.resize(value.term, g.actual_type(value), target), typ: target }
 	}
+	if !infix && target.is_integer() && value.typ.is_integer() && !value.is_literal
+		&& g.width(target) >= g.width(value.typ) {
+		// C converts a stored, passed or returned integer to the target type
+		// modulo 2^n, which keeps every bit of a value of at most its width.
+		return Value{ term: g.resize(value.term, g.actual_type(value), target), typ: target }
+	}
+	if !infix && target.is_float() && value.typ.is_integer() && !value.is_literal {
+		g.uses_floats = true
+		return g.integer_as_float(value, target)
+	}
+	if !infix && target == .float32 && value.typ == .float64 {
+		// V accepts only literals here, as in `return 0.5`; C rounds them.
+		return g.define('((_ to_fp ${target.fp_format()}) RNE ${value.term})', target)
+	}
 	return g.failure(node, 'incompatible scalar types; use an explicit integer cast')
+}
+
+// widens reports whether the signed type `target` has every value of the
+// unsigned type `source`.
+fn (g &Generator) widens(source Scalar, target Scalar) bool {
+	return source.is_integer() && target.is_integer() && source.is_unsigned()
+		&& !target.is_unsigned() && g.width(target) > g.width(source)
 }
 
 fn (g &Generator) extend_to(term string, typ Scalar, width int) string {

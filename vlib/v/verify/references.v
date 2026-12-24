@@ -16,7 +16,24 @@ fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 		return Value{ typ: .reference, target: name }
 	}
 	if operand.kind != .ident || operand.children_count != 0 {
-		return g.failure(node, 'address requires a local or a plain struct literal')
+		if operand.kind !in [.selector, .index] || g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'address requires a local or a plain struct literal')
+		}
+		// `&s.items[i]` points into memory that is written through the pointer.
+		place := g.a.child(node, 0)
+		value := g.forgotten_value(place, mut state)!
+		g.expose_place(node, place, state)!
+		name := match value.typ {
+			.opaque { value.type_name }
+			.record { value.record_name }
+			.text { 'string' }
+			else { '' }
+		}
+		return Value{
+			typ:       .opaque
+			pointer:   true
+			type_name: if name == '' { '' } else { '&${name}' }
+		}
 	}
 	binding := state.bindings[operand.value] or { return g.failure(node, 'unknown reference target') }
 	if binding.value.typ != .record && !binding.value.typ.is_scalar() {

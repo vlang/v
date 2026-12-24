@@ -55,6 +55,7 @@ struct LoopFacts {
 	roots          int
 	casts          int
 	shares_locals  bool
+	aliases_memory bool
 	writes_shared  bool
 	calls_unseen   bool
 	shared_at_head []string
@@ -425,6 +426,7 @@ fn (g &Generator) loop_facts(head State) LoopFacts {
 		roots:          g.snapshot_roots.len
 		casts:          g.smart_cast_roots.len
 		shares_locals:  g.shares_locals
+		aliases_memory: g.aliases_memory
 		writes_shared:  g.current_writes_shared
 		calls_unseen:   g.current_calls_unseen
 		shared_at_head: shared

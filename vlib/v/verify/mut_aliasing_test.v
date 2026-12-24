@@ -19,21 +19,33 @@ struct Other {
 mut:
 	y u8
 }
-fn different(mut a Outer, mut b Other) { a.n = 1; b.y = 2 }
-fn nested(mut a Outer, mut b Inner) { b.x = 1 }
-fn same(mut a Outer, mut b Outer) { a.n = 1 }
-fn scalar_ref(mut a Outer, r &int) { a.n = 1 }
-fn byte_ref(mut a Outer, r &u8) { a.n = 1 }
-fn arrays(mut a []u8, b []int) { if a.len > 0 { a[0] = 1 } }
-fn same_arrays(mut a []u8, b []u8) { if a.len > 0 { a[0] = 1 } }
+fn different(mut a Outer, mut b Other) { a.n = 1; b.y = 2; assert a.n == 1 }
+fn nested(mut a Outer, mut b Inner) { a.inner.x = 1; b.x = 2; assert a.inner.x == 1 }
+fn same(mut a Outer, mut b Outer) { a.n = 1; b.n = 2; assert a.n == 1 }
+fn scalar_ref(mut a Outer, r &int) { x := *r; a.n = 1; assert *r == x }
+fn byte_ref(mut a Outer, r &u8) { x := *r; a.n = 1; assert *r == x }
+fn arrays(mut a []u8, b []int) {
+	if a.len > 0 && b.len > 0 { a[0] = 1; assert a[0] == 1 && b.len > 0 }
+}
+fn same_arrays(mut a []u8, b []u8) {
+	if a.len > 0 && b.len > 0 { x := b[0]; a[0] = 1; assert b[0] == x }
+}
 ', 64)!
-	checked := ['different', 'byte_ref', 'arrays']
-	aliased := ['nested', 'same', 'scalar_ref', 'same_arrays']
-	for name in checked {
-		assert !program.skipped.any(it.function_name == name), name
+	// A write through one parameter forgets what the other one can see.
+	assert program.skipped.len == 0, program.skipped.str()
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	config := SolverConfig{
+		kind:       kind
+		executable: os.find_abs_path_of_executable(os.getenv_opt(if kind == .cvc5 {
+			'CVC5_EXE'
+		} else {
+			'Z3_EXE'
+		}) or { kind.str() }) or { return }
+		timeout_ms: 5000
 	}
-	for name in aliased {
-		assert program.skipped.any(it.function_name == name && it.reason.contains('alias')), name
+	for goal in program.obligations.filter(it.description.starts_with('assertion')) {
+		proved := check(goal, config)!.status == .proved
+		assert proved == (goal.function_name in ['different', 'byte_ref', 'arrays']), goal.function_name
 	}
 }
 
