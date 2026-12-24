@@ -1586,6 +1586,41 @@ fn (tc &TypeChecker) ownership_builtin_string_read(id flat.NodeId, parameter str
 	return receiver is String && ownership_scalar_cannot_retain_storage(result)
 }
 
+// ownership_param_branch_projection_type is the type of an `if` or `match`
+// expression that gives a part of the parameter, or a value that does not
+// mention the parameter, in each branch. For example,
+// `if p.name == '' { default_name } else { p.name }`. A callee that borrows an
+// argument of this type then borrows the part of the parameter.
+fn (tc &TypeChecker) ownership_param_branch_projection_type(id flat.NodeId, parameter string, param_type Type, depth int) ?Type {
+	if depth >= 16 { return none }
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind !in [.if_expr, .match_stmt] { return none }
+	if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return none }
+	if !tc.ownership_param_does_not_escape(tc.a.child(node, 0), parameter, param_type, depth + 1) {
+		return none
+	}
+	typ := tc.resolve_type(id)
+	for i in 1 .. node.children_count {
+		branch := tc.a.child_node(node, i)
+		if branch.kind !in [.block, .match_branch] || branch.children_count == 0 { return none }
+		last := branch.children_count - 1
+		for j in 0 .. last {
+			if !tc.ownership_param_does_not_escape(tc.a.child(branch, j), parameter, param_type, depth + 1) {
+				return none
+			}
+		}
+		value := tc.ownership_unwrap_expr(tc.a.child(branch, last))
+		if !tc.ownership_expr_mentions_name(value, parameter) { continue }
+		value_type := tc.ownership_param_projection_type(value, parameter, param_type) or {
+			tc.ownership_param_branch_projection_type(value, parameter, param_type, depth + 1) or {
+				return none
+			}
+		}
+		if value_type.source_type_id() != typ.source_type_id() { return none }
+	}
+	return typ
+}
+
 fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter string, param_type Type) ?Type {
 	mut node := tc.a.node(tc.ownership_unwrap_expr(id))
 	// `unsafe { p.f }` (needed to read a union field) is the same projection as `p.f`.
@@ -2040,12 +2075,16 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 					arg := if i == 0 { tc.a.child(callee, 0) } else { tc.a.child(node, i) }
 					if !tc.ownership_expr_mentions_name(arg, parameter) { continue }
 					arg_type := tc.ownership_param_projection_type(arg, parameter, param_type) or {
-						// A constructor may already have copied this source parameter.
+						// A constructor may already have copied this source parameter, or only
+						// the condition of an `if` or `match` argument reads it. The argument
+						// then holds no part of the parameter, so the callee may keep it.
 						if tc.ownership_param_does_not_escape(arg, parameter, param_type, depth + 1) {
 							continue
 						}
-						safe = false
-						break
+						tc.ownership_param_branch_projection_type(arg, parameter, param_type, depth + 1) or {
+							safe = false
+							break
+						}
 					}
 					index := i - 1 + offset
 					if arg_type.source_type_id() != params[index].source_type_id()
