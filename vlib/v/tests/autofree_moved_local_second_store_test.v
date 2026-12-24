@@ -3,8 +3,8 @@ import os
 // With -autofree, storing a local in a container moves it there, but the local stays readable.
 // So a second container (a map, a field, an element or a sum value) that stores the same local,
 // directly or through an `if` or `match`, gets a copy. Without it both containers free the same
-// string. The strings come from methods that return the result of another method, because the
-// caller owns those results too.
+// string. The strings come from a method that makes them, and from methods that return the result
+// of another method.
 const autofree_moved_local_second_store_source = "module main
 
 type Sum = int | string
@@ -331,8 +331,13 @@ fn test_autofree_moved_local_second_store() {
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_moved_local_second_store_source) or { panic(err) }
-	for jobs in ['1', '4'] {
+	for jobs, callee in {
+		'1': 'e.key()'
+		'4': 'e.inner()'
+	} {
+		os.write_file(source, autofree_moved_local_second_store_source.replace('e.key()', callee)) or {
+			panic(err)
+		}
 		os.setenv('VJOBS', jobs, true)
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
 			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',

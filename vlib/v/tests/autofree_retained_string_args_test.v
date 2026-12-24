@@ -1,9 +1,9 @@
 import os
 
-// With -autofree, a local that holds the result of a method which returns another method call
-// is freed by its owner. A call that stores the string (in an array, a channel, a generic
+// With -autofree, a local that holds a new string is freed by its owner. A call that stores the string (in an array, a channel, a generic
 // container, a variadic array, the struct of named arguments or another thread) must get its own
-// copy, and so must the caller of a function literal that returns its argument.
+// copy, and so must the caller of a function literal that returns its argument. A local with the
+// result of a method that returns another method call is not freed then, and stays readable.
 const autofree_retained_string_args_source = "module main
 
 import datatypes
@@ -128,7 +128,7 @@ fn store(mode string, wrapped bool, e E) []string {
 	for i in 0 .. 3 {
 		k := if wrapped { e.okey() or { 'q' } } else { e.key() }
 		s := e.okey() or { 'q' }
-		p := e.key()
+		p := e.inner()
 		match mode {
 			'insert' {
 				arr.insert(0, k)
@@ -287,7 +287,7 @@ fn read(ch chan string, e E) int {
 	mut total := 0
 	eprintln('BEGIN read')
 	for _ in 0 .. 3 {
-		k := e.key()
+		k := e.inner()
 		if same(k, k) {
 			total++
 		}
@@ -295,19 +295,19 @@ fn read(ch chan string, e E) int {
 	eprintln('END read')
 	eprintln('BEGIN variadic')
 	for _ in 0 .. 3 {
-		k := e.key()
+		k := e.inner()
 		total += variadic_len(k, 'ab')
 	}
 	eprintln('END variadic')
 	eprintln('BEGIN named')
 	for _ in 0 .. 3 {
-		k := e.key()
+		k := e.inner()
 		total += opts_len(name: k)
 	}
 	eprintln('END named')
 	eprintln('BEGIN full')
 	for _ in 0 .. 3 {
-		k := e.key()
+		k := e.inner()
 		if ch.try_push(k) == .success {
 			total++
 		}

@@ -273,7 +273,8 @@ mut:
 	fresh_array_returns       map[string]bool // function and source file -> all returns are fresh arrays/maps
 	fresh_string_returns      map[string]bool // function -> all returns are new strings or literals
 	// option_string_returns holds the functions whose returns are all new strings only when the
-	// `?string` calls count as well. Their results are owned by a local that passes
+	// `?string` calls count as well, or the calls that the prescan cannot type yet, such as the
+	// method call in `return e.inner()`. Their results are owned by a local that passes
 	// ownership_option_string_uses_are_safe. Everywhere else they are borrowed.
 	option_string_returns            map[string]bool
 	fresh_string_prescan_fn          string    // function whose string returns are being prescanned
@@ -5018,7 +5019,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			has_return, all_fresh, wraps_buffer = tc.ownership_prescan_fresh_string_returns(fn_node,
 				fn_node, local_types)
 		}
-		if !all_fresh && (is_option || st.option_string_returns.len > 0) {
+		if !all_fresh {
 			st.option_strings_owned = true
 			option_return, option_fresh, _ := tc.ownership_prescan_fresh_string_returns(fn_node,
 				fn_node, local_types)
@@ -6289,11 +6290,14 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
 	return tc.ownership_expr_is_fresh_string_in(id, false, map[string]Type{})
 }
 
-// ownership_expr_is_fresh_string_in also accepts a call that returns `?string` or `!string`
-// when wrapped_ok is set: a function with that return type that returns the call passes
-// the call's result on. local_types gives the types of parameters, which a prescan knows
-// before the body is checked.
+// ownership_expr_is_fresh_string_in accepts more calls while option_strings_owned is set. With
+// wrapped_ok, a call that returns `?string` or `!string` counts: a function with that return
+// type that returns the call passes the call's result on. A call without a type yet counts by
+// the declared return type of its callee. local_types gives the types of parameters, which a
+// prescan knows before the body is checked. Outside of option_strings_owned these calls prove
+// nothing, so that callers only own such a result when every use of it is known to be safe.
 fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrapped_ok bool, local_types map[string]Type) bool {
+	owns_options := tc.ownership_state().option_strings_owned
 	mut cur := id
 	for tc.valid_node_id(cur) {
 		node := tc.a.node(cur)
@@ -6318,21 +6322,21 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrappe
 			}
 			.call {
 				call_type := tc.resolve_type(cur)
-				if call_type !is String && call_type !is Unknown
-					&& !(wrapped_ok && tc.ownership_type_returns_string(call_type)) {
+				if call_type !is String && !(owns_options && (call_type is Unknown
+					|| (wrapped_ok && tc.ownership_return_type_carries_string(call_type)))) {
 					return false
 				}
 				// Resolving the callee records the dependency that rescans this function
 				// once the callee's summary changes.
 				// A method of a local or a parameter (`e.id()`) resolves through the
 				// type of its receiver.
-				mut recv_types := local_types.clone()
+				mut recv_types := if owns_options { local_types.clone() } else { map[string]Type{} }
 				callee := tc.a.child_node(node, 0)
 				if callee.kind == .selector && callee.children_count > 0 {
 					recv := tc.a.child_node(callee, 0)
 					if recv.kind == .ident {
 						recv_type := tc.resolve_type(tc.a.child(callee, 0))
-						recv_types[recv.value] = if recv_type is Unknown {
+						recv_types[recv.value] = if owns_options && recv_type is Unknown {
 							local_types[recv.value] or { recv_type }
 						} else {
 							recv_type
@@ -6343,7 +6347,7 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrappe
 					// Before the body is checked, a method call on a parameter has no
 					// type yet, so the callee's return type decides.
 					if call_type is Unknown && unalias_type(info.return_type) !is String
-						&& !(wrapped_ok && tc.ownership_type_returns_string(info.return_type)) {
+						&& !(wrapped_ok && tc.ownership_return_type_carries_string(info.return_type)) {
 						return false
 					}
 					st := tc.ownership_state()
@@ -14383,7 +14387,8 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	// A literal is safe to return as a fresh value, but its static storage
 	// needs no cleanup. rhs_node already looks through parentheses.
 	if tc.autofree_mode && rhs_node.kind != .string_literal && tc.a.node(lhs_id).kind == .ident
-		&& unalias_type(lhs_type) is String && tc.ownership_expr_is_fresh_string(rhs_id) {
+		&& unalias_type(lhs_type) is String && (tc.ownership_expr_is_fresh_string(rhs_id)
+		|| tc.ownership_owns_option_string_call(rhs_id)) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -16807,6 +16812,20 @@ fn (mut tc TypeChecker) ownership_alias_storage(lhs_name string, rhs_name string
 	return has_direct_alias && !conditional_owner
 }
 
+// ownership_owns_option_string_call reports whether the locals that the call `id` is assigned to
+// own its result, when only option_string_returns proves that the result is a new string.
+fn (mut tc TypeChecker) ownership_owns_option_string_call(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .call { return false }
+	mut st := tc.ownership_state()
+	if st.option_string_returns.len == 0 { return false }
+	prev_option_strings := st.option_strings_owned
+	st.option_strings_owned = true
+	is_fresh := tc.ownership_expr_is_fresh_string(clean_id)
+	st.option_strings_owned = prev_option_strings
+	return is_fresh && tc.ownership_target_owns_option_strings(clean_id)
+}
+
 // ownership_target_owns_option_strings reports whether the new strings that `?string` calls give
 // to the conditional `id` belong to the locals that it is assigned to. A string freed at the end
 // of its scope must have no other name by then, so each local may only have the uses that
@@ -16838,7 +16857,8 @@ fn (tc &TypeChecker) ownership_target_owns_option_strings(id flat.NodeId) bool {
 fn (tc &TypeChecker) ownership_option_string_targets_are_safe(fn_id flat.NodeId, assign_id flat.NodeId, mut seen map[string]bool) bool {
 	for lhs_id in tc.multi_assign_lhs_ids(tc.a.node(assign_id)) {
 		lhs := tc.a.node(lhs_id)
-		if lhs.kind != .ident { return false }
+		// Other functions can read a global.
+		if lhs.kind != .ident || tc.ident_is_global_binding(lhs.value) { return false }
 		if lhs.value == '_' || seen[lhs.value] { continue }
 		seen[lhs.value] = true
 		if !tc.ownership_option_string_uses_are_safe(fn_id, fn_id, lhs.value, false, mut seen) {
