@@ -15058,8 +15058,14 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 		st.borrowed_projection_actions[int(clean_id)] = .clone_value
 		return true
 	}
-	if tc.a.node(clean_id).kind != .ident || name !in tc.ownership.owned_vars {
+	if tc.a.node(clean_id).kind != .ident {
 		return false
+	}
+	if name !in tc.ownership.owned_vars {
+		// The destination frees the elements that it takes, so a local that a later
+		// statement reads keeps its own.
+		return tc.ownership_moved_local_read_later(clean_id, name)
+			&& tc.ownership_autofree_clone_local_read(elem_id)
 	}
 	return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
 }
@@ -15171,7 +15177,138 @@ fn (mut tc TypeChecker) ownership_autofree_clone_insert_value(id flat.NodeId, no
 		return
 	}
 	raw_id := tc.a.child(&node, value_idx)
-	_ = tc.ownership_autofree_element_clone(raw_id, tc.call_arg_value(raw_id))
+	value_id := tc.call_arg_value(raw_id)
+	if _ := tc.ownership_autofree_element_clone(raw_id, value_id) {
+		return
+	}
+	// The scope that owns a string local still frees it, so the array stores a copy.
+	clean_id := tc.ownership_unwrap_expr(value_id)
+	if tc.valid_node_id(clean_id) && tc.a.node(clean_id).kind == .ident
+		&& unalias_type(tc.resolve_type(clean_id)) is String {
+		_ = tc.ownership_autofree_clone_local_read(value_id)
+	}
+}
+
+// ownership_autofree_detach_spawn_args keeps the by-value arguments and receiver of a spawned
+// call alive under -autofree. The thread can outlive the scope that frees them, so it takes
+// clones of the locals that it reads. The thread does not free its clones.
+fn (mut tc TypeChecker) ownership_autofree_detach_spawn_args(spawn_id flat.NodeId, call_id flat.NodeId, call flat.Node) {
+	if tc.ownership_effects_disabled() || tc.ownership_state().library_body_depth > 0
+		|| tc.ownership_cur_fn_is_manualfree() || call.children_count == 0 {
+		return
+	}
+	info := tc.resolve_call_info(call_id, call) or { CallInfo{} }
+	discarded := tc.direct_parent_kind(spawn_id) in [.expr_stmt, .block, .fn_decl]
+	if info.has_receiver && info.params.len > 0 && unalias_type(info.params[0]) !is Pointer
+		&& !call_param_is_shared(info, 0) {
+		if receiver := tc.ownership_call_receiver_id(call) {
+			if !tc.expr_is_shared_arg(receiver) {
+				tc.ownership_autofree_detach_spawn_value(receiver, discarded)
+			}
+		}
+	}
+	for i in 1 .. call.children_count {
+		value_id := tc.call_arg_value(tc.a.child(&call, i))
+		arg_id := tc.spread_arg_value(value_id) or { value_id }
+		param_idx := i - 1 + int(info.has_receiver)
+		if tc.a.node(arg_id).is_mut || tc.expr_is_shared_arg(arg_id)
+			|| call_param_is_shared(info, param_idx) || (param_idx < info.params.len
+			&& unalias_type(info.params[param_idx]) is Pointer) {
+			continue
+		}
+		tc.ownership_autofree_detach_spawn_value(arg_id, discarded)
+	}
+}
+
+// ownership_autofree_detach_spawn_value clones the locals that `id` passes to a thread,
+// directly, in a literal or as the value of a branch. A local that has no safe clone is moved
+// into a thread that nothing waits for, so its scope does not free it.
+fn (mut tc TypeChecker) ownership_autofree_detach_spawn_value(id flat.NodeId, discarded bool) {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return
+	}
+	node := tc.a.nodes[int(clean_id)]
+	match node.kind {
+		.struct_init, .array_literal, .assoc, .field_init, .cast_expr {
+			for i in 0 .. node.children_count {
+				tc.ownership_autofree_detach_spawn_value(tc.a.child(&node, i), discarded)
+			}
+		}
+		.if_expr, .match_stmt {
+			for i in 1 .. node.children_count {
+				tail := tc.branch_tail_expr_id(tc.a.child(&node, i))
+				tc.ownership_autofree_detach_spawn_value(tail, discarded)
+			}
+		}
+		.or_expr {
+			if node.children_count > 1 && node.value !in ['!', '?'] {
+				source := tc.a.child(&node, 0)
+				if tc.a.node(tc.ownership_unwrap_expr(source)).kind == .index {
+					tc.ownership_autofree_detach_spawn_value(source, discarded)
+				}
+				tail := tc.branch_tail_expr_id(tc.a.child(&node, 1))
+				tc.ownership_autofree_detach_spawn_value(tail, discarded)
+			}
+		}
+		.ident, .selector, .index {
+			if !tc.ownership_autofree_clone_local_read(id) && discarded && node.kind == .ident
+				&& node.value in tc.ownership_state().owned_vars
+				&& tc.ownership_borrow_conflict(node.value, clean_id) == none {
+				tc.ownership_move_var(node.value, 'spawned thread', clean_id, false, '', false)
+			}
+		}
+		else {}
+	}
+}
+
+// ownership_autofree_clone_local_read marks `id`, which reads a local or a value stored in one,
+// as a copy that its consumer owns. It returns false when the value holds nothing to free, has no
+// safe clone, or is reached through a pointer.
+fn (mut tc TypeChecker) ownership_autofree_clone_local_read(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) || tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
+	mut root := clean_id
+	for tc.valid_node_id(root) && tc.a.node(root).kind in [.selector, .index]
+		&& tc.a.node(root).children_count > 0 {
+		root = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(root), 0))
+		if tc.valid_node_id(root) && unalias_type(tc.resolve_type(root)) is Pointer {
+			return false
+		}
+	}
+	if !tc.valid_node_id(root) || tc.a.node(root).kind != .ident {
+		return false
+	}
+	name := tc.a.node(root).value
+	if !tc.name_has_local_binding(name) || tc.ident_is_global_binding(name) {
+		return false
+	}
+	typ := tc.resolve_type(clean_id)
+	if unalias_type(typ) is Pointer || !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	// A sum with a pointer variant keeps the identity of its pointer.
+	mut seen := map[u32]bool{}
+	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(clean_id, typ) {
+		return false
+	}
+	mut clone_seen := map[u64]bool{}
+	if _ := tc.ownership_default_clone_missing_method_inner(typ, false, mut clone_seen) {
+		return false
+	}
+	seen.clear()
+	if tc.ownership_type_has_handle_drop(typ, mut seen) {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
 }
 
 // ownership_append_many_source_type returns the type of the right operand when `<<` appends
@@ -18997,7 +19134,8 @@ fn (mut tc TypeChecker) ownership_consume_stored_expr(expr_id flat.NodeId, targe
 // out the same storage again. Under -autofree, give the consumer an independent
 // clone instead, so the source keeps its ordinary scope-exit drop on every path.
 // A string that a later statement reads again is cloned too: its new owner may free
-// it before that read, or a second store would share it.
+// it before that read, or a second store would share it. So is a string that a pointer
+// to the local still reads.
 fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name string) bool {
 	if !tc.autofree_mode || !tc.valid_node_id(id) {
 		return false
@@ -19023,7 +19161,9 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 	}
 	typ := tc.resolve_type(clean_id)
 	clean := unalias_type(typ)
-	if !owned_outside && (clean !is String || !tc.ownership_moved_local_read_later(clean_id, name)) {
+	if !owned_outside && (clean !is String
+		|| (!tc.ownership_moved_local_read_later(clean_id, name)
+			&& tc.ownership_borrow_conflict(name, clean_id) == none)) {
 		return false
 	}
 	if clean is OptionType || clean is ResultType || !tc.ownership_type_requires_destruction(typ)

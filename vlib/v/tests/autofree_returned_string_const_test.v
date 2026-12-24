@@ -397,3 +397,290 @@ fn test_autofree_copies_a_stored_local_that_is_read_again() {
 		assert out.output.contains('ok'), out.output
 	}
 }
+
+// A thread can outlive the scope that spawned it, so it gets its own copy of the locals that it
+// is passed. Each worker reads its argument only after its spawner returned and freed its locals.
+const autofree_spawned_local_source = "module main
+
+import os
+
+const opt_a = 'alpha'.repeat(os.args.len)
+
+struct Msg {
+	s string
+}
+
+struct Gate {
+	start chan bool
+	done  chan string
+}
+
+fn (m Msg) run(g Gate) {
+	_ := <-g.start
+	g.done <- m.s.clone()
+}
+
+fn returned_const(_ int) string {
+	return opt_a
+}
+
+fn returned_concat(i int) string {
+	return 'item' + i.str()
+}
+
+fn worker(s string, g Gate) {
+	_ := <-g.start
+	g.done <- s.clone()
+}
+
+fn list_worker(a []string, g Gate) {
+	_ := <-g.start
+	g.done <- a.join(',')
+}
+
+fn msg_worker(m Msg, g Gate) {
+	_ := <-g.start
+	g.done <- m.s.clone()
+}
+
+fn spawn_const(g Gate) {
+	x := returned_const(1)
+	spawn worker(x, g)
+}
+
+fn spawn_concat(g Gate) {
+	x := returned_concat(1)
+	spawn worker(x, g)
+}
+
+fn spawn_parameter(s string, g Gate) {
+	spawn worker(s, g)
+}
+
+fn spawn_caller_local(g Gate) {
+	x := returned_concat(2)
+	spawn_parameter(x, g)
+}
+
+fn spawn_list(g Gate) {
+	x := [returned_concat(3), returned_const(3)]
+	spawn list_worker(x, g)
+}
+
+fn spawn_element(g Gate) {
+	x := [returned_concat(4), returned_const(4)]
+	spawn worker(x[0], g)
+}
+
+fn spawn_literal(g Gate) {
+	x := returned_concat(5)
+	spawn msg_worker(Msg{ s: x }, g)
+}
+
+fn spawn_receiver(g Gate) {
+	x := Msg{
+		s: returned_concat(6)
+	}
+	spawn x.run(g)
+}
+
+fn spawn_handle(g Gate) thread {
+	x := returned_concat(7)
+	t := spawn worker(x, g)
+	return t
+}
+
+fn store_const_after_spawn(g Gate) {
+	mut keep := []string{}
+	x := returned_const(8)
+	spawn worker(x, g)
+	keep << x
+	keep = []string{}
+}
+
+fn store_concat_after_spawn(g Gate) {
+	mut keep := []string{}
+	x := returned_concat(9)
+	spawn worker(x, g)
+	keep << x
+	keep = []string{}
+}
+
+fn spawn_branch(first bool, g Gate) {
+	x := returned_concat(10)
+	y := returned_const(10)
+	spawn worker(if first { x } else { y }, g)
+}
+
+fn spawn_match(i int, g Gate) {
+	x := returned_concat(11)
+	y := returned_const(11)
+	spawn worker(match i {
+		0 { x }
+		else { y }
+	}, g)
+}
+
+fn spawn_map_value(key string, g Gate) {
+	x := returned_concat(12)
+	m := {
+		'a': returned_concat(13)
+	}
+	spawn worker(m[key] or { x }, g)
+}
+
+// release overwrites the storage that the spawner freed, then lets the worker read.
+fn release(g Gate) string {
+	mut junk := []string{}
+	for i in 0 .. 200 {
+		junk << 'junk' + (i % 10).str()
+	}
+	assert junk.len == 200
+	g.start <- true
+	return <-g.done
+}
+
+fn main() {
+	g := Gate{
+		start: chan bool{cap: 1}
+		done:  chan string{cap: 1}
+	}
+	for _ in 0 .. 3 {
+		spawn_const(g)
+		assert release(g) == 'alpha'
+		spawn_concat(g)
+		assert release(g) == 'item1'
+		spawn_caller_local(g)
+		assert release(g) == 'item2'
+		spawn_list(g)
+		assert release(g) == 'item3,alpha'
+		spawn_element(g)
+		assert release(g) == 'item4'
+		spawn_literal(g)
+		assert release(g) == 'item5'
+		spawn_receiver(g)
+		assert release(g) == 'item6'
+		t := spawn_handle(g)
+		assert release(g) == 'item7'
+		t.wait()
+		store_const_after_spawn(g)
+		assert release(g) == 'alpha'
+		store_concat_after_spawn(g)
+		assert release(g) == 'item9'
+		spawn_branch(true, g)
+		assert release(g) == 'item10'
+		spawn_branch(false, g)
+		assert release(g) == 'alpha'
+		spawn_match(0, g)
+		assert release(g) == 'item11'
+		spawn_match(1, g)
+		assert release(g) == 'alpha'
+		spawn_map_value('a', g)
+		assert release(g) == 'item13'
+		spawn_map_value('b', g)
+		assert release(g) == 'item12'
+	}
+	assert opt_a == 'alpha'
+	println('ok')
+}
+"
+
+// `insert` and `prepend` store a copy of a local, `<<` copies the elements of an array that is
+// read again, and a local that a pointer still reads is copied by a store instead of moved.
+const autofree_inserted_and_borrowed_local_source = "module main
+
+import os
+
+const opt_a = 'alpha'.repeat(os.args.len)
+
+struct Holder {
+mut:
+	s string
+}
+
+fn returned_const(_ int) string {
+	return opt_a
+}
+
+fn returned_concat(i int) string {
+	return 'item' + i.str()
+}
+
+fn inserts() {
+	mut keep := []string{}
+	for i in 0 .. 2 {
+		x := returned_const(i)
+		keep.insert(0, x)
+		keep.prepend(x)
+		y := returned_concat(i)
+		keep.insert(0, y)
+		keep.prepend(y)
+		assert keep[0].str != keep[1].str
+		assert y == 'item' + i.str()
+	}
+	assert keep == ['item1', 'item1', 'alpha', 'alpha', 'item0', 'item0', 'alpha', 'alpha']
+}
+
+fn listed(s string) []string {
+	return [s]
+}
+
+fn appended() {
+	mut keep := []string{}
+	x := returned_const(1)
+	a := listed(x)
+	keep << a
+	y := returned_concat(1)
+	b := listed(y)
+	keep << b
+	assert keep == ['alpha', 'item1']
+	keep = []string{}
+	assert a == ['alpha'] && b == ['item1']
+	assert x == 'alpha' && y == 'item1'
+}
+
+fn borrowed() {
+	mut h := Holder{}
+	x := returned_const(1)
+	p := &x
+	h.s = x
+	h.s = 'other'.repeat(1)
+	assert *p == 'alpha'
+	y := returned_concat(1)
+	q := &y
+	h.s = y
+	h.s = 'other'.repeat(1)
+	assert *q == 'item1'
+}
+
+fn main() {
+	inserts()
+	appended()
+	borrowed()
+	assert opt_a == 'alpha'
+	println('ok')
+}
+"
+
+fn check_autofree_program(name string, code string) {
+	root := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, code) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', 'run', source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+	}
+}
+
+fn test_autofree_keeps_a_local_passed_to_a_spawned_thread() {
+	check_autofree_program('autofree_spawned_local', autofree_spawned_local_source)
+}
+
+fn test_autofree_copies_an_inserted_or_borrowed_local() {
+	check_autofree_program('autofree_inserted_local', autofree_inserted_and_borrowed_local_source)
+}
