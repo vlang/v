@@ -287,6 +287,20 @@ fn test_translated_narrow_integer_shift() {
 	assert shifted == 131072
 }
 
+fn test_translated_narrow_arithmetic_comparisons_use_c_width() {
+	byte := u8(200)
+	assert byte + byte > 300
+	assert !(byte + byte == u8(144))
+	assert int(byte + byte) == 400
+	signed := i8(100)
+	assert signed + signed > 150
+	assert int(signed + signed) == 200
+	short := u16(40000)
+	assert short + short > 70000
+	assert !(short + short == u16(14464))
+	assert int(short + short) == 80000
+}
+
 type TranslatedHandler = fn (int) int
 
 fn translated_increment(value int) int {
