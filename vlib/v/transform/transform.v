@@ -19406,6 +19406,7 @@ fn (t &Transformer) literal_matches_plain_target(id NodeId, target_type_id u32) 
 // apply that expected-type load a second time.
 fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_type_id u32) ?NodeId {
 	if id < 0 || target_type_id == u32(0)
+		|| target_type_id == flat.source_type_bool
 		|| t.is_pointer_like_type_name(t.normalize_type_alias(target_type_id)) {
 		return none
 	}
