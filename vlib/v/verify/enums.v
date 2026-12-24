@@ -91,13 +91,23 @@ fn (g &Generator) enum_member(node &flat.Node, enum_name string) !Value {
 fn (g &Generator) qualified_enum_member(node &flat.Node, state State) ?Value {
 	if node.children_count != 1 { return none }
 	owner := g.a.child_node(node, 0)
-	if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
+	mut name := owner.value
+	if owner.kind == .selector && owner.children_count == 1 {
+		// `http.Status.ok`
+		root := g.a.child_node(owner, 0)
+		file, _ := g.node_source(owner)
+		if root.kind != .ident || root.children_count != 0 || root.value in state.bindings
+			|| root.value !in g.file_imports[file] {
+			return none
+		}
+		name = '${root.value}.${owner.value}'
+	} else if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
 		return none
 	}
-	key := g.enum_key(owner, owner.value)
+	key := g.enum_key(owner, name)
 	if key == '' {
 		// `Family.ip` with `ip = C.AF_INET`: a constant that only C knows.
-		computed := g.type_key_at(owner, owner.value)
+		computed := g.type_key_at(owner, name)
 		if !g.computed_enums[computed] || g.in_contract || g.constant_stack.len > 0 { return none }
 		return Value{
 			typ:       .opaque

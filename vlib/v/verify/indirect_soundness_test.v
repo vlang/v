@@ -180,8 +180,8 @@ fn needs(x int) int
 fn skipped_needs(x int) int
 	requires x < 100
 {
-	m := map[string][]int{}
-	return x + m.len
+	for {}
+	return x
 }
 fn generic(h Holder[R]) int {
 	mut r := R{ x: 1 }

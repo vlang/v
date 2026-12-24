@@ -3974,6 +3974,29 @@ fn main() {
 	println("ok")
 }
 ', 'ok'},
+		TransformFixture{'discarded_multi_decl_closures', 'fn make_counter() fn () int {
+	mut n := 0
+	return fn [mut n] () int {
+		n++
+		return n
+	}
+}
+
+fn main() {
+	mut total := 0
+	for value in 0 .. 50_000 {
+		a, _ := 1, fn [value] () int {
+			return value
+		}
+		_, b := fn [value] () int {
+			return value + 1
+		}, 2
+		c, _ := 3, make_counter()
+		total += a + b + c
+	}
+	println(int_str(total))
+}
+', '300000'},
 		TransformFixture{'discarded_returned_closure_retained_alias', 'struct Holder {
 mut:
 	callback fn () int
@@ -4157,6 +4180,9 @@ fn main() {
 			}
 			'discarded_branch_fresh_closure_returns' {
 				assert fixture_code.count(discard_cleanup) == 2, fixture_code
+			}
+			'discarded_multi_decl_closures' {
+				assert fixture_code.count(discard_cleanup) == 3, fixture_code
 			}
 			'discarded_returned_closure_retained_alias' {
 				assert !fixture_code.contains(discard_cleanup), fixture_code

@@ -1,4 +1,4 @@
-module amd64
+module main
 
 import os
 import v.util.vtest.native_fixture

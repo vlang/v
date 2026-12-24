@@ -1074,6 +1074,32 @@ fn (ts &TestSession) test_label(file string) string {
 	return relative_file.replace('\\', '/')
 }
 
+// The wall limit of a batch whose files start programs grows with their number up to
+// this many times the limit of one test program, and up to this many seconds.
+const test_batch_max_timeout_factor = 3
+const test_batch_max_timeout_s = 900
+
+// test_batch_timeout_s returns the wall limit in seconds of a batch, given the limit
+// `timeout_s` of one test program. A batch runs its files one after the other, and those that
+// start compilers take up to a minute each: under the limit of one program a healthy batch is
+// killed, and all its files run again. Other batches keep the limit, so that a hang ends soon.
+fn test_batch_timeout_s(timeout_s int, sources []string) int {
+	if timeout_s <= 0 || timeout_s >= test_batch_max_timeout_s {
+		return timeout_s
+	}
+	mut program_files := 0
+	for source in sources {
+		if test_unit_program_markers.any(source.contains(it)) {
+			code := test_text(test_code_text(source))
+			if test_unit_program_markers.any(code.contains(it)) {
+				program_files++
+			}
+		}
+	}
+	factor := int_max(1, int_min(program_files, test_batch_max_timeout_factor))
+	return int_min(timeout_s * factor, test_batch_max_timeout_s)
+}
+
 // run_test_batch compiles the test files `files` into one binary and runs it.
 // It retries oversized batches in smaller groups and isolates other failures per file.
 fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id int, mut tls_bench benchmark.Benchmark) voidptr {
@@ -1084,6 +1110,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 	}
 	folder := os.join_path(ts.vtmp_dir, test_id)
 	binary := os.join_path(folder, 'test_batch' + $if windows { '.exe' } $else { '' })
+	timeout_s := test_batch_timeout_s(ts.timeout_s, abs_files.map(os.read_file(it) or { '' }))
 	mut passed := false
 	mut timed_out := false
 	mut hit_memory_limit := false
@@ -1125,13 +1152,13 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		if compiled.exit_code == 0 {
 			ts.append_message(.cmd_begin, os.quoted_path(binary), mtc)
 			run_sw := time.new_stopwatch()
-			run, did_time_out := ts.exec_timed([binary], {}, mtc)
+			run, did_time_out := ts.exec_with_limit([binary], {}, timeout_s, mtc)
 			timed_out = did_time_out
 			run_duration = run_sw.elapsed()
 			ts.append_message_with_duration(.cmd_end, run.output, run_duration, mtc)
 			passed = run.exit_code == 0
 			failure = if timed_out {
-				'it did not finish within ${ts.timeout_s} seconds; its last output:\n${test_output_tail(run.output)}'
+				'it did not finish within ${timeout_s} seconds; its last output:\n${test_output_tail(run.output)}'
 			} else {
 				'it exited with ${run.exit_code}:\n${test_batch_output_head(run.output)}'
 			}

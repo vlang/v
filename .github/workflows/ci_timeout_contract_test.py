@@ -234,8 +234,8 @@ def check_riscv(workflow):
 
 def check_s390x(workflow):
     check_emulated(workflow, "s390x_linux", "s390x", "120", [
-        "VTEST_RUN_TIMEOUT=3600 ./v test vlib/builtin",
         "export VTEST_RUN_TIMEOUT=1800",
+        "./v test vlib/builtin",
         "./v test vlib/os vlib/encoding/binary",
         "./v test vlib/v/tests/fns/closure_test.v",
     ])
