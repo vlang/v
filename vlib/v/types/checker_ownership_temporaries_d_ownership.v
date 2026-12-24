@@ -317,7 +317,8 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 		}
 		buffer = buffer && (cloned_param || tc.ownership_fresh_array_buffer(value, false)
 			|| tc.ownership_call_returns_fresh_buffer(value, path)
-			|| tc.ownership_returned_local_fresh_buffer(decl, value, path))
+			|| tc.ownership_returned_local_fresh_buffer(decl, value, path)
+			|| tc.ownership_returned_local_slice(id, value))
 		if !independent && !buffer { break }
 	}
 	return independent, buffer
@@ -585,6 +586,50 @@ fn (mut tc TypeChecker) ownership_returned_local_fresh_buffer(decl flat.Node, va
 		}
 	}
 	return decls == 1 && fresh
+}
+
+// ownership_returned_local_slice reports `return b[..]`, where `b` is a fixed array or a new array
+// that the function `decl_id` declares, or `return b.field[..]` of a fixed array. The return copies the slice, so its buffer is new.
+fn (tc &TypeChecker) ownership_returned_local_slice(decl_id flat.NodeId, value flat.NodeId) bool {
+	// A `@[manualfree]` body and an `unsafe` block return the slice itself.
+	if !tc.autofree_mode || tc.declaration_has_attribute(decl_id, 'manualfree') { return false }
+	mut id := value
+	for tc.valid_node_id(id) && tc.a.node(id).kind == .paren && tc.a.node(id).children_count == 1 {
+		id = tc.a.child(tc.a.node(id), 0)
+	}
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .index || node.value != 'range' || node.children_count == 0 { return false }
+	is_fixed := unalias_type(tc.resolve_type(tc.a.child(node, 0))) is ArrayFixed
+	mut base := tc.a.child_node(node, 0)
+	// A fixed array can also be a field that the local holds by value.
+	for is_fixed && base.kind == .selector && base.children_count == 1 {
+		if unalias_type(tc.resolve_type(tc.a.child(base, 0))) !is Struct { return false }
+		base = tc.a.child_node(base, 0)
+	}
+	if base.kind != .ident || base.value == '' { return false }
+	mut inits := []flat.NodeId{}
+	if !tc.ownership_collect_local_inits(decl_id, base.value, mut inits) || inits.len != 1 {
+		return false
+	}
+	return is_fixed || tc.ownership_fresh_array_buffer(inits[0], false)
+}
+
+// ownership_collect_local_inits collects the initial value of each `name := value` below `id`. It
+// gives false if a parameter or another kind of declaration also binds the name.
+fn (tc &TypeChecker) ownership_collect_local_inits(id flat.NodeId, name string, mut inits []flat.NodeId) bool {
+	node := tc.a.node(id)
+	if node.kind == .param && node.value == name { return false }
+	if node.kind == .decl_assign {
+		if node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+			inits << tc.a.child(node, 1)
+			return true
+		}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_collect_local_inits(tc.a.child(node, i), name, mut inits) { return false }
+	}
+	return true
 }
 
 // ownership_local_buffer_uses checks each mention of the local name below id:
