@@ -533,6 +533,19 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	node := tc.a.nodes[int(id)]
 	mut typ := unalias_type(tc.parse_type(expected))
 	if typ is Unknown || tc.type_text_has_generic_placeholder(expected) { return false }
+	// A value of a variant that is stored as a sum type is boxed: the sum type holds a
+	// copy of it on the heap, which owns the storage of the value. So the value gets the
+	// check of its variant, such as `Data{...}` for a field of type `Data | int`.
+	if typ is SumType {
+		variant := unalias_type(tc.resolve_type(id))
+		if variant !is SumType && variant !is Unknown && variant !is Pointer
+			&& variant.source_type_id() in (tc.sum_types.type_ids(ownership_generic_base_type_name(typ.source_type_id())) or {
+				[]u32{}
+			}) {
+			return tc.ownership_value_has_independent_storage(id, variant.source_type_id(),
+				visiting, depth + 1)
+		}
+	}
 	// `a * b` with a struct operator that returns a new value, as a call of that
 	// operator method would.
 	if node.kind == .infix && tc.ownership_fresh_operator_result(id) { return true }
@@ -892,6 +905,19 @@ fn (mut tc TypeChecker) ownership_default_has_independent_storage(typ u32, visit
 	}
 	if clean is Struct && clean.source_type_id() !in tc.unions {
 		return tc.ownership_struct_has_independent_storage(flat.Node{}, clean.source_type_id(), visiting, depth + 1)
+	}
+	// The default of a sum type is the default of one of its variants.
+	if clean is SumType {
+		variants := tc.sum_types.type_ids(ownership_generic_base_type_name(clean.source_type_id())) or {
+			return false
+		}
+		if variants.len == 0 { return false }
+		for variant in variants {
+			if !tc.ownership_default_has_independent_storage(variant, visiting, depth + 1) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
