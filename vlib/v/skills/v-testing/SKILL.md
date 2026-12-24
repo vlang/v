@@ -141,11 +141,12 @@ fn main() {
 }
 ```
 
-`check` returns how many cases passed and fails with the rendered
-counterexample. Generators exist for `bool`, `int`, `f64` and `string`;
-`new_rng(seed)` makes a run reproducible, and `Config{ seed: ..., max_count: ... }`
-pins both. Shrinking is not implemented, so the reported value is the first
-failing one, not the smallest.
+`check` returns how many cases passed and fails with the shrunken
+counterexample and a replay token. Generators exist for `bool`, `int`, `f64`
+and `string`; `new_rng(seed)` makes a run reproducible, and
+`Config{ seed: ..., max_count: ... }` pins both. `check_report` returns the
+minimal failure and its token instead, and `replay` reproduces a token; it
+errors when the token no longer fails.
 
 ## Running a subset
 

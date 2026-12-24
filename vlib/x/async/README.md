@@ -439,6 +439,53 @@ parent context error path.
 The result channel used internally is buffered so the spawned job can finish and
 publish its result even if the caller has already returned on timeout.
 
+## Combinators
+
+`race()` and `race_with_context()` run a list of tasks concurrently and return
+the first completed result. Every child is joined before returning: the losing
+tasks are canceled and their results drained.
+
+```v ignore
+value := async.race([
+	async.TaskFn[int](fn (mut ctx context.Context) !int {
+		return fetch_primary(mut ctx)
+	}),
+	async.TaskFn[int](fn (mut ctx context.Context) !int {
+		return fetch_replica(mut ctx)
+	}),
+])!
+```
+
+`race_ok()` waits for the first success instead, and returns the first error
+only when every task failed. A task that only returns after cancellation must
+not be combined with `race_ok()` when no task can succeed: without a success
+nothing cancels it, so the call waits forever.
+
+`all()` runs every task and returns the values in submission order. The first
+error cancels the remaining tasks and is returned after every child is joined.
+
+`par_map()` maps a callback over a slice with at most `workers` concurrent
+calls and preserves item order. `par_for_chunks_mut()` splits a slice into
+disjoint contiguous chunks and hands each one to a callback, so every element is
+mutated exactly once.
+
+```v ignore
+doubled := async.par_map([1, 2, 3], 2, fn (mut ctx context.Context, x int) !int {
+	return x * 2
+})!
+
+async.par_for_chunks_mut(context.background(), data, 4,
+	fn (mut ctx context.Context, mut chunk []Item) ! {
+	for mut item in chunk {
+		item.normalize()
+	}
+})!
+```
+
+All combinators accept a parent context: they return its error without doing
+work when it is already canceled, and pass its cancellation on to their
+children.
+
 ## Safety And Security Notes
 
 `x.async` is about control-flow safety, not sandboxing.
