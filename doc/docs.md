@@ -7732,6 +7732,7 @@ GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
 `-d vgc_mark_stats` makes the default marker update the mark-phase counters returned by
 `vgc_mark_stats()`; without it (and without `-d vgc_greentea`) they stay zero, so the default
 collector does not pay for them.
+`-d vgc_phase_stats` makes every collection print the time of its phases to stderr, in nanoseconds.
 
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
