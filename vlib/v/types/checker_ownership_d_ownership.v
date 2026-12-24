@@ -16867,9 +16867,10 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 	// A sum type is always dropped whole: nothing moves out of its variant. An owned
 	// local struct without a drop target of its own still destroys its owning fields
 	// one by one, including the field that a plain copy would share.
+	// So does the source that a guard binding borrows.
 	if _ := tc.ownership_drop_target_for_type_name(root_type) {
 	} else if unalias_type(tc.parse_type(root_type)) !is SumType
-		&& !(root in st.owned_vars
+		&& !((root in st.owned_vars || '${st.cur_fn}\x01${root}' in st.autofree_guard_sources)
 			&& tc.ownership_type_requires_destruction(tc.parse_type(root_type))) {
 		return false
 	}
