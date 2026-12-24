@@ -75,7 +75,8 @@ bytes; unread compressed data and container checksums are not validated after an
 Callback decompression keeps only the 32 KiB DEFLATE window and one output chunk, so a stream
 that expands to gigabytes is never held in memory. `decompress_with_callback_and_consumed`
 returns a `CallbackResult` with the delivered count and the input bytes consumed, which detects
-trailing data after a raw DEFLATE stream.
+trailing data after a raw DEFLATE stream. `decompress_raw_with_callback` returns the same result
+for data that must be raw DEFLATE: it does not detect zlib and gzip containers.
 `max_safe_inflate_output_len()` returns the largest output limit that can be enforced before the
 internal DEFLATE history array reaches its platform growth limit.
 

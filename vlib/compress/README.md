@@ -37,7 +37,8 @@ so; for data of unknown origin, always name a maximum.
 | `compress.deflate` | `decompress` | `decompress_bounded` |
 | `compress.deflate` | `decompress_zlib` | `decompress_zlib_bounded` |
 | `compress.deflate` | `decompress_gzip` | `decompress_gzip_bounded` |
-| `compress.deflate` | - | `decompress_raw_bounded`, `decompress_with_callback` |
+| `compress.deflate` | - | `decompress_raw_bounded`, `decompress_raw_with_callback` |
+| `compress.deflate` | - | `decompress_with_callback` |
 | `compress.zlib` | `decompress` | `decompress_bounded`, `decompress_with_callback` |
 | `compress.gzip` | `decompress` | `decompress_bounded`, `decompress_with_callback` |
 | `compress.szip` | - | `open` applies `Limits`; `open_with_limits`; `untrusted_limits()`; `extract_entry_streaming` |

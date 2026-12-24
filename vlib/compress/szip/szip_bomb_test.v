@@ -1,4 +1,6 @@
+import compress.deflate
 import compress.szip
+import hash.crc32
 import os
 
 const bomb_fixture_root = os.join_path(os.vtmp_dir(), 'szip_bomb_${os.getpid()}_fixtures')
@@ -180,4 +182,145 @@ fn test_untrusted_limits_are_tight() {
 	assert l.max_name_size == 4096
 	assert l.max_extra_size == 8192
 	assert l.max_comment_size == 8192
+}
+
+// bomb_raw_archive builds a one-entry archive whose method 8 payload is stored
+// as given, with headers that declare the size and `crc` of `plain`.
+fn bomb_raw_archive(name string, payload []u8, plain []u8, crc u32) []u8 {
+	mut fields := []u8{len: 26}
+	fields[0] = 20 // version needed
+	fields[4] = 8 // method
+	fields[8] = 0x21 // 1980-01-01
+	bomb_put_u32(mut fields, 10, crc)
+	bomb_put_u32(mut fields, 14, u32(payload.len))
+	bomb_put_u32(mut fields, 18, u32(plain.len))
+	fields[22] = u8(name.len)
+	mut out := [u8(`P`), `K`, 3, 4]
+	out << fields
+	out << name.bytes()
+	out << payload
+	central := out.len
+	out << [u8(`P`), `K`, 1, 2, 20, 0]
+	out << fields
+	out << []u8{len: 14} // comment, disk, attributes and local header offset 0
+	out << name.bytes()
+	mut end := []u8{len: 22}
+	end[0] = `P`
+	end[1] = `K`
+	end[2] = 5
+	end[3] = 6
+	end[8] = 1
+	end[10] = 1
+	bomb_put_u32(mut end, 12, u32(out.len - central))
+	bomb_put_u32(mut end, 16, u32(central))
+	out << end
+	return out
+}
+
+// bomb_new_dir creates an empty directory for the outputs of one test.
+fn bomb_new_dir(name string) string {
+	dir := os.join_path(bomb_fixture_root, name)
+	os.mkdir_all(dir) or { panic(err) }
+	return dir
+}
+
+fn test_extraction_rejects_payloads_that_are_not_one_raw_deflate_stream() {
+	plain := 'the payload of an entry '.repeat(200).bytes()
+	crc := crc32.sum(plain)
+	raw := deflate.compress_raw(plain)!
+	mut trailing := raw.clone()
+	trailing << 'JUNKJUNK'.bytes()
+	path := os.join_path(bomb_fixture_root, 'payloads.zip')
+	dir := bomb_new_dir('payloads')
+	target := os.join_path(dir, 'f.txt')
+	// The builder itself is sound: the untouched payload extracts.
+	os.write_file_array(path, bomb_raw_archive('f.txt', raw, plain, crc))!
+	assert szip.extract_zip_to_dir(path, dir)!
+	assert os.read_bytes(target)! == plain
+	os.rm(target)!
+
+	for name, payload in {
+		'trailing': trailing
+		'zlib':     deflate.compress_zlib(plain)!
+		'gzip':     deflate.compress_gzip(plain)!
+	} {
+		os.write_file_array(path, bomb_raw_archive('f.txt', payload, plain, crc))!
+		mut message := ''
+		szip.extract_zip_to_dir(path, dir) or { message = err.msg() }
+		assert message != '', name
+		if name == 'trailing' {
+			assert message == 'szip: compressed size mismatch'
+		}
+		assert os.ls(dir)! == [], name
+	}
+}
+
+fn test_failed_extraction_keeps_the_existing_file() {
+	plain := 'replacement'.repeat(100).bytes()
+	raw := deflate.compress_raw(plain)!
+	path := os.join_path(bomb_fixture_root, 'keep.zip')
+	dir := bomb_new_dir('keep')
+	target := os.join_path(dir, 'f.txt')
+	os.write_file(target, 'PRECIOUS')!
+	os.write_file_array(path, bomb_raw_archive('f.txt', raw, plain, crc32.sum(plain) ^ 1))!
+	mut message := ''
+	szip.extract_zip_to_dir(path, dir) or { message = err.msg() }
+	assert message == 'szip: entry size or checksum mismatch'
+	assert os.read_file(target)! == 'PRECIOUS'
+	assert os.ls(dir)! == ['f.txt']
+}
+
+fn test_streaming_extraction_replaces_an_existing_file() {
+	plain := 'replacement'.repeat(100).bytes()
+	data := bomb_raw_archive('f.txt', deflate.compress_raw(plain)!, plain, crc32.sum(plain))
+	dir := bomb_new_dir('replace')
+	target := os.join_path(dir, 'f.txt')
+	os.write_file(target, 'old')!
+	$if !windows {
+		os.chmod(target, 0o600)!
+	}
+	mut z := szip.open_bytes(data)!
+	defer { z.close() }
+	z.open_entry('f.txt')!
+	z.extract_entry_streaming(target)!
+	assert os.read_bytes(target)! == plain
+	assert os.ls(dir)! == ['f.txt']
+	$if !windows {
+		assert os.stat(target)!.mode & 0o777 == 0o600
+		// A symbolic link is written through, as by extract_entry.
+		link := os.join_path(dir, 'link.txt')
+		os.write_file(target, 'old')!
+		os.symlink(target, link)!
+		z.extract_entry_streaming(link)!
+		assert os.is_link(link)
+		assert os.read_bytes(target)! == plain
+	}
+}
+
+fn test_streaming_extraction_from_an_archive_in_memory() {
+	mut w := szip.create_bytes(.default_compression)!
+	payload := stream_payload()
+	stored := [u8(1), 2, 3]
+	w.open_entry('deflated.bin')!
+	w.write_entry(payload)!
+	w.close_entry()
+	w.open_entry('stored.bin')!
+	w.write_entry(stored)!
+	w.close_entry()
+	w.open_entry('empty.bin')!
+	w.close_entry()
+	mut z := szip.open_bytes_with_limits(w.to_bytes()!, max_ratio: 100_000.0)!
+	defer { z.close() }
+	dir := bomb_new_dir('memory')
+	for name, expected in {
+		'deflated.bin': payload
+		'stored.bin':   stored
+		'empty.bin':    []u8{}
+	} {
+		out := os.join_path(dir, name)
+		z.open_entry(name)!
+		z.extract_entry_streaming(out)!
+		z.close_entry()
+		assert os.read_bytes(out)! == expected, name
+	}
 }

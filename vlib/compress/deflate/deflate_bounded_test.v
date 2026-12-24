@@ -190,3 +190,30 @@ fn test_exact_limit_still_validates_the_trailer() {
 		assert err.msg() == 'invalid gzip stream: crc32 mismatch'
 	}
 }
+
+fn append_raw_chunk(chunk []u8, userdata voidptr) int {
+	mut out := unsafe { &[]u8(userdata) }
+	out << chunk
+	return chunk.len
+}
+
+fn test_raw_callback_reports_trailing_data() {
+	plain := 'raw callback payload '.repeat(4000).bytes()
+	raw := deflate.compress_raw(plain)!
+	mut data := raw.clone()
+	data << 'JUNKJUNK'.bytes()
+	mut out := []u8{}
+	res := deflate.decompress_raw_with_callback(data, append_raw_chunk, &out)!
+	assert out == plain
+	assert res.delivered == plain.len
+	assert res.consumed == raw.len
+}
+
+fn test_raw_callback_does_not_detect_containers() {
+	plain := 'raw callback payload '.repeat(100).bytes()
+	for data in [deflate.compress_zlib(plain)!, deflate.compress_gzip(plain)!] {
+		mut out := []u8{}
+		deflate.decompress_raw_with_callback(data, append_raw_chunk, &out) or { continue }
+		assert out != plain
+	}
+}

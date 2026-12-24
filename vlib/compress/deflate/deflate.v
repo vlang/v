@@ -376,7 +376,14 @@ pub fn decompress_with_callback_and_consumed(data []u8, cb ChunkCallback, userda
 			return decompress_zlib_with_callback(data, cb, userdata)
 		}
 	}
-	// raw DEFLATE
+	return decompress_raw_with_callback(data, cb, userdata)
+}
+
+// decompress_raw_with_callback decompresses a raw RFC 1951 DEFLATE stream like
+// decompress_with_callback_and_consumed, but never detects a zlib or gzip
+// container: such data is decoded as raw DEFLATE. Containers that hold raw DEFLATE,
+// like ZIP, need it.
+pub fn decompress_raw_with_callback(data []u8, cb ChunkCallback, userdata voidptr) !CallbackResult {
 	res := inflate_with_callback(data, cb, userdata)!
 	return CallbackResult{
 		delivered: res.delivered
