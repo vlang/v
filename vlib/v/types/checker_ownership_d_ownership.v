@@ -13772,7 +13772,15 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 	}
 	if tc.autofree_mode && tc.a.node(lhs_id).kind == .selector && tc.ownership_type_is_custom_drop_struct(lhs_type) {
 		mut field_st := tc.ownership_state()
-		field_st.field_drop_assigns[int(assign_id)] = unalias_type(lhs_type).source_type_id()
+		field_type := unalias_type(lhs_type).source_type_id()
+		field_st.field_drop_assigns[int(assign_id)] = field_type
+		// Lowering can call the destructor even if no other value of the type is dropped.
+		// Unused functions are removed before ownership_prepare_field_drops decides that.
+		tc.ownership_note_drop_types(field_st.cur_fn, [
+			OwnershipDropEntry{
+				type_name: field_type
+			},
+		])
 	}
 	if lhs_name.len == 0 {
 		tc.ownership_consume_expr(rhs_id, 'assignment target', assign_id)

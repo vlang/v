@@ -1248,6 +1248,408 @@ fn main() {
 }
 "
 
+// Only a field of a heap object has a value of the type, so no other code needs its
+// destructor.
+const autofree_custom_drop_heap_owner_source = "module main
+
+struct Buf {
+mut:
+	s string
+}
+
+@[unsafe]
+fn (mut b Buf) free() {
+	unsafe { b.s.free() }
+}
+
+struct Page {
+mut:
+	buf Buf
+}
+
+fn (mut p Page) set(c string) {
+	p.buf = Buf{
+		s: c.repeat(20)
+	}
+}
+
+struct MadeBuf {
+mut:
+	s string
+}
+
+@[unsafe]
+fn (mut b MadeBuf) free() {
+	unsafe { b.s.free() }
+}
+
+@[heap]
+struct MadePage {
+mut:
+	buf MadeBuf
+}
+
+// made_text keeps the compiler from folding the text into a literal, which nothing frees.
+fn made_text(c string) string {
+	return c.repeat(20)
+}
+
+fn new_page() &MadePage {
+	return &MadePage{}
+}
+
+struct RawBuf {
+mut:
+	p &u8 = unsafe { nil }
+	n int
+}
+
+@[unsafe]
+fn (mut b RawBuf) free() {
+	unsafe { free(b.p) }
+}
+
+struct RawPage {
+mut:
+	buf RawBuf
+}
+
+fn main() {
+	mut p := &Page{}
+	mut m := new_page()
+	mut r := &RawPage{}
+	eprintln('BEGIN heap')
+	p.set('a')
+	p.set('b')
+	eprintln('END heap')
+	eprintln('BEGIN made')
+	m.buf = MadeBuf{
+		s: made_text('a')
+	}
+	m.buf = MadeBuf{
+		s: made_text('b')
+	}
+	eprintln('END made')
+	eprintln('BEGIN raw')
+	for i in 0 .. 2 {
+		q := unsafe { malloc(20) }
+		r.buf = RawBuf{
+			p: q
+			n: i
+		}
+	}
+	eprintln('END raw')
+	assert p.buf.s == 'b'.repeat(20)
+	assert m.buf.s == 'b'.repeat(20)
+	assert r.buf.n == 1
+	println('ok')
+}
+"
+
+// These share storage with a constant through a field default, or with a local pointer. Each
+// case has its own types.
+const autofree_custom_drop_field_default_source = "module main
+
+struct B0 {
+mut:
+	s string
+}
+
+fn new_b0(c string) B0 {
+	return B0{
+		s: c.repeat(20)
+	}
+}
+
+fn (b &B0) clone() B0 {
+	return B0{
+		s: b.s.clone()
+	}
+}
+
+@[unsafe]
+fn (mut b B0) free() {
+	unsafe { b.s.free() }
+}
+
+const shared0 = new_b0('c')
+
+struct D0 {
+mut:
+	v B0 = shared0
+	n int
+}
+
+fn default_literal() {
+	mut d := D0{}
+	d.v = new_b0('1')
+	assert d.v.s == '1'.repeat(20)
+	assert shared0.s == 'c'.repeat(20)
+}
+
+struct B1 {
+mut:
+	s string
+}
+
+fn new_b1(c string) B1 {
+	return B1{
+		s: c.repeat(20)
+	}
+}
+
+fn (b &B1) clone() B1 {
+	return B1{
+		s: b.s.clone()
+	}
+}
+
+@[unsafe]
+fn (mut b B1) free() {
+	unsafe { b.s.free() }
+}
+
+const shared1 = new_b1('c')
+
+struct D1 {
+mut:
+	v B1 = shared1
+	n int
+}
+
+fn default_literal_with_field() {
+	mut d := D1{
+		n: 1
+	}
+	d.v = new_b1('1')
+	assert d.v.s == '1'.repeat(20)
+	assert shared1.s == 'c'.repeat(20)
+}
+
+struct B2 {
+mut:
+	s string
+}
+
+fn new_b2(c string) B2 {
+	return B2{
+		s: c.repeat(20)
+	}
+}
+
+fn (b &B2) clone() B2 {
+	return B2{
+		s: b.s.clone()
+	}
+}
+
+@[unsafe]
+fn (mut b B2) free() {
+	unsafe { b.s.free() }
+}
+
+const shared2 = new_b2('c')
+
+struct D2 {
+mut:
+	v B2 = shared2
+	n int
+}
+
+fn default_array_len() {
+	mut d := []D2{len: 1}
+	d[0].v = new_b2('1')
+	assert d[0].v.s == '1'.repeat(20)
+	assert shared2.s == 'c'.repeat(20)
+}
+
+struct B3 {
+mut:
+	s string
+}
+
+fn new_b3(c string) B3 {
+	return B3{
+		s: c.repeat(20)
+	}
+}
+
+fn (b &B3) clone() B3 {
+	return B3{
+		s: b.s.clone()
+	}
+}
+
+@[unsafe]
+fn (mut b B3) free() {
+	unsafe { b.s.free() }
+}
+
+const shared3 = new_b3('c')
+
+struct D3 {
+mut:
+	v B3 = shared3
+	n int
+}
+
+struct Outer3 {
+mut:
+	d D3
+}
+
+fn default_nested() {
+	mut o := Outer3{}
+	o.d.v = new_b3('1')
+	assert o.d.v.s == '1'.repeat(20)
+	assert shared3.s == 'c'.repeat(20)
+}
+
+struct B5 {
+mut:
+	s string
+}
+
+fn new_b5(c string) B5 {
+	return B5{
+		s: c.repeat(20)
+	}
+}
+
+fn (b &B5) clone() B5 {
+	return B5{
+		s: b.s.clone()
+	}
+}
+
+@[unsafe]
+fn (mut b B5) free() {
+	unsafe { b.s.free() }
+}
+
+const shared5 = new_b5('c')
+
+struct D5 {
+mut:
+	v B5 = shared5
+	n int
+}
+
+fn default_heap() {
+	mut d := &D5{}
+	d.v = new_b5('1')
+	assert d.v.s == '1'.repeat(20)
+	assert shared5.s == 'c'.repeat(20)
+}
+
+const shared_text = 'k'.repeat(20)
+
+struct TextOwner {
+mut:
+	s string = shared_text
+	n int
+}
+
+@[unsafe]
+fn (mut t TextOwner) free() {
+	unsafe { t.s.free() }
+}
+
+struct TextSlot {
+mut:
+	t TextOwner
+}
+
+fn default_in_destroyed_type() {
+	mut o := &TextSlot{}
+	for i in 0 .. 3 {
+		o.t = TextOwner{
+			n: i
+		}
+	}
+	assert o.t.n == 2
+	assert shared_text == 'k'.repeat(20)
+}
+
+struct RawReused {
+mut:
+	p &u8 = unsafe { nil }
+	n int
+}
+
+@[unsafe]
+fn (mut r RawReused) free() {
+	unsafe { free(r.p) }
+}
+
+struct RawSlotReused {
+mut:
+	r RawReused
+}
+
+fn raw_reused() {
+	p := unsafe { malloc(20) }
+	mut o := RawSlotReused{}
+	for i in 0 .. 1 {
+		o.r = RawReused{
+			p: p
+			n: i
+		}
+	}
+	o.r = RawReused{
+		p: p
+		n: 2
+	}
+	assert o.r.n == 2
+}
+
+struct RawAlias {
+mut:
+	p &u8 = unsafe { nil }
+	n int
+}
+
+@[unsafe]
+fn (mut r RawAlias) free() {
+	unsafe { free(r.p) }
+}
+
+struct RawSlotAlias {
+mut:
+	r RawAlias
+}
+
+fn raw_alias() {
+	p := unsafe { malloc(20) }
+	q := p
+	mut o := RawSlotAlias{}
+	o.r = RawAlias{
+		p: q
+		n: 1
+	}
+	o.r = RawAlias{
+		p: unsafe { &u8(p) }
+		n: 2
+	}
+	assert o.r.n == 2
+}
+
+fn main() {
+	// A second run would free a constant again.
+	for _ in 0 .. 2 {
+		default_literal()
+		default_literal_with_field()
+		default_array_len()
+		default_nested()
+		default_heap()
+		default_in_destroyed_type()
+		raw_reused()
+		raw_alias()
+	}
+	println('ok')
+}
+"
+
 fn count_allocations(output string) int {
 	return output.split_into_lines().filter(it.starts_with('_v_malloc')
 		|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
@@ -1356,4 +1758,40 @@ fn test_autofree_custom_drop_field_assign_frees_after_clones() {
 	allocs := count_allocations(r)
 	assert allocs > 0, out.output
 	assert r.count('free ptr:') == allocs, out.output
+}
+
+fn test_autofree_custom_drop_field_assign_keeps_destructor_of_heap_owner() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_custom_drop_field_heap_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_custom_drop_heap_owner_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := run_traced(source)
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		for name in ['heap', 'made', 'raw'] {
+			assert region(out.output, name).count('free ptr:') == 1, '${jobs} ${name}: ${out.output}'
+		}
+	}
+}
+
+fn test_autofree_custom_drop_field_assign_keeps_shared_defaults() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_custom_drop_field_default_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_custom_drop_field_default_source) or { panic(err) }
+	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
+		asan := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-cc', 'clang', '-cflags', '-fsanitize=address -g', 'run', source])
+		assert asan.exit_code == 0, asan.output
+	}
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := run_traced(source)
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+	}
 }
