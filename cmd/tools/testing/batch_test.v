@@ -1032,3 +1032,18 @@ fn test_units_batch_files_that_declare_constants_of_one_name() ! {
 	}
 	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}', paths[2], paths[3]]
 }
+
+fn test_batch_timeout_grows_with_the_files_that_start_programs() {
+	plain := 'fn test_a() {}\n'
+	mention := "// os.exec( in a comment\nfn test_a() { assert 'x' == 'x' }\n"
+	starts := 'import os\nfn test_a() { os.exec([@VEXE]) }\n'
+	assert test_batch_timeout_s(300, []string{len: 16, init: plain}) == 300
+	assert test_batch_timeout_s(300, []string{len: 16, init: mention}) == 300
+	assert test_batch_timeout_s(300, [starts, plain, plain]) == 300
+	assert test_batch_timeout_s(300, [starts, plain, starts]) == 600
+	assert test_batch_timeout_s(300, []string{len: 16, init: starts}) == 900
+	assert test_batch_timeout_s(600, []string{len: 16, init: starts}) == 900
+	// A limit that is already long, or turned off, stays.
+	assert test_batch_timeout_s(3600, []string{len: 16, init: starts}) == 3600
+	assert test_batch_timeout_s(0, []string{len: 16, init: starts}) == 0
+}
