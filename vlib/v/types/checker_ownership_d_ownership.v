@@ -6541,6 +6541,11 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 	if node.kind == .string_interp {
 		return tc.ownership_string_interp_allocates(tc.ownership_unwrap_expr(id))
 	}
+	// A string range `s[a..b]` copies the bytes into a new string, just like `s.substr(a, b)`.
+	if node.kind == .index && node.value == 'range' && node.op != .gated_index
+		&& node.children_count > 0 && tc.resolve_type(id) is String {
+		return true
+	}
 	if node.kind == .assoc && node.children_count > 0 {
 		// `T{...base, f: v}` copies a field or an element of another value with its
 		// own fields cloned, because the owner of the base still frees it. The
@@ -24507,16 +24512,25 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 	if !tc.valid_node_id(clean_id) {
 		return
 	}
+	// `return values[0]!` wraps the element in a Result. The returned payload
+	// still borrows the parameter's element storage, so the clone decision must
+	// be recorded on the inner projection too.
+	mut inner_id := clean_id
+	if tc.a.node(clean_id).kind == .or_expr && tc.a.node(clean_id).value in ['!', '?']
+		&& clean_id >= 0 && tc.a.node(clean_id).children_count > 0 {
+		inner_id = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(clean_id), 0))
+	}
 	mut st := tc.ownership_state()
 	if int(id) in st.borrowed_projection_actions
-		|| int(clean_id) in st.borrowed_projection_actions {
+		|| int(clean_id) in st.borrowed_projection_actions
+		|| int(inner_id) in st.borrowed_projection_actions {
 		return
 	}
 	if tc.ownership_mark_returned_assoc_param_base(clean_id) {
 		return
 	}
 	typ := tc.resolve_type(clean_id)
-	if !tc.ownership_expr_projects_value_param(clean_id) {
+	if !tc.ownership_expr_projects_value_param(inner_id) {
 		if !(tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
 			|| tc.ownership_autofree_returns_string_param_copy_in_body(clean_id, typ)
 			|| tc.ownership_autofree_returns_value_param_copy_in_body(clean_id, typ)
@@ -24533,6 +24547,7 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 	}
 	st.borrowed_projection_actions[int(id)] = .clone_value
 	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	st.borrowed_projection_actions[int(inner_id)] = .clone_value
 }
 
 // A returned struct update of a by-value parameter (`return T{...p}`) keeps the
