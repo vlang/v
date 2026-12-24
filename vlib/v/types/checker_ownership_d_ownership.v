@@ -16874,6 +16874,8 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 	mut root_type := u32(0)
 	if root in st.owned_vars {
 		root_type = st.owned_var_types.type_id(root) or { return false }
+	} else if moved := st.moved_vars[root] {
+		root_type = moved.type_name
 	} else {
 		// A local that borrows its value, such as `v` in `if v := opt`, leaves the field
 		// with the owner that frees it, so the field is copied too.
@@ -16899,7 +16901,7 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 	// one by one, including the field that a plain copy would share.
 	if _ := tc.ownership_drop_target_for_type_name(root_type) {
 	} else if unalias_type(tc.parse_type(root_type)) !is SumType
-		&& !(root in st.owned_vars
+		&& !((root in st.owned_vars || root in st.moved_vars)
 			&& tc.ownership_type_requires_destruction(tc.parse_type(root_type))) {
 		return false
 	}
