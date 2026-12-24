@@ -5950,12 +5950,46 @@ fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id
 	}
 }
 
+// ownership_string_wraps_fresh_call_buffer reports whether `id` wraps a buffer returned
+// directly by a builtin allocation call, as in `unsafe { tos(malloc_noscan(n), n) }` or
+// `unsafe { tos(memdup(&buf[i], len), len) }` used by integer `.hex()`. No local
+// declaration needs to be tracked: the buffer is fresh at the return itself.
+fn (tc &TypeChecker) ownership_string_wraps_fresh_call_buffer(id flat.NodeId) bool {
+	call_id := tc.ownership_unwrap_unsafe_value(id)
+	if !tc.valid_node_id(call_id) { return false }
+	call := tc.a.node(call_id)
+	if call.kind != .call || call.children_count < 2 { return false }
+	callee := tc.a.child_node(call, 0)
+	if callee.kind != .ident || callee.value !in ['tos', 'tos2', 'tos3', 'tos4', 'tos5']
+		|| !tc.ownership_call_is_builtin(call_id, callee.value) {
+		return false
+	}
+	mut buffer_id := tc.ownership_unwrap_unsafe_value(tc.a.child(call, 1))
+	for tc.valid_node_id(buffer_id) {
+		node := tc.a.node(buffer_id)
+		if node.kind != .cast_expr || node.children_count != 1 { break }
+		buffer_id = tc.ownership_unwrap_unsafe_value(tc.a.child(node, 0))
+	}
+	if !tc.valid_node_id(buffer_id) { return false }
+	alloc := tc.a.node(buffer_id)
+	if alloc.kind != .call || alloc.children_count == 0 { return false }
+	alloc_callee := tc.a.child_node(alloc, 0)
+	return alloc_callee.kind == .ident
+		&& alloc_callee.value in ['malloc', 'malloc_noscan', 'malloc_uninit', 'malloc_string_buffer',
+			'vcalloc', 'vcalloc_noscan', 'memdup', 'memdup_noscan', 'memdup_uncollectable',
+			'memdup_align']
+		&& tc.ownership_call_is_builtin(buffer_id, alloc_callee.value)
+}
+
 // ownership_string_wraps_fresh_local_buffer reports whether `id` makes a string with
 // `vstring`, `vstring_with_len` or `tos`..`tos5` over a local that the function itself
 // fills with a new allocation. These constructors reuse the buffer instead of copying it,
 // so every other use of the local must be one that cannot keep the pointer: see
 // ownership_buffer_uses_are_local.
 fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node, id flat.NodeId) bool {
+	if tc.ownership_string_wraps_fresh_call_buffer(id) {
+		return true
+	}
 	buffer_id := tc.ownership_buffer_string_source(id) or { return false }
 	name := tc.a.node(buffer_id).value
 	mut decls := 0
