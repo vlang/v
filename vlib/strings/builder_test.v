@@ -736,3 +736,36 @@ fn test_every_way_of_writing_a_rune_gives_the_same_bytes() {
 		assert [r].string().hex() == expected, 'rune 0x${u32(r):x}'
 	}
 }
+
+fn test_str_and_free() {
+	mut empty := strings.new_builder(0)
+	assert empty.str_and_free() == ''
+	assert empty.len == 0
+	assert empty.cap == 0
+
+	mut cleared := strings.new_builder(32)
+	cleared.write_string('temp')
+	cleared.clear()
+	assert cleared.str_and_free() == ''
+	assert cleared.len == 0
+	assert cleared.cap == 0
+
+	mut sb := strings.new_builder(16)
+	sb.write_string('hello ')
+	sb.write_decimal(42)
+	res := sb.str_and_free()
+	assert res == 'hello 42'
+	assert sb.len == 0
+	assert sb.cap == 0
+	assert sb.data == unsafe { nil }
+	// Builder remains safe to discard or reuse from empty state.
+	sb.write_string('next')
+	assert sb.str_and_free() == 'next'
+
+	// Reusing builder literal / slice falls back safely without freeing caller memory.
+	mut parent := strings.new_builder(8)
+	parent.write_string('abcdef')
+	mut slice_b := unsafe { parent[1..4] }
+	assert slice_b.str_and_free() == 'bcd'
+	assert parent.str_and_free() == 'abcdef'
+}

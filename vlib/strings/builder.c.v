@@ -422,6 +422,32 @@ pub fn (mut b Builder) str() string {
 	return s
 }
 
+// str_and_free returns a copy of all of the accumulated buffer content as a string
+// and immediately frees the builder's underlying buffer so one-shot callers do not
+// leak the buffer under `-gc none`. After calling str_and_free(), the builder is
+// empty and retains no buffer.
+pub fn (mut b Builder) str_and_free() string {
+	if b.len == 0 || b.data == 0 {
+		unsafe { b.free() }
+		unsafe {
+			b.data = nil
+			b.len = 0
+			b.cap = 0
+			b.offset = 0
+		}
+		return ''
+	}
+	s := b.str()
+	unsafe { b.free() }
+	unsafe {
+		b.data = nil
+		b.len = 0
+		b.cap = 0
+		b.offset = 0
+	}
+	return s
+}
+
 // ensure_cap ensures that the buffer has enough space for at least `n` bytes by growing the buffer if necessary.
 pub fn (mut b Builder) ensure_cap(n int) {
 	// Work through the underlying array pointer, instead of taking a pointer
