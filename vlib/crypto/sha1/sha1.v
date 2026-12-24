@@ -32,7 +32,7 @@ mut:
 }
 
 // free wipes the state of the Digest `d`, then releases the resources taken by it.
-// The state can hold a secret that was written to `d`. Dont use `d` after calling free.
+// The state can hold a secret that was written to `d`. Do not use `d` after calling free.
 @[unsafe]
 pub fn (mut d Digest) free() {
 	subtle.secure_zero(mut d.x)
@@ -120,18 +120,19 @@ pub fn (mut d Digest) write(p_ []u8) !int {
 pub fn (d &Digest) sum(b_in []u8) []u8 {
 	// Make a copy of d so that caller can keep writing and summing.
 	mut d0 := d.clone()
-	hash := d0.checksum()
+	hash := d0.checksum_and_free()
 	mut b_out := b_in.clone()
-	for b in hash {
-		b_out << b
-	}
+	b_out << hash
 	return b_out
 }
 
-// checksum returns the current byte checksum of the `Digest`,
-fn (mut d Digest) checksum() []u8 {
-	mut digest := []u8{len: size}
+// checksum_and_free returns the checksum and wipes the temporary digest, whose last block
+// can still contain input bytes after padding.
+fn (mut d Digest) checksum_and_free() []u8 {
+	mut digest := []u8{len: d.size()}
 	d.checksum_into(mut digest)
+	// unsafe: only called on a fresh digest or a private clone, and digest has its own storage.
+	unsafe { d.free() }
 	return digest
 }
 
@@ -176,7 +177,7 @@ fn (mut d Digest) pad() {
 pub fn sum(data []u8) []u8 {
 	mut d := new()
 	d.write(data) or { panic(err) }
-	return d.checksum()
+	return d.checksum_and_free()
 }
 
 fn block(mut dig Digest, p []u8) {
