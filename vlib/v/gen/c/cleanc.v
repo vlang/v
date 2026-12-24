@@ -19720,6 +19720,12 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 					g.gen_expr(child_id)
 				}
 				g.write(')')
+			} else if node.op in [.inc, .dec] && child.kind == .prefix && child.op == .mul {
+				// An interface field selector is lowered to a dereferenced
+				// conditional lvalue; parenthesize it before the postfix operator.
+				g.write('(')
+				g.gen_expr(child_id)
+				g.write(')')
 			} else {
 				g.gen_expr(child_id)
 			}
@@ -20185,6 +20191,23 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 					g.write('.')
 				}
 				g.write(g.cname(embedded.name))
+			} else if embedded_path := g.promoted_embedded_struct_path_for_selector(base_type0,
+				node.value) {
+				needs_paren := base.kind !in [.ident, .selector]
+				if needs_paren {
+					g.write('(')
+				}
+				g.gen_expr(base_id)
+				if needs_paren {
+					g.write(')')
+				}
+				mut is_ptr := node.op == .arrow || base_type0 is types.Pointer
+				for embedded in embedded_path {
+					op := if is_ptr { '->' } else { '.' }
+					g.write('${op}${g.cname(embedded.name)}')
+					is_ptr = embedded.typ is types.Pointer
+						|| unalias_type(embedded.typ) is types.Pointer
+				}
 			} else {
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {
