@@ -269,3 +269,39 @@ On Windows, VPM enables Git `core.longpaths` for the Git processes it starts. Ex
 setting appended using the assignment syntax supported before Git 2.31. Invalid or unextendable
 indexed counts are left unchanged and reported.
 Local Windows `file:///C:/...` origins compare consistently with ordinary drive paths.
+
+## Publishing packages
+
+Authenticate once from the terminal with your GitHub account:
+
+```sh
+v login                      # device flow: prints a code and a URL to open
+v login --method=loopback    # PKCE via local browser callback
+v login --method=github-token # exchange `gh auth token` / GITHUB_TOKEN
+v whoami
+v logout
+```
+
+The resulting site-scoped token is stored per origin in the user's config
+directory with restrictive permissions (`VPM_CONFIG_DIR` overrides that
+directory). `VPM_TOKEN` or `VPM_TOKEN_<HOST>` takes precedence for CI; both send
+`Authorization: Bearer <token>`.
+
+`v publish` registers or updates the module in the current directory on the VPM
+catalog site, using the GitHub URL from `v.mod` and `git remote get-url origin`.
+The site verifies your push access to the repository, including organization
+repositories. Pass `--dry-run` to inspect the request before sending it.
+
+```sh
+v publish
+v publish --server-url https://vpm.vlang.io
+```
+
+With `--registry` (or `VPM_REGISTRY`), `v publish` builds a stored ZIP archive
+of the module, records its SHA-256 checksum and uploads an immutable version to
+that registry. The version comes from `--version`, an exact git tag, or `version`
+in `v.mod`. `v registry serve` accepts these uploads when a token from the VPM
+site is presented; the registry checks the account and repository push access
+against the site before storing an archive. `VPM_REGISTRY_AUTH_SITE` selects the
+site used for that check.
+

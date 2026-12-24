@@ -10,12 +10,14 @@ import v.help
 import v.vmod
 
 const value_option_names = ['-m', '--mirror', '-server-url', '--server-url', '--server-urls',
-	'--precise', '-p', '--package', '--pin', '--exclude-newer', '--minimum-release-age', '--advisories']
+	'--precise', '-p', '--package', '--pin', '--exclude-newer', '--minimum-release-age', '--advisories',
+	'--registry', '--method', '--version']
 const settings = init_settings()
 const default_vpm_server_urls = ['https://vpm.vlang.io', 'https://vpm.url4e.com']
 const vpm_server_urls = rand.shuffle_clone(default_vpm_server_urls) or { [] } // ensure that all queries are distributed fairly
 const valid_vpm_commands = ['help', 'search', 'install', 'link', 'update', 'upgrade', 'outdated',
-	'audit', 'list', 'remove', 'show', 'unlink', 'why', 'vendor', 'registry']
+	'audit', 'list', 'remove', 'show', 'unlink', 'why', 'vendor', 'registry', 'login', 'logout',
+	'whoami', 'publish']
 const excluded_dirs = ['.cache', 'vlib']
 
 fn main() {
@@ -100,6 +102,30 @@ fn main() {
 		}
 		'registry' {
 			vpm_registry(query)
+		}
+		'login' {
+			if settings.is_help {
+				help.print_and_exit('login')
+			}
+			vpm_login(query)
+		}
+		'logout' {
+			if settings.is_help {
+				help.print_and_exit('logout')
+			}
+			vpm_logout()
+		}
+		'whoami' {
+			if settings.is_help {
+				help.print_and_exit('whoami')
+			}
+			vpm_whoami()
+		}
+		'publish' {
+			if settings.is_help {
+				help.print_and_exit('publish')
+			}
+			vpm_publish(query)
 		}
 		else {
 			// Unreachable in regular usage. V will catch unknown commands beforehand.
