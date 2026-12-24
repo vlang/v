@@ -10,7 +10,8 @@ fn test_secure_zero_writes_through_volatile() {
 	os.unsetenv('VFLAGS')
 	res := os.exec([vexe, '-o', '-', src])
 	assert res.exit_code == 0, res.output
-	assert res.output.contains('volatile u8* p = (u8*)(b->data);')
+	assert res.output.contains('subtle__secure_zero_memory(b->data, b->len);')
+	assert res.output.contains('volatile u8* p = (u8*)(ptr);')
 	// The wipe must store through the volatile pointer, not through the array.
 	assert res.output.contains('(p)[i] = 0;')
 }

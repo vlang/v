@@ -118,7 +118,55 @@ jobs:
           fi
       - name: Test with Pure V Backend
         if: matrix.backend == 'pure'
-        run: ~/.vmodules/vsl/bin/test
+        run: ~/.vmodules/vsl/bin/test --skip-examples
+      - name: Compile the examples with Pure V Backend
+        if: matrix.backend == 'pure'
+        run: |
+          # Upstream compiles the examples one after another, with a compiler that uses one CPU.
+          # Run its script in three shards at the same time. The `v` that they find in PATH
+          # skips the examples of the other shards, and passes all others to the real compiler.
+          shards=3
+          shard_bin="$RUNNER_TEMP/vsl-shard-bin"
+          mkdir -p "$shard_bin"
+          cat > "$shard_bin/v" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          example="${!#}"
+          if [[ "$example" != "$VSL_CI_ROOT"/*.v ]] || [[ ! -f "$example" ]]; then
+            echo "Unexpected VSL command: v $*" >&2
+            exit 2
+          fi
+          sum=$(printf '%s' "${example#"$VSL_CI_ROOT"/}" | cksum | cut -d' ' -f1)
+          if [ "$((sum % VSL_CI_SHARDS))" -ne "$VSL_CI_SHARD" ]; then
+            echo "Left to another shard: $example"
+            exit 0
+          fi
+          exec "$GITHUB_WORKSPACE/v" "$@"
+          EOF
+          chmod +x "$shard_bin/v"
+          pids=()
+          for ((shard = 0; shard < shards; shard++)); do
+            # Upstream removes the output of every example, also of those that another shard
+            # is compiling, so each shard needs its own copy.
+            shard_dir="$RUNNER_TEMP/vsl-shard-$shard"
+            mkdir -p "$shard_dir/modules" "$shard_dir/tmp"
+            cp -a "$HOME/.vmodules/." "$shard_dir/modules/"
+            VMODULES="$shard_dir/modules" VTMP="$shard_dir/tmp" PATH="$shard_bin:$PATH" \
+              VSL_CI_ROOT="$shard_dir/modules/vsl" VSL_CI_SHARDS=$shards VSL_CI_SHARD=$shard \
+              "$shard_dir/modules/vsl/bin/test" --examples-only > "$shard_dir/log" 2>&1 &
+            pids+=("$!")
+          done
+          status=0
+          for shard in "${!pids[@]}"; do
+            wait "${pids[$shard]}" || {
+              status=$?
+              echo "VSL shard $shard failed with status $status" >&2
+            }
+            echo "::group::VSL examples, shard $shard"
+            cat "$RUNNER_TEMP/vsl-shard-$shard/log"
+            echo "::endgroup::"
+          done
+          exit "$status"
       - name: Test with CBLAS Backend
         if: matrix.backend == 'cblas'
         run: ~/.vmodules/vsl/bin/test --use-cblas --skip-examples
@@ -131,8 +179,9 @@ jobs:
         backend: [pure, cblas]
       fail-fast: false
     runs-on: ${{ matrix.os }}
-    # The macOS pure lane completed in 26m46s after two 25-minute cancellations.
-    timeout-minutes: ${{ matrix.os == 'macos-15' && matrix.backend == 'pure' && 40 || 25 }}
+    # The lanes take 15 to 23 minutes, and one macOS lane took 26m46s. A slow package mirror
+    # adds 6 minutes, which cancelled a Linux lane at 25 minutes.
+    timeout-minutes: 40
     env:
       VFLAGS: -no-parallel
       VJOBS: 1

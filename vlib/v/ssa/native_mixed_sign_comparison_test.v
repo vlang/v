@@ -1,4 +1,4 @@
-module ssa
+module main
 
 import os
 import strings

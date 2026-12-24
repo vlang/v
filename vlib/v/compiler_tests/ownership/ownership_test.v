@@ -7839,3 +7839,22 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['1', '2', '7', '7'], run.output
 }
+
+// test_autofree_yaml_parser_indexed_receiver_field_store covers #34576: the
+// autofree lowering of an indexed store into an array field of a mutable
+// receiver (`p.lines[p.idx] = ...`) stabilized the array through a pointer
+// temporary and indexed that pointer. The annotation pass of the lowered body
+// then reported "pointer indexing is only allowed in `unsafe` blocks" for
+// vlib/yaml/parser.v.
+fn test_autofree_yaml_parser_indexed_receiver_field_store() {
+	v3_bin := ownership_compiler
+	ok := run_autofree_check(v3_bin, 'autofree_yaml_parser_indexed_store', "
+import yaml
+
+fn main() {
+	doc := yaml.decode[map[string]string]('a: b') or { panic(err) }
+	println(doc)
+}
+")
+	assert ok.exit_code == 0, ok.output
+}

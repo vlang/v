@@ -69,7 +69,8 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	if g.a.formatter_sources[int(id)] == '...' {
 		return g.failure(node, 'only exclusive range loops are supported')
 	}
-	if node.op != .none || node.is_mut || node.value !in ['3', '4'] {
+	if node.op !in [.none, .amp] || node.is_mut || node.value !in ['3', '4']
+		|| (node.op == .amp && node.value == '4') {
 		return g.failure(node, 'only immutable range and array loops are supported')
 	}
 	header := node.value.int()
@@ -85,6 +86,10 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	} else {
 		range_node := g.a.node(low_id)
 		if range_node.kind != .range {
+			if node.op == .amp {
+				g.mut_loop(node, key, children[1], low_id, children[header..], mut state)!
+				return
+			}
 			g.array_loop(node, key, children[1], low_id, children[header..], mut state)!
 			return
 		}
@@ -101,9 +106,11 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	body := children[header..]
 	low := g.stable_range_bound(low_id, body, state) or {
 		// V evaluates the low bound once.
-		value := g.expression(low_id, mut state)!
-		if value.typ != .integer { return g.failure(node, 'range bounds must be ints') }
-		value
+		g.expression(low_id, mut state)!
+	}
+	if low.typ != .integer {
+		g.typed_range(node, key, body, low_id, low, high_id, mut state)!
+		return
 	}
 	high := g.stable_range_bound(high_id, body, state) or {
 		// V's transformer reads an identifier, a field chain such as `a.len`,
@@ -114,11 +121,23 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 			return g.failure(node, 'a dereferenced range bound is unsupported')
 		}
 		if g.is_reread_bound(high_id) {
+			// The kind of the bound, without the goals of reading it.
+			goals := g.obligations.len
+			mut probe := State{ bindings: state.bindings.clone(), path: state.path }
+			kind := g.expression(high_id, mut probe)!.typ
+			g.obligations = g.obligations[..goals].clone()
+			if kind != .integer {
+				g.typed_range(node, key, body, low_id, low, high_id, mut state)!
+				return
+			}
 			g.dynamic_iterations(node, key, body, low, high_id, mut state)!
 			return
 		}
 		value := g.expression(high_id, mut state)!
-		if value.typ != .integer { return g.failure(node, 'range bounds must be ints') }
+		if value.typ != .integer {
+			g.typed_loop(node, key, body, low_id, low, value, high_id, false, mut state)!
+			return
+		}
 		g.symbolic_iterations(node, key, '', Value{}, body, low, value, mut state)!
 		return
 	}
@@ -139,7 +158,13 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 		g.literal_iterations(node, key, '', Value{}, body, low.literal_integer,
 			high.literal_integer, mut state)!
 	} else {
-		g.symbolic_iterations(node, key, '', Value{}, body, low, high, mut state)!
+		start := g.checkpoint(state)
+		g.symbolic_iterations(node, key, '', Value{}, body, low, high, mut state) or {
+			if !changes_length(err) { return err }
+			g.restore(start, mut state)
+			g.loop_bound_owner = ''
+			g.dynamic_iterations(node, key, body, low, high_id, mut state)!
+		}
 	}
 }
 
@@ -178,7 +203,8 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	if owner.kind == .array_literal || (owner.kind == .call && !body.any(g.may_write(it))) {
 		array := g.expression(owner_id, mut state)!
 		if array.typ !in [.array, .text] {
-			return g.failure(owner, 'array iteration requires an array')
+			g.unmodeled_loop(node, key, value_id, owner_id, array, body, mut state)!
+			return
 		}
 		writes := g.memory_writes
 		g.iterate_array(node, key, value_id, array, body, mut state)!
@@ -193,7 +219,8 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	if owner.kind == .call {
 		array := g.expression(owner_id, mut state)!
 		if array.typ !in [.array, .text] {
-			return g.failure(owner, 'array iteration requires an array')
+			g.unmodeled_loop(node, key, value_id, owner_id, array, body, mut state)!
+			return
 		}
 		g.uses_arrays = true
 		g.iterate_array(node, key, value_id, Value{
@@ -234,9 +261,16 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		}, body, mut state)!
 		return
 	}
-	binding := state.bindings[owner.value] or {
-		return g.failure(owner, 'array iteration requires an immutable array binding')
+	evaluated := g.loop_array_value(owner_id, body, mut state)!
+	if evaluated.typ == .array {
+		g.iterate_array(node, key, value_id, evaluated, body, mut state)!
+		return
 	}
+	if evaluated.typ != .void {
+		g.unmodeled_loop(node, key, value_id, owner_id, evaluated, body, mut state)!
+		return
+	}
+	binding := state.bindings[owner.value] or { Binding{} }
 	// A string iterates over its bytes.
 	// V reads a mutable array again on every iteration, which the current
 	// binding models; its length must not change in the body.
@@ -245,7 +279,8 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		.array,
 		.text,
 	] {
-		return g.failure(owner, 'array iteration requires an immutable array binding')
+		g.unmodeled_loop(node, key, value_id, owner_id, Value{ typ: .void }, body, mut state)!
+		return
 	}
 	array := binding.value
 	// Each iteration reads the array's current contents: a call in the body
@@ -253,7 +288,121 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	saved_owner := g.loop_array_owner
 	g.loop_array_owner = owner.value
 	defer { g.loop_array_owner = saved_owner }
-	g.iterate_array(node, key, value_id, array, body, mut state)!
+	start := g.checkpoint(state)
+	g.iterate_array(node, key, value_id, array, body, mut state) or {
+		if !changes_length(err) { return err }
+		// V reads the length and the elements again before every iteration.
+		g.restore(start, mut state)
+		g.loop_array_owner = ''
+		g.unmodeled_loop(node, key, value_id, owner_id, array, body, mut state)!
+	}
+}
+
+fn changes_length(err IError) bool {
+	return err.msg().contains('can change its length in the loop')
+}
+
+// Checkpoint is what a translation that is given up has to undo.
+struct Checkpoint {
+	inputs      int
+	definitions int
+	obligations int
+	deferred    int
+	steps       int
+	calls       int
+	frames      int
+	inline_exit InlineExit
+	constants   map[string]Value
+	bindings    map[string]Binding
+	path        string
+}
+
+fn (g &Generator) checkpoint(state State) Checkpoint {
+	return Checkpoint{
+		inputs:      g.inputs.len
+		definitions: g.definitions.len
+		obligations: g.obligations.len
+		deferred:    g.deferred.len
+		steps:       g.range_steps_left
+		calls:       g.inline_steps_left
+		frames:      g.loop_frames.len
+		inline_exit: g.inline_exit
+		constants:   g.constant_values.clone()
+		bindings:    state.bindings.clone()
+		path:        state.path
+	}
+}
+
+fn (mut g Generator) restore(start Checkpoint, mut state State) {
+	g.inputs = g.inputs[..start.inputs].clone()
+	g.definitions = g.definitions[..start.definitions].clone()
+	g.obligations = g.obligations[..start.obligations].clone()
+	g.deferred = g.deferred[..start.deferred].clone()
+	g.range_steps_left = start.steps
+	g.inline_steps_left = start.calls
+	g.loop_frames = g.loop_frames[..start.frames].clone()
+	g.inline_exit = start.inline_exit
+	g.constant_values = start.constants.clone()
+	state.bindings = start.bindings.clone()
+	state.path = start.path
+	// No read of the abandoned translation may be reused.
+	g.memory_epoch++
+}
+
+// loop_array_value evaluates an array that V reads once before the loop, such as
+// `os.ls(path)!`, a constant, or a local of an unmodeled array type. The body can
+// change the elements, so their values are unknown where it writes. It gives
+// a `void` value for a loop over anything else, or the evaluated value.
+fn (mut g Generator) loop_array_value(owner_id flat.NodeId, body []flat.NodeId, mut state State) !Value {
+	other := Value{ typ: .void }
+	owner := g.a.node(owner_id)
+	writes := body.any(g.may_write(it))
+	if owner.kind == .ident && owner.children_count == 0 {
+		if binding := state.bindings[owner.value] {
+			if binding.value.typ != .opaque || (binding.is_mut && writes)
+				|| g.smart_cast_roots[owner.value] {
+				return other
+			}
+		} else if g.global_kind(owner, owner.value) != '' {
+			return other
+		}
+	} else if owner.kind !in [.or_expr, .selector] || (owner.kind == .selector && writes) {
+		return other
+	}
+	value := g.expression(owner_id, mut state)!
+	if value.typ == .array {
+		return if writes && value.element_type != .opaque {
+			Value{ ...value, term: g.fresh_array(value.element_type) }
+		} else {
+			value
+		}
+	}
+	if value.typ != .opaque || value.pointer || container_kind(value.type_name) != 'array' {
+		return value
+	}
+	count := container_text(value.type_name)[1..].all_before(']')
+	if count != '' && (count.len > 9 || !count.bytes().all(it.is_digit())) { return value }
+	type_name := value.type_name.replace_once('[${count}]', '[]')
+	element_name := element_type_name(type_name)
+	element := if element_name in snapshot_element_names {
+		g.scalar(owner, element_name)!
+	} else {
+		Scalar.opaque
+	}
+	g.uses_arrays = true
+	return Value{
+		typ:          .array
+		element_type: element
+		type_name:    type_name
+		term:         g.fresh_array(element)
+		length:       if count != '' {
+			'(_ bv${count} ${g.word_bits})'
+		} else {
+			half := g.fresh_scalar('${g.source_text(owner)}.len', .integer)
+			g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer).term
+		}
+		fixed_length: -1
+	}
 }
 
 // iterate_array expands a loop over the elements of `array`.

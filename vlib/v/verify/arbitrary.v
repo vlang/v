@@ -20,6 +20,9 @@ enum LoopForm {
 	reread_range
 	snapshot
 	dictionary
+	metadata
+	unmodeled
+	typed_range
 }
 
 struct ArbitraryLoop {
@@ -37,6 +40,15 @@ struct ArbitraryLoop {
 	// The bound, array field or map that every iteration reads again.
 	source flat.NodeId = flat.empty_node
 	owner  Value
+	// The bindings of a loop over an unmodeled value.
+	iterated IteratedKind
+	// The element binding names the element: `for mut x in items`.
+	writes_it bool
+	// The bounds of a range that is not one of ints.
+	first  Value
+	last   Value
+	lowest flat.NodeId = flat.empty_node
+	bound  flat.NodeId = flat.empty_node
 }
 
 // LoopChanges names what iterations change: `x` for a scalar or the contents of
@@ -54,6 +66,7 @@ struct LoopFacts {
 	roots          int
 	casts          int
 	shares_locals  bool
+	aliases_memory bool
 	writes_shared  bool
 	calls_unseen   bool
 	shared_at_head []string
@@ -112,6 +125,10 @@ fn (g &Generator) is_literal_range(node &flat.Node) bool {
 // previous one changed. In the last pass an iteration that starts in a state of
 // the head ends in one, so the head covers every iteration by induction.
 fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget string, mut state State) ! {
+	// Arbitrary iteration proves safety, but says nothing about eventual exit.
+	if 'total' in g.policies[g.function_name] {
+		return g.failure(node, 'total functions require a termination proof for every loop')
+	}
 	// The effects of an iteration must reach the state after the loop. A call
 	// that its signature can describe is not worth an approximated body.
 	if g.in_value_branch || g.in_defer || g.validating_defer || g.in_contract
@@ -187,7 +204,25 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 	mut index := ''
 	mut array := loop.array
 	mut guard := 'true'
-	if loop.form == .conditional {
+	mut typed_index := Value{}
+	outer_scope := g.comptime_scope
+	defer {
+		g.comptime_scope = outer_scope
+	}
+	if loop.form == .metadata {
+		// Conditions such as `$if field.typ is int` differ between iterations.
+		g.next_symbol++
+		g.comptime_scope = g.next_symbol.str()
+		index = '(_ bv0 ${g.word_bits})'
+		guard = g.fresh_scalar('another member', .boolean).term
+	} else if loop.form == .unmodeled {
+		index = g.fresh_length('loop index')
+		if loop.source != flat.empty_node { g.iterated_value(loop.source, mut current)! }
+		if loop.iterated.runs_next { g.unseen_effect(node, true, mut current)! }
+		guard = g.fresh_scalar('another iteration', .boolean).term
+	} else if loop.form == .typed_range {
+		typed_index, guard = g.typed_guard(node, loop, mut current)!
+	} else if loop.form == .conditional {
 		guard = g.loop_guard(node, loop.condition, mut current)!.term
 	} else {
 		index = g.fresh_scalar(if loop.key in ['', '_'] { 'loop index' } else { loop.key }, .integer).term
@@ -245,6 +280,22 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		if loop.post != flat.empty_node && g.a.node(loop.post).kind != .empty {
 			g.statement(loop.post, mut iteration)!
 		}
+	} else if loop.form == .metadata {
+		if loop.element != '_' {
+			iteration.bindings[loop.element] = Binding{
+				value: loop.owner
+			}
+		}
+		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
+			iteration)!
+	} else if loop.form in [.unmodeled, .typed_range] {
+		if loop.form == .unmodeled {
+			g.bind_iterated(node, loop, index, mut iteration)!
+		} else if loop.key !in ['', '_'] {
+			iteration.bindings[loop.key] = Binding{ value: typed_index }
+		}
+		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
+			iteration)!
 	} else if loop.form == .dictionary {
 		g.bind_map_entry(node, loop, mut iteration)!
 		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
@@ -406,6 +457,7 @@ fn (g &Generator) loop_facts(head State) LoopFacts {
 		roots:          g.snapshot_roots.len
 		casts:          g.smart_cast_roots.len
 		shares_locals:  g.shares_locals
+		aliases_memory: g.aliases_memory
 		writes_shared:  g.current_writes_shared
 		calls_unseen:   g.current_calls_unseen
 		shared_at_head: shared

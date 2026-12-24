@@ -41,8 +41,9 @@ fn test_a_query_sent_to_the_group_reaches_the_socket() ! {
 		sender.close() or {}
 	}
 	destination := socket_addr_to_net(netaddr.SocketAddr.parse('224.0.0.251:5353')!)!
-	sender.write_to(destination, 'query'.bytes())!
-	// Some hosts filter multicast on the default route, so send it over loopback too.
+	// Some hosts filter multicast on the default route, or have no route for it (macOS
+	// then fails the send), so send it over loopback too. One of the two has to arrive.
+	sender.write_to(destination, 'query'.bytes()) or {}
 	sender.set_multicast_interface('127.0.0.1') or {}
 	sender.write_to(destination, 'query'.bytes()) or {}
 

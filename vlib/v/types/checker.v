@@ -557,6 +557,8 @@ struct GeneratedOwnershipCopies {
 mut:
 	borrowed_projection_reads map[int]bool
 	index_move_reads          map[int]bool
+	// Reads in borrowed_projection_reads whose copy may share string literals.
+	literal_sharing_reads map[int]bool
 }
 
 // TypeCache represents type cache data used by types.
@@ -19014,6 +19016,10 @@ const builtin_attribute_names = [
 	'minify',
 	'name',
 	'must_use',
+	'never_panics',
+	'total',
+	'no_io',
+	'no_nan',
 	'naked',
 	'noalloc',
 	'allocator',
