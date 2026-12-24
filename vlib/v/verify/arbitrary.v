@@ -20,6 +20,7 @@ enum LoopForm {
 	reread_range
 	snapshot
 	dictionary
+	metadata
 }
 
 struct ArbitraryLoop {
@@ -187,7 +188,17 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 	mut index := ''
 	mut array := loop.array
 	mut guard := 'true'
-	if loop.form == .conditional {
+	outer_scope := g.comptime_scope
+	defer {
+		g.comptime_scope = outer_scope
+	}
+	if loop.form == .metadata {
+		// Conditions such as `$if field.typ is int` differ between iterations.
+		g.next_symbol++
+		g.comptime_scope = g.next_symbol.str()
+		index = '(_ bv0 ${g.word_bits})'
+		guard = g.fresh_scalar('another member', .boolean).term
+	} else if loop.form == .conditional {
 		guard = g.loop_guard(node, loop.condition, mut current)!.term
 	} else {
 		index = g.fresh_scalar(if loop.key in ['', '_'] { 'loop index' } else { loop.key }, .integer).term
@@ -245,6 +256,14 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		if loop.post != flat.empty_node && g.a.node(loop.post).kind != .empty {
 			g.statement(loop.post, mut iteration)!
 		}
+	} else if loop.form == .metadata {
+		if loop.element != '_' {
+			iteration.bindings[loop.element] = Binding{
+				value: loop.owner
+			}
+		}
+		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
+			iteration)!
 	} else if loop.form == .dictionary {
 		g.bind_map_entry(node, loop, mut iteration)!
 		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut

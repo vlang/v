@@ -192,7 +192,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov rax, scn
 				syscall
@@ -240,7 +240,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov rax, scn
 				syscall
@@ -289,7 +289,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov rax, scn
 				syscall
@@ -339,7 +339,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov rax, scn
 				syscall
@@ -393,7 +393,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov rax, scn
 				mov rdx, arg3
@@ -452,7 +452,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov rax, scn
 				mov r10, arg4
@@ -517,7 +517,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov rax, scn
 				mov r10, arg4
@@ -588,7 +588,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov rax, scn
 				mov r10, arg4

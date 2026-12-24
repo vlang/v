@@ -102,6 +102,27 @@ fn (g &Generator) function_name_value(name string) ?Value {
 	}
 }
 
+// imported_function_value gives the value of `sha256.sum` that is not called.
+fn (g &Generator) imported_function_value(node &flat.Node, state State) ?Value {
+	owner := g.a.child_node(node, 0)
+	if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
+		return none
+	}
+	file, _ := g.node_source(node)
+	module_name := g.file_imports[file][owner.value] or { return none }
+	return g.function_name_value('${module_name}.${node.value}')
+}
+
+// type_name_value gives `T.name` and `typeof(x).name`, a string that the compiler
+// knows. `typeof` does not run its operand.
+fn (mut g Generator) type_name_value(node &flat.Node, mut state State) ?Value {
+	owner := g.a.child_node(node, 0)
+	is_type := owner.kind == .typeof_expr || (owner.kind == .ident && owner.children_count == 0
+		&& owner.value in g.current_generics && owner.value !in state.bindings)
+	if !is_type || g.in_contract || g.constant_stack.len > 0 { return none }
+	return if node.value == 'name' { g.fresh_text(g.source_text(node)) } else { none }
+}
+
 // called_constant gives the value of a constant whose initializer is a call, as
 // `const started = time.now()`. The call runs once, before the program starts, so
 // the constant has one unknown value of the result type.
