@@ -11965,9 +11965,16 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 			}
 			t.detach_owned_array_slice_for_mutation(array_value, clean_base_type, changes)
 		}
-		needs_unique_shrink := t.make_method_call(array_value, 'needs_unique_shrink', []NodeId{})
+		mut guard_method := 'needs_unique_shrink'
+		if method == 'free' {
+			// `free()` destroys the entire buffer, so slice views into it cannot make
+			// element drops unsafe. Match the scope-exit destructor, which checks only
+			// `is_slice`, so a prior slice does not suppress the element drops.
+			guard_method = 'is_slice_view'
+		}
+		needs_unique_shrink := t.make_method_call(array_value, guard_method, []NodeId{})
 		t.annotate(needs_unique_shrink, flat.source_type_bool)
-		t.mark_fn_used('array.needs_unique_shrink')
+		t.mark_fn_used('array.${guard_method}')
 		mut should_drop := t.make_prefix(.not, needs_unique_shrink)
 		if valid_drop_range >= 0 {
 			should_drop = t.make_infix(.logical_and, valid_drop_range, should_drop)
