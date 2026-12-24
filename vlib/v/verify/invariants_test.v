@@ -58,7 +58,8 @@ fn test_method_resolution_across_files_and_failed_dependencies() ! {
 				struct Box { x int }
 				struct Other { x int }
 				fn (b Box) get() int { return b.x }
-				fn (b Other) get() int { for {} }
+				fn (b Other) get() int { outer: for { continue outer }
+				return 0 }
 				fn (b Box) recurse() { b.recurse() }'
 		},
 	], 64)!
@@ -82,7 +83,6 @@ fn test_unsupported_loops_and_struct_operations() {
 		'struct Box { x int = 1 + 2 }\nfn f() { assert Box{}.x == 0 }',
 		'struct Box { x int }\nfn f() { mut b := Box{}; b.x = 2 }',
 		'struct Box { x int }\nfn f(b Box) { assert b.y == 0 }',
-		'struct Box { x int }\nfn f(b Box) { assert b == b }',
 		'struct Box { x int }\nstruct Other { x int }\nfn f(b Box) Other { return b }',
 	] {
 		_ := generate('unsupported.v', source, 64) or { continue }

@@ -48,7 +48,7 @@ fn test_cli_rejects_unsupported_and_invalid_v_before_running_solver() {
 	loop_path := os.join_path(directory, 'loop.v')
 	invalid_path := os.join_path(directory, 'invalid.v')
 	identity_path := os.join_path(directory, 'identity.v')
-	os.write_file(loop_path, 'fn check(x int) { for { assert x > 0 } }')!
+	os.write_file(loop_path, 'fn check(x int) { outer: for { assert x > 0\nbreak outer } }')!
 	// This belongs to the modeled scalar syntax, but violates V's main signature.
 	// It must fail the full compiler check before a solver can claim a proof.
 	os.write_file(invalid_path, 'fn main(x int) { assert x == x }')!

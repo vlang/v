@@ -670,6 +670,7 @@ fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
 	operands := g.a.children_of(node)
 	active := operands.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
+	mut values := []Value{}
 	for i, slot in g.return_bindings {
 		value := g.expression(g.a.child(node, i), mut state)!
 		if active {
@@ -679,12 +680,13 @@ fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
 		if has_value_branch && value.promoted {
 			return g.failure(node, 'promoted narrow returns beside value branches require typed locals')
 		}
-		bindings[slot.name] = Binding{ value: g.convert_value(node, value, slot.typ, '')! }
+		values << g.convert_value(node, value, slot.typ, '')!
 	}
 	if active {
-		g.join_operands(marks, mut state)
-		g.check_operand_order(operands, marks, state)!
+		g.join_operands(operands, marks, mut state)
+		values = g.settle_operands(operands, values, marks, state)!
 	}
+	for i, slot in g.return_bindings { bindings[slot.name] = Binding{ value: values[i] } }
 	// Capture every slot before running user defers.
 	after := g.run_defers(state)!
 	for name, binding in g.exit_parameters(after) {
@@ -999,7 +1001,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if active {
 		// C compilers evaluate arguments in either direction.
 		marks << g.order_mark(true, state)
-		g.join_operands(marks, mut state)
+		g.join_operands(argument_ids, marks, mut state)
 		for changer in 0 .. argument_ids.len {
 			effects := g.order_effects(marks[changer], marks[changer + 1])
 			if effects.changed.len == 0 && !effects.memory { continue }
@@ -1007,7 +1009,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				if index == changer || parameter.is_mut || parameter.typ == .reference { continue }
 				argument_bindings[parameter.name] = Binding{
 					value: g.settle_operand(argument_ids[index],
-						argument_bindings[parameter.name].value, effects, state)!
+						argument_bindings[parameter.name].value,
+						OperandGoals{marks[0], marks[index], marks[index + 1]}, effects, state)!
 				}
 			}
 		}
@@ -1410,7 +1413,7 @@ fn (mut g Generator) builtin_panic(call &flat.Node, mut state State) ! {
 		return g.failure(call, 'panic is unsupported in contracts and constants')
 	}
 	message := g.expression(g.a.child(call, 1), mut state)!
-	if message.typ != .text {
+	if message.typ !in [.text, .opaque] {
 		return g.failure(call, 'panic requires a string message')
 	}
 	state.path = 'false'
@@ -1495,7 +1498,7 @@ fn (g &Generator) function_field(owner Value, name string) ?Value {
 	key := match owner.typ {
 		.record { owner.record_name }
 		.opaque { owner.type_name.trim_left('&').all_before('[') }
-		else { '' }
+		else { owner.record_name }
 	}
 	id := g.struct_nodes[key] or { return none }
 	decl := g.a.node(id)
@@ -1638,8 +1641,8 @@ fn (mut g Generator) function_value_call(node &flat.Node, callee Value, restrict
 			if active { marks << g.order_mark(true, state) }
 		}
 		if active {
-			g.join_operands(marks, mut state)
-			g.check_operand_order(arguments, marks, state)!
+			g.join_operands(arguments, marks, mut state)
+			g.check_operand_goals(arguments, marks, state)!
 		}
 		g.unseen_effect(node, true, mut state)!
 		return Value{

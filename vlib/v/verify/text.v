@@ -44,6 +44,10 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		}
 		return g.text_value(node, body, length, known, left.text_parts + right.text_parts + 1)
 	}
+	if op in [.lt, .le, .gt, .ge] && !g.in_contract && g.constant_stack.len == 0 {
+		// The order of the bytes is not modeled.
+		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
 	if op !in [.eq, .ne] { return g.failure(node, 'unsupported string operator') }
 	// Equal lengths plus pointwise agreement is exact when one length is
 	// known. Never compare unconstrained bytes past the end of a string.
@@ -75,9 +79,16 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 	// `str` method, which can be user code, like an abstract call.
 	mut runs_code := false
 	mut receives_opaque := false
-	for child_id in g.a.children_of(node) {
+	parts := g.a.children_of(node).filter(g.a.node(it).kind != .string_literal)
+	// V builds the arrays and maps in the parts before it evaluates any part.
+	active := parts.len > 1 && parts.any(g.can_change(it)) && parts.any(g.builds_container(it))
+	mut marks := [g.order_mark(active, state)]
+	for index, child_id in parts {
+		if active && index > 0 {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 		child := g.a.node(child_id)
-		if child.kind == .string_literal { continue }
 		expr_id := if child.kind == .directive && child.value == 'string_interp_format'
 			&& child.children_count > 0 {
 			g.a.child(child, 0)
@@ -102,6 +113,11 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 			runs_code = true
 			if g.carries_pointers(value) { receives_opaque = true }
 		}
+	}
+	if active {
+		marks << g.order_mark(true, state)
+		g.join_operands(parts, marks, mut state)
+		g.check_operand_goals(parts, marks, state)!
 	}
 	if runs_code {
 		g.unseen_effect(node, receives_opaque, mut state)!

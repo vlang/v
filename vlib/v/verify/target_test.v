@@ -13,7 +13,6 @@ fn test_target_features_fail_closed() ! {
 		abs_decl_source + abs_decl_source + 'fn f(x i32) { assert C.abs(x) == x }',
 		abs_decl_source + 'fn f(x i32) { assert C.abs(x, x) == x }',
 		abs_decl_source + 'fn f(x i32) { assert C.labs(x) == x }',
-		'fn f(x int) { assert sizeof(x) == 4 }',
 		'fn f() { assert ~sizeof(u32) > 0 }',
 	] {
 		program := generate_partial('unsupported.c.v', source + '\nfn caller() { assert true; f(0) }', 64)!

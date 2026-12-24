@@ -16,6 +16,26 @@ fn (mut g Generator) safety(node &flat.Node, description string, condition strin
 		state.path = g.path_and(state.path, condition)
 	} else {
 		g.obligation(node, '${description}: ${g.source_text(node)}', condition, state.path)
+		g.obligations[g.obligations.len - 1].safety_path = state.path
+		g.obligations[g.obligations.len - 1].safety_node = voidptr(node)
+	}
+}
+
+// open_goal records a goal about a number whose type or value is not known. It
+// fails whatever the values are.
+fn (mut g Generator) open_goal(node &flat.Node, description string, label string, mut state State) string {
+	fits := g.fresh_scalar(label, .boolean)
+	before := g.obligations.len
+	g.safety(node, description, fits.term, mut state)
+	g.hold_for_all(before)
+	return fits.term
+}
+
+// hold_for_all marks the goals since `before` as goals about every value of the numbers
+// that they are about.
+fn (mut g Generator) hold_for_all(before int) {
+	for index in before .. g.obligations.len {
+		g.obligations[index].for_all = true
 	}
 }
 
@@ -97,7 +117,17 @@ fn (mut g Generator) coerce(node &flat.Node, value Value, target Scalar, infix b
 		return g.fresh_scalar(g.source_text(node), target)
 	}
 	if target.is_integer() && (value.typ == .integer || value.rune_literal) && value.is_literal {
-		if infix && !value.literal_atom {
+		if infix && !value.literal_atom && value.literal_integer < 0
+			&& value.literal_integer >= -2147483648 && target.is_unsigned() && g.width(target) >= 32
+			&& node.op in [.amp, .pipe, .xor, .amp_assign, .pipe_assign, .xor_assign] {
+			// `x & ~7`: C converts the `int` by extending its sign.
+			return Value{
+				term: '(bvneg (_ bv${-value.literal_integer} ${g.width(target)}))'
+				typ:  target
+			}
+		}
+		if infix && !value.literal_atom
+			&& (value.literal_integer < 0 || value.literal_integer > max_i32 || g.width(target) < 32) {
 			return g.failure(node, 'composed integer literals mixed with ${target.name()} require an explicit cast')
 		}
 		negative := value.literal_integer < 0

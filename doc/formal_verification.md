@@ -478,11 +478,13 @@ V evaluates the right side of `a[i] = f(mut a)` and `a << f(mut a)` before it st
 index is checked against the length after the call. C leaves the order of other operands open:
 in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
 call and another one after it. Such an operand has an unknown value when a call in another
-operand can change it, and the function is skipped when the operand has checks of its own.
-Nothing that one operand establishes, such as the postcondition `n != 0` of `needs(n)`, is used to
-check another one, as in `needs(n) + 10 / n`.
-The same holds for a struct literal that lists its fields in another order than their
-declaration.
+operand can change it. The function is skipped when the operand has a check that depends on what
+the call can change, such as the precondition of `needs(p.x)` in `needs(p.x) + f(mut p)`; the
+divisor of `n / 2` is the same in either order. What `needs` ensures about `p.x` is not assumed
+after such an expression. Nothing that one operand establishes, such as the postcondition `n !=
+0` of `needs(n)`, is used to check another one, as in `needs(n) + 10 / n`. The same holds for a
+struct literal that lists its fields in another order than their declaration, or that has an
+array or map literal in a field, which V builds first.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
@@ -491,7 +493,8 @@ length is known and at most 256; otherwise equal strings only have equal lengths
 result is unknown. An `if` expression can choose between strings. A symbolic byte lookup can
 expand up to 256 concatenations and conditional choices, counting reused parts each time.
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
-negative, in order and at most the length, and reads the same bytes.
+negative, in order and at most the length, and reads the same bytes. `s#[i..j]` of a string or
+an array has no checks; its result is at most as long as `s`.
 
 The branches of an `if`, `match` or `or` that gives a value can run statements and calls, and the
 value can be a number, a string, a struct or an opaque value. A `match` over an enum without `else`
@@ -543,10 +546,11 @@ still takes the success path. The verifier tracks `in`, `!in`, `.len`, indexed r
 writes, including overwrites through equal symbolic integer keys.
 
 Start with a map literal or an empty typed map. Keys must be `int` expressions or unescaped
-string literals. Values must be integers or Booleans. Each local map supports up to 64
-entries and writes combined, counting both sides of a branch and unrolled iterations.
-Aliases, deletion, map parameters, whole-map assignments and updates to outer maps in
-invariant loops are unsupported.
+string literals. Values must be integers or Booleans. A map with other keys or values, such as
+`{ 'a': [1, 2] }` or `seen[name] = 1`, is opaque: the entries are checked and reads are unknown.
+Each local map supports up to 64 entries and writes combined, counting both sides of a branch
+and unrolled iterations. Aliases, deletion, map parameters, whole-map assignments and updates to
+outer maps in invariant loops are unsupported.
 
 Functions returning `?T` or `!T` can return an integer or Boolean payload. They can also return
 `none` or `error('message')`, respectively. Handle a direct call with an `if` binding, an `or`
@@ -673,8 +677,8 @@ it can pass an opaque value on to an opaque parameter of a call, copy it to a ne
 return it. Literals leave opaque fields at their defaults.
 
 A few reads of an opaque value give a fresh value of the declared type: `.len` of an array, map
-or string, a comparison with `nil` or `0`, an integer cast such as `u64(p)`, a comparison of
-two opaque values, `f() != none` for an option call, `x is T` (after which methods of `x` are
+or string, a comparison with `nil` or `0`, an integer cast such as `u64(p)`, a comparison of two
+opaque values, `f() != none` for an option call, `x is T` (after which methods of `x` are
 skipped, since V smart-casts it), `p[i]` of a pointer to a builtin scalar such as `s.str[i]` or
 of a `&u8` parameter, `key in m` for a map or array, and an integer, Boolean or float field of
 its struct type, as in `list.count` for a generic `List[T]`. An opaque dynamic array, such as a
@@ -682,30 +686,32 @@ field `buf []u8`, reads as an array, so `b.buf[i]` is checked against `b.buf.len
 other types are opaque and keep their type, as in `t.nodes[i].left`. An element of a nested
 array such as `[][]u8` is an opaque array whose `len` is unknown on every read. Fields of an
 embedded struct are promoted, as `e.depth` from `Options` in `struct Enc { Options }`, and
-`e.Options` reads the embedded value; a reference such as `&Node[T]` reads its target's
-fields. `m[key]` and `m[key] or { ... }` of an opaque map give a fresh value, a literal of an
-opaque struct such as `Box[int]{ v: x }` is opaque unless a default can run code, and
-`for x in s.items` loops over an opaque array. When the body can write memory, every
-iteration reads a new length and element, as V reads the field again. Reads of one path
-without an index agree until the next call or
-write that can change memory, such as an element or field assignment, an append or an
-interpolation of a struct, whose `str` method can run any code; each loop iteration starts
-over. Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing
-struct values and `str` methods run like abstract calls, and so does a comparison of opaque
-values that are not both pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers
-again; a write through them reaches only memory that already escaped. A struct literal whose
-omitted fields have defaults that run code, also inside nested, embedded or generic field
-types, runs that code like an abstract call before and after its explicit initializers;
-`[]T{len: n}` with such defaults is skipped. Union fields and promoted fields of embedded
-structs stay unread; an enum field is a fresh value of its backing type, which can lie outside
-the members, and an opaque field of an opaque value is opaque. Methods of opaque values and
-struct fields, such as `b.timer.stop()` or `m.keys.clear()`, are abstract calls; a `mut`
-receiver field gets fresh field values. So are methods of interface values and of enums. `has`
-and `all` of a `@[flag]` enum are exact, and an element of `[]string`, such as a part of
-`s.split(',')`, and a string field of an opaque struct value, as in `attr.name`, are strings of
-unknown bytes. Methods of an array declared with an alias, such as `b.write_u8(x)` on a
-`strings.Builder`, are the alias's methods, and `a.str()` of an array of builtin scalars is a
-string of unknown bytes that runs no V code.
+`e.Options` reads the embedded value; a reference such as `&Node[T]` reads its target's fields.
+`m[key]` and `m[key] or { ... }` of an opaque map give a fresh value, a literal of an opaque
+struct such as `Box[int]{ v: x }` is opaque unless a default can run code, and `for x in
+s.items` loops over an opaque array. When the body can write memory, every iteration reads a new
+length and element, as V reads the field again. Reads of one path without an index agree until
+the next call or write that can change memory, such as an element or field assignment, an append
+or an interpolation of a struct, whose `str` method can run any code; each loop iteration starts
+over. `s.items << x`, `s.items[i] = x`, `s.items[i]++` and `m[key] << x` write to places like
+these: the index is checked, `x++` of an unknown number can overflow, and unknown lengths and
+values follow. Sending to or receiving from a channel in a struct runs like an abstract call.
+Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing struct
+values and `str` methods run like abstract calls, and so does a comparison of opaque values that
+are not both pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers again; a
+write through them reaches only memory that already escaped. A struct literal whose omitted
+fields have defaults that run code, also inside nested, embedded or generic field types, runs
+that code like an abstract call before and after its explicit initializers; `[]T{len: n}` with
+such defaults is skipped. Union fields and promoted fields of embedded structs stay unread; an
+enum field is a fresh value of its backing type, which can lie outside the members, and an
+opaque field of an opaque value is opaque. Methods of opaque values and struct fields, such as
+`b.timer.stop()` or `m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh
+field values. So are methods of interface values and of enums. `has` and `all` of a `@[flag]`
+enum are exact, and an element of `[]string`, such as a part of `s.split(',')`, and a string
+field of an opaque struct value, as in `attr.name`, are strings of unknown bytes. Methods of an
+array declared with an alias, such as `b.write_u8(x)` on a `strings.Builder`, are the alias's
+methods, and `a.str()` of an array of builtin scalars is a string of unknown bytes that runs no
+V code.
 
 A value can also become opaque: a cast to a pointer or another unmodeled type, such as
 `voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.
@@ -1037,10 +1043,18 @@ proved, not necessarily that the program has a runtime error. A symbolic loop re
 remaining steps, so later loops are checked for one arbitrary iteration, and so is a symbolic
 loop with an expanded loop in its body.
 
-Immutable scalar arrays support `for value in values` and `for index, value in values`.
-Fixed arrays use exact expansion; dynamic arrays require the same bound proof as symbolic
-ranges. The collection must be a direct immutable array binding. Mutable iteration, maps,
-strings and other collection expressions remain unsupported.
+Immutable scalar arrays support `for value in values` and `for index, value in values`. Fixed
+arrays use exact expansion; dynamic arrays require the same bound proof as symbolic ranges. A
+loop over any other array, a map, an unmodeled string or an iterator, and `for mut item in
+items`, is checked for one arbitrary iteration with unknown elements. A loop that assigns to the
+binding of `for mut` itself, as in `item = Item{}`, is skipped.
+
+The iteration variable has the type of the first bound; when only that one is a literal, as in
+`for i in 0 .. n`, it has the type of `n`. A range that is not one of `int` bounds is checked
+for one arbitrary iteration between the bounds. The goal `range bounds fit in the type of the
+loop variable` covers bounds of different types. In C, the `i` of `for i in 0 .. n` is an
+`int` also for a `u32` `n`, so its value is unknown in a loop that uses `~i`, `-i` or `i << k`
+without a cast.
 
 Unlabelled `break` and `continue` in expanded loops capture the current path and values.
 Break paths rejoin after the loop; continue paths rejoin before the next iteration. Early
@@ -1090,7 +1104,8 @@ the next guard test. A separate goal, `loop exits within 8 iterations`, proves t
 is false after the last expansion, so the expansion covers every execution. A C-style loop
 `for init; condition; post {}` is expanded the same way: `init` runs once in the loop's
 scope and `post` runs after the body and after every `continue`. A `for {}` without a
-condition is expanded when its body can leave through `break` or `return`. A range
+condition is expanded when its body can leave through `break` or `return`; otherwise one
+arbitrary iteration is checked, and the code after the loop is never reached. A range
 `for i in low .. high` evaluates `low` once. Like V, it reads a bound `high` that is a variable,
 a field chain such as `a.len`, or a cast or index of those again before every iteration, so a
 body that changes it changes the iteration count; any other bound, such as `n - 1` or a call,

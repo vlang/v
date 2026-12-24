@@ -658,6 +658,11 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 				receives_opaque = true
 				continue
 			}
+			if g.is_outside_address(operand_id, state) {
+				g.outside_address(argument, operand_id, mut state)!
+				receives_opaque = true
+				continue
+			}
 			mut root := g.address_root(operand_id) or {
 				return g.failure(argument, 'an address argument must point into a local variable')
 			}
@@ -824,9 +829,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		// The result does not use the values, but an argument such as `a[i]` has
 		// checks that must hold whichever argument C evaluates first.
 		marks << g.order_mark(true, state)
-		g.join_operands(marks, mut state)
-		g.check_operand_order(operands.map(if g.can_panic(it) { it } else { flat.empty_node }),
-			marks, state)!
+		g.join_operands(operands, marks, mut state)
+		g.check_operand_goals(operands, marks, state)!
 	}
 	if results.len > 1 {
 		mut outputs := []Value{}
@@ -1266,9 +1270,25 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 			'(= ${masked} ${flag.term})'
 		}, .boolean)
 	}
+	if value.enum_name != '' && method in ['set', 'clear', 'toggle'] && node.children_count == 2
+		&& '${value.enum_name}.${method}' !in g.signatures && value.typ.is_integer() {
+		return g.flag_method(node, receiver_id, value, method, mut state)
+	}
+	if value.type_name in [array_flags_type, 'ArrayFlags'] && value.typ == .opaque
+		&& method in ['has', 'all', 'is_empty', 'set', 'clear', 'toggle']
+		&& !g.a.children_of(node)[1..].any(g.can_change(it) || g.can_panic(it)) {
+		// The flags of an array header are not modeled.
+		return if method in ['has', 'all', 'is_empty'] {
+			g.fresh_scalar(g.source_text(node), .boolean)
+		} else {
+			Value{ typ: .void }
+		}
+	}
 	if method in ['filter', 'any', 'all', 'count', 'map'] && node.children_count == 2
 		&& value.alias_name == '' && (value.typ == .array
-		|| (value.typ == .opaque && container_kind(value.type_name) == 'array')) {
+		|| (value.typ == .opaque && container_kind(value.type_name) == 'array')
+		|| (value.typ == .opaque && container_kind(value.type_name) == '' && !value.pointer
+			&& !g.is_method_name(method) && g.mentions_ident(g.a.child(node, 1), 'it'))) {
 		return g.element_predicate_call(node, value, method, mut state)
 	}
 	if method in ['keys', 'values'] && node.children_count == 1 && !named && value.typ == .opaque
@@ -1305,7 +1325,12 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	if target !in g.signatures {
 		// `s.callback(x)` calls the function that a field holds.
-		if field := g.function_field(value, method) {
+		holder := if value.typ == .reference {
+			state.bindings[value.target].value
+		} else {
+			value
+		}
+		if field := g.function_field(holder, method) {
 			return g.function_value_call(node, field, false, mut state)
 		}
 	}
@@ -1455,8 +1480,8 @@ fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeI
 			g.hand_over(argument, mut state)!
 			marks << g.order_mark(true, state)
 		}
-		g.join_operands(marks, mut state)
-		g.check_operand_order(operands, marks, state)!
+		g.join_operands(operands, marks, mut state)
+		g.check_operand_goals(operands, marks, state)!
 	} else {
 		for argument in arguments { g.hand_over(argument, mut state)! }
 	}
@@ -1524,6 +1549,47 @@ fn (mut g Generator) array_search_call(node &flat.Node, array Value, method stri
 	return g.define('(ite ${inside} ${found.term} ${minus_one})', .integer)
 }
 
+// is_method_name reports whether some type of the program declares a method `name`.
+fn (g &Generator) is_method_name(name string) bool {
+	for key, _ in g.signatures {
+		if key.ends_with('.${name}') && !key.starts_with('array.') { return true }
+	}
+	return false
+}
+
+fn (g &Generator) node_source_file(node &flat.Node) string {
+	file, _ := g.node_source(node)
+	return file
+}
+
+// element_function_call translates `a.map(encode)`: the function runs any number of
+// times, so it acts like unseen code.
+fn (mut g Generator) element_function_call(node &flat.Node, body &flat.Node, array Value, method string, mut state State) !Value {
+	if body.kind == .lambda_expr || g.in_contract || g.declares_checked_types() {
+		return g.failure(node, 'unsupported method receiver')
+	}
+	mut result := ''
+	if body.kind == .ident && body.value !in state.bindings {
+		qualified := qualified_function(g.modules[g.node_source_file(node)], body.value)
+		name := if qualified in g.signatures { qualified } else { body.value }
+		signature := g.signatures[name] or { return g.failure(node, 'unsupported method receiver') }
+		if signature.has_requires || signature.ambiguous || g.takes_checked_type(signature) {
+			return g.failure(node, 'unsupported method receiver')
+		}
+		result = signature.result
+	} else {
+		g.forget_value(g.a.child(node, 1), mut state)!
+	}
+	g.escape_value(array, state)
+	g.unseen_effect(node, true, mut state)!
+	return match method {
+		'any', 'all' { g.fresh_scalar(g.source_text(node), .boolean) }
+		'count' { g.fresh_scalar(g.source_text(node), .integer) }
+		'filter' { Value{ typ: .opaque, type_name: array.type_name } }
+		else { Value{ typ: .opaque, type_name: if result == 'string' { '[]string' } else { '' } } }
+	}
+}
+
 // element_predicate_call translates `a.filter(e)`, `a.any(e)`, `a.all(e)`,
 // `a.count(e)` and `a.map(e)` for an expression `e` over `it`. The expression
 // is checked once for an arbitrary element of the array's type, which covers
@@ -1539,8 +1605,9 @@ fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method
 	}
 	// A function name, as `a.map(encode)`, or a closure is not an `it` body.
 	if body.kind in [.fn_literal, .lambda_expr] || (body.kind == .ident && body.children_count == 0
-		&& (body.value in g.functions || body.value in g.signatures || body.value in state.bindings)) {
-		return g.failure(node, 'unsupported method receiver')
+		&& (body.value in g.functions || body.value in g.signatures || body.value in state.bindings
+			|| qualified_function(g.modules[g.node_source_file(node)], body.value) in g.signatures)) {
+		return g.element_function_call(node, body, array, method, mut state)
 	}
 	element_name := if array.typ == .array && array.element_type != .opaque {
 		''
@@ -1702,6 +1769,12 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 	}
 	name := '${left.record_name}.${symbol}'
 	signature := g.signatures[name] or {
+		if op in [.eq, .ne] && !g.in_contract && g.constant_stack.len == 0 {
+			// V compares the fields, which can run their overloads.
+			g.escape_operand_roots(node, state)
+			g.unseen_effect(node, true, mut state)!
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
 		return g.failure(node, 'struct operator `${symbol}` has no overload')
 	}
 	if signature.ambiguous || signature.parameters.len != 2 {
