@@ -13931,7 +13931,7 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 				value_id_unwrapped := tc.ownership_unwrap_expr(value_id)
 				if tc.valid_node_id(value_id_unwrapped) {
 					_ = tc.ownership_clone_field_of_dropped_local(value_id, value_id_unwrapped,
-						tc.ownership_expr_ident_name(value_id_unwrapped))
+						tc.ownership_expr_ident_name(value_id_unwrapped), false)
 				}
 				action := tc.ownership_borrowed_projection_action(value_id, assign_id)
 				if action == .not_borrowed && tc.autofree_mode && i < lhs_ids.len
@@ -14653,7 +14653,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		&& !lhs_name.contains_any('.[') && tc.name_has_local_binding(lhs_name)
 		&& !tc.ident_is_global_binding(lhs_name) && unalias_type(tc.resolve_type(rhs_id)) is Pointer
 	if tc.ownership_clone_field_of_dropped_local(rhs_id, tc.ownership_unwrap_expr(rhs_id),
-		rhs_name)
+		rhs_name, false)
 	{
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(rhs_id), assign_id)
 		return
@@ -16833,7 +16833,7 @@ fn (mut tc TypeChecker) ownership_clone_dropped_local_fields_in(id flat.NodeId) 
 			}
 		}
 		.selector {
-			_ = tc.ownership_clone_field_of_dropped_local(id, value_id, tc.ownership_expr_ident_name(value_id))
+			_ = tc.ownership_clone_field_of_dropped_local(id, value_id, tc.ownership_expr_ident_name(value_id), false)
 		}
 		else {}
 	}
@@ -16843,9 +16843,9 @@ fn (mut tc TypeChecker) ownership_clone_dropped_local_fields_in(id flat.NodeId) 
 // clone under -autofree when the local `b` is dropped as a whole, as a struct with an option
 // field or its own free() is. Nothing frees `b` without the fields moved out of it, so the
 // copy must not share their storage.
-fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.NodeId, id flat.NodeId, source_name string) bool {
+fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.NodeId, id flat.NodeId, source_name string, in_branch bool) bool {
 	if !tc.autofree_mode || !tc.valid_node_id(id) || tc.ownership_cur_fn_is_manualfree()
-		|| tc.ownership_expr_is_returned_value(id) {
+		|| (!in_branch && tc.ownership_expr_is_returned_value(id)) {
 		return false
 	}
 	// `?T(b.f)` wraps the field in an option, which is copied as the field would be.
@@ -16854,7 +16854,7 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 		&& unalias_type(tc.resolve_type(id)) is OptionType {
 		value_id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
 		if !tc.valid_node_id(value_id) || value_id == id
-			|| !tc.ownership_clone_field_of_dropped_local(value_id, value_id, tc.ownership_expr_ident_name(value_id)) {
+			|| !tc.ownership_clone_field_of_dropped_local(value_id, value_id, tc.ownership_expr_ident_name(value_id), in_branch) {
 			return false
 		}
 		mut st := tc.ownership_state()
@@ -16945,7 +16945,7 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	// A field can have its own storage entry while its parent still drops it.
 	// Record the copy before the ordinary move consumes that entry.
 	if tc.autofree_mode && tc.a.node(id).kind in [.selector, .cast_expr]
-		&& tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id)) {
+		&& tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id), false) {
 		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
 		return true
 	}
@@ -18092,6 +18092,56 @@ fn (mut tc TypeChecker) ownership_note_borrowed_interface_unwrap(source flat.Nod
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 }
 
+// ownership_branch_local_field_read reports a field read of a local declared inside a
+// conditional branch. The branch drops that local when it exits, so the value leaving
+// the branch needs its own copy even when the conditional itself is returned directly.
+fn (mut tc TypeChecker) ownership_branch_local_field_read(expr_id flat.NodeId, id flat.NodeId) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind != .selector || node.children_count == 0 {
+		return false
+	}
+	root := tc.ownership_expr_ident_name(tc.a.child(&node, 0))
+	if root.len == 0 || root.contains_any('.[') || !tc.ownership_type_requires_destruction(tc.resolve_type(id)) {
+		return false
+	}
+	mut cur := id
+	for _ in 0 .. 64 {
+		parent_id := tc.direct_parent_id(cur)
+		if !tc.valid_node_id(parent_id) || parent_id == cur {
+			return false
+		}
+		parent := tc.a.nodes[int(parent_id)]
+		if parent.kind == .block || parent.kind == .match_branch {
+			gp_id := tc.direct_parent_id(parent_id)
+			is_branch := tc.valid_node_id(gp_id)
+				&& tc.a.nodes[int(gp_id)].kind in [.if_expr, .match_stmt, .match_branch]
+			if is_branch {
+				for i in 0 .. parent.children_count {
+					stmt := tc.a.child_node(&parent, i)
+					if stmt.kind == .decl_assign && stmt.children_count > 0 {
+						lhs := tc.a.child_node(stmt, 0)
+						if lhs.kind == .ident && lhs.value == root {
+							if tc.ownership_default_clone_missing_method(tc.resolve_type(id)) != none {
+								return false
+							}
+							mut st := tc.ownership_state()
+							st.borrowed_projection_actions[int(expr_id)] = .clone_value
+							st.borrowed_projection_actions[int(id)] = .clone_value
+							return true
+						}
+					}
+				}
+			}
+			return false
+		}
+		cur = parent_id
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id flat.NodeId, lhs_type Type, pos flat.NodeId, mut moved_sources []OwnershipConditionalMoveSource) bool {
 	if !tc.valid_node_id(expr_id) {
 		return false
@@ -18142,7 +18192,8 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	}
 	// A branch yielding `b.f` of a local `b` that is dropped as a whole gives the result
 	// a copy, as `x := b.f` does.
-	if tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id)) {
+	if tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id), true)
+		|| tc.ownership_branch_local_field_read(expr_id, id) {
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(id), pos)
 		return true
 	}
