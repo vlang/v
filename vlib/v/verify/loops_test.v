@@ -21,7 +21,6 @@ fn test_literal_range_loop_generation() ! {
 
 fn test_literal_range_loop_unsupported_forms_fail_closed() {
 	cases := [
-		'fn f(n u32) { for i in 0 .. n { assert i >= 0 } }',
 		'fn f() { for i in 0 .. 1 { assert i == 0 }; assert i == 0 }',
 	]
 	for source in cases {

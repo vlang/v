@@ -33,6 +33,17 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		if target == value.typ { return value }
 		return g.define('((_ to_fp ${target.fp_format()}) RNE ${value.term})', target)
 	}
+	if target in [.boolean, .text] && !g.in_contract && g.constant_stack.len == 0 {
+		value := g.forgotten_value(operand_id, mut state)!
+		if value.typ == target { return value }
+		if value.typ != .opaque || value.pointer {
+			return g.failure(node, 'only integer casts are supported')
+		}
+		if target == .boolean { return g.fresh_scalar(g.source_text(node), .boolean) }
+		result := g.fresh_text(g.source_text(node))
+		g.share_result(node, result, state)!
+		return result
+	}
 	if !target.is_integer() {
 		return g.failure(node, 'only integer casts are supported')
 	}
@@ -89,8 +100,7 @@ fn (mut g Generator) cast_unmodeled(node &flat.Node, operand_id flat.NodeId, val
 		})
 		return g.float_to_integer(node, number, target, mut state)
 	}
-	fits := g.fresh_scalar('${text} fits', .boolean)
-	g.safety(node, 'cast to ${target.name()} is in range', fits.term, mut state)
+	g.open_goal(node, 'cast to ${target.name()} is in range', '${text} fits', mut state)
 	return g.fresh_scalar(text, target)
 }
 

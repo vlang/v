@@ -90,11 +90,13 @@ Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges and expanded loops share a
 64-step expansion budget; loops beyond it are checked for one arbitrary
-iteration, without a termination claim. General loop termination, labelled jumps, decreases
-clauses, old(), mutable receivers, shared mutable arrays,
-escaping pointers, shared channels, manual memory management, inferred generic
-calls, dynamic dispatch through interface parameters, other unsafe code and
-assembly, and other compile-time code remain unsupported.
+iteration, without a termination claim. So are loops over unmodeled arrays and
+maps, ranges of other integer types, for mut loops and endless loops. General
+loop termination, labelled jumps, decreases clauses, old(), mutable receivers,
+shared mutable arrays, escaping pointers, shared channels, manual memory
+management, inferred generic calls, dynamic dispatch through interface
+parameters, other unsafe code and assembly, and other compile-time code remain
+unsupported.
 Top-level conditional and duplicate declarations are skipped. Semantic compiler
 directives block proofs for the containing module.
 

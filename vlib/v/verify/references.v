@@ -71,7 +71,8 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 		}
 	}
 	if node.op == .assign {
-		if expr.kind == .prefix && expr.op == .arrow && expr.children_count == 1 {
+		if expr.kind == .prefix && expr.op == .arrow && expr.children_count == 1
+			&& g.names_channel(g.a.child_node(expr, 0), state) {
 			return g.channel_receive(expr, mut state)
 		}
 		if expr.kind == .call && expr.children_count == 1 {

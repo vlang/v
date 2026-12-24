@@ -37,6 +37,11 @@ fn (mut g Generator) size_or_value(id flat.NodeId, mut state State) !Value {
 		return g.expression(id, mut state)
 	}
 	name := node.value_text()
+	if (node.children_count != 0 || name in state.bindings) && !g.in_contract
+		&& g.constant_stack.len == 0 {
+		// The size of what the operand names, which is not evaluated.
+		return g.fresh_scalar(g.source_text(node), .unsigned)
+	}
 	if node.children_count != 0 || name in state.bindings {
 		return g.failure(node, 'sizeof requires a builtin scalar type')
 	}

@@ -95,6 +95,29 @@ pub fn check_loops(values [2]int, n int) {
 }
 ```
 
+When only the first bound of a range is a literal, the loop variable has the
+type of the last bound: `i` is a `u32` below, so `i < n` needs no cast. Loops
+over other ranges, unmodeled arrays and maps, `for mut` loops and endless loops
+are checked for one arbitrary iteration, without a termination claim.
+
+```v shared
+module properties
+
+struct Item {
+mut:
+	n int
+}
+
+pub fn check_typed_range(n u32, mut items []Item) {
+	for i in 0 .. n {
+		assert i < n
+	}
+	for mut item in items {
+		item.n = 0
+	}
+}
+```
+
 ## Unmodeled values and `mut` parameters
 
 A parameter, field, result or array element of a type outside the subset is

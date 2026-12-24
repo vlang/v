@@ -21,6 +21,8 @@ enum LoopForm {
 	snapshot
 	dictionary
 	metadata
+	unmodeled
+	typed_range
 }
 
 struct ArbitraryLoop {
@@ -38,6 +40,15 @@ struct ArbitraryLoop {
 	// The bound, array field or map that every iteration reads again.
 	source flat.NodeId = flat.empty_node
 	owner  Value
+	// The bindings of a loop over an unmodeled value.
+	iterated IteratedKind
+	// The element binding names the element: `for mut x in items`.
+	writes_it bool
+	// The bounds of a range that is not one of ints.
+	first  Value
+	last   Value
+	lowest flat.NodeId = flat.empty_node
+	bound  flat.NodeId = flat.empty_node
 }
 
 // LoopChanges names what iterations change: `x` for a scalar or the contents of
@@ -189,6 +200,7 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 	mut index := ''
 	mut array := loop.array
 	mut guard := 'true'
+	mut typed_index := Value{}
 	outer_scope := g.comptime_scope
 	defer {
 		g.comptime_scope = outer_scope
@@ -199,6 +211,13 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		g.comptime_scope = g.next_symbol.str()
 		index = '(_ bv0 ${g.word_bits})'
 		guard = g.fresh_scalar('another member', .boolean).term
+	} else if loop.form == .unmodeled {
+		index = g.fresh_length('loop index')
+		if loop.source != flat.empty_node { g.iterated_value(loop.source, mut current)! }
+		if loop.iterated.runs_next { g.unseen_effect(node, true, mut current)! }
+		guard = g.fresh_scalar('another iteration', .boolean).term
+	} else if loop.form == .typed_range {
+		typed_index, guard = g.typed_guard(node, loop, mut current)!
 	} else if loop.form == .conditional {
 		guard = g.loop_guard(node, loop.condition, mut current)!.term
 	} else {
@@ -262,6 +281,14 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 			iteration.bindings[loop.element] = Binding{
 				value: loop.owner
 			}
+		}
+		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
+			iteration)!
+	} else if loop.form in [.unmodeled, .typed_range] {
+		if loop.form == .unmodeled {
+			g.bind_iterated(node, loop, index, mut iteration)!
+		} else if loop.key !in ['', '_'] {
+			iteration.bindings[loop.key] = Binding{ value: typed_index }
 		}
 		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
 			iteration)!

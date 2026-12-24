@@ -1052,3 +1052,299 @@ fn check(c bool) {
 }',
 		['c || p.v == 1'], ['assert p.v == 1'])!
 }
+
+const ordered_operands = 'struct P { mut: x int }
+fn needs(n int) int
+	requires n != 0
+{
+	return 10 / n
+}
+fn accept(n int) int {
+	if n == 5 { panic("five") }
+	return n
+}
+fn bump(mut p P) int { p.x = 0 return 1 }
+'
+
+fn test_goals_of_an_operand_hold_for_one_evaluation_order() ! {
+	// C can call `bump` before it reads `p.x`.
+	for body in ['return needs(p.x) & bump(mut p)', 'return 10 / p.x & bump(mut p)',
+		'return if p.x > 0 { 10 / n } else { 1 } & bump(mut p)'] {
+		program := generate_partial('order.v', '${ordered_operands}fn check(n int) int {\n	mut p := P{ x: 5 }\n	${body}\n}',
+			64)!
+		assert program.skipped.any(it.function_name == 'check'
+			&& it.reason.contains('evaluation order')), body
+	}
+	// `n / 2` reads nothing that `bump` changes.
+	expect('${ordered_operands}fn check(n int) {
+	mut p := P{ x: 5 }
+	r := (n / 2) & bump(mut p)
+	assert p.x == 5
+	assert r == 1
+}',
+		['divisor is nonzero'], ['p.x == 5', 'r == 1'])!
+	// `accept` returned for the value that `p.x` had then.
+	expect('${ordered_operands}fn check() {
+	mut p := P{ x: 4 }
+	r := accept(p.x) & bump(mut p)
+	assert r == 0
+}',
+		[]string{}, ['r == 0'])!
+}
+
+fn test_a_range_from_a_literal_has_the_type_of_the_last_bound() ! {
+	expect('fn check() {
+	n := u8(10)
+	for i in 0 .. n {
+		x := i + 255
+		_ := 10 / int(x)
+	}
+}',
+		[]string{}, ['divisor is nonzero', 'addition does not overflow'])!
+	// The C variable is an `int`, so `~i` is negative.
+	expect('fn check(n u32) {
+	for i in 0 .. n { assert ~i > 100 || i > 100 }
+}',
+		[]string{}, ['~i > 100'])!
+	expect('const low = 0
+const high = 9
+fn check() {
+	for i in low .. high { assert ~i < 0 }
+}',
+		['~i < 0'], []string{})!
+}
+
+fn test_the_address_of_a_constant_struct_is_unsupported() ! {
+	for body in ['clear(&st.n)', 'mut p := unsafe { &st }\n	p.n = 0', 'clear(&st.xs[0])'] {
+		program := generate_partial('constant.v', 'struct S { mut: n int xs []int }
+const st = S{ n: 3, xs: [1] }
+fn clear(p &int) { unsafe { *p = 0 } }
+fn check() int {
+	${body}
+	return 10 / st.n
+}',
+			64)!
+		assert !program.obligations.any(it.function_name == 'check'), body
+	}
+}
+
+fn test_array_literals_run_before_the_fields_of_a_struct() ! {
+	expect('struct P { mut: n int }
+struct Q { n int xs []int }
+fn zero(mut p P) int { p.n = 0 return 1 }
+fn check() {
+	mut p := P{ n: 1 }
+	q := Q{ n: p.n, xs: [zero(mut p)] }
+	assert q.n == 1
+}',
+		[]string{}, ['q.n == 1'])!
+	for body in ['q := Q{ n: 10 / p.n, xs: [zero(mut p)] }\n	_ = q',
+		"s := '\${10 / p.n} \${[zero(mut p)]}'\n	_ = s",
+		'm := { 1: 10 / p.n, 2: [zero(mut p)][0] }\n	_ = m'] {
+		program := generate_partial('hoisted.v', 'struct P { mut: n int }
+struct Q { n int xs []int }
+fn zero(mut p P) int { p.n = 0 return 1 }
+fn check() {
+	mut p := P{ n: 1 }
+	${body}
+}',
+			64)!
+		assert program.skipped.any(it.function_name == 'check'
+			&& it.reason.contains('evaluation order')), body
+	}
+}
+
+fn test_ranges_have_the_type_of_the_first_bound() ! {
+	expect('fn check(n u32) {
+	for i in 0 .. n {
+		assert i >= 0 && i < n
+		assert i < 5
+	}
+}',
+		['range bounds fit in the type of the loop variable: n', 'i >= 0'], ['i < 5'])!
+	expect('fn check(lo i8) {
+	for i in lo .. 100 {
+		assert i >= lo && i < 100
+		assert i < 99
+	}
+}',
+		['i >= lo'], ['i < 99'])!
+	expect('fn check(m u32, n int) {
+	for i in m .. n { _ = i }
+}', []string{}, ['range bounds fit'])!
+	expect('fn check(n u32) {
+	mut last := u32(0)
+	for i in u32(0) .. n { last = i }
+	assert last == 0
+}',
+		[]string{}, ['last == 0'])!
+}
+
+fn test_loops_over_unmodeled_values() ! {
+	expect('struct Item { mut: n int }
+fn check(m map[string]Item, items []Item) {
+	mut n := 0
+	for k in m.keys() { n = k.len }
+	for i, x in items { n = if x.n > i { i } else { 0 } }
+	assert n >= 0
+	assert n == 0
+}',
+		[]string{}, ['symbolic loop expansion', 'n >= 0', 'n == 0'])!
+	expect('struct Item { mut: n int }
+fn check(mut items []Item) {
+	if items.len == 0 { return }
+	items[0].n = 5
+	for mut item in items { item.n = 0 }
+	assert items[0].n == 5
+}',
+		['element index is in bounds'], ['element index is in bounds', 'items[0].n == 5'])!
+	// The body changes the length that the bound reads.
+	expect('fn check() {
+	mut xs := [1]
+	for i in 0 .. xs.len {
+		if xs.len < 3 { xs << i }
+	}
+	assert xs.len == 3
+	assert xs.len == 1
+}',
+		['xs.len == 3'], ['xs.len == 1'])!
+	program := generate_partial('binding.v', 'struct Item { mut: n int }
+fn check(mut items []Item) {
+	for mut item in items { item = Item{ n: 1 } }
+}',
+		64)!
+	assert program.skipped.any(it.function_name == 'check')
+}
+
+fn test_endless_and_waiting_loops() ! {
+	expect('fn check(n int) {
+	for { _ := 10 / n }
+	assert false
+}', ['false'], [
+		'divisor is nonzero',
+	])!
+	expect('fn C.ready() int
+fn check() {
+	for C.ready() == 0 {}
+	assert false
+}', []string{}, [
+		'false',
+	])!
+}
+
+fn test_updates_of_places() ! {
+	expect('fn check(mut c []int) {
+	if c.len > 1 && c[1] < 100 {
+		b := c[1]
+		c[1]++
+		assert c[1] == b + 1
+		assert c[1] == b
+	}
+}',
+		['c[1] == b + 1'], ['c[1] == b'])!
+	expect('fn check() {
+	mut d := map[string]int{}
+	d["a"]++
+	d["a"]++
+	assert d["a"] == 2
+	assert d["a"] == 1
+}',
+		['d["a"] == 2'], ['d["a"] == 1'])!
+	expect('fn check() {
+	mut a := [[1], [2]]
+	a[0] << 3
+	assert a.len == 2
+	a[2] << 3
+}', ['a.len == 2'], [
+		'element index is in bounds: a[2]',
+	])!
+	expect('@[flag]
+enum Fl { a b c }
+fn check() {
+	mut f := Fl.a
+	f.set(.b)
+	assert f.has(.a) && f.has(.b)
+	f.clear(.a)
+	assert !f.has(.a)
+	f.toggle(.c)
+	assert f.has(.c)
+	assert f.has(.a)
+}',
+		['f.has(.a) && f.has(.b)', '!f.has(.a)', 'f.has(.c)'], ['f.has(.a)'])!
+}
+
+fn test_shifted_literals_take_the_type_of_the_other_operand() ! {
+	expect('fn check(n u32, m u32) {
+	i := n % 31
+	a := m & (1 << i)
+	b := m & ~(1 << i)
+	assert a | b == m
+	assert a == 0
+}',
+		['a | b == m'], ['a == 0'])!
+	expect('fn check(n int) {
+	x := 1 << n
+	_ = x
+}', []string{}, ['shifted literal fits'])!
+}
+
+fn test_slices_that_are_clipped() ! {
+	expect('fn check(s string, a []int, i int) {
+	t := s#[..i]
+	b := a#[1..i]
+	assert t.len <= s.len && b.len <= a.len
+	assert b.len > 0
+}',
+		['t.len <= s.len && b.len <= a.len'], ['b.len > 0'])!
+}
+
+fn test_channels_of_a_struct_run_other_code() ! {
+	expect('struct Box { mut: n int }
+struct Chan { c chan int }
+fn check(c Chan, mut o Box) {
+	n := o.n
+	c.c <- 5
+	_ := <-c.c
+	assert o.n == n
+}',
+		[]string{}, ['o.n == n'])!
+}
+
+fn test_match_true_and_constant_patterns() ! {
+	expect('fn check(a int, b int) int {
+	return match true {
+		a < b { 1 }
+		a == b { 2 }
+		else {
+			assert a > b
+			assert a == 7
+			3
+		}
+	}
+}',
+		['a > b'], ['a == 7'])!
+}
+
+fn test_literals_of_unmodeled_values() ! {
+	expect('fn check(a int, k string) {
+	m := { "a": [a], "b": [1, 2] }
+	assert m.len == 7
+	n := { k: 1, "x": 2 }
+	assert n.len == 2
+}',
+		[]string{}, ['m.len == 7', 'n.len == 2'])!
+	expect('struct V2 { x int y int }
+fn check(a V2) {
+	b := V2{ x: 1, y: a.y }
+	assert b.x == 1
+	assert a == b
+}',
+		['b.x == 1'], ['a == b'])!
+	expect('const tab = [1, 2, 3]
+fn C.usep(p &int)
+fn check(i int) {
+	C.usep(&tab[1])
+	C.usep(&tab[i])
+}',
+		['tab[1]'], ['tab[i]'])!
+}

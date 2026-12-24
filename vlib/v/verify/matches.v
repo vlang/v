@@ -105,6 +105,18 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 				guard = g.path_or(guard, equal.term)
 				continue
 			}
+			if subject.typ == .boolean && pattern.kind != .bool_literal && !g.contains_call(pattern_id)
+				&& !g.can_panic(pattern_id) {
+				// `match true { a < b { ... } }`
+				before := g.order_mark(true, state)
+				condition := g.known_condition(pattern, g.expression(pattern_id, mut state)!)
+				effects := g.effects_since(before, state)
+				if condition.typ != .boolean || effects.memory || effects.changed.len > 0 {
+					return g.failure(pattern, 'match pattern must be a literal of the subject type')
+				}
+				guard = g.path_or(guard, g.define('(= ${subject.term} ${condition.term})', .boolean).term)
+				continue
+			}
 			value := if pattern.kind == .enum_val {
 				g.enum_member(pattern, subject.enum_name)!
 			} else if pattern.kind == .selector && pattern.children_count == 1
@@ -152,7 +164,18 @@ fn (g &Generator) has_constant_patterns(id flat.NodeId) bool {
 	count := branch.value.int()
 	if count <= 0 || count > parts.len { return false }
 	return parts[..count].all(g.a.node(it).kind in [.enum_val, .int_literal, .string_literal,
-		.char_literal, .bool_literal])
+		.char_literal, .bool_literal] || g.is_constant_pattern(it))
+}
+
+// is_constant_pattern reports whether a pattern names a constant.
+fn (g &Generator) is_constant_pattern(id flat.NodeId) bool {
+	node := g.a.node(id)
+	if node.kind == .selector && node.children_count == 1
+		&& g.a.child_node(node, 0).kind == .ident && g.a.child_node(node, 0).value == 'C' {
+		return true
+	}
+	if node.kind != .ident || node.children_count != 0 { return false }
+	return node.value in g.module_constants[g.modules[g.node_source_file(node)]]
 }
 
 fn (g &Generator) match_literal(node &flat.Node, typ Scalar) !Value {

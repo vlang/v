@@ -37,6 +37,12 @@ pub:
 	inputs        []Input
 	// dependencies must all have proved obligations before this result is usable.
 	dependencies []string
+mut:
+	// The path condition and the expression of a safety goal.
+	safety_path string
+	safety_node voidptr
+	// Whether the goal is about numbers that are not known: see `open_goal`.
+	for_all bool
 }
 
 // Program contains proof conditions and explicit coverage gaps for selected source snapshots.
@@ -178,7 +184,13 @@ mut:
 	// Every struct declaration that is not declared twice, by qualified name.
 	struct_nodes map[string]flat.NodeId
 	// The same for unions, whose fields are never read.
-	union_nodes map[string]flat.NodeId
+	// Structs declared inside a top-level `$if`.
+	nested_structs map[string]bool
+	// A struct has a field `len` or `cap` that is no number.
+	redefines_length bool
+	// Structs with several declarations, or with ones that are not modeled.
+	ambiguous_structs map[string]bool
+	union_nodes       map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
 	// Locals whose memory an abstract call received, by address or buffer.
@@ -846,6 +858,10 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		return
 	}
 	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
+		if g.is_unknown_place(g.a.child(node, 0), state) {
+			g.write_place(node, mut state)!
+			return
+		}
 		if g.writes_unmodeled_memory(g.a.child(node, 0), state) {
 			// `p.x += 1` would also need the arithmetic checks of the update.
 			if node.op != .assign {
@@ -1001,7 +1017,7 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	if active {
 		// `x += f(mut x)` can read `x` on either side of the call.
-		old = g.settle_operand(g.a.child(node, 0), old, g.effects_since(mark, state), state)!
+		old = g.settle_value(g.a.child(node, 0), old, false, g.effects_since(mark, state), state)!
 	}
 	state.bindings[lhs.value] = Binding{
 		value:  g.assignment_result(node, old, value, mut state)!
@@ -1314,8 +1330,13 @@ fn (mut g Generator) assertion(node &flat.Node, condition string, path string) {
 
 fn (g &Generator) source_text(node &flat.Node) string {
 	_, source := g.node_source(node)
-	start := int(node.pos.offset)
-	end := int(node.pos.end)
+	mut start := int(node.pos.offset)
+	mut end := int(node.pos.end)
+	if node.kind in [.selector_assign, .index_assign] && node.children_count > 1 {
+		// The position of an assignment is the one of its operator.
+		start = int(g.a.child_node(node, 0).pos.offset)
+		end = int(g.a.child_node(node, node.children_count - 1).pos.end)
+	}
 	return if start >= 0 && end > start && end <= source.len {
 		source[start..end].trim_space()
 	} else {

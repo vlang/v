@@ -98,7 +98,7 @@ fn use(s string) { build(s, [s], Node[string]{s}) }
 ', config)! == [Status.proved, .proved, .disproved]
 	// The result of `id` can be an element or an array of elements, and so can
 	// a value of another type parameter.
-	program := generate_partial('generic.v', 'fn id[U](u U) U { return u }
+	source := 'fn id[U](u U) U { return u }
 fn call[T](v []T) {
 	mut a := []T{}
 	a << id(v)
@@ -113,11 +113,11 @@ fn use(s string) {
 	call([s])
 	other[string, []string]([s])
 }
-', 64)!
-	for name in ['call', 'other'] {
-		assert program.skipped.any(it.function_name.starts_with(name)
-			&& it.reason.contains('one element or an array')), '${name}: ${program.skipped}'
-	}
+'
+	program := generate_partial('generic.v', source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	// So nothing is known about the number of new elements.
+	assert append_statuses(source, config)! == [Status.disproved, .disproved]
 }
 
 fn test_a_sum_type_element_can_be_the_appended_array() ! {

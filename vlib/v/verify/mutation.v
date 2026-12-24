@@ -152,7 +152,10 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	mut marks := [g.order_mark(active, state)]
 	for id in [len_id, cap_id] {
 		if id == flat.empty_node { continue }
-		value := g.expression(id, mut state)!
+		mut value := g.expression(id, mut state)!
+		if value.typ == .opaque && !value.pointer && !g.in_contract && g.constant_stack.len == 0 {
+			value = g.fresh_scalar(g.source_text(g.a.node(id)), .signed64)
+		}
 		if active {
 			marks << g.order_mark(true, state)
 			restart_operand(marks, mut state)
@@ -177,7 +180,7 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 		}
 	}
 	if active {
-		if marks.len > 1 { g.join_operands(marks, mut state) }
+		if marks.len > 1 { g.join_operands(operands, marks, mut state) }
 		g.check_operand_order(operands, marks, state)!
 	}
 	g.uses_arrays = true
@@ -295,21 +298,22 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	if unmodeled := g.opaque_operand(g.a.child(lhs, 0), state) {
 		// `s.items[i] = v` of an unmodeled array or map. An array write panics
 		// out of bounds, so the index is checked against the snapshot length.
+		if g.mentions_range('', element_type_name(unmodeled.type_name))
+			|| g.mentions_range('', map_value_type_name(unmodeled.type_name)) {
+			return g.failure(node, 'writes to unmodeled range-typed elements are unsupported')
+		}
 		if node.op != .assign {
-			if container_kind(unmodeled.type_name) == 'map' {
-				return g.failure(node, 'compound assignments to an unmodeled map are unsupported')
-			}
 			g.unmodeled_update(node, mut state)!
 			return
 		}
-		if g.mentions_range('', element_type_name(unmodeled.type_name)) {
-			return g.failure(node, 'writes to unmodeled range-typed elements are unsupported')
-		}
 		before := state.path
 		split := g.can_change(g.a.child(lhs, 1))
+		start := g.order_mark(true, state)
+		mut chosen := start
 		match container_kind(unmodeled.type_name) {
 			'map' {
 				g.forget_value(g.a.child(lhs, 1), mut state)!
+				chosen = g.order_mark(true, state)
 			}
 			'array' {
 				snapshot := g.snapshot(g.a.child(lhs, 0), state) or {
@@ -341,13 +345,20 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 			}
 			else {
 				if !unmodeled.pointer {
-					return g.failure(node, 'unsupported indexed write to an unmodeled value')
-				}
-				// `p[i] = v` writes raw memory in `unsafe` code; V does not check
-				// the index.
-				index := g.expression(g.a.child(lhs, 1), mut state)!
-				if !index.typ.is_integer() {
-					return g.failure(node, 'an element index must be an integer')
+					// An array or a map of a type that is not known here.
+					if g.declares_checked_types() {
+						return g.failure(node, 'unsupported indexed write to an unmodeled value')
+					}
+					g.unknown_index(lhs, mut state)!
+					chosen = g.order_mark(true, state)
+				} else {
+					// `p[i] = v` writes raw memory in `unsafe` code; V does not check
+					// the index.
+					index := g.expression(g.a.child(lhs, 1), mut state)!
+					if !index.typ.is_integer() && (index.typ != .opaque || index.pointer) {
+						return g.failure(node, 'an element index must be an integer')
+					}
+					chosen = g.order_mark(true, state)
 				}
 			}
 		}
@@ -358,8 +369,10 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		g.unmodeled_write(node, mut state)!
 		if split { state.path = g.path_and(indexed, state.path) }
 		// `p[10 / x] = f(mut x)` can evaluate the index on either side of the call.
-		if active {
-			g.check_order(g.a.child(lhs, 1), g.order_effects(mark, g.written_value), state)!
+		written := g.order_effects(mark, g.written_value)
+		index_id := g.a.child(lhs, 1)
+		if active && g.checked_operand(index_id, OperandGoals{start, start, chosen}, written, state) {
+			g.check_order(index_id, written, state)!
 		}
 		return
 	}
@@ -382,6 +395,10 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				return
 			}
 		}
+	}
+	if g.is_unknown_place(g.a.child(node, 0), state) {
+		g.write_place(node, mut state)!
+		return
 	}
 	if owner.kind == .selector && owner.children_count == 1 {
 		g.write_field_element(node, lhs, owner, mut state)!
@@ -440,6 +457,7 @@ fn is_append(node &flat.Node) bool {
 fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	owner := g.a.child_node(node, 0)
 	if unmodeled := g.opaque_operand(g.a.child(node, 0), state) {
+		if owner.kind == .selector { g.check_unmodeled_target(node)! }
 		// V checks the range of an appended value, which has no goal here.
 		if g.mentions_range('', element_type_name(unmodeled.type_name)) {
 			return g.failure(node, 'appending to an unmodeled array of a range type is unsupported')
@@ -457,6 +475,10 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 			g.check_local_effect(node)!
 			g.unseen_effect(node, true, mut state)!
 		}
+		return
+	}
+	if owner.kind != .ident || owner.children_count != 0 || owner.value !in state.bindings {
+		g.append_place(node, mut state)!
 		return
 	}
 	if g.mutable_array(owner, state)!.fixed_length >= 0 {
@@ -531,8 +553,13 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 	if value.typ == .void { return g.failure(node, 'cannot append a void expression') }
 	if array.element_type != .opaque {
 		if value.typ == .array {
-			if value.element_type != array.element_type || value.fixed_length >= 0 {
+			if array.element_bounds != '' && (value.element_type != array.element_type
+				|| value.fixed_length >= 0) {
 				return g.failure(node, message)
+			}
+			if value.fixed_length >= 0 { return '(_ bv${value.fixed_length} ${g.word_bits})' }
+			if value.element_type != array.element_type {
+				return g.fresh_length('${g.source_text(node)} count')
 			}
 			return value.length
 		}
@@ -540,11 +567,18 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 			if array.element_bounds == '' && container_text(value.type_name).starts_with('[]') {
 				return g.fresh_length('${g.source_text(node)} count')
 			}
-			return g.failure(node, message)
+			if array.element_bounds != '' || value.pointer { return g.failure(node, message) }
+			return g.fresh_length('${g.source_text(node)} count')
 		}
 		return ''
 	}
 	element := element_type_name(array.type_name)
+	// One element, or every element of a value that holds any number of them.
+	count := if value.typ == .array && value.fixed_length < 0 {
+		value.length
+	} else {
+		g.fresh_length('${g.source_text(node)} count')
+	}
 	if value.typ == .array {
 		if value.fixed_length < 0 && g.is_plain_element(element) { return value.length }
 		if value.fixed_length < 0 && value.type_name != '' {
@@ -566,7 +600,7 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 			&& container_text(element)[2..] in builtin_type_names {
 			return ''
 		}
-		return g.failure(node, message)
+		return g.one_or_all(node, count)
 	}
 	if value.typ != .opaque { return '' }
 	pushed := array_type_name(value.type_name)
@@ -583,14 +617,14 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 		if element != '' && !has_unknown_name(element) && element_type_name(pushed) == element {
 			return g.one_or_all(node, g.fresh_length('${g.source_text(node)} count'))
 		}
-		return g.failure(node, message)
+		return g.one_or_all(node, count)
 	}
 	if container_kind(pushed) == 'map' { return '' }
 	base := pushed.all_before('[')
 	if base in g.struct_nodes || base in g.enums || base in g.interfaces { return '' }
 	// The same named type is one element, whatever it stands for.
 	if pushed != '' && pushed == element && !has_unknown_name(pushed) { return '' }
-	return g.failure(node, message)
+	return g.one_or_all(node, count)
 }
 
 // one_or_all is the number of elements that `[]T << []T` appends when `T` can

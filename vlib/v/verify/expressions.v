@@ -63,6 +63,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.op == .minus && child.kind == .int_literal {
 				return g.integer_literal(child, true)
 			}
+			if node.op == .arrow && !g.names_channel(child, state) {
+				return g.unmodeled_receive(node, mut state)
+			}
 			if name, target := g.reinterpretation(node, state) {
 				return g.bit_cast(node, name, target, mut state)
 			}
@@ -153,8 +156,26 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 					else {}
 				}
 			}
+			if node.op == .mul && value.typ in [.array, .text, .record] && !g.in_contract
+				&& g.constant_stack.len == 0 && value.interface_name == '' {
+				// `*p` of a pointer that is modeled by the value it points to.
+				if value.typ == .text { return value }
+				g.escape_value(value, state)
+				return Value{
+					typ:       .opaque
+					type_name: if value.typ == .record {
+						value.record_name
+					} else {
+						value.type_name
+					}
+				}
+			}
 			if value.typ == .opaque && !value.pointer && !g.in_contract && g.constant_stack.len == 0 {
 				if node.op == .not { return g.fresh_scalar(g.source_text(node), .boolean) }
+				if node.op in [.minus, .plus] {
+					if node.op == .minus { g.step_unknown(node, mut state) }
+					return Value{ typ: .opaque, type_name: value.type_name }
+				}
 				if node.op == .bit_not {
 					return Value{
 						typ:       .opaque
@@ -245,10 +266,11 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				} else {
 					g.size_or_value(right_id, mut state)!
 				}
+				last := g.order_mark(active, state)
 				if active {
-					state.path = g.path_and(middle.path, state.path)
-					left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
-					right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
+					g.join_operands([left_id, right_id], [start, middle, last], mut state)
+					left = g.settle_operand(left_id, left, OperandGoals{start, start, middle}, g.effects_since(middle, state), state)!
+					right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 				}
 				return g.binary(node, node.op, left, right, mut state)
 			}
@@ -279,10 +301,11 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			middle := g.order_mark(active, state)
 			if active { state.path = start.path }
 			mut right := g.expression(right_id, mut state)!
+			last := g.order_mark(active, state)
 			if active {
-				state.path = g.path_and(middle.path, state.path)
-				left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
-				right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
+				g.join_operands([left_id, right_id], [start, middle, last], mut state)
+				left = g.settle_operand(left_id, left, OperandGoals{start, start, middle}, g.effects_since(middle, state), state)!
+				right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 			}
 			result := g.binary(node, node.op, left, right, mut state)!
 			// `Flag.a | Flag.b` is still a value of the flag enum.
@@ -300,7 +323,16 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			view := g.record_type(node, node.value_text())
 			if view in g.interfaces { return g.interface_cast(node, view, mut state) }
 			if g.unmodeled_cast(node) { return g.unmodeled_cast_value(node, mut state) }
-			target := g.scalar(node, node.value_text())!
+			target := g.scalar(node, node.value_text()) or {
+				file, _ := g.node_source(node)
+				if g.in_contract || g.constant_stack.len > 0
+					|| g.mentions_range(g.modules[file], node.value_text())
+					|| g.checked_type(g.modules[file], node.value_text(), true) {
+					return err
+				}
+				// An alias of a function, an array or a map.
+				return g.unmodeled_cast_value(node, mut state)
+			}
 			if wide := g.wide_literal(g.a.child(node, 0), target) {
 				if _ := g.range_condition(node, node.value_text(), wide) {
 				} else {
@@ -554,6 +586,7 @@ fn (mut g Generator) pointer_target(node &flat.Node, pointer Value) !Value {
 	}
 	// Names of field and result types leave out the `&`.
 	target := pointer.type_name.trim_string_left('&')
+	if target == '' && !g.in_contract && g.constant_stack.len == 0 { return Value{ typ: .opaque } }
 	if target == '' || !(pointer.pointer || pointer.type_name.starts_with('&'))
 		|| target in ['voidptr', 'byteptr', 'charptr'] {
 		return g.failure(node, 'the target type of this pointer is unknown')
@@ -664,13 +697,12 @@ fn (mut g Generator) unmodeled_binary(node &flat.Node, op flat.Op, left Value, r
 		}
 		// Numbers of any type, or structs that overload the operator with unseen
 		// code. Nothing shows that the numbers fit.
-		fits := g.fresh_scalar('${g.source_text(node)} fits', .boolean)
 		name := if op in [.div, .mod] {
 			'the divisor is nonzero and the result fits'
 		} else {
 			'the result fits its type'
 		}
-		g.safety(node, name, fits.term, mut state)
+		g.open_goal(node, name, '${g.source_text(node)} fits', mut state)
 		g.escape_operand_roots(node, state)
 		g.unseen_effect(node, true, mut state)!
 		return Value{
@@ -693,6 +725,10 @@ fn (mut g Generator) unmodeled_binary(node &flat.Node, op flat.Op, left Value, r
 fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
 	mut left := left_value
 	mut right := right_value
+	if node.kind == .infix && node.children_count == 2 && left.typ != right.typ {
+		left = g.adopt_shift(g.a.child(node, 0), op, left, right.typ)
+		right = g.adopt_shift(g.a.child(node, 1), op, right, left.typ)
+	}
 	if left.typ in [.opaque, .text, .float32, .float64, .boolean]
 		&& right.typ in [.opaque, .text, .float32, .float64, .boolean] && !g.in_contract {
 		left = g.known_operand(node, op, left_value, right_value)
@@ -718,8 +754,8 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		&& !left.pointer && !g.in_contract && (right.typ.is_integer() || right.typ == .opaque) {
 		// Every integer has at least 8 bits.
 		if !(right.is_literal && right.literal_integer >= 0 && right.literal_integer < 8) {
-			fits := g.fresh_scalar('${g.source_text(node)} fits', .boolean)
-			g.safety(node, 'shift count is within the operand width', fits.term, mut state)
+			g.open_goal(node, 'shift count is within the operand width', '${g.source_text(node)} fits', mut
+				state)
 		}
 		return Value{
 			typ:       .opaque
@@ -784,11 +820,13 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 			typ := if scalar.is_literal { Scalar.integer } else { scalar.typ }
 			known := g.coerce(node, scalar, typ, true)!
 			any := g.fresh_scalar(g.source_text(node), typ)
+			before := g.obligations.len
 			if left.typ == .opaque {
 				g.binary(node, op, any, known, mut state)!
 			} else {
 				g.binary(node, op, known, any, mut state)!
 			}
+			if scalar.is_literal { g.hold_for_all(before) }
 			return Value{
 				typ:       .opaque
 				// A result with a C value stays one.

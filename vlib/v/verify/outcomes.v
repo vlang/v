@@ -148,8 +148,8 @@ fn (mut g Generator) return_several(node &flat.Node, mut state State) ! {
 			}
 		}
 		if active {
-			g.join_operands(marks, mut state)
-			g.check_operand_order(children, marks, state)!
+			g.join_operands(children, marks, mut state)
+			g.check_operand_goals(children, marks, state)!
 		}
 	}
 	g.check_return(node, Value{ typ: .opaque, present: present }, state)!

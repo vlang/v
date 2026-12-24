@@ -63,18 +63,27 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
+			if node.kind == .comptime_if { g.collect_nested_structs(id, g.modules[file.value]) }
 			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
+			for field_id in g.a.children_of(node) {
+				field := g.a.node(field_id)
+				if field.value in ['len', 'cap'] && field.typ_text() !in builtin_type_names {
+					g.redefines_length = true
+				}
+			}
 			// Union fields reinterpret each other's bytes and are never read.
 			if node.kind == .struct_decl {
 				if node.typ_text().split(',').contains('union') {
 					if name in seen {
 						g.union_nodes.delete(name)
+						g.ambiguous_structs[name] = true
 					} else {
 						g.union_nodes[name] = id
 					}
 				} else if name in seen {
 					g.struct_nodes.delete(name)
+					g.ambiguous_structs[name] = true
 				} else {
 					g.struct_nodes[name] = id
 				}
@@ -123,6 +132,23 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		}
 		g.structs[name] = resolved
 	}
+}
+
+// collect_nested_structs names the structs that a top-level `$if` declares. Which of its
+// branches applies is not known, so nothing else about them is.
+fn (mut g Generator) collect_nested_structs(id flat.NodeId, module_name string) {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return }
+	node := g.a.node(id)
+	if node.kind == .struct_decl {
+		name := qualified_function(module_name, node.value)
+		g.nested_structs[name] = true
+		if g.a.children_of(node).any(g.a.node(it).kind != .field_decl) {
+			// An invariant, which a literal would have to establish.
+			g.ambiguous_structs[name] = true
+		}
+		return
+	}
+	for child in g.a.children_of(node) { g.collect_nested_structs(child, module_name) }
 }
 
 // record_leaves lists the stored components of a record in a fixed order.
@@ -422,8 +448,9 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	mut initialized := map[string]bool{}
 	start := g.order_mark(children.any(g.can_change(it)) || runs_code, state)
 	active := children.len > 1 && children.any(g.can_change(it))
-		&& !g.writes_fields_in_order(name, names)
+		&& !g.writes_fields_in_order(name, names, children)
 	mut marks := [g.order_mark(active, state)]
+	mut values := []Value{}
 	for index, id in children {
 		if active && index > 0 {
 			marks << g.order_mark(true, state)
@@ -438,6 +465,7 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		if field.typ == .opaque {
 			g.forget_value(g.a.child(init, 0), mut state)!
 			initialized[field_name] = true
+			values << Value{ typ: .opaque }
 			continue
 		}
 		mut value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
@@ -448,11 +476,17 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 			field.fixed_length, '', state)!
 		g.set_field(init, mut fields, field_name, field, value)!
 		initialized[field_name] = true
+		values << value
 	}
 	if active {
 		marks << g.order_mark(true, state)
-		g.join_operands(marks, mut state)
-		g.check_operand_order(children, marks, state)!
+		g.join_operands(children, marks, mut state)
+		settled := g.settle_operands(children.map(g.a.child(g.a.node(it), 0)), values, marks,
+			state)!
+		for index, value in settled {
+			if value.typ == .opaque || same_term(value, values[index]) { continue }
+			g.set_field(g.a.node(children[index]), mut fields, names[index], layout[names[index]], value)!
+		}
 	}
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	result := g.reread_buffers(Value{ typ: .record, record_name: name, fields: fields }, start, state)
@@ -676,14 +710,16 @@ fn (mut g Generator) assign_nested_field(node &flat.Node, mut state State) ! {
 	mut old := g.field_value(lhs, g.record_path(g.a.child(lhs, 0), state) or {
 		return g.failure(lhs, 'field assignment requires a mutable local struct')
 	})!
-	if active { old = g.settle_operand(lhs_id, old, g.effects_since(mark, state), state)! }
+	if active {
+		old = g.settle_value(lhs_id, old, g.can_panic(lhs_id), g.effects_since(mark, state), state)!
+	}
 	value := state.bindings[name].value
 	mut fields := value.fields.clone()
 	if old.typ in [.record, .array, .text] {
 		if step || node.op != .assign {
 			return g.failure(node, 'compound assignment to a struct or array field')
 		}
-		g.set_field(node, mut fields, key, field, rhs)!
+		g.set_field(node, mut fields, key, field, g.adopt_field(node, rhs, field, state)!)!
 	} else if step {
 		if !old.typ.is_integer() {
 			return g.failure(lhs, 'increment requires a mutable integer field')
@@ -727,14 +763,15 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	value, mut old := g.mutable_field(lhs, name, state)!
 	if active {
 		// `s.x += f(mut s)` can read `s.x` on either side of the call.
-		old = g.settle_operand(g.a.child(node, 0), old, g.effects_since(mark, state), state)!
+		old = g.settle_value(g.a.child(node, 0), old, false, g.effects_since(mark, state), state)!
 	}
 	if old.typ in [.record, .array, .text] {
 		if node.op != .assign {
 			return g.failure(node, 'compound assignment to a struct or array field')
 		}
 		mut fields := value.fields.clone()
-		g.set_field(node, mut fields, lhs.value, g.structs[value.record_name][lhs.value], rhs)!
+		layout := g.structs[value.record_name][lhs.value]
+		g.set_field(node, mut fields, lhs.value, layout, g.adopt_field(node, rhs, layout, state)!)!
 		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
 		return
 	}
@@ -867,6 +904,16 @@ fn (g &Generator) literal_default(field &flat.Node, typ Scalar) !string {
 
 // set_field stores `value` into the field `key` of a flat record map, checking
 // that nested structs and arrays have the field's type and shape.
+// adopt_field gives an unmodeled value the shape of the field that stores it.
+fn (mut g Generator) adopt_field(node &flat.Node, value Value, field StructField, state State) !Value {
+	if value.typ != .opaque || value.pointer
+		|| (field.record_name != '' && g.record_holds_invariant(field.record_name, 0)) {
+		return value
+	}
+	return g.adopt_shape(node, value, field.typ, field.record_name, field.element_type, field.fixed_length,
+		'', state)
+}
+
 fn (g &Generator) set_field(node &flat.Node, mut fields map[string]string, key string, field StructField, value Value) ! {
 	match field.typ {
 		.record {
