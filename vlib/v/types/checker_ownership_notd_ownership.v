@@ -288,6 +288,11 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ OwnershipT
 	return false
 }
 
+// ownership_call_borrows_literal_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_call_borrows_literal_fields(_ flat.NodeId, _ string, _ int, _ Type) bool {
+	return false
+}
+
 // ownership_struct_literal_fresh_fields requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId) []string {
 	return []string{}

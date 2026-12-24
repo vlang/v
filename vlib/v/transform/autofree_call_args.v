@@ -87,7 +87,8 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 		// A temporary array of borrowed elements owns only its buffer.
 		if t.temporary_parameter_borrows(id, name, param_index, params[param_index])
 			|| (t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
-				&& t.tc.ownership_parameter_borrows_array_buffer(name, param_index, params[param_index])) {
+				&& t.tc.ownership_parameter_borrows_array_buffer(name, param_index, params[param_index]))
+			|| t.tc.ownership_call_borrows_literal_fields(arg, name, param_index, params[param_index]) {
 			result[i] = arg_type.source_type_id()
 		}
 	}

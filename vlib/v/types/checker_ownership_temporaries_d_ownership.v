@@ -21,7 +21,9 @@ struct OwnershipParameterProof {
 	borrowed bool
 	// buffer_borrowed is true when the callee keeps no part of an array argument's
 	// buffer, even if it keeps storage that the elements refer to (see
-	// ownership_parameter_borrows_array_buffer).
+	// ownership_parameter_borrows_array_buffer). For a struct or sum type, the callee
+	// keeps only copies, which can share the pointers in the argument (see
+	// ownership_call_borrows_literal_fields).
 	buffer_borrowed bool
 }
 
@@ -60,7 +62,9 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 			borrowed := tc.ownership_decl_parameter_does_not_escape(id, i, typ, 0)
 			mut buffer_borrowed := borrowed
 			clean := unalias_type(typ)
-			if !borrowed && clean is Array && tc.ownership_type_requires_destruction(clean.elem_type) {
+			if !borrowed && ((clean is Array
+				&& tc.ownership_type_requires_destruction(clean.elem_type))
+				|| (tc.autofree_mode && (clean is Struct || clean is SumType))) {
 				tc.ownership.buffer_proof = true
 				buffer_borrowed = tc.ownership_decl_parameter_does_not_escape(id, i, typ, 0)
 				tc.ownership.buffer_proof = false
@@ -1247,6 +1251,29 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 	}
 }
 
+// ownership_call_borrows_literal_fields reports that the call keeps none of the storage in
+// the fields of the struct literal `id` that own a new value. The literal can also have a
+// pointer field, which a copy of the argument shares. That pointer is never freed.
+pub fn (mut tc TypeChecker) ownership_call_borrows_literal_fields(id flat.NodeId, name string, index int, typ Type) bool {
+	if !tc.autofree_mode || isnil(tc.ownership)
+		|| tc.ownership_fresh_argument(id, OwnershipTemporaryCallSpec{}) {
+		return false
+	}
+	clean := unalias_type(typ)
+	if clean !is Struct && clean !is SumType {
+		return false
+	}
+	literal := tc.resolve_type(id).source_type_id()
+	for field in tc.ownership_struct_literal_fresh_fields(id) {
+		field_type := tc.struct_field_type_name(literal, field) or { return false }
+		mut seen := map[u32]bool{}
+		if !tc.ownership_copy_has_independent_storage(tc.parse_type(field_type), mut seen) {
+			return false
+		}
+	}
+	return tc.ownership_parameter_buffer_borrowed(name, index, typ)
+}
+
 // ownership_parameter_borrows_array_buffer reports whether the function `name` keeps no
 // part of the buffer of its array parameter `index`. A temporary array of borrowed
 // elements (such as `f([a, b])`) owns only its buffer, so the caller can free the
@@ -1254,6 +1281,10 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 // storage through pointers.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_array_buffer(name string, index int, typ Type) bool {
 	if isnil(tc.ownership) || unalias_type(typ) !is Array { return false }
+	return tc.ownership_parameter_buffer_borrowed(name, index, typ)
+}
+
+fn (tc &TypeChecker) ownership_parameter_buffer_borrowed(name string, index int, typ Type) bool {
 	target := tc.visible_mutation_fn_decl(name, '') or { return false }
 	summary := tc.ownership.temporary_summaries[target.idx] or { return false }
 	if index < 0 || index >= summary.parameters.len { return false }
