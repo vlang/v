@@ -1,3 +1,4 @@
+import arrays.parallel
 import encoding.binary
 import os
 import v.cmdexec
@@ -87,7 +88,7 @@ fn test_runtime_aliases_and_flag_order_select_the_expected_abi() ! {
 	// Alias/order checks need only frontend selection: `-check` evaluates the `$if`
 	// and `$compile_error` branches without generating C. The runtime matrix below
 	// checks the resulting ABIs.
-	for flags in [
+	flag_sets := [
 		['-syscalls'],
 		['-bare'],
 		['-bare', '-vlibc'],
@@ -114,7 +115,8 @@ fn test_runtime_aliases_and_flag_order_select_the_expected_abi() ! {
 		['-freestanding', '-syscalls'],
 		['-freestanding', '-vlibc'],
 		['-vlibc', '-freestanding'],
-	] {
+	]
+	results := parallel.amap(flag_sets, fn [source] (flags []string) os.Result {
 		mut command := [@VEXE, '-no-retry-compilation', '-check']
 		bare := '-syscalls' in flags || '-bare' in flags || '-freestanding' in flags
 		if bare { command << ['-d', 'expected_bare'] }
@@ -129,7 +131,10 @@ fn test_runtime_aliases_and_flag_order_select_the_expected_abi() ! {
 		}
 		command << flags
 		command << source
-		result := os.exec(command)
+		return os.exec(command)
+	}, workers: 4)
+	for i, result in results {
+		flags := flag_sets[i]
 		assert result.exit_code == 0, '${flags}: ${result.output}'
 	}
 }

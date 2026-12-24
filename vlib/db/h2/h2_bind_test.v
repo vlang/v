@@ -1,3 +1,4 @@
+// vtest build: !musl? && !self_ubuntu_musl_ci? // needs a JDK's jni.h
 module h2
 
 fn test_h2_bind_preserves_string_params() {

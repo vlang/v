@@ -1314,7 +1314,7 @@ fn (mut g FlatGen) ensure_thread_arr_wait_fn(ret_name_id u32) string {
 		}
 	}
 	// Match the ABI return type the spawn wrapper stores (gen_spawn_expr): an
-	// option/result payload is `__v_option_T`, a fixed-array payload its `_v_ret_*`
+	// option/result payload is `__Vo_T`, a fixed-array payload its `_v_ret_*`
 	// wrapper — not the bare `c_type`, or the malloc'd and read-back layouts diverge.
 	ret_ct := if is_void {
 		'void'
@@ -2148,27 +2148,85 @@ fn (mut g FlatGen) scalar_array_store_helper() {
 		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
 	}
 	g.writeln('} while (0)')
+	g.scalar_array_compound_store_helper()
+}
+
+// scalar_array_compound_store_helper is the compound counterpart of the typed
+// store. The RHS can change the element or resize the array, so the old value is
+// read before it runs, and the bounds and the destination are resolved again for
+// the store. A bad index panics in array_get() before the RHS has any effect.
+fn (mut g FlatGen) scalar_array_compound_store_helper() {
+	store_base := '__internal_symbol_scalar_compound_store_base_##N'
+	store_index := '__internal_symbol_scalar_compound_store_index_##N'
+	store_value := '__internal_symbol_scalar_compound_store_value_##N'
+	checked := 'no_bounds_checking' !in g.compile_defines
+	in_bounds := '${store_index} >= 0 && ${store_index} < ${store_base}->len'
+	g.write('#define __internal_symbol_scalar_compound_store(T, N, A, I, OP, V) do { Array* ${store_base} = (A); i64 ${store_index} = (I); ')
+	element := '((T*)${store_base}->data)[${store_index}]'
+	if checked {
+		g.write('T ${store_value} = ${in_bounds} ? ${element} : *(T*)array_get(*${store_base}, ${store_index}); ')
+	} else {
+		g.write('T ${store_value} = ${element}; ')
+	}
+	// One expression, like a plain infix, so that the C compiler rounds both alike.
+	g.write('${store_value} = ${store_value} OP (V); ')
+	if checked {
+		g.write('if (${in_bounds}) { ')
+	}
+	g.write('${element} = ${store_value}; ')
+	if checked {
+		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
+	}
+	g.writeln('} while (0)')
 }
 
 // gen_scalar_array_elem_store keeps the checked store's evaluation order while
 // avoiding a byte-copy helper on the successful scalar assignment path.
 fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Array, base_id flat.NodeId, idx_id flat.NodeId, c_elem string, is_ptr bool) bool {
-	if node.op != .assign || !array_elem_can_use_scalar_store(arr_type.elem_type)
-		|| g.array_assign_base_is_shared_value_selector(base_id) {
+	if !array_elem_can_use_scalar_store(arr_type.elem_type)
+		|| g.checked_unsafe || g.array_assign_base_is_shared_value_selector(base_id) {
+		return false
+	}
+	mut compound_op := ''
+	if node.op == .assign {
+		// The plain store below.
+	} else if node.op in [.plus_assign, .minus_assign, .mul_assign] {
+		// Only the operators C spells directly on a scalar lvalue take this path.
+		// Everything with its own lowering (custom widths, 128-bit elements,
+		// translated C arithmetic, struct operator methods) keeps array__set().
+		if types.is_custom_integer(arr_type.elem_type)
+			|| g.expr_is_in_translated_file(base_id)
+			|| g.assign_struct_operator_method(arr_type.elem_type, node.op) != none {
+			return false
+		}
+		if _ := int128_signedness(arr_type.elem_type) {
+			return false
+		}
+		compound_op = match node.op {
+			.plus_assign { '+' }
+			.minus_assign { '-' }
+			else { '*' }
+		}
+	} else {
 		return false
 	}
 	tmp := g.tmp_count
 	g.tmp_count++
+	macro_name := if compound_op == '' { 'store' } else { 'compound_store' }
 	// Parenthesize each expression so commas in generated compound literals or
 	// statement expressions cannot split macro arguments.
-	g.write('__internal_symbol_scalar_store(${c_elem}, ${tmp}, (')
+	g.write('__internal_symbol_scalar_${macro_name}(${c_elem}, ${tmp}, (')
 	if !is_ptr {
 		g.write('&')
 	}
 	g.gen_expr(base_id)
 	g.write('), (')
 	g.gen_array_index_operand(idx_id)
-	g.write('), (')
+	if compound_op != '' {
+		g.write('), ${compound_op}, (')
+	} else {
+		g.write('), (')
+	}
 	g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
 	g.writeln('));')
 	return true
@@ -2177,7 +2235,7 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 // Share the fast path across append sites. Block-local temporaries evaluate
 // the destination and value once, in order, before inspecting the buffer.
 // Since len and cap are signed native ints, len < cap also rules out overflow.
-const scalar_array_push_macro = '#define __internal_symbol_scalar_array_push(T, dst, val) do { ' +
+const scalar_array_push_macro = '#define _v_ap(T, dst, val) do { ' +
 	'Array* __internal_symbol_a = dst; T __internal_symbol_v = val; ' +
 	'if (__internal_symbol_a->len >= 0 && __internal_symbol_a->len < __internal_symbol_a->cap && !(__internal_symbol_a->flags & ArrayFlags__is_slice)) { ' +
 	'((T*)__internal_symbol_a->data)[__internal_symbol_a->len] = __internal_symbol_v; __internal_symbol_a->len++; ' +
@@ -2238,7 +2296,7 @@ fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Nod
 	}
 	// Parenthesize both arguments so commas in compound literals stay inside
 	// the argument when the C preprocessor expands the macro.
-	g.write('__internal_symbol_scalar_array_push(${g.value_c_type(arr.elem_type)}, (')
+	g.write('_v_ap(${g.value_c_type(arr.elem_type)}, (')
 	g.gen_expr(array_id)
 	g.write('), (')
 	g.gen_expr_with_expected_type(scalar_id, arr.elem_type)
@@ -2291,8 +2349,8 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 	// store uses it: a source local named `array` hides the lowercase C typedef.
 	tmp := g.tmp_count
 	g.tmp_count++
-	array_tmp := '__internal_symbol_array_store_base_${tmp}'
-	index_tmp := '__internal_symbol_array_store_index_${tmp}'
+	array_tmp := '__internal_symbol_ab_${tmp}'
+	index_tmp := '__internal_symbol_ai_${tmp}'
 	g.write('{ Array* ${array_tmp} = ')
 	if is_ptr {
 		g.gen_expr(base_id)
@@ -2308,7 +2366,7 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 	lhs_text := '(*((${c_elem}*)((${array_tmp})->data) + (${index_tmp})))'
 	// The RHS may grow the array. Finish computing the value before resolving
 	// the final element address, so no pointer into the old allocation survives.
-	value_text := '__internal_symbol_array_store_value_${tmp}'
+	value_text := '__internal_symbol_av_${tmp}'
 	g.write('${c_elem} ${value_text} = ')
 	if assign_op == .assign {
 		g.gen_expr_with_expected_type(rhs_id, elem_type)
@@ -2530,7 +2588,7 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			if method_name := g.assign_struct_operator_method(arr_type.elem_type, node.op) {
 				// The RHS can change the element or grow the array. Snapshot the
 				// receiver before evaluating it, just like a direct element store.
-				value_text := '__internal_symbol_array_store_value_${tmp}'
+				value_text := '__internal_symbol_av_${tmp}'
 				g.write('; ${c_elem} ${value_text} = *(${c_elem}*)array_get(*_a${tmp}, _i${tmp}); ')
 				g.write('${value_text} = ')
 				g.gen_array_compound_operator(method_name, value_text, arr_type.elem_type,

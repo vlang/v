@@ -1,4 +1,4 @@
-module wasm
+module main
 
 import os
 import time
@@ -226,6 +226,7 @@ class ProcExit extends Error {
 	}
 }
 let memory = null;
+let stdinOffset = 0;
 function u32at(addr) {
 	return new DataView(memory.buffer).getUint32(addr, true);
 }
@@ -244,8 +245,109 @@ const wasi = {
 			dv.setUint32(nwritten, total, true);
 			return 0;
 		},
+		fd_read(fd, iovs, iovsLen, nread) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const input = Buffer.from(process.argv[4] ?? '');
+			let total = 0;
+			for (let i = 0; i < iovsLen; i++) {
+				const ptr = dv.getUint32(iovs + i * 8, true);
+				const len = dv.getUint32(iovs + i * 8 + 4, true);
+				const n = Math.min(len, input.length - stdinOffset);
+				if (n <= 0) { break; }
+				new Uint8Array(memory.buffer, ptr, n).set(input.subarray(stdinOffset, stdinOffset + n));
+				stdinOffset += n;
+				total += n;
+				if (n < len) { break; }
+			}
+			dv.setUint32(nread, total, true);
+			return 0;
+		},
+		// Fills the guest buffer with a fixed sequence, so the test asserts the
+		// exact bytes the guest asked for rather than merely that some arrived.
+		random_get(ptr, len) {
+			memory = instance.exports.memory;
+			const bytes = new Uint8Array(memory.buffer, ptr, len);
+			for (let i = 0; i < len; i++) {
+				bytes[i] = (i + 1) & 0xff;
+			}
+			return 0;
+		},
 		proc_exit(code) {
 			throw new ProcExit(code);
+		},
+		// Serves a fixed argv, so the guest's os.args is exactly what the test
+		// expects instead of whatever node was started with.
+		args_sizes_get(countPtr, sizePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const argv = ['guest', 'alpha', 'beta'];
+			let size = 0;
+			for (const a of argv) size += a.length + 1;
+			dv.setUint32(countPtr, argv.length, true);
+			dv.setUint32(sizePtr, size, true);
+			return 0;
+		},
+		args_get(argvPtr, bufPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const bytes = new Uint8Array(memory.buffer);
+			const argv = ['guest', 'alpha', 'beta'];
+			let addr = bufPtr;
+			for (let i = 0; i < argv.length; i++) {
+				dv.setUint32(argvPtr + i * 4, addr, true);
+				for (let j = 0; j < argv[i].length; j++) {
+					bytes[addr++] = argv[i].charCodeAt(j);
+				}
+				bytes[addr++] = 0;
+			}
+			return 0;
+		},
+		// Serves a fixed clock, so the guest's time values are exactly the ones
+		// the test expects. Clock 0 is realtime, clock 1 monotonic.
+		clock_time_get(clockId, precision, timePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			dv.setBigUint64(timePtr, clockId === 0 ? 1700000000123456789n : 42n, true);
+			return 0;
+		},
+		// Validates the sleep subscription instead of waiting, so the test is
+		// fast and asserts the exact layout the guest emits.
+		poll_oneoff(inPtr, outPtr, nsubs, neventsPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			if (nsubs !== 1) throw new Error('expected one subscription');
+			if (dv.getUint8(inPtr + 8) !== 0) throw new Error('expected a clock subscription');
+			if (dv.getUint32(inPtr + 16, true) !== 1) throw new Error('expected the monotonic clock');
+			if (dv.getBigUint64(inPtr + 24, true) !== 5000000n) throw new Error('unexpected timeout');
+			dv.setUint32(neventsPtr, 1, true);
+			return 0;
+		},
+		// Serves a fixed environment, so the guest reads exactly these entries.
+		environ_sizes_get(countPtr, sizePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const env = ['FOO=bar', 'BAZ=qux'];
+			let size = 0;
+			for (const e of env) size += e.length + 1;
+			dv.setUint32(countPtr, env.length, true);
+			dv.setUint32(sizePtr, size, true);
+			return 0;
+		},
+		environ_get(envvPtr, bufPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const bytes = new Uint8Array(memory.buffer);
+			const env = ['FOO=bar', 'BAZ=qux'];
+			let addr = bufPtr;
+			for (let i = 0; i < env.length; i++) {
+				dv.setUint32(envvPtr + i * 4, addr, true);
+				for (let j = 0; j < env[i].length; j++) {
+					bytes[addr++] = env[i].charCodeAt(j);
+				}
+				bytes[addr++] = 0;
+			}
+			return 0;
 		},
 	},
 };
@@ -339,6 +441,12 @@ fn tour_compile_cached(tag string, source string) ![]u8 {
 }
 
 fn tour_run(tag string, module []u8, entry string) (string, int) {
+	return tour_run_with_args(tag, module, entry, [])
+}
+
+// tour_run_with_args appends extra arguments to the node host invocation; the
+// stdin reader takes its input text from the fourth argument.
+fn tour_run_with_args(tag string, module []u8, entry string, extra []string) (string, int) {
 	node := tour_node_bin() or { return '', -1 }
 	dir := os.join_path(tour_workspace(), tag, 'node')
 	os.mkdir_all(dir) or { panic(err) }
@@ -346,7 +454,9 @@ fn tour_run(tag string, module []u8, entry string) (string, int) {
 	os.write_file_array(wasm, module) or { panic(err) }
 	host := os.join_path(dir, 'host.mjs')
 	os.write_file(host, tour_host_mjs) or { panic(err) }
-	res := os.exec([node, host, wasm, entry])
+	mut command := [node, host, wasm, entry]
+	command << extra
+	res := os.exec(command)
 	return res.output, res.exit_code
 }
 
@@ -450,8 +560,62 @@ fn test_tour_option_return_carries_its_payload() {
 	tour_check_value('optret', '42')
 }
 
+// crypto.rand reads entropy through WASI random_get. The host serves a fixed
+// sequence, so the assertion is on the exact bytes the guest received, and an
+// empty request must not reach the host at all.
+fn test_tour_crypto_rand_reads_through_wasi_random_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('randget', module, 'randget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['rand 1 2 3 4', 'rand empty ok'], out
+}
+
 fn test_tour_struct_primitive_pointer_field_roundtrips() {
 	tour_check_value('primitive_pointer', '42')
+}
+
+// os.args reads the command line through WASI args_sizes_get/args_get. The host
+// serves a fixed argv, so the assertion is on the exact strings and order the
+// guest received.
+fn test_tour_os_args_reads_through_wasi_args_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('argsget', module, 'argsget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['args 3', '0=guest', '1=alpha', '2=beta'], out
+}
+
+// os.environ and os.getenv read through WASI environ_sizes_get/environ_get. The
+// host serves a fixed environment, so the assertion is on the exact entries.
+fn test_tour_os_environ_reads_through_wasi_environ_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('envget', module, 'envget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['env FOO=bar', 'env NOPE=[]', 'env count=2'], out
+}
+
+// time reads the WASI clock through clock_time_get. The host serves fixed
+// nanosecond values, so each derived unit is asserted exactly.
+fn test_tour_time_reads_through_wasi_clock_time_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('clockget', module, 'clockget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['clock unix=1700000000', 'clock ticks=1700000000123',
+		'clock mono=42'], out
+}
+
+// time.sleep goes through poll_oneoff. The host validates the subscription the
+// guest wrote (clock type, id, relative timeout) instead of waiting, so a wrong
+// layout fails the test rather than passing with an accidental sleep.
+fn test_tour_time_sleep_calls_wasi_poll_oneoff() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('sleepget', module, 'sleepget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['sleep before', 'sleep after'], out
 }
 
 fn test_tour_fixed_float_is_refused_not_misanswered() {
@@ -465,6 +629,10 @@ fn test_tour_fixed_float_is_refused_not_misanswered() {
 }
 
 const tour_values_program = '
+import crypto.rand
+import os
+import time
+
 struct ParameterPoint {
 	x int
 	y int
@@ -541,6 +709,54 @@ fn fold_print() {
 	println("fold indexopt=\${iopt}")
 }
 
+@[export: "randget"]
+fn randget() {
+	mut b := []u8{len: 4}
+	crypto.rand.read(mut b) or {
+		println("rand error")
+		return
+	}
+	println("rand \${b[0]} \${b[1]} \${b[2]} \${b[3]}")
+	mut empty := []u8{}
+	crypto.rand.read(mut empty) or {
+		println("rand empty error")
+		return
+	}
+	println("rand empty ok")
+}
+
+@[export: "argsget"]
+fn argsget() {
+	println("args \${os.args.len}")
+	for i, a in os.args {
+		println("\${i}=\${a}")
+	}
+}
+
+@[export: "envget"]
+fn envget() {
+	foo := os.getenv("FOO")
+	println("env FOO=\${foo}")
+	missing := os.getenv("NOPE")
+	println("env NOPE=[\${missing}]")
+	envs := os.environ()
+	println("env count=\${envs.len}")
+}
+
+@[export: "clockget"]
+fn clockget() {
+	println("clock unix=\${time.unix_now()}")
+	println("clock ticks=\${time.ticks()}")
+	println("clock mono=\${time.sys_mono_now()}")
+}
+
+@[export: "sleepget"]
+fn sleepget() {
+	println("sleep before")
+	time.sleep(time.Duration(5_000_000))
+	println("sleep after")
+}
+
 fn main() {}
 '
 
@@ -588,4 +804,32 @@ fn test_shared_array_text_requires_runtime_formatting() {
 		}
 		assert false, 'shared array text unexpectedly compiled; check that runtime formatting supports [9, 2]'
 	}
+}
+
+// os reads stdin through the WASI fd_read import. The host serves a fixed
+// input, and each reader must consume exactly its own part of it: the line
+// reader stops after the first newline, and the raw reader takes the rest.
+fn test_tour_os_stdin_reads_through_fd_read() {
+	source := '
+import os
+
+fn main() {
+	line := os.get_raw_line()
+	println("line=[" + line.trim_right("\\n") + "]")
+	rest := os.get_raw_stdin()
+	println("rest=[" + rest.bytestr().trim_right("\\n") + "]")
+}
+'
+	module := tour_compile('stdin', source) or {
+		assert false, 'the wasm build refused os stdin: ${err.msg()}'
+		return
+	}
+	_ := tour_node_bin() or {
+		eprintln('> node unavailable; the module was validated but not executed')
+		return
+	}
+	out, code := tour_run_with_args('stdin', module, '_start', ['hello\nworld\n'])
+	assert code == 0, out
+	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
+	assert guest == ['line=[hello]', 'rest=[world]'], out
 }

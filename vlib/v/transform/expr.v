@@ -443,7 +443,11 @@ fn (t &Transformer) array_comparison_literal_elem_type(id NodeId) ?u32 {
 	for candidate in [t.raw_checker_node_type(first_id), t.node_type(first_id), first.typ] {
 		clean_type := t.membership_container_type(t.normalize_type_alias(candidate))
 		clean_shape := source_type_shape(clean_type)
-		if clean_shape.has(.array_type) { return clean_type }
+		// A nested map comparison can leave the row typed as []unknown.
+		// In that case recover its element type from the literal below.
+		if clean_shape.has(.array_type) && is_known_type(raw_base(clean_type)) {
+			return clean_type
+		}
 	}
 	if first.kind == .array_literal && first.children_count > 0 {
 		inner_id := t.array_literal_elem_type(first)
@@ -922,10 +926,31 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 				t.pending_stmts << t.make_decl_assign_typed(lhs_tmp, lhs, lhs_type)
 				lhs = t.make_ident(lhs_tmp)
 			}
-			rhs := if ordered {
+			mut rhs := if ordered {
 				t.stable_expr_for_reuse(rhs_id)
 			} else {
 				t.transform_expr(t.a.children[node.children_start + 1])
+			}
+			// A by-value operator parameter is owned and dropped by the callee.
+			// When the operand reads storage that stays alive, give the callee an
+			// independent clone (the checker recorded the decision) instead of a
+			// shallow copy that would be freed twice.
+			params := t.call_param_types(call_info.name)
+			if params.len > 0 {
+				op_lhs_param := if call_info.reverse && params.len > 1 {
+					t.semantic_type_name(params[1])
+				} else {
+					t.semantic_type_name(params[0])
+				}
+				op_rhs_param := if call_info.reverse {
+					t.semantic_type_name(params[0])
+				} else if params.len > 1 {
+					t.semantic_type_name(params[1])
+				} else {
+					u32(0)
+				}
+				lhs = t.clone_borrowed_projection(lhs_id, lhs, op_lhs_param)
+				rhs = t.clone_borrowed_projection(rhs_id, rhs, op_rhs_param)
 			}
 			mut call_lhs := lhs
 			mut call_rhs := rhs
@@ -1034,33 +1059,24 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node Node, lhs_id NodeI
 		return t.transform_struct_pointer_eq(node, lhs_id, rhs_id, lhs_type, rhs_type, lhs_clean_id, rhs_clean_id)
 	}
 	pending_base := t.pending_stmts.len
+	mut ptr := NodeId(0)
 	lhs := if lhs_is_ptr {
-		ptr := t.struct_eq_pointer_operand(t.transform_expr(lhs_id), lhs_type, 'ptr_eq_lhs')
-		value := t.make_deref(ptr, lhs_clean_id)
-		value
+		ptr = t.struct_eq_pointer_operand(t.transform_expr(lhs_id), lhs_type, 'ptr_eq_lhs')
+		t.make_deref(ptr, lhs_clean_id)
 	} else {
-		// The right operand is a pointer that may be stored in a temp below. Store a
-		// left value that needs a temp first, so the operands keep left-to-right order.
 		t.stable_transformed_expr_for_reuse(t.transform_expr(lhs_id), lhs_type, 'eq_lhs')
 	}
 	rhs := if rhs_is_ptr {
-		ptr := t.struct_eq_pointer_operand(t.transform_expr(rhs_id), rhs_type, 'ptr_eq_rhs')
-		value := t.make_deref(ptr, rhs_clean_id)
-		value
+		ptr = t.struct_eq_pointer_operand(t.transform_expr(rhs_id), rhs_type, 'ptr_eq_rhs')
+		t.make_deref(ptr, rhs_clean_id)
 	} else {
-		t.transform_expr(rhs_id)
+		// Evaluate both operands even if the pointer is nil.
+		t.stable_transformed_expr_for_reuse(t.transform_expr(rhs_id), rhs_type, 'eq_rhs')
 	}
-	// Read the pointee in place instead of copying it (see transform_struct_pointer_eq).
-	old_reuse_deref_operands := t.reuse_deref_operands
-	t.reuse_deref_operands = true
-	eq := t.transform_transformed_struct_eq(node, lhs, rhs) or {
-		t.reuse_deref_operands = old_reuse_deref_operands
-		// The caller transforms the source operands again.
-		t.pending_stmts = t.pending_stmts[..pending_base].clone()
-		return none
-	}
-	t.reuse_deref_operands = old_reuse_deref_operands
-	return eq
+	result_name := t.new_temp('ptr_eq')
+	t.pending_stmts << t.make_decl_assign_typed(result_name, t.make_bool_literal(false), flat.source_type_bool)
+	not_nil := t.make_infix(.ne, t.cast_to(flat.source_type_voidptr, ptr), t.a.add(.nil_literal))
+	return t.guarded_struct_eq(node, lhs, rhs, result_name, not_nil, pending_base)
 }
 
 fn (t &Transformer) infix_operand_requests_pointer_identity(id NodeId) bool {
@@ -1156,6 +1172,10 @@ fn (mut t Transformer) transform_struct_pointer_eq(node Node, lhs_id NodeId, rhs
 	rhs_value := t.make_prefix(.mul, rhs_ptr)
 	t.annotate(lhs_value, lhs_clean)
 	t.annotate(rhs_value, rhs_clean)
+	return t.guarded_struct_eq(node, lhs_value, rhs_value, result_name, compare_values, pending_base)
+}
+
+fn (mut t Transformer) guarded_struct_eq(node Node, lhs_value NodeId, rhs_value NodeId, result_name string, compare_values NodeId, pending_base int) ?NodeId {
 	pending_start := t.pending_stmts.len
 	eq_node := Node{
 		kind: .infix
@@ -2053,7 +2073,7 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node) 
 			rhs_type = t.node_type(rhs_id)
 		}
 		if !t.is_optional_type_name(lhs_type) || !t.is_optional_type_name(rhs_type) { return none }
-		// This operation compares the __v_option_T wrappers themselves. A payload
+		// This operation compares the __Vo_T wrappers themselves. A payload
 		// smartcast left by an earlier assignment must not leak into this comparison
 		// or into a following wrapper comparison in the same logical condition.
 		t.invalidate_smartcast_for_lvalue(lhs_id)
@@ -2202,7 +2222,7 @@ fn (mut t Transformer) collect_discarded_nil_operand_effects(id NodeId, mut stmt
 	}
 }
 
-// transform_optional_wrapper_expr preserves the __v_option_T wrapper when a prior
+// transform_optional_wrapper_expr preserves the __Vo_T wrapper when a prior
 // payload assignment has left an option smartcast active for the same expression.
 // Wrapper-level operations such as `x == none` and optional equality must inspect
 // `.ok` on the wrapper, not on the smartcasted `.value` payload.
@@ -2498,7 +2518,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 		} else {
 			elem_type := t.array_literal_membership_elem_type(lhs_id, rhs_id, rhs)
 
-			new_lhs := t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem_type), elem_type, 'in_lhs')
+			new_lhs := t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem_type), elem_type, in_lhs_temp_prefix)
 			mut or_chain := flat.empty_node
 			for i in 0 .. rhs.children_count {
 				elem_id := t.a.children[rhs.children_start + i]
@@ -2537,7 +2557,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 				// Evaluate the needle before materializing a value-branch container so a
 				// side-effecting needle precedes the container's hoisted prelude.
 				new_lhs := if t.is_value_match_or_if_operand(rhs_id) {
-					t.snapshot_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem), elem, 'in_lhs')
+					t.snapshot_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, elem), elem, in_lhs_temp_prefix)
 				} else {
 					t.transform_expr_for_type(lhs_id, elem)
 				}
@@ -2731,7 +2751,7 @@ fn (mut t Transformer) lower_type_pattern_membership(lhs_id NodeId, rhs Node, is
 	// plain `stable_expr_for_reuse` would lower it with `transform_expr` in a value-less
 	// statement context and emit an empty expression.
 	base := if t.is_value_match_or_if_operand(lhs_id) {
-		t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, sum_name_id), sum_name_id, 'in_lhs')
+		t.stable_transformed_expr_for_reuse(t.transform_expr_for_type(lhs_id, sum_name_id), sum_name_id, in_lhs_temp_prefix)
 	} else {
 		t.stable_expr_for_reuse(lhs_id)
 	}
@@ -2829,8 +2849,8 @@ fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base
 	needle := t.stable_membership_needle(needle_id, elem_type, '${name}_needle', snapshot)
 	t.drain_pending(mut prefix)
 	prefix << base_pending
-	result_name := t.new_temp(name)
-	idx_name := t.new_temp('${name}_idx')
+	result_name := t.new_temp(if contains { 'Ct' } else { name })
+	idx_name := t.new_temp(if contains { 'Ci' } else { '${name}_idx' })
 	if contains {
 		prefix << t.make_decl_assign_typed(result_name, t.make_bool_literal(false), flat.source_type_bool)
 	} else {
@@ -2889,7 +2909,13 @@ fn (mut t Transformer) stable_array_expr_for_membership(id NodeId, raw_type_id u
 	// `transform_value_operand` is a no-op for the common non-branch containers.
 	mut expr := t.transform_value_operand(id)
 	if t.membership_container_is_pointer_array(raw_type_id) {
-		expr = t.make_prefix(.mul, expr)
+		// A `mut` map/array loop binding is stored as a pointer, but reading it
+		// as a value already dereferences that storage. Only add the read when
+		// the transformed operand still is the pointer itself.
+		expr_type := t.node_type(expr)
+		if expr_type == 0 || is_pointer_type(expr_type) {
+			expr = t.make_prefix(.mul, expr)
+		}
 	}
 	mut storage_type := clean_type_id
 	transformed_type := t.membership_container_type(t.node_type(expr))
@@ -3609,7 +3635,8 @@ fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 	}
 	if t.is_fixed_array_type(clean_id) {
 		elem_type := fixed_array_elem_type(clean_id)
-		return elem_type != 0 && t.type_needs_semantic_eq(elem_type)
+		return elem_type != 0 && (is_float_type(t.normalize_type_alias(elem_type))
+			|| t.type_needs_semantic_eq(elem_type))
 	}
 	if t.is_optional_type_name(clean_id) || t.is_interface_type(clean_id) {
 		return true
@@ -3871,6 +3898,11 @@ fn (mut t Transformer) make_interface_semantic_eq_expr(lhs NodeId, rhs NodeId, i
 	}
 	for impl_id in impl_names {
 		if !t.interface_boxed_type_marked(iface_id, impl_id) { continue }
+		// The box scan also marks the container of a boxed `map[K]V` and the generic
+		// base of a boxed `Box[int]`. No value has either type, and neither can be compared.
+		if impl_id == expr_map_type_id || t.interface_auto_str_impl_is_open_generic(impl_id) {
+			continue
+		}
 		type_id := t.interface_impl_type_id(iface_id, impl_id) or { continue }
 		impl_pointer_id := pointer_to(impl_id)
 		lhs_object := t.cast_to(impl_pointer_id, t.make_selector(lhs_value, '_object', flat.source_type_voidptr))
@@ -4030,7 +4062,7 @@ fn (mut t Transformer) stable_expr_for_reuse(id NodeId) NodeId {
 		t.transform_expr(id)
 	}
 	if t.is_stable_expr_for_reuse(expr) { return expr }
-	tmp_name := t.new_temp('in_lhs')
+	tmp_name := t.new_temp(in_lhs_temp_prefix)
 	mut tmp_typ := t.node_type(expr)
 	if tmp_typ == 0 {
 		tmp_typ = t.node_type(id)

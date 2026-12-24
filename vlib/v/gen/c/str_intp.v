@@ -99,7 +99,7 @@ fn (mut g FlatGen) gen_string_join(node flat.Node) {
 }
 
 fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool) {
-	name := '__internal_symbol_join_${g.tmp_count}'
+	name := '__j${g.tmp_count}'
 	g.tmp_count++
 	g.write('({ string ${name}[${parts.len}]; ')
 	g.gen_interpolation_part_assignments(parts, name, interpolation)
@@ -596,7 +596,7 @@ fn (mut g FlatGen) write_string_literal_def(id int, s string) {
 	// Cached modules rewrite and share literal storage through their declaration prefix.
 	// The declaration macro keeps the original initializer and V's byte length.
 	if !g.cache_stable_symbols {
-		g.write('_SL(_str_')
+		g.write('_SL(_s')
 		g.sb.write_decimal(i64(id))
 		g.sb.write_string(', "')
 		c_literal_escape_into(mut g.sb, s)
@@ -605,7 +605,7 @@ fn (mut g FlatGen) write_string_literal_def(id int, s string) {
 		g.writeln(');')
 		return
 	}
-	g.write('static const string _str_')
+	g.write('static const string _s')
 	g.sb.write_decimal(i64(id))
 	g.sb.write_string(' = {(u8*)"')
 	c_literal_escape_into(mut g.sb, s)
@@ -616,7 +616,7 @@ fn (mut g FlatGen) write_string_literal_def(id int, s string) {
 
 // Write the stable ID directly without allocating an interpolated string.
 fn (mut g FlatGen) write_string_literal_ref(id int) {
-	g.write('_str_')
+	g.write('_s')
 	g.sb.write_decimal(i64(id))
 }
 

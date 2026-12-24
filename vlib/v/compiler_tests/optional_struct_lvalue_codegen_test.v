@@ -180,10 +180,10 @@ fn main() {
 	c_code := os.read_file(bin + '.c') or { panic(err) }
 	assert c_code.contains('m.value.name ='), c_code
 	assert c_code.contains('holder.opt.value.name ='), c_code
-	assert c_code.contains('.opt = (__v_option_Inner){.ok = true, .value = inner}')
-		|| c_code.contains('.opt = (__v_option_main__Inner){.ok = true, .value = inner}'), c_code
-	assert (c_code.contains('.opt = (__v_option_Borrowed')
-		|| c_code.contains('.opt = (__v_option_main__Borrowed'))
+	assert c_code.contains('.opt = (__Vo_Inner){.ok = true, .value = inner}')
+		|| c_code.contains('.opt = (__Vo_main__Inner){.ok = true, .value = inner}'), c_code
+	assert (c_code.contains('.opt = (__Vo_Borrowed')
+		|| c_code.contains('.opt = (__Vo_main__Borrowed'))
 		&& c_code.contains('.value = borrowed'), c_code
 	assert c_code.contains('if (!cache->link.ok)') || c_code.contains('if (!cache.link.ok)'), c_code
 	assert c_code.contains('&cache->link.value') || c_code.contains('&cache.link.value'), c_code
@@ -200,8 +200,8 @@ fn main() {
 	assert !c_code.contains('holder.opt.err'), c_code
 	assert !c_code.contains('holder->opt.err'), c_code
 	for line in c_code.split_into_lines() {
-		assert !(line.contains('__or_val_') && line.contains('.name =') && !line.contains('= (')), line
-		assert !(line.contains('__or_val_') && line.contains('.inner.name =')
+		assert !(line.contains('__Ov_') && line.contains('.name =') && !line.contains('= (')), line
+		assert !(line.contains('__Ov_') && line.contains('.inner.name =')
 			&& !line.contains('= (')), line
 	}
 

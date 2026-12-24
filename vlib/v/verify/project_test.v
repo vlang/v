@@ -1,12 +1,14 @@
 module verify
 
+import os
+
 fn test_partial_verification_keeps_unrelated_imports_and_structs() ! {
 	program := generate_partial('mixed.v', 'module mixed
 import os
 struct Box { value int }
 fn scalar(x int) int { assert x == x; return x }
 fn object(x Box) int { return x.value }
-fn looping(x int) { for { assert x > 0 } }
+fn looping(x int) { outer: for { assert x > 0; break outer } }
 ', 64)!
 	assert program.functions == 2
 	assert program.obligations.len == 1
@@ -17,7 +19,7 @@ fn looping(x int) { for { assert x > 0 } }
 
 fn test_partial_generation_discards_partial_queries_and_abstracts_dependents() ! {
 	program := generate_partial('dependencies.v', 'fn good() { assert true }
-fn unsupported() { assert false; for {} }
+fn unsupported() { assert false; outer: for { break outer } }
 fn caller() { unsupported(); assert true }
 fn caller_again() { caller(); assert true }
 ', 64)!
@@ -45,26 +47,27 @@ $if false { fn conditional() { assert false } }
 ', 64)!
 	// A declaration inside a top-level `$if` is checked whichever branch the
 	// target selects, so its failing assertion is reported rather than erased.
-	assert program.functions == 3
-	assert program.obligations.len == 3
-	assert program.skipped.len == 2
-	assert program.skipped.any(it.function_name == 'disabled' && it.reason.contains('attribute'))
-	assert program.skipped.any(it.function_name == 'hidden_statement' && it.reason.contains('unsupported'))
+	assert program.functions == 5
+	assert program.skipped.len == 0
+	assert program.obligations.any(it.function_name == 'disabled')
+	// Both assertions are goals: the build can select the branch.
+	assert program.obligations.filter(it.function_name == 'hidden_statement').len == 2
+	assert program.obligations.len == 6
 	assert program.obligations.any(it.function_name == 'conditional')
 	translated := generate_partial('translated.v', '@[translated]\nmodule main\nfn x() { assert true }', 64)!
 	assert translated.functions == 0
 	assert translated.skipped.len == 1
 }
 
-fn test_partial_generation_rejects_recursion_without_losing_other_functions() ! {
+fn test_partial_generation_checks_mutual_recursion_by_signatures() ! {
 	program := generate_partial('recursive.v', 'fn a() { b() }
 fn b() { a() }
 fn safe() { assert true }
 ', 64)!
-	// One side of the cycle is skipped; the other calls it abstractly.
-	assert program.functions == 2
+	// One call of the cycle is abstract.
+	assert program.functions == 3
 	assert program.obligations.len == 1
-	assert program.skipped.len == 1
+	assert program.skipped.len == 0
 }
 
 fn test_project_contracts_cross_files_and_imported_public_functions() ! {
@@ -139,17 +142,21 @@ fn test_requires_generate_a_feasibility_query_before_body_proofs() ! {
 }
 
 fn test_unsupported_declarations_cannot_fall_back_to_builtin_bounds() ! {
-	for source in [
-		'__global max_u8 u8\nfn bad() { assert max_u8 == u8(255) }\nfn good() { assert true }',
-		r'$if custom ? { const max_u8 = u8(0) }
-fn bad() { assert max_u8 == u8(255) }
-fn good() { assert true }',
-	] {
-		program := generate_partial('shadowed.v', source, 64)!
-		assert program.functions == 1, program.str()
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'bad'
-		assert program.obligations.len == 1
-		assert program.obligations[0].function_name == 'good'
+	// A global or a conditional constant shadowing a builtin bound is read as a
+	// fresh value, never as the builtin's 255.
+	for declaration in ['__global max_u8 u8', r'$if custom ? { const max_u8 = u8(0) }'] {
+		program := generate_partial('shadowed.v', '${declaration}\nfn bad() { assert max_u8 == u8(255) }\nfn good() { assert true }', 64)!
+		assert program.skipped.len == 0, declaration
+		bad_goals := program.obligations.filter(it.function_name == 'bad'
+			&& it.description.starts_with('assertion'))
+		assert bad_goals.len == 1, declaration
+		if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
+			config := SolverConfig{
+				kind:       .z3
+				executable: solver
+				timeout_ms: 5000
+			}
+			assert check(bad_goals[0], config)!.status == .disproved, declaration
+		}
 	}
 }

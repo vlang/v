@@ -499,6 +499,16 @@ struct LoopControlCopyback {
 	stmt       string
 }
 
+// LoopEarlyExitCleanup is a statement that releases a loop-owned temporary, such as
+// the snapshot of a map that the body deletes from. It runs when control leaves the
+// loop without reaching the code after it: a return, an error propagation, or a
+// labelled break/continue of an outer loop. A plain break or continue of the loop
+// itself keeps it, because the statement after the loop releases it there.
+struct LoopEarlyExitCleanup {
+	loop_depth int
+	stmt       string
+}
+
 struct MapLoopCopybackGuard {
 	map_ref   string
 	key_ref   string
@@ -1197,7 +1207,7 @@ mut:
 	optional_types_ready           bool
 	fixed_array_ret_wrappers       map[string]bool // bare fixed-array c_type name -> has a return wrapper struct
 	emitted_fixed_array_typedefs   map[string]bool // bare fixed-array typedefs already written (shared across passes)
-	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __v_option_T ABI
+	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __Vo_T ABI
 	fixed_array_typedefs_needed    map[string]FixedArrayTypedefInfo
 	fixed_array_typedefs_ready     bool
 	no_sum_pointer_slots           bool
@@ -1309,6 +1319,7 @@ mut:
 	cur_fn_name                   string
 	cur_fn_source_file            string
 	cur_fn_is_specialized         bool
+	cur_fn_is_naked               bool // the C declarator has the naked attribute
 	cur_fn_assert_continues       bool
 	cur_fn_manualfree             bool
 	current_decl_is_mut           bool
@@ -1347,6 +1358,7 @@ mut:
 	loop_defer_starts               []int
 	loop_label_defer_starts         map[string]int
 	loop_control_copybacks          []LoopControlCopyback
+	loop_early_exit_cleanups        []LoopEarlyExitCleanup
 	map_loop_copyback_guards        []MapLoopCopybackGuard
 	emitted_loop_break_labels       map[string]bool
 	goto_label_c_names              map[string]string
@@ -1364,6 +1376,7 @@ mut:
 	ownership_loop_control_index   int
 	ownership_loop_iteration_index int
 	ownership_scope_index          int
+	comptime_for_iteration_depth   int
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
 	expected_expr_type             types.Type = cgen_void_type
@@ -2284,6 +2297,7 @@ pub fn FlatGen.new() FlatGen {
 		loop_defer_starts:                  []int{}
 		loop_label_defer_starts:            map[string]int{}
 		loop_control_copybacks:             []LoopControlCopyback{}
+		loop_early_exit_cleanups:           []LoopEarlyExitCleanup{}
 		map_loop_copyback_guards:           []MapLoopCopybackGuard{}
 		goto_label_lock_scopes:             map[string][]int{}
 		ownership_seen_return_sources:      map[string]bool{}
@@ -2737,7 +2751,7 @@ pub fn (mut g FlatGen) set_program_uses_recover(uses_recover bool) {
 // set_cache_stable_symbols turns on the content-addressed renaming of generated
 // string-literal symbols. Only the module cache needs it, so that separately
 // compiled generations agree on a symbol's name. A split C build shares one
-// generated prefix with its own units, so it keeps the plain `_str_N` numbering
+// generated prefix with its own units, so it keeps the plain `_sN` numbering
 // and skips a rewrite pass over the whole translation unit.
 pub fn (mut g FlatGen) set_cache_stable_symbols(enabled bool) {
 	g.cache_stable_symbols = enabled
@@ -4581,6 +4595,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.loop_defer_starts = []int{}
 	g.loop_label_defer_starts.clear()
 	g.loop_control_copybacks = []LoopControlCopyback{}
+	g.loop_early_exit_cleanups = []LoopEarlyExitCleanup{}
 	g.map_loop_copyback_guards = []MapLoopCopybackGuard{}
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
@@ -4988,7 +5003,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			}
 			return result
 		}
-		// A split C build keeps the plain `_str_N` numbering, so nothing rewrites
+		// A split C build keeps the plain `_sN` numbering, so nothing rewrites
 		// the finished unit and it never needs a second copy of it.
 		if g.output_path.len > 0 {
 			mut output := unsafe { g.sb.reuse_as_plain_u8_array() }
@@ -5939,7 +5954,7 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 	// the literals: name a literal when the batch mentions it, not all of them
 	// for every batch. The result is always a new string, which callers own (they
 	// free `source`); it is copied in runs between the renamed symbols, or whole.
-	if !source.contains('_str_') {
+	if !source.contains('_s') {
 		return source.clone()
 	}
 	mut symbols := []string{len: g.str_lits.len}
@@ -5998,11 +6013,11 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 					break
 				}
 			}
-			if i - start <= 5 || c != `_` || source[start + 1] != `s` {
+			if i - start <= 2 || c != `_` || source[start + 1] != `s` {
 				continue
 			}
 			identifier := unsafe { tos(source.str + start, i - start) }
-			if !cache_numbered_string_symbol(identifier) {
+			if !c_name_is_string_literal_symbol(identifier) {
 				continue
 			}
 			if !user_c_symbols_ready {
@@ -6013,7 +6028,7 @@ fn (mut g FlatGen) rewrite_cache_string_symbols(source string) string {
 				continue
 			}
 			mut id := 0
-			for digit in identifier[5..].bytes() {
+			for digit in identifier[2..].bytes() {
 				id = id * 10 + int(digit - `0`)
 			}
 			if id >= 0 && id < symbols.len {
@@ -6106,14 +6121,10 @@ fn collect_cache_numbered_string_symbols(source string, mut symbols map[string]b
 			i++
 		}
 		identifier := source[start..i]
-		if cache_numbered_string_symbol(identifier) {
+		if c_name_is_string_literal_symbol(identifier) {
 			symbols[identifier] = true
 		}
 	}
-}
-
-fn cache_numbered_string_symbol(identifier string) bool {
-	return identifier.len > 5 && identifier.starts_with('_str_') && identifier[5..].bytes().all(it >= `0` && it <= `9`)
 }
 
 fn c_identifier_start(c u8) bool {
@@ -7613,6 +7624,16 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'os/sleeping.c.v' { return include_arg == '<time.h>' }
 		'runtime/used_memory_windows.c.v' { return include_arg == '<psapi.h>' }
 		'crypto/rand/internal/rand_windows.c.v' { return include_arg == '<bcrypt.h>' }
+		// `headerless_crypto_getrandom_helper` replaces getrandom_linux.h, and the
+		// headerless preamble owns SYS_getrandom, errno and getentropy's types.
+		'crypto/rand/internal/rand_darwin.c.v' { return include_arg == '<sys/random.h>' }
+		'crypto/rand/internal/rand_dragonfly.c.v', 'crypto/rand/internal/rand_ios.c.v' {
+			return include_arg == '<stdlib.h>'
+		}
+		'crypto/rand/internal/rand_linux.c.v', 'crypto/rand/internal/rand_android.c.v' {
+			return include_arg in ['<errno.h>', '<sys/random.h>', '<sys/syscall.h>', '<unistd.h>']
+				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/crypto/rand/internal/getrandom_linux.h'
+		}
 		'time/timerfd.c.v' { return include_arg == '<sys/timerfd.h>' }
 		'v/workers/thread_nix.c.v' {
 			return include_arg == '<sys/prctl.h>'
@@ -7955,8 +7976,15 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 			}
 		}
 		include_dirs := c_flag_include_dirs(g.c_flags)
-		native_cache_insert := node.value == 'insert'
-			&& normalized_c_include_arg_path(include_arg) == g.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/v/driver/native_object_cache.h'
+		insert_path := if node.value == 'insert' {
+			normalized_c_include_arg_path(include_arg)
+		} else {
+			''
+		}
+		vroot_prefix := g.compiler_vroot.replace('\\', '/').trim_right('/')
+		native_cache_insert := insert_path.len > 0 && (insert_path == vroot_prefix +
+			'/vlib/v/driver/native_object_cache.h'
+			|| insert_path == vroot_prefix + '/vlib/crypto/rand/internal/getrandom_linux.h')
 		if (node.value == 'include' || native_cache_insert)
 			&& g.core_native_header_is_redeclared(source_file, include_arg) {
 			// Native objects still compile against their SDK; only the generated V
@@ -14790,7 +14818,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 	alias_name := map_str_alias_name(typ)
 	if alias_name.len > 0 {
 		prefix_sid := g.intern_string('${alias_name}(')
-		g.write('string__plus(string__plus(_str_${prefix_sid}, ')
+		g.write('string__plus(string__plus(_s${prefix_sid}, ')
 	}
 	node := g.a.nodes[int(id)]
 	if node.kind == .map_init && typ !is types.Pointer {
@@ -14805,7 +14833,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 		g.write(' v_map_str(${tmp}, ${key_kind}, ${val_kind}, ${fixed_len}); })')
 		if alias_name.len > 0 {
 			suffix_sid := g.intern_string(')')
-			g.write('), _str_${suffix_sid})')
+			g.write('), _s${suffix_sid})')
 		}
 		return true
 	}
@@ -14829,7 +14857,7 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 	g.write(', ${key_kind}, ${val_kind}, ${fixed_len})')
 	if alias_name.len > 0 {
 		suffix_sid := g.intern_string(')')
-		g.write('), _str_${suffix_sid})')
+		g.write('), _s${suffix_sid})')
 	}
 	return true
 }
@@ -17866,7 +17894,7 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 					g.value_c_type(unalias_type(shift_type))
 				}
 				op := if node.op == .left_shift { '<<' } else { '>>' }
-				'((u64)(${rhs}) >= ${bits} ? (${ct})0 : (${ct})((${ct})(${lhs}) ${op} (${rhs})))'
+				'((u64)(${rhs}) >= ${bits} ? (${ct})0 : (${ct})((${ut})(${lhs}) ${op} (${rhs})))'
 			} else if node.op == .right_shift_unsigned {
 				// `>>>` must stay a logical shift in const initializers too;
 				// op_str would map it to a plain arithmetic `>>`. The operands
@@ -19729,6 +19757,10 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			}
 			base_id := g.a.child(node, 0)
 			base := g.a.nodes[int(base_id)]
+			// Set by a field-access branch that can be checked: the generated
+			// access is wrapped at the end of the selector arm.
+			mut cu_start := -1
+			mut cu_line_start := false
 			if base.kind == .ident {
 				if node.value == 'name' {
 					if type_name := g.generic_default_param_type_name(base.value) {
@@ -20069,6 +20101,12 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			} else if g.gen_struct_default_global_selector(base, node.value, node.op) {
 				// handled
 			} else if embedded_path := g.embedded_field_path_for_promoted_selector(base_type0, node.value) {
+				if g.cu_field_access_is_checkable(base_id, base_type0, node.op == .arrow
+					|| base_type0 is types.Pointer)
+					&& !embedded_path.any(g.cu_type_is_c_struct(it.typ)) {
+					cu_start = g.sb.len
+					cu_line_start = g.line_start
+				}
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {
 					g.write('(')
@@ -20096,6 +20134,11 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			} else if g.selector_declared_type(id) != none {
 				// The promoted-field lookup above rejects real fields on the receiver,
 				// so direct fields still shadow same-named fields from embedded structs.
+				if g.cu_field_access_is_checkable(base_id, base_type0, node.op == .arrow
+					|| base_type0 is types.Pointer) {
+					cu_start = g.sb.len
+					cu_line_start = g.line_start
+				}
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {
 					g.write('(')
@@ -20115,6 +20158,11 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				}
 				g.write(g.field_c_name(base_type0, node.value))
 			} else if embedded := g.direct_embedded_field_for_selector(base_type0, node.value) {
+				if g.cu_field_access_is_checkable(base_id, base_type0, node.op == .arrow
+					|| base_type0 is types.Pointer) {
+					cu_start = g.sb.len
+					cu_line_start = g.line_start
+				}
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {
 					g.write('(')
@@ -20187,6 +20235,9 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 					g.write('.')
 				}
 				g.write(g.field_c_name(base_type0, node.value))
+			}
+			if cu_start >= 0 {
+				g.cu_wrap_field_access(cu_start, cu_line_start)
 			}
 		}
 		.index {
@@ -20291,11 +20342,19 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						// reinterpreted and its `len` is not a real bound, so only
 						// genuine array values are forced through the checked path.
 						force_check := g.checked_unsafe && !is_ptr
+						// `-d no_bounds_checking` already removes the check from `array_get`,
+						// so the element is read through the typed data pointer, as the scalar
+						// store fast path does. Race instrumentation and `-checked-unsafe`
+						// still need the helper, and the direct access is only equivalent when
+						// the element C type matches the array's stored element type.
+						unchecked_direct := 'no_bounds_checking' in g.compile_defines
+							&& !g.checked_unsafe && !g.race && !g.vrace
+							&& g.value_c_type(index_type) == g.value_c_type(arr_type.elem_type)
 						skip_bounds_check := !force_check
-							&& (g.direct_array_access || g.unsafe_depth > 0)
+							&& (g.direct_array_access || g.unsafe_depth > 0 || unchecked_direct)
 						// Honor forced checks on generated loop accesses even in unsafe blocks.
 						direct := if node.is_in_range_index() {
-							!g.force_bounds_checking
+							!g.force_bounds_checking && !g.checked_unsafe
 						} else {
 							skip_bounds_check
 						}
@@ -20356,7 +20415,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.write('))')
 						} else if unalias_type(base_type) is types.String {
 							if (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
-								&& !(node.is_in_range_index() && !g.force_bounds_checking) {
+								&& !(node.is_in_range_index() && !g.force_bounds_checking && !g.checked_unsafe) {
 								index_id := g.a.child(node, 1)
 								helper := g.string_index_helper(index_id)
 								g.write('${helper}(')
@@ -20985,14 +21044,14 @@ fn (mut g FlatGen) gen_typeof_name(node flat.Node) {
 			if variants.len > 0 {
 				unknown_name := 'unknown ' + typeof_display_type_name(flat.source_type_name(sum_name_id))
 				unknown_sid := g.intern_string(unknown_name)
-				g.write('((string[]){_str_${unknown_sid}')
+				g.write('((string[]){_s${unknown_sid}')
 				for variant in variants {
 					mut display_name := typeof_display_type_name(flat.source_type_name(variant))
 					if display_name.starts_with('main.') {
 						display_name = display_name[5..]
 					}
 					sid := g.intern_string(display_name)
-					g.write(', _str_${sid}')
+					g.write(', _s${sid}')
 				}
 				g.write('})[')
 				if is_pointer {
@@ -22095,6 +22154,10 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#endif')
 	g.writeln(string_literal_macro_define)
 	g.writeln(scalar_array_push_macro)
+	// Keep repeated map callback lists short. A pasted _w name still expands
+	// to the target's pointer-width callback when compiling portable C.
+	g.writeln('#define __internal_symbol_ms() map_hash_string, map_eq_string, map_clone_string, map_free_string')
+	g.writeln('#define __internal_symbol_mi(N) map_hash_int_##N, map_eq_int_##N, map_clone_int_##N, map_free_nop')
 	g.writeln('#if !defined(VNORETURN)')
 	g.writeln('#if defined(__TINYC__)')
 	g.writeln('#define VNORETURN __attribute__((noreturn))')
@@ -22155,6 +22218,7 @@ fn (mut g FlatGen) preamble() {
 		g.headerless_libc_preamble()
 		g.headerless_cmdexec_poll_helper()
 		g.headerless_native_object_cache_helper()
+		g.headerless_crypto_getrandom_helper()
 		if g.headerless_compiler_bootstrap() {
 			g.portable_native_runtime_helpers()
 		}
@@ -22466,6 +22530,11 @@ fn (mut g FlatGen) system_libc_headers() {
 	g.writeln('#endif')
 	g.writeln('#ifdef __APPLE__')
 	for header in apple_preamble_headers {
+		if header == 'mach/mach_vm.h' && g.target.os == 'ios' {
+			// The iOS SDK rejects <mach/mach_vm.h>; <mach/mach.h> is available and
+			// declares what the generated program may call there.
+			continue
+		}
 		g.writeln('#include <${header}>')
 	}
 	g.writeln('#endif')
@@ -24219,6 +24288,10 @@ fn (mut g FlatGen) headerless_linux_syscall_constants() {
 	g.writeln('#define SYS_getrandom 278')
 	g.writeln('#elif defined(__mips64) && defined(__LP64__)')
 	g.writeln('#define SYS_getrandom 5313')
+	g.writeln('#elif defined(__s390x__)')
+	g.writeln('#define SYS_getrandom 349')
+	g.writeln('#elif defined(__powerpc__)')
+	g.writeln('#define SYS_getrandom 359')
 	g.writeln('#else')
 	g.writeln('#define SYS_getrandom 278')
 	g.writeln('#endif')
@@ -25998,7 +26071,10 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('\th *= 0x8ebc6af09c88c6e3ull; h ^= h >> 32; h *= 0x589965cc75374cc3ull; h ^= h >> 29;')
 	g.writeln('\treturn h;')
 	g.writeln('}')
+	// Profiling also needs the signal wrapper in programs that do not import os.
+	g.writeln('#ifndef v_signal_with_handler_cast')
 	g.writeln('#define v_signal_with_handler_cast(sig, handler) signal((sig), ((void (*)(int))(handler)))')
+	g.writeln('#endif')
 	g.writeln('string string__clone(string a);')
 	g.writeln('void string__free(string* s);')
 	g.writeln('string string__plus(string s, string a);')
@@ -28010,7 +28086,7 @@ fn (mut g FlatGen) fn_capture_shared_global_c_type(name string) ?string {
 	return '${g.shared_wrapper_c_name(qualified)}*'
 }
 
-// global_init_optional_c_type returns the concrete `__v_option_T` / `__v_result_T`
+// global_init_optional_c_type returns the concrete `__Vo_T` / `__Vr_T`
 // C name a global must be declared with. A declared-by-type global
 // (`__global ( g ?int )`) has no initializer, but every use of it is typed, so the
 // declared option/result type is the authority; falling back to the generic
@@ -28059,10 +28135,6 @@ fn (mut g FlatGen) test_failure_helpers() {
 		g.writeln('\twhile (s[len] != 0) len++;')
 		g.writeln('\tbare_eprint((u8*)s, len);')
 		g.writeln('}')
-		g.writeln('static void v_eprintln_string(string s) {')
-		g.writeln('\tbare_eprint(s.str, (u64)s.len);')
-		g.writeln('\tbare_eprint((u8*)"\\n", 1);')
-		g.writeln('}')
 		g.writeln('')
 		return
 	}
@@ -28077,9 +28149,6 @@ fn (mut g FlatGen) test_failure_helpers() {
 	g.writeln('#define v_eprintf(...) do { fprintf(v_eprint_begin(), __VA_ARGS__); v_eprint_end(); } while (0)')
 	g.writeln('static void v_eprint_lit(const char* s) {')
 	g.writeln('\tv_eprintf("%s", s);')
-	g.writeln('}')
-	g.writeln('static void v_eprintln_string(string s) {')
-	g.writeln('\tv_eprintf("%.*s\\n", s.len, (char*)s.str);')
 	g.writeln('}')
 	g.writeln('')
 }
@@ -29488,10 +29557,28 @@ fn (mut g FlatGen) name_collides_with_struct_field(name string) bool {
 	return name in g.field_name_set
 }
 
+// A plain _s substring also matches ordinary function and field names.
+fn contains_numbered_string_literal(expr string) bool {
+	for i := 0; i + 2 < expr.len; i++ {
+		if expr[i] != `_` || expr[i + 1] != `s` || !expr[i + 2].is_digit()
+			|| (i > 0 && c_identifier_continue(expr[i - 1])) {
+			continue
+		}
+		mut end := i + 3
+		for end < expr.len && expr[end].is_digit() {
+			end++
+		}
+		if end == expr.len || !c_identifier_continue(expr[end]) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (g &FlatGen) const_expr_needs_runtime_storage(expr string) bool {
 	return expr.contains('array_new(') || expr.contains('new_map(') || expr.contains('({')
 		|| expr.contains('[]){') || expr.contains('sync__new_channel_st(')
-		|| expr.contains('__map_') || expr.contains('_str_')
+		|| expr.contains('__map_') || contains_numbered_string_literal(expr)
 }
 
 fn (mut g FlatGen) queue_map_literal_sets(target string, val_id flat.NodeId, map_type types.Map) {
@@ -30318,6 +30405,11 @@ fn (g &FlatGen) is_runtime_assignable_call(node &flat.Node) bool {
 // evaluation would be integer-promoted (u8/u16/i8/i16). Returns false when the
 // operand does not need truncation (caller emits it normally).
 fn (mut g FlatGen) gen_small_int_arith_operand_truncated(id flat.NodeId, node flat.Node, typ types.Type) bool {
+	if g.expr_is_in_translated_file(id) {
+		// A translated file keeps C's integer promotion: in `b + b > 300` the
+		// sum is an `int` comparison, not a wrapping u8 one.
+		return false
+	}
 	mut inner := node
 	for inner.kind == .paren && inner.children_count > 0 {
 		inner = g.a.nodes[int(g.a.child(&inner, 0))]
@@ -30558,7 +30650,11 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 	ut, bits := g.unsigned_shift_type_parts(lhs_type)
 	value_type := g.value_c_type(unalias_type(lhs_type))
 	result_type := if op == .right_shift_unsigned { ut } else { value_type }
-	lhs_type_name := if op == .right_shift_unsigned { ut } else { value_type }
+	// Left shifts use the unsigned counterpart as the operand type so a
+	// negative signed value or an overflowing result never executes a signed
+	// C `<<`, which would be undefined behavior. The result is converted back
+	// to the signed destination type, giving defined wrapping semantics.
+	lhs_type_name := if op in [.left_shift, .right_shift_unsigned] { ut } else { value_type }
 	op_text := if op == .left_shift { '<<' } else { '>>' }
 	if count := g.shift_count_const_value(rhs_id, []string{}) {
 		if width := fixed_integer_c_type_width(value_type) {
@@ -30582,7 +30678,11 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 				kind.helper_suffix()
 			}
 			helper := if op == .left_shift { 'shl' } else { 'shr' }
-			g.write('({ ${lhs_type_name} ${lhs_tmp} = (${lhs_type_name})(${lhs_text}); i64 ${rhs_tmp} = (i64)(')
+			// The overflow helpers take the operand in its declared (possibly
+			// signed) type and perform the unsigned shift internally, so declare
+			// the temp with value_type here even though the non-checked path
+			// below shifts through the unsigned counterpart.
+			g.write('({ ${value_type} ${lhs_tmp} = (${value_type})(${lhs_text}); i64 ${rhs_tmp} = (i64)(')
 			g.gen_shift_count_value(rhs_id)
 			g.write('); (${result_type})builtin__overflow__${helper}_${suffix}(${lhs_tmp}, ${rhs_tmp}); })')
 			return

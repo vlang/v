@@ -92,9 +92,9 @@ fn down(a u8) u8 {
 		assert program.obligations.any(it.description.starts_with('loop exits within 8 iterations'))
 		expect_results(program, ['long: loop exits within', 'down: subtraction does not overflow'])!
 	}
-	// Jumps outside expanded loops, labels and loops without a condition remain unsupported.
+	// Jumps outside expanded loops, and labels remain unsupported.
 	for source in ['fn f() { outer: for i in 0 .. 3 { if i == 1 { break outer } } }',
-		"fn f(x int) { for x > 0 { assert x > 0, 'invariant'\n break } }", 'fn f() { for {} }',
+		"fn f(x int) { for x > 0 { assert x > 0, 'invariant'\n break } }",
 		'fn f(x int) { outer: for x > 0 { break outer } }'] {
 		rejected := generate_partial('jumps.v', source, 64)!
 		assert rejected.functions == 0, source
@@ -365,6 +365,11 @@ fn test_proof_cache_leaves_a_directory_at_the_record_path() ! {
 	assert os.ls(directory)!.len == 2
 }
 
+fn prepare_proof_cache(executable string, query string, config SolverConfig) !ProofCache {
+	mut solver := Solver{ executable: executable, config: config }
+	return solver.proof_cache(query)
+}
+
 fn cache_test_solver(directory string) !string {
 	executable := os.join_path(directory, 'solver ; literal')
 	os.write_file(executable, r'#!/bin/sh
@@ -499,17 +504,39 @@ fn cache_test_store(cache ProofCache, executable string) bool {
 	return cache.contains_proof()
 }
 
+fn test_proof_cache_store_preserves_another_writers_temporary() ! {
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	executable := os.join_path(directory, 'solver')
+	os.write_file(executable, 'stand-in solver')!
+	cache := ProofCache{
+		directory: directory
+		key:       proof_cache_key('query', 'identity', SolverConfig{})
+		snapshot:  os.stat(executable)!
+		context:   solver_cache_context()
+	}
+	other := os.join_path(directory, '${rand.uuid_v4()}.tmp')
+	os.write_file(other, 'in progress')!
+	cache.store_proof(executable)!
+	assert os.read_file(other)! == 'in progress'
+	assert cache.contains_proof()
+	assert os.ls(directory)!.len == 3
+}
+
 fn test_proof_cache_record_is_written_byte_exact() ! {
 	directory := cache_test_directory()!
 	defer { os.rmdir_all(directory) or {} }
-	path := os.join_path(directory, 'record.proof')
+	path, mut file := os.create_temp_file(directory)!
 	record := '${proof_cache_schema}\nkey\nunsat\n'
-	write_proof_record(path, record)!
+	write_proof_record(mut file, record)!
 	// On Windows a text-mode write would store CRLF and be three bytes longer.
 	assert os.file_size(path) == record.len
 	assert os.read_file(path)! == record
-	// Exclusive creation: a second write never truncates the published record.
-	write_proof_record(path, 'other') or {}
+	// A second writer gets a different file and leaves the first one intact.
+	second, mut other := os.create_temp_file(directory)!
+	write_proof_record(mut other, 'other')!
+	assert second != path
+	assert os.read_file(second)! == 'other'
 	assert os.read_file(path)! == record
 }
 
@@ -586,7 +613,6 @@ fn test_function_defer_generation() ! {
 
 fn test_unsupported_defers_fail_closed() {
 	cases := [
-		'fn f(flag bool) { if flag { defer { assert true } } }',
 		'fn f() { defer(fn) { assert true } }',
 		'fn f() { defer { return } }',
 		'fn f() { defer { for {} } }',

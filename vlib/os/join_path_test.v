@@ -1,61 +1,60 @@
 import os
-import rand
+import math.bits
+import rand.wyrand
 import strings
 
-// reference_join_path_single is os.join_path_single as it was before it got a
-// short way for two parts that join unchanged, with the three functions that it
-// calls: what it returns for a pair is what os.join_path_single has to return.
-@[manualfree]
-fn reference_join_path_single(base string, elem string) string {
-	mut sb := strings.new_builder(base.len + elem.len + 1)
-	defer {
-		unsafe { sb.free() }
+// Use the original join and normalization rules even when the parts join
+// unchanged. The result borrows the builder until the next pair.
+fn reference_join_path_single(mut sb strings.Builder, base string, elem string) (string, bool) {
+	// Reuse the trimmed views to classify the pair after normalization.
+	mut end := base.len
+	for end > 0 && base[end - 1] in [`/`, `\\`] {
+		end--
 	}
-	reference_write_path_base(mut sb, base)
-	reference_append_path_component(mut sb, elem)
+	mut start := 0
+	for start < elem.len && elem[start] in [`/`, `\\`] {
+		start++
+	}
+	left := base.substr_unsafe(0, end)
+	right := elem.substr_unsafe(start, elem.len)
+	sb.clear()
+	reference_write_path_base(mut sb, base, left)
+	reference_append_path_component(mut sb, elem, right)
 	reference_normalize_path_in_builder(mut sb)
-	mut res := sb.str()
-	if base == '' && res.starts_with('.${os.path_separator}') {
-		res = if res.len == 2 { '.' } else { res[2..] }
+	mut res := path_view(mut sb)
+	if base == '' && res.len >= 2 && res[0] == `.` && res[1] == os.path_separator[0] {
+		res = if res.len == 2 { '.' } else { res.substr_unsafe(2, res.len) }
 	}
-	return res
+	unchanged := res.len == left.len + 1 + right.len && res[left.len] == os.path_separator[0]
+		&& res.starts_with(left) && res.ends_with(right)
+	return res, unchanged
 }
 
-@[manualfree]
-fn reference_write_path_base(mut sb strings.Builder, base string) {
-	sbase := base.trim_right('\\/')
-	defer {
-		unsafe { sbase.free() }
-	}
+fn reference_write_path_base(mut sb strings.Builder, base string, sbase string) {
 	sb.write_string(sbase)
 	if sbase == '' && base != '' {
-		sb.write_string(os.path_separator)
+		sb.write_u8(os.path_separator[0])
 		$if windows {
 			if base.len == 2 {
-				sb.write_string(os.path_separator)
+				sb.write_u8(os.path_separator[0])
 			}
 		}
 	}
 	$if windows {
 		// A drive root, including a device-prefixed drive, needs its separator.
 		if sbase.ends_with(':') && sbase.len < base.len {
-			sb.write_string(os.path_separator)
+			sb.write_u8(os.path_separator[0])
 		}
 	}
 }
 
-@[manualfree]
-fn reference_append_path_component(mut sb strings.Builder, component string) {
+fn reference_append_path_component(mut sb strings.Builder, component string, trimmed string) {
 	if component == '' {
 		return
 	}
 	if sb.len > 0 {
 		if sb[sb.len - 1] !in [`/`, `\\`] {
-			sb.write_string(os.path_separator)
-		}
-		trimmed := component.trim_left('\\/')
-		defer {
-			unsafe { trimmed.free() }
+			sb.write_u8(os.path_separator[0])
 		}
 		sb.write_string(trimmed)
 		return
@@ -65,82 +64,104 @@ fn reference_append_path_component(mut sb strings.Builder, component string) {
 
 @[direct_array_access]
 fn reference_normalize_path_in_builder(mut sb strings.Builder) {
-	mut fs := `\\`
-	mut rs := `/`
+	// Compact in one pass, keeping the first separator in each run of // or /./.
+	sep := os.path_separator[0]
+	mut write := 0
 	$if windows {
-		fs = `/`
-		rs = `\\`
-	}
-	for idx in 0 .. sb.len {
-		unsafe {
-			if sb[idx] == fs {
-				sb[idx] = rs
-			}
+		// Preserve a two-separator UNC or device prefix outside normalization.
+		if sb.len >= 2 && sb[0] in [`/`, `\\`] && sb[1] in [`/`, `\\`]
+			&& (sb.len == 2 || sb[2] !in [`/`, `\\`]) {
+			sb[0] = sep
+			sb[1] = sep
+			write = 2
 		}
 	}
-	mut idx := 0
-	$if windows {
-		// Preserve the two separators introducing a UNC or device path.
-		if sb.len >= 2 && sb[0] == rs && sb[1] == rs && (sb.len == 2 || sb[2] != rs) {
-			idx = 2
+	mut after_separator := false
+	for read := write; read < sb.len; read++ {
+		ch := sb[read]
+		if ch == `/` || ch == `\\` {
+			if after_separator {
+				continue
+			}
+			sb[write] = sep
+			after_separator = true
+		} else {
+			if after_separator && ch == `.` && read + 1 < sb.len && sb[read + 1] in [
+				`/`,
+				`\\`,
+			] {
+				continue
+			}
+			sb[write] = ch
+			after_separator = false
 		}
+		write++
 	}
-	for idx < sb.len {
-		if idx + 2 < sb.len && sb[idx] == rs && sb[idx + 1] == `.` && sb[idx + 2] == rs {
-			unsafe {
-				// let `/foo/./bar.txt` become `/foo/bar.txt` in place
-				for j := idx + 1; j < sb.len - 2; j++ {
-					sb[j] = sb[j + 2]
-				}
-				sb.len -= 2
-			}
-			continue
+	sb.go_back_to(write)
+}
+
+// All draw bounds in the two path generators are below 16.
+const path_draw_masks = []u32{len: 16, init: (u32(1) << (bits.len_32(u32(index)) + 1)) - 1}
+
+struct PathGenerator {
+mut:
+	rng wyrand.WyRandRNG
+}
+
+// Keep rand.u32n's mask and rejection order for these small positive bounds
+// so the local generator reproduces the same seeded path pairs.
+@[inline]
+fn (mut gen PathGenerator) draw(bound int) int {
+	mask := path_draw_masks[bound]
+	for {
+		value := int(gen.rng.u32() & mask)
+		if value < bound {
+			return value
 		}
-		if idx + 1 < sb.len && sb[idx] == rs && sb[idx + 1] == rs {
-			unsafe {
-				// let `/foo//bar.txt` become `/foo/bar.txt` in place
-				for j := idx + 1; j < sb.len - 1; j++ {
-					sb[j] = sb[j + 1]
-				}
-				sb.len -= 1
-			}
-			continue
-		}
-		idx++
 	}
 }
 
 // path_of_special_bytes is a text of up to `max` of the bytes that
 // os.join_path_single treats in a way of their own, and of two letters.
-fn path_of_special_bytes(max int) string {
+@[direct_array_access]
+fn (mut gen PathGenerator) path_of_special_bytes(mut sb strings.Builder, max int) {
 	alphabet := 'ab../\\:'
-	mut bytes := []u8{}
-	for _ in 0 .. rand.intn(max + 1) or { 0 } {
-		bytes << alphabet[rand.intn(alphabet.len) or { 0 }]
+	sb.clear()
+	length := gen.draw(max + 1)
+	// Reserve once and initialize every byte before the builder is read.
+	unsafe { sb.grow_len(length) }
+	for i in 0 .. length {
+		sb[i] = alphabet[gen.draw(alphabet.len)]
 	}
-	return bytes.bytestr()
 }
+
+const path_names = ['usr', 'include', 'x86_64-linux-gnu', 'v', 'thirdparty', 'mbedtls', 'ssl.h',
+	'.', '..', '.git', 'a b', 'C:', '']
+
+const path_separators = ['/', '/', '/', '/', '/', '/', '\\', '//', '/./', '\\\\']
 
 // path_of_names is a path as programs write them: names with a separator
 // between them, and now and then a part or a separator of another kind.
-fn path_of_names(max_names int) string {
-	names := ['usr', 'include', 'x86_64-linux-gnu', 'v', 'thirdparty', 'mbedtls', 'ssl.h', '.',
-		'..', '.git', 'a b', 'C:', '']
-	separators := ['/', '/', '/', '/', '/', '/', '\\', '//', '/./', '\\\\']
-	mut sb := strings.new_builder(80)
-	if rand.intn(3) or { 0 } == 0 {
-		sb.write_string(separators[rand.intn(separators.len) or { 0 }])
+fn (mut gen PathGenerator) path_of_names(mut sb strings.Builder, max_names int) {
+	sb.clear()
+	if gen.draw(3) == 0 {
+		sb.write_string(path_separators[gen.draw(path_separators.len)])
 	}
-	for i in 0 .. rand.intn(max_names + 1) or { 0 } {
+	for i in 0 .. gen.draw(max_names + 1) {
 		if i > 0 {
-			sb.write_string(separators[rand.intn(separators.len) or { 0 }])
+			sb.write_string(path_separators[gen.draw(path_separators.len)])
 		}
-		sb.write_string(names[rand.intn(names.len) or { 0 }])
+		sb.write_string(path_names[gen.draw(path_names.len)])
 	}
-	if rand.intn(4) or { 0 } == 0 {
-		sb.write_string(separators[rand.intn(separators.len) or { 0 }])
+	if gen.draw(4) == 0 {
+		sb.write_string(path_separators[gen.draw(path_separators.len)])
 	}
-	return sb.str()
+}
+
+// The caller consumes the view before the next pair reuses the builder.
+fn path_view(mut sb strings.Builder) string {
+	sb.write_u8(0)
+	return unsafe { tos(sb.data, sb.len - 1) }
 }
 
 const reference_seed = [u32(26), 3]
@@ -150,20 +171,28 @@ const pairs_of_special_bytes = 60_000
 const pairs_of_names = 40_000
 
 fn test_join_path_single_returns_what_it_returned_for_generated_pairs() {
-	rand.seed(reference_seed)
+	mut gen := PathGenerator{}
+	gen.rng.seed(reference_seed)
 	mut joined_unchanged := 0
 	mut changed := 0
+	mut base_buf := strings.new_builder(160)
+	mut elem_buf := strings.new_builder(80)
+	mut reference := strings.new_builder(240)
 	for i in 0 .. pairs_of_special_bytes + pairs_of_names {
-		base, elem := if i < pairs_of_special_bytes {
-			path_of_special_bytes(8), path_of_special_bytes(8)
+		if i < pairs_of_special_bytes {
+			gen.path_of_special_bytes(mut base_buf, 8)
+			gen.path_of_special_bytes(mut elem_buf, 8)
 		} else {
-			path_of_names(8), path_of_names(4)
+			gen.path_of_names(mut base_buf, 8)
+			gen.path_of_names(mut elem_buf, 4)
 		}
-		expected := reference_join_path_single(base, elem)
+		base := path_view(mut base_buf)
+		elem := path_view(mut elem_buf)
+		expected, unchanged := reference_join_path_single(mut reference, base, elem)
 		assert os.join_path_single(base, elem) == expected, 'pair ${i}, base: `${base}`, elem: `${elem}`'
 		// Both kinds of results have to be among the generated ones: the two parts
 		// with one separator between them, and anything else.
-		if expected == base.trim_right('\\/') + os.path_separator + elem.trim_left('\\/') {
+		if unchanged {
 			joined_unchanged++
 		} else {
 			changed++
@@ -178,9 +207,11 @@ fn test_join_path_single_returns_what_it_returned_for_chosen_pairs() {
 		'\\a', 'a/.', './a', 'a/./b', 'a//b', 'a\\b', 'a/b', '/a/b/', 'C:', 'C:\\', 'C:/', 'C:a',
 		'\\\\server\\share', '//server/share', '\\\\.\\C:', '\\\\?\\C:\\', 'a.', '.a', 'a/..',
 		'../a', 'a/.b', 'a./b', '/.a', 'a./', ' ', 'a b/c d']
+	mut reference := strings.new_builder(64)
 	for base in parts {
 		for elem in parts {
-			assert os.join_path_single(base, elem) == reference_join_path_single(base, elem), 'base: `${base}`, elem: `${elem}`'
+			expected, _ := reference_join_path_single(mut reference, base, elem)
+			assert os.join_path_single(base, elem) == expected, 'base: `${base}`, elem: `${elem}`'
 		}
 	}
 }

@@ -7,6 +7,29 @@ The verifier is experimental and partial by design. It lists unsupported
 functions with a source location and a reason, keeps checking the supported
 ones, and never turns a skipped function into a proof.
 
+## Integer range subtypes
+
+Use `v verify .` to check a module including declarations in sibling files.
+Use qualified public ranges such as `u.Percent(n)` with imported functions.
+For dynamic arrays of range aliases, such as `xs []Slot`, the verifier uses
+element bounds on in-bounds reads at entry. It checks direct arguments,
+including mutable ones, and returns for every index. It also checks
+reassignment and appends to modeled range arrays. Look for the failing
+element index in a counterexample. Avoid relying on indirect calls,
+writes through references or arbitrary aggregate storage.
+The compiler checks direct indexed writes such as `slots[0] = n` for `mut slots := []Slot{}`
+with a range element type. Appending an array also checks its elements at runtime.
+Check the verifier report separately for proof coverage.
+
+Use inclusive literal patterns such as `0 ... 49` and `50 ... 100` in a
+`match` on a `Percent` parameter. Without `else`, look for a proof that the
+patterns cover every reachable value.
+
+For `type Percent = int in 0..100`, the verifier assumes both inclusive bounds
+on a `Percent` parameter at function entry. It checks that arguments and conversions
+such as `Percent(n)` satisfy those bounds. For an unrestricted `int` input, guard
+the conversion or add `requires n >= 0 && n <= 100` to the converting function.
+
 ## Examples of supported features
 
 | Area | Supported |
@@ -33,7 +56,8 @@ the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
 
 String slices check that their bounds are in order and within the string, and
-read the same bytes. Array slices share their buffer and are skipped.
+read the same bytes. Array slices share their buffer: the length is known, the
+elements are not.
 
 ```v shared
 module properties
@@ -71,16 +95,64 @@ pub fn check_loops(values [2]int, n int) {
 }
 ```
 
+When only the first bound of a range is a literal, the loop variable has the
+type of the last bound: `i` is a `u32` below, so `i < n` needs no cast. Loops
+over other ranges, unmodeled arrays and maps, `for mut` loops and endless loops
+are checked for one arbitrary iteration, without a termination claim.
+
+```v shared
+module properties
+
+struct Item {
+mut:
+	n int
+}
+
+pub fn check_typed_range(n u32, mut items []Item) {
+	for i in 0 .. n {
+		assert i < n
+	}
+	for mut item in items {
+		item.n = 0
+	}
+}
+```
+
+`break` and `continue` can end a branch that gives a value, and `match true`
+checks its conditions in order:
+
+```v shared
+module properties
+
+pub fn check_branches(limit int) {
+	mut last := 0
+	for i in 0 .. 4 {
+		value := if i != 1 { i } else { continue }
+		last = value
+		assert i != 1
+	}
+	assert last == 3
+	kind := match true {
+		limit < 0 { -1 }
+		limit == 0 { 0 }
+		else { 1 }
+	}
+	assert kind != 1 || limit > 0
+}
+```
+
 ## Unmodeled values and `mut` parameters
 
 A parameter, field, result or array element of a type outside the subset is
 opaque. The function is checked while it only stores, returns or forwards that
 value; arrays of opaque elements keep their length. The `.len` of an opaque
 array, map or string, a `nil` comparison, `key in m` and a scalar field of an
-opaque struct are fresh values, unrelated to other reads: `size` and `empty`
-below are checked. A `mut` struct or scalar
+opaque struct are fresh values; reads of one path agree until the next call or
+write. `size` and `empty` below are checked, and `top` proves its index is in
+bounds. `has` and `all` of `@[flag]` enums are exact. A `mut` struct or scalar
 array parameter is a mutable local of the function's own proof; a caller's
-variable gets a fresh value after the call. Rune literals compare and match as
+variable gets a fresh value by default. A write frame can preserve integer
+and Boolean fields outside the declared write set. Rune literals compare and match as
 character constants. Here all three functions are checked; `fill` proves its
 writes are in bounds because the loop cannot change `buf.len`.
 
@@ -107,6 +179,17 @@ fn size(s Stack[int]) int {
 
 fn empty(s Stack[int]) bool {
 	return s.count == 0
+}
+
+struct Bytes {
+	data []u8
+}
+
+fn top(b Bytes) u8 {
+	if b.data.len == 0 {
+		return 0
+	}
+	return b.data[b.data.len - 1]
 }
 
 fn fill(mut buf [8]u8, names []string) {
@@ -140,6 +223,31 @@ fn has_prefix(s string, limit int) bool {
 		return s.len <= limit
 	}
 	return false
+}
+```
+
+Named `@[params]` fields, omitted trailing arguments, variadic tails and
+explicit generic calls with a non-scalar type argument are matched to the
+declared signature, so the call to `strconv.atof64` below, which omits its
+options struct, is abstract too.
+
+```v
+import strconv
+
+fn positive(s string) bool {
+	x := strconv.atof64(s) or { return false }
+	return x > 0
+}
+```
+
+A generic result `T` takes the type of the first non-literal scalar argument
+declared as `T`, so `math.abs(x)` below is an `f64` of unknown value.
+
+```v
+import math
+
+fn small(x f64) bool {
+	return math.abs(x) < 1.0
 }
 ```
 
@@ -189,3 +297,22 @@ selected solver. The command trusts the solver's result; it does not
 independently check a proof certificate.
 
 Check the number of obligations and skipped functions before reporting coverage.
+
+## Required module coverage
+
+With `@[verify: 'silver']` before the module declaration, a skipped function still gives
+exit 3 under `v verify --allow-skips`. Run verification on the whole module for CI.
+
+Under `--allow-skips`, Stone permits skipping a public function with a checked peer.
+Bronze requires public coverage. Gold requires postconditions on public functions returning
+values and Platinum also requires them on private functions returning values. For example,
+a function returning its integer parameter can specify `ensures result == n`.
+
+## Struct predicates
+
+For a scalar struct with `} invariant lo <= hi`, `} static_predicate lo <= hi`
+or `} dynamic_predicate lo <= hi`, the verifier assumes the
+ordering on record parameters and checks it when constructing or returning a record.
+After a verified direct call, use the ordering on the returned record and on updated
+mutable record arguments. Check coverage
+and look for a counterexample when the field values come from unrestricted inputs.

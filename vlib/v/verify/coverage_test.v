@@ -33,7 +33,7 @@ fn g(x int) { assert x == x }
 	assert skip_reason(forced, 'f') != ''
 	conditional := generate_partial('conditional_attribute.v', '@[if trace ?]\nfn f() { assert true }',
 		64)!
-	assert skip_reason(conditional, 'f').contains('attribute')
+	assert conditional.functions == 1, conditional.skipped.str()
 }
 
 fn test_rune_literals_compare_and_match_as_character_constants() ! {
@@ -65,7 +65,8 @@ fn rebuilds(x i32) i32 { return scale(map[string]int{}, x) }
 	assert skip_reason(program, 'forward') == ''
 	// The length of an unmodeled map is a fresh nonnegative int.
 	assert skip_reason(program, 'reads') == ''
-	assert skip_reason(program, 'rebuilds').contains('unmodeled parameter')
+	// A map literal cannot become an unmodeled value.
+	assert skip_reason(program, 'rebuilds').contains('map')
 }
 
 fn test_struct_fields_of_unmodeled_types_are_opaque() ! {
@@ -79,10 +80,11 @@ fn make(n int) Item { return Item{ count: n } }
 fn name(item Item) bool { return item.name.len > 0 }
 fn named() Item { return Item{ name: ['x'] } }
 ", 64)!
-	assert program.functions == 3, program.skipped.str()
-	// Reads of `len` are fresh values; the field's elements stay unmodeled.
+	assert program.functions == 4, program.skipped.str()
+	// Reads of `len` are fresh values; the field's elements stay unmodeled,
+	// and a literal `['x']` stored in it is checked and forgotten.
 	assert skip_reason(program, 'name') == ''
-	assert skip_reason(program, 'named').contains('scalar elements')
+	assert skip_reason(program, 'named') == ''
 }
 
 fn test_mut_parameters_are_mutable_locals_of_the_callee() ! {
@@ -108,14 +110,18 @@ fn swap(mut a int, mut b int) { a, b = b, a }
 fn same(mut a []u8, b []u8) { a[0] = 1 }
 fn caller() { mut c := Counter{}; c.bump() }
 ', 64)!
-	assert program.functions == 4, program.skipped.str()
+	assert program.functions == 7, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'Counter.bump'
 		&& it.description.contains('c.n++'))
 	assert program.obligations.any(it.function_name == 'inc')
 	assert program.obligations.any(it.function_name == 'clear')
-	assert skip_reason(program, 'grow').contains('range bounds')
-	assert skip_reason(program, 'swap').contains('alias')
-	assert skip_reason(program, 'same').contains('alias')
+	// V reads `buf.len` again on every iteration, so `grow` never stops: the
+	// expansion goal is generated and cannot hold.
+	assert program.obligations.any(it.function_name == 'grow'
+		&& it.description.starts_with('symbolic loop expansion is sufficient'))
+	// Both parameters can name the same memory, see `unknown_code_test.v`.
+	assert skip_reason(program, 'swap') == ''
+	assert skip_reason(program, 'same') == ''
 	// The caller's `c` gets a fresh value after the call.
 	assert skip_reason(program, 'caller') == ''
 }

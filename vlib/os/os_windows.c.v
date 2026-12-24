@@ -351,14 +351,13 @@ fn win32_path_normalization_changes_target(path string) bool {
 	return false
 }
 
-// windows_extended_path returns `path` with the Win32 extended-length prefix
-// (`\\?\` for drive paths, `\\?\UNC\` for UNC paths), which bypasses the
-// MAX_PATH limit even when long paths are disabled in the OS. Forward slashes
-// are spelled as backslashes, which the prefixed form requires. Already
-// extended (`\\?\`, `\\.\`) paths, paths the prefix cannot spell
-// (relative, drive-relative, rooted without a drive), and paths whose meaning
-// would change without Win32 normalization, are returned unchanged.
-fn windows_extended_path(path string) string {
+// windows_extended_path returns `path` in the Win32 extended-length (`\\?\`) form, which
+// is not held to MAX_PATH. Through it the items below are reached whose names end in a
+// dot or a space and, on a local drive, those with the name of a device, such as `NUL`;
+// a share may refuse these. Not every path is given that form, and one that is not comes
+// back as it was, so check for the prefix before relying on it. It is only available on
+// Windows.
+pub fn windows_extended_path(path string) string {
 	if win32_path_normalization_changes_target(path) {
 		return path
 	}
@@ -1318,24 +1317,33 @@ pub fn get_file_handle(path string) HANDLE {
 // Ref - https://docs.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulefilenamea
 // get_module_filename retrieves the fully qualified path for the file that contains the specified module.
 // The module must have been loaded by the current process.
+// `handle` is a module handle (HMODULE), not a file handle; for a file handle,
+// GetFinalPathNameByHandleW is the right API.
 pub fn get_module_filename(handle HANDLE) !string {
-	unsafe {
-		mut sz := 4096 // Optimized length
-		mut buf := &u16(malloc_noscan(4096))
-		for {
-			status := int(C.GetModuleFileNameW(handle, voidptr(&buf), sz))
-			match status {
-				success {
-					return string_from_wide2(buf, sz)
-				}
-				else {
-					// Must handled with GetLastError and converted by FormatMessageW
-					return error('Cannot get file name from handle')
-				}
-			}
-		}
+	mut sz := 4096 // UTF-16 code units; enough for every usual module path
+	mut buf := unsafe { &u16(malloc_noscan(sz * int(sizeof(u16)))) }
+	defer {
+		// buf may have been replaced below, so this frees its final value.
+		unsafe { free(buf) }
 	}
-	panic('this should be unreachable') // TODO: remove unreachable after loop
+	for {
+		// Unlike most Win32 calls, GetModuleFileNameW returns the number of
+		// UTF-16 code units copied, and 0 only on failure. A result equal to sz
+		// means the name did not fit: it was truncated to the buffer size.
+		status := int(C.GetModuleFileNameW(handle, voidptr(buf), u32(sz)))
+		if status == 0 {
+			code := int(C.GetLastError())
+			return error_win32(code: code)
+		}
+		if status < sz {
+			return unsafe { string_from_wide2(buf, status) }
+		}
+		new_sz := sz * 2
+		buf = unsafe {
+			&u16(realloc_data(&u8(buf), sz * int(sizeof(u16)), new_sz * int(sizeof(u16))))
+		}
+		sz = new_sz
+	}
 }
 
 // Ref - https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-FormatMessageWa#parameters
@@ -1644,6 +1652,89 @@ pub fn link(origin string, target string) ! {
 	}
 }
 
+// The CRT declares the handle as intptr_t; V `int` has the pointer width.
+fn C._open_osfhandle(osfhandle int, flags int) int
+
+// windows_errno_eloop is ELOOP as the MSVC and MinGW CRTs define it. TinyCC's
+// errno.h has no ELOOP, so it cannot be read from C.
+const windows_errno_eloop = 114
+
+fn C.SetEndOfFile(handle voidptr) int
+
+// windows_open_no_follow opens `path` with `flags`, an _wopen style flag set,
+// without following a reparse point as the final component, and returns the CRT
+// descriptor of the opened file. Components before the last one still resolve.
+fn windows_open_no_follow(path string, flags int) !int {
+	w_path := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_path) } }
+	mut access := u32(C.GENERIC_READ)
+	if flags & o_rdwr != 0 {
+		access = u32(C.GENERIC_READ | C.GENERIC_WRITE)
+	} else if flags & o_wronly != 0 {
+		access = u32(C.GENERIC_WRITE)
+	}
+	share_mode := u32(C.FILE_SHARE_READ | C.FILE_SHARE_WRITE | C.FILE_SHARE_DELETE)
+	// FILE_FLAG_OPEN_REPARSE_POINT opens a link itself instead of its target, so the
+	// final component is never followed. FILE_FLAG_BACKUP_SEMANTICS is what opens a
+	// directory, and a junction is one. Nothing is created or truncated yet: a link
+	// has to be rejected first.
+	mut handle := C.CreateFileW(w_path, access, share_mode, unsafe { nil }, u32(C.OPEN_EXISTING),
+		u32(C.FILE_ATTRIBUTE_NORMAL) | u32(C.FILE_FLAG_OPEN_REPARSE_POINT) | u32(C.FILE_FLAG_BACKUP_SEMANTICS),
+		unsafe { nil })
+	if handle == invalid_handle_value {
+		open_error := int(C.GetLastError())
+		if open_error != int(C.ERROR_FILE_NOT_FOUND) && open_error != int(C.ERROR_PATH_NOT_FOUND) {
+			return error_win32(code: open_error)
+		}
+		if flags & o_create == 0 {
+			return error_win32(code: open_error)
+		}
+		// Nothing was at the path. CREATE_NEW is atomic, and with OPEN_REPARSE_POINT it
+		// fails instead of following a link that appeared in the meantime.
+		handle = C.CreateFileW(w_path, access, share_mode, unsafe { nil }, u32(C.CREATE_NEW),
+			u32(C.FILE_ATTRIBUTE_NORMAL) | u32(C.FILE_FLAG_OPEN_REPARSE_POINT), unsafe { nil })
+		if handle == invalid_handle_value {
+			return error_win32(code: int(C.GetLastError()))
+		}
+	} else {
+		if flags & o_excl != 0 {
+			C.CloseHandle(handle)
+			C.errno = int(C.EEXIST)
+			return error_posix()
+		}
+		mut information := WindowsFileInformation{}
+		// When the information cannot be read, the handle is kept, as with _wopen.
+		has_information := C.GetFileInformationByHandle(handle, voidptr(&information)) != 0
+		if has_information && information.file_attributes & windows_file_attribute_reparse_point != 0 {
+			C.CloseHandle(handle)
+			return error_with_code('os.open_file_opts: "${path}" is a symbolic link',
+				windows_errno_eloop)
+		}
+		// FILE_FLAG_BACKUP_SEMANTICS also opens a plain directory, which _wopen
+		// refuses with EACCES. Refuse it the same way, so no_follow does not change
+		// what can be opened.
+		if has_information && information.file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+			C.CloseHandle(handle)
+			C.errno = int(C.EACCES)
+			return error_posix()
+		}
+		if flags & o_trunc != 0 {
+			if C.SetEndOfFile(handle) == 0 {
+				code := int(C.GetLastError())
+				C.CloseHandle(handle)
+				return error_win32(code: code)
+			}
+		}
+	}
+	fd := C._open_osfhandle(int(handle), flags & (o_append | o_binary | o_wronly | o_rdwr))
+	if fd == -1 {
+		C.CloseHandle(handle)
+		return error('Failed to open or create file "${path}"')
+	}
+	return fd
+}
+
 pub fn (mut f File) close() {
 	if !f.is_opened {
 		return
@@ -1794,8 +1885,9 @@ pub fn posix_set_permission_bit(path_s string, mode u32, enable bool) {
 
 fn C.GetLongPathName(short_path &u16, long_path &u16, long_path_bufsize u32) u32
 
-// get_long_path has no meaning for *nix, but has for windows, where `c:\folder\some~1` for example
-// can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
+// get_long_path expands the 8.3 short form of a path into its long form, so that
+// `c:\folder\some~1` becomes e.g. `c:\folder\some spa ces`. A path without `~` is
+// returned as a copy of the input.
 fn get_long_path(path string) !string {
 	if !path.contains('~') {
 		return path.clone()

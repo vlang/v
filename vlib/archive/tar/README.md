@@ -35,13 +35,41 @@ fn main() {
 	tar.read_tar_gz_file(path, reader)!
 }
 ```
-For plain archives, use `tar.read_tar_file(path, reader)!`.
+For plain archives, use `tar.read_tar_file(path, reader)!`. An archive already held in memory
+is read the same way with `tar.read_tar_bytes(data, reader)!` or
+`tar.read_tar_gz_bytes(data, reader)!`, without reading a file first.
 
 Look also in `examples` folder the `tar_gz_reader.v` program.
 
+### Write Example
+
+`tar.Writer` writes ustar archives holding whole regular-file and directory entries to any
+`io.Writer`. Names longer than the 100-byte name field are split across the ustar prefix
+(at most 131 bytes, as this module's reader accepts) and name fields, or rejected when no
+such split exists. Empty names and file names ending in `/` are rejected too. `close()` writes
+the terminating blank blocks and does not close the underlying writer.
+
+```v
+import archive.tar
+import bytes
+import os
+
+fn main() {
+	mut buf := bytes.new_buffer()
+	mut w := tar.new_writer(&buf, tar.WriterOptions{})
+	w.add_dir('pkg')!
+	w.add_file('pkg/hello.txt', 'hello'.bytes())!
+	w.close()!
+	os.write_file_array('archive.tar', buf.bytes())!
+}
+```
+
+For a `.tar.gz` archive, compress the finished bytes with `compress.gzip`.
+
 ### Safe Extraction
 
-`extract_tar_file` and `extract_tar_gz_file` write an archive below a destination directory
+`extract_tar_file`, `extract_tar_gz_file`, `extract_tar_bytes` and `extract_tar_gz_bytes` write
+an archive below a destination directory
 with tar-slip protections: absolute paths, `..` components, paths that go through an existing
 symbolic link, Windows reserved device names and alternate data streams are rejected, and
 links, devices and FIFOs are skipped. Extraction creates files exclusively using `file_mode`

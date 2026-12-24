@@ -82,7 +82,7 @@ fn test_record_facts_are_proved_and_refuted_by_the_solver() ! {
 	}
 }
 
-fn test_unmodeled_struct_shapes_stay_rejected() ! {
+fn test_fields_of_unmodeled_struct_shapes_are_unknown() ! {
 	program := generate_partial('shapes.v', 'union Bits {
 	i int
 	u u32
@@ -98,12 +98,29 @@ fn bits(b Bits) int { return b.i }
 fn embedded(e Embedding) int { return e.y }
 fn computed() int {
 	c := Computed{}
+	assert c.x == 0
 	return c.x
 }
 ', 64)!
 	// Reading a declared scalar field of an unmodeled struct gives a fresh
-	// value, but union fields, promoted fields and literals stay rejected.
-	for name in ['bits', 'embedded', 'computed'] {
-		assert program.skipped.any(it.function_name == name), name
+	// value, also a field promoted from an embedded struct or of a union.
+	assert program.skipped.all(it.function_name != 'bits')
+	assert program.skipped.all(it.function_name != 'embedded')
+	// A literal with a computed default runs it as unseen code; the field it
+	// computes is not assumed to keep its zero value.
+	assert program.skipped.all(it.function_name != 'computed'), program.skipped.str()
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+	for goal in program.obligations.filter(it.function_name == 'computed'
+		&& it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status != .proved
 	}
 }

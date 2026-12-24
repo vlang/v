@@ -11,9 +11,21 @@ fn project_test_directory() string {
 
 fn project_verify(args []string) os.Result {
 	compiler := os.getenv_opt('VEXE') or { @VEXE }
-	mut command := [compiler, 'verify']
+	mut command := [compiler, '-no-prod-options', 'verify']
 	command << args
 	return os.exec(command)
+}
+
+// Keep the two projects independent so both CLI runs can read their sources concurrently.
+fn project_verify_pair(path string, source string, changed string, args []string) !(os.Result, os.Result) {
+	other := project_test_directory()
+	defer { os.rmdir_all(other) or {} }
+	changed_path := os.join_path(other, os.file_name(path))
+	os.write_file(path, source)!
+	os.write_file(changed_path, changed)!
+	worker := spawn project_verify([...args, changed_path])
+	result := project_verify([...args, path])
+	return result, worker.wait()
 }
 
 fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
@@ -21,7 +33,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	directory := project_test_directory()
 	defer { os.rmdir_all(directory) or {} }
 	path := os.join_path(directory, 'mixed.v')
-	os.write_file(path, 'module mixed\nstruct Box { value f64 }\nfn safe(x int) { assert x == x }\nfn unsupported(x Box) f64 { return x.value }')!
+	os.write_file(path, 'module mixed\nfn safe(x int) { assert x == x }\nfn unsupported(x int) int {\nouter: for { break outer }\nreturn x\n}')!
 	result := project_verify(['--solver', solver, path])
 	assert result.exit_code == 3, result.output
 	assert result.output.contains('proved assertion'), result.output
@@ -29,7 +41,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	assert result.output.contains('1 functions checked; 1 skipped'), result.output
 	allowed := project_verify(['--allow-skips', '--solver', solver, path])
 	assert allowed.exit_code == 0, allowed.output
-	os.write_file(path, 'fn unsupported() { for {} }')!
+	os.write_file(path, 'fn unsupported() { outer: for { break outer } }')!
 	empty := project_verify(['--allow-skips', '--solver', 'missing-solver', path])
 	assert empty.exit_code == 3, empty.output
 	assert empty.output.contains('0 functions checked'), empty.output
@@ -37,7 +49,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	dependency := os.join_path(directory, 'helpers')
 	os.mkdir_all(dependency)!
 	os.write_file(os.join_path(dependency, 'helpers.v'), 'module helpers\npub fn ok() { assert true }')!
-	os.write_file(path, 'import helpers\nfn unsupported() { helpers.ok(); for {} }')!
+	os.write_file(path, 'import helpers\nfn unsupported() { helpers.ok(); outer: for { break outer } }')!
 	dependencies_only := project_verify(['--allow-skips', '--solver', 'missing-solver', path])
 	assert dependencies_only.exit_code == 3, dependencies_only.output
 	assert dependencies_only.output.contains('0 functions checked from the selection'), dependencies_only.output
@@ -53,7 +65,7 @@ fn test_project_cli_follows_public_contracts_across_files_and_modules() {
 	os.write_file(os.join_path(directory, 'client.v'), 'module client\nimport limits as lim\npub fn use_limit(x u32) u32\nensures result == x\n{ return helper(lim.identity(x)) }')!
 	os.write_file(os.join_path(directory, 'helper.v'), 'module client\nfn helper(x u32) u32\nensures result == x\n{ return x }')!
 	callee := os.join_path(module_dir, 'limits.v')
-	os.write_file(callee, 'module limits\npub fn identity(x u32) u32\nensures result == x\n{ return x }\nfn unsupported() { for {} }')!
+	os.write_file(callee, 'module limits\npub fn identity(x u32) u32\nensures result == x\n{ return x }\nfn unsupported() { outer: for { break outer } }')!
 	proof := project_verify(['--solver', solver, directory])
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('3 functions checked; 0 skipped'), proof.output
@@ -124,13 +136,13 @@ fn test_project_cli_checks_struct_methods_and_loop_invariants() {
 		}
 		return counter.read()
 	}"
-	os.write_file(path, source)!
-	proof := project_verify(['--solver', solver, path])
+	proof, failure := project_verify_pair(path, source, source.replace('+= 1', '+= 2'), [
+		'--solver',
+		solver,
+	])!
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('proved loop invariant preservation'), proof.output
 	assert proof.output.contains('2 functions checked; 0 skipped'), proof.output
-	os.write_file(path, source.replace('+= 1', '+= 2'))!
-	failure := project_verify(['--solver', solver, path])
 	assert failure.exit_code == 1, failure.output
 	assert failure.output.contains('loop invariant preservation:'), failure.output
 	assert failure.output.contains('loop counter.value ='), failure.output
@@ -151,14 +163,14 @@ fn test_explicit_specializations_and_interface_method_dispatch() {
 			assert identity[f64](0.5) + 0.25 == 0.75
 		}'
 	path := os.join_path(directory, 'types.v')
-	os.write_file(path, source)!
-	valid := project_verify(['--solver', solver, path])
+	valid, failed := project_verify_pair(path, source, source.replace('return x', 'assert x == x; return x'), [
+		'--solver',
+		solver,
+	])!
 	assert valid.exit_code == 0, valid.output
 	assert valid.output.contains('3 functions checked; 0 skipped'), valid.output
 	// The int instance succeeds. The f64 instance fails on NaN, even though the
 	// only call here uses a finite input. The caller cannot rely on the body.
-	os.write_file(path, source.replace('return x', 'assert x == x; return x'))!
-	failed := project_verify(['--solver', solver, path])
 	assert failed.exit_code == 1, failed.output
 	assert failed.output.contains('can fail in `identity`'), failed.output
 	assert failed.output.contains('depends on unproved contracts in `identity`'), failed.output
@@ -183,13 +195,13 @@ fn test_recursive_descent_guards_sequence_caller() {
 		text += "!"
 		assert values[1] == text.len
 	}'
-	os.write_file(path, source)!
-	valid := project_verify(['--solver', solver, path])
+	valid, invalid := project_verify_pair(path, source, source.replace('count(n - 1) + 1', 'count(n)'), [
+		'--solver',
+		solver,
+	])!
 	assert valid.exit_code == 0, valid.output
 	assert valid.output.contains('proved recursive call decreases'), valid.output
 	assert valid.output.contains('2 functions checked; 0 skipped'), valid.output
-	os.write_file(path, source.replace('count(n - 1) + 1', 'count(n)'))!
-	invalid := project_verify(['--solver', solver, path])
 	assert invalid.exit_code == 1, invalid.output
 	assert invalid.output.contains('can fail in `count`'), invalid.output
 	assert invalid.output.contains('depends on unproved contracts in `count`'), invalid.output
@@ -202,7 +214,7 @@ fn test_project_cli_checks_scalar_sizes_c_abs_and_printed_backend_function() {
 	for kind in ['z3', 'cvc5'] {
 		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
 		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
-		args := ['--solver-kind', kind, '--solver', solver, path]
+		args := ['--solver-kind', kind, '--solver', solver]
 		source := 'module main
 		fn C.abs(x i32) i32
 		fn magnitude(x i32) {
@@ -211,24 +223,21 @@ fn test_project_cli_checks_scalar_sizes_c_abs_and_printed_backend_function() {
 			y := C.abs(x)
 			assert y >= 0
 		}'
-		os.write_file(path, source)!
-		proof := project_verify(args)
+		proof, failure := project_verify_pair(path, source, source.replace('if x == min_i32 { return }', ''), args)!
 		assert proof.exit_code == 0, proof.output
 		assert proof.output.contains('proved C.abs argument is not INT_MIN'), proof.output
 		assert proof.output.contains('3 proved, 0 disproved, 0 unknown; 1 functions checked; 0 skipped'), proof.output
-		os.write_file(path, source.replace('if x == min_i32 { return }', ''))!
-		failure := project_verify(args)
 		assert failure.exit_code == 1, failure.output
 		assert failure.output.contains('x = -2147483648'), failure.output
 		query := os.join_path(directory, '${kind}.smt2')
 		os.write_file(path, 'module main\nfn mix(x u32, y u32, z u32) u32 { return (x ^ y) & ~z }')!
-		backend := project_verify(['--check-c-backend', '--emit-smt', query, ...args])
+		backend := project_verify(['--check-c-backend', '--emit-smt', query, ...args, path])
 		assert backend.exit_code == 0, backend.output
 		assert backend.output.contains('proved C backend bitwise equivalence in `mix`'), backend.output
 		smt := os.read_file(query)!
 		assert smt.contains('bvxor') && smt.contains('bvand') && smt.contains('bvnot'), smt
 		os.write_file(path, 'fn inc(x u32) u32 { return x + 1 }')!
-		unsupported := project_verify(['--check-c-backend', ...args])
+		unsupported := project_verify(['--check-c-backend', ...args, path])
 		assert unsupported.exit_code == 2, unsupported.output
 		assert unsupported.output.contains('only bitwise expressions'), unsupported.output
 	}
@@ -257,15 +266,12 @@ fn test_project_cli_checks_heap_aliases_channel_capacity_and_wait() {
 	for kind in ['z3', 'cvc5'] {
 		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
 		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
-		args := ['--solver-kind', kind, '--solver', solver, path]
-		os.write_file(path, source)!
-		proof := project_verify(args)
+		args := ['--solver-kind', kind, '--solver', solver]
+		proof, failure := project_verify_pair(path, source, source.replace('c <- alias.value', 'c <- alias.value\n c <- n'), args)!
 		assert proof.exit_code == 0, proof.output
 		assert proof.output.contains('2 functions checked; 0 skipped'), proof.output
 		assert proof.output.contains('proved channel receive has data'), proof.output
 		assert proof.output.contains('proved thread has not been joined'), proof.output
-		os.write_file(path, source.replace('c <- alias.value', 'c <- alias.value\n c <- n'))!
-		failure := project_verify(args)
 		assert failure.exit_code == 1, failure.output
 		assert failure.output.contains('channel send has space'), failure.output
 		assert failure.output.contains('can fail in `check`'), failure.output
@@ -296,13 +302,10 @@ fn test_project_cli_checks_reference_snapshots_with_value_methods() {
 	for kind in ['z3', 'cvc5'] {
 		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
 		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
-		args := ['--solver-kind', kind, '--solver', solver, path]
-		os.write_file(path, source)!
-		proof := project_verify(args)
+		args := ['--solver-kind', kind, '--solver', solver]
+		proof, failure := project_verify_pair(path, source, source.replace('assert snapshot.get() == n', 'assert snapshot.get() == 9'), args)!
 		assert proof.exit_code == 0, proof.output
 		assert proof.output.contains('3 functions checked; 0 skipped'), proof.output
-		os.write_file(path, source.replace('assert snapshot.get() == n', 'assert snapshot.get() == 9'))!
-		failure := project_verify(args)
 		assert failure.exit_code == 1, failure.output
 		assert failure.output.contains('can fail in `check`'), failure.output
 	}
@@ -398,4 +401,34 @@ fn test_project_checker_does_not_accept_live_repairs_to_a_bad_snapshot() ! {
 		return
 	}
 	assert false, 'type checking used the repaired live file instead of the discovered snapshot'
+}
+
+fn test_builtin_and_modules_that_use_yaml_pass_the_type_check() ! {
+	vlib := vlib_directory()
+	project := load_verification_project([os.join_path(vlib, 'builtin')])!
+	// V accepts more in `builtin` than in a program; a function with a real type
+	// error keeps it, so that the verifier skips the function.
+	errors := project.sources.map(it.type_errors.len).filter(it > 0)
+	assert errors.len > 0
+	for source in project.sources {
+		for problem in source.type_errors {
+			assert problem.line > 0
+			assert !is_builtin_privilege(problem.message), problem.message
+		}
+	}
+	check_project_sources(project)!
+	check_project_sources(load_verification_project([os.join_path(vlib, 'yaml')])!)!
+}
+
+fn test_builtin_privileges_do_not_hide_type_errors() {
+	for message in ['struct name `array` must begin with capital letter',
+		'pointer indexing is only allowed in `unsafe` blocks',
+		'cannot use `u64` as `int` in argument 1 to `vcalloc`'] {
+		assert is_builtin_privilege(message), message
+	}
+	for message in ['mismatched types `string` and `int`',
+		'cannot use `string` as type `int` in return argument',
+		'cannot use `string` as `int` in argument 1 to `f`', 'undefined ident: `x`'] {
+		assert !is_builtin_privilege(message), message
+	}
 }

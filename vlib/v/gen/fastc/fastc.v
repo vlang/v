@@ -1044,7 +1044,7 @@ fn fastc_bool_types_equal(left []bool, right []bool) bool {
 }
 
 struct FastcLocal {
-	packed_elem u32
+	packed_elem  u32
 	is_mut       bool
 	is_reference bool
 	// A value local of an `@[heap]` struct uses pointer storage, but expressions
@@ -1105,21 +1105,24 @@ struct FastcOptionOrigin {
 
 struct FastcLocalScopeChange {
 	name         string
+	depth        int
 	previous     FastcLocal
 	had_previous bool
 	// A member narrowing (`x.f`) scoped to the block, restored like a local.
 	is_member       bool
 	member_previous FastcMemberSmartcast
+mut:
+	defer_capture string
 }
 
 struct FastcFunctionDeferBlock {
-	flag  string
+	count string
 	lines []string
 }
 
 struct FastcExpressionToken {
 	source               &FastcTokenSource = unsafe { nil }
-	unsafe_depth         int
+	unsafe_depth         i32
 	tok                  token.Token
 	chan_element_type    u32
 	option_value_type    u32
@@ -1717,7 +1720,7 @@ mut:
 	indent               int
 	in_main              bool
 	has_main             bool
-	unsafe_depth         int
+	unsafe_depth         i32
 	// Set while generating a `@[direct_array_access]` function body, so string
 	// and array indexing skip the bounds-checked runtime accessors.
 	direct_array_access         bool
@@ -1866,6 +1869,9 @@ mut:
 	generated_mono   map[string]bool
 	mono_functions   map[string]FastcFunctionSignature
 	mono_definitions map[string]string
+	// used_generic_sources lists the generics whose source this file read, for the
+	// file output cache.
+	used_generic_sources []string
 	// fixed_array_alias_state caches whether any alias names a fixed array: 0 unknown, 1 no,
 	// 2 yes (see has_fixed_array_alias).
 	fixed_array_alias_state u8
@@ -2139,6 +2145,9 @@ struct FastcFileGenContext {
 	// The generic instances that runtime constant initializers call, by the path of the
 	// file declaring the generic: that file's parser generates them.
 	constant_mono_requests map[string][]FastcMonoRequest
+mut:
+	// file_cache keeps file outputs between builds; it is not read by generation.
+	file_cache &FastcFileCache = unsafe { nil }
 }
 
 // FastcFileGenOutput is one source file's generation result. The sequential
@@ -2197,8 +2206,11 @@ mut:
 	mono_definitions  map[string]string
 	c_flags           []string
 	preinclude_lines  []string
-	failed            bool
-	error_message     string
+	// generic_sources are the generics whose source text and offsets the output
+	// depends on; the file output cache checks them.
+	generic_sources []string
+	failed          bool
+	error_message   string
 }
 
 // fastc_constant_mono_requests_by_path groups the generic instances that constant
@@ -2377,7 +2389,21 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		mono_definitions:  gen.mono_definitions
 		c_flags:           gen.c_flags
 		preinclude_lines:  gen.preinclude_lines
+		generic_sources:   fastc_unique_strings(gen.used_generic_sources)
 	}
+}
+
+// fastc_unique_strings returns values without repetitions, in first-seen order.
+fn fastc_unique_strings(values []string) []string {
+	mut seen := map[string]bool{}
+	mut unique := []string{cap: values.len}
+	for value in values {
+		if value !in seen {
+			seen[value] = true
+			unique << value
+		}
+	}
+	return unique
 }
 
 // generate_source_files emits the program as one C string; tests and the
@@ -2752,7 +2778,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	} else {
 		map[string]int{}
 	}
-	ctx := FastcFileGenContext{
+	mut ctx := FastcFileGenContext{
 		prefs:                     unsafe { prefs }
 		function_ids:              function_ids
 		prune_unreachable:         prune_unreachable
@@ -2813,6 +2839,10 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	// assembling the head, retaining the same deterministic definition order.
 	mut pending_payloads := fastc_start_embedded_payloads(sources, prefs)
 	defer { fastc_wait_embedded_payloads(mut pending_payloads) or {} }
+	if cache := fastc_open_file_cache(prefs, &ctx) {
+		ctx.file_cache = cache
+	}
+	timer.mark('file_cache')
 	generation := fastc_generate_file_outputs(&ctx, generation_sources)
 	mut outputs := generation.outputs.clone()
 	fastc_deduplicate_fragment_prototypes(mut outputs, generation_sources)
@@ -5917,4 +5947,184 @@ fn fastc_split_aggregate_fixed_array_aliases(head string, fixed_array_declaratio
 		kept.writeln(line)
 	}
 	return kept.str(), moved.str()
+}
+
+// FastcUnitObjectCache keeps the TinyCC object of each translation unit of one output
+// between builds, one per unit slot. A unit whose text is unchanged compiles to the same
+// object: `key` covers TinyCC, its arguments and every header the units can include.
+pub struct FastcUnitObjectCache {
+pub:
+	dir    string
+	prefix string
+	key    u64
+	// tracks_headers keeps, with each object, the headers that TinyCC reported opening
+	// for it (-MD) by content, and reuses the object only while they are unchanged. It
+	// serves programs whose headers are not known before their units compile.
+	tracks_headers bool
+	signatures     &FastcHeaderSignatures = unsafe { nil }
+}
+
+// FastcHeaderSignatures holds the content signature of each header read by one build.
+@[heap]
+struct FastcHeaderSignatures {
+mut:
+	by_path map[string]string
+}
+
+// fastc_new_tracked_unit_object_cache returns the unit cache of `output` for a program
+// whose included headers are recorded per unit.
+pub fn fastc_new_tracked_unit_object_cache(output string, tcc string, base_args []string) FastcUnitObjectCache {
+	if os.getenv('V3_FASTC_NO_FILE_CACHE') != '' {
+		return FastcUnitObjectCache{}
+	}
+	dir := os.join_path_single(os.vtmp_dir(), 'fastc_unit_objects')
+	os.mkdir_all(dir) or { return FastcUnitObjectCache{} }
+	fastc_evict_unit_objects(dir)
+	configuration := fastc_unit_cache_configuration(tcc, base_args)
+	return FastcUnitObjectCache{
+		dir:            dir
+		prefix:         fastc_unit_cache_hash(os.real_path(output), 0).hex()
+		key:            fastc_unit_cache_hash('tracked headers', fastc_unit_cache_hash(configuration, 1))
+		tracks_headers: true
+		signatures:     &FastcHeaderSignatures{}
+	}
+}
+
+// header_signature identifies the content of the file at path, or is empty when it
+// cannot be read.
+fn (cache FastcUnitObjectCache) header_signature(path string) string {
+	mut signatures := unsafe { cache.signatures }
+	if signature := signatures.by_path[path] {
+		return signature
+	}
+	content := os.read_file(path) or { return '' }
+	signature := '${content.len}:${fastc_unit_cache_hash(content, 2).hex()}'
+	signatures.by_path[path] = signature
+	return signature
+}
+
+// fastc_depfile_inputs lists the inputs of the Make rule that `tcc -MD` writes.
+fn fastc_depfile_inputs(text string) []string {
+	colon := text.index(': ') or { return [] }
+	body := text[colon + 2..].replace('\\\r\n', ' ').replace('\\\n', ' ').replace('\\ ', '\x01')
+	return body.fields().map(it.replace('\x01', ' '))
+}
+
+// fastc_new_unit_object_cache returns the unit cache of `output`. `headers` identifies
+// the content of every header the program's units can include; empty disables the cache.
+pub fn fastc_new_unit_object_cache(output string, tcc string, base_args []string, headers string) FastcUnitObjectCache {
+	if headers == '' || os.getenv('V3_FASTC_NO_FILE_CACHE') != '' {
+		return FastcUnitObjectCache{}
+	}
+	dir := os.join_path_single(os.vtmp_dir(), 'fastc_unit_objects')
+	os.mkdir_all(dir) or { return FastcUnitObjectCache{} }
+	fastc_evict_unit_objects(dir)
+	configuration := fastc_unit_cache_configuration(tcc, base_args)
+	return FastcUnitObjectCache{
+		dir:    dir
+		prefix: fastc_unit_cache_hash(os.real_path(output), 0).hex()
+		key:    fastc_unit_cache_hash(headers, fastc_unit_cache_hash(configuration, 1))
+	}
+}
+
+// fastc_unit_object_days is how long an object that no build restores is kept.
+const fastc_unit_object_days = 7
+
+// fastc_evict_unit_objects removes the objects that no build restored for a week, such
+// as those of outputs that no longer exist. It runs at most once a day.
+fn fastc_evict_unit_objects(dir string) {
+	marker := os.join_path_single(dir, 'evicted')
+	now := time.now().unix()
+	if os.exists(marker) && os.file_last_mod_unix(marker) > now - 24 * 3600 {
+		return
+	}
+	os.write_file(marker, '') or { return }
+	for name in os.ls(dir) or { return } {
+		path := os.join_path_single(dir, name)
+		if (name.ends_with('.o') || name.ends_with('.deps'))
+			&& os.file_last_mod_unix(path) < now - fastc_unit_object_days * 24 * 3600 {
+			os.rm(path) or {}
+		}
+	}
+}
+
+pub fn (cache FastcUnitObjectCache) enabled() bool {
+	return cache.dir != ''
+}
+
+fn (cache FastcUnitObjectCache) unit_key(source string) u64 {
+	return fastc_unit_cache_hash(source, cache.key)
+}
+
+// slot_path names the object of unit `index` compiled from the text with `key`.
+fn (cache FastcUnitObjectCache) slot_path(index int, key u64) string {
+	return os.join_path_single(cache.dir, '${cache.prefix}-${index}-${key.hex()}.o')
+}
+
+// restore places the kept object of unit `index` at `object` when it was compiled
+// from the same text.
+fn (cache FastcUnitObjectCache) restore(index int, key u64, object string) bool {
+	path := cache.slot_path(index, key)
+	if !os.is_file(path) || os.file_size(path) == 0 {
+		return false
+	}
+	if cache.tracks_headers {
+		headers := os.read_file(path + '.deps') or { return false }
+		for line in headers.split_into_lines() {
+			fields := line.split_nth('\t', 2)
+			if fields.len != 2 || cache.header_signature(fields[0]) != fields[1] {
+				return false
+			}
+		}
+	}
+	os.rm(object) or {}
+	fastc_copy_cached_link(path, object) or { return false }
+	// A restored object counts as used for eviction.
+	now := time.now().unix()
+	os.utime(path, now, now) or {}
+	if cache.tracks_headers {
+		os.utime(path + '.deps', now, now) or {}
+	}
+	return true
+}
+
+// publish keeps `object` as unit `index`, replacing the slot's previous object. A
+// cache that tracks headers keeps those that `depfile` names, other than `source`.
+fn (cache FastcUnitObjectCache) publish(index int, key u64, object string, depfile string, source string) {
+	path := cache.slot_path(index, key)
+	if os.is_file(path) && !cache.tracks_headers {
+		return
+	}
+	mut headers := []string{}
+	if cache.tracks_headers {
+		text := os.read_file(depfile) or { return }
+		for input in fastc_depfile_inputs(text) {
+			if input == source {
+				continue
+			}
+			signature := cache.header_signature(input)
+			if signature == '' {
+				return
+			}
+			headers << '${input}\t${signature}'
+		}
+	}
+	slot := '${cache.prefix}-${index}-'
+	for name in os.ls(cache.dir) or { []string{} } {
+		if name.starts_with(slot) && (name.ends_with('.o') || name.ends_with('.deps')) {
+			os.rm(os.join_path_single(cache.dir, name)) or {}
+		}
+	}
+	// The headers are in place before the object, which is what a restore looks for.
+	if cache.tracks_headers {
+		staged_headers := '${path}.deps.${os.getpid()}.tmp'
+		os.write_file(staged_headers, headers.join('\n')) or { return }
+		os.mv(staged_headers, path + '.deps') or {
+			os.rm(staged_headers) or {}
+			return
+		}
+	}
+	staged := '${path}.${os.getpid()}.tmp'
+	fastc_copy_cached_link(object, staged) or { return }
+	os.mv(staged, path) or { os.rm(staged) or {} }
 }

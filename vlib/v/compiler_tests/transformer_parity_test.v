@@ -326,7 +326,7 @@ fn main() {
 ')
 	rhs := decl_rhs(a, 'main', 'x')
 	assert rhs.kind == .ident
-	assert rhs.value.starts_with('__if_val_')
+	assert rhs.value.starts_with('__Iv_')
 	main_fn := find_fn(a, 'main')
 	mut if_count := 0
 	mut assign_count := 0
@@ -359,7 +359,7 @@ fn main() {
 	assert rhs.children_count == 2
 	arg := a.child_node(&rhs, 1)
 	assert arg.kind == .ident
-	assert arg.value.starts_with('__if_val_')
+	assert arg.value.starts_with('__Iv_')
 }
 
 // test_nested_if_expr_branch_lowers_to_outer_temp_assignment validates this v3 regression case.
@@ -383,7 +383,7 @@ fn main() {
 ')
 	rhs := decl_rhs(a, 'main', 'x')
 	assert rhs.kind == .ident
-	assert rhs.value.starts_with('__if_val_')
+	assert rhs.value.starts_with('__Iv_')
 	main_fn := find_fn(a, 'main')
 	mut if_count := 0
 	mut assign_count := 0
@@ -480,7 +480,7 @@ fn main() {
 ')
 	rhs := decl_rhs(a, 'main', 'x')
 	assert rhs.kind == .ident
-	assert rhs.value.starts_with('__if_val_')
+	assert rhs.value.starts_with('__Iv_')
 	main_fn := find_fn(a, 'main')
 	mut cast_count := 0
 	mut assign_count := 0
@@ -504,7 +504,7 @@ fn label(ok bool) string {
 ")
 	rhs := decl_rhs(a, 'label', 's')
 	assert rhs.kind == .ident
-	assert rhs.value.starts_with('__if_val_')
+	assert rhs.value.starts_with('__Iv_')
 }
 
 // test_multi_return_decl_lowers_to_temp_field_decls validates this v3 regression case.

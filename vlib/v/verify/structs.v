@@ -15,6 +15,8 @@ struct StructField {
 	type_text    string
 	module_name  string
 	enum_name    string
+	// An opaque field with a default value is never a nested record.
+	has_default bool
 }
 
 // RecordLeaf is one stored component of a record value: a scalar or fixed
@@ -46,20 +48,42 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 			}
 		}
 	}
+	// Enums come before structs too, so a field can have an enum type that is
+	// declared later in the module.
 	for raw in g.a.file_node_ids {
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
 			if node.kind == .enum_decl {
 				g.collect_enum(node, qualified_function(g.modules[file.value], node.value))
-				continue
 			}
+		}
+	}
+	for raw in g.a.file_node_ids {
+		file := g.a.node(flat.NodeId(raw))
+		for id in g.a.children_of(file) {
+			node := g.a.node(id)
+			if node.kind == .comptime_if { g.collect_nested_structs(id, g.modules[file.value]) }
 			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
+			for field_id in g.a.children_of(node) {
+				field := g.a.node(field_id)
+				if field.value in ['len', 'cap'] && field.typ_text() !in builtin_type_names {
+					g.redefines_length = true
+				}
+			}
 			// Union fields reinterpret each other's bytes and are never read.
-			if node.kind == .struct_decl && !node.typ_text().split(',').contains('union') {
-				if name in seen {
+			if node.kind == .struct_decl {
+				if node.typ_text().split(',').contains('union') {
+					if name in seen {
+						g.union_nodes.delete(name)
+						g.ambiguous_structs[name] = true
+					} else {
+						g.union_nodes[name] = id
+					}
+				} else if name in seen {
 					g.struct_nodes.delete(name)
+					g.ambiguous_structs[name] = true
 				} else {
 					g.struct_nodes[name] = id
 				}
@@ -96,7 +120,7 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		if name in g.interfaces { continue }
 		mut resolved := fields.clone()
 		for key, field in fields {
-			if field.typ != .opaque || field.type_text == '' { continue }
+			if field.typ != .opaque || field.type_text == '' || field.has_default { continue }
 			record := qualified_function(field.module_name, field.type_text)
 			if record in g.structs && record !in g.interfaces && record != name {
 				resolved[key] = StructField{
@@ -108,6 +132,23 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		}
 		g.structs[name] = resolved
 	}
+}
+
+// collect_nested_structs names the structs that a top-level `$if` declares. Which of its
+// branches applies is not known, so nothing else about them is.
+fn (mut g Generator) collect_nested_structs(id flat.NodeId, module_name string) {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return }
+	node := g.a.node(id)
+	if node.kind == .struct_decl {
+		name := qualified_function(module_name, node.value)
+		g.nested_structs[name] = true
+		if g.a.children_of(node).any(g.a.node(it).kind != .field_decl) {
+			// An invariant, which a literal would have to establish.
+			g.ambiguous_structs[name] = true
+		}
+		return
+	}
+	for child in g.a.children_of(node) { g.collect_nested_structs(child, module_name) }
 }
 
 // record_leaves lists the stored components of a record in a fixed order.
@@ -211,6 +252,7 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 	for id in g.a.children_of(node) {
 		field := g.a.node(id)
 		meta := field.generic_params()
+		if field.kind == .fn_contract && field.value == 'invariant' { continue }
 		flags := meta[0] or { '' }
 		// Field attributes such as `@[required]` or `@[json: '-']` only affect
 		// compile-time checks and generated serializers, not field values.
@@ -245,9 +287,10 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 		}
 		if !typ.is_integer() && typ != .boolean {
 			fields[field.value] = StructField{
-				typ:       .opaque
-				is_mut:    flags.contains('m')
-				type_text: if field.children_count == 0 { field.typ_text() } else { '' }
+				typ:         .opaque
+				is_mut:      flags.contains('m')
+				type_text:   field.typ_text()
+				has_default: field.children_count != 0
 			}
 			continue
 		}
@@ -266,6 +309,8 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 }
 
 fn (g &Generator) record_type(node &flat.Node, name string) string {
+	// `builtin` declares `string` as a struct; it is still the string type.
+	if name == 'string' { return '' }
 	key := g.type_key_at(node, name)
 	return if key in g.structs { key } else { '' }
 }
@@ -273,6 +318,9 @@ fn (g &Generator) record_type(node &flat.Node, name string) string {
 // type_key_at qualifies a type name spelled at `node`: `Foo` in module `m` is
 // `m.Foo`, and `alias.Foo` uses the module the file imports as `alias`.
 fn (g &Generator) type_key_at(node &flat.Node, name string) string {
+	if g.current_generics.len > 0 && type_names(name).any(it in g.current_generics) {
+		return unresolved_type
+	}
 	file, _ := g.node_source(node)
 	if name.contains('.') {
 		prefix := name.all_before_last('.')
@@ -281,7 +329,13 @@ fn (g &Generator) type_key_at(node &flat.Node, name string) string {
 		}
 		return name
 	}
-	return qualified_function(g.modules[file], name)
+	module_name := g.modules[file]
+	// `import m { Foo }` names `m.Foo`; see `selective_type_names`.
+	if module_name in g.selective_imports && name in g.selective_imports[module_name] {
+		resolved := g.selective_type_names(module_name, name)
+		return if resolved == unresolved_type { unresolved_type } else { resolved }
+	}
+	return qualified_function(module_name, name)
 }
 
 fn (mut g Generator) fresh_scalar(name string, typ Scalar) Value {
@@ -306,7 +360,7 @@ fn (mut g Generator) symbolic_record(record_name string, name string) Value {
 	return Value{ typ: .record, record_name: record_name, fields: fields }
 }
 
-fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, record_name string) !Value {
+fn (mut g Generator) convert_value(node &flat.Node, value Value, target Scalar, record_name string) !Value {
 	// An unmodeled destination forgets the value, which is always sound.
 	if target == .opaque { return Value{ typ: .opaque } }
 	if target == .record && record_name in g.interfaces {
@@ -319,8 +373,62 @@ fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, rec
 	return g.stored_value(g.coerce(node, value, target, false)!)
 }
 
+// adopt_shape gives an unmodeled value the shape of its destination, which V's
+// checker accepted: any string, array or struct of that type. An empty array
+// literal `[]` takes the element type of the destination.
+fn (mut g Generator) adopt_shape(node &flat.Node, value Value, target Scalar, record_name string, element Scalar, fixed_length int, type_name string, state State) !Value {
+	if g.in_contract || g.constant_stack.len > 0 { return value }
+	if value.typ == .array && value.is_literal && value.type_name == '' && target == .array
+		&& fixed_length < 0 && element != .opaque {
+		return Value{
+			...value
+			is_literal:   false
+			element_type: element
+			term:         g.fresh_array(element)
+		}
+	}
+	// `array{ data: p, len: n }` as a `[]T`, or no value after a `noreturn` call.
+	is_array_header := value.typ == .record && value.record_name == 'array' && target == .array
+	if value.typ !in [.opaque, .void] && !is_array_header { return value }
+	label := g.source_text(node)
+	match target {
+		.text {
+			result := g.fresh_text(label)
+			g.share_result(node, result, state)!
+			return result
+		}
+		.array {
+			g.uses_arrays = true
+			result := Value{
+				typ:          .array
+				element_type: element
+				type_name:    type_name
+				term:         g.fresh_array(element)
+				length:       if fixed_length >= 0 {
+					'(_ bv${fixed_length} ${g.word_bits})'
+				} else {
+					g.fresh_length('${label}.len')
+				}
+				fixed_length: fixed_length
+			}
+			if fixed_length < 0 { g.share_result(node, result, state)! }
+			return result
+		}
+		.record {
+			if record_name == '' || record_name in g.interfaces { return value }
+			return g.symbolic_record(record_name, label)
+		}
+		else {
+			return value
+		}
+	}
+}
+
 fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	name := g.record_type(node, node.value_text())
+	if name == '' && node.op == .none {
+		return g.unmodeled_struct_literal(node, mut state)
+	}
 	if name == '' || name in g.interfaces || node.op != .none {
 		return g.failure(node, 'unsupported struct literal')
 	}
@@ -329,24 +437,163 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	for leaf in g.record_leaves(name, '', 0) {
 		g.store_zero_leaf(mut fields, leaf)
 	}
+	// Omitted fields take their defaults, which can run code, also inside
+	// unmodeled field types. That code is unseen and can run before or after
+	// the explicit initializers. The modeled leaves of such fields only have
+	// literal defaults; the code creates their unmodeled parts.
+	mut explicit := map[string]bool{}
+	children := g.a.children_of(node)
+	names := g.initialized_fields(name, children)
+	for field_name in names { explicit[field_name] = true }
+	runs_code := g.omitted_fields_run_code(name, explicit)
+	if runs_code { g.unseen_effect(node, true, mut state)! }
 	mut initialized := map[string]bool{}
-	for id in g.a.children_of(node) {
+	start := g.order_mark(children.any(g.can_change(it)) || runs_code, state)
+	active := children.len > 1 && children.any(g.can_change(it))
+		&& !g.writes_fields_in_order(name, names, children)
+	mut marks := [g.order_mark(active, state)]
+	mut values := []Value{}
+	for index, id in children {
+		if active && index > 0 {
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
+		}
 		init := g.a.node(id)
-		if init.kind != .field_init || init.children_count != 1 || init.value in initialized
-			|| g.contains_value_branch(id) {
+		field_name := names[index]
+		if init.kind != .field_init || init.children_count != 1 || field_name in initialized {
 			return g.failure(init, 'expected unique named scalar field initializers')
 		}
-		field := layout[init.value] or { return g.failure(init, 'unknown struct field `${init.value}`') }
+		field := layout[field_name] or { return g.failure(init, 'unknown struct field `${field_name}`') }
 		if field.typ == .opaque {
 			g.forget_value(g.a.child(init, 0), mut state)!
-			initialized[init.value] = true
+			initialized[field_name] = true
+			values << Value{ typ: .opaque }
 			continue
 		}
-		value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
-		g.set_field(init, mut fields, init.value, field, value)!
-		initialized[init.value] = true
+		mut value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
+		if value.promoted && g.contains_value_branch(id) {
+			return g.failure(init, 'promoted narrow initializers beside value branches require explicit typed variables')
+		}
+		value = g.adopt_shape(init, value, field.typ, field.record_name, field.element_type,
+			field.fixed_length, '', state)!
+		g.set_field(init, mut fields, field_name, field, value)!
+		initialized[field_name] = true
+		values << value
 	}
-	return Value{ typ: .record, record_name: name, fields: fields }
+	if active {
+		marks << g.order_mark(true, state)
+		g.join_operands(children, marks, mut state)
+		settled := g.settle_operands(children.map(g.a.child(g.a.node(it), 0)), values, marks,
+			state)!
+		for index, value in settled {
+			if value.typ == .opaque || same_term(value, values[index]) { continue }
+			g.set_field(g.a.node(children[index]), mut fields, names[index], layout[names[index]], value)!
+		}
+	}
+	if runs_code { g.unseen_effect(node, true, mut state)! }
+	result := g.reread_buffers(Value{ typ: .record, record_name: name, fields: fields }, start, state)
+	g.record_invariant(node, result, mut state, false)!
+	return result
+}
+
+// initialized_fields names the field that each initializer of a literal sets.
+// A positional initializer, as in `Size{w, h}`, sets the field declared at
+// its position; one without such a field keeps an empty name.
+fn (g &Generator) initialized_fields(record string, inits []flat.NodeId) []string {
+	mut declared := []string{}
+	if decl_id := g.struct_nodes[record] {
+		for field_id in g.a.children_of(g.a.node(decl_id)) {
+			field := g.a.node(field_id)
+			if field.kind == .field_decl { declared << field.value }
+		}
+	}
+	mut names := []string{cap: inits.len}
+	for index, id in inits {
+		name := g.a.node(id).value
+		names << if name == '' && index < declared.len { declared[index] } else { name }
+	}
+	return names
+}
+
+// struct_update translates `T{ ...base, field: value }`: a copy of `base`,
+// taken before the field values are evaluated, with those fields replaced.
+fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
+	if node.children_count == 0 { return g.failure(node, 'unsupported struct update') }
+	children := g.a.children_of(node)
+	start := g.order_mark(children.any(g.can_change(it)), state)
+	file, _ := g.node_source(node)
+	type_name := g.type_name_in(g.modules[file], node.value_text())
+	// V copies the base first and then sets the fields in source order.
+	base := if opaque := g.opaque_operand(children[0], state) {
+		opaque
+	} else {
+		g.expression(children[0], mut state)!
+	}
+	name := g.record_type(node, node.value_text())
+	if name in g.interfaces { return g.failure(node, 'unsupported struct update') }
+	if base.typ == .opaque {
+		// A base of the same type supplies every other field, so no default runs.
+		if base.type_name.trim_left('&') != type_name || type_name == '' {
+			return g.failure(node, 'a struct update requires a base of the same type')
+		}
+	} else if base.typ != .record || base.record_name != name || base.interface_name != '' {
+		return g.failure(node, 'a struct update requires a base of the same type')
+	}
+	mut result := if base.typ == .record {
+		base
+	} else if name != '' {
+		g.symbolic_record(name, g.source_text(g.a.node(children[0])))
+	} else {
+		Value{
+			typ:       .opaque
+			type_name: type_name
+		}
+	}
+	mut fields := result.fields.clone()
+	mut initialized := map[string]bool{}
+	for id in children[1..] {
+		init := g.a.node(id)
+		if init.kind != .field_init || init.children_count != 1 || init.value == ''
+			|| init.value in initialized || g.contains_value_branch(id) {
+			return g.failure(init, 'expected unique named scalar field initializers')
+		}
+		initialized[init.value] = true
+		value_id := g.a.child(init, 0)
+		field := g.structs[name][init.value] or { StructField{ typ: .opaque } }
+		if name != '' && init.value !in g.structs[name] {
+			return g.failure(init, 'unknown struct field `${init.value}`')
+		}
+		if field.typ == .opaque {
+			g.forget_value(value_id, mut state)!
+			continue
+		}
+		value := g.expecting_enum(value_id, field.enum_name, mut state)!
+		g.set_field(init, mut fields, init.value, field, value)!
+	}
+	result = Value{
+		...result
+		fields: fields
+	}
+	result = g.reread_buffers(result, start, state)
+	if result.typ == .record { g.record_invariant(node, result, mut state, false)! }
+	return result
+}
+
+// omitted_fields_run_code reports whether a literal of `record` that leaves out
+// the fields not in `initialized` runs code to create their defaults.
+fn (g &Generator) omitted_fields_run_code(record string, initialized map[string]bool) bool {
+	decl_id := g.struct_nodes[record] or { return true }
+	decl := g.a.node(decl_id)
+	file, _ := g.node_source(decl)
+	for field_id in g.a.children_of(decl) {
+		field := g.a.node(field_id)
+		if field.kind != .field_decl || initialized[field.value] { continue }
+		for child in g.a.children_of(field) {
+			if !g.is_plain_default(child) { return true }
+		}
+		if g.type_runs_code(g.modules[file], field.typ_text(), 1) { return true }
+	}
+	return false
 }
 
 fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
@@ -378,7 +625,12 @@ fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
 			length:       '(_ bv${field.fixed_length} ${g.word_bits})'
 		}
 	}
-	return Value{ typ: field.typ, term: owner.fields[node.value], enum_name: field.enum_name }
+	return Value{
+		typ:        field.typ
+		term:       owner.fields[node.value]
+		enum_name:  field.enum_name
+		alias_name: g.field_alias(layout, node.value)
+	}
 }
 
 // field_owner returns the binding name of the mutable local struct that owns
@@ -419,16 +671,144 @@ fn (mut g Generator) store_field(name string, value Value, field string, term st
 	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
 }
 
-fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
-	name := g.field_owner(node, lhs, state)!
-	rhs := g.expression(g.a.child(node, 1), mut state)!
-	value, old := g.mutable_field(lhs, name, state)!
+// nested_field returns the local struct and the key of `out.min.x`, a field of
+// a struct field.
+fn (g &Generator) nested_field(node &flat.Node, state State) !(string, string, StructField) {
+	lhs := g.a.node(g.a.child(node, 0))
+	owner_id := g.a.child(lhs, 0)
+	message := 'field assignment requires a mutable local struct'
+	mut root := g.address_root(owner_id) or { return g.failure(lhs, message) }
+	mut binding := state.bindings[root] or { return g.failure(lhs, message) }
+	if !binding.is_mut { return g.failure(lhs, message) }
+	owner := g.record_path(owner_id, state) or { return g.failure(lhs, message) }
+	key := g.field_key(g.a.child(node, 0)) or { return g.failure(lhs, message) }
+	if binding.value.typ == .reference {
+		g.check_local_effect(node)!
+		root = binding.value.target
+		binding = state.bindings[root] or { return g.failure(lhs, message) }
+		if !binding.is_mut { return g.failure(lhs, 'reference target is immutable') }
+	}
+	if binding.value.typ != .record || binding.value.interface_name != ''
+		|| owner.interface_name != '' || g.has_invariant(owner.record_name) {
+		return g.failure(lhs, message)
+	}
+	field := g.structs[owner.record_name][lhs.value] or {
+		return g.failure(lhs, 'unknown struct field `${lhs.value}`')
+	}
+	return root, key, field
+}
+
+// assign_nested_field translates `out.min.x = v`, `out.min.x += v` and
+// `out.min.x++` of a mutable local struct.
+fn (mut g Generator) assign_nested_field(node &flat.Node, mut state State) ! {
+	lhs_id := g.a.child(node, 0)
+	lhs := g.a.node(lhs_id)
+	name, key, field := g.nested_field(node, state)!
+	step := node.kind == .postfix
+	rhs_id := if step { flat.empty_node } else { g.a.child(node, 1) }
+	active := !step && node.op != .assign && g.can_change(rhs_id)
+	mark := g.order_mark(active, state)
+	rhs := if step { Value{} } else { g.expression(rhs_id, mut state)! }
+	mut old := g.field_value(lhs, g.record_path(g.a.child(lhs, 0), state) or {
+		return g.failure(lhs, 'field assignment requires a mutable local struct')
+	})!
+	if active {
+		old = g.settle_value(lhs_id, old, g.can_panic(lhs_id), g.effects_since(mark, state), state)!
+	}
+	value := state.bindings[name].value
+	mut fields := value.fields.clone()
 	if old.typ in [.record, .array, .text] {
-		if node.op != .assign {
+		if step || (node.op != .assign && (node.op != .plus_assign || old.typ != .text)) {
+			return g.failure(node, 'compound assignment to a struct or array field')
+		}
+		mut stored := g.adopt_field(node, rhs, field, state)!
+		if node.op == .plus_assign {
+			stored = g.string_operation(node, .plus, old, stored, mut state)!
+		}
+		g.set_field(node, mut fields, key, field, stored)!
+	} else if step {
+		if !old.typ.is_integer() {
+			return g.failure(lhs, 'increment requires a mutable integer field')
+		}
+		one := Value{
+			term: '(_ bv1 ${g.width(old.typ)})'
+			typ:  old.typ
+		}
+		result := g.binary(node, if node.op == .inc { flat.Op.plus } else { flat.Op.minus }, old,
+			one, mut state)!
+		fields[key] = g.stored_value(Value{ ...result, typ: old.typ }).term
+	} else {
+		fields[key] = g.assignment_result(node, old, rhs, mut state)!.term
+	}
+	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
+}
+
+// writes_through_reference reports whether a field assignment writes an object that
+// the function only has an immutable reference to, as `unsafe` code can, or a field
+// at some depth of a value of an unknown type.
+fn (g &Generator) writes_through_reference(id flat.NodeId, state State) bool {
+	mut node := g.a.node(id)
+	if node.kind != .selector { return false }
+	for node.kind in [.selector, .paren] && node.children_count == 1 {
+		node = g.a.child_node(node, 0)
+	}
+	if node.kind != .ident || node.children_count != 0 { return false }
+	binding := state.bindings[node.value] or { return false }
+	if binding.value.typ == .opaque { return true }
+	if binding.value.typ != .reference { return false }
+	target := state.bindings[binding.value.target] or { return false }
+	return (!binding.is_mut || !target.is_mut) && !(target.value.typ == .record
+		&& g.has_invariant(target.value.record_name))
+}
+
+fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
+	if g.writes_through_reference(g.a.child(node, 0), state) {
+		// Every reference target gets a fresh value, like after unseen code.
+		if node.op == .assign && node.kind != .postfix {
+			g.unmodeled_write(node, mut state)!
+		} else {
+			g.unmodeled_update(node, mut state)!
+		}
+		return
+	}
+	if g.a.child_node(lhs, 0).kind == .selector {
+		g.assign_nested_field(node, mut state)!
+		return
+	}
+	name := g.field_owner(node, lhs, state)!
+	if state.bindings[name].value.typ == .opaque {
+		// A field of the object behind a local reference.
+		if node.op == .assign {
+			g.unmodeled_write(node, mut state)!
+		} else {
+			g.unmodeled_update(node, mut state)!
+		}
+		return
+	}
+	if state.bindings[name].value.typ in [.array, .text] {
+		g.assign_header(node, lhs, name, mut state)!
+		return
+	}
+	rhs_id := g.a.child(node, 1)
+	active := node.op != .assign && g.can_change(rhs_id)
+	mark := g.order_mark(active, state)
+	rhs := g.expression(rhs_id, mut state)!
+	value, mut old := g.mutable_field(lhs, name, state)!
+	if active {
+		// `s.x += f(mut s)` can read `s.x` on either side of the call.
+		old = g.settle_value(g.a.child(node, 0), old, false, g.effects_since(mark, state), state)!
+	}
+	if old.typ in [.record, .array, .text] {
+		if node.op != .assign && (node.op != .plus_assign || old.typ != .text) {
 			return g.failure(node, 'compound assignment to a struct or array field')
 		}
 		mut fields := value.fields.clone()
-		g.set_field(node, mut fields, lhs.value, g.structs[value.record_name][lhs.value], rhs)!
+		layout := g.structs[value.record_name][lhs.value]
+		mut stored := g.adopt_field(node, rhs, layout, state)!
+		if node.op == .plus_assign {
+			stored = g.string_operation(node, .plus, old, stored, mut state)!
+		}
+		g.set_field(node, mut fields, lhs.value, layout, stored)!
 		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
 		return
 	}
@@ -436,11 +816,68 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	g.store_field(name, value, lhs.value, result.term, mut state)
 }
 
+// assign_header translates `buf.len = n`, `buf.flags |= f` and `buf.data = p` of a
+// local array or string, as `unsafe` code writes them.
+fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string, mut state State) ! {
+	if g.in_value_branch || g.in_contract || g.constant_stack.len > 0
+		|| state.bindings[name].value.fixed_length >= 0 {
+		return g.failure(lhs, 'expected a struct field')
+	}
+	rhs_id := g.a.child(node, 1)
+	if g.can_change(rhs_id) && node.op != .assign {
+		return g.failure(node, 'the value depends on the evaluation order of a call that changes it')
+	}
+	if lhs.value == 'len' {
+		rhs := g.expression(rhs_id, mut state)!
+		value := state.bindings[name].value
+		result := g.assignment_result(node, Value{ typ: .integer, term: value.length }, rhs, mut
+			state)!
+		nonnegative := '(bvsge ${result.term} (_ bv0 ${g.word_bits}))'
+		g.safety(node, 'length is not negative', nonnegative, mut state)
+		state.path = g.path_and(state.path, nonnegative)
+		// Elements behind the old length are any memory.
+		term := g.fresh_array(value.element_type)
+		if g.escaped_terms[value.term] || g.escaped[name] { g.escaped_terms[term] = true }
+		state.bindings[name] = Binding{
+			is_mut: true
+			value:  Value{
+				...value
+				term:   term
+				length: result.term
+			}
+		}
+		return
+	}
+	if lhs.value !in ['flags', 'cap', 'offset', 'element_size', 'is_lit', 'data', 'str'] {
+		return g.failure(lhs, 'expected a struct field')
+	}
+	g.forget_value(rhs_id, mut state)!
+	if lhs.value in ['data', 'str'] {
+		// The buffer is any memory now.
+		value := state.bindings[name].value
+		g.shares_locals = true
+		g.aliases_memory = true
+		term := g.fresh_array(value.element_type)
+		g.escaped_terms[term] = true
+		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, term: term } }
+		g.escape_local(name, state)
+		g.unseen_effect(node, true, mut state)!
+	}
+}
+
 // increment_field translates `s.field++` and `s.field--` on a mutable local
 // struct, including the overflow obligation.
 fn (mut g Generator) increment_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
 	if lhs.children_count != 1 { return g.failure(node, 'increment requires a local variable') }
+	if g.a.child_node(lhs, 0).kind == .selector {
+		g.assign_nested_field(node, mut state)!
+		return
+	}
 	name := g.field_owner(node, lhs, state)!
+	if state.bindings[name].value.typ == .opaque {
+		g.unmodeled_update(node, mut state)!
+		return
+	}
 	value, old := g.mutable_field(lhs, name, state)!
 	if !old.typ.is_integer() {
 		return g.failure(lhs, 'increment requires a mutable integer field')
@@ -504,6 +941,16 @@ fn (g &Generator) literal_default(field &flat.Node, typ Scalar) !string {
 
 // set_field stores `value` into the field `key` of a flat record map, checking
 // that nested structs and arrays have the field's type and shape.
+// adopt_field gives an unmodeled value the shape of the field that stores it.
+fn (mut g Generator) adopt_field(node &flat.Node, value Value, field StructField, state State) !Value {
+	if value.typ != .opaque || value.pointer
+		|| (field.record_name != '' && g.record_holds_invariant(field.record_name, 0)) {
+		return value
+	}
+	return g.adopt_shape(node, value, field.typ, field.record_name, field.element_type, field.fixed_length,
+		'', state)
+}
+
 fn (g &Generator) set_field(node &flat.Node, mut fields map[string]string, key string, field StructField, value Value) ! {
 	match field.typ {
 		.record {
@@ -533,5 +980,28 @@ fn (g &Generator) set_field(node &flat.Node, mut fields map[string]string, key s
 		else {
 			fields[key] = g.stored_value(g.coerce(node, value, field.typ, false)!).term
 		}
+	}
+}
+
+// Evaluate the predicate with only the record's own scalar fields in scope.
+fn (mut g Generator) record_invariant(site &flat.Node, value Value, mut state State, assume bool) ! {
+	decl_id := g.struct_nodes[value.record_name] or { return }
+	decl := g.a.node(decl_id)
+	if decl.children_count == 0 { return }
+	clause := g.a.child_node(decl, decl.children_count - 1)
+	if clause.kind != .fn_contract || clause.value != 'invariant' { return }
+	mut local := State{ path: state.path }
+	for name, field in g.structs[value.record_name] {
+		if !field.typ.is_scalar() || name !in value.fields {
+			return g.failure(clause, 'invariants require scalar fields')
+		}
+		local.bindings[name] = Binding{ value: Value{ typ: field.typ, term: value.fields[name] } }
+	}
+	condition := g.expression(g.a.child(clause, 0), mut local)!
+	if condition.typ != .boolean { return g.failure(clause, 'expected boolean invariant') }
+	if assume {
+		state.path = g.path_and(state.path, condition.term)
+	} else {
+		g.safety(site, 'invariant of ${value.record_name}', condition.term, mut state)
 	}
 }

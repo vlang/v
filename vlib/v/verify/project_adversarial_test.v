@@ -87,18 +87,37 @@ fn test_project_unchecked_imported_entry_blocks_its_module_and_reachable_callers
 }
 
 fn test_project_optional_ast_children_do_not_panic_or_certify_loops() ! {
-	for source in [
-		'fn skipped(values []int) {
+	// A C-style loop with an empty init is expanded; its exit is a separate
+	// goal, which cannot hold for arrays of any length.
+	expanded := generate_partial('optional_children.v', 'fn bounded(values []int) {
 		mut index := 0
 		for ; index < values.len; index++ { assert values[index] == values[index] }
-	}',
-		'fn skipped(n int) int ensures result == 0 { mut end := n; for _ in 0 .. end { end -= 1 }; return min_int }',
-	] {
-		program := generate_partial('optional_children.v', source + '\nfn safe(value int) { if value > 0 { assert value > 0 } }', 64)!
-		assert program.functions == 1
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'skipped'
-		assert program.obligations.len == 1
+	}', 64)!
+	assert expanded.skipped.len == 0
+	assert expanded.obligations.any(it.function_name == 'bounded'
+		&& it.description.starts_with('loop exits within'))
+	if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
+		config := SolverConfig{
+			kind:       .z3
+			executable: solver
+			timeout_ms: 5000
+		}
+		for goal in expanded.obligations.filter(it.description.starts_with('loop exits within')) {
+			assert check(goal, config)!.status != .proved
+		}
+	}
+	// A bound that the body changes is read again on every iteration; the
+	// function is checked, and its false postcondition is not proved.
+	changing := generate_partial('optional_children.v', 'fn changing(n int) int ensures result == 0 { mut end := n; for _ in 0 .. end { end -= 1 }; return min_int }', 64)!
+	if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
+		config := SolverConfig{
+			kind:       .z3
+			executable: solver
+			timeout_ms: 5000
+		}
+		for goal in changing.obligations.filter(it.description.contains('postcondition')) {
+			assert check(goal, config)!.status != .proved
+		}
 	}
 }
 
@@ -113,7 +132,7 @@ fn test_project_real_base64_source_keeps_supported_helpers_and_skips_the_rest() 
 	assert program.functions > 0
 	assert program.skipped.len > 0
 	assert program.obligations.any(it.function_name == 'encoding.base64.assemble64')
-	assert program.skipped.any(it.function_name == 'encoding.base64.decode_strict')
+	assert program.obligations.any(it.function_name == 'encoding.base64.decode_strict')
 }
 
 fn test_project_directives_in_one_file_block_the_whole_module() ! {
@@ -143,29 +162,43 @@ fn test_project_directives_in_one_file_block_the_whole_module() ! {
 }
 
 fn test_project_comptime_constants_are_not_trusted_as_parsed_literals() ! {
-	for initializer in [r"$env('VERIFY_CONFIG')", r"$d('verify_config', 'text')"] {
-		program := generate_partial('constant.v', 'const setting = ${initializer}
-		fn configured() { assert setting.len >= 0 }
-		fn safe(value int) { assert value == value }
-		', 64)!
-		assert program.functions == 1, program.skipped.str()
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'configured'
-		assert program.obligations.len == 1
-	}
+	program := generate_partial('constant.v', r"const setting = $env('VERIFY_CONFIG')
+	fn configured() { assert setting.len >= 0 }
+	fn safe(value int) { assert value == value }
+	", 64)!
+	assert program.functions == 1, program.skipped.str()
+	assert program.skipped.len == 1
+	assert program.skipped[0].function_name == 'configured'
+	assert program.obligations.len == 1
+	// `$d` has an unknown value, see `unknown_code_test.v`.
+	defined := generate_partial('define.v', r"const setting = $d('verify_config', 'text')
+	fn configured() { assert setting.len >= 0 }
+	", 64)!
+	assert defined.functions == 1, defined.skipped.str()
+	assert defined.obligations.len == 1
 }
 
 fn test_project_alias_operators_remain_outside_builtin_integer_model() ! {
 	program := generate_partial('aliases.v', 'type Count = int
 	fn (a Count) + (b Count) Count { return Count(int(a) - int(b)) }
 	fn alias_value(value Count) Count { return value + value }
+	fn alias_sum(value Count) { assert int(value + value) == int(value) + int(value) }
 	fn alias_cast(value int) { assert Count(value) == Count(value) }
 	fn safe(value int) { assert value == value }
 	', 64)!
-	assert program.functions == 1
-	assert program.obligations.len == 1
-	assert program.obligations[0].function_name == 'safe'
-	assert program.skipped.len == 3
+	// `value + value` calls the overload, and a comparison of alias values can
+	// run one too, so the results are unknown.
+	assert program.skipped.len == 0, program.skipped.str()
+	executable := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or {
+		return
+	}
+	unknown := program.obligations.filter(it.function_name in ['alias_sum', 'alias_cast']
+		&& it.description.starts_with('assertion'))
+	assert unknown.len == 2
+	for obligation in unknown {
+		checked := check(obligation, SolverConfig{ executable: executable })!
+		assert checked.status != .proved
+	}
 }
 
 fn test_project_import_alias_shadowing_does_not_become_a_module_call() ! {

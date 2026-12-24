@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module driver
 
 import os
@@ -297,6 +298,8 @@ fn test_windows_icon_cli_builds_with_all_aliases() {
 	source := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
 	ico := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vdoc', 'theme', 'favicons', 'favicon.ico')
 	png := os.join_path(@VEXEROOT, 'examples', 'assets', 'logo.png')
+	mut builds := []thread os.Result{}
+	mut outputs := []string{}
 	for idx, flag in ['-icon', '--icon', '-seticon', '--seticon'] {
 		output := os.join_path(root, 'icon_${idx}.exe')
 		icon := if idx % 2 == 0 { ico } else { png }
@@ -312,9 +315,12 @@ fn test_windows_icon_cli_builds_with_all_aliases() {
 			args << '${flag}=${icon}'
 		}
 		args << ['-o', output, source]
-		result := cmdexec.run(@VEXE, args)
+		outputs << output
+		builds << spawn cmdexec.run(@VEXE, args)
+	}
+	for idx, result in builds.wait() {
 		assert result.exit_code == 0, result.output
-		assert os.is_file(output)
+		assert os.is_file(outputs[idx])
 	}
 }
 

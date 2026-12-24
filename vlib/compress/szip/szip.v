@@ -92,6 +92,10 @@ pub mut:
 mut:
 	directory_offset u64
 	limits           Limits
+	// data holds an archive opened from memory by `open_bytes`, which
+	// `read_at` serves instead of `file`; `file_size` is then `data.len`.
+	data   []u8
+	memory bool
 	// The archive being read is accessed by offset, so opening it only reads
 	// its central directory and an entry is decompressed when it is read.
 	file       os.File
@@ -105,7 +109,11 @@ mut:
 	out_dir  string
 	out_path string
 	out_pos  u64
-	finished bool
+	// out_buf/out_memory: when out_memory, the archive is built in out_buf
+	// instead of being streamed to out_path; out_pos then equals out_buf.len.
+	out_buf    []u8
+	out_memory bool
+	finished   bool
 }
 
 // helper: deflate level int
@@ -176,6 +184,42 @@ pub fn open_lazy(name string) !&Zip {
 	return open(name, .no_compression, .read_only)
 }
 
+// create_bytes creates an empty archive to be built in memory, instead of at
+// a path. Entries are added with open_entry/write_entry/close_entry as for a
+// file archive, and the finished archive bytes are returned by to_bytes.
+// The whole archive is held in memory, so use open for large archives.
+pub fn create_bytes(level CompressionLevel) !&Zip {
+	return &Zip{
+		mode:       .write
+		level:      level
+		out_memory: true
+	}
+}
+
+// open_bytes opens an archive already held in memory for reading, applying
+// the default `Limits` to what it reads. Only the central directory is
+// read; each entry is decompressed when it is read, as with `open_lazy`.
+// The bytes are not copied, so the caller must not mutate them while the
+// archive is open.
+pub fn open_bytes(data []u8) !&Zip {
+	return open_bytes_with_limits(data, Limits{})
+}
+
+// open_bytes_with_limits opens an archive in memory like `open_bytes`,
+// applying `limits` to what it reads.
+pub fn open_bytes_with_limits(data []u8, limits Limits) !&Zip {
+	mut z := &Zip{
+		mode:      .read_only
+		level:     .no_compression
+		limits:    limits
+		data:      data
+		memory:    true
+		file_size: u64(data.len)
+	}
+	z.parse() or { return parse_error(err) }
+	return z
+}
+
 fn parse_error(err IError) IError {
 	if err is LimitExceeded {
 		return err
@@ -222,11 +266,20 @@ fn (mut z Zip) discard_output() {
 		os.rmdir(z.out_dir) or {}
 		z.out_path = ''
 	}
+	z.out_buf.clear()
 	z.finished = true
 }
 
 fn (mut z Zip) write_out(data []u8) ! {
 	if data.len == 0 {
+		return
+	}
+	if z.out_memory {
+		if z.finished {
+			return error('the archive is finished')
+		}
+		z.out_buf << data
+		z.out_pos += u64(data.len)
 		return
 	}
 	n := z.out.write(data)!
@@ -241,6 +294,9 @@ fn (mut z Zip) write_out(data []u8) ! {
 fn (mut z Zip) read_at(pos u64, n int) ![]u8 {
 	if n < 0 || pos > z.file_size || u64(n) > z.file_size - pos {
 		return error('read past the end of the archive')
+	}
+	if z.memory {
+		return z.data[int(pos)..int(pos) + n].clone()
 	}
 	mut buf := []u8{len: n}
 	mut done := 0
@@ -286,6 +342,31 @@ fn (mut z Zip) directory_bytes(mut cd DirectoryReader, n int) ![]u8 {
 	start := int(cd.pos - cd.buf_start)
 	cd.pos += u64(n)
 	return cd.buf[start..start + n]
+}
+
+// check_not_finished returns an error when an archive built in memory was
+// finished by to_bytes or close, so nothing can be added after its end record.
+fn (z &Zip) check_not_finished() ! {
+	if z.out_memory && z.finished {
+		return error('szip: archive is already finished')
+	}
+}
+
+// to_bytes finishes an archive created with create_bytes, sealing any open
+// entry, and returns its bytes. It is the error-reporting counterpart of
+// close for memory archives: call it instead of close when write errors must
+// be returned. A later call returns the same bytes, and close afterwards is
+// harmless. No entry can be added to a finished archive: open_entry and
+// write_entry return an error. A file-backed archive returns an error.
+pub fn (mut z Zip) to_bytes() ![]u8 {
+	if !z.out_memory {
+		return error('szip: archive is not memory-backed')
+	}
+	z.flush()!
+	if z.out_buf.len == 0 {
+		return error('szip: write failed: the archive was not completely written')
+	}
+	return z.out_buf.clone()
 }
 
 // close flushes pending entries; use zip_files or zip_folder when write errors must be returned.
@@ -543,6 +624,7 @@ pub fn (mut z Zip) open_entry(name string) ! {
 		return error('szip: entry name is empty')
 	}
 	if z.mode == .write || z.mode == .append {
+		z.check_not_finished()!
 		// Opening an entry closes the previous one, so only the last entry can
 		// still be open.
 		if z.entries.len > 0 {
@@ -631,6 +713,15 @@ pub fn (mut z Zip) index() !int {
 	return z.current
 }
 
+// check_readable reports whether the sealed entry `e` can be read back from the
+// opened archive, a file or bytes in memory, within the limits.
+fn (z &Zip) check_readable(e ZipEntry) ! {
+	if !e.retained || (!z.file_open && !z.memory) {
+		return error('szip: entry has already been written to the archive')
+	}
+	z.limits.check_entry(e.name, e.csize, e.size, z.total_read)!
+}
+
 // read_current_data reads and decompresses the current entry.
 fn (mut z Zip) read_current_data() ![]u8 {
 	if z.current < 0 || z.current >= z.entries.len {
@@ -640,10 +731,7 @@ fn (mut z Zip) read_current_data() ![]u8 {
 	if !e.sealed {
 		return e.data.clone()
 	}
-	if !e.retained || !z.file_open {
-		return error('szip: entry has already been written to the archive')
-	}
-	z.limits.check_entry(e.name, e.csize, e.size, z.total_read)!
+	z.check_readable(e)!
 	raw := z.read_raw_entry(z.current)!
 	decoded := z.decode_entry(z.current, raw)!
 	z.total_read += u64(decoded.len)
@@ -826,12 +914,148 @@ pub fn (mut z Zip) extract_entry(path string) ! {
 	os.write_file_array(path, data) or { return error('szip: cannot extract entry: ${err.msg()}') }
 }
 
+// StreamingSink is the state of the callback that writes a deflated entry to
+// its output file: the running checksum and length of what has been written,
+// the size the header declares, past which decoding is stopped, and the reason
+// it was stopped.
+struct StreamingSink {
+mut:
+	file    os.File
+	limit   u64
+	total   u64
+	crc     u32
+	failure string
+}
+
+// streaming_sink_write writes one decoded chunk and records it in the running
+// checksum and length. It returns 0, which aborts decoding, when the chunk would
+// pass the declared size or cannot be written.
+fn streaming_sink_write(chunk []u8, userdata voidptr) int {
+	mut sink := &StreamingSink(userdata)
+	if sink.total + u64(chunk.len) > sink.limit {
+		sink.failure = 'entry is larger than its header says'
+		return 0
+	}
+	n := sink.file.write(chunk) or {
+		sink.failure = 'cannot extract entry: ${err.msg()}'
+		return 0
+	}
+	if n != chunk.len {
+		sink.failure = 'cannot extract entry: short write'
+		return 0
+	}
+	sink.crc = crc_table.update(sink.crc, chunk)
+	sink.total += u64(chunk.len)
+	return chunk.len
+}
+
+// extract_entry_streaming writes the current archive entry to `path` chunk by
+// chunk, so the whole uncompressed entry is never held in memory: a deflated
+// entry is decoded through a callback that writes and checksums each chunk as
+// it arrives, and decoding stops as soon as the output passes the size the
+// header declares. The entry is written to a private temporary directory next to
+// `path`, and replaces the file at `path`, keeping its permissions, only after its
+// size and checksum are verified: a failure leaves an existing file untouched.
+// When `path` is something other than a regular file, such as a symbolic link or
+// a device, it cannot be replaced, and the entry is extracted as by `extract_entry`.
+pub fn (mut z Zip) extract_entry_streaming(path string) ! {
+	if z.current < 0 || z.current >= z.entries.len {
+		return error('szip: no current entry')
+	}
+	e := z.entries[z.current]
+	replaces := os.exists(path)
+	if !e.sealed || os.is_link(path) || (replaces && !is_regular_file(path)) {
+		z.extract_entry(path)!
+		return
+	}
+	z.check_readable(e)!
+	if e.method !in [u16(0), 8] {
+		return error('szip: unsupported method ${e.method}')
+	}
+	raw := z.read_raw_entry(z.current)!
+	// Renaming would replace a read-only file, which writing to it does not.
+	if replaces && !os.is_writable(path) {
+		return error('szip: cannot extract entry: ${path} is not writable')
+	}
+	tmp_dir := os.join_path(os.dir(path), '.szip.${rand.ulid()}.tmp')
+	os.mkdir(tmp_dir, mode: 0o700) or {
+		return error('szip: cannot extract entry: ${err.msg()}')
+	}
+	tmp_path := os.join_path(tmp_dir, 'entry')
+	defer {
+		os.rm(tmp_path) or {}
+		os.rmdir(tmp_dir) or {}
+	}
+	write_verified_entry(e, raw, tmp_path)!
+	$if !windows {
+		if replaces {
+			st := os.stat(path) or { return error('szip: cannot extract entry: ${err.msg()}') }
+			os.chmod(tmp_path, int(st.mode & 0o7777)) or {
+				return error('szip: cannot extract entry: ${err.msg()}')
+			}
+		}
+	}
+	os.rename(tmp_path, path) or { return error('szip: cannot extract entry: ${err.msg()}') }
+	z.total_read += e.size
+}
+
+// is_regular_file reports whether `path` is a file that a rename can replace,
+// unlike `os.is_file`, which also accepts devices and pipes.
+fn is_regular_file(path string) bool {
+	st := os.stat(path) or { return false }
+	return st.get_filetype() == .regular
+}
+
+// write_verified_entry decodes the compressed bytes of `e` into a new file at
+// `path`, and fails unless they are exactly what the headers of `e` declare. The
+// caller removes the file after a failure.
+fn write_verified_entry(e ZipEntry, raw []u8, path string) ! {
+	mut out := os.create(path) or { return error('szip: cannot extract entry: ${err.msg()}') }
+	mut sink := StreamingSink{
+		file:  out
+		limit: e.size
+	}
+	mut consumed := raw.len
+	mut decode_error := ''
+	if e.method == 0 {
+		streaming_sink_write(raw, &sink)
+	} else {
+		// A ZIP entry holds a raw DEFLATE stream, never a zlib or gzip one.
+		if res := deflate.decompress_raw_with_callback(raw, streaming_sink_write, &sink) {
+			consumed = res.consumed
+		} else {
+			decode_error = err.msg()
+		}
+	}
+	out.close()
+	if decode_error != '' {
+		return error('szip: deflate failed: ${decode_error}')
+	}
+	if sink.failure != '' {
+		return error('szip: ${sink.failure}')
+	}
+	if consumed != raw.len {
+		return error('szip: compressed size mismatch')
+	}
+	if sink.total != e.size || sink.crc != e.crc32 {
+		return error('szip: entry size or checksum mismatch')
+	}
+	if e.is_dir && sink.total != 0 {
+		return error('szip: directory entry contains data')
+	}
+	// A write error can stay unreported until the file is closed.
+	if os.file_size(path) != e.size {
+		return error('szip: cannot extract entry: short write')
+	}
+}
+
 // write_entry appends bytes to the currently open writable entry. The entry is
 // compressed once, when it is closed.
 pub fn (mut z Zip) write_entry(data []u8) ! {
 	if z.mode == .read_only {
 		return error('szip: archive is read-only')
 	}
+	z.check_not_finished()!
 	if z.current < 0 || z.current >= z.entries.len {
 		return error('szip: no current entry')
 	}
@@ -923,10 +1147,13 @@ fn (mut z Zip) flush() ! {
 	if z.finished {
 		return
 	}
-	z.finished = true
 	z.write_directory() or {
 		z.discard_output()
 		return err
+	}
+	z.finished = true
+	if z.out_memory {
+		return
 	}
 	z.out.flush()
 	z.out.close()
@@ -1117,9 +1344,32 @@ pub fn zip_folder(folder string, zip_file string, opt ZipFolderOptions) ! {
 		}
 	}
 	mut zip := open(zip_file, .no_compression, .write)!
+	// A directory is only omitted when nothing beneath it is archived, so it is
+	// collected from the parents of every archived file rather than from the
+	// filesystem alone (a directory can hold only empty subdirectories).
+	mut archived_dirs := map[string]bool{}
+	if opt.omit_empty_folders {
+		for file in files {
+			if os.is_dir(file) {
+				continue
+			}
+			mut dir := os.dir(file)
+			for dir.starts_with(path) {
+				archived_dirs[dir] = true
+				if dir == path {
+					break
+				}
+				parent := os.dir(dir)
+				if parent == dir {
+					break
+				}
+				dir = parent
+			}
+		}
+	}
 	for file in files {
 		is_dir := os.is_dir(file)
-		if opt.omit_empty_folders && is_dir {
+		if opt.omit_empty_folders && is_dir && file !in archived_dirs {
 			continue
 		}
 		mut zip_file_entry := file.trim_string_left(path + os.path_separator)
@@ -1163,7 +1413,7 @@ pub fn extract_zip_to_dir(file string, dir string) !bool {
 			dirs << i
 		} else {
 			os.mkdir_all(os.dir(target))!
-			z.extract_entry(target)!
+			z.extract_entry_streaming(target)!
 			restore_metadata(target, z.entries[i])!
 		}
 		z.close_entry()

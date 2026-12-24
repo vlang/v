@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const autofree_temporary_receiver_source = r"import time
@@ -58,6 +59,16 @@ fn ranged() {
  digits := new_num(11).slice()
  assert digits[0] == 11
  eprintln('SLICE LIVE')
+}
+fn digit_copy(n Num) u64 { return n.digits[0] }
+fn digit_ref(n Num) &u64 { return n.digits[0] }
+fn copied_argument() {
+ assert digit_copy(new_num(29)) == 29
+}
+fn referenced_argument() {
+ digit := digit_ref(new_num(31))
+ assert *digit == 31
+ eprintln('ARGUMENT REFERENCE LIVE')
 }
 fn referenced() {
  digit := new_num(13).reference()
@@ -144,6 +155,12 @@ fn main() {
  eprintln('BEGIN ranged')
  ranged()
  eprintln('END ranged')
+ eprintln('BEGIN copied_argument')
+ copied_argument()
+ eprintln('END copied_argument')
+ eprintln('BEGIN referenced_argument')
+ referenced_argument()
+ eprintln('END referenced_argument')
  eprintln('BEGIN referenced')
  referenced()
  eprintln('END referenced')
@@ -168,21 +185,32 @@ fn main() {
 }
 "
 
+const receiver_modes = [['-no-parallel'], []string{}]
+
+fn run_receiver_modes(source string, flags []string) []os.Result {
+	return parallel.amap(receiver_modes, fn [source, flags] (mode []string) os.Result {
+		name := if mode.len > 0 { 'serial' } else { 'parallel' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
+			'none', ...flags, ...mode, '-o', output, 'run', source])
+	}, workers: 2)
+}
+
 fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_temporary_receiver_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_temporary_receiver_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
-			'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_receiver_modes(source, ['-d', 'trace_free']) {
+		mode := receiver_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
-			'temporary': 2
-			'chained':   3
-			'named':     2
-			'ordered':   1
+			'temporary':       2
+			'chained':         3
+			'named':           2
+			'ordered':         1
+			'copied_argument': 1
 		} {
 			trace := temporary_receiver_trace(out.output, region)
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
@@ -205,6 +233,7 @@ fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 		for region, marker in {
 			'ranged':                    'SLICE LIVE'
 			'referenced':                'REFERENCE LIVE'
+			'referenced_argument':       'ARGUMENT REFERENCE LIVE'
 			'optional_referenced':       'OPTIONAL REFERENCE LIVE'
 			'optional_field_referenced': 'OPTIONAL FIELD LIVE'
 			'stored_reference':          'STORED REFERENCE LIVE'
@@ -263,10 +292,9 @@ fn test_autofree_temporary_receivers_with_address_sanitizer() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_temporary_receiver_asan_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-no-memory-limit', '-nocache',
-			'-cc', 'clang', '-autofree', '-gc', 'none', '-cflags', '-fsanitize=address -g', ...mode,
-			'run', source])
+	for i, out in run_receiver_modes(source, ['-no-memory-limit', '-cc', 'clang', '-cflags',
+		'-fsanitize=address -g']) {
+		mode := receiver_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }

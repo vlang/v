@@ -34,6 +34,7 @@ fn (mut g Generator) collect_enum(node &flat.Node, name string) {
 				(g.integer_literal(g.a.child_node(literal, 0), true) or { return }).literal_integer
 			} else {
 				// Computed member values are not modeled; the enum stays opaque.
+				g.computed_enums[name] = true
 				return
 			}
 		}
@@ -44,6 +45,7 @@ fn (mut g Generator) collect_enum(node &flat.Node, name string) {
 			value + 1
 		}
 	}
+	if is_flag { g.flag_enums[name] = true }
 	g.enums[name] = EnumInfo{
 		base:    base
 		members: members
@@ -64,6 +66,12 @@ fn (g &Generator) enum_info(node &flat.Node, name string) ?EnumInfo {
 // enum_member returns the value of `.member` for the enum `enum_name`.
 fn (g &Generator) enum_member(node &flat.Node, enum_name string) !Value {
 	info := g.enums[enum_name] or {
+		if enum_name == '' && !g.in_contract && g.constant_stack.len == 0 {
+			// The context has a type that is not modeled; a member is a constant.
+			return Value{
+				typ: .opaque
+			}
+		}
 		return g.failure(node, '`.${node.value}` needs an enum type from its context')
 	}
 	value := info.members[node.value] or {
@@ -84,12 +92,66 @@ fn (g &Generator) enum_member(node &flat.Node, enum_name string) !Value {
 fn (g &Generator) qualified_enum_member(node &flat.Node, state State) ?Value {
 	if node.children_count != 1 { return none }
 	owner := g.a.child_node(node, 0)
+	mut name := owner.value
+	if owner.kind == .selector && owner.children_count == 1 {
+		// `http.Status.ok`
+		root := g.a.child_node(owner, 0)
+		file, _ := g.node_source(owner)
+		if root.kind != .ident || root.children_count != 0 || root.value in state.bindings
+			|| root.value !in g.file_imports[file] {
+			return none
+		}
+		name = '${root.value}.${owner.value}'
+	} else if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
+		return none
+	}
+	mut key := g.enum_key(owner, name)
+	if key == '' {
+		// `type Method = http.Method` names the members of `http.Method` too.
+		if target, decl := g.alias_resolution(owner, name) {
+			key = g.enum_key(g.a.node(decl), target)
+		}
+	}
+	if key == '' {
+		// `Family.ip` with `ip = C.AF_INET`: a constant that only C knows.
+		computed := g.type_key_at(owner, name)
+		if g.in_contract || g.constant_stack.len > 0 { return none }
+		// `AttributeKind.plain` of `builtin`, whose types are not loaded.
+		if !g.computed_enums[computed] && !g.is_unloaded_type(name, computed) { return none }
+		return Value{
+			typ:       .opaque
+			type_name: computed
+		}
+	}
+	return g.enum_member(node, key) or { return none }
+}
+
+// is_unloaded_type reports whether a capitalized name is declared by no loaded file.
+fn (g &Generator) is_unloaded_type(name string, key string) bool {
+	return name != '' && name[0].is_capital() && name.len > 1 && !name.contains('.')
+		&& key != unresolved_type && key !in g.struct_nodes && key !in g.alias_nodes
+		&& key !in g.interfaces && key !in g.union_nodes && key !in g.enums
+		&& name !in g.current_generics
+}
+
+// flag_enum_zero translates `Color.zero()`, which every flag enum has.
+fn (g &Generator) flag_enum_zero(node &flat.Node, state State) ?Value {
+	callee := g.a.node(g.callee_id(node))
+	if callee.kind != .selector || callee.value != 'zero' || callee.children_count != 1
+		|| node.children_count != 1 || g.in_contract {
+		return none
+	}
+	owner := g.a.child_node(callee, 0)
 	if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
 		return none
 	}
 	key := g.enum_key(owner, owner.value)
-	if key == '' { return none }
-	return g.enum_member(node, key) or { return none }
+	if key == '' || !g.flag_enums[key] { return none }
+	return Value{
+		term:      '(_ bv0 ${g.width(g.enums[key].base)})'
+		typ:       g.enums[key].base
+		enum_name: key
+	}
 }
 
 // expecting_enum evaluates an expression where `.member` names a member of
@@ -140,6 +202,50 @@ fn (g &Generator) alias_key(node &flat.Node, name string) string {
 
 const overloadable_operators = ['+', '-', '*', '/', '%', '==', '!=', '<', '>', '<=', '>=', '^',
 	'|', '&', '<<', '>>']
+
+// hidden_method names a method of an enum or a type alias that takes the place of
+// the builtin `method` if `value` has that type. Operations and merges forget
+// the declared type of a scalar or a string, so that method can be the one that
+// runs.
+fn (g &Generator) hidden_method(value Value, method string) string {
+	if value.typ == .array && value.alias_name == '' && value.element_type != .opaque {
+		return g.hidden_method(Value{ typ: value.element_type }, method)
+	}
+	if value.alias_name != ''
+		|| !(value.typ.is_scalar() || value.typ.is_float() || value.typ == .text) {
+		return ''
+	}
+	if value.enum_name != '' {
+		own := '${value.enum_name}.${method}'
+		return if own in g.signatures { own } else { '' }
+	}
+	for key, info in g.enums {
+		if info.base == value.typ && '${key}.${method}' in g.signatures {
+			return '${key}.${method}'
+		}
+	}
+	for key, _ in g.aliases {
+		if '${key}.${method}' !in g.signatures { continue }
+		mut target := key
+		for _ in 0 .. 8 {
+			declared := g.alias_nodes[target] or { break }
+			node := g.a.node(declared)
+			next := g.alias_key(node, g.aliases[target])
+			if next != '' {
+				target = next
+				continue
+			}
+			if value.typ == .text {
+				if g.aliases[target] == 'string' { return '${key}.${method}' }
+				break
+			}
+			typ := g.scalar(node, g.aliases[target]) or { break }
+			if typ == value.typ { return '${key}.${method}' }
+			break
+		}
+	}
+	return ''
+}
 
 // alias_defines_method reports whether any type alias declares `method`, which
 // then takes the place of the builtin method of the same name.

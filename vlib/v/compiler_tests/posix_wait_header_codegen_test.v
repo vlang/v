@@ -305,6 +305,8 @@ fn main() {
 	assert with_os.c_code.contains('#define SYS_getrandom 318'), with_os.c_code
 	assert with_os.c_code.contains('#define SYS_getrandom 355'), with_os.c_code
 	assert with_os.c_code.contains('#define SYS_getrandom 384'), with_os.c_code
+	assert with_os.c_code.contains('#elif defined(__s390x__)\n#define SYS_getrandom 349'), with_os.c_code
+	assert with_os.c_code.contains('#elif defined(__powerpc__)\n#define SYS_getrandom 359'), with_os.c_code
 	assert with_os.c_code.contains('#define SYS_getrandom 278'), with_os.c_code
 	assert with_os.c_code.contains('#define CTL_KERN 1'), with_os.c_code
 	assert with_os.c_code.contains('#define CTL_VM 2'), with_os.c_code
@@ -353,15 +355,27 @@ fn test_linux_system_preamble_provides_syscall_constants() {
 	}
 	root := wait_header_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	with_rand := wait_header_compile(root, 'with_crypto_rand', 'module main
+	source := 'module main
 
 import crypto.rand
 
 fn main() {
 	assert rand.bytes(1)!.len == 1
 }
-')
-	assert with_rand.c_code.contains('#include <sys/syscall.h>'), with_rand.c_code
+'
+	with_rand := wait_header_compile(root, 'with_crypto_rand', source)
+	assert !with_rand.c_code.contains('#include <sys/syscall.h>')
+	assert !with_rand.c_code.contains('getrandom_linux.h')
+	assert with_rand.c_code.contains('#define SYS_getrandom ')
+	assert with_rand.c_code.contains('syscall(SYS_getrandom,')
+	run := wait_header_execute_without_vflags([with_rand.out])
+	assert run.exit_code == 0, run.output
+
+	// Requesting the target headers still selects the native helper.
+	headers := wait_header_gen_c_with_args(root, 'with_crypto_rand_headers', source,
+		['-target-libc-headers'])
+	assert headers.contains('#include <sys/syscall.h>')
+	assert headers.contains('getrandom_linux.h')
 }
 
 fn test_user_c_decl_emits_extern_prototype_without_headers() {

@@ -4,7 +4,11 @@ import v.pref
 import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
+const or_opt_temp_prefix = 'Oo'
+const or_val_temp_prefix = 'Ov'
+
 const propagation_return_value = '__v_propagation_return'
+const comptime_for_iteration_block_value = '__v_comptime_for_iteration'
 
 // ArrayIndexInfo stores array index info metadata used by transform.
 struct ArrayIndexInfo {
@@ -17,8 +21,8 @@ struct ArrayIndexInfo {
 	is_fixed_array bool
 }
 
-struct StringSliceInfo {
-	base_id  NodeId
+struct SliceInfo {
+	base     ArrayIndexInfo
 	start_id NodeId
 	end_id   NodeId
 	has_end  bool
@@ -212,25 +216,24 @@ fn (mut t Transformer) is_array_index_or_expr(node Node) bool {
 	return false
 }
 
-fn (mut t Transformer) string_slice_info(index_id NodeId) ?StringSliceInfo {
+fn (mut t Transformer) slice_info(index_id NodeId) ?SliceInfo {
 	if index_id < 0 { return none }
 	expr := t.node_value(index_id)
 	if expr.kind != .index || expr.children_count < 2 || expr.value != 'range' { return none }
 	base_id := t.first_child(expr)
-	base_type := t.resolve_expr_type(base_id)
-
-	if t.normalize_type_alias(base_type) != flat.source_type_string { return none }
-	return StringSliceInfo{
-		base_id:  base_id
+	base := t.array_index_info_from_parts(base_id, t.child(expr, 1)) or { return none }
+	if base.base_optional { return none }
+	return SliceInfo{
+		base:     base
 		start_id: t.child(expr, 1)
 		end_id:   if expr.children_count > 2 { t.child(expr, 2) } else { flat.empty_node }
 		has_end:  expr.children_count > 2
 	}
 }
 
-fn (mut t Transformer) is_string_slice_or_expr(node Node) bool {
+fn (mut t Transformer) is_slice_or_expr(node Node) bool {
 	if node.kind != .or_expr || node.children_count < 2 { return false }
-	_ := t.string_slice_info(t.first_child(node)) or { return false }
+	_ := t.slice_info(t.first_child(node)) or { return false }
 	return true
 }
 
@@ -412,11 +415,17 @@ fn (mut t Transformer) transform_channel_receive_or_expr(id NodeId, node Node) N
 	return t.make_ident(val_name)
 }
 
-fn (mut t Transformer) transform_string_slice_or_expr(id NodeId, node Node) NodeId {
+fn (mut t Transformer) transform_slice_or_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(node)
-	info := t.string_slice_info(expr_id) or { return id }
-	base_expr := t.stable_expr_for_reuse(info.base_id)
+	info := t.slice_info(expr_id) or { return id }
+	base_expr := t.snapshot_expr_for_reuse(info.base.base_id)
+	is_string := info.base.base_type == flat.source_type_string
+	result_type := if info.base.is_fixed_array {
+		array_of(info.base.value_type)
+	} else {
+		info.base.base_type
+	}
 	start_name := t.new_temp('str_start')
 	end_name := t.new_temp('str_end')
 	val_name := t.new_temp('str_slice')
@@ -426,29 +435,36 @@ fn (mut t Transformer) transform_string_slice_or_expr(id NodeId, node Node) Node
 	} else {
 		t.make_int_literal(0)
 	}
-	end_expr := if info.has_end {
-		t.transform_expr(info.end_id)
-	} else {
-		t.make_selector(base_expr, 'len', flat.source_type_int)
-	}
+	// A propagated upper bound can emit statements that mutate the lower bound.
 	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	prelude << t.make_decl_assign_typed(start_name, start_expr, flat.source_type_int)
+	end_expr := if info.has_end {
+		t.transform_expr(info.end_id)
+	} else {
+		t.array_index_len_expr(info.base, base_expr)
+	}
+	t.drain_pending(mut prelude)
 	prelude << t.make_decl_assign_typed(end_name, end_expr, flat.source_type_int)
-	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(flat.source_type_string), flat.source_type_string)
+	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(result_type), result_type)
 	lower_ok := t.make_infix(.ge, t.make_ident(start_name), t.make_int_literal(0))
 	ordered := t.make_infix(.le, t.make_ident(start_name), t.make_ident(end_name))
-	upper_ok := t.make_infix(.le, t.make_ident(end_name), t.make_selector(base_expr, 'len', flat.source_type_int))
+	upper_ok := t.make_infix(.le, t.make_ident(end_name), t.array_index_len_expr(info.base, base_expr))
 	bounds_ok := t.make_infix(.logical_and, t.make_infix(.logical_and, lower_ok, ordered), upper_ok)
-	slice_call := t.make_call_typed('string__substr', [base_expr, t.make_ident(start_name),
-		t.make_ident(end_name)], flat.source_type_string)
+	start := t.make_ident_typed(start_name, flat.source_type_int)
+	end := t.make_ident_typed(end_name, flat.source_type_int)
+	slice_call := if is_string {
+		t.make_call_typed('string__substr', [base_expr, start, end], result_type)
+	} else {
+		t.make_range_index(base_expr, start, end, result_type)
+	}
 	then_block := t.make_block([t.make_named_assign(val_name, slice_call)])
-	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, flat.source_type_string,
+	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, result_type,
 		node.value, flat.empty_node))
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(bounds_ok, then_block, else_block)
-	return t.make_ident(val_name)
+	return t.make_ident_typed(val_name, result_type)
 }
 
 // transform_array_index_or_expr transforms transform array index or expr data for transform.
@@ -459,7 +475,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 	base_expr0 := t.stable_expr_for_reuse(info.base_id)
 	mut base_expr := base_expr0
 	index_name := t.new_temp('arr_idx')
-	val_name := t.new_temp('arr_val')
+	val_name := t.new_temp(arr_val_temp_prefix)
 	outer_pending := t.take_pending()
 	mut base_opt_name := ''
 	if info.base_optional {
@@ -1586,8 +1602,8 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 		|| value_type in [transform_identity_option_payload, transform_identity_bare_result,
 			transform_identity_bare_option]
 		|| (t.is_optional_type_name(value_type) && t.optional_base_type(value_type) == flat.source_type_void)
-	opt_tmp := t.new_temp('or_opt')
-	val_tmp := t.new_temp('or_val')
+	opt_tmp := t.new_temp(or_opt_temp_prefix)
+	val_tmp := t.new_temp(or_val_temp_prefix)
 
 	outer_pending := t.take_pending()
 	mut new_expr := t.disabled_optional_call_or_none(expr_id, expr_node, expr_type_source_id) or {
@@ -1895,7 +1911,7 @@ fn (mut t Transformer) transform_nested_optional_or_expr(expr_id NodeId, or_node
 	result_type := t.nested_optional_value_type(expr_id, or_node.typ)
 
 	if !is_nonvoid_type(result_type) { return none }
-	result_name := t.new_temp('or_val')
+	result_name := t.new_temp(or_val_temp_prefix)
 	ok_name := t.new_temp('or_ok')
 	outer_pending := t.take_pending()
 	part := t.lower_nested_optional_expr_part(expr_id, or_node, result_name, result_type, ok_name)
@@ -2038,7 +2054,7 @@ fn (mut t Transformer) lower_optional_leaf_with_outer_or(expr_id NodeId, or_node
 
 	if !t.is_optional_type_name(expr_type_source_id_2) { return none }
 	body_id := t.child(or_node, 1)
-	opt_tmp := t.new_temp('or_opt')
+	opt_tmp := t.new_temp(or_opt_temp_prefix)
 	val_tmp := t.new_temp('or_leaf')
 	outer_pending := t.take_pending()
 	expr_node := t.node_value(source_id)
@@ -2195,7 +2211,7 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node Node) {
 		return
 	}
 
-	opt_tmp := t.new_temp('or_opt')
+	opt_tmp := t.new_temp(or_opt_temp_prefix)
 	outer_pending := t.take_pending()
 	mut new_expr := t.transform_expr(expr_id)
 	new_expr = t.optional_source_value_expr(expr_id, new_expr, expr_type_source_id_3)
@@ -2362,8 +2378,10 @@ fn (t &Transformer) or_body_drops_err(body_id flat.NodeId) bool {
 	call := t.first_child_node(or_node)
 	if call.kind != .call || call.children_count == 0 { return false }
 	callee := t.a.child_node(call, 0)
-	if callee.kind != .ident || t.var_type(callee.value) != 0
-		|| !t.fresh_error_fns[callee.pos.id][callee.value] {
+	// A function value can be any function.
+	if callee.kind == .ident && t.var_type(callee.value) != 0 { return false }
+	if !(callee.kind == .ident && t.fresh_error_fns[callee.pos.id][callee.value])
+		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node)) {
 		return false
 	}
 	return t.or_err_reads_only(body_id, false)

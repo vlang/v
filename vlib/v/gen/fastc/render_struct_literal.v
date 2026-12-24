@@ -589,11 +589,10 @@ fn (g &Parser) render_struct_literal_expression(tokens []FastcExpressionToken) ?
 			// `index` names the current element position inside an `init:` closure; bind it
 			// to the loop counter so an expression like `init: index` fills 0, 1, 2, ….
 			value_source = '({ ${explicit_initializers.join(' ')} ${array_type} __vf_array_init = ${base}; for (int __vf_array_index = 0; __vf_array_index < __vf_array_init.len; __vf_array_index++) { int index = __vf_array_index; (void)index; ((${storage_type} *)__vf_array_init.data)[__vf_array_index] = (${inner}); } __vf_array_init; })'
-		} else if inner_array_element_type != 0 {
-			// A zeroed inner dynamic array has element_size == 0, so appending to an
-			// element of `[][]T{len: n}` copies no data. Construct a valid empty inner
-			// array for every outer element, as the main C backend does.
-			inner_default := '((${flat.source_type_name(element_type)})builtin____new_array(0,0,sizeof(${g.collection_storage_type(inner_array_element_type)})))'
+		} else if inner_array_element_type != 0 || flat.source_type_query(element_type).has(.c_map_prefix) {
+			// Each nested collection needs its own header, including element sizes
+			// for arrays and key callbacks for maps.
+			inner_default := g.map_lookup_missing_value_expression(element_type)
 			value_source = '({ ${explicit_initializers.join(' ')} ${array_type} __vf_array_init = ${base}; for (int __vf_array_index = 0; __vf_array_index < __vf_array_init.len; __vf_array_index++) { ((${storage_type} *)__vf_array_init.data)[__vf_array_index] = ${inner_default}; } __vf_array_init; })'
 		} else if length != '0' && element_type != flat.source_type_string
 			&& g.struct_type_has_initializer_defaults(element_type) {

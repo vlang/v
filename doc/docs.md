@@ -2019,10 +2019,8 @@ User-defined struct methods named `map` keep their declared return type, includi
 Additionally, `.any()` and `.all()` can be used to conveniently test
 for elements that satisfy a condition.
 
-Predicate evaluation can depend on the backend. The default C backend evaluates
-each element's predicate. With `-b fastc`, `.any()` stops at the first match and
-`.all()` stops at the first rejection. Use predicates without side effects for
-consistent behavior across backends.
+The default C and FastC backends evaluate the predicate for every element, even
+when an earlier element has already determined the result of `.any()` or `.all()`.
 
 ```v
 nums := [1, 2, 3]
@@ -2302,6 +2300,7 @@ You can only modify their elements in place.
 Assigning a fixed size array to a new variable copies its elements. For example, given an
 immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
 Elements that contain references can still share the data they point to.
+Equality compares floating-point elements by value, so positive and negative zero compare equal.
 
 A type alias for a fixed size array accepts the same `init:` field as the underlying type.
 
@@ -4598,7 +4597,9 @@ fn main() {
 		'sqr':  sqr
 		'cube': cube
 	}
-	println(fns_map['cube'](2)) // "8"
+	// Reading a function from a map needs an `or {}` block for a missing key:
+	cube_fn := fns_map['cube'] or { panic('missing function') }
+	println(cube_fn(2)) // "8"
 }
 ```
 
@@ -7840,6 +7841,7 @@ GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
 `-d vgc_mark_stats` makes the default marker update the mark-phase counters returned by
 `vgc_mark_stats()`; without it (and without `-d vgc_greentea`) they stay zero, so the default
 collector does not pay for them.
+`-d vgc_phase_stats` makes every collection print the time of its phases to stderr, in nanoseconds.
 
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
@@ -8419,7 +8421,12 @@ db.tables()!         // list all user table names
 db.columns('users')! // column names for a table
 db.schema('users')!  // CREATE statement(s)
 db.db_size()!        // file size in bytes
+db.to_bytes()!       // serialize the main database to a byte image
 ```
+
+A database can also be reopened from such a byte image with
+`sqlite.connect_from_bytes(bytes)`, which returns a writable in-memory
+database owning a copy of the image; no database file is needed.
 
 ### Using the `sqlite` VPM package
 V also maintains the [`sqlite`](https://vpm.vlang.io/packages/sqlite) VPM package.
@@ -9303,6 +9310,7 @@ For each dependency, the lockfile records:
   commit time and the short SHA, like `v0.0.0-20240102150405-0123456789ab`
 - `revision`: the full SHA of the installed commit
 - `url`: the source the package was cloned from
+- `hash`: the SHA256 of the content of the package, without VCS metadata
 
 Without a lock entry, `v install` updates an already installed dependency to its
 latest revision. With one, it installs the locked revision instead, and puts an
@@ -9311,6 +9319,10 @@ revision first when needed. A dependency whose string in `v.mod`, or whose
 source, no longer matches its entry is resolved anew, and its entry is replaced.
 `v install --locked` fails instead of resolving anything anew, e.g. to check in
 CI that the lockfile is complete and up to date.
+
+`v install` also fails when the files of an installed dependency do not match the
+recorded `hash`, even if its checkout is at the locked revision. Run `v install -f`
+in the project directory to replace it with the locked content.
 
 To move a locked dependency forward, run `v update [package]` or `v upgrade`
 inside the project: the installed checkout moves to the latest revision of the
@@ -10578,7 +10590,7 @@ You can iterate over struct fields using `.fields`, it also works with generic t
 (e.g. `T.fields`) and generic arguments (e.g. `param.fields` where `fn gen[T](param T) {`).
 
 Each field's `.attrs` is an array of strings, deprecated in favour of the typed
-`.attributes` view (see [.attributes](#comptime-attrs)). Inside the reflection loop, you can use
+`.attributes` view (see `.attributes` below). Inside the reflection loop, you can use
 `for attr in field.attrs` or `for index, attr in field.attrs` to process these strings at runtime,
 including calls such as `attr.split_any(':')`. The index has type `int`.
 
@@ -11725,7 +11737,39 @@ panics instead of reading or writing adjacent memory. The mode is off by
 default, changes no semantics of valid accesses, and is meant for tests, fuzzing
 and hardening builds. It composes with `-gc none` and with sanitizer flags
 (`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
-affect `C.` calls, which stay outside V's bounds information.
+affect `C.` calls, except for the native backend checks described below.
+
+With the C backend and `-gc none`, the mode also checks manual memory
+management: V allocations are tracked, so double frees, invalid frees and
+use-after-free accesses panic instead of corrupting memory, and indexing also
+validates the final address against the tracked allocation, so a corrupted or
+torn array or string header cannot turn the length check into an out-of-bounds
+access. The native backends (`-b amd64`, `-b arm64`) also use the checked
+allocator, and validate pointer indexing and dereferences (`p[i]`, `*p`)
+against it, so an out-of-bounds or use-after-free pointer access panics instead
+of touching adjacent or stale memory. Native builds with a garbage collector,
+`-prealloc` or `-freestanding` keep the index bounds checks only.
+
+Explicit `C.malloc` and `C.free` calls keep using the C heap and are not
+tracked. Free such memory with `C.free`: passing it to V's `free` panics, unless
+the program is built with `-d checked_unsafe_allow_foreign_free`.
+
+The C backend validates pointer field accesses (`p.field`) against the tracked
+allocation too, so reading or writing a field after `free` panics instead of
+touching stale memory. The native backends do not check them yet.
+
+The native backends also check the buffer arguments of well-known C calls:
+`memcpy`, `memmove`, `memset`, `memcmp`, `strncpy`, `snprintf`, `vsnprintf`,
+`read`, `pread`, `write`, `pwrite`, `recv`, `recvfrom`, `send`, `sendto`,
+`fread`, `fwrite`, `fgets`, `getcwd` and `readlink`.
+
+Indirect calls panic on the native backends when the target cannot be a function:
+a null or very low address, a V allocation, a V global, or an address inside the
+body of a V function. Every other target is accepted, including closures, C
+functions and functions found at run time with `dl.sym`.
+
+The checks are best effort: C libraries stay unchecked and a pointer read back
+from memory has lost its origin.
 
 > [!NOTE]
 > This is work in progress.
@@ -12476,6 +12520,11 @@ println(f()) // prints 45
 
 Cross compilation is supported for Windows, Linux and FreeBSD.
 
+Cross-compiled executables run without Boehm GC, except for Linux amd64 executables built
+on macOS, for which V compiles its bundled collector. For every other target, an explicit
+Boehm `-gc` mode is rejected, and the default prints a warning. Build natively for the target
+to keep the collector.
+
 To cross compile your project simply run:
 
 ```shell
@@ -12844,6 +12893,10 @@ Environment `CFLAGS` are applied before explicit `-cflags` options.
 The launcher builds an optional compiler for the host before compiling the target.
 It applies the target's `CFLAGS` and `LDFLAGS` when compiling and linking the target.
 Exported V functions and their dependencies remain available to linked C code.
+`@[export]` functions take their arguments and return their result with the C
+calling convention, including floating-point ones; variadic exports and
+exports passing or returning C aggregates by value are not supported by the
+AMD64 backend.
 Object output (`-o hello_world.o`) works without a target linker, including from an AMD64 host.
 For a Linux AMD64 ELF object, use `v -b amd64 -o hello_world.o hello_world.v`.
 
@@ -12861,10 +12914,9 @@ ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` 
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
 `#postinclude`, because its linker cannot link those sources yet. Use the C backend for them.
-ARM64 knows a fixed set of platform C constants. When producing a macOS ARM64 executable,
-it can ask the C toolchain for additional constants from the build's C includes and flags.
-Use the C backend if the native executable build still reports an unresolved C constant.
-Standalone ARM64 object output uses the known constants available to the native backend.
+ARM64 knows a fixed set of platform C constants. For macOS ARM64 executables and
+standalone objects, it can also ask the C toolchain for constants from the build's
+C includes and flags. Use the C backend if a constant still cannot be resolved.
 The supported set includes the memory-order and pthread compatibility constants used by
 V's synchronization runtime.
 The supported signal and terminal constants also include `C.SIGSTOP` and `C.BRKINT`.
@@ -12885,10 +12937,12 @@ v -b amd64 -o hello_world examples/hello_world.v
 Stored C function values support integer and pointer arguments with 64-bit integer, pointer,
 or void returns. Taking the address of a variadic C function, one with floating-point arguments
 or returns, or one returning a narrower integer produces a diagnostic. Direct C calls retain
-their scalar calling convention.
+their scalar calling convention. Calling a function pointer read from a C struct field uses the
+C calling convention, including floating-point arguments and results.
 C callbacks passed to or returned from C functions support 64-bit integer and pointer
 arguments, and 64-bit integer, pointer, or void returns. Unsupported callback conventions,
 including floating-point, narrow integer, aggregate, and variadic signatures, produce a diagnostic.
+Storing a V function into a C function-pointer field is checked as a C callback.
 
 Native 128-bit integers support the arithmetic, bitwise and shift operators, comparisons,
 compound assignments such as `+=` and `<<=`, `++` and `--`, range iteration, and casts to and
@@ -13987,6 +14041,31 @@ alignment and symbol directives `.align`, `.p2align`, `.balign`, `.globl`, `.glo
 `.p2align 1, 0x41`, whose fill can be a prefix of the next instruction, stop both checks for that
 template, and so does a `{`, as in a `{att|intel}` alternative, or a `//` comment. Neither check
 runs in a generic function in a normal build.
+
+In amd64 raw blocks of either syntax, the compiler also reports a block whose operands and clobbers
+need more registers at once than a class has: more than 4 of `rax`, `rbx`, `rcx` and `rdx`, which
+`Q` allows, more than 7 of those and `rsi`, `rdi` and `rbp`, which `R` allows, or more than 15
+general-purpose registers, all but `rsp`. When the template ends, each output and each clobber holds
+a register of its own. When it starts, so do each clobber, each early-clobber (`&`) output, and each
+register that an input or an in-out (`+`) output is fixed to. Each distinct integer literal that an
+input binds needs a register then too, but may share one with a fixed input or in-out output, which
+may hold the same value. An in-out output that is neither fixed to one register nor early-clobber
+may share with a fixed input or a literal in the same way, and a plain output with any input, so
+both count only at the end: 15 outputs and 15 different literal inputs fit. Only an operand whose
+constraint holds nothing but the letters `r`, `q`, `Q`, `R`, `a`, `b`, `c`, `d`, `S` and `D`, with
+`=`, `+` and `&`, is counted, or one without a constraint. A constraint that also allows memory or a
+constant, such as `rm` or `g`, a match to an output, `A`, `U`, `l`, a braced register name, or a
+second alternative is not counted, nor is an input bound to a variable unless its constraint fixes
+it to one register, as its value may equal another input's, nor a clobber given by number. So no
+report does not prove that a block builds: without optimization, or with a frame pointer, `rbp` is
+not free and only 14 fit. Some builds accept a block that this check reports: GCC and clang with
+`-mapxf -mapx-inline-asm-use-gpr32` let `r` use `r16` to `r31` as well, and tcc lets `R` use any
+register. A C compiler also accepts one that it drops before it assigns registers: a block under `if
+false`, or, with optimization, a block without `volatile` whose outputs are never read. clang
+accepts too many outputs or literal inputs of a constraint that lists several pinned registers, such
+as `=abcd`, but puts them all in one register, where they overwrite each other. Like the checks
+above, this one covers a function that is never called, but does not run in a generic function in a
+normal build.
 
 For a loop over a V buffer, bind a pointer and a block count as read-write register operands, bump
 the pointer inside the template, and decrement the count until it reaches zero:

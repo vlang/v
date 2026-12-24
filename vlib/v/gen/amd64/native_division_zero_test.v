@@ -1,6 +1,6 @@
 // vtest build: linux && amd64
 
-module amd64
+module main
 
 import os
 import v.util.vtest.native_fixture
@@ -69,6 +69,61 @@ fn main() {
 					'done',
 				], nonzero.output
 			}
+		}
+	}
+}
+
+// min_i64 / -1 does not fit in a signed 64-bit quotient. x86 idiv traps on it,
+// while V and the C backend wrap the quotient to min_i64 and give 0 for the
+// remainder.
+fn test_native_signed_division_overflow_wraps() {
+	$if linux && amd64 {
+		path := os.join_path(os.vtmp_dir(), 'amd64_division_overflow_${os.getpid()}.v')
+		output := path.all_before_last('.')
+		defer {
+			os.rm(path) or {}
+			os.rm(output) or {}
+		}
+		os.write_file(path, r'module main
+
+fn main() {
+    args := arguments()
+    low := i64(-9223372036854775807) - 1
+    mut divisor := i64(3)
+    if args[1] == "minus_one" { divisor = -1 }
+    match args[2] {
+        "div" { println(low / divisor) }
+        "mod" { println(low % divisor) }
+        else { panic("unknown operation") }
+    }
+}
+')!
+		for flags in [[]string{}, ['-prod']] {
+			compiled := native_fixture.run('amd64', @VEXE, native_test_compiler, [
+				@VEXE,
+				'-gc',
+				'none',
+				'-nocache',
+				'-b',
+				'amd64',
+				...flags,
+				'-o',
+				output,
+				path,
+			])
+			assert compiled.exit_code == 0, compiled.output
+			wrapped_div := os.exec([output, 'minus_one', 'div'])
+			assert wrapped_div.exit_code == 0, wrapped_div.output
+			assert wrapped_div.output.trim_space() == '-9223372036854775808', wrapped_div.output
+			wrapped_mod := os.exec([output, 'minus_one', 'mod'])
+			assert wrapped_mod.exit_code == 0, wrapped_mod.output
+			assert wrapped_mod.output.trim_space() == '0', wrapped_mod.output
+			ordinary_div := os.exec([output, 'three', 'div'])
+			assert ordinary_div.exit_code == 0, ordinary_div.output
+			assert ordinary_div.output.trim_space() == '-3074457345618258602', ordinary_div.output
+			ordinary_mod := os.exec([output, 'three', 'mod'])
+			assert ordinary_mod.exit_code == 0, ordinary_mod.output
+			assert ordinary_mod.output.trim_space() == '-2', ordinary_mod.output
 		}
 	}
 }

@@ -2,11 +2,11 @@ type MyString = string
 type MyInt = int
 
 struct S1 {
-	x fn (a int) MyString
+	x fn (a int) MyString @[required]
 }
 
 struct S2 {
-	y fn (a int) MyInt
+	y fn (a int) MyInt @[required]
 }
 
 fn get_string(a int) MyString {

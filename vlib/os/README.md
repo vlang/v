@@ -197,6 +197,12 @@ directories on Windows, and leave the attributes as they were when the removal f
 `os.rmdir_all()` continues after deletion errors and
 returns the first failure's message and code.
 
+A plain Windows path cannot reach an item whose name ends in a dot or a space, or is that of
+a device such as `NUL`. `os.windows_extended_path()`, which exists only on Windows, gives a
+path the `\\?\` form, through which such items below it are reached, except that a share may
+refuse the names of devices. Not every path gets that form: check that the result starts with
+`\\?\` before you pass it to `os.rmdir_all()` to remove a folder that can hold such names.
+
 `os.walk()` reports files only, and `os.walk_with_context()` reports directories
 too but cannot skip them, so neither lets you say "do not descend into this one",
 and a large tree has to be read in full. `os.walk_dir()` reports every entry,
@@ -428,6 +434,19 @@ defer {
     f.close()
 }
 ```
+
+To open a path without following a link as its final component, use `os.open_file_opts`
+with `no_follow: true`. It closes the check-then-open race of readers that verify a path
+is inside a root before opening it: a link swapped in after the check makes the open fail
+instead of escaping the root. On Windows a symbolic link or junction as the final
+component is rejected the same way. Other paths open as they do without `no_follow`;
+on Windows that means a plain directory fails to open. `no_follow` is not available in
+`-freestanding` builds.
+
+`File.stat()` returns the metadata of the open descriptor (`fstat`), so it describes the
+file that was opened even if its path is renamed or replaced afterwards. On POSIX, its
+`dev` and `inode` match `os.lstat()` of the path when nothing was swapped between the
+open and the stat.
 
 **Proven affected functions** <br>
 The following functions should be used with care and only when used correctly.

@@ -896,6 +896,19 @@ fn test_floorf_matches_floor() {
 	assert floorf(3.0) == f32(3.0)
 }
 
+fn test_floorf_special_cases() {
+	assert floorf(f32(inf(1))) == f32(inf(1))
+	assert floorf(f32(-inf(1))) == f32(-inf(1))
+	assert is_nan(f64(floorf(f32(nan()))))
+	assert f32_bits(floorf(f32(0.0))) == f32_bits(f32(0.0))
+	assert f32_bits(floorf(f32(-0.0))) == f32_bits(f32(-0.0))
+	assert floorf(f32(0.5)) == f32(0.0)
+	assert floorf(f32(-0.5)) == f32(-1.0)
+	// above 2^23 every f32 is already integral
+	assert floorf(f32(1e30)) == f32(1e30)
+	assert floorf(f32(-1e30)) == f32(-1e30)
+}
+
 const sqrtf_inputs = [f32(1.0), 9.0, 0.25, 100.0, 12345.0]!
 
 fn test_sqrtf_matches_sqrt() {

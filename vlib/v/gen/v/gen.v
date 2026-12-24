@@ -4551,10 +4551,18 @@ fn (mut g Gen) struct_decl(id flat.NodeId) {
 	fields := g.a.children_of(n)
 	compact := fields.len == 0 && g.empty_braced_body_is_compact(n, n.pos.end)
 		&& !g.has_comment_between(n.pos.offset, n.pos.end)
-	g.struct_fields(fields, g.struct_body_start(n), n.pos.end, compact)
+	if fields.len > 0 && g.a.node(fields.last()).kind == .fn_contract {
+		clause := g.a.node(fields.last())
+		g.struct_fields(fields[..fields.len - 1], g.struct_body_start(n), clause.pos.offset, compact, true)
+		g.write(' ${clause.typ_text()} ')
+		g.expr(g.a.child(clause, 0))
+		g.writeln('')
+	} else {
+		g.struct_fields(fields, g.struct_body_start(n), n.pos.end, compact, false)
+	}
 }
 
-fn (mut g Gen) struct_fields(fields []flat.NodeId, body_start int, end int, compact bool) {
+fn (mut g Gen) struct_fields(fields []flat.NodeId, body_start int, end int, compact bool, has_invariant bool) {
 	if fields.len > 0 || !compact {
 		g.writeln(' {')
 	} else {
@@ -4739,7 +4747,7 @@ fn (mut g Gen) struct_fields(fields []flat.NodeId, body_start int, end int, comp
 	}
 	g.emit_comments_before(end)
 	g.indent--
-	g.writeln('}')
+	if has_invariant { g.write('}') } else { g.writeln('}') }
 }
 
 fn (mut g Gen) enum_decl(id flat.NodeId) {
@@ -4947,7 +4955,10 @@ fn (mut g Gen) type_decl(id flat.NodeId) {
 	if variants.len > 0 {
 		g.sum_type_variants(variants)
 	} else if n.typ_text().len > 0 {
-		g.write(' = ${g.type_text(n.typ_text())}')
+		g.write(' = ')
+		if n.flags & flat.node_flag_distinct != 0 { g.write('distinct ') }
+		g.write(g.type_text(n.typ_text()))
+		if n.integer_range() != '' { g.write(' in ${n.integer_range()}') }
 	}
 	if !g.on_newline {
 		g.writeln('')

@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
@@ -93,9 +94,14 @@ fn borrowed(text string) {
 	view := View{text}
 	eprintln('BEGIN borrowed')
 	a := 'x ${text} y'
-	b := 'x ${identity(text)} y'
-	c := 'x ${view} y'
 	eprintln('END borrowed')
+	// Autofree clones returned by-value parameters and receiver fields.
+	eprintln('BEGIN returned_param')
+	b := 'x ${identity(text)} y'
+	eprintln('END returned_param')
+	eprintln('BEGIN returned_field')
+	c := 'x ${view} y'
+	eprintln('END returned_field')
 	assert a == 'x cc y'
 	assert b == a
 	assert c == a
@@ -162,6 +168,12 @@ fn main() {
 }
 "
 
+fn run_interpolation_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 2)
+}
+
 fn test_autofree_releases_owned_interpolation_parts_after_joining() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_interpolation_temporary_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -172,21 +184,28 @@ fn test_autofree_releases_owned_interpolation_parts_after_joining() {
 	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
 		extra_args << ['-cc', 'clang', '-cflags', '-fsanitize=address -g']
 	}
+	mut commands := [][]string{}
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, 'run', source])
+		output := os.join_path(root, if mode.len > 0 { 'serial' } else { 'parallel' })
+		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', output, 'run', source]
+	}
+	for i, out in run_interpolation_commands(commands) {
+		mode := commands[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
-			'direct':        1
-			'two_parts':     1
-			'parenthesized': 1
-			'converted':     1
-			'duration':      1
-			'cloned':        1
-			'borrowed':      0
-			'callback':      0
-			'nonallocating': 0
-			'ordered':       2
+			'direct':         1
+			'two_parts':      1
+			'parenthesized':  1
+			'converted':      1
+			'duration':       1
+			'cloned':         1
+			'borrowed':       0
+			'returned_param': 1
+			'returned_field': 1
+			'callback':       0
+			'nonallocating':  0
+			'ordered':        2
 		} {
 			assert out.output.contains('BEGIN ${region}\n'), out.output
 			assert out.output.contains('END ${region}\n'), out.output
@@ -203,8 +222,6 @@ fn test_interpolation_part_cleanup_respects_manualfree_and_default_mode() {
 	root := os.join_path(os.vtmp_dir(), 'interpolation_temporary_opt_out_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.c')
 	body := r"fn cols(n int) string {
 	return 'c'.repeat(n)
 }
@@ -215,13 +232,22 @@ fn main() {
 	assert value == 'x ccc y'
 }
 "
+	mut commands := [][]string{}
+	mut outputs := []string{}
 	for manual in [false, true] {
+		name := if manual { 'manual' } else { 'default' }
+		source := os.join_path(root, '${name}.v')
+		output := os.join_path(root, '${name}.c')
+		outputs << output
 		program := if manual { body.replace('fn main()', '@[manualfree]\nfn main()') } else { body }
 		os.write_file(source, program)!
 		flags := if manual { ['-autofree'] } else { []string{} }
-		compiled := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-			'none', ...flags, '-o', output, source])
-		assert compiled.exit_code == 0, compiled.output
+		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc', 'none',
+			...flags, '-o', output, source]
+	}
+	for i, compiled in run_interpolation_commands(commands) {
+		assert compiled.exit_code == 0, '${commands[i]}: ${compiled.output}'
+		output := outputs[i]
 		generated := os.read_file(output)!
 		mut main_lines := []string{}
 		mut in_main := false
@@ -240,7 +266,7 @@ fn main() {
 		}
 		assert main_lines.len > 0, generated
 		main_body := main_lines.join('\n')
-		assert !main_body.contains('v_free(__internal_symbol_join_'), main_body
+		assert !main_body.contains('v_free(__j'), main_body
 	}
 }
 
@@ -271,17 +297,13 @@ fn testsuite_end() {
 	os.rmdir_all(capture_tmp) or {}
 }
 
-fn check_capture(name string, code string, serial bool) os.Result {
-	return check_capture_in_mode(name, code, serial, '-ownership')
-}
-
-fn check_capture_in_mode(name string, code string, serial bool, mode string) os.Result {
+fn check_capture(name string, code string, mode string) []os.Result {
 	source := os.join_path(capture_tmp, '${name}.v')
 	os.write_file(source, code) or { panic(err) }
-	return run_capture(source, serial, mode)
+	return run_capture(source, mode)
 }
 
-fn run_capture(source string, serial bool, mode string, flags ...string) os.Result {
+fn run_capture(source string, mode string, flags ...string) []os.Result {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
@@ -291,15 +313,22 @@ fn run_capture(source string, serial bool, mode string, flags ...string) os.Resu
 		@VEXE
 	}
 	vlib := os.join_path(capture_root, 'vlib')
-	mut args := ['-nocache', mode, '-d', 'ownership', '-path', '${vlib}|@vlib|@vmodules']
-	if serial {
-		args << '-no-parallel'
+	mut commands := [][]string{}
+	for serial in [true, false] {
+		mut args := ['-nocache', mode, '-d', 'ownership', '-path', '${vlib}|@vlib|@vmodules']
+		if serial {
+			args << '-no-parallel'
+		}
+		output := os.join_path(capture_tmp, '${os.file_name(source)}_${serial}')
+		args << [...flags, '-o', output, 'run', source]
+		commands << args
 	}
-	args << [...flags, 'run', source]
-	return cmdexec.run_in_merged_with_env(compiler, args, '', {
-		'VFLAGS':               ''
-		'VTOOLS_CACHE_VERBOSE': ''
-	})
+	return parallel.amap(commands, fn [compiler] (args []string) os.Result {
+		return cmdexec.run_in_merged_with_env(compiler, args, '', {
+			'VFLAGS':               ''
+			'VTOOLS_CACHE_VERBOSE': ''
+		})
+	}, workers: 2)
 }
 
 fn nested_array_lambda_capture(name string) string {
@@ -314,8 +343,7 @@ fn nested_array_lambda_capture(name string) string {
 fn test_autofree_nested_array_lambda_capture_can_be_regenerated_for_assertions() {
 	code := 'fn invoke(callback fn () string) string { return callback() }\n' +
 		nested_array_lambda_capture('main')
-	for serial in [true, false] {
-		result := check_capture_in_mode('nested_array_lambda', code, serial, '-autofree')
+	for result in check_capture('nested_array_lambda', code, '-autofree') {
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -364,8 +392,7 @@ ${after}'
 	accepted += '\n' + nested_array_lambda_capture('check_nested_array_lambda_capture') + '\n'
 	calls << '\tcheck_nested_array_lambda_capture()'
 	accepted += '\nfn main() {\n${calls.join('\n')}\n}\n'
-	for serial in [true, false] {
-		result := check_capture('aggregate_capture', accepted, serial)
+	for result in check_capture('aggregate_capture', accepted, '-ownership') {
 		assert result.exit_code == 0, result.output
 	}
 	rejections << capture_descendant_rejections()
@@ -427,8 +454,7 @@ fn main() {
  println("ok")
 }
 '
-	for serial in [true, false] {
-		result := check_capture('drop_descendants', code, serial)
+	for result in check_capture('drop_descendants', code, '-ownership') {
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space().ends_with('ok'), result.output
 	}
@@ -492,8 +518,7 @@ fn check_capture_rejections(declarations string, cases []CaptureRejection) ! {
 		calls << '\t${case.name}()'
 	}
 	os.write_file(os.join_path(batch, 'main.v'), 'module main\n\n${declarations}\nfn main() {\n${calls.join('\n')}\n}\n')!
-	for serial in [true, false] {
-		result := run_capture(batch, serial, '-ownership', '-nocolor')
+	for result in run_capture(batch, '-ownership', '-nocolor') {
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		assert diagnostics.len == cases.len, result.output
@@ -505,12 +530,11 @@ fn check_capture_rejections(declarations string, cases []CaptureRejection) ! {
 }
 
 fn test_nested_local_shadowing_remains_an_error() {
-	for serial in [true, false] {
-		result := check_capture('local_shadow', r'fn main() {
+	for result in check_capture('local_shadow', r'fn main() {
  value := "outer"
  { value := "inner"; assert value == "inner" }
  assert value == "outer"
-}', serial)
+}', '-ownership') {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('redefinition of `value`'), result.output
 	}

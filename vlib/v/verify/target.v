@@ -2,9 +2,34 @@ module verify
 
 import v.flat
 
-// V exposes sizeof as u32, while an uncast C sizeof produces size_t. Only
-// admit direct comparisons and storage/cast boundaries so a wider intermediate
-// cannot change the result of a shift or bitwise complement.
+// has_wide_size reports whether an operand has the C type `size_t` where V has
+// `u32`: V exposes `sizeof` as `u32`, while an uncast C `sizeof` produces `size_t`.
+// Sums and products that fit into `u32` have the same value in both; a left shift,
+// a negation or a complement does not. A cast, a call or an index ends the wide type.
+fn (g &Generator) has_wide_size(id flat.NodeId) bool {
+	return g.has_wide_size_in(id, 0)
+}
+
+fn (g &Generator) has_wide_size_in(id flat.NodeId, depth int) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .sizeof_expr { return true }
+	if node.kind in [.cast_expr, .call, .index] { return false }
+	if node.kind in [.ident, .selector] {
+		// A constant keeps the C type of its initializer. The name can also be the
+		// one of a local or a field, which have the V type.
+		for _, constants in g.module_constants {
+			id_of := constants[node.value] or { continue }
+			if int(id_of) >= 0 && int(id_of) < g.a.nodes.len && id_of != id && depth < 8
+				&& g.has_wide_size_in(id_of, depth + 1) {
+				return true
+			}
+		}
+		return false
+	}
+	return g.a.children_of(node).any(g.has_wide_size_in(it, depth))
+}
+
 fn (mut g Generator) size_or_value(id flat.NodeId, mut state State) !Value {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return g.expression(id, mut state) }
 	node := g.a.node(id)
@@ -12,12 +37,19 @@ fn (mut g Generator) size_or_value(id flat.NodeId, mut state State) !Value {
 		return g.expression(id, mut state)
 	}
 	name := node.value_text()
+	if (node.children_count != 0 || name in state.bindings) && !g.in_contract
+		&& g.constant_stack.len == 0 {
+		// The size of what the operand names, which is not evaluated.
+		return g.fresh_scalar(g.source_text(node), .unsigned)
+	}
 	if node.children_count != 0 || name in state.bindings {
 		return g.failure(node, 'sizeof requires a builtin scalar type')
 	}
-	typ := g.scalar(node, name)!
-	if typ != .boolean && !typ.is_integer() {
-		return g.failure(node, 'unsupported sizeof operand')
+	// The size of a struct or other type is not modeled, but it fits in the
+	// `u32` that V gives it.
+	typ := g.scalar(node, name) or { return g.fresh_scalar(g.source_text(node), .unsigned) }
+	if typ != .boolean && !typ.is_integer() && !typ.is_float() {
+		return g.fresh_scalar(g.source_text(node), .unsigned)
 	}
 	size := if typ == .boolean { 1 } else { g.width(typ) / 8 }
 	return Value{ typ: .unsigned, term: '(_ bv${size} 32)' }

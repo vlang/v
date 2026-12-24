@@ -89,6 +89,34 @@ fn test_brotli_callback_full_decode_and_abort() {
 	assert aborted.calls == 1
 }
 
+fn test_brotli_decompress_bounded() {
+	if skip_without_brotli() {
+		return
+	}
+	data := []u8{len: 1 << 20}
+	compressed := compress(data, quality: 5)!
+	exact := decompress_bounded(compressed, data.len)!
+	assert exact == data
+	over_limit := decompress_bounded(compressed, data.len - 1) or {
+		assert err.msg().contains('exceeds the limit')
+		[]u8{}
+	}
+	assert over_limit.len == 0
+	zero_limit := decompress_bounded(compressed, 0) or {
+		assert err.msg().contains('exceeds the limit')
+		[]u8{}
+	}
+	assert zero_limit.len == 0
+	negative_limit := decompress_bounded(compressed, -1) or {
+		assert err.msg().contains('must not be negative')
+		[]u8{}
+	}
+	assert negative_limit.len == 0
+	empty_compressed := compress([]u8{})!
+	empty := decompress_bounded(empty_compressed, 0)!
+	assert empty.len == 0
+}
+
 fn test_brotli_invalid_params() {
 	if skip_without_brotli() {
 		return
@@ -111,18 +139,14 @@ fn test_brotli_invalid_stream() {
 	assert false
 }
 
-fn test_msan_unpoison_links_to_a_runtime_without_dynamic_exports() ! {
-	$if !linux && !macos {
-		return
-	}
-	if !is_available() {
+fn start_msan_linkage_probe(root string) ![]thread os.Result {
+	mut jobs := []thread os.Result{}
+	if !brotli_test_libraries_available {
 		eprintln('skipping compress.brotli MSan linkage test; libbrotli is not available')
-		return
+		return jobs
 	}
-	compiler := os.find_abs_path_of_executable('clang') or { return }
-	root := os.join_path(os.vtmp_dir(), 'brotli_msan_linkage_${os.getpid()}')
+	compiler := os.find_abs_path_of_executable('clang') or { return jobs }
 	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
 	header := os.join_path(root, 'runtime.h')
 	os.write_file(header, '#include <stddef.h>\nvoid __msan_unpoison(const volatile void *ptr, size_t len);\n' +
 		'int brotli_msan_calls(void);\nint brotli_msan_exported(void);\n')!
@@ -141,12 +165,12 @@ fn test_msan_unpoison_links_to_a_runtime_without_dynamic_exports() ! {
 		' assert C.brotli_msan_exported() == 0\n}\n')!
 	// Exercise the feature-selected linkage on hosts without a MemorySanitizer
 	// runtime. The hidden mock deliberately cannot be found using dlsym.
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-nocache', '-gc', 'none',
+	jobs << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-nocache', '-gc', 'none',
 		'-cflags', '-D__has_feature(x)=x -Dmemory_sanitizer=1 -Wno-builtin-macro-redefined', 'run',
 		source], @VEXEROOT, {
 		'VFLAGS': ''
 	})
-	assert result.exit_code == 0, result.output
+	return jobs
 }
 
 // Keep Clang as the normal regression compiler; constrained CI can select
@@ -193,84 +217,93 @@ fn test_module_cache_objects_ignore_program_units() ! {
 	assert module_cache_test_objects(root) != objects
 }
 
-fn test_web_imports_retain_the_module_cache() ! {
+fn test_brotli_msan_linkage_and_web_import_module_cache() ! {
 	$if !linux && !macos {
 		return
 	}
-	compiler := module_cache_test_compiler() or { return }
 	root := os.join_path(os.vtmp_dir(), 'brotli_web_cache_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	// The web modules share most of their dependencies. Keep a fresh cache for
-	// this test, then reuse it across the independent import programs.
-	cache := os.join_path(root, 'cache')
-	environment := {
-		'VFLAGS':         ''
-		'V3CACHE':        cache
-		'V3_CACHE_TRACE': '1'
-	}
-	for module_name, type_name in {
-		'net.http':      'http.Request'
-		'net.websocket': 'websocket.Client'
-		'veb':           'veb.Context'
-	} {
-		name := module_name.replace('.', '_')
-		source := os.join_path(root, '${name}.v')
-		program := os.join_path(root, name)
-		module_object_prefix := type_name.all_before('.') + '_'
-		os.write_file(source, 'import ${module_name}\nfn main() { println(sizeof(${type_name}) > 0) }\n')!
-		mut cached_objects := []string{}
-		for build in 0 .. 2 {
-			result := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-o', program, source], @VEXEROOT, environment)
-			assert result.exit_code == 0, '${module_name}: ${result.output}'
-			assert !result.output.contains('module cache fallback'), result.output
-			objects := module_cache_test_objects(cache)
-			if build == 0 {
-				assert objects.any(os.file_name(it).starts_with(module_object_prefix)), '${module_name}: no object for the imported module was cached: ${result.output}'
-				cached_objects = objects.clone()
-			} else {
-				assert objects == cached_objects, '${module_name}: cached module objects changed: ${result.output}'
-			}
-			run := cmdexec.run(program, [])
-			assert run.exit_code == 0, run.output
-			assert run.output == 'true\n', run.output
+	// The hidden MSan runtime uses -nocache and its own source directory.
+	// Join it before cleanup even when a cache check fails or is skipped.
+	msan := start_msan_linkage_probe(os.join_path(root, 'msan'))!
+	defer {
+		for result in msan.wait() {
+			assert result.exit_code == 0, result.output
 		}
 	}
-}
-
-fn test_brotli_unpoison_helper_survives_module_cache() ! {
-	$if !linux && !macos {
-		return
-	}
 	compiler := module_cache_test_compiler() or { return }
-	root := os.join_path(os.vtmp_dir(), 'brotli_noop_cache_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'main')
 	cache := os.join_path(root, 'cache')
-	program_source := 'import compress.brotli\n' +
-		'fn main() {\n' +
-		'\tencoded := brotli.compress([]u8{}, brotli.CompressParams{}) or { panic(err) }\n' +
-		'\t_ := brotli.decompress(encoded, brotli.DecompressParams{}) or { panic(err) }\n' +
-		'}\n'
-	os.write_file(source, program_source)!
 	environment := {
 		'VFLAGS':         ''
 		'V3CACHE':        cache
 		'V3_CACHE_TRACE': '1'
+	}
+	// Populate and verify the shared HTTP cache before building its dependents.
+	check_web_module_cache(root, compiler, environment, {
+		'net.http': 'http.Request'
+	})!
+	check_web_module_cache(root, compiler, environment, {
+		'net.websocket': 'websocket.Client'
+		'veb':           'veb.Context'
+	})!
+}
+
+fn check_web_module_cache(root string, compiler string, environment map[string]string, modules map[string]string) ! {
+	names := modules.keys()
+	mut programs := []string{}
+	for module_name in names {
+		type_name := modules[module_name]
+		program := os.join_path(root, module_name.replace('.', '_'))
+		programs << program
+		// net.http already depends on Brotli. Link the unpoison helper in both builds
+		// and exercise it when the optional runtime libraries are installed.
+		program_source := if module_name == 'net.http' {
+			'import ${module_name}
+import compress.brotli
+
+fn main() {
+	if brotli.is_available() {
+		encoded := brotli.compress([]u8{}, brotli.CompressParams{})!
+		assert brotli.decompress(encoded, brotli.DecompressParams{})!.len == 0
+	}
+	println(sizeof(${type_name}) > 0)
+}
+'
+		} else {
+			'import ${module_name}\nfn main() { println(sizeof(${type_name}) > 0) }\n'
+		}
+		os.write_file(program + '.v', program_source)!
 	}
 	mut cached_objects := []string{}
 	for build in 0 .. 2 {
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-o', program, source], @VEXEROOT, environment)
-		assert result.exit_code == 0, result.output
-		assert !result.output.contains('module cache fallback'), result.output
-		objects := module_cache_test_objects(cache)
-		assert objects.len > 0, '${build}: no module objects were cached: ${result.output}'
+		mut workers := []thread os.Result{}
+		for program in programs {
+			workers << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-o', program,
+				program + '.v'], @VEXEROOT, environment)
+		}
+		// Inspect the cache only after all writers have finished.
+		results := workers.wait()
+		objects := module_cache_test_objects(environment['V3CACHE'])
+		for i, result in results {
+			module_name := names[i]
+			assert result.exit_code == 0, '${module_name}: ${result.output}'
+			assert !result.output.contains('module cache fallback'), result.output
+			if build == 0 {
+				module_object_prefix := modules[module_name].all_before('.') + '_'
+				assert objects.any(os.file_name(it).starts_with(module_object_prefix)), '${module_name}: no object for the imported module was cached: ${result.output}'
+				if module_name == 'net.http' {
+					assert objects.any(os.file_name(it).starts_with('brotli_')), 'Brotli module was not cached: ${result.output}'
+				}
+			}
+			run := cmdexec.run(programs[i], [])
+			assert run.exit_code == 0, run.output
+			assert run.output == 'true\n', run.output
+		}
 		if build == 0 {
 			cached_objects = objects.clone()
 		} else {
-			assert objects == cached_objects, 'cached module objects changed: ${result.output}'
+			assert objects == cached_objects, '${names}: cached module objects changed'
 		}
 	}
 }

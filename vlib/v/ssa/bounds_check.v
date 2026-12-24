@@ -87,7 +87,7 @@ fn (mut b Builder) generate_bounds_panic_body(func_id int) {
 			message = b.block_instr3(.call, message_block, b.str_type, plus_ref, message, suffix)
 		}
 		b.block_instr2(.call, message_block, b.void_type, panic_ref, message)
-		b.block_instr0(.unreachable, message_block, b.void_type)
+		b.end_panic_stub_call(message_block)
 	}
 }
 
@@ -137,6 +137,13 @@ fn fn_source_position_key(node flat.Node) u64 {
 // index_needs_bounds_check reports whether the `.index` node `node` is checked.
 @[inline]
 fn (b &Builder) index_needs_bounds_check(node &flat.Node) bool {
+	if b.checked_unsafe {
+		// `-checked-unsafe` keeps the checks that `unsafe` and
+		// `@[direct_array_access]` normally skip, like the C backend. Only a
+		// transform-proven in-range index stays unchecked, unless
+		// `-force-bounds-checking` asks for it too.
+		return b.force_bounds_checks || !node.is_in_range_index()
+	}
 	if !b.bounds_checks || b.unsafe_depth > 0 {
 		return false
 	}
@@ -189,7 +196,7 @@ fn (mut b Builder) emit_bounds_failure_branch(fn_id int, failed ValueID, kind In
 	fn_ref := b.m.add_value(.func_ref, b.void_type, bounds_panic_fn_name, fn_id)
 	kind_value := b.m.get_or_add_const(b.i64_type, '${int(kind)}')
 	b.emit4(.call, b.void_type, fn_ref, kind_value, index, length)
-	b.emit0(.unreachable, b.void_type)
+	b.end_internal_panic(fail)
 	b.cur_block = ok
 }
 
@@ -408,6 +415,14 @@ fn (b &Builder) is_array_header_path(id flat.NodeId) bool {
 	return false
 }
 
+fn (b &Builder) array_store_unwrap_parens(id flat.NodeId) flat.Node {
+	mut node := b.a.nodes[int(id)]
+	for node.kind == .paren && node.children_count > 0 {
+		node = b.a.nodes[int(b.a.child(&node, 0))]
+	}
+	return node
+}
+
 // build_array_store_after_rhs builds `a[i] = rhs` when `rhs` calls a function.
 // Like `array_set` of the C backend, the address of the array and the index are
 // taken first, while the length and the data pointer are read after `rhs`, which
@@ -422,7 +437,15 @@ fn (mut b Builder) build_array_store_after_rhs(lhs_id flat.NodeId, lhs flat.Node
 	type_name := b.checked_expr_type_name(base_id)
 	shape := flat.source_type_shape(type_name)
 	if !shape.has(.array_type) || shape.has(.map_type) || shape.has(.pointer)
-		|| b.is_fixed_array_type_name(type_name) || !b.is_array_header_path(base_id) {
+		|| b.is_fixed_array_type_name(type_name) {
+		return false
+	}
+	base := b.array_store_unwrap_parens(base_id)
+	// A dereferenced call already returns the header address. Evaluate it once
+	// before the index and keep the data load after the RHS.
+	deref_call := base.kind == .prefix && base.op == .mul && base.children_count == 1
+		&& b.array_store_unwrap_parens(b.a.child(&base, 0)).kind == .call
+	if !deref_call && !b.is_array_header_path(base_id) {
 		return false
 	}
 	array_ptr_type := b.m.type_store.get_ptr(b.array_type)

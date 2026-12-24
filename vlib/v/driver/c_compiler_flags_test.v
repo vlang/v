@@ -81,31 +81,36 @@ fn test_clang_lifetime_workaround_reaches_native_builds_and_c_projects() {
 	root := os.join_path(os.vtmp_dir(), 'v_clang_lifetime_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	wrapper := os.join_path(root, 'clang-wrapper')
 	source := os.join_path(root, 'main.v')
-	program := os.join_path(root, 'program')
 	os.write_file(source, "fn main() { assert ' hello '.trim_space() == 'hello' }\n")!
-	for version in ['14.0.6', '19.1.7'] {
+	versions := ['14.0.6', '19.1.7']
+	for version in versions {
+		wrapper := os.join_path(root, 'clang-wrapper-${version}')
 		os.write_file(wrapper, '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "clang version ${version}"\n  exit 0\nfi\nexec ${os.quoted_path(clang)} "$@"\n')!
 		os.chmod(wrapper, 0o700)!
+	}
+	mut builds := []thread os.Result{}
+	mut exports := []thread os.Result{}
+	for version in versions {
+		wrapper := os.join_path(root, 'clang-wrapper-${version}')
+		program := os.join_path(root, 'program_${version}')
+		project := os.join_path(root, 'project_${version}')
 		args := ['-nocache', '-gc', 'none', '-cc', wrapper, '-cflags', '-O2', '-showcc']
-		mut build_args := args.clone()
-		build_args << ['-o', program, source]
-		built := cmdexec.run_in(@VEXE, build_args, root)
+		builds << spawn cmdexec.run_in(@VEXE, [...args, '-o', program, source], root)
+		exports << spawn cmdexec.run_in(@VEXE, [...args, '-generate-c-project', project, '-o',
+			program + '.c', source], root)
+	}
+	build_results := builds.wait()
+	export_results := exports.wait()
+	for i, version in versions {
+		program := os.join_path(root, 'program_${version}')
+		project := os.join_path(root, 'project_${version}')
+		built := build_results[i]
 		assert built.exit_code == 0, built.output
 		assert built.output.contains('-disable-lifetime-markers') == (version == '14.0.6'), built.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
-		project := os.join_path(root, 'project_${version}')
-		mut export_args := args.clone()
-		export_args << [
-			'-generate-c-project',
-			project,
-			'-o',
-			os.join_path(root, 'program.c'),
-			source,
-		]
-		exported := cmdexec.run_in(@VEXE, export_args, root)
+		exported := export_results[i]
 		assert exported.exit_code == 0, exported.output
 		makefile := os.read_file(os.join_path(project, 'Makefile'))!
 		assert makefile.contains('-disable-lifetime-markers') == (version == '14.0.6'), makefile
@@ -535,7 +540,7 @@ fn test_v_tcc_linux_output_declares_backtrace() {
 	}
 	source := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'main.c')
-	os.write_file(source, 'fn main() {}\n')!
+	os.write_file(source, 'fn main() { print_backtrace() }\n')!
 	old_vflags := os.getenv_opt('VFLAGS')
 	os.unsetenv('VFLAGS')
 	defer {
@@ -587,21 +592,23 @@ fn test_macos_linux_cross_compile_selects_postgres_sysroot_headers() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main.c')
 	os.write_file(source, 'import db.pg\nfn main() { println(pg.Config{}) }\n')!
-	old_vflags := os.getenv_opt('VFLAGS')
-	os.unsetenv('VFLAGS')
-	defer {
-		if value := old_vflags {
-			os.setenv('VFLAGS', value, true)
-		}
-	}
 	// C output exercises conditional headers without requiring a cross toolchain or libpq.
-	for target_os in ['macos', 'linux'] {
-		build := cmdexec.run(@VEXE, ['-nocache', '-cc', 'clang', '-os', target_os, '-o', output,
-			source])
+	targets := ['macos', 'linux']
+	mut builds := []thread os.Result{}
+	mut outputs := []string{}
+	for target_os in targets {
+		output := os.join_path(root, '${target_os}.c')
+		outputs << output
+		builds << spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-cc', 'clang', '-os',
+			target_os, '-o', output, source], '', {
+			'VFLAGS': ''
+		})
+	}
+	for i, build in builds.wait() {
+		target_os := targets[i]
 		assert build.exit_code == 0, build.output
-		c_source := os.read_file(output)!
+		c_source := os.read_file(outputs[i])!
 		assert c_source.contains('#include <libpq/libpq-fe.h>') == (target_os == 'linux')
 		assert c_source.contains('#include <libpq/pg_config.h>') == (target_os == 'linux')
 		assert c_source.contains('#include <libpq-fe.h>') == (target_os == 'macos')
@@ -2670,22 +2677,31 @@ fn test_v_tcc_flags_dump_matches_monolithic_command() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	output := os.join_path(root, 'main')
-	dump_file := os.join_path(root, 'flags.txt')
 	mut sources := ['fn main() {}\n']
 	$if macos {
 		sources << '#flag -F${root}\n#flag -framework CoreFoundation\nfn main() {}\n'
 	}
-	for source_text in sources {
+	for source_index, source_text in sources {
 		os.write_file(source, source_text)!
+		mut dump_jobs := []thread os.Result{}
+		mut build_jobs := []thread os.Result{}
+		mut dump_files := []string{}
 		for strict in [false, true] {
 			mut args := ['-no-retry-compilation', '-nocache', '-cc', 'tcc', '-gc', 'none']
 			if strict {
 				args << '-cstrict'
 			}
-			mut dump_args := args.clone()
-			dump_args << ['-dump-c-flags', '-', '-o', output, source]
-			flags_dump := cmdexec.run(@VEXE, dump_args)
+			output := os.join_path(root, 'main_${source_index}_${strict}')
+			dump_file := output + '.txt'
+			dump_files << dump_file
+			dump_jobs << spawn cmdexec.run(@VEXE, [...args, '-dump-c-flags', '-', '-o',
+				output + '_stdout', source])
+			build_jobs << spawn cmdexec.run(@VEXE, [...args, '-showcc', '-dump-c-flags', dump_file,
+				'-o', output, source])
+		}
+		dumps := dump_jobs.wait()
+		builds := build_jobs.wait()
+		for i, flags_dump in dumps {
 			assert flags_dump.exit_code == 0, flags_dump.output
 			dump_lines := flags_dump.output.split_into_lines().filter(it.len > 0)
 			// value-taking flags share a line with their quoted value (`-I "/path"`)
@@ -2699,9 +2715,7 @@ fn test_v_tcc_flags_dump_matches_monolithic_command() {
 					}
 				}
 			}
-			mut build_args := args.clone()
-			build_args << ['-showcc', '-dump-c-flags', dump_file, '-o', output, source]
-			build := cmdexec.run(@VEXE, build_args)
+			build := builds[i]
 			assert build.exit_code == 0, build.output
 			commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> ')
 				&& it.contains('-o out'))
@@ -2716,7 +2730,7 @@ fn test_v_tcc_flags_dump_matches_monolithic_command() {
 				assert actual.any(it.contains('CoreFoundation.framework'))
 				assert !actual.any(it.starts_with('-F'))
 			}
-			assert os.read_lines(dump_file)! == dump_lines
+			assert os.read_lines(dump_files[i])! == dump_lines
 		}
 	}
 }

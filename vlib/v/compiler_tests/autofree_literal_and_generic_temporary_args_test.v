@@ -1,4 +1,16 @@
+import arrays.parallel
 import os
+
+const argument_modes = [['-no-parallel'], []string{}]
+
+fn run_argument_modes(source string, flags []string) []os.Result {
+	return parallel.amap(argument_modes, fn [source, flags] (mode []string) os.Result {
+		name := if mode.len == 0 { 'parallel' } else { 'serial' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', ...flags, ...mode, '-o',
+			output, 'run', source])
+	}, workers: 2)
+}
 
 fn test_autofree_releases_fresh_literal_arguments() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_literal_arg_${os.getpid()}')
@@ -7,10 +19,9 @@ fn test_autofree_releases_fresh_literal_arguments() {
 	source := os.join_path(root, 'main.c.v')
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/autofree_literal_arg.vv'),
 		source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'track_heap', ...mode, '-o', os.join_path(root, 'program'), 'run',
-			source])
+	for i, out in run_argument_modes(source, ['-no-retry-compilation', '-no-memory-limit', '-d',
+		'track_heap']) {
+		mode := argument_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == '15\nPROBE DROP\nok', out.output
 	}
@@ -46,7 +57,6 @@ fn borrowed(s string, b Box) {
 	println(s)
 	println(b)
 	println(b.str())
-	println(id(s))
 }
 
 fn in_loop(n int) {
@@ -71,6 +81,9 @@ fn main() {
 	eprintln("BEGIN borrowed")
 	borrowed(s, b)
 	eprintln("END borrowed")
+	eprintln("BEGIN returned_copy")
+	println(id(s))
+	eprintln("END returned_copy")
 	eprintln("BEGIN loop")
 	in_loop(3)
 	eprintln("END loop")
@@ -81,23 +94,24 @@ fn main() {
 
 // A fresh string passed straight to a print builtin is freed after the call: a
 // `.str()` temporary of a number, an interpolation, a concatenation or a clone.
-// Strings the caller doesn't own (locals, parameters, user `str()` results that
-// return a field, results of a function returning its parameter) are left alone.
+// Printing the parameter leaves it alive. Returning it through id creates a
+// separate string that must be freed after printing.
 fn test_autofree_frees_fresh_print_args() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_print_fresh_arg_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_print_fresh_arg_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_argument_modes(source, ['-no-retry-compilation', '-no-memory-limit', '-d',
+		'trace_free']) {
+		mode := argument_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
-			'ints':     4
-			'strings':  4
-			'borrowed': 0
-			'loop':     3
+			'ints':          4
+			'strings':       4
+			'borrowed':      0
+			'returned_copy': 1
+			'loop':          3
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
@@ -281,9 +295,8 @@ fn test_autofree_releases_borrowed_fresh_arguments_after_generic_calls() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_generic_temporary_arg_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-nocache', '-autofree', '-gc', 'none', '-d', 'trace_free',
-			...mode, 'run', source])
+	for i, out in run_argument_modes(source, ['-b', 'c', '-d', 'trace_free']) {
+		mode := argument_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.contains('LEFT\nRIGHT\n'), out.output
 		automatic_trace := out.output.all_after('BEGIN automatic_probe\n').all_before('END automatic_probe\n')

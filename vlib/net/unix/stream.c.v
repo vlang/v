@@ -165,7 +165,7 @@ pub fn (mut c StreamConn) read_deadline() !time.Time {
 	return error('none')
 }
 
-// set_read_deadlien sets the read deadline
+// set_read_deadline sets the read deadline
 pub fn (mut c StreamConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
@@ -209,7 +209,7 @@ pub fn (mut c StreamConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 
-// wait_for_read blocks until the socket is ready to write
+// wait_for_write blocks until the socket is ready to write
 @[inline]
 pub fn (mut c StreamConn) wait_for_write() ! {
 	return wait_for_write(c.sock.handle, c.write_deadline, c.write_timeout)
@@ -381,7 +381,7 @@ mut:
 }
 
 fn new_stream_socket(socket_path string) !StreamSocket {
-	handle := net.socket_error(C.socket(i32(net.AddrFamily.unix), i32(net.SocketType.tcp), 0))!
+	handle := net.new_socket_handle(.unix, .tcp, 0)!
 	mut s := StreamSocket{
 		handle:      handle
 		socket_path: socket_path

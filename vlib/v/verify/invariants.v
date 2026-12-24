@@ -7,17 +7,48 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	g.in_induction = true
 	defer { g.in_induction = saved }
 	parts := g.a.children_of(node)
+	if parts.len >= 3 && node.value in ['', 'c_style'] && (node.value == 'c_style'
+		|| g.a.node(parts[0]).kind != .empty
+		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty) {
+		// `for {}` and `for init; condition; post {}` without invariants are
+		// expanded like a conditional loop.
+		g.in_induction = saved
+		g.c_style_loop(node, parts, mut state)!
+		return
+	}
+	if parts.len == 3 && node.value == '' && !g.contains_value_branch(parts[1]) {
+		// `for condition {}` waits.
+		g.in_induction = saved
+		g.arbitrary_loop(node, ArbitraryLoop{
+			form:      .conditional
+			condition: parts[1]
+		}, 'a loop without a body is unsupported here', mut state)!
+		return
+	}
 	if parts.len < 4 || node.value != '' || g.a.node(parts[0]).kind != .empty
 		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty
 		|| g.contains_value_branch(parts[1]) {
 		return g.failure(node, 'unsupported loop, expected a condition and a leading invariant')
 	}
+	mut measure := ''
 	mut end := 3
 	for end < parts.len {
 		clause := g.a.node(parts[end])
 		if clause.kind != .assert_stmt || clause.children_count != 2 { break }
 		message := g.a.child_node(clause, 1)
-		if message.kind != .string_literal || message.value != 'invariant' { break }
+		if message.kind != .string_literal || message.value !in ['invariant', 'decreases'] { break }
+		if message.value == 'decreases' {
+			expr := g.a.child_node(clause, 0)
+			if measure != '' || expr.kind != .infix || expr.op != .ge || expr.children_count != 2
+				|| g.a.child_node(expr, 0).kind != .ident || g.a.child_node(expr, 1).kind != .int_literal
+				|| g.a.child_node(expr, 1).value != '0' {
+				return g.failure(clause, "expected one loop measure: assert n >= 0, 'decreases'")
+			}
+			measure = g.a.child_node(expr, 0).value
+			if measure !in state.bindings || !state.bindings[measure].value.typ.is_integer() {
+				return g.failure(clause, 'loop measure must be an integer binding')
+			}
+		}
 		if g.contains_value_branch(g.a.child(clause, 0)) {
 			return g.failure(clause, 'value branches in loop invariants are unsupported')
 		}
@@ -27,6 +58,9 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		g.in_induction = saved
 		g.expanded_loop(node, parts[1], parts[3..], mut state)!
 		return
+	}
+	if 'total' in g.policies[g.function_name] && measure == '' {
+		return g.failure(node, 'total functions require a decreasing measure for invariant loops')
 	}
 	// Jumps out of an induction body are not modeled.
 	g.loop_frames << LoopFrame{}
@@ -64,6 +98,9 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 			state.bindings[name] = Binding{ is_mut: true, value: g.fresh_scalar('loop ${name}', value.typ) }
 		}
 	}
+	// The head stands for any iteration, after any writes of the body.
+	g.memory_epoch++
+	if g.shares_locals { g.refresh_shared(node, mut state)! }
 	g.loop_conditions(invariants, 'assume', mut state)!
 	guard := g.expression(parts[1], mut state)!
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
@@ -77,6 +114,12 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		if name !in state.bindings { iteration.bindings.delete(name) }
 	}
 	g.loop_conditions(invariants, 'preservation', mut iteration)!
+	if measure != '' {
+		before := state.bindings[measure].value
+		after := iteration.bindings[measure].value
+		op := if before.typ.is_unsigned() { 'bvult' } else { 'bvslt' }
+		g.obligation(node, 'loop decreases `${measure}`', '(${op} ${after.term} ${before.term})', iteration.path)
+	}
 	// Only a failed guard reaches the continuation. Early returns were
 	// checked in the iteration, and do not have to re-establish the invariant.
 	state.path = g.path_and(state.path, negate(guard.term))
@@ -140,6 +183,10 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 		for child in g.a.children_of(node)[1..] {
 			argument := g.a.node(child)
 			if argument.is_mut { writes[argument.value] = true }
+			// The callee can write through an address.
+			if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1 {
+				writes[g.a.child_node(argument, 0).value] = true
+			}
 		}
 	}
 	if node.kind == .asm_stmt {
@@ -152,6 +199,27 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 			writes[lhs.value] = true
 		} else if lhs.kind == .selector && lhs.children_count == 1 {
 			writes['${g.a.child_node(lhs, 0).value}.${lhs.value}'] = true
+		}
+	}
+	// `a, b = x, y` lists its targets at even positions, and `a, b = f()` as
+	// the first child and the children after the call.
+	count := node.value.int()
+	if node.kind == .assign && count >= 2 && node.value == count.str() {
+		children := g.a.children_of(node)
+		targets := if children.len == count + 1 {
+			mut ids := [children[0]]
+			ids << children[2..]
+			ids
+		} else {
+			mut ids := []flat.NodeId{}
+			for i := 0; i < children.len; i += 2 {
+				ids << children[i]
+			}
+			ids
+		}
+		for target in targets {
+			lhs := g.a.node(target)
+			if lhs.kind == .ident { writes[lhs.value] = true }
 		}
 	}
 	for child in g.a.children_of(node) { g.loop_writes(child, mut writes) }

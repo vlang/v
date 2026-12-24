@@ -27,6 +27,15 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 - **Global run queue**: Overflow and fairness mechanism
 - **Goroutine parking**: Efficient blocking/unblocking for channels
 - **G reuse**: Dead goroutines are recycled to reduce allocation
+- **Netpoller**: On Linux, socket waits park on epoll instead of blocking the scheduler
+
+### Platforms
+
+Coroutines run on Linux, macOS and Windows. On Linux/aarch64 the runtime was
+exercised under QEMU user-mode emulation: a cross-built `v` compiled and ran the
+full coroutine test suite for aarch64, so that path is tested but not on real
+hardware. macOS uses ucontext (or the AArch64 context switch) and Windows uses
+fibers.
 
 ## Usage
 
@@ -54,6 +63,7 @@ Translated from Go's runtime source:
 | `proc.go` | `park.v` | gopark/goready, Sudog, WaitQ |
 | `proc.go` | `init.v` | Initialization (schedinit, procresize) |
 | `chan.go` | `chan.v` | Channel implementation |
+| `netpoll.go` | `netpoll_linux.c.v` | Linux epoll poller that parks socket waiters |
 | asm (gogo/gosave) | `context_nix.c.v` | Context switching (AArch64 registers or ucontext) |
 | asm (gogo/gosave) | `context_windows.c.v` | Context switching (Windows fibers) |
 

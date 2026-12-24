@@ -19,6 +19,19 @@ pub:
 	is_dependency bool
 	// Signature files, such as `builtin`, only describe callees for abstract calls.
 	signatures_only bool
+	// A signature file of a declaration that this build leaves out, as in
+	// `impl_d_flag.v`. It only describes functions no other source declares.
+	is_inactive bool
+	// Errors of V's type checker in this file. A function that contains one is
+	// skipped, and so is what depends on its body.
+	type_errors []SourceError
+}
+
+// SourceError is an error that V's type checker reports at a line of a file.
+pub struct SourceError {
+pub:
+	line    int
+	message string
 }
 
 // SkippedFunction describes a function for which no proof is claimed.
@@ -39,6 +52,16 @@ pub:
 	functions   []string
 }
 
+// collect_imports finds the imports of a file, also in top-level `$if` branches,
+// whose functions can be checked whichever branch the target selects.
+fn collect_imports(a &flat.FlatAst, id flat.NodeId, mut imports []flat.NodeId) {
+	if int(id) < 0 || int(id) >= a.nodes.len { return }
+	node := a.node(id)
+	if node.kind == .import_decl { imports << id }
+	if node.kind !in [.file, .comptime_if, .block] { return }
+	for child in a.children_of(node) { collect_imports(a, child, mut imports) }
+}
+
 // source_imports reads imports without evaluating compile-time expressions.
 pub fn source_imports(file string, source string) ![]SourceImport {
 	mut prefs := pref.new_preferences()
@@ -51,8 +74,9 @@ pub fn source_imports(file string, source string) ![]SourceImport {
 	mut result := []SourceImport{}
 	for raw in a.file_node_ids {
 		if raw < 0 || raw >= a.nodes.len { continue }
-		for id in a.children_of(a.node(flat.NodeId(raw))) {
-			if int(id) < 0 || int(id) >= a.nodes.len { continue }
+		mut imports := []flat.NodeId{}
+		collect_imports(a, flat.NodeId(raw), mut imports)
+		for id in imports {
 			node := a.node(id)
 			if node.kind == .import_decl {
 				alias := if node.typ_text() != '' {
@@ -99,6 +123,23 @@ pub fn generate_partial(file string, source string, word_bits int) !Program {
 // Unsupported functions and their callers are skipped. Callers must type-check the same
 // sources, enforce obligation dependencies, and report skipped functions as incomplete coverage.
 pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
+	return generate_selected(sources, word_bits)
+}
+
+// Selection narrows proof generation and optionally compares a scalar implementation
+// against a separate reference function on the same symbolic inputs.
+@[params]
+pub struct Selection {
+pub:
+	only         string
+	equivalent   string
+	with_context bool
+}
+
+// generate_selected verifies one exact root name and its dependencies, or all
+// roots when only is empty. The compiler must still check the complete snapshot.
+pub fn generate_selected(sources []SourceFile, word_bits int, selection Selection) !Program {
+	only := selection.only
 	if word_bits !in [32, 64] {
 		return error('verification requires a 32-bit or 64-bit int target')
 	}
@@ -111,10 +152,21 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut source_texts := map[string]string{}
 	mut modules := map[string]string{}
 	mut imports := map[string]map[string]string{}
+	mut type_errors := map[string][]SourceError{}
+	for input in sources {
+		if input.type_errors.len > 0 { type_errors[input.file] = input.type_errors }
+	}
 	mut dependency_files := map[string]bool{}
 	mut signature_parser := parser.Parser.new(prefs)
 	mut signature_modules := map[string]string{}
+	mut inactive_parser := parser.Parser.new(prefs)
+	mut inactive_modules := map[string]string{}
 	for input in sources {
+		if input.is_inactive {
+			inactive_parser.parse_text(input.file, input.source)
+			inactive_modules[input.file] = input.module_name
+			continue
+		}
 		if input.signatures_only {
 			signature_parser.parse_text(input.file, input.source)
 			signature_modules[input.file] = input.module_name
@@ -132,6 +184,11 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		imports[input.file] = input.imports
 		dependency_files[input.file] = input.is_dependency
 	}
+	p.lower_modules(0)
+	for file, name in modules {
+		if name != '' { p.a.resolved_module_dirs[name] = os.dir(file) }
+	}
+	p.lower_imported_features()
 	check_parse_diagnostics(p)!
 	mut a := p.a
 	mut functions := []flat.NodeId{}
@@ -140,9 +197,13 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut duplicate_functions := map[string]bool{}
 	mut declaration_groups := map[string][]flat.NodeId{}
 	mut public_functions := map[string]bool{}
+	mut conditional_functions := map[string]bool{}
 	mut constants := map[string]map[string]flat.NodeId{}
+	mut globals := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
 	mut attributes := map[int][]string{}
+	mut levels := map[string]string{}
+	mut covered := map[string]bool{}
 	mut unsupported_files := map[string]string{}
 	mut unsupported_modules := map[string]string{}
 	// Declarations inside a top-level `$if` are verified whichever branch the
@@ -186,6 +247,16 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		for child in a.children_of(file_node) {
 			node := a.node(child)
+			if node.kind == .module_decl {
+				for attr in attributes[int(child)] {
+					if attribute_name(attr) != 'verify' { continue }
+					level := attr.all_after(':').trim_space().trim("'").trim('"')
+					if module_name in levels && levels[module_name] != level {
+						return error('conflicting verification levels for module `${module_name}`')
+					}
+					levels[module_name] = level
+				}
+			}
 			if node.kind == .module_decl
 				&& attributes[int(child)].any(!is_neutral_module_attribute(it)) {
 				unsupported_files[file] = 'module attributes are unsupported in verification'
@@ -203,6 +274,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 				declarations[name] = id
 				declaration_groups[name] << id
 				public_functions[name] = a.node(id).op == .arrow
+				if attributes[int(id)].any(it.starts_with('if ')) {
+					conditional_functions[name] = true
+				}
 				functions << id
 				function_files[int(id)] = file
 			}
@@ -224,6 +298,19 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 				mut module_constants := constants[module_name]
 				block_unresolved_values(a, child, mut module_constants)
 				constants[module_name] = module_constants
+				mut module_globals := globals[module_name]
+				for field_id in a.children_of(node) {
+					if int(field_id) < 0 { continue }
+					field := a.node(field_id)
+					if field.kind != .field_decl { continue }
+					// A global declared twice, as in `$if` branches, stays unknown.
+					module_globals[field.value] = if field.value in module_globals {
+						flat.empty_node
+					} else {
+						field_id
+					}
+				}
+				globals[module_name] = module_globals
 			} else if node.kind == .comptime_if {
 				mut module_constants := constants[module_name]
 				block_unresolved_values(a, child, mut module_constants)
@@ -232,17 +319,84 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 	}
 	mut g := Generator{
-		a:          a
-		word_bits:  word_bits
-		node_files: node_files
-		sources:    source_texts
-		modules:    modules
+		global_decls: globals
+		with_context: selection.with_context
+		a:            a
+		word_bits:    word_bits
+		node_files:   node_files
+		sources:      source_texts
+		modules:      modules
 	}
+	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
+	for raw in a.file_node_ids {
+		file_node := a.node(flat.NodeId(raw))
+		module_name := modules[file_node.value]
+		mut import_ids := []flat.NodeId{}
+		collect_imports(a, flat.NodeId(raw), mut import_ids)
+		for child in import_ids {
+			import_node := a.node(child)
+			if import_node.children_count == 0 { continue }
+			mut symbols := g.selective_imports[module_name]
+			for symbol_id in a.children_of(import_node) {
+				symbol := a.node(symbol_id).value_text()
+				if symbol == '' { continue }
+				symbols[symbol] = if symbol in symbols && symbols[symbol] != import_node.value {
+					''
+				} else {
+					import_node.value
+				}
+			}
+			g.selective_imports[module_name] = symbols
+		}
+	}
 	// Signatures let a call to a skipped or unavailable function be abstracted.
 	// They also show which aliases overload operators, before types resolve.
 	collect_signatures(signature_parser.a, signature_modules, true, mut g.signatures)
 	collect_signatures(a, modules, false, mut g.signatures)
+	mut inactive_signatures := map[string]Signature{}
+	collect_signatures(inactive_parser.a, inactive_modules, true, mut inactive_signatures)
+	// Types that these files declare can carry ranges or invariants, also
+	// through aliases, which are not loaded.
+	inactive_types := inactive_parser.a.nodes.filter(it.kind == .type_decl
+		|| (it.kind == .struct_decl
+			&& inactive_parser.a.children_of(it).any(inactive_parser.a.node(it).kind == .fn_contract))).map(it.value)
+	for name, signature in inactive_signatures {
+		if name in g.signatures || name in declarations
+			|| signature.parameters.any(type_names(it.typ).any(it.all_after_last('.') in inactive_types)) {
+			g.hidden_functions[name] = true
+			continue
+		}
+		g.signatures[name] = signature
+	}
+	for raw in inactive_parser.a.file_node_ids {
+		file_node := inactive_parser.a.node(flat.NodeId(raw))
+		module_name := inactive_modules[file_node.value]
+		for id in inactive_parser.a.children_of(file_node) {
+			node := inactive_parser.a.node(id)
+			if node.kind != .global_decl { continue }
+			for field_id in inactive_parser.a.children_of(node) {
+				name := inactive_parser.a.node(field_id).value
+				if name == '' || name in constants[module_name] { continue }
+				// A global of a file that this build leaves out is not known.
+				constants[module_name][name] = flat.empty_node
+				g.global_decls[module_name][name] = flat.empty_node
+			}
+		}
+	}
+	for name, _ in g.signatures {
+		symbol := name.all_after_last('.')
+		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
+	}
+	for raw in inactive_parser.a.file_node_ids {
+		file_node := inactive_parser.a.node(flat.NodeId(raw))
+		for id in inactive_parser.a.children_of(file_node) {
+			node := inactive_parser.a.node(id)
+			if node.kind != .fn_decl || node.op != .arrow { continue }
+			name := qualified_function(inactive_modules[file_node.value], node.value)
+			if name in g.signatures && name !in declarations { public_functions[name] = true }
+		}
+	}
 	g.collect_structs(false, attributes)!
 	c_decls := g.standard_c_decls()
 	// The compiler accepts one declaration per target-specific file of a family,
@@ -270,6 +424,8 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
+	g.module_constants = constants.clone()
+	mut roots := map[string]bool{}
 	mut failures := map[string]string{}
 	mut function_modules := map[string]string{}
 	for id in functions {
@@ -281,6 +437,18 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		name := member_names[int(id)] or { qualified_function(module_name, original.value) }
 		a.nodes[int(id)].value = name
 		function_modules[name] = module_name
+		if !dependency_files[file] && (only == '' || only == name || selection.equivalent == name) {
+			roots[name] = true
+		}
+		for attr in attributes[int(id)] {
+			if attribute_name(attr) in proof_attributes {
+				if attr !in proof_attributes {
+					return error('verification attribute `${attr}` takes no arguments')
+				}
+				g.policies[name] << attr
+			}
+		}
+		if original.op == .arrow { public_functions[name] = true }
 		if module_name in unsupported_modules {
 			failures[name] = unsupported_modules[module_name]
 			continue
@@ -305,7 +473,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		mut unsupported_attribute := ''
 		for attr in attributes[int(id)] {
-			if !is_neutral_function_attribute(attr) {
+			if attr !in proof_attributes && !is_neutral_function_attribute(attr) {
 				unsupported_attribute = attr
 				break
 			}
@@ -318,6 +486,13 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		if end <= int(original.pos.offset) {
 			// Operator overloads such as `==` record no end; use the matching `}`.
 			end = function_body_end(file, g.source, int(original.pos.offset), prefs)
+		}
+		first_line, _ := source_position(g.source, original.pos.offset)
+		last_line, _ := source_position(g.source, end)
+		invalid := type_errors[file].filter(it.line >= first_line && it.line <= last_line)
+		if invalid.len > 0 {
+			failures[name] = 'V type checking reports: ${invalid[0].message}'
+			continue
 		}
 		function_preflight(file, g.source, int(original.pos.offset), end, prefs) or {
 			failures[name] = err.msg()
@@ -333,16 +508,32 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			failures[name] = err.msg()
 			continue
 		}
+		level := levels[module_name]
+		if (level == 'platinum' || (level == 'gold' && public_functions[name]))
+			&& original.typ_text() !in ['', 'void'] && function.ensures.len == 0 {
+			failures[name] = '${level} verification requires a postcondition on this function'
+			continue
+		}
 		g.functions[name] = Function{ ...function, file: file }
 	}
 	for name in g.functions.keys() {
 		g.resolve_calls(name) or { failures[name] = err.msg() }
 	}
+	if selection.equivalent != '' {
+		if selection.equivalent !in roots {
+			return error('unknown reference function `${selection.equivalent}`')
+		}
+		g.prepare_reference(only, selection.equivalent)!
+	}
+	if only != '' {
+		if only !in roots { return error('no selected function named `${only}`') }
+		skipped = skipped.filter(it.function_name == only)
+	}
 	// A skipped body cannot establish a contract. Walk only the dependency closure
 	// of selected functions, and discard every partially emitted obligation.
 	mut colors := map[string]int{}
 	for name in g.functions.keys() {
-		if name !in failures && !dependency_files[g.functions[name].file] {
+		if name !in failures && name in roots {
 			g.order_supported_function(name, mut colors, mut failures)
 		}
 	}
@@ -352,12 +543,14 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut reachable := map[string]bool{}
 	for name in g.order.reverse() {
 		function := g.functions[name]
-		if dependency_files[function.file] && name !in reachable { continue }
+		if name !in roots && name !in reachable { continue }
 		reachable[name] = true
 		for callee in function.calls { reachable[callee] = true }
 	}
 	g.order = g.order.filter(it in reachable)
 	g.collect_generic_types()
+	g.collect_early_functions()
+	mut checked_names := []string{}
 	mut checked := 0
 	mut selected_checked := 0
 	for name in g.order {
@@ -383,13 +576,17 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		g.source = source_texts[function.file]
 		g.constants = constants[function_modules[name]]
 		start := g.obligations.len
-		g.function(function) or {
+		g.verify_policy_and_body(function) or {
 			g.obligations = g.obligations[..start].clone()
 			failures[name] = err.msg()
 			continue
 		}
+		checked_names << name
 		checked++
-		if !dependency_files[function.file] { selected_checked++ }
+		if name in roots {
+			selected_checked++
+			covered[function_modules[name]] = true
+		}
 	}
 	for id in functions {
 		node := a.node(id)
@@ -397,22 +594,38 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		// skips its caller instead.
 		if node.value !in failures || node.kind == .c_fn_decl { continue }
 		file := function_files[int(id)]
-		if dependency_files[file] { continue }
+		if node.value !in roots && (only == '' || node.value !in reachable) { continue }
 		line, column := source_position(source_texts[file], node.pos.offset)
 		skipped << SkippedFunction{node.value, file, line, column, failures[node.value]}
 	}
-	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped }
+	mut required := selection.equivalent != ''
+	for omission in skipped {
+		if g.policies[omission.function_name].len > 0 { required = true }
+		module_name := modules[omission.file]
+		level := levels[module_name] or { continue }
+		if !covered[module_name] || level in ['silver', 'gold', 'platinum']
+			|| (level == 'bronze' && public_functions[omission.function_name]) {
+			required = true
+			break
+		}
+	}
+	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required, checked_names: checked_names, abstract_callers: checked_names.filter(g.calls_unseen[it]) }
 }
 
 // is_source_override_group mirrors the compiler's acceptance of one declaration
-// per file of a family that differs only by a backend or architecture suffix.
+// per file of a family: files that differ only by a backend or architecture
+// suffix, or that do once the OS qualifier of the one `.c.v` file among them is
+// cut (`bits_windows.c.v` beside `bits.v`).
 fn is_source_override_group(files []string) bool {
 	mut family := ''
+	mut os_family := ''
+	mut same_family := true
+	mut same_os_family := true
+	mut c_files := 0
 	mut specialized := false
 	mut seen := map[string]bool{}
 	for file in files {
 		if seen[file] || !file.ends_with('.v') { return false }
-		seen[file] = true
 		stem := file[..file.len - 2]
 		dot := stem.last_index_u8(`.`)
 		mut base := stem
@@ -420,13 +633,41 @@ fn is_source_override_group(files []string) bool {
 			base = stem[..dot]
 			specialized = true
 		}
-		if family == '' {
+		mut os_base := base
+		if file.ends_with('.c.v') {
+			os_base = source_override_base_without_os(base)
+			c_files++
+		}
+		if seen.len == 0 {
 			family = base
-		} else if base != family {
-			return false
+			os_family = os_base
+		} else {
+			same_family = same_family && base == family
+			same_os_family = same_os_family && os_base == os_family
+			if !same_family && !same_os_family { return false }
+		}
+		seen[file] = true
+	}
+	return specialized && (same_family || (same_os_family && c_files == 1))
+}
+
+// source_override_os_qualifiers lists the OS qualifiers a `.c.v` file name may
+// end with, the longer of two that share an ending first, as the compiler does.
+const source_override_os_qualifiers = ['_android_outside_termux', '_wasm32_emscripten', '_dragonfly',
+	'_serenity', '_freebsd', '_openbsd', '_solaris', '_windows', '_default', '_android', '_termux',
+	'_netbsd', '_darwin', '_linux', '_macos', '_haiku', '_vinix', '_nix', '_bsd', '_ios', '_qnx']
+
+// source_override_base_without_os returns the family of a `.c.v` file whose
+// `.c.v` is already cut off. Everything after `_d_`/`_notd_` names a define.
+fn source_override_base_without_os(base string) string {
+	name := base.all_after_last('/').all_after_last('\\')
+	if name.contains('_d_') || name.contains('_notd_') { return base }
+	for qualifier in source_override_os_qualifiers {
+		if name.len > qualifier.len && name.ends_with(qualifier) {
+			return base[..base.len - qualifier.len]
 		}
 	}
-	return specialized
+	return base
 }
 
 const source_override_suffixes = ['c', 'js', 'native', 'wasm', 'amd64', 'x64', 'x86_64', 'arm64',
@@ -502,6 +743,16 @@ fn (mut g Generator) order_supported_function(name string, mut colors map[string
 	colors[name] = 1
 	mut abstracted := []string{}
 	for callee in function.calls {
+		if colors[callee] == 1 && g.can_abstract(callee) {
+			// Recursion without a measure. The call uses the signature of the callee
+			// only, and the proof claims nothing about termination.
+			abstracted << callee
+			continue
+		}
+		if g.is_unknown_function(callee) {
+			abstracted << callee
+			continue
+		}
 		if !g.order_supported_function(callee, mut colors, mut failures) {
 			if g.can_abstract(callee) {
 				abstracted << callee
@@ -534,6 +785,9 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 	if int(id) < 0 || int(id) >= a.nodes.len { return }
 	node := a.node(id)
 	if node.kind == .param { names[node.value] = true }
+	if node.kind == .select_branch && node.value == 'recv' && node.children_count > 1 {
+		names[a.child_node(node, 0).value] = true
+	}
 	if node.kind == .decl_assign && node.children_count > 0 {
 		lhs_id := a.child(node, 0)
 		if int(lhs_id) >= 0 && int(lhs_id) < a.nodes.len {
@@ -581,11 +835,21 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 			owner := a.node(owner_id)
 			if owner.kind == .ident && owner.value in imports && owner.value !in locals {
 				name := qualified_function(imports[owner.value], callee.value)
-				if name !in declarations { return error('unavailable imported function `${name}`') }
+				if name !in declarations && name !in public_functions {
+					return error('unavailable imported function `${name}`')
+				}
 				if !public_functions[name] {
 					return error('imported function `${name}` is not public')
 				}
 				a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
+			} else if owner.children_count <= 1 {
+				// `Matrix.identity()` and `svg.Matrix.identity()` call a static method.
+				name := static_method_name(a, owner, callee.value, module_name, imports, locals)
+				if name in declarations
+					&& (name.starts_with(qualified_function(module_name, owner.value))
+						|| public_functions[name]) {
+					a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
+				}
 			}
 		}
 	}
@@ -618,6 +882,22 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 	for child in a.children_of(&node) {
 		resolve_call_targets(mut a, child, module_name, imports, declarations, public_functions, locals)!
 	}
+}
+
+// static_method_name names the function that `Type.method` or `module.Type.method`
+// calls if the owner is a type.
+fn static_method_name(a &flat.FlatAst, owner &flat.Node, method string, module_name string, imports map[string]string, locals map[string]bool) string {
+	marker := flat.static_type_method_name_marker
+	if owner.kind == .ident && owner.children_count == 0 && owner.value !in locals {
+		return qualified_function(module_name, '${owner.value}${marker}${method}')
+	}
+	if owner.kind == .selector && owner.children_count == 1 {
+		root := a.child_node(owner, 0)
+		if root.kind == .ident && root.value in imports && root.value !in locals {
+			return qualified_function(imports[root.value], '${owner.value}${marker}${method}')
+		}
+	}
+	return ''
 }
 
 // collect_conditional_functions finds the function declarations in every branch
@@ -657,6 +937,11 @@ fn function_body_end(file string, source string, start int, prefs &pref.Preferen
 	return -1
 }
 
+// comptime_names lists the names that translation supports after `$`: the kinds
+// of types in `T is $int`, and calls. `x.$name` stays unsupported.
+const comptime_names = ['int', 'float', 'array', 'array_fixed', 'array_dynamic', 'map', 'option',
+	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error']
+
 fn function_preflight(file string, source string, start int, end int, prefs &pref.Preferences) ! {
 	if start < 0 || end <= start || end > source.len {
 		return error('function has no reliable source span')
@@ -668,7 +953,8 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 		tok := s.scan()
 		if tok == .eof { break }
 		// Statement `$if` chains are preserved and evaluated for the host target.
-		if previous == .dollar && tok !in [.key_if, .key_else] {
+		if previous == .dollar && tok !in [.key_if, .key_else, .key_for, .key_struct, .key_interface,
+			.key_enum, .lpar] && !(tok == .name && s.lit in comptime_names) {
 			return error('unsupported verification syntax `$${if tok == .name {
 				s.lit
 			} else {
@@ -724,17 +1010,20 @@ fn attribute_name(attr string) string {
 // meaning of the module's function bodies unchanged. Globals stay unsupported
 // at their uses, so `has_globals` alone does not affect global-free functions.
 fn is_neutral_module_attribute(attr string) bool {
-	return attribute_name(attr) in ['has_globals', 'generated', 'manualfree', 'deprecated',
-		'deprecated_after']
+	return attribute_name(attr) in ['verify', 'profile', 'has_globals', 'generated', 'manualfree',
+		'deprecated', 'deprecated_after']
 }
 
 // is_neutral_function_attribute reports whether a function attribute leaves the
 // function's V semantics unchanged. Bounds and overflow goals stay in force for
-// `direct_array_access` and `ignore_overflow`. Conditional (`if flag ?`),
-// `noreturn`, export and calling-convention attributes remain unsupported.
+// `direct_array_access` and `ignore_overflow`. A call to a `noreturn` function
+// is still treated as one that can return, which only adds paths. A build can
+// leave out the calls of a conditional (`if flag ?`) function, see
+// `conditional_call`. Export and calling-convention attributes remain unsupported.
 fn is_neutral_function_attribute(attr string) bool {
-	return attribute_name(attr) in ['inline', 'noinline', 'direct_array_access', 'ignore_overflow',
-		'manualfree', 'markused', 'unsafe', 'must_use', 'deprecated', 'deprecated_after']
+	return attr.starts_with('if ') || attribute_name(attr) in ['inline', 'noinline',
+		'direct_array_access', 'ignore_overflow', 'manualfree', 'markused', 'unsafe', 'must_use',
+		'deprecated', 'deprecated_after', 'no_profile', 'no_trace', 'reused', 'noreturn', 'export']
 }
 
 // directive_changes_v_semantics reports whether a `#` directive can change the C
@@ -805,6 +1094,7 @@ fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 		line:          line
 		column:        column
 		description:   'preconditions are satisfiable'
+		condition:     path
 		smtlib:        '(set-logic ${logic})\n' + g.definitions.join('\n') + '\n(assert ${path})\n(check-sat)\n'
 		inputs:        g.inputs.clone()
 	}

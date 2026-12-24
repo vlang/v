@@ -114,11 +114,28 @@ fn (mut t Transformer) transformed_branch_error_return(value_id NodeId, ret_typ_
 	return ret
 }
 
+// IError boxing needs the alias that supplies the methods even after the
+// operand has been lowered to its scalar storage type.
+fn (mut t Transformer) box_ierror_alias(id NodeId, target u32) ?NodeId {
+	if isnil(t.tc) { return none }
+	operand := t.node_value(id)
+	by_ref := operand.kind == .prefix && operand.op == .amp && operand.children_count == 1
+	source := if by_ref { t.first_child(operand) } else { id }
+	raw := t.raw_var_type_for_expr(source) or { return none }
+	if !t.is_type_alias_name(raw) || !t.tc.named_type_compatible_with_ierror(raw) { return none }
+	// Let normal interface boxing dispatch pointer aliases through their pointee.
+	if is_pointer_type(t.normalize_type_alias(raw)) { return none }
+	typ := if by_ref { pointer_to(raw) } else { raw }
+	return t.cast_to(target, t.cast_to(typ, t.transform_expr(id)))
+}
+
 // transform_returned_error lowers the error of a failed-result return. When ownership analysis
 // decided that the error is read from borrowed storage, such as a module-level `IError`
 // constant, the caller receives an independent clone that it may free.
 fn (mut t Transformer) transform_returned_error(value_id NodeId) NodeId {
-	err_expr := t.transform_expr(value_id)
+	err_expr := t.box_ierror_alias(value_id, source_type_id('IError')) or {
+		t.transform_expr(value_id)
+	}
 	mut err_type := t.return_ierror_expr_type(value_id)
 	if err_type == 0 {
 		err_type = source_type_id('IError')
@@ -935,8 +952,8 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 
 	outer_pending := t.take_pending()
 	map_expr := t.stable_expr_for_reuse(info.base_id)
-	key_name := t.new_temp('map_key')
-	ptr_name := t.new_temp('map_ptr')
+	key_name := t.new_temp(map_key_temp_prefix)
+	ptr_name := t.new_temp(map_ptr_temp_prefix)
 	key_expr := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut result := []NodeId{}
 	t.drain_pending(mut result)

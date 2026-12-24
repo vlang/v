@@ -197,7 +197,13 @@ fn (mut tc TypeChecker) check_comptime_static_call(id flat.NodeId, node flat.Nod
 		if tc.record_empty_array_generic_call_errors(node, info0) {
 			return
 		}
-		info := tc.specialized_plain_generic_call_info(node, info0)
+		// A reflected selector has no single argument type before unrolling.
+		// Check its binding below and infer generic parameters on the concrete call.
+		info := if loop_kind == 'fields' && tc.comptime_subtree_references_var(id, var_name) {
+			info0
+		} else {
+			tc.specialized_plain_generic_call_info(node, info0)
+		}
 		if info.name in tc.a.disabled_fns
 			|| tc.canonical_symbol(info.name) in tc.a.disabled_fns
 			|| (info.name in tc.source_no_body_fns && !tc.v_source_fn_has_body(info.name)) {
@@ -2338,6 +2344,11 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.assert_stmt { tc.check_assert_stmt(node) }
 		.array_init { tc.check_array_init_node(id, node) }
 		.select_stmt { tc.check_select_stmt(node) }
+		.label_stmt {
+			// A goto can reach the code after a label from another path.
+			tc.fn_context.scope_path_ended = false
+			tc.check_node_with_children(id, node)
+		}
 		.defer_stmt { tc.check_defer_stmt_node(id, node) }
 		.spawn_expr { tc.check_spawn_expr(id, node) }
 		.string_interp { tc.check_string_interp_node(id, node) }
@@ -2458,6 +2469,9 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 				|| (invalid_selector && tc.current_fn_is_specialized_generic())
 		} else if unalias_type(expr_type) is Char {
 			tc.record_error_at(.call_arg_mismatch, 'expression returning type `char` cannot be used in string interpolation directly, print its address or cast it to an integer instead', expr_id, tc.string_interpolation_expr_pos(expr_id))
+		}
+		$if ownership ? {
+			tc.ownership_check_string_interp_part(expr_id)
 		}
 		if part.kind == .directive && part.value == 'string_interp_format' {
 			tc.check_string_interpolation_format(part_id, part, expr_id)
@@ -2747,6 +2761,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 			if tc.ownership_checks_threads() {
 				tc.ownership_check_thread_expr(rhs, 'channel send')
 			}
+			tc.ownership_autofree_send(rhs)
 			tc.ownership_consume_expr(rhs, 'channel send', id)
 		}
 	}
@@ -2863,6 +2878,7 @@ fn type_array_nesting_depth(typ &Type) int {
 fn (mut tc TypeChecker) check_loop_control_statement(id flat.NodeId, node flat.Node) {
 	if node.value.len > 0 {
 		if depth := tc.labelled_loop_control_depth(id, node.value) {
+			tc.record_prealloc_scope_loop_exit(node.kind == .break_stmt, depth)
 			if node.kind == .break_stmt {
 				tc.record_unsafe_reference_alias_loop_break_state_at_depth(depth)
 				tc.record_pointer_binding_loop_break_state_at_depth(depth)
@@ -2879,6 +2895,7 @@ fn (mut tc TypeChecker) check_loop_control_statement(id flat.NodeId, node flat.N
 		parent_id := tc.direct_parent_id(current)
 		parent := tc.checked_node(parent_id) or { break }
 		if parent.kind in [.for_stmt, .for_in_stmt] {
+			tc.record_prealloc_scope_loop_exit(node.kind == .break_stmt, 0)
 			if node.kind == .break_stmt {
 				tc.record_unsafe_reference_alias_loop_break_state()
 				tc.record_pointer_binding_loop_break_state()
@@ -3244,6 +3261,10 @@ fn (mut tc TypeChecker) check_map_literal_slot_type(value_id flat.NodeId, expect
 }
 
 fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
+	if tc.ravenscar_modules[tc.cur_module] {
+		tc.check_isolated_spawn(id, node)
+	}
+
 	child_id := tc.first_child_id(node) or { return }
 	child := tc.a.node(child_id)
 	if child.kind == .or_expr && child.children_count >= 2 {
@@ -3291,11 +3312,15 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 		}
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if child.kind == .call && tc.autofree_mode && tc.errors.len == error_count {
+			tc.ownership_autofree_detach_spawn_args(id, child_id, *child)
+		}
+	}
 	if child.kind == .call && tc.new_error_kind_since(error_count, .unknown_fn)
 		&& !tc.call_targets_later_local_binding(child) {
 		tc.record_error_at(.assignment_mismatch, 'invalid expr', child_id, child.pos)
 	}
-	_ = id
 }
 
 fn (tc &TypeChecker) call_targets_later_local_binding(call flat.Node) bool {
@@ -7629,7 +7654,9 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
 		if comptime_cond_has_target_flag(node.value) {
 			tc.comptime_static_depth++
 			for i in 0 .. node.children_count {
+				prealloc_before := tc.begin_prealloc_scope_paths()
 				tc.check_branch_node(tc.a.child(&node, i), false)
+				tc.drop_ended_prealloc_scope_path(prealloc_before)
 			}
 			tc.comptime_static_depth--
 		}
@@ -8762,6 +8789,9 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	if info := tc.c_struct_infix_operator_call_info(node.op, lhs_type) {
 		tc.remember_resolved_call(id, info.name)
 	}
+	$if ownership ? {
+		tc.ownership_after_operator_infix(lhs_id, rhs_id, node.op, lhs_type)
+	}
 	if (lhs_type is Void && tc.expr_subtree_has_undefined_variable_error(lhs_id))
 		|| (rhs_type is Void && tc.expr_subtree_has_undefined_variable_error(rhs_id)) {
 		tc.register_synth_type(id, builtin_void_type)
@@ -8874,6 +8904,10 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			rhs_type = raw_rhs_type
 		}
 	}
+	if tc.distinct_mismatch(lhs_type, rhs_type) {
+		tc.record_error_at(.assignment_mismatch, 'cannot mix `${lhs_type.name()}` and `${rhs_type.name()}` without explicit conversion', id, node.pos)
+		return
+	}
 	lhs_clean := unalias_type(lhs_type)
 	rhs_clean := unalias_type(rhs_type)
 	if lhs_clean is MultiReturn || rhs_clean is MultiReturn {
@@ -8892,6 +8926,15 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	operator_method_op := if node.op in [.gt, .le, .ge] { flat.Op.lt } else { node.op }
 	if lhs_type is Alias && tc.type_has_infix_operator_method(lhs_type, operator_method_op)
 		&& tc.infix_operator_return_type(operator_method_op, lhs_type, rhs_type) != none {
+		return
+	}
+	// An untyped integer literal on the left takes the alias type of the right
+	// operand, exactly as it already does on the right (`m * 2`), so a declared
+	// operator method is not skipped (`2 * m`).
+	if tc.int_literal_value(lhs_id) != none && rhs_type is Alias
+		&& tc.type_has_infix_operator_method(rhs_type, operator_method_op)
+		&& tc.infix_operator_return_type(operator_method_op, rhs_type, lhs_type) != none {
+		tc.register_synth_type(lhs_id, rhs_type)
 		return
 	}
 	if node.op == .plus && is_string_concat_pair(lhs_type, rhs_type) {
@@ -10332,7 +10375,9 @@ fn (mut tc TypeChecker) check_select_stmt(node flat.Node) {
 			}
 			body_start = 2
 		}
+		prealloc_before := tc.begin_prealloc_scope_paths()
 		tc.check_statement_sequence(branch, body_start, false)
+		tc.drop_ended_prealloc_scope_path(prealloc_before)
 		tc.pop_scope()
 		$if ownership ? {
 			tc.ownership_end_branch(branch_id)
@@ -10893,7 +10938,9 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	require_fallback_value := !tc.expr_is_standalone_statement(id) && payload !is Void
 		&& !tc.call_has_argument_count_error(inner_id)
 	check_fallback_value_tail := payload !is Void && !tc.call_has_argument_count_error(inner_id)
+	prealloc_success := tc.begin_prealloc_scope_paths()
 	tc.check_or_fallback_branch_node(fallback_id, check_fallback_value_tail)
+	tc.drop_ended_prealloc_scope_path(prealloc_success)
 	tc.check_or_fallback_type(id, inner_id, fallback_id, outer_expected)
 	tc.expected_expr_id = saved_expected_expr_id
 	tc.expected_expr_type = saved_expected_expr_type
@@ -14942,6 +14989,9 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 	tc.push_scope()
 	is_unsafe := node.value == 'unsafe'
 	if is_unsafe {
+		if tc.ravenscar_modules[tc.cur_module] {
+			tc.record_error_at(.compile_error, 'ravenscar prohibits unsafe blocks', id, node.pos)
+		}
 		tc.unsafe_depth++
 	}
 	$if ownership ? {
@@ -15036,6 +15086,7 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
 	}
 	unsafe_alias_base := tc.fn_context.unsafe_reference_alias_owners.clone()
 	pointer_alias_base := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
+	prealloc_paths := tc.begin_prealloc_scope_paths()
 	loop_may_skip_body := node.children_count > 1 && tc.a.child_node(&node, 1).kind != .empty
 	$if ownership ? {
 		if node.children_count > 2 {
@@ -15078,7 +15129,9 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
 	tc.fn_context.unsafe_alias_break_states << []map[string]bool{}
 	tc.fn_context.pointer_alias_break_states << []map[string][]string{}
 	tc.fn_context.pointer_alias_continue_states << []map[string][]string{}
+	tc.begin_prealloc_scope_loop()
 	unreachable_id := tc.check_loop_statements(node, 3)
+	tc.end_prealloc_scope_loop(prealloc_paths, node, 3)
 	unsafe_alias_break_states := tc.fn_context.unsafe_alias_break_states.pop()
 	pointer_alias_break_states := tc.fn_context.pointer_alias_break_states.pop()
 	pointer_alias_continue_states := tc.fn_context.pointer_alias_continue_states.pop()
@@ -15810,7 +15863,10 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		}
 		$if ownership ? {
 			if node.op != .amp {
-				tc.check_for_in_binding_clones(clean, key_id, val_id, has_val)
+				// Only a named container records the loan that keeps an interface view
+				// binding from being copied out; a temporary container has no owner.
+				views_named_storage := tc.ownership_expr_ident_name(container_id).len > 0
+				tc.check_for_in_binding_clones(clean, key_id, val_id, has_val, views_named_storage)
 			}
 			if clean is Map && tc.for_in_body_contains_map_delete(node, header, container_id) {
 				tc.check_map_delete_snapshot_clones(clean, container_id)
@@ -15819,9 +15875,11 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 	}
 	unsafe_alias_base := tc.fn_context.unsafe_reference_alias_owners.clone()
 	pointer_alias_base := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
+	prealloc_paths := tc.begin_prealloc_scope_paths()
 	tc.fn_context.unsafe_alias_break_states << []map[string]bool{}
 	tc.fn_context.pointer_alias_break_states << []map[string][]string{}
 	tc.fn_context.pointer_alias_continue_states << []map[string][]string{}
+	tc.begin_prealloc_scope_loop()
 	$if ownership ? {
 		tc.ownership_begin_loop_branch_group()
 		if node.op != .amp {
@@ -15831,6 +15889,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		}
 	}
 	unreachable_id := tc.check_loop_statements(node, header)
+	tc.end_prealloc_scope_loop(prealloc_paths, node, header)
 	unsafe_alias_break_states := tc.fn_context.unsafe_alias_break_states.pop()
 	pointer_alias_break_states := tc.fn_context.pointer_alias_break_states.pop()
 	pointer_alias_continue_states := tc.fn_context.pointer_alias_continue_states.pop()
@@ -16274,29 +16333,29 @@ fn (mut tc TypeChecker) check_map_delete_snapshot_clones(map_type Map, pos flat.
 	tc.record_error(.call_arg_mismatch, 'cannot snapshot map values for iteration with delete: `${bad_type}` requires ownership destruction but has no `clone()` method', pos)
 }
 
-fn (mut tc TypeChecker) check_for_in_binding_clones(container Type, key_id flat.NodeId, val_id flat.NodeId, has_val bool) {
+fn (mut tc TypeChecker) check_for_in_binding_clones(container Type, key_id flat.NodeId, val_id flat.NodeId, has_val bool, views_named_storage bool) {
 	match container {
 		Array {
 			target_id := if has_val { val_id } else { key_id }
-			tc.check_for_in_binding_clone(target_id, container.elem_type, 'array element')
+			tc.check_for_in_binding_clone(target_id, container.elem_type, 'array element', views_named_storage)
 		}
 		ArrayFixed {
 			target_id := if has_val { val_id } else { key_id }
-			tc.check_for_in_binding_clone(target_id, container.elem_type, 'fixed-array element')
+			tc.check_for_in_binding_clone(target_id, container.elem_type, 'fixed-array element', views_named_storage)
 		}
 		Map {
 			if has_val {
-				tc.check_for_in_binding_clone(key_id, container.key_type, 'map key')
-				tc.check_for_in_binding_clone(val_id, container.value_type, 'map value')
+				tc.check_for_in_binding_clone(key_id, container.key_type, 'map key', views_named_storage)
+				tc.check_for_in_binding_clone(val_id, container.value_type, 'map value', views_named_storage)
 			} else {
-				tc.check_for_in_binding_clone(key_id, container.value_type, 'map value')
+				tc.check_for_in_binding_clone(key_id, container.value_type, 'map value', views_named_storage)
 			}
 		}
 		else {}
 	}
 }
 
-fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Type, role string) {
+fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Type, role string, views_named_storage bool) {
 	if !tc.valid_node_id(target_id) || tc.a.nodes[int(target_id)].value == '_' {
 		return
 	}
@@ -16304,6 +16363,14 @@ fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Ty
 	// cloned. The ownership transformer already leaves those bindings out of
 	// cleanup; rejecting them here would break existing autofree-compatible V.
 	if tc.autofree_mode {
+		return
+	}
+	// Interface values have no compiler-default clone, so the transformer emits no
+	// clone for an interface loop binding: the binding only views the shared heap
+	// box owned by the container. Rejecting it would make every interface
+	// container impossible to iterate, even when the body only reads the value.
+	// A temporary container has no name to borrow from, so its views stay rejected.
+	if views_named_storage && unalias_type(typ) is Interface {
 		return
 	}
 	bad_type := tc.ownership_default_clone_missing_method(typ) or { return }

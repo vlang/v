@@ -249,6 +249,37 @@ fn test_server_http_sessions_and_delete() {
 	server_thread.wait() or {}
 }
 
+// Session ids are generated from a thread-safe source and the existence check
+// and insert share one lock section, so concurrent requests never collide.
+fn session_ids_worker(n int) []string {
+	mut server := new_server(
+		name:    'race-server'
+		version: '0.0.1'
+	)
+	mut ids := []string{}
+	for _ in 0 .. n {
+		ids << server.create_http_session().id
+	}
+	return ids
+}
+
+fn test_concurrent_http_session_ids_are_unique() {
+	mut threads := []thread []string{}
+	for _ in 0 .. 4 {
+		threads << spawn session_ids_worker(250)
+	}
+	mut seen := map[string]bool{}
+	mut total := 0
+	for ids in threads.wait() {
+		for id in ids {
+			total++
+			assert id !in seen, 'duplicate session id ${id}'
+			seen[id] = true
+		}
+	}
+	assert total == 1000
+}
+
 fn http_initialize(url string) !(string, http.Header) {
 	mut header := http.new_header(http.HeaderConfig{
 		key:   .content_type
@@ -836,11 +867,10 @@ fn test_server_initiated_request_returns_on_timeout() {
 	server.dispatch_message(new_notification('notifications/initialized', empty).encode(),
 		stdio_session_id, .stdio)!
 
-	started := time.now()
-	server.list_roots(stdio_session_id, 50 * time.millisecond) or {
-		// `timed_wait` should return promptly after the deadline; allow up to
-		// 10x the timeout to account for CI scheduler jitter.
-		elapsed := time.now() - started
+	watch := time.new_stopwatch()
+	server.list_roots(stdio_session_id, 20 * time.millisecond) or {
+		// Keep the allowance for CI scheduler jitter.
+		elapsed := watch.elapsed()
 		assert elapsed < 500 * time.millisecond
 		assert err.msg().contains('timeout')
 		return
@@ -865,7 +895,7 @@ fn test_late_response_after_timeout_does_not_leak_pending() {
 	server.dispatch_message(new_notification('notifications/initialized', empty).encode(),
 		stdio_session_id, .stdio)!
 
-	server.list_roots(stdio_session_id, 30 * time.millisecond) or {
+	server.list_roots(stdio_session_id, 20 * time.millisecond) or {
 		assert err.msg().contains('timeout')
 	}
 
@@ -2051,6 +2081,7 @@ fn (mut r StdioLines) read(mut buf []u8) !int {
 // StdioCapture collects what a stdio transport writes.
 @[heap]
 struct StdioCapture {
+	changed chan bool = chan bool{cap: 1}
 mut:
 	mutex  &sync.Mutex = sync.new_mutex()
 	output string
@@ -2060,14 +2091,16 @@ fn (mut w StdioCapture) write(buf []u8) !int {
 	w.mutex.lock()
 	w.output += buf.bytestr()
 	w.mutex.unlock()
+	// One pending wakeup covers all writes since the last snapshot.
+	w.changed.try_push(true)
 	return buf.len
 }
 
 // wait_for returns the first line written that contains `text`, waiting for it
 // up to two seconds.
 fn (mut w StdioCapture) wait_for(text string) ?string {
-	deadline := time.now().add(2 * time.second)
-	for time.now() < deadline {
+	watch := time.new_stopwatch()
+	for {
 		w.mutex.lock()
 		output := w.output
 		w.mutex.unlock()
@@ -2076,7 +2109,17 @@ fn (mut w StdioCapture) wait_for(text string) ?string {
 				return line
 			}
 		}
-		time.sleep(5 * time.millisecond)
+		remaining := 2 * time.second - watch.elapsed()
+		if remaining <= 0 {
+			break
+		}
+		select {
+			_ := <-w.changed {
+			}
+			remaining {
+				return none
+			}
+		}
 	}
 	return none
 }
@@ -2092,7 +2135,7 @@ fn serve_stdio_lines(mut server Server, lines chan string, mut capture StdioCapt
 
 fn test_stdio_server_answers_the_final_frame_without_a_newline() {
 	mut server := new_server(name: 'final-frame', version: '1')
-	lines := chan string{cap: 4}
+	lines := chan string{cap: 1}
 	lines <- '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}'
 	lines.close()
 	mut capture := &StdioCapture{}
@@ -2107,9 +2150,10 @@ fn test_stdio_server_answers_the_final_frame_without_a_newline() {
 
 fn test_stdio_server_reports_one_oversized_frame_and_resumes() {
 	mut server := new_server(name: 'bounded', version: '1', max_stdio_frame_bytes: 512)
-	lines := chan string{cap: 4}
-	lines <- 'x'.repeat(4096)
-	lines <- 'x'.repeat(4096)
+	lines := chan string{cap: 3}
+	chunk := 'x'.repeat(4096)
+	lines <- chunk
+	lines <- chunk
 	lines <- 'x\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}\r\n'
 	lines.close()
 	mut capture := &StdioCapture{}
@@ -2121,8 +2165,9 @@ fn test_stdio_server_reports_one_oversized_frame_and_resumes() {
 	assert rejected.id == 'null'
 	assert rejected.error.code == invalid_request.code
 	assert rejected.error.message == 'mcp.stdio: frame exceeds 512 bytes'
-	assert decode_response(replies[1])!.id == '1'
-	assert decode_response(replies[1])!.error.code == 0
+	resumed := decode_response(replies[1])!
+	assert resumed.id == '1'
+	assert resumed.error.code == 0
 }
 
 fn test_stdio_notification_handler_asks_for_roots_without_waiting_for_the_client() {
@@ -2145,7 +2190,7 @@ fn test_stdio_notification_handler_asks_for_roots_without_waiting_for_the_client
 		}
 	)
 	mut server := &server_value
-	lines := chan string{cap: 8}
+	lines := chan string{cap: 1}
 	mut capture := &StdioCapture{}
 	transport := spawn serve_stdio_lines(mut server, lines, mut capture)
 	lines <- '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{"roots":{}},"clientInfo":{"name":"c","version":"0"}}}\n'
@@ -2181,7 +2226,7 @@ fn test_stdio_tool_handler_asks_the_client_and_gets_its_answer() {
 		result := ctx.list_roots(2 * time.second)!
 		return tool_text_result(result.roots.map(it.uri).join(','))
 	})!
-	lines := chan string{cap: 8}
+	lines := chan string{cap: 2}
 	mut capture := &StdioCapture{}
 	transport := spawn serve_stdio_lines(mut server, lines, mut capture)
 	lines <- '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{"roots":{}},"clientInfo":{"name":"c","version":"0"}}}\n'

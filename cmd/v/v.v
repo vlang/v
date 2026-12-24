@@ -429,12 +429,13 @@ fn launch_ownership_compiler(args []string) {
 // A CI job (`github_job` is set) starts with an empty tool cache, and a test there may run
 // for only 300 s. A single-unit -prod build of the compiler takes longer than that, and a
 // killed build is not cached, so every later test would start it again. CI jobs therefore
-// build the helper without -prod, except the MemorySanitizer job, which keeps its recipe.
+// build the helper without -prod, also for `-b fastc`, whose base arguments ask for it. The
+// exception is the MemorySanitizer job, which keeps its recipe.
 fn optional_compiler_build_args(base_args []string, github_job string) []string {
+	if github_job != '' && github_job != 'sanitize-memory-clang' {
+		return base_args.filter(it != '-prod')
+	}
 	$if prod {
-		if github_job != '' && github_job != 'sanitize-memory-clang' {
-			return base_args
-		}
 		mut args := base_args.clone()
 		args << '-prod'
 		if github_job == 'sanitize-memory-clang' {
@@ -980,7 +981,7 @@ fn install_external_tool_modules(tool_name string, tool_source string, compile_a
 // Diagnostic tools used to be built this way by `util.launch_tool`: keep them GC-free so
 // they can start even when libgc cannot allocate executable pages or cannot be loaded.
 fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
-	mut compile_args := prefix_args.clone()
+	mut compile_args := external_tool_args_without_ownership(prefix_args)
 	if tool_name in ['vfmt', 'vself', 'vtest'] {
 		// Backend/target options describe formatting rules, the replacement
 		// compiler, or test programs. Build the helper for the host C backend.
@@ -1147,6 +1148,31 @@ fn external_tool_args_without_gc(args []string) []string {
 			continue
 		}
 		result << arg
+	}
+	return result
+}
+
+// external_tool_args_without_ownership removes the ownership modes from the build of a
+// `cmd/tools/` helper. They describe the programs the tool compiles (and are passed to it
+// again at run time), not the tool itself, whose sources are not ownership-clean.
+fn external_tool_args_without_ownership(args []string) []string {
+	mut result := []string{cap: args.len}
+	mut value_follows := false
+	for i, arg in args {
+		if value_follows {
+			result << arg
+			value_follows = false
+			continue
+		}
+		if arg in ['-ownership', '--ownership', '-autofree'] {
+			continue
+		}
+		result << arg
+		value_follows = if arg in ['-prof', '-profile'] {
+			profile_option_consumes_value(args, i)
+		} else {
+			arg == '-cf' || pref.option_may_consume_value(arg)
+		}
 	}
 	return result
 }

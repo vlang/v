@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 
 const autofree_array_replacement_source = r"@[has_globals]
@@ -151,11 +152,26 @@ fn replacement_order() {
 fn assoc_update() {
  mut cols := [Col{name: 'aa'.clone()}, Col{name: 'bbb'.clone()}]
  for i in 0 .. cols.len {
+  before := uint(cols[i].name.str)
   cols[i] = Col{...cols[i], nn: true}
+  assert uint(cols[i].name.str) != before
  }
  assert cols[0].name == 'aa'
  assert cols[1].name == 'bbb'
  assert cols[0].nn && cols[1].nn
+}
+fn assoc_parenthesized(index int) {
+ mut cols := [Col{name: 'parenthesized'.clone()}]
+ cols[index] = Col{...(cols[index]), nn: true}
+ assert cols[index].name == 'parenthesized' && cols[index].nn
+}
+fn assoc_other_slot(source int, target int) {
+ mut cols := [Col{name: 'keep'.clone()}, Col{name: 'lose'.clone()}]
+ cols[target] = Col{...cols[source], nn: true}
+ assert cols[source].name == 'keep'
+ assert cols[target].name == 'keep'
+ assert cols[source].name.str != cols[target].name.str
+ assert !cols[source].nn && cols[target].nn
 }
 fn retained_field(index int) {
  mut cols := [Col{name: 'retained'.clone()}]
@@ -315,6 +331,12 @@ fn main() {
  eprintln('BEGIN assoc')
  assoc_update()
  eprintln('END assoc')
+ eprintln('BEGIN assoc_parens')
+ assoc_parenthesized(0)
+ eprintln('END assoc_parens')
+ eprintln('BEGIN assoc_other')
+ assoc_other_slot(0, 1)
+ eprintln('END assoc_other')
  eprintln('BEGIN retained')
  retained_field(0)
  eprintln('END retained')
@@ -391,6 +413,13 @@ fn main() {
 }
 "
 
+fn run_array_replacement_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			...args])
+	}, workers: 2)
+}
+
 fn test_autofree_releases_replaced_array_elements() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_array_replacement_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -402,9 +431,14 @@ fn test_autofree_releases_replaced_array_elements() {
 		sanitizer_args = ['-cc', 'clang', '-cflags', '-fsanitize=address -g -fno-omit-frame-pointer',
 			'-ldflags', '-fsanitize=address']
 	}
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-d', 'trace_free', ...sanitizer_args, ...mode, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	mut commands := [][]string{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		commands << ['-d', 'trace_free', ...sanitizer_args, ...mode, '-o', output, 'run', source]
+	}
+	for i, out in run_array_replacement_commands(commands) {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.contains('double string.free()'), out.output
 		// Reads from owned arrays clone each string. Count those copies as well
@@ -417,7 +451,9 @@ fn test_autofree_releases_replaced_array_elements() {
 			'base_evaluated_once':    1
 			'manual':                 0
 			'manual_cleanup':         3
-			'assoc':                  3
+			'assoc':                  5
+			'assoc_parens':           3
+			'assoc_other':            4
 			'retained':               3
 			'conditional':            3
 			'conditional_fresh':      3
@@ -447,14 +483,16 @@ fn test_autofree_rejects_noncloneable_array_field_copy() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_array_field_rejection_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	nested := autofree_noncloneable_array_field_source.replace('struct Container {\n value Resource\n}',
 		'struct Wrapper {\n value Resource\n}\nstruct Container {\n value Wrapper\n}').replace('Container{value: Resource{1}}',
 		'Container{value: Wrapper{value: Resource{1}}}').replace('saved.id', 'saved.value.id')
-	for fixture in [autofree_noncloneable_array_field_source, nested] {
+	mut commands := [][]string{}
+	for i, fixture in [autofree_noncloneable_array_field_source, nested] {
+		source := os.join_path(root, 'case_${i}.v')
 		os.write_file(source, fixture)!
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-o', os.join_path(root, 'main'), source])
+		commands << ['-o', os.join_path(root, 'program_${i}'), source]
+	}
+	for out in run_array_replacement_commands(commands) {
 		assert out.exit_code != 0, out.output
 		assert out.output.contains('cannot copy borrowed'), out.output
 		assert out.output.contains('has no compatible `clone()` method'), out.output

@@ -141,6 +141,26 @@ fn test_zip_folder_omit_empty_directories() {
 	check_zip_folder(true)!
 }
 
+fn test_zip_folder_omit_empty_keeps_nonempty_directories() ! {
+	source := os.join_path(zip_root, 'omit mixed')
+	os.mkdir_all(os.join_path(source, 'nonempty'))!
+	os.mkdir_all(os.join_path(source, 'empty'))!
+	os.write_file(os.join_path(source, 'nonempty', 'a.txt'), 'a')!
+	archive := os.join_path(zip_root, 'omit mixed.zip')
+	szip.zip_folder(source, archive, omit_empty_folders: true)!
+	mut z := szip.open(archive, .no_compression, .read_only)!
+	defer { z.close() }
+	mut names := []string{}
+	for i in 0 .. z.total()! {
+		z.open_entry_by_index(i)!
+		names << z.name()
+		z.close_entry()
+	}
+	assert 'nonempty/' in names
+	assert 'nonempty/a.txt' in names
+	assert 'empty/' !in names
+}
+
 fn test_zip_folder_empty_file() {
 	dir := os.join_path(zip_root, 'empty file')
 	archive := os.join_path(zip_root, 'empty.zip')
@@ -148,6 +168,167 @@ fn test_zip_folder_empty_file() {
 	os.write_file(os.join_path(dir, 'test.txt'), '')!
 	szip.zip_folder(dir, archive)!
 	assert os.exists(archive)
+}
+
+fn test_create_bytes_round_trip() {
+	mut z := szip.create_bytes(.default_compression)!
+	defer { z.close() }
+	z.open_entry('first.txt')!
+	z.write_entry('first entry content, first entry content, first entry content'.bytes())!
+	z.close_entry()
+	z.open_entry('second.bin')!
+	z.write_entry([u8(0xff), 0, 0xff, 1, 2, 3])!
+	z.close_entry()
+	data := z.to_bytes()!
+	assert data.len > 22
+	assert data[0] == `P` && data[1] == `K`
+	assert z.to_bytes()! == data
+	mut reader := szip.open_bytes(data)!
+	defer { reader.close() }
+	assert reader.total()! == 2
+	reader.open_entry_by_index(0)!
+	assert reader.name() == 'first.txt'
+	assert reader.read_entry_bytes()!.bytestr() == 'first entry content, first entry content, first entry content'
+	reader.open_entry_by_index(1)!
+	assert reader.name() == 'second.bin'
+	second := [u8(0xff), 0, 0xff, 1, 2, 3]
+	assert reader.read_entry_bytes()! == second
+}
+
+fn test_create_bytes_empty_archive() {
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	data := z.to_bytes()!
+	assert data.len == 22
+	mut reader := szip.open_bytes(data)!
+	defer { reader.close() }
+	assert reader.total()! == 0
+}
+
+fn test_to_bytes_rejects_file_archive_and_failed_write() {
+	file_path := os.join_path(zip_root, 'created_file_backed.zip')
+	mut file_zip := szip.open(file_path, .no_compression, .write)!
+	mut rejected := false
+	file_zip.to_bytes() or { rejected = true }
+	assert rejected, 'to_bytes accepted a file-backed archive'
+	file_zip.close()
+
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	z.open_entry('a'.repeat(0x10000))!
+	z.write_entry([u8(1)])!
+	z.close_entry()
+	rejected = false
+	z.to_bytes() or { rejected = true }
+	assert rejected, 'to_bytes accepted an archive whose entry could not be written'
+}
+
+fn test_finished_memory_archive_rejects_new_entries() {
+	for finish_with_close in [false, true] {
+		mut z := szip.create_bytes(.no_compression)!
+		z.open_entry('a')!
+		z.write_entry('first'.bytes())!
+		if finish_with_close {
+			z.close()
+		}
+		data := z.to_bytes()!
+		mut rejected := 0
+		z.write_entry('more'.bytes()) or { rejected += 1 }
+		z.open_entry('b') or {
+			assert err.msg().contains('already finished')
+			rejected++
+		}
+		z.write_entry('hello'.bytes()) or { rejected += 1 }
+		z.close_entry()
+		assert rejected == 3
+		assert z.total()! == 1
+		assert z.to_bytes()! == data
+		z.close()
+		assert z.to_bytes()! == data
+		mut reader := szip.open_bytes(data)!
+		assert reader.total()! == 1
+		reader.open_entry('a')!
+		assert reader.read_entry_bytes()!.bytestr() == 'first'
+		reader.close()
+	}
+}
+
+fn test_failed_memory_archive_stays_failed() {
+	mut z := szip.create_bytes(.no_compression)!
+	defer { z.close() }
+	z.open_entry('a'.repeat(0x10000))!
+	mut rejected := 0
+	z.to_bytes() or { rejected += 1 }
+	z.write_entry('hello'.bytes()) or { rejected += 1 }
+	z.open_entry('b') or { rejected += 1 }
+	z.to_bytes() or { rejected += 1 }
+	assert rejected == 4
+}
+
+fn make_archive_bytes() ![]u8 {
+	path := os.join_path(zip_root, 'memory.zip')
+	if os.exists(path) {
+		os.rm(path)!
+	}
+	mut writer := szip.open(path, .default_compression, .write)!
+	writer.open_entry('first.txt')!
+	writer.write_entry('first entry content, first entry content, first entry content'.bytes())!
+	writer.close_entry()
+	writer.open_entry('second.bin')!
+	writer.write_entry([u8(0xff), 0, 0xff, 1, 2, 3])!
+	writer.close_entry()
+	writer.close()
+	data := os.read_bytes(path)!
+	os.rm(path)!
+	return data
+}
+
+fn test_open_bytes_reads_entries_without_a_file() {
+	data := make_archive_bytes()!
+	mut archive := szip.open_bytes(data)!
+	defer { archive.close() }
+	assert archive.total()! == 2
+	archive.open_entry_by_index(0)!
+	assert archive.name() == 'first.txt'
+	assert archive.read_entry_bytes()!.bytestr() == 'first entry content, first entry content, first entry content'
+	archive.open_entry_by_index(1)!
+	assert archive.name() == 'second.bin'
+	second := [u8(0xff), 0, 0xff, 1, 2, 3]
+	assert archive.read_entry_bytes()! == second
+}
+
+fn test_open_bytes_with_limits_bounds_entries() {
+	data := make_archive_bytes()!
+	mut archive := szip.open_bytes_with_limits(data, max_entry_size: 4)!
+	defer { archive.close() }
+	archive.open_entry_by_index(0)!
+	mut rejected := false
+	archive.read_entry_bytes() or {
+		assert err.msg().contains('max_entry_size')
+		rejected = true
+	}
+	assert rejected, 'oversized entry was accepted'
+}
+
+fn test_open_bytes_rejects_invalid_data() {
+	mut rejected := 0
+	szip.open_bytes([]u8{}) or { rejected += 1 }
+	szip.open_bytes([u8(1), 2, 3]) or { rejected += 1 }
+	data := make_archive_bytes()!
+	truncated := data[..data.len / 2].clone()
+	szip.open_bytes(truncated) or { rejected += 1 }
+	assert rejected == 3
+}
+
+fn test_open_bytes_empty_archive() {
+	path := os.join_path(zip_root, 'empty_memory.zip')
+	mut writer := szip.open(path, .no_compression, .write)!
+	writer.close()
+	data := os.read_bytes(path)!
+	os.rm(path)!
+	mut archive := szip.open_bytes(data)!
+	defer { archive.close() }
+	assert archive.total()! == 0
 }
 
 fn test_missing_entry_and_binary_content() {

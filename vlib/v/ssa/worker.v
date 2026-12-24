@@ -178,6 +178,7 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.is_worker = true
 	w.seed_fn_ids = unsafe { main.fn_ids }
 	w.spawn_counter = 0
+	w.method_value_counter = 0
 	w.deferred_stubs = map[int]DeferredInterfaceStub{}
 	w.type_requests = map[int]LazyTypeRequest{}
 	w.fn_ids = main.fn_ids.clone()
@@ -226,6 +227,13 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.defer_body_ids = []flat.NodeId{}
 	w.defer_active_slots = map[flat.NodeId]ValueID{}
 	w.defer_body_enabled = map[flat.NodeId]bool{}
+	w.defer_registrations = []flat.NodeId{}
+	w.defer_scope_markers = []int{}
+	w.panic_cleanup_block = no_panic_cleanup_block
+	w.panic_cleanup_defers = 0
+	w.panic_unwinding_slot = no_panic_slot
+	w.panic_message_slot = no_panic_slot
+	w.defer_emission_depth = 0
 	w.loop_targets = []LoopTargets{}
 	w.break_targets = []BlockID{}
 	w.continue_targets = []BlockID{}
@@ -362,6 +370,7 @@ fn (mut worker FunctionWorker) build_job(job FunctionJob) FunctionFragment {
 	m.fragment_value_start = m.values.len
 	m.function_consts.clear()
 	b.spawn_counter = 0
+	b.method_value_counter = 0
 	b.build_function(job.node_index, job.module_name)
 	if m.target.ptr_size == 8 {
 		// Per function work that only touches the function's own range belongs

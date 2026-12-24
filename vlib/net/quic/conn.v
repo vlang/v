@@ -66,6 +66,12 @@ const max_pending_path_responses = 16
 // header and AEAD tag inside the 1200-byte minimum datagram.
 const max_control_frame_payload = 1000
 
+// max_crypto_frame_data bounds one CRYPTO frame's payload so the encoded
+// frame (type + up to 8-byte offset + 2-byte length) stays within
+// max_control_frame_payload, leaving room for the packet header and AEAD tag
+// under the 1200-byte path limit.
+const max_crypto_frame_data = max_control_frame_payload - 16
+
 // PeerConnectionId is one connection ID the peer issued for this endpoint to
 // send to, with the stateless reset token that came with it (empty when it
 // was not provided, e.g. the handshake connection ID without the transport
@@ -208,9 +214,10 @@ mut:
 	handshake_crypto_consumed    u64
 	handshake_crypto_send_offset u64
 
-	client_hello             []u8
-	pending_initial_crypto   ?[]u8
-	pending_handshake_crypto ?[]u8
+	client_hello               []u8
+	initial_crypto_send_offset u64
+	pending_initial_crypto     ?[]u8
+	pending_handshake_crypto   ?[]u8
 
 	loss_detection     &QuicLossDetectionTimer
 	congestion_control NewRenoCongestionControl
@@ -466,6 +473,12 @@ pub fn (mut c QuicConn) read_stream(stream_id u64) ![]u8 {
 	return data
 }
 
+// free releases TLS resources when the caller is done using the connection.
+// It is safe to call more than once. It does not send a CONNECTION_CLOSE frame.
+pub fn (mut c QuicConn) free() {
+	c.handshake.free()
+}
+
 // close requests a graceful, application-initiated shutdown. Like
 // write_stream, nothing happens synchronously -- the CONNECTION_CLOSE
 // frame is built and sent on the next poll()/process_timeouts() call. A
@@ -547,6 +560,7 @@ pub fn dial(params DialParams, now u64) !(&QuicConn, QuicDatagram) {
 			bytes: encode_crypto_frame(0, client_hello)!
 		},
 	], now)!
+	c.initial_crypto_send_offset = u64(client_hello.len)
 	return c, datagram
 }
 
@@ -756,6 +770,7 @@ fn (mut c QuicConn) process_retry(raw []u8, now u64) ! {
 	c.loss_detection.discard_space(.initial, now)
 	c.initial_sent_frames = SentFrames{}
 	c.congestion_control = new_newreno_congestion_control()
+	c.initial_crypto_send_offset = 0
 	c.pending_initial_crypto = c.client_hello
 }
 
@@ -1472,9 +1487,16 @@ fn (mut c QuicConn) dispatch_handshake_message(msg HandshakeMessage, framed []u8
 	state := c.handshake.state()
 	match state {
 		.wait_server_hello {
-			hs := c.handshake.process_server_hello(msg, framed)!
-			c.handshake_keys_client = derive_packet_protection_keys(hs.client_secret)!
-			c.handshake_keys_server = derive_packet_protection_keys(hs.server_secret)!
+			reply := c.handshake.process_server_hello_or_retry(msg, framed)!
+			match reply {
+				ClientHelloRetry {
+					c.pending_initial_crypto = reply.client_hello
+				}
+				HandshakeSecrets {
+					c.handshake_keys_client = derive_packet_protection_keys(reply.client_secret)!
+					c.handshake_keys_server = derive_packet_protection_keys(reply.server_secret)!
+				}
+			}
 		}
 		.wait_encrypted_extensions {
 			c.handshake.process_encrypted_extensions(msg, framed, c.peer_scid, c.original_dcid, c.retry_scid)!
@@ -1532,6 +1554,7 @@ fn (mut c QuicConn) discard_initial_keys(now u64) {
 	c.initial_received = ReceivedPacketSet{}
 	c.initial_ack_eliciting_pending = false
 	c.pending_initial_crypto = none
+	c.initial_crypto_send_offset = 0
 	c.initial_sent_frames = SentFrames{}
 }
 
@@ -1556,9 +1579,10 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 	if data := c.pending_initial_crypto {
 		result.outgoing << c.send_frames(.initial, [
 			&SentFrame{
-				bytes: encode_crypto_frame(0, data)!
+				bytes: encode_crypto_frame(c.initial_crypto_send_offset, data)!
 			},
 		], now)!
+		c.initial_crypto_send_offset += u64(data.len)
 		c.pending_initial_crypto = none
 	}
 	// RFC 9000 §13.2.1: gated on *_ack_eliciting_pending, not just
@@ -1579,14 +1603,32 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 
 	c.drain_lost_frames(.handshake, now, mut result)!
 	if data := c.pending_handshake_crypto {
-		crypto_frame := encode_crypto_frame(c.handshake_crypto_send_offset, data)!
-		c.handshake_crypto_send_offset += u64(data.len)
-		result.outgoing << c.send_frames(.handshake, [
-			&SentFrame{
-				bytes: crypto_frame
-			},
-		], now)!
-		c.pending_handshake_crypto = none
+		mut offset := 0
+		for offset < data.len {
+			end := if data.len - offset > max_crypto_frame_data {
+				offset + max_crypto_frame_data
+			} else {
+				data.len
+			}
+			// Read-only view: encode_crypto_frame does not retain `chunk`.
+			chunk := unsafe { data[offset..end] }
+			crypto_frame := encode_crypto_frame(c.handshake_crypto_send_offset, chunk)!
+			c.handshake_crypto_send_offset += u64(chunk.len)
+			offset = end
+			// Keep the queued remainder in step with what was actually
+			// sent: a failed send must leave the unsent bytes queued at
+			// their original offset.
+			if offset == data.len {
+				c.pending_handshake_crypto = none
+			} else {
+				c.pending_handshake_crypto = unsafe { data[offset..] }
+			}
+			result.outgoing << c.send_frames(.handshake, [
+				&SentFrame{
+					bytes: crypto_frame
+				},
+			], now)!
+		}
 		c.handshake_completion.mark_own_finished_sent()
 	}
 	if hs_keys := c.handshake_keys_client {

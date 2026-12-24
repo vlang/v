@@ -10,10 +10,10 @@ import benchmark
 
 const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100, 256)
 
-const framing_hello = framing_literal('hello')
+const framing_hello = literal_bytes('hello')
 
-fn framing_literal(text string) []u8 {
-	// The checksum and framing tests only read these static literals.
+fn literal_bytes(text string) []u8 {
+	// The tests only read these static literals.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
@@ -95,7 +95,7 @@ fn test_crc32c_empty() {
 
 fn test_crc32c_known_vector() {
 	// CRC32C("123456789") = 0xE3069283 — standard test vector.
-	input := framing_literal('123456789')
+	input := literal_bytes('123456789')
 	assert crc32c(input) == u32(0xe3069283)
 }
 
@@ -121,7 +121,7 @@ fn test_stream_single_byte() {
 }
 
 fn test_stream_small() {
-	input := framing_literal('Hello, World!')
+	input := literal_bytes('Hello, World!')
 	stream_round_trip('hello world', input) or { panic(err) }
 }
 
@@ -157,7 +157,7 @@ fn test_stream_multi_block() {
 
 fn test_stream_identifier_present() {
 	// The encoded stream must start with the identifier chunk.
-	input := framing_literal('test')
+	input := literal_bytes('test')
 	encoded := encode_stream(input)
 	assert encoded.len >= 10, 'stream too short to contain identifier'
 	assert encoded[0] == chunk_type_stream_id, 'first byte must be stream identifier type'
@@ -197,7 +197,7 @@ fn test_stream_unskippable_reserved_chunk() {
 }
 
 fn test_stream_padding_skipped() {
-	input := framing_literal('after padding')
+	input := literal_bytes('after padding')
 	// The padding chunk and the data chunk's header and checksum each take eight bytes.
 	mut s := []u8{cap: stream_header.len + 16 + input.len}
 	// Stream identifier
@@ -267,7 +267,7 @@ fn test_incremental_encoder_write_after_close_errors() {
 	mut enc := StreamEncoder{}
 	enc.write(framing_hello) or { panic(err) }
 	enc.close()
-	enc.write(framing_literal('world')) or { return } // expected error
+	enc.write(literal_bytes('world')) or { return } // expected error
 	panic('expected write on closed encoder to fail')
 }
 
@@ -347,7 +347,7 @@ fn test_incremental_decoder_large_chunks() {
 fn test_incremental_decoder_read_drains_output() {
 	// A first read() call should return all decoded bytes; a second call on a
 	// closed decoder with no remaining output should return io.Eof.
-	input := framing_literal('hello world')
+	input := literal_bytes('hello world')
 	stream := encode_stream(input)
 	mut dec := StreamDecoder{}
 	dec.write(stream) or { panic(err) }
@@ -386,6 +386,29 @@ fn test_incremental_decoder_write_after_close_errors() {
 	dec.close() or { panic(err) }
 	dec.write(stream) or { return } // expected error
 	panic('expected write on closed decoder to fail')
+}
+
+fn test_incremental_decoder_max_block_size() {
+	// Identifier chunk, then a compressed chunk whose block declares 1000
+	// bytes while only 100 body bytes follow.
+	mut block := []u8{}
+	write_uvarint(mut block, 1000)
+	block << []u8{len: 100}
+	mut stream := []u8{}
+	stream << stream_header
+	stream << chunk_type_compressed
+	write_u24le(mut stream, 4 + block.len)
+	write_u32le(mut stream, 0) // the CRC is not reached when the block is rejected
+	stream << block
+
+	mut dec := StreamDecoder{
+		max_block_size: 512
+	}
+	dec.write(stream) or {
+		assert err.msg().contains('max_output_size')
+		return
+	}
+	assert false, 'StreamDecoder accepted a block larger than max_block_size'
 }
 
 // ---------------------------------------------------------------------------
@@ -481,10 +504,7 @@ fn test_incompressible() {
 
 fn test_repeated_pattern() {
 	// Short repeating pattern — exercises the copy back-reference paths.
-	pattern := 'abcdefgh'.bytes()
-	input := pattern.repeat(200)
-	// The repeated input has its own copy of the pattern.
-	unsafe { pattern.free() }
+	input := literal_bytes('abcdefgh').repeat(200)
 	compressed := compress(input)
 	decompressed := decompress(compressed) or { panic(err) }
 	assert decompressed == input, 'repeated-pattern round-trip failed'
@@ -505,7 +525,7 @@ fn test_lorem_ipsum() {
 		'reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla ' +
 		'pariatur. Excepteur sint occaecat cupidatat non proident, sunt in ' +
 		'culpa qui officia deserunt mollit anim id est laborum.'
-	input := lorem.bytes().repeat(50)
+	input := literal_bytes(lorem).repeat(50)
 	round_trip('lorem-ipsum-x50', input) or { panic(err) }
 	// The round-trip helper borrows the repeated input.
 	unsafe { input.free() }
@@ -562,6 +582,40 @@ fn test_decompress_rejects_impossible_declared_length() {
 	bad := [u8(0xff), 0xff, 0xff, 0xff, 0x0f]
 	if _ := decompress(bad) {
 		assert false, 'decompress accepted an impossible declared length'
+	} else {
+		assert err.msg().contains('maximum expansion')
+	}
+}
+
+fn test_decompress_bounded() {
+	input := framing_text('bounded snappy block ', 500)
+	compressed := compress(input)
+	// The real block passes exactly at its real length.
+	decoded := decompress_bounded(compressed, u64(input.len)) or { panic(err) }
+	assert decoded == input
+	// One byte below the real length is rejected from the declared length,
+	// before the output buffer is allocated.
+	if _ := decompress_bounded(compressed, u64(input.len) - 1) {
+		assert false, 'decompress_bounded accepted a block larger than max_output_size'
+	} else {
+		assert err.msg().contains('max_output_size')
+	}
+	// A cap of 0 keeps the plain decompress behavior.
+	assert decompress_bounded(compressed, 0)! == input
+	// A crafted header declaring 1000 bytes with 100 body bytes passes the
+	// expansion bound, but is rejected by a 512-byte cap.
+	mut crafted := []u8{cap: 2 + 100}
+	write_uvarint(mut crafted, 1000)
+	crafted << []u8{len: 100}
+	if _ := decompress_bounded(crafted, 512) {
+		assert false, 'decompress_bounded accepted a header above the cap'
+	} else {
+		assert err.msg().contains('max_output_size')
+	}
+	// An impossible declared length is rejected even with a generous cap.
+	huge := [u8(0xff), 0xff, 0xff, 0xff, 0x0f]
+	if _ := decompress_bounded(huge, u64(1) << 32) {
+		assert false, 'decompress_bounded accepted an impossible declared length'
 	} else {
 		assert err.msg().contains('maximum expansion')
 	}

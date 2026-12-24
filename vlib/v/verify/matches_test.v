@@ -19,10 +19,10 @@ fn test_scalar_match_generation() ! {
 
 fn test_scalar_match_unsupported_arms_fail_closed() {
 	cases := [
-		'fn f(x int) { match x { 0 { assert true } } }',
-		'fn f(x int) { match x { 0 ... 3 { assert true } else {} } }',
+		'fn f(x bool) { match x { true { assert true } } }',
+		'fn f(x int, n int) { match x { 0 ... n { assert true } else {} } }',
 		'fn f(x f64) { match x { 0 { assert true } else {} } }',
-		'fn f(x int) { match x { 0 { for {} } else {} } }',
+		'fn f(x int) { match x { 0 { outer: for { break outer } } else {} } }',
 		'fn f(x int) { match x { 0 { local := 1; assert local == 1 } else {} }; assert local == 1 }',
 	]
 	for source in cases {
@@ -48,6 +48,30 @@ fn test_scalar_match_solver_when_available() ! {
 		timeout_ms: 5000
 	}
 	for bits in [32, 64] {
+		ranges := generate_partial('range_match.v', 'type Delta = int in -3..3
+fn classify(x Delta) {
+	value := match x {
+		-3 ... -1 { -1 }
+		0 { 0 }
+		1 ... 3 { 1 }
+	}
+	assert (value == -1) == (x < 0)
+	assert (value == 1) == (x > 0)
+}
+fn high(x u8) {
+	match x {
+		0, 128 ... 255 { assert x == 0 || x >= 128 }
+		else { assert x > 0 && x < 128 }
+	}
+}', bits)!
+		assert ranges.obligations.any(it.description.starts_with('match covers'))
+		assert ranges.obligations.filter(it.description.starts_with('assertion')).len == 4
+		for obligation in ranges.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
+		gap := generate('gap.v', 'fn gap(x int) { match x { 0 ... 3 { assert true } } }', bits)!
+		assert gap.obligations[0].description.starts_with('match covers')
+		assert check(gap.obligations[0], config)!.status == .disproved
 		good := generate('match_good.v', 'fn f(x int) {
 			mut result := 0
 			match x {
@@ -151,7 +175,7 @@ fn test_scalar_match_subject_call_is_evaluated_once() ! {
 	}
 }
 
-fn test_scalar_match_constant_initializer_is_rejected() ! {
+fn test_scalar_match_constant_initializer_is_unknown() ! {
 	for bits in [32, 64] {
 		program := generate_partial('match_constant.v', 'const selected = match 1 {
 				1 { 10 }
@@ -159,11 +183,9 @@ fn test_scalar_match_constant_initializer_is_rejected() ! {
 			}
 			fn bad() { assert selected == 10 }
 			fn good() { assert true }', bits)!
-		assert program.functions == 1, program.str()
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'bad'
-		assert program.skipped[0].reason.contains('match inside constant initializers')
-		assert program.obligations.len == 1
-		assert program.obligations[0].function_name == 'good'
+		assert program.functions == 2, program.str()
+		assert program.skipped.len == 0
+		assert program.obligations.len == 2
+		assert program.obligations.any(it.function_name == 'bad')
 	}
 }

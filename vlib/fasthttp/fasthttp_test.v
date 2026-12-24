@@ -26,9 +26,18 @@ fn test_fasthttp_example_compiles() {
 	assert os.exists(fasthttp_example_exe), 'fasthttp example binary not found after build'
 }
 
+fn request_line_bytes(text string) []u8 {
+	// Only borrow literals here. The request parser and field checks read them in place.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
+fn assert_line_field(req &HttpRequest, field Slice, expected string) {
+	assert req.buffer[field.start..field.start + field.len] == request_line_bytes(expected)
+}
+
 fn test_parse_request_line() {
 	// Test basic GET request
-	request := 'GET / HTTP/1.1\r\n'.bytes()
+	request := request_line_bytes('GET / HTTP/1.1\r\n')
 	req := decode_http_request(request) or {
 		assert false, 'Failed to parse valid request: ${err}'
 		return
@@ -42,45 +51,37 @@ fn test_parse_request_line() {
 	assert req.version.start == 6
 	assert req.version.len == 8
 
-	method := req.buffer[req.method.start..req.method.start + req.method.len].bytestr()
-	path := req.buffer[req.path.start..req.path.start + req.path.len].bytestr()
-	version := req.buffer[req.version.start..req.version.start + req.version.len].bytestr()
-
-	assert method == 'GET'
-	assert path == '/'
-	assert version == 'HTTP/1.1'
+	assert_line_field(req, req.method, 'GET')
+	assert_line_field(req, req.path, '/')
+	assert_line_field(req, req.version, 'HTTP/1.1')
 }
 
 fn test_parse_request_line_with_path() {
 	// Test GET request with path
-	request := 'GET /users/123 HTTP/1.1\r\n'.bytes()
+	request := request_line_bytes('GET /users/123 HTTP/1.1\r\n')
 	req := decode_http_request(request) or {
 		assert false, 'Failed to parse valid request: ${err}'
 		return
 	}
 
-	path := req.buffer[req.path.start..req.path.start + req.path.len].bytestr()
-	assert path == '/users/123'
+	assert_line_field(req, req.path, '/users/123')
 }
 
 fn test_parse_request_line_post() {
 	// Test POST request
-	request := 'POST /api/data HTTP/1.1\r\n'.bytes()
+	request := request_line_bytes('POST /api/data HTTP/1.1\r\n')
 	req := decode_http_request(request) or {
 		assert false, 'Failed to parse valid request: ${err}'
 		return
 	}
 
-	method := req.buffer[req.method.start..req.method.start + req.method.len].bytestr()
-	path := req.buffer[req.path.start..req.path.start + req.path.len].bytestr()
-
-	assert method == 'POST'
-	assert path == '/api/data'
+	assert_line_field(req, req.method, 'POST')
+	assert_line_field(req, req.path, '/api/data')
 }
 
 fn test_parse_request_line_invalid() {
 	// Test invalid request (missing \r\n)
-	request := 'GET / HTTP/1.1'.bytes()
+	request := request_line_bytes('GET / HTTP/1.1')
 	decode_http_request(request) or {
 		assert err.msg() == 'Invalid HTTP request line: Missing CR'
 		return
@@ -244,4 +245,89 @@ fn read_until_contains(mut conn net.TcpConn, marker string) !string {
 		}
 	}
 	return raw
+}
+
+fn test_http_response_owned_content_helpers() {
+	mut owned := HttpResponse{
+		content:       'owned-body'.bytes()
+		content_owned: true
+	}
+	taken := owned.take_or_clone_content()
+	assert taken.bytestr() == 'owned-body'
+	assert owned.content.len == 0
+	owned.free_owned_content()
+	assert owned.content.len == 0
+
+	mut freed := HttpResponse{
+		content:       'free-me'.bytes()
+		content_owned: true
+	}
+	freed.free_owned_content()
+	assert freed.content.len == 0
+
+	mut borrowed := HttpResponse{
+		content:       'borrowed-body'.bytes()
+		content_owned: false
+	}
+	mut cloned := borrowed.take_or_clone_content()
+	assert cloned.bytestr() == 'borrowed-body'
+	assert borrowed.content.bytestr() == 'borrowed-body'
+	cloned[0] = `X`
+	assert borrowed.content[0] == `b`
+	borrowed.free_owned_content()
+	assert borrowed.content.bytestr() == 'borrowed-body'
+}
+
+fn test_http_response_request_arena_helpers() {
+	// attach keeps an existing arena and replaces only the empty slot.
+	mut marker := u8(0)
+	handle := voidptr(&marker)
+	mut other_marker := u8(1)
+	other := voidptr(&other_marker)
+	mut resp := HttpResponse{}
+	resp.attach_request_arena_if_empty(handle)
+	assert resp.request_arena == handle
+	resp.attach_request_arena_if_empty(other)
+	assert resp.request_arena == handle
+	assert resp.take_request_arena() == handle
+	assert resp.request_arena == nil
+	resp.attach_request_arena_if_empty(other)
+	assert resp.take_request_arena() == other
+
+	// Ending or abandoning a nil arena is a safe no-op in every build mode.
+	mut ended := HttpResponse{}
+	ended.end_request_arena_current_thread()
+	assert ended.request_arena == nil
+	mut abandoned := HttpResponse{}
+	abandoned.abandon_request_arena_current_thread()
+	assert abandoned.request_arena == nil
+	leave_request_arena_current_thread(voidptr(unsafe { nil }))
+}
+
+fn stopped_server_handler(_ HttpRequest) !HttpResponse {
+	return HttpResponse{
+		content: 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n'.bytes()
+	}
+}
+
+fn test_server_stopped_state_and_repeated_shutdown() ! {
+	mut server := new_server(ServerConfig{
+		family:  .ip
+		host:    '127.0.0.1'
+		port:    0
+		handler: stopped_server_handler
+	})!
+	assert server.is_stopped()
+	assert !server.is_shutting_down()
+	assert server.active_request_count() == 0
+	server.begin_request()
+	assert server.active_request_count() == 1
+	server.end_request()
+	assert server.active_request_count() == 0
+
+	// A never-started server is already stopped; graceful shutdown returns
+	// immediately and is safe to call repeatedly.
+	handle := server.handle()
+	handle.shutdown(timeout: 1 * time.second, retry_period_ms: 1)!
+	handle.shutdown(timeout: 1 * time.second, retry_period_ms: 1)!
 }

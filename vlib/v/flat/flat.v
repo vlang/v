@@ -232,6 +232,7 @@ pub enum Op as u8 {
 @[heap]
 pub struct NodePayload {
 pub:
+	integer_range  string
 	generic_params []string
 	// The constraint each type parameter names, `Named` in `[T Named]`, as it is
 	// written: empty for a parameter without one, and no list at all when none
@@ -368,6 +369,21 @@ fn node_payload_with_types(generic_params []string, generic_constraints TypeText
 		mut_optional_arg_view_type: mut_optional_arg_view_type
 		attribute_kinds:            attribute_kinds
 	}
+	return register_payload(payload)
+}
+
+// integer_range_payload stores the inclusive bounds of a constrained int alias.
+pub fn integer_range_payload(bounds string) u32 {
+	return register_payload(&NodePayload{ integer_range: bounds })
+}
+
+// integer_range returns the source bounds of a constrained alias, or an empty string.
+pub fn (n Node) integer_range() string {
+	if n.kind != .type_decl || n.payload == 0 { return '' }
+	return n.payload_ptr().integer_range
+}
+
+fn register_payload(payload &NodePayload) u32 {
 	node_payload_lock()
 	mut table := node_payload_table_load()
 	if isnil(table) {
@@ -418,6 +434,8 @@ pub fn node_payload_at(id u32) &NodePayload {
 	return unsafe { &NodePayload(payload_ptr_get(chunk, uint(idx & node_payload_chunk_mask))) }
 }
 
+// node_flag_distinct marks a nominal numeric type declaration.
+pub const node_flag_distinct = u8(4)
 // node_flag_skip_ownership_drops marks a block/if/for/fn node whose scope must
 // not consume ownership drops (see Node.skip_ownership_drops()).
 pub const node_flag_skip_ownership_drops = u8(1)
@@ -467,6 +485,8 @@ pub const node_flag_result_error_message = u8(32)
 pub const node_flag_detached_spawn = u8(64)
 // node_flag_deferred_generic_init defers the struct field checks until the literal is lowered.
 pub const node_flag_deferred_generic_init = u8(64)
+// node_flag_channel_str marks a generated channel formatter call, not a user function.
+pub const node_flag_channel_str = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
@@ -1489,6 +1509,10 @@ fn (mut a FlatAst) intern_node_texts_range_wide(start int, end int) {
 			continue
 		}
 		payload := node.payload_ptr()
+		if payload.integer_range != '' {
+			node.payload = integer_range_payload(payload.integer_range.clone())
+			continue
+		}
 		params := payload.generic_params
 		if params.len > 0 || payload.enum_backing_type != 0 || payload.debugger_value_types.ids.len > 0 || payload.call_type_args.ids.len > 0 || payload.fn_value_type != 0 || payload.generated_variant_type != 0 || payload.mut_optional_arg_view_type != 0 {
 			// Always rebuild the payload, as intern_node_texts_one does.
@@ -1574,6 +1598,10 @@ fn (mut a FlatAst) intern_node_texts_one(idx int, mut cache_ptrs [4096]voidptr, 
 		return
 	}
 	payload := node.payload_ptr()
+	if payload.integer_range != '' {
+		node.payload = integer_range_payload(payload.integer_range.clone())
+		return
+	}
 	params := payload.generic_params
 	if params.len > 0 || payload.enum_backing_type != 0 || payload.debugger_value_types.ids.len > 0 || payload.call_type_args.ids.len > 0 || payload.fn_value_type != 0 || payload.generated_variant_type != 0 || payload.mut_optional_arg_view_type != 0 {
 		// Always rebuild the payload: the params array itself may live in a
@@ -1802,6 +1830,8 @@ pub fn (n Node) clone_owned() Node {
 		typ:            n.typ
 		payload:        if n.payload == canonical_comptime_type_payload {
 			canonical_comptime_type_payload
+		} else if payload.integer_range != '' {
+			integer_range_payload(payload.integer_range.clone())
 		} else {
 			node_payload_with_types(params, payload.generic_constraints.clone(), payload.enum_backing_type, payload.debugger_value_types.clone(), payload.call_type_args.clone(), payload.fn_value_type, payload.generated_variant_type, payload.mut_optional_arg_view_type, payload.attribute_kinds)
 		}

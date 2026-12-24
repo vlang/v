@@ -4,6 +4,7 @@
 module asn1
 
 import os
+import strings
 import time
 
 fn test_serialize_utctime_basic() ! {
@@ -159,6 +160,11 @@ fn test_generalizedtime_rejects_trailing_garbage() {
 	}
 }
 
+fn string_fixture_bytes(text string) []u8 {
+	// These test fixtures only read bytes backed by string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // BITSTRING Test
 //
 struct BSTest {
@@ -170,8 +176,8 @@ struct BSTest {
 
 fn test_new_bitstring() ! {
 	ds := [
-		BSTest{'abc'.bytes(), 8, BitString{}, error('BitString: bad pad bits or zero length')},
-		BSTest{''.bytes(), 2, BitString{}, error('BitString: bad pad bits or zero length')},
+		BSTest{string_fixture_bytes('abc'), 8, BitString{}, error('BitString: bad pad bits or zero length')},
+		BSTest{[]u8{}, 2, BitString{}, error('BitString: bad pad bits or zero length')},
 		BSTest{[u8(0xff)], 1, BitString{}, error('BitString: bad args')},
 		BSTest{[u8(0xff)], 0, BitString{
 			data: [u8(0xff)]
@@ -197,7 +203,7 @@ fn test_new_bitstring() ! {
 			data: [u8(0x03), 0x02, 0x05, 0x80]
 			pad:  5
 		}, none},
-	]
+	]!
 	for c in ds {
 		out := BitString.new_with_pad(c.inp, c.pad) or {
 			assert err == c.err
@@ -218,11 +224,11 @@ struct BSParse {
 fn test_serialize_and_decode_bitstring() ! {
 	ds := [
 		// from rust-asn1
-		BSParse{[u8(0x03), 0x01, 0x00], ''.bytes(), 0, none},
+		BSParse{[u8(0x03), 0x01, 0x00], []u8{}, 0, none},
 		BSParse{[u8(0x03), 0x02, 0x07, 0x00], [u8(0)], 7, none},
 		BSParse{[u8(0x03), 0x02, 0x07, 0x80], [u8(0x80)], 7, none},
 		BSParse{[u8(0x03), 0x03, 0x04, 0x81, 0xf0], [u8(0x81), 0xf0], 4, none},
-		BSParse{[u8(0x03), 0x00], ''.bytes(), 0, error('BitString: zero length bit string')},
+		BSParse{[u8(0x03), 0x00], []u8{}, 0, error('BitString: zero length bit string')},
 		// bad length
 		BSParse{[u8(0x03), 0x02, 0x07, 0x01], [u8(0x81)], 0, error('BitString: bad args')},
 		// bad args
@@ -230,7 +236,7 @@ fn test_serialize_and_decode_bitstring() ! {
 		// bad args
 		BSParse{[u8(0x03), 0x02, 0x08, 0x00], [u8(0x81)], 0, error('BitString: bad pad bits or zero length')},
 		// bad args
-	]
+	]!
 	for i, c in ds {
 		bs, idx := BitString.decode(c.inp) or {
 			assert err == c.err
@@ -313,7 +319,7 @@ const binstring_data = [
 	BinaryStringTest{'011010001', [u8(0x03), 0x03, 0x07, 0x68, 0x80], none},
 	BinaryStringTest{'101100001001', [u8(0x03), 0x03, 0x04, 0xb0, 0x90], none},
 	BinaryStringTest{'011011100101110111', [u8(0x03), 0x04, 0x06, 0x6e, 0x5d, 0xc0], none},
-]
+]!
 
 fn test_bitstring_from_binary_string() ! {
 	for item in binstring_data {
@@ -336,7 +342,7 @@ fn test_octetstring_handling() ! {
 	data := [
 		OctetStringTest{'', [u8(0x04), 0x00], none},
 		OctetStringTest{'abc', [u8(0x04), 0x03, 97, 98, 99], none},
-	]
+	]!
 
 	for o in data {
 		octets := OctetString.new(o.inp)!
@@ -360,11 +366,11 @@ struct IA5StringTest {
 fn test_ia5string_handling() ! {
 	data := [
 		IA5StringTest{'test', [u8(22), 4, 116, 101, 115, 116], none},
-		IA5StringTest{'abc', '\x16\x03abc'.bytes(), none},
+		IA5StringTest{'abc', string_fixture_bytes('\x16\x03abc'), none},
 		IA5StringTest{`🚀`.str(), []u8{}, error('IA5String: contains non-ascii chars')},
-		IA5StringTest{')', '\x16\x01)'.bytes(), none},
+		IA5StringTest{')', string_fixture_bytes('\x16\x01)'), none},
 		IA5StringTest{'\x13\x03ab\x00', []u8{}, error('IA5String: contains non-ascii chars')},
-	]
+	]!
 
 	for c in data {
 		s := IA5String.new(c.src) or {
@@ -403,7 +409,7 @@ fn test_visible_string_handling() {
 		VisibleTest{'abc', [u8(26), 0x03, 97, 98, 99], none},
 		VisibleTest{'abc\x1A', [u8(26), 0x03, 97, 98, 99, 26], error('VisibleString: contains control chars')},
 		VisibleTest{'abc\x5A', [u8(26), 0x04, 97, 98, 99, 0x5a], none},
-	]
+	]!
 
 	for i, c in vb {
 		vs := VisibleString.new(c.inp) or {
@@ -439,15 +445,15 @@ struct UTF8StringTest {
 fn test_uf8string_handling() ! {
 	data := [
 		UTF8StringTest{'test', [u8(12), 4, 116, 101, 115, 116], none},
-		UTF8StringTest{'abc', '\x0c\x03abc'.bytes(), none},
+		UTF8StringTest{'abc', string_fixture_bytes('\x0c\x03abc'), none},
 		// rocket := `🚀` was rune, single unicode, rocket.bytes() = [240, 159, 154, 128]
 		UTF8StringTest{`🚀`.str(), [u8(12), 4, 240, 159, 154, 128], none},
-		UTF8StringTest{')', '\x0c\x01)'.bytes(), none},
+		UTF8StringTest{')', string_fixture_bytes('\x0c\x01)'), none},
 		UTF8StringTest{'\x13\x03ab\x00', [u8(12), 5, 19, 3, 97, 98, 0], none},
-		UTF8StringTest{'Test User 1', '\x0c\x0bTest User 1'.bytes(), none},
+		UTF8StringTest{'Test User 1', string_fixture_bytes('\x0c\x0bTest User 1'), none},
 		// invalid utf8 string, emoji with removed first and fifth byte
 		UTF8StringTest{'🐶🐶🐶🚀'.substr(0, 5), []u8{}, error('Utf8String: invalid UTF-8 string')},
-	]
+	]!
 
 	for c in data {
 		us := Utf8String.new(c.s) or {
@@ -483,59 +489,22 @@ fn test_encode_decode_numericstring_basic() {
 	assert nsback.value == str
 }
 
-struct NumericalTest {
-	inp            string
-	exp_length     int
-	exp_bytelength []u8
-	exp_values     []u8
-	exp_out        []u8
-	err            IError
-}
-
 fn test_encode_decode_numericstring_advanced() ! {
-	// maps string to repeat
-	m := {
-		'1': 1
-		'2': 10
-		'3': 128
-		'4': 256
-		'5': 65536 // its too long to repeat
-		//'6': 16777215
-	}
-	mut exp := []NumericalTest{}
-	for k, v in m {
-		s := k.repeat(v) // strings.repeat_string(k, v)
-		b := s.bytes()
-		ln := Length.new(b.len)!
-		mut dst := []u8{}
-		ln.encode(mut dst)!
+	digits := '12345'
+	for i, size in [1, 10, 128, 256, 65536]! {
+		s := strings.repeat(digits[i], size)
+		length := Length.new(size)!
+		mut expected := []u8{cap: 1 + length.length_size()! + size}
+		expected << u8(TagType.numericstring)
+		length.encode(mut expected)!
+		expected << s.bytes()
 
-		d := NumericalTest{
-			inp:            s
-			exp_length:     dst.len
-			exp_bytelength: dst
-			exp_values:     b
-			err:            none
-		}
-
-		exp << d
-	}
-
-	for c in exp {
-		mut exp_out := [u8(TagType.numericstring)]
-		exp_out << c.exp_bytelength
-		exp_out << c.exp_values
-		ns := NumericString.new(c.inp) or {
-			assert err == c.err
-			continue
-		}
+		ns := NumericString.new(s)!
 		out := encode(ns)!
-		assert out == exp_out
+		assert out == expected
 
-		// decode back
 		back, _ := NumericString.decode(out)!
-
-		assert back.value == c.inp
+		assert back.value == s
 	}
 }
 
@@ -572,7 +541,7 @@ fn test_encode_printablestring_generic() {
 			116, 114, 105, 110, 103]},
 		EncodingTest[string]{'Test User 1', [u8(0x13), 0x0b, 84, 101, 115, 116, 32, 85, 115, 101,
 			114, 32, 49]},
-	]
+	]!
 
 	for t in data {
 		ps := PrintableString.new(string(t.input))!
@@ -615,7 +584,7 @@ fn test_parse_string_option() ! {
 		StringOption{'application:20; inner:4', 'application', 0, '', '0', false, false, error('Invalid zonk or uncorerct mode value')},
 		StringOption{'application:20; implicit', 'application', 0, '', '0', false, false, error('You provides incorrect inner number')},
 		StringOption{'implicit;inner:33', '', -1, 'implicit', '33', false, false, error('You provides incorrect inner number')},
-	]
+	]!
 	for i, item in data {
 		// dump(i)
 		fo := FieldOptions.from_string(item.src) or {
@@ -657,7 +626,7 @@ fn test_tag_marker_parsing() ! {
 		TagMarker{'private_embuh', '', 0, error('bad tag marker length')},
 		TagMarker{'private:', 'private', 0, error('bad tag number')},
 		TagMarker{'private:bb', 'private', 0, error('bad tag number')},
-	]
+	]!
 	for item in data {
 		k, v := parse_tag_marker(item.attr) or {
 			assert err == item.err
@@ -686,7 +655,7 @@ fn test_mode_marker_parsing() ! {
 		ModeMarker{'xx_implicit', '', error('not mode marker')},
 		ModeMarker{'implicitkey', '', error('bad mode value')},
 		ModeMarker{'exoplicit implicit', '', error('not mode marker')},
-	]
+	]!
 	for i, item in data {
 		// dump(i)
 		v := parse_mode_marker(item.attr) or {
@@ -709,7 +678,7 @@ fn test_for_inner_tag_marker() ! {
 		InnerMarker{'inner:12', '12', none},
 		InnerMarker{'inner:private,true,14', 'private,true,14', none},
 		InnerMarker{'inner:universal,true,14', 'universal,true,14', none},
-		InnerMarker{'inner:invalid,true,14', '', error('Your first ext inner is not extended cls')}]
+		InnerMarker{'inner:invalid,true,14', '', error('Your first ext inner is not extended cls')}]!
 	for i, item in data {
 		// dump(i)
 		k, v := parse_inner_tag_marker(item.src) or {
@@ -734,7 +703,7 @@ fn test_has_default_marker_parsing() ! {
 		HasDefaultMarker{'', error('not has_default marker')},
 		HasDefaultMarker{'has_default:', error('bad has_default marker')},
 		HasDefaultMarker{'has_defaultaa', error('bad has_default marker')},
-	]
+	]!
 	for item in data {
 		s := parse_default_marker(item.attr) or {
 			assert err == item.err
@@ -768,7 +737,7 @@ fn test_optional_marker_parsing() ! {
 		OptionalMarker{'optional_aaa', false, false, error('bad optional key')},
 		OptionalMarker{'opt', false, false, error('not optional marker')},
 		OptionalMarker{'xx_optional_ ', false, false, error('not optional marker')},
-	]
+	]!
 	for i, item in data {
 		// dump(i)
 		key, prs := parse_optional_marker(item.attr) or {
@@ -822,7 +791,7 @@ const encode_with_field_options_cases = [
 		opt:  'private:4;explicit;inner:12'
 		want: 'e4040c026869'
 	},
-]
+]!
 
 fn test_encode_with_field_options_matches_the_plain_and_wrapped_forms() {
 	for c in encode_with_field_options_cases {
@@ -1206,7 +1175,7 @@ const enumerated_payload_cases = [
 		value: 300
 		want:  'b060'
 	},
-]
+]!
 
 fn test_enumerated_carries_the_universal_tag_ten_in_primitive_form() {
 	e := Enumerated.new(2)
@@ -1237,7 +1206,7 @@ fn test_generalstring_round_trips_ascii_content() {
 	g := GeneralString.new('Hello')!
 	assert g.tag().tag_number() == int(TagType.generalstring)
 	assert g.tag().tag_class() == .universal
-	assert g.payload()! == 'Hello'.bytes(), 'payload ${g.payload()!.hex()}'
+	assert g.payload()! == string_fixture_bytes('Hello'), 'payload ${g.payload()!.hex()}'
 }
 
 fn test_generalstring_new_rejects_non_ascii_content() {

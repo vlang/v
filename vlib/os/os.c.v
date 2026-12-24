@@ -50,7 +50,7 @@ $if !gcboehm ?&& !vgc ?&& !prealloc {
 	}
 }
 
-fn C.readdir(voidptr) &C.dirent
+fn C.readdir(&C.DIR) &C.dirent
 
 fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
 
@@ -558,7 +558,9 @@ pub fn fileno(cfile voidptr) int {
 	}
 }
 
-// vpopen system starts the specified command, waits for it to complete, and returns its code.
+// vpopen starts the specified command through the shell and returns a C FILE*
+// to read its standard output. It does not wait for the command to finish: the
+// exit code is returned by vpclose, which also closes the FILE*.
 fn vpopen(path string) voidptr {
 	// *C.FILE {
 	$if windows {
@@ -760,6 +762,13 @@ pub fn is_executable(path string) bool {
 		return (u32(stx.mode) & s_ixusr) != 0 || (u32(stx.mode) & s_ixgrp) != 0
 			|| (u32(stx.mode) & s_ixoth) != 0
 	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_ixusr) != 0 || (st.mode & s_ixgrp) != 0 || (st.mode & s_ixoth) != 0
+	}
 	$if !freestanding && !syscalls {
 		return C.access(&char(path.str), x_ok) != -1
 	}
@@ -786,6 +795,13 @@ pub fn is_writable(path string) bool {
 		return (u32(stx.mode) & s_iwusr) != 0 || (u32(stx.mode) & s_iwgrp) != 0
 			|| (u32(stx.mode) & s_iwoth) != 0
 	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_iwusr) != 0 || (st.mode & s_iwgrp) != 0 || (st.mode & s_iwoth) != 0
+	}
 	$if !freestanding && !syscalls {
 		$if windows {
 			p := path.replace('/', '\\')
@@ -805,6 +821,21 @@ pub fn is_writable(path string) bool {
 // (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md).
 @[manualfree]
 pub fn is_readable(path string) bool {
+	$if freestanding || syscalls {
+		stx, e := bf_stat(path, true)
+		if e != 0 {
+			return false
+		}
+		return (u32(stx.mode) & s_irusr) != 0 || (u32(stx.mode) & s_irgrp) != 0
+			|| (u32(stx.mode) & s_iroth) != 0
+	}
+	$if vlibc ? {
+		st, e := vlibc_stat(path)
+		if e != .enoerror {
+			return false
+		}
+		return (st.mode & s_irusr) != 0 || (st.mode & s_irgrp) != 0 || (st.mode & s_iroth) != 0
+	}
 	$if windows {
 		p := path.replace('/', '\\')
 		wp := p.to_wide()
@@ -1447,7 +1478,7 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 		if C.getcwd(buf, size) == unsafe { nil } {
 			return 0
 		}
-		mut dst := &u8(buf)
+		mut dst := unsafe { &u8(buf) } // buf holds `size` bytes
 		cwd_len := int(unsafe { C.strlen(&char(dst)) })
 		// getcwd wrote a NUL-terminated string into dst.
 		if cwd_len == 0 || unsafe { dst[0] } != `/` || cwd_len + 1 + fpath.len >= size {
@@ -1579,6 +1610,11 @@ pub fn real_path(fpath string) string {
 	$if (freestanding || syscalls) && !(macos && arm64) {
 		return fsys_real_path(fpath)
 	} $else {
+		$if vlibc ? {
+			$if !(macos && arm64) {
+				return fsys_real_path(fpath)
+			}
+		}
 		mut fullpath := [max_path_buffer_size]u8{}
 		mut res := ''
 		$if windows {

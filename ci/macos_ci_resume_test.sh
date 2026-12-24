@@ -48,6 +48,11 @@ if [ "$1" = doctor ]; then
     echo doctor >> direct.log
     exit 0
 fi
+if [ "$1" = -no-memory-limit ] && [ "$2" = -b ] && [ "$3" = eval ]; then
+    [ "$#" -eq 4 ] && [ -f "$4" ] || exit 97
+    echo warmup >> self.log
+    exit 0
+fi
 if [ "$1" = -no-memory-limit ]; then
     [ "$2" = -silent ] && [ "$3" = test-self ] && [ "$4" = vlib ] || exit 98
     [ "${VJOBS:-}" = "$SELF_TEST_EXPECTED_JOBS" ] || exit 99
@@ -179,7 +184,7 @@ for fast in 0 1; do
             > "$work/output" 2>&1 || fail "self_tests replaced VJOBS=$jobs (fail-fast=$fast)"
     done
 done
-printf '0:1\n0:3\n1:1\n1:3\n' > "$work/expected-self"
+printf 'warmup\n0:1\nwarmup\n0:3\nwarmup\n1:1\nwarmup\n1:3\n' > "$work/expected-self"
 cmp "$work/expected-self" "$checkout/self.log" || fail 'self_tests did not run'
 
 # Without an explicit worker count, fail-fast still defaults to a serial session.
@@ -260,7 +265,8 @@ run_cleancode() {
     expected_status=$3
     : > "$cleanroot/commands.log"
     status=0
-    (cd "$cleanroot" && VEXE="$cleanroot/v" VTMP="$work/cleancode-tmp" \
+    # Count individual invocations. A failed batch is retried per file.
+    (cd "$cleanroot" && VTEST_NO_BATCH=1 VEXE="$cleanroot/v" VTMP="$work/cleancode-tmp" \
         VFLAGS= VTEST_ONLY= VTEST_ONLY_FN= VTEST_FAIL_FAST="$fast" VJOBS=1 \
         VTEST_MAX_COMPILATION_RETRIES=1 CLEAN_FAIL="$failing_phase" \
         CLEAN_LOG="$cleanroot/commands.log" "$cleancode" test-cleancode) \

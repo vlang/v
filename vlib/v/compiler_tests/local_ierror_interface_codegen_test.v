@@ -91,7 +91,7 @@ fn main() {
 	assert !compile.output.contains('C compilation failed'), compile.output
 
 	c_code := os.read_file('${bin}.c') or { '' }
-	assert c_code.contains('typedef struct __v_result_IError {'), c_code
+	assert c_code.contains('typedef struct __Vr_IError {'), c_code
 
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output

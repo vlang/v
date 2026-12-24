@@ -3,11 +3,14 @@
 Install a package from VPM with:
 
 ```sh
-v install ui2
+v install ui
 ```
 
 When `v install` encounters a malformed project manifest, it prints the
 manifest path and the parser error without requiring `-v`.
+If a registered package has a `v.mod` that V cannot parse, VPM reports the error
+and skips that release. Check that your V version supports the fields in the manifest.
+Registered packages without a `v.mod` still install with a warning.
 
 `v install -v` reports each candidate module's dependency count and list when it has
 dependencies. The resolver can report a module more than once while backtracking.
@@ -106,6 +109,9 @@ Complete project resolution drops lock entries for dependencies no longer reacha
 The lockfile format remains version 1, with an optional package-content SHA256 hash.
 Independent clones exclude VCS metadata and hash relative paths, file bytes and symlink targets.
 Hash mismatches stop locked installation before any installed checkout changes.
+An installed checkout at the locked revision has to match the hash too, including files that Git
+ignores. Otherwise `v install` fails without changing the lockfile, and `v install -f` in the
+project directory replaces the checkout with the locked content.
 
 ## Updating constrained projects
 

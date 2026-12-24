@@ -1,6 +1,6 @@
 // vtest build: linux && amd64
 
-module amd64
+module main
 
 import os
 import v.util.vtest.native_fixture
@@ -183,7 +183,17 @@ fn main() {
 
 fn test_native_fixed_arrays_match_c() {
 	differential_case('fixed_arrays', r'module main
+fn replacement() [16]u8 {
+	return [16]u8{init: u8(index + 1)}
+}
+fn replace(mut dst [16]u8) {
+	dst = replacement()
+}
 fn main() {
+	mut dst := [16]u8{}
+	replace(mut dst)
+	println(dst[0])
+	println(dst[15])
 	mut a := [4]int{}
 	for i in 0 .. 4 {
 		a[i] = i * i
@@ -202,6 +212,35 @@ fn test_native_exit_code_matches_c() {
 fn main() {
 	println("before exit")
 	exit(3)
+}
+')
+}
+
+fn test_native_comptime_method_runtime_branch_matches_c() {
+	differential_case('comptime_method_runtime_branch', r'module main
+struct App {}
+
+fn (app &App) tags() []int {
+	return [1]
+}
+
+fn (app &App) handler(x int) int {
+	return x
+}
+
+fn collect[A](app &A, wanted string) []int {
+	mut out := []int{}
+	$for method in A.methods {
+		if method.name == wanted {
+			out << app.$method()
+		}
+	}
+	return out
+}
+
+fn main() {
+	println(collect(&App{}, "tags"))
+	println(collect(&App{}, "handler"))
 }
 ')
 }

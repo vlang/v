@@ -1,4 +1,6 @@
 // vtest build: present_sqlite3?
+// vtest vflags: -w
+// The connection pool test calls the deprecated pool API on purpose.
 import db.sqlite
 import orm
 
@@ -208,4 +210,17 @@ fn test_execute_returns_orm_rows() {
 		names: ['id', 'name']
 	}
 	assert rows[1].vals == ['2', 'two']
+}
+
+fn test_exec_param_many_respects_query_len_on_non_nul_terminated_view() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	buf := 'SELECT ?1 || 99'.bytes()
+	// Slice view of "SELECT ?1" without a trailing NUL byte at index 9.
+	query := unsafe { tos(buf.data, 9) }
+	rows := db.exec_param_many(query, ['42'])!
+	assert rows.len == 1
+	assert rows[0].vals == ['42']
 }

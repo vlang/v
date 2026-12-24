@@ -4,7 +4,8 @@ import os
 import rand
 
 fn verify_command(args []string) os.Result {
-	mut command := [os.getenv_opt('VEXE') or { @VEXE }, 'verify']
+	// Skip production optimization for the CLI fixture, as in project_verify.
+	mut command := [os.getenv_opt('VEXE') or { @VEXE }, '-no-prod-options', 'verify']
 	command << args
 	return os.exec(command)
 }
@@ -21,6 +22,7 @@ fn test_cli_help_and_argument_errors() {
 	assert help.output.contains('v verify')
 	assert help.output.contains('--timeout-ms')
 	assert help.output.contains('--solver-kind')
+	assert help.output.contains('--jobs')
 	for args in [
 		[]string{},
 		['--unknown-option'],
@@ -29,6 +31,8 @@ fn test_cli_help_and_argument_errors() {
 		['--timeout-ms', '0', 'missing.v'],
 		['--timeout-ms', '3600001', 'missing.v'],
 		['--timeout-ms', 'invalid', 'missing.v'],
+		['--jobs', '-1', 'missing.v'],
+		['--jobs', '1025', 'missing.v'],
 		['missing.v'],
 	] {
 		result := verify_command(args)
@@ -41,22 +45,27 @@ fn test_cli_rejects_unsupported_and_invalid_v_before_running_solver() {
 	defer {
 		os.rmdir_all(directory) or {}
 	}
-	path := os.join_path(directory, 'invalid.v')
-	os.write_file(path, 'fn check(x int) { for { assert x > 0 } }')!
-	unsupported := verify_command(['--solver', 'no-such-verification-solver', path])
+	loop_path := os.join_path(directory, 'loop.v')
+	invalid_path := os.join_path(directory, 'invalid.v')
+	identity_path := os.join_path(directory, 'identity.v')
+	os.write_file(loop_path, 'fn check(x int) { outer: for { assert x > 0\nbreak outer } }')!
+	// This belongs to the modeled scalar syntax, but violates V's main signature.
+	// It must fail the full compiler check before a solver can claim a proof.
+	os.write_file(invalid_path, 'fn main(x int) { assert x == x }')!
+	os.write_file(identity_path, 'fn check(x int) int { return x }')!
+	args := ['--solver', 'no-such-verification-solver']
+	loop_worker := spawn verify_command([...args, loop_path])
+	invalid_worker := spawn verify_command([...args, invalid_path])
+	empty := verify_command([...args, identity_path])
+	unsupported := loop_worker.wait()
+	invalid := invalid_worker.wait()
 	assert unsupported.exit_code == 3, unsupported.output
 	assert unsupported.output.contains('unsupported'), unsupported.output
 	assert !unsupported.output.contains('cannot find Z3'), unsupported.output
-	// This belongs to the modeled scalar syntax, but violates V's main signature.
-	// It must fail the full compiler check before a solver can claim a proof.
-	os.write_file(path, 'fn main(x int) { assert x == x }')!
-	invalid := verify_command(['--solver', 'no-such-verification-solver', path])
 	assert invalid.exit_code == 2, invalid.output
 	assert invalid.output.contains('type checking failed'), invalid.output
 	assert !invalid.output.contains('cannot find Z3'), invalid.output
-	os.write_file(path, 'fn check(x int) int { return x }')!
 	// A safe identity has no arithmetic or functional properties to send to a solver.
-	empty := verify_command(['--solver', 'no-such-verification-solver', path])
 	assert empty.exit_code == 0, empty.output
 	assert empty.output.contains('0 proved, 0 disproved, 0 unknown; 1 functions checked'), empty.output
 }
@@ -96,18 +105,22 @@ pub fn choose(x int, y int) int {
 	assert os.read_file(path)! == original
 	// Rechecking a snapshot must not load this malformed sibling file.
 	os.write_file(os.join_path(directory, 'broken.v'), 'this is not valid V code @@@')!
-	isolated := verify_command(['--solver', solver, path])
-	assert isolated.exit_code == 0, isolated.output
-	os.write_file(path, 'module properties
+	counterexample := os.join_path(directory, 'increasing with spaces.v')
+	os.write_file(counterexample, 'module properties
 pub fn increasing(x int) { assert x + 1 > x }
 ')!
-	failure := verify_command(['--solver', solver, path])
+	isolated_worker := spawn verify_command(['--solver', solver, path])
+	missing_worker := spawn verify_command(['--solver', os.join_path(directory, 'missing-solver'),
+		counterexample])
+	failure := verify_command(['--solver', solver, counterexample])
+	isolated := isolated_worker.wait()
+	missing := missing_worker.wait()
+	assert isolated.exit_code == 0, isolated.output
 	assert failure.exit_code == 1, failure.output
 	assert failure.output.contains('can fail'), failure.output
 	assert failure.output.contains('in `increasing`'), failure.output
 	assert failure.output.contains('counterexample:'), failure.output
 	assert failure.output.contains('x = '), failure.output
-	missing := verify_command(['--solver', os.join_path(directory, 'missing-solver'), path])
 	assert missing.exit_code == 2, missing.output
 	assert missing.output.contains('cannot find Z3'), missing.output
 }
@@ -205,8 +218,7 @@ fn contract_cli_directory() string {
 }
 
 fn contract_cli(solver_kind string, solver string, source string) os.Result {
-	compiler := os.getenv_opt('VEXE') or { @VEXE }
-	return os.exec([compiler, 'verify', '--solver-kind', solver_kind, '--solver', solver, source])
+	return verify_command(['--solver-kind', solver_kind, '--solver', solver, source])
 }
 
 fn test_contracts_prove_modular_maximum_with_both_solvers() {
@@ -249,8 +261,8 @@ fn test_contract_cli_checks_calls_and_blocks_false_callee_guarantees() {
 	}
 	directory := contract_cli_directory()
 	defer { os.rmdir_all(directory) or {} }
-	path := os.join_path(directory, 'calls.v')
-	os.write_file(path, 'module properties
+	precondition_path := os.join_path(directory, 'precondition.v')
+	os.write_file(precondition_path, 'module properties
 pub fn positive(x int) int
 	requires x > 0
 	ensures result == x
@@ -261,12 +273,8 @@ pub fn client(x int) int {
 	return positive(x)
 }
 ')!
-	precondition := contract_cli('z3', solver, path)
-	assert precondition.exit_code == 1, precondition.output
-	assert precondition.output.contains('requires'), precondition.output
-	assert precondition.output.contains('counterexample:'), precondition.output
-	assert precondition.output.contains('x = '), precondition.output
-	os.write_file(path, 'module properties
+	false_callee_path := os.join_path(directory, 'false_callee.v')
+	os.write_file(false_callee_path, 'module properties
 pub fn incorrect(x u32) u32
 	ensures result > x
 {
@@ -278,7 +286,13 @@ pub fn client(x u32) u32
 	return incorrect(x)
 }
 ')!
-	false_callee := contract_cli('z3', solver, path)
+	precondition_worker := spawn contract_cli('z3', solver, precondition_path)
+	false_callee := contract_cli('z3', solver, false_callee_path)
+	precondition := precondition_worker.wait()
+	assert precondition.exit_code == 1, precondition.output
+	assert precondition.output.contains('requires'), precondition.output
+	assert precondition.output.contains('counterexample:'), precondition.output
+	assert precondition.output.contains('x = '), precondition.output
 	assert false_callee.exit_code == 1, false_callee.output
 	assert false_callee.output.contains('depends on unproved contracts in `incorrect`'), false_callee.output
 	assert false_callee.output.contains('not proved in `client`'), false_callee.output
@@ -291,16 +305,14 @@ fn test_contract_cli_checks_unannotated_arithmetic_and_unsigned_models() {
 	}
 	directory := contract_cli_directory()
 	defer { os.rmdir_all(directory) or {} }
-	path := os.join_path(directory, 'arithmetic.v')
-	os.write_file(path, 'module properties
+	division_path := os.join_path(directory, 'division.v')
+	os.write_file(division_path, 'module properties
 pub fn quotient(x u32, y u32) u32 {
 	return x / y
 }
 ')!
-	division := contract_cli('z3', solver, path)
-	assert division.exit_code == 1, division.output
-	assert division.output.contains('y = 0'), division.output
-	os.write_file(path, 'module properties
+	boundary_path := os.join_path(directory, 'boundary.v')
+	os.write_file(boundary_path, 'module properties
 pub fn boundary(x u32) u32
 	requires x == ~u32(0)
 	ensures result < x
@@ -308,14 +320,20 @@ pub fn boundary(x u32) u32
 	return x
 }
 ')!
-	boundary := contract_cli('z3', solver, path)
-	assert boundary.exit_code == 1, boundary.output
-	assert boundary.output.contains('x = 4294967295'), boundary.output
-	os.write_file(path, 'module properties
+	guarded_path := os.join_path(directory, 'guarded.v')
+	os.write_file(guarded_path, 'module properties
 pub fn guarded(x u32, y u32) bool {
 	return y == 0 || x / y <= x
 }
 ')!
-	guarded := contract_cli('z3', solver, path)
+	division_worker := spawn contract_cli('z3', solver, division_path)
+	boundary_worker := spawn contract_cli('z3', solver, boundary_path)
+	guarded := contract_cli('z3', solver, guarded_path)
+	division := division_worker.wait()
+	boundary := boundary_worker.wait()
+	assert division.exit_code == 1, division.output
+	assert division.output.contains('y = 0'), division.output
+	assert boundary.exit_code == 1, boundary.output
+	assert boundary.output.contains('x = 4294967295'), boundary.output
 	assert guarded.exit_code == 0, guarded.output
 }

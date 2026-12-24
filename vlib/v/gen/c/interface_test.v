@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module c
 
 import encoding.utf8.validate
@@ -383,6 +384,64 @@ fn test_posix_target_literal_output_has_no_includes() {
 		assert !code.contains('#include'), target_os
 		assert code.contains('int main(void) {'), target_os
 		assert code.contains('puts("Hello, World!");'), target_os
+	}
+}
+
+fn test_empty_program_uses_minimal_output_like_a_literal() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('// empty program\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for an empty program')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		if target_os == 'windows' {
+			assert code.contains('int wmain(void) {'), code
+		} else {
+			assert code.contains('int main(void) {'), code
+		}
+		assert code.contains('return 0;'), code
+	}
+}
+
+fn test_empty_infinite_loop_uses_minimal_output() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('fn main() {\n\tfor {}\n}\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for an empty infinite loop')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		assert code.contains('for (;;) {'), code
+		assert !code.contains('return 0;'), code
+	}
+}
+
+fn test_discarded_literal_uses_minimal_output() {
+	for target_os in ['windows', 'linux', 'macos'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_source_for_target('fn main() {\n\t_ := 123\n}\n', target, 'gcc') or {
+			panic('${target_os} must use minimal output for a discarded literal')
+		}
+		assert code.len < 1000, code
+		assert !code.contains('_vinit') && !code.contains('GC_') && !code.contains('#include'), code
+		assert code.contains('return 0;'), code
+	}
+}
+
+fn test_output_ordered_with_an_infinite_loop_keeps_the_runtime() {
+	target := pref.target_from('linux', 'amd64') or { panic(err) }
+	if _ := literal_output_source_for_target('fn main() {\n\tprintln("before")\n\tfor {}\n}\n',
+		target, 'gcc') {
+		assert false, 'output before an infinite loop must keep the runtime'
+	}
+	if _ := literal_output_source_for_target('fn main() {\n\tfor {}\n\tprintln("after")\n}\n',
+		target, 'gcc') {
+		assert false, 'output after an infinite loop must keep the runtime'
+	}
+	if _ := literal_output_source_for_target('fn main() {\n\tfor {\n\t\tprintln("x")\n\t}\n}\n',
+		target, 'gcc') {
+		assert false, 'a loop with a body is not an empty infinite loop'
 	}
 }
 
@@ -981,7 +1040,7 @@ fn test_cached_string_literal_table_preserves_explicit_initializers() {
 	g.cache_stable_symbols = true
 	g.intern_string('literal')
 	g.string_literals()
-	assert g.sb.str() == 'static const string _str_0 = {(u8*)"literal", 7, 1};\n\n'
+	assert g.sb.str() == 'static const string _s0 = {(u8*)"literal", 7, 1};\n\n'
 }
 
 // regular_string_literal_table returns a noncached literal table holding `entries`.
@@ -995,7 +1054,7 @@ fn test_string_literal_table_uses_declaration_macros_in_regular_and_split_c_outp
 		g.cache_split = split
 		g.intern_string('literal')
 		g.string_literals()
-		assert g.sb.str() == regular_string_literal_table('_SL(_str_0, "literal", 7);\n')
+		assert g.sb.str() == regular_string_literal_table('_SL(_s0, "literal", 7);\n')
 	}
 }
 
@@ -1006,7 +1065,7 @@ fn test_cross_string_literal_declarations_preserve_byte_lengths() {
 		g.set_output_cross_c(true)
 		g.intern_string('a\x00b')
 		g.string_literals()
-		assert g.sb.str() == regular_string_literal_table('_SL(_str_0, "a\\000b", 3);\n')
+		assert g.sb.str() == regular_string_literal_table('_SL(_s0, "a\\000b", 3);\n')
 	}
 }
 
@@ -1028,9 +1087,9 @@ fn test_long_string_literal_table_entries_split_without_changing_bytes() {
 			}
 			joined := output.replace('"\n"', '')
 			if stable {
-				assert joined == 'static const string _str_0 = {(u8*)"${c_escape(value)}", ${value.len}, 1};\n\n'
+				assert joined == 'static const string _s0 = {(u8*)"${c_escape(value)}", ${value.len}, 1};\n\n'
 			} else {
-				assert joined == regular_string_literal_table('_SL(_str_0, "${c_escape(value)}", ${value.len});\n')
+				assert joined == regular_string_literal_table('_SL(_s0, "${c_escape(value)}", ${value.len});\n')
 			}
 		}
 	}
@@ -1042,7 +1101,6 @@ fn test_string_literal_macros_preserve_c_names() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
 	header := os.join_path(root, 'binding.h')
-	binary := os.join_path(root, 'main')
 	// The function must not expand the helper, and the header's own `_SL` macro
 	// must still be defined after the literal table: without it the call returns 40.
 	os.write_file(header, 'static inline int _SL(void) { return 40; }\n#define _SL() (_SL() + 2)\n')!
@@ -1053,13 +1111,13 @@ fn C._SL() int
 @[typedef]
 struct C.LiteralMembers {
 mut:
-	_str_0 int
-	_str_1 int
+	_s0 int
+	_s1 int
 }
 fn main() {
-	mut value := C.LiteralMembers{_str_0: 7, _str_1: 11}
-	value._str_0 += 1
-	println("member \${value._str_0}, \${value._str_1}")
+	mut value := C.LiteralMembers{_s0: 7, _s1: 11}
+	value._s0 += 1
+	println("member \${value._s0}, \${value._s1}")
 	result := C._SL()
 	println("binding: \${result}")
 }
@@ -1071,22 +1129,29 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
-	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc', '-o',
-		binary]
+	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc']
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			// Keep the inferred define order to share the module cache.
 			compiler_flags << '-glibc'
 		}
 	}
-	for mode in modes {
-		mut flags := [...compiler_flags, ...mode]
+	mut jobs := []thread os.Result{}
+	mut binaries := []string{}
+	for i, mode in modes {
+		binary := os.join_path(root, 'main_${i}')
+		binaries << binary
+		mut flags := [...compiler_flags, '-o', binary, ...mode]
 		$if linux {
 			if '-nocache' in mode && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
 				flags << ['-d', 'no_segfault_handler']
 			}
 		}
-		compiled := cmdexec.run(@VEXE, [...flags, source])
+		jobs << spawn cmdexec.run(@VEXE, [...flags, source])
+	}
+	builds := jobs.wait()
+	for i, compiled in builds {
+		mode := modes[i]
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		if '-parallel-cc' in mode {
 			// Opaque header ownership requires the single-unit fallback.
@@ -1094,7 +1159,7 @@ fn main() {
 			assert !compiled.output.contains('unit_0.c'), compiled.output
 			assert !compiled.output.contains('unit_1.c'), compiled.output
 		}
-		run := cmdexec.run(binary, [])
+		run := cmdexec.run(binaries[i], [])
 		assert run.exit_code == 0, run.output
 		assert run.output == 'member 8, 11\nbinding: 42\n', run.output
 	}
@@ -1152,7 +1217,7 @@ fn test_ierror_interpolation_uses_dynamic_message_dispatch() {
 
 fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namespace() {
 	mut a := flat.FlatAst.new()
-	name := '__internal_symbol_join_0'
+	name := '__j0'
 	part := a.add_node(flat.Node{
 		kind:  .ident
 		value: name
@@ -1244,15 +1309,16 @@ fn main() {
 }
 ")!
 	c_file := os.join_path(dir, 'windows.c')
-	generated := cmdexec.run(@VEXE, ['-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
+	generation := spawn cmdexec.run(@VEXE, ['-no-retry-compilation', '-os', 'windows', '-cc', 'msvc',
 		'-o', c_file, source])
+	binary := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
+	compiled := cmdexec.run(@VEXE, ['-no-retry-compilation', '-nocache', '-gc', 'none', '-cc',
+		@CCOMPILER, '-o', binary, source])
+	generated := generation.wait()
 	assert generated.exit_code == 0, generated.output
 	c_source := os.read_file(c_file)!
 	assert validate.utf8_string(c_source)
 	assert c_source.contains('\\3777')
-	binary := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
-	compiled := cmdexec.run(@VEXE, ['-no-retry-compilation', '-nocache', '-gc', 'none', '-cc',
-		@CCOMPILER, '-o', binary, source])
 	assert compiled.exit_code == 0, compiled.output
 	ran := cmdexec.run(binary, [])
 	assert ran.exit_code == 0, ran.output

@@ -1,4 +1,4 @@
-module amd64
+module main
 
 import os
 import v.util.vtest.native_fixture
@@ -16,8 +16,8 @@ fn exec_native(args []string) os.Result {
 // Each check below compares a function's result with what the C backend gives for the same
 // program, which is not a translated file. With a small untyped literal beside a 32-bit operand
 // the operation wraps at 32 bits as in C: `x + 1` with x the u32 0xffff_ffff is 0 (check 6; on
-// master -native gave 4294967296, so the program exited 6). Beside an 8- or 16-bit operand the
-// literal gives a wider result, as in C: `x + 1` with x u8 255 is 256 (check 8). Literals past
+// master -native gave 4294967296, so the program exited 6). Beside an 8- or 16-bit operand
+// `+`, `-` and `*` wrap in that type, as with -b c: `x + 1` with x u8 255 is 0 (check 8). Literals past
 // the 32-bit edges give the wider result C gives (`v - 0x100000000` in sub_2_32, check 14;
 // `x + -0x8000_0000` beside a u32, check 51). The SSA test (vlib/v/ssa/native_literal_width_test.v)
 // records the widths of these and of the @[translated] shapes.
@@ -120,12 +120,12 @@ fn main() {
     if sub_shift(5) != 0 { C.exit(4) }
     if literal_lhs(2) != 1 { C.exit(5) }
     if wrap_u32(0xffffffff) != 0 { C.exit(6) }
-    if digit(47) != -1 { C.exit(7) }
-    if widen_u8(255) != 256 { C.exit(8) }
+    if digit(47) != 255 { C.exit(7) }
+    if widen_u8(255) != 0 { C.exit(8) }
     a := []int{len: 300, init: index}
-    if index_u8(a, 255) != 256 { C.exit(9) }
-    if widen_i8(-128) != -129 { C.exit(10) }
-    if widen_u16(65535) != 131070 { C.exit(11) }
+    if index_u8(a, 255) != 0 { C.exit(9) }
+    if widen_i8(-128) != 127 { C.exit(10) }
+    if widen_u16(65535) != 65534 { C.exit(11) }
     if promote(200, -3) != -600 { C.exit(12) }
     big := i64(1) << 40
     if (big - 1) >> 39 != 1 { C.exit(13) }

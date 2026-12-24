@@ -830,8 +830,13 @@ pub fn (p Path) is_convex() bool {
 #include "@DIR/path_math.h"
 
 fn C.gg_canvas_sincosf(x f32, s &f32, c &f32)
+
+@[noalloc; nosuspend]
 fn C.cosf(x f32) f32
+
+@[noalloc; nosuspend]
 fn C.tanf(x f32) f32
+
 fn C.atan2f(y f32, x f32) f32
 fn C.ceilf(x f32) f32
 

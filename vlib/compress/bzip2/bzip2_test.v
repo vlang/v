@@ -4,6 +4,11 @@ import encoding.hex
 
 const four_byte_runs = []u8{len: 100_000, init: u8((index / 4) & 0xff)}
 
+fn literal_bytes(text string) []u8 {
+	// The codecs only read these static test literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn must_decode_hex(s string) []u8 {
 	return hex.decode(s) or { panic(err) }
 }
@@ -26,10 +31,8 @@ fn test_roundtrip_empty_input() {
 }
 
 fn test_roundtrip_small_text() {
-	src := 'hello world\n'.bytes()
+	src := literal_bytes('hello world\n')
 	check_bzip2_roundtrip(src)
-	// The round-trip helper borrows the input.
-	unsafe { src.free() }
 }
 
 fn test_roundtrip_binary_data() {
@@ -103,7 +106,7 @@ fn test_decompress_known_python_vector_repeated_a() {
 }
 
 fn test_decompress_rejects_invalid_header() {
-	_ := decompress('not-bzip2'.bytes()) or {
+	_ := decompress(literal_bytes('not-bzip2')) or {
 		assert err.msg().contains('invalid header')
 		return
 	}
@@ -123,10 +126,9 @@ fn test_decompress_rejects_crc_mismatch() {
 }
 
 fn test_decompress_concatenated_streams() {
-	first := compress('first '.bytes(), block_size: 1)!
-	second := compress('second'.bytes(), block_size: 9)!
+	mut joined := compress(literal_bytes('first '), block_size: 1)!
+	second := compress(literal_bytes('second'), block_size: 9)!
 	empty := compress([]u8{})!
-	mut joined := first.clone()
 	joined << empty
 	joined << second
 	assert decompress(joined)!.bytestr() == 'first second'
@@ -136,7 +138,7 @@ fn test_decompress_concatenated_streams() {
 }
 
 fn test_decompress_rejects_garbage_after_a_stream() {
-	mut data := compress('hello'.bytes())!
+	mut data := compress(literal_bytes('hello'))!
 	data << 'BZ'.bytes()
 	_ := decompress(data) or {
 		assert err.msg().contains('trailing non-zero bits')
@@ -146,8 +148,8 @@ fn test_decompress_rejects_garbage_after_a_stream() {
 }
 
 fn test_decompress_checks_the_crc_of_a_later_stream() {
-	mut data := compress('first'.bytes())!
-	second := compress('second'.bytes())!
+	mut data := compress(literal_bytes('first'))!
+	second := compress(literal_bytes('second'))!
 	start := data.len
 	data << second
 	// Corrupt the stored block CRC field of the second stream.
@@ -157,6 +159,39 @@ fn test_decompress_checks_the_crc_of_a_later_stream() {
 		return
 	}
 	assert false
+}
+
+fn test_decompress_max_output_size() {
+	src := []u8{len: 2 << 20}
+	compressed := compress(src)!
+	over_limit := decompress(compressed, max_output_size: 1 << 20) or {
+		assert err.msg().contains('max_output_size')
+		[]u8{}
+	}
+	assert over_limit.len == 0
+	at_limit := decompress(compressed, max_output_size: 2 << 20)!
+	assert at_limit == src
+	unlimited := decompress(compressed)!
+	assert unlimited == src
+	// The cap is cumulative across concatenated streams.
+	mut joined := compressed.clone()
+	joined << compressed
+	joined_over_limit := decompress(joined, max_output_size: 2 << 20) or {
+		assert err.msg().contains('max_output_size')
+		[]u8{}
+	}
+	assert joined_over_limit.len == 0
+	joined_at_limit := decompress(joined, max_output_size: 4 << 20)!
+	assert joined_at_limit.len == 2 * src.len
+	// The test owns every returned buffer.
+	unsafe {
+		compressed.free()
+		joined.free()
+		at_limit.free()
+		unlimited.free()
+		joined_at_limit.free()
+		src.free()
+	}
 }
 
 fn test_selector_count_limit_boundaries() {

@@ -570,6 +570,18 @@ fn (t &Transformer) comptime_typeof_unaliased_type(raw_id u32) u32 {
 	return types.unalias_type(parsed).source_type_id()
 }
 
+// mark_comptime_for_iterations marks each block of an unrolled `$for`. The checker
+// records no drops for the body of a `$for`, so cgen must not use the drops that the
+// checker recorded for the statements after it.
+fn (mut t Transformer) mark_comptime_for_iterations(stmts []NodeId) []NodeId {
+	for sid in stmts {
+		if sid >= 0 && t.a.nodes[sid].kind == .block && t.a.nodes[sid].value == '' {
+			t.a.nodes[sid].value = comptime_for_iteration_block_value
+		}
+	}
+	return stmts
+}
+
 // expand_comptime_for unrolls the supported compile-time reflection loops into concrete
 // statements.
 fn (mut t Transformer) expand_comptime_for(id NodeId, node Node) []NodeId {
@@ -1009,13 +1021,7 @@ fn (t &Transformer) comptime_attribute_instances(data RawAttributeData, decl_mod
 		kind := if i < data.kinds.len { data.kinds[i] } else { -1 }
 		whole_string := kind >= 0 && kind & flat.attribute_kind_no_arg != 0
 		if !whole_string && flat.attribute_schema_name_candidate(base) {
-			resolved := if base.contains('.') && !isnil(t.tc) {
-				file := t.a.source_files[data.file_id] or { &token.File{} }
-				source_type_name(t.tc.resolve_imported_type_text_in_file(source_type_id(base), file.name))
-			} else {
-				base
-			}
-			if schema := comptime_attribute_use_schema(resolved, decl_module, schemas) {
+			if schema := t.comptime_resolve_attribute_schema(base, data.file_id, decl_module, schemas) {
 				end := flat.attribute_use_end(data.kinds, i)
 				mut indices := []int{cap: end - i}
 				for j in i .. end {
@@ -1033,6 +1039,33 @@ fn (t &Transformer) comptime_attribute_instances(data RawAttributeData, decl_mod
 		i++
 	}
 	return out
+}
+
+// comptime_resolve_attribute_schema resolves the schema of an attribute base
+// written in `file_id`. A dotted base goes through the file imports; a bare
+// base is also tried against the file's selective imports
+// (`import encoder { XML }`).
+fn (t &Transformer) comptime_resolve_attribute_schema(base string, file_id int, decl_module string, schemas []AttributeSchemaInfo) ?AttributeSchemaInfo {
+	if isnil(t.tc) {
+		return comptime_attribute_use_schema(base, decl_module, schemas)
+	}
+	file := t.a.source_files[file_id] or { &token.File{} }
+	if base.contains('.') {
+		resolved := source_type_name(t.tc.resolve_imported_type_text_in_file(source_type_id(base),
+			file.name))
+		return comptime_attribute_use_schema(resolved, decl_module, schemas)
+	}
+	if schema := comptime_attribute_use_schema(base, decl_module, schemas) {
+		return schema
+	}
+	candidates := t.tc.file_selective_import_ids_by_name(file.name, base) or { return none }
+	for candidate_id in candidates {
+		if schema := comptime_attribute_use_schema(source_type_name(candidate_id), decl_module,
+			schemas) {
+			return schema
+		}
+	}
+	return none
 }
 
 // comptime_attribute_use_schema resolves an attribute base to its schema,
@@ -1756,7 +1789,8 @@ fn (t &Transformer) comptime_attribute_is_test_value(rhs string, attr AttributeM
 	for c in clean.bytes() {
 		if !(c.is_letter() || c.is_digit() || c == `_` || c == `.`) { return none }
 	}
-	resolved := source_type_name(t.resolve_type_text_import_aliases(source_type_id(clean)))
+	// A bare schema name can come from a selective import (`import encoder { XML }`).
+	resolved := source_type_name(t.comptime_resolve_selective_import_type(t.resolve_type_text_import_aliases(source_type_id(clean))))
 	schema := comptime_attribute_use_schema(resolved, t.cur_module, schemas) or { return none }
 	return !isnil(attr.schema) && attr.schema.name == schema.name
 		&& comptime_attribute_modules_compatible(attr.schema.module, schema.module)
@@ -1825,7 +1859,7 @@ fn (t &Transformer) attribute_schema_has_method(attr AttributeMeta, method strin
 		'${schema.module}.${schema.name}'
 	}
 	type_id := flat.source_type_id(type_name)
-	if typ := t.tc.method_value_type(type_id, method) {
+	if _ := t.tc.method_value_type(type_id, method) {
 		return true
 	}
 	return false
@@ -2820,7 +2854,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 					t.make_attribute_array_literal(method.attributes)
 				}
 				else {
-					t.clone_method_subst_children(node, var_name, method, inner_vars)
+					t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
 				}
 			}
 		}
@@ -2849,7 +2883,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 			return t.clone_method_subst_scoped(t.child(node, branch_idx), var_name, method, inner_vars)
 		}
 	}
-	clone := t.clone_method_subst_children(node, var_name, method, inner_vars)
+	clone := t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
 	if node.kind == .ident {
 		semantic_type := t.node_type(id)
 
@@ -3063,7 +3097,7 @@ fn (t &Transformer) comptime_method_name_expr_matches(id NodeId, var_name string
 	return false
 }
 
-fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) NodeId {
+fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) ?NodeId {
 	return t.clone_method_subst_children_with_value(node, var_name, method, inner_vars, node.value)
 }
 
@@ -3107,9 +3141,28 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id NodeId, par
 	return t.make_address(embedded, param_type_id)
 }
 
-fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) NodeId {
+// comptime_method_subst_child_is_optional reports whether child `i` of `node` may be
+// dropped when its method specialization yields nothing. Every statement slot is
+// optional: block children (which also hold `unsafe`/`defer`/`or`/`lock` bodies) and
+// the statements held directly by `for`, `for in`, `match` branches and closures. The
+// else branch of an `if`/`$if` (for example an elided `else if method.name == 'x' {}`)
+// is optional too. A missing expression operand makes the parent yield nothing.
+fn (t &Transformer) comptime_method_subst_child_is_optional(node Node, i int) bool {
+	return match node.kind {
+		.block, .fn_literal { true }
+		.if_expr { i >= 2 && i == int(node.children_count) - 1 }
+		.comptime_if { i >= 1 && i == int(node.children_count) - 1 }
+		.for_stmt { i >= 3 }
+		.for_in_stmt { i >= node.value.int() }
+		.match_branch { i >= if node.value_text() == 'else' { 0 } else { t.count_conds(node) } }
+		else { false }
+	}
+}
+
+fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) ?NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
+	mut skipped := false
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		child_node := t.a.node(child_id)
@@ -3119,7 +3172,15 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_nam
 		}
 		if child := t.clone_method_subst_scoped(child_id, var_name, method, child_inner_vars) {
 			children << child
+		} else if !t.comptime_method_subst_child_is_optional(node, i) {
+			skipped = true
 		}
+	}
+	if skipped {
+		// Rebuilding a parent without one of its required children (for example an
+		// infix operator with only its left operand) leaves a malformed AST that
+		// later stages cannot lower. Drop the whole expression instead.
+		return none
 	}
 	start := t.a.children.len
 	t.a.children << children
@@ -4373,14 +4434,16 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	child_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		mut child_smartcasts := smartcast_names
-		if i == 1 && branch_smartcasts.len > 0 {
-			child_smartcasts = smartcast_names.clone()
+		child_smartcasts := if i == 1 && branch_smartcasts.len > 0 {
+			mut expanded_names := smartcast_names.clone()
 			for name in branch_smartcasts {
-				if name !in child_smartcasts {
-					child_smartcasts << name
+				if name !in expanded_names {
+					expanded_names << name
 				}
 			}
+			expanded_names
+		} else {
+			smartcast_names
 		}
 		if child := t.clone_variant_subst_with_smartcast(t.child(node, i), var_name, item, child_smartcasts, t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids.clone()), child_vars) {
 			children << child
@@ -5777,7 +5840,14 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node Node, var_name
 	mut children := []NodeId{cap: node.children_count}
 	scope := t.open_comptime_field_scope()
 	for i in 0 .. node.children_count {
-		if c := t.clone_field_subst_scoped(t.child(node, i), var_name, fm, child_inner_vars) {
+		child_id := t.child(node, i)
+		if node.kind == .fn_literal {
+			// The body is specialized for this field. Its capture list must
+			// contain only runtime bindings, never a FieldData literal.
+			child := t.a.node(child_id)
+			if child.kind == .ident && child.value == var_name { continue }
+		}
+		if c := t.clone_field_subst_scoped(child_id, var_name, fm, child_inner_vars) {
 			children << c
 		}
 	}

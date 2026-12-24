@@ -1,5 +1,6 @@
 module mqtt
 
+import io
 import json2
 import net
 import time
@@ -143,18 +144,24 @@ fn discovery_broker(mut conn net.Connection, captured chan CapturedPublish) ! {
 	}
 }
 
+// Each mock broker accepts one client and can release its listener immediately.
+fn accept_test_client(mut listener net.TcpListener) !&net.TcpConn {
+	defer { listener.close() or {} }
+	return listener.accept()
+}
+
 fn discovery_broker_loop(mut listener net.TcpListener, captured chan CapturedPublish) {
-	mut conn := listener.accept() or { return }
+	mut conn := accept_test_client(mut listener) or { return }
 	discovery_broker(mut conn, captured) or {}
 	conn.close() or {}
 }
 
-// start_discovery_broker listens on an ephemeral port and returns it.
-fn start_discovery_broker(captured chan CapturedPublish) !int {
+// start_discovery_broker returns the bound loopback address.
+fn start_discovery_broker(captured chan CapturedPublish) !string {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := listener.addr()!.str().all_after_last(':').int()
+	address := listener.addr()!.str()
 	spawn discovery_broker_loop(mut listener, captured)
-	return port
+	return address
 }
 
 // receive_publish waits for the broker to capture one PUBLISH.
@@ -172,8 +179,8 @@ fn receive_publish(captured chan CapturedPublish) !CapturedPublish {
 
 fn test_publish_and_remove_discovery_retained() ! {
 	captured := chan CapturedPublish{cap: 10}
-	port := start_discovery_broker(captured)!
-	mut client := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	address := start_discovery_broker(captured)!
+	mut client := dial_tcp(address, ClientOptions{
 		connect: ConnectOptions{
 			client_id:  'discovery-client'
 			keep_alive: 30 * time.second
@@ -286,17 +293,6 @@ fn receive_message(messages chan Publish, timeout time.Duration) !Publish {
 	return error('mqtt test: unreachable')
 }
 
-// expect_no_message asserts that nothing is delivered within the timeout.
-fn expect_no_message(messages chan Publish, timeout time.Duration) {
-	select {
-		msg := <-messages {
-			assert false, 'unexpected message on ${msg.topic}'
-		}
-		timeout {
-		}
-	}
-}
-
 fn test_filter_matching() {
 	assert filter_matches('a/b', 'a/b')
 	assert !filter_matches('a/b', 'a/c')
@@ -346,12 +342,20 @@ fn test_broker_qos0_roundtrip() ! {
 	mut publisher := connect_plain(port, 'qos0-pub')!
 	ack := sub.subscribe_topics(['plain/topic'], .at_most_once)!
 	assert ack.reason_codes == [u8(0)]
-	publisher.publish_string('plain/topic', 'zero', .at_most_once, false)!
+	publisher.publish('plain/topic', expected_payload('zero'), .at_most_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'plain/topic'
 	assert msg.payload == expected_payload('zero')
 	sub.disconnect()!
 	publisher.disconnect()!
+}
+
+// The broker processes packets from one publisher in order and uses one
+// outbox per subscriber. Any unwanted delivery must precede this marker.
+fn expect_next_topic(mut publisher Client, messages chan Publish, topic string) ! {
+	publisher.publish(topic, []u8{}, .at_most_once, false)!
+	msg := receive_message(messages, 5 * time.second)!
+	assert msg.topic == topic
 }
 
 fn test_broker_wildcards() ! {
@@ -364,20 +368,20 @@ fn test_broker_wildcards() ! {
 	hash_messages := chan Publish{cap: 16}
 	mut plus := connect_collector(port, 'wild-plus', plus_messages)!
 	mut hash := connect_collector(port, 'wild-hash', hash_messages)!
-	plus.subscribe_topics(['a/+/c'], .at_most_once)!
+	plus.subscribe_topics(['a/+/c', 'check/#'], .at_most_once)!
 	hash.subscribe_topics(['a/#'], .at_most_once)!
 	mut publisher := connect_plain(port, 'wild-pub')!
-	publisher.publish_string('a/b/c', 'one', .at_most_once, false)!
+	publisher.publish('a/b/c', expected_payload('one'), .at_most_once, false)!
 	assert receive_message(plus_messages, 5 * time.second)!.topic == 'a/b/c'
 	assert receive_message(hash_messages, 5 * time.second)!.topic == 'a/b/c'
 	// One level too deep for `+`, still matched by `#`.
-	publisher.publish_string('a/b/c/d', 'two', .at_most_once, false)!
+	publisher.publish('a/b/c/d', expected_payload('two'), .at_most_once, false)!
 	assert receive_message(hash_messages, 5 * time.second)!.topic == 'a/b/c/d'
-	expect_no_message(plus_messages, 300 * time.millisecond)
+	expect_next_topic(mut publisher, plus_messages, 'check/deep')!
 	// `a/#` also matches the parent level itself.
-	publisher.publish_string('a', 'three', .at_most_once, false)!
+	publisher.publish('a', expected_payload('three'), .at_most_once, false)!
 	assert receive_message(hash_messages, 5 * time.second)!.topic == 'a'
-	expect_no_message(plus_messages, 300 * time.millisecond)
+	expect_next_topic(mut publisher, plus_messages, 'check/parent')!
 	plus.disconnect()!
 	hash.disconnect()!
 	publisher.disconnect()!
@@ -396,9 +400,9 @@ fn test_broker_dollar_topics_are_not_wildcarded() ! {
 	hash.subscribe_topics(['#'], .at_most_once)!
 	sys.subscribe_topics(['$SYS/#'], .at_most_once)!
 	mut publisher := connect_plain(port, 'dollar-pub')!
-	publisher.publish_string('$SYS/broker/uptime', '42', .at_most_once, false)!
+	publisher.publish('$SYS/broker/uptime', expected_payload('42'), .at_most_once, false)!
 	assert receive_message(sys_messages, 5 * time.second)!.topic == '$SYS/broker/uptime'
-	expect_no_message(hash_messages, 300 * time.millisecond)
+	expect_next_topic(mut publisher, hash_messages, 'check')!
 	hash.disconnect()!
 	sys.disconnect()!
 	publisher.disconnect()!
@@ -411,7 +415,7 @@ fn test_broker_retained_messages() ! {
 	}
 	port := tb.broker.port()
 	mut publisher := connect_plain(port, 'ret-pub')!
-	publisher.publish_string('retained/topic', 'kept', .at_least_once, true)!
+	publisher.publish('retained/topic', expected_payload('kept'), .at_least_once, true)!
 	stored := tb.broker.retained('retained/topic') or { panic('no retained message') }
 	assert stored.payload == expected_payload('kept')
 	messages := chan Publish{cap: 16}
@@ -428,7 +432,8 @@ fn test_broker_retained_messages() ! {
 	late_messages := chan Publish{cap: 16}
 	mut late := connect_collector(port, 'ret-late', late_messages)!
 	late.subscribe_topics(['retained/#'], .at_most_once)!
-	expect_no_message(late_messages, 300 * time.millisecond)
+	// Publish on the subscribing connection so retained delivery finishes first.
+	expect_next_topic(mut late, late_messages, 'retained/check')!
 	publisher.disconnect()!
 	sub.disconnect()!
 	late.disconnect()!
@@ -443,12 +448,12 @@ fn test_broker_unsubscribe() ! {
 	messages := chan Publish{cap: 16}
 	mut sub := connect_collector(port, 'unsub-sub', messages)!
 	mut publisher := connect_plain(port, 'unsub-pub')!
-	sub.subscribe_topics(['unsub/topic'], .at_most_once)!
-	publisher.publish_string('unsub/topic', 'before', .at_most_once, false)!
+	sub.subscribe_topics(['unsub/topic', 'check'], .at_most_once)!
+	publisher.publish('unsub/topic', expected_payload('before'), .at_most_once, false)!
 	assert receive_message(messages, 5 * time.second)!.payload == expected_payload('before')
 	sub.unsubscribe(['unsub/topic'])!
-	publisher.publish_string('unsub/topic', 'after', .at_most_once, false)!
-	expect_no_message(messages, 300 * time.millisecond)
+	publisher.publish('unsub/topic', expected_payload('after'), .at_most_once, false)!
+	expect_next_topic(mut publisher, messages, 'check')!
 	sub.disconnect()!
 	publisher.disconnect()!
 }
@@ -458,9 +463,9 @@ fn test_broker_v5_client() ! {
 	defer {
 		tb.stop()
 	}
-	port := tb.broker.port()
+	address := '127.0.0.1:${tb.broker.port()}'
 	messages := chan Publish{cap: 16}
-	mut sub := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	mut sub := dial_tcp(address, ClientOptions{
 		connect:    ConnectOptions{
 			client_id:  'v5-sub'
 			version:    .v5_0
@@ -473,7 +478,7 @@ fn test_broker_v5_client() ! {
 			})
 		}
 	})!
-	mut publisher := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	mut publisher := dial_tcp(address, ClientOptions{
 		connect: ConnectOptions{
 			client_id:  'v5-pub'
 			version:    .v5_0
@@ -483,7 +488,7 @@ fn test_broker_v5_client() ! {
 	ack := sub.subscribe([Subscription{ filter: 'v5/topic', qos: .at_least_once, no_local: true }])!
 	assert ack.reason_codes == [u8(1)]
 	sub.publish_string('v5/topic', 'local', .at_least_once, false)!
-	publisher.publish_string('v5/topic', 'five', .at_least_once, false)!
+	publisher.publish('v5/topic', expected_payload('five'), .at_least_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'v5/topic'
 	assert msg.payload == expected_payload('five')
@@ -495,8 +500,8 @@ fn test_broker_v5_client() ! {
 
 // raw_connect opens a TCP connection and completes a CONNECT handshake with
 // the given options, returning the connection once CONNACK arrived.
-fn raw_connect(port int, options ConnectOptions) !&net.TcpConn {
-	mut conn := net.dial_tcp('127.0.0.1:${port}')!
+fn raw_connect(address string, options ConnectOptions) !&net.TcpConn {
+	mut conn := net.dial_tcp(address)!
 	write_all(mut conn, Packet(Connect{
 		options: options
 	}).encode(options.version)!)!
@@ -517,7 +522,7 @@ fn test_broker_qos1_roundtrip() ! {
 	mut publisher := connect_plain(port, 'qos1-pub')!
 	ack := sub.subscribe_topics(['qos1/topic'], .at_least_once)!
 	assert ack.reason_codes == [u8(1)]
-	publisher.publish_string('qos1/topic', 'once', .at_least_once, false)!
+	publisher.publish('qos1/topic', expected_payload('once'), .at_least_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'qos1/topic'
 	assert msg.payload == expected_payload('once')
@@ -536,7 +541,7 @@ fn test_broker_qos2_roundtrip() ! {
 	mut publisher := connect_plain(port, 'qos2-pub')!
 	ack := sub.subscribe_topics(['qos2/topic'], .exactly_once)!
 	assert ack.reason_codes == [u8(2)]
-	publisher.publish_string('qos2/topic', 'exactly', .exactly_once, false)!
+	publisher.publish('qos2/topic', expected_payload('exactly'), .exactly_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'qos2/topic'
 	assert msg.payload == expected_payload('exactly')
@@ -556,7 +561,7 @@ fn test_broker_downgrades_delivery_qos() ! {
 	// The subscription only grants QoS 0, so a QoS 2 publish is delivered
 	// without any acknowledgement handshake.
 	sub.subscribe_topics(['downgrade/topic'], .at_most_once)!
-	publisher.publish_string('downgrade/topic', 'low', .exactly_once, false)!
+	publisher.publish('downgrade/topic', expected_payload('low'), .exactly_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'downgrade/topic'
 	assert msg.payload == expected_payload('low')
@@ -600,10 +605,11 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 		tb.stop()
 	}
 	port := tb.broker.port()
+	address := '127.0.0.1:${port}'
 	messages := chan Publish{cap: 16}
 	mut sub := connect_collector(port, 'will-sub', messages)!
 	sub.subscribe_topics(['will/#'], .at_most_once)!
-	mut conn := raw_connect(port, ConnectOptions{
+	mut conn := raw_connect(address, ConnectOptions{
 		client_id:  'will-owner'
 		keep_alive: 30 * time.second
 		will:       Will{
@@ -618,7 +624,7 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 	assert msg.topic == 'will/topic'
 	assert msg.payload == expected_payload('gone')
 	// A clean DISCONNECT discards the will.
-	mut clean_conn := raw_connect(port, ConnectOptions{
+	mut clean_conn := raw_connect(address, ConnectOptions{
 		client_id: 'will-clean'
 		will:      Will{
 			topic:   'will/clean'
@@ -626,8 +632,14 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 		}
 	})!
 	write_all(mut clean_conn, Packet(Disconnect{}).encode(.v3_1_1)!)!
+	// The broker finishes routing any will before closing the connection.
+	// After EOF, a stray will would precede the marker in the subscriber's outbox.
+	clean_conn.set_read_timeout(5 * time.second)
+	mut buf := []u8{len: 1}
+	closed := if _ := clean_conn.read(mut buf) { false } else { err is io.Eof }
 	clean_conn.close()!
-	expect_no_message(messages, 300 * time.millisecond)
+	assert closed, 'expected EOF after DISCONNECT'
+	expect_next_topic(mut sub, messages, 'will/check')!
 	sub.disconnect()!
 }
 
@@ -636,21 +648,20 @@ fn test_broker_keep_alive_timeout() ! {
 	defer {
 		tb.stop()
 	}
-	port := tb.broker.port()
-	mut conn := raw_connect(port, ConnectOptions{
+	address := '127.0.0.1:${tb.broker.port()}'
+	// Start before CONNECT so the broker cannot have started its timer earlier.
+	watch := time.new_stopwatch()
+	mut conn := raw_connect(address, ConnectOptions{
 		client_id:  'idle-client'
 		keep_alive: 1 * time.second
 	})!
-	// Sending nothing for longer than 1.5x the keep-alive must make the
-	// broker close the connection.
-	time.sleep(2500 * time.millisecond)
-	conn.set_read_timeout(3 * time.second)
-	start := time.now()
+	// Wait for the broker to close the idle connection after 1.5 keep-alive
+	// periods. A read timeout or an unexpected packet must fail the test.
+	conn.set_read_timeout(4500 * time.millisecond)
 	mut buf := []u8{len: 2}
-	_ := conn.read(mut buf) or { 0 }
-	elapsed := time.now() - start
-	assert elapsed < 2 * time.second, 'the broker did not close an idle connection'
+	closed := if _ := conn.read(mut buf) { false } else { err is io.Eof }
 	conn.close()!
+	assert closed && watch.elapsed() >= 1500 * time.millisecond, 'expected EOF after the keep-alive grace period'
 }
 
 fn test_broker_overlapping_subscriptions_deliver_once() ! {
@@ -663,11 +674,11 @@ fn test_broker_overlapping_subscriptions_deliver_once() ! {
 	mut sub := connect_collector(port, 'overlap-sub', messages)!
 	mut publisher := connect_plain(port, 'overlap-pub')!
 	sub.subscribe_topics(['overlap/#', 'overlap/topic'], .at_least_once)!
-	publisher.publish_string('overlap/topic', 'one', .at_least_once, false)!
+	publisher.publish('overlap/topic', expected_payload('one'), .at_least_once, false)!
 	assert receive_message(messages, 5 * time.second)!.topic == 'overlap/topic'
 	// Both filters match, but a client gets one delivery at the highest
 	// granted QoS.
-	expect_no_message(messages, 300 * time.millisecond)
+	expect_next_topic(mut publisher, messages, 'overlap/check')!
 	sub.disconnect()!
 	publisher.disconnect()!
 }
@@ -677,8 +688,8 @@ fn test_broker_ping() ! {
 	defer {
 		tb.stop()
 	}
-	port := tb.broker.port()
-	mut conn := raw_connect(port, ConnectOptions{
+	address := '127.0.0.1:${tb.broker.port()}'
+	mut conn := raw_connect(address, ConnectOptions{
 		client_id: 'ping-client'
 	})!
 	write_all(mut conn, Packet(PingReq{}).encode(.v3_1_1)!)!
@@ -853,23 +864,23 @@ fn run_broker(mut conn net.Connection) ! {
 }
 
 fn broker_loop(mut listener net.TcpListener) {
-	mut conn := listener.accept() or { return }
+	mut conn := accept_test_client(mut listener) or { return }
 	run_broker(mut conn) or {}
 	conn.close() or {}
 }
 
-// start_broker listens on an ephemeral port and returns it.
-fn start_broker() !int {
+// start_broker returns the bound loopback address.
+fn start_broker() !string {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
-	port := listener.addr()!.str().all_after_last(':').int()
+	address := listener.addr()!.str()
 	spawn broker_loop(mut listener)
-	return port
+	return address
 }
 
 fn test_client_publish_and_subscribe() ! {
-	port := start_broker()!
+	address := start_broker()!
 	messages := chan Publish{cap: 10}
-	mut client := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	mut client := dial_tcp(address, ClientOptions{
 		connect:    ConnectOptions{
 			client_id:  'test-client'
 			keep_alive: 30 * time.second
@@ -896,10 +907,43 @@ fn test_client_publish_and_subscribe() ! {
 	client.disconnect()!
 }
 
+// disconnect must not free the file descriptor while the reader thread can still
+// use it: the reader would take the bytes of the next connection that gets it.
+fn test_disconnect_keeps_the_socket_until_the_reader_ends() ! {
+	address := start_broker()!
+	entered := chan bool{cap: 1}
+	resume := chan bool{cap: 1}
+	mut client := dial_tcp(address, ClientOptions{
+		connect:    ConnectOptions{
+			client_id:  'reader-client'
+			keep_alive: 30 * time.second
+		}
+		on_message: fn [entered, resume] (topic string, payload []u8) {
+			entered <- true
+			_ := <-resume
+		}
+	})!
+	client.subscribe_topics(['reader/topic'], .at_most_once)!
+	client.publish_string('reader/topic', 'x', .at_most_once, false)!
+	in_handler := <-entered
+	assert in_handler
+	// The reader thread is inside the message handler now.
+	client.disconnect()!
+	assert !client.is_connected()
+	client.write_mu.lock()
+	released_early := client.released
+	client.write_mu.unlock()
+	resume <- true
+	reader_ended := <-client.reader_done
+	assert reader_ended
+	assert !released_early
+	assert client.released
+}
+
 fn test_client_qos2_publish() ! {
-	port := start_broker()!
+	address := start_broker()!
 	messages := chan Publish{cap: 10}
-	mut client := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	mut client := dial_tcp(address, ClientOptions{
 		connect:    ConnectOptions{
 			client_id:  'qos2-client'
 			keep_alive: 30 * time.second
@@ -926,8 +970,8 @@ fn test_client_qos2_publish() ! {
 }
 
 fn test_client_v5_session() ! {
-	port := start_broker()!
-	mut client := dial_tcp('127.0.0.1:${port}', ClientOptions{
+	address := start_broker()!
+	mut client := dial_tcp(address, ClientOptions{
 		connect: ConnectOptions{
 			client_id:  'v5-client'
 			version:    .v5_0
@@ -941,9 +985,9 @@ fn test_client_v5_session() ! {
 }
 
 fn test_ack_type_and_disconnect_cleanup() ! {
-	port := start_broker()!
+	address := start_broker()!
 	events := chan bool{cap: 2}
-	mut client := dial_tcp('127.0.0.1:${port}',
+	mut client := dial_tcp(address,
 		on_disconnect: fn [events] (reason ?IError) {
 			events.try_push(true)
 		}

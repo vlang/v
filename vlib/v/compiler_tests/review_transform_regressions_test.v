@@ -86,15 +86,18 @@ fn build_v_review_transform_eval() string {
 }
 
 fn run_bad(v_bin string, name string, src string, expected string) {
-	run_bad_with_flags(v_bin, name, '', src, expected)
+	check_rejection(name, compile_rejection(v_bin, name, '', src), expected)
 }
 
-fn run_bad_with_flags(v_bin string, name string, flags string, src string, expected string) {
+fn compile_rejection(v_bin string, name string, flags string, src string) os.Result {
 	bad_src := os.join_path(review_transform_fixture_dir, 'v_${name}.v')
 	os.write_file(bad_src, src) or { panic(err) }
 	bad_bin := os.join_path(review_transform_fixture_dir, 'v_${name}')
-	result := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), '${bad_src}', '-b',
-		'c', '-o', bad_bin])
+	return os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), '${bad_src}', '-b', 'c',
+		'-o', bad_bin])
+}
+
+fn check_rejection(name string, result os.Result, expected string) {
 	assert result.exit_code != 0, '${name}: expected failure, got success\n${result.output}'
 	assert result.output.contains(expected), '${name}: expected `${expected}` in\n${result.output}'
 	assert !result.output.contains('C compilation failed'), '${name}: reached C compilation\n${result.output}'
@@ -3391,10 +3394,12 @@ fn shared_lock_closure_and_jump_rejections_fixtures() []TransformFixture {
 
 fn test_nested_shared_field_lock_rejects_global_parameter_alias_mutation() {
 	v_bin := build_v_review_transform()
-	run_bad_with_flags(v_bin, 'nested_shared_field_lock_global_parameter_alias_mutation',
-		'-enable-globals', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\n__global (\n\tglobal_coordinator = Coordinator{}\n\tglobal_holder = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n)\n\nfn mutate(mut alias &Holder) {\n\tmut replacement := Coordinator{}\n\tlock global_holder.current.state {\n\t\talias.current = &replacement\n\t\tglobal_holder.current.state.value++\n\t}\n}\n\nfn main() {\n\tmutate(mut global_holder)\n}\n', 'may alias locked shared value `global_holder.current.state`')
+	rejected_name := 'nested_shared_field_lock_global_parameter_alias_mutation'
+	rejected := spawn compile_rejection(v_bin, rejected_name, '-enable-globals', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\n__global (\n\tglobal_coordinator = Coordinator{}\n\tglobal_holder = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n)\n\nfn mutate(mut alias &Holder) {\n\tmut replacement := Coordinator{}\n\tlock global_holder.current.state {\n\t\talias.current = &replacement\n\t\tglobal_holder.current.state.value++\n\t}\n}\n\nfn main() {\n\tmutate(mut global_holder)\n}\n')
 	out := run_good_with_flags(v_bin, 'nested_shared_field_lock_rebound_global_parameter',
 		'-enable-globals', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\n__global (\n\tglobal_coordinator = Coordinator{}\n\tglobal_holder = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n)\n\nfn mutate(mut alias &Holder) {\n\tmut replacement := Coordinator{}\n\tmut local_holder := &Holder{\n\t\tcurrent: &replacement\n\t}\n\talias = local_holder\n\tlock global_holder.current.state {\n\t\talias.current = &replacement\n\t\tglobal_holder.current.state.value = 19\n\t\tprintln(int_str(global_holder.current.state.value))\n\t}\n}\n\nfn main() {\n\tmut incoming := global_holder\n\tmutate(mut incoming)\n}\n')
+	result := rejected.wait()
+	check_rejection(rejected_name, result, 'may alias locked shared value `global_holder.current.state`')
 	assert out == '19'
 }
 
@@ -3496,14 +3501,16 @@ fn make_cache() map[string]Slot {
 	mut local := Item{
 		value: 7
 	}
-	cache["entry"].item = &local
+	// The entry was inserted above. Exercise a direct selector write to its pointer field.
+	unsafe { cache["entry"].item = &local }
 	local.value = 9
 	return cache
 }
 
 fn main() {
 	cache := make_cache()
-	println(int_str(cache["entry"].item.value))
+	slot := cache["entry"] or { panic("missing entry") }
+	println(int_str(slot.item.value))
 }
 ', '9'},
 	])
@@ -3967,6 +3974,29 @@ fn main() {
 	println("ok")
 }
 ', 'ok'},
+		TransformFixture{'discarded_multi_decl_closures', 'fn make_counter() fn () int {
+	mut n := 0
+	return fn [mut n] () int {
+		n++
+		return n
+	}
+}
+
+fn main() {
+	mut total := 0
+	for value in 0 .. 50_000 {
+		a, _ := 1, fn [value] () int {
+			return value
+		}
+		_, b := fn [value] () int {
+			return value + 1
+		}, 2
+		c, _ := 3, make_counter()
+		total += a + b + c
+	}
+	println(int_str(total))
+}
+', '300000'},
 		TransformFixture{'discarded_returned_closure_retained_alias', 'struct Holder {
 mut:
 	callback fn () int
@@ -4150,6 +4180,9 @@ fn main() {
 			}
 			'discarded_branch_fresh_closure_returns' {
 				assert fixture_code.count(discard_cleanup) == 2, fixture_code
+			}
+			'discarded_multi_decl_closures' {
+				assert fixture_code.count(discard_cleanup) == 3, fixture_code
 			}
 			'discarded_returned_closure_retained_alias' {
 				assert !fixture_code.contains(discard_cleanup), fixture_code
@@ -4473,7 +4506,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-			cleanup_target: '__arr_val_'
+			cleanup_target: '__Av_'
 		},
 		LocalCallbackFixture{
 			name:           'local_bulk_callback_array_append_hot_loop'
@@ -4609,14 +4642,16 @@ fn main() {
 			"read": counter.read
 		}
 		counter.value++
-		total += callbacks["read"]()
+		// The key exists. Call the stored callback directly without creating an alias.
+		total += unsafe { callbacks["read"]() }
 		assert counter.value == i + 1
 	}
-	assert escaped["read"]() == 78
+	escaped_read := escaped["read"] or { panic("missing escaped callback") }
+	assert escaped_read() == 78
 	println(int_str(total))
 }
 '
-			cleanup_target: '__map_val_'
+			cleanup_target: '__Mv_'
 		},
 		LocalCallbackFixture{
 			name:            'local_computed_key_callback_map_hot_loop'
@@ -4638,7 +4673,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-			cleanup_target:  '__map_val_'
+			cleanup_target:  '__Mv_'
 			checks_receiver: true
 		},
 		LocalCallbackFixture{
@@ -4660,13 +4695,14 @@ fn main() {
 		key := "read"
 		callbacks[key] = counter.read
 		counter.value++
-		total += callbacks["read"]()
+		// The key exists. Call the stored callback directly without creating an alias.
+		total += unsafe { callbacks["read"]() }
 		assert counter.value == i + 1
 	}
 	println(int_str(total))
 }
 '
-			cleanup_target: '__map_val_'
+			cleanup_target: '__Mv_'
 		},
 		LocalCallbackFixture{
 			name:                'overwritten_callback_map_entries_hot_loop'
@@ -4687,14 +4723,15 @@ fn main() {
 		}
 		first.value += 10
 		second.value++
-		total += callbacks["read"]()
+		// The key exists. Call the stored callback directly without creating an alias.
+		total += unsafe { callbacks["read"]() }
 		assert first.value == i + 10
 		assert second.value == i + 1
 	}
 	println(int_str(total))
 }
 '
-			cleanup_target:      '__map_val_'
+			cleanup_target:      '__Mv_'
 			exact_cleanup_count: 2
 		},
 		LocalCallbackFixture{
@@ -6029,9 +6066,12 @@ fn test_cyclic_interface_default_does_not_deref_nil_global() {
 
 fn test_array_repeat_safe_wrapper_compiles_in_prod() {
 	v_bin := build_v_review_transform()
+	rejected_name := 'array_repeat_to_depth_prod'
+	rejected := spawn compile_rejection(v_bin, rejected_name, '-prod', 'fn main() {\n\t_ := [1, 2, 3].repeat_to_depth(2, 0)\n}\n')
 	out := run_good_with_flags(v_bin, 'array_repeat_prod', '-prod', 'fn main() {\n\tprintln([1, 2, 3].repeat(2))\n}\n')
+	result := rejected.wait()
+	check_rejection(rejected_name, result, 'must be called from an `unsafe` block')
 	assert out == '[1, 2, 3, 1, 2, 3]'
-	run_bad_with_flags(v_bin, 'array_repeat_to_depth_prod', '-prod', 'fn main() {\n\t_ := [1, 2, 3].repeat_to_depth(2, 0)\n}\n', 'must be called from an `unsafe` block')
 }
 
 fn test_single_module_test_file_skips_premodule_attributes() {
@@ -6284,7 +6324,7 @@ fn main() {}
 
 fn check_optional_append_to_shared_array_autolock_c(c_source string) {
 	body := c_fn_body(c_source, 'void optional_append_to_shared_array_autolock_c(void) {')
-	push_idx := body.index('array_push(') or { -1 }
+	push_idx := body.index('_v_ap(') or { -1 }
 	assert push_idx >= 0, body
 	lock_idx := body[..push_idx].last_index('sync__RwMutex__lock(') or { -1 }
 	assert lock_idx >= 0, body
@@ -8389,8 +8429,7 @@ fn main() {
 	flag := true
 	selected := make_items().map(match flag {
 		true {
-			mut values := [1]&Item{}
-			values[0] = unsafe { &external }
+			mut values := [unsafe { &external }]!
 			set(mut values, unsafe { &it })
 			values[0]
 		}
@@ -9271,7 +9310,8 @@ fn main() {
 			mut holder := {
 				"box": unsafe { &saved }
 			}
-			holder["box"].value = unsafe { &it }
+			// The key exists. Keep the indexed write so the test tracks its origin.
+			unsafe { holder["box"].value = &it }
 			0
 		}
 		else {
@@ -9314,7 +9354,8 @@ fn main() {
 				"x]": unsafe { &saved }
 			}
 			key := "x]"
-			holder[key].value = unsafe { &it }
+			// The key exists. Keep the indexed write so the test tracks its origin.
+			unsafe { holder[key].value = &it }
 			0
 		}
 		else {
@@ -9353,7 +9394,8 @@ fn main() {
 	}
 	selected := make_items().map(match true {
 		true {
-			mut holder := [1]&PointerBox{}
+			// Initialize the only slot by index before reading it.
+			mut holder := unsafe { [1]&PointerBox{} }
 			holder[0] = unsafe { &saved }
 			index := 0
 			holder[index].value = unsafe { &it }
@@ -9398,7 +9440,8 @@ fn main() {
 	}
 	selected := make_items().map(match true {
 		true {
-			mut holder := [1]&PointerBox{}
+			// Initialize the only slot by index before reading it.
+			mut holder := unsafe { [1]&PointerBox{} }
 			holder[0] = unsafe { &local }
 			index := 0
 			holder[index] = unsafe { &saved }
@@ -10194,8 +10237,7 @@ fn main() {
 	external := Item{
 		text: "external"
 	}
-	mut saved := []&Item{len: 1}
-	saved[0] = unsafe { &external }
+	mut saved := [unsafe { &external }]
 	selected := make_items().map(match true {
 		true {
 			mut alias := unsafe { saved[..] }

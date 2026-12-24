@@ -13,6 +13,22 @@ see also `v help build`.
       Officially supported/tested C compilers include:
       `clang`, `gcc`, `tcc` (also accepted as `tinyc`), `mingw-w64` and `msvc`.
 
+   -parallel-cc
+      Compile the generated C in several units in parallel, instead of as one
+      translation unit. It applies to the C backend with a compiler other than
+      TinyCC or MSVC, and not with `-o file.o`/`-is_o`, coverage, profiling or
+      `-trace-calls`.
+      The number of C jobs follows the available CPUs (`VJOBS` limits it), and
+      is capped at 8; set `V3_PARALLEL_CC_JOBS` to raise the cap.
+      With `-prod`, LTO is skipped and the units are optimized separately, which
+      trades cross-unit optimization for parallel C compilation.
+      The module cache is disabled for these builds, because imported bodies
+      are compiled together. Compiled units are cached separately, under
+      `V3CACHE` or the V temporary directory.
+      A quoted native header, other than the compiler's allowlisted ones, may
+      hold shared state. The build then falls back to one C unit, and prints a
+      warning unless `-silent` is given.
+
    -glibc
    -musl
       Pin the C library that the generated program is expected to link against.
@@ -430,6 +446,11 @@ see also `v help build`.
 
       Use `-gc none` to completely disable the garbage collector, in case of
       wanting to handle memory manually, or strictly using `-autofree`.
+
+      Cross-compiled executables run without Boehm GC, except for Linux amd64
+      executables built on macOS, for which V compiles its bundled collector.
+      For every other target, an explicit Boehm `-gc` mode is rejected, and the
+      default prints a warning. Pass `-gc none` or `-w` to silence the warning.
 
       Note: some short lived applications, like compilers and other CLI tools can be
       more performant, without autofree, and without a garbage collector, instead

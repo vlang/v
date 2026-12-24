@@ -252,6 +252,7 @@ struct V3ModuleCacheState {
 	silent                   bool
 	bundle_sources           []string
 	bundle_source_paths      map[string]bool
+	vroot                    string // resolves `@VROOT` in `$embed_dir` paths of cached modules
 mut:
 	c_build_dir               string
 	object_compiler           V3CachedObjectCompiler
@@ -2496,7 +2497,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		stats.temporary_objects << msvc_obj
 		return msvc_obj
 	}
-	if !v_native_compiler_cacheable_in_root(compiler, stats.vroot)
+	if !v_native_object_compiler_cacheable_in_root(compiler, stats.vroot)
 		|| !v_native_compiler_args_cacheable(compiler, args) {
 		trace_c_object_cache('bypass', os.base(obj_path), 'the C compiler command is outside the native cache contract', 0)
 		return compile_build_local_c_object(obj_path, source_file, compiler, args, uncached_dir, mut stats)
@@ -4348,7 +4349,7 @@ fn amd64_native_compile_flags(flags []string) []string {
 		}
 		ext := os.file_ext(flag).to_lower_ascii()
 		if ext in ['.o', '.obj', '.a', '.lib', '.so', '.dylib', '.dll', '.c', '.cc', '.cpp', '.m',
-			'.mm'] {
+			'.mm', '.s', '.asm'] {
 			continue
 		}
 		result << flag
@@ -4805,14 +4806,10 @@ fn v_parallel_c_declaration_header(prefix string, vroot string) (string, string)
 		}
 		if !in_native_directives { continue }
 		if argument := v_include_directive_argument(line) {
-			// These compiler-owned interfaces have no mutable static storage.
-			// Their contracts are explicit; their bodies are never inspected here.
-			guard := '"' + c_include_path(os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h')) + '"'
-			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
-			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
-			normalized := argument.replace('\\', '/')
-			if reason.len == 0 && !argument.starts_with('<') && normalized != guard
-				&& normalized != poll_interface {
+			// V never opens a header to look for state, so only system headers and the
+			// headers of the explicit stateless contract can be repeated in every unit.
+			if reason.len == 0 && !argument.starts_with('<')
+				&& !v_parallel_c_stateless_include(argument, vroot) {
 				reason = 'native include ${argument} may contain shared state'
 			}
 		}
@@ -7525,6 +7522,7 @@ fn v_record_unchanged_build(cache_dir string, key string, executable string, mut
 struct UnchangedBuildInputs {
 	sources            []string
 	dirs               []string
+	embedded_dirs      []string
 	source_lookups     map[string]string
 	source_reads       map[string]V3SourceRead
 	import_resolutions V3ImportResolutions
@@ -7559,29 +7557,39 @@ fn v_unchanged_build_inputs(a &flat.FlatAst, prefs &pref.Preferences, source_fil
 	for path in sources {
 		dir_set[os.dir(path)] = true
 	}
+	mut dirs := dir_set.keys()
+	dirs.sort()
 	// Every directory of an embedded tree is signed: adding a file changes the
 	// metadata of its immediate directory, not of the embed root. The source scan
 	// covers modules whose cached AST no longer carries the EmbeddedFS literal.
+	// They are kept apart from the source directories, which also drive v.mod
+	// discovery.
+	mut embedded_dir_set := map[string]bool{}
 	for dir in embedded_dir_paths(a) {
-		dir_set[dir] = true
+		embedded_dir_set[dir] = true
 	}
+	mut resources := embedded_resource_paths(a)
 	for source in source_files {
 		for dir in modulecache.embedded_source_dir_paths(source, prefs.vroot) {
-			dir_set[dir] = true
+			embedded_dir_set[dir] = true
 		}
+		// Cached declarations can omit the bodies that hold embedded files, so
+		// the source scan recovers them for the receipt as well.
+		resources << modulecache.embedded_source_paths(source, prefs.vroot)
 	}
-	mut dirs := dir_set.keys()
-	dirs.sort()
+	mut embedded_dirs := embedded_dir_set.keys()
+	embedded_dirs.sort()
 	return UnchangedBuildInputs{
 		sources:            sources
 		dirs:               dirs
+		embedded_dirs:      embedded_dirs
 		source_lookups:     source_lookups
 		source_reads:       source_reads
 		import_resolutions: import_resolutions
 		source_selections:  source_selections
 		output_dir:         os.real_path(os.dir(executable))
 		output_listing:     output_listing
-		resources:          embedded_resource_paths(a)
+		resources:          resources
 		flags:              flags
 		link_flags:         link_flags.clone()
 		cache_dir:          cache_dir
@@ -7670,6 +7678,13 @@ fn v_unchanged_build_prepare(inputs UnchangedBuildInputs) UnchangedBuildStamp {
 			if dir !in dir_list {
 				dir_list << dir
 			}
+		}
+	}
+	// Embedded directories are signed after the manifest discovery, so that an
+	// asset tree cannot pull its neighbours' v.mod trees into the receipt.
+	for dir in inputs.embedded_dirs {
+		if dir !in dir_list {
+			dir_list << dir
 		}
 	}
 	mut files := file_set.keys()
@@ -12412,7 +12427,7 @@ $if !skip_fastc ? {
 		return V3FastCCompileResult{ success: true, command: command, output: output, post_link_steps: [post_link_move_step(staged, bin_file)] }
 	}
 
-	fn compile_v_fastc_source(pieces []string, generated_units fastc.FastcUnitLayout, bin_file string, prefs &pref.Preferences, environment_c_flags []string, source_c_flags []string, user_c_flags []string, link_ld_flags []string, macos_sdk_root string, is_debug bool, uses_threads bool, cache_enabled bool, payload_cache_enabled bool, jobs int, mut prestarted fastc.FastcPrestartedCUnits, mut validation V3FastcNativeValidation) V3FastCCompileResult {
+	fn compile_v_fastc_source(pieces []string, generated_units fastc.FastcUnitLayout, bin_file string, prefs &pref.Preferences, environment_c_flags []string, source_c_flags []string, user_c_flags []string, link_ld_flags []string, macos_sdk_root string, is_debug bool, uses_threads bool, cache_enabled bool, payload_cache_enabled bool, unit_headers string, jobs int, mut prestarted fastc.FastcPrestartedCUnits, mut validation V3FastcNativeValidation) V3FastCCompileResult {
 		bench_phases := os.getenv('FASTC_BENCH_PHASES') != ''
 		cc_sw := time.new_stopwatch()
 		tcc_dir := os.join_path(prefs.vroot, 'thirdparty', 'tcc')
@@ -12656,7 +12671,16 @@ $if !skip_fastc ? {
 						}
 					}
 				} else if rendering_units.paths.len > 0 {
-					fastc.fastc_compile_rendering_c_units(tcc_path, compile_args, mut rendering_units, prepared_units, mut prepared_link, preload_link) or {
+					unit_objects := if unit_headers != '' {
+						fastc.fastc_new_unit_object_cache(bin_file, tcc_path, compile_args, unit_headers)
+					} else if payload_cache_enabled {
+						// Units of a program without a native bridge keep their objects with
+						// the headers that TinyCC reports for them.
+						fastc.fastc_new_tracked_unit_object_cache(bin_file, tcc_path, compile_args)
+					} else {
+						fastc.FastcUnitObjectCache{}
+					}
+					fastc.fastc_compile_rendering_c_units(tcc_path, compile_args, mut rendering_units, prepared_units, mut prepared_link, preload_link, unit_objects) or {
 						fastc.fastc_discard_link(mut prepared_link)
 						fastc.write_c_pieces(source_file, pieces) or {}
 						return V3FastCCompileResult{
@@ -12665,7 +12689,14 @@ $if !skip_fastc ? {
 						}
 					}
 				} else {
-					fastc.fastc_compile_c_units(tcc_path, compile_args, unit_paths, prepared_units) or {
+					// Without the persistent unit cache, units keep their objects with the
+					// headers that TinyCC reports for them.
+					unit_objects := if !cache_enabled && payload_cache_enabled {
+						fastc.fastc_new_tracked_unit_object_cache(bin_file, tcc_path, compile_args)
+					} else {
+						fastc.FastcUnitObjectCache{}
+					}
+					fastc.fastc_compile_c_units(tcc_path, compile_args, unit_paths, prepared_units, unit_objects) or {
 						fastc.fastc_discard_link(mut prepared_link)
 						fastc.write_c_pieces(source_file, pieces) or {}
 						return V3FastCCompileResult{
@@ -12899,6 +12930,7 @@ pub fn run(args []string) {
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
 	mut verbose := false
+	mut partial_eval := false
 	mut show_timings := false
 	mut show_instructions := false
 	mut show_regalloc_stats := false
@@ -12922,6 +12954,7 @@ pub fn run(args []string) {
 	mut target_libc_headers := false
 	mut force_bounds_checking := false
 	mut checked_unsafe := false
+	mut hide_warnings := false
 	mut print_v_files := false
 	mut print_watched_files := false
 	mut only_check_syntax := false
@@ -13434,6 +13467,9 @@ pub fn run(args []string) {
 				user_defines << 'autofree'
 			}
 			i++
+		} else if args[i] == '-partial-eval' {
+			partial_eval = true
+			i++
 		} else if args[i] == '-v' {
 			verbose = true
 			i++
@@ -13578,11 +13614,13 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-W' {
 			warns_are_errors = true
+			hide_warnings = false
 			i++
 		} else if args[i] == '-w' {
 			// Per-test flags are appended after suite-wide flags, so `-w` must
 			// neutralize an earlier `-W` for tests with known warnings.
 			warns_are_errors = false
+			hide_warnings = true
 			i++
 		} else if args[i] == '-N' {
 			notes_are_errors = true
@@ -14000,10 +14038,15 @@ pub fn run(args []string) {
 		target_arch = v_windows_c_compiler_target_arch(c_compiler, target_arch,
 			environment_c_flags, user_c_flags)
 	}
+	// The collector depends on the target, so an implicit architecture, such as
+	// Linux amd64 on Apple Silicon, must be known before the collector is selected.
+	compatibility_host := pref.host_target()
+	target_arch = v_target_arch_for_request(compatibility_host, target_os, target_arch,
+		target_arch_explicit, c_compiler_explicit)
 	// Compiler bootstraps use the arena. A hosted C self-build can explicitly
 	// opt out of the arena and select Boehm for large imported graphs.
 	compiler_without_gc := building_v && !v_compiler_requests_boehm(backend, gc_mode, no_prealloc)
-	c_source_output := cross_output || output_file.ends_with('.c')
+	c_source_output := cross_output || output_file == '-' || output_file.ends_with('.c')
 		|| pref.normalized_os(target_os.trim_space().to_lower()) == 'cross'
 	disable_gc := v_configure_runtime_gc(compiler_without_gc, cross_output, c_source_output,
 		target_os, target_arch, backend, gc_mode, mut user_defines, mut compile_values)
@@ -14080,9 +14123,6 @@ pub fn run(args []string) {
 		&& pref.normalized_os(target_os.trim_space().to_lower()) == 'wasm32_emscripten' {
 		target_arch = 'wasm32'
 	}
-	compatibility_host := pref.host_target()
-	target_arch = v_target_arch_for_request(compatibility_host, target_os, target_arch,
-		target_arch_explicit, c_compiler_explicit)
 	if backend == 'arm64' && !target_arch_explicit {
 		// The native arm64 backend emits only arm64 code, so an implicit
 		// architecture follows it: `$if arm64` and arm64 asm blocks must be
@@ -14123,6 +14163,19 @@ pub fn run(args []string) {
 	target := pref.target_from(target_os, target_arch) or {
 		eprintln(err.msg())
 		exit(1)
+	}
+	builds_executable := !c_source_output && !check_only && !only_check_syntax && !print_v_files
+		&& !print_watched_files
+	if !building_v && builds_executable
+		&& v_gc_cross_target_drops_boehm(target.os, target.arch, backend, gc_mode) {
+		if gc_mode != '' {
+			eprintln(v_gc_cross_target_diagnostic(target.os, target.arch, gc_mode))
+			exit(1)
+		}
+		// A freestanding build has no collector by default on its own target either.
+		if !hide_warnings && 'freestanding' !in user_defines {
+			eprintln(v_gc_cross_target_diagnostic(target.os, target.arch, gc_mode))
+		}
 	}
 	if 'is_coroutine' in user_defines
 		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux',
@@ -14629,6 +14682,23 @@ pub fn run(args []string) {
 		// Keep the signal-context ABI out of portable compiler snapshots.
 		record_user_define(mut user_defines, mut compile_values, 'no_segfault_handler')
 	}
+	if checked_unsafe && is_native_ssa_backend(backend)
+		&& user_defines.any(it in ['gcboehm', 'vgc', 'prealloc', 'freestanding']) {
+		// The `checked_unsafe` define selects builtin's checked allocator, which
+		// replaces libc's heap only: like the C backend, builds with a collector,
+		// an arena or a freestanding runtime keep their own allocator. The SSA
+		// index bounds checks (`prefs.checked_unsafe`) stay active.
+		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
+	}
+	if checked_unsafe && is_native_ssa_backend(backend) {
+		// Say which half of the mode is missing instead of letting a hardening
+		// build believe that all checks are active.
+		if 'checked_unsafe' in user_defines {
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds, manual memory checks and pointer checks; pointer field accesses (`p.field`) are not checked yet')
+		} else {
+			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
+		}
+	}
 	prefs.user_defines = user_defines
 	prefs.compile_values = compile_values.clone()
 	prefs.module_search_paths = pref.expand_module_search_paths(module_search_path_spec, prefs.vroot).map(os.abs_path(it))
@@ -14692,6 +14762,7 @@ pub fn run(args []string) {
 	prefs.no_builtin = no_builtin
 	prefs.no_preludes = no_preludes
 	prefs.verbose = verbose
+	prefs.partial_eval = partial_eval
 	if verbose {
 		eprintln('v.pref.lookup_path: ${os.join_path(prefs.vroot, 'vlib')}')
 	}
@@ -15409,6 +15480,7 @@ pub fn run(args []string) {
 			&& os.getenv('V3_CACHE_REFRESH') != '1')
 		bundle_sources:            bundle_sources
 		bundle_source_paths:       module_cache_source_path_set(p.a, bundle_sources)
+		vroot:                     prefs.vroot
 		force_source:              force_cache_source
 		force_source_modules:      os.getenv(v_internal_cache_force_source_env).split_into_lines()
 		module_sources:            map[string][]string{}
@@ -15740,6 +15812,7 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	p.lower_imported_features()
 	meta_mode := meta_has_possible_requests(a)
 	if meta_mode {
 		if served.from_server || prepared_imports.ready {
@@ -16669,8 +16742,8 @@ pub fn run(args []string) {
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
 		// Freestanding startup and exported libc functions execute the full runtime
 		// even when main only prints a literal. Keep their generated helpers.
-		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64']
-			&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
+		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64',
+			'x86'] && 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
 			freestanding_literal_output = true
 			trivial_literal_output = false
 		}
@@ -17527,6 +17600,16 @@ pub fn run(args []string) {
 		if incremental_cache_hit {
 			skip_transform_generics = true
 		}
+		// Run before transform lowers structured control flow: after it, `if`
+		// statements are no longer `if_expr` nodes, and const declarations may no
+		// longer be reachable from the file roots.
+		if partial_eval {
+			pe_config := transform.collect_partial_eval_config(a)
+			pe_result := transform.partial_eval(mut a, pe_config)
+			if verbose {
+				eprintln('  [partial_eval] ifs: ${pe_result.seen_ifs}, pruned: ${pe_result.pruned_branches}, folded: ${pe_result.folded_expressions} exprs, ${pe_result.folded_calls} calls, ${pe_result.folded_idents} idents')
+			}
+		}
 		mut transform_used_fns := map[string]bool{}
 		pre_transform_node_count := a.nodes.len
 		if ownership_checker_compiled() && (ownership_mode || 'ownership' in prefs.user_defines) {
@@ -18351,6 +18434,8 @@ pub fn run(args []string) {
 				use_native_c_sources: true
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				checked_unsafe:       prefs.checked_unsafe
+				freestanding:         'freestanding' in prefs.user_defines
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
@@ -18538,13 +18623,11 @@ pub fn run(args []string) {
 			no_std:                no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
-		// Like cgo, read the C constants that the builder does not know from the
-		// C compiler even when the built-in linker links the program: system
-		// headers alone (`C.FIONREAD`, `C.KERN_SUCCESS`) need no system linker.
+		// The C compiler can resolve header constants for standalone objects
+		// and internally linked executables without invoking a system linker.
 		mut arm64_unknown_c_constants := []string{}
 		$if !skip_arm64 ? {
-			if target.os == 'macos' && !is_o && arm64_link_mode == .internal
-				&& !trivial_literal_output {
+			if target.os == 'macos' && arm64_link_mode == .internal && !trivial_literal_output {
 				arm64_unknown_c_constants = arm64_c_constant_names(a).filter(!ssa.has_native_platform_constant(it,
 					ssa.TargetData{
 						os:   prefs.target.os
@@ -18632,6 +18715,8 @@ pub fn run(args []string) {
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
+				checked_unsafe:       prefs.checked_unsafe
+				freestanding:         'freestanding' in prefs.user_defines
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{
@@ -18669,6 +18754,8 @@ pub fn run(args []string) {
 			if prefs.show_regalloc_stats {
 				g.enable_regalloc_stats(verbose)
 			}
+			g.pool_word_constants = is_prod && prefs.hot_fn.len == 0 && !prefs.is_livemain
+				&& !prefs.is_liveshared
 			g.descriptor_args = is_prod && !is_o && !is_shared && prefs.hot_fn.len == 0
 				&& !prefs.is_livemain && !prefs.is_liveshared && target.os == 'macos'
 				&& 'freestanding' !in prefs.user_defines
@@ -23090,6 +23177,42 @@ fn (mut memo V3ObjectDependencyMemo) prepare(state &V3ModuleCacheState, a &flat.
 			memo.inputs << inputs
 		}
 	}
+	memo.add_embedded_dirs(state)
+}
+
+// add_embedded_dirs makes every directory of an `$embed_dir`/`$embed_files` tree an
+// input of the module that embeds it. A file added to the tree changes no file the
+// object already depends on, only the entries of one of these directories.
+fn (mut memo V3ObjectDependencyMemo) add_embedded_dirs(state &V3ModuleCacheState) {
+	mut module_names := state.module_sources.keys()
+	module_names.sort()
+	for module_name in module_names {
+		mut signatures := map[string]string{}
+		for source_file in state.module_sources[module_name] {
+			for dir in modulecache.embedded_source_dir_paths(source_file, state.vroot) {
+				signatures[dir] = modulecache.embedded_dir_signature(dir)
+			}
+		}
+		if signatures.len == 0 {
+			continue
+		}
+		mut merged := false
+		for mut input in memo.inputs {
+			if input.module_name == module_name {
+				for dir, signature in signatures {
+					input.signatures[dir] = signature
+				}
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			memo.inputs << V3ObjectExternalInputs{
+				module_name: module_name
+				signatures:  signatures
+			}
+		}
+	}
 }
 
 // cached_file_signature returns the signature of `path`, computing it once per memo.
@@ -26322,6 +26445,8 @@ fn wasm_supported_struct(tc &types.TypeChecker, type_id u32) bool {
 	if shape.has(.option_type) || shape.has(.result_type) {
 		inner := flat.source_type_syntax(name_id).raw_base()
 		if inner == 0 { return false }
+		// A void payload carries no value: `!void` is the SSA struct `{ok, err}`.
+		if inner == flat.source_type_void { return true }
 		if inner in [flat.source_type_id('int'), flat.source_type_id('i8'), flat.source_type_id('i16'),
 			flat.source_type_id('i32'), flat.source_type_id('i64'), flat.source_type_id('u8'),
 			flat.source_type_id('u16'), flat.source_type_id('u32'), flat.source_type_id('u64'),
@@ -27588,28 +27713,15 @@ fn embedded_dir_paths(a &flat.FlatAst) []string {
 			}
 			value := a.child_node(field, 0)
 			if value.kind == .string_literal && value.value != '' {
-				add_embedded_dir_paths(value.value, mut dirs)
+				for dir in util.embed_walk(value.value, true).dirs {
+					dirs[dir] = true
+				}
 			}
 		}
 	}
 	mut result := dirs.keys()
 	result.sort()
 	return result
-}
-
-fn add_embedded_dir_paths(root string, mut dirs map[string]bool) {
-	mut pending := [root]
-	for pending.len > 0 {
-		dir := pending.pop()
-		dirs[dir] = true
-		for name in os.ls(dir) or { continue } {
-			full := os.join_path_single(dir, name)
-			attr := os.lstat(full) or { continue }
-			if attr.get_filetype() == .directory {
-				pending << full
-			}
-		}
-	}
 }
 
 // template_input_paths returns the files that the `$tmpl` and `$veb.html` templates of
@@ -27738,7 +27850,7 @@ fn implicit_import_file_flags(a &flat.FlatAst, first int, end int) u8 {
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
-				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
+				|| (node.kind in [.ident, .array_init] && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {
@@ -27835,7 +27947,7 @@ fn scan_implicit_imports(a &flat.FlatAst, end_node int, mut scan ImplicitImportS
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
-				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
+				|| (node.kind in [.ident, .array_init] && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {

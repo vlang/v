@@ -1,5 +1,6 @@
 module main
 
+import arrays.parallel
 import os
 import v.cmdexec
 import time
@@ -100,11 +101,11 @@ fn test_inline_code_forwards_recognized_commands_and_flags() {
 			'-race', '-json-errors', 'with spaces']]
 	for eval_args in [['-e', 'import os; println(os.args[1..])'],
 		['-e=import os; println(os.args[1..])']] {
-		for program_args in argument_sets {
-			mut args := [@VEXE, '-no-retry-compilation', '-nocache']
-			args << eval_args
-			args << program_args
-			result := os.exec(args)
+		results := parallel.amap(argument_sets, fn [eval_args] (program_args []string) os.Result {
+			return os.exec([@VEXE, '-no-retry-compilation', '-nocache', ...eval_args, ...program_args])
+		}, workers: 3)
+		for i, program_args in argument_sets {
+			result := results[i]
 			assert result.exit_code == 0, result.output
 			assert result.output.trim_space() == program_args.str(), result.output
 		}
@@ -237,7 +238,7 @@ fn helper_value() int {
 	}
 
 	// The outer runner's filters select this test, while the child must run its fixture.
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', 'test', test_file], '', {
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-stats', test_file], '', {
 		'VTEST_ONLY':    ''
 		'VTEST_ONLY_FN': ''
 	})
