@@ -92,6 +92,78 @@ fn test_cross_output_keeps_untyped_multi_return_declarations_in_inactive_branche
 	assert c_code.contains('value'), c_code
 }
 
+const naked_comptime_arms_source = 'module main
+
+@[_naked]
+fn naked_value() i32 {
+	\$if amd64 {
+		asm volatile amd64 {
+			mov eax, 42
+			ret
+		}
+	} \$else \$if arm64 {
+		asm volatile arm64 {
+			mov w0, #42
+			ret
+		}
+	}
+}
+
+fn main() {
+	println(naked_value())
+}
+'
+
+fn test_naked_function_with_comptime_arms_has_no_nested_c_blocks() {
+	// Clang rejects every non-asm statement in a naked function, including the
+	// braces of a block around the asm of a `$if` arm.
+	native_c := cross_generate_with('-os macos -arch arm64 -gc none', 'naked_arms',
+		naked_comptime_arms_source)
+	native_body := function_body(native_c, 'i32 naked_value(void) {')
+	assert native_body.contains('mov w0, #42'), native_body
+	assert !native_body.contains('%eax'), native_body
+	assert !native_body.contains('{') && !native_body.contains('}'), native_body
+	for arch in ['amd64', 'arm64'] {
+		c_code := cross_generate_with('-no-retry-compilation -cross -os macos -arch ${arch} -gc none',
+			'naked_cross_arms_${arch}', naked_comptime_arms_source)
+		body := function_body(c_code, 'i32 naked_value(void) {')
+		assert body.contains('#if defined(__V_amd64)'), body
+		assert body.contains('mov w0, #42'), body
+		assert body.contains('mov \$42, %eax'), body
+		assert !body.contains('{') && !body.contains('}'), body
+	}
+}
+
+fn test_naked_function_with_comptime_arms_runs_on_macos() {
+	$if !macos {
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'v_naked_arms_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, naked_comptime_arms_source)!
+	exe := os.join_path(dir, 'naked')
+	res := os.exec([vexe, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	run := os.exec([exe])
+	assert run.exit_code == 0 && run.output.trim_space() == '42', run.output
+}
+
+fn test_cross_output_generates_the_macos_vlibc_runtime() {
+	// The runtime holds asm for both architectures. Each arm is guarded, so the
+	// arm of the other architecture is neither checked for the selected target
+	// nor emitted without a preprocessor condition.
+	source := 'module main\n\nimport os\nimport time\n\nfn main() {\n\tprintln(os.getpid() > 0 && time.ticks() > 0)\n}\n'
+	for arch in ['amd64', 'arm64'] {
+		for mode in ['-d vlibc', '-d syscalls'] {
+			c_code := cross_generate_with('-no-retry-compilation -cross -os macos -arch ${arch} ${mode}',
+				'macos_runtime_${arch}', source)
+			assert c_code.contains('#if defined(__V_amd64)'), '${arch} ${mode}'
+		}
+	}
+}
+
 fn test_cross_output_compiles_generic_method_values_in_preserved_branches() {
 	// Generate for a different compiler so the runtime branch is inactive while
 	// V checks the source, then compile and execute that branch as portable C.

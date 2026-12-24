@@ -6225,6 +6225,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 		g.write(g.fn_decl_noreturn_prefix(node_id))
 		naked_prefix := g.fn_decl_naked_prefix(node_id)
 		is_naked_fn = naked_prefix.len > 0
+		g.cur_fn_is_naked = is_naked_fn
 		g.write(naked_prefix)
 		g.write(g.fn_decl_c_attribute(node_id))
 		g.write(g.fn_return_type_name(ret_type))
@@ -6305,6 +6306,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 			g.gen_node(id)
 		}
 	}
+	g.cur_fn_is_naked = false
 	g.gen_all_defers()
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
