@@ -16,6 +16,7 @@ const tool_exe = os.join_path(tree_dir, 'vtimeout.exe')
 // `tree press DIR EVENT CMD ARGS` starts CMD, and once DIR/beats is there, presses Ctrl-C (EVENT 0)
 // or Ctrl-Break (EVENT 1) for every process of its console. It writes the exit code of CMD to
 // DIR/code.
+// `tree ring DIR` presses Ctrl-Break for every process of its console, and exits with 7 at once.
 const tree_source = "import os
 import time
 
@@ -63,6 +64,13 @@ fn main() {
 	if role == 'press' {
 		press(dir)
 		return
+	}
+	if role == 'ring' {
+		$if windows {
+			os.signal_opt(unsafe { os.Signal(21) }, fn (_ os.Signal) {}) or { panic(err) } // SIGBREAK
+			C.GenerateConsoleCtrlEvent(1, 0)
+		}
+		exit(7)
 	}
 	if role == 'tidy' {
 		os.signal_opt(unsafe { os.Signal(21) }, note_break) or { panic(err) } // SIGBREAK
@@ -525,6 +533,21 @@ fn test_a_signal_counts_when_the_command_ends_by_itself() {
 		mut p := start_timeout(['30', '--', 'sh', '-c', 'kill -TERM \$PPID'])
 		p.wait()
 		assert p.code == 128 + 15, 'run ${i}'
+	}
+}
+
+// The same on Windows: the command presses Ctrl-Break and ends at once.
+fn test_a_ctrl_break_counts_when_the_command_ends_by_itself_on_windows() {
+	$if !windows {
+		return
+	}
+	for i in 0 .. 10 {
+		mut p := os.new_process(tool_exe)
+		p.set_args(['30', tree_exe, 'ring', tree_dir])
+		p.create_no_window = true // a console of its own: the key reaches all that share one
+		p.run()
+		p.wait()
+		assert p.code == -1073741510, 'run ${i}' // STATUS_CONTROL_C_EXIT
 	}
 }
 
