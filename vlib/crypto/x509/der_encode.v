@@ -15,14 +15,11 @@ pub const oid_locality = '2.5.4.7'
 pub const oid_state = '2.5.4.8'
 pub const oid_organizational_unit = '2.5.4.11'
 
-const oid_extension_request = '1.2.840.113549.1.9.14'
-const oid_ed25519 = '1.3.101.112'
-const oid_ec_public_key = '1.2.840.10045.2.1'
+// oid_extension_request, oid_ed25519, oid_ec_public_key, oid_rsa_encryption and
+// oid_basic_constraints are declared by csr.v, spki.v and extensions.v.
 const oid_secp256r1 = '1.2.840.10045.3.1.7'
 const oid_ecdsa_with_sha256 = '1.2.840.10045.4.3.2'
-const oid_rsa_encryption = '1.2.840.113549.1.1.1'
 const oid_sha256_with_rsa = '1.2.840.113549.1.1.11'
-const oid_basic_constraints = '2.5.29.19'
 
 // NameAttribute is one AttributeTypeAndValue of a subject distinguished name.
 struct NameAttribute {
@@ -102,8 +99,8 @@ fn encode_octet_string(data []u8) []u8 {
 	return encode_tlv(tag_octet_string, data)
 }
 
-// encode_oid encodes a dotted numeric OID (at least two arcs).
-fn encode_oid(oid string) ![]u8 {
+// encode_oid_checked encodes a dotted numeric OID (at least two arcs).
+fn encode_oid_checked(oid string) ![]u8 {
 	parts := oid.split('.')
 	if parts.len < 2 {
 		return error('x509: OID `${oid}` has fewer than two arcs')
@@ -155,7 +152,7 @@ fn encode_name(attributes []NameAttribute) ![]u8 {
 	mut rdns := [][]u8{cap: attributes.len}
 	for attribute in attributes {
 		value := encode_tlv(attribute.tag, attribute.value.bytes())
-		atv := encode_sequence([encode_oid(attribute.oid)!, value])
+		atv := encode_sequence([encode_oid_checked(attribute.oid)!, value])
 		rdns << encode_tlv(tag_set, atv)
 	}
 	return encode_tlv(tag_seq, concat_bytes(rdns))
@@ -163,7 +160,7 @@ fn encode_name(attributes []NameAttribute) ![]u8 {
 
 fn encode_algorithm_identifier(oid string, parameters []u8) ![]u8 {
 	mut parts := [][]u8{}
-	parts << encode_oid(oid)!
+	parts << encode_oid_checked(oid)!
 	if parameters.len > 0 {
 		parts << parameters
 	}
@@ -172,7 +169,7 @@ fn encode_algorithm_identifier(oid string, parameters []u8) ![]u8 {
 
 fn encode_extension(oid string, critical bool, value []u8) ![]u8 {
 	mut parts := [][]u8{}
-	parts << encode_oid(oid)!
+	parts << encode_oid_checked(oid)!
 	if critical {
 		parts << encode_boolean(true)
 	}
