@@ -104,7 +104,9 @@ fn make_strings(n int) []string {
 }
 
 fn check(row Row, n int) {
-	assert row.name == 'n'.repeat(n) && row.tags == ['t'.repeat(n)]
+	name := 'n'.repeat(n)
+	tag := 't'.repeat(n)
+	assert row.name == name && row.tags.len == 1 && row.tags[0] == tag
 }
 
 fn slice_or_free(n int) Row {
@@ -170,6 +172,25 @@ fn append_rows(mut out []Row, b []Row) {
 	out << b
 }
 
+@[manualfree]
+fn manual_or(n int) Row {
+	mut rows := make_rows(n)
+	x := rows[1..][0] or { return Row{} }
+	unsafe { rows.free() }
+	return x
+}
+
+@[manualfree]
+fn manual_append(n int) []Row {
+	mut rows := make_rows(n)
+	mut out := []Row{}
+	if rows[1..].len > 0 {
+		out << rows
+	}
+	unsafe { rows.free() }
+	return out
+}
+
 fn joined_then_free(n int) []Row {
 	mut rows := make_rows(n)
 	out := join_rows(rows[1..], rows[..1])
@@ -218,8 +239,8 @@ fn retained(n int) {
 	check(c, 6)
 	d := index_or_return(n)
 	check(d, 6)
-	e := option_element_or(n)
-	assert e == 'b'.repeat(n + 1)
+	m := manual_or(n)
+	check(m, 6)
 	f := deferred_free(n)
 	check(f, 6)
 	g := slice_element_return(n)
@@ -236,7 +257,9 @@ fn joined(n int) {
 	check(b[1], 6)
 	check(b[n + 1], 6)
 	c := joined_strings(n)
-	assert c.len == 2 * n - 1 && c[0] == 's'.repeat(6) && c[n - 1] == 's'.repeat(5)
+	first := 's'.repeat(6)
+	second := 's'.repeat(5)
+	assert c.len == 2 * n - 1 && c[0] == first && c[n - 1] == second
 	d := appended(n)
 	assert d.len == 2 * n
 	check(d[1], 6)
@@ -255,6 +278,13 @@ fn main() {
 		joined(n)
 	}
 	eprintln('END joined')
+	// With parallel jobs, the caller does not always free these results.
+	e := option_element_or(n)
+	expected := 'b'.repeat(n + 1)
+	assert e == expected
+	m := manual_append(n)
+	assert m.len == n
+	check(m[1], 6)
 	// The checker does not see the types of a generic body, so these can leak.
 	mut b := Box[Row]{
 		items: make_rows(n)

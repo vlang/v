@@ -613,7 +613,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 // array still frees the original. The statements of the copy go to `stmts`: they run only when
 // the value was found.
 fn (mut t Transformer) clone_found_or_value(expr_id NodeId, value NodeId, value_type u32, mut stmts []NodeId) NodeId {
-	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree
+	if isnil(t.tc) || !t.tc.autofree_mode
 		|| !t.borrowed_projection_clone_required(expr_id, value_type) {
 		return value
 	}
