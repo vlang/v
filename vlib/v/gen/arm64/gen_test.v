@@ -1001,3 +1001,29 @@ fn test_large_frame_probes_and_restore() {
 		}
 	}
 }
+
+fn test_rotate_loops_finds_first_latch_after_outer_rotation() {
+	mut m := ssa.Module.new()
+	f := m.new_function('nested', 0)
+	entry := m.add_block(f, 'entry')
+	outer := m.add_block(f, 'outer')
+	body := m.add_block(f, 'body')
+	inner := m.add_block(f, 'inner')
+	first := m.add_block(f, 'first')
+	second := m.add_block(f, 'second')
+	back := m.add_block(f, 'back')
+	exit := m.add_block(f, 'exit')
+	cond := m.get_or_add_const(m.type_store.get_int(1), '1')
+	m.add_instr(.jmp, entry, 0, [ssa.ValueID(outer)])
+	m.add_instr(.br, outer, 0, [cond, ssa.ValueID(body), ssa.ValueID(exit)])
+	m.add_instr(.jmp, body, 0, [ssa.ValueID(inner)])
+	m.add_instr(.br, inner, 0, [cond, ssa.ValueID(first), ssa.ValueID(back)])
+	m.add_instr(.jmp, first, 0, [ssa.ValueID(inner)])
+	m.add_instr(.jmp, second, 0, [ssa.ValueID(inner)])
+	m.add_instr(.jmp, back, 0, [ssa.ValueID(outer)])
+	m.add_instr(.ret, exit, 0, [])
+	mut g := Gen.new(m)
+	mut order := m.funcs[f].blocks.map(int(it))
+	g.rotate_loops(mut order)
+	assert order == [entry, body, first, inner, second, back, outer, exit].map(int(it))
+}

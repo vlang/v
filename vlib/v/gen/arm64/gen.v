@@ -1008,52 +1008,53 @@ fn (mut g Gen) block_emission_order(func &ssa.Function) []int {
 }
 
 // rotate_loops moves a loop header that tests the loop condition after the
-// last block that jumps back to it, as LLVM's block placement rotates loops.
+// first later block that jumps back to it, as LLVM's block placement rotates loops.
 // The latch then falls into the test and the test branches back into the
 // body: one taken branch per iteration instead of a test and a jump.
 fn (mut g Gen) rotate_loops(mut order []int) {
 	g.rotated_body.clear()
-	mut pos := map[int]int{}
-	for i in 1 .. order.len {
-		header := order[i]
-		pos.clear()
-		for j, b in order {
-			pos[b] = j
+	// Only conditional headers move to the right. An unconditional jump
+	// can only move left, so its original position remains an upper bound.
+	mut last_jump := map[int]int{}
+	for i, block in order {
+		dest, other := g.regalloc_successors(block)
+		if dest >= 0 && other < 0 {
+			last_jump[dest] = i
 		}
-		h := pos[header]
-		// A moved header comes up again later in the order.
-		if h == 0 || h + 1 >= order.len || header in g.rotated_body {
+	}
+	for h in 1 .. order.len {
+		header := order[h]
+		end := last_jump[header]
+		if end <= h || header in g.rotated_body {
 			continue
 		}
 		left, right := g.regalloc_successors(header)
 		if right < 0 || left == right {
 			continue
 		}
-		// Codegen does not keep predecessor lists: scan the later blocks.
-		mut latch := -1
-		// The first latch in layout order ends the chain that follows the
-		// body; later ones are usually `continue` paths.
-		for p in h + 1 .. order.len {
-			l, r := g.regalloc_successors(order[p])
-			if l == header && r < 0 {
-				latch = order[p]
+		// Find the first latch in the current order. Later ones are
+		// usually `continue` paths.
+		mut latch_index := h + 1
+		for ; latch_index <= end; latch_index++ {
+			dest, other := g.regalloc_successors(order[latch_index])
+			if dest == header && other < 0 {
 				break
 			}
 		}
-		if latch < 0 {
+		if latch_index > end {
 			continue
 		}
+		latch := order[latch_index]
 		// Exactly one successor must continue the loop.
 		left_loops := g.reaches_without(left, latch, header)
 		if left_loops == g.reaches_without(right, latch, header) {
 			continue
 		}
 		g.rotated_body[header] = if left_loops { left } else { right }
-		l := pos[latch]
-		for j in h .. l {
+		for j in h .. latch_index {
 			order[j] = order[j + 1]
 		}
-		order[l] = header
+		order[latch_index] = header
 	}
 }
 
