@@ -634,7 +634,8 @@ pub fn (f &File) read_bytes_at(size int, pos u64) []u8 {
 // read_bytes_with_newline reads from the current position of the file into the provided buffer.
 // Each consecutive call on the same file, continues reading, from where it previously ended.
 // A read call is either stopped, if the buffer is full, a newline was read or EOF.
-// On EOF, the method returns 0. The methods will also return any IO error encountered.
+// On EOF, the method returns the number of bytes read so far (0 when nothing was read).
+// The methods will also return any IO error encountered.
 pub fn (f &File) read_bytes_with_newline(mut buf []u8) !int {
 	if !f.is_opened {
 		return error_file_not_opened()
