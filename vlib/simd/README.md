@@ -42,9 +42,11 @@ In the list below, `T` stands for a vector type such as `F32x8` and `t` for its 
   the slice is too short. `simd.load_t(src)` and `v.store(mut dst)` return an error instead, and
   `simd.load_t_part(src)` and `v.store_part(mut dst)` handle the final lanes of a loop:
   `load_t_part` zero-fills the missing lanes and both reject slices longer than a vector.
+  `simd.load_t_aligned_at(src, offset)` and `v.store_aligned_at(mut dst, offset)` do the same but
+  require the address to be aligned to the size of the vector in bytes, and panic otherwise.
 - Lanes: `v[i]`, `v[i] = x` (they panic when `i` is out of range) and `v.to_array()`.
 - Arithmetic: `+ - * /` and the methods `add sub mul div`, `minimum`, `maximum`; `neg` and `abs`
-  for signed and float vectors; `sqrt` and `mul_add` for float vectors.
+  for signed and float vectors; `sqrt`, `mul_add` and `fma` for float vectors.
 - Bitwise operations on integer vectors: `and or xor not`, `shl(count)` and `shr(count)`.
 - Comparisons: `eq ne lt le gt ge` return a mask.
 - Reductions: `sum`, `min`, `max`, `min_element`, `max_element` and `a.dot(b)`.
@@ -97,7 +99,8 @@ fn main() {
   and index 0 is returned when every lane is NaN.
 - `sum` and `dot` add in lane order, so the vector and scalar paths round identically.
   `mul_add` and `dot` do not promise fused rounding: the C compiler may contract them when its
-  flags allow it, as GCC does by default.
+  flags allow it, as GCC does by default. `fma` always rounds once, as if the exact product and
+  sum were computed together, even on targets without a fused multiply-add instruction.
 - Float to integer conversions truncate toward zero, map NaN to 0 and saturate out-of-range
   values. Integer to float conversions round to nearest. Conversions between signed and unsigned
   lanes keep the bits.
@@ -111,6 +114,10 @@ need no particular alignment. On the C backend, element-wise operations call the
 registers. Pass for example `-cflags -mavx2` to use 256-bit instructions on x86-64. TCC, MSVC and
 builds with `-cflags -DV_SIMD_FORCE_SCALAR` use scalar C loops; reductions, integer division and
 conversions are scalar V code on every path. The non-C backends use scalar V code throughout.
+The aligned load and store variants assert the buffer alignment with
+`__builtin_assume_aligned` on the C backend, so the compiler can emit aligned moves.
+`fma` calls the C `fma` function on the C backend and `math.fma` elsewhere, so it is fused on
+every backend.
 
 `vectors_generated.v`, `vectors_generated.c.v`, `simd.h` and `vectors_generated_test.v` are
 written by `gen.vsh`. After editing it, regenerate them with `v run vlib/simd/gen.vsh`.
