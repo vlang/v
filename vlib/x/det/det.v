@@ -361,6 +361,37 @@ pub fn replay[T](make fn () Model[T], choices []int, cfg Config) (RunResult, Mod
 	}, m
 }
 
+// shrink minimizes a failing choice trace by repeatedly removing choices
+// while the same failure (`.invariant_failed` or `.deadlock`) still reproduces.
+// It returns the final run result, the shortest trace found, and the model.
+pub fn shrink[T](make fn () Model[T], failing []int, cfg Config) (RunResult, []int, Model[T]) {
+	initial, initial_model := replay(make, failing, cfg)
+	if initial.status != .invariant_failed && initial.status != .deadlock {
+		return initial, failing, initial_model
+	}
+	target := initial.status
+	mut current := failing.clone()
+	mut current_res := initial
+	mut current_model := initial_model
+	mut changed := true
+	for changed {
+		changed = false
+		for i := 0; i < current.len; i++ {
+			mut candidate := current.clone()
+			candidate.delete(i)
+			res, candidate_model := replay(make, candidate, cfg)
+			if res.status == target {
+				current = candidate
+				current_res = res
+				current_model = candidate_model
+				changed = true
+				break
+			}
+		}
+	}
+	return current_res, current, current_model
+}
+
 // branch_point returns the ready list immediately after a choice prefix.
 // It is used by explore to enumerate the alternatives at that decision point.
 fn branch_point[T](make fn () Model[T], choices []int, cfg Config) []int {

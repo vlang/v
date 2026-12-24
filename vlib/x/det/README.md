@@ -104,6 +104,12 @@ fn main() {
 }
 ```
 
+`ExploreResult.trace` is a list of ready-list choice indices and can be passed
+directly to `det.replay` to reproduce the same failing run.
+`det.shrink(make, failing, cfg)` minimizes a failing choice trace by repeatedly
+removing choices while the same `.invariant_failed` or `.deadlock` verdict still
+reproduces, returning the shortest trace, its `RunResult`, and the model.
+
 ## Message-passing models
 
 `det.Queue[T]` is a small FIFO mailbox for shared model state. It is ordinary
