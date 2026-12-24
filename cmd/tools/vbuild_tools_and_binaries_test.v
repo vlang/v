@@ -122,13 +122,13 @@ fn test_build_vbinaries_selects_a_production_compiler_and_keeps_literal_paths() 
 		code := process.code
 		process.close()
 		assert code == 0, output
-		for name in ['v_g', 'v_prod_g', 'v_cg', 'v_prod_cg', 'v_prod'] {
+		for name in ['v_g', 'v_prod_g', 'v_cg', 'v_prod'] {
 			args := os.read_file(capture + name)!.split('\n')
 			assert args[0..2] == ['-o', name]
 			assert args.last() == 'cmd/v'
 			assert ('-prod' in args) == name.starts_with('v_prod')
 			assert ('-g' in args) == (name in ['v_g', 'v_prod_g'])
-			assert ('-cg' in args) == (name in ['v_cg', 'v_prod_cg'])
+			assert ('-cg' in args) == (name == 'v_cg')
 			if index == 0 && name.starts_with('v_prod') {
 				cc := args.index('-cc')
 				assert cc >= 0, args.str()
@@ -137,5 +137,6 @@ fn test_build_vbinaries_selects_a_production_compiler_and_keeps_literal_paths() 
 				assert '-cc' !in args, args.str()
 			}
 		}
+		assert !os.exists(capture + 'v_prod_cg')
 	}
 }

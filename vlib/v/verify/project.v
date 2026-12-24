@@ -52,6 +52,16 @@ pub:
 	functions   []string
 }
 
+// collect_imports finds the imports of a file, also in top-level `$if` branches,
+// whose functions can be checked whichever branch the target selects.
+fn collect_imports(a &flat.FlatAst, id flat.NodeId, mut imports []flat.NodeId) {
+	if int(id) < 0 || int(id) >= a.nodes.len { return }
+	node := a.node(id)
+	if node.kind == .import_decl { imports << id }
+	if node.kind !in [.file, .comptime_if, .block] { return }
+	for child in a.children_of(node) { collect_imports(a, child, mut imports) }
+}
+
 // source_imports reads imports without evaluating compile-time expressions.
 pub fn source_imports(file string, source string) ![]SourceImport {
 	mut prefs := pref.new_preferences()
@@ -64,8 +74,9 @@ pub fn source_imports(file string, source string) ![]SourceImport {
 	mut result := []SourceImport{}
 	for raw in a.file_node_ids {
 		if raw < 0 || raw >= a.nodes.len { continue }
-		for id in a.children_of(a.node(flat.NodeId(raw))) {
-			if int(id) < 0 || int(id) >= a.nodes.len { continue }
+		mut imports := []flat.NodeId{}
+		collect_imports(a, flat.NodeId(raw), mut imports)
+		for id in imports {
 			node := a.node(id)
 			if node.kind == .import_decl {
 				alias := if node.typ_text() != '' {
@@ -303,9 +314,11 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
 		module_name := modules[file_node.value]
-		for child in a.children_of(file_node) {
+		mut import_ids := []flat.NodeId{}
+		collect_imports(a, flat.NodeId(raw), mut import_ids)
+		for child in import_ids {
 			import_node := a.node(child)
-			if import_node.kind != .import_decl || import_node.children_count == 0 { continue }
+			if import_node.children_count == 0 { continue }
 			mut symbols := g.selective_imports[module_name]
 			for symbol_id in a.children_of(import_node) {
 				symbol := a.node(symbol_id).value_text()
@@ -327,13 +340,31 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	collect_signatures(inactive_parser.a, inactive_modules, true, mut inactive_signatures)
 	// Types that these files declare can carry ranges or invariants, also
 	// through aliases, which are not loaded.
-	inactive_types := inactive_parser.a.nodes.filter(it.kind in [.type_decl, .struct_decl]).map(it.value)
+	inactive_types := inactive_parser.a.nodes.filter(it.kind == .type_decl
+		|| (it.kind == .struct_decl
+			&& inactive_parser.a.children_of(it).any(inactive_parser.a.node(it).kind == .fn_contract))).map(it.value)
 	for name, signature in inactive_signatures {
 		if name in g.signatures || name in declarations
 			|| signature.parameters.any(type_names(it.typ).any(it.all_after_last('.') in inactive_types)) {
+			g.hidden_functions[name] = true
 			continue
 		}
 		g.signatures[name] = signature
+	}
+	for raw in inactive_parser.a.file_node_ids {
+		file_node := inactive_parser.a.node(flat.NodeId(raw))
+		module_name := inactive_modules[file_node.value]
+		for id in inactive_parser.a.children_of(file_node) {
+			node := inactive_parser.a.node(id)
+			if node.kind != .global_decl { continue }
+			for field_id in inactive_parser.a.children_of(node) {
+				name := inactive_parser.a.node(field_id).value
+				if name == '' || name in constants[module_name] { continue }
+				// A global of a file that this build leaves out is not known.
+				constants[module_name][name] = flat.empty_node
+				g.global_decls[module_name][name] = flat.empty_node
+			}
+		}
 	}
 	for name, _ in g.signatures {
 		symbol := name.all_after_last('.')
@@ -675,6 +706,10 @@ fn (mut g Generator) order_supported_function(name string, mut colors map[string
 			abstracted << callee
 			continue
 		}
+		if g.is_unknown_function(callee) {
+			abstracted << callee
+			continue
+		}
 		if !g.order_supported_function(callee, mut colors, mut failures) {
 			if g.can_abstract(callee) {
 				abstracted << callee
@@ -707,6 +742,9 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 	if int(id) < 0 || int(id) >= a.nodes.len { return }
 	node := a.node(id)
 	if node.kind == .param { names[node.value] = true }
+	if node.kind == .select_branch && node.value == 'recv' && node.children_count > 1 {
+		names[a.child_node(node, 0).value] = true
+	}
 	if node.kind == .decl_assign && node.children_count > 0 {
 		lhs_id := a.child(node, 0)
 		if int(lhs_id) >= 0 && int(lhs_id) < a.nodes.len {
@@ -942,7 +980,7 @@ fn is_neutral_module_attribute(attr string) bool {
 fn is_neutral_function_attribute(attr string) bool {
 	return attr.starts_with('if ') || attribute_name(attr) in ['inline', 'noinline',
 		'direct_array_access', 'ignore_overflow', 'manualfree', 'markused', 'unsafe', 'must_use',
-		'deprecated', 'deprecated_after', 'no_profile', 'no_trace', 'reused', 'noreturn']
+		'deprecated', 'deprecated_after', 'no_profile', 'no_trace', 'reused', 'noreturn', 'export']
 }
 
 // directive_changes_v_semantics reports whether a `#` directive can change the C

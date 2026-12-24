@@ -1828,15 +1828,16 @@ pub fn building_any_v_binaries_failed() bool {
 		eprintln('Using ${production_cc} for production V binaries')
 	}
 	// The builds run side by side, as far as their memory allows: each production build spends
-	// minutes in one C compiler process, using one core. They come first, alternating with and
-	// without debug information, so that two of them fit in the memory of a 16 GB CI runner.
+	// minutes in one C compiler process, using one core, so they come first. There is no
+	// `-prod -cg` build: apart from the `#line` directives, its C code is the same as with
+	// `-prod -g`, so it would only repeat the longest build.
 	v_build_options := [
 		['-o', 'v_prod_g', '-prod', '-g'],
 		['-o', 'v_prod', '-prod'],
-		['-o', 'v_prod_cg', '-prod', '-cg'],
 		['-o', 'v_g', '-g'],
 		['-o', 'v_cg', '-cg'],
 	]
+	production_with_gcc := v_binaries_ccompiler_is_gcc(inherited_options, production_cc)
 	mut builds := []&VBinaryBuild{}
 	for options in v_build_options {
 		mut args := [vexe]
@@ -1848,7 +1849,7 @@ pub fn building_any_v_binaries_failed() bool {
 		builds << &VBinaryBuild{
 			args:   args
 			cmd:    args.map(os.quoted_path(it)).join(' ')
-			memory: v_binary_build_memory(options)
+			memory: v_binary_build_memory(options, production_with_gcc)
 		}
 	}
 	mut bmark := benchmark.new_benchmark()
@@ -1904,16 +1905,43 @@ mut:
 
 const gib = u64(1) << 30
 
+// v_binaries_ccompiler_is_gcc reports whether GCC makes the production builds: the C compiler that
+// was chosen for them, or else the last `-cc` of the inherited options.
+fn v_binaries_ccompiler_is_gcc(inherited_options []string, production_cc string) bool {
+	mut ccompiler := production_cc
+	if ccompiler == '' {
+		for i, option in inherited_options {
+			if option == '-cc' && i + 1 < inherited_options.len {
+				ccompiler = inherited_options[i + 1]
+			} else if option.starts_with('-cc=') {
+				ccompiler = option.all_after('=')
+			}
+		}
+	}
+	if ccompiler == '' {
+		return false
+	}
+	version := os.exec([ccompiler, '--version'])
+	return version.exit_code == 0 && ccompiler_version_is_gcc(version.output)
+}
+
+// ccompiler_version_is_gcc reports whether `output` is what GCC prints for `--version`. The `gcc`
+// command of macOS is Clang.
+fn ccompiler_version_is_gcc(output string) bool {
+	return output.contains('Free Software Foundation') && !output.contains('clang')
+}
+
 // v_binary_build_memory estimates the peak memory of a build of cmd/v with `options`. A production
-// build is one C compilation unit: Clang -O3 peaked at 4 GB, and at 8 GB with debug information.
-fn v_binary_build_memory(options []string) u64 {
+// build is one C compilation unit: Clang peaked at 4.5 GB, and at 9 GB with debug information,
+// while GCC stayed below 2.5 GB in both cases. Other compilers are assumed to be like Clang.
+fn v_binary_build_memory(options []string, with_gcc bool) u64 {
 	if '-prod' !in options {
 		return 2 * gib
 	}
-	if '-g' in options || '-cg' in options {
-		return 8 * gib
+	if with_gcc {
+		return 3 * gib
 	}
-	return 4 * gib
+	return if '-g' in options { 9 * gib } else { 5 * gib }
 }
 
 // v_binaries_memory_limit is how much memory the builds of building_any_v_binaries_failed may use

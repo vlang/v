@@ -81,6 +81,18 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		return ''
 	}
+	if node.kind == .for_in_stmt && node.children_count > 2 {
+		for index in 0 .. 2 {
+			binding_id := g.a.child(node, index)
+			if int(binding_id) < 0 { continue }
+			binding := g.a.node(binding_id)
+			if binding.kind == .ident && binding.value !in locals { locals[binding.value] = '' }
+		}
+	}
+	if node.kind == .select_branch && node.value == 'recv' && node.children_count > 1
+		&& g.a.child_node(node, 0).value !in locals {
+		locals[g.a.child_node(node, 0).value] = ''
+	}
 	if node.kind == .comptime_for {
 		locals[node.value.all_before('|')] = ''
 	}
@@ -256,7 +268,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
 	}
 	state.path = g.inline_exit.path
-	result := if function.body.any(g.a.node(it).kind == .defer_stmt) {
+	result := if function.body.any(g.contains_defer(it)) {
 		g.rewritten_buffers(g.inline_exit.value)
 	} else {
 		g.inline_exit.value

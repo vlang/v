@@ -2497,7 +2497,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		stats.temporary_objects << msvc_obj
 		return msvc_obj
 	}
-	if !v_native_compiler_cacheable_in_root(compiler, stats.vroot)
+	if !v_native_object_compiler_cacheable_in_root(compiler, stats.vroot)
 		|| !v_native_compiler_args_cacheable(compiler, args) {
 		trace_c_object_cache('bypass', os.base(obj_path), 'the C compiler command is outside the native cache contract', 0)
 		return compile_build_local_c_object(obj_path, source_file, compiler, args, uncached_dir, mut stats)

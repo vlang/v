@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module main
 
 fn test_optional_compiler_inherits_launcher_build_mode() {

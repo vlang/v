@@ -10,6 +10,7 @@ struct MatchArm {
 	rebind_name  string
 	rebind_value Value
 	saved_value  Value
+	saved_mut    bool
 	// Stands for a subject that no arm of an exhaustive enum match names.
 	uncovered bool
 }
@@ -29,12 +30,18 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 			}
 		}
 	}
+	if g.compares_conditions(node) { return g.condition_match(node, 1, wants_value, mut state) }
 	subject := g.stored_value(g.expression(g.a.child(node, 0), mut state)!)
 	if subject.typ == .text {
 		return g.string_match(node, subject, wants_value, mut state)
 	}
 	children := g.a.children_of(node)
 	unmodeled := subject.typ == .opaque && children[1..].all(g.has_constant_patterns(it))
+	if subject.typ == .opaque && !unmodeled && !subject.pointer {
+		// A field, as `match value.kind`, that V smart-casts in the arms.
+		if root := g.address_root(g.a.child(node, 0)) { g.smart_cast_roots[root] = true }
+		return g.sum_type_match(node, '', Binding{ value: subject }, wants_value, mut state)
+	}
 	if subject.typ != .boolean && !subject.typ.is_integer() && !unmodeled {
 		return g.failure(node, 'match subject must be an integer or bool')
 	}
@@ -86,6 +93,37 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 				guard = g.path_or(guard, inside.term)
 				continue
 			}
+			if pattern.kind in [.ident, .selector, .cast_expr] && subject.typ.is_integer()
+				&& subject.enum_name == '' {
+				// A constant, as `fc_read_coils`, or a cast such as `u8(34)`.
+				if g.can_change(pattern_id) && !g.is_c_flags(pattern_id, state) {
+					return g.failure(pattern, 'match pattern must be an integer literal atom')
+				}
+				constant := g.expression(pattern_id, mut state)!
+				if !constant.typ.is_integer() && constant.typ != .opaque {
+					return g.failure(pattern, 'match pattern must be an integer literal atom')
+				}
+				equal := if constant.typ == .opaque || constant.typ != subject.typ
+					&& !(constant.is_literal || constant.typ.is_unsigned() == subject.typ.is_unsigned()) {
+					g.fresh_scalar(g.source_text(pattern), .boolean)
+				} else {
+					g.binary(pattern, .eq, subject, constant, mut state)!
+				}
+				guard = g.path_or(guard, equal.term)
+				continue
+			}
+			if subject.typ == .boolean && pattern.kind != .bool_literal && !g.contains_call(pattern_id)
+				&& !g.can_panic(pattern_id) {
+				// `match true { a < b { ... } }`
+				before := g.order_mark(true, state)
+				condition := g.known_condition(pattern, g.expression(pattern_id, mut state)!)
+				effects := g.effects_since(before, state)
+				if condition.typ != .boolean || effects.memory || effects.changed.len > 0 {
+					return g.failure(pattern, 'match pattern must be a literal of the subject type')
+				}
+				guard = g.path_or(guard, g.define('(= ${subject.term} ${condition.term})', .boolean).term)
+				continue
+			}
 			value := if pattern.kind == .enum_val {
 				g.enum_member(pattern, subject.enum_name)!
 			} else if pattern.kind == .selector && pattern.children_count == 1
@@ -133,7 +171,18 @@ fn (g &Generator) has_constant_patterns(id flat.NodeId) bool {
 	count := branch.value.int()
 	if count <= 0 || count > parts.len { return false }
 	return parts[..count].all(g.a.node(it).kind in [.enum_val, .int_literal, .string_literal,
-		.char_literal, .bool_literal])
+		.char_literal, .bool_literal] || g.is_constant_pattern(it))
+}
+
+// is_constant_pattern reports whether a pattern names a constant.
+fn (g &Generator) is_constant_pattern(id flat.NodeId) bool {
+	node := g.a.node(id)
+	if node.kind == .selector && node.children_count == 1
+		&& g.a.child_node(node, 0).kind == .ident && g.a.child_node(node, 0).value == 'C' {
+		return true
+	}
+	if node.kind != .ident || node.children_count != 0 { return false }
+	return node.value in g.module_constants[g.modules[g.node_source_file(node)]]
 }
 
 fn (g &Generator) match_literal(node &flat.Node, typ Scalar) !Value {
@@ -221,7 +270,8 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 	defer {
 		if arm.rebind_name != '' {
 			state.bindings[arm.rebind_name] = Binding{
-				value: arm.saved_value
+				value:  arm.saved_value
+				is_mut: arm.saved_mut
 			}
 		}
 	}
@@ -251,10 +301,9 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 // one type, V smart-casts `x` to that variant: a builtin scalar or string is a
 // fresh value of it, any other variant an unmodeled value of its type.
 fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Binding, wants_value bool, mut state State) !Value {
-	if binding.is_mut {
-		return g.failure(node, 'a match over a mutable unmodeled value is unsupported')
-	}
 	children := g.a.children_of(node)
+	// V only smart-casts a mutable variable below `match mut x`.
+	casts := name != '' && (!binding.is_mut || g.a.child_node(node, 0).is_mut)
 	selector := g.fresh_scalar('arm of ${g.source_text(node)}', .integer)
 	file, _ := g.node_source(node)
 	mut arms := []MatchArm{}
@@ -271,7 +320,7 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 			}
 			arms << MatchArm{
 				node:  children[i]
-				guard: guard
+				guard: 'true'
 				body:  parts
 			}
 			continue
@@ -286,7 +335,7 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 			body:  parts[count..]
 		}
 		// A `.member` of an unmodeled enum does not change the subject's type.
-		if count == 1 && g.a.node(parts[0]).kind != .enum_val {
+		if casts && count == 1 && g.a.node(parts[0]).kind != .enum_val {
 			// `break` or `continue` would carry the arm's binding out of the
 			// arm with the loop state.
 			if parts[count..].any(g.contains_jump(it)) {
@@ -312,6 +361,7 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 				rebind_name:  name
 				rebind_value: variant
 				saved_value:  binding.value
+				saved_mut:    binding.is_mut
 			}
 		}
 		arms << arm
@@ -340,6 +390,10 @@ fn (g &Generator) type_pattern_text(node &flat.Node) ?string {
 		if owner.kind == .ident && owner.children_count == 0 && owner.value_text() != '' {
 			return '${owner.value_text()}.${node.value_text()}'
 		}
+	}
+	if node.kind in [.array_init, .map_init] && node.children_count == 0 {
+		text := if node.typ_text() != '' { node.typ_text() } else { node.value_text() }
+		if text.starts_with('[]') || text.starts_with('map[') { return text }
 	}
 	return none
 }
@@ -388,4 +442,53 @@ fn (mut g Generator) string_match(node &flat.Node, subject Value, wants_value bo
 	}
 	if arms.len == 0 { return g.failure(node, 'match has no arms') }
 	return g.match_chain(node, arms, wants_value, mut state)
+}
+
+// compares_conditions reports whether a match is one over `true` with conditions as
+// its patterns, as `match true { a < b { ... } else { ... } }`.
+fn (g &Generator) compares_conditions(node &flat.Node) bool {
+	subject := g.a.child_node(node, 0)
+	if subject.kind != .bool_literal || subject.value != 'true' || g.in_contract { return false }
+	arms := g.a.children_of(node)[1..]
+	for index, id in arms {
+		branch := g.a.node(id)
+		if branch.kind != .match_branch || (branch.value == 'else') != (index == arms.len - 1) {
+			return false
+		}
+		if branch.value != 'else' && (branch.value != '1' || branch.children_count == 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// condition_match translates such a match like a chain of `if` and `else if`: V
+// evaluates a condition only when no earlier one holds.
+fn (mut g Generator) condition_match(node &flat.Node, index int, wants_value bool, mut state State) !Value {
+	id := g.a.child(node, index)
+	branch := g.a.node(id)
+	parts := g.a.children_of(branch)
+	if branch.value == 'else' {
+		return g.match_arm(MatchArm{ node: id, body: parts }, wants_value, mut state)
+	}
+	pattern := g.a.node(parts[0])
+	condition := g.known_condition(pattern, g.expression(parts[0], mut state)!)
+	if condition.typ != .boolean {
+		return g.failure(pattern, 'match pattern must be a literal of the subject type')
+	}
+	mut yes := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, condition.term)
+	}
+	mut no := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, negate(condition.term))
+	}
+	left := g.match_arm(MatchArm{ node: id, body: parts[1..] }, wants_value, mut yes)!
+	right := g.condition_match(node, index + 1, wants_value, mut no)!
+	if !wants_value {
+		g.merge_states(node, condition.term, yes, no, mut state)!
+		return Value{ typ: .void }
+	}
+	return g.join_branches(node, condition.term, left, right, yes, no, mut state)
 }

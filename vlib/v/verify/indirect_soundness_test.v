@@ -180,7 +180,7 @@ fn needs(x int) int
 fn skipped_needs(x int) int
 	requires x < 100
 {
-	for {}
+	outer: for { break outer }
 	return x
 }
 fn generic(h Holder[R]) int {

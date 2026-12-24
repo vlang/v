@@ -32,7 +32,7 @@ scalar arrays, numeric-length fixed arrays, strings; scalar locals,
 arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
 integer casts, if/else, scalar literal match, early returns, bounded literal and
 symbolic range loops, immutable array iteration, unlabelled break/continue in
-expanded loops, direct function-body defer, assertions, lengths and indexed reads.
+expanded loops, defer, function literals, assertions, lengths and indexed reads.
 Plain structs support integer and Boolean fields, named literals, copies,
 mutable field updates and immutable receiver methods. Local maps support int
 or literal string keys, scalar values, membership, reads and up to 64 writes
@@ -83,18 +83,21 @@ in ensures. Impossible requires clauses fail a separate satisfiability query;
 body and dependent proofs remain blocked when that query cannot succeed.
 
 Automatic checks cover integer overflow, zero divisors, lossy integer casts,
-shift counts, and element bounds. Intentional wrapping/truncation can fail
-this safety policy. Bounds proofs do not remove runtime checks in builds.
+shift counts, element bounds, and a missing return. Intentional
+wrapping/truncation can fail this safety policy. Bounds proofs do not remove
+runtime checks in builds.
 
 Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges and expanded loops share a
 64-step expansion budget; loops beyond it are checked for one arbitrary
-iteration, without a termination claim. General loop termination, labelled jumps, decreases
-clauses, old(), mutable receivers, shared mutable arrays,
-escaping pointers, shared channels, manual memory management, inferred generic
-calls, dynamic dispatch through interface parameters, other unsafe code and
-assembly, and other compile-time code remain unsupported.
+iteration, without a termination claim. So are loops over unmodeled arrays and
+maps, ranges of other integer types, for mut loops and endless loops. General
+loop termination, labelled jumps, decreases clauses, old(), mutable receivers,
+shared mutable arrays, escaping pointers, shared channels, manual memory
+management, inferred generic calls, dynamic dispatch through interface
+parameters, other unsafe code and assembly, and other compile-time code remain
+unsupported.
 Top-level conditional and duplicate declarations are skipped. Semantic compiler
 directives block proofs for the containing module.
 

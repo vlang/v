@@ -51,6 +51,34 @@ const test_batch_excluded_markers = ['os.executable(', 'os.args', 'arguments()',
 const test_batch_process_identifiers = ['before_each', 'after_each', 'exit', '_Exit', '_exit',
 	'quick_exit', 'setenv', 'unsetenv', 'putenv', 'clearenv', 'chdir', 'fchdir', '_chdir']
 
+// A `module main` test with this line shares a binary though some of the above suggest that it
+// should not: it puts the environment and the working folder back after each of its tests, it
+// reads `os.args` without expecting certain arguments, and names compiler flags like `-nocache`
+// only as data. It is for tests of a program that is slow to compile, such as those of `cmd/v`.
+const test_batch_allowed_line = '// vtest batch: allowed'
+// What still keeps such a file out: a program that ends itself or starts itself again, and
+// hooks around every test, would affect the other files of the batch.
+const test_batch_allowed_excluded_markers = ['os.executable(', 'g_main_argv', '$if threads',
+	'$if !threads']
+const test_batch_allowed_excluded_identifiers = ['before_each', 'after_each', 'exit', '_Exit',
+	'_exit', 'quick_exit']
+
+// test_file_allows_batch reports whether `source` has the line `// vtest batch: allowed`.
+fn test_file_allows_batch(source string) bool {
+	return source.contains(test_batch_allowed_line)
+		&& source.split_into_lines().any(it.trim_space_right() == test_batch_allowed_line)
+}
+
+// test_file_import_group returns the group of large modules whose tests are batched with each
+// other (see vtest.test_import_group). A `module main` test that allows batching has none: the
+// other sources of its directory, and not its own imports, decide how large its program is.
+pub fn test_file_import_group(source string, module_name string) string {
+	if module_name == 'main' && test_file_allows_batch(source) {
+		return ''
+	}
+	return vtest.test_import_group(source)
+}
+
 // A test file that uses one of these starts other programs, mostly the compiler, and runs
 // far longer than it takes to compile: seconds, where most tests take milliseconds.
 const test_unit_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
@@ -473,7 +501,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	// Programs that a test writes out or compiles are string literals: what they
 	// declare or call is not part of the test binary.
 	original := input.sources[file] or { os.read_file(real_file) or { return none } }
-	if test_uses_own_module_cache(real_file, TestDetails{
+	allowed := test_file_allows_batch(original)
+	if !allowed && test_uses_own_module_cache(real_file, TestDetails{
 		own_cache: test_chooses_own_cache(original)
 	}) {
 		return none
@@ -490,8 +519,18 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	// The code alone: a word in a comment neither runs nor declares anything.
 	code := test_text(source)
 	// Process state can leak even when a test saves some of it and defers cleanup.
-	if test_batch_process_identifiers.any(source_mentions_word(code, it))
-		|| test_batch_excluded_markers.any(source_contains_marker(code, it))
+	process_identifiers := if allowed {
+		test_batch_allowed_excluded_identifiers
+	} else {
+		test_batch_process_identifiers
+	}
+	excluded_markers := if allowed {
+		test_batch_allowed_excluded_markers
+	} else {
+		test_batch_excluded_markers
+	}
+	if process_identifiers.any(source_mentions_word(code, it))
+		|| excluded_markers.any(source_contains_marker(code, it))
 		|| source_contains_marker(source, test_batch_directive_marker)
 		|| (code.contains_u8(`#`) && test_batch_native_directives.any(code.contains(it)))
 		|| (code.contains_u8(`@`) && test_batch_native_attributes.any(code.contains(it))) {
@@ -514,12 +553,14 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	if !module_test {
 		// A test that says `module main` is compiled with the other `main` sources of
 		// its directory, one without a module clause is not; their batches differ.
+		group := if source.contains('import ') {
+			test_file_import_group(source, module_name)
+		} else {
+			''
+		}
 		module_name = if module_name == 'main' { 'main with its directory' } else { 'main' }
-		if source.contains('import ') {
-			group := vtest.test_import_group(source)
-			if group != '' {
-				module_name += '\nimports of the ${group}'
-			}
+		if group != '' {
+			module_name += '\nimports of the ${group}'
 		}
 	}
 	names := test_file_top_level_names(lines)
@@ -527,7 +568,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	// A type named with one capital letter is spelled like a generic parameter of
 	// another file (`struct T` and `fn f[T]()`), which then names the type.
 	words << names.filter(it.len == 1 && it[0].is_capital())
-	long := if test_unit_program_markers.any(source.contains(it)) {
+	// A file that allows batching is slow to compile, not to run.
+	long := if !allowed && test_unit_program_markers.any(source.contains(it)) {
 		test_count := source.count('fn test_')
 		test_count >= test_batch_long_tests || test_file_builds_compiler(original, source)
 			|| test_file_exercises_compiler_cache(original, test_count)
@@ -703,6 +745,9 @@ fn (ts &TestSession) test_batch_directives_allow(source string) bool {
 		// `// vtest ownership` only decides whether the file runs at all, like `build:`.
 		if line.starts_with('// vtest vflags:') || line == '// vtest ownership'
 			|| line.starts_with('// vtest ownership ') || line.starts_with('// vtest ownership\t') {
+			continue
+		}
+		if line.trim_space_right() == test_batch_allowed_line {
 			continue
 		}
 		// A `retry:` file batches only with other such files (test_file_retries), which
