@@ -6384,13 +6384,19 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 		for i in 0 .. node.children_count {
 			elem_id := tc.a.child(node, i)
 			elem := tc.a.node(tc.ownership_unwrap_expr(elem_id))
-			// A named element is moved into the literal, or cloned by it when its
+			// A local or a parameter is moved into the literal, or cloned by it when its
 			// owner keeps it (see ownership_consume_array_literal_element), so the
-			// literal owns its copy alone.
-			if elem.kind == .ident && elem.value.len > 0 {
+			// literal owns its copy alone. A global is stored without a clone, and a
+			// resource that has no clone of its own is shared by `[r, r]`.
+			if elem.kind == .ident && elem.value.len > 0
+				&& !tc.ownership_prescan_reads_global(tc.ownership_unwrap_expr(elem_id), elem.value) {
 				elem_type := local_types[elem.value] or { tc.resolve_type(elem_id) }
 				if elem_type !is Unknown && tc.ownership_type_requires_destruction(elem_type) {
-					continue
+					mut seen := map[u64]bool{}
+					if tc.ownership_default_clone_missing_method_inner(elem_type, true, mut seen) == none {
+						continue
+					}
+					return false
 				}
 			}
 			if !tc.ownership_prescan_fresh_array_element(elem_id, local_types) {
@@ -6486,6 +6492,49 @@ fn (tc &TypeChecker) ownership_prescan_block_leaves(id flat.NodeId) bool {
 		last = tc.a.child_node(last, 0)
 	}
 	return last.kind in [.continue_stmt, .break_stmt, .return_stmt]
+}
+
+// ownership_prescan_reads_global reports whether the identifier `id` with the name `name`
+// reads a global. The scopes do not exist yet during the prescan, so a local, a parameter
+// or a loop value that shadows the global is looked up in the blocks around `id`.
+fn (tc &TypeChecker) ownership_prescan_reads_global(id flat.NodeId, name string) bool {
+	if name !in tc.global_names {
+		return false
+	}
+	mut current := id
+	for {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) || parent_id == current {
+			return true
+		}
+		parent := tc.a.node(parent_id)
+		for i in 0 .. parent.children_count {
+			child_id := tc.a.child(parent, i)
+			if child_id == current {
+				break
+			}
+			if !tc.valid_node_id(child_id) {
+				continue
+			}
+			child := tc.a.node(child_id)
+			if child.value == name && (child.kind == .param
+				|| (child.kind == .ident && parent.kind == .for_in_stmt && i < 2)) {
+				return false
+			}
+			if child.kind == .decl_assign {
+				for lhs_id in tc.multi_assign_lhs_ids(*child) {
+					if tc.ownership_expr_names_local(lhs_id, name) {
+						return false
+					}
+				}
+			}
+		}
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
+			return true
+		}
+		current = parent_id
+	}
+	return true
 }
 
 // ownership_prescan_is_projection reports a field or an array element of a named value, such
