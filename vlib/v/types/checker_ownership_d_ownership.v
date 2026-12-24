@@ -6342,6 +6342,17 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 	if node.kind == .string_interp {
 		return tc.ownership_string_interp_allocates(tc.ownership_unwrap_expr(id))
 	}
+	if node.kind == .index && node.children_count > 0 && node.value == 'range' {
+		// `s[a..b]` of a string is a new string (`string.substr`). A slice of an array
+		// shares the storage of the array.
+		source := tc.a.child(node, 0)
+		source_type := local_types[tc.ownership_expr_ident_name(source)] or {
+			tc.ownership_prescan_field_chain_type(tc.ownership_unwrap_expr(source), local_types) or {
+				tc.resolve_type(source)
+			}
+		}
+		return unalias_type(source_type) is String
+	}
 	if node.kind == .assoc && node.children_count > 0 {
 		// `T{...base, f: v}` copies a field or an element of another value with its
 		// own fields cloned, because the owner of the base still frees it. The
