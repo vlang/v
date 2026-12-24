@@ -126,6 +126,11 @@ fn get_max_compilation_retries() int {
 	return os.getenv_opt('VTEST_MAX_COMPILATION_RETRIES') or { '3' }.int()
 }
 
+// draw_test_seed returns the random seed of a session that asked for one.
+fn draw_test_seed() u64 {
+	return rand.u64()
+}
+
 fn automatic_test_jobs(cpu_jobs int, total_memory u64, configured_jobs int) int {
 	if configured_jobs > 0 {
 		return configured_jobs
@@ -470,6 +475,7 @@ pub mut:
 
 	timeout_s      int = default_test_timeout_s // wall limit of one test run; 0 means no limit
 	retry_timeouts bool // retry a test that timed out, as for any other failure
+	seed           u64  // VTEST_SEED of the session; 0 when no seed was requested
 
 	build_environment build_constraint.Environment // see the documentation in v.build_constraint
 	custom_defines    []string                     // for adding custom defines, known only to the individual runners
@@ -591,10 +597,15 @@ mut:
 }
 
 fn (mut ts TestSession) append_message(kind MessageKind, msg string, mtc MessageThreadContext) {
+	mut message := msg
+	if kind == .fail && ts.seed != 0 {
+		// Every failure can be repeated with the seed that produced it.
+		message += '\n' + test_seed_message(ts.seed)
+	}
 	ts.nmessages <- LogMessage{
 		file:    mtc.file
 		flow_id: mtc.flow_id
-		message: msg
+		message: message
 		kind:    kind
 		when:    time.now()
 	}
@@ -858,6 +869,14 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 	ts.parent_vtmp_dir = parent_vtmp_dir
 	ts.timeout_s = get_test_timeout_s()
 	ts.retry_timeouts = os.getenv(retry_timeout_env) == '1'
+	ts.setup_test_seed(cmdline.option(os.args, '-seed', ''), os.getenv(test_seed_env),
+		draw_test_seed) or {
+		eprintln('v test: ${err}')
+		exit(2)
+	}
+	if ts.seed != 0 && ts.show_stats {
+		eprintln(test_seed_message(ts.seed))
+	}
 	if keep_session {
 		ts.rm_binaries = false
 		println('> vtmp_dir: ${new_vtmp_dir}')

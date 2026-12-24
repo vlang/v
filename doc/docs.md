@@ -7793,6 +7793,8 @@ fn test_subtest() {
 }
 ```
 
+For fuzz harnesses, seeded randomized tests and property patterns, see [fuzzing.md](fuzzing.md).
+
 ### Test coverage
 
 The C backend can record line and function coverage for a test run:
