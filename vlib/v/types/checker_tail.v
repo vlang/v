@@ -13992,6 +13992,13 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
 		}
 		else {}
 	}
+	// A call can return a function value (optionally unwrapped with `!` or `?`).
+	// Its FnType retains the `mut` parameter marker even when the callee node
+	// is not a plain identifier or selector.
+	typ := tc.cached_expr_type(callee_id) or { tc.resolve_type(callee_id) }
+	if fn_type := fn_type_from_type(typ) {
+		return fn_param_is_mut(fn_type, param_idx)
+	}
 	return false
 }
 
