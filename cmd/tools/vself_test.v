@@ -33,6 +33,9 @@ fn assert_vself_preserves_full_cli(output string) {
 fn assert_vself_preserves_prod_options(output string) {
 	assert output.contains('-no-memory-limit'), output
 	assert output.contains('-prealloc'), output
+	// The production LTO is a driver default; vself asks for it explicitly so
+	// a future default change cannot silently slow the compiler down.
+	assert output.contains('-cflags -flto'), output
 	assert_vself_preserves_full_cli(output)
 }
 
