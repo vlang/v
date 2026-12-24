@@ -2,6 +2,16 @@ module verify
 
 import v.flat
 
+// contains_defer finds a `defer`, also in a nested block, that can run after a
+// `return` read its value.
+fn (g &Generator) contains_defer(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .defer_stmt { return true }
+	if node.kind in [.fn_literal, .lambda_expr] { return false }
+	return g.a.children_of(node).any(g.contains_defer(it))
+}
+
 struct DeferredBlock {
 	body  flat.NodeId
 	names []string
@@ -80,11 +90,28 @@ fn (mut g Generator) defer_body(body flat.NodeId, mut state State) ! {
 }
 
 fn (mut g Generator) run_defers(state State) !State {
+	return g.run_defers_from(0, state)
+}
+
+// nested_defer registers a `defer` of a nested block, whose statements after it are
+// `rest`. A jump out of the block would run it too.
+fn (mut g Generator) nested_defer(node &flat.Node, rest []flat.NodeId, mut state State) ! {
+	if g.in_induction || g.in_contract || g.in_value_branch || g.in_defer || g.inline_exit.active {
+		return g.failure(node, 'unsupported defer block in this context')
+	}
+	if rest.any(g.contains_jump(it)) {
+		return g.failure(node, 'break or continue after a defer block is unsupported')
+	}
+	g.register_defer(node, mut state)!
+}
+
+// run_defers_from runs the registered defers from the last one down to `first`.
+fn (mut g Generator) run_defers_from(first int, state State) !State {
 	mut after := State{
 		bindings: state.bindings.clone()
 		path:     state.path
 	}
-	for i := g.deferred.len - 1; i >= 0; i-- {
+	for i := g.deferred.len - 1; i >= first; i-- {
 		block := g.deferred[i]
 		// Later declarations and return-site branch locals are not visible
 		// in the lexical scope of an earlier defer.

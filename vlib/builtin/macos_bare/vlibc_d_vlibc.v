@@ -969,7 +969,7 @@ $if !i386 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov eax, old
 				lock cmpxchg [ptr], new
@@ -1000,7 +1000,7 @@ $if !i386 {
 				  memory
 			}
 			value = u32(loaded_word)
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov value, [ptr]
 				; =r (value)
@@ -1023,7 +1023,7 @@ $if !i386 {
 				; x4
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov [ptr], val
 				; ; r (ptr)
@@ -1047,7 +1047,7 @@ $if !i386 {
 				  x5
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			one := u32(1)
 			asm volatile amd64 {
 				lock add [ptr], one

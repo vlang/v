@@ -624,6 +624,103 @@ fn test_shared_route_metadata_keeps_arguments_hosts_and_middleware() {
 	assert health.words == ['health']
 }
 
+struct ImplicitCtxApp {}
+
+@['/implicit/:user/post/:id']
+fn (app &ImplicitCtxApp) implicit_two(user string, id int) Result {
+	return ctx.text('${user}|${id}')
+}
+
+@['/explicit/:user/post/:id']
+fn (app &ImplicitCtxApp) explicit_two(mut ctx Context, user string, id int) Result {
+	return ctx.text('${user}|${id}')
+}
+
+@['/implicit/:id']
+fn (app &ImplicitCtxApp) implicit_one(id int) Result {
+	return ctx.text('id ${id}')
+}
+
+@['/wide/:id']
+fn (app &ImplicitCtxApp) implicit_wide(id u32) Result {
+	return ctx.text('wide ${id}')
+}
+
+@['/form'; post]
+fn (app &ImplicitCtxApp) implicit_form(name string, admin bool) Result {
+	return ctx.text('${name}|${admin}')
+}
+
+@['/none']
+fn (app &ImplicitCtxApp) implicit_none() Result {
+	return ctx.text('none')
+}
+
+fn test_route_parameters_of_handlers_with_an_implicit_context() {
+	app := &ImplicitCtxApp{}
+	routes := generate_routes[ImplicitCtxApp, Context](app)!
+	expected_names := {
+		'implicit_two':  ['user', 'id']
+		'explicit_two':  ['user', 'id']
+		'implicit_one':  ['id']
+		'implicit_wide': ['id']
+		'implicit_form': ['name', 'admin']
+		'implicit_none': []string{}
+	}
+	expected_kinds := {
+		'implicit_two':  [ParamKind.string_, .integer]
+		'explicit_two':  [ParamKind.string_, .integer]
+		'implicit_one':  [ParamKind.integer]
+		'implicit_wide': [ParamKind.other]
+		'implicit_form': [ParamKind.string_, .boolean]
+		'implicit_none': []ParamKind{}
+	}
+	assert routes.len == expected_names.len
+	for name, names in expected_names {
+		route := routes[name] or { panic('missing route ${name}') }
+		assert route.parameter_names == names, name
+		assert route.parameter_kinds == expected_kinds[name], name
+	}
+
+	args := {
+		'implicit_two':  ['bob', '7']
+		'explicit_two':  ['bob', '7']
+		'implicit_one':  ['7']
+		'implicit_wide': ['8']
+		'implicit_form': ['bob', 'true']
+		'implicit_none': []string{}
+	}
+	bodies := {
+		'implicit_two':  'bob|7'
+		'explicit_two':  'bob|7'
+		'implicit_one':  'id 7'
+		'implicit_wide': 'wide 8'
+		'implicit_form': 'bob|true'
+		'implicit_none': 'none'
+	}
+	for name, body in bodies {
+		mut ctx := Context{}
+		route := routes[name] or { panic('missing route ${name}') }
+		route.handler(voidptr(app), voidptr(&ctx), args[name])
+		assert ctx.res.body == body, name
+	}
+
+	for info in route_info[ImplicitCtxApp, Context](app)! {
+		match info.name {
+			'implicit_two', 'explicit_two' {
+				assert info.parameter_types == ['string', 'integer'], info.name
+			}
+			'implicit_one' {
+				assert info.parameter_types == ['integer']
+			}
+			'implicit_form' {
+				assert info.parameter_types == ['string', 'boolean']
+			}
+			else {}
+		}
+	}
+}
+
 fn test_controller_metadata_flag_preserves_dispatch_and_middleware() {
 	mut app := MetadataApp{}
 	app.route_use('/items/:id',

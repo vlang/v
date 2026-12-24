@@ -326,3 +326,79 @@ fn test_blank_in_for_c_init_stmt() {
 	}
 	assert true
 }
+
+struct BlankDeclLog {
+mut:
+	calls []int
+}
+
+fn (mut l BlankDeclLog) call(n int) int {
+	l.calls << n
+	return n
+}
+
+fn (mut l BlankDeclLog) text(n int) string {
+	l.calls << n
+	return 'text ${n}'
+}
+
+fn (mut l BlankDeclLog) fixed(n int) [2]int {
+	l.calls << n
+	return [n, n]!
+}
+
+fn (mut l BlankDeclLog) option(n int) ?int {
+	l.calls << n
+	return none
+}
+
+fn (mut l BlankDeclLog) generic[T](n int, value T) T {
+	l.calls << n
+	return value
+}
+
+fn test_multi_decl_evaluates_blank_values_in_order() {
+	mut l := BlankDeclLog{}
+	a, _ := l.call(1), l.call(2)
+	_, b := l.text(3), l.text(4)
+	c, _, d := l.call(5), l.fixed(6), l.call(7)
+	_, _ := l.call(8), l.text(9)
+	assert a == 1
+	assert b == 'text 4'
+	assert c == 5
+	assert d == 7
+	assert l.calls == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+}
+
+fn test_multi_decl_evaluates_blank_expressions() {
+	mut l := BlankDeclLog{}
+	a, _ := l.call(1), l.option(2) or { l.call(3) }
+	b, _ := l.call(4), if a == 1 { l.call(5) } else { l.call(-1) }
+	c, _ := l.call(6), l.generic(7, 'x')
+	d, _ := l.call(8), l.call(b + 5) == 9 && l.call(10) == 10
+	for i, _ := 0, l.call(11); i < 2; i++ {
+		l.call(12)
+	}
+	assert [a, b, c, d] == [1, 4, 6, 8]
+	assert l.calls == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 12]
+}
+
+fn test_blank_fixed_array_literals() {
+	mut l := BlankDeclLog{}
+	_ = [l.call(1), 0]!
+	a, _ := l.call(2), [l.call(3), 0]!
+	b, _ := l.call(4), [[l.call(5), 0]!]!
+	c, _ := l.call(6), ([l.call(7)]!)
+	d, _ := l.call(8), [2]int{}
+	assert [a, b, c, d] == [2, 4, 6, 8]
+	assert l.calls == [1, 2, 3, 4, 5, 6, 7, 8]
+}
+
+fn test_multi_assign_evaluates_blank_values_in_order() {
+	mut l := BlankDeclLog{}
+	mut a := 0
+	a, _ = l.call(1), l.call(2)
+	_, a = l.call(3), l.call(4)
+	assert a == 4
+	assert l.calls == [1, 2, 3, 4]
+}

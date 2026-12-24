@@ -35,7 +35,11 @@ jobs:
           cd '你好 my $path, @с интервали'
           ls -la
           make
-          V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh
+          ./v self
+          # A small program checks the paths of production builds. Building all of V with -prod
+          # took 4 to 6 minutes, more than the unoptimized compiler loses in the steps below.
+          ./v -prod -o hello_prod examples/hello_world.v
+          ./hello_prod
       - name: v doctor
         run: |
           # shellcheck disable=SC2016
@@ -70,7 +74,11 @@ jobs:
           cd '你好 my $path, @с интервали'
           ls -la
           make
-          V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh
+          ./v self
+          # A small program checks the paths of production builds. Building all of V with -prod
+          # took 4 to 6 minutes, more than the unoptimized compiler loses in the steps below.
+          ./v -prod -o hello_prod examples/hello_world.v
+          ./hello_prod
           ## prebuild cmd/tools/builders/js_builder, to minimise the
           ## chances of a sporadic "Killed" when running the tests later
           ./v -b js run examples/hello_world.v
@@ -116,7 +124,13 @@ jobs:
           dir
           .\makev.bat -tcc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\v.exe -prod -cc gcc self
+          .\v.exe -cc gcc self
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A small program checks the paths of production builds. Building all of V with -prod
+          # took 10 minutes, more than the unoptimized compiler loses in the steps below.
+          .\v.exe -prod -cc gcc -o hello_prod.exe examples\hello_world.v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\hello_prod.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: v doctor
         run: |

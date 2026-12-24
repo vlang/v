@@ -81,44 +81,39 @@ fn generate_routes[A, X](app &A) !map[string]Route {
 	mut routes := map[string]Route{}
 	$for method in A.methods {
 		$if method.return_type is Result || method.return_type is !Result {
+			// The kinds ride alongside the names by index. The request context is
+			// passed separately by the dispatcher. It is the only pointer parameter,
+			// and it is reflected only when the handler declares it: a handler that
+			// relies on the implicit `ctx` starts with its first route parameter.
 			mut parameter_names := []string{}
-			$if method.args.len > 1 {
-				for param in method.args[1..] {
-					parameter_names << param.name
-				}
-			}
-			// The kinds ride alongside the names by index. A nested `$for` over a
-			// sliced `method.args` unrolls to nothing, so this walks the full
-			// `method.params` instead and drops index 0, the request context,
-			// which the dispatcher passes separately.
 			mut parameter_kinds := []ParamKind{}
 			$for param in method.params {
-				$if param.typ is string {
-					parameter_kinds << .string_
-				} $else $if param.typ is int {
-					parameter_kinds << .integer
-				} $else $if param.typ is bool {
-					parameter_kinds << .boolean
-				} $else {
-					parameter_kinds << .other
+				$if param.typ !is $pointer {
+					parameter_names << param.name
+					$if param.typ is string {
+						parameter_kinds << .string_
+					} $else $if param.typ is int {
+						parameter_kinds << .integer
+					} $else $if param.typ is bool {
+						parameter_kinds << .boolean
+					} $else {
+						parameter_kinds << .other
+					}
 				}
-			}
-			if parameter_kinds.len > 0 {
-				parameter_kinds = parameter_kinds[1..]
 			}
 			handler := fn [method] [A, X](app_ptr voidptr, context_ptr voidptr, args []string) {
 				// Dispatch passes the same A and X used to generate this route table.
 				mut app := unsafe { &A(app_ptr) }
 				mut user_context := unsafe { &X(context_ptr) }
 				$if method.return_type is Result {
-					$if method.args.len > 1 {
+					$if method.args.len > 1 || (method.args.len == 1 && method.args[0].typ !is $pointer) {
 						app.$method(mut user_context, ...args)
 					} $else {
 						app.$method(mut user_context)
 					}
 				} $else $if method.return_type is !Result {
 					// A returned error becomes a JSON envelope through error_with.
-					$if method.args.len > 1 {
+					$if method.args.len > 1 || (method.args.len == 1 && method.args[0].typ !is $pointer) {
 						app.$method(mut user_context, ...args) or {
 							user_context.error_with(err)
 						}

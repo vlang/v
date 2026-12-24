@@ -45,6 +45,7 @@ fn (mut g Generator) collect_enum(node &flat.Node, name string) {
 			value + 1
 		}
 	}
+	if is_flag { g.flag_enums[name] = true }
 	g.enums[name] = EnumInfo{
 		base:    base
 		members: members
@@ -91,20 +92,66 @@ fn (g &Generator) enum_member(node &flat.Node, enum_name string) !Value {
 fn (g &Generator) qualified_enum_member(node &flat.Node, state State) ?Value {
 	if node.children_count != 1 { return none }
 	owner := g.a.child_node(node, 0)
-	if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
+	mut name := owner.value
+	if owner.kind == .selector && owner.children_count == 1 {
+		// `http.Status.ok`
+		root := g.a.child_node(owner, 0)
+		file, _ := g.node_source(owner)
+		if root.kind != .ident || root.children_count != 0 || root.value in state.bindings
+			|| root.value !in g.file_imports[file] {
+			return none
+		}
+		name = '${root.value}.${owner.value}'
+	} else if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
 		return none
 	}
-	key := g.enum_key(owner, owner.value)
+	mut key := g.enum_key(owner, name)
+	if key == '' {
+		// `type Method = http.Method` names the members of `http.Method` too.
+		if target, decl := g.alias_resolution(owner, name) {
+			key = g.enum_key(g.a.node(decl), target)
+		}
+	}
 	if key == '' {
 		// `Family.ip` with `ip = C.AF_INET`: a constant that only C knows.
-		computed := g.type_key_at(owner, owner.value)
-		if !g.computed_enums[computed] || g.in_contract || g.constant_stack.len > 0 { return none }
+		computed := g.type_key_at(owner, name)
+		if g.in_contract || g.constant_stack.len > 0 { return none }
+		// `AttributeKind.plain` of `builtin`, whose types are not loaded.
+		if !g.computed_enums[computed] && !g.is_unloaded_type(name, computed) { return none }
 		return Value{
 			typ:       .opaque
 			type_name: computed
 		}
 	}
 	return g.enum_member(node, key) or { return none }
+}
+
+// is_unloaded_type reports whether a capitalized name is declared by no loaded file.
+fn (g &Generator) is_unloaded_type(name string, key string) bool {
+	return name != '' && name[0].is_capital() && name.len > 1 && !name.contains('.')
+		&& key != unresolved_type && key !in g.struct_nodes && key !in g.alias_nodes
+		&& key !in g.interfaces && key !in g.union_nodes && key !in g.enums
+		&& name !in g.current_generics
+}
+
+// flag_enum_zero translates `Color.zero()`, which every flag enum has.
+fn (g &Generator) flag_enum_zero(node &flat.Node, state State) ?Value {
+	callee := g.a.node(g.callee_id(node))
+	if callee.kind != .selector || callee.value != 'zero' || callee.children_count != 1
+		|| node.children_count != 1 || g.in_contract {
+		return none
+	}
+	owner := g.a.child_node(callee, 0)
+	if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
+		return none
+	}
+	key := g.enum_key(owner, owner.value)
+	if key == '' || !g.flag_enums[key] { return none }
+	return Value{
+		term:      '(_ bv0 ${g.width(g.enums[key].base)})'
+		typ:       g.enums[key].base
+		enum_name: key
+	}
 }
 
 // expecting_enum evaluates an expression where `.member` names a member of

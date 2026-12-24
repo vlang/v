@@ -4,9 +4,9 @@ import json2 as json
 import io
 import net.http
 import os
-import rand
 import sync
 import time
+import uuid
 
 const default_server_name = 'v.mcp.server'
 const default_server_version = 'dev'
@@ -1989,7 +1989,7 @@ fn (s &Server) unsupported_version_error(requested string) ResponseError {
 // stream, and `release_scope` drops it before the request completes.
 fn (mut s Server) create_ephemeral_session(meta StatelessMeta, transport SessionTransport) Session {
 	mut session := Session{
-		id:                  'stateless-${rand.uuid_v7()}'
+		id:                  'stateless-${uuid.new_v7()}'
 		transport:           transport
 		protocol_version:    meta.protocol_version
 		client_info:         normalize_client_info(decode_client_info(meta.client_info))
@@ -3324,14 +3324,21 @@ fn (mut s Server) ensure_session(session_id string, transport SessionTransport) 
 
 fn (mut s Server) create_http_session() Session {
 	for {
-		session_id := rand.uuid_v7()
-		if !s.session_exists(session_id) {
-			session := Session{
-				id:               session_id
-				transport:        .http
-				protocol_version: s.protocol_version
+		session := Session{
+			id:               uuid.new_v7().str()
+			transport:        .http
+			protocol_version: s.protocol_version
+		}
+		mut stored := false
+		lock s.state {
+			// The existence check and the insert share one lock section, so two
+			// concurrent requests can never receive the same session id.
+			if session.id !in s.state.sessions {
+				s.state.sessions[session.id] = session
+				stored = true
 			}
-			s.store_session(session)
+		}
+		if stored {
 			return session
 		}
 	}

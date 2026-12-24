@@ -2497,7 +2497,7 @@ fn compile_cached_c_source_object(obj_path string, source_file string, source_la
 		stats.temporary_objects << msvc_obj
 		return msvc_obj
 	}
-	if !v_native_compiler_cacheable_in_root(compiler, stats.vroot)
+	if !v_native_object_compiler_cacheable_in_root(compiler, stats.vroot)
 		|| !v_native_compiler_args_cacheable(compiler, args) {
 		trace_c_object_cache('bypass', os.base(obj_path), 'the C compiler command is outside the native cache contract', 0)
 		return compile_build_local_c_object(obj_path, source_file, compiler, args, uncached_dir, mut stats)
@@ -4806,14 +4806,10 @@ fn v_parallel_c_declaration_header(prefix string, vroot string) (string, string)
 		}
 		if !in_native_directives { continue }
 		if argument := v_include_directive_argument(line) {
-			// These compiler-owned interfaces have no mutable static storage.
-			// Their contracts are explicit; their bodies are never inspected here.
-			guard := '"' + c_include_path(os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h')) + '"'
-			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
-			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
-			normalized := argument.replace('\\', '/')
-			if reason.len == 0 && !argument.starts_with('<') && normalized != guard
-				&& normalized != poll_interface {
+			// V never opens a header to look for state, so only system headers and the
+			// headers of the explicit stateless contract can be repeated in every unit.
+			if reason.len == 0 && !argument.starts_with('<')
+				&& !v_parallel_c_stateless_include(argument, vroot) {
 				reason = 'native include ${argument} may contain shared state'
 			}
 		}
@@ -15424,7 +15420,19 @@ pub fn run(args []string) {
 				'openbsd' { 'openbsd_bare' }
 				'netbsd' { 'netbsd_bare' }
 				'dragonfly' { 'dragonfly_bare' }
-				'macos', 'darwin' { 'macos_bare' }
+				'macos', 'darwin' {
+					// Portable output keeps the bodies of macos_bare's `$if amd64`
+					// files, whose startup, abort trap and signal entry have no
+					// arm64 version. Native arm64 builds drop them and keep libSystem.
+					if prefs.output_cross_c && prefs.backend == 'c' && prefs.target.arch == 'arm64'
+						&& 'freestanding' in prefs.user_defines
+						&& 'v_bare_libc' !in prefs.user_defines {
+						eprintln('v: portable C output (`-cross`, `-os cross`) does not support -freestanding for a macos arm64 target')
+						eprintln('(its standalone runtime is amd64-only; build without `-cross` to keep libSystem on arm64, or pass `-arch amd64`)')
+						exit(1)
+					}
+					'macos_bare'
+				}
 				'android', 'termux' { 'linux_bare' }
 				'solaris' { 'solaris_bare' }
 				'vinix' { 'linux_bare' }
@@ -16746,8 +16754,8 @@ pub fn run(args []string) {
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
 		// Freestanding startup and exported libc functions execute the full runtime
 		// even when main only prints a literal. Keep their generated helpers.
-		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64']
-			&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
+		if trivial_literal_output && target.os == 'linux' && target.arch in ['amd64', 'arm64',
+			'x86'] && 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
 			freestanding_literal_output = true
 			trivial_literal_output = false
 		}

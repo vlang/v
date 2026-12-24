@@ -116,3 +116,30 @@ fn test_arm64_chain_into_a_phi_keeps_every_incoming_value() {
 	assert trues == values.len
 	assert ops.len == 2 * (values.len + 1)
 }
+
+fn test_arm64_membership_mask_respects_word_boundaries() {
+	for values in [[i64(0), 7, 13, 63], [i64(-1), 7, 13, 63], [i64(0), 7, 13, 64]] {
+		mut m, head, arms, default := chain_of(values)
+		for i in 1 .. values.len {
+			last := m.blocks[m.funcs[0].blocks[i]].instrs.last()
+			br := m.instrs[m.values[last].index]
+			m.rewrite_instruction(last, .br, [br.operands[0], ssa.ValueID(arms[0]), br.operands[2]])
+		}
+		build_cfg(mut m)
+		rebuild_use_lists(mut m)
+		balance_equality_chains(mut m)
+		remove_unreachable_blocks(mut m)
+		build_cfg(mut m)
+		root := m.blocks[head].succs[0]
+		first := m.instrs[m.values[m.blocks[root].instrs[0]].index]
+		if values[0] < 0 || values.last() >= 64 {
+			assert first.op == .lt
+			continue
+		}
+		assert first.op == .lshr
+		assert m.values[first.operands[0]].name == '9223372036854784129'
+		assert first.operands[1] == m.funcs[0].params[0]
+		assert m.blocks[arms[0]].preds == [root]
+		assert m.blocks[default].preds == [root]
+	}
+}

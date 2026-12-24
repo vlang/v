@@ -6096,6 +6096,9 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.owned_interp_part_temps.clear()
 	g.local_fn_value_c_name_by_owner.clear()
 	g.defers.clear()
+	g.defer_err_owners.clear()
+	g.renamed_err_by_owner.clear()
+	g.or_err_owners.clear()
 	g.scope_defer_starts.clear()
 	g.push_scope()
 	g.fn_defers.clear()
@@ -6169,6 +6172,12 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	}
 	g.insert_cur_implicit_veb_ctx_param(node)
 	g.prepare_function_defers(prelude_scan.defer_ids)
+	if 'err' in g.defer_capture_types {
+		mut visible_err := flat.empty_node
+		for i in 0 .. node.children_count {
+			visible_err = g.collect_fn_defer_err_decls(g.a.child(&node, i), visible_err)
+		}
+	}
 	is_entry_main := is_main_fn_in_main_module(module_name, node.value) && g.test_files.len == 0
 		&& !g.suppress_main
 	generated_fn_name := g.fn_c_name_in_module(module_name, node.value)
@@ -6225,6 +6234,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 		g.write(g.fn_decl_noreturn_prefix(node_id))
 		naked_prefix := g.fn_decl_naked_prefix(node_id)
 		is_naked_fn = naked_prefix.len > 0
+		g.cur_fn_is_naked = is_naked_fn
 		g.write(naked_prefix)
 		g.write(g.fn_decl_c_attribute(node_id))
 		g.write(g.fn_return_type_name(ret_type))
@@ -6305,6 +6315,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 			g.gen_node(id)
 		}
 	}
+	g.cur_fn_is_naked = false
 	g.gen_all_defers()
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
@@ -6793,6 +6804,9 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	g.fn_defer_counts = map[int]string{}
 	g.defer_capture_names = []string{}
 	g.defer_capture_types = map[string]types.Type{}
+	g.defer_err_owners.clear()
+	g.renamed_err_by_owner.clear()
+	g.or_err_owners.clear()
 	g.set_cur_fn_ret(cgen_void_type)
 	old_param_names := g.cur_param_names
 	old_param_type_values := g.cur_param_type_values
@@ -6815,6 +6829,12 @@ fn (mut g FlatGen) gen_top_level_main(stmts []TopLevelStmt) {
 	g.cur_explicit_mut_pointer_params = map[string]bool{}
 	g.cur_mut_param_owners = map[string]types.ScopeBindingOwner{}
 	g.prepare_function_defers(prelude_scan.defer_ids)
+	if 'err' in g.defer_capture_types {
+		mut visible_err := flat.empty_node
+		for stmt in stmts {
+			visible_err = g.collect_fn_defer_err_decls(stmt.id, visible_err)
+		}
+	}
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
 	fn_start_pos := g.sb.len
@@ -7471,6 +7491,7 @@ fn (mut g FlatGen) collect_function_defer_ids_from(id flat.NodeId, mut ids []fla
 
 // prepare_function_defers supports prepare function defers handling for FlatGen.
 fn (mut g FlatGen) prepare_function_defers(fn_defer_ids []flat.NodeId) {
+	g.fn_defer_err_decls.clear()
 	for idx, defer_id in fn_defer_ids {
 		g.fn_defer_counts[int(defer_id)] = '${g.cname(g.cur_fn_name)}_defer_${idx}_count'
 		defer_node := g.a.nodes[int(defer_id)]
@@ -7784,15 +7805,190 @@ fn (mut g FlatGen) gen_defer_at(index int) {
 	g.gen_defer_block(body_id, frame)
 }
 
+// note_defer_err remembers the binding of `err` that a deferred block uses. The block is
+// emitted at each exit, and an `or` block there has its own `err`, which must not hide
+// that binding (vlang/v#35469).
+fn (mut g FlatGen) note_defer_err(body_id flat.NodeId) {
+	if !g.node_contains_ident(body_id, 'err') {
+		return
+	}
+	owner := g.local_storage_owner('err') or { return }
+	g.defer_err_owners[int(body_id)] = owner.storage_key()
+}
+
+// err_decl_needs_rename reports whether the `err` declared by `decl_id` needs a C name of
+// its own, because a deferred block uses another `err`.
+fn (g &FlatGen) err_decl_needs_rename(decl_id flat.NodeId) bool {
+	if 'err' in g.defer_capture_types {
+		// The C variable `err` belongs to the declarations that a `defer(fn)` uses.
+		return int(decl_id) !in g.fn_defer_err_decls
+	}
+	if g.defer_err_owners.len == 0 {
+		return false
+	}
+	for body_id in g.defers {
+		if int(body_id) in g.defer_err_owners {
+			return true
+		}
+	}
+	for defer_id in g.fn_defers {
+		if int(g.a.child(g.a.node(defer_id), 0)) in g.defer_err_owners {
+			return true
+		}
+	}
+	return false
+}
+
+// bind_renamed_err gives the visible binding of `err` the C name `c_name`. `is_or_err` marks
+// the error that an `or` block or an `if` guard declares implicitly.
+fn (mut g FlatGen) bind_renamed_err(c_name string, is_or_err bool) {
+	if owner := g.local_storage_owner('err') {
+		g.renamed_err_by_owner[owner.storage_key()] = c_name
+		if is_or_err {
+			g.or_err_owners[owner.storage_key()] = true
+		}
+	}
+}
+
+// declare_or_err binds the `err` of an `or` block and returns its C name.
+fn (mut g FlatGen) declare_or_err() string {
+	g.tc.cur_scope.insert_id(flat.source_type_id('err'), 'err', g.tc.parse_type(flat.source_type_id('IError')))
+	if g.err_decl_needs_rename(flat.empty_node) {
+		g.bind_renamed_err(g.renamed_err_cname(), true)
+	}
+	return g.local_decl_cname('err')
+}
+
+// begin_err_decl binds the `err` that a declaration introduces before it is emitted, when it
+// needs a C name of its own, and returns that name.
+fn (mut g FlatGen) begin_err_decl(decl_id flat.NodeId, decl &flat.Node) string {
+	if (g.defer_err_owners.len == 0 && g.defer_capture_types.len == 0) || decl.children_count != 2 {
+		return ''
+	}
+	lhs_id := g.a.child(decl, 0)
+	if !g.valid_node_id(lhs_id) {
+		return ''
+	}
+	lhs := g.a.nodes[int(lhs_id)]
+	if lhs.kind != .ident || lhs.value != 'err' || !g.err_decl_needs_rename(decl_id) {
+		return ''
+	}
+	typ := if lhs.typ != 0 {
+		g.parse_node_type(&lhs)
+	} else {
+		*g.usable_expr_type(g.a.child(decl, 1))
+	}
+	g.tc.cur_scope.insert_id(flat.source_type_id('err'), 'err', typ)
+	c_name := g.renamed_err_cname()
+	g.bind_renamed_err(c_name, decl.flags & flat.node_flag_implicit_result_error_decl != 0)
+	return c_name
+}
+
+fn (mut g FlatGen) renamed_err_cname() string {
+	return naming.local_rename('err${g.tmp_name()}')
+}
+
+// renamed_local_cname returns the C name of an `err` that was renamed to keep the `err`
+// of a deferred block visible.
+@[inline]
+fn (g &FlatGen) renamed_local_cname(name string) ?string {
+	if g.renamed_err_by_owner.len == 0 || name != 'err' {
+		return none
+	}
+	owner := g.local_storage_owner(name) or { return none }
+	return g.renamed_err_by_owner[owner.storage_key()] or { none }
+}
+
+// collect_fn_defer_err_decls collects the declarations of `err` that a `defer(fn)` under
+// `id` uses. `visible` is the declaration in effect before `id`; the result is the one in
+// effect after it.
+fn (mut g FlatGen) collect_fn_defer_err_decls(id flat.NodeId, visible flat.NodeId) flat.NodeId {
+	if !g.valid_node_id(id) {
+		return visible
+	}
+	node := g.a.nodes[int(id)]
+	if node.kind in [.fn_decl, .c_fn_decl, .fn_literal] {
+		return visible
+	}
+	if node.kind == .defer_stmt && node.value == 'function' {
+		if visible != flat.empty_node && g.node_contains_ident(id, 'err') {
+			g.fn_defer_err_decls[int(visible)] = true
+		}
+		return visible
+	}
+	mut current := visible
+	for i in 0 .. node.children_count {
+		current = g.collect_fn_defer_err_decls(g.a.child(&node, i), current)
+	}
+	if node.kind == .decl_assign {
+		for i := 0; i < node.children_count; i += 2 {
+			lhs_id := g.a.child(&node, i)
+			if g.valid_node_id(lhs_id) && g.a.node(lhs_id).kind == .ident
+				&& g.a.node(lhs_id).value == 'err' {
+				return id
+			}
+		}
+	}
+	return visible
+}
+
+// deferred_err_scope returns the scope in which a deferred block has to be emitted: the
+// nearest one that is outside every renamed `err` that hides the `err` of the block.
+fn (g &FlatGen) deferred_err_scope(body_id flat.NodeId) &types.Scope {
+	mut scope := unsafe { g.tc.cur_scope }
+	key := g.defer_err_owners[int(body_id)] or { return scope }
+	if g.renamed_err_by_owner.len == 0 {
+		return scope
+	}
+	id := flat.source_type_id('err')
+	for {
+		owner := scope.lookup_owner_id(id) or { break }
+		owner_key := owner.storage_key()
+		if owner_key == key || owner_key !in g.renamed_err_by_owner {
+			break
+		}
+		for !scope.binds_own_id(id) {
+			scope = scope.parent
+		}
+		scope = scope.parent
+	}
+	return scope
+}
+
+// scope_outside_or_errs returns the nearest scope in which `err` is not the renamed error of
+// an `or` block. The cleanup of a local named `err` never means that error.
+fn (g &FlatGen) scope_outside_or_errs() &types.Scope {
+	mut scope := unsafe { g.tc.cur_scope }
+	id := flat.source_type_id('err')
+	for {
+		owner := scope.lookup_owner_id(id) or { break }
+		if owner.storage_key() !in g.or_err_owners {
+			break
+		}
+		for !scope.binds_own_id(id) {
+			scope = scope.parent
+		}
+		scope = scope.parent
+	}
+	return scope
+}
+
+fn (mut g FlatGen) gen_deferred_stmts(body_id flat.NodeId) {
+	body := g.a.nodes[int(body_id)]
+	exit_scope := g.tc.cur_scope
+	g.tc.cur_scope = g.deferred_err_scope(body_id)
+	for i in 0 .. body.children_count {
+		g.gen_node(g.a.child(&body, i))
+	}
+	g.tc.cur_scope = exit_scope
+}
+
 fn (mut g FlatGen) gen_defer_block(body_id flat.NodeId, frame string) {
-	defer_body := g.a.nodes[int(body_id)]
 	old_panic_frame := g.cur_panic_frame
 	g.cur_panic_frame = frame
 	g.writeln('{')
 	g.indent++
-	for j in 0 .. defer_body.children_count {
-		g.gen_node(g.a.child(&defer_body, j))
-	}
+	g.gen_deferred_stmts(body_id)
 	g.indent--
 	g.writeln('}')
 	g.cur_panic_frame = old_panic_frame
@@ -7834,13 +8030,10 @@ fn (mut g FlatGen) gen_fn_defer_at(index int) {
 		g.writeln('}')
 		return
 	}
-	defer_body := g.a.nodes[int(g.a.child(&defer_node, 0))]
 	iter_name := '${count_name}_i'
 	g.writeln('for (int ${iter_name} = 0; ${iter_name} < ${count_name}; ${iter_name}++) {')
 	g.indent++
-	for j in 0 .. defer_body.children_count {
-		g.gen_node(g.a.child(&defer_body, j))
-	}
+	g.gen_deferred_stmts(g.a.child(&defer_node, 0))
 	g.indent--
 	g.writeln('}')
 }
@@ -12466,6 +12659,9 @@ fn (g &FlatGen) current_param_type(name string) ?&types.Type {
 
 fn (g &FlatGen) current_param_type_present(name string) ?&types.Type {
 	typ := g.current_param_type_value(name)?
+	if g.renamed_local_cname(name) != none {
+		return none
+	}
 	if g.cur_mut_params.len > 0 && g.current_mut_param_binding_is_shadowed(name) {
 		return none
 	}
@@ -19320,6 +19516,11 @@ fn (g &FlatGen) should_emit_c_extern_decl_from_file(cfn string, source_file stri
 		// These shipped native objects export the bodyless V view. An unrelated
 		// SDK header in the same source file cannot declare their private facade.
 		return true
+	}
+	// iOS print/println call the Objective-C bridge in thirdparty/ios/ios.m, which no
+	// included header declares: the prototype must come from the V binding in cfns.c.v.
+	if cfn == 'WrappedNSLog' {
+		return g.target.os == 'ios'
 	}
 	// These stdlib bindings remain necessary when unrelated modules use headers.
 	// In particular, some Linux headers hide pipe2 unless GNU feature macros are enabled.

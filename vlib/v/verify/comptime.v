@@ -86,14 +86,37 @@ fn comptime_split(text string, op string) (string, string, bool) {
 	return text, '', false
 }
 
+// reads_metadata reports whether the text is a type or metadata path such as
+// `T`, `T.unaliased_typ`, `field.typ` or `method.return_type`.
+fn reads_metadata(text string) bool {
+	path := text.trim_space()
+	return path != '' && path.split('.').all(is_comptime_flag_name(it))
+}
+
+// comptime_atom names the unknown answer to a question about a type or about
+// metadata. The same question about a type parameter has one answer in a
+// function. A variable such as the one of a `$for` can be declared again, so
+// questions about it are only the same at one place, `site`.
+fn comptime_atom(left string, operator string, right string, scope string, site int, mut atoms []string) string {
+	path := left.trim_space()
+	place := if path[0].is_capital() { '' } else { site.str() }
+	// `!` cannot be part of the name of a user define.
+	mut atom := 'ct_is!${scope}!${place}!'
+	for ch in '${path} ${operator} ${right.trim_space()}'.bytes() {
+		atom += if ch.is_letter() || ch.is_digit() { ch.ascii_str() } else { '_${ch.hex()}_' }
+	}
+	if atom !in atoms { atoms << atom }
+	return atom
+}
+
 // comptime_condition translates a preserved `$if` condition into a Boolean
 // SMT term over `ct_` atoms, folding the facts fixed by the host target.
-fn comptime_condition(text string, scope string, mut atoms []string) !string {
+fn comptime_condition(text string, scope string, site int, mut atoms []string) !string {
 	c := comptime_strip_parens(text)
 	left_or, right_or, has_or := comptime_split(c, '||')
 	if has_or {
-		l := comptime_condition(left_or, scope, mut atoms)!
-		r := comptime_condition(right_or, scope, mut atoms)!
+		l := comptime_condition(left_or, scope, site, mut atoms)!
+		r := comptime_condition(right_or, scope, site, mut atoms)!
 		if l == 'true' || r == 'true' { return 'true' }
 		if l == 'false' { return r }
 		if r == 'false' { return l }
@@ -101,44 +124,49 @@ fn comptime_condition(text string, scope string, mut atoms []string) !string {
 	}
 	left_and, right_and, has_and := comptime_split(c, '&&')
 	if has_and {
-		l := comptime_condition(left_and, scope, mut atoms)!
-		r := comptime_condition(right_and, scope, mut atoms)!
+		l := comptime_condition(left_and, scope, site, mut atoms)!
+		r := comptime_condition(right_and, scope, site, mut atoms)!
 		if l == 'false' || r == 'false' { return 'false' }
 		if l == 'true' { return r }
 		if r == 'true' { return l }
 		return '(and ${l} ${r})'
 	}
-	if c.contains('==') || c.contains('!=') {
+	for op in ['==', '!=', '>=', '<=', '>', '<'] {
+		left, right, compared := comptime_split(c, op)
+		if !compared { continue }
 		// The proof models the C backend, so `@BACKEND` is decided.
-		op := if c.contains('==') { '==' } else { '!=' }
-		left, right, _ := comptime_split(c, op)
 		value := right.trim_space()
 		if left.trim_space() == '@BACKEND' && value.len >= 2 && value[0] in [`'`, `"`]
 			&& value[value.len - 1] == value[0] {
 			equal := value[1..value.len - 1] == 'c'
 			return if equal == (op == '==') { 'true' } else { 'false' }
 		}
-		return error('compile-time comparisons are unsupported in verification')
+		if !reads_metadata(left) || value == '' {
+			return error('compile-time comparisons are unsupported in verification')
+		}
+		atom := comptime_atom(left, if op == '!=' { '==' } else { op }, value, scope, site, mut
+			atoms)
+		return if op == '!=' { negate(atom) } else { atom }
 	}
 	if c.starts_with('!') {
-		return negate(comptime_condition(c[1..], scope, mut atoms)!)
+		return negate(comptime_condition(c[1..], scope, site, mut atoms)!)
 	}
 	if c in ['true', 'false'] { return c }
 	// `T is int` holds for some instantiations. Both branches are checked, in
 	// which `T` stays an unknown type. `scope` names an expanded call, whose `T` can
 	// be another type than the one of its caller.
-	for operator in [' !is ', ' is '] {
-		if !c.contains(operator) { continue }
-		left := c.all_before(operator).trim_space()
-		right := c.all_after(operator).trim_space()
-		if !is_comptime_flag_name(left) || right == '' || right.contains(' is ') { break }
-		// `!` cannot be part of the name of a user define.
-		mut atom := 'ct_is!${scope}!${left}!'
-		for ch in right {
-			atom += if ch.is_letter() || ch.is_digit() { ch.ascii_str() } else { '_${ch.hex()}_' }
+	for operator in [' !is ', ' !in ', ' is ', ' in '] {
+		left, right, tested := comptime_split(c, operator)
+		if !tested { continue }
+		if !reads_metadata(left) || right.trim_space() == '' {
+			return error('unsupported compile-time condition `${text}`')
 		}
-		if atom !in atoms { atoms << atom }
-		return if operator == ' is ' { atom } else { negate(atom) }
+		atom := comptime_atom(left, operator.trim(' !'), right, scope, site, mut atoms)
+		return if operator.contains('!') { negate(atom) } else { atom }
+	}
+	if c.contains('.') && reads_metadata(c) {
+		// `field.is_option`
+		return comptime_atom(c, '==', 'true', scope, site, mut atoms)
 	}
 	// `name?` reads a user define, which the build may or may not pass.
 	name := if c.ends_with('?') { c[..c.len - 1].trim_space() } else { c }
@@ -158,7 +186,8 @@ fn (g &Generator) comptime_live_branches(id flat.NodeId) ![]flat.NodeId {
 		return g.failure(node, 'unsupported compile-time conditional')
 	}
 	mut atoms := []string{}
-	condition := comptime_condition(node.value, g.comptime_scope, mut atoms) or { return g.failure(node, err.msg()) }
+	condition := comptime_condition(node.value, g.comptime_scope,
+		node.pos.offset, mut atoms) or { return g.failure(node, err.msg()) }
 	mut live := []flat.NodeId{}
 	if condition != 'false' { live << g.a.child(node, 0) }
 	if condition != 'true' && node.children_count == 2 {
@@ -180,7 +209,8 @@ fn (mut g Generator) comptime_branch(node &flat.Node, mut state State) ! {
 		return g.failure(node, 'unsupported compile-time conditional')
 	}
 	mut atoms := []string{}
-	condition := comptime_condition(node.value, g.comptime_scope, mut atoms) or { return g.failure(node, err.msg()) }
+	condition := comptime_condition(node.value, g.comptime_scope,
+		node.pos.offset, mut atoms) or { return g.failure(node, err.msg()) }
 	for atom in atoms {
 		declaration := '(declare-fun ${atom} () Bool)'
 		if declaration !in g.definitions { g.definitions << declaration }
@@ -223,7 +253,8 @@ fn (mut g Generator) comptime_value(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'a compile-time conditional value requires an else branch')
 	}
 	mut atoms := []string{}
-	condition := comptime_condition(node.value, g.comptime_scope, mut atoms) or { return g.failure(node, err.msg()) }
+	condition := comptime_condition(node.value, g.comptime_scope,
+		node.pos.offset, mut atoms) or { return g.failure(node, err.msg()) }
 	then_id := g.a.child(node, 0)
 	else_id := g.a.child(node, 1)
 	if condition in ['true', 'false'] {
@@ -240,4 +271,139 @@ fn (mut g Generator) comptime_value(node &flat.Node, mut state State) !Value {
 		if declaration !in g.definitions { g.definitions << declaration }
 	}
 	return g.join_value_branches(node, condition, then_id, else_id, true, mut state)
+}
+
+// metadata_types names the types of the variables of `$for` loops.
+const metadata_types = {
+	'fields':     'FieldData'
+	'methods':    'FunctionData'
+	'params':     'FunctionParam'
+	'values':     'EnumData'
+	'variants':   'VariantData'
+	'attributes': 'VAttribute'
+}
+
+// metadata_field returns the type of a field of the metadata structs in builtin.
+fn metadata_field(name string) ?OpaqueField {
+	return match name {
+		'name', 'location', 'arg' {
+			OpaqueField{
+				typ: .text
+			}
+		}
+		'typ', 'unaliased_typ', 'return_type' {
+			OpaqueField{
+				typ: .integer
+			}
+		}
+		'is_pub', 'is_mut', 'is_embed', 'is_shared', 'has_arg' {
+			OpaqueField{
+				typ: .boolean
+			}
+		}
+		'attrs' {
+			OpaqueField{
+				typ:       .opaque
+				type_name: '[]string'
+			}
+		}
+		'attributes' {
+			OpaqueField{
+				typ:       .opaque
+				type_name: '[]VAttribute'
+			}
+		}
+		else {
+			none
+		}
+	}
+}
+
+// jumps_out reports whether a statement contains a `break` or `continue` that
+// belongs to a loop around it.
+fn (g &Generator) jumps_out(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.break_stmt, .continue_stmt] { return true }
+	if node.kind in [.for_stmt, .for_in_stmt, .fn_literal, .lambda_expr] { return false }
+	return g.a.children_of(node).any(g.jumps_out(it))
+}
+
+// metadata_loop translates `$for field in T.fields`. The build repeats the
+// body for each member of a type that the proof does not know, so one arbitrary
+// iteration stands for all of them. The metadata has unknown values.
+fn (mut g Generator) metadata_loop(node &flat.Node, mut state State) ! {
+	name, kind := node.value.split_once('|') or {
+		return g.failure(node, 'unsupported `$for` loop')
+	}
+	type_name := metadata_types[kind] or {
+		return g.failure(node, 'unsupported `$for` loop over `${kind}`')
+	}
+	body := g.a.child(node, 0)
+	if g.jumps_out(body) {
+		return g.failure(node, 'loop jumps out of a `$for` body are unsupported')
+	}
+	g.arbitrary_loop(node, ArbitraryLoop{
+		form:    .metadata
+		body:    [body]
+		element: name
+		owner:   Value{
+			typ:       .opaque
+			type_name: if type_name in g.structs { '' } else { type_name }
+		}
+	}, 'a `$for` loop is unsupported here', mut state)!
+}
+
+// runs_defaults reports whether a node is `$zero(T)` or `$new(T)`, which run the
+// defaults of the fields of `T`.
+fn runs_type_defaults(node &flat.Node) bool {
+	return node.kind == .ident && (node.value.starts_with(r'$zero') || node.value.starts_with(r'$new'))
+}
+
+// comptime_call_value translates calls such as `$d('name', 5)`, which the
+// parser keeps as source text. Their values are chosen by the build.
+fn (mut g Generator) comptime_call_value(node &flat.Node, mut state State) !Value {
+	name := node.value[1..].all_before('(')
+	if name in ['zero', 'new', 'embed_file'] {
+		// The defaults of the fields of a type can run any code.
+		g.unseen_effect(node, true, mut state)!
+		return Value{
+			typ: .opaque
+		}
+	}
+	if name == 'd' && node.value.ends_with(')') && !node.value.contains('//')
+		&& !node.value.contains('/*') {
+		fallback := node.value[..node.value.len - 1].all_after_first(',').trim_space()
+		// `-d name=value` replaces the literal by another one of its type.
+		if fallback in ['true', 'false'] { return g.fresh_scalar(r'$d', .boolean) }
+		if fallback != '' && fallback.bytes().all(it.is_digit()) {
+			return g.fresh_scalar(r'$d', .integer)
+		}
+		if fallback.len >= 2 && fallback[0] in [`'`, `"`]
+			&& fallback[fallback.len - 1] == fallback[0] {
+			return g.fresh_text(r'$d')
+		}
+	}
+	return g.failure(node, 'unsupported compile-time call `$${name}`')
+}
+
+// is_dynamic_field reports whether a node is a field access `x.$(field.name)`.
+fn is_dynamic_field(node &flat.Node) bool {
+	return node.kind == .selector && node.children_count == 2 && node.value == '$'
+}
+
+// dynamic_field reads `x.$(field.name)` of an unmodeled `x`: the field, and so
+// its type and value, are not known.
+fn (mut g Generator) dynamic_field(node &flat.Node, mut state State) !Value {
+	g.opaque_operand(g.a.child(node, 0), state) or {
+		if g.in_contract || g.constant_stack.len > 0
+			|| g.forgotten_value(g.a.child(node, 0), mut state)!.typ != .opaque {
+			return g.failure(node, 'a field named at compile time requires an unmodeled struct')
+		}
+		Value{}
+	}
+	g.forget_value(g.a.child(node, 1), mut state)!
+	return Value{
+		typ: .opaque
+	}
 }

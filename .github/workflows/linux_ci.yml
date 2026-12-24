@@ -157,7 +157,7 @@ jobs:
         id: test_leak_detector_not_active
         if: ${{ success() && !cancelled() && steps.test_leak_detector.outcome == 'success' }}
         run: v run ci/linux_ci.vsh test_leak_detector_not_active_tcc
-      # Last on purpose: this task alone is five full compiler builds, and a checkout
+      # Last on purpose: this task alone is four full compiler builds, and a checkout
       # that cannot build the compiler is already red from `test_v_to_c` by now.
       - name: Build v with -prealloc
         id: build_v_with_prealloc

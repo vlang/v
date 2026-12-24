@@ -43,6 +43,8 @@ fn test_request_host_name_parses_the_host_header() {
 	// Bracket forms are IPv6 literals, with or without a port.
 	assert request_host_name('[::1]') == '::1'
 	assert request_host_name('[::1]:8080') == '::1'
+	// An unterminated bracket is returned unchanged.
+	assert request_host_name('[::1') == '[::1'
 	// A bare IPv6 address keeps its colons: only a single trailing port is cut.
 	assert request_host_name('::1') == '::1'
 	assert request_host_name('2001:db8::1') == '2001:db8::1'
