@@ -29,6 +29,26 @@ fn test_sqlite_serialize_round_trip() {
 	db.close()!
 }
 
+fn test_sqlite_connect_from_bytes_readonly() {
+	mut db := sqlite.connect(':memory:')!
+	db.exec('create table notes (id integer primary key, body text)')!
+	db.exec("insert into notes (body) values ('hello')")!
+	bytes := db.to_bytes()!
+	db.close()!
+
+	mut ro := sqlite.connect_from_bytes_readonly(bytes)!
+	assert ro.q_string('select body from notes where id = 1')! == 'hello'
+	mut rejected := false
+	ro.exec("insert into notes (body) values ('world')") or {
+		assert err.code() == int(sqlite.Result.readonly)
+		rejected = true
+	}
+	assert rejected, 'write to a read-only database was accepted'
+	ro.close()!
+	// Closing the read-only database must not free the caller's bytes.
+	assert bytes[..15].bytestr() == 'SQLite format 3'
+}
+
 fn test_sqlite_connect_from_bytes_rejects_invalid_data() {
 	mut rejected := 0
 	sqlite.connect_from_bytes([]u8{}) or { rejected += 1 }

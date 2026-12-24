@@ -83,6 +83,11 @@ assert db2.q_string('select x from t')! == 'hi'
 The image is copied into SQLite-owned memory, freed when the reopened database
 is closed, so the source bytes need not outlive the call.
 
+When the image is large and only reads are needed, `connect_from_bytes_readonly`
+uses it in place instead of copying it: the database is read-only and the bytes
+must not be mutated or freed while it is open (a memory-mapped file works well
+here). WAL-mode images need `connect_from_bytes`, which rewrites their copy.
+
 # Interactive CLI
 
 V includes a built-in SQLite CLI as a replacement for `sqlite3`:
