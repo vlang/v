@@ -1204,6 +1204,27 @@ fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, param
 	return 3
 }
 
+// ownership_param_projects_element reports whether the projection `id` goes through an
+// element of a container: `p[i].n`, `p.first().n` or `p.last().n`. All of them address
+// the storage of the container.
+fn (tc &TypeChecker) ownership_param_projects_element(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		if tc.ownership_expr_has_index_projection(cur) { return true }
+		node := tc.a.node(cur)
+		if node.kind == .call && node.children_count == 1 {
+			callee := tc.a.child_node(node, 0)
+			return callee.kind == .selector && callee.value in ['first', 'last']
+		}
+		if node.kind !in [.selector, .index, .paren, .cast_expr, .expr_stmt]
+			|| node.children_count == 0 {
+			return false
+		}
+		cur = tc.a.child(node, 0)
+	}
+	return false
+}
+
 // A scalar array element is addressable. Returning it as &T, or storing it
 // in a ?&T slot, borrows the array even though the element itself owns nothing.
 fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
@@ -1270,7 +1291,7 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			// nothing, or a function value) shares nothing with the argument when
 			// it is copied.
 			if tc.ownership_param_value_has_nothing_to_free(typ) {
-				return !tc.ownership_expr_has_index_projection(id) || tc.ownership_index_projection_is_copy(id)
+				return !tc.ownership_param_projects_element(id) || tc.ownership_index_projection_is_copy(id)
 			}
 		}
 	}
