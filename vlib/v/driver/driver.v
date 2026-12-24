@@ -3603,6 +3603,39 @@ fn v3_give_back_c_build_dir(dir string) bool {
 	return true
 }
 
+// v_run_external_backend hands the generated C file to the program of
+// `-b ext:<command>` and moves the artifact it produces to `output_file`.
+// The protocol arguments are separate argv entries, never a shell line. A
+// directory under os.vtmp_dir() holds the artifact until it is validated, so
+// a failed or empty output never reaches `output_file`.
+fn v_run_external_backend(command string, c_file string, c_compiler string, target pref.Target, output_file string, is_o bool, verbose bool) ! {
+	work_dir := os.join_path_single(os.vtmp_dir(), 'v_ext_backend_${os.getpid()}_${tempname.unique_token()}')
+	os.mkdir_all(work_dir)!
+	defer {
+		os.rmdir_all(work_dir) or {}
+	}
+	artifact := os.join_path_single(work_dir, os.file_name(output_file))
+	emit := if is_o { 'object' } else { 'exe' }
+	cmd_args := ['--c', c_file, '--cc', c_compiler, '--os', target.os, '--arch', target.arch, '--emit',
+		emit, '--out', artifact]
+	if verbose {
+		println('  > ${cmdexec.display(command, cmd_args)}')
+	}
+	result := cmdexec.run(command, cmd_args)
+	if result.exit_code != 0 {
+		details := result.output.trim_space()
+		return error('external backend `${command}` failed with exit code ${result.exit_code}${if details.len > 0 {
+			':\n' + details
+		} else {
+			''
+		}}')
+	}
+	if !os.is_file(artifact) || os.file_size(artifact) == 0 {
+		return error('external backend `${command}` exited successfully but did not write a non-empty artifact `${artifact}`')
+	}
+	os.mv(artifact, output_file)!
+}
+
 fn c_error_report_url(is_test bool) string {
 	if os.getenv(c_error_report_disabled_env).trim_space().to_lower() in ['1', 'true', 'yes', 'on'] {
 		return ''
@@ -6464,7 +6497,7 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -6472,6 +6505,31 @@ fn normalize_backend_name(name string) string {
 		'js_browser', 'js_node' { 'js' }
 		'x64', 'x86_64', 'x86-64' { 'amd64' }
 		else { name }
+	}
+}
+
+struct V3BackendFlag {
+	backend             string
+	ext_backend_command string
+}
+
+// backend_flag_value resolves a `-b` value. `ext:<command>` selects the C
+// backend and records the command, which is the whole trimmed remainder and
+// names a single executable (never a shell command line). Any other value
+// clears the external command, so the last `-b` wins.
+fn backend_flag_value(value string) !V3BackendFlag {
+	if value.starts_with('ext:') {
+		command := value.all_after('ext:').trim_space()
+		if command == '' {
+			return error('the external backend command after `ext:` is empty; use `-b ext:<path>`')
+		}
+		return V3BackendFlag{
+			backend:             'c'
+			ext_backend_command: command
+		}
+	}
+	return V3BackendFlag{
+		backend: normalize_backend_name(value)
 	}
 }
 
@@ -12881,6 +12939,8 @@ pub fn run(args []string) {
 	mut output_file := ''
 	mut explicit_output := false
 	mut backend := 'c'
+	// ext_backend_command is the program of `-b ext:<command>`; backend stays 'c'.
+	mut ext_backend_command := ''
 	mut backend_explicit := false
 	mut backend_from_project := false
 	mut target_os := os.user_os()
@@ -13085,14 +13145,25 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-native' {
 			backend = 'native'
+			ext_backend_command = ''
 			backend_explicit = !backend_from_project
 			i++
 		} else if args[i] in ['-b', '-backend'] && i + 1 < args.len {
-			backend = normalize_backend_name(args[i + 1])
+			flag := backend_flag_value(args[i + 1]) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			backend = flag.backend
+			ext_backend_command = flag.ext_backend_command
 			backend_explicit = !backend_from_project
 			i += 2
 		} else if args[i].starts_with('-b=') || args[i].starts_with('-backend=') {
-			backend = normalize_backend_name(args[i].all_after('='))
+			flag := backend_flag_value(args[i].all_after('=')) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			backend = flag.backend
+			ext_backend_command = flag.ext_backend_command
 			backend_explicit = !backend_from_project
 			i++
 		} else if args[i] == '-cross' {
@@ -13745,6 +13816,12 @@ pub fn run(args []string) {
 			eprintln('native backend is not supported on ${target_arch}')
 			exit(1)
 		}
+	}
+	if ext_backend_command != '' {
+		// The external backend replaces the C compile/link step. The module cache
+		// describes a C build that does not happen, and it can split the program
+		// into objects that the backend never links, so keep one complete C unit.
+		no_cache = true
 	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
@@ -14517,6 +14594,7 @@ pub fn run(args []string) {
 		target.default_thread_stack_size()
 	}
 	prefs.backend = backend
+	prefs.ext_backend_command = ext_backend_command
 	prefs.vroot = if fastc_compiler_entry {
 		// A directly invoked host compiler may live outside the checkout (for example,
 		// a production benchmark binary in /tmp). The explicit compiler entry owns
@@ -19968,6 +20046,44 @@ pub fn run(args []string) {
 				retained_transform_prepare_scope))
 			retained_transform_scope = unsafe { nil }
 			retained_transform_prepare_scope = unsafe { nil }
+		}
+		if prefs.ext_backend_command != '' {
+			// The C backend is the IR: its complete translation unit goes to the
+			// external command, which owns the compile and link from here on.
+			v_run_external_backend(prefs.ext_backend_command, cc_src, c_compiler, prefs.target,
+				bin_file, is_o, verbose || show_cc) or {
+				eprintln(err.msg())
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
+			}
+			if keep_c {
+				os.cp(cc_src, keep_c_output_file(bin_file)) or {
+					eprintln('failed to retain generated C output: ${err}')
+					cleanup_c_build_dir(cc_dir)
+					exit(1)
+				}
+			}
+			cleanup_c_build_dir(cc_dir)
+			b.step('external backend')
+			if should_run {
+				run_result := if test_files.len > 0 {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
+				if run_result != 0 {
+					exit(run_result)
+				}
+				b.step('run')
+			} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
+				test_result := run_test_binary(bin_file, [])
+				if test_result != 0 {
+					exit(test_result)
+				}
+				b.step('test')
+			}
+			b.print_report()
+			return
 		}
 		mut tcc_link_has_incompatible_objects := false
 		if prefs.normalized_target_os() == 'macos' {
