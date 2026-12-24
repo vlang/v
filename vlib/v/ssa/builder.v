@@ -2614,8 +2614,8 @@ fn (mut b Builder) register_functions() {
 	b.register_embed_file_interface_stubs()
 	// Linked runtime objects already define these helpers. Emitting the SSA
 	// fallbacks too would give each symbol two definitions.
+	b.register_pthread_compat_stubs()
 	if !b.use_native_c_sources {
-		b.register_pthread_compat_stubs()
 		b.register_modulecache_stubs()
 		if b.m.target.ptr_size == 8 {
 			b.register_native_worker_helpers()
@@ -3063,6 +3063,10 @@ fn (mut b Builder) collect_export_fn_shadows() {
 			continue
 		}
 		for raw in attr.generic_params() {
+			if is_c_decl && raw.trim_space() == 'c_extern' {
+				b.m.linked_c_externs[node.value_text().trim_string_left('C.')] = true
+				continue
+			}
 			if b.m.target.uses_native_ssa() && !is_c_decl && raw.trim_space() == 'inline' {
 				b.m.inline_fns[fn_name] = true
 				continue
@@ -7224,21 +7228,26 @@ fn (mut b Builder) register_wasm_memdup_stub() {
 
 fn (mut b Builder) register_pthread_compat_stubs() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	if zero_id := b.register_runtime_c_function('v_pthread_zero', b.u64_type, []TypeID{}) {
-		b.generate_const_body_with_params(zero_id, b.u64_type, '0', []TypeID{})
-	}
-	mut p_create := []TypeID{}
-	p_create << ptr_i8
-	p_create << b.i64_type
-	p_create << ptr_i8
-	p_create << ptr_i8
-	if create_id := b.register_runtime_c_function('v_pthread_create_with_stack', b.i32_type, p_create) {
-		// Without real atomics, a target stays on the pool's synchronous fallback.
-		if b.target_lowers_atomics() {
-			b.generate_pthread_create_body(create_id)
-		} else {
-			b.generate_const_body_with_params(create_id, b.i32_type, '11', p_create)
+	if !b.use_native_c_sources {
+		if zero_id := b.register_runtime_c_function('v_pthread_zero', b.u64_type, []TypeID{}) {
+			b.generate_const_body_with_params(zero_id, b.u64_type, '0', []TypeID{})
 		}
+	} else if b.target_lowers_atomics() {
+		return
+	}
+	// Without atomic and channel instructions the worker pool must run tasks
+	// synchronously. Keep the fallback private when the real helper is linked.
+	params := [ptr_i8, b.i64_type, ptr_i8, ptr_i8]
+	name := 'v_pthread_create_with_stack'
+	create_id := if b.use_native_c_sources {
+		b.register_synthetic_c_function_as(name, '__ssa_sync_worker_create', b.i32_type, params)
+	} else {
+		b.register_runtime_c_function(name, b.i32_type, params) or { return }
+	}
+	if b.target_lowers_atomics() {
+		b.generate_pthread_create_body(create_id)
+	} else {
+		b.generate_const_body_with_params(create_id, b.i32_type, '11', params)
 	}
 }
 
@@ -22093,9 +22102,13 @@ fn (mut b Builder) register_synthetic_function(name string, ret TypeID, params [
 }
 
 fn (mut b Builder) register_synthetic_c_function(name string, ret TypeID, params []TypeID) int {
-	extern_name := 'C.${name}'
 	// Only the C-qualified call should reach the helper when V owns the bare name.
-	synthetic_name := if b.source_fn_names[name] { extern_name } else { name }
+	synthetic_name := if b.source_fn_names[name] { 'C.${name}' } else { name }
+	return b.register_synthetic_c_function_as(name, synthetic_name, ret, params)
+}
+
+fn (mut b Builder) register_synthetic_c_function_as(name string, synthetic_name string, ret TypeID, params []TypeID) int {
+	extern_name := 'C.${name}'
 	func_id := b.register_synthetic_function(synthetic_name, ret, params)
 	fn_type := b.fn_types[synthetic_name]
 	b.fn_ids[extern_name] = func_id

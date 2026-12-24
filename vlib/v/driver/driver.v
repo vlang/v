@@ -18491,7 +18491,7 @@ pub fn run(args []string) {
 			for function in m.funcs {
 				if function.is_c_extern {
 					name := function.name.trim_string_left('C.')
-					if name.len > 0 && arm64_is_c_identifier(name)
+					if name.len > 0 && name !in m.linked_c_externs && arm64_is_c_identifier(name)
 						&& name !in native_bridge_symbols {
 						native_bridge_symbols << name
 					}

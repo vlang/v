@@ -576,6 +576,9 @@ pub mut:
 	// `@[c: 'symbol'] fn C.NAME` bindings: C name -> the linker symbol native
 	// code calls (header macros such as Boehm's GC_MALLOC have no symbol).
 	c_extern_symbols map[string]string
+	// A linked object supplies each @[c_extern] function. Native bridges must
+	// not export a second copy of an identically named local helper.
+	linked_c_externs map[string]bool
 	// `@[export: 'name']` functions: SSA function name -> exported C name.
 	export_aliases map[string]string
 	// `@[noinline]` functions, by SSA function name; the optimizer's inliner

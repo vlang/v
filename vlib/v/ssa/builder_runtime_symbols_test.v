@@ -355,13 +355,18 @@ fn test_linux_amd64_uses_linked_runtime_helpers_and_scalar_pthread_handles() {
 	a := p.parse_text('linked_workers.v', 'module main
 @[typedef]
 struct C.pthread_t {}
+@[c_extern]
 fn C.v_pthread_zero() C.pthread_t
+@[c_extern]
 fn C.v_pthread_is_current(worker C.pthread_t) int
+@[c_extern]
 fn C.v_pthread_create_with_stack(worker &C.pthread_t, stack_size uint, start voidptr, arg voidptr) int
 fn C.v_bench_peak_rss_kb() i64
 fn C.v_modulecache_file_metadata(path &char, flags int, a &u64, b &u64, c &u64, d &u64, e &u64, f &u64, g &u64) int
 fn main() {
-	C.v_pthread_is_current(C.v_pthread_zero())
+	mut worker := C.v_pthread_zero()
+	C.v_pthread_is_current(worker)
+	C.v_pthread_create_with_stack(&worker, 0, unsafe { nil }, unsafe { nil })
 }
 ')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -389,4 +394,24 @@ fn main() {
 		found[name] = true
 	}
 	assert found.len == 5, found.str()
+	// The real worker helper remains external, but an AMD64 worker request
+	// must take the synchronous fallback until the backend supports atomics.
+	mut sync_call := false
+	for f in m.funcs {
+		if f.name != 'main' {
+			continue
+		}
+		for block in f.blocks {
+			for id in m.blocks[block].instrs {
+				ins := m.instrs[m.values[id].index]
+				if ins.op == .call && m.values[ins.operands[0]].name == '__ssa_sync_worker_create' {
+					sync_call = true
+				}
+			}
+		}
+	}
+	assert sync_call
+	assert m.linked_c_externs['v_pthread_zero']
+	assert m.linked_c_externs['v_pthread_is_current']
+	assert 'v_bench_peak_rss_kb' !in m.linked_c_externs
 }
