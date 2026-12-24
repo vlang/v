@@ -353,7 +353,7 @@ fn (s &NoAllocScan) collect_locals(id flat.NodeId, mut bindings map[string]u32) 
 fn (s &NoAllocScan) type_name(id flat.NodeId, parameters map[string]u32) u32 {
 	if typ := s.tc.expr_type(id) { return typ.source_type_id() }
 	node := s.tc.a.node(id)
-	if node.typ != 0 { return node.typ }
+	if node.typ != 0 && node.typ != flat.source_type_unknown { return node.typ }
 	if node.kind == .ident {
 		typ := parameters[node.value] or { flat.source_type_unknown }
 		return if typ == 0 { flat.source_type_unknown } else { typ }
@@ -425,6 +425,27 @@ fn (s &NoAllocScan) terminal(id flat.NodeId, decl NoAllocFunction) bool {
 		}
 	}
 	return false
+}
+
+// address_is_borrowed reports whether `&id` names storage that already lives on
+// the heap or behind a pointer, so taking its address cannot move a local to heap.
+fn (s &NoAllocScan) address_is_borrowed(id flat.NodeId, parameters map[string]u32, mutable_arrays map[string]bool) bool {
+	node := s.tc.a.node(id)
+	return match node.kind {
+		.ident { mutable_arrays[node.value] }
+		.paren, .index, .selector {
+			if node.children_count == 0 {
+				false
+			} else {
+				base_id := s.tc.a.child(node, 0)
+				base_type := s.type_name(base_id, parameters)
+				shape := flat.source_type_shape(base_type)
+				shape.has(.pointer) || shape.has(.array_type)
+					|| s.address_is_borrowed(base_id, parameters, mutable_arrays)
+			}
+		}
+		else { false }
+	}
 }
 
 fn (s &NoAllocScan) array_parameter(id flat.NodeId, mutable_arrays map[string]bool) bool {
@@ -686,8 +707,7 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
 				reason = 'channel receive cannot be proven nonallocating'
 			}
 			if node.op == .amp && node.children_count > 0 && !borrowed_address {
-				child := s.tc.a.child_node(node, 0)
-				if child.kind != .ident || !mutable_arrays[child.value] {
+				if !s.address_is_borrowed(s.tc.a.child(node, 0), parameters, mutable_arrays) {
 					reason = 'taking a local address may move storage to the heap'
 				}
 			}
@@ -960,8 +980,21 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
 		} else {
 			// array_push copies its item before returning. Its synthesized address
 			// borrows the item; the original item expression is still traversed.
+			mut arg_borrowed := s.lowered && buffer_growth && i > 1
+			if node.kind == .call && i > 0 {
+				callee := s.tc.resolved_call_name(id) or { s.tc.call_display_name(*node) }
+				// C functions cannot move a V stack local to the heap.
+				if callee.starts_with('C.') {
+					arg_borrowed = true
+				} else {
+					noescape := s.tc.c_noescape_params[callee]
+					if i - 1 < noescape.len && noescape[i - 1] {
+						arg_borrowed = true
+					}
+				}
+			}
 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, parameters, mutable_arrays, false,
-				s.lowered && buffer_growth && i > 1)
+				arg_borrowed)
 		}
 	}
 }
