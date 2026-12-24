@@ -8009,3 +8009,60 @@ fn main() {
 		'end',
 	], run.output
 }
+
+// A single-part string interpolation lowers to the part itself, so it must
+// transfer ownership of an owned local instead of returning a freed buffer
+// (#35950).
+fn test_ownership_single_interpolation_transfers_owned_string() {
+	v_bin := ownership_compiler
+	name := 'single_interpolation_owned_string'
+	source := r"
+fn first_word(line string) string {
+	word := line.all_before(' ').to_owned()
+	return '${word}'
+}
+
+fn main() {
+	n := 1
+	println(first_word('hello${n} world'))
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'hello1', run.output
+}
+
+// Array and fixed-array `init:` evaluate their expression once per element;
+// reading an existing owned value must give each element its own copy (#35949).
+fn test_ownership_array_init_clones_projected_elements() {
+	v_bin := ownership_compiler
+	name := 'array_init_clones_projected_elements'
+	source := r"
+struct Row {
+	name string
+}
+
+fn main() {
+	n := 1
+	r := Row{'row ${n}'}
+	names := []string{len: 2, init: r.name}
+	println(names)
+	fixed := [2]string{init: r.name}
+	println(fixed)
+	local := 'local ${n}'
+	from_local := []string{len: 2, init: local}
+	println(from_local)
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		"['row 1', 'row 1']",
+		"['row 1', 'row 1']",
+		"['local 1', 'local 1']",
+	], run.output
+}

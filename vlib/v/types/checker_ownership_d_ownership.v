@@ -15283,6 +15283,46 @@ fn (mut tc TypeChecker) ownership_mark_array_literal_local_clone(elem_id flat.No
 	return true
 }
 
+// An array or fixed-array `init:` expression is evaluated once for every element.
+// When it reads an existing owned value, each element needs independent storage,
+// so record a clone for the per-element lowering and for branch projections.
+fn (mut tc TypeChecker) ownership_mark_repeated_array_init_clone(id flat.NodeId) {
+	if !tc.valid_node_id(id) || tc.ownership_effects_disabled() {
+		return
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.paren, .cast_expr, .if_expr, .match_stmt, .match_branch, .select_stmt, .select_branch,
+		.block, .expr_stmt {
+			for i in 0 .. node.children_count {
+				tc.ownership_mark_repeated_array_init_clone(tc.a.child(node, i))
+			}
+			return
+		}
+		.string_interp {
+			if node.children_count == 1 && !tc.ownership_string_interp_allocates(id) {
+				tc.ownership_mark_repeated_array_init_clone(tc.a.child(node, 0))
+			}
+			return
+		}
+		.selector, .index, .ident {}
+		else {
+			return
+		}
+	}
+	typ := tc.resolve_type(id)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
+		return
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	clean_id := tc.ownership_unwrap_expr(id)
+	if clean_id != id {
+		st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	}
+}
+
 fn (mut tc TypeChecker) ownership_consume_array_init_expr(node flat.Node) {
 	if node.kind != .array_init {
 		return
@@ -15293,6 +15333,7 @@ fn (mut tc TypeChecker) ownership_consume_array_init_expr(node flat.Node) {
 		if child.kind == .field_init {
 			if child.value == 'init' && child.children_count > 0 {
 				init_id := tc.a.child(&child, 0)
+				tc.ownership_mark_repeated_array_init_clone(init_id)
 				tc.ownership_consume_expr(init_id, 'array element', init_id)
 			}
 			continue
@@ -15534,6 +15575,7 @@ fn (mut tc TypeChecker) ownership_mark_array_init_elements_with_mode(lhs_name st
 		if child.kind == .field_init {
 			if child.value == 'init' && child.children_count > 0 {
 				init_id := tc.a.child(&child, 0)
+				tc.ownership_mark_repeated_array_init_clone(init_id)
 				elem_key := '${lhs_name}[*]'
 				elem_type := tc.resolve_type(init_id)
 				if tc.ownership_mark_storage_from_expr_with_mode(elem_key, init_id, elem_type, pos, clear_unowned) {
@@ -22362,6 +22404,16 @@ fn (tc &TypeChecker) ownership_expr_ident_name(id flat.NodeId) string {
 		.paren, .expr_stmt, .cast_expr {
 			if node.children_count > 0 {
 				return tc.ownership_expr_ident_name(tc.a.child(&node, 0))
+			}
+		}
+		.string_interp {
+			// A single-part interpolation lowers to the part itself, so returning or
+			// storing it moves the part's storage rather than creating a new string.
+			if node.children_count == 1 && !tc.ownership_string_interp_allocates(id) {
+				part_id := tc.a.child(&node, 0)
+				if tc.a.node(part_id).kind != .directive {
+					return tc.ownership_expr_ident_name(part_id)
+				}
 			}
 		}
 		.selector {
