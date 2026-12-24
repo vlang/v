@@ -1,0 +1,63 @@
+// Used by aes_free_test.v: copies of a cipher that is never wiped. Each row must print
+// `kept: same`: no copy may wipe or release the round keys when it goes away, whatever the
+// compiler frees. In `helper` the copy goes away before the original is used; in `returned`
+// it goes away after. The cipher is passed as `mut` and the arrays are cloned, so that a
+// compiler that checks ownership builds the program too.
+import crypto.aes
+import crypto.cipher
+import os
+
+fn as_value(mut b cipher.Block) aes.AesCipher {
+	return b as aes.AesCipher
+}
+
+fn use_copy(mut b cipher.Block) int {
+	c := b as aes.AesCipher
+	return c.block_size()
+}
+
+fn use_gcm_copy(g &aes.AesGcm) int {
+	c := *g
+	return c.nonce_size()
+}
+
+fn check_gcm() {
+	mut g := aes.new_aes_gcm([]u8{len: 16}) or { panic(err) }
+	assert use_gcm_copy(g) == aes.gcm_nonce_size
+	nonce := []u8{len: aes.gcm_nonce_size}
+	out := g.encrypt([]u8{}, nonce, []u8{}) or { panic(err) }
+	assert out.len == aes.gcm_tag_size
+	$if !autofree {
+		// Existing callers can still wipe the shared state with the deprecated method.
+		unsafe { g.free() }
+		if _ := g.decrypt(out, nonce, []u8{}) {
+			panic('AesGcm.free did not wipe the cipher')
+		}
+	}
+	unsafe { g.wipe() }
+}
+
+fn main() {
+	key := []u8{len: 16, init: u8(index + 1)}
+	mut block := aes.new_cipher(key.clone()) or { panic(err) }
+	match os.args[1] {
+		'helper' {
+			assert use_copy(mut block) == aes.block_size
+			check_gcm()
+		}
+		'returned' {
+			x := as_value(mut block)
+			assert x.block_size() == aes.block_size
+		}
+		else {
+			panic('unknown row')
+		}
+	}
+	input := []u8{len: aes.block_size, init: u8(index * 3)}
+	fresh := aes.new_cipher(key) or { panic(err) }
+	mut want := []u8{len: aes.block_size}
+	fresh.encrypt(mut want, input.clone())
+	mut out := []u8{len: aes.block_size}
+	block.encrypt(mut out, input)
+	println(if out == want { 'kept: same' } else { 'kept: differs' })
+}

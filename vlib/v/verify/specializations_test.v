@@ -118,7 +118,6 @@ fn test_unsupported_specializations_and_interfaces_are_rejected() {
 		generic_choice + '\nfn f() { assert choose(1, 2, true) == 1 }',
 		generic_choice + '\nfn f() { assert choose[int](true, false, true) }',
 		'fn f[T](x T) T { return f[T](x) }',
-		'interface Getter { get() int }\nfn f(x Getter) int { return x.get() }',
 		'interface Named { mut: name int }\nfn f() { assert true }',
 		'interface Getter { get() int }\nstruct Item { x int }\nfn f() { x := Getter(Item{}) }',
 		'interface Read { x int }\nstruct Item { x bool }\nfn f() { x := Read(Item{}) }',

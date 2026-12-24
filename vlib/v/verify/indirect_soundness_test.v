@@ -84,7 +84,14 @@ fn same() u8 {
 	return \$if special ? { u8(5) } \$else { u8(3) }
 }
 ', 64)!
-	assert program.skipped.map(it.function_name) == ['mixed'], program.skipped.str()
+	assert program.skipped.len == 0, program.skipped.str()
+	config := indirect_config() or { return }
+	expect_no_proof('type of a branch', 'fn check() {
+	z := \$if special ? { u8(5) } \$else { 3 }
+	assert int(~z) == -4
+}
+',
+		config)!
 }
 
 fn test_unmodeled_payloads_can_be_errors() ! {

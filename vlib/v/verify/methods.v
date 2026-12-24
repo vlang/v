@@ -161,6 +161,13 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			g.method_targets[int(callee_id)] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
+			if callee.kind == .selector && callee.children_count == 2 && callee.value == '$' {
+				// `x.$method(a)`
+				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
+			}
 			return g.failure(node, 'unsupported indirect call')
 		}
 		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {

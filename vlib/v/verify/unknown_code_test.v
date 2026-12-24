@@ -391,8 +391,13 @@ fn describe(n Named) int { return n.name() }
 const first = describe(Dog{})',
 	] {
 		program := generate_partial('early.v', '${source}\nconst items = [4, 5, 6]', 64)!
-		assert program.skipped.any(it.reason.contains('can read `items` before')), source
-		assert !program.obligations.any(it.description.contains('items[2]')), source
+		goals := program.obligations.filter(it.description.contains('items[2]'))
+		assert goals.len > 0, source
+		if config := unknown_code_config() {
+			for goal in goals {
+				assert check(goal, config)!.status != .proved, source
+			}
+		}
 	}
 	// Direct calls are ordered, and a literal needs no code.
 	program := generate_partial('ordered.v', 'const first = last() + apply(limit)
@@ -967,12 +972,10 @@ fn check(a []In) bool {
 
 fn test_mixed_signs_of_wide_integers_are_not_guessed() ! {
 	for op in ['+', '-', '*', '/', '^'] {
-		program := generate_partial('mixed.v', 'fn check(u u32, n int) int {
+		expect_unproved('fn check(u u32, n int) int {
 	x := u ${op} n
 	return 10 / int(x)
-}',
-			64)!
-		assert program.skipped.any(it.function_name == 'check'), op
+}', 'divisor')!
 	}
 }
 
@@ -1220,12 +1223,14 @@ fn check(mut items []Item) {
 	assert xs.len == 1
 }',
 		['xs.len == 3'], ['xs.len == 1'])!
-	program := generate_partial('binding.v', 'struct Item { mut: n int }
+	expect('struct Item { mut: n int }
 fn check(mut items []Item) {
+	k := 3
 	for mut item in items { item = Item{ n: 1 } }
+	assert k == 3
+	assert items[0].n == 0
 }',
-		64)!
-	assert program.skipped.any(it.function_name == 'check')
+		['k == 3'], ['items[0]', 'items[0].n == 0'])!
 }
 
 fn test_endless_and_waiting_loops() ! {
@@ -1719,4 +1724,273 @@ fn test_an_array_stored_in_an_array_is_shared() ! {
 }',
 		64)!
 	assert program.skipped.len == 1
+}
+
+fn test_operands_that_a_call_changes_can_be_evaluated_twice() ! {
+	declarations := 'struct P { mut: x int }
+fn zero(mut p P) int { p.x = 0 return 1 }
+'
+	expect('${declarations}fn check() {
+	mut p := P{ x: 1 }
+	mut a := [1, 2, 3]
+	a[p.x] = zero(mut p)
+	assert a.len == 3
+	assert a[1] == 1
+}',
+		['a.len == 3'], ['a[p.x]', 'a[1] == 1'])!
+	expect('${declarations}fn half(n int) int { return 100 / n }
+fn check(n int, d int) {
+	mut p := P{ x: 5 }
+	r := half(n) + zero(mut p)
+	assert p.x == 5
+}',
+		[], ['addition does not overflow', 'p.x == 5'])!
+}
+
+fn test_branches_with_several_values() ! {
+	expect('fn check(c int) {
+	mut k := 1
+	a, b := if c > 0 {
+		1, 2
+	} else {
+		k = 2
+		3, 10 / c
+	}
+	assert k == 1 || k == 2
+	assert a == 1
+}',
+		['k == 1 || k == 2'], ['division divisor', 'a == 1'])!
+}
+
+fn test_loops_that_assign_to_a_mut_element() ! {
+	expect('fn check(mut a []int) {
+	k := 3
+	for mut x in a { x = 5 }
+	assert k == 3
+	assert a[0] == 1
+}',
+		['k == 3'], ['a[0]', 'a[0] == 1'])!
+}
+
+fn test_literals_without_a_known_storage() ! {
+	expect('fn check(x u64, y int) {
+	n := 1
+	if x > 4294967295 { assert n == 1 }
+	assert x == 4294967295
+	assert (y & 0xffffffff) == y
+}',
+		['n == 1'], ['x == 4294967295', '(y & 0xffffffff) == y'])!
+	expect('fn check() {
+	n := 1
+	x := 1 << 40
+	assert n == 1
+	assert x == 0
+}',
+		['n == 1'], ['shifted literal fits', 'x == 0'])!
+	expect('fn check(r rune) {
+	if r == -1 { assert r == 5 }
+}', [], ['r == 5'])!
+}
+
+fn test_loops_that_change_the_type_of_an_unmodeled_local() ! {
+	expect('struct N { mut: next &N = unsafe { nil } k int }
+fn make(n int) &N { return &N{ k: n } }
+fn check(p &N, n int) {
+	mut node := unsafe { p }
+	mut b := [1]
+	for i in 0 .. n {
+		for j in 0 .. n {
+			for l in 0 .. n {
+				for u in 0 .. n {
+					if i == l { node = node.next }
+					if u == j { node = make(3) }
+				}
+			}
+		}
+	}
+	assert b[0] == 1
+	assert node.k == 3
+}',
+		['b[0] == 1'], ['node.k == 3'])!
+}
+
+fn test_matches_with_every_case() ! {
+	expect('struct P { x int }
+type Num = int | string | P
+fn check(n Num, b bool, small u8) {
+	mut k := 0
+	match n {
+		int { k = 1 }
+		string { k = 2 }
+		P { k = 3 }
+	}
+	assert k > 0
+	assert k < 3
+	mut j := 0
+	match b {
+		true { j = 1 }
+		false { j = 2 }
+	}
+	assert j > 0
+	assert j == 1
+}',
+		['k > 0', 'j > 0'], ['k < 3', 'j == 1'])!
+	expect('const word = "abc"
+fn check(s string) {
+	k := match s {
+		word { 1 }
+		"x" { 2 }
+		else { 3 }
+	}
+	assert k > 0
+	assert k == 2
+}',
+		['k > 0'], ['k == 2'])!
+	expect('fn check(t int) {
+	mut b := [1, 2]
+	mut r := match t {
+		1 { unsafe { b } }
+		else { [3] }
+	}
+	assert b[0] == 1
+	r[0] = 9
+	assert b.len == 2
+	assert b[0] == 1 && b.len == 2
+}',
+		['b[0] == 1', 'b.len == 2'], ['r[0]', 'b[0] == 1 && b.len == 2'])!
+}
+
+fn test_array_elements_with_computed_defaults() ! {
+	expect('struct D { f int = side() }
+fn side() int { return 3 }
+fn check(n int) {
+	if n < 0 || n > 100 { return }
+	r := []D{len: n + 1}
+	assert r.len == n + 1
+	assert r[0].f == 4
+}',
+		['r.len == n + 1'], ['r[0].f == 4'])!
+}
+
+fn test_threads_can_call_methods() ! {
+	expect('struct Server { mut: n int }
+fn (mut s Server) run(k int) { s.n = k }
+fn check(n int) {
+	mut s := Server{ n: 1 }
+	mut p := &s
+	k := 2
+	spawn p.run(10 / n)
+	assert k == 2
+	assert s.n == 1
+}',
+		['k == 2'], ['division divisor', 's.n == 1'])!
+	program := generate_partial('spawn.v', 'struct Server { n int }
+@[verify]
+@[requires: k > 0]
+fn (s Server) run(k int) { assert k > 0 }
+fn check(s &Server) { spawn s.run(0) }',
+		64)!
+	assert program.skipped.len > 0
+}
+
+fn test_methods_named_at_compile_time_can_change_the_receiver() ! {
+	expect('struct M { mut: a int }
+fn (mut m M) from(x int) { m.a = x }
+fn check[T](v T, n int) {
+	mut m := M{ a: 1 }
+	k := 3
+	\$for method in T.methods {
+		m.\$method(n)
+		assert k == 3
+		assert m.a == 1
+	}
+}
+fn main() { check(M{}, 1) }',
+		['k == 3'], ['m.a == 1'])!
+}
+
+fn test_references_to_unmodeled_elements() ! {
+	expect('struct P { x int }
+struct H { kids []P }
+fn read(p &P) int { return p.x }
+fn check(h H) {
+	k := 3
+	child := h.kids[0]
+	t := read(&child)
+	assert k == 3
+	assert t == 0
+}',
+		['k == 3'], ['h.kids[0]', 't == 0'])!
+}
+
+fn test_updates_on_the_heap() ! {
+	expect('struct P { a int b int }
+fn check(o P) {
+	k := 3
+	r := &P{ ...o, a: 10 / o.b }
+	assert k == 3
+	assert r.b == 4
+}',
+		['k == 3'], ['division divisor', 'r.b == 4'])!
+}
+
+fn test_every_member_of_an_unmodeled_enum_can_be_missing() ! {
+	expect('enum Odd { aa = int(sizeof(int)) bb }
+fn odd(k int) Odd { return unsafe { Odd(k) } }
+fn check() {
+	n := 1
+	mut k := 0
+	match odd(77) {
+		Odd.aa { k = 1 }
+		Odd.bb { k = 2 }
+	}
+	assert n == 1
+	assert k > 0
+}',
+		['n == 1'], ['k > 0'])!
+	// A member can have the name of a type.
+	expect('enum Kind { bool = int(sizeof(int)) other }
+struct Token { kind Kind }
+fn check(t Token) {
+	n := 1
+	mut k := 0
+	match t.kind {
+		Kind.other { k = 1 }
+		Kind.bool { k = 2 }
+	}
+	assert n == 1
+	assert k > 0
+}',
+		['n == 1'], ['k > 0'])!
+}
+
+fn test_unmodeled_values_can_be_other_names_of_arrays() ! {
+	expect('fn yes() bool { return true }
+fn check() {
+	mut s := [1, 2]
+	mut a := [0]
+	mut b := 0
+	b, a = if yes() { 1, s } else { 2, [4] }
+	if a.len > 0 { a[0] = 0 }
+	assert s.len == 2
+	assert s[0] == 1
+	_ = b
+}',
+		['s.len == 2'], ['s[0] == 1'])!
+}
+
+fn test_strings_assigned_in_value_branches() ! {
+	expect('fn check(c bool) {
+	mut s := "ab"
+	n := if c {
+		s = "xyz"
+		1
+	} else {
+		2
+	}
+	assert n == 2 || s.len == 3
+	assert n == 1 || s == "ab"
+	assert s == "ab"
+}',
+		['n == 2 || s.len == 3', 'n == 1 || s == "ab"'], ['s == "ab"'])!
 }

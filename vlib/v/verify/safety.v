@@ -117,6 +117,9 @@ fn (mut g Generator) coerce(node &flat.Node, value Value, target Scalar, infix b
 		// that V's checker accepted it for.
 		return g.fresh_scalar(g.source_text(node), target)
 	}
+	if value.unknown_literal && target.is_integer() {
+		return g.fresh_scalar('literal', target)
+	}
 	if target.is_integer() && (value.typ == .integer || value.rune_literal) && value.is_literal {
 		if infix && !value.literal_atom && value.literal_integer < 0
 			&& value.literal_integer >= -2147483648 && target.is_unsigned() && g.width(target) >= 32
