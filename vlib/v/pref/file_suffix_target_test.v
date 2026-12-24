@@ -73,8 +73,9 @@ fn test_is_test_file_for_target_separates_backend_and_platform() {
 	assert !is_test_file_for_target('plain.v', 'c', host)
 	assert !is_test_file_for_target('plain_test.vsh', 'c', host)
 	assert !is_test_file_for_target('a_test.c.v', 'js', host)
-	// NOTE: `_test.js.v` is disabled on every target, not just for other backends.
-	assert !is_test_file_for_target('a_test.js.v', 'js', host)
+	// `_test.js.v` belongs to the JS backend, like any other backend-qualified test.
+	assert is_test_file_for_target('a_test.js.v', 'js', host)
+	assert !is_test_file_for_target('a_test.js.v', 'c', host)
 }
 
 fn test_is_test_file_for_platform_reads_a_backend_name_as_a_backend() {
