@@ -55,17 +55,13 @@ fn setup_sock(fd int) ! {
 			return error('setup_sock: SO_NOSIGPIPE failed')
 		}
 	}
-	$if freebsd {
-		if C.fcntl(fd, C.F_SETFL, C.SOCK_NONBLOCK) != 0 {
-			return error('fcntl failed')
-		}
-	} $else $if windows {
+	$if windows {
 		non_blocking_mode := u32(1)
 		if C.ioctlsocket(fd, C.FIONBIO, voidptr(&non_blocking_mode)) == C.SOCKET_ERROR {
 			return error('icotlsocket failed')
 		}
 	} $else {
-		// linux and macos
+		// F_SETFL takes O_NONBLOCK on every such system; SOCK_NONBLOCK is only for socket().
 		if C.fcntl(fd, C.F_SETFL, C.O_NONBLOCK) != 0 {
 			return error('fcntl failed')
 		}
