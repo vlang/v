@@ -8095,7 +8095,11 @@ fn v_mkdir_all_shared(dir string) ! {
 // v_output_dir returns the directory of the output `bin_file`: the C compiler
 // runs in a directory that the build makes in it.
 fn v_output_dir(bin_file string) string {
-	return if os.dir(bin_file).len > 0 { os.real_path(os.dir(bin_file)) } else { os.getwd() }
+	dir := os.dir(bin_file)
+	if dir.len == 0 { return os.getwd() }
+	resolved := os.real_path(dir)
+	// On POSIX, real_path returns its input when the directory does not exist yet.
+	return if os.is_abs_path(resolved) { resolved } else { os.abs_path(resolved) }
 }
 
 // v_flags_name_relative_paths reports whether one of `flags` holds a relative
