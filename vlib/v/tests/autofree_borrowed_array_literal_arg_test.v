@@ -99,3 +99,90 @@ fn test_autofree_borrowed_array_literal_arg() {
 		}
 	}
 }
+
+// The clone() of these elements keeps a pointer to its receiver, which is inside the
+// buffer of the argument, so the caller must not free that buffer. churn() reuses freed
+// memory, so a kept pointer to a freed buffer would not give the expected names.
+const autofree_array_arg_custom_clone_source = "module main
+
+struct Node {
+	name   string
+	origin &Node = unsafe { nil }
+}
+
+fn (n &Node) clone() Node {
+	return Node{
+		name:   n.name.clone()
+		origin: unsafe { n }
+	}
+}
+
+struct Tree {
+	nodes []Node
+}
+
+fn keep(nodes []Node) Tree {
+	return Tree{
+		nodes: nodes
+	}
+}
+
+fn forward(nodes []Node) Tree {
+	return keep(nodes)
+}
+
+fn churn(name string) int {
+	mut total := 0
+	for _ in 0 .. 50 {
+		other := []Node{len: 2, init: Node{
+			name: name
+		}}
+		total += other.len
+	}
+	return total
+}
+
+fn main() {
+	for i in 0 .. 3 {
+		l := Node{
+			name: 'l'.repeat(i + 3)
+		}
+		r := Node{
+			name: 'r'.repeat(i + 3)
+		}
+		stored := keep([l, r])
+		forwarded := forward([l, r])
+		if churn('other') != 100 {
+			return
+		}
+		println(stored.nodes[1].origin.name)
+		println(forwarded.nodes[0].origin.name)
+	}
+}
+"
+
+fn test_autofree_array_literal_arg_with_clone_that_keeps_its_receiver() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_array_arg_custom_clone_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_array_arg_custom_clone_source) or { panic(err) }
+	expected := 'rrr\nlll\nrrrr\nllll\nrrrrr\nlllll'
+	base := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree', '-gc',
+		'none']
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		mut args := base.clone()
+		args << ['run', source]
+		out := os.exec(args)
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.trim_space().replace('\r\n', '\n') == expected, '${jobs}: ${out.output}'
+	}
+	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
+		mut args := base.clone()
+		args << ['-cc', 'clang', '-cflags', '-fsanitize=address -g', 'run', source]
+		asan := os.exec(args)
+		assert asan.exit_code == 0, asan.output
+		assert asan.output.contains(expected), asan.output
+	}
+}

@@ -537,13 +537,62 @@ fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool 
 		|| tc.ownership_default_clone_missing_method(typ) != none {
 		return false
 	}
-	// A clone never shares the buffer of the value that it copies. Only the
-	// storage that pointers in the value refer to can stay shared.
-	if tc.ownership.buffer_proof {
-		return true
-	}
 	mut seen := map[u32]bool{}
+	// A default clone never shares the buffer of the value that it copies. Only the
+	// storage that pointers in the value refer to can stay shared. A handwritten
+	// clone() gets a pointer into that buffer, which its result can keep.
+	if tc.ownership.buffer_proof {
+		return !tc.ownership_default_clone_calls_method(typ, mut seen)
+	}
 	return tc.ownership_copy_has_independent_storage(typ, mut seen)
+}
+
+// ownership_default_clone_calls_method reports whether a clone of `typ` can call a
+// handwritten clone() method, of `typ` itself or of a value inside it. Fields that own
+// nothing count too, because the default clone also calls their clone() methods.
+fn (tc &TypeChecker) ownership_default_clone_calls_method(typ Type, mut seen map[u32]bool) bool {
+	if typ is Alias && tc.ownership_type_has_clone_method(typ) { return true }
+	clean := unalias_type(typ)
+	match clean {
+		// A clone copies a pointer as it is.
+		String, Primitive, Char, Rune, ISize, USize, Enum, FnType, Pointer { return false }
+		OptionType, ResultType {
+			return tc.ownership_default_clone_calls_method(clean.base_type, mut seen)
+		}
+		Array, ArrayFixed {
+			return tc.ownership_default_clone_calls_method(clean.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_default_clone_calls_method(clean.key_type, mut seen)
+				|| tc.ownership_default_clone_calls_method(clean.value_type, mut seen)
+		}
+		Struct {
+			name_id := clean.source_type_id()
+			if tc.ownership_type_has_clone_method(clean) || tc.type_text_has_generic_placeholder(name_id) {
+				return true
+			}
+			if seen[name_id] { return false }
+			seen[name_id] = true
+			for field in tc.struct_fields_for_type(name_id) {
+				if tc.ownership_default_clone_calls_method(field.typ, mut seen) { return true }
+			}
+			return false
+		}
+		SumType {
+			name_id := clean.source_type_id()
+			if tc.ownership_type_has_clone_method(clean) { return true }
+			if seen[name_id] { return false }
+			seen[name_id] = true
+			for variant in tc.sum_types.type_ids(tc.sum_base_name(name_id)) or { return true } {
+				// The clone of a sum type also copies the value behind a pointer variant.
+				concrete := unwrap_pointer(tc.parse_type(tc.concrete_sum_variant_name(name_id, variant)))
+				if tc.ownership_default_clone_calls_method(concrete, mut seen) { return true }
+			}
+			return false
+		}
+		// An interface or an error can hold a value with its own clone().
+		else { return true }
+	}
 }
 
 // ownership_result_payload_is_unknown reports whether `typ` is an option or result of an
@@ -1014,9 +1063,6 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 	}
 }
 
-// ownership_parameter_borrows_temporary proves that a call cannot retain the argument.
-// A specialization may supply a concrete type absent from the original signature.
-// Only an intact generic template can provide a missing proof after preparation.
 // ownership_parameter_borrows_array_buffer reports whether the function `name` keeps no
 // part of the buffer of its array parameter `index`. A temporary array of borrowed
 // elements (such as `f([a, b])`) owns only its buffer, so the caller can free the
@@ -1031,6 +1077,9 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_array_buffer(name string, i
 	return proof.type_id != 0 && proof.type_id == typ.source_type_id() && proof.buffer_borrowed
 }
 
+// ownership_parameter_borrows_temporary proves that a call cannot retain the argument.
+// A specialization may supply a concrete type absent from the original signature.
+// Only an intact generic template can provide a missing proof after preparation.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(name string, index int, typ Type, template flat.NodeId) bool {
 	if typ is String {
 		if index > 0 && name in ['strings.Builder.write_string', 'strings.Builder.write_string2'] {

@@ -268,12 +268,12 @@ pub fn (tc &TypeChecker) ownership_append_moved_source(_ flat.NodeId) ?string {
 	return none
 }
 
-// ownership_parameter_borrows_temporary requires ownership analysis.
 // ownership_parameter_borrows_array_buffer requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_array_buffer(_ string, _ int, _ Type) bool {
 	return false
 }
 
+// ownership_parameter_borrows_temporary requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(_ string, _ int, _ Type, _ flat.NodeId) bool {
 	return false
 }
