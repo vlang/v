@@ -17082,8 +17082,9 @@ fn (mut t Transformer) try_lower_discarded_spawn_assign(node Node) ?[]NodeId {
 	return t.lower_discarded_spawn_value(t.child(node, 1))
 }
 
-// try_lower_discarded_owned_call lowers `_ := call()` and `_ = call()` to an expression
-// statement so the ownership-aware discarded-call cleanup releases an owned result.
+// try_lower_discarded_owned_call lowers `_ := call()` and `_ = call()`, also with `!`, `?` or an
+// `or` block after the call, to an expression statement so the ownership-aware discarded-call
+// cleanup releases an owned result.
 fn (mut t Transformer) try_lower_discarded_owned_call(node Node) ?[]NodeId {
 	if node.children_count != 2 || (node.kind == .assign && node.op != .assign) { return none }
 	lhs := t.first_child_node(node)
@@ -17096,7 +17097,11 @@ fn (mut t Transformer) try_lower_discarded_owned_call(node Node) ?[]NodeId {
 fn (mut t Transformer) lower_discarded_owned_call_value(id NodeId) ?[]NodeId {
 	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return none }
 	value_id := t.skip_discarded_spawn_parens(id)
-	if t.a.node(value_id).kind != .call { return none }
+	value := t.a.node(value_id)
+	unwraps_call := value.kind in [.or_expr, .postfix]
+		&& value.children_count > 0
+		&& t.a.node(t.skip_discarded_spawn_parens(t.first_child(value))).kind == .call
+	if value.kind != .call && !unwraps_call { return none }
 	stmt := t.make_expr_stmt(value_id)
 	return t.transform_expr_stmt(stmt, t.node_value(stmt))
 }
