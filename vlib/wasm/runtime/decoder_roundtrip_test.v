@@ -272,7 +272,7 @@ fn test_validate_numeric_reference_and_return_opcodes() ! {
 	f.cast(.i32_t, true, .f32_t)
 	f.drop()
 	f.f32_const(1.0)
-	f.cast(.f32_t, false, .i32_t)
+	f.cast(.f32_t, true, .i32_t)
 	f.drop()
 	f.i32_const(1)
 	f.i32_const(2)
@@ -305,6 +305,38 @@ fn test_validate_numeric_reference_and_return_opcodes() ! {
 	mod := load(m.compile())!
 	mut instance := instantiate(mod, [], Config{})!
 	assert instance.call('ret', [])![0].as_i32() == 7
+}
+
+// Runs the encoded rotates, so a wrong opcode fails validation or gives a wrong value.
+fn test_rotate_instructions_execute() ! {
+	mut m := wasm.Module{}
+	mut rotl32 := m.new_function('rotl32', [], [.i32_t])
+	rotl32.i32_const(min_i32)
+	rotl32.i32_const(1)
+	rotl32.rotl(.i32_t)
+	m.commit(rotl32, true)
+	mut rotr32 := m.new_function('rotr32', [], [.i32_t])
+	rotr32.i32_const(1)
+	rotr32.i32_const(1)
+	rotr32.rotr(.i32_t)
+	m.commit(rotr32, true)
+	mut rotl64 := m.new_function('rotl64', [], [.i64_t])
+	rotl64.i64_const(min_i64)
+	rotl64.i64_const(1)
+	rotl64.rotl(.i64_t)
+	m.commit(rotl64, true)
+	mut rotr64 := m.new_function('rotr64', [], [.i64_t])
+	rotr64.i64_const(1)
+	rotr64.i64_const(1)
+	rotr64.rotr(.i64_t)
+	m.commit(rotr64, true)
+
+	mod := load(m.compile())!
+	mut instance := instantiate(mod, [], Config{})!
+	assert instance.call('rotl32', [])![0].as_i32() == 1
+	assert instance.call('rotr32', [])![0].as_i32() == min_i32
+	assert instance.call('rotl64', [])![0].as_i64() == 1
+	assert instance.call('rotr64', [])![0].as_i64() == min_i64
 }
 
 fn test_validate_rejects_if_without_else_and_wrong_results() ! {

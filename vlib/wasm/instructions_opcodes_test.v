@@ -95,7 +95,7 @@ fn test_rotate_opcodes() {
 	func.rotr(.i32_t)
 	func.rotr(.i64_t)
 	// i32.rotl, i64.rotl, i32.rotr, i64.rotr.
-	assert func.code == [u8(0x77), 0x89, 0x78, 0xa8]
+	assert func.code == [u8(0x77), 0x89, 0x78, 0x8a]
 }
 
 fn test_float_min_max_and_copysign_opcodes() {
@@ -124,14 +124,14 @@ fn test_sign_extension_opcodes() {
 fn test_cast_non_trapping_opcodes() {
 	mut func := opcode_function()
 	// Float sources use saturating truncation (0xfc prefix) or float conversion.
-	func.cast(.f32_t, false, .i32_t)
-	func.cast(.f32_t, false, .i64_t)
+	func.cast(.f32_t, true, .i32_t)
+	func.cast(.f32_t, true, .i64_t)
 	func.cast(.f32_t, false, .f64_t)
 	assert func.code == [u8(0xfc), 0x00, 0xfc, 0x04, 0xbb]
 
 	func.code.clear()
-	func.cast(.f64_t, false, .i32_t)
-	func.cast(.f64_t, false, .i64_t)
+	func.cast(.f64_t, true, .i32_t)
+	func.cast(.f64_t, true, .i64_t)
 	func.cast(.f64_t, false, .f32_t)
 	assert func.code == [u8(0xfc), 0x02, 0xfc, 0x06, 0xb6]
 
