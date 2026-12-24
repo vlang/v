@@ -146,8 +146,12 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		for i, typ in params {
 			// An interface wrapper can own a concrete receiver even when the
 			// implementation itself has no destructor.
+			// A parameter whose type needs no destruction cannot own any
+			// temporary storage, so recursive calls forwarding it unchanged
+			// need no escape proof (which would otherwise explore every call
+			// path up to the recursion limit).
 			if typ is Unknown || unalias_type(typ) is Pointer
-				|| (i != 0 && !tc.ownership_type_requires_destruction(typ))
+				|| !tc.ownership_type_requires_destruction(typ)
 				|| tc.type_text_has_generic_placeholder(typ.source_type_id()) {
 				summary.parameters << OwnershipParameterProof{}
 				continue
