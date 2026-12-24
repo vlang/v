@@ -68,11 +68,11 @@ pub fn new_aes_gcm(key []u8) !&AesGcm {
 	}
 }
 
-// wipe wipes the round keys and the GHASH subkey of `g`, which are equivalent to the key, then
-// releases the cipher. It acts for every copy of `g`: `encrypt` and `decrypt` return an error
-// after it through any of them, and a second call through any of them does nothing. With
-// `-prealloc` the cipher is wiped but not released. The state the copies share stays allocated,
-// with nothing secret left in it; the caller still owns the `&AesGcm` itself.
+// wipe wipes the round keys and the GHASH subkey of `g`, then releases the cipher.
+// Afterward, `encrypt` and `decrypt` return an error through every copy of `g`, and a second
+// call to `wipe` does nothing. With `-prealloc` the cipher is wiped but not released.
+// The shared state stays allocated without secrets. The caller still owns the `&AesGcm`.
+// Do not call `wipe` while another thread is using or wiping any copy of `g`.
 @[unsafe]
 pub fn (mut g AesGcm) wipe() {
 	mut s := g.state
@@ -147,7 +147,7 @@ pub fn (g &AesGcm) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 	st.ghash_update(mut s, out[..plaintext.len])
 	st.ghash_block(mut s, len_block(ad.len, plaintext.len))
 
-	// ks = E(K, J0) gives H back with the public tag, and slicing puts it on the heap: wipe it.
+	// Wipe the tag mask E(K, J0) once the tag is complete.
 	mut ks := [16]u8{}
 	st.cipher.encrypt(mut ks[..], j0[..])
 	for i in 0 .. block_size {
@@ -185,20 +185,21 @@ pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	st.ghash_update(mut s, ct)
 	st.ghash_block(mut s, len_block(ad.len, ct.len))
 
-	// ks = E(K, J0) and the expected tag give H back with public data. Slicing puts ks on the heap,
-	// and a fixed array passed as a slice would be copied there, so `expected` is an array: wipe
-	// both before either return.
-	mut expected := []u8{len: block_size}
+	// Wipe both the tag mask and the expected tag before returning, even on failure.
+	mut expected := [block_size]u8{}
 	mut ks := [16]u8{}
 	st.cipher.encrypt(mut ks[..], j0[..])
 	for i in 0 .. block_size {
 		expected[i] = s[i] ^ ks[i]
 	}
 	// constant_time_compare returns 1 when the tags match and 0 when they differ.
-	// unsafe: a view of `expected`, not a copy, so that the wipe below reaches every byte.
-	tag_ok := subtle.constant_time_compare(unsafe { expected[..] }, tag)
-	unsafe { subtle.secure_zero_memory(&ks[0], ks.len) }
-	subtle.secure_zero(mut expected)
+	// unsafe: borrow the fixed buffer for the comparison without creating a heap copy.
+	tag_ok := subtle.constant_time_compare(unsafe { (&expected[0]).vbytes(expected.len) }, tag)
+	// Both fixed buffers are writable for their full length.
+	unsafe {
+		subtle.secure_zero_memory(&ks[0], ks.len)
+		subtle.secure_zero_memory(&expected[0], expected.len)
+	}
 	if tag_ok == 0 {
 		return error('AES-GCM authentication failed')
 	}
@@ -253,7 +254,7 @@ fn (s &GcmState) gctr(mut out []u8, icb [16]u8, input []u8) {
 		inc32(mut ctr)
 		off += block_size
 	}
-	// The keystream gives the input back from the output, and slicing puts it on the heap.
+	// Wipe the final keystream block after use.
 	unsafe { subtle.secure_zero_memory(&ks[0], ks.len) }
 }
 

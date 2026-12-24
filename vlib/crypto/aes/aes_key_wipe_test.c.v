@@ -22,7 +22,7 @@ fn C.key_scan_begin()
 fn C.key_scan_end() u64
 
 @[c_extern]
-fn C.key_scan_is_live(pointer voidptr) int
+fn C.key_scan_is_live(address uint) i32
 
 // part_size is how many bytes of a secret have to be in one place to count as a copy of it.
 const part_size = 12
@@ -125,9 +125,8 @@ fn xor_blocks(a []u8, b []u8) []u8 {
 	return []u8{len: a.len, init: a[index] ^ b[index]}
 }
 
-// GCM's working values give the key back with public data: E(K, J0) beside the public tag yields
-// H, and so do the GHASH value S and the correct tag of a rejected message. The last keystream
-// block, which counter mode leaves in its buffer, gives the plaintext back from the ciphertext.
+// Check for the tag mask, GHASH values, expected tag of a rejected message and final
+// keystream block after encryption and both successful and failed decryption.
 fn test_gcm_leaves_no_working_value() {
 	if skip_prealloc() {
 		return
@@ -253,7 +252,7 @@ fn test_gcm_wipe_releases_the_cipher() {
 	C.key_scan_begin()
 	mut g := new_aes_gcm([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
 	c := g.state.cipher
-	cipher, keys := voidptr(c), voidptr(c.keys)
+	cipher, keys := uint(c), uint(c.keys)
 	assert C.key_scan_is_live(cipher) == 1, 'the cipher is not where this test looks'
 	assert C.key_scan_is_live(keys) == 1, 'the round keys are not where this test looks'
 	unsafe { g.wipe() }
@@ -270,7 +269,7 @@ fn test_cipher_wipe_releases_the_round_keys() {
 	C.key_scan_begin()
 	mut block := new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
 	c := block as &AesCipher
-	enc, dec := c.keys.enc.data, c.keys.dec.data
+	enc, dec := uint(c.keys.enc.data), uint(c.keys.dec.data)
 	assert C.key_scan_is_live(enc) == 1 && C.key_scan_is_live(dec) == 1, 'the round keys are not where this test looks'
 	if mut block is AesCipher {
 		unsafe { block.wipe() }
@@ -290,7 +289,7 @@ fn test_key_wrap_cipher_wipe_releases_the_cipher() {
 	C.key_scan_begin()
 	mut block := new_cipher([]u8{len: 16, init: u8(index + 1)}) or { panic(err) }
 	c := block as &AesCipher
-	cipher, keys := voidptr(c), voidptr(c.keys)
+	cipher, keys := uint(c), uint(c.keys)
 	assert C.key_scan_is_live(cipher) == 1, 'the cipher is not where this test looks'
 	assert C.key_scan_is_live(keys) == 1, 'the round keys are not where this test looks'
 	wipe_key_wrap_cipher(mut block)

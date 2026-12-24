@@ -2,7 +2,7 @@
 
 `crypto.aes` implements the AES block cipher (FIPS 197) and AES-GCM
 authenticated encryption. Keys of 16, 24 or 32 bytes select AES-128, AES-192
-or AES-192 respectively. Other modes such as CBC, CTR, OFB and CFB are built
+or AES-256 respectively. Other modes such as CBC, CTR, OFB and CFB are built
 on the AES block through `crypto.cipher`.
 
 - `aes.new_cipher(key) !cipher.Block` returns the raw AES block cipher.
@@ -38,15 +38,19 @@ fn main() {
 
 After `wipe`, the cipher panics if it is used again, and so does every copy of it, for example one
 made with `block as aes.AesCipher`: all copies share the round keys. A second `wipe` does nothing.
-With `-prealloc` the round keys are wiped but their memory is not released. AES-GCM wipes the
-working values that give the key back, such as E(K, J0) and the expected tag, before it returns.
-Local working values on the stack and in registers are not wiped. A mode from `crypto.cipher`
-keeps its own buffer, which `wipe` does not reach: a CTR stream goes on using the keystream it
-has left from the last block, and panics only when it needs a new one.
+With `-prealloc` the round keys are wiped but their memory is not released.
+For both AES and AES-GCM, wait until all threads have finished using the cipher before wiping
+it. Calls to `wipe` on copies of the same cipher must also be serialized.
 
-The method is called `wipe`, not `free`, because `-autofree` calls a method named `free` on a
-copy by itself, which would wipe the keys of a cipher still in use. `AesCipher.free()` and
-`AesGcm.free()` were removed: call `wipe()` instead.
+AES-GCM wipes the tag mask E(K, J0), the expected tag and the last keystream block before
+returning. Other working values may remain on the stack and in registers. Modes from
+`crypto.cipher` keep their own buffers, which `wipe` does not reach. A CTR stream uses
+the remaining keystream from the last block and panics only when it needs a new block.
+
+Replace `unsafe { gcm.free() }` with `unsafe { gcm.wipe() }`. The deprecated `AesGcm.free()`
+alias is excluded from `-autofree` builds to prevent automatic cleanup of a copy from wiping
+a cipher still in use. **With `-autofree`, an explicit `gcm.free()` can compile to a no-op.**
+Use `wipe()` in every build mode.
 
 The nonce must be unique for every message encrypted with the same key, and
 the additional data (`ad`) passed to `decrypt` must match the one used for

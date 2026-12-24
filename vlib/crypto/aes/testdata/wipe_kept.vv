@@ -16,12 +16,34 @@ fn use_copy(mut b cipher.Block) int {
 	return c.block_size()
 }
 
+fn use_gcm_copy(g &aes.AesGcm) int {
+	c := *g
+	return c.nonce_size()
+}
+
+fn check_gcm() {
+	mut g := aes.new_aes_gcm([]u8{len: 16}) or { panic(err) }
+	assert use_gcm_copy(g) == aes.gcm_nonce_size
+	nonce := []u8{len: aes.gcm_nonce_size}
+	out := g.encrypt([]u8{}, nonce, []u8{}) or { panic(err) }
+	assert out.len == aes.gcm_tag_size
+	$if !autofree {
+		// Existing callers can still wipe the shared state with the deprecated method.
+		unsafe { g.free() }
+		if _ := g.decrypt(out, nonce, []u8{}) {
+			panic('AesGcm.free did not wipe the cipher')
+		}
+	}
+	unsafe { g.wipe() }
+}
+
 fn main() {
 	key := []u8{len: 16, init: u8(index + 1)}
 	mut block := aes.new_cipher(key.clone()) or { panic(err) }
 	match os.args[1] {
 		'helper' {
 			assert use_copy(mut block) == aes.block_size
+			check_gcm()
 		}
 		'returned' {
 			x := as_value(mut block)

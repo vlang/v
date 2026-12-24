@@ -89,13 +89,12 @@ void key_scan_begin(void) {
 	key_scan_active = 1;
 }
 
-// key_scan_is_live reports whether `pointer` points into a block that was allocated since
-// `key_scan_begin` and not released. An array's data can start after the block's own start.
-int key_scan_is_live(const void* pointer) {
-	const char* p = (const char*)pointer;
+// key_scan_is_live reports whether an address saved before a wipe still lies in a live
+// allocation. Compare integer addresses because the blocks are unrelated objects.
+int key_scan_is_live(uintptr_t address) {
 	for (int i = 0; i < key_scan_block_count; i++) {
-		const char* start = (const char*)key_scan_blocks[i].data;
-		if (p >= start && p < start + key_scan_blocks[i].size) {
+		uintptr_t start = (uintptr_t)key_scan_blocks[i].data;
+		if (address >= start && address - start < key_scan_blocks[i].size) {
 			return 1;
 		}
 	}

@@ -40,6 +40,7 @@ mut:
 // wipe wipes the round keys of `c`, which are equivalent to the key, then releases them.
 // After it, `encrypt` and `decrypt` panic, through `c` and through every copy of `c`, and a
 // second call does nothing. With `-prealloc` the round keys are wiped but not released.
+// Do not call `wipe` while another thread is using or wiping any copy of the cipher.
 // The method is not called `free`, so that `-autofree` never calls it on a copy by itself.
 @[unsafe]
 pub fn (mut c AesCipher) wipe() {
