@@ -336,6 +336,294 @@ fn main() {
 }
 "
 
+// A call can also give back the storage of a string argument, so a literal that stores its
+// result does not own all of its parts: the caller has to keep copying the result.
+const autofree_mixed_param_return_strings_source = "module main
+
+import os
+
+struct Id {
+	a string
+	b string
+}
+
+struct Holder {
+	name string
+	cb   fn (string) string = named
+}
+
+fn named(s string) string {
+	return s
+}
+
+fn (h Holder) nm() string {
+	return h.name
+}
+
+fn mk(s string) Id {
+	return Id{s.repeat(2), s.repeat(3)}
+}
+
+fn ident[T](x T) T {
+	return x
+}
+
+@[manualfree]
+fn man(s string) string {
+	return s
+}
+
+fn view(s string) string {
+	return unsafe { tos(s.str, s.len) }
+}
+
+fn local_view(s string) string {
+	x := unsafe { tos(s.str, s.len) }
+	return x
+}
+
+fn forward(s string) string {
+	return man(s)
+}
+
+fn branch(s string) string {
+	return if s.len > 100 { 'x' } else { s }
+}
+
+fn pick(a []string) string {
+	return a[0]
+}
+
+fn by_callback(cb fn (string) string, f bool, id Id) Id {
+	if f {
+		return Id{cb(id.a), cb(id.b)}
+	}
+	return id
+}
+
+fn by_field(h Holder, f bool, id Id) Id {
+	if f {
+		return Id{
+			...id
+			b: h.cb(id.b)
+		}
+	}
+	return id
+}
+
+fn by_closure(f bool, id Id) Id {
+	if f {
+		c := fn (s string) string {
+			return s
+		}
+		return Id{c(id.a), id.b}
+	}
+	return id
+}
+
+fn by_generic(f bool, id Id) Id {
+	if f {
+		return Id{ident(id.a), ident[string](id.b)}
+	}
+	return id
+}
+
+fn by_manualfree(f bool, id Id) Id {
+	if f {
+		return Id{man(id.a), man(id.b)}
+	}
+	return id
+}
+
+fn by_tos(f bool, id Id) Id {
+	if f {
+		return Id{view(id.a), unsafe { tos(id.b.str, id.b.len) }}
+	}
+	return id
+}
+
+fn by_local_tos(f bool, id Id) Id {
+	if f {
+		return Id{local_view(id.a), forward(id.b)}
+	}
+	return id
+}
+
+fn by_branch(f bool, id Id) Id {
+	if f {
+		return Id{branch(id.a), unsafe { id.b }}
+	}
+	return id
+}
+
+fn by_nested(f bool, id Id) Id {
+	if f {
+		return Id{if id.a.len > 100 { 'x' } else { man(id.a) }, id.b}
+	}
+	return id
+}
+
+// The instance of a generic function stores its parameters without a copy.
+fn by_generic_fn[T](t T, f bool, id Id) Id {
+	if f {
+		return Id{t, id.a}
+	}
+	return id
+}
+
+// These literals own their strings.
+fn owned_methods(h Holder, f bool, id Id) Id {
+	if f {
+		return Id{h.nm(), id.b.trim_left('z')}
+	}
+	return id
+}
+
+fn owned_calls(names []string, f bool, id Id) Id {
+	if f {
+		return Id{pick(names), os.file_name(id.b)}
+	}
+	return id
+}
+
+fn owned_reads(m map[string]string, f bool, id Id) Id {
+	if f {
+		return Id{m['k'] or { id.a }, if id.a.len > 100 { 'x' } else { id.b }}
+	}
+	return id
+}
+
+fn owned_local(cb fn (string) string, f bool, id Id) Id {
+	if f {
+		x := cb(id.a)
+		return Id{x, id.b + 'q'}
+	}
+	return id
+}
+
+fn methods_len(h Holder, f bool, id Id) int {
+	r := owned_methods(h, f, id)
+	return r.b.len
+}
+
+fn calls_len(names []string, f bool, id Id) int {
+	r := owned_calls(names, f, id)
+	return r.b.len
+}
+
+fn reads_len(m map[string]string, f bool, id Id) int {
+	r := owned_reads(m, f, id)
+	return r.b.len
+}
+
+fn local_len(f bool, id Id) int {
+	r := owned_local(named, f, id)
+	return r.b.len
+}
+
+fn main() {
+	id := mk('i')
+	h := Holder{
+		name: 'n'.repeat(3)
+		cb:   fn (s string) string {
+			return s
+		}
+	}
+	names := ['p'.repeat(2)]
+	m := {
+		'k': 'v'.repeat(3)
+	}
+	mut n := 0
+	eprintln('BEGIN callback')
+	for i in 0 .. 4 {
+		r := by_callback(fn (s string) string {
+			return s
+		}, i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END callback')
+	assert id.a == 'ii' && id.b == 'iii'
+	eprintln('BEGIN field')
+	for i in 0 .. 4 {
+		r := by_field(h, i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END field')
+	eprintln('BEGIN closure')
+	for i in 0 .. 4 {
+		r := by_closure(i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END closure')
+	eprintln('BEGIN generic')
+	for i in 0 .. 4 {
+		r := by_generic(i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END generic')
+	eprintln('BEGIN manualfree')
+	for i in 0 .. 4 {
+		r := by_manualfree(i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END manualfree')
+	eprintln('BEGIN tos')
+	for i in 0 .. 4 {
+		r := by_tos(i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END tos')
+	eprintln('BEGIN local_tos')
+	for i in 0 .. 4 {
+		r := by_local_tos(i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END local_tos')
+	eprintln('BEGIN branch')
+	for i in 0 .. 4 {
+		r := by_branch(i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END branch')
+	eprintln('BEGIN nested')
+	for i in 0 .. 4 {
+		r := by_nested(i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END nested')
+	eprintln('BEGIN generic_fn')
+	for i in 0 .. 4 {
+		r := by_generic_fn(id.b, i % 2 == 0, id)
+		n += r.b.len
+	}
+	eprintln('END generic_fn')
+	eprintln('BEGIN methods')
+	for i in 0 .. 4 {
+		n += methods_len(h, i % 2 == 0, id)
+	}
+	eprintln('END methods')
+	eprintln('BEGIN calls')
+	for i in 0 .. 4 {
+		n += calls_len(names, i % 2 == 0, id)
+	}
+	eprintln('END calls')
+	eprintln('BEGIN reads')
+	for i in 0 .. 4 {
+		n += reads_len(m, i % 2 == 0, id)
+	}
+	eprintln('END reads')
+	eprintln('BEGIN local')
+	for i in 0 .. 4 {
+		n += local_len(i % 2 == 0, id)
+	}
+	eprintln('END local')
+	assert id.a == 'ii' && id.b == 'iii'
+	assert h.name == 'nnn' && names[0] == 'pp' && m['k'] == 'vvv'
+	assert n == 168
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -376,6 +664,33 @@ fn test_autofree_mixed_param_return() {
 			// A leak is acceptable here, but a free of the argument's storage is not.
 			allocs, frees := count_allocs_and_frees(region(out.output, name))
 			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
+		}
+	}
+}
+
+fn test_autofree_mixed_param_return_string_parts() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_mixed_param_return_strings_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_mixed_param_return_strings_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+			source])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		for name in ['callback', 'field', 'closure', 'generic', 'manualfree', 'tos', 'local_tos',
+			'branch', 'nested', 'generic_fn', 'local'] {
+			// A leak is acceptable here, but a free of the argument's storage is not.
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
+			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
+		}
+		for name in ['methods', 'calls', 'reads'] {
+			allocs, frees := count_allocs_and_frees(region(out.output, name))
+			assert allocs > 0, out.output
+			assert frees == allocs, '${jobs} ${name}: ${out.output}'
 		}
 	}
 }

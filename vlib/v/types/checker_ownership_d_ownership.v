@@ -6686,6 +6686,15 @@ fn (tc &TypeChecker) ownership_subtree_rebinds_parameter(id flat.NodeId, name st
 	if !tc.valid_node_id(id) { return false }
 	node := tc.a.node(id)
 	if node.kind in [.fn_literal, .lambda_expr] { return false }
+	if tc.ownership_node_rebinds(node, name) { return true }
+	for i in 0 .. node.children_count {
+		if tc.ownership_subtree_rebinds_parameter(tc.a.child(node, i), name) { return true }
+	}
+	return false
+}
+
+// ownership_node_rebinds reports whether the statement `node` itself declares `name`.
+fn (tc &TypeChecker) ownership_node_rebinds(node &flat.Node, name string) bool {
 	if node.kind == .decl_assign {
 		for lhs_id in tc.multi_assign_lhs_ids(*node) {
 			lhs := tc.a.node(lhs_id)
@@ -6701,9 +6710,6 @@ fn (tc &TypeChecker) ownership_subtree_rebinds_parameter(id flat.NodeId, name st
 		if binding.kind == .ident && binding.value == name { return true }
 	} else if node.kind == .comptime_for && comptime_for_declares_var_in_value(node.value, name) {
 		return true
-	}
-	for i in 0 .. node.children_count {
-		if tc.ownership_subtree_rebinds_parameter(tc.a.child(node, i), name) { return true }
 	}
 	return false
 }
@@ -7279,6 +7285,8 @@ const max_fresh_return_call_depth = 3
 fn (tc &TypeChecker) ownership_fn_returns_param_or_fresh_value(fn_name string, ret Type) bool {
 	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
 	decl_id := flat.NodeId(decl.idx)
+	// An instance of a generic function can lose the copies of the values that it stores.
+	if tc.infer_decl_generic_param_ids(*tc.a.node(decl_id)).len > 0 { return false }
 	params := tc.ownership_by_value_params(decl_id, ret)
 	return tc.ownership_returned_values(decl_id, decl_id, ret, params, 0) == .fresh
 }
@@ -7357,7 +7365,7 @@ fn (tc &TypeChecker) ownership_returned_value(decl_id flat.NodeId, expr_id flat.
 			return tc.ownership_returned_call_value(decl_id, id, typ, params, depth)
 		}
 		.struct_init, .assoc, .array_literal, .array_init, .map_init {
-			return if tc.ownership_literal_owns_its_parts(id, typ, params) {
+			return if tc.ownership_literal_owns_its_parts(decl_id, id, typ, params) {
 				.fresh
 			} else {
 				.unknown
@@ -7393,6 +7401,7 @@ fn (tc &TypeChecker) ownership_returned_call_value(decl_id flat.NodeId, id flat.
 	if decl.mod != callee_module || callee_node.kind != .fn_decl
 		|| callee_node.skip_ownership_drops()
 		|| tc.declaration_has_attribute(callee_id, 'manualfree')
+		|| tc.infer_decl_generic_param_ids(*callee_node).len > 0
 		|| tc.ownership_fn_keeps_value_semantics(*callee_node) {
 		return .unknown
 	}
@@ -7407,7 +7416,7 @@ fn (tc &TypeChecker) ownership_returned_call_value(decl_id flat.NodeId, id flat.
 
 // ownership_literal_owns_its_parts reports whether every part of a struct, array or map
 // literal is stored as an independent value.
-fn (tc &TypeChecker) ownership_literal_owns_its_parts(id flat.NodeId, typ Type, params map[string]bool) bool {
+fn (tc &TypeChecker) ownership_literal_owns_its_parts(decl_id flat.NodeId, id flat.NodeId, typ Type, params map[string]bool) bool {
 	node := tc.a.node(id)
 	clean := unalias_type(typ)
 	mut struct_id := clean.source_type_id()
@@ -7463,18 +7472,22 @@ fn (tc &TypeChecker) ownership_literal_owns_its_parts(id flat.NodeId, typ Type, 
 				return false
 			}
 		}
-		if !tc.ownership_literal_part_is_independent(part_id, part_type, params) { return false }
+		if !tc.ownership_literal_part_is_independent(decl_id, part_id, part_type, params) {
+			return false
+		}
 	}
 	return true
 }
 
-fn (tc &TypeChecker) ownership_literal_part_is_independent(expr_id flat.NodeId, typ Type, params map[string]bool) bool {
-	// Functions return their strings as copies, so a string part has its own storage.
-	if unalias_type(typ) is String || !tc.ownership_type_requires_destruction(typ) { return true }
+fn (tc &TypeChecker) ownership_literal_part_is_independent(decl_id flat.NodeId, expr_id flat.NodeId, typ Type, params map[string]bool) bool {
+	if unalias_type(typ) is String {
+		return tc.ownership_string_is_independent(decl_id, expr_id, .stored, 0)
+	}
+	if !tc.ownership_type_requires_destruction(typ) { return true }
 	mut id := tc.ownership_unwrap_expr(expr_id)
 	if !tc.valid_node_id(id) { return false }
 	if tc.a.node(id).kind in [.struct_init, .assoc, .array_literal, .array_init, .map_init] {
-		return tc.ownership_literal_owns_its_parts(id, typ, params)
+		return tc.ownership_literal_owns_its_parts(decl_id, id, typ, params)
 	}
 	// A literal copies a by-value parameter, or a field of one, that it stores.
 	for tc.valid_node_id(id) && tc.a.node(id).kind == .selector
@@ -7482,6 +7495,284 @@ fn (tc &TypeChecker) ownership_literal_part_is_independent(expr_id flat.NodeId, 
 		id = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(id), 0))
 	}
 	return tc.valid_node_id(id) && tc.a.node(id).kind == .ident && tc.a.node(id).value in params
+}
+
+// OwnershipStringUse tells which reads of existing strings -autofree clones.
+enum OwnershipStringUse {
+	stored   // a part of a literal: a read is cloned, also in a branch
+	returned // a returned value, or the value of a local: only a direct read is cloned
+	uncopied // a branch or an `unsafe` block of a returned value: no read is cloned
+}
+
+// max_independent_string_depth bounds how many nested calls and locals
+// ownership_string_is_independent follows.
+const max_independent_string_depth = 4
+
+// ownership_string_is_independent reports whether the string `expr_id` in the function
+// `decl_id` has storage that no other value owns, once it is used as `use` says. Not every
+// call gives such a string: a function value, a generic or `@[manualfree]` function, and an
+// `unsafe` view can give back the storage of an argument. As the answer must be the same
+// before and after the body is checked, it uses only declarations and syntax, and it is
+// false for everything that these do not prove.
+fn (tc &TypeChecker) ownership_string_is_independent(decl_id flat.NodeId, expr_id flat.NodeId, use OwnershipStringUse, depth int) bool {
+	id := tc.ownership_unwrap_expr(expr_id)
+	if depth > max_independent_string_depth || !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	// A read stays a clone only in a literal when it is in a branch.
+	branch_use := if use == .stored { use } else { OwnershipStringUse.uncopied }
+	match node.kind {
+		.string_literal, .string_interp {
+			return true
+		}
+		.infix {
+			return node.op == .plus
+		}
+		.ident {
+			return use == .stored || (use == .returned
+				&& tc.ownership_local_string_is_independent(decl_id, node.value, depth))
+		}
+		.selector, .index {
+			return use != .uncopied && tc.ownership_expr_ident_root(id) != ''
+		}
+		.if_expr, .match_stmt {
+			if node.kind == .if_expr && node.children_count < 3 { return false }
+			for i in 1 .. node.children_count {
+				if !tc.ownership_string_tail_is_independent(decl_id, tc.a.child(node, i),
+					branch_use, depth) {
+					return false
+				}
+			}
+			return node.children_count > 1
+		}
+		.or_expr {
+			if node.children_count == 0
+				|| !tc.ownership_string_is_independent(decl_id, tc.a.child(node, 0), branch_use, depth) {
+				return false
+			}
+			return node.value in ['!', '?'] || (node.children_count == 2
+				&& tc.ownership_string_tail_is_independent(decl_id, tc.a.child(node, 1), branch_use, depth))
+		}
+		.block {
+			return node.value == 'unsafe'
+				&& tc.ownership_string_tail_is_independent(decl_id, id, .uncopied, depth)
+		}
+		.call {
+			return tc.ownership_call_string_is_independent(decl_id, id, depth)
+		}
+		else {
+			return false
+		}
+	}
+}
+
+// ownership_string_tail_is_independent is ownership_string_is_independent for the value of a
+// branch. A branch that returns has no value.
+fn (tc &TypeChecker) ownership_string_tail_is_independent(decl_id flat.NodeId, branch_id flat.NodeId, use OwnershipStringUse, depth int) bool {
+	tail := tc.branch_tail_expr_id(branch_id)
+	if !tc.valid_node_id(tail) { return false }
+	return tc.a.node(tail).kind == .return_stmt
+		|| tc.ownership_string_is_independent(decl_id, tail, use, depth)
+}
+
+// ownership_expr_ident_root returns the name that a chain of field and element reads starts
+// with, or '' when it starts with another expression, such as a call.
+fn (tc &TypeChecker) ownership_expr_ident_root(expr_id flat.NodeId) string {
+	mut id := tc.ownership_unwrap_expr(expr_id)
+	for tc.valid_node_id(id) {
+		node := tc.a.node(id)
+		if node.kind == .ident { return node.value }
+		if node.kind !in [.selector, .index] || node.children_count == 0 { break }
+		id = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	}
+	return ''
+}
+
+// ownership_local_string_is_independent reports whether the return of `name` gives an
+// independent string: the return copies a by-value parameter and moves a local, so every
+// value of the local has to be independent.
+fn (tc &TypeChecker) ownership_local_string_is_independent(decl_id flat.NodeId, name string, depth int) bool {
+	mut values := []flat.NodeId{}
+	if !tc.ownership_collect_local_values(decl_id, name, mut values) { return false }
+	fn_node := tc.a.node(decl_id)
+	if param := tc.ownership_fn_param(fn_node, name) {
+		return values.len == 0 && !param.is_mut && param.op != .amp
+	}
+	for value in values {
+		if !tc.ownership_string_is_independent(decl_id, value, .returned, depth + 1) {
+			return false
+		}
+	}
+	return values.len > 0
+}
+
+fn (tc &TypeChecker) ownership_fn_param(fn_node &flat.Node, name string) ?&flat.Node {
+	for i in 0 .. fn_node.children_count {
+		param := tc.child_of_kind(fn_node, i, .param) or { continue }
+		if param.value == name { return param }
+	}
+	return none
+}
+
+// ownership_collect_local_values collects the values that the statements under `id` assign to
+// `name`. It returns false when one of them can change `name` in another way.
+fn (tc &TypeChecker) ownership_collect_local_values(id flat.NodeId, name string, mut values []flat.NodeId) bool {
+	if !tc.valid_node_id(id) { return true }
+	node := tc.a.node(id)
+	match node.kind {
+		.decl_assign, .assign {
+			for lhs in tc.multi_assign_lhs_ids(*node) {
+				if !tc.ownership_expr_names_local(lhs, name) { continue }
+				if node.children_count != 2 || node.value != '' { return false }
+				// `+=` gives a new string.
+				if node.op != .plus_assign { values << tc.a.child(node, 1) }
+			}
+		}
+		.for_in_stmt, .select_branch, .comptime_for {
+			if tc.ownership_node_rebinds(node, name) { return false }
+		}
+		.prefix {
+			if node.op == .amp && tc.ownership_expr_ident_root(tc.a.child(node, 0)) == name {
+				return false
+			}
+		}
+		.call {
+			for i in 1 .. node.children_count {
+				arg := tc.a.child(node, i)
+				if tc.valid_node_id(arg) && tc.a.node(arg).is_mut
+					&& tc.ownership_expr_mentions_name(arg, name) {
+					return false
+				}
+			}
+		}
+		.fn_literal {
+			// A captured local is copied into the closure.
+			return true
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_collect_local_values(tc.a.child(node, i), name, mut values) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_call_string_is_independent reports whether the call `id` in the function
+// `decl_id` is a direct call whose string result is a copy or new.
+fn (tc &TypeChecker) ownership_call_string_is_independent(decl_id flat.NodeId, id flat.NodeId, depth int) bool {
+	name := tc.ownership_declared_callee(decl_id, id, 0) or { return false }
+	if name.starts_with('string.') && tc.ownership_fn_declared_in_builtin(name) {
+		// The methods of `string` return copies, except this one, which returns a view.
+		return name != 'string.substr_unsafe'
+	}
+	if tc.ownership_builtin_fresh_copy_call_name(name)
+		|| tc.ownership_independent_builtin_call(name, flat.source_type_string) {
+		return true
+	}
+	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	callee_id := flat.NodeId(decl.idx)
+	callee := tc.a.node(callee_id)
+	if callee.kind != .fn_decl || callee.skip_ownership_drops()
+		|| tc.declaration_has_attribute(callee_id, 'manualfree')
+		|| tc.infer_decl_generic_param_ids(*callee).len > 0
+		|| tc.ownership_fn_keeps_value_semantics(*callee) {
+		return false
+	}
+	ret := tc.fn_ret_types[name] or { return false }
+	if unalias_type(unwrap_option_or_result(unalias_type(ret))) !is String { return false }
+	mut returns := []flat.NodeId{}
+	tc.ownership_collect_returns(callee, false, mut returns)
+	for value in returns {
+		value_id := tc.ownership_unwrap_expr(value)
+		if tc.valid_node_id(value_id) && (tc.a.node(value_id).kind == .none_expr
+			|| tc.ownership_call_is_builtin_error_ctor(value_id, decl.mod)) {
+			continue
+		}
+		if !tc.ownership_string_is_independent(callee_id, value, .returned, depth + 1) {
+			return false
+		}
+	}
+	return returns.len > 0
+}
+
+// ownership_declared_callee returns the name of the function or method that the call `id`
+// in the function `decl_id` names directly, and none for a call through a value.
+fn (tc &TypeChecker) ownership_declared_callee(decl_id flat.NodeId, id flat.NodeId, depth int) ?string {
+	call := tc.a.node(id)
+	if call.children_count == 0 { return none }
+	callee := tc.a.child_node(call, 0)
+	fn_node := tc.a.node(decl_id)
+	// Names in another file can mean something else.
+	if tc.ownership_fn_decl_file(*fn_node) != tc.cur_file { return none }
+	if callee.kind == .ident {
+		// A parameter or a local can hold a function value under the name of a function.
+		if tc.ownership_fn_binds_name(decl_id, callee.value) { return none }
+		return tc.local_bare_fn_key(callee.value)
+	}
+	if callee.kind != .selector || callee.children_count == 0 { return none }
+	base_id := tc.a.child(callee, 0)
+	base := tc.a.node(base_id)
+	if base.kind == .ident && !tc.ownership_fn_binds_name(decl_id, base.value) {
+		mod := tc.resolve_import_alias(base.value)?
+		name := '${mod}.${callee.value}'
+		return if name in tc.fn_ret_types { name } else { none }
+	}
+	recv := tc.ownership_declared_type(decl_id, base_id, depth + 1)?
+	if _ := tc.struct_field_type(unalias_type(unwrap_pointer(recv)).source_type_id(), callee.value) {
+		return none
+	}
+	for name in receiver_method_name_candidates(unwrap_pointer(recv), callee.value, tc.cur_module) {
+		if name in tc.fn_ret_types && tc.method_can_be_called_on_receiver(recv, callee.value, name) {
+			return name
+		}
+	}
+	return none
+}
+
+// ownership_fn_binds_name reports whether the function has a parameter or a local `name`.
+fn (tc &TypeChecker) ownership_fn_binds_name(decl_id flat.NodeId, name string) bool {
+	if _ := tc.ownership_fn_param(tc.a.node(decl_id), name) { return true }
+	return tc.ownership_subtree_rebinds_parameter(decl_id, name)
+}
+
+// ownership_declared_type returns the type of a parameter, of a field or element read from
+// one, of a string, or of the result of a direct call, as the declarations give it.
+fn (tc &TypeChecker) ownership_declared_type(decl_id flat.NodeId, expr_id flat.NodeId, depth int) ?Type {
+	id := tc.ownership_unwrap_expr(expr_id)
+	if depth > max_independent_string_depth || !tc.valid_node_id(id) { return none }
+	node := tc.a.node(id)
+	match node.kind {
+		.string_literal, .string_interp {
+			return Type(String{})
+		}
+		.ident {
+			if tc.ownership_subtree_rebinds_parameter(decl_id, node.value) { return none }
+			param := tc.ownership_fn_param(tc.a.node(decl_id), node.value)?
+			return tc.parse_type(param.typ)
+		}
+		.selector {
+			if node.children_count == 0 { return none }
+			base := tc.ownership_declared_type(decl_id, tc.a.child(node, 0), depth + 1)?
+			return tc.struct_field_type(unalias_type(unwrap_pointer(base)).source_type_id(), node.value)
+		}
+		.index {
+			if node.children_count < 2 { return none }
+			base := tc.ownership_declared_type(decl_id, tc.a.child(node, 0), depth + 1)?
+			if node.value == 'range' || tc.a.child_node(node, 1).kind == .range { return base }
+			clean := unalias_type(unwrap_pointer(base))
+			if clean is Array { return *clean.elem_type }
+			if clean is Map { return *clean.value_type }
+			return none
+		}
+		.call {
+			name := tc.ownership_declared_callee(decl_id, id, depth + 1)?
+			return tc.fn_ret_types[name] or { return none }
+		}
+		else {
+			return none
+		}
+	}
 }
 
 // ownership_autofree_copies_value_parameter reports whether `id` reads a visible
