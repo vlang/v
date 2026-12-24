@@ -1,0 +1,7 @@
+vlib/v/checker/tests/match_expr_cast_branch_variable_then_cast_mismatch_err.vv:7:10: error: the type of the last expression in the first match branch was an explicit `u32`, not `i64`
+    5 |         1 { u32(1) }
+    6 |         2 { u }
+    7 |         else { i64(-5) }
+      |                ~~~~~~~
+    8 |     }
+    9 |     println(x)
