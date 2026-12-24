@@ -289,7 +289,7 @@ there is a compatible version for your system, and installed under the V `thirdp
 For regular non-production builds on supported hosts, V prefers a working bundled TCC, then a
 working `tcc` from `PATH`, before using the platform compiler. The system fallback is selected only
 when required V runtime artifacts are available, including the bundled `libgc.a` used by default
-glibc and Windows Boehm builds.
+glibc Boehm builds. On Windows, TCC builds compile the Boehm collector from source.
 
 On macOS, regular builds and `v self` use TCC by default, including on Darwin 27 and later.
 Use a current TCC bundle built with the Mach-O zero-fill fix for

@@ -91,7 +91,11 @@ $if linux && livemain ? {
 	#flag -rdynamic
 }
 
-$if use_bundled_libgc ?&& !(linux && sharedlive ?) {
+// Windows TinyCC compiles the collector from source, unless `-d dynamic_boehm` asks for the
+// archive. The prebuilt `thirdparty/tcc/lib/libgc.a` was built without NO_WRAP_MARK_SOME, and
+// no `#flag` can change an archive: a thread's first collection hung in `signal()` when a
+// stopped thread held the C heap lock (#31518).
+$if (use_bundled_libgc ? && !(linux && sharedlive ?)) || (windows && tinyc && !dynamic_boehm ?) {
 	#flag -I @VEXEROOT/thirdparty/libgc/include
 	#flag -DALL_INTERIOR_POINTERS=1
 	$if windows && tinyc {
@@ -253,11 +257,8 @@ $if linux && sharedlive ? {
 		#flag -DCONSOLE_LOG=1
 		#flag -luser32
 		$if tinyc {
+			// The collector itself is compiled from source, by the block above.
 			#flag -I @VEXEROOT/thirdparty/libgc/include
-			$if !use_bundled_libgc ? {
-				#flag -DGC_BUILTIN_ATOMIC=1
-				#flag @VEXEROOT/thirdparty/tcc/lib/libgc.a
-			}
 		} $else $if msvc {
 			// Build libatomic_ops
 			#flag @VEXEROOT/thirdparty/libatomic_ops/atomic_ops.o

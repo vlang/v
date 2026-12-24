@@ -120,11 +120,12 @@ fn test_copied_bundled_tcc_builds_a_program_on_macos() {
 	assert !os.exists(broken)
 }
 
-fn windows_tinyc_gc_flags(bundled bool, thread_local bool) []string {
+fn windows_tinyc_gc_flags(bundled bool, thread_local bool, more_defines ...string) []string {
 	mut prefs := pref.new_preferences()
 	prefs.target = pref.target_from('windows', 'amd64') or { panic(err) }
 	prefs.ccompiler = 'tinyc'
 	prefs.user_defines = ['gcboehm']
+	prefs.user_defines << more_defines
 	if bundled {
 		prefs.user_defines << 'use_bundled_libgc'
 	}
@@ -140,9 +141,18 @@ fn windows_tinyc_gc_flags(bundled bool, thread_local bool) []string {
 	return cgen.cache_directive_flags(a, @VEXEROOT, prefs.target, prefs.compile_values)
 }
 
-fn test_windows_tinyc_collector_source_flags_preserve_the_prebuilt_default() {
+fn test_windows_tinyc_builds_the_collector_from_source_by_default() {
+	// The prebuilt archive lacks NO_WRAP_MARK_SOME, which only a source build can apply (#31518).
 	flags := windows_tinyc_gc_flags(false, true)
-	assert flags.any(it.replace('\\', '/').ends_with('/thirdparty/tcc/lib/libgc.a')), flags.str()
+	assert !flags.any(it.contains('libgc.a')), flags.str()
+	assert flags.any(it.ends_with('gc_tinyc_windows.o')), flags.str()
+	assert flags.any(it == '-DNO_WRAP_MARK_SOME=1'), flags.str()
+	assert flags == windows_tinyc_gc_flags(true, true)
+}
+
+fn test_windows_tinyc_dynamic_boehm_links_the_library_without_a_source_build() {
+	flags := windows_tinyc_gc_flags(false, true, 'dynamic_boehm')
+	assert flags.any(it == '-lgc'), flags.str()
 	assert !flags.any(it.contains('gc_tinyc_windows.o')), flags.str()
 }
 
