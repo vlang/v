@@ -39,3 +39,11 @@ fn test_alias_return_of_a_generic_method_keeps_its_alias() {
 	assert typeof(l).name == 'Label'
 	assert '${l}' == 'Label(x)'
 }
+
+fn test_receiver_type_parameter_preserves_an_alias() {
+	box := Generic[Label]{ field: Label('test') }
+	value := box.foo()
+	assert typeof(value).name == 'Label'
+	assert value.str() == 'Label(test)'
+	assert '${value}' == 'Label(test)'
+}

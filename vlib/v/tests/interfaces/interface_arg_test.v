@@ -6,7 +6,7 @@ struct Test {
 
 struct Cmdable {
 mut:
-	call fn (cmd ITest)
+	call fn (cmd ITest) = test
 }
 
 fn (t Test) test(a ITest) {}

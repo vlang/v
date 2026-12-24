@@ -180,6 +180,21 @@ static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t*
 	*fp = (uintptr_t)mc->regs[29];
 	*sp = (uintptr_t)mc->sp;
 	return 1;
+#elif defined(__linux__) && defined(__riscv) && __riscv_xlen == 64
+	ucontext_t* uc = (ucontext_t*)context;
+	*pc = (uintptr_t)uc->uc_mcontext.__gregs[0];
+	// The frame record is below the address in s0 here, not at it as the frame
+	// walk expects, so only the interrupted function is reported.
+	*fp = 0;
+	*sp = (uintptr_t)uc->uc_mcontext.__gregs[2];
+	return 1;
+#elif defined(__linux__) && defined(__s390x__) && defined(__GLIBC__) && defined(__USE_MISC)
+	ucontext_t* uc = (ucontext_t*)context;
+	*pc = (uintptr_t)uc->uc_mcontext.psw.addr;
+	// This ABI has no frame pointer chain, so only the interrupted function is reported.
+	*fp = 0;
+	*sp = (uintptr_t)uc->uc_mcontext.gregs[15];
+	return 1;
 #else
 	(void)pc;
 	(void)fp;

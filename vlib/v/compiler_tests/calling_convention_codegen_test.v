@@ -18,7 +18,18 @@ fn test_calling_conventions_reach_callback_types_and_function_declarators() {
 	defer { os.rmdir_all(root) or {} }
 	fixture := os.join_path(@VEXEROOT, 'vlib/v/compiler_tests/testdata/calling_conventions.vv')
 	output := os.join_path(root, 'callbacks.c')
-	generate := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', output, fixture])
+	// The C externs need only prototypes in this fixture. Run its V callbacks
+	// separately, so the executable does not require a foreign object to link.
+	mut source := os.read_file(fixture)!
+	for call in ['inferred_external := C.std_external', 'inferred_external(1)', 'C.std_external(1)',
+		'C.fast_external(fast)', 'C.cdecl_external(1)', 'C.int_external(int_callback)'] {
+		source = source.replace(call, '')
+	}
+	runtime_source := os.join_path(root, 'runtime.v')
+	os.write_file(runtime_source, source)!
+	generate_job := spawn os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', output, fixture])
+	run := os.exec([@VEXE, '-nocache', '-gc', 'none', 'run', runtime_source])
+	generate := generate_job.wait()
 	assert generate.exit_code == 0, generate.output
 	code := os.read_file(output)!
 	std_name := calling_convention_typedef_name(code, 'stdcall')
@@ -55,16 +66,6 @@ fn test_calling_conventions_reach_callback_types_and_function_declarators() {
 		assert code.contains('static int VCALLCONV(stdcall) int_callback_callback_adapter_')
 	}
 
-	// The C externs need only prototypes in this fixture. Run its V callbacks
-	// separately, so the executable does not require a foreign object to link.
-	mut source := os.read_file(fixture)!
-	for call in ['inferred_external := C.std_external', 'inferred_external(1)', 'C.std_external(1)',
-		'C.fast_external(fast)', 'C.cdecl_external(1)', 'C.int_external(int_callback)'] {
-		source = source.replace(call, '')
-	}
-	runtime_source := os.join_path(root, 'runtime.v')
-	os.write_file(runtime_source, source)!
-	run := os.exec([@VEXE, '-nocache', '-gc', 'none', 'run', runtime_source])
 	assert run.exit_code == 0, run.output
 
 	// A 32-bit object exposes calling-convention mismatches that x64's unified

@@ -64,44 +64,6 @@ fn headerless_linux_bootstrap_c() !string {
 	return c_file
 }
 
-fn test_brotli_binding_retains_its_native_headers() {
-	$if !macos {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'brotli_native_headers_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	c_file := os.join_path(root, 'main.c')
-	os.write_file(source, 'import compress.brotli
-fn main() {
-	encoded := brotli.compress("hello".bytes(), brotli.CompressParams{}) or { panic(err) }
-	decoded := brotli.decompress(encoded, brotli.DecompressParams{}) or { panic(err) }
-	assert decoded.bytestr() == "hello"
-}
-')!
-	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
-	assert generated.exit_code == 0, generated.output
-	code := os.read_file(c_file)!
-	assert code.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
-}
-
-fn test_headerless_test_statistics_without_importing_time() {
-	$if windows || freestanding || vinix {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_test_statistics_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'statistics_test.v')
-	os.write_file(source, 'fn test_statistics() { assert 6 * 7 == 42 }\n')!
-	run := run_headerless_target_v(['-nocache', '-cc', 'clang', '-stats', source])
-	assert run.exit_code == 0, run.output
-	assert run.output.contains('1 passed'), run.output
-}
-
 fn test_headerless_os_declarations_pass_clang_diagnostics() {
 	$if !linux || freestanding {
 		return
@@ -148,13 +110,28 @@ fn test_posix_hello_world_c_has_no_includes() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'hello_world.v')
-	c_file := os.join_path(root, 'hello_world.c')
 	os.write_file(source, "println('Hello, World!')\n")!
-	for gc in ['none', 'boehm', 'boehm_leak'] {
+	collectors := ['none', 'boehm', 'boehm_leak']
+	mut runs := []thread os.Result{}
+	for gc in collectors {
 		program := os.join_path(root, 'hello_world_${gc}')
 		// An explicit C backend keeps the source file used by this build.
-		run := run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc', gc, '-o',
-			program, 'run', source])
+		runs << spawn run_headerless_v(['-b', 'c', '-nocache', '-no-retry-compilation', '-gc',
+			gc, '-o', program, 'run', source])
+	}
+	// Generate C for the three targets while the host executables build.
+	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
+	targets := ['linux', 'wasm32_emscripten', 'windows']
+	mut builds := []thread os.Result{}
+	for target in targets {
+		c_file := os.join_path(root, 'hello_world_${target}.c')
+		builds << spawn run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
+	}
+	run_results := runs.wait()
+	build_results := builds.wait()
+	for i, run in run_results {
+		gc := collectors[i]
+		program := os.join_path(root, 'hello_world_${gc}')
 		assert run.exit_code == 0, run.output
 		assert run.output == 'Hello, World!\n', run.output
 		code := os.read_file('${program}.c')!
@@ -163,16 +140,15 @@ fn test_posix_hello_world_c_has_no_includes() {
 		assert code.contains('int puts(const char*'), gc
 		assert !code.contains('malloc') && !code.contains('GC_') && !code.contains('gc_'), gc
 	}
-	// These exercise the driver with a host, WebAssembly, and Windows target.
-	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
-	for target in ['linux', 'wasm32_emscripten', 'windows'] {
-		generated := run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
+	for i, generated in build_results {
+		target := targets[i]
+		c_file := os.join_path(root, 'hello_world_${target}.c')
 		assert generated.exit_code == 0, generated.output
 		assert !os.read_file(c_file)!.contains('#include'), target
 	}
 }
 
-fn test_bodyless_libc_bindings_compile_without_headers() {
+fn test_headerless_statistics_libc_and_boehm() {
 	$if windows || freestanding || vinix {
 		return
 	}
@@ -181,8 +157,14 @@ fn test_bodyless_libc_bindings_compile_without_headers() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'main.c.v')
-	os.write_file(source, 'fn C.strlen(const_s &char) uint
+	// Keep the test file isolated so -stats works without importing time
+	// or compiling the libc fixture as part of its module.
+	stats_dir := os.join_path(root, 'stats')
+	os.mkdir_all(stats_dir)!
+	stats_source := os.join_path(stats_dir, 'statistics_test.v')
+	os.write_file(stats_source, 'fn test_statistics() { assert 6 * 7 == 42 }\n')!
+	libc_source := os.join_path(root, 'main.c.v')
+	os.write_file(libc_source, 'fn C.strlen(const_s &char) uint
 fn C.puts(const_s &char) i32
 
 fn main() {
@@ -193,9 +175,23 @@ fn main() {
 	C.puts(c"OK")
 }
 ')!
-	run := run_headerless_target_v(['-nocache', '-gc', 'none', 'run', source])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'OK\n', run.output
+	thread_source, dlopen_source := write_headerless_boehm_sources(root)!
+	stats_job := spawn run_headerless_target_v(['-nocache', '-cc', 'clang', '-stats', stats_source])
+	libc_job := spawn run_headerless_target_v(['-nocache', '-gc', 'none', 'run', libc_source])
+	thread_job := spawn run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', thread_source])
+	dlopen_run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run',
+		dlopen_source])
+	thread_run := thread_job.wait()
+	libc := libc_job.wait()
+	stats := stats_job.wait()
+	assert stats.exit_code == 0, stats.output
+	assert stats.output.contains('1 passed'), stats.output
+	assert libc.exit_code == 0, libc.output
+	assert libc.output == 'OK\n', libc.output
+	assert thread_run.exit_code == 0, thread_run.output
+	assert thread_run.output == 'OK\n', thread_run.output
+	assert dlopen_run.exit_code == 0, dlopen_run.output
+	assert dlopen_run.output == 'OK\n', dlopen_run.output
 }
 
 fn test_bsd_executable_uses_native_sysctl_ownership() {
@@ -205,22 +201,30 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 	root := os.join_path(os.vtmp_dir(), 'bsd_executable_headers_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
-	c_file := os.join_path(root, 'main.c')
+	targets := ['freebsd', 'openbsd']
 	program := 'import os\nfn main() {\n executable := os.executable()\n assert os.is_file(executable)\n assert os.real_path(executable) == os.real_path(os.args[0])\n}\n'
-	for with_explicit_header in [false, true] {
-		os.write_file(source, if with_explicit_header {
-			'#include <time.h>\n' + program
-		} else {
-			program
-		})!
-		for target in ['freebsd', 'openbsd'] {
-			generated := run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target, '-o',
-				c_file, source])
+	// Separate inputs let both BSD targets build both variants concurrently.
+	standalone := os.join_path(root, 'standalone.c.v')
+	with_header := os.join_path(root, 'with_header.c.v')
+	os.write_file(standalone, program)!
+	os.write_file(with_header, '#include <time.h>\n' + program)!
+	sources := [standalone, with_header]
+	mut builds := []thread os.Result{}
+	for source in sources {
+		for target in targets {
+			builds << spawn run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target,
+				'-o', '${source}.${target}.c', source])
+		}
+	}
+	results := builds.wait()
+	for i, source in sources {
+		for j, target in targets {
+			generated := results[i * targets.len + j]
+			c_file := '${source}.${target}.c'
 			assert generated.exit_code == 0, generated.output
 			code := os.read_file(c_file)!
 			assert code.contains('sysctl('), target
-			if with_explicit_header {
+			if source == with_header {
 				assert code.contains('#include <sys/sysctl.h>'), '${target}: native headers own sysctl declarations'
 			} else {
 				assert !code.contains('#include <sys/sysctl.h>'), '${target}: standalone builds provide the core ABI'
@@ -244,17 +248,9 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 	}
 }
 
-fn test_headerless_boehm_registers_spawned_threads() {
-	$if windows || freestanding || vinix {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_gc_threads_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'fn churn() {
+fn write_headerless_boehm_sources(root string) !(string, string) {
+	thread_source := os.join_path(root, 'threads.v')
+	os.write_file(thread_source, 'fn churn() {
 	for i in 0 .. 8 {
 		values := []int{len: 1024, init: i}
 		gc_collect()
@@ -271,38 +267,8 @@ fn main() {
 	println("OK")
 }
 ')!
-	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', source])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'OK\n', run.output
-}
-
-fn test_headerless_runtime_prototypes_survive_warm_module_cache() {
-	$if windows || freestanding || vinix {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_cached_runtime_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	// Different bodies reuse builtin interfaces while rebuilding the program prefix.
-	for message in ['first', 'second'] {
-		os.write_file(source, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
-		run := run_headerless_host_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run',
-			source])
-		assert run.exit_code == 0, run.output
-		assert run.output == '${message}\ncleanup\n', run.output
-	}
-}
-
-fn test_boehm_dlopen_uses_platform_gc_redirects() {
-	$if windows || freestanding || vinix {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_gc_dlopen_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.c.v')
-	os.write_file(source, '#include <dlfcn.h>
+	dlopen_source := os.join_path(root, 'dlopen.c.v')
+	os.write_file(dlopen_source, '#include <dlfcn.h>
 fn C.dlopen(filename &char, flags i32) voidptr
 fn C.dlsym(handle voidptr, symbol &char) voidptr
 fn C.dlclose(handle voidptr) i32
@@ -314,9 +280,7 @@ fn main() {
  println("OK")
 }
 ')!
-	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run', source])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'OK\n', run.output
+	return thread_source, dlopen_source
 }
 
 fn assert_self_c_directory_bindings(code string) {
@@ -324,27 +288,34 @@ fn assert_self_c_directory_bindings(code string) {
 	assert code.starts_with('DIR* opendir(') || code.contains('\nDIR* opendir('), 'the CLI needs the pointer-returning POSIX opendir binding'
 }
 
-fn assert_self_c_compiler_owned_includes(code string) {
-	allowed := '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"'
-	// Only slice lines containing an include marker. Compiler string literals can
-	// also contain that text, so check that it starts the trimmed line.
-	mut next := 0
+// Keep complete lines so markers in compiler string literals stay distinguishable
+// from directives. Splitting the entire compiler snapshot allocates every line.
+fn self_c_lines_containing(code string, marker string, offset int) []string {
+	mut lines := []string{}
+	mut next := offset
 	for {
-		include := code.index_after('#include', next) or { break }
-		mut start := include
+		pos := code.index_after(marker, next) or { break }
+		mut start := pos
 		for start > 0 && code[start - 1] !in [`\n`, `\r`] {
 			start--
 		}
-		mut end := include + '#include'.len
+		mut end := pos + marker.len
 		for end < code.len && code[end] !in [`\n`, `\r`] {
 			end++
 		}
-		line := code[start..end]
+		lines << code[start..end]
+		next = end + 1
+	}
+	return lines
+}
+
+fn assert_self_c_compiler_owned_includes(code string) {
+	allowed := '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"'
+	for line in self_c_lines_containing(code, '#include', 0) {
 		trimmed := line.trim_space()
 		if trimmed.starts_with('#include') {
 			assert trimmed == allowed, line
 		}
-		next = end + 1
 	}
 }
 
@@ -389,8 +360,12 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	portable := os.read_file(portable_file)!
 	assert_self_c_directory_bindings(portable)
 	// Portable snapshots also carry a header-based variant for 32-bit hosts.
-	headerless := libc_variant_source(portable, true)
-	headers := libc_variant_source(portable, false)
+	// Both the merge guards and the directives checked below contain '#'.
+	assert portable.starts_with(headerless_libc_prologue)
+	lines := self_c_lines_containing(portable, '#', headerless_libc_prologue.len)
+	directives := headerless_libc_prologue + lines.join('\n')
+	headerless := libc_variant_source(directives, true)
+	headers := libc_variant_source(directives, false)
 	assert headerless.contains('#define CUSTOM_DEFINE_v3_headerless_bootstrap')
 	assert !headers.contains('#define CUSTOM_DEFINE_v3_headerless_bootstrap')
 	assert headers.contains('\n#include <stdint.h>\n')
@@ -494,7 +469,20 @@ fn test_linux_generated_self_c_compiles_for_bootstrap_targets() {
 	}
 }
 
-fn test_compiler_source_checks_for_32_bit_hosts() {
+fn test_32_bit_compiler_sources_and_runtime_bindings() {
+	mut runtime_jobs := []thread os.Result{}
+	root := os.join_path(os.vtmp_dir(), 'runtime_headers_${os.getpid()}')
+	defer {
+		$if macos || linux {
+			os.rmdir_all(root) or {}
+		}
+	}
+	$if macos || linux {
+		runtime_source := write_runtime_bindings_source(root)!
+		runtime_jobs << spawn run_headerless_target_v(['-nocache', '-gc', 'none', '-cc', 'clang',
+			'-no-retry-compilation', 'run', runtime_source])
+	}
+
 	// A 32-bit host builds cmd/v with every backend, so an `int` literal that only
 	// fits 64 bits stops its `make` at v1 -> v2.
 	source := os.join_path(@VEXEROOT, 'cmd', 'v')
@@ -503,6 +491,10 @@ fn test_compiler_source_checks_for_32_bit_hosts() {
 	freebsd := run_headerless_target_v(['-nocache', '-os', 'freebsd', '-arch', 'x86', '-check',
 		source])
 	linux := linux_job.wait()
+	for run in runtime_jobs.wait() {
+		assert run.exit_code == 0, run.output
+		assert run.output == 'OK\n', run.output
+	}
 	assert linux.exit_code == 0, 'linux/arm32: ${linux.output}'
 	assert freebsd.exit_code == 0, 'freebsd/x86: ${freebsd.output}'
 }
@@ -517,72 +509,87 @@ fn test_headerless_standard_modules_and_native_helpers() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nimport time\nimport math\nimport runtime\nimport sync\nfn main() {\n assert os.exec(["printf", "OK"]).output == "OK"\n assert time.now().year > 1970\n assert math.sqrt(9) == 3\n assert runtime.free_memory()! > 0\n assert runtime.used_memory()! > 0\n mut wg := sync.new_waitgroup()\n wg.go(fn () {})\n wg.wait()\n println("OK")\n}\n')!
 	c_file := os.join_path(root, 'main.c')
-	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
-	assert generated.exit_code == 0, generated.output
-	assert os.read_file(c_file)!.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
+	// Brotli needs its loader header even when standard modules emit no system includes.
+	brotli_source := os.join_path(root, 'brotli.v')
+	brotli_c := os.join_path(root, 'brotli.c')
+	os.write_file(brotli_source, 'import compress.brotli
+fn main() {
+	encoded := brotli.compress("hello".bytes(), brotli.CompressParams{}) or { panic(err) }
+	decoded := brotli.decompress(encoded, brotli.DecompressParams{}) or { panic(err) }
+	assert decoded.bytestr() == "hello"
+}
+')!
+	mut runs := []thread os.Result{}
 	for cc in ['tcc', 'clang'] {
-		run := run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
-			'-no-retry-compilation', 'run', source])
+		program := os.join_path(root, 'main_${cc}')
+		runs << spawn run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
+			'-no-retry-compilation', '-o', program, 'run', source])
+	}
+	brotli_job := spawn run_headerless_target_v(['-nocache', '-o', brotli_c, brotli_source])
+	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
+	results := runs.wait()
+	brotli := brotli_job.wait()
+	assert brotli.exit_code == 0, brotli.output
+	assert os.read_file(brotli_c)!.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
+	assert generated.exit_code == 0, generated.output
+	includes := self_c_lines_containing(os.read_file(c_file)!, '#include', 0)
+	assert includes.all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
+	for run in results {
 		assert run.exit_code == 0, run.output
 		assert run.output == 'OK\n', run.output
 	}
 }
 
-fn test_headerless_cached_os_objects_link_closure_cleanup() {
-	$if !macos {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'headerless_cached_os_${os.getpid()}')
+// Check that runtime bindings survive unrelated system headers.
+fn write_runtime_bindings_source(root string) !string {
 	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	for message in ['first', 'second'] {
-		os.write_file(source, 'import os\nfn main() { assert os.getpid() > 0; println("${message}") }\n')!
-		run := run_headerless_target_v(['-cc', 'clang', '-gc', 'boehm', '-no-retry-compilation',
-			'run', source])
-		assert run.exit_code == 0, run.output
-		assert run.output == '${message}\n', run.output
-	}
-}
-
-fn test_runtime_bindings_survive_unrelated_system_headers() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'runtime_headers_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, '#include <time.h>\nimport os\nimport os.filelock\nimport v.bench\nimport v.gen.fastc\nfn main() {\n _ = fastc.fastc_compile_c_units\n mut b := bench.new()\n b.disable_memory_limit()\n b.start_memory_monitor()\n b.stop_memory_monitor()\n mut file_lock := filelock.new(os.join_path(os.temp_dir(), "runtime_headers_${os.getpid()}"))\n assert file_lock.try_acquire()\n assert file_lock.release()\n println("OK")\n}\n')!
-	run := run_headerless_target_v(['-nocache', '-gc', 'none', '-cc', 'clang', '-no-retry-compilation',
-		'run', source])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'OK\n', run.output
+	return source
 }
 
-fn test_cached_member_name_does_not_register_a_program_cleanup_hook() {
+fn test_headerless_cached_cleanup_hooks_and_member_names() {
 	$if windows || freestanding || vinix {
 		return
 	}
 	root := os.join_path(os.vtmp_dir(), 'cached_cleanup_member_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	// Keep a stable source path per GC and finish both runs before each rewrite.
+	// Rebuild the real cleanup hook with a changed body. The similarly named
+	// member also gets an unchanged third build to exercise a cache hit.
+	hook := os.join_path(root, 'hook.v')
 	modes := ['none', 'boehm']
-	for message in ['first', 'second', 'second'] {
+	for round, message in ['first', 'second', 'second'] {
 		for gc in modes {
 			source := os.join_path(root, 'main_${gc}.v')
 			os.write_file(source, '@[translated]\nmodule main\nstruct Holder { _vcleanup int }\nfn main() { value := Holder{_vcleanup: 42}; println(value._vcleanup); println("${message}") }\n')!
 		}
 		mut runs := []thread os.Result{}
+		mut expected := []string{}
+		if round < 2 {
+			os.write_file(hook, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
+			$if macos {
+				// Cached os objects must still link the closure cleanup code.
+				source := os.join_path(root, 'cached_os.v')
+				os.write_file(source, 'import os\nfn main() { assert os.getpid() > 0; println("${message}") }\n')!
+				runs << spawn run_headerless_target_v(['-cc', 'clang', '-gc', 'boehm',
+					'-no-retry-compilation', 'run', source])
+				expected << '${message}\n'
+			}
+			runs << spawn run_headerless_host_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation',
+				'run', hook])
+			expected << '${message}\ncleanup\n'
+		}
 		for gc in modes {
 			source := os.join_path(root, 'main_${gc}.v')
 			runs << spawn run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation',
 				'run', source])
+			expected << '42\n${message}\n'
 		}
-		for run in runs.wait() {
+		// Finish every run before rewriting any of the stable source paths.
+		for i, run in runs.wait() {
 			assert run.exit_code == 0, run.output
-			assert run.output == '42\n${message}\n', run.output
+			assert run.output == expected[i], run.output
 		}
 	}
 }
