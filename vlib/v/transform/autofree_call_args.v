@@ -305,6 +305,11 @@ fn (mut t Transformer) autofree_receiver_is_fresh(receiver flat.NodeId) bool {
 	}
 	if t.tc.ownership_fresh_operator_result(receiver) { return true }
 	node := t.a.node(receiver)
+	// A concatenation or an interpolation, such as `'x${n}'.to_upper()`, is a new string.
+	if t.a.node(t.unwrap_parens(receiver)).kind in [.string_interp, .infix]
+		&& t.tc.resolve_type(receiver) is types.String {
+		return true
+	}
 	if node.kind == .index && index_node_is_range(t.a, node) && t.tc.resolve_type(receiver) is types.String {
 		return true
 	}

@@ -56,7 +56,8 @@ the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
 
 String slices check that their bounds are in order and within the string, and
-read the same bytes. Array slices share their buffer and are skipped.
+read the same bytes. Array slices share their buffer: the length is known, the
+elements are not.
 
 ```v shared
 module properties

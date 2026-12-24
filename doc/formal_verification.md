@@ -498,12 +498,15 @@ value can be a number, a string, a struct or an opaque value. A `match` over an 
 gives an unknown value for a subject outside the members, which a cast can produce.
 
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-It skips mutable names for one array, string byte writes, and sequence mutation inside value
-branches.
+Two names of one array, as after `mut b := unsafe { a }`, can both be mutable. From then on
+every direct write in the function counts as a write by unseen code: it keeps array lengths,
+unless it can change one, and forgets the elements of every array and string. String byte writes
+such as `s.str[i] = b` in `unsafe` forget the bytes too. Sequence mutation inside value branches
+is skipped.
 
-A slice `a[i..j]` checks its bounds and shares the buffer of `a`: its length is exact, its
-elements are unknown, and it needs an immutable name. `x in values` of an array is an unknown
-result. Allocation and capacity management are outside the proof.
+A slice `a[i..j]` checks its bounds and shares the buffer of `a`: its length is exact and its
+elements are unknown. `x in values` of an array is an unknown result. Allocation and capacity
+management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build
@@ -625,7 +628,8 @@ The command stops at C source generation without running the user program.
 | Control flow | `if`/`else`, conditional values, integer `match`, blocks, returns, `panic` |
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
 | Loop jumps | Unlabelled `break` and `continue` in expanded loops |
-| Defer | Direct function-body `defer` |
+| Defer | `defer` in function bodies and nested blocks |
+| Function literals | Bodies with captured values, checked where they are written |
 | Structs | Scalar, string, fixed array and nested struct fields, literals, updates |
 | References | Local addresses, read-only parameters, dereferences and plain struct allocations |
 | Concurrency | Private buffered scalar channels and isolated scalar workers |
@@ -635,7 +639,7 @@ The command stops at C source generation without running the user program.
 Cross-target verification is not exposed. The proof model and compiler check use the standard
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
-Functions using unsupported loop forms, function values, 128-bit arithmetic,
+Functions using unsupported loop forms, 128-bit arithmetic,
 other multiple assignments, unsupported `match` forms, globals, shared memory, unsupported
 `defer` forms, other unsafe code or assembly, or other compile-time constructs are skipped.
 This also applies to unsupported code in unreachable branches.
@@ -712,7 +716,7 @@ it is an unknown value of that type. So are `f32`, `f64` and `string` fields of 
 whose operators have their usual goals, such as a nonzero divisor. An integer cast of an opaque
 number has a value-preservation goal that is not provable, since neither its type nor its value is
 known; a pointer or a C value casts to any integer. Arithmetic on two opaque values of unknown
-types is skipped, since it could overflow. `p + n` of a reference to a number gives an opaque
+types gives an unknown value. `p + n` of a reference to a number gives an opaque
 pointer, and the number escapes.
 
 A function whose result type is outside the subset is checked too. Its return expressions are
@@ -739,12 +743,15 @@ A `mut` parameter of a plain struct or scalar array type is a mutable local of t
 proof. By default a call gives the mutable local a fresh value of the same shape. An option or
 result call with `mut` arguments is an abstract call through its signature, unless a parameter has
 a range type or a struct `invariant`, which only an expanded call checks. A write frame can
-preserve fields and constrain the new value. A function is skipped when a `mut` parameter can
-share memory with another `mut`, reference, array or interface parameter: a struct with a field or
-nested struct of the other's type, a reference to a scalar of an array or field, or arrays of the
-same element type. Parameters whose types rule out sharing are checked, and so is an immutable
-array of unmodeled elements, such as `args []string`: its elements read as fresh values and its
-length is a copy. Void functions with a `modifies` clause can check preconditions and
+preserve fields and constrain the new value. A `mut` parameter can share memory with another
+`mut`, reference, array or interface parameter when one is a struct with a field or nested struct
+of the other's type, a reference to a scalar of an array or field, or an array of the same element
+type. Every direct write in such a function then gives all of them unknown values, so
+`a[0] = 1; b[0] = 2` proves nothing about `a[0]`; the function is skipped when one of them holds a
+struct with an `invariant`. Parameters whose types rule out sharing do not affect each other, and
+an immutable array of unmodeled elements, such as `args []string`, never does. A place such as
+`mut b[n..]`, `mut b[i]` or `mut s.items` as an argument is checked like a read, and the memory
+behind it gets unknown values. Void functions with a `modifies` clause can check preconditions and
 postconditions on mutable record parameters. A range loop over `.len` of an array is skipped when
 its body can change that array's length, and a loop over an array's elements reads them again on
 every iteration, also for a mutable array that the body writes or reassigns, as V does. `for x in
@@ -826,6 +833,9 @@ field and write through it, and any callee can hand a pointer to C code.
   unmodeled elements, can carry a pointer into any array parameter, `mut` struct parameter
   or local whose memory an earlier call received; all of them get fresh values.
 - Arrays that share a buffer, as after `c := b`, get the same fresh value.
+- A callee that assigns a `mut` array parameter, as `b = unsafe { a }` does, can give it the
+  buffer of another argument. The caller then has two names for one array, as after
+  `mut b := unsafe { a }`.
 - Local maps, channel and thread handles cannot be passed.
 - An array or string result can share storage with a mutable local, such as an argument
   `buf` or `&buf[0]`. Later unseen calls and every later write to a local array or struct
@@ -1390,6 +1400,32 @@ and checks that the result fits the target type, since C leaves other values und
 Symbolic multiplication can exhaust the default solver budget. If a query returns
 `unknown`, retry with a larger budget such as `--resource-limit 20000000`.
 
+### Function literals
+
+The body of a function literal is checked once where it is written, for all values of its
+parameters. A captured name is a copy with an unknown value: what the function knows about it at
+that point can be false when the literal runs. A captured array shares its buffer, so the original
+escapes. The value of the literal is opaque, and a call of it is an abstract call.
+
+```v shared
+module properties
+
+fn apply(f fn (int) int, x int) int {
+	return f(x)
+}
+
+fn next_below(limit int, x int) int {
+	next := fn [limit] (n int) int {
+		if n < limit {
+			assert n + 1 <= limit
+			return n + 1
+		}
+		return n
+	}
+	return apply(next, x)
+}
+```
+
 ### References and local heap objects
 
 A local reference to an integer, Boolean or plain struct reads the current value of its target.
@@ -1421,8 +1457,9 @@ fn check_alias(n int) {
 
 Reference parameters assume live, non-null, read-only targets. Pass an explicit reference to
 a function without contracts or named returns. The model assumes successful allocation and
-skips escaping or nested references, rebinding, pointer comparisons, raw writes through `*p`,
-manual deallocation and pointer arithmetic. It does not prove general memory safety.
+skips escaping or nested references, rebinding, pointer comparisons, manual deallocation and
+pointer arithmetic. A write `*p = x` runs like an abstract call. It does not prove general memory
+safety.
 
 ### Private channels and isolated workers
 
@@ -1455,20 +1492,22 @@ immutable locals. Use receives and waits as the entire right side of a local dec
 assignment. Invariant loops cannot perform channel operations, spawn, wait
 or write through references.
 
-The verifier skips handle aliases, channel passing, `close`, `select`, shared state and detached
-spawns. It assumes successful worker creation and makes no guarantee about scheduling,
+A statement `spawn f(x)` checks the arguments and preconditions of `f` and forgets the memory that
+`f` can reach. The verifier skips handle aliases, channel passing, `close`, `select` and shared
+state. It assumes successful worker creation and makes no guarantee about scheduling,
 termination, races or deadlocks between threads.
 
-### Function-body defer
+### Defer
 
-Ordinary `defer { ... }` declarations directly in a function body can use supported scalar
-statements and assertions. The verifier registers each declaration in source order and runs
-only the already registered blocks on each normal exit, in reverse order. A block observes the
-latest values of the locals visible at its declaration. The verifier captures the return value
-before running deferred blocks. Deferred assertions and safety checks precede postconditions.
-Unsupported constructs are still checked at registration on an unreachable path. Nested-scope
-and conditional `defer`, `defer(fn)`, deferred result access, and control transfers from deferred
-blocks are not modeled. This does not prove unwinding behavior on panic.
+Ordinary `defer { ... }` declarations can use supported scalar statements and assertions. One in a
+nested block, such as an `if` or a loop body, runs when that block ends. The verifier registers
+each declaration in source order and runs only the already registered blocks on each normal exit,
+in reverse order. A block observes the latest values of the locals visible at its declaration. The
+verifier captures the return value before running deferred blocks. Deferred assertions and safety
+checks precede postconditions. Unsupported constructs are still checked at registration on an
+unreachable path. `defer(fn)`, deferred result access, `break` and `continue` below a `defer` of
+the same loop body, and control transfers from deferred blocks are not modeled. This does not prove
+unwinding behavior on panic.
 
 A void method can combine `requires c.value < 10`, `modifies c.value` and
 `ensures c.value == old(c.value) + 1`. The runtime checks the precondition before

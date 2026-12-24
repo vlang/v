@@ -256,7 +256,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
 	}
 	state.path = g.inline_exit.path
-	result := if function.body.any(g.a.node(it).kind == .defer_stmt) {
+	result := if function.body.any(g.contains_defer(it)) {
 		g.rewritten_buffers(g.inline_exit.value)
 	} else {
 		g.inline_exit.value

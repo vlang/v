@@ -97,16 +97,22 @@ fn test_constant_tables_are_checked_without_assuming_unknown_contents() ! {
 	}
 }
 
-fn test_mutable_aliases_promoted_constants_fail_closed() {
+fn test_mutable_aliases_promoted_constants_fail_closed() ! {
 	cases := [
-		'fn f(mut values []int, other []int) { values[0] = 1 }',
-		'fn f() { mut values := [1, 2]; alias := values; values[0] = 0; assert alias[0] == 1 }',
 		'const value = u16(1) | u16(2)\nfn f(){assert value < 0}',
 	]
 	for source in cases {
 		program := generate_partial('unsupported_container.v', source, 64) or { continue }
 		assert program.skipped.len > 0, source
 	}
+	// An alias of an array sees its writes.
+	config := sequence_solver() or { return }
+	program := generate_partial('aliases.v', 'fn f() { mut values := [1, 2]; alias := values; values[0] = 0; assert alias[0] == 1 }',
+		64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	last := program.obligations.filter(it.description.starts_with('assertion'))
+	assert last.len == 1
+	assert check(last[0], config)!.status != .proved
 }
 
 fn test_cvc5_accepts_array_queries_and_scalar_element_observations() ! {

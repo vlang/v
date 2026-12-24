@@ -43,8 +43,8 @@ fn (mut g Generator) size_or_value(id flat.NodeId, mut state State) !Value {
 	// The size of a struct or other type is not modeled, but it fits in the
 	// `u32` that V gives it.
 	typ := g.scalar(node, name) or { return g.fresh_scalar(g.source_text(node), .unsigned) }
-	if typ != .boolean && !typ.is_integer() {
-		return g.failure(node, 'unsupported sizeof operand')
+	if typ != .boolean && !typ.is_integer() && !typ.is_float() {
+		return g.fresh_scalar(g.source_text(node), .unsigned)
 	}
 	size := if typ == .boolean { 1 } else { g.width(typ) / 8 }
 	return Value{ typ: .unsigned, term: '(_ bv${size} 32)' }

@@ -57,7 +57,7 @@ fn (mut g Generator) loop_guard(node &flat.Node, condition_id flat.NodeId, mut s
 			term: 'true'
 		}
 	}
-	guard := g.expression(condition_id, mut state)!
+	guard := g.known_condition(node, g.expression(condition_id, mut state)!)
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
 	return guard
 }

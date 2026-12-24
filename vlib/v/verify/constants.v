@@ -27,7 +27,8 @@ fn (mut g Generator) current_constant(name string, value Value) Value {
 	if value.typ != .array { return value }
 	if g.constant_leaks == unsafe { nil } { g.constant_leaks = g.find_constant_leaks() }
 	leaks := g.constant_leaks
-	if !(name in leaks.addressed || (value.fixed_length < 0 && name in leaks.shared)) {
+	if !(name in leaks.addressed || (value.fixed_length < 0 && (name in leaks.shared
+		|| g.aliases_memory))) {
 		return value
 	}
 	term := g.fresh_array(value.element_type)
