@@ -636,6 +636,9 @@ fn (mut g Gen) gen_func(func_idx int) {
 	mut literal_bytes := 0
 	for blk_id in func.blocks {
 		blk := g.m.blocks[blk_id]
+		if g.cur_func_sret_reg != 0 || g.cur_func_sret_offset != 0 {
+			g.forward_local_return(blk.instrs)
+		}
 		for vi, val_id in blk.instrs {
 			val := g.m.values[val_id]
 			if val.kind != .instruction {
@@ -653,6 +656,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 				continue
 			}
 			if instr.op == .alloca {
+				if g.value_home_reg(val_id) == return_buffer_home { continue }
 				ptr_type := g.m.type_store.types[val.typ]
 				elem_size := g.m.type_size(ptr_type.elem_type)
 				alignment := g.m.type_align(ptr_type.elem_type)
@@ -2104,6 +2108,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 		}
 		.load {
+			if g.value_home_reg(val_id) == return_buffer_home { return }
 			if instr.operands.len < 1 {
 				return
 			}
@@ -4497,6 +4502,7 @@ fn (mut g Gen) load_val(val_id int, reg int) int {
 	}
 	home := g.value_home_reg(val_id)
 	if home != 0 {
+		if home == return_buffer_home { return g.result_pointer(reg) }
 		if home <= 8 {
 			return home - 1
 		}

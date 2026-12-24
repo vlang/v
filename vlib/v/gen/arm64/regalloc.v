@@ -1293,8 +1293,10 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 				arg := g.m.values[operand]
 				if arg.kind == .argument && arg.index >= 0 && arg.index < g.param_uses.len {
 					g.param_uses[arg.index].count++
-					// Initial stores may share the prologue spill with a local.
-					if instr.op == .store && i == 0 {
+					// A field cannot share the parameter spill like a whole
+					// local can. Read the incoming register directly if still live.
+					if instr.op == .store && i == 0 && instr.operands.len == 2
+						&& !g.is_local_field(instr.operands[1]) {
 						g.param_uses[arg.index].stored = true
 					}
 					if !incoming_live || instr.op == .phi || g.param_uses[arg.index].stored {
