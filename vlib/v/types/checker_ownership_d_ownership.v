@@ -257,24 +257,28 @@ mut:
 struct OwnershipState {
 mut:
 	// Completed before lowering and shared read-only by code generation forks.
-	temporary_summaries              map[int]OwnershipTemporarySummary
-	temporary_generic_results        map[u64]bool
-	temporaries_ready                bool
-	fresh_error_decls                map[int]bool
-	fresh_errors_ready               bool
-	drop_frees_own_fields            map[u32]bool
-	owned_vars                       map[string]flat.NodeId
-	owned_var_types                  flat.TypeTextBindings
-	moved_vars                       map[string]MovedVar
-	borrowed_vars                    map[string][]BorrowInfo
-	thread_borrows                   map[string][]ThreadHandleBorrow
-	thread_handles                   map[string]flat.NodeId
-	ownership_fns                    map[string]bool
-	fresh_array_returns              map[string]bool // function and source file -> all returns are fresh arrays/maps
-	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
-	fresh_string_prescan_fn          string          // function whose string returns are being prescanned
-	fresh_string_prescan_node        flat.Node       // declaration of fresh_string_prescan_fn
-	return_prescan_decl              int             // top-level declaration whose returns are being prescanned
+	temporary_summaries       map[int]OwnershipTemporarySummary
+	temporary_generic_results map[u64]bool
+	temporaries_ready         bool
+	fresh_error_decls         map[int]bool
+	fresh_errors_ready        bool
+	drop_frees_own_fields     map[u32]bool
+	owned_vars                map[string]flat.NodeId
+	owned_var_types           flat.TypeTextBindings
+	moved_vars                map[string]MovedVar
+	borrowed_vars             map[string][]BorrowInfo
+	thread_borrows            map[string][]ThreadHandleBorrow
+	thread_handles            map[string]flat.NodeId
+	ownership_fns             map[string]bool
+	fresh_array_returns       map[string]bool // function and source file -> all returns are fresh arrays/maps
+	fresh_string_returns      map[string]bool // function -> all returns are new strings or literals
+	// option_string_returns holds the functions whose returns are all new strings only when the
+	// `?string` calls count as well. Their results are owned by a local that passes
+	// ownership_option_string_uses_are_safe. Everywhere else they are borrowed.
+	option_string_returns            map[string]bool
+	fresh_string_prescan_fn          string    // function whose string returns are being prescanned
+	fresh_string_prescan_node        flat.Node // declaration of fresh_string_prescan_fn
+	return_prescan_decl              int       // top-level declaration whose returns are being prescanned
 	ownership_fn_params              map[string]bool
 	ownership_fn_returns_param       map[string][]int
 	ownership_fn_array_headers       map[string][]int
@@ -380,6 +384,8 @@ mut:
 	// copied_conditional_result is set while collecting a conditional whose result the
 	// caller frees, so a branch that yields a borrowed name gives the result a copy.
 	copied_conditional_result bool
+	// option_strings_owned is set while option_string_returns counts as fresh_string_returns.
+	option_strings_owned bool
 	// unwrapped_call_id is the call whose `!`/`?`/`or { }` unwrapped success value is being
 	// collected as a local's value, or -1.
 	unwrapped_call_id flat.NodeId = -1
@@ -505,6 +511,7 @@ fn new_ownership_state() &OwnershipState {
 		ownership_fns:                    map[string]bool{}
 		fresh_array_returns:              map[string]bool{}
 		fresh_string_returns:             map[string]bool{}
+		option_string_returns:            map[string]bool{}
 		ownership_fn_params:              map[string]bool{}
 		ownership_fn_returns_param:       map[string][]int{}
 		ownership_fn_array_headers:       map[string][]int{}
@@ -680,6 +687,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		ownership_fns:                    src.ownership_fns
 		fresh_array_returns:              src.fresh_array_returns
 		fresh_string_returns:             src.fresh_string_returns
+		option_string_returns:            src.option_string_returns
 		ownership_fn_params:              src.ownership_fn_params
 		ownership_fn_returns_param:       src.ownership_fn_returns_param
 		ownership_fn_array_headers:       src.ownership_fn_array_headers
@@ -837,6 +845,7 @@ fn (mut st OwnershipState) own_summary_maps(maps u32) {
 	if shared & ownership_summary_fresh_array_returns != 0 {
 		st.fresh_array_returns = st.fresh_array_returns.clone()
 		st.fresh_string_returns = st.fresh_string_returns.clone()
+		st.option_string_returns = st.option_string_returns.clone()
 	}
 	if shared & ownership_summary_fn_params != 0 {
 		unsafe { map_clone_sharing_keys(&st.ownership_fn_params, &st.ownership_fn_params) }
@@ -1402,6 +1411,7 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	if own & ownership_summary_fresh_array_returns != 0 {
 		ownership_merge_bool_map(mut dst.fresh_array_returns, src.fresh_array_returns)
 		ownership_merge_bool_map(mut dst.fresh_string_returns, src.fresh_string_returns)
+		ownership_merge_bool_map(mut dst.option_string_returns, src.option_string_returns)
 	}
 	if own & ownership_summary_fn_params != 0 {
 		if src.fn_params_logged {
@@ -4872,6 +4882,9 @@ fn (mut tc TypeChecker) ownership_return_prescan_fn_state_count(name string) int
 	if st.fresh_string_returns[name] {
 		n++
 	}
+	if st.option_string_returns[name] {
+		n++
+	}
 	n += (st.ownership_fn_returns_param[name] or { []int{} }).len
 	n += (st.ownership_fn_array_headers[name] or { []int{} }).len
 	n += (st.ownership_fn_return_params[name] or { []OwnershipReturnParamSlot{} }).len
@@ -4984,13 +4997,27 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			tc.ownership_add_fn_return_slot(fn_name, 0)
 		}
 	}
-	if tc.autofree_mode && tc.ownership_type_returns_string(tc.parse_type(fn_node.typ)) {
+	if tc.autofree_mode && tc.ownership_return_type_carries_string(tc.parse_type(fn_node.typ)) {
+		is_option := !tc.ownership_type_returns_string(tc.parse_type(fn_node.typ))
 		saved_prescan_fn := st.fresh_string_prescan_fn
 		saved_prescan_node := st.fresh_string_prescan_node
 		st.fresh_string_prescan_fn = fn_name
 		st.fresh_string_prescan_node = fn_node
-		has_return, all_fresh, wraps_buffer := tc.ownership_prescan_fresh_string_returns(fn_node,
-			fn_node, local_types)
+		mut has_return, mut all_fresh, mut wraps_buffer := false, false, false
+		if !is_option {
+			has_return, all_fresh, wraps_buffer = tc.ownership_prescan_fresh_string_returns(fn_node,
+				fn_node, local_types)
+		}
+		if !all_fresh && (is_option || st.option_string_returns.len > 0) {
+			st.option_strings_owned = true
+			option_return, option_fresh, _ := tc.ownership_prescan_fresh_string_returns(fn_node,
+				fn_node, local_types)
+			st.option_strings_owned = false
+			if option_return && option_fresh {
+				st.own_summaries()
+				st.option_string_returns[fn_name] = true
+			}
+		}
 		st.fresh_string_prescan_fn = saved_prescan_fn
 		st.fresh_string_prescan_node = saved_prescan_node
 		if has_return && all_fresh {
@@ -5511,7 +5538,7 @@ fn (tc &TypeChecker) ownership_type_returns_string(typ Type) bool {
 		String {
 			return true
 		}
-		OptionType, ResultType {
+		ResultType {
 			return unalias_type(clean.base_type) is String
 		}
 		else {
@@ -5614,7 +5641,7 @@ fn (mut tc TypeChecker) ownership_prescan_method_of_call_result(id flat.NodeId, 
 	}
 	info := tc.ownership_prescan_call_info(*node, local_types) or { return false }
 	return unalias_type(info.return_type) is String
-		&& tc.ownership_state().fresh_string_returns[info.name]
+		&& tc.ownership_fn_returns_fresh_string(info.name)
 }
 
 // ownership_prescan_builtin_join_call reports a call of the builtin `[]string.join`, such as
@@ -5696,7 +5723,7 @@ fn (mut tc TypeChecker) ownership_prescan_expr_carries_owner(id flat.NodeId) boo
 	}
 	if info := tc.ownership_prescan_call_info(*node, map[string]Type{}) {
 		st := tc.ownership_state()
-		return info.name in st.ownership_fns || st.fresh_string_returns[info.name]
+		return info.name in st.ownership_fns || tc.ownership_fn_returns_fresh_string(info.name)
 			|| tc.ownership_interface_method_returns_owned(info.name)
 	}
 	return false
@@ -6288,7 +6315,7 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
 				}
 				if info := tc.ownership_prescan_call_info(*node, recv_types) {
 					st := tc.ownership_state()
-					if st.fresh_string_returns[info.name] || (info.name != ''
+					if tc.ownership_fn_returns_fresh_string(info.name) || (info.name != ''
 						&& info.name == st.fresh_string_prescan_fn) {
 						// A callback parameter hides the function with its name.
 						return callee.kind != .ident || st.fresh_string_prescan_fn == ''
@@ -16499,6 +16526,192 @@ fn (mut tc TypeChecker) ownership_alias_storage(lhs_name string, rhs_name string
 	return has_direct_alias && !conditional_owner
 }
 
+// ownership_target_owns_option_strings reports whether the new strings that `?string` calls give
+// to the conditional `id` belong to the locals that it is assigned to. A string freed at the end
+// of its scope must have no other name by then, so each local may only have the uses that
+// ownership_option_string_uses_are_safe knows. Otherwise the string leaks.
+fn (tc &TypeChecker) ownership_target_owns_option_strings(id flat.NodeId) bool {
+	if !tc.autofree_mode || tc.ownership == unsafe { nil }
+		|| tc.ownership.option_string_returns.len == 0 {
+		return false
+	}
+	mut target_id := tc.direct_parent_id(id)
+	for tc.valid_node_id(target_id) && tc.a.node(target_id).kind in [.paren, .block, .expr_stmt,
+		.if_expr, .match_branch, .match_stmt, .or_expr] {
+		target_id = tc.direct_parent_id(target_id)
+	}
+	if !tc.valid_node_id(target_id) || tc.a.node(target_id).kind !in [.decl_assign, .assign] {
+		return false
+	}
+	mut fn_id := target_id
+	for tc.valid_node_id(fn_id) && tc.a.node(fn_id).kind !in [.fn_decl, .fn_literal, .lambda_expr] {
+		fn_id = tc.direct_parent_id(fn_id)
+	}
+	if !tc.valid_node_id(fn_id) { return false }
+	mut seen := map[string]bool{}
+	return tc.ownership_option_string_targets_are_safe(fn_id, target_id, mut seen)
+}
+
+// ownership_option_string_targets_are_safe checks the uses of every local that the assignment
+// `assign_id` of a string sets.
+fn (tc &TypeChecker) ownership_option_string_targets_are_safe(fn_id flat.NodeId, assign_id flat.NodeId, mut seen map[string]bool) bool {
+	for lhs_id in tc.multi_assign_lhs_ids(tc.a.node(assign_id)) {
+		lhs := tc.a.node(lhs_id)
+		if lhs.kind != .ident { return false }
+		if lhs.value == '_' || seen[lhs.value] { continue }
+		seen[lhs.value] = true
+		if !tc.ownership_option_string_uses_are_safe(fn_id, fn_id, lhs.value, false, mut seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_option_string_uses_are_safe reports whether no read of the local `name` in `id`, a
+// part of the function `fn_id`, can give its storage another name that outlives it: `name` is
+// only read by operators, interpolations, printing and string methods, stored in a container or
+// a field that takes its own copy, or copied to a local for which the same holds. A cast,
+// `unsafe`, `return`, an array `init:`, or an argument of another call can share the storage.
+// `is_pointer` checks the reads `*name` of a pointer to such a string instead.
+fn (tc &TypeChecker) ownership_option_string_uses_are_safe(fn_id flat.NodeId, id flat.NodeId, name string, is_pointer bool, mut seen map[string]bool) bool {
+	node := tc.a.node(id)
+	if node.kind in [.sql_expr, .asm_stmt] { return false }
+	if node.kind in [.fn_literal, .lambda_expr] && id != fn_id {
+		// A closure keeps what it captures.
+		return !tc.ownership_expr_mentions_name(id, name)
+	}
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
+		if !tc.valid_node_id(child_id) { continue }
+		mut read_id := child_id
+		for tc.a.node(read_id).kind == .paren && tc.a.node(read_id).children_count == 1 {
+			read_id = tc.a.child(tc.a.node(read_id), 0)
+		}
+		mut read := tc.a.node(read_id)
+		if is_pointer && read.kind == .prefix && read.op == .mul && read.children_count == 1 {
+			read = tc.a.child_node(read, 0)
+		} else if is_pointer && read.kind == .ident && read.value == name {
+			if node.kind == .decl_assign && i % 2 == 0 { continue }
+			return false
+		}
+		if read.kind == .ident && read.value == name {
+			if !tc.ownership_option_string_use_is_safe(fn_id, id, i, is_pointer, mut seen) {
+				return false
+			}
+			continue
+		}
+		// Such text is an interpolation that was not split into nodes.
+		if read.kind == .string_literal && read.value.contains('\${') && read.value.contains(name) {
+			return false
+		}
+		if !tc.ownership_option_string_uses_are_safe(fn_id, child_id, name, is_pointer, mut seen) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (tc &TypeChecker) ownership_option_string_use_is_safe(fn_id flat.NodeId, id flat.NodeId, idx int, is_pointer bool, mut seen map[string]bool) bool {
+	node := tc.a.node(id)
+	match node.kind {
+		.string_interp {
+			// A single part can be the result itself.
+			return node.children_count > 1
+		}
+		.directive {
+			parent := tc.a.node(tc.direct_parent_id(id))
+			return node.value_text() == 'string_interp_format' && parent.kind == .string_interp
+				&& parent.children_count > 1
+		}
+		.infix {
+			if node.op == .left_shift {
+				return idx == 1 && tc.ownership_type_is_string_array(tc.a.child(node, 0))
+			}
+			return node.op in [.plus, .eq, .ne, .lt, .gt, .le, .ge]
+		}
+		.in_expr {
+			return true
+		}
+		.match_stmt {
+			return idx == 0
+		}
+		.index {
+			return idx == 0 && node.value != 'range'
+		}
+		.for_in_stmt {
+			return idx == 2
+		}
+		.selector {
+			if node.value == 'len' { return true }
+			// A builtin method such as `s.contains(t)` gives a number or a `bool`, and
+			// `s.clone()` a new string.
+			call_id := tc.direct_parent_id(id)
+			return tc.a.node(call_id).kind == .call && tc.a.child(tc.a.node(call_id), 0) == id
+				&& tc.ownership_fn_declared_in_builtin('string.${node.value}')
+				&& (node.value == 'clone' || tc.resolve_type(call_id) is Primitive)
+		}
+		.call {
+			callee := tc.a.child_node(node, 0)
+			if callee.kind == .ident {
+				return idx > 0 && callee.value in ['println', 'print', 'eprintln', 'eprint']
+					&& tc.ownership_call_is_builtin(id, callee.value)
+			}
+			return idx > 0 && callee.kind == .selector && callee.value in ['insert', 'prepend']
+				&& callee.children_count > 0
+				&& tc.ownership_type_is_string_array(tc.a.child(callee, 0))
+		}
+		.array_literal, .field_init {
+			// The new array or struct has its own copy of `s` in `x := [s]` and `x := T{ f: s }`.
+			mut value_id := id
+			if node.kind == .field_init {
+				value_id = tc.direct_parent_id(id)
+				value := tc.a.node(value_id)
+				if value.kind != .struct_init { return false }
+				struct_type := unalias_type(tc.resolve_type(value_id))
+				if struct_type !is Struct { return false }
+				field_type := tc.struct_field_type(struct_type.source_type_id(), node.value) or {
+					return false
+				}
+				if field_type !is String { return false }
+			} else if !tc.ownership_type_is_string_array(id) {
+				return false
+			}
+			return tc.a.node(tc.direct_parent_id(value_id)).kind == .decl_assign
+		}
+		.decl_assign, .assign, .selector_assign, .index_assign {
+			if is_pointer { return false }
+			lhs_ids := tc.multi_assign_lhs_ids(node)
+			if tc.a.child(node, idx) in lhs_ids { return true }
+			if node.kind != .decl_assign && node.op !in [.assign, .plus_assign] { return false }
+			lhs := tc.a.node(lhs_ids[0])
+			if lhs_ids.len == 1 && lhs.kind in [.selector, .index] {
+				return tc.resolve_type(lhs_ids[0]) is String
+			}
+			return tc.ownership_option_string_targets_are_safe(fn_id, id, mut seen)
+		}
+		.prefix {
+			// `p := &s`, where `p` is only read as `*p`.
+			if is_pointer || node.op != .amp { return false }
+			decl := tc.a.node(tc.direct_parent_id(id))
+			if decl.kind != .decl_assign || decl.children_count != 2 { return false }
+			pointer := tc.a.child_node(decl, 0)
+			return pointer.kind == .ident && !pointer.is_mut
+				&& tc.ownership_option_string_uses_are_safe(fn_id, fn_id, pointer.value, true, mut
+					seen)
+		}
+		else {
+			return false
+		}
+	}
+}
+
+// ownership_type_is_string_array reports whether `id` is an array whose elements are `string`,
+// and not an alias of it.
+fn (tc &TypeChecker) ownership_type_is_string_array(id flat.NodeId) bool {
+	typ := unalias_type(tc.resolve_type(id))
+	return typ is Array && typ.elem_type is String
+}
+
 fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rhs_id flat.NodeId, lhs_type Type, pos flat.NodeId) bool {
 	cond_id := tc.ownership_sum_wrapped_value(rhs_id, lhs_type)
 	if !tc.valid_node_id(cond_id) {
@@ -16507,6 +16720,11 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 	node := tc.a.nodes[int(cond_id)]
 	if node.kind !in [.if_expr, .match_stmt, .or_expr] {
 		return false
+	}
+	prev_option_strings := tc.ownership_state().option_strings_owned
+	tc.ownership_state().option_strings_owned = tc.ownership_target_owns_option_strings(cond_id)
+	defer {
+		tc.ownership_state().option_strings_owned = prev_option_strings
 	}
 	if tc.autofree_mode && tc.ownership_fresh_string_conditional(cond_id) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, pos)
@@ -20526,7 +20744,9 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(fn_name string) bool 
 	if tc.ownership == unsafe { nil } || fn_name == '' {
 		return false
 	}
-	return tc.ownership.fresh_string_returns[tc.fn_ownership_names[fn_name] or { fn_name }]
+	name := tc.fn_ownership_names[fn_name] or { fn_name }
+	return tc.ownership.fresh_string_returns[name]
+		|| (tc.ownership.option_strings_owned && tc.ownership.option_string_returns[name])
 }
 
 // ownership_string_interp_allocates reports whether the interpolation `id` always builds a
@@ -20603,7 +20823,7 @@ fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
 	}
 	// `f() or { ... }` owns its value when f returns fresh strings and the `or` block
 	// yields a literal or a fresh string.
-	if node.kind == .or_expr {
+	if node.kind == .or_expr && tc.ownership.option_strings_owned {
 		return tc.ownership_unwrapped_fresh_string(clean_id)
 	}
 	if node.kind == .match_stmt {
@@ -20667,7 +20887,10 @@ fn (tc &TypeChecker) ownership_prescan_fresh_string_branch_call(node flat.Node) 
 	if callee.kind != .ident { return false }
 	name := tc.local_bare_fn_key(callee.value) or { return false }
 	return_type := tc.fn_ret_types[name] or { return false }
-	if unalias_type(return_type) !is String { return false }
+	if unalias_type(return_type) !is String
+		&& !(tc.ownership.option_strings_owned && tc.ownership_return_type_carries_string(return_type)) {
+		return false
+	}
 	if name != tc.ownership.fresh_string_prescan_fn && !tc.ownership_fn_returns_fresh_string(name) {
 		return false
 	}
@@ -20696,15 +20919,19 @@ pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(id flat.NodeId) bool {
 	node := tc.a.node(clean_id)
 	if node.kind != .or_expr || node.children_count == 0 { return false }
 	source_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
-	if !tc.valid_node_id(source_id) || tc.a.node(source_id).kind != .call
-		|| !tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(source_id)) {
+	if !tc.valid_node_id(source_id) || tc.a.node(source_id).kind != .call { return false }
+	owns_options := tc.ownership != unsafe { nil } && tc.ownership.option_strings_owned
+	if owns_options && tc.ownership.fresh_string_prescan_fn != '' {
+		// The prescan has only the last name of an unresolved callee, which is not proof.
+		if !tc.ownership_prescan_fresh_string_branch_call(tc.a.node(source_id)) { return false }
+	} else if !tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(source_id)) {
 		return false
 	}
 	if node.value == '!' { return true }
 	if node.children_count < 2 { return false }
 	// An `or` block that returns gives the unwrapped value nothing.
 	block := tc.a.node(tc.a.child(node, 1))
-	if block.kind == .block && block.children_count > 0
+	if owns_options && block.kind == .block && block.children_count > 0
 		&& tc.a.child_node(block, block.children_count - 1).kind == .return_stmt {
 		return true
 	}
