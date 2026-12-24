@@ -19405,7 +19405,8 @@ fn (mut tc TypeChecker) ownership_consume_array_element_method_result(expr_id fl
 	if source_key in st.owned_vars {
 		tc.ownership_reject_global_move(source_key, pos, target, false)
 		tc.ownership_move_var(source_key, target, pos, false, '', false)
-	} else {
+	} else if !tc.autofree_mode || method !in ['pop', 'pop_left']
+		|| array_name !in st.owned_vars {
 		_ := tc.ownership_move_overlapping_dynamic_storage(source_key, target, pos, false, '', false)
 	}
 	tc.ownership_update_array_length_after_element_method(array_name, method)
@@ -20031,6 +20032,10 @@ fn (mut tc TypeChecker) ownership_mark_from_array_element_method(lhs_name string
 			tc.ownership_mark_owned_name(lhs_name, type_name, pos)
 			marked = true
 		}
+	} else if marked && tc.autofree_mode && method in ['pop', 'pop_left']
+		&& array_name in st.owned_vars {
+		// The array no longer has the element, but it still owns its other elements and its
+		// buffer. When a loop removes the elements, their positions are not known.
 	} else {
 		moved_types := tc.ownership_move_overlapping_dynamic_storage(source_key, lhs_name, pos, false, '', true)
 		if moved_types.len > 0 {
