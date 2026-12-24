@@ -27,28 +27,34 @@ pub enum ObligationKind {
 // A proof requires UNSAT; precondition satisfiability requires SAT.
 pub struct Obligation {
 pub:
-	kind          ObligationKind
-	function_name string
-	file          string
-	line          int
-	column        int
-	description   string
-	smtlib        string
-	inputs        []Input
+	kind           ObligationKind
+	open_hole      bool
+	function_name  string
+	file           string
+	line           int
+	column         int
+	description    string
+	path_condition string
+	known          []string
+	condition      string
+	smtlib         string
+	inputs         []Input
 	// dependencies must all have proved obligations before this result is usable.
 	dependencies []string
 mut:
 	// The path condition and the expression of a safety goal.
-	safety_path string
-	safety_node voidptr
+	safety_path string  @[skip]
+	safety_node voidptr @[skip]
 	// Whether the goal is about numbers that are not known: see `open_goal`.
-	for_all bool
+	for_all bool @[skip]
 }
 
 // Program contains proof conditions and explicit coverage gaps for selected source snapshots.
 pub struct Program {
 pub:
-	functions int
+	functions        int
+	checked_names    []string
+	abstract_callers []string
 	// selected_functions excludes callees loaded only as dependencies.
 	selected_functions int
 	requires_coverage  bool
@@ -153,6 +159,13 @@ struct Generator {
 	a         &flat.FlatAst
 	word_bits int
 mut:
+	policies        map[string][]string
+	reference       string
+	implementation  string
+	expected_result string
+	with_context    bool
+	source_facts    map[string]string
+	conjunctions    map[string][]string
 	file            string
 	source          string
 	node_files      map[int]string
@@ -413,6 +426,7 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		g.function(g.functions[name])!
 	}
 	return Program{
+		checked_names:      g.order
 		functions:          g.functions.len
 		selected_functions: g.functions.len
 		obligations:        g.obligations
@@ -653,6 +667,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				}
 				g.forget_value(g.a.child(node, 1), mut failed)!
 			}
+			g.record_fact(condition.term, g.a.child_node(node, 0))
 			// Execution only continues when a preceding assertion succeeded. Its
 			// obligation was emitted before adding this assumption.
 			state.path = g.path_and(state.path, condition.term)
@@ -664,7 +679,11 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			g.scalar_match(node, false, mut state)!
 		}
 		.comptime_if {
-			g.comptime_branch(node, mut state)!
+			if is_proof_block(node) {
+				g.proof_block(node, state)!
+			} else {
+				g.comptime_branch(node, mut state)!
+			}
 		}
 		.for_stmt {
 			g.invariant_loop(node, mut state)!
@@ -1270,6 +1289,7 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 	if condition.typ != .boolean {
 		return g.failure(node, 'if condition must have type bool')
 	}
+	g.record_fact(condition.term, guard)
 	mut yes := State{
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, condition.term)
@@ -1348,7 +1368,9 @@ fn (mut g Generator) path_and(left string, right string) string {
 	if left == 'false' || right == 'false' { return 'false' }
 	if left == 'true' { return right }
 	if right == 'true' || left == right { return left }
-	return g.define('(and ${left} ${right})', .boolean).term
+	term := g.define('(and ${left} ${right})', .boolean).term
+	if g.with_context { g.conjunctions[term] = [left, right] }
+	return term
 }
 
 fn (mut g Generator) path_or(left string, right string) string {
@@ -1383,15 +1405,18 @@ fn (mut g Generator) obligation(node &flat.Node, description string, condition s
 	line, column := source_position(source, node.pos.offset)
 	logic := g.logic()
 	g.obligations << Obligation{
-		function_name: g.function_name
-		file:          file
-		line:          line
-		column:        column
-		description:   description
-		smtlib:        '(set-logic ${logic})\n' + g.definitions.join('\n') +
+		function_name:  g.function_name
+		file:           file
+		line:           line
+		column:         column
+		description:    description
+		path_condition: path
+		known:          g.known_facts(path)
+		condition:      condition
+		smtlib:         '(set-logic ${logic})\n' + g.definitions.join('\n') +
 			'\n(assert ${path})\n(assert (not ${condition}))\n(check-sat)\n'
-		inputs:        g.inputs.clone()
-		dependencies:  g.dependencies.clone()
+		inputs:         g.inputs.clone()
+		dependencies:   g.dependencies.clone()
 	}
 }
 
@@ -1421,4 +1446,32 @@ fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut stat
 			is_mut: node.is_mut || lhs.is_mut
 		}
 	}
+}
+
+// Preserve source expressions for diagnostics without using them in proofs.
+// Only descend through conjunctions. Neither side of a disjunction alone is known.
+fn (mut g Generator) record_fact(term string, node &flat.Node) {
+	if !g.with_context || term in ['', 'true', 'false'] || term in g.source_facts { return }
+	text := g.source_text(node)
+	g.source_facts[term] = text
+	g.source_facts[negate(term)] = '!(${text})'
+}
+
+fn (g &Generator) known_facts(path string) []string {
+	if !g.with_context { return [] }
+	mut stack := [path]
+	mut seen := map[string]bool{}
+	mut facts := []string{}
+	for stack.len > 0 {
+		term := stack.pop()
+		if term in seen { continue }
+		seen[term] = true
+		if text := g.source_facts[term] {
+			facts << text
+		} else if children := g.conjunctions[term] {
+			stack << children[1]
+			stack << children[0]
+		}
+	}
+	return facts
 }

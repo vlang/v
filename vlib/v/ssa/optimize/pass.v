@@ -219,7 +219,7 @@ fn (p CsePass) label() string {
 
 fn (p CsePass) run(mut m ssa.Module, mut _ctx PassContext) {
 	constant_fold(mut m)
-	common_subexpression_elimination(mut m)
+	common_subexpression_elimination(mut m, false)
 }
 
 // MemoryPass optimizes memory operations on SSA-form locals.
@@ -233,7 +233,7 @@ fn (p MemoryPass) run(mut m ssa.Module, mut _ctx PassContext) {
 	optimize_memory(mut m)
 	if m.target.arch == 'arm64' {
 		// Forwarding makes repeated loads, and the compares on them, the same.
-		common_subexpression_elimination(mut m)
+		common_subexpression_elimination(mut m, true)
 	}
 	// Once CSE and forwarding leave one tested value per chain block.
 	balance_equality_chains(mut m)

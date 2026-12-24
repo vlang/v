@@ -125,6 +125,10 @@ fn (g &Generator) is_literal_range(node &flat.Node) bool {
 // previous one changed. In the last pass an iteration that starts in a state of
 // the head ends in one, so the head covers every iteration by induction.
 fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget string, mut state State) ! {
+	// Arbitrary iteration proves safety, but says nothing about eventual exit.
+	if 'total' in g.policies[g.function_name] {
+		return g.failure(node, 'total functions require a termination proof for every loop')
+	}
 	// The effects of an iteration must reach the state after the loop. A call
 	// that its signature can describe is not worth an approximated body.
 	if g.in_value_branch || g.in_defer || g.validating_defer || g.in_contract
