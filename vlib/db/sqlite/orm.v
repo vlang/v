@@ -134,7 +134,7 @@ pub fn (db DB) drop(table orm.Table) ! {
 // execute runs a raw SQL query and returns result rows as driver-agnostic orm.Row values.
 pub fn (db DB) execute(query string) ![]orm.Row {
 	rows := db.exec(query)!
-	return rows.map(orm.Row{ vals: it.vals, names: it.names })
+	return rows.map(orm.Row{ vals: it.vals.clone(), names: it.names.clone() })
 }
 
 // orm_begin starts a transaction for ORM helpers.
