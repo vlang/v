@@ -298,12 +298,8 @@ mut:
 	gc_work_gets     u64 // objects dequeued for scanning
 	gc_spans_visited u64 // dequeued objects whose span was scanable
 	gc_objs_scanned  u64 // objects actually scanned (precise or conservative)
-	// Default GC trigger: collect when heap doubles (GOGC=100 equivalent)
-	gc_percent int // like Go's GOGC, default 100
-	// Smallest heap goal a collection may aim for, in bytes. The floor keeps
-	// bursty programs from collecting constantly; a program with a small live
-	// set can lower it (see vgc_apply_env_config) so its heap stays small too.
-	gc_min_heap u64
+	gc_percent       int // allowed growth as a percentage of the live heap
+	gc_min_heap      u64 // minimum collection threshold in bytes
 }
 
 // Global heap instance.
@@ -329,65 +325,35 @@ __global vgc_arena_hi = uint(0)
 // Initialization
 // ============================================================
 
+// vgc_init configures the collector at startup and registers the main thread.
 @[markused]
 pub fn vgc_init() {
 	C.vgc_init_size_tables()
 	vgc_heap.gc_enabled = 1
-	vgc_heap.gc_percent = 100
-	vgc_heap.gc_min_heap = 256 * 1024 * 1024
-	vgc_apply_env_config()
-	vgc_heap.next_gc = vgc_heap.gc_min_heap // favor throughput over early collections
+	percent := vgc_parse_u64(C.getenv(c'VGC_PERCENT')) or { u64(100) }
+	vgc_heap.gc_percent = if percent <= u64(max_i32) { int(percent) } else { 100 }
+	vgc_heap.gc_min_heap = vgc_parse_u64(C.getenv(c'VGC_MIN_HEAP')) or { u64(256 * 1024 * 1024) }
+	vgc_heap.next_gc = vgc_heap.gc_min_heap
 	vgc_heap.gc_phase = vgc_phase_off
 	C.vgc_set_thread_exit_hook(vgc_on_thread_exit)
 	// Register the main thread
 	vgc_register_thread()
 }
 
-// vgc_apply_env_config lets a program tune the collector through the
-// environment, in the spirit of Go's GOGC and GOMEMLIMIT:
-//   - VGC_PERCENT: heap growth between collections, in percent of the live
-//     heap (the gc_percent field; 100 doubles the heap, 0 collects as soon
-//     as the heap grows past its live size at all).
-//   - VGC_MIN_HEAP: the smallest heap goal in bytes (the gc_min_heap field).
-//     0 turns the floor off, so a long running program with a small live set
-//     collects early instead of growing to the default floor first.
-// A variable that is unset or holds anything but a plain non-negative
-// decimal integer is ignored: a typo must never crash startup, and never
-// silently replace a default either.
-fn vgc_apply_env_config() {
-	if percent := vgc_env_u64(c'VGC_PERCENT') {
-		// Keep only values that survive the round trip through the int field.
-		if u64(int(percent)) == percent {
-			vgc_heap.gc_percent = int(percent)
-		}
-	}
-	if min_heap := vgc_env_u64(c'VGC_MIN_HEAP') {
-		vgc_heap.gc_min_heap = min_heap
-	}
-}
-
-// vgc_env_u64 reads the environment variable `name` as a non-negative
-// decimal integer, or returns none when it is not set or not valid.
-fn vgc_env_u64(name &char) ?u64 {
-	raw := C.getenv(name)
-	if raw == unsafe { nil } {
-		return none
-	}
-	return vgc_parse_u64(unsafe { &u8(raw) })
-}
-
-// vgc_parse_u64 parses a NUL-terminated string of decimal digits. Anything
-// else (empty, signs, spaces, suffixes, a value past max_u64) returns none.
-fn vgc_parse_u64(raw &u8) ?u64 {
+// vgc_parse_u64 reads an unsigned decimal environment value without allocating at GC startup.
+fn vgc_parse_u64(raw &char) ?u64 {
 	if raw == unsafe { nil } {
 		return none
 	}
 	mut value := u64(0)
-	mut digits := 0
 	for i := 0; ; i++ {
-		c := unsafe { raw[i] }
+		// getenv returns a NUL-terminated string, valid until the environment changes.
+		c := unsafe { u8(raw[i]) }
 		if c == 0 {
-			break
+			if i == 0 {
+				return none
+			}
+			return value
 		}
 		if c < `0` || c > `9` {
 			return none
@@ -397,12 +363,7 @@ fn vgc_parse_u64(raw &u8) ?u64 {
 			return none
 		}
 		value = value * 10 + d
-		digits++
 	}
-	if digits == 0 {
-		return none
-	}
-	return value
 }
 
 // ============================================================

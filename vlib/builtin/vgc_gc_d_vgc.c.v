@@ -988,14 +988,20 @@ fn vgc_sweep_finish() {
 // Uses GOGC logic: trigger when heap grows to (1 + GOGC/100) * marked
 fn vgc_update_trigger() {
 	marked := C.vgc_atomic_load_u64(&vgc_heap.heap_marked)
-	gc_percent := u64(vgc_heap.gc_percent)
-
-	mut goal := marked + marked * gc_percent / 100
-	// Avoid very small heap goals that force frequent full cycles on bursty workloads.
-	if goal < vgc_heap.gc_min_heap {
-		goal = vgc_heap.gc_min_heap
-	}
+	goal := vgc_heap_goal(marked, vgc_heap.gc_percent, vgc_heap.gc_min_heap)
 	C.vgc_atomic_store_u64(&vgc_heap.next_gc, goal)
+}
+
+// vgc_heap_goal computes marked * (100 + percent) / 100 without overflowing.
+// Split off the remainder first. Its product fits because percent is at most max_i32.
+fn vgc_heap_goal(marked u64, percent int, min_heap u64) u64 {
+	factor := u64(percent) + 100
+	tail := marked % 100 * factor / 100
+	if marked / 100 > (max_u64 - tail) / factor {
+		return max_u64
+	}
+	goal := marked / 100 * factor + tail
+	return if goal < min_heap { min_heap } else { goal }
 }
 
 // ============================================================

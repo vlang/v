@@ -3,86 +3,90 @@
 @[has_globals]
 module builtin
 
-// The vgc collector reads two tunables from the environment at startup
-// (vgc_apply_env_config in vgc_d_vgc.c.v): VGC_PERCENT lands on
-// vgc_heap.gc_percent, VGC_MIN_HEAP on vgc_heap.gc_min_heap, and
-// vgc_update_trigger clamps every heap goal to at least gc_min_heap.
-// These tests pin the parser, the defaults, and the clamp.
+import os
 
-// vgc_test_parse unwraps a parse that must succeed; a none fails the test.
-fn vgc_test_parse(s &u8) u64 {
-	return vgc_parse_u64(s) or { panic('vgc_parse_u64 rejected a valid value') }
-}
-
-fn test_vgc_parse_u64_accepts_plain_non_negative_integers() {
+fn test_vgc_parse_u64() {
 	$if vgc ? {
-		assert vgc_test_parse(unsafe { &u8(c'0') }) == 0
-		assert vgc_test_parse(unsafe { &u8(c'7') }) == 7
-		assert vgc_test_parse(unsafe { &u8(c'100') }) == 100
-		assert vgc_test_parse(unsafe { &u8(c'268435456') }) == 268435456
-		assert vgc_test_parse(unsafe { &u8(c'18446744073709551615') }) == max_u64
+		assert vgc_parse_u64(c'0')? == 0
+		assert vgc_parse_u64(c'007')? == 7
+		assert vgc_parse_u64(c'18446744073709551615')? == max_u64
+		assert vgc_parse_u64(c'') == none
+		assert vgc_parse_u64(c'abc') == none
+		assert vgc_parse_u64(c'12x') == none
+		assert vgc_parse_u64(c'-1') == none
+		assert vgc_parse_u64(c'+1') == none
+		assert vgc_parse_u64(c' 12') == none
+		assert vgc_parse_u64(c'12 ') == none
+		assert vgc_parse_u64(c'256MB') == none
+		assert vgc_parse_u64(c'18446744073709551616') == none
 	}
 }
 
-fn test_vgc_parse_u64_rejects_anything_else() {
+// Start a fresh collector for each case without changing the test process's environment.
+fn testsuite_begin() {
 	$if vgc ? {
-		assert vgc_parse_u64(unsafe { nil }) == none
-		assert vgc_parse_u64(unsafe { &u8(c'') }) == none
-		assert vgc_parse_u64(unsafe { &u8(c'abc') }) == none
-		assert vgc_parse_u64(unsafe { &u8(c'12x') }) == none
-		assert vgc_parse_u64(unsafe { &u8(c'-1') }) == none
-		assert vgc_parse_u64(unsafe { &u8(c'+1') }) == none
-		assert vgc_parse_u64(unsafe { &u8(c' 12') }) == none
-		assert vgc_parse_u64(unsafe { &u8(c'12 ') }) == none
-		assert vgc_parse_u64(unsafe { &u8(c'256MB') }) == none
-		// One past max_u64 overflows, so it is ignored like any other garbage.
-		assert vgc_parse_u64(unsafe { &u8(c'18446744073709551616') }) == none
-	}
-}
-
-fn test_vgc_env_config_defaults_when_the_variables_are_unset() {
-	$if vgc ? {
-		// Only meaningful in an environment without the variables; CI does
-		// not set them. When one is set, vgc_init has already applied it,
-		// which the parser and trigger tests cover instead.
-		if C.getenv(c'VGC_PERCENT') != unsafe { nil } || C.getenv(c'VGC_MIN_HEAP') != unsafe { nil } {
-			return
+		if os.args.len == 2 && os.args[1] == '--vgc-print-config' {
+			println('${vgc_heap.gc_percent} ${vgc_heap.gc_min_heap} ${vgc_heap.next_gc}')
+			exit(0)
 		}
-		assert vgc_heap.gc_percent == 100
-		assert vgc_heap.gc_min_heap == 256 * 1024 * 1024
 	}
 }
 
-fn test_vgc_update_trigger_clamps_the_goal_to_gc_min_heap() {
+fn vgc_test_startup(settings map[string]string) string {
+	mut env := os.environ()
+	env.delete('VGC_PERCENT')
+	env.delete('VGC_MIN_HEAP')
+	for k, v in settings {
+		env[k] = v
+	}
+	mut child := os.new_process(os.executable())
+	child.set_args(['--vgc-print-config'])
+	child.set_environment(env)
+	child.set_redirect_stdio()
+	child.wait()
+	defer { child.close() }
+	assert child.code == 0, child.stderr_slurp()
+	return child.stdout_slurp().trim_space()
+}
+
+fn test_vgc_env_config_at_startup() {
 	$if vgc ? {
-		saved_percent := vgc_heap.gc_percent
-		saved_min_heap := vgc_heap.gc_min_heap
-		saved_next_gc := vgc_heap.next_gc
-		saved_marked := vgc_heap.heap_marked
-		gc_disable()
-		// A 1 MB live heap: at 100 percent the raw goal is 2 MB.
-		vgc_heap.heap_marked = 1024 * 1024
-		vgc_heap.gc_percent = 100
-		// The default floor wins, exactly as the hard-coded 256 MB did.
-		vgc_heap.gc_min_heap = 256 * 1024 * 1024
-		vgc_update_trigger()
-		assert vgc_heap.next_gc == 256 * 1024 * 1024
-		// A smaller configured floor replaces it.
-		vgc_heap.gc_min_heap = 4 * 1024 * 1024
-		vgc_update_trigger()
-		assert vgc_heap.next_gc == 4 * 1024 * 1024
-		// A floor of 0 turns the clamp off: the raw goal stands.
-		vgc_heap.gc_min_heap = 0
-		vgc_update_trigger()
-		assert vgc_heap.next_gc == 2 * 1024 * 1024
-		// The percent scales the raw goal when no floor interferes.
-		vgc_heap.gc_percent = 50
-		vgc_update_trigger()
-		assert vgc_heap.next_gc == 1024 * 1024 + 512 * 1024
-		vgc_heap.gc_percent = saved_percent
-		vgc_heap.gc_min_heap = saved_min_heap
-		vgc_heap.next_gc = saved_next_gc
-		vgc_heap.heap_marked = saved_marked
-		gc_enable()
+		assert vgc_test_startup({}) == '100 268435456 268435456'
+		assert vgc_test_startup({
+			'VGC_PERCENT':  '50'
+			'VGC_MIN_HEAP': '4194304'
+		}) == '50 4194304 4194304'
+		assert vgc_test_startup({
+			'VGC_PERCENT':  '0'
+			'VGC_MIN_HEAP': '-1'
+		}) == '0 268435456 268435456'
+		assert vgc_test_startup({
+			'VGC_PERCENT': '2147483647'
+		}) == '2147483647 268435456 268435456'
+		assert vgc_test_startup({
+			'VGC_PERCENT': '2147483648'
+		}) == '100 268435456 268435456'
+		assert vgc_test_startup({
+			'VGC_PERCENT': '18446744073709551615'
+		}) == '100 268435456 268435456'
+		// A collection can already have changed next_gc when the floor is disabled.
+		assert vgc_test_startup({
+			'VGC_PERCENT':  'bad'
+			'VGC_MIN_HEAP': '0'
+		}).starts_with('100 0 ')
+	}
+}
+
+fn test_vgc_heap_goal() {
+	$if vgc ? {
+		mib := u64(1024 * 1024)
+		assert vgc_heap_goal(mib, 100, 256 * mib) == 256 * mib
+		assert vgc_heap_goal(mib, 100, 4 * mib) == 4 * mib
+		assert vgc_heap_goal(mib, 100, 0) == 2 * mib
+		assert vgc_heap_goal(123, 50, 0) == 184
+		assert vgc_heap_goal(max_u64, 0, 0) == max_u64
+		// The product overflows u64 before division, but the goal still fits.
+		assert vgc_heap_goal(10 * 1024 * mib + 37, int(max_i32), 0) == 230584312345982439
+		assert vgc_heap_goal(max_u64 / 2 + 1, 100, 0) == max_u64
 	}
 }
