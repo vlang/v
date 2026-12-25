@@ -5840,7 +5840,7 @@ fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id
 // ownership_buffer_uses_are_local. A new allocation that is the argument itself, such as
 // `tos(memdup(p, n), n)`, has no other name, so the string is its only owner.
 fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node, id flat.NodeId) bool {
-	if tc.ownership_string_wraps_new_allocation(id) {
+	if tc.ownership_string_wraps_new_allocation(fn_node, id) {
 		return true
 	}
 	buffer_id := tc.ownership_buffer_string_source(id) or { return false }
@@ -5949,8 +5949,9 @@ fn (mut tc TypeChecker) ownership_param_copy_uses(id flat.NodeId, name string, p
 }
 
 // ownership_string_wraps_new_allocation reports whether `id` makes a string over the result
-// of a builtin allocator call, as in `tos(memdup(p, n), n)`.
-fn (tc &TypeChecker) ownership_string_wraps_new_allocation(id flat.NodeId) bool {
+// of a builtin allocator call, as in `tos(memdup(p, n), n)`. A parameter or a local of
+// `fn_node` with the name of an allocator is a function value, not the builtin.
+fn (tc &TypeChecker) ownership_string_wraps_new_allocation(fn_node flat.Node, id flat.NodeId) bool {
 	mut call_id := tc.ownership_unwrap_unsafe_value(tc.ownership_buffer_string_arg(id) or {
 		return false
 	})
@@ -5973,6 +5974,7 @@ fn (tc &TypeChecker) ownership_string_wraps_new_allocation(id flat.NodeId) bool 
 	return callee.kind == .ident
 		&& (callee.value in ownership_buffer_allocators || callee.value in ['memdup', 'memdup_noscan'])
 		&& tc.ownership_call_is_builtin(call_id, callee.value)
+		&& !tc.ownership_node_binds_name(fn_node, callee.value)
 }
 
 // ownership_buffer_string_source returns the plain identifier that a builtin `vstring`,
@@ -6197,8 +6199,12 @@ fn (tc &TypeChecker) ownership_call_buffer_memory_op(call_id flat.NodeId) ?bool 
 
 fn (tc &TypeChecker) ownership_call_is_builtin(call_id flat.NodeId, name string) bool {
 	// A module may declare its own function with a builtin name. The prescan has no
-	// resolved calls yet, so look the name up in the current module first.
+	// resolved calls yet, so look the name up in the current module and in the selective
+	// imports of the file first.
 	resolved := tc.resolved_call_name(call_id) or {
+		if _ := tc.selective_import_text_candidates(name) {
+			return false
+		}
 		qname := tc.qualify_fn_name(name)
 		if qname in tc.fn_ret_types { qname } else { name }
 	}

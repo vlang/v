@@ -71,7 +71,7 @@ fn malloc(n int) &u8 {
 	return unsafe { &u8(buf.data) }
 }
 
-fn memdup(p voidptr, n int) voidptr {
+pub fn memdup(p voidptr, n int) voidptr {
 	return p
 }
 
@@ -105,6 +105,60 @@ fn main() {
 	}
 	eprintln('END shadowed')
 	assert n == 42
+	println('ok')
+}
+"
+
+// A selective import hides the builtin allocator in its file.
+const imported_allocator_main_source = "import al { memdup }
+
+fn imported(s string) string {
+	return unsafe { tos(&u8(memdup(s.str, 1)), s.len) }
+}
+
+fn main() {
+	mut n := 0
+	eprintln('BEGIN shadowed')
+	for i in 1 .. 4 {
+		s := 'ab'.repeat(i)
+		t := imported(s)
+		assert t == s
+		n += t.len
+	}
+	eprintln('END shadowed')
+	assert n == 12
+	println('ok')
+}
+"
+
+// A parameter or a local function value hides the builtin allocator in its function.
+const local_allocator_main_source = "type Dup = fn (voidptr, int) voidptr
+
+fn same(p voidptr, n int) voidptr {
+	return p
+}
+
+fn by_param(memdup Dup, s string) string {
+	return unsafe { tos(&u8(memdup(s.str, 1)), s.len) }
+}
+
+fn by_local(s string) string {
+	memdup := same
+	return unsafe { tos(&u8(memdup(s.str, 1)), s.len) }
+}
+
+fn main() {
+	mut n := 0
+	eprintln('BEGIN shadowed')
+	for i in 1 .. 4 {
+		s := 'ab'.repeat(i)
+		p := by_param(same, s)
+		l := by_local(s)
+		assert p == s && l == s
+		n += p.len + l.len
+	}
+	eprintln('END shadowed')
+	assert n == 24
 	println('ok')
 }
 "
@@ -155,12 +209,15 @@ fn test_autofree_shadowed_allocators_stay_borrowed() {
 		panic(err)
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, shadowed_allocator_main_source) or { panic(err) }
-	for jobs in ['1', '4'] {
-		os.setenv('VJOBS', jobs, true)
-		out := run_with_traces(source)
-		assert out.exit_code == 0, '${jobs}: ${out.output}'
-		assert out.output.contains('ok'), out.output
-		check_region_frees(out.output, 'shadowed', jobs)
+	for main_source in [shadowed_allocator_main_source, imported_allocator_main_source,
+		local_allocator_main_source] {
+		os.write_file(source, main_source) or { panic(err) }
+		for jobs in ['1', '4'] {
+			os.setenv('VJOBS', jobs, true)
+			out := run_with_traces(source)
+			assert out.exit_code == 0, '${jobs}: ${out.output}'
+			assert out.output.contains('ok'), out.output
+			check_region_frees(out.output, 'shadowed', jobs)
+		}
 	}
 }
