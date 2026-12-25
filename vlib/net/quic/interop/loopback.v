@@ -62,7 +62,7 @@ pub fn run_loopback_smoke() !string {
 		transport_parameters: quic.QuicTransportParameters{}
 	}, now)!
 	defer {
-		conn.free()
+		conn.close(0, 'loopback smoke done')
 	}
 
 	// 1. The first flight is a padded QUIC v1 Initial.
