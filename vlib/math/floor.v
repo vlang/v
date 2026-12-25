@@ -87,33 +87,30 @@ pub fn round(x f64) f64 {
 	return f64_from_bits(bits)
 }
 
-// Returns the rounded float, with sig_digits of precision.
-// i.e `assert round_sig(4.3239437319748394,6) == 4.323944`
+// round_sig returns x rounded to sig_digits significant digits.
+// i.e `assert round_sig(4.3239437319748394, 6) == 4.32394`
+//
+// sig_digits below 1 or above 16 leaves x unchanged: an f64 carries at most
+// 17 significant decimal digits, so there is nothing left to round.
 pub fn round_sig(x f64, sig_digits int) f64 {
-	mut ret_str := '${x}'
-
-	match sig_digits {
-		0 { ret_str = '${x:0.0f}' }
-		1 { ret_str = '${x:0.1f}' }
-		2 { ret_str = '${x:0.2f}' }
-		3 { ret_str = '${x:0.3f}' }
-		4 { ret_str = '${x:0.4f}' }
-		5 { ret_str = '${x:0.5f}' }
-		6 { ret_str = '${x:0.6f}' }
-		7 { ret_str = '${x:0.7f}' }
-		8 { ret_str = '${x:0.8f}' }
-		9 { ret_str = '${x:0.9f}' }
-		10 { ret_str = '${x:0.10f}' }
-		11 { ret_str = '${x:0.11f}' }
-		12 { ret_str = '${x:0.12f}' }
-		13 { ret_str = '${x:0.13f}' }
-		14 { ret_str = '${x:0.14f}' }
-		15 { ret_str = '${x:0.15f}' }
-		16 { ret_str = '${x:0.16f}' }
-		else { ret_str = '${x}' }
+	if x == 0 || is_nan(x) || is_inf(x, 0) {
+		return x
 	}
-
-	return ret_str.f64()
+	if sig_digits < 1 || sig_digits > 16 {
+		return x
+	}
+	exponent := int(floor(log10(abs(x))))
+	scale := pow10(sig_digits - 1 - exponent)
+	if scale == 0 || is_inf(scale, 0) {
+		// the scale exceeds the f64 range; x is subnormal or at the range edge
+		return x
+	}
+	res := round(x * scale) / scale
+	if is_inf(res, 0) {
+		// rounding overflowed the f64 range; keep the finite input
+		return x
+	}
+	return res
 }
 
 // round_to_even returns the nearest integer, rounding ties to even.
