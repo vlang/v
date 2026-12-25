@@ -8984,16 +8984,8 @@ fn fn_export_name(a &flat.FlatAst, module_name string, name string) ?string {
 	} else {
 		'${module_name}.${name}'
 	}
-	if export_name := a.export_fn_names[qualified_name] {
-		return export_name
-	}
-	short_module := module_name.all_after_last('.')
-	short_qualified_name := if name.starts_with('${short_module}.') {
-		name
-	} else {
-		'${short_module}.${name}'
-	}
-	return a.export_fn_names[short_qualified_name] or { none }
+	// Only the exact module: `only` of `first.codec` does not have the export of `codec`.
+	return a.export_fn_names[qualified_name] or { none }
 }
 
 fn fn_is_noreturn(a &flat.FlatAst, module_name string, name string) bool {
