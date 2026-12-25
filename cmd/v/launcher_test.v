@@ -131,6 +131,21 @@ fn test_vfmt_build_args_leave_module_paths_to_the_tool() {
 	assert external_tool_build_args('vvet', ['-path', '@vlib']) == ['-path', '@vlib']
 }
 
+fn test_tool_build_args_leave_the_test_selection_to_the_tool() {
+	// `v -run-only name test file` must not build the test runner again for every name.
+	for tool in ['vtest', 'vtest-self', 'vvet'] {
+		assert external_tool_build_args(tool, ['-cc', 'gcc', '-run-only', 'test_a,test_b', '-d',
+			'abc']) == [
+			'-cc',
+			'gcc',
+			'-d',
+			'abc',
+		]
+	}
+	// Here it is the value of another option.
+	assert external_tool_build_args('vtest', ['-cflags', '-run-only']) == ['-cflags', '-run-only']
+}
+
 fn test_diagnostic_external_tool_build_args_disable_gc() {
 	for tool_name in ['vself', 'vup', 'vdoctor', 'vsymlink'] {
 		assert external_tool_compile_args(tool_name, ['-prod']) == ['-prod', '-g', '-gc', 'none']

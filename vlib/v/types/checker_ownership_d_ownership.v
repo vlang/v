@@ -388,6 +388,9 @@ mut:
 	// owned_swaps has the first target of each assignment that only permutes locals which own
 	// their values (see ownership_prepare_swaps).
 	owned_swaps map[int]bool
+	// sliced_array_frees has the callee of each `rows.free()` that drops the elements also when
+	// `rows` was sliced (see ownership_prepare_array_free).
+	sliced_array_frees map[int]bool
 	// append_element_move_sources records, per append RHS node, the source
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
@@ -1793,9 +1796,31 @@ fn (mut tc TypeChecker) ownership_should_defer_aggregate_consumption(lhs_id flat
 	return lhs_name.len > 0 && lhs_name != '_'
 }
 
-fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.NodeId) {
+// OwnershipDeferScope tells what receives a literal whose parts are not consumed when the literal
+// is checked.
+enum OwnershipDeferScope {
+	// The storage or the result that the literal is assigned to moves or copies its parts, also
+	// through a sum type constructor (see ownership_mark_sum_literal_payload).
+	stored_value
+	// A call argument. Nothing consumes the parts of a literal inside a sum type constructor
+	// after the call under -autofree, so they are consumed with the literal.
+	call_arg
+	// Storage that is written through a mutable borrow, as in `for mut d in all { d = ... }`.
+	// The parts inside a sum type constructor are consumed with the literal here too.
+	borrowed_storage
+}
+
+// ownership_assign_defer_scope returns what receives a literal that is assigned to `lhs_id`.
+fn (mut tc TypeChecker) ownership_assign_defer_scope(lhs_id flat.NodeId) OwnershipDeferScope {
+	if _ := tc.ownership_borrowed_alias_source(tc.ownership_lhs_name(lhs_id), true) {
+		return .borrowed_storage
+	}
+	return .stored_value
+}
+
+fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.NodeId, scope OwnershipDeferScope) {
 	mut ids := []flat.NodeId{}
-	tc.ownership_collect_deferred_aggregate_ids(rhs_id, mut ids)
+	tc.ownership_collect_deferred_aggregate_ids(rhs_id, scope, mut ids)
 	if ids.len == 0 {
 		return
 	}
@@ -1807,9 +1832,9 @@ fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.
 	}
 }
 
-fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.NodeId) {
+fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.NodeId, scope OwnershipDeferScope) {
 	mut ids := []flat.NodeId{}
-	tc.ownership_collect_deferred_aggregate_ids(rhs_id, mut ids)
+	tc.ownership_collect_deferred_aggregate_ids(rhs_id, scope, mut ids)
 	if ids.len == 0 {
 		return
 	}
@@ -1825,25 +1850,25 @@ fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.No
 	}
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_deferred_aggregate_consumption(expr_id flat.NodeId) {
-	tc.ownership_begin_defer_aggregate_consumption(expr_id)
+fn (mut tc TypeChecker) ownership_check_node_with_deferred_aggregate_consumption(expr_id flat.NodeId, scope OwnershipDeferScope) {
+	tc.ownership_begin_defer_aggregate_consumption(expr_id, scope)
 	tc.check_node(expr_id)
-	tc.ownership_end_defer_aggregate_consumption(expr_id)
+	tc.ownership_end_defer_aggregate_consumption(expr_id, scope)
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_aggregate_consumption_mode(expr_id flat.NodeId, should_defer bool) {
+fn (mut tc TypeChecker) ownership_check_node_with_aggregate_consumption_mode(expr_id flat.NodeId, should_defer bool, scope OwnershipDeferScope) {
 	if should_defer {
-		tc.ownership_check_node_with_deferred_aggregate_consumption(expr_id)
+		tc.ownership_check_node_with_deferred_aggregate_consumption(expr_id, scope)
 		return
 	}
 	tc.check_node(expr_id)
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_expected_context_and_aggregate_consumption_mode(expr_id flat.NodeId, expected Type, should_defer bool) {
+fn (mut tc TypeChecker) ownership_check_node_with_expected_context_and_aggregate_consumption_mode(expr_id flat.NodeId, expected Type, should_defer bool, scope OwnershipDeferScope) {
 	if should_defer {
-		tc.ownership_begin_defer_aggregate_consumption(expr_id)
+		tc.ownership_begin_defer_aggregate_consumption(expr_id, scope)
 		tc.check_node_with_expected_context(expr_id, expected)
-		tc.ownership_end_defer_aggregate_consumption(expr_id)
+		tc.ownership_end_defer_aggregate_consumption(expr_id, scope)
 		return
 	}
 	tc.check_node_with_expected_context(expr_id, expected)
@@ -1871,7 +1896,7 @@ fn (tc &TypeChecker) ownership_aggregate_consumption_deferred(id flat.NodeId) bo
 	return int(id) in tc.ownership.deferred_aggregate_consumption
 }
 
-fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeId, mut ids []flat.NodeId) {
+fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeId, scope OwnershipDeferScope, mut ids []flat.NodeId) {
 	id := tc.ownership_unwrap_expr(expr_id)
 	if !tc.valid_node_id(id) {
 		return
@@ -1880,14 +1905,14 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeI
 	match node.kind {
 		.array_literal, .array_init, .map_init, .struct_init, .assoc {
 			ids << id
-			tc.ownership_collect_deferred_aggregate_child_ids(node, mut ids)
+			tc.ownership_collect_deferred_aggregate_child_ids(node, scope, mut ids)
 		}
 		.if_expr {
 			if node.children_count > 1 {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), scope, mut ids)
 			}
 			if node.children_count > 2 {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 2)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 2)), scope, mut ids)
 			}
 		}
 		.match_stmt {
@@ -1897,24 +1922,37 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeI
 					continue
 				}
 				if tc.a.nodes[int(branch_id)].kind == .match_branch {
-					tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(branch_id), mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(branch_id), scope, mut ids)
 				}
 			}
 		}
 		.or_expr {
 			if node.children_count >= 2 && node.value !in ['!', '?'] {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), scope, mut ids)
+			}
+		}
+		.cast_expr, .call {
+			if tc.autofree_mode && scope == .stored_value {
+				// The sum takes over the parts of a literal that its constructors wrap
+				// directly (see ownership_mark_sum_literal_payload). The literals in the
+				// branches of `Sum(if c { ... })` still consume their own parts.
+				if payload := tc.ownership_innermost_sum_payload(id) {
+					if tc.a.node(payload).kind in [.array_literal, .array_init, .map_init,
+						.struct_init, .assoc] {
+						tc.ownership_collect_deferred_aggregate_ids(payload, scope, mut ids)
+					}
+				}
 			}
 		}
 		else {}
 	}
 }
 
-fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.Node, mut ids []flat.NodeId) {
+fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.Node, scope OwnershipDeferScope, mut ids []flat.NodeId) {
 	match node.kind {
 		.array_literal, .map_init {
 			for i in 0 .. node.children_count {
-				tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&node, i), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&node, i), scope, mut ids)
 			}
 		}
 		.array_init, .struct_init, .assoc {
@@ -1922,9 +1960,9 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.No
 				child_id := tc.a.child(&node, i)
 				child := tc.a.nodes[int(child_id)]
 				if child.kind == .field_init && child.children_count > 0 {
-					tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&child, 0), mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&child, 0), scope, mut ids)
 				} else if child.kind != .field_init {
-					tc.ownership_collect_deferred_aggregate_ids(child_id, mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(child_id, scope, mut ids)
 				}
 			}
 		}
@@ -3792,7 +3830,12 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	if tc.autofree_mode && source_name.len > 0 {
 		st.owned_vars.delete(name)
 		st.owned_var_types.delete(name)
-		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
+		if !tc.ownership_clone_manualfree_guard_element(source_id, typ) {
+			st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
+		}
+		return
+	}
+	if tc.ownership_clone_manualfree_guard_element(source_id, typ) {
 		return
 	}
 	// A mutable guard over a field reached through a pointer aliases that field:
@@ -3883,6 +3926,56 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	}
 	st.owned_vars.delete(name)
 	st.owned_var_types.delete(name)
+}
+
+// ownership_clone_manualfree_guard_element makes `if x := rows[1] {` copy the element in a
+// `@[manualfree]` body that also calls `rows.free()`, as `x := rows[1] or { ... }` does. The call
+// drops the elements, and nothing else in such a body copies `x` when it is stored or returned.
+fn (mut tc TypeChecker) ownership_clone_manualfree_guard_element(source_id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_cur_fn_is_manualfree() || !tc.valid_node_id(source_id) {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(source_id)
+	node := tc.a.node(clean_id)
+	if node.kind != .index || node.value == 'range'
+		|| !tc.ownership_autofree_owned_array_element_read(clean_id, typ)
+		|| !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return false
+	}
+	guard := tc.a.node(tc.direct_parent_id(source_id))
+	if guard.kind != .decl_assign || tc.a.child_node(guard, 0).is_mut {
+		return false
+	}
+	mut root := clean_id
+	for tc.a.node(root).kind in [.index, .selector, .paren] && tc.a.node(root).children_count > 0 {
+		root = tc.a.child(tc.a.node(root), 0)
+	}
+	if tc.a.node(root).kind != .ident
+		|| !tc.ownership_subtree_calls_free(flat.NodeId(tc.cur_fn_node_id), tc.a.node(root).value) {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(source_id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
+}
+
+// ownership_subtree_calls_free reports a call `name.free()` anywhere below `id`.
+fn (tc &TypeChecker) ownership_subtree_calls_free(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind == .selector && node.value == 'free' && node.children_count > 0 {
+		base_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+		if tc.valid_node_id(base_id) && tc.a.node(base_id).kind == .ident
+			&& tc.a.node(base_id).value == name {
+			return true
+		}
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_subtree_calls_free(tc.a.child(node, i), name) { return true }
+	}
+	return false
 }
 
 // ownership_guard_source_is_map_lookup reports whether the guard source `id` is a map
@@ -15168,12 +15261,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 			}
 		}
 	}
-	if tc.ownership_sum_value_creates_owner(rhs_id, lhs_type) {
-		// An update wrapped in a sum also moves (or copies) the inherited fields of
-		// its base, as an update that is not wrapped does.
-		if tc.autofree_mode && tc.valid_node_id(payload) && tc.a.node(payload).kind == .assoc {
-			tc.ownership_mark_assoc_literal_fields_with_mode(lhs_name, payload, assign_id, true)
-		}
+	// An option or a result that receives `Data(Match{ name: s })` owns the parts of the sum.
+	sum_target := if tc.autofree_mode { sum_escape_success_type(lhs_type) } else { lhs_type }
+	if tc.ownership_sum_value_creates_owner(rhs_id, sum_target) {
+		tc.ownership_mark_sum_literal_payload(lhs_name, payload, assign_id, true)
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -15965,6 +16056,17 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 	if tc.a.node(clean_id).kind != .ident {
 		return false
 	}
+	if tc.ownership_cur_fn_is_manualfree() {
+		// The scope end frees nothing here, but `src.free()` still drops the elements.
+		if name !in tc.ownership.owned_vars
+			|| !tc.ownership_subtree_calls_free(flat.NodeId(tc.cur_fn_node_id), name)
+			|| !tc.ownership_moved_local_read_later(clean_id, name)
+			|| tc.ownership_borrowed_copy_missing_clone(clean_id, rhs_type) != none {
+			return false
+		}
+		tc.ownership_state().borrowed_projection_actions[int(elem_id)] = .clone_value
+		return true
+	}
 	if name !in tc.ownership.owned_vars {
 		// The destination frees the elements that it takes, so a local that a later
 		// statement reads keeps its own.
@@ -16078,9 +16180,9 @@ fn (mut tc TypeChecker) ownership_autofree_element_clone(raw_id flat.NodeId, ele
 	return typ
 }
 
-// ownership_autofree_clone_insert_value clones an indexed value or a string local
-// passed to `array.insert` or `array.prepend`. Autofree skips the rest of the call
-// argument bookkeeping (see ownership_after_call).
+// ownership_autofree_clone_insert_value clones an indexed value, a string local or the
+// elements of an array passed to `array.insert` or `array.prepend`. Autofree skips the
+// rest of the call argument bookkeeping (see ownership_after_call).
 fn (mut tc TypeChecker) ownership_autofree_clone_insert_value(id flat.NodeId, node flat.Node, info CallInfo) {
 	call_name := if info.name.len > 0 { info.name } else { tc.ownership_call_name(id) }
 	value_idx := match call_name {
@@ -16095,6 +16197,14 @@ fn (mut tc TypeChecker) ownership_autofree_clone_insert_value(id flat.NodeId, no
 	value_id := tc.call_arg_value(raw_id)
 	if _ := tc.ownership_autofree_element_clone(raw_id, value_id) {
 		return
+	}
+	// `dst.insert(i, src)` adds the elements of `src`, as `dst << src` does.
+	if recv_id := tc.ownership_call_receiver_id(node) {
+		source_id := tc.ownership_spread_source_id(value_id)
+		if source_type := tc.ownership_append_many_source_type(recv_id, source_id) {
+			_ = tc.ownership_clone_autofree_owned_array_append(source_id, source_type)
+			return
+		}
 	}
 	// The scope that owns a string local still frees it, so the array stores a copy.
 	clean_id := tc.ownership_unwrap_expr(value_id)
@@ -17145,6 +17255,17 @@ fn (tc &TypeChecker) ownership_struct_decl_node(struct_name_id u32) ?flat.Node {
 	return none
 }
 
+// ownership_mark_sum_literal_payload marks the parts of the literal that a sum type constructor
+// wraps, as in `Data(Match{ name: p.name })`. The sum value owns them, so a field, an element or
+// an inherited field that is read from other storage is moved or copied, as it is without the
+// constructor. The literal can be wrapped more than once, as in `Data(Inner(Match{ ... }))`.
+fn (mut tc TypeChecker) ownership_mark_sum_literal_payload(target_name string, payload flat.NodeId, pos flat.NodeId, clear_unowned bool) {
+	if tc.autofree_mode {
+		literal := tc.ownership_innermost_sum_payload(payload) or { payload }
+		tc.ownership_mark_aggregate_literal_storage(target_name, literal, pos, clear_unowned)
+	}
+}
+
 fn (mut tc TypeChecker) ownership_mark_aggregate_literal_storage(target_name string, expr_id flat.NodeId, pos flat.NodeId, clear_unowned bool) bool {
 	if !tc.valid_node_id(expr_id) {
 		return false
@@ -17184,7 +17305,7 @@ fn (mut tc TypeChecker) ownership_clone_dropped_local_fields_in_args(node flat.N
 		if !tc.valid_node_id(arg_id) {
 			continue
 		}
-		payload := tc.ownership_sum_constructor_payload(arg_id) or { arg_id }
+		payload := tc.ownership_innermost_sum_payload(arg_id) or { arg_id }
 		clean := tc.ownership_unwrap_expr(payload)
 		if tc.valid_node_id(clean) && tc.a.nodes[int(clean)].kind in [.struct_init, .array_literal,
 			.assoc] {
@@ -17330,12 +17451,9 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
 		return true
 	}
-	if payload := tc.ownership_sum_constructor_payload(id) {
+	if payload := tc.ownership_innermost_sum_payload(id) {
 		tc.ownership_clone_dropped_local_fields_in(payload)
-		// An update wrapped in a sum also transfers the inherited fields of its base.
-		if tc.autofree_mode && tc.valid_node_id(payload) && tc.a.node(payload).kind == .assoc {
-			tc.ownership_mark_assoc_literal_fields_with_mode(target_name, payload, pos, clear_unowned)
-		}
+		tc.ownership_mark_sum_literal_payload(target_name, payload, pos, clear_unowned)
 	}
 	if tc.ownership_mark_aggregate_literal_storage(target_name, id, pos, clear_unowned) {
 		return true
@@ -18531,6 +18649,9 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	if tc.ownership_mark_aggregate_literal_storage(lhs_name, id, pos, false) {
 		return true
 	}
+	if payload := tc.ownership_sum_constructor_payload(id) {
+		tc.ownership_mark_sum_literal_payload(lhs_name, payload, pos, false)
+	}
 	// A branch yielding `b.f` of a local `b` that is dropped as a whole gives the result
 	// a copy, as `x := b.f` does.
 	if tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id)) {
@@ -19133,7 +19254,10 @@ fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_n
 	if fn_name == '' || slot_idx < 0 || !tc.valid_node_id(expr_id) {
 		return false
 	}
-	id := tc.ownership_unwrap_expr(expr_id)
+	mut id := tc.ownership_unwrap_expr(expr_id)
+	if tc.autofree_mode {
+		id = tc.ownership_innermost_sum_payload(id) or { id }
+	}
 	if !tc.valid_node_id(id) {
 		return false
 	}
@@ -22476,6 +22600,19 @@ fn (tc &TypeChecker) ownership_sum_constructor_payload(id flat.NodeId) ?flat.Nod
 	return none
 }
 
+// ownership_innermost_sum_payload returns the value inside all nested sum constructors of `id`:
+// `Match{...}` for `Data(Inner(Match{...}))`. It returns none if `id` is not a sum constructor.
+fn (tc &TypeChecker) ownership_innermost_sum_payload(id flat.NodeId) ?flat.NodeId {
+	mut payload := tc.ownership_sum_constructor_payload(id)?
+	for {
+		payload = tc.ownership_sum_constructor_payload(payload) or { break }
+	}
+	if !tc.valid_node_id(payload) {
+		return none
+	}
+	return payload
+}
+
 fn (tc &TypeChecker) ownership_sum_pointer_alias_payload(id flat.NodeId) flat.NodeId {
 	mut current := tc.ownership_unwrap_expr(id)
 	for tc.valid_node_id(current) {
@@ -24914,7 +25051,7 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				current = tc.a.child(node, 0)
 			}
 			.index {
-				if node.value == 'range' || node.children_count == 0 {
+				if node.children_count == 0 {
 					return false
 				}
 				base := tc.a.child(node, 0)
@@ -24922,7 +25059,10 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				if base_type !is Array && base_type !is ArrayFixed {
 					return false
 				}
-				has_index = true
+				// An element of the slice `rows[1..]` is an element of `rows`.
+				if node.value != 'range' {
+					has_index = true
+				}
 				current = base
 			}
 			.ident {

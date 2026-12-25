@@ -2651,7 +2651,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 				&& node.children_count >= 2 && i == 1
 				&& unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0))) is Array
 			if has_infix_expected {
-				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, infix_expected, defer_append_rhs)
+				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, infix_expected, defer_append_rhs, .stored_value)
 			} else if node.kind == .infix && node.op == .left_shift && i == 1 {
 				lhs_type := unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0)))
 				if lhs_type is Array {
@@ -2662,12 +2662,12 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 					} else {
 						*lhs_type.elem_type
 					}
-					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, expected, defer_append_rhs)
+					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, expected, defer_append_rhs, .stored_value)
 				} else {
-					tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs)
+					tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs, .stored_value)
 				}
 			} else {
-				tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs)
+				tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs, .stored_value)
 			}
 		} $else {
 			if has_infix_expected {
@@ -16541,9 +16541,9 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		tc.fn_context.undefined_variable_context_depth++
 		$if ownership ? {
 			if tc.ownership_should_defer_aggregate_consumption(lhs_id, .assign) {
-				tc.ownership_begin_defer_aggregate_consumption(rhs_id)
+				tc.ownership_begin_defer_aggregate_consumption(rhs_id, .stored_value)
 				tc.check_node(rhs_id)
-				tc.ownership_end_defer_aggregate_consumption(rhs_id)
+				tc.ownership_end_defer_aggregate_consumption(rhs_id, .stored_value)
 			} else {
 				tc.check_node(rhs_id)
 			}
@@ -19744,9 +19744,10 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		}
 		$if ownership ? {
 			if tc.ownership_should_defer_aggregate_consumption(lhs_id, node.op) {
-				tc.ownership_begin_defer_aggregate_consumption(rhs_id)
+				defer_scope := tc.ownership_assign_defer_scope(lhs_id)
+				tc.ownership_begin_defer_aggregate_consumption(rhs_id, defer_scope)
 				tc.check_node_with_expected_context(rhs_id, expected_type)
-				tc.ownership_end_defer_aggregate_consumption(rhs_id)
+				tc.ownership_end_defer_aggregate_consumption(rhs_id, defer_scope)
 			} else {
 				tc.check_node_with_expected_context(rhs_id, expected_type)
 			}
