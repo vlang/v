@@ -4200,7 +4200,7 @@ fn main() {
 				// Builtin code can heap-promote locals unrelated to the captured array.
 				assert 'read_captured_array' in functions, '${case.name}: missing capture function'
 				body := functions['read_captured_array']
-				assert !body.contains('memdup(&__esc'), body
+				assert !body.contains('memdup(&__esc') && !body.contains('memdup_noscan(&__esc'), body
 			}
 			'returned_closure_alias_pointer_capture' {
 				body := functions['make']
@@ -5632,13 +5632,13 @@ fn check_scalar_return_address_arg(c_source string) {
 	body := c_fn_body(c_source, 'i64 forward(void) {')
 	assert body.contains('main__Item item ='), body
 	assert !body.contains('main__Item* item ='), body
-	assert !body.contains('memdup(&__esc'), body
+	assert !body.contains('memdup(&__esc') && !body.contains('memdup_noscan(&__esc'), body
 }
 
 fn check_smartcast_selector_sum_return(c_source string) {
 	body := c_fn_body(c_source, 'Value selected(main__Holder* holder) {')
 	assert body.contains('return holder->value;'), body
-	assert !body.contains('memdup('), body
+	assert !body.contains('memdup'), body
 }
 
 fn check_heap_escaping_amp_reassign_source_c(c_source string) {
