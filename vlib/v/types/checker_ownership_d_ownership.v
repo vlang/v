@@ -374,6 +374,8 @@ mut:
 	// and per string in a named argument, the declaration and the index of the parameter that
 	// ownership_prepare_temporaries checks.
 	autofree_checked_args map[int]OwnershipCheckedArg
+	// autofree_sum_results records the locals that ownership_prepare_sum_results checks.
+	autofree_sum_results map[int]OwnershipSumResult
 	// literal_sharing_args holds the string locals and parameters that are copied because a call
 	// stores them. The copy shares string literals: a generic callee can return a stored string
 	// and then free its slot, which is safe for a literal but not for a copy of it.
@@ -601,6 +603,7 @@ fn new_ownership_state() &OwnershipState {
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
+		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
 		append_element_move_sources:      map[int]string{}
 		multi_return_owned_slots:         map[u64]bool{}
@@ -789,6 +792,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
+		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
 		append_element_move_sources:      map[int]string{}
 		multi_return_owned_slots:         map[u64]bool{}
@@ -1084,6 +1088,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.receiver_alias_clone_reads = src.receiver_alias_clone_reads.clone()
 	result.borrowed_projection_actions = src.borrowed_projection_actions.clone()
 	result.autofree_checked_args = src.autofree_checked_args.clone()
+	result.autofree_sum_results = src.autofree_sum_results.clone()
 	result.literal_sharing_args = src.literal_sharing_args.clone()
 	result.append_element_move_sources = src.append_element_move_sources.clone()
 	result.multi_return_owned_slots = src.multi_return_owned_slots.clone()
@@ -1614,6 +1619,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for id, arg in src.autofree_checked_args {
 		dst.autofree_checked_args[id] = arg
+	}
+	for id, sum_result in src.autofree_sum_results {
+		dst.autofree_sum_results[id] = sum_result
 	}
 	for id, _ in src.literal_sharing_args {
 		dst.literal_sharing_args[id] = true
@@ -16390,13 +16398,20 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 			continue
 		}
 		value_id := tc.call_arg_value(arg_id)
-		if unalias_type(tc.resolve_type(value_id)) !is String
+		value_type := unalias_type(tc.resolve_type(value_id))
+		is_aggregate := value_type is Struct || value_type is SumType
+		// The callee changes the local itself, not a copy.
+		if tc.a.node(value_id).is_mut { continue }
+		if value_type !is String && !is_aggregate
 			&& tc.ownership_sum_constructor_payload(value_id) == none {
 			continue
 		}
 		decl := tc.visible_mutation_fn_decl(call_name, '') or { return }
 		param_idx := tc.ownership_call_arg_decl_param_idx(info, i) +
 			tc.ownership_call_arg_shift(node, info)
+		if is_aggregate {
+			tc.ownership_autofree_copy_generic_aggregate_arg(value_id, decl.idx, param_idx)
+		}
 		if param := tc.ownership_checked_param(decl.idx, param_idx) {
 			tc.ownership_autofree_copy_retained_value(arg_id, OwnershipCheckedArg{
 				decl:  decl.idx
@@ -16404,6 +16419,72 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 			})
 		}
 	}
+}
+
+// ownership_autofree_copy_generic_aggregate_arg copies the struct or sum type that `id` reads
+// from a local, a parameter, a field or an element, also as the result of a branch, when it is
+// the argument of a generic parameter. Like a string, the callee stores it as a `T` without a
+// copy, while its owner still frees the original. ownership_prepare_temporaries makes the copy
+// only when the callee may keep the argument (see ownership_generic_arg_is_copied).
+fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(id flat.NodeId, decl int, param_idx int) {
+	param := tc.ownership_checked_param(decl, param_idx) or { return }
+	if !tc.ownership_checked_param_is_generic(decl, param) {
+		return
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return
+	}
+	node := tc.a.nodes[int(clean_id)]
+	match node.kind {
+		.if_expr, .match_stmt {
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(&node, i)
+				value_id := if tc.a.node(branch_id).kind == .if_expr {
+					branch_id
+				} else {
+					tc.branch_tail_expr_id(branch_id)
+				}
+				tc.ownership_autofree_copy_generic_aggregate_arg(value_id, decl, param_idx)
+			}
+		}
+		.ident, .selector, .index {
+			typ := tc.resolve_type(clean_id)
+			clean := unalias_type(typ)
+			if tc.ownership_expr_ident_name(clean_id) == '' || (clean !is Struct && clean !is SumType)
+				|| !tc.ownership_autofree_value_can_be_copied(clean_id, typ) {
+				return
+			}
+			mut st := tc.ownership_state()
+			for source_id in [id, clean_id] {
+				st.literal_sharing_args[int(source_id)] = true
+				st.autofree_checked_args[int(source_id)] = OwnershipCheckedArg{
+					decl:         decl
+					param:        param
+					is_aggregate: true
+				}
+			}
+		}
+		else {
+			// `Sum(x)` is lowered from the cast, which takes the copy.
+			payload_id := tc.ownership_sum_constructor_payload(clean_id) or { return }
+			tc.ownership_autofree_copy_generic_aggregate_arg(payload_id, decl, param_idx)
+		}
+	}
+}
+
+// ownership_autofree_value_can_be_copied reports whether a copy of the value of type `typ` that
+// `id` reads can have its own destructor. A sum with a pointer variant, a type without a usable
+// clone and a type with its own `free()` but no `clone()` cannot.
+fn (tc &TypeChecker) ownership_autofree_value_can_be_copied(id flat.NodeId, typ Type) bool {
+	mut pointer_sums := map[u32]bool{}
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut pointer_sums)
+		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
+		return false
+	}
+	mut seen := map[u64]bool{}
+	return tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) == none
 }
 
 // ownership_autofree_copy_field_args copies the string locals and parameters that the named
@@ -16466,6 +16547,24 @@ fn (tc &TypeChecker) ownership_checked_param(decl int, param_idx int) ?int {
 		return none
 	}
 	return current
+}
+
+// ownership_checked_param_is_generic reports whether the type of the parameter `param_idx` of
+// the function `decl` has a generic placeholder.
+fn (tc &TypeChecker) ownership_checked_param_is_generic(decl int, param_idx int) bool {
+	fn_node := tc.a.node(flat.NodeId(decl))
+	mut current := 0
+	for i in 0 .. fn_node.children_count {
+		child := tc.a.child_node(fn_node, i)
+		if child.kind != .param {
+			continue
+		}
+		if current == param_idx {
+			return tc.type_text_has_generic_placeholder(child.typ)
+		}
+		current++
+	}
+	return false
 }
 
 // ownership_autofree_copy_retained_value copies the string that `id` reads from a local or a
@@ -18826,18 +18925,7 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 // usable clone, and a type with its own `free()` but no `clone()` are left as they are.
 fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId, id flat.NodeId, typ Type) bool {
 	if tc.ownership_state().borrowed_branch_depth > 0
-		|| !tc.ownership_type_requires_destruction(typ) {
-		return false
-	}
-	mut pointer_sums := map[u32]bool{}
-	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut pointer_sums) {
-		return false
-	}
-	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
-		return false
-	}
-	mut seen := map[u64]bool{}
-	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) {
+		|| !tc.ownership_autofree_value_can_be_copied(id, typ) {
 		return false
 	}
 	mut st := tc.ownership_state()
@@ -21702,6 +21790,10 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 			tc.ownership_mark_owned(lhs_name, result_type, pos)
 			return true
 		}
+	}
+	if tc.ownership_note_sum_result(lhs_name, call_id, fn_name) {
+		tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
+		return true
 	}
 	if tc.ownership_mark_return_param_descendants_from_call(lhs_name, call_id, node, fn_name, 0, pos) {
 		return true

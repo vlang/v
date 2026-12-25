@@ -23,6 +23,7 @@ request runs with the whole `App` shared across threads.
 | A route | `@['/path']` above a `pub fn (mut app App) handler(mut ctx Context) veb.Result` |
 | A path parameter | `@['/users/:id']` and an extra `id string` argument |
 | A specific method | `@[post]` or `@['/upload'; post]` |
+| A fallible handler | `pub fn (mut app App) handler(mut ctx Context) !veb.Result` |
 | HTML | `return $veb.html()` or `return $veb.html('page.html')` |
 | JSON | `return ctx.json(payload)` |
 | Plain text | `return ctx.text('...')` |
@@ -72,8 +73,8 @@ Three things to notice:
 
 ## Routes
 
-The attribute is a list of paths. Without a leading `/`, it is an HTTP method with
-the default path.
+The attribute is a list of parts: at most one path, HTTP methods, and optional
+metadata. A part without a leading `/` is an HTTP method with the default path.
 
 ```v ignore
 @['/users/:user']
@@ -182,8 +183,9 @@ real tags and use `@html` for composition.
 
 ## Validation
 
-A veb app is checked the same way as any V code, and `-check` catches most of it —
-including a handler whose signature does not match what veb expects:
+A veb app is checked the same way as any V code, and `-check` catches most of it:
+the generated dispatcher is type-checked, so a handler whose parameter types do
+not fit its route fails there:
 
 ```bash
 v -check -shared path/to/veb_app.v     # library-shaped: needs -shared

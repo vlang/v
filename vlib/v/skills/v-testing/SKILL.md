@@ -27,7 +27,7 @@ builtin.
 | A test | `fn test_the_thing() { ... }` in `foo_test.v` |
 | Compare | `assert got == want, 'message'` |
 | Test an option | `assert f() == none` |
-| Test a result | `assert f() == none` — it fails with the error text |
+| Test a result | `assert f() == none` passes only when `f()` errored |
 | A temporary file | `os.join_path(os.vtmp_dir(), 'name_${stamp}')` |
 | Cleanup | `defer { os.rm(path) or {} }` |
 | Random inputs for a property | `quick.check` with a generator |
@@ -38,6 +38,8 @@ builtin.
 | Line coverage | `v -no-skip-unused -coverage vcov/ test dir/` then `v cover vcov/` |
 | Untested functions | `v cover vcov/ --uncovered` |
 | Missing test bodies | `v cover vcov/ --write-tests --filter myapp/` |
+
+To assert on the error itself, unwrap the result: `f() or { assert err.msg() == '...' }`.
 
 ## Layout
 
@@ -99,7 +101,8 @@ if cfg := read_config(x) {
 ```
 
 `-prod` removes an `assert` together with its condition, so the condition must not
-do the work. The compiler prints a notice for a channel receive, an assignment, an
+do the work. Asserts in `_test.v` files are kept: `v -prod test` still checks them.
+The compiler prints a notice for a channel receive, an assignment, an
 increment or a `wait()` inside an assert in every build, and under `-prod` also for
 a call that modifies its receiver or takes a `mut` argument:
 

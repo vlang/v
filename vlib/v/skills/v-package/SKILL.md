@@ -22,7 +22,7 @@ v audit              # which installed packages match a security advisory
 v list               # what is installed
 v remove <module>    # remove a package
 v show <module>      # information about a package
-v search <keyword>   # search vpm.vlang.io
+v search <keyword>   # search the vpm servers
 v why <module>       # why a module is in the dependency graph
 v link               # symlink the current project into the modules directory
 v unlink             # remove that symlink
@@ -61,8 +61,12 @@ A project install, `v install` without package names, records what it resolved
 in `v.mod.lock` next to `v.mod`; commit that file. Later installs reuse the locked
 commits. `v install --locked` fails instead of resolving anything differently from
 the lock, which is the check to run in CI; `--frozen` also never writes the file.
+The lockfile also records a SHA256 of each module's content; an install refuses a
+checkout that no longer matches it (`v install -f` replaces it).
 `v update` and `v remove` rewrite the entries of the packages they touch.
-`v install <module>` with a package name installs globally and records nothing.
+`v install <module>` with a package name installs globally and records nothing,
+unless `--local` is given: that installs into the project and records it in its
+lockfile.
 
 ## Workspaces
 

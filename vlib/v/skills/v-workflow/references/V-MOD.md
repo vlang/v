@@ -153,6 +153,11 @@ v update               # move dependencies forward and rewrite their lock entrie
 v remove <package>     # also drops its lock entry
 ```
 
+The content hash is checked too: `v install` fails when the files of an installed
+dependency do not match the `hash` recorded in `v.mod.lock`, even when its
+checkout is at the locked revision, and with or without `--locked`.
+`v install -f` replaces the checkout with the locked content.
+
 `v install --locked` is the check for CI. The global module directory holds one
 checkout per package, shared by every project; `v install --local` gives a project
 checkouts of its own.

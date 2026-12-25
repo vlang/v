@@ -213,6 +213,12 @@ pub fn (tc &TypeChecker) note_generated_ownership_copy(_ flat.NodeId, _ flat.Nod
 // note_generated_borrowed_read needs no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) note_generated_borrowed_read(_ flat.NodeId) {}
 
+// ownership_param_is_generic_mut_value reports no such parameter without ownership checking.
+pub fn (tc &TypeChecker) ownership_param_is_generic_mut_value(_ &flat.Node) bool { return false }
+
+// ownership_type_can_be_copied_in_generic reports no copies without ownership checking.
+pub fn (tc &TypeChecker) ownership_type_can_be_copied_in_generic(_ Type) bool { return false }
+
 // generated_read_shares_literals reports no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) generated_read_shares_literals(_ flat.NodeId) bool { return false }
 
