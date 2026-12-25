@@ -2835,6 +2835,19 @@ fn test_v_verify_rejects_client_executables() {
 	assert invalid.contains('solver_kind must be z3 or cvc5'), invalid
 }
 
+fn test_v_verify_validates_version_paths_and_requirements() {
+	ws := probe_workspace()
+	os.write_file(probe_path('guard.v'), 'module main\nfn f(x int) int { return x }')!
+	missing := call_tool_on(ws, 'v_verify', '{"path":"guard.v","against":"missing_old.v"}')
+	assert missing.contains('workspace file'), missing
+	invalid := call_tool_on(ws, 'v_verify', '{"path":"guard.v","require":"--repair"}')
+	assert invalid.contains('invalid verification requirements'), invalid
+	if solver_path() == '' { return }
+	proposal := call_tool_on(ws, 'v_verify', '{"path":"guard.v","only":"f","infer_contracts":true,"require":"no_io"}')
+	assert proposal.contains('"edits_verified":true'), proposal
+	assert proposal.contains('ensures result == (x)'), proposal
+}
+
 fn test_v_verify_proves_a_contract_with_a_solver() {
 	solver := solver_path()
 	if solver == '' {
