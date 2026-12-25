@@ -242,7 +242,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		return g.fresh_scalar(g.source_text(node), g.scalar(node, value.pointee)!)
 	}
 	if value.typ == .dictionary {
-		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
+		found := g.map_lookup(g.a.child(node, 0), value, g.a.child(node, 1), mut state)!
 		return Value{ ...found, present: '' }
 	}
 	if value.typ == .opaque { return g.opaque_index(node, value, mut state) }
@@ -388,6 +388,9 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 	if source in string_pseudo_variables {
 		return g.fresh_text(source)
 	}
+	if source.len > 1 && source[0] == `r` && source[1] in [`'`, `"`] && !g.in_contract {
+		return g.fresh_text(source)
+	}
 	if source.len == 0 || (source[0] != u8(39) && source[0] != u8(34)) {
 		return g.failure(node, 'prefixed string literals are unsupported')
 	}
@@ -480,11 +483,9 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 	g.constant_stack << key
 	defer { g.constant_stack.delete_last() }
 	mut constant_state := State{}
-	saved_branch := g.in_value_branch
 	saved_enum := g.expected_enum
 	mut value := g.expression(id, mut constant_state) or {
 		if g.in_contract || g.constant_stack.len > 1 { return err }
-		g.in_value_branch = saved_branch
 		g.expected_enum = saved_enum
 		// Nothing is known about a constant that the model cannot evaluate.
 		Value{
@@ -628,12 +629,23 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 		return g.failure(node, 'slicing requires an array or a string')
 	}
 	bounds := g.a.children_of(node)[1..]
-	if bounds.any(g.can_change(it)) { return g.failure(node, order_message) }
+	active := bounds.any(g.can_change(it))
+	mut marks := [g.order_mark(active, state)]
 	for id in bounds {
-		if g.a.node(id).kind == .empty { continue }
-		bound := g.expression(id, mut state)!
-		if !bound.typ.is_integer() && (bound.typ != .opaque || bound.pointer) {
-			return g.failure(node, 'a slice bound must be an integer')
+		if active { restart_operand(marks, mut state) }
+		if g.a.node(id).kind != .empty {
+			bound := g.expression(id, mut state)!
+			if !bound.typ.is_integer() && (bound.typ != .opaque || bound.pointer) {
+				return g.failure(node, 'a slice bound must be an integer')
+			}
+		}
+		if active { marks << g.order_mark(true, state) }
+	}
+	if active {
+		g.join_operands(bounds, marks, mut state)
+		g.check_operand_goals(bounds, marks, state)!
+		if g.reread_sequence(g.a.child(node, 0), value, state) == none {
+			g.check_order(g.a.child(node, 0), g.effects_since(marks[0], state), state)!
 		}
 	}
 	if node.op == .none {

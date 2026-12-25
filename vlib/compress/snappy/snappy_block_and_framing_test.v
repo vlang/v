@@ -388,6 +388,29 @@ fn test_incremental_decoder_write_after_close_errors() {
 	panic('expected write on closed decoder to fail')
 }
 
+fn test_incremental_decoder_max_block_size() {
+	// Identifier chunk, then a compressed chunk whose block declares 1000
+	// bytes while only 100 body bytes follow.
+	mut block := []u8{}
+	write_uvarint(mut block, 1000)
+	block << []u8{len: 100}
+	mut stream := []u8{}
+	stream << stream_header
+	stream << chunk_type_compressed
+	write_u24le(mut stream, 4 + block.len)
+	write_u32le(mut stream, 0) // the CRC is not reached when the block is rejected
+	stream << block
+
+	mut dec := StreamDecoder{
+		max_block_size: 512
+	}
+	dec.write(stream) or {
+		assert err.msg().contains('max_output_size')
+		return
+	}
+	assert false, 'StreamDecoder accepted a block larger than max_block_size'
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -559,6 +582,40 @@ fn test_decompress_rejects_impossible_declared_length() {
 	bad := [u8(0xff), 0xff, 0xff, 0xff, 0x0f]
 	if _ := decompress(bad) {
 		assert false, 'decompress accepted an impossible declared length'
+	} else {
+		assert err.msg().contains('maximum expansion')
+	}
+}
+
+fn test_decompress_bounded() {
+	input := framing_text('bounded snappy block ', 500)
+	compressed := compress(input)
+	// The real block passes exactly at its real length.
+	decoded := decompress_bounded(compressed, u64(input.len)) or { panic(err) }
+	assert decoded == input
+	// One byte below the real length is rejected from the declared length,
+	// before the output buffer is allocated.
+	if _ := decompress_bounded(compressed, u64(input.len) - 1) {
+		assert false, 'decompress_bounded accepted a block larger than max_output_size'
+	} else {
+		assert err.msg().contains('max_output_size')
+	}
+	// A cap of 0 keeps the plain decompress behavior.
+	assert decompress_bounded(compressed, 0)! == input
+	// A crafted header declaring 1000 bytes with 100 body bytes passes the
+	// expansion bound, but is rejected by a 512-byte cap.
+	mut crafted := []u8{cap: 2 + 100}
+	write_uvarint(mut crafted, 1000)
+	crafted << []u8{len: 100}
+	if _ := decompress_bounded(crafted, 512) {
+		assert false, 'decompress_bounded accepted a header above the cap'
+	} else {
+		assert err.msg().contains('max_output_size')
+	}
+	// An impossible declared length is rejected even with a generous cap.
+	huge := [u8(0xff), 0xff, 0xff, 0xff, 0x0f]
+	if _ := decompress_bounded(huge, u64(1) << 32) {
+		assert false, 'decompress_bounded accepted an impossible declared length'
 	} else {
 		assert err.msg().contains('maximum expansion')
 	}

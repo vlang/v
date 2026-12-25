@@ -215,17 +215,18 @@ jobs:
       - name: Multiwindow regressions (temporarily disabled)
         if: ${{ false }}
         run: echo 'multiwindow CI is temporarily disabled on Linux'
+      # Memcheck uses one core for over ten minutes. Run it next to the other steps.
+      - name: Start Valgrind v.c in the background
+        id: start_valgrind
+        if: ${{ success() && !cancelled() && steps.install_dependencies.outcome == 'success' }}
+        run: sh .github/workflows/background_task.sh start valgrind v run ci/linux_ci.vsh valgrind_v_c_gcc
       - name: Recompile V with -cstrict and gcc
         id: recompile_v_with_cstrict
-        if: ${{ success() && !cancelled() && steps.install_dependencies.outcome == 'success' }}
+        if: ${{ success() && !cancelled() && steps.start_valgrind.outcome == 'success' }}
         run: v run ci/linux_ci.vsh recompile_v_with_cstrict_gcc
-      - name: Valgrind v.c
-        id: valgrind_v_c
-        if: ${{ success() && !cancelled() && steps.recompile_v_with_cstrict.outcome == 'success' }}
-        run: v run ci/linux_ci.vsh valgrind_v_c_gcc
       - name: Run sanitizers
         id: run_sanitizers
-        if: ${{ success() && !cancelled() && steps.valgrind_v_c.outcome == 'success' }}
+        if: ${{ success() && !cancelled() && steps.recompile_v_with_cstrict.outcome == 'success' }}
         run: v run ci/linux_ci.vsh run_sanitizers_gcc
       - name: v self compilation
         id: v_self_compilation
@@ -275,6 +276,10 @@ jobs:
         id: compile_vup_prod
         if: ${{ success() && !cancelled() && steps.compile_vdoctor_prod.outcome == 'success' }}
         run: v run ci/linux_ci.vsh compile_vup_prod_gcc
+      - name: Valgrind v.c
+        id: valgrind_v_c
+        if: ${{ success() && !cancelled() && steps.compile_vup_prod.outcome == 'success' }}
+        run: sh .github/workflows/background_task.sh wait valgrind
 
   clang-linux:
     if: github.ref == 'refs/heads/master'
@@ -324,17 +329,18 @@ jobs:
         id: install_dependencies
         if: ${{ success() && !cancelled() && steps.format.outcome == 'success' }}
         run: v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_clang
+      # Memcheck uses one core for over ten minutes. Run it next to the other steps.
+      - name: Start Valgrind in the background
+        id: start_valgrind
+        if: ${{ success() && !cancelled() && steps.install_dependencies.outcome == 'success' }}
+        run: sh .github/workflows/background_task.sh start valgrind v run ci/linux_ci.vsh valgrind_clang
       - name: Recompile V with -cstrict and clang
         id: recompile_v_with_cstrict
-        if: ${{ success() && !cancelled() && steps.install_dependencies.outcome == 'success' }}
+        if: ${{ success() && !cancelled() && steps.start_valgrind.outcome == 'success' }}
         run: v run ci/linux_ci.vsh recompile_v_with_cstrict_clang
-      - name: Valgrind
-        id: valgrind
-        if: ${{ success() && !cancelled() && steps.recompile_v_with_cstrict.outcome == 'success' }}
-        run: v run ci/linux_ci.vsh valgrind_clang
       - name: Run sanitizers
         id: run_sanitizers
-        if: ${{ success() && !cancelled() && steps.valgrind.outcome == 'success' }}
+        if: ${{ success() && !cancelled() && steps.recompile_v_with_cstrict.outcome == 'success' }}
         run: v run ci/linux_ci.vsh run_sanitizers_clang
       - name: v self compilation
         id: v_self_compilation
@@ -366,6 +372,10 @@ jobs:
         id: build_modules
         if: ${{ success() && !cancelled() && steps.build_examples.outcome == 'success' }}
         run: v run ci/linux_ci.vsh build_modules_clang
+      - name: Valgrind
+        id: valgrind
+        if: ${{ success() && !cancelled() && steps.build_modules.outcome == 'success' }}
+        run: sh .github/workflows/background_task.sh wait valgrind
 
   # The first full self-test suite alone exceeded the old jobs' remaining 95
   # minutes. Run each full suite in four disjoint shards, independently of the

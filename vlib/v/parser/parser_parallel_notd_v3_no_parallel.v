@@ -4,6 +4,7 @@ import os
 import runtime
 import time
 import v.flat
+import v.pref
 import v.scanner
 import v.token
 import v.workers
@@ -1564,7 +1565,7 @@ fn (mut p Parser) precollect_parallel_const_decl(mut s scanner.Scanner, module_n
 				lit: s.lit
 			}
 		}
-		value := parallel_comptime_const_value(value_tokens)
+		value := p.parallel_comptime_const_value(value_tokens)
 		decls << ComptimeConstPrepassDecl{
 			key:       comptime_const_value_key(module_name, name)
 			value:     value or { '' }
@@ -1577,12 +1578,47 @@ fn (mut p Parser) precollect_parallel_const_decl(mut s scanner.Scanner, module_n
 	}
 }
 
-fn parallel_comptime_const_value(tokens []ComptimeConstPrepassToken) ?string {
+// parallel_number_arm_end recognizes a braced number, optionally negated.
+// A negative number in the skipped arm need not prevent folding the other arm.
+fn parallel_number_arm_end(tokens []ComptimeConstPrepassToken, start int) ?int {
+	if start + 2 >= tokens.len || tokens[start].tok != .lcbr {
+		return none
+	}
+	number := if tokens[start + 1].tok == .minus { start + 2 } else { start + 1 }
+	if number + 1 >= tokens.len || tokens[number].tok != .number || tokens[number + 1].tok != .rcbr {
+		return none
+	}
+	return number + 2
+}
+
+fn (p &Parser) parallel_comptime_const_value(tokens []ComptimeConstPrepassToken) ?string {
 	mut start := 0
 	mut end := tokens.len
 	for end - start >= 2 && tokens[start].tok == .lpar && tokens[end - 1].tok == .rpar {
 		start++
 		end--
+	}
+	// The full parser selects target-dependent $if expressions before recording
+	// const values. Missing even one of them invalidates the entire batch ahead.
+	if end - start >= 11 && tokens[start].tok == .dollar && tokens[start + 1].tok == .key_if
+		&& tokens[start + 2].tok == .name && !p.prefs.preserve_comptime_conditionals && !p.prefs.is_fmt {
+		flag := tokens[start + 2].lit
+		if !pref.comptime_flag_is_target_dependent(flag) || !p.comptime_cond_name_is_flag(flag, flag, flag.len) {
+			return none
+		}
+		then_end := parallel_number_arm_end(tokens, start + 3)?
+		if then_end + 2 >= end || tokens[then_end].tok != .dollar || tokens[then_end + 1].tok != .key_else
+			|| parallel_number_arm_end(tokens, then_end + 2)? != end {
+			return none
+		}
+		// The full parser records a number literal but not a unary minus.
+		if pref.comptime_flag_value(p.prefs, flag) {
+			start += 4
+			end = then_end - 1
+		} else {
+			start = then_end + 3
+			end--
+		}
 	}
 	if end - start != 1 {
 		return none

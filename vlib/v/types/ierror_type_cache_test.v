@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module types
 
 import os

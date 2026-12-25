@@ -1242,6 +1242,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 	match_expr := t.checked_node(match_expr_id) or { return none }
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
+	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
 
 	mut result := []NodeId{}
 	mut actual_expr_id := flat.empty_node
@@ -1277,6 +1278,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 		use_kind:      .return_value
 		typ:           ret_typ
 		source_return: source_return_id
+		subject_drop:  subject_drop
 	})
 	return result
 }
