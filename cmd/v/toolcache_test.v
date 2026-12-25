@@ -2105,6 +2105,40 @@ fn test_the_cache_key_covers_vmodules() {
 	assert tool_cache_key(vexe, 'vdemo', [source], []) == baseline, 'clearing it must restore the key'
 }
 
+// The test runners and the formatter work on files that need `VMODULES`, but import only `vlib`
+// themselves. A `v test` with a new `VMODULES` used to build an optimized runner first.
+fn test_a_new_vmodules_folder_reuses_the_test_runner_and_the_formatter() {
+	directory := toolcache_test_dir('vmodules_runner')
+	defer {
+		os.rmdir_all(directory) or {}
+	}
+	vexe := os.join_path(directory, 'v')
+	os.write_file(vexe, 'a pretend V executable')!
+	source := os.join_path(directory, 'vtest.v')
+	os.write_file(source, 'module main\n')!
+	previous := os.getenv_opt('VMODULES')
+	defer {
+		if folder := previous {
+			os.setenv('VMODULES', folder, true)
+		} else {
+			os.unsetenv('VMODULES')
+		}
+	}
+	folder := os.join_path(directory, 'elsewhere')
+	for tool in ['vfmt', 'vtest', 'vtest-self', 'vdemo'] {
+		for args in [[]string{}, ['-path', '@vmodules|@vlib']] {
+			os.setenv('VMODULES', '', true)
+			baseline := tool_cache_key(vexe, tool, [source], args)
+			os.setenv('VMODULES', folder, true)
+			same := tool_cache_key(vexe, tool, [source], args) == baseline
+			assert same == (tool != 'vdemo' && args.len == 0), '${tool} ${args}'
+		}
+		if tool != 'vdemo' {
+			assert util.dev_dependencies_for_tool(tool) == [], '${tool} needs a module from VMODULES'
+		}
+	}
+}
+
 // A production build must reject a missing embedded asset, while a development build
 // may defer reading it to runtime. Both cache manifests must track the absent path so
 // restoring the asset invalidates the recorded failure as well as the development binary.
