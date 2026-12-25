@@ -27,6 +27,9 @@ fn main() {
 	ctx.fail_fast = extract_flag_bool('-fail-fast', mut args_after, testing.fail_fast)
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
 	ctx.run_only = extract_flag_string_array('-run-only', mut args_after, testing.test_only_fn)
+	changed, changed_base := extract_flag_optional_value('--changed', mut args_after)
+	cache_enabled, cache_dir := extract_flag_optional_value('--cache', mut args_after)
+	cache_refresh := extract_flag_bool('--cache-refresh', mut args_after, false)
 	timeout_text := extract_flag_string_array('-timeout', mut args_after, [''])[0]
 	if timeout_text != '' && (timeout_text.len > 9 || !timeout_text.bytes().all(it.is_digit())) {
 		eprintln('`-timeout` takes a number of seconds, `0` for no limit; got `${timeout_text}`')
@@ -103,9 +106,75 @@ fn main() {
 	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
 	// a batch with the same file twice does not even compile.
 	ts.files = unique_test_files(ts.files)
+	if changed {
+		changed_files := testing.changed_files(changed_base) or {
+			eprintln('--changed: ${err}')
+			ts.discard()
+			exit(1)
+		}
+		if changed_files.len == 0 {
+			eprintln('No files changed; nothing to test.')
+			ts.discard()
+			return
+		}
+		ts.files = testing.filter_changed_files(ts.files, changed_files, ts.vexe, session_args)
+		if ts.files.len == 0 {
+			eprintln('No test files depend on the ${changed_files.len} changed file(s).')
+			ts.discard()
+			return
+		}
+	}
+	mut verdict_cones := map[string][]string{}
+	mut verdict_cache := testing.VerdictCache{}
+	mut verdict_ctx := testing.VerdictContext{}
+	mut cache_files := []string{}
+	if cache_enabled {
+		dir := if cache_dir != '' {
+			cache_dir
+		} else {
+			os.join_path(os.cache_dir(), 'v', 'test-verdicts')
+		}
+		verdict_cache = testing.new_verdict_cache(dir, cache_refresh)
+		verdict_ctx = testing.new_verdict_context(ts.vexe, session_args)
+		mut selected := []string{}
+		mut cached := 0
+		for file in ts.files {
+			if file in ts.skip_files || os.abs_path(file) in ts.skip_files {
+				selected << file
+				continue
+			}
+			cone := testing.dependency_files(ts.vexe, session_args, file) or {
+				selected << file
+				continue
+			}
+			verdict_cones[file] = cone
+			if verdict_cache.hit(verdict_ctx, file, cone) {
+				cached++
+				continue
+			}
+			selected << file
+			cache_files << file
+		}
+		ts.files = selected
+		if cached > 0 {
+			println('cache: ${cached} test file(s) passed from cache')
+		}
+		if ts.files.len == 0 {
+			ts.discard()
+			return
+		}
+	}
 	ts.session_start('Testing...')
 	ts.test()
 	ts.session_stop('all V _test.v files')
+	if cache_enabled && !ts.has_failures() {
+		for file in cache_files {
+			cone := verdict_cones[file] or { continue }
+			verdict_cache.store(verdict_ctx, file, cone) or {
+				eprintln('cache: could not store ${file}: ${err}')
+			}
+		}
+	}
 	ts.write_failed_files_list(failed_list)
 	if ts.has_failures() {
 		exit(1)
@@ -191,6 +260,8 @@ fn show_usage() {
 	println('   Note: you can also give many and mixed folder/ file_test.v arguments after `v test` .')
 	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
 	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
+	println('   v test --changed[=base] folder/ : run only the tests affected by files changed since base (default HEAD).')
+	println('   v test --cache[=dir] folder/ : reuse passing verdicts keyed by the full dependency cone.')
 	println('')
 }
 
@@ -348,4 +419,28 @@ fn extract_flag_string_array(flag_name string, mut after []string, flag_default 
 		after.delete(found)
 	}
 	return res
+}
+
+// extract_flag_optional_value removes `flag` or `flag=value` from `after`,
+// returning whether it was present and its value (empty when no value was given).
+fn extract_flag_optional_value(flag_name string, mut after []string) (bool, string) {
+	mut found := false
+	mut value := ''
+	mut i := 0
+	for i < after.len {
+		arg := after[i]
+		if arg == flag_name {
+			found = true
+			after.delete(i)
+			continue
+		}
+		if arg.starts_with(flag_name + '=') {
+			found = true
+			value = arg.all_after('=')
+			after.delete(i)
+			continue
+		}
+		i++
+	}
+	return found, value
 }

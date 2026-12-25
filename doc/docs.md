@@ -7772,6 +7772,32 @@ To test an entire module, use `v test mymodule`. You can also use `v test .` to 
 everything inside your current folder (and subfolders). You can pass the `-stats`
 option to see more details about the individual tests run.
 
+To run only the tests a change can reach, pass `--changed`:
+
+```sh
+v test --changed              # changed since HEAD
+v test --changed=master dir/  # changed since the merge base with master
+```
+
+The changed set is what Git reports for the committed range, the index, the
+working tree and untracked files. A test file runs when it changed itself or when
+the compiler parses a changed file for it (`v -print-v-files`), so the filter
+follows real imports instead of a heuristic. A test whose dependency cone cannot
+be computed is kept. With nothing changed, nothing runs.
+
+To reuse a passing verdict, pass `--cache`:
+
+```sh
+v test --cache dir/           # default cache directory
+v test --cache=/tmp/vtests dir/
+```
+
+A test is skipped only when the compiler identity, the flags, the test source and
+every file in its dependency cone are unchanged, and the directory listings of
+those files contain no new V source. Only passes are stored; a failure, a miss or
+an unreadable manifest always reruns. `--cache-refresh` ignores existing entries
+while writing new ones.
+
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*
 such folders, while scanning for tests to run. This is useful, if you want to
