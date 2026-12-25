@@ -59,8 +59,8 @@ fn test_methods_of_opaque_values_and_reference_receivers() ! {
 	for name in ['Counter.bump', 'guard', 'P.half', 'via_ref', 'sized'] {
 		assert receiver_skip(program, name) == '', name
 	}
-	// Methods without a signature stay unsupported.
-	assert receiver_skip(program, 'missing') != ''
+	// A method without a signature is unknown code.
+	assert receiver_skip(program, 'missing') == ''
 	assert program.obligations.any(it.function_name == 'Counter.bump'
 		&& it.description.contains('c.n++'))
 }

@@ -144,6 +144,9 @@ compiler in a VM like those of the tests, and share it as the artifact `v-tools-
 a VM needs 4 to 6 minutes for the build, more than for most of the test shards.
 `tools-docker-ubuntu-musl-compiler` does the same in the Ubuntu musl container, whose glibc is
 older than that of the Linux compiler. The test jobs wait for their compiler and never build V.
+In Docker CI, `docker-ubuntu-musl-compiler` builds the optimized compiler for the three
+`docker-ubuntu-musl` shards, as `v-ubuntu-musl-<sha>`. The first shard also runs the checks that
+are not split: formatting, WebAssembly, C++17 and the native SQLite and OpenSSL probes.
 
 In the sanitizer suites, `build-sanitizer-compilers` builds the instrumented compilers of
 `undefined-clang`, `undefined-gcc`, `address-gcc` and `address-clang` once for all the jobs of

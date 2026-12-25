@@ -137,7 +137,7 @@ fn test_requires_generate_a_feasibility_query_before_body_proofs() ! {
 	assert program.obligations.len == 2
 	assert program.obligations[0].kind == .precondition_satisfiable
 	assert program.obligations[0].description == 'preconditions are satisfiable'
-	assert !program.obligations[0].smtlib.contains('(assert (not ')
+	assert !program.obligations[0].query().contains('(assert (not ')
 	assert program.obligations[1].kind == .proof
 }
 

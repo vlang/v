@@ -14,12 +14,11 @@ fn test_scalar_match_generation() ! {
 	}', 64)!
 	assert program.functions == 1
 	assert program.obligations.len == 1
-	assert program.obligations[0].smtlib.contains('(ite ')
+	assert program.obligations[0].query().contains('(ite ')
 }
 
 fn test_scalar_match_unsupported_arms_fail_closed() {
 	cases := [
-		'fn f(x bool) { match x { true { assert true } } }',
 		'fn f(x int, n int) { match x { 0 ... n { assert true } else {} } }',
 		'fn f(x f64) { match x { 0 { assert true } else {} } }',
 		'fn f(x int) { match x { 0 { outer: for { break outer } } else {} } }',

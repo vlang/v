@@ -358,6 +358,9 @@ fn test_units_batch_main_tests_that_allow_it() ! {
 		'g_test.v':       allowed + 'fn test_g() { exit(0) }\n'
 		'h_test.v':       allowed + 'fn test_h() { os.system(os.executable()) }\n'
 		'i_test.v':       allowed + 'fn before_each() {}\nfn test_i() {}\n'
+		// A hook that clears variables does not keep it apart from files without that hook.
+		'j_test.v':       allowed + "fn testsuite_begin() {\n\tos.unsetenv('X')\n}\n\nfn test_j() {}\n"
+		'k_test.v':       "module main\nfn testsuite_begin() {\n\tos.unsetenv('X')\n}\n\nfn test_k() {}\n"
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -371,12 +374,13 @@ fn test_units_batch_main_tests_that_allow_it() ! {
 		exec_mode:    .compile_and_run
 	}
 	assert ts.test_units(paths) == [
-		'${paths[0]}\n${paths[1]}\n${paths[2]}\n${paths[3]}',
+		'${paths[0]}\n${paths[1]}\n${paths[2]}\n${paths[3]}\n${paths[9]}',
 		paths[4],
 		paths[5],
 		paths[6],
 		paths[7],
 		paths[8],
+		paths[10],
 	]
 	assert test_file_import_group(files['c_test.v'], 'main') == ''
 	assert test_file_import_group('module main\nimport v.driver\n', 'main') == 'compiler'

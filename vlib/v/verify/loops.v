@@ -175,12 +175,11 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	if owner.kind == .selector && !body.any(g.may_write(it)) {
 		if snapshot := g.snapshot(owner_id, state) {
 			writes := g.memory_writes
+			start := g.checkpoint(state)
 			g.iterate_array(node, key, value_id, snapshot, body, mut state)!
+			if g.memory_writes == writes { return }
 			// Code that runs implicitly, such as an overload, also writes.
-			if g.memory_writes != writes {
-				return g.failure(node, 'the body of a loop over an unmodeled array can write memory')
-			}
-			return
+			g.restore(start, mut state)
 		}
 	}
 	// `for k, v in m` over an unmodeled map binds unknown keys and values.

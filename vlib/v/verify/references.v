@@ -2,18 +2,38 @@ module verify
 
 import v.flat
 
+// address gives a pointer to a new object that holds a value.
+fn (value Value) address() Value {
+	name := if value.typ == .record { value.record_name } else { value.type_name }
+	return Value{
+		typ:       .opaque
+		pointer:   true
+		type_name: if name == '' { '' } else { '&${name}' }
+	}
+}
+
 // The target is a binding identity, never a snapshot of the current SSA
 // term. Rebinding references and storing them in aggregates are forbidden.
 fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 	operand := g.a.child_node(node, 0)
 	if operand.kind == .struct_init {
 		object := g.struct_literal(operand, mut state)!
+		if object.typ == .opaque && !g.in_contract && g.constant_stack.len == 0 {
+			return Value{
+				typ:       .opaque
+				pointer:   true
+				type_name: if object.type_name == '' { '' } else { '&${object.type_name}' }
+			}
+		}
 		// A hidden binding gives each allocation its own lifetime, branch
 		// merges and deferred accesses under the existing scope rules.
 		name := '@heap${g.next_symbol}'
 		g.next_symbol++
 		state.bindings[name] = Binding{ is_mut: true, value: object }
 		return Value{ typ: .reference, target: name }
+	}
+	if operand.kind == .assoc && !g.in_contract && g.constant_stack.len == 0 {
+		return g.forgotten_value(g.a.child(node, 0), mut state)!.address()
 	}
 	if operand.kind != .ident || operand.children_count != 0 {
 		if operand.kind !in [.selector, .index] || g.in_contract || g.constant_stack.len > 0 {
@@ -36,6 +56,16 @@ fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 		}
 	}
 	binding := state.bindings[operand.value] or { return g.failure(node, 'unknown reference target') }
+	if binding.value.typ in [.opaque, .text, .array] && !g.in_contract && g.constant_stack.len == 0 {
+		// `&child` of a value that is not modeled, or of an array header.
+		g.expose_place(node, g.a.child(node, 0), state)!
+		pointed := if binding.value.typ == .text { 'string' } else { binding.value.type_name }
+		return Value{
+			typ:       .opaque
+			pointer:   true
+			type_name: if pointed == '' || binding.value.pointer { '' } else { '&${pointed}' }
+		}
+	}
 	if binding.value.typ != .record && !binding.value.typ.is_scalar() {
 		return g.failure(node, 'expected an integer, Boolean or struct reference target')
 	}
@@ -110,6 +140,16 @@ fn (mut g Generator) reference_argument(parameter Parameter, id flat.NodeId, mut
 		g.address_of(node, mut state)!
 	} else {
 		g.expression(id, mut state)!
+	}
+	if ref.typ == .opaque && ref.present == '' && !g.in_contract && parameter.record_name != ''
+		&& parameter.element_type == .record && parameter.record_name !in g.interfaces
+		&& !g.record_holds_invariant(parameter.record_name, 0) {
+		// V accepted the argument, so it points to some struct of this type.
+		name := '@heap${g.next_symbol}'
+		g.next_symbol++
+		value := g.symbolic_record(parameter.record_name, g.source_text(node))
+		state.bindings[name] = Binding{ value: value }
+		return bind_reference(parameter, value, mut bindings), name
 	}
 	if ref.typ != .reference { return g.failure(node, 'expected an explicit reference') }
 	value := g.dereference(node, ref, state)!

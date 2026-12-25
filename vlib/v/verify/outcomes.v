@@ -291,6 +291,21 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 		defer { g.outcome_call = saved }
 		value := g.call_with_results(node, mut state, false, false, mut outputs)!
 		if value.present != '' { return value }
+		if value.typ in [.opaque, .void] && !g.in_contract {
+			// V accepted the handler: the call returns an option of an unknown type.
+			return Value{
+				typ:     .opaque
+				present: g.fresh_scalar('${g.source_text(node)} succeeded', .boolean).term
+			}
+		}
+	}
+	if node.kind in [.ident, .selector] && !g.in_contract && g.constant_stack.len == 0 {
+		if g.forgotten_value(id, mut state)!.typ == .opaque {
+			return Value{
+				typ:     .opaque
+				present: g.fresh_scalar('${g.source_text(node)} has a value', .boolean).term
+			}
+		}
 	}
 	return g.failure(node, 'expected a fallible call or map lookup')
 }

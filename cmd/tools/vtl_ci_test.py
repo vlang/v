@@ -160,7 +160,7 @@ class VtlShardingTest(unittest.TestCase):
         self.assertIn("      VTL_CI_SHARD_COUNT: '3'\n", job)
         self.assertNotIn("VTL_CI_SHARD_INDEX: ", job)
         self.assertNotIn("shard:", job.split("    steps:\n", 1)[0])
-        script = self.workflow_script("vtl-compiles", "Test VTL with ${{ matrix.backend }} backend")
+        script = self.workflow_script("vtl-compiles", "Compile the VTL examples with ${{ matrix.backend }} backend")
         home = Path(self.temp.name) / "home"
         test = home / ".vmodules" / "vtl" / "bin" / "test"
         test.parent.mkdir(parents=True)
@@ -182,7 +182,7 @@ exit 46
         vsl = home / ".vmodules" / "vsl"
         vsl.mkdir()
         (vsl / "revision").write_text("pinned dependency\n")
-        for backend, options in [("pure", ""), ("cblas", "--use-cblas")]:
+        for backend, options in [("pure", "--examples-only"), ("cblas", "--examples-only --use-cblas")]:
             for failing in ["", "0", "1", "2"]:
                 case = Path(self.temp.name) / f"{backend} {failing}"
                 started = case / "started"
@@ -202,8 +202,33 @@ exit 46
                                      "pinned dependency\n")
                 self.assertEqual(f"VTL shard {failing} failed with status 45\n" in result.stderr, bool(failing))
 
+    def test_workflow_runs_all_tests_in_one_session_and_the_smoke_examples(self):
+        tests = self.workflow_script("vtl-compiles", "Test VTL with ${{ matrix.backend }} backend")
+        smoke = self.workflow_script("vtl-compiles", "Run the VTL smoke examples with ${{ matrix.backend }} backend")
+        home = Path(self.temp.name) / "session-home"
+        test = home / ".vmodules" / "vtl" / "bin" / "test"
+        test.parent.mkdir(parents=True)
+        test.write_text('#!/bin/bash\necho "$*"\nexit "$VTL_TEST_STATUS"\n')
+        test.chmod(0o755)
+        examples = home / ".vmodules" / "vtl" / "examples"
+        for backend, options, flags in [("pure", "", []), ("cblas", " --use-cblas", ["-d", "cblas"])]:
+            for status in [0, 45]:
+                self.log.unlink(missing_ok=True)
+                env = dict(self.environment, HOME=str(home), VTL_CI_BACKEND=backend, VTL_TEST_STATUS=str(status))
+                result = subprocess.run(["bash", "-e", "-c", tests], env=env, text=True,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout, f"--full --skip-examples{options}\n")
+                result = subprocess.run(["bash", "-e", "-c", smoke], env=env, text=True, cwd=self.real_bin,
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, status, result.stderr)
+                names = ["nn_cifar10_tiny_synth", "nn_cifar10_f32_tiny_synth"]
+                self.assertEqual([record["args"] for record in self.records()],
+                                 [[*flags, "run", str(examples / name / "main.v")]
+                                  for name in (names[:1] if status else names)])
+
     def test_parallel_upstream_cleanup_cannot_remove_another_shards_binary(self):
-        script = self.workflow_script("vtl-compiles", "Test VTL with ${{ matrix.backend }} backend")
+        script = self.workflow_script("vtl-compiles", "Compile the VTL examples with ${{ matrix.backend }} backend")
         home = Path(self.temp.name) / "race-home"
         root = home / ".vmodules" / "vtl"
         test = root / "bin" / "test"

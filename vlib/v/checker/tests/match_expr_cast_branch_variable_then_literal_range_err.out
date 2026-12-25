@@ -1,0 +1,7 @@
+vlib/v/checker/tests/match_expr_cast_branch_variable_then_literal_range_err.vv:7:10: error: -1 does not fit the range of `u32`
+    5 |         1 { u32(1) }
+    6 |         2 { u }
+    7 |         else { -1 }
+      |                ~~
+    8 |     }
+    9 |     println(x)
