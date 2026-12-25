@@ -6375,27 +6375,62 @@ fn (mut tc TypeChecker) ownership_prescan_builtin_string_method_call(node flat.N
 		&& tc.ownership_fn_declared_in_builtin('string.${callee.value}')
 }
 
-// ownership_prescan_is_string reports a value of the builtin type `string`. The scopes of the
-// locals do not exist yet, so a concatenation is a string when one of its operands is.
+// ownership_prescan_is_string reports a value proven to have exactly the builtin type `string`.
+// A concatenation has it when both operands do. One operand is not enough: the other one can be
+// an alias of `string` with its own `+`, which may return an operand instead of new storage. An
+// operand of an alias, generic or unknown type is not proven, so its concatenation stays unfreed.
 fn (mut tc TypeChecker) ownership_prescan_is_string(id flat.NodeId, local_types map[string]Type) bool {
-	node := tc.a.node(tc.ownership_unwrap_expr(id))
-	if node.kind in [.string_literal, .string_interp] {
-		return true
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
 	}
-	if node.kind == .infix {
-		return node.op == .plus && node.children_count == 2
-			&& (tc.ownership_prescan_is_string(tc.a.child(node, 0), local_types)
-				|| tc.ownership_prescan_is_string(tc.a.child(node, 1), local_types))
-	}
-	if node.kind == .call {
-		return tc.ownership_prescan_builtin_fresh_string_call(*node, local_types)
-	}
-	typ := local_types[tc.ownership_expr_ident_name(id)] or {
-		tc.ownership_prescan_field_chain_type(tc.ownership_unwrap_expr(id), local_types) or {
-			tc.resolve_type(id)
+	node := tc.a.node(clean_id)
+	match node.kind {
+		.string_literal, .string_interp {
+			return true
+		}
+		.infix {
+			return node.op == .plus && node.children_count == 2
+				&& tc.ownership_prescan_is_string(tc.a.child(node, 0), local_types)
+				&& tc.ownership_prescan_is_string(tc.a.child(node, 1), local_types)
+		}
+		.call {
+			if node.children_count == 0 {
+				return false
+			}
+			callee := tc.a.child_node(node, 0)
+			if callee.kind == .ident && callee.value in local_types {
+				// A local function value can hide a function with the same name.
+				return false
+			}
+			if info := tc.ownership_prescan_call_info(*node, local_types) {
+				return info.return_type is String
+			}
+			// The receiver must be a `string` too: an alias can declare a method with the
+			// name of a builtin one.
+			return callee.kind == .selector && callee.children_count > 0
+				&& tc.ownership_prescan_is_string(tc.a.child(callee, 0), local_types)
+				&& tc.ownership_prescan_builtin_fresh_string_call(*node, local_types)
+		}
+		.ident, .selector, .index {
+			if typ := tc.ownership_prescan_field_chain_type(clean_id, local_types) {
+				return typ is String
+			}
+			if node.kind == .index {
+				return false
+			}
+			typ := local_types[tc.ownership_expr_ident_name(clean_id)] or {
+				tc.resolve_type(clean_id)
+			}
+			return typ is String
+		}
+		.cast_expr {
+			return tc.resolve_type(clean_id) is String
+		}
+		else {
+			return false
 		}
 	}
-	return typ is String
 }
 
 // Only direct parameter-header returns guarantee that a synthetic slice argument

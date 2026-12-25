@@ -98,3 +98,88 @@ fn test_autofree_returned_array_concatenation() {
 		}
 	}
 }
+
+// An alias of `string` can have its own `+` that returns an operand. The array then holds
+// storage of the caller, which must not free it with the array.
+const autofree_returned_array_overloaded_plus_source = "module main
+
+import os
+
+type Name = string
+
+fn (a Name) + (b Name) Name {
+	if a.len > 3 {
+		return a
+	}
+	return Name(string(a).repeat(2))
+}
+
+struct Row {
+	name Name
+}
+
+fn direct(l Name) []Name {
+	return [l + 'x']
+}
+
+fn nested(l Name) []Name {
+	return [l + 'x' + 'y']
+}
+
+fn in_struct(l Name) []Row {
+	return [Row{l + 'x'}]
+}
+
+fn from_field(row Row) []Row {
+	return [Row{
+		name: row.name + 'x'
+	}]
+}
+
+fn generic[T](l T) []T {
+	return [l + 'x']
+}
+
+fn use(l Name) {
+	a := direct(l)
+	assert string(a[0]) == 'namename'
+	b := nested(l)
+	assert string(b[0]) == 'namename'
+	c := in_struct(l)
+	assert string(c[0].name) == 'namename'
+	d := from_field(Row{l})
+	assert string(d[0].name) == 'namename'
+	e := generic(l)
+	assert string(e[0]) == 'namename'
+}
+
+fn main() {
+	// A run-time argument, because a constant would be folded to a literal.
+	n := Name(os.args[1].repeat(2))
+	eprintln('NAME ' + u64(n.str).hex())
+	for _ in 0 .. 3 {
+		use(n)
+		println(string(n))
+	}
+	eprintln('DONE')
+}
+"
+
+fn test_autofree_returned_array_overloaded_plus() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_returned_array_overloaded_plus_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_returned_array_overloaded_plus_source) or { panic(err) }
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', 'run', source, 'name'])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.count('namename\n') == 3, '${jobs}: ${out.output}'
+		address := out.output.all_after('NAME ').all_before('\n')
+		assert address.len > 4, out.output
+		before_end := out.output.all_before('DONE')
+		assert !before_end.contains('free ptr: 0x${address}\n'), '${jobs}: ${out.output}'
+	}
+}
