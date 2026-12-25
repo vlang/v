@@ -112,9 +112,10 @@ without a global `v` still analyzes with the right compiler.
 
 - Set `VLS_PERF_LOG=1` to get per-request and per-diagnostics timing; for large
   projects, check it for compiler-dominated time.
-- `v ls --update` downloads the latest VLS release and falls back to compiling
-  from source if the download fails; `v ls --source` clones and compiles from
-  source, which needs a working V compiler.
+- `v ls --update` downloads the latest VLS release. It compiles from source only
+  when that release has no executable for this system; any other download failure
+  is an error. Use `v ls --update --source` to clone and compile from source, which
+  needs a working V compiler.
 
 ## Related skills
 

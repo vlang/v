@@ -139,8 +139,8 @@ pub fn (mut app App) index(mut ctx Context) veb.Result {
 }
 ```
 
-See [v-concurrency](../v-concurrency/SKILL.md) for atomics and lock discipline. The rule that
-matters most here: **never hold a lock across `ctx.text`, a template render, or any
+See [v-concurrency](../../v-concurrency/SKILL.md) for atomics and lock discipline. The rule
+that matters most here: **never hold a lock across `ctx.text`, a template render, or any
 other work that can block.**
 
 ## Static files

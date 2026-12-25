@@ -34,7 +34,7 @@ v verify --allow-skips properties.v
 | `--jobs N` | Solver processes to run at once; 0 uses VJOBS or every CPU (max 1024) |
 | `--cache-dir DIR` | Trusted local cache of exact proved queries |
 | `--allow-skips` | Permit exit 0 on a checked subset; the skip list stays visible |
-| `--check-c-backend` | Compare one unsigned bitwise function in module main with the emitted C |
+| `--check-c-backend` | In module main, compare a file's only `u32` or `u64` function with its C |
 | `--emit-smt FILE` | Save the independent queries, with expected-answer comments |
 
 Paths select the host-compatible C-backend sources: a directory contributes its
