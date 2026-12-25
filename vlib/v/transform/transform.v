@@ -20209,8 +20209,25 @@ fn (t &Transformer) owned_temporary_call_id(id NodeId) ?NodeId {
 fn (mut t Transformer) expr_is_owned_temporary(id NodeId) bool {
 	if id < 0 || t.expr_can_take_address(id) { return false }
 	if isnil(t.tc) { return true }
+	if t.tc.autofree_enabled() && t.expr_reads_part_of_stored_cast(id) { return false }
 	call_id := t.owned_temporary_call_id(id) or { return true }
 	return t.tc.ownership_temporary_call_is_fresh(call_id, t.autofree_generic_return_spec(id, false))
+}
+
+// expr_reads_part_of_stored_cast reports whether the field or element `id` reads through an `as`
+// cast of a value that a variable keeps, as `(p as Many).items` does. `p` still frees the part.
+fn (t &Transformer) expr_reads_part_of_stored_cast(id NodeId) bool {
+	mut cur := id
+	mut is_part := false
+	for cur >= 0 {
+		node := t.node_value(cur)
+		if node.children_count == 0 { return false }
+		if node.kind == .as_expr { return is_part && t.expr_can_take_address(t.first_child(node)) }
+		if node.kind !in [.selector, .index, .paren] || node.value == 'range' { return false }
+		is_part = is_part || node.kind != .paren
+		cur = t.first_child(node)
+	}
+	return false
 }
 
 fn (t &Transformer) array_accessor_call_can_take_address(node Node) bool {

@@ -31,9 +31,10 @@ struct OwnershipGenericArgFact {
 // OwnershipGenericArgScan is the scan of one body for one parameter.
 struct OwnershipGenericArgScan {
 mut:
-	names    map[string]bool // the parameter and the locals that may share its storage
-	stored   bool
-	returned bool
+	names      map[string]bool // the parameter and the locals that may share its storage
+	stored     bool
+	returned   bool
+	mut_params []string // the `mut x T` parameters, which take a copy (see copy_generic_mut_params)
 }
 
 // ownership_generic_arg_is_copied reports whether an argument of the generic parameter
@@ -67,20 +68,23 @@ fn (tc &TypeChecker) ownership_generic_arg_fact(decl int, param int, mut state O
 	state.visited[key] = true
 	fn_node := tc.a.node(flat.NodeId(decl))
 	mut name := ''
+	mut mut_params := []string{}
 	mut current := 0
 	for i in 0 .. fn_node.children_count {
 		child := tc.a.child_node(fn_node, i)
 		if child.kind != .param { continue }
+		if tc.ownership_param_is_generic_mut_value(child) { mut_params << child.value }
 		if current == param { name = child.value }
 		current++
 	}
 	old := state.facts[key]
 	mut scan := OwnershipGenericArgScan{
-		names:    {
+		names:      {
 			name: true
 		}
-		stored:   old.stored || name == ''
-		returned: old.returned
+		stored:     old.stored || name == ''
+		returned:   old.returned
+		mut_params: mut_params
 	}
 	for i in 0 .. fn_node.children_count {
 		child := tc.a.child(fn_node, i)
@@ -159,11 +163,18 @@ fn (tc &TypeChecker) ownership_generic_arg_scan(id flat.NodeId, mut scan Ownersh
 				scan.stored = true
 			}
 			.assign, .selector_assign, .index_assign {
-				if i % 2 == 1 { scan.stored = true }
+				if i % 2 == 1 {
+					target := tc.a.child_node(node, i - 1)
+					value := tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, i)))
+					if target.kind != .ident || target.value !in scan.mut_params
+						|| value.kind !in [.ident, .selector, .index] {
+						scan.stored = true
+					}
+				}
 			}
 			.infix {
 				if node.op in [.left_shift, .arrow] {
-					scan.stored = scan.stored || i == 1
+					if i == 1 { scan.stored = true }
 				} else if node.op !in [.eq, .ne, .lt, .gt, .le, .ge, .logical_and, .logical_or] {
 					shares = true
 				}
@@ -279,4 +290,35 @@ fn (tc &TypeChecker) ownership_generic_decls_named(name string, mut state Owners
 		}
 	}
 	return state.decls[name]
+}
+
+// ownership_expr_root_name returns the variable that the field or element `id` is a part of.
+fn (tc &TypeChecker) ownership_expr_root_name(id flat.NodeId) string {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return node.value }
+		if node.kind !in [.selector, .index, .paren, .expr_stmt, .cast_expr, .prefix, .as_expr]
+			|| node.children_count == 0 {
+			return ''
+		}
+		cur = tc.a.child(node, 0)
+	}
+	return ''
+}
+
+// ownership_param_is_generic_mut_value reports whether `param` is a `mut x T` of a generic
+// function. The caller keeps owning the value of such an argument.
+pub fn (tc &TypeChecker) ownership_param_is_generic_mut_value(param &flat.Node) bool {
+	return param.kind == .param && param.is_mut && param.op != .dot
+		&& !flat.source_type_name(param.typ).contains('[')
+		&& tc.type_text_has_generic_placeholder(param.typ)
+}
+
+// ownership_type_can_be_copied_in_generic reports whether a generic body can copy a struct or a
+// sum of the type `typ`.
+pub fn (tc &TypeChecker) ownership_type_can_be_copied_in_generic(typ Type) bool {
+	clean := unalias_type(typ)
+	return (clean is Struct || clean is SumType)
+		&& tc.ownership_autofree_value_can_be_copied(flat.empty_node, typ)
 }

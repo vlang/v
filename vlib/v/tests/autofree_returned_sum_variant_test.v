@@ -332,6 +332,309 @@ fn test_autofree_returned_sum_variant_in_generic_containers() {
 	}
 }
 
+// A result that takes a part out of a local sum must copy the part: the function frees the sum
+// with its whole variant. A generic function that assigns its argument to a `mut x T` must copy
+// it too, because the caller frees `x`.
+const autofree_sum_variant_parts_source = "struct Leaf {
+	s string
+}
+
+struct Num {
+	s string
+}
+
+struct Many {
+	items []string
+	o     ?string
+	inner Leaf
+}
+
+type Pred = Leaf | Num | Many
+
+struct Named {
+	name string
+}
+
+struct Box[T] {
+mut:
+	v    []T
+	last T
+}
+
+fn (mut b Box[T]) fill(mut x T, y T) {
+	x = y
+	b.v << y
+}
+
+fn (mut b Box[T]) keep(mut x T, y T) {
+	x = y
+	b.v << x
+}
+
+fn (mut b Box[T]) take(mut x T) {
+	x = b.last
+}
+
+fn (mut b Box[T]) set(y T) {
+	b.last = y
+}
+
+fn put_two[T](mut x T, mut z T, y T) {
+	x = y
+	z = y
+}
+
+fn mk(i int) string {
+	return 'a'.repeat(i + 3)
+}
+
+fn r1(i int) Pred {
+	return Leaf{mk(i)}
+}
+
+fn r2(i int) Pred {
+	return Many{
+		items: [mk(i), mk(i + 1)]
+		o:     mk(i)
+		inner: Leaf{mk(i)}
+	}
+}
+
+fn text(p Pred) string {
+	return if p is Leaf { p.s.clone() } else { 'num' }
+}
+
+fn match_field(i int) string {
+	p := r1(i)
+	return match p {
+		Leaf { p.s }
+		else { 'x' }
+	}
+}
+
+fn if_field(i int) string {
+	p := r1(i)
+	return if p is Leaf { p.s } else { 'x' }
+}
+
+fn else_if_field(i int) string {
+	p := r1(i)
+	return if p is Num {
+		p.s
+	} else if p is Leaf {
+		p.s
+	} else {
+		'x'
+	}
+}
+
+fn all_variants(i int) string {
+	p := r1(i)
+	return match p {
+		Leaf { p.s }
+		Num { p.s }
+		Many { p.items[0] }
+	}
+}
+
+fn match_items(i int) []string {
+	p := r2(i)
+	return match p {
+		Many { p.items }
+		else { []string{} }
+	}
+}
+
+fn if_items(i int) []string {
+	p := r2(i)
+	return if p is Many { p.items } else { []string{} }
+}
+
+fn option_result(i int) ?string {
+	p := r1(i)
+	return match p {
+		Leaf { p.s }
+		else { none }
+	}
+}
+
+fn option_field(i int) string {
+	p := r2(i)
+	return if p is Many { p.o or { 'z' } } else { 'x' }
+}
+
+fn reference(i int) string {
+	p := r1(i)
+	q := &p
+	return match q {
+		Leaf { q.s }
+		else { 'x' }
+	}
+}
+
+fn unsafe_branch(i int) string {
+	p := r1(i)
+	return unsafe {
+		if p is Leaf { p.s } else { 'x' }
+	}
+}
+
+fn wrapped(i int) Pred {
+	p := r1(i)
+	return if p is Leaf { Pred(Leaf{p.s}) } else { p }
+}
+
+fn cast_field(i int) string {
+	p := r1(i)
+	return (p as Leaf).s
+}
+
+fn cast_unsafe(i int) string {
+	p := r1(i)
+	return unsafe { (p as Leaf).s }
+}
+
+fn cast_items(i int) []string {
+	p := r2(i)
+	return (p as Many).items
+}
+
+fn cast_first(i int) string {
+	p := r2(i)
+	return (p as Many).items.first()
+}
+
+fn cast_nested(i int) string {
+	p := r2(i)
+	return (p as Many).inner.s
+}
+
+fn cast_literal(i int) Named {
+	p := r1(i)
+	return Named{(p as Leaf).s}
+}
+
+fn cast_update(i int) Leaf {
+	p := r1(i)
+	return Leaf{
+		...(p as Leaf)
+	}
+}
+
+fn cast_local(i int) string {
+	p := r1(i)
+	x := (p as Leaf).s
+	return x
+}
+
+fn cast_append(i int) []string {
+	p := r1(i)
+	mut x := []string{}
+	x << (p as Leaf).s
+	return x
+}
+
+fn fill(i int) string {
+	mut b := Box[Pred]{}
+	mut p := r1(i)
+	q := r1(i + 1)
+	for _ in 0 .. 2 {
+		b.fill(mut p, q)
+	}
+	return text(p) + text(q) + text(b.v[0]) + text(b.v[1])
+}
+
+fn fill_result(i int) Pred {
+	mut b := Box[Pred]{}
+	mut p := r1(i)
+	b.fill(mut p, r1(i + 1))
+	return p
+}
+
+fn keep(i int) string {
+	mut b := Box[Pred]{}
+	mut p := r1(i)
+	q := r1(i + 1)
+	b.keep(mut p, q)
+	return text(p) + text(q) + text(b.v[0])
+}
+
+fn take(i int) string {
+	mut b := Box[Pred]{}
+	mut p := r1(i)
+	q := r1(i + 1)
+	b.set(q)
+	b.take(mut p)
+	return text(p) + text(q) + text(b.last)
+}
+
+fn two(i int) string {
+	mut p := r1(i)
+	mut z := r1(i)
+	q := r1(i + 1)
+	put_two(mut p, mut z, q)
+	return text(p) + text(z) + text(q)
+}
+
+fn main() {
+	for i in 0 .. 3 {
+		parts := [match_field(i), if_field(i), else_if_field(i), all_variants(i),
+			option_result(i) or { 'none' }, option_field(i), reference(i), unsafe_branch(i),
+			cast_field(i), cast_unsafe(i), cast_first(i), cast_nested(i), cast_local(i)]
+		items := [match_items(i), if_items(i), cast_items(i)]
+		wrap := wrapped(i)
+		named := cast_literal(i)
+		update := cast_update(i)
+		appended := cast_append(i)
+		filled := fill_result(i)
+		generic := [fill(i), keep(i), take(i), two(i)]
+		other := 'z'.repeat(i + 3) + 'y'.repeat(i + 4)
+		println(parts.join(' '))
+		println(items)
+		println(text(wrap) + named.name + update.s + appended[0] + text(filled))
+		println(generic.join(' '))
+		println(other)
+	}
+}
+"
+
+fn autofree_sum_variant_parts_expected() string {
+	mut lines := []string{}
+	for i in 0 .. 3 {
+		a := 'a'.repeat(i + 3)
+		b := 'a'.repeat(i + 4)
+		lines << []string{len: 13, init: a}.join(' ')
+		lines << [[a, b], [a, b], [a, b]].str()
+		lines << a.repeat(4) + b
+		lines << [b.repeat(4), b.repeat(3), b.repeat(3), b.repeat(3)].join(' ')
+		lines << 'z'.repeat(i + 3) + 'y'.repeat(i + 4)
+	}
+	return lines.join('\n')
+}
+
+fn test_autofree_returned_parts_of_sum_variants() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_sum_variant_parts_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_sum_variant_parts_source) or { panic(err) }
+	expected := autofree_sum_variant_parts_expected()
+	os.setenv('VJOBS', '4', true)
+	mut args := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree', '-gc',
+		'none']
+	mut plain := args.clone()
+	plain << ['run', source]
+	out := os.exec(plain)
+	assert out.exit_code == 0, out.output
+	assert out.output.trim_space() == expected, out.output
+	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
+		args << ['-cc', 'clang', '-cflags', '-fsanitize=address -g', 'run', source]
+		asan := os.exec(args)
+		assert asan.exit_code == 0, asan.output
+		assert asan.output.contains(expected), asan.output
+	}
+}
+
 // The parts of a returned variant literal still move out of their locals under -ownership.
 const ownership_returned_sum_variant_source = "struct One {
 	a string

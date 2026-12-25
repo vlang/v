@@ -16169,6 +16169,8 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 		value_id := tc.call_arg_value(arg_id)
 		value_type := unalias_type(tc.resolve_type(value_id))
 		is_aggregate := value_type is Struct || value_type is SumType
+		// The callee changes the local itself, not a copy.
+		if tc.a.node(value_id).is_mut { continue }
 		if value_type !is String && !is_aggregate
 			&& tc.ownership_sum_constructor_payload(value_id) == none {
 			continue
@@ -17206,6 +17208,93 @@ fn (mut tc TypeChecker) ownership_clone_dropped_local_fields_in(id flat.NodeId) 
 		}
 		else {}
 	}
+}
+
+// ownership_clone_part_of_returned_sum makes the field or element that a returned branch reads
+// from the variant of a local sum type (`return if p is Leaf { p.s } else { 'x' }`) a copy under
+// -autofree.
+fn (mut tc TypeChecker) ownership_clone_part_of_returned_sum(expr_id flat.NodeId, id flat.NodeId) bool {
+	if tc.autofree_mode && tc.valid_node_id(id) && tc.a.node(id).kind == .block {
+		// `unsafe { p.s }`
+		tail := tc.branch_tail_expr_id(id)
+		return tail != id && tc.valid_node_id(tail)
+			&& tc.ownership_clone_part_of_returned_sum(tail, tc.ownership_unwrap_expr(tail))
+	}
+	if tc.autofree_mode && tc.valid_node_id(id) && tc.a.node(id).kind in [.if_expr, .match_stmt]
+		&& tc.a.node(tc.direct_parent_id(expr_id)).kind in [.expr_stmt, .block] {
+		// `unsafe { if p is Leaf { p.s } else { 'x' } }`
+		node := *tc.a.node(id)
+		mut cloned := false
+		for i in 1 .. node.children_count {
+			branch_id := tc.a.child(&node, i)
+			tail := if tc.a.node(branch_id).kind == .if_expr {
+				branch_id
+			} else {
+				tc.branch_tail_expr_id(branch_id)
+			}
+			if tc.ownership_clone_part_of_returned_sum(tail, tc.ownership_unwrap_expr(tail)) {
+				cloned = true
+			}
+		}
+		return cloned
+	}
+	if !tc.autofree_mode || !tc.valid_node_id(id) || tc.ownership_cur_fn_is_manualfree()
+		|| tc.a.node(id).kind !in [.selector, .index] || !tc.ownership_expr_is_returned_value(id)
+		|| !tc.ownership_reads_part_of_sum(id) || tc.ownership_expr_projects_value_param(id) {
+		return false
+	}
+	typ := tc.ownership_projection_value_type(id)
+	payload := unwrap_option_or_result(unalias_type(typ))
+	if !tc.ownership_autofree_value_can_be_copied(id, payload) { return false }
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(expr_id)] = .clone_value
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	return true
+}
+
+// ownership_reads_part_of_sum reports whether the field or element `id` is in the variant of a
+// sum type that a local holds or points to, such as `p.items[0]` after `if p is Many`, or
+// `(p as Many).items`.
+fn (tc &TypeChecker) ownership_reads_part_of_sum(id flat.NodeId) bool {
+	mut cur := id
+	mut in_sum := false
+	for _ in 0 .. 64 {
+		if !tc.valid_node_id(cur) { return false }
+		node := tc.a.node(cur)
+		if node.children_count > 0 && ((node.kind == .selector && node.value.len > 0)
+			|| (node.kind == .index && node.value != 'range')) {
+			cur = tc.a.child(node, 0)
+			base := tc.ownership_unwrap_expr(cur)
+			declared := tc.declared_receiver_expr_type(base) or { continue }
+			in_sum = in_sum || unalias_type(unwrap_all_pointers(unalias_type(declared))) is SumType
+		} else if node.children_count > 0 && node.kind == .as_expr {
+			cur = tc.a.child(node, 0)
+			in_sum = in_sum
+				|| unalias_type(unwrap_all_pointers(unalias_type(tc.resolve_type(cur)))) is SumType
+		} else if node.children_count > 0 && node.kind in [.paren, .expr_stmt] {
+			cur = tc.a.child(node, 0)
+		} else {
+			return in_sum && node.kind == .ident && !tc.ident_is_global_binding(node.value)
+		}
+	}
+	return false
+}
+
+// ownership_reads_part_of_sum_cast reports whether the field or element `id` reads through an
+// `as` cast of a sum type that a variable keeps, as `(p as Leaf).s` does. The sum still frees
+// its variant whole.
+fn (tc &TypeChecker) ownership_reads_part_of_sum_cast(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.children_count == 0 { return false }
+		if node.kind == .as_expr { return cur != id && tc.ownership_reads_part_of_sum(id) }
+		if node.kind !in [.selector, .index, .paren, .expr_stmt] || node.value == 'range' {
+			return false
+		}
+		cur = tc.a.child(node, 0)
+	}
+	return false
 }
 
 // ownership_clone_field_of_dropped_local makes a stored copy of `b.f` (or `b.f.g`) its own
@@ -18517,6 +18606,17 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	if tc.ownership_mark_aggregate_literal_storage(lhs_name, id, pos, false) {
 		return true
 	}
+	if tc.autofree_mode {
+		if payload := tc.ownership_sum_constructor_payload(tc.ownership_unwrap_expr(expr_id)) {
+			tc.ownership_clone_dropped_local_fields_in(payload)
+		}
+	}
+	// The result of a returned branch cannot take a part out of a sum either, because the drop
+	// of the sum frees its variant whole.
+	if tc.ownership_clone_part_of_returned_sum(expr_id, id) {
+		tc.ownership_mark_owned(lhs_name, lhs_type, pos)
+		return true
+	}
 	// A branch yielding `b.f` of a local `b` that is dropped as a whole gives the result
 	// a copy, as `x := b.f` does.
 	if tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id)) {
@@ -19319,8 +19419,8 @@ fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_n
 }
 
 // ownership_assoc_copies_reference makes a struct update copy its base when another value
-// still owns it: a reference (`T{...r}`, where `r` is a `&T`), a `mut` parameter, or a field
-// of another struct.
+// still owns it: a reference (`T{...r}`, where `r` is a `&T`), a `mut` parameter, a field
+// of another struct, or the variant of a sum (`T{...(p as T)}`).
 fn (mut tc TypeChecker) ownership_assoc_copies_reference(base_id flat.NodeId) bool {
 	if !tc.autofree_mode || tc.cur_module == 'builtin' || tc.ownership_cur_fn_is_manualfree() {
 		return false
@@ -19331,6 +19431,9 @@ fn (mut tc TypeChecker) ownership_assoc_copies_reference(base_id flat.NodeId) bo
 	base_type := unalias_type(tc.resolve_type(clean_id))
 	is_place := (node.kind == .ident && tc.visible_mut_param_binding_owns_name(node.value))
 		|| (node.kind == .selector && tc.ownership_expr_ident_name(clean_id).len > 0)
+		|| (node.kind == .as_expr
+			&& tc.ownership_expr_ident_name(tc.a.child(node, 0)).len > 0)
+		|| tc.ownership_reads_part_of_sum_cast(clean_id)
 	typ := if base_type is Pointer {
 		base_type.base_type
 	} else if is_place {
@@ -20239,6 +20342,15 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			}
 		}
 		tc.ownership_mark_returned_value_param_projection(expr_id)
+		if tc.ownership_clone_part_of_returned_sum(expr_id, tc.ownership_unwrap_expr(expr_id))
+			&& tc.ownership_expr_root_name(expr_id) in st.owned_vars {
+			// The caller frees the copy, and this function still frees the sum.
+			st.mark_fn_return_owned(st.cur_fn)
+			for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
+				tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
+			}
+			continue
+		}
 		is_string_view := tc.ownership_expr_is_string_view(expr_id)
 		tc.ownership_clone_escaping_string_view(expr_id)
 		// Return lowering also consumes the checker decision for borrowed projections.
@@ -24884,6 +24996,8 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return true
 	}
 	return (is_field && tc.ownership_autofree_array_field_is_borrowed(clean_id))
+		|| (tc.autofree_mode && tc.ownership_reads_part_of_sum_cast(clean_id)
+			&& tc.ownership_autofree_value_can_be_copied(clean_id, unwrap_option_or_result(unalias_type(typ))))
 		|| tc.ownership_autofree_indexed_sum_copy(clean_id, typ)
 		|| tc.ownership_autofree_temporary_projection_copy(clean_id, typ)
 		|| tc.ownership_projection_reads_through_pointer(clean_id)
