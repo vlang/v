@@ -2145,38 +2145,6 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 			}
 
-			// Also check if tuple is a load from a struct pointer
-			mut scalar_load_agg_src_ptr_id := 0
-			if tuple_val.kind == .instruction {
-				tuple_ins := g.m.instrs[tuple_val.index]
-				if g.selected_opcode(tuple_ins) == .load && tuple_ins.operands.len > 0 {
-					load_ptr_id := tuple_ins.operands[0]
-					if load_ptr_id > 0 && load_ptr_id < g.m.values.len {
-						load_ptr_val := g.m.values[load_ptr_id]
-						if load_ptr_val.typ > 0 && load_ptr_val.typ < g.m.type_store.types.len {
-							load_ptr_typ := g.m.type_store.types[load_ptr_val.typ]
-							if load_ptr_typ.kind == .ptr_t && load_ptr_typ.elem_type > 0
-								&& load_ptr_typ.elem_type < g.m.type_store.types.len {
-								load_elem_typ := g.m.type_store.types[load_ptr_typ.elem_type]
-								if load_elem_typ.kind in [.struct_t, .array_t] {
-									scalar_load_agg_src_ptr_id = load_ptr_id
-									if load_elem_typ.kind == .struct_t && idx >= 0 {
-										field_byte_off = g.struct_field_offset_bytes(load_ptr_typ.elem_type,
-											idx)
-										if idx < load_elem_typ.fields.len {
-											field_elem_size = g.type_size(load_elem_typ.fields[idx])
-											if field_elem_size <= 0 {
-												field_elem_size = 8
-											}
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-
 			// Check if result is aggregate
 			mut result_is_agg := false
 			mut result_size := 0
@@ -2186,21 +2154,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 				result_is_agg = result_typ.kind in [.struct_t, .array_t]
 			}
 
-			// Tracing disabled
-
-			if scalar_load_agg_src_ptr_id > 0 {
-				// Load from struct pointer + field offset
-				g.load_val_to_reg(int(r10), scalar_load_agg_src_ptr_id)
-				if result_is_agg && result_size > 8 {
-					if result_off := g.stack_map[val_id] {
-						asm_lea_rbp_disp(mut g, r11, result_off)
-						g.emit_copy_memory(r11, r10, result_size)
-					}
-				} else {
-					g.emit_sized_load_base_disp(r10, field_byte_off, field_elem_size)
-					g.store_reg_to_val(0, val_id)
-				}
-			} else if tuple_off := g.stack_map[tuple_id] {
+			// Extract from the loaded value. Its source may have changed and the
+			// pointer register may already have been reused.
+			if tuple_off := g.stack_map[tuple_id] {
 				// Sumtype wrapper: {_tag, _data} where _data is a payload pointer.
 				// extractvalue with idx beyond wrapper fields means "read from payload".
 				mut handled_wrapper := false

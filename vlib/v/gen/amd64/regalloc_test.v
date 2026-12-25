@@ -134,3 +134,30 @@ fn test_amd64_stack_field_uses_one_lea_and_loads_into_its_register() {
 	assert g.elf.text_data[start..start + 7] == [u8(0x48), 0x8d, 0x5d, u8(g.alloca_offsets[local] + 8),
 		0x48, 0x8b, 0x1b]
 }
+
+fn test_extractvalue_reads_loaded_aggregate_after_pointer_register_reuse() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	pair := m.type_store.get_array(word, 2)
+	ext := m.new_function('mutate', word)
+	m.func_set_c_extern(ext, true)
+	ref := m.add_value(.func_ref, word, 'mutate', ext)
+	f := m.new_function('snapshot', word)
+	ptr := m.add_value(.argument, m.type_store.get_ptr(pair), 'ptr', 0)
+	m.func_add_param(f, ptr)
+	entry := m.add_block(f, 'entry')
+	extract := m.add_block(f, 'extract')
+	loaded := m.add_instr(.load, entry, pair, [ptr])
+	called := m.add_instr(.call, entry, word, [ref])
+	m.add_instr(.jmp, entry, 0, [ssa.ValueID(extract)])
+	field := m.add_instr(.extractvalue, extract, word, [loaded, m.get_or_add_const(word, '1')])
+	sum := m.add_instr(.add, extract, word, [called, field])
+	m.add_instr(.ret, extract, 0, [sum])
+	mut g := Gen.new_with_options(m, optimize_runtime: true)
+	g.gen()
+	assert ptr in g.reg_map
+	assert g.reg_map[ptr] == g.reg_map[called]
+	// The second word must come from the load's stack copy, even if the call changed memory.
+	start := g.block_offsets[extract]
+	assert g.elf.text_data[start..start + 4] == [u8(0x48), 0x8b, 0x45, u8(g.stack_map[loaded] + 8)]
+}
