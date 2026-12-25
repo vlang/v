@@ -15,6 +15,13 @@ mut:
 	obj &Obj = unsafe { nil }
 }
 
+type Any = &Obj | int
+
+struct Holder {
+mut:
+	any Any = 0
+}
+
 fn new_obj(l string) Obj {
 	return Obj{l.repeat(2), [l.repeat(3)]}
 }
@@ -51,6 +58,41 @@ fn (mut k Keep) keep(o &Obj) {
 	k.obj = o
 }
 
+// A sum type with a `&Obj` variant keeps the reference.
+fn keep_in_sum(o &Obj, mut h Holder) {
+	h.any = o
+}
+
+fn append_to_sums(o &Obj, mut a []Any) {
+	a << o
+}
+
+fn sum_of(o &Obj) Any {
+	return o
+}
+
+fn holder_of(o &Obj) Holder {
+	return Holder{
+		any: o
+	}
+}
+
+fn keep_alias(o &Obj, mut h Holder) {
+	r := o
+	h.any = r
+}
+
+fn key_of(a Any) string {
+	return match a {
+		&Obj { a.key + a.items[0] }
+		int { 'int' }
+	}
+}
+
+fn copied(o &Obj) Obj {
+	return *o
+}
+
 fn run(l string) {
 	eprintln('BEGIN read')
 	for _ in 0 .. 2 {
@@ -76,9 +118,22 @@ fn run(l string) {
 	returned := same(new_obj(l))
 	mut k := Keep{}
 	k.keep(new_obj(l))
+	mut h := Holder{}
+	keep_in_sum(new_obj(l), mut h)
+	mut anys := []Any{}
+	append_to_sums(new_obj(l), mut anys)
+	sum := sum_of(new_obj(l))
+	holder := holder_of(new_obj(l))
+	mut aliased := Holder{}
+	keep_alias(new_obj(l), mut aliased)
+	clone := copied(new_obj(l))
 	churn := [l.repeat(2), l.repeat(3), 'q'.repeat(6), 'r'.repeat(9)]
 	assert returned.key == 'abcabc' && returned.items == ['abcabcabc']
 	assert k.obj.key == 'abcabc' && k.obj.items == ['abcabcabc'] && churn.len == 4
+	for a in [h.any, anys[0], sum, holder.any, aliased.any] {
+		assert key_of(a) == 'abcabcabcabcabc'
+	}
+	assert clone.key == 'abcabc' && clone.items == ['abcabcabc']
 	// A variable keeps its value.
 	named := new_obj(l)
 	assert size(named) + size(&named) == 12

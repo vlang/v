@@ -9,6 +9,13 @@ struct Num {
 	name   string
 }
 
+type Any = &Num | int
+
+struct Holder {
+mut:
+	any Any = 0
+}
+
 fn make(n int) Num {
 	return Num{
 		digits: [u32(n), 1]
@@ -29,6 +36,37 @@ fn (a &Num) compare(b &Num) int {
 
 fn (a &Num) size() int {
 	return a.name.len
+}
+
+// These methods keep the reference in a sum type with a `&Num` variant.
+fn (a &Num) keep(mut h Holder) {
+	h.any = a
+}
+
+fn (a &Num) append(mut anys []Any) {
+	anys << a
+}
+
+fn (a &Num) same() &Num {
+	return a
+}
+
+fn name_of(a Any) string {
+	return match a {
+		&Num { a.name }
+		int { 'int' }
+	}
+}
+
+fn kept_receivers(n int) {
+	mut h := Holder{}
+	make(n).keep(mut h)
+	mut anys := []Any{}
+	make(n).append(mut anys)
+	same := make(n).same()
+	churn := ['x'.repeat(n + 1), 'y'.repeat(n + 1), 'z'.repeat(n + 1)]
+	assert name_of(h.any) == 'nnnnnn' && name_of(anys[0]) == 'nnnnnn'
+	assert same.name == 'nnnnnn' && same.digits == [u32(n), 1] && churn.len == 3
 }
 
 fn compare_calls(x int, y int) int {
@@ -53,6 +91,7 @@ fn main() {
 	}
 	eprintln('END result')
 	assert total == 6
+	kept_receivers(5)
 	println(total)
 	println('ok')
 }
