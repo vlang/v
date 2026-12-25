@@ -23,8 +23,9 @@ both C snapshots for the lane's commit.
 Platform bootstraps and Windows bootstrap contracts run in parallel. Dedicated
 platform suites require the corresponding bootstrap, and Windows suites also
 require the contracts. Mixed suites wait for the bootstraps of their platforms; their
-jobs never build V. Every bootstrap producer runs `test-cleancode`
-and `test-fmt` before uploading its optimized compiler.
+jobs never build V. The `cleancode` job runs `test-cleancode` and `test-fmt` once per lane, on
+Linux and macOS. No job waits for it, so that a file that is not formatted fails the run without
+skipping the suites. On Windows, `sanitize-address-msvc` and the TinyCC job check all files.
 
 Linux, portability, and the MemorySanitizer compiler suite each keep one active
 run and the latest pending push. A new push replaces an older pending push while
@@ -76,12 +77,9 @@ producer runs a sample program and rebuilds the compiler before uploading its bi
 Every suite waits for the producers of its platforms. A CI master job that finds no compiler
 of its commit and platform fails in its setup: it does not build one.
 
-The Windows producer creates a private tool cache before building V and verifies
-that two vet invocations reuse the same executable before running formatting checks.
-Hosted Windows runners can otherwise reject the default cache's ownership and rebuild
-vet for every input in `test-cleancode`, exhausting the bootstrap timeout. The cache
-helper also sets a short `VTMP` path for nested compiler objects. Bootstrap retains
-the full `test-cleancode` and `test-fmt` checks within a 40-minute job limit.
+The Windows producer creates a private tool cache before building V: hosted Windows runners
+can reject the ownership of the default cache. The cache helper also sets a short `VTMP` path
+for nested compiler objects.
 
 `CI master` gets its Linux compiler from `bootstrap-linux`. The portability lane does not run
 that job; `vprod-linux` builds the compiler there, without the bootstrap tests, for the Linux jobs
@@ -211,6 +209,7 @@ Each new `dev` push cancels their previous runs on the branch.
 
 `compiler_suite_ci.yml` is the only pull request workflow that runs all of `vlib/v/`; for a change
 of only `*_d_ownership.v` sources, `select_compiler_tests.py` picks the tests that use that mode.
+It first builds the compiler that `-autofree` uses, and stops if that fails.
 Workflows for a regression run only its own tests; add the sources that they cover to the paths of
 `compiler_suite_ci.yml`. `autofree_ci.yml` is the one job for autofree and ownership regressions:
 test discovery leaves them out, so add new ones there. Set `bootstrap-fallback: 'true'` for the
@@ -306,9 +305,9 @@ Windows compiler jobs create a private tool cache with the runner user as its ow
 The cache uses a short path on the runner's temporary drive so MSVC's nested helper
 object paths stay below `MAX_PATH`. `VTMP` uses the same short root so test sessions
 and their isolated module caches also fit within the native tools' path limits.
-The main jobs verify that a second `v vet` invocation reuses its compiled tool. The bootstrap
-and TinyCC jobs do so before starting `test-cleancode`; the GCC and MSVC jobs only check that
-the tools work with their compiler, as the bootstrap has checked all files. A cache rejected
+The main jobs verify that a second `v vet` invocation reuses its compiled tool. The TinyCC and
+`sanitize-address-msvc` jobs do so before starting `test-cleancode`; the GCC and MSVC jobs only
+check that the tools work with their compiler. A cache rejected
 because of directory ownership or permissions
 would otherwise rebuild the tool for every input until the job times out.
 
