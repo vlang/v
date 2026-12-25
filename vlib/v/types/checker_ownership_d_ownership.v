@@ -3481,6 +3481,26 @@ fn (mut tc TypeChecker) ownership_note_discarded_expr_drop_types(expr_id flat.No
 	}
 }
 
+// ownership_note_initializer_drop_types keeps the destructors of the values that a struct, array
+// or map initializer creates. Lowering also drops values that no scope exit owns, such as a map
+// literal entry that a later one overwrites, or a replaced element of a container that is moved
+// away. It runs after the reachable code is collected, which is too late for the generic
+// functions that such a destructor calls.
+fn (mut tc TypeChecker) ownership_note_initializer_drop_types(id flat.NodeId) {
+	// Library bodies with value semantics never drop their values.
+	if tc.ownership == unsafe { nil } || tc.ownership.library_body_depth > 0 {
+		return
+	}
+	typ := tc.resolve_type(id)
+	if tc.ownership_type_requires_drop(typ) {
+		tc.ownership_note_drop_types(tc.ownership.cur_fn, [
+			OwnershipDropEntry{
+				type_name: typ.source_type_id()
+			},
+		])
+	}
+}
+
 fn (mut tc TypeChecker) ownership_note_drop_types(_ string, entries []OwnershipDropEntry) {
 	mut st := tc.ownership_state()
 	for entry in entries {
