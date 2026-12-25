@@ -469,7 +469,7 @@ pub fn (db &DB) exec(query string) ![]Row {
 			break
 		}
 		mut row := Row{
-			names: col_names
+			names: col_names.clone()
 		}
 		for i in 0 .. nr_cols {
 			val := &u8(C.sqlite3_column_text(stmt, i))
@@ -567,15 +567,15 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 			}
 		}
 		for {
-			mut row := Row{
-				names: col_names
-			}
 			code = C.sqlite3_step(stmt)
 			if is_error(code) {
 				return db.error_message(code, query)
 			}
 			if code == sqlite_done {
 				break
+			}
+			mut row := Row{
+				names: col_names.clone()
 			}
 			for i in 0 .. nr_cols {
 				val := &u8(C.sqlite3_column_text(stmt, i))
@@ -590,9 +590,6 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 	} else if params is [][]string {
 		// Rows to process
 		for params_row in params {
-			mut row := Row{
-				names: col_names
-			}
 			// Param values to bind
 			for i, param in params_row {
 				code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, 0)
@@ -607,6 +604,9 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 				}
 				if code == sqlite_done {
 					break
+				}
+				mut row := Row{
+					names: col_names.clone()
 				}
 				for i in 0 .. nr_cols {
 					val := &u8(C.sqlite3_column_text(stmt, i))
