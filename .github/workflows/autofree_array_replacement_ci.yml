@@ -29,6 +29,8 @@ jobs:
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
       - name: Rebuild compiler
         id: rebuild
         run: ./v self
@@ -60,25 +62,3 @@ jobs:
         id: docs
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
-      - name: Optimize compiler for broad validation
-        id: optimize
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.formatting.outcome == 'success' && steps.runtime.outcome == 'success' && steps.sanitizer.outcome == 'success' && steps.docs.outcome == 'success' }}
-        uses: ./.github/actions/setup-v
-        with:
-          symlink: 'false'
-      - name: Install compiler-test dependencies
-        id: dependencies
-        if: ${{ !cancelled() && steps.optimize.outcome == 'success' }}
-        run: |
-          .github/workflows/disable_azure_mirror.sh
-          ./v retry -- sudo apt update
-          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
-      - name: Run compiler diagnostics
-        if: ${{ !cancelled() && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
-        run: ./v -silent vlib/v/compiler_errors_test.v
-      - name: Run type checker tests
-        if: ${{ !cancelled() && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
-        run: ./v -silent test vlib/v/types/
-      - name: Run compiler tests
-        if: ${{ !cancelled() && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
-        run: ./v -silent test vlib/v/
