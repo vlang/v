@@ -505,6 +505,205 @@ fn map_element_same_of_or(keep bool) bool {
 	return m['k'] == want(keep || true)
 }
 
+// A branch that gives back a by-value parameter leaves the caller's value alone, so the result
+// needs its own copy, also when the type has its own `free()` and no `clone()`. Each function is
+// called twice: a result that shared the caller's storage would free it twice.
+
+struct Holder {
+mut:
+	h Handle
+}
+
+fn find_holder(keep bool) ?Holder {
+	if keep {
+		return none
+	}
+	return Holder{
+		h: Handle{
+			name: new()
+		}
+	}
+}
+
+fn find_handles(keep bool) ?[]Handle {
+	if keep {
+		return none
+	}
+	return [Handle{
+		name: new()
+	}]
+}
+
+fn handle_if(h Handle, keep bool) bool {
+	x := if keep {
+		h
+	} else {
+		Handle{
+			name: new()
+		}
+	}
+	return x.name == want(keep)
+}
+
+fn handle_match(h Handle, keep bool) bool {
+	x := match keep {
+		true { h }
+		else {
+			Handle{
+				name: new()
+			}
+		}
+	}
+	return x.name == want(keep)
+}
+
+fn handle_or(h Handle, keep bool) bool {
+	x := find_handle(keep) or { h }
+	return x.name == want(keep)
+}
+
+fn handle_assigned(h Handle, keep bool) bool {
+	mut x := Handle{
+		name: new()
+	}
+	x = find_handle(keep) or { h }
+	return x.name == want(keep)
+}
+
+fn holder_if(h Holder, keep bool) bool {
+	x := if keep {
+		h
+	} else {
+		Holder{
+			h: Handle{
+				name: new()
+			}
+		}
+	}
+	return x.h.name == want(keep)
+}
+
+fn holder_match(h Holder, keep bool) bool {
+	x := match keep {
+		true { h }
+		else {
+			Holder{
+				h: Handle{
+					name: new()
+				}
+			}
+		}
+	}
+	return x.h.name == want(keep)
+}
+
+fn holder_or(h Holder, keep bool) bool {
+	x := find_holder(keep) or { h }
+	return x.h.name == want(keep)
+}
+
+fn holder_map_or(h Holder, m map[string]Holder) bool {
+	x := m['q'] or { h }
+	return x.h.name == 'aaaa'
+}
+
+fn holder_field(h Holder, keep bool) bool {
+	x := if keep {
+		h.h
+	} else {
+		Handle{
+			name: new()
+		}
+	}
+	return x.name == want(keep)
+}
+
+fn handles_if(h []Handle, keep bool) bool {
+	x := if keep {
+		h
+	} else {
+		[Handle{
+			name: new()
+		}]
+	}
+	return x[0].name == want(keep)
+}
+
+fn handles_match(h []Handle, keep bool) bool {
+	x := match keep {
+		true { h }
+		else {
+			[Handle{
+				name: new()
+			}]
+		}
+	}
+	return x[0].name == want(keep)
+}
+
+fn handles_or(h []Handle, keep bool) bool {
+	x := find_handles(keep) or { h }
+	return x[0].name == want(keep)
+}
+
+fn handle_parameter(keep bool) bool {
+	// Strict -ownership moves the argument, so it rejects the second call.
+	$if expect_no_leaks ? {
+		h := Handle{
+			name: old()
+		}
+		mut ok := true
+		for _ in 0 .. 2 {
+			ok = handle_if(h, keep) && ok
+			ok = handle_match(h, keep) && ok
+			ok = handle_or(h, keep) && ok
+			ok = handle_assigned(h, keep) && ok
+		}
+		return ok && h.name == 'aaaa'
+	} $else {
+		return keep || !keep
+	}
+}
+
+fn holder_parameter(keep bool) bool {
+	$if expect_no_leaks ? {
+		h := Holder{
+			h: Handle{
+				name: old()
+			}
+		}
+		m := map[string]Holder{}
+		mut ok := true
+		for _ in 0 .. 2 {
+			ok = holder_if(h, keep) && ok
+			ok = holder_match(h, keep) && ok
+			ok = holder_or(h, keep) && ok
+			ok = holder_map_or(h, m) && ok
+			ok = holder_field(h, keep) && ok
+		}
+		return ok && h.h.name == 'aaaa'
+	} $else {
+		return keep || !keep
+	}
+}
+
+fn handle_array_parameter(keep bool) bool {
+	$if expect_no_leaks ? {
+		h := [Handle{
+			name: old()
+		}]
+		mut ok := true
+		for _ in 0 .. 2 {
+			ok = handles_if(h, keep) && ok
+			ok = handles_match(h, keep) && ok
+			ok = handles_or(h, keep) && ok
+		}
+		return ok && h[0].name == 'aaaa'
+	} $else {
+		return keep || !keep
+	}
+}
+
 struct Shape {
 	name  string
 	run   fn (bool) bool = unsafe { nil }
@@ -550,6 +749,9 @@ const shapes = [
 	Shape{'map_element_same_of_or', map_element_same_of_or, true},
 	Shape{'call_with_new_result', call_with_new_result, false},
 	Shape{'manualfree_body', manualfree_body, false},
+	Shape{'handle_parameter', handle_parameter, false},
+	Shape{'holder_parameter', holder_parameter, false},
+	Shape{'handle_array_parameter', handle_array_parameter, false},
 	Shape{'value_list', value_list, true},
 	Shape{'uncopyable_value', uncopyable_value, true},
 	Shape{'call_returning_argument', call_returning_argument, true},

@@ -16760,7 +16760,17 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 		if tc.autofree_mode && !tc.ownership_cur_fn_is_manualfree() && node.kind == .ident
 			&& name in tc.ownership_state().owned_vars
 			&& !tc.ownership_conditional_yields_name(tc.ownership_state().conditional_result_root,
-				name, 0) && tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
+				name, 0) && !tc.ownership_type_has_uncloned_drop(source_type)
+			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
+			tc.ownership_mark_owned(lhs_name, source_type, pos)
+			return true
+		}
+		// A by-value parameter that another call filled with owned fields still belongs to a
+		// caller that keeps using its argument, so its fields are copied rather than moved.
+		if tc.autofree_mode && name !in tc.ownership_state().owned_vars
+			&& (tc.ownership_reads_visible_value_parameter(id)
+				|| (node.kind == .selector && tc.ownership_expr_projects_value_param(id)))
+			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
 			tc.ownership_mark_owned(lhs_name, source_type, pos)
 			return true
 		}
@@ -16888,19 +16898,22 @@ fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId
 	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) {
 		return false
 	}
-	// The checker may find such a struct cloneable while lowering does not clone it (as for
-	// a `free()` that only releases its own fields), so the copy would be left out and the
-	// old value released while the result still uses it.
-	mut handle_seen := map[u32]bool{}
-	mut drop_seen := map[u32]bool{}
-	if tc.ownership_type_has_handle_drop(typ, mut handle_seen)
-		|| tc.ownership_type_drop_without_clone(typ, mut drop_seen) != none {
-		return false
-	}
 	mut st := tc.ownership_state()
 	st.borrowed_projection_actions[int(expr_id)] = .clone_value
 	st.borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_type_has_uncloned_drop reports whether a value of type `typ` holds a struct with
+// its own `free()` and no `clone()`. A local of such a type that a branch yields is moved into
+// the result rather than copied.
+fn (tc &TypeChecker) ownership_type_has_uncloned_drop(typ Type) bool {
+	mut handle_seen := map[u32]bool{}
+	if tc.ownership_type_has_handle_drop(typ, mut handle_seen) {
+		return true
+	}
+	mut drop_seen := map[u32]bool{}
+	return tc.ownership_type_drop_without_clone(typ, mut drop_seen) != none
 }
 
 // ownership_conditional_yields_name reports whether every branch of the `if`, `match` or

@@ -526,6 +526,10 @@ or a call that returns its argument, and an `if` or `or` that is itself inside `
 `dump()` or a `lock` expression. Under `-ownership` without `-autofree` the old value is always
 kept. A kept value is not released when another branch replaces it, so these forms can leak.
 
+A branch that gives back a by-value parameter, instead of a local of the function, yields a copy
+too, so dropping the result does not release the caller's value. This includes a type whose
+`free()` only frees its own fields, even without a `clone()`.
+
 ## Enabling the check in your own build
 
 ```bash
