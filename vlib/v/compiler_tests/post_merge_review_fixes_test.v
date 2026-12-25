@@ -5501,7 +5501,7 @@ fn main() {
 
 	aligned_body := c_fn_body(c_source, 'void fixture_9__exercise(void) {')
 	assert aligned_body.contains('(fixture_9__Aligned*)v_aligned_memdup('), aligned_body
-	assert !aligned_body.contains('(fixture_9__Aligned*)memdup('), aligned_body
+	assert !aligned_body.contains('(fixture_9__Aligned*)memdup'), aligned_body
 	assert aligned_body.contains('v_aligned_free(p)'), aligned_body
 }
 
