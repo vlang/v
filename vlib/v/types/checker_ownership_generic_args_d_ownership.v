@@ -162,7 +162,7 @@ fn (tc &TypeChecker) ownership_generic_arg_scan(id flat.NodeId, mut scan Ownersh
 				if i % 2 == 1 { scan.stored = true }
 			}
 			.infix {
-				if node.op == .left_shift {
+				if node.op in [.left_shift, .arrow] {
 					scan.stored = scan.stored || i == 1
 				} else if node.op !in [.eq, .ne, .lt, .gt, .le, .ge, .logical_and, .logical_or] {
 					shares = true
@@ -212,8 +212,14 @@ fn (tc &TypeChecker) ownership_generic_arg_scan_call(id flat.NodeId, mut scan Ow
 	resolved := tc.resolved_call_name(id) or { '' }
 	if resolved == '' && callee.value in ownership_copying_methods { receiver = false }
 	if !receiver && args.len == 0 { return false }
+	if callee.kind == .selector && args.len > 0
+		&& callee.value in ownership_storing_builtin_methods {
+		scan.stored = true
+	}
 	mut decls := []int{}
-	if decl := tc.visible_mutation_fn_decl(resolved, '') {
+	if checker_is_raw_collection_method_name(resolved, 'array.') {
+		// A builtin method such as `x.first()` can return an element of the receiver.
+	} else if decl := tc.visible_mutation_fn_decl(resolved, '') {
 		decls << decl.idx
 	} else {
 		decls = tc.ownership_generic_decls_named(callee.value.all_after_last('.'), mut state)
@@ -237,10 +243,7 @@ fn (tc &TypeChecker) ownership_generic_arg_scan_call(id flat.NodeId, mut scan Ow
 		}
 	}
 	if decls.len > 0 { return shares }
-	if callee.kind == .selector && callee.value in ownership_storing_builtin_methods && args.len > 0 {
-		scan.stored = true
-	}
-	// A cast such as `T(x)`, or a builtin method such as `x.first()`.
+	// A cast such as `T(x)`, or a builtin method.
 	return true
 }
 

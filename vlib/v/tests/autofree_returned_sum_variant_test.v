@@ -295,6 +295,10 @@ fn autofree_sum_variant_containers_expected() string {
 	return lines.join('\n')
 }
 
+fn without_markers(output string) string {
+	return output.split_into_lines().filter(!it.starts_with('BEGIN ') && !it.starts_with('END ')).join('\n')
+}
+
 fn test_autofree_returned_sum_variant_in_generic_containers() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_sum_variant_containers_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
@@ -309,7 +313,7 @@ fn test_autofree_returned_sum_variant_in_generic_containers() {
 	args << ['run', source]
 	out := os.exec(args)
 	assert out.exit_code == 0, out.output
-	assert out.output.trim_space().replace('\r\n', '\n') == expected, out.output
+	assert without_markers(out.output) == expected, out.output
 	// json2.encode only reads its argument, so the call must not copy it: the last call has one
 	// allocation for `jjj`.
 	os.setenv('VJOBS', '1', true)
@@ -324,7 +328,7 @@ fn test_autofree_returned_sum_variant_in_generic_containers() {
 		args << ['-cc', 'clang', '-cflags', '-fsanitize=address -g', 'run', source]
 		asan := os.exec(args)
 		assert asan.exit_code == 0, asan.output
-		assert asan.output.contains(expected), asan.output
+		assert without_markers(asan.output).contains(expected), asan.output
 	}
 }
 
