@@ -199,6 +199,10 @@ fn (mut driver SqliteDriver) reset() ! {
 	driver.conn.reset()!
 }
 
+fn (mut driver SqliteDriver) interrupt() {
+	driver.conn.interrupt()
+}
+
 fn (mut driver SqliteDriver) transaction(command TransactionCommand, name string) ! {
 	query := transaction_query(command, '"${name}"')
 	code := driver.conn.exec_none(query)
@@ -446,6 +450,10 @@ $if db_pg ? {
 
 	fn (mut driver PgDriver) reset() ! {
 		driver.conn.reset()!
+	}
+
+	fn (mut driver PgDriver) interrupt() {
+		driver.conn.interrupt()
 	}
 
 	fn (mut driver PgDriver) close() ! {

@@ -47,13 +47,15 @@ pub fn (mut database DB) exec(query string) ![]DriverRow {
 	return c.exec(query)
 }
 
-// exec_ctx executes query like exec, checking ctx before the query starts.
-// Cancellation covers checkout and this check; it cannot interrupt a running query.
+// exec_ctx executes query like exec. If ctx is canceled while the query runs,
+// an interrupt-capable driver aborts it and the context error is returned; the
+// connection is discarded instead of reused. Drivers without an interrupt hook
+// finish the query before returning.
 pub fn (mut database DB) exec_ctx(mut ctx context.Context, query string) ![]DriverRow {
 	mut c := database.acquire_ctx(mut ctx)!
 	defer { c.close() or {} }
 	check_context(mut ctx)!
-	return c.exec(query)
+	return c.exec_ctx(mut ctx, query)
 }
 
 // exec_one returns one row and returns the acquired connection to the pool.
@@ -64,12 +66,14 @@ pub fn (mut database DB) exec_one(query string) !DriverRow {
 	return c.exec_one(query)
 }
 
-// exec_one_ctx returns one row like exec_one, checking ctx before the query starts.
+// exec_one_ctx returns one row like exec_one. If ctx is canceled while the
+// query runs, an interrupt-capable driver aborts it and the context error is
+// returned; the connection is discarded instead of reused.
 pub fn (mut database DB) exec_one_ctx(mut ctx context.Context, query string) !DriverRow {
 	mut c := database.acquire_ctx(mut ctx)!
 	defer { c.close() or {} }
 	check_context(mut ctx)!
-	return c.exec_one(query)
+	return c.exec_one_ctx(mut ctx, query)
 }
 
 // exec_param_many executes a parameterized query and releases the acquired connection.
@@ -79,13 +83,14 @@ pub fn (mut database DB) exec_param_many(query string, params []string) ![]Drive
 	return c.exec_param_many(query, params)
 }
 
-// exec_param_many_ctx executes a parameterized query like exec_param_many,
-// checking ctx before the query starts.
+// exec_param_many_ctx executes a parameterized query like exec_param_many.
+// If ctx is canceled while the query runs, an interrupt-capable driver aborts
+// it and the context error is returned; the connection is discarded.
 pub fn (mut database DB) exec_param_many_ctx(mut ctx context.Context, query string, params []string) ![]DriverRow {
 	mut c := database.acquire_ctx(mut ctx)!
 	defer { c.close() or {} }
 	check_context(mut ctx)!
-	return c.exec_param_many(query, params)
+	return c.exec_param_many_ctx(mut ctx, query, params)
 }
 
 // query executes query and returns a Rows cursor over its result.

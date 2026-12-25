@@ -1,6 +1,7 @@
 module db
 
 import sync
+import time
 
 // TransactionCommand identifies a transaction operation for an optional TransactionDriver.
 pub enum TransactionCommand {
@@ -165,21 +166,31 @@ fn transaction_query(command TransactionCommand, name string) string {
 	}
 }
 
+// detach removes and returns the handle's driver. The caller must hold state.mu.
+fn (mut state ConnState) detach(created_at time.Time) ?PoolSlot {
+	if isnil(state.driver) {
+		return none
+	}
+	slot := PoolSlot{ driver: state.driver, created_at: created_at }
+	state.driver = unsafe { nil }
+	return slot
+}
+
+// discard_locked is discard for callers that already hold state.mu.
+fn (mut c Conn) discard_locked() {
+	slot := c.state.detach(c.created_at) or { return }
+	mut pool := c.pool
+	pool.discard(slot)
+}
+
 // discard invalidates a checked-out handle and closes its physical connection without reset.
 fn (mut c Conn) discard() {
 	mut state := c.state
 	state.mu.lock()
-	if isnil(state.driver) {
+	slot := state.detach(c.created_at) or {
 		state.mu.unlock()
 		return
 	}
-	slot := PoolSlot{
-		driver:     state.driver
-		created_at: c.created_at
-		id:         c.id
-		state:      c.slot
-	}
-	state.driver = unsafe { nil }
 	state.mu.unlock()
 	mut pool := c.pool
 	pool.discard(slot)
