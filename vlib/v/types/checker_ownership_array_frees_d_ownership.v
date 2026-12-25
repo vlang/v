@@ -51,7 +51,7 @@ fn (mut tc TypeChecker) ownership_array_use_shares_nothing(id flat.NodeId, fn_id
 	match node.kind {
 		.fn_decl, .block, .expr_stmt, .paren, .defer_stmt, .for_stmt, .if_expr, .match_stmt,
 		.match_branch, .assert_stmt, .postfix, .cast_expr, .struct_init, .field_init,
-		.string_interp {
+		.string_interp, .range {
 		}
 		.selector, .index {
 			return tc.ownership_array_read_is_scalar(id, fn_id, name)
