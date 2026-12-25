@@ -15722,7 +15722,20 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 	if !tc.ownership_type_requires_destruction(array_type.elem_type) {
 		return false
 	}
+	if tc.ownership_expr_is_value_param(clean_id) {
+		// The caller still owns and drops the elements of its argument.
+		return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
+	}
 	if tc.a.node(clean_id).kind == .selector {
+		if tc.ownership_expr_projects_value_param(clean_id) {
+			if _ := tc.ownership_borrowed_copy_missing_clone(clean_id, rhs_type) {
+				return false
+			}
+			mut st := tc.ownership_state()
+			st.borrowed_projection_actions[int(elem_id)] = .clone_value
+			st.borrowed_projection_actions[int(clean_id)] = .clone_value
+			return true
+		}
 		// `a << local.field` appends the elements of a field that the local still
 		// owns and drops, so the elements are cloned (as for a borrowed read).
 		root := name.all_before('.')
@@ -15747,6 +15760,17 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 			&& tc.ownership_autofree_clone_local_read(elem_id)
 	}
 	return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
+}
+
+// ownership_expr_is_value_param reports whether `id` names a parameter that is passed by
+// value and that this function does not own.
+fn (tc &TypeChecker) ownership_expr_is_value_param(id flat.NodeId) bool {
+	node := tc.a.node(id)
+	if node.kind != .ident || node.value in tc.ownership.owned_vars { return false }
+	param_owner := tc.fn_context.value_param_owners[node.value] or { return false }
+	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(node.value)) or { return false }
+	return voidptr(owner.scope) == voidptr(param_owner.scope) && owner.index == param_owner.index
+		&& owner.generation == param_owner.generation
 }
 
 fn (mut tc TypeChecker) ownership_mark_array_append_expr(array_id flat.NodeId, elem_id flat.NodeId, pos flat.NodeId) {
