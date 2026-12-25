@@ -110,6 +110,10 @@ fn return_fixed_alias(ok bool) ?Ints {
 	return x
 }
 
+fn return_fixed_alias_call(ok bool) ?Ints {
+	return fixed(ok)
+}
+
 fn return_fixed_result(ok bool) ![]int {
 	return fixed_result(ok)
 }
@@ -209,6 +213,9 @@ fn test_returned_option_payloads_are_converted() {
 	assert ints(return_fixed_call(false)) == 'none'
 	alias := return_fixed_alias(true) or { Ints([]int{}) }
 	assert alias.len == 2 && alias[1] == 2
+	alias_call := return_fixed_alias_call(true) or { Ints([]int{}) }
+	assert alias_call.len == 2 && alias_call[1] == 2
+	assert return_fixed_alias_call(false) == none
 	assert names(return_items_ident(true)) == 'a,b'
 	assert names(return_items_ident(false)) == 'none'
 	assert names(return_items_call(true)) == 'a,b'
