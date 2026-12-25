@@ -5174,6 +5174,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 	}
 	mut declared := false
 	mut elems_need_proof := false
+	mut call_locals := false
 	// The parameters and the locals declared so far type the fields, elements and loops
 	// that the appends read.
 	mut local_types := map[string]Type{}
@@ -5209,6 +5210,10 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 			// The caller frees the elements with the array, so each one must be new
 			// storage that nothing else keeps.
 			elems_need_proof = tc.ownership_type_requires_destruction(typ.elem_type)
+			if elems_need_proof {
+				mut seen := map[u32]bool{}
+				call_locals = tc.ownership_prescan_append_can_clone(typ.elem_type, mut seen)
+			}
 			if elems_need_proof && !tc.ownership_prescan_array_starts_empty(rhs)
 				&& !tc.ownership_prescan_fresh_array_element(rhs, local_types) {
 				return false
@@ -5217,8 +5222,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 		} else if !tc.ownership_array_uses_only_append(*child, result.value, declared) {
 			return false
 		} else if elems_need_proof
-			&& !tc.ownership_prescan_appends_are_fresh(fn_node, *child, result.value, []string{},
-				local_types) {
+			&& !tc.ownership_prescan_appends_are_fresh(fn_node, *child, result.value, call_locals, []string{}, local_types) {
 			return false
 		}
 		if child.kind == .decl_assign && child.children_count == 2 {
@@ -5280,7 +5284,8 @@ fn (tc &TypeChecker) ownership_prescan_array_starts_empty(id flat.NodeId) bool {
 // Autofree drops that binding at the end of each iteration, so the append stores
 // a clone of it, and the array owns the clone alone. `loop_types` has the types of
 // the loop values that the prescan can resolve, for the fields they read.
-fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(fn_node flat.Node, node flat.Node, name string, loop_values []string, loop_types map[string]Type) bool {
+// `call_locals` allows a local set from a call too (see ownership_prescan_append_can_clone).
+fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(fn_node flat.Node, node flat.Node, name string, call_locals bool, loop_values []string, loop_types map[string]Type) bool {
 	if node.kind == .infix && node.op == .left_shift && node.children_count == 2 {
 		lhs := tc.a.child_node(&node, 0)
 		if lhs.kind == .ident && lhs.value == name {
@@ -5293,7 +5298,7 @@ fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(fn_node flat.Node, n
 		}
 	}
 	if node.kind in [.fn_literal, .lambda_expr] {
-		return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, []string{},
+		return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, call_locals, []string{},
 			map[string]Type{})
 	}
 	if node.kind == .for_in_stmt {
@@ -5339,7 +5344,7 @@ fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(fn_node flat.Node, n
 				}
 			}
 		}
-		return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, inner,
+		return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, call_locals, inner,
 			inner_types)
 	}
 	if binding := tc.ownership_prescan_if_guard_fresh_binding(node) {
@@ -5349,10 +5354,10 @@ fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(fn_node flat.Node, n
 		inner << binding
 		mut inner_types := loop_types.clone()
 		inner_types.delete(binding)
-		return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, inner,
+		return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, call_locals, inner,
 			inner_types)
 	}
-	return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, loop_values,
+	return tc.ownership_prescan_appends_are_fresh_in_children(fn_node, node, name, call_locals, loop_values,
 		loop_types)
 }
 
@@ -5444,6 +5449,79 @@ fn (tc &TypeChecker) ownership_prescan_projection_root(id flat.NodeId) string {
 	return ''
 }
 
+// ownership_prescan_append_can_clone reports whether an append of a `typ` stores a clone that
+// shares no owned storage with the appended local. The default clone shares the storage of an
+// interface, and of a struct with a custom `free()` and no `clone()`, so a local that is also
+// stored elsewhere, or appended twice, would then have two owners. This is an allowlist: a sum
+// type, a union and a struct with its own `clone()` are not proved, so their arrays leak.
+fn (tc &TypeChecker) ownership_prescan_append_can_clone(typ Type, mut seen map[u32]bool) bool {
+	match typ {
+		String {
+			return true
+		}
+		Alias, OptionType {
+			return tc.ownership_prescan_append_can_clone(typ.base_type, mut seen)
+		}
+		Array, ArrayFixed {
+			return tc.ownership_prescan_append_can_clone(typ.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_prescan_append_can_clone(typ.key_type, mut seen)
+				&& tc.ownership_prescan_append_can_clone(typ.value_type, mut seen)
+		}
+		Struct {
+			name_id := typ.source_type_id()
+			if seen[name_id] {
+				return true
+			}
+			seen[name_id] = true
+			if name_id in tc.unions || tc.ownership_type_has_explicit_drop(name_id)
+				|| tc.ownership_type_has_clone_method(typ) {
+				return false
+			}
+			for field in tc.struct_fields_for_type(name_id) {
+				if !tc.ownership_prescan_append_can_clone(field.typ, mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		Unknown, Interface, SumType, ResultType {
+			return false
+		}
+		else {
+			// Scalars, and references that neither a clone nor a drop follows.
+			return !tc.ownership_type_requires_destruction(typ)
+		}
+	}
+}
+
+// ownership_prescan_call_decl_bindings returns the names that `x := f()` or
+// `a, b := f()` declares. Like the binding of `if v := f() {`, autofree either
+// drops each one at the end of its block or borrows it, so an append clones it if
+// the element type can be cloned (see ownership_prescan_append_can_clone).
+fn (tc &TypeChecker) ownership_prescan_call_decl_bindings(node flat.Node) []string {
+	if node.kind != .decl_assign || node.children_count < 2 {
+		return []string{}
+	}
+	rhs_id := tc.a.child(&node, 1)
+	// Three or more children are a multi-return call, not pairs like `a, b := x, y`.
+	if node.children_count > 2 && tc.resolve_type(rhs_id) !is MultiReturn {
+		return []string{}
+	}
+	if tc.a.node(tc.ownership_unwrap_expr(rhs_id)).kind != .call {
+		return []string{}
+	}
+	mut names := []string{}
+	for i in 0 .. node.children_count {
+		lhs := tc.a.child_node(&node, i)
+		if i != 1 && lhs.kind == .ident && lhs.value.len > 0 && lhs.value != '_' {
+			names << lhs.value
+		}
+	}
+	return names
+}
+
 // ownership_prescan_if_guard_fresh_binding returns the binding of `if v := f() {`. Autofree
 // either drops it at the end of its branch or borrows it, so an append clones it.
 fn (mut tc TypeChecker) ownership_prescan_if_guard_fresh_binding(node flat.Node) ?string {
@@ -5465,7 +5543,7 @@ fn (mut tc TypeChecker) ownership_prescan_if_guard_fresh_binding(node flat.Node)
 	return lhs.value
 }
 
-fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh_in_children(fn_node flat.Node, node flat.Node, name string, loop_values []string, loop_types map[string]Type) bool {
+fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh_in_children(fn_node flat.Node, node flat.Node, name string, call_locals bool, loop_values []string, loop_types map[string]Type) bool {
 	// The types of the locals declared so far, for the fields, elements and loops that
 	// later statements read. Copied from `loop_types` at the first declaration.
 	mut scope_types := map[string]Type{}
@@ -5489,6 +5567,16 @@ fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh_in_children(fn_node 
 				values = values.filter(!tc.ownership_subtree_rebinds_parameter(tc.a.child(&node,
 					i), it))
 			}
+			// Like a loop value, a local set from a call is dropped at the end of its
+			// block (or borrows), so an append clones it, or moves it out of the local.
+			if call_locals {
+				bindings := tc.ownership_prescan_call_decl_bindings(*child).filter(it != name)
+				if bindings.len > 0 {
+					// A copy, because values can still be the caller's loop_values.
+					values = values.clone()
+					values << bindings
+				}
+			}
 			if child.children_count == 2 {
 				lhs := tc.a.child_node(child, 0)
 				if lhs.kind == .ident && lhs.value.len > 0 && lhs.value != '_' {
@@ -5503,10 +5591,10 @@ fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh_in_children(fn_node 
 			}
 		}
 		if has_scope_types {
-			if !tc.ownership_prescan_appends_are_fresh(fn_node, *child, name, values, scope_types) {
+			if !tc.ownership_prescan_appends_are_fresh(fn_node, *child, name, call_locals, values, scope_types) {
 				return false
 			}
-		} else if !tc.ownership_prescan_appends_are_fresh(fn_node, *child, name, values,
+		} else if !tc.ownership_prescan_appends_are_fresh(fn_node, *child, name, call_locals, values,
 			loop_types) {
 			return false
 		}
@@ -15726,7 +15814,20 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 	if !tc.ownership_type_requires_destruction(array_type.elem_type) {
 		return false
 	}
+	if tc.ownership_expr_is_value_param(clean_id) {
+		// The caller still owns and drops the elements of its argument.
+		return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
+	}
 	if tc.a.node(clean_id).kind == .selector {
+		if tc.ownership_expr_projects_value_param(clean_id) {
+			if _ := tc.ownership_borrowed_copy_missing_clone(clean_id, rhs_type) {
+				return false
+			}
+			mut st := tc.ownership_state()
+			st.borrowed_projection_actions[int(elem_id)] = .clone_value
+			st.borrowed_projection_actions[int(clean_id)] = .clone_value
+			return true
+		}
 		// `a << local.field` appends the elements of a field that the local still
 		// owns and drops, so the elements are cloned (as for a borrowed read).
 		root := name.all_before('.')
@@ -15751,6 +15852,17 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 			&& tc.ownership_autofree_clone_local_read(elem_id)
 	}
 	return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
+}
+
+// ownership_expr_is_value_param reports whether `id` names a parameter that is passed by
+// value and that this function does not own.
+fn (tc &TypeChecker) ownership_expr_is_value_param(id flat.NodeId) bool {
+	node := tc.a.node(id)
+	if node.kind != .ident || node.value in tc.ownership.owned_vars { return false }
+	param_owner := tc.fn_context.value_param_owners[node.value] or { return false }
+	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(node.value)) or { return false }
+	return voidptr(owner.scope) == voidptr(param_owner.scope) && owner.index == param_owner.index
+		&& owner.generation == param_owner.generation
 }
 
 fn (mut tc TypeChecker) ownership_mark_array_append_expr(array_id flat.NodeId, elem_id flat.NodeId, pos flat.NodeId) {
@@ -23580,6 +23692,30 @@ pub fn (tc &TypeChecker) generated_read_shares_literals(id flat.NodeId) bool {
 	copies := tc.type_cache.generated_ownership_copies
 	return copies.literal_sharing_reads.len > 0 && (copies.literal_sharing_reads[int(id)]
 		|| copies.literal_sharing_reads[int(tc.ownership_unwrap_expr(id))])
+}
+
+// note_generated_result_copy makes the read `id`, which a generic instance returns as its `!T`,
+// a copy of the storage that its argument still owns.
+pub fn (tc &TypeChecker) note_generated_result_copy(id flat.NodeId) {
+	if !tc.autofree_mode || isnil(tc.ownership) || isnil(tc.type_cache) || !tc.valid_node_id(id) {
+		return
+	}
+	typ := tc.resolve_type(id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_type_has_drop_without_clone(typ, mut seen) {
+		return
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+		return
+	}
+	mut cache := tc.type_cache
+	if isnil(cache.generated_ownership_copies) {
+		cache.generated_ownership_copies = &GeneratedOwnershipCopies{}
+	}
+	cache.generated_ownership_copies.borrowed_projection_reads[int(id)] = true
 }
 
 // generated_projection_index_needs_clone covers generic template clones whose map or

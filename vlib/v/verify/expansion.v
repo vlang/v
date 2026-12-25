@@ -162,6 +162,18 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 	guard := g.loop_guard(node, condition_id, mut current)!
 	g.obligation(node, 'loop exits within ${steps} iterations: ${g.source_text(g.a.node(condition_id))}',
 		negate(guard.term), current.path)
+	if g.with_context {
+		guard_node := g.a.node(condition_id)
+		if guard_node.kind == .infix && guard_node.op in [.lt, .gt] {
+			left := g.a.child_node(guard_node, 0)
+			right := g.a.child_node(guard_node, 1)
+			if left.kind == .ident && right.kind in [.ident, .int_literal] {
+				op := if guard_node.op == .lt { '<=' } else { '>=' }
+				last := g.obligations.len - 1
+				g.obligations[last] = Obligation{ ...g.obligations[last], candidate: "assert ${left.value} ${op} ${g.source_text(right)}, 'invariant'" }
+			}
+		}
+	}
 	// The goal above excludes further iterations on this path.
 	exits << State{
 		bindings: current.bindings.clone()

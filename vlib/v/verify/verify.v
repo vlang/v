@@ -27,16 +27,19 @@ pub enum ObligationKind {
 // A proof requires UNSAT; precondition satisfiability requires SAT.
 pub struct Obligation {
 pub:
-	kind           ObligationKind
-	open_hole      bool
-	function_name  string
-	file           string
-	line           int
-	column         int
-	description    string
-	path_condition string
-	known          []string
-	condition      string
+	kind             ObligationKind
+	open_hole        bool
+	candidate        string @[skip]
+	replay_module    string @[skip]
+	replay_reference string @[skip]
+	function_name    string
+	file             string
+	line             int
+	column           int
+	description      string
+	path_condition   string
+	known            []string
+	condition        string
 	// The complete query, or only what follows `definitions`: see `query`.
 	smtlib string
 	inputs []Input
@@ -316,6 +319,8 @@ mut:
 	selective_imports map[string]map[string]string
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
+	// Declared module names of selected files for generated tests.
+	replay_modules map[string]string
 	// `__global` declarations by module and name.
 	global_decls map[string]map[string]flat.NodeId
 	// Functions whose signature names a type of a file that this build leaves out.
@@ -782,7 +787,10 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				if node.children_count != 1 {
 					return g.failure(node, 'return requires one value')
 				}
-				mut value := if g.return_type == .opaque {
+				returned_expr := g.a.child_node(node, 0)
+				mut value := if g.is_worker_wait(returned_expr, state) {
+					g.wait_worker(g.a.child_node(returned_expr, 0), mut state)!
+				} else if g.return_type == .opaque {
 					g.forwarded_opaque(g.a.child(node, 0), state) or {
 						g.expression(g.a.child(node, 0), mut state)!
 					}
@@ -856,6 +864,10 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			if call.value == '__v_compile_error' {
 				// The build fails where this branch is selected.
 				state.path = 'false'
+				return
+			}
+			if g.is_worker_wait(call, state) {
+				g.wait_worker(g.a.child_node(call, 0), mut state)!
 				return
 			}
 			if g.is_builtin_panic(call, 'panic' in state.bindings) {
@@ -1507,6 +1519,7 @@ fn (mut g Generator) path_or(left string, right string) string {
 
 fn (mut g Generator) assertion(node &flat.Node, condition string, path string) {
 	g.obligation(node, 'assertion: ${g.source_text(node)}', condition, path)
+	g.mark_replay('')
 }
 
 fn (g &Generator) source_text(node &flat.Node) string {

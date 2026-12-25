@@ -349,12 +349,35 @@ expressions for recognized assumptions along this path. Use the SMT terms to dis
 successive values of a mutable local. Unknown results can include
 blocked goals. An open goal does not by itself establish a bug.
 
+For a proof hole, `--agent` tries the assertion without its hole label. A successful
+probe supplies a replacement in `suggestion`. The hole stays unknown until you edit the
+source and verify again. A false assertion can produce a counterexample. For a simple
+loop guard or divisor, the verifier can also suggest a candidate invariant or nonzero
+assertion. These candidates are unproved. Check them before using them.
+
+Use `v verify --emit-tests cases_test.v checks.v` to write a new test beside a source
+file with an explicit module declaration. A failed runtime assertion or explicit panic
+produces a call with the failing arguments. An equivalence failure produces an equality
+assertion against the reference. The verifier writes tests without running them and still
+exits with failure. Review them before running them. The JSON field `tests_written`
+names the output file. It stays empty if there is no supported case. This covers direct
+functions with immutable built-in integer or Boolean arguments and concrete models.
+Abstract values, proof-only conditions and arithmetic warnings lack a runtime oracle.
+
 Save a report and run `v verify --agent --baseline previous.json .` after an edit.
 The verifier compares `query_hashes` per checked function. The `changed_queries` list
 includes new functions and functions with different solver tasks. The `removed_functions`
 list shows names no longer checked, including those outside the new selection.
 These are changes to proof queries. A source edit may leave the queries unchanged.
 The baseline never supplies proof results or disables checking.
+
+Run `v verify --agent --incremental .proofs .` before and after an edit. Each run
+regenerates the obligations and checks their dependencies. The trusted directory stores
+successful exact proof and feasibility queries separately, using the identity checks
+described under `--cache-dir`. Choose one cache option. In the agent report,
+`reused_functions` lists functions with all goals served by the cache.
+`rechecked_functions` includes functions with any uncached or blocked goals.
+Functions without solver goals appear only in `checked_names`.
 
 Use `v verify --build ./app .` to build one project snapshot only after verification succeeds.
 The command rejects focused checks, allowed skips, the C comparison mode, calls with unseen
@@ -393,6 +416,23 @@ fn down(n int)
 	}
 }
 ```
+
+### Checking effects and worker lifetimes
+
+Use `v verify --require no_alloc,no_write,no_io --only compute .` to require guarantees
+on a function and every reachable callee. The list accepts the four attribute names above
+and the following additional checks. A skipped function prevents success. These checks use
+a conservative subset with immutable built-in integer and Boolean inputs, scalar or void
+results, and no references, global storage, sequences, explicit panic or unseen calls.
+
+- `no_alloc` excludes source-level heap allocation, including spawning workers.
+  The runtime, compiler-generated temporaries and stack usage are outside this check.
+- `no_write` excludes mutation after initialization, including writes to local variables.
+- `isolated` allows a named worker spawned in a top-level local declaration. Workers
+  receive scalar copies and have no shared mutable storage. Each handle must be joined
+  exactly once on every returning path. Copies, detached workers, nested spawn bindings,
+  loops and recursion are excluded. This covers worker handles only. It makes no claim
+  about locks, channels, scheduler progress or arbitrary shared-memory programs.
 
 ### Local proof steps
 
@@ -447,6 +487,21 @@ fn optimized(y u32) u32 {
 	return 3 & y
 }
 ```
+
+### Replaying finite proofs without a solver
+
+For a small function such as `fn positive(x u8) requires x > 0 { assert x != 0 }`,
+use `v verify --emit-certificate checks.proof checks.v`. Replay with
+`v verify --check-certificate checks.proof checks.v`. Use the same selection each time.
+Both commands require one source file with fully modeled goals and no holes or omissions.
+
+Replay regenerates every query. An independent evaluator checks each possible input for
+proof goals and finds a witness for each feasible precondition. The file records source and
+query hashes, row counts and witness indices. The evaluator supports Boolean logic, integer
+comparisons, addition, subtraction, multiplication, bitwise operations, extension, extraction
+and conditionals. Each query can declare up to 16 input bits with intermediates up to 64 bits.
+Query size, depth and total work are bounded. Unsupported or over-budget checks fail with
+exit 2. This checks the generated queries and still trusts their translation from V.
 
 ### Replaying bitwise equivalence without a solver
 
@@ -732,7 +787,9 @@ The query also works with `--emit-smt` and `--cache-dir`.
 
 Use one file in module `main` containing just one function. The parameters and result must
 all be `u32` or all be `u64`. Use at least one parameter and a single return expression built
-from parameters, parentheses, `~`, `&`, `^` and `|`. The check accepts source expressions up
+from parameters, parentheses, `~`, `&`, `^`, `|`, `+`, `-` and `*`. For example,
+`(x & y) + (x ^ y)` also requires a separate source overflow proof.
+The check accepts source expressions up
 to 64 levels deep and emitted expressions up to 256 tokens. Contracts, other statements,
 renamed symbols and unrecognized C output are unsupported. A requested check that cannot
 be performed fails even with `--allow-skips`.
@@ -773,7 +830,7 @@ The command stops at C source generation without running the user program.
 | Enums | Literal members, `.member` in typed contexts, `@[flag]`, matches without `else` |
 | Type aliases | Aliases of scalar, string and array types, as `type Duration = i64` |
 | Alias resolution | Each alias and abstract result type resolves in its declaring module |
-| C translation | Optional equivalence check for a single unsigned bitwise function |
+| C translation | Optional equivalence check for a single unsigned expression function |
 | Control flow | `if`/`else`, conditional values, integer `match`, blocks, returns, `panic` |
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
 | Loop jumps | `break` and `continue` in expanded loops, also of a labelled outer loop |
@@ -1779,7 +1836,7 @@ records are memoized answers, not independently checkable certificates. Summarie
 | `3` | Incomplete coverage, or no functions checked, without a proof/tool failure |
 
 Ordinary SMT proofs depend on the V parser and checker, this translation and the selected
-solver. The bitwise certificate mode described above independently checks its narrow subset.
+solver. The two certificate modes independently check their supported subsets.
 cvc5's ability to produce certificates is separate from this backend integration. Its
 [CPC proof documentation][cvc5-proofs] describes external checking and incomplete proof steps.
 

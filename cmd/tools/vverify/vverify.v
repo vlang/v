@@ -41,8 +41,8 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	fp.usage_example('[options] file.v|directory [...]')
 	build := fp.string('build', 0, '', 'build a new executable from the checked snapshot after a complete proof run')
 	report.agent = fp.bool('agent', 0, false, 'return a JSON proof report with unresolved goals and their context')
-	emit_certificate := fp.string('emit-certificate', 0, '', 'write a truth table for a proved bitwise equivalence')
-	check_certificate := fp.string('check-certificate', 0, '', 'check a bitwise truth table against the source without a solver')
+	emit_certificate := fp.string('emit-certificate', 0, '', 'write a certificate for finite proofs or bitwise equivalence')
+	check_certificate := fp.string('check-certificate', 0, '', 'check a certificate against the source without a solver')
 	baseline := fp.string('baseline', 0, '', 'compare proof queries with a prior --agent report')
 	report.equivalent = fp.string('equivalent', 0, '', 'compare the function selected with --only against this scalar reference')
 	report.only = fp.string('only', 0, '', 'verify one exact function name and its dependencies')
@@ -51,8 +51,11 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	timeout := fp.int('timeout-ms', 0, 60000, 'emergency wall-clock watchdog per solver invocation')
 	resource_limit := fp.int('resource-limit', 0, 1_000_000, 'deterministic solver work budget per query')
 	jobs_option := fp.int('jobs', 0, 0, 'solver processes to run at once; 0 uses every CPU, or VJOBS')
+	incremental := fp.string('incremental', 0, '', 'reuse exact proved queries and feasible preconditions in a trusted directory')
+	require := fp.string('require', 0, '', 'comma-separated guarantees for the selection and all dependencies')
+	emit_tests := fp.string('emit-tests', 0, '', 'write executable scalar counterexamples to a new sibling _test.v file')
 	cache_dir := fp.string('cache-dir', 0, '', 'trusted local directory for caching proved exact queries')
-	check_c_backend := fp.bool('check-c-backend', 0, false, 'compare a single unsigned bitwise function with the emitted C')
+	check_c_backend := fp.bool('check-c-backend', 0, false, 'compare a single unsigned expression function with the emitted C')
 	_ = fp.bool('experimental-ranges', 0, false, 'accepted for compatibility, ranges are enabled by default')
 	allow_skips := fp.bool('allow-skips', 0, false, 'allow success for partial coverage when at least one function was checked')
 	emit_smt := fp.string('emit-smt', 0, '', 'also save proof queries to a new SMT-LIB file')
@@ -91,16 +94,31 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	if emit_smt != '' && os.exists(emit_smt) {
 		return report.invalid('refusing to overwrite `${emit_smt}`')
 	}
-	for name in ['only', 'equivalent', 'build', 'baseline', 'emit-certificate', 'check-certificate'] {
+	for name in ['only', 'equivalent', 'build', 'baseline', 'incremental', 'require', 'emit-tests',
+		'emit-certificate', 'check-certificate'] {
 		if args.contains('--${name}=') || args.contains('--${name}') && args.contains('') {
 			return report.invalid('--${name} requires a nonempty value')
 		}
 	}
+	if incremental != '' && cache_dir != '' {
+		return report.invalid('choose either --incremental or --cache-dir')
+	}
+	if require != '' {
+		report.requirements = require.split(',').map(it.trim_space())
+	}
+	if emit_tests != '' {
+		if !emit_tests.ends_with('_test.v') || os.exists(emit_tests) || files.len != 1
+			|| os.is_dir(files[0]) || os.real_path(os.dir(emit_tests)) != os.real_path(os.dir(files[0]))
+			|| emit_tests in [emit_smt, build] || check_certificate != '' || emit_certificate != '' {
+			return report.invalid('--emit-tests requires one source and a new sibling _test.v path without certificates')
+		}
+		report.collect_tests = true
+	}
 	certifying := emit_certificate != '' || check_certificate != ''
 	if certifying {
-		if report.only == '' || report.equivalent == '' || allow_skips || build != ''
+		if allow_skips || build != ''
 			|| check_c_backend || (emit_certificate != '' && check_certificate != '') {
-			return report.invalid('choose one certificate option with --only and --equivalent, without partial checks or builds')
+			return report.invalid('choose one certificate option without partial checks, backend checks or builds')
 		}
 		if emit_certificate != '' && (os.exists(emit_certificate) || emit_certificate == emit_smt) {
 			return report.invalid('expected a fresh certificate output path')
@@ -122,6 +140,8 @@ fn verify_args(args []string, mut report VerificationReport) int {
 		only:         report.only
 		equivalent:   report.equivalent
 		with_context: report.agent
+		requirements: report.requirements
+		replay:       report.collect_tests
 	) or {
 		return report.invalid('${err}')
 	}
@@ -169,22 +189,21 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	mut certificate := ''
 	if certifying {
 		inputs := project.inputs()
-		if inputs.len != 1 || program.skipped.len != 0 || program.functions != 2
-			|| obligations.len != 1 || obligations[0].kind != .proof || obligations[0].open_hole
-			|| obligations[0].function_name != report.only {
-			return report.invalid('certificates require one file and a single equivalence goal')
+		if inputs.len != 1 || program.skipped.len != 0 || program.abstract_callers.len > 0
+			|| obligations.len == 0 || obligations.any(it.open_hole) {
+			return report.invalid('certificates require one file with closed, fully modeled goals')
 		}
 		if check_certificate != '' {
-			certificate = verify.bitwise_certificate(inputs[0].file, inputs[0].source, report.only, report.equivalent) or {
+			certificate = report.certificate(inputs[0], obligations) or {
 				return report.invalid(err.msg())
 			}
 			// Compare canonical bytes. Never interpret instructions or expressions from a certificate.
 			if os.file_size(check_certificate) != u64(certificate.len) {
-				return report.invalid('missing or mismatched bitwise certificate')
+				return report.invalid('missing or mismatched certificate')
 			}
 			content := os.read_file(check_certificate) or { return report.invalid(err.msg()) }
 			if content != certificate {
-				return report.invalid('bitwise certificate does not match the source')
+				return report.invalid('certificate does not match the source')
 			}
 		}
 	}
@@ -202,13 +221,17 @@ fn verify_args(args []string, mut report VerificationReport) int {
 		executable:     solver
 		timeout_ms:     timeout
 		resource_limit: u64(resource_limit)
-		cache_dir:      cache_dir
+		cache_dir:      if incremental != '' { incremental } else { cache_dir }
+		incremental:    incremental != ''
+		suggest:        report.agent
 	}
 
 	if check_certificate != '' {
 		report.certificate_checked = true
-		report.report(verify.CheckResult{ obligation: obligations[0], status: .proved })
-		if !report.agent { println('checked bitwise certificate without a solver') }
+		for goal in obligations {
+			report.report(verify.CheckResult{ obligation: goal, status: .proved })
+		}
+		if !report.agent { println('checked certificate without a solver') }
 	} else {
 		verify.check_all(obligations, config, jobs, fn [mut report] (result verify.CheckResult) {
 			report.report(result)
@@ -219,16 +242,26 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	if !report.agent {
 		println('${report.proved} proved, ${report.disproved} disproved, ${report.unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${report.cached} cached')
 	}
+	if report.test_cases.len > 0 {
+		content := 'module ${report.test_module}\n\n' + report.test_cases.join('\n')
+		write_proof_file(emit_tests, content) or { return report.invalid(err.msg()) }
+		report.tests_written = emit_tests
+		if !report.agent {
+			println('wrote ${report.test_cases.len} regression tests to `${emit_tests}`')
+		}
+	} else if report.collect_tests && report.disproved > 0 && !report.agent {
+		eprintln('no executable scalar counterexamples to write')
+	}
 	if report.disproved + report.unknown > 0 { return 1 }
 	if program.skipped.len > 0 && (!allow_skips || program.requires_coverage) { return 3 }
 	if emit_certificate != '' {
 		input := project.inputs()[0]
-		certificate = verify.bitwise_certificate(input.file, input.source, report.only, report.equivalent) or {
+		certificate = report.certificate(input, obligations) or {
 			return report.invalid(err.msg())
 		}
 		write_proof_file(emit_certificate, certificate) or { return report.invalid(err.msg()) }
 		report.certificate_written = emit_certificate
-		if !report.agent { println('wrote bitwise certificate to `${emit_certificate}`') }
+		if !report.agent { println('wrote certificate to `${emit_certificate}`') }
 	}
 	if build != '' {
 		compile_project_snapshot(project, '', build) or { return report.invalid(err.msg()) }
@@ -238,10 +271,27 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	return 0
 }
 
+fn (report &VerificationReport) certificate(input verify.SourceFile, goals []verify.Obligation) !string {
+	if report.equivalent != '' && report.functions_checked == 2 && goals.len == 1
+		&& goals[0].kind == .proof && goals[0].function_name == report.only {
+		if table := verify.bitwise_certificate(input.file, input.source, report.only, report.equivalent) {
+			return table
+		}
+	}
+	return verify.finite_certificate(input.source, goals)
+}
+
 @[heap]
 struct VerificationReport {
 mut:
 	agent               bool
+	requirements        []string
+	collect_tests       bool     @[skip]
+	test_cases          []string @[skip]
+	test_module         string   @[skip]
+	tests_written       string
+	reused_functions    []string
+	rechecked_functions []string
 	certificate_checked bool
 	certificate_written string
 	only                string
@@ -306,6 +356,15 @@ fn (mut c VerificationReport) invalid(message string) int {
 // report prints and counts one result.
 fn (mut c VerificationReport) report(result verify.CheckResult) {
 	obligation := result.obligation
+	name := obligation.function_name
+	if c.agent && !c.certificate_checked {
+		if !result.cached && name !in c.rechecked_functions {
+			c.rechecked_functions << name
+			c.reused_functions = c.reused_functions.filter(it != name)
+		} else if result.cached && name !in c.rechecked_functions && name !in c.reused_functions {
+			c.reused_functions << name
+		}
+	}
 	location := '${obligation.file}:${obligation.line}:${obligation.column}'
 	description := obligation.description.replace('\n', ' ').replace('\r', ' ')
 	match result.status {
@@ -319,6 +378,12 @@ fn (mut c VerificationReport) report(result verify.CheckResult) {
 		}
 		.disproved {
 			c.disproved++
+			if c.collect_tests {
+				if statement := result.replay_statement() {
+					c.test_module = obligation.replay_module
+					c.test_cases << 'fn test_verify_${name}_${c.disproved}() {\n\t${statement}\n}\n'
+				}
+			}
 			if c.agent {
 				c.goals << result.standalone()
 				return
