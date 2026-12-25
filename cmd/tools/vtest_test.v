@@ -295,6 +295,7 @@ fn test_batch_limits_for_internal_tests_and_main_programs() ! {
 	environment.delete('VTEST_LIST_UNITS')
 	environment['VTEST_MODULE_BATCH_SIZE'] = ''
 	environment['VTEST_BATCH_SIZE'] = '33'
+	environment['VTEST_SHOW_LONGEST_BY_TOTALTIME'] = '5'
 	result := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('68 passed, 68 total'), result.output
@@ -302,6 +303,9 @@ fn test_batch_limits_for_internal_tests_and_main_programs() ! {
 		&& it.contains('test_batch'))
 	assert runs.len == 3, result.output
 	assert !result.output.contains('failed; running them one by one'), result.output
+	// The list of slow units charges a batch to its first file, and says so.
+	assert result.output.count(' (a batch of 33 files)') == 2, result.output
+	assert result.output.count(' (a batch of 2 files)') == 1, result.output
 
 	environment['VTEST_LIST_UNITS'] = list
 	environment['VTEST_NO_BATCH'] = '1'

@@ -477,6 +477,7 @@ mut:
 	benchmark_mu       &sync.Mutex = sync.new_mutex()
 	resume_dir         string
 	compiler_jobs      int
+	batch_sizes        map[string]int // the number of files of each batch, by the path of its first file
 	session_lock       testsession.Lock
 	session_cleanup_mu &sync.Mutex = sync.new_mutex()
 	// The VTMP that the session replaced; it is restored when the session ends, so that a
@@ -1069,6 +1070,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 		}
 	}
 	ts.plan_unit_details(units, build_inputs.sources)
+	ts.batch_sizes = ts.unit_batch_sizes(units)
 	build_inputs.sources.clear()
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())

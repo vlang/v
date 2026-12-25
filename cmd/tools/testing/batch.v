@@ -480,6 +480,19 @@ fn (mut ts TestSession) test_units(files []string, input TestPlanningInputs) []s
 	return units
 }
 
+// unit_batch_sizes returns the number of files of each unit that is a batch. The keys are the
+// paths that run_test_batch reports for it: those of the first files.
+fn (ts &TestSession) unit_batch_sizes(units []string) map[string]int {
+	mut sizes := map[string]int{}
+	for unit in units {
+		files := unit.split('\n')
+		if files.len > 1 {
+			sizes[ts.resolved_test_path(files[0])] = files.len
+		}
+	}
+	return sizes
+}
+
 // write_units writes the units of `files` to the file `list` (see test_list_units_env).
 fn (mut ts TestSession) write_units(list string, files []string, input TestPlanningInputs) ! {
 	os.write_file(list, ts.test_units(files, input).map(it + '\n').join('\n'))!
