@@ -47,7 +47,12 @@ pub mut:
 	target              Target = host_target()
 	user_defines        []string
 	compile_values      map[string]string
-	backend             string = 'c'
+	// featdefs records compile-time features declared with `$featdef NAME` or
+	// `$featdef NAME = EXPR`, mapping each name to its derived condition if any.
+	featdefs map[string]string
+	// featdef_values holds the evaluated value of each declared feature.
+	featdef_values map[string]bool
+	backend        string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
 	ccompiler           string = 'gcc'
@@ -246,6 +251,17 @@ pub fn (target Target) default_thread_stack_size() int {
 	return default_thread_stack_size_for_bits(target.pointer_bits)
 }
 
+// comptime_pointer_size returns the bit width of pointers on this target.
+pub fn (target Target) comptime_pointer_size() int {
+	return target.pointer_bits
+}
+
+// comptime_vector_size returns the bit width of SIMD vector registers on this
+// target, or 0 when the target has no SIMD vector registers.
+pub fn (target Target) comptime_vector_size() int {
+	return if target.arch in ['amd64', 'arm64', 'riscv64'] { 128 } else { 0 }
+}
+
 // default_thread_stack_size_for_bits returns the spawned-thread stack size for a
 // target with `pointer_bits`-bit pointers.
 pub fn default_thread_stack_size_for_bits(pointer_bits int) int {
@@ -322,6 +338,8 @@ pub fn new_preferences() &Preferences {
 		build_date:      '${build_time.year}-${two_digits(build_time.month)}-${two_digits(build_time.day)}'
 		build_time:      '${two_digits(build_time.hour)}:${two_digits(build_time.minute)}:${two_digits(build_time.second)}'
 		build_timestamp: build_time.unix().str()
+		featdefs:        map[string]string{}
+		featdef_values:  map[string]bool{}
 	}
 }
 
@@ -1946,9 +1964,94 @@ pub fn comptime_flag_value(p &Preferences, name string) bool {
 			return p.backend in ['arm64', 'amd64', 'x64'] || name in p.user_defines
 		}
 		else {
-			return name in p.user_defines
+			return p.comptime_feature_value_else(name)
 		}
 	}
+}
+
+// comptime_feature_value_else resolves declared `$featdef` features before
+// falling back to `-d` defines.
+pub fn (p &Preferences) comptime_feature_value_else(name string) bool {
+	if name in p.featdef_values {
+		return p.featdef_values[name]
+	}
+	return name in p.user_defines
+}
+
+// comptime_feature_value reports the value of a `$featdef` feature, falling
+// back to the ordinary comptime flag lookup for built-in and `-d` flags.
+pub fn (p &Preferences) comptime_feature_value(name string) bool {
+	return comptime_flag_value(p, name)
+}
+
+// eval_feature_condition evaluates a derived `$featdef NAME = EXPR` condition.
+// Supported operators are `&&`, `||`, `!` and parentheses, with bare names
+// resolved as comptime flags.
+pub fn eval_feature_condition(p &Preferences, cond string) bool {
+	mut c := cond.trim_space()
+	for c.len >= 2 && c[0] == `(` && c[c.len - 1] == `)` && feature_parens_wrap_all(c) {
+		c = c[1..c.len - 1].trim_space()
+	}
+	or_left, or_right, has_or := feature_cond_split_top_level(c, '||')
+	if has_or {
+		return eval_feature_condition(p, or_left) || eval_feature_condition(p, or_right)
+	}
+	and_left, and_right, has_and := feature_cond_split_top_level(c, '&&')
+	if has_and {
+		return eval_feature_condition(p, and_left) && eval_feature_condition(p, and_right)
+	}
+	if c.starts_with('!') {
+		return !eval_feature_condition(p, c[1..])
+	}
+	if c == 'true' {
+		return true
+	}
+	if c == 'false' || c.len == 0 {
+		return false
+	}
+	for ch in c {
+		if !ch.is_letter() && !ch.is_digit() && ch != `_` {
+			return false
+		}
+	}
+	return p.comptime_feature_value(c)
+}
+
+fn feature_parens_wrap_all(c string) bool {
+	mut depth := 0
+	for i, ch in c {
+		if ch == `(` {
+			depth++
+		} else if ch == `)` {
+			depth--
+			if depth == 0 && i != c.len - 1 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
+fn feature_cond_split_top_level(c string, op string) (string, string, bool) {
+	mut depth := 0
+	mut i := 0
+	for i < c.len {
+		if c[i] == `(` {
+			depth++
+			i++
+			continue
+		}
+		if c[i] == `)` {
+			depth--
+			i++
+			continue
+		}
+		if depth == 0 && c[i] == op[0] && c.len - i >= op.len && c[i..i + op.len] == op {
+			return c[..i].trim_space(), c[i + op.len..].trim_space(), true
+		}
+		i++
+	}
+	return '', '', false
 }
 
 // cross_target_c_macros maps a target-dependent `$if` flag to the single C

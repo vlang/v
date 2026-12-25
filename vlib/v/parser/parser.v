@@ -5308,6 +5308,9 @@ fn (mut p Parser) parse_comptime_if() flat.NodeId {
 	dollar_start := p.span_start() // start offset of the leading `$`
 	p.next() // skip $
 	if p.tok != .key_if {
+		if p.tok == .name && p.lit == 'featdef' {
+			return p.parse_featdef(dollar_start)
+		}
 		if p.tok == .key_for {
 			return p.parse_comptime_for(dollar_start)
 		}
@@ -5510,7 +5513,7 @@ fn (p &Parser) known_bare_comptime_flag(name string) bool {
 			return true
 		}
 	}
-	return false
+	return name in p.prefs.featdefs
 }
 
 fn (mut p Parser) parse_compile_error_stmt(directive_start int) flat.NodeId {
@@ -5712,6 +5715,9 @@ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
 	dollar_start := p.span_start() // start offset of the leading `$`
 	p.next() // skip $
 	if p.tok != .key_if {
+		if p.tok == .name && p.lit == 'featdef' {
+			return p.parse_featdef(dollar_start)
+		}
 		if p.tok == .eof {
 			p.record_diagnostic_span('unexpected eof', dollar_start, dollar_start + 1)
 			return flat.empty_node
@@ -6355,6 +6361,12 @@ fn (mut p Parser) resolve_comptime_at_values_at(cond string, pseudo_pos int) str
 						p.prefs.vcurrent_hash
 					}
 					write_comptime_cond_string(mut out, hash)
+				}
+				'@POINTER_SIZE' {
+					out.write_string(p.prefs.target.comptime_pointer_size().str())
+				}
+				'@VECTOR_SIZE' {
+					out.write_string(p.prefs.target.comptime_vector_size().str())
 				}
 				else {
 					out.write_string(name)
@@ -13847,6 +13859,12 @@ fn (mut p Parser) pseudo_variable_expr(name string, name_pos int) ?flat.NodeId {
 		} else {
 			p.prefs.vcurrent_hash
 		})
+	}
+	if name == '@POINTER_SIZE' {
+		return p.add_val(.int_literal, p.prefs.target.comptime_pointer_size().str())
+	}
+	if name == '@VECTOR_SIZE' {
+		return p.add_val(.int_literal, p.prefs.target.comptime_vector_size().str())
 	}
 	return none
 }

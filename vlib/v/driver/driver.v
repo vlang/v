@@ -15772,6 +15772,7 @@ pub fn run(args []string) {
 	// The test files of a batch may declare types of one name (see batch_type_suffix).
 	batch_renamed_types := extra_test_inputs.len > 0 && !completed_vls_files
 		&& preload_batch_test_type_renames(mut p, user_files, backend, prefs)
+	collect_featdef_declarations(user_files, mut prefs)
 	parse_files_dispatch_profiled(mut p, user_files, !current_no_parallel, mut parse_timing)
 	if completed_vls_files || batch_renamed_types {
 		p.clear_preloaded_sources()

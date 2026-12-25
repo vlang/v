@@ -10511,6 +10511,9 @@ that are substituted at compile time:
 - `@CCOMPILER` => replaced with the C compiler type, for example 'gcc' .
 - `@BACKEND` => replaced with current language backend, for example 'c' or 'golang' .
 - `@PLATFORM` => replaced with the platform type, for example 'amd64' .
+- `@POINTER_SIZE` => replaced with the target pointer width in bits (32 or 64).
+- `@VECTOR_SIZE` => replaced with the target SIMD vector register width in bits
+  (128 on amd64, arm64 and riscv64, 0 elsewhere).
 
 Note: `@BUILD_DATE`, `@BUILD_TIME`, `@BUILD_TIMESTAMP` represent times in the UTC timezone.
 By default, they are based on the current time of the compilation/build. They can be overridden
@@ -10918,6 +10921,24 @@ Right now it can be used to detect an OS, compiler, platform or compilation opti
 `$if debug` is a special option like `$if windows` or `$if x32`, it's enabled if the program
 is compiled with `v -g` or `v -cg`.
 If you're using a custom ifdef, then you do need `$if option ? {}` and compile with`v -d option`.
+
+Declared compile-time features can be listed with `$featdef`:
+
+```v
+$featdef WAYLAND
+$featdef GFX_ENABLED = WAYLAND || linux
+
+fn main() {
+	$if GFX_ENABLED {
+		println('graphics enabled')
+	}
+}
+```
+
+`$featdef NAME` declares a feature that may be enabled with `-d NAME`, and allows
+bare `$if NAME` checks even when the flag is off. `$featdef NAME = EXPR` derives its
+value from builtin flags, `-d` flags and earlier `$featdef` declarations using `&&`,
+`||`, `!` and parentheses.
 Full list of builtin options:
 
 | OS                             | Compilers        | Platforms                     | Other                                         |
