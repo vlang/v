@@ -444,6 +444,17 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
 		binding_names << lhs.value
 	}
+	if lhs.value == '_' && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
+		&& value_type != flat.source_type_void && !isnil(t.tc) && t.tc.autofree_mode {
+		rhs_node := t.node_value(rhs_id)
+		if rhs_node.kind == .call {
+			name := t.tc.resolved_call_name(rhs_id) or { t.resolve_call_name(rhs_node) }
+			if t.tc.ownership_discarded_call_is_owned(rhs_id, name) {
+				value := t.make_named_selector(tmp_name, 'value', value_type)
+				t.append_owned_lvalue_drop_before_assign(value, value_type, mut blank_drops)
+			}
+		}
+	}
 
 	then_id := t.child(node, 1)
 	mut then_children := []NodeId{}

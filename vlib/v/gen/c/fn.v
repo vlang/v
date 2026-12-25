@@ -12958,9 +12958,13 @@ fn (mut g FlatGen) optional_type_name_for_expr(id flat.NodeId, typ types.Type) s
 		}
 		if node.kind == .call && node.children_count > 0 {
 			callee := g.a.child_node(node_ref, 0)
-			if specialized_ret := g.specialized_selector_method_call_return_type(node, callee) {
-				if specialized_ret is types.OptionType || specialized_ret is types.ResultType {
-					return g.optional_type_name(specialized_ret)
+			// `mod.fn()` is a module function, not a method on a const whose bare
+			// name collides with the imported module name.
+			if !g.call_callee_is_module_selector(node) {
+				if specialized_ret := g.specialized_selector_method_call_return_type(node, callee) {
+					if specialized_ret is types.OptionType || specialized_ret is types.ResultType {
+						return g.optional_type_name(specialized_ret)
+					}
 				}
 			}
 			// A callee with a concrete optional ABI names its declared return type
