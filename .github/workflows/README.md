@@ -144,6 +144,9 @@ compiler in a VM like those of the tests, and share it as the artifact `v-tools-
 a VM needs 4 to 6 minutes for the build, more than for most of the test shards.
 `tools-docker-ubuntu-musl-compiler` does the same in the Ubuntu musl container, whose glibc is
 older than that of the Linux compiler. The test jobs wait for their compiler and never build V.
+In Docker CI, `docker-ubuntu-musl-compiler` builds the optimized compiler for the three
+`docker-ubuntu-musl` shards, as `v-ubuntu-musl-<sha>`. The first shard also runs the checks that
+are not split: formatting, WebAssembly, C++17 and the native SQLite and OpenSSL probes.
 
 In the sanitizer suites, `build-sanitizer-compilers` builds the instrumented compilers of
 `undefined-clang`, `undefined-gcc`, `address-gcc` and `address-clang` once for all the jobs of
@@ -152,6 +155,10 @@ MemorySanitizer. The jobs that use those compilers wait for their artifacts and 
 checksums. The four Clang AddressSanitizer shards without GC use the regular shared compiler
 to instrument the full `test-self vlib` suite. They can start alongside the instrumented
 compiler builds and refresh the APT lists while setting up the compiler and bundled TCC.
+
+The `gcc-linux` and `clang-linux` jobs run Memcheck, which uses a single core, next to their
+other steps: `background_task.sh start` launches it, and the last step of the job waits for it,
+prints its output and fails if it failed.
 
 Alpine/musl, non-Termux Android and BSD build natively. The QEMU riscv64 and s390x jobs
 cross-compile the VC snapshot on the x86 host, then execute it in the target container to

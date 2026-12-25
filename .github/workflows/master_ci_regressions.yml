@@ -16,6 +16,7 @@ on:
       - '.github/workflows/tools_ci.yml'
       - '.github/workflows/riscv64_linux_ci.yml'
       - '.github/workflows/s390x_linux_ci.yml'
+      - '.github/workflows/background_task*'
       - '.github/workflows/bootstrap_emulated*'
       - '.github/workflows/sanitized_ci.yml'
       - '.github/workflows/build_msan_*'
@@ -66,6 +67,8 @@ jobs:
         run: python3 .github/workflows/ci_timeout_contract_test.py
       - name: Check optimized compiler artifact reuse
         run: python3 .github/workflows/prepare_v_test.py
+      - name: Check background CI tasks
+        run: python3 .github/workflows/background_task_test.py
       - name: Check emulated bootstrap handoffs
         run: python3 .github/workflows/bootstrap_emulated_test.py
       - name: Build V

@@ -940,7 +940,8 @@ fn function_body_end(file string, source string, start int, prefs &pref.Preferen
 // comptime_names lists the names that translation supports after `$`: the kinds
 // of types in `T is $int`, and calls. `x.$name` stays unsupported.
 const comptime_names = ['int', 'float', 'array', 'array_fixed', 'array_dynamic', 'map', 'option',
-	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error']
+	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error', 'method',
+	'embed_file']
 
 fn function_preflight(file string, source string, start int, end int, prefs &pref.Preferences) ! {
 	if start < 0 || end <= start || end > source.len {
@@ -1095,7 +1096,9 @@ fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 		column:        column
 		description:   'preconditions are satisfiable'
 		condition:     path
-		smtlib:        '(set-logic ${logic})\n' + g.definitions.join('\n') + '\n(assert ${path})\n(check-sat)\n'
-		inputs:        g.inputs.clone()
+		logic:         logic
+		definitions:   g.known_definitions()
+		smtlib:        '\n(assert ${path})\n(check-sat)\n'
+		inputs:        g.known_inputs()
 	}
 }

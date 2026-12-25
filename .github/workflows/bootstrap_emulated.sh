@@ -53,9 +53,10 @@ case "$stage" in
     # stage, including native support files and link flags. An exported project
     # does not infer the host libc, so select these Ubuntu containers' glibc.
     # Architecture decisions still come from V running in the target container.
+    # QEMU runs each guest thread on its own host thread, so let V use every core.
     (
       unset VFLAGS VEXE
-      ./v1 -no-parallel -gc none -cc gcc -glibc "$@" \
+      ./v1 -gc none -cc gcc -glibc "$@" \
         -generate-c-project "$project" -o ./v cmd/v
     )
     ;;

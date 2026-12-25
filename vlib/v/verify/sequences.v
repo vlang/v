@@ -628,12 +628,23 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 		return g.failure(node, 'slicing requires an array or a string')
 	}
 	bounds := g.a.children_of(node)[1..]
-	if bounds.any(g.can_change(it)) { return g.failure(node, order_message) }
+	active := bounds.any(g.can_change(it))
+	mut marks := [g.order_mark(active, state)]
 	for id in bounds {
-		if g.a.node(id).kind == .empty { continue }
-		bound := g.expression(id, mut state)!
-		if !bound.typ.is_integer() && (bound.typ != .opaque || bound.pointer) {
-			return g.failure(node, 'a slice bound must be an integer')
+		if active { restart_operand(marks, mut state) }
+		if g.a.node(id).kind != .empty {
+			bound := g.expression(id, mut state)!
+			if !bound.typ.is_integer() && (bound.typ != .opaque || bound.pointer) {
+				return g.failure(node, 'a slice bound must be an integer')
+			}
+		}
+		if active { marks << g.order_mark(true, state) }
+	}
+	if active {
+		g.join_operands(bounds, marks, mut state)
+		g.check_operand_goals(bounds, marks, state)!
+		if g.reread_sequence(g.a.child(node, 0), value, state) == none {
+			g.check_order(g.a.child(node, 0), g.effects_since(marks[0], state), state)!
 		}
 	}
 	if node.op == .none {

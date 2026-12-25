@@ -140,6 +140,24 @@ def check_linux(workflow):
             "steps.test_pure_v_math_module.outcome == 'success'" in field(examples, "if", 8),
             f"{compiler} examples must still run after the serial checks",
         )
+        check_background_valgrind(serial, compiler)
+
+
+def check_background_valgrind(lane, compiler):
+    script = "sh .github/workflows/background_task.sh"
+    task = {"gcc": "valgrind_v_c_gcc", "clang": "valgrind_clang"}[compiler]
+    start = f"{script} start valgrind v run ci/linux_ci.vsh {task}"
+    wait = f"{script} wait valgrind"
+    for command in (start, wait):
+        step = command_step(lane, command)
+        require("continue-on-error:" not in step, f"{compiler} Valgrind must be able to fail the job")
+        require("success()" in field(step, "if", 8), f"{compiler} Valgrind must always run")
+    dependencies = f"v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_{compiler}"
+    require(lane.index(dependencies) < lane.index(start), f"{compiler} Valgrind needs its package")
+    require(lane.index(start) < lane.index(f"v run ci/linux_ci.vsh run_sanitizers_{compiler}"),
+            f"{compiler} Valgrind must run next to the other checks")
+    require(not re.search(r"^      - ", lane[lane.index(wait):], re.MULTILINE),
+            f"{compiler} must wait for Valgrind in its last step")
 
 
 def check_macos_self_tests(workflow):
@@ -305,6 +323,26 @@ def check_bsd_compilers(workflow):
     require(producer.count(artifact) == 1 and consumers.count(artifact) == 1, "musl compiler of this commit")
     require("BOOTSTRAP_STAGES" not in consumers and "v self" not in consumers, "musl jobs must not build V")
     require("install_shared_v.sh tools-compiler v" in consumers, "musl jobs verify their compiler")
+
+
+def check_docker_ubuntu_musl(workflow):
+    producer = job(workflow, "docker-ubuntu-musl-compiler")
+    consumers = job(workflow, "docker-ubuntu-musl")
+    require("\n    needs:" not in producer, "the musl compiler must not wait for tests")
+    require(field(consumers, "needs", 4) == "docker-ubuntu-musl-compiler", "musl tests need their compiler")
+    require("    container: &ubuntu_musl_container\n" in producer and "    container: *ubuntu_musl_container\n" in consumers,
+            "musl compiler and tests need one container")
+    artifact = "          name: v-ubuntu-musl-${{ github.sha }}\n"
+    require(producer.count(artifact) == 1 and consumers.count(artifact) == 1, "musl compiler of this commit")
+    require("-o v cmd/v" not in consumers and "v self" not in consumers, "musl shards must not build V")
+    shards = axis(consumers, "shard")
+    require(shards == list(map(str, range(len(shards)))), "musl tests must schedule every shard")
+    require(field(consumers, "VTEST_SELF_SHARD_COUNT", 6) == f"'{len(shards)}'", "musl shard count")
+    require(field(consumers, "VTEST_SELF_SHARD_INDEX", 6) == "${{ matrix.shard }}", "musl shard index")
+    require(consumers.index("install_shared_v.sh shared-compiler v") < consumers.index("./v -silent test-self vlib"),
+            "verify and install the musl compiler before its use")
+    step = script_step(consumers, "./v -silent test-self vlib")
+    require("\n        if:" not in step, "every musl shard runs its part of the library tests")
 
 
 def check_windows_gcc(workflow):
@@ -2638,6 +2676,7 @@ if __name__ == "__main__":
     check_macos((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_openbsd((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_bsd_compilers((ROOT / ".github/workflows/tools_ci.yml").read_text())
+    check_docker_ubuntu_musl((ROOT / ".github/workflows/docker_ci.yml").read_text())
     check_windows_gcc((ROOT / ".github/workflows/windows_ci_gcc.yml").read_text())
     check_windows_msvc((ROOT / ".github/workflows/windows_ci_msvc.yml").read_text())
     sanitized = (ROOT / ".github/workflows/sanitized_ci.yml").read_text()

@@ -622,14 +622,14 @@ index is checked against the length after the call. C leaves the order of other 
 in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
 call and another one after it. Such an operand has an unknown value when a call in another
 operand can change it. A check of such an operand must hold in both orders: `10 / p.x + f(mut
-p)` has to prove that `p.x` is not zero before the call and for any value after it. The function
-is skipped when the check belongs to a call, such as the precondition of `needs(p.x)` in
-`needs(p.x) + f(mut p)`; the divisor of `n / 2` is the same in either order. What `needs`
-ensures about `p.x` is not assumed after such an expression. Nothing that one operand
-establishes, such as the postcondition `n != 0` of `needs(n)`, is used to check another one, as
-in `needs(n) + 10 / n`. The same holds for a struct literal that lists its fields in another
-order than their declaration, or that has an array or map literal in a field, which V builds
-first.
+p)` has to prove that `p.x` is not zero before the call and for any value after it. The
+precondition of `needs(p.x)` in `needs(p.x) + f(mut p)` is checked for both too. The function is
+skipped when such an operand can leave it, or when its checks differ after the call; the divisor
+of `n / 2` is the same in either order. What `needs` ensures about `p.x` is not assumed after
+such an expression. Nothing that one operand establishes, such as the postcondition `n != 0` of
+`needs(n)`, is used to check another one, as in `needs(n) + 10 / n`. The same holds for a struct
+literal that lists its fields in another order than their declaration, or that has an array or
+map literal in a field, which V builds first.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
@@ -649,8 +649,8 @@ The verifier tracks lengths and contents across branches, loop iterations and de
 Two names of one array, as after `mut b := unsafe { a }`, can both be mutable. From then on
 every direct write in the function counts as a write by unseen code: it keeps array lengths,
 unless it can change one, and forgets the elements of every array and string. String byte writes
-such as `s.str[i] = b` in `unsafe` forget the bytes too. Sequence mutation inside value branches
-is skipped.
+such as `s.str[i] = b` in `unsafe` forget the bytes too. Array mutation inside value branches is
+skipped; a string variable can get a new value there.
 
 A slice `a[i..j]` checks its bounds and shares the buffer of `a`: its length is exact and its
 elements are unknown. `x in values` of an array is an unknown result. Allocation and capacity
@@ -1057,10 +1057,10 @@ element of a nested array, is checked against an unknown length, so its goal is 
 after a comparison with that `.len`.
 
 V initializes a constant after the constants that its initializer reads, also through direct
-calls, but it does not see a read behind a function value or an interface method. In
-`const first = apply(last)`, `last` can run before `const items = [4, 5, 6]` has its elements. A
-function that can run this way is skipped when it reads a constant of its module whose value
-needs code at startup; numbers and string literals are read as usual.
+calls, but it does not see a read behind a function value or an interface method. In `const
+first = apply(last)`, `last` can run before `const items = [4, 5, 6]` has its elements. For a
+function that can run this way, a constant of its module whose value needs code at startup has
+an unknown value; numbers and string literals are read as usual.
 
 A method of a value whose type is not known where it is called, as in `x.name()` below `x is T`,
 can be any method of that name. The call is an abstract call with an unknown result. It is
@@ -1150,11 +1150,12 @@ fit the subject type; ASCII rune literals such as `` `a` `` and the escapes `\n`
 `\0`, `\\` and quotes are accepted as patterns and in expressions. Comma-separated literals are
 supported. The subject is evaluated once and only the chosen arm's effects and obligations are
 reachable. A match value must give a number, a `bool`, a string, a struct or an opaque value in
-every arm. The verifier rejects nonliteral patterns, aggregate patterns, and matches with more
-than 64 arms. Unsupported syntax in any arm still skips the function.
+every arm. The verifier rejects patterns with calls, aggregate patterns, and matches with more
+than 64 arms. An array that an arm gives is an opaque value afterwards. Unsupported syntax in
+any arm still skips the function.
 
-A `match` over a string compares it with string literal patterns, as `==` does, and needs a
-final `else` arm.
+A `match` over a string compares it with string literals and constants, as `==` does, and needs
+a final `else` arm.
 
 A variadic parameter `...T` is an array `[]T` of unknown length and contents in the callee.
 A call to a variadic function is an abstract call: its result is unknown and it may change
@@ -1287,10 +1288,12 @@ are unsupported. `x++` and `x--` on a mutable integer local check overflow like 
 
 A loop that does not fit into the 64 steps, a loop with a symbolic number of iterations that
 contains another such loop, and a loop after one that used up the budget are translated by one
-arbitrary iteration. It starts in a state that stands for every iteration: a local, field,
-array content or length that an iteration can change has an unknown value there, and everything
-else keeps its value from before the loop. All goals of the body are checked in that state, and
-the code after the loop starts from it with a false guard, or from a `break`.
+arbitrary iteration. It starts in a state that stands for every iteration: a local, field, array
+content or length that an iteration can change has an unknown value there, and everything else
+keeps its value from before the loop. All goals of the body are checked in that state, and the
+code after the loop starts from it with a false guard, or from a `break`. An opaque local whose
+type is not known to be the same in every iteration, as `node` in `node = node.next`, is a value
+of an unknown type there.
 
 ```v shared
 module properties
@@ -1390,11 +1393,12 @@ cover every build.
 The body of `$for field in T.fields`, and of the loops over `methods`, `params`, `values`,
 `variants` and `attributes`, is checked once for an arbitrary member, like a [loop beyond the
 expansion budget](#loops-beyond-the-expansion-budget). `field.name` and the other metadata have
-unknown values, `x.$(field.name)` is a field of an unknown type, and a `break` or `continue` out of
-the body skips the function. `$d('name', 5)` is any value of the type of its default, which `-d`
-can replace, and `$zero(T)` and `$new(T)` give an opaque value. A branch that reaches
-`$compile_error` belongs to no program, so nothing after it is a goal there. `x.$method()`,
-`$env`, `$embed_file` and `$tmpl` are unsupported.
+unknown values, `x.$(field.name)` is a field of an unknown type, and a `break` or `continue` out
+of the body skips the function. `$d('name', 5)` is any value of the type of its default, which
+`-d` can replace, and `$zero(T)`, `$new(T)` and `$embed_file` give an opaque value. A branch
+that reaches `$compile_error` belongs to no program, so nothing after it is a goal there.
+`x.$method(a)` of a local `x` runs unknown code that receives `x` and the arguments; the
+function is skipped if a method with a precondition exists. `$env` and `$tmpl` are unsupported.
 
 Code under a flag can call functions of a file that this build leaves out, such as
 `impl_d_flag.v`. `v verify` reads only the signatures of these files. A call to such a
@@ -1657,10 +1661,11 @@ assignment. Invariant loops cannot perform channel operations, spawn, wait
 or write through references.
 
 A statement `spawn f(x)` checks the arguments and preconditions of `f` and forgets the memory
-that `f` can reach. `s.worker = spawn f(x)` stores a handle that is not modeled. A `select` can
-run any of its arms; a value that it receives is unknown. The verifier skips handle aliases,
-channel passing, `close` and shared state. It assumes successful worker creation and makes no
-guarantee about scheduling, termination, races or deadlocks between threads.
+that `f` can reach, and so does `spawn x.run()` of a local `x` for methods without
+preconditions. `s.worker = spawn f(x)` stores a handle that is not modeled. A `select` can run
+any of its arms; a value that it receives is unknown. The verifier skips handle aliases, channel
+passing, `close` and shared state. It assumes successful worker creation and makes no guarantee
+about scheduling, termination, races or deadlocks between threads.
 
 ### Defer
 
@@ -1701,20 +1706,22 @@ These checks are not a whole-language guarantee against panics.
 ### Integer literal restrictions
 
 Some C-backend constant expressions use narrower or unsigned intermediate types. The verifier
-rejects ambiguous cases rather than proving a different computation. Decimal literals cannot
-have leading zeros. The directly written minimum signed integer is rejected; use
-`~2147483647` on a 32-bit target or `~9223372036854775807` on a 64-bit target. Underscores are
-accepted as digit separators.
+does not prove a different computation in ambiguous cases: contracts and constants reject them,
+and in a function body such a literal has an unknown value. A shift of an untyped literal that
+does not fit 32 bits, as `1 << 40`, is a goal that always fails. Decimal literals cannot have
+leading zeros. The directly written minimum signed integer is rejected; use `~2147483647` on a
+32-bit target or `~9223372036854775807` on a 64-bit target. Underscores are accepted as digit
+separators.
 
-For untyped signed literals, base-prefixed values must be at most `2147483647`. Decimal magnitudes
-from `2147483648` through `4294967295` are rejected because of compiler-dependent unsigned
-typing. These restrictions do not restrict values held in named `int` variables. Explicit
-`int(...)` and `u32(...)` casts of literal atoms establish the target width and generate a
-range-check obligation; they can express values excluded by the untyped-literal rules.
-A hexadecimal, octal or binary literal above `2147483647` is accepted as one operand of an
-arithmetic, bitwise or comparison operator, as in `word & 0x8080808080808080`, and in
-`mask &= 0xffffffff`. It takes the type of the other operand, which must be able to hold it.
-See Microsoft's [C4146 explanation][msvc-literals] for the unsigned literal behavior.
+For untyped signed literals, base-prefixed values must be at most `2147483647`. Decimal
+magnitudes from `2147483648` through `4294967295` are ambiguous because of compiler-dependent
+unsigned typing. These restrictions do not restrict values held in named `int` variables.
+Explicit `int(...)` and `u32(...)` casts of literal atoms establish the target width and
+generate a range-check obligation; they can express values excluded by the untyped-literal
+rules. A hexadecimal, octal or binary literal above `2147483647` is accepted as one operand of
+an arithmetic, bitwise or comparison operator, as in `word & 0x8080808080808080`, and in `mask
+&= 0xffffffff`. It takes the type of the other operand, which must be able to hold it. See
+Microsoft's [C4146 explanation][msvc-literals] for the unsigned literal behavior.
 
 On a 64-bit target, untyped literal-only `+`, `-`, and `*` require operands and results that
 fit a signed 32-bit integer. Negating a composed literal expression has the same restriction.

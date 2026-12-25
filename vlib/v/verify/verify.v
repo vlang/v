@@ -37,8 +37,9 @@ pub:
 	path_condition string
 	known          []string
 	condition      string
-	smtlib         string
-	inputs         []Input
+	// The complete query, or only what follows `definitions`: see `query`.
+	smtlib string
+	inputs []Input
 	// dependencies must all have proved obligations before this result is usable.
 	dependencies []string
 mut:
@@ -47,6 +48,16 @@ mut:
 	safety_node voidptr @[skip]
 	// Whether the goal is about numbers that are not known: see `open_goal`.
 	for_all bool @[skip]
+	// The logic and the definitions that `smtlib` starts with. Goals of one function share
+	// the memory of the definitions, whose number grows with every goal.
+	logic       string   @[skip]
+	definitions []string @[skip]
+}
+
+// query returns the SMT-LIB text whose unsatisfiability proves an obligation.
+pub fn (obligation &Obligation) query() string {
+	if obligation.logic == '' { return obligation.smtlib }
+	return '(set-logic ${obligation.logic})\n' + obligation.definitions.join('\n') + obligation.smtlib
 }
 
 // Program contains proof conditions and explicit coverage gaps for selected source snapshots.
@@ -115,6 +126,8 @@ struct Value {
 	typ             Scalar
 	is_literal      bool
 	literal_integer i64
+	// A literal whose storage in C is not modeled. Its value is not known.
+	unknown_literal bool
 	literal_atom    bool
 	// A rune literal is an untyped C character constant that V types as `rune`.
 	rune_literal bool
@@ -305,6 +318,10 @@ mut:
 	// Functions whose signature names a type of a file that this build leaves out.
 	hidden_functions map[string]bool
 	flag_enums       map[string]bool
+	// The bindings of the loops `for mut x in items` whose bodies assign to `x`.
+	element_names map[string]int
+	// How many operands with calls are being evaluated again for their goals.
+	rechecks int
 	// The number of results that a destructured call must have.
 	outputs_wanted  int
 	constant_values map[string]Value
@@ -623,6 +640,11 @@ fn (mut g Generator) statements(ids []flat.NodeId, mut state State) ! {
 
 fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	g.translate_statement(id, mut state)!
+	for name, uses in g.element_names {
+		if uses > 0 && g.a.node(id).kind in [.assign, .postfix] && g.assigns_name(id, name) {
+			g.unseen_effect(g.a.node(id), true, mut state)!
+		}
+	}
 	if g.shares_locals && g.writes_local_memory(g.a.node(id), state) {
 		g.refresh_shared(g.a.node(id), mut state)!
 	}
@@ -1005,7 +1027,7 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if previous.value.typ == .dictionary {
 		return g.failure(node, 'whole map assignment is unsupported')
 	}
-	if previous.value.typ in [.array, .text] && g.in_value_branch {
+	if previous.value.typ == .array && g.in_value_branch {
 		return g.failure(node, 'sequence mutations inside value branches are unsupported')
 	}
 	if node.op == .assign && value.typ == .opaque && !value.pointer
@@ -1115,6 +1137,13 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 				g.expression(rhs_id, mut state)!
 			}
 		}
+	} else if children.len == count + 1
+		&& g.a.node(children[1]).kind in [.if_expr, .match_stmt, .comptime_if] && !g.in_contract {
+		// `a, b := if c { 1, 2 } else { 3, 4 }`: the values are checked, but not known.
+		targets << children[0]
+		targets << children[2..]
+		g.expression(children[1], mut state)!
+		values = []Value{len: count, init: Value{ typ: .opaque }}
 	} else {
 		return g.failure(node, 'unsupported multiple assignment')
 	}
@@ -1173,16 +1202,37 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 			g.escape_value(value, state)
 			continue
 		}
+		if previous.value.typ == .array && value.typ == .opaque && !value.pointer
+			&& previous.value.element_bounds == '' {
+			if g.in_value_branch {
+				return g.failure(lhs, 'sequence mutations inside value branches are unsupported')
+			}
+			adopted := g.adopt_shape(lhs, value, .array, '', previous.value.element_type,
+				previous.value.fixed_length, previous.value.type_name, state)!
+			// It can be another name of any array.
+			if adopted.fixed_length < 0 { g.alias_array(lhs, adopted, state)! }
+			state.bindings[lhs.value] = Binding{
+				value:  adopted
+				is_mut: true
+			}
+			continue
+		}
 		if previous.value.typ in [.array, .dictionary, .channel, .worker, .reference]
 			|| previous.value.interface_name != '' || previous.value.record_name in g.interfaces {
 			return g.failure(lhs, 'multiple assignment of this value type is unsupported')
 		}
-		stored := if previous.value.typ == .record || value.typ == .record {
+		stored := if value.typ == .opaque && previous.value.typ == .record
+			&& !g.record_holds_invariant(previous.value.record_name, 0) {
+			// V accepted the value, so it is some struct of this type.
+			g.symbolic_record(previous.value.record_name, lhs.value)
+		} else if value.typ == .opaque && previous.value.typ == .text {
+			g.fresh_text(lhs.value)
+		} else if previous.value.typ == .record || value.typ == .record {
 			if value.typ != .record || value.record_name != previous.value.record_name {
 				return g.failure(lhs, 'expected assignment of the same struct type')
 			}
 			value
-		} else if previous.value.typ in [.text, .opaque] || value.typ in [.text, .opaque] {
+		} else if previous.value.typ in [.text, .opaque] || value.typ == .text {
 			if value.typ != previous.value.typ {
 				return g.failure(lhs, 'expected assignment of the same type')
 			}
@@ -1400,6 +1450,18 @@ fn (g &Generator) source_text(node &flat.Node) string {
 	}
 }
 
+// known_definitions gives the definitions so far without a copy of them.
+fn (g &Generator) known_definitions() []string {
+	// Definitions are only added behind this view, and a shorter list is always a copy.
+	return unsafe { g.definitions[..g.definitions.len] }
+}
+
+// known_inputs gives the inputs so far without a copy of them.
+fn (g &Generator) known_inputs() []Input {
+	// As for the definitions, nothing writes to the elements of the view.
+	return unsafe { g.inputs[..g.inputs.len] }
+}
+
 fn (mut g Generator) obligation(node &flat.Node, description string, condition string, path string) {
 	file, source := g.node_source(node)
 	line, column := source_position(source, node.pos.offset)
@@ -1413,9 +1475,10 @@ fn (mut g Generator) obligation(node &flat.Node, description string, condition s
 		path_condition: path
 		known:          g.known_facts(path)
 		condition:      condition
-		smtlib:         '(set-logic ${logic})\n' + g.definitions.join('\n') +
-			'\n(assert ${path})\n(assert (not ${condition}))\n(check-sat)\n'
-		inputs:         g.inputs.clone()
+		logic:          logic
+		definitions:    g.known_definitions()
+		smtlib:         '\n(assert ${path})\n(assert (not ${condition}))\n(check-sat)\n'
+		inputs:         g.known_inputs()
 		dependencies:   g.dependencies.clone()
 	}
 }

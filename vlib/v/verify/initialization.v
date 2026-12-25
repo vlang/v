@@ -203,7 +203,10 @@ fn (mut g Generator) initialized_value(node &flat.Node, name string, value Value
 	own_file, _ := g.node_source(g.a.node(g.current_node))
 	file, _ := g.node_source(g.a.node(id))
 	if g.modules[own_file] != g.modules[file] { return value }
-	if !g.in_contract && g.constant_stack.len == 0 && !g.validating_defer {
+	// The initializer of the constant itself was just evaluated.
+	outside := g.constant_stack.len == 0
+		|| (g.constant_stack.len == 1 && g.constant_stack[0] == int(id).str())
+	if !g.in_contract && outside && !g.validating_defer {
 		if value.typ.is_integer() || value.typ.is_float() || value.typ == .boolean {
 			return Value{
 				...g.fresh_scalar(name, value.typ)
