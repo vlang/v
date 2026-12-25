@@ -157,9 +157,9 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId, named
 			continue
 		}
 		if tok !in [.number, .string, .char, .key_true, .key_false, .lpar, .rpar, .lsbr, .rsbr,
-			.dot, .dotdot, .colon, .key_in, .not_in, .semicolon, .comma, .plus, .minus, .mul,
-			.div, .mod, .amp, .pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned,
-			.eq, .ne, .lt, .le, .gt, .ge, .not, .bit_not, .and, .logical_or] {
+			.dot, .dotdot, .colon, .key_in, .not_in, .semicolon, .comma, .plus, .minus, .mul, .div,
+			.mod, .amp, .pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned, .eq, .ne,
+			.lt, .le, .gt, .ge, .not, .bit_not, .and, .logical_or] {
 			p.record_diagnostic('unsupported `${tok.str()}` in function contract; use pure builtin value expressions', start + look.pos)
 			return false
 		}
