@@ -15364,7 +15364,16 @@ fn (mut tc TypeChecker) ownership_alias_takes_over_local(alias string, source_id
 		return false
 	}
 	frame := tc.ownership_decl_frame_index(alias)
-	return frame >= 0 && frame == tc.ownership_decl_frame_index(source)
+	if frame < 0 || frame != tc.ownership_decl_frame_index(source) {
+		return false
+	}
+	// If the source is returned, it must stay its own owner: this alias would otherwise
+	// transfer ownership away and leave the returned value freed before the caller reads it.
+	if unalias_type(tc.resolve_type(source_id)) is String
+		&& tc.ownership_local_is_returned(flat.NodeId(tc.cur_fn_node_id), source) {
+		return false
+	}
+	return true
 }
 
 // ownership_mark_autofree_local_copy makes `a := b` (or `a = b`) copy `b` under
@@ -18332,6 +18341,12 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 	if !tc.valid_node_id(if_id) {
 		return false
 	}
+	// A branch that yields a string view keeps the whole conditional a borrow: marking
+	// the result owned when another branch is fresh would free the view's source.
+	if tc.autofree_mode && unalias_type(lhs_type) is String
+		&& tc.ownership_conditional_has_string_view_branch(if_id, 0) {
+		return false
+	}
 	if tc.autofree_mode && tc.a.nodes[int(if_id)].kind in [.if_expr, .match_stmt]
 		&& tc.ownership_conditional_has_uncopied_param_branch(if_id, 0) {
 		// One branch can yield a borrowed argument that cannot get a copy, so the whole
@@ -18472,6 +18487,51 @@ fn (tc &TypeChecker) ownership_value_can_be_name(id flat.NodeId, name string, de
 		}
 		else {
 			return false
+		}
+	}
+}
+
+// ownership_conditional_has_string_view_branch reports whether any branch of the `if` or
+// `match` `id` yields a borrowed string view. Such a conditional must not become an owner.
+fn (tc &TypeChecker) ownership_conditional_has_string_view_branch(id flat.NodeId, depth int) bool {
+	if depth > 16 || !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.if_expr {
+			if node.children_count < 3 {
+				return false
+			}
+			then_tail := tc.branch_tail_expr_id(tc.a.child(node, 1))
+			else_id := tc.a.child(node, 2)
+			else_tail := if tc.valid_node_id(else_id) && tc.a.nodes[int(else_id)].kind == .if_expr {
+				else_id
+			} else {
+				tc.branch_tail_expr_id(else_id)
+			}
+			return tc.ownership_conditional_has_string_view_branch(then_tail, depth + 1)
+				|| tc.ownership_conditional_has_string_view_branch(else_tail, depth + 1)
+		}
+		.match_stmt {
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(node, i)
+				if !tc.valid_node_id(branch_id) || tc.a.nodes[int(branch_id)].kind != .match_branch {
+					continue
+				}
+				if tc.ownership_conditional_has_string_view_branch(tc.branch_tail_expr_id(branch_id),
+					depth + 1) {
+					return true
+				}
+			}
+			return false
+		}
+		.paren {
+			return node.children_count == 1
+				&& tc.ownership_conditional_has_string_view_branch(tc.a.child(node, 0), depth + 1)
+		}
+		else {
+			return tc.ownership_expr_is_string_view(id)
 		}
 	}
 }
@@ -22354,6 +22414,11 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 			&& tc.ownership_fn_declared_in_builtin('[]u8.bytestr') {
 			return true
 		}
+	}
+	// An allocating interpolation creates a fresh owned string, even nested in an aggregate.
+	if !tc.autofree_mode && tc.a.node(id).kind == .string_interp
+		&& tc.ownership_string_interp_allocates(id) {
+		return true
 	}
 	if tc.ownership_sum_value_creates_owner(id, tc.resolve_type(id)) {
 		return true
