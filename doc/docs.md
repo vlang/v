@@ -7821,7 +7821,8 @@ Replace the generated `assert true` with a meaningful assertion before using the
 V avoids doing unnecessary allocations in the first place by using value types,
 string buffers, promoting a simple abstraction-free code style.
 
-V has four main memory-management approaches, with additional allocator backends and scoped arenas that compose with some of them.
+V has four main memory-management approaches, with additional allocator backends and
+scoped arenas that compose with some of them.
 
 The default is a minimal and a well performing tracing GC.
 
@@ -7843,7 +7844,8 @@ GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
 collector does not pay for them.
 `-d vgc_phase_stats` makes every collection print the time of its phases to stderr, in nanoseconds.
 Pointer-free backing storage, such as arrays and maps whose elements contain no pointers, is
-allocated in noscan spans, so the marker does not trace it. VGC remains opt-in; Boehm stays the default.
+allocated in noscan spans, so the marker does not trace it. VGC remains opt-in;
+Boehm stays the default.
 
 The second way is autofree, enabled with `-autofree`. For values whose lifetime the compiler
 can prove, it inserts the necessary `free()` calls at compile time; the exact share of
