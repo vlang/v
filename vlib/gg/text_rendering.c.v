@@ -482,7 +482,17 @@ fn (mut ft FT) apply_cfg(cfg TextCfg) {
 	}
 	ft.current = id
 	scale := if ft.scale == 0 { f32(1) } else { ft.scale }
-	size := if cfg.mono { cfg.size - 2 } else { cfg.size }
+	mut size := if cfg.mono {
+		if cfg.size > 2 { cfg.size - 2 } else { cfg.size }
+	} else {
+		cfg.size
+	}
+	// f32(size) expects a positive size. Clamp instead of skipping the
+	// call, so a non-positive size cannot silently leave the previous font
+	// size active while the rest of the partial TextCfg is still applied.
+	if size < 1 {
+		size = 1
+	}
 	ft.size = scale * f32(size)
 	ft.align = cfg.align
 	ft.vertical_align = cfg.vertical_align
@@ -761,6 +771,33 @@ pub fn (ctx &Context) text_width(s string) int {
 		return 0
 	}
 	advance, _ := ctx.text_metrics(s)
+	return int(advance / ctx.scale)
+}
+
+// text_metrics_with_cfg measures `s` using cfg without leaving the shared
+// font state changed. set_text_cfg mutates font/size/align/colour, which
+// would otherwise affect subsequent draw_text calls, so measure on a copy
+// of FT instead.
+fn (ctx &Context) text_metrics_with_cfg(s string, cfg TextCfg) (f32, [4]f32) {
+	mut ft := *ctx.ft
+	ft.apply_cfg(cfg)
+	m := ft.measure(s)
+	advance := f32(m.max_content_width)
+	bounds := [f32(0), -f32(m.ascent), advance, f32(m.descent)]!
+	return advance, bounds
+}
+
+// text_width_cfg returns the width of `s` using the supplied TextCfg.
+pub fn (ctx &Context) text_width_cfg(s string, cfg TextCfg) int {
+	if !ctx.font_inited {
+		return 0
+	}
+	$if macos {
+		if ctx.native_rendering {
+			return darwin_text_width_with_cfg(s, cfg)
+		}
+	}
+	advance, _ := ctx.text_metrics_with_cfg(s, cfg)
 	return int(advance / ctx.scale)
 }
 
