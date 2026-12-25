@@ -747,18 +747,23 @@ pub fn (mut ts TestSession) exec_env(args []string, env map[string]string, mtc M
 // processes it started are killed, and the second result is true. The output of a killed run is
 // what it had written until then. The child gets the variables of `env` with or without a limit.
 pub fn (mut ts TestSession) exec_timed(args []string, env map[string]string, mtc MessageThreadContext) (os.Result, bool) {
+	return ts.exec_with_limit(args, env, ts.timeout_s, mtc)
+}
+
+// exec_with_limit is exec_timed with a limit of `timeout_s` seconds; 0 means no limit.
+fn (mut ts TestSession) exec_with_limit(args []string, env map[string]string, timeout_s int, mtc MessageThreadContext) (os.Result, bool) {
 	mut test_env := env.clone()
 	// This also reaches child compiler invocations and tests run as one batch.
 	test_env['V_C_ERROR_BUG_REPORT_DISABLED'] = '1'
-	if ts.timeout_s <= 0 {
+	if timeout_s <= 0 {
 		return ts.exec_env(args, test_env, mtc), false
 	}
 	if show_cmd {
 		shown_env := '${test_env} '
-		ts.append_message(.info, '> execute cmd: ${shown_env}${args.join(' ')} (limit ${ts.timeout_s} s)',
+		ts.append_message(.info, '> execute cmd: ${shown_env}${args.join(' ')} (limit ${timeout_s} s)',
 			mtc)
 	}
-	return cmdexec.run_merged_timed_with_env(args[0], args[1..], i64(ts.timeout_s) * 1000,
+	return cmdexec.run_merged_timed_with_env(args[0], args[1..], i64(timeout_s) * 1000,
 		test_env, false)
 }
 
@@ -1110,7 +1115,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	// cleanup the session folder, if everything was ok:
 	if ts.benchmark.nfail == 0 {
 		if ts.rm_binaries {
-			os.rmdir_all(ts.vtmp_dir) or {}
+			testsession.remove_tree(ts.vtmp_dir) or {}
 		}
 	}
 	ts.session_lock.release()
@@ -1823,15 +1828,16 @@ pub fn building_any_v_binaries_failed() bool {
 		eprintln('Using ${production_cc} for production V binaries')
 	}
 	// The builds run side by side, as far as their memory allows: each production build spends
-	// minutes in one C compiler process, using one core. They come first, alternating with and
-	// without debug information, so that two of them fit in the memory of a 16 GB CI runner.
+	// minutes in one C compiler process, using one core, so they come first. There is no
+	// `-prod -cg` build: apart from the `#line` directives, its C code is the same as with
+	// `-prod -g`, so it would only repeat the longest build.
 	v_build_options := [
 		['-o', 'v_prod_g', '-prod', '-g'],
 		['-o', 'v_prod', '-prod'],
-		['-o', 'v_prod_cg', '-prod', '-cg'],
 		['-o', 'v_g', '-g'],
 		['-o', 'v_cg', '-cg'],
 	]
+	production_compiler := v_binaries_production_compiler(inherited_options, production_cc)
 	mut builds := []&VBinaryBuild{}
 	for options in v_build_options {
 		mut args := [vexe]
@@ -1843,7 +1849,7 @@ pub fn building_any_v_binaries_failed() bool {
 		builds << &VBinaryBuild{
 			args:   args
 			cmd:    args.map(os.quoted_path(it)).join(' ')
-			memory: v_binary_build_memory(options)
+			memory: v_binary_build_memory(options, production_compiler)
 		}
 	}
 	mut bmark := benchmark.new_benchmark()
@@ -1859,7 +1865,10 @@ pub fn building_any_v_binaries_failed() bool {
 		callback: build_v_binary
 	)
 	builders.set_shared_context(budget)
+	builds_done := chan bool{cap: 1}
+	least_free := spawn least_free_memory(builds_done)
 	builders.work_on_items(builds)
+	builds_done <- true
 	for build in builds {
 		bmark.step()
 		if build.failed {
@@ -1883,7 +1892,29 @@ pub fn building_any_v_binaries_failed() bool {
 	bmark.stop()
 	h_divider()
 	eprintln(bmark.total_message('building v binaries'))
+	// Shows whether the estimates of v_binary_build_memory hold.
+	total := u64(runtime.total_memory() or { 0 })
+	eprintln('Least free memory during the builds: ${least_free.wait() >> 20} MB of ${total >> 20} MB.')
 	return failed
+}
+
+// least_free_memory returns the least free physical memory seen until `done` receives a value.
+fn least_free_memory(done chan bool) u64 {
+	mut least := u64(runtime.free_memory() or { return 0 })
+	for {
+		select {
+			_ := <-done {
+				return least
+			}
+			time.second {
+				free := u64(runtime.free_memory() or { continue })
+				if free < least {
+					least = free
+				}
+			}
+		}
+	}
+	return least
 }
 
 // VBinaryBuild is one build of cmd/v by building_any_v_binaries_failed.
@@ -1899,16 +1930,62 @@ mut:
 
 const gib = u64(1) << 30
 
+// VBinaryCompiler is a kind of C compiler, by the memory that its production builds need.
+enum VBinaryCompiler {
+	gcc
+	msvc
+	other
+}
+
+// v_binaries_production_compiler returns what makes the production builds: the C compiler that
+// was chosen for them, or else the last `-cc` of the inherited options.
+fn v_binaries_production_compiler(inherited_options []string, production_cc string) VBinaryCompiler {
+	mut ccompiler := production_cc
+	if ccompiler == '' {
+		for i, option in inherited_options {
+			if option == '-cc' && i + 1 < inherited_options.len {
+				ccompiler = inherited_options[i + 1]
+			} else if option.starts_with('-cc=') {
+				ccompiler = option.all_after('=')
+			}
+		}
+	}
+	if ccompiler == '' {
+		return .other
+	}
+	if ccompiler == 'msvc' {
+		return .msvc
+	}
+	version := os.exec([ccompiler, '--version'])
+	return if version.exit_code == 0 && ccompiler_version_is_gcc(version.output) {
+		.gcc
+	} else {
+		.other
+	}
+}
+
+// ccompiler_version_is_gcc reports whether `output` is what GCC prints for `--version`. The `gcc`
+// command of macOS is Clang.
+fn ccompiler_version_is_gcc(output string) bool {
+	return output.contains('Free Software Foundation') && !output.contains('clang')
+}
+
 // v_binary_build_memory estimates the peak memory of a build of cmd/v with `options`. A production
-// build is one C compilation unit: Clang -O3 peaked at 4 GB, and at 8 GB with debug information.
-fn v_binary_build_memory(options []string) u64 {
+// build is one C compilation unit: Clang peaked at 4.5 GB, and at 9 GB with debug information,
+// while GCC stayed below 2.5 GB in both cases. MSVC was not measured. It optimizes one function
+// at a time, without link-time optimization, so two of its builds are assumed to fit in 16 GB.
+// Other compilers are assumed to be like Clang.
+fn v_binary_build_memory(options []string, compiler VBinaryCompiler) u64 {
 	if '-prod' !in options {
 		return 2 * gib
 	}
-	if '-g' in options || '-cg' in options {
-		return 8 * gib
+	return match compiler {
+		.gcc { 3 * gib }
+		.msvc { 5 * gib }
+		.other {
+			if '-g' in options { 9 * gib } else { 5 * gib }
+		}
 	}
-	return 4 * gib
 }
 
 // v_binaries_memory_limit is how much memory the builds of building_any_v_binaries_failed may use

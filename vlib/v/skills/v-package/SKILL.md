@@ -28,6 +28,7 @@ v link               # symlink the current project into the modules directory
 v unlink             # remove that symlink
 v upgrade            # upgrade all outdated modules
 v vendor             # copy the installed dependency graph into vendor/
+v registry serve     # serve a local vpm registry
 ```
 
 ## Where modules go
@@ -115,4 +116,5 @@ v unlink
 v upgrade
 v install --locked
 v vendor
+v registry serve
 ```

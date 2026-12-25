@@ -11,7 +11,7 @@ const goals_per_worker = 32
 // An obligation whose function depends on unproved contracts, or whose
 // preconditions were not shown to be satisfiable, is not solved: its result
 // is unknown. The first solver error in that order ends the run.
-pub fn check_all(obligations []Obligation, config SolverConfig, jobs int, report fn (CheckResult)) ! {
+pub fn check_all(obligations []&Obligation, config SolverConfig, jobs int, report fn (CheckResult)) ! {
 	if obligations.len == 0 { return }
 	mut batch := new_batch(obligations)
 	workers := if jobs < 1 { 1 } else { jobs }
@@ -48,11 +48,11 @@ struct Outcome {
 // obligations before `i` of the functions it depends on, and its function's
 // check that the preconditions are satisfiable.
 struct Batch {
-	obligations []Obligation
+	obligations []&Obligation
 	// The obligations of each function, in order.
 	positions map[string][]int
 mut:
-	outcomes []Outcome
+	outcomes []&Outcome
 	// The first obligation of each function without a result, as an index into
 	// `positions`, and the first one that was not proved.
 	finished map[string]int
@@ -60,19 +60,21 @@ mut:
 	started  []bool
 }
 
-fn new_batch(obligations []Obligation) Batch {
+fn new_batch(obligations []&Obligation) Batch {
 	mut positions := map[string][]int{}
 	for index, obligation in obligations { positions[obligation.function_name] << index }
 	return Batch{
 		obligations: obligations
 		positions:   positions
-		outcomes:    []Outcome{len: obligations.len}
+		outcomes:    []&Outcome{len: obligations.len, init: &Outcome{}}
 		started:     []bool{len: obligations.len}
 	}
 }
 
 fn (mut b Batch) finish(outcome Outcome) {
-	b.outcomes[outcome.index] = outcome
+	b.outcomes[outcome.index] = &Outcome{
+		...outcome
+	}
 	name := b.obligations[outcome.index].function_name
 	if outcome.message != '' || outcome.result.status != .proved {
 		previous := b.unproved[name] or { b.obligations.len }
@@ -134,7 +136,7 @@ fn (mut b Batch) next_round(start int, limit int) []int {
 	return pending
 }
 
-fn solve_in_parallel(obligations []Obligation, pending []int, mut solvers []Solver) []Outcome {
+fn solve_in_parallel(obligations []&Obligation, pending []int, mut solvers []Solver) []Outcome {
 	if pending.len == 0 { return [] }
 	count := if pending.len < solvers.len { pending.len } else { solvers.len }
 	queue := chan int{cap: pending.len}
@@ -148,7 +150,7 @@ fn solve_in_parallel(obligations []Obligation, pending []int, mut solvers []Solv
 	return outcomes
 }
 
-fn solve_queue(obligations []Obligation, queue chan int, session Solver) []Outcome {
+fn solve_queue(obligations []&Obligation, queue chan int, session Solver) []Outcome {
 	mut solver := session
 	mut outcomes := []Outcome{}
 	for {
@@ -158,7 +160,7 @@ fn solve_queue(obligations []Obligation, queue chan int, session Solver) []Outco
 	return outcomes
 }
 
-fn solve_one(obligation Obligation, index int, mut solver Solver) Outcome {
+fn solve_one(obligation &Obligation, index int, mut solver Solver) Outcome {
 	result := solver.check(obligation) or {
 		return Outcome{
 			index:   index

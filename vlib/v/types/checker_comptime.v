@@ -2320,7 +2320,12 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.match_stmt { tc.check_match_stmt(id, node) }
 		.is_expr { tc.check_is_expr(id, node) }
 		.postfix { tc.check_postfix(id, node) }
-		.struct_init, .assoc { tc.check_struct_init(id, node) }
+		.struct_init, .assoc {
+			tc.check_struct_init(id, node)
+			$if ownership ? {
+				tc.ownership_note_initializer_drop_types(id)
+			}
+		}
 		.selector {
 			tc.check_selector(id, node)
 			$if ownership ? {
@@ -2342,7 +2347,12 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.in_expr { tc.check_in_expr(id, node) }
 		.dump_expr { tc.check_dump_expr(node) }
 		.assert_stmt { tc.check_assert_stmt(node) }
-		.array_init { tc.check_array_init_node(id, node) }
+		.array_init {
+			tc.check_array_init_node(id, node)
+			$if ownership ? {
+				tc.ownership_note_initializer_drop_types(id)
+			}
+		}
 		.select_stmt { tc.check_select_stmt(node) }
 		.label_stmt {
 			// A goto can reach the code after a label from another path.
@@ -2641,7 +2651,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 				&& node.children_count >= 2 && i == 1
 				&& unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0))) is Array
 			if has_infix_expected {
-				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, infix_expected, defer_append_rhs)
+				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, infix_expected, defer_append_rhs, .stored_value)
 			} else if node.kind == .infix && node.op == .left_shift && i == 1 {
 				lhs_type := unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0)))
 				if lhs_type is Array {
@@ -2652,12 +2662,12 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 					} else {
 						*lhs_type.elem_type
 					}
-					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, expected, defer_append_rhs)
+					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, expected, defer_append_rhs, .stored_value)
 				} else {
-					tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs)
+					tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs, .stored_value)
 				}
 			} else {
-				tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs)
+				tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs, .stored_value)
 			}
 		} $else {
 			if has_infix_expected {
@@ -2735,6 +2745,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		tc.check_const_int_overflow(id, node)
 	}
 	$if ownership ? {
+		if node.kind == .map_init {
+			tc.ownership_note_initializer_drop_types(id)
+		}
 		if !tc.ownership_aggregate_consumption_deferred(id) {
 			if node.kind == .array_literal {
 				for elem_id in tc.a.children_of(&node) {
@@ -2753,7 +2766,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		}
 		if node.kind == .infix && node.op == .left_shift && node.children_count >= 2 {
 			array_id := tc.a.child(&node, 0)
-			if unwrap_pointer(tc.resolve_type(array_id)) is Array {
+			array_type := unwrap_pointer(tc.resolve_type(array_id))
+			// Under -autofree an array of an alias type owns its elements too.
+			if array_type is Array || (tc.autofree_mode && unalias_type(array_type) is Array) {
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {
@@ -2761,6 +2776,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 			if tc.ownership_checks_threads() {
 				tc.ownership_check_thread_expr(rhs, 'channel send')
 			}
+			tc.ownership_autofree_send(rhs)
 			tc.ownership_consume_expr(rhs, 'channel send', id)
 		}
 	}
@@ -3311,11 +3327,15 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 		}
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if child.kind == .call && tc.autofree_mode && tc.errors.len == error_count {
+			tc.ownership_autofree_detach_spawn_args(id, child_id, *child)
+		}
+	}
 	if child.kind == .call && tc.new_error_kind_since(error_count, .unknown_fn)
 		&& !tc.call_targets_later_local_binding(child) {
 		tc.record_error_at(.assignment_mismatch, 'invalid expr', child_id, child.pos)
 	}
-	_ = id
 }
 
 fn (tc &TypeChecker) call_targets_later_local_binding(call flat.Node) bool {
@@ -16512,9 +16532,9 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		tc.fn_context.undefined_variable_context_depth++
 		$if ownership ? {
 			if tc.ownership_should_defer_aggregate_consumption(lhs_id, .assign) {
-				tc.ownership_begin_defer_aggregate_consumption(rhs_id)
+				tc.ownership_begin_defer_aggregate_consumption(rhs_id, .stored_value)
 				tc.check_node(rhs_id)
-				tc.ownership_end_defer_aggregate_consumption(rhs_id)
+				tc.ownership_end_defer_aggregate_consumption(rhs_id, .stored_value)
 			} else {
 				tc.check_node(rhs_id)
 			}
@@ -19715,9 +19735,10 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		}
 		$if ownership ? {
 			if tc.ownership_should_defer_aggregate_consumption(lhs_id, node.op) {
-				tc.ownership_begin_defer_aggregate_consumption(rhs_id)
+				defer_scope := tc.ownership_assign_defer_scope(lhs_id)
+				tc.ownership_begin_defer_aggregate_consumption(rhs_id, defer_scope)
 				tc.check_node_with_expected_context(rhs_id, expected_type)
-				tc.ownership_end_defer_aggregate_consumption(rhs_id)
+				tc.ownership_end_defer_aggregate_consumption(rhs_id, defer_scope)
 			} else {
 				tc.check_node_with_expected_context(rhs_id, expected_type)
 			}

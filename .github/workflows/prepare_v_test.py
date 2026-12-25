@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -639,6 +640,28 @@ class SetupVSelectionTests(unittest.TestCase):
         env.update(overrides)
         return subprocess.run(["bash", "-c", self.script], env=env, cwd=self.base,
                               capture_output=True, text=True, timeout=10)
+
+    def test_bootstrap_fallback_leaves_out_the_optimized_windows_build(self):
+        action = (ROOT / ".github/actions/setup-v/action.yml").read_text(encoding="utf-8")
+        step = action.split("    - name: Prepare optimized V (Windows)\n", 1)[1]
+        self.assertIn("V_CI_BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback == 'true' && '1' || '0' }}", step)
+        # A prebuilt compiler is still installed, and jobs without the input still build one.
+        guard = "        if ($env:V_CI_PREBUILT -or $env:V_CI_BOOTSTRAP_FALLBACK -ne '1') {\n"
+        self.assertEqual(step.count("prepare_v.ps1"), 1)
+        self.assertRegex(step, re.escape(guard) + r"          & [^\n]*prepare_v\.ps1")
+        self.assertLess(step.index(r".\makev.bat"), step.index(guard))
+
+    def test_pull_request_jobs_do_not_optimize_a_compiler_for_short_tests(self):
+        # Optimizing it took 5 to 16 minutes, the tests that use it about one.
+        for name in ("canvas_ci", "global_shadow_diagnostic_ci", "master_ci_regressions",
+                     "os_mmap_ownership_ci", "portable_escape_rune_ci", "progress_signal_disposition_ci",
+                     "windows_dll_argv_ci", "windows_gc_closure_voidptr_ci"):
+            with self.subTest(workflow=name):
+                source = (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+                setups = re.findall(r"^( *)(?:- )?uses: \./\.github/actions/setup-v\n((?:\1 .*\n)*)", source, re.M)
+                self.assertTrue(setups)
+                self.assertEqual(source.count("bootstrap-fallback: 'true'"), len(setups))
+                self.assertNotIn("-prod -cc gcc self", source)
 
     def test_advanced_checkout_builds_its_own_compiler(self):
         old_sha = "f" * 40

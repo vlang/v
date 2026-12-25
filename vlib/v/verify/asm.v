@@ -23,6 +23,21 @@ fn parse_asm_operands(section string) ![]AsmOperand {
 	return operands
 }
 
+// is_value_barrier reports whether an asm block has no instructions and only names
+// registers that it reads and writes, as `; +r (x)`. It keeps every value.
+fn is_value_barrier(header []string, body string) bool {
+	if header !in [['asm', 'arm64'], ['asm', 'amd64'], ['asm', 'volatile', 'arm64'],
+		['asm', 'volatile', 'amd64']] {
+		return false
+	}
+	sections := body.split(';')
+	if sections.len < 2 || sections.len > 4 || sections[0].trim_space() != '' { return false }
+	outputs := parse_asm_operands(sections[1]) or { return false }
+	return outputs.all(it.constraint == '+r')
+		&& (sections.len < 3 || sections[2].trim_space() == '')
+		&& (sections.len < 4 || sections[3].fields().all(it in ['cc', 'memory']))
+}
+
 // inline_asm models a small, documented subset of AArch64 integer instructions
 // on 64-bit general registers: `mul`, `umulh`, `adds` and `adc`, with `xzr`.
 // Outputs must be early-clobber registers (`=&r`), so they never share a
@@ -34,6 +49,7 @@ fn (mut g Generator) inline_asm(node &flat.Node, mut state State) ! {
 	open := text.index('{') or { return g.failure(node, 'unsupported asm block') }
 	close := text.last_index('}') or { return g.failure(node, 'unsupported asm block') }
 	header := text[..open].fields()
+	if is_value_barrier(header, text[open + 1..close]) { return }
 	if header != ['asm', 'arm64'] || pref.host_target().arch != 'arm64' {
 		return g.failure(node, 'only `asm arm64` blocks on arm64 hosts are modeled')
 	}

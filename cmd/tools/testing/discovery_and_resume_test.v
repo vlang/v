@@ -2,6 +2,7 @@ module testing
 
 import os
 import rand
+import runtime
 import sync.pool
 import time
 import v.build_constraint
@@ -729,30 +730,50 @@ fn test_build_v_args_failed_accepts_literal_arguments() {
 	assert build_v_args_failed([]string{})
 }
 
-// Two production builds of cmd/v, one with and one without debug information, must fit in the
-// memory budget of a 16 GB CI runner, but two with debug information must not.
+// On a CI runner that reports a little less than 16 GB, GCC makes all the builds side by side, but
+// two production builds of Clang need more memory than that leaves.
 fn test_v_binaries_run_side_by_side_within_the_memory_budget() {
-	prod_g := v_binary_build_memory(['-o', 'v_prod_g', '-prod', '-g'])
-	prod := v_binary_build_memory(['-o', 'v_prod', '-prod'])
-	prod_cg := v_binary_build_memory(['-o', 'v_prod_cg', '-prod', '-cg'])
-	debug := v_binary_build_memory(['-o', 'v_g', '-g'])
-	limit := 16 * gib / 4 * 3
-	assert prod_g + prod <= limit
-	assert prod_g + prod_cg > limit
-	assert prod_g + debug + debug <= limit
+	prod_g := v_binary_build_memory(['-o', 'v_prod_g', '-prod', '-g'], .other)
+	prod := v_binary_build_memory(['-o', 'v_prod', '-prod'], .other)
+	debug := v_binary_build_memory(['-o', 'v_g', '-g'], .other)
+	limit := (16 * gib - gib / 2) / 4 * 3
+	assert prod_g + prod > limit
+	assert prod_g + debug <= limit
+	gcc_prod_g := v_binary_build_memory(['-o', 'v_prod_g', '-prod', '-g'], .gcc)
+	gcc_prod := v_binary_build_memory(['-o', 'v_prod', '-prod'], .gcc)
+	assert gcc_prod_g + gcc_prod + debug + debug <= limit
+	msvc_prod_g := v_binary_build_memory(['-o', 'v_prod_g', '-prod', '-g'], .msvc)
+	msvc_prod := v_binary_build_memory(['-o', 'v_prod', '-prod'], .msvc)
+	assert msvc_prod_g + msvc_prod <= limit
 	mut budget := &VBinaryMemoryBudget{
 		limit: limit
 	}
-	budget.acquire(prod_g)
-	budget.acquire(prod)
-	assert budget.in_use == prod_g + prod
-	budget.release(prod_g)
-	budget.release(prod)
+	budget.acquire(gcc_prod_g)
+	budget.acquire(gcc_prod)
+	assert budget.in_use == gcc_prod_g + gcc_prod
+	budget.release(gcc_prod_g)
+	budget.release(gcc_prod)
 	assert budget.in_use == 0
 	// A build bigger than the whole budget still starts when nothing else runs.
 	mut small := &VBinaryMemoryBudget{}
 	small.acquire(prod_g)
 	assert small.in_use == prod_g
+}
+
+fn test_v_binaries_least_free_memory_stops_when_the_builds_are_done() {
+	done := chan bool{cap: 1}
+	least := spawn least_free_memory(done)
+	time.sleep(1200 * time.millisecond)
+	done <- true
+	assert least.wait() <= u64(runtime.total_memory()!)
+}
+
+fn test_v_binaries_production_compiler_reads_the_version_and_not_the_name() {
+	assert ccompiler_version_is_gcc('gcc.exe (x86_64-posix-seh-rev0, Built by MinGW-Builds project) 14.2.0\nCopyright (C) 2024 Free Software Foundation, Inc.')
+	assert !ccompiler_version_is_gcc('Apple clang version 21.0.0 (clang-2100.0.1)')
+	assert v_binaries_production_compiler([], '') == .other
+	assert v_binaries_production_compiler(['-cc', 'a-missing-c-compiler'], '') == .other
+	assert v_binaries_production_compiler(['-cc', 'gcc', '-cc', 'msvc'], '') == .msvc
 }
 
 fn test_find_started_redis_on_default_port_accepts_an_unrewritten_process_title() {

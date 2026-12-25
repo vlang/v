@@ -2579,13 +2579,14 @@ fn main() {
 ')
 	mut used := markused.mark_used(a, tc)
 	assert used['memdup']
+	assert used['memdup_noscan']
 	used = transform.transform_with_used(mut a, tc, used)
 	tc.diagnose_unknown_calls = false
 	tc.reject_unlowered_map_mutation = true
 	tc.annotate_types()
 	mut g := cgen.FlatGen.new()
 	c_code := g.gen_with_used_options(a, used, tc, true)
-	assert c_code.contains('memdup(')
+	assert c_code.contains('Box*)memdup_noscan('), c_code
 }
 
 // test_map_literal_compile_keeps_new_map_runtime_helper validates this v3 regression case.

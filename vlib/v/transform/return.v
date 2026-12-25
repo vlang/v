@@ -959,6 +959,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 	t.drain_pending(mut result)
 	result << t.make_decl_assign_typed(key_name, key_expr, info.key_storage_type)
 	result << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, info.base_type, key_name), flat.source_type_voidptr)
+	t.append_owned_map_lookup_key_drop(info, key_name, mut result)
 	found_cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 
 	saved_var_types := t.var_types.clone()
@@ -1242,6 +1243,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 	match_expr := t.checked_node(match_expr_id) or { return none }
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
+	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
 
 	mut result := []NodeId{}
 	mut actual_expr_id := flat.empty_node
@@ -1277,6 +1279,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 		use_kind:      .return_value
 		typ:           ret_typ
 		source_return: source_return_id
+		subject_drop:  subject_drop
 	})
 	return result
 }

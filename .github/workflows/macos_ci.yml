@@ -261,8 +261,9 @@ jobs:
         run: v run ci/macos_ci.vsh test_inline_assembly
       - name: Build V with -cstrict
         run: v run ci/macos_ci.vsh build_with_cstrict
-      - name: All code is formatted
-        run: v run ci/macos_ci.vsh all_code_is_formatted
+      - name: The vet and fmt tools work
+        # The cleancode job in ci_master.yml checks all files with `v test-cleancode`.
+        run: v vet cmd/tools/vfmt.v && v fmt -verify cmd/tools/vfmt.v
       - name: Run sanitizers
         run: v run ci/macos_ci.vsh run_sanitizers
       - name: Build V using V

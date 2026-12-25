@@ -5,9 +5,9 @@
 
 ## Installing a solver
 
-The verifier needs an external SMT solver. Install [Z3](https://github.com/Z3Prover/z3)
+Ordinary proofs need an external SMT solver. Install [Z3](https://github.com/Z3Prover/z3)
 (the default) or [cvc5](https://cvc5.github.io/). Ordinary V compilation does not
-need one; only `v verify` does.
+need one. Bitwise certificate replay also runs without a solver.
 
 The solver is looked up in this order: `--solver`, then `Z3_EXE` (or `CVC5_EXE`
 for cvc5), then `z3` (or `cvc5`) on `PATH`. Solvers run as separate processes
@@ -93,9 +93,27 @@ are the user's responsibility. Anyone who can alter the cache is trusted, just
 like the solver installation: the records are memoized answers, not
 independently checkable certificates.
 
+With `--incremental DIR`, successful feasibility checks can also be reused.
+Look for `reused_functions` and `rechecked_functions` in the agent report.
+
+## Finite certificates
+
+For a small scalar assertion such as `assert x != 0` under `requires x > 0` with a
+`u8` parameter, try `v verify --emit-certificate checks.proof checks.v`.
+Replay with `v verify --check-certificate checks.proof checks.v` without a solver.
+
+## Bitwise equivalence certificates
+
+For two bitwise functions such as `optimized` and `reference` in `masks.v`, use
+`v verify --only optimized --equivalent reference --emit-certificate mask.proof masks.v`.
+Use a fresh output path. Replace `--emit-certificate` with `--check-certificate`
+to replay without a solver. Changing even a newline in the source invalidates the table.
+With `--agent`, look for `certificate_checked` after replay.
+
 ## Through the MCP server
 
-`v_verify` takes `path` plus optional `solver_kind`, `resource_limit`,
+Pass `agent` and `only` to `v_verify` for a focused proof report.
+The tool takes `path` plus optional `solver_kind`, `resource_limit`,
 `timeout_ms` and `allow_skips`, and returns the exit code, a `result` label
 (`proved`, `unproved`, `invalid` or `incomplete`), the parsed counts and the
 verifier output. It never writes the project; `cache_dir` and `emit_smt` are not

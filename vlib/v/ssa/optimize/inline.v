@@ -278,11 +278,11 @@ fn inline_call(mut m ssa.Module, caller int, blk_id int, at int, callee int) ?in
 	retarget_phi_predecessors(mut m, blk_id, cont)
 
 	mut block_map := map[int]int{}
-	mut new_blocks := []int{}
+	mut new_blocks := []ssa.BlockID{cap: m.funcs[callee].blocks.len + 1}
 	for old_block in m.funcs[callee].blocks {
 		duplicate := int(m.add_block(caller, 'inlined'))
 		block_map[old_block] = duplicate
-		new_blocks << duplicate
+		new_blocks << ssa.BlockID(duplicate)
 	}
 	mut value_map := map[int]ssa.ValueID{}
 	for i, param in m.funcs[callee].params {
@@ -375,7 +375,12 @@ fn inline_call(mut m ssa.Module, caller int, blk_id int, at int, callee int) ?in
 		m.replace_uses(call_id, result)
 	}
 	m.detach_instruction_uses(call_id)
-	place_inlined_blocks(mut m, caller, blk_id, new_blocks, cont)
+	// add_block appended the continuation and all copied blocks. Move that
+	// suffix next to the call, reusing the caller's existing capacity.
+	new_blocks << ssa.BlockID(cont)
+	m.funcs[caller].blocks.trim(m.funcs[caller].blocks.len - new_blocks.len)
+	at_block := m.funcs[caller].blocks.index(ssa.BlockID(blk_id))
+	m.funcs[caller].blocks.insert(at_block + 1, new_blocks)
 	return cont
 }
 
@@ -411,23 +416,4 @@ fn retarget_phi_predecessors(mut m ssa.Module, from int, to int) {
 			m.instrs[val.index] = phi
 		}
 	}
-}
-
-// place_inlined_blocks keeps the copy next to its call, so branches stay short
-// and live intervals stay tight.
-fn place_inlined_blocks(mut m ssa.Module, caller int, blk_id int, new_blocks []int, cont int) {
-	mut layout := []ssa.BlockID{cap: m.funcs[caller].blocks.len}
-	for existing in m.funcs[caller].blocks {
-		if existing == cont || existing in new_blocks {
-			continue
-		}
-		layout << existing
-		if existing == blk_id {
-			for added in new_blocks {
-				layout << ssa.BlockID(added)
-			}
-			layout << ssa.BlockID(cont)
-		}
-	}
-	m.funcs[caller].blocks = layout
 }

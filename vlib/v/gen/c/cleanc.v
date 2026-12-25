@@ -499,6 +499,16 @@ struct LoopControlCopyback {
 	stmt       string
 }
 
+// LoopEarlyExitCleanup is a statement that releases a loop-owned temporary, such as
+// the snapshot of a map that the body deletes from. It runs when control leaves the
+// loop without reaching the code after it: a return, an error propagation, or a
+// labelled break/continue of an outer loop. A plain break or continue of the loop
+// itself keeps it, because the statement after the loop releases it there.
+struct LoopEarlyExitCleanup {
+	loop_depth int
+	stmt       string
+}
+
 struct MapLoopCopybackGuard {
 	map_ref   string
 	key_ref   string
@@ -1092,6 +1102,10 @@ mut:
 	scope_defer_starts             []int
 	fn_defers                      []flat.NodeId
 	fn_defer_counts                map[int]string
+	defer_err_owners               map[int]string    // defer body -> owner of the `err` it uses, see note_defer_err
+	fn_defer_err_decls             map[int]bool      // `err` declarations that a `defer(fn)` uses
+	renamed_err_by_owner           map[string]string // exact scope binding owner -> C name of an `err` that would hide a deferred one
+	or_err_owners                  map[string]bool   // the renamed `err` bindings that belong to `or` blocks
 	defer_capture_names            []string
 	defer_capture_types            map[string]types.Type
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
@@ -1309,6 +1323,7 @@ mut:
 	cur_fn_name                   string
 	cur_fn_source_file            string
 	cur_fn_is_specialized         bool
+	cur_fn_is_naked               bool // the C declarator has the naked attribute
 	cur_fn_assert_continues       bool
 	cur_fn_manualfree             bool
 	current_decl_is_mut           bool
@@ -1347,6 +1362,7 @@ mut:
 	loop_defer_starts               []int
 	loop_label_defer_starts         map[string]int
 	loop_control_copybacks          []LoopControlCopyback
+	loop_early_exit_cleanups        []LoopEarlyExitCleanup
 	map_loop_copyback_guards        []MapLoopCopybackGuard
 	emitted_loop_break_labels       map[string]bool
 	goto_label_c_names              map[string]string
@@ -2191,6 +2207,10 @@ pub fn FlatGen.new() FlatGen {
 		local_pointer_alias_mut_param:      map[string]bool{}
 		local_raw_type_by_owner:            flat.TypeTextBindings{}
 		local_indirect_value_by_owner:      map[string]types.Type{}
+		defer_err_owners:                   map[int]string{}
+		fn_defer_err_decls:                 map[int]bool{}
+		renamed_err_by_owner:               map[string]string{}
+		or_err_owners:                      map[string]bool{}
 		local_implicit_deref_by_owner:      map[string]bool{}
 		local_shared_storage_by_owner:      map[string]bool{}
 		local_fn_value_c_name_by_owner:     map[string]string{}
@@ -2285,6 +2305,7 @@ pub fn FlatGen.new() FlatGen {
 		loop_defer_starts:                  []int{}
 		loop_label_defer_starts:            map[string]int{}
 		loop_control_copybacks:             []LoopControlCopyback{}
+		loop_early_exit_cleanups:           []LoopEarlyExitCleanup{}
 		map_loop_copyback_guards:           []MapLoopCopybackGuard{}
 		goto_label_lock_scopes:             map[string][]int{}
 		ownership_seen_return_sources:      map[string]bool{}
@@ -4582,6 +4603,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.loop_defer_starts = []int{}
 	g.loop_label_defer_starts.clear()
 	g.loop_control_copybacks = []LoopControlCopyback{}
+	g.loop_early_exit_cleanups = []LoopEarlyExitCleanup{}
 	g.map_loop_copyback_guards = []MapLoopCopybackGuard{}
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
@@ -22516,6 +22538,11 @@ fn (mut g FlatGen) system_libc_headers() {
 	g.writeln('#endif')
 	g.writeln('#ifdef __APPLE__')
 	for header in apple_preamble_headers {
+		if header == 'mach/mach_vm.h' && g.target.os == 'ios' {
+			// The iOS SDK rejects <mach/mach_vm.h>; <mach/mach.h> is available and
+			// declares what the generated program may call there.
+			continue
+		}
 		g.writeln('#include <${header}>')
 	}
 	g.writeln('#endif')

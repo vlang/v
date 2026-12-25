@@ -89,6 +89,34 @@ fn test_brotli_callback_full_decode_and_abort() {
 	assert aborted.calls == 1
 }
 
+fn test_brotli_decompress_bounded() {
+	if skip_without_brotli() {
+		return
+	}
+	data := []u8{len: 1 << 20}
+	compressed := compress(data, quality: 5)!
+	exact := decompress_bounded(compressed, data.len)!
+	assert exact == data
+	over_limit := decompress_bounded(compressed, data.len - 1) or {
+		assert err.msg().contains('exceeds the limit')
+		[]u8{}
+	}
+	assert over_limit.len == 0
+	zero_limit := decompress_bounded(compressed, 0) or {
+		assert err.msg().contains('exceeds the limit')
+		[]u8{}
+	}
+	assert zero_limit.len == 0
+	negative_limit := decompress_bounded(compressed, -1) or {
+		assert err.msg().contains('must not be negative')
+		[]u8{}
+	}
+	assert negative_limit.len == 0
+	empty_compressed := compress([]u8{})!
+	empty := decompress_bounded(empty_compressed, 0)!
+	assert empty.len == 0
+}
+
 fn test_brotli_invalid_params() {
 	if skip_without_brotli() {
 		return

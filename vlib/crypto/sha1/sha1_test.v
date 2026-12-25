@@ -1084,3 +1084,34 @@ fn test_monte_messages() {
 		unsafe { actual.free() }
 	}
 }
+
+fn test_digest_free_releases_the_state() {
+	$if prealloc {
+		// `free` does not release memory there.
+		return
+	}
+	mut d := new()
+	d.write('abc'.bytes())!
+	unsafe { d.free() }
+	assert d.x.cap == 0
+	assert d.h.cap == 0
+}
+
+// Each write starts at a different place in the block, and can span several blocks.
+fn test_write_in_parts_gives_the_same_sum() {
+	data := []u8{len: 4 * chunk + 3, init: u8(index * 5 + 1)}
+	expected := sum(data)
+	sizes := [0, 1, chunk - 1, chunk, chunk + 1, 2 * chunk, 2 * chunk + 1]
+	for first in sizes {
+		for second in sizes {
+			if first + second > data.len {
+				continue
+			}
+			mut d := new()
+			assert d.write(data[..first])! == first
+			assert d.write(data[first..first + second])! == second
+			d.write(data[first + second..])!
+			assert d.sum([]) == expected, '${first}, ${second}'
+		}
+	}
+}

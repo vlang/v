@@ -61,7 +61,7 @@ fn test_generic_fixed_array_mut_receiver_storage() {
 	code := os.read_file(generated)!
 	assert code.contains('void exercise(void) {')
 	exercise := code.all_after_last('void exercise(void) {').all_before('\n}')
-	assert !exercise.contains('memdup('), exercise
+	assert !exercise.contains('memdup'), exercise
 	assert code.contains(' escaping(void) {')
 	escaping := code.all_after_last(' escaping(void) {').all_before('\n}')
 	assert escaping.contains('memdup('), escaping

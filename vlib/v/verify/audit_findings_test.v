@@ -186,11 +186,11 @@ fn test_operators_on_unmodeled_values() ! {
 	if n > 2 && !(h.conf.name == "a") { assert n > 1 }
 }',
 		config)!
-	// Two numbers of an unknown type could overflow or divide by zero.
+	// Two numbers of an unknown type have an unknown result.
 	program := generate_partial('generic.v', 'fn add[T](a T, b T) T { return a + b }
 fn check() int { return 1 }',
 		64)!
-	assert program.skipped.len == 1
+	assert program.skipped.len == 0, program.skipped.str()
 }
 
 const overload_types = 'type Mm = int
