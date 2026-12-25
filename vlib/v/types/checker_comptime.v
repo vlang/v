@@ -5063,6 +5063,15 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	} else {
 		tc.check_node(child_id)
 	}
+	$if ownership ? {
+		// A sum cast of a struct literal stored in an owned local (`data := Sum(Tag{name:
+		// p.name})`) must clone fields read from a by-value parameter, because the
+		// local owns and destroys them while the parameter still belongs to the caller.
+		if tc.autofree_mode && cast_child.kind == .struct_init
+			&& tc.ownership_type_requires_destruction(target) {
+			tc.ownership_clone_heap_literal_param_fields(child_id)
+		}
+	}
 	// Canonical primitive spellings without generic declarations need only range checks.
 	// Retain literal checking above and the same integer range diagnostic below.
 	if cast_child.kind in [.int_literal, .float_literal] && cast_child.children_count == 0
