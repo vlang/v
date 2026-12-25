@@ -31982,7 +31982,13 @@ fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string,
 			t.a.children[node.children_start + i] = instantiated
 		}
 	}
-	return if copy { t.a.add_node(node) } else { id }
+	if !copy { return id }
+	copied := t.a.add_node(node)
+	// The checker marked the reads that need an independent copy on the source nodes.
+	if !isnil(t.tc) {
+		t.tc.note_generated_ownership_copy(id, copied)
+	}
+	return copied
 }
 
 // make_match_eq builds the equality test between a match subject and a branch
