@@ -57,6 +57,8 @@ In the list below, `T` stands for a vector type such as `F32x8` and `t` for its 
   gives the first one, such as `trailing_zeros_16(m.bitmask())` for a `Mask8x16`.
 - Selecting: `simd.select_t(mask, a, b)` takes the lanes of `a` where the mask is set and the
   lanes of `b` elsewhere.
+- Cross-lane operations: `simd.lanes_shift_left(v, n)`, `simd.lanes_shift_right(v, n)` and
+  `simd.scan_add(v)`, generic over all vector types.
 
 `==` compares whole vectors bit for bit, as V does for every struct. Use `eq` for a lane mask.
 
@@ -93,6 +95,11 @@ fn main() {
   zero and panics when a lane of the divisor is zero; `min / -1` wraps to `min`.
 - `shl` and an unsigned `shr` give zero lanes for a count of the lane width or more. A signed
   `shr` is arithmetic and fills the lanes with their sign bit for such counts.
+- `lanes_shift_left` moves lanes toward lane 0 (`result[i] = v[i + n]`) and `lanes_shift_right`
+  moves lanes away from lane 0 (`result[i + n] = v[i]`), filling vacated lanes with zero;
+  `n <= 0` leaves the vector unchanged and `n >=` the lane count gives all zeros.
+  `scan_add` computes an inclusive prefix sum in `log2(lanes)` shift-and-add steps and wraps on
+  integer overflow; float prefix sums may differ from a lane-by-lane running total.
 - Float operations follow IEEE 754. `minimum` and `maximum` return the other lane when one lane is
   NaN, and the lane of the receiver when the lanes compare equal (such as `-0.0` and `0.0`).
 - `min_element` and `max_element` return the index of the first lane holding the smallest or
