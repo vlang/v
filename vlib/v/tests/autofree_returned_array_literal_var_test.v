@@ -9,8 +9,22 @@ struct Val {
 	s string
 }
 
+type Vals = []Val
+
 fn new_val(s string) Val {
 	return Val{s.clone()}
+}
+
+fn with_names(c bool, p Val, q Val) []Val {
+	mut row := [if c { p } else { q }]
+	row << if c { q } else { p }
+	return row
+}
+
+fn with_alias(p Val) Vals {
+	mut row := Vals([]Val{})
+	row << p
+	return row
 }
 
 fn with_local(n string) []Val {
@@ -50,6 +64,18 @@ fn main() {
 		total += row.len
 	}
 	eprintln('END branch')
+	eprintln('BEGIN names')
+	for i in 0 .. 3 {
+		row := with_names(i == 1, p, p)
+		total += row.len
+	}
+	eprintln('END names')
+	eprintln('BEGIN alias')
+	for _ in 0 .. 3 {
+		row := with_alias(p)
+		total += row.len
+	}
+	eprintln('END alias')
 	assert p.s == 'param'
 	println(total)
 	println('ok')
@@ -75,7 +101,7 @@ fn test_autofree_returned_array_literal_var() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['local', 'param', 'branch'] {
+		for name in ['local', 'param', 'branch', 'names', 'alias'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
@@ -85,10 +111,10 @@ fn test_autofree_returned_array_literal_var() {
 	}
 }
 
-// An `if` that yields only names is not copied into the array, and neither is a variable
-// that is appended to a local of an alias type. The array then shares the storage of the
-// parameters, so the caller must not free the elements.
-const autofree_shared_param_source = "module main
+// The array also gets its own copy when an `if` yields only names, at any nesting level, and
+// when a local of an alias type takes the variable. The parameters must stay valid after the
+// array and its elements are freed.
+const autofree_kept_param_source = "module main
 
 struct Val {
 	s string
@@ -162,6 +188,31 @@ fn alias_if(c bool, p Val, q Val) Vals {
 	mut row := Vals([]Val{})
 	row << if c { p } else { new_val(q.s) }
 	return row
+}
+
+fn alias_init(c bool, p Val, q Val) Vals {
+	mut row := Vals{}
+	row << if c { p } else { q }
+	return row
+}
+
+fn match_params(c bool, p Val, q Val) []Val {
+	return [match c {
+		true { p }
+		else { q }
+	}]
+}
+
+fn dropped_array(c bool, p Val, q Val) []Val {
+	row := [if c { p } else { q }]
+	return [new_val(row[0].s)]
+}
+
+fn dropped_map(c bool, p Val, q Val) []Val {
+	m := {
+		'a': if c { p } else { q }
+	}
+	return [new_val(m['a'].s)]
 }
 
 // check allocates strings of the size of the values, which reuse storage freed too early.
@@ -295,6 +346,46 @@ fn check_alias_if() {
 	}
 }
 
+fn check_alias_init() {
+	p := new_val('p'.repeat(40))
+	q := new_val('q'.repeat(40))
+	for i in 0 .. 4 {
+		row := alias_init(i % 2 == 0, p, q)
+		assert row[0].s.len > 2
+		check('alias_init', p, q)
+	}
+}
+
+fn check_match_params() {
+	p := new_val('p'.repeat(40))
+	q := new_val('q'.repeat(40))
+	for i in 0 .. 4 {
+		row := match_params(i % 2 == 0, p, q)
+		assert row[0].s.len > 2
+		check('match_params', p, q)
+	}
+}
+
+fn check_dropped_array() {
+	p := new_val('p'.repeat(40))
+	q := new_val('q'.repeat(40))
+	for i in 0 .. 4 {
+		row := dropped_array(i % 2 == 0, p, q)
+		assert row[0].s.len > 2
+		check('dropped_array', p, q)
+	}
+}
+
+fn check_dropped_map() {
+	p := new_val('p'.repeat(40))
+	q := new_val('q'.repeat(40))
+	for i in 0 .. 4 {
+		row := dropped_map(i % 2 == 0, p, q)
+		assert row[0].s.len > 2
+		check('dropped_map', p, q)
+	}
+}
+
 fn main() {
 	check_only_params()
 	check_unsafe_param()
@@ -308,16 +399,20 @@ fn main() {
 	check_appended_param()
 	check_alias_param()
 	check_alias_if()
+	check_alias_init()
+	check_match_params()
+	check_dropped_array()
+	check_dropped_map()
 	println('ok')
 }
 "
 
-fn test_autofree_returned_array_shares_params() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_returned_array_shares_params_${os.getpid()}')
+fn test_autofree_returned_array_keeps_params() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_returned_array_keeps_params_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_shared_param_source) or { panic(err) }
+	os.write_file(source, autofree_kept_param_source) or { panic(err) }
 	for jobs in ['1', '4'] {
 		os.setenv('VJOBS', jobs, true)
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
