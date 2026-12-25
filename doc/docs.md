@@ -7852,6 +7852,11 @@ digits only. Missing, malformed or out-of-range values use the corresponding def
 - `VGC_MIN_HEAP` sets the initial and minimum collection threshold in bytes, from 0 to
   18446744073709551615. The default is 268435456 (256 MiB). Set it to 0 to remove the minimum.
 
+The same two settings can be changed from code with `gc_set_percent()` and
+`gc_set_min_heap()`, which is the only way to set them for a program whose environment
+its users do not control. The environment is read once at startup, so a call made before
+the first collection wins over it.
+
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
 Remaining small percentage of objects is freed via GC. The developer doesn't need to change

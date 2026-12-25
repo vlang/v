@@ -355,6 +355,16 @@ pub fn gc_collect() {
 	C.GC_gcollect()
 }
 
+// gc_set_percent sets the allowed growth of the heap as a percentage of the live
+// heap, for the vgc collector (`-gc vgc`). See builtin_notd_gcboehm.c.v.
+// Note that gc_set_percent() is a NOP with the Boehm collector.
+pub fn gc_set_percent(percent int) {}
+
+// gc_set_min_heap sets the minimum collection threshold in bytes, for the vgc
+// collector (`-gc vgc`). See builtin_notd_gcboehm.c.v.
+// Note that gc_set_min_heap() is a NOP with the Boehm collector.
+pub fn gc_set_min_heap(min_heap u64) {}
+
 // gc_enable explicitly enables the GC.
 // Note, that garbage collections are done automatically, when needed in most cases,
 // and also that by default the GC is on, so you do not need to enable it.

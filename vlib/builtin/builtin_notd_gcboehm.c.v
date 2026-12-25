@@ -67,6 +67,27 @@ pub fn gc_collect() {
 	}
 }
 
+// gc_set_percent sets the allowed growth of the heap as a percentage of the live
+// heap, for the vgc collector (`-gc vgc`). A negative value is ignored. It is the
+// code form of the VGC_PERCENT environment variable: the environment is read once
+// at startup, so a call made before the first collection wins over it.
+// With the other collectors it is a NOP.
+pub fn gc_set_percent(percent int) {
+	$if vgc ? {
+		vgc_set_percent(percent)
+	}
+}
+
+// gc_set_min_heap sets the minimum collection threshold in bytes, for the vgc
+// collector (`-gc vgc`). It is the code form of the VGC_MIN_HEAP environment
+// variable: the environment is read once at startup, so a call made before the
+// first collection wins over it. With the other collectors it is a NOP.
+pub fn gc_set_min_heap(min_heap u64) {
+	$if vgc ? {
+		vgc_set_min_heap(min_heap)
+	}
+}
+
 pub type FnGC_WarnCB = fn (msg &char, arg uint)
 
 fn C.GC_get_warn_proc() FnGC_WarnCB

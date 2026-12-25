@@ -62,6 +62,22 @@ fn vgc_is_enabled() bool {
 	return C.vgc_atomic_load_u32(&vgc_heap.gc_enabled) != 0
 }
 
+// vgc_set_percent sets the allowed growth from code (gc_set_percent), with the same
+// bound as the VGC_PERCENT parse: a negative value is invalid and is ignored.
+fn vgc_set_percent(percent int) {
+	if percent < 0 {
+		return
+	}
+	vgc_heap.gc_percent = percent
+	vgc_update_trigger()
+}
+
+// vgc_set_min_heap sets the minimum collection threshold from code (gc_set_min_heap).
+fn vgc_set_min_heap(min_heap u64) {
+	vgc_heap.gc_min_heap = min_heap
+	vgc_update_trigger()
+}
+
 // vgc_stop_wait_ns bounds the wait for the other threads to stop. A thread that is blocked
 // (in a join, a lock or a system call) does not reach a safepoint, and the collection
 // proceeds without it after this time. The previous wait, 1M spins, took about 1-2.5 ms.
