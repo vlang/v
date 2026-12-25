@@ -66,6 +66,27 @@ fn test_skip_n() {
 	assert s.peek() == -1
 }
 
+fn test_skip_n_negative_keeps_pos_in_range() {
+	mut s := textscanner.new('abc')
+	// A negative n must not move pos before the start of the input, where
+	// peek() would read out of bounds.
+	s.skip_n(-2)
+	assert s.pos == 0
+	assert s.peek() == `a`
+	assert s.next() == `a`
+
+	s.skip_n(-5)
+	assert s.pos == 0
+}
+
+fn test_peek_n_zero_is_peek() {
+	mut s := textscanner.new('abc')
+	assert s.peek_n(0) == s.peek()
+	s.next()
+	assert s.peek_n(0) == s.peek()
+	assert s.peek_back_n(0) == s.current()
+}
+
 fn test_peek() {
 	mut s := textscanner.new('abc')
 	assert s.peek() == `a`

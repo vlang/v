@@ -66,11 +66,10 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 		count := branch.value.int()
 		// A statement match over an enum may list members without `else`. A
 		// value outside them, from a cast, runs no arm, as in the C backend.
-		implicit_else := i == children.len - 1
-			&& (subject.enum_name != '' || unmodeled)
 		prove_coverage := subject.typ == .integer && subject.enum_name == ''
-		if count <= 0 || count > parts.len || (i == children.len - 1 && !implicit_else && !prove_coverage) {
-			return g.failure(branch, 'scalar match requires a final else arm')
+		implicit_else := i == children.len - 1 && !prove_coverage
+		if count <= 0 || count > parts.len {
+			return g.failure(branch, 'unsupported match arm')
 		}
 		mut guard := 'false'
 		for pattern_id in parts[..count] {
@@ -266,9 +265,18 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 		state.bindings[arm.rebind_name] = Binding{
 			value: arm.rebind_value
 		}
+		g.jump_scopes << JumpScope{
+			name:  arm.rebind_name
+			outer: Binding{
+				value:  arm.saved_value
+				is_mut: arm.saved_mut
+			}
+			loops: g.loop_frames.len
+		}
 	}
 	defer {
 		if arm.rebind_name != '' {
+			g.jump_scopes.delete_last()
 			state.bindings[arm.rebind_name] = Binding{
 				value:  arm.saved_value
 				is_mut: arm.saved_mut
@@ -278,6 +286,15 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 	mut value := Value{ typ: .void }
 	if wants_value {
 		value = g.value_statements(g.a.node(arm.node), arm.body, mut state)!
+		if value.typ == .array && value.interface_name == '' && !g.in_contract
+			&& g.constant_stack.len == 0 {
+			// Which array the match gives is not known afterwards.
+			g.escape_value(value, state)
+			value = Value{
+				typ:       .opaque
+				type_name: value.type_name
+			}
+		}
 		leaves := value.typ == .void && state.path == 'false'
 		if !leaves && (value.typ in [.array, .dictionary, .channel, .worker, .reference, .void]
 			|| value.interface_name != '') {
@@ -329,18 +346,17 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 		if count <= 0 || count > parts.len {
 			return g.failure(branch, 'unsupported match arm')
 		}
+		last := i == children.len - 1
+		members := parts[..count].any(!g.is_type_pattern(it))
 		mut arm := MatchArm{
 			node:  children[i]
-			guard: guard
+			// V checked that the arms cover every variant, but a cast can give an enum
+			// a value without a member.
+			guard: if last && !members { 'true' } else { guard }
 			body:  parts[count..]
 		}
 		// A `.member` of an unmodeled enum does not change the subject's type.
-		if casts && count == 1 && g.a.node(parts[0]).kind != .enum_val {
-			// `break` or `continue` would carry the arm's binding out of the
-			// arm with the loop state.
-			if parts[count..].any(g.contains_jump(it)) {
-				return g.failure(branch, 'break or continue in a smart-cast match arm is unsupported')
-			}
+		if casts && count == 1 && g.is_type_pattern(parts[0]) {
 			text := g.type_pattern_text(g.a.node(parts[0])) or {
 				return g.failure(branch, 'unsupported match type pattern')
 			}
@@ -365,19 +381,34 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 			}
 		}
 		arms << arm
+		if last && members {
+			arms << MatchArm{
+				node:      children[i]
+				guard:     'true'
+				body:      []flat.NodeId{}
+				uncovered: wants_value
+			}
+		}
 	}
 	if arms.len == 0 { return g.failure(node, 'match has no arms') }
 	return g.match_chain(node, arms, wants_value, mut state)
 }
 
-fn (g &Generator) contains_jump(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+// is_type_pattern reports whether a match pattern names a type. Members of an enum, as
+// `Color.red` or `ui.Color.red`, and constants start with a lowercase letter.
+fn (g &Generator) is_type_pattern(id flat.NodeId) bool {
 	node := g.a.node(id)
-	if node.kind in [.break_stmt, .continue_stmt] { return true }
-	for child in g.a.children_of(node) {
-		if g.contains_jump(child) { return true }
+	if node.kind in [.enum_val, .int_literal, .string_literal, .char_literal, .bool_literal,
+		.float_literal, .range] {
+		return false
 	}
-	return false
+	text := (g.type_pattern_text(node) or { return false }).trim_left('&?!')
+	last := text.all_before('[').all_after_last('.')
+	// `Kind.bool` is a member with the name of a type.
+	plain := !text.contains('.')
+		&& (last in builtin_type_names || last in ['voidptr', 'byteptr', 'charptr'])
+	return plain || last == '' || last[0].is_capital() || text.starts_with('[') || text.starts_with('map[')
+		|| text.starts_with('fn')
 }
 
 // type_pattern_text spells a match type pattern, as `int`, `Pt` or `json2.Null`.
@@ -427,10 +458,22 @@ fn (mut g Generator) string_match(node &flat.Node, subject Value, wants_value bo
 		mut guard := 'false'
 		for pattern_id in parts[..count] {
 			pattern := g.a.node(pattern_id)
-			if pattern.kind != .string_literal {
+			if pattern.kind != .string_literal && (g.in_contract || g.can_change(pattern_id)) {
 				return g.failure(pattern, 'string match patterns must be string literals')
 			}
-			literal := g.string_literal(pattern)!
+			literal := if pattern.kind == .string_literal {
+				g.string_literal(pattern)!
+			} else {
+				g.forgotten_value(pattern_id, mut state)!
+			}
+			if literal.typ == .opaque {
+				unknown := g.fresh_scalar(g.source_text(pattern), .boolean)
+				guard = g.path_or(guard, unknown.term)
+				continue
+			}
+			if literal.typ != .text {
+				return g.failure(pattern, 'string match patterns must be strings')
+			}
 			equal := g.string_operation(pattern, .eq, subject, literal, mut state)!
 			guard = g.path_or(guard, equal.term)
 		}

@@ -161,6 +161,13 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			g.method_targets[int(callee_id)] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
+			if callee.kind == .selector && callee.children_count == 2 && callee.value == '$' {
+				// `x.$method(a)`
+				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
+			}
 			return g.failure(node, 'unsupported indirect call')
 		}
 		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {
@@ -233,7 +240,6 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	saved_record := g.return_record
 	saved_enum := g.return_enum
 	saved_payload := g.return_payload
-	saved_branch := g.in_value_branch
 	saved_defer := g.in_defer
 	saved_scope := g.comptime_scope
 	g.next_symbol++
@@ -247,7 +253,6 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
 	g.return_enum = function.result_enum
-	g.in_value_branch = false
 	g.in_defer = false
 	defer {
 		g.inline_exit = saved_exit
@@ -259,11 +264,11 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.return_bindings = saved_bindings
 		g.return_record = saved_record
 		g.return_enum = saved_enum
-		g.in_value_branch = saved_branch
 		g.in_defer = saved_defer
 		g.comptime_scope = saved_scope
 	}
-	for id in function.body {
+	for index, id in function.body {
+		if g.labels_loop(function.body, index) { continue }
 		// The standalone body proof checks defers. They cannot change
 		// the returned snapshot or any caller binding in this subset.
 		if g.a.node(id).kind != .defer_stmt { g.statement(id, mut state)! }
@@ -276,6 +281,22 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
 	}
 	state.path = g.inline_exit.path
+	if g.inline_exit.path == 'false' && function.result_type != .void
+		&& function.return_bindings.len == 0 {
+		// The body always panics or loops, so any value of the type will do.
+		return Value{
+			...if function.result_type == .record {
+				g.symbolic_record(function.result_record, function.name)
+			} else if function.result_type == .text {
+				g.fresh_text(function.name)
+			} else if function.result_type.is_scalar() || function.result_type.is_float() {
+				g.fresh_scalar(function.name, function.result_type)
+			} else {
+				Value{ typ: .opaque }
+			}
+			present: if function.return_mode != '' { 'false' } else { '' }
+		}
+	}
 	result := if function.body.any(g.contains_defer(it)) {
 		g.rewritten_buffers(g.inline_exit.value)
 	} else {
