@@ -21,6 +21,11 @@ compiler itself, so its answer is the one a build would give.
 
 For just `v_check` and `v_stdlib_doc`, use `v mcp serve --compact`.
 
+Resources are selected at startup: `--resource SPEC` (a URI glob, repeatable)
+changes the published set, whose default is `v://version`, `v://help/*` and
+`v://docs/language`, and `--docs SPEC` exposes workspace files under
+`v://project/`. See `references/TOOLS.md` for the URIs and rules.
+
 Use `skills/list` to discover the compiler's bundled skills. Read their files
 through the resource URIs described in `references/TOOLS.md`.
 

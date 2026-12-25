@@ -8743,12 +8743,23 @@ declares, what does not compile, what a symbol refers to, and the bundled skills
 that describe the language.
 
 ```shell
-v mcp serve                     # over stdio, which is what an MCP client launches
-v mcp serve --http 127.0.0.1:0  # over Streamable HTTP
-v mcp serve --root DIR          # resolve relative paths against DIR
-v mcp serve --read-only         # register no tool that writes a file
-v mcp tools                     # list the tools, with what each one answers
+v mcp serve                          # over stdio, which is what an MCP client launches
+v mcp serve --http 127.0.0.1:0       # over Streamable HTTP
+v mcp serve --root DIR               # resolve relative paths against DIR
+v mcp serve --read-only              # register no tool that writes a file
+v mcp serve --resource 'v://docs/*'  # select built-in resources by URI glob
+v mcp serve --docs 'docs/**/*.md'    # expose workspace files under v://project/
+v mcp serve --no-resources           # publish no document resources
+v mcp tools                          # list the tools, with what each one answers
 ```
+
+Resources are selected separately from tools. By default the server publishes
+`v://version`, every `v://help/<topic>` page and `v://docs/language`;
+`--resource SPEC` (repeatable) selects them with a URI glob, and `all` or `none`
+select everything or nothing. `--no-resources` is `--resource none`.
+`--docs SPEC` exposes workspace files under `v://project/<relative-path>` and is
+opt-in. An unmatched `--resource` pattern stops startup; an unmatched `--docs`
+spec only warns on stderr.
 
 The server is not a separate index. It calls the V parser, checker and formatter
 in process, so it answers correctly about code that does not compile yet. Only the
