@@ -53,17 +53,17 @@ const cached_runtime_function_names = ['__as_cast', '__calloc', '__exit', '__fre
 	'map_hash_int_1', 'map_hash_int_16', 'map_hash_int_2', 'map_hash_int_4', 'map_hash_int_8',
 	'map_hash_string', 'map_map_eq', 'memcpy', 'memdup', 'memdup_align', 'memdup_noscan', 'memmove',
 	'memset', 'min', 'new_array_from_c_array', 'new_array_from_c_array_aligned',
-	'new_array_from_c_array_no_alloc', 'new_array_from_c_array_noscan', 'new_builder', 'new_map',
-	'new_map_aligned', 'pad_left', 'pad_right', 'panic', 'panic_debug', 'panic_frame_done',
-	'panic_frame_pop', 'panic_frame_push', 'panic_frame_relink', 'panic_frames_reset',
-	'panic_recover_frame', 'parse_int', 'parse_uint', 'parser', 'prealloc_scope_begin',
-	'prealloc_scope_end', 'prealloc_scope_free_after', 'print', 'println', 'ptr_str', 'quote',
-	'random', 'realloc_data', 'recover', 'repeat', 'repeat_string', 'string_plus_many', 'sum64',
-	'sum64_string', 'tos', 'tos2', 'tos3', 'tos4', 'tos5', 'v3_multi_cast', 'v3_packed_copy',
-	'v3_packed_format', 'v3_packed_offset', 'v_arena_push', 'v_arena_scope_enter', 'v_fixed_index',
-	'v_fixed_index_i64', 'v_fixed_index_u64', 'v_gettid', 'v_realloc', 'vcalloc', 'vcalloc_noscan',
-	'vgc_memdup_typed', 'vgc_scan_range', 'vmemcmp', 'vmemcpy', 'vmemmove', 'vmemset', 'vrace_read',
-	'vrace_readrange', 'vrace_thread_exit', 'vrace_write', 'vrace_writerange']
+	'new_array_from_c_array_no_alloc', 'new_array_from_c_array_noscan', 'new_array_from_c_array_range',
+	'new_array_from_c_array_range_ni', 'new_builder', 'new_map', 'new_map_aligned', 'pad_left',
+	'pad_right', 'panic', 'panic_debug', 'panic_frame_done', 'panic_frame_pop', 'panic_frame_push',
+	'panic_frame_relink', 'panic_frames_reset', 'panic_recover_frame', 'parse_int', 'parse_uint',
+	'parser', 'prealloc_scope_begin', 'prealloc_scope_end', 'prealloc_scope_free_after', 'print',
+	'println', 'ptr_str', 'quote', 'random', 'realloc_data', 'recover', 'repeat', 'repeat_string',
+	'string_plus_many', 'sum64', 'sum64_string', 'tos', 'tos2', 'tos3', 'tos4', 'tos5', 'v3_multi_cast',
+	'v3_packed_copy', 'v3_packed_format', 'v3_packed_offset', 'v_arena_push', 'v_arena_scope_enter',
+	'v_fixed_index', 'v_fixed_index_i64', 'v_fixed_index_u64', 'v_gettid', 'v_realloc', 'vcalloc',
+	'vcalloc_noscan', 'vgc_memdup_typed', 'vgc_scan_range', 'vmemcmp', 'vmemcpy', 'vmemmove', 'vmemset',
+	'vrace_read', 'vrace_readrange', 'vrace_thread_exit', 'vrace_write', 'vrace_writerange']
 
 // cached_module_function_names are the plain functions of the other modules of
 // vlib that a stage of the compiler spells in a string literal, with the name of

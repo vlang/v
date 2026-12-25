@@ -5,7 +5,7 @@
 
 ## The test does not compile
 
-**`project must include a 'main' module or be a shared library`**
+**"project must include a `main` module or be a shared library (compile with `v -shared`)"**
 
 The file has no `module` line and the directory is not a `main` module. For a test
 beside library code, remove the `module main` line rather than adding one — a
@@ -86,7 +86,9 @@ it makes the test pass for the wrong reason. Assert on presence instead.
 close. Compare with a tolerance:
 
 ```v ignore
-assert (compute() - 0.3).abs() < 1e-9, 'got ${compute()}'
+import math
+
+assert math.abs(compute() - 0.3) < 1e-9, 'got ${compute()}'
 ```
 
 ## The test is flaky

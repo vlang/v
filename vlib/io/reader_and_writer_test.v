@@ -2455,6 +2455,29 @@ fn test_bytes_reader_read_all_binary() {
 	assert read_all(ReadAllConfig{ reader: r })! == data
 }
 
+fn test_bytes_reader_read_from() {
+	mut r := new_bytes_reader([u8(0), 1, 2, 3, 0xff])
+	mut buf := []u8{len: 3}
+	assert r.read_from(2, mut buf)! == 3
+	assert buf[0] == 2 && buf[1] == 3 && buf[2] == 0xff
+	assert r.read_from(4, mut buf)! == 1
+	assert buf[0] == 0xff
+	// Random access does not move the sequential position.
+	assert r.read(mut buf)! == 3
+	assert buf[0] == 0 && buf[1] == 1 && buf[2] == 2
+	// Reading at or past the end returns Eof.
+	for pos in [u64(5), 100, max_u64] {
+		if n := r.read_from(pos, mut buf) {
+			assert false, 'read ${n} bytes at ${pos}, expected Eof'
+		} else {
+			assert err is Eof
+		}
+	}
+	// An empty buffer reads nothing, even at the end.
+	mut empty := []u8{}
+	assert r.read_from(5, mut empty)! == 0
+}
+
 fn test_empty_read_is_a_noop_for_every_reader() {
 	mut empty := []u8{}
 	mut limited := limited_reader(new_string_reader('abc'), 2)

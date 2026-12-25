@@ -223,19 +223,19 @@ fn optimize_memory(mut m ssa.Module) {
 		order := memory_block_order(m, fi)
 		for blk_id in order {
 			known.clear()
-			if m.target.arch == 'arm64' && blk_id != int(m.funcs[fi].blocks[0]) {
+			if m.target.uses_native_ssa() && blk_id != int(m.funcs[fi].blocks[0]) {
 				memory_join_known(m, blk_id, &outgoing, mut known)
 			}
 			pending.clear()
 			optimize_memory_block(mut m, fi, blk_id, &roots, mut known, mut pending, mut dead, mut
 				dead_flag, mut reported)
-			if m.target.arch == 'arm64' {
+			if m.target.uses_native_ssa() {
 				outgoing[blk_id] = known.clone()
 			}
 		}
 		// Forwarding can leave a slot's loads without uses: only loads that are
 		// still used read it now.
-		if m.target.arch == 'arm64' {
+		if m.target.uses_native_ssa() {
 			for val_id in roots.touched {
 				roots.read[val_id] = false
 			}
@@ -497,7 +497,7 @@ fn memory_has_entry(entries []MemoryEntry, entry MemoryEntry) bool {
 fn memory_block_order(m &ssa.Module, fi int) []int {
 	blocks := m.funcs[fi].blocks
 	mut order := []int{cap: blocks.len}
-	if m.target.arch != 'arm64' || blocks.len == 0 {
+	if !m.target.uses_native_ssa() || blocks.len == 0 {
 		for b in blocks {
 			order << int(b)
 		}

@@ -65,6 +65,8 @@ pub fn (app &App) name(mut ctx Context) veb.Result      // read-only app
 - `mut ctx Context` is the request. `ctx` is per-request, so anything on it needs
   no lock.
 - Return `veb.Result`, which is what the `ctx` helpers return.
+- It may return `!veb.Result`: a returned error becomes a JSON envelope through
+  `ctx.error_with`, with status 500 unless the handler set one already.
 
 Path parameters go after `ctx`. Getting this wrong is a compile error, not a
 runtime one.
@@ -136,7 +138,7 @@ with `</html>`, from `$veb.html()` and `ctx.html()` alike.
 // Query string: /search?q=hello&n=3
 q := ctx.query['q'] or { '' }
 
-// Form body, for a POST
+// Form body, for a POST, PUT or PATCH
 name := ctx.form['name'] or { '' }
 
 // Uploaded files, for a multipart POST
@@ -198,6 +200,8 @@ v fmt -verify path/to/veb_app.v
 v run path/to/main.v
 ```
 
-`-check` catches a malformed handler signature and a path parameter that does not
-match the attribute, which are the two mistakes that are otherwise only visible as
-404s.
+`-check` catches handler signature type errors, such as a context that does not
+embed `veb.Context` or a parameter the string route arguments cannot fill. A route
+attribute on a method that does not return `veb.Result` fails at startup, and a
+path parameter count mismatch only prints `[veb] warning: uneven parameters count`
+when the route is requested.

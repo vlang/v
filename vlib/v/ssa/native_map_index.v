@@ -5,7 +5,7 @@ module ssa
 fn (mut b Builder) register_native_map_index_helpers() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_state := b.m.type_store.get_ptr(b.map_state_type)
-	if b.m.target.arch == 'arm64' && 'map_hash_string' in b.runtime_fn_ids {
+	if b.m.target.uses_native_ssa() && 'map_hash_string' in b.runtime_fn_ids {
 		id := b.register_synthetic_function('v_map_string_hash', b.i64_type, [ptr_i8])
 		b.generate_map_string_hash(id)
 	}
@@ -41,7 +41,7 @@ fn (mut b Builder) native_map_key_hash(block BlockID, state ValueID, key ValueID
 }
 
 // Use the production map_hash_bytes algorithm for native string maps.
-// ARM64 can load unaligned words directly. The two end loads overlap on
+// Both native targets can load unaligned words directly. The two end loads overlap on
 // short keys but never read outside the string.
 fn (mut b Builder) generate_map_string_hash(id int) {
 	ptr := b.m.type_store.get_ptr(b.i8_type)
@@ -160,7 +160,7 @@ fn (mut b Builder) generate_native_map_hash_body(func_id int) {
 		ret_type: b.i64_type
 	})
 	mut indirect := custom
-	if b.m.target.arch == 'arm64' && 'map_hash_string' in b.runtime_fn_ids {
+	if b.m.target.uses_native_ssa() && 'map_hash_string' in b.runtime_fn_ids {
 		standard := b.m.add_block(func_id, 'hash_standard_string')
 		indirect = b.m.add_block(func_id, 'hash_indirect')
 		fn_ref := b.m.add_value(.func_ref, b.i64_type, 'map_hash_string', b.runtime_fn_ids['map_hash_string'])
@@ -181,7 +181,7 @@ fn (mut b Builder) generate_native_map_hash_body(func_id int) {
 	ref := b.m.add_value(.func_ref, b.i64_type, 'wyhash', b.fn_ids['wyhash'])
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	secret := b.m.get_or_add_const(b.m.type_store.get_ptr(b.u64_type), '0')
-	if b.m.target.arch == 'arm64' && 'map_hash_string' in b.runtime_fn_ids {
+	if b.m.target.uses_native_ssa() && 'map_hash_string' in b.runtime_fn_ids {
 		b.block_instr1(.ret, string_block, b.void_type, b.map_string_hash(string_block, key))
 	} else {
 		string_ptr := b.block_instr1(.bitcast, string_block, b.m.type_store.get_ptr(b.str_type),
@@ -194,7 +194,7 @@ fn (mut b Builder) generate_native_map_hash_body(func_id int) {
 		string_hash := b.m.add_instr(.call, string_block, b.i64_type, [ref, data, len, zero, secret])
 		b.block_instr1(.ret, string_block, b.void_type, string_hash)
 	}
-	if b.m.target.arch == 'arm64' {
+	if b.m.target.uses_native_ssa() {
 		bytes_block = b.native_map_word_hashes(func_id, bytes_block, size, key, ValueID(0), BlockID(0))
 	}
 	bytes_hash := b.m.add_instr(.call, bytes_block, b.i64_type, [ref, key, size, zero, secret])
@@ -289,7 +289,7 @@ fn (mut b Builder) grow_native_map_slots(id int, start BlockID, state ValueID, o
 // The dense length is a signed 32-bit field, so a zero-based position fits
 // in bits 33..63. Set bit 32 to keep position zero distinct from an empty word
 // even when the cached low hash word is zero.
-fn (mut b Builder) arm64_map_slot(block BlockID, position ValueID, tag ValueID) ValueID {
+fn (mut b Builder) native_map_slot(block BlockID, position ValueID, tag ValueID) ValueID {
 	occupied := b.block_instr2(.or_, block, b.i64_type, tag, b.m.get_or_add_const(b.i64_type, '4294967296'))
 	upper := b.block_instr2(.shl, block, b.i64_type, position, b.m.get_or_add_const(b.i64_type, '33'))
 	return b.block_instr2(.or_, block, b.i64_type, occupied, upper)
@@ -346,7 +346,7 @@ fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	new_slots := b.block_instr3(.call, allocate, ptr_i8, calloc_ref, candidate, eight)
 	old_slots := b.block_instr1(.load, allocate, ptr_i8, slots_ptr)
 	b.block_instr2(.store, allocate, b.void_type, zero, indexed_len_ptr)
-	release := if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	release := if b.m.target.uses_native_ssa() {
 		b.grow_native_map_slots(func_id, allocate, state, old_slots, cap, indexed_len, new_slots,
 			candidate, indexed_len_ptr)
 	} else {
@@ -385,9 +385,9 @@ fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	b.block_instr2(.store, probe_next, b.void_type, next_slot, slot_slot)
 	b.block_instr1(.jmp, probe_next, b.void_type, ValueID(probe))
 	next_index := b.block_instr2(.add, store, b.i64_type, i, one)
-	entry_word := if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	entry_word := if b.m.target.uses_native_ssa() {
 		tag := b.block_instr2(.and_, store, b.i64_type, hash, b.m.get_or_add_const(b.i64_type, '4294967295'))
-		b.arm64_map_slot(store, i, tag)
+		b.native_map_slot(store, i, tag)
 	} else {
 		next_index
 	}
@@ -398,7 +398,7 @@ fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	b.block_instr0(.ret, finish, b.void_type)
 }
 
-// compare_map_strings compares short ARM64 keys with up to two unaligned loads
+// compare_map_strings compares short keys with up to two unaligned loads
 // per string. The first and last words may overlap but never cross either end.
 fn (mut b Builder) compare_map_strings(id int, entry BlockID, left ValueID, right ValueID,
 	found BlockID, next BlockID) {
@@ -493,7 +493,7 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 	check_state := b.m.add_block(func_id, 'map_find_state')
 	check_len := b.m.add_block(func_id, 'map_find_len')
 	prepare := b.m.add_block(func_id, 'map_find_prepare')
-	tagged := b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8
+	tagged := b.m.target.uses_native_ssa()
 	direct_hash := tagged && 'map_hash_string' in b.runtime_fn_ids
 	direct_eq := tagged && 'map_eq_string' in b.runtime_fn_ids
 	dispatch := b.m.add_block(func_id, 'map_find_dispatch')
@@ -564,7 +564,7 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 		// The callback is known to be null. Share the direct string path
 		// and avoid another dispatch through the generic hasher for word keys.
 		byte_keys := b.m.add_block(func_id, 'map_find_hash_bytes')
-		// ARM64 stores the string-key flag independently of the key size.
+		// The native map stores the string-key flag independently of the key size.
 		// Only load the size when dispatching a byte key by width.
 		flag := b.block_instr1(.load, default, b.i8_type, b.map_has_string_keys_ptr(default, state))
 		string_key := b.block_instr2(.ne, default, b.i1_type, flag, b.m.get_or_add_const(b.i8_type, '0'))
@@ -578,7 +578,7 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 	} else {
 		hash = b.native_map_key_hash(lookup, state, key)
 	}
-	// Reload the table pointer on collisions in two-argument ARM64 probes
+	// Reload the table pointer on collisions in two-argument probes
 	// that retain a dense position. This frees a saved register pair.
 	table := if tagged && mode in [.index, .get_check] { probe } else { lookup }
 	slots_ptr := b.map_state_field_ptr(table, state, 6)

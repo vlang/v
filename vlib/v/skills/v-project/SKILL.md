@@ -35,6 +35,8 @@ v new --web myapp     # veb web app
 
 `v new mylib --lib` fails with *"too many arguments"*: flag parsing stops at the
 project name, so the later flag is read as another argument.
+`--agents-md` is a separate flag both `new` and `init` accept; it also writes an
+`AGENTS.md` contributor contract.
 
 ## What each template makes
 
@@ -45,7 +47,8 @@ project name, so the later flag is read as another argument.
 | `--web` | `main.v` | `main` | `assets/main.css`, `templates/index.html` |
 
 All three also create `v.mod`, `.editorconfig`, `.gitattributes` and
-`.gitignore`. A `-` in the name becomes `_` in the module name. With `v init --lib`
+`.gitignore`. `v new` rejects a `-` in the name; `v init` replaces `-` with `_` in
+the module name it derives from the directory. With `v init --lib`
 in a directory whose name differs from the module name, the library goes into a
 `<name>/` subdirectory, because imports resolve directories.
 
@@ -72,15 +75,15 @@ For example:
 v new myapp < /dev/null
 ```
 
-If git is installed and the directory is not already a git project, `git init`
-runs as part of setup.
+If the directory is not already a git project, `git init` runs as part of setup;
+setup fails if git is missing.
 
 ## After it exists
 
 ```bash
 cd myapp
 v run .          # build and run an executable or web project
-v -check .       # type-check only
+v -check -shared .  # type-check only (a library has no `main` module)
 v test .         # run the tests
 ```
 

@@ -42,3 +42,13 @@ fn test_secure_zero_leaves_bytes_past_len() {
 	assert unsafe { p[2] } == 3
 	assert unsafe { p[3] } == 4
 }
+
+fn test_secure_zero_memory_only_touches_size_bytes() {
+	mut words := [u32(0x01020304), 0x05060708, 0x090a0b0c]
+	unsafe { subtle.secure_zero_memory(&words[1], int(sizeof(u32))) }
+	assert words == [u32(0x01020304), 0, 0x090a0b0c]
+	unsafe { subtle.secure_zero_memory(&words[0], 0) }
+	unsafe { subtle.secure_zero_memory(&words[0], -1) }
+	unsafe { subtle.secure_zero_memory(nil, 0) }
+	assert words == [u32(0x01020304), 0, 0x090a0b0c]
+}

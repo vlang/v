@@ -13,7 +13,9 @@ struct TestingScriptCase {
 }
 
 fn test_testing_script_rejects_empty_real_runner_selections() {
-	root := os.join_path(os.vtmp_dir(), 'v testing script review ${os.getpid()}')
+	// A short shared root: the tool cache entry and stage names are long, and Windows
+	// rejects paths past MAX_PATH.
+	root := os.join_path(os.temp_dir(), 'vtest_review_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	suite := os.join_path(root, 'suite')

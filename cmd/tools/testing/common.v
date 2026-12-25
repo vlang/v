@@ -1837,7 +1837,7 @@ pub fn building_any_v_binaries_failed() bool {
 		['-o', 'v_g', '-g'],
 		['-o', 'v_cg', '-cg'],
 	]
-	production_with_gcc := v_binaries_ccompiler_is_gcc(inherited_options, production_cc)
+	production_compiler := v_binaries_production_compiler(inherited_options, production_cc)
 	mut builds := []&VBinaryBuild{}
 	for options in v_build_options {
 		mut args := [vexe]
@@ -1849,7 +1849,7 @@ pub fn building_any_v_binaries_failed() bool {
 		builds << &VBinaryBuild{
 			args:   args
 			cmd:    args.map(os.quoted_path(it)).join(' ')
-			memory: v_binary_build_memory(options, production_with_gcc)
+			memory: v_binary_build_memory(options, production_compiler)
 		}
 	}
 	mut bmark := benchmark.new_benchmark()
@@ -1865,7 +1865,10 @@ pub fn building_any_v_binaries_failed() bool {
 		callback: build_v_binary
 	)
 	builders.set_shared_context(budget)
+	builds_done := chan bool{cap: 1}
+	least_free := spawn least_free_memory(builds_done)
 	builders.work_on_items(builds)
+	builds_done <- true
 	for build in builds {
 		bmark.step()
 		if build.failed {
@@ -1889,7 +1892,29 @@ pub fn building_any_v_binaries_failed() bool {
 	bmark.stop()
 	h_divider()
 	eprintln(bmark.total_message('building v binaries'))
+	// Shows whether the estimates of v_binary_build_memory hold.
+	total := u64(runtime.total_memory() or { 0 })
+	eprintln('Least free memory during the builds: ${least_free.wait() >> 20} MB of ${total >> 20} MB.')
 	return failed
+}
+
+// least_free_memory returns the least free physical memory seen until `done` receives a value.
+fn least_free_memory(done chan bool) u64 {
+	mut least := u64(runtime.free_memory() or { return 0 })
+	for {
+		select {
+			_ := <-done {
+				return least
+			}
+			time.second {
+				free := u64(runtime.free_memory() or { continue })
+				if free < least {
+					least = free
+				}
+			}
+		}
+	}
+	return least
 }
 
 // VBinaryBuild is one build of cmd/v by building_any_v_binaries_failed.
@@ -1905,9 +1930,16 @@ mut:
 
 const gib = u64(1) << 30
 
-// v_binaries_ccompiler_is_gcc reports whether GCC makes the production builds: the C compiler that
+// VBinaryCompiler is a kind of C compiler, by the memory that its production builds need.
+enum VBinaryCompiler {
+	gcc
+	msvc
+	other
+}
+
+// v_binaries_production_compiler returns what makes the production builds: the C compiler that
 // was chosen for them, or else the last `-cc` of the inherited options.
-fn v_binaries_ccompiler_is_gcc(inherited_options []string, production_cc string) bool {
+fn v_binaries_production_compiler(inherited_options []string, production_cc string) VBinaryCompiler {
 	mut ccompiler := production_cc
 	if ccompiler == '' {
 		for i, option in inherited_options {
@@ -1919,10 +1951,17 @@ fn v_binaries_ccompiler_is_gcc(inherited_options []string, production_cc string)
 		}
 	}
 	if ccompiler == '' {
-		return false
+		return .other
+	}
+	if ccompiler == 'msvc' {
+		return .msvc
 	}
 	version := os.exec([ccompiler, '--version'])
-	return version.exit_code == 0 && ccompiler_version_is_gcc(version.output)
+	return if version.exit_code == 0 && ccompiler_version_is_gcc(version.output) {
+		.gcc
+	} else {
+		.other
+	}
 }
 
 // ccompiler_version_is_gcc reports whether `output` is what GCC prints for `--version`. The `gcc`
@@ -1933,15 +1972,20 @@ fn ccompiler_version_is_gcc(output string) bool {
 
 // v_binary_build_memory estimates the peak memory of a build of cmd/v with `options`. A production
 // build is one C compilation unit: Clang peaked at 4.5 GB, and at 9 GB with debug information,
-// while GCC stayed below 2.5 GB in both cases. Other compilers are assumed to be like Clang.
-fn v_binary_build_memory(options []string, with_gcc bool) u64 {
+// while GCC stayed below 2.5 GB in both cases. MSVC was not measured. It optimizes one function
+// at a time, without link-time optimization, so two of its builds are assumed to fit in 16 GB.
+// Other compilers are assumed to be like Clang.
+fn v_binary_build_memory(options []string, compiler VBinaryCompiler) u64 {
 	if '-prod' !in options {
 		return 2 * gib
 	}
-	if with_gcc {
-		return 3 * gib
+	return match compiler {
+		.gcc { 3 * gib }
+		.msvc { 5 * gib }
+		.other {
+			if '-g' in options { 9 * gib } else { 5 * gib }
+		}
 	}
-	return if '-g' in options { 9 * gib } else { 5 * gib }
 }
 
 // v_binaries_memory_limit is how much memory the builds of building_any_v_binaries_failed may use

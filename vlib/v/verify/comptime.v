@@ -90,7 +90,13 @@ fn comptime_split(text string, op string) (string, string, bool) {
 // `T`, `T.unaliased_typ`, `field.typ` or `method.return_type`.
 fn reads_metadata(text string) bool {
 	path := text.trim_space()
-	return path != '' && path.split('.').all(is_comptime_flag_name(it))
+	// `method.args[0].typ`
+	return path != '' && path.split('.').all(fn (part string) bool {
+		name := part.all_before('[')
+		index := part[name.len..]
+		return is_comptime_flag_name(name) && (index == '' || (index.len > 2 && index.ends_with(']')
+			&& index[1..index.len - 1].bytes().all(it.is_digit())))
+	})
 }
 
 // comptime_atom names the unknown answer to a question about a type or about
@@ -364,7 +370,7 @@ fn runs_type_defaults(node &flat.Node) bool {
 // parser keeps as source text. Their values are chosen by the build.
 fn (mut g Generator) comptime_call_value(node &flat.Node, mut state State) !Value {
 	name := node.value[1..].all_before('(')
-	if name in ['zero', 'new'] {
+	if name in ['zero', 'new', 'embed_file'] {
 		// The defaults of the fields of a type can run any code.
 		g.unseen_effect(node, true, mut state)!
 		return Value{
@@ -396,7 +402,11 @@ fn is_dynamic_field(node &flat.Node) bool {
 // its type and value, are not known.
 fn (mut g Generator) dynamic_field(node &flat.Node, mut state State) !Value {
 	g.opaque_operand(g.a.child(node, 0), state) or {
-		return g.failure(node, 'a field named at compile time requires an unmodeled struct')
+		if g.in_contract || g.constant_stack.len > 0
+			|| g.forgotten_value(g.a.child(node, 0), mut state)!.typ != .opaque {
+			return g.failure(node, 'a field named at compile time requires an unmodeled struct')
+		}
+		Value{}
 	}
 	g.forget_value(g.a.child(node, 1), mut state)!
 	return Value{

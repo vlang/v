@@ -60,7 +60,7 @@ fn text(x int) int { return x.str().len }
 
 fn test_calls_to_skipped_functions_do_not_skip_the_caller() ! {
 	program := abstract_program('fn hard(xs []string) int {
-	outer: for { break outer }
+	again: unsafe { goto again }
 	return xs.len
 }
 fn caller(xs []string, d int) int {
@@ -81,7 +81,7 @@ fn test_abstract_calls_with_ambiguous_results_and_shared_handles() ! {
 fn C.value() u32
 fn ambiguous() int { return C.value() }
 fn hard(values map[string]int) int {
-	outer: for { break outer }
+	again: unsafe { goto again }
 	return 0
 }
 fn sharing() int {
@@ -97,8 +97,9 @@ fn handles() {
 ')!
 	// The declarations disagree, so the result is any `int`.
 	assert abstract_skip_reason(program, 'ambiguous') == ''
-	// V lets a callee write an immutable map through a `mut` field.
-	assert abstract_skip_reason(program, 'sharing').contains('maps')
+	// V lets a callee write an immutable map through a `mut` field, so nothing is known
+	// about a map that a call receives.
+	assert abstract_skip_reason(program, 'sharing') == ''
 	assert abstract_skip_reason(program, 'handles').contains('channel')
 }
 

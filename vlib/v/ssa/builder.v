@@ -552,6 +552,14 @@ fn (mut b Builder) register_types() {
 			continue
 		}
 		if node.kind == .struct_decl {
+			// Linux AMD64 passes pthread_t in a single integer register. The
+			// empty typedef declaration in v.workers is an opaque handle.
+			if node.value_text() == 'C.pthread_t' && b.m.target.is_linux()
+				&& b.m.target.is_amd64() && b.m.target.ptr_size == 8 {
+				typ_id := b.struct_type_id_for_decl(node.source_value_id(), cur_module)
+				b.m.type_store.types[typ_id] = b.m.type_store.types[b.u64_type]
+				continue
+			}
 			mut is_packed := 'packed' in node.typ_text().split(',')
 			if node_idx + 1 < b.a.nodes.len {
 				attr := b.a.nodes[node_idx + 1]
@@ -2604,13 +2612,22 @@ fn (mut b Builder) register_functions() {
 		b.register_at_exit_runtime()
 	}
 	b.register_embed_file_interface_stubs()
+	// Linked runtime objects already define these helpers. Emitting the SSA
+	// fallbacks too would give each symbol two definitions.
 	b.register_pthread_compat_stubs()
+	if !b.use_native_c_sources {
+		b.register_modulecache_stubs()
+		if b.m.target.ptr_size == 8 {
+			b.register_native_worker_helpers()
+			b.register_native_telemetry_helpers()
+		}
+	}
+	b.register_rwlockattr_stub()
 	b.register_prealloc_allocator_stubs()
 	b.register_prealloc_atomic_stubs()
 	b.register_atomic_builtin_stubs()
 	b.register_process_capture_helpers()
 	b.register_file_check_stubs()
-	b.register_modulecache_stubs()
 	b.register_fd_macro_stubs()
 	b.register_signal_macro_stubs()
 	b.register_os_stat_stubs()
@@ -2622,7 +2639,6 @@ fn (mut b Builder) register_functions() {
 	if b.m.target.ptr_size == 8 { b.register_native_allocation_helpers() }
 	if b.m.target.ptr_size == 8 { b.register_native_header_helpers() }
 	if b.m.target.ptr_size == 8 { b.register_native_signal_helpers() }
-	if b.m.target.ptr_size == 8 { b.register_native_worker_helpers() }
 	// The source-fn registration above registered every `@[export]` body;
 	// now rebind the libc extern names it shadows.
 	b.bind_export_fn_shadows()
@@ -3047,7 +3063,11 @@ fn (mut b Builder) collect_export_fn_shadows() {
 			continue
 		}
 		for raw in attr.generic_params() {
-			if b.m.target.arch == 'arm64' && !is_c_decl && raw.trim_space() == 'inline' {
+			if is_c_decl && raw.trim_space() == 'c_extern' {
+				b.m.linked_c_externs[node.value_text().trim_string_left('C.')] = true
+				continue
+			}
+			if b.m.target.uses_native_ssa() && !is_c_decl && raw.trim_space() == 'inline' {
 				b.m.inline_fns[fn_name] = true
 				continue
 			}
@@ -4312,7 +4332,7 @@ fn (mut b Builder) register_string_plus_stubs() {
 	if many_id := b.register_runtime_function('string_plus_many', b.str_type, p_many) {
 		b.generate_string_plus_many_body(many_id)
 	}
-	if b.m.target.arch == 'arm64' {
+	if b.m.target.uses_native_ssa() {
 		for n in 3 .. max_short_join_parts + 1 {
 			b.register_short_string_join(n)
 		}
@@ -4359,7 +4379,7 @@ fn (mut b Builder) register_short_string_join(n int) {
 // copy of a borrowed/interior buffer use emit_make_owned_string.
 fn (mut b Builder) emit_make_string(block_id BlockID, data ValueID, len64 ValueID, is_lit int) ValueID {
 	is_lit_const := b.m.get_or_add_const(b.resolve_type(flat.source_type_int), is_lit.str())
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		return b.block_instr3(.inline_string_init, block_id, b.str_type, data, len64, is_lit_const)
 	}
 	ptr_string := b.m.type_store.get_ptr(b.str_type)
@@ -5318,7 +5338,7 @@ fn (mut b Builder) register_map_runtime_stubs() {
 		b.generate_map_find_body(find_id)
 	}
 
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
 		probe := b.register_synthetic_function('v_map_find_for_insert', b.i64_type, [
 			ptr_map,
@@ -5822,7 +5842,7 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 	// A fresh map has no dense storage. Keep its clone lazy too, while
 	// still copying the key callbacks and alignment metadata below.
 	mut ready := blk_clone
-	if b.m.target.arch == 'arm64' {
+	if b.m.target.uses_native_ssa() {
 		storage := b.m.add_block(func_id, 'map_clone_storage')
 		ready = b.m.add_block(func_id, 'map_clone_metadata')
 		zero := b.m.get_or_add_const(b.i64_type, '0')
@@ -5910,7 +5930,7 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 		b.block_instr1(.jmp, blk_bitmap, b.void_type, ValueID(blk_ready))
 	}
 
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		// calloc already gave the empty clone a valid zero-length index.
 		rebuild := b.m.add_block(func_id, 'map_clone_index')
 		done := b.m.add_block(func_id, 'map_clone_done')
@@ -7208,24 +7228,32 @@ fn (mut b Builder) register_wasm_memdup_stub() {
 
 fn (mut b Builder) register_pthread_compat_stubs() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	if zero_id := b.register_runtime_c_function('v_pthread_zero', b.u64_type, []TypeID{}) {
-		b.generate_const_body_with_params(zero_id, b.u64_type, '0', []TypeID{})
-	}
-	mut p_create := []TypeID{}
-	p_create << ptr_i8
-	p_create << b.i64_type
-	p_create << ptr_i8
-	p_create << ptr_i8
-	if create_id := b.register_runtime_c_function('v_pthread_create_with_stack', b.i32_type, p_create) {
-		// Without real atomics, a target stays on the pool's synchronous fallback.
-		if b.target_lowers_atomics() {
-			b.generate_pthread_create_body(create_id)
-		} else {
-			b.generate_const_body_with_params(create_id, b.i32_type, '11', p_create)
+	if !b.use_native_c_sources {
+		if zero_id := b.register_runtime_c_function('v_pthread_zero', b.u64_type, []TypeID{}) {
+			b.generate_const_body_with_params(zero_id, b.u64_type, '0', []TypeID{})
 		}
+	} else if b.target_lowers_atomics() {
+		return
 	}
+	// Without atomic and channel instructions the worker pool must run tasks
+	// synchronously. Keep the fallback private when the real helper is linked.
+	params := [ptr_i8, b.i64_type, ptr_i8, ptr_i8]
+	name := 'v_pthread_create_with_stack'
+	create_id := if b.use_native_c_sources {
+		b.register_synthetic_c_function_as(name, '__ssa_sync_worker_create', b.i32_type, params)
+	} else {
+		b.register_runtime_c_function(name, b.i32_type, params) or { return }
+	}
+	if b.target_lowers_atomics() {
+		b.generate_pthread_create_body(create_id)
+	} else {
+		b.generate_const_body_with_params(create_id, b.i32_type, '11', params)
+	}
+}
+
+fn (mut b Builder) register_rwlockattr_stub() {
 	mut p_setkind := []TypeID{}
-	p_setkind << ptr_i8
+	p_setkind << b.m.type_store.get_ptr(b.i8_type)
 	p_setkind << b.i32_type
 	if setkind_id := b.register_runtime_c_function('pthread_rwlockattr_setkind_np', b.i32_type,
 		p_setkind) {
@@ -7856,15 +7884,15 @@ fn (mut b Builder) generate_new_map_body(func_id int, keys_are_bytes bool) {
 		eq_ptr := b.map_state_field_ptr(entry, state, 10)
 		clone_ptr := b.map_state_field_ptr(entry, state, 11)
 		free_ptr := b.map_state_field_ptr(entry, state, 12)
-		// ARM64 hashes and compares 4- and 8-byte keys inline when the map has
+		// Both native targets hash and compare 4- and 8-byte keys inline when the map has
 		// no callbacks. The builtin integer callbacks would only add an
 		// indirect call to every lookup and comparison.
-		stored_hash := if b.m.target.arch == 'arm64' {
+		stored_hash := if b.m.target.uses_native_ssa() {
 			b.drop_builtin_map_callbacks(entry, hash_fn, ['map_hash_int_4', 'map_hash_int_8'])
 		} else {
 			hash_fn
 		}
-		stored_eq := if b.m.target.arch == 'arm64' {
+		stored_eq := if b.m.target.uses_native_ssa() {
 			b.drop_builtin_map_callbacks(entry, eq_fn, ['map_eq_int_4', 'map_eq_int_8'])
 		} else {
 			eq_fn
@@ -8051,7 +8079,7 @@ fn (mut b Builder) generate_map_find_body(func_id int) {
 
 // generate_map_exists_body supports generate map exists body handling for Builder.
 fn (mut b Builder) generate_map_exists_body(func_id int) {
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		b.generate_native_map_find_body(func_id, .exists)
 		return
 	}
@@ -8069,7 +8097,7 @@ fn (mut b Builder) generate_map_exists_body(func_id int) {
 
 // generate_map_get_body supports generate map get body handling for Builder.
 fn (mut b Builder) generate_map_get_body(func_id int) {
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		b.generate_native_map_find_body(func_id, .get)
 		return
 	}
@@ -8101,7 +8129,7 @@ fn (mut b Builder) generate_map_get_body(func_id int) {
 
 // generate_map_get_check_body supports generate map get check body handling for Builder.
 fn (mut b Builder) generate_map_get_check_body(func_id int) {
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	if b.m.target.uses_native_ssa() {
 		b.generate_native_map_find_body(func_id, .get_check)
 		return
 	}
@@ -8213,7 +8241,7 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 	val_size_arg := b.func_add_argument(func_id, b.i64_type, 'val_size')
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 
-	tag_slot := if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	tag_slot := if b.m.target.uses_native_ssa() {
 		b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.i64_type))
 	} else {
 		ValueID(0)
@@ -8391,7 +8419,7 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 			slots := b.block_instr1(.load, commit, ptr_i8, b.map_state_field_ptr(commit, state, 6))
 			dest := b.block_instr2(.add, commit, b.m.type_store.get_ptr(b.i64_type), slots, offset)
 			tag := b.block_instr1(.load, commit, b.i64_type, tag_slot)
-			word := b.arm64_map_slot(commit, len, tag)
+			word := b.native_map_slot(commit, len, tag)
 			b.block_instr2(.store, commit, b.void_type, word, dest)
 			b.block_instr2(.store, commit, b.void_type, new_len, b.map_state_field_ptr(commit, state, 8))
 			b.block_instr0(.ret, commit, b.void_type)
@@ -13414,6 +13442,12 @@ fn (mut b Builder) sizeof_expr_operand(id flat.NodeId) int {
 			return b.m.type_size(b.float_literal_type(id, node))
 		}
 		else {
+			// The checker records a type for only some expression nodes, so
+			// resolve the remaining ones (an arithmetic operand, for example)
+			// instead of reporting a size of 0.
+			if b.tc != unsafe { nil } {
+				return b.sizeof_type_name(b.tc.resolve_type(id).source_type_id())
+			}
 			return 0
 		}
 	}
@@ -20440,7 +20474,7 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 		// Keep native string fields in SSA form until the descriptor is consumed.
 		// Evaluate explicit fields and defaults in the usual source order.
 		typ := b.m.type_store.types[typ_id]
-		direct := b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8
+		direct := b.m.target.uses_native_ssa()
 			&& (typ_id == b.str_type || struct_name_id == flat.source_type_string)
 			&& typ.field_names == ['str', 'len', 'is_lit'] && typ.fields.len == 3
 			&& b.m.struct_field_size(typ_id, 0) == 8 && b.m.struct_field_size(typ_id, 1) == 8
@@ -20999,7 +21033,7 @@ fn (mut b Builder) build_string_interp(node flat.Node) ValueID {
 	// A single join avoids allocating and copying each growing prefix.
 	// Evaluate parts in source order and pass their addresses individually
 	// for short joins or as a contiguous array for longer ones.
-	join := b.m.target.arch == 'arm64' && n >= 3 && 'string_plus_many' in b.fn_ids
+	join := b.m.target.uses_native_ssa() && n >= 3 && 'string_plus_many' in b.fn_ids
 	short := join && n <= max_short_join_parts
 	mut args := []ValueID{}
 	if short {
@@ -22074,9 +22108,13 @@ fn (mut b Builder) register_synthetic_function(name string, ret TypeID, params [
 }
 
 fn (mut b Builder) register_synthetic_c_function(name string, ret TypeID, params []TypeID) int {
-	extern_name := 'C.${name}'
 	// Only the C-qualified call should reach the helper when V owns the bare name.
-	synthetic_name := if b.source_fn_names[name] { extern_name } else { name }
+	synthetic_name := if b.source_fn_names[name] { 'C.${name}' } else { name }
+	return b.register_synthetic_c_function_as(name, synthetic_name, ret, params)
+}
+
+fn (mut b Builder) register_synthetic_c_function_as(name string, synthetic_name string, ret TypeID, params []TypeID) int {
+	extern_name := 'C.${name}'
 	func_id := b.register_synthetic_function(synthetic_name, ret, params)
 	fn_type := b.fn_types[synthetic_name]
 	b.fn_ids[extern_name] = func_id

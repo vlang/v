@@ -121,7 +121,7 @@ fn test_project_optional_ast_children_do_not_panic_or_certify_loops() ! {
 	}
 }
 
-fn test_project_real_base64_source_keeps_supported_helpers_and_skips_the_rest() ! {
+fn test_project_real_base64_source_is_supported() ! {
 	path := os.join_path(@VMODROOT, 'vlib', 'encoding', 'base64', 'base64.v')
 	source := os.read_file(path)!
 	program := generate_sources([SourceFile{
@@ -130,7 +130,7 @@ fn test_project_real_base64_source_keeps_supported_helpers_and_skips_the_rest() 
 		module_name: 'encoding.base64'
 	}], 64)!
 	assert program.functions > 0
-	assert program.skipped.len > 0
+	assert program.skipped.len == 0, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'encoding.base64.assemble64')
 	assert program.obligations.any(it.function_name == 'encoding.base64.decode_strict')
 }
@@ -159,6 +159,26 @@ fn test_project_directives_in_one_file_block_the_whole_module() ! {
 	assert program.skipped.len == 1
 	assert program.skipped[0].function_name == 'library.scalar'
 	assert program.skipped[0].reason.contains('directives')
+}
+
+fn test_project_flags_of_module_macros_and_intrinsics_rename_no_v_name() ! {
+	for flag, accepted in {
+		'-DV_LIBRARY_FAST=1':   true
+		'-DV_OTHER_FAST=1':     false
+		'-D_mm_pause=yield':    true
+		'-Dvalue=other':        false
+		'-D_mm=value':          false
+		'-Dlibrary__scalar=no': false
+	} {
+		program := generate_sources([
+			SourceFile{
+				file:        'library/scalar.c.v'
+				source:      'module library\n#flag ${flag}\npub fn scalar(value int) { assert value == value }'
+				module_name: 'library'
+			},
+		], 64)!
+		assert (program.functions == 1) == accepted, flag
+	}
 }
 
 fn test_project_comptime_constants_are_not_trusted_as_parsed_literals() ! {
@@ -271,4 +291,59 @@ fn test_project_function_constants_use_the_declaring_module_and_source_file() ! 
 		checked := check(obligation, SolverConfig{ executable: executable })!
 		assert checked.status == .proved, '${obligation.function_name}: ${checked.detail}'
 	}
+}
+
+fn selective_program(client string, helpers string) !Program {
+	return generate_sources([
+		SourceFile{
+			file:        'client.v'
+			source:      'import helpers { value }\n' + client
+			module_name: 'main'
+			imports:     {
+				'helpers': 'helpers'
+			}
+		},
+		SourceFile{
+			file:          'helpers/api.v'
+			source:        'module helpers\n' + helpers
+			module_name:   'helpers'
+			is_dependency: true
+		},
+	], 64)
+}
+
+fn test_project_selective_imports_name_the_function_of_their_module() ! {
+	helper := 'pub fn value(x int) int requires x > 0 ensures result == 1 { return 1 }'
+	program := selective_program('fn client() { assert value(3) == 1 }', helper)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.any(it.function_name == 'client'
+		&& it.dependencies.any(it == 'helpers.value'))
+	// A local function value hides the import.
+	hidden := selective_program('fn client(value fn (int) int) { assert value(3) == 1 }', helper)!
+	assert !hidden.obligations.any(it.function_name == 'client'
+		&& it.dependencies.any(it == 'helpers.value'))
+	private := selective_program('fn client() { assert value(3) == 1 }', helper.replace('pub ', ''))!
+	assert private.skipped.any(it.function_name == 'client' && it.reason.contains('not public')), private.skipped.str()
+
+	both := selective_program('fn value(x int) int { return 2 }\nfn client() { assert value(3) == 1 }',
+		helper)!
+	assert both.skipped.any(it.function_name == 'client' && it.reason.contains('both declared')), both.skipped.str()
+}
+
+fn test_project_a_module_can_name_itself() ! {
+	program := generate_sources([
+		SourceFile{
+			file:        'library/own.v'
+			source:      'module library
+const size = 3
+fn half(x int) int requires x > 0 ensures result == 1 { return 1 }
+pub fn f() { assert library.size == 3; assert library.half(2) == 1 }
+pub fn g(library []int) { assert library.len == 3 }'
+			// The command names a selected directory `main`.
+			module_name: 'main'
+		},
+	], 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.any(it.function_name == 'f'
+		&& it.dependencies.any(it == 'half'))
 }

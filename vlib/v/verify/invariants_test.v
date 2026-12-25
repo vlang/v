@@ -58,7 +58,7 @@ fn test_method_resolution_across_files_and_failed_dependencies() ! {
 				struct Box { x int }
 				struct Other { x int }
 				fn (b Box) get() int { return b.x }
-				fn (b Other) get() int { outer: for { continue outer }
+				fn (b Other) get() int { again: unsafe { goto again }
 				return 0 }
 				fn (b Box) recurse() { b.recurse() }'
 		},

@@ -1150,9 +1150,25 @@ fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagP
 
 const c_link_plan_manifest_format = 'format=v3-c-link-plan-v10'
 
+// Link plans are written with LF. Use the byte search for their long paths,
+// retaining split_into_lines semantics for other line endings and empty lines.
+fn c_link_plan_lines(content string) []string {
+	if content.contains_u8(`\r`) {
+		return content.split_into_lines()
+	}
+	mut lines := []string{}
+	mut start := 0
+	for start < content.len {
+		end := content.index_after('\n', start) or { content.len }
+		lines << content[start..end]
+		start = end + 1
+	}
+	return lines
+}
+
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
-	lines := content.split_into_lines()
+	lines := c_link_plan_lines(content)
 	if lines.len < 5 || lines[0] != c_link_plan_manifest_format {
 		return none
 	}
@@ -1217,6 +1233,13 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 		if line_index == 0 {
 			continue
 		}
+		if proven_entries[line_index] {
+			// The first pass already validated this absent entry.
+			if refreshed {
+				refreshed_lines << line
+			}
+			continue
+		}
 		if line.starts_with('requests=') {
 			plan.requests = line.all_after('requests=').int()
 			saw_requests = true
@@ -1253,12 +1276,10 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 				}
 			}
 		} else if line.starts_with('missing=') || line.starts_with('absent_entry=') {
-			if !proven_entries[line_index] {
-				if dependency_metadata[dependency_index].len != 0 {
-					return none
-				}
-				dependency_index++
+			if dependency_metadata[dependency_index].len != 0 {
+				return none
 			}
+			dependency_index++
 		} else if line == 'complete=1' {
 			complete = true
 		} else if !line.starts_with('absent_directory=') {
@@ -4102,10 +4123,6 @@ fn input_is_v_compiler_entry(input_file string) bool {
 	return normalized.ends_with('/vlib/v/v.v')
 }
 
-// amd64_prod_ssa_optimizer_max_values bounds the global optimizer's peak memory.
-// Larger modules retain production register allocation and optimized C inputs.
-const amd64_prod_ssa_optimizer_max_values = 1_000_000
-
 struct Amd64NativeSupport {
 	source string
 	object string
@@ -4806,14 +4823,10 @@ fn v_parallel_c_declaration_header(prefix string, vroot string) (string, string)
 		}
 		if !in_native_directives { continue }
 		if argument := v_include_directive_argument(line) {
-			// These compiler-owned interfaces have no mutable static storage.
-			// Their contracts are explicit; their bodies are never inspected here.
-			guard := '"' + c_include_path(os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h')) + '"'
-			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
-			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
-			normalized := argument.replace('\\', '/')
-			if reason.len == 0 && !argument.starts_with('<') && normalized != guard
-				&& normalized != poll_interface {
+			// V never opens a header to look for state, so only system headers and the
+			// headers of the explicit stateless contract can be repeated in every unit.
+			if reason.len == 0 && !argument.starts_with('<')
+				&& !v_parallel_c_stateless_include(argument, vroot) {
 				reason = 'native include ${argument} may contain shared state'
 			}
 		}
@@ -15424,7 +15437,19 @@ pub fn run(args []string) {
 				'openbsd' { 'openbsd_bare' }
 				'netbsd' { 'netbsd_bare' }
 				'dragonfly' { 'dragonfly_bare' }
-				'macos', 'darwin' { 'macos_bare' }
+				'macos', 'darwin' {
+					// Portable output keeps the bodies of macos_bare's `$if amd64`
+					// files, whose startup, abort trap and signal entry have no
+					// arm64 version. Native arm64 builds drop them and keep libSystem.
+					if prefs.output_cross_c && prefs.backend == 'c' && prefs.target.arch == 'arm64'
+						&& 'freestanding' in prefs.user_defines
+						&& 'v_bare_libc' !in prefs.user_defines {
+						eprintln('v: portable C output (`-cross`, `-os cross`) does not support -freestanding for a macos arm64 target')
+						eprintln('(its standalone runtime is amd64-only; build without `-cross` to keep libSystem on arm64, or pass `-arch amd64`)')
+						exit(1)
+					}
+					'macos_bare'
+				}
 				'android', 'termux' { 'linux_bare' }
 				'solaris' { 'solaris_bare' }
 				'vinix' { 'linux_bare' }
@@ -18451,25 +18476,8 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			b.step('ssa build')
-			b.metric('SSA values before optimize', m.values.len, 'values')
-			b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
-			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
-
-			run_ssa_optimizer := is_prod && m.values.len <= amd64_prod_ssa_optimizer_max_values
-			if run_ssa_optimizer {
-				m.fallbacks.enabled = report_native_fallbacks
-				optimize.optimize(mut m)
-				native_optimizer_ran = true
-				if report_native_fallbacks {
-					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-						native_fallback_counts)
-				}
-				b.step('optimize')
-			} else if is_prod && verbose {
-				eprintln('amd64: skipping global SSA optimizer for ${m.values.len} values to bound compiler memory')
-			}
-			m.release_codegen_analysis_metadata()
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			native_optimizer_ran = is_prod
 
 			mut g := amd64.Gen.new_with_options(m, amd64.GenOptions{
 				optimize_runtime: is_prod
@@ -18512,7 +18520,7 @@ pub fn run(args []string) {
 			for function in m.funcs {
 				if function.is_c_extern {
 					name := function.name.trim_string_left('C.')
-					if name.len > 0 && arm64_is_c_identifier(name)
+					if name.len > 0 && name !in m.linked_c_externs && arm64_is_c_identifier(name)
 						&& name !in native_bridge_symbols {
 						native_bridge_symbols << name
 					}
@@ -18734,25 +18742,8 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			b.step('ssa build')
-			b.metric('SSA values before optimize', m.values.len, 'values')
-			b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
-			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
-
-			if is_prod {
-				m.fallbacks.enabled = report_native_fallbacks
-				optimize.optimize(mut m)
-				native_optimizer_ran = true
-				if report_native_fallbacks {
-					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-						native_fallback_counts)
-				}
-				b.step('optimize')
-				b.metric('SSA values after optimize', m.values.len, 'values')
-				b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
-				b.metric('SSA blocks after optimize', m.blocks.len, 'blocks')
-			}
-			m.release_codegen_analysis_metadata()
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			native_optimizer_ran = is_prod
 
 			mut g := arm64.Gen.new(m)
 			if prefs.show_regalloc_stats {
@@ -32680,6 +32671,26 @@ fn print_native_fallbacks(lines []string, counts map[string]int, show_stats bool
 }
 
 $if !skip_ssa ? {
+	fn optimize_native_ssa(mut m ssa.Module, mut b bench.Bench, is_prod bool, report bool, mut lines []string, mut counts map[string]int) {
+		b.step('ssa build')
+		b.metric('SSA values before optimize', m.values.len, 'values')
+		b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
+		b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
+
+		if is_prod {
+			m.fallbacks.enabled = report
+			optimize.optimize(mut m)
+			if report {
+				record_native_fallbacks(m.fallbacks, mut lines, mut counts)
+			}
+			b.step('optimize')
+			b.metric('SSA values after optimize', m.values.len, 'values')
+			b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
+			b.metric('SSA blocks after optimize', m.blocks.len, 'blocks')
+		}
+		m.release_codegen_analysis_metadata()
+	}
+
 	// record_native_fallbacks copies the optimizer's notes into plain data the
 	// driver report can print after the SSA module is gone.
 	fn record_native_fallbacks(log &ssa.FallbackLog, mut lines []string, mut counts map[string]int) {

@@ -6,9 +6,10 @@ license: MIT
 
 # Concurrency in V
 
-V has three levels: `parallel.amap` when you have a collection to process, `spawn`
-and its thread handles when you have a fixed set of tasks, and channels, `shared`
-values and locks when the tasks have to talk to each other.
+V has three levels: `parallel.amap` when you have a collection to process, `go`
+for a lightweight task or `spawn` for a native thread when you have a fixed set
+of tasks, and channels, `shared` values and locks when the tasks have to talk to
+each other.
 
 ## Resource Routing
 
@@ -24,15 +25,31 @@ values and locks when the tasks have to talk to each other.
 | Process a slice, collect results | `parallel.amap(items, worker)` |
 | Process a slice, discard results | `parallel.run(items, worker)` |
 | A fixed number of independent tasks | `spawn f()`, then `.wait()` on the threads |
+| A lightweight concurrent task | `go f()`; keep the handle and `.wait()` it |
 | Tasks that return nothing to collect | `sync.WaitGroup` |
 | Tasks that return values, joined as a scope | `sync.TaskGroup[T]` |
 | Hand work to a pool | a channel plus a fixed set of consumers |
 | Share mutable state | a `shared` value with `lock` / `rlock`, or a `sync.Mutex` |
-| Initialise once, lazily | `sync.new_once()` |
+| Initialise once, lazily | `sync.new_once()`, or `sync.new_once_lock[T]()` |
 | Wait for any of several channels | `select` |
 
-Reaching for `spawn` when `amap` would do is the most common mistake. `spawn`
-makes you wait for the work; `amap` does it for you.
+Reaching for `spawn` when `amap` would do is the most common mistake. With
+`spawn` you have to wait for the work yourself; `amap` does it for you.
+
+`sync.new_once()` covers an untyped once; for a typed cell,
+`sync.new_once_lock[T]()` returns a `sync.OnceLock[T]` whose `get_or_init(f)`
+runs `f` once, and `sync.new_lazy_lock(f)` computes it on first access:
+
+```v
+import sync
+
+fn main() {
+	mut once := sync.new_once_lock[int]()
+	assert once.get_or_init(fn () int { return 42 }) == 42
+	mut lazy := sync.new_lazy_lock(fn () int { return 7 })
+	assert lazy.get() == 7
+}
+```
 
 ## parallel: do not hand-roll this
 
@@ -79,6 +96,21 @@ fn main() {
 }
 ```
 
+`go f()` runs `f()` as a lightweight task managed by the V runtime, while
+`spawn` starts a native thread; a `go` handle is waitable the same way:
+
+```v
+fn double(n int) int {
+	return n * 2
+}
+
+fn main() {
+	h := go double(4)
+	value := h.wait()
+	assert value == 8
+}
+```
+
 Pass what the thread needs as arguments. A closure only sees the variables it
 lists in `fn [x] () {`, and gets a copy of each.
 
@@ -112,6 +144,9 @@ The rules that matter:
   race.
 - **Wait, or document why not.** A detached spawn is a bug unless it is genuinely
   fire-and-forget.
+- **Under `-ownership`, a local thread handle must be waited or passed on.**
+  `_ = t` does not release it, and a handle that borrowed a local must be joined
+  before that local dies.
 - **Never let a spawned function panic.** It takes the whole process down.
 
 `wg.go(f)` does the `add(1)` and starts the thread, which calls `done()` when `f`
@@ -152,9 +187,11 @@ after every child has finished, so one slow sibling delays the error.
 
 V's own model is a `shared` value. For a shared struct, every access goes
 through `lock` (read and write) or `rlock` (read only), and the compiler rejects
-an access outside one. A shared array or map also locks each single operation by
-itself, like `a[i]++`; a sequence of operations that must stay consistent still
-needs a `lock` block around it.
+an access outside one. A shared map locks each single operation by itself, like
+`m[k]++`; a shared array auto-locks only some statements, such as `a[i]++` and
+`a << x`, and an element assignment like `a[i] = x` still needs an explicit
+`lock`. A sequence of operations that must stay consistent always needs a `lock`
+block around it.
 
 ```v ignore
 struct Counter {
@@ -179,6 +216,18 @@ fn main() {
 		c.total
 	}
 	assert total == 4
+}
+```
+
+```v
+fn main() {
+	shared m := map[string]int{}
+	m['a']++ // one statement on a shared map locks it by itself
+	shared a := []int{len: 1}
+	a[0]++ // a shared array auto-locks this too
+	lock a {
+		a[0] = 5 // but other array writes need the explicit lock
+	}
 }
 ```
 

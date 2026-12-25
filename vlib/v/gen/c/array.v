@@ -826,30 +826,33 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 		} else {
 			g.fixed_array_compound_literal_expr(base_id, fixed)
 		}
-		if trimmed_space(literal).len > 0 {
+		is_literal := trimmed_space(literal).len > 0
+		if is_literal {
 			data_str = literal
 		}
 		aligned := g.tc.requires_aligned_allocation(fixed.elem_type)
-		allocator := if aligned {
-			'new_array_from_c_array_aligned'
-		} else {
-			'new_array_from_c_array'
-		}
-		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { '' }
+		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { ', 0' }
 		len_val := g.fixed_array_len_value(fixed)
-		copy_expr := '${allocator}(${len_val}, ${len_val}, sizeof(${c_elem}), &(${data_str})[0]${alignment_arg})'
-		if gated {
-			// Route gated fixed-array slices through the clamped slice_ni on a
-			// heap copy of the fixed data, matching dynamic-array semantics.
-			g.write('array__slice_ni(${copy_expr}, ${start_str}, ${end_str})')
-			return
+		// The gated form clamps its bounds, matching dynamic-array slice_ni semantics.
+		helper := if gated {
+			'new_array_from_c_array_range_ni'
+		} else {
+			'new_array_from_c_array_range'
 		}
-		// Copy the complete fixed array before slicing so the runtime slice helper
-		// validates both bounds and the returned slice owns stable storage.
-		array_tmp := g.tmp_name()
+		// Copy only the selected elements, into a buffer that the result owns (#35421).
+		// C does not order the arguments of a call, so evaluate the operands first.
+		data_tmp := g.tmp_name()
 		start_tmp := g.tmp_name()
 		end_tmp := g.tmp_name()
-		g.write('({ Array ${array_tmp} = ${copy_expr}; int ${start_tmp} = (${start_str}); int ${end_tmp} = (${end_str}); array_slice(${array_tmp}, ${start_tmp}, ${end_tmp}); })')
+		if is_literal || fixed_is_ptr || g.expr_is_addressable(base_id) {
+			g.write('({ void* ${data_tmp} = (void*)&(${data_str})[0];')
+		} else {
+			// The array may belong to a C temporary, such as the struct that a call returns.
+			// It ends with its full expression, so copy the array out of it first.
+			c_base, dims := g.fixed_array_decl_parts(fixed)
+			g.write('({ ${c_base} ${data_tmp}${dims}; memmove(${data_tmp}, ${g.cpp_copy_source_prefix()}${data_str}${g.cpp_copy_source_suffix()}, sizeof(${data_tmp}));')
+		}
+		g.write(' int ${start_tmp} = (${start_str}); int ${end_tmp} = (${end_str}); ${helper}(${len_val}, sizeof(${c_elem}), ${data_tmp}, ${start_tmp}, ${end_tmp}${alignment_arg}); })')
 	} else if is_array {
 		arr_str := if is_ptr { '*${base_str}' } else { base_str }
 		if g.race {
@@ -2148,27 +2151,85 @@ fn (mut g FlatGen) scalar_array_store_helper() {
 		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
 	}
 	g.writeln('} while (0)')
+	g.scalar_array_compound_store_helper()
+}
+
+// scalar_array_compound_store_helper is the compound counterpart of the typed
+// store. The RHS can change the element or resize the array, so the old value is
+// read before it runs, and the bounds and the destination are resolved again for
+// the store. A bad index panics in array_get() before the RHS has any effect.
+fn (mut g FlatGen) scalar_array_compound_store_helper() {
+	store_base := '__internal_symbol_scalar_compound_store_base_##N'
+	store_index := '__internal_symbol_scalar_compound_store_index_##N'
+	store_value := '__internal_symbol_scalar_compound_store_value_##N'
+	checked := 'no_bounds_checking' !in g.compile_defines
+	in_bounds := '${store_index} >= 0 && ${store_index} < ${store_base}->len'
+	g.write('#define __internal_symbol_scalar_compound_store(T, N, A, I, OP, V) do { Array* ${store_base} = (A); i64 ${store_index} = (I); ')
+	element := '((T*)${store_base}->data)[${store_index}]'
+	if checked {
+		g.write('T ${store_value} = ${in_bounds} ? ${element} : *(T*)array_get(*${store_base}, ${store_index}); ')
+	} else {
+		g.write('T ${store_value} = ${element}; ')
+	}
+	// One expression, like a plain infix, so that the C compiler rounds both alike.
+	g.write('${store_value} = ${store_value} OP (V); ')
+	if checked {
+		g.write('if (${in_bounds}) { ')
+	}
+	g.write('${element} = ${store_value}; ')
+	if checked {
+		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
+	}
+	g.writeln('} while (0)')
 }
 
 // gen_scalar_array_elem_store keeps the checked store's evaluation order while
 // avoiding a byte-copy helper on the successful scalar assignment path.
 fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Array, base_id flat.NodeId, idx_id flat.NodeId, c_elem string, is_ptr bool) bool {
-	if node.op != .assign || !array_elem_can_use_scalar_store(arr_type.elem_type)
+	if !array_elem_can_use_scalar_store(arr_type.elem_type)
 		|| g.checked_unsafe || g.array_assign_base_is_shared_value_selector(base_id) {
+		return false
+	}
+	mut compound_op := ''
+	if node.op == .assign {
+		// The plain store below.
+	} else if node.op in [.plus_assign, .minus_assign, .mul_assign] {
+		// Only the operators C spells directly on a scalar lvalue take this path.
+		// Everything with its own lowering (custom widths, 128-bit elements,
+		// translated C arithmetic, struct operator methods) keeps array__set().
+		if types.is_custom_integer(arr_type.elem_type)
+			|| g.expr_is_in_translated_file(base_id)
+			|| g.assign_struct_operator_method(arr_type.elem_type, node.op) != none {
+			return false
+		}
+		if _ := int128_signedness(arr_type.elem_type) {
+			return false
+		}
+		compound_op = match node.op {
+			.plus_assign { '+' }
+			.minus_assign { '-' }
+			else { '*' }
+		}
+	} else {
 		return false
 	}
 	tmp := g.tmp_count
 	g.tmp_count++
+	macro_name := if compound_op == '' { 'store' } else { 'compound_store' }
 	// Parenthesize each expression so commas in generated compound literals or
 	// statement expressions cannot split macro arguments.
-	g.write('__internal_symbol_scalar_store(${c_elem}, ${tmp}, (')
+	g.write('__internal_symbol_scalar_${macro_name}(${c_elem}, ${tmp}, (')
 	if !is_ptr {
 		g.write('&')
 	}
 	g.gen_expr(base_id)
 	g.write('), (')
 	g.gen_array_index_operand(idx_id)
-	g.write('), (')
+	if compound_op != '' {
+		g.write('), ${compound_op}, (')
+	} else {
+		g.write('), (')
+	}
 	g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
 	g.writeln('));')
 	return true

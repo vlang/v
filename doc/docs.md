@@ -7843,6 +7843,15 @@ GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
 collector does not pay for them.
 `-d vgc_phase_stats` makes every collection print the time of its phases to stderr, in nanoseconds.
 
+Programs built with `-gc vgc` read two environment variables at startup. Both accept decimal
+digits only. Missing, malformed or out-of-range values use the corresponding default.
+
+- `VGC_PERCENT` sets the allowed growth as a percentage of the live heap, from 0 to 2147483647.
+  The default of 100 doubles the live size to set the next collection threshold. A value of 0
+  allows no growth beyond the live size, subject to the minimum threshold.
+- `VGC_MIN_HEAP` sets the initial and minimum collection threshold in bytes, from 0 to
+  18446744073709551615. The default is 268435456 (256 MiB). Set it to 0 to remove the minimum.
+
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
 Remaining small percentage of objects is freed via GC. The developer doesn't need to change

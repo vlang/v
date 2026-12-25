@@ -140,6 +140,24 @@ def check_linux(workflow):
             "steps.test_pure_v_math_module.outcome == 'success'" in field(examples, "if", 8),
             f"{compiler} examples must still run after the serial checks",
         )
+        check_background_valgrind(serial, compiler)
+
+
+def check_background_valgrind(lane, compiler):
+    script = "sh .github/workflows/background_task.sh"
+    task = {"gcc": "valgrind_v_c_gcc", "clang": "valgrind_clang"}[compiler]
+    start = f"{script} start valgrind v run ci/linux_ci.vsh {task}"
+    wait = f"{script} wait valgrind"
+    for command in (start, wait):
+        step = command_step(lane, command)
+        require("continue-on-error:" not in step, f"{compiler} Valgrind must be able to fail the job")
+        require("success()" in field(step, "if", 8), f"{compiler} Valgrind must always run")
+    dependencies = f"v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_{compiler}"
+    require(lane.index(dependencies) < lane.index(start), f"{compiler} Valgrind needs its package")
+    require(lane.index(start) < lane.index(f"v run ci/linux_ci.vsh run_sanitizers_{compiler}"),
+            f"{compiler} Valgrind must run next to the other checks")
+    require(not re.search(r"^      - ", lane[lane.index(wait):], re.MULTILINE),
+            f"{compiler} must wait for Valgrind in its last step")
 
 
 def check_macos_self_tests(workflow):
@@ -230,6 +248,7 @@ def check_riscv(workflow):
         "./v test vlib/v/slow_tests/assembly",
         "VTEST_ONLY=closure ./v test vlib/v/tests",
     ])
+    require("exec riscv64-linux-gnu-gcc -mno-relax" in workflow, "relaxed links of V take minutes")
 
 
 def check_s390x(workflow):
@@ -307,6 +326,34 @@ def check_bsd_compilers(workflow):
     require("install_shared_v.sh tools-compiler v" in consumers, "musl jobs verify their compiler")
 
 
+def check_docker_ubuntu_musl(workflow):
+    producer = job(workflow, "docker-ubuntu-musl-compiler")
+    consumers = job(workflow, "docker-ubuntu-musl")
+    require("\n    needs:" not in producer, "the musl compiler must not wait for tests")
+    require(field(consumers, "needs", 4) == "docker-ubuntu-musl-compiler", "musl tests need their compiler")
+    require("    container: &ubuntu_musl_container\n" in producer and "    container: *ubuntu_musl_container\n" in consumers,
+            "musl compiler and tests need one container")
+    artifact = "          name: v-ubuntu-musl-${{ github.sha }}\n"
+    require(producer.count(artifact) == 1 and consumers.count(artifact) == 1, "musl compiler of this commit")
+    require("-o v cmd/v" not in consumers and "v self" not in consumers, "musl shards must not build V")
+    shards = axis(consumers, "shard")
+    require(shards == list(map(str, range(len(shards)))), "musl tests must schedule every shard")
+    require(field(consumers, "VTEST_SELF_SHARD_COUNT", 6) == f"'{len(shards)}'", "musl shard count")
+    require(field(consumers, "VTEST_SELF_SHARD_INDEX", 6) == "${{ matrix.shard }}", "musl shard index")
+    require(consumers.index("install_shared_v.sh shared-compiler v") < consumers.index("./v -silent test-self vlib"),
+            "verify and install the musl compiler before its use")
+    step = script_step(consumers, "./v -silent test-self vlib")
+    require("\n        if:" not in step, "every musl shard runs its part of the library tests")
+
+
+def check_windows_multiwindow(workflow, serial, name):
+    """The D3D11 tests take four minutes, so only the job of their own runs them."""
+    lane = job(workflow, name)
+    for test in ("vlib/gg/legacy_import_multiwindow_isolation_test.v",
+                 "vlib/gg/multiwindow_render_runtime_contract_test.v", "vlib/x/multiwindow/multiwindow_test.v"):
+        require(test in lane and test not in serial, f"only {name} must run {test}")
+
+
 def check_windows_gcc(workflow):
     lane = job(workflow, "gcc-windows-self-tests")
     require(axis(lane, "shard") == ["0", "1", "2", "3"], "Windows GCC must schedule all four shards")
@@ -335,6 +382,7 @@ def check_windows_gcc(workflow):
     serial = job(workflow, "gcc-windows")
     script_step(serial, r".\makev.bat -gcc")
     require("steps.self_tests" not in serial, "Windows GCC still depends on the moved self-test step")
+    check_windows_multiwindow(workflow, serial, "gcc-multiwindow")
     javascript = command_step(serial, "v -b js -o hi.js examples/hello_world.v && node hi.js")
     require(
         "steps.test_pure_v_math_module.outcome == 'success'" in field(javascript, "if", 8),
@@ -363,21 +411,19 @@ def check_windows_msvc(workflow):
     require(positions == sorted(positions), "Windows MSVC test prerequisites")
     require("makev.bat" not in lane, "Windows MSVC shards should reuse the prepared compiler")
     require(tests not in serial and "steps.self_tests" not in serial, "Windows MSVC serial checks depend on moved tests")
+    check_windows_multiwindow(workflow, serial, "msvc-multiwindow")
 
 
-def check_sanitizer_matrix(lane, sharded, standalone, shard_count=4):
+def check_sanitizer_matrix(lane, sharded, shard_count=4):
     matrix = lane.split("\n    name:", 1)[0]
     require(axis(matrix, "name") == sharded, "wrong sharded sanitizer suites")
     require(axis(matrix, "shard") == list(map(str, range(shard_count))), "sanitizers must schedule every shard")
     require("exclude:" not in matrix, "sanitizer matrix must retain all shards")
     entries = [entry.split("\n", 1) for entry in re.split(r"^          - name: ", matrix, flags=re.M)[1:]]
-    require(sorted(name for name, _ in entries) == sorted(sharded + standalone), "sanitizer coverage changed")
+    require(sorted(name for name, _ in entries) == sorted(sharded), "sanitizer coverage changed")
     for name, row in entries:
         require("            shard:" not in row, f"{name} must not override individual shards")
-        if name in sharded:
-            require(field(row, "shard_count", 12) == str(shard_count), f"{name} shard count")
-        else:
-            require("            shard_count:" not in row, f"{name} must run its full suite")
+        require(field(row, "shard_count", 12) == str(shard_count), f"{name} shard count")
         if name == "memory-clang":
             require(field(row, "cc", 12) == "clang", f"{name} compiler changed")
             require(field(row, "sanitizer", 12) == "memory", f"{name} sanitizer changed")
@@ -395,7 +441,7 @@ def check_sanitizer_matrix(lane, sharded, standalone, shard_count=4):
                     "ASan without GC flags changed")
             require(field(row, "lsan_options", 12) == "detect_leaks=0",
                     "ASan without GC must keep leak detection disabled")
-        elif name in sharded:
+        else:
             sanitizer, cc = name.split("-")
             require(field(row, "cc", 12) == cc, f"{name} compiler changed")
             require(field(row, "sanitizer", 12) == sanitizer, f"{name} sanitizer changed")
@@ -405,11 +451,11 @@ def check_sanitizer_matrix(lane, sharded, standalone, shard_count=4):
 
 def check_sanitizer_shards(workflow):
     lane = job(workflow, "sanitize-linux")
-    check_sanitizer_matrix(lane, ["address-gcc"], ["address-clang"])
+    check_sanitizer_matrix(lane, ["address-gcc", "address-clang"])
     undefined = job(workflow, "sanitize-undefined-linux")
-    check_sanitizer_matrix(undefined, ["undefined-clang", "undefined-gcc"], [])
+    check_sanitizer_matrix(undefined, ["undefined-clang", "undefined-gcc"])
     memory = job(workflow, "sanitize-memory-linux")
-    check_sanitizer_matrix(memory, ["memory-clang"], [], shard_count=5)
+    check_sanitizer_matrix(memory, ["memory-clang"], shard_count=5)
     require(field(memory, "runs-on", 4) == "ubuntu-24.04", "MSan needs its Clang 18 runner")
     require("\n    needs:" not in memory, "MSan library shards can start alongside the compiler builds")
     for suite in (undefined, memory):
@@ -707,7 +753,7 @@ def check_sanitizer_shards(workflow):
                    "${{ matrix.sanitizer == 'undefined' && matrix.shard == 0 }}")
     routed_command(
         lane, 'GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -silent build-examples',
-        "${{ matrix.name == 'address-clang' || (matrix.name == 'address-gcc' && matrix.shard == 0) }}",
+        "${{ matrix.sanitizer == 'address' && matrix.shard == 0 }}",
     )
     setup_action = "uses: ./.github/actions/setup-v"
     setup = next(step for step in lane.split("\n      - ") if step.startswith(setup_action + "\n"))
@@ -739,9 +785,11 @@ def check_sanitizer_compilers(workflow):
     for name, row in rows.items():
         require(field(row, "cc", 12) == name.split("-")[1], f"{name} compiler changed")
         require(field(row, "sanitizer", 12) == sanitizers[name], f"{name} sanitizer changed")
+        require("-O2" in field(row, "optimize", 12), f"{name} compiler must stay optimized")
     require(field(producer, "VFLAGS", 6) == "-cc ${{ matrix.cc }} -cflags -fno-omit-frame-pointer", "compiler flags changed")
-    build = ("GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -compile-backend fastc"
-             " -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v")
+    # Without -flto: it optimized the single C file twice, and a build took 8 to 18 minutes.
+    build = ("GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -no-prod-options -compile-backend fastc"
+             " ${{ matrix.optimize }} -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v")
     command_step(producer, build)
     require(producer.index(build) < producer.index("sha256sum v > v.sha256") < producer.index("upload-artifact"),
             "publish the instrumented compilers with their checksums")
@@ -765,7 +813,7 @@ def check_sanitizer_compilers(workflow):
 
 def check_asan_without_gc(workflow):
     lane = job(workflow, "sanitize-address-clang-without-gc")
-    check_sanitizer_matrix(lane, ["address-clang-without-gc"], [])
+    check_sanitizer_matrix(lane, ["address-clang-without-gc"])
     require("\n    needs:" not in lane, "ASan without GC does not use an instrumented compiler")
     require(field(lane, "runs-on", 4) == "ubuntu-22.04", "ASan without GC runner changed")
     require(field(lane, "fail-fast", 6) == "false", "ASan without GC must run all shards")
@@ -2056,6 +2104,13 @@ def check_test_compilers():
     stage = script_step(bootstrap, build + ' "${flags[@]}"')
     require('if [ "$VPROD_PLATFORM" = linux-x64 ]; then\n            flags=(-cflags -O2)' in stage,
             "only Linux changes the test driver optimization level")
+    wait = "        run: sh .github/workflows/background_task.sh wait test-compilers\n"
+    require("background_task.sh start test-compilers nice -n 19 \\\n          " + build in stage
+            and 'export VTMP="$RUNNER_TEMP/' in stage and ' VCACHE="$RUNNER_TEMP/' in stage,
+            "build the test compilers next to v up, at a lower priority and with caches that it does not wipe")
+    require(bootstrap.count(wait) == 1 and bootstrap.index(stage) < bootstrap.index("./v -v up")
+            < bootstrap.index(wait) < bootstrap.index("name: vprod-"),
+            "the upload must wait for the test compilers")
     production = script_step(bootstrap, "V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh")
     require('if [ "$RUNNER_OS" = Linux ]; then\n            export V_CI_VPROD_PARALLEL_CC=1 VJOBS=3' in production,
             "Linux production builds need a bounded number of parallel C workers")
@@ -2639,6 +2694,7 @@ if __name__ == "__main__":
     check_macos((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_openbsd((ROOT / ".github/workflows/tools_ci.yml").read_text())
     check_bsd_compilers((ROOT / ".github/workflows/tools_ci.yml").read_text())
+    check_docker_ubuntu_musl((ROOT / ".github/workflows/docker_ci.yml").read_text())
     check_windows_gcc((ROOT / ".github/workflows/windows_ci_gcc.yml").read_text())
     check_windows_msvc((ROOT / ".github/workflows/windows_ci_msvc.yml").read_text())
     sanitized = (ROOT / ".github/workflows/sanitized_ci.yml").read_text()

@@ -1,0 +1,16 @@
+struct Tokenizer {
+	pos i64
+}
+
+fn pick(n int) int {
+	return n
+}
+
+fn main() {
+	t := Tokenizer{pos: 3}
+	x := match pick(1) {
+		1 { i64(1) }
+		else { t }
+	}
+	println(x)
+}

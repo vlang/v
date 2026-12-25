@@ -750,6 +750,9 @@ fn sum_ownership_compiler(cc string) !string {
 }
 
 fn test_sum_storage_acquires_only_active_literal_and_shares_cleanup() {
+	if vtest.windows_job_repeats_the_gcc_job() {
+		return
+	}
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
@@ -910,6 +913,9 @@ fn main() {
 }
 
 fn test_windows_implicit_pointer_sum_drops_keep_the_v_allocator_family() {
+	if vtest.windows_job_repeats_the_gcc_job() {
+		return
+	}
 	cc := os.find_abs_path_of_executable('clang') or { return }
 	dir := os.join_path(os.vtmp_dir(), 'windows_sum_pointer_allocator_${os.getpid()}')
 	os.mkdir_all(dir)!

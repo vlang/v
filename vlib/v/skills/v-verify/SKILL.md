@@ -25,6 +25,18 @@ allow. A contract that compiles is not a contract that is proved.
 
 | You want | Command |
 | --- | --- |
+| Get JSON for one function and its dependencies | `v verify --agent --only down .` |
+| Find changed proof queries | `v verify --agent --baseline previous.json .` |
+| Reuse exact checks after editing | `v verify --agent --incremental .proofs .` |
+| Save a failing scalar assertion as a test | `v verify --emit-tests cases_test.v checks.v` |
+| Check effects | `v verify --require no_alloc,no_write,no_io checks.v` |
+| Check worker joins | `v verify --require isolated workers.v` |
+| Check emitted unsigned arithmetic | `v verify --check-c-backend mix.v` |
+| Write a checked proof repair | `v verify --agent --repair fixed.v current.v` |
+| Preview a contract | `v verify --agent --only successor --infer-contracts current.v` |
+| Compare versions | `v verify --agent --only pick --against old.v current.v` |
+| Compare scalar functions | `v verify --only optimized --equivalent reference .` |
+| Build after verification | `v verify --build ./app .` |
 | Prove one file | `v verify file.v` |
 | Prove module range subtypes | `v verify .` |
 | Prove a module directory | `v verify path/to/module` |
@@ -69,6 +81,25 @@ Exit 0 is a claim about the obligations that were generated, not a functional
 specification: a supported function with no contracts, assertions or risky
 arithmetic may generate none. The summary line and the skip list are part of the
 answer, so read them before saying a file is verified.
+
+Use `@[never_panics]` to make reachable explicit panics fail verification.
+A `@[total]` function can use `assert i >= 0, 'decreases'` in a countdown loop.
+
+## Working through a failed proof
+
+1. Run `v verify --agent --only NAME .`. Check `only` and `functions_checked`
+   to confirm the scope. Save the JSON as `previous.json`.
+2. Read `goals`. For a failing case, inspect `obligation.path_condition` and
+   the values in `counterexample`. Try the inputs in a regression test before editing.
+   For an open hole, review `suggestion`. Apply the assertion and verify again.
+3. Run the same command with `--baseline previous.json`. Inspect `changed_queries`
+   to see which proof tasks changed. Recheck the failing case even when that list is empty.
+4. Remove the focus and verify the whole selection before reporting module coverage.
+   Use `--build` with a fresh output path if you need an executable.
+
+For repairs and contract previews, inspect `edits_verified` separately from `exit_code`.
+The original input may still fail. Review proposed preconditions before adopting them.
+For a file in `vlib`, both commands check the edited copy and leave the input unchanged.
 
 ## Choosing proof obligations
 

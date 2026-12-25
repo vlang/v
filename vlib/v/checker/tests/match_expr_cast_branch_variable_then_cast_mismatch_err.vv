@@ -1,0 +1,10 @@
+fn main() {
+	n := 3
+	u := u32(7)
+	x := match n {
+		1 { u32(1) }
+		2 { u }
+		else { i64(-5) }
+	}
+	println(x)
+}

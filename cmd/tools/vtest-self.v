@@ -488,6 +488,7 @@ const skip_on_ubuntu_musl = [
 	'vlib/veb/tests/veb_app_test.v',
 	'vlib/ncurses/ncurses_test.v',
 	'vlib/v/tests/fixed_array_update_c_struct_alias_test.v',
+	'vlib/x/gpio/gpio_test.v', // needs the GPIO v2 ABI of Linux 5.10+ headers; the image is Ubuntu 20.04
 ]
 
 // On Linux, every file of gg.canvas includes EGL/OpenGL headers. The musl

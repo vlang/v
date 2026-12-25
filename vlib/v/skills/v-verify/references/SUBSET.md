@@ -141,6 +141,31 @@ pub fn check_branches(limit int) {
 }
 ```
 
+A jump can name an outer loop, and runs the `defer` blocks of the blocks that it leaves:
+
+```v shared
+module properties
+
+pub fn check_labelled_jump() {
+	mut visited := 0
+	mut left := 0
+	outer: for i in 0 .. 3 {
+		defer { left++ }
+		for j in 0 .. 3 {
+			if j == 1 {
+				continue outer
+			}
+			if i == 2 {
+				break outer
+			}
+			visited++
+		}
+	}
+	assert visited == 2
+	assert left == 3
+}
+```
+
 ## Unmodeled values and `mut` parameters
 
 A parameter, field, result or array element of a type outside the subset is
@@ -213,7 +238,6 @@ A call to a skipped function, a `fn C.name` prototype or a builtin method of a
 string, array or scalar is abstract: the arguments are checked and the result
 is a fresh value of the declared type. Nothing is assumed about what the callee
 returns, so `has_prefix` below is checked, while its result is unconstrained.
-Calls that pass maps, references, channels or threads are still skipped.
 
 ```v shared
 module properties
@@ -279,8 +303,11 @@ computation:
 - The directly written minimum signed integer is rejected; use `~2147483647`
   on a 32-bit target or `~9223372036854775807` on a 64-bit target.
 - For untyped signed literals, base-prefixed values must be at most `2147483647`.
-- Decimal magnitudes from `2147483648` through `4294967295` are rejected
+- Decimal magnitudes from `2147483648` through `4294967295` are ambiguous
   because of compiler-dependent unsigned typing.
+- Contracts and constants reject these literals. In a function body they have
+  an unknown value, and an untyped shift that does not fit 32 bits, as
+  `1 << 40`, is a goal that always fails.
 - On a 64-bit target, literal-only `+`, `-` and `*` require operands and results
   that fit in a signed 32-bit integer.
 - On a 32-bit target, literal-only arithmetic is rejected; bind wide operands to
