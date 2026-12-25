@@ -51,12 +51,22 @@ fn mutating_request(mut r Registry, method string, path string, _ map[string]str
 	return none
 }
 
-fn registry_auth_site() string {
-	site := os.getenv_opt('VPM_REGISTRY_AUTH_SITE') or { '' }
-	if site == '' {
-		return default_registry_auth_site
+// registry_auth_sites returns the origins that can verify a publish token:
+// an explicitly configured auth site, or the VPM site followed by the registry's
+// own origin so a Gitly-backed registry works without extra configuration.
+fn registry_auth_sites(opts RequestOptions) []string {
+	explicit := os.getenv_opt('VPM_REGISTRY_AUTH_SITE') or { '' }
+	if explicit != '' {
+		return [normalize_server_url(explicit)]
 	}
-	return normalize_server_url(site)
+	mut sites := [default_registry_auth_site]
+	if opts.base_url != '' {
+		origin := normalize_server_url(opts.base_url)
+		if origin != default_registry_auth_site && origin !in sites {
+			sites << origin
+		}
+	}
+	return sites
 }
 
 fn registry_error_response(status int, message string) RegistryResponse {
@@ -84,8 +94,7 @@ fn auth_header_value(authorization string) string {
 	return 'Bearer ${authorization}'
 }
 
-fn registry_auth_get(path string, authorization string) !http.Response {
-	site := registry_auth_site()
+fn registry_auth_get(site string, path string, authorization string) !http.Response {
 	value := auth_header_value(authorization)
 	resp := http.fetch(
 		method:                   .get
@@ -102,53 +111,83 @@ fn registry_auth_get(path string, authorization string) !http.Response {
 	return resp
 }
 
-// authorize_registry_write verifies the token with the VPM site and checks that
-// the account has push access to the repository backing this module's namespace.
-fn authorize_registry_write(token string, repository string, module_name string) !string {
-	me := registry_auth_get('/api/me', token) or {
-		return error('could not verify the token with the VPM site: ${err.msg()}')
+fn repo_owner_on_site(repository string, site string) !(string, string) {
+	parsed := urllib.parse(repository) or { return error('a valid repository URL is required') }
+	if parsed.scheme.to_lower() !in ['http', 'https'] {
+		return error('repository URLs must use http or https')
 	}
-	if me.status_code != 200 {
-		return error('the VPM site rejected the token (${me.status_code})')
+	repo_host := parsed.hostname().to_lower()
+	site_url := urllib.parse(site) or { return error('invalid auth site') }
+	expected_host := if site == default_registry_auth_site {
+		'github.com'
+	} else {
+		site_url.hostname().to_lower()
 	}
-	user := json2.decode[RegistryAuthUser](me.body) or {
-		return error('could not read the VPM account')
+	if site == default_registry_auth_site && parsed.scheme.to_lower() != 'https' {
+		return error('GitHub repository URLs must use https')
 	}
-	if user.username == '' {
-		return error('the VPM site did not return a username')
-	}
-	parsed := urllib.parse(repository) or { return error('a valid GitHub repository URL is required') }
-	if parsed.scheme.to_lower() != 'https' || parsed.hostname().to_lower() != 'github.com' {
-		return error('registry publishing requires an https://github.com/<owner>/<repo> URL')
+	if repo_host != expected_host {
+		return error('repository must belong to ${expected_host}')
 	}
 	segments := parsed.path.trim_left('/').trim_right('/').split('/')
 	if segments.len != 2 || segments[0] == '' || segments[1] == '' {
-		return error('registry publishing requires an https://github.com/<owner>/<repo> URL')
+		return error('a valid <owner>/<repo> URL is required')
 	}
-	owner := segments[0]
-	repo_name := segments[1].trim_string_right('.git')
-	if dot := module_name.index('.') {
-		prefix := module_name[..dot]
-		if prefix.to_lower() != owner.to_lower() {
-			return error('module `${module_name}` cannot be published under `${owner}`')
+	return segments[0], segments[1].trim_string_right('.git')
+}
+
+// authorize_registry_write verifies the token with an auth site and checks that
+// the account has push access to the repository backing this module's namespace.
+// The VPM site checks GitHub repositories; a Gitly instance checks its own repos.
+fn authorize_registry_write(token string, repository string, module_name string, sites []string) !string {
+	mut last_error := 'no auth site could verify the token'
+	for site in sites {
+		owner, repo_name := repo_owner_on_site(repository, site) or {
+			last_error = err.msg()
+			continue
 		}
-	} else if user.username.to_lower() != owner.to_lower() {
-		return error('an unprefixed module name must belong to your own GitHub account')
+		me := registry_auth_get(site, '/api/me', token) or {
+			last_error = 'could not verify the token with ${site}: ${err.msg()}'
+			continue
+		}
+		if me.status_code != 200 {
+			last_error = '${site} rejected the token (${me.status_code})'
+			continue
+		}
+		user := json2.decode[RegistryAuthUser](me.body) or {
+			last_error = 'could not read the account from ${site}'
+			continue
+		}
+		if user.username == '' {
+			last_error = '${site} did not return a username'
+			continue
+		}
+		if dot := module_name.index('.') {
+			if module_name[..dot].to_lower() != owner.to_lower() {
+				return error('module `${module_name}` cannot be published under `${owner}`')
+			}
+		} else if user.username.to_lower() != owner.to_lower() {
+			return error('an unprefixed module name must belong to your own account')
+		}
+		access_path := '/api/repos/${urllib.query_escape(owner)}/${urllib.query_escape(repo_name)}/access'
+		access := registry_auth_get(site, access_path, token) or {
+			last_error = 'could not check repository access: ${err.msg()}'
+			continue
+		}
+		if access.status_code != 200 {
+			last_error = 'could not verify push access to ${owner}/${repo_name} (${access.status_code})'
+			continue
+		}
+		perms := json2.decode[RegistryRepoAccess](access.body) or {
+			last_error = 'could not read repository permissions'
+			continue
+		}
+		if !perms.push {
+			return error('you do not have push access to ${owner}/${repo_name}')
+		}
+		return user.username
 	}
-	access_path := '/api/repos/${urllib.query_escape(owner)}/${urllib.query_escape(repo_name)}/access'
-	access := registry_auth_get(access_path, token) or {
-		return error('could not check repository access: ${err.msg()}')
-	}
-	if access.status_code != 200 {
-		return error('could not verify push access to ${owner}/${repo_name} (${access.status_code})')
-	}
-	perms := json2.decode[RegistryRepoAccess](access.body) or {
-		return error('could not read repository permissions')
-	}
-	if !perms.push {
-		return error('you do not have push access to ${owner}/${repo_name}')
-	}
-	return user.username
+	return error(last_error)
 }
 
 fn parse_registry_publish_payload(body string) !RegistryPublishPayload {
@@ -182,7 +221,8 @@ fn registry_handle_publish(mut r Registry, name string, version string, body str
 	if payload.info.name != name || payload.info.version != version {
 		return registry_error_response(400, 'payload metadata does not match the request URL')
 	}
-	authorize_registry_write(opts.authorization, payload.repository, payload.info.name) or {
+	authorize_registry_write(opts.authorization, payload.repository, payload.info.name,
+		registry_auth_sites(opts)) or {
 		return registry_error_response(403, err.msg())
 	}
 	bytes := base64.decode_strict(payload.archive) or {
@@ -218,7 +258,8 @@ fn registry_handle_yank(mut r Registry, name string, version string, action stri
 	payload := json2.decode[RegistryYankPayload](body) or {
 		return registry_error_response(400, 'a repository URL is required for this operation')
 	}
-	authorize_registry_write(opts.authorization, payload.repository, name) or {
+	authorize_registry_write(opts.authorization, payload.repository, name,
+		registry_auth_sites(opts)) or {
 		return registry_error_response(403, err.msg())
 	}
 	changed := if action == 'yank' {

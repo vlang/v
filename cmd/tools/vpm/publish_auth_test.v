@@ -51,6 +51,15 @@ fn test_registry_access_token_prefers_origin_credential() {
 	assert registry_access_token('https://registry.example.com') == 'site-token'
 }
 
+fn test_repo_owner_on_site_allows_github_and_gitly() {
+	mut owner, mut repo := repo_owner_on_site('https://github.com/vlang/v.git',
+		'https://vpm.vlang.io')!
+	assert owner == 'vlang' && repo == 'v'
+	owner, repo = repo_owner_on_site('https://gitly.example.test/alice/demo.git',
+		'http://gitly.example.test')!
+	assert owner == 'alice' && repo == 'demo'
+}
+
 fn test_make_stored_zip_has_valid_headers_and_crc() {
 	dir := os.join_path(os.vtmp_dir(), 'vpm_publish_zip_test')
 	os.mkdir_all(dir)!
