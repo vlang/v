@@ -1,0 +1,74 @@
+// Copyright (c) 2026 The V Authors. All rights reserved.
+// Use of this source code is governed by an MIT license
+// that can be found in the LICENSE file.
+module clicontract
+
+import json2
+
+fn test_version_and_exit_codes() {
+	assert version == 'v1'
+	assert exit_usage == 2
+	assert exit_parse == 3
+	assert exit_runtime == 4
+	assert exit_io == 5
+	assert exit_internal == 6
+}
+
+fn test_redact_secrets_replaces_known_token_shapes() {
+	assert redact_secrets('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.aa') == 'Authorization: Bearer [REDACTED]'
+	assert redact_secrets('token sk-proj-abc123XYZ_456') == 'token [REDACTED]'
+	assert redact_secrets('key ghp_1234567890abcdef') == 'key [REDACTED]'
+	assert redact_secrets('api_key=supersecretvalue') == 'api_key=[REDACTED]'
+	assert redact_secrets('api_key="quoted value"') == 'api_key=[REDACTED]'
+	assert redact_secrets('plain diagnostic without secrets') == 'plain diagnostic without secrets'
+	// Redaction is idempotent and redacts details too.
+	once := redact_secrets('Bearer abcdefgh api_key=sk-proj-12345678')
+	assert !once.contains('abcdefgh') && !once.contains('12345678')
+	assert redact_secrets(once) == once
+}
+
+fn test_error_envelope_redacts_and_serializes_deterministically() {
+	env := error_envelope('usage', 'bad flag api_key=secret123', 'error', 'v cover')
+	assert env.contract_version == version
+	assert env.message == 'bad flag api_key=[REDACTED]'
+	assert !env.to_json().contains('secret123')
+	first := env.to_json()
+	for _ in 0 .. 3 {
+		assert env.to_json() == first
+	}
+	assert first.starts_with('{"contract_version":"v1","code":"usage","message":')
+	assert first.contains('"severity":"error","subsystem":"v cover"')
+	assert !first.contains('"file"') && !first.contains('"details"')
+	decoded := json2.decode[ErrorEnvelope](first)!
+	assert decoded.contract_version == 'v1'
+	assert decoded.code == 'usage'
+	assert decoded.severity == 'error'
+	assert decoded.subsystem == 'v cover'
+	assert decoded.file == none
+}
+
+fn test_error_envelope_optional_members_and_details_redaction() {
+	env := ErrorEnvelope{
+		contract_version: version
+		code:             'io'
+		message:          'cannot read file'
+		severity:         'error'
+		subsystem:        'v cover'
+		file:             'C:/src/main.v'
+		line:             12
+		column:           4
+		details:          ['Bearer abcdefgh', 'ghp_1234567890abcdef']
+	}
+	out := env.to_json()
+	assert out.contains('"file":"C:/src/main.v"')
+	assert out.contains('"line":12,"column":4')
+	assert out.contains('"details":["Bearer [REDACTED]","[REDACTED]"]')
+	assert !out.contains('abcdefgh') && !out.contains('ghp_1234567890abcdef')
+	decoded := json2.decode[ErrorEnvelope](out)!
+	assert decoded.line or { panic('missing line') } == 12
+	assert decoded.column or { panic('missing column') } == 4
+	assert decoded.details or { panic('missing details') } == [
+		'Bearer [REDACTED]',
+		'[REDACTED]',
+	]
+}

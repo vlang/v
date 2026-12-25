@@ -1,0 +1,48 @@
+# clicontract
+
+Versioned, redacted machine-readable CLI contracts for V tools.
+
+The module defines a small exit-code policy by failure class and a structured
+`ErrorEnvelope` for JSON diagnostic payloads. Human-readable text belongs on
+stderr; structured payloads belong on stdout. Additive fields are introduced
+under `contract_version` so consumers can detect format changes.
+
+## Exit-code policy
+
+| Code | Constant | Failure class |
+| --- | --- | --- |
+| 2 | `exit_usage` | Invalid flags, arguments, or usage |
+| 3 | `exit_parse` | Malformed input, config, or counter data |
+| 4 | `exit_runtime` | Runtime failure during execution |
+| 5 | `exit_io` | Missing, unreadable, or unwritable files |
+| 6 | `exit_internal` | Unexpected internal error |
+
+Tools may keep their existing exit codes for backwards compatibility; the
+constants provide a target for new `--json` diagnostic paths.
+
+## Error envelope
+
+`error_envelope` builds an `ErrorEnvelope` with `contract_version`, `code`,
+`message`, `severity` and `subsystem`. `file`, `line`, `column` and `details`
+are optional. `redact_secrets` replaces `Bearer ...`, `sk-...`, `ghp_...` and
+`api_key=...` style tokens with `[REDACTED]`. Both the message and details are
+redacted before serialization; the `file` member is redacted too.
+
+`to_json` emits one deterministic JSON object with a fixed member order and
+omits optional members that are none.
+
+```v
+import x.clicontract
+
+fn main() {
+	env := clicontract.error_envelope('io', 'api_key=secretvalue', 'error', 'v cover')
+	println(env.to_json())
+	// {"contract_version":"v1","code":"io","message":"api_key=[REDACTED]",
+	//  "severity":"error","subsystem":"v cover"}
+}
+```
+
+## Current adopters
+
+`v cover --json` writes `contract_version` alongside its existing report
+members.

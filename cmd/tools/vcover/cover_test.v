@@ -236,6 +236,7 @@ fn test_json_report_carries_both_lines_and_functions() {
 	assert report.exit_code == 0, report.str()
 	assert os.exists(report_path), report_path
 	content := os.read_file(report_path) or { panic(err) }
+	assert content.contains('"contract_version": "v1"'), content
 	assert content.contains('"function_points": 39'), content
 	assert content.contains('"function_covered": 22'), content
 	assert content.contains('"name": "abc01"'), content
