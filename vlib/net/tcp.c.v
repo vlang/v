@@ -904,7 +904,8 @@ fn (mut s TcpSocket) connect(a Addr) ! {
 			}
 			socket_code := i32(0) // SO_ERROR is a C `int`, including with -d net_int64.
 			len := sizeof(socket_code)
-			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &socket_code, &len)
+			// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
+			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&socket_code), &len)
 			socket_error(xyz) or { return tcp_connect_error(err) }
 			wrap_error(socket_code) or { return tcp_connect_error(err) }
 			return
