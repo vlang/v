@@ -304,6 +304,234 @@ fn use_after_change() {
 	}
 }
 
+// A local that takes a value from a map can be stored more than once. Each store then owns its
+// own copy.
+struct Item {
+mut:
+	tag   string
+	tag2  string
+	names []string
+}
+
+struct Holder {
+mut:
+	texts map[string]string
+	items map[string]Item
+	lists map[string][]string
+	names []string
+	other []string
+	first string
+	last  string
+}
+
+@[manualfree]
+fn stored_in_fields(m map[string]string) Item {
+	s := m['a']
+	return Item{
+		tag:  s
+		tag2: s
+	}
+}
+
+@[manualfree]
+fn stored_in_array(h Holder) Item {
+	s := h.texts['a']
+	return Item{
+		names: [s, s]
+	}
+}
+
+@[manualfree]
+fn stored_in_array_and_field(h &Holder) Item {
+	s := h.texts['a']
+	return Item{
+		names: [s]
+		tag:   s
+	}
+}
+
+@[manualfree]
+fn stored_by_two_pushes(h Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	o.names << s
+	o.names << s
+	return o
+}
+
+@[manualfree]
+fn stored_by_two_assignments(h &Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	o.tag = s
+	o.tag2 = s
+	return o
+}
+
+@[manualfree]
+fn stored_through_local(h Holder) Item {
+	s := h.texts['a']
+	t := s
+	return Item{
+		tag:  s
+		tag2: t
+	}
+}
+
+@[manualfree]
+fn stored_in_loop(h &Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	for _ in 0 .. 2 {
+		o.names << s
+	}
+	return o
+}
+
+@[manualfree]
+fn stored_after_reassignment(h &Holder) Item {
+	mut o := Item{}
+	mut s := ''
+	for i in 0 .. 3 {
+		if i == 0 {
+			s = h.texts['a']
+		}
+		o.names << s
+	}
+	return o
+}
+
+@[manualfree]
+fn stored_field(h Holder) Item {
+	item := h.items['a']
+	s := item.tag
+	return Item{
+		tag:   s
+		tag2:  s
+		names: [item.tag]
+	}
+}
+
+@[manualfree]
+fn stored_in_mut_fields(mut h Holder) {
+	s := h.texts['a'] or { return }
+	h.first = s
+	h.last = s
+}
+
+@[manualfree]
+fn stored_in_mut_arrays(mut h Holder) {
+	s := h.texts['a']
+	h.names << s
+	h.other << s
+}
+
+@[manualfree]
+fn stored_in_mut_map(mut h Holder) {
+	s := h.texts['a']
+	h.texts['p'] = s
+	h.texts['q'] = s
+}
+
+@[manualfree]
+fn stored_in_mut_literal(mut h Holder) {
+	s := h.texts['a']
+	h.names = [s, s]
+}
+
+@[manualfree]
+fn stored_element(mut h Holder) {
+	s := h.names[0]
+	h.first = s
+	h.last = s
+}
+
+@[manualfree]
+fn stored_list(mut h Holder) {
+	list := h.lists['a']
+	h.names << list
+	h.other << list
+	for name in list {
+		h.other << name
+	}
+}
+
+@[manualfree]
+fn stored_default(h &Holder, key string) Item {
+	d := h.texts['a']
+	s := h.texts[key] or { d }
+	return Item{
+		tag:   s
+		tag2:  s
+		names: [d]
+	}
+}
+
+@[manualfree]
+fn stored_and_returned(mut h Holder) string {
+	s := h.texts['a']
+	h.first = s
+	return s
+}
+
+@[manualfree]
+fn stored_and_freed(mut h Holder) {
+	s := h.texts['a']
+	h.first = s
+	unsafe { s.free() }
+}
+
+fn store_twice() {
+	x := 'ta'.repeat(4)
+	for _ in 0 .. 2 {
+		mut h := Holder{}
+		h.texts['a'] = 'ta'.repeat(4)
+		h.items['a'] = Item{
+			tag: 'ta'.repeat(4)
+		}
+		h.lists['a'] = ['ta'.repeat(4), 'ta'.repeat(4)]
+		fields := stored_in_fields(h.texts)
+		assert fields.tag + fields.tag2 == x + x
+		assert stored_in_array(h).names == [x, x]
+		both := stored_in_array_and_field(&h)
+		assert both.names == [x] && both.tag == x
+		assert stored_by_two_pushes(h).names == [x, x]
+		assigned := stored_by_two_assignments(&h)
+		assert assigned.tag + assigned.tag2 == x + x
+		second := stored_through_local(h)
+		assert second.tag + second.tag2 == x + x
+		assert stored_in_loop(&h).names == [x, x]
+		assert stored_after_reassignment(&h).names == [x, x, x]
+		field := stored_field(h)
+		assert field.tag + field.tag2 + field.names[0] == x + x + x
+		stored_in_mut_fields(mut h)
+		assert h.first + h.last == x + x
+		stored_in_mut_arrays(mut h)
+		assert h.names == [x] && h.other == [x]
+		stored_in_mut_map(mut h)
+		assert h.texts['p'] + h.texts['q'] == x + x
+		stored_in_mut_literal(mut h)
+		assert h.names == [x, x]
+		stored_element(mut h)
+		assert h.first + h.last == x + x
+		assert h.names == [x, x]
+		stored_list(mut h)
+		assert h.names == [x, x, x, x]
+		assert h.other == [x, x, x, x, x]
+		for key in ['a', 'missing'] {
+			item := stored_default(&h, key)
+			assert item.tag + item.tag2 + item.names[0] == x + x + x
+		}
+		returned := stored_and_returned(mut h)
+		assert returned + h.first == x + x
+		stored_and_freed(mut h)
+		assert h.first == x
+		assert h.texts['a'] == x
+		assert h.items['a'].tag == x
+		assert h.lists['a'] == [x, x]
+	}
+}
+
 fn main() {
 	mut c := Conn{}
 	c.states['a'] = State{1, ['x'.repeat(2), 'y'.repeat(2)]}
@@ -329,6 +557,7 @@ fn main() {
 	assert or_block(mut c, 'b') == 0
 	assert c.states['a'].names == ['xx', 'yy']
 	use_after_change()
+	store_twice()
 	println('ok')
 }
 "
