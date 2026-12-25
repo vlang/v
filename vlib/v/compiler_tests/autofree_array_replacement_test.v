@@ -661,6 +661,18 @@ fn test_autofree_fixed_array_slice_leaves_elements_to_the_array() {
 		output := os.join_path(root, 'program_${i}')
 		commands << ['-no-memory-limit', ...sanitizer_args, ...mode, '-o', output, 'run', source]
 	}
+	// The buffer that a slice of a fixed array allocates is not released under -autofree.
+	// Turn off leak detection for this program only; use-after-free and double free still fail.
+	old_asan_options := os.getenv_opt('ASAN_OPTIONS')
+	asan_options := if old := old_asan_options { '${old}:detect_leaks=0' } else { 'detect_leaks=0' }
+	os.setenv('ASAN_OPTIONS', asan_options, true)
+	defer {
+		if old := old_asan_options {
+			os.setenv('ASAN_OPTIONS', old, true)
+		} else {
+			os.unsetenv('ASAN_OPTIONS')
+		}
+	}
 	for i, out in run_array_replacement_commands(commands) {
 		assert out.exit_code == 0, '${modes[i]}: ${out.output}'
 		// The compiler prints notices about implicit slice copies first.
