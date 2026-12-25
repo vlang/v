@@ -3412,7 +3412,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		}
 		for child_id in tc.a.children_of(&node) {
 			$if ownership ? {
-				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 			} $else {
 				tc.check_node(child_id)
 			}
@@ -3539,7 +3539,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		}
 		if tc.stmt_definitely_returns(child_id) || tc.expr_never_returns_resolving(child_id) {
 			$if ownership ? {
-				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 			} $else {
 				tc.check_node(child_id)
 			}
@@ -3603,7 +3603,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		&& !tc.result_return_uses_multi_tail(tc.a.child(&node, 0), expected) {
 		child_id := tc.a.child(&node, 0)
 		$if ownership ? {
-			tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+			tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 		} $else {
 			tc.check_node(child_id)
 		}
@@ -3644,7 +3644,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		if node.children_count == 1 {
 			child_id := tc.a.child(&node, 0)
 			$if ownership ? {
-				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 			} $else {
 				tc.check_node(child_id)
 			}
@@ -3722,7 +3722,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		for i in 0 .. node.children_count {
 			child_id := tc.a.child(&node, i)
 			$if ownership ? {
-				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 			} $else {
 				tc.check_node(child_id)
 			}
@@ -3754,7 +3754,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 	}
 	child_id := tc.a.child(&node, 0)
 	$if ownership ? {
-		tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+		tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 	} $else {
 		tc.check_node(child_id)
 	}
@@ -15479,9 +15479,9 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		if raw_arg := tc.child_of_kind(&node, i, .field_init) {
 			$if ownership ? {
 				if expected := tc.collapsed_field_expected_type(raw_arg.value, collapsed_target) {
-					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(arg_id, expected, true)
+					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(arg_id, expected, true, .call_arg)
 				} else {
-					tc.ownership_check_node_with_deferred_aggregate_consumption(arg_id)
+					tc.ownership_check_node_with_deferred_aggregate_consumption(arg_id, .call_arg)
 				}
 			} $else {
 				if expected := tc.collapsed_field_expected_type(raw_arg.value, collapsed_target) {
@@ -15584,13 +15584,13 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				tc.register_synth_type(check_arg_id, expected_for_check)
 			}
 			$if ownership ? {
-				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(check_arg_id, expected_for_check, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i))
+				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(check_arg_id, expected_for_check, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i), .call_arg)
 			} $else {
 				tc.check_node_with_expected_context(check_arg_id, expected_for_check)
 			}
 		} else {
 			$if ownership ? {
-				tc.ownership_check_node_with_aggregate_consumption_mode(check_arg_id, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i))
+				tc.ownership_check_node_with_aggregate_consumption_mode(check_arg_id, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i), .call_arg)
 			} $else {
 				tc.check_node(check_arg_id)
 			}
