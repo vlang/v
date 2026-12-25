@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      VJOBS: '2'
+      VJOBS: '4'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -132,7 +132,7 @@ jobs:
       matrix:
         cc: [tcc, msvc]
     env:
-      VJOBS: '2'
+      VJOBS: '4'
       VTEST_FAIL_FAST: '0'
       VFLAGS: -cc ${{ matrix.cc }} -no-retry-compilation
       V_CI_CCOMPILER: ${{ matrix.cc }}
