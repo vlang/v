@@ -8,6 +8,10 @@ import v.gen.c.naming
 import v.util
 import v.vmod
 
+// ownership_buffer_allocators are the builtin functions that only allocate a new buffer.
+const ownership_buffer_allocators = ['malloc', 'malloc_noscan', 'malloc_uninit', 'malloc_string_buffer',
+	'vcalloc', 'vcalloc_noscan']
+
 const ownership_source_iclone = flat.source_type_id('IClone')
 const ownership_source_ierror = flat.source_type_id('IError')
 const ownership_source_builtin_ierror = flat.source_type_id('builtin.IError')
@@ -6227,8 +6231,12 @@ fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id
 // `vstring`, `vstring_with_len` or `tos`..`tos5` over a local that the function itself
 // fills with a new allocation. These constructors reuse the buffer instead of copying it,
 // so every other use of the local must be one that cannot keep the pointer: see
-// ownership_buffer_uses_are_local.
+// ownership_buffer_uses_are_local. A new allocation that is the argument itself, such as
+// `tos(memdup(p, n), n)`, has no other name, so the string is its only owner.
 fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node, id flat.NodeId) bool {
+	if tc.ownership_string_wraps_new_allocation(fn_node, id) {
+		return true
+	}
 	buffer_id := tc.ownership_buffer_string_source(id) or { return false }
 	name := tc.a.node(buffer_id).value
 	mut decls := 0
@@ -6334,9 +6342,48 @@ fn (mut tc TypeChecker) ownership_param_copy_uses(id flat.NodeId, name string, p
 	return true
 }
 
+// ownership_string_wraps_new_allocation reports whether `id` makes a string over the result
+// of a builtin allocator call, as in `tos(memdup(p, n), n)`. A parameter or a local of
+// `fn_node` with the name of an allocator is a function value, not the builtin.
+fn (tc &TypeChecker) ownership_string_wraps_new_allocation(fn_node flat.Node, id flat.NodeId) bool {
+	mut call_id := tc.ownership_unwrap_unsafe_value(tc.ownership_buffer_string_arg(id) or {
+		return false
+	})
+	for tc.valid_node_id(call_id) && tc.a.node(call_id).kind == .cast_expr
+		&& tc.a.node(call_id).children_count == 1 {
+		cast := tc.a.node(call_id)
+		if pointer_builtin_receiver_type_id(tc.parse_type(cast.source_value_id())) == 0 {
+			return false
+		}
+		call_id = tc.ownership_unwrap_unsafe_value(tc.a.child(cast, 0))
+	}
+	if !tc.valid_node_id(call_id) {
+		return false
+	}
+	call := tc.a.node(call_id)
+	if call.kind != .call || call.children_count < 2 {
+		return false
+	}
+	callee := tc.a.child_node(call, 0)
+	return callee.kind == .ident
+		&& (callee.value in ownership_buffer_allocators || callee.value in ['memdup', 'memdup_noscan'])
+		&& tc.ownership_call_is_builtin(call_id, callee.value)
+		&& !tc.ownership_node_binds_name(fn_node, callee.value)
+}
+
 // ownership_buffer_string_source returns the plain identifier that a builtin `vstring`,
 // `vstring_with_len` or `tos`..`tos5` call in `id` wraps.
 fn (tc &TypeChecker) ownership_buffer_string_source(id flat.NodeId) ?flat.NodeId {
+	buffer_id := tc.ownership_buffer_string_arg(id)?
+	buffer := tc.a.node(buffer_id)
+	if buffer.kind != .ident || buffer.value.len == 0 {
+		return none
+	}
+	return buffer_id
+}
+
+// ownership_buffer_string_arg returns the buffer that such a call in `id` wraps.
+fn (tc &TypeChecker) ownership_buffer_string_arg(id flat.NodeId) ?flat.NodeId {
 	call_id := tc.ownership_unwrap_unsafe_value(id)
 	if !tc.valid_node_id(call_id) {
 		return none
@@ -6362,10 +6409,6 @@ fn (tc &TypeChecker) ownership_buffer_string_source(id flat.NodeId) ?flat.NodeId
 		return none
 	}
 	if !tc.valid_node_id(buffer_id) {
-		return none
-	}
-	buffer := tc.a.node(buffer_id)
-	if buffer.kind != .ident || buffer.value.len == 0 {
 		return none
 	}
 	return buffer_id
@@ -6549,8 +6592,16 @@ fn (tc &TypeChecker) ownership_call_buffer_memory_op(call_id flat.NodeId) ?bool 
 }
 
 fn (tc &TypeChecker) ownership_call_is_builtin(call_id flat.NodeId, name string) bool {
-	// A module may declare its own function with a builtin name.
-	resolved := tc.resolved_call_name(call_id) or { name }
+	// A module may declare its own function with a builtin name. The prescan has no
+	// resolved calls yet, so look the name up in the current module and in the selective
+	// imports of the file first.
+	resolved := tc.resolved_call_name(call_id) or {
+		if _ := tc.selective_import_text_candidates(name) {
+			return false
+		}
+		qname := tc.qualify_fn_name(name)
+		if qname in tc.fn_ret_types { qname } else { name }
+	}
 	return resolved in [name, 'builtin.${name}'] && tc.ownership_fn_declared_in_builtin(name)
 }
 
@@ -6610,8 +6661,7 @@ fn (tc &TypeChecker) ownership_buffer_allocation_is_local(id flat.NodeId, name s
 			return false
 		}
 		first_arg = 2
-	} else if callee.value !in ['malloc', 'malloc_noscan', 'malloc_uninit', 'malloc_string_buffer',
-		'vcalloc', 'vcalloc_noscan'] {
+	} else if callee.value !in ownership_buffer_allocators {
 		return false
 	}
 	if !tc.ownership_call_is_builtin(call_id, callee.value) {
