@@ -1687,6 +1687,22 @@ fn (g &FlatGen) ownership_collect_synthetic_drop_types(root flat.NodeId, mut nam
 				}
 			}
 		}
+		if node.kind == .expr_stmt && node.children_count > 0 {
+			// A discarded owned call is released directly by C codegen, without a
+			// synthetic drop_owned call. Its result type must still contribute its
+			// aggregate names so recursive drop helpers are emitted.
+			child_id := g.a.children[node.children_start]
+			child := g.a.node(child_id)
+			if child.kind == .call && child.typ != 0 && !expanded_types[child.typ] {
+				if name := g.tc.resolved_call_name(child_id) {
+					if g.tc.ownership_discarded_call_is_owned(child_id, name) {
+						expanded_types[child.typ] = true
+						mut seen := map[u32]bool{}
+						g.ownership_collect_drop_struct_names(g.tc.parse_canonical_type_cached(child.typ), 0, mut names, mut seen)
+					}
+				}
+			}
+		}
 		// Children in reverse, so the first child is visited next; a child slot
 		// past the children array is the empty node, which is not visited.
 		start := int(node.children_start)

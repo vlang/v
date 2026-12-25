@@ -387,14 +387,20 @@ fn ownership_temporary_generic_result_key(decl flat.NodeId, typ u32) u64 {
 // on every return path before dropping the entire temporary, including early returns
 // nested in the result expression itself.
 fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiting []flat.NodeId) (bool, bool) {
-	if !tc.valid_node_id(id) || typ == 0 || visiting.len >= 24 || id in visiting {
+	if !tc.valid_node_id(id) || typ == 0 || visiting.len >= 24 {
 		return false, false
 	}
 	decl := tc.a.node(id)
 	if decl.kind != .fn_decl { return false, false }
-	mut returns := []flat.NodeId{}
 	result := unalias_type(tc.parse_type(typ))
 	payload := unalias_type(unwrap_option_or_result(result))
+	if id in visiting {
+		// A recursive call only returns what one of this function's other `return`
+		// paths made. Accept the cycle here so those paths decide whether the
+		// result is independent storage; a cycle with no fresh return fails them.
+		return true, payload is Array
+	}
+	mut returns := []flat.NodeId{}
 	tc.ownership_collect_returns(decl, payload is Struct || payload is String || payload is Array
 		|| payload is Map, mut returns)
 	mut path := visiting.clone()

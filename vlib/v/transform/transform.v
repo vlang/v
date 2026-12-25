@@ -16627,7 +16627,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		custom_drop_lvalue := t.tc.autofree_enabled()
 			&& node.kind in [.selector_assign, .index_assign]
 			&& t.autofree_index_has_custom_drop(lhs_type) && !pointer_sum_replacement
-		custom_drop_field := custom_drop_lvalue && node.kind == .selector_assign
+		custom_drop_field := custom_drop_lvalue && node.kind in [.selector_assign, .index_assign]
 			&& t.autofree_field_assign_drops_previous(id, lhs_id, lhs_type)
 		autofree_aggregate_lvalue := custom_drop_lvalue && !custom_drop_field
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
@@ -17095,13 +17095,26 @@ fn (mut t Transformer) try_lower_discarded_owned_call(node Node) ?[]NodeId {
 }
 
 // lower_discarded_owned_call_value lowers the value `id` of a `_` target when it is a
-// call whose result the ownership-aware cleanup may have to release.
+// call whose result the ownership-aware cleanup may have to release. A call followed by
+// `!`, `?` or an `or` block is lowered the same way as the expression statement `f()!`,
+// which already drops the unwrapped value; leaving it as `_ = ...` would bypass that
+// cleanup.
 fn (mut t Transformer) lower_discarded_owned_call_value(id NodeId) ?[]NodeId {
 	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return none }
 	value_id := t.skip_discarded_spawn_parens(id)
-	if t.a.node(value_id).kind != .call { return none }
+	if !t.discarded_or_call_root_is_call(value_id) { return none }
 	stmt := t.make_expr_stmt(value_id)
 	return t.transform_expr_stmt(stmt, t.node_value(stmt))
+}
+
+fn (t &Transformer) discarded_or_call_root_is_call(id NodeId) bool {
+	if !t.valid_node_id(id) { return false }
+	node := t.a.node(id)
+	if node.kind == .call { return true }
+	if node.kind == .or_expr && node.children_count > 0 {
+		return t.discarded_or_call_root_is_call(t.a.children[node.children_start])
+	}
+	return false
 }
 
 // lower_discarded_spawn_value lowers the discarded value `id` of a `_` target, in a

@@ -302,6 +302,11 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(_ string, _ int, 
 	return false
 }
 
+// ownership_autofree_copies_parameter_storage requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(_ string, _ int, _ flat.NodeId, _ Type) bool {
+	return false
+}
+
 // ownership_temporary_call_is_fresh requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(_ flat.NodeId, _ OwnershipTemporaryCallSpec) bool {
 	return false

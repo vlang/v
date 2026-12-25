@@ -1348,13 +1348,13 @@ fn (mut tc TypeChecker) field_drop_walk_call(mut scan FieldDropScan, id flat.Nod
 		mask := tc.field_drop_place_mask(mut scan, operand)
 		if frees {
 			scan.blocked |= mask | through
-		} else if mask != 0 && !is_print {
+		} else if mask != 0 && !is_print
+			&& !(callee.value == 'clear' && unalias_type(tc.field_drop_type(operand)) is Array) {
 			typ := tc.field_drop_type(operand)
 			param := if is_known { params[i] } else { Type(Unknown{}) }
 			if !is_known {
 				scan.blocked |= mask
 			} else if unalias_type(param) is Pointer && unalias_type(typ) !is Pointer {
-				// The callee gets the address of the storage.
 				if !semantic_types_equal(unalias_type(unwrap_pointer(unalias_type(param))), unalias_type(typ)) {
 					// A builtin container copies the bytes behind a `voidptr`.
 					scan.blocked |= mask
