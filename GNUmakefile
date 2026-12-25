@@ -304,7 +304,7 @@ ifdef NETBSD
 	paxctl +m v1$(EXE_EXT)
 endif
 endif
-	./v1$(EXE_EXT) -no-parallel -o $(BOOTSTRAP_OUTPUT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
+	./v1$(EXE_EXT) -o $(BOOTSTRAP_OUTPUT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
 ifeq ($(BOOTSTRAP_STAGES),2)
 ifndef WIN32
 	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)

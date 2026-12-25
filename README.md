@@ -111,7 +111,7 @@ That should be it, and you should find your V executable at `[path to V repo]/v`
 By default, `make` builds a bootstrap compiler from the C snapshot and uses it to compile
 `cmd/v` once. If the bootstrap needs a different C compiler or flags, `make` rebuilds
 `cmd/v` to honor your settings. Run `make BOOTSTRAP_STAGES=3` to always rebuild the compiler
-with itself.
+with itself. `make` uses all CPU cores for `cmd/v`; set `VJOBS=1` on a machine with little memory.
 
 On Unix-like systems, `make` and the `v self` bootstrap fallback stream compatibility fixes
 for older `vc/v.c` snapshots to the C compiler. These match the peak RSS helper's return type
