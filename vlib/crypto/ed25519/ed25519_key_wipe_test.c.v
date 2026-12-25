@@ -20,6 +20,9 @@ fn C.key_scan_add(pattern voidptr, size i32)
 fn C.key_scan_begin()
 
 @[c_extern]
+fn C.key_scan_keep_released()
+
+@[c_extern]
 fn C.key_scan_end() u64
 
 // part_size is how many bytes of a secret have to be in one place to count as a copy of it.
@@ -47,6 +50,7 @@ fn skip_prealloc() bool {
 struct Secrets {
 	seed       []u8
 	seed_hash  []u8 // SHA-512 of the seed: the scalar bytes, then the prefix
+	clamped    []u8 // the scalar bytes after clamping, before the reduction
 	scalar     []u8 // the clamped and reduced secret scalar
 	msg_digest []u8 // SHA-512 of the prefix and the message
 	nonce      []u8 // the reduced nonce r
@@ -56,6 +60,10 @@ fn secrets_of(seed []u8, message []u8) Secrets {
 	h := sha512.sum512(seed)
 	mut s := edwards25519.new_scalar()
 	s.set_bytes_with_clamping(h[..32]) or { panic(err) }
+	mut clamped := h[..32].clone()
+	clamped[0] &= 248
+	clamped[31] &= 63
+	clamped[31] |= 64
 	mut digest_input := h[32..].clone()
 	digest_input << message
 	msg_digest := sha512.sum512(digest_input)
@@ -64,6 +72,7 @@ fn secrets_of(seed []u8, message []u8) Secrets {
 	return Secrets{
 		seed:       seed.clone()
 		seed_hash:  h
+		clamped:    clamped
 		scalar:     s.bytes()
 		msg_digest: msg_digest
 		nonce:      r.bytes()
@@ -107,6 +116,7 @@ fn test_sign_leaves_no_secret() {
 		add_pattern(sec.scalar) // bits 6, 7
 		add_pattern(sec.msg_digest) // bits 8, 9
 		add_pattern(sec.nonce) // bits 10, 11
+		add_pattern(sec.clamped) // bits 12, 13
 		C.key_scan_begin()
 		sig := ed25519.sign(unsafe { priv[..] }, message.bytes()) or { panic(err) }
 		found := C.key_scan_end()
@@ -124,16 +134,58 @@ fn test_new_key_from_seed_leaves_no_secret() {
 	before := seed.clone()
 	sec := secrets_of(unsafe { seed[..] }, []u8{})
 	C.key_scan_reset()
-	// The seed itself is in the private key that is returned, so it is not searched for.
-	add_pattern(sec.seed_hash[..32]) // bits 0, 1
-	add_pattern(sec.seed_hash[32..]) // bits 2, 3
-	add_pattern(sec.scalar) // bits 4, 5
+	// The returned private key holds the seed, so it is wiped before the final search.
+	add_pattern(seed.clone()) // bits 0, 1
+	add_pattern(sec.seed_hash[..32]) // bits 2, 3
+	add_pattern(sec.seed_hash[32..]) // bits 4, 5
+	add_pattern(sec.scalar) // bits 6, 7
+	add_pattern(sec.clamped) // bits 8, 9
 	C.key_scan_begin()
-	priv := ed25519.new_key_from_seed(unsafe { seed[..] })
+	mut priv := ed25519.new_key_from_seed(unsafe { seed[..] })
+	mut same := priv.len == ed25519.private_key_size
+	for i in 0 .. seed.len {
+		same = same && priv[i] == seed[i]
+	}
+	for i in 0 .. priv.len {
+		priv[i] = 0
+	}
 	found := C.key_scan_end()
 	assert found == 0, 'found ${found:b}'
 	assert seed == before
-	assert priv.seed() == seed
+	assert same
+}
+
+fn test_key_scan_keeps_released_blocks() {
+	if skip_prealloc() {
+		return
+	}
+	mut secret := [32]u8{}
+	for i in 0 .. 32 {
+		secret[i] = u8(i * 13 + 5)
+	}
+	// A block released unwiped before its pattern is known is found only from the kept copies.
+	C.key_scan_reset()
+	C.key_scan_keep_released()
+	C.key_scan_begin()
+	mut released := []u8{len: 32}
+	for i in 0 .. 32 {
+		released[i] = secret[i]
+	}
+	unsafe { released.free() }
+	C.key_scan_add(&secret[0], part_size)
+	C.key_scan_add(&secret[32 - part_size], part_size)
+	assert C.key_scan_end() == 3
+	// Without the setting, the same release is searched before the pattern exists.
+	C.key_scan_reset()
+	C.key_scan_begin()
+	mut lost := []u8{len: 32}
+	for i in 0 .. 32 {
+		lost[i] = secret[i]
+	}
+	unsafe { lost.free() }
+	C.key_scan_add(&secret[0], part_size)
+	C.key_scan_add(&secret[32 - part_size], part_size)
+	assert C.key_scan_end() == 0
 }
 
 fn test_generate_key_leaves_no_seed() {
@@ -141,6 +193,8 @@ fn test_generate_key_leaves_no_seed() {
 		return
 	}
 	C.key_scan_reset()
+	// The seed is registered after the call, so released blocks are kept for the final search.
+	C.key_scan_keep_released()
 	C.key_scan_begin()
 	_, mut priv := ed25519.generate_key() or { panic(err) }
 	// The seed is known only now. Register it from the stack, which is not searched, then wipe

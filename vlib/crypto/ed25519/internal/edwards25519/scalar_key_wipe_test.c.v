@@ -75,6 +75,15 @@ fn test_setting_a_scalar_leaves_no_input() {
 	C.key_scan_reset()
 	add_pattern(wide.data, 32) // bits 0, 1: the first half of the input
 	add_pattern(unsafe { &u8(wide.data) + 32 }, 32) // bits 2, 3: the second half
+	// Clamping changes bytes 0 and 31, so its working copy matches neither pattern above.
+	mut clamped := [32]u8{}
+	for i in 0 .. 32 {
+		clamped[i] = wide[i]
+	}
+	clamped[0] &= 248
+	clamped[31] &= 63
+	clamped[31] |= 64
+	add_pattern(&clamped[0], 32) // bits 4, 5: the clamped first half
 	C.key_scan_begin()
 	mut s := Scalar{}
 	// unsafe: views, so that `-ownership` does not move `wide` into the calls.
