@@ -53,8 +53,8 @@ In the list below, `T` stands for a vector type such as `F32x8` and `t` for its 
 - Masks: `simd.splat_mask32x4(b)`, `simd.from_array_mask32x4(arr)`, `m[i]`, `m[i] = b`,
   `m.to_array()`, `all`, `any`, `count`, `and`, `or`, `xor` and `not`. Byte masks (`Mask8x8` to
   `Mask8x64`) also have `bitmask`, which packs the set lanes into a `u8`, `u16`, `u32` or `u64`
-  (lane i is bit i), so a scanner can find the first matching lane with
-  `math.bits.trailing_zeros_32(m.bitmask())`.
+  (lane i is bit i). When any lane is set, the `math.bits.trailing_zeros` function of that width
+  gives the first one, such as `trailing_zeros_16(m.bitmask())` for a `Mask8x16`.
 - Selecting: `simd.select_t(mask, a, b)` takes the lanes of `a` where the mask is set and the
   lanes of `b` elsewhere.
 
@@ -112,8 +112,10 @@ need no particular alignment. On the C backend, element-wise operations call the
 `simd.h`: with gcc and clang these load the lanes into vectors declared with
 `__attribute__((vector_size(N)))`, and the C compiler splits vectors wider than the target's
 registers. Pass for example `-cflags -mavx2` to use 256-bit instructions on x86-64. TCC, MSVC and
-builds with `-cflags -DV_SIMD_FORCE_SCALAR` use scalar C loops; reductions, integer division and
-conversions are scalar V code on every path. The non-C backends use scalar V code throughout.
+builds with `-cflags -DV_SIMD_FORCE_SCALAR` use scalar C loops. The byte mask reductions `all`,
+`any`, `count` and `bitmask` have SSE2 and NEON versions, and use scalar C loops elsewhere. All
+other reductions, integer division and conversions are scalar V code on every path. The
+non-C backends use scalar V code throughout.
 
 `vectors_generated.v`, `vectors_generated.c.v`, `simd.h` and `vectors_generated_test.v` are
 written by `gen.vsh`. After editing it, regenerate them with `v run vlib/simd/gen.vsh`.
