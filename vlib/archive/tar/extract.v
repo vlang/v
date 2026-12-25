@@ -29,8 +29,11 @@ pub mut:
 //   - existing files are never overwritten, and links, devices and FIFOs are skipped;
 //   - the size and entry-count limits in ExtractOptions are enforced.
 //
-// The tar header mode is not exposed by the streaming reader, so files and
-// directories get the modes from ExtractOptions. The link check is best effort:
+// The permission bits of the tar header mode are applied to created
+// directories and files, so an executable in a release archive stays
+// executable. Set-user-ID, set-group-ID and sticky bits are always dropped.
+// ExtractOptions.dir_mode and file_mode are used when the header records no
+// mode. The link check is best effort:
 // like every path-based check it has a race with a concurrent attacker, so
 // extract into a directory only the extracting process can write to.
 //
@@ -224,7 +227,10 @@ fn (mut e Extractor) dir_block(mut read Read, _size u64) {
 		read.stop_early = true
 		return
 	}
-	os.mkdir_all(path, mode: e.options.dir_mode) or {
+	// keep only the permission bits: set-user-ID, set-group-ID and sticky are never applied
+	mode := read.get_mode() & 0o777
+	dir_mode := if mode != 0 { int(mode) } else { e.options.dir_mode }
+	os.mkdir_all(path, mode: dir_mode) or {
 		e.fail('tar: cannot create directory ${path}: ${err}')
 		read.stop_early = true
 		return
@@ -258,7 +264,10 @@ fn (mut e Extractor) file_block(mut read Read, size u64) {
 		read.stop_early = true
 		return
 	}
-	file := os.open_file(path, 'wxb', e.options.file_mode) or {
+	// keep only the permission bits: set-user-ID, set-group-ID and sticky are never applied
+	mode := read.get_mode() & 0o777
+	file_mode := if mode != 0 { int(mode) } else { e.options.file_mode }
+	file := os.open_file(path, 'wxb', file_mode) or {
 		e.fail('tar: cannot create ${path}: ${err}')
 		read.stop_early = true
 		return

@@ -93,6 +93,7 @@ mut:
 	separator    bool
 	path_len     int
 	path_buf     [100]u8
+	mode         u32 // permission bits from the header, set by the parser
 
 	long_path &LongPath = unsafe { nil }
 pub mut:
@@ -167,6 +168,14 @@ pub fn (b Read) get_block_number() int {
 // get_special returns the special type of the Read.
 pub fn (b Read) get_special() BlockSpecial {
 	return b.special
+}
+
+// get_mode returns the mode recorded in the tar header of this read, including
+// the permission bits and any set-user-ID, set-group-ID or sticky bits. It is 0
+// when the header has no mode. The mode is valid for blocks of types directory,
+// file and other header-bearing blocks.
+pub fn (b Read) get_mode() u32 {
+	return b.mode
 }
 
 // str returns a string representation with block number, path, special type and stop early.
