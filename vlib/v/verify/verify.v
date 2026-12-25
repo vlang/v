@@ -274,6 +274,14 @@ mut:
 	// of the code around it in the keys of `snapshots`.
 	read_scope string
 	it_scope   string
+	it_names   []string
+	// The function has a map whose writes the model cannot hold, and is checked once more
+	// without modeling its maps.
+	map_overflow bool
+	goto_frames  []GotoFrame
+	opaque_maps  bool
+	// What an expression that runs for every element gave in the last iteration.
+	element_value Value
 	// Set once a call result can share memory with a local that the function
 	// can write directly. Such a write then refreshes shared results.
 	shares_locals bool
@@ -636,6 +644,9 @@ fn (mut g Generator) statements(ids []flat.NodeId, mut state State) ! {
 // block_statements translates the statements of a block and registers its defers.
 fn (mut g Generator) block_statements(ids []flat.NodeId, mut state State) ! {
 	count := g.deferred.len
+	labels := g.goto_frames.len
+	g.open_labels(ids)
+	defer { g.goto_frames = g.goto_frames[..labels].clone() }
 	for index, id in ids {
 		if int(id) >= 0 && int(id) < g.a.nodes.len && g.a.node(id).kind == .defer_stmt {
 			g.nested_defer(g.a.node(id), mut state) or {
@@ -644,7 +655,10 @@ fn (mut g Generator) block_statements(ids []flat.NodeId, mut state State) ! {
 			}
 			continue
 		}
-		if g.labels_loop(ids, index) { continue }
+		if g.labels_loop(ids, index) {
+			g.reach_label(g.a.node(id), mut state)!
+			continue
+		}
 		g.statement(id, mut state) or {
 			g.deferred = g.deferred[..count].clone()
 			return err
@@ -690,6 +704,8 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 		if g.may_write(id) { g.memory_write() }
 	}
 	match node.kind {
+		.goto_stmt { g.jump_to_label(node, mut state)! }
+		.label_stmt { g.reach_label(node, mut state)! }
 		.index_assign {
 			if g.assigns_map_element(node, state) {
 				g.map_assignment(node, mut state)!
@@ -932,6 +948,32 @@ fn (mut g Generator) lock_block(node &flat.Node, mut state State) ! {
 	g.memory_write()
 }
 
+// lock_value translates `x := rlock s { s.n }`. Other threads can write the object before
+// the lock is taken and after it is released.
+fn (mut g Generator) lock_value(node &flat.Node, mut state State) !Value {
+	if node.children_count < 1 || g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'unsupported lock expression')
+	}
+	children := g.a.children_of(node)
+	for id in children[..children.len - 1] {
+		g.opaque_operand(id, state) or {
+			return g.failure(node, 'a lock requires an unmodeled shared object')
+		}
+	}
+	g.unseen_effect(node, true, mut state)!
+	names := state.bindings.keys()
+	value := g.value_branch(children.last(), mut state)!
+	for name in state.bindings.keys() {
+		if name !in names { state.bindings.delete(name) }
+	}
+	if value.typ in [.dictionary, .channel, .worker, .void] {
+		return g.failure(node, 'unsupported value of a lock expression')
+	}
+	g.escape_value(value, state)
+	g.unseen_effect(node, true, mut state)!
+	return g.rewritten_buffers(value)
+}
+
 // lasting_variable translates `mut static x := v`, which keeps its value between calls, and
 // `shared x := v`, which other threads can change. Every use reads an unknown value.
 fn (mut g Generator) lasting_variable(node &flat.Node, mut state State) ! {
@@ -1099,6 +1141,15 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	g.expected_enum = saved_enum
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }
 	if node.kind == .decl_assign {
+		if lhs.value == 'err' && 'err' in state.bindings && g.err_scopes.len > 0
+			&& !g.in_contract && !node.is_mut && !lhs.is_mut
+			&& value.typ !in [.dictionary, .channel, .worker] {
+			// `err := f()` hides the `err` of the handler around it, which later code of
+			// the handler can read again: neither is known from here on.
+			g.escape_value(value, state)
+			state.bindings['err'] = Binding{ value: Value{ typ: .opaque } }
+			return
+		}
 		if lhs.value in state.bindings {
 			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
 		}

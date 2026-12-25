@@ -250,9 +250,14 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 				return g.failure(owner, 'a slice bound of a loop must not write memory')
 			}
 		}
+		start := g.checkpoint(state)
 		source := g.expression(g.a.child(owner, 0), mut state)!
 		if source.typ !in [.array, .text] {
-			return g.failure(owner, 'array iteration requires an immutable array binding')
+			// A slice of an array that is not modeled.
+			g.restore(start, mut state)
+			sliced := g.expression(owner_id, mut state)!
+			g.unmodeled_loop(node, key, value_id, owner_id, sliced, body, mut state)!
+			return
 		}
 		_, length := g.slice_range(owner, source, mut state)!
 		g.uses_arrays = true
@@ -316,6 +321,7 @@ struct Checkpoint {
 	steps       int
 	calls       int
 	frames      []LoopFrame
+	jumps       []GotoFrame
 	inline_exit InlineExit
 	constants   map[string]Value
 	bindings    map[string]Binding
@@ -331,6 +337,7 @@ fn (g &Generator) checkpoint(state State) Checkpoint {
 		steps:       g.range_steps_left
 		calls:       g.inline_steps_left
 		frames:      g.loop_frames.clone()
+		jumps:       g.goto_frames.clone()
 		inline_exit: g.inline_exit
 		constants:   g.constant_values.clone()
 		bindings:    state.bindings.clone()
@@ -346,6 +353,7 @@ fn (mut g Generator) restore(start Checkpoint, mut state State) {
 	g.range_steps_left = start.steps
 	g.inline_steps_left = start.calls
 	g.loop_frames = start.frames.clone()
+	g.goto_frames = start.jumps.clone()
 	g.inline_exit = start.inline_exit
 	g.constant_values = start.constants.clone()
 	state.bindings = start.bindings.clone()
@@ -560,7 +568,12 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 		for end in ends {
 			last := end.bindings[stepped] or { continue }
 			if end.path != 'false' && last.value.term != step.term {
-				return g.failure(node, 'the loop variable `${stepped}` can change in the loop')
+				if last.value.typ != step.typ {
+					return g.failure(node, 'the loop variable `${stepped}` can change in the loop')
+				}
+				mut ended := State{ bindings: end.bindings.clone(), path: end.path }
+				g.safety(node, 'the loop variable `${stepped}` keeps its value', '(= ${last.value.term} ${step.term})', mut
+					ended)
 			}
 		}
 	}

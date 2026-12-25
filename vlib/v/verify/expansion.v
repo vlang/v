@@ -216,6 +216,86 @@ fn (mut g Generator) join_states(node &flat.Node, names []string, first State, s
 	return joined
 }
 
+// GotoFrame collects the states of the jumps to a label that a list of statements
+// reaches later.
+struct GotoFrame {
+	label string
+	ids   []flat.NodeId
+	// What was open where the label is.
+	defers int
+	errors int
+	scopes int
+mut:
+	jumps []State
+}
+
+fn (mut g Generator) open_labels(ids []flat.NodeId) {
+	for id in ids {
+		if int(id) < 0 || int(id) >= g.a.nodes.len || g.a.node(id).kind != .label_stmt { continue }
+		g.goto_frames << GotoFrame{
+			label:  g.a.node(id).value
+			ids:    ids
+			defers: g.deferred.len
+			errors: g.err_scopes.len
+			scopes: g.jump_scopes.len
+		}
+	}
+}
+
+// jump_to_label translates a `goto` to a label further down, in the same list of
+// statements or in one around it. A jump back is a loop, which is unsupported.
+fn (mut g Generator) jump_to_label(node &flat.Node, mut state State) ! {
+	mut index := g.goto_frames.len - 1
+	for index >= 0 && (g.goto_frames[index].label != node.value
+		|| !g.goto_frames[index].ids.any(g.contains_node(it, voidptr(node)))) {
+		index--
+	}
+	if index < 0 || g.in_defer || g.deferred.len != g.goto_frames[index].defers {
+		return g.failure(node, 'a goto to an earlier label or out of a block with a defer is unsupported')
+	}
+	mut jumped := State{
+		bindings: state.bindings.clone()
+		path:     state.path
+	}
+	for i := g.err_scopes.len - 1; i >= g.goto_frames[index].errors; i-- {
+		restore_err(mut jumped, g.err_scopes[i].had, g.err_scopes[i].outer)
+	}
+	for i := g.jump_scopes.len - 1; i >= g.goto_frames[index].scopes; i-- {
+		jumped.bindings[g.jump_scopes[i].name] = g.jump_scopes[i].outer
+	}
+	g.goto_frames[index].jumps << jumped
+	state.path = 'false'
+}
+
+// reach_label joins the jumps to a label with the statements before it.
+fn (mut g Generator) reach_label(node &flat.Node, mut state State) ! {
+	mut index := g.goto_frames.len - 1
+	for index >= 0 && (g.goto_frames[index].label != node.value
+		|| !g.goto_frames[index].ids.any(g.contains_node(it, voidptr(node)))) {
+		index--
+	}
+	if index < 0 { return }
+	jumps := g.goto_frames[index].jumps.clone()
+	g.goto_frames.delete(index)
+	names := state.bindings.keys()
+	for jumped in jumps {
+		if jumped.path == 'false' { continue }
+		mut arrived := State{
+			path: jumped.path
+		}
+		for name in names {
+			// A jump over the declaration of a variable leaves it without a value.
+			arrived.bindings[name] = jumped.bindings[name] or {
+				return g.failure(node, 'a goto jumps over the declaration of `${name}`')
+			}
+		}
+		joined := g.join_states(node, names, arrived, state)!
+		state.bindings = joined.bindings.clone()
+		state.path = joined.path
+	}
+	if jumps.len > 0 { g.memory_epoch++ }
+}
+
 // labels_loop reports whether a statement is the label of the loop after it, and
 // records the label for the jumps to this loop.
 fn (mut g Generator) labels_loop(ids []flat.NodeId, index int) bool {
@@ -295,6 +375,18 @@ fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 		g.increment_element(node, target, mut state)!
 		return
 	}
+	if node.children_count == 1 && target.kind == .index && target.children_count == 2
+		&& target.value == '' && g.a.child_node(target, 0).kind == .index && !g.in_contract {
+		// `rows[i][k]++`: the rows are not modeled.
+		g.unmodeled_update(node, mut state)!
+		return
+	}
+	if node.children_count == 1 && target.kind == .index && target.children_count == 2
+		&& target.value == '' && target.op == .none && g.a.child_node(target, 0).kind == .selector
+		&& !g.in_contract {
+		g.increment_field_element(node, target, mut state)!
+		return
+	}
 	if node.children_count != 1 || target.kind != .ident {
 		return g.failure(node, 'increment requires a local variable')
 	}
@@ -320,7 +412,7 @@ fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 fn (g &Generator) can_leave_loop(id flat.NodeId, depth int) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind == .return_stmt { return true }
+	if node.kind in [.return_stmt, .goto_stmt] { return true }
 	// A label can name this loop.
 	if node.kind == .break_stmt && (depth == 0 || node.value != '') { return true }
 	nested := if node.kind in [.for_stmt, .for_in_stmt] { depth + 1 } else { depth }

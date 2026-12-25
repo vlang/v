@@ -95,7 +95,8 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 				guard = g.path_or(guard, inside.term)
 				continue
 			}
-			if (pattern.kind in [.index, .prefix, .infix] || g.is_wide_literal(pattern_id))
+			if (pattern.kind in [.index, .prefix, .infix] || g.is_wide_literal(pattern_id)
+				|| g.exceeds_type(pattern, subject.typ))
 				&& subject.typ.is_integer() && subject.enum_name == '' && !g.in_contract
 				&& !(pattern.kind == .prefix && g.a.child_node(pattern, 0).kind == .int_literal) {
 				// `ids['x']` and the like: whether the arm runs is not known.
@@ -196,6 +197,14 @@ fn (g &Generator) is_constant_pattern(id flat.NodeId) bool {
 	}
 	if node.kind != .ident || node.children_count != 0 { return false }
 	return node.value in g.module_constants[g.modules[g.node_source_file(node)]]
+}
+
+// exceeds_type reports whether a pattern is a literal above the values of the subject, as
+// `0xfeff` for a `u8`, which V accepts.
+fn (g &Generator) exceeds_type(pattern &flat.Node, typ Scalar) bool {
+	if pattern.kind != .int_literal || !typ.is_integer() { return false }
+	literal := g.integer_literal(pattern, false) or { return false }
+	return u64(literal.literal_integer) > g.maximum(typ)
 }
 
 fn (g &Generator) match_literal(node &flat.Node, typ Scalar) !Value {

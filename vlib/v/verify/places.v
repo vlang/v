@@ -8,7 +8,8 @@ fn (g &Generator) is_unknown_place(id flat.NodeId, state State) bool {
 	mut node := g.a.node(g.unwrap_value(id))
 	if node.kind !in [.index, .selector] { return false }
 	for {
-		if node.kind == .call { return true }
+		// The index of a cast is one of a pointer: `(&u8(p))[i] = v`.
+		if node.kind == .call || node.kind == .cast_expr { return true }
 		if node.kind !in [.index, .selector, .paren] || node.children_count == 0
 			|| (node.kind == .index && (node.children_count != 2 || node.value != '')) {
 			break
@@ -63,7 +64,7 @@ fn (mut g Generator) write_place(node &flat.Node, mut state State) ! {
 	if node.op != .assign || node.kind == .postfix {
 		if node.children_count > 1 && g.can_change(g.a.child(node, 0))
 			&& g.can_change(g.a.child(node, 1)) {
-			return g.failure(node, order_message)
+			g.order_goal(node, state)!
 		}
 		g.unmodeled_update(node, mut state)!
 		return
@@ -150,6 +151,25 @@ fn (mut g Generator) increment_element(node &flat.Node, target &flat.Node, mut s
 	g.store_element(owner.value, array, index, result.term, array.length, mut state)
 }
 
+// increment_field_element translates `s.counts[i]++` for a fixed array field of a local
+// struct.
+fn (mut g Generator) increment_field_element(node &flat.Node, target &flat.Node, mut state State) ! {
+	owner := g.a.child_node(target, 0)
+	if !g.is_steady_place(g.a.child(target, 1), state) {
+		return g.failure(node, 'increment requires a local variable')
+	}
+	name := g.field_owner(node, owner, state)!
+	record, current := g.mutable_field(owner, name, state)!
+	if current.typ != .array || current.fixed_length < 0 || current.element_bounds != ''
+		|| (!current.element_type.is_integer() && !current.element_type.is_float()) {
+		return g.failure(owner, 'expected an array field of numbers')
+	}
+	index := g.checked_index(target, current, mut state)!
+	result := g.stepped(node, g.read_element(target, current, index), mut state)!
+	updated := g.array_term(current.element_type, '(store ${current.term} ${index} ${result.term})')
+	g.store_field(name, record, owner.value, updated, mut state)
+}
+
 // flag_method translates `s.flags.set(f)`, `clear` and `toggle` of a flag enum in a
 // local or a field of a struct local, or in unmodeled memory.
 fn (mut g Generator) flag_method(node &flat.Node, place_id flat.NodeId, flags Value, method string, mut state State) !Value {
@@ -157,7 +177,7 @@ fn (mut g Generator) flag_method(node &flat.Node, place_id flat.NodeId, flags Va
 		return g.failure(node, 'flag updates are unsupported here')
 	}
 	argument := g.a.children_of(node)[1]
-	if g.can_change(place_id) { return g.failure(node, order_message) }
+	if g.can_change(place_id) { g.order_goal(node, state)! }
 	mark := g.order_mark(g.can_change(argument), state)
 	flag := g.expecting_enum(argument, flags.enum_name, mut state)!
 	if g.can_change(argument) { g.check_order(place_id, g.effects_since(mark, state), state)! }

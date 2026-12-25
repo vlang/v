@@ -432,6 +432,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.is_expr { return g.type_check(node, mut state) }
 		.fn_literal { return g.function_literal(id, mut state) }
 		.sizeof_expr { return g.size_or_value(id, mut state) }
+		.lock_expr {
+			return g.lock_value(node, mut state)
+		}
 		.dump_expr {
 			if g.in_contract || node.children_count != 1 {
 				return g.failure(node, 'unsupported verification expression `dump_expr`')
@@ -1133,7 +1136,15 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		return g.failure(node, 'literal-only division and remainder are unsupported; use typed variables')
 	}
 	if typ == .integer && left.is_literal && right.is_literal {
-		value := g.literal_binary(node, op, left.literal_integer, right.literal_integer)!
+		value := g.literal_binary(node, op, left.literal_integer, right.literal_integer) or {
+			if g.in_contract || g.constant_stack.len > 0 { return err }
+			// The C type of the operands, and so the result, depends on the compiler.
+			g.open_goal(node, 'the literal result fits its type', '${g.source_text(node)} fits', mut state)
+			return Value{
+				...g.fresh_scalar(g.source_text(node), .integer)
+				unknown_literal: true
+			}
+		}
 		result := g.define('(${smt_op} ${left.term} ${right.term})', typ)
 		g.arithmetic_safety(node, op, left, right, result, mut state)
 		return Value{

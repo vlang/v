@@ -329,6 +329,12 @@ fn (mut g Generator) join_values(node &flat.Node, condition string, left_value V
 		&& right.interface_name == '' {
 		return g.merge_record(condition, left, right)
 	}
+	if left.typ == .array && right.typ == .array && left.fixed_length >= 0
+		&& left.fixed_length == right.fixed_length && left.element_type == right.element_type
+		&& left.element_bounds == right.element_bounds && left.alias_name == right.alias_name {
+		// Fixed arrays are copied.
+		return g.merge_sequence(node, condition, left, right)
+	}
 	if !left.typ.is_scalar() && !left.typ.is_float() {
 		return g.failure(node, 'if expression must produce a scalar value')
 	}
