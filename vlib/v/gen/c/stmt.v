@@ -6616,7 +6616,7 @@ fn (g &FlatGen) heap_local_memdup_expr(source_expr string, base_type &types.Type
 	if g.tc.requires_aligned_allocation(clean_base) || g.global_fixed_array_type_has_aligned_struct(clean_base, mut seen) {
 		return '(${base_ct}*)v_aligned_memdup(${src}, sizeof(${base_ct}), V_ALIGNOF(${base_ct}))'
 	}
-	return '(${base_ct}*)memdup(${src}, sizeof(${base_ct}))'
+	return '(${base_ct}*)${g.heap_copy_fn(clean_base)}(${src}, sizeof(${base_ct}))'
 }
 
 // heap_local_address_expr returns a heap-copy expression for `&local` when the

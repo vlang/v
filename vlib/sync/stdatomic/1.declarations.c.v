@@ -94,47 +94,115 @@ $if linux {
 }
 
 // The following functions are actually generic in C
+@[noalloc]
 fn C.atomic_load_ptr(voidptr) voidptr
+
+@[noalloc]
 fn C.atomic_store_ptr(voidptr, voidptr)
+
+@[noalloc]
 fn C.atomic_compare_exchange_weak_ptr(voidptr, voidptr, C.ptrdiff_t) bool
+
+@[noalloc]
 fn C.atomic_compare_exchange_strong_ptr(voidptr, voidptr, C.ptrdiff_t) bool
+
+@[noalloc]
 fn C.atomic_exchange_ptr(voidptr, voidptr) voidptr
+
+@[noalloc]
 fn C.atomic_fetch_add_ptr(voidptr, voidptr) voidptr
+
+@[noalloc]
 fn C.atomic_fetch_sub_ptr(voidptr, voidptr) voidptr
 
+@[noalloc]
 fn C.atomic_load_byte(voidptr) u8
+
+@[noalloc]
 fn C.atomic_store_byte(voidptr, u8)
+
+@[noalloc]
 fn C.atomic_compare_exchange_weak_byte(voidptr, voidptr, u8) bool
+
+@[noalloc]
 fn C.atomic_compare_exchange_strong_byte(voidptr, voidptr, u8) bool
+
+@[noalloc]
 fn C.atomic_exchange_byte(voidptr, u8) u8
+
+@[noalloc]
 fn C.atomic_fetch_add_byte(voidptr, u8) u8
+
+@[noalloc]
 fn C.atomic_fetch_sub_byte(voidptr, u8) u8
 
+@[noalloc]
 fn C.atomic_load_u16(voidptr) u16
+
+@[noalloc]
 fn C.atomic_store_u16(voidptr, u16)
+
+@[noalloc]
 fn C.atomic_compare_exchange_weak_u16(voidptr, voidptr, u16) bool
+
+@[noalloc]
 fn C.atomic_compare_exchange_strong_u16(voidptr, voidptr, u16) bool
+
+@[noalloc]
 fn C.atomic_exchange_u16(voidptr, u16) u16
+
+@[noalloc]
 fn C.atomic_fetch_add_u16(voidptr, u16) u16
+
+@[noalloc]
 fn C.atomic_fetch_sub_u16(voidptr, u16) u16
 
+@[noalloc]
 fn C.atomic_load_u32(voidptr) u32
+
+@[noalloc]
 fn C.atomic_store_u32(voidptr, u32)
+
+@[noalloc]
 fn C.atomic_compare_exchange_weak_u32(voidptr, voidptr, u32) bool
+
+@[noalloc]
 fn C.atomic_compare_exchange_strong_u32(voidptr, voidptr, u32) bool
+
+@[noalloc]
 fn C.atomic_exchange_u32(voidptr, u32) u32
+
+@[noalloc]
 fn C.atomic_fetch_add_u32(voidptr, u32) u32
+
+@[noalloc]
 fn C.atomic_fetch_sub_u32(voidptr, u32) u32
 
+@[noalloc]
 fn C.atomic_load_u64(voidptr) u64
+
+@[noalloc]
 fn C.atomic_store_u64(voidptr, u64)
+
+@[noalloc]
 fn C.atomic_compare_exchange_weak_u64(voidptr, voidptr, u64) bool
+
+@[noalloc]
 fn C.atomic_compare_exchange_strong_u64(voidptr, voidptr, u64) bool
+
+@[noalloc]
 fn C.atomic_exchange_u64(voidptr, u64) u64
+
+@[noalloc]
 fn C.atomic_fetch_add_u64(voidptr, u64) u64
+
+@[noalloc]
 fn C.atomic_fetch_sub_u64(voidptr, u64) u64
 
+@[noalloc]
 fn C.atomic_thread_fence(i32)
+
+@[noalloc]
 fn C.cpu_relax()
 
 pub const C.memory_order_relaxed i32

@@ -346,6 +346,14 @@ def check_docker_ubuntu_musl(workflow):
     require("\n        if:" not in step, "every musl shard runs its part of the library tests")
 
 
+def check_windows_multiwindow(workflow, serial, name):
+    """The D3D11 tests take four minutes, so only the job of their own runs them."""
+    lane = job(workflow, name)
+    for test in ("vlib/gg/legacy_import_multiwindow_isolation_test.v",
+                 "vlib/gg/multiwindow_render_runtime_contract_test.v", "vlib/x/multiwindow/multiwindow_test.v"):
+        require(test in lane and test not in serial, f"only {name} must run {test}")
+
+
 def check_windows_gcc(workflow):
     lane = job(workflow, "gcc-windows-self-tests")
     require(axis(lane, "shard") == ["0", "1", "2", "3"], "Windows GCC must schedule all four shards")
@@ -374,6 +382,7 @@ def check_windows_gcc(workflow):
     serial = job(workflow, "gcc-windows")
     script_step(serial, r".\makev.bat -gcc")
     require("steps.self_tests" not in serial, "Windows GCC still depends on the moved self-test step")
+    check_windows_multiwindow(workflow, serial, "gcc-multiwindow")
     javascript = command_step(serial, "v -b js -o hi.js examples/hello_world.v && node hi.js")
     require(
         "steps.test_pure_v_math_module.outcome == 'success'" in field(javascript, "if", 8),
@@ -402,6 +411,7 @@ def check_windows_msvc(workflow):
     require(positions == sorted(positions), "Windows MSVC test prerequisites")
     require("makev.bat" not in lane, "Windows MSVC shards should reuse the prepared compiler")
     require(tests not in serial and "steps.self_tests" not in serial, "Windows MSVC serial checks depend on moved tests")
+    check_windows_multiwindow(workflow, serial, "msvc-multiwindow")
 
 
 def check_sanitizer_matrix(lane, sharded, shard_count=4):
@@ -2095,9 +2105,9 @@ def check_test_compilers():
     require('if [ "$VPROD_PLATFORM" = linux-x64 ]; then\n            flags=(-cflags -O2)' in stage,
             "only Linux changes the test driver optimization level")
     wait = "        run: sh .github/workflows/background_task.sh wait test-compilers\n"
-    require("background_task.sh start test-compilers \\\n          " + build in stage
+    require("background_task.sh start test-compilers nice -n 19 \\\n          " + build in stage
             and 'export VTMP="$RUNNER_TEMP/' in stage and ' VCACHE="$RUNNER_TEMP/' in stage,
-            "build the test compilers next to v up, with caches that it does not wipe")
+            "build the test compilers next to v up, at a lower priority and with caches that it does not wipe")
     require(bootstrap.count(wait) == 1 and bootstrap.index(stage) < bootstrap.index("./v -v up")
             < bootstrap.index(wait) < bootstrap.index("name: vprod-"),
             "the upload must wait for the test compilers")

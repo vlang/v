@@ -11,14 +11,14 @@ from urllib.request import Request, urlopen
 
 REPOSITORY = "vlang/v"
 PLATFORMS = {
-    "linux-x64", "macos-arm64", "macos-x64", "windows-x64", "termux-arm64", "termux-x64",
+    "linux-x64", "macos-arm64", "windows-x64", "termux-arm64", "termux-x64",
 }
 WORKFLOWS = {
     ".github/workflows/ci_master.yml": ("CI master", {"linux-x64"}),
     ".github/workflows/ci_master_portability.yml": ("CI master portability", PLATFORMS),
 }
 ARTIFACT_NAME = re.compile(
-    r"vprod-(linux-x64|macos-arm64|macos-x64|windows-x64|termux-arm64|termux-x64)-([0-9a-f]{40})"
+    r"vprod-(linux-x64|macos-arm64|windows-x64|termux-arm64|termux-x64)-([0-9a-f]{40})"
 )
 COMMIT = re.compile(r"[0-9a-f]{40}")
 PAGE_SIZE = 100
