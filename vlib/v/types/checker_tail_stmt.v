@@ -10572,18 +10572,24 @@ fn (tc &TypeChecker) add_static_assoc_type_candidate(mut candidates []u32, name_
 			candidates << canonical_id
 		}
 	}
-	if target_id := tc.type_aliases.type_id(clean_id) {
-		if target_id !in candidates {
-			candidates << target_id
-		}
-	}
+	tc.add_static_alias_targets(mut candidates, clean_id)
 	qname_id := tc.qualify_type_name(clean_id)
 	if qname_id != clean_id && qname_id !in candidates {
 		candidates << qname_id
 	}
-	target_id := tc.type_aliases.type_id(qname_id) or { return }
-	if target_id !in candidates {
-		candidates << target_id
+	if qname_id != clean_id {
+		tc.add_static_alias_targets(mut candidates, qname_id)
+	}
+}
+
+// add_static_alias_targets lists nearer aliases first and stops at a previously visited type.
+pub fn (tc &TypeChecker) add_static_alias_targets(mut candidates []u32, name_id u32) {
+	mut current := name_id
+	for {
+		target := tc.type_aliases.type_id(current) or { return }
+		if target in candidates { return }
+		candidates << target
+		current = target
 	}
 }
 
