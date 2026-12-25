@@ -14242,11 +14242,30 @@ fn (tc &TypeChecker) has_declared_params(node &flat.Node) bool {
 	return false
 }
 
+// main_declares_only_implicit_context reports whether main's sole parameter is
+// the implicit context, the one argument form the RFC allows at entry.
+fn (tc &TypeChecker) main_declares_only_implicit_context(node flat.Node) bool {
+	mut count := 0
+	mut param := flat.Node{}
+	for i in 0 .. node.children_count {
+		child := tc.a.child_node(&node, i)
+		if child.kind != .param {
+			break
+		}
+		count++
+		param = child
+	}
+	if count != 1 {
+		return false
+	}
+	return flat.source_type_syntax(trimmed_source_type_id(param.typ)).unqualified() == flat.source_type_id('ImplicitContext')
+}
+
 fn (mut tc TypeChecker) check_main_fn_signature(id flat.NodeId, node flat.Node) {
 	if node.value != 'main' || tc.cur_module !in ['', 'main'] || !tc.should_check_source_name(id) {
 		return
 	}
-	if tc.has_declared_params(node) {
+	if tc.has_declared_params(node) && !tc.main_declares_only_implicit_context(node) {
 		tc.record_error_at(.return_mismatch, 'function `main` cannot have arguments', id, tc.fn_header_declaration_pos(id))
 	}
 	if tc.parse_type(node.typ) !is Void {
@@ -18979,6 +18998,7 @@ const builtin_attribute_names = [
 	'connect',
 	'console',
 	'context_specific',
+	'contextless',
 	'c_extern',
 	'default',
 	'deprecated',

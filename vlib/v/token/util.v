@@ -91,6 +91,9 @@ pub fn Token.from_string_tinyv(name string) Token {
 						else { return .name }
 					}
 				}
+				`w` {
+					if name[1] == `i` && name[2] == `t` && name[3] == `h` { return .key_with } else { return .name }
+				}
 				else { return .name }
 			}
 		}

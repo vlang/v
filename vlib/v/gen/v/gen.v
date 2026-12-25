@@ -705,7 +705,7 @@ fn (mut g Gen) collect_implied_imports(fnode &flat.Node) {
 		}
 		receiver := g.a.child_node(n, 0)
 		name := receiver.value
-		if receiver.kind == .ident && name.len > 0 && name !in ['C', 'JS'] && !imported[name]
+		if receiver.kind == .ident && name.len > 0 && name !in ['C', 'JS', 'context'] && !imported[name]
 			&& !declared[name] && !g.a.formatter_local_sels[id] {
 			// Match the module directory case-sensitively. `os.is_dir` answers the filesystem,
 			// and on a case-insensitive one (macOS, Windows) `vlib/Time` is the `time` module —
@@ -976,6 +976,9 @@ fn (mut g Gen) stmt(id flat.NodeId) {
 		}
 		.for_in_stmt {
 			g.for_in_stmt(id)
+		}
+		.with_stmt {
+			g.with_stmt(id)
 		}
 		.break_stmt {
 			g.flow_control('break', n.value)
@@ -3688,7 +3691,7 @@ fn (g &Gen) node_forces_line_break(id flat.NodeId) bool {
 	n := g.a.node(id)
 	match n.kind {
 		.match_stmt, .select_stmt, .comptime_if, .comptime_for, .for_stmt, .for_in_stmt,
-		.asm_stmt, .sql_expr, .lock_expr, .defer_stmt, .label_stmt, .veb_template {
+		.asm_stmt, .sql_expr, .lock_expr, .defer_stmt, .label_stmt, .veb_template, .with_stmt {
 			return true
 		}
 		.map_init {
@@ -3949,6 +3952,14 @@ fn (mut g Gen) compact_match_branch(branch &flat.Node, body []flat.NodeId) {
 	}
 	g.write('{}')
 	g.source_end = int_max(g.source_end, branch.pos.end)
+}
+
+fn (mut g Gen) with_stmt(id flat.NodeId) {
+	n := g.a.node(id)
+	g.write('with ')
+	g.expr(g.a.child(n, 0))
+	g.write(' ')
+	g.block_stmt(g.a.child(n, 1))
 }
 
 fn (mut g Gen) defer_stmt(id flat.NodeId) {

@@ -148,8 +148,8 @@ fn test_raster_matrix_concat_orders() {
 	post.post_concat(b)
 	assert post.m == [f32(2), 0, 2, 0, 3, 6, 0, 0, 1]!
 	// concat_with returns the product and leaves the receiver alone.
-	with := a.concat_with(b)
-	assert with.m == pre.m
+	concat := a.concat_with(b)
+	assert concat.m == pre.m
 	assert a.m == RasterMatrix.translate(1, 2).m
 }
 

@@ -1887,6 +1887,17 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 				p.a.node(id).pos.offset, p.a.node(id).pos.end)
 		}
 	}
+	if !p.prefs.is_fmt && p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'contextless') {
+		if p.a.node(id).kind != .fn_decl {
+			p.record_diagnostic_span('@[contextless] is only supported on V function declarations',
+				p.a.node(id).pos.offset, p.a.node(id).pos.end)
+		}
+		if p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'contextless'
+			&& it != 'contextless') {
+			p.record_diagnostic_span('@[contextless] does not accept arguments',
+				p.a.node(id).pos.offset, p.a.node(id).pos.end)
+		}
+	}
 	attr_id := p.add_node(flat.Node{
 		kind:    .directive
 		value:   '@attributes:${int(id)}'
@@ -2183,6 +2194,10 @@ fn (mut p Parser) fn_operator_overload(receiver_name string, receiver_type_id u3
 		p.record_diagnostic_span('@[allocator] is not supported on operator declarations',
 			name_pos, name_pos + op_name.len)
 	}
+	if !p.prefs.is_fmt && p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'contextless') {
+		p.record_diagnostic_span('@[contextless] is not supported on operator declarations',
+			name_pos, name_pos + op_name.len)
+	}
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
 	disable_body := p.disable_fn_body
@@ -2322,6 +2337,8 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	is_c_decl := interop_prefix.len > 0
 	has_allocator_context := !p.prefs.is_fmt && !is_c_decl
 		&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator')
+	has_contextless := !p.prefs.is_fmt && !is_c_decl
+		&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'contextless')
 	is_static_type_method := is_method && receiver_name.len == 0 && !is_c_decl
 	if !p.prefs.is_fmt && !is_c_decl && !is_method && p.cur_module in ['', 'main']
 		&& name in ['dump', 'sizeof', 'typeof', 'isreftype'] {
@@ -2595,6 +2612,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 			p.declare_local_binding(pnode.value)
 			p.forget_comptime_local_value(pnode.value)
 		}
+	}
+	if has_contextless && !disable_body {
+		body_ids << p.contextless_prologue(name_pos)
 	}
 	if has_allocator_context && !disable_body {
 		body_ids << p.allocator_context_prologue(name_pos)
@@ -9695,6 +9715,9 @@ fn (mut p Parser) stmt() flat.NodeId {
 		}
 		.key_for {
 			return p.for_stmt()
+		}
+		.key_with {
+			return p.with_stmt()
 		}
 		.key_fn {
 			next := p.peek()

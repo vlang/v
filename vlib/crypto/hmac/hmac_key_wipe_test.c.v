@@ -36,10 +36,10 @@ fn add_pattern(secret []u8) {
 	C.key_scan_add(last.data, part_size)
 }
 
-fn xored(b []u8, with u8) []u8 {
+fn xored(b []u8, mask u8) []u8 {
 	mut out := b.clone()
 	for i in 0 .. out.len {
-		out[i] ^= with
+		out[i] ^= mask
 	}
 	return out
 }

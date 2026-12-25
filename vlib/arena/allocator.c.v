@@ -81,3 +81,30 @@ pub fn (allocator Allocator) run[T](mut context T, work fn (mut T)) {
 	defer { unsafe { v_arena_scope_leave(&selection) } }
 	work(mut context)
 }
+
+// ContextGuard restores the allocator selection entered by enter_context.
+pub struct ContextGuard {
+mut:
+	selection VArenaSelection
+}
+
+// enter_context selects this allocator for the enclosing `with` block and
+// publishes it as the current context allocator.
+pub fn (allocator Allocator) enter_context() ContextGuard {
+	__v_context_set_allocator(allocator.context_allocator())
+	return ContextGuard{
+		selection: unsafe { allocator.enter() }
+	}
+}
+
+// leave_context restores the selection entered by enter_context.
+pub fn (guard &ContextGuard) leave_context() {
+	unsafe { guard.selection.leave() }
+}
+
+// context_allocator exposes this arena allocator to Context.
+pub fn (allocator Allocator) context_allocator() ContextAllocator {
+	return ContextAllocator{
+		handle: allocator.handle
+	}
+}

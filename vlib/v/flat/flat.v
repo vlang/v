@@ -171,6 +171,9 @@ pub enum NodeKind as u8 {
 	fn_contract
 	// Formatter-only declaration of an erased specification predicate.
 	spec_fn_decl
+	// A `with expr { ... }` block. Kept in the tree only for the formatter: the
+	// parser lowers it to ordinary statements before compilation.
+	with_stmt
 }
 
 // fn_contract_runtime_marker identifies compiler-generated contract checks.

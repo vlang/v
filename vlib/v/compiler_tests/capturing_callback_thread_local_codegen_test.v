@@ -12,10 +12,10 @@ fn capturing_callback_c_body(c_source string, name string) string {
 
 fn capturing_callback_spawn_wrapper(c_source string, caller string) string {
 	// Follow the call site so a wrapper emitted for another case cannot satisfy the check.
-	_, call_args := caller.split_once('__v_thread_spawn(') or {
+	_, call_args := caller.split_once('->entry = ') or {
 		panic('missing spawn call in\n${caller}')
 	}
-	wrapper := call_args.all_before(',')
+	wrapper := call_args.all_before(';')
 	assert wrapper.starts_with('fn_value_args_thread_wrapper_'), caller
 	_, definition := c_source.split_once('static void* ${wrapper}(void* arg) {') or {
 		panic('missing generated spawn wrapper ${wrapper}')

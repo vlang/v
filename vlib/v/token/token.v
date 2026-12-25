@@ -116,6 +116,9 @@ pub enum Token {
 	power        // **
 	power_assign // **=
 	lifetime     // 'name
+	// Keep new tokens at the end: the parser compares raw `int(token)` ids for a
+	// few hot tokens, so inserting before them silently changes parsing.
+	key_with
 }
 
 // BindingPower lists binding power values used by token.
@@ -176,7 +179,7 @@ pub fn (t Token) is_keyword() bool {
 		.key_likely, .key_lock, .key_match, .key_module, .key_mut, .key_nil, .key_none, .key_offsetof,
 		.key_or, .key_pub, .key_return, .key_rlock, .key_select, .key_shared, .key_sizeof, .key_spawn,
 		.key_static, .key_struct, .key_true, .key_type, .key_typeof, .key_union, .key_unlikely,
-		.key_unsafe, .key_volatile]
+		.key_unsafe, .key_volatile, .key_with]
 }
 
 // is_prefix reports whether is prefix applies in token.
@@ -297,6 +300,7 @@ pub fn (t Token) str() string {
 		.key_union { 'union' }
 		.key_unlikely { '_unlikely_' }
 		.key_unsafe { 'unsafe' }
+		.key_with { 'with' }
 		.key_volatile { 'volatile' }
 		.lcbr { '{' }
 		.le { '<=' }
