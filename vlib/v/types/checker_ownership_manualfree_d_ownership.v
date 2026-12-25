@@ -230,7 +230,7 @@ fn (tc &TypeChecker) ownership_scan_manualfree(id flat.NodeId, stored bool, mut 
 				}
 				tc.ownership_scan_manualfree(part, part_stored, mut scan)
 			}
-			if is_append {
+			if is_store {
 				tc.ownership_note_manualfree_target(tc.a.child(node, 0), tc.a.child(node, 1), mut scan)
 			}
 		}
@@ -492,7 +492,9 @@ fn (tc &TypeChecker) ownership_collect_manualfree_sources(id flat.NodeId, mut lo
 			if idx := tc.ownership_manualfree_local(id, scan) { local.sources << idx }
 		}
 		.paren, .expr_stmt, .cast_expr, .as_expr, .dump_expr, .prefix, .postfix, .struct_init,
-		.assoc, .field_init, .array_literal, .array_init, .map_init, .or_expr {
+		.assoc, .field_init, .array_literal, .array_init, .map_init, .or_expr, .call,
+		.fn_literal, .lambda_expr {
+			// A call can give out its arguments, and a closure what it captures.
 			for i in 0 .. node.children_count {
 				tc.ownership_collect_manualfree_sources(tc.a.child(node, i), mut local, scan)
 			}
@@ -547,8 +549,22 @@ fn (tc &TypeChecker) ownership_scan_manualfree_call(id flat.NodeId, node &flat.N
 	for i in 1 .. node.children_count {
 		stored := kept || !tc.ownership_manualfree_call_reads(id, node, name, is_method, i)
 		index := i - offset
-		tc.ownership_scan_manualfree_arg(tc.a.child(node, i), stored, index < params.len
+		// `a.insert(i, x)` takes the value `x`, though the builtin declares a `voidptr`.
+		is_insert := is_method && callee.value in ['insert', 'prepend', 'try_insert', 'try_push']
+			&& tc.ownership_is_builtin_container(tc.a.child(callee, 0))
+		arg := tc.a.child(node, i)
+		tc.ownership_scan_manualfree_arg(arg, stored, !is_insert && index < params.len
 			&& unalias_type(params[index]) is Pointer, mut scan)
+		if !stored { continue }
+		// The receiver or a `mut` argument can keep the value.
+		if is_method {
+			tc.ownership_note_manualfree_target(tc.a.child(callee, 0), arg, mut scan)
+		}
+		for j in 1 .. node.children_count {
+			if j != i && tc.a.child_node(node, j).is_mut {
+				tc.ownership_note_manualfree_target(tc.a.child(node, j), arg, mut scan)
+			}
+		}
 	}
 }
 
@@ -583,8 +599,8 @@ fn (tc &TypeChecker) ownership_manualfree_call_reads(id flat.NodeId, node &flat.
 		|| (!is_method && name != '' && tc.ownership_fn_declared_in_builtin(name)) {
 		if method in ['error', 'error_with_code'] { return false }
 		if child > 0 {
-			return !is_container_method || method !in ['insert', 'prepend', 'push', 'push_many',
-				'set']
+			return !is_container_method || method !in ['insert', 'prepend', 'try_insert', 'try_push',
+				'push', 'push_many', 'set']
 		}
 		if method == 'clone' || unalias_type(tc.resolve_type(tc.a.child(callee, 0))) is String {
 			return true

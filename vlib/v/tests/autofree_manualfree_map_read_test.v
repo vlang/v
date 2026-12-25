@@ -905,6 +905,173 @@ fn store_unlisted_uses() {
 	}
 }
 
+@[manualfree]
+fn maybe(s string) ?string {
+	return s
+}
+
+@[manualfree]
+fn inserted_twice(h &Holder) Item {
+	mut a := []string{}
+	s := h.texts['a']
+	a.insert(0, s)
+	a.insert(0, s)
+	return Item{
+		names: a
+	}
+}
+
+@[manualfree]
+fn prepended_twice(h Holder) Item {
+	mut a := []string{}
+	s := h.texts['a']
+	a.prepend(s)
+	a.prepend(s)
+	return Item{
+		names: a
+	}
+}
+
+@[manualfree]
+fn inserted_in_loop(mut h Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	for _ in 0 .. 3 {
+		o.names.insert(0, s)
+	}
+	return o
+}
+
+@[manualfree]
+fn list_inserted_twice(h &Holder) Item {
+	mut a := []string{}
+	s := h.texts['a']
+	list := [s]
+	a.insert(0, list)
+	a.insert(0, list)
+	return Item{
+		names: a
+	}
+}
+
+@[manualfree]
+fn try_pushed_twice(h &Holder) Item {
+	mut a := []string{cap: 4}
+	s := h.texts['a']
+	a.try_push(s)
+	a.try_push(s)
+	return Item{
+		names: a
+	}
+}
+
+@[manualfree]
+fn try_inserted_twice(h &Holder) Item {
+	mut a := []string{cap: 4}
+	s := h.texts['a']
+	a.try_insert(0, s)
+	a.try_insert(0, s)
+	return Item{
+		names: a
+	}
+}
+
+@[manualfree]
+fn try_pushed_and_stored(h Holder) Item {
+	mut o := Item{
+		names: []string{cap: 4}
+	}
+	s := h.texts['a']
+	o.names.try_push(s)
+	o.tag = s
+	return o
+}
+
+@[manualfree]
+fn stored_call_result(h &Holder) Item {
+	s := h.texts['a']
+	t := same(s)
+	return Item{
+		tag:  t
+		tag2: t
+	}
+}
+
+@[manualfree]
+fn stored_option_call_result(h &Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	if t := maybe(s) {
+		o.tag = t
+		o.tag2 = t
+	}
+	return o
+}
+
+@[manualfree]
+fn stored_lambda_result(h &Holder) Item {
+	s := h.texts['a']
+	f := || s
+	t := f()
+	return Item{
+		tag:  t
+		tag2: t
+	}
+}
+
+@[manualfree]
+fn stored_received_value(h &Holder) Item {
+	s := h.texts['a']
+	ch := chan string{cap: 1}
+	ch <- s
+	t := <-ch
+	return Item{
+		tag:  t
+		tag2: t
+	}
+}
+
+@[manualfree]
+fn stored_filled_lists(h &Holder) [][]string {
+	mut a := []string{}
+	mut o := Item{}
+	s := h.texts['a']
+	a.insert(0, s)
+	push(mut o, s)
+	return [a, a, o.names, o.names]
+}
+
+// The parameters keep the compiler from folding the text to a literal, which nothing frees.
+fn heap_text(part string, count int) string {
+	return part.repeat(count)
+}
+
+fn store_inserted_values() {
+	x := 'tatatata'
+	for _ in 0 .. 2 {
+		mut h := Holder{}
+		h.texts['a'] = heap_text('ta', 4)
+		assert inserted_twice(&h).names == [x, x]
+		assert prepended_twice(h).names == [x, x]
+		assert inserted_in_loop(mut h).names == [x, x, x]
+		assert list_inserted_twice(&h).names == [x, x]
+		assert try_pushed_twice(&h).names == [x, x]
+		assert try_inserted_twice(&h).names == [x, x]
+		pushed := try_pushed_and_stored(h)
+		assert pushed.names == [x] && pushed.tag == x
+		result := stored_call_result(&h)
+		assert result.tag == x && result.tag2 == x
+		option := stored_option_call_result(&h)
+		assert option.tag == x && option.tag2 == x
+		lambda := stored_lambda_result(&h)
+		assert lambda.tag == x && lambda.tag2 == x
+		received := stored_received_value(&h)
+		assert received.tag == x && received.tag2 == x
+		assert stored_filled_lists(&h) == [[x], [x], [x], [x]]
+		assert h.texts['a'] == x
+	}
+}
+
 fn main() {
 	mut c := Conn{}
 	c.states['a'] = State{1, ['x'.repeat(2), 'y'.repeat(2)]}
@@ -932,6 +1099,7 @@ fn main() {
 	use_after_change()
 	store_twice()
 	store_unlisted_uses()
+	store_inserted_values()
 	println('ok')
 }
 "
