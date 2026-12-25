@@ -693,3 +693,84 @@ fn main() {
 		assert result.exit_code == 0, result.output
 	}
 }
+
+fn test_native_darwin_packs_fixed_c_stack_arguments() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_stack_args_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'stack_args' }")!
+		os.write_file(os.join_path(root, 'args.h'), 'static inline int packed_args(int a, int b, int c, int d, int e, int f, int g, int h,
+    int i, int j, unsigned char k, unsigned short l, long long m) {
+    return i == 9 && j == 10 && k == 11 && l == 12 && m == 13;
+}
+')!
+		os.write_file(os.join_path(root, 'main.c.v'), r'module main
+#include "@VMODROOT/args.h"
+fn C.packed_args(int, int, int, int, int, int, int, int, int, int, u8, u16, i64) int
+fn main() {
+    assert C.packed_args(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, u8(11), u16(12), i64(13)) == 1
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', root])
+		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_prealloc_arena_can_be_reused_across_frames() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_arena_frames_${os.getpid()}.v')
+		defer { os.rm(path) or {} }
+		os.write_file(path, r'module main
+import arena
+fn main() {
+    mut memory := arena.new()
+    for i in 0 .. 3 {
+        memory.push()
+        assert memory.is_current()
+        value := "ab".repeat(i + 2)
+        assert memory.owns(value.str)
+        memory.pop()
+        assert value.len == 2 * (i + 2)
+        memory.reset()
+        assert memory.used() == 0
+    }
+    memory.free()
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-prealloc', '-nocache',
+			'-d', 'arm64_external_link', '-b', 'arm64', 'run', path])
+		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_float_branch_values_use_result_width() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_float_branches_${os.getpid()}.v')
+		defer { os.rm(path) or {} }
+		os.write_file(path, r'module main
+fn scale(x f32) f32 {
+    size := if x > 1.6 { f32(1.05) } else { 0.65 }
+    return size * x
+}
+fn factor(i int) f32 {
+    return match i {
+        0 { f32(1.25) }
+        1 { 0.65 }
+        else { 0.55 }
+    }
+}
+fn main() {
+    assert scale(1) == f32(0.65)
+    assert scale(2) == f32(2.1)
+    assert factor(0) == f32(1.25)
+    assert factor(1) == f32(0.65)
+    assert factor(2) == f32(0.55)
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', path])
+		assert result.exit_code == 0, result.output
+	}
+}

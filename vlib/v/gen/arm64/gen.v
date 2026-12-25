@@ -3813,6 +3813,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	mut arg_reg := 0
 	mut float_reg := 0
 	mut stack_off := 0
+	pack_c_args := is_c_extern && g.m.target.os == 'macos'
 	c_variadic_start := g.c_variadic_start(instr) or { -1 }
 	for ai in 1 .. instr.operands.len {
 		arg_id := instr.operands[ai]
@@ -3824,6 +3825,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			continue
 		}
 		if c_variadic_start >= 0 && ai - 1 >= c_variadic_start {
+			stack_off = (stack_off + 7) & ~7
 			if g.is_float_type(arg_val.typ) {
 				if g.is_f32_type(arg_val.typ) {
 					// C promotes an unnamed float argument to double before passing it.
@@ -3871,6 +3873,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 					g.emit_homogeneous_float_aggregate(arg_id, hfa, float_reg)
 					float_reg += hfa.elements.len
 				} else {
+					stack_off = (stack_off + 7) & ~7
 					n_words := (g.m.type_size(arg_val.typ) + 7) / 8
 					if off := g.stack_slot(arg_id) {
 						for wi in 0 .. n_words {
@@ -3896,6 +3899,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 				g.emit32(asm_mov_reg(Reg(arg_reg + 1), Reg(10)))
 				arg_reg += 2
 			} else {
+				stack_off = (stack_off + 7) & ~7
 				g.materialize_string(arg_id, 8)
 				g.emit_store_sp(8, stack_off)
 				g.emit_store_sp(10, stack_off + 8)
@@ -3910,8 +3914,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 				float_reg++
 			} else {
 				g.load_float_bits_to_reg(arg_id, 8)
-				g.emit_store_sp(8, stack_off)
-				stack_off += 8
+				stack_off = g.store_stack_scalar(8, stack_off, arg_val.typ, pack_c_args)
 			}
 		} else {
 			arg_type_id := arg_val.typ
@@ -3925,6 +3928,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 							}
 							arg_reg += 1
 						} else {
+							stack_off = (stack_off + 7) & ~7
 							if !g.emit_value_address(arg_id, 8) {
 								g.emit_mov_imm(8, 0)
 							}
@@ -3946,6 +3950,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 							}
 							arg_reg += 2
 						} else {
+							stack_off = (stack_off + 7) & ~7
 							if off := g.stack_slot(arg_id) {
 								g.emit_load_string_regs_from_fp(off, 8, 10, arg_type_id)
 								g.emit_store_sp(8, stack_off)
@@ -3971,6 +3976,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 						}
 						arg_reg += n_words
 					} else {
+						stack_off = (stack_off + 7) & ~7
 						if off := g.stack_slot(arg_id) {
 							for wi in 0 .. n_words {
 								g.emit_load_fp(8, off + wi * 8)
@@ -3994,6 +4000,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 							g.emit_alloca_address(arg_reg, arg_id)
 							arg_reg += 1
 						} else {
+							stack_off = (stack_off + 7) & ~7
 							g.emit_alloca_address(8, arg_id)
 							g.emit_store_sp(8, stack_off)
 							stack_off += 8
@@ -4011,8 +4018,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 				arg_reg += 1
 			} else {
 				src_reg := g.load_val(arg_id, 8)
-				g.emit_store_sp(src_reg, stack_off)
-				stack_off += 8
+				stack_off = g.store_stack_scalar(src_reg, stack_off, arg_val.typ, pack_c_args)
 			}
 		}
 	}
@@ -4200,6 +4206,22 @@ fn (mut g Gen) load_float_bits_to_reg(val_id int, reg int) {
 	if home != reg {
 		g.emit32(asm_mov_reg(Reg(reg), Reg(home)))
 	}
+}
+
+// Darwin packs fixed C scalars at their natural alignment. The word-based
+// reservation remains an upper bound, including padding before wider values.
+fn (mut g Gen) store_stack_scalar(reg int, offset int, typ ssa.TypeID, packed bool) int {
+	if packed {
+		size := g.m.type_size(typ)
+		if size in [1, 2, 4] {
+			start := (offset + size - 1) & -size
+			g.emit_integer_store(reg, int(sp), size, start / size)
+			return start + size
+		}
+	}
+	start := (offset + 7) & ~7
+	g.emit_store_sp(reg, start)
+	return start + 8
 }
 
 // call_stack_arg_size updates call stack arg size state for Gen.

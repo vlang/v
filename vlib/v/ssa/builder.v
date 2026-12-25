@@ -3168,6 +3168,9 @@ const native_runtime_override_names = ['v_string_zpad', 'v_f64_zpad', 'v_int_zpa
 
 // skip_source_fn supports skip source fn handling for Builder.
 fn (b &Builder) skip_source_fn(name string) bool {
+	if b.native_prealloc && name == 'prealloc_scope_begin' {
+		return false
+	}
 	if name in ['_wymix', 'wyhash', 'wyhash64', 'string__eq', 'string__lt', 'array_new', 'array_get',
 		'string__plus', 'string_plus_many', 'string.trim_right', 'array_push', 'array_push_many',
 		'array.push_many', 'array_clone', 'array.reverse', 'array__reverse', 'panic', 'panic_debug',
@@ -6659,6 +6662,9 @@ fn (mut b Builder) register_prealloc_allocator_stubs() {
 		b.generate_libc_realloc_body(v_realloc_id)
 	}
 
+	if b.source_fn_names['prealloc_scope_begin'] {
+		return
+	}
 	if scope_begin_id := b.register_runtime_function('prealloc_scope_begin', ptr_i8, []TypeID{}) {
 		b.generate_const_ptr_with_params_body(scope_begin_id, []TypeID{}, ptr_i8, '0')
 	}
@@ -11884,7 +11890,6 @@ fn (mut b Builder) build_if_value(id flat.NodeId, node flat.Node) ValueID {
 		if !b.current_block_terminated() {
 			incoming_values << value
 			incoming_blocks << then_end
-			b.emit1(.jmp, b.void_type, ValueID(merge_block))
 		}
 	} else if !b.current_block_terminated() {
 		b.emit1(.jmp, b.void_type, ValueID(merge_block))
@@ -11899,26 +11904,38 @@ fn (mut b Builder) build_if_value(id flat.NodeId, node flat.Node) ValueID {
 		if !b.current_block_terminated() {
 			incoming_values << value
 			incoming_blocks << else_end
-			b.emit1(.jmp, b.void_type, ValueID(merge_block))
 		}
 	} else if !b.current_block_terminated() {
 		b.emit1(.jmp, b.void_type, ValueID(merge_block))
 	}
 
+	return b.merge_branch_values(id, merge_block, incoming_values, incoming_blocks)
+}
+
+// Convert floating-point values in their predecessor blocks. A phi copies
+// bits and cannot itself narrow an untyped float literal to f32.
+fn (mut b Builder) merge_branch_values(id flat.NodeId, merge_block BlockID, values []ValueID, blocks []BlockID) ValueID {
 	b.cur_block = merge_block
-	result_type := b.if_value_result_type(id, incoming_values)
-	if incoming_values.len == 0 {
+	result_type := b.if_value_result_type(id, values)
+	if values.len == 0 {
 		return b.default_value_for_type(result_type)
 	}
-	if incoming_values.len == 1 {
-		return incoming_values[0]
-	}
 	mut operands := []ValueID{}
-	for i, value in incoming_values {
-		operands << value
-		operands << ValueID(incoming_blocks[i])
+	for i, value in values {
+		block := blocks[i]
+		incoming := if b.is_float_type(result_type) {
+			b.coerce_numeric_value_in_block(value, result_type, block)
+		} else {
+			value
+		}
+		b.block_instr1(.jmp, block, b.void_type, ValueID(merge_block))
+		if values.len == 1 {
+			return incoming
+		}
+		operands << incoming
+		operands << ValueID(block)
 	}
-	return b.m.add_instr(.phi, b.cur_block, result_type, operands)
+	return b.m.add_instr(.phi, merge_block, result_type, operands)
 }
 
 // build_branch_value builds branch value data for ssa.
@@ -12048,7 +12065,6 @@ fn (mut b Builder) build_match_value(id flat.NodeId, node flat.Node) ValueID {
 			if !b.current_block_terminated() {
 				incoming_values << value
 				incoming_blocks << end_block
-				b.emit1(.jmp, b.void_type, ValueID(merge_block))
 			}
 		} else if !b.current_block_terminated() {
 			b.emit1(.jmp, b.void_type, ValueID(merge_block))
@@ -12056,20 +12072,7 @@ fn (mut b Builder) build_match_value(id flat.NodeId, node flat.Node) ValueID {
 		b.cur_block = next_block
 	}
 
-	b.cur_block = merge_block
-	result_type := b.if_value_result_type(id, incoming_values)
-	if incoming_values.len == 0 {
-		return b.default_value_for_type(result_type)
-	}
-	if incoming_values.len == 1 {
-		return incoming_values[0]
-	}
-	mut operands := []ValueID{}
-	for i, value in incoming_values {
-		operands << value
-		operands << ValueID(incoming_blocks[i])
-	}
-	return b.m.add_instr(.phi, b.cur_block, result_type, operands)
+	return b.merge_branch_values(id, merge_block, incoming_values, incoming_blocks)
 }
 
 // build_match_branch_value builds match branch value data for ssa.
@@ -18791,14 +18794,16 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 				abi_result_type = b.ssa_type_from_checker_type(ret)
 			}
 		}
-	}
-	if !has_signature && b.m.target.ptr_size == 4 && b.tc != unsafe { nil } {
+		// Function aliases can lower to plain pointers. Recover their parameter
+		// types so arguments are converted before the indirect call.
 		mut callee_type := types.unalias_type(b.tc.expr_type(callee_id) or {
 			b.tc.resolve_type(callee_id)
 		})
 		if callee_type !is types.FnType {
 			// Transformed local callees can retain their type only on the binding.
-			callee_type = types.unalias_type(b.tc.parse_type(b.checked_expr_type_name(callee_id)))
+			name := b.checked_expr_type_name(callee_id)
+			target := b.type_alias_target(name) or { name }
+			callee_type = types.unalias_type(b.tc.parse_type(target))
 		}
 		if callee_type is types.FnType {
 			for param_type in callee_type.params {
