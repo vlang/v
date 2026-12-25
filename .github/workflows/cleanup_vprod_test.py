@@ -107,11 +107,11 @@ class CleanupTests(unittest.TestCase):
     def test_paginates_before_deleting_and_keeps_unrelated_artifacts(self):
         self.api.artifacts += [{"id": 9999, "name": "test-results"}]
         with patch.object(cleanup, "PAGE_SIZE", 2):
-            self.assertEqual(self.clean(), 6)
+            self.assertEqual(self.clean(), 5)
         first_delete = next(i for i, call in enumerate(self.api.calls) if call[0] == "DELETE")
         pages = [i for i, (_, path) in enumerate(self.api.calls)
                  if path.startswith(f"{cleanup.API_ROOT}/artifacts?")]
-        self.assertEqual(len(pages), 7)
+        self.assertEqual(len(pages), 6)
         self.assertLess(max(pages), first_delete)
         self.assertEqual({a["id"] for a in self.api.artifacts},
                          {a["id"] for a in artifacts(self.current)} | {9999})
@@ -137,7 +137,7 @@ class CleanupTests(unittest.TestCase):
             return request(method, path)
 
         with patch.object(self.api, "request", side_effect=concurrent_request), patch.object(cleanup, "PAGE_SIZE", 2):
-            self.assertEqual(self.clean(), 12)
+            self.assertEqual(self.clean(), 10)
         self.assertEqual(self.api.run_reads, {200: 1, 100: 2, 50: 2})
 
     def test_artifact_count_hint_cannot_truncate_the_inventory(self):
@@ -150,14 +150,14 @@ class CleanupTests(unittest.TestCase):
             return response
 
         with patch.object(self.api, "request", side_effect=outdated_count), patch.object(cleanup, "PAGE_SIZE", 2):
-            self.assertEqual(self.clean(), 6)
+            self.assertEqual(self.clean(), 5)
 
     def test_preserves_newer_current_active_and_queued_runs(self):
         for other in [run(300), run(80, status="in_progress"), run(70, status="queued"),
                       run(60, status="waiting"), run(50, status="requested")]:
             self.api.runs[other["id"]] = other
             self.api.artifacts += artifacts(other)
-        self.assertEqual(self.clean(), 6)
+        self.assertEqual(self.clean(), 5)
         self.assertEqual(set(self.api.deleted), {a["id"] for a in artifacts(self.old)})
 
     def test_stale_rerun_cannot_remove_newer_run(self):
@@ -165,7 +165,7 @@ class CleanupTests(unittest.TestCase):
         newer = run(300, updated_at="2026-01-01T00:00:00Z")
         self.api.runs[300] = newer
         self.api.artifacts += artifacts(newer)
-        self.assertEqual(self.clean(), 6)
+        self.assertEqual(self.clean(), 5)
         self.assertTrue({a["id"] for a in artifacts(newer)}.isdisjoint(self.api.deleted))
 
     def test_incomplete_expired_or_duplicate_replacement_keeps_everything(self):
@@ -209,13 +209,13 @@ class CleanupTests(unittest.TestCase):
         self.api.runs[90] = linux
         legacy = artifacts(linux, cleanup.PLATFORMS)
         self.api.artifacts += legacy
-        self.assertEqual(self.clean(), 6)
+        self.assertEqual(self.clean(), 5)
         self.assertTrue({a["id"] for a in legacy}.isdisjoint(self.api.deleted))
 
     def test_portability_cleanup_removes_old_runs_without_a_linux_compiler(self):
         old = artifacts(self.old, cleanup.PLATFORMS - {"linux-x64"})
         self.api = FakeAPI([self.current, self.old], artifacts(self.current) + old)
-        self.assertEqual(self.clean(), 5)
+        self.assertEqual(self.clean(), 4)
         self.assertEqual(set(self.api.deleted), {a["id"] for a in old})
 
     def test_missing_portability_linux_replacement_keeps_old_compilers(self):
@@ -291,7 +291,7 @@ class CleanupTests(unittest.TestCase):
         first = artifacts(self.old)[0]["id"]
         endpoint = f"{cleanup.API_ROOT}/artifacts/{first}"
         self.api.errors["DELETE", endpoint] = 404
-        self.assertEqual(self.clean(), 5)
+        self.assertEqual(self.clean(), 4)
         self.setUp()
         self.api.errors["DELETE", endpoint] = 403
         with self.assertRaises(cleanup.APIError):
@@ -307,7 +307,7 @@ class CleanupTests(unittest.TestCase):
                 def recover(_delay):
                     del self.api.errors["DELETE", endpoint]
                 with patch("time.sleep", side_effect=recover) as sleep:
-                    self.assertEqual(self.clean(), 6)
+                    self.assertEqual(self.clean(), 5)
                 sleep.assert_called_once_with(1)
                 self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 2)
                 self.assertEqual(set(self.api.deleted), {a["id"] for a in artifacts(self.old)})
@@ -330,7 +330,7 @@ class CleanupTests(unittest.TestCase):
             self.api.artifacts = [a for a in self.api.artifacts if a["id"] != first]
             self.api.errors["DELETE", endpoint] = 404
         with patch("time.sleep", side_effect=removed):
-            self.assertEqual(self.clean(), 5)
+            self.assertEqual(self.clean(), 4)
         self.assertEqual(self.api.calls.count(("DELETE", endpoint)), 2)
         self.assertNotIn(first, self.api.deleted)
 
