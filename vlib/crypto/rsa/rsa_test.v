@@ -4,6 +4,7 @@ import crypto
 import crypto.sha256
 import crypto.sha512
 import encoding.hex
+import math.big
 import os
 
 const testdata = os.join_path(os.dir(@FILE), 'testdata')
@@ -257,5 +258,22 @@ fn test_generate_key() {
 	assert PublicKey.from_pem(pub_key.to_pem())!.equal(pub_key)
 	if _ := generate_key(1024) {
 		assert false, '1024-bit keys are below the minimum'
+	}
+}
+
+fn test_raw_primitives() {
+	priv := private_key('key2048')
+	pub_key := priv.public_key()
+	priv.validate()!
+	m := big.integer_from_bytes([u8(0xde), 0xad, 0xbe, 0xef, 0x42])
+	c := pub_key.encrypt(m)!
+	assert priv.decrypt(c)! == m
+	// Out-of-range representatives are rejected.
+	n := big.integer_from_bytes(pub_key.modulus())
+	if _ := pub_key.encrypt(n) {
+		assert false, 'encrypt(n) must fail'
+	}
+	if _ := priv.decrypt(n) {
+		assert false, 'decrypt(n) must fail'
 	}
 }

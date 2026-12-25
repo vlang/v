@@ -61,7 +61,7 @@ fn test_create_self_signed_certificate() {
 	assert cert.common_name() == 'ca.example.com'
 	assert cert.organization() == 'Example Org'
 	assert cert.dns_names == ['ca.example.com', 'www.example.com']
-	assert cert.ip_addresses == ['192.0.2.1']
+	assert cert.ip_addresses == [[u8(192), 0, 2, 1]]
 	assert cert.subject[oid_country] == 'US'
 	assert cert.serial == [u8(0x01), 0x02]
 	assert cert.not_before.year == 2026

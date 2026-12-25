@@ -20,6 +20,15 @@ fn (k Kind) params() Params {
 	}
 }
 
+// name returns the canonical FIPS 204 algorithm name.
+pub fn (k Kind) name() string {
+	return match k {
+		.ml_dsa_44 { 'ML-DSA-44' }
+		.ml_dsa_65 { 'ML-DSA-65' }
+		.ml_dsa_87 { 'ML-DSA-87' }
+	}
+}
+
 pub fn (k Kind) public_key_size() int {
 	return pub_key_size(k.params())
 }
