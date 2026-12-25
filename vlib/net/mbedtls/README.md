@@ -3,7 +3,8 @@
 With `validate: true` and an empty `verify`, SSL clients load trusted CA certificates from the
 OS trust store: `SSL_CERT_FILE` when set, then `SSL_CERT_DIR` (a platform-separated list of
 OpenSSL `c_rehash`-style directories), otherwise the native store -- the Windows ROOT store
-through CryptoAPI on Windows, and the first available common system CA bundle elsewhere.
+through CryptoAPI on Windows, the Keychain anchor certificates through the Security framework
+on macOS, and the first available common system CA bundle elsewhere.
 An existing but empty or unreadable store is an error; it is never silently replaced with
 public roots. On Windows, a ROOT certificate mbedTLS cannot parse is omitted from the native
 store, and a store with no usable certificate is treated as empty: an OS certificate the TLS
