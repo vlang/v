@@ -16523,6 +16523,16 @@ fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, m
 
 		if clean_source_id != 0 && method_receiver_id != 0
 			&& t.normalize_type_alias(clean_source_id) == t.normalize_type_alias(method_receiver_id) {
+			if method_iface_id != 0 {
+				if sc := t.find_smartcast(key) {
+					// A method of the original interface needs its wrapper, not the
+					// concrete object selected by the smartcast.
+					if t.resolve_interface_type_name(sc.sum_type_name) == method_iface_id
+						&& t.resolve_interface_type_name(t.trim_pointer_type(t.smartcast_target_type(sc))) != method_iface_id {
+						return t.make_plain_expr_for_smartcast(base_id)
+					}
+				}
+			}
 			if t.is_sum_type_name(method_receiver_id) {
 				if sc := t.find_smartcast(key) {
 					// A smartcast to the receiver sum itself (`match g.dir { Style { g.dir.m() } }`
