@@ -1,0 +1,34 @@
+// vtest vflags: -p
+module sample
+
+// double returns n * 2.
+fn double(n int) int {
+	return n * 2
+}
+
+// half returns n / 2.
+pub fn half(n int) int {
+	return n / 2
+}
+
+// Unrelated comment.
+fn third(n int) int {
+	return n / 3
+}
+
+struct Counter {}
+
+// value returns one.
+fn (c Counter) value() int {
+	return 1
+}
+
+// identity returns its argument.
+fn identity[T](x T) T {
+	return x
+}
+
+// incomplete
+fn incomplete() int {
+	return 0
+}

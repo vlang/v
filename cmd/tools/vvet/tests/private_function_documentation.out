@@ -1,0 +1,2 @@
+cmd/tools/vvet/tests/private_function_documentation.vv:15: warning: A function name is missing from the documentation of "fn third(n int) int".
+cmd/tools/vvet/tests/private_function_documentation.vv:32: warning: The documentation for "fn incomplete() int" seems incomplete.
