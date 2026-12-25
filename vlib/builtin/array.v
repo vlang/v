@@ -35,6 +35,12 @@ pub enum ArrayFlags {
 // public ArrayFlags members must leave it unused; it fits the flags' u32 storage.
 const array_flag_retained_aligned_fixed = unsafe { ArrayFlags(u32(1) << 31) }
 
+// Bit 30 is reserved too. It marks, together with `.is_slice`, the result of slicing
+// a fixed array: the elements still belong to the fixed array, so automatic drops
+// treat the result as any other slice, but its buffer is a private copy, which
+// `free()` releases.
+const array_flag_fixed_slice_copy = unsafe { ArrayFlags(u32(1) << 30) }
+
 @[_packed]
 struct ArrayDataHeader {
 mut:
@@ -286,7 +292,7 @@ fn (mut a array) set_managed_flags(is_slice bool) {
 		if is_slice {
 			a.flags.set(.is_slice)
 		} else {
-			a.flags.clear(.is_slice)
+			a.flags.clear(.is_slice | array_flag_fixed_slice_copy)
 		}
 	}
 }
@@ -495,9 +501,9 @@ fn new_array_from_c_array(len int, cap int, elm_size int, c_array voidptr) array
 	return arr
 }
 
-// Private function, used by V (`fixed[start..end]`): an owning array holding a
-// copy of the selected elements of a C array. Unlike a slice of a temporary
-// copy, its storage belongs to the result, so `free()` releases it (#35421).
+// Private function, used by V (`fixed[start..end]`): a slice whose buffer is a
+// private shallow copy of the selected elements of a C array. `free()` releases
+// that buffer, unlike the one of a slice of a temporary copy (#35421).
 fn new_array_from_c_array_range(len int, elem_size int, c_array voidptr, start int, _end int, alignment uint) array {
 	end := if _end == max_i64 || _end == max_i32 { len } else { _end }
 	$if !no_bounds_checking {
@@ -515,10 +521,13 @@ fn new_array_from_c_array_range(len int, elem_size int, c_array voidptr, start i
 	}
 	selected := end - start
 	data := unsafe { &u8(c_array) + u64(start) * u64(elem_size) }
-	if alignment > 16 {
-		return new_array_from_c_array_aligned(selected, selected, elem_size, data, alignment)
+	mut res := if alignment > 16 {
+		new_array_from_c_array_aligned(selected, selected, elem_size, data, alignment)
+	} else {
+		new_array_from_c_array(selected, selected, elem_size, data)
 	}
-	return new_array_from_c_array(selected, selected, elem_size, data)
+	unsafe { res.flags.set(.is_slice | array_flag_fixed_slice_copy) }
+	return res
 }
 
 // Private function, used by V (`fixed#[start..end]`): the clamped form of
@@ -1702,7 +1711,8 @@ pub fn (a &array) free() {
 	// owner's block (via `.data - .offset`) and frees live memory out from under
 	// the owner. Harmless with the default allocator (the block is still mapped),
 	// but a use-after-free that guard-malloc/ASAN flag. Only the owner frees.
-	if a.flags.has(.is_slice) {
+	// The slice of a fixed array is the owner of its buffer.
+	if a.flags.has(.is_slice) && !a.flags.has(array_flag_fixed_slice_copy) {
 		return
 	}
 	if a.flags.has(.nofree) || a.buffer_has_retained_fixed_views() {

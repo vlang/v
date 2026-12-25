@@ -64,3 +64,39 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.count('free ptr:') == 1, run.output
 }
+
+// C does not order the arguments of a call, so the bounds have to be evaluated
+// into temporaries, start first, before the runtime helper is called.
+fn test_fixed_array_slice_evaluates_bounds_in_order() {
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_slice_order_${tempname.unique_token()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+
+	src := "
+fn index(name string, value int) int {
+	println(name)
+	return value
+}
+
+fn main() {
+	values := [10, 20, 30, 40, 50]!
+	println(values[index('start', 1)..index('end', 4)])
+	println(values#[index('gated start', -3)..index('gated end', -1)])
+}
+"
+	src_file := os.join_path(root, 'v_fixed_slice_order.v')
+	os.write_file(src_file, src) or { panic(err) }
+	bin := os.join_path(root, 'v_fixed_slice_order_bin')
+	compile := os.exec([@VEXE, '-keepc', src_file, '-b', 'c', '-o', bin])
+	assert compile.exit_code == 0, compile.output
+	run := os.exec([bin])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['start', 'end', '[20, 30, 40]', 'gated start',
+		'gated end', '[30, 40]'], run.output
+	generated_c := os.read_file(bin + '.c') or { panic(err) }
+	for line in generated_c.split_into_lines() {
+		if line.contains('new_array_from_c_array_range') && line.contains('index(') {
+			assert !line.all_after_last('new_array_from_c_array_range').contains('index('), line
+		}
+	}
+}

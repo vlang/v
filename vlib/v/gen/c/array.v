@@ -832,14 +832,18 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 		aligned := g.tc.requires_aligned_allocation(fixed.elem_type)
 		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { ', 0' }
 		len_val := g.fixed_array_len_value(fixed)
-		if gated {
-			// Clamped bounds, matching dynamic-array slice_ni semantics.
-			g.write('new_array_from_c_array_range_ni(${len_val}, sizeof(${c_elem}), &(${data_str})[0], ${start_str}, ${end_str}${alignment_arg})')
-			return
+		// The gated form clamps its bounds, matching dynamic-array slice_ni semantics.
+		helper := if gated {
+			'new_array_from_c_array_range_ni'
+		} else {
+			'new_array_from_c_array_range'
 		}
-		// Allocate only the selected elements: the result owns its storage, unlike
-		// a slice of a temporary copy of the whole fixed array (#35421).
-		g.write('new_array_from_c_array_range(${len_val}, sizeof(${c_elem}), &(${data_str})[0], ${start_str}, ${end_str}${alignment_arg})')
+		// Copy only the selected elements, into a buffer that the result owns (#35421).
+		// C does not order the arguments of a call, so evaluate the operands first.
+		data_tmp := g.tmp_name()
+		start_tmp := g.tmp_name()
+		end_tmp := g.tmp_name()
+		g.write('({ void* ${data_tmp} = (void*)&(${data_str})[0]; int ${start_tmp} = (${start_str}); int ${end_tmp} = (${end_str}); ${helper}(${len_val}, sizeof(${c_elem}), ${data_tmp}, ${start_tmp}, ${end_tmp}${alignment_arg}); })')
 	} else if is_array {
 		arr_str := if is_ptr { '*${base_str}' } else { base_str }
 		if g.race {
