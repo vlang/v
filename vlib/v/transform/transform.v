@@ -25327,6 +25327,30 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 	}
 	if node.value_text().len > 0 {
 		clean_value_id := t.normalize_type_alias(node.source_value_id())
+		// After specialization T{...} can denote scalar or array values.
+		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
+			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
+			mut values := []NodeId{cap: node.children_count}
+			for i in 0 .. node.children_count {
+				field := t.child_value(node, i)
+				if field.kind == .field_init {
+					if field.value != '' || field.children_count == 0 { break }
+					values << t.first_child(field)
+				} else {
+					values << t.child(node, i)
+				}
+			}
+			if values.len == node.children_count {
+				if is_numeric_type_name(clean_value_id) {
+					if values.len == 1 {
+						return t.make_cast(clean_value_id, t.transform_expr(values[0]), clean_value_id)
+					}
+				} else {
+					literal := t.make_array_literal_typed(values, clean_value_id)
+					return t.transform_array_literal(literal, t.node_value(literal))
+				}
+			}
+		}
 		if node.children_count == 0 {
 			if clean_value_id == flat.source_type_string || clean_value_id == flat.source_type_bool
 				|| clean_value_id in [flat.source_type_f32, flat.source_type_f64, flat.source_type_int,

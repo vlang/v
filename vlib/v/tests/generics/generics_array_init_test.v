@@ -116,3 +116,18 @@ fn test_generics_with_empty_array_arg() {
 	assert count[int]([]int{}) == 0
 	assert count[int]([]) == 0
 }
+
+fn init_scalar[T]() T {
+	return T{3}
+}
+
+fn init_pair[T]() T {
+	return T{3, 5}
+}
+
+fn test_generic_positional_init() {
+	assert init_scalar[int]() == 3
+	assert init_scalar[f64]() == 3.0
+	assert init_pair[[2]int]() == [3, 5]!
+	assert init_pair[[]int]() == [3, 5]
+}
