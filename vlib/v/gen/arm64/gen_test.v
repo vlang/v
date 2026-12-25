@@ -21,6 +21,23 @@ fn arm64_constant_rhs_words(op ssa.OpCode, width int, unsigned bool, count strin
 	return g.text_words
 }
 
+fn test_field_offsets_use_arithmetic_immediates() {
+	for offset, word in {
+		'4095':     asm_add_imm(8, 8, 4095)
+		'0x20000':  asm_add_imm_lsl12(8, 8, 32)
+		'-4096':    asm_sub_imm_lsl12(8, 8, 1)
+		'0xfff000': asm_add_imm_lsl12(8, 8, 4095)
+	} {
+		assert arm64_constant_rhs_words(.get_element_ptr, 64, true, offset) == [
+			u32(0xf85f83a8),
+			word,
+			0xf81f03a8,
+		], offset
+	}
+	// The low bits cannot be discarded to fit a shifted immediate.
+	assert arm64_constant_rhs_words(.get_element_ptr, 64, true, '4097').len == 4
+}
+
 fn test_logical_immediate_masks() {
 	for width in [2, 4, 8, 16, 32, 64] {
 		for ones in 1 .. width {

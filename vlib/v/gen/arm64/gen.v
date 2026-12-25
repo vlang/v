@@ -2153,18 +2153,19 @@ fn (mut g Gen) gen_instr(val_id int) {
 				return
 			}
 			base := instr.operands[0]
-			if imm := g.unsigned_imm12(instr.operands[1]) {
+			if imm := g.arithmetic_immediate(instr.operands[1]) {
 				if imm == 0 {
 					g.store_val(g.load_val(base, 8), val_id)
 					return
 				}
-				// Over-aligned locals require runtime rounding before adding a field offset.
+				// Only plain imm12 fields can be folded into a frame offset here.
+				// Over-aligned locals require runtime rounding first.
 				off := g.alloca_slot(base) or { 0 }
-				if off < 0 && (g.alloca_alignment(base) or { 0 }) <= 16 {
-					g.emit_lea_fp(8, off + int(imm))
+				if off < 0 && imm < (u32(1) << 22) && (g.alloca_alignment(base) or { 0 }) <= 16 {
+					g.emit_lea_fp(8, off + int(imm >> 10))
 				} else {
 					base_reg := g.load_val(base, 8)
-					g.emit32(asm_add_imm(Reg(8), Reg(base_reg), imm))
+					g.emit32(asm_add_imm(Reg(8), Reg(base_reg), 0) ^ imm)
 				}
 			} else {
 				base_reg := g.load_val(base, 8)

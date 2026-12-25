@@ -20288,26 +20288,9 @@ fn (mut b Builder) build_fixed_array_index_addr(base_id flat.NodeId, index Value
 	} else {
 		b.m.type_size(elem_type)
 	}
-	offset := if elem_size > 1 {
-		elem_size_const := b.m.get_or_add_const(b.i64_type, '${elem_size}')
-		b.emit2(.mul, b.i64_type, index, elem_size_const)
-	} else {
-		index
-	}
 	base_addr := b.build_lvalue_addr(base_id)
 	b.emit_fixed_array_bounds_check(node, index, type_name_id)
-	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	raw_base := if b.value_type(base_addr) == ptr_i8 {
-		base_addr
-	} else {
-		b.emit1(.bitcast, ptr_i8, base_addr)
-	}
-	raw_elem := b.emit2(.add, ptr_i8, raw_base, offset)
-	ptr_elem := b.m.type_store.get_ptr(elem_type)
-	if ptr_elem == ptr_i8 {
-		return raw_elem, elem_type
-	}
-	return b.emit1(.bitcast, ptr_elem, raw_elem), elem_type
+	return b.array_element_address(base_addr, index, elem_type, elem_size), elem_type
 }
 
 fn (mut b Builder) build_array_data_index_addr(array_ptr ValueID, index ValueID, elem_type TypeID) ValueID {
@@ -20319,18 +20302,33 @@ fn (mut b Builder) build_array_data_index_addr_sized(array_ptr ValueID, index Va
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	data_ptr := b.get_field_ptr(array_ptr, 'data')
 	data := b.emit1(.load, ptr_i8, data_ptr)
+	return b.array_element_address(data, index, elem_type, elem_size)
+}
+
+fn (mut b Builder) array_element_address(base_addr ValueID, index ValueID, elem_type TypeID, elem_size int) ValueID {
 	offset := if elem_size > 1 {
 		elem_size_const := b.m.get_or_add_const(b.i64_type, '${elem_size}')
 		b.emit2(.mul, b.i64_type, index, elem_size_const)
 	} else {
 		index
 	}
-	elem_ptr := b.emit2(.add, ptr_i8, data, offset)
 	ptr_elem := b.m.type_store.get_ptr(elem_type)
-	if ptr_elem == ptr_i8 {
-		return elem_ptr
+	// ARM64 adds byte offsets directly. Keep the scale adjacent to the
+	// address so it can become a shifted ADD or MADD after the bounds check.
+	if b.m.target.arch == 'arm64' {
+		return b.emit2(.add, ptr_elem, base_addr, offset)
 	}
-	return b.emit1(.bitcast, ptr_elem, elem_ptr)
+	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
+	raw_base := if b.value_type(base_addr) == ptr_i8 {
+		base_addr
+	} else {
+		b.emit1(.bitcast, ptr_i8, base_addr)
+	}
+	raw_elem := b.emit2(.add, ptr_i8, raw_base, offset)
+	if ptr_elem == ptr_i8 {
+		return raw_elem
+	}
+	return b.emit1(.bitcast, ptr_elem, raw_elem)
 }
 
 fn (mut b Builder) load_struct_field_from_value(value ValueID, typ TypeID, field_name string) ValueID {
