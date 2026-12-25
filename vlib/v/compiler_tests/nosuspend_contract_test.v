@@ -346,6 +346,36 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			accepted: true
 			source:   '@[nosuspend]\nfn handler() int { return fn () int { return 2 }() }\nfn main() { assert handler() == 2 }\n'
 		},
+		NosuspendCase{
+			name:     'blocking_v_callee'
+			accepted: false
+			source:   '@[blocking]\nfn slow() int { return 1 }\n@[nosuspend]\nfn handler() int { return slow() }\nfn main() { _ = handler() }\n'
+		},
+		NosuspendCase{
+			name:     'blocking_v_transitive'
+			accepted: false
+			source:   '@[blocking]\nfn slow() int { return 1 }\nfn middle() int { return slow() }\n@[nosuspend]\nfn handler() int { return middle() }\nfn main() { _ = handler() }\n'
+		},
+		NosuspendCase{
+			name:     'blocking_c_callee'
+			accepted: false
+			source:   '@[blocking]\nfn C.slow_external(n int) int\n@[nosuspend]\nfn handler() int { return C.slow_external(1) }\nfn main() { _ = handler() }\n'
+		},
+		NosuspendCase{
+			name:     'blocking_c_with_nosuspend_contract'
+			accepted: false
+			source:   '@[blocking]\n@[nosuspend]\nfn C.slow_external(n int) int\n@[nosuspend]\nfn handler() int { return C.slow_external(1) }\nfn main() { _ = handler() }\n'
+		},
+		NosuspendCase{
+			name:     'blocking_without_nosuspend_contracts'
+			accepted: true
+			source:   '@[blocking]\nfn slow() int { return 1 }\nfn main() { assert slow() == 1 }\n'
+		},
+		NosuspendCase{
+			name:     'blocking_unreachable'
+			accepted: true
+			source:   '@[blocking]\nfn slow() int { return 1 }\n@[nosuspend]\nfn handler() int { return 2 }\nfn main() { assert handler() == 2\nassert slow() == 1 }\n'
+		},
 	]
 	// The standalone FastC parser must reject contracts it cannot check.
 	fastc_source := os.join_path(root, 'fastc.v')
@@ -384,6 +414,12 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			}
 			if case.name == 'chain_report' {
 				assert result.output.contains('handler -> middle'), result.output
+			}
+			if case.name == 'blocking_v_callee' {
+				assert result.output.contains('call to `slow` may suspend'), result.output
+			}
+			if case.name == 'blocking_c_callee' || case.name == 'blocking_c_with_nosuspend_contract' {
+				assert result.output.contains('C function `C.slow_external` is marked @[blocking]'), result.output
 			}
 		}
 	}

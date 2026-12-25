@@ -2832,6 +2832,36 @@ fn (g &FlatGen) fn_node_callconv_prefix(node flat.Node) string {
 	return 'VCALLCONV(${callconv}) '
 }
 
+// ccompiler_supports_optimize_attribute reports whether the selected C
+// compiler understands GNU `__attribute__((optimize("...")))`. TinyCC does not
+// implement this attribute, and MSVC uses `__declspec`, so neither receives one.
+fn (g &FlatGen) ccompiler_supports_optimize_attribute() bool {
+	return g.ccompiler in ['gcc', 'clang', 'mingw']
+}
+
+// fn_optimize_c_attribute returns the C optimize hint for a function tagged
+// with `@[optimize_size]`, `@[optimize_speed]` or `@[optimize_none]`. These
+// are advisory optimizer hints and never change V semantics or bounds checks.
+// When several hints are present, the last one wins.
+fn (g &FlatGen) fn_optimize_c_attribute(node_id flat.NodeId) string {
+	if !g.ccompiler_supports_optimize_attribute() {
+		return ''
+	}
+	mut level := ''
+	for raw_attr in g.fn_decl_attributes(node_id) {
+		match cgen_attr_name_view(raw_attr) {
+			'optimize_size' { level = 'Os' }
+			'optimize_speed' { level = 'O3' }
+			'optimize_none' { level = 'O0' }
+			else {}
+		}
+	}
+	if level == '' {
+		return ''
+	}
+	return 'optimize("${level}")'
+}
+
 // GCC requires function definition attributes to precede the declarator.
 fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 	if int(node_id) < 0 || g.ccompiler == 'msvc' {
@@ -2845,6 +2875,10 @@ fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 			'_destructor' { c_attrs << 'destructor' }
 			else {}
 		}
+	}
+	opt := g.fn_optimize_c_attribute(node_id)
+	if opt != '' {
+		c_attrs << opt
 	}
 	if section := g.fn_decl_section_c_attribute(node_id) {
 		c_attrs << section
@@ -18546,12 +18580,10 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 			}
 		}
 		g.write_forward_noreturn(item.node_id, item.module)
-		// Keep the prototype consistent with the definition for firmware
-		// attributes; both are valid on a C declaration.
+		// Keep the prototype consistent with the definition for firmware and
+		// optimization attributes; both are valid on a C declaration.
 		g.write(g.fn_decl_naked_prefix(item.node_id))
-		if section := g.fn_decl_section_c_attribute(item.node_id) {
-			g.write('__attribute__((${section})) ')
-		}
+		g.write(g.fn_decl_c_attribute(item.node_id))
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
 		g.write(g.fn_node_callconv_prefix(node))

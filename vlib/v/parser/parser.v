@@ -12310,8 +12310,25 @@ fn (mut p Parser) validate_inline_asm_lock_instruction() {
 	}
 }
 
+// asm_in_trusted_vlib reports whether the current file belongs to the bundled
+// standard library, whose assembly blocks are reviewed and trusted.
+fn (p &Parser) asm_in_trusted_vlib() bool {
+	if p.prefs.vroot == '' || p.cur_file == '' {
+		return false
+	}
+	vlib_root := os.abs_path(os.join_path(p.prefs.vroot, 'vlib')).replace('\\', '/').trim_right('/')
+	file := os.abs_path(p.cur_file).replace('\\', '/')
+	return file.starts_with('${vlib_root}/')
+}
+
 fn (mut p Parser) asm_stmt() flat.NodeId {
 	asm_pos := p.tok_pos
+	// Inline and top-level assembly in user code can define or overwrite symbols
+	// outside the checked boundary, so reject it before inspecting the template.
+	// Trusted standard library assembly and `v fmt` remain allowed.
+	if p.prefs.checked_unsafe && !p.prefs.is_fmt && !p.asm_in_trusted_vlib() {
+		p.record_diagnostic('inline assembly is not allowed under -checked-unsafe', asm_pos)
+	}
 	p.next() // skip 'asm'
 	mut is_goto := false
 	if p.tok == .key_goto {

@@ -9463,6 +9463,12 @@ statically known. See [FFI lifetime contracts](ffi_lifetime.md).
 operations, `select`, `lock`, or blocking calls such as `time.sleep` and `sync` waits.
 See [Suspension contracts](nosuspend.md) for conservative checks and foreign function contracts.
 
+`@[optimize_size]`, `@[optimize_speed]` and `@[optimize_none]` are advisory per-function
+optimization hints. They ask GCC and Clang to compile the tagged function for size (`-Os`),
+speed (`-O3`), or with optimization disabled (`-O0`), by emitting
+`__attribute__((optimize("...")))` on its C declaration and definition. They never change V
+semantics or safety checks, and are omitted for TinyCC and MSVC.
+
 An attribute is a compiler instruction specified inside `[]` right before a
 function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.
@@ -11763,6 +11769,11 @@ Explicit `C.malloc` and `C.free` calls keep using the C heap and are not
 tracked. Free such memory with `C.free`: passing it to V's `free` panics, unless
 the program is built with `-d checked_unsafe_allow_foreign_free`.
 
+Inline and top-level/global `asm` blocks in user code are rejected under
+`-checked-unsafe`, because they can define or overwrite symbols outside the
+checked boundary. Bundled standard library assembly is trusted and remains
+available.
+
 The C backend validates pointer field accesses (`p.field`) against the tracked
 allocation too, so reading or writing a field after `free` panics instead of
 touching stale memory. The native backends do not check them yet.
@@ -12010,6 +12021,9 @@ performance, memory usage, or size.
 |--------------------------|---------------------------------|---------------------------------------------------|
 | `@[inline]`              | Performance                     | Increased executable size                         |
 | `@[direct_array_access]` | Performance                     | Safety risks                                      |
+| `@[optimize_size]`  | Size        | Advisory; GCC/Clang only |
+| `@[optimize_speed]` | Performance | Advisory; GCC/Clang only |
+| `@[optimize_none]`  | Debugging   | Advisory; GCC/Clang only |
 | `@[packed]`              | Memory usage                    | Potential performance loss                        |
 | `@[minify]`              | Performance, Memory usage       | May break binary serialization/reflection         |
 | `_likely_/_unlikely_`    | Performance                     | Risk of negative performance impact               |

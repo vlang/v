@@ -323,3 +323,54 @@ fn test_checked_field_access_skips_c_struct_bitfields() {
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '5 2 7'
 }
+
+const inline_asm_source = '
+fn main() {
+	asm volatile amd64 {
+		; ; ; memory
+	}
+	println(1)
+}
+'
+
+const global_asm_source = '
+asm amd64 {
+	nop
+}
+
+fn main() {
+	println(1)
+}
+'
+
+fn checked_unsafe_compile_result(source string, flags []string, tag string) !os.Result {
+	dir := os.join_path(os.vtmp_dir(), 'checked_unsafe_compile_${tag}_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'main.v')
+	os.write_file(path, source)!
+	exe := os.join_path(dir, 'main' + if os.user_os() == 'windows' { '.exe' } else { '' })
+	mut args := [@VEXE, '-o', exe]
+	args << flags
+	args << path
+	return os.exec(args)
+}
+
+fn test_checked_unsafe_rejects_inline_asm() {
+	res := checked_unsafe_compile_result(inline_asm_source, ['-checked-unsafe'], 'inline_asm')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('inline assembly is not allowed under -checked-unsafe'), res.output
+}
+
+fn test_checked_unsafe_rejects_global_asm() {
+	res := checked_unsafe_compile_result(global_asm_source, ['-checked-unsafe'], 'global_asm')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('inline assembly is not allowed under -checked-unsafe'), res.output
+}
+
+fn test_inline_asm_allowed_without_checked_unsafe() {
+	out := checked_unsafe_c_output(inline_asm_source, [], 'inline_asm_ok')!
+	assert out.contains('"memory"'), 'inline asm was not lowered without -checked-unsafe'
+}
