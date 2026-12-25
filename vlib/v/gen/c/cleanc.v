@@ -21809,6 +21809,10 @@ fn char_escape_codepoint(s string) ?int {
 	if s.len == 2 && s[1] in [`\``, `$`, `@`, `{`, `}`] {
 		return int(s[1])
 	}
+	// C character constants above 127 can sign-extend on signed-char targets.
+	if s.len > 2 && s[1] >= `0` && s[1] <= `7` {
+		return c_char_literal_byte_value(s)
+	}
 	if s.starts_with('\\x') && s.len > 2 {
 		return parse_hex_codepoint(s[2..])
 	}
