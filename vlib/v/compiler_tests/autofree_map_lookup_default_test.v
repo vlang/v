@@ -3,7 +3,7 @@ import arrays.parallel
 import os
 
 fn test_map_struct_lookup_defaults_do_not_leak() {
-	check_lookup('map_lookup_default', [[]string{}, ['-autofree']])!
+	check_lookup('map_lookup_default', [[]string{}, ['-autofree', '-d', 'release_copies']])!
 }
 
 fn test_map_pointer_lookup_only_drops_missing_entries() {

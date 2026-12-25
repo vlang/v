@@ -352,6 +352,7 @@ mut:
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
 	map_fallback_index    int
+	map_lookup_defaults   map[string]MapLookupDefault // lookup results that can own a new default
 	in_selector_base      bool
 	// Set while transforming the base of a bound-method-value selector, where a
 	// `first()`/`last()` accessor base must keep its copying semantics instead of being
@@ -13322,6 +13323,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	// surrounding counter used by const/global lowering and give every function
 	// the same namespace regardless of serial/parallel scheduling.
 	outer_temp_counter := t.temp_counter
+	// Keyed by those temporaries, so the lookups are function-local too.
+	outer_map_lookup_defaults := t.map_lookup_defaults.move()
 	fn_node := t.a.nodes[fn_idx]
 	t.temp_counter = t.next_temp_counter_for_fn(fn_node)
 	if fn_idx >= 0 && fn_idx < t.transformed_fns.len {
@@ -13629,6 +13632,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.fn_literal_owner = old_fn_literal_owner
 	t.fn_literal_count = old_fn_literal_count
 	t.temp_counter = outer_temp_counter
+	t.map_lookup_defaults = outer_map_lookup_defaults
 }
 
 // mut_optional_param_value_type returns the type of the value of a `mut` optional
@@ -19612,7 +19616,11 @@ fn (mut t Transformer) transform_block_expr_for_type_in_own_scope(id NodeId, nod
 	outer_pending_len := t.pending_stmts.len
 	tail_expr := t.transform_expr_for_type(tail_expr_id, target_type_id)
 	tail_stmt := t.make_expr_stmt(tail_expr)
-	if node.value_text() == 'unsafe' && prefix.len == 0
+	if node.value_text() == 'unsafe' && prefix.len == 0 && t.is_map_entry_address(tail_expr_id) {
+		// The pointer can refer to the default of a missing key, so the statements that make
+		// the default run before the enclosing statement, as for `&value` without `unsafe`.
+		new_children << tail_stmt
+	} else if node.value_text() == 'unsafe' && prefix.len == 0
 		&& t.is_fixed_array_type(t.normalize_type_alias(target_type_id)) {
 		if t.pending_stmts.len == outer_pending_len {
 			new_children << tail_stmt
