@@ -22307,7 +22307,9 @@ fn (tc &TypeChecker) ownership_string_split_call_is_fresh(id flat.NodeId) bool {
 		return false
 	}
 	name := tc.resolved_call_name(call_id) or { return false }
-	return name == 'string.split' && tc.ownership_fn_declared_in_builtin(name)
+	return name in ['string.split', 'string.split_n', 'string.split_nth', 'string.split_into_lines',
+		'string.fields']
+		&& tc.ownership_fn_declared_in_builtin(name)
 }
 
 // Record the root owner, not only returned element descendants, for autofree.
@@ -24169,9 +24171,16 @@ fn (tc &TypeChecker) ownership_autofree_temporary_projection_copy(id flat.NodeId
 		return false
 	}
 	mut current := tc.ownership_unwrap_expr(id)
-	if tc.a.node(current).kind != .selector { return false }
+	if tc.a.node(current).kind !in [.selector, .index] { return false }
 	for tc.valid_node_id(current) {
 		node := tc.a.node(current)
+		// `f()[i]` selects an element of the unnamed array.
+		if node.kind == .index && node.children_count == 2 && node.value != 'range'
+			&& node.op != .gated_index
+			&& unalias_type(tc.resolve_type(tc.a.child(node, 0))) is Array {
+			current = tc.a.child(node, 0)
+			continue
+		}
 		if node.kind in [.selector, .paren, .expr_stmt, .or_expr] && node.children_count > 0 {
 			current = tc.a.child(node, 0)
 			continue
@@ -24562,7 +24571,8 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 		return
 	}
 	typ := tc.resolve_type(clean_id)
-	if !tc.ownership_expr_projects_value_param(clean_id) {
+	// The caller frees its argument also when it passes an owned value for this part.
+	if !tc.ownership_expr_projects_value_param_storage(clean_id, true) {
 		if !(tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
 			|| tc.ownership_autofree_returns_string_param_copy_in_body(clean_id, typ)
 			|| tc.ownership_autofree_returns_value_param_copy_in_body(clean_id, typ)

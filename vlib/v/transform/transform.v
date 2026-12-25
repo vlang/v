@@ -312,7 +312,8 @@ mut:
 	mut_value_ident_nodes               map[int]bool
 	ordering_snapshot_names             map[string]bool
 	assert_watch                        AssertOperandWatch
-	assert_operand_scan                 bool // operand_hoists_value_branch ignores autofree argument temps
+	assert_drops                        []NodeId // frees of the operands that a failed assert prints; they run after it
+	assert_operand_scan                 bool     // operand_hoists_value_branch ignores autofree argument temps
 	pointer_value_lvalues               map[string]bool
 	pointer_value_rvalues               map[string]bool
 	fixed_array_value_rvalues           map[string]bool
@@ -23881,6 +23882,7 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		}
 	}
 	mut operands := []NodeId{}
+	mut operand_drops := []NodeId{}
 	mut operand_spans := ''
 	mut lowered := NodeId(-1)
 	if cond.kind in [.if_expr, .match_stmt] {
@@ -23894,6 +23896,8 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		operand_spans = '${lhs_pos.offset}:${lhs_pos.end}:${rhs_pos.offset}:${rhs_pos.end}'
 		pending_start := t.pending_stmts.len
 		saved_watch := t.assert_watch
+		saved_drops := t.assert_drops.clone()
+		t.assert_drops = []NodeId{}
 		t.assert_watch = AssertOperandWatch{
 			active:  true
 			ids:     [int(lhs_id), int(rhs_id)]!
@@ -23902,6 +23906,8 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		lowered = t.transform_expr(cond_id)
 		results := t.assert_watch.results
 		t.assert_watch = saved_watch
+		operand_drops = t.assert_drops.clone()
+		t.assert_drops = saved_drops
 		if lhs := t.assert_report_operand(lhs_id, results[0], pending_start) {
 			if rhs := t.assert_report_operand(rhs_id, results[1], pending_start) {
 				operands << lhs
@@ -23962,7 +23968,9 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		value:          value
 		typ:            node.typ
 	})
-	return [new_id]
+	mut result := [new_id]
+	result << operand_drops
+	return result
 }
 
 // AssertOperandWatch records the lowered form of the two operands of an assert
@@ -25507,6 +25515,9 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
 				return id
 			}
 		}
+	}
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_temporary_projection(id) { return value }
 	}
 	index_smartcasts := t.smartcasts_for_expr(id)
 	if index_smartcasts.len > 0 {
@@ -31667,6 +31678,7 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
+	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
 
 	mut actual_expr_id := match_expr_id
 	mut prefix_id := flat.empty_node
@@ -31700,7 +31712,9 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 	for i in 1 .. node.children_count {
 		branches << t.child(node, i)
 	}
-	if_id := t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{})
+	if_id := t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
+		subject_drop: subject_drop
+	})
 
 	if needs_temp {
 		block_start := t.a.children.len
@@ -31736,6 +31750,8 @@ struct MatchTarget {
 	name          string
 	typ           u32
 	source_return NodeId
+	// The type of a subject temporary that each branch frees before its body, or 0.
+	subject_drop u32
 }
 
 fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branches []NodeId, idx int, target MatchTarget) NodeId {
@@ -31769,6 +31785,9 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 	for _ in 0 .. pushed {
 		t.pop_smartcast()
 	}
+	if target.subject_drop != 0 {
+		body = t.make_match_subject_drop_block(subject, body)
+	}
 	if is_else { return body }
 
 	outer := t.begin_isolated_pending()
@@ -31783,11 +31802,32 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 		// The checker requires exhaustive value matches. Trap invalid native values.
 		message := t.make_string_literal('match: no branch for the value')
 		tail = t.make_block([t.make_expr_stmt(t.make_call('panic', [message]))])
+	} else if target.subject_drop != 0 {
+		tail = t.make_match_subject_drop_block(subject, flat.empty_node)
 	}
 	result := t.make_if(cond, body, tail)
 	if prelude.len == 0 { return result }
 	prelude << result
 	return t.make_block(prelude)
+}
+
+// match_subject_drop_type returns the type of a subject such as `f()`, a new string that
+// only the conditions of the match read. No branch can name it.
+fn (mut t Transformer) match_subject_drop_type(subject NodeId) u32 {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.tc.resolve_type(subject) !is types.String
+		|| !t.autofree_operand_is_fresh(subject) {
+		return 0
+	}
+	return flat.source_type_string
+}
+
+fn (mut t Transformer) make_match_subject_drop_block(subject NodeId, body NodeId) NodeId {
+	drop := t.make_call_stmt('drop_owned', [subject])
+	mut ids := [drop]
+	if t.valid_node_id(body) { ids << body }
+	block := t.make_block(ids)
+	t.a.nodes[int(block)].value = skip_scope_drops_block_value
+	return block
 }
 
 fn (mut t Transformer) push_match_smartcasts(subject string, original string, sc SmartcastContext, display u32) int {
@@ -31859,6 +31899,7 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 	match_expr := t.node_value(match_expr_id)
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
+	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
 
 	mut actual_expr_id := match_expr_id
 	mut result := []NodeId{}
@@ -31888,9 +31929,10 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 		branches << t.child(node, i)
 	}
 	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
-		use_kind: .value
-		name:     target_name
-		typ:      target_type_id
+		use_kind:     .value
+		name:         target_name
+		typ:          target_type_id
+		subject_drop: subject_drop
 	})
 	return result
 }

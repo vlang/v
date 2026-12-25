@@ -3311,6 +3311,16 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, 
 			source = tc.a.child(node, 0)
 			continue
 		}
+		// An element of an array or a byte of a string, such as `f()[0]`.
+		if node.kind == .index && node.children_count == 2 && node.value != 'range'
+			&& node.op != .gated_index {
+			base := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+			if base is Array || base is String {
+				has_field = true
+				source = tc.a.child(node, 0)
+				continue
+			}
+		}
 		if node.kind == .paren && node.children_count == 1 {
 			source = tc.a.child(node, 0)
 			continue
