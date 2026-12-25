@@ -62,6 +62,19 @@ fn test_full_compiler_dispatch_respects_argument_boundaries() {
 			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
 		}
 	}
+	$if skip_loongarch64 ? {
+		for name in ['loongarch64', 'loongarch', 'la64'] {
+			assert full_compiler_is_required(['-b', name, 'main.v']), name
+		}
+		assert !full_compiler_is_required(['-compile-backend', 'loongarch64', 'cmd/v'])
+	}
+	$if skip_arm32 ? {
+		for name in ['arm32', 'arm', 'aarch32'] {
+			assert full_compiler_is_required(['-b', name, 'main.v']), name
+		}
+		args := ['-b', 'arm32', 'run', 'main.v']
+		assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
+	}
 }
 
 fn test_trace_calls_reaches_driver_without_full_compiler_dispatch() {
