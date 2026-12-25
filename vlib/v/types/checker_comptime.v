@@ -2437,6 +2437,11 @@ fn (mut tc TypeChecker) check_defer_stmt_node(id flat.NodeId, node flat.Node) {
 		snapshot_pointer_binding_value_keys(pointer_alias_state)
 }
 
+// is_import_or_c_name reports whether `node` names an imported module or `C`.
+fn (tc &TypeChecker) is_import_or_c_name(node &flat.Node) bool {
+	return node.kind == .ident && (node.value == 'C' || tc.has_active_import(node.value))
+}
+
 fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node) {
 	mut specialized_invalid_selector := false
 	for part_id in tc.a.children_of(&node) {
@@ -2453,7 +2458,10 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 		}
 		expr := tc.a.node(expr_id)
 		expr_type := tc.resolve_type(expr_id)
+		// A module that has the name of a C function is not a value: `bind` of
+		// `bind.name` has no type to look the member up in.
 		invalid_selector := expr.kind == .selector && expr.children_count > 0
+			&& !tc.is_import_or_c_name(tc.a.child_node(expr, 0))
 			&& tc.resolve_type(tc.a.child(expr, 0)) !is Unknown
 			&& tc.selector_type(expr_id, *expr) == none
 		undefined_self_reference := expr_type is Unknown && expr.kind == .ident
