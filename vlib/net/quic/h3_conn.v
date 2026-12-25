@@ -8,13 +8,34 @@ module quic
 // blocked once more encoder-stream data arrives. This is the file every
 // "deferred to Phase 12" doc comment across h3_*.v/qpack_*.v pointed at.
 //
+// Role-aware: a CLIENT-role H3Conn opens its own request streams
+// (open_request_stream/send_request_headers/send_request_data) and treats
+// every HEADERS/DATA/trailing-HEADERS sequence on one as the SERVER's
+// response (response_headers/response_data/response_trailers/response_ended
+// events); a SERVER-role H3Conn instead treats a PEER-opened (client-
+// initiated) bidirectional stream as an incoming REQUEST (request_headers/
+// request_data/request_trailers/request_ended events) and answers on that
+// SAME stream via send_response_headers/send_response_data -- it never
+// calls open_request_stream itself (HTTP/3 request streams are always
+// client-initiated, RFC 9114 §6.1, so a server has nothing of its own to
+// open). Both roles share the identical underlying per-stream message-
+// framing state machine (h3_request_stream.v) and QPACK encode/decode
+// path: RFC 9114 §4.1's HEADERS -> DATA* -> optional trailing HEADERS
+// grammar, and the field-section wire format, are symmetric between a
+// request and a response, so nothing about the state machine itself needed
+// to change -- only which EVENT KIND a decoded HEADERS/DATA block is
+// reported as, and whether a first HEADERS block is checked for an RFC
+// 9110 §15.2 1xx informational status (a response-only concept; a
+// request's :method/:path/:scheme/:authority pseudo-headers have no
+// analogous interim form, so a server-role connection never applies that
+// check -- see deliver_decoded_headers).
+//
 // Scope decision, documented here and in PROGRESS.md/the conformance
-// matrix: this v1 client role NEVER sends MAX_PUSH_ID, so RFC 9114
-// §7.2.7's push-authorization precondition is never satisfied -- any
-// PUSH_PROMISE/CANCEL_PUSH this connection receives is therefore always a
-// protocol violation (H3_ID_ERROR), and no push-ID/max-push-id tracking
-// state exists anywhere in this file. CONNECT is similarly out of scope --
-// nothing in H3ClientRequest (net.http, Phase 12d) ever constructs one.
+// matrix: this implementation never creates pushes. A server still tracks
+// a client's legal MAX_PUSH_ID increases; PUSH_PROMISE and CANCEL_PUSH
+// remain unsupported. CONNECT is similarly out of scope -- nothing in
+// H3ClientRequest (net.http) or the server-role path ever constructs or
+// accepts one.
 
 // max_h3_control_plane_buffered_bytes bounds how many not-yet-decoded
 // bytes this connection will buffer for a CONTROL-PLANE stream (the HTTP/3
@@ -28,6 +49,12 @@ module quic
 // PUSH_PROMISE payload of max_h3_request_headers_frame_payload bytes.
 pub const max_h3_control_plane_buffered_bytes = u64(65536)
 
+// max_h3_blocked_field_section_bytes bounds the aggregate encoded field
+// sections retained while waiting for QPACK inserts. The peer-controlled
+// blocked-stream setting limits distinct streams, but one stream can also
+// queue trailers, so a separate connection-wide byte budget is required.
+const max_h3_blocked_field_section_bytes = u64(8 * 1024 * 1024)
+
 // max_h3_uni_stream_header_buffered_bytes bounds how many bytes this
 // connection will buffer for a peer-initiated unidirectional stream whose
 // TYPE has not yet been determined (the Stream Type varint, plus a Push
@@ -37,13 +64,21 @@ pub const max_h3_control_plane_buffered_bytes = u64(65536)
 const max_h3_uni_stream_header_buffered_bytes = 32
 
 // H3EventKind is one kind of thing an H3Conn.poll()/process_timeouts()
-// call can report.
+// call can report. The response_*/request_* pairs are mutually exclusive
+// per connection, not per event: a CLIENT-role H3Conn only ever produces
+// response_*, a SERVER-role one only ever produces request_* (both members
+// exist so a caller handling either role never has to cross-reference
+// which role a given H3Conn was to know what an event actually means).
 pub enum H3EventKind {
 	settings_received
 	response_headers
 	response_data
 	response_trailers
 	response_ended
+	request_headers
+	request_data
+	request_trailers
+	request_ended
 	request_error
 	goaway
 	connection_error
@@ -52,9 +87,11 @@ pub enum H3EventKind {
 // H3Event reports one thing that happened. Which fields are meaningful
 // depends on `kind`: `stream_id` is set for every per-request-stream kind
 // (response_headers/response_data/response_trailers/response_ended/
-// request_error); `headers` for response_headers/response_trailers;
-// `data` for response_data; `error_code`/`reason` for request_error/
-// connection_error; `goaway_id` for goaway.
+// request_headers/request_data/request_trailers/request_ended/
+// request_error); `headers` for response_headers/response_trailers/
+// request_headers/request_trailers; `data` for response_data/request_data;
+// `error_code`/`reason` for request_error/connection_error; `goaway_id`
+// for goaway.
 pub struct H3Event {
 pub:
 	kind       H3EventKind
@@ -93,6 +130,10 @@ pub:
 	// only carries the WIRE bytes) since new_qpack_decoder needs the raw
 	// value, not a re-parse of what this connection just encoded.
 	own_qpack_max_table_capacity u64
+	// max_inbound_data_frame_payload rejects an incoming request-stream DATA
+	// frame as soon as its declared length is decoded, before its payload is
+	// buffered. Zero leaves the payload size unrestricted.
+	max_inbound_data_frame_payload u64
 }
 
 // UniStreamKind classifies a peer-initiated unidirectional stream once
@@ -162,8 +203,10 @@ pub struct H3Conn {
 mut:
 	qc &QuicConn
 
-	own_settings                 []H3Setting
-	own_qpack_max_table_capacity u64
+	own_settings                   []H3Setting
+	own_qpack_max_table_capacity   u64
+	own_qpack_blocked_streams      u64
+	max_inbound_data_frame_payload u64
 
 	own_control_stream_id       ?u64
 	own_qpack_encoder_stream_id ?u64
@@ -198,6 +241,8 @@ mut:
 	peer_qpack_decoder_stream_id ?u64
 	peer_qpack_encoder_buf       []u8
 	peer_qpack_decoder_buf       []u8
+	peer_max_push_id             ?u64
+	peer_goaway_id               ?u64
 	qpack_stream_registry        QpackStreamRegistry
 	// Every OTHER classified-but-uninteresting peer uni stream (push,
 	// reserved/grease, or genuinely unknown -- RFC 9114 §6.2/§6.2.3/§9 all
@@ -249,6 +294,14 @@ pub fn (mut h H3Conn) free() {
 // (Phase 12c) needs before it may start draining queued requests.
 pub fn (h &H3Conn) established() bool {
 	return h.qc.state() == .established
+}
+
+// is_server_role reports whether the wrapped QuicConn is playing the server
+// role -- the one fact this file's request/response event-kind and
+// 1xx-informational-status branching all key off of. A tiny named helper
+// rather than repeating `h.qc.role() == .server` at each call site.
+fn (h &H3Conn) is_server_role() bool {
+	return h.qc.role() == .server
 }
 
 // poll feeds one datagram (or none) through the wrapped QuicConn, then
@@ -309,13 +362,24 @@ fn (mut h H3Conn) handle_quic_events(events []QuicEvent, mut result H3PollResult
 				}
 				if id.direction() == .unidirectional {
 					h.pending_peer_uni_headers[stream_id] = []u8{}
-					continue
+				} else if h.is_server_role() {
+					// A peer-initiated (client-initiated) bidirectional
+					// stream IS this server's defined use of one: RFC 9114
+					// §6.1 request streams are always client-initiated, so
+					// this is a new incoming request. Register it exactly
+					// like open_request_stream does for a CLIENT's own
+					// outgoing stream -- dispatch_request_stream_frames
+					// (below) then drives it identically regardless of
+					// which side actually opened it.
+					h.request_streams[stream_id] = new_h3_request_stream_state()
+					h.request_decoders[stream_id] = new_h3_request_stream_reader()
+				} else {
+					// RFC 9114 §6.1: "Clients MUST treat receipt of a
+					// server-initiated bidirectional stream as a connection error
+					// of type H3_STREAM_CREATION_ERROR unless such an extension
+					// has been negotiated." This client negotiates none.
+					return error_with_code('h3: the server opened bidirectional stream ${stream_id}', int(H3ErrorCode.stream_creation_error))
 				}
-				// RFC 9114 §6.1: "Clients MUST treat receipt of a
-				// server-initiated bidirectional stream as a connection error
-				// of type H3_STREAM_CREATION_ERROR unless such an extension
-				// has been negotiated." This client negotiates none.
-				return error_with_code('h3: the server opened bidirectional stream ${stream_id}', int(H3ErrorCode.stream_creation_error))
 			}
 			.handshake_confirmed {}
 		}
@@ -420,6 +484,23 @@ fn (mut h H3Conn) pump_pending_uni_header(stream_id u64) ! {
 	if new_bytes.len > 0 {
 		buf << new_bytes
 	}
+	if u64(buf.len) > max_h3_uni_stream_header_buffered_bytes {
+		return error_with_code('h3: peer unidirectional stream ${stream_id} sent more than ${max_h3_uni_stream_header_buffered_bytes} bytes without completing its type header', int(H3ErrorCode.general_protocol_error))
+	}
+	// RFC 9114 §6.2.2 permits only servers to initiate push streams. Reject
+	// one from a client as soon as its Stream Type varint is complete; waiting
+	// for the following Push ID would needlessly retain attacker-controlled
+	// header bytes for a stream that can never be valid in the server role.
+	if h.is_server_role() {
+		raw_type, _ := decode_varint(buf) or {
+			h.pending_peer_uni_headers[stream_id] = buf
+			return
+		}
+		if raw_type == h3_push_stream_type {
+			h.pending_peer_uni_headers.delete(stream_id)
+			return error_with_code('h3: a client cannot initiate a push stream', int(H3ErrorCode.stream_creation_error))
+		}
+	}
 	kind, consumed := classify_peer_uni_stream_header(buf) or {
 		// Only a genuine "still not enough bytes for even the type
 		// varint (plus, for a push stream, its Push ID)" case reaches
@@ -511,8 +592,14 @@ fn (mut h H3Conn) require_valid_frame_for_role(frame H3Frame, role H3StreamRole)
 // -----------------------------------------------------------------------
 
 // open_request_stream opens a new client-initiated bidirectional request
-// stream and begins tracking its response message-framing state.
+// stream and begins tracking its response message-framing state. CLIENT role
+// only -- RFC 9114 §6.1 request streams are always client-initiated, so a
+// server has no legal use for opening one of its own; it answers on whichever
+// stream ID the PEER opened instead (send_response_headers/send_response_data).
 pub fn (mut h H3Conn) open_request_stream() !u64 {
+	if h.is_server_role() {
+		return error('h3: open_request_stream is client-role only -- a server answers on the stream the peer opened (RFC 9114 §6.1)')
+	}
 	stream_id := h.qc.open_stream(true)!
 	h.request_streams[stream_id] = new_h3_request_stream_state()
 	h.request_decoders[stream_id] = new_h3_request_stream_reader()
@@ -544,6 +631,23 @@ pub fn (mut h H3Conn) send_request_headers(stream_id u64, lines []QpackFieldLine
 pub fn (mut h H3Conn) send_request_data(stream_id u64, data []u8, fin bool) ! {
 	frame_bytes := encode_data_frame(data)!
 	h.qc.write_stream(stream_id, frame_bytes, fin)!
+}
+
+// send_response_headers is the SERVER-role counterpart of
+// send_request_headers, for `stream_id` a PEER opened (an incoming request)
+// rather than one this endpoint opened itself. Functionally identical --
+// QPACK-encoding a field section and queuing it as a HEADERS frame doesn't
+// care which endpoint opened the stream it's writing to -- this exists as a
+// separately named entry point purely so a server caller's own code reads as
+// "sending a response", not "sending a request" onto a stream it never opened.
+pub fn (mut h H3Conn) send_response_headers(stream_id u64, lines []QpackFieldLine, fin bool) ! {
+	h.send_request_headers(stream_id, lines, fin)!
+}
+
+// send_response_data is send_request_data's identical server-role
+// counterpart -- see send_response_headers' own doc comment.
+pub fn (mut h H3Conn) send_response_data(stream_id u64, data []u8, fin bool) ! {
+	h.send_request_data(stream_id, data, fin)!
 }
 
 // -----------------------------------------------------------------------
@@ -604,17 +708,58 @@ fn (mut h H3Conn) dispatch_request_stream_frames(stream_id u64, mut result H3Pol
 		h.require_valid_frame_for_role(decoded.frame, .request)!
 		match decoded.frame {
 			PushPromiseFrame {
+				if h.is_server_role() {
+					return error_with_code('h3: a client cannot send PUSH_PROMISE', int(H3ErrorCode.frame_unexpected))
+				}
 				// Table-1-legal on a request stream, but v1 never authorizes
 				// push -- request-scoped here (tied to this one exchange),
 				// unlike the identical rejection on the control stream, which
 				// is connection-scoped (MAX_PUSH_ID there implies a peer that
 				// may be confused about push in general, not just this
-				// request).
+				// request). Server role has already returned the mandatory
+				// connection-level FRAME_UNEXPECTED error above.
 				h.fail_request_stream(stream_id, H3ErrorCode.id_error.code(), 'push is never authorized by this client', mut result)
 				return
 			}
+			DataFrame {
+				mut state := h.request_streams[stream_id] or { return }
+				initial_request_headers_blocked := h.is_server_role()
+					&& state.phase() == .awaiting_response_headers
+					&& h.has_blocked_section_for(stream_id)
+				if initial_request_headers_blocked {
+					state.note_data_behind_blocked_headers() or {
+						h.fail_request_stream(stream_id, u64(err.code()), err.msg(), mut result)
+						return
+					}
+				} else {
+					state.note_frame_kind(false, true) or {
+						h.fail_request_stream(stream_id, u64(err.code()), err.msg(), mut result)
+						return
+					}
+				}
+				result.events << H3Event{
+					kind:      if h.is_server_role() {
+						H3EventKind.request_data
+					} else {
+						H3EventKind.response_data
+					}
+					stream_id: stream_id
+					data:      decoded.frame.data
+				}
+			}
 			HeadersFrame {
 				mut state := h.request_streams[stream_id] or { return }
+				initial_request_headers_blocked := h.is_server_role()
+					&& state.phase() == .awaiting_response_headers
+					&& h.has_blocked_section_for(stream_id)
+				if initial_request_headers_blocked {
+					state.note_trailers_behind_blocked_headers() or {
+						h.fail_request_stream(stream_id, u64(err.code()), err.msg(), mut result)
+						return
+					}
+					h.queue_blocked_section(stream_id, decoded.frame.encoded_field_section.clone(), true)!
+					continue
+				}
 				is_trailers := state.phase() == .in_body
 				state.note_frame_kind(true, false) or {
 					h.fail_request_stream(stream_id, u64(err.code()), err.msg(), mut result)
@@ -637,18 +782,60 @@ fn (mut h H3Conn) dispatch_request_stream_frames(stream_id u64, mut result H3Pol
 // if QPACK reports the section blocked (RFC 9204 §2.1.2/§2.2.1).
 fn (mut h H3Conn) decode_or_queue_headers(stream_id u64, buf []u8, is_trailers bool, mut result H3PollResult) ! {
 	decoded := h.qpack_decoder.decode_field_section(stream_id, buf) or {
+		if err.code() == int(H3ErrorCode.excessive_load) {
+			h.fail_request_stream(stream_id, H3ErrorCode.excessive_load.code(), err.msg(), mut result)
+			return
+		}
 		h.fail_request_stream(stream_id, u64(err.code()), err.msg(), mut result)
 		return
 	}
 	if decoded.blocked {
-		h.blocked_sections << BlockedFieldSection{
-			stream_id:   stream_id
-			buf:         buf
-			is_trailers: is_trailers
-		}
+		h.queue_blocked_section(stream_id, buf, is_trailers)!
 		return
 	}
 	h.deliver_decoded_headers(stream_id, decoded, is_trailers, mut result)!
+}
+
+// h3_blocked_field_section_budget_allows reports whether another encoded
+// field section fits without overflowing the connection-wide retention cap.
+fn h3_blocked_field_section_budget_allows(retained u64, incoming u64) bool {
+	return retained <= max_h3_blocked_field_section_bytes
+		&& incoming <= max_h3_blocked_field_section_bytes - retained
+}
+
+// queue_blocked_section retains one QPACK-blocked field section while
+// enforcing both this endpoint's advertised distinct-stream limit and a
+// separate aggregate byte budget.
+fn (mut h H3Conn) queue_blocked_section(stream_id u64, buf []u8, is_trailers bool) ! {
+	if !h.has_blocked_section_for(stream_id) {
+		mut blocked_streams := u64(0)
+		mut seen := map[u64]bool{}
+		for section in h.blocked_sections {
+			if section.stream_id !in seen {
+				seen[section.stream_id] = true
+				blocked_streams++
+			}
+		}
+		if blocked_streams >= h.own_qpack_blocked_streams {
+			return error_with_code('qpack: blocked field section exceeds the advertised ${h.own_qpack_blocked_streams}-stream limit', int(QpackErrorCode.decompression_failed))
+		}
+	}
+	mut retained := u64(0)
+	for section in h.blocked_sections {
+		section_len := u64(section.buf.len)
+		if !h3_blocked_field_section_budget_allows(retained, section_len) {
+			return error_with_code('qpack: blocked field sections exceed the ${max_h3_blocked_field_section_bytes}-byte retention limit', int(QpackErrorCode.decompression_failed))
+		}
+		retained += section_len
+	}
+	if !h3_blocked_field_section_budget_allows(retained, u64(buf.len)) {
+		return error_with_code('qpack: blocked field sections exceed the ${max_h3_blocked_field_section_bytes}-byte retention limit', int(QpackErrorCode.decompression_failed))
+	}
+	h.blocked_sections << BlockedFieldSection{
+		stream_id:   stream_id
+		buf:         buf
+		is_trailers: is_trailers
+	}
 }
 
 // deliver_decoded_headers relays a successfully decoded field section's
@@ -674,7 +861,8 @@ fn (mut h H3Conn) deliver_decoded_headers(stream_id u64, decoded QpackDecodeFiel
 			h.qc.write_stream(dec_id, decoded.decoder_instructions, false)!
 		}
 	}
-	if !is_trailers && h3_status_is_informational(decoded.lines) {
+	is_server := h.is_server_role()
+	if !is_trailers && !is_server && h3_status_is_informational(decoded.lines) {
 		return
 	}
 	if !is_trailers {
@@ -683,9 +871,9 @@ fn (mut h H3Conn) deliver_decoded_headers(stream_id u64, decoded QpackDecodeFiel
 	}
 	result.events << H3Event{
 		kind:      if is_trailers {
-			H3EventKind.response_trailers
+			if is_server { H3EventKind.request_trailers } else { H3EventKind.response_trailers }
 		} else {
-			H3EventKind.response_headers
+			if is_server { H3EventKind.request_headers } else { H3EventKind.response_headers }
 		}
 		stream_id: stream_id
 		headers:   decoded.lines
@@ -729,8 +917,13 @@ fn (mut h H3Conn) retry_blocked_sections(mut result H3PollResult) ! {
 	}
 	mut still_blocked := []BlockedFieldSection{}
 	mut resolved_streams := []u64{}
+	mut blocked_initial_by_stream := map[u64]bool{}
 	for section in h.blocked_sections {
 		if section.stream_id in h.dead_request_streams {
+			continue
+		}
+		if section.is_trailers && section.stream_id in blocked_initial_by_stream {
+			still_blocked << section
 			continue
 		}
 		decoded := h.qpack_decoder.decode_field_section(section.stream_id, section.buf) or {
@@ -739,6 +932,9 @@ fn (mut h H3Conn) retry_blocked_sections(mut result H3PollResult) ! {
 		}
 		if decoded.blocked {
 			still_blocked << section
+			if !section.is_trailers {
+				blocked_initial_by_stream[section.stream_id] = true
+			}
 			continue
 		}
 		h.deliver_decoded_headers(section.stream_id, decoded, section.is_trailers, mut result)!
@@ -787,9 +983,17 @@ fn (mut h H3Conn) finalize_request_stream_if_done(stream_id u64, mut result H3Po
 			if state.phase() == .done {
 				return
 			}
+			if h.is_server_role() && state.phase() == .awaiting_response_headers {
+				h.fail_request_stream(stream_id, H3ErrorCode.request_incomplete.code(), 'request stream ended before its initial HEADERS', mut result)
+				return
+			}
 			state.note_fin()
 			result.events << H3Event{
-				kind:      .response_ended
+				kind:      if h.is_server_role() {
+					H3EventKind.request_ended
+				} else {
+					H3EventKind.response_ended
+				}
 				stream_id: stream_id
 			}
 			// This stream will never be dispatched to again (note_fin is
