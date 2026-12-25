@@ -1098,7 +1098,9 @@ mut:
 	enum_values_from_c             map[string]bool // C names of members valued from C (`a = C.FOO`); 0 in enum_vals
 	enum_modules                   map[u32]string
 	defers                         []flat.NodeId
-	defer_cleanup_stack            []flat.NodeId // already emitted by the active cleanup path
+	defer_cleanup_stack            []flat.NodeId        // already emitted by the active cleanup path
+	defer_is_errdefer              map[flat.NodeId]bool // deferred body -> only runs on an error exit
+	defer_error_exit               string               // C condition of the error exit being emitted, '' for none
 	scope_defer_starts             []int
 	fn_defers                      []flat.NodeId
 	fn_defer_counts                map[int]string
@@ -2350,6 +2352,8 @@ pub fn FlatGen.new() FlatGen {
 		cached_support_identifiers:         map[string]bool{}
 		str_lits:                           []string{}
 		defers:                             []flat.NodeId{}
+		defer_is_errdefer:                  map[flat.NodeId]bool{}
+		defer_error_exit:                   ''
 		scope_defer_starts:                 []int{}
 		fn_defers:                          []flat.NodeId{}
 		fn_defer_counts:                    map[int]string{}
@@ -4436,6 +4440,8 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.str_lits_shared = false
 	g.str_lits_base_len = 0
 	g.defers = []flat.NodeId{}
+	g.defer_is_errdefer.clear()
+	g.defer_error_exit = ''
 	g.scope_defer_starts = []int{}
 	g.emitted_loop_break_labels.clear()
 	g.fn_defers = []flat.NodeId{}
