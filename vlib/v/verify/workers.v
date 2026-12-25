@@ -99,6 +99,20 @@ fn (mut g Generator) spawned_value(node &flat.Node, mut state State) !Value {
 	}
 }
 
+// A bare wait or a direct return of wait consumes the same handle as an
+// assignment. Leave user-defined methods named wait to ordinary call resolution.
+fn (g &Generator) is_worker_wait(call &flat.Node, state State) bool {
+	if call.kind != .call || call.children_count != 1 || int(g.a.child(call, 0)) in g.method_targets {
+		return false
+	}
+	callee := g.a.child_node(call, 0)
+	if callee.kind != .selector || callee.value != 'wait' || callee.children_count != 1 {
+		return false
+	}
+	owner := g.a.child_node(callee, 0)
+	return owner.kind == .ident && state.bindings[owner.value].value.typ == .worker
+}
+
 fn (mut g Generator) wait_worker(callee &flat.Node, mut state State) !Value {
 	owner := g.a.child_node(callee, 0)
 	worker := g.handle(owner, .worker, state)!
