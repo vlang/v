@@ -517,7 +517,8 @@ See [the vlibc runtime notes](../builtin/README.vlibc.md) for supported platform
 With `-freestanding` (and without `-d vlibc`), the os module keeps its API while linking no
 libc: file, environment and process calls go through builtin's `bf_*` layer, which makes raw
 syscalls through each target's runtime (`builtin/linux_bare`, `freebsd_bare`, `netbsd_bare`,
-`dragonfly_bare`, `macos_bare`, `solaris_bare`, and `freestanding_d_freestanding.c.v` for the
+`dragonfly_bare`, `macos_bare`, `solaris_bare`, `windows_bare` (kernel32), and
+`freestanding_d_freestanding.c.v` for the
 native backends), following the shapes of Zig's `std/os/linux.zig` (per-arch syscall tables,
 raw `syscall0..syscall6` entries, and kernel errnos normalized to the Linux numbers).
 `-syscalls` uses the same layer in a libc-linked build. This covers the file and environment
