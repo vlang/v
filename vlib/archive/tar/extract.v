@@ -4,6 +4,7 @@
 
 module tar
 
+import io
 import os
 
 // ExtractOptions configures safe extraction. The limits bound what a hostile
@@ -101,6 +102,18 @@ pub fn extract_tar_bytes(data []u8, dest string, options ExtractOptions) ![]stri
 pub fn extract_tar_gz_bytes(data []u8, dest string, options ExtractOptions) ![]string {
 	mut e := new_extractor(dest, options)
 	read_tar_gz_bytes(data, e) or {
+		e.fail(err.msg())
+	}
+	e.finish()!
+	return e.extracted
+}
+
+// extract_tar_reader extracts a tar archive streamed through `r` below `dest`
+// and returns the written files, without holding the archive in memory. See
+// Extractor for the safety rules.
+pub fn extract_tar_reader(r io.Reader, dest string, options ExtractOptions) ![]string {
+	mut e := new_extractor(dest, options)
+	read_tar_reader(r, e) or {
 		e.fail(err.msg())
 	}
 	e.finish()!
