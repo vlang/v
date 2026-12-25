@@ -7530,6 +7530,103 @@ fn main() {
 	assert result.output.trim_space() == '168', result.output
 }
 
+// The caller owns the copies in a returned aggregate, but their reference fields still
+// point where the argument's do, so the result must not outlive a local behind them.
+fn test_autofree_rejects_returned_parameter_copies_that_refer_to_local_storage() {
+	result := run_autofree_check_c_only(ownership_compiler, 'autofree_returned_parameter_copy_local_reference', '
+@[heap]
+struct Box {
+	n    int
+	name string
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+struct Holder {
+	extra Expr
+}
+
+struct Nested {
+	items []Expr
+}
+
+fn pair(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn hold(a Expr) Holder {
+	return Holder{
+		extra: a
+	}
+}
+
+fn forward(a Expr) []Expr {
+	return pair(a, a)
+}
+
+fn nest(a Expr) Nested {
+	return Nested{
+		items: forward(a)
+	}
+}
+
+fn several(a Expr) ([]Expr, int) {
+	return [a], 1
+}
+
+fn escape_array(i int) []Expr {
+	array_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &array_box}
+	args := pair(l, l)
+	return args
+}
+
+fn escape_direct(i int) []Expr {
+	direct_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &direct_box}
+	return pair(l, l)
+}
+
+fn escape_struct(i int) Holder {
+	struct_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &struct_box}
+	h := hold(l)
+	return h
+}
+
+fn escape_forwarded(i int) []Expr {
+	forwarded_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &forwarded_box}
+	return forward(l)
+}
+
+fn escape_nested(i int) Nested {
+	nested_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &nested_box}
+	return nest(l)
+}
+
+fn escape_multi(i int) []Expr {
+	multi_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &multi_box}
+	items, _ := several(l)
+	return items
+}
+
+fn main() {
+	println(escape_array(1).len + escape_direct(1).len + escape_struct(1).extra.op.len)
+	println(escape_forwarded(1).len + escape_nested(1).items.len + escape_multi(1).len)
+}
+')
+	assert result.exit_code != 0, result.output
+	for local in ['array_box', 'direct_box', 'struct_box', 'forwarded_box', 'nested_box', 'multi_box'] {
+		assert result.output.contains('cannot return a reference to local storage `${local}`'), '${local}: ${result.output}'
+	}
+}
+
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
