@@ -336,8 +336,29 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 		if active { state.path = g.path_and(established, state.path) }
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
-	if !needle.typ.is_scalar() && needle.typ != .text {
+	if !needle.typ.is_scalar() && needle.typ !in [.text, .opaque] {
 		return g.failure(node, 'membership in an array literal requires a scalar value')
+	}
+	if !g.in_contract && g.constant_stack.len == 0
+		&& (needle.typ == .opaque || g.a.children_of(literal).any(g.can_change(it)
+			&& !(needle.typ == .text && !g.moves_target(it)) && !g.is_c_flags(it, state))) {
+		// Whether an element is evaluated, and what it equals, is not known.
+		for id in g.a.children_of(literal) {
+			reached := g.fresh_scalar(g.source_text(g.a.node(id)), .boolean).term
+			mut yes := State{
+				bindings: state.bindings.clone()
+				path:     g.path_and(state.path, reached)
+			}
+			no := State{
+				bindings: state.bindings.clone()
+				path:     g.path_and(state.path, negate(reached))
+			}
+			g.forget_value(id, mut yes)!
+			g.merge_states(node, reached, yes, no, mut state)!
+		}
+		if needle.typ == .opaque { g.unseen_effect(node, true, mut state)! }
+		if active { state.path = g.path_and(established, state.path) }
+		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
 	mut matched := 'false'
 	for id in g.a.children_of(literal) {

@@ -100,6 +100,7 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 			return g.new_channel(expr)
 		}
 		if expr.kind == .spawn_expr {
+			if !g.is_modeled_worker(expr, state) { return g.spawned_value(expr, mut state) }
 			return g.spawn_worker(expr, mut state)
 		}
 	}
@@ -153,6 +154,16 @@ fn (mut g Generator) reference_argument(parameter Parameter, id flat.NodeId, mut
 		value := g.symbolic_record(parameter.record_name, g.source_text(node))
 		state.bindings[name] = Binding{ value: value }
 		return bind_reference(parameter, value, mut bindings), name
+	}
+	if ref.typ == .record && node.kind == .ident && node.value !in state.bindings && !g.in_contract
+		&& ref.interface_name == '' && parameter.element_type == .record
+		&& ref.record_name == parameter.record_name
+		&& !g.record_holds_invariant(parameter.record_name, 0) {
+		// V passes the address of a constant struct.
+		name := '@heap${g.next_symbol}'
+		g.next_symbol++
+		state.bindings[name] = Binding{ value: ref }
+		return bind_reference(parameter, ref, mut bindings), name
 	}
 	if ref.typ != .reference { return g.failure(node, 'expected an explicit reference') }
 	value := g.dereference(node, ref, state)!

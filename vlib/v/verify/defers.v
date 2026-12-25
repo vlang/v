@@ -25,7 +25,7 @@ struct DeferredConstant {
 }
 
 fn (mut g Generator) register_defer(node &flat.Node, mut state State) ! {
-	if node.value != '' || node.children_count != 1 {
+	if node.value !in ['', 'function'] || node.children_count != 1 {
 		return g.failure(node, 'only ordinary direct function-body defer is supported')
 	}
 	body := g.a.child(node, 0)
@@ -98,7 +98,37 @@ fn (mut g Generator) nested_defer(node &flat.Node, mut state State) ! {
 	if g.in_induction || g.in_contract || g.in_defer || g.inline_exit.active {
 		return g.failure(node, 'unsupported defer block in this context')
 	}
+	if node.value == 'function' {
+		g.function_defer(node, state)!
+		return
+	}
 	g.register_defer(node, mut state)!
+}
+
+// function_defer translates a `defer(fn)` of a nested block, which runs when the function
+// returns. Its body is checked for any values that the locals can have by then.
+fn (mut g Generator) function_defer(node &flat.Node, state State) ! {
+	if g.ensures.len > 0 || g.declares_checked_types() || g.constant_stack.len > 0
+		|| node.children_count != 1 || g.a.child_node(node, 0).kind != .block {
+		return g.failure(node, 'unsupported defer block in this context')
+	}
+	if g.deferred.len > 0 {
+		// A defer that was registered before runs after this one, and can read what it wrote.
+		return g.failure(node, 'a `defer(fn)` after another defer is unsupported')
+	}
+	mut late := State{ path: state.path }
+	for name, binding in state.bindings {
+		late.bindings[name] = Binding{
+			is_mut: binding.is_mut
+			value:  g.captured_value(node, binding.value, state, mut late)!
+		}
+	}
+	saved := g.loop_frames.clone()
+	g.loop_frames = []
+	defer { g.loop_frames = saved }
+	g.memory_write()
+	g.defer_body(g.a.child(node, 0), mut late)!
+	g.memory_write()
 }
 
 // run_defers_from runs the registered defers from the last one down to `first`.

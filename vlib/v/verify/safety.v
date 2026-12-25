@@ -78,7 +78,7 @@ fn (mut g Generator) arithmetic_safety(node &flat.Node, op flat.Op, left Value, 
 			divisor := g.a.child_node(node, 1)
 			if divisor.kind == .ident {
 				last := g.obligations.len - 1
-				g.obligations[last] = Obligation{ ...g.obligations[last], candidate: 'assert ${divisor.value} != 0' }
+				g.obligations[last] = &Obligation{ ...g.obligations[last], candidate: 'assert ${divisor.value} != 0' }
 			}
 		}
 		if !unsigned {
