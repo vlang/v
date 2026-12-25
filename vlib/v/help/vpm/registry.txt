@@ -1,0 +1,16 @@
+Serves a local vpm registry over HTTP.
+
+Usage:
+  v registry serve [--port <port>]
+
+The registry is read from the .vpm-registry directory of the current working
+directory, where index.json holds the module index and artifacts/ the published
+archives. A missing index serves an empty registry.
+
+The server listens on every interface at the given port, 9090 by default, and
+prints the local address. `-p` is accepted as a short form of `--port`. Stop it
+with Ctrl+C. Point clients at it with VPM_REGISTRY, for example
+VPM_REGISTRY=http://127.0.0.1:9090.
+
+Publishing and yanking are methods on the registry rather than subcommands, so
+they are reached from a script.

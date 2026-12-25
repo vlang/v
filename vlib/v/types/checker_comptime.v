@@ -2766,7 +2766,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		}
 		if node.kind == .infix && node.op == .left_shift && node.children_count >= 2 {
 			array_id := tc.a.child(&node, 0)
-			if unwrap_pointer(tc.resolve_type(array_id)) is Array {
+			array_type := unwrap_pointer(tc.resolve_type(array_id))
+			// Under -autofree an array of an alias type owns its elements too.
+			if array_type is Array || (tc.autofree_mode && unalias_type(array_type) is Array) {
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {
