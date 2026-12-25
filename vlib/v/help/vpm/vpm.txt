@@ -13,6 +13,11 @@ Package Management Utilities:
 
   audit     Check installed modules for known security advisories.
 
+  attest    Sign the content hash of an installed module with your own key, or
+            verify such a signature. `v attest keygen` creates a key,
+            `v attest <module> -key <file>` signs, and `v attest verify <file>`
+            checks a signed attestation.
+
   remove    Removes all listed PACKAGEs.
 
   search    Searches https://vpm.vlang.io/ for matching KEYWORDs and displays the details
