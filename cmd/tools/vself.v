@@ -274,12 +274,14 @@ fn self_build_backend_skips(args []string) []string {
 		'riscv64':     ['riscv64', 'riscv', 'rv64']
 		's390x':       ['s390x']
 		'arm32':       ['arm32', 'arm', 'aarch32']
+		'ppc64le':     ['ppc64le', 'ppc64', 'ppc']
 		'loongarch64': ['loongarch64', 'loongarch', 'la64']
 		'wasm':        ['wasm', 'wasm32']
 		'eval':        ['eval']
 	} {
 		if aliases.any(it in included) {
-			if backend in ['arm64', 'amd64', 'riscv64', 's390x', 'arm32', 'loongarch64', 'wasm'] {
+			if backend in ['arm64', 'amd64', 'riscv64', 's390x', 'arm32', 'ppc64le', 'loongarch64',
+				'wasm'] {
 				needs_ssa = true
 			}
 			continue

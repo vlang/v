@@ -79,7 +79,7 @@ fn v_gc_is_disabled(building_v bool, cross_output bool, target_os string, target
 	if building_v || cross_output {
 		return true
 	}
-	if backend in ['amd64', 'x64'] {
+	if backend in ['amd64', 'x64', 'riscv64', 'loongarch64', 'ppc64le', 'arm32', 's390x'] {
 		return true
 	}
 	if backend == 'arm64' {
