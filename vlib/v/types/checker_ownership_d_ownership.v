@@ -404,6 +404,9 @@ mut:
 	// leaked_strings holds the string locals, as `function\x01name`, that do not own the new
 	// string of an option_string_returns call. A container that stores one gets a copy.
 	leaked_strings map[string]bool
+	// assigned_conditional is set while the conditional that a local gets as its value is
+	// checked. For a returned one, another `return` can still give back a borrowed string.
+	assigned_conditional bool
 	// option_strings_owned is set while option_string_returns counts as fresh_string_returns.
 	option_strings_owned bool
 	// unwrapped_call_id is the call whose `!`/`?`/`or { }` unwrapped success value is being
@@ -17679,9 +17682,16 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 	defer {
 		tc.ownership_state().option_strings_owned = prev_option_strings
 	}
-	if tc.autofree_mode && tc.ownership_fresh_string_conditional(cond_id) {
-		tc.ownership_mark_owned(lhs_name, lhs_type, pos)
-		return true
+	if tc.autofree_mode {
+		// A local that is returned makes the caller an owner, so every `return` must be new.
+		tc.ownership_state().assigned_conditional = tc.ownership_state().fresh_string_returns[tc.ownership_state().cur_fn]
+			|| !tc.ownership_local_is_returned(flat.NodeId(tc.cur_fn_node_id), lhs_name)
+		fresh := tc.ownership_fresh_string_conditional(cond_id)
+		tc.ownership_state().assigned_conditional = false
+		if fresh {
+			tc.ownership_mark_owned(lhs_name, lhs_type, pos)
+			return true
+		}
 	}
 	if tc.autofree_mode && !tc.ownership_state().option_strings_owned
 		&& tc.ownership_state().option_string_returns.len > 0 && !lhs_name.contains_any('.[') {
@@ -21861,8 +21871,11 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 			if tc.ownership != unsafe { nil } && tc.ownership.fresh_string_prescan_fn != '' {
 				return tc.ownership_prescan_fresh_string_branch_call(node)
 			}
+			// A function whose returns are all interpolations is not in `ownership_fns`.
 			return tc.ownership_type_is_string(tc.resolve_type(clean_id))
-				&& tc.ownership_expr_creates_owned_value(clean_id)
+				&& (tc.ownership_expr_creates_owned_value(clean_id)
+					|| (tc.ownership.assigned_conditional
+						&& tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(clean_id))))
 		}
 		else { return false }
 	}
