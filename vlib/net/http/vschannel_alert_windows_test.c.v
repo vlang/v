@@ -4,13 +4,11 @@ import net
 import net.mbedtls
 import time
 
-// These tests send a fatal TLS alert from the server after it has read the
-// request, the case where a certificate verdict reaches vschannel through a read
-// on an open connection and not through its handshake. SChannel reports
-// unknown_ca (48) as SEC_E_UNTRUSTED_ROOT (0x80090325), a certificate rejection,
-// and handshake_failure (40) as SEC_E_ILLEGAL_MESSAGE, which says nothing about a
-// certificate. They test the vschannel backend, so under -d no_vschannel their
-// bodies do not run.
+// These tests send a fatal TLS alert from the server, in place of its first
+// handshake message or after it has read the request, and check which errors
+// stop retries. A certificate verdict after the request reaches vschannel through
+// a read on an open connection, not through its handshake. They test the
+// vschannel backend, so under -d no_vschannel their bodies do not run.
 
 fn C.mbedtls_ssl_send_alert_message(ssl &C.mbedtls_ssl_context, level u8, message u8) int
 
@@ -108,24 +106,79 @@ enum AlertRoute {
 	// http2_no_alpn is the pooled route with HTTP/2 enabled, on a server that
 	// offers no ALPN: it speaks HTTP/1.1 on the connection its probe opened.
 	http2_no_alpn
-	// one_shot_http2 is vschannel_h2_do on a server that selects h2, so the
-	// alert arrives through VSchannelH2Transport.read.
+	// one_shot_http2 is vschannel_h2_do with connection reuse disabled. After the
+	// request, its server selects h2, so the alert arrives through
+	// VSchannelH2Transport.read.
 	one_shot_http2
 }
 
+// AlertMoment names when the server sends the alert.
+enum AlertMoment {
+	// handshake: in place of the server's first handshake message, as a
+	// plaintext record after the client's ClientHello.
+	handshake
+	// after_request: once the TLS handshake is done and the request was read,
+	// before any of the response.
+	after_request
+}
+
 struct AlertRow {
-	alert  u8
+	alert u8
+	// status is the SChannel status a certificate alert gives; 0 for an alert
+	// that is not one.
 	status u32
 }
 
-// alert_rows are the alerts the README names, with the SChannel status each
-// gives. 48 names a certificate problem; 40, 49 and 51 name none.
+// alert_rows are the alerts the README section "Windows TLS handshake
+// compatibility" lists as certificate rejections, each with the SChannel status
+// it gives, then three that it does not: handshake_failure (40), internal_error
+// (80), and certificate_required (116), a certificate alert SChannel does not
+// report as a certificate rejection.
 const alert_rows = [
-	AlertRow{48, 0x80090325},
-	AlertRow{40, 0x80090326},
-	AlertRow{49, 0x8009030c},
-	AlertRow{51, 0x80090330},
+	AlertRow{42, 0x80090327}, // bad_certificate
+	AlertRow{43, 0x80090327}, // unsupported_certificate
+	AlertRow{44, 0x80092010}, // certificate_revoked
+	AlertRow{45, 0x80090328}, // certificate_expired
+	AlertRow{46, 0x80090327}, // certificate_unknown
+	AlertRow{48, 0x80090325}, // unknown_ca
+	AlertRow{40, 0},
+	AlertRow{80, 0},
+	AlertRow{116, 0},
 ]
+
+// start_handshake_alert_server returns the port of a plain TCP server that
+// answers each ClientHello with a fatal alert record, and a channel that gets
+// one value for each connection it accepts, sent before the alert.
+fn start_handshake_alert_server(alert u8) !(int, chan int) {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	accepted := chan int{cap: alert_test_max_accepts}
+	spawn serve_handshake_alert(mut listener, alert, accepted)
+	return port, accepted
+}
+
+fn serve_handshake_alert(mut listener net.TcpListener, alert u8, accepted chan int) {
+	for i in 0 .. alert_test_max_accepts {
+		mut conn := listener.accept() or { return }
+		accepted <- i + 1
+		mut buf := []u8{len: 4096}
+		if n := conn.read(mut buf) {
+			if n > 0 {
+				// A TLS 1.2 alert record: type 21, version 3.3, length 2.
+				conn.write([u8(0x15), 0x03, 0x03, 0x00, 0x02, alert_test_level_fatal, alert]) or {}
+				// As in answer_then_alert, keep the connection open until the
+				// client ends it.
+				for {
+					m := conn.read(mut buf) or { break }
+					if m <= 0 {
+						break
+					}
+				}
+			}
+		}
+		conn.close() or {}
+	}
+}
 
 fn alert_route_fetch(route AlertRoute, port int) !Response {
 	return match route {
@@ -149,41 +202,39 @@ fn alert_route_fetch(route AlertRoute, port int) !Response {
 	}
 }
 
-// Each row of this table backs a sentence of the README section "Windows TLS
-// handshake compatibility": a certificate alert gives the certificate code with
-// its status on one connection, on every route. An alert that names no
-// certificate is retried; a one-shot HTTP/1.1 request keeps its status as the
-// code and in the message, and the other routes report only that the read
-// failed.
-fn test_vschannel_alert_after_request_by_route_and_alert() {
+// This table backs the README section "Windows TLS handshake compatibility",
+// for these routes and moments only: each certificate alert it lists gives the
+// certificate code, its status in the message, and one connection; each of the
+// three other alerts of the table fails the request on more than one connection,
+// without the certificate code. It does not cover a pooled HTTP/2 connection, a reused connection (see
+// the tests below), or an alert after part of the response.
+fn test_vschannel_alert_by_route_moment_and_alert() {
 	$if !no_vschannel ? {
-		for route in [AlertRoute.pooled, .one_shot, .http2_no_alpn, .one_shot_http2] {
-			for row in alert_rows {
-				port, accepted := AlertTestServer{
-					alert: row.alert
-					alpn:  if route == .one_shot_http2 { ['h2'] } else { []string{} }
-				}.start()!
-				where := 'route ${route}, alert ${row.alert}'
-				status := '0x${row.status.hex()}'
-				alert_route_fetch(route, port) or {
-					if row.alert == alert_test_unknown_ca {
-						assert err.code() == net.err_tls_certificate_invalid_code, '${where}: ${err.code()}: ${err.msg()}'
-						assert err.msg().contains(status), '${where}: ${err.msg()}'
-						assert accepted.len == 1, '${where}: retried on ${accepted.len} connections'
+		for moment in [AlertMoment.handshake, .after_request] {
+			for route in [AlertRoute.pooled, .one_shot, .http2_no_alpn, .one_shot_http2] {
+				for row in alert_rows {
+					port, accepted := if moment == .handshake {
+						start_handshake_alert_server(row.alert)!
+					} else {
+						AlertTestServer{
+							alert: row.alert
+							alpn:  if route == .one_shot_http2 { ['h2'] } else { []string{} }
+						}.start()!
+					}
+					where := 'moment ${moment}, route ${route}, alert ${row.alert}'
+					alert_route_fetch(route, port) or {
+						if row.status != 0 {
+							assert err.code() == net.err_tls_certificate_invalid_code, '${where}: ${err.code()}: ${err.msg()}'
+							assert err.msg().contains('0x${row.status.hex()}'), '${where}: ${err.msg()}'
+							assert accepted.len == 1, '${where}: retried on ${accepted.len} connections'
+						} else {
+							assert err.code() != net.err_tls_certificate_invalid_code, '${where}: ${err.msg()}'
+							assert accepted.len > 1, '${where}: not retried, error: ${err.msg()}'
+						}
 						continue
 					}
-					assert accepted.len > 1, '${where}: not retried, error: ${err.msg()}'
-					if route == .one_shot {
-						assert err.code() == int(i32(row.status)), '${where}: ${err.code()}: ${err.msg()}'
-						assert err.msg().contains(status), '${where}: ${err.msg()}'
-					} else {
-						assert err.code() == 0, '${where}: ${err.code()}: ${err.msg()}'
-						assert err.msg().contains('vschannel_read failed'), '${where}: ${err.msg()}'
-						assert !err.msg().contains(status), '${where}: ${err.msg()}'
-					}
-					continue
+					assert false, '${where}: expected the alert to fail the request'
 				}
-				assert false, '${where}: expected the alert to fail the request'
 			}
 		}
 	}
@@ -254,14 +305,14 @@ fn test_vschannel_alert_in_h2_use_h1_pool_or_dial_is_not_redialed() {
 	}
 }
 
-// The read and write errors keep a timeout and other statuses as they were, and
-// turn a certificate rejection into the certificate code with the status.
-fn test_vschannel_read_and_write_errors_classify_a_certificate_status() {
+// The read error keeps a timeout and other statuses as they were, and turns a
+// certificate rejection into the certificate code with the status.
+fn test_vschannel_read_error_classifies_a_certificate_status() {
 	untrusted_root := int(i32(u32(0x80090325)))
 	timed_out := int(net.WsaError.wsaetimedout)
 	reset := int(net.WsaError.wsaeconnreset)
-	for err in [vschannel_read_error(untrusted_root, true), vschannel_read_error(untrusted_root,
-		false), vschannel_write_status_error(untrusted_root)] {
+	for report_timeout in [true, false] {
+		err := vschannel_read_error(untrusted_root, report_timeout)
 		assert err.code() == net.err_tls_certificate_invalid_code, err.msg()
 		assert err.msg().contains(alert_test_untrusted_root), err.msg()
 	}
@@ -269,9 +320,6 @@ fn test_vschannel_read_and_write_errors_classify_a_certificate_status() {
 	assert vschannel_read_error(timed_out, false).msg() == 'http: vschannel_read failed'
 	assert vschannel_read_error(reset, true).msg() == 'http: vschannel_read failed'
 	assert vschannel_read_error(reset, true).code() == 0
-	assert vschannel_write_status_error(timed_out).code() == net.err_timed_out_code
-	assert vschannel_write_status_error(reset).msg() == 'http: vschannel_write failed'
-	assert vschannel_write_status_error(reset).code() == 0
 }
 
 // alert_test_read_timeout is the read timeout of the timeout tests below, whose

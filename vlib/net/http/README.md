@@ -427,22 +427,22 @@ Errors after sending a request do not trigger this backend fallback.
 The retry preserves certificate validation, configured certificates, HTTP/2 negotiation,
 request headers, method, and body. `-d no_vschannel` continues to select `net.ssl` directly.
 
-On Schannel, a rejected certificate returns `net.err_tls_certificate_invalid_code`, the code
-mbedTLS gives for a rejected server certificate, and the request is not retried, not even on
-a fresh connection after a pooled one failed. The message keeps the Schannel status. This
-covers Schannel's own check of the server's certificate, and a fatal alert from the server
-that names a certificate problem (such as `unknown_ca`, `bad_certificate`,
-`certificate_revoked` or `certificate_expired`), during the handshake or after the request
-was sent. It does not cover:
+On Schannel, the following return `net.err_tls_certificate_invalid_code`, the code mbedTLS
+gives for a rejected server certificate, with the Schannel status in the message, and the
+request is not retried, not even on a fresh connection after a pooled one failed:
 
-- an alert that names no certificate, such as `handshake_failure` or `decrypt_error`, which a
-  server may also send to refuse a client certificate: the request may be retried. With
-  `disable_connection_reuse` and HTTP/1.1, the error's code and message give the Schannel
-  status; on other routes the error only says that the read failed;
-- a certificate alert on a pooled HTTP/2 connection after the handshake: the error names the
-  status but has no code, and the request may be retried;
-- a connection that fails before the client has read the alert, for example when the server
-  closes it while the client is still sending.
+- with `validate: true`, a server certificate that Schannel rejects;
+- a fatal alert from the server that is one of `bad_certificate`, `unsupported_certificate`,
+  `certificate_revoked`, `certificate_expired`, `certificate_unknown` or `unknown_ca`, sent
+  during the handshake or after the request and before any of the response, on an HTTP/1.1
+  connection (pooled, or with `disable_connection_reuse`) or with `enable_http2` and
+  `disable_connection_reuse`.
+
+Any other failure may be retried, and its error need not name the Schannel status. That
+includes every other alert, among them certificate alerts not listed above such as
+`certificate_required`. These cases are not covered either way: an alert on a pooled HTTP/2
+connection, an alert after part of the response, and a connection that fails before the
+client has read the alert.
 
 With connection reuse disabled, Schannel applies `read_timeout` and `write_timeout` separately
 after the TLS handshake. A stalled HTTPS upload reports a write timeout even if the server

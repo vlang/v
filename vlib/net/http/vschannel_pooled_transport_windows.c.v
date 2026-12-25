@@ -192,21 +192,11 @@ fn (mut t VSchannelPooledTransport) write(buf []u8) !int {
 	return n
 }
 
-// vschannel_write_error describes a failed vschannel_write on `ctx`.
+// vschannel_write_error describes a failed vschannel_write on `ctx`. A send that
+// ran past the socket's SO_SNDTIMEO (vschannel_set_io_timeouts) reports a timeout,
+// as the other TLS backends do for their write timeout.
 fn vschannel_write_error(ctx &C.TlsContext) IError {
-	return vschannel_write_status_error(C.vschannel_last_error(ctx))
-}
-
-// vschannel_write_status_error describes a failed vschannel_write whose last
-// status is `status`. A certificate rejection gets the error
-// vschannel_request_error gives it, as for a read. A send that ran past the
-// socket's SO_SNDTIMEO (vschannel_set_io_timeouts) reports a timeout, as the
-// other TLS backends do for their write timeout.
-fn vschannel_write_status_error(status int) IError {
-	if vschannel_is_certificate_rejection(status) {
-		return vschannel_request_error(status)
-	}
-	if status == int(net.WsaError.wsaetimedout) {
+	if C.vschannel_last_error(ctx) == int(net.WsaError.wsaetimedout) {
 		return error_with_code('http: vschannel write timed out', net.err_timed_out_code)
 	}
 	return error('http: vschannel_write failed')

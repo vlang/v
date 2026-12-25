@@ -167,6 +167,10 @@ fn test_vschannel_rejects_certificate_from_untrusted_issuer_when_validation_is_e
 		// second connection, which the server does not accept, so it would fail to
 		// connect instead.
 		assert err.code() == net.err_tls_certificate_invalid_code, 'fetch failed for another reason: ${fetch_err}'
+		$if !no_vschannel ? {
+			// The README says the message keeps the Schannel status.
+			assert fetch_err.contains('vschannel request failed: 0x'), fetch_err
+		}
 		return
 	}
 	assert false, 'expected certificate validation to reject a certificate from an untrusted issuer'
