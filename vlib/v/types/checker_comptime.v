@@ -2320,7 +2320,12 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.match_stmt { tc.check_match_stmt(id, node) }
 		.is_expr { tc.check_is_expr(id, node) }
 		.postfix { tc.check_postfix(id, node) }
-		.struct_init, .assoc { tc.check_struct_init(id, node) }
+		.struct_init, .assoc {
+			tc.check_struct_init(id, node)
+			$if ownership ? {
+				tc.ownership_note_initializer_drop_types(id)
+			}
+		}
 		.selector {
 			tc.check_selector(id, node)
 			$if ownership ? {
@@ -2342,7 +2347,12 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.in_expr { tc.check_in_expr(id, node) }
 		.dump_expr { tc.check_dump_expr(node) }
 		.assert_stmt { tc.check_assert_stmt(node) }
-		.array_init { tc.check_array_init_node(id, node) }
+		.array_init {
+			tc.check_array_init_node(id, node)
+			$if ownership ? {
+				tc.ownership_note_initializer_drop_types(id)
+			}
+		}
 		.select_stmt { tc.check_select_stmt(node) }
 		.label_stmt {
 			// A goto can reach the code after a label from another path.
@@ -2735,6 +2745,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		tc.check_const_int_overflow(id, node)
 	}
 	$if ownership ? {
+		if node.kind == .map_init {
+			tc.ownership_note_initializer_drop_types(id)
+		}
 		if !tc.ownership_aggregate_consumption_deferred(id) {
 			if node.kind == .array_literal {
 				for elem_id in tc.a.children_of(&node) {
@@ -2753,7 +2766,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		}
 		if node.kind == .infix && node.op == .left_shift && node.children_count >= 2 {
 			array_id := tc.a.child(&node, 0)
-			if unwrap_pointer(tc.resolve_type(array_id)) is Array {
+			array_type := unwrap_pointer(tc.resolve_type(array_id))
+			// Under -autofree an array of an alias type owns its elements too.
+			if array_type is Array || (tc.autofree_mode && unalias_type(array_type) is Array) {
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {

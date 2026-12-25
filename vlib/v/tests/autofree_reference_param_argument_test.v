@@ -8,11 +8,18 @@ const autofree_reference_param_argument_source = "module main
 struct Obj {
 	key   string
 	items []string
+	pos   []Pos
+}
+
+@[heap]
+struct Pos {
+	x int
 }
 
 struct Keep {
 mut:
 	obj &Obj = unsafe { nil }
+	pos &Pos = unsafe { nil }
 }
 
 type Any = &Obj | int
@@ -23,7 +30,7 @@ mut:
 }
 
 fn new_obj(l string) Obj {
-	return Obj{l.repeat(2), [l.repeat(3)]}
+	return Obj{l.repeat(2), [l.repeat(3)], [Pos{l.len}]}
 }
 
 fn size(o &Obj) int {
@@ -56,6 +63,59 @@ fn same(o &Obj) &Obj {
 
 fn (mut k Keep) keep(o &Obj) {
 	k.obj = o
+}
+
+fn (p &Pos) me() &Pos {
+	return p
+}
+
+fn (mut k Keep) set_pos(p &Pos) {
+	k.pos = p
+}
+
+fn keep_element(o &Obj, mut k Keep) int {
+	k.set_pos(o.pos[0])
+	return 1
+}
+
+fn element(o &Obj) &Pos {
+	return o.pos[0].me()
+}
+
+// Recursive calls that only read the value do not refute the proof.
+fn countdown(o &Obj, n int) int {
+	if n == 0 {
+		return o.key.len
+	}
+	return countdown(o, n - 1)
+}
+
+fn even(o &Obj, n int) int {
+	if n == 0 {
+		return o.key.len
+	}
+	return odd(o, n - 1)
+}
+
+fn odd(o &Obj, n int) int {
+	if n == 0 {
+		return o.items.len
+	}
+	return even(o, n - 1)
+}
+
+// The value escapes from one function of the cycle, so no call in it borrows the value.
+fn keep_even(o &Obj, mut k Keep, n int) int {
+	if n == 0 {
+		return o.key.len
+	}
+	return keep_odd(o, mut k, n - 1)
+}
+
+fn keep_odd(o &Obj, mut k Keep, n int) int {
+	r := keep_even(o, mut k, n - 1)
+	k.keep(o)
+	return r
 }
 
 // A sum type with a `&Obj` variant keeps the reference.
@@ -113,11 +173,24 @@ fn run(l string) {
 		assert n == 7 && m == 7
 	}
 	eprintln('END forward')
+	eprintln('BEGIN recursive')
+	for _ in 0 .. 2 {
+		n := countdown(new_obj(l), 3)
+		m := even(new_obj(l), 3)
+		assert n == 6 && m == 1
+	}
+	eprintln('END recursive')
 	assert size_of(new_obj(l)) == 6
 	// These keep the reference, so the value must stay.
 	returned := same(new_obj(l))
 	mut k := Keep{}
 	k.keep(new_obj(l))
+	// So does a reference to storage that the value owns.
+	mut kp := Keep{}
+	assert keep_element(new_obj(l), mut kp) == 1
+	pos := element(new_obj(l))
+	mut kr := Keep{}
+	assert keep_even(new_obj(l), mut kr, 2) == 6
 	mut h := Holder{}
 	keep_in_sum(new_obj(l), mut h)
 	mut anys := []Any{}
@@ -127,9 +200,12 @@ fn run(l string) {
 	mut aliased := Holder{}
 	keep_alias(new_obj(l), mut aliased)
 	clone := copied(new_obj(l))
+	churn_pos := [[Pos{91}], [Pos{92}], [Pos{93}], [Pos{94}]]
 	churn := [l.repeat(2), l.repeat(3), 'q'.repeat(6), 'r'.repeat(9)]
 	assert returned.key == 'abcabc' && returned.items == ['abcabcabc']
 	assert k.obj.key == 'abcabc' && k.obj.items == ['abcabcabc'] && churn.len == 4
+	assert kr.obj.key == 'abcabc' && kr.obj.items == ['abcabcabc']
+	assert kp.pos.x == 3 && pos.x == 3 && churn_pos.len == 4
 	for a in [h.any, anys[0], sum, holder.any, aliased.any] {
 		assert key_of(a) == 'abcabcabcabcabc'
 	}
@@ -165,7 +241,7 @@ fn test_autofree_reference_param_argument() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['read', 'two', 'forward'] {
+		for name in ['read', 'two', 'forward', 'recursive'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len

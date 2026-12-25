@@ -447,6 +447,8 @@ exit "$SELECTOR_STATUS"
         self.assertIn("V_CI_PREBUILT_TCC_ONLY: '1'", validation)
         self.assertIn("./gen_vc snapshot . vc_snapshot", validation)
         self.assertNotIn("V_CI_PREBUILT_TCC_ONLY", deployment)
+        # All suites wait for the deployment, which must not optimize a compiler that it uses once.
+        self.assertIn("bootstrap-fallback: 'true'", deployment)
 
     def test_other_platforms_retain_bootstrap_gates(self):
         jobs = self.caller_jobs()
