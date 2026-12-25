@@ -25,6 +25,9 @@ pub const redacted_marker = '[REDACTED]'
 // err_no_cassette is the prefix of errors returned on a cassette miss.
 pub const err_no_cassette = 'httpreplay: no cassette for request'
 
+// max_cassette_bytes is the default upper bound on one serialized cassette.
+pub const max_cassette_bytes = 1024 * 1024
+
 // Mode controls how a cassette miss is reported to the caller.
 pub enum Mode {
 	// strict fails closed: a miss is an error and no live network call is made.
@@ -58,6 +61,8 @@ pub:
 	dir string
 pub mut:
 	mode Mode
+	// max_entry_bytes bounds one serialized cassette; defaults to max_cassette_bytes.
+	max_entry_bytes int
 mut:
 	entries           map[string]Cassette
 	allowed_endpoints []string
@@ -77,6 +82,8 @@ pub fn new(dir string, mode Mode) !Replay {
 
 // load opens an existing cassette directory in strict mode.
 // With no configured allowlist, all endpoints are unrestricted by default.
+// Cassettes larger than max_cassette_bytes are rejected before their contents
+// are read, and sensitive headers are redacted on load.
 pub fn load(dir string) !Replay {
 	if !os.is_dir(dir) {
 		return error('httpreplay: cassette directory does not exist: ${dir}')
@@ -90,16 +97,30 @@ pub fn load(dir string) !Replay {
 		if !os.is_file(path) {
 			continue
 		}
-		cassette := json2.decode[Cassette](os.read_file(path)!)!
+		size := os.file_size(path)
+		if size > max_cassette_bytes {
+			return error('httpreplay: cassette exceeds size limit: ${path} (${size} > ${max_cassette_bytes} bytes)')
+		}
+		data := os.read_file(path)!
+		if data.len > max_cassette_bytes {
+			return error('httpreplay: cassette exceeds size limit: ${path} (${data.len} > ${max_cassette_bytes} bytes)')
+		}
+		cassette := json2.decode[Cassette](data)!
 		if cassette.key == '' {
 			return error('httpreplay: cassette has an empty key: ${path}')
 		}
-		entries[cassette.key] = cassette
+		entries[cassette.key] = Cassette{
+			key:      cassette.key
+			method:   cassette.method
+			url:      cassette.url
+			response: redact_response(cassette.response)
+		}
 	}
 	return Replay{
-		dir:     dir
-		mode:    .strict
-		entries: entries
+		dir:             dir
+		mode:            .strict
+		max_entry_bytes: max_cassette_bytes
+		entries:         entries
 	}
 }
 
@@ -118,18 +139,26 @@ pub fn (r Replay) lookup(method string, url string, body string) !Response {
 }
 
 // store records `resp` in memory and writes its cassette to disk.
+// Recording is only permitted in `.record` mode and only for allowlisted URLs;
+// strict mode must never persist synthetic or fabricated responses.
 // Sensitive response headers are redacted on disk. Response bodies are not
 // redacted and may contain prompt-derived content; review before sharing.
 pub fn (mut r Replay) store(method string, url string, body string, resp Response) ! {
 	r.check_endpoint(url)!
+	if r.mode == .strict {
+		return error('httpreplay: cannot store cassettes in strict mode')
+	}
+	if r.mode != .record {
+		return error('httpreplay: recording requires .record mode')
+	}
 	entry := Cassette{
 		key:      request_key(method, url, body)
 		method:   method.trim_space().to_upper()
 		url:      url
 		response: resp
 	}
-	r.entries[entry.key] = entry
 	r.write_cassette(entry)!
+	r.entries[entry.key] = entry
 }
 
 // save writes all in-memory cassettes to disk, redacting sensitive headers.
@@ -180,15 +209,35 @@ fn request_key(method string, url string, body string) string {
 	return sha256.hexhash(canonical)
 }
 
-// write_cassette persists a single cassette with sensitive response headers redacted.
-fn (r Replay) write_cassette(entry Cassette) ! {
+// size_limit returns the effective per-cassette byte ceiling.
+fn (r Replay) size_limit() int {
+	if r.max_entry_bytes > 0 {
+		return r.max_entry_bytes
+	}
+	return max_cassette_bytes
+}
+
+// encode_cassette serializes one cassette with sensitive headers redacted,
+// rejecting it before any content is written if it exceeds the size ceiling.
+fn (r Replay) encode_cassette(entry Cassette) !string {
 	on_disk := Cassette{
 		key:      entry.key
 		method:   entry.method
 		url:      entry.url
 		response: redact_response(entry.response)
 	}
-	os.write_file(os.join_path(r.dir, '${entry.key}.json'), json2.encode(on_disk))!
+	data := json2.encode(on_disk)
+	limit := r.size_limit()
+	if data.len > limit {
+		return error('httpreplay: cassette exceeds size limit (${data.len} > ${limit} bytes)')
+	}
+	return data
+}
+
+// write_cassette persists a single cassette with sensitive response headers redacted.
+fn (r Replay) write_cassette(entry Cassette) ! {
+	data := r.encode_cassette(entry)!
+	os.write_file(os.join_path(r.dir, '${entry.key}.json'), data)!
 }
 
 // redact_response returns a copy of `resp` with sensitive headers masked.

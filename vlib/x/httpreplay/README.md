@@ -23,14 +23,24 @@ Request bodies are never written to disk; only their hash is persisted.
 ## Modes
 
 - `.strict`: fail closed. A miss returns an error and must never fall through to
-  the network.
+  the network. `store()` is rejected in this mode so synthetic or fabricated
+  responses cannot pollute strict replay.
 - `.record`: a miss signals the caller to perform the live request and call
-  `store()`.
+  `store()`. Recording requires this mode.
 - `.fallthrough`: a miss signals the caller that falling through to live HTTP is
-  allowed.
+  allowed; `store()` is rejected.
 
 All misses return an error whose message starts with `httpreplay.err_no_cassette`;
 use `httpreplay.is_miss(err)` to detect them.
+
+## Size ceiling
+
+A single serialized cassette is bounded by `httpreplay.max_cassette_bytes`
+(1 MiB) by default. `Replay.max_entry_bytes` can lower or raise that bound for
+`store()` and `save()`; a non-positive value falls back to the default.
+`load()` rejects any `.json` file larger than `max_cassette_bytes` before
+reading its contents, and `store()` / `save()` fail before writing a cassette
+that would exceed the limit.
 
 ## Endpoint allowlist
 
@@ -52,8 +62,9 @@ AI-driven scripts so prompt-derived URLs cannot reach arbitrary hosts.
 
 Sensitive response headers (`authorization`, `proxy-authorization`,
 `x-api-key`, `cookie`, case-insensitive) are replaced with `[REDACTED]` when
-cassettes are written by `store()` or `save()`. In-memory responses keep their
-original headers.
+cassettes are written by `store()` or `save()`, and again when read by `load()`
+so strict replay never serves credential-bearing headers. In-memory responses
+keep their original headers while recording.
 
 Response bodies are **not** redacted and may contain prompt-derived content,
 tokens, or personal data. Review cassettes before committing or sharing them.

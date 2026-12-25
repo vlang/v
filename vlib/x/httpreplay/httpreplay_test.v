@@ -1,4 +1,5 @@
 import os
+import strings
 import x.httpreplay
 
 fn test_strict_miss_fails_closed() {
@@ -160,4 +161,169 @@ fn test_fallthrough_and_record_miss_detection() {
 		}
 		assert false, '${mode} mode should report a cassette miss'
 	}
+}
+
+fn test_oversized_cassette_rejected_on_load() {
+	dir := os.join_path(os.vtmp_dir(), 'x_httpreplay_oversized_load')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	os.mkdir_all(dir)!
+	oversized_body := strings.repeat(`x`, httpreplay.max_cassette_bytes + 1)
+	os.write_file(os.join_path(dir, 'oversized.json'), '{"key":"abc","method":"GET","url":"https://api.example.com/v1/big","response":{"status":200,"headers":{},"body":"${oversized_body}"}}')!
+
+	httpreplay.load(dir) or {
+		assert err.msg().contains('exceeds size limit')
+		assert err.msg().contains('${httpreplay.max_cassette_bytes}')
+		return
+	}
+	assert false, 'load must reject a cassette larger than max_cassette_bytes'
+}
+
+fn test_oversized_cassette_rejected_on_store() {
+	dir := os.join_path(os.vtmp_dir(), 'x_httpreplay_oversized_store')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	mut recorder := httpreplay.new(dir, .record)!
+	oversized_body := strings.repeat(`x`, httpreplay.max_cassette_bytes + 1)
+	recorder.store('GET', 'https://api.example.com/v1/large', '', httpreplay.Response{
+		status: 200
+		body:   oversized_body
+	}) or {
+		assert err.msg().contains('exceeds size limit')
+		assert os.ls(dir)!.len == 0
+		return
+	}
+	assert false, 'store must reject a cassette larger than max_cassette_bytes'
+}
+
+fn test_configured_entry_limit_enforced_on_store() {
+	dir := os.join_path(os.vtmp_dir(), 'x_httpreplay_entry_limit')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	url := 'https://api.example.com/v1/large'
+	mut recorder := httpreplay.new(dir, .record)!
+	recorder.max_entry_bytes = 256
+	recorder.store('GET', url, '', httpreplay.Response{
+		status: 200
+		body:   strings.repeat(`x`, 512)
+	}) or {
+		assert err.msg().contains('exceeds size limit')
+		assert err.msg().contains('256')
+		assert os.ls(dir)!.len == 0
+		return
+	}
+	assert false, 'store must enforce max_entry_bytes'
+}
+
+fn test_store_rejected_in_strict_mode() {
+	dir := os.join_path(os.vtmp_dir(), 'x_httpreplay_store_strict')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	mut strict := httpreplay.new(dir, .strict)!
+	strict.store('GET', 'https://api.example.com/v1/ask', '', httpreplay.Response{
+		status: 200
+		body:   'synthetic'
+	}) or {
+		assert err.msg() == 'httpreplay: cannot store cassettes in strict mode'
+		assert os.ls(dir)!.len == 0
+		return
+	}
+	assert false, 'strict mode must reject store()'
+}
+
+fn test_store_rejected_in_fallthrough_mode() {
+	dir := os.join_path(os.vtmp_dir(), 'x_httpreplay_store_fallthrough')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	mut fallthrough := httpreplay.new(dir, .fallthrough)!
+	fallthrough.store('GET', 'https://api.example.com/v1/ask', '', httpreplay.Response{
+		status: 200
+		body:   'synthetic'
+	}) or {
+		assert err.msg().contains('requires .record mode')
+		assert os.ls(dir)!.len == 0
+		return
+	}
+	assert false, 'fallthrough mode must reject store()'
+}
+
+fn test_allowlist_blocks_store_in_record_mode() {
+	dir := os.join_path(os.vtmp_dir(), 'x_httpreplay_allowlist_store')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	mut recorder := httpreplay.new(dir, .record)!
+	recorder.set_allowed_endpoints(['https://api.example.com/v1'])
+	recorder.store('GET', 'https://evil.example.com/v1/ask', '', httpreplay.Response{
+		status: 200
+		body:   'unapproved'
+	}) or {
+		assert err.msg().contains('not in allowlist')
+		assert os.ls(dir)!.len == 0
+		return
+	}
+	assert false, 'store must reject URLs outside the allowlist'
+}
+
+fn test_allowlisted_store_then_strict_lookup() {
+	dir := os.join_path(os.vtmp_dir(), 'x_httpreplay_allowlist_roundtrip')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	mut recorder := httpreplay.new(dir, .record)!
+	recorder.set_allowed_endpoints(['https://api.example.com/v1'])
+	url := 'https://api.example.com/v1/ask'
+	recorder.store('GET', url, '', httpreplay.Response{
+		status: 200
+		body:   'approved'
+	})!
+	assert os.ls(dir)!.len == 1
+
+	mut strict := httpreplay.load(dir)!
+	strict.set_allowed_endpoints(['https://api.example.com/v1'])
+	assert strict.lookup('GET', url, '')!.body == 'approved'
+}
+
+fn test_strict_load_redacts_credential_headers() {
+	dir := os.join_path(os.vtmp_dir(), 'x_httpreplay_strict_headers')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	url := 'https://api.example.com/v1/secret'
+	mut recorder := httpreplay.new(dir, .record)!
+	recorder.store('GET', url, '', httpreplay.Response{
+		status: 200
+		body:   'ok'
+	})!
+
+	// Simulate a cassette on disk that still carries a credential header.
+	path := os.join_path(dir, os.ls(dir)![0])
+	on_disk := os.read_file(path)!.replace('"headers":{}', '"headers":{"Authorization":"Bearer injected-token","content-type":"text/plain"}')
+	os.write_file(path, on_disk)!
+
+	strict := httpreplay.load(dir)!
+	resp := strict.lookup('GET', url, '')!
+	assert resp.headers['Authorization'] == httpreplay.redacted_marker
+	assert resp.headers['content-type'] == 'text/plain'
 }
