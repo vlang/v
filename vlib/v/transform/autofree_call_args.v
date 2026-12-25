@@ -126,7 +126,11 @@ fn (t &Transformer) autofree_builtin_join(name string) bool {
 // Slot zero represents a method receiver, which is nested in the callee selector
 // rather than listed among the call's explicit arguments.
 fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name string, param_type types.Type) u32 {
-	if types.unalias_type(param_type) is types.Pointer { return 0 }
+	// Like an argument, a value receiver of a `&T` method is passed by its address.
+	// temporary_parameter_borrows checks that the method does not keep the reference.
+	clean_param := types.unalias_type(param_type)
+	value_type := if clean_param is types.Pointer { *clean_param.base_type } else { param_type }
+	if types.unalias_type(value_type) is types.Pointer { return 0 }
 	selector_id := t.call_selector_callee_id(call) or { return 0 }
 	selector := t.a.node(selector_id)
 	if selector.children_count != 1 { return 0 }
@@ -135,7 +139,7 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 	receiver_type := t.tc.resolve_type(receiver)
 	receiver_node := t.a.node(t.unwrap_parens(receiver))
 	if receiver_type is types.Unknown || types.unalias_type(receiver_type) is types.Pointer
-		|| receiver_type.source_type_id() != param_type.source_type_id()
+		|| receiver_type.source_type_id() != value_type.source_type_id()
 		|| !t.tc.ownership_type_requires_destruction(receiver_type)
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
 		|| (!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
