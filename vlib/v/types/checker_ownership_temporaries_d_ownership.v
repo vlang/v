@@ -1234,6 +1234,10 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		}
 	}
 	if node.kind == .prefix && node.value == '...' { return false }
+	// A cast to a number, such as the element of `[u8(n)]`, makes a new value without storage.
+	if node.kind == .cast_expr && ownership_type_has_no_storage(typ) {
+		return true
+	}
 	if node.kind == .cast_expr && visiting.len == 0 && node.children_count == 1 {
 		child := tc.a.child(&node, 0)
 		if unalias_type(tc.resolve_type(child)).source_type_id() != typ.source_type_id() {
@@ -1550,6 +1554,12 @@ fn (mut tc TypeChecker) ownership_default_has_independent_storage(typ u32, visit
 	return false
 }
 
+// ownership_new_array_string_methods are the builtin string methods that return an array
+// with a new buffer. Their bodies set up the buffer in ways that the proof does not follow.
+const ownership_new_array_string_methods = ['string.bytes', 'string.fields', 'string.rsplit',
+	'string.runes', 'string.split', 'string.split_any', 'string.split_by_space',
+	'string.split_into_lines', 'string.split_n', 'string.split_nth']
+
 // ownership_fresh_array_buffer requires every branch to allocate its result.
 // A call's return type alone is insufficient: it may return a borrowed parameter.
 pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_calls bool) bool {
@@ -1581,10 +1591,13 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 			return true
 		}
 		.call {
-			if !allow_calls || node.children_count == 0 {
-				return false
-			}
+			if node.children_count == 0 { return false }
 			name := tc.resolved_call_name(id) or { return false }
+			if name in ownership_new_array_string_methods
+				&& tc.ownership_fn_declared_in_builtin(name) {
+				return true
+			}
+			if !allow_calls { return false }
 			decl := tc.visible_mutation_fn_decl(name, '') or { return false }
 			return tc.ownership.temporary_summaries[decl.idx].fresh_array_buffer
 		}
