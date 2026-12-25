@@ -283,6 +283,7 @@ mut:
 	fresh_array_returns       map[string]bool // function and source file -> all returns are fresh arrays/maps
 	prescan_fn_is_manualfree  bool            // the function that the return prescan reads is @[manualfree]
 	fresh_string_returns      map[string]bool // function -> all returns are new strings or literals
+	unsafe_view_returns       map[string]bool // function -> a return gives an `unsafe` view of a parameter
 	// option_string_returns holds the functions whose returns are all new strings only when the
 	// `?string` calls count as well, or the calls that the prescan cannot type yet, such as the
 	// method call in `return e.inner()`. Their results are owned by a local that passes
@@ -549,6 +550,7 @@ fn new_ownership_state() &OwnershipState {
 		ownership_fns:                    map[string]bool{}
 		fresh_array_returns:              map[string]bool{}
 		fresh_string_returns:             map[string]bool{}
+		unsafe_view_returns:              map[string]bool{}
 		option_string_returns:            map[string]bool{}
 		ownership_fn_params:              map[string]bool{}
 		ownership_fn_returns_param:       map[string][]int{}
@@ -630,7 +632,7 @@ enum OwnershipPrescanMapReturns {
 }
 
 fn (mut st OwnershipState) mark_fn_return_owned(fn_name string) {
-	if fn_name == '' || st.ownership_fns[fn_name] {
+	if fn_name == '' || st.ownership_fns[fn_name] || st.unsafe_view_returns[fn_name] {
 		return
 	}
 	st.own_summary_maps(ownership_summary_fns)
@@ -729,6 +731,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		ownership_fns:                    src.ownership_fns
 		fresh_array_returns:              src.fresh_array_returns
 		fresh_string_returns:             src.fresh_string_returns
+		unsafe_view_returns:              src.unsafe_view_returns
 		option_string_returns:            src.option_string_returns
 		ownership_fn_params:              src.ownership_fn_params
 		ownership_fn_returns_param:       src.ownership_fn_returns_param
@@ -3836,6 +3839,11 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	// Autofree keeps V1's aliasing semantics (see ownership_report_moved): a guard
 	// that reads a variable, field or element borrows its payload. The source keeps
 	// its value and stays the owner that frees it, so the binding isn't dropped.
+	if tc.ownership_call_returns_unsafe_view(source_id) {
+		st.owned_vars.delete(name)
+		st.owned_var_types.delete(name)
+		return
+	}
 	if tc.autofree_mode && source_name.len > 0 {
 		st.owned_vars.delete(name)
 		st.owned_var_types.delete(name)
@@ -4365,6 +4373,7 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 			tc.import_info_cache = &ImportInfoCache{}
 		}
 	}
+	tc.ownership_prescan_unsafe_view_returns(fn_items)
 	tc.ownership_prescan_fn_returns(fn_items, max_rounds)
 	tc.ownership_prescan_owned_call_params(fn_items, max_rounds)
 	tc.qualify_name_cache = saved_qualify_cache
@@ -5211,7 +5220,8 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			tc.ownership_add_fn_return_slot(fn_name, 0)
 		}
 	}
-	if tc.autofree_mode && tc.ownership_return_type_carries_string(tc.parse_type(fn_node.typ)) {
+	if tc.autofree_mode && !st.unsafe_view_returns[fn_name]
+		&& tc.ownership_return_type_carries_string(tc.parse_type(fn_node.typ)) {
 		is_option := !tc.ownership_type_returns_string(tc.parse_type(fn_node.typ))
 		saved_prescan_fn := st.fresh_string_prescan_fn
 		saved_prescan_node := st.fresh_string_prescan_node
@@ -8155,7 +8165,8 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 			tc.ownership_prescan_return_aggregate_literal_descendants(fn_name, i, '', expr_id, param_names, mut owned_locals, mut local_types)
 			tc.ownership_prescan_add_return_owned_descendants_from_expr(fn_name, i, expr_id, mut owned_locals, local_types)
 			expr_owned := if expr_node.kind == .ident {
-				expr_node.value !in param_names && expr_node.value in owned_locals
+				expr_node.value !in param_names && (expr_node.value in owned_locals
+					|| tc.ownership_prescan_local_copies_unsafe_view(expr_node.value, local_types))
 			} else if tc.ownership_prescan_owned_local_string_field(fn_name, clean_expr_id,
 				node, param_names, owned_locals, local_types)
 			{
@@ -9913,7 +9924,7 @@ fn (mut tc TypeChecker) ownership_add_fn_return_param_slot(fn_name string, param
 fn (mut tc TypeChecker) ownership_add_fn_return_slot(fn_name string, slot_idx int) {
 	mut st := tc.ownership_state()
 	existing := st.ownership_fn_return_slots[fn_name] or { []int{} }
-	if slot_idx in existing {
+	if slot_idx in existing || st.unsafe_view_returns[fn_name] {
 		return
 	}
 	st.own_summary_maps(ownership_summary_fn_return_slots)
@@ -9928,6 +9939,9 @@ fn (mut tc TypeChecker) ownership_add_fn_return_descendant(fn_name string, slot_
 		return
 	}
 	mut st := tc.ownership_state()
+	if st.unsafe_view_returns[fn_name] {
+		return
+	}
 	for desc in st.ownership_fn_return_descs[fn_name] or { []OwnershipReturnDescendant{} } {
 		if desc.slot_idx == slot_idx && desc.suffix == suffix {
 			return
@@ -11061,8 +11075,12 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 		}
 		return false
 	}
+	// A returned `unsafe` view of an argument is copied, so the caller owns the copy.
 	mut returns_owned := info.name in tc.ownership_state().ownership_fns
 		|| tc.ownership_interface_method_returns_owned(info.name)
+		|| (tc.ownership_state().prescan_return_expr
+			&& tc.ownership_state().unsafe_view_returns[info.name]
+			&& tc.ownership_default_clone_missing_method(info.return_type) == none)
 	if tc.ownership_array_call_borrows_inputs(node, info) {
 		// Nested calls still have their own ownership effects.
 		callee := tc.a.child_node(&node, 0)
@@ -15172,6 +15190,17 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 			}
 			return
 		}
+	}
+	// An immutable local that gets an `unsafe` view of an argument from a call only reads it.
+	// The argument keeps its storage. Any other target can free its value, so it gets a copy,
+	// and so does a local that the function returns.
+	if tc.ownership_call_returns_unsafe_view(rhs_id) && !lhs_name.contains_any('.[')
+		&& tc.valid_node_id(assign_id) && tc.a.node(assign_id).kind == .decl_assign
+		&& !tc.decl_lhs_is_mut(tc.a.nodes[int(assign_id)], lhs_id)
+		&& !tc.ownership_local_is_returned(flat.NodeId(tc.cur_fn_node_id), lhs_name) {
+		st.owned_vars.delete(lhs_name)
+		st.owned_var_types.delete(lhs_name)
+		return
 	}
 	// A read from retained storage either becomes an independent clone or is rejected.
 	// Never let an uncloneable borrowed read fall through to move bookkeeping.
@@ -20433,6 +20462,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		}
 		if projection_action == .owned_value
 			|| (projection_action == .clone_value && (is_string_view
+				|| tc.ownership_call_returns_unsafe_view(expr_id)
 				|| (tc.autofree_mode && tc.ownership_expr_is_fixed_array_range(expr_id))
 				|| tc.ownership_expr_is_smartcast_variant_ident(tc.ownership_unwrap_expr(expr_id)))) {
 			st.mark_fn_return_owned(st.cur_fn)
@@ -24550,10 +24580,14 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		}
 	}
 	is_string_view := tc.ownership_expr_is_string_view(id)
-	if !retained && !is_string_view && !tc.ownership_expr_borrows_storage(id) {
+	returns_view := tc.ownership_call_returns_unsafe_view(clean_id)
+	if !retained && !is_string_view && !returns_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
 	}
 	typ := tc.ownership_projection_value_type(clean_id)
+	if returns_view && tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return .not_borrowed
+	}
 	mut action := OwnershipBorrowedProjectionAction.clone_value
 	if is_string_view {
 		action = .string_view
