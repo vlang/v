@@ -313,3 +313,122 @@ fn test_specification_interface_rejects_missing_direct_implementation() {
 	struct Counter implements Stepper {}')
 	assert p.diagnostics.any(it.message.contains('implemented directly'))
 }
+
+fn test_function_contract_custom_messages_on_requires_and_ensures() {
+	source := 'fn scale(a int) int requires a > 0 : \'a must be greater than zero\' ensures result > 0 : \'result must be positive\' { return a * 2 }'
+	for preserve in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.preserve_fn_contracts = preserve
+		mut p := Parser.new(prefs)
+		a := p.parse_text('contract_messages.v', source)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		functions := a.nodes.filter(it.kind == .fn_decl)
+		assert functions.len == 1
+		children := a.children_of(&functions[0])
+		if preserve {
+			assert children.len == 4
+			req := a.node(children[1])
+			assert req.kind == .fn_contract && req.value == 'requires'
+			assert req.children_count == 2
+			assert a.child_node(req, 1).kind == .string_literal
+			assert a.child_node(req, 1).value == 'a must be greater than zero'
+			ens := a.node(children[2])
+			assert ens.kind == .fn_contract && ens.value == 'ensures'
+			assert ens.children_count == 2
+			assert a.child_node(ens, 1).kind == .string_literal
+			assert a.child_node(ens, 1).value == 'result must be positive'
+		} else {
+			assert children.len == 3
+			deferred := a.node(children[0])
+			assert deferred.kind == .defer_stmt && deferred.value == flat.fn_contract_runtime_marker
+			post := a.child_node(a.child_node(deferred, 0), 0)
+			assert post.kind == .assert_stmt && post.children_count == 2
+			assert a.child_node(post, 1).kind == .string_literal
+			assert a.child_node(post, 1).value == 'result must be positive'
+			pre := a.node(children[1])
+			assert pre.kind == .assert_stmt && pre.value == flat.fn_contract_runtime_marker
+			assert pre.children_count == 2
+			assert a.child_node(pre, 1).kind == .string_literal
+			assert a.child_node(pre, 1).value == 'a must be greater than zero'
+		}
+	}
+}
+
+fn test_function_contract_multiple_clauses_keep_their_own_messages() {
+	source := 'fn clamp(a int) int
+		requires a > 0 : \'a must be positive\'
+		requires a < 100
+		ensures result > 0 : \'output positive\'
+		ensures result < 200 : \'output bounded\'
+	{ return a }'
+	for preserve in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.preserve_fn_contracts = preserve
+		mut p := Parser.new(prefs)
+		a := p.parse_text('contract_messages_multi.v', source)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		function := a.nodes.filter(it.kind == .fn_decl)[0]
+		children := a.children_of(&function)
+		if preserve {
+			clauses := children.filter(a.node(it).kind == .fn_contract)
+			assert clauses.len == 4
+			assert a.child_node(a.node(clauses[0]), 1).value == 'a must be positive'
+			assert a.node(clauses[1]).children_count == 1
+			assert a.child_node(a.node(clauses[2]), 1).value == 'output positive'
+			assert a.child_node(a.node(clauses[3]), 1).value == 'output bounded'
+			assert a.node(clauses[3]).pos.offset < a.node(children.last()).pos.offset
+		} else {
+			asserts := a.nodes.filter(it.kind == .assert_stmt)
+			assert asserts.len == 4
+			expected := ['a must be positive', 'requires contract failed', 'output positive',
+				'output bounded']
+			for i, assert_id in asserts {
+				assert a.node(assert_id).children_count == 2
+				assert a.child_node(a.node(assert_id), 1).value == expected[i]
+			}
+		}
+	}
+}
+
+fn test_function_contract_message_accepts_constant_string_expression() {
+	source := 'fn f(a int) int requires a > 0 : \'a must be \' + \'positive\' ensures result > 0 : (\'result ok\') { return a }'
+	for preserve in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.preserve_fn_contracts = preserve
+		mut p := Parser.new(prefs)
+		a := p.parse_text('contract_const_message.v', source)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		if preserve {
+			clauses := a.nodes.filter(it.kind == .fn_contract)
+			assert clauses.len == 2
+			assert a.child_node(a.node(clauses[0]), 1).value == 'a must be positive'
+			assert a.child_node(a.node(clauses[1]), 1).value == 'result ok'
+		} else {
+			asserts := a.nodes.filter(it.kind == .assert_stmt)
+			assert asserts.len == 2
+			assert a.child_node(a.node(asserts[0]), 1).value == 'a must be positive'
+			assert a.child_node(a.node(asserts[1]), 1).value == 'result ok'
+		}
+	}
+}
+
+fn test_function_contract_message_rejects_malformed_and_non_string_expressions() {
+	for source in [
+		'fn f(a int) int requires a > 0 : { return a }',
+		'fn f(a int) int requires a > 0 : ensures result > 0 { return a }',
+		'fn f(a int) int requires a > 0 : , { return a }',
+		'fn f(a int) int requires a > 0 : 42 { return a }',
+		'fn f(a int) int requires a > 0 : a { return a }',
+		'fn f(a int) int requires a > 0 : true { return a }',
+		'fn f(a int) int ensures result > 0 : \'msg\' + a { return a }',
+	] {
+		for preserve in [false, true] {
+			mut prefs := pref.new_preferences()
+			prefs.preserve_fn_contracts = preserve
+			mut p := Parser.new(prefs)
+			p.parse_text('bad_contract_message.v', source)
+			assert p.diagnostics.any(it.message.contains('function contract message')),
+				'${source}: expected a message diagnostic, got ${p.diagnostics}'
+		}
+	}
+}
