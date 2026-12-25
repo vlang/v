@@ -1789,9 +1789,20 @@ fn (mut tc TypeChecker) ownership_should_defer_aggregate_consumption(lhs_id flat
 	return lhs_name.len > 0 && lhs_name != '_'
 }
 
-fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.NodeId) {
+// OwnershipDeferScope tells what receives a literal whose parts are not consumed when the literal
+// is checked.
+enum OwnershipDeferScope {
+	// The storage or the result that the literal is assigned to moves or copies its parts, also
+	// through a sum type constructor (see ownership_mark_sum_literal_payload).
+	stored_value
+	// A call argument. Nothing consumes the parts of a literal inside a sum type constructor
+	// after the call under -autofree, so they are consumed with the literal.
+	call_arg
+}
+
+fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.NodeId, scope OwnershipDeferScope) {
 	mut ids := []flat.NodeId{}
-	tc.ownership_collect_deferred_aggregate_ids(rhs_id, mut ids)
+	tc.ownership_collect_deferred_aggregate_ids(rhs_id, scope, mut ids)
 	if ids.len == 0 {
 		return
 	}
@@ -1803,9 +1814,9 @@ fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.
 	}
 }
 
-fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.NodeId) {
+fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.NodeId, scope OwnershipDeferScope) {
 	mut ids := []flat.NodeId{}
-	tc.ownership_collect_deferred_aggregate_ids(rhs_id, mut ids)
+	tc.ownership_collect_deferred_aggregate_ids(rhs_id, scope, mut ids)
 	if ids.len == 0 {
 		return
 	}
@@ -1821,25 +1832,25 @@ fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.No
 	}
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_deferred_aggregate_consumption(expr_id flat.NodeId) {
-	tc.ownership_begin_defer_aggregate_consumption(expr_id)
+fn (mut tc TypeChecker) ownership_check_node_with_deferred_aggregate_consumption(expr_id flat.NodeId, scope OwnershipDeferScope) {
+	tc.ownership_begin_defer_aggregate_consumption(expr_id, scope)
 	tc.check_node(expr_id)
-	tc.ownership_end_defer_aggregate_consumption(expr_id)
+	tc.ownership_end_defer_aggregate_consumption(expr_id, scope)
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_aggregate_consumption_mode(expr_id flat.NodeId, should_defer bool) {
+fn (mut tc TypeChecker) ownership_check_node_with_aggregate_consumption_mode(expr_id flat.NodeId, should_defer bool, scope OwnershipDeferScope) {
 	if should_defer {
-		tc.ownership_check_node_with_deferred_aggregate_consumption(expr_id)
+		tc.ownership_check_node_with_deferred_aggregate_consumption(expr_id, scope)
 		return
 	}
 	tc.check_node(expr_id)
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_expected_context_and_aggregate_consumption_mode(expr_id flat.NodeId, expected Type, should_defer bool) {
+fn (mut tc TypeChecker) ownership_check_node_with_expected_context_and_aggregate_consumption_mode(expr_id flat.NodeId, expected Type, should_defer bool, scope OwnershipDeferScope) {
 	if should_defer {
-		tc.ownership_begin_defer_aggregate_consumption(expr_id)
+		tc.ownership_begin_defer_aggregate_consumption(expr_id, scope)
 		tc.check_node_with_expected_context(expr_id, expected)
-		tc.ownership_end_defer_aggregate_consumption(expr_id)
+		tc.ownership_end_defer_aggregate_consumption(expr_id, scope)
 		return
 	}
 	tc.check_node_with_expected_context(expr_id, expected)
@@ -1867,7 +1878,7 @@ fn (tc &TypeChecker) ownership_aggregate_consumption_deferred(id flat.NodeId) bo
 	return int(id) in tc.ownership.deferred_aggregate_consumption
 }
 
-fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeId, mut ids []flat.NodeId) {
+fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeId, scope OwnershipDeferScope, mut ids []flat.NodeId) {
 	id := tc.ownership_unwrap_expr(expr_id)
 	if !tc.valid_node_id(id) {
 		return
@@ -1876,14 +1887,14 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeI
 	match node.kind {
 		.array_literal, .array_init, .map_init, .struct_init, .assoc {
 			ids << id
-			tc.ownership_collect_deferred_aggregate_child_ids(node, mut ids)
+			tc.ownership_collect_deferred_aggregate_child_ids(node, scope, mut ids)
 		}
 		.if_expr {
 			if node.children_count > 1 {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), scope, mut ids)
 			}
 			if node.children_count > 2 {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 2)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 2)), scope, mut ids)
 			}
 		}
 		.match_stmt {
@@ -1893,19 +1904,25 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeI
 					continue
 				}
 				if tc.a.nodes[int(branch_id)].kind == .match_branch {
-					tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(branch_id), mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(branch_id), scope, mut ids)
 				}
 			}
 		}
 		.or_expr {
 			if node.children_count >= 2 && node.value !in ['!', '?'] {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), scope, mut ids)
 			}
 		}
 		.cast_expr, .call {
-			if tc.autofree_mode {
-				if payload := tc.ownership_sum_constructor_payload(id) {
-					tc.ownership_collect_deferred_aggregate_ids(payload, mut ids)
+			if tc.autofree_mode && scope == .stored_value {
+				// The sum takes over the parts of a literal that its constructors wrap
+				// directly (see ownership_mark_sum_literal_payload). The literals in the
+				// branches of `Sum(if c { ... })` still consume their own parts.
+				if payload := tc.ownership_innermost_sum_payload(id) {
+					if tc.a.node(payload).kind in [.array_literal, .array_init, .map_init,
+						.struct_init, .assoc] {
+						tc.ownership_collect_deferred_aggregate_ids(payload, scope, mut ids)
+					}
 				}
 			}
 		}
@@ -1913,11 +1930,11 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeI
 	}
 }
 
-fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.Node, mut ids []flat.NodeId) {
+fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.Node, scope OwnershipDeferScope, mut ids []flat.NodeId) {
 	match node.kind {
 		.array_literal, .map_init {
 			for i in 0 .. node.children_count {
-				tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&node, i), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&node, i), scope, mut ids)
 			}
 		}
 		.array_init, .struct_init, .assoc {
@@ -1925,9 +1942,9 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.No
 				child_id := tc.a.child(&node, i)
 				child := tc.a.nodes[int(child_id)]
 				if child.kind == .field_init && child.children_count > 0 {
-					tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&child, 0), mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&child, 0), scope, mut ids)
 				} else if child.kind != .field_init {
-					tc.ownership_collect_deferred_aggregate_ids(child_id, mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(child_id, scope, mut ids)
 				}
 			}
 		}
@@ -16792,10 +16809,11 @@ fn (tc &TypeChecker) ownership_struct_decl_node(struct_name_id u32) ?flat.Node {
 // ownership_mark_sum_literal_payload marks the parts of the literal that a sum type constructor
 // wraps, as in `Data(Match{ name: p.name })`. The sum value owns them, so a field, an element or
 // an inherited field that is read from other storage is moved or copied, as it is without the
-// constructor.
+// constructor. The literal can be wrapped more than once, as in `Data(Inner(Match{ ... }))`.
 fn (mut tc TypeChecker) ownership_mark_sum_literal_payload(target_name string, payload flat.NodeId, pos flat.NodeId, clear_unowned bool) {
 	if tc.autofree_mode {
-		tc.ownership_mark_aggregate_literal_storage(target_name, payload, pos, clear_unowned)
+		literal := tc.ownership_innermost_sum_payload(payload) or { payload }
+		tc.ownership_mark_aggregate_literal_storage(target_name, literal, pos, clear_unowned)
 	}
 }
 
@@ -16838,7 +16856,7 @@ fn (mut tc TypeChecker) ownership_clone_dropped_local_fields_in_args(node flat.N
 		if !tc.valid_node_id(arg_id) {
 			continue
 		}
-		payload := tc.ownership_sum_constructor_payload(arg_id) or { arg_id }
+		payload := tc.ownership_innermost_sum_payload(arg_id) or { arg_id }
 		clean := tc.ownership_unwrap_expr(payload)
 		if tc.valid_node_id(clean) && tc.a.nodes[int(clean)].kind in [.struct_init, .array_literal,
 			.assoc] {
@@ -16984,7 +17002,7 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
 		return true
 	}
-	if payload := tc.ownership_sum_constructor_payload(id) {
+	if payload := tc.ownership_innermost_sum_payload(id) {
 		tc.ownership_clone_dropped_local_fields_in(payload)
 		tc.ownership_mark_sum_literal_payload(target_name, payload, pos, clear_unowned)
 	}
@@ -18756,7 +18774,7 @@ fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_n
 	}
 	mut id := tc.ownership_unwrap_expr(expr_id)
 	if tc.autofree_mode {
-		id = tc.ownership_sum_constructor_payload(id) or { id }
+		id = tc.ownership_innermost_sum_payload(id) or { id }
 	}
 	if !tc.valid_node_id(id) {
 		return false
@@ -22014,6 +22032,19 @@ fn (tc &TypeChecker) ownership_sum_constructor_payload(id flat.NodeId) ?flat.Nod
 		}
 	}
 	return none
+}
+
+// ownership_innermost_sum_payload returns the value inside all nested sum constructors of `id`:
+// `Match{...}` for `Data(Inner(Match{...}))`. It returns none if `id` is not a sum constructor.
+fn (tc &TypeChecker) ownership_innermost_sum_payload(id flat.NodeId) ?flat.NodeId {
+	mut payload := tc.ownership_sum_constructor_payload(id)?
+	for {
+		payload = tc.ownership_sum_constructor_payload(payload) or { break }
+	}
+	if !tc.valid_node_id(payload) {
+		return none
+	}
+	return payload
 }
 
 fn (tc &TypeChecker) ownership_sum_pointer_alias_payload(id flat.NodeId) flat.NodeId {

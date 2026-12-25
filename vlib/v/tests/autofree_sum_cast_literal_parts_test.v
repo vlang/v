@@ -10,7 +10,9 @@ struct Match {
 
 struct NoData {}
 
-type Data = Match | NoData | []string | map[string]string
+type Inner = Match | NoData | []string
+
+type Data = Match | NoData | []string | map[string]string | Inner
 
 struct Expr {
 	op   string
@@ -41,6 +43,15 @@ fn size(data Data) int {
 		NoData { 0 }
 		[]string { data[0].len }
 		map[string]string { data['k'].len }
+		Inner { inner_size(data) }
+	}
+}
+
+fn inner_size(inner Inner) int {
+	return match inner {
+		Match { inner.name.len }
+		NoData { 0 }
+		[]string { inner[0].len }
 	}
 }
 
@@ -102,6 +113,110 @@ fn owned_parts(p Predicate) int {
 	return total
 }
 
+// Each literal below is wrapped twice, and takes over the string of a local that is used
+// afterwards.
+fn nested_declaration(n int) int {
+	name := 'd'.repeat(n)
+	data := Data(Inner(Match{name}))
+	list_name := 'l'.repeat(n)
+	list := Data(Inner([list_name]))
+	return size(data) + size(list) + name.len + list_name.len
+}
+
+fn nested_assignment(n int) int {
+	name := 'a'.repeat(n)
+	mut data := Data(NoData{})
+	data = Data(Inner(Match{name}))
+	return size(data) + name.len
+}
+
+fn nested_field(n int) int {
+	name := 'f'.repeat(n)
+	mut holder := Holder{
+		data: Data(NoData{})
+	}
+	holder.data = Data(Inner(Match{name}))
+	init_name := 'i'.repeat(n)
+	other := Holder{
+		data: Data(Inner(Match{init_name}))
+	}
+	return size(holder.data) + size(other.data) + name.len + init_name.len
+}
+
+fn nested_elements(n int) int {
+	name := 'e'.repeat(n)
+	mut all := [Data(NoData{})]
+	all[0] = Data(Inner(Match{name}))
+	appended := 'p'.repeat(n)
+	all << Data(Inner(Match{appended}))
+	literal := 't'.repeat(n)
+	list := [Data(Inner(Match{literal}))]
+	return size(all[0]) + size(all[1]) + size(list[0]) + name.len + appended.len + literal.len
+}
+
+fn nested_map_value(n int) int {
+	name := 'v'.repeat(n)
+	mut table := map[string]Data{}
+	table['a'] = Data(Inner(Match{name}))
+	return size(table['a'] or { Data(NoData{}) }) + name.len
+}
+
+fn nested_branch(n int) int {
+	name := 'b'.repeat(n)
+	data := if n > 1 { Data(Inner(Match{name})) } else { Data(NoData{}) }
+	return size(data) + name.len
+}
+
+struct Store[T] {
+mut:
+	items []T
+}
+
+fn (mut store Store[T]) add(item T) {
+	store.items << item
+}
+
+// A generic callee stores its argument without a copy.
+fn call_argument(n int) int {
+	name := 'h'.repeat(n)
+	nested_name := 'j'.repeat(n)
+	inserted := 'k'.repeat(n)
+	mut store := Store[Data]{}
+	store.add(Data(Match{name}))
+	store.add(Data(Inner(Match{nested_name})))
+	store.items.insert(0, Data(Match{inserted}))
+	return size(store.items[0]) + size(store.items[1]) + size(store.items[2]) + name.len +
+		nested_name.len + inserted.len
+}
+
+fn nested_return(n int) Data {
+	name := 'r'.repeat(n)
+	return Data(Inner(Match{name}))
+}
+
+// The caller still owns the field that is read.
+fn (p Predicate) nested_borrowed() Data {
+	return Data(Inner(Match{p.name}))
+}
+
+fn if_return(n int) Data {
+	name := 'c'.repeat(n)
+	return Data(if n > 1 { Match{name} } else { Match{'c'} })
+}
+
+fn match_return(n int) Data {
+	name := 'm'.repeat(n)
+	return Data(match n {
+		0 { Match{'m'} }
+		else { Match{name} }
+	})
+}
+
+fn nested_if_return(n int) Data {
+	name := 'g'.repeat(n)
+	return Data(Inner(if n > 1 { Match{name} } else { Match{'g'} }))
+}
+
 fn main() {
 	// Not a constant, because V folds a constant repeat() into a literal.
 	n := os.args.len + 1
@@ -123,6 +238,35 @@ fn main() {
 	}
 	eprintln('END values')
 	assert total == 84
+	total = 0
+	for name in ['declaration', 'assignment', 'field', 'elements', 'map_value', 'branch',
+		'call_argument', 'return', 'borrowed', 'if_return', 'match_return', 'nested_if_return'] {
+		eprintln('BEGIN ' + name)
+		for _ in 0 .. 3 {
+			total += match name {
+				'declaration' { nested_declaration(n) }
+				'assignment' { nested_assignment(n) }
+				'field' { nested_field(n) }
+				'elements' { nested_elements(n) }
+				'map_value' { nested_map_value(n) }
+				'branch' { nested_branch(n) }
+				'call_argument' { call_argument(n) }
+				'return' { size(nested_return(n)) }
+				'if_return' { size(if_return(n)) }
+				'match_return' { size(match_return(n)) }
+				'nested_if_return' { size(nested_if_return(n)) }
+				else { 0 }
+			}
+			if name == 'borrowed' {
+				p := Predicate{'n'.repeat(n), []}
+				data := p.nested_borrowed()
+				total += size(data)
+				assert p.name == 'nn'
+			}
+		}
+		eprintln('END ' + name)
+	}
+	assert total == 186
 	println('ok')
 }
 "
@@ -131,6 +275,13 @@ fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
 	return output.all_after('BEGIN ${name}\n').all_before('END ${name}\n')
+}
+
+fn count_memory(output string, name string) (int, int) {
+	r := region(output, name)
+	allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
+		|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
+	return allocs, r.count('free ptr:')
 }
 
 fn test_autofree_sum_cast_literal_parts() {
@@ -146,12 +297,17 @@ fn test_autofree_sum_cast_literal_parts() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['results', 'values'] {
-			r := region(out.output, name)
-			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
-				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
+		for name in ['results', 'values', 'declaration', 'assignment', 'field', 'elements', 'map_value',
+			'branch', 'call_argument'] {
+			allocs, frees := count_memory(out.output, name)
 			assert allocs > 0, out.output
-			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
+			assert frees == allocs, '${jobs} ${name}: ${out.output}'
+		}
+		// The caller does not free these results yet, but nothing may be freed twice.
+		for name in ['return', 'borrowed', 'if_return', 'match_return', 'nested_if_return'] {
+			allocs, frees := count_memory(out.output, name)
+			assert allocs > 0, out.output
+			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
 		}
 	}
 }
