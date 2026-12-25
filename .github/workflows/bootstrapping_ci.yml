@@ -32,17 +32,16 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(
-            inputs.platform == 'linux' && '[{"os":"ubuntu-22.04","platform":"linux-x64","vflags":"-no-parallel"}]' ||
-            inputs.platform == 'macos' && '[{"os":"macos-15","platform":"macos-arm64","vflags":"-no-parallel"},{"os":"macos-15-intel","platform":"macos-x64","vflags":"-no-parallel"}]' ||
-            inputs.platform == 'windows' && '[{"os":"windows-2022","platform":"windows-x64","vflags":""}]' ||
-            '[{"os":"ubuntu-22.04","platform":"linux-x64","vflags":"-no-parallel"},{"os":"macos-15","platform":"macos-arm64","vflags":"-no-parallel"},{"os":"macos-15-intel","platform":"macos-x64","vflags":"-no-parallel"},{"os":"windows-2022","platform":"windows-x64","vflags":""}]'
+            inputs.platform == 'linux' && '[{"os":"ubuntu-22.04","platform":"linux-x64"}]' ||
+            inputs.platform == 'macos' && '[{"os":"macos-15","platform":"macos-arm64"},{"os":"macos-15-intel","platform":"macos-x64"}]' ||
+            inputs.platform == 'windows' && '[{"os":"windows-2022","platform":"windows-x64"}]' ||
+            '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"macos-15","platform":"macos-arm64"},{"os":"macos-15-intel","platform":"macos-x64"},{"os":"windows-2022","platform":"windows-x64"}]'
           ) }}
       fail-fast: true
     runs-on: ${{ matrix.os }}
     # Intel macOS reached formatting after 37 minutes of bootstrap and self checks.
     timeout-minutes: ${{ matrix.platform == 'macos-x64' && 60 || 40 }}
     env:
-      VFLAGS: ${{ matrix.vflags }}
       B_LFLAGS: -lm -lpthread
     steps:
       - uses: actions/checkout@v7
@@ -53,44 +52,124 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: make -j4
+      - name: Build and check the optimized test compiler
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          # Use the bounded parallel build already used by the portability producer.
+          # prepare_v.sh retains its exported-project fallback if that build fails.
+          if [ "$RUNNER_OS" = Linux ]; then
+            export V_CI_VPROD_PARALLEL_CC=1 VJOBS=3
+          fi
+          V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh
+          ./v run examples/hello_world.v
+          ./v -o vprod-selfcheck cmd/v
+          ./vprod-selfcheck run examples/hello_world.v
+          # `make` replaces ./v with an unoptimized compiler in the next step.
+          cp v "$RUNNER_TEMP/optimized-v"
       - name: Test bootstrapping (v.c can be compiled and run with -os cross)
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          # same_vc reports whether two snapshots are the same C, except for the path of the
+          # compiler that generated them, which `v_vexe` holds.
+          same_vc() {
+            LC_ALL=C sed 's|v_vexe = ".*"|v_vexe = ""|' "$1" > "$RUNNER_TEMP/vc-first" &&
+              LC_ALL=C sed 's|v_vexe = ".*"|v_vexe = ""|' "$2" > "$RUNNER_TEMP/vc-second" &&
+              cmp "$RUNNER_TEMP/vc-first" "$RUNNER_TEMP/vc-second"
+          }
           ls -la v vc/v.c
+          # check_chain tests a compiler built from a snapshot, and the one that it builds.
+          check_chain() {
+            ls -lart "v_from_vc$1"
+            "./v_from_vc$1" version
+            "./v_from_vc$1" run examples/hello_world.v
+            "./v_from_vc$1" -o "v_from_vc_produced_native_v$1" cmd/v
+            "./v_from_vc_produced_native_v$1" run examples/hello_world.v
+          }
+          # finish waits for a background build, prints its output and returns its status.
+          finish() {
+            status=0
+            wait "$1" || status=$?
+            cat "$2"
+            return "$status"
+          }
           ./v -os cross -o vc/v.c cmd/v
-          # shellcheck disable=SC2086
-          cc -o v_from_vc vc/v.c $B_LFLAGS
-          ls -lart v_from_vc
-          ./v_from_vc version
-          ./v_from_vc run examples/hello_world.v
-          ./v_from_vc -o v_from_vc_produced_native_v cmd/v
-          ./v_from_vc_produced_native_v run examples/hello_world.v
           first_vc=$(mktemp "$RUNNER_TEMP/bootstrap-vc.XXXXXX")
           trap 'rm -f "$first_vc"' EXIT
           cp vc/v.c "$first_vc"
-          ### the next make invocation will simulate building V from scratch
-          make local=1
+          # A C compiler needs one core for about a minute per snapshot, so build side by side.
+          # vc/v.c must not change before all of these builds are done.
+          ### this make invocation simulates building V from scratch
+          make local=1 > "$RUNNER_TEMP/make-local.log" 2>&1 &
+          make_pid=$!
+          clang_pid=
+          if [ "$(cc --version)" != "$(clang --version)" ]; then
+            # The second snapshot should have the same C, so its chain can be built already.
+            # shellcheck disable=SC2086
+            clang -o v_from_vc2 vc/v.c $B_LFLAGS > "$RUNNER_TEMP/clang-vc.log" 2>&1 &
+            clang_pid=$!
+          fi
+          # shellcheck disable=SC2086
+          cc -o v_from_vc vc/v.c $B_LFLAGS
+          check_chain ""
+          finish "$make_pid" "$RUNNER_TEMP/make-local.log"
+          if [ -n "$clang_pid" ]; then
+            finish "$clang_pid" "$RUNNER_TEMP/clang-vc.log"
+          fi
           ls -la v vc/v.c v_from_vc v_from_vc_produced_native_v
           ./v_from_vc_produced_native_v -os cross -o vc/v.c cmd/v
-          ### do it a second time, just in case:
-          # shellcheck disable=SC2086
-          clang -o v_from_vc2 vc/v.c $B_LFLAGS
-          ls -lart v_from_vc2
-          ./v_from_vc2 version
-          ./v_from_vc2 run examples/hello_world.v
-          ./v_from_vc2 -o v_from_vc_produced_native_v2 cmd/v
-          ./v_from_vc_produced_native_v2 run examples/hello_world.v
+          if same_vc "$first_vc" vc/v.c && [ -z "$clang_pid" ]; then
+            echo "The second snapshot has the same C, and cc is clang: its chain would repeat the first one."
+          else
+            ### do it a second time, just in case:
+            if ! same_vc "$first_vc" vc/v.c; then
+              # shellcheck disable=SC2086
+              clang -o v_from_vc2 vc/v.c $B_LFLAGS
+            fi
+            check_chain 2
+            ls -la v_from_vc2 v_from_vc_produced_native_v2
+          fi
           # Both bootstrap chains run their own binaries. Rebuild with make
           # again only when its generated C input changed.
-          if ! cmp -s "$first_vc" vc/v.c; then
+          if ! same_vc "$first_vc" vc/v.c; then
             make local=1
           fi
           ls -la v vc/v.c
           ls -la v_from_vc v_from_vc_produced_native_v
-          ls -la v_from_vc2 v_from_vc_produced_native_v2
           # oldv copies this checkout before switching to a historical VC commit.
           git -C vc restore -- v.c
+      - name: Restore the optimized test compiler
+        if: runner.os != 'Windows'
+        shell: bash
+        run: cp "$RUNNER_TEMP/optimized-v" v
+      - name: Stage the compiler for this commit and platform
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VPROD_PLATFORM: ${{ matrix.platform }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$GITHUB_SHA"
+          asset="$sha-$VPROD_PLATFORM"
+          mkdir -p vprod-artifacts
+          cp v "vprod-artifacts/$asset"
+          (cd vprod-artifacts && shasum -a 256 "$asset" > "$asset.sha256")
+          # No job runs tests on Intel macOS, so nothing would use its test compilers.
+          if [ "$VPROD_PLATFORM" = macos-x64 ]; then
+            exit 0
+          fi
+          # Match the portability lane's optimized test drivers on Linux.
+          flags=()
+          if [ "$VPROD_PLATFORM" = linux-x64 ]; then
+            flags=(-cflags -O2)
+          fi
+          # The steps until the upload mostly use one core. `v up` wipes the caches of V, so this
+          # build has its own.
+          export VTMP="$RUNNER_TEMP/test-compilers/tmp" VCACHE="$RUNNER_TEMP/test-compilers/cache"
+          mkdir -p "$VTMP" "$VCACHE"
+          sh .github/workflows/background_task.sh start test-compilers \
+          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset" "${flags[@]}"
       - name: Ensure V master is available
         if: runner.os != 'Windows' && github.ref_name != 'master'
         shell: bash
@@ -104,59 +183,19 @@ jobs:
             echo "::error::checked out commit $tested_sha does not match GITHUB_SHA $GITHUB_SHA"
             exit 1
           fi
-          # Derive a commit sha from an older successful fast workflow on master that was able to build V.
-          # The workflow used below is `Path Testing CI` (18477644).
-          # Fetch several successful runs and pick the first commit that is actually reachable on master.
-          # Some runs may reference commits from force-pushed branches that are no longer on master.
-          fetch_page() {
-            local page="$1"
-            local body=""
-            for attempt in 1 2 3; do
-              body=$(curl -sL --max-time 30 \
-                -H "Accept: application/vnd.github+json" \
-                -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                "https://api.github.com/repos/vlang/v/actions/workflows/18477644/runs?branch=master&status=success&event=push&per_page=10&page=$page")
-              if [ -n "$body" ] && echo "$body" | jq -e '.workflow_runs' >/dev/null 2>&1; then
-                echo "$body" | jq -r '.workflow_runs[].head_sha'
-                return 0
-              fi
-              echo "::warning::page $page attempt $attempt failed, retrying..." >&2
-              sleep 5
-            done
-            return 1
-          }
+          # Update from a commit that is about two weeks old. Take one with a published VC
+          # snapshot: its subject is `[v:master] <commit> - ...`, and it was compiled before
+          # it was published.
           recent_good_commit=""
-          valid_count=0
-          for page in 1 2 3; do
-            commits=$(fetch_page "$page" || true)
-            commit_count=$(printf '%s\n' "$commits" | grep -c . || true)
-            echo "page $page: fetched $commit_count commits"
-            for sha in $commits; do
-              if git merge-base --is-ancestor "$sha" master 2>/dev/null &&
-                 git merge-base --is-ancestor "$sha" "$tested_sha" 2>/dev/null; then
-                valid_count=$((valid_count + 1))
-                echo "  valid #$valid_count: $sha"
-                # Skip the first few valid commits to get an older one for testing upgrades.
-                if [ "$valid_count" -ge 5 ]; then
-                  recent_good_commit="$sha"
-                  break 2
-                fi
-              fi
-            done
-          done
-          if [ -z "$recent_good_commit" ]; then
-            echo "Path Testing CI lookup yielded only $valid_count valid commits; falling back to git log."
-            common_ancestor=$(git merge-base master "$tested_sha" || true)
-            if [ -n "$common_ancestor" ]; then
-              fallback_start=$(git rev-parse "${common_ancestor}^" 2>/dev/null || true)
-              if [ -n "$fallback_start" ]; then
-                recent_good_commit=$(git log "$fallback_start" --first-parent --format=%H --before='14 days ago' -n 1)
-              fi
+          while read -r sha; do
+            if git merge-base --is-ancestor "$sha" "$tested_sha" 2>/dev/null; then
+              recent_good_commit="$sha"
+              break
             fi
-          fi
+          done < <(git -C vc log --before='14 days ago' -n 20 --format=%s |
+            sed -nE 's/^\[v:master\] ([0-9a-f]{40}) .*/\1/p')
           if [ -z "$recent_good_commit" ]; then
-            echo "Could not find a valid recent good commit on master"
+            echo "::error::vc has no snapshot of a commit on master that is at least 14 days old"
             exit 1
           fi
           echo "recent_good_commit=$recent_good_commit"
@@ -263,45 +302,20 @@ jobs:
             git status --short
             exit 1
           fi
-          ./v -o v2 cmd/v && ./v2 -o v3 cmd/v
-      - name: Build and check the optimized test compiler
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          # Use the bounded parallel build already used by the portability producer.
-          # prepare_v.sh retains its exported-project fallback if that build fails.
-          if [ "$RUNNER_OS" = Linux ]; then
-            export V_CI_VPROD_PARALLEL_CC=1 VJOBS=3
-          fi
-          V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh
-          ./v run examples/hello_world.v
-          ./v -o vprod-selfcheck cmd/v
-          ./vprod-selfcheck run examples/hello_world.v
+          # The bootstrap test already built V with a compiler that these sources built.
+          ./v -o v2 cmd/v
+          ./v2 run examples/hello_world.v
       - name: Check code formatting
         if: runner.os != 'Windows'
         shell: bash
         run: |
           ./v -silent test-cleancode
           ./v -silent test-fmt
-      - name: Stage the compiler for this commit and platform
-        if: runner.os != 'Windows'
+      - name: Wait for the test compilers
+        # Intel macOS does not build them.
+        if: runner.os != 'Windows' && matrix.platform != 'macos-x64'
         shell: bash
-        env:
-          VPROD_PLATFORM: ${{ matrix.platform }}
-        run: |
-          sha=$(git rev-parse HEAD)
-          test "$sha" = "$GITHUB_SHA"
-          asset="$sha-$VPROD_PLATFORM"
-          mkdir -p vprod-artifacts
-          cp v "vprod-artifacts/$asset"
-          # Match the portability lane's optimized test drivers on Linux.
-          flags=()
-          if [ "$VPROD_PLATFORM" = linux-x64 ]; then
-            flags=(-cflags -O2)
-          fi
-          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset" "${flags[@]}"
-          cd vprod-artifacts
-          shasum -a 256 "$asset" > "$asset.sha256"
+        run: sh .github/workflows/background_task.sh wait test-compilers
       - name: Prepare private Windows tool cache
         if: runner.os == 'Windows'
         shell: pwsh

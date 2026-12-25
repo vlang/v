@@ -20,6 +20,22 @@ const integration_tls_budget = 10 * time.second
 const integration_ping = [u8(`p`), `i`, `n`, `g`]
 const integration_tick = [u8(`t`), `i`, `c`, `k`]
 const integration_x = [u8(`x`)]
+// bad_name_details is code 3, 'bad name' and integration_details[0] as an unpadded
+// base64 google.rpc.Status.
+const bad_name_details = 'CAMSCGJhZCBuYW1lGi8KKXR5cGUuZ29vZ2xlYXBpcy5jb20vZ29vZ2xlLnJwYy5CYWRSZXF1ZXN0EgIKAA'
+const integration_details = [
+	ErrorDetail{
+		type_name: 'google.rpc.BadRequest'
+		value:     [u8(0x0a), 0x00]
+	},
+	ErrorDetail{
+		type_name: 'demo.Raw'
+		value:     [u8(0x00), 0xff, 0x80, 0x0a]
+	},
+	ErrorDetail{
+		type_name: 'demo.Empty'
+	},
+]
 
 fn testsuite_end() {
 	// fetch() keeps TLS connections in the default HTTP transport after a call.
@@ -52,6 +68,25 @@ fn (mut s TlsSvc) grpc_call(path string, reqs [][]u8, mut ctx ServerContext) !([
 				status: Status{
 					code:    .invalid_argument
 					message: 'no good 🚀'
+				}
+			}
+		}
+		'/tls.Echo/Details' {
+			return StatusError{
+				status: Status{
+					code:    .invalid_argument
+					message: 'no good 🚀'
+					details: integration_details
+				}
+			}
+		}
+		'/tls.Echo/DetailsTrailer' {
+			// the request names the raw trailer value to answer with
+			ctx.set_trailer('grpc-status-details-bin', reqs[0].bytestr())
+			return StatusError{
+				status: Status{
+					code:    .invalid_argument
+					message: 'bad name'
 				}
 			}
 		}
@@ -269,6 +304,94 @@ fn test_integration_error_status_over_tls_h2() {
 		e := err as StatusError
 		assert e.status.code == .invalid_argument
 		assert e.status.message == 'no good 🚀'
+		assert e.status.details == []
+	}
+}
+
+// test_integration_error_details_over_tls_h2 checks that every detail, including
+// raw binary and empty values, reaches the client unchanged.
+fn test_integration_error_details_over_tls_h2() {
+	if skip_without_tls_server_backend() {
+		return
+	}
+	port := pick_port() or {
+		assert false, 'pick_port: ${err}'
+		return
+	}
+	mut srv, t := start_tls_server(port, TlsSvc{})
+	defer {
+		close_and_wake_tls_server(mut srv)
+		t.wait()
+	}
+	mut c := tls_client(port)
+
+	if _ := c.unary('/tls.Echo/Details', integration_x) {
+		assert false, 'a handler error must not look like success'
+	} else {
+		assert err is StatusError, 'expected StatusError, got ${err.msg()}'
+		e := err as StatusError
+		assert e.status.code == .invalid_argument
+		assert e.status.message == 'no good 🚀'
+		assert e.status.details == integration_details
+	}
+}
+
+// test_integration_details_trailer_forms feeds the client trailer values another
+// gRPC server could send. An unusable one must not hide the status itself.
+fn test_integration_details_trailer_forms() {
+	if skip_without_tls_server_backend() {
+		return
+	}
+	port := pick_port() or {
+		assert false, 'pick_port: ${err}'
+		return
+	}
+	mut srv, t := start_tls_server(port, TlsSvc{})
+	defer {
+		close_and_wake_tls_server(mut srv)
+		t.wait()
+	}
+	mut c := tls_client(port)
+
+	for value, want in {
+		bad_name_details:                        1 // unpadded
+		bad_name_details + '==':                 1 // padded
+		bad_name_details.replace_once('C', '!'): 0 // not base64
+		'CAMSCGJhZA':                            0 // message cut short
+		'CAUSCGJhZCBuYW1l':                      0 // code 5 contradicts grpc-status 3
+	} {
+		if _ := c.unary('/tls.Echo/DetailsTrailer', value.bytes()) {
+			assert false, 'a handler error must not look like success'
+		} else {
+			assert err is StatusError, 'expected StatusError, got ${err.msg()}'
+			e := err as StatusError
+			assert e.status.code == .invalid_argument
+			assert e.status.message == 'bad name'
+			assert e.status.details == integration_details[..want], value
+		}
+	}
+}
+
+// test_grpc_error_details_trailer pins the trailer bytes against a
+// google.rpc.Status encoded by the reference protobuf implementation.
+fn test_grpc_error_details_trailer() {
+	status := Status{
+		code:    .invalid_argument
+		message: 'bad name'
+		details: integration_details[..1]
+	}
+	resp := grpc_error(status, ServerContext{})
+	assert resp.trailers.custom_values('grpc-status-details-bin') == [bad_name_details]
+
+	// a trailer the handler set itself is not sent twice
+	mut ctx := ServerContext{}
+	ctx.set_trailer('grpc-status-details-bin', 'CAM')
+	own := grpc_error(status, ctx)
+	assert own.trailers.custom_values('grpc-status-details-bin') == ['CAM']
+
+	// the spec allows details only on a non-OK status
+	for s in [Status{ code: .invalid_argument }, Status{ details: integration_details }] {
+		assert !grpc_error(s, ServerContext{}).trailers.contains_custom('grpc-status-details-bin')
 	}
 }
 

@@ -1,5 +1,6 @@
 module verify
 
+import math
 import v.flat
 
 fn (g &Generator) minimum_bits(typ Scalar) string {
@@ -15,6 +16,26 @@ fn (mut g Generator) safety(node &flat.Node, description string, condition strin
 		state.path = g.path_and(state.path, condition)
 	} else {
 		g.obligation(node, '${description}: ${g.source_text(node)}', condition, state.path)
+		g.obligations[g.obligations.len - 1].safety_path = state.path
+		g.obligations[g.obligations.len - 1].safety_node = voidptr(node)
+	}
+}
+
+// open_goal records a goal about a number whose type or value is not known. It
+// fails whatever the values are.
+fn (mut g Generator) open_goal(node &flat.Node, description string, label string, mut state State) string {
+	fits := g.fresh_scalar(label, .boolean)
+	before := g.obligations.len
+	g.safety(node, description, fits.term, mut state)
+	g.hold_for_all(before)
+	return fits.term
+}
+
+// hold_for_all marks the goals since `before` as goals about every value of the numbers
+// that they are about.
+fn (mut g Generator) hold_for_all(before int) {
+	for index in before .. g.obligations.len {
+		g.obligations[index].for_all = true
 	}
 }
 
@@ -53,6 +74,13 @@ fn (mut g Generator) arithmetic_safety(node &flat.Node, op flat.Op, left Value, 
 		name := if op == .div { 'division' } else { 'remainder' }
 		nonzero := '(not (= ${right.term} (_ bv0 ${width})))'
 		g.safety(node, '${name} divisor is nonzero', nonzero, mut state)
+		if !g.assume_safety && g.with_context && node.children_count == 2 {
+			divisor := g.a.child_node(node, 1)
+			if divisor.kind == .ident {
+				last := g.obligations.len - 1
+				g.obligations[last] = Obligation{ ...g.obligations[last], candidate: 'assert ${divisor.value} != 0' }
+			}
+		}
 		if !unsigned {
 			negative_one := '(bvnot (_ bv0 ${width}))'
 			condition := '(not (and (= ${left.term} ${g.minimum_bits(left.typ)}) (= ${right.term} ${negative_one})))'
@@ -64,7 +92,7 @@ fn (mut g Generator) arithmetic_safety(node &flat.Node, op flat.Op, left Value, 
 	}
 }
 
-fn (g &Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool) !Value {
+fn (mut g Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool) !Value {
 	if value.typ == target { return value }
 	if value.typ == .float32 && target == .float64 {
 		// V widens `f32` to `f64` implicitly; the conversion is exact.
@@ -73,9 +101,53 @@ fn (g &Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool
 			typ:  target
 		}
 	}
+	if target.is_float() && value.typ == .integer && value.is_literal
+		&& (value.literal_atom || !infix) {
+		// `return 0` and `f(1)` convert an integer literal that the format
+		// represents exactly.
+		limit := if target == .float32 { i64(1) << 24 } else { i64(1) << 53 }
+		if value.literal_integer > limit || value.literal_integer < -limit {
+			return g.failure(node, 'integer literal is not exact as ${target.name()}')
+		}
+		bits := if target == .float32 {
+			u64(math.f32_bits(f32(value.literal_integer)))
+		} else {
+			math.f64_bits(f64(value.literal_integer))
+		}
+		g.uses_floats = true
+		return g.define('((_ to_fp ${target.fp_format()}) (_ bv${bits} ${g.width(target)}))', target)
+	}
+	// A `noreturn` call, as in `x or { fail() }`, gives no value at all.
+	if value.typ in [.opaque, .void] && !g.in_contract && g.constant_stack.len == 0
+		&& (target.is_integer() || target.is_float() || target == .boolean) {
+		// An unmodeled value, such as `C.errno`, can be any value of the type
+		// that V's checker accepted it for.
+		return g.fresh_scalar(g.source_text(node), target)
+	}
+	if value.unknown_literal && target.is_integer() {
+		return g.fresh_scalar('literal', target)
+	}
 	if target.is_integer() && (value.typ == .integer || value.rune_literal) && value.is_literal {
-		if infix && !value.literal_atom {
+		if infix && !value.literal_atom && value.literal_integer < 0
+			&& value.literal_integer >= -2147483648 && target.is_unsigned() && g.width(target) >= 32
+			&& node.op in [.amp, .pipe, .xor, .amp_assign, .pipe_assign, .xor_assign] {
+			// `x & ~7`: C converts the `int` by extending its sign.
+			return Value{
+				term: '(bvneg (_ bv${-value.literal_integer} ${g.width(target)}))'
+				typ:  target
+			}
+		}
+		if infix && !value.literal_atom
+			&& (value.literal_integer < 0 || value.literal_integer > max_i32 || g.width(target) < 32) {
 			return g.failure(node, 'composed integer literals mixed with ${target.name()} require an explicit cast')
+		}
+		if !infix && value.literal_integer < 0 && value.literal_integer >= -2147483648
+			&& target == .unsigned && !g.in_contract && g.constant_stack.len == 0 {
+			// `return -1` of a `rune` function: C converts modulo 2^32.
+			return Value{
+				term: '(bvneg (_ bv${-value.literal_integer} 32))'
+				typ:  target
+			}
 		}
 		negative := value.literal_integer < 0
 		magnitude := if negative { u64(-value.literal_integer) } else { u64(value.literal_integer) }
@@ -87,11 +159,33 @@ fn (g &Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool
 		term := '(_ bv${magnitude} ${g.width(target)})'
 		return Value{ term: if negative { '(bvneg ${term})' } else { term }, typ: target }
 	}
-	if target.is_integer() && value.typ.is_integer() && target.is_unsigned() == value.typ.is_unsigned()
-		&& g.width(target) >= g.width(value.typ) {
+	if target.is_integer() && value.typ.is_integer()
+		&& ((target.is_unsigned() == value.typ.is_unsigned()
+			&& g.width(target) >= g.width(value.typ))
+			|| ((!infix || g.width(target) >= 32) && g.widens(value.typ, target))) {
 		return Value{ term: g.resize(value.term, g.actual_type(value), target), typ: target }
 	}
+	if !infix && target.is_integer() && value.typ.is_integer() && !value.is_literal {
+		// C converts a stored, passed or returned integer to the target type
+		// modulo 2^n, which drops the high bits of a wider value.
+		return Value{ term: g.resize(value.term, g.actual_type(value), target), typ: target }
+	}
+	if !infix && target.is_float() && value.typ.is_integer() && !value.is_literal {
+		g.uses_floats = true
+		return g.integer_as_float(value, target)
+	}
+	if !infix && target == .float32 && value.typ == .float64 {
+		// V accepts only literals here, as in `return 0.5`; C rounds them.
+		return g.define('((_ to_fp ${target.fp_format()}) RNE ${value.term})', target)
+	}
 	return g.failure(node, 'incompatible scalar types; use an explicit integer cast')
+}
+
+// widens reports whether the signed type `target` has every value of the
+// unsigned type `source`.
+fn (g &Generator) widens(source Scalar, target Scalar) bool {
+	return source.is_integer() && target.is_integer() && source.is_unsigned()
+		&& !target.is_unsigned() && g.width(target) > g.width(source)
 }
 
 fn (g &Generator) extend_to(term string, typ Scalar, width int) string {

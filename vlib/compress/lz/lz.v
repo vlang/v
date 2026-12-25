@@ -43,6 +43,14 @@ pub fn compress(data []u8, format Format) ![]u8 {
 }
 
 // decompress decompresses data with the selected LZ format.
+// Every decoder rejects a declared uncompressed length that the payload cannot
+// possibly produce before decoding. For lz77, lz4, lzss, lzma, lzma2 and lzjb
+// the output is also bounded by the input size (at most `max_match + 127`
+// bytes per payload byte), so the declared length can be trusted to size the
+// output buffer. The dictionary formats lz78 and lzw remain unbounded: their
+// output can grow quadratically with the input, so a small crafted stream can
+// still consume a lot of memory while decoding; there the declared length is
+// only enforced as a running cap.
 pub fn decompress(data []u8, format Format) ![]u8 {
 	return match format {
 		.lz77 { decompress_lz77(data)! }

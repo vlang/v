@@ -7,6 +7,8 @@
 // Last commit: https://github.com/golang/go/commit/3ce865d7a0b88714cc433454ae2370a105210c01
 module sha256
 
+import crypto.subtle
+
 // The size of a SHA256 checksum in bytes.
 pub const size = 32
 // The size of a SHA224 checksum in bytes.
@@ -44,9 +46,13 @@ mut:
 	is224 bool // mark if this digest is SHA-224
 }
 
-// free the resources taken by the Digest `d`
+// free wipes the state of the Digest `d`, then releases the resources taken by it.
+// The state can hold a secret that was written to `d`. Do not use `d` after calling free.
 @[unsafe]
 pub fn (mut d Digest) free() {
+	subtle.secure_zero(mut d.x)
+	// unsafe: `d.h` owns `d.h.len` words.
+	unsafe { subtle.secure_zero_memory(d.h.data, d.h.len * int(sizeof(u32))) }
 	$if prealloc {
 		return
 	}
@@ -122,33 +128,26 @@ pub fn new224() &Digest {
 // write writes the contents of `p_` to the internal hash representation.
 pub fn (mut d Digest) write(p_ []u8) !int {
 	unsafe {
-		mut p := p_
-		nn := p.len
+		nn := p_.len
+		// off is the start of the part of `p_` that is not processed yet. Reslicing an array
+		// variable instead would copy the input with `-autofree` and `-ownership`.
+		mut off := 0
 		d.len += u64(nn)
 		if d.nx > 0 {
-			n := copy(mut d.x[d.nx..], p)
-			d.nx += n
+			off = copy(mut d.x[d.nx..], p_)
+			d.nx += off
 			if d.nx == chunk {
 				block(mut d, d.x)
 				d.nx = 0
 			}
-			if n >= p.len {
-				p = []
-			} else {
-				p = p[n..]
-			}
 		}
-		if p.len >= chunk {
-			n := p.len & ~(chunk - 1)
-			block(mut d, p[..n])
-			if n >= p.len {
-				p = []
-			} else {
-				p = p[n..]
-			}
+		if nn - off >= chunk {
+			n := (nn - off) & ~(chunk - 1)
+			block(mut d, p_[off..off + n])
+			off += n
 		}
-		if p.len > 0 {
-			d.nx = copy(mut d.x, p)
+		if off < nn {
+			d.nx = copy(mut d.x, p_[off..])
 		}
 		return nn
 	}
@@ -158,25 +157,19 @@ pub fn (mut d Digest) write(p_ []u8) !int {
 pub fn (d &Digest) sum(b_in []u8) []u8 {
 	// Make a copy of d so that caller can keep writing and summing.
 	mut d0 := d.clone()
-	hash := d0.checksum()
+	hash := d0.checksum_and_free()
 	mut b_out := b_in.clone()
-	if d0.is224 {
-		for b in hash[..size224] {
-			b_out << b
-		}
-	} else {
-		for b in hash {
-			b_out << b
-		}
-	}
+	b_out << hash
 	return b_out
 }
 
-// checksum returns the current byte checksum of the Digest,
-// it is an internal method and is not recommended because its results are not idempotent.
-fn (mut d Digest) checksum() []u8 {
-	mut digest := []u8{len: size}
+// checksum_and_free returns the checksum and wipes the temporary digest, whose last block
+// can still contain input bytes after padding.
+fn (mut d Digest) checksum_and_free() []u8 {
+	mut digest := []u8{len: d.size()}
 	d.checksum_into(mut digest)
+	// unsafe: only called on a fresh digest or a private clone, and digest has its own storage.
+	unsafe { d.free() }
 	return digest
 }
 
@@ -231,17 +224,14 @@ pub fn sum(data []u8) []u8 {
 pub fn sum256(data []u8) []u8 {
 	mut d := new()
 	d.write(data) or { panic(err) }
-	return d.checksum()
+	return d.checksum_and_free()
 }
 
 // sum224 returns the SHA224 checksum of the data.
 pub fn sum224(data []u8) []u8 {
 	mut d := new224()
 	d.write(data) or { panic(err) }
-	checksum := d.checksum()
-	mut result := []u8{len: size224}
-	copy(mut result, checksum[..size224])
-	return result
+	return d.checksum_and_free()
 }
 
 fn block(mut dig Digest, p []u8) {

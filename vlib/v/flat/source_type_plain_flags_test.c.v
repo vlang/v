@@ -19,9 +19,10 @@ fn test_source_type_plain_flags_keep_raw_builtin_and_provisional_names() {
 		'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr', 'char', 'nil', 'none',
 		'i128', 'u128', 'array', 'map', 'struct', 'chan', 'thread', 'threaded', 'shared', 'some_name',
 		'pkg.struct', 'struct.', '.struct', 'Option', 'Option_', 'Option_T', 'Optionx', 'Option.T',
-		'Option__', '__v_option', '__v_option_', '__v_option_T', '__v_optionx', '__v_option.T',
-		'Result', 'Result_', 'Result_T', 'Resultx', 'Result.T', 'pkg.Option_T', 'C.', 'JS.', 'main.',
-		'.T', 'pkg..T', 'T.U', '_T', 'T_', 'TT', 'T1', '1T', 'pkg.TT', 'pkg.T_', 'pkg.T.'] {
+		'__Vo_T', '__Vo', 'Option__', '__v_option', '__v_option_', '__v_option_T', '__v_optionx',
+		'__v_option.T', 'Result', 'Result_', 'Result_T', 'Resultx', 'Result.T', 'pkg.Option_T',
+		'C.', 'JS.', 'main.', '.T', 'pkg..T', 'T.U', '_T', 'T_', 'TT', 'T1', '1T', 'pkg.TT', 'pkg.T_',
+		'pkg.T.'] {
 		assert_source_type_plain_flags_match_legacy(text)
 	}
 	assert source_type_id('') == 0

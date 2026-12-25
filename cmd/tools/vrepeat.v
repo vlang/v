@@ -365,7 +365,8 @@ fn (mut context Context) show_diff_summary() {
 	}
 	base := context.results[0].atiming.average
 	context.results.sort_with_compare(compare_by_average)
-	mut first_cmd_percentage := f64(100.0)
+	// How much slower the first command is than the fastest of the others, in percent.
+	mut first_cmd_percentage := f64(0)
 	mut first_marker := ''
 	if context.results.len == 1 {
 		gcmd := c(tgreen, context.results[0].cmd)
@@ -377,7 +378,6 @@ fn (mut context Context) show_diff_summary() {
 			cpercent := (r.atiming.average / base) * 100 - 100
 			if r.icmd == 0 {
 				first_marker = bold('>')
-				first_cmd_percentage = cpercent
 			}
 			mut comparison := ''
 			if r.atiming.average != base {
@@ -390,6 +390,15 @@ fn (mut context Context) show_diff_summary() {
 			gcmd := c(tgreen, r.cmd)
 			println(' ${first_marker}${(i + 1):3} ${comparison:7} ${tcomparison:5} ${r.atiming} `${gcmd}`')
 		}
+	}
+	if context.results.len > 1 {
+		// The results are sorted by their average time by now.
+		fastest_other := if context.results[0].icmd == 0 {
+			context.results[1]
+		} else {
+			context.results[0]
+		}
+		first_cmd_percentage = (base / fastest_other.atiming.average) * 100 - 100
 	}
 	$if debugcontext ? {
 		println('context: ${context}')
@@ -474,7 +483,7 @@ fn (mut context Context) parse_options() ! {
 	context.fail_on_maxtime = fp.int('max_time', `m`, max_time,
 		'Fail with exit code 2, when first cmd takes above M milliseconds (regression). Default: ${max_time}')
 	context.fail_on_regress_percent = fp.int('fail_percent', `f`, max_fail_percent,
-		'Fail with exit code 3, when first cmd is X% slower than the rest (regression). Default: ${max_fail_percent}')
+		'Fail with exit code 3, when first cmd is X% slower than the fastest of the rest (regression). Default: ${max_fail_percent}')
 	context.cmd_template = fp.string('template', `t`, '{T}',
 		'Command template. {T} will be substituted with the current command. Default: {T}. \n                            Here is an example, that will produce and run 24 permutations = (3 for opt) x (2 for source) x (4 = v names):\n                               v repeat -p opt=-check-syntax,-check,"-o x.c" -p source=examples/hello_world.v,examples/hanoi.v --template "./{T} {opt} {source}" vold vnew vold_prod vnew_prod')
 	cmd_params := fp.string_multi('parameter', `p`,

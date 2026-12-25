@@ -1,4 +1,4 @@
-module eval
+module main
 
 import os
 

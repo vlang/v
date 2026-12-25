@@ -814,7 +814,7 @@ fn (mut g Parser) lower_higher_order_expression(mut result strings.Builder, mut 
 					closure
 				}
 				matched := if higher_order_method == 'all' { 'false' } else { 'true' }
-				lowered = '({ ${flat.source_type_name(collection_type)} ${src} = (${collection_source}); bool ${dst} = ${initial}; for (${index_type} ${idx} = 0; ${idx} < ${src}.len; ${idx}++) { ${element_storage_type} ${it_c_name} = ((${element_storage_type} *)${src}.data)[${idx}]; if (${condition}) { ${dst} = ${matched}; break; } } ${dst}; })'
+				lowered = '({ ${flat.source_type_name(collection_type)} ${src} = (${collection_source}); bool ${dst} = ${initial}; for (${index_type} ${idx} = 0; ${idx} < ${src}.len; ${idx}++) { ${element_storage_type} ${it_c_name} = ((${element_storage_type} *)${src}.data)[${idx}]; if (${condition}) { ${dst} = ${matched}; } } ${dst}; })'
 			}
 			if fixed_setup != '' { lowered = '({ ${fixed_setup} ${lowered}; })' }
 			result.write_string(lowered)
@@ -4792,6 +4792,20 @@ fn (g &Parser) render_boolean_is_expression(tokens []FastcExpressionToken) ?Fast
 				}
 			}
 			else {}
+		}
+	}
+	if is_idx > 0 && is_idx + 2 == inner.len && inner[is_idx + 1].tok == .key_none {
+		lhs := inner[..is_idx]
+		typ := fastc_normalize_inferred_type(g.infer_expression_type(lhs) or { return none })
+		if typ != fastc_type_ierror {
+			return none
+		}
+		value := g.render_call_argument_expression(lhs, typ) or { return none }
+		// A zero-initialized IError and an explicit None__ both represent none.
+		negate := if inner[is_idx].tok == .not_is { '!' } else { '' }
+		return FastcRenderedExpression{
+			source: '(${negate}({ uintptr_t __vf_err_tag = (${value})._typ; __vf_err_tag == 0 || __vf_err_tag == __v_typeid_None__; }))'
+			typ:    flat.source_type_bool
 		}
 	}
 	if is_idx <= 1 {

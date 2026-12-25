@@ -213,7 +213,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				if snap_typ == 0 {
 					snap_typ = field_type
 				}
-				new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, 'struct_field')
+				new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, 'Sf')
 			}
 			t.drain_pending(mut prelude)
 			if int(child_id) in t.local_closure_field_cleanups {
@@ -1408,7 +1408,9 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 
 	// The checker asks for a copy of the base when it must stay where it is (-autofree
 	// copying a variable that its owner still uses and frees).
-	clone_base := !is_pointer_type(base_type) && t.borrowed_projection_clone_required(base_id, base_type)
+	// `n = T{...n, k: 1}` for a `mut n` keeps the fields that it does not set.
+	clone_base := (!is_pointer_type(base_type) || int(id) != t.self_update_assoc_node_id)
+		&& t.borrowed_projection_clone_required(base_id, t.trim_pointer_type(base_type))
 	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
 		&& t.tc.ownership_assoc_base_moves_value(base_id))
 	// The assignment target itself is the base: its fields can be updated in
@@ -1480,7 +1482,14 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		&& t.pointer_value_rvalues[base_node.value]
 	base := if is_pointer_type(base_type) && transformed_base_type_shape.has(.pointer)
 		&& !base_is_loaded_pointer_value {
-		t.make_prefix(.mul, transformed_base)
+		value := t.make_prefix(.mul, transformed_base)
+		value_type := t.trim_pointer_type(base_type)
+		t.annotate(value, value_type)
+		if clone_base && !inplace {
+			t.clone_borrowed_projection(base_id, value, value_type)
+		} else {
+			value
+		}
 	} else if clone_base {
 		t.clone_borrowed_projection(base_id, transformed_base, base_type)
 	} else {

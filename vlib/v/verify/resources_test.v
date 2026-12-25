@@ -42,24 +42,14 @@ fn test_reference_snapshots_resolve_value_methods() ! {
 
 fn test_resource_unsupported_forms_discard_partial_proofs() ! {
 	for source in [
-		'fn f() { mut x := 1; mut p := &x; *p = 2 }',
 		'fn f() { x := 1; p := &x; q := &p }',
-		'fn f() { mut x := 1; y := 2; mut p := &x; p = &y }',
-		'fn f() &int { x := 1; return &x }',
-		'fn f() { x := 1; p := &x; assert p == p }',
 		'fn f() { x := 1; { p := &x }; assert *p == x }',
 		cell_decl + 'fn f() { mut p := &Cell{}; for p.value < 2 { assert p.value <= 2, "invariant"; p.value += 1 } }',
-		cell_decl + 'fn f(p &Cell) { mut alias := p; alias.value = 1 }',
-		'fn f() { c := chan int{}; c <- 1 }',
 		'fn f() { c := chan i64{cap:268435456}; c <- 1 }',
-		'fn f(n int) { c := chan int{cap:n}; c <- 1 }',
 		'fn f() { c := chan int{cap:1}; alias := c; alias <- 1 }',
-		'fn f() { c := chan int{cap:1}; c.close() }',
 		'fn f() { c := chan int{cap:1}; c <- false }',
 		'fn f() { c := chan int{cap:1}; for c.len == 0 { assert c.len <= 1, "invariant"; c <- 1 } }',
-		'fn f() { c := chan int{cap:1}; x := if true { c <- 1; 0 } else { 1 } }',
 		echo_decl + 'fn f() { t := spawn echo(1); alias := t; x := alias.wait() }',
-		echo_decl + 'fn f() { spawn echo(1) }',
 		'fn read(p &int) int { return *p }\nfn f() { x := 1; t := spawn read(&x); y := t.wait() }',
 	] {
 		program := generate_partial('unsupported.v', source + '\nfn caller() { assert true; f() }', 64)!

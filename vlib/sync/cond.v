@@ -1,5 +1,9 @@
 module sync
 
+// Cond is a condition variable: waiters block on `wait` and are woken by
+// `signal` (one waiter) or `broadcast` (all waiters). It is associated with
+// an external Mutex, which `wait` releases while it blocks and reacquires
+// before it returns.
 @[heap]
 pub struct Cond {
 mut:

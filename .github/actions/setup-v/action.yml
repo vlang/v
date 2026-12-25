@@ -21,7 +21,7 @@ inputs:
     required: false
     default: 'false'
   bootstrap-fallback:
-    description: 'On Unix, stop after two bootstrap stages when a prebuilt compiler is unavailable'
+    description: 'Use the bootstrapped compiler, without optimizing it, when a prebuilt one is unavailable'
     required: false
     default: 'false'
   symlink:
@@ -221,7 +221,7 @@ runs:
     # The first job of a CI master run also builds the compilers that tests build from vlib/v/v.v
     # (build_test_compilers.sh). The test sessions copy them instead of building V.
     - name: Install the compilers of the tests
-      if: steps.binary.outputs.path != '' && contains(fromJSON('["linux-x64", "macos-arm64", "macos-x64"]'), steps.compiler.outputs.platform)
+      if: steps.binary.outputs.path != '' && contains(fromJSON('["linux-x64", "macos-arm64"]'), steps.compiler.outputs.platform)
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -235,6 +235,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         V_CI_PREBUILT: ${{ steps.binary.outputs.path }}
+        V_CI_BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback == 'true' && '1' || '0' }}
         RUN_DOCTOR: ${{ inputs.doctor }}
         RUN_SYMLINK: ${{ inputs.symlink }}
         RUN_VERSION: ${{ inputs.version }}
@@ -252,8 +253,10 @@ runs:
           .\makev.bat
           if ($LASTEXITCODE -ne 0) { throw "V bootstrap failed (exit $LASTEXITCODE)" }
         }
-        & "$env:GITHUB_ACTION_PATH/../../workflows/prepare_v.ps1" -Prebuilt $env:V_CI_PREBUILT
-        if ($LASTEXITCODE -ne 0) { throw "Optimized compiler setup failed (exit $LASTEXITCODE)" }
+        if ($env:V_CI_PREBUILT -or $env:V_CI_BOOTSTRAP_FALLBACK -ne '1') {
+          & "$env:GITHUB_ACTION_PATH/../../workflows/prepare_v.ps1" -Prebuilt $env:V_CI_PREBUILT
+          if ($LASTEXITCODE -ne 0) { throw "Optimized compiler setup failed (exit $LASTEXITCODE)" }
+        }
         .\v.exe -gc none run cmd/tools/detect_tcc.v
         if ($LASTEXITCODE -ne 0) { throw "TCC detection failed (exit $LASTEXITCODE)" }
         .\v.exe -gc none run .github/problem-matchers/register_all.vsh

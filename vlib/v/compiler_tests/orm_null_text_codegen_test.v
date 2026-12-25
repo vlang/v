@@ -63,7 +63,7 @@ fn main() {
 	}
 	after_marker := c_code[marker_idx + '.name = '.len..]
 	symbol := after_marker.all_before('}').all_before(',').all_before(';').trim_space()
-	assert symbol.starts_with('_s'), c_code
+	assert symbol.starts_with('_s') && symbol.len > 2 && symbol[2..].bytes().all(it.is_digit()), c_code
 	assert c_code.contains('_SL(${symbol}, "", 0);'), c_code
 }
 

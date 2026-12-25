@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const autofree_assoc_source = r"struct Inner {
@@ -259,9 +260,18 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
 		extra_args << ['-cflags', '-fsanitize=address -g']
 	}
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	mut commands := [][]string{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', output, 'run', source]
+	}
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec(args)
+	}, workers: 2)
+	for i, out in results {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'local':       3
@@ -274,7 +284,7 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 			'cloned':      3
 			'ordered':     4
 			'conditional': 2
-			'borrowed':    2
+			'borrowed':    3
 			'manual':      3
 			'array':       5
 		} {

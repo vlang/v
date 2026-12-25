@@ -305,6 +305,8 @@ fn main() {
 	assert with_os.c_code.contains('#define SYS_getrandom 318'), with_os.c_code
 	assert with_os.c_code.contains('#define SYS_getrandom 355'), with_os.c_code
 	assert with_os.c_code.contains('#define SYS_getrandom 384'), with_os.c_code
+	assert with_os.c_code.contains('#elif defined(__s390x__)\n#define SYS_getrandom 349'), with_os.c_code
+	assert with_os.c_code.contains('#elif defined(__powerpc__)\n#define SYS_getrandom 359'), with_os.c_code
 	assert with_os.c_code.contains('#define SYS_getrandom 278'), with_os.c_code
 	assert with_os.c_code.contains('#define CTL_KERN 1'), with_os.c_code
 	assert with_os.c_code.contains('#define CTL_VM 2'), with_os.c_code

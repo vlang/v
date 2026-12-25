@@ -2073,7 +2073,7 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node) 
 			rhs_type = t.node_type(rhs_id)
 		}
 		if !t.is_optional_type_name(lhs_type) || !t.is_optional_type_name(rhs_type) { return none }
-		// This operation compares the __v_option_T wrappers themselves. A payload
+		// This operation compares the __Vo_T wrappers themselves. A payload
 		// smartcast left by an earlier assignment must not leak into this comparison
 		// or into a following wrapper comparison in the same logical condition.
 		t.invalidate_smartcast_for_lvalue(lhs_id)
@@ -2222,7 +2222,7 @@ fn (mut t Transformer) collect_discarded_nil_operand_effects(id NodeId, mut stmt
 	}
 }
 
-// transform_optional_wrapper_expr preserves the __v_option_T wrapper when a prior
+// transform_optional_wrapper_expr preserves the __Vo_T wrapper when a prior
 // payload assignment has left an option smartcast active for the same expression.
 // Wrapper-level operations such as `x == none` and optional equality must inspect
 // `.ok` on the wrapper, not on the smartcasted `.value` payload.
@@ -2461,6 +2461,9 @@ fn (t &Transformer) visible_builtin_struct_lookup_name(name_id u32) ?u32 {
 // transform_in_expr transforms transform in expr data for transform.
 fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_membership(id, node) { return value }
+	}
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
 	rhs := t.node_value(rhs_id)
@@ -3635,7 +3638,8 @@ fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 	}
 	if t.is_fixed_array_type(clean_id) {
 		elem_type := fixed_array_elem_type(clean_id)
-		return elem_type != 0 && t.type_needs_semantic_eq(elem_type)
+		return elem_type != 0 && (is_float_type(t.normalize_type_alias(elem_type))
+			|| t.type_needs_semantic_eq(elem_type))
 	}
 	if t.is_optional_type_name(clean_id) || t.is_interface_type(clean_id) {
 		return true
@@ -3897,6 +3901,11 @@ fn (mut t Transformer) make_interface_semantic_eq_expr(lhs NodeId, rhs NodeId, i
 	}
 	for impl_id in impl_names {
 		if !t.interface_boxed_type_marked(iface_id, impl_id) { continue }
+		// The box scan also marks the container of a boxed `map[K]V` and the generic
+		// base of a boxed `Box[int]`. No value has either type, and neither can be compared.
+		if impl_id == expr_map_type_id || t.interface_auto_str_impl_is_open_generic(impl_id) {
+			continue
+		}
 		type_id := t.interface_impl_type_id(iface_id, impl_id) or { continue }
 		impl_pointer_id := pointer_to(impl_id)
 		lhs_object := t.cast_to(impl_pointer_id, t.make_selector(lhs_value, '_object', flat.source_type_voidptr))

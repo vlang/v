@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module main
 
 import json2 as json
@@ -135,9 +136,9 @@ fn test_every_tool_is_named_and_described() {
 	// Every documented tool is present. A name here that no tool implements is a
 	// gap in the catalogue; a tool here that this list omits is a silent addition.
 	for expected in ['v_project_info', 'v_modules', 'v_files', 'v_ast', 'v_symbols', 'v_symbol_at',
-		'v_references', 'v_stdlib_doc', 'v_check', 'v_verify', 'v_build', 'v_fmt_check', 'v_vet',
-		'v_affected', 'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills', 'v_run',
-		'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
+		'v_references', 'v_stdlib_doc', 'v_doc', 'v_check', 'v_verify', 'v_build', 'v_fmt_check',
+		'v_vet', 'v_affected', 'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills',
+		'v_run', 'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
 		assert expected in names, '${expected} is missing from the catalogue'
 	}
 }
@@ -1471,7 +1472,7 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 					properties := raw_tool.as_map()
 					assert 'title' !in properties, 'tools/list must omit the redundant title for ${properties['name']!.str()}'
 				}
-				expected := (if read_only { 21 } else { 24 }) + (if with_vls { 1 } else { 0 })
+				expected := (if read_only { 22 } else { 25 }) + (if with_vls { 1 } else { 0 })
 				assert response.result.tools.len == expected, line
 				for tool in response.result.tools {
 					schema_type := tool.input_schema['type'] or { panic('missing schema type for ${tool.name}') }
@@ -2894,4 +2895,29 @@ fn test_parse_verify_summary_rejects_malformed_count() {
 	if _ := parse_verify_summary('0 functions checked from the selection; x skipped; verification is incomplete') {
 		assert false
 	}
+}
+
+fn test_doc_search_then_read() {
+	root := probe_root()!
+	os.mkdir_all(os.join_path(root, 'doc'))!
+	ws := new_workspace(root, root, true)
+	path := os.join_path(root, 'doc', 'docs.md')
+	os.write_file(path, '# Intro\n' + '界'.repeat(250) + 'needle\n## Needle\n```sh\n# example\n```\n### Nested\nprivate\n')!
+	page := json.decode[DocPage](call_tool_on(ws, 'v_doc', '{"query":"NEEDLE"}'))!
+	assert page.total == 2
+	assert page.matches[0].line == 3
+	assert page.matches[1].excerpt.contains('needle')
+	assert page.matches[1].excerpt.runes().len <= 200
+	section := call_tool_on(ws, 'v_doc', '{"line":3}')
+	assert field(section, 'text') == '## Needle\n```sh\n# example\n```'
+	for args in ['{}', '{"query":" "}', '{"line":5}', '{"line":0}', '{"line":3,"query":"needle"}'] {
+		assert field(call_tool_on(ws, 'v_doc', args), 'error') != ''
+	}
+	os.write_file(path, '## Needle\n'.repeat(7))!
+	first := json.decode[DocPage](call_tool_on(ws, 'v_doc', '{"query":"needle"}'))!
+	assert first.matches.len == 5
+	assert first.total == 7
+	last := json.decode[DocPage](call_tool_on(ws, 'v_doc', '{"query":"needle","offset":5}'))!
+	assert last.matches.len == 2
+	assert last.matches[0].line == 6
 }

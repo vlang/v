@@ -78,8 +78,29 @@ fn compress_with_profile(data []u8, profile MatchProfile, format Format) []u8 {
 	return wrap_payload(format, data, payload)
 }
 
+// max_expansion_per_byte returns an upper bound on the output one payload byte
+// can produce for `profile`: a match tag and its offset varint take at least
+// two bytes and emit at most `max_match + 127` bytes, while a literal run emits
+// less than it consumes.
+fn max_expansion_per_byte(profile MatchProfile) u64 {
+	return u64(profile.max_match + 127)
+}
+
+// max_dictionary_output returns an upper bound on the output of a dictionary
+// codec: every code consumes at least one payload byte and an entry extends an
+// earlier entry by at most one byte, so the total output is at most quadratic
+// in the payload size.
+fn max_dictionary_output(payload_len int) u64 {
+	return u64(payload_len) * u64(payload_len)
+}
+
 fn decompress_with_profile(data []u8, profile MatchProfile, format Format) ![]u8 {
 	payload, expected_len := unwrap_payload(data, format)!
+	// Reject a declared length the payload cannot possibly produce before
+	// sizing the output buffer from it.
+	if u64(expected_len) > u64(payload.len) * max_expansion_per_byte(profile) {
+		return error('invalid lz stream: declared length ${expected_len} exceeds what the payload can produce')
+	}
 	mut out := []u8{cap: int(expected_len)}
 	mut pos := 0
 	for pos < payload.len {
@@ -89,6 +110,9 @@ fn decompress_with_profile(data []u8, profile MatchProfile, format Format) ![]u8
 			literal_len := int(control & 0x7f) + 1
 			if pos + literal_len > payload.len {
 				return error('invalid lz stream: truncated literal')
+			}
+			if i64(out.len) + i64(literal_len) > expected_len {
+				return error('invalid lz stream: output exceeds declared length')
 			}
 			out << payload[pos..pos + literal_len]
 			pos += literal_len
@@ -102,6 +126,9 @@ fn decompress_with_profile(data []u8, profile MatchProfile, format Format) ![]u8
 		pos = next_pos
 		if offset == 0 || offset > u64(max_i64) || i64(offset) > i64(out.len) {
 			return error('invalid lz stream: bad match offset')
+		}
+		if i64(out.len) + i64(match_len) > expected_len {
+			return error('invalid lz stream: output exceeds declared length')
 		}
 		offset_int := int(offset)
 		base := out.len - offset_int

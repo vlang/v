@@ -108,7 +108,7 @@ pub fn unix_now() i64 {
 	$if vlibc ?&& !i386 {
 		return vlibc_now_realtime_ns() / 1_000_000_000
 	}
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		sec, _ := bare_realtime_parts()
 		return sec
 	} $else {
@@ -123,7 +123,7 @@ pub fn ticks() i64 {
 	$if vlibc ?&& !i386 {
 		return vlibc_now_realtime_ns() / 1_000_000
 	}
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		sec, nanos := bare_realtime_parts()
 		return sec * 1000 + i64(nanos / 1_000_000)
 	} $else $if windows {
@@ -167,12 +167,11 @@ fn convert_ctime(t C.tm, nanosecond int) Time {
 // On Windows, calendar conversion does not depend on the date range of `gmtime`.
 pub fn (t Time) strftime(fmt string) string {
 	mut strftime_fmt := fmt
-	mut strftime_unix := t.unix()
+	strftime_unix := t.local_unix()
 	if loc := t.location() {
 		zone := loc.zone_at(t.unix()) or { Zone{} }
 		strftime_fmt = strftime_location_format(fmt, zone.name, strftime_zone_offset(zone.offset),
 			t.unix().str())
-		strftime_unix = t.local_unix()
 	}
 	mut tm := C.tm{}
 	$if windows {
