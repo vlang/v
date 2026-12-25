@@ -1219,6 +1219,31 @@ fn (tc &TypeChecker) diagnostic_depends_on_type_params(id flat.NodeId, fn_idx in
 	return depends
 }
 
+// drop_type_param_dependent_errors removes the errors from `first` on that are about
+// a statement of the generic function `fn_node` that depends on its type parameters.
+fn (mut tc TypeChecker) drop_type_param_dependent_errors(fn_node flat.Node, fn_idx int, first int) {
+	if tc.fn_context.generic_params.len == 0 {
+		return
+	}
+	mut params := map[u32]bool{}
+	for param in tc.fn_context.generic_params {
+		params[param] = true
+	}
+	dependent := tc.type_param_dependent_names(fn_node, params)
+	mut statements := map[int]bool{}
+	mut kept := first
+	for i in first .. tc.errors.len {
+		err := tc.errors[i]
+		if !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
+			statements)
+		{
+			tc.errors[kept] = err
+			kept++
+		}
+	}
+	tc.errors.trim(kept)
+}
+
 // enclosing_body_statement returns the statement of the body of the function
 // `fn_idx`, or of a block in it, that holds `id`.
 fn (tc &TypeChecker) enclosing_body_statement(id flat.NodeId, fn_idx int) ?flat.NodeId {
