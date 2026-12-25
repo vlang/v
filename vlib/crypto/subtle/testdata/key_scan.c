@@ -8,7 +8,8 @@
 // the old block is then searched after its release, and the new one already holds the copy when it is
 // reported. A map that grows reallocates, so do not keep a secret in a map either.
 // A test must not leave copies of a pattern in memory it releases before `key_scan_begin`: the code under
-// test can be given that memory, and the copy is then counted. Keep the expected secrets on the stack.
+// test can be given that memory, and the copy is then counted. Keep the expected secrets on the stack,
+// or in memory that is not released before the search ends, and wipe every other copy.
 #include <stdint.h>
 #include <string.h>
 

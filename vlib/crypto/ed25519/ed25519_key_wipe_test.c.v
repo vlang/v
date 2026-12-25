@@ -46,8 +46,8 @@ fn skip_prealloc() bool {
 	return false
 }
 
-// add_bytes registers the first and the last part of the `n` bytes at `p`. The search does not look
-// at the stack, so a secret held in a fixed array there is registered without leaving a copy.
+// add_bytes registers the first and the last part of the `n` bytes at `p`, which must stay live and
+// unreleased until the search ends.
 fn add_bytes(p &u8, n int) {
 	assert n >= part_size
 	C.key_scan_add(p, part_size)
@@ -55,8 +55,9 @@ fn add_bytes(p &u8, n int) {
 }
 
 // Secrets holds what signing with `seed` computes on the way, worked out here before the search. It is
-// kept in fixed arrays on the stack, and every heap copy made while working it out is wiped, so that
-// the code under test cannot be handed memory that still holds one.
+// kept in fixed arrays that are never released (V may put a `Secrets` on the heap when the address of a
+// field is taken), and every other copy made while working it out is wiped before it is released, so
+// that the code under test cannot be handed memory that still holds one.
 struct Secrets {
 mut:
 	seed       [32]u8
@@ -104,7 +105,7 @@ fn secrets_of(seed []u8, message []u8) Secrets {
 	sec.clamped[31] |= 64
 	mut s := edwards25519.new_scalar()
 	mut low := heap_copy(unsafe { &sec.seed_hash[0] }, 32)
-	s.set_bytes_with_clamping(low) or { panic(err) }
+	s.set_bytes_with_clamping(unsafe { low[..] }) or { panic(err) }
 	subtle.secure_zero(mut low)
 	unsafe { low.free() }
 	mut s_bytes := s.bytes()
@@ -123,7 +124,7 @@ fn secrets_of(seed []u8, message []u8) Secrets {
 	mut wide := heap_copy(unsafe { &msg_digest[0] }, 64)
 	take(unsafe { &sec.msg_digest[0] }, 64, mut msg_digest)
 	mut r := edwards25519.new_scalar()
-	r.set_uniform_bytes(wide) or { panic(err) }
+	r.set_uniform_bytes(unsafe { wide[..] }) or { panic(err) }
 	subtle.secure_zero(mut wide)
 	unsafe { wide.free() }
 	mut r_bytes := r.bytes()

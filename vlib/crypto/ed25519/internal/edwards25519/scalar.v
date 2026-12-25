@@ -177,13 +177,21 @@ pub fn (mut s Scalar) set_bytes_with_clamping(x []u8) !Scalar {
 // bytes returns the canonical 32-byte little-endian encoding of s.
 pub fn (mut s Scalar) bytes() []u8 {
 	mut buf := []u8{len: 32}
-	copy(mut buf, s.s[..])
+	// Element by element: slicing `s.s` would leave a heap copy of the secret scalar.
+	for i in 0 .. 32 {
+		buf[i] = s.s[i]
+	}
 	return buf
 }
 
 // equal returns 1 if s and t are equal, and 0 otherwise.
 pub fn (s Scalar) equal(t Scalar) int {
-	return subtle.constant_time_compare(s.s[..], t.s[..])
+	// Element by element and in constant time: slicing `s.s` would leave heap copies of the scalars.
+	mut diff := u8(0)
+	for i in 0 .. 32 {
+		diff |= s.s[i] ^ t.s[i]
+	}
+	return subtle.constant_time_byte_eq(diff, 0)
 }
 
 // sc_mul_add and sc_reduce are ported from the public domain, “ref10”

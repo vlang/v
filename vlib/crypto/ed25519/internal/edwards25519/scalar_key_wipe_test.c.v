@@ -4,6 +4,8 @@
 // in heap memory, live or released. See crypto/subtle/testdata/key_scan.c for how the search works.
 module edwards25519
 
+import crypto.subtle
+
 #flag @VEXEROOT/vlib/crypto/subtle/testdata/key_scan.o
 #include "@VEXEROOT/vlib/builtin/track_heap_decls.h"
 
@@ -65,6 +67,27 @@ fn test_multiply_add_leaves_no_input() {
 	want.multiply(x, y)
 	want.add(want, z)
 	assert out == want
+}
+
+fn test_bytes_and_equal_leave_no_copy() {
+	if skip_prealloc() {
+		return
+	}
+	mut x := scalar_from(4)
+	y := scalar_from(5)
+	C.key_scan_reset()
+	add_pattern(&x.s[0], 32) // bits 0, 1
+	add_pattern(&y.s[0], 32) // bits 2, 3
+	C.key_scan_begin()
+	mut b := x.bytes()
+	same := b[0] == x.s[0] && b[31] == x.s[31]
+	subtle.secure_zero(mut b)
+	unsafe { b.free() }
+	eq := x.equal(y)
+	found := C.key_scan_end()
+	assert found == 0, 'found ${found:b}'
+	assert same
+	assert eq == 0
 }
 
 fn test_setting_a_scalar_leaves_no_input() {
