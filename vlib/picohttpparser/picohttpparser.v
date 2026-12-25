@@ -242,7 +242,7 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 				pret.err = 'error parsing request: invalid header name'
 				return unsafe { nil }
 			}
-			r.headers[i].name = unsafe { tos(name_start, name_len) }
+			r.headers[i].name = unsafe { name_start.vstring_literal_with_len(name_len) }
 
 			unsafe { buf++ }
 			for { // CHECK_EOF
@@ -274,7 +274,7 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 			unsafe { value_end-- }
 		}
 
-		r.headers[i].value = unsafe { tos(buf, value_end - buf) }
+		r.headers[i].value = unsafe { buf.vstring_literal_with_len(value_end - buf) }
 		r.num_headers++
 
 		unsafe {
@@ -445,6 +445,8 @@ fn get_token_length_to_eol(buf_start &u8, buf_end &u8, mut pret Pret) int {
 	return token_len
 }
 
+// Token and header strings borrow the request buffer. Mark these views as non-owning
+// so autofree cannot release the caller's storage on reassignment or scope exit.
 // following functions are #define in the C version, but inline here for better readability
 
 @[inline]
@@ -467,7 +469,7 @@ fn advance_token(tok_start &u8, tok_end &u8, mut pret Pret) string {
 	}
 
 	pret.ret = unsafe { buf - tok_start }
-	return unsafe { tos(tok_start, pret.ret) }
+	return unsafe { tok_start.vstring_literal_with_len(pret.ret) }
 }
 
 // advance_token2 scans pipeline tokens without validating each character.
@@ -482,7 +484,7 @@ fn advance_token2(tok_start &u8, tok_end &u8, mut pret Pret) string {
 				i++
 			}
 			pret.ret = i
-			return unsafe { tos(tok_start, len) }
+			return unsafe { tok_start.vstring_literal_with_len(len) }
 		}
 		i++
 	}
