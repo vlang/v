@@ -802,6 +802,51 @@ fn sent_from_branches(h &Holder) Item {
 	}
 }
 
+// Each call of a lambda returns its value.
+@[manualfree]
+fn returned_by_lambda(h &Holder) Item {
+	s := h.texts['a']
+	f := || s
+	return Item{
+		tag:  f()
+		tag2: f()
+	}
+}
+
+@[manualfree]
+fn returned_by_lambda_of_value(h Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	f := || s
+	o.names << f()
+	o.names << f()
+	return o
+}
+
+fn (h &Holder) each(f fn (int) string) []string {
+	mut r := []string{}
+	for i in 0 .. 3 {
+		r << f(i)
+	}
+	return r
+}
+
+@[manualfree]
+fn collected_from_lambda(h &Holder) Item {
+	s := h.texts['a']
+	return Item{
+		names: h.each(|i| s)
+	}
+}
+
+@[manualfree]
+fn collected_from_lambda_branch(h &Holder) Item {
+	s := h.texts['a']
+	return Item{
+		names: h.each(|i| if i > 0 { s } else { 'n' })
+	}
+}
+
 fn store_unlisted_uses() {
 	x := 'ta'.repeat(4)
 	for _ in 0 .. 2 {
@@ -849,6 +894,11 @@ fn store_unlisted_uses() {
 		assert multi.tag + multi.tag2 == x + x && multi.names == [x, x]
 		branches := sent_from_branches(&h)
 		assert branches.tag + branches.tag2 == x + x
+		lambda := returned_by_lambda(&h)
+		assert lambda.tag + lambda.tag2 == x + x
+		assert returned_by_lambda_of_value(h).names == [x, x]
+		assert collected_from_lambda(&h).names == [x, x, x]
+		assert collected_from_lambda_branch(&h).names == ['n', x, x]
 		assert h.texts['a'] == x
 		assert h.items['a'].tag == x
 		assert h.lists['a'] == [x, x]

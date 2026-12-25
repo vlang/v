@@ -409,7 +409,9 @@ fn (tc &TypeChecker) ownership_scan_manualfree_closure(node &flat.Node, mut scan
 		} else if child.kind == .ident && node.kind == .fn_literal {
 			tc.ownership_note_manualfree_use(child_id, mut scan)
 		} else {
-			tc.ownership_scan_manualfree(child_id, false, mut scan)
+			// The body of a lambda is the value that each call returns.
+			is_result := node.kind == .lambda_expr && i == node.children_count - 1
+			tc.ownership_scan_manualfree(child_id, is_result, mut scan)
 		}
 	}
 	scan.closure_depth--
