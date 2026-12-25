@@ -38,7 +38,8 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 	mut field_read_addrs := []ssa.ValueID{}
 	for fi in 0 .. m.funcs.len {
 		func := m.funcs[fi]
-		if func.blocks.len < 2 {
+		// Even without a loop, a field read can replace a whole struct copy.
+		if func.blocks.len == 0 {
 			continue
 		}
 		entry := func.blocks[0]
