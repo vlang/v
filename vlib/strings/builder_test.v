@@ -666,3 +666,22 @@ fn test_every_way_of_writing_a_rune_gives_the_same_bytes() {
 		assert [r].string().hex() == expected, 'rune 0x${u32(r):x}'
 	}
 }
+
+fn test_str_and_free_returns_content_and_clears_builder() {
+	mut b := strings.new_builder(64)
+	b.write_string('item_')
+	b.write_decimal(42)
+	assert b.str_and_free() == 'item_42'
+	assert b.len == 0
+	assert b.cap == 0
+	assert b.data == unsafe { nil }
+	// The builder may be initialized again after str_and_free.
+	b = strings.new_builder(8)
+	b.write_string('ok')
+	assert b.str_and_free() == 'ok'
+	// Empty builders return an empty string.
+	mut empty := strings.new_builder(16)
+	assert empty.str_and_free() == ''
+	assert empty.len == 0
+	assert empty.data == unsafe { nil }
+}

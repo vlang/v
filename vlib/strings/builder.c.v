@@ -419,6 +419,36 @@ pub fn (mut b Builder) str() string {
 	return s
 }
 
+// str_and_free returns all of the accumulated buffer content as a string and
+// frees the builder's buffer. Unlike str(), it does not leave b reusable: b
+// must not be used after this call unless it is reassigned from new_builder().
+// It avoids leaving a builder allocation behind under `-gc none`, and avoids
+// the extra NUL-termination byte that str() appends before copying.
+@[manualfree]
+pub fn (mut b Builder) str_and_free() string {
+	if b.len == 0 {
+		unsafe { b.free() }
+		return ''
+	}
+	// Builder is a `[]u8` whose `.data` sits past an array header, so it cannot
+	// be handed to a string directly; copy the bytes into a string allocation
+	// and release the builder's own buffer.
+	buf := unsafe { malloc_noscan(b.len + 1) }
+	unsafe {
+		vmemcpy(buf, b.data, b.len)
+		buf[b.len] = u8(0)
+	}
+	s := unsafe { buf.vstring_with_len(b.len) }
+	unsafe {
+		b.free()
+		b.data = nil
+		b.len = 0
+		b.cap = 0
+		b.offset = 0
+	}
+	return s
+}
+
 // ensure_cap ensures that the buffer has enough space for at least `n` bytes by growing the buffer if necessary.
 pub fn (mut b Builder) ensure_cap(n int) {
 	// Work through the underlying array pointer, instead of taking a pointer

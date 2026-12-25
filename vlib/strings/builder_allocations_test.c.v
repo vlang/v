@@ -70,3 +70,25 @@ fn test_aliased_transfer_releases_buffers_during_and_after_growth() {
 	check_aliased_transfer_cleanup(6)
 	check_aliased_transfer_cleanup(64)
 }
+
+// str_and_free consumes the builder's allocation instead of leaving it behind
+// when the caller frees only the returned string.
+@[manualfree]
+fn check_str_and_free_cleanup(capacity int) {
+	C.builder_heap_start()
+	mut b := strings.new_builder(capacity)
+	b.write_string('item_')
+	b.write_decimal(123)
+	s := b.str_and_free()
+	assert s == 'item_123'
+	assert b.data == nil
+	assert b.cap == 0
+	unsafe { s.free() }
+	live := C.builder_heap_stop()
+	assert live == 0
+}
+
+fn test_str_and_free_leaves_no_builder_allocation() {
+	check_str_and_free_cleanup(0)
+	check_str_and_free_cleanup(64)
+}
