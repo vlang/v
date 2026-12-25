@@ -177,7 +177,7 @@ fn main() {
 		mut g := FlatGen.new()
 		g.set_target(pref.target_from('linux', 'amd64')!)
 		generated := g.gen_with_used_options(a, used, &tc, true)
-		assert generated.contains('Resource__free((main__Resource*)memdup(&value,'), generated
+		assert generated.contains('Resource__free((main__Resource*)memdup_noscan(&value,'), generated
 		assert !generated.contains('Resource__free(&value)'), generated
 	}
 }
@@ -231,7 +231,7 @@ pub fn (mut value Resource) free() {
 			g.set_target(pref.target_from('linux', 'amd64')!)
 			generated := g.gen_with_used_options(a, used, &tc, true)
 			if declaration.len == 0 {
-				assert generated.contains('shadowdrop__Resource__free((shadowdrop__Resource*)memdup(&shadow,'), generated
+				assert generated.contains('shadowdrop__Resource__free((shadowdrop__Resource*)memdup_noscan(&shadow,'), generated
 			} else {
 				assert generated.contains('shadowdrop__Resource__free(&shadow)'), generated
 			}

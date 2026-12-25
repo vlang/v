@@ -6901,7 +6901,9 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 					if int(inner_id) >= 0 {
 						inner := &c.a.nodes[int(inner_id)]
 						if inner.kind == .struct_init {
+							// Codegen picks the helper by whether the copied struct holds pointers.
 							calls << 'memdup'
+							calls << 'memdup_noscan'
 						}
 					}
 				}
@@ -8403,7 +8405,9 @@ fn (c &CallCollector) collect_top_level_expr_calls(id flat.NodeId, cur_module st
 					if int(inner_id) >= 0 {
 						inner := c.a.node(inner_id)
 						if inner.kind == .struct_init {
+							// Codegen picks the helper by whether the copied struct holds pointers.
 							calls << 'memdup'
+							calls << 'memdup_noscan'
 						}
 					}
 				}
