@@ -408,10 +408,21 @@ Run `v verify --agent --only pick --against old.v current.v` to compare the retu
 of the same function in two independently type-checked files. The verifier checks safety
 on both sides and compares the results for every positional input, including paths through
 branches and local assignments. A mismatch can produce a counterexample using the current
-parameter names. Both versions need matching built-in integer or Boolean inputs by value
-and a matching scalar result. The comparison requires total, modeled functions without
+parameter names. Both versions need matching inputs and scalar results. Inputs can be built-in
+integers, Booleans, strings or immutable dynamic arrays of integers or Booleans. Both
+versions see the same symbolic contents and lengths. A counterexample can report a
+length without listing the elements. The comparison requires total, modeled functions without
 preconditions, calls, recursion or extra symbolic inputs. It excludes I/O, shared state and
 allocation. It makes no claim about performance or functions outside the selection.
+
+Add `--preserve-contracts` to `--against` to allow preconditions and check compatibility.
+For every input allowed by the old preconditions, the new function must accept that input
+and return the same value. On those inputs, **every** result allowed by the new postconditions
+must satisfy the old ones. This catches a deleted guarantee even when the body is unchanged.
+For example, replacing `ensures result == x` with `ensures result >= 0` for nonnegative
+`x` fails because the new contract permits other nonnegative results. The counterexample's
+`result` is a hypothetical value allowed by the contract. Each body is also checked under
+its own preconditions. Postcondition expressions must be safe for arbitrary result values.
 
 Each of these modes takes one current file. Use them separately from builds, certificates,
 partial coverage, C checks, test output and `--equivalent`.

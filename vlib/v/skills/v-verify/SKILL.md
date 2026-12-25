@@ -34,6 +34,7 @@ allow. A contract that compiles is not a contract that is proved.
 | Check emitted unsigned arithmetic | `v verify --check-c-backend mix.v` |
 | Write a checked proof repair | `v verify --agent --repair fixed.v current.v` |
 | Preview a contract | `v verify --agent --only successor --infer-contracts current.v` |
+| Check contract compatibility | Add `--preserve-contracts` to the version comparison below |
 | Compare versions | `v verify --agent --only pick --against old.v current.v` |
 | Compare scalar functions | `v verify --only optimized --equivalent reference .` |
 | Build after verification | `v verify --build ./app .` |

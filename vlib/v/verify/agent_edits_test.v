@@ -100,3 +100,53 @@ fn test_version_comparison_branches_types_and_coverage() ! {
 		}
 	}
 }
+
+fn test_contract_preservation_quantifies_over_results_independent_of_body() ! {
+	old := agent_input('fn pick(x int) int requires x >= 0 ensures result == x { return x }')
+	if _ := generate_selected([old], 64, only: 'pick', preserve_contracts: true) {
+		assert false
+	}
+	for idx, code in [
+		'fn pick(y int) int ensures result == y { return y }',
+		'fn pick(y int) int requires y > 0 ensures result == y { return y }',
+		'fn pick(y int) int requires y >= 0 ensures result >= 0 { return y }',
+		'fn pick(y int) int { return y }',
+	] {
+		program := generate_selected([agent_input(code)], 64,
+			only:               'pick'
+			against:            [old]
+			preserve_contracts: true
+		)!
+		assert program.obligations.len >= 3
+		solver := os.find_abs_path_of_executable('z3') or { continue }
+		for goal in program.obligations {
+			answer := check(goal, SolverConfig{ executable: solver })!
+			fails := (idx == 1 && goal.description.starts_with('accepts all'))
+				|| (idx >= 2 && goal.description.starts_with('preserves postconditions'))
+			if fails {
+				assert answer.status == .disproved, answer.str()
+			} else {
+				assert answer.status == .proved, answer.str()
+			}
+		}
+	}
+}
+
+fn test_sequence_version_comparison_shares_contents_and_length() ! {
+	for typ in ['[]u8', 'string'] {
+		old := agent_input('fn first(a ${typ}) u8 { if a.len == 0 { return 0 }; return a[0] }')
+		for idx, fallback in ['0', '1'] {
+			current := agent_input('fn first(b ${typ}) u8 { if b.len > 0 { return b[0] }; return ${fallback} }')
+			program := generate_selected([current], 64, only: 'first', against: [old])!
+			solver := os.find_abs_path_of_executable('z3') or { continue }
+			for goal in program.obligations {
+				answer := check(goal, SolverConfig{ executable: solver })!
+				if idx == 1 && goal.description.contains('same return value') {
+					assert answer.status == .disproved, answer.str()
+				} else {
+					assert answer.status == .proved, answer.str()
+				}
+			}
+		}
+	}
+}

@@ -3057,6 +3057,8 @@ fn test_v_verify_validates_version_paths_and_requirements() {
 	os.write_file(probe_path('guard.v'), 'module main\nfn f(x int) int { return x }')!
 	missing := call_tool_on(ws, 'v_verify', '{"path":"guard.v","against":"missing_old.v"}')
 	assert missing.contains('workspace file'), missing
+	no_baseline := call_tool_on(ws, 'v_verify', '{"path":"guard.v","preserve_contracts":true}')
+	assert no_baseline.contains('preserve_contracts requires against'), no_baseline
 	invalid := call_tool_on(ws, 'v_verify', '{"path":"guard.v","require":"--repair"}')
 	assert invalid.contains('invalid verification requirements'), invalid
 	if solver_path() == '' { return }
