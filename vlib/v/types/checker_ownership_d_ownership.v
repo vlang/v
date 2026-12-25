@@ -6196,8 +6196,12 @@ fn (tc &TypeChecker) ownership_call_buffer_memory_op(call_id flat.NodeId) ?bool 
 }
 
 fn (tc &TypeChecker) ownership_call_is_builtin(call_id flat.NodeId, name string) bool {
-	// A module may declare its own function with a builtin name.
-	resolved := tc.resolved_call_name(call_id) or { name }
+	// A module may declare its own function with a builtin name. The prescan has no
+	// resolved calls yet, so look the name up in the current module first.
+	resolved := tc.resolved_call_name(call_id) or {
+		qname := tc.qualify_fn_name(name)
+		if qname in tc.fn_ret_types { qname } else { name }
+	}
 	return resolved in [name, 'builtin.${name}'] && tc.ownership_fn_declared_in_builtin(name)
 }
 
