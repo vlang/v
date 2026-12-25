@@ -305,6 +305,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	}
 	tc.ownership.temporaries_ready = true
 	tc.ownership_prepare_field_drops()
+	tc.ownership_prepare_swaps()
 }
 
 fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bool {

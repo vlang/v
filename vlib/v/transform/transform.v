@@ -21355,7 +21355,14 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 	mut lhs_ids := []NodeId{}
 	mut tmp_names := []string{}
 	mut lhs_was_moved := []bool{len: lhs_count}
-	if !isnil(t.tc) {
+	// A swap such as `a, b = b, a` of locals that own their values moves each value to
+	// another of them. So no value needs a copy, and no old value is lost.
+	is_swap := !isnil(t.tc) && t.tc.ownership_swap_moves_values(t.multi_assign_lhs_id(node, 0))
+	if is_swap {
+		for i in 0 .. lhs_count {
+			lhs_was_moved[i] = true
+		}
+	} else if !isnil(t.tc) {
 		for i in 0 .. lhs_count {
 			lhs_id := t.multi_assign_lhs_id(node, i)
 			if t.tc.ownership_assignment_reinitializes_moved_value(lhs_id) {
@@ -21407,7 +21414,7 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 		} else {
 			t.transform_expr(rhs_id)
 		}
-		if lhs_type != 0 {
+		if lhs_type != 0 && !is_swap {
 			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, lhs_type)
 		}
 		t.drain_pending(mut result)

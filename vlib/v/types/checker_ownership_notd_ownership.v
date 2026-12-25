@@ -132,6 +132,11 @@ pub fn (tc &TypeChecker) ownership_expr_moves_storage(_ flat.NodeId, _ flat.Node
 	return false
 }
 
+// ownership_swap_moves_values reports no moved swaps when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_swap_moves_values(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_expr_creates_owned_value reports no owned-value creation when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(_ flat.NodeId) bool {
 	return false
