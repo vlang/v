@@ -5194,7 +5194,12 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 				|| !tc.ownership_array_uses_only_append(*tc.a.node(rhs), result.value, false) {
 				return false
 			}
-			typ := unalias_type(tc.resolve_type(rhs))
+			mut typ := unalias_type(tc.resolve_type(rhs))
+			if typ is Array && typ.elem_type is Unknown {
+				// The elements can read parameters, which have no scope yet. The array
+				// is the result of the function, so that has its type.
+				typ = unalias_type(tc.parse_type(fn_node.typ))
+			}
 			if typ !is Array || typ.elem_type is Unknown {
 				return false
 			}
@@ -5202,7 +5207,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 			// storage that nothing else keeps.
 			elems_need_proof = tc.ownership_type_requires_destruction(typ.elem_type)
 			if elems_need_proof && !tc.ownership_prescan_array_starts_empty(rhs)
-				&& !tc.ownership_prescan_fresh_array_element(rhs, map[string]Type{}) {
+				&& !tc.ownership_prescan_fresh_array_element(rhs, local_types) {
 				return false
 			}
 			declared = true
@@ -6553,6 +6558,11 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 	if node.kind == .string_interp {
 		return tc.ownership_string_interp_allocates(tc.ownership_unwrap_expr(id))
 	}
+	if node.kind == .infix && node.op == .plus
+		&& tc.ownership_prescan_is_string(tc.ownership_unwrap_expr(id), local_types) {
+		// A concatenation allocates a new string.
+		return true
+	}
 	if node.kind == .assoc && node.children_count > 0 {
 		// `T{...base, f: v}` copies a field or an element of another value with its
 		// own fields cloned, because the owner of the base still frees it. The
@@ -6780,6 +6790,64 @@ fn (mut tc TypeChecker) ownership_prescan_builtin_string_method_call(node flat.N
 	}
 	return unalias_type(recv_type) is String
 		&& tc.ownership_fn_declared_in_builtin('string.${callee.value}')
+}
+
+// ownership_prescan_is_string reports a value proven to have exactly the builtin type `string`.
+// A concatenation has it when both operands do. One operand is not enough: the other one can be
+// an alias of `string` with its own `+`, which may return an operand instead of new storage. An
+// operand of an alias, generic or unknown type is not proven, so its concatenation stays unfreed.
+fn (mut tc TypeChecker) ownership_prescan_is_string(id flat.NodeId, local_types map[string]Type) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	match node.kind {
+		.string_literal, .string_interp {
+			return true
+		}
+		.infix {
+			return node.op == .plus && node.children_count == 2
+				&& tc.ownership_prescan_is_string(tc.a.child(node, 0), local_types)
+				&& tc.ownership_prescan_is_string(tc.a.child(node, 1), local_types)
+		}
+		.call {
+			if node.children_count == 0 {
+				return false
+			}
+			callee := tc.a.child_node(node, 0)
+			if callee.kind == .ident && callee.value in local_types {
+				// A local function value can hide a function with the same name.
+				return false
+			}
+			if info := tc.ownership_prescan_call_info(*node, local_types) {
+				return info.return_type is String
+			}
+			// The receiver must be a `string` too: an alias can declare a method with the
+			// name of a builtin one.
+			return callee.kind == .selector && callee.children_count > 0
+				&& tc.ownership_prescan_is_string(tc.a.child(callee, 0), local_types)
+				&& tc.ownership_prescan_builtin_fresh_string_call(*node, local_types)
+		}
+		.ident, .selector, .index {
+			if typ := tc.ownership_prescan_field_chain_type(clean_id, local_types) {
+				return typ is String
+			}
+			if node.kind == .index {
+				return false
+			}
+			typ := local_types[tc.ownership_expr_ident_name(clean_id)] or {
+				tc.resolve_type(clean_id)
+			}
+			return typ is String
+		}
+		.cast_expr {
+			return tc.resolve_type(clean_id) is String
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // Only direct parameter-header returns guarantee that a synthetic slice argument
