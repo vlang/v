@@ -300,6 +300,15 @@ NB: the build flags are shared with the run command too:
     folded, and `if` branches with a known condition are pruned. Off by default. Use `-v` to
     see how many branches were pruned.
 
+  -partial-eval-target <fn>
+    Restrict -partial-eval to the named function (qualified or bare). Repeatable.
+
+  -partial-eval-arg <name=value | const-name>
+    Bind a parameter of a -partial-eval-target. `name=value` binds a scalar constant (int,
+    bool or string); a bare `const-name` binds the parameter to that constant, including
+    the `field` paths of a struct constant (`cfg` binds `cfg.route`, `cfg.limit`, ...).
+    Repeatable.
+
   -profile-no-inline
     Skip [inline] functions when profiling.
 

@@ -39,6 +39,10 @@ pub mut:
 	// partial_eval runs the flat-AST partial evaluator before transform lowers
 	// structured control flow.
 	partial_eval bool
+	// partial_eval_targets restricts the pass to these function names.
+	partial_eval_targets []string
+	// partial_eval_args binds `name=value` parameters for the targets.
+	partial_eval_args []string
 	// show_regalloc_stats asks the native backends to report register
 	// allocation statistics after code generation.
 	show_regalloc_stats bool
