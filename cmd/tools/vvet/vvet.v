@@ -17,20 +17,21 @@ import arrays
 @[heap]
 struct Vet {
 mut:
-	opt            Options
-	errors         []VetError
-	warns          []VetError
-	notices        []VetError
-	file           string
-	mod            string
-	filtered_lines FilteredLines
-	fn_attrs       map[int][]string
-	analyze        VetAnalyze
-	regex_vars     map[string]bool
-	string_vars    map[string]bool
-	a              &flat.FlatAst = unsafe { nil }
-	source         string
-	prefs          ?&pref.Preferences
+	opt             Options
+	errors          []VetError
+	warns           []VetError
+	notices         []VetError
+	file            string
+	mod             string
+	filtered_lines  FilteredLines
+	fn_attrs        map[int][]string
+	analyze         VetAnalyze
+	regex_vars      map[string]bool
+	string_vars     map[string]bool
+	a               &flat.FlatAst = unsafe { nil }
+	source          string
+	prefs           ?&pref.Preferences
+	unsafe_trial_id int
 }
 
 struct Options {
@@ -43,6 +44,9 @@ struct Options {
 	fn_sizing           bool
 	repeated_code       bool
 	fn_inlining         bool
+	check_unsafe        bool
+	fix_unsafe          bool
+	check_module        bool
 mut:
 	is_vfmt_off bool
 }
@@ -73,6 +77,9 @@ fn main() {
 			repeated_code:       '-r' in vet_options
 			fn_sizing:           '-F' in vet_options
 			fn_inlining:         '-I' in vet_options
+			check_unsafe:        '-u' in vet_options || '-unsafe' in vet_options
+			fix_unsafe:          '-fix' in vet_options
+			check_module:        '-module' in vet_options
 		}
 	}
 	mut paths := cmdline.only_non_options(vet_options)
@@ -188,6 +195,9 @@ fn (mut vt Vet) vet_file(path string) {
 	source_lines := vt.source.split_into_lines()
 	for ln, line in source_lines {
 		vt.vet_line(source_lines, line, ln)
+	}
+	if vt.opt.check_unsafe {
+		vt.check_unsafe_blocks()
 	}
 }
 
