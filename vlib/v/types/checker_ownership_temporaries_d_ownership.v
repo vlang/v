@@ -2614,7 +2614,8 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		return true
 	}
 	// A builtin comparison of strings only reads them, and its result is a bool. So
-	// does a comparison of an option with `none`, which only reads its state, a
+	// does a builtin `==` of arrays of strings or scalars (see
+	// ownership_param_array_comparison_reads), a comparison of an option with `none`, which only reads its state, a
 	// comparison of structs whose operator method only reads them, and a comparison of
 	// pointers (such as `p.data.data == ptr`) or of values that own nothing.
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
@@ -2625,6 +2626,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			if typ := tc.ownership_param_projection_type(operand, parameter, param_type) {
 				if typ is String { continue }
 				if tc.ownership_param_struct_comparison_reads(node, i, typ, walk) { continue }
+				if node.op in [.eq, .ne] && tc.ownership_param_array_comparison_reads(node, typ) {
+					continue
+				}
 				if node.op in [.eq, .ne] && other.kind == .none_expr && unalias_type(typ) is OptionType {
 					continue
 				}
@@ -2718,6 +2722,20 @@ fn (tc &TypeChecker) ownership_is_length_of_call(id flat.NodeId) bool {
 	node := tc.a.node(id)
 	return tc.ownership_projection_is_container_length(id)
 		&& tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, 0))).kind == .call
+}
+
+// ownership_param_array_comparison_reads reports an operand of type typ of an array
+// comparison when the builtin `==` compares the arrays and only reads the elements:
+// strings, numbers, booleans, characters or enums. Its result is a bool, so it cannot
+// keep the storage of the array. An alias can declare its own operator, which can keep
+// its operands, so both operands must be plain arrays and aliases are not resolved.
+fn (tc &TypeChecker) ownership_param_array_comparison_reads(node flat.Node, typ Type) bool {
+	if typ !is Array || tc.resolve_type(tc.a.child(&node, 0)) !is Array
+		|| tc.resolve_type(tc.a.child(&node, 1)) !is Array {
+		return false
+	}
+	elem := *(typ as Array).elem_type
+	return elem is String || elem is Primitive || elem is Char || elem is Rune || elem is Enum
 }
 
 // ownership_scalar_cannot_retain_storage excludes scalars that can encode an address.
@@ -3426,6 +3444,16 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, 
 			has_field = true
 			source = tc.a.child(node, 0)
 			continue
+		}
+		// An element of an array or a byte of a string, such as `f()[0]`.
+		if node.kind == .index && node.children_count == 2 && node.value != 'range'
+			&& node.op != .gated_index {
+			base := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+			if base is Array || base is String {
+				has_field = true
+				source = tc.a.child(node, 0)
+				continue
+			}
 		}
 		if node.kind == .paren && node.children_count == 1 {
 			source = tc.a.child(node, 0)
