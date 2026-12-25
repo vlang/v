@@ -391,8 +391,13 @@ fn describe(n Named) int { return n.name() }
 const first = describe(Dog{})',
 	] {
 		program := generate_partial('early.v', '${source}\nconst items = [4, 5, 6]', 64)!
-		assert program.skipped.any(it.reason.contains('can read `items` before')), source
-		assert !program.obligations.any(it.description.contains('items[2]')), source
+		goals := program.obligations.filter(it.description.contains('items[2]'))
+		assert goals.len > 0, source
+		if config := unknown_code_config() {
+			for goal in goals {
+				assert check(goal, config)!.status != .proved, source
+			}
+		}
 	}
 	// Direct calls are ordered, and a literal needs no code.
 	program := generate_partial('ordered.v', 'const first = last() + apply(limit)
@@ -967,12 +972,10 @@ fn check(a []In) bool {
 
 fn test_mixed_signs_of_wide_integers_are_not_guessed() ! {
 	for op in ['+', '-', '*', '/', '^'] {
-		program := generate_partial('mixed.v', 'fn check(u u32, n int) int {
+		expect_unproved('fn check(u u32, n int) int {
 	x := u ${op} n
 	return 10 / int(x)
-}',
-			64)!
-		assert program.skipped.any(it.function_name == 'check'), op
+}', 'divisor')!
 	}
 }
 
@@ -1000,7 +1003,9 @@ fn check() {
 	a[0] = 5
 	if b.len > 0 { b[0] = 0 }
 	assert a[0] == 5
-}', []string{}, ['a[0] == 5'])!
+}', []string{},
+		// `f` could also take `p &[]int`, which can shorten `a`.
+		['element index is in bounds', 'a[0] == 5'])!
 	// Element writes and appends add no name for a buffer.
 	expect('fn fill(n int, mut b []int) {
 	if b.len > 0 { b[0] = n }
@@ -1220,12 +1225,14 @@ fn check(mut items []Item) {
 	assert xs.len == 1
 }',
 		['xs.len == 3'], ['xs.len == 1'])!
-	program := generate_partial('binding.v', 'struct Item { mut: n int }
+	expect('struct Item { mut: n int }
 fn check(mut items []Item) {
+	k := 3
 	for mut item in items { item = Item{ n: 1 } }
+	assert k == 3
+	assert items[0].n == 0
 }',
-		64)!
-	assert program.skipped.any(it.function_name == 'check')
+		['k == 3'], ['items[0]', 'items[0].n == 0'])!
 }
 
 fn test_endless_and_waiting_loops() ! {
@@ -1719,4 +1726,1087 @@ fn test_an_array_stored_in_an_array_is_shared() ! {
 }',
 		64)!
 	assert program.skipped.len == 1
+}
+
+fn test_operands_that_a_call_changes_can_be_evaluated_twice() ! {
+	declarations := 'struct P { mut: x int }
+fn zero(mut p P) int { p.x = 0 return 1 }
+'
+	expect('${declarations}fn check() {
+	mut p := P{ x: 1 }
+	mut a := [1, 2, 3]
+	a[p.x] = zero(mut p)
+	assert a.len == 3
+	assert a[1] == 1
+}',
+		['a.len == 3'], ['a[p.x]', 'a[1] == 1'])!
+	expect('${declarations}fn half(n int) int { return 100 / n }
+fn check(n int, d int) {
+	mut p := P{ x: 5 }
+	r := half(n) + zero(mut p)
+	assert p.x == 5
+}',
+		[], ['addition does not overflow', 'p.x == 5'])!
+}
+
+fn test_branches_with_several_values() ! {
+	expect('fn check(c int) {
+	mut k := 1
+	a, b := if c > 0 {
+		1, 2
+	} else {
+		k = 2
+		3, 10 / c
+	}
+	assert k == 1 || k == 2
+	assert a == 1
+}',
+		['k == 1 || k == 2'], ['division divisor', 'a == 1'])!
+}
+
+fn test_loops_that_assign_to_a_mut_element() ! {
+	expect('fn check(mut a []int) {
+	k := 3
+	for mut x in a { x = 5 }
+	assert k == 3
+	assert a[0] == 1
+}',
+		['k == 3'], ['a[0]', 'a[0] == 1'])!
+}
+
+fn test_literals_without_a_known_storage() ! {
+	expect('fn check(x u64, y int) {
+	n := 1
+	if x > 4294967295 { assert n == 1 }
+	assert x == 4294967295
+	assert (y & 0xffffffff) == y
+}',
+		['n == 1'], ['x == 4294967295', '(y & 0xffffffff) == y'])!
+	expect('fn check() {
+	n := 1
+	x := 1 << 40
+	assert n == 1
+	assert x == 0
+}',
+		['n == 1'], ['shifted literal fits', 'x == 0'])!
+	expect('fn check(r rune) {
+	if r == -1 { assert r == 5 }
+}', [], ['r == 5'])!
+}
+
+fn test_loops_that_change_the_type_of_an_unmodeled_local() ! {
+	expect('struct N { mut: next &N = unsafe { nil } k int }
+fn make(n int) &N { return &N{ k: n } }
+fn check(p &N, n int) {
+	mut node := unsafe { p }
+	mut b := [1]
+	for i in 0 .. n {
+		for j in 0 .. n {
+			for l in 0 .. n {
+				for u in 0 .. n {
+					if i == l { node = node.next }
+					if u == j { node = make(3) }
+				}
+			}
+		}
+	}
+	assert b[0] == 1
+	assert node.k == 3
+}',
+		['b[0] == 1'], ['node.k == 3'])!
+}
+
+fn test_matches_with_every_case() ! {
+	expect('struct P { x int }
+type Num = int | string | P
+fn check(n Num, b bool, small u8) {
+	mut k := 0
+	match n {
+		int { k = 1 }
+		string { k = 2 }
+		P { k = 3 }
+	}
+	assert k > 0
+	assert k < 3
+	mut j := 0
+	match b {
+		true { j = 1 }
+		false { j = 2 }
+	}
+	assert j > 0
+	assert j == 1
+}',
+		['k > 0', 'j > 0'], ['k < 3', 'j == 1'])!
+	expect('const word = "abc"
+fn check(s string) {
+	k := match s {
+		word { 1 }
+		"x" { 2 }
+		else { 3 }
+	}
+	assert k > 0
+	assert k == 2
+}',
+		['k > 0'], ['k == 2'])!
+	expect('fn check(t int) {
+	mut b := [1, 2]
+	mut r := match t {
+		1 { unsafe { b } }
+		else { [3] }
+	}
+	assert b[0] == 1
+	r[0] = 9
+	assert b.len == 2
+	assert b[0] == 1 && b.len == 2
+}',
+		['b[0] == 1', 'b.len == 2'], ['r[0]', 'b[0] == 1 && b.len == 2'])!
+}
+
+fn test_array_elements_with_computed_defaults() ! {
+	expect('struct D { f int = side() }
+fn side() int { return 3 }
+fn check(n int) {
+	if n < 0 || n > 100 { return }
+	r := []D{len: n + 1}
+	assert r.len == n + 1
+	assert r[0].f == 4
+}',
+		['r.len == n + 1'], ['r[0].f == 4'])!
+}
+
+fn test_threads_can_call_methods() ! {
+	expect('struct Server { mut: n int }
+fn (mut s Server) run(k int) { s.n = k }
+fn check(n int) {
+	mut s := Server{ n: 1 }
+	mut p := &s
+	k := 2
+	spawn p.run(10 / n)
+	assert k == 2
+	assert s.n == 1
+}',
+		['k == 2'], ['division divisor', 's.n == 1'])!
+	program := generate_partial('spawn.v', 'struct Server { n int }
+@[verify]
+@[requires: k > 0]
+fn (s Server) run(k int) { assert k > 0 }
+fn check(s &Server) { spawn s.run(0) }',
+		64)!
+	assert program.skipped.len > 0
+}
+
+fn test_methods_named_at_compile_time_can_change_the_receiver() ! {
+	expect('struct M { mut: a int }
+fn (mut m M) from(x int) { m.a = x }
+fn check[T](v T, n int) {
+	mut m := M{ a: 1 }
+	k := 3
+	\$for method in T.methods {
+		m.\$method(n)
+		assert k == 3
+		assert m.a == 1
+	}
+}
+fn main() { check(M{}, 1) }',
+		['k == 3'], ['m.a == 1'])!
+}
+
+fn test_references_to_unmodeled_elements() ! {
+	expect('struct P { x int }
+struct H { kids []P }
+fn read(p &P) int { return p.x }
+fn check(h H) {
+	k := 3
+	child := h.kids[0]
+	t := read(&child)
+	assert k == 3
+	assert t == 0
+}',
+		['k == 3'], ['h.kids[0]', 't == 0'])!
+}
+
+fn test_updates_on_the_heap() ! {
+	expect('struct P { a int b int }
+fn check(o P) {
+	k := 3
+	r := &P{ ...o, a: 10 / o.b }
+	assert k == 3
+	assert r.b == 4
+}',
+		['k == 3'], ['division divisor', 'r.b == 4'])!
+}
+
+fn test_every_member_of_an_unmodeled_enum_can_be_missing() ! {
+	expect('enum Odd { aa = int(sizeof(int)) bb }
+fn odd(k int) Odd { return unsafe { Odd(k) } }
+fn check() {
+	n := 1
+	mut k := 0
+	match odd(77) {
+		Odd.aa { k = 1 }
+		Odd.bb { k = 2 }
+	}
+	assert n == 1
+	assert k > 0
+}',
+		['n == 1'], ['k > 0'])!
+	// A member can have the name of a type.
+	expect('enum Kind { bool = int(sizeof(int)) other }
+struct Token { kind Kind }
+fn check(t Token) {
+	n := 1
+	mut k := 0
+	match t.kind {
+		Kind.other { k = 1 }
+		Kind.bool { k = 2 }
+	}
+	assert n == 1
+	assert k > 0
+}',
+		['n == 1'], ['k > 0'])!
+}
+
+fn test_unmodeled_values_can_be_other_names_of_arrays() ! {
+	expect('fn yes() bool { return true }
+fn check() {
+	mut s := [1, 2]
+	mut a := [0]
+	mut b := 0
+	b, a = if yes() { 1, s } else { 2, [4] }
+	if a.len > 0 { a[0] = 0 }
+	assert s.len == 2
+	assert s[0] == 1
+	_ = b
+}',
+		['s.len == 2'], ['s[0] == 1'])!
+}
+
+fn test_strings_assigned_in_value_branches() ! {
+	expect('fn check(c bool) {
+	mut s := "ab"
+	n := if c {
+		s = "xyz"
+		1
+	} else {
+		2
+	}
+	assert n == 2 || s.len == 3
+	assert n == 1 || s == "ab"
+	assert s == "ab"
+}',
+		['n == 2 || s.len == 3', 'n == 1 || s == "ab"'], ['s == "ab"'])!
+}
+
+fn test_labelled_jumps_leave_the_named_loop() ! {
+	expect('fn check() {
+	mut n := 0
+	mut k := 0
+	outer: for i in 0 .. 3 {
+		for j in 0 .. 3 {
+			if j == 1 { continue outer }
+			if i == 2 { break outer }
+			n++
+		}
+		k = 9
+	}
+	assert n == 2
+	assert k == 0
+	assert n == 3
+}',
+		['n == 2', 'k == 0'], ['n == 3'])!
+	expect('fn check(n int) {
+	mut s := 0
+	outer: for {
+		for {
+			s = 4
+			if n > 3 { break outer }
+			s = 5
+		}
+	}
+	assert s == 4
+	assert s == 5
+}',
+		['s == 4'], ['s == 5'])!
+}
+
+fn test_jumps_run_the_defers_of_the_blocks_they_leave() ! {
+	expect('fn check(n int) {
+	mut z := 0
+	outer: for i in 0 .. 2 {
+		defer { z += 10 }
+		for _ in 0 .. 2 {
+			defer { z++ }
+			if i == n { continue outer }
+		}
+	}
+	assert n != 0 || z == 23
+	assert n != 5 || z == 24
+	assert z == 24
+}',
+		['n != 0 || z == 23', 'n != 5 || z == 24'], ['z == 24'])!
+}
+
+fn test_jumps_leave_the_arms_of_a_smart_cast() ! {
+	expect('type Sum = int | string | bool
+fn check(xs []Sum) {
+	n := 1
+	mut r := 0
+	for x in xs {
+		match x {
+			int {
+				if x == 3 { break }
+				r = x
+			}
+			string {
+				if x.len == 0 { continue }
+				r = 3
+			}
+			else { r = 1 }
+		}
+	}
+	assert n == 1
+	assert r != 3
+}',
+		['n == 1'], ['symbolic loop expansion', 'r != 3'])!
+}
+
+fn test_value_branches_change_arrays_and_run_defers() ! {
+	expect('fn check(k int) {
+	mut z := 0
+	mut a := [1, 2]
+	v := match k {
+		1 {
+			defer { z += 10 }
+			a << 5
+			z + 1
+		}
+		2 {
+			a[0] = 7
+			5
+		}
+		else { 6 }
+	}
+	assert k != 1 || (z == 10 && v == 1 && a.len == 3)
+	assert k != 2 || (z == 0 && v == 5 && a[0] == 7)
+	assert a[0] == 1
+	assert z == 0
+}',
+		['k != 1', 'k != 2'], ['a[0] == 1', 'z == 0'])!
+}
+
+fn test_struct_updates_with_value_branches() ! {
+	expect('struct Point { x int y int }
+fn check(c bool) {
+	p := Point{ x: 1, y: 2 }
+	q := Point{ ...p, y: if c { 3 } else { 4 } }
+	assert q.x == 1
+	assert q.y == 3 || q.y == 4
+	assert q.y == 3
+}',
+		['q.x == 1', 'q.y == 3 || q.y == 4'], ['assert q.y == 3'])!
+}
+
+fn test_static_and_shared_variables_are_unknown() ! {
+	expect('@[unsafe]
+fn check() {
+	k := 1
+	mut static n := 0
+	n++
+	assert k == 1
+	assert n == 1
+}',
+		['k == 1'], ['n++', 'n == 1'])!
+	expect('struct Point { mut: x int }
+fn check() {
+	k := 1
+	shared m := Point{ x: 1 }
+	lock m { m.x = 3 }
+	assert k == 1
+	rlock m { assert m.x == 3 }
+}',
+		['k == 1'], ['m.x == 3'])!
+}
+
+fn test_closed_channels_are_unknown() ! {
+	expect('fn check() {
+	k := 1
+	ch := chan int{cap: 2}
+	ch <- 5
+	ch.close()
+	x := <-ch
+	assert k == 1
+	assert x == 5
+}',
+		['k == 1'], ['x == 5'])!
+}
+
+fn test_handlers_of_several_results() ! {
+	expect('fn pair(n int) !(int, int) {
+	if n > 0 { return 1, 2 }
+	return error("x")
+}
+fn check(n int) {
+	mut k := 1
+	a, _ := pair(n) or {
+		k = 2
+		3, 4
+	}
+	assert k == 1 || k == 2
+	assert k == 1
+	assert a == 7
+}',
+		['k == 1 || k == 2'], ['assert k == 1', 'a == 7'])!
+}
+
+fn test_compound_bit_operations_on_unmodeled_numbers() ! {
+	expect('union Bits { mut: f f64 u u64 }
+fn check(f f64) {
+	k := 1
+	mut b := Bits{}
+	b.f = f
+	mut m := unsafe { b.u }
+	m |= u64(1) << 52
+	assert k == 1
+	assert m == 3
+}',
+		['k == 1'], ['m == 3'])!
+}
+
+// Jumps join states that parted earlier, and both can have written to a map.
+fn test_map_writes_survive_jumps() ! {
+	expect('fn check(n int) {
+	mut m := map[int]int{}
+	for i in 0 .. 2 {
+		if i == n { continue }
+		m[i] = 7
+	}
+	assert n == 0 || m[0] == 7
+	assert n != 1 || m.len == 1
+	assert n != 1 || m[0] == 0
+}',
+		['n == 0 || m[0] == 7', 'n != 1 || m.len == 1'], ['n != 1 || m[0] == 0'])!
+	expect('fn check(n int) {
+	mut m := map[int]int{}
+	outer: for i in 0 .. 2 {
+		m[i] = 1
+		for _ in 0 .. 2 {
+			if i == n { break outer }
+			m[i] = 2
+		}
+	}
+	assert n != 0 || (m.len == 1 && m[0] == 1)
+	assert n != 1 || (m[0] == 2 && m[1] == 1)
+	assert m[1] == 0
+}',
+		['n != 0', 'n != 1'], ['m[1] == 0'])!
+}
+
+fn test_operands_change_the_map_or_channel_that_they_belong_to() ! {
+	expect('fn check(c bool) {
+	mut m := map[int]int{}
+	m[1] = 1
+	m[2] = if c {
+		m[3] = 6
+		5
+	} else {
+		0
+	}
+	assert !c || m.len == 3
+	assert !c || m[3] == 6
+	assert m.len == 2
+}',
+		['!c || m.len == 3', '!c || m[3] == 6'], ['assertion: assert m.len == 2'])!
+	expect('fn may(n int) !int { if n > 2 { return error("x") } return n }
+fn check() {
+	k := 1
+	mut m := map[int]int{}
+	m[1] = 1
+	x := m[may(5) or { m[3] = 9 3 }]
+	assert k == 1
+	assert x == 0
+}',
+		['k == 1'], ['x == 0'])!
+	expect('fn may(n int) !int { if n > 2 { return error("x") } return n }
+fn check() {
+	k := 1
+	mut m := map[int]int{}
+	m[1] = 1
+	y := may(5) or { m[8] = 1 8 } in m
+	assert k == 1
+	assert !y
+}',
+		['k == 1'], ['!y'])!
+	expect('fn may(n int) !int { if n > 2 { return error("x") } return n }
+fn check() {
+	ch := chan int{cap: 5}
+	ch <- may(5) or { ch <- 1 2 }
+	assert ch.len >= 1
+	assert ch.len == 1
+}',
+		['ch.len >= 1'], ['assertion: assert ch.len == 1'])!
+}
+
+fn test_dump_can_run_a_str_method() ! {
+	expect('struct P { mut: x int }
+struct Hold { mut: p &P = unsafe { nil } }
+const hold = &Hold{}
+type MyInt = int
+fn (m MyInt) str() string { unsafe { mut h := hold h.p.x = 50 } return "m" }
+fn setp(p &P) { unsafe { mut h := hold h.p = p } }
+fn check() {
+	mut p := &P{ x: 1 }
+	setp(p)
+	p.x = 2
+	k := MyInt(3)
+	dump(k)
+	assert k == 3
+	assert p.x == 2
+}',
+		['k == 3'], ['p.x == 2'])!
+}
+
+fn test_loops_run_inside_a_defer() ! {
+	expect('fn check(n int) {
+	k := 1
+	mut x := 0
+	defer {
+		for i in 0 .. n { x = i }
+		assert k == 1
+		assert x == 0
+	}
+	x = 0
+}',
+		['k == 1'], ['x == 0'])!
+	expect('fn check(n int) {
+	k := 1
+	mut x := 0
+	if n > 3 {
+		defer(fn) {
+			assert n ^ n == 0
+			assert x == 0
+		}
+	}
+	x = 5
+}',
+		['n ^ n == 0'], ['x == 0'])!
+}
+
+fn test_a_guard_binds_several_results() ! {
+	expect('fn two(n int) !(int, int) { if n > 2 { return error("x") } return n, 1 }
+fn check(n int) {
+	mut k := 0
+	if a, b := two(n) {
+		k = 1
+		assert k == 1
+		assert a == b
+	} else {
+		k = 2
+	}
+	assert k > 0
+	assert k == 1
+}',
+		['k > 0'], ['a == b', 'k == 1'])!
+}
+
+fn test_whole_structs_are_stored_through_a_mut_parameter() ! {
+	expect('struct P { mut: x int y int }
+fn check(mut m P) {
+	*m = P{ x: 4 }
+	assert m.x == 4 && m.y == 0
+	assert m.y == 1
+}',
+		['m.x == 4 && m.y == 0'], ['m.y == 1'])!
+	expect('struct P { mut: x int }
+fn (a P) + (b P) P { return P{ x: a.x ^ b.x } }
+fn check(b P) {
+	k := 1
+	mut a := P{ x: 4 }
+	a += b
+	assert k == 1
+	assert a.x == 4
+}',
+		['k == 1'], ['a.x == 4'])!
+}
+
+fn test_literals_spread_other_values() ! {
+	expect('fn check(a []int) {
+	b := [...a, 3]
+	k := 1
+	assert k == 1
+	assert b.len == 1
+}',
+		['k == 1'], ['b.len == 1'])!
+	expect('struct Opts { a int b int }
+type Alias = Opts
+fn check(o Opts) {
+	p := Alias{ ...o, a: 2 }
+	assert p.a == 2 && p.b == o.b
+	assert p.b == 0
+}',
+		['p.a == 2 && p.b == o.b'], ['p.b == 0'])!
+}
+
+fn test_numbers_of_different_widths_join() ! {
+	expect('fn check(c bool, a u8, b u16) {
+	x := if c { u32(a) } else { u32(b) }
+	k := 1
+	assert k == 1
+	assert x == 0
+}',
+		['k == 1'], ['x == 0'])!
+}
+
+fn test_a_local_passed_twice_can_change_through_either_name() ! {
+	expect('struct P { mut: x int }
+fn mix(mut a P, b &P) int {
+	old := b.x
+	a.x = 9
+	return b.x ^ old
+}
+fn check() {
+	k := 1
+	mut p := P{ x: 1 }
+	r := mix(mut p, p)
+	assert k == 1
+	assert r == 0
+}',
+		['k == 1'], ['r == 0'])!
+}
+
+fn test_computed_functions_can_change_what_they_receive() ! {
+	expect('type Setter = fn (mut p P)
+struct P { mut: x int }
+fn check(f voidptr) {
+	k := 1
+	mut p := P{ x: 1 }
+	Setter(f)(mut p)
+	assert k == 1
+	assert p.x == 1
+}',
+		['k == 1'], ['p.x == 1'])!
+	expect('fn check(n int) {
+	k := 1
+	mut m := [1, 2]
+	fn (mut a []int) { a[0] = 7 }(mut m)
+	assert k == 1
+	assert m[0] == 1
+}',
+		['k == 1'], ['in bounds: a[0]', 'in bounds: m[0]', 'm[0] == 1'])!
+	expect('fn check(n int) {
+	k := 1
+	mut m := [1, 2]
+	spawn fn (mut a []int) { a[0] = 7 }(mut m)
+	assert k == 1
+	assert m[0] == 1
+}',
+		['k == 1'], ['in bounds: a[0]', 'in bounds: m[0]', 'm[0] == 1'])!
+}
+
+fn test_function_literals_keep_channels_and_maps() ! {
+	expect('fn check() {
+	k := 1
+	ch := chan int{cap: 2}
+	spawn fn [ch] () { ch <- 1 }()
+	assert k == 1
+	assert ch.len == 0
+}',
+		['k == 1'], ['ch.len == 0'])!
+	expect('fn fill(mut m map[int]int) { m[3] = 4 }
+fn check() {
+	k := 1
+	mut m := map[int]int{}
+	fill(mut m)
+	assert k == 1
+	assert m.len == 0
+}',
+		['k == 1'], ['m.len == 0'])!
+}
+
+fn test_unions_and_raw_places_are_written() ! {
+	expect('union Cells { mut: e [4]int f [2][2]int }
+fn check(mut m Cells, i int) {
+	k := 1
+	m.e[1] = 3
+	assert k == 1
+	unsafe { assert m.f[0][1] == 0 }
+}',
+		['k == 1'],
+		['in bounds: m.e[1]', 'in bounds: m.f[0]', 'in bounds: m.f[0][1]', 'm.f[0][1] == 0'])!
+	expect('struct Song { mut: path string n int }
+fn check(mut s Song) {
+	s.n = 2
+	k := 1
+	old := s.path.len
+	unsafe { s.path.str = nil }
+	assert k == 1
+	assert s.path.len == old
+}',
+		['k == 1'], ['s.path.len == old'])!
+}
+
+fn test_several_places_are_assigned_beside_an_overload() ! {
+	expect('struct V { x int }
+fn (a V) + (b V) V { return V{ a.x ^ b.x } }
+struct S { mut: p [8]int }
+fn check(mut s S, i int, l int) {
+	if i < 0 || i > 6 { return }
+	k := 1
+	s.p[i], s.p[i + 1] = l, 2
+	assert k == 1
+	assert s.p[0] == 5
+}',
+		['k == 1'], ['s.p[0] == 5'])!
+}
+
+fn test_branches_of_plain_values_can_read_arrays() ! {
+	expect('struct S { mut: flags []bool }
+fn check(a []int, b []int) {
+	mut s := S{}
+	k := 1
+	s.flags = if a.len > b.len { []bool{len: a.len} } else { []bool{len: b.len} }
+	assert k == 1
+	assert s.flags.len == a.len
+}',
+		['k == 1'],
+		['[]bool{len: a.len}', '[]bool{len: b.len}', 's.flags.len == a.len'])!
+	expect('fn check(c bool) {
+	mut a := [1, 2]
+	mut b := if c { a } else { [3, 4] }
+	b[0] = 9
+	assert a[0] == 1
+}',
+		[], ['a[0] == 1'])!
+}
+
+fn test_patterns_of_an_integer_match_are_expressions() ! {
+	expect('const ids = {"a": 1, "b": 2}
+fn check(t int) {
+	mut k := 0
+	match t {
+		ids["a"], ids["z"] { k = 1 }
+		ids["b"] { k = 2 }
+		else { k = 3 }
+	}
+	assert k > 0
+	assert t != 7 || k == 3
+}',
+		['k > 0'], ['t != 7 || k == 3'])!
+	expect('fn check(t u32) {
+	mut k := 0
+	match t {
+		0xfeedfacf { k = 1 }
+		else { k = 2 }
+	}
+	assert k > 0
+	assert k == 2
+}',
+		['k > 0'], ['k == 2'])!
+}
+
+fn test_members_named_like_keywords() ! {
+	expect('enum Res { @continue stop }
+fn check(r Res, s string) {
+	x := Res.from(s) or { Res.stop }
+	assert r == .continue || r == .stop
+	assert Res.continue != .stop
+	assert x == .stop
+}',
+		['Res.continue != .stop'], ['r == .continue || r == .stop', 'x == .stop'])!
+}
+
+fn test_membership_evaluates_calls() ! {
+	expect('struct P { mut: x int }
+fn (mut p P) bump() int { p.x++ return p.x }
+fn check(n int) {
+	k := 1
+	mut p := P{}
+	r := n in [p.bump(), p.bump()]
+	assert k == 1
+	assert p.x == 0
+	assert r
+}',
+		['k == 1'], ['p.x == 0', 'assert r'])!
+}
+
+fn test_powers_and_unknown_methods_with_results() ! {
+	expect('fn check(x f64) {
+	k := 1
+	y := x ** 2.0
+	assert k == 1
+	assert y >= 0.0
+}',
+		['k == 1'], ['y >= 0.0'])!
+	expect('interface Color { rgba() (int, int) }
+struct Red { r int }
+fn (r Red) rgba() (int, int) { return r.r, 1 }
+fn check(c Color) {
+	k := 1
+	if c is Red { return }
+	a, b := c.rgba()
+	assert k == 1
+	assert a == b
+}',
+		['k == 1'], ['a == b'])!
+}
+
+fn test_loop_conditions_can_fail_and_change_locals() ! {
+	expect('struct R { mut: n int }
+fn (mut r R) next() !bool { r.n-- return r.n > 0 }
+fn check(mut r R) ! {
+	mut k := 0
+	j := 1
+	r.n = 3
+	for r.next()! { k = 1 }
+	assert j == 1
+	assert r.n == 3
+	assert k == 1
+}',
+		['j == 1'], ['r.n == 3', 'assertion: assert k == 1'])!
+}
+
+fn test_constants_and_globals_of_other_files() ! {
+	expect('struct T { n int }
+const table = T{ n: 5 }
+fn over(t &T, r int) bool { return t.n > r }
+fn check() {
+	assert table.n == 5
+	assert over(table, 4)
+	assert over(table, 5)
+}',
+		['table.n == 5', 'over(table, 4)'], ['over(table, 5)'])!
+}
+
+fn test_fixed_results_take_the_literal() ! {
+	expect('fn three() [3]f64 { return [1.0, 2.0, 3.0] }
+fn grid() [2][2]f64 { return [[1.0, 2.0], [3.0, 4.0]] }
+fn check() {
+	k := 1
+	a := three()
+	mut b := unsafe { [1, 2] }
+	b = []
+	assert k == 1
+	assert b.len == 0
+	assert a.len == 3
+	assert a[0] == 2.0
+}',
+		['k == 1', 'b.len == 0', 'a.len == 3'], ['a[0] == 2.0'])!
+}
+
+fn test_unsafe_code_assigns_to_variables_without_mut() ! {
+	expect('fn check() {
+	x := 3
+	unsafe { x = 5 }
+	assert x == 5
+	assert x == 3
+}',
+		['x == 5'], ['x == 3'])!
+	program := generate_partial('steps.v', 'fn check() {
+	mut n := 0
+	for i in 0 .. 3 {
+		unsafe { i = i + 1 }
+		n++
+	}
+	assert n == 3
+}',
+		64)!
+	assert program.skipped.any(it.function_name == 'check')
+}
+
+fn test_a_nested_function_defer_runs_before_earlier_defers() ! {
+	program := generate_partial('late.v', 'fn check(c bool) {
+	mut x := 0
+	defer { assert x == 0 }
+	if c { defer(fn) { x = 5 } }
+	x = 0
+}',
+		64)!
+	assert program.skipped.any(it.function_name == 'check')
+}
+
+fn test_unknown_functions_receive_addresses() ! {
+	expect('struct Pt { mut: x int }
+fn seta(p &Pt) { unsafe { p.x = 5 } }
+fn geta() fn (p &Pt) { return seta }
+fn check() {
+	k := 1
+	mut p := Pt{ x: 1 }
+	geta()(p)
+	assert k == 1
+	assert p.x == 1
+}',
+		['k == 1'], ['p.x == 1'])!
+	expect('struct Pt { mut: x int }
+fn seta(p &Pt) { unsafe { p.x = 5 } }
+fn geta() fn (p &Pt) { return seta }
+fn check() {
+	k := 1
+	mut p := Pt{ x: 1 }
+	f := geta()
+	f(p)
+	assert k == 1
+	assert p.x == 1
+}',
+		['k == 1'], ['p.x == 1'])!
+	expect('struct Pt { mut: x int }
+interface Shape { mut: poke(p &Pt) }
+struct Sq { mut: n int }
+fn (mut s Sq) poke(p &Pt) { unsafe { p.x = 9 } }
+fn check(mut s Shape) {
+	k := 1
+	mut p := Pt{ x: 1 }
+	if mut s is Sq { s.poke(p) }
+	assert k == 1
+	assert p.x == 1
+}',
+		['k == 1'], ['p.x == 1'])!
+}
+
+fn test_range_loops_read_bounds_and_variables_that_change() ! {
+	for source in [
+		'fn check() {
+	n := 3
+	mut k := 0
+	for i in 0 .. n {
+		k++
+		unsafe { n = 1 }
+	}
+	assert k == 3
+}',
+		'fn check() {
+	n := 3
+	p := &n
+	mut k := 0
+	for i in 0 .. n {
+		k++
+		unsafe { *p = 1 }
+	}
+	assert k == 3
+}',
+		'fn check() {
+	mut k := 0
+	for i in 0 .. 3 {
+		k++
+		p := &i
+		unsafe { *p = 2 }
+	}
+	assert k == 3
+}',
+	] {
+		program := generate_partial('steps.v', source, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		config := unknown_code_config() or { return }
+		_, failing := verdicts(source, config)!
+		assert failing.any(it.contains('k == 3') || it.contains('expansion is sufficient')), source
+	}
+}
+
+fn test_invariant_loops_forget_every_written_place() ! {
+	for body in ['*m = Pt{ x: 7 }', 'm.x++', 'a[1]++', 'a[b[1] + 1]++', 'a.len = 2', 'm.in_.v = 1',
+		'm.in_.v++', 'fx[1]++'] {
+		source := 'struct In { mut: v int }
+struct Pt { mut: x int in_ In }
+fn check(mut m Pt, n int) {
+	m = Pt{}
+	mut a := [1, 2, 3, 4]
+	b := [1, 2, 3, 4]
+	mut fx := [1, 2, 3]!
+	mut i := 0
+	for i < n {
+		assert i >= 0, "invariant"
+		unsafe { ${body} }
+		i++
+	}
+	assert m.x == 0 && m.in_.v == 0 && a.len == 4 && a[1] == 2 && a[3] == 4 && fx[1] == 2
+}'
+		program := generate_partial('written.v', source, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		config := unknown_code_config() or { return }
+		_, failing := verdicts(source, config)!
+		assert failing.any(it.contains('m.x == 0')), body
+	}
+}
+
+fn test_a_thread_keeps_copies_of_numbers() ! {
+	expect('fn work(i int) { spawn fn (j int) { println(j) }(i) }
+fn check() {
+	mut n := 0
+	for i in 0 .. 4 {
+		work(i)
+		n += i
+	}
+	assert n == 6
+}',
+		['n == 6'], [])!
+}
+
+fn test_an_option_result_of_an_unknown_function() ! {
+	expect('fn split(s string) (?string, int) {
+	mut n := 0
+	for n < s.len { n++ if s[n - 1] == 64 { break } }
+	if n == 0 { return none, 1 }
+	return s, n
+}
+fn check(s string) int {
+	name, size := split(s)
+	first := name or { return 7 }
+	assert first.len == size
+	return 1
+}',
+		[], ['first.len == size'])!
+}
+
+fn test_an_empty_asm_block_keeps_values() ! {
+	expect('fn check(n u64) {
+	mut r := n
+	k := 1
+	$if arm64 {
+		asm volatile arm64 {
+			; +r (r)
+		}
+	}
+	assert r == n
+	assert k == 1
+	assert r == 1
+}',
+		['r == n', 'k == 1'], ['r == 1'])!
+}
+
+fn test_an_enum_from_an_array_keeps_its_methods() ! {
+	expect('enum Size { small large }
+fn (s Size) bytes() int { return if s == .small { 1 } else { 2 } }
+fn check() {
+	k := 1
+	for s in [Size.small, .large] {
+		n := s.bytes()
+		assert n < 0
+	}
+	assert k == 1
+}',
+		['k == 1'], ['n < 0', 'n < 0'])!
+}
+
+fn test_rows_of_fixed_arrays_have_their_length() ! {
+	expect('fn check(m [3][2]f64) {
+	x := m[2][1]
+	assert x < 1.0 || x >= 1.0 || x != x
+	assert m[0][1] == x
+}', [
+		'x != x',
+	], ['m[0][1] == x'])!
+}
+
+fn test_a_local_function_value_hides_a_function() ! {
+	expect('struct Pt { mut: x int }
+fn give(p Pt) int { return p.x }
+fn seta(p &Pt) { unsafe { p.x = 5 } }
+fn geta() fn (p &Pt) { return seta }
+fn check() {
+	k := 1
+	mut p := Pt{ x: 1 }
+	give := geta()
+	give(p)
+	assert k == 1
+	assert p.x == 1
+}',
+		['k == 1'], ['p.x == 1'])!
 }

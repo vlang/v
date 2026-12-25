@@ -310,6 +310,25 @@ fn test_zstd_rejects_huge_declared_content_size() {
 	}
 }
 
+fn test_zstd_max_output_size() {
+	// A highly compressible payload, so the compressed frame is tiny while the
+	// declared content size is large.
+	input := []u8{len: 256 * 1024, init: u8(0x5a)}
+	compressed := compress(input)!
+	// One byte below the real size must be rejected from the declared size
+	// alone, before the output buffer is allocated.
+	if _ := decompress(compressed, max_output_size: u64(input.len) - 1) {
+		assert false, 'decompress accepted a frame larger than max_output_size'
+	} else {
+		assert err.msg().contains('exceeds the maximum')
+	}
+	// At and above the real size it succeeds.
+	for limit in [u64(input.len), u64(input.len) + 1] {
+		decoded := decompress(compressed, max_output_size: limit)!
+		assert decoded == input, 'max_output_size ${limit}'
+	}
+}
+
 fn test_zstd_decompress_short_input() {
 	// Only one byte of magic: the frame header size must come from data.len,
 	// not from a fixed maximum, otherwise the library reads past the buffer.

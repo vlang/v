@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module types
 
 import os
@@ -1519,11 +1520,11 @@ fn main() {}
 }
 
 fn test_contextual_enum_match_skips_returning_branches() {
-	for i, exit in ['return', 'return error("unrecognized")'] {
+	for i, jump in ['return', 'return error("unrecognized")'] {
 		tc := check_contextual_enum_branch_exit('match_${i}', 'args.choice = match value {
 			"never" { .never }
 			"always" { .always }
-			else { ${exit} }
+			else { ${jump} }
 		}')
 		assert tc.errors.len == 0, tc.errors.str()
 	}
@@ -1540,11 +1541,11 @@ fn test_contextual_enum_if_skips_returning_branches() {
 }
 
 fn test_contextual_enum_loop_match_skips_break_and_continue() {
-	for i, exit in ['break', 'continue'] {
+	for i, jump in ['break', 'continue'] {
 		tc := check_contextual_enum_branch_exit('loop_${i}', 'for value.len > 0 {
 			args.choice = match value {
 				"always" { .always }
-				else { ${exit} }
+				else { ${jump} }
 			}
 			break
 		}')

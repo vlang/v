@@ -24,7 +24,8 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 			g.uses_floats = true
 			return g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
 		}
-		if value.typ == .opaque {
+		if value.typ == .opaque || (value.typ == .boolean && !g.in_contract
+			&& g.constant_stack.len == 0) {
 			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
 		}
 		if !value.typ.is_float() {
@@ -255,7 +256,20 @@ fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then
 		|| (right.typ == .void && no.path == 'false')
 	if same_type && !leaves && (left.typ != right.typ || left.enum_name != right.enum_name
 		|| left.alias_name != right.alias_name || left.rune_literal != right.rune_literal) {
-		return g.failure(node, 'the branches of a compile-time conditional value have different types')
+		if g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'the branches of a compile-time conditional value have different types')
+		}
+		// V compiles one of them, so nothing is known about the type of the value.
+		g.merge_states(node, condition, yes, no, mut state)!
+		for value in [left, right] {
+			if value.typ in [.dictionary, .channel, .worker, .void] || value.interface_name != '' {
+				return g.failure(node, 'the branches of a compile-time conditional value have different types')
+			}
+			g.escape_value(value, state)
+		}
+		return Value{
+			typ: .opaque
+		}
 	}
 	return g.join_branches(node, condition, left, right, yes, no, mut state)
 }
@@ -282,6 +296,11 @@ fn (mut g Generator) join_values(node &flat.Node, condition string, left_value V
 			left = g.coerce(node, left, right.typ, false)!
 		} else if right.is_literal && (left.typ.is_integer() || left.typ.is_float()) {
 			right = g.coerce(node, right, left.typ, false)!
+		} else if !g.in_contract && g.constant_stack.len == 0
+			&& (left.typ.is_integer() || left.typ.is_float())
+			&& (right.typ.is_integer() || right.typ.is_float()) {
+			// Numbers of different widths. The type that V gives the result is not known.
+			return Value{ typ: .opaque }
 		} else {
 			return g.failure(node, 'if expression branches have different types')
 		}
@@ -336,16 +355,40 @@ fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 
 fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, mut state State) !Value {
 	if children.len == 0 { return g.failure(node, 'empty value branch') }
-	saved := g.in_value_branch
-	g.in_value_branch = true
-	defer { g.in_value_branch = saved }
-	if children.any(g.a.node(it).kind == .defer_stmt) {
-		return g.failure(node, 'a defer in a value branch is unsupported')
+	if !children.any(g.a.node(it).kind == .defer_stmt) {
+		g.statements(children[..children.len - 1], mut state)!
+		return g.last_value(children, mut state)
 	}
-	g.statements(children[..children.len - 1], mut state)!
+	count := g.deferred.len
+	g.block_statements(children[..children.len - 1], mut state)!
+	value := g.last_value(children, mut state) or {
+		g.deferred = g.deferred[..count].clone()
+		return err
+	}
+	// The defers run after the value is known, and can write the buffer that it names.
+	mark := g.order_mark(true, state)
+	g.finish_block(count, mut state)!
+	effects := g.effects_since(mark, state)
+	return if effects.changed.len > 0 || effects.memory {
+		g.rewritten_buffers(value)
+	} else {
+		value
+	}
+}
+
+// last_value gives the value of the last statement of a value branch.
+fn (mut g Generator) last_value(children []flat.NodeId, mut state State) !Value {
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
 	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
+	if last.kind == .comptime_if { return g.comptime_value(last, mut state) }
+	if last.kind == .block && last.value == 'comma_exprs' && !g.in_contract {
+		// The values of `a, b := if c { 1, 2 } else { 3, 4 }`.
+		for id in g.a.children_of(last) { g.forget_value(g.a.child(g.a.node(id), 0), mut state)! }
+		return Value{
+			typ: .opaque
+		}
+	}
 	if last.kind == .block && last.value == 'unsafe' && last.children_count > 0 {
 		if g.is_nil(children.last()) {
 			return Value{

@@ -1815,17 +1815,56 @@ fn test_parallel_c_generation_leaves_native_header_ownership_to_c_compiler() {
 }
 
 fn test_parallel_c_generation_keeps_stateless_interfaces() {
-	for path in ['os/fd_poll.h', 'builtin/track_heap_checks.h'] {
-		helper := os.join_path(@VEXEROOT, 'vlib', path)
+	for path in v_parallel_c_stateless_headers {
+		helper := os.join_path(@VEXEROOT, path)
+		assert os.is_file(helper), path
 		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
 		header, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 		assert reason == ''
 		assert header.contains('#include "${helper}"')
-		assert !header.contains('v_os_fd_poll_revents')
+		assert !header.contains('static'), path
 		// A Windows path can separate its parts with `\`, as `D:\v\vlib\os/fd_poll.h`.
 		windows_spelling := prefix.replace(helper, helper.replace('/', '\\'))
 		_, windows_reason := v_parallel_c_declaration_header(windows_spelling, @VEXEROOT)
 		assert windows_reason == ''
+	}
+}
+
+fn test_parallel_c_stateless_headers_have_no_static_storage() ! {
+	mut paths := v_parallel_c_stateless_headers.clone()
+	// native_object_cache.h includes this file.
+	paths << 'vlib/v/driver/native_object_cache_impl.c'
+	for path in paths {
+		source := os.read_file(os.join_path(@VEXEROOT, path))!
+		variables, complete := modulecache.c_source_static_variable_identifiers(source)
+		assert complete, path
+		assert variables.len == 0, '${path}: ${variables.keys()}'
+		assert !modulecache.c_source_replicated_function_has_static_storage(source), path
+	}
+}
+
+fn test_parallel_c_stateless_headers_belong_to_this_v_directory() ! {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'parallel_stateless_${os.getpid()}_${time.now().unix_nano()}')
+	real_root := os.join_path(root, 'real')
+	other_root := os.join_path(root, 'other')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for dir in [real_root, other_root] {
+		os.mkdir_all(os.join_path(dir, 'vlib', 'os'))!
+		os.write_file(os.join_path(dir, 'vlib', 'os', 'fd_poll.h'), '')!
+	}
+	header := '"' + c_include_path(os.join_path(real_root, 'vlib', 'os', 'fd_poll.h')) + '"'
+	assert v_parallel_c_stateless_include(header, real_root)
+	assert !v_parallel_c_stateless_include(header, other_root)
+	assert !v_parallel_c_stateless_include('"vlib/os/fd_poll.h"', real_root)
+	assert !v_parallel_c_stateless_include('NATIVE_HEADER', real_root)
+	$if !windows {
+		// `@DIR` can resolve a symlink that the path of the V executable keeps.
+		link := os.join_path(root, 'link')
+		os.symlink(real_root, link)!
+		assert v_parallel_c_stateless_include(header, link)
+		assert v_parallel_c_stateless_include('"' + os.join_path(link, 'vlib', 'os', 'fd_poll.h') + '"', real_root)
 	}
 }
 

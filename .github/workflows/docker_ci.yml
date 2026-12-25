@@ -86,15 +86,11 @@ jobs:
       - name: Run only builtin and math tests
         run: ./v test vlib/builtin
 
-  docker-ubuntu-musl:
+  # The optimized build takes 9 to 14 minutes. One job builds the compiler for all the test shards.
+  docker-ubuntu-musl-compiler:
     runs-on: ubuntu-24.04
-    env:
-      # Stop a failing test session at its first failure instead of
-      # running the whole suite to completion; the remaining files
-      # add no signal.
-      VTEST_FAIL_FAST: '1'
-    timeout-minutes: 150
-    container:
+    timeout-minutes: 45
+    container: &ubuntu_musl_container
       image: thevlang/vlang:ubuntu-build
       env:
         V_CI_UBUNTU_MUSL: 1
@@ -110,7 +106,59 @@ jobs:
           persist-credentials: false
       - name: Build V
         run: echo "$VFLAGS" && make -j4 && ./v -prod -cg -o v cmd/v
+      - name: Stage the compiler
+        run: |
+          git config --global --add safe.directory "$PWD"
+          test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
+          mkdir shared-compiler
+          cp v shared-compiler/v
+          cd shared-compiler
+          sha256sum v > v.sha256
+      - name: Share the compiler
+        uses: actions/upload-artifact@v7
+        with:
+          name: v-ubuntu-musl-${{ github.sha }}
+          path: shared-compiler/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  # Tests look for this job id in GITHUB_JOB. The checks that need no shards run in the first one.
+  docker-ubuntu-musl:
+    needs: docker-ubuntu-musl-compiler
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
+      VTEST_SELF_SHARD_COUNT: '3'
+      # Stop a failing test session at its first failure instead of
+      # running the whole suite to completion; the remaining files
+      # add no signal.
+      VTEST_FAIL_FAST: '1'
+    timeout-minutes: 90
+    container: *ubuntu_musl_container
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download the compiler
+        uses: actions/download-artifact@v8
+        with:
+          name: v-ubuntu-musl-${{ github.sha }}
+          path: shared-compiler
+      - name: Install the compiler
+        run: |
+          set -eu
+          # docker-ubuntu-musl-compiler built it from this commit. The shards do not build V.
+          make latest_vc latest_tcc
+          bash .github/workflows/install_shared_v.sh shared-compiler v
+          rm -rf shared-compiler
       - name: Verify `v test` works
+        if: matrix.shard == 0
         env:
           VTOOLS_CACHE_VERBOSE: '1'
           VTEST_SHOW_CMD: '1'
@@ -158,14 +206,17 @@ jobs:
           /tmp/musl-openssl-smoke
           echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
       - name: All code is formatted
+        if: matrix.shard == 0
         run: ./v -silent test-cleancode
       - name: Verify cached interface dispatch against musl-native SQLite
+        if: matrix.shard == 0
         run: env -u VFLAGS ./v -cc musl-gcc -gc none -d use_bundled_libgc -silent vlib/v/gen/c/cached_interface_dispatch_test.v
       - name: Set up Node.js for WebAssembly tests
         uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Verify Wasm host runtime and original tests
+        if: matrix.shard == 0
         run: |
           node --version
           node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; assert.equal(typeof readFileSync, 'function'); assert.throws(() => assert.equal(1, '1')); assert.ok(WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0])))"
@@ -207,10 +258,12 @@ jobs:
           SH
           chmod +x "$compiler_dir/musl-gcc"
       - name: Verify original C++17 object compilation in the musl lane
+        if: matrix.shard == 0
         run: |
           export PATH="$RUNNER_TEMP/musl-cxx:$PATH"
           ./v -cc musl-gcc -gc none -d use_bundled_libgc -showcc -silent -b c vlib/v/tests/project_with_cpp_code/compiling_cpp_files_with_a_cplusplus_compiler_test.c.v
       - name: Verify original SLH-DSA tests with musl OpenSSL
+        if: matrix.shard == 0
         run: |
           set -eu
           export PATH="$RUNNER_TEMP/musl-cxx:$PATH"
