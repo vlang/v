@@ -498,3 +498,172 @@ fn test_autofree_rejects_noncloneable_array_field_copy() {
 		assert out.output.contains('has no compatible `clone()` method'), out.output
 	}
 }
+
+// The slice of a fixed array copies the elements shallowly, so releasing the slice
+// must leave the strings, which the fixed array still owns, alone.
+const autofree_fixed_array_slice_owner_source = r"struct Named {
+	name string
+}
+
+struct Holder {
+mut:
+	items []string
+}
+
+fn mk(i int) string {
+	return 'value-${i}-heap'
+}
+
+fn check(values [3]string) {
+	for i in 0 .. 3 {
+		assert values[i] == 'value-${i + 1}-heap'
+	}
+}
+
+fn total(values []string) int {
+	mut sum := 0
+	for value in values {
+		sum += value.len
+	}
+	return sum
+}
+
+fn iterated() {
+	values := [mk(1), mk(2), mk(3)]!
+	mut sum := 0
+	for value in values[..2] {
+		sum += value.len
+	}
+	assert sum == 24
+	check(values)
+}
+
+fn cloned() {
+	values := [mk(1), mk(2), mk(3)]!
+	copy := values[..].clone()
+	assert copy.len == 3
+	assert copy[2] == values[2]
+	check(values)
+}
+
+fn reassigned() {
+	values := [mk(1), mk(2), mk(3)]!
+	mut part := values[..1]
+	part = values[1..]
+	assert part[0] == 'value-2-heap'
+	part = values#[-1..]
+	assert part[0] == 'value-3-heap'
+	alias := part
+	assert alias[0] == 'value-3-heap'
+	check(values)
+}
+
+fn passed() {
+	values := [mk(1), mk(2), mk(3)]!
+	assert total(values[1..]) == 24
+	assert total(values#[..-1]) == 24
+	check(values)
+}
+
+fn returned_part() []string {
+	values := [mk(1), mk(2), mk(3)]!
+	part := values[1..]
+	check(values)
+	return part
+}
+
+fn returned() {
+	part := returned_part()
+	assert part.len == 2
+	assert part[0] == 'value-2-heap'
+	assert part[1] == 'value-3-heap'
+}
+
+fn stored() {
+	values := [mk(1), mk(2), mk(3)]!
+	mut holder := Holder{
+		items: values[..2]
+	}
+	assert holder.items[1] == 'value-2-heap'
+	holder.items = values[2..]
+	assert holder.items[0] == 'value-3-heap'
+	mut nested := [][]string{}
+	nested << values[1..]
+	assert nested[0][0] == 'value-2-heap'
+	check(values)
+}
+
+fn appended() {
+	values := [mk(1), mk(2), mk(3)]!
+	mut part := values[..2]
+	part << mk(4)
+	assert part.len == 3
+	assert part[0] == 'value-1-heap'
+	assert part[2] == 'value-4-heap'
+	mut joined := []string{}
+	joined << values[1..]
+	assert joined[1] == 'value-3-heap'
+	check(values)
+}
+
+fn structs() {
+	values := [Named{mk(1)}, Named{mk(2)}]!
+	mut sum := 0
+	for value in values[..] {
+		sum += value.name.len
+	}
+	part := values[1..]
+	assert sum == 24
+	assert part[0].name == 'value-2-heap'
+	assert values[0].name == 'value-1-heap'
+	assert values[1].name == 'value-2-heap'
+}
+
+fn numbers() []int {
+	values := [1, 2, 3]!
+	part := values[1..]
+	alias := part
+	assert alias[0] + part[1] == 5
+	mut kept := [][]int{}
+	kept << part
+	assert kept[0] == [2, 3]
+	return part
+}
+
+fn main() {
+	iterated()
+	cloned()
+	reassigned()
+	passed()
+	returned()
+	stored()
+	appended()
+	structs()
+	assert numbers() == [2, 3]
+	println('ok')
+}
+"
+
+fn test_autofree_fixed_array_slice_leaves_elements_to_the_array() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_fixed_array_slice_owner_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_fixed_array_slice_owner_source)!
+	mut sanitizer_args := []string{}
+	if os.getenv('V_TEST_AUTOFREE_ARRAY_SANITIZE') == '1' {
+		sanitizer_args = ['-cc', 'clang', '-cflags', '-fsanitize=address -g -fno-omit-frame-pointer',
+			'-ldflags', '-fsanitize=address']
+	}
+	modes := [['-no-parallel'], []string{}]
+	mut commands := [][]string{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		commands << ['-no-memory-limit', ...sanitizer_args, ...mode, '-o', output, 'run', source]
+	}
+	for i, out in run_array_replacement_commands(commands) {
+		assert out.exit_code == 0, '${modes[i]}: ${out.output}'
+		// The compiler prints notices about implicit slice copies first.
+		assert out.output.trim_space().ends_with('\nok'), '${modes[i]}: ${out.output}'
+	}
+}
