@@ -42,8 +42,9 @@ enum Action {
 
 // enable_raw_mode enables the raw mode of the terminal.
 // In raw mode all key presses are directly sent to the program and no interpretation is done.
-// Please note that `enable_raw_mode` catches the `SIGUSER` (CTRL + C) signal.
-// For a method that does please see `enable_raw_mode_nosig`.
+// Please note that `enable_raw_mode` clears the `ISIG` flag, so CTRL + C does
+// not deliver the `SIGINT` signal to the process.
+// For a method that does not clear `ISIG`, please see `enable_raw_mode_nosig`.
 pub fn (mut r Readline) enable_raw_mode() {
 	if termios.tcgetattr(0, mut r.orig_termios) != 0 {
 		r.is_tty = false
@@ -68,8 +69,8 @@ pub fn (mut r Readline) enable_raw_mode() {
 
 // enable_raw_mode_nosig enables the raw mode of the terminal.
 // In raw mode all key presses are directly sent to the program and no interpretation is done.
-// Please note that `enable_raw_mode_nosig` does not catch the `SIGUSER` (CTRL + C) signal
-// as opposed to `enable_raw_mode`.
+// Please note that `enable_raw_mode_nosig` keeps the `ISIG` flag, so CTRL + C
+// delivers the `SIGINT` signal as opposed to `enable_raw_mode`.
 pub fn (mut r Readline) enable_raw_mode_nosig() {
 	if termios.tcgetattr(0, mut r.orig_termios) != 0 {
 		r.is_tty = false

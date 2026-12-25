@@ -300,11 +300,16 @@ pub fn parse_head(buf []u8, head_end int, mut h Head) ! {
 				}
 			}
 			for j in vs .. ve {
-				// i64, checked every digit: in an int, 42949672965 wraps to 5
-				cl = cl * 10 + i64(buf[j] - `0`)
-				if cl > 1 << 30 {
-					return refuse(413, 'content-length too large')
+				// i64, checked every digit: in an int, 42949672965 wraps to 5.
+				// Overflowing i64 is malformed (400), matching parse_content_length.
+				d := i64(buf[j] - `0`)
+				if cl > (max_i64 - d) / 10 {
+					return refuse(400, 'bad content-length')
 				}
+				cl = cl * 10 + d
+			}
+			if cl > 1 << 30 {
+				return refuse(413, 'content-length too large')
 			}
 			h.content_length = int(cl)
 		} else if kind == 3 {
@@ -827,13 +832,18 @@ pub fn parse_head_fast(buf []u8, mut h Head) !int {
 					}
 				}
 				// i64, checked every digit: in an int, 42949672965 wraps to 5, and this path
-				// has no frame() in front to refuse it
+				// has no frame() in front to refuse it. Overflowing i64 is malformed (400),
+				// matching parse_content_length.
 				mut big := i64(0)
 				for j in vs .. ve {
-					big = big * 10 + i64(buf[j] - `0`)
-					if big > 1 << 30 {
-						return refuse(413, 'content-length too large')
+					d := i64(buf[j] - `0`)
+					if big > (max_i64 - d) / 10 {
+						return refuse(400, 'bad content-length')
 					}
+					big = big * 10 + d
+				}
+				if big > 1 << 30 {
+					return refuse(413, 'content-length too large')
 				}
 				cl = int(big)
 			}
