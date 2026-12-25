@@ -202,7 +202,7 @@ fn rga_dot_precedes(a Dot, b Dot) bool {
 	return a.actor > b.actor
 }
 
-fn rga_sort_siblings[T](mut list []int, nodes []RGANode[T]) {
+fn rga_sort_siblings[T](mut list []int, nodes &[]RGANode[T]) {
 	for i in 1 .. list.len {
 		mut j := i
 		for j > 0 && rga_dot_precedes(nodes[list[j]].id, nodes[list[j - 1]].id) {
@@ -254,13 +254,13 @@ pub fn (mut r RGA[T]) merge(other &RGA[T]) {
 	}
 	for key in children.keys() {
 		mut siblings := children[key].clone()
-		rga_sort_siblings[T](mut siblings, all)
+		rga_sort_siblings[T](mut siblings, &all)
 		children[key] = siblings
 	}
 	mut ordered := []RGANode[T]{cap: all.len}
 	mut stack := []int{cap: all.len}
 	if '' in children {
-		roots := children['']
+		roots := children[''].clone()
 		for i := roots.len - 1; i >= 0; i-- {
 			stack << roots[i]
 		}
@@ -271,7 +271,7 @@ pub fn (mut r RGA[T]) merge(other &RGA[T]) {
 		ordered << node
 		key := rga_dot_key(node.id)
 		if key in children {
-			kids := children[key]
+			kids := children[key].clone()
 			for i := kids.len - 1; i >= 0; i-- {
 				stack << kids[i]
 			}
