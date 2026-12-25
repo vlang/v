@@ -397,14 +397,31 @@ fn (mut g Generator) order_function(name string, mut colors map[string]int) ! {
 	g.order << name
 }
 
-fn (g &Generator) function_dependencies(name string, mut dependencies []string) {
-	function := g.functions[name]
-	for callee in function.calls {
-		if callee !in dependencies {
-			dependencies << callee
-			g.function_dependencies(callee, mut dependencies)
-		}
+// function_dependencies finds the callees whose proofs the goals of a function use, also
+// through the functions that a call expands.
+fn (g &Generator) function_dependencies(name string) []string {
+	every := g.policies[name].len > 0 || g.declares_checked_types()
+	mut visited := map[string]bool{}
+	mut dependencies := []string{}
+	g.collect_dependencies(name, every, mut visited, mut dependencies)
+	return dependencies
+}
+
+fn (g &Generator) collect_dependencies(name string, every bool, mut visited map[string]bool, mut dependencies []string) {
+	for callee in g.functions[name].calls {
+		if visited[callee] { continue }
+		visited[callee] = true
+		if every || g.supplies_facts(callee) { dependencies << callee }
+		g.collect_dependencies(callee, every, mut visited, mut dependencies)
 	}
+}
+
+// supplies_facts reports whether a caller assumes something that the proof of a function
+// establishes. Without a contract, a call either expands the body, whose goals are then
+// checked again for the arguments, or gives an unknown value of the result type.
+fn (g &Generator) supplies_facts(name string) bool {
+	function := g.functions[name] or { return true }
+	return function.ensures.len > 0 || function.frame.paths.len > 0 || g.policies[name].len > 0
 }
 
 fn (mut g Generator) check_body(function Function) ! {
@@ -464,9 +481,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.it_scope = ''
 	g.snapshot_roots = map[string]bool{}
 	g.memory_epoch++
-	mut dependencies := []string{}
-	g.function_dependencies(function.name, mut dependencies)
-	g.dependencies = dependencies
+	g.dependencies = g.function_dependencies(function.name)
 	mut state := State{}
 	for index, parameter in function.parameters {
 		symbol := 'p${index}'

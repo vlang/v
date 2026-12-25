@@ -156,9 +156,9 @@ fn count(limit int) {
 
 fn test_declarations_in_top_level_conditionals_are_checked_in_every_branch() ! {
 	program := generate_partial('platform.v', r'$if linux {
-fn width() int { return 1 }
+fn width() int ensures result > 0 { return 1 }
 } $else {
-fn width() int { return 2 }
+fn width() int ensures result > 0 { return 2 }
 }
 fn total() int { return width() + 1 }
 ', 64)!
