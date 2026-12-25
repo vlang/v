@@ -221,6 +221,20 @@ see also `v help build`.
          bare directory. The module declaration should be `builtin`. The default
          Linux implementation can be found in `vlib/builtin/linux_bare`.
 
+   -platform <dir>
+      The general spelling of `-bare-builtin-dir`: use the platform module in
+      <dir> instead of the per-OS bare runtime. It requires `-freestanding` or
+      `-syscalls`, unless a target manifest with `libc: none` selects the
+      freestanding profile, and does not select either of them itself. The
+      directory holds V files, normally `module builtin`, that implement the
+      runtime hooks listed under `-bare-builtin-dir`; the module owns the
+      process entry point, so the C backend does not generate `_start` beside
+      it. A file that is an explicit input is not compiled a second time, so a
+      program may live in the same directory as its platform module.
+      `-platform` and `-bare-builtin-dir` cannot be combined.
+      See doc/bare_metal.md for the platform contract, and
+      https://github.com/vlang/v/issues/35055 for the tracking issue.
+
    -cross
       Produce portable C, like `-os cross` (see the `-os` entry below), but as a
       modifier that combines with an explicit target, so that
@@ -327,6 +341,21 @@ see also `v help build`.
       used, the same as without it: `-os cross` guards the target-dependent
       `$if` conditions *inside* the selected files, it does not combine the
       platform files themselves.
+
+   -target <file>
+      Read a target manifest (JSON, schema 1) that describes the platform
+      to build for, and apply its OS and architecture. `-dump-target`
+      prints the manifest merged with defaults. Relative paths inside the
+      manifest resolve against its own directory. Paired with a platform
+      directory (`-platform`, or the manifest's `platform_dir`), a manifest
+      can describe an OS or architecture the compiler does not know;
+      without one such a target is refused. See doc/targets.md.
+
+   -dump-target
+      Print the resolved target specification as JSON and exit, without
+      compiling. With `-target`, this is the manifest merged with the
+      schema defaults; otherwise it describes the host target (or the
+      `-os`/`-arch` pair).
 
    -m32, -m64
       These are not V compiler options: `v -m32` is rejected with

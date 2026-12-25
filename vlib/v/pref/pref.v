@@ -124,6 +124,10 @@ pub mut:
 	// orm_schema_file is the database schema snapshot that `-orm-schema` names.
 	// When set, ORM statements are checked against the columns of that snapshot.
 	orm_schema_file string
+	// target_spec_file is the target manifest named by `-target`, if any.
+	target_spec_file string
+	// dump_target prints the resolved target specification and exits (`-dump-target`).
+	dump_target bool
 pub:
 	build_date      string
 	build_time      string
@@ -416,8 +420,8 @@ pub fn option_may_consume_value(option string) bool {
 		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
 		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
-		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit', '-orm-schema']
+		'-target', '-platform', '-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info',
+		'-memory-limit', '--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {

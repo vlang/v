@@ -24,6 +24,7 @@ import v.modulecache
 import v.parser
 import v.pref
 import v.scanner
+import v.target as target_spec
 import v.tempname
 import v.token as compiler_token
 import v.transform
@@ -3472,6 +3473,91 @@ fn v_target_arch_for_request(host pref.Target, target_os string, target_arch str
 	return target_arch
 }
 
+// v_target_spec_from_target describes a compiler target as a target manifest,
+// so `-dump-target` can print one without a manifest file.
+fn v_target_spec_from_target(t pref.Target) target_spec.TargetSpec {
+	pointer_bytes := t.pointer_bits / 8
+	return target_spec.TargetSpec{
+		schema:        1
+		name:          '${t.os}-${t.arch}'
+		os:            t.os
+		family:        t.os
+		arch:          t.arch
+		triple:        '${t.arch}-${t.os}'
+		data_model:    target_spec.DataModel{
+			pointer:     pointer_bytes
+			long:        if t.os == 'windows' { 4 } else { pointer_bytes }
+			int:         4
+			char_signed: v_host_char_signed()
+		}
+		endian:        t.endian
+		float_abi:     'hard'
+		libc:          'hosted'
+		threads:       true
+		object_format: t.object_format
+		entry:         'main'
+		backend:       'c'
+	}
+}
+
+// v_manifest_target resolves the pref.Target of a manifest target the compiler
+// does not know. The manifest states the platform facts; the host supplies what
+// it leaves unset, and a platform module paired with it supplies the runtime.
+// Names are canonicalized as `-os`/`-arch` are, so a manifest may spell an
+// alias such as `aarch64`.
+fn v_manifest_target(manifest target_spec.TargetSpec, host pref.Target) pref.Target {
+	resolved := manifest.with_defaults(v_target_spec_from_target(host))
+	return pref.Target{
+		os:            pref.normalized_os(resolved.os.trim_space().to_lower())
+		arch:          pref.normalized_arch(resolved.arch.trim_space().to_lower())
+		abi:           resolved.family
+		endian:        resolved.endian
+		pointer_bits:  resolved.data_model.pointer * 8
+		object_format: resolved.object_format
+	}
+}
+
+// manifest_profile returns the runtime profile a manifest selects. `libc: none`
+// states the freestanding profile without requiring the flag; the dump and the
+// build ask this one function so their answers cannot drift.
+fn manifest_profile(manifest target_spec.TargetSpec) string {
+	if manifest.libc == 'none' {
+		return 'freestanding'
+	}
+	return manifest.profile
+}
+
+// v_target_link_flags returns the C link options a target manifest asks for:
+// its linker script and entry symbol. They only apply to a link, and the GNU
+// spelling is what gcc-compatible drivers accept; MSVC has no equivalent for a
+// linker script, so asking for one there is an error instead of a silent drop.
+fn v_target_link_flags(linker_script string, entry string, c_compiler string, c_only bool, is_o bool) ![]string {
+	if c_only || is_o || (linker_script == '' && entry == '') {
+		return []string{}
+	}
+	if c_compiler == 'msvc' {
+		return error('a target manifest linker_script or entry is not supported with the MSVC toolchain')
+	}
+	mut flags := []string{}
+	if linker_script != '' {
+		flags << '-Wl,-T,${linker_script}'
+	}
+	if entry != '' {
+		flags << '-Wl,-e,${entry}'
+	}
+	return flags
+}
+
+// v_host_char_signed reports whether plain C char is signed on the host. It
+// only describes the host default printed by `-dump-target`; a manifest states
+// its own data model.
+fn v_host_char_signed() bool {
+	$if amd64 || x86 {
+		return true
+	}
+	return false
+}
+
 fn v_macos_linux_cross_compile(host pref.Target, target pref.Target, backend string, c_compiler string) bool {
 	return host.os == 'macos' && target.os == 'linux' && backend == 'c'
 		&& v_is_macos_linux_cross_compiler(c_compiler)
@@ -6485,7 +6571,7 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -8192,9 +8278,9 @@ fn publish_v_program_executable(manager &modulecache.Manager, input V3CgenCacheI
 // build bypasses the caches. Headers shipped with V and system headers are
 // versioned with the compiler and the platform; their direct paths, like
 // `$embed_file` resources, still take part in every cache key.
-fn v_native_inputs(a &flat.FlatAst, prefs &pref.Preferences, user_files []string, user_c_flags []string) cgen.CacheNativeInputs {
+fn v_native_inputs(a &flat.FlatAst, prefs &pref.Preferences, program_files []string, user_c_flags []string) cgen.CacheNativeInputs {
 	return cgen.cache_native_inputs(a, prefs.vroot, prefs.target, user_c_flags, prefs.compile_values,
-		cgen.cache_program_file_set(a, user_files))
+		cgen.cache_program_file_set(a, program_files))
 }
 
 // v_program_supplies_native_inputs reports whether the program's own files, or
@@ -11970,12 +12056,13 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-os', '-arch', '-compile-backend',
-		'--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size', '-hot-fn', '-path',
-		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
-		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
-		'-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info', '-raw-vsh-tmp-prefix',
-		'-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions', '-cxx-std']
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-os', '-arch', '-target',
+		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
+		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
+		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
+		'-exclude', '-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
+		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions',
+		'-cxx-std']
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -12851,6 +12938,19 @@ fn native_freestanding_uses_bare_dir(prefs &pref.Preferences) bool {
 		&& prefs.target.os in ['macos', 'darwin']
 }
 
+// explicit_input_paths returns the resolved paths of the sources the user
+// asked to compile. `-` (stdin) names no path and is skipped.
+fn explicit_input_paths(inputs []string) []string {
+	mut paths := []string{cap: inputs.len}
+	for input in inputs {
+		if input == '' || input == '-' {
+			continue
+		}
+		paths << os.real_path(input)
+	}
+	return paths
+}
+
 // run executes the V3 compiler driver with `args`.
 // run compiles the input selected by args using the requested backend and flags.
 pub fn run(args []string) {
@@ -12909,6 +13009,15 @@ pub fn run(args []string) {
 	mut target_os_explicit := false
 	mut target_arch := pref.host_arch()
 	mut target_arch_explicit := false
+	mut target_spec_file := ''
+	mut dump_target := false
+	// Fields a manifest contributes beyond the OS/arch pair, resolved once:
+	// the platform directory, its preludes, and the link inputs.
+	mut custom_target := false
+	mut manifest_dir := ''
+	mut manifest_preludes := []string{}
+	mut manifest_linker_script := ''
+	mut manifest_entry := ''
 	mut c_compiler := 'cc'
 	mut c_compiler_explicit := false
 	mut c_compiler_arg_index := -1
@@ -13022,6 +13131,7 @@ pub fn run(args []string) {
 	mut generate_c_project := ''
 	mut module_search_path_spec := ''
 	mut bare_builtin_dir := ''
+	mut platform_dir := ''
 	mut exclude_patterns := []string{}
 	mut file_list := []string{}
 	mut run_args := []string{}
@@ -13337,6 +13447,10 @@ pub fn run(args []string) {
 				dump_defines = value
 			}
 			i += if i + 1 < args.len { 2 } else { 1 }
+		} else if args[i] == '-dump-target' {
+			// Must be matched before the `-d<define>` shorthand below.
+			dump_target = true
+			i++
 		} else if args[i] in ['-disable-explicit-mutability', '--disable-explicit-mutability'] {
 			disable_explicit_mutability = true
 			no_cache = true
@@ -13449,6 +13563,23 @@ pub fn run(args []string) {
 			bare_builtin_dir = args[i + 1]
 			// A custom bare implementation owns its process entry point; the C
 			// backend must not generate a second `_start` beside it.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
+			i += 2
+		} else if args[i] == '-target' && i + 1 < args.len {
+			target_spec_file = args[i + 1]
+			i += 2
+		} else if args[i].starts_with('-target=') {
+			target_spec_file = args[i].all_after('=')
+			if target_spec_file == '' {
+				eprintln('option `-target` requires a manifest file')
+				exit(1)
+			}
+			i++
+		} else if args[i] == '-platform' && i + 1 < args.len {
+			platform_dir = args[i + 1]
+			// A platform module owns its process entry point, exactly like a
+			// custom bare directory; the C backend must not generate a second
+			// `_start` beside it.
 			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
 			i += 2
 		} else if args[i] == '-exclude' && i + 1 < args.len {
@@ -13758,6 +13889,144 @@ pub fn run(args []string) {
 			}
 			i++
 		}
+	}
+	// A target manifest is data: read and validate it before the target is
+	// resolved, so one platform reaches the whole driver.
+	mut target_manifest := target_spec.TargetSpec{}
+	if target_spec_file.len > 0 {
+		manifest_path := os.real_path(target_spec_file)
+		manifest_dir = os.dir(manifest_path)
+		manifest_text := os.read_file(manifest_path) or {
+			eprintln('cannot read target manifest `${target_spec_file}`: ${err.msg()}')
+			exit(1)
+		}
+		target_manifest = target_spec.decode(manifest_text) or {
+			eprintln('invalid target manifest `${target_spec_file}`: ${err.msg()}')
+			exit(1)
+		}
+		manifest_problems := target_manifest.validate(manifest_dir)
+		if manifest_problems.len > 0 {
+			for problem in manifest_problems {
+				eprintln('invalid target manifest `${target_spec_file}`: ${problem}')
+			}
+			exit(1)
+		}
+	}
+	// The platform directory is what pairs a manifest with a runtime: `-platform`
+	// on the command line wins over the manifest's own `platform_dir`, which is
+	// relative to the manifest.
+	manifest_platform_dir := if platform_dir.len > 0 {
+		platform_dir
+	} else if target_spec_file.len > 0 && target_manifest.platform_dir.len > 0 {
+		os.join_path(manifest_dir, target_manifest.platform_dir)
+	} else {
+		''
+	}
+	if dump_target {
+		host_spec := v_target_spec_from_target(pref.host_target())
+		mut resolved := host_spec
+		if target_spec_file.len > 0 {
+			resolved = target_manifest.with_defaults(host_spec)
+		}
+		if target_os_explicit {
+			resolved.os = pref.normalized_os(target_os.trim_space().to_lower())
+			resolved.family = resolved.os
+		}
+		if target_arch_explicit {
+			resolved.arch = pref.normalized_arch(target_arch.trim_space().to_lower())
+		}
+		if target_spec_file.len == 0 {
+			// Without a manifest the pair may still name a known target:
+			// describe it with the compiler's own knowledge.
+			if known := pref.target_from(resolved.os, resolved.arch) {
+				resolved = v_target_spec_from_target(known)
+			}
+		}
+		// After the built-in description, so -platform is shown also without a
+		// manifest. The profile is the manifest's own: -freestanding and
+		// -syscalls are command-line flags, not resolved target data.
+		if manifest_platform_dir.len > 0 {
+			resolved.platform_dir = manifest_platform_dir
+		}
+		resolved.profile = manifest_profile(resolved)
+		println(resolved.to_json())
+		exit(0)
+	}
+	if target_spec_file.len > 0 {
+		manifest_os := pref.normalized_os(target_manifest.os.trim_space().to_lower())
+		manifest_arch := pref.normalized_arch(target_manifest.arch.trim_space().to_lower())
+		if target_os_explicit
+			&& pref.normalized_os(target_os.trim_space().to_lower()) != manifest_os {
+			eprintln('target manifest `${target_spec_file}` selects OS `${manifest_os}`, which conflicts with `-os ${target_os}`')
+			exit(1)
+		}
+		if target_arch_explicit
+			&& pref.normalized_arch(target_arch.trim_space().to_lower()) != manifest_arch {
+			eprintln('target manifest `${target_spec_file}` selects architecture `${manifest_arch}`, which conflicts with `-arch ${target_arch}`')
+			exit(1)
+		}
+		if manifest_target := pref.target_from(manifest_os, manifest_arch) {
+			target_os = manifest_target.os
+			target_arch = manifest_target.arch
+		} else if manifest_platform_dir.len > 0 {
+			// A platform module supplies the runtime of a target this compiler
+			// does not know, so the manifest can describe it.
+			target_os = manifest_os
+			target_arch = manifest_arch
+			custom_target = true
+		} else {
+			eprintln('v: target `${target_manifest.name}` (${manifest_os}/${manifest_arch}) is not known to this compiler')
+			eprintln('v: custom targets need the platform contract; see https://github.com/vlang/v/issues/35055')
+			exit(1)
+		}
+		if manifest_platform_dir.len > 0 {
+			platform_dir = manifest_platform_dir
+			// A platform module owns its process entry point, exactly like a
+			// custom bare directory.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
+		}
+		if manifest_profile(target_manifest) == 'freestanding' {
+			if target_manifest.libc == 'none' && manifest_platform_dir.len == 0 {
+				eprintln('v: target `${target_manifest.name}` declares `libc: none`, which needs a platform directory')
+				eprintln('v: pass `-platform <dir>`, or set `platform_dir` in the manifest')
+				exit(1)
+			}
+			// The freestanding profile: the same internal defines as
+			// `-freestanding`, without requiring the flag.
+			record_user_define(mut user_defines, mut compile_values, 'freestanding')
+		}
+		for define in target_manifest.defines {
+			record_user_define(mut user_defines, mut compile_values, define)
+		}
+		if !target_manifest.threads {
+			// v1 has no threadless runtime of its own: the platform module sees
+			// the define and supplies stubs. `spawn` is not rejected yet.
+			record_user_define(mut user_defines, mut compile_values, 'no_threads')
+		}
+		if target_manifest.linker_script.len > 0 {
+			manifest_linker_script = os.join_path(manifest_dir, target_manifest.linker_script)
+		}
+		if target_manifest.entry.len > 0 {
+			manifest_entry = target_manifest.entry
+		}
+		for prelude in target_manifest.preludes {
+			path := os.join_path(manifest_dir, prelude)
+			if !os.is_file(path) {
+				eprintln('target manifest `${target_spec_file}` names a missing prelude `${prelude}`')
+				exit(1)
+			}
+			manifest_preludes << path
+		}
+	}
+	// -platform is the general spelling of -bare-builtin-dir; the two name the
+	// same runtime directory, so accepting both would silently pick one.
+	if platform_dir.len > 0 && bare_builtin_dir.len > 0 {
+		eprintln('`-platform` (or a manifest `platform_dir`) and `-bare-builtin-dir` cannot be used together')
+		exit(1)
+	}
+	if platform_dir.len > 0 && 'freestanding' !in user_defines && 'syscalls' !in user_defines {
+		eprintln('a platform directory (`-platform`, `-bare-builtin-dir`, or a manifest `platform_dir`) must be used with `-freestanding` or `-syscalls`')
+		exit(1)
 	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
@@ -14181,9 +14450,13 @@ pub fn run(args []string) {
 			}
 		}
 	}
-	target := pref.target_from(target_os, target_arch) or {
-		eprintln(err.msg())
-		exit(1)
+	target := if custom_target {
+		v_manifest_target(target_manifest, pref.host_target())
+	} else {
+		pref.target_from(target_os, target_arch) or {
+			eprintln(err.msg())
+			exit(1)
+		}
 	}
 	builds_executable := !c_source_output && !check_only && !only_check_syntax && !print_v_files
 		&& !print_watched_files
@@ -14524,6 +14797,8 @@ pub fn run(args []string) {
 	prefs.meta_limit = meta_limit
 	prefs.check_overflow = check_overflow
 	prefs.orm_schema_file = orm_schema_file
+	prefs.target_spec_file = target_spec_file
+	prefs.dump_target = dump_target
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -14595,6 +14870,13 @@ pub fn run(args []string) {
 		&& !is_o && !is_shared && v_uses_bare_dynamic_loader(user_defines) {
 		// Enable TLS for the interpreter selected by the target C toolchain.
 		user_c_flags << '-DV_BARE_DYNAMIC_LOADER=1'
+	}
+	// A manifest's linker script and entry belong to the final link only:
+	// `-o file.c` and object output never reach a linker.
+	link_ld_flags << v_target_link_flags(manifest_linker_script, manifest_entry,
+		effective_c_compiler, c_only, is_o) or {
+		eprintln('v: ${err.msg()}')
+		exit(1)
 	}
 	mut native_prefix := ''
 	if backend == 'c' && target.os == 'linux' && v_omit_system_libc(user_defines)
@@ -15428,8 +15710,11 @@ pub fn run(args []string) {
 	if ('freestanding' in prefs.user_defines || 'syscalls' in prefs.user_defines
 		|| 'vlibc' in prefs.user_defines)
 		&& (prefs.backend == 'c' || native_freestanding_uses_bare_dir(prefs)) {
-		bare_dir := if bare_builtin_dir.len > 0 && 'freestanding' in prefs.user_defines {
-			bare_builtin_dir
+		// -platform is the general spelling of -bare-builtin-dir. The two are
+		// mutually exclusive (checked right after the argument loop).
+		custom_bare_dir := if platform_dir.len > 0 { platform_dir } else { bare_builtin_dir }
+		bare_dir := if custom_bare_dir.len > 0 && 'freestanding' in prefs.user_defines {
+			custom_bare_dir
 		} else {
 			// Per-OS freestanding runtime. Each OS has its own syscall ABI, so a
 			// dedicated bare directory is used when present; linux_bare is the
@@ -15474,6 +15759,15 @@ pub fn run(args []string) {
 		}
 		mut bare_files := prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(bare_dir,
 			builtin_defines, prefs.backend, prefs.target))
+		if platform_dir.len > 0 {
+			// A platform directory may also contain the program it supports;
+			// the program's explicit inputs are compiled once, not again as
+			// part of the runtime.
+			input_paths := explicit_input_paths([input_file, ...file_list, ...extra_test_inputs])
+			if input_paths.len > 0 {
+				bare_files = bare_files.filter(os.real_path(it) !in input_paths)
+			}
+		}
 		if 'freestanding' !in prefs.user_defines || 'v_bare_libc' in prefs.user_defines {
 			bare_files = bare_files.filter(syscalls_bare_file_names.contains(os.file_name(it))
 				|| ('vlibc' in prefs.user_defines && (os.file_name(it).ends_with('_d_vlibc.v')
@@ -15740,6 +16034,12 @@ pub fn run(args []string) {
 		}
 		v_parser_diagnostics_printed(true)
 	}
+	if manifest_preludes.len > 0 {
+		// A manifest's preludes are program sources, like the compiler's own
+		// preludes: parsed before the user files so they can declare what the
+		// program uses.
+		parse_files_dispatch_profiled(mut p, manifest_preludes, false, mut parse_timing)
+	}
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')
 	}
@@ -15757,10 +16057,13 @@ pub fn run(args []string) {
 	if prepared_imports.ready && prefs.is_test != prepared_imports.is_test {
 		rerun_as_one_shot_check('a test file came or went since the preparation', served.question)
 	}
+	// The sources of the program for the build caches. A manifest's preludes are
+	// program files too, so their contents must take part in the cache identity.
+	program_source_files := [...user_files, ...manifest_preludes]
 	// What the files of the program are before they are read: the executable of a
 	// build is only kept, or restored, for files that are those files still.
-	user_file_identities := if persistent_program_cache {
-		user_files.map(modulecache.file_metadata_signature(it))
+	program_file_identities := if persistent_program_cache {
+		program_source_files.map(modulecache.file_metadata_signature(it))
 	} else {
 		[]string{}
 	}
@@ -16268,7 +16571,7 @@ pub fn run(args []string) {
 		unchanged_build_preparation << spawn v_unchanged_build_prepare(unchanged_build_inputs)
 	}
 	native_inputs := if cache_state.manager.enabled || crun_may_reuse {
-		v_native_inputs(a, prefs, user_files, native_c_flags)
+		v_native_inputs(a, prefs, program_source_files, native_c_flags)
 	} else {
 		cgen.CacheNativeInputs{}
 	}
@@ -16283,7 +16586,7 @@ pub fn run(args []string) {
 	// A build that started without the cache because of the marker checks that
 	// the program still has native inputs; otherwise the next build uses the cache.
 	if native_input_marker_found && !cache_state.manager.enabled {
-		current_native_inputs := v_native_inputs(a, prefs, user_files, native_c_flags)
+		current_native_inputs := v_native_inputs(a, prefs, program_source_files, native_c_flags)
 		if !v_native_inputs_keep_build_uncached(&current_native_inputs) {
 			os.rm(native_input_marker) or {}
 		}
@@ -16427,9 +16730,9 @@ pub fn run(args []string) {
 	mut program_executable_input_ready := false
 	if program_executable_enabled && !cache_state.force_source
 		&& cache_state.parsed_from_source.len == 0
-		&& v_files_keep_identities(user_files, user_file_identities)
+		&& v_files_keep_identities(program_source_files, program_file_identities)
 		&& prepare_v_cache_external_inputs(mut cache_state, &native_inputs, &native_closure) {
-		program_executable_input = v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+		program_executable_input = v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 			prefs.vroot)
 		program_executable_input_ready = true
 		if cached_executable := cache_state.manager.valid_program_executable(program_executable_input.source_files,
@@ -16480,7 +16783,7 @@ pub fn run(args []string) {
 		input := if program_executable_input_ready {
 			program_executable_input
 		} else {
-			v_cgen_cache_input(a, cache_state, user_files, cache_c_flags, prefs.vroot)
+			v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags, prefs.vroot)
 		}
 		cgen_cache_commit_exists = cache_state.manager.has_cgen_commit(input.source_files)
 		if entry := cache_state.manager.valid_cgen(input.source_files, input.generation_signature, input.dependency_inputs) {
@@ -16497,7 +16800,7 @@ pub fn run(args []string) {
 		}
 		if !cgen_cache_hit && incremental_cache_enabled {
 			if !incremental_snapshot_ready {
-				incremental_snapshot = incremental_program_snapshot(a, user_files)
+				incremental_snapshot = incremental_program_snapshot(a, program_source_files)
 				incremental_snapshot_ready = true
 				if os.getenv('V3_CACHE_TRACE') != '' {
 					eprintln('  V3 incremental snapshot: declarations=${incremental_snapshot.declaration_signature} functions=${incremental_snapshot.functions.len}')
@@ -16565,8 +16868,8 @@ pub fn run(args []string) {
 			}
 		}
 		if !cgen_cache_hit && !incremental_cache_hit && use_macos_dev_program_cache {
-			generic_cache_signature = monomorph_cache_semantic_signature(a, user_files)
-			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, user_files)
+			generic_cache_signature = monomorph_cache_semantic_signature(a, program_source_files)
+			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, program_source_files)
 			generic_cache_inputs_ready = true
 			if entry := cache_state.manager.valid_generic_program(input.source_files, generic_cache_signature, input.generation_signature, input.dependency_inputs) {
 				spec_text := os.read_file(entry.specs) or { '' }
@@ -16626,11 +16929,11 @@ pub fn run(args []string) {
 	// them for publishing a fresh development cache after a cold build.
 	if !cgen_cache_hit && use_macos_dev_program_cache {
 		if !generic_cache_hit && !generic_cache_inputs_ready {
-			generic_cache_signature = monomorph_cache_semantic_signature(a, user_files)
-			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, user_files)
+			generic_cache_signature = monomorph_cache_semantic_signature(a, program_source_files)
+			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, program_source_files)
 		}
 		if incremental_cache_enabled && !incremental_snapshot_ready {
-			incremental_snapshot = incremental_program_snapshot(a, user_files)
+			incremental_snapshot = incremental_program_snapshot(a, program_source_files)
 			incremental_snapshot_ready = true
 			if os.getenv('V3_CACHE_TRACE') != '' {
 				eprintln('  V3 incremental snapshot: declarations=${incremental_snapshot.declaration_signature} functions=${incremental_snapshot.functions.len}')
@@ -18991,7 +19294,7 @@ pub fn run(args []string) {
 		mut embed_incbin_assembler := ''
 		if (is_prod || prefs.output_cross_c)
 			&& v_embed_incbin_supported(prefs.normalized_target_os(), host_os, effective_c_compiler, backend, c_only, is_o, macos_linux_cross_compile, reusable_c_output, prefs.user_defines) {
-			candidates := cgen.embed_incbin_payloads(a, cgen.cache_program_file_set(a, user_files),
+			candidates := cgen.embed_incbin_payloads(a, cgen.cache_program_file_set(a, program_source_files),
 				cache_state.manager.enabled)
 			if candidates.len > 0 {
 				if assembler := v_embed_incbin_assembler(c_compiler, effective_tcc, prefs.target,
@@ -19236,7 +19539,7 @@ pub fn run(args []string) {
 			g.set_embed_incbin(use_embed_incbin)
 			g.set_cache_native_input_paths(cache_scoped_native_input_paths(cache_state))
 			g.set_program_body_only(generic_cache_hit)
-			g.set_cache_program_files(a, user_files)
+			g.set_cache_program_files(a, program_source_files)
 			g.set_cache_pruned_functions(pruned_declarations.names, pruned_declarations.modules)
 			g.set_incremental_fn_names(incremental_changed_names)
 			g.set_cached_support_declarations(incremental_known_declarations)
@@ -19362,7 +19665,7 @@ pub fn run(args []string) {
 			g.set_embed_incbin(use_embed_incbin)
 			g.set_cache_native_input_paths(cache_scoped_native_input_paths(cache_state))
 			g.set_program_body_only(generic_cache_hit)
-			g.set_cache_program_files(a, user_files)
+			g.set_cache_program_files(a, program_source_files)
 			g.set_cache_pruned_functions(pruned_declarations.names, pruned_declarations.modules)
 			g.set_incremental_fn_names(incremental_changed_names)
 			g.set_cached_support_declarations(incremental_known_declarations)
@@ -20211,7 +20514,7 @@ pub fn run(args []string) {
 				// The three plans below are published for the same inputs: hash the
 				// interfaces and the native inputs of the modules once.
 				published_cache_input := if program_cache_enabled {
-					v_cgen_cache_input(a, cache_state, user_files, cache_c_flags, prefs.vroot)
+					v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags, prefs.vroot)
 				} else {
 					V3CgenCacheInput{}
 				}
@@ -20291,7 +20594,7 @@ pub fn run(args []string) {
 			newly_cached_module_count = prepared_cache.newly_cached_modules
 			mut project_flags := refresh_project_flags.clone()
 			for group in cgen.cache_project_flag_groups(a, prefs.vroot, prefs.target, prefs.compile_values,
-				cgen.cache_program_file_set(a, user_files)) {
+				cgen.cache_program_file_set(a, program_source_files)) {
 				project_flags << cache_refresh.FlagGroup{
 					...group
 					flags:    c_object_compile_flags(group.flags)
@@ -20350,7 +20653,7 @@ pub fn run(args []string) {
 					v3_c_debug_dir_checkpoint()
 					message := err.msg()
 					restart_v_without_restored_incremental_program(incremental_cache_restored, &cache_state.manager,
-						v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+						v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 							prefs.vroot).source_files, cc_dir, 'program prefix')
 					eprintln(message)
 					cleanup_c_build_dir(cc_dir)
@@ -20418,7 +20721,7 @@ pub fn run(args []string) {
 			cached_program_main_object = compile_v_program_object('main', program_main_source, program_main_identity, v_program_external_input_paths(&cache_state), &cache_state.manager, c_standard, macos_main_opt_flag, pic_flag, warn_args.join(' '), cached_object_c_flags, needs_objective_c, target_args, prefs.target, c_compiler, mut c_object_cache_stats) or {
 				message := err.msg()
 				restart_v_without_restored_incremental_program(incremental_cache_restored, &cache_state.manager,
-					v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+					v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 						prefs.vroot).source_files, cc_dir, 'program main')
 				eprintln(message)
 				cleanup_c_build_dir(cc_dir)
@@ -21009,7 +21312,7 @@ Please install the corresponding development package/libraries and make sure the
 		// The executable is kept from the directory of this build, before it gets the
 		// name of the output: another build may write that name at the same moment.
 		if program_executable_enabled && program_link_inputs.taken
-			&& v_files_keep_identities(user_files, user_file_identities)
+			&& v_files_keep_identities(program_source_files, program_file_identities)
 			&& prepare_v_cache_external_inputs(mut cache_state, &native_inputs, &native_closure) {
 			// A build-local object has no reusable dependency manifest and is
 			// deleted with the staging directory. It cannot certify a later link.
@@ -21023,7 +21326,7 @@ Please install the corresponding development package/libraries and make sure the
 				program_link_inputs.unknown = 'an input is named relative to the directory of the output'
 			}
 			if !program_executable_input_ready {
-				program_executable_input = v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+				program_executable_input = v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 					prefs.vroot)
 			}
 			// A build that took its C from the plan of an earlier one did not check
