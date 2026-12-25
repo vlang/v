@@ -43,13 +43,15 @@ pub fn read_tar_reader(r io.Reader, reader Reader) ! {
 		reader: reader
 	}
 	mut source := r
+	// read_single_block copies the block, so one buffer serves the whole stream.
+	mut block := []u8{len: 512}
 	for {
-		mut block := []u8{len: 512}
 		mut got := 0
 		for got < 512 {
 			mut chunk := unsafe { block[got..] }
 			n := source.read(mut chunk) or {
-				if err is io.Eof {
+				// os.File reports its end with os.Eof, other readers with io.Eof.
+				if err is io.Eof || err is os.Eof {
 					break
 				}
 				return err

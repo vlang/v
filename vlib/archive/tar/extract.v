@@ -130,7 +130,8 @@ pub fn (mut e Extractor) finish() ! {
 
 fn (mut e Extractor) fail(message string) {
 	if e.err == '' {
-		e.err = message
+		// An empty `err` means success, so an error without a message needs one.
+		e.err = if message == '' { 'tar: cannot read the archive' } else { message }
 	}
 }
 
