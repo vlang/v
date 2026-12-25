@@ -38,6 +38,30 @@ fn main() {
 	}
 }
 
+fn test_native_enum_constant_sizes_fixed_array_field() {
+	$if macos && arm64 {
+		result := native_constant_fixture('enum_array_length', [r'module main
+fn C.exit(int)
+enum Picture { first second third last }
+const pictures = int(Picture.last) + 1
+struct Sheet {
+mut:
+    frames [pictures]u64
+    guard u64
+}
+fn main() {
+    mut sheet := Sheet{guard: 42}
+    if sizeof(Sheet) != 40 { C.exit(1) }
+    for i in 0 .. pictures {
+        sheet.frames[i] = u64(i)
+    }
+    if sheet.guard != 42 || sheet.frames[3] != 3 { C.exit(2) }
+}
+'])
+		assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'
+	}
+}
+
 fn test_native_runtime_constants_initialize_once_after_their_dependencies() {
 	$if macos && arm64 {
 		result := native_constant_fixture('dependencies', [r'module main

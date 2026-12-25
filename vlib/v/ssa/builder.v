@@ -19081,6 +19081,19 @@ fn (b &Builder) const_int_literal_value(id flat.NodeId) ?string {
 				return b.const_int_literal_value(expr_id)
 			}
 		}
+		.selector {
+			if node.children_count > 0 {
+				owner := b.qualified_expr_name(b.a.child(&node, 0))
+				if value := b.enum_value_for_type(flat.source_type_id(owner), node.value_text()) {
+					return value.str()
+				}
+			}
+		}
+		.enum_val {
+			if value := b.enum_value_for_type(node.typ, node.value_text()) {
+				return value.str()
+			}
+		}
 		.paren, .cast_expr {
 			if node.children_count > 0 {
 				return b.const_int_literal_value(b.a.child(&node, 0))
