@@ -9328,7 +9328,7 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				decl_type := g.parse_node_type(&lhs)
 				if decl_type is types.Unknown || decl_annotation_is_unusable(decl_type, lhs.typ)
 					|| g.type_contains_generic_placeholder(decl_type)
-					|| codegen_generic_arg_is_unresolved(lhs.typ) {
+					|| (codegen_generic_arg_is_unresolved(lhs.typ) && !g.type_name_known(lhs.typ)) {
 					rhs_type := g.decl_rhs_fallback_type(rhs_id, rhs)
 					if rhs_type is types.Unknown {
 						types.Type(decl_type)
@@ -9347,7 +9347,7 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				} else if decl_type is types.Unknown
 					|| decl_annotation_is_unusable(decl_type, node.typ)
 					|| g.type_contains_generic_placeholder(decl_type)
-					|| codegen_generic_arg_is_unresolved(node.typ) {
+					|| (codegen_generic_arg_is_unresolved(node.typ) && !g.type_name_known(node.typ)) {
 					// An unresolvable annotation (e.g. a leftover generic type parameter such
 					// as `T` inlined verbatim from a generic function body) parses to Unknown,
 					// whose C type would degrade to `int`. Recover the concrete type from the
