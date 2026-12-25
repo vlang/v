@@ -60,3 +60,22 @@ fn main() {
 	assert words == ['fig', 'pear', 'plum', 'apple']
 }
 ```
+
+`hodgepodge_sort(mut array, less)` is a stable in-place sort that allocates no
+temporary buffer. It sorts small runs with insertion sort and merges larger
+runs using binary search plus rotations. It uses the same comparator rules as
+`stable_sort`, runs in O(n log n) worst-case time and O(1) extra space, and is
+useful when auxiliary allocations must be avoided. `hodgepodge_sort_by(mut
+array, key)` sorts stably by an `i64` key.
+
+```v
+import arrays
+
+fn main() {
+	mut nums := [3, 1, 2, 1]
+	arrays.hodgepodge_sort(mut nums, fn (a int, b int) bool {
+		return a < b
+	})
+	assert nums == [1, 1, 2, 3]
+}
+```
