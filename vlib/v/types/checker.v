@@ -19033,6 +19033,7 @@ const builtin_attribute_names = [
 	'no_nan',
 	'naked',
 	'noalloc',
+	'no_alias',
 	'allocator',
 	'nosuspend',
 	'nocopy',

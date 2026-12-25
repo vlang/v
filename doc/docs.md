@@ -9463,6 +9463,11 @@ statically known. See [FFI lifetime contracts](ffi_lifetime.md).
 operations, `select`, `lock`, or blocking calls such as `time.sleep` and `sync` waits.
 See [Suspension contracts](nosuspend.md) for conservative checks and foreign function contracts.
 
+`@[no_alias]` promises that the data passed to a function's pointer/slice parameters does not
+alias other parameters or globally accessible memory. On GCC/Clang C backends it emits
+`__attribute__((noalias))` so the C optimizer can elide overlap checks; MSVC ignores it.
+Use it only when non-aliasing actually holds, since violating the promise is undefined behavior.
+
 An attribute is a compiler instruction specified inside `[]` right before a
 function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.

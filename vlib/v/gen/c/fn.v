@@ -2843,6 +2843,7 @@ fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 		match cgen_attr_name_view(raw_attr) {
 			'_constructor' { c_attrs << 'constructor' }
 			'_destructor' { c_attrs << 'destructor' }
+			'no_alias' { c_attrs << 'noalias' }
 			else {}
 		}
 	}

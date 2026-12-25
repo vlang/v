@@ -196,3 +196,18 @@ pub fn run() { C.puts(c'main') }
 		assert result.output == 'constructor\nmain\ndestructor\n'
 	}
 }
+
+fn test_no_alias_attribute_is_emitted_as_c_noalias() {
+	mut g := cgen_attribute_test_gen()
+	g.ccompiler = 'gcc'
+	pos := token.new_span(1, 20, 40)
+	plain := g.a.add_node(flat.Node{ kind: .fn_decl, value: 'plain', pos: pos })
+	no_alias := g.a.add_node(flat.Node{ kind: .fn_decl, value: 'no_alias_fn', pos: pos })
+	g.decl_attrs[int(no_alias)] = ['no_alias']
+
+	assert g.fn_decl_c_attribute(plain) == ''
+	assert g.fn_decl_c_attribute(no_alias) == '__attribute__((noalias)) '
+
+	g.ccompiler = 'msvc'
+	assert g.fn_decl_c_attribute(no_alias) == ''
+}
