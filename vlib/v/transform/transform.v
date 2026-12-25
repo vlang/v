@@ -18969,6 +18969,11 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 
 	if node.op != .assign {
 		if !t.pointer_value_lvalues[lhs.value_text()] { return none }
+		if t.is_sum_type_name(lhs_value_type) {
+			if payload := t.smartcast_ident_value(lhs.value_text()) {
+				return [t.make_assign_op(payload, t.transform_expr(rhs_id), node.op)]
+			}
+		}
 		mut new_lhs := t.make_prefix(.mul, t.make_ident(lhs.value_text()))
 		if t.pointer_value_rvalues[lhs.value_text()] && has_shape(lhs_type, .pointer_chain) {
 			// A source `mut p &T` parameter owns a pointer slot (`&&T`), but its
@@ -28062,6 +28067,12 @@ fn (mut t Transformer) transform_postfix_expr(id NodeId, node Node) NodeId {
 		}
 		if lowered := t.transform_fixed_array_literal_for_type(child_id, child, node_type) {
 			return lowered
+		}
+	}
+	if node.op in [.inc, .dec] && child.kind == .ident && t.pointer_value_lvalues[child.value_text()]
+		&& t.is_sum_type_name(t.normalize_type_alias(t.trim_pointer_type(t.var_type(child.value_text())))) {
+		if payload := t.smartcast_ident_value(child.value_text()) {
+			return t.make_postfix(payload, node.op)
 		}
 	}
 	new_child := if child.kind == .ident && t.pointer_value_lvalues[child.value_text()] {
