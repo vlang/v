@@ -198,7 +198,7 @@ fn (mut tc TypeChecker) vls_param_name_hints(call_id flat.NodeId, call flat.Node
 		return
 	}
 	resolved := tc.vls_call_target(call_id, tc.a.child(&call, 0)) or { return }
-	if resolved.starts_with('C.') || resolved.starts_with('JS.') {
+	if resolved.starts_with('C.') || resolved.starts_with('JS.') || resolved.starts_with('TS.') {
 		return
 	}
 	sig := tc.vls_signature(resolved) or { return }

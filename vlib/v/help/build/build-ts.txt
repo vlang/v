@@ -1,0 +1,32 @@
+This command compiles the given target, along with their dependencies,
+into a TypeScript source file.
+
+Usage:
+  v -b ts [-options] ['run'] <target.v|target_directory> [run options]
+
+`typescript` is accepted as an alias for `ts`.
+
+The TypeScript backend shares the JavaScript backend's emitter and language
+coverage (plain functions over ints, floats, bools and strings, `println`,
+verbatim `JS.eval` payloads), adding explicit type annotations to function
+signatures and `let` bindings. The emitted JSDoc blocks are valid TSDoc
+unchanged. Generics, sum types, interfaces, methods and C interop are not
+supported yet; unsupported constructs emit `undefined` with a `ts:` warning.
+
+For more general build help, see also `v help build`.
+
+# Interfacing the TypeScript Backend code generation, passing options to it:
+   -es <version>
+      Select the ECMAScript target of the generated code, with the same
+      values and default as the JS backend: 5, 2015 ... 2022, or latest
+      (default), also accepting the es5, es2015 ... spellings and es6 = 2015.
+      ES5 lowers let/const, arrow functions and for-of; `**` and
+      Array.includes require 2016, Object.values requires 2017. Type
+      annotations are unaffected: ES5 output is still TypeScript. Other
+      backends accept and ignore the flag.
+
+   -prod, -d no_jsdoc
+      Do not create any JSDoc/TSDoc comments
+
+`v run -b ts` executes the output with `node`, which needs type stripping
+(Node 22.18+).
