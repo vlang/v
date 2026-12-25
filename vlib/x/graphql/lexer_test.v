@@ -185,7 +185,7 @@ fn test_is_printable_as_block_string() {
 	assert !is_printable_as_block_string('\na')
 	assert !is_printable_as_block_string('a\n')
 	assert !is_printable_as_block_string('a\r\nb')
-	assert !is_printable_as_block_string('a\n  b')
+	assert !is_printable_as_block_string('  a\n  b')
 	assert !is_printable_as_block_string('\f')
 	assert !is_printable_as_block_string('\b')
 }
