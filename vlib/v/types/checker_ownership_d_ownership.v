@@ -9074,7 +9074,7 @@ fn (mut tc TypeChecker) ownership_return_repeats_owned_string(ret flat.Node, idx
 
 // ownership_returned_ident returns the variable that slot `idx` of the return `ret` gives, or ''.
 fn (tc &TypeChecker) ownership_returned_ident(ret flat.Node, idx int) string {
-	id := tc.ownership_unwrap_expr(tc.a.child(&ret, idx))
+	id := tc.ownership_unwrap_unsafe_value(tc.a.child(&ret, idx))
 	if !tc.valid_node_id(id) { return '' }
 	node := tc.a.node(id)
 	return if node.kind == .ident { node.value } else { '' }
@@ -20273,6 +20273,21 @@ fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id f
 	}
 }
 
+// ownership_returned_value_id returns the local in `return unsafe { s }` when the function owns
+// it under -autofree: the return moves it to the caller, as `return s` does. Any other value is
+// returned as it is.
+fn (mut tc TypeChecker) ownership_returned_value_id(id flat.NodeId) flat.NodeId {
+	if !tc.autofree_mode { return id }
+	value := tc.ownership_unwrap_unsafe_value(id)
+	if !tc.valid_node_id(value) || value == tc.ownership_unwrap_expr(id) { return id }
+	node := tc.a.node(value)
+	return if node.kind == .ident && node.value in tc.ownership_state().owned_vars {
+		value
+	} else {
+		id
+	}
+}
+
 fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 	if tc.ownership_effects_disabled() {
 		return
@@ -20282,7 +20297,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		return
 	}
 	for i in 0 .. node.children_count {
-		expr_id := tc.a.child(&node, i)
+		expr_id := tc.ownership_returned_value_id(tc.a.child(&node, i))
 		if tc.ownership_reject_sum_aggregate_return(id, expr_id) { return }
 		tc.ownership_prepare_sum_return_transfer(id, expr_id)
 		if returned_value_is_scalar_copy(tc.resolve_type(expr_id)) {

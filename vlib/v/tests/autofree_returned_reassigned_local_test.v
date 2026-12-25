@@ -3,7 +3,8 @@ import os
 // With -autofree, a function that returns a local which only ever holds new strings,
 // such as `s = '${s} ${n}'` or `s += 'x'`, returns new storage. The caller must free
 // it, even when the caller is checked first. A string that a parameter or another
-// owner also holds must not be freed twice.
+// owner also holds must not be freed twice. `return unsafe { s }` moves the local to the
+// caller, as `return s` does.
 const autofree_returned_reassigned_local_source = "struct Keep {
 mut:
 	last string
@@ -51,6 +52,25 @@ fn main() {
 		assert k.last == 'a\${i} b'
 	}
 	eprintln('END kept')
+	eprintln('BEGIN unsafe_return')
+	for i in 0 .. 4 {
+		p := 'p\${i}'
+		a := unsafe_reassigned(i)
+		b := unsafe_single(i)
+		c := unsafe_param_copy(p)
+		d := unsafe_block_return(i)
+		e, f := unsafe_twice(i)
+		other := 'k\${i}!'
+		assert a == 'z\${i}y'
+		assert b == 'w\${i}'
+		assert c == 'p\${i}'
+		assert d == 'v\${i}x'
+		assert e == 't\${i}'
+		assert f == 't\${i}'
+		assert p == 'p\${i}'
+		assert other == 'k\${i}!'
+	}
+	eprintln('END unsafe_return')
 	assert n == 82
 	println('ok')
 }
@@ -105,6 +125,35 @@ fn kept(mut k Keep, n int) string {
 	k.last = s
 	return s
 }
+
+fn unsafe_reassigned(n int) string {
+	mut s := 'z\${n}'
+	s += 'y'
+	return unsafe { s }
+}
+
+fn unsafe_single(n int) string {
+	s := 'w\${n}'
+	return unsafe { s }
+}
+
+fn unsafe_param_copy(p string) string {
+	mut s := p
+	return unsafe { s }
+}
+
+fn unsafe_block_return(n int) string {
+	mut s := 'v\${n}'
+	s += 'x'
+	unsafe {
+		return s
+	}
+}
+
+fn unsafe_twice(n int) (string, string) {
+	s := 't\${n}'
+	return unsafe { s }, s
+}
 "
 
 fn region(output string, name string) string {
@@ -133,7 +182,7 @@ fn test_autofree_returned_reassigned_local() {
 			assert allocs > 0, out.output
 			assert r.count('free ptr:') == allocs, '${jobs} ${name}: ${out.output}'
 		}
-		for name in ['param', 'kept'] {
+		for name in ['param', 'kept', 'unsafe_return'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
