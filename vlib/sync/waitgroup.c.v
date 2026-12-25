@@ -3,16 +3,16 @@
 // that can be found in the LICENSE file.
 module sync
 
-@[trusted]
+@[noalloc; trusted]
 fn C.atomic_load_u64(voidptr) u64
 
-@[trusted]
+@[noalloc; trusted]
 fn C.atomic_store_u64(voidptr, u64)
 
-@[trusted]
+@[noalloc; trusted]
 fn C.atomic_compare_exchange_weak_u64(voidptr, voidptr, u64) bool
 
-@[trusted]
+@[noalloc; trusted]
 fn C.atomic_fetch_add_u64(voidptr, u64) u64
 
 // WaitGroup

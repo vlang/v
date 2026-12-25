@@ -2,6 +2,7 @@ module main
 
 import os
 import rand
+import v.verify
 
 fn project_test_directory() string {
 	directory := os.join_path(os.vtmp_dir(), 'vverify_project_test_${rand.uuid_v4()}')
@@ -401,6 +402,29 @@ fn test_project_checker_does_not_accept_live_repairs_to_a_bad_snapshot() ! {
 		return
 	}
 	assert false, 'type checking used the repaired live file instead of the discovered snapshot'
+}
+
+fn test_edited_vlib_root_checks_candidate_bytes_with_module_siblings() ! {
+	file := os.join_path(vlib_directory(), 'math', 'cbrt.v')
+	project := load_verification_project([file])!
+	root := project.sources[0]
+	mut sources := project.sources.clone()
+	// cbrt uses is_nan and other functions from siblings outside this selection.
+	sources[0] = verify.SourceFile{ ...root, source: root.source + '\nfn candidate() int { return 1 }' }
+	compile_project_snapshot(VerificationProject{ ...project, sources: sources }, '', '',
+		original_root: root
+	)!
+	assert os.read_file(file)! == root.source
+	sources[0] = verify.SourceFile{ ...root, source: root.source + '\nfn candidate() int { return true }' }
+	compile_project_snapshot(VerificationProject{ ...project, sources: sources }, '', '',
+		original_root: root
+	) or {
+		assert err.msg().contains('V type checking failed'), err.msg()
+		assert err.msg().contains(file), err.msg()
+		assert os.read_file(file)! == root.source
+		return
+	}
+	assert false, 'type checking accepted an invalid edit to a valid vlib file'
 }
 
 fn test_builtin_and_modules_that_use_yaml_pass_the_type_check() ! {

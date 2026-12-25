@@ -22,6 +22,13 @@ mut:
 	pos &Pos = unsafe { nil }
 }
 
+type Any = &Obj | int
+
+struct Holder {
+mut:
+	any Any = 0
+}
+
 fn new_obj(l string) Obj {
 	return Obj{l.repeat(2), [l.repeat(3)], [Pos{l.len}]}
 }
@@ -111,6 +118,41 @@ fn keep_odd(o &Obj, mut k Keep, n int) int {
 	return r
 }
 
+// A sum type with a `&Obj` variant keeps the reference.
+fn keep_in_sum(o &Obj, mut h Holder) {
+	h.any = o
+}
+
+fn append_to_sums(o &Obj, mut a []Any) {
+	a << o
+}
+
+fn sum_of(o &Obj) Any {
+	return o
+}
+
+fn holder_of(o &Obj) Holder {
+	return Holder{
+		any: o
+	}
+}
+
+fn keep_alias(o &Obj, mut h Holder) {
+	r := o
+	h.any = r
+}
+
+fn key_of(a Any) string {
+	return match a {
+		&Obj { a.key + a.items[0] }
+		int { 'int' }
+	}
+}
+
+fn copied(o &Obj) Obj {
+	return *o
+}
+
 fn run(l string) {
 	eprintln('BEGIN read')
 	for _ in 0 .. 2 {
@@ -149,12 +191,25 @@ fn run(l string) {
 	pos := element(new_obj(l))
 	mut kr := Keep{}
 	assert keep_even(new_obj(l), mut kr, 2) == 6
+	mut h := Holder{}
+	keep_in_sum(new_obj(l), mut h)
+	mut anys := []Any{}
+	append_to_sums(new_obj(l), mut anys)
+	sum := sum_of(new_obj(l))
+	holder := holder_of(new_obj(l))
+	mut aliased := Holder{}
+	keep_alias(new_obj(l), mut aliased)
+	clone := copied(new_obj(l))
 	churn_pos := [[Pos{91}], [Pos{92}], [Pos{93}], [Pos{94}]]
 	churn := [l.repeat(2), l.repeat(3), 'q'.repeat(6), 'r'.repeat(9)]
 	assert returned.key == 'abcabc' && returned.items == ['abcabcabc']
 	assert k.obj.key == 'abcabc' && k.obj.items == ['abcabcabc'] && churn.len == 4
 	assert kr.obj.key == 'abcabc' && kr.obj.items == ['abcabcabc']
 	assert kp.pos.x == 3 && pos.x == 3 && churn_pos.len == 4
+	for a in [h.any, anys[0], sum, holder.any, aliased.any] {
+		assert key_of(a) == 'abcabcabcabcabc'
+	}
+	assert clone.key == 'abcabc' && clone.items == ['abcabcabc']
 	// A variable keeps its value.
 	named := new_obj(l)
 	assert size(named) + size(&named) == 12

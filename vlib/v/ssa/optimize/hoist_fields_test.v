@@ -42,23 +42,26 @@ fn immutable_param_loop(arch string, overwrite bool) (&ssa.Module, ssa.ValueID, 
 	return m, length, ret, entry
 }
 
-fn test_arm64_hoists_field_reads_of_immutable_param_copy() {
-	mut m, length, ret, entry := immutable_param_loop('arm64', false)
-	hoist_immutable_struct_fields(mut m)
-	hoisted := m.instrs[m.values[ret].index].operands[0]
-	assert hoisted != length
-	assert m.instrs[m.values[hoisted].index].op == .load
-	assert m.instrs[m.values[hoisted].index].block == entry
-	// The load follows the initializing store, not the alloca.
-	ids := m.blocks[entry].instrs
-	assert ids.index(hoisted) == 3
-	assert m.instrs[m.values[ids[1]].index].op == .store
+fn test_native_hoists_field_reads_of_immutable_param_copy() {
+	for arch in ['arm64', 'amd64'] {
+		mut m, length, ret, entry := immutable_param_loop(arch, false)
+		hoist_immutable_struct_fields(mut m)
+		hoisted := m.instrs[m.values[ret].index].operands[0]
+		assert hoisted != length
+		assert m.instrs[m.values[hoisted].index].op == .load
+		assert m.instrs[m.values[hoisted].index].block == entry
+		// The load follows the initializing store, not the alloca.
+		ids := m.blocks[entry].instrs
+		assert ids.index(hoisted) == 3
+		assert m.instrs[m.values[ids[1]].index].op == .store
+	}
 }
 
-fn test_written_or_non_arm64_slots_keep_their_loads() {
+fn test_written_or_non_native_slots_keep_their_loads() {
 	for arch, overwrite in {
-		'amd64': false
-		'arm64': true
+		'amd64':  true
+		'wasm32': false
+		'arm64':  true
 	} {
 		mut m, length, ret, _ := immutable_param_loop(arch, overwrite)
 		hoist_immutable_struct_fields(mut m)

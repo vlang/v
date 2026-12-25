@@ -33,9 +33,9 @@ fn string_fields(m &ssa.Module, typ ssa.TypeID) ?([]i64, []ssa.TypeID) {
 	return offsets, t.fields
 }
 
-// split_string_phis applies the rewrite to every ARM64 function.
+// split_string_phis applies the rewrite to every native function.
 fn split_string_phis(mut m ssa.Module) {
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		return
 	}
 	mut changed := false

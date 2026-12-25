@@ -119,8 +119,8 @@ fn test_literal_range_loop_exact_budget_and_partial_rollback() ! {
 				for i in 0 .. 8 {
 					for j in 0 .. 7 { assert i >= 0 && j >= 0 }
 				}
-				mut m := map[string]int{}
-				for k in 0 .. 1 { m["a"] = k }
+				again:
+				unsafe { goto again }
 			}
 			fn caller() { over_budget(); assert true }', bits)!
 		assert program.functions == 2
@@ -130,7 +130,7 @@ fn test_literal_range_loop_exact_budget_and_partial_rollback() ! {
 		assert program.obligations.filter(it.function_name == 'caller').all(it.dependencies.len == 0)
 		assert program.skipped.len == 1
 		assert program.skipped.any(it.function_name == 'over_budget'
-			&& it.reason.contains('beyond the expansion budget changes'))
+			&& it.reason.contains('goto'))
 	}
 }
 

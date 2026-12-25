@@ -131,16 +131,37 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 @[params]
 pub struct Selection {
 pub:
-	only         string
-	equivalent   string
-	with_context bool
-	requirements []string
-	replay       bool
+	only            string
+	equivalent      string
+	with_context    bool
+	requirements    []string
+	replay          bool
+	against         []SourceFile
+	infer_contracts bool
 }
 
 // generate_selected verifies one exact root name and its dependencies, or all
 // roots when only is empty. The compiler must still check the complete snapshot.
 pub fn generate_selected(sources []SourceFile, word_bits int, selection Selection) !Program {
+	if selection.against.len == 0 {
+		mut unused := VersionTrace{}
+		return generate_snapshot(sources, word_bits, selection, mut unused)
+	}
+	if selection.only == '' || selection.equivalent != '' || selection.infer_contracts {
+		return error('version comparison requires one --only name without --equivalent or inference')
+	}
+	mut old := VersionTrace{ enabled: true }
+	before := generate_snapshot(selection.against, word_bits, selection, mut old)!
+	mut current := VersionTrace{ enabled: true, next_symbol: old.next_symbol }
+	after := generate_snapshot(sources, word_bits, selection, mut current)!
+	goal := compare_returns(old, current)!
+	mut goals := before.obligations.clone()
+	goals << after.obligations
+	goals << goal
+	return Program{ ...after, obligations: goals, functions: before.functions + after.functions }
+}
+
+fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, mut trace VersionTrace) !Program {
 	only := selection.only
 	for policy in selection.requirements {
 		if policy !in proof_attributes && policy !in effect_requirements {
@@ -235,6 +256,17 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 			}
 			modules[file] = module_name
 		}
+		mut own := module_name.all_after_last('.')
+		for child in a.children_of(file_node) {
+			node := a.node(child)
+			if node.kind == .module_decl { own = node.value }
+		}
+		if own != 'main' && own !in imports[file] {
+			// `graphql.name` in the module `graphql` is the name of the module itself.
+			mut names := imports[file].clone()
+			names[own] = module_name
+			imports[file] = names.clone()
+		}
 		if source_has_hash_directive(file, source_texts[file], prefs) {
 			unsupported_modules[module_name] = 'C macro definitions or unknown compiler directives can change module semantics and are unsupported'
 		}
@@ -326,10 +358,14 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 				mut module_constants := constants[module_name]
 				block_unresolved_values(a, child, mut module_constants)
 				constants[module_name] = module_constants
+				mut module_globals := globals[module_name]
+				collect_conditional_globals(a, child, mut module_globals)
+				globals[module_name] = module_globals
 			}
 		}
 	}
 	mut g := Generator{
+		version:        trace
 		replay_modules: replay_modules
 		global_decls:   globals
 		with_context:   selection.with_context
@@ -341,6 +377,7 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 	}
 	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
+	mut selected_names := map[string]map[string]string{}
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
 		module_name := modules[file_node.value]
@@ -353,6 +390,20 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 			for symbol_id in a.children_of(import_node) {
 				symbol := a.node(symbol_id).value_text()
 				if symbol == '' { continue }
+				alias := if import_node.typ_text() != '' {
+					import_node.typ_text()
+				} else {
+					import_node.value.all_after_last('.')
+				}
+				if imported := imports[file_node.value][alias] {
+					target := qualified_function(imported, symbol)
+					previous := selected_names[file_node.value][symbol] or { target }
+					selected_names[file_node.value][symbol] = if previous == target {
+						target
+					} else {
+						''
+					}
+				}
 				symbols[symbol] = if symbol in symbols && symbols[symbol] != import_node.value {
 					''
 				} else {
@@ -512,7 +563,8 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		}
 		mut locals := map[string]bool{}
 		collect_local_names(a, id, mut locals)
-		resolve_call_targets(mut a, id, module_name, imports[file], declarations, public_functions, locals) or {
+		resolve_call_targets(mut a, id, module_name, imports[file], selected_names[file], declarations,
+			public_functions, locals) or {
 			failures[name] = err.msg()
 			continue
 		}
@@ -530,6 +582,14 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 	}
 	for name in g.functions.keys() {
 		g.resolve_calls(name) or { failures[name] = err.msg() }
+	}
+	if trace.enabled {
+		target := g.functions[only] or { return error('unavailable comparison function `${only}`') }
+		if target.calls.len > 0 || target.measure != '' || target.requires.len > 0
+			|| !target.result_type.is_scalar() || target.parameters.any(it.name == '_') {
+			return error('version comparison requires a scalar function without calls, recursion or preconditions')
+		}
+		g.policies[only] << ['total', 'no_alloc']
 	}
 	if selection.equivalent != '' {
 		if selection.equivalent !in roots {
@@ -568,6 +628,7 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 	}
 	g.collect_generic_types()
 	g.collect_early_functions()
+	mut contracts := []SourceEdit{}
 	mut checked_names := []string{}
 	mut checked := 0
 	mut selected_checked := 0
@@ -594,10 +655,29 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		g.source = source_texts[function.file]
 		g.constants = constants[function_modules[name]]
 		start := g.obligations.len
+		g.map_overflow = false
+		g.opaque_maps = false
 		g.verify_policy_and_body(function) or {
 			g.obligations = g.obligations[..start].clone()
-			failures[name] = err.msg()
-			continue
+			mut reason := err.msg()
+			if g.map_overflow {
+				g.opaque_maps = true
+				g.verify_policy_and_body(function) or {
+					g.obligations = g.obligations[..start].clone()
+					reason = err.msg()
+					failures[name] = reason
+				}
+				g.opaque_maps = false
+			} else {
+				failures[name] = reason
+			}
+			if name in failures { continue }
+		}
+		if selection.infer_contracts && name == only {
+			contracts << g.infer_contract(function)!
+		}
+		if trace.enabled {
+			trace = g.version_trace(function)!
 		}
 		checked_names << name
 		checked++
@@ -616,6 +696,10 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		line, column := source_position(source_texts[file], node.pos.offset)
 		skipped << SkippedFunction{node.value, file, line, column, failures[node.value]}
 	}
+	if trace.enabled && (checked != 1 || skipped.len != 0 || trace.result == '') {
+		reason := if skipped.len > 0 { skipped[0].reason } else { 'missing return' }
+		return error('incomplete version comparison of `${only}`: ${reason}')
+	}
 	mut required := selection.equivalent != '' || selection.requirements.len > 0
 	for omission in skipped {
 		if g.policies[omission.function_name].len > 0 { required = true }
@@ -627,7 +711,7 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 			break
 		}
 	}
-	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required, checked_names: checked_names, abstract_callers: checked_names.filter(g.calls_unseen[it]) }
+	return Program{ contracts: contracts, functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required, checked_names: checked_names, abstract_callers: checked_names.filter(g.calls_unseen[it]) }
 }
 
 // is_source_override_group mirrors the compiler's acceptance of one declaration
@@ -722,8 +806,9 @@ fn first_top_level_execution(a &flat.FlatAst, id flat.NodeId) ?flat.NodeId {
 				child := a.child_node(node, 0)
 				if child.kind == .call && child.children_count > 0 {
 					callee := a.child_node(child, 0)
-					if callee.kind == .ident && child.value in ['__v_compile_warn', '__v_compile_notice']
-						&& callee.value in [r'$compile_warn', r'$compile_notice'] {
+					if callee.kind == .ident && child.value in ['__v_compile_warn', '__v_compile_notice',
+						'__v_compile_error']
+						&& callee.value in [r'$compile_warn', r'$compile_notice', r'$compile_error'] {
 						return none
 					}
 				}
@@ -832,7 +917,7 @@ fn direct_target(a &flat.FlatAst, call &flat.Node) flat.NodeId {
 	return id
 }
 
-fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, imports map[string]string, declarations map[string]flat.NodeId, public_functions map[string]bool, locals map[string]bool) ! {
+fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, imports map[string]string, selected map[string]string, declarations map[string]flat.NodeId, public_functions map[string]bool, locals map[string]bool) ! {
 	if id == flat.empty_node { return }
 	if int(id) < 0 || int(id) >= a.nodes.len { return error('invalid syntax node in function') }
 	node := a.nodes[int(id)]
@@ -844,7 +929,20 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 		callee := a.nodes[int(callee_id)]
 		if callee.kind == .ident && callee.value !in locals {
 			name := qualified_function(module_name, callee.value)
-			if name in declarations { a.nodes[int(callee_id)].value = name }
+			// `import m { f }` names `m.f`. A name that the module also declares, or
+			// that two imports give, stays unresolved.
+			target := selected[callee.value] or { '' }
+			if name in declarations {
+				if callee.value in selected {
+					return error('`${callee.value}` is both declared and imported')
+				}
+				a.nodes[int(callee_id)].value = name
+			} else if target != '' && (target in declarations || target in public_functions) {
+				if !public_functions[target] {
+					return error('imported function `${target}` is not public')
+				}
+				a.nodes[int(callee_id)].value = target
+			}
 		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner_id := a.child(&callee, 0)
 			if int(owner_id) < 0 || int(owner_id) >= a.nodes.len {
@@ -856,7 +954,7 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 				if name !in declarations && name !in public_functions {
 					return error('unavailable imported function `${name}`')
 				}
-				if !public_functions[name] {
+				if !public_functions[name] && imports[owner.value] != module_name {
 					return error('imported function `${name}` is not public')
 				}
 				a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
@@ -887,18 +985,18 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 				}
 			}
 			for child in children[2..header] {
-				resolve_call_targets(mut a, child, module_name, imports, declarations,
+				resolve_call_targets(mut a, child, module_name, imports, selected, declarations,
 					public_functions, locals)!
 			}
 			for child in children[header..] {
-				resolve_call_targets(mut a, child, module_name, imports, declarations,
+				resolve_call_targets(mut a, child, module_name, imports, selected, declarations,
 					public_functions, body_locals)!
 			}
 			return
 		}
 	}
 	for child in a.children_of(&node) {
-		resolve_call_targets(mut a, child, module_name, imports, declarations, public_functions, locals)!
+		resolve_call_targets(mut a, child, module_name, imports, selected, declarations, public_functions, locals)!
 	}
 }
 
@@ -961,6 +1059,23 @@ const comptime_names = ['int', 'float', 'array', 'array_fixed', 'array_dynamic',
 	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error', 'method',
 	'embed_file']
 
+// collect_conditional_globals adds the globals declared below a top-level `$if`. Which
+// declaration a target selects is not known.
+fn collect_conditional_globals(a &flat.FlatAst, id flat.NodeId, mut names map[string]flat.NodeId) {
+	if int(id) < 0 || int(id) >= a.nodes.len { return }
+	node := a.node(id)
+	if node.kind == .global_decl {
+		for field_id in a.children_of(node) {
+			if int(field_id) >= 0 && a.node(field_id).kind == .field_decl {
+				names[a.node(field_id).value] = flat.empty_node
+			}
+		}
+		return
+	}
+	if node.kind !in [.comptime_if, .block] { return }
+	for child in a.children_of(node) { collect_conditional_globals(a, child, mut names) }
+}
+
 fn function_preflight(file string, source string, start int, end int, prefs &pref.Preferences) ! {
 	if start < 0 || end <= start || end > source.len {
 		return error('function has no reliable source span')
@@ -974,8 +1089,8 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 		tok := s.scan()
 		if tok == .eof { break }
 		// Statement `$if` chains are preserved and evaluated for the host target.
-		if previous == .dollar && tok !in [.key_if, .key_else, .key_for, .key_struct, .key_interface,
-			.key_enum, .lpar] && !(tok == .name && s.lit in comptime_names) {
+		if previous == .dollar && tok !in [.key_shared, .key_if, .key_else, .key_for, .key_struct,
+			.key_interface, .key_enum, .lpar] && !(tok == .name && s.lit in comptime_names) {
 			return error('unsupported verification syntax `$${if tok == .name {
 				s.lit
 			} else {
@@ -996,7 +1111,7 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 				previous = tok
 				continue
 			}
-			if tok !in [.decl_assign, .assign, .dot, .comma, .rpar, .rsbr, .lcbr, .rcbr, .semicolon] {
+			if tok in [.key_mut, .and, .lsbr, .question, .not] {
 				return error('unsupported verification syntax `shared`')
 			}
 		}
@@ -1004,12 +1119,12 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 			declares_shared = false
 			if tok != .decl_assign { return error('unsupported verification syntax `shared`') }
 		}
-		if tok == .key_volatile && previous == .key_asm {
+		// `mut volatile x := v`: only this function writes the local.
+		if tok == .key_volatile && previous in [.key_asm, .key_mut] {
 			previous = tok
 			continue
 		}
-		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_atomic,
-			.key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
+		if tok in [.attribute, .hash, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
 			return error('unsupported verification syntax `${if tok == .name {
 				s.lit
 			} else {
@@ -1044,7 +1159,8 @@ fn source_has_hash_directive(file string, source string, prefs &pref.Preferences
 			recent_names.delete(0)
 		}
 	}
-	return directives.any(directive_changes_v_semantics(it, c_functions))
+	module_name := os.base(os.dir(file))
+	return directives.any(directive_changes_v_semantics(it, module_name, c_functions))
 }
 
 // attribute_name returns the name of a `name` or `name: value` attribute.
@@ -1079,7 +1195,7 @@ fn is_neutral_function_attribute(attr string) bool {
 // Macro definitions and `-D`/`-U` flags are accepted when they cannot rename
 // identifiers emitted for V code, see `harmless_macro_name`. Other macros,
 // forced includes, `#pragma` and unknown directives are rejected.
-fn directive_changes_v_semantics(directive string, c_functions map[string]bool) bool {
+fn directive_changes_v_semantics(directive string, module_name string, c_functions map[string]bool) bool {
 	name := directive.all_before(' ').all_before('\t')
 	if name in ['include', 'preinclude', 'postinclude', 'insert', 'pkgconfig'] {
 		return false
@@ -1096,6 +1212,7 @@ fn directive_changes_v_semantics(directive string, c_functions map[string]bool) 
 		macro := fields[1].all_before('(')
 		// A shim macro for a `fn C.name` prototype is only reached as `C.name(...)`.
 		return !harmless_macro_name(macro) && !c_functions[macro]
+			&& !(name == 'define' && is_module_macro(fields[1], module_name))
 	}
 	if name != 'flag' {
 		return true
@@ -1104,12 +1221,28 @@ fn directive_changes_v_semantics(directive string, c_functions map[string]bool) 
 		if arg.starts_with('-include') || arg.starts_with('-imacros') {
 			return true
 		}
-		if (arg.starts_with('-D') || arg.starts_with('-U'))
-			&& !harmless_macro_name(arg[2..].all_before('=')) {
-			return true
+		if arg.starts_with('-D') || arg.starts_with('-U') {
+			macro := arg[2..].all_before('=')
+			// `_mm_pause` and the like name x86 intrinsics, which only C code calls.
+			if !harmless_macro_name(macro) && !is_module_macro(macro, module_name)
+				&& !macro.starts_with('_mm_') {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// Modules whose name begins macros of the generated C, such as `V_TIME_TICKS_SCOPE`.
+const runtime_macro_modules = ['os', 'time', 'thread', 'parallel', 'android', 'int', 'null', 'stage',
+	'wy', 'crt', 'legacy', 'manual', 'commit', 'builtin']
+
+// is_module_macro reports whether a C macro is named `V_<MODULE>_NAME`, which only the C
+// code of that module uses.
+fn is_module_macro(macro string, module_name string) bool {
+	return module_name !in runtime_macro_modules && module_name != ''
+		&& macro.starts_with('V_${module_name.to_upper()}_')
+		&& macro.bytes().all(it.is_capital() || it.is_digit() || it == `_`)
 }
 
 // harmless_macro_name reports whether a C macro cannot rename an identifier
@@ -1133,7 +1266,7 @@ const c_limit_macros = ['NULL', 'EOF', 'CHAR_BIT', 'TRUE', 'FALSE', 'BOOL']
 fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 	line, column := source_position(g.source, node.pos.offset)
 	logic := g.logic()
-	g.obligations << Obligation{
+	g.obligations << &Obligation{
 		kind:          .precondition_satisfiable
 		function_name: g.function_name
 		file:          g.file

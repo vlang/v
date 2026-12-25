@@ -176,6 +176,25 @@ pub fn (mut r BytesReader) read(mut buf []u8) !int {
 	return n
 }
 
+// read_from implements RandomReader for BytesReader. It copies up to buf.len
+// bytes starting at pos into buf and returns how many were copied. It returns
+// Eof when pos is at or past the end, and 0 when buf is empty. The sequential
+// position is left unchanged.
+pub fn (r &BytesReader) read_from(pos u64, mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if pos >= u64(r.data.len) {
+		return Eof{}
+	}
+	start := int(pos)
+	n := if buf.len < r.data.len - start { buf.len } else { r.data.len - start }
+	for i in 0 .. n {
+		buf[i] = r.data[start + i]
+	}
+	return n
+}
+
 // len returns the number of unread bytes.
 pub fn (r BytesReader) len() int {
 	return r.data.len - r.pos

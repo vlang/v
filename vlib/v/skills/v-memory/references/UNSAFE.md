@@ -210,6 +210,27 @@ fn C.strlen(const_s &char) uint
 fn C.memcmp(const_a voidptr, const_b voidptr, n uint) int
 ```
 
+## Checked unsafe mode
+
+`-checked-unsafe` turns the unchecked accesses back into checked ones for a
+hardening build: index bounds are checked inside `unsafe`, and with `-gc none` V's
+allocator tracks allocations, so double frees and use-after-free panic.
+
+```v compile
+fn main() {
+	data := unsafe { malloc(8) }
+	unsafe {
+		free(data)
+		// `-checked-unsafe -gc none` reports this double free instead of
+		// corrupting the heap.
+		free(data)
+	}
+}
+```
+
+It does not affect `C.` calls, and memory from `C.malloc` is not tracked: free
+that with `C.free`.
+
 ## Checking it
 
 ```bash

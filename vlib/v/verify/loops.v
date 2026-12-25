@@ -79,6 +79,9 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 		return g.failure(node, 'unsupported loop header')
 	}
 	key := g.loop_binding(children[0], state)!
+	// Nothing points to the new variables, although others can have had their names.
+	g.escaped.delete(key)
+	if children[1] != flat.empty_node { g.escaped.delete(g.a.node(children[1]).value) }
 	mut low_id := children[2]
 	mut high_id := flat.empty_node
 	if header == 4 {
@@ -147,6 +150,9 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	saved_bound := g.loop_bound_owner
 	g.loop_bound_owner = if high_node.kind == .selector && high_node.value == 'len' {
 		g.a.child_node(high_node, 0).value
+	} else if high_node.kind == .ident {
+		// `unsafe` code can write a variable that is not `mut`.
+		high_node.value
 	} else {
 		''
 	}
@@ -244,9 +250,14 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 				return g.failure(owner, 'a slice bound of a loop must not write memory')
 			}
 		}
+		start := g.checkpoint(state)
 		source := g.expression(g.a.child(owner, 0), mut state)!
 		if source.typ !in [.array, .text] {
-			return g.failure(owner, 'array iteration requires an immutable array binding')
+			// A slice of an array that is not modeled.
+			g.restore(start, mut state)
+			sliced := g.expression(owner_id, mut state)!
+			g.unmodeled_loop(node, key, value_id, owner_id, sliced, body, mut state)!
+			return
 		}
 		_, length := g.slice_range(owner, source, mut state)!
 		g.uses_arrays = true
@@ -310,6 +321,7 @@ struct Checkpoint {
 	steps       int
 	calls       int
 	frames      []LoopFrame
+	jumps       []GotoFrame
 	inline_exit InlineExit
 	constants   map[string]Value
 	bindings    map[string]Binding
@@ -325,6 +337,7 @@ fn (g &Generator) checkpoint(state State) Checkpoint {
 		steps:       g.range_steps_left
 		calls:       g.inline_steps_left
 		frames:      g.loop_frames.clone()
+		jumps:       g.goto_frames.clone()
 		inline_exit: g.inline_exit
 		constants:   g.constant_values.clone()
 		bindings:    state.bindings.clone()
@@ -340,6 +353,7 @@ fn (mut g Generator) restore(start Checkpoint, mut state State) {
 	g.range_steps_left = start.steps
 	g.inline_steps_left = start.calls
 	g.loop_frames = start.frames.clone()
+	g.goto_frames = start.jumps.clone()
 	g.inline_exit = start.inline_exit
 	g.constant_values = start.constants.clone()
 	state.bindings = start.bindings.clone()
@@ -523,10 +537,13 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	owner := g.loop_array_owner
 	bound_owner := g.loop_bound_owner
 	bound_length := if bound_owner != '' {
-		state.bindings[bound_owner] or { Binding{} }.value.length
+		loop_bound_term(state.bindings[bound_owner] or { Binding{} }.value)
 	} else {
 		''
 	}
+	stepped := if key !in ['', '_'] { key } else { g.loop_step }
+	g.loop_step = ''
+	step := state.bindings[stepped] or { Binding{} }.value
 	if element !in ['', '_'] {
 		current := if owner != '' {
 			state.bindings[owner] or { Binding{ value: array } }.value
@@ -544,6 +561,22 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	g.statements(body, mut state)!
 	g.loop_array_owner = owner
 	g.loop_bound_owner = bound_owner
+	// C steps the variable itself, which a pointer to it can have changed.
+	if step.typ.is_integer() && step.term != '' {
+		mut ends := g.loop_frames.last().continues.clone()
+		ends << State{ bindings: state.bindings.clone(), path: state.path }
+		for end in ends {
+			last := end.bindings[stepped] or { continue }
+			if end.path != 'false' && last.value.term != step.term {
+				if last.value.typ != step.typ {
+					return g.failure(node, 'the loop variable `${stepped}` can change in the loop')
+				}
+				mut ended := State{ bindings: end.bindings.clone(), path: end.path }
+				g.safety(node, 'the loop variable `${stepped}` keeps its value', '(= ${last.value.term} ${step.term})', mut
+					ended)
+			}
+		}
+	}
 	// A new scope is entered on every iteration; only outer assignments
 	// survive. Continue snapshots rejoin the next iteration, while breaks
 	// are kept separate until after the entire loop.
@@ -558,7 +591,7 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	// The next iteration also follows a `continue`, so its state counts here.
 	if bound_owner != '' {
 		if after := state.bindings[bound_owner] {
-			if after.value.length != bound_length {
+			if loop_bound_term(after.value) != bound_length {
 				return g.failure(node, 'the array of a range bound can change its length in the loop')
 			}
 		}
@@ -571,6 +604,12 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 		}
 	}
 	return g.loop_frames.last().breaks.clone()
+}
+
+// loop_bound_term tells whether the bound of a range that names a local changes: the
+// variable itself, or the length of the array.
+fn loop_bound_term(value Value) string {
+	return if value.typ.is_integer() { value.term } else { value.length }
 }
 
 fn (mut g Generator) join_range_exit(node &flat.Node, exited State, mut state State) ! {

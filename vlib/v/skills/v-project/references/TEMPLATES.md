@@ -27,8 +27,8 @@ fn main() {
 
 ## --lib
 
-A library. The entry point is named after the project, and a test is generated
-alongside the function it tests.
+A library. The entry point is named after the project, and a test is generated in
+`tests/`.
 
 ```
 .editorconfig
@@ -66,20 +66,34 @@ v.mod
 
 `main.v` opens with the veb structs:
 
-```v
+```v ignore
 module main
 
 import os
 import veb
+import x.sessions
+import x.sessions.veb_middleware
+
+pub struct User {
+pub mut:
+	name string
+}
 
 pub struct Context {
 	veb.Context
+	sessions.CurrentSession[User]
 }
 
 pub struct App {
+	veb.Middleware[Context]
 	veb.StaticHandler
+mut:
+	sessions sessions.Sessions[User]
 }
 ```
+
+`os` finds the working directory, `veb` runs the server, and `x.sessions` with its
+`veb_middleware` provides the session that `Context` carries.
 
 ## Checking a template against the current compiler
 

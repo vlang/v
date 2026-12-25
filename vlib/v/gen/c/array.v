@@ -826,30 +826,33 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 		} else {
 			g.fixed_array_compound_literal_expr(base_id, fixed)
 		}
-		if trimmed_space(literal).len > 0 {
+		is_literal := trimmed_space(literal).len > 0
+		if is_literal {
 			data_str = literal
 		}
 		aligned := g.tc.requires_aligned_allocation(fixed.elem_type)
-		allocator := if aligned {
-			'new_array_from_c_array_aligned'
-		} else {
-			'new_array_from_c_array'
-		}
-		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { '' }
+		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { ', 0' }
 		len_val := g.fixed_array_len_value(fixed)
-		copy_expr := '${allocator}(${len_val}, ${len_val}, sizeof(${c_elem}), &(${data_str})[0]${alignment_arg})'
-		if gated {
-			// Route gated fixed-array slices through the clamped slice_ni on a
-			// heap copy of the fixed data, matching dynamic-array semantics.
-			g.write('array__slice_ni(${copy_expr}, ${start_str}, ${end_str})')
-			return
+		// The gated form clamps its bounds, matching dynamic-array slice_ni semantics.
+		helper := if gated {
+			'new_array_from_c_array_range_ni'
+		} else {
+			'new_array_from_c_array_range'
 		}
-		// Copy the complete fixed array before slicing so the runtime slice helper
-		// validates both bounds and the returned slice owns stable storage.
-		array_tmp := g.tmp_name()
+		// Copy only the selected elements, into a buffer that the result owns (#35421).
+		// C does not order the arguments of a call, so evaluate the operands first.
+		data_tmp := g.tmp_name()
 		start_tmp := g.tmp_name()
 		end_tmp := g.tmp_name()
-		g.write('({ Array ${array_tmp} = ${copy_expr}; int ${start_tmp} = (${start_str}); int ${end_tmp} = (${end_str}); array_slice(${array_tmp}, ${start_tmp}, ${end_tmp}); })')
+		if is_literal || fixed_is_ptr || g.expr_is_addressable(base_id) {
+			g.write('({ void* ${data_tmp} = (void*)&(${data_str})[0];')
+		} else {
+			// The array may belong to a C temporary, such as the struct that a call returns.
+			// It ends with its full expression, so copy the array out of it first.
+			c_base, dims := g.fixed_array_decl_parts(fixed)
+			g.write('({ ${c_base} ${data_tmp}${dims}; memmove(${data_tmp}, ${g.cpp_copy_source_prefix()}${data_str}${g.cpp_copy_source_suffix()}, sizeof(${data_tmp}));')
+		}
+		g.write(' int ${start_tmp} = (${start_str}); int ${end_tmp} = (${end_str}); ${helper}(${len_val}, sizeof(${c_elem}), ${data_tmp}, ${start_tmp}, ${end_tmp}${alignment_arg}); })')
 	} else if is_array {
 		arr_str := if is_ptr { '*${base_str}' } else { base_str }
 		if g.race {

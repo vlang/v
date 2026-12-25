@@ -13,8 +13,9 @@ fn (g &Generator) can_change(id flat.NodeId) bool {
 	if g.contains_call(id) { return true }
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind in [.assign, .index_assign, .selector_assign, .postfix, .asm_stmt, .spawn_expr]
-		|| is_append(node) {
+	if node.kind in [.assign, .index_assign, .selector_assign, .postfix, .asm_stmt, .spawn_expr,
+		.lock_expr, .sql_expr]
+		|| (is_append(node) && !g.is_plain_number(g.a.child(node, 0))) {
 		return true
 	}
 	// Other threads run while the program waits for a value.
@@ -46,6 +47,54 @@ fn (g &Generator) is_plain_number(id flat.NodeId) bool {
 		}
 		else { false }
 	}
+}
+
+// is_known_number reports whether an operand is a number of a builtin type, also one that
+// a local holds.
+fn (g &Generator) is_known_number(id flat.NodeId, state State) bool {
+	if g.is_plain_number(id) { return true }
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return match node.kind {
+		.ident {
+			node.children_count == 0 && node.value in state.bindings
+				&& (state.bindings[node.value].value.typ.is_integer()
+					|| state.bindings[node.value].value.typ.is_float())
+				&& state.bindings[node.value].value.enum_name == ''
+		}
+		.index {
+			node.children_count == 2 && node.value == '' && node.op == .none
+				&& g.a.child_node(node, 0).kind == .ident
+				&& g.a.child_node(node, 0).value in state.bindings
+				&& state.bindings[g.a.child_node(node, 0).value].value.typ == .array
+				&& state.bindings[g.a.child_node(node, 0).value].value.element_type.is_integer()
+				&& g.is_known_number(g.a.child(node, 1), state)
+		}
+		.paren, .prefix, .infix {
+			node.op != .arrow && node.children_count > 0 && !g.numbers_overload(node.op)
+				&& g.a.children_of(node).all(g.is_known_number(it, state))
+		}
+		else {
+			false
+		}
+	}
+}
+
+// numbers_overload reports whether an alias, which can be one of a number, overloads `op`.
+fn (g &Generator) numbers_overload(op flat.Op) bool {
+	symbol := operator_symbol(op)
+	if symbol == '' || !g.overloads[symbol] { return false }
+	return g.signatures.keys().any(it.ends_with('.${symbol}')
+		&& it.all_before_last('.') in g.aliases)
+}
+
+// is_steady_place reports whether evaluating the place `s.rows[i + 1]` runs no code. The
+// types of the locals tell that its operators are the builtin ones.
+fn (g &Generator) is_steady_place(id flat.NodeId, state State) bool {
+	if !g.can_change(id) || g.is_known_number(id, state) { return true }
+	node := g.a.node(id)
+	return node.kind in [.index, .selector, .paren] && node.children_count > 0
+		&& g.a.children_of(node).all(g.is_steady_place(it, state))
 }
 
 // OrderMark records the locals and the unseen effects at one point.
@@ -282,12 +331,12 @@ fn (mut g Generator) recheck_operand(id flat.NodeId, goals OperandGoals, state S
 		}
 	}
 	g.memory_write()
-	return g.repeat_goals(id, if repeats_calls { first_goals } else { []Obligation{} }, mut after)
+	return g.repeat_goals(id, if repeats_calls { first_goals } else { []&Obligation{} }, mut after)
 }
 
 // repeat_goals evaluates an operand again in another state, for its goals only. Each
 // of the goals in `first` has to come up again: others belong to the receiver.
-fn (mut g Generator) repeat_goals(id flat.NodeId, first []Obligation, mut after State) bool {
+fn (mut g Generator) repeat_goals(id flat.NodeId, first []&Obligation, mut after State) bool {
 	count := g.obligations.len
 	effects := g.memory_effects
 	present := g.abstract_present
@@ -312,7 +361,7 @@ fn (mut g Generator) repeat_goals(id flat.NodeId, first []Obligation, mut after 
 	return true
 }
 
-fn goal_key(goal Obligation) string {
+fn goal_key(goal &Obligation) string {
 	return '${goal.kind} ${goal.file}:${goal.line}:${goal.column} ${goal.description}'
 }
 
@@ -342,7 +391,7 @@ fn (mut g Generator) settle_value(id flat.NodeId, value Value, checked bool, eff
 	}
 	node := g.a.node(id)
 	if checked && !(value.typ == .text && g.is_plain_concatenation(id)) {
-		return g.failure(node, order_message)
+		g.order_goal(node, state)!
 	}
 	// Nothing about an unmodeled value is known.
 	if value.typ in [.opaque, .void] { return value }
@@ -369,10 +418,27 @@ fn (mut g Generator) settle_value(id flat.NodeId, value Value, checked bool, eff
 		&& !g.has_invariant(value.record_name) {
 		return g.symbolic_record(value.record_name, g.source_text(node))
 	}
-	return g.failure(node, order_message)
+	g.order_goal(node, state)!
+	return value
 }
 
 const order_message = 'the value depends on the evaluation order of a call that changes it'
+
+// order_goal records that an expression has to give the same value in every evaluation
+// order. Nothing proves it: the caller found that a call changes what the expression
+// reads, and the C compiler chooses which of them runs first. As after any other goal
+// that fails, the code that follows is checked as if it held.
+fn (mut g Generator) order_goal(node &flat.Node, state State) ! {
+	if g.in_contract || g.constant_stack.len > 0 || g.assume_safety {
+		return g.failure(node, order_message)
+	}
+	holds := g.fresh_scalar('the evaluation order of ${g.source_text(node)}', .boolean)
+	g.obligation(node, 'value does not depend on the evaluation order: ${g.source_text(node)}',
+		holds.term, state.path)
+	g.obligations[g.obligations.len - 1].safety_path = state.path
+	g.obligations[g.obligations.len - 1].safety_node = voidptr(node)
+	g.obligations[g.obligations.len - 1].for_all = true
+}
 
 // reread_sequence returns the current value of a string or an array local whose
 // contents, but not its length, changed. An operand copies only the pointer and
@@ -388,18 +454,18 @@ fn (g &Generator) reread_sequence(id flat.NodeId, value Value, state State) ?Val
 	return binding.value
 }
 
-// check_order rejects an expression, already evaluated, that reads something
-// a later operand changed.
-fn (g &Generator) check_order(id flat.NodeId, effects OrderEffects, state State) ! {
+// check_order records a goal that fails for an expression, already evaluated, that
+// reads something a later operand changed.
+fn (mut g Generator) check_order(id flat.NodeId, effects OrderEffects, state State) ! {
 	if (effects.changed.len > 0 || effects.memory) && g.reads_changed(id, effects, state) {
-		return g.failure(g.a.node(id), order_message)
+		g.order_goal(g.a.node(id), state)!
 	}
 }
 
-// check_operand_order rejects operands of one expression when one of them reads
+// check_operand_order checks the operands of one expression when one of them reads
 // what another one changes. `marks` has the state before the first operand and
 // after each one; operands without a mark cannot change anything.
-fn (g &Generator) check_operand_order(operands []flat.NodeId, marks []OrderMark, state State) ! {
+fn (mut g Generator) check_operand_order(operands []flat.NodeId, marks []OrderMark, state State) ! {
 	for changer in 0 .. marks.len - 1 {
 		effects := g.order_effects(marks[changer], marks[changer + 1])
 		if effects.changed.len == 0 && !effects.memory { continue }

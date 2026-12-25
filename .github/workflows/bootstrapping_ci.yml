@@ -39,7 +39,7 @@ jobs:
           ) }}
       fail-fast: true
     runs-on: ${{ matrix.os }}
-    # Intel macOS reached formatting after 37 minutes of bootstrap and self checks.
+    # Intel macOS is the slowest runner.
     timeout-minutes: ${{ matrix.platform == 'macos-x64' && 60 || 40 }}
     env:
       B_LFLAGS: -lm -lpthread
@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: make -j4
       - name: Build and check the optimized test compiler
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.platform != 'macos-x64'
         shell: bash
         run: |
           # Use the bounded parallel build already used by the portability producer.
@@ -67,6 +67,24 @@ jobs:
           ./vprod-selfcheck run examples/hello_world.v
           # `make` replaces ./v with an unoptimized compiler in the next step.
           cp v "$RUNNER_TEMP/optimized-v"
+      - name: Start the check of the optimized compiler on Intel macOS
+        # No job runs tests on Intel macOS, so nothing waits for its optimized compiler. Clang
+        # needs one core for about ten minutes to build it. The steps below replace `./v` and
+        # wipe the caches of V, so this check has a checkout and caches of its own.
+        if: matrix.platform == 'macos-x64'
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/optimized"
+          cp -Rc "$PWD" "$RUNNER_TEMP/optimized/v"
+          export VTMP="$RUNNER_TEMP/optimized/tmp" VCACHE="$RUNNER_TEMP/optimized/cache"
+          mkdir "$VTMP" "$VCACHE"
+          sh .github/workflows/background_task.sh start optimized-compiler sh -ec '
+            cd "$1"
+            V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh
+            ./v run examples/hello_world.v
+            ./v -o vprod-selfcheck cmd/v
+            ./vprod-selfcheck run examples/hello_world.v
+          ' optimized-compiler "$RUNNER_TEMP/optimized/v"
       - name: Test bootstrapping (v.c can be compiled and run with -os cross)
         if: runner.os != 'Windows'
         shell: bash
@@ -140,11 +158,11 @@ jobs:
           # oldv copies this checkout before switching to a historical VC commit.
           git -C vc restore -- v.c
       - name: Restore the optimized test compiler
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.platform != 'macos-x64'
         shell: bash
         run: cp "$RUNNER_TEMP/optimized-v" v
       - name: Stage the compiler for this commit and platform
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.platform != 'macos-x64'
         shell: bash
         env:
           VPROD_PLATFORM: ${{ matrix.platform }}
@@ -155,20 +173,17 @@ jobs:
           mkdir -p vprod-artifacts
           cp v "vprod-artifacts/$asset"
           (cd vprod-artifacts && shasum -a 256 "$asset" > "$asset.sha256")
-          # No job runs tests on Intel macOS, so nothing would use its test compilers.
-          if [ "$VPROD_PLATFORM" = macos-x64 ]; then
-            exit 0
-          fi
           # Match the portability lane's optimized test drivers on Linux.
           flags=()
           if [ "$VPROD_PLATFORM" = linux-x64 ]; then
             flags=(-cflags -O2)
           fi
           # The steps until the upload mostly use one core. `v up` wipes the caches of V, so this
-          # build has its own.
+          # build has its own. It uses every core, so without the lowest priority it makes those
+          # steps, which this job waits for one by one, three times as slow.
           export VTMP="$RUNNER_TEMP/test-compilers/tmp" VCACHE="$RUNNER_TEMP/test-compilers/cache"
           mkdir -p "$VTMP" "$VCACHE"
-          sh .github/workflows/background_task.sh start test-compilers \
+          sh .github/workflows/background_task.sh start test-compilers nice -n 19 \
           sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset" "${flags[@]}"
       - name: Ensure V master is available
         if: runner.os != 'Windows' && github.ref_name != 'master'
@@ -306,10 +321,13 @@ jobs:
           ./v -o v2 cmd/v
           ./v2 run examples/hello_world.v
       - name: Wait for the test compilers
-        # Intel macOS does not build them.
         if: runner.os != 'Windows' && matrix.platform != 'macos-x64'
         shell: bash
         run: sh .github/workflows/background_task.sh wait test-compilers
+      - name: Wait for the check of the optimized compiler on Intel macOS
+        if: matrix.platform == 'macos-x64'
+        shell: bash
+        run: sh .github/workflows/background_task.sh wait optimized-compiler
       - name: Prepare private Windows tool cache
         if: runner.os == 'Windows'
         shell: pwsh
@@ -346,6 +364,7 @@ jobs:
           $digest = (Get-FileHash "vprod-artifacts/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content "vprod-artifacts/$asset.sha256" "$digest  $asset`n" -NoNewline -Encoding utf8
       - name: Share the optimized compiler with downstream jobs
+        if: matrix.platform != 'macos-x64'
         uses: actions/upload-artifact@v7
         with:
           name: vprod-${{ matrix.platform }}-${{ github.sha }}

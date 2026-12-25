@@ -377,3 +377,52 @@ fn test_amd64_signed_division_guards_the_min_int_overflow() {
 		assert g.elf.text_data == bytes, '${op}: ${g.elf.text_data}'
 	}
 }
+
+fn test_amd64_bulk_aggregate_copy_preserves_arguments_and_exact_tail() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new_with_options(m, optimize_runtime: true)
+	g.emit_copy_memory(rdi, r10, 65)
+	// Save arguments, copy eight words, restore the hidden result pointer,
+	// then copy only the last byte.
+	assert g.elf.text_data[..17] == [u8(0x57), 0x51, 0x56, 0x4c, 0x89, 0xd6, 0xb9, 8, 0, 0, 0,
+		0xf3, 0x48, 0xa5, 0x5e, 0x59, 0x5f]
+	assert g.elf.text_data[g.elf.text_data.len - 4..] == [u8(0x40), 0x88, 0x47, 0x40]
+	g.elf.text_data.clear()
+	g.emit_zero_stack_range(-4096, 4096)
+	assert g.elf.text_data.len < 32
+	assert g.elf.text_data[g.elf.text_data.len - 5..] == [u8(0xf3), 0x48, 0xab, 0x59, 0x5f]
+}
+
+fn test_inline_string_fields_start_at_the_aggregate_address() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	ptr := m.type_store.get_ptr(m.type_store.get_int(8))
+	str_t := m.type_store.register(ssa.Type{
+		kind:        .struct_t
+		fields:      [ptr, word, word]
+		field_names: ['str', 'len', 'is_lit']
+	})
+	f := m.new_function('make_string', str_t)
+	entry := m.add_block(f, 'entry')
+	data := m.add_value(.argument, ptr, 'data', 0)
+	value := m.add_instr(.inline_string_init, entry, str_t, [data, m.get_or_add_const(word, '3'),
+		m.get_or_add_const(word, '1')])
+	mut g := Gen.new_with_options(m, optimize_runtime: true)
+	g.reg_map[data] = int(rax)
+	g.stack_map[value] = -24
+	g.gen_instr(value)
+	// The pointer, length and literal flag occupy the three words of the value.
+	assert g.elf.text_data[..4] == [u8(0x48), 0x89, 0x45, 0xe8]
+	assert g.elf.text_data[g.elf.text_data.len - 4..] == [u8(0x48), 0x89, 0x45, 0xf8]
+}
+
+fn test_amd64_extended_memory_registers_and_displacement_boundaries() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	asm_reg_mem(mut g, 0x8b, r8, r12, 0)
+	asm_reg_mem(mut g, 0x89, r15, r13, 0)
+	asm_reg_mem(mut g, 0x8d, rcx, r12, -128)
+	asm_reg_mem(mut g, 0x8d, r14, rbx, 128)
+	assert g.elf.text_data == [u8(0x4d), 0x8b, 0x04, 0x24, 0x4d, 0x89, 0x7d, 0x00, 0x49, 0x8d,
+		0x4c, 0x24, 0x80, 0x4c, 0x8d, 0xb3, 0x80, 0, 0, 0]
+}

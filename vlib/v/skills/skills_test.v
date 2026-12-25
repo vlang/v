@@ -766,6 +766,26 @@ fn test_every_bundled_reference_file_is_still_checked_by_check_md() {
 	}
 }
 
+fn test_every_relative_link_in_the_bundled_skills_resolves() ! {
+	for skill in skills.catalog(@VEXEROOT) {
+		for file in skill.files {
+			if !file.ends_with('.md') {
+				continue
+			}
+			path := os.join_path(skill.directory, file)
+			content := os.read_file(path)!
+			for part in content.split('](')#[1..] {
+				target := part.all_before(')').all_before('#')
+				if !target.starts_with('./') && !target.starts_with('../') {
+					continue
+				}
+				linked := os.join_path(os.dir(path), target)
+				assert os.exists(linked), '${skill.name}/${file}: broken link ${target}'
+			}
+		}
+	}
+}
+
 // split_front_matter returns the front matter lines and the body of a SKILL.md.
 fn split_front_matter(content string) ([]string, string) {
 	lines := content.split_into_lines()

@@ -2105,9 +2105,9 @@ fn test_the_cache_key_covers_vmodules() {
 	assert tool_cache_key(vexe, 'vdemo', [source], []) == baseline, 'clearing it must restore the key'
 }
 
-// The test runners and the formatter work on files that need `VMODULES`, but import only `vlib`
-// themselves. A `v test` with a new `VMODULES` used to build an optimized runner first.
-fn test_a_new_vmodules_folder_reuses_the_test_runner_and_the_formatter() {
+// The test runners, the formatter and the REPL work on files that need `VMODULES`, but import
+// only `vlib` themselves. A `v test` with a new `VMODULES` used to build an optimized runner first.
+fn test_a_new_vmodules_folder_reuses_the_tools_that_import_only_vlib() {
 	directory := toolcache_test_dir('vmodules_runner')
 	defer {
 		os.rmdir_all(directory) or {}
@@ -2125,7 +2125,7 @@ fn test_a_new_vmodules_folder_reuses_the_test_runner_and_the_formatter() {
 		}
 	}
 	folder := os.join_path(directory, 'elsewhere')
-	for tool in ['vfmt', 'vtest', 'vtest-self', 'vdemo'] {
+	for tool in ['vfmt', 'vrepl', 'vtest', 'vtest-self', 'vdemo'] {
 		for args in [[]string{}, ['-path', '@vmodules|@vlib']] {
 			os.setenv('VMODULES', '', true)
 			baseline := tool_cache_key(vexe, tool, [source], args)
