@@ -2,6 +2,12 @@ module io
 
 import os
 
+// is_eof reports whether err is a stream end. os.File still returns the legacy
+// os.Eof, so io helpers accept both EOF types without changing os.File.
+fn is_eof(err IError) bool {
+	return err is Eof || err is os.Eof
+}
+
 // Eof error means that we reach the end of the stream.
 pub struct Eof {
 	Error
@@ -43,7 +49,8 @@ pub:
 }
 
 // read_all reads until Eof and returns any other read error.
-// A zero-length read also ends the stream unless read_to_end_of_stream is true.
+// A zero-length read also ends the stream unless read_to_end_of_stream is true,
+// in which case it returns a no-progress error.
 pub fn read_all(config ReadAllConfig) ![]u8 {
 	mut r := config.reader
 	read_till_eof := config.read_to_end_of_stream
@@ -51,8 +58,14 @@ pub fn read_all(config ReadAllConfig) ![]u8 {
 	mut b := []u8{len: read_all_len}
 	mut read := 0
 	for {
-		new_read := r.read(mut b[read..]) or {
-			if err is Eof || err is os.Eof {
+		if b.len == read {
+			unsafe { b.grow_len(read_all_grow_len) }
+		}
+		remaining := b.len - read
+		// Borrow the unread suffix directly so read bytes stay in b without cloning.
+		mut view := unsafe { b[read..] }
+		new_read := r.read(mut view) or {
+			if is_eof(err) {
 				break
 			}
 			return err
@@ -60,12 +73,15 @@ pub fn read_all(config ReadAllConfig) ![]u8 {
 		if new_read < 0 {
 			return error('io.read_all: reader returned a negative read count (${new_read})')
 		}
-		read += new_read
-		if !read_till_eof && new_read == 0 {
-			break
+		if new_read > remaining {
+			return error('io.read_all: reader returned a read count larger than the buffer (${new_read})')
 		}
-		if b.len == read {
-			unsafe { b.grow_len(read_all_grow_len) }
+		read += new_read
+		if new_read == 0 {
+			if !read_till_eof {
+				break
+			}
+			return error('io.read_all: no progress')
 		}
 	}
 	return b[..read]

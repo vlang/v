@@ -1,5 +1,6 @@
 module cbor
 
+import io
 import math
 
 // DecodeOpts tunes the decoder. Defaults are conservative: UTF-8 is
@@ -929,3 +930,69 @@ fn (mut b StringsBuilder) write_string(s string) {
 fn (mut b StringsBuilder) str() string {
 	return b.buf.bytestr()
 }
+
+// read copies up to buf.len unread bytes into buf and advances the cursor,
+// returning io.Eof once the input is drained.
+pub fn (mut u Unpacker) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if u.pos < 0 || u.pos >= u.data.len {
+		return io.Eof{}
+	}
+	avail := u.data.len - u.pos
+	n := if buf.len < avail { buf.len } else { avail }
+	for i in 0 .. n {
+		buf[i] = u.data[u.pos + i]
+	}
+	u.pos += n
+	return n
+}
+
+// read_from copies up to buf.len bytes at absolute offset pos without moving
+// the sequential cursor. It returns 0 at or past the end of the input.
+pub fn (u Unpacker) read_from(pos u64, mut buf []u8) !int {
+	if buf.len == 0 || pos >= u64(u.data.len) {
+		return 0
+	}
+	start := int(pos)
+	avail := u.data.len - start
+	n := if buf.len < avail { buf.len } else { avail }
+	for i in 0 .. n {
+		buf[i] = u.data[start + i]
+	}
+	return n
+}
+
+// peek returns a copy of up to n unread bytes without advancing the cursor;
+// it errors only when n is negative.
+pub fn (u Unpacker) peek(n int) ![]u8 {
+	if n < 0 {
+		return error('cbor.Unpacker: negative peek count')
+	}
+	if u.pos < 0 || u.pos >= u.data.len {
+		return []u8{}
+	}
+	avail := u.data.len - u.pos
+	count := if n < avail { n } else { avail }
+	return u.data[u.pos..u.pos + count].clone()
+}
+
+// len returns the number of unread bytes.
+pub fn (u Unpacker) len() int {
+	if u.pos < 0 || u.pos >= u.data.len {
+		return 0
+	}
+	return u.data.len - u.pos
+}
+
+// bytes returns a copy of the unread bytes.
+pub fn (u Unpacker) bytes() []u8 {
+	if u.pos < 0 || u.pos >= u.data.len {
+		return []u8{}
+	}
+	return u.data[u.pos..].clone()
+}
+
+// close is a no-op for an in-memory unpacker; it is idempotent.
+pub fn (mut u Unpacker) close() {}

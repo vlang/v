@@ -3,6 +3,7 @@
 // that can be found in the LICENSE file.
 module http
 
+import io
 import net
 import net.quic
 import strconv
@@ -68,9 +69,8 @@ fn h3_retryable_error(reason string) IError {
 // H3UdpConnTransport is the one production adapter, wrapping a real,
 // already-connected net.UdpConn.
 pub interface H3UdpTransport {
+	io.ReaderWriter
 mut:
-	read(mut buf []u8) !int
-	write(buf []u8) !int
 	set_read_timeout(t time.Duration)
 	close() !
 }

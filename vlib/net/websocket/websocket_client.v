@@ -3,6 +3,7 @@
 @[manualfree]
 module websocket
 
+import io
 import net
 import net.conv
 import net.http
@@ -30,9 +31,8 @@ struct WriteLock {
 
 // ServerTransport owns the stream for a server-side WebSocket upgrade.
 pub interface ServerTransport {
+	io.ReaderWriter
 mut:
-	read(mut buf []u8) !int
-	write(buf []u8) !int
 	close() !
 }
 

@@ -4,6 +4,7 @@
 @[has_globals]
 module http
 
+import io
 import net
 import net.ssl
 import strings
@@ -44,9 +45,8 @@ fn (err TransportUnsafeRetryError) code() int {
 // H2Transport's multiplexed background reader has no use for, and h2_conn.v
 // documents H2Transport as deliberately minimal for testability.
 interface H1StreamConn {
+	io.ReaderWriter
 mut:
-	read(mut buf []u8) !int
-	write(buf []u8) !int
 	close()
 	set_timeouts(read_timeout time.Duration, write_timeout time.Duration)
 }

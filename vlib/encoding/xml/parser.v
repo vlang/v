@@ -1040,9 +1040,7 @@ pub fn XMLDocument.from_string_with_consumed(raw_contents string, options XMLStr
 // XMLDocument.from_file parses an XML document from a file. Note that the file is read in its entirety
 // and then parsed. If the file is too large, try using the XMLDocument.from_reader function instead.
 pub fn XMLDocument.from_file(path string) !XMLDocument {
-	mut reader := FullBufferReader{
-		contents: os.read_bytes(path)!
-	}
+	mut reader := io.new_bytes_reader(os.read_bytes(path)!)
 	return XMLDocument.from_reader(mut reader)!
 }
 

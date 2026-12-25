@@ -67,7 +67,7 @@ pub fn (mut b Builder) write_u_decimal(n u64) {
 	}
 }
 
-pub fn (mut b Builder) write(data []u8) ?int {
+pub fn (mut b Builder) write(data []u8) !int {
 	if data.len == 0 {
 		return 0
 	}
