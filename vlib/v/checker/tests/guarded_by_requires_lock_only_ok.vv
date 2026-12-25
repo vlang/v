@@ -1,0 +1,19 @@
+import sync
+
+struct Counter {
+mut:
+	mu    sync.Mutex
+	value int
+}
+
+@[requires_lock: 'mu']
+fn (c &Counter) get() int {
+	return c.value
+}
+
+fn main() {
+	mut counter := Counter{}
+	counter.mu.lock()
+	assert counter.get() == 0
+	counter.mu.unlock()
+}

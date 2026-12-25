@@ -1,0 +1,57 @@
+import sync
+
+struct Store {
+mut:
+	mu    sync.Mutex
+	value int @[guarded_by: 'mu']
+}
+
+struct Holder {
+mut:
+	stores []Store
+}
+
+struct Index {
+mut:
+	value int
+}
+
+fn advance(mut idx Index) {
+	idx.value = 1
+}
+
+fn (mut idx Index) step() {
+	idx.value++
+}
+
+fn main() {
+	mut h := Holder{
+		stores: [Store{}, Store{}]
+	}
+	mut idx := Index{}
+	mut other := Index{}
+	h.stores[idx.value].mu.lock()
+	advance(mut other)
+	h.stores[idx.value].value = 1
+	advance(mut idx)
+	h.stores[idx.value].value = 2
+	h.stores[0].mu.unlock()
+
+	idx.value = 0
+	h.stores[idx.value].mu.lock()
+	idx.step()
+	h.stores[idx.value].value = 3
+	h.stores[0].mu.unlock()
+
+	idx.value = 0
+	h.stores[idx.value].mu.lock()
+	idx.value++
+	h.stores[idx.value].value = 4
+	h.stores[0].mu.unlock()
+
+	idx.value = 0
+	h.stores[idx.value].mu.lock()
+	idx.value = 1
+	h.stores[idx.value].value = 5
+	h.stores[0].mu.unlock()
+}

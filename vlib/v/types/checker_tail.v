@@ -1199,6 +1199,9 @@ fn (mut tc TypeChecker) check_postfix(id flat.NodeId, node flat.Node) {
 	child := tc.a.nodes[int(child_id)]
 	tc.check_node(child_id)
 	if node.op in [.inc, .dec] {
+		if tc.fn_context.held_mutex_locks.len > 0 {
+			tc.invalidate_guarded_locks_for_write(child_id)
+		}
 		postfix_is_translated := tc.node_is_from_translated_file(node)
 		op := if node.op == .inc { '++' } else { '--' }
 		action := if node.op == .inc { 'increment' } else { 'decrement' }
@@ -5793,9 +5796,18 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			}
 		}
 		tc.check_call_deprecation(id, node, info)
+		if tc.requires_lock_fns.len > 0 {
+			tc.check_call_requires_lock(id, node, info)
+		}
+		if tc.struct_guarded_by.len > 0 || tc.requires_lock_fns.len > 0 {
+			tc.maybe_track_mutex_lock_unlock(node, info)
+		}
 		tc.check_call_arg_types(id, node, info)
 		tc.check_c_callback_abi_args(id, node, info)
 		tc.invalidate_smartcasts_after_call(node, info)
+		if tc.fn_context.held_mutex_locks.len > 0 {
+			tc.invalidate_guarded_indices_after_call(node, info)
+		}
 		tc.check_os_file_raw_io_call(id, node, info)
 		tc.check_generic_call_constraints(id, node, info)
 		tc.check_instantiated_generic_diagnostics(id, node, info)
@@ -21283,6 +21295,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	then_id := tc.a.child(&node, 1)
 	then_uses_block_scope := guard_bindings.len == 0 && tc.valid_node_id(then_id)
 		&& tc.a.nodes[int(then_id)].kind == .block
+	// Lock facts are function-wide and updated lexically. Snapshot the base
+	// so a conditional `lock()` does not leak onto paths that skip it.
+	base_mutex_locks, base_mutex_modes := tc.snapshot_held_mutex_locks()
 	had_saved_smartcasts := tc.smartcasts.len > 0
 	saved_smartcasts := if had_saved_smartcasts {
 		clone_smartcasts(tc.smartcasts)
@@ -21325,10 +21340,16 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	$if ownership ? {
 		tc.ownership_end_branch(then_id)
 	}
-	if !condition_is_false && !tc.stmt_definitely_returns(then_id) {
+	then_reachable := !condition_is_false && !tc.stmt_definitely_returns(then_id)
+	if then_reachable {
 		unsafe_alias_paths << tc.share_unsafe_alias_owners()
 		pointer_alias_paths << tc.share_pointer_binding_value_keys()
 		tc.add_prealloc_scope_path(mut prealloc_paths)
+	}
+	// Snapshot the actual branch state. Empty snapshots share their maps.
+	then_mutex_locks, then_mutex_modes := tc.snapshot_held_mutex_locks()
+	if base_mutex_locks.len != 0 || then_mutex_locks.len != 0 {
+		tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
 	}
 	tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base
 	tc.fn_context.unsafe_alias_owners_shared = true
@@ -21341,6 +21362,8 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	} else {
 		tc.smartcasts.clear()
 	}
+	// Without an else, the skipped path keeps the base facts.
+	mut else_reachable := !condition_is_true
 	if node.children_count > 2 {
 		else_id := tc.a.child(&node, 2)
 		else_smartcasts := tc.extract_else_branch_smartcasts(cond_id)
@@ -21356,7 +21379,8 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 		$if ownership ? {
 			tc.ownership_end_branch(else_id)
 		}
-		if !condition_is_true && !tc.stmt_definitely_returns(else_id) {
+		else_reachable = !condition_is_true && !tc.stmt_definitely_returns(else_id)
+		if else_reachable {
 			unsafe_alias_paths << tc.share_unsafe_alias_owners()
 			pointer_alias_paths << tc.share_pointer_binding_value_keys()
 			tc.add_prealloc_scope_path(mut prealloc_paths)
@@ -21376,6 +21400,20 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 		}
 		$if ownership ? {
 			tc.ownership_add_branch_group_base()
+		}
+	}
+	// Only locks held on every reachable path survive. The current facts are
+	// already those of the else path, or the base when there is no else.
+	if base_mutex_locks.len != 0 || then_mutex_locks.len != 0
+		|| tc.fn_context.held_mutex_locks.len != 0 {
+		if then_reachable && else_reachable {
+			else_mutex_locks, else_mutex_modes := tc.snapshot_held_mutex_locks()
+			tc.intersect_held_mutex_locks(then_mutex_locks, then_mutex_modes, else_mutex_locks,
+				else_mutex_modes)
+		} else if then_reachable {
+			tc.restore_held_mutex_locks(then_mutex_locks, then_mutex_modes)
+		} else if !else_reachable && !condition_is_false {
+			tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
 		}
 	}
 	tc.fn_context.unsafe_reference_alias_owners = intersect_unsafe_reference_alias_states(unsafe_alias_paths, unsafe_alias_base)

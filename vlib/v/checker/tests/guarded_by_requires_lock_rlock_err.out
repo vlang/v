@@ -1,0 +1,7 @@
+vlib/v/checker/tests/guarded_by_requires_lock_rlock_err.vv:17:4: error: call to `Store.put` requires lock `s.mu` to be held
+   15 |     mut s := Store{}
+   16 |     s.mu.rlock()
+   17 |     s.put(42)
+      |       ~~~~~~~
+   18 |     s.mu.runlock()
+   19 | }

@@ -1,0 +1,6 @@
+vlib/v/checker/tests/guarded_by_shared_block_unlock_err.vv:16:4: error: `s.value` is guarded by `mu` and needs explicit lock `s.mu`
+   14 |         s.mu.unlock()
+   15 |     }
+   16 |     s.value = 42
+      |       ~~~~~
+   17 | }
