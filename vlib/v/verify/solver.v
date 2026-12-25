@@ -88,6 +88,9 @@ mut:
 	cache_context   string
 }
 
+// solver_grace_seconds is how long a solver may outlive the watchdog of its verifier.
+const solver_grace_seconds = 10
+
 struct SolverOutput {
 	stdout    string
 	stderr    string
@@ -265,10 +268,19 @@ fn solver_query(smtlib string, config SolverConfig) string {
 	return '(set-option :print-success false)\n(set-option :produce-models true)\n${limit}${smtlib}\n'
 }
 
+// solver_arguments returns the options for one query. Their time limit is above that of
+// the watchdog, which decides every result. It only ends a solver whose verifier was
+// killed, and which would otherwise run and take memory without a limit.
 fn solver_arguments(path string, config SolverConfig) []string {
+	seconds := (config.timeout_ms + 999) / 1000 + solver_grace_seconds
 	return match config.kind {
-		.z3 { ['-smt2', path] }
-		.cvc5 { ['--lang=smt2', '--rlimit-per=${config.resource_limit}', path] }
+		.z3 {
+			['-smt2', path, '-T:${seconds}']
+		}
+		.cvc5 {
+			['--lang=smt2', '--rlimit-per=${config.resource_limit}', '--tlimit=${seconds * 1000}',
+				path]
+		}
 	}
 }
 

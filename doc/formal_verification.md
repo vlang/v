@@ -1883,7 +1883,8 @@ cannot be compared across backends or versions. See the [Z3 parameters][z3-limit
 and accepting 1 through 3,600,000. It can still interrupt a severely delayed run; it is not
 the deterministic proof budget. Counterexample retrieval is a separate invocation with the
 same limits. Retrieval failure never changes a disproved obligation into success. Combined
-solver output is limited to one MiB.
+solver output is limited to one MiB. The solver also gets a time limit of its own, ten seconds
+above the watchdog, so that it stops even when the verifier was killed.
 
 Ordinary proof obligations require a successful process returning exactly `unsat`; `sat`
 means a counterexample exists. The precondition satisfiability query instead requires `sat`;
