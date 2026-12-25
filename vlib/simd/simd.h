@@ -41,6 +41,14 @@
 #define V_SIMD_CMP(VT, MT, EXPR) { VT vx, vy; MT vr; memcpy(&vx, a, sizeof vx); memcpy(&vy, b, sizeof vy); vr = (MT)(EXPR); memcpy(out, &vr, sizeof vr); return; }
 #define V_SIMD_PICK(VT, UT, EXPR) { VT vx, vy; UT vm, vr; memcpy(&vx, a, sizeof vx); memcpy(&vy, b, sizeof vy); vm = (UT)(EXPR); vr = (vm & (UT)vy) | (~vm & (UT)vx); memcpy(out, &vr, sizeof vr); return; }
 #define V_SIMD_SEL(UT, MT) { MT vm; UT vx, vy, vr; memcpy(&vm, m, sizeof vm); memcpy(&vx, a, sizeof vx); memcpy(&vy, b, sizeof vy); vr = ((UT)vm & vx) | (~(UT)vm & vy); memcpy(out, &vr, sizeof vr); return; }
+/* Byte-offset variants used when a wide vector has to be split into narrower
+ * ones; unlike the macros above they do not return, so several chunks can run
+ * within a single switch case. */
+#define V_SIMD_BIN_PART(VT, EXPR, OFF) { VT vx, vy, vr; memcpy(&vx, (const char*)a + (OFF), sizeof vx); memcpy(&vy, (const char*)b + (OFF), sizeof vy); vr = (EXPR); memcpy((char*)out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_UN_PART(VT, EXPR, OFF) { VT vx, vr; memcpy(&vx, (const char*)a + (OFF), sizeof vx); vr = (EXPR); memcpy((char*)out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_CMP_PART(VT, MT, EXPR, OFF) { VT vx, vy; MT vr; memcpy(&vx, (const char*)a + (OFF), sizeof vx); memcpy(&vy, (const char*)b + (OFF), sizeof vy); vr = (MT)(EXPR); memcpy((char*)out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_PICK_PART(VT, UT, EXPR, OFF) { VT vx, vy; UT vm, vr; memcpy(&vx, (const char*)a + (OFF), sizeof vx); memcpy(&vy, (const char*)b + (OFF), sizeof vy); vm = (UT)(EXPR); vr = (vm & (UT)vy) | (~vm & (UT)vx); memcpy((char*)out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_SEL_PART(UT, MT, OFF) { MT vm; UT vx, vy, vr; memcpy(&vm, (const char*)m + (OFF), sizeof vm); memcpy(&vx, (const char*)a + (OFF), sizeof vx); memcpy(&vy, (const char*)b + (OFF), sizeof vy); vr = ((UT)vm & vx) | (~(UT)vm & vy); memcpy((char*)out + (OFF), &vr, sizeof vr); }
 
 typedef float v_simd_f32x2 __attribute__((vector_size(8)));
 typedef float v_simd_f32x4 __attribute__((vector_size(16)));
@@ -104,10 +112,14 @@ static inline void v_simd_sqrt_f64(const double *a, double *out, int n) {
 static inline void v_simd_add_f32(const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_f32x2, vx + vy)
-	case 4: V_SIMD_BIN(v_simd_f32x4, vx + vy)
-	case 8: V_SIMD_BIN(v_simd_f32x8, vx + vy)
-	case 16: V_SIMD_BIN(v_simd_f32x16, vx + vy)
+	case 2:
+		V_SIMD_BIN(v_simd_f32x2, vx + vy)
+	case 4:
+		V_SIMD_BIN(v_simd_f32x4, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_f32x8, vx + vy)
+	case 16:
+		V_SIMD_BIN(v_simd_f32x16, vx + vy)
 	default: break;
 	}
 #endif
@@ -117,10 +129,14 @@ static inline void v_simd_add_f32(const float *a, const float *b, float *out, in
 static inline void v_simd_sub_f32(const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_f32x2, vx - vy)
-	case 4: V_SIMD_BIN(v_simd_f32x4, vx - vy)
-	case 8: V_SIMD_BIN(v_simd_f32x8, vx - vy)
-	case 16: V_SIMD_BIN(v_simd_f32x16, vx - vy)
+	case 2:
+		V_SIMD_BIN(v_simd_f32x2, vx - vy)
+	case 4:
+		V_SIMD_BIN(v_simd_f32x4, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_f32x8, vx - vy)
+	case 16:
+		V_SIMD_BIN(v_simd_f32x16, vx - vy)
 	default: break;
 	}
 #endif
@@ -130,10 +146,14 @@ static inline void v_simd_sub_f32(const float *a, const float *b, float *out, in
 static inline void v_simd_mul_f32(const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_f32x2, vx * vy)
-	case 4: V_SIMD_BIN(v_simd_f32x4, vx * vy)
-	case 8: V_SIMD_BIN(v_simd_f32x8, vx * vy)
-	case 16: V_SIMD_BIN(v_simd_f32x16, vx * vy)
+	case 2:
+		V_SIMD_BIN(v_simd_f32x2, vx * vy)
+	case 4:
+		V_SIMD_BIN(v_simd_f32x4, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_f32x8, vx * vy)
+	case 16:
+		V_SIMD_BIN(v_simd_f32x16, vx * vy)
 	default: break;
 	}
 #endif
@@ -143,10 +163,14 @@ static inline void v_simd_mul_f32(const float *a, const float *b, float *out, in
 static inline void v_simd_div_f32(const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_f32x2, vx / vy)
-	case 4: V_SIMD_BIN(v_simd_f32x4, vx / vy)
-	case 8: V_SIMD_BIN(v_simd_f32x8, vx / vy)
-	case 16: V_SIMD_BIN(v_simd_f32x16, vx / vy)
+	case 2:
+		V_SIMD_BIN(v_simd_f32x2, vx / vy)
+	case 4:
+		V_SIMD_BIN(v_simd_f32x4, vx / vy)
+	case 8:
+		V_SIMD_BIN(v_simd_f32x8, vx / vy)
+	case 16:
+		V_SIMD_BIN(v_simd_f32x16, vx / vy)
 	default: break;
 	}
 #endif
@@ -156,10 +180,14 @@ static inline void v_simd_div_f32(const float *a, const float *b, float *out, in
 static inline void v_simd_neg_f32(const float *a, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_f32x2, -vx)
-	case 4: V_SIMD_UN(v_simd_f32x4, -vx)
-	case 8: V_SIMD_UN(v_simd_f32x8, -vx)
-	case 16: V_SIMD_UN(v_simd_f32x16, -vx)
+	case 2:
+		V_SIMD_UN(v_simd_f32x2, -vx)
+	case 4:
+		V_SIMD_UN(v_simd_f32x4, -vx)
+	case 8:
+		V_SIMD_UN(v_simd_f32x8, -vx)
+	case 16:
+		V_SIMD_UN(v_simd_f32x16, -vx)
 	default: break;
 	}
 #endif
@@ -169,10 +197,14 @@ static inline void v_simd_neg_f32(const float *a, float *out, int n) {
 static inline void v_simd_abs_f32(const float *a, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u32x2, vx & 0x7fffffffu)
-	case 4: V_SIMD_UN(v_simd_u32x4, vx & 0x7fffffffu)
-	case 8: V_SIMD_UN(v_simd_u32x8, vx & 0x7fffffffu)
-	case 16: V_SIMD_UN(v_simd_u32x16, vx & 0x7fffffffu)
+	case 2:
+		V_SIMD_UN(v_simd_u32x2, vx & 0x7fffffffu)
+	case 4:
+		V_SIMD_UN(v_simd_u32x4, vx & 0x7fffffffu)
+	case 8:
+		V_SIMD_UN(v_simd_u32x8, vx & 0x7fffffffu)
+	case 16:
+		V_SIMD_UN(v_simd_u32x16, vx & 0x7fffffffu)
 	default: break;
 	}
 #endif
@@ -187,10 +219,14 @@ static inline void v_simd_abs_f32(const float *a, float *out, int n) {
 static inline void v_simd_min_f32(const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_f32x2, v_simd_u32x2, (vy < vx) | (vx != vx))
-	case 4: V_SIMD_PICK(v_simd_f32x4, v_simd_u32x4, (vy < vx) | (vx != vx))
-	case 8: V_SIMD_PICK(v_simd_f32x8, v_simd_u32x8, (vy < vx) | (vx != vx))
-	case 16: V_SIMD_PICK(v_simd_f32x16, v_simd_u32x16, (vy < vx) | (vx != vx))
+	case 2:
+		V_SIMD_PICK(v_simd_f32x2, v_simd_u32x2, (vy < vx) | (vx != vx))
+	case 4:
+		V_SIMD_PICK(v_simd_f32x4, v_simd_u32x4, (vy < vx) | (vx != vx))
+	case 8:
+		V_SIMD_PICK(v_simd_f32x8, v_simd_u32x8, (vy < vx) | (vx != vx))
+	case 16:
+		V_SIMD_PICK(v_simd_f32x16, v_simd_u32x16, (vy < vx) | (vx != vx))
 	default: break;
 	}
 #endif
@@ -200,10 +236,14 @@ static inline void v_simd_min_f32(const float *a, const float *b, float *out, in
 static inline void v_simd_max_f32(const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_f32x2, v_simd_u32x2, (vy > vx) | (vx != vx))
-	case 4: V_SIMD_PICK(v_simd_f32x4, v_simd_u32x4, (vy > vx) | (vx != vx))
-	case 8: V_SIMD_PICK(v_simd_f32x8, v_simd_u32x8, (vy > vx) | (vx != vx))
-	case 16: V_SIMD_PICK(v_simd_f32x16, v_simd_u32x16, (vy > vx) | (vx != vx))
+	case 2:
+		V_SIMD_PICK(v_simd_f32x2, v_simd_u32x2, (vy > vx) | (vx != vx))
+	case 4:
+		V_SIMD_PICK(v_simd_f32x4, v_simd_u32x4, (vy > vx) | (vx != vx))
+	case 8:
+		V_SIMD_PICK(v_simd_f32x8, v_simd_u32x8, (vy > vx) | (vx != vx))
+	case 16:
+		V_SIMD_PICK(v_simd_f32x16, v_simd_u32x16, (vy > vx) | (vx != vx))
 	default: break;
 	}
 #endif
@@ -213,10 +253,14 @@ static inline void v_simd_max_f32(const float *a, const float *b, float *out, in
 static inline void v_simd_eq_f32(const float *a, const float *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_f32x2, v_simd_i32x2, vx == vy)
-	case 4: V_SIMD_CMP(v_simd_f32x4, v_simd_i32x4, vx == vy)
-	case 8: V_SIMD_CMP(v_simd_f32x8, v_simd_i32x8, vx == vy)
-	case 16: V_SIMD_CMP(v_simd_f32x16, v_simd_i32x16, vx == vy)
+	case 2:
+		V_SIMD_CMP(v_simd_f32x2, v_simd_i32x2, vx == vy)
+	case 4:
+		V_SIMD_CMP(v_simd_f32x4, v_simd_i32x4, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_f32x8, v_simd_i32x8, vx == vy)
+	case 16:
+		V_SIMD_CMP(v_simd_f32x16, v_simd_i32x16, vx == vy)
 	default: break;
 	}
 #endif
@@ -226,10 +270,14 @@ static inline void v_simd_eq_f32(const float *a, const float *b, int32_t *out, i
 static inline void v_simd_ne_f32(const float *a, const float *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_f32x2, v_simd_i32x2, vx != vy)
-	case 4: V_SIMD_CMP(v_simd_f32x4, v_simd_i32x4, vx != vy)
-	case 8: V_SIMD_CMP(v_simd_f32x8, v_simd_i32x8, vx != vy)
-	case 16: V_SIMD_CMP(v_simd_f32x16, v_simd_i32x16, vx != vy)
+	case 2:
+		V_SIMD_CMP(v_simd_f32x2, v_simd_i32x2, vx != vy)
+	case 4:
+		V_SIMD_CMP(v_simd_f32x4, v_simd_i32x4, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_f32x8, v_simd_i32x8, vx != vy)
+	case 16:
+		V_SIMD_CMP(v_simd_f32x16, v_simd_i32x16, vx != vy)
 	default: break;
 	}
 #endif
@@ -239,10 +287,14 @@ static inline void v_simd_ne_f32(const float *a, const float *b, int32_t *out, i
 static inline void v_simd_lt_f32(const float *a, const float *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_f32x2, v_simd_i32x2, vx < vy)
-	case 4: V_SIMD_CMP(v_simd_f32x4, v_simd_i32x4, vx < vy)
-	case 8: V_SIMD_CMP(v_simd_f32x8, v_simd_i32x8, vx < vy)
-	case 16: V_SIMD_CMP(v_simd_f32x16, v_simd_i32x16, vx < vy)
+	case 2:
+		V_SIMD_CMP(v_simd_f32x2, v_simd_i32x2, vx < vy)
+	case 4:
+		V_SIMD_CMP(v_simd_f32x4, v_simd_i32x4, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_f32x8, v_simd_i32x8, vx < vy)
+	case 16:
+		V_SIMD_CMP(v_simd_f32x16, v_simd_i32x16, vx < vy)
 	default: break;
 	}
 #endif
@@ -252,10 +304,14 @@ static inline void v_simd_lt_f32(const float *a, const float *b, int32_t *out, i
 static inline void v_simd_le_f32(const float *a, const float *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_f32x2, v_simd_i32x2, vx <= vy)
-	case 4: V_SIMD_CMP(v_simd_f32x4, v_simd_i32x4, vx <= vy)
-	case 8: V_SIMD_CMP(v_simd_f32x8, v_simd_i32x8, vx <= vy)
-	case 16: V_SIMD_CMP(v_simd_f32x16, v_simd_i32x16, vx <= vy)
+	case 2:
+		V_SIMD_CMP(v_simd_f32x2, v_simd_i32x2, vx <= vy)
+	case 4:
+		V_SIMD_CMP(v_simd_f32x4, v_simd_i32x4, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_f32x8, v_simd_i32x8, vx <= vy)
+	case 16:
+		V_SIMD_CMP(v_simd_f32x16, v_simd_i32x16, vx <= vy)
 	default: break;
 	}
 #endif
@@ -265,10 +321,14 @@ static inline void v_simd_le_f32(const float *a, const float *b, int32_t *out, i
 static inline void v_simd_select_f32(const int32_t *m, const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_SEL(v_simd_u32x2, v_simd_i32x2)
-	case 4: V_SIMD_SEL(v_simd_u32x4, v_simd_i32x4)
-	case 8: V_SIMD_SEL(v_simd_u32x8, v_simd_i32x8)
-	case 16: V_SIMD_SEL(v_simd_u32x16, v_simd_i32x16)
+	case 2:
+		V_SIMD_SEL(v_simd_u32x2, v_simd_i32x2)
+	case 4:
+		V_SIMD_SEL(v_simd_u32x4, v_simd_i32x4)
+	case 8:
+		V_SIMD_SEL(v_simd_u32x8, v_simd_i32x8)
+	case 16:
+		V_SIMD_SEL(v_simd_u32x16, v_simd_i32x16)
 	default: break;
 	}
 #endif
@@ -278,9 +338,12 @@ static inline void v_simd_select_f32(const int32_t *m, const float *a, const flo
 static inline void v_simd_add_f64(const double *a, const double *b, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_f64x2, vx + vy)
-	case 4: V_SIMD_BIN(v_simd_f64x4, vx + vy)
-	case 8: V_SIMD_BIN(v_simd_f64x8, vx + vy)
+	case 2:
+		V_SIMD_BIN(v_simd_f64x2, vx + vy)
+	case 4:
+		V_SIMD_BIN(v_simd_f64x4, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_f64x8, vx + vy)
 	default: break;
 	}
 #endif
@@ -290,9 +353,12 @@ static inline void v_simd_add_f64(const double *a, const double *b, double *out,
 static inline void v_simd_sub_f64(const double *a, const double *b, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_f64x2, vx - vy)
-	case 4: V_SIMD_BIN(v_simd_f64x4, vx - vy)
-	case 8: V_SIMD_BIN(v_simd_f64x8, vx - vy)
+	case 2:
+		V_SIMD_BIN(v_simd_f64x2, vx - vy)
+	case 4:
+		V_SIMD_BIN(v_simd_f64x4, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_f64x8, vx - vy)
 	default: break;
 	}
 #endif
@@ -302,9 +368,12 @@ static inline void v_simd_sub_f64(const double *a, const double *b, double *out,
 static inline void v_simd_mul_f64(const double *a, const double *b, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_f64x2, vx * vy)
-	case 4: V_SIMD_BIN(v_simd_f64x4, vx * vy)
-	case 8: V_SIMD_BIN(v_simd_f64x8, vx * vy)
+	case 2:
+		V_SIMD_BIN(v_simd_f64x2, vx * vy)
+	case 4:
+		V_SIMD_BIN(v_simd_f64x4, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_f64x8, vx * vy)
 	default: break;
 	}
 #endif
@@ -314,9 +383,12 @@ static inline void v_simd_mul_f64(const double *a, const double *b, double *out,
 static inline void v_simd_div_f64(const double *a, const double *b, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_f64x2, vx / vy)
-	case 4: V_SIMD_BIN(v_simd_f64x4, vx / vy)
-	case 8: V_SIMD_BIN(v_simd_f64x8, vx / vy)
+	case 2:
+		V_SIMD_BIN(v_simd_f64x2, vx / vy)
+	case 4:
+		V_SIMD_BIN(v_simd_f64x4, vx / vy)
+	case 8:
+		V_SIMD_BIN(v_simd_f64x8, vx / vy)
 	default: break;
 	}
 #endif
@@ -326,9 +398,12 @@ static inline void v_simd_div_f64(const double *a, const double *b, double *out,
 static inline void v_simd_neg_f64(const double *a, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_f64x2, -vx)
-	case 4: V_SIMD_UN(v_simd_f64x4, -vx)
-	case 8: V_SIMD_UN(v_simd_f64x8, -vx)
+	case 2:
+		V_SIMD_UN(v_simd_f64x2, -vx)
+	case 4:
+		V_SIMD_UN(v_simd_f64x4, -vx)
+	case 8:
+		V_SIMD_UN(v_simd_f64x8, -vx)
 	default: break;
 	}
 #endif
@@ -338,9 +413,12 @@ static inline void v_simd_neg_f64(const double *a, double *out, int n) {
 static inline void v_simd_abs_f64(const double *a, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u64x2, vx & 0x7fffffffffffffffull)
-	case 4: V_SIMD_UN(v_simd_u64x4, vx & 0x7fffffffffffffffull)
-	case 8: V_SIMD_UN(v_simd_u64x8, vx & 0x7fffffffffffffffull)
+	case 2:
+		V_SIMD_UN(v_simd_u64x2, vx & 0x7fffffffffffffffull)
+	case 4:
+		V_SIMD_UN(v_simd_u64x4, vx & 0x7fffffffffffffffull)
+	case 8:
+		V_SIMD_UN(v_simd_u64x8, vx & 0x7fffffffffffffffull)
 	default: break;
 	}
 #endif
@@ -355,9 +433,12 @@ static inline void v_simd_abs_f64(const double *a, double *out, int n) {
 static inline void v_simd_min_f64(const double *a, const double *b, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_f64x2, v_simd_u64x2, (vy < vx) | (vx != vx))
-	case 4: V_SIMD_PICK(v_simd_f64x4, v_simd_u64x4, (vy < vx) | (vx != vx))
-	case 8: V_SIMD_PICK(v_simd_f64x8, v_simd_u64x8, (vy < vx) | (vx != vx))
+	case 2:
+		V_SIMD_PICK(v_simd_f64x2, v_simd_u64x2, (vy < vx) | (vx != vx))
+	case 4:
+		V_SIMD_PICK(v_simd_f64x4, v_simd_u64x4, (vy < vx) | (vx != vx))
+	case 8:
+		V_SIMD_PICK(v_simd_f64x8, v_simd_u64x8, (vy < vx) | (vx != vx))
 	default: break;
 	}
 #endif
@@ -367,9 +448,12 @@ static inline void v_simd_min_f64(const double *a, const double *b, double *out,
 static inline void v_simd_max_f64(const double *a, const double *b, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_f64x2, v_simd_u64x2, (vy > vx) | (vx != vx))
-	case 4: V_SIMD_PICK(v_simd_f64x4, v_simd_u64x4, (vy > vx) | (vx != vx))
-	case 8: V_SIMD_PICK(v_simd_f64x8, v_simd_u64x8, (vy > vx) | (vx != vx))
+	case 2:
+		V_SIMD_PICK(v_simd_f64x2, v_simd_u64x2, (vy > vx) | (vx != vx))
+	case 4:
+		V_SIMD_PICK(v_simd_f64x4, v_simd_u64x4, (vy > vx) | (vx != vx))
+	case 8:
+		V_SIMD_PICK(v_simd_f64x8, v_simd_u64x8, (vy > vx) | (vx != vx))
 	default: break;
 	}
 #endif
@@ -379,9 +463,12 @@ static inline void v_simd_max_f64(const double *a, const double *b, double *out,
 static inline void v_simd_eq_f64(const double *a, const double *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_f64x2, v_simd_i64x2, vx == vy)
-	case 4: V_SIMD_CMP(v_simd_f64x4, v_simd_i64x4, vx == vy)
-	case 8: V_SIMD_CMP(v_simd_f64x8, v_simd_i64x8, vx == vy)
+	case 2:
+		V_SIMD_CMP(v_simd_f64x2, v_simd_i64x2, vx == vy)
+	case 4:
+		V_SIMD_CMP(v_simd_f64x4, v_simd_i64x4, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_f64x8, v_simd_i64x8, vx == vy)
 	default: break;
 	}
 #endif
@@ -391,9 +478,12 @@ static inline void v_simd_eq_f64(const double *a, const double *b, int64_t *out,
 static inline void v_simd_ne_f64(const double *a, const double *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_f64x2, v_simd_i64x2, vx != vy)
-	case 4: V_SIMD_CMP(v_simd_f64x4, v_simd_i64x4, vx != vy)
-	case 8: V_SIMD_CMP(v_simd_f64x8, v_simd_i64x8, vx != vy)
+	case 2:
+		V_SIMD_CMP(v_simd_f64x2, v_simd_i64x2, vx != vy)
+	case 4:
+		V_SIMD_CMP(v_simd_f64x4, v_simd_i64x4, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_f64x8, v_simd_i64x8, vx != vy)
 	default: break;
 	}
 #endif
@@ -403,9 +493,12 @@ static inline void v_simd_ne_f64(const double *a, const double *b, int64_t *out,
 static inline void v_simd_lt_f64(const double *a, const double *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_f64x2, v_simd_i64x2, vx < vy)
-	case 4: V_SIMD_CMP(v_simd_f64x4, v_simd_i64x4, vx < vy)
-	case 8: V_SIMD_CMP(v_simd_f64x8, v_simd_i64x8, vx < vy)
+	case 2:
+		V_SIMD_CMP(v_simd_f64x2, v_simd_i64x2, vx < vy)
+	case 4:
+		V_SIMD_CMP(v_simd_f64x4, v_simd_i64x4, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_f64x8, v_simd_i64x8, vx < vy)
 	default: break;
 	}
 #endif
@@ -415,9 +508,12 @@ static inline void v_simd_lt_f64(const double *a, const double *b, int64_t *out,
 static inline void v_simd_le_f64(const double *a, const double *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_f64x2, v_simd_i64x2, vx <= vy)
-	case 4: V_SIMD_CMP(v_simd_f64x4, v_simd_i64x4, vx <= vy)
-	case 8: V_SIMD_CMP(v_simd_f64x8, v_simd_i64x8, vx <= vy)
+	case 2:
+		V_SIMD_CMP(v_simd_f64x2, v_simd_i64x2, vx <= vy)
+	case 4:
+		V_SIMD_CMP(v_simd_f64x4, v_simd_i64x4, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_f64x8, v_simd_i64x8, vx <= vy)
 	default: break;
 	}
 #endif
@@ -427,9 +523,12 @@ static inline void v_simd_le_f64(const double *a, const double *b, int64_t *out,
 static inline void v_simd_select_f64(const int64_t *m, const double *a, const double *b, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_SEL(v_simd_u64x2, v_simd_i64x2)
-	case 4: V_SIMD_SEL(v_simd_u64x4, v_simd_i64x4)
-	case 8: V_SIMD_SEL(v_simd_u64x8, v_simd_i64x8)
+	case 2:
+		V_SIMD_SEL(v_simd_u64x2, v_simd_i64x2)
+	case 4:
+		V_SIMD_SEL(v_simd_u64x4, v_simd_i64x4)
+	case 8:
+		V_SIMD_SEL(v_simd_u64x8, v_simd_i64x8)
 	default: break;
 	}
 #endif
@@ -439,10 +538,32 @@ static inline void v_simd_select_f64(const int64_t *m, const double *a, const do
 static inline void v_simd_add_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx + vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx + vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx + vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx + vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx + vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx + vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx + vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx + vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx + vy)
+#endif
 	default: break;
 	}
 #endif
@@ -452,10 +573,32 @@ static inline void v_simd_add_i8(const int8_t *a, const int8_t *b, int8_t *out, 
 static inline void v_simd_sub_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx - vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx - vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx - vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx - vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx - vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx - vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx - vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx - vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx - vy)
+#endif
 	default: break;
 	}
 #endif
@@ -465,10 +608,32 @@ static inline void v_simd_sub_i8(const int8_t *a, const int8_t *b, int8_t *out, 
 static inline void v_simd_mul_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx * vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx * vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx * vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx * vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx * vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx * vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx * vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx * vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx * vy)
+#endif
 	default: break;
 	}
 #endif
@@ -478,10 +643,32 @@ static inline void v_simd_mul_i8(const int8_t *a, const int8_t *b, int8_t *out, 
 static inline void v_simd_min_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_PICK(v_simd_i8x8, v_simd_u8x8, vy < vx)
-	case 16: V_SIMD_PICK(v_simd_i8x16, v_simd_u8x16, vy < vx)
-	case 32: V_SIMD_PICK(v_simd_i8x32, v_simd_u8x32, vy < vx)
-	case 64: V_SIMD_PICK(v_simd_i8x64, v_simd_u8x64, vy < vx)
+	case 8:
+		V_SIMD_PICK(v_simd_i8x8, v_simd_u8x8, vy < vx)
+	case 16:
+		V_SIMD_PICK(v_simd_i8x16, v_simd_u8x16, vy < vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy < vx, 0)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy < vx, 16)
+		return;
+#else
+		V_SIMD_PICK(v_simd_i8x32, v_simd_u8x32, vy < vx)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_PICK_PART(v_simd_i8x32, v_simd_u8x32, vy < vx, 0)
+		V_SIMD_PICK_PART(v_simd_i8x32, v_simd_u8x32, vy < vx, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy < vx, 0)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy < vx, 16)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy < vx, 32)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy < vx, 48)
+		return;
+#else
+		V_SIMD_PICK(v_simd_i8x64, v_simd_u8x64, vy < vx)
+#endif
 	default: break;
 	}
 #endif
@@ -491,10 +678,32 @@ static inline void v_simd_min_i8(const int8_t *a, const int8_t *b, int8_t *out, 
 static inline void v_simd_max_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_PICK(v_simd_i8x8, v_simd_u8x8, vy > vx)
-	case 16: V_SIMD_PICK(v_simd_i8x16, v_simd_u8x16, vy > vx)
-	case 32: V_SIMD_PICK(v_simd_i8x32, v_simd_u8x32, vy > vx)
-	case 64: V_SIMD_PICK(v_simd_i8x64, v_simd_u8x64, vy > vx)
+	case 8:
+		V_SIMD_PICK(v_simd_i8x8, v_simd_u8x8, vy > vx)
+	case 16:
+		V_SIMD_PICK(v_simd_i8x16, v_simd_u8x16, vy > vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy > vx, 0)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy > vx, 16)
+		return;
+#else
+		V_SIMD_PICK(v_simd_i8x32, v_simd_u8x32, vy > vx)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_PICK_PART(v_simd_i8x32, v_simd_u8x32, vy > vx, 0)
+		V_SIMD_PICK_PART(v_simd_i8x32, v_simd_u8x32, vy > vx, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy > vx, 0)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy > vx, 16)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy > vx, 32)
+		V_SIMD_PICK_PART(v_simd_i8x16, v_simd_u8x16, vy > vx, 48)
+		return;
+#else
+		V_SIMD_PICK(v_simd_i8x64, v_simd_u8x64, vy > vx)
+#endif
 	default: break;
 	}
 #endif
@@ -504,10 +713,32 @@ static inline void v_simd_max_i8(const int8_t *a, const int8_t *b, int8_t *out, 
 static inline void v_simd_and_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx & vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx & vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx & vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx & vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx & vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx & vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx & vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx & vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx & vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx & vy)
+#endif
 	default: break;
 	}
 #endif
@@ -517,10 +748,32 @@ static inline void v_simd_and_i8(const int8_t *a, const int8_t *b, int8_t *out, 
 static inline void v_simd_or_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx | vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx | vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx | vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx | vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx | vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx | vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx | vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx | vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx | vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx | vy)
+#endif
 	default: break;
 	}
 #endif
@@ -530,10 +783,32 @@ static inline void v_simd_or_i8(const int8_t *a, const int8_t *b, int8_t *out, i
 static inline void v_simd_xor_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx ^ vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx ^ vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx ^ vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx ^ vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx ^ vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx ^ vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx ^ vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx ^ vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx ^ vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx ^ vy)
+#endif
 	default: break;
 	}
 #endif
@@ -543,10 +818,32 @@ static inline void v_simd_xor_i8(const int8_t *a, const int8_t *b, int8_t *out, 
 static inline void v_simd_not_i8(const int8_t *a, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_UN(v_simd_u8x8, ~vx)
-	case 16: V_SIMD_UN(v_simd_u8x16, ~vx)
-	case 32: V_SIMD_UN(v_simd_u8x32, ~vx)
-	case 64: V_SIMD_UN(v_simd_u8x64, ~vx)
+	case 8:
+		V_SIMD_UN(v_simd_u8x8, ~vx)
+	case 16:
+		V_SIMD_UN(v_simd_u8x16, ~vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 16)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x32, ~vx)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_UN_PART(v_simd_u8x32, ~vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x32, ~vx, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 16)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 32)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x64, ~vx)
+#endif
 	default: break;
 	}
 #endif
@@ -556,10 +853,32 @@ static inline void v_simd_not_i8(const int8_t *a, int8_t *out, int n) {
 static inline void v_simd_shl_i8(const int8_t *a, unsigned count, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_UN(v_simd_u8x8, vx << (uint8_t)count)
-	case 16: V_SIMD_UN(v_simd_u8x16, vx << (uint8_t)count)
-	case 32: V_SIMD_UN(v_simd_u8x32, vx << (uint8_t)count)
-	case 64: V_SIMD_UN(v_simd_u8x64, vx << (uint8_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u8x8, vx << (uint8_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u8x16, vx << (uint8_t)count)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 16)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x32, vx << (uint8_t)count)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_UN_PART(v_simd_u8x32, vx << (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x32, vx << (uint8_t)count, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 16)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 32)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x64, vx << (uint8_t)count)
+#endif
 	default: break;
 	}
 #endif
@@ -569,10 +888,32 @@ static inline void v_simd_shl_i8(const int8_t *a, unsigned count, int8_t *out, i
 static inline void v_simd_shr_i8(const int8_t *a, unsigned count, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_UN(v_simd_i8x8, vx >> (int8_t)count)
-	case 16: V_SIMD_UN(v_simd_i8x16, vx >> (int8_t)count)
-	case 32: V_SIMD_UN(v_simd_i8x32, vx >> (int8_t)count)
-	case 64: V_SIMD_UN(v_simd_i8x64, vx >> (int8_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_i8x8, vx >> (int8_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_i8x16, vx >> (int8_t)count)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_i8x16, vx >> (int8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_i8x16, vx >> (int8_t)count, 16)
+		return;
+#else
+		V_SIMD_UN(v_simd_i8x32, vx >> (int8_t)count)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_UN_PART(v_simd_i8x32, vx >> (int8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_i8x32, vx >> (int8_t)count, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_i8x16, vx >> (int8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_i8x16, vx >> (int8_t)count, 16)
+		V_SIMD_UN_PART(v_simd_i8x16, vx >> (int8_t)count, 32)
+		V_SIMD_UN_PART(v_simd_i8x16, vx >> (int8_t)count, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_i8x64, vx >> (int8_t)count)
+#endif
 	default: break;
 	}
 #endif
@@ -582,10 +923,32 @@ static inline void v_simd_shr_i8(const int8_t *a, unsigned count, int8_t *out, i
 static inline void v_simd_neg_i8(const int8_t *a, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_UN(v_simd_u8x8, -vx)
-	case 16: V_SIMD_UN(v_simd_u8x16, -vx)
-	case 32: V_SIMD_UN(v_simd_u8x32, -vx)
-	case 64: V_SIMD_UN(v_simd_u8x64, -vx)
+	case 8:
+		V_SIMD_UN(v_simd_u8x8, -vx)
+	case 16:
+		V_SIMD_UN(v_simd_u8x16, -vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, -vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, -vx, 16)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x32, -vx)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_UN_PART(v_simd_u8x32, -vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x32, -vx, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, -vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, -vx, 16)
+		V_SIMD_UN_PART(v_simd_u8x16, -vx, 32)
+		V_SIMD_UN_PART(v_simd_u8x16, -vx, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x64, -vx)
+#endif
 	default: break;
 	}
 #endif
@@ -595,10 +958,32 @@ static inline void v_simd_neg_i8(const int8_t *a, int8_t *out, int n) {
 static inline void v_simd_abs_i8(const int8_t *a, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_UN(v_simd_i8x8, (v_simd_i8x8)(((v_simd_u8x8)vx ^ (v_simd_u8x8)(vx >> 7)) - (v_simd_u8x8)(vx >> 7)))
-	case 16: V_SIMD_UN(v_simd_i8x16, (v_simd_i8x16)(((v_simd_u8x16)vx ^ (v_simd_u8x16)(vx >> 7)) - (v_simd_u8x16)(vx >> 7)))
-	case 32: V_SIMD_UN(v_simd_i8x32, (v_simd_i8x32)(((v_simd_u8x32)vx ^ (v_simd_u8x32)(vx >> 7)) - (v_simd_u8x32)(vx >> 7)))
-	case 64: V_SIMD_UN(v_simd_i8x64, (v_simd_i8x64)(((v_simd_u8x64)vx ^ (v_simd_u8x64)(vx >> 7)) - (v_simd_u8x64)(vx >> 7)))
+	case 8:
+		V_SIMD_UN(v_simd_i8x8, (v_simd_i8x8)(((v_simd_u8x8)vx ^ (v_simd_u8x8)(vx >> 7)) - (v_simd_u8x8)(vx >> 7)))
+	case 16:
+		V_SIMD_UN(v_simd_i8x16, (v_simd_i8x16)(((v_simd_u8x16)vx ^ (v_simd_u8x16)(vx >> 7)) - (v_simd_u8x16)(vx >> 7)))
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_i8x16, (v_simd_i8x16)(((v_simd_u8x16)vx ^ (v_simd_u8x16)(vx >> 7)) - (v_simd_u8x16)(vx >> 7)), 0)
+		V_SIMD_UN_PART(v_simd_i8x16, (v_simd_i8x16)(((v_simd_u8x16)vx ^ (v_simd_u8x16)(vx >> 7)) - (v_simd_u8x16)(vx >> 7)), 16)
+		return;
+#else
+		V_SIMD_UN(v_simd_i8x32, (v_simd_i8x32)(((v_simd_u8x32)vx ^ (v_simd_u8x32)(vx >> 7)) - (v_simd_u8x32)(vx >> 7)))
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_UN_PART(v_simd_i8x32, (v_simd_i8x32)(((v_simd_u8x32)vx ^ (v_simd_u8x32)(vx >> 7)) - (v_simd_u8x32)(vx >> 7)), 0)
+		V_SIMD_UN_PART(v_simd_i8x32, (v_simd_i8x32)(((v_simd_u8x32)vx ^ (v_simd_u8x32)(vx >> 7)) - (v_simd_u8x32)(vx >> 7)), 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_i8x16, (v_simd_i8x16)(((v_simd_u8x16)vx ^ (v_simd_u8x16)(vx >> 7)) - (v_simd_u8x16)(vx >> 7)), 0)
+		V_SIMD_UN_PART(v_simd_i8x16, (v_simd_i8x16)(((v_simd_u8x16)vx ^ (v_simd_u8x16)(vx >> 7)) - (v_simd_u8x16)(vx >> 7)), 16)
+		V_SIMD_UN_PART(v_simd_i8x16, (v_simd_i8x16)(((v_simd_u8x16)vx ^ (v_simd_u8x16)(vx >> 7)) - (v_simd_u8x16)(vx >> 7)), 32)
+		V_SIMD_UN_PART(v_simd_i8x16, (v_simd_i8x16)(((v_simd_u8x16)vx ^ (v_simd_u8x16)(vx >> 7)) - (v_simd_u8x16)(vx >> 7)), 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_i8x64, (v_simd_i8x64)(((v_simd_u8x64)vx ^ (v_simd_u8x64)(vx >> 7)) - (v_simd_u8x64)(vx >> 7)))
+#endif
 	default: break;
 	}
 #endif
@@ -608,10 +993,32 @@ static inline void v_simd_abs_i8(const int8_t *a, int8_t *out, int n) {
 static inline void v_simd_eq_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_CMP(v_simd_i8x8, v_simd_i8x8, vx == vy)
-	case 16: V_SIMD_CMP(v_simd_i8x16, v_simd_i8x16, vx == vy)
-	case 32: V_SIMD_CMP(v_simd_i8x32, v_simd_i8x32, vx == vy)
-	case 64: V_SIMD_CMP(v_simd_i8x64, v_simd_i8x64, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i8x8, v_simd_i8x8, vx == vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i8x16, v_simd_i8x16, vx == vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx == vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx == vy, 16)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i8x32, v_simd_i8x32, vx == vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_CMP_PART(v_simd_i8x32, v_simd_i8x32, vx == vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x32, v_simd_i8x32, vx == vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx == vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx == vy, 16)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx == vy, 32)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx == vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i8x64, v_simd_i8x64, vx == vy)
+#endif
 	default: break;
 	}
 #endif
@@ -621,10 +1028,32 @@ static inline void v_simd_eq_i8(const int8_t *a, const int8_t *b, int8_t *out, i
 static inline void v_simd_ne_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_CMP(v_simd_i8x8, v_simd_i8x8, vx != vy)
-	case 16: V_SIMD_CMP(v_simd_i8x16, v_simd_i8x16, vx != vy)
-	case 32: V_SIMD_CMP(v_simd_i8x32, v_simd_i8x32, vx != vy)
-	case 64: V_SIMD_CMP(v_simd_i8x64, v_simd_i8x64, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i8x8, v_simd_i8x8, vx != vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i8x16, v_simd_i8x16, vx != vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx != vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx != vy, 16)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i8x32, v_simd_i8x32, vx != vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_CMP_PART(v_simd_i8x32, v_simd_i8x32, vx != vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x32, v_simd_i8x32, vx != vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx != vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx != vy, 16)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx != vy, 32)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx != vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i8x64, v_simd_i8x64, vx != vy)
+#endif
 	default: break;
 	}
 #endif
@@ -634,10 +1063,32 @@ static inline void v_simd_ne_i8(const int8_t *a, const int8_t *b, int8_t *out, i
 static inline void v_simd_lt_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_CMP(v_simd_i8x8, v_simd_i8x8, vx < vy)
-	case 16: V_SIMD_CMP(v_simd_i8x16, v_simd_i8x16, vx < vy)
-	case 32: V_SIMD_CMP(v_simd_i8x32, v_simd_i8x32, vx < vy)
-	case 64: V_SIMD_CMP(v_simd_i8x64, v_simd_i8x64, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i8x8, v_simd_i8x8, vx < vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i8x16, v_simd_i8x16, vx < vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx < vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx < vy, 16)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i8x32, v_simd_i8x32, vx < vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_CMP_PART(v_simd_i8x32, v_simd_i8x32, vx < vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x32, v_simd_i8x32, vx < vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx < vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx < vy, 16)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx < vy, 32)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx < vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i8x64, v_simd_i8x64, vx < vy)
+#endif
 	default: break;
 	}
 #endif
@@ -647,10 +1098,32 @@ static inline void v_simd_lt_i8(const int8_t *a, const int8_t *b, int8_t *out, i
 static inline void v_simd_le_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_CMP(v_simd_i8x8, v_simd_i8x8, vx <= vy)
-	case 16: V_SIMD_CMP(v_simd_i8x16, v_simd_i8x16, vx <= vy)
-	case 32: V_SIMD_CMP(v_simd_i8x32, v_simd_i8x32, vx <= vy)
-	case 64: V_SIMD_CMP(v_simd_i8x64, v_simd_i8x64, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i8x8, v_simd_i8x8, vx <= vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i8x16, v_simd_i8x16, vx <= vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx <= vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx <= vy, 16)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i8x32, v_simd_i8x32, vx <= vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_CMP_PART(v_simd_i8x32, v_simd_i8x32, vx <= vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x32, v_simd_i8x32, vx <= vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx <= vy, 0)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx <= vy, 16)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx <= vy, 32)
+		V_SIMD_CMP_PART(v_simd_i8x16, v_simd_i8x16, vx <= vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i8x64, v_simd_i8x64, vx <= vy)
+#endif
 	default: break;
 	}
 #endif
@@ -660,10 +1133,32 @@ static inline void v_simd_le_i8(const int8_t *a, const int8_t *b, int8_t *out, i
 static inline void v_simd_select_i8(const int8_t *m, const int8_t *a, const int8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_SEL(v_simd_u8x8, v_simd_i8x8)
-	case 16: V_SIMD_SEL(v_simd_u8x16, v_simd_i8x16)
-	case 32: V_SIMD_SEL(v_simd_u8x32, v_simd_i8x32)
-	case 64: V_SIMD_SEL(v_simd_u8x64, v_simd_i8x64)
+	case 8:
+		V_SIMD_SEL(v_simd_u8x8, v_simd_i8x8)
+	case 16:
+		V_SIMD_SEL(v_simd_u8x16, v_simd_i8x16)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 0)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 16)
+		return;
+#else
+		V_SIMD_SEL(v_simd_u8x32, v_simd_i8x32)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_SEL_PART(v_simd_u8x32, v_simd_i8x32, 0)
+		V_SIMD_SEL_PART(v_simd_u8x32, v_simd_i8x32, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 0)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 16)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 32)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 48)
+		return;
+#else
+		V_SIMD_SEL(v_simd_u8x64, v_simd_i8x64)
+#endif
 	default: break;
 	}
 #endif
@@ -673,10 +1168,22 @@ static inline void v_simd_select_i8(const int8_t *m, const int8_t *a, const int8
 static inline void v_simd_add_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx + vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx + vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx + vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx + vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx + vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx + vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx + vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx + vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx + vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx + vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx + vy)
+#endif
 	default: break;
 	}
 #endif
@@ -686,10 +1193,22 @@ static inline void v_simd_add_i16(const int16_t *a, const int16_t *b, int16_t *o
 static inline void v_simd_sub_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx - vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx - vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx - vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx - vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx - vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx - vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx - vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx - vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx - vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx - vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx - vy)
+#endif
 	default: break;
 	}
 #endif
@@ -699,10 +1218,22 @@ static inline void v_simd_sub_i16(const int16_t *a, const int16_t *b, int16_t *o
 static inline void v_simd_mul_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx * vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx * vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx * vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx * vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx * vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx * vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx * vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx * vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx * vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx * vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx * vy)
+#endif
 	default: break;
 	}
 #endif
@@ -712,10 +1243,22 @@ static inline void v_simd_mul_i16(const int16_t *a, const int16_t *b, int16_t *o
 static inline void v_simd_min_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_PICK(v_simd_i16x4, v_simd_u16x4, vy < vx)
-	case 8: V_SIMD_PICK(v_simd_i16x8, v_simd_u16x8, vy < vx)
-	case 16: V_SIMD_PICK(v_simd_i16x16, v_simd_u16x16, vy < vx)
-	case 32: V_SIMD_PICK(v_simd_i16x32, v_simd_u16x32, vy < vx)
+	case 4:
+		V_SIMD_PICK(v_simd_i16x4, v_simd_u16x4, vy < vx)
+	case 8:
+		V_SIMD_PICK(v_simd_i16x8, v_simd_u16x8, vy < vx)
+	case 16:
+		V_SIMD_PICK(v_simd_i16x16, v_simd_u16x16, vy < vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_i16x8, v_simd_u16x8, vy < vx, 0)
+		V_SIMD_PICK_PART(v_simd_i16x8, v_simd_u16x8, vy < vx, 16)
+		V_SIMD_PICK_PART(v_simd_i16x8, v_simd_u16x8, vy < vx, 32)
+		V_SIMD_PICK_PART(v_simd_i16x8, v_simd_u16x8, vy < vx, 48)
+		return;
+#else
+		V_SIMD_PICK(v_simd_i16x32, v_simd_u16x32, vy < vx)
+#endif
 	default: break;
 	}
 #endif
@@ -725,10 +1268,22 @@ static inline void v_simd_min_i16(const int16_t *a, const int16_t *b, int16_t *o
 static inline void v_simd_max_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_PICK(v_simd_i16x4, v_simd_u16x4, vy > vx)
-	case 8: V_SIMD_PICK(v_simd_i16x8, v_simd_u16x8, vy > vx)
-	case 16: V_SIMD_PICK(v_simd_i16x16, v_simd_u16x16, vy > vx)
-	case 32: V_SIMD_PICK(v_simd_i16x32, v_simd_u16x32, vy > vx)
+	case 4:
+		V_SIMD_PICK(v_simd_i16x4, v_simd_u16x4, vy > vx)
+	case 8:
+		V_SIMD_PICK(v_simd_i16x8, v_simd_u16x8, vy > vx)
+	case 16:
+		V_SIMD_PICK(v_simd_i16x16, v_simd_u16x16, vy > vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_i16x8, v_simd_u16x8, vy > vx, 0)
+		V_SIMD_PICK_PART(v_simd_i16x8, v_simd_u16x8, vy > vx, 16)
+		V_SIMD_PICK_PART(v_simd_i16x8, v_simd_u16x8, vy > vx, 32)
+		V_SIMD_PICK_PART(v_simd_i16x8, v_simd_u16x8, vy > vx, 48)
+		return;
+#else
+		V_SIMD_PICK(v_simd_i16x32, v_simd_u16x32, vy > vx)
+#endif
 	default: break;
 	}
 #endif
@@ -738,10 +1293,22 @@ static inline void v_simd_max_i16(const int16_t *a, const int16_t *b, int16_t *o
 static inline void v_simd_and_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx & vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx & vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx & vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx & vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx & vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx & vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx & vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx & vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx & vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx & vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx & vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx & vy)
+#endif
 	default: break;
 	}
 #endif
@@ -751,10 +1318,22 @@ static inline void v_simd_and_i16(const int16_t *a, const int16_t *b, int16_t *o
 static inline void v_simd_or_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx | vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx | vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx | vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx | vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx | vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx | vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx | vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx | vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx | vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx | vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx | vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx | vy)
+#endif
 	default: break;
 	}
 #endif
@@ -764,10 +1343,22 @@ static inline void v_simd_or_i16(const int16_t *a, const int16_t *b, int16_t *ou
 static inline void v_simd_xor_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx ^ vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx ^ vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx ^ vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx ^ vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx ^ vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx ^ vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx ^ vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx ^ vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx ^ vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx ^ vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx ^ vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx ^ vy)
+#endif
 	default: break;
 	}
 #endif
@@ -777,10 +1368,22 @@ static inline void v_simd_xor_i16(const int16_t *a, const int16_t *b, int16_t *o
 static inline void v_simd_not_i16(const int16_t *a, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_UN(v_simd_u16x4, ~vx)
-	case 8: V_SIMD_UN(v_simd_u16x8, ~vx)
-	case 16: V_SIMD_UN(v_simd_u16x16, ~vx)
-	case 32: V_SIMD_UN(v_simd_u16x32, ~vx)
+	case 4:
+		V_SIMD_UN(v_simd_u16x4, ~vx)
+	case 8:
+		V_SIMD_UN(v_simd_u16x8, ~vx)
+	case 16:
+		V_SIMD_UN(v_simd_u16x16, ~vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u16x8, ~vx, 0)
+		V_SIMD_UN_PART(v_simd_u16x8, ~vx, 16)
+		V_SIMD_UN_PART(v_simd_u16x8, ~vx, 32)
+		V_SIMD_UN_PART(v_simd_u16x8, ~vx, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u16x32, ~vx)
+#endif
 	default: break;
 	}
 #endif
@@ -790,10 +1393,22 @@ static inline void v_simd_not_i16(const int16_t *a, int16_t *out, int n) {
 static inline void v_simd_shl_i16(const int16_t *a, unsigned count, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_UN(v_simd_u16x4, vx << (uint16_t)count)
-	case 8: V_SIMD_UN(v_simd_u16x8, vx << (uint16_t)count)
-	case 16: V_SIMD_UN(v_simd_u16x16, vx << (uint16_t)count)
-	case 32: V_SIMD_UN(v_simd_u16x32, vx << (uint16_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u16x4, vx << (uint16_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u16x8, vx << (uint16_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u16x16, vx << (uint16_t)count)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u16x8, vx << (uint16_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u16x8, vx << (uint16_t)count, 16)
+		V_SIMD_UN_PART(v_simd_u16x8, vx << (uint16_t)count, 32)
+		V_SIMD_UN_PART(v_simd_u16x8, vx << (uint16_t)count, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u16x32, vx << (uint16_t)count)
+#endif
 	default: break;
 	}
 #endif
@@ -803,10 +1418,22 @@ static inline void v_simd_shl_i16(const int16_t *a, unsigned count, int16_t *out
 static inline void v_simd_shr_i16(const int16_t *a, unsigned count, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_UN(v_simd_i16x4, vx >> (int16_t)count)
-	case 8: V_SIMD_UN(v_simd_i16x8, vx >> (int16_t)count)
-	case 16: V_SIMD_UN(v_simd_i16x16, vx >> (int16_t)count)
-	case 32: V_SIMD_UN(v_simd_i16x32, vx >> (int16_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_i16x4, vx >> (int16_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_i16x8, vx >> (int16_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_i16x16, vx >> (int16_t)count)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_i16x8, vx >> (int16_t)count, 0)
+		V_SIMD_UN_PART(v_simd_i16x8, vx >> (int16_t)count, 16)
+		V_SIMD_UN_PART(v_simd_i16x8, vx >> (int16_t)count, 32)
+		V_SIMD_UN_PART(v_simd_i16x8, vx >> (int16_t)count, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_i16x32, vx >> (int16_t)count)
+#endif
 	default: break;
 	}
 #endif
@@ -816,10 +1443,22 @@ static inline void v_simd_shr_i16(const int16_t *a, unsigned count, int16_t *out
 static inline void v_simd_neg_i16(const int16_t *a, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_UN(v_simd_u16x4, -vx)
-	case 8: V_SIMD_UN(v_simd_u16x8, -vx)
-	case 16: V_SIMD_UN(v_simd_u16x16, -vx)
-	case 32: V_SIMD_UN(v_simd_u16x32, -vx)
+	case 4:
+		V_SIMD_UN(v_simd_u16x4, -vx)
+	case 8:
+		V_SIMD_UN(v_simd_u16x8, -vx)
+	case 16:
+		V_SIMD_UN(v_simd_u16x16, -vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u16x8, -vx, 0)
+		V_SIMD_UN_PART(v_simd_u16x8, -vx, 16)
+		V_SIMD_UN_PART(v_simd_u16x8, -vx, 32)
+		V_SIMD_UN_PART(v_simd_u16x8, -vx, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u16x32, -vx)
+#endif
 	default: break;
 	}
 #endif
@@ -829,10 +1468,22 @@ static inline void v_simd_neg_i16(const int16_t *a, int16_t *out, int n) {
 static inline void v_simd_abs_i16(const int16_t *a, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_UN(v_simd_i16x4, (v_simd_i16x4)(((v_simd_u16x4)vx ^ (v_simd_u16x4)(vx >> 15)) - (v_simd_u16x4)(vx >> 15)))
-	case 8: V_SIMD_UN(v_simd_i16x8, (v_simd_i16x8)(((v_simd_u16x8)vx ^ (v_simd_u16x8)(vx >> 15)) - (v_simd_u16x8)(vx >> 15)))
-	case 16: V_SIMD_UN(v_simd_i16x16, (v_simd_i16x16)(((v_simd_u16x16)vx ^ (v_simd_u16x16)(vx >> 15)) - (v_simd_u16x16)(vx >> 15)))
-	case 32: V_SIMD_UN(v_simd_i16x32, (v_simd_i16x32)(((v_simd_u16x32)vx ^ (v_simd_u16x32)(vx >> 15)) - (v_simd_u16x32)(vx >> 15)))
+	case 4:
+		V_SIMD_UN(v_simd_i16x4, (v_simd_i16x4)(((v_simd_u16x4)vx ^ (v_simd_u16x4)(vx >> 15)) - (v_simd_u16x4)(vx >> 15)))
+	case 8:
+		V_SIMD_UN(v_simd_i16x8, (v_simd_i16x8)(((v_simd_u16x8)vx ^ (v_simd_u16x8)(vx >> 15)) - (v_simd_u16x8)(vx >> 15)))
+	case 16:
+		V_SIMD_UN(v_simd_i16x16, (v_simd_i16x16)(((v_simd_u16x16)vx ^ (v_simd_u16x16)(vx >> 15)) - (v_simd_u16x16)(vx >> 15)))
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_i16x8, (v_simd_i16x8)(((v_simd_u16x8)vx ^ (v_simd_u16x8)(vx >> 15)) - (v_simd_u16x8)(vx >> 15)), 0)
+		V_SIMD_UN_PART(v_simd_i16x8, (v_simd_i16x8)(((v_simd_u16x8)vx ^ (v_simd_u16x8)(vx >> 15)) - (v_simd_u16x8)(vx >> 15)), 16)
+		V_SIMD_UN_PART(v_simd_i16x8, (v_simd_i16x8)(((v_simd_u16x8)vx ^ (v_simd_u16x8)(vx >> 15)) - (v_simd_u16x8)(vx >> 15)), 32)
+		V_SIMD_UN_PART(v_simd_i16x8, (v_simd_i16x8)(((v_simd_u16x8)vx ^ (v_simd_u16x8)(vx >> 15)) - (v_simd_u16x8)(vx >> 15)), 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_i16x32, (v_simd_i16x32)(((v_simd_u16x32)vx ^ (v_simd_u16x32)(vx >> 15)) - (v_simd_u16x32)(vx >> 15)))
+#endif
 	default: break;
 	}
 #endif
@@ -842,10 +1493,22 @@ static inline void v_simd_abs_i16(const int16_t *a, int16_t *out, int n) {
 static inline void v_simd_eq_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_CMP(v_simd_i16x4, v_simd_i16x4, vx == vy)
-	case 8: V_SIMD_CMP(v_simd_i16x8, v_simd_i16x8, vx == vy)
-	case 16: V_SIMD_CMP(v_simd_i16x16, v_simd_i16x16, vx == vy)
-	case 32: V_SIMD_CMP(v_simd_i16x32, v_simd_i16x32, vx == vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i16x4, v_simd_i16x4, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i16x8, v_simd_i16x8, vx == vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i16x16, v_simd_i16x16, vx == vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx == vy, 0)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx == vy, 16)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx == vy, 32)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx == vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i16x32, v_simd_i16x32, vx == vy)
+#endif
 	default: break;
 	}
 #endif
@@ -855,10 +1518,22 @@ static inline void v_simd_eq_i16(const int16_t *a, const int16_t *b, int16_t *ou
 static inline void v_simd_ne_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_CMP(v_simd_i16x4, v_simd_i16x4, vx != vy)
-	case 8: V_SIMD_CMP(v_simd_i16x8, v_simd_i16x8, vx != vy)
-	case 16: V_SIMD_CMP(v_simd_i16x16, v_simd_i16x16, vx != vy)
-	case 32: V_SIMD_CMP(v_simd_i16x32, v_simd_i16x32, vx != vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i16x4, v_simd_i16x4, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i16x8, v_simd_i16x8, vx != vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i16x16, v_simd_i16x16, vx != vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx != vy, 0)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx != vy, 16)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx != vy, 32)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx != vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i16x32, v_simd_i16x32, vx != vy)
+#endif
 	default: break;
 	}
 #endif
@@ -868,10 +1543,22 @@ static inline void v_simd_ne_i16(const int16_t *a, const int16_t *b, int16_t *ou
 static inline void v_simd_lt_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_CMP(v_simd_i16x4, v_simd_i16x4, vx < vy)
-	case 8: V_SIMD_CMP(v_simd_i16x8, v_simd_i16x8, vx < vy)
-	case 16: V_SIMD_CMP(v_simd_i16x16, v_simd_i16x16, vx < vy)
-	case 32: V_SIMD_CMP(v_simd_i16x32, v_simd_i16x32, vx < vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i16x4, v_simd_i16x4, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i16x8, v_simd_i16x8, vx < vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i16x16, v_simd_i16x16, vx < vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx < vy, 0)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx < vy, 16)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx < vy, 32)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx < vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i16x32, v_simd_i16x32, vx < vy)
+#endif
 	default: break;
 	}
 #endif
@@ -881,10 +1568,22 @@ static inline void v_simd_lt_i16(const int16_t *a, const int16_t *b, int16_t *ou
 static inline void v_simd_le_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_CMP(v_simd_i16x4, v_simd_i16x4, vx <= vy)
-	case 8: V_SIMD_CMP(v_simd_i16x8, v_simd_i16x8, vx <= vy)
-	case 16: V_SIMD_CMP(v_simd_i16x16, v_simd_i16x16, vx <= vy)
-	case 32: V_SIMD_CMP(v_simd_i16x32, v_simd_i16x32, vx <= vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i16x4, v_simd_i16x4, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i16x8, v_simd_i16x8, vx <= vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i16x16, v_simd_i16x16, vx <= vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx <= vy, 0)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx <= vy, 16)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx <= vy, 32)
+		V_SIMD_CMP_PART(v_simd_i16x8, v_simd_i16x8, vx <= vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_i16x32, v_simd_i16x32, vx <= vy)
+#endif
 	default: break;
 	}
 #endif
@@ -894,10 +1593,22 @@ static inline void v_simd_le_i16(const int16_t *a, const int16_t *b, int16_t *ou
 static inline void v_simd_select_i16(const int16_t *m, const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_SEL(v_simd_u16x4, v_simd_i16x4)
-	case 8: V_SIMD_SEL(v_simd_u16x8, v_simd_i16x8)
-	case 16: V_SIMD_SEL(v_simd_u16x16, v_simd_i16x16)
-	case 32: V_SIMD_SEL(v_simd_u16x32, v_simd_i16x32)
+	case 4:
+		V_SIMD_SEL(v_simd_u16x4, v_simd_i16x4)
+	case 8:
+		V_SIMD_SEL(v_simd_u16x8, v_simd_i16x8)
+	case 16:
+		V_SIMD_SEL(v_simd_u16x16, v_simd_i16x16)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_SEL_PART(v_simd_u16x8, v_simd_i16x8, 0)
+		V_SIMD_SEL_PART(v_simd_u16x8, v_simd_i16x8, 16)
+		V_SIMD_SEL_PART(v_simd_u16x8, v_simd_i16x8, 32)
+		V_SIMD_SEL_PART(v_simd_u16x8, v_simd_i16x8, 48)
+		return;
+#else
+		V_SIMD_SEL(v_simd_u16x32, v_simd_i16x32)
+#endif
 	default: break;
 	}
 #endif
@@ -907,10 +1618,14 @@ static inline void v_simd_select_i16(const int16_t *m, const int16_t *a, const i
 static inline void v_simd_add_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx + vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx + vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx + vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx + vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx + vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx + vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx + vy)
 	default: break;
 	}
 #endif
@@ -920,10 +1635,14 @@ static inline void v_simd_add_i32(const int32_t *a, const int32_t *b, int32_t *o
 static inline void v_simd_sub_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx - vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx - vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx - vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx - vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx - vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx - vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx - vy)
 	default: break;
 	}
 #endif
@@ -933,10 +1652,14 @@ static inline void v_simd_sub_i32(const int32_t *a, const int32_t *b, int32_t *o
 static inline void v_simd_mul_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx * vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx * vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx * vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx * vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx * vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx * vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx * vy)
 	default: break;
 	}
 #endif
@@ -946,10 +1669,14 @@ static inline void v_simd_mul_i32(const int32_t *a, const int32_t *b, int32_t *o
 static inline void v_simd_min_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_i32x2, v_simd_u32x2, vy < vx)
-	case 4: V_SIMD_PICK(v_simd_i32x4, v_simd_u32x4, vy < vx)
-	case 8: V_SIMD_PICK(v_simd_i32x8, v_simd_u32x8, vy < vx)
-	case 16: V_SIMD_PICK(v_simd_i32x16, v_simd_u32x16, vy < vx)
+	case 2:
+		V_SIMD_PICK(v_simd_i32x2, v_simd_u32x2, vy < vx)
+	case 4:
+		V_SIMD_PICK(v_simd_i32x4, v_simd_u32x4, vy < vx)
+	case 8:
+		V_SIMD_PICK(v_simd_i32x8, v_simd_u32x8, vy < vx)
+	case 16:
+		V_SIMD_PICK(v_simd_i32x16, v_simd_u32x16, vy < vx)
 	default: break;
 	}
 #endif
@@ -959,10 +1686,14 @@ static inline void v_simd_min_i32(const int32_t *a, const int32_t *b, int32_t *o
 static inline void v_simd_max_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_i32x2, v_simd_u32x2, vy > vx)
-	case 4: V_SIMD_PICK(v_simd_i32x4, v_simd_u32x4, vy > vx)
-	case 8: V_SIMD_PICK(v_simd_i32x8, v_simd_u32x8, vy > vx)
-	case 16: V_SIMD_PICK(v_simd_i32x16, v_simd_u32x16, vy > vx)
+	case 2:
+		V_SIMD_PICK(v_simd_i32x2, v_simd_u32x2, vy > vx)
+	case 4:
+		V_SIMD_PICK(v_simd_i32x4, v_simd_u32x4, vy > vx)
+	case 8:
+		V_SIMD_PICK(v_simd_i32x8, v_simd_u32x8, vy > vx)
+	case 16:
+		V_SIMD_PICK(v_simd_i32x16, v_simd_u32x16, vy > vx)
 	default: break;
 	}
 #endif
@@ -972,10 +1703,14 @@ static inline void v_simd_max_i32(const int32_t *a, const int32_t *b, int32_t *o
 static inline void v_simd_and_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx & vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx & vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx & vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx & vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx & vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx & vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx & vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx & vy)
 	default: break;
 	}
 #endif
@@ -985,10 +1720,14 @@ static inline void v_simd_and_i32(const int32_t *a, const int32_t *b, int32_t *o
 static inline void v_simd_or_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx | vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx | vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx | vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx | vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx | vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx | vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx | vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx | vy)
 	default: break;
 	}
 #endif
@@ -998,10 +1737,14 @@ static inline void v_simd_or_i32(const int32_t *a, const int32_t *b, int32_t *ou
 static inline void v_simd_xor_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx ^ vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx ^ vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx ^ vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx ^ vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx ^ vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx ^ vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx ^ vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx ^ vy)
 	default: break;
 	}
 #endif
@@ -1011,10 +1754,14 @@ static inline void v_simd_xor_i32(const int32_t *a, const int32_t *b, int32_t *o
 static inline void v_simd_not_i32(const int32_t *a, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u32x2, ~vx)
-	case 4: V_SIMD_UN(v_simd_u32x4, ~vx)
-	case 8: V_SIMD_UN(v_simd_u32x8, ~vx)
-	case 16: V_SIMD_UN(v_simd_u32x16, ~vx)
+	case 2:
+		V_SIMD_UN(v_simd_u32x2, ~vx)
+	case 4:
+		V_SIMD_UN(v_simd_u32x4, ~vx)
+	case 8:
+		V_SIMD_UN(v_simd_u32x8, ~vx)
+	case 16:
+		V_SIMD_UN(v_simd_u32x16, ~vx)
 	default: break;
 	}
 #endif
@@ -1024,10 +1771,14 @@ static inline void v_simd_not_i32(const int32_t *a, int32_t *out, int n) {
 static inline void v_simd_shl_i32(const int32_t *a, unsigned count, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u32x2, vx << (uint32_t)count)
-	case 4: V_SIMD_UN(v_simd_u32x4, vx << (uint32_t)count)
-	case 8: V_SIMD_UN(v_simd_u32x8, vx << (uint32_t)count)
-	case 16: V_SIMD_UN(v_simd_u32x16, vx << (uint32_t)count)
+	case 2:
+		V_SIMD_UN(v_simd_u32x2, vx << (uint32_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u32x4, vx << (uint32_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u32x8, vx << (uint32_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u32x16, vx << (uint32_t)count)
 	default: break;
 	}
 #endif
@@ -1037,10 +1788,14 @@ static inline void v_simd_shl_i32(const int32_t *a, unsigned count, int32_t *out
 static inline void v_simd_shr_i32(const int32_t *a, unsigned count, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_i32x2, vx >> (int32_t)count)
-	case 4: V_SIMD_UN(v_simd_i32x4, vx >> (int32_t)count)
-	case 8: V_SIMD_UN(v_simd_i32x8, vx >> (int32_t)count)
-	case 16: V_SIMD_UN(v_simd_i32x16, vx >> (int32_t)count)
+	case 2:
+		V_SIMD_UN(v_simd_i32x2, vx >> (int32_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_i32x4, vx >> (int32_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_i32x8, vx >> (int32_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_i32x16, vx >> (int32_t)count)
 	default: break;
 	}
 #endif
@@ -1050,10 +1805,14 @@ static inline void v_simd_shr_i32(const int32_t *a, unsigned count, int32_t *out
 static inline void v_simd_neg_i32(const int32_t *a, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u32x2, -vx)
-	case 4: V_SIMD_UN(v_simd_u32x4, -vx)
-	case 8: V_SIMD_UN(v_simd_u32x8, -vx)
-	case 16: V_SIMD_UN(v_simd_u32x16, -vx)
+	case 2:
+		V_SIMD_UN(v_simd_u32x2, -vx)
+	case 4:
+		V_SIMD_UN(v_simd_u32x4, -vx)
+	case 8:
+		V_SIMD_UN(v_simd_u32x8, -vx)
+	case 16:
+		V_SIMD_UN(v_simd_u32x16, -vx)
 	default: break;
 	}
 #endif
@@ -1063,10 +1822,14 @@ static inline void v_simd_neg_i32(const int32_t *a, int32_t *out, int n) {
 static inline void v_simd_abs_i32(const int32_t *a, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_i32x2, (v_simd_i32x2)(((v_simd_u32x2)vx ^ (v_simd_u32x2)(vx >> 31)) - (v_simd_u32x2)(vx >> 31)))
-	case 4: V_SIMD_UN(v_simd_i32x4, (v_simd_i32x4)(((v_simd_u32x4)vx ^ (v_simd_u32x4)(vx >> 31)) - (v_simd_u32x4)(vx >> 31)))
-	case 8: V_SIMD_UN(v_simd_i32x8, (v_simd_i32x8)(((v_simd_u32x8)vx ^ (v_simd_u32x8)(vx >> 31)) - (v_simd_u32x8)(vx >> 31)))
-	case 16: V_SIMD_UN(v_simd_i32x16, (v_simd_i32x16)(((v_simd_u32x16)vx ^ (v_simd_u32x16)(vx >> 31)) - (v_simd_u32x16)(vx >> 31)))
+	case 2:
+		V_SIMD_UN(v_simd_i32x2, (v_simd_i32x2)(((v_simd_u32x2)vx ^ (v_simd_u32x2)(vx >> 31)) - (v_simd_u32x2)(vx >> 31)))
+	case 4:
+		V_SIMD_UN(v_simd_i32x4, (v_simd_i32x4)(((v_simd_u32x4)vx ^ (v_simd_u32x4)(vx >> 31)) - (v_simd_u32x4)(vx >> 31)))
+	case 8:
+		V_SIMD_UN(v_simd_i32x8, (v_simd_i32x8)(((v_simd_u32x8)vx ^ (v_simd_u32x8)(vx >> 31)) - (v_simd_u32x8)(vx >> 31)))
+	case 16:
+		V_SIMD_UN(v_simd_i32x16, (v_simd_i32x16)(((v_simd_u32x16)vx ^ (v_simd_u32x16)(vx >> 31)) - (v_simd_u32x16)(vx >> 31)))
 	default: break;
 	}
 #endif
@@ -1076,10 +1839,14 @@ static inline void v_simd_abs_i32(const int32_t *a, int32_t *out, int n) {
 static inline void v_simd_eq_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_i32x2, v_simd_i32x2, vx == vy)
-	case 4: V_SIMD_CMP(v_simd_i32x4, v_simd_i32x4, vx == vy)
-	case 8: V_SIMD_CMP(v_simd_i32x8, v_simd_i32x8, vx == vy)
-	case 16: V_SIMD_CMP(v_simd_i32x16, v_simd_i32x16, vx == vy)
+	case 2:
+		V_SIMD_CMP(v_simd_i32x2, v_simd_i32x2, vx == vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i32x4, v_simd_i32x4, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i32x8, v_simd_i32x8, vx == vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i32x16, v_simd_i32x16, vx == vy)
 	default: break;
 	}
 #endif
@@ -1089,10 +1856,14 @@ static inline void v_simd_eq_i32(const int32_t *a, const int32_t *b, int32_t *ou
 static inline void v_simd_ne_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_i32x2, v_simd_i32x2, vx != vy)
-	case 4: V_SIMD_CMP(v_simd_i32x4, v_simd_i32x4, vx != vy)
-	case 8: V_SIMD_CMP(v_simd_i32x8, v_simd_i32x8, vx != vy)
-	case 16: V_SIMD_CMP(v_simd_i32x16, v_simd_i32x16, vx != vy)
+	case 2:
+		V_SIMD_CMP(v_simd_i32x2, v_simd_i32x2, vx != vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i32x4, v_simd_i32x4, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i32x8, v_simd_i32x8, vx != vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i32x16, v_simd_i32x16, vx != vy)
 	default: break;
 	}
 #endif
@@ -1102,10 +1873,14 @@ static inline void v_simd_ne_i32(const int32_t *a, const int32_t *b, int32_t *ou
 static inline void v_simd_lt_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_i32x2, v_simd_i32x2, vx < vy)
-	case 4: V_SIMD_CMP(v_simd_i32x4, v_simd_i32x4, vx < vy)
-	case 8: V_SIMD_CMP(v_simd_i32x8, v_simd_i32x8, vx < vy)
-	case 16: V_SIMD_CMP(v_simd_i32x16, v_simd_i32x16, vx < vy)
+	case 2:
+		V_SIMD_CMP(v_simd_i32x2, v_simd_i32x2, vx < vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i32x4, v_simd_i32x4, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i32x8, v_simd_i32x8, vx < vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i32x16, v_simd_i32x16, vx < vy)
 	default: break;
 	}
 #endif
@@ -1115,10 +1890,14 @@ static inline void v_simd_lt_i32(const int32_t *a, const int32_t *b, int32_t *ou
 static inline void v_simd_le_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_i32x2, v_simd_i32x2, vx <= vy)
-	case 4: V_SIMD_CMP(v_simd_i32x4, v_simd_i32x4, vx <= vy)
-	case 8: V_SIMD_CMP(v_simd_i32x8, v_simd_i32x8, vx <= vy)
-	case 16: V_SIMD_CMP(v_simd_i32x16, v_simd_i32x16, vx <= vy)
+	case 2:
+		V_SIMD_CMP(v_simd_i32x2, v_simd_i32x2, vx <= vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i32x4, v_simd_i32x4, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i32x8, v_simd_i32x8, vx <= vy)
+	case 16:
+		V_SIMD_CMP(v_simd_i32x16, v_simd_i32x16, vx <= vy)
 	default: break;
 	}
 #endif
@@ -1128,10 +1907,14 @@ static inline void v_simd_le_i32(const int32_t *a, const int32_t *b, int32_t *ou
 static inline void v_simd_select_i32(const int32_t *m, const int32_t *a, const int32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_SEL(v_simd_u32x2, v_simd_i32x2)
-	case 4: V_SIMD_SEL(v_simd_u32x4, v_simd_i32x4)
-	case 8: V_SIMD_SEL(v_simd_u32x8, v_simd_i32x8)
-	case 16: V_SIMD_SEL(v_simd_u32x16, v_simd_i32x16)
+	case 2:
+		V_SIMD_SEL(v_simd_u32x2, v_simd_i32x2)
+	case 4:
+		V_SIMD_SEL(v_simd_u32x4, v_simd_i32x4)
+	case 8:
+		V_SIMD_SEL(v_simd_u32x8, v_simd_i32x8)
+	case 16:
+		V_SIMD_SEL(v_simd_u32x16, v_simd_i32x16)
 	default: break;
 	}
 #endif
@@ -1141,9 +1924,12 @@ static inline void v_simd_select_i32(const int32_t *m, const int32_t *a, const i
 static inline void v_simd_add_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx + vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx + vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx + vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx + vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx + vy)
 	default: break;
 	}
 #endif
@@ -1153,9 +1939,12 @@ static inline void v_simd_add_i64(const int64_t *a, const int64_t *b, int64_t *o
 static inline void v_simd_sub_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx - vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx - vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx - vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx - vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx - vy)
 	default: break;
 	}
 #endif
@@ -1165,9 +1954,12 @@ static inline void v_simd_sub_i64(const int64_t *a, const int64_t *b, int64_t *o
 static inline void v_simd_mul_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx * vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx * vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx * vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx * vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx * vy)
 	default: break;
 	}
 #endif
@@ -1177,9 +1969,12 @@ static inline void v_simd_mul_i64(const int64_t *a, const int64_t *b, int64_t *o
 static inline void v_simd_min_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_i64x2, v_simd_u64x2, vy < vx)
-	case 4: V_SIMD_PICK(v_simd_i64x4, v_simd_u64x4, vy < vx)
-	case 8: V_SIMD_PICK(v_simd_i64x8, v_simd_u64x8, vy < vx)
+	case 2:
+		V_SIMD_PICK(v_simd_i64x2, v_simd_u64x2, vy < vx)
+	case 4:
+		V_SIMD_PICK(v_simd_i64x4, v_simd_u64x4, vy < vx)
+	case 8:
+		V_SIMD_PICK(v_simd_i64x8, v_simd_u64x8, vy < vx)
 	default: break;
 	}
 #endif
@@ -1189,9 +1984,12 @@ static inline void v_simd_min_i64(const int64_t *a, const int64_t *b, int64_t *o
 static inline void v_simd_max_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_i64x2, v_simd_u64x2, vy > vx)
-	case 4: V_SIMD_PICK(v_simd_i64x4, v_simd_u64x4, vy > vx)
-	case 8: V_SIMD_PICK(v_simd_i64x8, v_simd_u64x8, vy > vx)
+	case 2:
+		V_SIMD_PICK(v_simd_i64x2, v_simd_u64x2, vy > vx)
+	case 4:
+		V_SIMD_PICK(v_simd_i64x4, v_simd_u64x4, vy > vx)
+	case 8:
+		V_SIMD_PICK(v_simd_i64x8, v_simd_u64x8, vy > vx)
 	default: break;
 	}
 #endif
@@ -1201,9 +1999,12 @@ static inline void v_simd_max_i64(const int64_t *a, const int64_t *b, int64_t *o
 static inline void v_simd_and_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx & vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx & vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx & vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx & vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx & vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx & vy)
 	default: break;
 	}
 #endif
@@ -1213,9 +2014,12 @@ static inline void v_simd_and_i64(const int64_t *a, const int64_t *b, int64_t *o
 static inline void v_simd_or_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx | vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx | vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx | vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx | vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx | vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx | vy)
 	default: break;
 	}
 #endif
@@ -1225,9 +2029,12 @@ static inline void v_simd_or_i64(const int64_t *a, const int64_t *b, int64_t *ou
 static inline void v_simd_xor_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx ^ vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx ^ vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx ^ vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx ^ vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx ^ vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx ^ vy)
 	default: break;
 	}
 #endif
@@ -1237,9 +2044,12 @@ static inline void v_simd_xor_i64(const int64_t *a, const int64_t *b, int64_t *o
 static inline void v_simd_not_i64(const int64_t *a, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u64x2, ~vx)
-	case 4: V_SIMD_UN(v_simd_u64x4, ~vx)
-	case 8: V_SIMD_UN(v_simd_u64x8, ~vx)
+	case 2:
+		V_SIMD_UN(v_simd_u64x2, ~vx)
+	case 4:
+		V_SIMD_UN(v_simd_u64x4, ~vx)
+	case 8:
+		V_SIMD_UN(v_simd_u64x8, ~vx)
 	default: break;
 	}
 #endif
@@ -1249,9 +2059,12 @@ static inline void v_simd_not_i64(const int64_t *a, int64_t *out, int n) {
 static inline void v_simd_shl_i64(const int64_t *a, unsigned count, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u64x2, vx << (uint64_t)count)
-	case 4: V_SIMD_UN(v_simd_u64x4, vx << (uint64_t)count)
-	case 8: V_SIMD_UN(v_simd_u64x8, vx << (uint64_t)count)
+	case 2:
+		V_SIMD_UN(v_simd_u64x2, vx << (uint64_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u64x4, vx << (uint64_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u64x8, vx << (uint64_t)count)
 	default: break;
 	}
 #endif
@@ -1261,9 +2074,12 @@ static inline void v_simd_shl_i64(const int64_t *a, unsigned count, int64_t *out
 static inline void v_simd_shr_i64(const int64_t *a, unsigned count, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_i64x2, vx >> (int64_t)count)
-	case 4: V_SIMD_UN(v_simd_i64x4, vx >> (int64_t)count)
-	case 8: V_SIMD_UN(v_simd_i64x8, vx >> (int64_t)count)
+	case 2:
+		V_SIMD_UN(v_simd_i64x2, vx >> (int64_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_i64x4, vx >> (int64_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_i64x8, vx >> (int64_t)count)
 	default: break;
 	}
 #endif
@@ -1273,9 +2089,12 @@ static inline void v_simd_shr_i64(const int64_t *a, unsigned count, int64_t *out
 static inline void v_simd_neg_i64(const int64_t *a, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u64x2, -vx)
-	case 4: V_SIMD_UN(v_simd_u64x4, -vx)
-	case 8: V_SIMD_UN(v_simd_u64x8, -vx)
+	case 2:
+		V_SIMD_UN(v_simd_u64x2, -vx)
+	case 4:
+		V_SIMD_UN(v_simd_u64x4, -vx)
+	case 8:
+		V_SIMD_UN(v_simd_u64x8, -vx)
 	default: break;
 	}
 #endif
@@ -1285,9 +2104,12 @@ static inline void v_simd_neg_i64(const int64_t *a, int64_t *out, int n) {
 static inline void v_simd_abs_i64(const int64_t *a, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_i64x2, (v_simd_i64x2)(((v_simd_u64x2)vx ^ (v_simd_u64x2)(vx >> 63)) - (v_simd_u64x2)(vx >> 63)))
-	case 4: V_SIMD_UN(v_simd_i64x4, (v_simd_i64x4)(((v_simd_u64x4)vx ^ (v_simd_u64x4)(vx >> 63)) - (v_simd_u64x4)(vx >> 63)))
-	case 8: V_SIMD_UN(v_simd_i64x8, (v_simd_i64x8)(((v_simd_u64x8)vx ^ (v_simd_u64x8)(vx >> 63)) - (v_simd_u64x8)(vx >> 63)))
+	case 2:
+		V_SIMD_UN(v_simd_i64x2, (v_simd_i64x2)(((v_simd_u64x2)vx ^ (v_simd_u64x2)(vx >> 63)) - (v_simd_u64x2)(vx >> 63)))
+	case 4:
+		V_SIMD_UN(v_simd_i64x4, (v_simd_i64x4)(((v_simd_u64x4)vx ^ (v_simd_u64x4)(vx >> 63)) - (v_simd_u64x4)(vx >> 63)))
+	case 8:
+		V_SIMD_UN(v_simd_i64x8, (v_simd_i64x8)(((v_simd_u64x8)vx ^ (v_simd_u64x8)(vx >> 63)) - (v_simd_u64x8)(vx >> 63)))
 	default: break;
 	}
 #endif
@@ -1297,9 +2119,12 @@ static inline void v_simd_abs_i64(const int64_t *a, int64_t *out, int n) {
 static inline void v_simd_eq_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_i64x2, v_simd_i64x2, vx == vy)
-	case 4: V_SIMD_CMP(v_simd_i64x4, v_simd_i64x4, vx == vy)
-	case 8: V_SIMD_CMP(v_simd_i64x8, v_simd_i64x8, vx == vy)
+	case 2:
+		V_SIMD_CMP(v_simd_i64x2, v_simd_i64x2, vx == vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i64x4, v_simd_i64x4, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i64x8, v_simd_i64x8, vx == vy)
 	default: break;
 	}
 #endif
@@ -1309,9 +2134,12 @@ static inline void v_simd_eq_i64(const int64_t *a, const int64_t *b, int64_t *ou
 static inline void v_simd_ne_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_i64x2, v_simd_i64x2, vx != vy)
-	case 4: V_SIMD_CMP(v_simd_i64x4, v_simd_i64x4, vx != vy)
-	case 8: V_SIMD_CMP(v_simd_i64x8, v_simd_i64x8, vx != vy)
+	case 2:
+		V_SIMD_CMP(v_simd_i64x2, v_simd_i64x2, vx != vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i64x4, v_simd_i64x4, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i64x8, v_simd_i64x8, vx != vy)
 	default: break;
 	}
 #endif
@@ -1321,9 +2149,12 @@ static inline void v_simd_ne_i64(const int64_t *a, const int64_t *b, int64_t *ou
 static inline void v_simd_lt_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_i64x2, v_simd_i64x2, vx < vy)
-	case 4: V_SIMD_CMP(v_simd_i64x4, v_simd_i64x4, vx < vy)
-	case 8: V_SIMD_CMP(v_simd_i64x8, v_simd_i64x8, vx < vy)
+	case 2:
+		V_SIMD_CMP(v_simd_i64x2, v_simd_i64x2, vx < vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i64x4, v_simd_i64x4, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i64x8, v_simd_i64x8, vx < vy)
 	default: break;
 	}
 #endif
@@ -1333,9 +2164,12 @@ static inline void v_simd_lt_i64(const int64_t *a, const int64_t *b, int64_t *ou
 static inline void v_simd_le_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_i64x2, v_simd_i64x2, vx <= vy)
-	case 4: V_SIMD_CMP(v_simd_i64x4, v_simd_i64x4, vx <= vy)
-	case 8: V_SIMD_CMP(v_simd_i64x8, v_simd_i64x8, vx <= vy)
+	case 2:
+		V_SIMD_CMP(v_simd_i64x2, v_simd_i64x2, vx <= vy)
+	case 4:
+		V_SIMD_CMP(v_simd_i64x4, v_simd_i64x4, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_i64x8, v_simd_i64x8, vx <= vy)
 	default: break;
 	}
 #endif
@@ -1345,9 +2179,12 @@ static inline void v_simd_le_i64(const int64_t *a, const int64_t *b, int64_t *ou
 static inline void v_simd_select_i64(const int64_t *m, const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_SEL(v_simd_u64x2, v_simd_i64x2)
-	case 4: V_SIMD_SEL(v_simd_u64x4, v_simd_i64x4)
-	case 8: V_SIMD_SEL(v_simd_u64x8, v_simd_i64x8)
+	case 2:
+		V_SIMD_SEL(v_simd_u64x2, v_simd_i64x2)
+	case 4:
+		V_SIMD_SEL(v_simd_u64x4, v_simd_i64x4)
+	case 8:
+		V_SIMD_SEL(v_simd_u64x8, v_simd_i64x8)
 	default: break;
 	}
 #endif
@@ -1357,10 +2194,32 @@ static inline void v_simd_select_i64(const int64_t *m, const int64_t *a, const i
 static inline void v_simd_add_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx + vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx + vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx + vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx + vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx + vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx + vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx + vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx + vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx + vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx + vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1370,10 +2229,32 @@ static inline void v_simd_add_u8(const uint8_t *a, const uint8_t *b, uint8_t *ou
 static inline void v_simd_sub_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx - vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx - vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx - vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx - vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx - vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx - vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx - vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx - vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx - vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx - vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1383,10 +2264,32 @@ static inline void v_simd_sub_u8(const uint8_t *a, const uint8_t *b, uint8_t *ou
 static inline void v_simd_mul_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx * vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx * vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx * vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx * vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx * vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx * vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx * vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx * vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx * vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx * vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1396,10 +2299,32 @@ static inline void v_simd_mul_u8(const uint8_t *a, const uint8_t *b, uint8_t *ou
 static inline void v_simd_min_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_PICK(v_simd_u8x8, v_simd_u8x8, vy < vx)
-	case 16: V_SIMD_PICK(v_simd_u8x16, v_simd_u8x16, vy < vx)
-	case 32: V_SIMD_PICK(v_simd_u8x32, v_simd_u8x32, vy < vx)
-	case 64: V_SIMD_PICK(v_simd_u8x64, v_simd_u8x64, vy < vx)
+	case 8:
+		V_SIMD_PICK(v_simd_u8x8, v_simd_u8x8, vy < vx)
+	case 16:
+		V_SIMD_PICK(v_simd_u8x16, v_simd_u8x16, vy < vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy < vx, 0)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy < vx, 16)
+		return;
+#else
+		V_SIMD_PICK(v_simd_u8x32, v_simd_u8x32, vy < vx)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_PICK_PART(v_simd_u8x32, v_simd_u8x32, vy < vx, 0)
+		V_SIMD_PICK_PART(v_simd_u8x32, v_simd_u8x32, vy < vx, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy < vx, 0)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy < vx, 16)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy < vx, 32)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy < vx, 48)
+		return;
+#else
+		V_SIMD_PICK(v_simd_u8x64, v_simd_u8x64, vy < vx)
+#endif
 	default: break;
 	}
 #endif
@@ -1409,10 +2334,32 @@ static inline void v_simd_min_u8(const uint8_t *a, const uint8_t *b, uint8_t *ou
 static inline void v_simd_max_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_PICK(v_simd_u8x8, v_simd_u8x8, vy > vx)
-	case 16: V_SIMD_PICK(v_simd_u8x16, v_simd_u8x16, vy > vx)
-	case 32: V_SIMD_PICK(v_simd_u8x32, v_simd_u8x32, vy > vx)
-	case 64: V_SIMD_PICK(v_simd_u8x64, v_simd_u8x64, vy > vx)
+	case 8:
+		V_SIMD_PICK(v_simd_u8x8, v_simd_u8x8, vy > vx)
+	case 16:
+		V_SIMD_PICK(v_simd_u8x16, v_simd_u8x16, vy > vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy > vx, 0)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy > vx, 16)
+		return;
+#else
+		V_SIMD_PICK(v_simd_u8x32, v_simd_u8x32, vy > vx)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_PICK_PART(v_simd_u8x32, v_simd_u8x32, vy > vx, 0)
+		V_SIMD_PICK_PART(v_simd_u8x32, v_simd_u8x32, vy > vx, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy > vx, 0)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy > vx, 16)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy > vx, 32)
+		V_SIMD_PICK_PART(v_simd_u8x16, v_simd_u8x16, vy > vx, 48)
+		return;
+#else
+		V_SIMD_PICK(v_simd_u8x64, v_simd_u8x64, vy > vx)
+#endif
 	default: break;
 	}
 #endif
@@ -1422,10 +2369,32 @@ static inline void v_simd_max_u8(const uint8_t *a, const uint8_t *b, uint8_t *ou
 static inline void v_simd_and_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx & vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx & vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx & vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx & vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx & vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx & vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx & vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx & vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx & vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx & vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx & vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1435,10 +2404,32 @@ static inline void v_simd_and_u8(const uint8_t *a, const uint8_t *b, uint8_t *ou
 static inline void v_simd_or_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx | vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx | vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx | vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx | vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx | vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx | vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx | vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx | vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx | vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx | vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx | vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1448,10 +2439,32 @@ static inline void v_simd_or_u8(const uint8_t *a, const uint8_t *b, uint8_t *out
 static inline void v_simd_xor_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_BIN(v_simd_u8x8, vx ^ vy)
-	case 16: V_SIMD_BIN(v_simd_u8x16, vx ^ vy)
-	case 32: V_SIMD_BIN(v_simd_u8x32, vx ^ vy)
-	case 64: V_SIMD_BIN(v_simd_u8x64, vx ^ vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u8x8, vx ^ vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u8x16, vx ^ vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 16)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x32, vx ^ vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx ^ vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x32, vx ^ vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 0)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 16)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 32)
+		V_SIMD_BIN_PART(v_simd_u8x16, vx ^ vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u8x64, vx ^ vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1461,10 +2474,32 @@ static inline void v_simd_xor_u8(const uint8_t *a, const uint8_t *b, uint8_t *ou
 static inline void v_simd_not_u8(const uint8_t *a, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_UN(v_simd_u8x8, ~vx)
-	case 16: V_SIMD_UN(v_simd_u8x16, ~vx)
-	case 32: V_SIMD_UN(v_simd_u8x32, ~vx)
-	case 64: V_SIMD_UN(v_simd_u8x64, ~vx)
+	case 8:
+		V_SIMD_UN(v_simd_u8x8, ~vx)
+	case 16:
+		V_SIMD_UN(v_simd_u8x16, ~vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 16)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x32, ~vx)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_UN_PART(v_simd_u8x32, ~vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x32, ~vx, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 16)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 32)
+		V_SIMD_UN_PART(v_simd_u8x16, ~vx, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x64, ~vx)
+#endif
 	default: break;
 	}
 #endif
@@ -1474,10 +2509,32 @@ static inline void v_simd_not_u8(const uint8_t *a, uint8_t *out, int n) {
 static inline void v_simd_shl_u8(const uint8_t *a, unsigned count, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_UN(v_simd_u8x8, vx << (uint8_t)count)
-	case 16: V_SIMD_UN(v_simd_u8x16, vx << (uint8_t)count)
-	case 32: V_SIMD_UN(v_simd_u8x32, vx << (uint8_t)count)
-	case 64: V_SIMD_UN(v_simd_u8x64, vx << (uint8_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u8x8, vx << (uint8_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u8x16, vx << (uint8_t)count)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 16)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x32, vx << (uint8_t)count)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_UN_PART(v_simd_u8x32, vx << (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x32, vx << (uint8_t)count, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 16)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 32)
+		V_SIMD_UN_PART(v_simd_u8x16, vx << (uint8_t)count, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x64, vx << (uint8_t)count)
+#endif
 	default: break;
 	}
 #endif
@@ -1487,10 +2544,32 @@ static inline void v_simd_shl_u8(const uint8_t *a, unsigned count, uint8_t *out,
 static inline void v_simd_shr_u8(const uint8_t *a, unsigned count, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_UN(v_simd_u8x8, vx >> (uint8_t)count)
-	case 16: V_SIMD_UN(v_simd_u8x16, vx >> (uint8_t)count)
-	case 32: V_SIMD_UN(v_simd_u8x32, vx >> (uint8_t)count)
-	case 64: V_SIMD_UN(v_simd_u8x64, vx >> (uint8_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u8x8, vx >> (uint8_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u8x16, vx >> (uint8_t)count)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, vx >> (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, vx >> (uint8_t)count, 16)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x32, vx >> (uint8_t)count)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_UN_PART(v_simd_u8x32, vx >> (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x32, vx >> (uint8_t)count, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u8x16, vx >> (uint8_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u8x16, vx >> (uint8_t)count, 16)
+		V_SIMD_UN_PART(v_simd_u8x16, vx >> (uint8_t)count, 32)
+		V_SIMD_UN_PART(v_simd_u8x16, vx >> (uint8_t)count, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u8x64, vx >> (uint8_t)count)
+#endif
 	default: break;
 	}
 #endif
@@ -1500,10 +2579,32 @@ static inline void v_simd_shr_u8(const uint8_t *a, unsigned count, uint8_t *out,
 static inline void v_simd_eq_u8(const uint8_t *a, const uint8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_CMP(v_simd_u8x8, v_simd_i8x8, vx == vy)
-	case 16: V_SIMD_CMP(v_simd_u8x16, v_simd_i8x16, vx == vy)
-	case 32: V_SIMD_CMP(v_simd_u8x32, v_simd_i8x32, vx == vy)
-	case 64: V_SIMD_CMP(v_simd_u8x64, v_simd_i8x64, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u8x8, v_simd_i8x8, vx == vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u8x16, v_simd_i8x16, vx == vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx == vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx == vy, 16)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u8x32, v_simd_i8x32, vx == vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_CMP_PART(v_simd_u8x32, v_simd_i8x32, vx == vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x32, v_simd_i8x32, vx == vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx == vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx == vy, 16)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx == vy, 32)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx == vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u8x64, v_simd_i8x64, vx == vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1513,10 +2614,32 @@ static inline void v_simd_eq_u8(const uint8_t *a, const uint8_t *b, int8_t *out,
 static inline void v_simd_ne_u8(const uint8_t *a, const uint8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_CMP(v_simd_u8x8, v_simd_i8x8, vx != vy)
-	case 16: V_SIMD_CMP(v_simd_u8x16, v_simd_i8x16, vx != vy)
-	case 32: V_SIMD_CMP(v_simd_u8x32, v_simd_i8x32, vx != vy)
-	case 64: V_SIMD_CMP(v_simd_u8x64, v_simd_i8x64, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u8x8, v_simd_i8x8, vx != vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u8x16, v_simd_i8x16, vx != vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx != vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx != vy, 16)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u8x32, v_simd_i8x32, vx != vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_CMP_PART(v_simd_u8x32, v_simd_i8x32, vx != vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x32, v_simd_i8x32, vx != vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx != vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx != vy, 16)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx != vy, 32)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx != vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u8x64, v_simd_i8x64, vx != vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1526,10 +2649,32 @@ static inline void v_simd_ne_u8(const uint8_t *a, const uint8_t *b, int8_t *out,
 static inline void v_simd_lt_u8(const uint8_t *a, const uint8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_CMP(v_simd_u8x8, v_simd_i8x8, vx < vy)
-	case 16: V_SIMD_CMP(v_simd_u8x16, v_simd_i8x16, vx < vy)
-	case 32: V_SIMD_CMP(v_simd_u8x32, v_simd_i8x32, vx < vy)
-	case 64: V_SIMD_CMP(v_simd_u8x64, v_simd_i8x64, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u8x8, v_simd_i8x8, vx < vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u8x16, v_simd_i8x16, vx < vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx < vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx < vy, 16)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u8x32, v_simd_i8x32, vx < vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_CMP_PART(v_simd_u8x32, v_simd_i8x32, vx < vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x32, v_simd_i8x32, vx < vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx < vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx < vy, 16)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx < vy, 32)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx < vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u8x64, v_simd_i8x64, vx < vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1539,10 +2684,32 @@ static inline void v_simd_lt_u8(const uint8_t *a, const uint8_t *b, int8_t *out,
 static inline void v_simd_le_u8(const uint8_t *a, const uint8_t *b, int8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_CMP(v_simd_u8x8, v_simd_i8x8, vx <= vy)
-	case 16: V_SIMD_CMP(v_simd_u8x16, v_simd_i8x16, vx <= vy)
-	case 32: V_SIMD_CMP(v_simd_u8x32, v_simd_i8x32, vx <= vy)
-	case 64: V_SIMD_CMP(v_simd_u8x64, v_simd_i8x64, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u8x8, v_simd_i8x8, vx <= vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u8x16, v_simd_i8x16, vx <= vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx <= vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx <= vy, 16)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u8x32, v_simd_i8x32, vx <= vy)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_CMP_PART(v_simd_u8x32, v_simd_i8x32, vx <= vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x32, v_simd_i8x32, vx <= vy, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx <= vy, 0)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx <= vy, 16)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx <= vy, 32)
+		V_SIMD_CMP_PART(v_simd_u8x16, v_simd_i8x16, vx <= vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u8x64, v_simd_i8x64, vx <= vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1552,10 +2719,32 @@ static inline void v_simd_le_u8(const uint8_t *a, const uint8_t *b, int8_t *out,
 static inline void v_simd_select_u8(const int8_t *m, const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 8: V_SIMD_SEL(v_simd_u8x8, v_simd_i8x8)
-	case 16: V_SIMD_SEL(v_simd_u8x16, v_simd_i8x16)
-	case 32: V_SIMD_SEL(v_simd_u8x32, v_simd_i8x32)
-	case 64: V_SIMD_SEL(v_simd_u8x64, v_simd_i8x64)
+	case 8:
+		V_SIMD_SEL(v_simd_u8x8, v_simd_i8x8)
+	case 16:
+		V_SIMD_SEL(v_simd_u8x16, v_simd_i8x16)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 0)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 16)
+		return;
+#else
+		V_SIMD_SEL(v_simd_u8x32, v_simd_i8x32)
+#endif
+	case 64:
+#if defined(V_SIMD_HAS_SSE2) && defined(__AVX2__) && !defined(__AVX512F__)
+		V_SIMD_SEL_PART(v_simd_u8x32, v_simd_i8x32, 0)
+		V_SIMD_SEL_PART(v_simd_u8x32, v_simd_i8x32, 32)
+		return;
+#elif defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 0)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 16)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 32)
+		V_SIMD_SEL_PART(v_simd_u8x16, v_simd_i8x16, 48)
+		return;
+#else
+		V_SIMD_SEL(v_simd_u8x64, v_simd_i8x64)
+#endif
 	default: break;
 	}
 #endif
@@ -1565,10 +2754,22 @@ static inline void v_simd_select_u8(const int8_t *m, const uint8_t *a, const uin
 static inline void v_simd_add_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx + vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx + vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx + vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx + vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx + vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx + vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx + vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx + vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx + vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx + vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx + vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1578,10 +2779,22 @@ static inline void v_simd_add_u16(const uint16_t *a, const uint16_t *b, uint16_t
 static inline void v_simd_sub_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx - vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx - vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx - vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx - vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx - vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx - vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx - vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx - vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx - vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx - vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx - vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1591,10 +2804,22 @@ static inline void v_simd_sub_u16(const uint16_t *a, const uint16_t *b, uint16_t
 static inline void v_simd_mul_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx * vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx * vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx * vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx * vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx * vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx * vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx * vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx * vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx * vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx * vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx * vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1604,10 +2829,22 @@ static inline void v_simd_mul_u16(const uint16_t *a, const uint16_t *b, uint16_t
 static inline void v_simd_min_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_PICK(v_simd_u16x4, v_simd_u16x4, vy < vx)
-	case 8: V_SIMD_PICK(v_simd_u16x8, v_simd_u16x8, vy < vx)
-	case 16: V_SIMD_PICK(v_simd_u16x16, v_simd_u16x16, vy < vx)
-	case 32: V_SIMD_PICK(v_simd_u16x32, v_simd_u16x32, vy < vx)
+	case 4:
+		V_SIMD_PICK(v_simd_u16x4, v_simd_u16x4, vy < vx)
+	case 8:
+		V_SIMD_PICK(v_simd_u16x8, v_simd_u16x8, vy < vx)
+	case 16:
+		V_SIMD_PICK(v_simd_u16x16, v_simd_u16x16, vy < vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_u16x8, v_simd_u16x8, vy < vx, 0)
+		V_SIMD_PICK_PART(v_simd_u16x8, v_simd_u16x8, vy < vx, 16)
+		V_SIMD_PICK_PART(v_simd_u16x8, v_simd_u16x8, vy < vx, 32)
+		V_SIMD_PICK_PART(v_simd_u16x8, v_simd_u16x8, vy < vx, 48)
+		return;
+#else
+		V_SIMD_PICK(v_simd_u16x32, v_simd_u16x32, vy < vx)
+#endif
 	default: break;
 	}
 #endif
@@ -1617,10 +2854,22 @@ static inline void v_simd_min_u16(const uint16_t *a, const uint16_t *b, uint16_t
 static inline void v_simd_max_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_PICK(v_simd_u16x4, v_simd_u16x4, vy > vx)
-	case 8: V_SIMD_PICK(v_simd_u16x8, v_simd_u16x8, vy > vx)
-	case 16: V_SIMD_PICK(v_simd_u16x16, v_simd_u16x16, vy > vx)
-	case 32: V_SIMD_PICK(v_simd_u16x32, v_simd_u16x32, vy > vx)
+	case 4:
+		V_SIMD_PICK(v_simd_u16x4, v_simd_u16x4, vy > vx)
+	case 8:
+		V_SIMD_PICK(v_simd_u16x8, v_simd_u16x8, vy > vx)
+	case 16:
+		V_SIMD_PICK(v_simd_u16x16, v_simd_u16x16, vy > vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_PICK_PART(v_simd_u16x8, v_simd_u16x8, vy > vx, 0)
+		V_SIMD_PICK_PART(v_simd_u16x8, v_simd_u16x8, vy > vx, 16)
+		V_SIMD_PICK_PART(v_simd_u16x8, v_simd_u16x8, vy > vx, 32)
+		V_SIMD_PICK_PART(v_simd_u16x8, v_simd_u16x8, vy > vx, 48)
+		return;
+#else
+		V_SIMD_PICK(v_simd_u16x32, v_simd_u16x32, vy > vx)
+#endif
 	default: break;
 	}
 #endif
@@ -1630,10 +2879,22 @@ static inline void v_simd_max_u16(const uint16_t *a, const uint16_t *b, uint16_t
 static inline void v_simd_and_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx & vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx & vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx & vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx & vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx & vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx & vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx & vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx & vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx & vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx & vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx & vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx & vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1643,10 +2904,22 @@ static inline void v_simd_and_u16(const uint16_t *a, const uint16_t *b, uint16_t
 static inline void v_simd_or_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx | vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx | vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx | vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx | vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx | vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx | vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx | vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx | vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx | vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx | vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx | vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx | vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1656,10 +2929,22 @@ static inline void v_simd_or_u16(const uint16_t *a, const uint16_t *b, uint16_t 
 static inline void v_simd_xor_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_BIN(v_simd_u16x4, vx ^ vy)
-	case 8: V_SIMD_BIN(v_simd_u16x8, vx ^ vy)
-	case 16: V_SIMD_BIN(v_simd_u16x16, vx ^ vy)
-	case 32: V_SIMD_BIN(v_simd_u16x32, vx ^ vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u16x4, vx ^ vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u16x8, vx ^ vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u16x16, vx ^ vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx ^ vy, 0)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx ^ vy, 16)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx ^ vy, 32)
+		V_SIMD_BIN_PART(v_simd_u16x8, vx ^ vy, 48)
+		return;
+#else
+		V_SIMD_BIN(v_simd_u16x32, vx ^ vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1669,10 +2954,22 @@ static inline void v_simd_xor_u16(const uint16_t *a, const uint16_t *b, uint16_t
 static inline void v_simd_not_u16(const uint16_t *a, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_UN(v_simd_u16x4, ~vx)
-	case 8: V_SIMD_UN(v_simd_u16x8, ~vx)
-	case 16: V_SIMD_UN(v_simd_u16x16, ~vx)
-	case 32: V_SIMD_UN(v_simd_u16x32, ~vx)
+	case 4:
+		V_SIMD_UN(v_simd_u16x4, ~vx)
+	case 8:
+		V_SIMD_UN(v_simd_u16x8, ~vx)
+	case 16:
+		V_SIMD_UN(v_simd_u16x16, ~vx)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u16x8, ~vx, 0)
+		V_SIMD_UN_PART(v_simd_u16x8, ~vx, 16)
+		V_SIMD_UN_PART(v_simd_u16x8, ~vx, 32)
+		V_SIMD_UN_PART(v_simd_u16x8, ~vx, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u16x32, ~vx)
+#endif
 	default: break;
 	}
 #endif
@@ -1682,10 +2979,22 @@ static inline void v_simd_not_u16(const uint16_t *a, uint16_t *out, int n) {
 static inline void v_simd_shl_u16(const uint16_t *a, unsigned count, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_UN(v_simd_u16x4, vx << (uint16_t)count)
-	case 8: V_SIMD_UN(v_simd_u16x8, vx << (uint16_t)count)
-	case 16: V_SIMD_UN(v_simd_u16x16, vx << (uint16_t)count)
-	case 32: V_SIMD_UN(v_simd_u16x32, vx << (uint16_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u16x4, vx << (uint16_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u16x8, vx << (uint16_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u16x16, vx << (uint16_t)count)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u16x8, vx << (uint16_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u16x8, vx << (uint16_t)count, 16)
+		V_SIMD_UN_PART(v_simd_u16x8, vx << (uint16_t)count, 32)
+		V_SIMD_UN_PART(v_simd_u16x8, vx << (uint16_t)count, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u16x32, vx << (uint16_t)count)
+#endif
 	default: break;
 	}
 #endif
@@ -1695,10 +3004,22 @@ static inline void v_simd_shl_u16(const uint16_t *a, unsigned count, uint16_t *o
 static inline void v_simd_shr_u16(const uint16_t *a, unsigned count, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_UN(v_simd_u16x4, vx >> (uint16_t)count)
-	case 8: V_SIMD_UN(v_simd_u16x8, vx >> (uint16_t)count)
-	case 16: V_SIMD_UN(v_simd_u16x16, vx >> (uint16_t)count)
-	case 32: V_SIMD_UN(v_simd_u16x32, vx >> (uint16_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u16x4, vx >> (uint16_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u16x8, vx >> (uint16_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u16x16, vx >> (uint16_t)count)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_UN_PART(v_simd_u16x8, vx >> (uint16_t)count, 0)
+		V_SIMD_UN_PART(v_simd_u16x8, vx >> (uint16_t)count, 16)
+		V_SIMD_UN_PART(v_simd_u16x8, vx >> (uint16_t)count, 32)
+		V_SIMD_UN_PART(v_simd_u16x8, vx >> (uint16_t)count, 48)
+		return;
+#else
+		V_SIMD_UN(v_simd_u16x32, vx >> (uint16_t)count)
+#endif
 	default: break;
 	}
 #endif
@@ -1708,10 +3029,22 @@ static inline void v_simd_shr_u16(const uint16_t *a, unsigned count, uint16_t *o
 static inline void v_simd_eq_u16(const uint16_t *a, const uint16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_CMP(v_simd_u16x4, v_simd_i16x4, vx == vy)
-	case 8: V_SIMD_CMP(v_simd_u16x8, v_simd_i16x8, vx == vy)
-	case 16: V_SIMD_CMP(v_simd_u16x16, v_simd_i16x16, vx == vy)
-	case 32: V_SIMD_CMP(v_simd_u16x32, v_simd_i16x32, vx == vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u16x4, v_simd_i16x4, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u16x8, v_simd_i16x8, vx == vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u16x16, v_simd_i16x16, vx == vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx == vy, 0)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx == vy, 16)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx == vy, 32)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx == vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u16x32, v_simd_i16x32, vx == vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1721,10 +3054,22 @@ static inline void v_simd_eq_u16(const uint16_t *a, const uint16_t *b, int16_t *
 static inline void v_simd_ne_u16(const uint16_t *a, const uint16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_CMP(v_simd_u16x4, v_simd_i16x4, vx != vy)
-	case 8: V_SIMD_CMP(v_simd_u16x8, v_simd_i16x8, vx != vy)
-	case 16: V_SIMD_CMP(v_simd_u16x16, v_simd_i16x16, vx != vy)
-	case 32: V_SIMD_CMP(v_simd_u16x32, v_simd_i16x32, vx != vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u16x4, v_simd_i16x4, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u16x8, v_simd_i16x8, vx != vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u16x16, v_simd_i16x16, vx != vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx != vy, 0)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx != vy, 16)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx != vy, 32)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx != vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u16x32, v_simd_i16x32, vx != vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1734,10 +3079,22 @@ static inline void v_simd_ne_u16(const uint16_t *a, const uint16_t *b, int16_t *
 static inline void v_simd_lt_u16(const uint16_t *a, const uint16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_CMP(v_simd_u16x4, v_simd_i16x4, vx < vy)
-	case 8: V_SIMD_CMP(v_simd_u16x8, v_simd_i16x8, vx < vy)
-	case 16: V_SIMD_CMP(v_simd_u16x16, v_simd_i16x16, vx < vy)
-	case 32: V_SIMD_CMP(v_simd_u16x32, v_simd_i16x32, vx < vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u16x4, v_simd_i16x4, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u16x8, v_simd_i16x8, vx < vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u16x16, v_simd_i16x16, vx < vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx < vy, 0)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx < vy, 16)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx < vy, 32)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx < vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u16x32, v_simd_i16x32, vx < vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1747,10 +3104,22 @@ static inline void v_simd_lt_u16(const uint16_t *a, const uint16_t *b, int16_t *
 static inline void v_simd_le_u16(const uint16_t *a, const uint16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_CMP(v_simd_u16x4, v_simd_i16x4, vx <= vy)
-	case 8: V_SIMD_CMP(v_simd_u16x8, v_simd_i16x8, vx <= vy)
-	case 16: V_SIMD_CMP(v_simd_u16x16, v_simd_i16x16, vx <= vy)
-	case 32: V_SIMD_CMP(v_simd_u16x32, v_simd_i16x32, vx <= vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u16x4, v_simd_i16x4, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u16x8, v_simd_i16x8, vx <= vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u16x16, v_simd_i16x16, vx <= vy)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx <= vy, 0)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx <= vy, 16)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx <= vy, 32)
+		V_SIMD_CMP_PART(v_simd_u16x8, v_simd_i16x8, vx <= vy, 48)
+		return;
+#else
+		V_SIMD_CMP(v_simd_u16x32, v_simd_i16x32, vx <= vy)
+#endif
 	default: break;
 	}
 #endif
@@ -1760,10 +3129,22 @@ static inline void v_simd_le_u16(const uint16_t *a, const uint16_t *b, int16_t *
 static inline void v_simd_select_u16(const int16_t *m, const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 4: V_SIMD_SEL(v_simd_u16x4, v_simd_i16x4)
-	case 8: V_SIMD_SEL(v_simd_u16x8, v_simd_i16x8)
-	case 16: V_SIMD_SEL(v_simd_u16x16, v_simd_i16x16)
-	case 32: V_SIMD_SEL(v_simd_u16x32, v_simd_i16x32)
+	case 4:
+		V_SIMD_SEL(v_simd_u16x4, v_simd_i16x4)
+	case 8:
+		V_SIMD_SEL(v_simd_u16x8, v_simd_i16x8)
+	case 16:
+		V_SIMD_SEL(v_simd_u16x16, v_simd_i16x16)
+	case 32:
+#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)
+		V_SIMD_SEL_PART(v_simd_u16x8, v_simd_i16x8, 0)
+		V_SIMD_SEL_PART(v_simd_u16x8, v_simd_i16x8, 16)
+		V_SIMD_SEL_PART(v_simd_u16x8, v_simd_i16x8, 32)
+		V_SIMD_SEL_PART(v_simd_u16x8, v_simd_i16x8, 48)
+		return;
+#else
+		V_SIMD_SEL(v_simd_u16x32, v_simd_i16x32)
+#endif
 	default: break;
 	}
 #endif
@@ -1773,10 +3154,14 @@ static inline void v_simd_select_u16(const int16_t *m, const uint16_t *a, const 
 static inline void v_simd_add_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx + vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx + vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx + vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx + vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx + vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx + vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx + vy)
 	default: break;
 	}
 #endif
@@ -1786,10 +3171,14 @@ static inline void v_simd_add_u32(const uint32_t *a, const uint32_t *b, uint32_t
 static inline void v_simd_sub_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx - vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx - vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx - vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx - vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx - vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx - vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx - vy)
 	default: break;
 	}
 #endif
@@ -1799,10 +3188,14 @@ static inline void v_simd_sub_u32(const uint32_t *a, const uint32_t *b, uint32_t
 static inline void v_simd_mul_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx * vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx * vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx * vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx * vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx * vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx * vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx * vy)
 	default: break;
 	}
 #endif
@@ -1812,10 +3205,14 @@ static inline void v_simd_mul_u32(const uint32_t *a, const uint32_t *b, uint32_t
 static inline void v_simd_min_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_u32x2, v_simd_u32x2, vy < vx)
-	case 4: V_SIMD_PICK(v_simd_u32x4, v_simd_u32x4, vy < vx)
-	case 8: V_SIMD_PICK(v_simd_u32x8, v_simd_u32x8, vy < vx)
-	case 16: V_SIMD_PICK(v_simd_u32x16, v_simd_u32x16, vy < vx)
+	case 2:
+		V_SIMD_PICK(v_simd_u32x2, v_simd_u32x2, vy < vx)
+	case 4:
+		V_SIMD_PICK(v_simd_u32x4, v_simd_u32x4, vy < vx)
+	case 8:
+		V_SIMD_PICK(v_simd_u32x8, v_simd_u32x8, vy < vx)
+	case 16:
+		V_SIMD_PICK(v_simd_u32x16, v_simd_u32x16, vy < vx)
 	default: break;
 	}
 #endif
@@ -1825,10 +3222,14 @@ static inline void v_simd_min_u32(const uint32_t *a, const uint32_t *b, uint32_t
 static inline void v_simd_max_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_u32x2, v_simd_u32x2, vy > vx)
-	case 4: V_SIMD_PICK(v_simd_u32x4, v_simd_u32x4, vy > vx)
-	case 8: V_SIMD_PICK(v_simd_u32x8, v_simd_u32x8, vy > vx)
-	case 16: V_SIMD_PICK(v_simd_u32x16, v_simd_u32x16, vy > vx)
+	case 2:
+		V_SIMD_PICK(v_simd_u32x2, v_simd_u32x2, vy > vx)
+	case 4:
+		V_SIMD_PICK(v_simd_u32x4, v_simd_u32x4, vy > vx)
+	case 8:
+		V_SIMD_PICK(v_simd_u32x8, v_simd_u32x8, vy > vx)
+	case 16:
+		V_SIMD_PICK(v_simd_u32x16, v_simd_u32x16, vy > vx)
 	default: break;
 	}
 #endif
@@ -1838,10 +3239,14 @@ static inline void v_simd_max_u32(const uint32_t *a, const uint32_t *b, uint32_t
 static inline void v_simd_and_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx & vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx & vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx & vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx & vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx & vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx & vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx & vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx & vy)
 	default: break;
 	}
 #endif
@@ -1851,10 +3256,14 @@ static inline void v_simd_and_u32(const uint32_t *a, const uint32_t *b, uint32_t
 static inline void v_simd_or_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx | vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx | vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx | vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx | vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx | vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx | vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx | vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx | vy)
 	default: break;
 	}
 #endif
@@ -1864,10 +3273,14 @@ static inline void v_simd_or_u32(const uint32_t *a, const uint32_t *b, uint32_t 
 static inline void v_simd_xor_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u32x2, vx ^ vy)
-	case 4: V_SIMD_BIN(v_simd_u32x4, vx ^ vy)
-	case 8: V_SIMD_BIN(v_simd_u32x8, vx ^ vy)
-	case 16: V_SIMD_BIN(v_simd_u32x16, vx ^ vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u32x2, vx ^ vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u32x4, vx ^ vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u32x8, vx ^ vy)
+	case 16:
+		V_SIMD_BIN(v_simd_u32x16, vx ^ vy)
 	default: break;
 	}
 #endif
@@ -1877,10 +3290,14 @@ static inline void v_simd_xor_u32(const uint32_t *a, const uint32_t *b, uint32_t
 static inline void v_simd_not_u32(const uint32_t *a, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u32x2, ~vx)
-	case 4: V_SIMD_UN(v_simd_u32x4, ~vx)
-	case 8: V_SIMD_UN(v_simd_u32x8, ~vx)
-	case 16: V_SIMD_UN(v_simd_u32x16, ~vx)
+	case 2:
+		V_SIMD_UN(v_simd_u32x2, ~vx)
+	case 4:
+		V_SIMD_UN(v_simd_u32x4, ~vx)
+	case 8:
+		V_SIMD_UN(v_simd_u32x8, ~vx)
+	case 16:
+		V_SIMD_UN(v_simd_u32x16, ~vx)
 	default: break;
 	}
 #endif
@@ -1890,10 +3307,14 @@ static inline void v_simd_not_u32(const uint32_t *a, uint32_t *out, int n) {
 static inline void v_simd_shl_u32(const uint32_t *a, unsigned count, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u32x2, vx << (uint32_t)count)
-	case 4: V_SIMD_UN(v_simd_u32x4, vx << (uint32_t)count)
-	case 8: V_SIMD_UN(v_simd_u32x8, vx << (uint32_t)count)
-	case 16: V_SIMD_UN(v_simd_u32x16, vx << (uint32_t)count)
+	case 2:
+		V_SIMD_UN(v_simd_u32x2, vx << (uint32_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u32x4, vx << (uint32_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u32x8, vx << (uint32_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u32x16, vx << (uint32_t)count)
 	default: break;
 	}
 #endif
@@ -1903,10 +3324,14 @@ static inline void v_simd_shl_u32(const uint32_t *a, unsigned count, uint32_t *o
 static inline void v_simd_shr_u32(const uint32_t *a, unsigned count, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u32x2, vx >> (uint32_t)count)
-	case 4: V_SIMD_UN(v_simd_u32x4, vx >> (uint32_t)count)
-	case 8: V_SIMD_UN(v_simd_u32x8, vx >> (uint32_t)count)
-	case 16: V_SIMD_UN(v_simd_u32x16, vx >> (uint32_t)count)
+	case 2:
+		V_SIMD_UN(v_simd_u32x2, vx >> (uint32_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u32x4, vx >> (uint32_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u32x8, vx >> (uint32_t)count)
+	case 16:
+		V_SIMD_UN(v_simd_u32x16, vx >> (uint32_t)count)
 	default: break;
 	}
 #endif
@@ -1916,10 +3341,14 @@ static inline void v_simd_shr_u32(const uint32_t *a, unsigned count, uint32_t *o
 static inline void v_simd_eq_u32(const uint32_t *a, const uint32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_u32x2, v_simd_i32x2, vx == vy)
-	case 4: V_SIMD_CMP(v_simd_u32x4, v_simd_i32x4, vx == vy)
-	case 8: V_SIMD_CMP(v_simd_u32x8, v_simd_i32x8, vx == vy)
-	case 16: V_SIMD_CMP(v_simd_u32x16, v_simd_i32x16, vx == vy)
+	case 2:
+		V_SIMD_CMP(v_simd_u32x2, v_simd_i32x2, vx == vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u32x4, v_simd_i32x4, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u32x8, v_simd_i32x8, vx == vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u32x16, v_simd_i32x16, vx == vy)
 	default: break;
 	}
 #endif
@@ -1929,10 +3358,14 @@ static inline void v_simd_eq_u32(const uint32_t *a, const uint32_t *b, int32_t *
 static inline void v_simd_ne_u32(const uint32_t *a, const uint32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_u32x2, v_simd_i32x2, vx != vy)
-	case 4: V_SIMD_CMP(v_simd_u32x4, v_simd_i32x4, vx != vy)
-	case 8: V_SIMD_CMP(v_simd_u32x8, v_simd_i32x8, vx != vy)
-	case 16: V_SIMD_CMP(v_simd_u32x16, v_simd_i32x16, vx != vy)
+	case 2:
+		V_SIMD_CMP(v_simd_u32x2, v_simd_i32x2, vx != vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u32x4, v_simd_i32x4, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u32x8, v_simd_i32x8, vx != vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u32x16, v_simd_i32x16, vx != vy)
 	default: break;
 	}
 #endif
@@ -1942,10 +3375,14 @@ static inline void v_simd_ne_u32(const uint32_t *a, const uint32_t *b, int32_t *
 static inline void v_simd_lt_u32(const uint32_t *a, const uint32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_u32x2, v_simd_i32x2, vx < vy)
-	case 4: V_SIMD_CMP(v_simd_u32x4, v_simd_i32x4, vx < vy)
-	case 8: V_SIMD_CMP(v_simd_u32x8, v_simd_i32x8, vx < vy)
-	case 16: V_SIMD_CMP(v_simd_u32x16, v_simd_i32x16, vx < vy)
+	case 2:
+		V_SIMD_CMP(v_simd_u32x2, v_simd_i32x2, vx < vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u32x4, v_simd_i32x4, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u32x8, v_simd_i32x8, vx < vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u32x16, v_simd_i32x16, vx < vy)
 	default: break;
 	}
 #endif
@@ -1955,10 +3392,14 @@ static inline void v_simd_lt_u32(const uint32_t *a, const uint32_t *b, int32_t *
 static inline void v_simd_le_u32(const uint32_t *a, const uint32_t *b, int32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_u32x2, v_simd_i32x2, vx <= vy)
-	case 4: V_SIMD_CMP(v_simd_u32x4, v_simd_i32x4, vx <= vy)
-	case 8: V_SIMD_CMP(v_simd_u32x8, v_simd_i32x8, vx <= vy)
-	case 16: V_SIMD_CMP(v_simd_u32x16, v_simd_i32x16, vx <= vy)
+	case 2:
+		V_SIMD_CMP(v_simd_u32x2, v_simd_i32x2, vx <= vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u32x4, v_simd_i32x4, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u32x8, v_simd_i32x8, vx <= vy)
+	case 16:
+		V_SIMD_CMP(v_simd_u32x16, v_simd_i32x16, vx <= vy)
 	default: break;
 	}
 #endif
@@ -1968,10 +3409,14 @@ static inline void v_simd_le_u32(const uint32_t *a, const uint32_t *b, int32_t *
 static inline void v_simd_select_u32(const int32_t *m, const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_SEL(v_simd_u32x2, v_simd_i32x2)
-	case 4: V_SIMD_SEL(v_simd_u32x4, v_simd_i32x4)
-	case 8: V_SIMD_SEL(v_simd_u32x8, v_simd_i32x8)
-	case 16: V_SIMD_SEL(v_simd_u32x16, v_simd_i32x16)
+	case 2:
+		V_SIMD_SEL(v_simd_u32x2, v_simd_i32x2)
+	case 4:
+		V_SIMD_SEL(v_simd_u32x4, v_simd_i32x4)
+	case 8:
+		V_SIMD_SEL(v_simd_u32x8, v_simd_i32x8)
+	case 16:
+		V_SIMD_SEL(v_simd_u32x16, v_simd_i32x16)
 	default: break;
 	}
 #endif
@@ -1981,9 +3426,12 @@ static inline void v_simd_select_u32(const int32_t *m, const uint32_t *a, const 
 static inline void v_simd_add_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx + vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx + vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx + vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx + vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx + vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx + vy)
 	default: break;
 	}
 #endif
@@ -1993,9 +3441,12 @@ static inline void v_simd_add_u64(const uint64_t *a, const uint64_t *b, uint64_t
 static inline void v_simd_sub_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx - vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx - vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx - vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx - vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx - vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx - vy)
 	default: break;
 	}
 #endif
@@ -2005,9 +3456,12 @@ static inline void v_simd_sub_u64(const uint64_t *a, const uint64_t *b, uint64_t
 static inline void v_simd_mul_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx * vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx * vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx * vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx * vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx * vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx * vy)
 	default: break;
 	}
 #endif
@@ -2017,9 +3471,12 @@ static inline void v_simd_mul_u64(const uint64_t *a, const uint64_t *b, uint64_t
 static inline void v_simd_min_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_u64x2, v_simd_u64x2, vy < vx)
-	case 4: V_SIMD_PICK(v_simd_u64x4, v_simd_u64x4, vy < vx)
-	case 8: V_SIMD_PICK(v_simd_u64x8, v_simd_u64x8, vy < vx)
+	case 2:
+		V_SIMD_PICK(v_simd_u64x2, v_simd_u64x2, vy < vx)
+	case 4:
+		V_SIMD_PICK(v_simd_u64x4, v_simd_u64x4, vy < vx)
+	case 8:
+		V_SIMD_PICK(v_simd_u64x8, v_simd_u64x8, vy < vx)
 	default: break;
 	}
 #endif
@@ -2029,9 +3486,12 @@ static inline void v_simd_min_u64(const uint64_t *a, const uint64_t *b, uint64_t
 static inline void v_simd_max_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_PICK(v_simd_u64x2, v_simd_u64x2, vy > vx)
-	case 4: V_SIMD_PICK(v_simd_u64x4, v_simd_u64x4, vy > vx)
-	case 8: V_SIMD_PICK(v_simd_u64x8, v_simd_u64x8, vy > vx)
+	case 2:
+		V_SIMD_PICK(v_simd_u64x2, v_simd_u64x2, vy > vx)
+	case 4:
+		V_SIMD_PICK(v_simd_u64x4, v_simd_u64x4, vy > vx)
+	case 8:
+		V_SIMD_PICK(v_simd_u64x8, v_simd_u64x8, vy > vx)
 	default: break;
 	}
 #endif
@@ -2041,9 +3501,12 @@ static inline void v_simd_max_u64(const uint64_t *a, const uint64_t *b, uint64_t
 static inline void v_simd_and_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx & vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx & vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx & vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx & vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx & vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx & vy)
 	default: break;
 	}
 #endif
@@ -2053,9 +3516,12 @@ static inline void v_simd_and_u64(const uint64_t *a, const uint64_t *b, uint64_t
 static inline void v_simd_or_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx | vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx | vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx | vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx | vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx | vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx | vy)
 	default: break;
 	}
 #endif
@@ -2065,9 +3531,12 @@ static inline void v_simd_or_u64(const uint64_t *a, const uint64_t *b, uint64_t 
 static inline void v_simd_xor_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_BIN(v_simd_u64x2, vx ^ vy)
-	case 4: V_SIMD_BIN(v_simd_u64x4, vx ^ vy)
-	case 8: V_SIMD_BIN(v_simd_u64x8, vx ^ vy)
+	case 2:
+		V_SIMD_BIN(v_simd_u64x2, vx ^ vy)
+	case 4:
+		V_SIMD_BIN(v_simd_u64x4, vx ^ vy)
+	case 8:
+		V_SIMD_BIN(v_simd_u64x8, vx ^ vy)
 	default: break;
 	}
 #endif
@@ -2077,9 +3546,12 @@ static inline void v_simd_xor_u64(const uint64_t *a, const uint64_t *b, uint64_t
 static inline void v_simd_not_u64(const uint64_t *a, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u64x2, ~vx)
-	case 4: V_SIMD_UN(v_simd_u64x4, ~vx)
-	case 8: V_SIMD_UN(v_simd_u64x8, ~vx)
+	case 2:
+		V_SIMD_UN(v_simd_u64x2, ~vx)
+	case 4:
+		V_SIMD_UN(v_simd_u64x4, ~vx)
+	case 8:
+		V_SIMD_UN(v_simd_u64x8, ~vx)
 	default: break;
 	}
 #endif
@@ -2089,9 +3561,12 @@ static inline void v_simd_not_u64(const uint64_t *a, uint64_t *out, int n) {
 static inline void v_simd_shl_u64(const uint64_t *a, unsigned count, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u64x2, vx << (uint64_t)count)
-	case 4: V_SIMD_UN(v_simd_u64x4, vx << (uint64_t)count)
-	case 8: V_SIMD_UN(v_simd_u64x8, vx << (uint64_t)count)
+	case 2:
+		V_SIMD_UN(v_simd_u64x2, vx << (uint64_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u64x4, vx << (uint64_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u64x8, vx << (uint64_t)count)
 	default: break;
 	}
 #endif
@@ -2101,9 +3576,12 @@ static inline void v_simd_shl_u64(const uint64_t *a, unsigned count, uint64_t *o
 static inline void v_simd_shr_u64(const uint64_t *a, unsigned count, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_UN(v_simd_u64x2, vx >> (uint64_t)count)
-	case 4: V_SIMD_UN(v_simd_u64x4, vx >> (uint64_t)count)
-	case 8: V_SIMD_UN(v_simd_u64x8, vx >> (uint64_t)count)
+	case 2:
+		V_SIMD_UN(v_simd_u64x2, vx >> (uint64_t)count)
+	case 4:
+		V_SIMD_UN(v_simd_u64x4, vx >> (uint64_t)count)
+	case 8:
+		V_SIMD_UN(v_simd_u64x8, vx >> (uint64_t)count)
 	default: break;
 	}
 #endif
@@ -2113,9 +3591,12 @@ static inline void v_simd_shr_u64(const uint64_t *a, unsigned count, uint64_t *o
 static inline void v_simd_eq_u64(const uint64_t *a, const uint64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_u64x2, v_simd_i64x2, vx == vy)
-	case 4: V_SIMD_CMP(v_simd_u64x4, v_simd_i64x4, vx == vy)
-	case 8: V_SIMD_CMP(v_simd_u64x8, v_simd_i64x8, vx == vy)
+	case 2:
+		V_SIMD_CMP(v_simd_u64x2, v_simd_i64x2, vx == vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u64x4, v_simd_i64x4, vx == vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u64x8, v_simd_i64x8, vx == vy)
 	default: break;
 	}
 #endif
@@ -2125,9 +3606,12 @@ static inline void v_simd_eq_u64(const uint64_t *a, const uint64_t *b, int64_t *
 static inline void v_simd_ne_u64(const uint64_t *a, const uint64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_u64x2, v_simd_i64x2, vx != vy)
-	case 4: V_SIMD_CMP(v_simd_u64x4, v_simd_i64x4, vx != vy)
-	case 8: V_SIMD_CMP(v_simd_u64x8, v_simd_i64x8, vx != vy)
+	case 2:
+		V_SIMD_CMP(v_simd_u64x2, v_simd_i64x2, vx != vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u64x4, v_simd_i64x4, vx != vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u64x8, v_simd_i64x8, vx != vy)
 	default: break;
 	}
 #endif
@@ -2137,9 +3621,12 @@ static inline void v_simd_ne_u64(const uint64_t *a, const uint64_t *b, int64_t *
 static inline void v_simd_lt_u64(const uint64_t *a, const uint64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_u64x2, v_simd_i64x2, vx < vy)
-	case 4: V_SIMD_CMP(v_simd_u64x4, v_simd_i64x4, vx < vy)
-	case 8: V_SIMD_CMP(v_simd_u64x8, v_simd_i64x8, vx < vy)
+	case 2:
+		V_SIMD_CMP(v_simd_u64x2, v_simd_i64x2, vx < vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u64x4, v_simd_i64x4, vx < vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u64x8, v_simd_i64x8, vx < vy)
 	default: break;
 	}
 #endif
@@ -2149,9 +3636,12 @@ static inline void v_simd_lt_u64(const uint64_t *a, const uint64_t *b, int64_t *
 static inline void v_simd_le_u64(const uint64_t *a, const uint64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_CMP(v_simd_u64x2, v_simd_i64x2, vx <= vy)
-	case 4: V_SIMD_CMP(v_simd_u64x4, v_simd_i64x4, vx <= vy)
-	case 8: V_SIMD_CMP(v_simd_u64x8, v_simd_i64x8, vx <= vy)
+	case 2:
+		V_SIMD_CMP(v_simd_u64x2, v_simd_i64x2, vx <= vy)
+	case 4:
+		V_SIMD_CMP(v_simd_u64x4, v_simd_i64x4, vx <= vy)
+	case 8:
+		V_SIMD_CMP(v_simd_u64x8, v_simd_i64x8, vx <= vy)
 	default: break;
 	}
 #endif
@@ -2161,9 +3651,12 @@ static inline void v_simd_le_u64(const uint64_t *a, const uint64_t *b, int64_t *
 static inline void v_simd_select_u64(const int64_t *m, const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
-	case 2: V_SIMD_SEL(v_simd_u64x2, v_simd_i64x2)
-	case 4: V_SIMD_SEL(v_simd_u64x4, v_simd_i64x4)
-	case 8: V_SIMD_SEL(v_simd_u64x8, v_simd_i64x8)
+	case 2:
+		V_SIMD_SEL(v_simd_u64x2, v_simd_i64x2)
+	case 4:
+		V_SIMD_SEL(v_simd_u64x4, v_simd_i64x4)
+	case 8:
+		V_SIMD_SEL(v_simd_u64x8, v_simd_i64x8)
 	default: break;
 	}
 #endif
