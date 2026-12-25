@@ -2651,7 +2651,30 @@ fn (mut t Transformer) transform_trailing_field_init_struct_arg(node Node, field
 		amp_id := t.make_prefix(.amp, struct_id)
 		return t.transform_amp_struct_init_for_type(amp_id, t.a.nodes[amp_id], normalized_target_id)
 	}
+	old_reads_only := t.trailing_struct_arg_reads_only
+	t.trailing_struct_arg_reads_only = t.call_trailing_struct_arg_reads_only(node, field_start)
+	defer {
+		t.trailing_struct_arg_reads_only = old_reads_only
+	}
 	return t.transform_struct_fields(struct_id, t.a.nodes[struct_id])
+}
+
+// call_trailing_struct_arg_reads_only reports whether the callee of a collapsed
+// params-struct call neither retains nor returns the struct argument's storage.
+fn (t &Transformer) call_trailing_struct_arg_reads_only(node Node, field_start int) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || field_start < 1 || t.cur_fn_manualfree {
+		return false
+	}
+	mut name := t.call_name_for_node(flat.empty_node, node)
+	qualified := '${t.cur_module}.${name}'
+	if qualified in t.tc.fn_param_types {
+		name = qualified
+	}
+	params := t.call_param_types(name)
+	offset := t.call_param_offset_for_node(name, node, params)
+	param_idx := field_start - 1 + offset
+	if param_idx < 0 || param_idx >= params.len { return false }
+	return !t.tc.ownership_parameter_borrows_temporary(name, param_idx, params[param_idx], flat.empty_node)
 }
 
 fn (t &Transformer) struct_arg_type_name(param_type_id u32) ?u32 {
@@ -16531,6 +16554,13 @@ fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, m
 	}
 	method := method_name.all_after_last('.')
 	method_iface_id := t.resolve_interface_type_name(method_receiver_id)
+	// `err.free()` on a smartcast IError invokes the interface dispatcher, which
+	// takes the IError header itself, not the narrowed concrete payload.
+	if method == 'free'
+		&& (method_receiver_id == transform_identity_ierror
+			|| method_receiver_id == transform_identity_builtin_ierror) {
+		return t.make_plain_expr_for_smartcast(base_id)
+	}
 
 	key := t.expr_key(base_id)
 	// Resolve later views only when the preceding receiver type did not match.

@@ -10420,6 +10420,18 @@ fn (mut tc TypeChecker) ownership_prescan_assign_literal_to_name(lhs_name string
 		return false
 	}
 	node := tc.a.nodes[int(id)]
+	if node.kind == .cast_expr && node.children_count == 1 {
+		cast_type := tc.resolve_type(id)
+		source_type := tc.resolve_type(tc.a.child(node, 0))
+		if tc.ownership_type_is_owned(cast_type)
+			&& unalias_type(cast_type).source_type_id() == unalias_type(source_type).source_type_id() {
+			// An alias conversion such as `Names([]string{})` produces a new
+			// owner of the same array or struct storage.
+			local_types[lhs_name] = cast_type
+			owned_locals[lhs_name] = true
+			return true
+		}
+	}
 	if node.kind == .struct_init {
 		init_type := tc.parse_type(node.source_value_id())
 		fields := if init_type is Struct {
@@ -13899,6 +13911,17 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		}
 	}
 	tc.ownership_assign_to_name(lhs_id, lhs_name, rhs_id, lhs_type, assign_id)
+	if tc.autofree_mode && tc.ownership_type_is_owned(lhs_type) {
+		rhs_clean := tc.ownership_unwrap_expr(rhs_id)
+		if tc.valid_node_id(rhs_clean) && tc.a.node(rhs_clean).kind == .cast_expr
+			&& tc.a.node(rhs_clean).children_count == 1
+			&& tc.ownership_type_is_owned(tc.resolve_type(rhs_clean))
+			&& unalias_type(lhs_type).source_type_id() == unalias_type(tc.resolve_type(rhs_clean)).source_type_id() {
+			// A conversion to an alias of an owned type creates an independent owner
+			// of the same storage, such as `Names([]string{})`.
+			tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
+		}
+	}
 	tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_id)
 	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, lhs_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
@@ -17358,6 +17381,20 @@ fn (mut tc TypeChecker) ownership_mark_aggregate_literal_storage(target_name str
 		}
 		.assoc {
 			return tc.ownership_mark_assoc_literal_fields_with_mode(target_name, expr_id, pos, clear_unowned)
+		}
+		.cast_expr {
+			if node.children_count != 1 { return false }
+			child_id := tc.a.child(&node, 0)
+			child_type := tc.resolve_type(expr_id)
+			if tc.a.node(child_id).kind in [.array_literal, .array_init, .struct_init, .map_init,
+				.assoc] && tc.ownership_type_is_owned(child_type) {
+				_ = tc.ownership_mark_aggregate_literal_storage(target_name, child_id, pos,
+					clear_unowned)
+				if clear_unowned {
+					tc.ownership_mark_owned(target_name, child_type, pos)
+				}
+				return true
+			}
 		}
 		else {}
 	}
@@ -22577,8 +22614,9 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 			if tc.ownership != unsafe { nil } && tc.ownership.fresh_string_prescan_fn != '' {
 				return tc.ownership_prescan_fresh_string_branch_call(node)
 			}
-			return tc.ownership_type_is_string(tc.resolve_type(clean_id))
-				&& tc.ownership_expr_creates_owned_value(clean_id)
+			if !tc.ownership_type_is_string(tc.resolve_type(clean_id)) { return false }
+			return tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(clean_id))
+				|| tc.ownership_expr_creates_owned_value(clean_id)
 		}
 		else { return false }
 	}

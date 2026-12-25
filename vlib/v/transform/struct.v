@@ -204,7 +204,10 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				new_val = t.coerce_transformed_expr_to_type(new_val, val_id, field_type)
 			}
 			if !shared_interface_source && field_type != 0 && !fixed_to_dynamic {
-				new_val = t.clone_borrowed_storage_projection(val_id, new_val, field_type)
+				if !is_array_type(field_type)
+					|| !(t.trailing_struct_arg_reads_only || t.struct_init_call_arg_reads_only(id)) {
+					new_val = t.clone_borrowed_storage_projection(val_id, new_val, field_type)
+				}
 			}
 			// Snapshot a preceding field value before a later field hoists its branch prelude,
 			// so this value is read in source order rather than after that prelude.
@@ -297,6 +300,39 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 	final_id := t.add_missing_struct_defaults(new_id, t.a.nodes[new_id])
 	t.pending_stmts << prelude
 	return final_id
+}
+
+// struct_init_call_arg_reads_only reports whether a struct literal is passed to a
+// parameter whose callee neither retains nor returns its storage. A slice field
+// of such an argument can keep borrowing the caller's buffer.
+fn (t &Transformer) struct_init_call_arg_reads_only(id NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || !t.valid_node_id(id) { return false }
+	call_id := t.a.parent(id)
+	if !t.valid_node_id(call_id) { return false }
+	call := t.a.node(call_id)
+	if call.kind != .call || call.children_count == 0 { return false }
+	mut arg_idx := -1
+	for i in 1 .. call.children_count {
+		if t.a.child(call, i) == id {
+			arg_idx = i
+			break
+		}
+	}
+	if arg_idx < 0 { return false }
+	name := t.call_name_for_node(call_id, call)
+	mut params := t.call_param_types_for_node(name, call)
+	if concrete := t.concrete_generic_call_param_types(call_id, call) {
+		params = concrete.clone()
+	}
+	offset := if t.call_is_selector_form(call) && t.concrete_generic_call_is_method(call_id) {
+		1
+	} else {
+		t.call_param_offset_for_node(name, call, params)
+	}
+	param_idx := arg_idx - 1 + offset
+	if param_idx < 0 || param_idx >= params.len { return false }
+	if t.tc.ownership_call_result_source_args(call_id).len > 0 { return false }
+	return !t.tc.ownership_parameter_borrows_temporary(name, param_idx, params[param_idx], flat.empty_node)
 }
 
 fn struct_info_field_type(info StructInfo, name string) u32 {

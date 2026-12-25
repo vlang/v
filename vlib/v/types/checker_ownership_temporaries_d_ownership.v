@@ -589,10 +589,30 @@ fn (tc &TypeChecker) ownership_returned_array_collects_copies(decl flat.NodeId, 
 	}
 	elem := unalias_type(*payload.elem_type)
 	name := tc.a.node(value).value
-	fn_node := tc.a.node(decl)
+	// Only the block that declares `name` matters: another branch may declare a
+	// distinct local with the same name.
+	mut scope := flat.empty_node
+	mut cur := tc.direct_parent_id(value)
+	for tc.valid_node_id(cur) && cur != decl {
+		node := tc.a.node(cur)
+		if node.kind == .block {
+			for i in 0 .. node.children_count {
+				stmt := tc.a.node(tc.a.child(node, i))
+				if stmt.kind == .decl_assign && stmt.children_count == 2
+					&& tc.ownership_expr_names_local(tc.a.child(stmt, 0), name) {
+					scope = cur
+					break
+				}
+			}
+			if scope == cur { break }
+		}
+		cur = tc.direct_parent_id(cur)
+	}
+	if !tc.valid_node_id(scope) { return false }
 	mut decls := 0
-	for i in 0 .. fn_node.children_count {
-		if !tc.ownership_array_only_collects_copies(decl, tc.a.child(fn_node, i), name, elem, mut decls) {
+	scope_node := tc.a.node(scope)
+	for i in 0 .. scope_node.children_count {
+		if !tc.ownership_array_only_collects_copies(decl, tc.a.child(scope_node, i), name, elem, mut decls) {
 			return false
 		}
 	}
@@ -2504,10 +2524,55 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 			.array_literal, .map_init, .cast_expr, .prefix {
 				return !tc.ownership_type_reaches_reference(tc.resolve_type(parent), mut seen)
 			}
+			.call {
+				// A scalar element passed by value to a call is a copy, so it cannot
+				// keep the array's storage alive.
+				return ownership_scalar_cannot_retain_storage(tc.resolve_type(id))
+					&& tc.ownership_index_projection_call_arg_is_value(parent, id)
+			}
+			.selector {
+				call_id := tc.direct_parent_id(parent)
+				if !tc.valid_node_id(call_id) { return false }
+				call_node := tc.a.node(call_id)
+				if call_node.kind != .call || tc.a.child(call_node, 0) != parent {
+					return false
+				}
+				return ownership_scalar_cannot_retain_storage(tc.resolve_type(id))
+					&& tc.ownership_index_projection_call_arg_is_value(call_id, id)
+			}
 			else { return false }
 		}
 	}
 	return false
+}
+
+// ownership_index_projection_call_arg_is_value reports whether `id` reaches `call_id` through
+// a formal parameter that takes a copy of a scalar (not a reference). Such an argument cannot
+// retain the storage it was projected from.
+fn (tc &TypeChecker) ownership_index_projection_call_arg_is_value(call_id flat.NodeId, id flat.NodeId) bool {
+	node := tc.a.node(call_id)
+	if node.children_count == 0 { return false }
+	callee := tc.a.child_node(node, 0)
+	name := tc.resolved_call_name(call_id) or { return false }
+	params := tc.fn_param_types[name] or { return false }
+	offset := params.len - int(node.children_count) + 1
+	if tc.fn_variadic[name]
+		|| (offset != 0 && !(offset == 1 && callee.kind == .selector && callee.children_count == 1)) {
+		return false
+	}
+	mut arg_idx := -1
+	for i in 1 .. node.children_count {
+		if tc.ownership_unwrap_expr(tc.a.child(node, i)) == id {
+			arg_idx = i - 1 + offset
+			break
+		}
+	}
+	if arg_idx < 0 && offset == 1 && callee.kind == .selector && callee.children_count == 1
+		&& tc.ownership_unwrap_expr(tc.a.child(callee, 0)) == id {
+		arg_idx = 0
+	}
+	if arg_idx < 0 || arg_idx >= params.len { return false }
+	return ownership_scalar_cannot_retain_storage(params[arg_idx])
 }
 
 // ownership_interp_str_reads_value reports whether an interpolation only reads a value of

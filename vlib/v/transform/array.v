@@ -1551,7 +1551,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id NodeId) ?[]NodeId {
 	mut result := []NodeId{}
 	// Record ownership before value-branch lowering replaces the source with a temp.
 	// Element conversions below also create a buffer owned by this append.
-	owned_bulk_append := push_many && t.autofree_array_append_owns_buffer(rhs_id)
+	mut owned_bulk_append := push_many && t.autofree_array_append_owns_buffer(rhs_id)
 	mut lhs := t.transform_lvalue(lhs_id)
 	// For an append whose RHS hoists a value `match`/`if` prelude — directly or nested inside
 	// a compound RHS (`arrays[next(mut trace)] << wrap(match ...)`) — stabilize the LHS
@@ -1666,8 +1666,18 @@ fn (mut t Transformer) detach_owned_array_slice_for_mutation(array_value NodeId,
 }
 
 fn (mut t Transformer) autofree_array_append_owns_buffer(id flat.NodeId) bool {
-	return !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
-		&& t.tc.ownership_fresh_array_buffer(id, true)
+	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return false }
+	if t.tc.ownership_fresh_array_buffer(id, true) { return true }
+	// A call that returns a slice of a local fixed array allocates a fresh buffer
+	// for the caller, even when its summary does not prove a fresh array buffer.
+	// The elements are copied by push_many, so release that buffer afterwards.
+	clean := t.unwrap_parens(id)
+	if !t.valid_node_id(clean) || t.a.node(clean).kind != .call
+		|| t.tc.ownership_call_result_source_args(id).len > 0 {
+		return false
+	}
+	typ := t.node_type(id)
+	return is_array_type(typ) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(typ))
 }
 
 // bind_owned_bulk_append_temp pins a fresh bulk-append RHS to a named temp, so its

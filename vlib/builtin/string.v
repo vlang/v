@@ -1616,9 +1616,6 @@ fn (s string) substr_borrowed(start int, _end int) string {
 pub fn (s string) substr_unsafe(start int, _end int) string {
 	end := if _end == 2147483647 { s.len } else { _end } // max_int
 	len := end - start
-	if len == s.len {
-		return s
-	}
 	return string{
 		str: unsafe { s.str + start }
 		len: len

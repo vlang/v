@@ -193,41 +193,42 @@ struct InplaceChildRewrite {
 // Transformer represents transformer data used by transform.
 pub struct Transformer {
 mut:
-	a                             &flat.FlatAst      = unsafe { nil }
-	tc                            &types.TypeChecker = unsafe { nil }
-	structs                       map[u32]StructInfo
-	embedded_fields               map[u32][]FieldInfo
-	struct_short_name_index       flat.SourceTypeBindings
-	struct_short_name_index_ready bool
-	non_main_type_short_names     map[u32]bool
-	non_main_type_index_ready     bool
-	unique_fields                 flat.TypeTextBindings
-	alias_methods                 map[u32]map[string]string
-	alias_method_candidates       map[string][]string
-	alias_method_candidates_ready bool
-	globals                       flat.TypeTextBindings
-	global_qualified_names        map[string][]string
-	sum_types                     flat.SourceTypeListBindings
-	sum_variant_parents           map[u32][]u32
-	sum_variant_names             map[u32]bool
-	sum_variant_fields            flat.TypeTextBindings
-	qualified_types               flat.SourceTypeBindings
-	fn_ret_types                  flat.TypeTextBindings
-	fn_ret_types_by_module        flat.TypeTextBindings
-	fn_ret_types_log              []string
-	tc_signature_names_log        []string
-	generated_capture_contexts    []string
-	struct_maps_shared            bool
-	multi_return_fn_ret_types     map[string][]types.Type
-	receiver_method_suffix_index  map[string]string
-	declared_fn_name_counts       map[string]u8
-	variadic_suffix_index         map[string]i8
-	const_selector_filter         &ConstSelectorNameFilter = unsafe { nil }
-	const_suffixes                map[string]string
-	source_parent_ids             []i32
-	shared_local_decl_names       map[string]bool
-	has_shared_decls              bool            // any `shared` variable, parameter, global or field, see shared_map_autolock_possible
-	shared_field_names            map[string]bool // names of `shared` fields and globals
+	a                              &flat.FlatAst      = unsafe { nil }
+	tc                             &types.TypeChecker = unsafe { nil }
+	structs                        map[u32]StructInfo
+	embedded_fields                map[u32][]FieldInfo
+	struct_short_name_index        flat.SourceTypeBindings
+	struct_short_name_index_ready  bool
+	non_main_type_short_names      map[u32]bool
+	non_main_type_index_ready      bool
+	unique_fields                  flat.TypeTextBindings
+	alias_methods                  map[u32]map[string]string
+	alias_method_candidates        map[string][]string
+	alias_method_candidates_ready  bool
+	globals                        flat.TypeTextBindings
+	global_qualified_names         map[string][]string
+	sum_types                      flat.SourceTypeListBindings
+	sum_variant_parents            map[u32][]u32
+	sum_variant_names              map[u32]bool
+	sum_variant_fields             flat.TypeTextBindings
+	qualified_types                flat.SourceTypeBindings
+	fn_ret_types                   flat.TypeTextBindings
+	fn_ret_types_by_module         flat.TypeTextBindings
+	fn_ret_types_log               []string
+	tc_signature_names_log         []string
+	generated_capture_contexts     []string
+	struct_maps_shared             bool
+	multi_return_fn_ret_types      map[string][]types.Type
+	receiver_method_suffix_index   map[string]string
+	declared_fn_name_counts        map[string]u8
+	variadic_suffix_index          map[string]i8
+	const_selector_filter          &ConstSelectorNameFilter = unsafe { nil }
+	const_suffixes                 map[string]string
+	source_parent_ids              []i32
+	shared_local_decl_names        map[string]bool
+	has_shared_decls               bool            // any `shared` variable, parameter, global or field, see shared_map_autolock_possible
+	shared_field_names             map[string]bool // names of `shared` fields and globals
+	trailing_struct_arg_reads_only bool
 	// const_array_fixed_storage_ready marks the cache below as fully populated
 	// (by the overlapped pre-dispatch scan), making the precompute a no-op.
 	const_array_fixed_storage_ready bool
@@ -24932,7 +24933,9 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 			// (x86 TinyCC evaluates them right to left). An operand that writes storage
 			// is ordered like a hoisted branch: earlier operands are read first.
 			if (i < autofree_arg_types.len && autofree_arg_types[i] != 0)
-				|| t.operand_hoists_value_branch(arg_id) || t.operand_writes_storage(arg_id) {
+				|| t.operand_hoists_value_branch(arg_id) || t.operand_writes_storage(arg_id)
+				|| (t.a.node(arg_id).kind == .field_init && !isnil(t.tc) && t.tc.autofree_mode
+					&& !t.cur_fn_manualfree) {
 				last_branch = i
 			}
 		}
@@ -25049,9 +25052,15 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 					}
 				} else if arg.kind == .field_init {
 					// Trailing params-struct fields are still individual call children here.
-					// Leave their internal ordering to transform_struct_fields after
+					// Stage fresh field values so autofree can release them after the call,
+					// then leave their internal ordering to transform_struct_fields after
 					// transform_call_args groups them into the final struct argument.
-					arg_id
+					if staged := t.autofree_trailing_field_arg_cleanup(id, node, arg_id, mut autofree_arg_drops) {
+						changed = true
+						staged
+					} else {
+						arg_id
+					}
 				} else if t.is_value_match_or_if_operand(arg_id) {
 					// A branch value takes its type from the first branch, which a generic
 					// specialization does not widen to an interface pointer parameter. Keep

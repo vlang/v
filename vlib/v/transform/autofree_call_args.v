@@ -241,6 +241,43 @@ fn (mut t Transformer) temporary_parameter_borrows(id flat.NodeId, name string, 
 	return t.tc.ownership_parameter_borrows_temporary(name, index, typ, template)
 }
 
+// autofree_trailing_field_arg_cleanup stages a fresh value of a collapsed
+// params-struct field into a temporary and schedules its release after the call.
+// The callee only reads the struct, so the struct itself is not an owned argument.
+fn (mut t Transformer) autofree_trailing_field_arg_cleanup(id NodeId, call Node, field_id NodeId, mut drops []NodeId) ?NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.cur_fn_value_semantics {
+		return none
+	}
+	field := t.a.node(field_id)
+	if field.kind != .field_init || field.value.len == 0 || field.children_count == 0 {
+		return none
+	}
+	value_id := t.a.child(field, 0)
+	name := t.call_name_for_node(id, call)
+	mut params := t.call_param_types_for_node(name, call)
+	if concrete := t.concrete_generic_call_param_types(id, call) {
+		params = concrete.clone()
+	}
+	offset := if t.call_is_selector_form(call) && t.concrete_generic_call_is_method(id) {
+		1
+	} else {
+		t.call_param_offset_for_node(name, call, params)
+	}
+	struct_param_idx := call.children_count - 2 + offset
+	if struct_param_idx < 0 || struct_param_idx >= params.len { return none }
+	struct_type := t.params_struct_type_name(t.semantic_type_name(params[struct_param_idx])) or {
+		t.struct_arg_type_name(t.semantic_type_name(params[struct_param_idx])) or { return none }
+	}
+	typ_id := t.tc.struct_field_type_name(struct_type, field.value) or { return none }
+	if !t.tc.ownership_type_requires_destruction(t.tc.parse_type(typ_id))
+		|| !t.tc.ownership_fresh_argument(value_id, t.autofree_generic_return_spec(value_id, false)) {
+		return none
+	}
+	value := t.transform_expr(value_id)
+	temp := t.materialize_autofree_call_arg_with_cleanup(value, typ_id, false, mut drops)
+	return t.copy_node_with_children(field, [temp])
+}
+
 fn (mut t Transformer) materialize_autofree_call_arg(value NodeId, typ u32, mut drops []NodeId) NodeId {
 	return t.materialize_autofree_call_arg_with_cleanup(value, typ, false, mut drops)
 }
