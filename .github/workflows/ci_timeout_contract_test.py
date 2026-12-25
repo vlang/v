@@ -2095,9 +2095,9 @@ def check_test_compilers():
     require('if [ "$VPROD_PLATFORM" = linux-x64 ]; then\n            flags=(-cflags -O2)' in stage,
             "only Linux changes the test driver optimization level")
     wait = "        run: sh .github/workflows/background_task.sh wait test-compilers\n"
-    require("background_task.sh start test-compilers \\\n          " + build in stage
+    require("background_task.sh start test-compilers \\\n          nice -n 19 " + build in stage
             and 'export VTMP="$RUNNER_TEMP/' in stage and ' VCACHE="$RUNNER_TEMP/' in stage,
-            "build the test compilers next to v up, with caches that it does not wipe")
+            "build the test compilers next to v up, at a lower priority and with caches that it does not wipe")
     require(bootstrap.count(wait) == 1 and bootstrap.index(stage) < bootstrap.index("./v -v up")
             < bootstrap.index(wait) < bootstrap.index("name: vprod-"),
             "the upload must wait for the test compilers")
