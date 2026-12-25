@@ -1966,6 +1966,7 @@ fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value
 	if t.is_owned_array_storage_value(value) { return value }
 	cloned := t.clone_borrowed_projection(source_id, value, typ_id)
 	if cloned != value { return cloned }
+	if t.call_borrowed_fields[int(source_id)] { return value }
 	source := t.a.node(t.unwrap_parens(source_id))
 	if source.kind == .block && source.value == 'unsafe' {
 		// `mut alias := unsafe { values[..] }` explicitly keeps borrowing the source's

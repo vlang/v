@@ -193,6 +193,8 @@ struct InplaceChildRewrite {
 // Transformer represents transformer data used by transform.
 pub struct Transformer {
 mut:
+	// The values of struct literal fields that a call only borrows.
+	call_borrowed_fields          map[int]bool
 	a                             &flat.FlatAst      = unsafe { nil }
 	tc                            &types.TypeChecker = unsafe { nil }
 	structs                       map[u32]StructInfo
@@ -6180,6 +6182,7 @@ fn (t &Transformer) fork_worker_with_caches(ast &flat.FlatAst, wtc &types.TypeCh
 
 // install_fresh_worker_caches gives a forked worker private, empty lookup caches.
 fn (mut w Transformer) install_fresh_worker_caches() {
+	w.call_borrowed_fields = map[int]bool{}
 	w.alias_cache = &AliasCache{}
 	w.sum_cache = &AliasCache{}
 	w.module_type_cache = &ModuleTypeCache{}
