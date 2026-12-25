@@ -1,0 +1,7 @@
+vlib/v/checker/tests/match_expr_cast_branch_after_struct_mismatch_err.vv:12:10: error: return type mismatch, it should be `Tokenizer`, but it is instead `i64`
+   10 |     x := match n {
+   11 |         1 { t }
+   12 |         else { i64(1) }
+      |                ~~~~~~
+   13 |     }
+   14 |     println(x)

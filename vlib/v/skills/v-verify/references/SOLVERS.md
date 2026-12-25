@@ -93,6 +93,15 @@ are the user's responsibility. Anyone who can alter the cache is trusted, just
 like the solver installation: the records are memoized answers, not
 independently checkable certificates.
 
+With `--incremental DIR`, successful feasibility checks can also be reused.
+Look for `reused_functions` and `rechecked_functions` in the agent report.
+
+## Finite certificates
+
+For a small scalar assertion such as `assert x != 0` under `requires x > 0` with a
+`u8` parameter, try `v verify --emit-certificate checks.proof checks.v`.
+Replay with `v verify --check-certificate checks.proof checks.v` without a solver.
+
 ## Bitwise equivalence certificates
 
 For two bitwise functions such as `optimized` and `reference` in `masks.v`, use

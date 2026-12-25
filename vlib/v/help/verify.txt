@@ -7,15 +7,23 @@ calls use verified callee contracts; skipped or failed callees block callers.
 
 Options:
   --agent             Report unresolved goals and counterexamples as JSON.
+                      Suggestions leave proof holes open.
+  --emit-tests FILE   Write scalar assertion, panic or equivalence failures
+                      to a new _test.v file beside the single input file.
+  --require LIST      Check comma-separated guarantees on all reachable
+                      functions. Accepts total, no_io, never_panics, no_nan,
+                      no_alloc, no_write and isolated.
+  --incremental DIR   Reuse exact proofs and feasible preconditions across
+                      edits in a trusted directory. Excludes --cache-dir.
   --baseline FILE     Compare proof queries with a previous --agent JSON report.
   --only NAME         Check one exact function name and its dependencies.
   --equivalent REF    Compare --only NAME against a scalar reference function.
   --emit-certificate FILE
-                      Save a bitwise equivalence truth table after a proof.
+                      Save a certificate after proving a single source file.
   --check-certificate FILE
-                      Replay the table on the same source without a solver.
-                      Both options require --only and --equivalent, one file,
-                      and two bitwise u32 or u64 functions with 1 to 8 inputs.
+                      Replay against the same source without a solver.
+                      Supports small finite goals (up to 16 input bits each)
+                      and bitwise equivalence of two u32 or u64 functions.
   --build FILE        Build a new executable from the snapshot after full success.
                       Requires one input, no unseen calls, no partial coverage.
   --solver-kind KIND  z3 (default) or cvc5.
@@ -31,10 +39,10 @@ Options:
                       Cache keys include solver identity, query, and limits.
   --allow-skips       Permit success for a checked subset. Skips stay visible.
                       An entirely skipped selection never succeeds.
-  --check-c-backend   Compare one unsigned bitwise function in module main
+  --check-c-backend   Compare one unsigned function in module main
                       with the emitted C. Use a single file, uniform u32 or
                       u64 parameters and result, and one return expression
-                      using parameters, parentheses, ~, &, ^ and |.
+                      using parameters, parentheses, ~, &, ^, |, +, - and *.
   --emit-smt FILE     Write independent queries with expected-answer comments.
                       Existing files are never overwritten.
   --help              Show command-line help.

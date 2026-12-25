@@ -42,6 +42,28 @@ fn test_lorem_custom_corpus() {
 	// Hard to check exact content due to randomness, but it should not crash
 }
 
+fn test_markov_order_below_one_is_clamped() {
+	for order in [0, -1, -5] {
+		out := generate(LoremCfg{
+			markov_order: order
+			rng_seed:     7
+			paragraphs:   1
+		})
+		assert out.len > 0, 'markov_order ${order}'
+	}
+	zero := generate(LoremCfg{
+		markov_order: 0
+		rng_seed:     7
+		paragraphs:   1
+	})
+	one := generate(LoremCfg{
+		markov_order: 1
+		rng_seed:     7
+		paragraphs:   1
+	})
+	assert zero == one
+}
+
 fn test_lorem_vary() {
 	// lorem_vary is private, effectively testing internal logic
 	// base 10, min 5

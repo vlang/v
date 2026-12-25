@@ -1,0 +1,31 @@
+name: Language reference examples
+
+on:
+  pull_request:
+    paths:
+      - 'doc/docs.md'
+      - '.github/workflows/docs_examples_ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: docs-examples-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          # Optimizing the compiler takes longer than checking the examples.
+          bootstrap-fallback: 'true'
+          symlink: 'false'
+      - name: Check the examples of the language reference
+        run: ./v check-md doc/docs.md

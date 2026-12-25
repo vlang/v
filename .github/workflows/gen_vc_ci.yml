@@ -54,10 +54,13 @@ jobs:
           ref: master
       # The only job of CI master that can build V: when master is ahead of the run's commit,
       # no job of the run built a compiler of the commit that it publishes, and the action builds it.
+      # That compiler only generates two C files, and every suite waits for this job, so skip
+      # the optimized build, which takes longer than all the rest of the job.
       - name: Build V
         uses: ./.github/actions/setup-v
         with:
           symlink: false
+          bootstrap-fallback: 'true'
       - name: Regenerate v.c and v_win.c
         run: |
           git config --global user.email "vlang-bot@users.noreply.github.com"

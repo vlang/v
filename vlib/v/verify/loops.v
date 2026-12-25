@@ -175,12 +175,11 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	if owner.kind == .selector && !body.any(g.may_write(it)) {
 		if snapshot := g.snapshot(owner_id, state) {
 			writes := g.memory_writes
+			start := g.checkpoint(state)
 			g.iterate_array(node, key, value_id, snapshot, body, mut state)!
+			if g.memory_writes == writes { return }
 			// Code that runs implicitly, such as an overload, also writes.
-			if g.memory_writes != writes {
-				return g.failure(node, 'the body of a loop over an unmodeled array can write memory')
-			}
-			return
+			g.restore(start, mut state)
 		}
 	}
 	// `for k, v in m` over an unmodeled map binds unknown keys and values.
@@ -310,7 +309,7 @@ struct Checkpoint {
 	deferred    int
 	steps       int
 	calls       int
-	frames      int
+	frames      []LoopFrame
 	inline_exit InlineExit
 	constants   map[string]Value
 	bindings    map[string]Binding
@@ -325,7 +324,7 @@ fn (g &Generator) checkpoint(state State) Checkpoint {
 		deferred:    g.deferred.len
 		steps:       g.range_steps_left
 		calls:       g.inline_steps_left
-		frames:      g.loop_frames.len
+		frames:      g.loop_frames.clone()
 		inline_exit: g.inline_exit
 		constants:   g.constant_values.clone()
 		bindings:    state.bindings.clone()
@@ -340,7 +339,7 @@ fn (mut g Generator) restore(start Checkpoint, mut state State) {
 	g.deferred = g.deferred[..start.deferred].clone()
 	g.range_steps_left = start.steps
 	g.inline_steps_left = start.calls
-	g.loop_frames = g.loop_frames[..start.frames].clone()
+	g.loop_frames = start.frames.clone()
 	g.inline_exit = start.inline_exit
 	g.constant_values = start.constants.clone()
 	state.bindings = start.bindings.clone()
@@ -512,7 +511,7 @@ fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element st
 
 fn (mut g Generator) range_iteration(node &flat.Node, key string, element string, array Value, body []flat.NodeId, index string, mut state State) ![]State {
 	// A nested expanded loop owns its own break and continue snapshots.
-	g.loop_frames << LoopFrame{ active: true }
+	g.loop_frames << g.loop_frame(node)
 	defer { g.loop_frames.delete_last() }
 	outer_names := state.bindings.keys()
 	// Each iteration binds new values to the loop variables, which can root

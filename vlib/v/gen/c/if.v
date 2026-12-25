@@ -208,6 +208,14 @@ fn (mut g FlatGen) gen_transformed_tail_return_with_scope_drop_count(id flat.Nod
 	if !g.is_transformed_return_stmt(id) {
 		return false
 	}
+	if g.defers.len > 0 || g.fn_defers.len > 0 {
+		if _ := transformed_return_source_id(g.a.nodes[int(id)].value) {
+			// The checker records the nested blocks of the defers that run at this return
+			// before the scopes of the branch, so the caller takes the branch scopes after
+			// the return. The record of the return already lists the locals of the branch.
+			return false
+		}
+	}
 	old_pending := g.pending_return_scope_drops.clone()
 	g.pending_return_scope_drops = g.take_scope_ownership_drop_count(count)
 	g.gen_node(id)

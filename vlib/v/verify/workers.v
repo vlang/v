@@ -39,19 +39,52 @@ fn (mut g Generator) spawn_statement(node &flat.Node, mut state State) ! {
 		return g.failure(node, 'expected a direct worker call')
 	}
 	callee := g.a.child_node(call, 0)
-	if callee.kind != .ident || callee.children_count != 0 || callee.value in state.bindings {
-		return g.failure(node, 'expected a spawned function')
-	}
-	signature := g.signatures[callee.value] or { return g.failure(node, 'unknown worker') }
-	if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
-		|| g.conditional_functions[callee.value] {
-		return g.failure(node, 'a spawned function with preconditions, range or invariant parameters is unsupported')
-	}
 	arguments := g.a.children_of(call)[1..]
-	if arguments.len > 1 && arguments.any(g.can_change(it)) {
-		return g.failure(node, 'use explicit locals for spawn arguments with branches or effects')
+	if callee.kind == .selector && callee.children_count == 1 {
+		// `spawn server.run()` of a local `server`: the thread keeps the receiver too.
+		receiver := g.a.child(callee, 0)
+		root := g.address_root(receiver) or { '' }
+		if root !in state.bindings || g.can_change(receiver) || g.declares_checked_types() {
+			return g.failure(node, 'expected a spawned function')
+		}
+		for name, signature in g.signatures {
+			if name.ends_with('.${callee.value}') && (signature.has_requires
+				|| g.takes_checked_type(signature) || g.conditional_functions[name]) {
+				return g.failure(node, 'expected a spawned function')
+			}
+		}
+		g.forget_value(receiver, mut state)!
+		g.expose_place(callee, receiver, state)!
+		if g.a.node(receiver).kind == .ident {
+			g.share_targets(callee, '', false, [root], true, state)!
+		}
+	} else {
+		mut name := callee.value
+		if callee.kind == .index && callee.children_count > 0
+			&& g.a.child_node(callee, 0).kind == .ident {
+			// `spawn handle[A, X](mut conn)`
+			name = g.a.child_node(callee, 0).value
+		} else if callee.kind != .ident || callee.children_count != 0 {
+			return g.failure(node, 'expected a spawned function')
+		}
+		if name in state.bindings { return g.failure(node, 'expected a spawned function') }
+		signature := g.signatures[name] or { return g.failure(node, 'unknown worker') }
+		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
+			|| g.conditional_functions[name] {
+			return g.failure(node, 'a spawned function with preconditions, range or invariant parameters is unsupported')
+		}
 	}
-	for argument in arguments { g.hand_over(argument, mut state)! }
+	active := arguments.len > 1 && arguments.any(g.can_change(it))
+	mut marks := [g.order_mark(active, state)]
+	for argument in arguments {
+		if active { restart_operand(marks, mut state) }
+		g.hand_over(argument, mut state)!
+		if active { marks << g.order_mark(true, state) }
+	}
+	if active {
+		g.join_operands(arguments, marks, mut state)
+		g.check_operand_goals(arguments, marks, state)!
+	}
 	g.unseen_effect(node, true, mut state)!
 }
 
@@ -64,6 +97,20 @@ fn (mut g Generator) spawned_value(node &flat.Node, mut state State) !Value {
 	return Value{
 		typ: .opaque
 	}
+}
+
+// A bare wait or a direct return of wait consumes the same handle as an
+// assignment. Leave user-defined methods named wait to ordinary call resolution.
+fn (g &Generator) is_worker_wait(call &flat.Node, state State) bool {
+	if call.kind != .call || call.children_count != 1 || int(g.a.child(call, 0)) in g.method_targets {
+		return false
+	}
+	callee := g.a.child_node(call, 0)
+	if callee.kind != .selector || callee.value != 'wait' || callee.children_count != 1 {
+		return false
+	}
+	owner := g.a.child_node(callee, 0)
+	return owner.kind == .ident && state.bindings[owner.value].value.typ == .worker
 }
 
 fn (mut g Generator) wait_worker(callee &flat.Node, mut state State) !Value {
