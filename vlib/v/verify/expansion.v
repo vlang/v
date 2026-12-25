@@ -170,7 +170,8 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 			if left.kind == .ident && right.kind in [.ident, .int_literal] {
 				op := if guard_node.op == .lt { '<=' } else { '>=' }
 				last := g.obligations.len - 1
-				g.obligations[last] = Obligation{ ...g.obligations[last], candidate: "assert ${left.value} ${op} ${g.source_text(right)}, 'invariant'" }
+				candidate := "assert ${left.value} ${op} ${g.source_text(right)}, 'invariant'"
+				g.obligations[last] = Obligation{ ...g.obligations[last], candidate: candidate, edit: g.loop_edit(node, guard_node, body, candidate) }
 			}
 		}
 	}

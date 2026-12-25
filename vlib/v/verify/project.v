@@ -131,16 +131,37 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 @[params]
 pub struct Selection {
 pub:
-	only         string
-	equivalent   string
-	with_context bool
-	requirements []string
-	replay       bool
+	only            string
+	equivalent      string
+	with_context    bool
+	requirements    []string
+	replay          bool
+	against         []SourceFile
+	infer_contracts bool
 }
 
 // generate_selected verifies one exact root name and its dependencies, or all
 // roots when only is empty. The compiler must still check the complete snapshot.
 pub fn generate_selected(sources []SourceFile, word_bits int, selection Selection) !Program {
+	if selection.against.len == 0 {
+		mut unused := VersionTrace{}
+		return generate_snapshot(sources, word_bits, selection, mut unused)
+	}
+	if selection.only == '' || selection.equivalent != '' || selection.infer_contracts {
+		return error('version comparison requires one --only name without --equivalent or inference')
+	}
+	mut old := VersionTrace{ enabled: true }
+	before := generate_snapshot(selection.against, word_bits, selection, mut old)!
+	mut current := VersionTrace{ enabled: true, next_symbol: old.next_symbol }
+	after := generate_snapshot(sources, word_bits, selection, mut current)!
+	goal := compare_returns(old, current)!
+	mut goals := before.obligations.clone()
+	goals << after.obligations
+	goals << goal
+	return Program{ ...after, obligations: goals, functions: before.functions + after.functions }
+}
+
+fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, mut trace VersionTrace) !Program {
 	only := selection.only
 	for policy in selection.requirements {
 		if policy !in proof_attributes && policy !in effect_requirements {
@@ -330,6 +351,7 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		}
 	}
 	mut g := Generator{
+		version:        trace
 		replay_modules: replay_modules
 		global_decls:   globals
 		with_context:   selection.with_context
@@ -531,6 +553,14 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 	for name in g.functions.keys() {
 		g.resolve_calls(name) or { failures[name] = err.msg() }
 	}
+	if trace.enabled {
+		target := g.functions[only] or { return error('unavailable comparison function `${only}`') }
+		if target.calls.len > 0 || target.measure != '' || target.requires.len > 0
+			|| !target.result_type.is_scalar() || target.parameters.any(it.name == '_') {
+			return error('version comparison requires a scalar function without calls, recursion or preconditions')
+		}
+		g.policies[only] << ['total', 'no_alloc']
+	}
 	if selection.equivalent != '' {
 		if selection.equivalent !in roots {
 			return error('unknown reference function `${selection.equivalent}`')
@@ -568,6 +598,7 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 	}
 	g.collect_generic_types()
 	g.collect_early_functions()
+	mut contracts := []SourceEdit{}
 	mut checked_names := []string{}
 	mut checked := 0
 	mut selected_checked := 0
@@ -599,6 +630,12 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 			failures[name] = err.msg()
 			continue
 		}
+		if selection.infer_contracts && name == only {
+			contracts << g.infer_contract(function)!
+		}
+		if trace.enabled {
+			trace = g.version_trace(function)!
+		}
 		checked_names << name
 		checked++
 		if name in roots {
@@ -616,6 +653,10 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		line, column := source_position(source_texts[file], node.pos.offset)
 		skipped << SkippedFunction{node.value, file, line, column, failures[node.value]}
 	}
+	if trace.enabled && (checked != 1 || skipped.len != 0 || trace.result == '') {
+		reason := if skipped.len > 0 { skipped[0].reason } else { 'missing return' }
+		return error('incomplete version comparison of `${only}`: ${reason}')
+	}
 	mut required := selection.equivalent != '' || selection.requirements.len > 0
 	for omission in skipped {
 		if g.policies[omission.function_name].len > 0 { required = true }
@@ -627,7 +668,7 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 			break
 		}
 	}
-	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required, checked_names: checked_names, abstract_callers: checked_names.filter(g.calls_unseen[it]) }
+	return Program{ contracts: contracts, functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required, checked_names: checked_names, abstract_callers: checked_names.filter(g.calls_unseen[it]) }
 }
 
 // is_source_override_group mirrors the compiler's acceptance of one declaration

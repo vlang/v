@@ -29,9 +29,10 @@ pub struct Obligation {
 pub:
 	kind             ObligationKind
 	open_hole        bool
-	candidate        string @[skip]
-	replay_module    string @[skip]
-	replay_reference string @[skip]
+	candidate        string     @[skip]
+	edit             SourceEdit @[skip]
+	replay_module    string     @[skip]
+	replay_reference string     @[skip]
 	function_name    string
 	file             string
 	line             int
@@ -74,6 +75,7 @@ pub:
 	requires_coverage  bool
 	obligations        []Obligation
 	skipped            []SkippedFunction
+	contracts          []SourceEdit
 }
 
 enum Scalar {
@@ -175,6 +177,7 @@ struct Generator {
 	a         &flat.FlatAst
 	word_bits int
 mut:
+	version         VersionTrace
 	policies        map[string][]string
 	reference       string
 	implementation  string

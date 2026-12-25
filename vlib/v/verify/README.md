@@ -125,6 +125,11 @@ in the solver configuration to probe open holes. `finite_certificate` checks sma
 queries independently. See [formal verification](../../../doc/formal_verification.md)
 for scope, trust assumptions and CLI examples.
 
+Use `Selection.against` with `only` for positional comparison of two scalar functions.
+The caller must type-check both snapshots. `Selection.infer_contracts` produces candidate
+edits for one function. `apply_edits` checks ranges and original bytes. Recheck the edited
+source before using it. The CLI performs both checks with `--infer-contracts` and `--repair`.
+
 Run the tests from the repository root:
 
 ```sh

@@ -8,6 +8,12 @@ calls use verified callee contracts; skipped or failed callees block callers.
 Options:
   --agent             Report unresolved goals and counterexamples as JSON.
                       Suggestions leave proof holes open.
+  --repair FILE       Write a new .v copy after checking hole and loop edits
+                      for a whole file. The exit code describes the original.
+  --infer-contracts   Preview a checked contract for --only NAME. Review any
+                      new preconditions. The original file stays unchanged.
+  --against FILE      Compare --only NAME with the same scalar function in
+                      a previous file, including branches and local updates.
   --emit-tests FILE   Write scalar assertion, panic or equivalence failures
                       to a new _test.v file beside the single input file.
   --require LIST      Check comma-separated guarantees on all reachable

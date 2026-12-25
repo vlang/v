@@ -32,6 +32,9 @@ allow. A contract that compiles is not a contract that is proved.
 | Check effects | `v verify --require no_alloc,no_write,no_io checks.v` |
 | Check worker joins | `v verify --require isolated workers.v` |
 | Check emitted unsigned arithmetic | `v verify --check-c-backend mix.v` |
+| Write a checked proof repair | `v verify --agent --repair fixed.v current.v` |
+| Preview a contract | `v verify --agent --only successor --infer-contracts current.v` |
+| Compare versions | `v verify --agent --only pick --against old.v current.v` |
 | Compare scalar functions | `v verify --only optimized --equivalent reference .` |
 | Build after verification | `v verify --build ./app .` |
 | Prove one file | `v verify file.v` |
@@ -93,6 +96,9 @@ A `@[total]` function can use `assert i >= 0, 'decreases'` in a countdown loop.
    to see which proof tasks changed. Recheck the failing case even when that list is empty.
 4. Remove the focus and verify the whole selection before reporting module coverage.
    Use `--build` with a fresh output path if you need an executable.
+
+For repairs and contract previews, inspect `edits_verified` separately from `exit_code`.
+The original input may still fail. Review proposed preconditions before adopting them.
 
 ## Choosing proof obligations
 
