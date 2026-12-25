@@ -5,6 +5,7 @@ module http
 
 import net.ssl
 import sync
+import net
 
 // This file wires H2MuxConn (h2_mux_conn.v) into Transport (transport.v) as a
 // pooled, multiplexed alternative to the one-shot HTTP/2 client (h2_conn.v):
@@ -523,7 +524,7 @@ fn (mut t Transport) h2_use_h1_pool_or_dial(req &Request, key string, raw string
 		if !transport_is_idempotent(method) {
 			return TransportUnsafeRetryError{ cause: err }
 		}
-		if req.max_retries <= 0 {
+		if req.max_retries <= 0 || err.code() == net.err_tls_certificate_invalid_code {
 			return err
 		}
 		return t.tls_fresh_round_trip(req, key, raw, method, host, port, path, data, header)

@@ -423,13 +423,26 @@ On Windows, HTTPS uses Schannel first. If its handshake returns `SEC_E_INVALID_T
 (mbedTLS by default). This happens before sending any HTTP request bytes and also applies
 to pooled connections. Other Schannel errors, including certificate failures, propagate.
 Errors after sending a request do not trigger this backend fallback.
-A rejected certificate, whether Schannel rejected the server's or a fatal alert from the
-server rejected one, returns `net.err_tls_certificate_invalid_code`, the code mbedTLS gives
-for a rejected server certificate, and the request is not retried. The message keeps the
-Schannel status.
 
 The retry preserves certificate validation, configured certificates, HTTP/2 negotiation,
 request headers, method, and body. `-d no_vschannel` continues to select `net.ssl` directly.
+
+On Schannel, a rejected certificate returns `net.err_tls_certificate_invalid_code`, the code
+mbedTLS gives for a rejected server certificate, and the request is not retried, not even on
+a fresh connection after a pooled one failed. The message keeps the Schannel status. This
+covers Schannel's own check of the server's certificate, and a fatal alert from the server
+that names a certificate problem (such as `unknown_ca`, `bad_certificate`,
+`certificate_revoked` or `certificate_expired`), during the handshake or after the request
+was sent. It does not cover:
+
+- an alert that names no certificate, such as `handshake_failure` or `decrypt_error`, which a
+  server may also send to refuse a client certificate: the request may be retried. With
+  `disable_connection_reuse` and HTTP/1.1, the error's code and message give the Schannel
+  status; on other routes the error only says that the read failed;
+- a certificate alert on a pooled HTTP/2 connection after the handshake: the error names the
+  status but has no code, and the request may be retried;
+- a connection that fails before the client has read the alert, for example when the server
+  closes it while the client is still sending.
 
 With connection reuse disabled, Schannel applies `read_timeout` and `write_timeout` separately
 after the TLS handshake. A stalled HTTPS upload reports a write timeout even if the server

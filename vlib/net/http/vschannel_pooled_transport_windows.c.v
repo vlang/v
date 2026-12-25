@@ -125,12 +125,25 @@ fn (mut t VSchannelPooledTransport) read(mut buf []u8) !int {
 	n := C.vschannel_read(&t.ctx, &char(buf.data), buf.len)
 	t.io_mu.unlock()
 	if n < 0 {
-		if C.vschannel_last_error(&t.ctx) == int(net.WsaError.wsaetimedout) {
-			return error('http: vschannel read timed out')
-		}
-		return error('http: vschannel_read failed')
+		return vschannel_read_error(C.vschannel_last_error(&t.ctx), true)
 	}
 	return n
+}
+
+// vschannel_read_error describes a failed vschannel_read whose last status is
+// `status`. A certificate rejection, such as a fatal certificate alert the
+// server sends after the handshake, gets the error vschannel_request_error gives
+// it, so that the request is not retried. With `report_timeout`, a receive that
+// ran past SO_RCVTIMEO reports a timeout; any other status keeps the plain
+// message.
+fn vschannel_read_error(status int, report_timeout bool) IError {
+	if vschannel_is_certificate_rejection(status) {
+		return vschannel_request_error(status)
+	}
+	if report_timeout && status == int(net.WsaError.wsaetimedout) {
+		return error('http: vschannel read timed out')
+	}
+	return error('http: vschannel_read failed')
 }
 
 // write implements H2Transport. H2MuxConn serializes all its writers through
@@ -179,11 +192,21 @@ fn (mut t VSchannelPooledTransport) write(buf []u8) !int {
 	return n
 }
 
-// vschannel_write_error describes a failed vschannel_write on `ctx`. A send that
-// ran past the socket's SO_SNDTIMEO (vschannel_set_io_timeouts) reports a timeout,
-// as the other TLS backends do for their write timeout.
+// vschannel_write_error describes a failed vschannel_write on `ctx`.
 fn vschannel_write_error(ctx &C.TlsContext) IError {
-	if C.vschannel_last_error(ctx) == int(net.WsaError.wsaetimedout) {
+	return vschannel_write_status_error(C.vschannel_last_error(ctx))
+}
+
+// vschannel_write_status_error describes a failed vschannel_write whose last
+// status is `status`. A certificate rejection gets the error
+// vschannel_request_error gives it, as for a read. A send that ran past the
+// socket's SO_SNDTIMEO (vschannel_set_io_timeouts) reports a timeout, as the
+// other TLS backends do for their write timeout.
+fn vschannel_write_status_error(status int) IError {
+	if vschannel_is_certificate_rejection(status) {
+		return vschannel_request_error(status)
+	}
+	if status == int(net.WsaError.wsaetimedout) {
 		return error_with_code('http: vschannel write timed out', net.err_timed_out_code)
 	}
 	return error('http: vschannel_write failed')
