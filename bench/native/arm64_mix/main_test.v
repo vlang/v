@@ -58,6 +58,7 @@ fn test_invalid_listings() {
 	for data in [
 		'app: file format mach-o x86_64\nDisassembly of section __TEXT,__text:\n0: ret',
 		'app: file format mach-o arm64\nDisassembly of section __TEXT,__text:\n0: d503201f nop',
+		'app: file format mach-o arm64\nDisassembly of section __TEXT,__text:\n0: ret\n\t\t...',
 		'app: file format mach-o arm64',
 	] {
 		listing_from(data) or { continue }

@@ -97,7 +97,7 @@ out=$(mktemp -d)
 ./vnew -prod -b arm64 -memory-limit 36864 -nocache -o "$out/native" cmd/v
 ./vnew -prod -cc clang -O2 -nocache -showcc -o "$out/clang" cmd/v
 for role in native clang; do
-  objdump -d --no-show-raw-insn "$out/$role" > "$out/$role.s"
+  objdump -d -z --no-show-raw-insn "$out/$role" > "$out/$role.s"
 done
 ./vnew run bench/native/arm64_mix "$out/native.s" "$out/clang.s"
 ```

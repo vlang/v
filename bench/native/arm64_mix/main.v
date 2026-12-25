@@ -1,4 +1,4 @@
-// Compare LLVM objdump -d --no-show-raw-insn output for two ARM64 binaries.
+// Compare LLVM objdump -d -z --no-show-raw-insn output for two ARM64 binaries.
 module main
 
 import io
@@ -115,11 +115,14 @@ fn parse(mut reader io.BufferedReader) !Listing {
 			continue
 		}
 		row := line.trim_left(' \t')
+		if row == '...' {
+			return error('objdump skipped zeroes, rerun with -z')
+		}
 		if row == '' || !row[0].is_hex_digit() || !row.contains(':') { continue }
 		body := row.all_after(':').trim_left(' \t')
 		op := body.all_before('\t').all_before(' ')
-		if op == '' || (op.len in [2, 8] && op.bytes().all(it.is_hex_digit())) {
-			return error('expected objdump -d --no-show-raw-insn, got ${line}')
+		if op == '' || (op != 'dc' && op.len in [2, 8] && op.bytes().all(it.is_hex_digit())) {
+			return error('expected objdump -d -z --no-show-raw-insn, got ${line}')
 		}
 		counts.record(op, body[op.len..])
 	}
