@@ -48,7 +48,9 @@ fn v_windows_native_interface(path string, vroot string) bool {
 const v_parallel_c_stateless_headers = [
 	'vlib/builtin/core_windows.h',
 	'vlib/builtin/segfault_handler_windows.h',
+	'vlib/builtin/alloc_fastpaths.h',
 	'vlib/builtin/track_heap_checks.h',
+	'vlib/builtin/track_heap_decls.h',
 	'vlib/crypto/rand/internal/getrandom_linux.h',
 	'vlib/net/afunix.h',
 	'vlib/net/ifaddrs_linux.h',

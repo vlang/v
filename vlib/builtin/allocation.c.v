@@ -100,7 +100,8 @@ pub fn malloc(n int) &u8 {
 	mut res := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
 		// A scoped arena of the current thread (see arena_notd_no_builtin_arena.c.v)
-		// serves first.
+		// serves first. Under -prealloc the arena's scope already is the current
+		// block, so the direct prealloc path below is the same hop.
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			res = g_arena_alloc_hook(n, 0)
 			if res != 0 {
@@ -241,6 +242,20 @@ fn malloc_string_buffer(n int) &u8 {
 	return unsafe { malloc_noscan(n) }
 }
 
+// For string builders that overwrite every byte (including the terminator) of
+// the n-byte buffer. Under VGC the buffer lives on a noscan span, so leftover
+// bytes are never traced; other backends keep the zeroing allocator.
+@[inline; unsafe]
+fn malloc_string_buffer_uninit(n int) &u8 {
+	$if prealloc && !builtin_arena ?&& !trace_malloc ? {
+		if n < 0 {
+			_memory_panic('malloc_noscan_uninit', n)
+		}
+		return unsafe { vmemory_block_malloc_aligned(n, 1) }
+	}
+	return unsafe { malloc_noscan_uninit(n) }
+}
+
 @[inline; unsafe]
 fn malloc_uninit(n int) &u8 {
 	if n < 0 {
@@ -292,7 +307,8 @@ pub fn malloc_uncollectable(n int) &u8 {
 
 	mut res := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
-		// Arena chunks are uncollectable with the Boehm GC too.
+		// Arena chunks are uncollectable with the Boehm GC too. Under -prealloc
+		// the scope's current block is used directly below instead.
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			res = g_arena_alloc_hook(n, 0)
 			if res != 0 {
@@ -383,7 +399,8 @@ pub fn v_realloc(b &u8, n int) &u8 {
 			if copy_len > 0 {
 				unsafe { C.memmove(new_ptr, b, copy_len) }
 			}
-			return new_ptr
+			// Only realloc_data knows how many bytes it can safely copy.
+			panic('v_realloc with -prealloc requires known old size; use realloc_data')
 		}
 	}
 	$if vgc ? {

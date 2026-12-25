@@ -45,11 +45,13 @@ typedef struct { void *data; int offset; int len; int cap; int flags; int elemen
 typedef struct {
 	int key_bytes;
 	int value_bytes;
-	bool key_noscan;
-	bool value_noscan;
 	int cap;
 	int len;
 	u32 deletes;
+	bool key_noscan;
+	bool value_noscan;
+	u8 key_alignment;
+	u8 value_alignment;
 	u8 *all_deleted;
 	u8 *keys;
 	u8 *values;

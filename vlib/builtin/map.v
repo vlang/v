@@ -141,15 +141,16 @@ fn (mut d DenseArray) trim_deleted_tail() {
 	}
 }
 
-// realloc_data_noscan grows a pointer-free buffer on a noscan span: allocate
-// zeroed noscan storage, copy the old contents, release the old block.
+// realloc_data_noscan grows a pointer-free buffer on a noscan span: copy the
+// old contents into a new block, release the old one. Callers zero the new tail
+// when they read it, so the copied region needs no extra zeroing pass.
 @[unsafe]
 fn realloc_data_noscan(old_data &u8, old_size int, new_size int) &u8 {
 	if old_data == unsafe { nil } {
 		return unsafe { malloc_noscan(new_size) }
 	}
 	unsafe {
-		new_data := malloc_noscan(new_size)
+		new_data := malloc_noscan_uninit(new_size)
 		min_size := if old_size < new_size { old_size } else { new_size }
 		vmemcpy(new_data, old_data, min_size)
 		free(old_data)
@@ -205,7 +206,9 @@ fn (mut d DenseArray) reserve(n int) {
 fn (mut d DenseArray) expand() int {
 	if d.cap == d.len {
 		// The growth work lives in reserve(), which also owns the noscan
-		// realloc paths and keeps the committed cap within every buffer.
+		// realloc paths, the eager vgc_free of replaced scan buffers and the
+		// committed-cap guard. Keeping it in one place avoids duplicating
+		// those ownership rules here.
 		d.reserve(d.cap + (d.cap >> 3))
 	}
 	push_index := d.len
@@ -727,9 +730,11 @@ fn (mut m map) rehash() {
 fn (mut m map) reserve_metas(meta_bytes u32) {
 	unsafe {
 		// The table is rebuilt from scratch below, so the old contents are
-		// garbage: drop them instead of copying (v_realloc) and zero the
-		// fresh noscan table in one go. Keep the nil guard on a nonempty
-		// request before the zeroed table reaches the rebuild loop.
+		// garbage: drop them instead of copying (v_realloc cannot preserve
+		// unknown-size blocks under -prealloc; use realloc_data when content
+		// matters) and zero the fresh noscan table in one go. Keep the nil
+		// guard on a nonempty request before the zeroed table reaches the
+		// rebuild loop.
 		free(m.metas)
 		fresh := vcalloc_noscan(int(meta_bytes))
 		if isnil(fresh) && meta_bytes > 0 {

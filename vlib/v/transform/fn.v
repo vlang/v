@@ -10632,8 +10632,13 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 	}
 	// A borrowed error, such as a module-level `IError` constant, is copied with the
 	// dynamic error clone: whoever receives the copy may free it, never the shared original.
+	// In autofree mode IError copies share the error value (V value-copy aliasing):
+	// the field owner frees, copies are borrowed, so no per-implementer clone is needed.
 	if clean_id in [transform_identity_ierror, transform_identity_builtin_ierror] && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(clean_id)) {
+		if t.tc.autofree_mode {
+			return source
+		}
 		return t.clone_owned_ierror(source)
 	}
 	if clean_shape.has(.array_type) {

@@ -20,6 +20,15 @@ const ownership_source_owned = flat.source_type_id('Owned')
 const ownership_source_copy = flat.source_type_id('Copy')
 const ownership_source_drop = flat.source_type_id('Drop')
 
+// ownership_for_in_is_borrow reports whether a for-in binding was recorded as
+// a non-owning view of its container (read-only use).
+pub fn (tc &TypeChecker) ownership_for_in_is_borrow(id flat.NodeId) bool {
+	if tc.ownership == unsafe { nil } {
+		return false
+	}
+	return tc.ownership.for_in_borrows[int(id)]
+}
+
 // ownership_prescan_max_rounds bounds each ownership fixed point, so that a
 // regression in path composition fails as a diagnostic instead of hanging the
 // compiler. Without it the only bound on returned-parameter paths lived in a test
@@ -397,6 +406,7 @@ mut:
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
 	append_element_move_sources  map[int]string
+	for_in_borrows               map[int]bool
 	multi_return_owned_slots     map[u64]bool
 	multi_return_clone_slots     map[u64]bool
 	pointer_index_aliases        map[string]string
@@ -606,6 +616,7 @@ fn new_ownership_state() &OwnershipState {
 		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
 		append_element_move_sources:      map[int]string{}
+		for_in_borrows:                   map[int]bool{}
 		multi_return_owned_slots:         map[u64]bool{}
 		multi_return_clone_slots:         map[u64]bool{}
 		pointer_index_aliases:            map[string]string{}
@@ -795,6 +806,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
 		append_element_move_sources:      map[int]string{}
+		for_in_borrows:                   map[int]bool{}
 		multi_return_owned_slots:         map[u64]bool{}
 		multi_return_clone_slots:         map[u64]bool{}
 		pointer_index_aliases:            map[string]string{}
@@ -1091,6 +1103,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.autofree_sum_results = src.autofree_sum_results.clone()
 	result.literal_sharing_args = src.literal_sharing_args.clone()
 	result.append_element_move_sources = src.append_element_move_sources.clone()
+	result.for_in_borrows = src.for_in_borrows.clone()
 	result.multi_return_owned_slots = src.multi_return_owned_slots.clone()
 	result.multi_return_clone_slots = src.multi_return_clone_slots.clone()
 	result.pointer_index_aliases = src.pointer_index_aliases.clone()
@@ -1628,6 +1641,11 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for id, source in src.append_element_move_sources {
 		dst.append_element_move_sources[id] = source
+	}
+	for id, is_borrow in src.for_in_borrows {
+		if is_borrow {
+			dst.for_in_borrows[id] = true
+		}
 	}
 	for slot, owned in src.multi_return_owned_slots {
 		dst.multi_return_owned_slots[slot] = owned
@@ -3916,7 +3934,9 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	if tc.ownership_type_is_owned(typ) || source_participates || mutable_owned_source {
 		mut moved_source := false
 		if source_name.len > 0 {
-			tc.ownership_reject_global_move(source_name, pos, name, false)
+			if tc.ownership_type_requires_destruction(typ) {
+				tc.ownership_reject_global_move(source_name, pos, name, false)
+			}
 			if source_name in st.owned_vars {
 				moved_source = tc.ownership_move_var_result(source_name, name, pos, false, '', true)
 			} else {
@@ -13146,7 +13166,7 @@ fn (tc &TypeChecker) ownership_match_branch_definitely_breaks_statement_sequence
 	return tc.ownership_statement_sequence_definitely_breaks(branch, body_start)
 }
 
-fn (mut tc TypeChecker) ownership_bind_for_in_vars(key_id flat.NodeId, val_id flat.NodeId, container_id flat.NodeId, has_val bool) {
+fn (mut tc TypeChecker) ownership_bind_for_in_vars(key_id flat.NodeId, val_id flat.NodeId, container_id flat.NodeId, has_val bool, node flat.Node, header int) {
 	if tc.ownership_effects_disabled() {
 		return
 	}
@@ -13158,7 +13178,7 @@ fn (mut tc TypeChecker) ownership_bind_for_in_vars(key_id flat.NodeId, val_id fl
 	clones_storage_binding := clean is Array || clean is ArrayFixed || clean is Map
 	if clean is Map && has_val {
 		key_name := tc.ownership_lhs_name(key_id)
-		tc.ownership_bind_for_in_var_from_storage(key_name, '', key_id, true)
+		tc.ownership_bind_for_in_var_from_storage(key_name, '', key_id, true, false)
 	}
 	target_id := if has_val { val_id } else { key_id }
 	target_name := tc.ownership_lhs_name(target_id)
@@ -13169,7 +13189,82 @@ fn (mut tc TypeChecker) ownership_bind_for_in_vars(key_id flat.NodeId, val_id fl
 	} else {
 		''
 	}
-	tc.ownership_bind_for_in_var_from_storage(target_name, source_name, target_id, clones_storage_binding)
+	// Under autofree, a read-only loop binding is a borrow of the container,
+	// not a new owner. Cloning it would clone-and-free on every iteration with
+	// no observable effect.
+	as_borrow := tc.autofree_mode && clean is Array
+		&& tc.ownership_for_in_binding_is_read_only(node, header, target_name)
+	tc.ownership_bind_for_in_var_from_storage(target_name, source_name, target_id, clones_storage_binding, as_borrow)
+}
+
+// ownership_for_in_binding_is_read_only reports whether `name` is used only
+// as a read inside the loop body. Field reads (`name.field`), length reads and
+// scalar rvalue uses are safe as borrows of the container. Writes, address
+// taking, container stores, returns and closures keep the clone.
+// ownership_subtree_uses_base reports whether the subtree rooted at `root`
+// mentions the identifier `base`. Any mention counts as a use: this scan only
+// ever keeps an error, never creates one.
+fn (tc &TypeChecker) ownership_subtree_uses_base(root flat.NodeId, base string) bool {
+	if base == '' || !tc.valid_node_id(root) {
+		return false
+	}
+	mut pending := [root]
+	for pending.len > 0 {
+		cur := pending.pop()
+		node := tc.a.node(cur)
+		if node.kind == .ident && node.value == base {
+			return true
+		}
+		pending << tc.a.children_of(node)
+	}
+	return false
+}
+
+fn (tc &TypeChecker) ownership_for_in_binding_is_read_only(node flat.Node, header int, name string) bool {
+	if name == '' || name == '_' {
+		return false
+	}
+	mut pending := []flat.NodeId{}
+	for i in header .. node.children_count {
+		pending << tc.a.child(&node, i)
+	}
+	for pending.len > 0 {
+		id := pending.pop()
+		n := tc.a.node(id)
+		if n.kind == .ident && n.value == name {
+			parent := tc.direct_parent_id(id)
+			if !tc.valid_node_id(parent) {
+				return false
+			}
+			p := tc.a.node(parent)
+			if p.kind == .selector && p.children_count > 0 && tc.a.child(p, 0) == id {
+				continue
+			}
+			if p.kind in [.infix, .prefix, .paren, .cast_expr, .index] {
+				continue
+			}
+			return false
+		}
+		if n.kind in [.return_stmt, .fn_literal, .lambda_expr, .defer_stmt, .spawn_expr] {
+			if tc.ownership_subtree_uses_base(id, name) {
+				return false
+			}
+		}
+		if n.kind == .assign && n.children_count > 0 {
+			if tc.ownership_subtree_uses_base(tc.a.child(n, 0), name) {
+				return false
+			}
+		}
+		if n.kind == .index_assign && n.children_count > 0 {
+			base := tc.a.child(n, 0)
+			base_node := tc.a.node(base)
+			if base_node.kind == .ident && base_node.value == name {
+				return false
+			}
+		}
+		pending << tc.a.children_of(n)
+	}
+	return true
 }
 
 // ownership_for_in_mut_value_type returns the element type stored by a `for mut`
@@ -13202,7 +13297,7 @@ fn (mut tc TypeChecker) ownership_bind_mut_for_in_var(key_id flat.NodeId, val_id
 	// C generation clones string map keys even when the value is borrowed mutably.
 	if clean is Map && has_val && clean.key_type is String {
 		key_name := tc.ownership_lhs_name(key_id)
-		tc.ownership_bind_for_in_var_from_storage(key_name, '', key_id, true)
+		tc.ownership_bind_for_in_var_from_storage(key_name, '', key_id, true, false)
 	}
 	target_id := if has_val { val_id } else { key_id }
 	target_name := tc.ownership_lhs_name(target_id)
@@ -13368,12 +13463,25 @@ fn (mut tc TypeChecker) check_array_dsl_fn_borrows_element(node flat.Node, elem_
 	tc.record_error(.call_arg_mismatch, '${label} cannot consume borrowed `${elem_type.name()}` elements; use a pointer parameter or clone the element', pos)
 }
 
-fn (mut tc TypeChecker) ownership_bind_for_in_var_from_storage(target_name string, source_name string, target_id flat.NodeId, clones_storage_binding bool) bool {
+fn (mut tc TypeChecker) ownership_bind_for_in_var_from_storage(target_name string, source_name string, target_id flat.NodeId, clones_storage_binding bool, as_borrow bool) bool {
 	if target_name == '' || target_name == '_' {
 		return false
 	}
 	tc.ownership_note_decl(target_name)
 	tc.ownership_release_borrower(target_name)
+	if as_borrow {
+		mut st := tc.ownership_state()
+		st.for_in_borrows[int(target_id)] = true
+		st.owned_vars.delete(target_name)
+		st.owned_var_types.delete(target_name)
+		st.moved_vars.delete(target_name)
+		st.ownership_fn_value_vars.delete(target_name)
+		tc.ownership_clear_descendant_state(target_name)
+		if source_name.len > 0 {
+			tc.ownership_add_borrow(source_name, target_name, target_id, false)
+		}
+		return false
+	}
 	mut moved_types := []u32{}
 	mut view_source := ''
 	if clones_storage_binding {
@@ -24676,7 +24784,7 @@ fn (tc &TypeChecker) ownership_borrowed_copy_missing_clone(id flat.NodeId, typ T
 	clean := unalias_type(typ)
 	if clean is Interface && (clean.source_type_id() == ownership_source_ierror
 		|| clean.source_type_id() == ownership_source_builtin_ierror) {
-		if tc.ownership_expr_reads_message_error_const(id) {
+		if tc.autofree_mode || tc.ownership_expr_reads_message_error_const(id) {
 			return none
 		}
 		// Keep the stricter contract for user-defined error constants.
@@ -26505,6 +26613,11 @@ fn (mut tc TypeChecker) ownership_release_borrower(borrower string) {
 }
 
 fn (mut tc TypeChecker) ownership_reject_global_move(name string, pos flat.NodeId, target string, is_call bool) {
+	// `.len` is an int scalar even when rooted in borrowed storage; it is never
+	// moved out of that storage.
+	if name.ends_with('.len') {
+		return
+	}
 	if !tc.ownership_sum_name_has_owner(name) {
 		if source := tc.ownership_borrowed_alias_source(name, false) {
 			action := if is_call { 'move into function' } else { 'move to' }

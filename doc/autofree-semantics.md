@@ -69,8 +69,18 @@ custom destructor and no compatible `clone()` method.
 A borrow ends at its **last use**, not necessarily at scope end. When a borrower
 is no longer read before a conflicting write or move, its loan is dead and the
 write/move is accepted. Ambiguous control flow (branches, loops, escaping
-closures, deferred or spawned code, raw pointer aliases) keeps the loan alive
-and the conservative diagnostic.
+closures, deferred or spawned code, raw pointer aliases, and implicit reads
+performed by a destructor (`Observer__drop`)) keeps the loan alive and the
+conservative diagnostic.
+
+These strict-ownership shapes are rejected deliberately:
+
+* A call that passes both `&s` and an owned copy `s` to the same callee
+  (`foo(&s, s)`) is rejected: the by-value argument conflicts with the
+  outstanding loan, which stays alive until the call completes.
+* A `consume(conn)` on a value whose destructor implicitly reads it is rejected
+  in straight-line code and inside an `if` branch, even when the last explicit
+  read precedes the consume.
 
 Borrows to array elements, map values and string slices keep their root owner.
 `lent`-style accessors do not create owners. A `cursor` mark makes an edge
@@ -210,4 +220,5 @@ A native declaration such as `C.free` is not a destructor for a V struct named `
 
 Full CFG-based liveness is not implemented; the current analysis is block-local
 plus a conservative global check. Sum-type and interface payloads, closures,
-and cycles need explicit `trace`-style handling.
+and cycles need explicit `trace`-style handling. The rejected examples above are
+deliberate soundness rules, not unimplemented features.
