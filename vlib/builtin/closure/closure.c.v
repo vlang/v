@@ -402,6 +402,12 @@ fn closure_write_template(destination &u8) {
 fn closure_register_page(exec_page_start voidptr) {
 	previous_allocator := closure_allocator_begin()
 	defer { closure_allocator_end(previous_allocator) }
+	$if checked_unsafe ? {
+		// The checked-unsafe indirect call check accepts the thunks written
+		// into this page. Registering before the page is published means a
+		// thunk is never called before its page is known.
+		cu_call_target_register_page(exec_page_start, g_closure.v_page_size)
+	}
 	unsafe {
 		node := &ClosurePage(malloc(int(sizeof(ClosurePage))))
 		*node = ClosurePage{

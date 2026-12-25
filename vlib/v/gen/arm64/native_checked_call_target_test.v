@@ -64,6 +64,12 @@ fn test_arm64_checked_unsafe_call_targets() {
 				exit_code: 1
 			},
 			CallTargetCase{
+				name:      'unmapped_target'
+				body:      'type Cb = fn (int) int\nfn main() {\n\taddr := u64(arguments().len) * 0x1234560\n\tcb := unsafe { Cb(voidptr(addr)) }\n\tprintln(cb(1))\n}'
+				expected:  'invalid indirect call target'
+				exit_code: 1
+			},
+			CallTargetCase{
 				// The address of a C function found at run time is a valid target.
 				name:      'dlsym_target'
 				body:      "import dl\n\ntype FnAbs = fn (i32) i32\nfn main() {\n\th := dl.open('/usr/lib/libSystem.B.dylib', dl.rtld_now)\n\tf := unsafe { FnAbs(dl.sym(h, 'abs')) }\n\tprintln(f(-5))\n}"
