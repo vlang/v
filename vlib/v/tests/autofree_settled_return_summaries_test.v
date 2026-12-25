@@ -116,6 +116,25 @@ fn main() {
 		n += early_assigned_call(i)
 		n += early_manual_call(i)
 		n += early_manual_field_call(i)
+		n += early_nested_call(i)
+		n += early_nested_multi_call(i)
+		n += early_nested_map_call(i)
+		n += early_nested_field_call(i)
+		n += early_nested_assigned_call(i)
+		n += early_nested_replaced_call(i)
+		n += early_nested_pair_call(i)
+		n += early_unsafe_elem_call(i)
+		n += early_unsafe_elem_multi_call(i)
+		n += early_unsafe_field_call(i)
+		n += early_unsafe_value_call(i)
+		n += early_unsafe_whole_call(i)
+		n += early_unsafe_ref_call(i)
+		n += early_unsafe_local_call(i)
+		n += early_unsafe_direct_call(i)
+		n += early_unsafe_direct_multi_call(i)
+		n += early_unsafe_direct_opt_call(i)
+		n += early_unsafe_replaced_call(i)
+		n += early_unsafe_list_call(i)
 		n += late_elem_call(i)
 		n += late_elem_opt_call(i)
 		n += late_elem_res_call(i)
@@ -134,6 +153,25 @@ fn main() {
 		n += late_assigned_call(i)
 		n += late_manual_call(i)
 		n += late_manual_field_call(i)
+		n += late_nested_call(i)
+		n += late_nested_multi_call(i)
+		n += late_nested_map_call(i)
+		n += late_nested_field_call(i)
+		n += late_nested_assigned_call(i)
+		n += late_nested_replaced_call(i)
+		n += late_nested_pair_call(i)
+		n += late_unsafe_elem_call(i)
+		n += late_unsafe_elem_multi_call(i)
+		n += late_unsafe_field_call(i)
+		n += late_unsafe_value_call(i)
+		n += late_unsafe_whole_call(i)
+		n += late_unsafe_ref_call(i)
+		n += late_unsafe_local_call(i)
+		n += late_unsafe_direct_call(i)
+		n += late_unsafe_direct_multi_call(i)
+		n += late_unsafe_direct_opt_call(i)
+		n += late_unsafe_replaced_call(i)
+		n += late_unsafe_list_call(i)
 	}
 	assert n > 0
 	println('ok')
@@ -752,6 +790,680 @@ fn late_manual_call(i int) int {
 	a := ['q\${i}', 'w\${i}']
 	_, s := late_manual(a, i)
 	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_nested_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := early_nested(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn early_nested(a [][]string, i int) string {
+	if i == 1 {
+		x := a[0]
+		y := x[0]
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_nested_multi_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	_, s := early_nested_multi(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn early_nested_multi(a [][]string, i int) (int, string) {
+	if i == 1 {
+		x := a[0]
+		y := x[0]
+		return i, y
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn early_nested_map_call(i int) int {
+	a := {
+		'a': ['A\${i}']
+	}
+	s := early_nested_map(a, i) or { 'none' }
+	assert s.len > 0
+	assert a['a'][0] == 'A\${i}'
+	return s.len
+}
+
+fn early_nested_map(a map[string][]string, i int) ?string {
+	if i == 1 {
+		x := a['a']
+		y := x[0]
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_nested_field_call(i int) int {
+	a := [Box{
+		l: ['q\${i}']
+	}]
+	s := early_nested_field(a, i)
+	assert s.len > 0
+	assert a[0].l[0] == 'q\${i}'
+	return s.len
+}
+
+fn early_nested_field(a []Box, i int) string {
+	if i == 1 {
+		x := a[0]
+		y := x.l[0]
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_nested_assigned_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := early_nested_assigned(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn early_nested_assigned(a [][]string, i int) string {
+	mut y := ''
+	if i == 1 {
+		x := a[0]
+		y = x[0]
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_nested_replaced_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := early_nested_replaced(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn early_nested_replaced(a [][]string, i int) string {
+	mut y := 'k\${i}'
+	if i == 1 {
+		x := a[0]
+		y = x[0]
+	}
+	return y
+}
+
+fn early_nested_pair_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := early_nested_pair(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn early_nested_pair(a [][]string, i int) string {
+	if i == 1 {
+		x, w := a[0], a[1]
+		y, v := x[0], w[0]
+		assert v.len > 0
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_elem_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_unsafe_elem(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_unsafe_elem(a []string, i int) string {
+	if i == 1 {
+		x := unsafe { a[0] }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_elem_multi_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := early_unsafe_elem_multi(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_unsafe_elem_multi(a []string, i int) (int, string) {
+	if i == 1 {
+		x := unsafe { a[0] }
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn early_unsafe_field_call(i int) int {
+	a := P{
+		n: 'q\${i}'
+	}
+	s := early_unsafe_field(a, i) or { 'none' }
+	assert s.len > 0
+	assert a.n == 'q\${i}'
+	return s.len
+}
+
+fn early_unsafe_field(a P, i int) ?string {
+	if i == 1 {
+		x := unsafe { a.n }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_value_call(i int) int {
+	a := {
+		'a': 'A\${i}'
+	}
+	s := early_unsafe_value(a, i)
+	assert s.len > 0
+	assert a['a'] == 'A\${i}'
+	return s.len
+}
+
+fn early_unsafe_value(a map[string]string, i int) string {
+	if i == 1 {
+		x := unsafe { a['a'] }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_whole_call(i int) int {
+	a := 'q\${i}'
+	s := early_unsafe_whole(a, i)
+	assert s.len > 0
+	assert a == 'q\${i}'
+	return s.len
+}
+
+fn early_unsafe_whole(a string, i int) string {
+	if i == 1 {
+		x := unsafe { a }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_ref_call(i int) int {
+	a := Box{
+		l: ['q\${i}']
+	}
+	s := early_unsafe_ref(&a, i)
+	assert s.len > 0
+	assert a.l[0] == 'q\${i}'
+	return s.len
+}
+
+fn early_unsafe_ref(a &Box, i int) string {
+	if i == 1 {
+		x := unsafe { a.l[0] }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_local_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_unsafe_local(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_unsafe_local(a []string, i int) string {
+	b := ['l\${i}', a[0]]
+	if i == 1 {
+		x := unsafe { b[0] }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_direct_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_unsafe_direct(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_unsafe_direct(a []string, i int) string {
+	if i == 1 {
+		return unsafe { a[0] }
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_direct_multi_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := early_unsafe_direct_multi(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_unsafe_direct_multi(a []string, i int) (int, string) {
+	if i == 1 {
+		return i, unsafe { a[0] }
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn early_unsafe_direct_opt_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_unsafe_direct_opt(a, i) or { 'none' }
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_unsafe_direct_opt(a []string, i int) ?string {
+	if i == 1 {
+		return unsafe { a[0] }
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_unsafe_replaced_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_unsafe_replaced(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_unsafe_replaced(a []string, i int) string {
+	mut x := 'k\${i}'
+	if i == 1 {
+		x = unsafe { a[0] }
+	}
+	return x
+}
+
+fn early_unsafe_list_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := early_unsafe_list(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn early_unsafe_list(a [][]string, i int) []string {
+	mut x := ['k\${i}']
+	if i == 1 {
+		x = unsafe { a[0] }
+	}
+	return x
+}
+
+fn late_nested(a [][]string, i int) string {
+	if i == 1 {
+		x := a[0]
+		y := x[0]
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_nested_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := late_nested(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn late_nested_multi(a [][]string, i int) (int, string) {
+	if i == 1 {
+		x := a[0]
+		y := x[0]
+		return i, y
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn late_nested_multi_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	_, s := late_nested_multi(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn late_nested_map(a map[string][]string, i int) ?string {
+	if i == 1 {
+		x := a['a']
+		y := x[0]
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_nested_map_call(i int) int {
+	a := {
+		'a': ['A\${i}']
+	}
+	s := late_nested_map(a, i) or { 'none' }
+	assert s.len > 0
+	assert a['a'][0] == 'A\${i}'
+	return s.len
+}
+
+fn late_nested_field(a []Box, i int) string {
+	if i == 1 {
+		x := a[0]
+		y := x.l[0]
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_nested_field_call(i int) int {
+	a := [Box{
+		l: ['q\${i}']
+	}]
+	s := late_nested_field(a, i)
+	assert s.len > 0
+	assert a[0].l[0] == 'q\${i}'
+	return s.len
+}
+
+fn late_nested_assigned(a [][]string, i int) string {
+	mut y := ''
+	if i == 1 {
+		x := a[0]
+		y = x[0]
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_nested_assigned_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := late_nested_assigned(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn late_nested_replaced(a [][]string, i int) string {
+	mut y := 'k\${i}'
+	if i == 1 {
+		x := a[0]
+		y = x[0]
+	}
+	return y
+}
+
+fn late_nested_replaced_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := late_nested_replaced(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn late_nested_pair(a [][]string, i int) string {
+	if i == 1 {
+		x, w := a[0], a[1]
+		y, v := x[0], w[0]
+		assert v.len > 0
+		return y
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_nested_pair_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := late_nested_pair(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
+	return s.len
+}
+
+fn late_unsafe_elem(a []string, i int) string {
+	if i == 1 {
+		x := unsafe { a[0] }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_unsafe_elem_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_unsafe_elem(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_unsafe_elem_multi(a []string, i int) (int, string) {
+	if i == 1 {
+		x := unsafe { a[0] }
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn late_unsafe_elem_multi_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := late_unsafe_elem_multi(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_unsafe_field(a P, i int) ?string {
+	if i == 1 {
+		x := unsafe { a.n }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_unsafe_field_call(i int) int {
+	a := P{
+		n: 'q\${i}'
+	}
+	s := late_unsafe_field(a, i) or { 'none' }
+	assert s.len > 0
+	assert a.n == 'q\${i}'
+	return s.len
+}
+
+fn late_unsafe_value(a map[string]string, i int) string {
+	if i == 1 {
+		x := unsafe { a['a'] }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_unsafe_value_call(i int) int {
+	a := {
+		'a': 'A\${i}'
+	}
+	s := late_unsafe_value(a, i)
+	assert s.len > 0
+	assert a['a'] == 'A\${i}'
+	return s.len
+}
+
+fn late_unsafe_whole(a string, i int) string {
+	if i == 1 {
+		x := unsafe { a }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_unsafe_whole_call(i int) int {
+	a := 'q\${i}'
+	s := late_unsafe_whole(a, i)
+	assert s.len > 0
+	assert a == 'q\${i}'
+	return s.len
+}
+
+fn late_unsafe_ref(a &Box, i int) string {
+	if i == 1 {
+		x := unsafe { a.l[0] }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_unsafe_ref_call(i int) int {
+	a := Box{
+		l: ['q\${i}']
+	}
+	s := late_unsafe_ref(&a, i)
+	assert s.len > 0
+	assert a.l[0] == 'q\${i}'
+	return s.len
+}
+
+fn late_unsafe_local(a []string, i int) string {
+	b := ['l\${i}', a[0]]
+	if i == 1 {
+		x := unsafe { b[0] }
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_unsafe_local_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_unsafe_local(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_unsafe_direct(a []string, i int) string {
+	if i == 1 {
+		return unsafe { a[0] }
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_unsafe_direct_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_unsafe_direct(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_unsafe_direct_multi(a []string, i int) (int, string) {
+	if i == 1 {
+		return i, unsafe { a[0] }
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn late_unsafe_direct_multi_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := late_unsafe_direct_multi(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_unsafe_direct_opt(a []string, i int) ?string {
+	if i == 1 {
+		return unsafe { a[0] }
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_unsafe_direct_opt_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_unsafe_direct_opt(a, i) or { 'none' }
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_unsafe_replaced(a []string, i int) string {
+	mut x := 'k\${i}'
+	if i == 1 {
+		x = unsafe { a[0] }
+	}
+	return x
+}
+
+fn late_unsafe_replaced_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_unsafe_replaced(a, i)
+	assert s.len > 0
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_unsafe_list(a [][]string, i int) []string {
+	mut x := ['k\${i}']
+	if i == 1 {
+		x = unsafe { a[0] }
+	}
+	return x
+}
+
+fn late_unsafe_list_call(i int) int {
+	a := [['q\${i}'], ['w\${i}']]
+	s := late_unsafe_list(a, i)
+	assert s.len > 0
+	assert a[0][0] == 'q\${i}' && a[1][0] == 'w\${i}'
 	return s.len
 }
 "

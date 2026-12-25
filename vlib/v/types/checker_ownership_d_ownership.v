@@ -418,9 +418,11 @@ mut:
 	autofree_static_locals       map[string]bool
 	// Locals that borrow a value (see ownership_note_borrowed_local).
 	autofree_borrowed_locals map[string]bool
-	scope_frames             []OwnershipScopeFrame
-	suppressed_checks        int
-	path_active              bool
+	// Those of them that an assignment set from an `unsafe` read (`x = unsafe { values }`).
+	autofree_reassigned_unsafe_locals map[string]bool
+	scope_frames                      []OwnershipScopeFrame
+	suppressed_checks                 int
+	path_active                       bool
 	// borrowed_branch_depth counts the conditionals being collected whose branches only
 	// borrow names or yield literals (see ownership_conditional_branches_only_borrow).
 	borrowed_branch_depth int
@@ -3714,6 +3716,7 @@ fn (mut tc TypeChecker) ownership_note_decl(name string) {
 	st.closure_captures.delete('${st.cur_fn}\x01${name}')
 	st.autofree_unsafe_aliases.delete('${st.cur_fn}\x01${name}')
 	st.autofree_borrowed_locals.delete('${st.cur_fn}\x01${name}')
+	st.autofree_reassigned_unsafe_locals.delete('${st.cur_fn}\x01${name}')
 	st.autofree_static_locals.delete('${st.cur_fn}\x01${name}')
 	if st.scope_frames.len == 0 {
 		return
@@ -14131,9 +14134,10 @@ fn (mut tc TypeChecker) ownership_note_autofree_unsafe_alias(lhs_id flat.NodeId,
 }
 
 // ownership_note_borrowed_local records a local that -autofree leaves non-owning
-// because it was set from an element of a by-value parameter (`x := values[0]`), or from any
-// variable, field or element in a `@[manualfree]` body. The record stays until the local is
-// declared again, because another path can still hold the borrowed value.
+// because it was set from an element of a by-value parameter (`x := values[0]`), from another
+// such local (`y := x[0]`), from an `unsafe` read of storage (`x := unsafe { values[0] }`), or
+// from any variable, field or element in a `@[manualfree]` body. The record stays until the
+// local is declared again, because another path can still hold the borrowed value.
 fn (mut tc TypeChecker) ownership_note_borrowed_local(lhs_name string, rhs_id flat.NodeId) {
 	if !tc.autofree_mode || lhs_name.len == 0 || lhs_name.contains_any('.[') {
 		return
@@ -14144,9 +14148,41 @@ fn (mut tc TypeChecker) ownership_note_borrowed_local(lhs_name string, rhs_id fl
 	}
 	clean_id := tc.ownership_unwrap_expr(rhs_id)
 	if tc.ownership_expr_is_value_param_element(clean_id)
+		|| tc.ownership_expr_is_unsafe_storage_read(clean_id)
+		|| tc.ownership_expr_reads_borrowed_local(clean_id)
 		|| (tc.ownership_cur_fn_is_manualfree() && tc.ownership_expr_ident_name(clean_id).len > 0) {
 		st.autofree_borrowed_locals['${st.cur_fn}\x01${lhs_name}'] = true
 	}
+}
+
+// ownership_expr_reads_borrowed_local reports whether `id` names a local that borrows its value
+// (see ownership_note_borrowed_local), or a field or an element of one.
+fn (tc &TypeChecker) ownership_expr_reads_borrowed_local(id flat.NodeId) bool {
+	st := tc.ownership
+	if st.autofree_borrowed_locals.len == 0 {
+		return false
+	}
+	mut cur := tc.ownership_unwrap_expr(id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident {
+			return st.autofree_borrowed_locals['${st.cur_fn}\x01${node.value}']
+		}
+		if node.kind !in [.selector, .index] || (node.kind == .index && node.value == 'range')
+			|| node.children_count == 0 {
+			return false
+		}
+		cur = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	}
+	return false
+}
+
+// ownership_expr_projects_borrowed_local reports whether `id` reads a field or an element of a
+// local that borrows its value.
+fn (tc &TypeChecker) ownership_expr_projects_borrowed_local(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	return tc.valid_node_id(clean_id) && tc.a.node(clean_id).kind != .ident
+		&& tc.ownership_expr_reads_borrowed_local(clean_id)
 }
 
 // ownership_param_element_needs_owner reports whether the local `name` has other values than
@@ -14969,6 +15005,13 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 	tc.ownership_assign_to_name(lhs_id, lhs_name, rhs_id, assignment_type, assign_id)
 	tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_id)
 	tc.ownership_note_borrowed_local(lhs_name, rhs_id)
+	if tc.autofree_mode && tc.ownership_expr_is_unsafe_storage_read(rhs_id) {
+		mut st := tc.ownership_state()
+		key := '${st.cur_fn}\x01${lhs_name}'
+		if st.autofree_borrowed_locals[key] {
+			st.autofree_reassigned_unsafe_locals[key] = true
+		}
+	}
 	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, assignment_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
 }
@@ -15364,6 +15407,18 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	if tc.ownership_method_value_clones_receiver(rhs_id) {
 		st.owned_vars.delete(lhs_name)
 		st.owned_var_types.delete(lhs_name)
+		return
+	}
+	// A part of a borrowed local still belongs to the source of that local, so a local that
+	// has an owned value on another path needs a copy of it. So does the string of an `unsafe`
+	// read. Other values of such a read stay shared, since writes to them must reach the source.
+	if tc.autofree_mode && lhs_name != rhs_name && !lhs_name.contains_any('.[')
+		&& (tc.ownership_expr_projects_borrowed_local(rhs_id)
+			|| (unalias_type(lhs_type) is String && tc.ownership_expr_is_unsafe_storage_read(rhs_id)))
+		&& tc.ownership_param_element_needs_owner(lhs_name, rhs_id, assign_id) {
+		st.borrowed_projection_actions[int(rhs_id)] = .clone_value
+		st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(rhs_id))] = .clone_value
+		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
 	// Autofree keeps V1's aliasing semantics for an element read from a by-value
@@ -20836,7 +20891,8 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			}
 			continue
 		}
-		if tc.ownership_return_clones_borrowed_local(name, expr_id, i) {
+		if tc.ownership_return_clones_borrowed_local(name, expr_id, i)
+			|| tc.ownership_return_clones_unsafe_read(expr_id, i) {
 			continue
 		}
 		if name.len > 0 {
@@ -23938,7 +23994,8 @@ fn (mut tc TypeChecker) ownership_return_clones_stored_local(name string, expr_i
 // when the local `name`, or the local that it projects from, borrows its value, and callers
 // own that result slot because of another `return`. The source and the caller would both free
 // the value otherwise. A `@[manualfree]` body gets no cleanup, so there the local is copied
-// even if it has a value of its own on another path.
+// even if it has a value of its own on another path. So is a local that was reassigned from an
+// `unsafe` read, which then leaks its own value.
 fn (mut tc TypeChecker) ownership_return_clones_borrowed_local(name string, expr_id flat.NodeId, slot_idx int) bool {
 	if !tc.autofree_mode || name == '' {
 		return false
@@ -23949,13 +24006,43 @@ fn (mut tc TypeChecker) ownership_return_clones_borrowed_local(name string, expr
 		|| !tc.ownership_settled_result_is_owned(st.cur_fn, slot_idx) {
 		return false
 	}
-	if (root in st.owned_vars || name in st.owned_vars) && !tc.ownership_cur_fn_is_manualfree() {
+	is_owned := root in st.owned_vars || name in st.owned_vars
+	// Whether such a local owns its value depends on the path that the program took.
+	is_mixed := name == root && st.autofree_reassigned_unsafe_locals['${st.cur_fn}\x01${root}']
+	if is_owned && !is_mixed && !tc.ownership_cur_fn_is_manualfree() {
 		return false
 	}
 	id := tc.ownership_unwrap_expr(expr_id)
 	if !tc.valid_node_id(id) || tc.a.nodes[int(id)].kind !in [.ident, .selector, .index] {
 		return false
 	}
+	typ := tc.resolve_type(id)
+	mut seen := map[u32]bool{}
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen)
+		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
+		return false
+	}
+	st.borrowed_projection_actions[int(expr_id)] = .clone_value
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	if is_mixed {
+		// Its cleanup would free the shared storage on the borrowing path.
+		st.owned_vars.delete(root)
+		st.owned_var_types.delete(root)
+	}
+	return true
+}
+
+// ownership_return_clones_unsafe_read marks `return unsafe { storage }` as a copy under
+// -autofree when callers own that result slot because of another `return`. The block only
+// shares the storage, which its owner still frees.
+fn (mut tc TypeChecker) ownership_return_clones_unsafe_read(expr_id flat.NodeId, slot_idx int) bool {
+	mut st := tc.ownership_state()
+	if !tc.autofree_mode || !tc.ownership_expr_is_unsafe_storage_read(expr_id)
+		|| !tc.ownership_settled_result_is_owned(st.cur_fn, slot_idx) {
+		return false
+	}
+	id := tc.ownership_unwrap_expr(expr_id)
 	typ := tc.resolve_type(id)
 	mut seen := map[u32]bool{}
 	if !tc.ownership_type_requires_destruction(typ)
