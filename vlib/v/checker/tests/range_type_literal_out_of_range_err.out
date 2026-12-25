@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_literal_out_of_range_err.vv:5:12: error: value 70000 outside Port range 1..65535
+    3 | 
+    4 | fn main() {
+    5 |     _ := Port(70000)
+      |               ~~~~~
+    6 | }

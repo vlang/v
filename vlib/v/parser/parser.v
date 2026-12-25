@@ -1877,6 +1877,11 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 			p.is_generated = true
 		}
 	}
+	if !p.prefs.is_fmt && p.a.node(id).kind != .type_decl
+		&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'range') {
+		p.record_diagnostic_span('@[range] is only supported on type declarations', p.a.node(id).pos.offset,
+			p.a.node(id).pos.end)
+	}
 	if !p.prefs.is_fmt && p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator') {
 		if p.a.node(id).kind != .fn_decl {
 			p.record_diagnostic_span('@[allocator] is only supported on V function declarations',
@@ -4063,7 +4068,7 @@ fn (mut p Parser) type_decl() flat.NodeId {
 		p.record_diagnostic_span('unexpected ${unexpected}, expecting `=`', p.tok_pos, p.tok_end)
 	}
 	type_start := p.span_start()
-	distinct := p.tok == .name && p.lit == 'distinct' && p.peek() == .name
+	mut distinct := p.tok == .name && p.lit == 'distinct' && p.peek() == .name
 	if distinct {
 		p.next()
 	}
@@ -4151,7 +4156,20 @@ fn (mut p Parser) type_decl() flat.NodeId {
 	}
 	// type alias
 	mut alias_payload := flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
+	mut has_range_attr := false
+	mut range_attr_value := ''
+	for attr in p.pending_decl_attrs {
+		if attr.all_before(':').trim_space() == 'range' {
+			has_range_attr = true
+			range_attr_value = attr_unquote(attr.all_after(':').trim_space())
+			break
+		}
+	}
 	if p.tok == .key_in {
+		if has_range_attr && !p.prefs.is_fmt {
+			p.record_diagnostic_span("use either `@[range: 'low..high']` or `in low..high`, not both",
+				type_start, p.tok_end)
+		}
 		if flat.source_type_name(first_type_id) != 'int' || generic_params.len != 0 {
 			p.record_diagnostic_span('range subtypes require a non-generic int alias', type_start, p.tok_end)
 		}
@@ -4161,6 +4179,19 @@ fn (mut p Parser) type_decl() flat.NodeId {
 		high := p.range_bound()
 		alias_payload = flat.integer_range_payload('${low}..${high}')
 		p.module_features |= range_feature
+	} else if has_range_attr && !p.prefs.is_fmt {
+		if generic_params.len != 0 {
+			p.record_diagnostic_span('@[range] requires a non-generic integer base type up to 32 bits',
+				type_start, p.prev_tok_end)
+		} else {
+			bounds := p.parse_range_attribute(range_attr_value, flat.source_type_name(first_type_id),
+				type_start, p.prev_tok_end)
+			if bounds.len > 0 {
+				alias_payload = flat.integer_range_payload(bounds)
+				distinct = true
+				p.module_features |= range_feature
+			}
+		}
 	}
 	return p.add_node(flat.Node{
 		kind:    .type_decl

@@ -1349,6 +1349,7 @@ pub mut:
 	flag_enums                            map[u32]bool
 	non_exhaustive_enums                  map[u32]bool
 	distinct_types                        map[u32]bool
+	integer_ranges                        map[u32]string
 	non_exhaustive_sums                   map[u32]bool
 	enum_modules                          map[u32]string
 	sum_modules                           map[u32]string
@@ -1973,6 +1974,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		flag_enums:                            tc.flag_enums
 		non_exhaustive_enums:                  tc.non_exhaustive_enums
 		distinct_types:                        tc.distinct_types
+		integer_ranges:                        tc.integer_ranges
 		non_exhaustive_sums:                   tc.non_exhaustive_sums
 		enum_modules:                          tc.enum_modules
 		sum_modules:                           tc.sum_modules
@@ -2419,6 +2421,7 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.flag_enums = tc.flag_enums.clone()
 	tc.non_exhaustive_enums = tc.non_exhaustive_enums.clone()
 	tc.distinct_types = tc.distinct_types.clone()
+	tc.integer_ranges = clone_owned_source_type_string_map(tc.integer_ranges)
 	tc.non_exhaustive_sums = tc.non_exhaustive_sums.clone()
 	tc.enum_modules = clone_owned_source_type_string_map(tc.enum_modules)
 	tc.sum_modules = clone_owned_source_type_string_map(tc.sum_modules)
@@ -5113,6 +5116,10 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 					}
 					if node.flags & flat.node_flag_distinct != 0 {
 						tc.distinct_types[qname_id] = true
+					}
+					bounds := node.integer_range()
+					if bounds != '' {
+						tc.integer_ranges[qname_id] = bounds
 					}
 					tc.type_aliases.set_id(qname_id, alias_target)
 					tc.type_alias_modules[qname_id] = tc.cur_module
@@ -19058,6 +19065,7 @@ const builtin_attribute_names = [
 	'primary',
 	'private',
 	'put',
+	'range',
 	'pb',
 	'raw',
 	'references',
