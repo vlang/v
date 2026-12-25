@@ -649,3 +649,47 @@ fn test_native_live_reload_watches_each_source_file() {
 		assert saw_both, os.read_file(log) or { '' }
 	}
 }
+
+fn test_native_join_path_forwards_variadic_components() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_join_path_${os.getpid()}.v')
+		defer { os.rm(path) or {} }
+		os.write_file(path, r'module main
+import os
+fn asset(parts ...string) string {
+    return os.join_path("data", ...parts)
+}
+fn main() {
+    assert asset() == "data"
+    assert asset("logo.png") == "data/logo.png"
+    assert asset("models", "hero") == "data/models/hero"
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', path])
+		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_c_struct_size_without_declared_fields() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_opaque_options_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'opaque' }")!
+		os.write_file(os.join_path(root, 'options.h'), 'struct options { long values[7]; };
+struct incomplete;
+')!
+		os.write_file(os.join_path(root, 'main.c.v'), r'module main
+#include "@VMODROOT/options.h"
+struct C.options {}
+struct C.incomplete {}
+fn main() {
+    assert sizeof(C.options) == 56
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', root])
+		assert result.exit_code == 0, result.output
+	}
+}

@@ -949,7 +949,7 @@ struct Arm64CStructLayout {
 	c_type  string // `struct FT_FaceRec`, or the typedef name
 }
 
-// arm64_c_structs lists the program's `struct C.X` declarations with fields.
+// arm64_c_structs lists the program's `struct C.X` declarations, including opaque types.
 fn arm64_c_structs(a &flat.FlatAst) []Arm64CStruct {
 	mut structs := []Arm64CStruct{}
 	mut seen := map[string]bool{}
@@ -958,7 +958,7 @@ fn arm64_c_structs(a &flat.FlatAst) []Arm64CStruct {
 			continue
 		}
 		v_name := node.value_text()
-		if !v_name.starts_with('C.') || v_name in seen || node.children_count == 0 {
+		if !v_name.starts_with('C.') || v_name in seen {
 			continue
 		}
 		c_name := v_name[2..]

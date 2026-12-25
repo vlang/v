@@ -194,3 +194,30 @@ fn main() {
 		assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'
 	}
 }
+
+fn test_native_global_dynamic_arrays_use_declared_element_size_before_first_append() {
+	$if macos && arm64 {
+		result := native_constant_fixture('global_arrays', [r'module main
+fn C.exit(int)
+struct Entry { value int }
+type Indices = []u32
+struct Mesh {
+mut:
+    indices Indices
+}
+__global entries []&Entry
+__global bytes []u8
+fn main() {
+    if entries.len != 0 || bytes.len != 0 { C.exit(1) }
+    entries << &Entry{value: 42}
+    bytes << u8(7)
+    bytes << u8(11)
+    if entries.len != 1 || entries[0].value != 42 { C.exit(2) }
+    if bytes.len != 2 || bytes[0] != 7 || bytes[1] != 11 { C.exit(3) }
+    mut mesh := Mesh{}
+    if mesh.indices.element_size != 4 { C.exit(4) }
+}
+'])
+		assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'
+	}
+}

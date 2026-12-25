@@ -12959,6 +12959,10 @@ fn (mut b Builder) build_array_init(node flat.Node) ValueID {
 			}
 		}
 	}
+	return b.build_dynamic_array_init(elem_type_id, len_val, cap_val, init_val)
+}
+
+fn (mut b Builder) build_dynamic_array_init(elem_type_id u32, len_val ValueID, cap_val ValueID, init_val ValueID) ValueID {
 	elem_type := b.resolve_type(elem_type_id)
 	elem_size := b.m.type_size(elem_type)
 	actual_elem_size := if elem_size > 0 { elem_size } else { 8 }
@@ -17127,8 +17131,8 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		&& !b.source_fn_names[actual_name] {
 		return b.m.add_value(.string_literal, b.str_type, '', 0)
 	}
-	if actual_name == 'os.join_path'
-		|| (actual_name == 'join_path' && !b.source_fn_names[actual_name]) {
+	// The transformer leaves runtime spreads for the variadic implementation.
+	if actual_name in ['os.join_path', 'join_path'] && !b.source_fn_names[actual_name] {
 		return b.build_join_path_call(node)
 	}
 	if fn_node.kind == .selector && node.children_count == 2 {
@@ -20867,8 +20871,14 @@ fn (mut b Builder) default_field_value(struct_name_id u32, field_name string, ze
 	}
 	field_type_source_id_5 := b.field_type_name(struct_name_id, field_name)
 	field_shape := flat.source_type_shape(field_type_source_id_5)
-	if field_shape.has(.array_type) {
-		elem_type := b.resolve_type(flat.source_type_syntax(field_type_source_id_5).raw_base())
+	// Array aliases share the same header, but its stride depends on the element type.
+	array_type := if b.type_aliases[field_type_source_id_5] == b.array_type {
+		b.type_alias_target(field_type_source_id_5) or { field_type_source_id_5 }
+	} else {
+		field_type_source_id_5
+	}
+	if flat.source_type_shape(array_type).has(.array_type) {
+		elem_type := b.resolve_type(flat.source_type_syntax(array_type).raw_base())
 		elem_size := b.m.type_size(elem_type)
 		elem_size_const := b.m.get_or_add_const(b.i64_type, '${elem_size}')
 		if fn_id := b.runtime_fn_lookup('array_new') {
