@@ -8993,6 +8993,26 @@ module in the module search path. That is the same trust that `v install` alread
 places in a module you chose to install, but it is worth knowing before running a
 name you did not install yourself.
 
+### v unsafe-report
+
+`v unsafe-report PATH...` counts the unsafe and C-interop surface of V sources,
+per file and in total: `unsafe` blocks and functions, `C.` calls, `asm`
+statements, `@[direct_array_access]` attributes, and `#include`/`#flag`/
+`#pkgconfig` directives.
+
+```shell
+$ v unsafe-report vlib/v
+unsafe surface report: 5631 file(s) scanned, 1003 with findings
+...
+```
+
+Paths can be files or directories; directories are searched recursively for
+`.v` and `.vsh` files, and hidden directories are skipped. The counts are
+lexical, taken from the token stream, so the report also works on code that
+does not compile. `-j` prints JSON, and `-f` exits with code 1 when anything is
+reported, which is what a CI check wants. The report points a reviewer at the
+files worth reading; it is not a proof that they are safe.
+
 ### Call tracing
 
 Use `v -trace-calls run file.v` to print function entries to standard error.
