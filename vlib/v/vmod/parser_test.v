@@ -196,3 +196,28 @@ fn test_backend() {
 	assert content.unknown == {}
 	assert vmod.decode("Module {\n\tname: 'app'\n}")!.backend == ''
 }
+
+fn test_memory_field() {
+	assert vmod.decode("Module { name: 'app' }")!.memory == ''
+	for model in vmod.valid_memory_models {
+		for quoted in ["'${model}'", '"${model}"', model] {
+			content := vmod.decode("Module {\n\tname: 'app'\n\tmemory: ${quoted}\n}")!
+			assert content.memory == model, quoted
+			assert content.unknown == {}
+		}
+	}
+	empty := vmod.decode("Module { name: 'app' memory: '' }")!
+	assert empty.memory == ''
+}
+
+fn test_memory_field_rejects_unknown_values() {
+	for text in ["Module { memory: 'boehm' }", 'Module { memory: none2 }', 'Module { memory: true }',
+		'Module { memory: [] }', 'Module { memory: }'] {
+		mut failed := false
+		vmod.decode(text) or {
+			assert err.msg().starts_with('vmod: value of field "memory" must be one of'), err.msg()
+			failed = true
+		}
+		assert failed, text
+	}
+}
