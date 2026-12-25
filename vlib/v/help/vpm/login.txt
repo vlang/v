@@ -1,0 +1,20 @@
+Authenticate with the VPM site using your GitHub account.
+
+Usage: v login [--method=device|loopback|github-token|gitly] [--server-url URL]
+
+The default `device` flow prints a short code and a URL to open in any browser,
+which works over SSH and on headless machines. `loopback` opens your browser
+and catches the OAuth callback on 127.0.0.1 using PKCE. `github-token` exchanges
+the token from `gh auth token` or GITHUB_TOKEN for a revocable VPM token.
+`gitly` authenticates to a Gitly instance (use --server-url) with a `glt_`
+API token from Gitly's /:username/settings/api-tokens page, read from
+GITLY_TOKEN or entered without terminal echo.
+
+Trust boundary: `--method=github-token` sends your GitHub token to the
+configured VPM site in exchange for a site-scoped VPM token. Only use it with
+a VPM site you trust; `device` and `loopback` never expose a GitHub token to
+the VPM site.
+
+The resulting site-scoped token is stored per origin in the user's config
+directory with restrictive permissions. `VPM_TOKEN` or `VPM_TOKEN_<HOST>` takes
+precedence for CI and automated publishing.

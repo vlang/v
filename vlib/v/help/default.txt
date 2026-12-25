@@ -88,6 +88,12 @@ V supports the following commands:
   show                         Display information about a module on vpm
   why                          Explain why a module is in a project's
                                dependency graph.
+  login                        Authenticate with GitHub via the VPM site.
+  logout                       Revoke the stored VPM token.
+  whoami                       Display the authenticated VPM account.
+  publish                      Publish or update a module on VPM.
+  yank                         Yank a published registry version.
+  unyank                       Restore a yanked registry version.
 
 Use "v help <command>" for more information about a command, example:
 `v help build`, `v help build-c`, `v help build-native`

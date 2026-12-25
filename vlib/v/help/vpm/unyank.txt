@@ -1,0 +1,5 @@
+Restore a previously yanked registry version.
+
+Usage: v unyank MODULE@VERSION --registry URL [--repository URL] [--dry-run]
+
+Accepts the same arguments and authentication as `v yank`.
