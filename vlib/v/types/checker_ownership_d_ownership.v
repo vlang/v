@@ -384,6 +384,9 @@ mut:
 	// field_drop_types has the types whose field assignments may drop the previous value (see
 	// ownership_prepare_field_drops).
 	field_drop_types map[u32]bool
+	// owned_swaps has the first target of each assignment that only permutes locals which own
+	// their values (see ownership_prepare_swaps).
+	owned_swaps map[int]bool
 	// append_element_move_sources records, per append RHS node, the source
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.

@@ -21354,9 +21354,9 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 	mut lhs_ids := []NodeId{}
 	mut tmp_names := []string{}
 	mut lhs_was_moved := []bool{len: lhs_count}
-	// A swap such as `a, b = b, a` moves each value to another of the variables.
-	// So no value needs a copy, and no old value is lost.
-	is_swap := !isnil(t.tc) && t.multi_assign_is_local_permutation(node, lhs_count, rhs_count)
+	// A swap such as `a, b = b, a` of locals that own their values moves each value to
+	// another of them. So no value needs a copy, and no old value is lost.
+	is_swap := !isnil(t.tc) && t.tc.ownership_swap_moves_values(t.multi_assign_lhs_id(node, 0))
 	if is_swap {
 		for i in 0 .. lhs_count {
 			lhs_was_moved[i] = true
@@ -21465,32 +21465,6 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 		result << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_names[i]))
 	}
 	return result
-}
-
-// multi_assign_is_local_permutation reports a multi assign whose right side
-// names the same distinct local variables as its left side in another order,
-// such as `a, b = b, a`.
-fn (t &Transformer) multi_assign_is_local_permutation(node Node, lhs_count int, rhs_count int) bool {
-	if lhs_count < 2 || lhs_count != rhs_count { return false }
-	mut lhs_names := map[string]bool{}
-	for i in 0 .. lhs_count {
-		lhs := t.node_value(t.multi_assign_lhs_id(node, i))
-		name := lhs.value_text()
-		if lhs.kind != .ident || name == '' || name == '_' || name.contains('.')
-			|| name in lhs_names || t.pointer_value_lvalues[name] {
-			return false
-		}
-		if _ := t.mut_optional_view_param(name) { return false }
-		lhs_names[name] = true
-	}
-	mut rhs_names := map[string]bool{}
-	for i in 0 .. rhs_count {
-		rhs := t.node_value(t.unwrap_parens(t.multi_assign_rhs_id(node, i)))
-		name := rhs.value_text()
-		if rhs.kind != .ident || name !in lhs_names || name in rhs_names { return false }
-		rhs_names[name] = true
-	}
-	return true
 }
 
 // multi_assign_lhs_ids supports multi assign lhs ids handling for Transformer.
