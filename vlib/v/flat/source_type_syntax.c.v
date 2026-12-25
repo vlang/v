@@ -4242,7 +4242,9 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 	}
 	top_space_head, top_space_tail, top_space_valid := source_type_syntax_top_space(raw)
 	tuple_like := raw.starts_with('(') && raw.ends_with(')')
-	first_close := raw.index_u8(`]`)
+	// The length of a fixed array is a source expression that can contain brackets
+	// (`[64 - sizeof([4]u64) % 64]u8`), so a leading bracket ends at its matching one.
+	first_close := if bracket == 0 && bracket_closed { bracket_end } else { raw.index_u8(`]`) }
 	mut top_level_dot := -1
 	mut top_dot_depth := 0
 	for i, c in raw {
@@ -4404,12 +4406,12 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 	mut prefix_dimension_end := 0
 	mut prefix_dimensions_closed := true
 	for prefix_dimension_end < raw.len && raw[prefix_dimension_end] == `[` {
-		close := raw[prefix_dimension_end + 1..].index_u8(`]`)
-		if close < 0 {
+		close := source_type_syntax_matching_bracket(raw, prefix_dimension_end)
+		if close == raw.len {
 			prefix_dimensions_closed = false
 			break
 		}
-		prefix_dimension_end += close + 2
+		prefix_dimension_end = close + 1
 	}
 	mut generic_mentions := source_type_syntax_empty_ids()
 	for i, c in raw {
@@ -4598,7 +4600,7 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		first_bracket_length:               if bracket < 0 && first_close < 0 {
 			clean_id
 		} else {
-			source_type_syntax_child_id(id, raw, source_type_query_trim(raw.all_after('[').all_before(']')))
+			source_type_syntax_child_id(id, raw, source_type_query_trim(source_type_syntax_first_bracket_text(raw, bracket, first_close)))
 		}
 		checker_raw_tuple_components:       if tuple_like {
 			source_type_syntax_checker_parts_mode(raw[1..raw.len - 1], false)
@@ -4941,7 +4943,7 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		first_bracket_source_inner:         if bracket < 0 && first_close < 0 {
 			id
 		} else {
-			source_type_syntax_child_id(id, raw, raw.all_after('[').all_before(']'))
+			source_type_syntax_child_id(id, raw, source_type_syntax_first_bracket_text(raw, bracket, first_close))
 		}
 		c_function_pointer_hole:            raw.contains('(*)')
 		channel_fragment:                   raw.contains('chan ')
@@ -5416,6 +5418,13 @@ fn source_type_syntax_wrapper_len(text string, extended bool) int {
 	if text.starts_with('chan ') { return 5 }
 	if extended && (text.starts_with('atomic ') || text.starts_with('thread ')) { return 7 }
 	return 0
+}
+
+// source_type_syntax_first_bracket_text returns the text between the first `[` and `close`.
+// Malformed spellings keep the permissive split at the first `]`.
+fn source_type_syntax_first_bracket_text(raw string, bracket int, close int) string {
+	if bracket >= 0 && close > bracket { return raw[bracket + 1..close] }
+	return raw.all_after('[').all_before(']')
 }
 
 fn source_type_syntax_matching_bracket(text string, start int) int {

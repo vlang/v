@@ -19241,13 +19241,11 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 			})
 		}
 	}
-	if shape.has(.leading_bracket) && syntax.bracket_closed() {
-		// The length is a source expression: `[64 - sizeof([4]u64) % 64]u8` nests a
-		// bracket inside it, so split at the matching bracket, not the first `]`.
-		length_id := syntax.bracket_raw_inner()
+	if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
+		length_id := syntax.first_bracket_length()
 		length := flat.source_type_syntax(length_id)
 		return Type(ArrayFixed{
-			elem_type: tc.parse_type(syntax.bracket_base())
+			elem_type: tc.parse_type(syntax.first_bracket_base())
 			len:       if length.decimal() { length.decimal_value() } else { 0 }
 			len_expr:  if length.decimal() { '' } else { flat.source_type_name(length_id) }
 		})

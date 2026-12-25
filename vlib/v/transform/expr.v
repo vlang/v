@@ -4726,11 +4726,6 @@ fn fixed_array_length_id(type_id u32) u32 {
 	if !has_shape(type_id, .leading_bracket) && syntax.postfix_dims().len > 0 {
 		return syntax.postfix_dims()[0]
 	}
-	// The length is a source expression and can nest a bracket (`[64 - sizeof([4]u64) % 64]u8`),
-	// so split at the matching bracket.
-	if has_shape(type_id, .leading_bracket) && syntax.bracket_closed() {
-		return syntax.bracket_raw_inner()
-	}
 	return syntax.first_bracket_length()
 }
 
@@ -4738,9 +4733,6 @@ fn fixed_array_length_id(type_id u32) u32 {
 fn fixed_array_elem_type(type_id u32) u32 {
 	syntax := source_type_syntax(type_id)
 	if has_shape(type_id, .leading_bracket) {
-		if syntax.bracket_closed() {
-			return syntax.bracket_base()
-		}
 		return if syntax.first_bracket_closed() { syntax.first_bracket_base() } else { type_id }
 	}
 	if syntax.postfix_dims().len == 0 { return syntax.generic_base() }
@@ -4822,12 +4814,20 @@ fn (mut t Transformer) make_fixed_array_len_expr(s_id u32) NodeId {
 			return t.make_int_literal(v)
 		}
 	}
+	if len_text.contains('sizeof') { return t.make_sizeof_fixed_array_len(len_text) }
 	if is_dotted_type(length_id) {
 		base := source_type_name(source_type_syntax(length_id).qualifier())
 		field := source_type_name(unqualified_type(length_id))
 		return t.make_named_selector(base, field, flat.source_type_int)
 	}
 	return t.make_ident(len_text)
+}
+
+// make_sizeof_fixed_array_len returns a length such as `64 - sizeof(main.S) % 64`, which only
+// the C compiler can evaluate. Codegen renders the whole text of the identifier as one C
+// expression; the cast gives it the `int` type of a length.
+fn (mut t Transformer) make_sizeof_fixed_array_len(len_text string) NodeId {
+	return t.cast_to(flat.source_type_int, t.make_ident(len_text))
 }
 
 // c_name returns the C identifier used for a V symbol or type name.

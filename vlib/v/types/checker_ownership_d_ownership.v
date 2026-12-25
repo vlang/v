@@ -5202,8 +5202,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 		}
 	}
 	if tc.autofree_mode && unalias_type(tc.parse_type(fn_node.typ)) is Array {
-		has_return, all_fresh := tc.ownership_prescan_fresh_array_returns(fn_node, local_types,
-			fn_name, param_names)
+		has_return, all_fresh := tc.ownership_prescan_fresh_array_returns(fn_node, local_types)
 		if has_return && (all_fresh || tc.ownership_prescan_returns_local_array(fn_node)) {
 			st.own_summaries()
 			st.fresh_array_returns['${fn_name}\x01${tc.ownership_fn_decl_file(fn_node)}'] = true
@@ -5252,7 +5251,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 // A fresh array return owns its backing storage as well as its elements. Keep
 // mixed and borrowing returns conservative; an owned element alone is not proof
 // that the whole returned array can be destroyed.
-fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, local_types map[string]Type, fn_name string, param_names []string) (bool, bool) {
+fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, local_types map[string]Type) (bool, bool) {
 	if node.kind == .return_stmt {
 		if node.children_count != 1 {
 			return true, false
@@ -5265,10 +5264,6 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 		if expr.kind !in [.array_literal, .array_init] {
 			return true, false
 		}
-		if expr.kind == .array_literal {
-			return true, tc.ownership_prescan_fresh_return_array_elements(id, local_types,
-				fn_name, param_names)
-		}
 		return true, tc.ownership_prescan_fresh_array_element(id, local_types)
 	}
 	mut has_return := false
@@ -5277,44 +5272,13 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 		if child.kind in [.fn_decl, .fn_literal, .lambda_expr, .defer_stmt] {
 			continue
 		}
-		found, fresh := tc.ownership_prescan_fresh_array_returns(*child, local_types, fn_name,
-			param_names)
+		found, fresh := tc.ownership_prescan_fresh_array_returns(*child, local_types)
 		if !fresh {
 			return true, false
 		}
 		has_return = has_return || found
 	}
 	return has_return, true
-}
-
-// ownership_prescan_fresh_return_array_elements is ownership_prescan_fresh_array_element
-// for a returned array literal, where a by-value parameter is copied: -autofree clones its
-// owning fields, and a reference field that the copy's drop never frees extends no loan on
-// storage that the caller frees (#35827).
-fn (mut tc TypeChecker) ownership_prescan_fresh_return_array_elements(id flat.NodeId, local_types map[string]Type, fn_name string, param_names []string) bool {
-	node := tc.a.node(id)
-	for i in 0 .. node.children_count {
-		elem_id := tc.a.child(node, i)
-		if tc.ownership_prescan_fresh_array_element(elem_id, local_types) {
-			continue
-		}
-		clean := tc.ownership_unwrap_expr(elem_id)
-		elem := tc.a.node(clean)
-		param_idx := if elem.kind == .ident { param_names.index(elem.value) } else { -1 }
-		if param_idx < 0 {
-			return false
-		}
-		param_type := local_types[elem.value] or { tc.resolve_type(clean) }
-		if tc.ownership_autofree_copies_parameter_storage(fn_name, param_idx, clean, param_type) {
-			continue
-		}
-		mut seen := map[u32]bool{}
-		if !tc.autofree_mode || tc.ownership_call_param_is_mut(fn_name, param_idx)
-			|| !tc.ownership_copy_drop_is_independent(param_type, mut seen) {
-			return false
-		}
-	}
-	return true
 }
 
 // A parallel worker may check a caller before the function that builds the array.
@@ -9240,8 +9204,12 @@ fn (mut tc TypeChecker) ownership_prescan_add_return_param_descendant_from_expr(
 		if source_name == pname {
 			param_type := local_types[pname] or { Type(Unknown{}) }
 			target_type := tc.ownership_prescan_return_target_type(fn_name, slot_idx, target_suffix)
+			// A reference field stays shared with the argument, but dropping the copy never
+			// frees what it points to, so the result does not borrow the argument.
+			mut drop_seen := map[u32]bool{}
 			if semantic_types_equal(param_type, target_type)
-				&& tc.ownership_autofree_copies_parameter_storage(fn_name, pi, expr_id, param_type) {
+				&& tc.ownership_autofree_copies_parameter(fn_name, pi, expr_id, param_type)
+				&& tc.ownership_copy_drop_is_independent(param_type, mut drop_seen) {
 				tc.ownership_add_fn_return_descendant(fn_name, slot_idx, target_suffix,
 					param_type.source_type_id())
 				return true

@@ -7452,6 +7452,84 @@ fn main() {
 	assert run.output.trim_space() == '10', run.output
 }
 
+// The caller frees the returned array only when the callee copies the parameters. A
+// `@[manualfree]` function does not, and a type with a handwritten free() and no clone()
+// has no copy of its own.
+fn test_autofree_keeps_arguments_of_returned_array_literals_valid() {
+	result := run_autofree_program(ownership_compiler, 'autofree_returned_array_literal_arguments', '
+@[heap]
+struct Box {
+	n int
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+struct Resource {
+mut:
+	name string
+	box  &Box
+}
+
+fn (mut r Resource) free() {
+	unsafe { r.name.free() }
+}
+
+@[manualfree]
+fn pair_manualfree(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn twice(a Expr) []Expr {
+	return [a, a]
+}
+
+fn one_copy(a Expr) []Expr {
+	if a.op.len > 2 {
+		return [Expr{"x".repeat(a.op.len), a.box}]
+	}
+	return [a]
+}
+
+fn resources(a Resource, b Resource) []Resource {
+	return [a, b]
+}
+
+fn generic_pair[T](a T, b T) []T {
+	return [a, b]
+}
+
+fn main() {
+	box := &Box{1}
+	mut n := 0
+	for i in 1 .. 5 {
+		l := Expr{"l".repeat(i), box}
+		r := Expr{"r".repeat(i), box}
+		manual := pair_manualfree(l, r)
+		same := twice(l)
+		one := one_copy(l)
+		generic := generic_pair(l, r)
+		words := generic_pair("w".repeat(i), "word")
+		literal := fn (a Expr, b Expr) []Expr {
+			return [a, b]
+		}
+		from_literal := literal(l, r)
+		resource := Resource{"s".repeat(i), box}
+		held := resources(resource, resource)
+		for e in [manual[1], same[0], same[1], one[0], generic[1], from_literal[1], l, r] {
+			n += e.op.len + e.box.n
+		}
+		n += words[0].len + words[1].len + held[0].name.len + held[1].name.len + resource.name.len
+	}
+	println(n)
+}
+')
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == '168', result.output
+}
+
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {

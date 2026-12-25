@@ -504,6 +504,20 @@ fn test_source_type_syntax_c_abi_prefixes_use_raw_spelling() {
 	}
 }
 
+// The length of a fixed array is an expression that can contain an array type.
+fn test_source_type_syntax_splits_a_fixed_array_at_the_matching_bracket() {
+	syntax := source_type_syntax(source_type_id('[64 - sizeof([4]u64) % 64][2]u8'))
+	assert syntax.first_bracket_closed()
+	assert syntax.first_bracket_length() == source_type_id('64 - sizeof([4]u64) % 64')
+	assert syntax.first_bracket_raw_inner() == source_type_id('64 - sizeof([4]u64) % 64')
+	assert syntax.first_bracket_source_inner() == source_type_id('64 - sizeof([4]u64) % 64')
+	assert syntax.fixed_array_query_length() == source_type_id('64 - sizeof([4]u64) % 64')
+	assert syntax.first_bracket_prefix() == source_type_id('[64 - sizeof([4]u64) % 64]')
+	assert syntax.first_bracket_base() == source_type_id('[2]u8')
+	assert syntax.prefix_dimensions_closed()
+	assert syntax.prefix_dimension_tail() == source_type_id('u8')
+}
+
 fn test_source_type_syntax_inferred_annotations_and_markers() {
 	syntax := source_type_syntax(source_type_id('A typeof(__expr_17) B typeof(__expr_42) C'))
 	assert syntax.inferred_parts() == [source_type_id('A '), source_type_id(' B '),

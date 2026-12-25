@@ -1891,6 +1891,7 @@ fn (mut t Transformer) make_for_in_fixed_array_len_expr(source_id u32) NodeId {
 			return t.make_int_literal(v)
 		}
 	}
+	if len_text.contains('sizeof') { return t.make_sizeof_fixed_array_len(len_text) }
 	if is_dotted_type(length_id) {
 		syntax := source_type_syntax(length_id)
 		return t.make_selector(t.make_ident(source_type_name(syntax.qualifier())), source_type_name(syntax.unqualified()), flat.source_type_int)

@@ -4222,10 +4222,7 @@ fn (mut t Transformer) materialize_generic_struct_spec(spec_id u32, decl Generic
 	}
 	t.tc.structs[spec_id] = fields
 	t.tc.register_short_type_name(spec_id)
-	// The C spelling of the specialization is the one references resolve to
-	// (`main__D_u64_4` for `main.D[[4]u64]`), not the plain mangling of the V
-	// spelling (`main__D__4u64`), which would declare a second, unused struct.
-	cspec_name := t.tc.c_type(types.Type(types.Struct{ name_id: spec_id }))
+	cspec_name := c_name(spec_name)
 	if cspec_name != spec_name {
 		cspec_id := source_type_id(cspec_name)
 		t.tc.structs[cspec_id] = fields
