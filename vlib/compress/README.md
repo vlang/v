@@ -17,6 +17,7 @@ At the moment, the following compression algorithms are implemented:
   - lzma2
   - lzss
   - lzw
+- `compress.lzma` supporting `.lzma` alone, `.xz` (LZMA2) and raw LZMA1
 - `compress.snappy`
 - `compress.szip`
 - `compress.zlib`
@@ -47,6 +48,7 @@ so; for data of unknown origin, always name a maximum.
 | `compress.brotli` | `decompress` | `decompress_bounded`, `decompress_with_callback` |
 | `compress.bzip2` | `decompress` with the default params | `DecompressParams.max_output_size` |
 | `compress.lz` | `decompress` | declared lengths are validated per format; see below |
+| `compress.lzma` | - | `OpenParams.memlimit` (64 MiB default) bounds dictionary + output |
 
 ### Notes per module
 
@@ -77,6 +79,8 @@ so; for data of unknown origin, always name a maximum.
   upper bound before it sizes an allocation. lz78 and lzw output can grow
   quadratically with the input by design, so a crafted stream can still consume
   a lot of memory while decoding; cap what you feed them.
+- **lzma**: `open` takes `OpenParams`; `memlimit` caps the dictionary plus
+  decoded output (64 MiB by default) for `.lzma`, `.xz` and raw LZMA1.
 
 ### Writing a bounded consumer
 
