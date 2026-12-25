@@ -75,7 +75,8 @@ fn main() {
 
 // The elements that outlive their array are copies, so `rows.free()` and the end of a scope
 // free only the elements of `rows`.
-const autofree_retained_elements_source = "import os
+const autofree_retained_elements_source = "import arrays
+import os
 
 struct Row {
 	name string
@@ -260,10 +261,149 @@ fn joined(n int) {
 	first := 's'.repeat(6)
 	second := 's'.repeat(5)
 	assert c.len == 2 * n - 1 && c[0] == first && c[n - 1] == second
-	d := appended(n)
-	assert d.len == 2 * n
-	check(d[1], 6)
-	check(d[n + 1], 6)
+}
+
+// A generic body, such as the one of `arrays.concat`, shares the elements.
+fn concat_then_free(n int) []Row {
+	mut rows := make_rows(n)
+	out := arrays.concat(rows[1..], ...rows[..1])
+	unsafe { rows.free() }
+	return out
+}
+
+@[manualfree]
+fn manual_concat(n int) []Row {
+	mut rows := make_rows(n)
+	tail := unsafe { rows[1..] }
+	out := arrays.concat(tail, ...rows[..1])
+	unsafe { rows.free() }
+	return out
+}
+
+fn concat_in_callee(a []Row, b []Row) []Row {
+	return arrays.concat(a, ...b)
+}
+
+fn concat_through_callee(n int) []Row {
+	mut rows := make_rows(n)
+	out := concat_in_callee(rows[1..], rows[..1])
+	unsafe { rows.free() }
+	return out
+}
+
+fn last_of[T](values []T) T {
+	mut found := []T{}
+	for value in values {
+		found << value
+	}
+	return found[found.len - 1]
+}
+
+fn generic_loop(n int) Row {
+	mut rows := make_rows(n)
+	x := last_of(rows[..2])
+	unsafe { rows.free() }
+	return x
+}
+
+fn insert_rows(n int) []Row {
+	mut rows := make_rows(n)
+	mut out := []Row{}
+	if rows[1..].len > 0 {
+		out.insert(0, rows)
+	}
+	unsafe { rows.free() }
+	return out
+}
+
+fn insert_rows_scope(n int) []Row {
+	rows := make_rows(n)
+	mut out := []Row{}
+	out.insert(0, rows)
+	return out
+}
+
+@[manualfree]
+fn manual_insert_rows(n int) []Row {
+	mut rows := make_rows(n)
+	mut out := []Row{}
+	if rows[1..].len > 0 {
+		out.insert(0, rows)
+	}
+	unsafe { rows.free() }
+	return out
+}
+
+fn prepend_rows(n int) []Row {
+	mut rows := make_rows(n)
+	mut out := []Row{}
+	if rows[1..].len > 0 {
+		out.prepend(rows)
+	}
+	unsafe { rows.free() }
+	return out
+}
+
+@[manualfree]
+fn manual_prepend_rows(n int) []Row {
+	mut rows := make_rows(n)
+	mut out := []Row{}
+	if rows[1..].len > 0 {
+		out.prepend(rows)
+	}
+	unsafe { rows.free() }
+	return out
+}
+
+@[manualfree]
+fn manual_guard(n int) []Row {
+	mut rows := make_rows(n)
+	mut out := []Row{}
+	if x := rows[1] {
+		out << x
+	}
+	if x := rows[1..][0] {
+		out << x
+	}
+	unsafe { rows.free() }
+	return out
+}
+
+@[manualfree]
+fn manual_guard_value(n int) Row {
+	mut rows := make_rows(n)
+	mut count := rows[1..].len
+	x := if row := rows[count - n + 2] { row } else { Row{} }
+	unsafe { rows.free() }
+	return x
+}
+
+fn shared_with_generic_code(n int) {
+	for out in [concat_then_free(n), manual_concat(n), concat_through_callee(n)] {
+		assert out.len == n
+		check(out[0], 6)
+		check(out[n - 1], 5)
+	}
+	x := generic_loop(n)
+	check(x, 6)
+}
+
+fn inserted(n int) {
+	for out in [insert_rows(n), insert_rows_scope(n), manual_insert_rows(n), prepend_rows(n),
+		manual_prepend_rows(n)] {
+		assert out.len == n
+		check(out[0], 5)
+		check(out[1], 6)
+	}
+}
+
+fn guarded(n int) {
+	out := manual_guard(n)
+	assert out.len == 2
+	check(out[0], 6)
+	check(out[1], 6)
+	x := manual_guard_value(n)
+	check(x, 6)
 }
 
 fn main() {
@@ -285,6 +425,16 @@ fn main() {
 	m := manual_append(n)
 	assert m.len == n
 	check(m[1], 6)
+	d := appended(n)
+	assert d.len == 2 * n
+	check(d[1], 6)
+	check(d[n + 1], 6)
+	// These can leak, but must not free an element that the result still has.
+	for _ in 0 .. 3 {
+		shared_with_generic_code(n)
+		inserted(n)
+		guarded(n)
+	}
 	// The checker does not see the types of a generic body, so these can leak.
 	mut b := Box[Row]{
 		items: make_rows(n)

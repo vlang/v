@@ -11971,8 +11971,10 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 		// elements then too, as the end of a scope does. The other methods keep the buffer.
 		// The checker sees only `T` in the body of a generic instance, so a value that it read
 		// from the array was not copied and can still share an element (a leak is safe there).
+		// The same holds for an array that such code got (see ownership_autofree_note_array_free).
 		shared_method := if method == 'free' && t.tc.autofree_mode
-			&& t.active_specialization_args.ids.len == 0 {
+			&& t.active_specialization_args.ids.len == 0
+			&& t.tc.ownership_array_free_drops_sliced_elements(t.child(node, 0)) {
 			'is_slice_view'
 		} else {
 			'needs_unique_shrink'
