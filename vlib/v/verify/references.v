@@ -94,6 +94,9 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 			return g.address_of(expr, mut state)
 		}
 		if expr.kind == .struct_init && expr.value_text().starts_with('chan ') {
+			if !g.is_modeled_channel(expr, g.a.child_node(node, 0).value) {
+				return g.unmodeled_channel(expr, mut state)
+			}
 			return g.new_channel(expr)
 		}
 		if expr.kind == .spawn_expr {

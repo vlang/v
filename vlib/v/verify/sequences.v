@@ -242,7 +242,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		return g.fresh_scalar(g.source_text(node), g.scalar(node, value.pointee)!)
 	}
 	if value.typ == .dictionary {
-		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
+		found := g.map_lookup(g.a.child(node, 0), value, g.a.child(node, 1), mut state)!
 		return Value{ ...found, present: '' }
 	}
 	if value.typ == .opaque { return g.opaque_index(node, value, mut state) }
@@ -388,6 +388,9 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 	if source in string_pseudo_variables {
 		return g.fresh_text(source)
 	}
+	if source.len > 1 && source[0] == `r` && source[1] in [`'`, `"`] && !g.in_contract {
+		return g.fresh_text(source)
+	}
 	if source.len == 0 || (source[0] != u8(39) && source[0] != u8(34)) {
 		return g.failure(node, 'prefixed string literals are unsupported')
 	}
@@ -480,11 +483,9 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 	g.constant_stack << key
 	defer { g.constant_stack.delete_last() }
 	mut constant_state := State{}
-	saved_branch := g.in_value_branch
 	saved_enum := g.expected_enum
 	mut value := g.expression(id, mut constant_state) or {
 		if g.in_contract || g.constant_stack.len > 1 { return err }
-		g.in_value_branch = saved_branch
 		g.expected_enum = saved_enum
 		// Nothing is known about a constant that the model cannot evaluate.
 		Value{

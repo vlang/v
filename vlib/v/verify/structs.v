@@ -556,7 +556,7 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	for id in children[1..] {
 		init := g.a.node(id)
 		if init.kind != .field_init || init.children_count != 1 || init.value == ''
-			|| init.value in initialized || g.contains_value_branch(id) {
+			|| init.value in initialized {
 			return g.failure(init, 'expected unique named scalar field initializers')
 		}
 		initialized[init.value] = true
@@ -575,6 +575,13 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	result = Value{
 		...result
 		fields: fields
+	}
+	if children[1..].any(g.contains_value_branch(it) && g.can_change(it)) {
+		// V can run the statements of a branch before it copies the base.
+		effects := g.effects_since(start, state)
+		if effects.changed.len > 0 || effects.memory {
+			return g.failure(node, 'the value depends on the evaluation order of a call that changes it')
+		}
 	}
 	result = g.reread_buffers(result, start, state)
 	if result.typ == .record { g.record_invariant(node, result, mut state, false)! }
@@ -821,7 +828,7 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 // assign_header translates `buf.len = n`, `buf.flags |= f` and `buf.data = p` of a
 // local array or string, as `unsafe` code writes them.
 fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string, mut state State) ! {
-	if g.in_value_branch || g.in_contract || g.constant_stack.len > 0
+	if g.in_contract || g.constant_stack.len > 0
 		|| state.bindings[name].value.fixed_length >= 0 {
 		return g.failure(lhs, 'expected a struct field')
 	}
