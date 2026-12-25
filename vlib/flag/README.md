@@ -10,6 +10,8 @@ The module supports several flag "styles" like:
 
 * POSIX short style (`-v`)
 * POSIX short style repeats (`-vvvvv`)
+* Unix style (`style: .unix`): `--long` strictly for long flags, `-v`, bundled bools
+  (`-abc`), attached (`-oapp.out`) or separate (`-o app.out`) short values
 * GNU long style (`--long` / `--long=value` / `--long value`)
 * Go `flag` module style (`-flag`, `-flag-name`, `-flag=value`, `-flag value` and GNU long)
 * V style (`-v`,`-version`)

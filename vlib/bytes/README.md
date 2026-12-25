@@ -28,6 +28,8 @@ assert bytes.replace([u8(1), 2], []u8{}, [u8(0)], -1) == [u8(0), 1, 0, 2, 0]
   empty part. An empty separator returns one copy of the whole input.
 - `split_n` returns no parts for `n == 0` and all parts for `n < 0`. For positive `n`,
   it returns at most `n` parts and keeps the unsplit remainder in the last part.
+- `split_safe`, `split_n_safe`, `split_after_safe` and `split_after_n_safe` mirror
+  their counterparts and return an error instead of panicking when an allocation fails.
 - `repeat` returns an empty array for a nonpositive count or empty input.
 
 Empty-separator behavior is byte-oriented even for UTF-8 text. For example, the

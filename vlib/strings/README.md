@@ -103,7 +103,8 @@ Self-transfer does nothing, and an empty source leaves both buffers unchanged. U
 `split_after(s, sep)` retains each separator in its preceding piece, including a final empty
 piece after a trailing separator. An empty separator returns `[s]`. `equal_fold(a, b)` folds
 ASCII letters only. `last_index_any(s, chars)` searches bytes and returns a byte index or `-1`;
-use `contains_rune(s, r)` to search for a complete Unicode rune.
+`index_rune(s, r)` and `last_index_rune(s, r)` search for a complete Unicode rune and return
+its byte index or `-1`; use `contains_rune(s, r)` to test for a rune.
 
 `indent(s, prefix, skip_first)` adds `prefix` to each line separated by `\n`.
 When `skip_first` is true, the first line is unchanged. Empty lines are also prefixed,
