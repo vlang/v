@@ -204,3 +204,21 @@ fn count(n int)
 	assert changed.exit_code == 1 && changed.output.contains('same return value'), changed.output
 	assert changed.output.contains('"counterexample":[{'), changed.output
 }
+
+fn test_verify_edits_check_vlib_candidates_without_changing_the_input() ! {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	source := os.join_path(@VMODROOT, 'vlib', 'v', 'skills', 'testdata', 'verifyedits', 'sample.v')
+	original := os.read_file(source)!
+	dir := os.join_path(os.vtmp_dir(), 'verify_vlib_' + rand.uuid_v4())
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	output := os.join_path(dir, 'fixed.v')
+	args := [@VEXE, '-no-prod-options', 'verify', '--agent', '--solver', solver]
+	proposal := os.exec([...args, '--only', 'identity', '--infer-contracts', source])
+	assert proposal.output.contains('"edits_verified":true'), proposal.output
+	assert os.read_file(source)! == original
+	repair := os.exec([...args, '--repair', output, source])
+	assert repair.exit_code == 1 && repair.output.contains('"edits_verified":true'), repair.output
+	assert !os.read_file(output)!.contains('hole: identity')
+	assert os.read_file(source)! == original
+}

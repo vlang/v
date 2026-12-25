@@ -374,6 +374,9 @@ requires `x < 9223372036854775807`. Review the intended input domain. A stronger
 precondition can exclude the very input that exposed a defect. Inference checks the
 proposal for the selected function and never applies it to the source or callers.
 
+For a file in `vlib`, both commands type-check the proposed edit in a temporary copy of
+the module with its active sibling files. The original file stays unchanged.
+
 Both commands keep the original exit status and counts. A failing input can return 1
 with a verified candidate. Inspect `edits_verified` and `repair_written`. The `edits`
 array gives the file, function, kind, zero-based byte offsets `start` and `end`

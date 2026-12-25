@@ -17,7 +17,7 @@ fn (mut report VerificationReport) validate_edits(project VerificationProject, c
 		if input.file == root.file { sources[i] = verify.SourceFile{ ...input, source: source } }
 	}
 	candidate := VerificationProject{ ...project, sources: sources }
-	check_project_sources(candidate)!
+	compile_project_snapshot(candidate, '', '', original_root: root)!
 	program := verify.generate_selected(sources, int(sizeof(int)) * 8,
 		only:         report.only
 		requirements: report.requirements

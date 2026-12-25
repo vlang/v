@@ -99,6 +99,7 @@ A `@[total]` function can use `assert i >= 0, 'decreases'` in a countdown loop.
 
 For repairs and contract previews, inspect `edits_verified` separately from `exit_code`.
 The original input may still fail. Review proposed preconditions before adopting them.
+For a file in `vlib`, both commands check the edited copy and leave the input unchanged.
 
 ## Choosing proof obligations
 
