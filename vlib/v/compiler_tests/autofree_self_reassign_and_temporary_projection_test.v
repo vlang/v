@@ -239,7 +239,7 @@ fn test_autofree_releases_values_replaced_by_calls_using_their_old_values() {
 			'nested':                3
 			'array_tuple_method':    10
 			'array_tuple_function':  10
-			'mutable_alias':         1
+			'mutable_alias':         2 // the old array and its copy in the result of `grow`
 			'callback_shadow':       1
 			'manual_single':         2
 			'manual_multiple':       4
