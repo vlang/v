@@ -118,7 +118,7 @@ jobs:
         id: vet_and_fmt_tools_work
         if: ${{ success() && !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          # bootstrap-windows, which this job needs, checks all files with `v test-cleancode`.
+          # sanitize-address-msvc in sanitized_ci.yml checks all files with `v test-cleancode`.
           .\.github\workflows\setup_windows_tool_cache.ps1 -Verify
           v fmt -verify cmd/tools/vfmt.v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

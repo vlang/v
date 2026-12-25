@@ -193,6 +193,55 @@ fn test_cross_output_generates_the_macos_vlibc_runtime() {
 	}
 }
 
+fn test_cross_output_refuses_macos_arm64_freestanding() {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_macos_arm64_freestanding_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, "fn main() {\n\tprintln('bare')\n}\n")!
+	out := os.join_path(dir, 'out.c')
+	// macos_bare's standalone runtime has no arm64 version of its startup.
+	for extra in [[]string{}, ['-shared']] {
+		refused := os.exec([vexe, '-no-retry-compilation', '-cross', '-os', 'macos', '-arch', 'arm64',
+			'-freestanding', ...extra, '-o', out, src])
+		assert refused.exit_code == 1, '${extra}: ${refused.output}'
+		assert refused.output.contains('portable C output (`-cross`, `-os cross`) does not support -freestanding for a macos arm64 target'), '${extra}: ${refused.output}'
+		assert !refused.output.contains('asm amd64'), '${extra}: ${refused.output}'
+		assert !os.exists(out), '${extra}'
+	}
+	// The refusal covers neither the C source of the target itself nor amd64.
+	for flags in [['-os', 'macos', '-arch', 'arm64'], ['-cross', '-os', 'macos', '-arch', 'amd64']] {
+		accepted := os.exec([vexe, '-no-retry-compilation', ...flags, '-freestanding', '-o', out,
+			src])
+		assert accepted.exit_code == 0, '${flags}: ${accepted.output}'
+		assert os.exists(out), '${flags}'
+		os.rm(out)!
+	}
+}
+
+fn test_native_macos_arm64_freestanding_builds_with_the_c_backend() {
+	$if !macos || !arm64 {
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'v_native_macos_arm64_freestanding_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	src := os.join_path(dir, 'm.v')
+	os.write_file(src, "fn main() {\n\tcounts := {\n\t\t'bare': 3\n\t}\n\tprintln(counts)\n}\n")!
+	command := [vexe, '-no-retry-compilation', '-b', 'c', '-cc', 'cc', '-freestanding']
+	binary := os.join_path(dir, 'm')
+	built := os.exec([...command, '-o', binary, src])
+	assert built.exit_code == 0, built.output
+	ran := os.exec([binary])
+	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == "{'bare': 3}"
+	for args in [['-shared', '-o', os.join_path(dir, 'm.dylib')], ['-o', os.join_path(dir, 'm.o')],
+		['-check']] {
+		result := os.exec([...command, ...args, src])
+		assert result.exit_code == 0, '${args}: ${result.output}'
+	}
+}
+
 fn test_cross_output_compiles_generic_method_values_in_preserved_branches() {
 	// Generate for a different compiler so the runtime branch is inactive while
 	// V checks the source, then compile and execute that branch as portable C.

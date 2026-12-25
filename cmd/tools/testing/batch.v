@@ -511,11 +511,14 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	mut source := test_code_text(original)
 	// A `testsuite_begin` that only unsets environment variables does the same when it
 	// runs once for a whole batch of files that all have it (see test_env_cleanup_hook).
+	// In a file that allows batching it is a hook like any other.
 	mut hook := ''
-	if cleanup := test_env_cleanup_hook(source, original) {
-		source = source[..cleanup.start] + ' '.repeat(cleanup.end - cleanup.start) +
-			source[cleanup.end..]
-		hook = cleanup.text
+	if !allowed {
+		if cleanup := test_env_cleanup_hook(source, original) {
+			source = source[..cleanup.start] + ' '.repeat(cleanup.end - cleanup.start) +
+				source[cleanup.end..]
+			hook = cleanup.text
+		}
 	}
 	// The code alone: a word in a comment neither runs nor declares anything.
 	code := test_text(source)

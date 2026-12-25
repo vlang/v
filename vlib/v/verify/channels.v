@@ -2,6 +2,52 @@ module verify
 
 import v.flat
 
+// is_modeled_channel reports whether the proof can follow the contents of the new
+// channel `name`: a buffer of numbers whose handle stays in this function.
+fn (g &Generator) is_modeled_channel(node &flat.Node, name string) bool {
+	if g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() { return true }
+	element := g.scalar(node, node.value_text()[5..]) or { return false }
+	if !element.is_scalar() || node.children_count != 1 { return false }
+	function := g.functions[g.function_name] or { return true }
+	return !function.body.any(g.gives_away(it, name))
+}
+
+// gives_away reports whether a statement stores the handle `name`, sends it, waits for it
+// in a `select` or calls one of its methods.
+fn (g &Generator) gives_away(id flat.NodeId, name string) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	children := g.a.children_of(node)
+	stored := match node.kind {
+		.selector {
+			if node.value in ['len', 'cap'] { []flat.NodeId{} } else { children }
+		}
+		.assign, .index_assign, .selector_assign {
+			if children.len > 1 { children[1..] } else { children }
+		}
+		.infix {
+			if node.op == .arrow { children[1..] } else { []flat.NodeId{} }
+		}
+		.field_init, .array_literal, .map_init, .return_stmt { children }
+		.select_branch { return g.mentions(id, name) }
+		else { []flat.NodeId{} }
+	}
+	if stored.any(g.names_ident(it, name)) { return true }
+	return children.any(g.gives_away(it, name))
+}
+
+// unmodeled_channel translates `chan T{cap: n}` without following what it holds.
+fn (mut g Generator) unmodeled_channel(node &flat.Node, mut state State) !Value {
+	for id in g.a.children_of(node) {
+		field := g.a.node(id)
+		if field.kind != .field_init || field.value != 'cap' || field.children_count != 1 {
+			return g.failure(node, 'expected a channel capacity')
+		}
+		g.forget_value(g.a.child(field, 0), mut state)!
+	}
+	return Value{ typ: .opaque, type_name: node.value_text() }
+}
+
 // A private FIFO needs no schedule assumptions. Its logical indices advance
 // monotonically modulo the word size. The live window is bounded by capacity.
 fn (mut g Generator) new_channel(node &flat.Node) !Value {
@@ -56,8 +102,10 @@ fn (mut g Generator) channel_send(node &flat.Node, mut state State) ! {
 		g.unmodeled_send(node, mut state)!
 		return
 	}
-	queue := g.handle(owner, .channel, state)!
+	g.handle(owner, .channel, state)!
 	value := g.expression(g.a.child(node, 1), mut state)!
+	// The value can itself use the channel, as in `ch <- f() or { ch <- 1 2 }`.
+	queue := g.handle(owner, .channel, state)!
 	payload := g.convert_value(node, value, queue.element_type, '')!
 	room := '(bvult ${queue.length} ${queue.capacity})'
 	g.safety(node, 'channel send has space', room, mut state)

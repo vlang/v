@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module errors
 
 import encoding.utf8.east_asian

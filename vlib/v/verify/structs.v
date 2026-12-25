@@ -533,7 +533,9 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	if name in g.interfaces { return g.failure(node, 'unsupported struct update') }
 	if base.typ == .opaque {
 		// A base of the same type supplies every other field, so no default runs.
-		if base.type_name.trim_left('&') != type_name || type_name == '' {
+		if type_name == '' || (base.type_name.trim_left('&') !in ['', type_name]
+			&& g.aliases[base.type_name.trim_left('&')] or { '' } != type_name
+			&& g.aliases[type_name] or { '' } != base.type_name.trim_left('&')) {
 			return g.failure(node, 'a struct update requires a base of the same type')
 		}
 	} else if base.typ != .record || base.record_name != name || base.interface_name != '' {
@@ -554,7 +556,7 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	for id in children[1..] {
 		init := g.a.node(id)
 		if init.kind != .field_init || init.children_count != 1 || init.value == ''
-			|| init.value in initialized || g.contains_value_branch(id) {
+			|| init.value in initialized {
 			return g.failure(init, 'expected unique named scalar field initializers')
 		}
 		initialized[init.value] = true
@@ -573,6 +575,13 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	result = Value{
 		...result
 		fields: fields
+	}
+	if children[1..].any(g.contains_value_branch(it) && g.can_change(it)) {
+		// V can run the statements of a branch before it copies the base.
+		effects := g.effects_since(start, state)
+		if effects.changed.len > 0 || effects.memory {
+			return g.failure(node, 'the value depends on the evaluation order of a call that changes it')
+		}
 	}
 	result = g.reread_buffers(result, start, state)
 	if result.typ == .record { g.record_invariant(node, result, mut state, false)! }
@@ -819,7 +828,7 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 // assign_header translates `buf.len = n`, `buf.flags |= f` and `buf.data = p` of a
 // local array or string, as `unsafe` code writes them.
 fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string, mut state State) ! {
-	if g.in_value_branch || g.in_contract || g.constant_stack.len > 0
+	if g.in_contract || g.constant_stack.len > 0
 		|| state.bindings[name].value.fixed_length >= 0 {
 		return g.failure(lhs, 'expected a struct field')
 	}
@@ -868,6 +877,10 @@ fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string,
 // increment_field translates `s.field++` and `s.field--` on a mutable local
 // struct, including the overflow obligation.
 fn (mut g Generator) increment_field(node &flat.Node, lhs &flat.Node, mut state State) ! {
+	if g.writes_through_reference(g.a.child(node, 0), state) {
+		g.unmodeled_update(node, mut state)!
+		return
+	}
 	if lhs.children_count != 1 { return g.failure(node, 'increment requires a local variable') }
 	if g.a.child_node(lhs, 0).kind == .selector {
 		g.assign_nested_field(node, mut state)!
@@ -971,6 +984,13 @@ fn (g &Generator) set_field(node &flat.Node, mut fields map[string]string, key s
 			fields['${key}#len'] = value.length
 		}
 		.array {
+			if value.typ == .array && value.element_type != field.element_type
+				&& value.fixed_length >= 0 && value.fixed_length == field.fixed_length
+				&& !g.in_contract && !g.declares_checked_types() {
+				// Elements that are not modeled as numbers, or of a wider type.
+				fields[key] = g.fresh_array(field.element_type)
+				return
+			}
 			if value.typ != .array || value.element_type != field.element_type
 				|| value.fixed_length != field.fixed_length {
 				return g.failure(node, 'array value does not match the field `${key}`')
