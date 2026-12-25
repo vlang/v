@@ -1,9 +1,18 @@
-// A dial that fails must close only a socket that it opened itself. An SSLConn whose connect()
-// failed still holds the number of the caller's socket, and a later dial on it has to leave
-// that socket alone.
+// A dial that fails must close only a socket that it opened itself. An SSLConn still holds the
+// number of the socket of an earlier connect(), failed or shut down, or of an earlier dial() that
+// was shut down, and a later dial on it has to leave that number alone.
 import net
 import net.mbedtls
 import time
+
+const test_cert = $embed_file('../testdata/localhost_test_cert.pem').to_string()
+const test_key = $embed_file('../testdata/localhost_test_key.pem').to_string()
+
+fn testsuite_begin() {
+	// The TLS server threads below use mbedtls. With tcc on Windows a collection has hung such a
+	// thread (see client_socket_windows_test.c.v), and nothing here needs a collection.
+	gc_disable()
+}
 
 // answer_without_tls answers every connection with bytes that are no TLS record, so that the
 // handshake of the client fails, and keeps the connection open until the client closes it.
@@ -77,4 +86,100 @@ fn test_a_dial_to_a_name_that_is_too_long_leaves_the_socket_of_an_earlier_failed
 
 fn test_a_dial_to_a_port_that_is_not_one_leaves_the_socket_of_an_earlier_failed_connect_open() ! {
 	check_failed_dial_keeps_the_callers_socket('127.0.0.1', -1)!
+}
+
+// serve_tls_until_closed accepts one TLS connection and reads from it until the client is gone.
+fn serve_tls_until_closed(mut listener mbedtls.SSLListener) {
+	mut conn := listener.accept() or { return }
+	mut buf := []u8{len: 16}
+	for {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+	}
+	conn.shutdown() or {}
+}
+
+// new_tls_listener returns a TLS listener on a port of 127.0.0.1, and that port.
+fn new_tls_listener() !(&mbedtls.SSLListener, int) {
+	port := free_port()!
+	listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
+		cert:                   test_cert
+		cert_key:               test_key
+		in_memory_verification: true
+	})!
+	return listener, port
+}
+
+// check_failed_dial_after_a_shutdown_keeps_the_callers_socket makes a TLS connection over a socket
+// of the caller with connect(), shuts it down, then fails a dial to `host`:`port` on the same
+// SSLConn, and expects the caller's socket to be open.
+fn check_failed_dial_after_a_shutdown_keeps_the_callers_socket(host string, port int) ! {
+	mut listener, server_port := new_tls_listener()!
+	server := spawn serve_tls_until_closed(mut listener)
+	defer {
+		server.wait()
+		listener.shutdown() or {}
+	}
+	mut tcp := net.dial_tcp('127.0.0.1:${server_port}')!
+	defer {
+		tcp.close() or {}
+	}
+	mut conn := mbedtls.new_ssl_conn(validate: false)!
+	conn.connect(mut tcp, 'localhost')!
+	conn.shutdown()!
+	// Control: the shutdown itself leaves the caller's socket open.
+	tcp.peer_addr() or { assert false, 'the shutdown closed the socket of the caller: ${err}' }
+	mut dial_error := ''
+	conn.dial(host, port) or { dial_error = err.msg() }
+	assert dial_error != '', 'dialing `${host}:${port}` should have failed'
+	tcp.peer_addr() or {
+		assert false, 'the failed dial to `${host}:${port}` closed the socket of the caller: ${err}'
+	}
+}
+
+fn test_a_refused_dial_leaves_the_socket_of_an_earlier_connect_and_shutdown_open() ! {
+	check_failed_dial_after_a_shutdown_keeps_the_callers_socket('127.0.0.1', free_port()!)!
+}
+
+fn test_a_dial_to_a_name_that_is_too_long_leaves_the_socket_of_an_earlier_connect_and_shutdown_open() ! {
+	check_failed_dial_after_a_shutdown_keeps_the_callers_socket('a'.repeat(300), 443)!
+}
+
+fn test_a_failed_dial_leaves_a_socket_open_that_took_the_number_of_an_earlier_dial() ! {
+	mut listener, server_port := new_tls_listener()!
+	server := spawn serve_tls_until_closed(mut listener)
+	mut conn := mbedtls.new_ssl_conn(validate: false)!
+	conn.dial('127.0.0.1', server_port)!
+	number := conn.handle
+	conn.shutdown()!
+	server.wait()
+	listener.shutdown()!
+	// The system can give the number of a closed socket to a new one. This test can only see a
+	// wrong close when that happens here.
+	mut others := []&net.TcpListener{}
+	defer {
+		for mut other in others {
+			other.close() or {}
+		}
+	}
+	mut reused := false
+	for _ in 0 .. 200 {
+		others << net.listen_tcp(.ip, '127.0.0.1:0')!
+		if others.last().sock.handle == number {
+			reused = true
+			break
+		}
+	}
+	mut dial_error := ''
+	conn.dial('a'.repeat(300), 443) or { dial_error = err.msg() }
+	assert dial_error != ''
+	if !reused {
+		eprintln('> no new socket took the number of the dialed one, so nothing was checked')
+		return
+	}
+	others.last().addr() or {
+		assert false, 'the failed dial closed a socket that had taken the number of an earlier dial: ${err}'
+	}
 }

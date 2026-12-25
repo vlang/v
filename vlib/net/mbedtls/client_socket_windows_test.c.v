@@ -219,6 +219,33 @@ fn test_dial_goes_on_to_the_next_address_when_a_socket_is_refused() ! {
 	check_failed_dial('localhost', free_port(.ip)!, 1, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
 }
 
+// A dial and a shutdown leave the number of the closed socket in the SSLConn. A later dial that
+// fails must not hand that number to mbedtls_net_free, which would close whatever has it by then.
+fn test_a_failed_dial_after_a_dial_and_a_shutdown_frees_no_closed_socket() ! {
+	stale_frees := C.v_mbedtls_test_stale_free_count()
+	before := open_socket_count()
+	port := free_port(.ip)!
+	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
+		cert:                   test_cert
+		cert_key:               test_key
+		in_memory_verification: true
+	})!
+	server := spawn accept_one(mut listener)
+	mut conn := mbedtls.new_ssl_conn(validate: false)!
+	conn.dial('127.0.0.1', port)!
+	conn.write_string('ping')!
+	mut buf := []u8{len: 16}
+	conn.read(mut buf)!
+	conn.shutdown()!
+	server.wait()
+	listener.shutdown()!
+	mut dial_error := ''
+	conn.dial('127.0.0.1', free_port(.ip)!) or { dial_error = err.msg() }
+	assert dial_error != '', 'dialing a port that nothing listens on should have failed'
+	assert C.v_mbedtls_test_stale_free_count() == stale_frees, 'the failed dial freed the socket of the dial before it'
+	assert open_socket_count() == before
+}
+
 // The two counters that the tests above expect to stand still have to count. This test comes
 // last, because it leaves both of them above zero.
 fn test_the_hooks_count_an_inheritable_socket_and_a_free_of_a_closed_socket() ! {
