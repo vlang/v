@@ -4901,6 +4901,13 @@ fn (mut g Gen) emit_phi_copy_value(src_id int, dst_id int) {
 		}
 		return
 	}
+	// A spilled integer zero needs no scratch register. Preserve the
+	// representation of floating-point constants, including negative zero.
+	if g.value_home_reg(dst_id) == 0 && g.is_zero_const(src_id)
+		&& !g.is_float_type(g.m.values[src_id].typ) {
+		g.store_val(int(xzr), dst_id)
+		return
+	}
 	src_reg := g.load_val(src_id, 8)
 	g.store_val(src_reg, dst_id)
 }

@@ -221,6 +221,27 @@ fn test_scalar_zero_stores_use_zero_register() {
 	}
 }
 
+fn test_spilled_phi_zero_uses_zero_register_only_for_integers() {
+	for floating in [false, true] {
+		mut m := ssa.Module.new()
+		typ := if floating { m.type_store.get_float(64) } else { m.type_store.get_int(64) }
+		f := m.new_function('spill', typ)
+		block := m.add_block(f, 'entry')
+		dst := m.add_value(.phi_result, typ, 'dst', -1)
+		zero := m.get_or_add_const(typ, if floating { '-0.0' } else { '0' })
+		m.add_instr(.assign, block, typ, [dst, zero])
+		mut g := Gen.new(m)
+		g.reset_value_slots(&m.funcs[f])
+		g.set_stack_slot(dst, -8)
+		g.emit_phi_copy_value(zero, dst)
+		if floating {
+			assert g.text_words == [u32(0xb24103e8), asm_stur(Reg(8), fp, -8)]
+		} else {
+			assert g.text_words == [asm_stur(xzr, fp, -8)]
+		}
+	}
+}
+
 fn test_constant_materialization_skips_redundant_halfwords() {
 	mut m := ssa.Module.new()
 	mut g := Gen.new(m)
