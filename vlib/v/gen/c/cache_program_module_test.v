@@ -1921,7 +1921,7 @@ fn test_heap_local_address_expr_copies_selector_from_stack_alias() {
 		assert false, 'expected a selected field in stack-aliased storage to escape through a heap copy'
 		return
 	}
-	assert heap_expr == '(i64*)memdup(&p->x, sizeof(i64))'
+	assert heap_expr == '(i64*)memdup_noscan(&p->x, sizeof(i64))'
 	g.declare_local_pointer_alias_source_kind(p_owner, 'arg', true)
 	mut_param_expr := g.heap_local_address_expr(amp_selector_id, int_ptr) or {
 		assert false, 'expected a selected field backed by a mut parameter to keep its address'

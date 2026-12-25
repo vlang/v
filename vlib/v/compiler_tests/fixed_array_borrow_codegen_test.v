@@ -91,11 +91,11 @@ fn main() {
 	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method'] {
 		body := fixed_array_borrow_body(source, name)
 		assert body.len > 0, name
-		assert !body.contains('memdup('), body
+		assert !body.contains('memdup'), body
 	}
 	for name in ['params_retained', 'params_retained_pointer', 'params_forwarded'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup_noscan('), body
 	}
 	run_fixed_array_borrow_fixture(binary)
 	assert warnings.exit_code == 0, warnings.output
@@ -158,9 +158,9 @@ fn main() {
 		'-cc', @CCOMPILER])!
 	for name in ['shadowed_local', 'shadowed_nested', 'shadowed_parameter'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup_noscan('), body
 	}
-	assert !fixed_array_borrow_body(source, 'after_sibling_shadow').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'after_sibling_shadow').contains('memdup')
 	run_fixed_array_borrow_fixture(binary)
 }
 
@@ -214,11 +214,12 @@ fn main() {
 ')!
 	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals'])!
 	// the element address reaches only callees that read through it, two calls deep
-	assert !fixed_array_borrow_body(source, 'elem_borrowed').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'elem_borrowed').contains('memdup')
 	// stored, returned, forwarded to a retainer, or through a recursion not yet known to borrow
 	for name in ['elem_stored', 'elem_returned', 'forwarded_retained', 'recursive_caller'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		// promoted structs without pointers use memdup_noscan, plain fixed arrays memdup
+		assert body.contains('memdup'), body
 	}
 	run_fixed_array_borrow_fixture(binary)
 }
@@ -245,8 +246,8 @@ fn main() {
 ')!
 	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation'])!
 	// specialized during monomorphization, before the callee's body is transformed
-	assert !fixed_array_borrow_body(source, 'generic_borrowed_T_v_int').contains('memdup(')
-	assert fixed_array_borrow_body(source, 'generic_retained_T_v_int').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'generic_borrowed_T_v_int').contains('memdup')
+	assert fixed_array_borrow_body(source, 'generic_retained_T_v_int').contains('memdup_noscan(')
 	run_fixed_array_borrow_fixture(binary)
 }
 
@@ -289,11 +290,11 @@ fn main() {
 ')!
 	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals'])!
 	// an element handed by mut to a borrowing callee, and elements copied into value parameters
-	assert !fixed_array_borrow_body(source, 'by_elem_and_copy').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'by_elem_and_copy').contains('memdup')
 	// kept by the callee, or passed where the parameter takes the address (voidptr, interface)
 	for name in ['elem_retained', 'voidptr_retained', 'interface_retained'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup'), body
 	}
 	run_fixed_array_borrow_fixture(binary)
 }
@@ -321,7 +322,7 @@ fn main() {
 	// `p[1]` calls the method, which keeps its receiver: the caller's array must outlive the frame
 	for name in ['copy_retained', 'scalar_retained'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup_noscan('), body
 	}
 	run_fixed_array_borrow_fixture(binary)
 }
