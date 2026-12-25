@@ -55,6 +55,25 @@ reciprocals when the corresponding positive power would overflow.
 `is_power_of_two` and `next_power_of_two` operate on `u64`; the latter returns zero when the
 next power cannot fit. `classify` distinguishes NaN, infinite, normal, subnormal and zero.
 
+`fmaf(x, y, z)` computes a single-rounded binary32 multiply-add in pure V using exact
+128-bit fixed-point arithmetic, without forming an intermediate rounded product.
+`truncf`, `ceilf`, `floorf`, `nearbyint` and `nearbyintf` provide portable rounding
+toward zero, toward +inf, toward -inf, and to nearest ties-to-even (the default
+FE_TONEAREST rounding mode) for both binary32 and binary64. Signed zero, infinities
+and NaN are preserved as specified by IEEE 754.
+
+Pure-V fallbacks for `sin`, `cos`, `sincos`, `exp`, `exp2` and `pow` are exposed as
+`pure_sin`, `pure_cos`, `pure_sincos`, `pure_exp`, `pure_exp2`, `pure_pow` and
+`pure_powf`, so freestanding and WASM builds can call them directly. Passing
+`-d vmath_pure` selects these implementations for the default `sin`/`cos`/`sinf`/
+`cosf`/`exp`/`exp2`/`pow`/`powf` entry points on the C backend as well; without it,
+the hosted math library remains the default. Accuracy against libm on normal ranges
+is within 2 ulp for `pure_sin`/`pure_cos`/`pure_sincos`, 1 ulp for `pure_exp`, and
+a few ulp for `pure_pow` on moderate exponents. Near zeros of `sin`/`cos` the fixed
+absolute argument-reduction error (~1e-18) can reach ~50 ulp relative to a tiny
+result, and large `pow` exponents amplify the error of `log(x)` proportionally;
+use libm when full 1-ulp accuracy is required in those regions.
+
 To run the pure V math tests, use `v -d pure_v_math -exclude '@vlib/math/*.c.v' test vlib/math/`.
 The define selects the portable implementations for tests that exercise both source families.
 Both families test the same single-round `fma` behavior.
