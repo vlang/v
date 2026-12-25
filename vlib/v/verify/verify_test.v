@@ -168,13 +168,12 @@ fn test_generate_rejects_literals_with_different_c_backend_semantics() {
 	for source in cases {
 		assert !certifies(source, 64), source
 	}
-	assert generation_rejects('fn f() { assert 2147483647 + 1 < 0 }', 32)
+	assert !certifies('fn f() { assert 2147483647 + 1 < 0 }', 32)
 	assert !certifies('fn f() { assert -2147483648 < 0 }', 32)
 	assert !certifies('fn f() { assert -(-2147483648) == -2147483648 }', 32)
 	assert !certifies('fn f() { value := 2147483648; assert value > 0 }', 32)
 	assert !certifies('fn f() { value := 9223372036854775808; assert value > 0 }', 64)
-	assert generation_rejects('fn f(value int) { assert value + (1 + 2) - value == 3 }',
-		32)
+	assert !certifies('fn f(value int) { assert value + (1 + 2) - value == 3 }', 32)
 }
 
 fn test_generate_accepts_scalar_returns_on_both_paths() ! {

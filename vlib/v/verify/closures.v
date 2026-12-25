@@ -152,9 +152,7 @@ fn (mut g Generator) literal_body(node &flat.Node, function Function, statements
 		g.in_literal = false
 		g.memory_write()
 	}
-	if statements.any(g.a.node(it).kind == .defer_stmt) {
-		return g.failure(node, 'a defer in a function literal is unsupported')
-	}
+	// A `return` runs the defers of the literal, and so does its end.
 	g.statements(statements, mut body)!
 	if function.result_type != .void && body.path != 'false' {
 		return g.failure(node, 'non-void function must return on every path')

@@ -710,8 +710,9 @@ pub fn update() {
 Indexed writes have the same bounds checks as reads. Compound updates also check arithmetic
 safety. Start a mutable dynamic array with an array literal of scalars, an initializer such as
 `[]int{len: n, cap: m, init: v}`, or a dynamic array's `.clone()`. A length or capacity must
-not be negative, and `init` may not use `index` or call functions; `[N]T{init: v}` fills a
-fixed array. Reassignment follows the same rules. Fixed arrays support element updates and
+not be negative; `[N]T{init: v}` fills a fixed array. The elements are unknown when `init` uses
+`index` or calls a function, and it is then checked for one arbitrary element. Reassignment
+follows the same rules. Fixed arrays support element updates and
 copies of the same shape.
 
 `a << x` appends one element, and `a << b` every element of an array `b`. The new length is
@@ -725,13 +726,14 @@ in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x
 call and another one after it. Such an operand has an unknown value when a call in another
 operand can change it. A check of such an operand must hold in both orders: `10 / p.x + f(mut
 p)` has to prove that `p.x` is not zero before the call and for any value after it. The
-precondition of `needs(p.x)` in `needs(p.x) + f(mut p)` is checked for both too. The function is
-skipped when such an operand can leave it, or when its checks differ after the call; the divisor
-of `n / 2` is the same in either order. What `needs` ensures about `p.x` is not assumed after
-such an expression. Nothing that one operand establishes, such as the postcondition `n != 0` of
-`needs(n)`, is used to check another one, as in `needs(n) + 10 / n`. The same holds for a struct
-literal that lists its fields in another order than their declaration, or that has an array or
-map literal in a field, which V builds first.
+precondition of `needs(p.x)` in `needs(p.x) + f(mut p)` is checked for both too. When such an
+operand can leave the function, or its checks differ after the call, the goal `value does not
+depend on the evaluation order` is reported, which is never proved: evaluate the operands in
+statements of their own. The divisor of `n / 2` is the same in either order. What `needs` ensures
+about `p.x` is not assumed after such an expression. Nothing that one operand establishes, such as
+the postcondition `n != 0` of `needs(n)`, is used to check another one, as in `needs(n) + 10 / n`.
+The same holds for a struct literal that lists its fields in another order than their declaration,
+or that has an array or map literal in a field, which V builds first.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
@@ -796,8 +798,8 @@ Start with a map literal or an empty typed map. Keys must be `int` expressions o
 string literals. Values must be integers or Booleans. A map with other keys or values, such as
 `{ 'a': [1, 2] }` or `seen[name] = 1`, is opaque: the entries are checked and reads are unknown.
 Each local map supports up to 64 entries and writes combined, counting both sides of a branch
-and unrolled iterations. Aliases, deletion, map parameters, whole-map assignments and updates to
-outer maps in invariant loops are unsupported.
+and unrolled iterations. A function that goes beyond this, or changes a map in a loop that is
+checked for one arbitrary iteration, is checked with maps whose contents are unknown.
 
 Functions returning `?T` or `!T` can return an integer or Boolean payload. They can also return
 `none` or `error('message')`, respectively. Handle a direct call with an `if` binding, an `or`
@@ -812,8 +814,11 @@ functions.
 
 `a.filter(e)`, `a.any(e)`, `a.all(e)`, `a.count(e)` and `a.map(e)` with an expression over
 `it` check the expression once for an arbitrary element of the array's type, which covers every
-element; the result is a fresh Boolean, count or opaque array. A body that assigns to a local
-is skipped, since V runs it once per element.
+element; the result is a fresh Boolean, count or opaque array. When the expression changes
+something, as in `a.map(f(mut p))`, it is checked like a loop with one arbitrary iteration.
+
+A database query `sql db { ... }` is unseen code with an unknown result. Its operands are checked
+when they are names, fields or literals; a query with calls or arithmetic is skipped.
 
 ## Check an emitted C function
 
@@ -872,7 +877,7 @@ The command stops at C source generation without running the user program.
 | Constants | Lazily checked supported scalar and array initializers |
 | Compile time | Type sizes, statement `$if` for the host target, target-specific files |
 | C interoperability | Standard C `abs` and GCC/Clang `clz`, `ctz` and `popcount` builtins |
-| Inline assembly | AArch64 `mul`, `umulh`, `adds` and `adc` on 64-bit registers |
+| Inline assembly | AArch64 `mul`, `umulh`, `adds` and `adc`; `asm volatile` as unseen code |
 | Unsafe code | `unsafe` blocks of supported code, scalar reinterpretation `*unsafe { &T(&x) }` |
 | Enums | Literal members, `.member` in typed contexts, `@[flag]`, matches without `else` |
 | Type aliases | Aliases of scalar, string and array types, as `type Duration = i64` |
@@ -894,7 +899,7 @@ backend; FastC, native backends, and alternative modes that change semantics are
 
 Functions using unsupported loop forms, 128-bit arithmetic,
 other multiple assignments, unsupported `match` forms, globals, shared memory, unsupported
-`defer` forms, other unsafe code or assembly, or other compile-time constructs are skipped.
+`defer` forms, other unsafe code, or other compile-time constructs are skipped.
 This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
@@ -914,7 +919,9 @@ belong to the trusted C toolchain, like the headers of the default C preamble. R
 conditionals (`#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`), `#error` and `#warning`
 are emitted into the C directive section and only guard other directives. V emits lowercase
 local names and module-prefixed global names, so a `#define`, `#undef` or `#flag -D`/`-U` of
-a macro without lowercase letters, such as `-DGC_THREADS`, cannot rename them. `CUSTOM_DEFINE_`
+a macro without lowercase letters, such as `-DGC_THREADS`, cannot rename them. Nor can a macro
+`V_<MODULE>_NAME` of the C code of that module, or a `-D` flag for an x86 intrinsic, as in
+`-D_mm_pause=yield`. `CUSTOM_DEFINE_`
 macros carry `-d` flags, which `$if flag ?` already leaves undecided, and a `#define` of a name
 that the same file declares as `fn C.name` is a shim reached only through `C.name(...)`. Other
 macros, `-include`, `-imacros`, `#pragma` and unknown directives block verification of their
@@ -1198,7 +1205,8 @@ comparing an opaque value with a number gives an unknown result.
 
 `lock x { ... }` and `rlock x { ... }` of an opaque shared object, such as a `shared` field, run
 their block after an abstract call: other threads can have changed the object before the lock
-was taken. Values read under one lock say nothing about the next one.
+was taken. Values read under one lock say nothing about the next one. The value of a lock that is
+used as an expression is unknown.
 
 One C function can be declared with different V types, for example in `$if` branches. The
 declarations are merged when they have the same number of parameters: a parameter is `mut` if
@@ -1314,7 +1322,9 @@ paths rejoin after the loop; continue paths rejoin before the next iteration. Ea
 still check their contracts. A jump can also end a branch that gives a value, as in `x := if ok
 { v } else { continue }`. With a label, as in `break outer`, a jump leaves or continues that outer
 loop. A jump runs the `defer` blocks of all the blocks that it leaves. Jumps in invariant loops or
-deferred blocks and `goto` remain unsupported.
+deferred blocks remain unsupported. A `goto` can jump to a label further down in the same list of
+statements or in one around it. A `goto` back, one that leaves a block with a `defer`, and one
+over a declaration in the statements of the label skip the function.
 
 ### Conditional loops and invariants
 
@@ -1428,7 +1438,8 @@ partial correctness and makes no termination claim. Changing a map, channel or t
 loop skips the function. A loop inside a `defer` block follows the same rules.
 
 An iteration can also change the variable or the bound of a range, through a pointer or in an
-`unsafe` block. The verifier skips a function with such a loop.
+`unsafe` block. The goal `the loop variable keeps its value` fails for the first; the verifier
+skips a function with the second.
 
 ### Panics
 
@@ -1528,7 +1539,8 @@ cannot change that length: element writes are allowed, appends and reassignments
 An `asm arm64` block is modeled on arm64 hosts when it uses only `mul`, `umulh`, `adds` and
 `adc` on its operands or `xzr`, inputs with the `r` constraint and outputs with `=&r`, which
 never share a register with an input. Every output must be written before it is read, and
-only the `cc` clobber is accepted. Other assembly is unsupported.
+only the `cc` clobber is accepted. An `asm volatile` block is unseen code: its outputs and
+everything that its pointers can reach are unknown afterwards. Other assembly is unsupported.
 
 An `unsafe` block or `unsafe { value }` expression of otherwise supported code is checked like
 a plain block. V drops bounds checks inside it, so an out-of-bounds index there is undefined
@@ -1839,7 +1851,8 @@ Microsoft's [C4146 explanation][msvc-literals] for the unsigned literal behavior
 On a 64-bit target, untyped literal-only `+`, `-`, and `*` require operands and results that
 fit a signed 32-bit integer. Negating a composed literal expression has the same restriction.
 On a 32-bit target, literal-only arithmetic is rejected because its C representation may widen
-surrounding expressions. Bind wide operands to named, typed locals before using arithmetic.
+surrounding expressions. In a function body, `the literal result fits its type` is then a goal
+that always fails. Bind wide operands to named, typed locals before using arithmetic.
 
 A comparison such as `y >= 1 << 8` with a typed operand is supported when the composed
 literal's value fits that type, because the C backend compares it by its exact value.

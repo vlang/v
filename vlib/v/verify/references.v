@@ -15,7 +15,7 @@ fn (value Value) address() Value {
 // The target is a binding identity, never a snapshot of the current SSA
 // term. Rebinding references and storing them in aggregates are forbidden.
 fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
-	operand := g.a.child_node(node, 0)
+	operand := g.a.node(g.unwrap_value(g.a.child(node, 0)))
 	if operand.kind == .struct_init {
 		object := g.struct_literal(operand, mut state)!
 		if object.typ == .opaque && !g.in_contract && g.constant_stack.len == 0 {
@@ -34,6 +34,10 @@ fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 	}
 	if operand.kind == .assoc && !g.in_contract && g.constant_stack.len == 0 {
 		return g.forgotten_value(g.a.child(node, 0), mut state)!.address()
+	}
+	if operand.kind == .as_expr && operand.children_count > 0 && !g.in_contract
+		&& g.constant_stack.len == 0 {
+		return g.variant_address(node, g.a.child(node, 0), mut state)
 	}
 	if operand.kind != .ident || operand.children_count != 0 {
 		if operand.kind !in [.selector, .index] || g.in_contract || g.constant_stack.len > 0 {
@@ -226,4 +230,24 @@ fn (g &Generator) moves_target(id flat.NodeId) bool {
 		return g.a.children_of(node).any(g.moves_target(it))
 	}
 	return g.can_change(g.unwrap_value(id))
+}
+
+// variant_address translates `&(x as T)`, which points to the variant that the sum type
+// value `x` holds: a write through it changes `x`.
+fn (mut g Generator) variant_address(node &flat.Node, id flat.NodeId, mut state State) !Value {
+	assertion := g.unwrap_value(id)
+	value := g.forgotten_value(assertion, mut state)!
+	subject := g.a.child(g.a.node(assertion), 0)
+	if g.address_root(subject) != none { g.expose_place(node, subject, state)! }
+	name := match value.typ {
+		.opaque { value.type_name }
+		.record { value.record_name }
+		.text { 'string' }
+		else { '' }
+	}
+	return Value{
+		typ:       .opaque
+		pointer:   true
+		type_name: if name == '' || value.pointer { '' } else { '&${name}' }
+	}
 }

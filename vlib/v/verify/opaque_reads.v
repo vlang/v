@@ -280,7 +280,7 @@ fn (g &Generator) read_key(owner Value, node &flat.Node) string {
 }
 
 fn (g &Generator) names_element(node &flat.Node) bool {
-	if node.kind == .ident && node.value == 'it' { return true }
+	if node.kind == .ident && node.value in g.it_names { return true }
 	return g.a.children_of(node).any(int(it) >= 0 && int(it) < g.a.nodes.len
 		&& g.names_element(g.a.node(it)))
 }
@@ -433,7 +433,7 @@ fn (mut g Generator) type_assertion(node &flat.Node, mut state State) !Value {
 	}
 	label := '${g.source_text(g.a.child_node(node, 0))} as ${target}'
 	holds := g.fresh_scalar('${label} holds', .boolean)
-	g.safety(node, '`${label}` holds', holds.term, mut state)
+	g.safety(g.a.child_node(node, 0), '`${label}` holds', holds.term, mut state)
 	return g.fresh_of_type(node, g.type_name_in(g.modules[file], target), label)
 }
 
@@ -520,6 +520,10 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 		if g.a.node(operand_id).kind == .assoc && !g.in_contract && g.constant_stack.len == 0 {
 			return g.forgotten_value(operand_id, mut state)!.address()
 		}
+		if g.a.node(g.unwrap_value(operand_id)).kind == .as_expr && !g.in_contract
+			&& g.constant_stack.len == 0 {
+			return g.variant_address(node, operand_id, mut state)!
+		}
 		if g.is_global_address(operand_id, state) { return address }
 		if g.is_outside_address(operand_id, state) {
 			g.outside_address(node, operand_id, mut state)!
@@ -537,6 +541,7 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 			return g.failure(node, 'an address must point into a local variable')
 		}
 		if binding.value.typ in [.channel, .worker, .dictionary] {
+			if binding.value.typ == .dictionary { g.map_overflow = true }
 			return g.failure(node, 'unsupported address of a map or handle')
 		}
 		if binding.value.typ in [.reference, .opaque] && g.has_index(operand_id) {
@@ -564,7 +569,7 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 			return g.unmodeled_cast_value(node, mut state)!
 		}
 	}
-	g.check_forwarded_arrays(id, state)!
+	g.forward_arrays(id, state)!
 	value := g.expression(id, mut state)!
 	// Code that later receives the struct assumes its invariant.
 	if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
@@ -573,6 +578,7 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 		return Value{ typ: .opaque, type_name: value.type_name }
 	}
 	if value.typ in [.dictionary, .channel, .worker] {
+		if value.typ == .dictionary { g.map_overflow = true }
 		// Local maps and handles cannot be refreshed after unseen writes.
 		return g.failure(node, 'a map or handle cannot become an unmodeled value')
 	}

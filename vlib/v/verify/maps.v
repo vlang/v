@@ -32,6 +32,13 @@ fn (mut g Generator) map_literal(node &flat.Node, mut state State) !Value {
 	mut key_type := Scalar.integer
 	mut element := Scalar.integer
 	name := node.value_text()
+	if g.opaque_maps && !g.in_contract && (name != '' || node.children_count > 0) {
+		return if name != '' {
+			g.unmodeled_map_literal(node, name, mut state)
+		} else {
+			g.unmodeled_entries(node, mut state)
+		}
+	}
 	if name.starts_with('map[string]') && g.has_variable_keys(node) {
 		return g.unmodeled_map_literal(node, name, mut state)
 	}
@@ -144,6 +151,7 @@ fn (mut g Generator) map_key(typ Scalar, id flat.NodeId, mut state State) !strin
 	if typ == .text {
 		if node.kind != .string_literal || g.source_text(node).contains('\\')
 			|| (!g.source_text(node).starts_with("'") && !g.source_text(node).starts_with('"')) {
+			g.map_overflow = true
 			return g.failure(node, 'expected an unescaped literal string key')
 		}
 		return node.value
@@ -247,7 +255,10 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) map_store(node &flat.Node, table Value, key string, value Value, path string) !Value {
-	if table.entries.len >= max_map_entries { return g.failure(node, 'map write budget exceeded') }
+	if table.entries.len >= max_map_entries {
+		g.map_overflow = true
+		return g.failure(node, 'map write budget exceeded')
+	}
 	payload := g.convert_value(node, value, table.element_type, '')!
 	exists := g.map_find(table, key).present
 	length := g.define('(ite ${exists} ${table.length} (bvadd ${table.length} (_ bv1 ${g.word_bits})))', .integer)
@@ -302,7 +313,10 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 	for entry in right.entries[common..] {
 		entries << MapEntry{ ...entry, path: g.path_and(negate(condition), entry.path) }
 	}
-	if entries.len > max_map_entries { return g.failure(node, 'map write budget exceeded') }
+	if entries.len > max_map_entries {
+		g.map_overflow = true
+		return g.failure(node, 'map write budget exceeded')
+	}
 	length := g.define('(ite ${condition} ${left.length} ${right.length})', .integer)
 	return Value{ ...original, entries: entries, length: length.term }
 }

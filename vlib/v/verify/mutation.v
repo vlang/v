@@ -116,6 +116,14 @@ fn (g &Generator) gives_plain_value(id flat.NodeId) bool {
 	}
 }
 
+// forward_arrays records that the value of a branch, handler or block can share the buffer
+// of any local array that it names.
+fn (mut g Generator) forward_arrays(id flat.NodeId, state State) ! {
+	g.check_forwarded_arrays(id, state) or {
+		g.alias_array(g.a.node(id), Value{ typ: .array }, state)!
+	}
+}
+
 // check_forwarded_arrays rejects a branch, handler or block whose value can be
 // a local dynamic array, as `$if x { a } $else { b }` or `f() or { a }`. The
 // result shares the buffer of a local that the expression does not name.
@@ -265,7 +273,45 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 		&& !g.a.children_of(g.a.node(init_id)).any(g.can_change(it))
 		&& !g.type_runs_code(g.modules[file], g.a.node(init_id).value_text(), 0)
 	if numbered || (init_id != flat.empty_node && g.can_change(init_id) && !allocates) {
-		return g.failure(node, 'array init expressions with calls, `index` or `it` are unsupported')
+		if g.in_contract || g.constant_stack.len > 0 || g.array_range(node) != '' {
+			return g.failure(node, 'array init expressions with calls, `index` or `it` are unsupported')
+		}
+		position := g.fresh_scalar('index', .integer)
+		mut given := {
+			'index': Binding{
+				value: position
+			}
+		}
+		if !fixed { given['it'] = Binding{ value: position } }
+		before := g.order_mark(true, state)
+		mut each := State{
+			bindings: state.bindings.clone()
+			path:     if active { marks[0].path } else { state.path }
+		}
+		g.each_element(node, init_id, given, '(bvult ${position.term} ${length})', mut each)!
+		if active {
+			effects := g.effects_since(before, each)
+			for id in [len_id, cap_id].filter(it != flat.empty_node) {
+				g.check_order(id, effects, state)!
+			}
+			state.path = g.path_and(state.path, each.path)
+		} else {
+			state.path = each.path
+		}
+		state.bindings = each.bindings.clone()
+		if element == .opaque && runs_defaults { g.unseen_effect(node, true, mut state)! }
+		return Value{
+			typ:          .array
+			element_type: element
+			term:         g.fresh_array(element)
+			length:       length
+			fixed_length: fixed_length
+			type_name:    if element == .opaque && !fixed {
+				g.type_name_in(g.modules[file], text)
+			} else {
+				''
+			}
+		}
 	}
 	positive := '(bvsgt ${length} (_ bv0 ${g.word_bits}))'
 	mut filled := State{
@@ -315,6 +361,11 @@ fn (g &Generator) mentions_ident(id flat.NodeId, name string) bool {
 fn (g &Generator) contains_call(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
+	if node.kind == .call && node.children_count == 2 && g.a.child_node(node, 0).kind == .ident
+		&& scalar_cast_name(g.a.child_node(node, 0).value) {
+		// `int(x)`
+		return g.contains_call(g.a.child(node, 1))
+	}
 	if node.kind in [.call, .string_interp, .struct_init, .array_init, .map_init]
 		|| runs_type_defaults(node) {
 		return true
@@ -359,7 +410,7 @@ fn (mut g Generator) settle_target(id flat.NodeId, goals OperandGoals, indexed s
 		&& g.reads_changed(id, written, state)
 	if changed && g.checked_operand(id, goals, written, state)
 		&& !g.recheck_operand(id, goals, state) {
-		return g.failure(g.a.node(id), order_message)
+		g.order_goal(g.a.node(id), state)!
 	}
 	if split && !changed { state.path = g.path_and(indexed, state.path) }
 }
@@ -373,7 +424,7 @@ fn (mut g Generator) settle_index(element flat.NodeId, index string, goals Opera
 	}
 	// The bounds are a goal of the element, so the whole element is checked again.
 	if g.can_change(id) || !g.recheck_operand(element, goals, state) {
-		return g.failure(g.a.node(id), order_message)
+		g.order_goal(g.a.node(id), state)!
 	}
 	other := g.fresh_scalar(g.source_text(g.a.node(id)), .integer)
 	state.path = g.path_and(state.path, '(bvult ${other.term} ${length})')
@@ -509,7 +560,8 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		// `s.rows[i][j] = v`, or `m.cells[i] = v` of a union
 		root := g.address_root(g.a.child(lhs, 0)) or { '' }
 		kind := state.bindings[root].value.typ
-		if kind == .opaque || (owner.kind == .index && kind in [.record, .array]) {
+		if kind == .opaque || (kind in [.record, .array] && (owner.kind == .index
+			|| (owner.children_count == 1 && g.has_index(g.a.child(owner, 0))))) {
 			g.expose_place(lhs, g.a.child(node, 0), state)!
 			g.write_place(node, mut state)!
 			return

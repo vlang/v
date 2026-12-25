@@ -315,6 +315,14 @@ fn (g &Generator) record_type(node &flat.Node, name string) string {
 	return if key in g.structs { key } else { '' }
 }
 
+// qualified_alias gives the qualified type that the alias `key` names in its declaration.
+fn (g &Generator) qualified_alias(key string) string {
+	target := g.aliases[key] or { return '' }
+	id := g.alias_nodes[key] or { return target }
+	declaration := g.a.node(id)
+	return g.type_key_at(declaration, target)
+}
+
 // type_key_at qualifies a type name spelled at `node`: `Foo` in module `m` is
 // `m.Foo`, and `alias.Foo` uses the module the file imports as `alias`.
 fn (g &Generator) type_key_at(node &flat.Node, name string) string {
@@ -325,7 +333,7 @@ fn (g &Generator) type_key_at(node &flat.Node, name string) string {
 	if name.contains('.') {
 		prefix := name.all_before_last('.')
 		if module_name := g.file_imports[file][prefix] {
-			return '${module_name}.${name.all_after_last('.')}'
+			return qualified_function(module_name, name.all_after_last('.'))
 		}
 		return name
 	}
@@ -385,6 +393,40 @@ fn (mut g Generator) adopt_shape(node &flat.Node, value Value, target Scalar, re
 			is_literal:   false
 			element_type: element
 			term:         g.fresh_array(element)
+		}
+	}
+	if value.typ == .array && target == .array && value.element_type != element
+		&& value.fixed_length == fixed_length && value.element_bounds == ''
+		&& !g.declares_checked_types() {
+		// V accepted the type, so only one side knows what the elements are.
+		if fixed_length < 0 { g.escape_value(value, state) }
+		result := Value{
+			...value
+			is_literal:   false
+			element_type: element
+			type_name:    type_name
+			term:         g.fresh_array(element)
+		}
+		if fixed_length < 0 { g.share_result(node, result, state)! }
+		return result
+	}
+	if value.typ == .array && target == .array && value.fixed_length < 0 && fixed_length >= 0
+		&& value.element_bounds == '' {
+		length := '(_ bv${fixed_length} ${g.word_bits})'
+		if value.length != length { g.escape_value(value, state) }
+		// V stores the elements of `[a, b]` in a `[2]T`, whose length is part of its type.
+		return Value{
+			...value
+			is_literal:   false
+			element_type: element
+			type_name:    type_name
+			term:         if value.element_type == element && value.length == length {
+				value.term
+			} else {
+				g.fresh_array(element)
+			}
+			length:       length
+			fixed_length: fixed_length
 		}
 	}
 	// `array{ data: p, len: n }` as a `[]T`, or no value after a `noreturn` call.
@@ -532,8 +574,8 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	if base.typ == .reference { base = g.dereference(node, base, state)! }
 	mut name := g.record_type(node, node.value_text())
 	if name in g.interfaces { return g.failure(node, 'unsupported struct update') }
-	if name == '' && base.typ == .record
-		&& g.aliases[g.type_key_at(node, node.value_text())] or { '' } == base.record_name {
+	alias := g.type_key_at(node, node.value_text())
+	if name == '' && base.typ == .record && g.qualified_alias(alias) == base.record_name {
 		// `type T = m.T` names the struct of the base.
 		name = base.record_name
 	}
@@ -590,7 +632,7 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 		// V can run the statements of a branch before it copies the base.
 		effects := g.effects_since(start, state)
 		if effects.changed.len > 0 || effects.memory {
-			return g.failure(node, 'the value depends on the evaluation order of a call that changes it')
+			g.order_goal(node, state)!
 		}
 	}
 	result = g.reread_buffers(result, start, state)
@@ -893,7 +935,7 @@ fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string,
 	}
 	rhs_id := g.a.child(node, 1)
 	if g.can_change(rhs_id) && node.op != .assign {
-		return g.failure(node, 'the value depends on the evaluation order of a call that changes it')
+		g.order_goal(node, state)!
 	}
 	if lhs.value == 'len' {
 		rhs := g.expression(rhs_id, mut state)!

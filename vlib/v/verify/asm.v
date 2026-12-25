@@ -38,6 +38,75 @@ fn is_value_barrier(header []string, body string) bool {
 		&& (sections.len < 4 || sections[3].fields().all(it in ['cc', 'memory']))
 }
 
+// without_asm_strings replaces the instructions of a `raw` block, which can contain `;`.
+fn without_asm_strings(body string) string {
+	mut out := []u8{}
+	mut quote := u8(0)
+	for i := 0; i < body.len; i++ {
+		c := body[i]
+		if quote != 0 {
+			if c == `\\` {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c in [`"`, `'`] { quote = c } else { out << c }
+	}
+	return out.bytestr()
+}
+
+// unseen_asm translates an `asm volatile` block as code that the proof does not see. As the
+// C compiler does, it trusts the operands of the block: the block writes its outputs, and
+// memory. Nothing is known about what it writes.
+fn (mut g Generator) unseen_asm(node &flat.Node, body string, mut state State) ! {
+	if g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() {
+		return g.failure(node, 'unsupported asm block')
+	}
+	sections := without_asm_strings(body).split(';')
+	if sections.len > 4 { return g.failure(node, 'unsupported asm block') }
+	outputs := if sections.len > 1 {
+		parse_asm_operands(sections[1]) or { return g.failure(node, err.msg()) }
+	} else {
+		[]AsmOperand{}
+	}
+	inputs := if sections.len > 2 {
+		parse_asm_operands(sections[2]) or { return g.failure(node, err.msg()) }
+	} else {
+		[]AsmOperand{}
+	}
+	for input in inputs {
+		binding := state.bindings[input.name] or {
+			return g.failure(node, 'unknown asm input `${input.name}`')
+		}
+		g.escape_value(binding.value, state)
+		if input.constraint.contains('m') { g.escape_local(input.name, state) }
+	}
+	for output in outputs {
+		binding := state.bindings[output.name] or {
+			return g.failure(node, 'unknown asm output `${output.name}`')
+		}
+		if !binding.is_mut || output.constraint.len == 0 || output.constraint[0] !in [
+			`=`,
+			`+`,
+		]
+			|| (!binding.value.typ.is_scalar() && !binding.value.typ.is_float()
+				&& binding.value.typ != .opaque) {
+			return g.failure(node, 'asm outputs must be mutable numbers or pointers')
+		}
+		state.bindings[output.name] = Binding{
+			...binding
+			value: if binding.value.typ == .opaque {
+				Value{ typ: .opaque, pointer: binding.value.pointer }
+			} else {
+				g.havoc_value(output.name, binding.value, mut state)
+			}
+		}
+	}
+	g.unseen_effect(node, true, mut state)!
+}
+
 // inline_asm models a small, documented subset of AArch64 integer instructions
 // on 64-bit general registers: `mul`, `umulh`, `adds` and `adc`, with `xzr`.
 // Outputs must be early-clobber registers (`=&r`), so they never share a
@@ -50,6 +119,11 @@ fn (mut g Generator) inline_asm(node &flat.Node, mut state State) ! {
 	close := text.last_index('}') or { return g.failure(node, 'unsupported asm block') }
 	header := text[..open].fields()
 	if is_value_barrier(header, text[open + 1..close]) { return }
+	if header.len in [3, 4] && header[1] == 'volatile' && header[2] != 'goto'
+		&& (header.len == 3 || header[3] == 'raw') {
+		g.unseen_asm(node, text[open + 1..close], mut state)!
+		return
+	}
 	if header != ['asm', 'arm64'] || pref.host_target().arch != 'arm64' {
 		return g.failure(node, 'only `asm arm64` blocks on arm64 hosts are modeled')
 	}

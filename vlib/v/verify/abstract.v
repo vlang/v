@@ -366,7 +366,7 @@ fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
 				value: Value{
 					...value
 					term:         fresh.term
-					fixed_length: -1
+					fixed_length: value.fixed_length
 				}
 			}
 		} else if value.typ == .record {
@@ -421,6 +421,17 @@ fn (g &Generator) can_abstract(name string) bool {
 		return false
 	}
 	return !signature.ambiguous && name !in g.override_groups
+}
+
+// group_signature returns the signature that the declarations of `name` for several
+// targets share, if a call can use it alone.
+fn (g &Generator) group_signature(name string) ?Signature {
+	signature := g.signatures[name] or { return none }
+	if signature.ambiguous || signature.has_requires
+		|| signature.parameters.any(g.checked_type(signature.module_name, it.typ, false)) {
+		return none
+	}
+	return signature
 }
 
 // resolved_type_text follows aliases, as `type ConnRef = &Conn`, to the type
@@ -647,7 +658,7 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		parameter := pair.parameter
 		argument_id := g.unwrap_value(pair.id)
 		argument := g.a.node(argument_id)
-		g.check_forwarded_arrays(argument_id, state)!
+		g.forward_arrays(argument_id, state)!
 		// An opaque value or field is not modeled itself, but it can alias
 		// modeled memory, as `a.data` does for an array `a`.
 		if _ := g.forwarded_opaque(argument_id, state) {
@@ -1296,7 +1307,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	start := g.order_mark(true, state)
 	receiver_id := g.unwrap_value(g.a.child(callee, 0))
 	receiver := g.a.node(receiver_id)
-	g.check_forwarded_arrays(receiver_id, state)!
+	g.forward_arrays(receiver_id, state)!
 	if root := g.address_root(receiver_id) {
 		if g.smart_cast_roots[root] {
 			return g.failure(node, 'methods of a value checked with `is` are unsupported')
@@ -1492,7 +1503,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		// `a[i].add()` passes the address of the element, which C can compute after
 		// the arguments ran.
 		if argument_ids[1..].any(g.can_change(it)) && g.can_panic(receiver_id) {
-			return g.failure(callee, 'the value depends on the evaluation order of a call that changes it')
+			g.order_goal(callee, state)!
 		}
 		g.expose_place(callee, receiver_id, state)!
 	}
@@ -1522,7 +1533,8 @@ fn (mut g Generator) expose_place(node &flat.Node, id flat.NodeId, state State) 
 	mut binding := state.bindings[name] or {
 		// A global is read afresh at every use. A constant is not written.
 		if name == 'C' || g.global_kind(root, name) != ''
-			|| name in g.module_constants[g.modules[g.node_source_file(root)]] {
+			|| name in g.module_constants[g.modules[g.node_source_file(root)]]
+			|| g.names_import(root) {
 			return
 		}
 		return g.failure(node, 'a call cannot receive the address of `${name}`')
@@ -1533,6 +1545,7 @@ fn (mut g Generator) expose_place(node &flat.Node, id flat.NodeId, state State) 
 	}
 	if binding.value.typ in [.channel, .worker, .dictionary]
 		|| (binding.value.record_name != '' && g.record_holds_invariant(binding.value.record_name, 0)) {
+		if binding.value.typ == .dictionary { g.map_overflow = true }
 		return g.failure(node, 'a call cannot receive an address inside `${name}`')
 	}
 	g.check_local_effect(node)!
@@ -1589,6 +1602,14 @@ fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeI
 	if g.in_contract { return g.failure(node, 'unsupported method receiver') }
 	if results.len == 0 {
 		// A method that no loaded file declares.
+		if plain_number && receiver.typ.is_integer() && method in ['is_empty', 'has', 'all']
+			&& !g.declares_checked_types() {
+			// Only a flag enum, whose name is not known here, has these methods.
+			for argument in arguments {
+				if g.a.node(argument).kind != .enum_val { g.forget_value(argument, mut state)! }
+			}
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
 		if g.declares_checked_types() || plain_number {
 			return g.failure(node, 'unsupported method receiver')
 		}
@@ -1875,25 +1896,12 @@ fn (mut g Generator) element_body_call(node &flat.Node, body_id flat.NodeId, nam
 	// An empty array never runs the body, so its effects and facts, as after
 	// `return`, only hold where it did run.
 	ran := g.fresh_scalar('${g.source_text(node)} has an element', .boolean).term
-	mut iteration := State{
-		bindings: state.bindings.clone()
-		path:     g.path_and(state.path, ran)
-	}
-	iteration.bindings[name] = Binding{
-		value: element
-	}
-	saved_scope := g.it_scope
-	g.next_symbol++
-	g.it_scope = g.next_symbol.str()
-	defer { g.it_scope = saved_scope }
-	result := g.expression(body_id, mut iteration)!
+	result := g.each_element(node, body_id, {
+		name: Binding{
+			value: element
+		}
+	}, ran, mut state)!
 	if result.typ == .void { return g.failure(node, 'expected a value of every element') }
-	if saved := state.bindings[name] { iteration.bindings[name] = saved }
-	skipped := State{
-		bindings: state.bindings.clone()
-		path:     g.path_and(state.path, negate(ran))
-	}
-	g.merge_states(node, ran, iteration, skipped, mut state)!
 	if method != 'map' && result.typ != .boolean {
 		return g.failure(node, 'expected a Boolean condition over `it`')
 	}

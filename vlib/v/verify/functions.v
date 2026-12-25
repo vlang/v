@@ -507,8 +507,13 @@ fn (mut g Generator) check_body(function Function) ! {
 	if g.implementation != '' && function.name == g.implementation {
 		g.expected_result = g.evaluate_reference(function, state.path)!
 	}
+	g.goto_frames = []GotoFrame{}
+	g.open_labels(function.body)
 	for index, id in function.body {
-		if g.labels_loop(function.body, index) { continue }
+		if g.labels_loop(function.body, index) {
+			g.reach_label(g.a.node(id), mut state)!
+			continue
+		}
 		if int(id) >= 0 && int(id) < g.a.nodes.len && g.a.node(id).kind == .defer_stmt {
 			g.register_defer(g.a.node(id), mut state)!
 		} else {
@@ -546,7 +551,10 @@ fn (mut g Generator) contract_condition(clause_id flat.NodeId, mut state State, 
 }
 
 fn (mut g Generator) check_return(return_node &flat.Node, value Value, state State) ! {
-	if g.in_literal { return }
+	if g.in_literal {
+		if g.deferred.len > 0 && !g.inline_exit.active { g.run_defers(state)! }
+		return
+	}
 	if g.inline_exit.active {
 		g.capture_inline_exit(state.path, value)
 		return
@@ -904,7 +912,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if g.conditional_functions[target] {
 		return g.conditional_call(node, target, argument_ids, named || worker, mut state)
 	}
-	for id in argument_ids { g.check_forwarded_arrays(id, state)! }
+	for id in argument_ids { g.forward_arrays(id, state)! }
 	if instantiated {
 		if named || worker || !g.can_abstract(target) {
 			return g.failure(node, 'unsupported generic method call')
@@ -1016,6 +1024,17 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		return g.failure(node, 'struct or reference arguments beside value branches require explicit local snapshots')
 	}
+	if is_group && !named && !worker && concrete == .void && !g.has_checked_parameter(function)
+		&& (function.return_mode != '' || !g.arguments_fit(function, argument_ids, state) || (!mut_call && (callee.kind in [
+			.selector,
+			.index,
+		]
+			|| function.parameters.any(it.typ == .reference || it.record_name in g.interfaces)))) {
+		// The call uses what the declarations for all targets have in common.
+		if signature := g.group_signature(target) {
+			return g.abstract_call_with(node, target, signature, argument_ids, mut state)
+		}
+	}
 	mut argument_bindings := map[string]Binding{}
 	// Copies of the caller's reference targets, by the callee's binding name.
 	mut reference_targets := map[string]string{}
@@ -1093,12 +1112,12 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			g.safety(node, 'argument in ${param.typ_text()} range', condition, mut state)
 		}
 		if parameter.typ == .array && converted.typ == .array && converted.element_type == .opaque
-			&& parameter.element_type != .opaque && parameter.fixed_length < 0
-			&& converted.fixed_length < 0 && !g.in_contract && !g.declares_checked_types() {
+			&& parameter.element_type != .opaque
+			&& converted.fixed_length == parameter.fixed_length && !g.in_contract && !g.declares_checked_types() {
 			// The elements are not modeled here, but the callee knows their type.
 			g.escape_value(converted, state)
 			term := g.fresh_array(parameter.element_type)
-			g.escaped_terms[term] = true
+			if parameter.fixed_length < 0 { g.escaped_terms[term] = true }
 			converted = Value{ ...converted, element_type: parameter.element_type, term: term }
 		}
 		if parameter.typ in [.array, .text] && (converted.element_type != parameter.element_type
@@ -1509,6 +1528,11 @@ fn (g &Generator) arguments_fit(function Function, argument_ids []flat.NodeId, s
 			g.mut_argument(argument, parameter, argument_ids[index], state) or { return false }
 		} else if parameter.typ == .reference && argument.kind == .ident {
 			binding := state.bindings[argument.value] or { return true }
+			if binding.value.typ == .opaque { return false }
+		} else if parameter.typ == .reference && argument.kind == .prefix && argument.op == .amp
+			&& argument.children_count == 1 && g.a.child_node(argument, 0).kind == .ident {
+			// `&counter` of a `static` variable, whose value is not modeled.
+			binding := state.bindings[g.a.child_node(argument, 0).value] or { continue }
 			if binding.value.typ == .opaque { return false }
 		}
 	}

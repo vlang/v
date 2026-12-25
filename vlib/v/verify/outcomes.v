@@ -284,6 +284,27 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 			}
 		}
 	}
+	if node.kind == .prefix && node.op == .amp && node.children_count == 1
+		&& g.a.child_node(node, 0).kind == .index {
+		// `&m[key] or { ... }` points into the map, or fails.
+		place := g.a.child(node, 0)
+		found := g.outcome(place, mut state)!
+		if g.address_root(place) != none { g.expose_place(node, place, state)! }
+		return Value{
+			typ:     .opaque
+			pointer: true
+			present: found.present
+		}
+	}
+	if node.kind == .sql_expr { return g.query(node, mut state)! }
+	if node.kind == .cast_expr || (node.kind == .call && node.children_count == 2
+		&& g.a.child_node(node, 0).kind == .ident && scalar_cast_name(g.a.child_node(node, 0).value)) {
+		// `int(read()!)!`: a cast itself never fails.
+		return Value{
+			...g.expression(id, mut state)!
+			present: 'true'
+		}
+	}
 	if node.kind == .call && node.children_count > 0 {
 		mut outputs := []Value{}
 		saved := g.outcome_call
@@ -310,6 +331,42 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 		}
 	}
 	return g.failure(node, 'expected a fallible call or map lookup')
+}
+
+// query translates `sql db { ... }`, which runs code of the database driver. The syntax
+// tree has only the text of the query, so one that computes something is unsupported: V
+// checks its divisions and indexes.
+fn (mut g Generator) query(node &flat.Node, mut state State) !Value {
+	if node.children_count == 0 || g.declares_checked_types()
+		|| node.value.replace('!=', '').contains_any('+-/%[(!?') {
+		return g.failure(node, 'unsupported database query')
+	}
+	for id in g.a.children_of(node) { g.forget_value(id, mut state)! }
+	mut word := ''
+	for index := 0; index <= node.value.len; index++ {
+		c := if index < node.value.len { node.value[index] } else { u8(` `) }
+		if c.is_letter() || c.is_digit() || c == `_` {
+			word += c.ascii_str()
+			continue
+		}
+		if word in state.bindings {
+			// The driver receives the local, and can write to it.
+			binding := state.bindings[word]
+			if binding.value.typ in [.dictionary, .channel, .worker] {
+				return g.failure(node, 'unsupported database query')
+			}
+			if binding.value.typ != .opaque {
+				g.escape_value(binding.value, state)
+				g.escape_local(word, state)
+			}
+		}
+		word = ''
+	}
+	g.unseen_effect(node, true, mut state)!
+	return Value{
+		typ:     .opaque
+		present: g.fresh_scalar('the query succeeded', .boolean).term
+	}
 }
 
 // container_text_after returns `T` for a type such as `chan T` or `mod.chan T`.
@@ -370,7 +427,6 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 	if node.children_count != 2 { return g.failure(node, 'unsupported failure handler') }
 	discarded := g.discards_payload
 	g.discards_payload = false
-	source := g.a.child_node(node, 0)
 	value := g.outcome(g.a.child(node, 0), mut state)!
 	payload := Value{ ...value, present: '' }
 	handler := g.a.child_node(node, 1)
@@ -379,10 +435,10 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 	if node.value != '' {
 		// A failure leaves the current function with a failure, whatever the
 		// callee; V's checker validates the combination of `?` and `!`.
-		if g.return_mode == '' || g.in_defer || handler.kind != .empty || source.kind != .call {
+		if g.in_defer || handler.kind != .empty {
 			return g.failure(node, 'propagation requires an option or result function')
 		}
-		g.check_return(node, g.absent(g.return_type), failed)!
+		g.propagate(node, failed)!
 		state.path = success.path
 		return payload
 	}
@@ -495,10 +551,10 @@ fn (mut g Generator) destructure_outcome(node &flat.Node, mut state State, mut o
 	mut failed := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(present)) }
 	state.path = g.path_and(state.path, present)
 	if node.value != '' {
-		if g.return_mode == '' || g.in_defer || handler.kind != .empty {
+		if g.in_defer || handler.kind != .empty {
 			return g.failure(node, 'propagation requires an option or result function')
 		}
-		g.check_return(node, g.absent(g.return_type), failed)!
+		g.propagate(node, failed)!
 		return
 	}
 	if handler.kind != .block || handler.children_count == 0 {
@@ -545,10 +601,30 @@ fn (mut g Generator) destructure_outcome(node &flat.Node, mut state State, mut o
 	}
 }
 
+// propagate leaves the function for `x!` and `x?` in the state `failed`. In a function
+// without an option or result type, such as `main`, the failure panics.
+fn (mut g Generator) propagate(node &flat.Node, failed State) ! {
+	if g.return_mode != '' {
+		g.check_return(node, g.absent(g.return_type), failed)!
+		return
+	}
+	if g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'propagation requires an option or result function')
+	}
+	if g.forbids_panic() {
+		g.obligation(node, 'explicit panic is unreachable', 'false', failed.path)
+	}
+}
+
 // never_continues reports whether a handler block ends by leaving it.
 fn (g &Generator) never_continues(handler &flat.Node, state State) bool {
 	if handler.children_count == 0 { return false }
-	last := g.a.child_node(handler, int(handler.children_count) - 1)
+	// The `if` of an `else if` is no block.
+	last := if handler.kind == .if_expr {
+		handler
+	} else {
+		g.a.child_node(handler, int(handler.children_count) - 1)
+	}
 	if last.kind in [.return_stmt, .break_stmt, .continue_stmt] { return true }
 	if last.kind == .if_expr {
 		// `if err is A { return x } else { return y }`
@@ -564,7 +640,12 @@ fn (g &Generator) never_continues(handler &flat.Node, state State) bool {
 // cannot be a statement.
 fn (g &Generator) ends_in_value(handler &flat.Node) bool {
 	if handler.children_count == 0 { return false }
-	last := g.a.child_node(handler, int(handler.children_count) - 1)
+	// The `if` of an `else if` is no block.
+	last := if handler.kind == .if_expr {
+		handler
+	} else {
+		g.a.child_node(handler, int(handler.children_count) - 1)
+	}
 	if last.kind != .expr_stmt || last.children_count != 1 { return false }
 	expr := g.a.child_node(last, 0)
 	return expr.kind !in [.call, .postfix, .or_expr]
