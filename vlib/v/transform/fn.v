@@ -11671,6 +11671,9 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 					&& !t.validate_cgen_array_method_args(node, base_id, clean_base_type, fn_node.value) {
 					return t.make_empty()
 				}
+				if elem_type_id == flat.source_type_string && !t.expr_is_owned_temporary(base_id) {
+					if borrowed := t.borrow_first_last_accessor(call_id) { return borrowed }
+				}
 				if lowered := t.lower_owned_array_accessor_call(base_id, base_type, elem_type_id, fn_node.value) {
 					return lowered
 				}
@@ -11694,6 +11697,9 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 
 					t.mark_fn_used(method_name)
 					return t.make_call_typed(method_name, args, ret_type_type)
+				}
+				if elem_type_id == flat.source_type_string && !t.expr_is_owned_temporary(base_id) {
+					if borrowed := t.borrow_first_last_accessor(call_id) { return borrowed }
 				}
 				if lowered := t.lower_owned_array_accessor_call(base_id, base_type, elem_type_id, fn_node.value) {
 					return lowered
