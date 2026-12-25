@@ -1551,6 +1551,7 @@ pub mut:
 	checking_concrete_members     bool                 // check_concrete_instance_members is checking a clone
 	module_diagnostic_root        string
 	autofree_mode                 bool
+	ownership_mode                bool
 	no_main                       bool
 	nofloat                       bool
 	is_js_backend                 bool
@@ -2078,6 +2079,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		check_generic_bodies:                  tc.check_generic_bodies
 		module_diagnostic_root:                tc.module_diagnostic_root
 		autofree_mode:                         tc.autofree_mode
+		ownership_mode:                        tc.ownership_mode
 		no_main:                               tc.no_main
 		nofloat:                               tc.nofloat
 		warn_about_allocs:                     tc.warn_about_allocs

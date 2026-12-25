@@ -14515,6 +14515,7 @@ pub fn run(args []string) {
 	// Parse directly to flat AST
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
+	prefs.ownership_mode = ownership_mode
 	prefs.show_regalloc_stats = show_regalloc_stats
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
 	prefs.meta_limit = meta_limit
@@ -29396,6 +29397,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	// A raw -d autofree can select target code without enabling lifetime analysis.
 	tc.autofree_mode = ownership_checker_compiled() && 'ownership' in prefs.user_defines
 		&& 'autofree' in prefs.user_defines
+	tc.ownership_mode = prefs.ownership_mode
 	tc.no_main = 'no_main' in prefs.user_defines
 	tc.nofloat = 'nofloat' in prefs.user_defines
 	tc.is_js_backend = cfg.backend == 'js'

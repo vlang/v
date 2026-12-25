@@ -74,10 +74,22 @@ fn (mut g FlatGen) gen_live_declarations() {
 		} else {
 			'dlsym(live_lib, "set_live_reload_pointer")'
 		}
+		lookup_init := if g.target.os == 'windows' {
+			'GetProcAddress((HMODULE)live_lib, "v_live_init_shared_lib")'
+		} else {
+			'dlsym(live_lib, "v_live_init_shared_lib")'
+		}
 		g.writeln('static void v_bind_live_symbols(void* live_lib) {')
+		// The reloaded library has its own copies of module consts, so its V
+		// globals must be initialized before any @[live] body runs in it.
+		g.writeln('void (*init_shared)(void) = (void (*)(void))${lookup_init};')
+		g.writeln('if (init_shared) { init_shared(); }')
 		for binding in bindings { g.writeln(binding) }
 		g.writeln('void (*set_pointer)(void*) = (void (*)(void*))${lookup};')
 		g.writeln('if (set_pointer) { set_pointer(g_live_reload_info); }\n}')
+	} else {
+		g.writeln('void _vinit(int, voidptr);')
+		g.writeln('${g.exported_symbol_attribute()}void v_live_init_shared_lib(void) { _vinit(0, V_NULL); }')
 	}
 }
 

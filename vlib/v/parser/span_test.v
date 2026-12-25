@@ -1003,6 +1003,19 @@ struct InlineComposite {
 	assert fields[10].generic_params()[0] == 'pi'
 }
 
+fn test_inline_struct_access_with_thread_field_named_thread() {
+	ast := parse_span_text('thread_named_thread.v', 'struct B {
+	mut thread thread
+	mut i64 i64
+}
+')
+	fields := ast.nodes.filter(it.kind == .field_decl)
+	assert fields.map(it.value) == ['thread', 'i64']
+	assert fields.map(it.typ_text()) == ['thread', 'i64']
+	assert fields[0].generic_params()[0] == 'mi'
+	assert fields[1].generic_params()[0] == 'mi'
+}
+
 fn test_inline_struct_access_preserves_attributes_after_modifier() {
 	ast := parse_span_text('inline_access_attributes.v', 'struct Record {
 	pub @[required] value int

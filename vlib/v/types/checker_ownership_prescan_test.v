@@ -459,6 +459,41 @@ fn outer(p &int) &int { return middle(p) }
 	}
 }
 
+fn test_ownership_prescan_fresh_array_returns_with_indexed_writes() {
+	$if ownership ? {
+		// A caller checked before the body must still see that the returned array
+		// owns its fresh storage, both with and without `-autofree`.
+		for modes in [[false, false], [true, false], [false, true]] {
+			ownership_mode := modes[0]
+			autofree_mode := modes[1]
+			mut p := parser.Parser.new(pref.new_preferences())
+			a := p.parse_text('indexed_returns.v', 'module main
+fn make_buf() []u8 {
+	mut out := []u8{len: 4}
+	for i in 0 .. 4 {
+		out[i] = u8(i)
+	}
+	return out
+}
+')
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			mut tc := TypeChecker.new(a)
+			tc.ownership_mode = ownership_mode
+			tc.autofree_mode = autofree_mode
+			tc.collect(a)
+			items := tc.ownership_fn_scan_items()
+			assert items.len == 1
+			tc.ownership_prescan_fn_returns(items, 2)
+			assert tc.errors.len == 0, tc.errors.str()
+			assert ('make_buf' in tc.ownership_state().ownership_fns) == (ownership_mode
+				|| autofree_mode)
+			if ownership_mode || autofree_mode {
+				assert 0 in (tc.ownership_state().ownership_fn_return_slots['make_buf'] or { []int{} })
+			}
+		}
+	}
+}
+
 fn test_worker_fresh_string_returns_are_private_until_merge() {
 	$if ownership ? {
 		mut a := flat.FlatAst.new()

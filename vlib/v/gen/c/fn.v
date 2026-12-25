@@ -15928,6 +15928,21 @@ fn codegen_generic_placeholder_name(name string) bool {
 	return flat.source_type_syntax(flat.source_type_id(name)).cgen_generic_placeholder()
 }
 
+// cur_fn_declares_generic_param_name reports whether the current function has
+// a generic type parameter spelled `name`, so a declared concrete type with the
+// same short spelling is not mistaken for a placeholder.
+fn (g &FlatGen) cur_fn_declares_generic_param_name(name string) bool {
+	if name == '' || g.cur_fn_name == '' { return false }
+	short_fn := g.cur_fn_name.all_after_last('.')
+	for key, ids in g.tc.fn_generic_params {
+		if key != g.cur_fn_name && key.all_after_last('.') != short_fn { continue }
+		for param_name in types.generic_param_texts(ids) {
+			if param_name == name { return true }
+		}
+	}
+	return false
+}
+
 fn codegen_generic_arg_is_unresolved(arg u32) bool {
 	clean := flat.source_type_syntax(arg).trimmed()
 	if clean == 0 {

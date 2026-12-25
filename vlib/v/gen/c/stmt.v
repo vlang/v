@@ -9328,7 +9328,8 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				decl_type := g.parse_node_type(&lhs)
 				if decl_type is types.Unknown || decl_annotation_is_unusable(decl_type, lhs.typ)
 					|| g.type_contains_generic_placeholder(decl_type)
-					|| codegen_generic_arg_is_unresolved(lhs.typ) {
+					|| (codegen_generic_arg_is_unresolved(lhs.typ) && !g.type_name_known(lhs.typ)
+						&& !g.cur_fn_declares_generic_param_name(flat.source_type_name(lhs.typ))) {
 					rhs_type := g.decl_rhs_fallback_type(rhs_id, rhs)
 					if rhs_type is types.Unknown {
 						types.Type(decl_type)
