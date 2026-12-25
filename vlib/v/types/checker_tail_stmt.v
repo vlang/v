@@ -1562,6 +1562,19 @@ fn (tc &TypeChecker) if_guard_lhs_ids(node flat.Node) []flat.NodeId {
 	return lhs_ids
 }
 
+fn (tc &TypeChecker) match_branch_missing_value(branch_id flat.NodeId, branch &flat.Node, has_value_tail bool) bool {
+	if tc.branch_has_value_tail(branch_id) {
+		return false
+	}
+	if !has_value_tail {
+		tail := tc.checked_node(tc.branch_tail_expr_id(branch_id)) or { return false }
+		if tail.kind !in [.assign, .decl_assign, .selector_assign, .index_assign] {
+			return false
+		}
+	}
+	return !tc.match_branch_definitely_returns(branch) && !tc.branch_tail_never_returns(branch_id)
+}
+
 // check_match_stmt validates check match stmt state for types.
 fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 	if node.children_count == 0 {
@@ -1785,6 +1798,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 			&& subject_type is SumType
 			&& tc.match_branch_all_sum_type_patterns(subject_type, branch, n_conds) {
 			tc.record_multi_pattern_return_mismatch(subject_type, branch, n_conds, subject_key)
+			mut missing_value := false
 			for j in 0 .. n_conds {
 				tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 				tc.fn_context.pointer_binding_value_keys =
@@ -1806,12 +1820,18 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				}
 				tc.check_statement_sequence(branch, n_conds, value_context)
 				tc.pop_scope()
+				if value_context && !missing_value && tc.match_branch_missing_value(branch_id, branch, has_value_tail) {
+					missing_value = true
+				}
 				$if ownership ? {
 					tc.ownership_end_branch(branch_id)
 				}
 				if !tc.match_branch_definitely_returns(branch) {
 					tc.add_prealloc_scope_path(mut prealloc_paths)
 				}
+			}
+			if missing_value {
+				tc.record_error_at(.if_branch_mismatch, '`match` expression requires an expression as the last statement of every branch', branch_id, branch.pos)
 			}
 			tc.smartcasts = saved_smartcasts
 			if !tc.match_branch_definitely_returns(branch) {
@@ -1861,9 +1881,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		tc.check_statement_sequence(branch, n_conds, value_context)
 		tc.pop_scope()
 		tc.pop_enum_match_narrowing(enum_narrowing_key, saved_enum_narrowing, had_enum_narrowing)
-		if value_context && has_value_tail && !tc.branch_has_value_tail(branch_id)
-			&& !tc.match_branch_definitely_returns(branch)
-			&& !tc.branch_tail_never_returns(branch_id) {
+		if value_context && tc.match_branch_missing_value(branch_id, branch, has_value_tail) {
 			tc.record_error_at(.if_branch_mismatch, '`match` expression requires an expression as the last statement of every branch', branch_id, branch.pos)
 		}
 		tc.smartcasts = saved_smartcasts
