@@ -1,4 +1,5 @@
 // vtest ownership
+import arrays.parallel
 import os
 
 const autofree_array_replacement_source = r"@[has_globals]
@@ -412,6 +413,13 @@ fn main() {
 }
 "
 
+fn run_array_replacement_commands(commands [][]string) []os.Result {
+	return parallel.amap(commands, fn (args []string) os.Result {
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			...args])
+	}, workers: 2)
+}
+
 fn test_autofree_releases_replaced_array_elements() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_array_replacement_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -423,9 +431,14 @@ fn test_autofree_releases_replaced_array_elements() {
 		sanitizer_args = ['-cc', 'clang', '-cflags', '-fsanitize=address -g -fno-omit-frame-pointer',
 			'-ldflags', '-fsanitize=address']
 	}
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-d', 'trace_free', ...sanitizer_args, ...mode, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	mut commands := [][]string{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		commands << ['-d', 'trace_free', ...sanitizer_args, ...mode, '-o', output, 'run', source]
+	}
+	for i, out in run_array_replacement_commands(commands) {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.contains('double string.free()'), out.output
 		// Reads from owned arrays clone each string. Count those copies as well
@@ -470,14 +483,16 @@ fn test_autofree_rejects_noncloneable_array_field_copy() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_array_field_rejection_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	nested := autofree_noncloneable_array_field_source.replace('struct Container {\n value Resource\n}',
 		'struct Wrapper {\n value Resource\n}\nstruct Container {\n value Wrapper\n}').replace('Container{value: Resource{1}}',
 		'Container{value: Wrapper{value: Resource{1}}}').replace('saved.id', 'saved.value.id')
-	for fixture in [autofree_noncloneable_array_field_source, nested] {
+	mut commands := [][]string{}
+	for i, fixture in [autofree_noncloneable_array_field_source, nested] {
+		source := os.join_path(root, 'case_${i}.v')
 		os.write_file(source, fixture)!
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-o', os.join_path(root, 'main'), source])
+		commands << ['-o', os.join_path(root, 'program_${i}'), source]
+	}
+	for out in run_array_replacement_commands(commands) {
 		assert out.exit_code != 0, out.output
 		assert out.output.contains('cannot copy borrowed'), out.output
 		assert out.output.contains('has no compatible `clone()` method'), out.output

@@ -1622,11 +1622,22 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 		}
 		if iter_node.kind == .index && (iter_node.value == 'range'
 			|| (iter_node.children_count > 1 && t.a.child_node(iter_node, 1).kind == .range)) {
+			// The recorded type of a slice of a generic call can still name the type
+			// parameter of the callee (`[]B`), so the call decides first.
+			call_slice_type := t.sliced_generic_call_type(iter_id)
+			if call_slice_type != 0 {
+				t.annotate(iter_id, call_slice_type)
+				return call_slice_type
+			}
 			// Late generic reachability can leave checker slice metadata resolved
 			// outside this function's local scope. Resolve the slice from its current
 			// container before mistaking an array of strings for string iteration.
+			// A still-generic placeholder is not a usable container type: the checker
+			// type below may already be the concrete slice (`[]T` vs `[]int`).
 			slice_type := for_iter_payload_type(t.node_type(iter_id))
-			if for_iter_type_is_container(slice_type) {
+			if for_iter_type_is_container(slice_type)
+				&& !for_iter_type_has_generic_placeholder(slice_type)
+				&& !for_iter_type_has_unknown(slice_type) {
 				t.annotate(iter_id, slice_type)
 				return slice_type
 			}
@@ -1652,6 +1663,33 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 		}
 	}
 	if node.typ != 0 { return node.typ }
+	return 0
+}
+
+// sliced_generic_call_type returns the concrete type of `id`, a possibly repeated
+// slice of a generic call (`conv(x)[1..]`, `conv(x)![1..][..2]`), or 0 when its base
+// is another expression or the call has no known concrete container type.
+fn (mut t Transformer) sliced_generic_call_type(id NodeId) u32 {
+	mut cur := id
+	for t.valid_node_id(cur) {
+		node := t.node_value(cur)
+		if node.children_count == 0 { return 0 }
+		if is_call(node) {
+			call_type := t.normalize_type_alias(t.concrete_generic_call_return_type(cur, node))
+			payload := t.trim_pointer_type(for_iter_payload_type(call_type))
+			if payload == 0 || !for_iter_type_is_container(payload)
+				|| for_iter_type_has_generic_placeholder(payload)
+				|| for_iter_type_has_unknown(payload) {
+				return 0
+			}
+			if t.is_fixed_array_type(payload) { return array_of(fixed_array_elem_type(payload)) }
+			return payload
+		}
+		is_slice := node.kind == .index && (node.value == 'range'
+			|| (node.children_count > 1 && t.a.child_node(node, 1).kind == .range))
+		if !is_slice && node.kind !in [.paren, .or_expr] { return 0 }
+		cur = t.first_child(node)
+	}
 	return 0
 }
 

@@ -50,6 +50,10 @@ exit 1
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'fixture ${argument}'
 	}
+	shared_path := compiler_path('arm64', compiler, os.join_path(root, 'first'))
+	assert os.is_executable(shared_path)
+	second := compiler_path('arm64', compiler, os.join_path(root, 'second'))
+	assert second == shared_path
 	assert os.read_lines(builds)! == ['arm64']
 	failure := run('arm64', compiler, os.join_path(root, 'first'), [compiler, 'failure'])
 	assert failure.exit_code == 2

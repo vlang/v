@@ -1974,6 +1974,7 @@ pub fn (mut tc TypeChecker) check_semantics_opt(want_parallel bool) bool {
 fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 	tc.resolution_type_mode = false
 	tc.checked_const_names = map[string]bool{}
+	tc.const_cycle_states = map[string]u8{}
 	tc.check_import_diagnostics()
 	tc.check_duplicate_fn_declarations()
 	tc.install_type_cache_overlay()
@@ -2234,6 +2235,7 @@ fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]in
 fn (mut tc TypeChecker) check_semantics_parallel() bool {
 	tc.resolution_type_mode = false
 	tc.checked_const_names = map[string]bool{}
+	tc.const_cycle_states = map[string]u8{}
 	mut presw := time.new_stopwatch()
 	tc.check_import_diagnostics()
 	tc.timing_profile('  [ttime]   ck import diag   ${f64(presw.elapsed().microseconds()) / 1000.0:7.2f} ms')
@@ -3803,7 +3805,9 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| is_concrete_non_exhaustive_error(err)
 			|| tc.concrete_value_error_is_reliable(err, fn_idx)
 			|| tc.is_container_layout_error(err.msg)
-			|| tc.is_container_type_error(err.msg) {
+			|| tc.is_container_type_error(err.msg)
+			|| is_concrete_ownership_error(err)
+			|| is_concrete_index_move_error(err) {
 			kept << err
 		} else if is_unsafe_call_diagnostic(err)
 			&& !tc.errors[..errors_start].any(it.file == err.file && it.pos == err.pos
@@ -3942,6 +3946,33 @@ fn (tc &TypeChecker) is_concrete_ordering_error(err TypeError, fn_idx int) bool 
 		}
 	}
 	return true
+}
+
+// is_concrete_ownership_error reports whether `err` is a missing-clone
+// diagnostic of an ownership-checked collection method. A concrete clone
+// resolves the element types of its generic calls to the instance's types, so
+// the diagnostic is as reliable as the one of a non-generic function. Other
+// ownership diagnostics about copies are left to the lowered body: a clone can
+// still copy a value that its lowered context takes by reference, as a
+// `drop_owned(*payload)` of a generic pointer does. A type the clone did not
+// resolve is named `voidptr` and is left out, as for the other concrete errors.
+fn is_concrete_ownership_error(err TypeError) bool {
+	return err.msg.contains('requires ownership destruction but has no `clone()` method')
+		&& !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_index_move_error reports whether `err` is a use of a collection
+// entry, such as `m[k]`, that an earlier index read of the clone moved out. The
+// clone lowers that read as a move and clears the entry, as a non-generic
+// function does, so a later read would silently see an empty value instead of
+// the entry. A type the clone did not resolve is named `voidptr` and is left out.
+fn is_concrete_index_move_error(err TypeError) bool {
+	prefix := 'use of moved value: `'
+	if !err.msg.starts_with(prefix) || err.msg.contains('`voidptr`') {
+		return false
+	}
+	name := err.msg[prefix.len..].all_before('`')
+	return name.contains('[')
 }
 
 // is_concrete_call_arg_error reports whether `err` says that an argument of a

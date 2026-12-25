@@ -119,10 +119,12 @@ fn check(s Shape) int {
 	return 0
 }
 ", 64)!
-	assert smart.skipped.any(it.function_name == 'check' && it.reason.contains('checked with `is`'))
+	// Either method can be the one that runs, so nothing is known about the result.
+	assert smart.skipped.len == 0, smart.skipped.str()
+	assert !smart.obligations.any(it.function_name == 'check' && it.dependencies.len > 0)
 }
 
-fn test_mutable_destructured_arrays_are_rejected() ! {
+fn test_mutable_destructured_arrays_can_share_a_buffer() ! {
 	program := generate_partial('shared.v', 'fn two() ([]int, []int) {
 	mut x := [1, 2]
 	x << 3
@@ -137,5 +139,10 @@ fn check() {
 	}
 }
 ', 64)!
-	assert program.skipped.any(it.function_name == 'check' && it.reason.contains('mutable array aliases'))
+	assert program.skipped.len == 0, program.skipped.str()
+	goals := program.obligations.filter(it.function_name == 'check'
+		&& it.description.starts_with('assertion'))
+	assert goals.len == 1
+	config := destructuring_config() or { return }
+	assert check(goals[0], config)!.status != .proved
 }

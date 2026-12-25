@@ -1,5 +1,16 @@
 import os
 
+const ownership_modes = [['-no-parallel'], []string{}]
+
+fn run_ownership_modes(source string, flags []string) []os.Result {
+	mut jobs := []thread os.Result{}
+	for i, mode in ownership_modes {
+		output := os.join_path(os.dir(source), 'program_${i}')
+		jobs << spawn os.exec([@VEXE, '-nocache', ...flags, ...mode, '-o', output, 'run', source])
+	}
+	return jobs.wait()
+}
+
 fn test_ownership_hash_sums_preserve_input() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_hash_sum_borrows_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -65,8 +76,8 @@ fn main() {
 	assert data == [u8(97), 98, 99]
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-gc', 'none', ...mode, 'run', source])
+	for i, out in run_ownership_modes(source, ['-ownership', '-gc', 'none']) {
+		mode := ownership_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }
@@ -266,10 +277,10 @@ fn main() {
 	}
 	once := 'true\nfalse\nfalse'
 	expected := [ownership_ierror_const_return_output, once, once, "{'a': Value({'c': Value('xxx')})}"].join('\n')
-	for flags in ['-autofree -cc clang -no-parallel run', '-autofree -cc clang run'] {
-		out := ownership_ierror_const_compile(flags, source)
-		assert out.exit_code == 0, '${flags}: ${out.output}'
-		assert out.output.trim_space() == expected, '${flags}: ${out.output}'
+	for i, out in run_ownership_modes(source, ['-autofree', '-cc', 'clang']) {
+		mode := ownership_modes[i]
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		assert out.output.trim_space() == expected, '${mode}: ${out.output}'
 	}
 }
 

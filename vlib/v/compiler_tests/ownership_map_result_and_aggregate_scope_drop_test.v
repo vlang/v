@@ -1,4 +1,17 @@
+import arrays.parallel
 import os
+
+const cleanup_modes = [['-no-parallel'], []string{}]
+const aggregate_flags = ['-no-memory-limit', '-ownership', '-cc', 'clang']
+
+fn run_cleanup_modes(source string, flags []string) []os.Result {
+	return parallel.amap(cleanup_modes, fn [source, flags] (mode []string) os.Result {
+		name := if mode.len == 0 { 'parallel' } else { 'serial' }
+		output := os.join_path(os.dir(source), name)
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-d', 'trace_free',
+			...flags, ...mode, '-o', output, 'run', source])
+	}, workers: 2)
+}
 
 const autofree_map_result_source = "struct Person {
 	name string
@@ -132,9 +145,8 @@ fn test_autofree_releases_map_results_and_fresh_mapped_values() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_map_result_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-d', 'trace_free', '-d', 'trace_malloc', ...mode, 'run', source])
+	for i, out in run_cleanup_modes(source, ['-autofree', '-d', 'trace_malloc']) {
+		mode := cleanup_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'names':               4
@@ -163,9 +175,8 @@ fn test_ownership_owning_struct_and_array_locals_are_dropped_once() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, ownership_aggregate_scope_drop_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-ownership',
-			'-gc', 'none', '-cc', 'clang', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_cleanup_modes(source, aggregate_flags) {
+		mode := cleanup_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			// Three iterations, two owned fields each.
@@ -326,9 +337,8 @@ fn test_ownership_escaped_projections_are_not_dropped() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, ownership_aggregate_escape_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-ownership',
-			'-gc', 'none', '-cc', 'clang', '-d', 'trace_free', ...mode, 'run', source])
+	for i, out in run_cleanup_modes(source, aggregate_flags) {
+		mode := cleanup_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			// `new_box` owns name, label, two tags plus the tags buffer, and two fixed elements.

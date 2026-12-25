@@ -1361,7 +1361,9 @@ fn (t &Transformer) specialized_interface_method_call_return_type(_id NodeId, no
 	if ret_name == 0 || ret_name in [flat.source_type_unknown, flat.source_type_void] {
 		return none
 	}
-	return ret_name
+	// The specialization may substitute a main type that a callee homonym would
+	// otherwise capture when the text is re-resolved in this module.
+	return t.lock_colliding_main_generic_type_text(ret_name, t.cur_module)
 }
 
 // selector_reads_interface_field reports whether node selects a field that an

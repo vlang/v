@@ -98,7 +98,7 @@ fn main() {
 }
 '
 
-fn compile_generic_sum_field_case(name string, source string, flags []string) os.Result {
+fn compile_generic_sum_field_modes(name string, source string, build_flags []string) []os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'generic_sum_fields_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -106,7 +106,12 @@ fn compile_generic_sum_field_case(name string, source string, flags []string) os
 	}
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, source) or { panic(err) }
-	return os.exec([@VEXE, '-nocolor', '-o', os.join_path(dir, 'program'), ...flags, path])
+	mut jobs := []thread os.Result{}
+	for i, flags in [['-check'], ['-check', '-no-parallel'], build_flags] {
+		output := os.join_path(dir, 'program_${i}')
+		jobs << spawn os.exec([@VEXE, '-nocolor', '-o', output, ...flags, path])
+	}
+	return jobs.wait()
 }
 
 fn test_generic_sum_fields_require_a_common_field() {
@@ -115,8 +120,7 @@ fn test_generic_sum_fields_require_a_common_field() {
 		'mismatched': generic_sum_mismatched_field
 		'method':     generic_sum_method_field
 	} {
-		for flags in [['-check'], ['-check', '-no-parallel'], []string{}] {
-			result := compile_generic_sum_field_case(name, source, flags)
+		for result in compile_generic_sum_field_modes(name, source, []string{}) {
 			assert result.exit_code != 0, result.output
 			assert result.output.contains('field `value` does not exist or have the same type in these sumtype `FieldExpr` variants:'), result.output
 			assert !result.output.contains('C compilation error'), result.output
@@ -125,8 +129,7 @@ fn test_generic_sum_fields_require_a_common_field() {
 }
 
 fn test_generic_sum_common_fields_and_smartcasts_still_work() {
-	for flags in [['-check'], ['-check', '-no-parallel'], ['run']] {
-		result := compile_generic_sum_field_case('valid', generic_sum_valid_fields, flags)
+	for result in compile_generic_sum_field_modes('valid', generic_sum_valid_fields, ['run']) {
 		assert result.exit_code == 0, result.output
 	}
 }

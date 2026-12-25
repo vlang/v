@@ -394,25 +394,28 @@ fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
+		recover_program := os.join_path(dir, 'recover.v')
+		arena_program := os.join_path(dir, 'arena.v')
+		lifetime_program := os.join_path(dir, 'lifetime.v')
 		os.write_file(program, coroutine_program)!
+		os.write_file(recover_program, coroutine_recover_program)!
+		os.write_file(arena_program, coroutine_arena_program)!
+		os.write_file(lifetime_program, coroutine_lifetime_program)!
 		cc := $if windows { @CCOMPILER } $else { 'cc' }
-		args := [@VEXE, '-cc', cc, '-use-coroutines', 'run', program]
-		run := os.exec(args)
+		args := [@VEXE, '-cc', cc, '-use-coroutines', 'run']
+		main_job := spawn os.exec([...args, program])
+		panic_job := spawn os.exec([...args, recover_program])
+		arena_job := spawn os.exec([...args, arena_program])
+		lifetime_run := os.exec([...args, lifetime_program])
+		run := main_job.wait()
+		panic_run := panic_job.wait()
+		arena_run := arena_job.wait()
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'ran no-arg coroutine', run.output
-
-		os.write_file(program, coroutine_recover_program)!
-		panic_run := os.exec(args)
 		assert panic_run.exit_code != 0, panic_run.output
 		assert panic_run.output.contains('V panic: detached worker panic'), panic_run.output
 		assert !panic_run.output.contains('scheduler recovered'), panic_run.output
-
-		os.write_file(program, coroutine_arena_program)!
-		arena_run := os.exec(args)
 		assert arena_run.exit_code == 0, arena_run.output
-
-		os.write_file(program, coroutine_lifetime_program)!
-		lifetime_run := os.exec(args)
 		assert lifetime_run.exit_code == 0, lifetime_run.output
 	}
 }
@@ -424,8 +427,11 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
 		generated := os.join_path(dir, 'main.c')
+		prealloc_path := os.join_path(dir, 'prealloc.c')
 		os.write_file(program, 'fn work() {}\nfn main() { go work(); spawn work() }\n')!
-		built := os.exec([@VEXE, '-use-coroutines', '-o', generated, program])
+		build_job := spawn os.exec([@VEXE, '-use-coroutines', '-o', generated, program])
+		prealloc := os.exec([@VEXE, '-use-coroutines', '-prealloc', '-o', prealloc_path, program])
+		built := build_job.wait()
 		assert built.exit_code == 0, built.output
 		code := os.read_file(generated)!
 		assert code.contains('goroutines__init();')
@@ -433,9 +439,8 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 		assert code.contains('__v_coroutine_spawn(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 		assert code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 
-		prealloc := os.exec([@VEXE, '-use-coroutines', '-prealloc', '-o', generated, program])
 		assert prealloc.exit_code == 0, prealloc.output
-		prealloc_code := os.read_file(generated)!
+		prealloc_code := os.read_file(prealloc_path)!
 		assert !prealloc_code.contains('__v_coroutine_spawn(')
 		assert prealloc_code.contains('__v_thread_spawn_detached(work_thread_wrapper_detached, (void*)(NULL), NULL)')
 	}

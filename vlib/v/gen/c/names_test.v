@@ -556,6 +556,11 @@ fn aligned_struct_decl_c(ccompiler string, attrs string, union_decl bool) string
 	return g.sb.str()
 }
 
+fn test_aligned_struct_decls_preserve_tinyc_alignment_with_glibc() {
+	tcc := aligned_struct_decl_c('tcc', 'aligned=64', false)
+	assert tcc.contains('} __attribute((aligned(64)));'), tcc
+}
+
 fn test_aligned_struct_decls_use_the_msvc_alignment_spelling() {
 	msvc := aligned_struct_decl_c('msvc', 'aligned=8', false)
 	assert msvc.contains('struct __declspec(align (8)) Aligned {'), msvc

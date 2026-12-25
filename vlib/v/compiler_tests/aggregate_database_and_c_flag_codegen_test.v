@@ -37,14 +37,21 @@ fn test_nested_interface_equality_codegen_grows_linearly() {
 	root := os.join_path(os.vtmp_dir(), 'interface_eq_size_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'main.v')
-	c_file := os.join_path(root, 'main.c')
-	mut sizes := []int{}
+	mut bases := []string{}
 	for depth in [3, 5] {
-		os.write_file(src, interface_eq_source(depth))!
-		compile := os.exec([@VEXE, '-nocache', '-o', c_file, src])
+		base := os.join_path(root, 'main_${depth}')
+		os.write_file(base + '.v', interface_eq_source(depth))!
+		bases << base
+	}
+	mut jobs := []thread os.Result{}
+	for base in bases {
+		jobs << spawn os.exec([@VEXE, '-nocache', '-o', base + '.c', base + '.v'])
+	}
+	results := jobs.wait()
+	mut sizes := []int{}
+	for i, compile in results {
 		assert compile.exit_code == 0, compile.output
-		c := os.read_file(c_file)!
+		c := os.read_file(bases[i] + '.c')!
 		sizes << c.len
 	}
 	// Expanding all four implementers inline at each level added over 500 KB
@@ -738,15 +745,23 @@ pub fn insert_imported() ! {
 		os.write_file(path, source)!
 	}
 
-	for mode in [[]string{}, ['-no-parallel']] {
-		for output in [['-check'], ['-o', os.join_path(root, 'main.c')]] {
-			result := os.exec([@VEXE, '-nocache', '-nocolor', ...mode, ...output, root])
-			assert result.exit_code != 0, result.output
-			diagnostics := result.output.split_into_lines().filter(it.contains(': error: ORM insert requires a variable'))
-			for name, _ in fixtures {
-				filename := os.file_name(name)
-				assert diagnostics.any(it.contains('${filename}:')), '${name}, flags=${mode} ${output}: ${result.output}'
-			}
+	mut flags := [][]string{}
+	mut jobs := []thread os.Result{}
+	for i, mode in [[]string{}, ['-no-parallel']] {
+		for output in [['-check'], ['-o', os.join_path(root, 'main_${i}.c')]] {
+			args := [...mode, ...output]
+			flags << args
+			jobs << spawn os.exec([@VEXE, '-nocache', '-nocolor', ...args, root])
+		}
+	}
+	// Finish all diagnostic checks before rewriting the fixtures for the valid insert.
+	results := jobs.wait()
+	for i, result in results {
+		assert result.exit_code != 0, result.output
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: ORM insert requires a variable'))
+		for name, _ in fixtures {
+			filename := os.file_name(name)
+			assert diagnostics.any(it.contains('${filename}:')), '${name}, flags=${flags[i]}: ${result.output}'
 		}
 	}
 

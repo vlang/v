@@ -10,7 +10,7 @@ $if macos || ios {
 	#include <sys/random.h>
 } $else $if openbsd {
 	#include <unistd.h>
-} $else $if linux && amd64 && native ? {
+} $else $if linux && native ? {
 	#flag @DIR/getrandom_native_linux.c
 } $else {
 	#include <sys/syscall.h>

@@ -37,10 +37,12 @@ pub fn optimize_with_options(mut m ssa.Module, opts OptimizeOptions) {
 
 // rebuild_use_lists supports rebuild use lists handling for optimize.
 fn rebuild_use_lists(mut m ssa.Module) {
-	for vi in 0 .. m.values.len {
-		mut val := m.values[vi]
-		val.uses = []
-		m.values[vi] = val
+	// Most values keep their users across passes. Reuse the backing arrays
+	// instead of allocating fresh lists on every rebuild.
+	for mut val in m.values {
+		if val.uses.len != 0 {
+			val.uses.clear()
+		}
 	}
 	for fi in 0 .. m.funcs.len {
 		for blk_id in m.funcs[fi].blocks {
@@ -70,9 +72,7 @@ fn rebuild_use_lists(mut m ssa.Module) {
 					}
 					if op_id >= 0 && op_id < m.values.len && !already_recorded
 						&& m.values[op_id].has_use_list() {
-						mut op_val := m.values[op_id]
-						op_val.uses << val_id
-						m.values[op_id] = op_val
+						m.values[op_id].uses << val_id
 					}
 				}
 			}

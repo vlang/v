@@ -113,6 +113,11 @@ The AST of one file, in exactly the format `v ast -p` prints.
 properties. Both keep the answer small enough to read in full. A large file is
 truncated, and the response says so.
 
+### `v_doc`
+
+Search the language reference with `{"query":"defer"}`. Choose an excerpt from
+`matches`, then call `v_doc` again with just that result's `line` to read the section.
+
 ### `v_stdlib_doc`
 
 The documentation of a standard library module or one of its symbols.
@@ -202,6 +207,9 @@ Only `path` is required. The response carries `started`, `exit_code`, a `result`
 label (`proved`, `unproved`, `invalid` or `incomplete`), the parsed counts when
 the verifier printed its summary (`proved`, `disproved`, `unknown`,
 `functions_checked`, `skipped`, `cached`) and the verifier's `output`.
+
+Pass `"agent": true` for a nested proof `report` and `"only": "successor"`
+to focus on one function and its proof dependencies.
 
 A supported function may generate no obligations. Inspect the counts even
 after exit 0. Exit 3 means incomplete coverage. When no functions qualify,

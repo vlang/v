@@ -26,11 +26,25 @@ directory created next to it, and replaces the archive, keeping its permissions,
 closed. Until then the previous archive is left untouched; an archive that is never closed
 leaves that directory behind.
 
+An archive that is not needed as a file is built in memory instead: `create_bytes(level)`
+creates one, entries are added as usual, and `to_bytes()` finishes it and returns the
+archive bytes (reporting write errors, unlike `close`). A finished archive accepts no more
+entries: `open_entry` and `write_entry` return an error. The whole archive is held in memory,
+so use the file API for large archives.
+
 Opening an archive for reading only reads its central directory. Each entry is read,
 decompressed and checked when it is asked for, so damage to an entry's local header or
 data is reported by that read rather than by `open`. `open_lazy(name)` is the same as
 `open(name, .no_compression, .read_only)`. `read_entry_bytes` returns the checked bytes
-of the current entry, without sizing a buffer from the central directory first.
+of the current entry, without sizing a buffer from the central directory first. An archive
+already in memory is opened with `open_bytes(data)` (or `open_bytes_with_limits`) under the
+same rules, without writing it to a file first; the bytes are not copied, so they must not be
+mutated while the archive is open.
+
+Any random-access source works the same way: `open_random_reader(r, size)` takes an
+`io.RandomReader`, such as an `os.File`, a memory-mapped file (`os.mmap_open`) or a network
+range reader, and still reads only the central directory up front, so one small entry of a
+huge archive costs only the bytes it touches.
 
 Trailing bytes after the end record, as left by an interrupted download, are tolerated when
 a plausible end record is found near the end of the file. This fallback ignores an empty end
@@ -47,8 +61,8 @@ applies the bounds of `Limits`: the entry count and header sizes when the archiv
 the compressed and uncompressed entry sizes, expansion ratio and total size read when an
 entry is read. Decompression
 stops as soon as an entry passes its declared size. A bound that is hit returns a
-`LimitExceeded` error, and the other entries remain readable. `open_with_limits` raises or
-lowers the bounds:
+`LimitExceeded` error, and the other entries remain readable. `open_with_limits` (and
+`open_bytes_with_limits`) raises or lowers the bounds:
 
 ```v
 import compress.szip
@@ -62,8 +76,13 @@ fn main() {
 }
 ```
 
+`extract_entry_streaming`, which `extract_zip_to_dir` uses, decodes an entry into a private
+temporary directory next to the destination, without holding the decoded entry in memory. The
+destination is replaced only after the size and checksum are verified, so a damaged entry
+leaves an existing file untouched.
+
 Opening an entry by name in read-only mode returns an error when that entry is missing.
 `extract_zip_to_dir` rejects paths outside the destination and paths containing symbolic links.
 Extraction and the `zip_files` and `zip_folder` helpers propagate filesystem errors.
-The entry API retains its non-failing `close()` signature; use the helpers when write errors
-must be reported.
+The entry API retains its non-failing `close()` signature; use the helpers (or `to_bytes()`
+for an archive built in memory) when write errors must be reported.

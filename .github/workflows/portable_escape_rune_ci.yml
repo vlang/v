@@ -63,6 +63,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-v
         with:
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
           symlink: 'false'
       - name: Rebuild and test portable C
         run: |

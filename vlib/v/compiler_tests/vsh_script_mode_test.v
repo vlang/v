@@ -68,7 +68,18 @@ println(getenv('V3_VSH_SCRIPT_MODE_VALUE'))
 value := getenv('V3_VSH_SCRIPT_MODE_VALUE')
 println(value.len)
 ") or { panic(err) }
-	result := os.exec([@VEXE, '-gc', 'none', '-silent', '${script}'])
+	shadow_script := os.join_path(root, 'shadow_import.vsh')
+	os.write_file(shadow_script, 'import helper { ls }
+
+fn ls(path string) ![]string {
+	return ["local " + path]
+}
+
+println(ls("custom")!.join(","))
+') or { panic(err) }
+	import_job := spawn os.exec([@VEXE, '-gc', 'none', '-silent', script])
+	shadow_result := os.exec([@VEXE, '-gc', 'none', '-silent', shadow_script])
+	result := import_job.wait()
 	assert result.exit_code == 0, result.output
 	assert result.output.split_into_lines() == [
 		'from helper',
@@ -81,16 +92,6 @@ println(value.len)
 		'from-env',
 		'8',
 	], result.output
-	shadow_script := os.join_path(root, 'shadow_import.vsh')
-	os.write_file(shadow_script, 'import helper { ls }
-
-fn ls(path string) ![]string {
-	return ["local " + path]
-}
-
-println(ls("custom")!.join(","))
-') or { panic(err) }
-	shadow_result := os.exec([@VEXE, '-gc', 'none', '-silent', '${shadow_script}'])
 	assert shadow_result.exit_code == 0, shadow_result.output
 	assert shadow_result.output.trim_space() == 'local custom', shadow_result.output
 }
@@ -131,10 +132,24 @@ println(arguments()[1..])
 ') or { panic(err) }
 	kept_bin := vsh_mode_executable_path(os.join_path(root, 'tmp.myscript'))
 	expected_name := os.file_name(kept_bin)
+	// Explicit run removes its executable, so give it a separate directory.
+	run_dir := os.join_path(root, 'explicit')
+	os.mkdir(run_dir)!
+	run_script := os.join_path(run_dir, 'myscript')
+	os.write_file(run_script, '#!/usr/bin/env -S v -raw-vsh-tmp-prefix tmp run
+println(file_name(executable()))
+println(arguments()[1..])
+') or { panic(err) }
+	run_job := spawn os.exec([@VEXE, '-silent', '-raw-vsh-tmp-prefix', 'tmp', 'run', run_script,
+		'third'])
 	first := os.exec([@VEXE, '-silent', '-raw-vsh-tmp-prefix', 'tmp', '${script}', 'first'])
+	result := run_job.wait()
 	assert first.exit_code == 0, first.output
 	assert first.output.split_into_lines() == [expected_name, "['first']"], first.output
 	assert os.is_file(kept_bin)
+	assert result.exit_code == 0, result.output
+	assert result.output.split_into_lines() == [expected_name, "['third']"], result.output
+	assert !os.exists(os.join_path(run_dir, expected_name))
 	// An unchanged script reuses the kept executable.
 	cache_stamp := os.file_last_mod_unix(kept_bin) + 3600
 	os.utime(kept_bin, cache_stamp, cache_stamp) or { panic(err) }
@@ -146,22 +161,15 @@ println(arguments()[1..])
 	os.write_file(script, "println('rebuilt')
 ") or { panic(err) }
 	os.utime(script, cache_stamp + 60, cache_stamp + 60) or { panic(err) }
+	list_job := spawn os.exec([@VEXE, '-silent', '-print-v-files', '-raw-vsh-tmp-prefix', 'tmp',
+		run_script])
 	rebuilt := os.exec([@VEXE, '-silent', '-raw-vsh-tmp-prefix', 'tmp', '${script}'])
+	listed := list_job.wait()
 	assert rebuilt.exit_code == 0, rebuilt.output
 	assert rebuilt.output == 'rebuilt\n', rebuilt.output
 	assert os.file_last_mod_unix(kept_bin) != cache_stamp
-	os.write_file(script, '#!/usr/bin/env -S v -raw-vsh-tmp-prefix tmp run
-println(file_name(executable()))
-println(arguments()[1..])
-') or { panic(err) }
-	os.rm(kept_bin) or { panic(err) }
-	result := os.exec([@VEXE, '-silent', '-raw-vsh-tmp-prefix', 'tmp', 'run', '${script}', 'third'])
-	assert result.exit_code == 0, result.output
-	assert result.output.split_into_lines() == [expected_name, "['third']"], result.output
-	assert !os.exists(kept_bin)
-	listed := os.exec([@VEXE, '-silent', '-print-v-files', '-raw-vsh-tmp-prefix', 'tmp', '${script}'])
 	assert listed.exit_code == 0, listed.output
-	assert os.real_path(script) in listed.output.split_into_lines(), listed.output
+	assert os.real_path(run_script) in listed.output.split_into_lines(), listed.output
 	missing := os.exec([@VEXE, '-raw-vsh-tmp-prefix'])
 	assert missing.exit_code != 0
 	assert missing.output.contains('option `-raw-vsh-tmp-prefix` requires a value'), missing.output

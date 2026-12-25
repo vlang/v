@@ -59,36 +59,21 @@ fn backticked_options(text string) []string {
 	return options
 }
 
-fn test_every_subcommand_in_the_package_skills_has_help() {
-	mut cache := map[string]os.Result{}
-	for path in package_skill_files {
-		for command in shell_commands(path) {
-			subcommand := command.fields()[1]
-			assert !subcommand.starts_with('-'), '${path}: `${command}`'
-			result := cached_help_for(mut cache, subcommand)
-			assert result.exit_code == 0, '${path}: `${command}` names a subcommand `v help` does not know:\n${result.output}'
-		}
-	}
-}
-
-fn test_every_option_in_the_package_skills_is_in_the_subcommand_help() {
+fn test_package_skill_subcommands_and_options_match_help() {
 	mut cache := map[string]os.Result{}
 	for path in package_skill_files {
 		for command in shell_commands(path) {
 			fields := command.fields()
-			options := fields[2..].filter(it.starts_with('--'))
-			if options.len == 0 {
-				continue
-			}
-			help := cached_help_for(mut cache, fields[1]).output
-			for option in options {
-				assert help.contains(option), '${path}: `${command}` uses `${option}`, which `v help ${fields[1]}` does not mention'
+			subcommand := fields[1]
+			assert !subcommand.starts_with('-'), '${path}: `${command}`'
+			result := cached_help_for(mut cache, subcommand)
+			assert result.exit_code == 0, '${path}: `${command}` names a subcommand `v help` does not know:\n${result.output}'
+			for option in fields[2..].filter(it.starts_with('--')) {
+				assert result.output.contains(option), '${path}: `${command}` uses `${option}`, which `v help ${subcommand}` does not mention'
 			}
 		}
 	}
-}
 
-fn test_every_option_described_per_subcommand_is_in_its_help() {
 	text := os.read_file(subcommands_file)!
 	for section in text.split('\n## ')[1..] {
 		subcommand := section.all_before('\n').trim_space()
@@ -96,7 +81,7 @@ fn test_every_option_described_per_subcommand_is_in_its_help() {
 			// A section about the command surface as a whole, not one subcommand.
 			continue
 		}
-		help := help_for(subcommand)
+		help := cached_help_for(mut cache, subcommand)
 		assert help.exit_code == 0, 'SUBCOMMANDS.md describes `${subcommand}`, which `v help` does not know'
 		for option in backticked_options(section) {
 			assert help.output.contains(option), 'SUBCOMMANDS.md gives `${subcommand}` the option `${option}`, which its help does not mention'

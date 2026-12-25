@@ -23,9 +23,16 @@ fn main() {
 	assert bytes == [u8(1), 2]
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-nocache', '-ownership', '-gc', 'none', ...mode, 'run', source])
-		assert out.exit_code == 0, '${mode}: ${out.output}'
+	modes := [['-no-parallel'], []string{}]
+	mut jobs := []thread os.Result{}
+	for i, mode in modes {
+		output := os.join_path(root, 'program_${i}')
+		jobs << spawn os.exec([@VEXE, '-nocache', '-ownership', '-gc', 'none', ...mode, '-o', output,
+			'run', source])
+	}
+	results := jobs.wait()
+	for i, out in results {
+		assert out.exit_code == 0, '${modes[i]}: ${out.output}'
 	}
 }
 

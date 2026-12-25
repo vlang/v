@@ -1,0 +1,435 @@
+module verify
+
+import os
+
+// C leaves the evaluation order of most operands open, and V stores an
+// indexed or appended value after computing it. A proof has to hold for every
+// order that a C compiler can choose.
+
+fn order_config() ?SolverConfig {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return none
+	}
+	return SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 10000
+	}
+}
+
+const order_helpers = 'struct P {
+mut:
+	x int
+}
+fn bump(mut p P) int {
+	p.x = 100
+	return 1
+}
+fn clear(mut a []int) int {
+	a.clear()
+	return 1
+}
+fn first(a int, b int) int
+	ensures
+		result == a
+{
+	return a
+}
+fn same(a []int) []int {
+	return a
+}
+fn set(mut a []int) {
+	if a.len > 0 { a[0] = 9 }
+}
+'
+
+// all_proved reports whether `check` is checked and every goal of it holds.
+fn all_proved(body string, config SolverConfig) !bool {
+	program := generate_partial('order.v', order_helpers + body, 64)!
+	if program.skipped.any(it.function_name == 'check') { return false }
+	goals := program.obligations.filter(it.function_name == 'check')
+	assert goals.len > 0, body
+	for goal in goals {
+		if check(goal, config)!.status != .proved { return false }
+	}
+	return true
+}
+
+// At run time, each of these programs panics or fails its assertion with at
+// least one C compiler.
+const order_unsound = {
+	'operand read around a call':     'fn check() {
+	mut p := P{x: 0}
+	z := p.x & bump(mut p)
+	assert z == 0
+}'
+	'argument read around a call':    'fn check() {
+	mut p := P{x: 0}
+	z := first(p.x, bump(mut p))
+	assert z == 0
+}'
+	'index of a shrunk array':        'fn check() {
+	mut a := [1, 2, 3]
+	z := a[clear(mut a) & 1]
+	assert z >= 1
+}'
+	'store into a shrunk array':      'fn check() {
+	mut a := [1, 2, 3]
+	a[0] = clear(mut a)
+}'
+	'store keeps old elements':       'fn check() {
+	mut a := [1, 2, 3]
+	a[0] = clear(mut a)
+	assert a[1] == 2
+}'
+	'store at an index that changes': 'fn check() {
+	mut p := P{x: 0}
+	mut a := [5, 6, 7]
+	a[p.x] = bump(mut p)
+	assert a[1] == 6
+}'
+	'append to a cleared array':      'fn check() {
+	mut a := [1, 2, 3]
+	a << clear(mut a)
+	assert a.len == 4
+}'
+	'compound assignment':            'fn check() {
+	mut p := P{x: 0}
+	p.x &= bump(mut p)
+	assert p.x == 0
+}'
+}
+
+fn test_values_changed_by_another_operand_are_not_proved() ! {
+	config := order_config() or { return }
+	for label, body in order_unsound {
+		assert !all_proved(body, config)!, label
+	}
+}
+
+fn test_operands_that_calls_do_not_change_keep_their_values() ! {
+	config := order_config() or { return }
+	for body in [
+		'fn check() {
+	mut p := P{x: 0}
+	k := 0
+	z := k & bump(mut p)
+	assert z == 0
+}',
+		'fn check() {
+	mut p := P{x: 0}
+	mut a := [5, 6, 7]
+	a[1] = bump(mut p) & 0
+	assert a[0] == 5
+	assert a[1] == 0
+}',
+		'fn check() {
+	mut p := P{x: 0}
+	y := p.x
+	z := first(y, bump(mut p))
+	assert z == 0
+}',
+	] {
+		assert all_proved(body, config)!, body
+	}
+}
+
+// Results that share memory with a local that the function writes.
+const shared_unsound = {
+	'direct write':      'a[0] = 9'
+	'write in a call':   'set(mut a)'
+	'write in a branch': 'if c { a[0] = 9 }'
+	'write in a loop':   'for i in 0 .. 2 { a[i] = 9 }'
+}
+
+fn shared_program(write string) string {
+	return 'fn check(c bool) {
+	mut a := [1, 2, 3]
+	mut k := 0
+	r := same(a)
+	if r.len < 1 || k > 0 { return }
+	t := r[0]
+	${write}
+	assert r[0] == t
+}'
+}
+
+fn test_writes_refresh_results_that_share_memory() ! {
+	config := order_config() or { return }
+	for label, write in shared_unsound {
+		assert !all_proved(shared_program(write), config)!, label
+	}
+	assert all_proved(shared_program('k++'), config)!
+	// The length is a copy that a write does not change.
+	assert all_proved('fn check() {
+	mut a := [1, 2, 3]
+	r := same(a)
+	n := r.len
+	a[0] = 9
+	assert r.len == n
+}',
+		config)!
+	// A mutable argument of the callee that returns it.
+	assert !all_proved('fn view(mut values []int) []int { return values }
+fn check() {
+	mut a := [1]
+	r := view(mut a)
+	if r.len == 0 || a.len == 0 { return }
+	t := r[0]
+	a[0] = 2
+	assert r[0] == t
+}',
+		config)!
+}
+
+fn test_addresses_behind_references_reach_their_target() ! {
+	config := order_config() or { return }
+	for label, body in {
+		'field':        'fn C.poke(&int)
+fn check(p &P) {
+	a := p.x
+	C.poke(&p.x)
+	assert p.x == a
+}'
+		'later call':   'fn C.poke(&int)
+fn C.tick()
+fn check(p &P) {
+	C.poke(&p.x)
+	a := p.x
+	C.tick()
+	assert p.x == a
+}'
+		'local target': 'fn C.poke(&int)
+fn check() {
+	mut q := P{x: 1}
+	r := &q
+	C.poke(&r.x)
+	assert q.x == 1
+}'
+	} {
+		program := generate_partial('order.v', order_helpers + body, 64)!
+		assert !program.skipped.any(it.function_name == 'check'), '${label}: ${program.skipped}'
+		assert !all_proved(body, config)!, label
+	}
+}
+
+// Each program was once proved and fails at run time: a view of a buffer that
+// is written through the local that owns it.
+const view_helpers = 'struct T {
+mut:
+	s string
+	n int
+}
+fn view(a []u8) string { return unsafe { tos(a.data, a.len) } }
+fn text(s string) string { return s }
+fn make(a []u8) T { return T{s: view(a), n: 1} }
+fn tos(p &u8, n int) string { return unsafe { string{str: p, len: n} } }
+'
+
+const view_unsound = {
+	'view of a view':              'fn check() {
+	mut a := [1, 2, 3]
+	r := same(a)
+	q := same(r)
+	if q.len < 1 { return }
+	t := q[0]
+	a[0] = 9
+	assert q[0] == t
+}'
+	'nested view':                 'fn check() {
+	mut a := [1, 2, 3]
+	q := same(same(a))
+	if q.len < 1 { return }
+	t := q[0]
+	a[0] = 9
+	assert q[0] == t
+}'
+	'deferred write':              'fn check() []int
+	ensures
+		result.len == 1 && result[0] == 1
+{
+	mut a := [1]
+	defer { a[0] = 9 }
+	return a
+}'
+	'literal fields':              'struct Q {
+	x int
+	y int
+}
+fn check() {
+	mut p := P{x: 0}
+	q := Q{y: p.x, x: bump(mut p)}
+	assert q.y == 0
+}'
+	'literal field that panics':   'struct Q {
+	x int
+	y int
+}
+fn check() {
+	mut a := [1, 2, 3]
+	q := Q{y: a[2], x: clear(mut a)}
+	assert q.y == q.y
+}'
+	'index changed by a branch':   'fn check() {
+	mut k := 1
+	mut a := [5, 6, 7]
+	a[k] = if k == 1 { k = 99 1 } else { 0 }
+}'
+	'field of an unmodeled array': 'struct B { items []int }
+fn wr(mut a []int) int {
+	if a.len > 0 { a[0] = 100 }
+	return 1
+}
+fn check() {
+	mut a := [1, 2, 3]
+	b := B{items: a}
+	if b.items.len != 3 { return }
+	if b.items[0] != 1 { return }
+	z := b.items[wr(mut a) & 0]
+	assert z == 1
+}'
+	'string parameter':            'fn check(mut a []u8, s string) {
+	if a.len < 1 || s.len < 1 { return }
+	t := s[0]
+	a[0] = t ^ 1
+	assert s[0] == t
+}'
+	'string inside a parameter':   'struct O { a []string }
+fn check(mut a []u8, o O) {
+	if o.a.len < 1 { return }
+	x := o.a[0]
+	if x.len < 1 || a.len < 1 { return }
+	t := x[0]
+	a[0] = t ^ 1
+	assert x[0] == t
+}'
+	'string in an invariant loop': 'fn check(mut a []u8, s string) {
+	if a.len < 1 || s.len < 1 { return }
+	t := s[0]
+	mut i := 0
+	for i < 3 {
+		assert i <= 3, "invariant"
+		assert s[0] == t
+		a[0] = 1
+		i++
+	}
+}'
+	'reference argument':          'fn rd(p &P, k int) int { return p.x }
+fn check() {
+	mut p := P{x: 0}
+	z := rd(&p, bump(mut p))
+	assert z == 0
+}'
+	'reference write back':        'fn nop(p &P, k int) {}
+fn check() {
+	mut p := P{x: 0}
+	nop(&p, bump(mut p))
+	assert p.x == 0
+}'
+	'mut receiver':                'fn (mut a P) needs(k int)
+	requires
+		a.x == 0
+	modifies
+		a.x
+{
+	a.x = 1
+}
+fn check() {
+	mut p := P{x: 0}
+	p.needs(bump(mut p))
+}'
+	'field array that shrinks':    'struct H {
+mut:
+	items []int
+}
+fn clr(mut h H) int {
+	h.items.clear()
+	return 1
+}
+fn check(mut h H) {
+	if h.items.len != 3 { return }
+	h.items[2] = clr(mut h)
+}'
+	'array length and capacity':   'fn check() {
+	mut a := [1, 2, 3]
+	c := []int{len: a.len, cap: 3 + (clear(mut a) & 0)}
+	assert c.len == 3
+}'
+}
+
+fn test_audited_views_and_literals_are_not_proved() ! {
+	config := order_config() or { return }
+	for label, body in view_unsound {
+		assert !all_proved(body, config)!, label
+	}
+	for label, body in {
+		'struct result':                   'fn check() {
+	mut a := [u8(65), 66, 67]
+	p := make(a)
+	if p.s.len < 1 { return }
+	t := p.s[0]
+	a[0] = 1
+	assert p.s[0] == t
+}'
+		'string in a literal':             'fn wb(mut a []u8) int {
+	if a.len > 0 { a[0] = 77 }
+	return 1
+}
+fn check() {
+	mut a := [u8(65), 66, 67]
+	s := view(a)
+	if s.len != 3 { return }
+	c := s[0]
+	x := T{s: s, n: wb(mut a)}
+	if x.s.len != 3 { return }
+	assert x.s[0] == c
+}'
+		'string in a multiple assignment': 'fn wb(mut a []u8) int {
+	if a.len > 0 { a[0] = 77 }
+	return 1
+}
+fn check() {
+	mut a := [u8(65), 66, 67]
+	s := view(a)
+	if s.len != 3 { return }
+	c := s[0]
+	x, _ := s, wb(mut a)
+	if x.len != 3 { return }
+	assert x[0] == c
+}'
+	} {
+		assert !all_proved(view_helpers + body, config)!, label
+	}
+}
+
+fn test_string_parameters_keep_their_length_after_writes() ! {
+	config := order_config() or { return }
+	assert all_proved('fn check(mut a []u8, s string) {
+	if a.len < 1 || s.len < 1 { return }
+	a[0] = 1
+	mut i := 0
+	for i < 3 {
+		assert i <= 3, "invariant"
+		a[0] = 1
+		i++
+	}
+	assert s.len >= 1
+}',
+		config)!
+}
+
+fn test_literal_fields_in_declaration_order_keep_their_values() ! {
+	config := order_config() or { return }
+	assert all_proved('struct Q {
+	x int
+	y int
+}
+fn check() {
+	mut p := P{x: 0}
+	q := Q{x: p.x, y: bump(mut p)}
+	assert q.x == 0
+}',
+		config)!
+}

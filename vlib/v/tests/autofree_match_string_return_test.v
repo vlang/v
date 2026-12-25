@@ -2,7 +2,8 @@ import os
 
 // A string returned from a `match` expression whose every branch makes a new
 // string is owned by the caller and freed, like a returned interpolated
-// string. A branch that returns a borrowed string keeps the result borrowed.
+// string. A branch that returns a string parameter returns a copy, because the
+// caller frees the result and still owns the argument.
 const autofree_match_string_return_source = "struct A {
 	prec int
 }
@@ -100,6 +101,7 @@ fn test_autofree_frees_string_returned_from_match() {
 		assert interp > 0, output
 		assert frees_in(output, 'match') == interp, output
 		assert frees_in(output, 'sum') == interp, output
-		assert frees_in(output, 'borrowed') == 0, output
+		// Only `borrowed(0, base)` allocates: the copy of `base` that it returns.
+		assert frees_in(output, 'borrowed') == 1, output
 	}
 }

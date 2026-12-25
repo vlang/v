@@ -1,3 +1,4 @@
+import arrays.parallel
 import os
 
 const autofree_zpad_interpolation_source = 'fn use_zpad() {
@@ -44,9 +45,15 @@ fn test_autofree_frees_zero_padded_interpolation_results_and_temps() {
 	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
 		extra_args << ['-cflags', '-fsanitize=address -g']
 	}
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	results := parallel.amap(modes, fn [root, source, extra_args] (mode []string) os.Result {
+		name := if mode.len == 0 { 'parallel' } else { 'serial' }
+		return os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', os.join_path(root, name),
+			'run', source])
+	}, workers: 2)
+	for i, out in results {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		zpad := out.output.all_after('BEGIN zpad\n').all_before('END zpad\n')
 		// Three padded results, plus the str() temporaries for 1 and 2 (the

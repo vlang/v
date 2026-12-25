@@ -473,6 +473,12 @@ pub fn (mut c QuicConn) read_stream(stream_id u64) ![]u8 {
 	return data
 }
 
+// free releases TLS resources when the caller is done using the connection.
+// It is safe to call more than once. It does not send a CONNECTION_CLOSE frame.
+pub fn (mut c QuicConn) free() {
+	c.handshake.free()
+}
+
 // close requests a graceful, application-initiated shutdown. Like
 // write_stream, nothing happens synchronously -- the CONNECTION_CLOSE
 // frame is built and sent on the next poll()/process_timeouts() call. A

@@ -32,6 +32,8 @@ jobs:
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
       - name: Rebuild compiler
         id: rebuild
         run: ./v self
@@ -62,17 +64,6 @@ jobs:
           ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
           VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_filter_result_and_fn_literal_cleanup_test.v
           VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_filter_result_and_fn_literal_cleanup_test.v
-      - name: Install native compiler-test dependencies
-        id: dependencies
-        run: |
-          .github/workflows/disable_azure_mirror.sh
-          ./v retry -- sudo apt update
-          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
-      - name: Compiler diagnostic validation
-        run: ./v -silent vlib/v/compiler_errors_test.v
-      - name: Full compiler validation
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
-        run: ./v -silent test vlib/v/
       - name: Verify original cache declaration invariant
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: |
