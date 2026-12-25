@@ -514,3 +514,129 @@ fn main() {}
 	}
 	assert !c_code.contains('return App__show_underscore(app, ctx, _1);'), c_code
 }
+
+fn test_exports_of_modules_sharing_a_last_name_keep_their_own_symbols() {
+	workspace := export_attr_fixture_dir('same_last_name')
+	defer { os.rmdir_all(workspace) or {} }
+	root := os.join_path(workspace, 'proj')
+	export_attr_write_project(root, {
+		'v.mod':             "Module { name: 'proj' }\n"
+		// `proj.runtime` shares its last name with the `runtime` of vlib.
+		'runtime/runtime.v': "module runtime
+
+@[export: 'proj_runtime_cb']
+pub fn cb(n i64) i64 {
+	return n + 1
+}
+
+pub struct Counter {
+	step i64
+}
+
+@[export: 'proj_runtime_count']
+pub fn (c &Counter) count(n i64) i64 {
+	return n + c.step
+}
+"
+		'first/codec/a.v':   "module codec
+
+@[export: 'first_codec_cb']
+pub fn cb(n i64) i64 {
+	return n + 2
+}
+
+@[export: 'first_codec_only']
+pub fn only(n i64) i64 {
+	return n + 3
+}
+"
+		'second/codec/b.v':  "module codec
+
+@[export: 'second_codec_cb']
+pub fn cb(n i64) i64 {
+	return n + 4
+}
+
+// Only `first.codec` exports a function with this name.
+pub fn only(n i64) i64 {
+	return n + 5
+}
+"
+		'main.v':            'module main
+
+import proj.runtime
+import first.codec as first
+import second.codec as second
+
+fn C.proj_runtime_cb(n i64) i64
+fn C.first_codec_cb(n i64) i64
+fn C.first_codec_only(n i64) i64
+fn C.second_codec_cb(n i64) i64
+
+fn main() {
+	println(C.proj_runtime_cb(10))
+	println(C.first_codec_cb(10))
+	println(C.first_codec_only(10))
+	println(C.second_codec_cb(10))
+	println(runtime.cb(20))
+	println(first.cb(20))
+	println(first.only(20))
+	println(second.cb(20))
+	println(second.only(20))
+}
+'
+		// Nothing calls the exports here: they must survive as roots.
+		'lib/lib.v':         'module main
+
+import proj.runtime as _
+import first.codec as _
+import second.codec as _
+
+fn main() {}
+'
+	})
+	for flags in [[]string{}, ['-no-parallel'], ['-no-skip-unused']] {
+		mut args := [@VEXE]
+		args << flags
+		args << ['run', root]
+		run := os.exec(args)
+		assert run.exit_code == 0, '${flags}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == ['11', '12', '13', '14', '21', '22',
+			'23', '24', '25'], '${flags}: ${run.output}'
+	}
+	for flags in [[]string{}, ['-shared']] {
+		c_path := os.join_path(root, 'lib.c')
+		mut args := [@VEXE]
+		args << flags
+		args << ['-o', c_path, os.join_path(root, 'lib', 'lib.v')]
+		compile := os.exec(args)
+		assert compile.exit_code == 0, compile.output
+		c_code := os.read_file(c_path) or { panic(err) }
+		for symbol in ['proj_runtime_cb', 'proj_runtime_count', 'first_codec_cb', 'first_codec_only',
+			'second_codec_cb'] {
+			definitions := c_code.split_into_lines().filter(it.contains('i64 (${symbol})(')
+				&& it.ends_with('{'))
+			assert definitions.len == 1, '${flags} ${symbol}: ${definitions}'
+		}
+	}
+}
+
+fn test_shared_library_module_sharing_a_vlib_name_keeps_its_exports() {
+	root := export_attr_fixture_dir('initial_module_name')
+	defer { os.rmdir_all(root) or {} }
+	export_attr_write_project(root, {
+		'v.mod':             "Module { name: 'proj' }\n"
+		'runtime/runtime.v': "module runtime
+
+@[export: 'proj_runtime_cb']
+pub fn cb(n i64) i64 {
+	return n + 1
+}
+"
+	})
+	c_path := os.join_path(root, 'lib.c')
+	compile := os.exec([@VEXE, '-shared', '-o', c_path, os.join_path(root, 'runtime')])
+	assert compile.exit_code == 0, compile.output
+	c_code := os.read_file(c_path) or { panic(err) }
+	assert c_code.contains('i64 (proj_runtime_cb)(i64 n) {'), 'the export is missing'
+}

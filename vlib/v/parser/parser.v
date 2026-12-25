@@ -341,9 +341,11 @@ pub fn (mut p Parser) enable_import_diagnostics() {
 // so they can be revalidated against disabled fns from earlier chunks (see
 // merge_parsed_worker), reproducing the serial parse's order-dependent check.
 struct ExportRecord {
-	name  string
-	qname string
-	value string
+	name   string
+	qname  string
+	value  string
+	file   string
+	module string
 }
 
 // LocalBindingUndo keeps a source/AST-owned name for the current lexical scope.
@@ -2796,23 +2798,68 @@ fn (mut p Parser) register_pending_export(name string) {
 		p.pending_export = ''
 		return
 	}
-	qname := if p.cur_module.len > 0 && p.cur_module != 'main' && p.cur_module != 'builtin'
-		&& !name.starts_with('${p.cur_module}.') {
-		'${p.cur_module}.${name}'
-	} else {
-		name
-	}
+	qname := export_qualified_name(p.cur_module, name)
 	if name in p.a.disabled_fns || qname in p.a.disabled_fns {
 		p.pending_export = ''
 		return
 	}
 	p.a.export_fn_names[qname] = p.pending_export
 	p.export_records << ExportRecord{
-		name:  name
-		qname: qname
-		value: p.pending_export
+		name:   name
+		qname:  qname
+		value:  p.pending_export
+		file:   p.cur_file
+		module: p.cur_module
 	}
 	p.pending_export = ''
+}
+
+fn export_qualified_name(module_name string, name string) string {
+	if module_name in ['', 'main', 'builtin'] || name.starts_with('${module_name}.') {
+		return name
+	}
+	return '${module_name}.${name}'
+}
+
+// requalify_exports keys the exports by the final names of their modules. The
+// parser only knows the declared name, `runtime`. Import resolution renames the
+// module declaration to `proj.runtime` when another module owns that name, and
+// two such modules can export functions with the same name.
+pub fn (mut p Parser) requalify_exports() {
+	if p.export_records.len == 0 {
+		return
+	}
+	mut file_modules := map[string]string{}
+	for record in p.export_records {
+		file_modules[record.file] = record.module
+	}
+	for file_id in p.a.file_node_ids {
+		file := p.a.node(flat.NodeId(file_id))
+		if file.children_count == 0 || file.value !in file_modules {
+			continue
+		}
+		for i in 0 .. file.children_count {
+			child := p.a.child_node(file, i)
+			if child.kind == .module_decl {
+				file_modules[file.value] = child.value
+				break
+			}
+		}
+	}
+	if p.export_records.all(file_modules[it.file] == it.module) {
+		return
+	}
+	p.a.export_fn_names.clear()
+	for record in p.export_records {
+		module_name := file_modules[record.file]
+		qname := if module_name == record.module {
+			record.qname
+		} else {
+			export_qualified_name(module_name, record.name)
+		}
+		_, canonical := p.a.intern_text(qname)
+		p.a.export_fn_names[canonical] = record.value
+	}
 }
 
 fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {

@@ -2063,6 +2063,16 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
 		_, qname := p.a.intern_text(rec.qname)
 		_, value := p.a.intern_text(rec.value)
 		p.a.export_fn_names[qname] = value
+		_, name := p.a.intern_text(rec.name)
+		_, file := p.a.intern_text(rec.file)
+		_, module_name := p.a.intern_text(rec.module)
+		p.export_records << ExportRecord{
+			name:   name
+			qname:  qname
+			value:  value
+			file:   file
+			module: module_name
+		}
 	}
 	for name, disabled in w.a.disabled_fns {
 		if disabled {
