@@ -58,6 +58,9 @@ pub fn (mut m Mmap) sync() ! {
 
 // close unmaps the region and releases all handles. The bytes() view must
 // not be used afterwards. Closing twice is a no-op.
+// It is manualfree because the replaced `m.data` is a view of the mapping, which autofree
+// would free after the unmap, and no allocator owns it.
+@[manualfree]
 pub fn (mut m Mmap) close() {
 	if m.data.len == 0 {
 		return
