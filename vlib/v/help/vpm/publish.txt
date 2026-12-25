@@ -1,0 +1,21 @@
+Publish or update the module in the current directory on VPM.
+
+Usage: v publish [DIR] [--server-url URL] [--registry URL] [--version TAG]
+                 [--categories a,b | --category SLUG] [--dry-run] [--force]
+
+By default the module is registered or updated on the VPM catalog site using
+the GitHub repository URL from `v.mod` / `git remote get-url origin`. Ownership
+is checked on the server against your authenticated GitHub identity, including
+organization repositories you have push access to.
+
+When --registry is given (or VPM_REGISTRY is set), `v publish` builds a source
+archive from DIR, computes its SHA-256 checksum and uploads an immutable version
+to that registry. The version comes from --version, an exact git tag, or the
+version field in v.mod. Directories .git, .vpm-binaries, .cache, vlib and
+node_modules are excluded from the archive.
+
+On the catalog site, --categories or repeatable --category set the package's
+category slugs; omitting both leaves existing categories unchanged on update.
+
+--dry-run prints the request without sending it. --force skips the local check
+that v.mod's repo_url matches git origin. Run `v login` first.
