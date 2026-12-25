@@ -5088,6 +5088,12 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		tc.record_error(.unknown_type, 'cannot use type `any` here', id)
 		return
 	}
+	if tc.refined_alias_info(target) != none {
+		actual := tc.resolve_type(child_id)
+		if tc.check_refined_cast(id, child_id, actual, target) {
+			return
+		}
+	}
 	if generic_name_id := tc.bare_generic_decl_type_name_id(node.source_value_id()) {
 		generic_name := flat.source_type_name(generic_name_id)
 		qualified := tc.qualify_type_name(generic_name_id)
@@ -10480,6 +10486,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 			tc.array_init_head_pos(node))
 	}
 	init_elem_type := array_like_elem_type(declared_array_type)
+	tc.check_refined_array_init(id, node, declared_array_type)
 	for child_id in tc.a.children_of(&node) {
 		child := tc.a.node(child_id)
 		if child.kind == .field_init && child.value !in ['init', 'len', 'cap'] {
