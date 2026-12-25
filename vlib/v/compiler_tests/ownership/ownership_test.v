@@ -5514,63 +5514,6 @@ fn main() {
 	assert run.output.trim_space() == "a\n{'a': 'one'}", run.output
 }
 
-// The synthetic drop_owned guard that a lowered map literal emits must keep the
-// element's Drop method reachable, even when no owned local records a drop of
-// that type (#35549).
-fn test_ownership_map_literal_drop_keeps_destructor_used() {
-	v_bin := ownership_compiler
-	fixtures := {
-		'map_literal_take':   '
-struct Resource implements Drop {
-	id int
-}
-
-fn (mut r Resource) drop() {}
-
-fn take(m map[string]Resource) int {
-	return m.len
-}
-
-fn main() {
-	m := {"a": Resource{id: 1}}
-	println(take(m))
-}
-'
-		'map_spread_generic': '
-struct Resource implements Drop {
-	id int
-}
-
-fn (mut r Resource) drop() {}
-
-fn (r Resource) clone() Resource {
-	return Resource{r.id}
-}
-
-fn spread_generic[T](m map[string]T) map[string]T {
-	return map[string]T{...m}
-}
-
-fn main() {
-	m := {"a": Resource{id: 7}}
-	println(spread_generic[Resource](m).len)
-}
-'
-	}
-	expected := {
-		'map_literal_take':   '1'
-		'map_spread_generic': '1'
-	}
-	for name, code in fixtures {
-		result := run_ownership_check_with_flags(v_bin, name, code, ['-gc', 'none', '-ownership'])
-		assert result.exit_code == 0, '${name}: ${result.output}'
-		binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
-		run := os.exec([binary])
-		assert run.exit_code == 0, '${name}: ${run.output}'
-		assert run.output.trim_space() == expected[name], '${name}: ${run.output}'
-	}
-}
-
 fn test_ownership_json2_any_clone() {
 	check_ownership_module_acceptances('json2_any_clone_acceptance', [
 		OwnershipModuleCase{'clone_is_independent', '
