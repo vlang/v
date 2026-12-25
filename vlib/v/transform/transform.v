@@ -435,6 +435,7 @@ mut:
 	type_alias_short_index                 &TypeAliasShortIndex = unsafe { nil }
 	local_decl_nodes_by_name               map[string][]int
 	fn_decl_offsets_by_file                map[int][]int
+	err_drop_stmts                         map[int]bool // statements that start a path of an or block that frees `err`
 	fresh_error_fns                        map[i32]map[string]bool
 	if_expr_nodes_by_file                  map[int][]int
 	struct_field_decl_metas_cache          map[u32]map[string]FieldDeclMeta
@@ -6180,6 +6181,7 @@ fn (t &Transformer) fork_worker_with_caches(ast &flat.FlatAst, wtc &types.TypeCh
 
 // install_fresh_worker_caches gives a forked worker private, empty lookup caches.
 fn (mut w Transformer) install_fresh_worker_caches() {
+	w.err_drop_stmts = map[int]bool{}
 	w.alias_cache = &AliasCache{}
 	w.sum_cache = &AliasCache{}
 	w.module_type_cache = &ModuleTypeCache{}
@@ -13947,6 +13949,10 @@ pub fn (mut t Transformer) transform_stmts(ids []NodeId) []NodeId {
 	mut i := 0
 	for i < ids.len {
 		id := ids[i]
+		if t.err_drop_stmts.len > 0 && t.err_drop_stmts[int(id)] {
+			t.err_drop_stmts.delete(int(id))
+			result << t.make_err_drop_defer()
+		}
 		if id >= 0 && i + 1 < ids.len {
 			node := t.node_value(id)
 			if int(node.kind) == 44 && node.children_count == 0 && t.cur_fn_ret_type != 0
