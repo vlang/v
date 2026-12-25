@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_bounds_exceed_base_err.vv:2:13: error: @[range] bounds `1..70000` do not fit `u16`
+    1 | @[range: '1..70000']
+    2 | type Port = u16
+      |             ~~~
+    3 | 
+    4 | fn main() {

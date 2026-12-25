@@ -5309,6 +5309,37 @@ type Decimal = f64
 amount := Decimal(0.0)
 ```
 
+Integer type aliases can carry an inclusive range constraint with `@[range]`:
+
+```v
+@[range: '1..65535']
+type Port = u16
+
+fn parse_port(raw u16) !Port {
+	return Port.from(raw)!
+}
+
+fn main() {
+	literal := Port(80)
+	parsed := parse_port(443) or { panic(err) }
+	assert u16(literal) == 80
+	assert u16(parsed) == 443
+	assert Port.min == 1 && Port.max == 65535
+	assert sizeof(Port) == sizeof(u16)
+}
+```
+
+A range type is distinct from its underlying integer type: passing a raw `u16`
+where `Port` is expected is a type error. Both bounds are inclusive decimal integers
+that fit a 32-bit signed integer and the underlying type (`int`, `i8`, `i16`, `i32`,
+`u8`, `u16` or `u32`). Statically known out-of-range literals and constants
+are rejected at compile time. `Port(value)` accepts dynamic values with a runtime
+check that panics outside the range, while `Port.from(value)` returns `!Port` with an
+error instead of panicking. `Port.min` and `Port.max` give the bounds. The runtime
+representation is the underlying type. The checked `type Percent = int in 0..100`
+alias form used by the verifier is described in
+[Contracts and formal verification](formal_verification.md#integer-range-subtypes).
+
 ### Enums
 
 C enum constants can initialize V enum members through `C.name`, including lowercase C names.
@@ -9449,6 +9480,9 @@ to allow for a better search experience.
 ## Attributes
 
 V has several attributes that modify the behavior of functions and structs.
+
+`@[range: 'low..high']` constrains an integer type alias to an inclusive range;
+see [Type aliases](#type-aliases).
 
 `@[noalloc]` checks that a function's reachable code does not allocate, with an exception for
 growing an existing mutable array parameter. `@[noalloc: strict]` also forbids that growth.

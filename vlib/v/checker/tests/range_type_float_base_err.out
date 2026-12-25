@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_float_base_err.vv:2:14: error: @[range] requires a non-generic integer base type up to 32 bits
+    1 | @[range: '0..1']
+    2 | type Ratio = f64
+      |              ~~~
+    3 | 
+    4 | fn main() {

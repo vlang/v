@@ -1,0 +1,6 @@
+vlib/v/checker/tests/range_type_conflicting_forms_err.vv:2:13: error: use either `@[range: 'low..high']` or `in low..high`, not both
+    1 | @[range: '1..10']
+    2 | type Port = int in 1..10
+      |             ~~~~~~
+    3 | 
+    4 | fn main() {
