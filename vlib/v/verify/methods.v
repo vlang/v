@@ -75,11 +75,31 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		return ''
 	}
 	if node.kind == .comptime_if {
+		if is_proof_block(node) {
+			// Lemmas must be checked before their callers even in erased code.
+			mut proof_locals := locals.clone()
+			for child in g.a.children_of(node) {
+				g.collect_calls(child, mut proof_locals, mut calls, mut generic_calls)!
+			}
+			return ''
+		}
 		// Branches the host target cannot compile are not part of the program.
 		for branch in g.comptime_live_branches(id)! {
 			g.collect_calls(branch, mut locals, mut calls, mut generic_calls)!
 		}
 		return ''
+	}
+	if node.kind == .for_in_stmt && node.children_count > 2 {
+		for index in 0 .. 2 {
+			binding_id := g.a.child(node, index)
+			if int(binding_id) < 0 { continue }
+			binding := g.a.node(binding_id)
+			if binding.kind == .ident && binding.value !in locals { locals[binding.value] = '' }
+		}
+	}
+	if node.kind == .select_branch && node.value == 'recv' && node.children_count > 1
+		&& g.a.child_node(node, 0).value !in locals {
+		locals[g.a.child_node(node, 0).value] = ''
 	}
 	if node.kind == .comptime_for {
 		locals[node.value.all_before('|')] = ''
@@ -141,6 +161,13 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			g.method_targets[int(callee_id)] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
+			if callee.kind == .selector && callee.children_count == 2 && callee.value == '$' {
+				// `x.$method(a)`
+				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
+			}
 			return g.failure(node, 'unsupported indirect call')
 		}
 		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {
@@ -256,7 +283,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
 	}
 	state.path = g.inline_exit.path
-	result := if function.body.any(g.a.node(it).kind == .defer_stmt) {
+	result := if function.body.any(g.contains_defer(it)) {
 		g.rewritten_buffers(g.inline_exit.value)
 	} else {
 		g.inline_exit.value

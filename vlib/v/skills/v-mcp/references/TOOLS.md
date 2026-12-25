@@ -208,6 +208,9 @@ label (`proved`, `unproved`, `invalid` or `incomplete`), the parsed counts when
 the verifier printed its summary (`proved`, `disproved`, `unknown`,
 `functions_checked`, `skipped`, `cached`) and the verifier's `output`.
 
+Pass `"agent": true` for a nested proof `report` and `"only": "successor"`
+to focus on one function and its proof dependencies.
+
 A supported function may generate no obligations. Inspect the counts even
 after exit 0. Exit 3 means incomplete coverage. When no functions qualify,
 `functions_checked` is zero and `skipped` reports the size of the skipped

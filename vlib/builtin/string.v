@@ -345,11 +345,19 @@ pub fn (s string) is_pure_ascii() bool {
 	return true
 }
 
-// clone_static returns an independent copy of a given array.
-// It should be used only in -autofree generated code.
+// clone_static returns `a` itself when it is a literal, which is never freed, and an independent
+// copy of any other string. It should be used only in -autofree generated code.
 @[inline]
 fn (a string) clone_static() string {
-	return a.clone()
+	if a.is_lit != 1 {
+		return a.clone()
+	}
+	// Autofree clones a parameter that a function returns, so build the header anew.
+	return string{
+		str:    a.str
+		len:    a.len
+		is_lit: 1
+	}
 }
 
 // option_clone_static returns an independent copy of a given array when lhs is an option type.

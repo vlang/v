@@ -37,14 +37,19 @@ fn (mut g Generator) size_or_value(id flat.NodeId, mut state State) !Value {
 		return g.expression(id, mut state)
 	}
 	name := node.value_text()
+	if (node.children_count != 0 || name in state.bindings) && !g.in_contract
+		&& g.constant_stack.len == 0 {
+		// The size of what the operand names, which is not evaluated.
+		return g.fresh_scalar(g.source_text(node), .unsigned)
+	}
 	if node.children_count != 0 || name in state.bindings {
 		return g.failure(node, 'sizeof requires a builtin scalar type')
 	}
 	// The size of a struct or other type is not modeled, but it fits in the
 	// `u32` that V gives it.
 	typ := g.scalar(node, name) or { return g.fresh_scalar(g.source_text(node), .unsigned) }
-	if typ != .boolean && !typ.is_integer() {
-		return g.failure(node, 'unsupported sizeof operand')
+	if typ != .boolean && !typ.is_integer() && !typ.is_float() {
+		return g.fresh_scalar(g.source_text(node), .unsigned)
 	}
 	size := if typ == .boolean { 1 } else { g.width(typ) / 8 }
 	return Value{ typ: .unsigned, term: '(_ bv${size} 32)' }

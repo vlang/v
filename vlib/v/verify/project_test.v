@@ -8,7 +8,7 @@ import os
 struct Box { value int }
 fn scalar(x int) int { assert x == x; return x }
 fn object(x Box) int { return x.value }
-fn looping(x int) { for { assert x > 0 } }
+fn looping(x int) { outer: for { assert x > 0; break outer } }
 ', 64)!
 	assert program.functions == 2
 	assert program.obligations.len == 1
@@ -19,7 +19,7 @@ fn looping(x int) { for { assert x > 0 } }
 
 fn test_partial_generation_discards_partial_queries_and_abstracts_dependents() ! {
 	program := generate_partial('dependencies.v', 'fn good() { assert true }
-fn unsupported() { assert false; for {} }
+fn unsupported() { assert false; outer: for { break outer } }
 fn caller() { unsupported(); assert true }
 fn caller_again() { caller(); assert true }
 ', 64)!
@@ -137,36 +137,26 @@ fn test_requires_generate_a_feasibility_query_before_body_proofs() ! {
 	assert program.obligations.len == 2
 	assert program.obligations[0].kind == .precondition_satisfiable
 	assert program.obligations[0].description == 'preconditions are satisfiable'
-	assert !program.obligations[0].smtlib.contains('(assert (not ')
+	assert !program.obligations[0].query().contains('(assert (not ')
 	assert program.obligations[1].kind == .proof
 }
 
 fn test_unsupported_declarations_cannot_fall_back_to_builtin_bounds() ! {
-	// A global shadowing a builtin bound is read as a fresh value, never as
-	// the builtin's 255.
-	global := generate_partial('shadowed.v', '__global max_u8 u8\nfn bad() { assert max_u8 == u8(255) }\nfn good() { assert true }', 64)!
-	assert global.skipped.len == 0
-	bad_goals := global.obligations.filter(it.function_name == 'bad'
-		&& it.description.starts_with('assertion'))
-	assert bad_goals.len == 1
-	if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
-		config := SolverConfig{
-			kind:       .z3
-			executable: solver
-			timeout_ms: 5000
+	// A global or a conditional constant shadowing a builtin bound is read as a
+	// fresh value, never as the builtin's 255.
+	for declaration in ['__global max_u8 u8', r'$if custom ? { const max_u8 = u8(0) }'] {
+		program := generate_partial('shadowed.v', '${declaration}\nfn bad() { assert max_u8 == u8(255) }\nfn good() { assert true }', 64)!
+		assert program.skipped.len == 0, declaration
+		bad_goals := program.obligations.filter(it.function_name == 'bad'
+			&& it.description.starts_with('assertion'))
+		assert bad_goals.len == 1, declaration
+		if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
+			config := SolverConfig{
+				kind:       .z3
+				executable: solver
+				timeout_ms: 5000
+			}
+			assert check(bad_goals[0], config)!.status == .disproved, declaration
 		}
-		assert check(bad_goals[0], config)!.status == .disproved
-	}
-	for source in [
-		r'$if custom ? { const max_u8 = u8(0) }
-fn bad() { assert max_u8 == u8(255) }
-fn good() { assert true }',
-	] {
-		program := generate_partial('shadowed.v', source, 64)!
-		assert program.functions == 1, program.str()
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'bad'
-		assert program.obligations.len == 1
-		assert program.obligations[0].function_name == 'good'
 	}
 }

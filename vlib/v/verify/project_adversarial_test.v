@@ -132,7 +132,7 @@ fn test_project_real_base64_source_keeps_supported_helpers_and_skips_the_rest() 
 	assert program.functions > 0
 	assert program.skipped.len > 0
 	assert program.obligations.any(it.function_name == 'encoding.base64.assemble64')
-	assert program.skipped.any(it.function_name == 'encoding.base64.decode_strict')
+	assert program.obligations.any(it.function_name == 'encoding.base64.decode_strict')
 }
 
 fn test_project_directives_in_one_file_block_the_whole_module() ! {
@@ -182,17 +182,20 @@ fn test_project_alias_operators_remain_outside_builtin_integer_model() ! {
 	program := generate_partial('aliases.v', 'type Count = int
 	fn (a Count) + (b Count) Count { return Count(int(a) - int(b)) }
 	fn alias_value(value Count) Count { return value + value }
+	fn alias_sum(value Count) { assert int(value + value) == int(value) + int(value) }
 	fn alias_cast(value int) { assert Count(value) == Count(value) }
 	fn safe(value int) { assert value == value }
 	', 64)!
-	// `value + value` calls the overload and stays skipped. A comparison of
-	// alias values can run an overload too, so its result is unknown.
-	assert program.skipped.len == 1, program.skipped.str()
-	assert program.skipped[0].function_name == 'alias_value'
+	// `value + value` calls the overload, and a comparison of alias values can
+	// run one too, so the results are unknown.
+	assert program.skipped.len == 0, program.skipped.str()
 	executable := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or {
 		return
 	}
-	for obligation in program.obligations.filter(it.function_name == 'alias_cast') {
+	unknown := program.obligations.filter(it.function_name in ['alias_sum', 'alias_cast']
+		&& it.description.starts_with('assertion'))
+	assert unknown.len == 2
+	for obligation in unknown {
 		checked := check(obligation, SolverConfig{ executable: executable })!
 		assert checked.status != .proved
 	}

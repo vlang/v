@@ -272,8 +272,8 @@ jobs:
       #     echo "Run Vex Tests"
       #     v test ~/.vmodules/nedpals/vex
 
-  # GUI tests and examples each take tens of minutes with one compiler worker.
-  # Keep compilation serial while giving each phase a separate time budget.
+  # Each compiler uses one worker to bound its memory. The tests run one after another; the
+  # examples are compiled by three compilers side by side. Each phase has its own time budget.
   v-gui:
     if: github.ref == 'refs/heads/master' && (github.event_name != 'schedule' || github.repository == 'vlang/v')
     strategy:

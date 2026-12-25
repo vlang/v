@@ -24,7 +24,8 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 			g.uses_floats = true
 			return g.define('((_ ${conversion} ${target.fp_format()}) RNE ${value.term})', target)
 		}
-		if value.typ == .opaque {
+		if value.typ == .opaque || (value.typ == .boolean && !g.in_contract
+			&& g.constant_stack.len == 0) {
 			return g.fresh_scalar(g.source_text(g.a.node(operand_id)), target)
 		}
 		if !value.typ.is_float() {
@@ -32,6 +33,17 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 		if target == value.typ { return value }
 		return g.define('((_ to_fp ${target.fp_format()}) RNE ${value.term})', target)
+	}
+	if target in [.boolean, .text] && !g.in_contract && g.constant_stack.len == 0 {
+		value := g.forgotten_value(operand_id, mut state)!
+		if value.typ == target { return value }
+		if value.typ != .opaque || value.pointer {
+			return g.failure(node, 'only integer casts are supported')
+		}
+		if target == .boolean { return g.fresh_scalar(g.source_text(node), .boolean) }
+		result := g.fresh_text(g.source_text(node))
+		g.share_result(node, result, state)!
+		return result
 	}
 	if !target.is_integer() {
 		return g.failure(node, 'only integer casts are supported')
@@ -57,6 +69,11 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 	}
 	if value.typ == .opaque {
 		return g.cast_unmodeled(node, operand_id, value, target, mut state)
+	}
+	if value.typ == .reference {
+		// The address is any number, which a cast can turn into a pointer again.
+		g.escape_local(value.target, state)
+		return g.fresh_scalar(g.source_text(node), target)
 	}
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
@@ -84,8 +101,7 @@ fn (mut g Generator) cast_unmodeled(node &flat.Node, operand_id flat.NodeId, val
 		})
 		return g.float_to_integer(node, number, target, mut state)
 	}
-	fits := g.fresh_scalar('${text} fits', .boolean)
-	g.safety(node, 'cast to ${target.name()} is in range', fits.term, mut state)
+	g.open_goal(node, 'cast to ${target.name()} is in range', '${text} fits', mut state)
 	return g.fresh_scalar(text, target)
 }
 
@@ -145,21 +161,31 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'if expressions require an else branch')
 	}
 	if g.a.child_node(node, 0).kind == .decl_assign { return g.guarded_value(node, mut state) }
-	condition := g.expression(g.a.child(node, 0), mut state)!
+	condition := g.known_condition(node, g.expression(g.a.child(node, 0), mut state)!)
 	if condition.typ != .boolean { return g.failure(node, 'if condition must have type bool') }
 	return g.join_value_branches(node, condition.term, g.a.child(node, 1), g.a.child(node, 2),
 		false, mut state)
+}
+
+// known_condition gives a condition that the proof does not model, such as a
+// field of a global, either Boolean value: V's checker accepts no other type.
+fn (mut g Generator) known_condition(node &flat.Node, value Value) Value {
+	if value.typ != .opaque || value.pointer || value.present != '' || g.in_contract {
+		return value
+	}
+	return g.fresh_scalar('condition of ${g.source_text(node).all_before('{')}', .boolean)
 }
 
 // guarded_value translates `if x := f() { a } else { b }` used as a value.
 fn (mut g Generator) guarded_value(node &flat.Node, mut state State) !Value {
 	guard := g.a.child_node(node, 0)
 	lhs := g.a.child_node(guard, 0)
-	if guard.children_count != 2 || guard.value != '' || guard.is_mut || lhs.kind != .ident
-		|| lhs.is_mut || lhs.value == '' || lhs.value in state.bindings {
-		return g.failure(guard, 'expected one fresh immutable guard binding')
+	if guard.children_count != 2 || guard.value != '' || lhs.kind != .ident || lhs.value == ''
+		|| lhs.value in state.bindings {
+		return g.failure(guard, 'expected one fresh guard binding')
 	}
 	outcome := g.outcome(g.a.child(guard, 1), mut state)!
+	g.check_guard_payload(guard, lhs, outcome, state)!
 	mut yes := State{
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, outcome.present)
@@ -170,7 +196,8 @@ fn (mut g Generator) guarded_value(node &flat.Node, mut state State) !Value {
 	}
 	if lhs.value != '_' {
 		yes.bindings[lhs.value] = Binding{
-			value: Value{
+			is_mut: guard.is_mut || lhs.is_mut
+			value:  Value{
 				...outcome
 				present: ''
 			}
@@ -196,6 +223,17 @@ fn (mut g Generator) guarded_value(node &flat.Node, mut state State) !Value {
 	return g.join_branches(node, outcome.present, left, right, yes, no, mut state)
 }
 
+// check_guard_payload checks the payload that `if mut x := f()` binds. A payload
+// that is a pointer names memory of its own.
+fn (mut g Generator) check_guard_payload(guard &flat.Node, lhs &flat.Node, payload Value, state State) ! {
+	if !guard.is_mut && !lhs.is_mut { return }
+	if payload.typ in [.channel, .worker, .dictionary, .reference] || payload.interface_name != ''
+		|| payload.record_name in g.interfaces {
+		return g.failure(guard, 'unsupported mutable guard binding')
+	}
+	if payload.typ == .array && payload.fixed_length < 0 { g.alias_array(guard, payload, state)! }
+}
+
 // join_branches selects the value of the branch that `condition` takes. A branch
 // that leaves the function, as `else { return }`, has no value.
 fn (mut g Generator) join_branches(node &flat.Node, condition string, left Value, right Value, yes State, no State, mut state State) !Value {
@@ -218,7 +256,20 @@ fn (mut g Generator) join_value_branches(node &flat.Node, condition string, then
 		|| (right.typ == .void && no.path == 'false')
 	if same_type && !leaves && (left.typ != right.typ || left.enum_name != right.enum_name
 		|| left.alias_name != right.alias_name || left.rune_literal != right.rune_literal) {
-		return g.failure(node, 'the branches of a compile-time conditional value have different types')
+		if g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'the branches of a compile-time conditional value have different types')
+		}
+		// V compiles one of them, so nothing is known about the type of the value.
+		g.merge_states(node, condition, yes, no, mut state)!
+		for value in [left, right] {
+			if value.typ in [.dictionary, .channel, .worker, .void] || value.interface_name != '' {
+				return g.failure(node, 'the branches of a compile-time conditional value have different types')
+			}
+			g.escape_value(value, state)
+		}
+		return Value{
+			typ: .opaque
+		}
 	}
 	return g.join_branches(node, condition, left, right, yes, no, mut state)
 }
@@ -253,6 +304,22 @@ fn (mut g Generator) join_values(node &flat.Node, condition string, left_value V
 		// Either string, byte by byte, with the length of the taken branch.
 		return g.merge_sequence(node, condition, left, right)
 	}
+	if left.typ == .array && right.typ == .array && left.fixed_length < 0
+		&& right.fixed_length < 0 && left.element_type == right.element_type
+		&& left.alias_name == right.alias_name {
+		// Either array, which keeps sharing its buffer.
+		if left.element_bounds != right.element_bounds {
+			return g.failure(node, 'if expression must produce a scalar value')
+		}
+		joined := g.merge_sequence(node, condition, left, right)!
+		g.escape_value(left, state)
+		g.escape_value(right, state)
+		g.escaped_terms[joined.term] = true
+		return Value{
+			...joined
+			type_name: if left.type_name == right.type_name { left.type_name } else { '' }
+		}
+	}
 	if left.typ == .record && left.record_name == right.record_name && left.interface_name == ''
 		&& right.interface_name == '' {
 		return g.merge_record(condition, left, right)
@@ -286,11 +353,35 @@ fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, m
 	saved := g.in_value_branch
 	g.in_value_branch = true
 	defer { g.in_value_branch = saved }
+	if children.any(g.a.node(it).kind == .defer_stmt) {
+		return g.failure(node, 'a defer in a value branch is unsupported')
+	}
 	g.statements(children[..children.len - 1], mut state)!
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
 	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
-	if last.kind == .return_stmt || g.ends_program(last, state) {
+	if last.kind == .block && last.value == 'comma_exprs' && !g.in_contract {
+		// The values of `a, b := if c { 1, 2 } else { 3, 4 }`.
+		for id in g.a.children_of(last) { g.forget_value(g.a.child(g.a.node(id), 0), mut state)! }
+		return Value{
+			typ: .opaque
+		}
+	}
+	if last.kind == .block && last.value == 'unsafe' && last.children_count > 0 {
+		if g.is_nil(children.last()) {
+			return Value{
+				typ:     .opaque
+				pointer: true
+			}
+		}
+		outer_names := state.bindings.keys()
+		value := g.value_statements(last, g.a.children_of(last), mut state)!
+		for name in state.bindings.keys() {
+			if name !in outer_names { state.bindings.delete(name) }
+		}
+		return value
+	}
+	if last.kind in [.return_stmt, .break_stmt, .continue_stmt] || g.ends_program(last, state) {
 		g.statement(children.last(), mut state)!
 		return Value{
 			typ: .void
