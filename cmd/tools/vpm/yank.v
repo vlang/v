@@ -28,9 +28,9 @@ fn vpm_yank_or_unyank(query []string, yank bool) {
 		)
 		exit(1)
 	}
-	token := site_token(publish_site_url())
+	token := registry_access_token(registry)
 	if token == '' {
-		vpm_error('not logged in to ${publish_site_url()}; run `v login` first.')
+		vpm_error('not logged in to ${registry} or ${publish_site_url()}; run `v login` first.')
 		exit(1)
 	}
 	mut repo_url := cli_option(args, '--repository')

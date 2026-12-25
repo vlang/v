@@ -1,6 +1,6 @@
 Package Management Utilities:
 
-  login     Authenticates this machine with GitHub via the VPM site.
+  login     Authenticates this machine with the VPM site or a Gitly instance.
             Run this before `v publish`.
 
   logout    Revokes the stored VPM token and removes the local credential.

@@ -17,5 +17,10 @@ node_modules are excluded from the archive.
 On the catalog site, --categories or repeatable --category set the package's
 category slugs; omitting both leaves existing categories unchanged on update.
 
+A Gitly instance can be used as the registry with `v login --method=gitly
+--server-url https://gitly.example` followed by `v publish --registry
+https://gitly.example`. Gitly stores the archive in its own package registry
+under package type `vpm` and checks push access to the backing Gitly repo.
+
 --dry-run prints the request without sending it. --force skips the local check
 that v.mod's repo_url matches git origin. Run `v login` first.

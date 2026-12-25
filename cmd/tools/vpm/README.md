@@ -278,6 +278,7 @@ Authenticate once from the terminal with your GitHub account:
 v login                      # device flow: prints a code and a URL to open
 v login --method=loopback    # PKCE via local browser callback
 v login --method=github-token # exchange `gh auth token` / GITHUB_TOKEN
+v login --method=gitly --server-url https://gitly.example # Gitly API token
 v whoami
 v logout
 ```
@@ -319,6 +320,24 @@ v yank demo@1.0.0 --registry https://registry.example.com
 v unyank demo@1.0.0 --registry https://registry.example.com
 ```
 
-`--repository` overrides the backing GitHub repository URL when the command is
-not run inside the module's checkout.
+`--repository` overrides the backing repository URL when the command is not run
+inside the module's checkout.
+
+## Publishing through Gitly
+
+A Gitly instance can host VPM packages directly. Create a `glt_` API token with
+the `api` scope in Gitly's `/:username/settings/api-tokens` page, then:
+
+```sh
+v login --method=gitly --server-url https://gitly.example
+v publish --registry https://gitly.example
+v yank demo@1.0.0 --registry https://gitly.example
+v unyank demo@1.0.0 --registry https://gitly.example
+```
+
+Gitly validates the token against `/api/me`, checks push access to the backing
+repository via `/api/repos/:owner/:repo/access`, and stores the source archive
+in its native package registry under package type `vpm`. A self-hosted
+`v registry serve` can also use a Gitly instance as its auth site by setting
+`VPM_REGISTRY_AUTH_SITE` to the Gitly URL.
 

@@ -230,9 +230,9 @@ fn catalog_package_exists(origin string, full_name string, token string) bool {
 }
 
 fn publish_to_registry(registry string, mod vmod.Manifest, short_name string, repo_url string, dir string, args []string) {
-	token := site_token(publish_site_url())
+	token := registry_access_token(registry)
 	if token == '' {
-		vpm_error('not logged in to ${publish_site_url()}; run `v login` first.')
+		vpm_error('not logged in to ${registry} or ${publish_site_url()}; run `v login` first.')
 		exit(1)
 	}
 	mut version := cli_option(args, '--version')

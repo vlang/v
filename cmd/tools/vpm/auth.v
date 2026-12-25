@@ -173,26 +173,41 @@ fn response_error(resp http.Response) string {
 	return message
 }
 
-fn vpm_login(query []string) {
+fn vpm_login(_ []string) {
+	// Options are stripped from `query` by parse_query_args, so login parses the
+	// raw argument list for `--method` (both `--method=x` and `--method x`).
+	args := os.args[1..]
 	origin := publish_site_url()
 	mut method := 'device'
-	for i := 0; i < query.len; i++ {
-		arg := query[i]
+	mut skip_next := false
+	for i := 0; i < args.len; i++ {
+		arg := args[i]
+		if skip_next {
+			skip_next = false
+			continue
+		}
 		if arg == '--method' {
 			i++
-			if i >= query.len {
-				vpm_error('`--method` needs a value: device, loopback, or github-token.')
+			if i >= args.len {
+				vpm_error('`--method` needs a value: device, loopback, github-token, or gitly.')
 				exit(1)
 			}
-			method = query[i]
+			method = args[i]
 			continue
 		}
 		if arg.starts_with('--method=') {
 			method = arg.after('--method=')
 			continue
 		}
+		if arg in value_option_names {
+			skip_next = true
+			continue
+		}
+		if arg == 'login' || arg.starts_with('-') {
+			continue
+		}
 		vpm_error('unknown `v login` option `${arg}`.',
-			details: 'Usage: v login [--method=device|loopback|github-token]'
+			details: 'Usage: v login [--method=device|loopback|github-token|gitly]'
 		)
 		exit(1)
 	}
@@ -207,6 +222,9 @@ fn vpm_login(query []string) {
 		}
 		'github-token' {
 			token, username = login_github_token(origin)
+		}
+		'gitly' {
+			token, username = login_gitly(origin)
 		}
 		else {
 			vpm_error('unknown login method `${method}`.')
@@ -419,6 +437,52 @@ fn github_token_from_env_or_gh() string {
 		return ''
 	}
 	return result.output.trim_space()
+}
+
+// login_gitly authenticates against a Gitly instance using one of its scoped
+// API tokens (`glt_...`), created in Gitly's /:username/settings/api-tokens UI.
+fn login_gitly(origin string) (string, string) {
+	mut gitly_token := os.getenv_opt('GITLY_TOKEN') or { '' }
+	if gitly_token == '' {
+		gitly_token = os.input_password('Gitly API token (glt_...): ') or {
+			os.input_opt('Gitly API token (glt_...): ') or { '' }
+		}
+	}
+	gitly_token = gitly_token.trim_space()
+	if !gitly_token.starts_with('glt_') {
+		vpm_error('a Gitly API token starting with `glt_` is required.',
+			details: 'Create one in Gitly under /:username/settings/api-tokens, or set GITLY_TOKEN.'
+		)
+		exit(1)
+	}
+	resp := vpm_auth_request(.get, '${origin}/api/me', '', gitly_token) or {
+		vpm_error('could not contact Gitly at ${origin}: ${err.msg()}')
+		exit(1)
+	}
+	if resp.status_code != 200 {
+		vpm_error('Gitly rejected the API token (${resp.status_code}): ${response_error(resp)}')
+		exit(1)
+	}
+	user := json2.decode[WhoamiResponse](resp.body) or {
+		vpm_error('could not read the Gitly account: ${err.msg()}')
+		exit(1)
+	}
+	if user.username == '' {
+		vpm_error('Gitly did not return a username.')
+		exit(1)
+	}
+	return gitly_token, user.username
+}
+
+// registry_access_token returns the token to send to a registry or Gitly host:
+// a credential stored for that origin wins, and `v registry serve` instances
+// otherwise fall back to the VPM site token used for auth-site checks.
+fn registry_access_token(registry string) string {
+	token := site_token(registry)
+	if token != '' {
+		return token
+	}
+	return site_token(publish_site_url())
 }
 
 fn login_github_token(origin string) (string, string) {

@@ -38,6 +38,19 @@ fn test_publish_categories_parsing() {
 	assert publish_categories(['publish']).len == 0
 }
 
+fn test_registry_access_token_prefers_origin_credential() {
+	os.setenv('VPM_REGISTRY', 'https://vpm.vlang.io', true)
+	os.setenv('VPM_TOKEN', 'site-token', true)
+	os.setenv('VPM_TOKEN_127_0_0_1', 'glt-gitly', true)
+	defer {
+		os.unsetenv('VPM_REGISTRY')
+		os.unsetenv('VPM_TOKEN')
+		os.unsetenv('VPM_TOKEN_127_0_0_1')
+	}
+	assert registry_access_token('http://127.0.0.1:18083') == 'glt-gitly'
+	assert registry_access_token('https://registry.example.com') == 'site-token'
+}
+
 fn test_make_stored_zip_has_valid_headers_and_crc() {
 	dir := os.join_path(os.vtmp_dir(), 'vpm_publish_zip_test')
 	os.mkdir_all(dir)!
