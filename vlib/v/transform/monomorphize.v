@@ -2376,7 +2376,8 @@ fn (t &Transformer) interface_box_declared_type(id NodeId) ?types.Type {
 }
 
 // interface_box_option_source_type returns the declared type of the value `id` that is
-// boxed into an option of an interface: a parameter, a local, a global or a struct field.
+// boxed into an option of an interface: a parameter, a local, a global (also one read as
+// `alias.name` through an import) or a struct field.
 // It returns none for another expression, whose recorded type the caller keeps.
 fn (t &Transformer) interface_box_option_source_type(id NodeId) ?types.Type {
 	if declared := t.interface_box_declared_type(id) {
@@ -2390,8 +2391,25 @@ fn (t &Transformer) interface_box_option_source_type(id NodeId) ?types.Type {
 		}
 		return none
 	}
+	if typ_id := t.module_global_selector_type(source_id) {
+		return *t.tc.parse_type(typ_id)
+	}
 	if typ_id := t.raw_selector_field_type(source_id) {
 		return *t.tc.parse_type(typ_id)
+	}
+	return none
+}
+
+// module_global_selector_type returns the declared type of `alias.name`, where `alias`
+// is an import of the current file and `name` a global of that module, or none.
+fn (t &Transformer) module_global_selector_type(id NodeId) ?u32 {
+	node := t.node_value(id)
+	if !is_selector(node) || node.children_count == 0 { return none }
+	base_id := t.first_child(node)
+	if !t.is_import_alias_ident(base_id) { return none }
+	module_name := t.import_alias_module(t.node_value(base_id).value_text())
+	if typ_id := t.current_module_global_type('${module_name}.${node.value_text()}') {
+		return t.normalize_type_alias(typ_id)
 	}
 	return none
 }
