@@ -19720,9 +19720,10 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		}
 		$if ownership ? {
 			if tc.ownership_should_defer_aggregate_consumption(lhs_id, node.op) {
-				tc.ownership_begin_defer_aggregate_consumption(rhs_id, .stored_value)
+				defer_scope := tc.ownership_assign_defer_scope(lhs_id)
+				tc.ownership_begin_defer_aggregate_consumption(rhs_id, defer_scope)
 				tc.check_node_with_expected_context(rhs_id, expected_type)
-				tc.ownership_end_defer_aggregate_consumption(rhs_id, .stored_value)
+				tc.ownership_end_defer_aggregate_consumption(rhs_id, defer_scope)
 			} else {
 				tc.check_node_with_expected_context(rhs_id, expected_type)
 			}

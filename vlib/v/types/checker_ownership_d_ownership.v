@@ -1798,6 +1798,17 @@ enum OwnershipDeferScope {
 	// A call argument. Nothing consumes the parts of a literal inside a sum type constructor
 	// after the call under -autofree, so they are consumed with the literal.
 	call_arg
+	// Storage that is written through a mutable borrow, as in `for mut d in all { d = ... }`.
+	// The parts inside a sum type constructor are consumed with the literal here too.
+	borrowed_storage
+}
+
+// ownership_assign_defer_scope returns what receives a literal that is assigned to `lhs_id`.
+fn (mut tc TypeChecker) ownership_assign_defer_scope(lhs_id flat.NodeId) OwnershipDeferScope {
+	if _ := tc.ownership_borrowed_alias_source(tc.ownership_lhs_name(lhs_id), true) {
+		return .borrowed_storage
+	}
+	return .stored_value
 }
 
 fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.NodeId, scope OwnershipDeferScope) {
@@ -14862,7 +14873,9 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 			}
 		}
 	}
-	if tc.ownership_sum_value_creates_owner(rhs_id, lhs_type) {
+	// An option or a result that receives `Data(Match{ name: s })` owns the parts of the sum.
+	sum_target := if tc.autofree_mode { sum_escape_success_type(lhs_type) } else { lhs_type }
+	if tc.ownership_sum_value_creates_owner(rhs_id, sum_target) {
 		tc.ownership_mark_sum_literal_payload(lhs_name, payload, assign_id, true)
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return

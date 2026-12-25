@@ -30,6 +30,11 @@ mut:
 	all  []Data
 }
 
+struct Maybe {
+mut:
+	data ?Data
+}
+
 fn new_expr(op string, data Data) Expr {
 	return Expr{
 		op:   op
@@ -217,6 +222,86 @@ fn nested_if_return(n int) Data {
 	return Data(Inner(if n > 1 { Match{name} } else { Match{'g'} }))
 }
 
+fn maybe_size(maybe ?Data) int {
+	if data := maybe {
+		return size(data)
+	}
+	return 0
+}
+
+// An option target takes over the parts of the sum too.
+fn option_field(n int) int {
+	name := 'o'.repeat(n)
+	mut maybe := Maybe{}
+	maybe.data = Data(Match{name})
+	list_name := 'q'.repeat(n)
+	mut list := Maybe{}
+	list.data = Data([list_name])
+	return maybe_size(maybe.data) + maybe_size(list.data) + name.len + list_name.len
+}
+
+fn option_nested_field(n int) int {
+	name := 's'.repeat(n)
+	mut maybe := Maybe{}
+	maybe.data = Data(Inner(Match{name}))
+	return maybe_size(maybe.data) + name.len
+}
+
+fn (mut maybe Maybe) set(name string) {
+	maybe.data = Data(Match{name})
+}
+
+fn option_method(n int) int {
+	name := 'u'.repeat(n)
+	mut maybe := Maybe{}
+	maybe.set(name)
+	return maybe_size(maybe.data) + name.len
+}
+
+fn option_map_value(n int) int {
+	name := 'w'.repeat(n)
+	mut table := map[string]?Data{}
+	table['a'] = Data(Match{name})
+	return table.len + name.len
+}
+
+fn option_element(n int) int {
+	name := 'y'.repeat(n)
+	mut all := []?Data{len: 1}
+	all[0] = Data(Match{name})
+	appended := 'z'.repeat(n)
+	all << Data(Match{appended})
+	return maybe_size(all[0]) + maybe_size(all[1]) + name.len + appended.len
+}
+
+// The caller still owns the field that is read.
+fn option_borrowed(p Predicate) int {
+	mut maybe := Maybe{}
+	maybe.data = Data(Match{p.name})
+	return maybe_size(maybe.data) + p.name.len
+}
+
+// Each literal is stored through the mutable loop variable.
+fn loop_storage(n int) int {
+	name := 'aa'.repeat(n)
+	mut all := [Data(NoData{}), Data(NoData{})]
+	for mut item in all {
+		item = Data(Match{name})
+	}
+	mut maybes := [Maybe{}, Maybe{}]
+	for mut maybe in maybes {
+		maybe.data = Data(Match{name})
+	}
+	mut table := {
+		'a': Data(NoData{})
+	}
+	for _, mut value in table {
+		value = Data(Match{name})
+	}
+	return size(all[0]) + size(all[1]) + maybe_size(maybes[1].data) +
+		size(table['a'] or { Data(NoData{}) }) + name.len
+}
+
 fn main() {
 	// Not a constant, because V folds a constant repeat() into a literal.
 	n := os.args.len + 1
@@ -267,6 +352,23 @@ fn main() {
 		eprintln('END ' + name)
 	}
 	assert total == 186
+	total = 0
+	eprintln('BEGIN options')
+	for _ in 0 .. 3 {
+		p := Predicate{'n'.repeat(n), []}
+		total += option_field(n) + option_nested_field(n) + option_method(n)
+		total += option_map_value(n) + option_element(n) + option_borrowed(p)
+		assert p.name == 'nn'
+	}
+	eprintln('END options')
+	assert total == 93
+	total = 0
+	eprintln('BEGIN loop_storage')
+	for _ in 0 .. 3 {
+		total += loop_storage(n)
+	}
+	eprintln('END loop_storage')
+	assert total == 60
 	println('ok')
 }
 "
@@ -304,7 +406,8 @@ fn test_autofree_sum_cast_literal_parts() {
 			assert frees == allocs, '${jobs} ${name}: ${out.output}'
 		}
 		// The caller does not free these results yet, but nothing may be freed twice.
-		for name in ['return', 'borrowed', 'if_return', 'match_return', 'nested_if_return'] {
+		for name in ['return', 'borrowed', 'if_return', 'match_return', 'nested_if_return', 'options',
+			'loop_storage'] {
 			allocs, frees := count_memory(out.output, name)
 			assert allocs > 0, out.output
 			assert frees <= allocs, '${jobs} ${name}: ${out.output}'
