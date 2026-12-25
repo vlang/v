@@ -93,6 +93,12 @@ NB: the build flags are shared with the run command too:
     Use `-arch arm64` or `-arch amd64` to override the default host architecture.
     On Linux, `v -b native -arch arm64 -o file.o file.v` emits an ARM64 object file.
 
+  -backend-source <dir>
+    Builds, or reuses, a compiler that contains the in-process backend whose V
+    sources are in <dir>, then compiles with it. Select the backend by its name
+    with -b <name>. The backend is ordinary V code compiled into the compiler
+    process, so only use this flag with code you trust. See doc/inprocess_backends.md.
+
   -d <flag>[=<value>], -define <flag>[=<value>]
     Define the provided flag.
     If `value` is not provided, it is assumed to be set to `true`.
