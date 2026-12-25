@@ -9,6 +9,8 @@ type Names = []Named
 
 type NamedAlias = Named
 
+type UserId = int
+
 type Shape = Named | int
 
 enum Color {
@@ -80,6 +82,14 @@ fn clear_struct(mut a ?Named) {
 
 fn set_struct(mut a ?Named) {
 	a = Named{'struct'}
+}
+
+fn clear_user_id(mut a ?UserId) {
+	a = none
+}
+
+fn set_user_id(mut a ?UserId) {
+	a = UserId(8)
 }
 
 fn clear_struct_alias(mut a ?NamedAlias) {
@@ -165,4 +175,12 @@ fn test_mut_option_struct_alias_param() {
 	assert struct_alias_name(mut a) == 'none'
 	set_struct_alias(mut a)
 	assert struct_alias_name(mut a) == 'alias'
+}
+
+fn test_mut_option_scalar_alias_param() {
+	mut id := ?UserId(UserId(7))
+	clear_user_id(mut id)
+	assert id == none
+	set_user_id(mut id)
+	assert id or { UserId(0) } == UserId(8)
 }

@@ -13461,7 +13461,15 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 			} else {
 				// The parameter's value is `?&T`; the body reads it as `?T` (see
 				// mut_optional_view_param).
-				storage_typ := t.mut_optional_param_value_type(typ)
+				mut storage_typ := t.mut_optional_param_value_type(typ)
+				// Keep the declared payload alias (`?UserId` -> `?&UserId`) when it
+				// denotes the same type as the normalized parameter spelling, so
+				// the lowered option literals match the emitted parameter typedef.
+				alias_storage := t.mut_optional_param_value_type(raw_source_typ)
+				if alias_storage != 0
+					&& t.normalize_type_alias(alias_storage) == t.normalize_type_alias(storage_typ) {
+					storage_typ = alias_storage
+				}
 				raw_source_typ = t.mut_optional_param_view_type(raw_source_typ)
 				typ = if view_typ := mut_optional_param_storage_view(storage_typ, raw_source_typ) {
 					mut_optional_storage = storage_typ
