@@ -826,7 +826,8 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 		} else {
 			g.fixed_array_compound_literal_expr(base_id, fixed)
 		}
-		if trimmed_space(literal).len > 0 {
+		is_literal := trimmed_space(literal).len > 0
+		if is_literal {
 			data_str = literal
 		}
 		aligned := g.tc.requires_aligned_allocation(fixed.elem_type)
@@ -843,7 +844,15 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 		data_tmp := g.tmp_name()
 		start_tmp := g.tmp_name()
 		end_tmp := g.tmp_name()
-		g.write('({ void* ${data_tmp} = (void*)&(${data_str})[0]; int ${start_tmp} = (${start_str}); int ${end_tmp} = (${end_str}); ${helper}(${len_val}, sizeof(${c_elem}), ${data_tmp}, ${start_tmp}, ${end_tmp}${alignment_arg}); })')
+		if is_literal || fixed_is_ptr || g.expr_is_addressable(base_id) {
+			g.write('({ void* ${data_tmp} = (void*)&(${data_str})[0];')
+		} else {
+			// The array may belong to a C temporary, such as the struct that a call returns.
+			// It ends with its full expression, so copy the array out of it first.
+			c_base, dims := g.fixed_array_decl_parts(fixed)
+			g.write('({ ${c_base} ${data_tmp}${dims}; memmove(${data_tmp}, ${g.cpp_copy_source_prefix()}${data_str}${g.cpp_copy_source_suffix()}, sizeof(${data_tmp}));')
+		}
+		g.write(' int ${start_tmp} = (${start_str}); int ${end_tmp} = (${end_str}); ${helper}(${len_val}, sizeof(${c_elem}), ${data_tmp}, ${start_tmp}, ${end_tmp}${alignment_arg}); })')
 	} else if is_array {
 		arr_str := if is_ptr { '*${base_str}' } else { base_str }
 		if g.race {
