@@ -61,7 +61,7 @@ fn setup_sock(fd int) ! {
 			return error('icotlsocket failed')
 		}
 	} $else {
-		// F_SETFL takes O_NONBLOCK on every such system; SOCK_NONBLOCK is only for socket().
+		// F_SETFL takes O_NONBLOCK; SOCK_NONBLOCK is a socket() type flag, not a file status flag.
 		if C.fcntl(fd, C.F_SETFL, C.O_NONBLOCK) != 0 {
 			return error('fcntl failed')
 		}
