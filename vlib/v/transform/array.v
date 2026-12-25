@@ -102,18 +102,6 @@ fn (t &Transformer) shared_array_lhs_inner_type(id NodeId) ?u32 {
 	}
 }
 
-fn (t &Transformer) ownership_array_repeat_call_expands(node Node) bool {
-	if node.children_count != 2 || isnil(t.tc) { return false }
-	fn_node := t.first_child_node(node)
-	if fn_node.kind != .selector || fn_node.value != 'repeat' || fn_node.children_count == 0 {
-		return false
-	}
-	base_type := t.normalize_type_alias(t.trim_all_pointer_type(t.first_child_type(fn_node)))
-	if !is_array_type(base_type) { return false }
-	elem := t.tc.parse_type(raw_base(base_type))
-	return t.tc.ownership_type_requires_destruction(elem) && t.tc.ownership_default_clone_missing_method(elem) == none
-}
-
 fn (t &Transformer) interface_array_literal_repeat_can_expand(base_id NodeId, count_id NodeId, base_type_id u32) bool {
 	if isnil(t.tc) || !is_array_type(base_type_id) { return false }
 	elem_type_id := raw_base(base_type_id)
@@ -125,16 +113,6 @@ fn (t &Transformer) interface_array_literal_repeat_can_expand(base_id NodeId, co
 	if base.kind != .array_literal || count_node.kind != .int_literal { return false }
 	count := count_node.value.int()
 	return count >= 0 && count <= 32 && t.array_repeat_literal_can_duplicate(base)
-}
-
-fn (t &Transformer) interface_array_literal_repeat_call_expands(node Node) bool {
-	if node.children_count != 2 { return false }
-	fn_node := t.first_child_node(node)
-	if fn_node.kind != .selector || fn_node.value != 'repeat' || fn_node.children_count == 0 {
-		return false
-	}
-	base_id := t.first_child(fn_node)
-	return t.interface_array_literal_repeat_can_expand(base_id, t.child(node, 1), t.node_type(base_id))
 }
 
 fn (mut t Transformer) try_lower_array_repeat_call(_id NodeId, node Node) ?NodeId {
