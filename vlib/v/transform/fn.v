@@ -9815,8 +9815,31 @@ fn (mut t Transformer) mark_generic_str_method_specialization(method_name string
 // Using string__plus directly (instead of `+=`) keeps the synthesized node independent of
 // type resolution for the freshly-introduced temp.
 fn (mut t Transformer) append_string(result_name string, piece NodeId) NodeId {
-	concat := t.make_call_typed('string__plus', [t.make_ident(result_name), piece], flat.source_type_string)
-	return t.make_named_assign(result_name, concat)
+	if isnil(t.tc) || !t.tc.autofree_mode {
+		concat := t.make_call_typed('string__plus', [t.make_ident(result_name), piece], flat.source_type_string)
+		return t.make_named_assign(result_name, concat)
+	}
+	// Each step replaces the result, so free the previous one. A nested array or map gives its own
+	// result as the piece, which nothing else uses.
+	previous := t.new_temp('str_previous')
+	concat := t.make_call_typed('string__plus', [t.make_ident(previous), piece], flat.source_type_string)
+	mut stmts := [
+		t.make_decl_assign_typed(previous, t.make_ident(result_name), flat.source_type_string),
+		t.make_named_assign(result_name, concat),
+		t.make_string_free_stmt(t.make_ident(previous)),
+	]
+	piece_node := t.a.node(piece)
+	if piece_node.kind == .ident && t.generated_str_results[piece_node.value] {
+		stmts << t.make_string_free_stmt(t.make_ident(piece_node.value))
+	}
+	return t.make_block_skip_scope_drops(stmts)
+}
+
+fn (mut t Transformer) make_string_free_stmt(value NodeId) NodeId {
+	t.mark_fn_used_name('string.free')
+	return t.make_expr_stmt(t.make_call_typed('string__free', [
+		t.runtime_addr(value, flat.source_type_string),
+	], flat.source_type_void))
 }
 
 // lower_array_str expands `${arr}` for a `[]T` into a runtime loop that formats each element
@@ -9890,6 +9913,7 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr NodeId, base_type_id u32, f
 	mut prefix := []NodeId{}
 	t.drain_pending(mut prefix)
 	result_name := t.new_temp('arr_str')
+	t.generated_str_results[result_name] = true
 	idx_name := t.new_temp('arr_str_idx')
 	if !fixed_pointer_style {
 		address := t.make_selector(base, 'data', flat.source_type_voidptr)
@@ -10095,6 +10119,7 @@ fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key
 	mut prefix := []NodeId{}
 	t.drain_pending(mut prefix)
 	result_name := t.new_temp('map_str')
+	t.generated_str_results[result_name] = true
 	keys_name := t.new_temp('map_str_keys')
 	idx_name := t.new_temp('map_str_idx')
 	key_name := t.new_temp('map_str_key')
