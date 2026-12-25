@@ -790,6 +790,13 @@ fn test_formatter_keeps_singleton_grouped_const_comments_before_declaration() {
 	assert vfmt('singleton_grouped_const_comment_twice', out) == out
 }
 
+fn test_formatter_preserves_array_attribute_literals() {
+	source := "@[Rules(names: [r'a\\', 'b'], flags: [true /* ] */, false])]\nfn sample() {}\n"
+	out := vfmt('array_attribute_literals', source)
+	assert out == source, out
+	assert vfmt('array_attribute_literals_twice', out) == out
+}
+
 fn test_formatter_preserves_declaration_attribute_groups() {
 	source := "@[deprecated: 'use bar() instead']\n@[foo: bar]\n@[if debug; inline]\nfn keep_attributes() {}\n\n@[deprecated(msg: 'use foo_v2() instead', after: '2026-06-01')]\n@[inline]\nfn call_syntax() {}\n\n@[inline]\n@[export: 'symbol']\n@[unsafe]\n@[tom: 'jerry']\nfn normalized() {}\n"
 	expected := "@[deprecated: 'use bar() instead']\n@[foo: bar]\n@[if debug; inline]\nfn keep_attributes() {}\n\n@[deprecated(msg: 'use foo_v2() instead', after: '2026-06-01')]\n@[inline]\nfn call_syntax() {}\n\n@[export: 'symbol']\n@[tom: 'jerry']\n@[inline; unsafe]\nfn normalized() {}\n"

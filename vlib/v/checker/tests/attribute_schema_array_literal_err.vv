@@ -1,0 +1,8 @@
+@[attribute]
+struct Limits {
+	labels []string
+	nums   []u8
+}
+
+@[Limits(labels: ['${missing}'], nums: [_1, -1, 256])]
+fn main() {}

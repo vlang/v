@@ -1,0 +1,24 @@
+vlib/v/checker/tests/attribute_schema_array_literal_err.vv:7:3: error: expected a single string literal in attribute array
+    5 | }
+    6 |
+    7 | @[Limits(labels: ['${missing}'], nums: [_1, -1, 256])]
+      |   ~~~~~~
+    8 | fn main() {}
+vlib/v/checker/tests/attribute_schema_array_literal_err.vv:7:3: error: field `nums` in attribute `Limits` expects an integer, got `_1`
+    5 | }
+    6 |
+    7 | @[Limits(labels: ['${missing}'], nums: [_1, -1, 256])]
+      |   ~~~~~~
+    8 | fn main() {}
+vlib/v/checker/tests/attribute_schema_array_literal_err.vv:7:3: error: value `-1` is outside the range of `u8` in attribute array
+    5 | }
+    6 |
+    7 | @[Limits(labels: ['${missing}'], nums: [_1, -1, 256])]
+      |   ~~~~~~
+    8 | fn main() {}
+vlib/v/checker/tests/attribute_schema_array_literal_err.vv:7:3: error: value `256` is outside the range of `u8` in attribute array
+    5 | }
+    6 |
+    7 | @[Limits(labels: ['${missing}'], nums: [_1, -1, 256])]
+      |   ~~~~~~
+    8 | fn main() {}

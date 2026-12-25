@@ -1,0 +1,8 @@
+@[attribute]
+struct Numbers {
+	vals []int
+}
+
+@[Numbers(vals: [ 1
+ - 2])]
+fn main() {}
