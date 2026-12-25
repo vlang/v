@@ -62,7 +62,7 @@ fn test_fallible_dependencies_and_skipped_handlers() ! {
 		assert program.obligations.len == 0, source
 	}
 	bad := generate_partial('unsupported.v', 'fn fail() !int { return error("bad") }
-		fn f() { assert true; x := fail() or { err.code() }; assert x == 0 }
+		fn f() { assert true; x := fail() or { a := {1:2}; b := a; b[1] }; assert x == 0 }
 		fn caller() { f() }', 64)!
 	// `caller` makes an abstract call to the skipped `f`.
 	assert bad.skipped.len == 1

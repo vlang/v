@@ -34,27 +34,27 @@ fn (mut o Once) do_slow(f fn ()) {
 	o.m.unlock()
 }
 
-// do_with_param executes `f(param)` only once.
-// This method can be used as a workaround for passing closures to once.do/1 on Windows
-// (they are not implemented there yet) - just pass your data explicitly.
-// i.e. instead of:
+// do_with_param executes the function `f(param)` only once, regardless of how
+// many goroutines call it concurrently. When do_with_param returns, f(param)
+// has completed.
+// Note: if f() calls do_with_param on the same Once, it will deadlock.
+//
+// It is a workaround for passing closures to do on Windows, where they are not
+// implemented yet: pass the captured data explicitly. i.e. instead of:
 // ```v
-//    once.do(fn [mut o] () {
-//        o.add(5)
-// })
+//    once.do(fn [mut sb] () {
+//        sb.write_string('done')
+//    })
 // ```
 //
 // ... you can use:
 // ```v
-//    once.do_with_param(fn (mut o One) {
-//        o.add(5)
-//    }, o)
+//    mut sb := strings.new_builder(16)
+//    once.do_with_param(fn (p voidptr) {
+//        mut sb := unsafe { &strings.Builder(p) }
+//        sb.write_string('done')
+//    }, &sb)
 // ```
-
-// do_with_param executes the function `f(param)` only once, regardless of how
-// many goroutines call it concurrently. When do_with_param returns, f() has
-// completed.
-// Note: if f() calls do_with_param on the same Once, it will deadlock.
 pub fn (mut o Once) do_with_param(f fn (voidptr), param voidptr) {
 	if stdatomic.load_u64(&o.count) < 1 {
 		o.do_slow_with_param(f, param)

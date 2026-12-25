@@ -462,14 +462,127 @@ fn test_aes_gcm_aead_contract() ! {
 	}
 }
 
-fn test_aes_gcm_free_releases_state() ! {
-	key_bytes := [16]u8{}
-	key := unsafe { (&key_bytes[0]).vbytes(key_bytes.len) }
-	nonce_bytes := [12]u8{}
-	nonce := unsafe { (&nonce_bytes[0]).vbytes(nonce_bytes.len) }
-	mut g := new_aes_gcm(key)!
+// After `wipe` through one copy of an AesGcm value, every copy returns the error, and a wipe
+// through another copy does nothing, in every memory mode this file is run in.
+fn test_aes_gcm_wipe_stops_every_copy() ! {
+	key := []u8{len: 16, init: u8(index + 1)}
+	nonce := []u8{len: gcm_nonce_size}
 	plaintext := 'vlang'.bytes()
-	out := g.encrypt(plaintext, nonce, []u8{})!
-	assert g.decrypt(out, nonce, []u8{})! == plaintext
-	unsafe { g.free() }
+	for wiped_first in ['original', 'copy'] {
+		mut g := new_aes_gcm(key)!
+		mut c := *g
+		out := c.encrypt(plaintext, nonce, []u8{})!
+		assert g.decrypt(out, nonce, []u8{})! == plaintext
+		if wiped_first == 'original' {
+			unsafe { g.wipe() }
+		} else {
+			unsafe { c.wipe() }
+		}
+		for which, h in [g, &c] {
+			if _ := h.encrypt(plaintext, nonce, []u8{}) {
+				assert false, '${wiped_first}: encrypt through handle ${which} did not fail'
+			} else {
+				assert err.msg().contains('AES-GCM: used after wipe'), err.msg()
+			}
+			if _ := h.decrypt(out, nonce, []u8{}) {
+				assert false, '${wiped_first}: decrypt through handle ${which} did not fail'
+			}
+		}
+		unsafe {
+			g.wipe()
+			c.wipe()
+		}
+	}
+}
+
+// An AesGcm that `new_aes_gcm` did not make returns the error, and `wipe` on it does nothing.
+fn test_aes_gcm_zero_value_returns_an_error() {
+	mut gs := []AesGcm{len: 1}
+	if _ := gs[0].encrypt([u8(1)], []u8{len: gcm_nonce_size}, []u8{}) {
+		assert false, 'encrypt on the zero value did not fail'
+	}
+	unsafe { gs[0].wipe() }
+}
+
+fn test_aes_gcm_rejects_a_wrong_key_length() {
+	for n in [0, 8, 15, 17, 20, 23, 25, 31, 33] {
+		if _ := new_aes_gcm([]u8{len: n}) {
+			assert false, 'a ${n} byte key must be rejected'
+		} else {
+			assert err.msg() == 'AES-GCM key must be 16, 24 or 32 bytes, got ${n}'
+		}
+	}
+}
+
+fn test_aes_gcm_rejects_a_wrong_nonce_length() ! {
+	mut g := new_aes_gcm([]u8{len: 16})!
+	sealed := g.encrypt('vlang'.bytes(), []u8{len: gcm_nonce_size}, []u8{})!
+	// The empty nonce comes last: without the check, it makes the nonce read crash.
+	for n in [11, 13, 16, 0] {
+		nonce := []u8{len: n}
+		if _ := g.encrypt('vlang'.bytes(), nonce, []u8{}) {
+			assert false, 'encrypt must reject a ${n} byte nonce'
+		} else {
+			assert err.msg() == 'AES-GCM nonce must be 12 bytes'
+		}
+		if _ := g.decrypt(sealed, nonce, []u8{}) {
+			assert false, 'decrypt must reject a ${n} byte nonce'
+		} else {
+			assert err.msg() == 'AES-GCM nonce must be 12 bytes'
+		}
+	}
+	unsafe { g.wipe() }
+}
+
+fn test_aes_gcm_rejects_a_ciphertext_shorter_than_the_tag() ! {
+	mut g := new_aes_gcm([]u8{len: 16})!
+	for n in [0, 1, gcm_tag_size - 1] {
+		if _ := g.decrypt([]u8{len: n}, []u8{len: gcm_nonce_size}, []u8{}) {
+			assert false, 'a ${n} byte ciphertext must be rejected'
+		} else {
+			assert err.msg() == 'AES-GCM ciphertext shorter than tag'
+		}
+	}
+	unsafe { g.wipe() }
+}
+
+// with_fake_len returns a 1-byte array that reports `n` bytes, so that the size limits can be
+// tested without allocating them. Only the length checks may look at it: each call below also
+// passes a wrong nonce, so the next check stops a call whose size check was removed before any
+// byte past the first is read.
+fn with_fake_len(n u64) []u8 {
+	mut a := []u8{len: 1}
+	unsafe {
+		a.len = int(n)
+	}
+	return a
+}
+
+fn test_aes_gcm_size_limits() ! {
+	if sizeof(int) < 8 {
+		eprintln('skipping: the limits do not fit in a 32-bit int')
+		return
+	}
+	mut g := new_aes_gcm([]u8{len: 16})!
+	bad_nonce := []u8{len: gcm_nonce_size - 1}
+	nonce_error := 'AES-GCM nonce must be 12 bytes'
+	small := []u8{len: gcm_tag_size}
+	pt_error := 'AES-GCM encrypt: plaintext size exceed the limit'
+	ct_error := 'AES-GCM decrypt: ciphertext size exceed the limit'
+	ead_error := 'AES-GCM encrypt: additional data size exceed the limit'
+	dad_error := 'AES-GCM decrypt: additional data size exceed the limit'
+	// The limits are written out: 2^36 - 32 bytes of plaintext and 2^36 - 16 of ciphertext
+	// (NIST SP 800-38D), and 2^32 - 1 bytes of additional data.
+	mut got := []string{}
+	g.encrypt(with_fake_len(68719476705), bad_nonce, []u8{}) or { got << err.msg() }
+	g.encrypt(with_fake_len(68719476704), bad_nonce, []u8{}) or { got << err.msg() }
+	g.encrypt(small, bad_nonce, with_fake_len(4294967296)) or { got << err.msg() }
+	g.encrypt(small, bad_nonce, with_fake_len(4294967295)) or { got << err.msg() }
+	g.decrypt(with_fake_len(68719476721), bad_nonce, []u8{}) or { got << err.msg() }
+	g.decrypt(with_fake_len(68719476720), bad_nonce, []u8{}) or { got << err.msg() }
+	g.decrypt(small, bad_nonce, with_fake_len(4294967296)) or { got << err.msg() }
+	g.decrypt(small, bad_nonce, with_fake_len(4294967295)) or { got << err.msg() }
+	assert got == [pt_error, nonce_error, ead_error, nonce_error, ct_error, nonce_error, dad_error,
+		nonce_error]
+	unsafe { g.wipe() }
 }

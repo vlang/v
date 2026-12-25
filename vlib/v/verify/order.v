@@ -255,9 +255,16 @@ fn (mut g Generator) settle_operand(id flat.NodeId, value Value, goals OperandGo
 // the goals so far and these cover every order. A goal of the code that receives the
 // operand, such as a range of a parameter, is not repeated.
 fn (mut g Generator) recheck_operand(id flat.NodeId, goals OperandGoals, state State) bool {
-	if g.can_change(id) || g.in_contract || g.constant_stack.len > 0 { return false }
-	for goal in g.obligations[goals.before.goals..goals.after.goals] {
-		if goal.safety_path == '' || !g.contains_node(id, goal.safety_node) { return false }
+	if g.in_contract || g.constant_stack.len > 0 { return false }
+	// An operand with calls runs once more, which must neither leave the function nor
+	// a loop a second time. Operands nest, and so do their repetitions.
+	repeats_calls := g.can_change(id)
+	if repeats_calls && (g.rechecks >= 2 || g.can_leave(id)) { return false }
+	first_goals := g.obligations[goals.before.goals..goals.after.goals].clone()
+	if !repeats_calls {
+		for goal in first_goals {
+			if goal.safety_path == '' || !g.contains_node(id, goal.safety_node) { return false }
+		}
 	}
 	mut after := State{
 		bindings: state.bindings.clone()
@@ -275,12 +282,49 @@ fn (mut g Generator) recheck_operand(id flat.NodeId, goals OperandGoals, state S
 		}
 	}
 	g.memory_write()
+	return g.repeat_goals(id, if repeats_calls { first_goals } else { []Obligation{} }, mut after)
+}
+
+// repeat_goals evaluates an operand again in another state, for its goals only. Each
+// of the goals in `first` has to come up again: others belong to the receiver.
+fn (mut g Generator) repeat_goals(id flat.NodeId, first []Obligation, mut after State) bool {
 	count := g.obligations.len
+	effects := g.memory_effects
+	present := g.abstract_present
+	unseen := g.current_calls_unseen
+	g.rechecks++
+	defer {
+		g.rechecks--
+		g.memory_effects = effects
+		g.abstract_present = present
+		g.current_calls_unseen = unseen
+	}
 	g.forgotten_value(id, mut after) or {
 		g.obligations = g.obligations[..count].clone()
 		return false
 	}
+	mut repeated := map[string]bool{}
+	for goal in g.obligations[count..] { repeated[goal_key(goal)] = true }
+	if first.any(!repeated[goal_key(it)]) {
+		g.obligations = g.obligations[..count].clone()
+		return false
+	}
 	return true
+}
+
+fn goal_key(goal Obligation) string {
+	return '${goal.kind} ${goal.file}:${goal.line}:${goal.column} ${goal.description}'
+}
+
+// can_leave reports whether evaluating an expression can leave the function or a loop
+// around it, or starts a thread.
+fn (g &Generator) can_leave(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.break_stmt, .continue_stmt, .return_stmt, .or_expr, .spawn_expr, .fn_literal] {
+		return true
+	}
+	return g.a.children_of(node).any(g.can_leave(it))
 }
 
 // contains_node reports whether `goal` is an expression inside another one.
@@ -480,4 +524,21 @@ fn (g &Generator) is_changed_operand(id flat.NodeId, index int, marks []OrderMar
 		}
 	}
 	return false
+}
+
+// recheck_before checks the goals of an operand that is evaluated later also in the
+// state `before` the operand that has `effects`.
+fn (mut g Generator) recheck_before(id flat.NodeId, before OrderMark, effects OrderEffects, state State) bool {
+	if g.in_contract || g.constant_stack.len > 0 || g.rechecks >= 2 || g.can_leave(id)
+		|| !g.reads_changed(id, effects, state) {
+		return false
+	}
+	mut earlier := State{
+		bindings: before.bindings.clone()
+		path:     before.path
+	}
+	g.memory_epoch++
+	repeated := g.repeat_goals(id, [], mut earlier)
+	g.memory_epoch++
+	return repeated
 }

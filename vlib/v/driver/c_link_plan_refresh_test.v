@@ -81,3 +81,10 @@ fn test_link_plan_carries_header_lookup_paths_into_the_receipt() {
 	mut after := CObjectCacheStats{}
 	assert valid_c_link_plan(path, mut after) == none
 }
+
+fn test_c_link_plan_lines_preserve_empty_and_unterminated_records() {
+	for content in ['', '\n', '\n\n', 'format\ncomplete=1', 'format\ncomplete=1\n', 'a\n\nb\n\n',
+		'a\rb\r\n', 'a\r\nb\n'] {
+		assert c_link_plan_lines(content) == content.split_into_lines()
+	}
+}

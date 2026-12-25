@@ -280,7 +280,8 @@ fn test_direct_array_access_makes_element_stores_direct() {
 	assert checked_helper.contains('else { array__set('), checked_helper
 
 	checked_add := direct_store_body(generated, 'checked_add')
-	assert checked_add.contains('array__set('), checked_add
+	assert checked_add.contains('__internal_symbol_scalar_compound_store(u64,'), checked_add
+	assert !checked_add.contains('array__set'), checked_add
 }
 
 // direct_store_body returns one generated function body, so the assertions read

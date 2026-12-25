@@ -51,10 +51,11 @@ const test_batch_excluded_markers = ['os.executable(', 'os.args', 'arguments()',
 const test_batch_process_identifiers = ['before_each', 'after_each', 'exit', '_Exit', '_exit',
 	'quick_exit', 'setenv', 'unsetenv', 'putenv', 'clearenv', 'chdir', 'fchdir', '_chdir']
 
-// A `module main` test with this line shares a binary though some of the above suggest that it
-// should not: it puts the environment and the working folder back after each of its tests, it
-// reads `os.args` without expecting certain arguments, and names compiler flags like `-nocache`
-// only as data. It is for tests of a program that is slow to compile, such as those of `cmd/v`.
+// A test with this line shares a binary though some of the above suggest that it should not:
+// it puts the environment and the working folder back after each of its tests, it reads
+// `os.args` without expecting certain arguments, and passes flags like `-nocache` only to the
+// compilers that it starts. It is for tests of a program that is slow to compile, such as those
+// of `cmd/v` and of the compiler's modules.
 const test_batch_allowed_line = '// vtest batch: allowed'
 // What still keeps such a file out: a program that ends itself or starts itself again, and
 // hooks around every test, would affect the other files of the batch.
@@ -510,11 +511,14 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	mut source := test_code_text(original)
 	// A `testsuite_begin` that only unsets environment variables does the same when it
 	// runs once for a whole batch of files that all have it (see test_env_cleanup_hook).
+	// In a file that allows batching it is a hook like any other.
 	mut hook := ''
-	if cleanup := test_env_cleanup_hook(source, original) {
-		source = source[..cleanup.start] + ' '.repeat(cleanup.end - cleanup.start) +
-			source[cleanup.end..]
-		hook = cleanup.text
+	if !allowed {
+		if cleanup := test_env_cleanup_hook(source, original) {
+			source = source[..cleanup.start] + ' '.repeat(cleanup.end - cleanup.start) +
+				source[cleanup.end..]
+			hook = cleanup.text
+		}
 	}
 	// The code alone: a word in a comment neither runs nor declares anything.
 	code := test_text(source)
@@ -585,7 +589,7 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 			''
 		} +
 			'\nvflags ' + vflags +
-			if ts.adds_enable_globals(real_file) { '\nglobals' } else { '' } +
+			if ts.adds_enable_globals(real_file, code) { '\nglobals' } else { '' } +
 			if source.contains('// vtest retry:') && test_file_retries(lines) {
 				'\nretry'
 			} else {
@@ -606,11 +610,13 @@ fn test_file_retries(lines []string) bool {
 	return lines.any(it.starts_with('// vtest retry:'))
 }
 
-// adds_enable_globals reports whether the file at the real path `path` is compiled with other
-// flags than its neighbours because of test_path_enables_globals: not in a session that
-// compiles all of its files with `-enable-globals`.
-fn (ts &TestSession) adds_enable_globals(path string) bool {
+// adds_enable_globals reports whether the file at the real path `path` needs other flags than
+// its neighbours because of test_path_enables_globals: not in a session that compiles all of
+// its files with `-enable-globals`, and not when only its name has `global` and its code,
+// `code`, declares none. Many compiler tests are named after what their string literals declare.
+fn (ts &TestSession) adds_enable_globals(path string, code string) bool {
 	return test_path_enables_globals(path) && '-enable-globals' !in ts.vargs.fields()
+		&& (code.contains('__global') || test_path_enables_globals(os.dir(path)))
 }
 
 // test_path_enables_globals reports whether run_test_file compiles the file at the real

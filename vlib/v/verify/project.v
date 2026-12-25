@@ -123,6 +123,30 @@ pub fn generate_partial(file string, source string, word_bits int) !Program {
 // Unsupported functions and their callers are skipped. Callers must type-check the same
 // sources, enforce obligation dependencies, and report skipped functions as incomplete coverage.
 pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
+	return generate_selected(sources, word_bits)
+}
+
+// Selection narrows proof generation and optionally compares a scalar implementation
+// against a separate reference function on the same symbolic inputs.
+@[params]
+pub struct Selection {
+pub:
+	only         string
+	equivalent   string
+	with_context bool
+	requirements []string
+	replay       bool
+}
+
+// generate_selected verifies one exact root name and its dependencies, or all
+// roots when only is empty. The compiler must still check the complete snapshot.
+pub fn generate_selected(sources []SourceFile, word_bits int, selection Selection) !Program {
+	only := selection.only
+	for policy in selection.requirements {
+		if policy !in proof_attributes && policy !in effect_requirements {
+			return error('unknown verification requirement `${policy}`')
+		}
+	}
 	if word_bits !in [32, 64] {
 		return error('verification requires a 32-bit or 64-bit int target')
 	}
@@ -139,6 +163,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for input in sources {
 		if input.type_errors.len > 0 { type_errors[input.file] = input.type_errors }
 	}
+	mut replay_modules := map[string]string{}
 	mut dependency_files := map[string]bool{}
 	mut signature_parser := parser.Parser.new(prefs)
 	mut signature_modules := map[string]string{}
@@ -231,6 +256,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		for child in a.children_of(file_node) {
 			node := a.node(child)
 			if node.kind == .module_decl {
+				if selection.replay && !dependency_files[file] {
+					replay_modules[file] = node.value
+				}
 				for attr in attributes[int(child)] {
 					if attribute_name(attr) != 'verify' { continue }
 					level := attr.all_after(':').trim_space().trim("'").trim('"')
@@ -302,12 +330,14 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 	}
 	mut g := Generator{
-		global_decls: globals
-		a:            a
-		word_bits:    word_bits
-		node_files:   node_files
-		sources:      source_texts
-		modules:      modules
+		replay_modules: replay_modules
+		global_decls:   globals
+		with_context:   selection.with_context
+		a:              a
+		word_bits:      word_bits
+		node_files:     node_files
+		sources:        source_texts
+		modules:        modules
 	}
 	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
@@ -407,6 +437,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		g.constant_scopes[file] = constants[module_name]
 	}
 	g.module_constants = constants.clone()
+	mut roots := map[string]bool{}
 	mut failures := map[string]string{}
 	mut function_modules := map[string]string{}
 	for id in functions {
@@ -418,6 +449,17 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		name := member_names[int(id)] or { qualified_function(module_name, original.value) }
 		a.nodes[int(id)].value = name
 		function_modules[name] = module_name
+		if !dependency_files[file] && (only == '' || only == name || selection.equivalent == name) {
+			roots[name] = true
+		}
+		for attr in attributes[int(id)] {
+			if attribute_name(attr) in proof_attributes {
+				if attr !in proof_attributes {
+					return error('verification attribute `${attr}` takes no arguments')
+				}
+				g.policies[name] << attr
+			}
+		}
 		if original.op == .arrow { public_functions[name] = true }
 		if module_name in unsupported_modules {
 			failures[name] = unsupported_modules[module_name]
@@ -443,7 +485,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		mut unsupported_attribute := ''
 		for attr in attributes[int(id)] {
-			if !is_neutral_function_attribute(attr) {
+			if attr !in proof_attributes && !is_neutral_function_attribute(attr) {
 				unsupported_attribute = attr
 				break
 			}
@@ -489,11 +531,21 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for name in g.functions.keys() {
 		g.resolve_calls(name) or { failures[name] = err.msg() }
 	}
+	if selection.equivalent != '' {
+		if selection.equivalent !in roots {
+			return error('unknown reference function `${selection.equivalent}`')
+		}
+		g.prepare_reference(only, selection.equivalent)!
+	}
+	if only != '' {
+		if only !in roots { return error('no selected function named `${only}`') }
+		skipped = skipped.filter(it.function_name == only)
+	}
 	// A skipped body cannot establish a contract. Walk only the dependency closure
 	// of selected functions, and discard every partially emitted obligation.
 	mut colors := map[string]int{}
 	for name in g.functions.keys() {
-		if name !in failures && !dependency_files[g.functions[name].file] {
+		if name !in failures && name in roots {
 			g.order_supported_function(name, mut colors, mut failures)
 		}
 	}
@@ -503,13 +555,20 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut reachable := map[string]bool{}
 	for name in g.order.reverse() {
 		function := g.functions[name]
-		if dependency_files[function.file] && name !in reachable { continue }
+		if name !in roots && name !in reachable { continue }
 		reachable[name] = true
 		for callee in function.calls { reachable[callee] = true }
 	}
 	g.order = g.order.filter(it in reachable)
+	// Apply the request to the whole closure before checking any call.
+	for name in g.order {
+		for policy in selection.requirements {
+			if policy !in g.policies[name] { g.policies[name] << policy }
+		}
+	}
 	g.collect_generic_types()
 	g.collect_early_functions()
+	mut checked_names := []string{}
 	mut checked := 0
 	mut selected_checked := 0
 	for name in g.order {
@@ -535,13 +594,14 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		g.source = source_texts[function.file]
 		g.constants = constants[function_modules[name]]
 		start := g.obligations.len
-		g.function(function) or {
+		g.verify_policy_and_body(function) or {
 			g.obligations = g.obligations[..start].clone()
 			failures[name] = err.msg()
 			continue
 		}
+		checked_names << name
 		checked++
-		if !dependency_files[function.file] {
+		if name in roots {
 			selected_checked++
 			covered[function_modules[name]] = true
 		}
@@ -552,12 +612,13 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		// skips its caller instead.
 		if node.value !in failures || node.kind == .c_fn_decl { continue }
 		file := function_files[int(id)]
-		if dependency_files[file] { continue }
+		if node.value !in roots && (only == '' || node.value !in reachable) { continue }
 		line, column := source_position(source_texts[file], node.pos.offset)
 		skipped << SkippedFunction{node.value, file, line, column, failures[node.value]}
 	}
-	mut required := false
+	mut required := selection.equivalent != '' || selection.requirements.len > 0
 	for omission in skipped {
+		if g.policies[omission.function_name].len > 0 { required = true }
 		module_name := modules[omission.file]
 		level := levels[module_name] or { continue }
 		if !covered[module_name] || level in ['silver', 'gold', 'platinum']
@@ -566,7 +627,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			break
 		}
 	}
-	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required }
+	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped, requires_coverage: required, checked_names: checked_names, abstract_callers: checked_names.filter(g.calls_unseen[it]) }
 }
 
 // is_source_override_group mirrors the compiler's acceptance of one declaration
@@ -897,7 +958,8 @@ fn function_body_end(file string, source string, start int, prefs &pref.Preferen
 // comptime_names lists the names that translation supports after `$`: the kinds
 // of types in `T is $int`, and calls. `x.$name` stays unsupported.
 const comptime_names = ['int', 'float', 'array', 'array_fixed', 'array_dynamic', 'map', 'option',
-	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error']
+	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error', 'method',
+	'embed_file']
 
 fn function_preflight(file string, source string, start int, end int, prefs &pref.Preferences) ! {
 	if start < 0 || end <= start || end > source.len {
@@ -906,6 +968,8 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 	mut s := scanner.new_scanner(prefs, .normal)
 	s.init(&token.File{ name: file, size: end - start }, source[start..end])
 	mut previous := token.Token.eof
+	mut shared_word := false
+	mut declares_shared := false
 	for {
 		tok := s.scan()
 		if tok == .eof { break }
@@ -919,8 +983,33 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 			}}`')
 		}
 		// `unsafe` blocks are preserved; translation accepts only bit reinterpretation.
-		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_static,
-			.key_shared, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
+		if tok == .key_shared && previous != .dollar {
+			shared_word = true
+			previous = tok
+			continue
+		}
+		if shared_word {
+			shared_word = false
+			// `shared x := v` declares a variable, and `shared` can also be the name of one.
+			if tok == .name {
+				declares_shared = true
+				previous = tok
+				continue
+			}
+			if tok !in [.decl_assign, .assign, .dot, .comma, .rpar, .rsbr, .lcbr, .rcbr, .semicolon] {
+				return error('unsupported verification syntax `shared`')
+			}
+		}
+		if declares_shared {
+			declares_shared = false
+			if tok != .decl_assign { return error('unsupported verification syntax `shared`') }
+		}
+		if tok == .key_volatile && previous == .key_asm {
+			previous = tok
+			continue
+		}
+		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_atomic,
+			.key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
 			return error('unsupported verification syntax `${if tok == .name {
 				s.lit
 			} else {
@@ -1051,7 +1140,10 @@ fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 		line:          line
 		column:        column
 		description:   'preconditions are satisfiable'
-		smtlib:        '(set-logic ${logic})\n' + g.definitions.join('\n') + '\n(assert ${path})\n(check-sat)\n'
-		inputs:        g.inputs.clone()
+		condition:     path
+		logic:         logic
+		definitions:   g.known_definitions()
+		smtlib:        '\n(assert ${path})\n(check-sat)\n'
+		inputs:        g.known_inputs()
 	}
 }

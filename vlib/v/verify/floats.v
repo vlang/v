@@ -181,7 +181,11 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		else { return g.failure(node, 'unsupported floating-point operation') }
 	}
 	result := if op in [.lt, .le, .gt, .ge] { Scalar.boolean } else { left.typ }
-	return g.define('(fp.${operation} ${args})', result)
+	value := g.define('(fp.${operation} ${args})', result)
+	if result.is_float() && 'no_nan' in g.policies[g.function_name] && !g.in_contract {
+		g.safety(node, 'floating-point result is not NaN', '(not (fp.isNaN ${value.term}))', mut state)
+	}
+	return value
 }
 
 fn (mut g Generator) integer_as_float(value Value, other Scalar) Value {

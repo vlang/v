@@ -80,7 +80,7 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 			|| arg_type.source_type_id() != value_type.source_type_id()
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
-				&& !t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
+				&& !t.tc.ownership_call_literal_borrows_elements(arg, arg_type)
 				&& t.autofree_temporary_projection_root(arg) == none
 				&& t.tc.ownership_struct_literal_fresh_fields(arg).len == 0
 				&& t.tc.ownership_struct_literal_shallow_fields(arg).len == 0)
@@ -90,7 +90,8 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 		// A temporary array of borrowed elements owns only its buffer.
 		if t.temporary_parameter_borrows(id, name, param_index, params[param_index])
 			|| (t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
-				&& t.tc.ownership_parameter_borrows_array_buffer(name, param_index, params[param_index])) {
+				&& t.tc.ownership_parameter_borrows_array_buffer(name, param_index, params[param_index]))
+			|| t.tc.ownership_call_borrows_literal_fields(arg, name, param_index, params[param_index]) {
 			result[i] = arg_type.source_type_id()
 		}
 	}
@@ -134,7 +135,7 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
 		|| (!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
 			&& !t.autofree_receiver_is_fresh(receiver)
-			&& !t.tc.ownership_call_array_literal_borrows_elements(receiver, receiver_type)
+			&& !t.tc.ownership_call_literal_borrows_elements(receiver, receiver_type)
 			&& !(receiver_node.kind in [.struct_init, .assoc]
 				&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
 			&& t.autofree_temporary_projection_root(receiver) == none)
@@ -235,14 +236,19 @@ fn (mut t Transformer) materialize_autofree_call_arg(value NodeId, typ u32, mut 
 	return t.materialize_autofree_call_arg_with_cleanup(value, typ, false, mut drops)
 }
 
-fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value NodeId, typ u32, shallow_array bool, mut drops []NodeId) NodeId {
+fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value NodeId, typ u32, shallow bool, mut drops []NodeId) NodeId {
 	name := t.new_temp('autofree_arg')
 	t.set_var_type(name, typ)
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
 	arg := t.make_ident_typed(name, typ)
-	if shallow_array {
-		t.mark_fn_used('array.free')
-		drops << t.make_call_stmt('array__free', [t.make_prefix(.amp, arg)])
+	if shallow {
+		container := if types.unalias_type(t.tc.parse_type(typ)) is types.Map {
+			'map'
+		} else {
+			'array'
+		}
+		t.mark_fn_used('${container}.free')
+		drops << t.make_call_stmt('${container}__free', [t.make_prefix(.amp, arg)])
 		return arg
 	}
 	$if ownership ? {
