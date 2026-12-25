@@ -3,7 +3,11 @@ name: Master CI regressions
 on:
   pull_request:
     paths:
-      - 'vlib/v/compiler_tests/**'
+      # Only the tests that the jobs below run: pull requests add compiler tests all the time.
+      - 'vlib/v/compiler_tests/complex_header_identifier_test.v'
+      - 'vlib/v/compiler_tests/comptime_top_level_decl_codegen_test.v'
+      - 'vlib/v/compiler_tests/executable_cleanup_test.v'
+      - 'vlib/v/compiler_tests/mixed_lock_codegen_test.v'
       - 'vlib/v/gen/amd64/native_float_literal_test.v'
       - '.github/workflows/master_ci_regressions.yml'
       - '.github/workflows/bootstrapping_ci.yml'
@@ -74,6 +78,8 @@ jobs:
       - name: Build V
         uses: ./.github/actions/setup-v
         with:
+          # Optimizing the compiler takes longer than the tests that use it.
+          bootstrap-fallback: 'true'
           symlink: 'false'
       - name: Check OpenBSD task coverage and failure reporting
         run: sh ci/openbsd_ci_test.sh
@@ -136,8 +142,7 @@ jobs:
           persist-credentials: false
       - name: Prepare private tool cache
         run: .\.github\workflows\setup_windows_tool_cache.ps1
-      # Both lanes need a production compiler for setup-v; tests keep their
-      # explicit matrix compiler through VFLAGS, including nested V builds.
+      # The tests keep their explicit matrix compiler through VFLAGS, including nested V builds.
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
@@ -161,8 +166,14 @@ jobs:
             Remove-Item Env:VFLAGS -ErrorAction SilentlyContinue
             .\makev.bat -tcc
             if ($LASTEXITCODE -ne 0) { throw "Space-path TCC bootstrap failed (exit $LASTEXITCODE)" }
-            .\v.exe -prod -cc gcc self
+            .\v.exe -cc gcc self
             if ($LASTEXITCODE -ne 0) { throw "Space-path V self build failed (exit $LASTEXITCODE)" }
+            # As in paths_ci.yml, a small program checks the paths of production builds:
+            # building all of V with -prod took more than 8 minutes.
+            .\v.exe -prod -cc gcc -o hello_prod.exe examples\hello_world.v
+            if ($LASTEXITCODE -ne 0) { throw "Space-path production build failed (exit $LASTEXITCODE)" }
+            .\hello_prod.exe
+            if ($LASTEXITCODE -ne 0) { throw "Space-path production program failed (exit $LASTEXITCODE)" }
             .\v.exe test vlib/builtin vlib/os
             if ($LASTEXITCODE -ne 0) { throw "Space-path V tests failed (exit $LASTEXITCODE)" }
           } finally {
@@ -171,10 +182,12 @@ jobs:
       - name: Check Windows TCC bootstrap path argument contract
         if: matrix.cc == 'tcc'
         run: python cmd/tools/makev_test.py
-      - name: Prepare optimized V compiler
+      - name: Prepare V
         id: build
         uses: ./.github/actions/setup-v
         with:
+          # Optimizing the compiler takes longer than the tests that use it.
+          bootstrap-fallback: 'true'
           symlink: 'false'
       - name: Check complex macro identifiers without compiler fallback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

@@ -57,12 +57,23 @@ fn free_and_reuse(n int) int {
 	return total
 }
 
+fn free_after_loop(n int) int {
+	mut rows := make_rows(n)
+	rows << Row{'n'.repeat(n), ['t'.repeat(n)]}
+	mut total := rows[1..].len
+	for row in rows[1..] {
+		total += row.name.len
+	}
+	unsafe { rows.free() }
+	return total
+}
+
 fn main() {
 	n := os.args.len + 3
 	mut total := 0
 	eprintln('BEGIN free')
 	for _ in 0 .. 3 {
-		total += free_after_slice(n) + free_slice(n) + free_and_reuse(n)
+		total += free_after_slice(n) + free_slice(n) + free_and_reuse(n) + free_after_loop(n)
 		out := copy_of_slice(n)
 		assert out.len == n && out[0].name.len == 6 && out[n - 1].tags[0].len == 5
 		total += out.len
@@ -74,11 +85,13 @@ fn main() {
 "
 
 // The elements that outlive their array are copies, so `rows.free()` and the end of a scope
-// free only the elements of `rows`.
+// free only the elements of `rows`. If the array was sliced and a use of it can share an element,
+// then `rows.free()` keeps the elements.
 const autofree_retained_elements_source = "import arrays
 import os
 
 struct Row {
+mut:
 	name string
 	tags []string
 }
@@ -86,6 +99,10 @@ struct Row {
 struct Box[T] {
 mut:
 	items []T
+}
+
+interface Named {
+	name string
 }
 
 fn make_rows(n int) []Row {
@@ -249,10 +266,6 @@ fn retained(n int) {
 }
 
 fn joined(n int) {
-	a := joined_then_free(n)
-	assert a.len == n
-	check(a[0], 6)
-	check(a[n - 1], 5)
 	b := joined_whole(n)
 	assert b.len == 2 * n
 	check(b[1], 6)
@@ -263,7 +276,7 @@ fn joined(n int) {
 	assert c.len == 2 * n - 1 && c[0] == first && c[n - 1] == second
 }
 
-// A generic body, such as the one of `arrays.concat`, shares the elements.
+// A call can keep the elements that it gets, so `rows.free()` does not free them after a slice.
 fn concat_then_free(n int) []Row {
 	mut rows := make_rows(n)
 	out := arrays.concat(rows[1..], ...rows[..1])
@@ -379,7 +392,8 @@ fn manual_guard_value(n int) Row {
 }
 
 fn shared_with_generic_code(n int) {
-	for out in [concat_then_free(n), manual_concat(n), concat_through_callee(n)] {
+	for out in [concat_then_free(n), manual_concat(n), concat_through_callee(n),
+		joined_then_free(n)] {
 		assert out.len == n
 		check(out[0], 6)
 		check(out[n - 1], 5)
@@ -404,6 +418,111 @@ fn guarded(n int) {
 	check(out[1], 6)
 	x := manual_guard_value(n)
 	check(x, 6)
+}
+
+fn slice_element(r []Row) ?Row {
+	return r[1..][0]
+}
+
+fn as_named(r Row) Named {
+	return r
+}
+
+fn option_of_slice(n int) Row {
+	mut rows := make_rows(n)
+	assert rows[1..].len > 0
+	x := slice_element(rows) or { panic('no element') }
+	unsafe { rows.free() }
+	return x
+}
+
+fn boxed_parameter(n int) string {
+	mut rows := make_rows(n)
+	assert rows[1..].len > 0
+	x := as_named(rows[1])
+	unsafe { rows.free() }
+	return x.name.clone()
+}
+
+fn field_of_or_element(n int) string {
+	mut rows := make_rows(n)
+	assert rows[1..].len > 0
+	x := (rows[1] or { Row{} }).name
+	unsafe { rows.free() }
+	return x
+}
+
+fn mut_guard(n int) int {
+	mut rows := make_rows(n)
+	assert rows[1..].len > 0
+	mut total := 0
+	if mut row := rows[1] {
+		row.name = 'q'.repeat(n)
+		total = row.name.len
+	}
+	unsafe { rows.free() }
+	return total
+}
+
+fn dumped_element(n int) Row {
+	mut rows := make_rows(n)
+	assert rows[1..].len > 0
+	x := dump(rows[1])
+	unsafe { rows.free() }
+	return x
+}
+
+fn closure_element(n int) Row {
+	mut rows := make_rows(n)
+	assert rows[1..].len > 0
+	f := fn [rows] () Row {
+		return rows[1]
+	}
+	x := f()
+	unsafe { rows.free() }
+	return x
+}
+
+@[manualfree]
+fn manual_loop(n int) []Row {
+	mut rows := make_rows(n)
+	mut out := []Row{}
+	for row in rows[1..] {
+		out << row
+	}
+	unsafe { rows.free() }
+	return out
+}
+
+@[manualfree]
+fn manual_appended_local(n int) Row {
+	row := Row{'n'.repeat(n), ['t'.repeat(n)]}
+	mut rows := []Row{}
+	rows << row
+	rows << make_rows(n)
+	assert rows[1..].len == n
+	unsafe { rows.free() }
+	return row
+}
+
+fn shared_elements(n int) {
+	a := option_of_slice(n)
+	check(a, 6)
+	b := boxed_parameter(n)
+	expected := 'n'.repeat(6)
+	assert b == expected
+	c := field_of_or_element(n)
+	assert c == expected
+	assert mut_guard(n) == n
+	d := dumped_element(n)
+	check(d, 6)
+	e := closure_element(n)
+	check(e, 6)
+	f := manual_loop(n)
+	assert f.len == n - 1
+	check(f[0], 6)
+	g := manual_appended_local(n)
+	check(g, n)
 }
 
 fn main() {
@@ -432,6 +551,7 @@ fn main() {
 	// These can leak, but must not free an element that the result still has.
 	for _ in 0 .. 3 {
 		shared_with_generic_code(n)
+		shared_elements(n)
 		inserted(n)
 		guarded(n)
 	}

@@ -132,6 +132,11 @@ pub fn (tc &TypeChecker) ownership_expr_moves_storage(_ flat.NodeId, _ flat.Node
 	return false
 }
 
+// ownership_swap_moves_values reports no moved swaps when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_swap_moves_values(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_expr_creates_owned_value reports no owned-value creation when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(_ flat.NodeId) bool {
 	return false
@@ -210,6 +215,9 @@ pub fn (tc &TypeChecker) note_generated_borrowed_read(_ flat.NodeId) {}
 
 // generated_read_shares_literals reports no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) generated_read_shares_literals(_ flat.NodeId) bool { return false }
+
+// note_generated_result_copy needs no clone metadata without ownership checking.
+pub fn (tc &TypeChecker) note_generated_result_copy(_ flat.NodeId) {}
 
 // ownership_expr_clones_borrowed_storage reports no clone metadata when ownership is disabled.
 pub fn (tc &TypeChecker) ownership_expr_clones_borrowed_storage(_ flat.NodeId) bool {

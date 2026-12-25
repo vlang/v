@@ -365,7 +365,9 @@ mut:
 	// assignment can be dropped.
 	inplace_assoc_target  string
 	inplace_assoc_node_id int = -1
-	inplace_assoc_used    bool
+	// self_update_assoc_node_id is the struct update in `n = T{...n}` for a pointer n.
+	self_update_assoc_node_id int = -1
+	inplace_assoc_used        bool
 
 	autolock_depth                         int
 	shared_map_read_locks                  map[int]NodeId // reads of `shared` maps -> the map they read-lock, see try_autolock_shared_map_read
@@ -18994,7 +18996,12 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	} else {
 		t.assoc_target_overwritten_fields(rhs_id, lhs_id)
 	}
+	saved_self_update := t.self_update_assoc_node_id
+	if assoc_drop_fields != none {
+		t.self_update_assoc_node_id = int(t.unwrap_parens(rhs_id))
+	}
 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
+	t.self_update_assoc_node_id = saved_self_update
 	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
 	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
 		&& !isnil(t.tc)
@@ -21355,7 +21362,14 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 	mut lhs_ids := []NodeId{}
 	mut tmp_names := []string{}
 	mut lhs_was_moved := []bool{len: lhs_count}
-	if !isnil(t.tc) {
+	// A swap such as `a, b = b, a` of locals that own their values moves each value to
+	// another of them. So no value needs a copy, and no old value is lost.
+	is_swap := !isnil(t.tc) && t.tc.ownership_swap_moves_values(t.multi_assign_lhs_id(node, 0))
+	if is_swap {
+		for i in 0 .. lhs_count {
+			lhs_was_moved[i] = true
+		}
+	} else if !isnil(t.tc) {
 		for i in 0 .. lhs_count {
 			lhs_id := t.multi_assign_lhs_id(node, i)
 			if t.tc.ownership_assignment_reinitializes_moved_value(lhs_id) {
@@ -21407,7 +21421,7 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 		} else {
 			t.transform_expr(rhs_id)
 		}
-		if lhs_type != 0 {
+		if lhs_type != 0 && !is_swap {
 			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, lhs_type)
 		}
 		t.drain_pending(mut result)
@@ -31982,7 +31996,13 @@ fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string,
 			t.a.children[node.children_start + i] = instantiated
 		}
 	}
-	return if copy { t.a.add_node(node) } else { id }
+	if !copy { return id }
+	copied := t.a.add_node(node)
+	// The checker marked the reads that need an independent copy on the source nodes.
+	if !isnil(t.tc) {
+		t.tc.note_generated_ownership_copy(id, copied)
+	}
+	return copied
 }
 
 // make_match_eq builds the equality test between a match subject and a branch

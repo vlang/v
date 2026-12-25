@@ -60,34 +60,62 @@ pub fn (mut m Mask8x8) []= (i int, value bool) {
 	m.values[i] = if value { i8(-1) } else { i8(0) }
 }
 
+// bitmask packs the set lanes into an integer, lane i as bit i.
+@[direct_array_access]
+pub fn (m Mask8x8) bitmask() u8 {
+	$if @BACKEND == 'c' {
+		return u8(native_mask_bitmask_i8(&m.values[0], 8))
+	} $else {
+		mut r := u8(0)
+		for i in 0 .. 8 {
+			if m.values[i] != 0 {
+				r |= u8(1) << i
+			}
+		}
+		return r
+	}
+}
+
 // all reports whether every lane is set.
 @[direct_array_access]
 pub fn (m Mask8x8) all() bool {
-	mut acc := i8(-1)
-	for i in 0 .. 8 {
-		acc &= m.values[i]
+	$if @BACKEND == 'c' {
+		return native_mask_all_i8(&m.values[0], 8)
+	} $else {
+		mut acc := i8(-1)
+		for i in 0 .. 8 {
+			acc &= m.values[i]
+		}
+		return acc != 0
 	}
-	return acc != 0
 }
 
 // any reports whether at least one lane is set.
 @[direct_array_access]
 pub fn (m Mask8x8) any() bool {
-	mut acc := i8(0)
-	for i in 0 .. 8 {
-		acc |= m.values[i]
+	$if @BACKEND == 'c' {
+		return native_mask_any_i8(&m.values[0], 8)
+	} $else {
+		mut acc := i8(0)
+		for i in 0 .. 8 {
+			acc |= m.values[i]
+		}
+		return acc != 0
 	}
-	return acc != 0
 }
 
 // count returns the number of set lanes.
 @[direct_array_access]
 pub fn (m Mask8x8) count() int {
-	mut c := 0
-	for i in 0 .. 8 {
-		c += int(m.values[i] & 1)
+	$if @BACKEND == 'c' {
+		return native_mask_count_i8(&m.values[0], 8)
+	} $else {
+		mut c := 0
+		for i in 0 .. 8 {
+			c += int(m.values[i] & 1)
+		}
+		return c
 	}
-	return c
 }
 
 // and returns a mask that sets the lanes that are set in both m and o.
@@ -202,34 +230,62 @@ pub fn (mut m Mask8x16) []= (i int, value bool) {
 	m.values[i] = if value { i8(-1) } else { i8(0) }
 }
 
+// bitmask packs the set lanes into an integer, lane i as bit i.
+@[direct_array_access]
+pub fn (m Mask8x16) bitmask() u16 {
+	$if @BACKEND == 'c' {
+		return u16(native_mask_bitmask_i8(&m.values[0], 16))
+	} $else {
+		mut r := u16(0)
+		for i in 0 .. 16 {
+			if m.values[i] != 0 {
+				r |= u16(1) << i
+			}
+		}
+		return r
+	}
+}
+
 // all reports whether every lane is set.
 @[direct_array_access]
 pub fn (m Mask8x16) all() bool {
-	mut acc := i8(-1)
-	for i in 0 .. 16 {
-		acc &= m.values[i]
+	$if @BACKEND == 'c' {
+		return native_mask_all_i8(&m.values[0], 16)
+	} $else {
+		mut acc := i8(-1)
+		for i in 0 .. 16 {
+			acc &= m.values[i]
+		}
+		return acc != 0
 	}
-	return acc != 0
 }
 
 // any reports whether at least one lane is set.
 @[direct_array_access]
 pub fn (m Mask8x16) any() bool {
-	mut acc := i8(0)
-	for i in 0 .. 16 {
-		acc |= m.values[i]
+	$if @BACKEND == 'c' {
+		return native_mask_any_i8(&m.values[0], 16)
+	} $else {
+		mut acc := i8(0)
+		for i in 0 .. 16 {
+			acc |= m.values[i]
+		}
+		return acc != 0
 	}
-	return acc != 0
 }
 
 // count returns the number of set lanes.
 @[direct_array_access]
 pub fn (m Mask8x16) count() int {
-	mut c := 0
-	for i in 0 .. 16 {
-		c += int(m.values[i] & 1)
+	$if @BACKEND == 'c' {
+		return native_mask_count_i8(&m.values[0], 16)
+	} $else {
+		mut c := 0
+		for i in 0 .. 16 {
+			c += int(m.values[i] & 1)
+		}
+		return c
 	}
-	return c
 }
 
 // and returns a mask that sets the lanes that are set in both m and o.
@@ -344,34 +400,62 @@ pub fn (mut m Mask8x32) []= (i int, value bool) {
 	m.values[i] = if value { i8(-1) } else { i8(0) }
 }
 
+// bitmask packs the set lanes into an integer, lane i as bit i.
+@[direct_array_access]
+pub fn (m Mask8x32) bitmask() u32 {
+	$if @BACKEND == 'c' {
+		return u32(native_mask_bitmask_i8(&m.values[0], 32))
+	} $else {
+		mut r := u32(0)
+		for i in 0 .. 32 {
+			if m.values[i] != 0 {
+				r |= u32(1) << i
+			}
+		}
+		return r
+	}
+}
+
 // all reports whether every lane is set.
 @[direct_array_access]
 pub fn (m Mask8x32) all() bool {
-	mut acc := i8(-1)
-	for i in 0 .. 32 {
-		acc &= m.values[i]
+	$if @BACKEND == 'c' {
+		return native_mask_all_i8(&m.values[0], 32)
+	} $else {
+		mut acc := i8(-1)
+		for i in 0 .. 32 {
+			acc &= m.values[i]
+		}
+		return acc != 0
 	}
-	return acc != 0
 }
 
 // any reports whether at least one lane is set.
 @[direct_array_access]
 pub fn (m Mask8x32) any() bool {
-	mut acc := i8(0)
-	for i in 0 .. 32 {
-		acc |= m.values[i]
+	$if @BACKEND == 'c' {
+		return native_mask_any_i8(&m.values[0], 32)
+	} $else {
+		mut acc := i8(0)
+		for i in 0 .. 32 {
+			acc |= m.values[i]
+		}
+		return acc != 0
 	}
-	return acc != 0
 }
 
 // count returns the number of set lanes.
 @[direct_array_access]
 pub fn (m Mask8x32) count() int {
-	mut c := 0
-	for i in 0 .. 32 {
-		c += int(m.values[i] & 1)
+	$if @BACKEND == 'c' {
+		return native_mask_count_i8(&m.values[0], 32)
+	} $else {
+		mut c := 0
+		for i in 0 .. 32 {
+			c += int(m.values[i] & 1)
+		}
+		return c
 	}
-	return c
 }
 
 // and returns a mask that sets the lanes that are set in both m and o.
@@ -486,34 +570,62 @@ pub fn (mut m Mask8x64) []= (i int, value bool) {
 	m.values[i] = if value { i8(-1) } else { i8(0) }
 }
 
+// bitmask packs the set lanes into an integer, lane i as bit i.
+@[direct_array_access]
+pub fn (m Mask8x64) bitmask() u64 {
+	$if @BACKEND == 'c' {
+		return u64(native_mask_bitmask_i8(&m.values[0], 64))
+	} $else {
+		mut r := u64(0)
+		for i in 0 .. 64 {
+			if m.values[i] != 0 {
+				r |= u64(1) << i
+			}
+		}
+		return r
+	}
+}
+
 // all reports whether every lane is set.
 @[direct_array_access]
 pub fn (m Mask8x64) all() bool {
-	mut acc := i8(-1)
-	for i in 0 .. 64 {
-		acc &= m.values[i]
+	$if @BACKEND == 'c' {
+		return native_mask_all_i8(&m.values[0], 64)
+	} $else {
+		mut acc := i8(-1)
+		for i in 0 .. 64 {
+			acc &= m.values[i]
+		}
+		return acc != 0
 	}
-	return acc != 0
 }
 
 // any reports whether at least one lane is set.
 @[direct_array_access]
 pub fn (m Mask8x64) any() bool {
-	mut acc := i8(0)
-	for i in 0 .. 64 {
-		acc |= m.values[i]
+	$if @BACKEND == 'c' {
+		return native_mask_any_i8(&m.values[0], 64)
+	} $else {
+		mut acc := i8(0)
+		for i in 0 .. 64 {
+			acc |= m.values[i]
+		}
+		return acc != 0
 	}
-	return acc != 0
 }
 
 // count returns the number of set lanes.
 @[direct_array_access]
 pub fn (m Mask8x64) count() int {
-	mut c := 0
-	for i in 0 .. 64 {
-		c += int(m.values[i] & 1)
+	$if @BACKEND == 'c' {
+		return native_mask_count_i8(&m.values[0], 64)
+	} $else {
+		mut c := 0
+		for i in 0 .. 64 {
+			c += int(m.values[i] & 1)
+		}
+		return c
 	}
-	return c
 }
 
 // and returns a mask that sets the lanes that are set in both m and o.

@@ -134,12 +134,19 @@ pub:
 	only         string
 	equivalent   string
 	with_context bool
+	requirements []string
+	replay       bool
 }
 
 // generate_selected verifies one exact root name and its dependencies, or all
 // roots when only is empty. The compiler must still check the complete snapshot.
 pub fn generate_selected(sources []SourceFile, word_bits int, selection Selection) !Program {
 	only := selection.only
+	for policy in selection.requirements {
+		if policy !in proof_attributes && policy !in effect_requirements {
+			return error('unknown verification requirement `${policy}`')
+		}
+	}
 	if word_bits !in [32, 64] {
 		return error('verification requires a 32-bit or 64-bit int target')
 	}
@@ -156,6 +163,7 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 	for input in sources {
 		if input.type_errors.len > 0 { type_errors[input.file] = input.type_errors }
 	}
+	mut replay_modules := map[string]string{}
 	mut dependency_files := map[string]bool{}
 	mut signature_parser := parser.Parser.new(prefs)
 	mut signature_modules := map[string]string{}
@@ -248,6 +256,9 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		for child in a.children_of(file_node) {
 			node := a.node(child)
 			if node.kind == .module_decl {
+				if selection.replay && !dependency_files[file] {
+					replay_modules[file] = node.value
+				}
 				for attr in attributes[int(child)] {
 					if attribute_name(attr) != 'verify' { continue }
 					level := attr.all_after(':').trim_space().trim("'").trim('"')
@@ -319,13 +330,14 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		}
 	}
 	mut g := Generator{
-		global_decls: globals
-		with_context: selection.with_context
-		a:            a
-		word_bits:    word_bits
-		node_files:   node_files
-		sources:      source_texts
-		modules:      modules
+		replay_modules: replay_modules
+		global_decls:   globals
+		with_context:   selection.with_context
+		a:              a
+		word_bits:      word_bits
+		node_files:     node_files
+		sources:        source_texts
+		modules:        modules
 	}
 	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
@@ -548,6 +560,12 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		for callee in function.calls { reachable[callee] = true }
 	}
 	g.order = g.order.filter(it in reachable)
+	// Apply the request to the whole closure before checking any call.
+	for name in g.order {
+		for policy in selection.requirements {
+			if policy !in g.policies[name] { g.policies[name] << policy }
+		}
+	}
 	g.collect_generic_types()
 	g.collect_early_functions()
 	mut checked_names := []string{}
@@ -598,7 +616,7 @@ pub fn generate_selected(sources []SourceFile, word_bits int, selection Selectio
 		line, column := source_position(source_texts[file], node.pos.offset)
 		skipped << SkippedFunction{node.value, file, line, column, failures[node.value]}
 	}
-	mut required := selection.equivalent != ''
+	mut required := selection.equivalent != '' || selection.requirements.len > 0
 	for omission in skipped {
 		if g.policies[omission.function_name].len > 0 { required = true }
 		module_name := modules[omission.file]
