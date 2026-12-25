@@ -61,7 +61,7 @@ fn main(){ c := chan []int{cap:1} t := spawn worker(c) t.wait() }
 	os.write_file(path, "@[verify: 'silver']
 module sample
 fn checked(n int) { assert n == n }
-fn unsupported() { outer: for { break outer } }")!
+fn unsupported() { again: unsafe { goto again } }")!
 	proof := os.exec([@VEXE, '-no-prod-options', 'verify', '--solver', solver, '--allow-skips',
 		path])
 	assert proof.exit_code == 3 && proof.output.contains('1 skipped'), proof.output
@@ -82,7 +82,7 @@ fn test_module_proof_levels() ! {
 		os.write_file(path, "@[verify: '${level}']
 module sample
 fn checked(n int) { assert n == n }
-pub fn unsupported() { outer: for { break outer } }")!
+pub fn unsupported() { again: unsafe { goto again } }")!
 		expected[path] = code
 	}
 	for level, visibility in {

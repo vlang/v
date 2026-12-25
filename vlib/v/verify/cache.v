@@ -10,6 +10,7 @@ const max_solver_identity_bytes = u64(1024 * 1024 * 1024)
 // The exact fixed record detects truncation or corruption; it is not a signature
 // against a writer who controls the directory or the solver installation.
 struct ProofCache {
+	feasible  bool
 	directory string
 	key       string
 	identity  string
@@ -140,7 +141,20 @@ fn proof_cache_key(query string, identity string, config SolverConfig) string {
 		solver_arguments('<query>', config).join('\n')])
 }
 
+// Separate the two expected answers even if the complete SMT scripts match.
+fn (cache ProofCache) feasibility() ProofCache {
+	return ProofCache{
+		...cache
+		feasible: true
+		key:      hash_cache_parts([
+			'feasibility v1',
+			cache.key,
+		])
+	}
+}
+
 fn (cache ProofCache) record() string {
+	if cache.feasible { return 'v.verify exact sat cache v1\n${cache.key}\nsat\n' }
 	return '${proof_cache_schema}\n${cache.key}\nunsat\n'
 }
 

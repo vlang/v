@@ -124,7 +124,7 @@ fn (mut g Generator) stepped(node &flat.Node, old Value, mut state State) !Value
 fn (mut g Generator) increment_element(node &flat.Node, target &flat.Node, mut state State) ! {
 	owner := g.a.child_node(target, 0)
 	index_id := g.a.child(target, 1)
-	if g.can_change(index_id) || g.in_value_branch {
+	if g.can_change(index_id) {
 		return g.failure(node, 'increment requires a local variable')
 	}
 	binding := state.bindings[owner.value]

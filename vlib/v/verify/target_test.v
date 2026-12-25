@@ -56,7 +56,7 @@ fn test_abs_model_requires_same_module_and_unmodified_declaration() ! {
 fn test_backend_rejects_unsupported_sources_and_output() ! {
 	for source in [
 		'fn f(x int) int { return x }',
-		'fn f(x u32) u32 { return x + x }',
+		'fn f(x u32) u32 { return x / x }',
 		'fn f(x u32) u32 { return x << x }',
 		'fn f(x u32) u32 { assert true; return x }',
 		'fn f(x u32) u32 { return x }\nfn other() {}',
@@ -73,6 +73,7 @@ fn test_backend_rejects_unsupported_sources_and_output() ! {
 		'u32 f(u64 x) { return ~x; }',
 		'u32 f(u32 x) { return ~unknown; }',
 		'u32 f(u32 x) { return x && x; }',
+		'u32 f(u32 x) { return x++ + x; }',
 		'u32 f(u32 x) { return ~x; return x; }',
 		'u32 f(u32 x) { return (x; }',
 		'u32 f(u32 x) { return x); }',

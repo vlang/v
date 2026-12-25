@@ -1150,9 +1150,25 @@ fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagP
 
 const c_link_plan_manifest_format = 'format=v3-c-link-plan-v10'
 
+// Link plans are written with LF. Use the byte search for their long paths,
+// retaining split_into_lines semantics for other line endings and empty lines.
+fn c_link_plan_lines(content string) []string {
+	if content.contains_u8(`\r`) {
+		return content.split_into_lines()
+	}
+	mut lines := []string{}
+	mut start := 0
+	for start < content.len {
+		end := content.index_after('\n', start) or { content.len }
+		lines << content[start..end]
+		start = end + 1
+	}
+	return lines
+}
+
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
-	lines := content.split_into_lines()
+	lines := c_link_plan_lines(content)
 	if lines.len < 5 || lines[0] != c_link_plan_manifest_format {
 		return none
 	}
@@ -1217,6 +1233,13 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 		if line_index == 0 {
 			continue
 		}
+		if proven_entries[line_index] {
+			// The first pass already validated this absent entry.
+			if refreshed {
+				refreshed_lines << line
+			}
+			continue
+		}
 		if line.starts_with('requests=') {
 			plan.requests = line.all_after('requests=').int()
 			saw_requests = true
@@ -1253,12 +1276,10 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 				}
 			}
 		} else if line.starts_with('missing=') || line.starts_with('absent_entry=') {
-			if !proven_entries[line_index] {
-				if dependency_metadata[dependency_index].len != 0 {
-					return none
-				}
-				dependency_index++
+			if dependency_metadata[dependency_index].len != 0 {
+				return none
 			}
+			dependency_index++
 		} else if line == 'complete=1' {
 			complete = true
 		} else if !line.starts_with('absent_directory=') {

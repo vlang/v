@@ -65,6 +65,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-v
+        with:
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
       - name: Rebuild and run both direct C fixtures
         run: |
           set -eu

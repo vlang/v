@@ -37,7 +37,7 @@ fn (mut g Generator) alias_array(node &flat.Node, value Value, state State) ! {
 		|| element.starts_with('map[') || element.starts_with('[]')) {
 		return
 	}
-	if g.in_induction || g.in_contract || g.constant_stack.len > 0 || g.in_value_branch {
+	if g.in_induction || g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'mutable array aliases are unsupported here, use .clone()')
 	}
 	g.shares_locals = true
@@ -291,8 +291,8 @@ fn (mut g Generator) array_term(element Scalar, term string) string {
 
 fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	binding := state.bindings[owner.value] or { return g.failure(owner, 'unknown array local') }
-	if owner.kind != .ident || owner.children_count != 0 || !binding.is_mut || binding.value.typ != .array || g.in_value_branch {
-		return g.failure(owner, 'expected a mutable array local outside a value branch')
+	if owner.kind != .ident || owner.children_count != 0 || !binding.is_mut || binding.value.typ != .array {
+		return g.failure(owner, 'expected a mutable array local')
 	}
 	return binding.value
 }
@@ -791,9 +791,6 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 // write_field_element translates `s.items[i] = v` for a fixed array field of a
 // mutable local struct, with the same bounds obligation as a local array.
 fn (mut g Generator) write_field_element(node &flat.Node, lhs &flat.Node, owner &flat.Node, mut state State) ! {
-	if g.in_value_branch {
-		return g.failure(owner, 'expected a mutable array outside a value branch')
-	}
 	name := g.field_owner(node, owner, state)!
 	_, current := g.mutable_field(owner, name, state)!
 	if current.typ != .array { return g.failure(owner, 'expected an array field') }
