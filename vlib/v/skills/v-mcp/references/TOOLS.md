@@ -245,6 +245,47 @@ to understand a web app you have not opened.
 {"path": "src/main.v"}
 ```
 
+## ABI
+
+`v_abi_layout` and `v_abi_diff` read struct declarations through the compiler's
+flat AST, so they work on files that do not compile yet. They are deterministic
+static source-level C-ABI models, **not** cross-compiled binary checks: no
+target code is generated. Unmodeled field types appear in `unresolved` and mark
+their struct `complete: false`.
+
+With pointer size `ptr` (8 for `*-amd64`, `*-arm64`, `generic-64`; 4 for
+`*-386`, `*-arm`, `wasm32`, `generic-32`), sizes are: `bool`, `i8`/`u8` = 1;
+`i16`/`u16` = 2; `i32`/`u32`/`int`/`uint`/`rune`/`f32` = 4; `i64`/`u64`/`f64` =
+8; `i128`/`u128` = 16; `usize`/`isize`, pointers (`&T`, `voidptr`), maps and
+channels = `ptr`; `string` = `2*ptr`; `[]T` = `3*ptr`; `[N]T` = `N * size(T)`;
+nested known structs use their computed layout. Natural alignment is capped at
+`ptr` (8-byte scalars align to 4 on `generic-32`). `@[packed]` sets field
+alignment to 1; `@[aligned: N]`, `@[size: N]` and field `@[offset: N]` apply.
+
+### `v_abi_layout`
+
+```json
+{"target": "linux-amd64", "source": "src/abi.v", "filter": "ABI"}
+```
+
+`target` defaults to `generic-64`. Pass `source` (one file) or `sources` (a
+list); omit both to scan the project's non-test `.v` files. `filter` keeps
+struct and export names with that prefix. The response carries `pointer_size`,
+`structs` (name, file, line, `packed`, `complete`, size, align and fields with
+name, type, offset, size, align), `exports` (`@[export]` functions with symbol
+and signature), and `unresolved`.
+
+### `v_abi_diff`
+
+```json
+{"source": "src/abi.v", "from_target": "generic-32", "to_target": "linux-amd64"}
+```
+
+Runs the same model for both targets and returns `summary` counts, `diffs`
+(differing structs with old/new size and align, and differing fields with
+old/new offset, size and align) and `unchanged` struct names. It accepts the
+same `source`, `sources` and `filter` arguments as `v_abi_layout`.
+
 ## Running
 
 ### `v_run`
@@ -293,6 +334,21 @@ Use `resources/read` for a listed file, such as
 
 And it publishes its model instructions at initialization, which describe the
 working order. The same text is what `v mcp serve --instructions` prints.
+
+## Prompts
+
+`prompts/list` advertises three read-only audit checklists. `prompts/get` takes
+a prompt name and an optional `path` argument (default `src`) and returns
+concrete step-by-step instructions naming existing V tools and flags:
+
+| Prompt | Audit |
+| --- | --- |
+| `audit_noalloc_safety` | No-alloc paths with `v_check`, `v_abi_layout`, `-gc none`. |
+| `verify_c_abi_layout` | ABI layouts, attributes and `@[export]` symbols. |
+| `check_freestanding_compat` | `-gc none`, `-d freestanding` and ABI checks. |
+
+The prompts are read-only advice; they neither inspect nor edit files
+themselves. They are omitted in `--compact` mode.
 
 ## A note on `--read-only`
 

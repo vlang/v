@@ -53,6 +53,8 @@ through the resource URIs described in `references/TOOLS.md`.
 | Are its contracts provable? | `v_verify` |
 | Do the tests pass? | `v_test_run` |
 | What are this app's routes? | `v_veb_routes` |
+| What is a struct's C-ABI layout? | `v_abi_layout` |
+| How does a layout change across targets? | `v_abi_diff` |
 | Rename a symbol | `v_rename_symbol` |
 | Change a known range | `v_edit_replace` |
 | Format a file | `v_format` |
@@ -111,6 +113,20 @@ cannot write by accident.
 - **A build or module question**: the `v-workflow` skill, and `v_modules` for what
   is importable right now.
 - **The code's shape**: `v_ast`, in the same JSON `v ast -p` prints.
+- **A C-ABI layout**: `v_abi_layout`, then `v_abi_diff` to compare targets.
+
+## ABI and read-only audit prompts
+
+`v_abi_layout` computes deterministic struct sizes, alignments, field offsets and
+`@[export]` functions from the flat AST for a target such as `linux-amd64` or
+`generic-32`. `v_abi_diff` compares two targets and reports changed aggregates and
+fields. Both are static source-level models, not cross-compiled binary checks.
+
+`prompts/list` advertises three read-only checklists, which `prompts/get` returns
+as step-by-step instructions with an optional `path` argument:
+`audit_noalloc_safety`, `verify_c_abi_layout` and `check_freestanding_compat`.
+They name existing tools and flags such as `v_check`, `-gc none` and
+`-d freestanding`; they never edit files. See `references/TOOLS.md`.
 
 ## When the tools cannot answer
 

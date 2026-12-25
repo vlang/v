@@ -2550,11 +2550,12 @@ fn (t &Transformer) post_if_exit_smartcasts(id NodeId) []IsExprInfo {
 	if info := t.negated_is_expr_info(cond_id) {
 		if t.stmt_definitely_exits(then_id) { return [info] }
 	}
-	// Whether a branch exits only matters for a condition that can narrow: the
-	// two shape tests mirror the nodes extract_none_eq_exprs and collect_is_exprs
-	// read before anything else, so a condition they reject yields no smartcast.
-	if t.if_cond_is_eq_shape(cond_id) && t.stmt_definitely_exits(then_id) {
-		none_eq := t.extract_none_eq_exprs(cond_id)
+	// Whether a branch exits only matters for a condition that can narrow:
+	// extract_else_branch_smartcasts mirrors the checker's narrowing after an
+	// exiting none guard, including top-level `||` chains where every other
+	// operand is false when the guard falls through.
+	if t.stmt_definitely_exits(then_id) {
+		none_eq := t.extract_else_branch_smartcasts(cond_id)
 		if none_eq.len > 0 { return none_eq }
 	}
 	if node.children_count >= 3 && t.if_cond_has_is_or_ne_shape(cond_id) {

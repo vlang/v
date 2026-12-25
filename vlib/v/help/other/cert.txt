@@ -1,0 +1,34 @@
+Emit and verify signed semantic build certificates for V sources (vcert.v1).
+
+Usage:
+
+  v cert keygen [-o keyfile]
+  v cert emit -o <cert.json> [--key <keyfile|64-hex-seed>] [--artifact <path>]
+              [--memory gc|none|freestanding] [--target <os-arch>] <path>
+  v cert verify <cert.json> [--pubkey <keyfile|64-hex>] [--require-sig]
+                [--artifact <path>]
+
+Commands:
+
+  keygen          Generate an Ed25519 keypair. Writes a 32-byte hex seed to
+                  <keyfile> (default `vcert.key`) and the 32-byte hex public key
+                  to <keyfile>.pub.
+
+  emit            Walk <path> (a single .v file or a directory, skipping vc/ and
+                  thirdparty/), hash every source with SHA-256, and compute a
+                  deterministic Merkle root over sorted `path\0sha256\0` leaves.
+                  Store memory_model, optional target and artifact SHA-256,
+                  toolchain version, creation time, and replayable frontend
+                  obligations derived from source text (@[noalloc] declarations,
+                  -gc none / freestanding flags and attributes). When --key is
+                  given, sign the canonical JSON payload (without signature)
+                  with Ed25519 and write pretty JSON with version `vcert.v1`.
+
+  verify          Recompute all source hashes, Merkle root, artifact hash and
+                  obligations; fail on mismatch, missing files or unsafe paths.
+                  With --pubkey or --require-sig, check the Ed25519 signature
+                  (--require-sig fails on unsigned certificates). Print PASS/FAIL
+                  lines and exit non-zero on failure.
+
+Paths in a certificate are relative to its root; `..`, absolute, and symlink
+escapes outside the root are rejected. The artifact must live inside the root.

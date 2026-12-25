@@ -16,6 +16,8 @@ Other less frequently used commands supported by V include:
 
   build-vbinaries  Test if V can be built with different configuration.
 
+  cert             Emit and verify signed semantic build certificates. See `v help cert`.
+
   check-md         Check that V examples in markdown files are formatted and can compile,
                    and that the examples with an `assert` pass when they are run.
 
@@ -82,4 +84,5 @@ Other less frequently used commands supported by V include:
                    NB: this can take 1-2 minutes to run.
 
   wipe-cache       Remove V cache folders (VCACHE, VTMP, V3CACHE, and tool caches).
-                   Useful for cleaning the cache and guaranteeing a clean build. See `v help wipe-cache`.
+                   Useful for cleaning the cache and guaranteeing a clean build.
+                   See `v help wipe-cache`.
