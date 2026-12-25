@@ -72,7 +72,7 @@ pub:
 	// selected_functions excludes callees loaded only as dependencies.
 	selected_functions int
 	requires_coverage  bool
-	obligations        []Obligation
+	obligations        []&Obligation
 	skipped            []SkippedFunction
 }
 
@@ -295,6 +295,10 @@ mut:
 	loop_array_owner string
 	// The array whose `.len` bounds the innermost range loop being expanded.
 	loop_bound_owner string
+	// The number of `unsafe` blocks around the current statement.
+	unsafe_depth int
+	// The variable that the next iteration steps, if its caller already bound it.
+	loop_step string
 	// The enum that a `.member` expression resolves against, if any.
 	expected_enum string
 	return_enum   string
@@ -349,7 +353,7 @@ mut:
 	inputs            []Input
 	definitions       []string
 	next_symbol       int
-	obligations       []Obligation
+	obligations       []&Obligation
 	functions         map[string]Function
 	order             []string
 	dependencies      []string
@@ -370,6 +374,8 @@ mut:
 	// Set while an abstract call is destructured, as `a, b := f()`; the call
 	// leaves one fresh value per result in `abstract_outputs`.
 	abstract_outputs_wanted bool
+	// The number of results that `a, b := x.f()` of an unknown method assigns.
+	named_wanted int
 	// Locals checked with `x is T` in the current function, which V can
 	// smart-cast to a variant with methods of its own.
 	smart_cast_roots map[string]bool
@@ -743,6 +749,9 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			g.range_loop(id, mut state)!
 		}
 		.block {
+			depth := g.unsafe_depth
+			if node.value == 'unsafe' { g.unsafe_depth++ }
+			defer { g.unsafe_depth = depth }
 			// An `unsafe` block of supported statements is checked like a plain
 			// block. V drops bounds checks inside it, so an out-of-bounds index is
 			// undefined behavior there; the in-bounds obligations still apply, and
@@ -797,6 +806,16 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				} else {
 					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
 				}
+				if g.return_type == .array && g.return_fixed >= 0 && value.typ == .array
+					&& value.fixed_length < 0 && !g.in_contract
+					&& g.a.node(g.unwrap_value(g.a.child(node, 0))).kind == .array_literal {
+					// V gives `return [1.5, 2.5]` the fixed type of the result.
+					value = if value.element_type == g.return_element {
+						Value{ ...value, fixed_length: g.return_fixed }
+					} else {
+						Value{ typ: .opaque }
+					}
+				}
 				// The caller receives the array or the reference itself.
 				if g.return_type == .opaque { g.escape_value(value, state) }
 				value = g.adopt_shape(node, value, g.return_type, g.return_record, g.return_element,
@@ -813,6 +832,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 		.expr_stmt {
 			if node.children_count == 1 {
 				expr := g.a.child_node(node, 0)
+				if expr.kind == .empty { return }
 				if expr.kind == .infix && expr.op == .arrow {
 					g.channel_send(expr, mut state)!
 					return
@@ -939,7 +959,7 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		g.multi_assignment(node, count, mut state)!
 		return
 	}
-	if node.kind == .decl_assign && node.value in ['static', 'shared'] {
+	if node.kind == .decl_assign && node.value in ['static', 'shared', 'volatile'] {
 		g.lasting_variable(node, mut state)!
 		return
 	}
@@ -950,8 +970,9 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if node.kind != .decl_assign && g.is_global_target(g.a.child(node, 0), state) {
 		if lhs.kind == .ident {
 			file, _ := g.node_source(lhs)
-			declaration := g.a.node(g.global_decls[g.modules[file]][lhs.value])
-			if g.checked_type(g.modules[file], declaration.typ_text(), true) {
+			id := g.global_decls[g.modules[file]][lhs.value]
+			declaration := if id == flat.empty_node { flat.Node{} } else { *g.a.node(id) }
+			if (id == flat.empty_node && g.declares_checked_types()) || g.checked_type(g.modules[file], declaration.typ_text(), true) {
 				return g.failure(node, 'writes to a global of a checked type are unsupported')
 			}
 		}
@@ -1010,12 +1031,36 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		}
 	}
 	if lhs.kind == .prefix && lhs.op == .mul && lhs.children_count == 1 && node.op == .assign
+		&& node.kind == .assign && !g.declares_checked_types() {
+		inner := g.a.child_node(lhs, 0)
+		if inner.kind == .ident && inner.children_count == 0 {
+			target := state.bindings[inner.value] or { Binding{} }
+			if target.is_mut && target.value.typ == .record && target.value.interface_name == '' {
+				// `*m = x` of a `mut m` struct parameter stores a whole struct.
+				g.check_local_effect(node)!
+				value := g.expression(g.a.child(node, 1), mut state)!
+				if value.typ == .opaque && !value.pointer {
+					state.bindings[inner.value] = Binding{
+						is_mut: true
+						value:  g.symbolic_record(target.value.record_name, inner.value)
+					}
+					return
+				}
+				if value.typ != .record || value.record_name != target.value.record_name {
+					return g.failure(node, 'expected assignment of the same struct type')
+				}
+				state.bindings[inner.value] = Binding{ value: value, is_mut: true }
+				return
+			}
+		}
+	}
+	if lhs.kind == .prefix && lhs.op == .mul && lhs.children_count == 1 && node.op == .assign
 		&& !g.moves_target(g.a.child(lhs, 0)) && !g.declares_checked_types()
 		&& node.kind == .assign {
 		// `*p = x` writes the target of a reference or any other memory.
 		g.check_local_effect(node)!
 		pointer := g.forgotten_value(g.a.child(lhs, 0), mut state)!
-		if pointer.typ != .reference && !(pointer.typ == .opaque && pointer.pointer) {
+		if pointer.typ !in [.reference, .opaque] {
 			return g.failure(lhs, 'assignment requires a local variable')
 		}
 		g.forget_value(g.a.child(node, 1), mut state)!
@@ -1060,6 +1105,24 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		if (value.interface_name != '' || value.record_name in g.interfaces) && (node.is_mut || lhs.is_mut) {
 			return g.failure(lhs, 'mutable interface bindings are unsupported')
 		}
+		if value.typ == .dictionary && !g.in_contract
+			&& !g.declares_checked_types() && g.a.child_node(node, 1).kind == .map_init {
+			function := g.functions[g.function_name] or { Function{} }
+			if function.body.any(g.passes_map(it, lhs.value)) {
+				// Unseen code can change the map.
+				literal := g.a.child_node(node, 1)
+				file, _ := g.node_source(literal)
+				declared := literal.value_text()
+				value = Value{
+					typ:       .opaque
+					type_name: if declared.starts_with('map[') {
+						g.type_name_in(g.modules[file], declared)
+					} else {
+						'map[]'
+					}
+				}
+			}
+		}
 		if value.typ == .dictionary && g.a.child_node(node, 1).kind != .map_init {
 			return g.failure(node, 'map aliases are unsupported')
 		}
@@ -1080,7 +1143,9 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	previous := state.bindings[lhs.value] or {
 		return g.failure(lhs, 'unknown variable `${lhs.value}`')
 	}
-	if !previous.is_mut {
+	if !previous.is_mut && ((!previous.value.typ.is_scalar() && previous.value.typ != .opaque)
+		|| g.unsafe_depth == 0 || g.steps_loop(lhs.value)) {
+		// V lets `unsafe` code assign to any variable.
 		return g.failure(lhs, 'cannot assign to immutable variable `${lhs.value}`')
 	}
 	if previous.value.typ == .reference {
@@ -1089,12 +1154,30 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if previous.value.typ == .dictionary {
 		return g.failure(node, 'whole map assignment is unsupported')
 	}
+	if node.op == .plus_assign && previous.value.typ == .text && value.typ == .opaque
+		&& !value.pointer && value.present == '' && value.type_name in ['', 'string']
+		&& previous.value.alias_name == '' && !g.in_contract {
+		// V accepted the operator, so both operands are strings.
+		value = g.unknown_text(node, state)!
+	}
 	if node.op == .assign && value.typ == .opaque && !value.pointer
 		&& previous.value.typ in [.array, .text] {
 		value = g.adopt_shape(node, value, previous.value.typ, '', previous.value.element_type,
 			previous.value.fixed_length, previous.value.type_name, state)!
 	}
 	if previous.value.typ == .array {
+		if node.op == .assign && value.typ == .array && value.element_type == .opaque
+			&& previous.value.element_type != .opaque && value.fixed_length < 0
+			&& previous.value.fixed_length < 0
+			&& g.a.node(g.unwrap_value(g.a.child(node, 1))).kind == .array_literal {
+			// `a = []`, or a literal of numbers whose values are not known.
+			value = Value{
+				...value
+				element_type: previous.value.element_type
+				term:         g.fresh_array(previous.value.element_type)
+				type_name:    previous.value.type_name
+			}
+		}
 		if node.op == .assign && value.typ == .array && value.element_type == .opaque
 			&& previous.value.element_type != .opaque && value.fixed_length >= 0
 			&& value.fixed_length == previous.value.fixed_length {
@@ -1121,6 +1204,25 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			state.bindings[lhs.value] = Binding{
 				value:  g.symbolic_record(previous.value.record_name, lhs.value)
 				is_mut: true
+			}
+			return
+		}
+		if node.op != .assign && previous.value.interface_name == '' && !g.in_contract
+			&& previous.value.record_name !in g.interfaces
+			&& (value.typ == .opaque || (value.typ == .record
+				&& value.record_name == previous.value.record_name))
+			&& !g.record_holds_invariant(previous.value.record_name, 0) {
+			// `v += w` calls the overload of `+`.
+			g.escape_value(value, state)
+			result := g.operator_overload(node, infix_operator(node.op), previous.value, mut state)!
+			state.bindings[lhs.value] = Binding{
+				is_mut: true
+				value:  if result.typ == .record
+					&& result.record_name == previous.value.record_name {
+					result
+				} else {
+					g.symbolic_record(previous.value.record_name, lhs.value)
+				}
 			}
 			return
 		}
@@ -1254,7 +1356,8 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		previous := state.bindings[lhs.value] or {
 			return g.failure(lhs, 'unknown variable `${lhs.value}`')
 		}
-		if !previous.is_mut && !previous.value.typ.is_scalar() && previous.value.typ != .opaque {
+		if !previous.is_mut && ((!previous.value.typ.is_scalar() && previous.value.typ != .opaque)
+			|| g.steps_loop(lhs.value)) {
 			// V lets `unsafe` code assign to any variable.
 			return g.failure(lhs, 'cannot assign to immutable variable `${lhs.value}`')
 		}
@@ -1314,11 +1417,29 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 	}
 }
 
+// steps_loop reports whether a `for` loop of the function declares `name`. Writing it
+// changes how often the loop runs.
+fn (g &Generator) steps_loop(name string) bool {
+	function := g.functions[g.function_name] or { return true }
+	return function.body.any(g.declares_step(it, name))
+}
+
+fn (g &Generator) declares_step(id flat.NodeId, name string) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	children := g.a.children_of(node)
+	if node.kind == .for_in_stmt && children.len > 1
+		&& children[..2].any(int(it) >= 0 && g.a.node(it).value == name) {
+		return true
+	}
+	return children.any(g.declares_step(it, name))
+}
+
 // store_place stores one value of `a[i], a[j] = a[j], a[i]` in memory that is no
 // local: the index is checked, and everything the function can reach through
 // the same memory gets unknown values.
 fn (mut g Generator) store_place(lhs &flat.Node, id flat.NodeId, value Value, mut state State) ! {
-	if value.typ in [.dictionary, .channel, .worker, .void] || g.can_change(id)
+	if value.typ in [.dictionary, .channel, .worker, .void] || !g.is_steady_place(id, state)
 		|| g.declares_checked_types() {
 		return g.failure(lhs, 'multiple assignment requires local variables')
 	}
@@ -1402,6 +1523,32 @@ fn infix_operator(op flat.Op) flat.Op {
 	}
 }
 
+// guard_results evaluates `a, b := f()` of an `if` and gives the condition that the call
+// succeeded, and the variables of the branch where it did.
+fn (mut g Generator) guard_results(guard &flat.Node, count int, mut state State) !(string, map[string]Binding) {
+	mut outputs := []Value{}
+	g.abstract_present = ''
+	g.outputs_wanted = count
+	g.call_with_results(g.a.child_node(guard, 1), mut state, true, false, mut outputs)!
+	mut present := g.abstract_present
+	g.abstract_present = ''
+	if outputs.len != count {
+		return g.failure(guard, 'named return destructuring has the wrong number of bindings')
+	}
+	if present == '' { present = g.fresh_scalar('the call succeeded', .boolean).term }
+	mut bindings := map[string]Binding{}
+	for i, value in outputs {
+		lhs := g.a.child_node(guard, if i == 0 { 0 } else { i + 1 })
+		if lhs.kind != .ident || lhs.value in state.bindings || lhs.value in bindings {
+			return g.failure(guard, 'expected fresh guard bindings')
+		}
+		if lhs.value == '_' { continue }
+		g.check_guard_payload(guard, lhs, value, state)!
+		bindings[lhs.value] = Binding{ value: value, is_mut: guard.is_mut || lhs.is_mut }
+	}
+	return present, bindings
+}
+
 fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 	if node.children_count !in [2, 3] {
 		return g.failure(node, 'unsupported conditional')
@@ -1410,7 +1557,17 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 	mut name := ''
 	mut payload := Value{}
 	mut condition := Value{}
-	if guard.kind == .decl_assign && guard.children_count == 2 && guard.value == '' {
+	count := guard.value.int()
+	mut results := map[string]Binding{}
+	is_multiple := guard.kind == .decl_assign && count >= 2 && guard.value == count.str()
+		&& guard.children_count == count + 1 && g.a.child_node(guard, 1).kind == .call
+	if is_multiple {
+		// `if a, b := f() { ... }`
+		name = '_'
+		term, bindings := g.guard_results(guard, count, mut state)!
+		condition = Value{ typ: .boolean, term: term }
+		results = bindings.clone()
+	} else if guard.kind == .decl_assign && guard.children_count == 2 && guard.value == '' {
 		lhs := g.a.child_node(guard, 0)
 		name = lhs.value
 		if lhs.kind != .ident || name in state.bindings || name == '' {
@@ -1435,6 +1592,7 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 		lhs := g.a.child_node(guard, 0)
 		yes.bindings[name] = Binding{ value: payload, is_mut: guard.is_mut || lhs.is_mut }
 	}
+	for result, binding in results { yes.bindings[result] = binding }
 	g.statement(g.a.child(node, 1), mut yes)!
 	mut no := State{
 		bindings: state.bindings.clone()
@@ -1554,7 +1712,7 @@ fn (mut g Generator) obligation(node &flat.Node, description string, condition s
 	file, source := g.node_source(node)
 	line, column := source_position(source, node.pos.offset)
 	logic := g.logic()
-	g.obligations << Obligation{
+	g.obligations << &Obligation{
 		function_name:  g.function_name
 		file:           file
 		line:           line
