@@ -10450,6 +10450,8 @@ fn (mut tc TypeChecker) ownership_prescan_transfer_assoc_base_to_name(lhs_name s
 	return marked
 }
 
+// Under strict ownership, an explicitly initialized dynamic array of scalars has
+// owned backing storage too. Inferred array literals can also denote fixed arrays.
 // Under -autofree an array or map literal is new storage that its owner frees.
 // So a function that returns one (or a local that holds one) returns an owned
 // value, and its callers free it. A fixed array has no storage to free.
@@ -10459,10 +10461,13 @@ fn (mut tc TypeChecker) ownership_prescan_transfer_assoc_base_to_name(lhs_name s
 // whether the callee's body was checked first (its return descendants win then),
 // and would free shared elements such as an appended local more than once.
 fn (tc &TypeChecker) ownership_prescan_literal_is_owned(id flat.NodeId) bool {
-	if !tc.autofree_mode {
-		return false
-	}
 	typ := unalias_type(tc.resolve_type(id))
+	if !tc.autofree_mode {
+		// A new dynamic array of scalar elements owns its backing allocation in
+		// strict ownership mode too. Record it before checking any caller.
+		return tc.a.node(id).kind == .array_init && typ is Array
+			&& ownership_type_has_no_storage(typ.elem_type)
+	}
 	if typ is ArrayFixed {
 		return false
 	}
