@@ -146,7 +146,7 @@ mut:
 	// The implementor can set Read's field `stop_early` to suspend the reader.
 	file_block(mut read Read, size u64)
 
-	// file_block is called when untar reads a block of type filedata.
+	// data_block is called when untar reads a block of type filedata.
 	// Call `Read.get_path()` to get the full name of the file data belongs to.
 	// The `data` size is 512 bytes or less. `pending` indicates how many bytes are left to read.
 	// The implementor can inspect the data and use the pending value
@@ -155,8 +155,8 @@ mut:
 	data_block(mut read Read, data []u8, pending int)
 
 	// other_block is called when untar reads a block type other than directory,
-	// filename or filedata. `Read.get_header()` and 'details' give more info about the block.
-	// `block device` or `FIFO`.
+	// filename or filedata. `Read.get_special()` and `details` give more info
+	// about the block, e.g. `block device` or `FIFO`.
 	// The implementor can set Read's field `stop_early` to suspend the reader.
 	other_block(mut read Read, details string)
 }
@@ -244,7 +244,7 @@ pub fn (mut d Decompressor) read_chunks(tar_gz []u8) !ReadResult {
 	return reader.result
 }
 
-// ChunkReader has a reusable fixed buffer with maximum length of decompressed chunk
+// ChunksReader has a reusable fixed buffer with maximum length of decompressed chunk
 // of 32768 bytes plus a maximum previous pending tar block of 512 bytes.
 struct ChunksReader {
 mut:
