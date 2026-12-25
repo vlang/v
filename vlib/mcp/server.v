@@ -836,6 +836,12 @@ pub fn new_server(config ServerConfig) Server {
 	if preferred_version !in supported_versions {
 		panic('mcp.new_server: protocol_version `${preferred_version}` is not listed in supported_versions (${supported_versions})')
 	}
+	if config.cache_ttl_ms < 0 {
+		panic('mcp.new_server: cache_ttl_ms must be >= 0, got ${config.cache_ttl_ms}')
+	}
+	if config.cache_scope !in ['public', 'private'] {
+		panic('mcp.new_server: cache_scope must be `public` or `private`, got `${config.cache_scope}`')
+	}
 	return Server{
 		server_info:                normalize_server_info(config)
 		protocol_version:           preferred_version
@@ -870,6 +876,7 @@ pub fn new_server(config ServerConfig) Server {
 // add_tool registers a tool and its handler.
 pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 	validate_tool_name(tool.name)!
+	validate_tool_schemas(tool.input_schema, tool.output_schema)!
 	if tool.name in s.tools {
 		return error('mcp.Server.add_tool: duplicate tool `${tool.name}`')
 	}
@@ -1092,6 +1099,18 @@ fn encode_elicit_schema(schema ElicitSchema) string {
 }
 
 fn (mut s Server) send_server_request(session_id string, method string, params_json string, timeout time.Duration) !Response {
+	mut ephemeral := false
+	rlock s.state {
+		if session := s.state.sessions[session_id] {
+			ephemeral = session.ephemeral
+		}
+	}
+	if ephemeral {
+		// 2026-07-28 replaced server-initiated requests with MRTR: the request
+		// would go to a session that is gone before the client could answer it,
+		// and the spec forbids writing it in the first place.
+		return error('mcp.Server.send_server_request: `${method}` is not available on a 2026-07-28 request; use require_roots, require_elicit or require_sampling instead')
+	}
 	request_id_quoted := s.allocate_server_request_id(session_id) or {
 		return error('mcp.Server.send_server_request: unknown session `${session_id}`')
 	}
@@ -1541,6 +1560,22 @@ fn encode_resource_blob_payload(uri string, mime_type string, blob string) strin
 	return '{"uri":${encoded_uri},"mimeType":${encoded_mime},"blob":${encoded_blob}}'
 }
 
+// encode_resource_contents renders one resources/read entry. A text resource
+// always carries `text`, even when it is empty, so it still matches the
+// TextResourceContents schema; `blob` wins when it is set.
+fn encode_resource_contents(contents ResourceContents) string {
+	if contents.blob != '' {
+		return encode_resource_blob_payload(contents.uri, contents.mime_type, contents.blob)
+	}
+	return encode_resource_text_payload(contents.uri, contents.mime_type, contents.text)
+}
+
+// encode_read_resource_result renders a resources/read result without the
+// default JSON encoding, which would drop an empty `text` or `blob`.
+fn encode_read_resource_result(result ReadResourceResult) string {
+	return '{"contents":[${result.contents.map(encode_resource_contents).join(',')}]}'
+}
+
 fn wrap_embedded_resource(inner string, annotations Annotations) string {
 	mut fields := ['"type":"resource"', '"resource":${inner}']
 	if encoded := encode_annotations(annotations) {
@@ -1779,6 +1814,15 @@ fn (mut s Server) handle_stdio_messages(work chan string, mut output StdioOutput
 			}
 			continue
 		}
+		// The request-scoped notifications of a 2026-07-28 request are
+		// collected before its ephemeral session is released, so they have to
+		// be written here, ahead of the response that closes the request.
+		for event in dispatch_result.events {
+			output.write_message(event.body) or {
+				drain_stdio_messages(work)
+				return err
+			}
+		}
 		output.write(mut s, session_id, if dispatch_result.has_response {
 			dispatch_result.response
 		} else {
@@ -1857,6 +1901,19 @@ fn (mut o StdioOutput) write(mut s Server, session_id string, message string) ! 
 	}
 }
 
+// write_message writes one message without draining a session queue, for
+// events that belong to a request rather than to the connection's session.
+fn (mut o StdioOutput) write_message(message string) ! {
+	if message == '' {
+		return
+	}
+	o.mutex.lock()
+	defer {
+		o.mutex.unlock()
+	}
+	o.writer.write(encode_stdio_message(message).bytes())!
+}
+
 fn (mut s Server) set_stdio_output(output &StdioOutput) {
 	lock s.state {
 		s.state.stdio_output = output
@@ -1891,6 +1948,12 @@ fn (mut s Server) dispatch_message(raw string, session_id string, transport Sess
 	envelope := decode_envelope(trimmed) or {
 		return ProtocolError{
 			response_error: parse_error
+		}
+	}
+	if err := validate_jsonrpc_envelope(envelope) {
+		return ProtocolError{
+			response_error: err
+			request_id:     usable_envelope_id(envelope)
 		}
 	}
 	return s.dispatch_envelope(envelope, session_id, transport)
@@ -1937,19 +2000,32 @@ fn (mut s Server) resolve_scope(envelope MessageEnvelope, session_id string, tra
 
 // check_request_meta enforces the 2026-07-28 `RequestMetaObject` requirements:
 // the reserved `_meta` must name both the protocol version and the client's
-// capabilities. A missing key makes the request malformed rather than a
-// header/body contradiction, so it is an invalid_request.
+// capabilities, and every present reserved member must have the right type.
+// The base protocol calls a request missing a required field malformed and
+// asks for -32602 (Invalid params), not a header/body contradiction.
 fn check_request_meta(meta StatelessMeta) ?ResponseError {
+	if meta.malformed != '' {
+		return ResponseError{
+			code:    invalid_params.code
+			message: '`_meta.${meta.malformed}` has the wrong JSON type.'
+		}
+	}
 	if meta.protocol_version == '' {
 		return ResponseError{
-			code:    invalid_request.code
+			code:    invalid_params.code
 			message: 'A 2026-07-28 request must set `_meta.${meta_protocol_version_key}`.'
 		}
 	}
 	if meta.client_capabilities == '' {
 		return ResponseError{
-			code:    invalid_request.code
+			code:    invalid_params.code
 			message: 'A 2026-07-28 request must set `_meta.${meta_client_capabilities_key}`.'
+		}
+	}
+	if meta.log_level != '' && parse_log_level(meta.log_level) == none {
+		return ResponseError{
+			code:    invalid_params.code
+			message: 'Unknown `_meta.${meta_log_level_key}` `${meta.log_level}`.'
 		}
 	}
 	return none
@@ -2269,7 +2345,13 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 		}
 	}
 	entry := s.tools[params.name]
-	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or {
+	arguments_json := json_object_param(params.arguments) or {
+		return ProtocolError{
+			response_error: invalid_params
+			request_id:     req.id
+		}
+	}
+	result := entry.handler(ctx, arguments_json) or {
 		if err is ProtocolError {
 			return err
 		}
@@ -2340,7 +2422,7 @@ fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledReques
 		if !isnil(entry.handler) {
 			result := entry.handler(ctx, params.uri) or { return err }
 			return HandledRequest{
-				response: response_with_json(req.id, encode_value(result))
+				response: response_with_json(req.id, encode_read_resource_result(result))
 			}
 		}
 	}
@@ -2350,7 +2432,7 @@ fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledReques
 	if template_handler := s.template_handler_for(params.uri) {
 		result := template_handler(ctx, params.uri) or { return err }
 		return HandledRequest{
-			response: response_with_json(req.id, encode_value(result))
+			response: response_with_json(req.id, encode_read_resource_result(result))
 		}
 	}
 	return ProtocolError{
@@ -2436,6 +2518,20 @@ fn (mut s Server) handle_completion_complete(req Request, ctx Context) !HandledR
 		}
 	}
 	params := req.decode_params[CompletionRequestParams]() or {
+		return ProtocolError{
+			response_error: invalid_params
+			request_id:     req.id
+		}
+	}
+	// A missing argument name cannot address any registered completion, and a
+	// prompt reference must name a prompt this server serves.
+	if params.argument.name.trim_space() == '' {
+		return ProtocolError{
+			response_error: invalid_params
+			request_id:     req.id
+		}
+	}
+	if params.ref.ref_type == 'ref/prompt' && params.ref.name !in s.prompts {
 		return ProtocolError{
 			response_error: invalid_params
 			request_id:     req.id
@@ -2620,7 +2716,27 @@ fn (mut s Server) handle_prompts_get(req Request, ctx Context) !HandledRequest {
 		}
 	}
 	entry := s.prompts[params.name]
-	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or { return err }
+	arguments_json := json_object_param(params.arguments) or {
+		return ProtocolError{
+			response_error: invalid_params
+			request_id:     req.id
+		}
+	}
+	provided := json.decode_standard[map[string]json.Any](arguments_json) or {
+		return ProtocolError{
+			response_error: invalid_params
+			request_id:     req.id
+		}
+	}
+	for argument in entry.prompt.arguments {
+		if argument.required && argument.name !in provided {
+			return ProtocolError{
+				response_error: invalid_params
+				request_id:     req.id
+			}
+		}
+	}
+	result := entry.handler(ctx, arguments_json) or { return err }
 	return HandledRequest{
 		response: response_with_json(req.id, encode_prompt_result(result))
 	}
@@ -3010,8 +3126,14 @@ fn object_member_span(body string, key_end int) ?JsonSpan {
 // creating the object when the result has none and merging into it when it
 // already has one, so a reserved key is never duplicated.
 fn with_result_meta_member(result_json string, key string, value_json string) string {
-	body := json_object_body(result_json) or { return result_json }
-	member := '${json.encode(key)}:${value_json}'
+	return with_object_meta_members(result_json, ['${json.encode(key)}:${value_json}'])
+}
+
+// with_object_meta_members merges already-encoded `"key":value` members into
+// the top-level `_meta` of a JSON object, creating it when absent and keeping
+// the existing members when present. A non-object body is returned unchanged.
+fn with_object_meta_members(body_json string, members []string) string {
+	body := json_object_body(body_json) or { return body_json }
 	mut fields := []string{}
 	mut meta_fields := []string{}
 	if span := find_top_level_object_member(body, '_meta') {
@@ -3036,7 +3158,7 @@ fn with_result_meta_member(result_json string, key string, value_json string) st
 			fields << trimmed
 		}
 	}
-	meta_fields << member
+	meta_fields << members
 	fields << '"_meta":{${meta_fields.join(',')}}'
 	return '{${fields.join(',')}}'
 }
@@ -3471,28 +3593,67 @@ fn extract_progress_token(params string) string {
 // request. There is no session to hold this state, so it travels with the
 // request itself.
 struct StatelessMeta {
+mut:
 	protocol_version    string
 	client_info         string
 	client_capabilities string
 	log_level           string
+	// malformed names the first reserved key whose value has the wrong JSON
+	// type (for example a numeric logLevel). It is empty when every key that
+	// is present has the expected type.
+	malformed string
 }
 
-// extract_stateless_meta decodes the reserved `_meta` keys of a request. A
-// malformed or absent `_meta` simply yields empty fields, matching the tolerant
-// behaviour of `extract_progress_token`.
+// StatelessMetaParams captures `_meta` as a dynamic object so that one
+// mistyped member cannot hide the others.
+struct StatelessMetaParams {
+	meta map[string]json.Any @[json: '_meta']
+}
+
+// extract_stateless_meta decodes the reserved `_meta` keys of a request, one
+// member at a time. An absent or non-object `_meta` yields empty fields; a
+// present member of the wrong type is recorded in `malformed`.
 fn extract_stateless_meta(params string) StatelessMeta {
 	trimmed := params.trim_space()
 	if trimmed.len == 0 || trimmed == null.str() {
 		return StatelessMeta{}
 	}
-	wrapper := json.decode_standard[MetaParams](trimmed) or { return StatelessMeta{} }
-	meta := wrapper.meta
-	return StatelessMeta{
-		protocol_version:    meta.protocol_version.trim_space()
-		client_info:         meta.client_info.trim_space()
-		client_capabilities: meta.client_capabilities.trim_space()
-		log_level:           meta.log_level.trim_space()
+	wrapper := json.decode_standard[StatelessMetaParams](trimmed) or { return StatelessMeta{} }
+	mut result := StatelessMeta{}
+	for key, value in wrapper.meta {
+		match key {
+			meta_protocol_version_key {
+				if value is string {
+					result.protocol_version = value.str().trim_space()
+				} else {
+					result.malformed = key
+				}
+			}
+			meta_client_capabilities_key {
+				if value is map[string]json.Any {
+					result.client_capabilities = value.json_str()
+				} else if value !is json.Null {
+					result.malformed = key
+				}
+			}
+			meta_client_info_key {
+				if value is map[string]json.Any {
+					result.client_info = value.json_str()
+				} else if value !is json.Null {
+					result.malformed = key
+				}
+			}
+			meta_log_level_key {
+				if value is string {
+					result.log_level = value.str().trim_space()
+				} else {
+					result.malformed = key
+				}
+			}
+			else {}
+		}
 	}
+	return result
 }
 
 // decode_client_info parses the raw `_meta` clientInfo object. Anything that
@@ -3522,6 +3683,19 @@ fn json_object_or_empty(raw string) string {
 	return trimmed
 }
 
+// json_object_param normalizes an optional object parameter: absent or null
+// means the empty object, and anything that is not a JSON object is rejected.
+fn json_object_param(raw string) ?string {
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 || trimmed == null.str() {
+		return '{}'
+	}
+	if trimmed[0] != `{` || trimmed[trimmed.len - 1] != `}` {
+		return none
+	}
+	return trimmed
+}
+
 fn paginate_bounds(total int, cursor string) !(int, int, string) {
 	mut start := 0
 	if cursor.trim_space() != '' {
@@ -3541,15 +3715,45 @@ fn paginate_bounds(total int, cursor string) !(int, int, string) {
 }
 
 fn validate_tool_name(name string) ! {
-	trimmed := name.trim_space()
-	if trimmed.len == 0 || trimmed.len > 128 {
+	if name.len == 0 || name.len > 128 {
 		return error('mcp.Server.add_tool: invalid tool name `${name}`')
 	}
-	for ch in trimmed {
+	for ch in name {
 		if ch.is_letter() || ch.is_digit() || ch in [`_`, `-`, `.`] {
 			continue
 		}
 		return error('mcp.Server.add_tool: invalid tool name `${name}`')
+	}
+}
+
+// validate_tool_schemas checks the raw JSON schemas a tool is registered with.
+// The input schema has to describe an object at its root, and both have to be
+// JSON objects, or `tools/list` would publish something a client cannot use.
+fn validate_tool_schemas(input_schema string, output_schema string) ! {
+	input := input_schema.trim_space()
+	if input != '' {
+		decoded := json.decode_standard[json.Any](input) or {
+			return error('mcp.Server.add_tool: input schema is not valid JSON: ${err}')
+		}
+		if decoded !is map[string]json.Any {
+			return error('mcp.Server.add_tool: input schema must be a JSON object')
+		}
+		mut schema_type := ''
+		if raw_type := decoded.as_map()['type'] {
+			schema_type = raw_type.str()
+		}
+		if schema_type != 'object' {
+			return error('mcp.Server.add_tool: input schema must have a root of `"type":"object"`')
+		}
+	}
+	output := output_schema.trim_space()
+	if output != '' {
+		decoded := json.decode_standard[json.Any](output) or {
+			return error('mcp.Server.add_tool: output schema is not valid JSON: ${err}')
+		}
+		if decoded !is map[string]json.Any {
+			return error('mcp.Server.add_tool: output schema must be a JSON object')
+		}
 	}
 }
 
@@ -3790,8 +3994,11 @@ fn json_http_response(status http.Status, body string, content_type string) http
 	return response
 }
 
-fn error_http_response(status http.Status, err ResponseError) http.Response {
+// error_http_response renders a JSON-RPC error response. `id` is the request
+// id when it could be read, and '' when it could not, which encodes as null.
+fn error_http_response(status http.Status, err ResponseError, id string) http.Response {
 	body := Response{
+		id:    id
 		error: err
 	}.encode()
 	return json_http_response(status, body, default_content_type)
@@ -3811,7 +4018,7 @@ fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Resp
 		return error_http_response(.bad_request, ResponseError{
 			code:    invalid_request.code
 			message: 'GET requires an active MCP-Session-Id.'
-		})
+		}, '')
 	}
 	if !s.session_exists(session_id) {
 		return json_http_response(.not_found, '', '')
@@ -3821,7 +4028,7 @@ fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Resp
 		return error_http_response(.not_acceptable, ResponseError{
 			code:    invalid_request.code
 			message: 'GET requires Accept: text/event-stream.'
-		})
+		}, '')
 	}
 	last_event_id_text := req.header.get_custom(last_event_id_header) or { '' }
 	last_event_id := last_event_id_text.int()
@@ -3853,7 +4060,7 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 		return error_http_response(.forbidden, ResponseError{
 			code:    invalid_request.code
 			message: 'Origin not allowed.'
-		})
+		}, '')
 	}
 	session_id := req.header.get_custom(mcp_session_id_header) or { '' }
 	match req.method {
@@ -3887,15 +4094,22 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 	}
 	if is_stateless_request(protocol_value, declared) {
 		if !decoded {
-			return error_http_response(.bad_request, header_mismatch_error('Cannot read the reserved `_meta` keys from a malformed request body.'))
+			body := req.data.trim_space()
+			if body.len == 0 || body[0] == `[` {
+				return error_http_response(.bad_request, invalid_request, '')
+			}
+			return error_http_response(.bad_request, parse_error, '')
 		}
 		return s.handle_http_stateless(req, peeked, parse_accept(req.header))
 	}
+	// The id of a request that decoded is known even when the request is
+	// rejected before dispatch, and the spec asks for it in the error.
+	peeked_id := if decoded { peeked.id } else { '' }
 	if !s.supports_protocol_version(protocol_value, session_id) {
 		return error_http_response(.bad_request, ResponseError{
 			code:    invalid_request.code
 			message: 'Unsupported MCP-Protocol-Version `${protocol_value}`.'
-		})
+		}, peeked_id)
 	}
 
 	accept := parse_accept(req.header)
@@ -3903,24 +4117,27 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 		return error_http_response(.not_acceptable, ResponseError{
 			code:    invalid_request.code
 			message: 'Accept must include application/json or text/event-stream.'
-		})
+		}, peeked_id)
 	}
 
 	trimmed := req.data.trim_space()
 	if trimmed.len == 0 || trimmed[0] == `[` {
-		return error_http_response(.bad_request, invalid_request)
+		return error_http_response(.bad_request, invalid_request, '')
 	}
 	envelope := decode_envelope(trimmed) or {
-		return error_http_response(.bad_request, parse_error)
+		return error_http_response(.bad_request, parse_error, '')
+	}
+	if err := validate_jsonrpc_envelope(envelope) {
+		return error_http_response(.bad_request, err, usable_envelope_id(envelope))
 	}
 	if session_id != '' && !s.session_exists(session_id) {
 		return json_http_response(.not_found, '', '')
 	}
 	if envelope.method != 'initialize' && envelope.method.len != 0 && session_id == '' {
-		return error_http_response(.bad_request, server_not_initialized)
+		return error_http_response(.bad_request, server_not_initialized, envelope.id)
 	}
 	dispatch_result := s.dispatch_envelope(envelope, session_id, .http) or {
-		return error_http_response(.bad_request, normalize_response_error(err))
+		return error_http_response(.bad_request, normalize_response_error(err), envelope.id)
 	}
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
@@ -3984,45 +4201,57 @@ fn header_mismatch_error(message string) ResponseError {
 // handle_http_stateless serves a 2026-07-28 request. No session is required or
 // created, and no `MCP-Session-Id` is handed back.
 fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelope, accept AcceptModes) http.Response {
+	if err := validate_jsonrpc_envelope(envelope) {
+		return error_http_response(.bad_request, err, usable_envelope_id(envelope))
+	}
 	meta := extract_stateless_meta(envelope.params)
 	header_version := req.header.get_custom(mcp_protocol_version_header) or { '' }
-	if header_version == '' || meta.protocol_version == ''
-		|| header_version != meta.protocol_version {
-		return error_http_response(.bad_request, header_mismatch_error('`${mcp_protocol_version_header}` and `_meta` ${meta_protocol_version_key} must both be present and equal.'))
+	// The transport validates the header first: a missing one is a header
+	// mismatch, an unknown one is an unsupported version. The `_meta` members
+	// are then checked as request params, so a missing or mistyped one is
+	// -32602 rather than a header/body contradiction.
+	if header_version == '' {
+		return error_http_response(.bad_request, header_mismatch_error('Missing the `${mcp_protocol_version_header}` header.'), envelope.id)
 	}
-	if meta.protocol_version !in s.supported_versions {
-		return error_http_response(.bad_request, s.unsupported_version_error(meta.protocol_version))
+	if header_version !in s.supported_versions {
+		return error_http_response(.bad_request, s.unsupported_version_error(header_version), envelope.id)
+	}
+	if meta.protocol_version != '' && header_version != meta.protocol_version {
+		return error_http_response(.bad_request, header_mismatch_error('`${mcp_protocol_version_header}` and `_meta` ${meta_protocol_version_key} contradict each other.'), envelope.id)
 	}
 	if err := check_request_meta(meta) {
-		return error_http_response(.bad_request, err)
+		return error_http_response(.bad_request, err, envelope.id)
 	}
 	if mismatch := validate_stateless_headers(req, envelope) {
-		return error_http_response(.bad_request, mismatch)
+		return error_http_response(.bad_request, mismatch, envelope.id)
 	}
-	if envelope.method == 'subscriptions/listen' && !(accept.prefers_sse()) {
+	if envelope.method == 'subscriptions/listen' && !accept.sse {
 		// An HTTP listen stream only exists as a finite SSE response.
 		return error_http_response(.not_acceptable, ResponseError{
 			code:    invalid_request.code
 			message: 'subscriptions/listen requires Accept: text/event-stream.'
-		})
+		}, envelope.id)
 	}
 	if !accept.json && !accept.sse {
 		return error_http_response(.not_acceptable, ResponseError{
 			code:    invalid_request.code
 			message: 'Accept must include application/json or text/event-stream.'
-		})
+		}, envelope.id)
 	}
 	dispatch_result := s.dispatch_envelope(envelope, '', .http) or {
-		return error_http_response(.bad_request, normalize_response_error(err))
+		return error_http_response(.bad_request, normalize_response_error(err), envelope.id)
 	}
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
 	}
+	status := stateless_dispatch_status(dispatch_result.response)
 	mut body := dispatch_result.response
 	mut content_type := default_content_type
-	if accept.prefers_sse() {
+	if accept.prefers_sse() || envelope.method == 'subscriptions/listen' {
 		// The notifications of this request ride the same stream as its
-		// response; there is no session left to buffer them for later.
+		// response; there is no session left to buffer them for later. A
+		// listen stream is always SSE: its acknowledgement has to arrive
+		// before the response that closes it.
 		mut chunks := []string{cap: dispatch_result.events.len +
 			dispatch_result.open_events.len + 1}
 		for event in dispatch_result.events {
@@ -4035,7 +4264,19 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 		body = chunks.join('')
 		content_type = event_stream_content_type
 	}
-	return json_http_response(.ok, body, content_type)
+	return json_http_response(status, body, content_type)
+}
+
+// stateless_dispatch_status maps a dispatched JSON-RPC error onto the HTTP
+// status the 2026-07-28 transport requires: an unimplemented method is 404 and
+// a missing client capability is 400. Results and other errors are 200.
+fn stateless_dispatch_status(response string) http.Status {
+	envelope := decode_envelope(response) or { return .ok }
+	return match envelope.error.code {
+		method_not_found.code { .not_found }
+		missing_required_client_capability.code { .bad_request }
+		else { .ok }
+	}
 }
 
 // NamedTargetParams reads the tool/resource/prompt identifier of a request

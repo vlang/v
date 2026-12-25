@@ -222,6 +222,10 @@ fn test_pagination_emits_next_cursor_when_more_pages_exist() {
 
 fn test_completion_result_matches_spec_shape() {
 	mut server := new_server(name: 's', version: '0')
+	// A prompt reference must name a prompt the server exposes.
+	server.add_prompt(Prompt{ name: 'p' }, fn (_ Context, _ string) !GetPromptResult {
+		return GetPromptResult{}
+	})!
 	server.add_completion(CompletionRef{ ref_type: 'ref/prompt', name: 'p' }, 'arg', fn (_ Context, _ string, _ string) !CompletionResult {
 		return CompletionResult{
 			values:   ['a', 'b']
@@ -479,6 +483,9 @@ fn test_progress_notifications_must_strictly_increase() {
 
 fn test_completion_clamps_values_to_one_hundred() {
 	mut server := new_server(name: 's', version: '0')
+	server.add_prompt(Prompt{ name: 'p' }, fn (_ Context, _ string) !GetPromptResult {
+		return GetPromptResult{}
+	})!
 	server.add_completion(CompletionRef{ ref_type: 'ref/prompt', name: 'p' }, 'arg', fn (_ Context, _ string, _ string) !CompletionResult {
 		mut values := []string{cap: 150}
 		for i in 0 .. 150 {
@@ -830,7 +837,7 @@ fn test_2026_header_mismatch_error_shape() {
 	assert body.jsonrpc == '2.0'
 }
 
-fn test_2026_missing_client_capabilities_is_invalid_request() {
+fn test_2026_missing_client_capabilities_is_invalid_params() {
 	mut server := new_server(name: 's', version: '0')
 
 	// `RequestMetaObject` requires the protocol version AND the client
@@ -847,8 +854,10 @@ fn test_2026_missing_client_capabilities_is_invalid_request() {
 		header: post_2026_header('tools/list')
 	})
 	assert response.status_code == 400
-	// A malformed request, not a header/body contradiction.
-	assert decode_response(response.body)!.error.code == -32600
+	// A malformed request, not a header/body contradiction: the base
+	// protocol asks for -32602 when a required field is missing.
+	assert decode_response(response.body)!.error.code == invalid_params.code
+	assert decode_response(response.body)!.error.code == -32602
 }
 
 fn test_2026_listen_acknowledgement_is_tagged_with_subscription_id() {
