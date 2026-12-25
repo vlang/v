@@ -7096,6 +7096,12 @@ pub fn (tc &TypeChecker) qualify_fn_name(name string) string {
 	return '${tc.cur_module}.${name}'
 }
 
+// is_disabled_fn reports whether the function `name` of the current module is an
+// `@[if flag ?]` function whose body is compiled out.
+fn (tc &TypeChecker) is_disabled_fn(name string) bool {
+	return tc.a.disabled_fns.len > 0 && tc.qualify_fn_name(name) in tc.a.disabled_fns
+}
+
 fn (tc &TypeChecker) local_bare_fn_key(name string) ?string {
 	if name == '' || name.index_u8(`.`) >= 0 {
 		return none

@@ -253,6 +253,7 @@ mut:
 	anonymous_aggregate_scope_file string
 	sql_query_data_aliases         map[string]bool
 	export_records                 []ExportRecord
+	disabled_fn_records            []DisabledFnRecord
 	// The offsets of the `#line` directives of the file that are between statements, or in
 	// skipped code; report_misplaced_line_directives reports the others.
 	accepted_line_directives map[int]bool
@@ -344,6 +345,14 @@ struct ExportRecord {
 	name  string
 	qname string
 	value string
+}
+
+// DisabledFnRecord is one `@[if flag ?]` function whose body is compiled out, with
+// the file and the declared module that requalify_disabled_fns needs.
+struct DisabledFnRecord {
+	name   string
+	file   string
+	module string
 }
 
 // LocalBindingUndo keeps a source/AST-owned name for the current lexical scope.
@@ -470,6 +479,7 @@ pub fn (mut p Parser) release_source_storage() {
 	p.local_type_decls_by_block = map[int][]string{}
 	p.local_type_decls_indexed = false
 	p.export_records = []ExportRecord{}
+	p.disabled_fn_records = []DisabledFnRecord{}
 	p.s.src = ''
 	p.s.lit = ''
 	// A kept file text is the whole buffer that the file was parsed from: such a
@@ -2761,15 +2771,59 @@ fn method_receiver_type_id(receiver_type u32) u32 {
 	}
 }
 
+// mark_disabled_fn records the qualified name of a function whose body is compiled
+// out. The bare name would also match the functions of other modules.
 fn (mut p Parser) mark_disabled_fn(name string) {
 	if name.len == 0 {
 		return
 	}
-	if p.cur_module.len > 0 && p.cur_module != 'main' && p.cur_module != 'builtin' {
-		qname := if name.starts_with('${p.cur_module}.') { name } else { '${p.cur_module}.${name}' }
-		p.a.disabled_fns[qname] = true
+	p.a.disabled_fns[qualified_decl_name(p.cur_module, name)] = true
+	p.disabled_fn_records << DisabledFnRecord{
+		name:   name
+		file:   p.cur_file
+		module: p.cur_module
 	}
-	p.a.disabled_fns[name] = true
+}
+
+fn qualified_decl_name(module_name string, name string) string {
+	if module_name in ['', 'main', 'builtin'] || name.starts_with('${module_name}.') {
+		return name
+	}
+	return '${module_name}.${name}'
+}
+
+// requalify_disabled_fns keys the disabled functions by the final names of their
+// modules. The parser only knows the declared name, `util`. Import resolution
+// renames the module declaration to `b.util` when another module owns that name.
+pub fn (mut p Parser) requalify_disabled_fns() {
+	if p.disabled_fn_records.len == 0 {
+		return
+	}
+	mut file_modules := map[string]string{}
+	for record in p.disabled_fn_records {
+		file_modules[record.file] = record.module
+	}
+	for file_id in p.a.file_node_ids {
+		file := p.a.node(flat.NodeId(file_id))
+		if file.children_count == 0 || file.value !in file_modules {
+			continue
+		}
+		for i in 0 .. file.children_count {
+			child := p.a.child_node(file, i)
+			if child.kind == .module_decl {
+				file_modules[file.value] = child.value
+				break
+			}
+		}
+	}
+	if p.disabled_fn_records.all(file_modules[it.file] == it.module) {
+		return
+	}
+	p.a.disabled_fns.clear()
+	for record in p.disabled_fn_records {
+		_, name := p.a.intern_text(qualified_decl_name(file_modules[record.file], record.name))
+		p.a.disabled_fns[name] = true
+	}
 }
 
 // register_pending_noreturn records a `@[noreturn]` function so the checker's
@@ -2796,13 +2850,8 @@ fn (mut p Parser) register_pending_export(name string) {
 		p.pending_export = ''
 		return
 	}
-	qname := if p.cur_module.len > 0 && p.cur_module != 'main' && p.cur_module != 'builtin'
-		&& !name.starts_with('${p.cur_module}.') {
-		'${p.cur_module}.${name}'
-	} else {
-		name
-	}
-	if name in p.a.disabled_fns || qname in p.a.disabled_fns {
+	qname := qualified_decl_name(p.cur_module, name)
+	if qname in p.a.disabled_fns {
 		p.pending_export = ''
 		return
 	}

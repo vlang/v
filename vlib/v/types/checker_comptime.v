@@ -204,9 +204,8 @@ fn (mut tc TypeChecker) check_comptime_static_call(id flat.NodeId, node flat.Nod
 		} else {
 			tc.specialized_plain_generic_call_info(node, info0)
 		}
-		if info.name in tc.a.disabled_fns
-			|| tc.canonical_symbol(info.name) in tc.a.disabled_fns
-			|| (info.name in tc.source_no_body_fns && !tc.v_source_fn_has_body(info.name)) {
+		if info.name in tc.source_no_body_fns && !tc.v_source_fn_has_body(info.name)
+			&& info.name !in tc.a.disabled_fns {
 			callee := tc.unindexed_callee(&node)
 			if callee.kind == .selector {
 				name_pos := tc.method_call_name_pos(node, callee)

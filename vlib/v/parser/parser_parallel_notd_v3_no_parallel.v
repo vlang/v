@@ -2057,7 +2057,7 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
 	// a disable in a later file keeps earlier exports — matching the serial
 	// order-dependent behavior.
 	for rec in w.export_records {
-		if rec.name in p.a.disabled_fns || rec.qname in p.a.disabled_fns {
+		if rec.qname in p.a.disabled_fns {
 			continue
 		}
 		_, qname := p.a.intern_text(rec.qname)
@@ -2068,6 +2068,16 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
 		if disabled {
 			_, canonical := p.a.intern_text(name)
 			p.a.disabled_fns[canonical] = true
+		}
+	}
+	for rec in w.disabled_fn_records {
+		_, name := p.a.intern_text(rec.name)
+		_, file := p.a.intern_text(rec.file)
+		_, module_name := p.a.intern_text(rec.module)
+		p.disabled_fn_records << DisabledFnRecord{
+			name:   name
+			file:   file
+			module: module_name
 		}
 	}
 	for key, skipped in w.a.comptime_skipped_names {
