@@ -43,8 +43,8 @@ fn test_c_declarations_merge_and_payloads_of_structs() ! {
 	for name in ['writes', 'closes', 'widen', 'half', 'make', 'use'] {
 		assert signature_skip(program, name) == '', name
 	}
-	// The two declarations disagree on the result type, so it stays opaque.
-	assert signature_skip(program, 'reads').contains('outside the verification model')
+	// The two declarations disagree on the result type, so it is any value.
+	assert signature_skip(program, 'reads') == ''
 	// Both declarations of `C.vtest_close` return `i32`, which is modeled.
 	assert program.obligations.any(it.function_name == 'closes' && it.description.contains('addition'))
 }

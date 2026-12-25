@@ -33,7 +33,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	directory := project_test_directory()
 	defer { os.rmdir_all(directory) or {} }
 	path := os.join_path(directory, 'mixed.v')
-	os.write_file(path, 'module mixed\nstruct Box { value f64 }\nfn safe(x int) { assert x == x }\nfn unsupported(x Box) f64 { return x.value }')!
+	os.write_file(path, 'module mixed\nfn safe(x int) { assert x == x }\nfn unsupported(x int) int {\nouter: for { break outer }\nreturn x\n}')!
 	result := project_verify(['--solver', solver, path])
 	assert result.exit_code == 3, result.output
 	assert result.output.contains('proved assertion'), result.output
@@ -41,7 +41,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	assert result.output.contains('1 functions checked; 1 skipped'), result.output
 	allowed := project_verify(['--allow-skips', '--solver', solver, path])
 	assert allowed.exit_code == 0, allowed.output
-	os.write_file(path, 'fn unsupported() { for {} }')!
+	os.write_file(path, 'fn unsupported() { outer: for { break outer } }')!
 	empty := project_verify(['--allow-skips', '--solver', 'missing-solver', path])
 	assert empty.exit_code == 3, empty.output
 	assert empty.output.contains('0 functions checked'), empty.output
@@ -49,7 +49,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	dependency := os.join_path(directory, 'helpers')
 	os.mkdir_all(dependency)!
 	os.write_file(os.join_path(dependency, 'helpers.v'), 'module helpers\npub fn ok() { assert true }')!
-	os.write_file(path, 'import helpers\nfn unsupported() { helpers.ok(); for {} }')!
+	os.write_file(path, 'import helpers\nfn unsupported() { helpers.ok(); outer: for { break outer } }')!
 	dependencies_only := project_verify(['--allow-skips', '--solver', 'missing-solver', path])
 	assert dependencies_only.exit_code == 3, dependencies_only.output
 	assert dependencies_only.output.contains('0 functions checked from the selection'), dependencies_only.output
@@ -65,7 +65,7 @@ fn test_project_cli_follows_public_contracts_across_files_and_modules() {
 	os.write_file(os.join_path(directory, 'client.v'), 'module client\nimport limits as lim\npub fn use_limit(x u32) u32\nensures result == x\n{ return helper(lim.identity(x)) }')!
 	os.write_file(os.join_path(directory, 'helper.v'), 'module client\nfn helper(x u32) u32\nensures result == x\n{ return x }')!
 	callee := os.join_path(module_dir, 'limits.v')
-	os.write_file(callee, 'module limits\npub fn identity(x u32) u32\nensures result == x\n{ return x }\nfn unsupported() { for {} }')!
+	os.write_file(callee, 'module limits\npub fn identity(x u32) u32\nensures result == x\n{ return x }\nfn unsupported() { outer: for { break outer } }')!
 	proof := project_verify(['--solver', solver, directory])
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('3 functions checked; 0 skipped'), proof.output
@@ -401,4 +401,34 @@ fn test_project_checker_does_not_accept_live_repairs_to_a_bad_snapshot() ! {
 		return
 	}
 	assert false, 'type checking used the repaired live file instead of the discovered snapshot'
+}
+
+fn test_builtin_and_modules_that_use_yaml_pass_the_type_check() ! {
+	vlib := vlib_directory()
+	project := load_verification_project([os.join_path(vlib, 'builtin')])!
+	// V accepts more in `builtin` than in a program; a function with a real type
+	// error keeps it, so that the verifier skips the function.
+	errors := project.sources.map(it.type_errors.len).filter(it > 0)
+	assert errors.len > 0
+	for source in project.sources {
+		for problem in source.type_errors {
+			assert problem.line > 0
+			assert !is_builtin_privilege(problem.message), problem.message
+		}
+	}
+	check_project_sources(project)!
+	check_project_sources(load_verification_project([os.join_path(vlib, 'yaml')])!)!
+}
+
+fn test_builtin_privileges_do_not_hide_type_errors() {
+	for message in ['struct name `array` must begin with capital letter',
+		'pointer indexing is only allowed in `unsafe` blocks',
+		'cannot use `u64` as `int` in argument 1 to `vcalloc`'] {
+		assert is_builtin_privilege(message), message
+	}
+	for message in ['mismatched types `string` and `int`',
+		'cannot use `string` as type `int` in return argument',
+		'cannot use `string` as `int` in argument 1 to `f`', 'undefined ident: `x`'] {
+		assert !is_builtin_privilege(message), message
+	}
 }

@@ -9,6 +9,9 @@ It registers only `v_check` and `v_stdlib_doc` and shortens the startup instruct
 Set the client command to `v` and its arguments to `["mcp", "serve", "--compact"]`.
 Omit `--compact` to restore the full catalog.
 
+Pass `agent: true` to `v_verify` for a structured `report` with unresolved goals.
+Set `only` to an exact function name to verify that function and its proof dependencies.
+Add `equivalent` to compare it with a named scalar reference function.
 Configure the solver for `v_verify` with `Z3_EXE`, `CVC5_EXE` or the server PATH.
 Clients can select `z3` or `cvc5` through `solver_kind`. Exit 1 gives `unproved`.
 Check the `disproved` and `unknown` counts to distinguish the outcomes.
@@ -34,6 +37,17 @@ dangling symlinks are refused.
 AST renderings over 400,000 bytes return `ast: null`, the original byte count,
 `truncated: true`, the limit and reduction hints. Incomplete JSON trees are never
 returned; smaller trees keep their normal AST object.
+
+Use `v_doc` to search the language reference without loading all of `v://docs/language`.
+For example, call it with `{"query":"defer"}`, then pass the chosen result's `line`
+as the only argument, as in `{"line":123}`. The line is a one-based heading position
+in the current `doc/docs.md`. The returned Markdown ends before the next heading
+of any level. Search again after switching compiler versions.
+
+Search matches literal text within a line, ignoring ASCII case. Heading matches
+come first. Each page contains up to five matching sections with excerpts of up
+to 200 characters. Use `offset` to skip matches and `total` to see how many exist.
+The separate `v mcp search` command still searches catalog metadata.
 
 `v_stdlib_doc` module listings accept `limit` (default 100) and `offset` (default 0).
 Nonpositive limits use the default; negative offsets start at zero. An offset past

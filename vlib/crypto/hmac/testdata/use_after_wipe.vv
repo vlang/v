@@ -1,0 +1,47 @@
+// Used by hmac_wipe_test.v. Each row but `both` must stop with a panic and never print `used`;
+// `both` must print `both wiped`. A copy of an `Hmac` value is made with `*m` before the wipe.
+import crypto.hmac
+import crypto.sha256
+import os
+
+fn main() {
+	key := []u8{len: 32, init: u8(index + 1)}
+	mut m := hmac.new_hmac(sha256.new, key)
+	mut c := *m
+	mut out := []u8{len: sha256.size}
+	match os.args[1] {
+		'copy_write' {
+			unsafe { m.wipe() }
+			c.write('data'.bytes()) or { panic(err) }
+		}
+		'orig_sum' {
+			unsafe { c.wipe() }
+			m.sum_into(mut out)
+		}
+		'copy_reset' {
+			unsafe { m.wipe() }
+			c.reset()
+		}
+		'copy_size' {
+			unsafe { m.wipe() }
+			println('used: ${c.size()}')
+		}
+		'zero_write' {
+			mut z := hmac.Hmac[&sha256.Digest]{}
+			z.write('data'.bytes()) or { panic(err) }
+		}
+		'both' {
+			unsafe {
+				m.wipe()
+				c.wipe()
+				m.wipe()
+			}
+			println('both wiped')
+			return
+		}
+		else {
+			panic('unknown row')
+		}
+	}
+	println('used: ${out}')
+}

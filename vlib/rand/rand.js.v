@@ -26,7 +26,7 @@ fn internal_string_from_set(mut _ PRNG, charset string, len int) string {
 
 const ulid_encoding = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
-fn internal_ulid_at_millisecond(mut rng PRNG, unix_time_milli u64) string {
+fn internal_ulid(unix_time_milli u64, rand_1 u64, rand_2 u64) string {
 	mut buf := []u8{cap: 27}
 	mut t := unix_time_milli
 	mut i := 9
@@ -36,7 +36,7 @@ fn internal_ulid_at_millisecond(mut rng PRNG, unix_time_milli u64) string {
 		i--
 	}
 
-	mut x := rng.u64()
+	mut x := rand_1
 	i = 10
 	for i < 19 {
 		buf[i] = ulid_encoding[int(x & 0x1f)]
@@ -45,7 +45,7 @@ fn internal_ulid_at_millisecond(mut rng PRNG, unix_time_milli u64) string {
 		i++
 	}
 
-	x = rng.u64()
+	x = rand_2
 	for i < 26 {
 		buf[i] = ulid_encoding[int(x & 0x1f)]
 		x = x >> 5

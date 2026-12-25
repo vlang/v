@@ -33,3 +33,15 @@ fn test_livereload_script_runs_neither_hook() {
 	assert ctx.res.header.get_custom('X-Before-Hook') or { '' } == ''
 	assert ctx.res.header.get_custom('X-Teardown-Hook') or { '' } == ''
 }
+
+fn test_livereload_events_endpoint_runs_neither_hook() {
+	mut app := LivereloadTeardownApp{}
+	ctx := render_request[LivereloadTeardownApp, LivereloadTeardownContext](mut app,
+		http.Request{
+			method: .get
+			url:    '/veb_livereload/1/events'
+		})!
+	assert ctx.takeover_mode == .manual
+	assert ctx.res.header.get_custom('X-Before-Hook') or { '' } == ''
+	assert ctx.res.header.get_custom('X-Teardown-Hook') or { '' } == ''
+}

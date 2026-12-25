@@ -1,5 +1,6 @@
 module main
 
+import arrays.parallel
 import os
 
 fn test_unbound_imported_method_values_are_plain_function_pointers_and_respect_privacy() {
@@ -104,6 +105,7 @@ fn main() { app := sample.App{}; println(reflected[sample.App](&app)) }
 	reflected_private := os.exec([@VEXE, '-o', c_path, source_path])
 	assert reflected_private.exit_code != 0, reflected_private.output
 	assert reflected_private.output.contains('method `sample.App.secret` is private'), reflected_private.output
+	mut sources := []string{}
 	for body in [
 		'fn reflected[T](mut app T) {
  \$for method in T.methods {
@@ -164,10 +166,16 @@ fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
 			[body]
 		}
 		for invocation in invocations {
-			os.write_file(source_path, 'import sample\n${invocation}\n')!
-			missing_mut := os.exec([@VEXE, '-o', c_path, source_path])
-			assert missing_mut.exit_code != 0, missing_mut.output
-			assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
+			path := os.join_path(root, 'missing_mut_${sources.len}.v')
+			os.write_file(path, 'import sample\n${invocation}\n')!
+			sources << path
 		}
+	}
+	results := parallel.amap(sources, fn (path string) os.Result {
+		return os.exec([@VEXE, '-o', path + '.c', path])
+	}, workers: 4)
+	for missing_mut in results {
+		assert missing_mut.exit_code != 0, missing_mut.output
+		assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
 	}
 }

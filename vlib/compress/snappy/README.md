@@ -4,7 +4,8 @@
 compression format.
 
 - `compress(data)` and `decompress(data)` handle a whole buffer; decompression
-  can return an error.
+  can return an error. `decompress_bounded(data, max_output_size)` additionally
+  rejects a declared output length above the caller's cap before allocating.
 - `encode_stream(data)` and `decode_stream(data)` use the framed stream
   format, while `StreamEncoder` and `StreamDecoder` implement it incrementally
   as `io` readers and writers.

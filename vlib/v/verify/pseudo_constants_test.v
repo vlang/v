@@ -86,10 +86,16 @@ fn test_pseudo_variable_text_and_modeled_aliases_are_not_trusted() ! {
 		assert status != .proved
 	}
 	aliased := generate_partial('alias.v', 'fn check(mut a []int, b []int) {
-	assert true
+	if a.len > 0 && b.len > 0 {
+		old := b[0]
+		a[0] = 1
+		assert b[0] == old
+	}
 }
 ', 64)!
-	assert aliased.skipped.any(it.function_name == 'check' && it.reason.contains('can alias'))
+	statuses := aliased.obligations.filter(it.description.starts_with('assertion')).map(check(it,
+		config)!.status)
+	assert statuses.len > 0 && statuses.all(it != .proved)
 }
 
 fn test_blocked_imported_constants_do_not_read_local_globals() ! {

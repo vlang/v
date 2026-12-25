@@ -51,6 +51,27 @@ void goroutines_set_current_m(void *mp) {
         abort();
     }
 }
+#elif defined(__APPLE__) && defined(__TINYC__)
+// TinyCC cannot resolve Darwin's thread-local variable bootstrap at runtime.
+#include <pthread.h>
+#include <stdlib.h>
+
+static pthread_key_t goroutines_m_key;
+static pthread_once_t goroutines_m_once = PTHREAD_ONCE_INIT;
+
+static void goroutines_make_m_key(void) {
+    if (pthread_key_create(&goroutines_m_key, NULL) != 0) abort();
+}
+
+void *goroutines_get_current_m(void) {
+    pthread_once(&goroutines_m_once, goroutines_make_m_key);
+    return pthread_getspecific(goroutines_m_key);
+}
+
+void goroutines_set_current_m(void *mp) {
+    pthread_once(&goroutines_m_once, goroutines_make_m_key);
+    if (pthread_setspecific(goroutines_m_key, mp) != 0) abort();
+}
 #else
 #if defined(_WIN32) || defined(_WIN64)
 #if defined(__GNUC__)

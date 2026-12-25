@@ -66,7 +66,7 @@ $if freestanding && !native && amd64 && !v_bare_no_startup ? {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov eax, old
 				lock cmpxchg [ptr], new
@@ -98,7 +98,7 @@ $if freestanding && !native && amd64 && !v_bare_no_startup ? {
 				  memory
 			}
 			value = u32(loaded_word)
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov value, [ptr]
 				; =r (value)
@@ -122,7 +122,7 @@ $if freestanding && !native && amd64 && !v_bare_no_startup ? {
 				; x4
 				  memory
 			}
-		} $else {
+		} $else $if amd64 {
 			asm volatile amd64 {
 				mov [ptr], val
 				; ; r (ptr)

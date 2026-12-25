@@ -1021,13 +1021,7 @@ fn (t &Transformer) comptime_attribute_instances(data RawAttributeData, decl_mod
 		kind := if i < data.kinds.len { data.kinds[i] } else { -1 }
 		whole_string := kind >= 0 && kind & flat.attribute_kind_no_arg != 0
 		if !whole_string && flat.attribute_schema_name_candidate(base) {
-			resolved := if base.contains('.') && !isnil(t.tc) {
-				file := t.a.source_files[data.file_id] or { &token.File{} }
-				source_type_name(t.tc.resolve_imported_type_text_in_file(source_type_id(base), file.name))
-			} else {
-				base
-			}
-			if schema := comptime_attribute_use_schema(resolved, decl_module, schemas) {
+			if schema := t.comptime_resolve_attribute_schema(base, data.file_id, decl_module, schemas) {
 				end := flat.attribute_use_end(data.kinds, i)
 				mut indices := []int{cap: end - i}
 				for j in i .. end {
@@ -1045,6 +1039,33 @@ fn (t &Transformer) comptime_attribute_instances(data RawAttributeData, decl_mod
 		i++
 	}
 	return out
+}
+
+// comptime_resolve_attribute_schema resolves the schema of an attribute base
+// written in `file_id`. A dotted base goes through the file imports; a bare
+// base is also tried against the file's selective imports
+// (`import encoder { XML }`).
+fn (t &Transformer) comptime_resolve_attribute_schema(base string, file_id int, decl_module string, schemas []AttributeSchemaInfo) ?AttributeSchemaInfo {
+	if isnil(t.tc) {
+		return comptime_attribute_use_schema(base, decl_module, schemas)
+	}
+	file := t.a.source_files[file_id] or { &token.File{} }
+	if base.contains('.') {
+		resolved := source_type_name(t.tc.resolve_imported_type_text_in_file(source_type_id(base),
+			file.name))
+		return comptime_attribute_use_schema(resolved, decl_module, schemas)
+	}
+	if schema := comptime_attribute_use_schema(base, decl_module, schemas) {
+		return schema
+	}
+	candidates := t.tc.file_selective_import_ids_by_name(file.name, base) or { return none }
+	for candidate_id in candidates {
+		if schema := comptime_attribute_use_schema(source_type_name(candidate_id), decl_module,
+			schemas) {
+			return schema
+		}
+	}
+	return none
 }
 
 // comptime_attribute_use_schema resolves an attribute base to its schema,
@@ -1768,7 +1789,8 @@ fn (t &Transformer) comptime_attribute_is_test_value(rhs string, attr AttributeM
 	for c in clean.bytes() {
 		if !(c.is_letter() || c.is_digit() || c == `_` || c == `.`) { return none }
 	}
-	resolved := source_type_name(t.resolve_type_text_import_aliases(source_type_id(clean)))
+	// A bare schema name can come from a selective import (`import encoder { XML }`).
+	resolved := source_type_name(t.comptime_resolve_selective_import_type(t.resolve_type_text_import_aliases(source_type_id(clean))))
 	schema := comptime_attribute_use_schema(resolved, t.cur_module, schemas) or { return none }
 	return !isnil(attr.schema) && attr.schema.name == schema.name
 		&& comptime_attribute_modules_compatible(attr.schema.module, schema.module)
@@ -5818,7 +5840,14 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node Node, var_name
 	mut children := []NodeId{cap: node.children_count}
 	scope := t.open_comptime_field_scope()
 	for i in 0 .. node.children_count {
-		if c := t.clone_field_subst_scoped(t.child(node, i), var_name, fm, child_inner_vars) {
+		child_id := t.child(node, i)
+		if node.kind == .fn_literal {
+			// The body is specialized for this field. Its capture list must
+			// contain only runtime bindings, never a FieldData literal.
+			child := t.a.node(child_id)
+			if child.kind == .ident && child.value == var_name { continue }
+		}
+		if c := t.clone_field_subst_scoped(child_id, var_name, fm, child_inner_vars) {
 			children << c
 		}
 	}

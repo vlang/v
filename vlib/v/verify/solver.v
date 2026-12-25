@@ -2,7 +2,7 @@ module verify
 
 import math
 import os
-import rand
+import sync
 import strconv
 import time
 
@@ -36,14 +36,38 @@ pub enum Status {
 	disproved
 }
 
+// ModelValue identifies one symbolic input in a counterexample.
+pub struct ModelValue {
+pub:
+	name      string
+	symbol    string
+	type_name string
+	value     string
+}
+
 // CheckResult records the outcome of one proof obligation.
 pub struct CheckResult {
 pub:
-	obligation Obligation
-	status     Status = .unknown
-	detail     string
+	obligation     Obligation
+	status         Status = .unknown
+	detail         string
+	counterexample []ModelValue
 	// cached is true only for an exact proof query reused from cache_dir.
 	cached bool
+}
+
+// standalone returns the result with the complete query in `smtlib`, as in a report that
+// leaves the process.
+pub fn (result CheckResult) standalone() CheckResult {
+	return CheckResult{
+		...result
+		obligation: Obligation{
+			...result.obligation
+			smtlib:      result.obligation.query()
+			logic:       ''
+			definitions: []
+		}
+	}
 }
 
 // Solver reuses solver identity work across obligations in one verification run.
@@ -101,10 +125,13 @@ pub fn new_solver(config SolverConfig) !Solver {
 // check evaluates an obligation with the session's configuration and proof cache.
 // As with the free check function, callers must enforce Obligation.dependencies.
 pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
+	if obligation.open_hole {
+		return CheckResult{ obligation: obligation, status: .unknown, detail: 'open proof hole' }
+	}
 	if solver.executable == '' { return error('create a verification solver with new_solver') }
 	config := solver.config
 	executable := solver.executable
-	query := solver_query(obligation.smtlib, config)
+	query := solver_query(obligation.query(), config)
 	cache := if obligation.kind == .proof && config.cache_dir != '' {
 		solver.proof_cache(query)!
 	} else {
@@ -118,7 +145,15 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 			detail:     'reused an exact query from the trusted local proof cache'
 		}
 	}
-	output := run_solver(executable, query, config)!
+	// Z3 explains an unknown answer in the same run; cvc5 rejects the question
+	// after any other answer.
+	explained := config.kind == .z3
+	full := run_solver(executable, if explained {
+		query + '(get-info :reason-unknown)\n'
+	} else {
+		query
+	}, config)!
+	output := if explained && !full.timed_out { without_reason(full)! } else { full }
 	if output.timed_out {
 		return CheckResult{
 			obligation: obligation
@@ -129,7 +164,11 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 	if status == .unknown {
 		return CheckResult{
 			obligation: obligation
-			detail:     solver_unknown_detail(executable, query, config)
+			detail:     if explained {
+				unknown_detail(full, config)
+			} else {
+				solver_unknown_detail(executable, query, config)
+			}
 		}
 	}
 	if obligation.kind == .precondition_satisfiable {
@@ -181,7 +220,7 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 			detail:     'a counterexample exists; retrieving its values timed out'
 		}
 	}
-	model := parse_counterexample(model_output, obligation.inputs) or {
+	model := model_values(model_output, obligation.inputs) or {
 		return CheckResult{
 			obligation: obligation
 			status:     .disproved
@@ -189,9 +228,10 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 		}
 	}
 	return CheckResult{
-		obligation: obligation
-		status:     .disproved
-		detail:     model
+		obligation:     obligation
+		status:         .disproved
+		detail:         format_model(model)
+		counterexample: model
 	}
 }
 
@@ -209,6 +249,22 @@ fn solver_arguments(path string, config SolverConfig) []string {
 	}
 }
 
+// without_reason checks that only a reason follows the answer, and removes it, so
+// that the answer has to be exactly one word like that of any other solver.
+fn without_reason(output SolverOutput) !SolverOutput {
+	validate_solver_exit(output)!
+	response := output.stdout.trim_space()
+	if !response.contains('\n') { return output }
+	reason := response.all_after('\n').trim_space()
+	if !reason.starts_with('(:reason-unknown ') || !reason.ends_with(')') || reason.contains('\n') {
+		return error('unexpected solver response: ${response}')
+	}
+	return SolverOutput{
+		...output
+		stdout: response.all_before('\n')
+	}
+}
+
 fn solver_unknown_detail(executable string, query string, config SolverConfig) string {
 	// reason-unknown is only valid after unknown in cvc5. Replaying a bounded
 	// query here preserves the exact, single-answer proof protocol above.
@@ -218,6 +274,11 @@ fn solver_unknown_detail(executable string, query string, config SolverConfig) s
 	if output.timed_out {
 		return 'solver returned unknown; retrieving its reason hit the emergency watchdog'
 	}
+	return unknown_detail(output, config)
+}
+
+// unknown_detail describes an unknown answer that its reason follows.
+fn unknown_detail(output SolverOutput, config SolverConfig) string {
 	reason := parse_unknown_reason(output) or {
 		return 'solver returned unknown; could not read its reason: ${err}'
 	}
@@ -250,9 +311,9 @@ fn parse_unknown_reason(output SolverOutput) !string {
 }
 
 fn run_solver(executable string, query string, config SolverConfig) !SolverOutput {
-	// Processes started together can draw the same random name; the process id
-	// keeps parallel runs apart.
-	directory := os.join_path(os.temp_dir(), 'v_verify_${os.getpid()}_${rand.uuid_v4()}')
+	// The process id keeps parallel runs apart, and the thread id the solvers of
+	// one run: a thread uses its directory for one query at a time.
+	directory := os.join_path(os.temp_dir(), 'v_verify_${os.getpid()}_${sync.thread_id()}_${time.sys_mono_now()}')
 	os.mkdir(directory, mode: 0o700)!
 	defer {
 		os.rmdir_all(directory) or {}
@@ -376,6 +437,14 @@ fn (mut reader ModelReader) expect(expected string) ! {
 }
 
 fn parse_counterexample(output SolverOutput, inputs []Input) !string {
+	return format_model(model_values(output, inputs)!)
+}
+
+fn format_model(model []ModelValue) string {
+	return 'counterexample:\n' + model.map('  ${it.name} = ${it.value} (${it.type_name})').join('\n')
+}
+
+fn model_values(output SolverOutput, inputs []Input) ![]ModelValue {
 	validate_solver_exit(output)!
 	// Solvers on Windows end their lines with CRLF, and `fields` splits only on
 	// space, tab and `\n`, so `sat\r` never matches `sat`. Every CR becomes a
@@ -387,19 +456,19 @@ fn parse_counterexample(output SolverOutput, inputs []Input) !string {
 	}
 	reader.expect('sat')!
 	reader.expect('(')!
-	mut values := []string{}
+	mut values := []ModelValue{}
 	for input in inputs {
 		reader.expect('(')!
 		reader.expect(input.symbol)!
 		value := reader.scalar(input.type_name)!
 		reader.expect(')')!
-		values << '  ${input.name} = ${value} (${input.type_name})'
+		values << ModelValue{input.name, input.symbol, input.type_name, value}
 	}
 	reader.expect(')')!
 	if reader.index != reader.tokens.len {
 		return error('unexpected trailing solver output')
 	}
-	return 'counterexample:\n' + values.join('\n')
+	return values
 }
 
 fn (mut reader ModelReader) scalar(type_name string) !string {

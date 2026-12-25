@@ -195,29 +195,72 @@ struct InflateResult {
 }
 
 struct InflateStreamResult {
-	decoded   []u8
 	consumed  int
 	delivered int
 	aborted   bool
 }
 
+// InflateStreamState is the bounded output state of callback inflation: a
+// fixed ring of the last window_size bytes for backreferences, and the bytes
+// decoded since the last delivered chunk.
 struct InflateStreamState {
 mut:
-	delivered int
+	history     []u8
+	history_pos int
+	pending     []u8
+	total       int
+	delivered   int
+}
+
+fn new_inflate_stream_state() InflateStreamState {
+	return InflateStreamState{
+		history: []u8{len: window_size}
+	}
+}
+
+// put_byte appends one decoded byte to the history ring and the pending chunk.
+@[inline; direct_array_access]
+fn (mut s InflateStreamState) put_byte(b u8) {
+	s.history[s.history_pos] = b
+	s.history_pos = (s.history_pos + 1) & window_mask
+	s.pending << b
+	s.total++
+}
+
+// copy_match appends a backreference of `length` bytes at `distance` bytes back.
+// The ring keeps the last window_size bytes, so the source is always present,
+// and an overlapping match reads the bytes it has just written.
+@[inline; direct_array_access]
+fn (mut s InflateStreamState) copy_match(distance int, length int, cb ChunkCallback, userdata voidptr) bool {
+	for _ in 0 .. length {
+		s.put_byte(s.history[(s.history_pos - distance) & window_mask])
+		if !s.flush_stream_chunks(cb, userdata) {
+			return false
+		}
+	}
+	return true
 }
 
 const inflate_callback_chunk_size = 32768
 
+// flush_stream_chunks delivers one complete chunk to the callback when it is
+// full. The history ring keeps what backreferences need, so delivered bytes
+// are dropped.
 @[direct_array_access; inline]
-fn flush_stream_chunks(out []u8, cb ChunkCallback, userdata voidptr, mut state InflateStreamState) bool {
-	for out.len - state.delivered >= inflate_callback_chunk_size {
-		end := state.delivered + inflate_callback_chunk_size
-		chunk := out[state.delivered..end]
-		if cb(chunk, userdata) != chunk.len {
-			return false
-		}
-		state.delivered = end
+fn (mut s InflateStreamState) flush_stream_chunks(cb ChunkCallback, userdata voidptr) bool {
+	if s.pending.len < inflate_callback_chunk_size {
+		return true
 	}
+	// The chunk is only borrowed by the callback, which must not keep it, and
+	// the buffer is replaced below, so no copy is needed.
+	chunk := unsafe { s.pending[..inflate_callback_chunk_size] }
+	if cb(chunk, userdata) != chunk.len {
+		return false
+	}
+	s.delivered += chunk.len
+	// The callback saw a view of this buffer, so the next chunk starts in a
+	// fresh one instead of reusing it in place.
+	s.pending = []u8{cap: inflate_callback_chunk_size}
 	return true
 }
 
@@ -272,19 +315,19 @@ fn inflate(data []u8) ![]u8 {
 }
 
 // inflate_with_callback decompresses raw RFC 1951 DEFLATE data and streams output through `cb`.
-// It still tracks consumed input bytes for container-level validation.
+// It keeps at most the DEFLATE window plus one chunk of output in memory, and
+// still tracks consumed input bytes for container-level validation.
 fn inflate_with_callback(data []u8, cb ChunkCallback, userdata voidptr) !InflateStreamResult {
 	mut r := BitReader{
 		buf: data
 	}
-	mut out := []u8{}
-	mut keep_out := false
+	mut state := new_inflate_stream_state()
 	defer {
-		if !keep_out {
-			unsafe { out.free() }
+		unsafe {
+			state.history.free()
+			state.pending.free()
 		}
 	}
-	mut state := InflateStreamState{}
 	mut aborted := false
 	for {
 		bfinal := r.read_bits(1)!
@@ -298,21 +341,21 @@ fn inflate_with_callback(data []u8, cb ChunkCallback, userdata voidptr) !Inflate
 					return error('inflate: bad stored block length')
 				}
 				for _ in 0 .. len_ {
-					out << r.read_byte_raw()!
-					if !flush_stream_chunks(out, cb, userdata, mut state) {
+					state.put_byte(r.read_byte_raw()!)
+					if !state.flush_stream_chunks(cb, userdata) {
 						aborted = true
 						break
 					}
 				}
 			}
 			1 {
-				if !inflate_block_stream(mut r, mut out, fixed_ll_tree, fixed_d_tree, cb, userdata, mut
+				if !inflate_block_stream(mut r, fixed_ll_tree, fixed_d_tree, cb, userdata, mut
 					state)! {
 					aborted = true
 				}
 			}
 			2 {
-				if !inflate_dynamic_block_stream(mut r, mut out, cb, userdata, mut state)! {
+				if !inflate_dynamic_block_stream(mut r, cb, userdata, mut state)! {
 					aborted = true
 				}
 			}
@@ -325,18 +368,16 @@ fn inflate_with_callback(data []u8, cb ChunkCallback, userdata voidptr) !Inflate
 			break
 		}
 	}
-	if !aborted && out.len > state.delivered {
-		chunk := unsafe { out[state.delivered..] }
+	if !aborted && state.pending.len > 0 {
+		chunk := state.pending
 		if cb(chunk, userdata) != chunk.len {
 			aborted = true
 		} else {
-			state.delivered = out.len
+			state.delivered += chunk.len
 		}
 	}
 	consumed := r.pos - (r.nbits >> 3)
-	keep_out = true
 	return InflateStreamResult{
-		decoded:   out
 		consumed:  consumed
 		delivered: state.delivered
 		aborted:   aborted
@@ -375,7 +416,7 @@ fn inflate_dynamic_block(mut r BitReader, mut out []u8) ! {
 }
 
 @[direct_array_access]
-fn inflate_dynamic_block_stream(mut r BitReader, mut out []u8, cb ChunkCallback, userdata voidptr, mut state InflateStreamState) !bool {
+fn inflate_dynamic_block_stream(mut r BitReader, cb ChunkCallback, userdata voidptr, mut state InflateStreamState) !bool {
 	hlit := int(r.read_bits(5)!) + 257
 	hdist := int(r.read_bits(5)!) + 1
 	hclen := int(r.read_bits(4)!) + 4
@@ -402,7 +443,7 @@ fn inflate_dynamic_block_stream(mut r BitReader, mut out []u8, cb ChunkCallback,
 	defer {
 		d_tree.free()
 	}
-	return inflate_block_stream(mut r, mut out, ll_tree, d_tree, cb, userdata, mut state)!
+	return inflate_block_stream(mut r, ll_tree, d_tree, cb, userdata, mut state)!
 }
 
 // read_dynamic_lengths reads the hlit literal/length and hdist distance code lengths
@@ -492,15 +533,15 @@ fn inflate_block(mut r BitReader, mut out []u8, ll HuffTree, dist HuffTree) ! {
 }
 
 @[direct_array_access]
-fn inflate_block_stream(mut r BitReader, mut out []u8, ll HuffTree, dist HuffTree, cb ChunkCallback, userdata voidptr, mut state InflateStreamState) !bool {
+fn inflate_block_stream(mut r BitReader, ll HuffTree, dist HuffTree, cb ChunkCallback, userdata voidptr, mut state InflateStreamState) !bool {
 	for {
 		sym := r.huff_decode(ll)!
 		if sym == 256 {
 			break
 		}
 		if sym < 256 {
-			out << u8(sym)
-			if !flush_stream_chunks(out, cb, userdata, mut state) {
+			state.put_byte(u8(sym))
+			if !state.flush_stream_chunks(cb, userdata) {
 				return false
 			}
 		} else {
@@ -515,15 +556,11 @@ fn inflate_block_stream(mut r BitReader, mut out []u8, ll HuffTree, dist HuffTre
 				return error('inflate: invalid distance symbol ${dsym}')
 			}
 			distance := dist_bases[di] + int(r.read_bits(dist_extra_bits[di])!)
-			if distance > out.len {
+			if distance > state.total {
 				return error('inflate: distance past output start')
 			}
-			base := out.len - distance
-			for i in 0 .. length {
-				out << out[base + i]
-				if !flush_stream_chunks(out, cb, userdata, mut state) {
-					return false
-				}
+			if !state.copy_match(distance, length, cb, userdata) {
+				return false
 			}
 		}
 	}

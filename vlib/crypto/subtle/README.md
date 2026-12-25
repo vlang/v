@@ -13,6 +13,12 @@ constant-time comparisons and selections in cryptographic code.
   leaves `x` untouched when `v` is 0.
 - `constant_time_less_or_eq(x, y)` returns `1` when `x <= y`.
 
+It also wipes secrets, with writes that the C compiler cannot remove:
+
+- `secure_zero(mut b)` overwrites a byte array with zeros.
+- `secure_zero_memory(ptr, size)` does the same for other memory, such as an array of `u32`. It is
+  `unsafe`, because it cannot check `size`.
+
 ```v
 import crypto.subtle
 

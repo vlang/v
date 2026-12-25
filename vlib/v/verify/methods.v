@@ -35,13 +35,14 @@ fn (mut g Generator) resolve_calls(name string) ! {
 				measure = g.a.child_node(clause, 0).value
 			}
 		}
-		if measure == '' {
+		// Without a measure, the function calls itself through its signature.
+		if measure == '' && !g.can_abstract(name) {
 			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
 		}
 	}
 	g.functions[name] = Function{
 		...function
-		calls:         calls.filter(it != name)
+		calls:         if measure == '' { calls } else { calls.filter(it != name) }
 		generic_calls: generic_calls
 		measure:       measure
 	}
@@ -74,17 +75,42 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		return ''
 	}
 	if node.kind == .comptime_if {
+		if is_proof_block(node) {
+			// Lemmas must be checked before their callers even in erased code.
+			mut proof_locals := locals.clone()
+			for child in g.a.children_of(node) {
+				g.collect_calls(child, mut proof_locals, mut calls, mut generic_calls)!
+			}
+			return ''
+		}
 		// Branches the host target cannot compile are not part of the program.
 		for branch in g.comptime_live_branches(id)! {
 			g.collect_calls(branch, mut locals, mut calls, mut generic_calls)!
 		}
 		return ''
 	}
+	if node.kind == .for_in_stmt && node.children_count > 2 {
+		for index in 0 .. 2 {
+			binding_id := g.a.child(node, index)
+			if int(binding_id) < 0 { continue }
+			binding := g.a.node(binding_id)
+			if binding.kind == .ident && binding.value !in locals { locals[binding.value] = '' }
+		}
+	}
+	if node.kind == .select_branch && node.value == 'recv' && node.children_count > 1
+		&& g.a.child_node(node, 0).value !in locals {
+		locals[g.a.child_node(node, 0).value] = ''
+	}
+	if node.kind == .comptime_for {
+		locals[node.value.all_before('|')] = ''
+	}
 	if node.kind == .call {
+		if node.value == '__v_compile_error' { return '' }
 		if node.children_count < 1 || node.value_text() != '' {
 			return g.failure(node, 'unsupported call expression')
 		}
-		callee := g.a.child_node(node, 0)
+		callee_id := g.callee_id(node)
+		callee := g.a.node(callee_id)
 		mut target := callee.value
 		if _ := g.c_builtin_call(callee) {
 			for child in g.a.children_of(node)[1..] {
@@ -101,7 +127,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			&& 'C' !in locals {
 			// `C.name(...)` calls a C prototype; it is translated as an abstract call.
 			target = 'C.${callee.value}'
-			g.method_targets[int(g.a.child(node, 0))] = target
+			g.method_targets[int(callee_id)] = target
 		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
 			if owner == '' && callee.value in ['clone', 'wait'] && node.children_count == 1 {
@@ -111,7 +137,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			if owner == '' {
 				// Resolved against builtin signatures once the receiver type is known.
-				g.abstract_methods[int(g.a.child(node, 0))] = callee.value
+				g.abstract_methods[int(callee_id)] = callee.value
 				for child in g.a.children_of(node)[1..] {
 					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 				}
@@ -120,14 +146,35 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			// A method through a reference names the struct's method; the call
 			// dereferences the receiver for a value receiver.
 			target = '${owner.trim_left('&')}.${callee.value}'
-			g.method_targets[int(g.a.child(node, 0))] = target
+			record := Value{
+				typ:         .record
+				record_name: owner.trim_left('&')
+			}
+			if target !in g.functions && target !in g.signatures && target !in g.override_groups
+				&& g.function_field(record, callee.value) != none {
+				// `s.callback(x)` calls the function that a field holds.
+				g.abstract_methods[int(callee_id)] = callee.value
+				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
+			}
+			g.method_targets[int(callee_id)] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
+			if callee.kind == .selector && callee.children_count == 2 && callee.value == '$' {
+				// `x.$method(a)`
+				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
+			}
 			return g.failure(node, 'unsupported indirect call')
 		}
 		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {
 			return ''
 		}
-		if g.is_builtin_panic(node, callee.value in locals) {
+		if g.is_builtin_panic(node, callee.value in locals)
+			|| g.is_builtin_exit(node, callee.value in locals) {
 			for child in g.a.children_of(node)[1..] {
 				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 			}
@@ -192,11 +239,16 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	saved_bindings := g.return_bindings
 	saved_record := g.return_record
 	saved_enum := g.return_enum
+	saved_payload := g.return_payload
 	saved_branch := g.in_value_branch
 	saved_defer := g.in_defer
+	saved_scope := g.comptime_scope
+	g.next_symbol++
+	g.comptime_scope = g.next_symbol.str()
 	g.inline_exit = InlineExit{ active: true }
 	g.return_mode = function.return_mode
 	g.return_type = function.result_type
+	g.return_payload = g.payload_type_name(function)
 	g.return_element = function.result_element
 	g.return_fixed = function.result_fixed
 	g.return_bindings = function.return_bindings
@@ -208,6 +260,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.inline_exit = saved_exit
 		g.return_mode = saved_mode
 		g.return_type = saved_type
+		g.return_payload = saved_payload
 		g.return_element = saved_element
 		g.return_fixed = saved_fixed
 		g.return_bindings = saved_bindings
@@ -215,6 +268,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.return_enum = saved_enum
 		g.in_value_branch = saved_branch
 		g.in_defer = saved_defer
+		g.comptime_scope = saved_scope
 	}
 	for id in function.body {
 		// The standalone body proof checks defers. They cannot change
@@ -229,7 +283,20 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
 	}
 	state.path = g.inline_exit.path
-	return g.inline_exit.value
+	result := if function.body.any(g.contains_defer(it)) {
+		g.rewritten_buffers(g.inline_exit.value)
+	} else {
+		g.inline_exit.value
+	}
+	if result.typ == .opaque && result.type_name == ''
+		&& !is_pointer_type(g.a.node(function.node).typ_text().trim_left('?!')) {
+		// The payload keeps the declared type, not that of one returned value.
+		return Value{
+			...result
+			type_name: g.return_payload
+		}
+	}
+	return result
 }
 
 fn (mut g Generator) capture_inline_exit(path string, value Value) {

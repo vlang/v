@@ -198,9 +198,11 @@ fn __exit(code int) {
 	sys_exit(code)
 }
 
+// __qsort sorts with the heapsort in bare_qsort_d_freestanding.c.v, which every
+// non-Linux bare runtime shares.
 @[export: 'qsort']
 fn __qsort(base voidptr, nmemb uint, size uint, sort_cb C.qsort_callback_func) {
-	panic('qsort() is not yet implemented in `-freestanding`')
+	bare_qsort(base, nmemb, size, sort_cb)
 }
 
 fn sys_read(fd i64, buf &u8, count u64) (i64, VlibcErrno) {

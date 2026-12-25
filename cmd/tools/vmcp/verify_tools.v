@@ -6,6 +6,7 @@
 module main
 
 import v.astjson
+import json2
 import os
 
 // spec_verify declares `v_verify`.
@@ -17,6 +18,18 @@ safety with an SMT solver, and report the verifier result. Needs Z3 or cvc5.',
 			'path':           SchemaProperty{
 				kind:        'string'
 				description: 'The .v file or directory to verify.'
+			}
+			'only':           SchemaProperty{
+				kind:        'string'
+				description: 'Select one function by exact name, including its proof dependencies.'
+			}
+			'equivalent':     SchemaProperty{
+				kind:        'string'
+				description: 'Compare the selected function with a named scalar reference.'
+			}
+			'agent':          SchemaProperty{
+				kind:        'boolean'
+				description: 'Return the structured verification report with unresolved goals.'
 			}
 			'solver_kind':    SchemaProperty{
 				kind:        'string'
@@ -45,6 +58,15 @@ fn tool_verify(ws &Workspace, arguments string) string {
 		return error_json('`${path}` does not exist')
 	}
 	mut compiler_args := ['verify']
+	for name in ['only', 'equivalent'] {
+		if !args.has(name) { continue }
+		only := args.required_str(name) or { return error_json(err.msg()) }
+		if only.starts_with('-') || only.contains('\x00') {
+			return error_json('invalid function name')
+		}
+		compiler_args << ['--${name}', only]
+	}
+	if args.boolean('agent', false) { compiler_args << '--agent' }
 	solver_kind := args.text('solver_kind', '')
 	if args.has('solver') {
 		return error_json('solver executables must be configured on the server')
@@ -66,7 +88,41 @@ fn tool_verify(ws &Workspace, arguments string) string {
 	}
 	compiler_args << path
 	run := run_compiler(ws, compiler_args)
+	if args.boolean('agent', false) && run.started() {
+		return verify_agent_json(ws, path, run)
+	}
 	return verify_json(ws, path, run)
+}
+
+fn verify_agent_json(ws &Workspace, path string, run CompilerRun) string {
+	// The tool launcher merges stderr, including first-build warnings, into stdout.
+	payload := run.output.trim_space().all_after_last('\n')
+	report := json2.decode[map[string]json2.Any](payload) or { return verify_json(ws, path, run) }
+	agent := report['agent'] or { return verify_json(ws, path, run) }
+	code := report['exit_code'] or { return verify_json(ws, path, run) }
+	skipped := report['skipped'] or { return verify_json(ws, path, run) }
+	if !agent.bool() || code.int() != run.exit_code {
+		return verify_json(ws, path, run)
+	}
+	mut w := astjson.Writer{}
+	w.begin_object()
+	w.key('path')
+	w.string(ws.relative(path))
+	w.key('command')
+	w.string(run.command)
+	w.key('started')
+	w.boolean(true)
+	w.key('exit_code')
+	w.number(run.exit_code)
+	w.key('result')
+	w.string(if run.exit_code == 0 && skipped.int() > 0 {
+		'partial'
+	} else {
+		verify_result(run.exit_code)
+	})
+	w.key_raw('report', payload)
+	w.end_object()
+	return w.str()
 }
 
 // verify_result names the meaning of a `v verify` exit code.
