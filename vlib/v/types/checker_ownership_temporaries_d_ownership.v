@@ -1224,6 +1224,10 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		}
 	}
 	if node.kind == .prefix && node.value == '...' { return false }
+	// A cast to a number, such as the element of `[u8(n)]`, makes a new value without storage.
+	if node.kind == .cast_expr && ownership_type_has_no_storage(typ) {
+		return true
+	}
 	if node.kind == .cast_expr && visiting.len == 0 && node.children_count == 1 {
 		child := tc.a.child(&node, 0)
 		if unalias_type(tc.resolve_type(child)).source_type_id() != typ.source_type_id() {
