@@ -6888,10 +6888,33 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 	}
 }
 
+// ownership_autofree_returns_param_variant_copy reports `return e` of a by-value
+// sum or interface parameter `e` that a smartcast narrows to a variant, such as
+// `if e is Leaf { return e }`. Autofree returns a copy of the variant, so the
+// caller owns the result and does not borrow the argument.
+fn (tc &TypeChecker) ownership_autofree_returns_param_variant_copy(fn_name string, param_idx int, id flat.NodeId, param_type Type) bool {
+	declared := unalias_type(param_type)
+	if !tc.autofree_mode || (declared !is SumType && declared !is Interface) { return false }
+	variant := tc.resolve_type(id)
+	// The return copies the variant even when the copy shares storage through a
+	// pointer, so a copy in the caller would share the same storage.
+	return !semantic_types_equal(declared, unalias_type(variant))
+		&& tc.ownership_autofree_copies_parameter(fn_name, param_idx, id, variant)
+}
+
 // Match the independent copy inserted when a by-value parameter is stored in an
 // aggregate (see ownership_clone_autofree_aggregate_alias). Strings acquire their own
 // buffer. A type with an explicit destructor is copied only when it also has a clone.
 fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
+	mut seen := map[u32]bool{}
+	return tc.ownership_copy_has_independent_storage(typ, mut seen)
+		&& tc.ownership_autofree_copies_parameter(fn_name, param_idx, id, typ)
+}
+
+// ownership_autofree_copies_parameter reports a by-value parameter that autofree
+// copies when a literal stores it or a return gives it. The copy can still share
+// storage through a pointer (see ownership_copy_has_independent_storage).
+fn (tc &TypeChecker) ownership_autofree_copies_parameter(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode || unalias_type(typ) is Pointer
 		|| !tc.ownership_type_requires_destruction(typ)
 		|| (typ !is String && tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
@@ -6899,8 +6922,6 @@ fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string,
 		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
 		return false
 	}
-	mut seen := map[u32]bool{}
-	if !tc.ownership_copy_has_independent_storage(typ, mut seen) { return false }
 	if literal := tc.ownership_fn_literal_node(fn_name) {
 		// A fn literal has no separate declaration: its parameters belong to the
 		// literal node, and its body already runs inside the enclosing function's
@@ -9261,6 +9282,12 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 			}
 			if name == pname && tc.ownership_autofree_returns_mut_array_param_copy(fn_name, pi,
 				local_types[pname] or { Type(void_) }, local_types) {
+				tc.ownership_state().mark_fn_return_owned(fn_name)
+				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+				return
+			}
+			if name == pname && tc.ownership_autofree_returns_param_variant_copy(fn_name, pi,
+				expr_id, local_types[pname] or { Type(void_) }) {
 				tc.ownership_state().mark_fn_return_owned(fn_name)
 				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
 				return
