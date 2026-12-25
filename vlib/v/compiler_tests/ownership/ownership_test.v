@@ -7858,3 +7858,127 @@ fn main() {
 ")
 	assert ok.exit_code == 0, ok.output
 }
+
+// test_autofree_mut_loop_map_clone covers #36147: a `for mut row in rows` binding
+// is stored behind a pointer, but its value expression is already dereferenced,
+// so map.clone() must not add a second dereference (which produced `**row`).
+fn test_autofree_mut_loop_map_clone() {
+	source := "
+fn main() {
+	mut rows := [{
+		'a': 1
+	}]
+	for mut row in rows {
+		old := row.clone()
+		row['a'] = 2
+		println(old)
+	}
+	println(rows)
+}
+"
+	ok := run_autofree_check(ownership_compiler, 'autofree_mut_loop_map_clone', source)
+	assert ok.exit_code == 0, ok.output
+	run := os.exec([os.join_path(ownership_work_dir, 'autofree_mut_loop_map_clone', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ["{'a': 1}", "[{'a': 2}]"], run.output
+}
+
+// test_autofree_generic_map_method covers #36160: in autofree mode main-module
+// declarations use the `main__` C symbol prefix, so a generic specialization
+// calling a method on a map must target the same symbol.
+fn test_autofree_generic_map_method() {
+	source := "
+type Any = int | string
+
+fn (m map[string]Any) describe() string {
+	return 'map of \${m.len}'
+}
+
+fn encode[T](value T) string {
+	mut m := map[string]Any{}
+	m['value'] = Any(value)
+	return m.describe()
+}
+
+fn main() {
+	println(encode(1))
+}
+"
+	ok := run_autofree_program(ownership_compiler, 'autofree_generic_map_method', source)
+	assert ok.exit_code == 0, ok.output
+	assert ok.output.trim_space() == 'map of 1', ok.output
+}
+
+// test_autofree_comptime_generic_string_clone covers #36161: ownership transforms
+// insert a string clone that the compile-time evaluator must understand.
+fn test_autofree_comptime_generic_string_clone() {
+	source := "
+comptime fn first[T](items []T) T {
+	return items[0]
+}
+
+fn main() {
+	println($first(['a', 'b']))
+}
+"
+	ok := run_autofree_program(ownership_compiler, 'autofree_comptime_generic_string_clone', source)
+	assert ok.exit_code == 0, ok.output
+	assert ok.output.trim_space() == 'a', ok.output
+}
+
+// test_autofree_detached_spawn_drop covers #36162: a discarded spawn's result
+// must run its `drop()` even in autofree mode.
+fn test_autofree_detached_spawn_drop() {
+	source := "
+import time
+
+struct Res {
+	done chan int
+}
+
+fn (mut r Res) drop() {
+	r.done <- 1
+}
+
+fn work(done chan int) Res {
+	return Res{done}
+}
+
+fn main() {
+	done := chan int{cap: 1}
+	spawn work(done)
+	select {
+		_ := <-done { println('dropped') }
+		500 * time.millisecond { println('not dropped') }
+	}
+}
+"
+	ok := run_autofree_program(ownership_compiler, 'autofree_detached_spawn_drop', source)
+	assert ok.exit_code == 0, ok.output
+	assert ok.output.trim_space() == 'dropped', ok.output
+}
+
+// test_autofree_alias_fn_param covers #36159: an alias used in a function value's
+// parameter must remain compatible with the unaliased function type in autofree mode.
+fn test_autofree_alias_fn_param() {
+	source := "
+type Env = map[string]string
+
+fn run(callback fn (map[string]string) int) int {
+	return callback({
+		'home': '/root'
+	})
+}
+
+fn size(env Env) int {
+	return env.len
+}
+
+fn main() {
+	println(run(size))
+}
+"
+	ok := run_autofree_program(ownership_compiler, 'autofree_alias_fn_param', source)
+	assert ok.exit_code == 0, ok.output
+	assert ok.output.trim_space() == '1', ok.output
+}

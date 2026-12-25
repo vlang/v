@@ -10626,9 +10626,10 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		return t.make_ident(out_name)
 	}
 	if clean_id == flat.source_type_string {
-		clone_fn := if t.clone_shares_literals { 'string__clone_static' } else { 'string__clone' }
-		t.mark_fn_used(clone_fn)
-		return t.make_call_typed(clone_fn, [source], flat.source_type_string)
+		// `string.clone_static` is `@[inline]` and has no C symbol of its own, so
+		// transform-generated clones must call the real `string__clone` helper.
+		t.mark_fn_used('string__clone')
+		return t.make_call_typed('string__clone', [source], flat.source_type_string)
 	}
 	// A borrowed error, such as a module-level `IError` constant, is copied with the
 	// dynamic error clone: whoever receives the copy may free it, never the shared original.
@@ -12307,6 +12308,11 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		for has_shape(clean_base_type, .shared_type) {
 			clean_base_type = transform_trimmed_type_id(raw_base(clean_base_type))
 		}
+		base_node := t.node_value(base_id)
+		// A `for mut` binding (or heap-promoted local) is stored behind a pointer,
+		// but transform_expr already reads through that storage. Adding another
+		// dereference here would produce invalid C such as `**row`.
+		pointer_backed_value := base_node.kind == .ident && t.pointer_value_rvalues[base_node.value]
 		source_is_owned_temporary := !is_pointer_type(clean_base_type)
 			&& t.expr_is_owned_temporary(base_id)
 		mut source := t.transform_expr(base_id)
@@ -12314,7 +12320,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 			t.mark_fn_used('map__clone')
 			return t.make_call_typed('map__clone', [t.runtime_addr(source, base_type)], clean_type)
 		}
-		if is_pointer_type(clean_base_type) {
+		if is_pointer_type(clean_base_type) && !pointer_backed_value {
 			source = t.make_prefix(.mul, source)
 			t.annotate(source, clean_type)
 		}

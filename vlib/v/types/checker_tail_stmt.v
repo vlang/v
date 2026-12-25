@@ -11622,7 +11622,8 @@ pub fn (tc &TypeChecker) fn_param_compatible(actual &Type, expected &Type) bool 
 		return false
 	}
 	return !tc.fn_value_layouts_differ(actual, expected)
-		&& (tc.c_type(actual) == tc.c_type(expected) || fn_param_can_cast_userdata_param(actual, expected))
+		&& (tc.c_type(unalias_type(actual)) == tc.c_type(unalias_type(expected))
+			|| fn_param_can_cast_userdata_param(actual, expected))
 }
 
 // fn_value_layouts_differ reports whether a parameter or result type `actual` of a
