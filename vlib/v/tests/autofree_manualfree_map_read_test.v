@@ -532,6 +532,329 @@ fn store_twice() {
 	}
 }
 
+// Each element of an array gets the value of `init:`.
+@[manualfree]
+fn stored_by_init(m map[string]string) Item {
+	s := m['a']
+	return Item{
+		names: []string{len: 3, init: s}
+	}
+}
+
+@[manualfree]
+fn stored_by_init_in_mut_field(mut h Holder) {
+	s := h.texts['a']
+	h.names = []string{len: 3, init: s}
+}
+
+@[manualfree]
+fn stored_by_fixed_init(h &Holder) [3]string {
+	s := h.texts['a']
+	return [3]string{init: s}
+}
+
+@[manualfree]
+fn stored_items_by_init(h &Holder) []Item {
+	item := h.items['a']
+	return []Item{len: 2, init: item}
+}
+
+@[manualfree]
+fn stored_lists_by_init(h &Holder) [][]string {
+	list := h.lists['a']
+	return [][]string{len: 2, init: list}
+}
+
+// A `@[manualfree]` function stores its argument without a copy.
+@[manualfree]
+fn push(mut o Item, s string) {
+	o.names << s
+}
+
+@[manualfree]
+fn (mut o Item) push_method(s string) {
+	o.names << s
+}
+
+@[manualfree]
+fn same(s string) string {
+	return s
+}
+
+@[manualfree]
+fn (item Item) own_tag() string {
+	return item.tag
+}
+
+interface Pusher {
+mut:
+	push_method(s string)
+}
+
+fn wrapped_push(mut o Item, s string) {
+	push(mut o, s)
+}
+
+fn plain_push(mut o Item, s string) {
+	o.names << s
+}
+
+fn push_value[T](mut list []T, value T) {
+	list << value
+}
+
+fn pack(values ...string) []string {
+	return values
+}
+
+@[manualfree]
+fn passed_twice(m map[string]string) Item {
+	mut o := Item{}
+	s := m['a']
+	push(mut o, s)
+	push(mut o, s)
+	return o
+}
+
+@[manualfree]
+fn passed_and_stored(h &Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	push(mut o, s)
+	o.tag = s
+	return o
+}
+
+@[manualfree]
+fn passed_in_loop(h &Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	for _ in 0 .. 2 {
+		o.push_method(s)
+	}
+	return o
+}
+
+@[manualfree]
+fn passed_to_methods(h &Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	o.push_method(s)
+	mut p := Pusher(&o)
+	p.push_method(s)
+	return o
+}
+
+@[manualfree]
+fn passed_to_function_value(h &Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	f := push
+	f(mut o, s)
+	f(mut o, s)
+	return o
+}
+
+@[manualfree]
+fn passed_through(h &Holder) Item {
+	s := h.texts['a']
+	return Item{
+		tag:  same(s)
+		tag2: same(s)
+	}
+}
+
+@[manualfree]
+fn passed_receiver(h &Holder) Item {
+	item := h.items['a']
+	return Item{
+		tag:  item.own_tag()
+		tag2: item.own_tag()
+	}
+}
+
+@[manualfree]
+fn passed_to_plain_functions(h &Holder) Item {
+	mut o := Item{}
+	s := h.texts['a']
+	wrapped_push(mut o, s)
+	wrapped_push(mut o, s)
+	plain_push(mut o, s)
+	push_value(mut o.names, s)
+	push_value(mut o.names, s)
+	o.names << pack(s, s)
+	o.tag = s
+	return o
+}
+
+@[manualfree]
+fn sent_twice(m map[string]string) Item {
+	s := m['a']
+	ch := chan string{cap: 2}
+	ch <- s
+	ch <- s
+	a := <-ch
+	b := <-ch
+	return Item{
+		tag:  a
+		tag2: b
+	}
+}
+
+@[manualfree]
+fn sent_and_stored(h &Holder) Item {
+	s := h.texts['a']
+	ch := chan string{cap: 1}
+	select {
+		ch <- s {}
+	}
+	a := <-ch
+	return Item{
+		tag:  a
+		tag2: s
+	}
+}
+
+@[manualfree]
+fn sent_in_ordered_select(h &Holder) Item {
+	s := h.texts['a']
+	ch := chan string{cap: 1}
+	other := chan string{}
+	select {
+		ch <- s {}
+		other <- if s.len > 100 { 'x' } else { 'y' } {}
+	}
+	a := <-ch
+	return Item{
+		tag:  a
+		tag2: s
+	}
+}
+
+// The `defer` block runs after `return` took its value.
+@[manualfree]
+fn stored_in_defer(mut h Holder) string {
+	s := h.texts['a']
+	defer {
+		h.last = s
+	}
+	return s
+}
+
+@[manualfree]
+fn stored_through_pointer(h &Holder) Item {
+	s := h.texts['a']
+	p := &s
+	return Item{
+		tag:  *p
+		tag2: *p
+	}
+}
+
+@[manualfree]
+fn stored_from_first(h &Holder) Item {
+	list := h.lists['a']
+	return Item{
+		tag:   list.first()
+		tag2:  list.first()
+		names: list
+	}
+}
+
+type Name = string
+
+@[manualfree]
+fn stored_through_casts(h &Holder) Item {
+	s := h.texts['a']
+	name := Name(s)
+	return Item{
+		tag:   string(name)
+		tag2:  string(name)
+		names: [dump(s), s]
+	}
+}
+
+@[manualfree]
+fn stored_from_multi_declaration(h &Holder) Item {
+	s, item := h.texts['a'], h.items['a']
+	t, u := s, item.tag
+	return Item{
+		tag:   s
+		tag2:  item.tag
+		names: [t, u]
+	}
+}
+
+@[manualfree]
+fn sent_from_branches(h &Holder) Item {
+	s := h.texts['a']
+	ch := chan string{cap: 2}
+	ch <- if s.len > 0 { s } else { '' }
+	ch <- match s.len {
+		0 { '' }
+		else { s }
+	}
+	a := <-ch
+	b := <-ch
+	return Item{
+		tag:  a
+		tag2: b
+	}
+}
+
+fn store_unlisted_uses() {
+	x := 'ta'.repeat(4)
+	for _ in 0 .. 2 {
+		mut h := Holder{}
+		h.texts['a'] = 'ta'.repeat(4)
+		h.items['a'] = Item{
+			tag: 'ta'.repeat(4)
+		}
+		h.lists['a'] = ['ta'.repeat(4), 'ta'.repeat(4)]
+		assert stored_by_init(h.texts).names == [x, x, x]
+		stored_by_init_in_mut_field(mut h)
+		assert h.names == [x, x, x]
+		fixed := stored_by_fixed_init(&h)
+		assert fixed[0] + fixed[1] + fixed[2] == x + x + x
+		items := stored_items_by_init(&h)
+		assert items[0].tag + items[1].tag == x + x
+		assert stored_lists_by_init(&h) == [[x, x], [x, x]]
+		assert passed_twice(h.texts).names == [x, x]
+		both := passed_and_stored(&h)
+		assert both.names == [x] && both.tag == x
+		assert passed_in_loop(&h).names == [x, x]
+		assert passed_to_methods(&h).names == [x, x]
+		assert passed_to_function_value(&h).names == [x, x]
+		through := passed_through(&h)
+		assert through.tag + through.tag2 == x + x
+		receiver := passed_receiver(&h)
+		assert receiver.tag + receiver.tag2 == x + x
+		plain := passed_to_plain_functions(&h)
+		assert plain.names == [x, x, x, x, x, x, x] && plain.tag == x
+		sent := sent_twice(h.texts)
+		assert sent.tag + sent.tag2 == x + x
+		selected := sent_and_stored(&h)
+		assert selected.tag + selected.tag2 == x + x
+		ordered := sent_in_ordered_select(&h)
+		assert ordered.tag2 == x
+		deferred := stored_in_defer(mut h)
+		assert deferred + h.last == x + x
+		pointer := stored_through_pointer(&h)
+		assert pointer.tag + pointer.tag2 == x + x
+		first := stored_from_first(&h)
+		assert first.tag + first.tag2 == x + x && first.names == [x, x]
+		casts := stored_through_casts(&h)
+		assert casts.tag + casts.tag2 == x + x && casts.names == [x, x]
+		multi := stored_from_multi_declaration(&h)
+		assert multi.tag + multi.tag2 == x + x && multi.names == [x, x]
+		branches := sent_from_branches(&h)
+		assert branches.tag + branches.tag2 == x + x
+		assert h.texts['a'] == x
+		assert h.items['a'].tag == x
+		assert h.lists['a'] == [x, x]
+	}
+}
+
 fn main() {
 	mut c := Conn{}
 	c.states['a'] = State{1, ['x'.repeat(2), 'y'.repeat(2)]}
@@ -558,6 +881,7 @@ fn main() {
 	assert c.states['a'].names == ['xx', 'yy']
 	use_after_change()
 	store_twice()
+	store_unlisted_uses()
 	println('ok')
 }
 "
