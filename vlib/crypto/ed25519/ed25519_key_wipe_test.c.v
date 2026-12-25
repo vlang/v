@@ -46,37 +46,90 @@ fn skip_prealloc() bool {
 	return false
 }
 
-// Secrets holds what signing with `seed` computes on the way, worked out here before the search.
+// add_bytes registers the first and the last part of the `n` bytes at `p`. The search does not look
+// at the stack, so a secret held in a fixed array there is registered without leaving a copy.
+fn add_bytes(p &u8, n int) {
+	assert n >= part_size
+	C.key_scan_add(p, part_size)
+	C.key_scan_add(unsafe { p + n - part_size }, part_size)
+}
+
+// Secrets holds what signing with `seed` computes on the way, worked out here before the search. It is
+// kept in fixed arrays on the stack, and every heap copy made while working it out is wiped, so that
+// the code under test cannot be handed memory that still holds one.
 struct Secrets {
-	seed       []u8
-	seed_hash  []u8 // SHA-512 of the seed: the scalar bytes, then the prefix
-	clamped    []u8 // the scalar bytes after clamping, before the reduction
-	scalar     []u8 // the clamped and reduced secret scalar
-	msg_digest []u8 // SHA-512 of the prefix and the message
-	nonce      []u8 // the reduced nonce r
+mut:
+	seed       [32]u8
+	seed_hash  [64]u8 // SHA-512 of the seed: the scalar bytes, then the prefix
+	clamped    [32]u8 // the scalar bytes after clamping, before the reduction
+	scalar     [32]u8 // the clamped and reduced secret scalar
+	msg_digest [64]u8 // SHA-512 of the prefix and the message
+	nonce      [32]u8 // the reduced nonce r
+}
+
+// take copies `src` into the `n` bytes at `dst` and then wipes and releases `src`. Slicing a fixed
+// array would copy it to the heap, so the destination is written through a pointer.
+fn take(dst &u8, n int, mut src []u8) {
+	for i in 0 .. n {
+		unsafe {
+			dst[i] = src[i]
+		}
+	}
+	subtle.secure_zero(mut src)
+	unsafe { src.free() }
+}
+
+// heap_copy returns a heap copy of the `n` bytes at `src`, for a call that takes a slice. The caller
+// wipes and releases it.
+fn heap_copy(src &u8, n int) []u8 {
+	mut out := []u8{len: n}
+	for i in 0 .. n {
+		out[i] = unsafe { src[i] }
+	}
+	return out
 }
 
 fn secrets_of(seed []u8, message []u8) Secrets {
-	h := sha512.sum512(seed)
-	mut s := edwards25519.new_scalar()
-	s.set_bytes_with_clamping(h[..32]) or { panic(err) }
-	mut clamped := h[..32].clone()
-	clamped[0] &= 248
-	clamped[31] &= 63
-	clamped[31] |= 64
-	mut digest_input := h[32..].clone()
-	digest_input << message
-	msg_digest := sha512.sum512(digest_input)
-	mut r := edwards25519.new_scalar()
-	r.set_uniform_bytes(msg_digest) or { panic(err) }
-	return Secrets{
-		seed:       seed.clone()
-		seed_hash:  h
-		clamped:    clamped
-		scalar:     s.bytes()
-		msg_digest: msg_digest
-		nonce:      r.bytes()
+	mut sec := Secrets{}
+	for i in 0 .. 32 {
+		sec.seed[i] = seed[i]
 	}
+	mut h := sha512.sum512(seed)
+	take(unsafe { &sec.seed_hash[0] }, 64, mut h)
+	for i in 0 .. 32 {
+		sec.clamped[i] = sec.seed_hash[i]
+	}
+	sec.clamped[0] &= 248
+	sec.clamped[31] &= 63
+	sec.clamped[31] |= 64
+	mut s := edwards25519.new_scalar()
+	mut low := heap_copy(unsafe { &sec.seed_hash[0] }, 32)
+	s.set_bytes_with_clamping(low) or { panic(err) }
+	subtle.secure_zero(mut low)
+	unsafe { low.free() }
+	mut s_bytes := s.bytes()
+	take(unsafe { &sec.scalar[0] }, 32, mut s_bytes)
+	s.wipe()
+	mut digest_input := []u8{len: 32 + message.len}
+	for i in 0 .. 32 {
+		digest_input[i] = sec.seed_hash[32 + i]
+	}
+	for i, b in message {
+		digest_input[32 + i] = b
+	}
+	mut msg_digest := sha512.sum512(digest_input)
+	subtle.secure_zero(mut digest_input)
+	unsafe { digest_input.free() }
+	mut wide := heap_copy(unsafe { &msg_digest[0] }, 64)
+	take(unsafe { &sec.msg_digest[0] }, 64, mut msg_digest)
+	mut r := edwards25519.new_scalar()
+	r.set_uniform_bytes(wide) or { panic(err) }
+	subtle.secure_zero(mut wide)
+	unsafe { wide.free() }
+	mut r_bytes := r.bytes()
+	take(unsafe { &sec.nonce[0] }, 32, mut r_bytes)
+	r.wipe()
+	return sec
 }
 
 fn test_key_scan_sees_what_is_left() {
@@ -108,15 +161,15 @@ fn test_sign_leaves_no_secret() {
 	before := priv.clone()
 	for message in ['', 'abc',
 		'a longer message that spans more than one block of SHA-512, '.repeat(4)] {
-		sec := secrets_of(unsafe { seed[..] }, message.bytes())
+		mut sec := secrets_of(unsafe { seed[..] }, message.bytes())
 		C.key_scan_reset()
-		add_pattern(sec.seed) // bits 0, 1
-		add_pattern(sec.seed_hash[..32]) // bits 2, 3
-		add_pattern(sec.seed_hash[32..]) // bits 4, 5
-		add_pattern(sec.scalar) // bits 6, 7
-		add_pattern(sec.msg_digest) // bits 8, 9
-		add_pattern(sec.nonce) // bits 10, 11
-		add_pattern(sec.clamped) // bits 12, 13
+		add_bytes(unsafe { &sec.seed[0] }, 32) // bits 0, 1
+		add_bytes(unsafe { &sec.seed_hash[0] }, 32) // bits 2, 3
+		add_bytes(unsafe { &sec.seed_hash[32] }, 32) // bits 4, 5
+		add_bytes(unsafe { &sec.scalar[0] }, 32) // bits 6, 7
+		add_bytes(unsafe { &sec.msg_digest[0] }, 64) // bits 8, 9
+		add_bytes(unsafe { &sec.nonce[0] }, 32) // bits 10, 11
+		add_bytes(unsafe { &sec.clamped[0] }, 32) // bits 12, 13
 		C.key_scan_begin()
 		sig := ed25519.sign(unsafe { priv[..] }, message.bytes()) or { panic(err) }
 		found := C.key_scan_end()
@@ -132,14 +185,14 @@ fn test_new_key_from_seed_leaves_no_secret() {
 	}
 	seed := []u8{len: ed25519.seed_size, init: u8(index * 11 + 7)}
 	before := seed.clone()
-	sec := secrets_of(unsafe { seed[..] }, []u8{})
+	mut sec := secrets_of(unsafe { seed[..] }, []u8{})
 	C.key_scan_reset()
 	// The returned private key holds the seed, so it is wiped before the final search.
-	add_pattern(seed.clone()) // bits 0, 1
-	add_pattern(sec.seed_hash[..32]) // bits 2, 3
-	add_pattern(sec.seed_hash[32..]) // bits 4, 5
-	add_pattern(sec.scalar) // bits 6, 7
-	add_pattern(sec.clamped) // bits 8, 9
+	add_bytes(unsafe { &sec.seed[0] }, 32) // bits 0, 1
+	add_bytes(unsafe { &sec.seed_hash[0] }, 32) // bits 2, 3
+	add_bytes(unsafe { &sec.seed_hash[32] }, 32) // bits 4, 5
+	add_bytes(unsafe { &sec.scalar[0] }, 32) // bits 6, 7
+	add_bytes(unsafe { &sec.clamped[0] }, 32) // bits 8, 9
 	C.key_scan_begin()
 	mut priv := ed25519.new_key_from_seed(unsafe { seed[..] })
 	mut same := priv.len == ed25519.private_key_size
@@ -191,6 +244,13 @@ fn test_key_scan_keeps_released_blocks() {
 	C.key_scan_add(&secret[0], part_size)
 	C.key_scan_add(&secret[32 - part_size], part_size)
 	assert C.key_scan_end() == 0
+	// Released blocks too large to keep make the search report that it cannot tell.
+	C.key_scan_reset()
+	C.key_scan_keep_released()
+	C.key_scan_begin()
+	mut huge := []u8{len: 2 * 1024 * 1024}
+	unsafe { huge.free() }
+	assert C.key_scan_end() == ~u64(0)
 }
 
 fn test_generate_key_leaves_no_seed() {
