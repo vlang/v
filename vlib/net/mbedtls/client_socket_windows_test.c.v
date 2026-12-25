@@ -11,9 +11,11 @@ const test_key = $embed_file('../testdata/localhost_test_key.pem').to_string()
 
 fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
 
-// The hooks wrap three calls of the generated code: the TLS handshake, which can then be told to
-// ask for a retry, closesocket, whose failures are counted, and WSASocketW, which can be told
-// to refuse a socket and remembers the sockets it made.
+// The hooks wrap four calls of the generated code: the TLS handshake, which can then be told to
+// ask for a retry, closesocket, whose failures are counted, WSASocketW, which can be told
+// to refuse a socket, remembers the sockets it made and counts those asked for without
+// WSA_FLAG_NO_HANDLE_INHERIT, and mbedtls_net_free, where a context whose socket is closed
+// already is counted.
 #include "@VMODROOT/vlib/net/mbedtls/testdata/client_socket_windows_hooks.h"
 
 fn C.v_mbedtls_test_ask_for_retries(ssl &C.mbedtls_ssl_context, code int, times int)
@@ -22,6 +24,8 @@ fn C.v_mbedtls_test_failed_close_count() int
 fn C.v_mbedtls_test_refuse_sockets(times int)
 fn C.v_mbedtls_test_sockets_not_refused_yet() int
 fn C.v_mbedtls_test_open_socket_count() int
+fn C.v_mbedtls_test_inheritable_socket_count() int
+fn C.v_mbedtls_test_stale_free_count() int
 
 fn testsuite_begin() {
 	// A collection suspends the other threads. Seen with tcc: it suspended one that was inside
@@ -91,6 +95,7 @@ fn check_dial(family net.AddrFamily, host string, retry_code int) ! {
 	listener.shutdown()!
 	assert buf[..n].bytestr() == 'ping', host
 	assert !inheritable, 'the socket dialed to `${host}` is inheritable'
+	assert C.v_mbedtls_test_inheritable_socket_count() == 0, 'a socket was made inheritable for `${host}`, whatever its flag says now'
 	assert open_socket_count() == before, 'a socket is still open after dialing `${host}`'
 }
 
@@ -144,8 +149,10 @@ fn test_dial_takes_the_address_that_mbedtls_takes_and_a_failed_handshake_leaves_
 	mut conn := mbedtls.new_ssl_conn(validate: false)!
 	mut message := ''
 	failed_closes := C.v_mbedtls_test_failed_close_count()
+	stale_frees := C.v_mbedtls_test_stale_free_count()
 	conn.dial('localhost', port) or { message = err.msg() }
-	closed_twice := C.v_mbedtls_test_failed_close_count() - failed_closes
+	closed_twice := C.v_mbedtls_test_failed_close_count() - failed_closes +
+		C.v_mbedtls_test_stale_free_count() - stale_frees
 	family := server.wait()!
 	listener4.close()!
 	listener6.close()!
@@ -162,6 +169,7 @@ fn check_failed_dial(host string, port int, refused_sockets int, code int) ! {
 	mut conn := mbedtls.new_ssl_conn(validate: false)!
 	before := open_socket_count()
 	failed_closes := C.v_mbedtls_test_failed_close_count()
+	stale_frees := C.v_mbedtls_test_stale_free_count()
 	C.v_mbedtls_test_refuse_sockets(refused_sockets)
 	conn.dial(host, port) or {
 		not_refused := C.v_mbedtls_test_sockets_not_refused_yet()
@@ -169,6 +177,8 @@ fn check_failed_dial(host string, port int, refused_sockets int, code int) ! {
 		assert err.code() == code, '`${host}:${port}`: ${err}'
 		assert not_refused == 0, '`${host}`: the dial asked for fewer sockets than were to be refused'
 		assert C.v_mbedtls_test_failed_close_count() == failed_closes, '`${host}`: the failed dial closed something that is not an open socket'
+		assert C.v_mbedtls_test_stale_free_count() == stale_frees, '`${host}`: the failed dial freed a socket that was closed already'
+		assert C.v_mbedtls_test_inheritable_socket_count() == 0, '`${host}`: a socket was made inheritable'
 		assert open_socket_count() == before, '`${host}`: the failed dial left a socket open'
 		return
 	}

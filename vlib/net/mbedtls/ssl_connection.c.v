@@ -1105,7 +1105,8 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 
 // net_connect does what mbedtls_net_connect does for TCP, with a socket that child processes
 // do not inherit on Windows. It tries each address of `hostname`, and returns 0 with the
-// connected socket in `ctx`, or an mbedtls error code with no socket left open. A port outside
+// connected socket in `ctx`, or an mbedtls error code with no socket left open and `ctx` as it
+// was, where mbedtls_net_connect sets its socket to -1 once it has an address. A port outside
 // 0 to 65535 counts as an unknown host; mbedtls_net_connect would connect to another port.
 fn net_connect(mut ctx C.mbedtls_net_context, hostname string, port int) int {
 	// The brackets keep the colons of a bare IPv6 address apart from the port.
@@ -1136,6 +1137,9 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 	if s.opened {
 		return error('net.mbedtls SSLConn.dial, the ssl connection was already open')
 	}
+	// An earlier connect() or dial() can have left the number of a socket here. It is not this
+	// dial's to close when it fails.
+	s.server_fd.fd = -1
 	mut connected := false
 	defer {
 		if !connected {

@@ -8,7 +8,13 @@ import time
 // Child processes must not inherit the sockets that SChannel clients open: while a child that has
 // a copy is running, the server never sees the end of a connection that the client closed.
 
+// The header wraps the two calls that make a socket and counts the sockets that a child process
+// could inherit at the moment they are made. It comes before every other include, vschannel.c's
+// among them.
+#preinclude "@VEXEROOT/vlib/net/http/testdata/vschannel_socket_windows_hooks.h"
+
 fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
+fn C.v_schannel_test_inheritable_socket_count() int
 
 struct ClientSockets {
 	sockets     int  // how many handles of this process have the client's local port
@@ -102,6 +108,7 @@ fn check_client_socket(client fn (port int)) ! {
 	assert report.sockets == 1
 	assert report.child_alive, 'the child ended too early for this test to show anything'
 	assert !report.inheritable && report.ended, 'inheritable client socket: ${report.inheritable}, the server saw the connection end: ${report.ended}'
+	assert C.v_schannel_test_inheritable_socket_count() == 0, 'a socket of this process was made inheritable, whatever its flag says now'
 }
 
 fn fetch_and_fail(port int, enable_http2 bool) {

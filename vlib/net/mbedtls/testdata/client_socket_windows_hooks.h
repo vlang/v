@@ -3,8 +3,13 @@
 
 #include <winsock2.h>
 #include <mbedtls/ssl.h>
+#include <mbedtls/net_sockets.h>
 
-/* Test-only wrappers for calls that the generated V code makes. The mbedtls library is compiled
+#ifndef WSA_FLAG_NO_HANDLE_INHERIT
+#define WSA_FLAG_NO_HANDLE_INHERIT 0x80
+#endif
+
+/* Test-only wrappers for four calls that the generated V code makes. The mbedtls library is compiled
  * apart, so its own calls are not affected. */
 
 static mbedtls_ssl_context *v_mbedtls_test_retry_ssl = NULL;
@@ -12,6 +17,8 @@ static int v_mbedtls_test_retry_code = 0;
 static int v_mbedtls_test_retries_left = 0;
 static int v_mbedtls_test_failed_closes = 0;
 static int v_mbedtls_test_refused_sockets = 0;
+static int v_mbedtls_test_inheritable_sockets = 0;
+static int v_mbedtls_test_stale_frees = 0;
 
 /* The handles of the sockets that the generated code made. A handle is kept after its socket is
  * closed, so that the count below shows a socket that should be gone. */
@@ -66,6 +73,32 @@ static int v_mbedtls_test_open_socket_count(void)
 	return v_mbedtls_test_too_many_sockets ? -1000000 : open;
 }
 
+/* How many sockets the generated code asked for without WSA_FLAG_NO_HANDLE_INHERIT. Clearing
+ * the flag of such a socket afterwards leaves a moment in which a child process inherits it. */
+static int v_mbedtls_test_inheritable_socket_count(void)
+{
+	return v_mbedtls_test_inheritable_sockets;
+}
+
+/* How many times the generated code freed a context whose socket was closed already. The close
+ * that mbedtls_net_free then makes is inside the library, where closesocket is not wrapped. */
+static int v_mbedtls_test_stale_free_count(void)
+{
+	return v_mbedtls_test_stale_frees;
+}
+
+static void v_mbedtls_test_net_free(mbedtls_net_context *ctx)
+{
+	if (ctx != NULL && ctx->fd != -1) {
+		int type = 0;
+		int size = sizeof(type);
+		if (getsockopt(ctx->fd, SOL_SOCKET, SO_TYPE, (char *)&type, &size) != 0) {
+			v_mbedtls_test_stale_frees++;
+		}
+	}
+	mbedtls_net_free(ctx);
+}
+
 static int v_mbedtls_test_ssl_handshake(mbedtls_ssl_context *ssl)
 {
 	if (ssl == v_mbedtls_test_retry_ssl && v_mbedtls_test_retries_left > 0) {
@@ -92,6 +125,9 @@ static SOCKET v_mbedtls_test_WSASocketW(int af, int type, int protocol, LPWSAPRO
 		WSASetLastError(WSAEMFILE);
 		return INVALID_SOCKET;
 	}
+	if ((flags & WSA_FLAG_NO_HANDLE_INHERIT) == 0) {
+		v_mbedtls_test_inheritable_sockets++;
+	}
 	SOCKET handle = WSASocketW(af, type, protocol, info, g, flags);
 	if (handle != INVALID_SOCKET) {
 		int i = 0;
@@ -112,5 +148,6 @@ static SOCKET v_mbedtls_test_WSASocketW(int af, int type, int protocol, LPWSAPRO
 #define mbedtls_ssl_handshake v_mbedtls_test_ssl_handshake
 #define WSASocketW v_mbedtls_test_WSASocketW
 #define closesocket v_mbedtls_test_closesocket
+#define mbedtls_net_free v_mbedtls_test_net_free
 
 #endif
