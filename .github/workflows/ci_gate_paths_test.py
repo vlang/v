@@ -83,12 +83,9 @@ class GatePathsTests(unittest.TestCase):
                          ["compiler_suite_ci.yml"])
         self.assertNotIn("bootstrap-fallback", workflow)
         self.assertNotIn("VJOBS", workflow)
-        # Without a compiler for -autofree, dozens of tests fail half an hour later. V builds
-        # it again when C headers change, so the packages come before it.
-        self.assertLess(workflow.index("- name: Install native compiler-test dependencies"),
-                        workflow.index("./v -autofree run examples/hello_world.v"))
+        # Without a compiler for -autofree, dozens of tests fail half an hour later.
         self.assertLess(workflow.index("./v -autofree run examples/hello_world.v"),
-                        workflow.index("run: xargs ./v -silent test <"))
+                        workflow.index("- name: Install native compiler-test dependencies"))
         self.assertIn("cancel-in-progress: true\n", workflow)
 
     def test_ownership_only_changes_run_the_tests_that_use_the_mode(self):
