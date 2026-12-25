@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 import ci_gate_paths as gate
+import select_compiler_tests
 
 
 class GatePathsTests(unittest.TestCase):
@@ -47,16 +48,63 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("group: posix-capture-abi-${{ github.ref == 'refs/heads/master' "
                       "&& github.sha || github.ref }}\n  cancel-in-progress: true\n", workflow)
 
+    def test_posix_capture_builds_s390x_compilers_on_the_host(self):
+        workflow = (gate.ROOT / "posix_capture_abi_ci.yml").read_text(encoding="utf-8")
+        lane = workflow[workflow.index("  s390x_linux:\n"):workflow.index("\n  linux:\n")]
+        # The C compilers of a bootstrap take half an hour under QEMU.
+        self.assertNotRegex(lane, r"(?m)^ +make$")
+        steps = [lane.index(step) for step in (
+            "bootstrap_emulated.sh snapshot s390x", "bootstrap_emulated.sh generate s390x",
+            "make --no-print-directory -C vbootstrap.project",
+            "bootstrap_emulated.sh install s390x", "V_CI_VPROD_STAGE=generate",
+            "make --no-print-directory -C vprod.project", "V_CI_VPROD_STAGE=install",
+            "            ./v test vlib/os\n")]
+        self.assertEqual(steps, sorted(steps))
+        # The s390x job of master covers the rest for a pull request.
+        self.assertIn("            if test '${{ github.event_name }}' != pull_request; then\n"
+                      "              ./v test vlib/builtin vlib/encoding/binary\n"
+                      "              ./v test vlib/v/tests/fns/closure_test.v\n"
+                      "            fi\n", lane)
+        master = (gate.ROOT / "s390x_linux_ci.yml").read_text(encoding="utf-8")
+        for tests in ("vlib/builtin", "vlib/os vlib/encoding/binary",
+                      "vlib/v/tests/fns/closure_test.v"):
+            self.assertIn(f"            ./v test {tests}\n", master)
+
     def test_pull_requests_run_the_whole_compiler_suite_once(self):
         suite = re.compile(r"(?m)^ +(?:run: )?\./v (?:-\S+ )*test vlib/v/?$")
         users = {path.name for path in gate.ROOT.glob("*.yml")
                  if suite.search(path.read_text(encoding="utf-8"))}
-        self.assertEqual(users, {"compiler_suite_ci.yml"})
+        self.assertEqual(users, set())
         workflow = (gate.ROOT / "compiler_suite_ci.yml").read_text(encoding="utf-8")
         # An unoptimized compiler or fewer workers make the suite up to twice as slow.
+        self.assertIn("run: xargs ./v -silent test <", workflow)
+        self.assertEqual([path.name for path in gate.ROOT.glob("*.yml")
+                          if "select_compiler_tests.py" in path.read_text(encoding="utf-8")],
+                         ["compiler_suite_ci.yml"])
         self.assertNotIn("bootstrap-fallback", workflow)
         self.assertNotIn("VJOBS", workflow)
         self.assertIn("cancel-in-progress: true\n", workflow)
+
+    def test_ownership_only_changes_run_the_tests_that_use_the_mode(self):
+        ownership = "vlib/v/types/checker_ownership_d_ownership.v"
+        users = ["vlib/v/gen/c/b_test.v"]
+        existing = {"vlib/v/gen/c/b_test.v", "vlib/v/tests/a_test.v", "vlib/v/tests/c_test.c.v"}
+        whole = ["vlib/v/"]
+        for changed, expected in (
+            ([ownership], users),
+            ([ownership, "vlib/v/tests/a_test.v", "vlib/v/tests/c_test.c.v", "doc/docs.md"],
+             ["vlib/v/gen/c/b_test.v", "vlib/v/tests/a_test.v", "vlib/v/tests/c_test.c.v"]),
+            ([ownership, "vlib/v/tests/removed_test.v"], users),
+            ([ownership, "vlib/v/types/checker.v"], whole),
+            ([ownership, "vlib/v/types/checker_ownership_notd_ownership.v"], whole),
+            ([ownership, "vlib/builtin/array.v"], whole),
+            ([ownership, "vlib/v/compiler_tests/testdata/x.vv"], whole),
+            ([ownership, ".github/workflows/compiler_suite_ci.yml"], whole),
+            (["vlib/v/tests/a_test.v"], whole),
+            ([], whole),
+        ):
+            with self.subTest(changed=changed):
+                self.assertEqual(select_compiler_tests.select(changed, users, existing), expected)
 
     def test_autofree_workflow_starts_for_the_tests_that_it_runs(self):
         # Test discovery leaves these tests out: one that is not named here runs nowhere.

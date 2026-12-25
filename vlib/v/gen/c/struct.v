@@ -2843,7 +2843,7 @@ fn (mut g FlatGen) gen_promoted_struct_defaults(type_name_id u32, designator_pre
 	defaults_type_id := if lookup_name in g.tc.structs {
 		lookup_name
 	} else {
-		type_name_id
+		g.tc.unlocked_struct_specialization(type_name_id) or { type_name_id }
 	}
 	if defaults_type_id !in g.tc.structs {
 		return has
@@ -2961,6 +2961,15 @@ fn (g &FlatGen) resolved_struct_decl_name(type_name_id u32) u32 {
 	decl_module := g.tc.struct_modules[type_name_id] or { return type_name_id }
 	if decl_module !in ['', 'main'] { return type_name_id }
 	return flat.source_type_composition_two(.qualified, flat.source_type_id('main'), type_name_id)
+}
+
+// registered_struct_name returns the name that the fields of a struct are registered
+// under: `mod.Box[Doc]` for `mod.Box[main.Doc]`, which locks the program type `Doc`.
+fn (g &FlatGen) registered_struct_name(type_name_id u32) u32 {
+	if type_name_id in g.tc.structs { return type_name_id }
+	return g.tc.unlocked_struct_specialization(type_name_id) or {
+		g.tc.qualify_type_name(type_name_id)
+	}
 }
 
 // gen_default_value_for_type emits default value for type output for c.
@@ -3092,11 +3101,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		mut set_fields := map[string]bool{}
 		type_name_id := clean_typ.source_type_id()
 		mut has_field := g.gen_struct_default_fields(g.resolved_struct_decl_name(type_name_id), mut set_fields, false)
-		sname_id := if type_name_id in g.tc.structs {
-			type_name_id
-		} else {
-			g.tc.qualify_type_name(type_name_id)
-		}
+		sname_id := g.registered_struct_name(type_name_id)
 		if sname_id in g.tc.structs {
 			for f in g.tc.structs[sname_id] {
 				if f.name in set_fields {
@@ -3423,11 +3428,7 @@ fn (mut g FlatGen) gen_params_struct_arg(typ types.Type, node flat.Node, field_s
 			has_field = true
 		}
 		type_name_id := typ.source_type_id()
-		sname_id := if type_name_id in g.tc.structs {
-			type_name_id
-		} else {
-			g.tc.qualify_type_name(type_name_id)
-		}
+		sname_id := g.registered_struct_name(type_name_id)
 		has_field = g.gen_struct_default_fields(typ.source_type_id(), mut set_fields, has_field)
 		if sname_id in g.tc.structs {
 			for f in g.tc.structs[sname_id] {
