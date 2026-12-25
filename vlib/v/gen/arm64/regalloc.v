@@ -165,7 +165,9 @@ fn (mut g Gen) record_regalloc_stats(func &ssa.Function, pairs int) {
 struct LiveInterval {
 	value int
 mut:
-	uses          int
+	uses int
+	// Eviction cost used by linear_scan: loop-weighted when computed, else 0.
+	spill_cost    int
 	start         int
 	end           int
 	crosses       bool
@@ -651,6 +653,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	}
 	if !has_unmodeled_flow && g.ra_crossing.len > 0 {
 		g.extend_cross_block_intervals(func)
+	}
+	// Uses inside loops run repeatedly, so weigh them higher before the
+	// intervals are copied into the linear-scan lists. An unmodeled terminator
+	// leaves the CFG incomplete, so skip loop analysis in that case.
+	if !has_unmodeled_flow {
+		g.regalloc_weight_loop_intervals(g.regalloc_loop_depths(func))
 	}
 	// Resolve copies before allocating registers. Forwarding a pointer
 	// makes it live through the argument computations up to the call.
@@ -1589,6 +1597,99 @@ fn (mut g Gen) extend_cross_block_intervals(func &ssa.Function) {
 	}
 }
 
+// regalloc_loop_depths returns the loop nesting depth of every block by
+// position. A CFG edge whose target is not after its source in layout order is
+// treated as a loop back edge; the edge's natural loop (its header and every
+// block that reaches the predecessor without passing through the header) gets
+// +1, capped at 4. The reverse predecessor walk has a small step budget so an
+// unusual CFG cannot make allocation quadratic.
+fn (g &Gen) regalloc_loop_depths(func &ssa.Function) []int {
+	nblocks := func.blocks.len
+	mut depths := []int{len: nblocks}
+	if nblocks <= 1 {
+		return depths
+	}
+	g.regalloc_build_predecessors(func)
+	mut visited := []int{len: nblocks}
+	mut stamp := 0
+	mut budget := 16 * nblocks
+	for pred in 0 .. nblocks {
+		if budget <= 0 {
+			break
+		}
+		mut left, mut right := g.regalloc_successors(func.blocks[pred])
+		if right == left {
+			right = -1
+		}
+		for succ_id in [left, right] {
+			if succ_id < 0 || budget <= 0 {
+				continue
+			}
+			header := g.regalloc_block_index(succ_id)
+			if header < 0 || header > pred {
+				continue
+			}
+			stamp++
+			visited[header] = stamp
+			mut work := [header]
+			if pred != header {
+				visited[pred] = stamp
+				work << pred
+			}
+			for work.len > 0 && budget > 0 {
+				budget--
+				bi := work.pop()
+				if depths[bi] < 4 {
+					depths[bi]++
+				}
+				if bi == header {
+					continue
+				}
+				for pred_at in g.ra_pred_start[bi] .. g.ra_pred_start[bi + 1] {
+					p := g.ra_preds[pred_at]
+					if visited[p] != stamp {
+						visited[p] = stamp
+						work << p
+					}
+				}
+			}
+		}
+	}
+	return depths
+}
+
+// regalloc_use_weight returns the relative cost of one use at loop `depth`.
+@[inline]
+fn regalloc_use_weight(depth int) int {
+	return 1 + 2 * arm64_min_int(depth, 3)
+}
+
+// regalloc_weight_loop_intervals sets each interval's spill cost by adding up
+// the weights of its uses. Cross-block and phi uses have recorded use links;
+// the remaining uses are in the defining block.
+fn (mut g Gen) regalloc_weight_loop_intervals(depths []int) {
+	for i in 0 .. g.ra_list.len {
+		iv := g.ra_list[i]
+		mut cost := 0
+		mut linked := 0
+		mut link := g.ra_use_heads[i]
+		for link != 0 {
+			use := g.ra_links[link - 1]
+			depth := if use.block >= 0 && use.block < depths.len { depths[use.block] } else { 0 }
+			cost += regalloc_use_weight(depth)
+			linked++
+			link = use.next
+		}
+		local_uses := iv.uses - linked
+		if local_uses > 0 {
+			bi := g.ra_value_block[iv.value - g.slot_value_base]
+			depth := if bi >= 0 && bi < depths.len { depths[bi] } else { 0 }
+			cost += local_uses * regalloc_use_weight(depth)
+		}
+		g.ra_list[i].spill_cost = cost
+	}
+}
+
 // regalloc_assign_home makes `reg` the home of a value.
 @[inline]
 fn (mut g Gen) regalloc_assign_home(val_id int, reg int, home_base int) {
@@ -1597,13 +1698,24 @@ fn (mut g Gen) regalloc_assign_home(val_id int, reg int, home_base int) {
 	g.value_home_ids << index
 }
 
-// linear_scan hands out x19-x28 by interval start, spilling the least used
-// interval first. Break ties by spilling the one ending furthest away.
+// iv_spill_cost returns the eviction cost of `iv`, falling back to its use
+// count when no loop-weighted cost was computed.
+@[inline]
+fn iv_spill_cost(iv LiveInterval) int {
+	return if iv.spill_cost > 0 { iv.spill_cost } else { iv.uses }
+}
+
+// linear_scan hands out x19-x28 by interval start, evicting the interval with
+// the lowest spill cost first (loop-weighted when available). Constant
+// rematerialization on eviction is intentionally skipped: SSA constants
+// already materialize at each use in load_val and have no interval to evict,
+// while recomputing an instruction-defined constant at its uses would need a
+// new home handled by the generator, outside this pass.
 fn (mut g Gen) linear_scan(intervals []LiveInterval, first_reg int, last_reg int, home_base int) int {
 	mut scan := ssa.new_register_scan(last_reg - first_reg + 1)
 	mut highest := 0
 	for iv in intervals {
-		slot, victim := scan.allocate(iv.value, iv.start, iv.end, iv.uses)
+		slot, victim := scan.allocate(iv.value, iv.start, iv.end, iv_spill_cost(iv))
 		if slot < 0 {
 			continue
 		}
