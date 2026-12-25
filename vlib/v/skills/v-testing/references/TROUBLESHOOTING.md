@@ -113,6 +113,8 @@ v -stats test dir/
 
 `VTEST_ONLY` keeps the test files whose path contains one of the fragments; it is
 not a glob. `VTEST_ONLY_FN` matches test function names, with globs.
+`v test --changed dir/` keeps only the test files affected by the files changed
+since HEAD; `--changed=base` compares against another Git ref.
 Keeping the full run for the end, and a filtered run while you work, is the whole
 trick.
 
