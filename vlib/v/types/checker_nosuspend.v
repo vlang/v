@@ -22,9 +22,13 @@ mut:
 }
 
 // has_nosuspend_contracts reports whether suspension contracts need validation.
-// Foreign declarations alone do not require walking the program.
+// Foreign declarations alone do not require walking the program. A `@[blocking]`
+// declaration also activates validation so its callers can be checked.
 pub fn (tc &TypeChecker) has_nosuspend_contracts() bool {
 	for index, attributes in tc.declaration_attributes {
+		if tc.declaration_has_attribute(flat.NodeId(index), 'blocking') {
+			return true
+		}
 		if !tc.declaration_has_attribute(flat.NodeId(index), 'nosuspend') {
 			continue
 		}
@@ -210,10 +214,11 @@ fn (s &NoSuspendScan) function(name string, module_name string) ?NoSuspendFuncti
 }
 
 // nosuspend_blocking_call reports whether a resolved call is a known blocking
-// primitive. Unlisted V calls are still checked transitively; unannotated C
-// calls fail closed elsewhere. Trusted `@[nosuspend]` on a C declaration is
-// an explicit programmer assumption, so C names are never blocked here.
-fn nosuspend_blocking_call(name string, display string) bool {
+// primitive or a V declaration marked `@[blocking]`. Unlisted V calls are still
+// checked transitively; foreign declarations are handled by
+// follow_nosuspend_call, so a trusted `@[nosuspend]` C contract stays accepted
+// and a `@[blocking]` C declaration gets its own diagnostic.
+fn (s &NoSuspendScan) nosuspend_blocking_call(name string, display string, caller_module string) bool {
 	clean := name.all_before('[')
 	base := clean.all_after_last('.')
 	if clean in ['time.sleep', 'os.wait', 'os.Process.wait', 'sync.channel_select',
@@ -238,6 +243,12 @@ fn nosuspend_blocking_call(name string, display string) bool {
 	}
 	if base == 'sleep' && (clean.starts_with('time.') || display.starts_with('time.')) {
 		return true
+	}
+	if target := s.function(name, caller_module) {
+		if !nosuspend_foreign(*s.tc.a.node(target.id))
+			&& s.tc.declaration_has_attribute(target.id, 'blocking') {
+			return true
+		}
 	}
 	return false
 }
@@ -265,9 +276,15 @@ fn (mut s NoSuspendScan) walk_function(decl NoSuspendFunction, chain []string, a
 		s.tc.cur_file = old_file
 	}
 	if nosuspend_foreign(*node) {
-		if !s.tc.declaration_has_attribute(decl.id, 'nosuspend') {
+		if s.tc.declaration_has_attribute(decl.id, 'blocking') {
+			s.report(decl.id, chain, anchor, 'C function `${decl.name}` is marked @[blocking]')
+		} else if !s.tc.declaration_has_attribute(decl.id, 'nosuspend') {
 			s.report(decl.id, chain, anchor, 'C function has no @[nosuspend] contract')
 		}
+		return
+	}
+	if s.tc.declaration_has_attribute(decl.id, 'blocking') {
+		s.report(decl.id, chain, anchor, 'call to `${decl.name}` may suspend')
 		return
 	}
 	if node.is_mut || s.tc.cur_file.ends_with('.vh') {
@@ -777,7 +794,7 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 					s.walk(s.tc.a.child(node, i), decl, chain, anchor, mut bindings, false)
 				}
 				return
-			} else if nosuspend_blocking_call(name, display) {
+			} else if s.nosuspend_blocking_call(name, display, decl.module) {
 				reason = 'call to `${name}` may suspend'
 			} else {
 				if target_reason := s.follow_nosuspend_call(name, decl, chain, anchor, id) {
@@ -809,6 +826,9 @@ fn (mut s NoSuspendScan) follow_nosuspend_call(name string, decl NoSuspendFuncti
 	}
 	target_node := s.tc.a.node(target.id)
 	if nosuspend_foreign(*target_node) {
+		if s.tc.declaration_has_attribute(target.id, 'blocking') {
+			return 'C function `${target.name}` is marked @[blocking]'
+		}
 		if !s.tc.declaration_has_attribute(target.id, 'nosuspend') {
 			return 'C function `${target.name}` has no @[nosuspend] contract'
 		}

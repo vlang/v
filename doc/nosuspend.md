@@ -45,7 +45,9 @@ declarations instead.
 
 C declarations are assumed to suspend unless explicitly annotated with
 `@[nosuspend]`. The annotation is a trusted foreign contract, so the
-declaration author must verify it. Standard non-blocking memory copying,
+declaration author must verify it. `@[nosuspend]` on a C declaration still
+asserts non-blocking for declarations not marked `@[blocking]`; combining both
+on one declaration reports the `@[blocking]` marker. Standard non-blocking memory copying,
 comparison, searching, freeing, and string-length primitives carry these
 contracts, and so do the C math functions that `math` calls, such as
 `math.sqrt`, `math.sin`, `math.exp`, `math.log` and `math.pow`.
@@ -56,3 +58,27 @@ terminate execution. Statements before a terminating call remain checked.
 The exemption applies only to the actual `builtin`, `os`, and `C`
 declarations: local bindings or struct fields that spell the same name are
 still rejected as indirect calls.
+
+## The `@[blocking]` marker
+
+`@[blocking]` marks a V function or C declaration as a blocking operation. It
+extends the compiler's hardcoded blocking-call list with a trusted marker, so a
+`@[nosuspend]` function that reaches it is rejected even when the callee's body
+would not otherwise be recognized as blocking. Because the marker is trusted,
+the declaration author must verify that the operation may suspend. A
+`@[blocking]` declaration that no `@[nosuspend]` function reaches compiles
+normally.
+
+```v
+@[blocking]
+fn query_slow() int {
+	return 1
+}
+
+fn main() {
+	assert query_slow() == 1
+}
+```
+
+Calling `query_slow()` from a `@[nosuspend]` function is rejected with a
+suspension diagnostic.
