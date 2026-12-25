@@ -369,7 +369,7 @@ fn assert_client_2026_input_retry(result_json string) ! {
 		result: result_json
 	}.encode()
 	complete := Response{
-		id:     '1'
+		id:     '3'
 		result: '{"content":"done","isError":false,"resultType":"complete"}'
 	}.encode()
 	mut transport := &MockTransport{
@@ -409,6 +409,70 @@ fn assert_client_2026_input_retry(result_json string) ! {
 	assert retry.params.contains('"requestState":"rs-1"')
 	// The original request fields survive the retry.
 	assert retry.params.contains('"name":"confirm"')
+	// The retry is an independent request with its own id.
+	first := decode_request(transport.sent[1])!
+	assert retry.id != first.id
+}
+
+fn test_client_2026_retries_input_required_with_only_request_state() {
+	input_required := Response{
+		id:     '1'
+		result: '{"resultType":"input_required","requestState":"retry-later"}'
+	}.encode()
+	complete := Response{
+		id:     '3'
+		result: '{"content":[],"resultType":"complete"}'
+	}.encode()
+	mut transport := &MockTransport{
+		incoming: [
+			// `request_message` allocates the caller's id first, so the lazy
+			// discover probe is the one that answers with id 2.
+			Response{
+				id:     '2'
+				result: '{"supportedVersions":["2026-07-28"],"capabilities":"{}"}'
+			}.encode(),
+			input_required,
+			complete,
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		stateless_2026:   true
+		protocol_version: protocol_version_2026_07_28
+	})
+	client.request_message('tools/call', ToolCallParams{
+		name:      'wait'
+		arguments: '{}'
+	})!
+	assert transport.sent.len == 3
+	retry := decode_request(transport.sent[2])!
+	assert retry.params.contains('"requestState":"retry-later"')
+	assert !retry.params.contains('"inputResponses"')
+}
+
+fn test_client_2026_rejects_an_unknown_result_type() {
+	mut transport := &MockTransport{
+		incoming: [
+			// `request_message` allocates the caller's id first, so the lazy
+			// discover probe is the one that answers with id 2.
+			Response{
+				id:     '2'
+				result: '{"supportedVersions":["2026-07-28"],"capabilities":"{}"}'
+			}.encode(),
+			Response{
+				id:     '1'
+				result: '{"resultType":"bogus","tools":[]}'
+			}.encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		stateless_2026:   true
+		protocol_version: protocol_version_2026_07_28
+	})
+	client.request_message('tools/list', empty) or {
+		assert err.msg().contains('unsupported resultType')
+		return
+	}
+	assert false, 'an unknown resultType must not be accepted'
 }
 
 fn test_result_type_defaults_to_complete_without_top_level_member() {
