@@ -478,18 +478,20 @@ fn (mut g Generator) literal_iterations(node &flat.Node, key string, element str
 
 fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element string, array Value, body []flat.NodeId, low Value, high Value, mut state State) ! {
 	steps := g.range_steps_left
+	loop := ArbitraryLoop{
+		body:    body
+		form:    .range
+		key:     key
+		element: element
+		array:   array
+		low:     low.term
+		high:    high.term
+	}
 	if steps == 0 || g.prefers_arbitrary(body, true) {
-		g.arbitrary_loop(node, ArbitraryLoop{
-			body:    body
-			form:    .range
-			key:     key
-			element: element
-			array:   array
-			low:     low.term
-			high:    high.term
-		}, 'symbolic range loop expansion budget exceeded', mut state)!
+		g.arbitrary_loop(node, loop, 'symbolic range loop expansion budget exceeded', mut state)!
 		return
 	}
+	start := g.checkpoint(state)
 	// Reserve the full remaining budget before translating the body. Nested
 	// expansions cannot consume work that has already been reserved.
 	g.range_steps_left = 0
@@ -516,6 +518,7 @@ fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element st
 	next_guard := g.define('(bvslt ${index} ${high.term})', .boolean).term
 	remaining := g.path_and(active, next_guard)
 	finished := negate(remaining)
+	if g.translates_arbitrary(node, loop, start, negate(finished), mut state) { return }
 	g.obligation(node, 'symbolic loop expansion is sufficient: ${g.source_text(node)}', finished, state.path)
 	state.path = g.path_and(state.path, finished)
 	for exited in breaks {
@@ -623,16 +626,18 @@ fn (mut g Generator) join_range_exit(node &flat.Node, exited State, mut state St
 // `high` again before comparing.
 fn (mut g Generator) dynamic_iterations(node &flat.Node, key string, body []flat.NodeId, low Value, high_id flat.NodeId, mut state State) ! {
 	steps := g.range_steps_left
+	loop := ArbitraryLoop{
+		body:   body
+		form:   .reread_range
+		key:    key
+		low:    low.term
+		source: high_id
+	}
 	if steps == 0 || g.prefers_arbitrary(body, true) {
-		g.arbitrary_loop(node, ArbitraryLoop{
-			body:   body
-			form:   .reread_range
-			key:    key
-			low:    low.term
-			source: high_id
-		}, 'symbolic range loop expansion budget exceeded', mut state)!
+		g.arbitrary_loop(node, loop, 'symbolic range loop expansion budget exceeded', mut state)!
 		return
 	}
+	start := g.checkpoint(state)
 	g.range_steps_left = 0
 	mut index := low.term
 	mut active := 'true'
@@ -657,6 +662,7 @@ fn (mut g Generator) dynamic_iterations(node &flat.Node, key string, body []flat
 	high := g.expression(high_id, mut state)!
 	next_guard := g.define('(bvslt ${index} ${high.term})', .boolean).term
 	finished := negate(g.path_and(active, next_guard))
+	if g.translates_arbitrary(node, loop, start, negate(finished), mut state) { return }
 	g.obligation(node, 'symbolic loop expansion is sufficient: ${g.source_text(node)}', finished, state.path)
 	state.path = g.path_and(state.path, finished)
 	for exited in breaks {
@@ -679,16 +685,18 @@ fn (mut g Generator) snapshot_iterations(node &flat.Node, key string, value_id f
 	}
 	owner := g.a.node(owner_id)
 	steps := g.range_steps_left
+	loop := ArbitraryLoop{
+		body:    body
+		form:    .snapshot
+		key:     index_name
+		element: element_name
+		source:  owner_id
+	}
 	if steps == 0 || g.prefers_arbitrary(body, true) {
-		g.arbitrary_loop(node, ArbitraryLoop{
-			body:    body
-			form:    .snapshot
-			key:     index_name
-			element: element_name
-			source:  owner_id
-		}, 'symbolic range loop expansion budget exceeded', mut state)!
+		g.arbitrary_loop(node, loop, 'symbolic range loop expansion budget exceeded', mut state)!
 		return
 	}
+	start := g.checkpoint(state)
 	g.range_steps_left = 0
 	mut index := '(_ bv0 ${g.word_bits})'
 	mut active := 'true'
@@ -720,6 +728,7 @@ fn (mut g Generator) snapshot_iterations(node &flat.Node, key string, value_id f
 	}
 	next_guard := g.define('(bvslt ${index} ${last.length})', .boolean).term
 	finished := negate(g.path_and(active, next_guard))
+	if g.translates_arbitrary(node, loop, start, negate(finished), mut state) { return }
 	g.obligation(node, 'symbolic loop expansion is sufficient: ${g.source_text(node)}', finished, state.path)
 	state.path = g.path_and(state.path, finished)
 	for exited in breaks {
@@ -761,17 +770,19 @@ fn (mut g Generator) map_iterations(node &flat.Node, key_name string, value_id f
 	}
 	writes := body.any(g.may_write(it))
 	steps := g.range_steps_left
+	loop := ArbitraryLoop{
+		body:    body
+		form:    .dictionary
+		key:     key_name
+		element: value_name
+		source:  owner_id
+		owner:   owner
+	}
 	if steps == 0 || g.prefers_arbitrary(body, true) {
-		g.arbitrary_loop(node, ArbitraryLoop{
-			body:    body
-			form:    .dictionary
-			key:     key_name
-			element: value_name
-			source:  owner_id
-			owner:   owner
-		}, 'symbolic range loop expansion budget exceeded', mut state)!
+		g.arbitrary_loop(node, loop, 'symbolic range loop expansion budget exceeded', mut state)!
 		return
 	}
+	start := g.checkpoint(state)
 	g.range_steps_left = 0
 	label := g.source_text(g.a.node(owner_id))
 	mut length := g.fresh_length('${label}.len')
@@ -807,6 +818,7 @@ fn (mut g Generator) map_iterations(node &flat.Node, key_name string, value_id f
 	if writes { length = g.fresh_length('${label}.len') }
 	next_guard := g.define('(bvslt ${index} ${length})', .boolean).term
 	finished := negate(g.path_and(active, next_guard))
+	if g.translates_arbitrary(node, loop, start, negate(finished), mut state) { return }
 	g.obligation(node, 'symbolic loop expansion is sufficient: ${g.source_text(node)}', finished, state.path)
 	state.path = g.path_and(state.path, finished)
 	for exited in breaks {

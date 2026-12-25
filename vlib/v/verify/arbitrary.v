@@ -86,6 +86,17 @@ mut:
 	backs  []State
 	breaks []State
 	exit   State
+	paces  []LoopPace
+}
+
+// LoopPace says that `name` grows by at most one in an iteration, and what grows by at
+// least one: the index of the loop, or the local `driver`.
+struct LoopPace {
+	name   string
+	entry  string
+	index  string
+	first  string
+	driver string
 }
 
 // prefers_arbitrary reports whether a loop with a symbolic number of iterations is
@@ -164,7 +175,7 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		before := g.loop_facts(head)
 		outer := g.in_arbitrary
 		g.in_arbitrary = true
-		mut outcome := g.arbitrary_iteration(node, loop, mut head) or {
+		mut outcome := g.arbitrary_iteration(node, loop, changes, state, mut head) or {
 			g.in_arbitrary = outer
 			return err
 		}
@@ -198,6 +209,7 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 			continue
 		}
 		g.check_counters(node, loop, changes, state, outcome.backs)
+		g.check_paces(node, outcome)
 		names := state.bindings.keys()
 		for name in names {
 			state.bindings[name] = outcome.exit.bindings[name] or {
@@ -214,14 +226,44 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 	return g.failure(node, 'a loop beyond the expansion budget changes too many locals')
 }
 
+// translates_arbitrary replaces an expansion that does not cover every execution by one
+// arbitrary iteration, and reports whether it did. `unfinished` holds when another
+// iteration would follow. The expansion stays when no values are found for which it does,
+// when the loop has no other translation, or when it may never end: its goal says so.
+fn (mut g Generator) translates_arbitrary(node &flat.Node, loop ArbitraryLoop, start Checkpoint, unfinished string, mut state State) bool {
+	if g.in_contract || g.constant_stack.len > 0 || g.describes_calls
+		|| 'total' in g.policies[g.function_name] || !g.surely_ends(loop)
+		|| !has_witness(g.definitions, g.path_and(state.path, unfinished)) {
+		return false
+	}
+	expanded := g.checkpoint(state)
+	inputs := g.inputs
+	definitions := g.definitions
+	obligations := g.obligations
+	deferred := g.deferred
+	passes := g.loop_passes_left
+	g.restore(start, mut state)
+	g.arbitrary_loop(node, loop, 'loop expansion budget exceeded', mut state) or {
+		g.inputs = inputs
+		g.definitions = definitions
+		g.obligations = obligations
+		g.deferred = deferred
+		g.restore(expanded, mut state)
+		g.loop_passes_left = passes
+		return false
+	}
+	return true
+}
+
 // arbitrary_iteration translates the guard and the body in the state `head`.
 // `head` keeps the state that the iteration starts in.
-fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mut head State) !LoopOutcome {
+fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, changes LoopChanges, entry State, mut head State) !LoopOutcome {
 	mut current := State{ bindings: head.bindings.clone(), path: head.path }
 	mut index := ''
 	mut array := loop.array
 	mut guard := 'true'
 	mut typed_index := Value{}
+	mut paces := []LoopPace{}
 	outer_scope := g.comptime_scope
 	defer {
 		g.comptime_scope = outer_scope
@@ -242,6 +284,8 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 	} else if loop.form == .typed_range {
 		typed_index, guard = g.typed_guard(node, loop, mut current)!
 	} else if loop.form == .conditional {
+		paces = g.loop_paces(loop, changes, entry, '')
+		g.assume_paces(paces, mut current)
 		guard = g.loop_guard(node, loop.condition, mut current)!.term
 	} else {
 		index = g.fresh_scalar(if loop.key in ['', '_'] { 'loop index' } else { loop.key }, .integer).term
@@ -249,6 +293,10 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		// Every increment follows a comparison with the bound, so the index
 		// does not wrap and stays at or above the lower bound.
 		current.path = g.path_and(current.path, '(bvsle ${low} ${index})')
+		if low.starts_with('(_ bv') {
+			paces = g.loop_paces(loop, changes, entry, index)
+			g.assume_paces(paces, mut current)
+		}
 		mut high := loop.high
 		match loop.form {
 			.reread_range {
@@ -269,10 +317,15 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 			}
 			else {}
 		}
+		if loop.form == .range {
+			// The bound stays the same, and only an index below it is increased.
+			current.path = g.path_and(current.path, '(or (= ${index} ${low}) (bvsle ${index} ${high}))')
+		}
 		guard = g.define('(bvslt ${index} ${high})', .boolean).term
 	}
 	mut outcome := LoopOutcome{
-		exit: State{
+		paces: paces
+		exit:  State{
 			bindings: current.bindings.clone()
 			path:     g.path_and(current.path, negate(guard))
 		}
@@ -457,6 +510,8 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 			}
 			if g.counts_up(loop, name, value.typ) {
 				head.path = g.path_and(head.path, '(bvsge ${fresh.term} ${value.term})')
+			} else if g.counts_down(loop, name, value.typ) {
+				head.path = g.path_and(head.path, '(bvsle ${fresh.term} ${value.term})')
 			}
 		}
 		head.bindings[name] = Binding{ ...binding, value: fresh }
@@ -630,16 +685,235 @@ fn (g &Generator) lowers(id flat.NodeId, name string) bool {
 	return g.a.children_of(node).any(g.lowers(it, name))
 }
 
+// counts_down is counts_up for a loop that only subtracts from `name`.
+fn (g &Generator) counts_down(loop ArbitraryLoop, name string, typ Scalar) bool {
+	if !typ.is_integer() || typ.is_unsigned() { return false }
+	mut ids := loop.body.clone()
+	if loop.post != flat.empty_node { ids << loop.post }
+	return ids.any(g.steps_down(it, name)) && !ids.any(g.moves_back(it, name, false))
+}
+
+fn (g &Generator) steps_down(id flat.NodeId, name string) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return g.step_direction(node, name) < 0 || g.a.children_of(node).any(g.steps_down(it, name))
+}
+
 // check_counters proves that no iteration takes a counter below its value at
-// entry, which the head of the loop assumes.
+// entry, or above it for one that counts down, which the head of the loop assumes.
 fn (mut g Generator) check_counters(node &flat.Node, loop ArbitraryLoop, changes LoopChanges, entry State, backs []State) {
 	for name, binding in entry.bindings {
-		if !changes.keys[name] || !g.counts_up(loop, name, binding.value.typ) { continue }
+		if !changes.keys[name] { continue }
+		up := g.counts_up(loop, name, binding.value.typ)
+		if !up && !g.counts_down(loop, name, binding.value.typ) { continue }
 		for back in backs {
 			if back.path == 'false' { continue }
 			after := back.bindings[name] or { continue }
-			g.obligation(node, 'the loop keeps `${name}` at or above its first value',
-				'(bvsge ${after.value.term} ${binding.value.term})', back.path)
+			side := if up { 'above' } else { 'below' }
+			relation := if up { 'bvsge' } else { 'bvsle' }
+			g.obligation(node, 'the loop keeps `${name}` at or ${side} its first value',
+				'(${relation} ${after.value.term} ${binding.value.term})', back.path)
 		}
 	}
+}
+
+// loop_paces finds the counters that an iteration increases at most once, such as `n` in
+// `for x in items { if x > 0 { n++ } }`. This too is a guess, which `check_paces` proves.
+fn (g &Generator) loop_paces(loop ArbitraryLoop, changes LoopChanges, entry State, index string) []LoopPace {
+	mut pace := LoopPace{
+		index: index
+		first: if loop.low != '' { loop.low } else { '(_ bv0 ${g.word_bits})' }
+	}
+	if index == '' {
+		for name, binding in entry.bindings {
+			if changes.keys[name] && binding.value.term.starts_with('(_ bv')
+				&& g.width(binding.value.typ) == g.word_bits
+				&& g.counts_up(loop, name, binding.value.typ) && g.steps_always(loop, name) {
+				pace = LoopPace{ driver: name, first: binding.value.term }
+				break
+			}
+		}
+		if pace.driver == '' { return [] }
+	}
+	mut paces := []LoopPace{}
+	for name, binding in entry.bindings {
+		// Without a constant first value, the counter can pass any bound.
+		if !binding.value.term.starts_with('(_ bv') { continue }
+		typ := binding.value.typ
+		if name == pace.driver || !changes.keys[name] || !g.counts_up(loop, name, typ)
+			|| g.width(typ) != g.word_bits {
+			continue
+		}
+		mut ids := loop.body.clone()
+		if loop.post != flat.empty_node { ids << loop.post }
+		mut most := 0
+		for id in ids { most += g.most_steps(id, name) }
+		if most == 1 { paces << LoopPace{ ...pace, name: name, entry: binding.value.term } }
+	}
+	return paces
+}
+
+// steps_always reports whether every iteration that ends normally adds to `name`.
+fn (g &Generator) steps_always(loop ArbitraryLoop, name string) bool {
+	if loop.post != flat.empty_node && g.adds_directly(loop.post, name) { return true }
+	return loop.body.any(g.adds_directly(it, name)) && !loop.body.any(g.contains_continue(it))
+}
+
+fn (g &Generator) contains_continue(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return node.kind in [.continue_stmt, .goto_stmt] || g.a.children_of(node).any(g.contains_continue(it))
+}
+
+fn (g &Generator) adds_directly(id flat.NodeId, name string) bool {
+	node := g.a.node(id)
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		return g.adds_directly(g.a.child(node, 0), name)
+	}
+	return node.kind in [.postfix, .assign] && g.adds_to(id, name)
+}
+
+// most_steps counts the statements that add one to `name`. A statement that adds more, or
+// that can run more than once in an iteration, counts as two.
+fn (g &Generator) most_steps(id flat.NodeId, name string) int {
+	if int(id) < 0 || int(id) >= g.a.nodes.len || !g.adds_to(id, name) { return 0 }
+	node := g.a.node(id)
+	if node.kind == .postfix { return 1 }
+	if node.kind == .assign {
+		return if g.a.child_node(node, 1).value == '1' { 1 } else { 2 }
+	}
+	if node.kind !in [.expr_stmt, .if_expr, .block, .match_stmt, .match_branch] { return 2 }
+	mut most := 0
+	for child in g.a.children_of(node) { most += g.most_steps(child, name) }
+	return most
+}
+
+fn (g &Generator) pace_condition(pace LoopPace, value string, index string) string {
+	return '(bvsle (bvsub ${value} ${pace.entry}) (bvsub ${index} ${pace.first}))'
+}
+
+fn (mut g Generator) assume_paces(paces []LoopPace, mut head State) {
+	for pace in paces {
+		index := if pace.driver == '' {
+			pace.index
+		} else {
+			head.bindings[pace.driver] or { continue }.value.term
+		}
+		value := head.bindings[pace.name] or { continue }.value.term
+		head.path = g.path_and(head.path, g.pace_condition(pace, value, index))
+	}
+}
+
+// check_paces proves what the head of the loop assumed with assume_paces.
+fn (mut g Generator) check_paces(node &flat.Node, outcome LoopOutcome) {
+	for pace in outcome.paces {
+		for back in outcome.backs {
+			if back.path == 'false' { continue }
+			value := back.bindings[pace.name] or { continue }.value.term
+			index := if pace.driver == '' {
+				'(bvadd ${pace.index} (_ bv1 ${g.word_bits}))'
+			} else {
+				back.bindings[pace.driver] or { continue }.value.term
+			}
+			g.obligation(node, 'the loop increases `${pace.name}` at most once in an iteration',
+				g.pace_condition(pace, value, index), back.path)
+		}
+	}
+}
+
+// surely_ends reports whether it is plain to see that a loop stops: a range whose bound the
+// body does not write, or a condition on a local that every iteration steps towards it.
+fn (g &Generator) surely_ends(loop ArbitraryLoop) bool {
+	if loop.form == .reread_range {
+		return !g.writes_operand(loop, loop.source)
+	}
+	return loop.form != .conditional || g.steps_to_exit(loop, loop.condition)
+}
+
+fn (g &Generator) steps_to_exit(loop ArbitraryLoop, id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count == 1 {
+		return g.steps_to_exit(loop, g.a.child(node, 0))
+	}
+	if node.kind != .infix || node.children_count != 2 { return false }
+	left := g.a.child(node, 0)
+	right := g.a.child(node, 1)
+	return match node.op {
+		.logical_and { g.steps_to_exit(loop, left) || g.steps_to_exit(loop, right) }
+		.lt, .le { g.approaches(loop, left, right, true) || g.approaches(loop, right, left, false) }
+		.gt, .ge { g.approaches(loop, left, right, false) || g.approaches(loop, right, left, true) }
+		else { false }
+	}
+}
+
+// approaches reports whether every iteration moves the local `id` up, or down, to a bound
+// that stays the same.
+fn (g &Generator) approaches(loop ArbitraryLoop, id flat.NodeId, bound flat.NodeId, up bool) bool {
+	node := g.a.node(id)
+	if node.kind != .ident || node.children_count != 0 || g.writes_operand(loop, bound) {
+		return false
+	}
+	mut ids := loop.body.clone()
+	if loop.post != flat.empty_node {
+		ids << loop.post
+		if g.moves_directly(loop.post, node.value, up) {
+			return ids.all(!g.moves_back(it, node.value, up))
+		}
+	}
+	return loop.body.any(g.moves_directly(it, node.value, up))
+		&& !loop.body.any(g.contains_continue(it)) && ids.all(!g.moves_back(it, node.value, up))
+}
+
+// writes_operand reports whether a loop writes a local that an expression names.
+fn (g &Generator) writes_operand(loop ArbitraryLoop, id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .ident && g.body_writes_whole(loop.body, node.value) { return true }
+	return g.a.children_of(node).any(g.writes_operand(loop, it))
+}
+
+// step_direction tells how a statement moves the local `name` by a literal: 1 for up, -1
+// for down and 0 for anything else.
+fn (g &Generator) step_direction(node &flat.Node, name string) int {
+	if node.children_count == 0 || g.a.child_node(node, 0).kind != .ident
+		|| g.a.child_node(node, 0).value != name {
+		return 0
+	}
+	if node.kind == .postfix {
+		return if node.op == .inc { 1 } else { -1 }
+	}
+	if node.kind == .assign && node.children_count == 2
+		&& g.a.child_node(node, 1).kind == .int_literal && g.a.child_node(node, 1).value != '0' {
+		if node.op == .plus_assign { return 1 }
+		if node.op == .minus_assign { return -1 }
+	}
+	return 0
+}
+
+fn (g &Generator) moves_directly(id flat.NodeId, name string, up bool) bool {
+	node := g.a.node(id)
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		return g.moves_directly(g.a.child(node, 0), name, up)
+	}
+	return g.step_direction(node, name) == if up { 1 } else { -1 }
+}
+
+// moves_back reports whether a statement can write `name` other than by a step in the given
+// direction.
+fn (g &Generator) moves_back(id flat.NodeId, name string, up bool) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	step := g.step_direction(node, name)
+	if step != 0 { return (step > 0) != up }
+	if node.kind == .assign && g.a.children_of(node).any(g.a.node(it).value == name
+		&& g.a.node(it).kind == .ident) && (node.children_count > 2
+		|| g.a.child_node(node, 0).value == name) {
+		return true
+	}
+	if node.kind == .ident && node.value == name && node.is_mut { return true }
+	if node.kind == .prefix && node.op == .amp && g.a.child_node(node, 0).value == name {
+		return true
+	}
+	return g.a.children_of(node).any(g.moves_back(it, name, up))
 }

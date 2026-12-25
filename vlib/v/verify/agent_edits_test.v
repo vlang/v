@@ -7,7 +7,8 @@ fn agent_input(code string) SourceFile {
 }
 
 fn test_candidate_edits_preserve_the_original_expression() ! {
-	source := agent_input("fn f(x int) {
+	source := agent_input("@[total]
+fn f(x int) {
 	\$if v_proof ? { assert x == x, 'hole: identity' }
 	mut i := 0
 	for i < x { i++ }
