@@ -1129,7 +1129,8 @@ fn net_connect(mut ctx C.mbedtls_net_context, hostname string, port int) int {
 	return ret
 }
 
-// dial opens an ssl connection on hostname:port
+// dial opens an ssl connection on hostname:port. When it fails, it closes only a socket that it
+// opened itself. On Windows a port outside 0 to 65535 is an error.
 pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 	$if trace_ssl ? {
 		eprintln('${@METHOD} hostname: ${hostname} | port: ${port}')
