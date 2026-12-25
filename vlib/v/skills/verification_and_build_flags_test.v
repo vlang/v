@@ -9,7 +9,7 @@ fn test_verification_skill_exits_and_coverage() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'sample.v')
-	os.write_file(src, 'module sample\nfn unsupported() { for {} }\n')!
+	os.write_file(src, 'module sample\nfn unsupported() { again: unsafe { goto again } }\n')!
 	empty := os.exec([@VEXE, '-no-prod-options', 'verify', '--allow-skips', root])
 	assert empty.exit_code == 3, empty.output
 	assert empty.output.contains('0 functions checked from the selection; 1 skipped'), empty.output

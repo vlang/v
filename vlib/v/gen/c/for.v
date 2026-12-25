@@ -584,6 +584,12 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 				g.gen_labelled_continue_skip_drops_var(label_state.label)
 			}
 			g.loop_depth++
+			if map_snapshot_var.len > 0 {
+				g.loop_early_exit_cleanups << LoopEarlyExitCleanup{
+					loop_depth: g.loop_depth
+					stmt:       'map__free(&${map_snapshot_var});'
+				}
+			}
 			if map_copyback_guard.dirty_var.len > 0 {
 				g.writeln('bool ${map_copyback_guard.dirty_var} = false;')
 				g.map_loop_copyback_guards << map_copyback_guard
@@ -623,6 +629,7 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 			g.writeln('}')
 			if map_snapshot_var.len > 0 {
 				g.writeln('map__free(&${map_snapshot_var});')
+				g.loop_early_exit_cleanups.delete_last()
 			}
 			g.pop_scope()
 			return

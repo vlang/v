@@ -4,7 +4,7 @@ import v.flat
 import v.parser
 import v.pref
 
-// CTranslation holds the source side of a bitwise translation check.
+// CTranslation holds the source side of an unsigned expression translation check.
 pub struct CTranslation {
 	signature   string
 	file        string
@@ -17,7 +17,7 @@ pub:
 	function_name string
 }
 
-// prepare_c_translation models a single unsigned bitwise function. The caller
+// prepare_c_translation models a single unsigned expression function. The caller
 // must type-check and emit C from the same snapshot before calling obligation.
 pub fn prepare_c_translation(file string, source string) !CTranslation {
 	mut prefs := pref.new_preferences()
@@ -59,7 +59,7 @@ pub fn prepare_c_translation(file string, source string) !CTranslation {
 		args << '${param.typ.name()} ${param.name}'
 	}
 	expr := a.child(ret, 0)
-	g.check_bitwise_expr(expr, state, 0)!
+	g.check_unsigned_expr(expr, state, 0)!
 	value := g.expression(expr, mut state)!
 	line, column := source_position(source, ret.pos.offset)
 	return CTranslation{
@@ -74,15 +74,15 @@ pub fn prepare_c_translation(file string, source string) !CTranslation {
 	}
 }
 
-fn (g &Generator) check_bitwise_expr(id flat.NodeId, state State, depth int) ! {
+fn (g &Generator) check_unsigned_expr(id flat.NodeId, state State, depth int) ! {
 	node := g.a.node(id)
-	if depth > 64 { return g.failure(node, 'bitwise expression is too deep') }
+	if depth > 64 { return g.failure(node, 'unsigned expression is too deep') }
 	if node.kind == .ident && node.value in state.bindings { return }
 	if !(node.kind == .paren || (node.kind == .prefix && node.op == .bit_not)
-		|| (node.kind == .infix && node.op in [.amp, .pipe, .xor])) {
-		return g.failure(node, 'C backend check supports only bitwise expressions over parameters')
+		|| (node.kind == .infix && node.op in [.amp, .pipe, .xor, .plus, .minus, .mul])) {
+		return g.failure(node, 'C backend check supports only bitwise expressions and +, - and * over parameters')
 	}
-	for child in g.a.children_of(node) { g.check_bitwise_expr(child, state, depth + 1)! }
+	for child in g.a.children_of(node) { g.check_unsigned_expr(child, state, depth + 1)! }
 }
 
 // obligation compares the complete function printed by -printfn with the
@@ -98,10 +98,13 @@ pub fn (t CTranslation) obligation(emitted string) !Obligation {
 		return error('C backend check expects a single C return statement')
 	}
 	expr := statement[7..statement.len - 1]
+	if expr.contains('++') || expr.contains('--') {
+		return error('unexpected C increment or decrement')
+	}
 	tokens := expr.replace_each(['(', ' ( ', ')', ' ) ', '~', ' ~ ', '&', ' & ', '^', ' ^ ', '|',
-		' | ']).fields()
+		' | ', '+', ' + ', '-', ' - ', '*', ' * ']).fields()
 	if tokens.len > 256 { return error('C backend expression exceeds 256 tokens') }
-	mut reader := BitwiseReader{ tokens: tokens }
+	mut reader := UnsignedReader{ tokens: tokens }
 	for input in t.inputs { reader.parameters[input.name] = input.symbol }
 	actual := reader.parse(1)!
 	if reader.pos != tokens.len { return error('unexpected trailing C tokens') }
@@ -110,13 +113,17 @@ pub fn (t CTranslation) obligation(emitted string) !Obligation {
 		file:          t.file
 		line:          t.line
 		column:        t.column
-		description:   'C backend bitwise equivalence'
+		description:   if tokens.any(it in ['+', '-', '*']) {
+			'C backend unsigned equivalence'
+		} else {
+			'C backend bitwise equivalence'
+		}
 		inputs:        t.inputs
 		smtlib:        '(set-logic QF_BV)\n${t.definitions}\n(assert (not (= ${t.result} ${actual})))\n(check-sat)\n'
 	}
 }
 
-struct BitwiseReader {
+struct UnsignedReader {
 	tokens []string
 mut:
 	parameters map[string]string
@@ -124,8 +131,8 @@ mut:
 }
 
 // Parse the emitted expression independently using C precedence, highest
-// first: complement, AND, XOR, OR. Only parameter symbols enter the SMT.
-fn (mut r BitwiseReader) parse(min_precedence int) !string {
+// first: complement, product, sum, AND, XOR, OR. Only parameter symbols enter the SMT.
+fn (mut r UnsignedReader) parse(min_precedence int) !string {
 	token := r.tokens[r.pos] or { return error('missing C operand') }
 	r.pos++
 	mut term := ''
@@ -134,7 +141,7 @@ fn (mut r BitwiseReader) parse(min_precedence int) !string {
 		if r.pos >= r.tokens.len || r.tokens[r.pos] != ')' { return error('missing C parenthesis') }
 		r.pos++
 	} else if token == '~' {
-		operand := r.parse(4)!
+		operand := r.parse(6)!
 		term = '(bvnot ${operand})'
 	} else {
 		term = r.parameters[token] or { return error('unknown C operand `${token}`') }
@@ -142,6 +149,8 @@ fn (mut r BitwiseReader) parse(min_precedence int) !string {
 	for r.pos < r.tokens.len {
 		op := r.tokens[r.pos]
 		precedence := match op {
+			'*' { 5 }
+			'+', '-' { 4 }
 			'&' { 3 }
 			'^' { 2 }
 			'|' { 1 }
@@ -151,6 +160,9 @@ fn (mut r BitwiseReader) parse(min_precedence int) !string {
 		r.pos++
 		right := r.parse(precedence + 1)!
 		operator := match op {
+			'*' { 'bvmul' }
+			'+' { 'bvadd' }
+			'-' { 'bvsub' }
 			'&' { 'bvand' }
 			'^' { 'bvxor' }
 			else { 'bvor' }

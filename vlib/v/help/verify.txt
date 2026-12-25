@@ -6,6 +6,26 @@ and reports skipped functions with reasons. Cross-file and imported public
 calls use verified callee contracts; skipped or failed callees block callers.
 
 Options:
+  --agent             Report unresolved goals and counterexamples as JSON.
+                      Suggestions leave proof holes open.
+  --emit-tests FILE   Write scalar assertion, panic or equivalence failures
+                      to a new _test.v file beside the single input file.
+  --require LIST      Check comma-separated guarantees on all reachable
+                      functions. Accepts total, no_io, never_panics, no_nan,
+                      no_alloc, no_write and isolated.
+  --incremental DIR   Reuse exact proofs and feasible preconditions across
+                      edits in a trusted directory. Excludes --cache-dir.
+  --baseline FILE     Compare proof queries with a previous --agent JSON report.
+  --only NAME         Check one exact function name and its dependencies.
+  --equivalent REF    Compare --only NAME against a scalar reference function.
+  --emit-certificate FILE
+                      Save a certificate after proving a single source file.
+  --check-certificate FILE
+                      Replay against the same source without a solver.
+                      Supports small finite goals (up to 16 input bits each)
+                      and bitwise equivalence of two u32 or u64 functions.
+  --build FILE        Build a new executable from the snapshot after full success.
+                      Requires one input, no unseen calls, no partial coverage.
   --solver-kind KIND  z3 (default) or cvc5.
   --solver PATH       Solver executable. Defaults to Z3_EXE or CVC5_EXE for
                       the selected kind, then z3 or cvc5 on PATH.
@@ -19,10 +39,10 @@ Options:
                       Cache keys include solver identity, query, and limits.
   --allow-skips       Permit success for a checked subset. Skips stay visible.
                       An entirely skipped selection never succeeds.
-  --check-c-backend   Compare one unsigned bitwise function in module main
+  --check-c-backend   Compare one unsigned function in module main
                       with the emitted C. Use a single file, uniform u32 or
                       u64 parameters and result, and one return expression
-                      using parameters, parentheses, ~, &, ^ and |.
+                      using parameters, parentheses, ~, &, ^, |, +, - and *.
   --emit-smt FILE     Write independent queries with expected-answer comments.
                       Existing files are never overwritten.
   --help              Show command-line help.
@@ -32,7 +52,7 @@ scalar arrays, numeric-length fixed arrays, strings; scalar locals,
 arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
 integer casts, if/else, scalar literal match, early returns, bounded literal and
 symbolic range loops, immutable array iteration, unlabelled break/continue in
-expanded loops, direct function-body defer, assertions, lengths and indexed reads.
+expanded loops, defer, function literals, assertions, lengths and indexed reads.
 Plain structs support integer and Boolean fields, named literals, copies,
 mutable field updates and immutable receiver methods. Local maps support int
 or literal string keys, scalar values, membership, reads and up to 64 writes
@@ -74,6 +94,12 @@ checked as name@file; calls depend on all of them. asm arm64 blocks with mul,
 umulh, adds and adc are modeled on arm64 hosts. The only unsafe form is the
 same-size reinterpretation *unsafe { &u32(&f) }, which trusts the C compiler.
 
+Use @[never_panics], @[no_io], @[no_nan] and @[total] on supported functions
+to request stronger checks. In invariant loops, assert i >= 0, 'decreases'
+checks a descending integer measure. Use $if v_proof ? blocks for local
+proofs, range checks and lemma calls. An assertion labeled 'hole: name'
+remains an open goal. See doc/formal_verification.md for limits.
+
 Contracts use Boolean expressions after the function signature:
   requires index >= 0 && index < values.len
   ensures result == values[index]
@@ -83,18 +109,21 @@ in ensures. Impossible requires clauses fail a separate satisfiability query;
 body and dependent proofs remain blocked when that query cannot succeed.
 
 Automatic checks cover integer overflow, zero divisors, lossy integer casts,
-shift counts, and element bounds. Intentional wrapping/truncation can fail
-this safety policy. Bounds proofs do not remove runtime checks in builds.
+shift counts, element bounds, and a missing return. Intentional
+wrapping/truncation can fail this safety policy. Bounds proofs do not remove
+runtime checks in builds.
 
 Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges and expanded loops share a
 64-step expansion budget; loops beyond it are checked for one arbitrary
-iteration, without a termination claim. General loop termination, labelled jumps, decreases
-clauses, old(), mutable receivers, shared mutable arrays,
-escaping pointers, shared channels, manual memory management, inferred generic
-calls, dynamic dispatch through interface parameters, other unsafe code and
-assembly, and other compile-time code remain unsupported.
+iteration, without a termination claim. So are loops over unmodeled arrays and
+maps, ranges of other integer types, for mut loops and endless loops. General
+loop termination, labelled jumps, decreases clauses, old(), mutable receivers,
+shared mutable arrays, escaping pointers, shared channels, manual memory
+management, inferred generic calls, dynamic dispatch through interface
+parameters, other unsafe code and assembly, and other compile-time code remain
+unsupported.
 Top-level conditional and duplicate declarations are skipped. Semantic compiler
 directives block proofs for the containing module.
 
@@ -115,6 +144,6 @@ Exit status:
   2  Invalid input, malformed syntax, type errors, or a solver/tool error.
   3  Partial coverage, or no functions checked, without a proof/tool failure.
 
-The solver and optional local cache are trusted, without independent proof
-certificates. Replay expects unsat for proofs, sat for feasible preconditions;
+Ordinary SMT checks trust the solver and optional local cache. SMT replay
+expects unsat for proofs, sat for feasible preconditions;
 callee obligations must also succeed. See doc/formal_verification.md.

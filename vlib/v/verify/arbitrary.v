@@ -9,7 +9,7 @@ import v.flat
 // correctness and, like an invariant loop, claims nothing about termination.
 
 // Each pass adds changed locals; loops that need more passes are not modeled.
-const max_loop_passes = 12
+const max_loop_passes = 32
 
 // Nested loops multiply the passes; this bounds the work for one function.
 const max_loop_translations = 256
@@ -21,6 +21,8 @@ enum LoopForm {
 	snapshot
 	dictionary
 	metadata
+	unmodeled
+	typed_range
 }
 
 struct ArbitraryLoop {
@@ -38,6 +40,15 @@ struct ArbitraryLoop {
 	// The bound, array field or map that every iteration reads again.
 	source flat.NodeId = flat.empty_node
 	owner  Value
+	// The bindings of a loop over an unmodeled value.
+	iterated IteratedKind
+	// The element binding names the element: `for mut x in items`.
+	writes_it bool
+	// The bounds of a range that is not one of ints.
+	first  Value
+	last   Value
+	lowest flat.NodeId = flat.empty_node
+	bound  flat.NodeId = flat.empty_node
 }
 
 // LoopChanges names what iterations change: `x` for a scalar or the contents of
@@ -47,6 +58,9 @@ mut:
 	keys map[string]bool
 	// Arrays and strings that can share memory with escaped locals.
 	shared map[string]bool
+	// Unmodeled locals whose type is not known to be the same in all iterations. The
+	// value says whether one of them is a pointer.
+	vague map[string]bool
 }
 
 struct LoopFacts {
@@ -55,6 +69,7 @@ struct LoopFacts {
 	roots          int
 	casts          int
 	shares_locals  bool
+	aliases_memory bool
 	writes_shared  bool
 	calls_unseen   bool
 	shared_at_head []string
@@ -71,7 +86,7 @@ mut:
 // not expanded although steps are left: a nested loop would find none, and
 // inside an arbitrary iteration nothing bounds the number of iterations.
 fn (g &Generator) prefers_arbitrary(body []flat.NodeId, literal bool) bool {
-	return (g.in_arbitrary && !g.describes_calls && !g.in_value_branch && !g.in_defer)
+	return (g.in_arbitrary && !g.describes_calls && !g.in_defer)
 		|| body.any(g.contains_expanded_loop(it, literal, true))
 }
 
@@ -113,9 +128,13 @@ fn (g &Generator) is_literal_range(node &flat.Node) bool {
 // previous one changed. In the last pass an iteration that starts in a state of
 // the head ends in one, so the head covers every iteration by induction.
 fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget string, mut state State) ! {
+	// Arbitrary iteration proves safety, but says nothing about eventual exit.
+	if 'total' in g.policies[g.function_name] {
+		return g.failure(node, 'total functions require a termination proof for every loop')
+	}
 	// The effects of an iteration must reach the state after the loop. A call
 	// that its signature can describe is not worth an approximated body.
-	if g.in_value_branch || g.in_defer || g.validating_defer || g.in_contract
+	if g.in_defer || g.validating_defer || g.in_contract
 		|| g.constant_stack.len > 0 || g.describes_calls {
 		return g.failure(node, budget)
 	}
@@ -133,6 +152,7 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		calls := g.inline_steps_left
 		outer_exit := g.inline_exit
 		constants := g.constant_values.clone()
+		frames := g.loop_frames.clone()
 		// Memory that the proof does not model can change in every iteration.
 		g.memory_epoch++
 		mut head := g.loop_head(node, loop, changes, state)!
@@ -162,6 +182,8 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 			g.inline_steps_left = calls
 			g.inline_exit = outer_exit
 			g.constant_values = constants.clone()
+			// Jumps of this pass to outer loops do not count.
+			g.loop_frames = frames.clone()
 			continue
 		}
 		g.check_counters(node, loop, changes, state, outcome.backs)
@@ -188,6 +210,7 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 	mut index := ''
 	mut array := loop.array
 	mut guard := 'true'
+	mut typed_index := Value{}
 	outer_scope := g.comptime_scope
 	defer {
 		g.comptime_scope = outer_scope
@@ -198,6 +221,13 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		g.comptime_scope = g.next_symbol.str()
 		index = '(_ bv0 ${g.word_bits})'
 		guard = g.fresh_scalar('another member', .boolean).term
+	} else if loop.form == .unmodeled {
+		index = g.fresh_length('loop index')
+		if loop.source != flat.empty_node { g.iterated_value(loop.source, mut current)! }
+		if loop.iterated.runs_next { g.unseen_effect(node, true, mut current)! }
+		guard = g.fresh_scalar('another iteration', .boolean).term
+	} else if loop.form == .typed_range {
+		typed_index, guard = g.typed_guard(node, loop, mut current)!
 	} else if loop.form == .conditional {
 		guard = g.loop_guard(node, loop.condition, mut current)!.term
 	} else {
@@ -240,7 +270,7 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 	}
 	if loop.form == .conditional {
 		names := head.bindings.keys()
-		g.loop_frames << LoopFrame{ active: true }
+		g.loop_frames << g.loop_frame(node)
 		g.statements(loop.body, mut iteration) or {
 			g.loop_frames.delete_last()
 			return err
@@ -261,6 +291,14 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 			iteration.bindings[loop.element] = Binding{
 				value: loop.owner
 			}
+		}
+		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
+			iteration)!
+	} else if loop.form in [.unmodeled, .typed_range] {
+		if loop.form == .unmodeled {
+			g.bind_iterated(node, loop, index, mut iteration)!
+		} else if loop.key !in ['', '_'] {
+			iteration.bindings[loop.key] = Binding{ value: typed_index }
 		}
 		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
 			iteration)!
@@ -299,7 +337,12 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 	for name, binding in entry.bindings {
 		value := binding.value
 		mut fresh := value
-		if value.typ == .record {
+		if name in changes.vague {
+			fresh = Value{
+				typ:     .opaque
+				pointer: changes.vague[name]
+			}
+		} else if value.typ == .record {
 			mut fields := value.fields.clone()
 			mut modeled := map[string]bool{}
 			for leaf in g.record_leaves(value.record_name, '', 0) {
@@ -347,10 +390,18 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 // add_changes records the locals whose value differs between the start and the
 // end of an iteration, and reports whether any of them was not known.
 fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut changes LoopChanges) !bool {
-	known := changes.keys.len + changes.shared.len
+	known := changes.keys.len + changes.shared.len + changes.vague.len
+	mut points := false
 	for name, binding in head.bindings {
 		before := binding.value
 		after := back.bindings[name] or { return g.failure(node, 'lost loop binding `${name}`') }.value
+		if can_be_vague(before) && can_be_vague(after)
+			&& (name in changes.vague || changes_kind(before, after)) {
+			pointer := before.pointer || after.pointer
+			if name in changes.vague && pointer && !changes.vague[name] { points = true }
+			changes.vague[name] = changes.vague[name] || pointer
+			continue
+		}
 		if before.typ != after.typ || before.interface_name != after.interface_name
 			|| before.record_name != after.record_name || before.element_type != after.element_type {
 			return g.failure(node, 'a loop beyond the expansion budget changes the kind of `${name}`')
@@ -381,10 +432,7 @@ fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut ch
 				changes.shared[name] = true
 			}
 		} else if before.typ == .opaque {
-			if before.pointer != after.pointer || before.pointee != after.pointee
-				|| before.term != after.term || before.present != after.present
-				|| before.fn_type != after.fn_type || (before.type_name != ''
-				&& after.type_name !in ['', before.type_name]) {
+			if changes_kind(before, after) {
 				return g.failure(node, 'a loop beyond the expansion budget changes the kind of `${name}`')
 			}
 		} else if before.typ.is_scalar() || before.typ.is_float() {
@@ -406,7 +454,22 @@ fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut ch
 			}
 		}
 	}
-	return changes.keys.len + changes.shared.len != known
+	return points
+		|| changes.keys.len + changes.shared.len + changes.vague.len != known
+}
+
+// changes_kind reports whether the unmodeled value `after` does not fit what is known
+// about `before`.
+fn changes_kind(before Value, after Value) bool {
+	return before.pointer != after.pointer || before.pointee != after.pointee
+		|| before.term != after.term || before.present != after.present
+		|| before.fn_type != after.fn_type
+		|| (before.type_name != '' && after.type_name !in ['', before.type_name])
+}
+
+// can_be_vague reports whether a value of an unknown type can stand for a value.
+fn can_be_vague(value Value) bool {
+	return value.typ == .opaque && value.interface_name == '' && value.present == ''
 }
 
 // loop_facts collects what translating an iteration can establish for all of
@@ -425,6 +488,7 @@ fn (g &Generator) loop_facts(head State) LoopFacts {
 		roots:          g.snapshot_roots.len
 		casts:          g.smart_cast_roots.len
 		shares_locals:  g.shares_locals
+		aliases_memory: g.aliases_memory
 		writes_shared:  g.current_writes_shared
 		calls_unseen:   g.current_calls_unseen
 		shared_at_head: shared

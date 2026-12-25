@@ -8,7 +8,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		return error('${g.file}: missing or invalid verification expression')
 	}
 	node := g.a.node(id)
-	if node.is_mut {
+	if node.is_mut && int(id) != g.mut_place_id {
 		return g.failure(node, 'unsupported mutable expression')
 	}
 	match node.kind {
@@ -45,10 +45,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		}
 		.float_literal { return g.float_literal(node) }
 		.int_literal {
-			return g.integer_literal(node, false)
+			return g.literal_value(node, node, false)
 		}
 		.paren {
-			if node.children_count != 1 || node.value != '' {
+			if node.children_count != 1 || node.value !in ['', '_likely_', '_unlikely_'] {
 				return g.failure(node, 'unsupported parenthesized expression')
 			}
 			return g.expression(g.a.child(node, 0), mut state)
@@ -61,7 +61,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			// A direct negated literal has a different C promotion path than
 			// negating a composed, untyped constant expression.
 			if node.op == .minus && child.kind == .int_literal {
-				return g.integer_literal(child, true)
+				return g.literal_value(node, child, true)
+			}
+			if node.op == .arrow && !g.names_channel(child, state) {
+				return g.unmodeled_receive(node, mut state)
 			}
 			if name, target := g.reinterpretation(node, state) {
 				return g.bit_cast(node, name, target, mut state)
@@ -153,8 +156,26 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 					else {}
 				}
 			}
+			if node.op == .mul && value.typ in [.array, .text, .record] && !g.in_contract
+				&& g.constant_stack.len == 0 && value.interface_name == '' {
+				// `*p` of a pointer that is modeled by the value it points to.
+				if value.typ == .text { return value }
+				g.escape_value(value, state)
+				return Value{
+					typ:       .opaque
+					type_name: if value.typ == .record {
+						value.record_name
+					} else {
+						value.type_name
+					}
+				}
+			}
 			if value.typ == .opaque && !value.pointer && !g.in_contract && g.constant_stack.len == 0 {
 				if node.op == .not { return g.fresh_scalar(g.source_text(node), .boolean) }
+				if node.op in [.minus, .plus] {
+					if node.op == .minus { g.step_unknown(node, mut state) }
+					return Value{ typ: .opaque, type_name: value.type_name }
+				}
 				if node.op == .bit_not {
 					return Value{
 						typ:       .opaque
@@ -245,10 +266,11 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				} else {
 					g.size_or_value(right_id, mut state)!
 				}
+				last := g.order_mark(active, state)
 				if active {
-					state.path = g.path_and(middle.path, state.path)
-					left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
-					right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
+					g.join_operands([left_id, right_id], [start, middle, last], mut state)
+					left = g.settle_operand(left_id, left, OperandGoals{start, start, middle}, g.effects_since(middle, state), state)!
+					right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 				}
 				return g.binary(node, node.op, left, right, mut state)
 			}
@@ -279,10 +301,11 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			middle := g.order_mark(active, state)
 			if active { state.path = start.path }
 			mut right := g.expression(right_id, mut state)!
+			last := g.order_mark(active, state)
 			if active {
-				state.path = g.path_and(middle.path, state.path)
-				left = g.settle_operand(left_id, left, g.effects_since(middle, state), state)!
-				right = g.settle_operand(right_id, right, g.order_effects(start, middle), state)!
+				g.join_operands([left_id, right_id], [start, middle, last], mut state)
+				left = g.settle_operand(left_id, left, OperandGoals{start, start, middle}, g.effects_since(middle, state), state)!
+				right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 			}
 			result := g.binary(node, node.op, left, right, mut state)!
 			// `Flag.a | Flag.b` is still a value of the flag enum.
@@ -300,7 +323,16 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			view := g.record_type(node, node.value_text())
 			if view in g.interfaces { return g.interface_cast(node, view, mut state) }
 			if g.unmodeled_cast(node) { return g.unmodeled_cast_value(node, mut state) }
-			target := g.scalar(node, node.value_text())!
+			target := g.scalar(node, node.value_text()) or {
+				file, _ := g.node_source(node)
+				if g.in_contract || g.constant_stack.len > 0
+					|| g.mentions_range(g.modules[file], node.value_text())
+					|| g.checked_type(g.modules[file], node.value_text(), true) {
+					return err
+				}
+				// An alias of a function, an array or a map.
+				return g.unmodeled_cast_value(node, mut state)
+			}
 			if wide := g.wide_literal(g.a.child(node, 0), target) {
 				if _ := g.range_condition(node, node.value_text(), wide) {
 				} else {
@@ -391,8 +423,30 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.rune_literal(node)
 		}
 		.as_expr { return g.type_assertion(node, mut state) }
-		.is_expr { return g.type_check(node, state) }
+		.spawn_expr { return g.spawned_value(node, mut state) }
+		.is_expr { return g.type_check(node, mut state) }
+		.fn_literal { return g.function_literal(id, mut state) }
 		.sizeof_expr { return g.size_or_value(id, mut state) }
+		.dump_expr {
+			if g.in_contract || node.children_count != 1 {
+				return g.failure(node, 'unsupported verification expression `dump_expr`')
+			}
+			// `dump(x)` prints `x`, which can call its `str` method, and gives `x`.
+			value := g.expression(g.a.child(node, 0), mut state)!
+			if value.typ in [.dictionary, .channel, .worker, .void] {
+				return g.failure(node, 'unsupported verification expression `dump_expr`')
+			}
+			g.escape_value(value, state)
+			g.unseen_effect(node, true, mut state)!
+			return g.rewritten_buffers(value)
+		}
+		.typeof_expr {
+			if g.in_contract {
+				return g.failure(node, 'unsupported verification expression `typeof_expr`')
+			}
+			// A string that the compiler knows. The operand does not run.
+			return g.fresh_text(g.source_text(node))
+		}
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}
@@ -432,6 +486,18 @@ fn (g &Generator) rune_literal(node &flat.Node) !Value {
 		literal_integer: value
 		literal_atom:    true
 		rune_literal:    true
+	}
+}
+
+// literal_value translates an integer literal in an expression. The C type of a large
+// literal depends on the compiler, so outside contracts it gives an unknown value.
+fn (mut g Generator) literal_value(node &flat.Node, literal &flat.Node, negative bool) !Value {
+	return g.integer_literal(literal, negative) or {
+		if g.in_contract || g.constant_stack.len > 0 { return err }
+		return Value{
+			...g.fresh_scalar(g.source_text(node), .integer)
+			unknown_literal: true
+		}
 	}
 }
 
@@ -553,8 +619,14 @@ fn (mut g Generator) pointer_target(node &flat.Node, pointer Value) !Value {
 	}
 	// Names of field and result types leave out the `&`.
 	target := pointer.type_name.trim_string_left('&')
+	if target == '' && !g.in_contract && g.constant_stack.len == 0 { return Value{ typ: .opaque } }
 	if target == '' || !(pointer.pointer || pointer.type_name.starts_with('&'))
 		|| target in ['voidptr', 'byteptr', 'charptr'] {
+		if !g.in_contract && g.constant_stack.len == 0 {
+			return Value{
+				typ: .opaque
+			}
+		}
 		return g.failure(node, 'the target type of this pointer is unknown')
 	}
 	if target == 'string' { return g.fresh_text(g.source_text(node)) }
@@ -607,6 +679,70 @@ fn (mut g Generator) pointer_infix(node &flat.Node, mut state State) !Value {
 	return g.binary(node, node.op, left, right, mut state)
 }
 
+fn (g &Generator) points_somewhere(value Value) bool {
+	return value.typ == .reference || (value.typ == .opaque && value.pointer)
+}
+
+// points_to_number reports whether a pointer has a target of a builtin number type.
+fn (g &Generator) points_to_number(value Value, state State) bool {
+	if value.typ != .reference { return is_plain_pointer(value) }
+	target := state.bindings[value.target] or { return false }
+	return target.value.typ.is_integer() || target.value.typ.is_float()
+}
+
+// is_plain_unknown reports whether nothing is known about an unmodeled value.
+fn is_plain_unknown(value Value) bool {
+	return value.typ == .opaque && !value.pointer && value.type_name == '' && value.present == ''
+		&& value.fn_type == ''
+}
+
+// unknown_text gives any string, which can share its bytes with unmodeled memory.
+fn (mut g Generator) unknown_text(node &flat.Node, state State) !Value {
+	text := g.fresh_text(g.source_text(node))
+	g.share_result(node, text, state)!
+	return text
+}
+
+// unknown_operator translates an operator whose overload is not known, as in
+// `time.utc() - started` for a value `started` of an unmodeled type.
+fn (mut g Generator) unknown_operator(node &flat.Node, op flat.Op, left Value, right Value, mut state State) ?Value {
+	symbol := operator_symbol(op)
+	if symbol == '' || g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types()
+		|| (left.typ != .opaque && right.typ != .opaque) || left.typ in [.array, .reference]
+		|| right.typ in [.array, .reference] {
+		return none
+	}
+	for value in [left, right] {
+		if value.typ in [.dictionary, .channel, .worker, .void] || value.pointer { return none }
+	}
+	for name, signature in g.signatures {
+		if name.ends_with('.${symbol}') && signature.has_requires { return none }
+	}
+	g.escape_value(left, state)
+	g.escape_value(right, state)
+	g.unseen_effect(node, true, mut state) or { return none }
+	if op in [.eq, .ne, .lt, .le, .gt, .ge] { return g.fresh_scalar(g.source_text(node), .boolean) }
+	return Value{
+		typ: .opaque
+	}
+}
+
+// mixed_operands translates an operator on numbers whose common type in C is not the one
+// that V gives the result. The result is unknown, and nothing shows that it fits.
+fn (mut g Generator) mixed_operands(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
+	if g.in_contract || g.constant_stack.len > 0 || !(left.typ.is_integer() || left.typ.is_float())
+		|| !(right.typ.is_integer() || right.typ.is_float()) {
+		return g.failure(node, 'binary operands must have the same type; use an explicit scalar cast')
+	}
+	if op in [.eq, .ne, .lt, .le, .gt, .ge] { return g.fresh_scalar(g.source_text(node), .boolean) }
+	if op !in [.amp, .pipe, .xor] {
+		g.open_goal(node, 'the result fits its type', '${g.source_text(node)} fits', mut state)
+	}
+	return Value{
+		typ: .opaque
+	}
+}
+
 // known_operand gives an unmodeled operand whose type follows from its
 // declaration or its use an unknown value of that type, so that the operation has
 // its usual goals, such as a nonzero divisor.
@@ -614,6 +750,14 @@ fn (mut g Generator) known_operand(node &flat.Node, op flat.Op, value Value, oth
 	if value.typ != .opaque || value.pointer || value.present != '' { return value }
 	if op in [.logical_and, .logical_or] {
 		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
+	if op == .plus && !other.pointer && ((value.type_name == '' && other.type_name == 'string')
+		|| (value.type_name == 'string' && other.type_name == '')) {
+		return g.fresh_text(g.source_text(node))
+	}
+	if value.type_name == '' && other.typ == .text && op == .plus {
+		// V only adds a string to a string.
+		return g.fresh_text(g.source_text(node))
 	}
 	if value.type_name == 'string' && (other.typ == .text || (other.typ == .opaque
 		&& other.type_name == 'string' && !other.pointer)) {
@@ -652,6 +796,26 @@ fn (mut g Generator) unmodeled_binary(node &flat.Node, op flat.Op, left Value, r
 			}
 		}
 	}
+	if op in [.plus, .minus, .mul, .div, .mod] {
+		if left.typ != .opaque || right.typ != .opaque || left.pointer || right.pointer
+			|| left.interface_name != '' || g.declares_checked_types() {
+			return unsupported
+		}
+		// Numbers of any type, or structs that overload the operator with unseen
+		// code. Nothing shows that the numbers fit.
+		name := if op in [.div, .mod] {
+			'the divisor is nonzero and the result fits'
+		} else {
+			'the result fits its type'
+		}
+		g.open_goal(node, name, '${g.source_text(node)} fits', mut state)
+		g.escape_operand_roots(node, state)
+		g.unseen_effect(node, true, mut state)!
+		return Value{
+			typ:       .opaque
+			type_name: if left.type_name == right.type_name { left.type_name } else { '' }
+		}
+	}
 	if op !in [.eq, .ne, .lt, .le, .gt, .ge] { return unsupported }
 	// The comparison can run an overload of the operands or their elements,
 	// which is unseen code that can get their addresses.
@@ -667,6 +831,10 @@ fn (mut g Generator) unmodeled_binary(node &flat.Node, op flat.Op, left Value, r
 fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
 	mut left := left_value
 	mut right := right_value
+	if node.kind == .infix && node.children_count == 2 && left.typ != right.typ {
+		left = g.adopt_shift(g.a.child(node, 0), op, left, right.typ)
+		right = g.adopt_shift(g.a.child(node, 1), op, right, left.typ)
+	}
 	if left.typ in [.opaque, .text, .float32, .float64, .boolean]
 		&& right.typ in [.opaque, .text, .float32, .float64, .boolean] && !g.in_contract {
 		left = g.known_operand(node, op, left_value, right_value)
@@ -687,6 +855,22 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if left.typ.is_float() || right.typ.is_float() {
 		return g.float_binary(node, op, left, right, mut state)
+	}
+	if op in [.left_shift, .right_shift, .right_shift_unsigned] && left.typ == .opaque
+		&& !left.pointer && !g.in_contract && (right.typ.is_integer() || right.typ == .opaque) {
+		// Every integer has at least 8 bits.
+		if !(right.is_literal && right.literal_integer >= 0 && right.literal_integer < 8) {
+			g.open_goal(node, 'shift count is within the operand width', '${g.source_text(node)} fits', mut
+				state)
+		}
+		return Value{
+			typ:       .opaque
+			type_name: left.type_name
+		}
+	}
+	if op in [.left_shift, .right_shift, .right_shift_unsigned] && right.typ == .opaque
+		&& !right.pointer && left.typ.is_integer() && !left.is_literal && !g.in_contract {
+		return g.shift(node, op, left, g.fresh_scalar('shift count', .integer), mut state)
 	}
 	if op in [.left_shift, .right_shift, .right_shift_unsigned] {
 		return g.shift(node, op, left, right, mut state)
@@ -716,9 +900,15 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 				pointee:   left.pointee
 			}
 		}
-		if op == .minus && left.pointer && is_plain_pointer(left) && is_plain_pointer(right) {
-			// The distance of two pointers.
-			return Value{ typ: .opaque }
+		if op == .plus && left.pointer && right.typ == .opaque && !right.pointer
+			&& !is_pointer_type(right.type_name) {
+			// An integer of a type that is not known here.
+			return Value{
+				typ:       .opaque
+				type_name: left.type_name
+				pointer:   true
+				pointee:   left.pointee
+			}
 		}
 		if op in [.eq, .ne, .lt, .le, .gt, .ge] && right.typ == .opaque {
 			// Two pointers to scalars compare to an unknown result. Other
@@ -742,16 +932,34 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 			typ := if scalar.is_literal { Scalar.integer } else { scalar.typ }
 			known := g.coerce(node, scalar, typ, true)!
 			any := g.fresh_scalar(g.source_text(node), typ)
+			before := g.obligations.len
 			if left.typ == .opaque {
 				g.binary(node, op, any, known, mut state)!
 			} else {
 				g.binary(node, op, known, any, mut state)!
 			}
+			if scalar.is_literal { g.hold_for_all(before) }
 			return Value{
 				typ:       .opaque
 				// A result with a C value stays one.
 				type_name: if is_c_type(unmodeled.type_name) { unmodeled.type_name } else { '' }
 			}
+		}
+	}
+	if op == .minus && !g.in_contract && g.points_somewhere(left) && g.points_somewhere(right) {
+		// The distance of two pointers, unless their targets overload `-`.
+		if !g.points_to_number(left, state) || !g.points_to_number(right, state) {
+			g.escape_operand_roots(node, state)
+			g.unseen_effect(node, true, mut state)!
+		}
+		return Value{ typ: .opaque }
+	}
+	if left.typ == .opaque && !left.pointer && right.typ != .reference && !g.in_contract
+		&& g.constant_stack.len == 0 && op in [.plus, .minus, .mul, .div, .mod] {
+		// An overload of the declared type of the left operand.
+		record := left.type_name.all_before('[')
+		if g.signatures['${record}.${operator_symbol(op)}'] or { Signature{} }.parameters.len == 2 {
+			return g.operator_overload(node, op, Value{ ...left, record_name: record }, mut state)
 		}
 	}
 	if op in [.plus, .minus] && left.typ == .reference && right.typ.is_integer() && !g.in_contract {
@@ -770,8 +978,17 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if !(left.typ.is_scalar() || left.typ.is_float()) || !(right.typ.is_scalar()
 		|| right.typ.is_float()) {
+		if op in [.plus, .eq, .ne, .lt, .le, .gt, .ge] && !g.in_contract && g.constant_stack.len == 0
+			&& !g.alias_defines_method(operator_symbol(op)) && ((left.typ == .text
+			&& is_plain_unknown(right)) || (right.typ == .text && is_plain_unknown(left))) {
+			// V accepted the operator, so both operands are strings.
+			if left.typ != .text { left = g.unknown_text(node, state)! }
+			if right.typ != .text { right = g.unknown_text(node, state)! }
+			return g.string_operation(node, op, left, right, mut state)
+		}
 		value := g.unmodeled_binary(node, op, left, right, mut state)!
 		if value.typ != .void { return value }
+		if other := g.unknown_operator(node, op, left, right, mut state) { return other }
 		return g.failure(node, 'container comparisons and operators are unsupported')
 	}
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] && left.typ != right.typ {
@@ -784,10 +1001,21 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		}
 	}
 	if left.typ != right.typ {
+		if op !in [.eq, .ne, .lt, .le, .gt, .ge] && left.typ.is_integer() && right.typ.is_integer()
+			&& !left.is_literal && !right.is_literal
+			&& left.typ.is_unsigned() != right.typ.is_unsigned()
+			&& g.width(left.typ) >= 32 && g.width(right.typ) >= 32 {
+			// V gives `u32 + int` the type `u32`, although C computes it as `int`.
+			return g.mixed_operands(node, op, left, right, mut state)!
+		}
 		if left.is_literal && right.typ.is_integer() {
-			left = g.coerce(node, left, right.typ, true)!
+			left = g.coerce(node, left, right.typ, true) or {
+				return g.mixed_operands(node, op, left, right, mut state)!
+			}
 		} else if right.is_literal && left.typ.is_integer() {
-			right = g.coerce(node, right, left.typ, true)!
+			right = g.coerce(node, right, left.typ, true) or {
+				return g.mixed_operands(node, op, left, right, mut state)!
+			}
 		} else if left.typ.is_integer() && right.typ.is_integer()
 			&& left.typ.is_unsigned() == right.typ.is_unsigned() {
 			if g.width(left.typ) < g.width(right.typ) {
@@ -795,8 +1023,15 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 			} else {
 				right = g.widen_operand(right, left.typ)
 			}
+		} else if left.typ.is_integer() && right.typ.is_integer() && !g.in_contract
+			&& g.widens(left.typ, right.typ) {
+			// `i32(a) + b` of a `u8` `b`: the signed type has every value of `b`.
+			left = g.widen_operand(left, right.typ)
+		} else if left.typ.is_integer() && right.typ.is_integer() && !g.in_contract
+			&& g.widens(right.typ, left.typ) {
+			right = g.widen_operand(right, left.typ)
 		} else {
-			return g.failure(node, 'binary operands must have the same type; use an explicit scalar cast')
+			return g.mixed_operands(node, op, left, right, mut state)!
 		}
 	}
 	narrow := left.typ.is_integer() && g.width(left.typ) < 32
@@ -820,7 +1055,21 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if op in [.div, .mod] {
 		if left.is_literal && right.is_literal {
-			return g.failure(node, 'literal-only division and remainder are unsupported; use typed variables')
+			dividend, divisor := left.literal_integer, right.literal_integer
+			if left.typ != .integer || right.typ != .integer || divisor == 0 || dividend < -max_i32
+				|| dividend > max_i32 || divisor < -max_i32 || divisor > max_i32 {
+				return g.failure(node, 'literal-only division and remainder are unsupported; use typed variables')
+			}
+			// Both are 32-bit `int` values in C, which divides like V here.
+			quotient := if op == .div { dividend / divisor } else { dividend % divisor }
+			magnitude := if quotient < 0 { -quotient } else { quotient }
+			term := '(_ bv${magnitude} ${g.word_bits})'
+			return Value{
+				term:            if quotient < 0 { '(bvneg ${term})' } else { term }
+				typ:             .integer
+				is_literal:      true
+				literal_integer: quotient
+			}
 		}
 		left = g.stored_value(left)
 		right = g.stored_value(right)

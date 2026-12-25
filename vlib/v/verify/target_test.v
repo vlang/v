@@ -13,8 +13,6 @@ fn test_target_features_fail_closed() ! {
 		abs_decl_source + abs_decl_source + 'fn f(x i32) { assert C.abs(x) == x }',
 		abs_decl_source + 'fn f(x i32) { assert C.abs(x, x) == x }',
 		abs_decl_source + 'fn f(x i32) { assert C.labs(x) == x }',
-		'fn f(x int) { assert sizeof(x) == 4 }',
-		'fn f() { assert sizeof(string) > 0 }',
 		'fn f() { assert ~sizeof(u32) > 0 }',
 	] {
 		program := generate_partial('unsupported.c.v', source + '\nfn caller() { assert true; f(0) }', 64)!
@@ -26,7 +24,9 @@ fn test_target_features_fail_closed() ! {
 }
 
 fn uses_abstract_c_result(obligation Obligation) bool {
-	return obligation.inputs.any(it.name.starts_with('result of C.'))
+	// The comparison itself is unknown for a C function without a declaration.
+	return obligation.inputs.any(it.name.starts_with('result of C.')
+		|| it.name.starts_with('C.'))
 }
 
 fn test_abs_model_requires_same_module_and_unmodified_declaration() ! {
@@ -56,7 +56,7 @@ fn test_abs_model_requires_same_module_and_unmodified_declaration() ! {
 fn test_backend_rejects_unsupported_sources_and_output() ! {
 	for source in [
 		'fn f(x int) int { return x }',
-		'fn f(x u32) u32 { return x + x }',
+		'fn f(x u32) u32 { return x / x }',
 		'fn f(x u32) u32 { return x << x }',
 		'fn f(x u32) u32 { assert true; return x }',
 		'fn f(x u32) u32 { return x }\nfn other() {}',
@@ -73,6 +73,7 @@ fn test_backend_rejects_unsupported_sources_and_output() ! {
 		'u32 f(u64 x) { return ~x; }',
 		'u32 f(u32 x) { return ~unknown; }',
 		'u32 f(u32 x) { return x && x; }',
+		'u32 f(u32 x) { return x++ + x; }',
 		'u32 f(u32 x) { return ~x; return x; }',
 		'u32 f(u32 x) { return (x; }',
 		'u32 f(u32 x) { return x); }',

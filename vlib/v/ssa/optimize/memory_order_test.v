@@ -122,3 +122,53 @@ fn test_arm64_memory_join_keeps_a_load_written_on_one_path() {
 	sum := m.instrs[m.values[m.instrs[m.values[ret].index].operands[0]].index]
 	assert sum.operands[1] == second
 }
+
+// The addresses only become equal after the pointer load is forwarded.
+fn test_arm64_cse_reuses_nested_loads_until_a_memory_barrier() {
+	for barrier in ['none', 'store', 'fence', 'atomic', 'call'] {
+		mut m := ssa.Module.new()
+		m.target = ssa.TargetData{ arch: 'arm64' }
+		word := m.type_store.get_int(64)
+		ptr := m.type_store.get_ptr(word)
+		bit := m.type_store.get_int(1)
+		f := m.new_function('reload', word)
+		p := m.add_value(.argument, m.type_store.get_ptr(ptr), 'p', 0)
+		m.func_add_param(f, p)
+		entry := m.add_block(f, 'entry')
+		next := m.add_block(f, 'next')
+		done := m.add_block(f, 'done')
+		offset := m.get_or_add_const(word, '8')
+		base := m.add_instr(.load, entry, ptr, [p])
+		addr := m.add_instr(.get_element_ptr, entry, ptr, [base, offset])
+		value := m.add_instr(.load, entry, word, [addr])
+		check := m.add_instr(.eq, entry, bit, [value, offset])
+		m.add_instr(.br, entry, 0, [check, ssa.ValueID(next), ssa.ValueID(done)])
+		m.add_instr(.ret, done, 0, [value])
+		again := m.add_instr(.load, next, ptr, [p])
+		field := m.add_instr(.get_element_ptr, next, ptr, [again, offset])
+		match barrier {
+			'store' { m.add_instr(.store, next, 0, [offset, field]) }
+			'fence' { m.add_instr(.fence, next, 0, []) }
+			'atomic' { m.add_instr(.atomic_load, next, word, [field]) }
+			'call' { m.add_instr(.call, next, word, [m.add_value(.func_ref, 0, 'write', 0)]) }
+			else {}
+		}
+		reload := m.add_instr(.load, next, word, [field])
+		ret := m.add_instr(.ret, next, 0, [reload])
+		build_cfg(mut m)
+		cfg := cfg_data_from_module(m)
+		compute_dominators(mut m, &cfg)
+		rebuild_use_lists(mut m)
+		common_subexpression_elimination(mut m, true)
+		assert m.instrs[m.values[reload].index].operands == [addr]
+		expected := if barrier == 'none' { value } else { reload }
+		assert m.instrs[m.values[ret].index].operands == [expected]
+	}
+}
+
+fn test_arm64_cse_preserves_load_after_conditional_store() {
+	mut m, _, reload, ret := reload_after_join(true)
+	common_subexpression_elimination(mut m, true)
+	sum := m.instrs[m.values[m.instrs[m.values[ret].index].operands[0]].index]
+	assert sum.operands[1] == reload
+}

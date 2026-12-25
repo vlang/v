@@ -445,11 +445,21 @@ pub fn compress(data []u8, params CompressParams) ![]u8 {
 pub struct DecompressParams {
 pub:
 	window_log_max int
+	// max_output_size caps the DECLARED decompressed size that one-shot
+	// decompression (and load_array) will accept, so a crafted frame header
+	// cannot force a huge allocation. 0 keeps the default of 1 GiB.
+	max_output_size u64
+}
+
+// output_limit returns the effective cap on a declared decompressed size.
+fn (params DecompressParams) output_limit() u64 {
+	return if params.max_output_size == 0 { max_decompressed_size } else { params.max_output_size }
 }
 
 // decompresses an array of bytes using zstd and returns the decompressed bytes in a new array.
 // Extra decompression parameters can be set by `params`.
-// The declared content size is capped at 1 GiB, so crafted frames cannot force huge allocations.
+// The declared content size is capped at 1 GiB by default (`max_output_size` changes the cap),
+// so crafted frames cannot force huge allocations.
 // Example: b := 'abcdef'.repeat(1000).bytes(); cmpr := zstd.compress(b, compression_level: 10)!; assert cmpr.len < b.len; dc := zstd.decompress(cmpr)!; assert b == dc
 pub fn decompress(data []u8, params DecompressParams) ![]u8 {
 	dst_capacity := C.ZSTD_getFrameContentSize(data.data, data.len)
@@ -461,8 +471,9 @@ pub fn decompress(data []u8, params DecompressParams) ![]u8 {
 		// A valid frame with no content decompresses to nothing.
 		return []u8{}
 	}
-	if dst_capacity > max_decompressed_size {
-		return error('The declared content size ${dst_capacity} exceeds the maximum of ${max_decompressed_size} bytes')
+	limit := params.output_limit()
+	if dst_capacity > limit {
+		return error('The declared content size ${dst_capacity} exceeds the maximum of ${limit} bytes')
 	}
 	mut dst := []u8{len: int(dst_capacity)}
 	decompressed_size := C.ZSTD_decompress(dst.data, dst.len, data.data, data.len)
@@ -617,7 +628,8 @@ pub fn store_array[T](fname string, array []T, params CompressParams) ! {
 
 // load_array return an array which data is decompressed from a file `fname`.
 // extra decompression parameters can be set by `params`
-// The declared array size is capped at 1 GiB, so crafted files cannot force huge allocations.
+// The declared array size is capped at 1 GiB by default (`max_output_size` changes the cap),
+// so crafted files cannot force huge allocations.
 pub fn load_array[T](fname string, params DecompressParams) ![]T {
 	mut fin := os.open_file(fname, 'rb')!
 	mut dctx := new_dctx(params)!
@@ -648,9 +660,10 @@ pub fn load_array[T](fname string, params DecompressParams) ![]T {
 	if len > u64(max_int) {
 		return error('The declared array length ${len} does not fit in int')
 	}
+	limit := params.output_limit()
 	element_size := u64(sizeof(T))
-	if element_size > 0 && len > max_decompressed_size / element_size {
-		return error('The declared array size ${len} * ${element_size} bytes exceeds the maximum of ${max_decompressed_size} bytes')
+	if element_size > 0 && len > limit / element_size {
+		return error('The declared array size ${len} * ${element_size} bytes exceeds the maximum of ${limit} bytes')
 	}
 	if len == 0 {
 		// There is no array data to read or decompress.
