@@ -2310,6 +2310,30 @@ pub fn load_f32x2_at(src []f32, offset int) F32x2 {
 	return r
 }
 
+// load_f32x2_aligned_at loads 2 values starting at src[offset].
+// src[offset] must be aligned to 8 bytes, the alignment of F32x2, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 2 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_f32x2_aligned_at(src []f32, offset int) F32x2 {
+	if offset < 0 || offset > src.len - 2 {
+		range_panic('simd.load_f32x2_aligned_at', offset, src.len)
+	}
+	mut r := F32x2{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 8 != 0 {
+			panic('simd.load_f32x2_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_load_aligned_f32(&src[offset], &r.values[0], 2)
+	} $else {
+		for i in 0 .. 2 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_f32x2 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -2382,6 +2406,28 @@ pub fn (v F32x2) store_at(mut dst []f32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&f32(dst.data) + offset, &v.values[0], 2 * int(sizeof(f32))) }
+	} $else {
+		for i in 0 .. 2 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 2 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 8 bytes, the alignment of F32x2, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 2 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v F32x2) store_aligned_at(mut dst []f32, offset int) {
+	if offset < 0 || offset > dst.len - 2 {
+		range_panic('simd.F32x2.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 8 != 0 {
+			panic('simd.F32x2.store_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_store_aligned_f32(unsafe { &dst[offset] }, &v.values[0], 2)
 	} $else {
 		for i in 0 .. 2 {
 			dst[offset + i] = v.values[i]
@@ -2547,6 +2593,22 @@ pub fn (a F32x2) sqrt() F32x2 {
 // It does not promise fused rounding.
 pub fn (v F32x2) mul_add(multiplier F32x2, addend F32x2) F32x2 {
 	return v * multiplier + addend
+}
+
+// fma returns v * multiplier + addend for each lane with a single rounding.
+// Unlike mul_add, the result is always the fused value, even on targets without
+// a fused multiply-add instruction.
+@[direct_array_access]
+pub fn (v F32x2) fma(multiplier F32x2, addend F32x2) F32x2 {
+	mut r := F32x2{}
+	$if @BACKEND == 'c' {
+		native_fma_f32(&v.values[0], &multiplier.values[0], &addend.values[0], &r.values[0], 2)
+	} $else {
+		for i in 0 .. 2 {
+			r.values[i] = f32(math.fma(f64(v.values[i]), f64(multiplier.values[i]), f64(addend.values[i])))
+		}
+	}
+	return r
 }
 
 // eq returns a mask of the lanes where a is equal to b.
@@ -2770,6 +2832,30 @@ pub fn load_f32x4_at(src []f32, offset int) F32x4 {
 	return r
 }
 
+// load_f32x4_aligned_at loads 4 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of F32x4, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 4 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_f32x4_aligned_at(src []f32, offset int) F32x4 {
+	if offset < 0 || offset > src.len - 4 {
+		range_panic('simd.load_f32x4_aligned_at', offset, src.len)
+	}
+	mut r := F32x4{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_f32x4_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_f32(&src[offset], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_f32x4 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -2842,6 +2928,28 @@ pub fn (v F32x4) store_at(mut dst []f32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&f32(dst.data) + offset, &v.values[0], 4 * int(sizeof(f32))) }
+	} $else {
+		for i in 0 .. 4 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 4 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of F32x4, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 4 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v F32x4) store_aligned_at(mut dst []f32, offset int) {
+	if offset < 0 || offset > dst.len - 4 {
+		range_panic('simd.F32x4.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.F32x4.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_f32(unsafe { &dst[offset] }, &v.values[0], 4)
 	} $else {
 		for i in 0 .. 4 {
 			dst[offset + i] = v.values[i]
@@ -2997,6 +3105,22 @@ pub fn (a F32x4) sqrt() F32x4 {
 // It does not promise fused rounding.
 pub fn (v F32x4) mul_add(multiplier F32x4, addend F32x4) F32x4 {
 	return v * multiplier + addend
+}
+
+// fma returns v * multiplier + addend for each lane with a single rounding.
+// Unlike mul_add, the result is always the fused value, even on targets without
+// a fused multiply-add instruction.
+@[direct_array_access]
+pub fn (v F32x4) fma(multiplier F32x4, addend F32x4) F32x4 {
+	mut r := F32x4{}
+	$if @BACKEND == 'c' {
+		native_fma_f32(&v.values[0], &multiplier.values[0], &addend.values[0], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = f32(math.fma(f64(v.values[i]), f64(multiplier.values[i]), f64(addend.values[i])))
+		}
+	}
+	return r
 }
 
 // eq returns a mask of the lanes where a is equal to b.
@@ -3220,6 +3344,30 @@ pub fn load_f32x8_at(src []f32, offset int) F32x8 {
 	return r
 }
 
+// load_f32x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of F32x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_f32x8_aligned_at(src []f32, offset int) F32x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_f32x8_aligned_at', offset, src.len)
+	}
+	mut r := F32x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_f32x8_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_f32(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_f32x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -3292,6 +3440,28 @@ pub fn (v F32x8) store_at(mut dst []f32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&f32(dst.data) + offset, &v.values[0], 8 * int(sizeof(f32))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of F32x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v F32x8) store_aligned_at(mut dst []f32, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.F32x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.F32x8.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_f32(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -3457,6 +3627,22 @@ pub fn (a F32x8) sqrt() F32x8 {
 // It does not promise fused rounding.
 pub fn (v F32x8) mul_add(multiplier F32x8, addend F32x8) F32x8 {
 	return v * multiplier + addend
+}
+
+// fma returns v * multiplier + addend for each lane with a single rounding.
+// Unlike mul_add, the result is always the fused value, even on targets without
+// a fused multiply-add instruction.
+@[direct_array_access]
+pub fn (v F32x8) fma(multiplier F32x8, addend F32x8) F32x8 {
+	mut r := F32x8{}
+	$if @BACKEND == 'c' {
+		native_fma_f32(&v.values[0], &multiplier.values[0], &addend.values[0], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = f32(math.fma(f64(v.values[i]), f64(multiplier.values[i]), f64(addend.values[i])))
+		}
+	}
+	return r
 }
 
 // eq returns a mask of the lanes where a is equal to b.
@@ -3673,6 +3859,30 @@ pub fn load_f32x16_at(src []f32, offset int) F32x16 {
 	return r
 }
 
+// load_f32x16_aligned_at loads 16 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of F32x16, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 16 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_f32x16_aligned_at(src []f32, offset int) F32x16 {
+	if offset < 0 || offset > src.len - 16 {
+		range_panic('simd.load_f32x16_aligned_at', offset, src.len)
+	}
+	mut r := F32x16{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_f32x16_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_f32(&src[offset], &r.values[0], 16)
+	} $else {
+		for i in 0 .. 16 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_f32x16 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -3745,6 +3955,28 @@ pub fn (v F32x16) store_at(mut dst []f32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&f32(dst.data) + offset, &v.values[0], 16 * int(sizeof(f32))) }
+	} $else {
+		for i in 0 .. 16 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 16 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of F32x16, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 16 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v F32x16) store_aligned_at(mut dst []f32, offset int) {
+	if offset < 0 || offset > dst.len - 16 {
+		range_panic('simd.F32x16.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.F32x16.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_f32(unsafe { &dst[offset] }, &v.values[0], 16)
 	} $else {
 		for i in 0 .. 16 {
 			dst[offset + i] = v.values[i]
@@ -3910,6 +4142,22 @@ pub fn (a F32x16) sqrt() F32x16 {
 // It does not promise fused rounding.
 pub fn (v F32x16) mul_add(multiplier F32x16, addend F32x16) F32x16 {
 	return v * multiplier + addend
+}
+
+// fma returns v * multiplier + addend for each lane with a single rounding.
+// Unlike mul_add, the result is always the fused value, even on targets without
+// a fused multiply-add instruction.
+@[direct_array_access]
+pub fn (v F32x16) fma(multiplier F32x16, addend F32x16) F32x16 {
+	mut r := F32x16{}
+	$if @BACKEND == 'c' {
+		native_fma_f32(&v.values[0], &multiplier.values[0], &addend.values[0], &r.values[0], 16)
+	} $else {
+		for i in 0 .. 16 {
+			r.values[i] = f32(math.fma(f64(v.values[i]), f64(multiplier.values[i]), f64(addend.values[i])))
+		}
+	}
+	return r
 }
 
 // eq returns a mask of the lanes where a is equal to b.
@@ -4133,6 +4381,30 @@ pub fn load_f64x2_at(src []f64, offset int) F64x2 {
 	return r
 }
 
+// load_f64x2_aligned_at loads 2 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of F64x2, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 2 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_f64x2_aligned_at(src []f64, offset int) F64x2 {
+	if offset < 0 || offset > src.len - 2 {
+		range_panic('simd.load_f64x2_aligned_at', offset, src.len)
+	}
+	mut r := F64x2{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_f64x2_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_f64(&src[offset], &r.values[0], 2)
+	} $else {
+		for i in 0 .. 2 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_f64x2 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -4205,6 +4477,28 @@ pub fn (v F64x2) store_at(mut dst []f64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&f64(dst.data) + offset, &v.values[0], 2 * int(sizeof(f64))) }
+	} $else {
+		for i in 0 .. 2 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 2 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of F64x2, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 2 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v F64x2) store_aligned_at(mut dst []f64, offset int) {
+	if offset < 0 || offset > dst.len - 2 {
+		range_panic('simd.F64x2.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.F64x2.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_f64(unsafe { &dst[offset] }, &v.values[0], 2)
 	} $else {
 		for i in 0 .. 2 {
 			dst[offset + i] = v.values[i]
@@ -4370,6 +4664,22 @@ pub fn (a F64x2) sqrt() F64x2 {
 // It does not promise fused rounding.
 pub fn (v F64x2) mul_add(multiplier F64x2, addend F64x2) F64x2 {
 	return v * multiplier + addend
+}
+
+// fma returns v * multiplier + addend for each lane with a single rounding.
+// Unlike mul_add, the result is always the fused value, even on targets without
+// a fused multiply-add instruction.
+@[direct_array_access]
+pub fn (v F64x2) fma(multiplier F64x2, addend F64x2) F64x2 {
+	mut r := F64x2{}
+	$if @BACKEND == 'c' {
+		native_fma_f64(&v.values[0], &multiplier.values[0], &addend.values[0], &r.values[0], 2)
+	} $else {
+		for i in 0 .. 2 {
+			r.values[i] = math.fma(v.values[i], multiplier.values[i], addend.values[i])
+		}
+	}
+	return r
 }
 
 // eq returns a mask of the lanes where a is equal to b.
@@ -4593,6 +4903,30 @@ pub fn load_f64x4_at(src []f64, offset int) F64x4 {
 	return r
 }
 
+// load_f64x4_aligned_at loads 4 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of F64x4, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 4 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_f64x4_aligned_at(src []f64, offset int) F64x4 {
+	if offset < 0 || offset > src.len - 4 {
+		range_panic('simd.load_f64x4_aligned_at', offset, src.len)
+	}
+	mut r := F64x4{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_f64x4_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_f64(&src[offset], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_f64x4 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -4665,6 +4999,28 @@ pub fn (v F64x4) store_at(mut dst []f64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&f64(dst.data) + offset, &v.values[0], 4 * int(sizeof(f64))) }
+	} $else {
+		for i in 0 .. 4 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 4 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of F64x4, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 4 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v F64x4) store_aligned_at(mut dst []f64, offset int) {
+	if offset < 0 || offset > dst.len - 4 {
+		range_panic('simd.F64x4.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.F64x4.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_f64(unsafe { &dst[offset] }, &v.values[0], 4)
 	} $else {
 		for i in 0 .. 4 {
 			dst[offset + i] = v.values[i]
@@ -4830,6 +5186,22 @@ pub fn (a F64x4) sqrt() F64x4 {
 // It does not promise fused rounding.
 pub fn (v F64x4) mul_add(multiplier F64x4, addend F64x4) F64x4 {
 	return v * multiplier + addend
+}
+
+// fma returns v * multiplier + addend for each lane with a single rounding.
+// Unlike mul_add, the result is always the fused value, even on targets without
+// a fused multiply-add instruction.
+@[direct_array_access]
+pub fn (v F64x4) fma(multiplier F64x4, addend F64x4) F64x4 {
+	mut r := F64x4{}
+	$if @BACKEND == 'c' {
+		native_fma_f64(&v.values[0], &multiplier.values[0], &addend.values[0], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = math.fma(v.values[i], multiplier.values[i], addend.values[i])
+		}
+	}
+	return r
 }
 
 // eq returns a mask of the lanes where a is equal to b.
@@ -5053,6 +5425,30 @@ pub fn load_f64x8_at(src []f64, offset int) F64x8 {
 	return r
 }
 
+// load_f64x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of F64x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_f64x8_aligned_at(src []f64, offset int) F64x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_f64x8_aligned_at', offset, src.len)
+	}
+	mut r := F64x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_f64x8_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_f64(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_f64x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -5125,6 +5521,28 @@ pub fn (v F64x8) store_at(mut dst []f64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&f64(dst.data) + offset, &v.values[0], 8 * int(sizeof(f64))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of F64x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v F64x8) store_aligned_at(mut dst []f64, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.F64x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.F64x8.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_f64(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -5290,6 +5708,22 @@ pub fn (a F64x8) sqrt() F64x8 {
 // It does not promise fused rounding.
 pub fn (v F64x8) mul_add(multiplier F64x8, addend F64x8) F64x8 {
 	return v * multiplier + addend
+}
+
+// fma returns v * multiplier + addend for each lane with a single rounding.
+// Unlike mul_add, the result is always the fused value, even on targets without
+// a fused multiply-add instruction.
+@[direct_array_access]
+pub fn (v F64x8) fma(multiplier F64x8, addend F64x8) F64x8 {
+	mut r := F64x8{}
+	$if @BACKEND == 'c' {
+		native_fma_f64(&v.values[0], &multiplier.values[0], &addend.values[0], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = math.fma(v.values[i], multiplier.values[i], addend.values[i])
+		}
+	}
+	return r
 }
 
 // eq returns a mask of the lanes where a is equal to b.
@@ -5513,6 +5947,30 @@ pub fn load_i8x8_at(src []i8, offset int) I8x8 {
 	return r
 }
 
+// load_i8x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 8 bytes, the alignment of I8x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i8x8_aligned_at(src []i8, offset int) I8x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_i8x8_aligned_at', offset, src.len)
+	}
+	mut r := I8x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 8 != 0 {
+			panic('simd.load_i8x8_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_load_aligned_i8(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i8x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -5585,6 +6043,28 @@ pub fn (v I8x8) store_at(mut dst []i8, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i8(dst.data) + offset, &v.values[0], 8 * int(sizeof(i8))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 8 bytes, the alignment of I8x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I8x8) store_aligned_at(mut dst []i8, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.I8x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 8 != 0 {
+			panic('simd.I8x8.store_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_store_aligned_i8(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -6010,6 +6490,30 @@ pub fn load_i8x16_at(src []i8, offset int) I8x16 {
 	return r
 }
 
+// load_i8x16_aligned_at loads 16 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of I8x16, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 16 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i8x16_aligned_at(src []i8, offset int) I8x16 {
+	if offset < 0 || offset > src.len - 16 {
+		range_panic('simd.load_i8x16_aligned_at', offset, src.len)
+	}
+	mut r := I8x16{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_i8x16_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_i8(&src[offset], &r.values[0], 16)
+	} $else {
+		for i in 0 .. 16 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i8x16 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -6082,6 +6586,28 @@ pub fn (v I8x16) store_at(mut dst []i8, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i8(dst.data) + offset, &v.values[0], 16 * int(sizeof(i8))) }
+	} $else {
+		for i in 0 .. 16 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 16 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of I8x16, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 16 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I8x16) store_aligned_at(mut dst []i8, offset int) {
+	if offset < 0 || offset > dst.len - 16 {
+		range_panic('simd.I8x16.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.I8x16.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_i8(unsafe { &dst[offset] }, &v.values[0], 16)
 	} $else {
 		for i in 0 .. 16 {
 			dst[offset + i] = v.values[i]
@@ -6507,6 +7033,30 @@ pub fn load_i8x32_at(src []i8, offset int) I8x32 {
 	return r
 }
 
+// load_i8x32_aligned_at loads 32 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of I8x32, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 32 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i8x32_aligned_at(src []i8, offset int) I8x32 {
+	if offset < 0 || offset > src.len - 32 {
+		range_panic('simd.load_i8x32_aligned_at', offset, src.len)
+	}
+	mut r := I8x32{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_i8x32_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_i8(&src[offset], &r.values[0], 32)
+	} $else {
+		for i in 0 .. 32 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i8x32 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -6579,6 +7129,28 @@ pub fn (v I8x32) store_at(mut dst []i8, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i8(dst.data) + offset, &v.values[0], 32 * int(sizeof(i8))) }
+	} $else {
+		for i in 0 .. 32 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 32 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of I8x32, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 32 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I8x32) store_aligned_at(mut dst []i8, offset int) {
+	if offset < 0 || offset > dst.len - 32 {
+		range_panic('simd.I8x32.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.I8x32.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_i8(unsafe { &dst[offset] }, &v.values[0], 32)
 	} $else {
 		for i in 0 .. 32 {
 			dst[offset + i] = v.values[i]
@@ -7004,6 +7576,30 @@ pub fn load_i8x64_at(src []i8, offset int) I8x64 {
 	return r
 }
 
+// load_i8x64_aligned_at loads 64 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of I8x64, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 64 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i8x64_aligned_at(src []i8, offset int) I8x64 {
+	if offset < 0 || offset > src.len - 64 {
+		range_panic('simd.load_i8x64_aligned_at', offset, src.len)
+	}
+	mut r := I8x64{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_i8x64_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_i8(&src[offset], &r.values[0], 64)
+	} $else {
+		for i in 0 .. 64 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i8x64 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -7076,6 +7672,28 @@ pub fn (v I8x64) store_at(mut dst []i8, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i8(dst.data) + offset, &v.values[0], 64 * int(sizeof(i8))) }
+	} $else {
+		for i in 0 .. 64 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 64 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of I8x64, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 64 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I8x64) store_aligned_at(mut dst []i8, offset int) {
+	if offset < 0 || offset > dst.len - 64 {
+		range_panic('simd.I8x64.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.I8x64.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_i8(unsafe { &dst[offset] }, &v.values[0], 64)
 	} $else {
 		for i in 0 .. 64 {
 			dst[offset + i] = v.values[i]
@@ -7508,6 +8126,30 @@ pub fn load_i16x4_at(src []i16, offset int) I16x4 {
 	return r
 }
 
+// load_i16x4_aligned_at loads 4 values starting at src[offset].
+// src[offset] must be aligned to 8 bytes, the alignment of I16x4, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 4 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i16x4_aligned_at(src []i16, offset int) I16x4 {
+	if offset < 0 || offset > src.len - 4 {
+		range_panic('simd.load_i16x4_aligned_at', offset, src.len)
+	}
+	mut r := I16x4{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 8 != 0 {
+			panic('simd.load_i16x4_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_load_aligned_i16(&src[offset], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i16x4 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -7580,6 +8222,28 @@ pub fn (v I16x4) store_at(mut dst []i16, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i16(dst.data) + offset, &v.values[0], 4 * int(sizeof(i16))) }
+	} $else {
+		for i in 0 .. 4 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 4 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 8 bytes, the alignment of I16x4, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 4 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I16x4) store_aligned_at(mut dst []i16, offset int) {
+	if offset < 0 || offset > dst.len - 4 {
+		range_panic('simd.I16x4.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 8 != 0 {
+			panic('simd.I16x4.store_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_store_aligned_i16(unsafe { &dst[offset] }, &v.values[0], 4)
 	} $else {
 		for i in 0 .. 4 {
 			dst[offset + i] = v.values[i]
@@ -8012,6 +8676,30 @@ pub fn load_i16x8_at(src []i16, offset int) I16x8 {
 	return r
 }
 
+// load_i16x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of I16x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i16x8_aligned_at(src []i16, offset int) I16x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_i16x8_aligned_at', offset, src.len)
+	}
+	mut r := I16x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_i16x8_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_i16(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i16x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -8084,6 +8772,28 @@ pub fn (v I16x8) store_at(mut dst []i16, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i16(dst.data) + offset, &v.values[0], 8 * int(sizeof(i16))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of I16x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I16x8) store_aligned_at(mut dst []i16, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.I16x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.I16x8.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_i16(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -8509,6 +9219,30 @@ pub fn load_i16x16_at(src []i16, offset int) I16x16 {
 	return r
 }
 
+// load_i16x16_aligned_at loads 16 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of I16x16, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 16 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i16x16_aligned_at(src []i16, offset int) I16x16 {
+	if offset < 0 || offset > src.len - 16 {
+		range_panic('simd.load_i16x16_aligned_at', offset, src.len)
+	}
+	mut r := I16x16{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_i16x16_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_i16(&src[offset], &r.values[0], 16)
+	} $else {
+		for i in 0 .. 16 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i16x16 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -8581,6 +9315,28 @@ pub fn (v I16x16) store_at(mut dst []i16, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i16(dst.data) + offset, &v.values[0], 16 * int(sizeof(i16))) }
+	} $else {
+		for i in 0 .. 16 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 16 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of I16x16, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 16 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I16x16) store_aligned_at(mut dst []i16, offset int) {
+	if offset < 0 || offset > dst.len - 16 {
+		range_panic('simd.I16x16.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.I16x16.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_i16(unsafe { &dst[offset] }, &v.values[0], 16)
 	} $else {
 		for i in 0 .. 16 {
 			dst[offset + i] = v.values[i]
@@ -9006,6 +9762,30 @@ pub fn load_i16x32_at(src []i16, offset int) I16x32 {
 	return r
 }
 
+// load_i16x32_aligned_at loads 32 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of I16x32, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 32 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i16x32_aligned_at(src []i16, offset int) I16x32 {
+	if offset < 0 || offset > src.len - 32 {
+		range_panic('simd.load_i16x32_aligned_at', offset, src.len)
+	}
+	mut r := I16x32{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_i16x32_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_i16(&src[offset], &r.values[0], 32)
+	} $else {
+		for i in 0 .. 32 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i16x32 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -9078,6 +9858,28 @@ pub fn (v I16x32) store_at(mut dst []i16, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i16(dst.data) + offset, &v.values[0], 32 * int(sizeof(i16))) }
+	} $else {
+		for i in 0 .. 32 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 32 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of I16x32, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 32 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I16x32) store_aligned_at(mut dst []i16, offset int) {
+	if offset < 0 || offset > dst.len - 32 {
+		range_panic('simd.I16x32.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.I16x32.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_i16(unsafe { &dst[offset] }, &v.values[0], 32)
 	} $else {
 		for i in 0 .. 32 {
 			dst[offset + i] = v.values[i]
@@ -9510,6 +10312,30 @@ pub fn load_i32x2_at(src []i32, offset int) I32x2 {
 	return r
 }
 
+// load_i32x2_aligned_at loads 2 values starting at src[offset].
+// src[offset] must be aligned to 8 bytes, the alignment of I32x2, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 2 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i32x2_aligned_at(src []i32, offset int) I32x2 {
+	if offset < 0 || offset > src.len - 2 {
+		range_panic('simd.load_i32x2_aligned_at', offset, src.len)
+	}
+	mut r := I32x2{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 8 != 0 {
+			panic('simd.load_i32x2_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_load_aligned_i32(&src[offset], &r.values[0], 2)
+	} $else {
+		for i in 0 .. 2 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i32x2 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -9582,6 +10408,28 @@ pub fn (v I32x2) store_at(mut dst []i32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i32(dst.data) + offset, &v.values[0], 2 * int(sizeof(i32))) }
+	} $else {
+		for i in 0 .. 2 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 2 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 8 bytes, the alignment of I32x2, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 2 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I32x2) store_aligned_at(mut dst []i32, offset int) {
+	if offset < 0 || offset > dst.len - 2 {
+		range_panic('simd.I32x2.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 8 != 0 {
+			panic('simd.I32x2.store_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_store_aligned_i32(unsafe { &dst[offset] }, &v.values[0], 2)
 	} $else {
 		for i in 0 .. 2 {
 			dst[offset + i] = v.values[i]
@@ -10025,6 +10873,30 @@ pub fn load_i32x4_at(src []i32, offset int) I32x4 {
 	return r
 }
 
+// load_i32x4_aligned_at loads 4 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of I32x4, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 4 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i32x4_aligned_at(src []i32, offset int) I32x4 {
+	if offset < 0 || offset > src.len - 4 {
+		range_panic('simd.load_i32x4_aligned_at', offset, src.len)
+	}
+	mut r := I32x4{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_i32x4_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_i32(&src[offset], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i32x4 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -10097,6 +10969,28 @@ pub fn (v I32x4) store_at(mut dst []i32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i32(dst.data) + offset, &v.values[0], 4 * int(sizeof(i32))) }
+	} $else {
+		for i in 0 .. 4 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 4 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of I32x4, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 4 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I32x4) store_aligned_at(mut dst []i32, offset int) {
+	if offset < 0 || offset > dst.len - 4 {
+		range_panic('simd.I32x4.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.I32x4.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_i32(unsafe { &dst[offset] }, &v.values[0], 4)
 	} $else {
 		for i in 0 .. 4 {
 			dst[offset + i] = v.values[i]
@@ -10540,6 +11434,30 @@ pub fn load_i32x8_at(src []i32, offset int) I32x8 {
 	return r
 }
 
+// load_i32x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of I32x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i32x8_aligned_at(src []i32, offset int) I32x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_i32x8_aligned_at', offset, src.len)
+	}
+	mut r := I32x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_i32x8_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_i32(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i32x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -10612,6 +11530,28 @@ pub fn (v I32x8) store_at(mut dst []i32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i32(dst.data) + offset, &v.values[0], 8 * int(sizeof(i32))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of I32x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I32x8) store_aligned_at(mut dst []i32, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.I32x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.I32x8.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_i32(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -11048,6 +11988,30 @@ pub fn load_i32x16_at(src []i32, offset int) I32x16 {
 	return r
 }
 
+// load_i32x16_aligned_at loads 16 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of I32x16, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 16 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i32x16_aligned_at(src []i32, offset int) I32x16 {
+	if offset < 0 || offset > src.len - 16 {
+		range_panic('simd.load_i32x16_aligned_at', offset, src.len)
+	}
+	mut r := I32x16{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_i32x16_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_i32(&src[offset], &r.values[0], 16)
+	} $else {
+		for i in 0 .. 16 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i32x16 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -11120,6 +12084,28 @@ pub fn (v I32x16) store_at(mut dst []i32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i32(dst.data) + offset, &v.values[0], 16 * int(sizeof(i32))) }
+	} $else {
+		for i in 0 .. 16 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 16 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of I32x16, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 16 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I32x16) store_aligned_at(mut dst []i32, offset int) {
+	if offset < 0 || offset > dst.len - 16 {
+		range_panic('simd.I32x16.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.I32x16.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_i32(unsafe { &dst[offset] }, &v.values[0], 16)
 	} $else {
 		for i in 0 .. 16 {
 			dst[offset + i] = v.values[i]
@@ -11563,6 +12549,30 @@ pub fn load_i64x2_at(src []i64, offset int) I64x2 {
 	return r
 }
 
+// load_i64x2_aligned_at loads 2 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of I64x2, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 2 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i64x2_aligned_at(src []i64, offset int) I64x2 {
+	if offset < 0 || offset > src.len - 2 {
+		range_panic('simd.load_i64x2_aligned_at', offset, src.len)
+	}
+	mut r := I64x2{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_i64x2_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_i64(&src[offset], &r.values[0], 2)
+	} $else {
+		for i in 0 .. 2 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i64x2 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -11635,6 +12645,28 @@ pub fn (v I64x2) store_at(mut dst []i64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i64(dst.data) + offset, &v.values[0], 2 * int(sizeof(i64))) }
+	} $else {
+		for i in 0 .. 2 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 2 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of I64x2, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 2 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I64x2) store_aligned_at(mut dst []i64, offset int) {
+	if offset < 0 || offset > dst.len - 2 {
+		range_panic('simd.I64x2.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.I64x2.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_i64(unsafe { &dst[offset] }, &v.values[0], 2)
 	} $else {
 		for i in 0 .. 2 {
 			dst[offset + i] = v.values[i]
@@ -12078,6 +13110,30 @@ pub fn load_i64x4_at(src []i64, offset int) I64x4 {
 	return r
 }
 
+// load_i64x4_aligned_at loads 4 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of I64x4, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 4 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i64x4_aligned_at(src []i64, offset int) I64x4 {
+	if offset < 0 || offset > src.len - 4 {
+		range_panic('simd.load_i64x4_aligned_at', offset, src.len)
+	}
+	mut r := I64x4{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_i64x4_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_i64(&src[offset], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i64x4 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -12150,6 +13206,28 @@ pub fn (v I64x4) store_at(mut dst []i64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i64(dst.data) + offset, &v.values[0], 4 * int(sizeof(i64))) }
+	} $else {
+		for i in 0 .. 4 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 4 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of I64x4, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 4 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I64x4) store_aligned_at(mut dst []i64, offset int) {
+	if offset < 0 || offset > dst.len - 4 {
+		range_panic('simd.I64x4.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.I64x4.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_i64(unsafe { &dst[offset] }, &v.values[0], 4)
 	} $else {
 		for i in 0 .. 4 {
 			dst[offset + i] = v.values[i]
@@ -12593,6 +13671,30 @@ pub fn load_i64x8_at(src []i64, offset int) I64x8 {
 	return r
 }
 
+// load_i64x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of I64x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_i64x8_aligned_at(src []i64, offset int) I64x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_i64x8_aligned_at', offset, src.len)
+	}
+	mut r := I64x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_i64x8_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_i64(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_i64x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -12665,6 +13767,28 @@ pub fn (v I64x8) store_at(mut dst []i64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&i64(dst.data) + offset, &v.values[0], 8 * int(sizeof(i64))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of I64x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v I64x8) store_aligned_at(mut dst []i64, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.I64x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.I64x8.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_i64(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -13108,6 +14232,30 @@ pub fn load_u8x8_at(src []u8, offset int) U8x8 {
 	return r
 }
 
+// load_u8x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 8 bytes, the alignment of U8x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u8x8_aligned_at(src []u8, offset int) U8x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_u8x8_aligned_at', offset, src.len)
+	}
+	mut r := U8x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 8 != 0 {
+			panic('simd.load_u8x8_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_load_aligned_u8(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u8x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -13180,6 +14328,28 @@ pub fn (v U8x8) store_at(mut dst []u8, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u8(dst.data) + offset, &v.values[0], 8 * int(sizeof(u8))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 8 bytes, the alignment of U8x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U8x8) store_aligned_at(mut dst []u8, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.U8x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 8 != 0 {
+			panic('simd.U8x8.store_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_store_aligned_u8(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -13577,6 +14747,30 @@ pub fn load_u8x16_at(src []u8, offset int) U8x16 {
 	return r
 }
 
+// load_u8x16_aligned_at loads 16 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of U8x16, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 16 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u8x16_aligned_at(src []u8, offset int) U8x16 {
+	if offset < 0 || offset > src.len - 16 {
+		range_panic('simd.load_u8x16_aligned_at', offset, src.len)
+	}
+	mut r := U8x16{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_u8x16_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_u8(&src[offset], &r.values[0], 16)
+	} $else {
+		for i in 0 .. 16 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u8x16 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -13649,6 +14843,28 @@ pub fn (v U8x16) store_at(mut dst []u8, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u8(dst.data) + offset, &v.values[0], 16 * int(sizeof(u8))) }
+	} $else {
+		for i in 0 .. 16 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 16 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of U8x16, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 16 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U8x16) store_aligned_at(mut dst []u8, offset int) {
+	if offset < 0 || offset > dst.len - 16 {
+		range_panic('simd.U8x16.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.U8x16.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_u8(unsafe { &dst[offset] }, &v.values[0], 16)
 	} $else {
 		for i in 0 .. 16 {
 			dst[offset + i] = v.values[i]
@@ -14046,6 +15262,30 @@ pub fn load_u8x32_at(src []u8, offset int) U8x32 {
 	return r
 }
 
+// load_u8x32_aligned_at loads 32 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of U8x32, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 32 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u8x32_aligned_at(src []u8, offset int) U8x32 {
+	if offset < 0 || offset > src.len - 32 {
+		range_panic('simd.load_u8x32_aligned_at', offset, src.len)
+	}
+	mut r := U8x32{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_u8x32_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_u8(&src[offset], &r.values[0], 32)
+	} $else {
+		for i in 0 .. 32 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u8x32 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -14118,6 +15358,28 @@ pub fn (v U8x32) store_at(mut dst []u8, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u8(dst.data) + offset, &v.values[0], 32 * int(sizeof(u8))) }
+	} $else {
+		for i in 0 .. 32 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 32 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of U8x32, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 32 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U8x32) store_aligned_at(mut dst []u8, offset int) {
+	if offset < 0 || offset > dst.len - 32 {
+		range_panic('simd.U8x32.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.U8x32.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_u8(unsafe { &dst[offset] }, &v.values[0], 32)
 	} $else {
 		for i in 0 .. 32 {
 			dst[offset + i] = v.values[i]
@@ -14515,6 +15777,30 @@ pub fn load_u8x64_at(src []u8, offset int) U8x64 {
 	return r
 }
 
+// load_u8x64_aligned_at loads 64 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of U8x64, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 64 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u8x64_aligned_at(src []u8, offset int) U8x64 {
+	if offset < 0 || offset > src.len - 64 {
+		range_panic('simd.load_u8x64_aligned_at', offset, src.len)
+	}
+	mut r := U8x64{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_u8x64_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_u8(&src[offset], &r.values[0], 64)
+	} $else {
+		for i in 0 .. 64 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u8x64 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -14587,6 +15873,28 @@ pub fn (v U8x64) store_at(mut dst []u8, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u8(dst.data) + offset, &v.values[0], 64 * int(sizeof(u8))) }
+	} $else {
+		for i in 0 .. 64 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 64 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of U8x64, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 64 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U8x64) store_aligned_at(mut dst []u8, offset int) {
+	if offset < 0 || offset > dst.len - 64 {
+		range_panic('simd.U8x64.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.U8x64.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_u8(unsafe { &dst[offset] }, &v.values[0], 64)
 	} $else {
 		for i in 0 .. 64 {
 			dst[offset + i] = v.values[i]
@@ -14991,6 +16299,30 @@ pub fn load_u16x4_at(src []u16, offset int) U16x4 {
 	return r
 }
 
+// load_u16x4_aligned_at loads 4 values starting at src[offset].
+// src[offset] must be aligned to 8 bytes, the alignment of U16x4, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 4 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u16x4_aligned_at(src []u16, offset int) U16x4 {
+	if offset < 0 || offset > src.len - 4 {
+		range_panic('simd.load_u16x4_aligned_at', offset, src.len)
+	}
+	mut r := U16x4{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 8 != 0 {
+			panic('simd.load_u16x4_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_load_aligned_u16(&src[offset], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u16x4 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -15063,6 +16395,28 @@ pub fn (v U16x4) store_at(mut dst []u16, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u16(dst.data) + offset, &v.values[0], 4 * int(sizeof(u16))) }
+	} $else {
+		for i in 0 .. 4 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 4 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 8 bytes, the alignment of U16x4, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 4 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U16x4) store_aligned_at(mut dst []u16, offset int) {
+	if offset < 0 || offset > dst.len - 4 {
+		range_panic('simd.U16x4.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 8 != 0 {
+			panic('simd.U16x4.store_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_store_aligned_u16(unsafe { &dst[offset] }, &v.values[0], 4)
 	} $else {
 		for i in 0 .. 4 {
 			dst[offset + i] = v.values[i]
@@ -15467,6 +16821,30 @@ pub fn load_u16x8_at(src []u16, offset int) U16x8 {
 	return r
 }
 
+// load_u16x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of U16x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u16x8_aligned_at(src []u16, offset int) U16x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_u16x8_aligned_at', offset, src.len)
+	}
+	mut r := U16x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_u16x8_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_u16(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u16x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -15539,6 +16917,28 @@ pub fn (v U16x8) store_at(mut dst []u16, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u16(dst.data) + offset, &v.values[0], 8 * int(sizeof(u16))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of U16x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U16x8) store_aligned_at(mut dst []u16, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.U16x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.U16x8.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_u16(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -15936,6 +17336,30 @@ pub fn load_u16x16_at(src []u16, offset int) U16x16 {
 	return r
 }
 
+// load_u16x16_aligned_at loads 16 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of U16x16, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 16 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u16x16_aligned_at(src []u16, offset int) U16x16 {
+	if offset < 0 || offset > src.len - 16 {
+		range_panic('simd.load_u16x16_aligned_at', offset, src.len)
+	}
+	mut r := U16x16{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_u16x16_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_u16(&src[offset], &r.values[0], 16)
+	} $else {
+		for i in 0 .. 16 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u16x16 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -16008,6 +17432,28 @@ pub fn (v U16x16) store_at(mut dst []u16, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u16(dst.data) + offset, &v.values[0], 16 * int(sizeof(u16))) }
+	} $else {
+		for i in 0 .. 16 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 16 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of U16x16, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 16 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U16x16) store_aligned_at(mut dst []u16, offset int) {
+	if offset < 0 || offset > dst.len - 16 {
+		range_panic('simd.U16x16.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.U16x16.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_u16(unsafe { &dst[offset] }, &v.values[0], 16)
 	} $else {
 		for i in 0 .. 16 {
 			dst[offset + i] = v.values[i]
@@ -16405,6 +17851,30 @@ pub fn load_u16x32_at(src []u16, offset int) U16x32 {
 	return r
 }
 
+// load_u16x32_aligned_at loads 32 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of U16x32, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 32 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u16x32_aligned_at(src []u16, offset int) U16x32 {
+	if offset < 0 || offset > src.len - 32 {
+		range_panic('simd.load_u16x32_aligned_at', offset, src.len)
+	}
+	mut r := U16x32{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_u16x32_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_u16(&src[offset], &r.values[0], 32)
+	} $else {
+		for i in 0 .. 32 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u16x32 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -16477,6 +17947,28 @@ pub fn (v U16x32) store_at(mut dst []u16, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u16(dst.data) + offset, &v.values[0], 32 * int(sizeof(u16))) }
+	} $else {
+		for i in 0 .. 32 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 32 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of U16x32, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 32 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U16x32) store_aligned_at(mut dst []u16, offset int) {
+	if offset < 0 || offset > dst.len - 32 {
+		range_panic('simd.U16x32.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.U16x32.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_u16(unsafe { &dst[offset] }, &v.values[0], 32)
 	} $else {
 		for i in 0 .. 32 {
 			dst[offset + i] = v.values[i]
@@ -16881,6 +18373,30 @@ pub fn load_u32x2_at(src []u32, offset int) U32x2 {
 	return r
 }
 
+// load_u32x2_aligned_at loads 2 values starting at src[offset].
+// src[offset] must be aligned to 8 bytes, the alignment of U32x2, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 2 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u32x2_aligned_at(src []u32, offset int) U32x2 {
+	if offset < 0 || offset > src.len - 2 {
+		range_panic('simd.load_u32x2_aligned_at', offset, src.len)
+	}
+	mut r := U32x2{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 8 != 0 {
+			panic('simd.load_u32x2_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_load_aligned_u32(&src[offset], &r.values[0], 2)
+	} $else {
+		for i in 0 .. 2 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u32x2 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -16953,6 +18469,28 @@ pub fn (v U32x2) store_at(mut dst []u32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u32(dst.data) + offset, &v.values[0], 2 * int(sizeof(u32))) }
+	} $else {
+		for i in 0 .. 2 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 2 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 8 bytes, the alignment of U32x2, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 2 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U32x2) store_aligned_at(mut dst []u32, offset int) {
+	if offset < 0 || offset > dst.len - 2 {
+		range_panic('simd.U32x2.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 8 != 0 {
+			panic('simd.U32x2.store_aligned_at: address is not aligned to 8 bytes')
+		}
+		native_store_aligned_u32(unsafe { &dst[offset] }, &v.values[0], 2)
 	} $else {
 		for i in 0 .. 2 {
 			dst[offset + i] = v.values[i]
@@ -17368,6 +18906,30 @@ pub fn load_u32x4_at(src []u32, offset int) U32x4 {
 	return r
 }
 
+// load_u32x4_aligned_at loads 4 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of U32x4, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 4 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u32x4_aligned_at(src []u32, offset int) U32x4 {
+	if offset < 0 || offset > src.len - 4 {
+		range_panic('simd.load_u32x4_aligned_at', offset, src.len)
+	}
+	mut r := U32x4{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_u32x4_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_u32(&src[offset], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u32x4 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -17440,6 +19002,28 @@ pub fn (v U32x4) store_at(mut dst []u32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u32(dst.data) + offset, &v.values[0], 4 * int(sizeof(u32))) }
+	} $else {
+		for i in 0 .. 4 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 4 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of U32x4, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 4 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U32x4) store_aligned_at(mut dst []u32, offset int) {
+	if offset < 0 || offset > dst.len - 4 {
+		range_panic('simd.U32x4.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.U32x4.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_u32(unsafe { &dst[offset] }, &v.values[0], 4)
 	} $else {
 		for i in 0 .. 4 {
 			dst[offset + i] = v.values[i]
@@ -17855,6 +19439,30 @@ pub fn load_u32x8_at(src []u32, offset int) U32x8 {
 	return r
 }
 
+// load_u32x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of U32x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u32x8_aligned_at(src []u32, offset int) U32x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_u32x8_aligned_at', offset, src.len)
+	}
+	mut r := U32x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_u32x8_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_u32(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u32x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -17927,6 +19535,28 @@ pub fn (v U32x8) store_at(mut dst []u32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u32(dst.data) + offset, &v.values[0], 8 * int(sizeof(u32))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of U32x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U32x8) store_aligned_at(mut dst []u32, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.U32x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.U32x8.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_u32(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
@@ -18335,6 +19965,30 @@ pub fn load_u32x16_at(src []u32, offset int) U32x16 {
 	return r
 }
 
+// load_u32x16_aligned_at loads 16 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of U32x16, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 16 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u32x16_aligned_at(src []u32, offset int) U32x16 {
+	if offset < 0 || offset > src.len - 16 {
+		range_panic('simd.load_u32x16_aligned_at', offset, src.len)
+	}
+	mut r := U32x16{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_u32x16_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_u32(&src[offset], &r.values[0], 16)
+	} $else {
+		for i in 0 .. 16 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u32x16 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -18407,6 +20061,28 @@ pub fn (v U32x16) store_at(mut dst []u32, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u32(dst.data) + offset, &v.values[0], 16 * int(sizeof(u32))) }
+	} $else {
+		for i in 0 .. 16 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 16 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of U32x16, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 16 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U32x16) store_aligned_at(mut dst []u32, offset int) {
+	if offset < 0 || offset > dst.len - 16 {
+		range_panic('simd.U32x16.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.U32x16.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_u32(unsafe { &dst[offset] }, &v.values[0], 16)
 	} $else {
 		for i in 0 .. 16 {
 			dst[offset + i] = v.values[i]
@@ -18822,6 +20498,30 @@ pub fn load_u64x2_at(src []u64, offset int) U64x2 {
 	return r
 }
 
+// load_u64x2_aligned_at loads 2 values starting at src[offset].
+// src[offset] must be aligned to 16 bytes, the alignment of U64x2, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 2 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u64x2_aligned_at(src []u64, offset int) U64x2 {
+	if offset < 0 || offset > src.len - 2 {
+		range_panic('simd.load_u64x2_aligned_at', offset, src.len)
+	}
+	mut r := U64x2{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 16 != 0 {
+			panic('simd.load_u64x2_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_load_aligned_u64(&src[offset], &r.values[0], 2)
+	} $else {
+		for i in 0 .. 2 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u64x2 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -18894,6 +20594,28 @@ pub fn (v U64x2) store_at(mut dst []u64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u64(dst.data) + offset, &v.values[0], 2 * int(sizeof(u64))) }
+	} $else {
+		for i in 0 .. 2 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 2 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 16 bytes, the alignment of U64x2, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 2 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U64x2) store_aligned_at(mut dst []u64, offset int) {
+	if offset < 0 || offset > dst.len - 2 {
+		range_panic('simd.U64x2.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 16 != 0 {
+			panic('simd.U64x2.store_aligned_at: address is not aligned to 16 bytes')
+		}
+		native_store_aligned_u64(unsafe { &dst[offset] }, &v.values[0], 2)
 	} $else {
 		for i in 0 .. 2 {
 			dst[offset + i] = v.values[i]
@@ -19309,6 +21031,30 @@ pub fn load_u64x4_at(src []u64, offset int) U64x4 {
 	return r
 }
 
+// load_u64x4_aligned_at loads 4 values starting at src[offset].
+// src[offset] must be aligned to 32 bytes, the alignment of U64x4, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 4 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u64x4_aligned_at(src []u64, offset int) U64x4 {
+	if offset < 0 || offset > src.len - 4 {
+		range_panic('simd.load_u64x4_aligned_at', offset, src.len)
+	}
+	mut r := U64x4{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 32 != 0 {
+			panic('simd.load_u64x4_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_load_aligned_u64(&src[offset], &r.values[0], 4)
+	} $else {
+		for i in 0 .. 4 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u64x4 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -19381,6 +21127,28 @@ pub fn (v U64x4) store_at(mut dst []u64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u64(dst.data) + offset, &v.values[0], 4 * int(sizeof(u64))) }
+	} $else {
+		for i in 0 .. 4 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 4 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 32 bytes, the alignment of U64x4, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 4 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U64x4) store_aligned_at(mut dst []u64, offset int) {
+	if offset < 0 || offset > dst.len - 4 {
+		range_panic('simd.U64x4.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 32 != 0 {
+			panic('simd.U64x4.store_aligned_at: address is not aligned to 32 bytes')
+		}
+		native_store_aligned_u64(unsafe { &dst[offset] }, &v.values[0], 4)
 	} $else {
 		for i in 0 .. 4 {
 			dst[offset + i] = v.values[i]
@@ -19796,6 +21564,30 @@ pub fn load_u64x8_at(src []u64, offset int) U64x8 {
 	return r
 }
 
+// load_u64x8_aligned_at loads 8 values starting at src[offset].
+// src[offset] must be aligned to 64 bytes, the alignment of U64x8, so the C
+// backend can use an aligned load.
+// It panics if offset is negative, fewer than 8 values follow it, or the address
+// is not aligned.
+@[direct_array_access]
+pub fn load_u64x8_aligned_at(src []u64, offset int) U64x8 {
+	if offset < 0 || offset > src.len - 8 {
+		range_panic('simd.load_u64x8_aligned_at', offset, src.len)
+	}
+	mut r := U64x8{}
+	$if @BACKEND == 'c' {
+		if u64(&src[offset]) % 64 != 0 {
+			panic('simd.load_u64x8_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_load_aligned_u64(&src[offset], &r.values[0], 8)
+	} $else {
+		for i in 0 .. 8 {
+			r.values[i] = src[offset + i]
+		}
+	}
+	return r
+}
+
 // select_u64x8 returns the lanes of a where mask is set and the lanes of b
 // where it is clear.
 @[direct_array_access]
@@ -19868,6 +21660,28 @@ pub fn (v U64x8) store_at(mut dst []u64, offset int) {
 	}
 	$if @BACKEND == 'c' {
 		unsafe { vmemcpy(&u64(dst.data) + offset, &v.values[0], 8 * int(sizeof(u64))) }
+	} $else {
+		for i in 0 .. 8 {
+			dst[offset + i] = v.values[i]
+		}
+	}
+}
+
+// store_aligned_at writes all 8 lanes to dst, starting at dst[offset].
+// dst[offset] must be aligned to 64 bytes, the alignment of U64x8, so the C
+// backend can use an aligned store.
+// It panics if offset is negative, fewer than 8 elements follow it, or the
+// address is not aligned.
+@[direct_array_access]
+pub fn (v U64x8) store_aligned_at(mut dst []u64, offset int) {
+	if offset < 0 || offset > dst.len - 8 {
+		range_panic('simd.U64x8.store_aligned_at', offset, dst.len)
+	}
+	$if @BACKEND == 'c' {
+		if u64(unsafe { &dst[offset] }) % 64 != 0 {
+			panic('simd.U64x8.store_aligned_at: address is not aligned to 64 bytes')
+		}
+		native_store_aligned_u64(unsafe { &dst[offset] }, &v.values[0], 8)
 	} $else {
 		for i in 0 .. 8 {
 			dst[offset + i] = v.values[i]
