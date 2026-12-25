@@ -68,6 +68,7 @@ struct OwnershipMovedConflict {
 enum OwnershipAssocRelease {
 	keep
 	immediate
+	after_calls // immediate, if the calls in the update only borrow the replaced fields
 	delayed
 	local_alias
 }
@@ -1586,7 +1587,7 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for expr, guard in src.assoc_guards { dst.assoc_guards[expr] = guard }
 	for expr, moved in src.assoc_move_reads {
-		if moved == .immediate { dst.assoc_move_reads[expr] = .immediate }
+		if moved in [.immediate, .after_calls] { dst.assoc_move_reads[expr] = moved }
 	}
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_propagations, src.drop_at_propagations)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_controls, src.drop_at_loop_controls)
@@ -3529,7 +3530,7 @@ fn (mut tc TypeChecker) ownership_delayed_assoc_drops(name string, move MovedVar
 	for update in moves {
 		release := st.assoc_move_reads[int(update.base_id)]
 		check_alias = check_alias || release == .local_alias
-		if update.name != name || release in [.keep, .immediate] {
+		if update.name != name || release in [.keep, .immediate, .after_calls] {
 			return
 		}
 		if update.replaced != moves[0].replaced { varies = true }
@@ -15155,7 +15156,9 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
-	if lhs_name != rhs_name && tc.ownership_clone_autofree_inner_move(rhs_id, rhs_name) {
+	if lhs_name != rhs_name
+		&& !tc.ownership_alias_takes_over_local(lhs_name, tc.ownership_unwrap_expr(rhs_id), rhs_name)
+		&& tc.ownership_clone_autofree_inner_move(rhs_id, rhs_name) {
 		tc.ownership_mark_owned(lhs_name, tc.ownership_type_for_var(rhs_name, lhs_type), assign_id)
 		return
 	}
@@ -15354,6 +15357,20 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 }
 
+// ownership_alias_takes_over_local reports an immutable alias of an immutable owned local in the
+// same scope. It can't be reassigned and dies with its source, so it takes the value over
+// without a copy: one free.
+fn (mut tc TypeChecker) ownership_alias_takes_over_local(alias string, source_id flat.NodeId, source string) bool {
+	if !tc.valid_node_id(source_id) || tc.a.node(source_id).kind != .ident
+		|| source !in tc.ownership_state().owned_vars || alias.contains_any('.[')
+		|| !tc.name_has_local_binding(alias) || tc.ident_is_mutable_lvalue(alias)
+		|| tc.ident_is_mutable_lvalue(source) {
+		return false
+	}
+	frame := tc.ownership_decl_frame_index(alias)
+	return frame >= 0 && frame == tc.ownership_decl_frame_index(source)
+}
+
 // ownership_mark_autofree_local_copy makes `a := b` (or `a = b`) copy `b` under
 // -autofree. Autofree keeps V1's aliasing semantics, so `b` stays usable after
 // the copy (see ownership_report_moved), and `b` may be a parameter or another
@@ -15373,15 +15390,7 @@ fn (mut tc TypeChecker) ownership_mark_autofree_local_copy(lhs_name string, rhs_
 	if !tc.valid_node_id(clean_id) {
 		return false
 	}
-	// An immutable alias of an immutable owned local in the same scope can't be
-	// reassigned and dies with its source, so it still takes the value over: one free.
-	if tc.a.nodes[int(clean_id)].kind == .ident && rhs_name in tc.ownership_state().owned_vars
-		&& !tc.ident_is_mutable_lvalue(lhs_name) && !tc.ident_is_mutable_lvalue(rhs_name) {
-		frame := tc.ownership_decl_frame_index(lhs_name)
-		if frame >= 0 && frame == tc.ownership_decl_frame_index(rhs_name) {
-			return false
-		}
-	}
+	if tc.ownership_alias_takes_over_local(lhs_name, clean_id, rhs_name) { return false }
 	// A field of a local (`a := b.f`) is copied too: `b.f` stays usable, and `b` still
 	// frees it.
 	clean_kind := tc.a.nodes[int(clean_id)].kind
@@ -24198,7 +24207,11 @@ fn (mut tc TypeChecker) ownership_note_moved_assoc_base(name string, base_id fla
 		escapes := tc.ownership_target_escaped_paths(OwnershipDropTarget{ local_aggregate: true }, name, flat.NodeId(-1))
 		for path in escapes {
 			if path in ['', '&'] || path.trim_left('&.').all_before('.').all_before('[').trim_right('!') in replaced {
-				st.assoc_move_reads[int(base_id)] = .delayed
+				st.assoc_move_reads[int(base_id)] = if tc.ownership_assoc_fields_pass_strings(name, base_id, false) {
+					.after_calls
+				} else {
+					.delayed
+				}
 				break
 			}
 		}
@@ -24253,7 +24266,7 @@ fn (mut tc TypeChecker) ownership_keep_read_assoc_base_fields(id flat.NodeId) {
 			} else {
 				st.assoc_move_reads[idx] = .keep
 			}
-		} else if st.assoc_move_reads[idx] == .immediate {
+		} else if st.assoc_move_reads[idx] in [.immediate, .after_calls] {
 			st.assoc_move_reads[idx] = .delayed
 		}
 	}
@@ -24262,8 +24275,70 @@ fn (mut tc TypeChecker) ownership_keep_read_assoc_base_fields(id flat.NodeId) {
 // ownership_assoc_base_moves_value reports whether a struct update consumes its whole base.
 // Inherited fields move into the result; lowering must release fields that are replaced.
 pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(id flat.NodeId) bool {
-	return int(id) >= 0 && tc.ownership != unsafe { nil }
-		&& tc.ownership.assoc_move_reads[int(id)] == .immediate
+	if int(id) < 0 || tc.ownership == unsafe { nil } { return false }
+	return match tc.ownership.assoc_move_reads[int(id)] {
+		.immediate { true }
+		.after_calls {
+			tc.ownership_assoc_fields_pass_strings(tc.ownership_expr_ident_name(id), id, true)
+		}
+		else { false }
+	}
+}
+
+// ownership_assoc_fields_pass_strings reports whether the function uses the local `name` only as
+// the base `base_id` of a struct update, as the target of its declaration, and for string fields
+// passed to calls in that update, such as `S{...x, a: f(x.a)}`. With `proven`, the calls must
+// also neither keep nor return the storage of those strings. That is only known after all
+// bodies are checked.
+fn (tc &TypeChecker) ownership_assoc_fields_pass_strings(name string, base_id flat.NodeId, proven bool) bool {
+	update := tc.direct_parent_id(base_id)
+	if name == '' || !tc.valid_node_id(update) || tc.a.node(update).kind != .assoc { return false }
+	mut root := update
+	for tc.valid_node_id(root) && tc.a.node(root).kind !in [.fn_decl, .fn_literal, .lambda_expr] {
+		root = tc.direct_parent_id(root)
+	}
+	return tc.valid_node_id(root) && tc.ownership_assoc_reads_pass_strings(root, name, base_id, false, proven)
+}
+
+fn (tc &TypeChecker) ownership_assoc_reads_pass_strings(id flat.NodeId, name string, base_id flat.NodeId, in_update bool, proven bool) bool {
+	if !tc.valid_node_id(id) || id == base_id { return true }
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value == name {
+		mut child := id
+		mut parent := tc.direct_parent_id(child)
+		if tc.valid_node_id(parent) && tc.a.node(parent).kind == .decl_assign {
+			return tc.a.child(tc.a.node(parent), 0) == id
+		}
+		for tc.valid_node_id(parent) && tc.a.node(parent).kind == .selector {
+			child = parent
+			parent = tc.direct_parent_id(child)
+		}
+		return in_update && child != id && tc.valid_node_id(parent)
+			&& tc.a.node(parent).kind == .call && tc.ownership_call_takes_string(parent, child, proven)
+	}
+	inside := in_update || id == tc.direct_parent_id(base_id)
+	for i in 0 .. node.children_count {
+		if !tc.ownership_assoc_reads_pass_strings(tc.a.child(node, i), name, base_id, inside, proven) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_call_takes_string reports whether `arg` is a string argument of the call `id`. With
+// `proven`, the call must also neither keep nor return the storage of that string.
+fn (tc &TypeChecker) ownership_call_takes_string(id flat.NodeId, arg flat.NodeId, proven bool) bool {
+	node := tc.a.node(id)
+	for i in 1 .. node.children_count {
+		if tc.a.child(node, i) != arg { continue }
+		if tc.resolve_type(arg) !is String { return false }
+		if !proven { return true }
+		name := tc.resolved_call_name(id) or { return false }
+		params := tc.fn_param_types_for_name(name)
+		receiver := int(tc.ownership_call_has_receiver(*node, *tc.a.child_node(node, 0), params))
+		return tc.ownership_parameter_borrows_temporary(name, i - 1 + receiver, tc.resolve_type(arg), flat.empty_node)
+	}
+	return false
 }
 
 // ownership_index_read_moves_value reports whether ownership analysis consumed the

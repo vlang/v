@@ -1688,6 +1688,12 @@ fn (mut t Transformer) make_map_get_expr(map_expr NodeId, base_type_id u32, key_
 	return result
 }
 
+// MapLookupDefault names the temporaries of a lookup that can give the default of a missing key.
+struct MapLookupDefault {
+	ptr_name  string // address of the entry, or nil or the address of zero_name for a missing key
+	zero_name string
+}
+
 // A replacement can outlive the assignment's scope, so give its destination
 // independent storage on a hit. A missing entry already supplies a fresh value.
 fn (mut t Transformer) owned_map_lookup_replacement(rhs NodeId, typ u32, index int) NodeId {
@@ -1697,15 +1703,42 @@ fn (mut t Transformer) owned_map_lookup_replacement(rhs NodeId, typ u32, index i
 	t.map_fallback_index = index
 	value := t.transform_expr_for_type(rhs, typ)
 	t.map_fallback_index = previous
+	return t.clone_map_lookup_hit(value, typ, t.make_prefix(.not, t.make_ident(guard)), true)
+}
+
+// clone_map_lookup_hit copies the looked up `value` if `hit` is true. Otherwise the value is the
+// new default of a missing key, which has no other owner, so the reader takes it over.
+fn (mut t Transformer) clone_map_lookup_hit(value NodeId, typ u32, hit NodeId, allow_method bool) NodeId {
 	name := t.new_temp('map_replacement')
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
 	start := t.pending_stmts.len
-	clone := t.make_compiler_default_borrowed_clone_value(t.make_ident(name), typ, true)
+	clone := t.make_compiler_default_borrowed_clone_value(t.make_ident(name), typ, allow_method)
 	mut body := t.pending_stmts[start..].clone()
 	t.pending_stmts.trim(start)
 	body << t.make_named_assign(name, clone)
-	t.pending_stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not, t.make_ident(guard)), t.make_block(body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(hit, t.make_block(body), t.make_empty())
 	return t.make_ident(name)
+}
+
+// map_lookup_hit returns the condition under which `value`, a result of make_map_lookup, is an
+// entry of the map and not the default of a missing key. It returns none for other values, and
+// for a default that does not allocate. Only -autofree copies such a read implicitly.
+fn (mut t Transformer) map_lookup_hit(value NodeId) ?NodeId {
+	if isnil(t.tc) || !t.tc.autofree_enabled() { return none }
+	mut id := t.unwrap_parens(value)
+	if t.a.node(id).kind == .prefix && t.a.node(id).op == .mul {
+		id = t.unwrap_parens(t.first_child(t.a.node(id)))
+		if t.a.node(id).kind != .cast_expr { return none }
+		id = t.unwrap_parens(t.first_child(t.a.node(id)))
+	}
+	if t.a.node(id).kind != .ident { return none }
+	lookup := t.map_lookup_defaults[t.a.node(id).value] or { return none }
+	missing := if lookup.zero_name == '' {
+		t.a.add(.nil_literal)
+	} else {
+		t.cast_to(flat.source_type_voidptr, t.make_prefix(.amp, t.make_ident(lookup.zero_name)))
+	}
+	return t.make_infix(.ne, t.make_ident(lookup.ptr_name), missing)
 }
 
 // make_map_lookup_value builds a map lookup and appends its setup. Map and struct
@@ -1738,6 +1771,7 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		// conditional also keeps the checked pointer from escaping its setup.
 		result_name := t.new_temp('map_value')
 		prelude << t.make_decl_assign_typed(result_name, value, value_type_id)
+		t.map_lookup_defaults[result_name] = MapLookupDefault{ ptr_name: ptr_name }
 		return t.make_ident(result_name)
 	}
 	zero_name := t.new_temp('map_zero')
@@ -1772,6 +1806,11 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		}
 		initialize := t.make_block(init_body)
 		prelude << t.make_if_with_skip_ownership_drops(missing, initialize, t.make_empty())
+		if insert_missing {
+			t.map_lookup_defaults.delete(ptr_name)
+		} else {
+			t.map_lookup_defaults[ptr_name] = MapLookupDefault{ ptr_name: ptr_name, zero_name: zero_name }
+		}
 		pointer_type := pointer_to(value_type_id)
 		result := t.make_deref(t.cast_to(pointer_type, t.make_ident(ptr_name)), value_type_id)
 		return result
@@ -2076,6 +2115,11 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
 		} else {
 			0
 		}, mut t.pending_stmts)
+	if cleanup_key && !source_is_owned_temporary && t.map_lookup_hit(value) != none {
+		// The entry and the default do not refer to the key, so they need no copy to outlive it.
+		t.pending_stmts << t.make_call_stmt('drop_owned', [t.make_ident(key_name)])
+		return value
+	}
 	if cleanup_key || source_is_owned_temporary {
 		result_name := t.new_temp('map_index_value')
 		t.pending_stmts << t.make_decl_assign_typed(result_name, value, value_type)
@@ -2266,6 +2310,21 @@ fn (mut t Transformer) make_clear_map_ptr_value(ptr_name string, value_type_id u
 	}
 	stored := t.make_prefix(.mul, t.make_cast(pointer_to(clean_value_type), t.make_ident(ptr_name), pointer_to(clean_value_type)))
 	return t.make_assign(stored, t.zero_value_for_type(value_type_id))
+}
+
+// is_map_entry_address reports `&m[k]`, `&m[k].field` and similar addresses.
+fn (t &Transformer) is_map_entry_address(id NodeId) bool {
+	mut node := t.a.node(t.unwrap_parens(id))
+	if node.kind != .prefix || node.op != .amp || node.children_count != 1 { return false }
+	for {
+		value_id := t.unwrap_parens(t.first_child(node))
+		node = t.a.node(value_id)
+		if node.kind !in [.index, .selector] || node.children_count == 0 { return false }
+		if node.kind == .index && is_map_type(t.trimmed_alias_type(t.node_type(t.first_child(node)))) {
+			return true
+		}
+	}
+	return false
 }
 
 // unsafe_block_value returns the expression of an `unsafe` block that has only one

@@ -118,6 +118,30 @@ fn aliased_field(n int) {
 	assert y.b == 'nnn'
 }
 
+struct Log {
+mut:
+	last string
+}
+
+@[manualfree]
+fn (mut l Log) keep(s string) string {
+	l.last = s
+	return 'kept'.clone()
+}
+
+// The call stores the replaced field, so the update can't release it.
+fn kept_field(n int) {
+	mut log := &Log{}
+	x := make(n)
+	y := S{
+		...x
+		a: log.keep(x.a)
+	}
+	assert log.last == 'mmm'
+	assert y.a == 'kept'
+	assert y.b == 'nnn'
+}
+
 fn cloned_field(n int) {
 	x := make(n)
 	y := S{
@@ -229,6 +253,9 @@ fn main() {
 	eprintln('BEGIN aliased')
 	aliased_field(3)
 	eprintln('END aliased')
+	eprintln('BEGIN kept')
+	kept_field(3)
+	eprintln('END kept')
 	eprintln('BEGIN cloned')
 	cloned_field(3)
 	eprintln('END cloned')
@@ -280,7 +307,8 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 			'call':        3
 			'same':        2
 			'swapped':     2
-			'aliased':     2
+			'aliased':     3
+			'kept':        2
 			'cloned':      3
 			'ordered':     4
 			'conditional': 2

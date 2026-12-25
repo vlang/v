@@ -1832,7 +1832,11 @@ fn (mut t Transformer) clone_borrowed_array_append_value(source_id NodeId, value
 fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32, allow_method bool) NodeId {
 	old_shares_literals := t.clone_shares_literals
 	t.clone_shares_literals = !isnil(t.tc) && t.tc.generated_read_shares_literals(source_id)
-	cloned := t.make_compiler_default_borrowed_clone_value(value, typ_id, allow_method)
+	cloned := if hit := t.map_lookup_hit(value) {
+		t.clone_map_lookup_hit(value, typ_id, hit, allow_method)
+	} else {
+		t.make_compiler_default_borrowed_clone_value(value, typ_id, allow_method)
+	}
 	t.clone_shares_literals = old_shares_literals
 	return cloned
 }

@@ -72,6 +72,11 @@ the callee's postconditions describe the returned value - the caller does not
 need the callee's body. That is why `successor_twice` can be proved from
 `successor`'s contract alone.
 
+A caller that uses a contract stays unproved while the callee has an unproved
+goal. A failed goal in a callee without a contract does not block its callers:
+their own goals can be reported as proved, while the run still exits 1. Read a
+proved goal together with the exit code.
+
 A function's guarantee is conditional on its preconditions. Each function with
 `requires` also gets a satisfiability query: `requires false` or contradictory
 clauses fail, and body proofs are blocked when satisfiability is disproved or

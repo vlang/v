@@ -23,15 +23,13 @@ fn unsupported() { assert false; again: unsafe { goto again } }
 fn caller() { unsupported(); assert true }
 fn caller_again() { caller(); assert true }
 ', 64)!
-	// `caller` makes an abstract call to the skipped function; `caller_again`
-	// depends on the checked `caller` as usual.
+	// `caller` makes an abstract call to the skipped function. `caller` promises
+	// nothing, so `caller_again` does not rely on its proof either.
 	assert program.functions == 3
 	assert program.obligations.len == 3
 	assert !program.obligations.any(it.function_name == 'unsupported')
 	assert program.obligations.filter(it.function_name == 'caller').all(it.dependencies.len == 0)
-	assert program.obligations.filter(it.function_name == 'caller_again').all(it.dependencies == [
-		'caller',
-	])
+	assert program.obligations.filter(it.function_name == 'caller_again').all(it.dependencies.len == 0)
 	assert program.skipped.len == 1
 	assert program.skipped[0].function_name == 'unsupported'
 }

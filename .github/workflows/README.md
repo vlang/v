@@ -174,7 +174,9 @@ recipes; ordinary tests use the optimized
 driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`, with `-O2` and
 without link-time optimization, which only repeats the work for their single C file. Compiler
 self-build checks use separate executables or restore the optimized driver afterward. Setup still
-provisions TCC, libgc and bootstrap sources.
+provisions TCC, libgc and bootstrap sources. Source builds on x64 Linux compile the first
+stage from `vc` with the bundled TCC, since GCC needs longer to compile it than it runs. If that
+bootstrap fails or takes more than 10 minutes, or if `CC` is set, the usual C compiler does.
 
 Compiler CI also sets `V3_TEST_PROD_COMPILER=1` so `test_all.vsh` optimizes the separate
 V3 drivers it creates for unit tests and examples. Plain nested compiler builds share that
@@ -212,7 +214,8 @@ of only `*_d_ownership.v` sources, `select_compiler_tests.py` picks the tests th
 It first builds the compiler that `-autofree` uses, and stops if that fails.
 Workflows for a regression run only its own tests; add the sources that they cover to the paths of
 `compiler_suite_ci.yml`. `autofree_ci.yml` is the one job for autofree and ownership regressions:
-test discovery leaves them out, so add new ones there. Set `bootstrap-fallback: 'true'` for the
+test discovery leaves them out, so add new ones there. Its steps run three checks at once, so give
+the checks of a step separate output files. Set `bootstrap-fallback: 'true'` for the
 setup action in pull request jobs that run `./v self` next, which replaces the compiler, or only a
 few tests: optimizing the compiler takes 5 to 16 minutes. The input works on Unix and Windows, and
 a prebuilt compiler still wins.
