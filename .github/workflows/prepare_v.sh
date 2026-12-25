@@ -148,6 +148,19 @@ C
   echo 'Using the shared TCC after checking host compatibility'
 )
 
+# The first stage only compiles cmd/v once, so compiling it with GCC takes longer than
+# running it. bootstrapping_ci.yml covers `make` without these settings.
+# If the TCC build of the first stage fails or hangs, the bootstrap starts again without it.
+bootstrap_v() {
+  if [ "$host_platform" = linux-x64 ] && [ -z "${CC:-}" ]; then
+    limit=
+    if command -v timeout >/dev/null 2>&1; then limit='timeout 600'; fi
+    if $limit make "$@" BOOTSTRAP_VC_FAST_CC=./thirdparty/tcc/tcc.exe; then return; fi
+    echo 'The bootstrap with TCC failed; compiling the first stage with the C compiler'
+  fi
+  make "$@"
+}
+
 if [ -n "$prebuilt" ]; then
   asset="$sha-$host_platform"
   if [ -z "$host_platform" ] || [ "$(basename "$prebuilt")" != "$asset" ]; then
@@ -191,11 +204,12 @@ elif [ "$stage" = install ]; then
   rm -rf "$vprod_project"
   echo 'Using optimized compiler compiled from vprod.project'
 elif [ -z "$stage" ] && [ "${V_CI_BOOTSTRAP_FALLBACK:-0}" = 1 ]; then
-  VFLAGS= make "$@" BOOTSTRAP_STAGES=2
+  export VFLAGS=
+  bootstrap_v "$@" BOOTSTRAP_STAGES=2
   exit 0
 else
   if [ ! -x ./v ]; then
-    make "$@"
+    bootstrap_v "$@"
   fi
   compiler=${V_CI_CC:-}
   if [ -z "$compiler" ]; then
