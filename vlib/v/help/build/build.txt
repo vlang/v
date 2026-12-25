@@ -215,6 +215,9 @@ NB: the build flags are shared with the run command too:
     still only enforced by the C backend. Native builds with a garbage collector,
     -prealloc or -freestanding keep the index bounds checks only.
     Explicit `C.malloc`/`C.free` calls keep using the C heap and are not tracked.
+    Inline and top-level/global `asm` blocks in user code are rejected under
+    `-checked-unsafe`, because they can define or overwrite symbols outside the
+    checked boundary. Bundled standard library assembly is trusted.
 
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
