@@ -18197,6 +18197,14 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
 	if v := g.tc.const_int_value(raw_len, []string{}) {
 		return v.str()
 	}
+	// `sizeof` needs its C spelling before the digit-leading shortcut below keeps
+	// `64 - sizeof([4]u64) % 64` raw: V fixed-array type notation is not C, while
+	// `sizeof(u64[4])` is a valid C type name.
+	if raw_len.contains('sizeof') {
+		if expr := g.fixed_array_len_c_expr(raw_len) {
+			return expr
+		}
+	}
 	clean_len := raw_len.replace('_', '')
 	if clean_len.len > 0 && clean_len[0] >= `0` && clean_len[0] <= `9` {
 		return clean_len

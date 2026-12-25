@@ -4726,6 +4726,11 @@ fn fixed_array_length_id(type_id u32) u32 {
 	if !has_shape(type_id, .leading_bracket) && syntax.postfix_dims().len > 0 {
 		return syntax.postfix_dims()[0]
 	}
+	// The length is a source expression and can nest a bracket (`[64 - sizeof([4]u64) % 64]u8`),
+	// so split at the matching bracket.
+	if has_shape(type_id, .leading_bracket) && syntax.bracket_closed() {
+		return syntax.bracket_raw_inner()
+	}
 	return syntax.first_bracket_length()
 }
 
@@ -4733,6 +4738,9 @@ fn fixed_array_length_id(type_id u32) u32 {
 fn fixed_array_elem_type(type_id u32) u32 {
 	syntax := source_type_syntax(type_id)
 	if has_shape(type_id, .leading_bracket) {
+		if syntax.bracket_closed() {
+			return syntax.bracket_base()
+		}
 		return if syntax.first_bracket_closed() { syntax.first_bracket_base() } else { type_id }
 	}
 	if syntax.postfix_dims().len == 0 { return syntax.generic_base() }
