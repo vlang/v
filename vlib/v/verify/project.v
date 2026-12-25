@@ -958,7 +958,8 @@ fn function_body_end(file string, source string, start int, prefs &pref.Preferen
 // comptime_names lists the names that translation supports after `$`: the kinds
 // of types in `T is $int`, and calls. `x.$name` stays unsupported.
 const comptime_names = ['int', 'float', 'array', 'array_fixed', 'array_dynamic', 'map', 'option',
-	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error']
+	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error', 'method',
+	'embed_file']
 
 fn function_preflight(file string, source string, start int, end int, prefs &pref.Preferences) ! {
 	if start < 0 || end <= start || end > source.len {
@@ -967,6 +968,8 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 	mut s := scanner.new_scanner(prefs, .normal)
 	s.init(&token.File{ name: file, size: end - start }, source[start..end])
 	mut previous := token.Token.eof
+	mut shared_word := false
+	mut declares_shared := false
 	for {
 		tok := s.scan()
 		if tok == .eof { break }
@@ -980,8 +983,33 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 			}}`')
 		}
 		// `unsafe` blocks are preserved; translation accepts only bit reinterpretation.
-		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_static,
-			.key_shared, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
+		if tok == .key_shared && previous != .dollar {
+			shared_word = true
+			previous = tok
+			continue
+		}
+		if shared_word {
+			shared_word = false
+			// `shared x := v` declares a variable, and `shared` can also be the name of one.
+			if tok == .name {
+				declares_shared = true
+				previous = tok
+				continue
+			}
+			if tok !in [.decl_assign, .assign, .dot, .comma, .rpar, .rsbr, .lcbr, .rcbr, .semicolon] {
+				return error('unsupported verification syntax `shared`')
+			}
+		}
+		if declares_shared {
+			declares_shared = false
+			if tok != .decl_assign { return error('unsupported verification syntax `shared`') }
+		}
+		if tok == .key_volatile && previous == .key_asm {
+			previous = tok
+			continue
+		}
+		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_atomic,
+			.key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
 			return error('unsupported verification syntax `${if tok == .name {
 				s.lit
 			} else {
@@ -1113,7 +1141,9 @@ fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 		column:        column
 		description:   'preconditions are satisfiable'
 		condition:     path
-		smtlib:        '(set-logic ${logic})\n' + g.definitions.join('\n') + '\n(assert ${path})\n(check-sat)\n'
-		inputs:        g.inputs.clone()
+		logic:         logic
+		definitions:   g.known_definitions()
+		smtlib:        '\n(assert ${path})\n(check-sat)\n'
+		inputs:        g.known_inputs()
 	}
 }

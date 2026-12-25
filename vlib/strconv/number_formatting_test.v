@@ -603,3 +603,59 @@ fn test_format_bool() {
 	assert format_bool(true) == 'true'
 	assert format_bool(false) == 'false'
 }
+
+fn test_format_str_centers() {
+	p := BF_param{
+		len0:   8
+		pad_ch: `*`
+		align:  .center
+	}
+	assert format_str('hi', p) == '***hi***'
+	odd := BF_param{
+		len0:   7
+		pad_ch: `.`
+		align:  .center
+	}
+	// An odd difference puts the extra pad character on the right.
+	assert format_str('hi', odd) == '..hi...'
+	mut sb := strings.new_builder(16)
+	format_str_sb('hi', p, mut sb)
+	assert sb.str() == format_str('hi', p)
+}
+
+fn test_format_dec_sb_centers() {
+	mut sb := strings.new_builder(16)
+	format_dec_sb(42, BF_param{
+		len0:   6
+		pad_ch: ` `
+		align:  .center
+	}, mut sb)
+	sb.write_u8(`|`)
+	format_dec_sb(42, BF_param{
+		len0:     6
+		pad_ch:   ` `
+		align:    .center
+		positive: false
+	}, mut sb)
+	assert sb.str() == '  42  | -42  '
+}
+
+fn test_format_fl_and_es_center() {
+	assert format_fl(2.0, BF_param{
+		len0:  10
+		len1:  1
+		align: .center
+	}) == '   2.0    '
+	assert format_es(2.0, BF_param{
+		len0:  12
+		len1:  1
+		align: .center
+	}) == '  2.0e+00   '
+	mut sb := strings.new_builder(16)
+	format_fl_sb(2.0, BF_param{
+		len0:  10
+		len1:  1
+		align: .center
+	}, mut sb)
+	assert sb.str() == '   2.0    '
+}

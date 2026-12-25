@@ -321,7 +321,7 @@ fn (mut report VerificationReport) index_queries(goals []verify.Obligation, base
 	mut by_function := map[string][]string{}
 	for goal in goals {
 		key := '${goal.kind}:${goal.open_hole}:${goal.dependencies.join(',')}:'
-		by_function[goal.function_name] << sha256.hexhash(key + goal.smtlib)
+		by_function[goal.function_name] << sha256.hexhash(key + goal.query())
 	}
 	for name in report.checked_names {
 		report.query_hashes[name] = sha256.hexhash(by_function[name].join(''))
@@ -385,7 +385,7 @@ fn (mut c VerificationReport) report(result verify.CheckResult) {
 				}
 			}
 			if c.agent {
-				c.goals << result
+				c.goals << result.standalone()
 				return
 			}
 			eprintln('${location}: ${description} can fail in `${obligation.function_name}`')
@@ -394,7 +394,7 @@ fn (mut c VerificationReport) report(result verify.CheckResult) {
 		.unknown {
 			c.unknown++
 			if c.agent {
-				c.goals << result
+				c.goals << result.standalone()
 				return
 			}
 			eprintln('${location}: ${description} not proved in `${obligation.function_name}`')
@@ -494,7 +494,7 @@ fn smt_queries(obligations []verify.Obligation) string {
 		output.writeln('; ${location} ${obligation.function_name}: ${description}')
 		expected := if obligation.kind == .precondition_satisfiable { 'sat' } else { 'unsat' }
 		output.writeln('; expected: ${expected}; kind: ${obligation.kind}')
-		output.writeln(obligation.smtlib)
+		output.writeln(obligation.query())
 	}
 	return output.str()
 }

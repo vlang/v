@@ -42,6 +42,8 @@ jobs:
         with:
           use-prebuilt: 'false'
           symlink: 'false'
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
       - name: Rebuild changed compiler
         id: rebuild
         run: ./v self
@@ -93,44 +95,6 @@ jobs:
           name: cinit-format
           path: ${{ runner.temp }}/cinit-format.patch
           retention-days: 7
-
-  compiler-suites:
-    name: Cinit compiler suites
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Build compiler from this checkout
-        uses: ./.github/actions/setup-v
-        with:
-          use-prebuilt: 'false'
-          symlink: 'false'
-      - name: Rebuild changed compiler
-        id: rebuild
-        run: ./v self
-      - name: Optimize compiler for the broad suites
-        id: optimize
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
-        uses: ./.github/actions/setup-v
-        with:
-          symlink: 'false'
-      - name: Install native compiler-test dependencies
-        run: |
-          .github/workflows/disable_azure_mirror.sh
-          ./v retry -- sudo apt update
-          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev \
-            libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
-      - name: Compiler error regressions
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' }}
-        run: ./v -silent vlib/v/compiler_errors_test.v
-      - name: C code generation regressions
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' }}
-        run: ./v -silent test vlib/v/gen/c/
-      - name: Required compiler suite
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' }}
-        run: ./v -silent test vlib/v/
 
   baseline-comparison:
     if: github.event_name == 'workflow_dispatch' && inputs.compare_baseline

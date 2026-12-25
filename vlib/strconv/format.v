@@ -19,6 +19,16 @@ pub enum Align_text {
 	center
 }
 
+// align_padding splits `padding` pad characters into the left and right padding
+// for `align`. Centered text puts an odd extra character on the right.
+fn align_padding(padding int, align Align_text) (int, int) {
+	match align {
+		.right { return padding, 0 }
+		.left { return 0, padding }
+		.center { return padding / 2, padding - padding / 2 }
+	}
+}
+
 // Float conversion utility
 
 // rounding value
@@ -89,16 +99,13 @@ pub fn format_str(s string, p BF_param) string {
 	defer {
 		unsafe { res.free() }
 	}
-	if p.align == .right {
-		for i1 := 0; i1 < dif; i1++ {
-			res.write_u8(p.pad_ch)
-		}
+	left, right := align_padding(dif, p.align)
+	for _ in 0 .. left {
+		res.write_u8(p.pad_ch)
 	}
 	res.write_string(s)
-	if p.align == .left {
-		for i1 := 0; i1 < dif; i1++ {
-			res.write_u8(p.pad_ch)
-		}
+	for _ in 0 .. right {
+		res.write_u8(p.pad_ch)
 	}
 	return res.str()
 }

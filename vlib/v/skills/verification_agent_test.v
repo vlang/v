@@ -28,6 +28,8 @@ fn main() {}")!
 	goal := report['goals']!.as_array()[0].as_map()
 	assert goal['counterexample']!.as_array()[0].as_map()['value']!.str() == '1'
 	assert goal['obligation']!.as_map()['path_condition']!.str() != ''
+	smtlib := goal['obligation']!.as_map()['smtlib']!.str()
+	assert smtlib.starts_with('(set-logic ') && smtlib.contains('(check-sat)'), smtlib
 	good := os.exec([...verify, '--only', 'optimized', '--equivalent', 'reference', source])
 	assert good.exit_code == 0, good.output
 	assert good.output.contains('"result":"proved"')

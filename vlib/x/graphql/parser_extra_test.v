@@ -1,0 +1,55 @@
+module graphql
+
+fn test_object_value_literals() ! {
+	doc := parse('{ f(input: {a: 1, b: "x", c: [true, null]}) }', none)!
+	def := doc.definitions[0] as OperationDefinitionNode
+	field := def.selection_set.selections[0] as FieldNode
+	args := field.arguments?
+	obj := args[0].value as ObjectValueNode
+	assert obj.fields.len == 3
+	assert obj.fields[0].name.value == 'a'
+	assert obj.fields[0].value is IntValueNode
+	assert obj.fields[1].value is StringValueNode
+	list := obj.fields[2].value as ListValueNode
+	assert list.values[0] is BooleanValueNode
+	assert list.values[1] is NullValueNode
+}
+
+fn test_float_value_literal() ! {
+	doc := parse('{ f(x: 1.5) }', none)!
+	def := doc.definitions[0] as OperationDefinitionNode
+	field := def.selection_set.selections[0] as FieldNode
+	args := field.arguments?
+	assert args[0].value is FloatValueNode
+	assert (args[0].value as FloatValueNode).value? == '1.5'
+}
+
+fn test_schema_definition() ! {
+	doc := parse('schema { query: Query mutation: Mutation }', none)!
+	schema := doc.definitions[0] as SchemaDefinitionNode
+	assert schema.operation_types.len == 2
+	assert schema.operation_types[0].operation == .query
+	assert schema.operation_types[0].@type.node_type.value == 'Query'
+	assert schema.operation_types[1].operation == .mutation
+	assert schema.operation_types[1].@type.node_type.value == 'Mutation'
+}
+
+fn test_unexpected_value_token_is_an_error() {
+	if _ := parse('{ f(x: ?) }', none) {
+		assert false, 'a question mark is not a value literal'
+	} else {
+		assert err.msg().contains('Unexpected token')
+	}
+}
+
+fn test_operation_type_gql_str() {
+	assert OperationTypeNode.query.gql_str() == 'query'
+	assert OperationTypeNode.subscription.gql_str() == 'subscription'
+}
+
+fn test_kind_gql_str() {
+	assert Kind.object.gql_str() == 'ObjectValue'
+	assert Kind.schema_definition.gql_str() == 'SchemaDefinition'
+	assert DirectiveLocation.query.gql_str() == 'QUERY'
+	assert DirectiveLocation.input_field_definition.gql_str() == 'INPUT_FIELD_DEFINITION'
+}

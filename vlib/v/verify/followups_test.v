@@ -45,6 +45,9 @@ fn test_effect_closure_and_worker_ownership() ! {
 	fn run(x int) int { return echo(x) }'
 	mut checks := followup_program(pure, ['no_io', 'no_write', 'no_alloc'])!
 	assert checks.checked_names == ['echo', 'run'], checks.skipped.str()
+	static_worker := followup_program('@[unsafe]
+fn run() { mut static n := 0; n++ }', ['isolated'])!
+	assert static_worker.skipped.any(it.reason.contains('static and shared storage')), static_worker.skipped.str()
 	for bad in [
 		pure.replace('return x', 'mut y := x; y++; return y'),
 		'fn run(x int) { p := &x; assert *p == x }',
@@ -102,6 +105,9 @@ fn test_incremental_feasibility_and_advisory_suggestions() ! {
 			}
 		}
 	}
+	// Only a shared definition changes. The assertion suffix alone is not a cache key.
+	reversed := followup_program(code.replace('requires x > 0', 'requires x < 0'), [])!
+	assert session.check(reversed.obligations.last())!.status == .disproved
 	// The same query expecting UNSAT cannot use the SAT cache entry.
 	other := session.check(Obligation{ ...program.obligations[0], kind: .proof })!
 	assert !other.cached && other.status == .disproved

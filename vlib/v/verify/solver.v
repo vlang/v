@@ -61,6 +61,20 @@ pub:
 	cached bool
 }
 
+// standalone returns the result with the complete query in `smtlib`, as in a report that
+// leaves the process.
+pub fn (result CheckResult) standalone() CheckResult {
+	return CheckResult{
+		...result
+		obligation: Obligation{
+			...result.obligation
+			smtlib:      result.obligation.query()
+			logic:       ''
+			definitions: []
+		}
+	}
+}
+
 // Solver reuses solver identity work across obligations in one verification run.
 // Keep the solver installation stable for its lifetime. Observable executable or
 // environment changes invalidate its identity; a new session always rehashes bytes.
@@ -137,7 +151,7 @@ fn (mut solver Solver) solve(obligation Obligation) !CheckResult {
 	if solver.executable == '' { return error('create a verification solver with new_solver') }
 	config := solver.config
 	executable := solver.executable
-	query := solver_query(obligation.smtlib, config)
+	query := solver_query(obligation.query(), config)
 	cache := if config.cache_dir != '' && (obligation.kind == .proof || config.incremental) {
 		record := solver.proof_cache(query)!
 		if obligation.kind == .proof { record } else { record.feasibility() }

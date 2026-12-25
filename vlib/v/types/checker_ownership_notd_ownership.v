@@ -147,6 +147,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
 	return false
 }
 
+// ownership_builtin_returns_fresh_string reports no fresh builtin results without ownership checking.
+pub fn (tc &TypeChecker) ownership_builtin_returns_fresh_string(_ string) bool {
+	return false
+}
+
 // ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
@@ -294,6 +299,11 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ OwnershipT
 	return false
 }
 
+// ownership_call_borrows_literal_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_call_borrows_literal_fields(_ flat.NodeId, _ string, _ int, _ Type) bool {
+	return false
+}
+
 // ownership_struct_literal_fresh_fields requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId) []string {
 	return []string{}
@@ -306,6 +316,11 @@ pub fn (mut tc TypeChecker) ownership_struct_literal_shallow_fields(_ flat.NodeI
 
 // ownership_independent_literal requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_independent_literal(_ flat.NodeId, _ u32) bool {
+	return false
+}
+
+// ownership_call_literal_borrows_elements requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_call_literal_borrows_elements(_ flat.NodeId, _ Type) bool {
 	return false
 }
 

@@ -92,13 +92,43 @@ fn down(a u8) u8 {
 		assert program.obligations.any(it.description.starts_with('loop exits within 8 iterations'))
 		expect_results(program, ['long: loop exits within', 'down: subtraction does not overflow'])!
 	}
-	// Jumps outside expanded loops, and labels remain unsupported.
-	for source in ['fn f() { outer: for i in 0 .. 3 { if i == 1 { break outer } } }',
-		"fn f(x int) { for x > 0 { assert x > 0, 'invariant'\n break } }",
-		'fn f(x int) { outer: for x > 0 { break outer } }'] {
-		rejected := generate_partial('jumps.v', source, 64)!
-		assert rejected.functions == 0, source
+	// Jumps to a label leave or continue the labelled loop.
+	labelled := generate_partial('labels.v', 'fn leave() int {
+	mut n := 0
+	outer: for i in 0 .. 3 {
+		for j in 0 .. 3 {
+			if j == 1 {
+				break outer
+			}
+			n += 1
+		}
+		n += 100
 	}
+	assert n == 1
+	assert n == 101
+	return n
+}
+fn next() int {
+	mut n := 0
+	outer: for i in 0 .. 3 {
+		for j in 0 .. 3 {
+			if j == 1 {
+				continue outer
+			}
+			n += 1
+		}
+		n += 100
+	}
+	assert n == 3
+	assert n == 303
+	return n
+}
+', 64)!
+	assert labelled.functions == 2, labelled.skipped.str()
+	expect_results(labelled, ['assert n == 101', 'assert n == 303'])!
+	// Other uses of labels remain unsupported.
+	rejected := generate_partial('jumps.v', 'fn f() { again: unsafe { goto again } }', 64)!
+	assert rejected.functions == 0
 }
 
 fn test_panic_ends_a_path() ! {
@@ -169,9 +199,10 @@ fn flag(a u64, b u64) u64 {
 }
 ', 64)!
 	assert program.functions == 3
-	// Arithmetic with a composed literal still needs an explicit width.
+	// The width of arithmetic with a composed literal is not known.
 	mixed := generate_partial('mixed.v', 'fn f(y u16) u16 { return y + (1 << 8) }', 64)!
-	assert mixed.functions == 0
+	assert mixed.functions == 1
+	assert mixed.obligations.any(it.description.starts_with('the result fits its type'))
 	expect_results(program, [])!
 }
 
@@ -417,7 +448,7 @@ fn test_proof_cache_reuses_only_exact_unsat_queries_and_invalidates_changed_solv
 	os.chmod(executable, 0o700)!
 	assert !check(obligation, config)!.cached
 	assert cache_solver_calls(directory) == 2
-	assert !check(Obligation{ ...obligation, smtlib: obligation.smtlib + '\n' }, config)!.cached
+	assert !check(Obligation{ ...obligation, smtlib: obligation.query() + '\n' }, config)!.cached
 	assert cache_solver_calls(directory) == 3
 	assert !check(obligation, SolverConfig{ ...config, resource_limit: 123 })!.cached
 	assert cache_solver_calls(directory) == 4
@@ -607,7 +638,7 @@ fn test_function_defer_generation() ! {
 	}', 64)!
 	assert program.functions == 1
 	assert program.obligations.len == 1
-	assert !program.obligations[0].smtlib.contains('(assert false)')
+	assert !program.obligations[0].query().contains('(assert false)')
 	assert program.obligations[0].description.starts_with('assertion:')
 }
 
@@ -764,7 +795,7 @@ fn test_defer_validation_does_not_emit_call_results() ! {
 		assert last.function_name == 'f'
 		assert last.inputs.len == 2
 		assert last.inputs.filter(it.name.starts_with('result of identity')).len == 1
-		assert last.smtlib.count('(declare-fun c') == 1
+		assert last.query().count('(declare-fun c') == 1
 		assert 'identity' in last.dependencies
 	}
 }
@@ -785,12 +816,12 @@ fn test_defer_validation_keeps_constant_initializer_checks() ! {
 		unreachable := program.obligations.filter(it.function_name == 'unreachable')
 		assert unreachable.len == 1
 		assert unreachable[0].description.contains('element index is in bounds')
-		assert unreachable[0].smtlib.contains('(assert true)')
+		assert unreachable[0].query().contains('(assert true)')
 		reachable := program.obligations.filter(it.function_name == 'reachable')
 		assert reachable.len == 2
 		assert reachable[0].description.contains('element index is in bounds')
 		assert reachable[1].description.starts_with('assertion:')
-		assert reachable[1].smtlib.contains('(set-logic QF_AUFBV)')
+		assert reachable[1].query().contains('(set-logic QF_AUFBV)')
 	}
 }
 

@@ -28,6 +28,8 @@ jobs:
         id: build
         with:
           symlink: 'false'
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
       - name: Rebuild compiler
         run: ./v self
       - name: Verify formatting

@@ -23,7 +23,7 @@ pub mut:
 	qcount   u32      // total data in the queue
 	dataqsiz u32      // size of the circular buffer
 	buf      voidptr  // circular buffer for buffered channels
-	elemsize u16      // size of each element
+	elemsize u32      // size of each element
 	closed   bool     // true if channel is closed
 
 	sendx u32 // send index into circular buffer
@@ -38,7 +38,7 @@ pub mut:
 // Translated from Go's makechan() in chan.go.
 pub fn chan_make(elem_size int, buf_size int) &Chan {
 	mut c := &Chan{
-		elemsize: u16(elem_size)
+		elemsize: u32(elem_size)
 		dataqsiz: u32(buf_size)
 	}
 	if buf_size > 0 {
@@ -230,7 +230,7 @@ pub fn chan_close(c &Chan) {
 
 // send_direct sends data directly from sender to a waiting receiver.
 // Translated from Go's send() in chan.go.
-fn send_direct(sg &Sudog, ep voidptr, elem_size u16) {
+fn send_direct(sg &Sudog, ep voidptr, elem_size u32) {
 	if sg.elem != unsafe { nil } {
 		unsafe { C.memcpy(sg.elem, ep, elem_size) }
 	}

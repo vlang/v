@@ -12,8 +12,9 @@ pub fn finite_certificate(source string, goals []Obligation) !string {
 	mut budget := 12_000_000
 	for goal in goals {
 		if goal.open_hole { return error('cannot certify an open proof hole') }
-		if goal.smtlib.len > 65536 { return error('certificate query too large') }
-		tokens := goal.smtlib.replace_each(['(', ' ( ', ')', ' ) ']).fields()
+		query := goal.query()
+		if query.len > 65536 { return error('certificate query too large') }
+		tokens := query.replace_each(['(', ' ( ', ')', ' ) ']).fields()
 		mut rows := 1
 		mut witness := -1
 		for row := 0; row < rows; row++ {
@@ -34,7 +35,7 @@ pub fn finite_certificate(source string, goals []Obligation) !string {
 			return error('no witness for preconditions of ${goal.function_name}')
 		}
 		answer := if witness < 0 { 'unsat ${rows}' } else { 'sat ${witness}' }
-		lines << '${goal.function_name} ${sha256.hexhash(goal.smtlib)} ${answer}'
+		lines << '${goal.function_name} ${sha256.hexhash(query)} ${answer}'
 	}
 	return lines.join('\n') + '\n'
 }

@@ -455,6 +455,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.shares_locals = false
 	g.aliases_memory = false
 	g.err_scopes = []ErrScope{}
+	g.jump_scopes = []JumpScope{}
 	g.array_ranges = map[string]ArrayRange{}
 	g.snapshots = map[string]Value{}
 	g.read_scope = ''
@@ -504,7 +505,8 @@ fn (mut g Generator) check_body(function Function) ! {
 	if g.implementation != '' && function.name == g.implementation {
 		g.expected_result = g.evaluate_reference(function, state.path)!
 	}
-	for id in function.body {
+	for index, id in function.body {
+		if g.labels_loop(function.body, index) { continue }
 		if int(id) >= 0 && int(id) < g.a.nodes.len && g.a.node(id).kind == .defer_stmt {
 			g.register_defer(g.a.node(id), mut state)!
 		} else {
@@ -512,9 +514,6 @@ fn (mut g Generator) check_body(function Function) ! {
 		}
 	}
 	if (g.return_type != .void || g.return_bindings.len > 0) && state.path != 'false' {
-		if g.return_bindings.len > 0 {
-			return g.failure(node, 'non-void function must return on every path')
-		}
 		// Complementary `$if` blocks can return on every path together, and so do the
 		// arms of a match over every member of an enum. A cast can give another value.
 		g.obligation(node, 'function returns on every path', 'false', state.path)
@@ -591,8 +590,14 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 		path:     after.path
 	}
 	if value.typ != .void { post.bindings['result'] = Binding{ value: g.stored_value(returned) } }
-	if value.typ.is_float() && 'no_nan' in g.policies[g.function_name] {
-		g.obligation(return_node, 'returned value is not NaN', '(not (fp.isNaN ${returned.term}))', post.path)
+	if g.functions[g.function_name].result_type.is_float() && 'no_nan' in g.policies[g.function_name] {
+		// Nothing is known about a value that the proof does not model.
+		number := if returned.typ.is_float() {
+			'(not (fp.isNaN ${returned.term}))'
+		} else {
+			'false'
+		}
+		g.obligation(return_node, 'returned value is not NaN', number, post.path)
 	}
 	if g.implementation != '' && g.function_name == g.implementation {
 		g.obligation(return_node, 'result equals `${g.reference}`', '(= ${post.bindings['result'].value.term} ${g.expected_result})', post.path)
@@ -734,10 +739,21 @@ fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State
 	}
 }
 
+// The type of an option value whose payload type is not recorded.
+const option_type_name = '?'
+
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 	mut outputs := []Value{}
 	value := g.call_with_results(node, mut state, false, false, mut outputs)!
-	if value.present != '' { return g.failure(node, 'fallible call requires a handler') }
+	if value.present != '' {
+		if g.in_contract || g.constant_stack.len > 0
+			|| value.typ in [.dictionary, .channel, .worker, .reference] || value.interface_name != '' {
+			return g.failure(node, 'fallible call requires a handler')
+		}
+		// V accepts the call without a handler only as a value of an option type.
+		g.escape_value(value, state)
+		return Value{ typ: .opaque, type_name: option_type_name }
+	}
 	return value
 }
 
@@ -764,11 +780,17 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if target in state.bindings {
 			return g.failure(node, 'calls through local bindings are unsupported')
 		}
+	} else if callee.kind == .selector && callee.children_count == 2 && callee.value == '$' {
+		if named || worker { return g.failure(node, 'unsupported compile-time method call') }
+		return g.reflected_call(node, callee, mut state)
 	} else if callee.kind == .selector {
 		if int(callee_id) !in g.method_targets
 			&& g.conditional_functions.keys().any(it.ends_with('.${callee.value}')) {
 			// The method can be one that some builds do not call.
-			return g.failure(node, 'unsupported call of a function with an `if` attribute')
+			if named || worker || callee.children_count != 1 || g.in_contract {
+				return g.failure(node, 'unsupported call of a function with an `if` attribute')
+			}
+			return g.conditional_method_call(node, callee, mut state)
 		}
 		if callee.children_count == 1 {
 			if root := g.address_root(g.a.child(callee, 0)) {
@@ -1726,6 +1748,62 @@ fn (mut g Generator) unknown_call(node &flat.Node, mut state State) !Value {
 			''
 		}
 	}
+}
+
+// reflected_call translates `x.$method(a)`: it can call any method.
+fn (mut g Generator) reflected_call(node &flat.Node, callee &flat.Node, mut state State) !Value {
+	conditional := g.conditional_functions.keys().any(it.contains('.') && !is_c_type(it))
+	if g.declares_checked_types()
+		|| (conditional && g.a.children_of(node)[1..].any(g.can_change(it))) {
+		return g.failure(node, 'unsupported compile-time method call')
+	}
+	for name, signature in g.signatures {
+		// Only a method can be called this way.
+		if !name.contains('.') || is_c_type(name) { continue }
+		if signature.has_requires || g.takes_checked_type(signature) {
+			return g.failure(node, 'a compile-time method call can have preconditions')
+		}
+	}
+	receiver := g.a.child(callee, 0)
+	root := g.address_root(receiver) or { '' }
+	if root !in state.bindings || g.can_change(receiver) {
+		return g.failure(node, 'a compile-time method call requires a local receiver')
+	}
+	g.forget_value(receiver, mut state)!
+	g.expose_place(callee, receiver, state)!
+	if g.a.node(receiver).kind == .ident {
+		g.share_targets(callee, '', false, [root], true, state)!
+		if state.bindings[root].value.typ == .reference {
+			g.release_reference(g.a.node(receiver), mut state)!
+		}
+	}
+	return g.unknown_call(node, mut state)
+}
+
+// conditional_method_call translates `x.log(a)` where some method `log` has an `if`
+// attribute. A build that leaves out the call does not evaluate the operands either.
+fn (mut g Generator) conditional_method_call(node &flat.Node, callee &flat.Node, mut state State) !Value {
+	for name, signature in g.signatures {
+		if name.ends_with('.${callee.value}') && signature.result !in ['', 'void'] {
+			return g.failure(node, 'unsupported call of a function with an `if` attribute')
+		}
+	}
+	called := g.fresh_scalar('the build calls ${callee.value}', .boolean).term
+	mut yes := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, called)
+	}
+	no := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, negate(called))
+	}
+	start := g.order_mark(true, yes)
+	receiver_id := g.unwrap_value(g.a.child(callee, 0))
+	receiver := g.forgotten_value(receiver_id, mut yes)!
+	g.expose_place(callee, receiver_id, yes)!
+	g.unknown_method_call(node, receiver_id, receiver, callee.value, start, mut yes)!
+	g.merge_states(node, called, yes, no, mut state)!
+	return Value{ typ: .void }
 }
 
 // abstract_results is `abstract_call` for a call with several results.

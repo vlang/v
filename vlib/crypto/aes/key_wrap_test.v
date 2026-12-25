@@ -124,11 +124,13 @@ fn test_key_wrap_invalid_plaintext_length() {
 
 fn test_key_unwrap_invalid_wrapped_length() {
 	kek := []u8{len: 16}
-	for bad_len in [0, 8, 16, 23, 25]! {
+	for bad_len in [0, 8, 16, 23, 25, 33]! {
 		if _ := aes.key_unwrap(kek, []u8{len: bad_len}) {
 			assert false, 'expected an error for wrapped length ${bad_len}'
 		} else {
-			assert err.msg().starts_with('aes: ')
+			// A length past 24 that is not a multiple of 8 would otherwise fail the integrity
+			// check, with another message.
+			assert err.msg().starts_with('aes: invalid wrapped length ${bad_len}')
 		}
 	}
 }

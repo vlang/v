@@ -52,6 +52,9 @@ fn (g &Generator) check_policy_nodes(id flat.NodeId, f Function, policies []stri
 	node := g.a.node(id)
 	if is_proof_block(node) { return }
 	if policies.any(it in effect_requirements) {
+		if node.kind == .decl_assign && node.value in ['static', 'shared'] {
+			return g.failure(node, 'effect checks exclude static and shared storage')
+		}
 		if node.kind == .ident && (node.value in g.global_decls[g.modules[f.file]]
 			|| node.value in g.constants) {
 			return g.failure(node, 'effect checks exclude global storage')
