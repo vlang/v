@@ -2074,9 +2074,9 @@ fn (tc &TypeChecker) ownership_param_fresh_array_method(node flat.Node, callee f
 }
 
 // ownership_param_for_in_reads_elements returns where the body of the loop
-// `for k, v in parameter` starts, when the loop only reads the elements of the
-// array or map parameter: each loop variable is a string or a value that owns
-// nothing, and the body does not let it escape.
+// `for k, v in parameter` or `for v in parameter` starts, when the loop only reads the elements of the
+// array or map parameter, or the bytes of a string parameter: the body does not let a loop
+// variable escape.
 fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, parameter string, param_type Type, depth int) ?int {
 	if node.value != '3' || node.op == .amp || node.children_count < 3 {
 		return none
@@ -2087,16 +2087,28 @@ fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, param
 	}
 	clean := unalias_type(param_type)
 	mut var_types := []Type{}
-	if clean is Map {
+	// `for v in parameter` has only the value variable, in the place of the key.
+	if tc.a.child_node(node, 1).kind == .empty {
+		if clean is Array {
+			var_types << *clean.elem_type
+		} else if clean is String {
+			var_types << builtin_u8_type
+		} else {
+			return none
+		}
+	} else if clean is Map {
 		var_types << *clean.key_type
 		var_types << *clean.value_type
 	} else if clean is Array {
 		var_types << builtin_int_type
 		var_types << *clean.elem_type
+	} else if clean is String {
+		var_types << builtin_int_type
+		var_types << builtin_u8_type
 	} else {
 		return none
 	}
-	for i in 0 .. 2 {
+	for i in 0 .. var_types.len {
 		var := tc.a.child_node(node, i)
 		if var.kind != .ident {
 			return none
@@ -2108,11 +2120,15 @@ fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, param
 			return none
 		}
 		var_type := var_types[i]
-		if unalias_type(var_type) !is String && !tc.ownership_param_value_has_nothing_to_free(var_type) {
+		clean_var := unalias_type(var_type)
+		// The body gets the same check for a variable that owns storage as for the
+		// parameter itself, such as `kept << T{v.s.clone()}`.
+		if clean_var !is String && clean_var !is Struct && clean_var !is Array && clean_var !is Map
+			&& !tc.ownership_param_value_has_nothing_to_free(var_type) {
 			return none
 		}
 		for j in 3 .. node.children_count {
-			if !tc.ownership_param_does_not_escape(tc.a.child(node, j), var.value, var_type,
+			if !tc.ownership_loop_value_does_not_escape(tc.a.child(node, j), var.value, var_type,
 				depth) {
 				return none
 			}
@@ -2140,6 +2156,31 @@ fn (tc &TypeChecker) ownership_param_projects_element(id flat.NodeId) bool {
 		cur = tc.a.child(node, 0)
 	}
 	return false
+}
+
+// ownership_loop_value_does_not_escape checks a variable of a loop over a parameter. The caller
+// still owns the elements, so `out << v` stores a copy of the string or struct.
+fn (tc &TypeChecker) ownership_loop_value_does_not_escape(id flat.NodeId, value string, typ Type, depth int) bool {
+	if !tc.ownership_expr_mentions_name(id, value) { return true }
+	node := tc.a.node(id)
+	if node.kind in [.block, .if_expr, .expr_stmt] {
+		for i in 0 .. node.children_count {
+			if !tc.ownership_loop_value_does_not_escape(tc.a.child(node, i), value, typ, depth) {
+				return false
+			}
+		}
+		return true
+	}
+	if node.kind == .infix && node.op == .left_shift && node.children_count == 2
+		&& tc.ownership_expr_names_local(tc.a.child(node, 1), value)
+		&& !tc.ownership_expr_mentions_name(tc.a.child(node, 0), value) {
+		target := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+		if target is Array && (typ is String || typ is Struct)
+			&& target.elem_type.source_type_id() == typ.source_type_id() {
+			return true
+		}
+	}
+	return tc.ownership_param_does_not_escape(id, value, typ, depth)
 }
 
 // A scalar array element is addressable. Returning it as &T, or storing it
@@ -2748,6 +2789,49 @@ fn (tc &TypeChecker) ownership_checked_fresh_string(id flat.NodeId) bool {
 // ownership_independent_literal checks every field before dropping a literal receiver.
 pub fn (mut tc TypeChecker) ownership_independent_literal(id flat.NodeId, typ u32) bool {
 	return tc.ownership_value_has_independent_storage(id, typ, []flat.NodeId{}, 0)
+}
+
+// ownership_call_map_literal_borrows_values selects shallow cleanup for a map literal of
+// named values, such as `{'a': v}`. The map has its own copy of each key.
+fn (tc &TypeChecker) ownership_call_map_literal_borrows_values(id flat.NodeId, typ Map) bool {
+	value_type := unalias_type(*typ.value_type)
+	if (value_type !is Struct && value_type !is String)
+		|| !tc.ownership_type_requires_destruction(value_type)
+		|| (*typ.key_type !is String && tc.ownership_type_requires_destruction(*typ.key_type)) {
+		return false
+	}
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind != .map_init || node.children_count == 0 || node.children_count % 2 != 0 {
+		return false
+	}
+	mut has_ident := false
+	for i := 0; i < node.children_count; i += 2 {
+		key := tc.a.node(tc.ownership_unwrap_expr(tc.a.child(node, i))).kind
+		if key !in [.string_literal, .ident, .int_literal, .char_literal, .bool_literal, .enum_val] {
+			return false
+		}
+		value := tc.a.child(node, i + 1)
+		kind := tc.a.node(tc.ownership_unwrap_expr(value)).kind
+		if kind == .string_literal && value_type is String {
+			continue
+		}
+		if kind != .ident
+			|| unalias_type(tc.resolve_type(value)).source_type_id() != value_type.source_type_id()
+			|| tc.ownership_expr_is_borrowed_projection(value) {
+			return false
+		}
+		has_ident = true
+	}
+	return has_ident
+}
+
+// ownership_call_literal_borrows_elements selects shallow cleanup for an array or map
+// literal of named elements.
+pub fn (tc &TypeChecker) ownership_call_literal_borrows_elements(id flat.NodeId, typ Type) bool {
+	if typ is Map {
+		return tc.ownership_call_map_literal_borrows_values(id, typ)
+	}
+	return tc.ownership_call_array_literal_borrows_elements(id, typ)
 }
 
 // ownership_call_array_literal_borrows_elements selects shallow cleanup for an array
