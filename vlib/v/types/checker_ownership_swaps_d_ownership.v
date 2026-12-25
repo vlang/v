@@ -99,7 +99,9 @@ fn (mut tc TypeChecker) ownership_swapped_local_uses_are_safe(id flat.NodeId, na
 				if i < 2 || tc.resolve_type(child) !is Primitive {
 					return tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 				}
-				if !tc.ownership_param_does_not_escape(child, name, typ, OwnershipBorrowWalk{}) { return false }
+				if !tc.ownership_param_does_not_escape(child, name, typ, OwnershipBorrowWalk{}) {
+					return false
+				}
 			}
 		}
 		.decl_assign, .assign {
