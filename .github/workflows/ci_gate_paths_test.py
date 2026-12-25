@@ -48,6 +48,28 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("group: posix-capture-abi-${{ github.ref == 'refs/heads/master' "
                       "&& github.sha || github.ref }}\n  cancel-in-progress: true\n", workflow)
 
+    def test_posix_capture_builds_s390x_compilers_on_the_host(self):
+        workflow = (gate.ROOT / "posix_capture_abi_ci.yml").read_text(encoding="utf-8")
+        lane = workflow[workflow.index("  s390x_linux:\n"):workflow.index("\n  linux:\n")]
+        # The C compilers of a bootstrap take half an hour under QEMU.
+        self.assertNotRegex(lane, r"(?m)^ +make$")
+        steps = [lane.index(step) for step in (
+            "bootstrap_emulated.sh snapshot s390x", "bootstrap_emulated.sh generate s390x",
+            "make --no-print-directory -C vbootstrap.project",
+            "bootstrap_emulated.sh install s390x", "V_CI_VPROD_STAGE=generate",
+            "make --no-print-directory -C vprod.project", "V_CI_VPROD_STAGE=install",
+            "            ./v test vlib/os\n")]
+        self.assertEqual(steps, sorted(steps))
+        # The s390x job of master covers the rest for a pull request.
+        self.assertIn("            if test '${{ github.event_name }}' != pull_request; then\n"
+                      "              ./v test vlib/builtin vlib/encoding/binary\n"
+                      "              ./v test vlib/v/tests/fns/closure_test.v\n"
+                      "            fi\n", lane)
+        master = (gate.ROOT / "s390x_linux_ci.yml").read_text(encoding="utf-8")
+        for tests in ("vlib/builtin", "vlib/os vlib/encoding/binary",
+                      "vlib/v/tests/fns/closure_test.v"):
+            self.assertIn(f"            ./v test {tests}\n", master)
+
     def test_pull_requests_run_the_whole_compiler_suite_once(self):
         suite = re.compile(r"(?m)^ +(?:run: )?\./v (?:-\S+ )*test vlib/v/?$")
         users = {path.name for path in gate.ROOT.glob("*.yml")

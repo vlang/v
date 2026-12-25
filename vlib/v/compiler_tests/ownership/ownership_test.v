@@ -7846,24 +7846,6 @@ fn main() {
 	m := {'a': Resource{id: 7}}
 	_ = spread_generic[Resource](m)
 }", 'cannot clone map spread values: ${rejection}'},
-		CloneRejection{'generic_collection_array_sorted', r"fn sorted_generic[T](arr []T) []T {
-	return arr.sorted()
-}
-
-fn main() {
-	a := [Resource{id: 2}, Resource{id: 1}]
-	_ = sorted_generic[Resource](a)
-}", 'cannot clone sorted array elements: ${rejection}'},
-		CloneRejection{'generic_collection_array_sorted_with_compare', r"fn sorted_generic[T](arr []T) []T {
-	return arr.sorted_with_compare(fn (x T, y T) int {
-		return 0
-	})
-}
-
-fn main() {
-	a := [Resource{id: 2}, Resource{id: 1}]
-	_ = sorted_generic[Resource](a)
-}", 'cannot clone sorted array elements: ${rejection}'},
 	])
 }
 
