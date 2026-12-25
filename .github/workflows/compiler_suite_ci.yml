@@ -54,15 +54,17 @@ jobs:
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
-      # -autofree and -ownership use a compiler with more checks, which V builds on first use.
-      # Dozens of tests fail without it, so stop here if its sources do not compile.
-      - name: Check that the ownership compiler builds
-        run: ./v -autofree run examples/hello_world.v
       - name: Install native compiler-test dependencies
         run: |
           .github/workflows/disable_azure_mirror.sh
           ./v retry -- sudo apt update
           ./v retry -- sudo apt install --quiet -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      # -autofree and -ownership use a compiler with more checks, which V builds on first use.
+      # Dozens of tests fail without it, so stop here if its sources do not compile.
+      # It runs after `apt install`: V builds that compiler again when a C header that it recorded
+      # has changed, and the packages upgrade GCC and its headers.
+      - name: Check that the ownership compiler builds
+        run: ./v -autofree run examples/hello_world.v
       # This includes compiler_errors_test.v and the tests of vlib/v/types/ and vlib/v/gen/c/.
       - name: Run the compiler suite
         env:
