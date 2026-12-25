@@ -180,7 +180,7 @@ fn source_type_spelling_struct_candidate(text string, shape SourceTypeShape) boo
 	clean := unsafe { text.substr_unsafe(start, text.len) }
 	// Pointer bases retain the original builtin list, which deliberately lacks usize.
 	if clean in ['bool', 'string', 'void', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32',
-		'u64', 'f32', 'f64', 'rune', 'isize', 'uint', 'voidptr', 'byteptr', 'charptr'] {
+		'u64', 'f16b', 'f32', 'f64', 'rune', 'isize', 'uint', 'voidptr', 'byteptr', 'charptr'] {
 		return false
 	}
 	return !clean.starts_with('[]') && !clean.starts_with('map[') && !clean.starts_with('[')

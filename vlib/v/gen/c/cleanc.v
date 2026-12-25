@@ -15192,9 +15192,59 @@ fn (mut g FlatGen) gen_expr_with_expected_type(id flat.NodeId, expected_type &ty
 	g.gen_expr_with_expected_type_inner(id, expected_type)
 }
 
+// gen_expr_with_expected_f16b emits untyped numeric literals where bfloat16 (`f16b`)
+// storage is expected, rounding them through f32 as an explicit cast would.
+fn (mut g FlatGen) gen_expr_with_expected_f16b(id flat.NodeId, node &flat.Node) bool {
+	if !g.f16b_expected_literal_node(id, node) {
+		return false
+	}
+	g.write('__v_f32_to_f16b((float)(')
+	g.write_f16b_literal_chain(id, node)
+	g.write('))')
+	return true
+}
+
+fn (g &FlatGen) f16b_expected_literal_node(id flat.NodeId, node &flat.Node) bool {
+	match node.kind {
+		.int_literal, .float_literal { return true }
+		.paren, .prefix {
+			if node.children_count != 1 || (node.kind == .prefix && node.op !in [
+				.minus,
+				.plus,
+			]) {
+				return false
+			}
+			child_id := g.a.child(node, 0)
+			return g.f16b_expected_literal_node(child_id, g.a.node(child_id))
+		}
+		else { return false }
+	}
+}
+
+fn (mut g FlatGen) write_f16b_literal_chain(id flat.NodeId, node &flat.Node) {
+	match node.kind {
+		.int_literal, .float_literal { g.gen_expr(id) }
+		.paren {
+			g.write('(')
+			child_id := g.a.child(node, 0)
+			g.write_f16b_literal_chain(child_id, g.a.node(child_id))
+			g.write(')')
+		}
+		.prefix {
+			g.write(if node.op == .minus { '-' } else { '+' })
+			child_id := g.a.child(node, 0)
+			g.write_f16b_literal_chain(child_id, g.a.node(child_id))
+		}
+		else {}
+	}
+}
+
 @[direct_array_access]
 fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_type &types.Type) {
 	node := unsafe { &g.a.nodes[int(id)] }
+	if is_f16b_primitive(unalias_type(expected_type)) && g.gen_expr_with_expected_f16b(id, node) {
+		return
+	}
 	// Scalar literals need no storage conversion. Keep the f32 rounding and
 	// 128-bit widening paths below, including their portable representations.
 	if expected_type is types.Primitive && expected_type.size <= 64
@@ -15458,6 +15508,10 @@ fn (g &FlatGen) expected_expr_actual_type(id flat.NodeId, node &flat.Node, has_k
 
 fn is_f32_primitive(typ &types.Type) bool {
 	return typ is types.Primitive && typ.props.has(.float) && typ.size == 32
+}
+
+fn is_f16b_primitive(typ &types.Type) bool {
+	return typ is types.Primitive && typ.props.has(.float) && typ.size == 16
 }
 
 // gen_untyped_float_expr_as_f32 writes an untyped float constant expression, such as `1.2`,
@@ -20548,6 +20602,19 @@ fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
 				&& cast_arg_type.props.has(.float) {
 				g.write('_v_f64_to_u64((double)(')
 				g.gen_expr(cast_arg_id)
+				g.write('))')
+			} else if semantic_target is types.Primitive && semantic_target.props.has(.float)
+				&& semantic_target.size == 16 && !(cast_arg_type is types.Primitive
+				&& cast_arg_type.props.has(.float) && cast_arg_type.size == 16) {
+				// bfloat16 storage is a u16; narrow through f32 with round-to-nearest-even.
+				g.write('__v_f32_to_f16b((float)(')
+				g.gen_cast_value_operand(cast_arg_id, types.Type(types.f32_))
+				g.write('))')
+			} else if cast_arg_type is types.Primitive && cast_arg_type.props.has(.float)
+				&& cast_arg_type.size == 16 {
+				// Widening from bfloat16 storage goes through f32 before any other cast.
+				g.write('(${ct})(__v_f16b_to_f32(')
+				g.gen_cast_value_operand(cast_arg_id, semantic_target)
 				g.write('))')
 			} else if target_type is types.Pointer && g.gen_sum_variant_pointer_cast(g.a.child(node, 0), target_type, ct) {
 				return
@@ -29495,6 +29562,7 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 		'u16',
 		'u32',
 		'u64',
+		'f16b',
 		'f32',
 		'f64',
 		'float',

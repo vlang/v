@@ -95,6 +95,10 @@ pub const u128_ = Primitive{
 	props: .integer | .unsigned
 	size:  128
 }
+pub const f16b_ = Primitive{
+	props: .float
+	size:  16
+}
 pub const f32_ = Primitive{
 	props: .float
 	size:  32
@@ -135,6 +139,7 @@ const builtin_u32_type = Type(u32_)
 const builtin_u64_type = Type(u64_)
 const builtin_i128_type = Type(i128_)
 const builtin_u128_type = Type(u128_)
+const builtin_f16b_type = Type(f16b_)
 const builtin_f32_type = Type(f32_)
 const builtin_f64_type = Type(f64_)
 const builtin_string_type = Type(string_)
@@ -155,7 +160,7 @@ pub fn is_builtin_type_name(name string) bool {
 	return match name.len {
 		2 { name in ['i8', 'u8'] }
 		3 { name in ['int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64', 'map', 'nil'] }
-		4 { name in ['bool', 'char', 'i128', 'rune', 'u128', 'uint', 'void', 'none'] }
+		4 { name in ['bool', 'char', 'i128', 'rune', 'u128', 'uint', 'void', 'none', 'f16b'] }
 		5 { name in ['isize', 'usize', 'array'] }
 		6 { name == 'string' }
 		7 { name in ['voidptr', 'charptr', 'byteptr'] }
@@ -187,6 +192,7 @@ pub fn builtin_type_value(name string) Type {
 		'u64' { builtin_u64_type }
 		'i128' { builtin_i128_type }
 		'u128' { builtin_u128_type }
+		'f16b' { builtin_f16b_type }
 		'f32' { builtin_f32_type }
 		'f64' { builtin_f64_type }
 		'string' { builtin_string_type }
@@ -225,6 +231,7 @@ pub fn builtin_type_value_id(name_id u32) Type {
 		flat.source_type_u64 { builtin_u64_type }
 		qualify_source_type_i128 { builtin_i128_type }
 		qualify_source_type_u128 { builtin_u128_type }
+		flat.source_type_f16b { builtin_f16b_type }
 		flat.source_type_f32 { builtin_f32_type }
 		flat.source_type_f64 { builtin_f64_type }
 		flat.source_type_string { builtin_string_type }

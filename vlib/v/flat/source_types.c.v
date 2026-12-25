@@ -37,6 +37,7 @@ pub const source_type_u8 = source_type_id('u8')
 pub const source_type_u16 = source_type_id('u16')
 pub const source_type_u32 = source_type_id('u32')
 pub const source_type_u64 = source_type_id('u64')
+pub const source_type_f16b = source_type_id('f16b')
 pub const source_type_f32 = source_type_id('f32')
 pub const source_type_f64 = source_type_id('f64')
 
@@ -129,7 +130,7 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	if text.contains('typeof') { shape.set(.typeof_name) }
 	if text.len >= 8 && text.contains('typeof(') { shape.set(.typeof_expr) }
 	if text in ['bool', 'string', 'void', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32',
-		'u64', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr']
+		'u64', 'f16b', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr']
 		|| is_custom_integer_name(text) || packed_element(text) != '' {
 		shape.set(.builtin_alias)
 	}
@@ -174,7 +175,7 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 	builtin := match text.len {
 		2 { text in ['i8', 'u8'] }
 		3 { text in ['int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64'] }
-		4 { text in ['bool', 'void', 'rune', 'uint'] }
+		4 { text in ['bool', 'void', 'rune', 'uint', 'f16b'] }
 		5 { text in ['isize', 'usize'] }
 		6 { text == 'string' }
 		7 { text in ['voidptr', 'byteptr', 'charptr'] }
@@ -353,7 +354,7 @@ fn source_type_spelling_context_independent(text string) bool {
 	return match leaf.len {
 		2 { leaf in ['i8', 'u8'] }
 		3 { leaf in ['int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64', 'nil'] }
-		4 { leaf in ['bool', 'char', 'i128', 'rune', 'u128', 'uint', 'void', 'none'] }
+		4 { leaf in ['bool', 'char', 'i128', 'rune', 'u128', 'uint', 'void', 'none', 'f16b'] }
 		5 { leaf in ['isize', 'usize'] }
 		6 { leaf == 'string' }
 		7 { leaf in ['voidptr', 'charptr', 'byteptr'] }

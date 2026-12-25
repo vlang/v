@@ -224,3 +224,52 @@ pub fn (a f64) eq_epsilon(b f64) bool {
 		return (1 / (4 * f64(C.DBL_EPSILON))) * delta <= hi
 	}
 }
+
+/*
+-----------------------------------
+----- bfloat16 (f16b) storage -----
+*/
+// __v_f32_to_f16b converts an f32 into bfloat16 (`f16b`) storage. bfloat16 keeps
+// binary32's sign, 8-bit exponent and top 7 fraction bits; the discarded 16
+// fraction bits are rounded to nearest with ties to even. Infinities stay infinite,
+// and NaNs keep a nonzero significand so they do not turn into infinities.
+@[inline]
+pub fn __v_f32_to_f16b(x f32) f16b {
+	bits := unsafe { *(&u32(&x)) }
+	sign := (bits >> 16) & 0x8000
+	exp := (bits >> 23) & 0xff
+	mant := bits & 0x7fffff
+	mut h := u16(sign | (exp << 7) | (mant >> 16))
+	if exp == 0xff {
+		if mant != 0 && (h & 0x7fff) == 0x7f80 {
+			h |= 0x0040
+		}
+		return unsafe { *(&f16b(&h)) }
+	}
+	rem := mant & 0xffff
+	if rem > 0x8000 || (rem == 0x8000 && (h & 1) != 0) {
+		h++
+	}
+	return unsafe { *(&f16b(&h)) }
+}
+
+// __v_f16b_to_f32 widens bfloat16 (`f16b`) storage to f32. The 16 stored bits
+// occupy the top half of the binary32 word, so the conversion is exact.
+@[inline]
+pub fn __v_f16b_to_f32(x f16b) f32 {
+	h := unsafe { *(&u16(&x)) }
+	bits := u32(h) << 16
+	return unsafe { *(&f32(&bits)) }
+}
+
+// f32_to_f16b converts an f32 to bfloat16 (`f16b`) storage.
+@[inline]
+pub fn f32_to_f16b(x f32) f16b {
+	return __v_f32_to_f16b(x)
+}
+
+// f16b_to_f32 converts bfloat16 (`f16b`) storage to f32.
+@[inline]
+pub fn f16b_to_f32(x f16b) f32 {
+	return __v_f16b_to_f32(x)
+}

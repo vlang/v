@@ -5072,7 +5072,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 			target.size in [u16(8), 16, 32, 64]
 				|| (target.size == 0 && !target.props.has(.unsigned))
 		} else {
-			target.props.has(.float) && target.size in [u16(32), 64]
+			target.props.has(.float) && target.size in [u16(16), 32, 64]
 		}
 		if canonical_numeric_target && target.source_type_id() == node.source_value_id()
 			&& node.source_value_id() !in tc.sum_generic_params && node.source_value_id() !in tc.interface_generic_params {
@@ -8760,6 +8760,17 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 		|| (rhs_node.kind == .paren && tc.branch_tail_is_none_literal(rhs_id))
 	mut lhs_type := tc.infix_read_type(lhs_id)
 	mut rhs_type := tc.infix_read_type(rhs_id)
+	// RFC #3983 v1 provides f16b only for storage, FFI signatures and casts.
+	// Reject arithmetic/ordering on u16-backed f16b instead of miscompiling it
+	// as integer arithmetic in C.
+	if node.op in [.plus, .minus, .mul, .div, .power, .mod, .lt, .gt, .le, .ge]
+		&& (type_is_f16b(unalias_type(lhs_type)) || type_is_f16b(unalias_type(rhs_type))) {
+		op := infix_operator_name(node.op) or { '' }
+		tc.record_error(.assignment_mismatch,
+			'operator `${op}` is not supported on `f16b`; convert to `f32` first', id)
+		tc.register_synth_type(id, builtin_void_type)
+		return
+	}
 	if node.op in [.plus, .minus, .mul, .div, .mod, .xor, .amp, .pipe, .eq, .ne, .lt, .gt, .le,
 		.ge] {
 		if is_custom_integer(lhs_type) && rhs_node.kind in [.int_literal, .prefix, .paren] {

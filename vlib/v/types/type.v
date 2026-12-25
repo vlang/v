@@ -675,6 +675,7 @@ fn prim_name_from(props Properties, size u16) string {
 	}
 	if props.has(.float) {
 		return match size {
+			16 { 'f16b' }
 			32 { 'f32' }
 			64 { 'f64' }
 			else { 'f${size}' }
@@ -708,6 +709,7 @@ fn primitive_source_type_id(props Properties, size u16) u32 {
 	}
 	if props.has(.float) {
 		return match size {
+			16 { flat.source_type_f16b }
 			32 { flat.source_type_f32 }
 			64 { flat.source_type_f64 }
 			else { flat.source_type_id('f${size}') }

@@ -5630,8 +5630,8 @@ fn source_type_syntax_integer(text string) bool {
 
 fn source_type_syntax_builtin(text string) bool {
 	return is_custom_integer_name(text) || text in ['i8', 'u8', 'int', 'i16', 'i32', 'i64', 'u16',
-		'u32', 'u64', 'f32', 'f64', 'map', 'nil', 'bool', 'char', 'i128', 'rune', 'u128', 'uint',
-		'void', 'none', 'isize', 'usize', 'array', 'string', 'voidptr', 'charptr', 'byteptr']
+		'u32', 'u64', 'f16b', 'f32', 'f64', 'map', 'nil', 'bool', 'char', 'i128', 'rune', 'u128',
+		'uint', 'void', 'none', 'isize', 'usize', 'array', 'string', 'voidptr', 'charptr', 'byteptr']
 }
 
 fn source_type_syntax_transform_length(text string) bool {

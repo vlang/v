@@ -11,7 +11,7 @@ fn (mut p Parser) is_fn_contract_keyword() bool {
 
 fn fn_contract_scalar_type(name string) bool {
 	return name in ['bool', 'int', 'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64',
-		'u128', 'isize', 'usize', 'uint', 'f32', 'f64', 'rune', 'char']
+		'u128', 'isize', 'usize', 'uint', 'f16b', 'f32', 'f64', 'rune', 'char']
 }
 
 // Initially restrict named slots to the verifier's scalar machine types.

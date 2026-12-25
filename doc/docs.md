@@ -1019,7 +1019,7 @@ int, uint // platform-width signed and unsigned integers
 
 rune // represents a Unicode code point
 
-f32 f64
+f16b f32 f64
 
 voidptr // this one is mostly used for [C interoperability](#v-and-c)
 ```
@@ -1032,6 +1032,13 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 > `n := i64(2147483648)`.
 > Native ARM64 builds use the same platform width for `int`, `min_int`, and `max_int`.
 > `uint` has the same width and is unsigned.
+
+`f16b` is a 16-bit brain floating point (bfloat16) storage type: it keeps `f32`'s
+sign, 8-bit exponent and top 7 fraction bits, and has the same ABI as a 16-bit
+unsigned integer (`u16`) in C. It is intended for FFI signatures, stored data and
+SIMD element types, not general arithmetic. Convert explicitly with
+`f32_to_f16b` / `f16b_to_f32` or casts to and from `f32`; the
+conversion rounds to nearest with ties to even.
 
 `isize` and `usize` are deprecated. Replace `isize` with `int` and `usize` with `uint`.
 Use `uint` for pointer addresses and C `size_t` values to preserve
@@ -11390,7 +11397,7 @@ V supports the following compile time types:
 - `$array_dynamic` => matches [Arrays](#arrays), but not [Fixed Size Arrays](#fixed-size-arrays).
 - `$array_fixed` => matches [Fixed Size Arrays](#fixed-size-arrays), but not [Arrays](#arrays)
 - `$enum` => matches [Enums](#enums).
-- `$float` => matches `f32`, `f64` and float literals.
+- `$float` => matches `f16b`, `f32`, `f64` and float literals.
 - `$function` => matches [Function Types](#function-types).
 - `$int` => matches `int`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `uint`
   and integer literals.

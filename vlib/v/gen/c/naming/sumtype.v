@@ -36,6 +36,7 @@ pub fn sum_field_name(variant string) string {
 		'u16' { '_u16' }
 		'u32' { '_u32' }
 		'u64' { '_u64' }
+		'f16b' { '_f16b' }
 		'f32' { '_f32' }
 		'f64' { '_f64' }
 		'bool' { '_bool' }

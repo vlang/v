@@ -4071,7 +4071,7 @@ fn (mut p Parser) type_decl() flat.NodeId {
 	is_sum_type := p.tok == .pipe || (p.tok == .semicolon && p.peek_is(token.Token.pipe))
 	if distinct && (is_sum_type || p.tok in [.lpar, .key_in] || generic_params.len != 0
 		|| flat.source_type_name(first_type_id) !in ['int', 'i8', 'i16', 'i32', 'i64', 'isize',
-			'u8', 'u16', 'u32', 'u64', 'usize', 'f32', 'f64']) {
+			'u8', 'u16', 'u32', 'u64', 'usize', 'f16b', 'f32', 'f64']) {
 		p.record_diagnostic_span('distinct types require a builtin numeric base', type_start, p.prev_tok_end)
 	}
 	if !p.prefs.is_fmt && flat.source_type_shape(first_type_id).has(.function_compact) && !is_sum_type {
@@ -17192,7 +17192,7 @@ fn (mut p Parser) translated_sizeof_name_is_const(name string) bool {
 		return false
 	}
 	if !p.is_translated && name in ['bool', 'char', 'i8', 'i16', 'i32', 'int', 'i64', 'u8', 'u16',
-		'u32', 'u64', 'f32', 'f64', 'string', 'rune', 'uint', 'usize', 'isize', 'voidptr'] {
+		'u32', 'u64', 'f16b', 'f32', 'f64', 'string', 'rune', 'uint', 'usize', 'isize', 'voidptr'] {
 		return false
 	}
 	// `builtin` declares the other builtin types, such as `array`, so none of its
@@ -20186,19 +20186,20 @@ fn write_utf8_codepoint(buf &u8, j int, code u32) int {
 
 fn is_builtin_type(name string) bool {
 	return flat.is_custom_integer_name(name) || name in ['int', 'i8', 'i16', 'i32', 'i64', 'i128',
-		'u8', 'u16', 'u32', 'u64', 'u128', 'f32', 'f64', 'bool', 'string', 'rune', 'char', 'voidptr',
-		'charptr', 'byteptr', 'uint', 'usize', 'isize', 'array', 'map', 'mapnode', '_result', '_option',
-		'any']
+		'u8', 'u16', 'u32', 'u64', 'u128', 'f16b', 'f32', 'f64', 'bool', 'string', 'rune', 'char',
+		'voidptr', 'charptr', 'byteptr', 'uint', 'usize', 'isize', 'array', 'map', 'mapnode', '_result',
+		'_option', 'any']
 }
 
 const parser_builtin_type_ids = [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
 	flat.source_type_i32, flat.source_type_i64, flat.source_type_id('i128'), flat.source_type_u8,
 	flat.source_type_u16, flat.source_type_u32, flat.source_type_u64, flat.source_type_id('u128'),
-	flat.source_type_f32, flat.source_type_f64, flat.source_type_bool, flat.source_type_string,
-	flat.source_type_rune, flat.source_type_char, flat.source_type_voidptr, flat.source_type_charptr,
-	flat.source_type_byteptr, flat.source_type_uint, flat.source_type_usize, flat.source_type_isize,
-	flat.source_type_id('array'), flat.source_type_id('map'), flat.source_type_id('mapnode'),
-	flat.source_type_id('_result'), flat.source_type_id('_option'), flat.source_type_id('any')]
+	flat.source_type_f16b, flat.source_type_f32, flat.source_type_f64, flat.source_type_bool,
+	flat.source_type_string, flat.source_type_rune, flat.source_type_char, flat.source_type_voidptr,
+	flat.source_type_charptr, flat.source_type_byteptr, flat.source_type_uint, flat.source_type_usize,
+	flat.source_type_isize, flat.source_type_id('array'), flat.source_type_id('map'),
+	flat.source_type_id('mapnode'), flat.source_type_id('_result'), flat.source_type_id('_option'),
+	flat.source_type_id('any')]
 
 fn is_builtin_type_id(name u32) bool {
 	return name in parser_builtin_type_ids || flat.source_type_shape(name).has(.builtin_alias)

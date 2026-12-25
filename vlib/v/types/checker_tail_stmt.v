@@ -23716,6 +23716,10 @@ fn type_is_f32(t &Type) bool {
 	return t is Primitive && t.props.has(.float) && t.size == 32
 }
 
+fn type_is_f16b(t &Type) bool {
+	return t is Primitive && t.props.has(.float) && t.size == 16
+}
+
 fn infix_operator_name(op flat.Op) ?string {
 	return match op {
 		.plus { '+' }
@@ -23746,14 +23750,22 @@ fn infix_operator_name(op flat.Op) ?string {
 // prim_c_source_type_id is the spelling id of prim_c_type_from's C type name.
 fn prim_c_source_type_id(props Properties, size u16) u32 {
 	if props.has(.float) && !props.has(.boolean) && !props.has(.integer) {
-		return if size == 32 { checker_source_float } else { checker_source_double }
+		return match size {
+			16 { flat.source_type_u16 }
+			32 { checker_source_float }
+			else { checker_source_double }
+		}
 	}
 	return primitive_source_type_id(props, size)
 }
 
 fn prim_c_type_from(props Properties, size u16) string {
 	if props.has(.float) && !props.has(.boolean) && !props.has(.integer) {
-		return if size == 32 { 'float' } else { 'double' }
+		return match size {
+			16 { 'u16' }
+			32 { 'float' }
+			else { 'double' }
+		}
 	}
 	return prim_name_from(props, size)
 }

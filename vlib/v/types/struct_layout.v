@@ -78,7 +78,7 @@ fn (mut tc TypeChecker) collect_struct_layout(id flat.NodeId, name_id u32, node 
 		field := tc.a.node(field_id)
 		width := match field.typ_text() {
 			'u8', 'i8', 'bool', 'char' { 1 }
-			'u16', 'i16' { 2 }
+			'u16', 'i16', 'f16b' { 2 }
 			'u32', 'i32', 'rune', 'f32' { 4 }
 			'u64', 'i64', 'f64' { 8 }
 			'u128', 'i128' { 16 }
