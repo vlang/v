@@ -3,7 +3,11 @@ name: Master CI regressions
 on:
   pull_request:
     paths:
-      - 'vlib/v/compiler_tests/**'
+      # Only the tests that the jobs below run: pull requests add compiler tests all the time.
+      - 'vlib/v/compiler_tests/complex_header_identifier_test.v'
+      - 'vlib/v/compiler_tests/comptime_top_level_decl_codegen_test.v'
+      - 'vlib/v/compiler_tests/executable_cleanup_test.v'
+      - 'vlib/v/compiler_tests/mixed_lock_codegen_test.v'
       - 'vlib/v/gen/amd64/native_float_literal_test.v'
       - '.github/workflows/master_ci_regressions.yml'
       - '.github/workflows/bootstrapping_ci.yml'
