@@ -72,6 +72,21 @@ fn (tc &TypeChecker) ownership_thread_failure(typ Type, requirement ThreadRequir
 				}
 				return none
 			}
+			if syntax.application_valid()
+				&& tc.ownership_is_syncview_wrapper(syntax.application_base()) {
+				// SyncView[T] is Sync even when T is not: T is reachable only through
+				// an exclusively owned `mut` view. Moving the wrapper across threads
+				// still moves T, so the payload must be Send.
+				if requirement == .send {
+					for arg in syntax.application_args() {
+						payload := tc.parse_type(arg)
+						if bad := tc.ownership_thread_failure(payload, .send, mut seen) {
+							return bad
+						}
+					}
+				}
+				return none
+			}
 			if flat.source_type_query(name).has(.c_prefix) {
 				return flat.source_type_name(name)
 			}
@@ -97,6 +112,16 @@ fn (tc &TypeChecker) ownership_is_arc_wrapper(base u32) bool {
 	idx := tc.first_type_declaration_ids[base] or { return false }
 	file := tc.a.source_files[tc.a.nodes[idx].pos.id] or { return false }
 	return file.name.replace('\\', '/').all_before_last('/') == tc.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/sync/arc'
+}
+
+// A user-defined SyncView must not inherit the standard library's guarantees.
+fn (tc &TypeChecker) ownership_is_syncview_wrapper(base u32) bool {
+	if flat.source_type_name(base).all_after_last('.') != 'SyncView' {
+		return false
+	}
+	idx := tc.first_type_declaration_ids[base] or { return false }
+	file := tc.a.source_files[tc.a.nodes[idx].pos.id] or { return false }
+	return file.name.replace('\\', '/').all_before_last('/') == tc.compiler_vroot.replace('\\', '/').trim_right('/') + '/vlib/sync/syncview'
 }
 
 fn (mut tc TypeChecker) ownership_require_thread_type(id flat.NodeId, typ Type, requirement ThreadRequirement, context string) {
