@@ -228,6 +228,7 @@ fn (mut t Transformer) monomorphize_pass() []string {
 		debug_round_started := time.ticks()
 		instances_before := t.specialization_profile.instances()
 		changed = false
+		if t.generic_instantiation_limit_reported { break }
 		t.ensure_node_module_map()
 		t.monomorph_profile('mono round ${debug_round} modules: ${time.ticks() - debug_round_started} ms')
 		node_count := t.a.nodes.len
@@ -924,17 +925,51 @@ fn (t &Transformer) meta_retained_specialization(decl GenericFnDecl, args_ids []
 	return id
 }
 
+// check_generic_instantiation_limit records an error when the distinct generic
+// specializations of this build reach the `-max-generic-instances` cap.
+fn (mut t Transformer) check_generic_instantiation_limit(name string) bool {
+	if t.generic_instantiation_limit_reported {
+		return true
+	}
+	if t.max_generic_instances == 0 {
+		return false
+	}
+	count := u64(t.generic_fn_spec_nodes.len) + u64(t.generic_fn_specs_in_progress.len) +
+		u64(t.pending_generic_fn_spec_keys.len) + u64(t.generic_struct_specs_cache.len) +
+		u64(t.generic_sum_specs_cache.len)
+	if count < t.max_generic_instances {
+		return false
+	}
+	t.report_generic_instantiation_limit(name)
+	return true
+}
+
+// report_generic_instantiation_limit records the cap diagnostic once and stops
+// further specialization in this transformer.
+fn (mut t Transformer) report_generic_instantiation_limit(name string) {
+	if t.generic_instantiation_limit_reported { return }
+	t.generic_instantiation_limit_reported = true
+	mut message := 'generic instantiation limit exceeded (${t.max_generic_instances})'
+	if name != '' {
+		message += ' while specializing `${name}`'
+	}
+	t.record_monomorph_error('${message}; raise -max-generic-instances')
+}
+
 fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, args_ids []u32) {
 	// Callers pass the canonical arguments used to form `clone_value`. Resolving
 	// them again in the declaration module could rebind a caller-owned type.
 	concrete_args := args_ids.clone()
 	key := t.generic_specialization_progress_key(decl, concrete_args)
-	t.record_monomorph_cache_spec(key, decl.key, decl.module, concrete_args)
-	t.note_library_instance_request(decl, key)
 	if t.generic_fn_spec_nodes.contains(key) || t.generic_fn_specs_in_progress.contains(key)
 		|| t.pending_generic_fn_spec_keys.contains(key) {
 		return
 	}
+	if t.check_generic_instantiation_limit(decl.node.value) {
+		return
+	}
+	t.record_monomorph_cache_spec(key, decl.key, decl.module, concrete_args)
+	t.note_library_instance_request(decl, key)
 	if clone_id := t.meta_retained_specialization(decl, concrete_args) {
 		// Resolve retained instances before dispatch. Worker output roots are
 		// rebased during merge, so an existing base node must never be queued.
@@ -3185,6 +3220,14 @@ fn (mut t Transformer) materialize_generic_structs(erase_templates bool) {
 		specs, sum_specs = t.collect_generic_materialization_specs(decls, sum_decls)
 	}
 	t.monomorph_profile('mono materialize specs: ${time.ticks() - debug_started} ms (${specs.len}/${sum_specs.len})')
+	if t.max_generic_instances > 0 && !t.generic_instantiation_limit_reported {
+		total := u64(specs.len + sum_specs.len) + u64(t.generic_fn_spec_nodes.len) +
+			u64(t.generic_fn_specs_in_progress.len) + u64(t.pending_generic_fn_spec_keys.len)
+		if total > t.max_generic_instances {
+			t.report_generic_instantiation_limit('generic types')
+			return
+		}
+	}
 	for spec, context in sum_specs {
 		decl := sum_decls[context.base] or { continue }
 		t.materialize_generic_sum_spec(spec, decl, context)
@@ -3238,6 +3281,14 @@ fn (mut t Transformer) materialize_generic_sum_types(erase_templates bool) {
 		return
 	}
 	specs, sum_specs := t.collect_generic_materialization_specs(decls, sum_decls)
+	if t.max_generic_instances > 0 && !t.generic_instantiation_limit_reported {
+		total := u64(specs.len + sum_specs.len) + u64(t.generic_fn_spec_nodes.len) +
+			u64(t.generic_fn_specs_in_progress.len) + u64(t.pending_generic_fn_spec_keys.len)
+		if total > t.max_generic_instances {
+			t.report_generic_instantiation_limit('generic types')
+			return
+		}
+	}
 	t.generic_struct_specs_cache = specs.clone()
 	t.generic_sum_specs_cache = sum_specs.clone()
 	t.generic_materialization_scan_from = t.a.nodes.len
@@ -4738,6 +4789,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		return clone_id
 	}
 	if t.generic_fn_specs_in_progress.contains(spec_key) { return flat.empty_node }
+	if t.check_generic_instantiation_limit(decl.node.value) { return flat.empty_node }
 	t.generic_fn_specs_in_progress.set(spec_key, true)
 	old_specialization_node_start := t.specialization_node_start
 	specialization_nodes_start := t.a.nodes.len

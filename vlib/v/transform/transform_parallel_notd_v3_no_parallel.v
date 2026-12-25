@@ -3011,6 +3011,9 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
 	for message in batch.monomorph_errors {
 		t.monomorph_errors << t.promote_scoped_result_text(message)
 	}
+	if batch.generic_instantiation_limit_reported {
+		t.generic_instantiation_limit_reported = true
+	}
 	for warning in batch.alloc_warnings {
 		t.alloc_warnings << warning
 	}

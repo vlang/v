@@ -1733,6 +1733,8 @@ pub mut:
 	// (vlang/rfcs#35). Several modules may declare the same short name;
 	// uses resolve V-strict, see check_custom_attribute_uses.
 	attribute_schemas map[string][]AttributeSchema
+	// max_generic_instances is the `-max-generic-instances` cap passed to transform.
+	max_generic_instances u64 = 4096
 mut:
 	checked_library_body_count int
 	// Used only by the sequential allocator argument materialization pass.
@@ -1910,6 +1912,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		valid_resolution_fast:                 tc.valid_resolution_fast
 		is_js_backend:                         tc.is_js_backend
 		cross_target_prefs:                    tc.cross_target_prefs
+		max_generic_instances:                 tc.max_generic_instances
 		orm_schema:                            tc.orm_schema
 		enable_globals:                        tc.enable_globals
 		disable_explicit_mutability:           tc.disable_explicit_mutability

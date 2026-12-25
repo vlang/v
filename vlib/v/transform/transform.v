@@ -906,6 +906,10 @@ mut:
 	// grow_owned_enabled makes transform_stmts look for such arrays in every
 	// statement list of the current function body.
 	grow_owned_enabled bool
+	// max_generic_instances caps distinct generic specializations in one compilation.
+	max_generic_instances u64 = 4096
+	// generic_instantiation_limit_reported stops further specialization after the cap.
+	generic_instantiation_limit_reported bool
 	// Keep native live metadata last so ordinary transform fields retain their offsets.
 	live_metadata       &LiveMetadata = unsafe { nil }
 	live_reload_runtime bool
@@ -2992,6 +2996,7 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	// transforming that body can expose another generic call. Keep the templates
 	// intact and alternate both passes until late reachability stops growing.
 	for {
+		if t.generic_instantiation_limit_reported { break }
 		generated_names := t.monomorphize_pass()
 		t.materialize_monomorph_signature_types()
 		t.monomorph_profile('mono wrapper pass: ${time.ticks() - debug_started} ms')
@@ -3148,6 +3153,7 @@ fn new_transformer_view(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[str
 		memo_expansion_node_types:     os.getenv('V3_NO_NODE_TYPE_MEMO') == ''
 		no_checked_numeric_infix:      os.getenv('V3_NO_CHECKED_NUMERIC_INFIX') != ''
 		has_spawn_expr:                tc.threads_condition_value()
+		max_generic_instances:         if isnil(tc) { u64(4096) } else { tc.max_generic_instances }
 		used_fns:                      used_fns.clone()
 		interface_box_param_cache:     &SourceTypeBoolCache{}
 		alias_receiver_method_cache:   &LookupCache{}
@@ -6548,6 +6554,8 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		skip_generics:                          t.skip_generics
 		no_checked_numeric_infix:               t.no_checked_numeric_infix
 		building_v:                             t.building_v
+		max_generic_instances:                  t.max_generic_instances
+		generic_instantiation_limit_reported:   t.generic_instantiation_limit_reported
 		memo_node_types:                        t.memo_node_types
 		memo_expansion_node_types:              t.memo_expansion_node_types
 		stringify_depth_cap:                    t.stringify_depth_cap
@@ -7227,6 +7235,9 @@ fn (mut t Transformer) merge_worker(w &Transformer, items []FnWorkItem, base_nod
 			message
 		}
 		t.record_monomorph_error(owned_message)
+	}
+	if w.generic_instantiation_limit_reported {
+		t.generic_instantiation_limit_reported = true
 	}
 	for idx, spec in w.generic_call_spec_cache {
 		shifted := if idx >= base_nodes { idx + int(node_shift) } else { idx }
