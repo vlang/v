@@ -218,6 +218,12 @@ mut:
 	initial_crypto_send_offset u64
 	pending_initial_crypto     ?[]u8
 	pending_handshake_crypto   ?[]u8
+	// Server-role state used by accept() and QuicListener.
+	server_handshake            ?&Tls13ServerHandshake
+	server_accept_params        ?ServerHandshakeParams
+	server_negotiated_alpn      string
+	amplification               AntiAmplificationLimiter
+	resources_freed             bool
 
 	loss_detection     &QuicLossDetectionTimer
 	congestion_control NewRenoCongestionControl
@@ -316,6 +322,11 @@ struct PendingClose {
 	error_code           u64
 	reason               string
 	is_application_error bool
+}
+
+// client_handshake returns the client-side TLS handshake state.
+fn (c &QuicConn) client_handshake() &Tls13ClientHandshake {
+	return c.handshake
 }
 
 // state reports which of RFC 9000's connection lifecycle states this
@@ -476,7 +487,14 @@ pub fn (mut c QuicConn) read_stream(stream_id u64) ![]u8 {
 // free releases TLS resources when the caller is done using the connection.
 // It is safe to call more than once. It does not send a CONNECTION_CLOSE frame.
 pub fn (mut c QuicConn) free() {
+	if c.resources_freed {
+		return
+	}
+	c.resources_freed = true
 	c.handshake.free()
+	if mut sh := c.server_handshake {
+		sh.free()
+	}
 }
 
 // close requests a graceful, application-initiated shutdown. Like

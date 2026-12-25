@@ -4,7 +4,7 @@ import crypto.ecdsa
 import crypto.sha256
 import encoding.base64
 import net.mbedtls
-import crypto.x25519
+import x.crypto.curve25519
 
 // ServerHandshakeState tracks a server-role handshake's progress. Simpler
 // than ClientHandshakeState (tls13_handshake.v): a server builds its ENTIRE
@@ -82,21 +82,6 @@ pub:
 // a HelloRetryRequest to send and wait out, or the full server flight.
 pub type ServerClientHelloReply = HelloRetryRequestFlight | ServerHandshakeFlight
 
-// GroupSet holds TLS named-group numbers, one bit for each possible u16 value.
-// It has no hash, so no list of numbers that a client sends can slow or fail it.
-struct GroupSet {
-mut:
-	bits []u8 = []u8{len: 8192}
-}
-
-fn (s &GroupSet) has(group u16) bool {
-	return s.bits[group >> 3] & (u8(1) << (group & 7)) != 0
-}
-
-fn (mut s GroupSet) add(group u16) {
-	s.bits[group >> 3] |= u8(1) << (group & 7)
-}
-
 // HelloRetryState is the ClientHello1/HelloRetryRequest pair kept while
 // waiting for ClientHello2 (RFC 8446 §4.1.4).
 struct HelloRetryState {
@@ -113,7 +98,7 @@ struct ServerEphemeralKey {
 mut:
 	group          u16
 	ecdsa_private  ?ecdsa.PrivateKey
-	x25519_private ?&x25519.PrivateKey
+	x25519_private ?&curve25519.PrivateKey
 	freed          bool
 }
 
@@ -273,19 +258,13 @@ fn respond_to_client_hello_internal(msg HandshakeMessage, framed_client_hello []
 	}
 	mut secp256r1_share := []u8{}
 	mut x25519_share := []u8{}
-	// A set of group numbers, not a search of offered_groups for every share:
-	// the client chooses how long both lists are and every number in them.
-	mut listed_groups := GroupSet{}
-	for group in offered_groups {
-		listed_groups.add(group)
-	}
-	mut seen_key_share_groups := GroupSet{}
+	mut seen_key_share_groups := map[u16]bool{}
 	for entry in offered_shares {
-		if seen_key_share_groups.has(entry.group) {
+		if seen_key_share_groups[entry.group] {
 			return handshake_error(.illegal_parameter, 'quic: ClientHello key_share contains duplicate group 0x${entry.group:04x}')
 		}
-		seen_key_share_groups.add(entry.group)
-		if !listed_groups.has(entry.group) {
+		seen_key_share_groups[entry.group] = true
+		if entry.group !in offered_groups {
 			return handshake_error(.illegal_parameter, 'quic: ClientHello key_share group 0x${entry.group:04x} is absent from supported_groups')
 		}
 		if entry.group == named_group_secp256r1 && secp256r1_share.len == 0 {
@@ -429,7 +408,7 @@ fn respond_to_client_hello_internal(msg HandshakeMessage, framed_client_hello []
 	mut ecdhe_public_bytes := []u8{}
 	mut shared_secret := []u8{}
 	if chosen_group == named_group_x25519 {
-		mut x25519_private := x25519.PrivateKey.new() or {
+		mut x25519_private := curve25519.PrivateKey.new() or {
 			return handshake_error(.handshake_failure, 'quic: failed to generate ephemeral X25519 keypair: ${err.msg()}')
 		}
 		x25519_public := x25519_private.public_key() or {

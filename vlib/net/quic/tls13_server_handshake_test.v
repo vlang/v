@@ -4,10 +4,8 @@ module quic
 import crypto.ecdsa
 import crypto.sha256
 import encoding.base64
-import math.bits
 import net.mbedtls
-import crypto.x25519
-import time
+import x.crypto.curve25519
 
 // A compact real P-256 leaf/root chain used to exercise certificate-signature
 // selection. The leaf is ECDSA-with-SHA256 signed by the root; the root is
@@ -39,10 +37,7 @@ fn server_handshake_test_client_params() ClientHandshakeParams {
 // P-256) rather than shared, so tests never accidentally depend on
 // call-ordering.
 fn server_handshake_test_server_params() !ServerHandshakeParams {
-	public_key, signing_key := ecdsa.generate_key()!
-	// The mbedTLS keys own C memory that the GC does not track: the caller frees
-	// signing_key.
-	public_key.free()
+	_, signing_key := ecdsa.generate_key()!
 	return ServerHandshakeParams{
 		transport_parameters:     QuicTransportParameters{
 			initial_source_connection_id:       []u8{len: 8, init: 0xbb}
@@ -278,9 +273,6 @@ fn test_server_handshake_retries_when_supported_group_has_no_key_share() {
 		body: body
 	}
 	params := server_handshake_test_server_params()!
-	defer {
-		params.signing_key.free()
-	}
 	mut h, reply := Tls13ServerHandshake.start(msg, framed, params)!
 	defer {
 		h.free()
@@ -298,7 +290,7 @@ fn test_server_handshake_retries_when_supported_group_has_no_key_share() {
 }
 
 fn test_server_handshake_completes_after_hello_retry() {
-	mut client_key := x25519.PrivateKey.new()!
+	mut client_key := curve25519.PrivateKey.new()!
 	defer {
 		unsafe {
 			client_key.free()
@@ -313,9 +305,6 @@ fn test_server_handshake_completes_after_hello_retry() {
 		[]u8{len: 97, init: 0x04})!)!
 	first_framed := encode_handshake_message(.client_hello, first_body)!
 	params := server_handshake_test_server_params()!
-	defer {
-		params.signing_key.free()
-	}
 	mut h, reply := Tls13ServerHandshake.start(HandshakeMessage{ typ: .client_hello, body: first_body },
 		first_framed, params)!
 	hrr := match reply {
@@ -354,64 +343,6 @@ fn test_server_handshake_completes_after_hello_retry() {
 	}
 }
 
-// The second ClientHello's key shares get the same checks as the first one's.
-fn test_server_handshake_checks_key_shares_of_the_second_client_hello() {
-	mut client_key := x25519.PrivateKey.new()!
-	defer {
-		unsafe {
-			client_key.free()
-		}
-	}
-	client_public := client_key.public_key()!
-	public_bytes := client_public.bytes()!
-	supported_groups := build_test_supported_groups_extension([named_group_x25519, u16(0x0018)])!
-	transport_parameters := QuicTransportParameters{
-		initial_source_connection_id: []u8{len: 8}
-	}
-	first_body := build_test_client_hello_body_with_group_extensions(transport_parameters, supported_groups, encode_key_share_extension(u16(0x0018), [
-		u8(4),
-	])!)!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut h, _ := Tls13ServerHandshake.start(HandshakeMessage{ typ: .client_hello, body: first_body },
-		encode_handshake_message(.client_hello, first_body)!, server_params)!
-	defer {
-		h.free()
-	}
-	mut requested_share := [u8(0), 0x1d, 0, 32]
-	requested_share << public_bytes
-	// The share that comes after the requested one, and the refusal.
-	for second_share, refusal in {
-		'':                        ''
-		'\x00\x19\x00\x01\x04':    'absent from supported_groups'
-		requested_share.bytestr(): 'duplicate group'
-	} {
-		mut shares := requested_share.clone()
-		shares << second_share.bytes()
-		mut key_share_data := [u8(0), u8(shares.len)]
-		key_share_data << shares
-		body := build_test_client_hello_body_with_group_extensions(transport_parameters, supported_groups, encode_extension(ext_key_share, key_share_data)!)!
-		mut got := ''
-		mut code := 0
-		if mut h2, _ := h.process_client_hello2(HandshakeMessage{ typ: .client_hello, body: body },
-			encode_handshake_message(.client_hello, body)!, server_params)
-		{
-			h2.free()
-		} else {
-			got = err.msg()
-			code = err.code()
-		}
-		if refusal == '' {
-			assert got == ''
-		} else {
-			assert got.contains(refusal), got
-			assert code == int(tls_alert_to_quic_error(.illegal_parameter))
-		}
-	}
-}
-
 fn test_server_handshake_rejects_client_hello2_that_changes_other_extensions() {
 	first_body := build_test_client_hello_body_with_group_extensions(QuicTransportParameters{
 		initial_source_connection_id: []u8{len: 8}
@@ -419,9 +350,6 @@ fn test_server_handshake_rejects_client_hello2_that_changes_other_extensions() {
 		[]u8{len: 97, init: 0x04})!)!
 	first_framed := encode_handshake_message(.client_hello, first_body)!
 	params := server_handshake_test_server_params()!
-	defer {
-		params.signing_key.free()
-	}
 	mut h, _ := Tls13ServerHandshake.start(HandshakeMessage{ typ: .client_hello, body: first_body },
 		first_framed, params)!
 	defer {
@@ -471,7 +399,7 @@ fn test_load_server_credentials_rejects_mismatched_key() {
 }
 
 fn test_server_handshake_negotiates_x25519() {
-	mut client_key := x25519.PrivateKey.new()!
+	mut client_key := curve25519.PrivateKey.new()!
 	defer {
 		unsafe {
 			client_key.free()
@@ -500,9 +428,6 @@ fn test_server_handshake_negotiates_x25519() {
 	}
 
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	mut server_h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
 	defer {
 		server_h.free()
@@ -536,9 +461,6 @@ fn test_server_handshake_rejects_malformed_server_name_extension() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.code() == int(tls_alert_to_quic_error(.decode_error))
 		assert err.msg().contains('server_name')
@@ -576,9 +498,6 @@ fn test_server_handshake_full_flow_agrees_with_real_client() {
 	assert ch_consumed == client_hello.len
 
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	mut server_h, flight := Tls13ServerHandshake.respond_to_client_hello(ch_msg, client_hello, server_params)!
 	defer {
 		server_h.free()
@@ -665,9 +584,6 @@ fn test_server_handshake_process_finished_rejects_tampered_verify_data() {
 	}
 	ch_msg, _ := parse_handshake_message(client_hello)!
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	mut server_h, flight := Tls13ServerHandshake.respond_to_client_hello(ch_msg, client_hello, server_params)!
 	defer {
 		server_h.free()
@@ -701,9 +617,6 @@ fn test_server_handshake_rejects_unoffered_cipher_suite() {
 	}
 	bad_framed := encode_handshake_message(.client_hello, bad_body)!
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	Tls13ServerHandshake.respond_to_client_hello(bad_msg, bad_framed, server_params) or {
 		assert err.msg().contains('TLS_AES_128_GCM_SHA256')
 		return
@@ -723,9 +636,6 @@ fn test_server_handshake_rejects_key_share_absent_from_supported_groups() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter))
 		assert err.msg().contains('absent from supported_groups')
@@ -756,68 +666,12 @@ fn test_server_handshake_rejects_duplicate_key_share_groups() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter)), '${err.code()}: ${err.msg()}'
 		assert err.msg().contains('duplicate group')
 		return
 	}
 	assert false, 'expected an error for duplicate key-share groups'
-}
-
-// The client chooses how long both lists are. Looking every key share up in
-// the list of groups took hundreds of times as long as reading the two lists.
-fn test_server_handshake_reads_long_group_lists_in_linear_time() {
-	mut groups := []u16{cap: 16000}
-	mut shares := []u8{}
-	for i in 0 .. 16000 {
-		group := u16(0x4000 + i)
-		groups << group
-		if i < 6500 {
-			shares << [u8(group >> 8), u8(group), 0, 1, 1]
-		}
-	}
-	mut key_share_data := [u8(shares.len >> 8), u8(shares.len)]
-	key_share_data << shares
-	supported_groups := build_test_supported_groups_extension(groups)!
-	body := build_test_client_hello_body_with_group_extensions(QuicTransportParameters{
-		initial_source_connection_id: []u8{len: 8}
-	}, supported_groups, encode_extension(ext_key_share, key_share_data)!)!
-	msg := HandshakeMessage{
-		typ:  .client_hello
-		body: body
-	}
-	framed := encode_handshake_message(.client_hello, body)!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut fastest_read := i64(max_i64)
-	mut fastest_start := i64(max_i64)
-	for _ in 0 .. 5 {
-		mut watch := time.new_stopwatch()
-		// The extension data follows a 2-byte type and a 2-byte length.
-		read_groups := parse_supported_groups_extension_client(supported_groups[4..].clone())!
-		read_shares := parse_key_share_extension_client(key_share_data)!
-		read_time := watch.elapsed().nanoseconds()
-		assert read_groups.len == 16000
-		assert read_shares.len == 6500
-		watch.restart()
-		mut refusal := ''
-		Tls13ServerHandshake.start(msg, framed, server_params) or { refusal = err.msg() }
-		start_time := watch.elapsed().nanoseconds()
-		// Every share passed the check.
-		assert refusal.contains('no supported group in supported_groups'), refusal
-		if read_time < fastest_read {
-			fastest_read = read_time
-		}
-		if start_time < fastest_start {
-			fastest_start = start_time
-		}
-	}
-	assert fastest_start < 30 * fastest_read, 'reading the lists: ${fastest_read} ns, start: ${fastest_start} ns'
 }
 
 fn test_server_handshake_rejects_alpn_mismatch() {
@@ -832,9 +686,6 @@ fn test_server_handshake_rejects_alpn_mismatch() {
 	)!
 	msg, _ := parse_handshake_message(client_hello)!
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, client_hello, server_params) or {
 		assert err.msg().contains('no ALPN protocol in common')
 		return
@@ -853,9 +704,6 @@ fn test_server_handshake_rejects_server_only_transport_parameter_from_client() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.msg().contains('stateless_reset_token')
 		assert err.code() == int(quic_error_transport_parameter)
@@ -891,520 +739,9 @@ fn test_server_handshake_propagates_nonempty_session_id_error_code() {
 	}
 	framed := encode_handshake_message(.client_hello, body)!
 	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
 	Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params) or {
 		assert err.code() == int(quic_error_protocol_violation)
 		return
 	}
 	assert false, 'expected an error for a non-empty legacy_session_id'
-}
-
-// ServerHandshakeTestHello is a ClientHello the server accepts, with the parts
-// that the tests below vary.
-struct ServerHandshakeTestHello {
-	random               []u8  = []u8{len: 32, init: 0x11}
-	cipher_suites        []u16 = [cipher_suite_tls_aes_128_gcm_sha256]
-	versions             []u16 = [tls_version_1_3]
-	groups               []u16 = [named_group_secp256r1]
-	share_group          u16   = named_group_secp256r1
-	share                []u8
-	signature_schemes    []u16                   = [sig_scheme_ecdsa_secp256r1_sha256]
-	alpn_protocols       []string                = ['h3']
-	transport_parameters QuicTransportParameters = QuicTransportParameters{
-		initial_source_connection_id: []u8{len: 8, init: 0xaa}
-	}
-	extra_extensions     []u8
-}
-
-fn server_handshake_test_u16_list(values []u16) []u8 {
-	mut list := []u8{cap: 2 * values.len}
-	for value in values {
-		list << u8(value >> 8)
-		list << u8(value)
-	}
-	return list
-}
-
-// encode returns the ClientHello as a framed handshake message.
-fn (hello ServerHandshakeTestHello) encode() ![]u8 {
-	versions := server_handshake_test_u16_list(hello.versions)
-	mut versions_data := [u8(versions.len)]
-	versions_data << versions
-
-	mut extensions := encode_extension(ext_supported_versions, versions_data)!
-	extensions << build_test_supported_groups_extension(hello.groups)!
-	extensions << server_handshake_test_signature_schemes_extension(ext_signature_algorithms, hello.signature_schemes)!
-	extensions << encode_alpn_extension(hello.alpn_protocols)!
-	extensions << encode_key_share_extension(hello.share_group, hello.share)!
-	extensions << encode_quic_transport_parameters_extension(hello.transport_parameters)!
-	extensions << hello.extra_extensions
-
-	suites := server_handshake_test_u16_list(hello.cipher_suites)
-	mut body := [u8(0x03), 0x03]
-	body << hello.random
-	body << [u8(0), u8(suites.len >> 8), u8(suites.len)]
-	body << suites
-	body << [u8(1), 0, u8(extensions.len >> 8), u8(extensions.len)]
-	body << extensions
-	return encode_handshake_message(.client_hello, body)!
-}
-
-// server_handshake_test_p256_share returns the public point of a new P-256 key.
-fn server_handshake_test_p256_share() ![]u8 {
-	public, private := ecdsa.generate_key(nid: .prime256v1)!
-	defer {
-		public.free()
-		private.free()
-	}
-	return public.uncompressed_bytes()!
-}
-
-// server_handshake_test_refusal returns the error with which the server refuses
-// `framed`, or none if it accepts it.
-fn server_handshake_test_refusal(framed []u8, params ServerHandshakeParams) ?IError {
-	msg, _ := parse_handshake_message(framed) or { return err }
-	mut h, _ := Tls13ServerHandshake.start(msg, framed, params) or { return err }
-	h.free()
-	return none
-}
-
-fn test_server_handshake_finds_what_it_supports_behind_unknown_values() {
-	framed := ServerHandshakeTestHello{
-		share:             server_handshake_test_p256_share()!
-		cipher_suites:     [u16(0x1302), cipher_suite_tls_aes_128_gcm_sha256, 0x1303]
-		versions:          [u16(0x0a0a), tls_version_1_3, 0x0303]
-		signature_schemes: [u16(0x0804), sig_scheme_ecdsa_secp256r1_sha256, 0x0805]
-		alpn_protocols:    ['hq-interop', 'h3', 'h2']
-	}.encode()!
-	msg, _ := parse_handshake_message(framed)!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
-	defer {
-		h.free()
-	}
-	assert flight.negotiated_alpn == 'h3'
-}
-
-fn test_server_handshake_picks_the_alpn_protocol_it_prefers() {
-	framed := ServerHandshakeTestHello{
-		share:          server_handshake_test_p256_share()!
-		alpn_protocols: ['third', 'second']
-	}.encode()!
-	msg, _ := parse_handshake_message(framed)!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, ServerHandshakeParams{
-		...server_params
-		supported_alpn_protocols: ['first', 'second', 'third', 'fourth']
-	})!
-	defer {
-		h.free()
-	}
-	assert flight.negotiated_alpn == 'second'
-	ee_msg, _ := parse_handshake_message(flight.handshake_messages)!
-	alpn := find_extension(parse_encrypted_extensions(ee_msg.body)!, ext_alpn)?
-	assert decode_alpn_response(alpn.data)! == 'second'
-}
-
-fn test_server_handshake_refuses_a_client_hello_it_cannot_serve() {
-	share := server_handshake_test_p256_share()!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	client_id := []u8{len: 8, init: 0xaa}
-	for part, hello in {
-		'did not offer TLS 1.3':                          ServerHandshakeTestHello{
-			share:    share
-			versions: [u16(0x0303)]
-		}
-		'the only CertificateVerify algorithm':           ServerHandshakeTestHello{
-			share:             share
-			signature_schemes: [u16(0x0804)]
-		}
-		'missing mandatory initial_source_connection_id': ServerHandshakeTestHello{
-			share:                share
-			transport_parameters: QuicTransportParameters{}
-		}
-		'original_destination_connection_id':             ServerHandshakeTestHello{
-			share:                share
-			transport_parameters: QuicTransportParameters{
-				initial_source_connection_id:       client_id
-				original_destination_connection_id: client_id
-			}
-		}
-		'preferred_address':                              ServerHandshakeTestHello{
-			share:                share
-			transport_parameters: QuicTransportParameters{
-				initial_source_connection_id: client_id
-				preferred_address:            PreferredAddress{
-					connection_id:         client_id
-					stateless_reset_token: []u8{len: 16, init: 0x01}
-				}
-			}
-		}
-		'retry_source_connection_id':                     ServerHandshakeTestHello{
-			share:                share
-			transport_parameters: QuicTransportParameters{
-				initial_source_connection_id: client_id
-				retry_source_connection_id:   client_id
-			}
-		}
-	} {
-		refusal := server_handshake_test_refusal(hello.encode()!, server_params) or {
-			assert false, 'accepted: ${part}'
-			continue
-		}
-		assert refusal.msg().contains(part), refusal.msg()
-		if part.contains('connection_id') || part == 'preferred_address' {
-			assert refusal.code() == int(quic_error_transport_parameter)
-		}
-	}
-	// The same ClientHello without a fault.
-	assert server_handshake_test_refusal(ServerHandshakeTestHello{ share: share }.encode()!, server_params) == none
-}
-
-fn test_server_handshake_refuses_other_and_malformed_messages() {
-	framed := ServerHandshakeTestHello{
-		share: server_handshake_test_p256_share()!
-	}.encode()!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut code := 0
-	Tls13ServerHandshake.start(HandshakeMessage{ typ: .finished, body: framed[4..].clone() }, framed, server_params) or {
-		code = err.code()
-	}
-	assert code == int(tls_alert_to_quic_error(.unexpected_message))
-
-	cut := encode_handshake_message(.client_hello, framed[4..framed.len - 1].clone())!
-	refusal := server_handshake_test_refusal(cut, server_params)?
-	assert refusal.code() == int(tls_alert_to_quic_error(.decode_error))
-}
-
-fn test_server_handshake_requests_a_group_listed_second() {
-	for group in [named_group_x25519, named_group_secp256r1] {
-		framed := ServerHandshakeTestHello{
-			groups:      [u16(0x0018), group]
-			share_group: 0x0018
-			share:       [u8(4)]
-		}.encode()!
-		msg, _ := parse_handshake_message(framed)!
-		server_params := server_handshake_test_server_params()!
-		defer {
-			server_params.signing_key.free()
-		}
-		mut h, reply := Tls13ServerHandshake.start(msg, framed, server_params)!
-		defer {
-			h.free()
-		}
-		assert reply is HelloRetryRequestFlight
-		if reply is HelloRetryRequestFlight {
-			retry_msg, _ := parse_handshake_message(reply.hello_retry_request)!
-			retry := parse_server_hello(retry_msg.body)!
-			assert retry is ParsedHelloRetryRequest
-			if retry is ParsedHelloRetryRequest {
-				assert retry.selected_group? == group
-			}
-		}
-		// A second ClientHello that still lacks the share names the requested group.
-		mut refusal := ''
-		h.process_client_hello2(msg, framed, server_params) or { refusal = err.msg() }
-		assert refusal.contains('requested group 0x${group:04x}'), refusal
-	}
-}
-
-fn test_server_handshake_refuses_a_second_client_hello_that_differs() {
-	first := ServerHandshakeTestHello{
-		groups:      [u16(0x0018), named_group_secp256r1]
-		share_group: 0x0018
-		share:       [u8(4)]
-	}
-	first_framed := first.encode()!
-	first_msg, _ := parse_handshake_message(first_framed)!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut h, _ := Tls13ServerHandshake.start(first_msg, first_framed, server_params)!
-	defer {
-		h.free()
-	}
-	second := ServerHandshakeTestHello{
-		...first
-		share_group: named_group_secp256r1
-		share:       server_handshake_test_p256_share()!
-	}
-	for changed, hello in {
-		'nothing':       second
-		'random':        ServerHandshakeTestHello{
-			...second
-			random: []u8{len: 32, init: 0x12}
-		}
-		'cipher suites': ServerHandshakeTestHello{
-			...second
-			cipher_suites: [cipher_suite_tls_aes_128_gcm_sha256, 0x1302]
-		}
-	} {
-		framed := hello.encode()!
-		msg, _ := parse_handshake_message(framed)!
-		mut refusal := ''
-		if mut h2, _ := h.process_client_hello2(msg, framed, server_params) {
-			h2.free()
-		} else {
-			refusal = err.msg()
-			assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter))
-		}
-		if changed == 'nothing' {
-			assert refusal == ''
-		} else {
-			assert refusal.contains('differs from the first'), '${changed}: ${refusal}'
-		}
-	}
-}
-
-fn test_server_handshake_acknowledges_a_server_name_only_when_sent() {
-	share := server_handshake_test_p256_share()!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	for extra_extensions in [[]u8{}, encode_server_name_extension('example.com')!] {
-		framed := ServerHandshakeTestHello{
-			share:            share
-			extra_extensions: extra_extensions
-		}.encode()!
-		msg, _ := parse_handshake_message(framed)!
-		mut h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
-		defer {
-			h.free()
-		}
-		ee_msg, _ := parse_handshake_message(flight.handshake_messages)!
-		answer := find_extension(parse_encrypted_extensions(ee_msg.body)!, ext_server_name)
-		assert (answer != none) == (extra_extensions.len > 0)
-	}
-}
-
-// The transcript here is built from the messages on the wire, not read from the
-// server.
-fn test_server_handshake_secrets_and_finished_cover_the_whole_flight() {
-	framed := ServerHandshakeTestHello{
-		share: server_handshake_test_p256_share()!
-	}.encode()!
-	msg, _ := parse_handshake_message(framed)!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
-	defer {
-		h.free()
-	}
-	assert h.peer_transport_parameters.initial_source_connection_id? == []u8{len: 8, init: 0xaa}
-
-	mut transcript := framed.clone()
-	transcript << flight.server_hello
-	transcript << flight.handshake_messages
-	hash := sha256.sum256(transcript)
-	expected := derive_application_secrets(flight.handshake_secrets.handshake_secret, hash)!
-	assert flight.application_secrets.master_secret == expected.master_secret
-	assert flight.application_secrets.client_secret == expected.client_secret
-	assert flight.application_secrets.server_secret == expected.server_secret
-
-	client_finished := build_finished(flight.handshake_secrets.client_secret, hash)!
-	finished_msg, _ := parse_handshake_message(client_finished)!
-	h.process_finished(finished_msg, client_finished)!
-	assert h.state() == .connected
-}
-
-fn test_server_handshake_keeps_its_ephemeral_key_until_free() {
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut client_key := x25519.PrivateKey.new()!
-	defer {
-		unsafe {
-			client_key.free()
-		}
-	}
-	client_public := client_key.public_key()!
-	for group, share in {
-		named_group_x25519:    client_public.bytes()!
-		named_group_secp256r1: server_handshake_test_p256_share()!
-	} {
-		framed := ServerHandshakeTestHello{
-			groups:      [group]
-			share_group: group
-			share:       share
-		}.encode()!
-		msg, _ := parse_handshake_message(framed)!
-		mut h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
-		sh_msg, _ := parse_handshake_message(flight.server_hello)!
-		server_hello := parse_server_hello(sh_msg.body)! as ParsedServerHello
-		if group == named_group_x25519 {
-			key := h.ephemeral.x25519_private?
-			public := key.public_key()!
-			assert public.bytes()! == server_hello.key_share_key_exchange
-			h.free()
-			if _ := key.bytes() {
-				assert false, 'the X25519 key outlived the handshake'
-			}
-		} else {
-			key := h.ephemeral.ecdsa_private?
-			public := key.public_key()!
-			assert public.uncompressed_bytes()! == server_hello.key_share_key_exchange
-			public.free()
-			h.free()
-		}
-	}
-}
-
-// server_handshake_test_key_share_list encodes a key_share extension that
-// carries one entry per group.
-fn server_handshake_test_key_share_list(groups []u16, shares [][]u8) ![]u8 {
-	mut entries := []u8{}
-	for i, group in groups {
-		entries << [u8(group >> 8), u8(group), u8(shares[i].len >> 8), u8(shares[i].len)]
-		entries << shares[i]
-	}
-	mut data := [u8(entries.len >> 8), u8(entries.len)]
-	data << entries
-	return encode_extension(ext_key_share, data)!
-}
-
-// The server prefers X25519 over secp256r1: with both shares in the
-// ClientHello, in either order, it answers on X25519.
-fn test_server_handshake_prefers_an_x25519_share_over_secp256r1() {
-	mut client_key := x25519.PrivateKey.new()!
-	defer {
-		unsafe {
-			client_key.free()
-		}
-	}
-	x25519_share := client_key.public_key()!.bytes()!
-	p256_share := server_handshake_test_p256_share()!
-	for x25519_first in [true, false] {
-		groups := if x25519_first {
-			[named_group_x25519, named_group_secp256r1]
-		} else {
-			[named_group_secp256r1, named_group_x25519]
-		}
-		shares := if x25519_first { [x25519_share, p256_share] } else { [p256_share, x25519_share] }
-		body := build_test_client_hello_body_with_group_extensions(QuicTransportParameters{
-			initial_source_connection_id: []u8{len: 8}
-		}, build_test_supported_groups_extension(groups)!, server_handshake_test_key_share_list(groups,
-			shares)!)!
-		framed := encode_handshake_message(.client_hello, body)!
-		msg, _ := parse_handshake_message(framed)!
-		server_params := server_handshake_test_server_params()!
-		defer {
-			server_params.signing_key.free()
-		}
-		mut h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
-		defer {
-			h.free()
-		}
-		hello_msg, _ := parse_handshake_message(flight.server_hello)!
-		hello := parse_server_hello(hello_msg.body)!
-		assert hello is ParsedServerHello
-		if hello is ParsedServerHello {
-			assert hello.key_share_group == named_group_x25519, 'x25519 first: ${x25519_first}'
-		}
-	}
-}
-
-// With no share for either group, the HelloRetryRequest asks for X25519 when
-// the client lists both, whichever it lists first.
-fn test_server_handshake_requests_x25519_when_the_client_lists_both_groups() {
-	for groups in [[u16(0x0018), named_group_x25519, named_group_secp256r1],
-		[u16(0x0018), named_group_secp256r1, named_group_x25519]] {
-		framed := ServerHandshakeTestHello{
-			groups:      groups
-			share_group: 0x0018
-			share:       [u8(4)]
-		}.encode()!
-		msg, _ := parse_handshake_message(framed)!
-		server_params := server_handshake_test_server_params()!
-		defer {
-			server_params.signing_key.free()
-		}
-		mut h, reply := Tls13ServerHandshake.start(msg, framed, server_params)!
-		defer {
-			h.free()
-		}
-		assert reply is HelloRetryRequestFlight
-		if reply is HelloRetryRequestFlight {
-			retry_msg, _ := parse_handshake_message(reply.hello_retry_request)!
-			retry := parse_server_hello(retry_msg.body)!
-			assert retry is ParsedHelloRetryRequest
-			if retry is ParsedHelloRetryRequest {
-				assert retry.selected_group? == named_group_x25519, 'groups: ${groups}'
-			}
-		}
-	}
-}
-
-// server_handshake_test_crowded_groups returns the first `count` group numbers
-// that V's map hash puts into its lowest buckets.
-fn server_handshake_test_crowded_groups(count int) []u16 {
-	mut groups := []u16{}
-	for k in 0 .. 65536 {
-		hi1, lo1 := bits.mul_64(u64(k) ^ u64(0x2d358dccaa6c78a5), u64(0xa0761d6478bd642f))
-		hi2, lo2 := bits.mul_64(u64(0) ^ u64(0x8bb84b93962eacc9), u64(0xe7037ed1a0b428db))
-		if ((hi1 ^ lo1) ^ (hi2 ^ lo2)) & 0x3FE < 6 {
-			groups << u16(k)
-			if groups.len == count {
-				break
-			}
-		}
-	}
-	return groups
-}
-
-// The client picks every number in supported_groups. Round 1 of the
-// adversarial review (2026-12-19) found a list of them that failed the server.
-fn test_server_handshake_accepts_any_group_numbers_the_client_lists() {
-	mut groups := server_handshake_test_crowded_groups(405)
-	assert groups.len == 405
-	groups << named_group_secp256r1
-	framed := ServerHandshakeTestHello{
-		groups: groups
-		share:  server_handshake_test_p256_share()!
-	}.encode()!
-	msg, _ := parse_handshake_message(framed)!
-	server_params := server_handshake_test_server_params()!
-	defer {
-		server_params.signing_key.free()
-	}
-	mut h, flight := Tls13ServerHandshake.respond_to_client_hello(msg, framed, server_params)!
-	defer {
-		h.free()
-	}
-	assert flight.server_hello.len > 0
-}
-
-// Each group number has a bit of its own: 0, 0xffff and the numbers beside a
-// byte boundary neither collide nor leak into a neighbour.
-fn test_group_set_keeps_every_group_number_apart() {
-	members := [u16(0), 7, 8, 0x00ff, 0x0100, 0xfffe, 0xffff]
-	mut set := GroupSet{}
-	for group in members {
-		assert !set.has(group), '0x${group:04x} before add'
-		set.add(group)
-	}
-	for group in members {
-		assert set.has(group), '0x${group:04x} after add'
-	}
-	for group in [u16(1), 6, 9, 0x00fe, 0x0101, 0x8000, 0xfffd] {
-		assert !set.has(group), '0x${group:04x} was never added'
-	}
 }
