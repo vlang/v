@@ -248,6 +248,7 @@ def check_riscv(workflow):
         "./v test vlib/v/slow_tests/assembly",
         "VTEST_ONLY=closure ./v test vlib/v/tests",
     ])
+    require("exec riscv64-linux-gnu-gcc -mno-relax" in workflow, "relaxed links of V take minutes")
 
 
 def check_s390x(workflow):

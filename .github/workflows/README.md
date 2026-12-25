@@ -163,7 +163,8 @@ prints its output and fails if it failed.
 Alpine/musl, non-Termux Android and BSD build natively. The QEMU riscv64 and s390x jobs
 cross-compile the VC snapshot on the x86 host, then execute it in the target container to
 export the bootstrap compiler's C project. The host builds that project with Ubuntu's cross
-GCC; the resulting compiler runs in the target container and exports the optimized compiler's
+GCC (for riscv64 with `-mno-relax`, as relaxing the calls of the single C file takes its linker
+minutes); the resulting compiler runs in the target container and exports the optimized compiler's
 C project for the same host compiler. The host and container use matching Ubuntu releases.
 V source processing, compiler version checks and all tests still execute on the target, and
 tests still invoke its native C compiler. This avoids running the bootstrap C compilers under
