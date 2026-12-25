@@ -6,12 +6,12 @@ import math.bits
 // so it can miss one. What it finds only decides how a loop is translated: neither
 // answer is part of a proof, and an operation that it does not know has any value.
 
-const max_witness_rounds = 200
+const max_witness_rounds = 2000
 
 const max_witness_steps = 2_000_000
 
 // Alternatives inside alternatives are tried recursively, up to this depth.
-const max_witness_depth = 400
+const max_witness_depth = 1500
 
 // The distance that a value gets from a bound that it has to pass.
 const witness_slack = u64(1024)
@@ -564,7 +564,13 @@ fn (mut w Witness) order(low int, high int, strict bool, signed bool) bool {
 	a := w.value(low)
 	b := w.value(high)
 	gap := Word{ width: a.width, low: u64(strict) }
-	for distance in [witness_slack, 64, gap.low] {
+	// A loop that has ended often leaves its index equal to the bound.
+	distances := if strict || w.backwards {
+		[witness_slack, 64, gap.low]
+	} else {
+		[u64(0), 64, witness_slack]
+	}
+	for distance in distances {
 		raised := a.add(word(a.width, 0, distance))
 		if a.below(raised, signed) || distance == 0 {
 			if w.assign(high, raised) { return true }

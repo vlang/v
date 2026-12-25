@@ -320,6 +320,7 @@ struct Checkpoint {
 	deferred    int
 	steps       int
 	calls       int
+	passes      int
 	frames      []LoopFrame
 	jumps       []GotoFrame
 	inline_exit InlineExit
@@ -336,6 +337,7 @@ fn (g &Generator) checkpoint(state State) Checkpoint {
 		deferred:    g.deferred.len
 		steps:       g.range_steps_left
 		calls:       g.inline_steps_left
+		passes:      g.loop_passes_left
 		frames:      g.loop_frames.clone()
 		jumps:       g.goto_frames.clone()
 		inline_exit: g.inline_exit

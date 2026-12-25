@@ -465,6 +465,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.loop_passes_left = max_loop_translations
 	g.describes_calls = false
 	g.in_arbitrary = false
+	g.avoids_expansion = false
 	g.deferred = []DeferredBlock{}
 	g.in_defer = false
 	g.validating_defer = false

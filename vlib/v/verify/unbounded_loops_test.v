@@ -150,6 +150,46 @@ fn falling(n int) {
 	}
 }
 
+// The index of the first loop is equal to the bound that later loops have too.
+fn test_later_loops_without_a_known_bound_are_not_expanded() ! {
+	for source in [
+		'fn f(a []int, b []int) int { mut n := 0
+			for x in a { if x == 3 { n = 1 } }
+			for x in b { if x == 3 { n = 2 } }
+			for x in a { if x == 4 { n = 3 } }
+			return n }',
+		'fn f(a []int, b []int) int { mut n := 0
+			for x in a { if x == 3 { n = 1 } }
+			for x in a { if b.any(it == x) || a.any(it > x) || b.any(it < x) { n = 2 } }
+			return n }',
+	] {
+		assert expansion_goals(source)! == [], source
+	}
+}
+
+// Every step of an expansion runs the loops of `any` again. The bound is known here, but
+// the passes for one function do not suffice for 40 steps.
+fn test_an_expansion_without_enough_passes_is_replaced() ! {
+	source := 'struct Seen { mut: last int }
+fn (mut s Seen) add(x int) bool { s.last = x return x == 3 }
+fn f(a []int, b []int, n int, mut seen Seen) int {
+	mut found := 0
+	if n > 40 { return 0 }
+	for i in 0 .. n {
+		assert i < 40
+		if a.any(seen.add(it)) || b.any(seen.add(it)) || a.any(seen.add(-1)) || b.any(seen.add(-1)) {
+			found = 1
+		}
+	}
+	return found
+}'
+	assert expansion_goals(source)! == []
+	statuses := unbounded_loop_statuses(source, 64)!
+	for goal, status in statuses {
+		assert status == .proved, goal
+	}
+}
+
 fn test_witness_arithmetic() {
 	small := Word{ width: 8, low: 200 }
 	assert small.is_negative()

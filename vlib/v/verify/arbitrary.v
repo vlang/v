@@ -99,11 +99,41 @@ struct LoopPace {
 	driver string
 }
 
+// loop_within_budget translates a loop. Every step of an expansion translates the loops
+// in the body again, also those of calls such as `items.any(it > 0)`. When that uses up
+// the passes of the function, the loop is translated by one arbitrary iteration instead.
+fn (mut g Generator) loop_within_budget(id flat.NodeId, mut state State) ! {
+	start := g.checkpoint(state)
+	err_scopes := g.err_scopes.clone()
+	jump_scopes := g.jump_scopes.clone()
+	g.translate_loop(id, mut state) or {
+		if g.loop_passes_left > 0 || start.passes == 0 || g.in_arbitrary || g.avoids_expansion
+			|| g.in_contract || g.describes_calls || 'total' in g.policies[g.function_name] {
+			return err
+		}
+		g.restore(start, mut state)
+		g.err_scopes = err_scopes
+		g.jump_scopes = jump_scopes
+		g.loop_passes_left = start.passes
+		g.avoids_expansion = true
+		defer { g.avoids_expansion = false }
+		g.translate_loop(id, mut state)!
+	}
+}
+
+fn (mut g Generator) translate_loop(id flat.NodeId, mut state State) ! {
+	if g.a.node(id).kind == .for_stmt {
+		g.invariant_loop(g.a.node(id), mut state)!
+	} else {
+		g.range_loop(id, mut state)!
+	}
+}
+
 // prefers_arbitrary reports whether a loop with a symbolic number of iterations is
 // not expanded although steps are left: a nested loop would find none, and
 // inside an arbitrary iteration nothing bounds the number of iterations.
 fn (g &Generator) prefers_arbitrary(body []flat.NodeId, literal bool) bool {
-	return (g.in_arbitrary && !g.describes_calls && !g.in_defer)
+	return ((g.in_arbitrary || g.avoids_expansion) && !g.describes_calls && !g.in_defer)
 		|| body.any(g.contains_expanded_loop(it, literal, true))
 }
 
@@ -243,6 +273,9 @@ fn (mut g Generator) translates_arbitrary(node &flat.Node, loop ArbitraryLoop, s
 	deferred := g.deferred
 	passes := g.loop_passes_left
 	g.restore(start, mut state)
+	// Loops in the abandoned expansion do not count. Inside an arbitrary iteration no
+	// other loop is expanded first, so this cannot repeat at every level of nesting.
+	g.loop_passes_left = start.passes
 	g.arbitrary_loop(node, loop, 'loop expansion budget exceeded', mut state) or {
 		g.inputs = inputs
 		g.definitions = definitions
