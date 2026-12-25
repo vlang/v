@@ -140,6 +140,24 @@ def check_linux(workflow):
             "steps.test_pure_v_math_module.outcome == 'success'" in field(examples, "if", 8),
             f"{compiler} examples must still run after the serial checks",
         )
+        check_background_valgrind(serial, compiler)
+
+
+def check_background_valgrind(lane, compiler):
+    script = "sh .github/workflows/background_task.sh"
+    task = {"gcc": "valgrind_v_c_gcc", "clang": "valgrind_clang"}[compiler]
+    start = f"{script} start valgrind v run ci/linux_ci.vsh {task}"
+    wait = f"{script} wait valgrind"
+    for command in (start, wait):
+        step = command_step(lane, command)
+        require("continue-on-error:" not in step, f"{compiler} Valgrind must be able to fail the job")
+        require("success()" in field(step, "if", 8), f"{compiler} Valgrind must always run")
+    dependencies = f"v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_{compiler}"
+    require(lane.index(dependencies) < lane.index(start), f"{compiler} Valgrind needs its package")
+    require(lane.index(start) < lane.index(f"v run ci/linux_ci.vsh run_sanitizers_{compiler}"),
+            f"{compiler} Valgrind must run next to the other checks")
+    require(not re.search(r"^      - ", lane[lane.index(wait):], re.MULTILINE),
+            f"{compiler} must wait for Valgrind in its last step")
 
 
 def check_macos_self_tests(workflow):
@@ -230,6 +248,7 @@ def check_riscv(workflow):
         "./v test vlib/v/slow_tests/assembly",
         "VTEST_ONLY=closure ./v test vlib/v/tests",
     ])
+    require("exec riscv64-linux-gnu-gcc -mno-relax" in workflow, "relaxed links of V take minutes")
 
 
 def check_s390x(workflow):
@@ -2075,6 +2094,13 @@ def check_test_compilers():
     stage = script_step(bootstrap, build + ' "${flags[@]}"')
     require('if [ "$VPROD_PLATFORM" = linux-x64 ]; then\n            flags=(-cflags -O2)' in stage,
             "only Linux changes the test driver optimization level")
+    wait = "        run: sh .github/workflows/background_task.sh wait test-compilers\n"
+    require("background_task.sh start test-compilers \\\n          " + build in stage
+            and 'export VTMP="$RUNNER_TEMP/' in stage and ' VCACHE="$RUNNER_TEMP/' in stage,
+            "build the test compilers next to v up, with caches that it does not wipe")
+    require(bootstrap.count(wait) == 1 and bootstrap.index(stage) < bootstrap.index("./v -v up")
+            < bootstrap.index(wait) < bootstrap.index("name: vprod-"),
+            "the upload must wait for the test compilers")
     production = script_step(bootstrap, "V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh")
     require('if [ "$RUNNER_OS" = Linux ]; then\n            export V_CI_VPROD_PARALLEL_CC=1 VJOBS=3' in production,
             "Linux production builds need a bounded number of parallel C workers")

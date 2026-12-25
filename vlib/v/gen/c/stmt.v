@@ -10297,7 +10297,13 @@ fn (g &FlatGen) checker_struct_field_type(type_name_id u32, field_name string) ?
 		}
 	}
 	if flat.source_type_shape(type_name_id).has(.dotted) {
-		short_id := flat.source_type_syntax(type_name_id).unqualified()
+		syntax := flat.source_type_syntax(type_name_id)
+		short_id := syntax.unqualified()
+		// The last dot of `mod.Box[main.Doc]` is inside its arguments. The rest,
+		// `Doc]`, names no owner, but can match another specialization's suffix.
+		if syntax.application_valid() && !flat.source_type_syntax(short_id).application_valid() {
+			return none
+		}
 		return g.checker_owner_field_type(short_id, field_name)
 	}
 	qname := g.tc.qualify_type_name(type_name_id)

@@ -427,6 +427,26 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.is_expr { return g.type_check(node, mut state) }
 		.fn_literal { return g.function_literal(id, mut state) }
 		.sizeof_expr { return g.size_or_value(id, mut state) }
+		.dump_expr {
+			if g.in_contract || node.children_count != 1 {
+				return g.failure(node, 'unsupported verification expression `dump_expr`')
+			}
+			// `dump(x)` prints `x`, which can call its `str` method, and gives `x`.
+			value := g.expression(g.a.child(node, 0), mut state)!
+			if value.typ in [.dictionary, .channel, .worker, .void] {
+				return g.failure(node, 'unsupported verification expression `dump_expr`')
+			}
+			g.escape_value(value, state)
+			g.unseen_effect(node, true, mut state)!
+			return g.rewritten_buffers(value)
+		}
+		.typeof_expr {
+			if g.in_contract {
+				return g.failure(node, 'unsupported verification expression `typeof_expr`')
+			}
+			// A string that the compiler knows. The operand does not run.
+			return g.fresh_text(g.source_text(node))
+		}
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}

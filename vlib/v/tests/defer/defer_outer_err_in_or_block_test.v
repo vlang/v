@@ -198,8 +198,11 @@ fn fn_defer_err_after_or_block(mut seen []string) int {
 		0
 	}
 	err := 'later'
-	defer(fn) {
-		seen << err
+	// `defer(fn)` directly in the function scope is a warning, and an error with `-W`.
+	if err != '' {
+		defer(fn) {
+			seen << err
+		}
 	}
 	return 1
 }

@@ -27,6 +27,11 @@ allow. A contract that compiles is not a contract that is proved.
 | --- | --- |
 | Get JSON for one function and its dependencies | `v verify --agent --only down .` |
 | Find changed proof queries | `v verify --agent --baseline previous.json .` |
+| Reuse exact checks after editing | `v verify --agent --incremental .proofs .` |
+| Save a failing scalar assertion as a test | `v verify --emit-tests cases_test.v checks.v` |
+| Check effects | `v verify --require no_alloc,no_write,no_io checks.v` |
+| Check worker joins | `v verify --require isolated workers.v` |
+| Check emitted unsigned arithmetic | `v verify --check-c-backend mix.v` |
 | Compare scalar functions | `v verify --only optimized --equivalent reference .` |
 | Build after verification | `v verify --build ./app .` |
 | Prove one file | `v verify file.v` |
@@ -83,6 +88,7 @@ A `@[total]` function can use `assert i >= 0, 'decreases'` in a countdown loop.
    to confirm the scope. Save the JSON as `previous.json`.
 2. Read `goals`. For a failing case, inspect `obligation.path_condition` and
    the values in `counterexample`. Try the inputs in a regression test before editing.
+   For an open hole, review `suggestion`. Apply the assertion and verify again.
 3. Run the same command with `--baseline previous.json`. Inspect `changed_queries`
    to see which proof tasks changed. Recheck the failing case even when that list is empty.
 4. Remove the focus and verify the whole selection before reporting module coverage.

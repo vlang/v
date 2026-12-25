@@ -68,6 +68,8 @@ jobs:
           profile: full
       - uses: ./.github/actions/setup-v
         with:
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
           use-prebuilt: false
           symlink: false
       - name: Build and verify formatting

@@ -187,7 +187,7 @@ fn needs(x int) int
 fn skipped_needs(x int) int
 	requires x < 100
 {
-	outer: for { break outer }
+	again: unsafe { goto again }
 	return x
 }
 fn generic(h Holder[R]) int {

@@ -22179,10 +22179,8 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		if shape.has(.dotted) && name_id !in tc.structs && name_id !in tc.type_aliases.ids {
 			// `mod.Box[main.Doc]`, which locks the program type `Doc`, is registered as
 			// `mod.Box[Doc]`. The C name of `main.Box[int]` needs its own `main.`.
-			if shape.has(.bracketed) && !query.has(.main_prefix) {
-				if unlocked_id := flat.source_type_existing_id(strip_main_module_qualifier(name)) {
-					if unlocked_id in tc.structs { return tc.c_struct_type_name(unlocked_id) }
-				}
+			if unlocked_id := tc.unlocked_struct_specialization(name_id) {
+				return tc.c_struct_type_name(unlocked_id)
 			}
 			// An import-alias prefix (`json.Any` for `import x.json2 as json`)
 			// can survive in recorded types; resolve by unique short name.
@@ -22267,6 +22265,23 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		return 'multi_return_${parts.join('_')}'
 	}
 	return 'int'
+}
+
+// unlocked_struct_specialization returns the registered name of a struct
+// specialization whose arguments lock a program type: `mod.Box[Doc]` for
+// `mod.Box[main.Doc]`.
+pub fn (tc &TypeChecker) unlocked_struct_specialization(name_id u32) ?u32 {
+	if !flat.source_type_shape(name_id).has(.bracketed)
+		|| flat.source_type_query(name_id).has(.main_prefix) {
+		return none
+	}
+	unlocked_id := flat.source_type_existing_id(strip_main_module_qualifier(flat.source_type_name(name_id))) or {
+		return none
+	}
+	if unlocked_id !in tc.structs {
+		return none
+	}
+	return unlocked_id
 }
 
 // strip_main_module_qualifier turns `main.Point` into `Point` everywhere in a

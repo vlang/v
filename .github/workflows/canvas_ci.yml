@@ -48,6 +48,8 @@ jobs:
       - name: Build V
         uses: ./.github/actions/setup-v
         with:
+          # Optimizing the compiler takes longer than the tests that use it.
+          bootstrap-fallback: 'true'
           symlink: false
       - name: Run canvas tests without a display server
         run: |
