@@ -23,15 +23,17 @@ pub fn new_once_lock[T]() &OnceLock[T] {
 	}
 }
 
-// get returns the stored value, or `none` if the cell is not initialised yet.
+// get returns a reference to the stored value, or `none` if the cell is not
+// initialised yet. The reference stays valid because the stored value is
+// never replaced after initialisation.
 // If an initializer is running, get waits for it to finish.
-pub fn (o &OnceLock[T]) get() ?T {
+pub fn (o &OnceLock[T]) get() ?&T {
 	o.mutex.lock()
 	defer {
 		o.mutex.unlock()
 	}
 	if o.done {
-		return o.value
+		return &o.value
 	}
 	return none
 }
@@ -51,12 +53,12 @@ pub fn (mut o OnceLock[T]) set(value T) bool {
 	return true
 }
 
-// get_or_init returns the stored value, running `f` to initialise the cell on
-// the first call. Concurrent callers block until the initialisation finishes
-// and all observe the same value.
+// get_or_init returns a reference to the stored value, running `f` to
+// initialise the cell on the first call. Concurrent callers block until the
+// initialisation finishes and all observe the same value.
 // Note: the initializer runs under the cell's mutex. If `f` calls `get`,
 // `set`, or `get_or_init` on the same cell, it will deadlock.
-pub fn (mut o OnceLock[T]) get_or_init(f fn () T) T {
+pub fn (mut o OnceLock[T]) get_or_init(f fn () T) &T {
 	o.mutex.lock()
 	defer {
 		o.mutex.unlock()
@@ -65,7 +67,7 @@ pub fn (mut o OnceLock[T]) get_or_init(f fn () T) T {
 		o.value = f()
 		o.done = true
 	}
-	return o.value
+	return &o.value
 }
 
 // LazyLock is a value that is computed on first access and is safe to share
@@ -86,9 +88,9 @@ pub fn new_lazy_lock[T](f fn () T) &LazyLock[T] {
 	}
 }
 
-// get returns the value, running the initializer once on the first call.
-// Concurrent callers block until the initialisation finishes.
+// get returns a reference to the value, running the initializer once on the
+// first call. Concurrent callers block until the initialisation finishes.
 // The initializer must not call get on the same LazyLock: that would deadlock.
-pub fn (mut l LazyLock[T]) get() T {
+pub fn (mut l LazyLock[T]) get() &T {
 	return l.inner.get_or_init(l.init)
 }

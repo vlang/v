@@ -33,10 +33,11 @@ pub fn (q &IndexedPriorityQueue[K, P]) contains(key K) bool {
 	return key in q.positions
 }
 
-// priority returns the current priority of key, or none if key is not queued.
-pub fn (q &IndexedPriorityQueue[K, P]) priority(key K) ?P {
+// priority returns a reference to the current priority of key, or none if key
+// is not queued. The reference is valid while the queue is not mutated.
+pub fn (q &IndexedPriorityQueue[K, P]) priority(key K) ?&P {
 	if key in q.positions {
-		return q.priorities[q.positions[key]]
+		return &q.priorities[q.positions[key]]
 	}
 	return none
 }

@@ -9,7 +9,7 @@ const shanghai_fixture = sync.new_lazy_lock(fn () &time.Location {
 
 fn shanghai_location() &time.Location {
 	mut location := shanghai_fixture
-	return location.get()
+	return *location.get()
 }
 
 fn testsuite_begin() {

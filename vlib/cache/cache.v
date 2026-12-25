@@ -35,27 +35,29 @@ pub fn new_lru[K, V](cap int) Lru[K, V] {
 	}
 }
 
-// get returns the value for key and promotes it to most-recently-used,
-// or none if absent.
-pub fn (mut c Lru[K, V]) get(key K) ?V {
+// get returns a reference to the value for key and promotes it to
+// most-recently-used, or none if absent. The reference is valid while the
+// cache is not mutated; copy or clone the value for independent storage.
+pub fn (mut c Lru[K, V]) get(key K) ?&V {
 	if key !in c.items {
 		return none
 	}
 	index := c.items[key]
 	c.touch_index(index)
-	return c.nodes[index].value
+	return &c.nodes[index].value
 }
 
-// get_or_compute returns the cached value, computing and storing it on a miss.
-pub fn (mut c Lru[K, V]) get_or_compute(key K, f fn () V) V {
+// get_or_compute returns a reference to the cached value, computing and
+// storing it on a miss. The reference is valid while the cache is not mutated.
+pub fn (mut c Lru[K, V]) get_or_compute(key K, f fn () V) &V {
 	if key in c.items {
 		index := c.items[key]
 		c.touch_index(index)
-		return c.nodes[index].value
+		return &c.nodes[index].value
 	}
 	v := f()
 	c.put(key, v)
-	return v
+	return &c.nodes[c.items[key]].value
 }
 
 // put stores value, evicting least-recently-used entries while over capacity.
@@ -197,18 +199,20 @@ pub fn (mut t Ttl[K, V]) set(key K, value V) {
 	t.items[key] = TtlEntry[V]{value, t.now() + i64(t.ttl / time.millisecond)}
 }
 
-// get returns the value for key, or none if absent or expired (expired
-// entries are removed on access).
-pub fn (mut t Ttl[K, V]) get(key K) ?V {
+// get returns a reference to the value for key, or none if absent or expired
+// (expired entries are removed on access). The reference is valid while the
+// cache is not mutated; copy or clone the value for independent storage.
+pub fn (mut t Ttl[K, V]) get(key K) ?&V {
 	if key !in t.items {
 		return none
 	}
-	e := t.items[key]
-	if t.now() >= e.expires {
+	if t.now() >= t.items[key].expires {
 		t.items.delete(key)
 		return none
 	}
-	return e.value
+	// A map value can move when the map grows, so its address needs `unsafe`;
+	// the caller must keep the cache unmodified while the reference is used.
+	return unsafe { &t.items[key].value }
 }
 
 // delete removes key, returning false if it was absent.
