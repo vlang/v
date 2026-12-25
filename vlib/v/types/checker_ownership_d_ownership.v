@@ -23474,6 +23474,30 @@ pub fn (tc &TypeChecker) generated_read_shares_literals(id flat.NodeId) bool {
 		|| copies.literal_sharing_reads[int(tc.ownership_unwrap_expr(id))])
 }
 
+// note_generated_result_copy makes the read `id`, which a generic instance returns as its `!T`,
+// a copy of the storage that its argument still owns.
+pub fn (tc &TypeChecker) note_generated_result_copy(id flat.NodeId) {
+	if !tc.autofree_mode || isnil(tc.ownership) || isnil(tc.type_cache) || !tc.valid_node_id(id) {
+		return
+	}
+	typ := tc.resolve_type(id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_type_has_drop_without_clone(typ, mut seen) {
+		return
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+		return
+	}
+	mut cache := tc.type_cache
+	if isnil(cache.generated_ownership_copies) {
+		cache.generated_ownership_copies = &GeneratedOwnershipCopies{}
+	}
+	cache.generated_ownership_copies.borrowed_projection_reads[int(id)] = true
+}
+
 // generated_projection_index_needs_clone covers generic template clones whose map or
 // array index read lost its checked borrowed-projection action when node types were
 // substituted. Such a read must acquire independent container storage under autofree.
