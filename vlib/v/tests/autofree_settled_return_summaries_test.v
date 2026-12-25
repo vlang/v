@@ -84,6 +84,678 @@ fn kept(mut k Keep, n int) (int, string) {
 }
 "
 
+// Functions that return a new value on one path, and an element that their parameter keeps on
+// another. The caller frees the result, so it needs a copy of the element. The `early` callers
+// are declared before their callee, and the `late` ones after it.
+const autofree_mixed_returns_source = "struct Box {
+	l []string
+}
+
+struct P {
+	n string
+}
+
+fn main() {
+	mut n := 0
+	for i in 0 .. 3 {
+		n += early_elem_call(i)
+		n += early_elem_opt_call(i)
+		n += early_elem_res_call(i)
+		n += early_elem_multi_call(i)
+		n += early_value_call(i)
+		n += early_value_opt_call(i)
+		n += early_value_multi_call(i)
+		n += early_field_call(i)
+		n += early_field_multi_call(i)
+		n += early_list_call(i)
+		n += early_list_multi_call(i)
+		n += early_item_call(i)
+		n += early_item_field_call(i)
+		n += early_loop_call(i)
+		n += early_replaced_call(i)
+		n += early_assigned_call(i)
+		n += early_manual_call(i)
+		n += early_manual_field_call(i)
+		n += late_elem_call(i)
+		n += late_elem_opt_call(i)
+		n += late_elem_res_call(i)
+		n += late_elem_multi_call(i)
+		n += late_value_call(i)
+		n += late_value_opt_call(i)
+		n += late_value_multi_call(i)
+		n += late_field_call(i)
+		n += late_field_multi_call(i)
+		n += late_list_call(i)
+		n += late_list_multi_call(i)
+		n += late_item_call(i)
+		n += late_item_field_call(i)
+		n += late_loop_call(i)
+		n += late_replaced_call(i)
+		n += late_assigned_call(i)
+		n += late_manual_call(i)
+		n += late_manual_field_call(i)
+	}
+	assert n > 0
+	println('ok')
+}
+
+fn early_elem_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_elem(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_elem(a []string, i int) string {
+	if i == 1 {
+		x := a[0]
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_elem_opt_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_elem_opt(a, i) or { 'none' }
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_elem_opt(a []string, i int) ?string {
+	if i == 1 {
+		x := a[0]
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_elem_res_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_elem_res(a, i) or { 'none' }
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_elem_res(a []string, i int) !string {
+	if i == 1 {
+		x := a[0]
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_elem_multi_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := early_elem_multi(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_elem_multi(a []string, i int) (int, string) {
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn early_value_call(i int) int {
+	a := {
+		'a': 'A\${i}'
+	}
+	s := early_value(a, i)
+	assert a['a'] == 'A\${i}'
+	return s.len
+}
+
+fn early_value(a map[string]string, i int) string {
+	if i == 1 {
+		x := a['a']
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_value_opt_call(i int) int {
+	a := {
+		'a': 'A\${i}'
+	}
+	s := early_value_opt(a, i) or { 'none' }
+	assert a['a'] == 'A\${i}'
+	return s.len
+}
+
+fn early_value_opt(a map[string]string, i int) ?string {
+	if i == 1 {
+		x := a['a']
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_value_multi_call(i int) int {
+	a := {
+		'a': 'A\${i}'
+	}
+	_, s := early_value_multi(a, i)
+	assert a['a'] == 'A\${i}'
+	return s.len
+}
+
+fn early_value_multi(a map[string]string, i int) (int, string) {
+	if i == 1 {
+		x := a['a']
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn early_field_call(i int) int {
+	a := Box{
+		l: ['q\${i}']
+	}
+	s := early_field(a, i)
+	assert a.l[0] == 'q\${i}'
+	return s.len
+}
+
+fn early_field(a Box, i int) string {
+	if i == 1 {
+		x := a.l[0]
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn early_field_multi_call(i int) int {
+	a := Box{
+		l: ['q\${i}']
+	}
+	_, s := early_field_multi(a, i)
+	assert a.l[0] == 'q\${i}'
+	return s.len
+}
+
+fn early_field_multi(a Box, i int) (int, string) {
+	if i == 1 {
+		x := a.l[0]
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn early_list_call(i int) int {
+	a := [['q\${i}']]
+	s := early_list(a, i)
+	assert a[0][0] == 'q\${i}'
+	return s[0].len
+}
+
+fn early_list(a [][]string, i int) []string {
+	if i == 1 {
+		x := a[0]
+		return x
+	}
+	s := ['f\${i}']
+	return s
+}
+
+fn early_list_multi_call(i int) int {
+	a := [['q\${i}']]
+	_, s := early_list_multi(a, i)
+	assert a[0][0] == 'q\${i}'
+	return s[0].len
+}
+
+fn early_list_multi(a [][]string, i int) (int, []string) {
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	s := ['f\${i}']
+	return i, s
+}
+
+fn early_item_call(i int) int {
+	a := [P{
+		n: 'q\${i}'
+	}]
+	_, s := early_item(a, i)
+	assert a[0].n == 'q\${i}'
+	return s.n.len
+}
+
+fn early_item(a []P, i int) (int, P) {
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	s := P{
+		n: 'f\${i}'
+	}
+	return i, s
+}
+
+fn early_item_field_call(i int) int {
+	a := [P{
+		n: 'q\${i}'
+	}]
+	_, s := early_item_field(a, i)
+	assert a[0].n == 'q\${i}'
+	return s.len
+}
+
+fn early_item_field(a []P, i int) (int, string) {
+	if i == 1 {
+		x := a[0]
+		return i, x.n
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn early_loop_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := early_loop(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_loop(a []string, i int) (int, string) {
+	mut b := ''
+	for e in a {
+		b = e
+	}
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	return i, b
+}
+
+fn early_replaced_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := early_replaced(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_replaced(a []string, i int) (int, string) {
+	mut x := a[0]
+	if i == 1 {
+		x = 'f\${i}'
+	}
+	return i, x
+}
+
+fn early_assigned_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := early_assigned(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn early_assigned(a []string, i int) string {
+	mut x := 'f\${i}'
+	if i == 1 {
+		x = a[0]
+	}
+	return x
+}
+
+fn early_manual_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := early_manual(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+@[manualfree]
+fn early_manual(a []string, i int) (int, string) {
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn early_manual_field_call(i int) int {
+	a := P{
+		n: 'q\${i}'
+	}
+	_, s := early_manual_field(a, i)
+	assert a.n == 'q\${i}'
+	return s.len
+}
+
+@[manualfree]
+fn early_manual_field(a P, i int) (int, string) {
+	mut x := a.n
+	if i == 1 {
+		x = 'f\${i}'
+	}
+	return i, x
+}
+
+@[manualfree]
+fn late_manual_field(a P, i int) (int, string) {
+	mut x := a.n
+	if i == 1 {
+		x = 'f\${i}'
+	}
+	return i, x
+}
+
+fn late_manual_field_call(i int) int {
+	a := P{
+		n: 'q\${i}'
+	}
+	_, s := late_manual_field(a, i)
+	assert a.n == 'q\${i}'
+	return s.len
+}
+
+fn late_elem(a []string, i int) string {
+	if i == 1 {
+		x := a[0]
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_elem_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_elem(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_elem_opt(a []string, i int) ?string {
+	if i == 1 {
+		x := a[0]
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_elem_opt_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_elem_opt(a, i) or { 'none' }
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_elem_res(a []string, i int) !string {
+	if i == 1 {
+		x := a[0]
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_elem_res_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_elem_res(a, i) or { 'none' }
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_elem_multi(a []string, i int) (int, string) {
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn late_elem_multi_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := late_elem_multi(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_value(a map[string]string, i int) string {
+	if i == 1 {
+		x := a['a']
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_value_call(i int) int {
+	a := {
+		'a': 'A\${i}'
+	}
+	s := late_value(a, i)
+	assert a['a'] == 'A\${i}'
+	return s.len
+}
+
+fn late_value_opt(a map[string]string, i int) ?string {
+	if i == 1 {
+		x := a['a']
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_value_opt_call(i int) int {
+	a := {
+		'a': 'A\${i}'
+	}
+	s := late_value_opt(a, i) or { 'none' }
+	assert a['a'] == 'A\${i}'
+	return s.len
+}
+
+fn late_value_multi(a map[string]string, i int) (int, string) {
+	if i == 1 {
+		x := a['a']
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn late_value_multi_call(i int) int {
+	a := {
+		'a': 'A\${i}'
+	}
+	_, s := late_value_multi(a, i)
+	assert a['a'] == 'A\${i}'
+	return s.len
+}
+
+fn late_field(a Box, i int) string {
+	if i == 1 {
+		x := a.l[0]
+		return x
+	}
+	s := 'f\${i}'
+	return s
+}
+
+fn late_field_call(i int) int {
+	a := Box{
+		l: ['q\${i}']
+	}
+	s := late_field(a, i)
+	assert a.l[0] == 'q\${i}'
+	return s.len
+}
+
+fn late_field_multi(a Box, i int) (int, string) {
+	if i == 1 {
+		x := a.l[0]
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn late_field_multi_call(i int) int {
+	a := Box{
+		l: ['q\${i}']
+	}
+	_, s := late_field_multi(a, i)
+	assert a.l[0] == 'q\${i}'
+	return s.len
+}
+
+fn late_list(a [][]string, i int) []string {
+	if i == 1 {
+		x := a[0]
+		return x
+	}
+	s := ['f\${i}']
+	return s
+}
+
+fn late_list_call(i int) int {
+	a := [['q\${i}']]
+	s := late_list(a, i)
+	assert a[0][0] == 'q\${i}'
+	return s[0].len
+}
+
+fn late_list_multi(a [][]string, i int) (int, []string) {
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	s := ['f\${i}']
+	return i, s
+}
+
+fn late_list_multi_call(i int) int {
+	a := [['q\${i}']]
+	_, s := late_list_multi(a, i)
+	assert a[0][0] == 'q\${i}'
+	return s[0].len
+}
+
+fn late_item(a []P, i int) (int, P) {
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	s := P{
+		n: 'f\${i}'
+	}
+	return i, s
+}
+
+fn late_item_call(i int) int {
+	a := [P{
+		n: 'q\${i}'
+	}]
+	_, s := late_item(a, i)
+	assert a[0].n == 'q\${i}'
+	return s.n.len
+}
+
+fn late_item_field(a []P, i int) (int, string) {
+	if i == 1 {
+		x := a[0]
+		return i, x.n
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn late_item_field_call(i int) int {
+	a := [P{
+		n: 'q\${i}'
+	}]
+	_, s := late_item_field(a, i)
+	assert a[0].n == 'q\${i}'
+	return s.len
+}
+
+fn late_loop(a []string, i int) (int, string) {
+	mut b := ''
+	for e in a {
+		b = e
+	}
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	return i, b
+}
+
+fn late_loop_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := late_loop(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_replaced(a []string, i int) (int, string) {
+	mut x := a[0]
+	if i == 1 {
+		x = 'f\${i}'
+	}
+	return i, x
+}
+
+fn late_replaced_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := late_replaced(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+fn late_assigned(a []string, i int) string {
+	mut x := 'f\${i}'
+	if i == 1 {
+		x = a[0]
+	}
+	return x
+}
+
+fn late_assigned_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	s := late_assigned(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+
+@[manualfree]
+fn late_manual(a []string, i int) (int, string) {
+	if i == 1 {
+		x := a[0]
+		return i, x
+	}
+	s := 'f\${i}'
+	return i, s
+}
+
+fn late_manual_call(i int) int {
+	a := ['q\${i}', 'w\${i}']
+	_, s := late_manual(a, i)
+	assert a[0] == 'q\${i}' && a[1] == 'w\${i}'
+	return s.len
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -114,5 +786,43 @@ fn test_autofree_settled_return_summaries() {
 		allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 			|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
 		assert r.count('free ptr:') <= allocs, '${jobs} kept: ${out.output}'
+	}
+}
+
+// sanitizer_works reports whether programs can be built and run here with the address
+// sanitizer of clang.
+fn sanitizer_works(root string) bool {
+	clang := os.find_abs_path_of_executable('clang') or { return false }
+	source := os.join_path(root, 'probe.c')
+	exe := os.join_path(root, 'probe.exe')
+	os.write_file(source, 'int main(void) { return 0; }\n') or { return false }
+	return os.exec([clang, '-fsanitize=address', '-o', exe, source]).exit_code == 0
+		&& os.exec([exe]).exit_code == 0
+}
+
+fn test_autofree_mixed_returns_do_not_free_borrowed_elements() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_mixed_returns_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_mixed_returns_source) or { panic(err) }
+	mut args := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree', '-gc',
+		'none']
+	if sanitizer_works(root) {
+		args << ['-cc', 'clang', '-cflags', '-fsanitize=address']
+	} else {
+		eprintln('skipping the address sanitizer build')
+	}
+	os.setenv('ASAN_OPTIONS', 'detect_leaks=0', true)
+	exe := os.join_path(root, 'main.exe')
+	for jobs in ['1', '4'] {
+		os.setenv('VJOBS', jobs, true)
+		mut build := args.clone()
+		build << ['-o', exe, source]
+		compiled := os.exec(build)
+		assert compiled.exit_code == 0, '${jobs}: ${compiled.output}'
+		out := os.exec([exe])
+		assert out.exit_code == 0, '${jobs}: ${out.output}'
+		assert out.output.trim_space() == 'ok', '${jobs}: ${out.output}'
 	}
 }
