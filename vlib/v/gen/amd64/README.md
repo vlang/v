@@ -7,6 +7,18 @@ become dead. Use `-show-regalloc-stats` to see how many values received register
 The backend is experimental and currently uses no garbage collector.
 Debug builds include native backtrace helpers.
 
+On Linux AMD64, you can test two generations without replacing your current compiler.
+
+```sh
+./v -b native self -o v-stage1
+./v-stage1 -b native self -o v-stage2
+./v-stage2 -b native run examples/hello_world.v
+```
+
+AMD64 self-builds use serial transform and reachability analysis because the native backend
+does not yet support the channels used by the parallel helpers. They report compiler failures
+directly without retrying through the C bootstrap.
+
 Optimizing the full compiler can exceed the default compiler memory limit. On a Linux AMD64
 host with enough RAM, you can raise the limit for this build alone. For example,
 

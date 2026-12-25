@@ -52,6 +52,7 @@ fn main() {
 	self_backend := self_build_backend(effective_args)
 	fastc_self_build := self_backend == 'fastc'
 	arm64_self_build := self_backend == 'arm64'
+	amd64_self_build := self_backend in ['amd64', 'x64', 'x86_64', 'x86-64']
 	c_self_build := self_backend == 'c'
 	if c_self_build && '-prod' in effective_args && self_build_trains_fastc(effective_args) {
 		// Include FastC in the primary compiler so production self-builds can train it for PGO.
@@ -64,6 +65,12 @@ fn main() {
 	}
 	if fastc_self_build {
 		args = normalize_fastc_backend_args(args)
+		effective_args = effective_self_build_args(args)
+	}
+	if amd64_self_build {
+		// The AMD64 runtime runs worker tasks synchronously and does not lower
+		// the channels used by the parallel transform and markused helpers.
+		args << ['-d', 'v3_no_parallel']
 		effective_args = effective_self_build_args(args)
 	}
 	if c_self_build && !has_self_build_configuration_arg(effective_args) {
@@ -172,7 +179,7 @@ fn main() {
 				eprintln('PGO self-build failed; falling back to a regular self-build.')
 			}
 		}
-		if fastc_self_build || arm64_self_build {
+		if fastc_self_build || arm64_self_build || amd64_self_build {
 			// Native self-build failures must retain the backend diagnostic. Retrying
 			// through the portable C bootstrap cannot validate native self-hosting.
 			run_cmd(cmd) or {
