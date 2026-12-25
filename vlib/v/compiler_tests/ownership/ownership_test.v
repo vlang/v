@@ -7858,3 +7858,193 @@ fn main() {
 ")
 	assert ok.exit_code == 0, ok.output
 }
+
+fn test_autofree_frees_argument_through_if_field_read() {
+	v_bin := ownership_compiler
+	name := 'autofree_if_field_argument'
+	result := run_autofree_check(v_bin, name, '
+struct Id {
+	catalog string
+	entity  string
+}
+
+fn copy_of(s string) string {
+	return s.clone()
+}
+
+fn resolve(id Id, current string) Id {
+	return Id{
+		catalog: copy_of(if id.catalog == "" { current } else { id.catalog })
+		entity:  copy_of(id.entity)
+	}
+}
+
+fn name_len(id Id, current string) int {
+	r := resolve(id, current)
+	return r.catalog.len + r.entity.len
+}
+
+fn make_id(i int) Id {
+	return Id{
+		entity: "x".repeat(i + 1)
+	}
+}
+
+fn run_loop(start int) int {
+	mut t := start
+	for i in 0 .. 10 {
+		t += name_len(make_id(i), "cur")
+	}
+	return t
+}
+
+fn main() {
+	println(run_loop(0))
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	body := generated_fn_body(generated, 'main__run_loop(i64 start) {')
+	assert body.contains('__autofree_arg_0 = main__make_id'), body
+	assert body.contains('string__free'), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '85', run.output
+}
+
+fn test_autofree_frees_builtin_string_method_argument() {
+	v_bin := ownership_compiler
+	name := 'autofree_string_method_argument'
+	result := run_autofree_check(v_bin, name, '
+fn matches(name string, code string) int {
+	if code.starts_with(name + "-") {
+		return 1
+	}
+	return 0
+}
+
+fn passed(p string) bool {
+	return "x".starts_with(p)
+}
+
+fn main() {
+	println(matches("AB", "AB-x"))
+	println(passed("x"))
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	body := generated_fn_body(generated, 'main__matches(string name, string code) {')
+	assert body.contains('string__free'), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['1', 'true'], run.output
+}
+
+fn test_autofree_drops_replaced_element_for_local_assoc_base() {
+	v_bin := ownership_compiler
+	name := 'autofree_local_assoc_base_drop'
+	result := run_autofree_check(v_bin, name, '
+struct Fk {
+	name string
+	refd string
+}
+
+fn update(mut a []Fk) {
+	for k in 0 .. 5 {
+		i := k % 2
+		key := a[i]
+		a[i] = Fk{
+			...key
+			refd: "x".repeat(k + 1)
+		}
+	}
+}
+
+fn main() {
+	mut a := [Fk{"aa", "rr"}, Fk{"bb", "ss"}]
+	update(mut a)
+	println("\${a[0].name} \${a[0].refd} \${a[1].refd}")
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	// The old element is dropped into a stabilized destination before the store.
+	assert generated.contains('__drop_lvalue_index'), generated
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'aa xxxxx xxxx', run.output
+}
+
+fn test_autofree_frees_unwrapped_interp_part() {
+	v_bin := ownership_compiler
+	name := 'autofree_unwrapped_interp_part'
+	result := run_autofree_check(v_bin, name, '
+fn key(i int) ?string {
+	if i < 0 {
+		return none
+	}
+	return "k".repeat(i + 1)
+}
+
+fn label(i int) string {
+	fallback := "none"
+	return "<\${key(i) or { fallback }} asc>"
+}
+
+fn main() {
+	mut n := 0
+	for i in 0 .. 10 {
+		n += label(i).len
+	}
+	println(n)
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	body := generated_fn_body(generated, 'main__label(i64 i) {')
+	assert body.contains('v_free(__j0[1].str)'), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '115', run.output
+}
+
+fn test_autofree_frees_argument_mapped_from_derived_array() {
+	v_bin := ownership_compiler
+	name := 'autofree_mapped_derived_array'
+	result := run_autofree_check(v_bin, name, '
+fn count(s string) int {
+	return s.runes().map(int(it)).len
+}
+
+fn outer(base string) int {
+	mut n := 0
+	for _ in 0 .. 10 {
+		n += count(base.clone())
+	}
+	return n
+}
+
+fn main() {
+	println(outer("a".repeat(4)))
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	body := generated_fn_body(generated, 'main__outer(string base) {')
+	assert body.contains('__autofree_arg_0 = string__clone(base)'), body
+	assert body.contains('string__free'), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '40', run.output
+}
