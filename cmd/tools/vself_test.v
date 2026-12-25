@@ -567,6 +567,27 @@ fn test_amd64_self_build_uses_serial_helpers_and_reports_native_failure() {
 	}
 }
 
+fn test_amd64_linux_self_build_child_stack() {
+	$if linux {
+		tool := vself_test_tool()
+		compiler := os.join_path(vself_fixture_dir, 'stack probe')
+		os.write_file(compiler, '#!/bin/sh\necho stack=\$(ulimit -Ss)\necho "\$@"\n')!
+		os.chmod(compiler, 0o755)!
+		for limits, expected in {
+			'ulimit -Ss 8192; ulimit -Hs 65536': '65536'
+			'ulimit -Ss 8192; ulimit -Hs 16384': '16384'
+			'ulimit -Ss 98304':                  '98304'
+		} {
+			setup := 'set -e; ${limits}; exec "\$@"'
+			result := os.exec(['env', 'VFLAGS=', 'VEXE=${compiler}', '/bin/sh', '-c', setup, 'test',
+				tool, 'self', '-b', 'amd64', '-o', 'output with spaces'])
+			assert result.exit_code == 0, result.output
+			assert result.output.contains('stack=${expected}'), result.output
+			assert result.output.contains('output with spaces'), result.output
+		}
+	}
+}
+
 fn test_native_self_build_aliases_follow_host_backend() {
 	$if windows {
 		return

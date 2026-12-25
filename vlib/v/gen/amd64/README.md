@@ -16,8 +16,10 @@ On Linux AMD64, you can test two generations without replacing your current comp
 ```
 
 AMD64 self-builds use serial transform and reachability analysis because the native backend
-does not yet support the channels used by the parallel helpers. They report compiler failures
-directly without retrying through the C bootstrap.
+does not yet support the channels used by the parallel helpers. Recursive compiler passes can
+exceed an 8 MiB stack. On Linux, `v self` with the AMD64 backend raises the child compiler's
+soft stack limit to 64 MiB when needed, up to the hard limit. It preserves a larger stack.
+Native failures are reported directly without retrying through the C bootstrap.
 
 Optimizing the full compiler can exceed the default compiler memory limit. On a Linux AMD64
 host with enough RAM, you can raise the limit for this build alone. For example,

@@ -182,7 +182,11 @@ fn main() {
 		if fastc_self_build || arm64_self_build || amd64_self_build {
 			// Native self-build failures must retain the backend diagnostic. Retrying
 			// through the portable C bootstrap cannot validate native self-hosting.
-			run_cmd(cmd) or {
+			mut native_args := [vexe, ...compile_args, compilation_source]
+			if amd64_self_build && host_os == 'linux' {
+				native_args = amd64_self_command(native_args)
+			}
+			run_args(native_args) or {
 				eprintln('cannot compile to `${vroot}`: \n${err.msg()}')
 				exit(1)
 			}
@@ -666,6 +670,19 @@ fn compose_v_cmd(vexe string, args []string, source string) string {
 	}
 	parts << os.quoted_path(source)
 	return parts.join(' ')
+}
+
+// Native AMD64 stack frames can take the recursive transform over Linux's
+// usual 8 MiB stack. Raise only the child's soft limit, up to the hard limit.
+// Pass the compiler and all its arguments positionally, outside the script.
+fn amd64_self_command(args []string) []string {
+	script := r'soft=$(ulimit -Ss)
+hard=$(ulimit -Hs)
+target=65536
+if [ "$hard" != unlimited ] && [ "$hard" -lt "$target" ]; then target=$hard; fi
+if [ "$soft" != unlimited ] && [ "$soft" -lt "$target" ]; then ulimit -Ss "$target" || exit 1; fi
+exec "$@"'
+	return ['/bin/sh', '-c', script, 'vself', ...args]
 }
 
 fn run_cmd(cmd string) ! {
