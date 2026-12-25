@@ -163,15 +163,20 @@ fn test_key_scan_keeps_released_blocks() {
 	for i in 0 .. 32 {
 		secret[i] = u8(i * 13 + 5)
 	}
-	// A block released unwiped before its pattern is known is found only from the kept copies.
+	// A block released unwiped before its pattern is known is found only from the kept copies. Other
+	// blocks are released before and after it, so a helper that keeps or searches only one fails.
 	C.key_scan_reset()
 	C.key_scan_keep_released()
 	C.key_scan_begin()
+	mut first := []u8{len: 48, init: 1}
+	unsafe { first.free() }
 	mut released := []u8{len: 32}
 	for i in 0 .. 32 {
 		released[i] = secret[i]
 	}
 	unsafe { released.free() }
+	mut last := []u8{len: 40, init: 2}
+	unsafe { last.free() }
 	C.key_scan_add(&secret[0], part_size)
 	C.key_scan_add(&secret[32 - part_size], part_size)
 	assert C.key_scan_end() == 3

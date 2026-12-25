@@ -4,13 +4,14 @@
 // that are still live in `key_scan_end`. The patterns are kept in static memory, which is not searched.
 // After `key_scan_keep_released`, it also keeps a copy of each released block and searches the copies in
 // `key_scan_end`, for patterns that are only known after the code under test has run.
-// A pattern that a block already holds when it is allocated, when no part of the block was released
-// while recording since `key_scan_reset`, is left over from memory the test released before: those
-// bytes are zeroed then, so that only a copy the code under test writes later is found. Memory released
-// while recording was searched then, so a block that reuses it is left as it is.
+// A pattern that a block already holds when it is allocated, in bytes that were not released during
+// this recording, is left over from memory the test released before: those bytes are zeroed then, so
+// that only a copy the code under test writes later is found. Bytes released during this recording
+// were searched then, so a copy in them is left as it is.
 // V reports a reallocation after it happened, so do not use this for code that reallocates a secret:
 // the old block is searched when it is released, but the new one already holds the copy when it is
-// reported, and that copy is zeroed as a leftover (or not counted, if the old block was not recorded).
+// reported, and that copy, which is the program's live data, is zeroed as a leftover. A map that grows
+// reallocates, so do not keep a secret in a map either.
 #include <stdint.h>
 #include <string.h>
 
@@ -35,7 +36,7 @@ static unsigned char key_scan_kept[KEY_SCAN_KEPT_BYTES];
 static uint64_t key_scan_kept_sizes[KEY_SCAN_MAX_BLOCKS];
 static int key_scan_kept_count;
 static uint64_t key_scan_kept_used;
-// The memory released while recording since `key_scan_reset`.
+// The memory released during this recording.
 static struct {
 	uintptr_t start;
 	uint64_t size;
@@ -57,12 +58,25 @@ static uint64_t key_scan_search(const unsigned char* data, uint64_t size) {
 	return found;
 }
 
-// key_scan_clear zeroes every copy of a pattern in the `size` bytes at `data`.
+// key_scan_was_released reports whether any of the `size` bytes at `data` were released during this
+// recording.
+static int key_scan_was_released(const unsigned char* data, uint64_t size) {
+	for (int i = 0; i < key_scan_released_count; i++) {
+		uintptr_t start = key_scan_released[i].start;
+		if ((uintptr_t)data < start + key_scan_released[i].size && start < (uintptr_t)data + size) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+// key_scan_clear zeroes every copy of a pattern in the `size` bytes at `data` that lies in bytes not
+// released during this recording.
 static void key_scan_clear(unsigned char* data, uint64_t size) {
 	for (int i = 0; i < key_scan_pattern_count; i++) {
 		uint64_t n = key_scan_pattern_sizes[i];
 		for (uint64_t at = 0; at + n <= size; at++) {
-			if (memcmp(data + at, key_scan_patterns[i], n) == 0) {
+			if (memcmp(data + at, key_scan_patterns[i], n) == 0 && !key_scan_was_released(data + at, n)) {
 				memset(data + at, 0, n);
 			}
 		}
@@ -79,17 +93,7 @@ void vheap_alloc(void* pointer, uint64_t size) {
 	}
 	key_scan_blocks[key_scan_block_count].data = pointer;
 	key_scan_blocks[key_scan_block_count].size = size;
-	int reused = 0;
-	for (int i = 0; i < key_scan_released_count; i++) {
-		uintptr_t start = key_scan_released[i].start;
-		if ((uintptr_t)pointer < start + key_scan_released[i].size && start < (uintptr_t)pointer + size) {
-			reused = 1;
-			break;
-		}
-	}
-	if (!reused) {
-		key_scan_clear(pointer, size);
-	}
+	key_scan_clear(pointer, size);
 	key_scan_block_count++;
 }
 
@@ -129,7 +133,6 @@ void vheap_free(void* pointer) {
 void key_scan_reset(void) {
 	key_scan_active = 0;
 	key_scan_keep = 0;
-	key_scan_released_count = 0;
 	key_scan_failed = 0;
 	key_scan_found = 0;
 	key_scan_block_count = 0;
@@ -156,6 +159,7 @@ void key_scan_keep_released(void) {
 }
 
 void key_scan_begin(void) {
+	key_scan_released_count = 0;
 	key_scan_kept_count = 0;
 	key_scan_kept_used = 0;
 	key_scan_block_count = 0;
