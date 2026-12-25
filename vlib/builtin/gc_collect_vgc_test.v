@@ -11,6 +11,29 @@ const vgc_test_const_map = {
 }
 
 __global vgc_test_global_strs = []string{}
+__global vgc_test_saved_floor = u64(0)
+__global vgc_test_saved_next = u64(0)
+__global vgc_test_saved_pinned = false
+
+// vgc_test_pin_floor raises the collection threshold to gc_min_heap and pins it, so
+// that no automatic collection runs while a test that counts garbage allocates. It
+// stands in for VGC_MIN_HEAP, which a running test process cannot set for itself.
+// vgc_test_unpin_floor restores the state that vgc_test_pin_floor saved.
+fn vgc_test_pin_floor() {
+	vgc_test_saved_floor = vgc_heap.gc_floor
+	vgc_test_saved_next = C.vgc_atomic_load_u64(&vgc_heap.next_gc)
+	vgc_test_saved_pinned = vgc_heap.gc_floor_pinned
+	vgc_heap.gc_floor = vgc_heap.gc_min_heap
+	vgc_heap.gc_floor_pinned = true
+	C.vgc_atomic_store_u64(&vgc_heap.next_gc, vgc_heap.gc_min_heap)
+}
+
+// vgc_test_unpin_floor restores the state that vgc_test_pin_floor saved.
+fn vgc_test_unpin_floor() {
+	vgc_heap.gc_floor = vgc_test_saved_floor
+	vgc_heap.gc_floor_pinned = vgc_test_saved_pinned
+	C.vgc_atomic_store_u64(&vgc_heap.next_gc, vgc_test_saved_next)
+}
 
 // vgc_test_churn allocates short-lived strings and arrays, which reuse the slots that a
 // collection freed.
@@ -153,12 +176,16 @@ fn test_gc_collect_frees_garbage() {
 		gc_collect()
 		cycles := vgc_heap.gc_cycle
 		live := vgc_heap_live()
+		// Pin the threshold: with the adaptive floor, an automatic collection
+		// would reclaim the churned garbage before it can be counted here.
+		vgc_test_pin_floor()
 		vgc_test_churn(20000)
 		with_garbage := vgc_heap_live()
 		assert with_garbage > live + 4 * 1024 * 1024
 		gc_collect()
 		assert vgc_heap.gc_cycle == cycles + 1
 		assert vgc_heap_live() < live + 1024 * 1024
+		vgc_test_unpin_floor()
 	}
 }
 
@@ -215,10 +242,17 @@ fn test_every_span_is_swept() {
 
 fn test_span_metadata_takes_little_memory() {
 	$if vgc ? {
-		// The earlier tests made about 20000 spans. Their metadata used three pages each.
+		// Make about 20000 spans of one page each. Their metadata used three pages
+		// each, before it was carved out of shared chunks. The threshold is pinned
+		// while they are made: with the adaptive floor, a collection would sweep
+		// the garbage spans and let the allocations reuse them instead.
+		vgc_test_pin_floor()
+		vgc_test_allocate_pages(20000)
 		spans_bytes := C.vgc_atomic_load_u64(&vgc_heap.arena_used)
 		assert spans_bytes > 100 * 1024 * 1024
 		assert vgc_heap.meta_bytes < spans_bytes / 16 + u64(vgc_meta_chunk_size)
+		vgc_test_unpin_floor()
+		gc_collect()
 	}
 }
 
