@@ -663,6 +663,7 @@ fn test_autofree_fixed_array_slice_leaves_elements_to_the_array() {
 	}
 	for i, out in run_array_replacement_commands(commands) {
 		assert out.exit_code == 0, '${modes[i]}: ${out.output}'
-		assert out.output.trim_space() == 'ok', '${modes[i]}: ${out.output}'
+		// The compiler prints notices about implicit slice copies first.
+		assert out.output.trim_space().ends_with('\nok'), '${modes[i]}: ${out.output}'
 	}
 }
