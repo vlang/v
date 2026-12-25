@@ -255,3 +255,63 @@ fn test_autofree_match_arm_with_variants() {
 		}
 	}
 }
+
+// A copied arm must also keep the index reads that move a value out of its container. Without
+// the move, `m['k'] = a` frees the storage that `a` still uses.
+const ownership_match_arm_index_move_source = "module main
+
+struct A {
+	n int
+}
+
+struct B {
+	n int
+}
+
+struct C {}
+
+type Node = A | B | C
+
+fn run(n Node) string {
+	match n {
+		C { return '' }
+		A, B {
+			mut m := map[string][]int{}
+			mut a := m['k'] or { []int{} }
+			a << n.n
+			m['k'] = a
+			mut b := m['k'] or { []int{} }
+			b << n.n + 1
+			m['k'] = b
+			return m.str()
+		}
+	}
+}
+
+fn main() {
+	println(run(Node(A{1})))
+	println(run(Node(B{5})))
+}
+"
+
+fn test_ownership_match_arm_with_variants_keeps_index_moves() {
+	root := os.join_path(os.vtmp_dir(), 'ownership_match_arm_index_move_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, ownership_match_arm_index_move_source) or { panic(err) }
+	c_file := os.join_path(root, 'main.c')
+	built := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-ownership',
+		'-gc', 'none', '-o', c_file, source])
+	assert built.exit_code == 0, built.output
+	generated := os.read_file(c_file) or { panic(err) }
+	body := generated.all_after_last('string run(').all_before('\n}\n')
+	// A moving read clears the map slot: two reads in each of the two copied arms.
+	cleared := body.split_into_lines().filter(it.trim_space().starts_with('*(Array*)(')
+		&& it.contains('= __new_array_noscan(')).len
+	assert cleared == 4, body
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-ownership',
+		'-gc', 'none', 'run', source])
+	assert out.exit_code == 0, out.output
+	assert out.output.contains("{'k': [1, 2]}\n{'k': [5, 6]}"), out.output
+}
