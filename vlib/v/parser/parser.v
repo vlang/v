@@ -7592,7 +7592,7 @@ fn (p &Parser) resolve_comptime_const_values(cond string) string {
 		}
 	}
 	resolved := p.resolve_comptime_cached_values(clean, true)
-	return p.fold_comptime_string_condition(resolved) or { resolved }
+	return p.fold_comptime_scalar_condition(resolved) or { resolved }
 }
 
 fn (p &Parser) resolve_comptime_cached_values(cond string, preserve_flags bool) string {
@@ -7919,10 +7919,12 @@ fn (p &Parser) comptime_string_slice_value(node flat.Node, depth int) ?string {
 	return comptime_cond_quoted_string(value[int(start)..high])
 }
 
-// Fold known string conditions before collecting declarations in their selected branch.
+// Fold known string and integer ordering conditions before collecting declarations in their selected branch.
 // Unknown operands stay deferred; the probe neither executes calls nor mutates the source AST.
-fn (p &Parser) fold_comptime_string_condition(cond string) ?string {
-	if !comptime_cond_has_string_operation(cond) { return none }
+fn (p &Parser) fold_comptime_scalar_condition(cond string) ?string {
+	if !comptime_cond_has_string_operation(cond) && !cond.contains('<') && !cond.contains('>') {
+		return none
+	}
 	return p.comptime_scalar_condition_literal(cond)
 }
 

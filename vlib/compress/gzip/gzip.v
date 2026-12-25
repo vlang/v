@@ -85,8 +85,16 @@ pub fn validate(data []u8, _ DecompressParams) !deflate.GzipHeader {
 }
 
 // decompress decompresses all gzip members and returns their concatenated bytes in a new array.
+// It is unbounded: use decompress_bounded for data of unknown origin.
 pub fn decompress(data []u8) ![]u8 {
 	return deflate.decompress_gzip(data)
+}
+
+// decompress_bounded decompresses all gzip members like decompress, but fails
+// when the total output exceeds `limit` bytes. The limit applies to the sum of
+// all members, not to each one. Use it for data of unknown origin.
+pub fn decompress_bounded(data []u8, limit int) ![]u8 {
+	return deflate.decompress_gzip_bounded(data, limit)
 }
 
 // decompress_with_callback decompresses all gzip members (RFC 1952) with chunked callback delivery.

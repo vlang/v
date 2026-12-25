@@ -134,7 +134,7 @@ fn test_sumtype_synthetic_tag_reads_the_header_through_references() {
 			b.a.children << base
 			selector := flat.Node{ kind: .selector, value: '__v_sum_type_tag__', children_start: children, children_count: 1 }
 			start := b.m.instrs.len
-			tag := b.build_selector(selector)
+			tag := b.build_selector(flat.NodeId(-1), selector)
 			assert b.value_type(tag) == b.i32_type
 			load := b.m.instrs[b.m.values[tag].index]
 			assert load.op == .load

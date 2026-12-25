@@ -106,6 +106,10 @@ reply := c.unary('/echo.Echo/Say', 'hello'.bytes(), grpc.timeout(5 * time.second
 }
 ```
 
+`status.details` holds the typed error details. `GrpcServer` sends them in the
+`grpc-status-details-bin` trailer, and `Client` reads them back from it. If that
+trailer is malformed, `Client` still reports the code and message, without details.
+
 For certificate handling, set `verify` to the path of a `rootca.pem` holding the
 trusted CA certificate(s) (leave it empty to use the platform trust store), and
 `cert` / `cert_key` for mutual TLS.

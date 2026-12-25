@@ -1,4 +1,4 @@
-module wasm
+module main
 
 import os
 import time
@@ -303,6 +303,52 @@ const wasi = {
 			}
 			return 0;
 		},
+		// Serves a fixed clock, so the guest's time values are exactly the ones
+		// the test expects. Clock 0 is realtime, clock 1 monotonic.
+		clock_time_get(clockId, precision, timePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			dv.setBigUint64(timePtr, clockId === 0 ? 1700000000123456789n : 42n, true);
+			return 0;
+		},
+		// Validates the sleep subscription instead of waiting, so the test is
+		// fast and asserts the exact layout the guest emits.
+		poll_oneoff(inPtr, outPtr, nsubs, neventsPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			if (nsubs !== 1) throw new Error('expected one subscription');
+			if (dv.getUint8(inPtr + 8) !== 0) throw new Error('expected a clock subscription');
+			if (dv.getUint32(inPtr + 16, true) !== 1) throw new Error('expected the monotonic clock');
+			if (dv.getBigUint64(inPtr + 24, true) !== 5000000n) throw new Error('unexpected timeout');
+			dv.setUint32(neventsPtr, 1, true);
+			return 0;
+		},
+		// Serves a fixed environment, so the guest reads exactly these entries.
+		environ_sizes_get(countPtr, sizePtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const env = ['FOO=bar', 'BAZ=qux'];
+			let size = 0;
+			for (const e of env) size += e.length + 1;
+			dv.setUint32(countPtr, env.length, true);
+			dv.setUint32(sizePtr, size, true);
+			return 0;
+		},
+		environ_get(envvPtr, bufPtr) {
+			memory = instance.exports.memory;
+			const dv = new DataView(memory.buffer);
+			const bytes = new Uint8Array(memory.buffer);
+			const env = ['FOO=bar', 'BAZ=qux'];
+			let addr = bufPtr;
+			for (let i = 0; i < env.length; i++) {
+				dv.setUint32(envvPtr + i * 4, addr, true);
+				for (let j = 0; j < env[i].length; j++) {
+					bytes[addr++] = env[i].charCodeAt(j);
+				}
+				bytes[addr++] = 0;
+			}
+			return 0;
+		},
 	},
 };
 let instance = null;
@@ -540,6 +586,38 @@ fn test_tour_os_args_reads_through_wasi_args_get() {
 	assert out.split_into_lines() == ['args 3', '0=guest', '1=alpha', '2=beta'], out
 }
 
+// os.environ and os.getenv read through WASI environ_sizes_get/environ_get. The
+// host serves a fixed environment, so the assertion is on the exact entries.
+fn test_tour_os_environ_reads_through_wasi_environ_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('envget', module, 'envget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['env FOO=bar', 'env NOPE=[]', 'env count=2'], out
+}
+
+// time reads the WASI clock through clock_time_get. The host serves fixed
+// nanosecond values, so each derived unit is asserted exactly.
+fn test_tour_time_reads_through_wasi_clock_time_get() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('clockget', module, 'clockget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['clock unix=1700000000', 'clock ticks=1700000000123',
+		'clock mono=42'], out
+}
+
+// time.sleep goes through poll_oneoff. The host validates the subscription the
+// guest wrote (clock type, id, relative timeout) instead of waiting, so a wrong
+// layout fails the test rather than passing with an accidental sleep.
+fn test_tour_time_sleep_calls_wasi_poll_oneoff() {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run('sleepget', module, 'sleepget')
+	assert code == 0, out
+	assert out.split_into_lines() == ['sleep before', 'sleep after'], out
+}
+
 fn test_tour_fixed_float_is_refused_not_misanswered() {
 	source := 'fn main() {\n\tf := 1.5\n\tprintln("\${f:.2f}")\n}\n'
 	tour_compile('fixed_float', source) or {
@@ -553,6 +631,7 @@ fn test_tour_fixed_float_is_refused_not_misanswered() {
 const tour_values_program = '
 import crypto.rand
 import os
+import time
 
 struct ParameterPoint {
 	x int
@@ -652,6 +731,30 @@ fn argsget() {
 	for i, a in os.args {
 		println("\${i}=\${a}")
 	}
+}
+
+@[export: "envget"]
+fn envget() {
+	foo := os.getenv("FOO")
+	println("env FOO=\${foo}")
+	missing := os.getenv("NOPE")
+	println("env NOPE=[\${missing}]")
+	envs := os.environ()
+	println("env count=\${envs.len}")
+}
+
+@[export: "clockget"]
+fn clockget() {
+	println("clock unix=\${time.unix_now()}")
+	println("clock ticks=\${time.ticks()}")
+	println("clock mono=\${time.sys_mono_now()}")
+}
+
+@[export: "sleepget"]
+fn sleepget() {
+	println("sleep before")
+	time.sleep(time.Duration(5_000_000))
+	println("sleep after")
 }
 
 fn main() {}

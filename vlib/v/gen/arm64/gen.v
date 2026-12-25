@@ -811,8 +811,8 @@ fn (mut g Gen) gen_func(func_idx int) {
 				continue
 			}
 			// The closure trampoline passes captured data in d17. Preserve it
-			// across SIMD argument copies until the lifted function reads it.
-			preserve_context := func.name.contains('__anon_fn_')
+			// across SIMD argument copies until the closure or method wrapper reads it.
+			preserve_context := func.name.contains('__anon_fn_') || func.name.starts_with('__ssa_mvwrap_')
 			if preserve_context {
 				g.emit32(asm_fmov_x_d(Reg(15), 17))
 			}
@@ -1008,52 +1008,53 @@ fn (mut g Gen) block_emission_order(func &ssa.Function) []int {
 }
 
 // rotate_loops moves a loop header that tests the loop condition after the
-// last block that jumps back to it, as LLVM's block placement rotates loops.
+// first later block that jumps back to it, as LLVM's block placement rotates loops.
 // The latch then falls into the test and the test branches back into the
 // body: one taken branch per iteration instead of a test and a jump.
 fn (mut g Gen) rotate_loops(mut order []int) {
 	g.rotated_body.clear()
-	mut pos := map[int]int{}
-	for i in 1 .. order.len {
-		header := order[i]
-		pos.clear()
-		for j, b in order {
-			pos[b] = j
+	// Only conditional headers move to the right. An unconditional jump
+	// can only move left, so its original position remains an upper bound.
+	mut last_jump := map[int]int{}
+	for i, block in order {
+		dest, other := g.regalloc_successors(block)
+		if dest >= 0 && other < 0 {
+			last_jump[dest] = i
 		}
-		h := pos[header]
-		// A moved header comes up again later in the order.
-		if h == 0 || h + 1 >= order.len || header in g.rotated_body {
+	}
+	for h in 1 .. order.len {
+		header := order[h]
+		end := last_jump[header]
+		if end <= h || header in g.rotated_body {
 			continue
 		}
 		left, right := g.regalloc_successors(header)
 		if right < 0 || left == right {
 			continue
 		}
-		// Codegen does not keep predecessor lists: scan the later blocks.
-		mut latch := -1
-		// The first latch in layout order ends the chain that follows the
-		// body; later ones are usually `continue` paths.
-		for p in h + 1 .. order.len {
-			l, r := g.regalloc_successors(order[p])
-			if l == header && r < 0 {
-				latch = order[p]
+		// Find the first latch in the current order. Later ones are
+		// usually `continue` paths.
+		mut latch_index := h + 1
+		for ; latch_index <= end; latch_index++ {
+			dest, other := g.regalloc_successors(order[latch_index])
+			if dest == header && other < 0 {
 				break
 			}
 		}
-		if latch < 0 {
+		if latch_index > end {
 			continue
 		}
+		latch := order[latch_index]
 		// Exactly one successor must continue the loop.
 		left_loops := g.reaches_without(left, latch, header)
 		if left_loops == g.reaches_without(right, latch, header) {
 			continue
 		}
 		g.rotated_body[header] = if left_loops { left } else { right }
-		l := pos[latch]
-		for j in h .. l {
+		for j in h .. latch_index {
 			order[j] = order[j + 1]
 		}
-		order[l] = header
+		order[latch_index] = header
 	}
 }
 
@@ -5778,28 +5779,32 @@ fn (mut g Gen) emit_sub_sp(size int) {
 	}
 }
 
-// emit_frame_allocation reserves a function's frame. Without a register
-// allocator frames can pass the guard page of a thread's stack, so a frame
-// larger than a page touches every page on the way down: a stack overflow must
-// fault, not write past the guard. x9 and x10 are scratch here (AAPCS64). Go
-// checks the stack limit in its prologues (stacksplit in cmd/internal/obj/arm64/
-// obj7.go) because its stacks grow; with fixed stacks, this probe loop is the
-// one in Zig's lib/compiler_rt/stack_probe.zig.
+// Touch every full page to avoid jumping over a stack guard. The frame
+// size is known, so only large frames need a counted loop.
 fn (mut g Gen) emit_frame_allocation(size int) {
 	page := if g.m.target.os == 'linux' { 4096 } else { 16384 }
-	if size < page {
-		g.emit_sub_sp(size)
-		return
+	pages := size / page
+	step := asm_sub_imm_lsl12(sp, sp, u32(page >> 12))
+	if pages <= 2 {
+		for _ in 0 .. pages {
+			g.emit32(step)
+			g.emit32(asm_str(xzr, sp))
+		}
+	} else {
+		g.emit_mov_imm(9, i64(pages))
+		g.emit32(step)
+		g.emit32(asm_str(xzr, sp))
+		g.emit32(asm_subs_imm(Reg(9), Reg(9), 1))
+		g.emit32(asm_b_cond(cond_ne, -3))
 	}
-	g.emit_mov_imm(9, i64(size))
-	g.emit_mov_imm(10, i64(page))
-	g.emit32(asm_subs_reg(Reg(31), Reg(9), Reg(10))) // cmp x9, x10
-	g.emit32(asm_b_cond(cond_lo, 5)) // b.lo done
-	g.emit32(asm_sub_sp_reg(Reg(10)))
-	g.emit32(0xF90003FF) // str xzr, [sp]
-	g.emit32(asm_sub_reg(Reg(9), Reg(9), Reg(10)))
-	g.emit32(asm_b(-5)) // back to the cmp
-	g.emit32(asm_sub_sp_reg(Reg(9)))
+	// A partial Darwin page can still exceed the unshifted immediate.
+	tail := size % page
+	if tail >= 4096 {
+		g.emit32(asm_sub_imm_lsl12(sp, sp, u32(tail >> 12)))
+	}
+	if tail & 4095 != 0 {
+		g.emit32(asm_sub_imm(sp, sp, u32(tail & 4095)))
+	}
 }
 
 // emit_add_sp emits emit add sp output for arm64.

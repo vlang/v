@@ -84,7 +84,10 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 			|| t.tc.ownership_call_result_source_args(arg).len > 0 {
 			continue
 		}
-		if t.temporary_parameter_borrows(id, name, param_index, params[param_index]) {
+		// A temporary array of borrowed elements owns only its buffer.
+		if t.temporary_parameter_borrows(id, name, param_index, params[param_index])
+			|| (t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
+				&& t.tc.ownership_parameter_borrows_array_buffer(name, param_index, params[param_index])) {
 			result[i] = arg_type.source_type_id()
 		}
 	}
@@ -300,7 +303,13 @@ fn (mut t Transformer) autofree_receiver_is_fresh(receiver flat.NodeId) bool {
 	if !t.tc.ownership_fresh_argument(receiver, t.autofree_generic_return_spec(receiver, false)) {
 		return false
 	}
+	if t.tc.ownership_fresh_operator_result(receiver) { return true }
 	node := t.a.node(receiver)
+	// A concatenation or an interpolation, such as `'x${n}'.to_upper()`, is a new string.
+	if t.a.node(t.unwrap_parens(receiver)).kind in [.string_interp, .infix]
+		&& t.tc.resolve_type(receiver) is types.String {
+		return true
+	}
 	if node.kind == .index && index_node_is_range(t.a, node) && t.tc.resolve_type(receiver) is types.String {
 		return true
 	}

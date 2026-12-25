@@ -26,3 +26,13 @@ fn test_strings_builder_shift_array_reverse() {
 	a << b.reverse()
 	assert a.str() == 'edcba'
 }
+
+fn write_with_source_names(mut b strings.Builder, __Bi_0 string, __internal_symbol_bi_0 string) {
+	b.write_string('${__Bi_0}:${__internal_symbol_bi_0}')
+}
+
+fn test_builder_interpolation_keeps_source_parameters_visible() {
+	mut b := strings.new_builder(10)
+	write_with_source_names(mut b, 'a', 'b')
+	assert b.str() == 'a:b'
+}

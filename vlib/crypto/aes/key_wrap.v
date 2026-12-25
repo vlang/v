@@ -3,6 +3,7 @@
 // that can be found in the LICENSE file.
 module aes
 
+import crypto.cipher
 import crypto.subtle
 
 // The default initial value from RFC 3394, section 2.2.3.1.
@@ -13,6 +14,25 @@ fn check_key_wrap_kek(kek []u8) ! {
 		16, 24, 32 {}
 		else {
 			return error('aes: invalid KEK length ${kek.len} (must be 16, 24 or 32 bytes)')
+		}
+	}
+}
+
+// wipe_key_wrap_cipher wipes the round keys of the KEK, then releases them and the cipher, as
+// `AesGcm.wipe` does. `block` must not be used after it.
+fn wipe_key_wrap_cipher(mut block cipher.Block) {
+	// A copy of the interface value, not of the cipher: it points at the same `AesCipher`.
+	b := block
+	if b is AesCipher {
+		mut c := b as &AesCipher
+		keys := c.keys
+		unsafe { c.wipe() }
+		// The caller made the cipher and holds the only handle to it.
+		$if !prealloc {
+			unsafe {
+				free(keys)
+				free(c)
+			}
 		}
 	}
 }
@@ -32,7 +52,10 @@ pub fn key_wrap(kek []u8, plaintext []u8) ![]u8 {
 	if plaintext.len < 16 || plaintext.len % 8 != 0 {
 		return error('aes: invalid plaintext length ${plaintext.len} (must be a multiple of 8 and at least 16 bytes)')
 	}
-	block := new_cipher(kek)!
+	mut block := new_cipher(kek)!
+	defer {
+		wipe_key_wrap_cipher(mut block)
+	}
 	n := plaintext.len / 8
 	mut a := key_wrap_iv.clone()
 	mut r := plaintext.clone()
@@ -62,12 +85,19 @@ pub fn key_unwrap(kek []u8, wrapped []u8) ![]u8 {
 	if wrapped.len < 24 || wrapped.len % 8 != 0 {
 		return error('aes: invalid wrapped length ${wrapped.len} (must be a multiple of 8 and at least 24 bytes)')
 	}
-	block := new_cipher(kek)!
+	mut block := new_cipher(kek)!
+	defer {
+		wipe_key_wrap_cipher(mut block)
+	}
 	n := wrapped.len / 8 - 1
 	mut a := wrapped[..8].clone()
 	mut r := wrapped[8..].clone()
 	mut input := []u8{len: block_size}
 	mut b := []u8{len: block_size}
+	defer {
+		// After the last step, `b` holds the first 8 bytes of the key.
+		subtle.secure_zero(mut b)
+	}
 	for j := 5; j >= 0; j-- {
 		for i := n - 1; i >= 0; i-- {
 			mut a_xor := a.clone()
@@ -80,6 +110,8 @@ pub fn key_unwrap(kek []u8, wrapped []u8) ![]u8 {
 		}
 	}
 	if subtle.constant_time_compare(a, key_wrap_iv) != 1 {
+		// `r` holds the unwrapped key, which is not returned.
+		subtle.secure_zero(mut r)
 		return error('aes: key unwrap failed: integrity check mismatch')
 	}
 	return r

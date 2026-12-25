@@ -1,0 +1,7 @@
+header: @title
+@for item in items
+- @item
+@end
+@if tail
+footer
+@end

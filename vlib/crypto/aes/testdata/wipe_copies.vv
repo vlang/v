@@ -1,0 +1,40 @@
+// Used by aes_free_test.v: copies of one cipher after `wipe` on one of them. `copy_after_orig` and
+// `orig_after_copy` must stop with a panic and never print `used`; `both` must print
+// `both wiped`. wipe_kept.vv has the copies of a cipher that is never wiped.
+import crypto.aes
+import os
+
+fn main() {
+	key := []u8{len: 16, init: u8(index + 1)}
+	mut block := aes.new_cipher(key) or { panic(err) }
+	mut out := []u8{len: aes.block_size}
+	input := []u8{len: aes.block_size, init: u8(index * 3)}
+	match os.args[1] {
+		'copy_after_orig' {
+			// a copy made before the original is wiped
+			mut c := block as aes.AesCipher
+			if mut block is aes.AesCipher {
+				unsafe { block.wipe() }
+			}
+			c.encrypt(mut out, input)
+		}
+		'orig_after_copy' {
+			mut c := block as aes.AesCipher
+			unsafe { c.wipe() }
+			block.encrypt(mut out, input)
+		}
+		'both' {
+			mut c := block as aes.AesCipher
+			unsafe { c.wipe() }
+			if mut block is aes.AesCipher {
+				unsafe { block.wipe() }
+			}
+			println('both wiped')
+			return
+		}
+		else {
+			panic('unknown row')
+		}
+	}
+	println('used: ${out}')
+}

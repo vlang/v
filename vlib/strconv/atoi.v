@@ -242,6 +242,10 @@ pub fn common_parse_int(_s string, base int, _bit_size int, error_on_non_digit b
 // that the result must fit into. Bit sizes 0, 8, 16, 32, and 64
 // correspond to int, int8, int16, int32, and int64.
 // If bitSize is below 0 or above 64, an error is returned.
+// A value whose magnitude fits the unsigned range of bitSize but not its
+// signed range saturates to the signed minimum or maximum instead of
+// returning an error; a value outside the unsigned range returns an
+// overflow error.
 pub fn parse_int(_s string, base int, _bit_size int) !i64 {
 	n := common_parse_int(_s, base, _bit_size, true, false)!
 	// Only base 0 permits underscores, see parse_uint.
@@ -328,7 +332,7 @@ pub fn atoi8(s string) !i8 {
 }
 
 // atoi16 is equivalent to atoi(s), converted to type i16.
-// returns an i16 [-32678 .. 32767] or an error.
+// returns an i16 [-32768 .. 32767] or an error.
 pub fn atoi16(s string) !i16 {
 	return i16(atoi_common(s, min_i16, max_i16)!)
 }

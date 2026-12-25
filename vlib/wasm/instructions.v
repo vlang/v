@@ -418,7 +418,7 @@ pub fn (mut func Function) rotr(typ NumType) {
 
 	match typ {
 		.i32_t { func.code << 0x78 } // i32.rotr
-		.i64_t { func.code << 0xA8 } // i64.rotr
+		.i64_t { func.code << 0x8A } // i64.rotr
 		else {}
 	}
 }
