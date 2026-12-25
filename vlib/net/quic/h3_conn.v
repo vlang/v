@@ -296,6 +296,13 @@ pub fn (h &H3Conn) established() bool {
 	return h.qc.state() == .established
 }
 
+// closed reports whether this connection has observed a connection_closed
+// event -- the signal a caller driving an H3Conn over an externally owned
+// QuicConn (net.http's H3Server) uses to stop polling it and release it.
+pub fn (h &H3Conn) closed() bool {
+	return h.closed
+}
+
 // is_server_role reports whether the wrapped QuicConn is playing the server
 // role -- the one fact this file's request/response event-kind and
 // 1xx-informational-status branching all key off of. A tiny named helper
@@ -320,6 +327,16 @@ pub fn (mut h H3Conn) poll(incoming ?[]u8, now u64) !H3PollResult {
 pub fn (mut h H3Conn) process_timeouts(now u64) !H3PollResult {
 	qc_result := h.qc.process_timeouts(now)!
 	return h.drive(qc_result)!
+}
+
+// drive_events drives this H3Conn with events a caller already obtained from
+// its wrapped QuicConn -- the seam net.http's H3Server needs, since its
+// QuicListener owns and polls the QuicConns itself and can only hand this
+// layer the resulting QuicEvents, never a datagram.
+pub fn (mut h H3Conn) drive_events(events []QuicEvent) !H3PollResult {
+	return h.drive(PollResult{
+		events: events
+	})!
 }
 
 // drive is poll()/process_timeouts()' shared body.

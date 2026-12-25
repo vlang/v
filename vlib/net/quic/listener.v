@@ -150,6 +150,14 @@ mut:
 	// every other role in this module (dial()'s own caller, h3_mux_conn.v,
 	// owns ITS OWN address bookkeeping externally too).
 	peers map[string][]u8
+	// peer_refs counts live connections per serialized peer address (the same
+	// bytes as `peers`' values, keyed by their bytestr()). It exists so a
+	// caller keeping its own address book (net.http's H3Server) can ask
+	// tracks_peer() in O(1) instead of scanning every connection, on every
+	// loop iteration, for every address it holds. Kept in step with `peers`
+	// in do_accept() and retire_if_closed() -- the only two places entries
+	// are added or removed.
+	peer_refs map[string]int
 	// bootstrap_dcid/pending_by_dcid together let handle_new_attempt
 	// recognize a RETRANSMISSION of an attempt it has already accepted --
 	// without this, every retransmitted copy of a client's post-Retry
@@ -197,6 +205,14 @@ pub fn new_quic_listener(params QuicListenerParams) !&QuicListener {
 // used internally.
 pub fn (l &QuicListener) connection_count() int {
 	return l.conns.len
+}
+
+// tracks_peer reports whether any currently-live connection is pinned to
+// `peer` -- the check net.http's H3Server uses to decide whether an incoming
+// datagram's source address is worth retaining for outgoing replies, and
+// whether a retained address can be pruned once its last connection retires.
+pub fn (l &QuicListener) tracks_peer(peer []u8) bool {
+	return l.peer_refs[peer.bytestr()] > 0
 }
 
 // derive_retry_scid deterministically derives the connection ID a Retry
@@ -435,6 +451,16 @@ fn (mut l QuicListener) retire_if_closed(key string, mut c QuicConn) {
 		}
 		l.bootstrap_dcid.delete(key)
 		l.conns.delete(key)
+		if key in l.peers {
+			peer := l.peers[key]
+			peer_key := peer.bytestr()
+			remaining := l.peer_refs[peer_key] - 1
+			if remaining > 0 {
+				l.peer_refs[peer_key] = remaining
+			} else {
+				l.peer_refs.delete(peer_key)
+			}
+		}
 		l.peers.delete(key)
 	}
 }
@@ -636,6 +662,8 @@ fn (mut l QuicListener) do_accept(header QuicLongHeader, datagram []u8, peer []u
 	bootstrap_key := header.dcid.bytestr()
 	l.conns[key] = c
 	l.peers[key] = peer.clone()
+	peer_key := peer.bytestr()
+	l.peer_refs[peer_key] = l.peer_refs[peer_key] + 1
 	l.bootstrap_dcid[key] = bootstrap_key
 	l.pending_by_dcid[bootstrap_key] = key
 	l.merge_conn_result(mut result, c, r, peer)

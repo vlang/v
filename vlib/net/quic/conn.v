@@ -219,11 +219,11 @@ mut:
 	pending_initial_crypto     ?[]u8
 	pending_handshake_crypto   ?[]u8
 	// Server-role state used by accept() and QuicListener.
-	server_handshake            ?&Tls13ServerHandshake
-	server_accept_params        ?ServerHandshakeParams
-	server_negotiated_alpn      string
-	amplification               AntiAmplificationLimiter
-	resources_freed             bool
+	server_handshake       ?&Tls13ServerHandshake
+	server_accept_params   ?ServerHandshakeParams
+	server_negotiated_alpn string
+	amplification          AntiAmplificationLimiter
+	resources_freed        bool
 
 	loss_detection     &QuicLossDetectionTimer
 	congestion_control NewRenoCongestionControl
@@ -322,6 +322,12 @@ struct PendingClose {
 	error_code           u64
 	reason               string
 	is_application_error bool
+}
+
+// connection_id returns this connection's own SCID as a string key for
+// callers outside module quic (e.g. net.http's H3Server peer table).
+pub fn (c &QuicConn) connection_id() string {
+	return c.scid.bytestr()
 }
 
 // client_handshake returns the client-side TLS handshake state.
