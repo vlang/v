@@ -606,6 +606,27 @@ pub fn (mut l TcpListener) accept_only() !&TcpConn {
 		eprintln('    TcpListener.accept | l.sock.handle: ${l.sock.handle:6}')
 	}
 
+	// A blocking listener with no deadline can call accept() directly: the
+	// select() in wait_for_accept() would add a second syscall per accepted
+	// connection without changing the semantics (blocking accept blocks until
+	// a peer connects). Deadline users keep the select path below.
+	if l.is_blocking && !deadline_set(l.accept_deadline) {
+		for {
+			new_handle := C.accept(l.sock.handle, 0, 0)
+			if new_handle > 0 {
+				return &TcpConn{
+					handle:        new_handle
+					read_timeout:  tcp_default_read_timeout
+					write_timeout: tcp_default_write_timeout
+					is_blocking:   true
+				}
+			}
+			if error_code() != C.EINTR {
+				return error('accept failed')
+			}
+		}
+	}
+
 	// The blocking mode `accept()` does not support a timeout option, so `select` is used instead.
 	if l.is_blocking {
 		l.wait_for_accept()!
