@@ -2135,7 +2135,11 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 		return none
 	}
 	if node.kind != .selector || node.children_count != 1 { return none }
-	base := unalias_type(tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) or { return none })
+	mut base := unalias_type(tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) or { return none })
+	if base is SumType {
+		// After `match p { T { .. } }` or `if p is T`, `p.f` is a field of the variant.
+		base = unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+	}
 	if base is Struct {
 		field_type := tc.struct_field_type_name(base.source_type_id(), node.value) or { return none }
 		return *tc.parse_type(field_type)
@@ -2144,6 +2148,54 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 		return Type(int_)
 	}
 	return none
+}
+
+// ownership_param_selects_branch reports a `match` or an `is` whose subject is a part of the
+// parameter, when the selection of the branch only reads the subject. Only the type patterns
+// of a sum type do, because another pattern can call an operator method.
+fn (tc &TypeChecker) ownership_param_selects_branch(node &flat.Node, parameter string, param_type Type) bool {
+	if node.kind !in [.match_stmt, .is_expr] || node.children_count == 0 { return false }
+	typ := tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) or {
+		return false
+	}
+	if node.kind == .is_expr || typ is String { return true }
+	if unalias_type(typ) !is SumType { return false }
+	for i in 1 .. node.children_count {
+		branch := tc.a.child_node(node, i)
+		if branch.kind != .match_branch { return false }
+		for j in 0 .. block_body_start(branch) {
+			tc.match_type_pattern(tc.a.child_node(branch, j)) or { return false }
+		}
+	}
+	return true
+}
+
+// ownership_param_only_in_literal reports an argument such as `T{s}`, where each part of the
+// parameter is the value of a field. A callee that borrows its argument then
+// borrows the parameter too.
+fn (tc &TypeChecker) ownership_param_only_in_literal(id flat.NodeId, expected Type, parameter string, param_type Type, walk OwnershipBorrowWalk) bool {
+	if walk.depth >= 16 { return false }
+	clean := tc.ownership_unwrap_expr(id)
+	node := tc.a.node(clean)
+	if node.kind != .struct_init { return false }
+	typ := unalias_type(tc.resolve_type(clean))
+	if typ !is Struct || tc.ownership_type_has_explicit_drop(typ.source_type_id())
+		|| (unalias_type(expected) !is SumType
+			&& typ.source_type_id() != expected.source_type_id()) {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		field := tc.a.child_node(node, i)
+		if field.kind != .field_init || field.children_count != 1 { return false }
+		value := tc.a.child(field, 0)
+		if !tc.ownership_expr_mentions_name(value, parameter) { continue }
+		if _ := tc.ownership_param_projection_type(value, parameter, param_type) { continue }
+		if !tc.ownership_param_does_not_escape(value, parameter, param_type, walk.deeper())
+			&& !tc.ownership_param_only_in_literal(value, tc.resolve_type(value), parameter, param_type, walk.deeper()) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_calls_builtin_array_method reports whether the call `id` of the method
@@ -2509,6 +2561,16 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 	if tc.ownership_param_local_reference_reads(id, parameter, param_type, walk) {
 		return true
 	}
+	// `match p.f { .. }` and `p.f is T` only read the value to select a branch.
+	if tc.ownership_param_selects_branch(node, parameter, param_type) {
+		for i in 1 .. node.children_count {
+			if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type,
+				walk) {
+				return false
+			}
+		}
+		return true
+	}
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt, .sql_expr]
 		|| (node.kind == .prefix && node.op == .amp) {
 		return false
@@ -2632,6 +2694,18 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				for i in first .. node.children_count {
 					arg := if i == 0 { tc.a.child(callee, 0) } else { tc.a.child(node, i) }
 					if !tc.ownership_expr_mentions_name(arg, parameter) { continue }
+					index := i - 1 + offset
+					if tc.ownership_param_only_in_literal(arg, params[index], parameter, param_type,
+						walk.deeper())
+					{
+						if tc.ownership_parameter_borrow(name, index, params[index],
+							flat.empty_node, walk.deeper())
+						{
+							continue
+						}
+						safe = false
+						break
+					}
 					arg_type := tc.ownership_param_projection_type(arg, parameter, param_type) or {
 						// A constructor may already have copied this source parameter, or only
 						// the condition of an `if` or `match` argument reads it. The argument
@@ -2644,7 +2718,6 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 							break
 						}
 					}
-					index := i - 1 + offset
 					if value_type := tc.ownership_reference_param_value(params[index]) {
 						if arg_type.source_type_id() == value_type.source_type_id()
 							&& tc.ownership_reference_parameter_borrow(name, index, params[index],
