@@ -53,7 +53,7 @@ fn heap_attr_generated_c(name string, src string) string {
 fn test_heap_attr_struct_decl_is_heap_allocated() {
 	c_src := heap_attr_generated_c('heap_attr_decl_shape',
 		'@[heap]\nstruct Tagged {\nmut:\n\tval int\n}\n\nstruct Plain {\nmut:\n\tval int\n}\n\nfn main() {\n\ttagged := Tagged{val: 5}\n\tplain := Plain{val: 5}\n\tprintln(tagged.val + plain.val)\n}\n')
-	assert c_src.contains('main__Tagged* tagged = (main__Tagged*)memdup('), 'expected heap allocation for @[heap]-tagged struct decl, got:\n${c_src}'
+	assert c_src.contains('main__Tagged* tagged = (main__Tagged*)memdup_noscan('), 'expected heap allocation for @[heap]-tagged struct decl, got:\n${c_src}'
 
 	assert c_src.contains('main__Plain plain = (main__Plain){'), 'expected plain stack-value decl for untagged struct, got:\n${c_src}'
 }

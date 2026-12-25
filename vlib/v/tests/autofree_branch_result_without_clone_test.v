@@ -116,6 +116,142 @@ fn main() {
 }
 "
 
+// Another branch can yield a value that belongs to the caller or to a global. The result then
+// frees neither of them.
+const autofree_mixed_branch_result_source = "import os
+
+struct Call {
+	name string
+}
+
+type Element = &Call | string
+
+__global shared_elements []Element
+
+fn elements(n int) []Element {
+	mut out := []Element{}
+	out << 'e'.repeat(n)
+	return out
+}
+
+fn if_param(p []Element, own bool) int {
+	r := if own {
+		mut out := []Element{}
+		out << 'e'.repeat(5)
+		out
+	} else {
+		p
+	}
+	return size(r)
+}
+
+fn match_param(p []Element, kind int) int {
+	r := match kind {
+		0 {
+			out := elements(5)
+			out
+		}
+		else {
+			p
+		}
+	}
+	return size(r)
+}
+
+fn if_global(own bool) int {
+	r := if own {
+		out := elements(5)
+		out
+	} else {
+		shared_elements
+	}
+	return size(r)
+}
+
+fn match_global(kind int) int {
+	r := match kind {
+		0 {
+			out := elements(5)
+			out
+		}
+		else {
+			shared_elements
+		}
+	}
+	return size(r)
+}
+
+fn nested_param(p []Element, kind int) int {
+	r := if kind == 0 {
+		out := elements(5)
+		out
+	} else if kind == 1 {
+		elements(6)
+	} else {
+		match kind {
+			2 {
+				inner := elements(7)
+				inner
+			}
+			else {
+				p
+			}
+		}
+	}
+	return size(r)
+}
+
+fn returned_param(p []Element, own bool) []Element {
+	return if own {
+		out := elements(5)
+		out
+	} else {
+		p
+	}
+}
+
+fn size(items []Element) int {
+	mut n := 0
+	for item in items {
+		if item is string {
+			n += item.len
+		}
+	}
+	return n
+}
+
+fn main() {
+	n := os.args.len + 3
+	p := elements(n)
+	shared_elements = elements(n)
+	mut total := 0
+	eprintln('BEGIN borrowed')
+	for _ in 0 .. 3 {
+		total += if_param(p, false)
+		total += match_param(p, 1)
+		total += if_global(false)
+		total += match_global(1)
+		total += nested_param(p, 3)
+		r := returned_param(p, false)
+		total += size(r)
+	}
+	eprintln('END borrowed')
+	assert total == 18 * n
+	assert if_param(p, true) == 5
+	assert match_param(p, 0) == 5
+	assert if_global(true) == 5
+	assert match_global(0) == 5
+	assert nested_param(p, 0) == 5
+	assert nested_param(p, 1) == 6
+	assert nested_param(p, 2) == 7
+	r := returned_param(p, true)
+	assert size(r) == 5
+	assert size(p) == n
+	assert size(shared_elements) == n
+	println('ok')
+}
+"
+
 fn region(output string, name string) string {
 	assert output.contains('BEGIN ${name}\n'), output
 	assert output.contains('END ${name}\n'), output
@@ -150,5 +286,30 @@ fn test_autofree_branch_result_without_clone() {
 		} else {
 			assert frees <= allocs, '${mode}: ${out.output}'
 		}
+	}
+}
+
+fn test_autofree_branch_result_that_can_be_borrowed() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_mixed_branch_result_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_mixed_branch_result_source) or { panic(err) }
+	for mode in ['-no-parallel', ''] {
+		mut args := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-enable-globals', '-d', 'trace_free', '-d', 'trace_malloc', '-d',
+			'trace_vcalloc']
+		if mode != '' {
+			args << mode
+		}
+		args << ['run', source]
+		out := os.exec(args)
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		assert out.output.contains('ok'), out.output
+		r := region(out.output, 'borrowed')
+		allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
+			|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
+		frees := r.count('free ptr:')
+		assert frees <= allocs, '${mode}: a borrowed result was freed: ${out.output}'
 	}
 }

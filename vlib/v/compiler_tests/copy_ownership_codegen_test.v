@@ -406,7 +406,7 @@ fn test_fixed_array_allocators_generate_windows_c() {
 	// Scalar reads borrow the root; returning the header above must still promote it.
 	for name in ['plain_borrow_scope', 'aligned_borrow_scope'] {
 		body := generated.all_after('void ${name}(void) {').all_before('\n}')
-		assert !body.contains('memdup('), body
+		assert !body.contains('memdup'), body
 		assert !body.contains('v_free(holder);'), body
 		assert !body.contains('v_aligned_free(holder);'), body
 	}

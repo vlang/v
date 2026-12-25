@@ -16,14 +16,11 @@ const max_map_entries = 64
 // values, such as `map[string]string{}`. Nothing is known about its entries.
 fn (mut g Generator) unmodeled_map_literal(node &flat.Node, name string, mut state State) !Value {
 	file, _ := g.node_source(node)
-	children := g.a.children_of(node)
-	if g.in_contract || g.checked_type(g.modules[file], name, true)
-		|| (children.len > 1 && children.any(g.can_change(it))) {
+	if g.in_contract || g.checked_type(g.modules[file], name, true) {
 		return g.failure(node, 'unsupported map initializer')
 	}
-	for child in children { g.forget_value(child, mut state)! }
 	return Value{
-		typ:       .opaque
+		...g.unmodeled_entries(node, mut state)!
 		type_name: g.type_name_in(g.modules[file], name)
 	}
 }
@@ -48,7 +45,9 @@ fn (mut g Generator) map_literal(node &flat.Node, mut state State) !Value {
 			return g.unmodeled_map_literal(node, name, mut state)
 		}
 	} else if node.children_count == 0 {
-		return g.failure(node, 'map requires a key and element type')
+		if g.in_contract { return g.failure(node, 'map requires a key and element type') }
+		// `{}` takes the type of the place that receives it.
+		return Value{ typ: .opaque }
 	} else if g.a.child_node(node, 0).kind == .string_literal {
 		key_type = .text
 	}
@@ -170,9 +169,19 @@ fn (mut g Generator) map_find(table Value, key string) Value {
 	return Value{ typ: table.element_type, term: term, present: found }
 }
 
-fn (mut g Generator) map_lookup(table Value, id flat.NodeId, mut state State) !Value {
+// map_lookup finds the key `id` in the map `owner`, whose value was `table` before the key
+// was evaluated.
+fn (mut g Generator) map_lookup(owner flat.NodeId, table Value, id flat.NodeId, mut state State) !Value {
 	key := g.map_key(table.key_type, id, mut state)!
-	found := g.map_find(table, key)
+	mut current := table
+	name := g.a.node(g.unwrap_value(owner))
+	if name.kind == .ident {
+		// The key can change the map, as in `m[f() or { m[8] = 1 8 }]`.
+		if binding := state.bindings[name.value] {
+			if binding.value.typ == .dictionary { current = binding.value }
+		}
+	}
+	found := g.map_find(current, key)
 	// Share nested lookups when keys or values depend on earlier reads.
 	payload := g.define(found.term, found.typ)
 	return Value{ ...payload, present: found.present }
@@ -233,7 +242,7 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	}
 	table := g.expression(g.a.child(node, 1), mut state)!
 	if table.typ != .dictionary { return g.failure(node, 'expected a local map') }
-	value := g.map_lookup(table, g.a.child(node, 0), mut state)!
+	value := g.map_lookup(g.a.child(node, 1), table, g.a.child(node, 0), mut state)!
 	return Value{ typ: .boolean, term: value.present }
 }
 
@@ -248,7 +257,7 @@ fn (mut g Generator) map_store(node &flat.Node, table Value, key string, value V
 }
 
 fn (mut g Generator) map_assignment(node &flat.Node, mut state State) ! {
-	if node.children_count != 2 || node.value != '' || node.op != .assign || g.in_value_branch {
+	if node.children_count != 2 || node.value != '' || node.op != .assign {
 		return g.failure(node, 'unsupported indexed assignment')
 	}
 	index := g.a.child_node(node, 0)
@@ -271,14 +280,28 @@ fn (mut g Generator) map_assignment(node &flat.Node, mut state State) ! {
 	rhs := g.expression(rhs_id, mut state)!
 	if split { state.path = g.path_and(keyed, state.path) }
 	if active { g.check_order(g.a.child(index, 1), g.effects_since(mark, state), state)! }
-	updated := g.map_store(node, binding.value, key, rhs, state.path)!
+	// The key and the value can write to the map before this store.
+	current := state.bindings[owner.value].value
+	if current.typ != .dictionary { return g.failure(node, 'expected a mutable local map') }
+	updated := g.map_store(node, current, key, rhs, state.path)!
 	state.bindings[owner.value] = Binding{ is_mut: true, value: updated }
 }
 
 fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value, left Value, right Value) !Value {
-	if left.length == right.length { return original }
-	mut entries := left.entries.clone()
-	entries << right.entries[original.entries.len..]
+	if left.length == right.length { return left }
+	// The states can part before `original`, which is one of them where jumps join.
+	mut common := 0
+	for common < left.entries.len && common < right.entries.len
+		&& left.entries[common] == right.entries[common] {
+		common++
+	}
+	mut entries := left.entries[..common].clone()
+	for entry in left.entries[common..] {
+		entries << MapEntry{ ...entry, path: g.path_and(condition, entry.path) }
+	}
+	for entry in right.entries[common..] {
+		entries << MapEntry{ ...entry, path: g.path_and(negate(condition), entry.path) }
+	}
 	if entries.len > max_map_entries { return g.failure(node, 'map write budget exceeded') }
 	length := g.define('(ite ${condition} ${left.length} ${right.length})', .integer)
 	return Value{ ...original, entries: entries, length: length.term }
@@ -313,8 +336,29 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 		if active { state.path = g.path_and(established, state.path) }
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
-	if !needle.typ.is_scalar() && needle.typ != .text {
+	if !needle.typ.is_scalar() && needle.typ !in [.text, .opaque] {
 		return g.failure(node, 'membership in an array literal requires a scalar value')
+	}
+	if !g.in_contract && g.constant_stack.len == 0
+		&& (needle.typ == .opaque || g.a.children_of(literal).any(g.can_change(it)
+			&& !(needle.typ == .text && !g.moves_target(it)) && !g.is_c_flags(it, state))) {
+		// Whether an element is evaluated, and what it equals, is not known.
+		for id in g.a.children_of(literal) {
+			reached := g.fresh_scalar(g.source_text(g.a.node(id)), .boolean).term
+			mut yes := State{
+				bindings: state.bindings.clone()
+				path:     g.path_and(state.path, reached)
+			}
+			no := State{
+				bindings: state.bindings.clone()
+				path:     g.path_and(state.path, negate(reached))
+			}
+			g.forget_value(id, mut yes)!
+			g.merge_states(node, reached, yes, no, mut state)!
+		}
+		if needle.typ == .opaque { g.unseen_effect(node, true, mut state)! }
+		if active { state.path = g.path_and(established, state.path) }
+		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
 	mut matched := 'false'
 	for id in g.a.children_of(literal) {

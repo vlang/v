@@ -1492,3 +1492,40 @@ fn test_decompress_with_callback() {
 		assert result.stopped.total == 32768
 	}
 }
+
+fn test_decompress_with_callback_and_consumed() {
+	data := repeat_byte_block('321323', 10_000)
+	defer {
+		// All format checks share this generated input.
+		unsafe { data.free() }
+	}
+	for format in stream_formats {
+		stream := compress_test_stream(data, format)
+		mut full := ChunkAcc{}
+		res := decompress_with_callback_and_consumed(stream, count_chunk, &full)!
+		assert res.delivered == data.len
+		assert full.total == data.len
+		assert res.consumed == stream.len
+
+		mut stopped := ChunkAcc{ limit: 1 }
+		aborted := decompress_with_callback_and_consumed(stream, count_first_chunk_only, &stopped)!
+		assert stopped.chunks == 1
+		assert aborted.delivered == 32768
+		// The stream of this iteration has been used up.
+		unsafe { stream.free() }
+	}
+
+	// Trailing bytes after a raw DEFLATE stream are not consumed.
+	raw := compress_test_stream(data, .raw_deflate)
+	mut with_junk := raw.clone()
+	with_junk << [u8(0xde), 0xad]
+	mut junk_acc := ChunkAcc{}
+	junk := decompress_with_callback_and_consumed(with_junk, count_chunk, &junk_acc)!
+	assert junk.delivered == data.len
+	assert junk.consumed == raw.len
+	assert junk.consumed < with_junk.len
+	unsafe {
+		with_junk.free()
+		raw.free()
+	}
+}

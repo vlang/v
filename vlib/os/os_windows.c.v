@@ -1317,24 +1317,33 @@ pub fn get_file_handle(path string) HANDLE {
 // Ref - https://docs.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulefilenamea
 // get_module_filename retrieves the fully qualified path for the file that contains the specified module.
 // The module must have been loaded by the current process.
+// `handle` is a module handle (HMODULE), not a file handle; for a file handle,
+// GetFinalPathNameByHandleW is the right API.
 pub fn get_module_filename(handle HANDLE) !string {
-	unsafe {
-		mut sz := 4096 // Optimized length
-		mut buf := &u16(malloc_noscan(4096))
-		for {
-			status := int(C.GetModuleFileNameW(handle, voidptr(&buf), sz))
-			match status {
-				success {
-					return string_from_wide2(buf, sz)
-				}
-				else {
-					// Must handled with GetLastError and converted by FormatMessageW
-					return error('Cannot get file name from handle')
-				}
-			}
-		}
+	mut sz := 4096 // UTF-16 code units; enough for every usual module path
+	mut buf := unsafe { &u16(malloc_noscan(sz * int(sizeof(u16)))) }
+	defer {
+		// buf may have been replaced below, so this frees its final value.
+		unsafe { free(buf) }
 	}
-	panic('this should be unreachable') // TODO: remove unreachable after loop
+	for {
+		// Unlike most Win32 calls, GetModuleFileNameW returns the number of
+		// UTF-16 code units copied, and 0 only on failure. A result equal to sz
+		// means the name did not fit: it was truncated to the buffer size.
+		status := int(C.GetModuleFileNameW(handle, voidptr(buf), u32(sz)))
+		if status == 0 {
+			code := int(C.GetLastError())
+			return error_win32(code: code)
+		}
+		if status < sz {
+			return unsafe { string_from_wide2(buf, status) }
+		}
+		new_sz := sz * 2
+		buf = unsafe {
+			&u16(realloc_data(&u8(buf), sz * int(sizeof(u16)), new_sz * int(sizeof(u16))))
+		}
+		sz = new_sz
+	}
 }
 
 // Ref - https://docs.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-FormatMessageWa#parameters
@@ -1876,8 +1885,9 @@ pub fn posix_set_permission_bit(path_s string, mode u32, enable bool) {
 
 fn C.GetLongPathName(short_path &u16, long_path &u16, long_path_bufsize u32) u32
 
-// get_long_path has no meaning for *nix, but has for windows, where `c:\folder\some~1` for example
-// can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
+// get_long_path expands the 8.3 short form of a path into its long form, so that
+// `c:\folder\some~1` becomes e.g. `c:\folder\some spa ces`. A path without `~` is
+// returned as a copy of the input.
 fn get_long_path(path string) !string {
 	if !path.contains('~') {
 		return path.clone()

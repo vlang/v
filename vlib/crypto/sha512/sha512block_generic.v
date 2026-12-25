@@ -35,7 +35,8 @@ const _k = [
 @[direct_array_access; ignore_overflow]
 fn block_generic(mut dig Digest, p_ []u8) {
 	unsafe {
-		mut p := p_
+		// off is the start of the current block. See `write` for why `p_` is not resliced.
+		mut off := 0
 		mut w := [80]u64{}
 		mut h0 := dig.h[0]
 		mut h1 := dig.h[1]
@@ -45,19 +46,19 @@ fn block_generic(mut dig Digest, p_ []u8) {
 		mut h5 := dig.h[5]
 		mut h6 := dig.h[6]
 		mut h7 := dig.h[7]
-		for p.len >= chunk {
+		for p_.len - off >= chunk {
 			for i in 0 .. 16 {
-				j := i * 8
+				j := off + i * 8
 				// vfmt off
 				w[i] = (
-                     u64(p[j    ]) << 56) |
-                    (u64(p[j + 1]) << 48) |
-                    (u64(p[j + 2]) << 40) |
-                    (u64(p[j + 3]) << 32) |
-                    (u64(p[j + 4]) << 24) |
-                    (u64(p[j + 5]) << 16) |
-                    (u64(p[j + 6]) << 8)  |
-                     u64(p[j + 7]
+                     u64(p_[j    ]) << 56) |
+                    (u64(p_[j + 1]) << 48) |
+                    (u64(p_[j + 2]) << 40) |
+                    (u64(p_[j + 3]) << 32) |
+                    (u64(p_[j + 4]) << 24) |
+                    (u64(p_[j + 5]) << 16) |
+                    (u64(p_[j + 6]) << 8)  |
+                     u64(p_[j + 7]
                 )
 				// vfmt on
 			}
@@ -100,11 +101,7 @@ fn block_generic(mut dig Digest, p_ []u8) {
 			h5 += f
 			h6 += g
 			h7 += h
-			if chunk >= p.len {
-				p = []
-			} else {
-				p = p[chunk..]
-			}
+			off += chunk
 		}
 		dig.h[0] = h0
 		dig.h[1] = h1

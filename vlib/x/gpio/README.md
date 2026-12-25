@@ -2,6 +2,7 @@
 
 `x.gpio` gives access to GPIO lines through the Linux GPIO character device
 (`/dev/gpiochipN`) using the v2 ABI from `<linux/gpio.h>`.
+Compiling it needs the kernel headers of Linux 5.10 or newer.
 
 The module is implemented for Linux only. On every other platform the same
 public functions exist but return:

@@ -399,6 +399,14 @@ fn (mut g Generator) type_check(node &flat.Node, mut state State) !Value {
 			return g.failure(node, 'type checks require an unmodeled local or field')
 		}
 		// Only a local or a field is smart-cast, not a call such as `ctx.err()`.
+		saved := g.mut_place_id
+		mut place := plain
+		for g.a.node(place).kind == .selector && g.a.node(place).children_count == 1
+			&& !g.a.node(place).is_mut {
+			place = g.a.child(g.a.node(place), 0)
+		}
+		if g.a.node(place).is_mut { g.mut_place_id = int(place) }
+		defer(fn) { g.mut_place_id = saved }
 		value := g.forgotten_value(plain, mut state)!
 		if value.typ !in [.opaque, .record] {
 			return g.failure(node, 'type checks require an unmodeled local or field')
@@ -416,7 +424,7 @@ fn (mut g Generator) type_assertion(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'unsupported type assertion')
 	}
 	value := g.forgotten_value(g.a.child(node, 0), mut state)!
-	if value.typ != .opaque {
+	if value.typ == .void || value.interface_name != '' {
 		return g.failure(node, 'type assertions require an unmodeled value')
 	}
 	file, _ := g.node_source(node)
@@ -434,7 +442,11 @@ fn (mut g Generator) type_assertion(node &flat.Node, mut state State) !Value {
 fn scalar_pointee(type_text string) string {
 	if !type_text.starts_with('&') { return '' }
 	pointee := type_text[1..]
-	return if pointee in builtin_type_names && pointee != 'string' { pointee } else { '' }
+	return if pointee.trim_left('&') in builtin_type_names && pointee.trim_left('&') != 'string' {
+		pointee
+	} else {
+		''
+	}
 }
 
 fn (g &Generator) is_zero_literal(id flat.NodeId) bool {
@@ -505,12 +517,20 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		operand_id := g.a.child(node, 0)
 		if g.a.node(operand_id).kind == .struct_init { return g.expression(id, mut state)! }
+		if g.a.node(operand_id).kind == .assoc && !g.in_contract && g.constant_stack.len == 0 {
+			return g.forgotten_value(operand_id, mut state)!.address()
+		}
 		if g.is_global_address(operand_id, state) { return address }
 		if g.is_outside_address(operand_id, state) {
 			g.outside_address(node, operand_id, mut state)!
 			return address
 		}
 		root := g.address_root(operand_id) or {
+			if g.is_unmodeled_target(operand_id, state) {
+				// `&(*p).next` points into the memory behind an unmodeled pointer.
+				g.expression(operand_id, mut state)!
+				return address
+			}
 			return g.failure(node, 'an address must point into a local variable')
 		}
 		binding := state.bindings[root] or {
@@ -548,12 +568,29 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 	value := g.expression(id, mut state)!
 	// Code that later receives the struct assumes its invariant.
 	if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
+	if value.typ == .dictionary && node.kind == .map_init {
+		// A new map, which no local names.
+		return Value{ typ: .opaque, type_name: value.type_name }
+	}
 	if value.typ in [.dictionary, .channel, .worker] {
 		// Local maps and handles cannot be refreshed after unseen writes.
 		return g.failure(node, 'a map or handle cannot become an unmodeled value')
 	}
 	g.escape_value(value, state)
 	return value
+}
+
+// is_unmodeled_target reports whether a place is a field of `*p` for an unmodeled pointer `p`.
+fn (g &Generator) is_unmodeled_target(id flat.NodeId, state State) bool {
+	if g.in_contract || g.constant_stack.len > 0 { return false }
+	mut node := g.a.node(g.unwrap_value(id))
+	if node.kind != .selector { return false }
+	for node.kind in [.selector, .paren] && node.children_count == 1 {
+		node = g.a.node(g.unwrap_value(g.a.child(node, 0)))
+	}
+	if node.kind != .prefix || node.op != .mul || node.children_count != 1 { return false }
+	pointer := g.opaque_operand(g.a.child(node, 0), state) or { return false }
+	return pointer.pointer
 }
 
 // is_outside_address reports whether `&x` of the operand `x` points to memory that no
@@ -829,12 +866,24 @@ fn (g &Generator) may_write(id flat.NodeId) bool {
 	return false
 }
 
+// element_brackets finds the `[]` of an array type, or the `[3]` that starts a fixed one,
+// also after a module name.
+fn element_brackets(type_name string) ?(int, int) {
+	open := type_name.index('[') or { return none }
+	if open == 0 || type_name[open - 1] == `.` {
+		length := type_name[open + 1..].all_before(']')
+		if length != '' && length.bytes().all(it.is_digit()) { return open, open + length.len + 2 }
+	}
+	index := type_name.index('[]') or { return none }
+	return index, index + 2
+}
+
 // element_type_name names the element type of an array type such as
 // `mod.[]Foo`, keeping the module prefix that `type_key` added.
 fn element_type_name(type_name string) string {
-	index := type_name.index('[]') or { return '' }
+	index, end := element_brackets(type_name) or { return '' }
 	prefix := type_name[..index]
-	element := type_name[index + 2..]
+	element := type_name[end..]
 	if element == '' { return '' }
 	// A nested array keeps the prefix, as `mod.[]Foo`, so that its own
 	// elements name `mod.Foo`.
@@ -993,6 +1042,10 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 	if node.value_text() in g.current_generics || node.value_text().starts_with('chan ') {
 		// `T{}` runs the defaults of any struct, which can have an invariant.
 		is_channel := node.value_text().starts_with('chan ')
+		if is_channel && node.children_count == 1 && !g.in_contract && g.constant_stack.len == 0
+			&& !g.declares_checked_types() {
+			return g.unmodeled_channel(node, mut state)
+		}
 		if g.in_contract || g.constant_stack.len > 0 || node.children_count > 1
 			|| (is_channel && node.children_count == 1
 				&& g.a.child_node(g.a.child_node(node, 0), 0).kind != .int_literal)
@@ -1038,7 +1091,13 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 		type_name.all_before('[')
 	}
 	decl_id := g.struct_nodes[declared] or {
-		g.union_nodes[type_name] or { return g.failure(node, 'unsupported struct literal') }
+		g.union_nodes[type_name] or {
+			if g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() {
+				return g.failure(node, 'unsupported struct literal')
+			}
+			// No loaded file declares the type.
+			return g.unknown_struct_literal(node, type_name, true, mut state)
+		}
 	}
 	// V checks the range of a field value, which no obligation would cover.
 	decl_file, _ := g.node_source(g.a.node(decl_id))
@@ -1436,7 +1495,10 @@ fn (mut g Generator) global_read(node &flat.Node, name string) ?Value {
 	file, _ := g.node_source(node)
 	module_name := g.modules[file]
 	id := g.global_decls[module_name][name] or { return none }
-	if id == flat.empty_node { return none }
+	if id == flat.empty_node {
+		if g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() { return none }
+		return Value{ typ: .opaque }
+	}
 	decl := g.a.node(id)
 	text := decl.typ_text()
 	if text == '' {
@@ -1475,7 +1537,8 @@ fn (g &Generator) initializer_type(module_name string, decl &flat.Node) string {
 fn (g &Generator) global_kind(node &flat.Node, name string) string {
 	file, _ := g.node_source(node)
 	id := g.global_decls[g.modules[file]][name] or { return '' }
-	if id == flat.empty_node { return '' }
+	// Several files of the module declare it, for different targets.
+	if id == flat.empty_node { return 'opaque' }
 	text := g.a.node(id).typ_text()
 	if text == '' { return 'opaque' }
 	if text == 'string' || text in snapshot_element_names { return 'modeled' }
@@ -1515,7 +1578,7 @@ fn (mut g Generator) unmodeled_write(node &flat.Node, mut state State) ! {
 	g.check_unmodeled_target(node)!
 	g.check_local_effect(node)!
 	g.forget_value(g.a.child(node, 1), mut state)!
-	g.written_value = g.order_mark(g.can_change(g.a.child(node, 1)), state)
+	g.written_value = g.order_mark(true, state)
 	g.unseen_effect(node, true, mut state)!
 }
 
@@ -1534,11 +1597,23 @@ fn (g &Generator) selects_element(id flat.NodeId) bool {
 // structs are not modeled, so only the index and the value have goals.
 fn (mut g Generator) assign_element_field(node &flat.Node, owner_id flat.NodeId, mut state State) ! {
 	active := node.children_count > 1 && g.can_change(g.a.child(node, 1))
-	if g.can_change(owner_id) || (active && node.op != .assign) {
-		return g.failure(node, 'the order of a call and a write to an array element is unspecified')
-	}
 	if node.op != .assign {
 		g.unmodeled_update(node, mut state)!
+		return
+	}
+	if g.can_change(owner_id) {
+		value_id := g.a.child(node, 1)
+		mut marks := [g.order_mark(true, state)]
+		place := g.expression(owner_id, mut state)!
+		if place.typ != .opaque {
+			return g.failure(node, 'field assignment requires a mutable local struct')
+		}
+		marks << g.order_mark(true, state)
+		restart_operand(marks, mut state)
+		g.unmodeled_write(node, mut state)!
+		marks << g.written_value
+		g.join_operands([owner_id, value_id], marks, mut state)
+		g.check_operand_goals([owner_id, value_id], marks, state)!
 		return
 	}
 	start := g.order_mark(active, state)
@@ -1595,6 +1670,8 @@ fn (mut g Generator) unmodeled_update(node &flat.Node, mut state State) ! {
 	g.check_unmodeled_target(node)!
 	g.check_local_effect(node)!
 	target := g.a.child(node, 0)
+	begin := g.order_mark(g.can_change(target), state)
+	start := g.order_mark(node.children_count > 1 && g.can_change(g.a.child(node, 1)), state)
 	mut old := g.expression(target, mut state)!
 	if node.kind == .postfix {
 		g.stepped(node, old, mut state)!
@@ -1602,10 +1679,20 @@ fn (mut g Generator) unmodeled_update(node &flat.Node, mut state State) ! {
 		value_id := g.a.child(node, 1)
 		active := g.can_change(value_id)
 		mark := g.order_mark(active, state)
+		if g.can_change(target) {
+			// The value can be read before the place.
+			g.check_order(value_id, g.effects_since(begin, state), state)!
+			state.path = begin.path
+		}
 		value := g.expression(value_id, mut state)!
 		if old.typ == .opaque {
 			// The element can be read and written after the value ran.
-			if active { g.check_order(target, g.effects_since(mark, state), state)! }
+			if active {
+				goals := OperandGoals{start, start, mark}
+				if !g.recheck_operand(target, goals, state) {
+					g.check_order(target, g.effects_since(mark, state), state)!
+				}
+			}
 			// Only bitwise updates of a value of unknown width have no checks.
 			if node.op !in [.pipe_assign, .amp_assign, .xor_assign]
 				|| (value.typ != .opaque && !value.typ.is_integer()) {

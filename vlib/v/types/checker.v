@@ -7774,8 +7774,10 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 	if resolution && shape.has(.dotted) {
 		// Keep concrete caller types locked while resolving a foreign generic body.
 		// Generic bases retain their canonical specialization spelling below.
-		if tc.cur_module != 'main' && tc.cur_module.len > 0
-			&& syntax.main_base() != 0 && !flat.source_type_shape(syntax.main_base()).has(.dotted) {
+		// The reading module is the active one, or the file's when an unscoped
+		// resolution view parses compiler-produced text without rebasing bare names.
+		if syntax.main_base() != 0 && !flat.source_type_shape(syntax.main_base()).has(.dotted)
+			&& tc.type_text_reading_module() !in ['', 'main'] {
 			base_id := syntax.main_base()
 			if _ := tc.resolve_import_alias('main') {
 			} else if base_id !in tc.struct_generic_params && base_id !in tc.sum_generic_params
@@ -7806,6 +7808,15 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 		return tc.qualify_resolution_type_name(clean_id)
 	}
 	return tc.qualify_type_name(clean_id)
+}
+
+// type_text_reading_module returns the active module, or the module of the current
+// file in an unscoped resolution view.
+fn (tc &TypeChecker) type_text_reading_module() string {
+	if tc.cur_module.len > 0 {
+		return tc.cur_module
+	}
+	return tc.file_modules[tc.cur_file] or { '' }
 }
 
 // qualify_fn_type_text qualifies normalized parameter and result IDs.
@@ -19016,6 +19027,10 @@ const builtin_attribute_names = [
 	'minify',
 	'name',
 	'must_use',
+	'never_panics',
+	'total',
+	'no_io',
+	'no_nan',
 	'naked',
 	'noalloc',
 	'allocator',

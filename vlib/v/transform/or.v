@@ -458,13 +458,33 @@ fn (mut t Transformer) transform_slice_or_expr(id NodeId, node Node) NodeId {
 	} else {
 		t.make_range_index(base_expr, start, end, result_type)
 	}
-	then_block := t.make_block([t.make_named_assign(val_name, slice_call)])
+	// The array still owns the elements of its slice, so the result can need copies of them.
+	mut found_stmts := []NodeId{}
+	found_slice := t.clone_found_value(expr_id, slice_call, result_type, mut found_stmts)
+	found_stmts << t.make_named_assign(val_name, found_slice)
+	then_block := t.make_block(found_stmts)
 	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, result_type,
 		node.value, flat.empty_node))
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(bounds_ok, then_block, else_block)
 	return t.make_ident_typed(val_name, result_type)
+}
+
+// clone_found_value copies the slice or element that `values[a..b] or { ... }` or
+// `if x := values[i] {` found when ownership analysis decided that its reader needs its own copy
+// under -autofree, because the array still frees the original. The statements of the copy go to
+// `stmts`: they run only when the value was found.
+fn (mut t Transformer) clone_found_value(expr_id NodeId, value NodeId, value_type u32, mut stmts []NodeId) NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode
+		|| !t.borrowed_projection_clone_required(expr_id, value_type) {
+		return value
+	}
+	outer_pending := t.take_pending()
+	cloned := t.clone_elided_or_payload(expr_id, value, value_type)
+	t.drain_pending(mut stmts)
+	t.pending_stmts = outer_pending
+	return cloned
 }
 
 // transform_array_index_or_expr transforms transform array index or expr data for transform.
@@ -532,17 +552,17 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 		found_name := t.new_temp('arr_found')
 		opt_name := t.new_temp('arr_opt')
 		opt_decl := t.make_decl_assign_typed(opt_name, index_value0, info.value_type)
-		opt_value := t.make_named_selector(opt_name, 'value', source_value_type)
+		opt_value := t.clone_borrowed_projection(expr_id, t.make_named_selector(opt_name, 'value', source_value_type), source_value_type)
+		mut found_stmts := t.take_pending()
 		index_value := if wrap_found_value {
 			t.make_optional_some(opt_value, result_type)
 		} else {
 			opt_value
 		}
 		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
-		found_block := t.make_block_skip_scope_drops([
-			t.make_named_assign(val_name, index_value),
-			t.make_named_assign(found_name, t.make_bool_literal(true)),
-		])
+		found_stmts << t.make_named_assign(val_name, index_value)
+		found_stmts << t.make_named_assign(found_name, t.make_bool_literal(true))
+		found_block := t.make_block_skip_scope_drops(found_stmts)
 		lookup_block := t.make_block_skip_scope_drops([opt_decl,
 			t.make_if(ok_cond, found_block, flat.empty_node)])
 		missed := t.make_prefix(.not, t.make_ident(found_name))
@@ -558,27 +578,32 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 	if source_is_optional {
 		opt_name := t.new_temp('arr_opt')
 		opt_decl := t.make_decl_assign_typed(opt_name, index_value0, info.value_type)
-		opt_value := t.make_named_selector(opt_name, 'value', source_value_type)
+		opt_value := t.clone_borrowed_projection(expr_id, t.make_named_selector(opt_name, 'value', source_value_type), source_value_type)
+		mut found_stmts := t.take_pending()
 		index_value := if wrap_found_value {
 			t.make_optional_some(opt_value, result_type)
 		} else {
 			opt_value
 		}
-		assign_found := t.make_named_assign(val_name, index_value)
+		found_stmts << t.make_named_assign(val_name, index_value)
 		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
 		opt_err_expr := t.result_error_expr(t.make_ident(opt_name))
 		opt_else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
 			result_type, node.value, opt_err_expr))
 		then_block = t.make_block([opt_decl,
-			t.make_if(ok_cond, t.make_block([assign_found]), opt_else_block)])
+			t.make_if(ok_cond, t.make_block(found_stmts), opt_else_block)])
 	} else {
+		// The array still owns its element, so the result gets a copy (as for a map).
+		found_value := t.clone_borrowed_projection(expr_id, index_value0, info.value_type)
+		mut found_stmts := t.take_pending()
 		index_value := if wrap_found_value {
-			t.make_optional_some(index_value0, result_type)
+			t.make_optional_some(found_value, result_type)
 		} else {
-			index_value0
+			found_value
 		}
+		found_stmts << t.make_named_assign(val_name, index_value)
 		// Only the explicit fallback has a checker scope; the successful lookup is synthetic.
-		then_block = t.make_block_skip_scope_drops([t.make_named_assign(val_name, index_value)])
+		then_block = t.make_block_skip_scope_drops(found_stmts)
 	}
 	mut opt_else := flat.empty_node
 	if info.base_optional {

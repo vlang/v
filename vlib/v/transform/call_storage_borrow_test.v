@@ -1,3 +1,4 @@
+// vtest batch: allowed
 module transform
 
 import os
@@ -94,7 +95,7 @@ fn test_mut_field_argument_of_storage_borrow_keeps_local_on_stack() {
 	generated := gen.gen_with_used(a, used, &tc)
 	for name in ['make', 'make_nested'] {
 		body := call_storage_borrow_function_body(generated, name)
-		assert !body.contains('memdup('), '${name}: ${body}'
+		assert !body.contains('memdup'), '${name}: ${body}'
 	}
 	// A callee that keeps the field address, or a pointer held in the field, still
 	// moves the matching local to the heap.
@@ -359,12 +360,13 @@ fn test_relayed_and_explicitly_borrowed_locals_stay_on_the_stack() {
 		generated := gen.gen_with_used(a, used, &tc)
 		for name in ['shape1', 'shape2', 'read_chain'] {
 			body := call_storage_borrow_function_body(generated, name)
-			assert !body.contains('memdup('), '${name}: ${body}'
+			assert !body.contains('memdup'), '${name}: ${body}'
 		}
 		for name in ['retain_chain', 'retain_method', 'retain_recursive', 'retain_address',
 			'retain_loop_in_if', 'retain_loop_in_or', 'retain_alias_and_borrow'] {
 			body := call_storage_borrow_function_body(generated, name)
-			assert body.contains('memdup('), '${name}: ${body}'
+			// `Cols` holds no pointers, unlike the other promoted locals.
+			assert body.contains('memdup'), '${name}: ${body}'
 		}
 	}
 	run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-enable-globals',
@@ -445,7 +447,7 @@ fn test_fn_value_callee_borrows_mut_argument() {
 		generated := gen.gen_with_used(a, used, &tc)
 		for name in ['via_param', 'via_field', 'via_local'] {
 			body := call_storage_borrow_function_body(generated, name)
-			assert !body.contains('memdup('), '${name}: ${body}'
+			assert !body.contains('memdup'), '${name}: ${body}'
 		}
 	}
 	run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', 'run', path])

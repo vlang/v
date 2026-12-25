@@ -222,15 +222,19 @@ fn test_builder_str_returns_do_not_promote_receiver_storage() {
 		for name in ['builder_direct', 'builder_temporary', 'builder_manualfree',
 			'builder_consumed_result', 'os__join_path', 'os__join_path_single'] {
 			body := builder_str_escape_function_body(generated, name)
-			assert !body.contains('memdup('), '${mode} ${name}: ${body}'
+			assert !body.contains('memdup'), '${mode} ${name}: ${body}'
 		}
 
 		compile := results[2 * i + 1]
 		assert compile.exit_code == 0, '${mode}: ${compile.output}'
 		negative := os.read_file('${program}_negative.c')!
-		for name in ['borrowed_builder_string', 'escaping_builder'] {
+		// The fixed array holds no pointers; the escaping builder holds its buffer.
+		for name, helper in {
+			'borrowed_builder_string': 'memdup_noscan('
+			'escaping_builder':        'memdup('
+		} {
 			body := builder_str_escape_function_body(negative, name)
-			assert body.contains('memdup('), '${mode} ${name}: ${body}'
+			assert body.contains(helper), '${mode} ${name}: ${body}'
 		}
 	}
 }

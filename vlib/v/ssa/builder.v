@@ -13414,6 +13414,12 @@ fn (mut b Builder) sizeof_expr_operand(id flat.NodeId) int {
 			return b.m.type_size(b.float_literal_type(id, node))
 		}
 		else {
+			// The checker records a type for only some expression nodes, so
+			// resolve the remaining ones (an arithmetic operand, for example)
+			// instead of reporting a size of 0.
+			if b.tc != unsafe { nil } {
+				return b.sizeof_type_name(b.tc.resolve_type(id).source_type_id())
+			}
 			return 0
 		}
 	}

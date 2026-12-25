@@ -48,6 +48,54 @@ fn (g &Generator) is_plain_number(id flat.NodeId) bool {
 	}
 }
 
+// is_known_number reports whether an operand is a number of a builtin type, also one that
+// a local holds.
+fn (g &Generator) is_known_number(id flat.NodeId, state State) bool {
+	if g.is_plain_number(id) { return true }
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return match node.kind {
+		.ident {
+			node.children_count == 0 && node.value in state.bindings
+				&& (state.bindings[node.value].value.typ.is_integer()
+					|| state.bindings[node.value].value.typ.is_float())
+				&& state.bindings[node.value].value.enum_name == ''
+		}
+		.index {
+			node.children_count == 2 && node.value == '' && node.op == .none
+				&& g.a.child_node(node, 0).kind == .ident
+				&& g.a.child_node(node, 0).value in state.bindings
+				&& state.bindings[g.a.child_node(node, 0).value].value.typ == .array
+				&& state.bindings[g.a.child_node(node, 0).value].value.element_type.is_integer()
+				&& g.is_known_number(g.a.child(node, 1), state)
+		}
+		.paren, .prefix, .infix {
+			node.op != .arrow && node.children_count > 0 && !g.numbers_overload(node.op)
+				&& g.a.children_of(node).all(g.is_known_number(it, state))
+		}
+		else {
+			false
+		}
+	}
+}
+
+// numbers_overload reports whether an alias, which can be one of a number, overloads `op`.
+fn (g &Generator) numbers_overload(op flat.Op) bool {
+	symbol := operator_symbol(op)
+	if symbol == '' || !g.overloads[symbol] { return false }
+	return g.signatures.keys().any(it.ends_with('.${symbol}')
+		&& it.all_before_last('.') in g.aliases)
+}
+
+// is_steady_place reports whether evaluating the place `s.rows[i + 1]` runs no code. The
+// types of the locals tell that its operators are the builtin ones.
+fn (g &Generator) is_steady_place(id flat.NodeId, state State) bool {
+	if !g.can_change(id) || g.is_known_number(id, state) { return true }
+	node := g.a.node(id)
+	return node.kind in [.index, .selector, .paren] && node.children_count > 0
+		&& g.a.children_of(node).all(g.is_steady_place(it, state))
+}
+
 // OrderMark records the locals and the unseen effects at one point.
 struct OrderMark {
 	bindings map[string]Binding
@@ -255,9 +303,16 @@ fn (mut g Generator) settle_operand(id flat.NodeId, value Value, goals OperandGo
 // the goals so far and these cover every order. A goal of the code that receives the
 // operand, such as a range of a parameter, is not repeated.
 fn (mut g Generator) recheck_operand(id flat.NodeId, goals OperandGoals, state State) bool {
-	if g.can_change(id) || g.in_contract || g.constant_stack.len > 0 { return false }
-	for goal in g.obligations[goals.before.goals..goals.after.goals] {
-		if goal.safety_path == '' || !g.contains_node(id, goal.safety_node) { return false }
+	if g.in_contract || g.constant_stack.len > 0 { return false }
+	// An operand with calls runs once more, which must neither leave the function nor
+	// a loop a second time. Operands nest, and so do their repetitions.
+	repeats_calls := g.can_change(id)
+	if repeats_calls && (g.rechecks >= 2 || g.can_leave(id)) { return false }
+	first_goals := g.obligations[goals.before.goals..goals.after.goals].clone()
+	if !repeats_calls {
+		for goal in first_goals {
+			if goal.safety_path == '' || !g.contains_node(id, goal.safety_node) { return false }
+		}
 	}
 	mut after := State{
 		bindings: state.bindings.clone()
@@ -275,12 +330,49 @@ fn (mut g Generator) recheck_operand(id flat.NodeId, goals OperandGoals, state S
 		}
 	}
 	g.memory_write()
+	return g.repeat_goals(id, if repeats_calls { first_goals } else { []&Obligation{} }, mut after)
+}
+
+// repeat_goals evaluates an operand again in another state, for its goals only. Each
+// of the goals in `first` has to come up again: others belong to the receiver.
+fn (mut g Generator) repeat_goals(id flat.NodeId, first []&Obligation, mut after State) bool {
 	count := g.obligations.len
+	effects := g.memory_effects
+	present := g.abstract_present
+	unseen := g.current_calls_unseen
+	g.rechecks++
+	defer {
+		g.rechecks--
+		g.memory_effects = effects
+		g.abstract_present = present
+		g.current_calls_unseen = unseen
+	}
 	g.forgotten_value(id, mut after) or {
 		g.obligations = g.obligations[..count].clone()
 		return false
 	}
+	mut repeated := map[string]bool{}
+	for goal in g.obligations[count..] { repeated[goal_key(goal)] = true }
+	if first.any(!repeated[goal_key(it)]) {
+		g.obligations = g.obligations[..count].clone()
+		return false
+	}
 	return true
+}
+
+fn goal_key(goal &Obligation) string {
+	return '${goal.kind} ${goal.file}:${goal.line}:${goal.column} ${goal.description}'
+}
+
+// can_leave reports whether evaluating an expression can leave the function or a loop
+// around it, or starts a thread.
+fn (g &Generator) can_leave(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.break_stmt, .continue_stmt, .return_stmt, .or_expr, .spawn_expr, .fn_literal] {
+		return true
+	}
+	return g.a.children_of(node).any(g.can_leave(it))
 }
 
 // contains_node reports whether `goal` is an expression inside another one.
@@ -480,4 +572,21 @@ fn (g &Generator) is_changed_operand(id flat.NodeId, index int, marks []OrderMar
 		}
 	}
 	return false
+}
+
+// recheck_before checks the goals of an operand that is evaluated later also in the
+// state `before` the operand that has `effects`.
+fn (mut g Generator) recheck_before(id flat.NodeId, before OrderMark, effects OrderEffects, state State) bool {
+	if g.in_contract || g.constant_stack.len > 0 || g.rechecks >= 2 || g.can_leave(id)
+		|| !g.reads_changed(id, effects, state) {
+		return false
+	}
+	mut earlier := State{
+		bindings: before.bindings.clone()
+		path:     before.path
+	}
+	g.memory_epoch++
+	repeated := g.repeat_goals(id, [], mut earlier)
+	g.memory_epoch++
+	return repeated
 }
