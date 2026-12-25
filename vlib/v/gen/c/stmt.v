@@ -2130,12 +2130,18 @@ fn (mut g FlatGen) gen_ownership_drop_value_inner(typ types.Type, expr string, d
 			if method.len > 0 {
 				drop_cname := if g.tc.autofree_mode {
 					decl_module := g.tc.struct_module_for_type(typ.source_type_id())
-					method_module := if decl_module.len > 0 {
+					method_parts := method.split('.')
+					method_module := if method_parts.len > 2 {
+						// A fully qualified method already names its module.
+						method_parts[..method_parts.len - 2].join('.')
+					} else if decl_module.len > 0 {
 						decl_module
 					} else if flat.source_type_shape(typ.source_type_id()).has(.dotted) {
 						flat.source_type_name(flat.source_type_syntax(typ.source_type_id()).qualifier())
 					} else {
-						g.tc.cur_module
+						// A short method key is only registered for main-module types.
+						// Never borrow the module of the generic container being expanded.
+						'main'
 					}
 					local_method := method.trim_string_left('${method_module}.')
 					g.qualified_fn_name_in_module_c(method_module, local_method)
