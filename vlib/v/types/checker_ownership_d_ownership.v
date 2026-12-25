@@ -13443,9 +13443,11 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 	// Autofree keeps V1's aliasing semantics for an element read from a by-value
 	// parameter, as for a guard binding (`if val := t[k]`): the caller keeps owning the
-	// element, so the local neither moves it out of the container nor drops it.
+	// element, so the local neither moves it out of the container nor drops it. The local of a
+	// `@[manualfree]` body can leave the function without a copy, so there it gets a clone.
 	if tc.autofree_mode && lhs_name != rhs_name && !lhs_name.contains_any('.[')
-		&& tc.ownership_expr_is_value_param_element(rhs_id) {
+		&& tc.ownership_expr_is_value_param_element(rhs_id)
+		&& !tc.ownership_manualfree_read_needs_clone(rhs_id) {
 		st.owned_vars.delete(lhs_name)
 		st.owned_var_types.delete(lhs_name)
 		return
@@ -20743,71 +20745,255 @@ fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool
 }
 
 // ownership_manualfree_read_is_alias reports whether a `@[manualfree]` body reads the element
-// `id` without a copy, as V does without autofree. The body manages the storage of its own
-// local containers. The element of another container can be shared only by a local that the
-// body reads, because its owner still frees it.
+// `id` without a copy, as V does without autofree. The container keeps the element and can free
+// it at any time, so only a new local that the body just reads can share it, and only when no
+// code that runs while the local is visible can replace, delete or free the element.
 fn (tc &TypeChecker) ownership_manualfree_read_is_alias(id flat.NodeId) bool {
 	if !tc.ownership_cur_fn_is_manualfree() { return false }
-	clean_id := tc.ownership_unwrap_expr(id)
-	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .index { return false }
-	if root := tc.ownership_projection_root_ident(clean_id) {
-		if root !in tc.fn_context.value_param_owners && root !in tc.fn_context.mut_param_owners
-			&& !tc.ownership_projection_reads_through_pointer(clean_id)
-			&& !tc.ownership_expr_reads_const_storage(clean_id)
-			&& root in tc.ownership.owned_vars {
-			return true
+	read_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(read_id) || !tc.ownership_reads_named_container(read_id) { return false }
+	// Find the declaration `x := m[k]` or `x := m[k] or { ... }`.
+	mut decl := tc.direct_parent_id(read_id)
+	mut value := read_id
+	for tc.valid_node_id(decl) {
+		node := tc.a.node(decl)
+		if node.kind !in [.paren, .or_expr] || tc.a.child(node, 0) != value { break }
+		value = decl
+		decl = tc.direct_parent_id(decl)
+	}
+	if !tc.valid_node_id(decl) { return false }
+	decl_node := tc.a.node(decl)
+	if decl_node.kind != .decl_assign || decl_node.children_count != 2
+		|| tc.a.child(decl_node, 1) != value || tc.a.child_node(decl_node, 0).kind != .ident {
+		return false
+	}
+	scope := tc.direct_parent_id(decl)
+	if !tc.valid_node_id(scope) { return false }
+	scope_node := tc.a.node(scope)
+	if scope_node.kind !in [.fn_decl, .block, .match_branch, .for_stmt, .for_in_stmt] {
+		return false
+	}
+	name := tc.a.child_node(decl_node, 0).value
+	mut visible := false
+	for i in 0 .. scope_node.children_count {
+		child := tc.a.child(scope_node, i)
+		if child == decl {
+			visible = true
+		} else if visible && (!tc.ownership_keeps_container_elements(child)
+			|| !tc.ownership_shared_value_is_only_read(child, name)) {
+			return false
 		}
 	}
-	fn_id := flat.NodeId(tc.cur_fn_node_id)
-	decl := tc.ownership_decl_that_reads(fn_id, clean_id) or { return false }
-	name := tc.a.child_node(tc.a.node(decl), 0).value
-	return tc.ownership_local_is_only_read(fn_id, decl, name, tc.resolve_type(clean_id))
+	return visible
 }
 
-// ownership_projection_root_ident returns the variable that `a.b[i].c` starts from.
-fn (tc &TypeChecker) ownership_projection_root_ident(id flat.NodeId) ?string {
+// ownership_manualfree_read_needs_clone reports whether a `@[manualfree]` body reads the element
+// `id` in a way that needs its own copy, and the type of the element allows that copy.
+fn (tc &TypeChecker) ownership_manualfree_read_needs_clone(id flat.NodeId) bool {
+	if !tc.ownership_cur_fn_is_manualfree() || tc.ownership_manualfree_read_is_alias(id) {
+		return false
+	}
+	typ := tc.resolve_type(id)
+	return tc.ownership_type_requires_destruction(typ)
+		&& !tc.ownership_autofree_index_read_moves(typ)
+		&& tc.ownership_borrowed_copy_missing_clone(id, typ) == none
+}
+
+// ownership_reads_named_container reports whether `id` reads an element of a builtin container
+// in a variable or in its fields, as in `a.b[i].c[j]`.
+fn (tc &TypeChecker) ownership_reads_named_container(id flat.NodeId) bool {
+	if tc.a.node(id).kind != .index { return false }
 	mut cur := id
 	for tc.valid_node_id(cur) {
 		node := tc.a.node(cur)
-		if node.kind == .ident { return node.value }
-		if node.kind !in [.paren, .selector, .index] || node.children_count == 0 { return none }
+		if node.kind == .ident { return true }
+		if node.kind !in [.paren, .selector, .index] || node.children_count == 0 { return false }
+		cur = tc.a.child(node, 0)
+		if node.kind == .index && !tc.ownership_is_builtin_container(cur) { return false }
+	}
+	return false
+}
+
+// ownership_shared_value_is_only_read reports whether `id` only copies scalars out of the
+// variable `name`, or reads its strings on the spot. A returned or stored part would share its
+// storage with the container. `id` must pass ownership_keeps_container_elements.
+fn (tc &TypeChecker) ownership_shared_value_is_only_read(id flat.NodeId, name string) bool {
+	if !tc.ownership_expr_mentions_name(id, name) { return true }
+	node := tc.a.node(id)
+	mut first := 0
+	match node.kind {
+		.ident, .selector, .index {
+			return tc.ownership_is_scalar_value(id) && tc.ownership_shared_projection_is_read(id, name)
+		}
+		.infix, .string_interp, .call {
+			// These read their operands, which are plain values.
+			for i in 0 .. node.children_count {
+				mut part := tc.a.child(node, i)
+				part_node := tc.a.node(part)
+				if (part_node.kind == .directive || node.kind == .call) && part_node.children_count == 1 {
+					part = tc.a.child(part_node, 0)
+				}
+				if !tc.ownership_shared_projection_is_read(part, name) { return false }
+			}
+			return true
+		}
+		.in_expr, .match_stmt {
+			if !tc.ownership_shared_projection_is_read(tc.a.child(node, 0), name) { return false }
+			first = 1
+		}
+		.for_in_stmt {
+			// The loop variables can share the elements of the value.
+			container := tc.a.child(node, 2)
+			if tc.ownership_expr_mentions_name(container, name) && tc.a.node(container).kind != .range {
+				if node.op == .amp || !tc.ownership_shared_projection_is_read(container, name) {
+					return false
+				}
+				for i in 0 .. 2 {
+					var := tc.a.child_node(node, i)
+					if var.kind == .empty || var.value in ['', '_'] { continue }
+					if var.kind != .ident || var.value == name { return false }
+					for j in 3 .. node.children_count {
+						if !tc.ownership_shared_value_is_only_read(tc.a.child(node, j), var.value) {
+							return false
+						}
+					}
+				}
+				first = 3
+			}
+		}
+		else {}
+	}
+	for i in first .. node.children_count {
+		if !tc.ownership_shared_value_is_only_read(tc.a.child(node, i), name) { return false }
+	}
+	return true
+}
+
+// ownership_shared_projection_is_read is ownership_shared_value_is_only_read for an operand
+// that the surrounding expression only reads, such as `x.names[i]` in `x.names[i] == 'a'`.
+fn (tc &TypeChecker) ownership_shared_projection_is_read(id flat.NodeId, name string) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return true }
+		if node.kind !in [.paren, .selector, .index] || node.children_count == 0 { break }
+		for i in 1 .. node.children_count {
+			if !tc.ownership_shared_value_is_only_read(tc.a.child(node, i), name) { return false }
+		}
 		cur = tc.a.child(node, 0)
 	}
-	return none
+	return tc.ownership_shared_value_is_only_read(cur, name)
 }
 
-// ownership_decl_that_reads finds the declaration `x := m[k]` or `x := m[k] or { ... }` of
-// the element read `read_id`.
-fn (tc &TypeChecker) ownership_decl_that_reads(id flat.NodeId, read_id flat.NodeId) ?flat.NodeId {
-	if !tc.valid_node_id(id) { return none }
+fn (tc &TypeChecker) ownership_is_scalar_value(id flat.NodeId) bool {
+	return match unalias_type(tc.resolve_type(id)) {
+		Primitive, Char, Rune, ISize, USize, Enum { true }
+		else { false }
+	}
+}
+
+fn (tc &TypeChecker) ownership_is_builtin_container(id flat.NodeId) bool {
+	return match unalias_type(tc.resolve_type(id)) {
+		Array, ArrayFixed, Map, String { true }
+		else { false }
+	}
+}
+
+// ownership_is_plain_value reports whether `id` is a scalar or a string. Its operators, its
+// comparison and its text form are builtin, so they run no user code.
+fn (tc &TypeChecker) ownership_is_plain_value(id flat.NodeId) bool {
+	return match tc.resolve_type(id) {
+		Primitive, Char, Rune, ISize, USize, String { true }
+		else { false }
+	}
+}
+
+// ownership_keeps_container_elements reports whether the code `id` surely frees no element of
+// any container. The code can reach a container through another name, a pointer or a global, so
+// this accepts only code that changes nothing but scalar locals and calls no user function.
+fn (tc &TypeChecker) ownership_keeps_container_elements(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) { return true }
 	node := tc.a.node(id)
-	if node.kind == .decl_assign && node.children_count == 2
-		&& tc.a.child_node(node, 0).kind == .ident {
-		mut value := tc.ownership_unwrap_expr(tc.a.child(node, 1))
-		if tc.valid_node_id(value) && tc.a.node(value).kind == .or_expr
-			&& tc.a.node(value).children_count > 0 {
-			value = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(value), 0))
+	match node.kind {
+		.empty, .int_literal, .float_literal, .bool_literal, .char_literal, .string_literal,
+		.ident,
+		.enum_val, .nil_literal, .none_expr, .paren, .selector, .if_expr, .or_expr, .range,
+		.is_expr, .expr_stmt, .return_stmt, .block, .for_stmt, .break_stmt, .continue_stmt,
+		.match_branch, .assert_stmt {
 		}
-		if value == read_id { return id }
-	}
-	for i in 0 .. node.children_count {
-		if decl := tc.ownership_decl_that_reads(tc.a.child(node, i), read_id) { return decl }
-	}
-	return none
-}
-
-fn (tc &TypeChecker) ownership_local_is_only_read(id flat.NodeId, decl flat.NodeId, name string, typ Type) bool {
-	if id == decl || !tc.ownership_expr_mentions_name(id, name) { return true }
-	node := tc.a.node(id)
-	if node.kind in [.fn_decl, .block, .if_expr, .for_stmt, .expr_stmt] {
-		for i in 0 .. node.children_count {
-			if !tc.ownership_local_is_only_read(tc.a.child(node, i), decl, name, typ) {
+		.prefix {
+			if node.op !in [.minus, .not, .bit_not] { return false }
+		}
+		.infix {
+			for i in 0 .. node.children_count {
+				if !tc.ownership_is_plain_value(tc.a.child(node, i)) { return false }
+			}
+		}
+		.string_interp {
+			for i in 0 .. node.children_count {
+				mut part := tc.a.child(node, i)
+				part_node := tc.a.node(part)
+				if part_node.kind == .directive && part_node.children_count == 1 {
+					part = tc.a.child(part_node, 0)
+				}
+				if !tc.ownership_is_plain_value(part)
+					|| !tc.ownership_keeps_container_elements(part) {
+					return false
+				}
+			}
+			return true
+		}
+		.cast_expr {
+			if !tc.ownership_is_plain_value(id) { return false }
+		}
+		.in_expr, .match_stmt {
+			if node.children_count == 0 || !tc.ownership_is_plain_value(tc.a.child(node, 0)) {
 				return false
 			}
 		}
-		return true
+		.index {
+			if node.children_count == 0 || !tc.ownership_is_builtin_container(tc.a.child(node, 0)) {
+				return false
+			}
+		}
+		.for_in_stmt {
+			if node.children_count < 3 { return false }
+			container := tc.a.child(node, 2)
+			if tc.a.node(container).kind != .range && !tc.ownership_is_plain_value(container)
+				&& !tc.ownership_is_builtin_container(container) {
+				return false
+			}
+		}
+		.decl_assign {
+			for i := 0; i < node.children_count; i += 2 {
+				if tc.a.child_node(node, i).kind != .ident { return false }
+			}
+		}
+		.assign, .postfix {
+			if node.kind == .assign && node.children_count != 2 { return false }
+			target := tc.a.child(node, 0)
+			if tc.a.node(target).kind != .ident || !tc.ownership_is_plain_value(target)
+				|| tc.resolve_type(target) is String {
+				return false
+			}
+		}
+		.call {
+			// `s.clone()` only reads the string.
+			callee := tc.a.child_node(node, 0)
+			name := tc.resolved_call_name(id) or { return false }
+			return name == 'string.clone' && tc.ownership_fn_declared_in_builtin(name)
+				&& node.children_count == 1 && callee.kind == .selector
+				&& callee.children_count == 1
+				&& tc.ownership_keeps_container_elements(tc.a.child(callee, 0))
+		}
+		else {
+			return false
+		}
 	}
-	return tc.ownership_param_does_not_escape(id, name, typ, 0)
+	for i in 0 .. node.children_count {
+		if !tc.ownership_keeps_container_elements(tc.a.child(node, i)) { return false }
+	}
+	return true
 }
 
 // ownership_autofree_index_read_moves reports whether an autofree read of a container
