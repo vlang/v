@@ -11,9 +11,30 @@ const max_expanded_loop_steps = 8
 // Other loops push an inactive frame, so their jumps remain unsupported.
 struct LoopFrame {
 	active bool
+	// The label before the loop, or ''.
+	label string
+	// How many defers were registered before the iteration.
+	defers int
 mut:
 	breaks    []State
 	continues []State
+}
+
+// JumpScope is a scope that gives `name` another value, such as the arm of a smart-cast.
+// A jump out of it restores the outer one.
+struct JumpScope {
+	name  string
+	outer Binding
+	loops int
+}
+
+// loop_frame returns the frame for one iteration of the loop `node`.
+fn (g &Generator) loop_frame(node &flat.Node) LoopFrame {
+	return LoopFrame{
+		active: true
+		label:  g.loop_labels[u64(voidptr(node))]
+		defers: g.deferred.len
+	}
 }
 
 // expanded_loop translates `for condition { body }` by guarded expansion:
@@ -110,7 +131,7 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 			bindings: current.bindings.clone()
 			path:     g.path_and(current.path, guard.term)
 		}
-		g.loop_frames << LoopFrame{ active: true }
+		g.loop_frames << g.loop_frame(node)
 		g.statements(body, mut iteration) or {
 			g.loop_frames.delete_last()
 			return err
@@ -141,6 +162,18 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 	guard := g.loop_guard(node, condition_id, mut current)!
 	g.obligation(node, 'loop exits within ${steps} iterations: ${g.source_text(g.a.node(condition_id))}',
 		negate(guard.term), current.path)
+	if g.with_context {
+		guard_node := g.a.node(condition_id)
+		if guard_node.kind == .infix && guard_node.op in [.lt, .gt] {
+			left := g.a.child_node(guard_node, 0)
+			right := g.a.child_node(guard_node, 1)
+			if left.kind == .ident && right.kind in [.ident, .int_literal] {
+				op := if guard_node.op == .lt { '<=' } else { '>=' }
+				last := g.obligations.len - 1
+				g.obligations[last] = Obligation{ ...g.obligations[last], candidate: "assert ${left.value} ${op} ${g.source_text(right)}, 'invariant'" }
+			}
+		}
+	}
 	// The goal above excludes further iterations on this path.
 	exits << State{
 		bindings: current.bindings.clone()
@@ -172,24 +205,51 @@ fn (mut g Generator) join_states(node &flat.Node, names []string, first State, s
 	return joined
 }
 
-// loop_jump records an unlabelled `break` or `continue` of an expanded loop.
+// labels_loop reports whether a statement is the label of the loop after it, and
+// records the label for the jumps to this loop.
+fn (mut g Generator) labels_loop(ids []flat.NodeId, index int) bool {
+	label := g.a.node(ids[index])
+	if label.kind != .label_stmt || index + 1 >= ids.len { return false }
+	loop := g.a.node(ids[index + 1])
+	if loop.kind !in [.for_stmt, .for_in_stmt] { return false }
+	g.loop_labels[u64(voidptr(loop))] = label.value
+	return true
+}
+
+// loop_jump records a `break` or `continue` of an expanded loop, which can name an outer
+// loop by its label.
 fn (mut g Generator) loop_jump(node &flat.Node, mut state State) ! {
-	if node.value != '' || node.children_count != 0 {
-		return g.failure(node, 'labelled loop jumps are unsupported')
+	if node.children_count != 0 { return g.failure(node, 'unsupported loop jump') }
+	mut index := g.loop_frames.len - 1
+	for index >= 0 && node.value != '' && g.loop_frames[index].label != node.value {
+		if !g.loop_frames[index].active { break }
+		index--
 	}
-	if g.loop_frames.len == 0 || !g.loop_frames.last().active || g.in_defer {
+	if index < 0 || !g.loop_frames[index].active || g.in_defer {
 		return g.failure(node, 'loop jumps are supported only in expanded loops')
 	}
 	mut jumped := State{
 		bindings: state.bindings.clone()
 		path:     state.path
 	}
+	leaves_arm := g.jump_scopes.any(it.loops > index)
+	if g.deferred.len > g.loop_frames[index].defers {
+		// The jump leaves the blocks of these defers, which run now.
+		if leaves_arm {
+			return g.failure(node, 'a jump that runs a defer cannot leave a smart-cast match arm')
+		}
+		jumped = g.run_defers_from(g.loop_frames[index].defers, jumped)!
+	}
 	for i := g.err_scopes.len - 1; i >= 0; i-- {
 		scope := g.err_scopes[i]
-		if scope.loops < g.loop_frames.len { break }
+		if scope.loops <= index { break }
 		restore_err(mut jumped, scope.had, scope.outer)
 	}
-	index := g.loop_frames.len - 1
+	for i := g.jump_scopes.len - 1; i >= 0; i-- {
+		scope := g.jump_scopes[i]
+		if scope.loops <= index { break }
+		jumped.bindings[scope.name] = scope.outer
+	}
 	if node.kind == .break_stmt {
 		g.loop_frames[index].breaks << jumped
 	} else {
@@ -230,7 +290,8 @@ fn (mut g Generator) increment(node &flat.Node, mut state State) ! {
 	previous := state.bindings[target.value] or {
 		return g.failure(target, 'unknown variable `${target.value}`')
 	}
-	if !previous.is_mut {
+	if !previous.is_mut && previous.value.typ != .opaque {
+		// V lets `unsafe` code step an immutable pointer.
 		return g.failure(target, 'increment requires a mutable integer variable')
 	}
 	if previous.value.typ == .opaque {
@@ -249,7 +310,8 @@ fn (g &Generator) can_leave_loop(id flat.NodeId, depth int) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	if node.kind == .return_stmt { return true }
-	if node.kind == .break_stmt && depth == 0 && node.value == '' { return true }
+	// A label can name this loop.
+	if node.kind == .break_stmt && (depth == 0 || node.value != '') { return true }
 	nested := if node.kind in [.for_stmt, .for_in_stmt] { depth + 1 } else { depth }
 	return g.a.children_of(node).any(g.can_leave_loop(it, nested))
 }

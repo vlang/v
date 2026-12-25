@@ -28,6 +28,8 @@ fn main() {}")!
 	goal := report['goals']!.as_array()[0].as_map()
 	assert goal['counterexample']!.as_array()[0].as_map()['value']!.str() == '1'
 	assert goal['obligation']!.as_map()['path_condition']!.str() != ''
+	smtlib := goal['obligation']!.as_map()['smtlib']!.str()
+	assert smtlib.starts_with('(set-logic ') && smtlib.contains('(check-sat)'), smtlib
 	good := os.exec([...verify, '--only', 'optimized', '--equivalent', 'reference', source])
 	assert good.exit_code == 0, good.output
 	assert good.output.contains('"result":"proved"')
@@ -92,4 +94,61 @@ fn optimized(y u32) u32 { return 3 & y }'
 	assert os.exec(check).exit_code == 2
 	os.write_file(source, code.replace('3 & y', '2 & y'))!
 	assert os.exec(check).exit_code == 2
+}
+
+fn test_agent_incremental_replay_and_effects() ! {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	dir := os.join_path(os.vtmp_dir(), 'verify_followups_' + rand.uuid_v4())
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'checks.v')
+	regression := os.join_path(dir, 'cases_test.v')
+	cache := os.join_path(dir, 'cache')
+	cert := os.join_path(dir, 'proof')
+	verify := [@VEXE, '-no-prod-options', 'verify', '--agent', '--jobs', '1']
+	args := [...verify, '--solver', solver]
+	code := 'module main
+fn positive(x u8) requires x > 0 { assert x != 0 }
+fn check(x int) { assert x != 1 }'
+	os.write_file(source, code)!
+	run := os.exec([...args, '--incremental', cache, '--emit-tests', regression, source])
+	assert run.exit_code == 1, run.output
+	assert os.read_file(regression)!.contains('check(int(1))')
+	assert os.exec([@VEXE, '-silent', regression]).exit_code != 0
+	assert os.exec([...args, '--emit-tests', regression, source]).exit_code == 2
+	os.write_file(source, code.replace('x != 1', 'x == x'))!
+	fixed := os.exec([@VEXE, '-silent', regression])
+	assert fixed.exit_code == 0, fixed.output
+	next := os.exec([...args, '--incremental', cache, source])
+	assert next.exit_code == 0, next.output
+	report := json2.decode[map[string]json2.Any](next.output)!
+	assert report['cached']!.int() == 2, next.output
+	assert report['reused_functions']!.as_array().map(it.str()) == ['positive']
+	assert report['rechecked_functions']!.as_array().map(it.str()) == ['check']
+	policies := ['--require', 'no_alloc,no_write,no_io', '--only', 'positive']
+	written := os.exec([...args, ...policies, '--emit-certificate', cert, source])
+	assert written.exit_code == 0, written.output
+	replay := [...verify, '--solver', os.join_path(dir, 'missing'), ...policies, '--check-certificate',
+		cert, source]
+	checked := os.exec(replay)
+	assert checked.exit_code == 0 && checked.output.contains('"proved":2'), checked.output
+	os.write_file(cert, os.read_file(cert)!.replace('unsat', 'sat'))!
+	assert os.exec(replay).exit_code == 2
+	os.write_file(source, "module main
+fn hole(x int) {
+	\$if v_proof ? {
+		assert x == x, 'hole: check'
+	}
+}")!
+	open := os.exec([...args, source])
+	assert open.exit_code == 1 && open.output.contains('"suggestion":"assert x == x"'), open.output
+	os.write_file(source, 'module main
+fn echo(x int) int { return x }
+fn run(x int) int { t := spawn echo(x); return t.wait() }')!
+	joined := os.exec([...args, '--require', 'isolated', source])
+	assert joined.exit_code == 0, joined.output
+	os.write_file(source, 'module main
+fn mix(x u32, y u32) u32 { return (x & y) + (x ^ y) }')!
+	backend := os.exec([...args, '--check-c-backend', source])
+	assert backend.exit_code == 0, backend.output
 }

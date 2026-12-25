@@ -149,6 +149,28 @@ fn gen_vectors() string {
 	return g.str()
 }
 
+// mask_reduction emits a method that folds the lanes of a mask with a scalar
+// loop. For byte masks the C backend calls the helper in simd.h instead, which
+// reduces whole registers on SSE2 and NEON and keeps the same loop elsewhere.
+fn (mut g Gen) mask_reduction(t string, name string, doc string, ret string, n int, init string, step string, result string) {
+	is_native := t.starts_with('Mask8x')
+	g.l('// ${name} ${doc}.')
+	g.l('@[direct_array_access]')
+	g.l('pub fn (m ${t}) ${name}() ${ret} {')
+	mut ind := '\t'
+	if is_native {
+		g.l("\t\$if @BACKEND == 'c' {")
+		g.l('\t\treturn native_mask_${name}_i8(&m.values[0], ${n})')
+		g.l('\t} \$else {')
+		ind = '\t\t'
+	}
+	g.l('${ind}${init}\n${ind}for i in 0 .. ${n} {\n${ind}\t${step}\n${ind}}\n${ind}return ${result}')
+	if is_native {
+		g.l('\t}')
+	}
+	g.l('}\n')
+}
+
 fn (mut g Gen) mask(bits int, n int) {
 	t := mask_name(bits, n)
 	lt := 'i${bits}'
@@ -178,18 +200,28 @@ fn (mut g Gen) mask(bits int, n int) {
 	g.l('pub fn (mut m ${t}) []= (i int, value bool) {')
 	g.l('\tif i < 0 || i >= ${n} {\n\t\tlane_panic(i, ${n})\n\t}')
 	g.l('\tm.values[i] = if value { ${lt}(-1) } else { ${lt}(0) }\n}\n')
-	g.l('// all reports whether every lane is set.')
-	g.l('@[direct_array_access]')
-	g.l('pub fn (m ${t}) all() bool {')
-	g.l('\tmut acc := ${lt}(-1)\n\tfor i in 0 .. ${n} {\n\t\tacc &= m.values[i]\n\t}\n\treturn acc != 0\n}\n')
-	g.l('// any reports whether at least one lane is set.')
-	g.l('@[direct_array_access]')
-	g.l('pub fn (m ${t}) any() bool {')
-	g.l('\tmut acc := ${lt}(0)\n\tfor i in 0 .. ${n} {\n\t\tacc |= m.values[i]\n\t}\n\treturn acc != 0\n}\n')
-	g.l('// count returns the number of set lanes.')
-	g.l('@[direct_array_access]')
-	g.l('pub fn (m ${t}) count() int {')
-	g.l('\tmut c := 0\n\tfor i in 0 .. ${n} {\n\t\tc += int(m.values[i] & 1)\n\t}\n\treturn c\n}\n')
+	if bits == 8 {
+		g.l('// bitmask packs the set lanes into an integer, lane i as bit i.')
+		g.l('@[direct_array_access]')
+		g.l('pub fn (m ${t}) bitmask() u${n} {')
+		g.l("\t\$if @BACKEND == 'c' {")
+		g.l('\t\treturn u${n}(native_mask_bitmask_i8(&m.values[0], ${n}))')
+		g.l('\t} \$else {')
+		g.l('\t\tmut r := u${n}(0)')
+		g.l('\t\tfor i in 0 .. ${n} {')
+		g.l('\t\t\tif m.values[i] != 0 {')
+		g.l('\t\t\t\tr |= u${n}(1) << i')
+		g.l('\t\t\t}')
+		g.l('\t\t}')
+		g.l('\t\treturn r')
+		g.l('\t}\n}\n')
+	}
+	g.mask_reduction(t, 'all', 'reports whether every lane is set', 'bool', n, 'mut acc := ${lt}(-1)',
+		'acc &= m.values[i]', 'acc != 0')
+	g.mask_reduction(t, 'any', 'reports whether at least one lane is set', 'bool', n,
+		'mut acc := ${lt}(0)', 'acc |= m.values[i]', 'acc != 0')
+	g.mask_reduction(t, 'count', 'returns the number of set lanes', 'int', n, 'mut c := 0',
+		'c += int(m.values[i] & 1)', 'c')
 	for op in [['and', '&', 'sets the lanes that are set in both m and o'],
 		['or', '|', 'sets the lanes that are set in m, o or both'],
 		['xor', '^', 'sets the lanes that are set in exactly one of m and o']] {
@@ -763,6 +795,16 @@ fn gen_bindings() string {
 		}
 		g.aligned_bindings(e)
 	}
+	g.l('fn C.v_simd_mask_bitmask_i8(const_m &i8, n int) u64\n')
+	g.l('fn native_mask_bitmask_i8(m &i8, n int) u64 {')
+	g.l('\treturn C.v_simd_mask_bitmask_i8(m, n)\n}\n')
+	for name in ['all', 'any', 'count'] {
+		ret := if name == 'count' { 'int' } else { 'bool' }
+		result := if name == 'count' { '' } else { ' != 0' }
+		g.l('fn C.v_simd_mask_${name}_i8(const_m &i8, n int) int\n')
+		g.l('fn native_mask_${name}_i8(m &i8, n int) ${ret} {')
+		g.l('\treturn C.v_simd_mask_${name}_i8(m, n)${result}\n}\n')
+	}
 	return g.str()
 }
 
@@ -847,6 +889,101 @@ static inline void v_simd_sqrt_f64(const double *a, double *out, int n) {
 }
 '
 
+const header_mask = '
+static inline uint64_t v_simd_mask_bitmask_i8(const int8_t *m, int n) {
+	uint64_t r = 0;
+#if defined(V_SIMD_HAS_SSE2)
+	switch (n) {
+	case 8:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadl_epi64((const __m128i *)m)) & 0xff;
+		break;
+	case 16:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)m));
+		break;
+	case 32:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)m));
+		r |= (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)(m + 16))) << 16;
+		break;
+	case 64:
+		for (int i = 0; i < 64; i += 16) {
+			r |= (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)(m + i))) << i;
+		}
+		break;
+	}
+#elif defined(V_SIMD_HAS_NEON)
+	static const uint8_t w[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+	if (n == 8) return vaddv_u8(vand_u8(vreinterpret_u8_s8(vld1_s8(m)), vld1_u8(w)));
+	for (int i = 0; i < n; i += 16) {
+		uint8x16_t v = vandq_u8(vreinterpretq_u8_s8(vld1q_s8(m + i)), vld1q_u8(w));
+		uint64_t lo = vaddv_u8(vget_low_u8(v)), hi = vaddv_u8(vget_high_u8(v));
+		r |= (lo | hi << 8) << i;
+	}
+#else
+	for (int i = 0; i < n; i++) {
+		if (m[i] != 0) r |= (uint64_t)1 << i;
+	}
+#endif
+	return r;
+}
+
+/* The lanes are 0 or -1, and n is 8, 16, 32 or 64. */
+static inline int v_simd_mask_all_i8(const int8_t *m, int n) {
+#if defined(V_SIMD_HAS_SSE2)
+	if (n == 8) return (_mm_movemask_epi8(_mm_loadl_epi64((const __m128i *)m)) & 0xff) == 0xff;
+	__m128i acc = _mm_loadu_si128((const __m128i *)m);
+	for (int i = 16; i < n; i += 16) acc = _mm_and_si128(acc, _mm_loadu_si128((const __m128i *)(m + i)));
+	return _mm_movemask_epi8(acc) == 0xffff;
+#elif defined(V_SIMD_HAS_NEON)
+	if (n == 8) return vminv_u8(vreinterpret_u8_s8(vld1_s8(m))) != 0;
+	int8x16_t acc = vld1q_s8(m);
+	for (int i = 16; i < n; i += 16) acc = vandq_s8(acc, vld1q_s8(m + i));
+	return vminvq_u8(vreinterpretq_u8_s8(acc)) != 0;
+#else
+	int8_t acc = -1;
+	for (int i = 0; i < n; i++) acc &= m[i];
+	return acc != 0;
+#endif
+}
+
+static inline int v_simd_mask_any_i8(const int8_t *m, int n) {
+#if defined(V_SIMD_HAS_SSE2)
+	if (n == 8) return (_mm_movemask_epi8(_mm_loadl_epi64((const __m128i *)m)) & 0xff) != 0;
+	__m128i acc = _mm_loadu_si128((const __m128i *)m);
+	for (int i = 16; i < n; i += 16) acc = _mm_or_si128(acc, _mm_loadu_si128((const __m128i *)(m + i)));
+	return _mm_movemask_epi8(acc) != 0;
+#elif defined(V_SIMD_HAS_NEON)
+	if (n == 8) return vmaxv_u8(vreinterpret_u8_s8(vld1_s8(m))) != 0;
+	int8x16_t acc = vld1q_s8(m);
+	for (int i = 16; i < n; i += 16) acc = vorrq_s8(acc, vld1q_s8(m + i));
+	return vmaxvq_u8(vreinterpretq_u8_s8(acc)) != 0;
+#else
+	int8_t acc = 0;
+	for (int i = 0; i < n; i++) acc |= m[i];
+	return acc != 0;
+#endif
+}
+
+/* Subtracting a set lane (-1) adds one to the byte counter of its column. */
+static inline int v_simd_mask_count_i8(const int8_t *m, int n) {
+#if defined(V_SIMD_HAS_SSE2)
+	__m128i acc = _mm_setzero_si128();
+	if (n == 8) acc = _mm_sub_epi8(acc, _mm_loadl_epi64((const __m128i *)m));
+	else for (int i = 0; i < n; i += 16) acc = _mm_sub_epi8(acc, _mm_loadu_si128((const __m128i *)(m + i)));
+	acc = _mm_sad_epu8(acc, _mm_setzero_si128());
+	return _mm_cvtsi128_si32(acc) + _mm_cvtsi128_si32(_mm_unpackhi_epi64(acc, acc));
+#elif defined(V_SIMD_HAS_NEON)
+	if (n == 8) return -vaddv_s8(vld1_s8(m));
+	int8x16_t acc = vdupq_n_s8(0);
+	for (int i = 0; i < n; i += 16) acc = vsubq_s8(acc, vld1q_s8(m + i));
+	return vaddvq_s8(acc);
+#else
+	int c = 0;
+	for (int i = 0; i < n; i++) c += m[i] & 1;
+	return c;
+#endif
+}
+'
+
 fn ctypes_name(name string, n int) string {
 	return 'v_simd_${name}x${n}'
 }
@@ -862,6 +999,7 @@ fn gen_header() string {
 	}
 	g.l('#endif')
 	g.l(header_sqrt)
+	g.l(header_mask)
 	for e in elems {
 		for op in c_ops(e) {
 			if op.shape == .sqrt {
@@ -1232,12 +1370,27 @@ fn (mut g Gen) mask_test(bits int, n int) {
 	g.l('\t\tm := simd.from_array_${low}(pa)\n\t\to := simd.from_array_${low}(qa)')
 	g.l("\t\tcheck_mask('${t} to_array', m.to_array()[..], p)")
 	g.l('\t\tassert m.all() == p.all(it)\n\t\tassert m.any() == p.any(it)\n\t\tassert m.count() == p.filter(it).len')
+	if bits == 8 {
+		g.l('\t\tmut want_bits := u${n}(0)\n\t\tfor i in 0 .. ${n} {\n\t\t\tif p[i] {\n\t\t\t\twant_bits |= u${n}(1) << i\n\t\t\t}\n\t\t}')
+		g.l('\t\tassert m.bitmask() == want_bits')
+		g.l('\t\tassert m.and(o).bitmask() == m.bitmask() & o.bitmask()')
+	}
 	for op in [['and', '&&'], ['or', '||'], ['xor', '!=']] {
 		g.l("\t\tcheck_mask('${t} ${op[0]}', m.${op[0]}(o).to_array()[..], []bool{len: ${n}, init: p[index] ${op[1]} q[index]})")
 	}
 	g.l("\t\tcheck_mask('${t} not', m.not().to_array()[..], p.map(!it))")
 	g.l('\t\tmut mm := m\n\t\tmm[${n - 1}] = !p[${n - 1}]\n\t\tassert mm[${n - 1}] == !p[${n - 1}]\n\t\tassert mm[0] == (p[0] != (${n - 1} == 0))\n\t}')
-	g.l('\tassert simd.splat_${low}(true).all()\n\tassert !simd.splat_${low}(false).any()\n}\n')
+	g.l('\tfor i in 0 .. ${n} {')
+	g.l('\t\tmut one := simd.splat_${low}(false)\n\t\tone[i] = true')
+	g.l("\t\tassert one.any() && !one.all() && one.count() == 1, '${t} lane \${i} set'")
+	g.l('\t\tmut rest := simd.splat_${low}(true)\n\t\trest[i] = false')
+	g.l("\t\tassert rest.any() && !rest.all() && rest.count() == ${n - 1}, '${t} lane \${i} clear'")
+	if bits == 8 {
+		g.l('\t\tassert one.bitmask() == u${n}(1) << i\n\t\tassert rest.bitmask() == ~(u${n}(1) << i)')
+	}
+	g.l('\t}')
+	g.l('\tassert simd.splat_${low}(true).all()\n\tassert simd.splat_${low}(true).count() == ${n}')
+	g.l('\tassert !simd.splat_${low}(false).any()\n\tassert simd.splat_${low}(false).count() == 0\n}\n')
 }
 
 fn gen_tests() string {

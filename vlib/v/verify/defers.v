@@ -93,14 +93,10 @@ fn (mut g Generator) run_defers(state State) !State {
 	return g.run_defers_from(0, state)
 }
 
-// nested_defer registers a `defer` of a nested block, whose statements after it are
-// `rest`. A jump out of the block would run it too.
-fn (mut g Generator) nested_defer(node &flat.Node, rest []flat.NodeId, mut state State) ! {
-	if g.in_induction || g.in_contract || g.in_value_branch || g.in_defer || g.inline_exit.active {
+// nested_defer registers a `defer` of a nested block. A jump out of the block runs it too.
+fn (mut g Generator) nested_defer(node &flat.Node, mut state State) ! {
+	if g.in_induction || g.in_contract || g.in_defer || g.inline_exit.active {
 		return g.failure(node, 'unsupported defer block in this context')
-	}
-	if rest.any(g.contains_jump(it)) {
-		return g.failure(node, 'break or continue after a defer block is unsupported')
 	}
 	g.register_defer(node, mut state)!
 }

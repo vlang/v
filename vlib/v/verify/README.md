@@ -76,7 +76,8 @@ fields, omitted trailing arguments, variadic tails and explicit non-scalar gener
 `decode[Config](s)` are matched to the declared signature. `SourceFile` inputs
 with `signatures_only: true`, such as the builtin module, only supply these signatures.
 
-`prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
+`prepare_c_translation(file, source)` models one unsigned expression using bitwise
+operators, addition, subtraction and multiplication. Type-check
 the same snapshot and pass the complete function printed by the standard C backend
 to `translation.obligation(emitted)`. Solve the resulting obligation to check expression
 equivalence. The CLI handles these steps with `v verify --check-c-backend mix.v`.
@@ -113,9 +114,16 @@ The solver executable is a trusted part of the verification process.
 For multiple queries, use `mut solver := new_solver(config)!` and `solver.check(obligation)!`.
 This reuses solver identity work for an optional `cache_dir`. Keep the solver installation
 stable throughout the session; a new session hashes executable bytes and its reported version.
-Only exact successful UNSAT proof queries are cached. Feasibility queries, counterexamples,
-unknown answers, and failures are never cached. Cache contents are trusted local artifacts,
+By default only exact successful UNSAT proof queries are cached. With `incremental: true`
+the cache also stores successful SAT feasibility answers separately. Counterexamples,
+unknown answers and failures are never cached. Cache contents are trusted local artifacts,
 not independently checked certificates. `CheckResult.cached` reports a cache hit.
+
+Pass `requirements` to `generate_selected` to check effects across the dependency closure.
+Use `replay: true` to collect metadata for `CheckResult.replay_statement`. Enable `suggest`
+in the solver configuration to probe open holes. `finite_certificate` checks small finite
+queries independently. See [formal verification](../../../doc/formal_verification.md)
+for scope, trust assumptions and CLI examples.
 
 Run the tests from the repository root:
 

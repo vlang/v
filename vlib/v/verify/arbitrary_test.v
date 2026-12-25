@@ -254,7 +254,7 @@ fn value(n int) int {
 		k
 	} else { 0 }
 }", 64)!
-	assert program.functions == 0, program.skipped.str()
-	assert program.skipped.len == 2
-	assert program.obligations.len == 0
+	assert program.functions == 1, program.skipped.str()
+	assert program.skipped.map(it.function_name) == ['maps']
+	assert !program.obligations.any(it.function_name == 'maps')
 }

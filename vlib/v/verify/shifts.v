@@ -10,7 +10,7 @@ fn (mut g Generator) shift(node &flat.Node, op flat.Op, left Value, right Value,
 		return g.failure(node, 'shifted rune literals require an explicit integer cast')
 	}
 	if left.is_literal && op == .right_shift_unsigned {
-		return g.failure(node, 'logical right shifts of untyped literals require an explicit cast')
+		return g.unknown_shift(node, 'logical right shifts of untyped literals require an explicit cast', mut state)
 	}
 	mut literal_result := i64(0)
 	if left.is_literal && !right.is_literal && !left.rune_literal && left.literal_integer >= 0
@@ -20,7 +20,7 @@ fn (mut g Generator) shift(node &flat.Node, op flat.Op, left Value, right Value,
 	if left.is_literal {
 		if !right.is_literal || right.literal_integer < 0 || right.literal_integer >= 31
 			|| left.literal_integer < 0 || left.literal_integer > 2147483647 {
-			return g.failure(node, 'untyped shifted literals require an explicit integer cast')
+			return g.unknown_shift(node, 'untyped shifted literals require an explicit integer cast', mut state)
 		}
 		literal_result = if op == .left_shift {
 			left.literal_integer << u32(right.literal_integer)
@@ -28,7 +28,7 @@ fn (mut g Generator) shift(node &flat.Node, op flat.Op, left Value, right Value,
 			left.literal_integer >> u32(right.literal_integer)
 		}
 		if literal_result > 2147483647 {
-			return g.failure(node, 'untyped shifted literals outside signed 32-bit range require a cast')
+			return g.unknown_shift(node, 'untyped shifted literals outside signed 32-bit range require a cast', mut state)
 		}
 	}
 	value := g.stored_value(left)
@@ -66,6 +66,17 @@ fn (g &Generator) unsigned_type(typ Scalar) Scalar {
 // shifted_literal translates `1 << n` and `0xff >> n`. C computes an untyped literal
 // as a 32-bit `int`, and V can store the result in a wider one. Below 2^31, both
 // give the same value.
+// unknown_shift translates a shift of a literal whose C type does not hold the result.
+// The result is not known, and neither is whether the shift is valid.
+fn (mut g Generator) unknown_shift(node &flat.Node, message string, mut state State) !Value {
+	if g.in_contract || g.constant_stack.len > 0 { return g.failure(node, message) }
+	g.open_goal(node, 'the shifted literal fits its type', '${g.source_text(node)} fits', mut state)
+	return Value{
+		...g.fresh_scalar(g.source_text(node), .integer)
+		unknown_literal: true
+	}
+}
+
 fn (mut g Generator) shifted_literal(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
 	count := g.resize(right.term, g.actual_type(right), .unsigned64)
 	wide := '(_ bv${left.literal_integer} 64)'

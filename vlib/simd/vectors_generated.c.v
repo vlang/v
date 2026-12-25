@@ -1117,3 +1117,27 @@ fn C.v_simd_store_aligned_u64(out &u64, const_a &u64, n int)
 fn native_store_aligned_u64(out &u64, a &u64, n int) {
 	C.v_simd_store_aligned_u64(out, a, n)
 }
+
+fn C.v_simd_mask_bitmask_i8(const_m &i8, n int) u64
+
+fn native_mask_bitmask_i8(m &i8, n int) u64 {
+	return C.v_simd_mask_bitmask_i8(m, n)
+}
+
+fn C.v_simd_mask_all_i8(const_m &i8, n int) int
+
+fn native_mask_all_i8(m &i8, n int) bool {
+	return C.v_simd_mask_all_i8(m, n) != 0
+}
+
+fn C.v_simd_mask_any_i8(const_m &i8, n int) int
+
+fn native_mask_any_i8(m &i8, n int) bool {
+	return C.v_simd_mask_any_i8(m, n) != 0
+}
+
+fn C.v_simd_mask_count_i8(const_m &i8, n int) int
+
+fn native_mask_count_i8(m &i8, n int) int {
+	return C.v_simd_mask_count_i8(m, n)
+}
