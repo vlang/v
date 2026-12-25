@@ -101,6 +101,100 @@ static inline void v_simd_sqrt_f64(const double *a, double *out, int n) {
 	for (; i < n; i++) out[i] = sqrt(a[i]);
 }
 
+
+static inline uint64_t v_simd_mask_bitmask_i8(const int8_t *m, int n) {
+	uint64_t r = 0;
+#if defined(V_SIMD_HAS_SSE2)
+	switch (n) {
+	case 8:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadl_epi64((const __m128i *)m)) & 0xff;
+		break;
+	case 16:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)m));
+		break;
+	case 32:
+		r = (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)m));
+		r |= (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)(m + 16))) << 16;
+		break;
+	case 64:
+		for (int i = 0; i < 64; i += 16) {
+			r |= (uint64_t)(unsigned)_mm_movemask_epi8(_mm_loadu_si128((const __m128i *)(m + i))) << i;
+		}
+		break;
+	}
+#elif defined(V_SIMD_HAS_NEON)
+	static const uint8_t w[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+	if (n == 8) return vaddv_u8(vand_u8(vreinterpret_u8_s8(vld1_s8(m)), vld1_u8(w)));
+	for (int i = 0; i < n; i += 16) {
+		uint8x16_t v = vandq_u8(vreinterpretq_u8_s8(vld1q_s8(m + i)), vld1q_u8(w));
+		uint64_t lo = vaddv_u8(vget_low_u8(v)), hi = vaddv_u8(vget_high_u8(v));
+		r |= (lo | hi << 8) << i;
+	}
+#else
+	for (int i = 0; i < n; i++) {
+		if (m[i] != 0) r |= (uint64_t)1 << i;
+	}
+#endif
+	return r;
+}
+
+/* The lanes are 0 or -1, and n is 8, 16, 32 or 64. */
+static inline int v_simd_mask_all_i8(const int8_t *m, int n) {
+#if defined(V_SIMD_HAS_SSE2)
+	if (n == 8) return (_mm_movemask_epi8(_mm_loadl_epi64((const __m128i *)m)) & 0xff) == 0xff;
+	__m128i acc = _mm_loadu_si128((const __m128i *)m);
+	for (int i = 16; i < n; i += 16) acc = _mm_and_si128(acc, _mm_loadu_si128((const __m128i *)(m + i)));
+	return _mm_movemask_epi8(acc) == 0xffff;
+#elif defined(V_SIMD_HAS_NEON)
+	if (n == 8) return vminv_u8(vreinterpret_u8_s8(vld1_s8(m))) != 0;
+	int8x16_t acc = vld1q_s8(m);
+	for (int i = 16; i < n; i += 16) acc = vandq_s8(acc, vld1q_s8(m + i));
+	return vminvq_u8(vreinterpretq_u8_s8(acc)) != 0;
+#else
+	int8_t acc = -1;
+	for (int i = 0; i < n; i++) acc &= m[i];
+	return acc != 0;
+#endif
+}
+
+static inline int v_simd_mask_any_i8(const int8_t *m, int n) {
+#if defined(V_SIMD_HAS_SSE2)
+	if (n == 8) return (_mm_movemask_epi8(_mm_loadl_epi64((const __m128i *)m)) & 0xff) != 0;
+	__m128i acc = _mm_loadu_si128((const __m128i *)m);
+	for (int i = 16; i < n; i += 16) acc = _mm_or_si128(acc, _mm_loadu_si128((const __m128i *)(m + i)));
+	return _mm_movemask_epi8(acc) != 0;
+#elif defined(V_SIMD_HAS_NEON)
+	if (n == 8) return vmaxv_u8(vreinterpret_u8_s8(vld1_s8(m))) != 0;
+	int8x16_t acc = vld1q_s8(m);
+	for (int i = 16; i < n; i += 16) acc = vorrq_s8(acc, vld1q_s8(m + i));
+	return vmaxvq_u8(vreinterpretq_u8_s8(acc)) != 0;
+#else
+	int8_t acc = 0;
+	for (int i = 0; i < n; i++) acc |= m[i];
+	return acc != 0;
+#endif
+}
+
+/* Subtracting a set lane (-1) adds one to the byte counter of its column. */
+static inline int v_simd_mask_count_i8(const int8_t *m, int n) {
+#if defined(V_SIMD_HAS_SSE2)
+	__m128i acc = _mm_setzero_si128();
+	if (n == 8) acc = _mm_sub_epi8(acc, _mm_loadl_epi64((const __m128i *)m));
+	else for (int i = 0; i < n; i += 16) acc = _mm_sub_epi8(acc, _mm_loadu_si128((const __m128i *)(m + i)));
+	acc = _mm_sad_epu8(acc, _mm_setzero_si128());
+	return _mm_cvtsi128_si32(acc) + _mm_cvtsi128_si32(_mm_unpackhi_epi64(acc, acc));
+#elif defined(V_SIMD_HAS_NEON)
+	if (n == 8) return -vaddv_s8(vld1_s8(m));
+	int8x16_t acc = vdupq_n_s8(0);
+	for (int i = 0; i < n; i += 16) acc = vsubq_s8(acc, vld1q_s8(m + i));
+	return vaddvq_s8(acc);
+#else
+	int c = 0;
+	for (int i = 0; i < n; i++) c += m[i] & 1;
+	return c;
+#endif
+}
+
 static inline void v_simd_add_f32(const float *a, const float *b, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {

@@ -98,12 +98,12 @@ fn (mut g Generator) literal_body(node &flat.Node, function Function, statements
 	saved_record := g.return_record
 	saved_enum := g.return_enum
 	saved_payload := g.return_payload
-	saved_branch := g.in_value_branch
 	saved_scope := g.comptime_scope
 	saved_generics := g.current_generics
 	saved_deferred := g.deferred.clone()
 	saved_frames := g.loop_frames.clone()
 	saved_errors := g.err_scopes.clone()
+	saved_scopes := g.jump_scopes.clone()
 	saved_owner := g.loop_array_owner
 	saved_expected := g.expected_enum
 	saved_discards := g.discards_payload
@@ -118,12 +118,12 @@ fn (mut g Generator) literal_body(node &flat.Node, function Function, statements
 	g.return_bindings = []ReturnBinding{}
 	g.return_record = function.result_record
 	g.return_enum = function.result_enum
-	g.in_value_branch = false
 	g.current_generics = saved_generics.clone()
 	g.current_generics << function.generic_names
 	g.deferred = []DeferredBlock{}
 	g.loop_frames = []LoopFrame{}
 	g.err_scopes = []ErrScope{}
+	g.jump_scopes = []JumpScope{}
 	g.loop_array_owner = ''
 	g.expected_enum = ''
 	g.discards_payload = false
@@ -139,12 +139,12 @@ fn (mut g Generator) literal_body(node &flat.Node, function Function, statements
 		g.return_bindings = saved_bindings
 		g.return_record = saved_record
 		g.return_enum = saved_enum
-		g.in_value_branch = saved_branch
 		g.comptime_scope = saved_scope
 		g.current_generics = saved_generics
 		g.deferred = saved_deferred
 		g.loop_frames = saved_frames
 		g.err_scopes = saved_errors
+		g.jump_scopes = saved_scopes
 		g.loop_array_owner = saved_owner
 		g.expected_enum = saved_expected
 		g.discards_payload = saved_discards

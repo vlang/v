@@ -121,7 +121,7 @@ fn test_project_optional_ast_children_do_not_panic_or_certify_loops() ! {
 	}
 }
 
-fn test_project_real_base64_source_keeps_supported_helpers_and_skips_the_rest() ! {
+fn test_project_real_base64_source_is_supported() ! {
 	path := os.join_path(@VMODROOT, 'vlib', 'encoding', 'base64', 'base64.v')
 	source := os.read_file(path)!
 	program := generate_sources([SourceFile{
@@ -130,7 +130,7 @@ fn test_project_real_base64_source_keeps_supported_helpers_and_skips_the_rest() 
 		module_name: 'encoding.base64'
 	}], 64)!
 	assert program.functions > 0
-	assert program.skipped.len > 0
+	assert program.skipped.len == 0, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'encoding.base64.assemble64')
 	assert program.obligations.any(it.function_name == 'encoding.base64.decode_strict')
 }

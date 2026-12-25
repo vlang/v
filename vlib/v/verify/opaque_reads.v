@@ -559,6 +559,10 @@ fn (mut g Generator) forgotten_value(id flat.NodeId, mut state State) !Value {
 	value := g.expression(id, mut state)!
 	// Code that later receives the struct assumes its invariant.
 	if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
+	if value.typ == .dictionary && node.kind == .map_init {
+		// A new map, which no local names.
+		return Value{ typ: .opaque, type_name: value.type_name }
+	}
 	if value.typ in [.dictionary, .channel, .worker] {
 		// Local maps and handles cannot be refreshed after unseen writes.
 		return g.failure(node, 'a map or handle cannot become an unmodeled value')
