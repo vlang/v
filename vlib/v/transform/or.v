@@ -458,13 +458,33 @@ fn (mut t Transformer) transform_slice_or_expr(id NodeId, node Node) NodeId {
 	} else {
 		t.make_range_index(base_expr, start, end, result_type)
 	}
-	then_block := t.make_block([t.make_named_assign(val_name, slice_call)])
+	// The array still owns the elements of its slice, so the result can need copies of them.
+	mut found_stmts := []NodeId{}
+	found_slice := t.clone_found_value(expr_id, slice_call, result_type, mut found_stmts)
+	found_stmts << t.make_named_assign(val_name, found_slice)
+	then_block := t.make_block(found_stmts)
 	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, result_type,
 		node.value, flat.empty_node))
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(bounds_ok, then_block, else_block)
 	return t.make_ident_typed(val_name, result_type)
+}
+
+// clone_found_value copies the slice or element that `values[a..b] or { ... }` or
+// `if x := values[i] {` found when ownership analysis decided that its reader needs its own copy
+// under -autofree, because the array still frees the original. The statements of the copy go to
+// `stmts`: they run only when the value was found.
+fn (mut t Transformer) clone_found_value(expr_id NodeId, value NodeId, value_type u32, mut stmts []NodeId) NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode
+		|| !t.borrowed_projection_clone_required(expr_id, value_type) {
+		return value
+	}
+	outer_pending := t.take_pending()
+	cloned := t.clone_elided_or_payload(expr_id, value, value_type)
+	t.drain_pending(mut stmts)
+	t.pending_stmts = outer_pending
+	return cloned
 }
 
 // transform_array_index_or_expr transforms transform array index or expr data for transform.

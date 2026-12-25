@@ -752,6 +752,8 @@ fn (mut t Transformer) expand_array_index_if_guard(node Node, lhs_name string, i
 		value_expr = t.make_named_selector(opt_name, 'value', guard_value_type)
 		then_children << t.make_decl_assign_typed(opt_name, t.make_index(array_expr, t.make_ident(index_name), info.value_type), info.value_type)
 	}
+	source_id := t.child(t.child_value(node, 0), 1)
+	value_expr = t.clone_found_value(source_id, value_expr, guard_value_type, mut then_children)
 	then_children << t.make_guard_value_decls(lhs_name, value_expr, guard_value_type)
 	t.preserve_guard_binding_mutability(node, then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
@@ -2001,6 +2003,8 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node Node, lhs_
 			opt_decl = t.make_decl_assign_typed(opt_name, t.make_index(array_expr, t.make_ident(index_name), info.value_type), info.value_type)
 			value = t.make_named_selector(opt_name, 'value', value_type)
 		}
+		source_id := t.child(t.child_value(if_node, 0), 1)
+		value = t.clone_found_value(source_id, value, value_type, mut then_children)
 		then_children << t.make_guard_value_decls(lhs_name, value, value_type)
 	} else if t.is_optional_type_name(info.value_type) {
 		opt_name = t.new_temp('arr_opt')

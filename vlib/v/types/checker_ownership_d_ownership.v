@@ -388,6 +388,9 @@ mut:
 	// owned_swaps has the first target of each assignment that only permutes locals which own
 	// their values (see ownership_prepare_swaps).
 	owned_swaps map[int]bool
+	// sliced_array_frees has the callee of each `rows.free()` that drops the elements also when
+	// `rows` was sliced (see ownership_prepare_array_free).
+	sliced_array_frees map[int]bool
 	// append_element_move_sources records, per append RHS node, the source
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
@@ -3827,7 +3830,12 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	if tc.autofree_mode && source_name.len > 0 {
 		st.owned_vars.delete(name)
 		st.owned_var_types.delete(name)
-		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
+		if !tc.ownership_clone_manualfree_guard_element(source_id, typ) {
+			st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
+		}
+		return
+	}
+	if tc.ownership_clone_manualfree_guard_element(source_id, typ) {
 		return
 	}
 	// A mutable guard over a field reached through a pointer aliases that field:
@@ -3918,6 +3926,56 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	}
 	st.owned_vars.delete(name)
 	st.owned_var_types.delete(name)
+}
+
+// ownership_clone_manualfree_guard_element makes `if x := rows[1] {` copy the element in a
+// `@[manualfree]` body that also calls `rows.free()`, as `x := rows[1] or { ... }` does. The call
+// drops the elements, and nothing else in such a body copies `x` when it is stored or returned.
+fn (mut tc TypeChecker) ownership_clone_manualfree_guard_element(source_id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_cur_fn_is_manualfree() || !tc.valid_node_id(source_id) {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(source_id)
+	node := tc.a.node(clean_id)
+	if node.kind != .index || node.value == 'range'
+		|| !tc.ownership_autofree_owned_array_element_read(clean_id, typ)
+		|| !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return false
+	}
+	guard := tc.a.node(tc.direct_parent_id(source_id))
+	if guard.kind != .decl_assign || tc.a.child_node(guard, 0).is_mut {
+		return false
+	}
+	mut root := clean_id
+	for tc.a.node(root).kind in [.index, .selector, .paren] && tc.a.node(root).children_count > 0 {
+		root = tc.a.child(tc.a.node(root), 0)
+	}
+	if tc.a.node(root).kind != .ident
+		|| !tc.ownership_subtree_calls_free(flat.NodeId(tc.cur_fn_node_id), tc.a.node(root).value) {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(source_id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
+}
+
+// ownership_subtree_calls_free reports a call `name.free()` anywhere below `id`.
+fn (tc &TypeChecker) ownership_subtree_calls_free(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind == .selector && node.value == 'free' && node.children_count > 0 {
+		base_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+		if tc.valid_node_id(base_id) && tc.a.node(base_id).kind == .ident
+			&& tc.a.node(base_id).value == name {
+			return true
+		}
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_subtree_calls_free(tc.a.child(node, i), name) { return true }
+	}
+	return false
 }
 
 // ownership_guard_source_is_map_lookup reports whether the guard source `id` is a map
@@ -15959,6 +16017,17 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 	if tc.a.node(clean_id).kind != .ident {
 		return false
 	}
+	if tc.ownership_cur_fn_is_manualfree() {
+		// The scope end frees nothing here, but `src.free()` still drops the elements.
+		if name !in tc.ownership.owned_vars
+			|| !tc.ownership_subtree_calls_free(flat.NodeId(tc.cur_fn_node_id), name)
+			|| !tc.ownership_moved_local_read_later(clean_id, name)
+			|| tc.ownership_borrowed_copy_missing_clone(clean_id, rhs_type) != none {
+			return false
+		}
+		tc.ownership_state().borrowed_projection_actions[int(elem_id)] = .clone_value
+		return true
+	}
 	if name !in tc.ownership.owned_vars {
 		// The destination frees the elements that it takes, so a local that a later
 		// statement reads keeps its own.
@@ -16072,9 +16141,9 @@ fn (mut tc TypeChecker) ownership_autofree_element_clone(raw_id flat.NodeId, ele
 	return typ
 }
 
-// ownership_autofree_clone_insert_value clones an indexed value or a string local
-// passed to `array.insert` or `array.prepend`. Autofree skips the rest of the call
-// argument bookkeeping (see ownership_after_call).
+// ownership_autofree_clone_insert_value clones an indexed value, a string local or the
+// elements of an array passed to `array.insert` or `array.prepend`. Autofree skips the
+// rest of the call argument bookkeeping (see ownership_after_call).
 fn (mut tc TypeChecker) ownership_autofree_clone_insert_value(id flat.NodeId, node flat.Node, info CallInfo) {
 	call_name := if info.name.len > 0 { info.name } else { tc.ownership_call_name(id) }
 	value_idx := match call_name {
@@ -16089,6 +16158,14 @@ fn (mut tc TypeChecker) ownership_autofree_clone_insert_value(id flat.NodeId, no
 	value_id := tc.call_arg_value(raw_id)
 	if _ := tc.ownership_autofree_element_clone(raw_id, value_id) {
 		return
+	}
+	// `dst.insert(i, src)` adds the elements of `src`, as `dst << src` does.
+	if recv_id := tc.ownership_call_receiver_id(node) {
+		source_id := tc.ownership_spread_source_id(value_id)
+		if source_type := tc.ownership_append_many_source_type(recv_id, source_id) {
+			_ = tc.ownership_clone_autofree_owned_array_append(source_id, source_type)
+			return
+		}
 	}
 	// The scope that owns a string local still frees it, so the array stores a copy.
 	clean_id := tc.ownership_unwrap_expr(value_id)
@@ -24935,7 +25012,7 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				current = tc.a.child(node, 0)
 			}
 			.index {
-				if node.value == 'range' || node.children_count == 0 {
+				if node.children_count == 0 {
 					return false
 				}
 				base := tc.a.child(node, 0)
@@ -24943,7 +25020,10 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				if base_type !is Array && base_type !is ArrayFixed {
 					return false
 				}
-				has_index = true
+				// An element of the slice `rows[1..]` is an element of `rows`.
+				if node.value != 'range' {
+					has_index = true
+				}
 				current = base
 			}
 			.ident {
