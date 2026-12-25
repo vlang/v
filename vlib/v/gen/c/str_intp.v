@@ -677,14 +677,10 @@ fn (mut g FlatGen) merge_string_literal_usage(w &FlatGen, common_len int, remap 
 	}
 }
 
-// fixed_float_buffer_helper preserves v_f64_fixed's shortest-decimal rounding without
-// materializing its intermediate decimal string. The caller reserves precision + 312 bytes.
-// When the shortest digits go past the requested precision, they are rounded as an integer;
-// the exact value is on the same side of the halfway point as the shortest digits, unless the
-// shortest digits are exactly halfway. Only then is the rounding term added to the f64, as the
-// exact value may be just below halfway (`${2.675:.2f}` is `2.67`). Adding it in other cases
-// can move the value by one ulp, which then shows up as a wrong last digit
-// (`${406764.17720767204:.10f}` printed `406764.1772076721`, and `${0.0065:.3f}` `0.006`).
+// fixed_float_buffer_helper keeps the shortest digits when they fit the requested precision.
+// The caller reserves precision + 312 bytes. When rounding is needed, the shortest digits
+// are on the same side of the halfway point as the exact value, unless they are exactly
+// halfway. Inspect the exact decimal digits in that case, rounding true ties away from zero.
 fn (mut g FlatGen) fixed_float_buffer_helper() {
 	if !g.can_use_fixed_float_buffer() {
 		return
@@ -704,10 +700,10 @@ fn (mut g FlatGen) fixed_float_buffer_helper() {
 	g.writeln('  if (drop > 18) { d.m = 0; d.e = -precision; }')
 	g.writeln('  else if (r != p - r) { d.m = d.m / p + (r > p - r ? 1 : 0); d.e = -precision; }')
 	g.writeln('  else {')
-	g.writeln('   bits.f += 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
-	g.writeln('   mant = bits.u & 0x000fffffffffffffull; exp = (bits.u >> 52) & 0x7ff;')
-	g.writeln('   exact = strconv__f64_to_decimal_exact_int(mant, exp);')
-	g.writeln('   d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln('   char digits[800]; int exponent = 0;')
+	g.writeln('   int n = v_f64_exact_digits(x, digits, &exponent);')
+	g.writeln('   int i = exponent + precision + 1;')
+	g.writeln("   d.m = d.m / p + (i >= 0 && i < n && digits[i] >= '5' ? 1 : 0); d.e = -precision;")
 	g.writeln('  }')
 	g.writeln(' }')
 	g.writeln(' u8 digits[32]; int count = 0; u64 m = d.m;')
