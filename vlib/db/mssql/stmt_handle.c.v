@@ -110,6 +110,78 @@ fn (h HStmt) more_results() !bool {
 	return true
 }
 
+// PreparedStmt is a statement compiled once on a Connection. It keeps its
+// statement handle, parameter bindings, and result buffers until close.
+pub struct PreparedStmt {
+mut:
+	hstmt       HStmt = HStmt{}
+	param_count int
+	closed      bool
+}
+
+// prepare compiles q on the connection. `?` marks each parameter. The returned
+// statement belongs to this connection and must be closed before it.
+pub fn (mut conn Connection) prepare(q string) !PreparedStmt {
+	mut hstmt := new_hstmt(conn.hdbc)!
+	hstmt.prepare(q) or {
+		hstmt.close()
+		return err
+	}
+	mut param_count := C.SQLSMALLINT(0)
+	retcode := C.SQLNumParams(hstmt.hstmt, &param_count)
+	check_error(retcode, 'SQLNumParams()', C.SQLHANDLE(hstmt.hstmt),
+		C.SQLSMALLINT(C.SQL_HANDLE_STMT)) or {
+		hstmt.close()
+		return err
+	}
+	return PreparedStmt{
+		hstmt:       hstmt
+		param_count: int(param_count)
+	}
+}
+
+// exec runs the prepared statement, binding one value per `?` marker in order.
+// A none value is bound as SQL NULL. The values stay alive until the statement
+// has executed.
+pub fn (mut stmt PreparedStmt) exec(params []?string) !Result {
+	if stmt.closed {
+		return error('mssql: prepared statement is closed')
+	}
+	if params.len != stmt.param_count {
+		return error('mssql: prepared statement expects ${stmt.param_count} parameter(s), got ${params.len}')
+	}
+	stmt.hstmt.reserve_param_indicators(params.len)
+	for i, param in params {
+		stmt.hstmt.bind_parameter(i + 1, param, false)!
+	}
+	stmt.hstmt.execute()!
+	affected := stmt.hstmt.retrieve_affected_rows()!
+	stmt.hstmt.prepare_read()!
+	names := stmt.hstmt.read_column_names()!
+	rows := stmt.hstmt.read_rows()!
+	// Consume any further result sets: ODBC rejects SQLExecute while results
+	// are still pending, and this handle is reused across executions.
+	for stmt.hstmt.more_results()! {
+		stmt.hstmt.prepare_read()!
+		_ := stmt.hstmt.read_column_names()!
+		_ := stmt.hstmt.read_rows()!
+	}
+	return Result{
+		names:             names
+		rows:              rows
+		num_rows_affected: affected
+	}
+}
+
+// close releases the statement handle. It is idempotent.
+pub fn (mut stmt PreparedStmt) close() {
+	if stmt.closed {
+		return
+	}
+	stmt.closed = true
+	stmt.hstmt.close()
+}
+
 // read_insert_identity skips row counts and any trigger results. With NOCOUNT ON
 // the first result can already contain the identity.
 fn (mut h HStmt) read_insert_identity() !int {
