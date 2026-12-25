@@ -12,7 +12,7 @@ import v.token
 import v.util
 
 const max_parse_diagnostics = 100
-const max_assignment_expr_depth = 100
+const max_expr_depth = 100
 const parser_invalid_source_type = flat.source_type_id('invalid')
 
 const inline_sum_type_deprecation = 'inline sum types have been deprecated and will be removed on January 1, 2023 due to complicating the language and the compiler too much; define named sum types with `type Foo = Bar | Baz` instead'
@@ -139,6 +139,7 @@ mut:
 	unsafe_depth                 int      // >0 while parsing an `unsafe` block body
 	defer_unsafe_depth           int      // `unsafe_depth` at the start of the innermost `defer` body
 	nested_block_depth           int      // lexical block depth below the current function body's outer scope
+	in_assign_rhs                bool     // the RHS of an assignment is depth-checked as a whole after parsing
 	comptime_for_vars            []string // active `$for` loop variables; a `$if` that reads one is deferred to unroll time
 	comptime_method_var          string   // innermost active `$for method in Type.methods` loop variable
 	comptime_const_values        map[string]string
@@ -7717,7 +7718,7 @@ fn (p &Parser) comptime_node_value(id flat.NodeId) ?string {
 
 fn (p &Parser) comptime_node_value_depth(id flat.NodeId, depth int) ?string {
 	// Static-value probing must preserve parser recovery for oversized expressions.
-	if depth > max_assignment_expr_depth || int(id) < 0 || int(id) >= p.a.nodes.len {
+	if depth > max_expr_depth || int(id) < 0 || int(id) >= p.a.nodes.len {
 		return none
 	}
 	node := p.a.nodes[int(id)]
@@ -11498,6 +11499,8 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 		// alone already rules out map literals (a top level `:` disqualifies), and reading one
 		// as a map instead turns its conditions into keys with empty values.
 		rhs_first_node := p.a.nodes.len
+		outer_in_assign_rhs := p.in_assign_rhs
+		p.in_assign_rhs = true
 		rhs := if p.prefs.is_fmt && p.tok == .name && p.lit == 'sql' && p.peek() == .lcbr {
 			// Keep standalone query-data assignments together without treating `sql`
 			// in a control header as the start of a database expression.
@@ -11510,11 +11513,12 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 		} else {
 			p.expr(.lowest)
 		}
+		p.in_assign_rhs = outer_in_assign_rhs
 		// An expression that deep is made of more nodes than that, all of them parsed
 		// just now: nearly every declaration is known to be shallow without a walk.
-		if !p.prefs.is_fmt && p.a.nodes.len - rhs_first_node > max_assignment_expr_depth
-			&& p.expression_depth_exceeds(rhs, max_assignment_expr_depth) {
-			p.record_diagnostic_span('expr level > ${max_assignment_expr_depth}', assign_start,
+		if !p.prefs.is_fmt && p.a.nodes.len - rhs_first_node > max_expr_depth
+			&& p.expression_depth_exceeds(rhs, max_expr_depth) {
+			p.record_diagnostic_span('expr level > ${max_expr_depth}', assign_start,
 				assign_end)
 		}
 		mut rhs_ids := [rhs]
@@ -12573,6 +12577,7 @@ fn (mut p Parser) stmt_expr() flat.NodeId {
 }
 
 fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingPower, is_stmt_ident bool, stop_before_or bool, stop_at_array_element bool, stop_at_struct_field bool) flat.NodeId {
+	nodes_before := p.a.nodes.len
 	mut lhs := first
 	for {
 		// C translations can start a dereference assignment immediately after a
@@ -13098,6 +13103,15 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 			children_start: istart
 			children_count: 2
 		}, lhs)
+	}
+	// A whole expression is complete here. Left-associative chains nest their
+	// operand, so the tree depth grows with the term count even though this loop
+	// is iterative; deep trees overflow the stack of later recursive passes.
+	if min_bp == .lowest && !p.prefs.is_fmt && !p.in_assign_rhs
+		&& p.a.nodes.len - nodes_before > max_expr_depth
+		&& p.expression_depth_exceeds(lhs, max_expr_depth) {
+		node := p.a.nodes[int(lhs)]
+		p.record_diagnostic_span('expr level > ${max_expr_depth}', node.pos.offset, node.pos.end)
 	}
 
 	return lhs

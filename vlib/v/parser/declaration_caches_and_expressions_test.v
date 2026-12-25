@@ -563,6 +563,20 @@ fn test_static_value_probe_preserves_deep_expression_recovery() {
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
 }
 
+fn test_deep_expression_in_call_argument_is_rejected() {
+	source := 'fn main() {\n\tprintln(0${' + 1'.repeat(500)})\n}\n'
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('deep_call_argument.v', source)
+	assert p.diagnostics.any(it.message == 'expr level > 100'), p.diagnostics.str()
+}
+
+fn test_moderately_deep_expression_in_call_argument_is_accepted() {
+	source := 'fn main() {\n\tprintln(0${' + 1'.repeat(50)})\n}\n'
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('moderately_deep_call_argument.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+}
+
 fn test_static_string_conditions_select_declarations_before_collection() {
 	source := "const route = 'GET /users/:id'\n\$if route.all_before(' ') == 'GET' && route[5..10] == 'users' {\n fn selected() int { return 1 }\n} \$else {\n fn selected() Unavailable { return unavailable() }\n}\n\$if 'ABC'.to_lower().ends_with('z') {\n fn absent() Unavailable { return unavailable() }\n} \$else {\n fn fallback() int { return 2 }\n}\n"
 	mut p := Parser.new(pref.new_preferences())
