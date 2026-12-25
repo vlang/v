@@ -91,14 +91,24 @@ fn (mut g Generator) loop_guard(node &flat.Node, condition_id flat.NodeId, mut s
 			term: 'true'
 		}
 	}
-	guard := g.known_condition(node, g.expression(condition_id, mut state)!)
+	mut guard := g.known_condition(node, g.expression(condition_id, mut state)!)
+	if guard.typ == .opaque && guard.pointer && guard.present == '' && !g.in_contract {
+		// C accepts `for row := C.next(); row; row = C.next() {`.
+		guard = g.fresh_scalar('loop condition', .boolean)
+	}
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
 	return guard
 }
 
 fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.NodeId, post_id flat.NodeId, body []flat.NodeId, mut state State) ! {
 	if g.contains_value_branch(condition_id) {
-		return g.failure(node, 'value branches in loop conditions are unsupported')
+		g.arbitrary_loop(node, ArbitraryLoop{
+			form:      .conditional
+			body:      body
+			condition: condition_id
+			post:      post_id
+		}, 'value branches in loop conditions are unsupported', mut state)!
+		return
 	}
 	steps := if g.range_steps_left < max_expanded_loop_steps {
 		g.range_steps_left
@@ -170,7 +180,7 @@ fn (mut g Generator) expanded_loop_with_post(node &flat.Node, condition_id flat.
 			if left.kind == .ident && right.kind in [.ident, .int_literal] {
 				op := if guard_node.op == .lt { '<=' } else { '>=' }
 				last := g.obligations.len - 1
-				g.obligations[last] = Obligation{ ...g.obligations[last], candidate: "assert ${left.value} ${op} ${g.source_text(right)}, 'invariant'" }
+				g.obligations[last] = &Obligation{ ...g.obligations[last], candidate: "assert ${left.value} ${op} ${g.source_text(right)}, 'invariant'" }
 			}
 		}
 	}

@@ -106,6 +106,8 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 	}
 	if node.kind == .call {
 		if node.value == '__v_compile_error' { return '' }
+		// `isreftype(x)` asks for a type and does not evaluate `x`.
+		if node.children_count > 0 && g.a.child_node(node, 0).value == '__v_isreftype' { return '' }
 		if node.children_count < 1 || node.value_text() != '' {
 			return g.failure(node, 'unsupported call expression')
 		}
@@ -114,6 +116,13 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		mut target := callee.value
 		if _ := g.c_builtin_call(callee) {
 			for child in g.a.children_of(node)[1..] {
+				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+			}
+			return ''
+		}
+		if callee.kind == .index && g.is_computed_callee(callee) {
+			// `fn [T]() { ... }[T]()`
+			for child in g.a.children_of(node) {
 				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 			}
 			return ''
@@ -164,6 +173,13 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			if callee.kind == .selector && callee.children_count == 2 && callee.value == '$' {
 				// `x.$method(a)`
 				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
+			}
+			if g.is_computed_callee(callee) {
+				// `Handler(p)(x)` calls whatever the pointer `p` names.
+				for child in g.a.children_of(node) {
 					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 				}
 				return ''
