@@ -58,6 +58,7 @@ pub fn (mut m Mmap) sync() ! {
 
 // close unmaps the region and releases all handles. The bytes() view must
 // not be used afterwards. Closing twice is a no-op.
+@[manualfree]
 pub fn (mut m Mmap) close() {
 	if m.data.len == 0 {
 		return
