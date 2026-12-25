@@ -1049,7 +1049,8 @@ pub fn (a Integer) factorial() Integer {
 // WARNING: this method will panic if `a < 0`. Refer to isqrt_checked for a safer version.
 @[inline]
 pub fn (a Integer) isqrt() Integer {
-	return a.isqrt_checked() or { panic(err) }
+	result := a.isqrt_checked() or { panic(err) }
+	return result
 }
 
 // isqrt returns the closest integer square root of the integer `a`.
@@ -1058,11 +1059,13 @@ pub fn (a Integer) isqrt_checked() !Integer {
 	if a.signum < 0 {
 		return error('math.big: Cannot calculate square root of negative integer')
 	}
-	if a.signum == 0 {
-		return a
-	}
-	if a.digits.len == 1 && a.digits.last() == 1 {
-		return a
+	if a.signum == 0 || (a.digits.len == 1 && a.digits.last() == 1) {
+		// Under autofree the caller owns every successful result.
+		$if autofree ? {
+			return a.clone()
+		} $else {
+			return a
+		}
 	}
 
 	mut shift := a.bit_len()
