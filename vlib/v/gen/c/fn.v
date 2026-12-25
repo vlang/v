@@ -878,8 +878,11 @@ fn (g &FlatGen) needs_no_main_runtime_init_caller() bool {
 	// A native consumer can call an object's exports without entering its V main.
 	// Cached exports must use the same protocol for scripts and explicit mains:
 	// their object can be reused by either, while the guard belongs to the program.
+	// A live reload library also has a main declaration, but the host enters
+	// it through set_live_reload_pointer rather than through that main.
 	return g.test_files.len == 0
-		&& (g.cache_split || g.object_file_mode || g.suppress_main || !g.has_entry_main())
+		&& (g.cache_split || g.object_file_mode || g.suppress_main || !g.has_entry_main()
+		|| (g.is_shared && 'sharedlive' in g.compile_defines))
 		&& (g.a.export_fn_names.len > 0 || g.is_shared)
 }
 

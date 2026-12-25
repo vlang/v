@@ -40,3 +40,30 @@ fn main() { assert value() == 42; println("ok") }
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok', run.output
 }
+
+fn test_live_function_creates_capturing_closure() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'live closure_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, r'@[live]
+fn tick(x int) int {
+ f := fn [x] () int { return x + 1 }
+ return f()
+}
+fn main() {
+ assert tick(1) == 2
+ assert tick(41) == 42
+ println("ok")
+}
+')!
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-cc', 'clang', '-live', '-o', program, source])
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
+}
