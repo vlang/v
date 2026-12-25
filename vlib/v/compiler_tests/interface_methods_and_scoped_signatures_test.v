@@ -1,6 +1,7 @@
 import os
 import v.cmdexec
 import v.tempname
+import v.util.vtest
 
 const interface_visibility_module = 'module holder
 
@@ -472,6 +473,9 @@ fn scoped_monomorph_compiler(dir string) string {
 	if os.getenv('V3_TEST_PROD_COMPILER') == '1' && os.is_file(shared_v3) && os.is_executable(shared_v3)
 		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(scoped_monomorph_v_src) {
 		return os.real_path(shared_v3)
+	}
+	if vtest.compiler_is_optimized(@VEXE, dir) {
+		return @VEXE
 	}
 	bin := os.join_path(dir, 'compiler' + scoped_monomorph_bin_suffix)
 	// `-prealloc` enables memory-bounded specialization. Use Clang or GCC so the
