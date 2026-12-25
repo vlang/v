@@ -114,11 +114,28 @@ fn (mut t Transformer) transformed_branch_error_return(value_id NodeId, ret_typ_
 	return ret
 }
 
+// IError boxing needs the alias that supplies the methods even after the
+// operand has been lowered to its scalar storage type.
+fn (mut t Transformer) box_ierror_alias(id NodeId, target u32) ?NodeId {
+	if isnil(t.tc) { return none }
+	operand := t.node_value(id)
+	by_ref := operand.kind == .prefix && operand.op == .amp && operand.children_count == 1
+	source := if by_ref { t.first_child(operand) } else { id }
+	raw := t.raw_var_type_for_expr(source) or { return none }
+	if !t.is_type_alias_name(raw) || !t.tc.named_type_compatible_with_ierror(raw) { return none }
+	// Let normal interface boxing dispatch pointer aliases through their pointee.
+	if is_pointer_type(t.normalize_type_alias(raw)) { return none }
+	typ := if by_ref { pointer_to(raw) } else { raw }
+	return t.cast_to(target, t.cast_to(typ, t.transform_expr(id)))
+}
+
 // transform_returned_error lowers the error of a failed-result return. When ownership analysis
 // decided that the error is read from borrowed storage, such as a module-level `IError`
 // constant, the caller receives an independent clone that it may free.
 fn (mut t Transformer) transform_returned_error(value_id NodeId) NodeId {
-	err_expr := t.transform_expr(value_id)
+	err_expr := t.box_ierror_alias(value_id, source_type_id('IError')) or {
+		t.transform_expr(value_id)
+	}
 	mut err_type := t.return_ierror_expr_type(value_id)
 	if err_type == 0 {
 		err_type = source_type_id('IError')
@@ -1225,6 +1242,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 	match_expr := t.checked_node(match_expr_id) or { return none }
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
+	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
 
 	mut result := []NodeId{}
 	mut actual_expr_id := flat.empty_node
@@ -1260,6 +1278,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 		use_kind:      .return_value
 		typ:           ret_typ
 		source_return: source_return_id
+		subject_drop:  subject_drop
 	})
 	return result
 }

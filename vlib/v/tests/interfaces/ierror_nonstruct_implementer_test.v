@@ -61,3 +61,12 @@ fn test_nonstruct_ierror_casts_and_array_dispatch() {
 	assert errors.map(it.msg()) == ['code 11', 'code 11', 'code 12', 'kind 9']
 	assert errors.map(it.code()) == [11, 11, 12, 9]
 }
+
+fn test_error_alias_tag_in_array() {
+	code := ErrorCode(7)
+	values := [IError(code), IError(&code), IError(ErrorCode(9))]
+	for i, value in values {
+		assert value is ErrorCode
+		assert value.code() == if i == 2 { 9 } else { 7 }
+	}
+}

@@ -1,0 +1,55 @@
+name: Compiler test suite
+
+# The one place where pull requests run the whole compiler suite, which takes half an hour.
+# Workflows for a single regression run only their own tests: a pull request that starts
+# several of them needs this suite once. Changes of only tests or documentation do not start it.
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    paths:
+      - 'vlib/math/big/**'
+      - 'vlib/os/os_nix.c.v'
+      - 'vlib/v/driver/cached_declarations.v'
+      - 'vlib/v/eval/runtime_native.c.v'
+      - 'vlib/v/gen/c/cleanc.v'
+      - 'vlib/v/gen/c/fn.v'
+      - 'vlib/v/gen/c/stmt.v'
+      - 'vlib/v/gen/fastc/unit_compile_nix.c.v'
+      - 'vlib/v/transform/**'
+      - 'vlib/v/types/checker_ownership_d_ownership.v'
+      - 'vlib/v/types/checker_ownership_notd_ownership.v'
+      - 'vlib/v/types/checker_tail_stmt.v'
+      - '.github/workflows/compiler_suite_ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compiler-suite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The suite spends most of its time in V, so the optimized compiler pays off.
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Install native compiler-test dependencies
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      # This includes compiler_errors_test.v and the tests of vlib/v/types/ and vlib/v/gen/c/.
+      - name: Run the compiler suite
+        env:
+          # Individual suites compile hundreds of child fixtures.
+          VTEST_TIMEOUT: '1800'
+        run: ./v -silent test vlib/v/

@@ -47,6 +47,17 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("group: posix-capture-abi-${{ github.ref == 'refs/heads/master' "
                       "&& github.sha || github.ref }}\n  cancel-in-progress: true\n", workflow)
 
+    def test_pull_requests_run_the_whole_compiler_suite_once(self):
+        suite = re.compile(r"(?m)^ +(?:run: )?\./v (?:-\S+ )*test vlib/v/?$")
+        users = {path.name for path in gate.ROOT.glob("*.yml")
+                 if suite.search(path.read_text(encoding="utf-8"))}
+        self.assertEqual(users, {"compiler_suite_ci.yml"})
+        workflow = (gate.ROOT / "compiler_suite_ci.yml").read_text(encoding="utf-8")
+        # An unoptimized compiler or fewer workers make the suite up to twice as slow.
+        self.assertNotIn("bootstrap-fallback", workflow)
+        self.assertNotIn("VJOBS", workflow)
+        self.assertIn("cancel-in-progress: true\n", workflow)
+
     def test_vc_generation_runs_on_every_master_push(self):
         for paths in ([], ["README.md"], [".github/workflows/linux_ci.yml"]):
             with self.subTest(paths=paths):

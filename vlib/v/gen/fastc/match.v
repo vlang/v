@@ -569,7 +569,10 @@ fn (mut g Parser) read_block_expression_value() !string {
 		g.skip_semicolons()
 	}
 	if g.tok == .rcbr {
-		if !terminates { g.write_deferred_blocks_from(deferred_block_start) }
+		if !terminates {
+			g.write_deferred_blocks_from(deferred_block_start)
+			g.write_function_defer_captures(local_scope_start)
+		}
 		g.last_expression_type = u32(0)
 		g.last_expression = []FastcExpressionToken{}
 		// A branch that only returns still needs a value of the branch's type, so the
@@ -620,7 +623,7 @@ fn (mut g Parser) read_block_expression_value() !string {
 		g.last_expression_type = flat.source_type_id('MultiReturn')
 		g.last_expression = []FastcExpressionToken{}
 		g.last_multi_return_types = flat.TypeTextList{ ids: value_types.clone() }
-		return g.block_expression_source(fastc_multi_return_literal(packed_values), deferred_block_start)
+		return g.block_expression_source(fastc_multi_return_literal(packed_values), deferred_block_start, local_scope_start)
 	}
 	if g.tok == .name {
 		prefix := g.lit
@@ -632,7 +635,7 @@ fn (mut g Parser) read_block_expression_value() !string {
 			value + final_value
 		}
 	}
-	source := g.block_expression_source(value, deferred_block_start)
+	source := g.block_expression_source(value, deferred_block_start, local_scope_start)
 	if g.last_expression_type in [fastc_type_option, fastc_type_result] {
 		// Preserve the payload before the deferred scope restoration removes locals
 		// referenced by the final expression. Callers must use this saved metadata.
@@ -644,8 +647,12 @@ fn (mut g Parser) read_block_expression_value() !string {
 	return source
 }
 
-fn (mut g Parser) block_expression_source(value string, first_defer_block int) string {
-	if g.deferred_block_starts.len == first_defer_block {
+fn (mut g Parser) block_expression_source(value string, first_defer_block int, local_scope_start int) string {
+	mut captures := []string{}
+	if g.function_defer_blocks.len > 0 {
+		captures = g.function_defer_captures(local_scope_start)
+	}
+	if g.deferred_block_starts.len == first_defer_block && captures.len == 0 {
 		return '({ ${g.captured_defer_lines.join(' ')} ${value}; })'
 	}
 	// Evaluate the branch value before its cleanup, while both its locals and
@@ -653,6 +660,7 @@ fn (mut g Parser) block_expression_source(value string, first_defer_block int) s
 	if g.last_expression_type in [u32(0), flat.source_type_void] {
 		g.write_line('(void)(${value});')
 		g.write_deferred_blocks_from(first_defer_block)
+		g.captured_defer_lines << captures
 		return '({ ${g.captured_defer_lines.join(' ')} 0; })'
 	}
 	temporary := g.temporary_name('block_value')
@@ -665,5 +673,6 @@ fn (mut g Parser) block_expression_source(value string, first_defer_block int) s
 		g.write_line('${declaration_type} ${temporary} = (${value});')
 	}
 	g.write_deferred_blocks_from(first_defer_block)
+	g.captured_defer_lines << captures
 	return '({ ${g.captured_defer_lines.join(' ')} ${temporary}; })'
 }

@@ -2,6 +2,16 @@ module verify
 
 import v.flat
 
+// contains_defer finds a `defer`, also in a nested block, that can run after a
+// `return` read its value.
+fn (g &Generator) contains_defer(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .defer_stmt { return true }
+	if node.kind in [.fn_literal, .lambda_expr] { return false }
+	return g.a.children_of(node).any(g.contains_defer(it))
+}
+
 struct DeferredBlock {
 	body  flat.NodeId
 	names []string
@@ -36,7 +46,6 @@ fn (mut g Generator) validate_defer(body flat.NodeId, state State) ! {
 	input_start := g.inputs.len
 	definition_start := g.definitions.len
 	obligation_start := g.obligations.len
-	saved_symbol := g.next_symbol
 	saved_arrays := g.uses_arrays
 	saved_constants := g.constant_values.clone()
 	g.validation_constants = []DeferredConstant{}
@@ -53,11 +62,13 @@ fn (mut g Generator) validate_defer(body flat.NodeId, state State) ! {
 	g.inputs = g.inputs[..input_start].clone()
 	g.definitions = g.definitions[..definition_start].clone()
 	g.obligations = g.obligations[..obligation_start].clone()
-	g.next_symbol = saved_symbol
 	// Deliberately keep the range expansion budget consumed by validation:
 	// it limits all translation work, including scratch passes and exits.
 	g.uses_arrays = saved_arrays
 	g.constant_values = saved_constants.clone()
+	// Snapshots and element ranges of the scratch pass name discarded symbols. A
+	// new epoch hides the snapshots, and symbols are never reused.
+	g.memory_epoch++
 
 	// Constant initializers are checked unconditionally, even for references
 	// in an unreachable defer. Replay only the new outermost constant lookups
@@ -79,11 +90,24 @@ fn (mut g Generator) defer_body(body flat.NodeId, mut state State) ! {
 }
 
 fn (mut g Generator) run_defers(state State) !State {
+	return g.run_defers_from(0, state)
+}
+
+// nested_defer registers a `defer` of a nested block. A jump out of the block runs it too.
+fn (mut g Generator) nested_defer(node &flat.Node, mut state State) ! {
+	if g.in_induction || g.in_contract || g.in_defer || g.inline_exit.active {
+		return g.failure(node, 'unsupported defer block in this context')
+	}
+	g.register_defer(node, mut state)!
+}
+
+// run_defers_from runs the registered defers from the last one down to `first`.
+fn (mut g Generator) run_defers_from(first int, state State) !State {
 	mut after := State{
 		bindings: state.bindings.clone()
 		path:     state.path
 	}
-	for i := g.deferred.len - 1; i >= 0; i-- {
+	for i := g.deferred.len - 1; i >= first; i-- {
 		block := g.deferred[i]
 		// Later declarations and return-site branch locals are not visible
 		// in the lexical scope of an earlier defer.

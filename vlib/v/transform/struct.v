@@ -213,7 +213,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				if snap_typ == 0 {
 					snap_typ = field_type
 				}
-				new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, 'struct_field')
+				new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, 'Sf')
 			}
 			t.drain_pending(mut prelude)
 			if int(child_id) in t.local_closure_field_cleanups {

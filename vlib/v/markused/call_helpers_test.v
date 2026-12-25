@@ -448,6 +448,80 @@ fn test_literal_output_gate_preserves_file_index_fallbacks() {
 	}
 }
 
+fn literal_gate_file(mut a flat.FlatAst, statements []flat.NodeId) flat.NodeId {
+	block := call_helper_node(mut a, flat.Node{ kind: .block }, statements)
+	main_fn := call_helper_node(mut a, flat.Node{ kind: .fn_decl, value: 'main' }, [block])
+	return call_helper_node(mut a, flat.Node{ kind: .file, value: 'main.v' }, [main_fn])
+}
+
+fn test_literal_output_gate_accepts_empty_infinite_loop() {
+	mut a := flat.FlatAst.new()
+	first := a.add_node(flat.Node{ kind: .empty })
+	second := a.add_node(flat.Node{ kind: .empty })
+	third := a.add_node(flat.Node{ kind: .empty })
+	loop := call_helper_node(mut a, flat.Node{ kind: .for_stmt }, [first, second, third])
+	literal_gate_file(mut a, [loop])
+	assert is_trivial_literal_output_program(&a, {
+		'main.v': true
+	})
+}
+
+fn test_literal_output_gate_accepts_discarded_literals() {
+	mut a := flat.FlatAst.new()
+	decl_target := a.add_val(.ident, '_')
+	decl_value := a.add_val(.int_literal, '123')
+	decl := call_helper_node(mut a, flat.Node{ kind: .decl_assign }, [decl_target, decl_value])
+	assign_target := a.add_val(.ident, '_')
+	assign_value := a.add_val(.string_literal, 'discarded')
+	assign := call_helper_node(mut a, flat.Node{ kind: .assign }, [assign_target, assign_value])
+	literal_gate_file(mut a, [decl, assign])
+	assert is_trivial_literal_output_program(&a, {
+		'main.v': true
+	})
+}
+
+fn test_literal_output_gate_rejects_effects_around_a_loop() {
+	mut a := flat.FlatAst.new()
+	callee := a.add_val(.ident, 'println')
+	text := a.add_val(.string_literal, 'before')
+	print_call := call_helper_node(mut a, flat.Node{ kind: .call }, [callee, text])
+	first := a.add_node(flat.Node{ kind: .empty })
+	second := a.add_node(flat.Node{ kind: .empty })
+	third := a.add_node(flat.Node{ kind: .empty })
+	loop := call_helper_node(mut a, flat.Node{ kind: .for_stmt }, [first, second, third])
+	literal_gate_file(mut a, [print_call, loop])
+	assert !is_trivial_literal_output_program(&a, {
+		'main.v': true
+	})
+
+	mut b := flat.FlatAst.new()
+	body_callee := b.add_val(.ident, 'println')
+	body_text := b.add_val(.string_literal, 'x')
+	body_call := call_helper_node(mut b, flat.Node{ kind: .call }, [body_callee, body_text])
+	body_first := b.add_node(flat.Node{ kind: .empty })
+	body_second := b.add_node(flat.Node{ kind: .empty })
+	body_third := b.add_node(flat.Node{ kind: .empty })
+	body_loop := call_helper_node(mut b, flat.Node{ kind: .for_stmt }, [
+		body_first,
+		body_second,
+		body_third,
+		body_call,
+	])
+	literal_gate_file(mut b, [body_loop])
+	assert !is_trivial_literal_output_program(&b, {
+		'main.v': true
+	})
+
+	mut c := flat.FlatAst.new()
+	target := c.add_val(.ident, '_')
+	side_effect := c.add_val(.ident, 'make')
+	effect_assign := call_helper_node(mut c, flat.Node{ kind: .decl_assign }, [target, side_effect])
+	literal_gate_file(mut c, [effect_assign])
+	assert !is_trivial_literal_output_program(&c, {
+		'main.v': true
+	})
+}
+
 fn test_join_path_helper_preserves_resolved_and_source_names() {
 	mut a := flat.FlatAst.new()
 	arg := a.add_node(flat.Node{ kind: .string_literal, value: 'part' })

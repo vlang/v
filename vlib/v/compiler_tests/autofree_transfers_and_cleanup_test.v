@@ -1,5 +1,16 @@
+import arrays.parallel
 import os
 import v.tempname
+
+fn run_autofree_modes(root string, source string, modes [][]string, flags []string) []os.Result {
+	return parallel.amap(modes, fn [root, source, flags] (mode []string) os.Result {
+		// Both compilers read the same fixture but must write separate executables.
+		name := if '-no-parallel' in mode { 'serial' } else { 'parallel' }
+		output := os.join_path(root, name)
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			...flags, ...mode, '-o', output, 'run', source])
+	}, workers: 2)
+}
 
 const autofree_array_pop_source = 'import strings
 
@@ -100,9 +111,9 @@ fn test_autofree_array_pop_transfers_the_removed_element() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_array_pop_source)!
-	for mode in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-b', 'c', '-nocache', '-autofree', '-gc', 'none', '-d', 'trace_free',
-			'-no-retry-compilation', ...mode, 'run', source])
+	modes := [[]string{}, ['-no-parallel']]
+	for i, result in run_autofree_modes(root, source, modes, ['-b', 'c', '-d', 'trace_free']) {
+		mode := modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		for region, expected in {
 			'temporary': 2
@@ -242,9 +253,10 @@ fn test_autofree_fixed_array_slice_transfers_owned_copy() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_fixed_array_slice_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', ...mode, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	for i, out in run_autofree_modes(root, source, modes, ['-no-memory-limit', '-d', 'trace_free',
+		'-d', 'trace_malloc']) {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'full':      1
@@ -339,9 +351,9 @@ fn test_autofree_copies_outer_strings_into_nested_scope_owners() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_outer_scope_string_copy_source)!
-	for mode in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-b', 'c', '-nocache', '-autofree', '-gc', 'none', '-d', 'trace_free',
-			'-no-retry-compilation', ...mode, 'run', source])
+	modes := [[]string{}, ['-no-parallel']]
+	for i, result in run_autofree_modes(root, source, modes, ['-b', 'c', '-d', 'trace_free']) {
+		mode := modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		// Nested copies are released with their scope; the source is released once.
 		for region, expected in {
@@ -463,9 +475,10 @@ fn test_autofree_releases_a_string_whose_bytes_are_returned() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_string_bytes_return_source)!
-	for mode in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-b', 'c', '-nocache', '-enable-globals', '-autofree', '-gc',
-			'none', '-d', 'trace_free', '-no-retry-compilation', ...mode, 'run', source])
+	modes := [[]string{}, ['-no-parallel']]
+	for i, result in run_autofree_modes(root, source, modes, ['-b', 'c', '-enable-globals', '-d',
+		'trace_free']) {
+		mode := modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		assert !result.output.contains('double string.free'), '${mode}: ${result.output}'
 		for region, expected in {
@@ -475,7 +488,8 @@ fn test_autofree_releases_a_string_whose_bytes_are_returned() {
 			// The string moves into the returned struct, which frees it once.
 			'stored': 1
 			// Each assignment to the global frees only the value it replaces: 9 stores, 8 frees.
-			'global': 8
+			// The asserts also free the 6 strings that they compare with the global.
+			'global': 14
 			// The static local is replaced twice after its literal initializer.
 			'static': 2
 		} {
@@ -563,9 +577,9 @@ fn main() {
 	check_repeat()
 }
 ')!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', root])
+	modes := [['-no-parallel'], []string{}]
+	for i, out in run_autofree_modes(root, root, modes, ['-no-memory-limit', '-d', 'trace_free']) {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'values': 3
@@ -762,10 +776,9 @@ fn run_autofree_heap_source(name string, source_text string, modes [][]string) {
 	compiler_flags := if compiler == '' { []string{} } else { ['-cc', compiler] }
 	cflags := os.getenv('VTEST_CFLAGS')
 	cflags_args := if cflags == '' { []string{} } else { ['-cflags', cflags] }
-	for mode in modes {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'track_heap', ...compiler_flags, ...cflags_args, ...mode, 'run',
-			source])
+	for i, out in run_autofree_modes(root, source, modes, ['-no-memory-limit', '-d', 'track_heap',
+		...compiler_flags, ...cflags_args]) {
+		mode := modes[i]
 		assert out.exit_code == 0, '${name} ${mode}: ${out.output}'
 	}
 }
@@ -879,9 +892,9 @@ fn test_autofree_drops_owned_aggregate_storage_and_retains_aliases() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_owned_aggregate_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-d', 'trace_free', ...mode, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	for i, out in run_autofree_modes(root, source, modes, ['-d', 'trace_free']) {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'array':         1
@@ -957,9 +970,9 @@ fn test_autofree_clones_owned_field_reads_of_live_aggregates() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_owned_field_read_source)!
-	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', ...mode, 'run', source])
+	modes := [['-no-parallel'], []string{}]
+	for i, out in run_autofree_modes(root, source, modes, ['-no-memory-limit']) {
+		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == 'done', '${mode}: ${out.output}'
 	}

@@ -9,7 +9,7 @@ fn test_verification_skill_exits_and_coverage() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'sample.v')
-	os.write_file(src, 'module sample\nfn unsupported() { for {} }\n')!
+	os.write_file(src, 'module sample\nfn unsupported() { again: unsafe { goto again } }\n')!
 	empty := os.exec([@VEXE, '-no-prod-options', 'verify', '--allow-skips', root])
 	assert empty.exit_code == 3, empty.output
 	assert empty.output.contains('0 functions checked from the selection; 1 skipped'), empty.output
@@ -104,7 +104,7 @@ fn narrow(n int) Percent
 	assert failed.exit_code == 1 && failed.output.contains('value in Percent range'), failed.output
 }
 
-fn test_imported_range_and_named_arguments() ! {
+fn check_imported_range_and_named_arguments() ! {
 	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
 	root := os.join_path(os.vtmp_dir(), 'range_import_${os.getpid()}')
 	module_dir := os.join_path(root, 'units')
@@ -129,7 +129,7 @@ fn units_value(n int) int requires n >= 0 && n <= 100 ensures result == n {
 	assert bad.exit_code == 1 && bad.output.contains('value in u.Percent range'), bad.output
 }
 
-fn test_imported_range_indexed_write() ! {
+fn check_imported_range_indexed_write() ! {
 	root := os.join_path(os.vtmp_dir(), 'indexed_range_${os.getpid()}')
 	lib := os.join_path(root, 'units')
 	os.mkdir_all(lib)!
@@ -145,7 +145,7 @@ fn main() {
 	assert bad.exit_code != 0 && bad.output.contains('outside u.Slot range'), bad.output
 }
 
-fn test_range_batch_in_imported_module() ! {
+fn test_imported_range_checks() ! {
 	root := os.join_path(os.vtmp_dir(), 'range_batch_import_${os.getpid()}')
 	lib := os.join_path(root, 'units')
 	os.mkdir_all(lib)!
@@ -158,6 +158,12 @@ fn main() {
  values := [1, 9]
  slots << values
 }')!
-	bad := os.exec([@VEXE, 'run', root])
-	assert bad.exit_code != 0 && bad.output.contains('outside integer range 1..8'), bad.output
+	// The runtime build can overlap the indexed write check and both solver runs.
+	batch_job := spawn os.exec([@VEXE, 'run', root])
+	defer {
+		bad := batch_job.wait()
+		assert bad.exit_code != 0 && bad.output.contains('outside integer range 1..8'), bad.output
+	}
+	check_imported_range_indexed_write()!
+	check_imported_range_and_named_arguments()!
 }

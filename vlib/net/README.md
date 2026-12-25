@@ -11,6 +11,11 @@ disable it. Deadline-only reads and nonblocking reads continue to use readiness
 polling, as do sockets that do not support the receive-timeout option.
 POSIX network waits backed by select reject descriptors at or above `FD_SETSIZE`.
 
+On Windows, processes started by the program do not inherit the sockets that `net`, `net.unix`,
+`picoev` and `fasthttp` open, nor the ones they accept, so a closed port is free again even while
+such a process is running. TLS client connections that the TLS library opens itself are still
+inherited. `net.new_socket_handle` opens a bare socket with the same property.
+
 A deadline set with `set_read_deadline`, `set_write_deadline` or `set_accept_deadline` takes
 precedence over the matching timeout for as long as it is set: a UDP read with a 400 ms deadline
 waits 400 ms even under the 100 ms default timeout, and a TCP accept, whose timeout is infinite by
@@ -29,7 +34,9 @@ accepts and UDP reads. In the default build, writes (TCP, UDP and Unix) and Unix
 accepts call `send`/`recv`/`accept` first and block there, where no deadline reaches them. Builds
 with `-d net_nonblocking_sockets` or `-use-coroutines` wait first instead, so deadlines apply
 there too. `-use-coroutines` builds enable `net_nonblocking_sockets` from the driver: sockets
-are nonblocking and waits run in 1 ms coroutine slices, so sibling coroutines keep running.
+are nonblocking and waits yield to the coroutine scheduler, so sibling coroutines keep running.
+On Linux, `net` waits park the coroutine on the goroutine runtime's epoll poller; other
+platforms and `net.unix` keep polling in 1 ms coroutine slices.
 
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.

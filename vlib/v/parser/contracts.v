@@ -290,9 +290,9 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, named_returns []fl
 
 fn (mut p Parser) validate_fn_contract_signature(param_ids []flat.NodeId, named_returns []flat.NodeId, ret_type string, is_method bool, is_c_decl bool, is_generic bool, disabled bool, pos int) {
 	unsupported_attributes := p.pending_decl_has_non_plain_attrs
-		|| p.pending_decl_attrs.any(it != 'inline') || p.pending_decl_attr_kinds.any(it != 0)
+		|| p.pending_decl_attrs.any(it !in ['inline', 'never_panics', 'total', 'no_io', 'no_nan']) || p.pending_decl_attr_kinds.any(it != 0)
 	if is_method || is_c_decl || is_generic || disabled || unsupported_attributes {
-		p.record_diagnostic('function contracts are unsupported on methods, generic, foreign, disabled, or attributed functions except `@[inline]`', pos)
+		p.record_diagnostic('function contracts are unsupported on methods, generic, foreign, disabled, or attributed functions except bare `inline`, `never_panics`, `total`, `no_io` and `no_nan`', pos)
 	}
 	if named_returns.len == 0 && ret_type != 'void' && !fn_contract_value_type_syntax(ret_type) {
 		p.record_diagnostic('function contracts require an ordinary value or void return type; pointers, options, results, and unnamed multiple returns are unsupported', pos)

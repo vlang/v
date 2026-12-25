@@ -131,7 +131,7 @@ fn test_or_review_codegen_fixtures() {
 	assert free_body.contains('((void)0);'), 'default free did not lower to no-op'
 	assert !c_source.contains('H__free('), 'default free emitted missing user method call'
 	map_body := or_review_c_body(c_source, 'void backed_enum_map_key_size(')
-	assert map_body.contains('new_map(sizeof(u64), sizeof(i64), map_hash_int_8, map_eq_int_8'), 'backed enum map key size does not match 8-byte callbacks'
+	assert map_body.contains('new_map(sizeof(u64), sizeof(i64), __internal_symbol_mi(8))'), 'backed enum map key size does not match 8-byte callbacks'
 	assert map_body.contains('u64 __Mk_'), 'backed enum map key temp does not use backing storage'
 	assert !c_source.contains('Wide __Mk_'), 'backed enum map key temp still uses enum typedef storage'
 	assert !c_source.contains('new_map(sizeof(main__Wide)'), 'backed enum map allocation still uses enum typedef size'
@@ -240,11 +240,11 @@ fn main() {
 		}
 	})
 	array_body := or_review_c_body(c_source, 'void array_optional_element_fallback_run(')
-	assert array_body.contains('__v_option_i64 __arr_opt_'), 'missing loaded optional temp'
+	assert array_body.contains('__Vo_i64 __arr_opt_'), 'missing loaded optional temp'
 	assert array_body.contains('i64 err = 7;'), 'explicit outer err was not preserved'
 	assert !array_body.contains('IError err = __arr_opt_'), 'element failure branch binds an Option error'
 	map_body := or_review_c_body(c_source, 'void map_optional_element_fallback_run(')
-	assert map_body.contains('__v_option_i64 __map_opt_'), 'missing loaded map optional temp'
+	assert map_body.contains('__Vo_i64 __map_opt_'), 'missing loaded map optional temp'
 	assert map_body.contains('i64 err = 7;'), 'explicit outer err was not preserved'
 	assert !map_body.contains('IError err = __map_opt_'), 'map element failure branch binds an Option error'
 }

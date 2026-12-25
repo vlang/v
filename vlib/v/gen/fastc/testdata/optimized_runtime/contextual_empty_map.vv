@@ -18,6 +18,11 @@ fn from_argument(input map[u64]bool) map[u64]bool {
 	return values
 }
 fn main() {
+	mut slots := []map[int]int{len: 2}
+	slots[0][1] = 42
+	slots[1][1] = 7
+	assert slots[0][1] == 42
+	assert slots[1][1] == 7
 	mut named := Cache{
 		numeric: map[string]bool{}
 		narrow: map[string]int{}

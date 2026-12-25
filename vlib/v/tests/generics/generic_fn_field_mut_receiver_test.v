@@ -1,5 +1,5 @@
 struct FnFieldReceiver[T] {
-	callback fn (T) int
+	callback fn (T) int @[required]
 mut:
 	total int
 }

@@ -1,16 +1,24 @@
-module eval
+module main
 
 import arrays.parallel
 import encoding.binary
 import os
 
 const eval_cli_dir = os.join_path(os.vtmp_dir(), 'eval_cli_${os.getpid()}')
-const eval_cli_compiler = os.join_path(eval_cli_dir, 'compiler' + $if windows { '.exe' } $else { '' })
+// Reuse the launcher's optional compiler across backend tests. Keep a private
+// compiler when every probe would rebuild it or print cache diagnostics.
+const eval_cli_compiler = if os.getenv('VTOOLS_NO_CACHE') != ''
+	|| os.getenv('VTOOLS_CACHE_VERBOSE') != '' {
+	os.join_path(eval_cli_dir, 'compiler' + $if windows { '.exe' } $else { '' })
+} else {
+	@VEXE
+}
 
 fn testsuite_begin() {
-	// Share one compiler across the CLI and strconv probes. A production launcher
-	// could otherwise build all optional backends with -prod on the first eval run.
 	os.mkdir_all(eval_cli_dir) or { panic(err) }
+	if eval_cli_compiler == @VEXE {
+		return
+	}
 	v_dir := os.dir(os.dir(@FILE))
 	build := os.exec([@VEXE, '-gc', 'none', '-compile-backend', 'eval,wasm,arm64', '-path',
 		'${os.dir(v_dir)}|@vlib|@vmodules', '-o', eval_cli_compiler, os.join_path(v_dir, 'v.v')])
@@ -21,17 +29,18 @@ fn testsuite_end() {
 	os.rmdir_all(eval_cli_dir) or {}
 }
 
-fn run_eval_strconv_program(code string) !os.Result {
-	path := os.join_path(os.vtmp_dir(), 'eval_strconv_${os.getpid()}.v')
-	os.write_file(path, code)!
-	defer { os.rm(path) or {} }
-	return os.exec([eval_cli_compiler, '-b', 'eval', path])
-}
-
-fn test_eval_signed_integer_parsing_from_string_loop() ! {
-	path := os.join_path(os.vtmp_dir(), 'eval_strconv_loop_${os.getpid()}.v')
+fn test_eval_integer_parsing() ! {
+	path := os.join_path(eval_cli_dir, 'loop.v')
 	exe := path.all_before_last('.')
-	os.write_file(path, 'fn main() {
+	// Reuse the builtin width assertions without initializing unrelated test data.
+	source := os.read_file(os.join_path(@VROOT, 'vlib', 'builtin', 'string_int_test.v'))!
+	start := source.index('fn test_string_int_uses_target_width() {') or { return error('missing target width test') }
+	end := source.index_after('\n}', start) or { return error('missing target width test terminator') }
+	os.write_file(path, 'import strconv
+
+${source[start..end + 2]}
+
+fn main() {
 	for s in ["0", "7", "-7", "+7", "127", "128", "-128", "-129", "32767", "32768",
 		"-32768", "-32769", "2147483647", "2147483648", "-2147483648", "-2147483649",
 		"3000000000", "9223372036854775807", "9223372036854775808", "-9223372036854775808",
@@ -46,26 +55,6 @@ fn test_eval_signed_integer_parsing_from_string_loop() ! {
 		println(s.int())
 		println(s.i64())
 	}
-}
-')!
-	defer {
-		os.rm(path) or {}
-		os.rm(exe) or {}
-	}
-	eval_job := spawn os.exec([eval_cli_compiler, '-b', 'eval', path])
-	compiled := os.exec([@VEXE, '-b', 'c', '-o', exe, path])
-	evaluated := eval_job.wait()
-	assert compiled.exit_code == 0, compiled.output
-	c := os.exec([exe])
-	assert c.exit_code == 0, c.output
-	assert evaluated.exit_code == 0, evaluated.output
-	assert evaluated.output == c.output
-}
-
-fn test_eval_signed_integer_parsing() ! {
-	result := run_eval_strconv_program('import strconv
-
-fn main() {
 	assert "7".i64() == i64(7)
 	assert strconv.parse_int("7", 0, 0)! == i64(7)
 	assert strconv.parse_int("-0x8000000000000000", 0, 64)! == min_i64
@@ -78,23 +67,24 @@ fn main() {
 	assert strconv.parse_int("0x_f", 0, 0)! == i64(15)
 	underscored := strconv.parse_int("1_000", 10, 64) or { i64(-1) }
 	assert underscored == -1
-	println("parsed")
-}
-')!
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space() == 'parsed'
-}
-
-fn test_eval_string_int_uses_target_width() ! {
-	source := os.read_file(os.join_path(@VROOT, 'vlib', 'builtin', 'string_int_test.v'))!
-	result := run_eval_strconv_program(source + '
-fn main() {
 	test_string_int_uses_target_width()
 	println("parsed")
 }
 ')!
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space() == 'parsed'
+
+	// Run the same conversion and parsing checks through both backends.
+	commands := [
+		[@VEXE, '-b', 'c', '-o', exe, path],
+		[eval_cli_compiler, '-b', 'eval', path],
+	]
+	results := parallel.amap(commands, os.exec, workers: 2)
+	for i, result in results {
+		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+	}
+	c := os.exec([exe])
+	assert c.exit_code == 0, c.output
+	assert results[1].output == c.output
+	assert c.output.trim_space().ends_with('\nparsed'), c.output
 }
 
 fn assert_linux_arm64_object(path string) {

@@ -144,6 +144,9 @@ compiler in a VM like those of the tests, and share it as the artifact `v-tools-
 a VM needs 4 to 6 minutes for the build, more than for most of the test shards.
 `tools-docker-ubuntu-musl-compiler` does the same in the Ubuntu musl container, whose glibc is
 older than that of the Linux compiler. The test jobs wait for their compiler and never build V.
+In Docker CI, `docker-ubuntu-musl-compiler` builds the optimized compiler for the three
+`docker-ubuntu-musl` shards, as `v-ubuntu-musl-<sha>`. The first shard also runs the checks that
+are not split: formatting, WebAssembly, C++17 and the native SQLite and OpenSSL probes.
 
 In the sanitizer suites, `build-sanitizer-compilers` builds the instrumented compilers of
 `undefined-clang`, `undefined-gcc`, `address-gcc` and `address-clang` once for all the jobs of
@@ -153,10 +156,15 @@ checksums. The four Clang AddressSanitizer shards without GC use the regular sha
 to instrument the full `test-self vlib` suite. They can start alongside the instrumented
 compiler builds and refresh the APT lists while setting up the compiler and bundled TCC.
 
+The `gcc-linux` and `clang-linux` jobs run Memcheck, which uses a single core, next to their
+other steps: `background_task.sh start` launches it, and the last step of the job waits for it,
+prints its output and fails if it failed.
+
 Alpine/musl, non-Termux Android and BSD build natively. The QEMU riscv64 and s390x jobs
 cross-compile the VC snapshot on the x86 host, then execute it in the target container to
 export the bootstrap compiler's C project. The host builds that project with Ubuntu's cross
-GCC; the resulting compiler runs in the target container and exports the optimized compiler's
+GCC (for riscv64 with `-mno-relax`, as relaxing the calls of the single C file takes its linker
+minutes); the resulting compiler runs in the target container and exports the optimized compiler's
 C project for the same host compiler. The host and container use matching Ubuntu releases.
 V source processing, compiler version checks and all tests still execute on the target, and
 tests still invoke its native C compiler. This avoids running the bootstrap C compilers under
@@ -164,7 +172,8 @@ QEMU as well as the final optimized C build. `bootstrap_emulated.sh` rejects the
 architecture or cross compiler, and RISC-V retains its atomic link flags and bundled collector.
 Bootstrap, update, prebuilt-release and compiler-under-test checks retain their specific build
 recipes; ordinary tests use the optimized
-driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`. Compiler
+driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`, with `-O2` and
+without link-time optimization, which only repeats the work for their single C file. Compiler
 self-build checks use separate executables or restore the optimized driver afterward. Setup still
 provisions TCC, libgc and bootstrap sources.
 
@@ -176,12 +185,12 @@ and macOS producers of the compilers build it too, as `<sha>-<platform>-shared-v
 (`build_test_compilers.sh`). The setup action installs both and names them in
 `V3_TEST_UNIT_SHARED_V3`, `V3_TEST_UNIT_SHARED_V3_OWNERSHIP` and `V3_TEST_UNIT_V3_SRC`, so that
 `v test` sessions and the unit job use them instead of building V; each unit shard receives a
-private copy. Windows sessions still build their own. Compiler unit tests use four runner
-groups, each with four workers, for sixteen disjoint shards. The counts are fixed across
-runners, and whole test-binary batches stay together. A failed group does not cancel the
-others. Each job compiles the harness once and runs it directly so its compiler does not remain
-resident during testing. It builds the modules that nearly every unit test compiles, builtin first,
-with
+private copy. Windows sessions still build their own, and Intel macOS has no job that runs
+tests. Compiler unit tests use four runner groups, each with four workers, for sixteen disjoint
+shards. The counts are fixed across runners, and whole test-binary batches stay together. A
+failed group does not cancel the others. Each job compiles the harness once and runs it directly
+so its compiler does not remain resident during testing. It builds the modules that nearly every
+unit test compiles, builtin first, with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
 and every batch starts from a copy of it. These jobs use static `--shard i/16` selection;
 `--claims` requires a shared filesystem and would ignore that selection. A standalone
@@ -197,8 +206,14 @@ artifact cleanup checks are `python3 .github/workflows/cleanup_vprod_test.py`.
 ## CI lanes
 
 The main push gate covers `master` and uses path filters to select suites. The
-POSIX capture C int ABI workflow also runs on every `dev` push. Each new `dev`
-push cancels the previous run of that workflow on the branch.
+POSIX capture C int ABI and Compiler test suite workflows also run on every `dev` push.
+Each new `dev` push cancels their previous runs on the branch.
+
+`compiler_suite_ci.yml` is the only pull request workflow that runs all of `vlib/v/`. Workflows
+for a regression run only its own tests; add the sources that they cover to the paths of
+`compiler_suite_ci.yml`. Set `bootstrap-fallback: 'true'` for the setup action in pull request jobs
+that run `./v self` next, which replaces the compiler, or only a few tests: optimizing the compiler
+takes 5 to 16 minutes. The input works on Unix and Windows, and a prebuilt compiler still wins.
 
 The main CI lanes use `github.ref == 'refs/heads/master'` for manual and scheduled
 jobs and filter workflow completion triggers to `master`. The POSIX capture workflow
@@ -288,8 +303,10 @@ Windows compiler jobs create a private tool cache with the runner user as its ow
 The cache uses a short path on the runner's temporary drive so MSVC's nested helper
 object paths stay below `MAX_PATH`. `VTMP` uses the same short root so test sessions
 and their isolated module caches also fit within the native tools' path limits.
-The main jobs verify that a second `v vet` invocation reuses its compiled tool before
-starting `test-cleancode`. A cache rejected because of directory ownership or permissions
+The main jobs verify that a second `v vet` invocation reuses its compiled tool. The bootstrap
+and TinyCC jobs do so before starting `test-cleancode`; the GCC and MSVC jobs only check that
+the tools work with their compiler, as the bootstrap has checked all files. A cache rejected
+because of directory ownership or permissions
 would otherwise rebuild the tool for every input until the job times out.
 
 Pkg-config steps run the current compiler's argument-query and compile-time detection

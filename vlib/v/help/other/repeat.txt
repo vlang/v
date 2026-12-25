@@ -20,7 +20,7 @@ Options:
   -O, --output              Show command stdout/stderr in the progress indicator for each command. Note: slower, for verbose commands.
   -v, --verbose             Print each command, its exit code, and its output.
   -m, --max_time <int>      Fail with exit code 2, when first cmd takes above M milliseconds (regression). Default: 60000
-  -f, --fail_percent <int>  Fail with exit code 3, when first cmd is X% slower than the rest (regression). Default: 100000
+  -f, --fail_percent <int>  Fail with exit code 3, when first cmd is X% slower than the fastest of the rest (regression). Default: 100000
   -t, --template <string>   Command template. {T} will be substituted with the current command. Default: {T}. 
                             Here is an example, that will produce and run 24 permutations = (3 for opt) x (2 for source) x (4 = v names):
                                v repeat -p opt=-check-syntax,-check,"-o x.c" -p source=examples/hello_world.v,examples/hanoi.v --template "./{T} {opt} {source}" vold vnew vold_prod vnew_prod

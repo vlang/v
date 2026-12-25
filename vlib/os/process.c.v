@@ -179,6 +179,22 @@ pub fn (mut p Process) set_redirect_stdio_merged() {
 	}
 }
 
+// stdin_close closes the child's stdin pipe, which is the EOF a stdio server
+// takes as its normal shutdown signal. Later stdin_write calls have no effect.
+pub fn (mut p Process) stdin_close() {
+	$if windows {
+		mut wdata := unsafe { &WProcess(p.wdata) }
+		if unsafe { wdata != 0 } {
+			close_valid_handle(&wdata.child_stdin_write)
+		}
+	} $else {
+		if p.stdio_fd[0] != -1 {
+			fd_close(p.stdio_fd[0])
+			p.stdio_fd[0] = -1
+		}
+	}
+}
+
 // stdin_write will write the string `s`, to the stdin pipe of the child process.
 pub fn (mut p Process) stdin_write(s string) {
 	p._check_redirection_call(@METHOD)
