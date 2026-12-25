@@ -1177,12 +1177,14 @@ fn (tc &TypeChecker) type_param_dependent_names(fn_node flat.Node, params map[u3
 	return names
 }
 
-// any_child_depends reports whether a child of `node` from `first` on, but a
-// block, depends on `names` or `params` (see subtree_depends_on_type_params).
+// any_child_depends reports whether a child of `node` from `first` on, but the
+// body of a loop, depends on `names` or `params` (see
+// subtree_depends_on_type_params). An `unsafe` block is a value, not a body.
 fn (tc &TypeChecker) any_child_depends(node &flat.Node, first int, names map[string]bool, params map[u32]bool) bool {
 	for i in first .. node.children_count {
 		child_id := tc.a.child(node, i)
-		if tc.valid_node_id(child_id) && tc.a.node(child_id).kind != .block
+		child := tc.checked_node(child_id) or { continue }
+		if (child.kind != .block || child.value == 'unsafe')
 			&& tc.subtree_depends_on_type_params(child_id, names, params) {
 			return true
 		}
