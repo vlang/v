@@ -49,6 +49,52 @@ fn test_rng_deterministic() {
 	}
 }
 
+fn test_rng_tape_records_and_replays() {
+	mut r := new_rng(123)
+	state0 := r.state
+	r.start_case()
+	a := r.next_u64()
+	b := r.next_int_range(10, 20)
+	assert r.tape.len == 2
+	assert r.tape[0] == a
+	assert r.draws.len == 2
+	assert !r.draws[0].ranged
+	assert r.draws[1].ranged
+	assert r.draws[1].lo == u64(10)
+	assert r.draws[1].hi == u64(20)
+	mut rr := new_rng_replay(state0, r.tape.clone())
+	assert rr.next_u64() == a
+	assert rr.next_int_range(10, 20) == b
+	assert !rr.exhausted
+	assert rr.pos == 2
+}
+
+fn test_rng_tape_exhaustion() {
+	mut rr := new_rng_replay(1, [])
+	_ := rr.next_u64()
+	assert rr.exhausted
+}
+
+fn test_rng_normal_mode_keeps_no_tape() {
+	mut r := new_rng(1)
+	for _ in 0 .. 100 {
+		r.next_u64()
+	}
+	assert r.tape.len == 0
+	assert r.draws.len == 0
+}
+
+fn test_rng_int_range_metadata_with_negative_bounds() {
+	mut r := new_rng(2)
+	r.start_case()
+	v := r.next_int_range(-10, 10)
+	assert v >= -10 && v < 10
+	assert r.draws.len == 1
+	assert r.draws[0].ranged
+	assert r.draws[0].lo == u64(-10)
+	assert r.draws[0].hi == u64(10)
+}
+
 fn test_f64_wide_finite_range() {
 	mut g := F64Generator{ lo: -1e308, hi: 1e308 }
 	mut rng := new_rng(1)
