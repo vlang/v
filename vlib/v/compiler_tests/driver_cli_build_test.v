@@ -343,7 +343,8 @@ fn test_linux_pool_limit_stays_out_of_run_environment() {
 		defer {
 			os.rmdir_all(root) or {}
 		}
-		v_bin := build_driver_cli_v_with_flags(root, ['-prealloc', '-parallel-cc'])
+		// The limit applies to a compiler with an arena, which every build of it has by default.
+		v_bin := build_driver_cli_v3()
 		source := os.join_path(root, 'pool_environment.v')
 		os.write_file(source, "import os
 
