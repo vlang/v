@@ -222,7 +222,7 @@ pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 		}
 		return res
 	}
-	if socket_read_timeout && ecode in [int(error_ewouldblock), int(error_eagain)] {
+	if read_timed_out(socket_read_timeout, ecode) {
 		return error_with_code(err_timed_out.msg(), err_timed_out.code())
 	}
 	if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
@@ -241,7 +241,7 @@ pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 				return error_with_code(err_timed_out.msg(), err_timed_out.code())
 			}
 			if res < 0 {
-				if socket_read_timeout && ecode in [int(error_ewouldblock), int(error_eagain)] {
+				if read_timed_out(socket_read_timeout, ecode) {
 					return error_with_code(err_timed_out.msg(), err_timed_out.code())
 				}
 				if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
@@ -354,8 +354,22 @@ pub fn (c &TcpConn) read_timeout() time.Duration {
 	return c.read_timeout
 }
 
+// read_timed_out reports whether a failed recv hit the SO_RCVTIMEO expiry
+// (POSIX: EWOULDBLOCK/EAGAIN; Windows: WSAETIMEDOUT = 10060).
+fn read_timed_out(socket_read_timeout bool, ecode int) bool {
+	if !socket_read_timeout {
+		return false
+	}
+	$if windows {
+		return ecode == 10060 || ecode == int(error_ewouldblock) || ecode == int(error_eagain)
+	}
+	return ecode == int(error_ewouldblock) || ecode == int(error_eagain)
+}
+
 // set_read_timeout sets the timeout used by subsequent reads.
-// On POSIX sockets, blocking recv enforces it directly when the socket option is available.
+// On POSIX and Windows sockets, blocking recv enforces it directly when the
+// socket option is available (Windows: SO_RCVTIMEO takes DWORD milliseconds,
+// 0 = block forever); without it, reads fall back to select()-then-recv.
 pub fn (mut c TcpConn) set_read_timeout(t time.Duration) {
 	c.read_timeout = t
 	c.read_timeout_in_socket = false
@@ -376,6 +390,25 @@ pub fn (mut c TcpConn) set_read_timeout(t time.Duration) {
 		}
 		c.read_timeout_in_socket = C.setsockopt(c.sock.handle, C.SOL_SOCKET, C.SO_RCVTIMEO,
 			voidptr(&timeout), sizeof(timeout)) == 0
+		c.socket_read_timeout_value = t
+		c.socket_read_timeout_handle = c.sock.handle
+	}
+	$if windows {
+		if t < 0 && t != infinite_timeout {
+			return
+		}
+		mut milliseconds := u32(0) // 0 = block forever
+		if t > 0 && t != infinite_timeout {
+			milliseconds = u32(t / time.millisecond)
+			if t % time.millisecond != 0 {
+				milliseconds++
+			}
+			if milliseconds == 0 {
+				milliseconds = 1
+			}
+		}
+		c.read_timeout_in_socket = C.setsockopt(c.sock.handle, C.SOL_SOCKET, C.SO_RCVTIMEO,
+			voidptr(&milliseconds), sizeof(u32)) == 0
 		c.socket_read_timeout_value = t
 		c.socket_read_timeout_handle = c.sock.handle
 	}
