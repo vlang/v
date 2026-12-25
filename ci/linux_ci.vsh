@@ -51,8 +51,8 @@ fn build_v_with_prealloc() {
 		'-prealloc', 'cmd/v'])
 	exec_args(['./vprealloc', 'run', 'examples/hello_world.v'])
 	exec_args(['./vprealloc', '-o', 'v3', 'cmd/v'])
-	exec_args(['./v3', '-o', 'v4', 'cmd/v'])
-	exec_args(['./v4', '-d', 'debug_malloc', '-d', 'debug_realloc', '-o', 'vdebug1', 'cmd/v'])
+	// This also checks that `v3`, which the -prealloc compiler built, can compile V.
+	exec_args(['./v3', '-d', 'debug_malloc', '-d', 'debug_realloc', '-o', 'vdebug1', 'cmd/v'])
 	// The prealloc tests are behind `$if prealloc`, so a normal test run does
 	// not execute them. Run them explicitly with the flags each group needs.
 	common.run_prealloc_tests(os.split_args(prealloc_cc_flag) or { panic(err) })
@@ -220,8 +220,19 @@ fn recompile_v_with_cstrict_gcc() {
 	exec_args(['v', '-cc', 'gcc', '-cg', '-cstrict', '-o', 'vstrict', 'cmd/v'])
 }
 
+// memcheck_v_compiling_itself runs the compiler under Valgrind while it generates its own C.
+// Memcheck's time follows the number of executed instructions, and an unoptimized compiler
+// executes over twice as many as an `-O1` one. Splitting the C build keeps `-O1` cheap to build.
+// The Boehm GC scans uninitialized memory on purpose, so it stays off as in the bootstrap build.
+// CI runs this task next to others, so its files need names of their own.
+fn memcheck_v_compiling_itself() {
+	exec_args(['v', '-gc', 'none', '-parallel-cc', '-cflags', '-O1', '-o', 'v_memcheck', 'cmd/v'])
+	exec_args(['valgrind', '--error-exitcode=1', './v_memcheck', '-o', 'v_memcheck.c', 'cmd/v'])
+	exec_args(['rm', '-f', 'v_memcheck', 'v_memcheck.c'])
+}
+
 fn valgrind_v_c_gcc() {
-	exec_args(['valgrind', '--error-exitcode=1', 'v', '-o', 'v.c', 'cmd/v'])
+	memcheck_v_compiling_itself()
 }
 
 fn run_sanitizers_gcc() {
@@ -233,10 +244,12 @@ fn run_sanitizers_gcc() {
 		'cmd/v'])
 }
 
+// v_self_compilation_gcc checks that each compiler can build the next one. GCC needs about 50
+// seconds for the single C file of the first build; the next ones split it to use all cores.
 fn v_self_compilation_gcc() {
 	exec_args(['v', '-o', 'v2', 'cmd/v'])
-	exec_args(['./v2', '-o', 'v3', 'cmd/v'])
-	exec_args(['./v3', '-o', 'v4', 'cmd/v'])
+	exec_args(['./v2', '-parallel-cc', '-o', 'v3', 'cmd/v'])
+	exec_args(['./v3', '-parallel-cc', '-o', 'v4', 'cmd/v'])
 }
 
 fn v_self_compilation_usecache_gcc() {
@@ -356,8 +369,7 @@ fn recompile_v_with_cstrict_clang() {
 }
 
 fn valgrind_clang() {
-	exec_args(['valgrind', '--error-exitcode=1', 'v', '-o', 'v.c', 'cmd/v'])
-	exec_args(['rm', '-f', 'v.c'])
+	memcheck_v_compiling_itself()
 }
 
 fn run_sanitizers_clang() {

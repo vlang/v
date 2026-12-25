@@ -109,6 +109,7 @@ class EmulatedBootstrapTest(unittest.TestCase):
                 for flag in ("-DCUSTOM_DEFINE_v1_fallback", "-std=c99", "-lm", "-lpthread"):
                     self.assertIn(flag, flags)
                 self.assertEqual("-latomic" in flags, arch == "riscv64")
+                self.assertEqual("-mno-relax" in flags, arch == "riscv64")
 
     def test_wrong_cross_compiler_fails_before_fetching_sources(self):
         result = self.run_stage("snapshot", MOCK_MACHINE="x86_64-linux-gnu")
@@ -144,7 +145,8 @@ class EmulatedBootstrapTest(unittest.TestCase):
                 self.assertEqual(calls[1]["args"], ["--no-print-directory", "latest_tcc"])
                 self.assertEqual(calls[2]["args"], ["-version"])
                 args = calls[-1]["args"]
-                self.assertEqual(args[:5], ["-no-parallel", "-gc", "none", "-cc", "gcc"])
+                self.assertEqual(args[:4], ["-gc", "none", "-cc", "gcc"])
+                self.assertNotIn("-no-parallel", args)
                 self.assertIn("-glibc", args)
                 self.assertIsNone(calls[-1]["vflags"])
                 self.assertEqual("-latomic" in args, arch == "riscv64")

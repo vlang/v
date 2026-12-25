@@ -38,6 +38,28 @@ pub:
 	max_comment_size int = 8192
 }
 
+// untrusted_limits returns tight bounds for an archive of unknown origin that a
+// program does not expect to be huge: one entry expands to at most 256 MiB from
+// at most 64 MiB of compressed data, everything read from the archive stays
+// under 1 GiB, and an entry expands at most 100:1. The entry count and header
+// caps keep their defaults.
+//
+// The trade-off is between stopping a bomb and rejecting ordinary data. A 100:1
+// ratio still admits text, source trees and logs, which compress far below it,
+// while a few KiB of zeros can no longer expand to hundreds of MiB unnoticed;
+// 256 MiB lets one large asset through, and 1 GiB bounds the whole archive. A
+// program that legitimately handles bigger archives raises them explicitly with
+// `open_with_limits`, and extracts with `extract_entry_streaming` so an entry
+// near `max_entry_size` is not also held in memory whole.
+pub fn untrusted_limits() Limits {
+	return Limits{
+		max_entry_size:      u64(256) << 20
+		max_compressed_size: u64(64) << 20
+		max_total_size:      u64(1) << 30
+		max_ratio:           100.0
+	}
+}
+
 // LimitExceeded is returned when an archive asks for more than its `Limits`
 // allow. Nothing in the archive is malformed: it simply expands to more than
 // the caller agreed to handle.

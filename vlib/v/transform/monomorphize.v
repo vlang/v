@@ -4859,6 +4859,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 			flags:          flat.node_flags(true, cloned_fn.is_static_type_method())
 		})
 	}
+	t.copy_generic_string_params(clone_id)
 	t.a.specialized_fn_nodes[int(clone_id)] = true
 	t.a.specialized_fn_modules[int(clone_id)] = decl.module
 	t.a.specialized_fn_files[int(clone_id)] = decl.file
@@ -4930,6 +4931,142 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		t.tc.cur_file = old_tc_file
 	}
 	return clone_id
+}
+
+// copy_generic_string_params makes the instance `clone_id` of a generic function copy a by-value
+// string parameter wherever its body returns or stores it. The checker saw only `T` in that
+// body, so it recorded no copy, and callers under -autofree free the argument as well as the
+// result.
+fn (mut t Transformer) copy_generic_string_params(clone_id NodeId) {
+	if isnil(t.tc) || !t.tc.autofree_mode { return }
+	clone := t.node_value(clone_id)
+	mut names := map[string]bool{}
+	for i in 0 .. clone.children_count {
+		t.add_borrowed_string_param(t.a.child_node(&clone, i), mut names)
+	}
+	if names.len == 0 { return }
+	for i in 0 .. clone.children_count {
+		t.copy_stored_string_reads(t.child(clone, i), names, false)
+	}
+}
+
+// add_borrowed_string_param adds `param` to `names` when it is a by-value string, optional
+// string or array of strings. The value is false for an array: only an append of its elements
+// or a stored element copies them.
+fn (t &Transformer) add_borrowed_string_param(param &Node, mut names map[string]bool) {
+	name := param.value_text()
+	if param.kind != .param || param.is_mut || param.op == .amp || name.len == 0 { return }
+	mut typ := t.normalize_type_alias(param.typ)
+	is_array := has_shape(typ, .variadic) || is_array_type(typ)
+	if is_array {
+		typ = if has_shape(typ, .variadic) { raw_base(typ) } else { t.array_elem_type(typ) }
+	} else if t.is_optional_type_name(typ) {
+		typ = t.optional_base_type(typ)
+	}
+	if t.normalize_type_alias(typ) == flat.source_type_string {
+		names[name] = !is_array
+	}
+}
+
+// reads_borrowed_string_array reports whether child `idx` of `node` is an array parameter in
+// `names` (see add_borrowed_string_param).
+fn (t &Transformer) reads_borrowed_string_array(node Node, idx int, names map[string]bool) bool {
+	if node.children_count <= idx { return false }
+	base := t.a.child_node(&node, idx)
+	return base.kind == .ident && base.value_text() in names && !names[base.value_text()]
+}
+
+// copy_stored_string_reads marks each read of a parameter in `names` whose value outlives the
+// expression that reads it: a returned, assigned or appended value, or an element or a field of
+// a new value. `stored` tells whether the value of `id` itself does.
+fn (mut t Transformer) copy_stored_string_reads(id NodeId, names map[string]bool, stored bool) {
+	if !t.valid_node_id(id) { return }
+	node := t.node_value(id)
+	match node.kind {
+		.ident {
+			if stored && names[node.value_text()] {
+				t.tc.note_generated_borrowed_read(id)
+			}
+		}
+		.index {
+			if stored && node.value != 'range' && t.reads_borrowed_string_array(node, 0, names) {
+				t.tc.note_generated_borrowed_read(id)
+			}
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), names, false)
+			}
+		}
+		.for_in_stmt {
+			mut inner := names.clone()
+			if t.reads_borrowed_string_array(node, 2, names) {
+				// The loop variable reads an element of the argument.
+				for i in 0 .. 2 {
+					variable := t.a.child_node(&node, i)
+					if variable.kind == .ident && !variable.is_mut {
+						inner[variable.value_text()] = true
+					}
+				}
+			}
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), inner, false)
+			}
+		}
+		.fn_literal {
+			mut inner := names.clone()
+			for i in 0 .. node.children_count {
+				param := t.a.child_node(&node, i)
+				if param.kind != .param { continue }
+				inner.delete(param.value_text())
+				t.add_borrowed_string_param(param, mut inner)
+			}
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), inner, false)
+			}
+		}
+		.return_stmt, .field_init, .array_literal, .map_init, .struct_init {
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), names, true)
+			}
+		}
+		.decl_assign, .assign, .selector_assign, .index_assign {
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), names, i % 2 == 1
+					&& (node.kind == .decl_assign || node.op == .assign))
+			}
+		}
+		.infix {
+			appends := node.op == .left_shift
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), names, i == 1 && appends)
+			}
+			if appends && node.children_count == 2 {
+				source_id := t.unwrap_parens(t.child(node, 1))
+				source := t.node_value(source_id)
+				if source.kind == .ident && source.value_text() in names {
+					t.tc.note_generated_borrowed_read(source_id)
+				}
+			}
+		}
+		.if_expr, .match_stmt, .comptime_if {
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), names, stored
+					&& (i > 0 || node.kind == .comptime_if))
+			}
+		}
+		.paren, .cast_expr, .expr_stmt, .or_expr {
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), names, stored)
+			}
+		}
+		// The last statement is the value of a branch.
+		else {
+			is_branch := node.kind in [.block, .match_branch]
+			for i in 0 .. node.children_count {
+				t.copy_stored_string_reads(t.child(node, i), names, stored && is_branch
+					&& i == node.children_count - 1)
+			}
+		}
+	}
 }
 
 fn (mut t Transformer) transform_specialized_fn_body(clone_id NodeId, specialization_nodes_start int, module_name string, file_name string, params []string, args_ids []u32, source_name string, validate_return bool) {

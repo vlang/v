@@ -47,6 +47,47 @@ class GatePathsTests(unittest.TestCase):
         self.assertIn("group: posix-capture-abi-${{ github.ref == 'refs/heads/master' "
                       "&& github.sha || github.ref }}\n  cancel-in-progress: true\n", workflow)
 
+    def test_pull_requests_run_the_whole_compiler_suite_once(self):
+        suite = re.compile(r"(?m)^ +(?:run: )?\./v (?:-\S+ )*test vlib/v/?$")
+        users = {path.name for path in gate.ROOT.glob("*.yml")
+                 if suite.search(path.read_text(encoding="utf-8"))}
+        self.assertEqual(users, {"compiler_suite_ci.yml"})
+        workflow = (gate.ROOT / "compiler_suite_ci.yml").read_text(encoding="utf-8")
+        # An unoptimized compiler or fewer workers make the suite up to twice as slow.
+        self.assertNotIn("bootstrap-fallback", workflow)
+        self.assertNotIn("VJOBS", workflow)
+        self.assertIn("cancel-in-progress: true\n", workflow)
+
+    def test_autofree_workflow_starts_for_the_tests_that_it_runs(self):
+        # Test discovery leaves these tests out: one that is not named here runs nowhere.
+        workflow = (gate.ROOT / "autofree_ci.yml").read_text(encoding="utf-8")
+        triggers, jobs = workflow.split("\njobs:\n", 1)
+        repository = gate.ROOT.parents[1]
+        tests = [path for path in re.findall(r"- '(\S+_test\.v)'", triggers)]
+        self.assertGreater(len(tests), 20)
+        for path in tests:
+            with self.subTest(path=path):
+                self.assertTrue((repository / path).is_file())
+                name = Path(path).name.removesuffix("_test.v").removeprefix("autofree_")
+                self.assertIn(name, jobs.split("- name: Verify formatting", 1)[0])
+        # Only one pull request workflow builds V for these compiler sources and tests.
+        users = {path.name for path in gate.ROOT.glob("*.yml")
+                 if re.search(r"compiler_tests/autofree_\w+_test\.v", path.read_text(encoding="utf-8"))}
+        self.assertEqual(users, {"autofree_ci.yml"})
+
+    def test_checks_of_a_step_all_run_and_fail_the_step(self):
+        script = ". ./run_checks.sh; check true one; check sh -c 'exit 3'; check echo last"
+        for command, code in ((script, 1), (". ./run_checks.sh; check true", 0),
+                              (". ./run_checks.sh; check true; false", 1)):
+            with self.subTest(command=command):
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=gate.ROOT,
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                if command == script:
+                    self.assertIn("last", result.stdout)
+                    self.assertEqual(result.stdout.count("::error::"), 1)
+                    self.assertIn("exit code 3", result.stdout)
+
     def test_vc_generation_runs_on_every_master_push(self):
         for paths in ([], ["README.md"], [".github/workflows/linux_ci.yml"]):
             with self.subTest(paths=paths):

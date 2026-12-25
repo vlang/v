@@ -182,37 +182,54 @@ fn test_run_with_timeout_drains_pipes_after_an_early_leader_exit() {
 
 fn test_run_with_timeout_keeps_deadline_after_an_early_leader_exit() {
 	for merge_output in [false, true] {
-		marker := os.join_path(os.vtmp_dir(), 'v_cmdexec_early_exit_${os.getpid()}_${merge_output}.marker')
-		os.rm(marker) or {}
-		defer {
-			os.rm(marker) or {}
-			os.rm(marker + '.lock') or {}
-		}
-		sw := time.new_stopwatch()
-		result, timed_out := run_in_mode_with_env_timed(os.executable(), [
-			timeout_pipe_probe,
-			'leader-success',
-			marker,
-			'2500',
-		], '', merge_output, 500, map[string]string{}, false)
-		mut elapsed := sw.elapsed().milliseconds()
-		$if windows {
-			// cmdexec starts its deadline after CreateProcess. Exclude slow executable startup.
-			finished := time.ticks()
-			started := result.output.all_after('leader-start ').all_before('\n').trim_space().i64()
-			assert started > 0 && started <= finished, result.output
-			elapsed = finished - started
-		}
-		wait_for_timeout_descendant(marker, result.output)
-		assert timed_out, result.output
-		assert !result.output.contains('late descendant'), result.output
-		assert result.exit_code != 0, result.output
-		assert elapsed < 2000, 'inherited pipes bypassed the 500ms deadline: ${elapsed}ms'
-		assert_no_unreaped_child('a timed out early-exiting leader')
-		$if !windows {
-			assert !os.exists(marker), 'the early leader exit prevented process-group cleanup'
+		// A busy host can need more than the first limit to start the leader and its writer.
+		// Such a run says nothing about the pipes, so it is repeated with a longer limit.
+		for limit in [i64(500), 2000, 8000] {
+			if early_leader_exit_keeps_deadline(merge_output, limit, limit == 8000) {
+				break
+			}
 		}
 	}
+}
+
+// early_leader_exit_keeps_deadline checks one run whose leader exits at once and leaves both
+// pipes to a writer that outlives `limit` ms. It returns false when the limit was over before
+// the writer had started; for the `last` limit that is a failure.
+fn early_leader_exit_keeps_deadline(merge_output bool, limit i64, last bool) bool {
+	marker := os.join_path(os.vtmp_dir(), 'v_cmdexec_early_exit_${os.getpid()}_${merge_output}_${limit}.marker')
+	os.rm(marker) or {}
+	defer {
+		os.rm(marker) or {}
+		os.rm(marker + '.lock') or {}
+	}
+	sw := time.new_stopwatch()
+	result, timed_out := run_in_mode_with_env_timed(os.executable(), [
+		timeout_pipe_probe,
+		'leader-success',
+		marker,
+		'${limit + 2000}',
+	], '', merge_output, limit, map[string]string{}, false)
+	mut elapsed := sw.elapsed().milliseconds()
+	finished := time.ticks()
+	assert timed_out, result.output
+	assert result.exit_code != 0, result.output
+	assert_no_unreaped_child('a timed out early-exiting leader')
+	if !last && !result.output.contains(timeout_descendant_ready) {
+		return false
+	}
+	$if windows {
+		// cmdexec starts its deadline after CreateProcess. Exclude slow executable startup.
+		started := result.output.all_after('leader-start ').all_before('\n').trim_space().i64()
+		assert started > 0 && started <= finished, result.output
+		elapsed = finished - started
+	}
+	wait_for_timeout_descendant(marker, result.output)
+	assert !result.output.contains('late descendant'), result.output
+	assert elapsed < limit + 1500, 'inherited pipes bypassed the ${limit}ms deadline: ${elapsed}ms'
+	$if !windows {
+		assert !os.exists(marker), 'the early leader exit prevented process-group cleanup'
+	}
+	return true
 }
 
 fn test_run_with_timeout_preserves_fast_child_status_and_both_streams() {

@@ -30,7 +30,9 @@ jobs:
           sudo apt-get update -q -y
           sudo apt-get install -q -y gcc-riscv64-linux-gnu
           mkdir -p "$RUNNER_TEMP/cross-gcc"
-          ln -sf "$(command -v riscv64-linux-gnu-gcc)" "$RUNNER_TEMP/cross-gcc/gcc"
+          # Relaxing the calls of the compiler's single C file takes the linker minutes.
+          printf '#!/bin/sh\nexec riscv64-linux-gnu-gcc -mno-relax "$@"\n' > "$RUNNER_TEMP/cross-gcc/gcc"
+          chmod 755 "$RUNNER_TEMP/cross-gcc/gcc"
           sh .github/workflows/bootstrap_emulated.sh snapshot riscv64
           file ./v1
       - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3

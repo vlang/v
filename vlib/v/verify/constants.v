@@ -27,7 +27,8 @@ fn (mut g Generator) current_constant(name string, value Value) Value {
 	if value.typ != .array { return value }
 	if g.constant_leaks == unsafe { nil } { g.constant_leaks = g.find_constant_leaks() }
 	leaks := g.constant_leaks
-	if !(name in leaks.addressed || (value.fixed_length < 0 && name in leaks.shared)) {
+	if !(name in leaks.addressed || (value.fixed_length < 0 && (name in leaks.shared
+		|| g.aliases_memory))) {
 		return value
 	}
 	term := g.fresh_array(value.element_type)
@@ -120,7 +121,8 @@ fn (mut g Generator) type_name_value(node &flat.Node, mut state State) ?Value {
 	is_type := owner.kind == .typeof_expr || (owner.kind == .ident && owner.children_count == 0
 		&& owner.value in g.current_generics && owner.value !in state.bindings)
 	if !is_type || g.in_contract || g.constant_stack.len > 0 { return none }
-	return if node.value == 'name' { g.fresh_text(g.source_text(node)) } else { none }
+	if node.value == 'name' { return g.fresh_text(g.source_text(node)) }
+	return if owner.kind == .typeof_expr { Value{ typ: .opaque } } else { none }
 }
 
 // called_constant gives the value of a constant whose initializer is a call, as

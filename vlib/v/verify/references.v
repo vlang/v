@@ -2,12 +2,29 @@ module verify
 
 import v.flat
 
+// address gives a pointer to a new object that holds a value.
+fn (value Value) address() Value {
+	name := if value.typ == .record { value.record_name } else { value.type_name }
+	return Value{
+		typ:       .opaque
+		pointer:   true
+		type_name: if name == '' { '' } else { '&${name}' }
+	}
+}
+
 // The target is a binding identity, never a snapshot of the current SSA
 // term. Rebinding references and storing them in aggregates are forbidden.
 fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 	operand := g.a.child_node(node, 0)
 	if operand.kind == .struct_init {
 		object := g.struct_literal(operand, mut state)!
+		if object.typ == .opaque && !g.in_contract && g.constant_stack.len == 0 {
+			return Value{
+				typ:       .opaque
+				pointer:   true
+				type_name: if object.type_name == '' { '' } else { '&${object.type_name}' }
+			}
+		}
 		// A hidden binding gives each allocation its own lifetime, branch
 		// merges and deferred accesses under the existing scope rules.
 		name := '@heap${g.next_symbol}'
@@ -15,10 +32,40 @@ fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 		state.bindings[name] = Binding{ is_mut: true, value: object }
 		return Value{ typ: .reference, target: name }
 	}
+	if operand.kind == .assoc && !g.in_contract && g.constant_stack.len == 0 {
+		return g.forgotten_value(g.a.child(node, 0), mut state)!.address()
+	}
 	if operand.kind != .ident || operand.children_count != 0 {
-		return g.failure(node, 'address requires a local or a plain struct literal')
+		if operand.kind !in [.selector, .index] || g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'address requires a local or a plain struct literal')
+		}
+		// `&s.items[i]` points into memory that is written through the pointer.
+		place := g.a.child(node, 0)
+		value := g.forgotten_value(place, mut state)!
+		g.expose_place(node, place, state)!
+		name := match value.typ {
+			.opaque { value.type_name }
+			.record { value.record_name }
+			.text { 'string' }
+			else { '' }
+		}
+		return Value{
+			typ:       .opaque
+			pointer:   true
+			type_name: if name == '' { '' } else { '&${name}' }
+		}
 	}
 	binding := state.bindings[operand.value] or { return g.failure(node, 'unknown reference target') }
+	if binding.value.typ in [.opaque, .text, .array] && !g.in_contract && g.constant_stack.len == 0 {
+		// `&child` of a value that is not modeled, or of an array header.
+		g.expose_place(node, g.a.child(node, 0), state)!
+		pointed := if binding.value.typ == .text { 'string' } else { binding.value.type_name }
+		return Value{
+			typ:       .opaque
+			pointer:   true
+			type_name: if pointed == '' || binding.value.pointer { '' } else { '&${pointed}' }
+		}
+	}
 	if binding.value.typ != .record && !binding.value.typ.is_scalar() {
 		return g.failure(node, 'expected an integer, Boolean or struct reference target')
 	}
@@ -47,6 +94,9 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 			return g.address_of(expr, mut state)
 		}
 		if expr.kind == .struct_init && expr.value_text().starts_with('chan ') {
+			if !g.is_modeled_channel(expr, g.a.child_node(node, 0).value) {
+				return g.unmodeled_channel(expr, mut state)
+			}
 			return g.new_channel(expr)
 		}
 		if expr.kind == .spawn_expr {
@@ -54,7 +104,8 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 		}
 	}
 	if node.op == .assign {
-		if expr.kind == .prefix && expr.op == .arrow && expr.children_count == 1 {
+		if expr.kind == .prefix && expr.op == .arrow && expr.children_count == 1
+			&& g.names_channel(g.a.child_node(expr, 0), state) {
 			return g.channel_receive(expr, mut state)
 		}
 		if expr.kind == .call && expr.children_count == 1 {
@@ -93,10 +144,75 @@ fn (mut g Generator) reference_argument(parameter Parameter, id flat.NodeId, mut
 	} else {
 		g.expression(id, mut state)!
 	}
+	if ref.typ == .opaque && ref.present == '' && !g.in_contract && parameter.record_name != ''
+		&& parameter.element_type == .record && parameter.record_name !in g.interfaces
+		&& !g.record_holds_invariant(parameter.record_name, 0) {
+		// V accepted the argument, so it points to some struct of this type.
+		name := '@heap${g.next_symbol}'
+		g.next_symbol++
+		value := g.symbolic_record(parameter.record_name, g.source_text(node))
+		state.bindings[name] = Binding{ value: value }
+		return bind_reference(parameter, value, mut bindings), name
+	}
 	if ref.typ != .reference { return g.failure(node, 'expected an explicit reference') }
 	value := g.dereference(node, ref, state)!
 	if value.typ != parameter.element_type || value.record_name != parameter.record_name {
 		return g.failure(node, 'incompatible reference argument')
 	}
 	return bind_reference(parameter, value, mut bindings), ref.target
+}
+
+// is_reassigned reports whether some statement assigns another value to a local.
+fn (g &Generator) is_reassigned(node &flat.Node, name string) bool {
+	children := g.a.children_of(node)
+	if node.kind == .postfix && children.len == 1 && g.a.node(children[0]).kind == .ident
+		&& g.a.node(children[0]).value == name {
+		return true
+	}
+	if node.kind == .assign {
+		// Several targets are listed in pairs with the values, or after a call.
+		for index, id in children {
+			if index % 2 == 1 && node.value == '' { continue }
+			if int(id) >= 0 && g.a.node(id).kind == .ident && g.a.node(id).value == name {
+				return true
+			}
+		}
+	}
+	return children.any(int(it) >= 0 && g.is_reassigned(g.a.node(it), name))
+}
+
+// pointer_value turns a reference to a local struct or parameter into a pointer to
+// unmodeled memory, for a variable that can point to other objects later. Unseen code
+// can write the object from here on, as every write through the pointer does.
+fn (mut g Generator) pointer_value(value Value, state State) ?Value {
+	target := state.bindings[value.target] or { return none }
+	if target.value.typ.is_integer() || target.value.typ.is_float() {
+		g.escape_value(value, state)
+		return Value{
+			typ:       .opaque
+			pointer:   true
+			type_name: target.value.typ.name()
+			pointee:   target.value.typ.name()
+		}
+	}
+	if target.value.typ != .record || target.value.interface_name != ''
+		|| g.has_invariant(target.value.record_name) {
+		return none
+	}
+	g.escape_value(value, state)
+	return Value{
+		typ:       .opaque
+		pointer:   true
+		type_name: '&${target.value.record_name}'
+	}
+}
+
+// moves_target reports whether evaluating a pointer can change something. Pointer
+// arithmetic, as `p + i`, has no overload.
+fn (g &Generator) moves_target(id flat.NodeId) bool {
+	node := g.a.node(g.unwrap_value(id))
+	if node.kind == .infix && node.op in [.plus, .minus] {
+		return g.a.children_of(node).any(g.moves_target(it))
+	}
+	return g.can_change(g.unwrap_value(id))
 }
