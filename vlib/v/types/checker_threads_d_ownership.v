@@ -530,10 +530,109 @@ fn (mut tc TypeChecker) ownership_check_thread_scope_exit(frame OwnershipScopeFr
 	}
 }
 
+// ownership_thread_handle_escapes_return reports whether the use `id` of a thread handle
+// is part of the value returned by the enclosing function. Wrappers of the returned value
+// are followed; a call argument or a closure capture hands the handle to the receiver
+// instead, so it is not an escape.
+fn (tc &TypeChecker) ownership_thread_handle_escapes_return(id flat.NodeId) bool {
+	mut current := id
+	for _ in 0 .. 64 {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		match parent.kind {
+			.return_stmt {
+				return true
+			}
+			.if_expr {
+				// The condition is not the returned value; the branches are.
+				if parent.children_count > 0 && tc.a.child(parent, 0) == current {
+					return false
+				}
+				current = parent_id
+			}
+			.match_stmt {
+				// The subject is not the returned value; the branches are.
+				if parent.children_count > 0 && tc.a.child(parent, 0) == current {
+					return false
+				}
+				current = parent_id
+			}
+			.block {
+				// Only the tail of a block is its value.
+				if parent.children_count > 0
+					&& tc.a.child(parent, int(parent.children_count) - 1) != current {
+					return false
+				}
+				current = parent_id
+			}
+			.paren, .cast_expr, .as_expr, .expr_stmt, .field_init, .struct_init,
+			.array_literal, .array_init, .map_init, .assoc, .or_expr {
+				current = parent_id
+			}
+			.infix {
+				// `threads << h` appends the handle to a container that carries it.
+				if parent.op == .left_shift {
+					return false
+				}
+				current = parent_id
+			}
+			.call {
+				// A call argument hands the handle to the callee.
+				if parent.children_count > 0 && tc.a.child(parent, 0) != current {
+					return false
+				}
+				current = parent_id
+			}
+			.fn_literal, .lambda_expr {
+				// A capture is copied into the closure context.
+				return false
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// ownership_thread_handle_stored_in_aggregate reports whether the use `id` writes a thread
+// handle into a struct field or a container element, where the handle can outlive the join
+// site without the checker following it. Assigning it to a plain local only renames it.
+fn (tc &TypeChecker) ownership_thread_handle_stored_in_aggregate(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	if !tc.valid_node_id(parent_id) {
+		return false
+	}
+	parent := tc.a.node(parent_id)
+	if parent.kind !in [.assign, .decl_assign, .selector_assign, .index_assign] {
+		return false
+	}
+	for i := 1; i < parent.children_count; i += 2 {
+		if tc.a.child(parent, i) != id {
+			continue
+		}
+		lhs := tc.a.node(tc.a.child(parent, i - 1))
+		return lhs.kind != .ident || lhs.value.contains_any('.[')
+	}
+	return false
+}
+
+// ownership_thread_handle_escapes reports whether the use `id` of a thread handle lets it
+// outlive the scope it was spawned in: it is returned, or written into aggregate storage.
+fn (tc &TypeChecker) ownership_thread_handle_escapes(id flat.NodeId) bool {
+	return tc.ownership_thread_handle_escapes_return(id)
+		|| tc.ownership_thread_handle_stored_in_aggregate(id)
+}
+
 // ownership_release_passed_thread_handle stops tracking a spawned thread handle once its
 // value is passed on: as a call argument, an assignment source, an appended element, a
 // field value or a return value. Whoever receives it is then responsible for joining it.
-// Only `h.wait()` and a discarding `_ = h` keep the requirement on the local handle.
+// Returning it, or storing it into a field or element, is rejected instead: the handle
+// would outlive the scope it was spawned in. Only `h.wait()` and a discarding `_ = h` keep
+// the requirement on the local handle.
 fn (mut tc TypeChecker) ownership_release_passed_thread_handle(id flat.NodeId, node flat.Node) {
 	if tc.ownership == unsafe { nil } || node.kind != .ident {
 		return
@@ -566,6 +665,9 @@ fn (mut tc TypeChecker) ownership_release_passed_thread_handle(id flat.NodeId, n
 				return
 			}
 		}
+	}
+	if !tc.ownership_effects_disabled() && tc.ownership_thread_handle_escapes(id) {
+		tc.record_error_at(.thread_safety, 'thread handle `${node.value}` escapes its scope; join it with `${node.value}.wait()` before it leaves', id, node.pos)
 	}
 	st.thread_borrows.delete(key)
 	st.thread_handles.delete(key)

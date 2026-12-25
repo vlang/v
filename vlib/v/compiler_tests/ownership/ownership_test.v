@@ -5111,6 +5111,96 @@ fn main() {
 	}
 }
 
+fn test_ownership_spawn_handle_escape_is_rejected() {
+	v_bin := ownership_compiler
+	returned := run_ownership_check(v_bin, 'spawn_handle_returned', '
+fn work() int {
+	return 7
+}
+
+fn make() thread int {
+	h := spawn work()
+	return h
+}
+
+fn main() {
+	t := make()
+	println(t.wait())
+}
+')
+	assert returned.exit_code != 0
+	assert returned.output.contains('thread handle `h` escapes its scope; join it with `h.wait()` before it leaves'), returned.output
+
+	aggregate := run_ownership_check(v_bin, 'spawn_handle_returned_in_aggregate', '
+fn work() int {
+	return 7
+}
+
+struct Holder {
+	h thread int
+}
+
+fn make() Holder {
+	h := spawn work()
+	return Holder{h}
+}
+
+fn main() {
+	s := make()
+	println(s.h.wait())
+}
+')
+	assert aggregate.exit_code != 0
+	assert aggregate.output.contains('thread handle `h` escapes its scope; join it with `h.wait()` before it leaves'), aggregate.output
+
+	stored := run_ownership_check(v_bin, 'spawn_handle_stored_in_field', '
+fn work() int {
+	return 7
+}
+
+struct Holder {
+mut:
+	h thread int
+}
+
+fn main() {
+	h := spawn work()
+	mut s := Holder{}
+	s.h = h
+	println(s.h.wait())
+}
+')
+	assert stored.exit_code != 0
+	assert stored.output.contains('thread handle `h` escapes its scope; join it with `h.wait()` before it leaves'), stored.output
+
+	element := run_ownership_check(v_bin, 'spawn_handle_stored_in_array', '
+fn work() int {
+	return 7
+}
+
+fn main() {
+	h := spawn work()
+	mut threads := []thread int{len: 1}
+	threads[0] = h
+	println(threads[0].wait())
+}
+')
+	assert element.exit_code != 0
+	assert element.output.contains('thread handle `h` escapes its scope; join it with `h.wait()` before it leaves'), element.output
+
+	waited := run_ownership_check(v_bin, 'spawn_handle_used_and_waited', '
+fn work() int {
+	return 7
+}
+
+fn main() {
+	h := spawn work()
+	println(h.wait())
+}
+')
+	assert waited.exit_code == 0, waited.output
+}
+
 fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
 	// The clone-or-reject rule for an interface cast applies to the concrete source
 	// type: a borrowed struct that can be cloned is cloned before it is boxed.
