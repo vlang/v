@@ -1,5 +1,6 @@
 module embed_file
 
+import hash.fnv1a
 import io
 import io.fs
 import os
@@ -108,6 +109,28 @@ fn (mut handle EmbeddedFileHandle) read(mut buf []u8) !int {
 		}
 	}
 	handle.offset += n
+	return n
+}
+
+fn (mut handle EmbeddedFileHandle) read_at(mut buf []u8, offset i64) !int {
+	if handle.is_dir {
+		return error('fs: cannot read a directory at an offset')
+	}
+	if offset < 0 {
+		return error('fs: negative read offset')
+	}
+	payload := handle.file.data()
+	if offset >= i64(handle.file.len) {
+		return io.Eof{}
+	}
+	remaining := handle.file.len - int(offset)
+	n := if buf.len < remaining { buf.len } else { remaining }
+	if n > 0 {
+		unsafe {
+			// The payload lives for the whole program, or for this handle.
+			vmemcpy(buf.data, payload + int(offset), n)
+		}
+	}
 	return n
 }
 
@@ -245,6 +268,48 @@ pub fn (ef EmbeddedFS) stat(name string) !fs.FileInfo {
 	return error('fs: file does not exist: `${name}`')
 }
 
+// embed_pattern_has_meta reports whether `pattern` contains a glob metacharacter.
+fn embed_pattern_has_meta(pattern string) bool {
+	for c in pattern {
+		if c in [`*`, `?`, `[`, `\\`] {
+			return true
+		}
+	}
+	return false
+}
+
+// glob_walk expands `pattern` over the embedded tree, matching one pattern
+// element at a time like `fs.glob`, so a `*` never crosses a `/`.
+fn (ef EmbeddedFS) glob_walk(pattern string) ![]string {
+	if !embed_pattern_has_meta(pattern) {
+		fs.stat(ef, pattern) or { return []string{} }
+		return [pattern]
+	}
+	split_dir, file := path.split(pattern)
+	dir := if split_dir == '' { '.' } else { split_dir[..split_dir.len - 1] }
+	mut matches := []string{}
+	if embed_pattern_has_meta(dir) {
+		for sub_dir in ef.glob_walk(dir)! {
+			matches << ef.glob_walk(path.join(sub_dir, file))!
+		}
+	} else {
+		for entry in ef.read_dir(dir) or { return []string{} } {
+			if path.match(file, entry.name())! {
+				matches << path.join(dir, entry.name())
+			}
+		}
+	}
+	matches.sort()
+	return matches
+}
+
+pub fn (ef EmbeddedFS) glob(pattern string) ![]string {
+	if !fs.valid_path(pattern) {
+		return error('fs: invalid glob pattern `${pattern}`')
+	}
+	return ef.glob_walk(pattern)
+}
+
 pub fn (ef EmbeddedFS) sub(dir string) !fs.FS {
 	if !fs.valid_path(dir) {
 		return error('fs: invalid sub path `${dir}`')
@@ -261,12 +326,190 @@ pub fn (ef EmbeddedFS) sub(dir string) !fs.FS {
 			files << EmbeddedFile{
 				name: file.name[dir.len + 1..]
 				file: file.file
+				hash: file.hash
+			}
+		}
+	}
+	// The live rules are relative to the old root; rebase them on `dir`.
+	mut rules := []EmbedRule{}
+	for rule in ef.rules {
+		if rule.prefix == '' || rule.prefix == '.' {
+			rules << rule
+		} else if rule.prefix == dir {
+			rules << EmbedRule{
+				prefix:  '.'
+				pattern: rule.pattern
+			}
+		} else if rule.prefix.starts_with(dir + '/') {
+			rules << EmbedRule{
+				prefix:  rule.prefix[dir.len + 1..]
+				pattern: rule.pattern
 			}
 		}
 	}
 	return fs.FS(EmbeddedFS{
-		root:  path.join(ef.root, dir)
-		aroot: if ef.aroot == '' { '' } else { os.join_path_single(ef.aroot, dir) }
-		files: files
+		root:        path.join(ef.root, dir)
+		aroot:       if ef.aroot == '' { '' } else { os.join_path_single(ef.aroot, dir) }
+		files:       files
+		include_all: ef.include_all
+		rules:       rules
+	})
+}
+
+// LiveEmbeddedFS is the development view returned by EmbeddedFS.live: every
+// operation rescans the source directory, so added and removed files appear
+// without a rebuild.
+struct LiveEmbeddedFS {
+	root EmbeddedFS
+}
+
+fn live_hidden_ok(name string, include_all bool) bool {
+	if include_all {
+		return true
+	}
+	for part in name.split('/') {
+		if part.starts_with('.') || part.starts_with('_') {
+			return false
+		}
+	}
+	return true
+}
+
+fn live_glob_parts_match(pattern []string, pi int, name []string, ni int) bool {
+	if pi == pattern.len {
+		return ni == name.len
+	}
+	if pattern[pi] == '**' {
+		for skip := 0; ni + skip <= name.len; skip++ {
+			if live_glob_parts_match(pattern, pi + 1, name, ni + skip) {
+				return true
+			}
+		}
+		return false
+	}
+	if ni >= name.len {
+		return false
+	}
+	if !path.match(pattern[pi], name[ni]) or { return false } {
+		return false
+	}
+	return live_glob_parts_match(pattern, pi + 1, name, ni + 1)
+}
+
+// live_pattern_matches mirrors the compiler's `embed_pattern_matches`: a whole
+// `**` element matches any number of elements, and a pattern naming a directory
+// matches everything below it.
+fn live_pattern_matches(pattern string, name string) bool {
+	if pattern == '' {
+		return true
+	}
+	name_parts := name.split('/')
+	if live_glob_parts_match(pattern.split('/'), 0, name_parts, 0) {
+		return true
+	}
+	return live_glob_parts_match((pattern + '/**').split('/'), 0, name_parts, 0)
+}
+
+fn (ef EmbeddedFS) live_matches(name string) bool {
+	if !live_hidden_ok(name, ef.include_all) {
+		return false
+	}
+	if ef.rules.len == 0 {
+		return true
+	}
+	for rule in ef.rules {
+		rest := if rule.prefix == '' || rule.prefix == '.' {
+			name
+		} else if name.starts_with(rule.prefix + '/') {
+			name[rule.prefix.len + 1..]
+		} else {
+			continue
+		}
+		if live_pattern_matches(rule.pattern, rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// snapshot rescans the source tree of `root`, keeping only the files its
+// embedded rules select. The bytes are ordinary GC managed buffers, so a
+// snapshot can be dropped at any time.
+fn (l LiveEmbeddedFS) snapshot() EmbeddedFS {
+	if l.root.aroot == '' {
+		return l.root
+	}
+	mut files := []EmbeddedFile{}
+	l.collect_live(mut files, '.')
+	files.sort(a.name < b.name)
+	return EmbeddedFS{
+		root:        l.root.root
+		aroot:       l.root.aroot
+		files:       files
+		include_all: l.root.include_all
+		rules:       l.root.rules.clone()
+	}
+}
+
+// collect_live adds the regular files below `rel_dir` that the live rules
+// select. It uses lstat, so a symbolic link is never followed.
+fn (l LiveEmbeddedFS) collect_live(mut files []EmbeddedFile, rel_dir string) {
+	full_dir := if rel_dir == '.' { l.root.aroot } else { os.join_path(l.root.aroot, rel_dir) }
+	names := os.ls(full_dir) or { return }
+	for name in names {
+		rel := if rel_dir == '.' { name } else { rel_dir + '/' + name }
+		full := os.join_path(full_dir, name)
+		st := os.lstat(full) or { continue }
+		typ := st.get_filetype()
+		if typ == .directory {
+			l.collect_live(mut files, rel)
+			continue
+		}
+		if typ != .regular || !l.root.live_matches(rel) {
+			continue
+		}
+		data := os.read_bytes(full) or { continue }
+		files << EmbeddedFile{
+			name: rel
+			file: EmbedFileData{
+				path:         rel
+				apath:        full
+				len:          data.len
+				uncompressed: data.data
+			}
+			hash: fnv1a.sum64(data)
+		}
+	}
+}
+
+pub fn (l LiveEmbeddedFS) open(name string) !fs.File {
+	return l.snapshot().open(name)
+}
+
+pub fn (l LiveEmbeddedFS) read_file(name string) ![]u8 {
+	return l.snapshot().read_file(name)
+}
+
+pub fn (l LiveEmbeddedFS) read_dir(name string) ![]fs.DirEntry {
+	return l.snapshot().read_dir(name)
+}
+
+pub fn (l LiveEmbeddedFS) stat(name string) !fs.FileInfo {
+	return l.snapshot().stat(name)
+}
+
+pub fn (l LiveEmbeddedFS) sub(dir string) !fs.FS {
+	return l.snapshot().sub(dir)
+}
+
+// live returns a view of ef that rescans its source directory on every use, so
+// files added, changed or removed since the build appear during development.
+// A build with no source directory, like `-prod`, gets ef unchanged.
+pub fn (ef EmbeddedFS) live() fs.FS {
+	if ef.aroot == '' {
+		return fs.FS(ef)
+	}
+	return fs.FS(LiveEmbeddedFS{
+		root: ef
 	})
 }

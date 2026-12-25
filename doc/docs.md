@@ -10995,7 +10995,7 @@ their retained output does not depend on temporary object files. `-d no_incbin`
 selects it everywhere.
 
 `$embed_file` supports compression of the embedded file when compiling with `-prod`.
-Currently only one compression type is supported: `zlib`.
+The supported compression types are `zlib` and `gzip`.
 
 ```v ignore
 import os
@@ -11008,6 +11008,10 @@ fn main() {
 Note: compressing binary assets like png or zip files, usually will not gain you much,
 and in some cases may even take more space in the final executable, since they are
 already compressed.
+
+Compression is applied only when it makes the file smaller: an already compressed
+or tiny file is stored as it is. `EmbedFileData.compression()` reports what was
+stored (`'none'` or `'zlib'`).
 
 `$embed_file` returns
 [EmbedFileData](https://modules.vlang.io/v.embed_file.html#EmbedFileData)
@@ -11060,10 +11064,39 @@ As with `$embed_file`, a development build stores the absolute paths and reads
 the contents from disk on first use; `-prod` (and portable `-os cross` output)
 embeds the bytes. The list of files is fixed at build time in both: a file added
 to the directory needs a rebuild, while an edited file is re-read in development
-builds.
+builds. In a development build, `EmbeddedFS.live()` returns a view that rescans
+the source directory on every use with the same patterns and hidden-file rules,
+so added and removed files appear too; it is a no-op in builds that carry the
+payloads.
 
 `EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
 `StatFS` and `SubFS`), so every `io.fs` helper works with it.
+
+`io.fs` also has `dir(path)`, which adapts a host directory to the same
+interfaces, so one program can read a directory in development and an embedded
+tree in production. `http.file_server` serves either over HTTP, and a `veb` app
+can mount one with `handle_static_fs` or `mount_static_fs_at`:
+
+```v ignore
+import io.fs
+import net.http
+import v.embed_file
+
+const web = $embed_dir('web/dist')
+
+fn main() {
+	mut server := http.Server{
+		handler: http.file_server(web, http.FileServerOptions{
+			spa: true
+		})
+	}
+	server.listen_and_serve()
+}
+```
+
+`http.file_server` handles `index.html`, optional directory listings, SPA
+fallback, `ETag`/`If-None-Match`, `Cache-Control`, byte ranges and
+pre-compressed siblings (`foo.gz`, `foo.zst`, `foo.br`).
 
 #### `$tmpl` for embedding and parsing V template files
 
