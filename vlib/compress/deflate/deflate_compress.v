@@ -272,10 +272,17 @@ mut:
 // new_compressor returns a compressor for `level`, which runs from 0 (store,
 // no compression) to 9 (most effort).
 pub fn new_compressor(level int) !&Compressor {
+	c := make_compressor(level)!
+	return &c
+}
+
+// make_compressor builds a by-value compressor so one-shot callers can let
+// -autofree release its tables when the call ends.
+fn make_compressor(level int) !Compressor {
 	if level < 0 || level > 9 {
 		return error('deflate: compression level ${level} is out of the range 0..9')
 	}
-	return &Compressor{
+	return Compressor{
 		level:     level
 		cfg:       level_configs[level]
 		freq_ll:   []u32{len: num_litlen_codes}
@@ -358,7 +365,7 @@ fn (mut c Compressor) reset(data []u8) {
 // compress_level compresses `data` at `level` through a compressor used
 // once, which is what the one-shot entry points of this module do.
 fn compress_level(data []u8, level int) ![]u8 {
-	mut c := new_compressor(level)!
+	mut c := make_compressor(level)!
 	return c.compress_raw(data)!
 }
 
