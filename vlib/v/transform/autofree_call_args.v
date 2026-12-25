@@ -31,6 +31,52 @@ fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Nod
 	return t.autofree_call_arg_types(id, call, name, params, offset, if variadic { 0 } else { -1 })
 }
 
+// autofree_group_trailing_fields returns the call `f(a: x, b: y)` as `f(T{a: x, b: y})` if the
+// caller must free the fields after the call. Otherwise it returns the call as it is.
+fn (mut t Transformer) autofree_group_trailing_fields(id flat.NodeId, call flat.Node) flat.Node {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr
+		|| call.children_count < 2 || t.a.child_node(&call, call.children_count - 1).kind != .field_init {
+		return call
+	}
+	mut first := int(call.children_count) - 1
+	for first > 1 && t.a.child_node(&call, first - 1).kind == .field_init {
+		first--
+	}
+	if t.tc.resolved_call_name(id) == none && int(id) !in t.generic_call_spec_cache { return call }
+	name := t.call_name_for_node(id, call)
+	params := t.concrete_generic_call_param_types(id, call) or {
+		t.call_param_types_for_node(name, call)
+	}
+	if params.len == 0 { return call }
+	param := params.last()
+	if types.unalias_type(param) !is types.Struct { return call }
+	mut fields := []NodeId{cap: int(call.children_count) - first}
+	for i in first .. call.children_count {
+		fields << t.child(call, i)
+	}
+	param_id := param.source_type_id()
+	literal := t.add_with_children(fields, Node{
+		kind:         .struct_init
+		pos:          call.pos
+		source_value: param_id
+		typ:          param_id
+	})
+	mut children := []NodeId{cap: first + 1}
+	for i in 0 .. first {
+		children << t.child(call, i)
+	}
+	children << literal
+	start := t.a.children.len
+	t.a.children << children
+	grouped := Node{
+		...call
+		children_start: start
+		children_count: children.len
+	}
+	drops := t.autofree_call_cleanup_types(id, grouped)
+	return if first < drops.len && drops[first] != 0 { grouped } else { call }
+}
+
 // A propagated interface result used only as a receiver can be released after
 // dispatch if no concrete method can retain the receiver or return its storage.
 fn (mut t Transformer) autofree_unwrapped_interface_receiver(call flat.Node) ?u32 {
