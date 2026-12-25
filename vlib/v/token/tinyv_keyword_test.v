@@ -68,7 +68,8 @@ fn test_from_string_tinyv_falls_back_to_name_for_everything_else() {
 		'matc', 'rloc', 'spaw', 'unio', 'asse', 'ato', 'impor', 'modul', 'retur', 'selec', 'share',
 		'sizeo', 'stati', 'struc', 'typeo', 'unsaf', '__globa', '_likely', '__likely', '_unlikely',
 		'__unlikely', 'continu', 'volatil', 'interfac', 'isreftyp', '__offseto', 'returnx', 'continuee',
-		'interfacex'] {
+		'interfacex', 'fx', 'gx', 'ix', 'ox', 'qx', 'exxx', 'txxx', 'stzzzz', 'sxxxxx', 'zzzzzz',
+		'_xxxxxxx', 'ixxxxxxxx', '_xxxxxxxxx'] {
 		assert Token.from_string_tinyv(name) == Token.name, '`${name}` should be a plain name'
 	}
 }

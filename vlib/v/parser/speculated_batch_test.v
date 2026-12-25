@@ -286,3 +286,41 @@ fn test_a_serial_batch_ignores_the_files_ahead() {
 	assert isnil(p.speculated_batch)
 	assert p.next_batch_paths.len == 0
 }
+
+fn test_target_conditional_constants_keep_the_parse_ahead() {
+	root := speculated_batch_test_root('target_const')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	files := write_speculated_batch_files(root, false)
+	path := files.first[1]
+	src := os.read_file(path)!
+	os.write_file(path, src.replace('const batch_width = 7',
+		r'const batch_width = $if macos { 10 } $else { 7 }
+const other_width = $if macos { -1 } $else { 16 }'))!
+	mut pool := workers.new(3)
+	defer { pool.close() }
+	for target in ['macos', 'linux'] {
+		mut prefs := pref.new_preferences()
+		prefs.target = pref.target_from(target, 'arm64')!
+		mut p := Parser.new(prefs)
+		defer { release_speculated_batch_test_sources(mut p) }
+		p.a.worker_pool = pool
+		p.speculate_next_batch(files.second)
+		p.parse_files_dispatch(files.first, true)
+		assert !isnil(p.speculated_batch)
+		// The non-nil opaque pointer is owned by p until the next dispatch.
+		spec := unsafe { &SpeculatedBatch(p.speculated_batch) }
+		assert p.speculated_batch_mismatch(spec, files.second) == ''
+		expected := if target == 'macos' { '10' } else { '7' }
+		assert spec.values[comptime_const_value_key('alpha', 'batch_width')] == expected
+		other := comptime_const_value_key('alpha', 'other_width')
+		if target == 'macos' {
+			assert other !in spec.values
+		} else {
+			assert spec.values[other] == '16'
+		}
+		p.parse_files_dispatch(files.second, true)
+		assert p.diagnostics.len == 0
+	}
+}

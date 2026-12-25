@@ -1102,6 +1102,10 @@ mut:
 	scope_defer_starts             []int
 	fn_defers                      []flat.NodeId
 	fn_defer_counts                map[int]string
+	defer_err_owners               map[int]string    // defer body -> owner of the `err` it uses, see note_defer_err
+	fn_defer_err_decls             map[int]bool      // `err` declarations that a `defer(fn)` uses
+	renamed_err_by_owner           map[string]string // exact scope binding owner -> C name of an `err` that would hide a deferred one
+	or_err_owners                  map[string]bool   // the renamed `err` bindings that belong to `or` blocks
 	defer_capture_names            []string
 	defer_capture_types            map[string]types.Type
 	uses_recover                   bool // the program calls `recover()`, so every `defer` links a panic frame
@@ -2203,6 +2207,10 @@ pub fn FlatGen.new() FlatGen {
 		local_pointer_alias_mut_param:      map[string]bool{}
 		local_raw_type_by_owner:            flat.TypeTextBindings{}
 		local_indirect_value_by_owner:      map[string]types.Type{}
+		defer_err_owners:                   map[int]string{}
+		fn_defer_err_decls:                 map[int]bool{}
+		renamed_err_by_owner:               map[string]string{}
+		or_err_owners:                      map[string]bool{}
 		local_implicit_deref_by_owner:      map[string]bool{}
 		local_shared_storage_by_owner:      map[string]bool{}
 		local_fn_value_c_name_by_owner:     map[string]string{}

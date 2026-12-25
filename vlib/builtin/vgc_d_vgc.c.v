@@ -299,8 +299,8 @@ mut:
 	gc_work_gets     u64 // objects dequeued for scanning
 	gc_spans_visited u64 // dequeued objects whose span was scanable
 	gc_objs_scanned  u64 // objects actually scanned (precise or conservative)
-	// Default GC trigger: collect when heap doubles (GOGC=100 equivalent)
-	gc_percent int // like Go's GOGC, default 100
+	gc_percent       int // allowed growth as a percentage of the live heap
+	gc_min_heap      u64 // minimum collection threshold in bytes
 }
 
 // Global heap instance.
@@ -326,16 +326,45 @@ __global vgc_arena_hi = uint(0)
 // Initialization
 // ============================================================
 
+// vgc_init configures the collector at startup and registers the main thread.
 @[markused]
 pub fn vgc_init() {
 	C.vgc_init_size_tables()
 	vgc_heap.gc_enabled = 1
-	vgc_heap.gc_percent = 100
-	vgc_heap.next_gc = 256 * 1024 * 1024 // favor throughput over early collections
+	percent := vgc_parse_u64(C.getenv(c'VGC_PERCENT')) or { u64(100) }
+	vgc_heap.gc_percent = if percent <= u64(max_i32) { int(percent) } else { 100 }
+	vgc_heap.gc_min_heap = vgc_parse_u64(C.getenv(c'VGC_MIN_HEAP')) or { u64(256 * 1024 * 1024) }
+	vgc_heap.next_gc = vgc_heap.gc_min_heap
 	vgc_heap.gc_phase = vgc_phase_off
 	C.vgc_set_thread_exit_hook(vgc_on_thread_exit)
 	// Register the main thread
 	vgc_register_thread()
+}
+
+// vgc_parse_u64 reads an unsigned decimal environment value without allocating at GC startup.
+fn vgc_parse_u64(raw &char) ?u64 {
+	if raw == unsafe { nil } {
+		return none
+	}
+	mut value := u64(0)
+	for i := 0; ; i++ {
+		// getenv returns a NUL-terminated string, valid until the environment changes.
+		c := unsafe { u8(raw[i]) }
+		if c == 0 {
+			if i == 0 {
+				return none
+			}
+			return value
+		}
+		if c < `0` || c > `9` {
+			return none
+		}
+		d := u64(c - `0`)
+		if value > (max_u64 - d) / 10 {
+			return none
+		}
+		value = value * 10 + d
+	}
 }
 
 // ============================================================

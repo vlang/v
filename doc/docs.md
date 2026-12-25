@@ -7848,6 +7848,15 @@ allocated in noscan spans, so the marker does not trace it. VGC remains opt-in; 
 The second way is autofree, enabled with `-autofree`. For values whose lifetime the compiler
 can prove, it inserts the necessary `free()` calls at compile time; the exact share of
 allocations handled this way is workload-dependent and is not measured here.
+
+Programs built with `-gc vgc` read two environment variables at startup. Both accept decimal
+digits only. Missing, malformed or out-of-range values use the corresponding default.
+
+- `VGC_PERCENT` sets the allowed growth as a percentage of the live heap, from 0 to 2147483647.
+  The default of 100 doubles the live size to set the next collection threshold. A value of 0
+  allows no growth beyond the live size, subject to the minimum threshold.
+- `VGC_MIN_HEAP` sets the initial and minimum collection threshold in bytes, from 0 to
+  18446744073709551615. The default is 268435456 (256 MiB). Set it to 0 to remove the minimum.
 Remaining small percentage of objects is freed via GC. The developer doesn't need to change
 anything in their code. "It just works", like in Python, Go, or Java, except there's no
 heavy GC tracing everything or expensive RC for each object.

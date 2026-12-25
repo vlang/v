@@ -23,7 +23,7 @@ fn test_array_and_string_parameter_bounds_are_guarded() ! {
 		{ return values[index] }'
 	program := generate('sequences.v', source, 64)!
 	assert program.functions == 3
-	assert program.obligations.any(it.smtlib.contains('QF_AUFBV'))
+	assert program.obligations.any(it.query().contains('QF_AUFBV'))
 	assert program.obligations.any(it.inputs.any(it.name == 'values.len'))
 	assert program.obligations.any(it.inputs.any(it.name == 'values[index]'))
 	assert program.obligations.all(it.inputs.all(it.type_name !in ['array', 'string']))
@@ -132,7 +132,7 @@ fn test_fixed_array_parameters_have_distinct_symbols_from_scalar_parameters() ! 
 	program := generate('fixed_parameters.v', 'fn f(left [2]int, right [2]int, index int)
 		requires index >= 0 && index < 2
 		{ assert left[index] == left[index]; assert right[index] == right[index] }', 64)!
-	query := program.obligations.last().smtlib
+	query := program.obligations.last().query()
 	assert query.contains('(declare-fun p0 () (Array')
 	assert query.contains('(declare-fun p1 () (Array')
 	assert query.contains('(declare-fun p2 () (_ BitVec 64))')

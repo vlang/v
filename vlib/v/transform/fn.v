@@ -1604,15 +1604,7 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 		|| call_name.starts_with('builtin.drop_owned_T_') || call_name.starts_with('drop_owned_T_')) {
 		arg_id := t.unwrap_parens(t.child(node, 1))
 		arg := t.node_value(arg_id)
-		$if ownership ? {
-			if !isnil(t.tc) {
-				typ := t.tc.parse_type(t.node_type(arg_id))
-				method := if t.tc.autofree_mode { 'free' } else { 'drop' }
-				for receiver in t.tc.ownership_drop_methods_for_type(typ) {
-					t.mark_fn_used_name('${flat.source_type_name(receiver)}.${method}')
-				}
-			}
-		}
+		t.mark_drop_owned_destructor_used(arg_id)
 		if arg.kind == .ident && arg.value in t.heaped_amp_locals {
 			// Promotion adds storage indirection, not a language-level reference.
 			// Explicit destruction still targets the original value's elements.
@@ -11887,7 +11879,9 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 	// the destination retains the element storage while clear() only resets the
 	// source header. Explicit ownership mode instead destroys removed elements.
 	if method == 'clear' && t.tc.autofree_enabled() { return none }
-	base := t.stable_expr_for_reuse(base_id)
+	// The call changes the array, so a temporary must hold the address of the array,
+	// not a copy of it (a `mut` loop variable is `*v`).
+	base := t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(base_id))
 	clean_base_type := (if base_is_pointer {
 		raw_base(base_type_id)
 	} else {
