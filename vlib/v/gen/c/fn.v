@@ -1365,7 +1365,9 @@ fn (g &FlatGen) type_has_missing_qualified_nominal(t &types.Type) bool {
 			g.type_has_missing_qualified_nominal(t.base_type)
 		}
 		types.Struct {
-			flat.source_type_shape(t.source_type_id()).has(.dotted) && !flat.source_type_query(t.source_type_id()).has(.c_prefix) && !flat.source_type_shape(t.source_type_id()).has(.bracketed)
+			shape := flat.source_type_shape(t.source_type_id())
+			shape.has(.dotted) && !flat.source_type_query(t.source_type_id()).has(.c_prefix)
+				&& !shape.has(.bracketed) && !shape.has(.thread_type)
 				&& t.source_type_id() !in g.tc.structs
 		}
 		types.Interface {
