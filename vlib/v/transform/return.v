@@ -806,6 +806,12 @@ fn (mut t Transformer) return_block_from_branch(branch_id NodeId, ret_typ_id u32
 	if branch.kind != .block {
 		// single expression branch: just `return <expr>`
 		mut all := []NodeId{}
+		if branch.kind == .call && !isnil(t.tc) && t.is_noreturn_call(branch_id) {
+			value := t.transform_expr(branch_id)
+			t.drain_pending(mut all)
+			all << t.make_expr_stmt(value)
+			return t.make_block(all)
+		}
 		if extra_return_vals.len == 0 {
 			if ret := t.transformed_branch_error_return(branch_id, ret_typ_id, source_return_id) {
 				t.drain_pending(mut all)
@@ -854,6 +860,12 @@ fn (mut t Transformer) return_block_from_branch(branch_id NodeId, ret_typ_id u32
 		ret_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut all)
 		all << ret_stmts
+		return t.make_block(all)
+	}
+	if t.node_value(tail_expr).kind == .call && !isnil(t.tc) && t.is_noreturn_call(tail_expr) {
+		stmts := t.transform_stmt(tail_id)
+		t.drain_pending(mut all)
+		all << stmts
 		return t.make_block(all)
 	}
 	if extra_return_vals.len == 0 && t.a.nodes[tail_expr].kind in [.if_expr, .match_stmt] {
@@ -1130,6 +1142,13 @@ fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int
 		tail_id
 	}
 	tail_expr_node := t.node_value(tail_expr)
+	// A terminating call has no return value to acquire or wrap.
+	if tail_expr_node.kind == .call && !isnil(t.tc) && t.is_noreturn_call(tail_expr) {
+		stmts := t.transform_stmt(tail_id)
+		t.drain_pending(mut all)
+		all << stmts
+		return t.make_block(all)
+	}
 	if tail_expr_node.kind in [.if_expr, .match_stmt] {
 		nested_return := t.make_transformed_return(tail_expr, ret_typ_id, source_return_id)
 		for stmt in t.transform_stmt(nested_return) {
