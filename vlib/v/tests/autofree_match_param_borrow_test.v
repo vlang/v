@@ -88,6 +88,22 @@ fn (mut st Store) keep_literal(s string) int {
 	return st.keep(Number{ n: 1, unit: s }) + st.keep(Name{s})
 }
 
+fn ref_len(n &Name) int {
+	return n.text.len
+}
+
+fn in_ref(s string) int {
+	return ref_len(Name{s})
+}
+
+fn (mut st Store) keep_ref(n &Name) {
+	st.texts << n.text
+}
+
+fn (mut st Store) keep_literal_ref(s string) {
+	st.keep_ref(Name{s})
+}
+
 fn text(a Any) string {
 	return match a {
 		Name { a.text }
@@ -122,6 +138,13 @@ fn main() {
 	assert st.texts == ['kk', 'kkk', 'kkkk']
 	assert st.items.map(text(it)) == ['kk', 'kkk', 'kkkk']
 	assert texts == ['tt', 'ttt', 'tttt']
+	// The literal is passed by its address to a `&T` parameter.
+	mut refs := Store{}
+	for i in 0 .. 3 {
+		assert in_ref('r'.repeat(n + i)) == n + i
+		refs.keep_literal_ref('r'.repeat(n + i))
+	}
+	assert refs.texts == ['rr', 'rrr', 'rrrr']
 	println('ok')
 }
 "
