@@ -3,6 +3,10 @@
 // that can be found in the LICENSE file.
 module time
 
+fn C.CreateWaitableTimerExW(voidptr, voidptr, u32, u32) voidptr
+fn C.SetWaitableTimer(voidptr, voidptr, i32, voidptr, voidptr, bool) bool
+fn C.CloseHandle(voidptr) bool
+
 #include <time.h>
 #include "@VEXEROOT/vlib/time/ticks_windows_api.h"
 
@@ -246,6 +250,37 @@ fn solaris_utc() Time {
 }
 
 // sleep makes the calling thread sleep for a given duration (in nanoseconds).
+// On tcc builds this falls back to Sleep() (tcc cannot link the timer API);
+// on other C compilers it uses a per-call CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+// waitable timer so sleeps are not quantized to the ~15.6ms scheduler tick
+// (Sleep() without timeBeginPeriod). The handle is deliberately NOT shared
+// across threads: a shared auto-reset timer re-armed by one thread cancels
+// another waiter's pending signal and can starve it. Per-call
+// create/set/wait/close costs ~4 syscalls, negligible next to any >=1ms sleep.
 pub fn sleep(duration Duration) {
-	C.Sleep(int(duration / millisecond))
+	if duration <= 0 {
+		C.Sleep(0)
+		return
+	}
+	$if tinyc {
+		C.Sleep(int(duration / millisecond))
+		return
+	}
+	h := C.CreateWaitableTimerExW(0, 0, 0x00000002, 0x1F0003) // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS
+	if h == voidptr(0) {
+		C.Sleep(int(duration / millisecond))
+		return
+	}
+	li := -(duration / 100) // FILETIME ticks (100ns), negative = relative
+	if li == 0 {
+		C.Sleep(int(duration / millisecond))
+		C.CloseHandle(h)
+		return
+	}
+	if C.SetWaitableTimer(h, voidptr(&li), 0, 0, 0, 0) {
+		C.WaitForSingleObject(h, 0xFFFFFFFF) // INFINITE
+	} else {
+		C.Sleep(int(duration / millisecond))
+	}
+	C.CloseHandle(h)
 }
