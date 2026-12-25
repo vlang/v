@@ -29,15 +29,14 @@ fn check(x int) {
 	if z := required(x) { assert z == x && x != 0 } else { assert x == 0 }
 }'
 
-fn test_fallible_dependencies_and_skipped_handlers() ! {
+fn test_expanded_fallible_calls_and_skipped_handlers() ! {
 	for bits in [32, 64] {
 		program := generate_partial('fallible.v', lookup_source, bits)!
 		assert program.functions == 5, program.skipped.str()
 		last := program.obligations.last()
 		assert last.function_name == 'check'
-		assert last.dependencies.len == 4
-		assert 'required' in last.dependencies
-		assert 'maybe' in last.dependencies
+		// The bodies are expanded, so no goal here relies on the proof of another function.
+		assert last.dependencies.len == 0
 	}
 	for source in [
 		'fn f() !int { return error("bad".clone()) }',

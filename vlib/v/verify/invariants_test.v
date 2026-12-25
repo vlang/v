@@ -36,12 +36,12 @@ fn test_invariant_struct_and_method_obligations() ! {
 		assert program.functions == 2
 		assert program.obligations.filter(it.description.starts_with('loop invariant entry')).len == 2
 		assert program.obligations.filter(it.description.starts_with('loop invariant preservation')).len == 2
-		assert program.obligations.last().dependencies == ['Counter.read']
+		assert program.obligations.last().dependencies.len == 0
 		assert program.obligations.last().inputs.any(it.name == 'loop c.value')
 	}
 }
 
-fn test_method_resolution_across_files_and_failed_dependencies() ! {
+fn test_method_resolution_across_files() ! {
 	program := generate_sources([
 		SourceFile{
 			file:        'use.v'
@@ -57,7 +57,7 @@ fn test_method_resolution_across_files_and_failed_dependencies() ! {
 			source:      'module app
 				struct Box { x int }
 				struct Other { x int }
-				fn (b Box) get() int { return b.x }
+				fn (b Box) get() int { assert b.x > 0; return b.x }
 				fn (b Other) get() int { again: unsafe { goto again }
 				return 0 }
 				fn (b Box) recurse() { b.recurse() }'
@@ -68,9 +68,11 @@ fn test_method_resolution_across_files_and_failed_dependencies() ! {
 	assert program.functions == 5, program.skipped.str()
 	assert program.skipped.len == 1
 	assert program.skipped[0].function_name == 'app.Other.get'
-	assert program.obligations.filter(it.function_name == 'app.good').all(it.dependencies == [
-		'app.Box.get',
-	])
+	// The caller repeats the goals of the body that it expands.
+	good := program.obligations.filter(it.function_name == 'app.good')
+	assert good.len == 2
+	assert good[0].description.contains('b.x > 0')
+	assert good.all(it.dependencies.len == 0)
 	assert program.obligations.filter(it.function_name == 'app.bad').all(it.dependencies.len == 0)
 }
 

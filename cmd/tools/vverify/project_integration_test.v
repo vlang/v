@@ -171,10 +171,12 @@ fn test_explicit_specializations_and_interface_method_dispatch() {
 	assert valid.exit_code == 0, valid.output
 	assert valid.output.contains('3 functions checked; 0 skipped'), valid.output
 	// The int instance succeeds. The f64 instance fails on NaN, even though the
-	// only call here uses a finite input. The caller cannot rely on the body.
+	// only call here uses a finite input. The caller expands the body for that
+	// input, so its own goals are proved.
 	assert failed.exit_code == 1, failed.output
 	assert failed.output.contains('can fail in `identity`'), failed.output
-	assert failed.output.contains('depends on unproved contracts in `identity`'), failed.output
+	assert !failed.output.contains('can fail in `check`'), failed.output
+	assert !failed.output.contains('depends on unproved contracts'), failed.output
 }
 
 fn test_recursive_descent_guards_sequence_caller() {

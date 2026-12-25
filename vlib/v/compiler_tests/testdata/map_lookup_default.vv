@@ -76,6 +76,14 @@ fn check_single_evaluation(values &map[string]Entry) {
 	assert calls.source == 2 && calls.key == 2
 }
 
+// A local that is only read shares the stored entry.
+@[manualfree]
+fn check_stored(values map[string]Entry, marker int) {
+	stored := values['present'] or { return }
+	assert stored.marker == marker
+	assert stored.names['x'] == 'y'
+}
+
 @[manualfree]
 fn check_missing(values map[string]Entry, nested map[string]Nested) {
 	mut value := values['missing']
@@ -100,6 +108,41 @@ fn check_missing(values map[string]Entry, nested map[string]Nested) {
 	assert nested_value.inner.names.len == 0
 	assert nested_value.inner.marker == 42
 	unsafe { nested_value.inner.names.free() }
+}
+
+// The copy of a missing key takes over the new default. The copy of a stored key is independent.
+fn copied(values map[string]Entry, key string) Entry {
+	return values[key]
+}
+
+fn copy_to_field(values map[string]Entry, key string) int {
+	mut nested := Nested{}
+	nested = Nested{
+		inner: values[key]
+	}
+	return nested.inner.names.len
+}
+
+fn copy_maps(key string, size int) {
+	mut values := map[string]map[string]string{}
+	values['present'] = {
+		'x': 'y'
+	}
+	mut value := values[key]
+	value['added'] = 'value'.clone()
+	assert value.len == size
+	assert values.len == 1 && values['present'].len == 1
+}
+
+fn check_released_copies(values map[string]Entry) {
+	missing := copied(values, 'missing')
+	present := copied(values, 'present')
+	assert missing.names.len == 0 && missing.marker == 42
+	assert present.names.len == 1
+	assert copy_to_field(values, 'missing') == 0
+	assert copy_to_field(values, 'present') == 1
+	copy_maps('missing', 1)
+	copy_maps('present', 2)
 }
 
 @[manualfree]
@@ -145,9 +188,7 @@ fn main() {
 	C.interpolation_heap_start()
 	mut address := entry_address(values, 'present')
 	address.marker = 9
-	stored := values['present'] or { panic('missing entry') }
-	assert stored.marker == 9
-	assert stored.names['x'] == 'y'
+	check_stored(values, 9)
 	assert C.interpolation_heap_stop() == 0
 
 	C.interpolation_heap_start()
@@ -158,13 +199,20 @@ fn main() {
 	check_missing(values, nested)
 	assert C.interpolation_heap_stop() == 0
 
+	// Only -autofree releases the copies.
+	$if release_copies ? {
+		C.interpolation_heap_start()
+		check_released_copies(values)
+		assert C.interpolation_heap_stop() == 0
+		check_stored(values, 9)
+	}
+
 	// The setup owns these maps; none of the lookups may destroy their contents.
-	nested_stored := nested['present'] or { panic('missing nested entry') }
-	assert stored.names['x'] == 'y'
-	assert nested_stored.inner.names['x'] == 'y'
+	check_stored(values, 9)
+	assert nested['present'].inner.names['x'] == 'y'
 	unsafe {
-		stored.names.free()
-		nested_stored.inner.names.free()
+		values['present'].names.free()
+		nested['present'].inner.names.free()
 		values.free()
 		nested.free()
 	}

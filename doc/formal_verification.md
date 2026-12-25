@@ -269,10 +269,19 @@ It resolves calls between selected files and through imported modules' public fu
 Imported bodies are checked only when needed by a selected function. Callees are checked before
 callers; a skipped, disproved, or unknown callee cannot supply a trusted postcondition.
 Ordinary functions without postconditions return an unconstrained value to their callers.
+
+A caller depends on the callees that supply facts to it: those with an `ensures` or `modifies`
+clause or a verification policy. Its goals stay unproved while one of those callees has an
+unproved goal. This also holds for a callee reached through a function without a contract. When
+the caller has a policy, or any loaded file declares an integer range or a struct with an
+`invariant`, the caller depends on every callee. A failed goal in any other callee fails the
+run, but the goals of its callers can still be proved. So a goal reported as proved in a caller
+does not mean that such a callee is free of failures; only a run without failed goals does.
+
 For immutable [struct methods](#struct-values-and-methods), explicit scalar specializations,
 functions that read interface fields, functions with read-only references and workers without
-contracts, the verifier expands the body to compute the result. Direct recursion uses the
-induction rule below.
+contracts, the verifier expands the body to compute the result. The goals of an expanded body are
+checked again for the arguments of that call. Direct recursion uses the induction rule below.
 
 A function's guarantee is conditional on its preconditions. Each function with `requires`
 gets an additional satisfiability query. `requires false` and contradictory clauses fail;
@@ -1529,7 +1538,8 @@ function with any other type error is skipped with the error as the reason.
 The compiler accepts one declaration of a function per file of a family that differs only by
 a backend or architecture suffix, such as `bits.v`, `bits.c.v` and `bits.arm64.v` in the
 same module. The verifier checks each declaration separately and reports it as `name@file`.
-A call depends on every declaration, so its proof holds whichever one the build selects.
+A call that uses the contract depends on every declaration, so its proof holds whichever one the
+build selects.
 The declarations must have the same parameters, result types and contract text.
 Functions declared in the branches of a top-level `$if` chain are checked the same way,
 whichever branch the target selects; a repeated name is reported as `name@file:line`.
@@ -1642,10 +1652,9 @@ pub fn check_counter(n int) {
 
 A generic function needs one type parameter used directly by a parameter. Use explicit
 calls such as `identity[int](n)`. The verifier checks every requested specialization over
-all inputs of that type. All specializations share one dependency, so failure of any one
-blocks callers. This provides no guarantee for types absent from the checked calls, so a
-template that is
-also called without a type argument, as in `identity(x)`, is checked the way described next.
+all inputs of that type. A failure in any of them fails the run. This
+provides no guarantee for types absent from the checked calls, so a template that is also called
+without a type argument, as in `identity(x)`, is checked the way described next.
 
 Any other generic function, such as one with aggregate types or several type parameters, or a
 template without explicit calls, is checked once with every type parameter opaque, which
@@ -1879,8 +1888,8 @@ solver output is limited to one MiB.
 Ordinary proof obligations require a successful process returning exactly `unsat`; `sat`
 means a counterexample exists. The precondition satisfiability query instead requires `sat`;
 `unsat` reports impossible requirements. Unknown answers and watchdog interruptions remain
-inconclusive. Malformed output, nonzero exits, and solver diagnostics are errors. Dependent
-callers remain unproved after a callee fails.
+inconclusive. Malformed output, nonzero exits, and solver diagnostics are errors. Callers that
+use the contract of a failed callee remain unproved.
 
 `--cache-dir DIR` opts into a trusted local cache of successful exact `unsat` proof queries.
 The key covers the final query bytes, schema, solver backend, executable content and reported

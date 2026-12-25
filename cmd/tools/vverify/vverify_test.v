@@ -182,6 +182,34 @@ ensures result > x
 	assert !result.output.contains(': proved '), result.output
 }
 
+fn test_cli_failed_callee_without_contract_does_not_block_callers() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := verify_fixture_directory()
+	defer {
+		os.rmdir_all(directory) or {}
+	}
+	path := os.join_path(directory, 'plain.v')
+	os.write_file(path, 'module plain
+struct Box { x int }
+fn (b Box) ratio(y int) int { return b.x / y }
+fn unknown(x int) int { return 7 / x }
+pub fn safe() { b := Box{ x: 6 } assert b.ratio(2) == 3 }
+pub fn unsafe_use() { b := Box{ x: 6 } assert b.ratio(0) == 0 }
+pub fn vague() { assert unknown(7) == 1 }
+')!
+	result := verify_command(['--solver', solver, path])
+	// The run fails on the goals of the callees.
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('can fail in `Box.ratio`'), result.output
+	assert result.output.contains('can fail in `unknown`'), result.output
+	assert !result.output.contains('depends on unproved contracts'), result.output
+	// The goals of an expanded body are checked again for the arguments of each call.
+	assert !result.output.contains('can fail in `safe`'), result.output
+	assert result.output.contains('can fail in `unsafe_use`'), result.output
+	// Any other call gives an unknown value.
+	assert result.output.contains('can fail in `vague`'), result.output
+}
+
 fn test_cli_arithmetic_diagnostics_name_the_failure_and_input() {
 	solver := os.getenv_opt('Z3_EXE') or { 'z3' }
 	os.find_abs_path_of_executable(solver) or { return }

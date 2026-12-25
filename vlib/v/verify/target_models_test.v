@@ -129,7 +129,7 @@ fn test_target_specific_declarations_are_all_checked() ! {
 		SourceFile{
 			file:        'pkg/value.v'
 			source:      'module pkg
-fn value(x u32) u32 { return x }
+fn value(x u32) u32 ensures result == x { return x }
 fn caller() u32 { assert true; return value(1) }
 '
 			module_name: 'pkg'
@@ -138,7 +138,7 @@ fn caller() u32 { assert true; return value(1) }
 			file:        'pkg/value.c.v'
 			source:      'module pkg
 fn C.puts(s &char) int
-fn value(x u32) u32 { assert x < 10; return x }
+fn value(x u32) u32 ensures result == x { assert x < 10; return x }
 '
 			module_name: 'pkg'
 		},

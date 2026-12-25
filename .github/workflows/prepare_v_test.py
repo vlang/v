@@ -58,6 +58,8 @@ elif tool == "make":
     from pathlib import Path
     import shutil
 
+    if os.environ.get("MOCK_FAIL_FAST_BOOTSTRAP") and args[-1].startswith("BOOTSTRAP_VC_FAST_CC="):
+        sys.exit(124)
     if "-C" in args:
         project = Path(args[args.index("-C") + 1])
         assert (project / "generated").is_file(), project
@@ -70,6 +72,9 @@ elif tool == "make":
         shutil.copyfile(os.environ["MOCK_BOOTSTRAP"], "v")
         Path("v").chmod(0o755)
 '''
+
+# The bundled TCC compiles the first stage of glibc x64 builds.
+FAST_BOOTSTRAP = ["BOOTSTRAP_VC_FAST_CC=./thirdparty/tcc/tcc.exe"]
 
 COMPILER = r'''
 import json
@@ -360,7 +365,7 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual((self.repo / "v").read_bytes(), self.original)
         builds = self.events("make")
         self.assertEqual([event["args"] for event in builds], [
-            ["-j4", "BOOTSTRAP_CACHE_WARMUP=0", "BOOTSTRAP_STAGES=2"],
+            ["-j4", "BOOTSTRAP_CACHE_WARMUP=0", "BOOTSTRAP_STAGES=2", *FAST_BOOTSTRAP],
         ])
         self.assertEqual(builds[0]["env"]["VFLAGS"], "")
         self.assertEqual(self.events("compiler"), [])
@@ -548,8 +553,18 @@ class PrepareVTests(unittest.TestCase):
         )
         self.assert_success(result)
         self.assert_optimized_source_build()
-        self.assertEqual(self.events("make")[0]["args"], ["-j2"])
+        self.assertEqual(self.events("make")[0]["args"], ["-j2", *FAST_BOOTSTRAP])
         self.assertEqual(self.events("make")[-1]["args"], ["-j2", "cache-basic-modules"])
+
+    def test_requested_c_compiler_builds_the_first_stage(self):
+        (self.repo / "v").unlink()
+        self.assert_success(self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", CC="gcc"))
+        self.assertEqual(self.events("make")[0]["args"], ["-j2"])
+
+    def test_failed_fast_bootstrap_starts_again_with_the_c_compiler(self):
+        (self.repo / "v").unlink()
+        self.assert_success(self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", MOCK_FAIL_FAST_BOOTSTRAP="1"))
+        self.assertEqual([event["args"] for event in self.events("make")[:2]], [["-j2", *FAST_BOOTSTRAP], ["-j2"]])
 
     def test_incompatible_libc_builds_native_optimized_compiler(self):
         result = self.run_prepare(MOCK_LIBC="glibc 2.31")

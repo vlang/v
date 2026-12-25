@@ -1,5 +1,5 @@
 ================ V panic ================
    module: builtin
- function: slice()
+ function: new_array_from_c_array_range()
   message: array.slice: slice bounds out of range (3 >= 2)
      file: vlib/builtin/array.v
