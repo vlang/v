@@ -96,3 +96,127 @@ fn test_autofree_array_last_read_in_place() {
 		}
 	}
 }
+
+// The in-place read must keep the panic of `first()` and `last()` for an empty array, also where
+// the index itself has no bounds check.
+const autofree_empty_array_first_last_source = "import os
+
+struct Typ {
+	name string
+}
+
+struct Holder {
+mut:
+	names []string
+	types []Typ
+	reads int
+}
+
+fn (mut h Holder) next_names() []string {
+	h.reads++
+	return h.names
+}
+
+@[direct_array_access]
+fn first_string(names []string) bool {
+	return names.first() == 'x'
+}
+
+@[direct_array_access]
+fn last_string(names []string) bool {
+	return names.last() == 'x'
+}
+
+@[direct_array_access]
+fn first_field(types []Typ) bool {
+	return types.first().name == 'x'
+}
+
+@[direct_array_access]
+fn last_field(types &[]Typ) bool {
+	return types.last().name == 'x'
+}
+
+fn checked_last(names []string) bool {
+	return names.last() == 'x'
+}
+
+// The check must run only when the read does.
+@[direct_array_access]
+fn guarded(h &Holder) int {
+	mut n := 0
+	if h.names.len > 0 && h.names.last() == 'x' {
+		n++
+	}
+	if h.names.len == 0 || h.names.first() == 'x' {
+		n += 2
+	}
+	if h.types.len > 0 && h.types.last().name == 'x' {
+		n += 4
+	}
+	n += if h.types.len > 0 { h.types.first().name.len } else { 8 }
+	return n
+}
+
+@[direct_array_access]
+fn pop_all(mut names []string) int {
+	mut n := 0
+	for names.len > 0 && names.last() == 'x' {
+		names.delete_last()
+		n++
+	}
+	return n
+}
+
+fn main() {
+	mut h := Holder{}
+	match os.args[1] {
+		'first_string' { println(first_string(h.names)) }
+		'last_string' { println(last_string(h.names)) }
+		'first_field' { println(first_field(h.types)) }
+		'last_field' { println(last_field(&h.types)) }
+		'checked_last' { println(checked_last(h.names)) }
+		else {
+			assert guarded(&h) == 10
+			h.names << 'x'.repeat(os.args.len - 1)
+			h.types << Typ{'x'.repeat(os.args.len - 1)}
+			assert guarded(&h) == 8
+			assert first_string(h.names) && last_string(h.names)
+			assert first_field(h.types) && last_field(&h.types)
+			assert h.next_names().first() == 'x'
+			assert h.next_names().last() == 'x'
+			assert h.reads == 2
+			mut names := ['a', 'x', 'x']
+			assert pop_all(mut names) == 2
+			names.delete_last()
+			assert pop_all(mut names) == 0
+			println('ok')
+		}
+	}
+}
+"
+
+fn test_autofree_empty_array_first_last_panics() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_empty_array_first_last_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	exe := os.join_path(root, 'main.exe')
+	os.write_file(source, autofree_empty_array_first_last_source) or { panic(err) }
+	for flags in [[]string{}, ['-d', 'no_bounds_checking']] {
+		mut args := [@VEXE, '-no-retry-compilation', '-autofree', '-gc', 'none']
+		args << flags
+		args << ['-o', exe, source]
+		build := os.exec(args)
+		assert build.exit_code == 0, '${flags}: ${build.output}'
+		good := os.exec([exe, 'ok'])
+		assert good.exit_code == 0, '${flags}: ${good.output}'
+		assert good.output.trim_space() == 'ok', '${flags}: ${good.output}'
+		for name in ['first_string', 'last_string', 'first_field', 'last_field', 'checked_last'] {
+			method := if name.starts_with('first') { 'first' } else { 'last' }
+			res := os.exec([exe, name])
+			assert res.exit_code != 0, '${flags} ${name}: ${res.output}'
+			assert res.output.contains('array.${method}: array is empty'), '${flags} ${name}: ${res.output}'
+		}
+	}
+}
