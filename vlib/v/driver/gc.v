@@ -79,6 +79,11 @@ fn v_gc_is_disabled(building_v bool, cross_output bool, target_os string, target
 	if building_v || cross_output {
 		return true
 	}
+	if backend in ['js', 'ts'] {
+		// The JS/TS backends emit host-garbage-collected JavaScript: the C
+		// collector never applies and must not be built or linked.
+		return true
+	}
 	if backend in ['amd64', 'x64'] {
 		return true
 	}

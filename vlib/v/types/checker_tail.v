@@ -187,7 +187,7 @@ fn (tc &TypeChecker) diagnostic_qualified_name(name string) ?string {
 	}
 	base_name := name.all_before('[')
 	module_name := base_name.all_before_last('.')
-	if module_name in ['', 'main', 'builtin', 'C', 'JS'] {
+	if module_name in ['', 'main', 'builtin', 'C', 'JS', 'TS'] {
 		return none
 	}
 	module_suffix := module_name.all_after_last('.')
@@ -6143,7 +6143,7 @@ fn (tc &TypeChecker) magic_call_diagnostic_pos(node flat.Node) token.Pos {
 
 fn (mut tc TypeChecker) check_js_call_on_non_js_backend(id flat.NodeId, node flat.Node) bool {
 	source := tc.source_text_for_node(id)
-	if !source.starts_with('JS.') {
+	if !source.starts_with('JS.') && !source.starts_with('TS.') {
 		return false
 	}
 	open_paren := source.index_u8(`(`)
