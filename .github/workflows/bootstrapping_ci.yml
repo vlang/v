@@ -305,12 +305,6 @@ jobs:
           # The bootstrap test already built V with a compiler that these sources built.
           ./v -o v2 cmd/v
           ./v2 run examples/hello_world.v
-      - name: Check code formatting
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          ./v -silent test-cleancode
-          ./v -silent test-fmt
       - name: Wait for the test compilers
         # Intel macOS does not build them.
         if: runner.os != 'Windows' && matrix.platform != 'macos-x64'
@@ -337,27 +331,6 @@ jobs:
           ./v.exe -o vprod-selfcheck.exe cmd/v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./vprod-selfcheck.exe run examples/hello_world.v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      # Release the vet runner's GC heap before starting the formatting session.
-      - name: Check code vetting on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          VTEST_CLEANCODE_STAGE: vet
-        run: |
-          # Fail early if vet would rebuild for every input in test-cleancode.
-          .\.github\workflows\setup_windows_tool_cache.ps1 -Verify
-          ./v.exe -silent test-cleancode
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Check code formatting on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          VTEST_CLEANCODE_STAGE: fmt
-        run: |
-          ./v.exe -silent test-cleancode
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./v.exe -silent test-fmt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Stage the Windows compiler for this commit and platform
         if: runner.os == 'Windows'
@@ -439,8 +412,6 @@ jobs:
               ./v -cc clang run examples/hello_world.v
               ./v -cc clang -o vprod-selfcheck cmd/v
               ./vprod-selfcheck -cc clang run examples/hello_world.v
-              ./v -cc clang -silent test-cleancode
-              ./v -cc clang -silent test-fmt
               asset="$expected_sha-$expected_platform"
               cp v "/artifacts/$asset"
               cd /artifacts

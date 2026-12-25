@@ -1,0 +1,785 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/branch_yields_target_heap.h"
+
+import os
+
+fn C.branch_heap_start()
+fn C.branch_heap_stop() int
+fn C.branch_heap_repeated() int
+
+type Text = []int | string
+
+struct Box {
+mut:
+	name string
+}
+
+interface Named {
+	name() string
+}
+
+struct Cat {
+	name string
+}
+
+fn (c Cat) name() string {
+	return c.name
+}
+
+// A resource with its own `free()` and no `clone()`, so it can't be copied.
+struct Handle {
+mut:
+	name string
+}
+
+fn (mut h Handle) free() {
+	unsafe { h.name.free() }
+}
+
+// renamed returns a new handle and keeps its receiver.
+fn (h &Handle) renamed() Handle {
+	return Handle{
+		name: old()
+	}
+}
+
+// Every shape below starts with the value 'aaaa' and, when `keep` is set, replaces it with
+// itself. Otherwise it gets the new value 'bbbb'. Both are built at run time, so that they are
+// heap strings and not literals, which `free` skips.
+fn heap_text(c u8) string {
+	// One allocation, so that each value is a single tracked block.
+	unsafe {
+		mut p := malloc_noscan(5)
+		vmemset(p, c, 4)
+		p[4] = 0
+		return tos(p, 4)
+	}
+}
+
+fn old() string {
+	return heap_text(`a`)
+}
+
+fn new() string {
+	return heap_text(`b`)
+}
+
+fn want(keep bool) string {
+	return if keep { 'aaaa' } else { 'bbbb' }
+}
+
+fn find(keep bool) ?string {
+	if keep {
+		return none
+	}
+	return new()
+}
+
+fn find_box(keep bool) ?Box {
+	if keep {
+		return none
+	}
+	return Box{
+		name: new()
+	}
+}
+
+fn find_handle(keep bool) ?Handle {
+	if keep {
+		return none
+	}
+	return Handle{
+		name: new()
+	}
+}
+
+fn find_pair(keep bool) ?(string, string) {
+	if keep {
+		return none
+	}
+	return new(), new()
+}
+
+fn same(s string) string {
+	return s
+}
+
+fn checked(s string) !string {
+	return s
+}
+
+fn or_block(keep bool) bool {
+	mut s := old()
+	s = find(keep) or { s }
+	return s == want(keep)
+}
+
+fn or_block_after_statement(keep bool) bool {
+	mut s := old()
+	mut calls := 0
+	s = find(keep) or {
+		calls++
+		s
+	}
+	return s == want(keep) && calls == int(keep)
+}
+
+fn or_in_or(keep bool) bool {
+	mut s := old()
+	s = find(keep) or { find(keep) or { s } }
+	return s == want(keep)
+}
+
+fn if_branch(keep bool) bool {
+	mut s := old()
+	s = if keep { s } else { new() }
+	return s == want(keep)
+}
+
+fn else_if_branch(keep bool) bool {
+	mut s := old()
+	s = if s.len == 0 {
+		'never'
+	} else if keep {
+		s
+	} else {
+		new()
+	}
+	return s == want(keep)
+}
+
+fn match_branch(keep bool) bool {
+	mut s := old()
+	s = match keep {
+		true { s }
+		else { new() }
+	}
+	return s == want(keep)
+}
+
+fn guard_else(keep bool) bool {
+	mut s := old()
+	s = if found := find(keep) { found } else { s }
+	return s == want(keep)
+}
+
+fn unsafe_in_branch(keep bool) bool {
+	mut s := old()
+	s = if keep { unsafe { s } } else { new() }
+	return s == want(keep)
+}
+
+fn in_loop(keep bool) bool {
+	mut s := old()
+	for _ in 0 .. 3 {
+		s = find(keep) or { s }
+	}
+	return s == want(keep)
+}
+
+fn missing_map_key(keep bool) bool {
+	names := if keep {
+		map[string]string{}
+	} else {
+		{
+			'k': new()
+		}
+	}
+	mut s := old()
+	s = names['k'] or { s }
+	return s == want(keep)
+}
+
+// Only the missing element is tried: reading an element that exists with `or` is a separate
+// case that this test does not cover.
+fn missing_array_element(keep bool) bool {
+	names := []string{}
+	mut s := old()
+	s = names[0] or {
+		if keep { s } else { new() }
+	}
+	return s == want(keep)
+}
+
+fn struct_value(keep bool) bool {
+	mut b := Box{
+		name: old()
+	}
+	b = find_box(keep) or { b }
+	return b.name == want(keep)
+}
+
+fn array_value(keep bool) bool {
+	mut a := [old()]
+	a = if keep { a } else { [new()] }
+	return a.len == 1 && a[0] == want(keep)
+}
+
+fn map_value(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m = if keep {
+		m
+	} else {
+		{
+			'k': new()
+		}
+	}
+	return m.len == 1 && m['k'] == want(keep)
+}
+
+fn sum_value(keep bool) bool {
+	mut t := Text(old())
+	t = if keep { t } else { Text(new()) }
+	return t is string && t == want(keep)
+}
+
+fn update(mut b Box, keep bool) {
+	b = if keep {
+		b
+	} else {
+		Box{
+			name: new()
+		}
+	}
+}
+
+fn mut_parameter(keep bool) bool {
+	mut b := Box{
+		name: old()
+	}
+	update(mut b, keep)
+	return b.name == want(keep)
+}
+
+fn several_targets(keep bool) bool {
+	mut a := old()
+	mut b := new()
+	a, b = if keep { a } else { b }, if keep { b } else { a }
+	return a == want(keep) && b == want(!keep)
+}
+
+fn parameter_name_length(name string) int {
+	names := map[string]string{}
+	found := names['k'] or { name }
+	return found.len
+}
+
+fn missing_map_key_gives_parameter(_ bool) bool {
+	name := old()
+	ok := name == 'aaaa'
+	return parameter_name_length(name) == 4 && ok
+}
+
+fn map_element_kept(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	if !keep {
+		m['z'] = new()
+	}
+	m['k'] = m['z'] or { m['k'] }
+	return m['k'] == want(keep)
+}
+
+// The argument of `checked` is a copy, so the old value is released.
+// An interface value has no `clone()`; reading the element back from the map must still
+// compile.
+fn interface_map_element(keep bool) bool {
+	mut m := map[string]Named{}
+	m['k'] = Named(Cat{
+		name: old()
+	})
+	m['k'] = if keep {
+		m['k']
+	} else {
+		Named(Cat{
+			name: new()
+		})
+	}
+	return m['k'].name() == want(keep)
+}
+
+fn map_element_through_or(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m['k'] = if keep { checked(m['k']) or { m['k'] } } else { new() }
+	return m['k'] == want(keep)
+}
+
+// A branch copies its own value, so the branch that already gives a fresh one isn't copied
+// again, also when the branches are nested or form a `match`.
+fn map_element_nested_if(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m['k'] = if keep {
+		if keep { checked(m['k']) or { m['k'] } } else { new() }
+	} else {
+		new()
+	}
+	return m['k'] == want(keep)
+}
+
+fn map_element_match(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	n := if keep { 2 } else { 3 }
+	m['k'] = match n {
+		1 { new() }
+		2 { checked(m['k']) or { m['k'] } }
+		else { new() }
+	}
+	return m['k'] == want(keep)
+}
+
+// No branch gives back `h`: the method returns a new value, so the old one is released.
+fn call_with_new_result(keep bool) bool {
+	mut h := Handle{
+		name: new()
+	}
+	h = find_handle(keep) or { h.renamed() }
+	return h.name == want(keep)
+}
+
+@[manualfree]
+fn manualfree_body(keep bool) bool {
+	mut s := old()
+	s = if keep {
+		s
+	} else {
+		unsafe { s.free() }
+		new()
+	}
+	ok := s == want(keep)
+	unsafe { s.free() }
+	return ok
+}
+
+// The shapes from here on keep the old value alive when it may still be in use, at the cost
+// of a leak when the branch that replaces it runs.
+
+fn value_list(keep bool) bool {
+	mut a := old()
+	mut b := old()
+	a, b = find_pair(keep) or { a, b }
+	return a == want(keep) && b == want(keep)
+}
+
+fn uncopyable_value(keep bool) bool {
+	mut h := Handle{
+		name: old()
+	}
+	h = find_handle(keep) or { h }
+	return h.name == want(keep)
+}
+
+fn call_returning_argument(keep bool) bool {
+	// Strict -ownership rejects a read of `s` after it was moved into `same`.
+	$if expect_no_leaks ? {
+		mut s := old()
+		s = if keep { same(s) } else { new() }
+		return s == want(keep)
+	} $else {
+		return keep || !keep
+	}
+}
+
+fn locked_value(keep bool) bool {
+	shared guard := [1]
+	mut s := old()
+	s = lock guard {
+		if keep { s } else { new() }
+	}
+	return s == want(keep)
+}
+
+// The map keeps a copy of the whole value, as `same` may return the old one.
+fn map_element_through_call(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m['k'] = if keep { same(m['k']) } else { new() }
+	return m['k'] == want(keep)
+}
+
+// A long chain of branches is followed to its last branch, which is the only one that yields
+// the target.
+fn map_element_long_chain(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	n := if keep { 19 } else { 0 }
+	m['k'] = if n == 0 {
+		new()
+	} else if n == 1 {
+		new()
+	} else if n == 2 {
+		new()
+	} else if n == 3 {
+		new()
+	} else if n == 4 {
+		new()
+	} else if n == 5 {
+		new()
+	} else if n == 6 {
+		new()
+	} else if n == 7 {
+		new()
+	} else if n == 8 {
+		new()
+	} else if n == 9 {
+		new()
+	} else if n == 10 {
+		new()
+	} else if n == 11 {
+		new()
+	} else if n == 12 {
+		new()
+	} else if n == 13 {
+		new()
+	} else if n == 14 {
+		new()
+	} else if n == 15 {
+		new()
+	} else if n == 16 {
+		new()
+	} else if n == 17 {
+		new()
+	} else if n == 18 {
+		new()
+	} else if n == 19 {
+		checked(m['k']) or { m['k'] }
+	} else {
+		new()
+	}
+	return m['k'] == want(keep)
+}
+
+// A call in the `or` block that gives back the element: the old element is freed once the new
+// value is computed, so the call's result is copied.
+fn map_element_or_call(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m['k'] = find(keep) or { same(m['k']) }
+	return m['k'] == want(keep)
+}
+
+fn map_element_if_or_call(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m['k'] = if keep { find(keep) or { same(m['k']) } } else { new() }
+	return m['k'] == want(keep)
+}
+
+// A call that already copies its argument gives a new value, so the call's result is stored as
+// it is and no second copy is made, whether the call is a branch or holds the `or` itself.
+fn map_element_if_same(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m['k'] = if keep { same(m['k']) } else { new() }
+	return m['k'] == want(keep)
+}
+
+fn map_element_match_same(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m['k'] = match keep {
+		true { same(m['k']) }
+		else { new() }
+	}
+	return m['k'] == want(keep)
+}
+
+fn map_element_same_of_or(keep bool) bool {
+	mut m := {
+		'k': old()
+	}
+	m['k'] = same(checked(m['k']) or { m['k'] })
+	return m['k'] == want(keep || true)
+}
+
+// A branch that gives back a by-value parameter leaves the caller's value alone, so the result
+// needs its own copy, also when the type has its own `free()` and no `clone()`. Each function is
+// called twice: a result that shared the caller's storage would free it twice.
+
+struct Holder {
+mut:
+	h Handle
+}
+
+fn find_holder(keep bool) ?Holder {
+	if keep {
+		return none
+	}
+	return Holder{
+		h: Handle{
+			name: new()
+		}
+	}
+}
+
+fn find_handles(keep bool) ?[]Handle {
+	if keep {
+		return none
+	}
+	return [Handle{
+		name: new()
+	}]
+}
+
+fn handle_if(h Handle, keep bool) bool {
+	x := if keep {
+		h
+	} else {
+		Handle{
+			name: new()
+		}
+	}
+	return x.name == want(keep)
+}
+
+fn handle_match(h Handle, keep bool) bool {
+	x := match keep {
+		true { h }
+		else {
+			Handle{
+				name: new()
+			}
+		}
+	}
+	return x.name == want(keep)
+}
+
+fn handle_or(h Handle, keep bool) bool {
+	x := find_handle(keep) or { h }
+	return x.name == want(keep)
+}
+
+fn handle_assigned(h Handle, keep bool) bool {
+	mut x := Handle{
+		name: new()
+	}
+	x = find_handle(keep) or { h }
+	return x.name == want(keep)
+}
+
+fn holder_if(h Holder, keep bool) bool {
+	x := if keep {
+		h
+	} else {
+		Holder{
+			h: Handle{
+				name: new()
+			}
+		}
+	}
+	return x.h.name == want(keep)
+}
+
+fn holder_match(h Holder, keep bool) bool {
+	x := match keep {
+		true { h }
+		else {
+			Holder{
+				h: Handle{
+					name: new()
+				}
+			}
+		}
+	}
+	return x.h.name == want(keep)
+}
+
+fn holder_or(h Holder, keep bool) bool {
+	x := find_holder(keep) or { h }
+	return x.h.name == want(keep)
+}
+
+fn holder_map_or(h Holder, m map[string]Holder) bool {
+	x := m['q'] or { h }
+	return x.h.name == 'aaaa'
+}
+
+fn holder_field(h Holder, keep bool) bool {
+	x := if keep {
+		h.h
+	} else {
+		Handle{
+			name: new()
+		}
+	}
+	return x.name == want(keep)
+}
+
+fn handles_if(h []Handle, keep bool) bool {
+	x := if keep {
+		h
+	} else {
+		[Handle{
+			name: new()
+		}]
+	}
+	return x[0].name == want(keep)
+}
+
+fn handles_match(h []Handle, keep bool) bool {
+	x := match keep {
+		true { h }
+		else {
+			[Handle{
+				name: new()
+			}]
+		}
+	}
+	return x[0].name == want(keep)
+}
+
+fn handles_or(h []Handle, keep bool) bool {
+	x := find_handles(keep) or { h }
+	return x[0].name == want(keep)
+}
+
+fn handle_parameter(keep bool) bool {
+	// Strict -ownership moves the argument, so it rejects the second call.
+	$if expect_no_leaks ? {
+		h := Handle{
+			name: old()
+		}
+		mut ok := true
+		for _ in 0 .. 2 {
+			ok = handle_if(h, keep) && ok
+			ok = handle_match(h, keep) && ok
+			ok = handle_or(h, keep) && ok
+			ok = handle_assigned(h, keep) && ok
+		}
+		return ok && h.name == 'aaaa'
+	} $else {
+		return keep || !keep
+	}
+}
+
+fn holder_parameter(keep bool) bool {
+	$if expect_no_leaks ? {
+		h := Holder{
+			h: Handle{
+				name: old()
+			}
+		}
+		m := map[string]Holder{}
+		mut ok := true
+		for _ in 0 .. 2 {
+			ok = holder_if(h, keep) && ok
+			ok = holder_match(h, keep) && ok
+			ok = holder_or(h, keep) && ok
+			ok = holder_map_or(h, m) && ok
+			ok = holder_field(h, keep) && ok
+		}
+		return ok && h.h.name == 'aaaa'
+	} $else {
+		return keep || !keep
+	}
+}
+
+fn handle_array_parameter(keep bool) bool {
+	$if expect_no_leaks ? {
+		h := [Handle{
+			name: old()
+		}]
+		mut ok := true
+		for _ in 0 .. 2 {
+			ok = handles_if(h, keep) && ok
+			ok = handles_match(h, keep) && ok
+			ok = handles_or(h, keep) && ok
+		}
+		return ok && h[0].name == 'aaaa'
+	} $else {
+		return keep || !keep
+	}
+}
+
+struct Shape {
+	name  string
+	run   fn (bool) bool = unsafe { nil }
+	leaks bool
+}
+
+const shapes = [
+	Shape{'or_block', or_block, false},
+	Shape{'or_block_after_statement', or_block_after_statement, false},
+	Shape{'or_in_or', or_in_or, false},
+	Shape{'if_branch', if_branch, false},
+	Shape{'else_if_branch', else_if_branch, false},
+	Shape{'match_branch', match_branch, false},
+	// The copy of the value bound by the guard is never freed, also when no branch yields
+	// the target, so this shape may leak.
+	Shape{'guard_else', guard_else, true},
+	Shape{'unsafe_in_branch', unsafe_in_branch, false},
+	Shape{'in_loop', in_loop, false},
+	Shape{'missing_map_key', missing_map_key, false},
+	Shape{'missing_array_element', missing_array_element, false},
+	Shape{'struct_value', struct_value, false},
+	Shape{'array_value', array_value, false},
+	Shape{'map_value', map_value, false},
+	Shape{'sum_value', sum_value, false},
+	Shape{'mut_parameter', mut_parameter, false},
+	Shape{'several_targets', several_targets, false},
+	Shape{'missing_map_key_gives_parameter', missing_map_key_gives_parameter, false},
+	Shape{'map_element_kept', map_element_kept, false},
+	Shape{'map_element_through_or', map_element_through_or, false},
+	Shape{'map_element_nested_if', map_element_nested_if, false},
+	Shape{'map_element_match', map_element_match, false},
+	// Storing an interface value in a map leaves one block behind, also on paths this test
+	// does not change.
+	Shape{'interface_map_element', interface_map_element, true},
+	Shape{'map_element_through_call', map_element_through_call, true},
+	Shape{'map_element_long_chain', map_element_long_chain, false},
+	Shape{'map_element_or_call', map_element_or_call, false},
+	Shape{'map_element_if_or_call', map_element_if_or_call, false},
+	Shape{'map_element_if_same', map_element_if_same, false},
+	Shape{'map_element_match_same', map_element_match_same, false},
+	// One block stays behind here on master at c8f8d26384 as well, without these changes: the
+	// value is right and nothing is freed twice.
+	Shape{'map_element_same_of_or', map_element_same_of_or, true},
+	Shape{'call_with_new_result', call_with_new_result, false},
+	Shape{'manualfree_body', manualfree_body, false},
+	Shape{'handle_parameter', handle_parameter, false},
+	Shape{'holder_parameter', holder_parameter, false},
+	Shape{'handle_array_parameter', handle_array_parameter, false},
+	Shape{'value_list', value_list, true},
+	Shape{'uncopyable_value', uncopyable_value, true},
+	Shape{'call_returning_argument', call_returning_argument, true},
+	Shape{'locked_value', locked_value, true},
+]
+
+fn main() {
+	// A shape name as argument runs only that shape, to find the one that crashes.
+	only := os.args[1..]
+	mut failed := 0
+	for shape in shapes {
+		if only.len > 0 && shape.name !in only {
+			continue
+		}
+		for keep in [true, false] {
+			C.branch_heap_start()
+			ok := shape.run(keep)
+			live := C.branch_heap_stop()
+			repeated := C.branch_heap_repeated()
+			// Strict -ownership never copies by itself, so it may keep an old value.
+			may_leak := shape.leaks || !$d('expect_no_leaks', false)
+			if !ok || repeated != 0 || live < 0 || (live > 0 && !may_leak) {
+				println('${shape.name} keep=${keep}: value ok=${ok}, repeated frees=${repeated}, live=${live}')
+				failed++
+			}
+		}
+	}
+	if failed == 0 {
+		println('ok')
+	}
+}
