@@ -1590,6 +1590,11 @@ fn (t &Transformer) assoc_replacement_retains_field(id NodeId, field_key string)
 	}
 	node := t.node_value(id)
 	if node.kind in [.string_literal, .string_interp] { return false }
+	// String concatenation copies its operands into a fresh buffer, so reading
+	// an old field there does not retain its storage.
+	if node.kind == .infix && node.op == .plus && t.node_type(id) == flat.source_type_string {
+		return false
+	}
 	key := t.expr_key(id)
 	if key.len > 0 {
 		return key == field_key || key.starts_with(field_key + '.')

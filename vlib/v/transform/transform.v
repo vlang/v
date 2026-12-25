@@ -21235,9 +21235,14 @@ fn (t &Transformer) autofree_call_returns_fresh_owned(id NodeId) bool {
 			call_id = t.first_child(node)
 			continue
 		}
+		if node.kind == .or_expr && node.value in ['!', '?'] && node.children_count > 0 {
+			call_id = t.first_child(node)
+			continue
+		}
 		if node.kind != .call { return false }
 		name := t.tc.resolved_call_name(call_id) or { return false }
 		return t.tc.ownership_fn_returns_fresh_owned(name)
+			|| t.tc.ownership_independent_call_result(call_id)
 	}
 	return false
 }

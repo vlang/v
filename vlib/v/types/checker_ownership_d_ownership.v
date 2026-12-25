@@ -1566,7 +1566,7 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for expr, guard in src.assoc_guards { dst.assoc_guards[expr] = guard }
 	for expr, moved in src.assoc_move_reads {
-		if moved == .immediate { dst.assoc_move_reads[expr] = .immediate }
+		if moved == .immediate || moved == .delayed { dst.assoc_move_reads[expr] = moved }
 	}
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_propagations, src.drop_at_propagations)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_controls, src.drop_at_loop_controls)
@@ -23276,7 +23276,7 @@ fn (mut tc TypeChecker) ownership_keep_read_assoc_base_fields(id flat.NodeId) {
 // Inherited fields move into the result; lowering must release fields that are replaced.
 pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(id flat.NodeId) bool {
 	return int(id) >= 0 && tc.ownership != unsafe { nil }
-		&& tc.ownership.assoc_move_reads[int(id)] == .immediate
+		&& tc.ownership.assoc_move_reads[int(id)] in [.immediate, .delayed]
 }
 
 // ownership_index_read_moves_value reports whether ownership analysis consumed the
