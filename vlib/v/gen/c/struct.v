@@ -6328,6 +6328,9 @@ fn (g &FlatGen) struct_fields_for_type_uncached(type_name_id u32) ?[]types.Struc
 		return fields
 	}
 	if flat.source_type_shape(type_name_id).has(.dotted) {
+		if unlocked_id := g.tc.unlocked_struct_specialization(type_name_id) {
+			return g.tc.structs[unlocked_id]
+		}
 		if fields := g.tc.structs[flat.source_type_syntax(type_name_id).unqualified()] {
 			return fields
 		}

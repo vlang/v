@@ -109,6 +109,7 @@ class EmulatedBootstrapTest(unittest.TestCase):
                 for flag in ("-DCUSTOM_DEFINE_v1_fallback", "-std=c99", "-lm", "-lpthread"):
                     self.assertIn(flag, flags)
                 self.assertEqual("-latomic" in flags, arch == "riscv64")
+                self.assertEqual("-mno-relax" in flags, arch == "riscv64")
 
     def test_wrong_cross_compiler_fails_before_fetching_sources(self):
         result = self.run_stage("snapshot", MOCK_MACHINE="x86_64-linux-gnu")

@@ -92,13 +92,43 @@ fn down(a u8) u8 {
 		assert program.obligations.any(it.description.starts_with('loop exits within 8 iterations'))
 		expect_results(program, ['long: loop exits within', 'down: subtraction does not overflow'])!
 	}
-	// Jumps outside expanded loops, and labels remain unsupported.
-	for source in ['fn f() { outer: for i in 0 .. 3 { if i == 1 { break outer } } }',
-		"fn f(x int) { for x > 0 { assert x > 0, 'invariant'\n break } }",
-		'fn f(x int) { outer: for x > 0 { break outer } }'] {
-		rejected := generate_partial('jumps.v', source, 64)!
-		assert rejected.functions == 0, source
+	// Jumps to a label leave or continue the labelled loop.
+	labelled := generate_partial('labels.v', 'fn leave() int {
+	mut n := 0
+	outer: for i in 0 .. 3 {
+		for j in 0 .. 3 {
+			if j == 1 {
+				break outer
+			}
+			n += 1
+		}
+		n += 100
 	}
+	assert n == 1
+	assert n == 101
+	return n
+}
+fn next() int {
+	mut n := 0
+	outer: for i in 0 .. 3 {
+		for j in 0 .. 3 {
+			if j == 1 {
+				continue outer
+			}
+			n += 1
+		}
+		n += 100
+	}
+	assert n == 3
+	assert n == 303
+	return n
+}
+', 64)!
+	assert labelled.functions == 2, labelled.skipped.str()
+	expect_results(labelled, ['assert n == 101', 'assert n == 303'])!
+	// Other uses of labels remain unsupported.
+	rejected := generate_partial('jumps.v', 'fn f() { again: unsafe { goto again } }', 64)!
+	assert rejected.functions == 0
 }
 
 fn test_panic_ends_a_path() ! {

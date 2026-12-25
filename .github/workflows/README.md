@@ -163,7 +163,8 @@ prints its output and fails if it failed.
 Alpine/musl, non-Termux Android and BSD build natively. The QEMU riscv64 and s390x jobs
 cross-compile the VC snapshot on the x86 host, then execute it in the target container to
 export the bootstrap compiler's C project. The host builds that project with Ubuntu's cross
-GCC; the resulting compiler runs in the target container and exports the optimized compiler's
+GCC (for riscv64 with `-mno-relax`, as relaxing the calls of the single C file takes its linker
+minutes); the resulting compiler runs in the target container and exports the optimized compiler's
 C project for the same host compiler. The host and container use matching Ubuntu releases.
 V source processing, compiler version checks and all tests still execute on the target, and
 tests still invoke its native C compiler. This avoids running the bootstrap C compilers under
@@ -205,8 +206,13 @@ artifact cleanup checks are `python3 .github/workflows/cleanup_vprod_test.py`.
 ## CI lanes
 
 The main push gate covers `master` and uses path filters to select suites. The
-POSIX capture C int ABI workflow also runs on every `dev` push. Each new `dev`
-push cancels the previous run of that workflow on the branch.
+POSIX capture C int ABI and Compiler test suite workflows also run on every `dev` push.
+Each new `dev` push cancels their previous runs on the branch.
+
+`compiler_suite_ci.yml` is the only pull request workflow that runs all of `vlib/v/`. Workflows
+for a regression run only its own tests; add the sources that they cover to the paths of
+`compiler_suite_ci.yml`. Set `bootstrap-fallback: 'true'` for the setup action in jobs that run
+`./v self` next: they replace the compiler, so an optimized build would be thrown away.
 
 The main CI lanes use `github.ref == 'refs/heads/master'` for manual and scheduled
 jobs and filter workflow completion triggers to `master`. The POSIX capture workflow

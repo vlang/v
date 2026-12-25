@@ -9,7 +9,7 @@ import v.flat
 // correctness and, like an invariant loop, claims nothing about termination.
 
 // Each pass adds changed locals; loops that need more passes are not modeled.
-const max_loop_passes = 12
+const max_loop_passes = 32
 
 // Nested loops multiply the passes; this bounds the work for one function.
 const max_loop_translations = 256
@@ -86,7 +86,7 @@ mut:
 // not expanded although steps are left: a nested loop would find none, and
 // inside an arbitrary iteration nothing bounds the number of iterations.
 fn (g &Generator) prefers_arbitrary(body []flat.NodeId, literal bool) bool {
-	return (g.in_arbitrary && !g.describes_calls && !g.in_value_branch && !g.in_defer)
+	return (g.in_arbitrary && !g.describes_calls && !g.in_defer)
 		|| body.any(g.contains_expanded_loop(it, literal, true))
 }
 
@@ -134,7 +134,7 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 	}
 	// The effects of an iteration must reach the state after the loop. A call
 	// that its signature can describe is not worth an approximated body.
-	if g.in_value_branch || g.in_defer || g.validating_defer || g.in_contract
+	if g.in_defer || g.validating_defer || g.in_contract
 		|| g.constant_stack.len > 0 || g.describes_calls {
 		return g.failure(node, budget)
 	}
@@ -152,6 +152,7 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		calls := g.inline_steps_left
 		outer_exit := g.inline_exit
 		constants := g.constant_values.clone()
+		frames := g.loop_frames.clone()
 		// Memory that the proof does not model can change in every iteration.
 		g.memory_epoch++
 		mut head := g.loop_head(node, loop, changes, state)!
@@ -181,6 +182,8 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 			g.inline_steps_left = calls
 			g.inline_exit = outer_exit
 			g.constant_values = constants.clone()
+			// Jumps of this pass to outer loops do not count.
+			g.loop_frames = frames.clone()
 			continue
 		}
 		g.check_counters(node, loop, changes, state, outcome.backs)
@@ -267,7 +270,7 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 	}
 	if loop.form == .conditional {
 		names := head.bindings.keys()
-		g.loop_frames << LoopFrame{ active: true }
+		g.loop_frames << g.loop_frame(node)
 		g.statements(loop.body, mut iteration) or {
 			g.loop_frames.delete_last()
 			return err

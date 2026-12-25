@@ -267,7 +267,7 @@ const range_bits = 66
 // binding itself is unsupported.
 fn (mut g Generator) mut_loop(node &flat.Node, key_name string, value_id flat.NodeId, owner_id flat.NodeId, body []flat.NodeId, mut state State) ! {
 	message := 'only immutable range and array loops are supported'
-	if g.in_contract || g.in_value_branch || g.declares_checked_types() {
+	if g.in_contract || g.declares_checked_types() {
 		return g.failure(node, message)
 	}
 	element := if value_id == flat.empty_node {

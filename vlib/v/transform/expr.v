@@ -2461,6 +2461,9 @@ fn (t &Transformer) visible_builtin_struct_lookup_name(name_id u32) ?u32 {
 // transform_in_expr transforms transform in expr data for transform.
 fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_membership(id, node) { return value }
+	}
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
 	rhs := t.node_value(rhs_id)

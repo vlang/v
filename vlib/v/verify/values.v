@@ -350,13 +350,29 @@ fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 
 fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, mut state State) !Value {
 	if children.len == 0 { return g.failure(node, 'empty value branch') }
-	saved := g.in_value_branch
-	g.in_value_branch = true
-	defer { g.in_value_branch = saved }
-	if children.any(g.a.node(it).kind == .defer_stmt) {
-		return g.failure(node, 'a defer in a value branch is unsupported')
+	if !children.any(g.a.node(it).kind == .defer_stmt) {
+		g.statements(children[..children.len - 1], mut state)!
+		return g.last_value(children, mut state)
 	}
-	g.statements(children[..children.len - 1], mut state)!
+	count := g.deferred.len
+	g.block_statements(children[..children.len - 1], mut state)!
+	value := g.last_value(children, mut state) or {
+		g.deferred = g.deferred[..count].clone()
+		return err
+	}
+	// The defers run after the value is known, and can write the buffer that it names.
+	mark := g.order_mark(true, state)
+	g.finish_block(count, mut state)!
+	effects := g.effects_since(mark, state)
+	return if effects.changed.len > 0 || effects.memory {
+		g.rewritten_buffers(value)
+	} else {
+		value
+	}
+}
+
+// last_value gives the value of the last statement of a value branch.
+fn (mut g Generator) last_value(children []flat.NodeId, mut state State) !Value {
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
 	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }

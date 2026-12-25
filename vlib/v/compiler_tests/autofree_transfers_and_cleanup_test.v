@@ -488,7 +488,8 @@ fn test_autofree_releases_a_string_whose_bytes_are_returned() {
 			// The string moves into the returned struct, which frees it once.
 			'stored': 1
 			// Each assignment to the global frees only the value it replaces: 9 stores, 8 frees.
-			'global': 8
+			// The asserts also free the 6 strings that they compare with the global.
+			'global': 14
 			// The static local is replaced twice after its literal initializer.
 			'static': 2
 		} {
