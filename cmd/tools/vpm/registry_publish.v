@@ -51,22 +51,15 @@ fn mutating_request(mut r Registry, method string, path string, _ map[string]str
 	return none
 }
 
-// registry_auth_sites returns the origins that can verify a publish token:
-// an explicitly configured auth site, or the VPM site followed by the registry's
-// own origin so a Gitly-backed registry works without extra configuration.
-fn registry_auth_sites(opts RequestOptions) []string {
+// registry_auth_sites returns the origin that verifies publish tokens: the
+// configured auth site, or the official VPM site by default. A Gitly-backed
+// `v registry serve` sets VPM_REGISTRY_AUTH_SITE to the Gitly URL.
+fn registry_auth_sites(_ RequestOptions) []string {
 	explicit := os.getenv_opt('VPM_REGISTRY_AUTH_SITE') or { '' }
 	if explicit != '' {
 		return [normalize_server_url(explicit)]
 	}
-	mut sites := [default_registry_auth_site]
-	if opts.base_url != '' {
-		origin := normalize_server_url(opts.base_url)
-		if origin != default_registry_auth_site && origin !in sites {
-			sites << origin
-		}
-	}
-	return sites
+	return [default_registry_auth_site]
 }
 
 fn registry_error_response(status int, message string) RegistryResponse {
