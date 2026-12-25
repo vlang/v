@@ -97,3 +97,54 @@ fn main() {
 	assert exit_code == 0
 	assert os.read_file(marker)! == 'finished'
 }
+
+// Collector messages go to stderr, as on Linux and macOS, or to the file that `GC_LOG_FILE`
+// names. The prebuilt archive wrote them to a `.gc.log` file beside the program instead.
+fn test_windows_tinyc_leak_report_goes_to_stderr_or_to_the_chosen_file() ! {
+	compiler := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	if !os.is_file(compiler) {
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'gc_windows_tinyc_leak_report_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'main.v')
+	os.write_file(source, 'fn main() {
+ for _ in 0 .. 20 {
+  p := unsafe { malloc(4321) }
+  _ = p
+ }
+ println("done")
+}
+')!
+	program := os.join_path(dir, 'leaks.exe')
+	compiled := cmdexec.run(@VEXE, ['-no-retry-compilation', '-cc', compiler, '-gc', 'boehm_leak',
+		'-o', program, source])
+	assert compiled.exit_code == 0, compiled.output
+	on_stderr := stderr_of(program)!
+	assert on_stderr.contains('leaked object'), on_stderr
+	assert os.ls(dir)!.filter(it.ends_with('.log')) == []
+	chosen := os.join_path(dir, 'chosen.log')
+	os.setenv('GC_LOG_FILE', chosen, true)
+	redirected := stderr_of(program) or {
+		os.unsetenv('GC_LOG_FILE')
+		return err
+	}
+	os.unsetenv('GC_LOG_FILE')
+	assert !redirected.contains('leaked object'), redirected
+	assert os.read_file(chosen)!.contains('leaked object')
+}
+
+fn stderr_of(program string) !string {
+	mut child := os.new_process(program)
+	child.set_redirect_stdio()
+	child.run()
+	child.wait()
+	text := child.stderr_slurp()
+	exit_code := child.code
+	child.close()
+	if exit_code != 0 {
+		return error('${program} exited with ${exit_code}: ${text}')
+	}
+	return text
+}
