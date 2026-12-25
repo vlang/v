@@ -647,6 +647,45 @@ fn (e &Eval) comptime_bound_type(typ u32) u32 {
 	return comptime_substitute_type(typ, e.call_stack[e.call_stack.len - 1].type_bindings)
 }
 
+// comptime_is_interface_type reports whether a type id denotes an interface
+// declared in the parsed program. Interface declarations have no function body,
+// so method lookup must use the concrete value behind an interface instead.
+fn (e &Eval) comptime_is_interface_type(type_name_id u32) bool {
+	if !e.comptime_mode || type_name_id == 0 || isnil(e.comptime_type_checker) {
+		return false
+	}
+	typ := e.comptime_unaliased_type(e.comptime_bound_type(type_name_id))
+	if typ == 0 {
+		return false
+	}
+	mut checker := *e.comptime_type_checker
+	checker.cur_module = e.current_module_name()
+	checker.cur_file = e.current_file_name()
+	return checker.parse_type(typ) is vtypes.Interface
+}
+
+// comptime_interface_dynamic_type returns the concrete type carried by an
+// interface-typed compile-time value, or 0 when the static type is not an interface.
+// At compile time an interface value is stored with its concrete payload value
+// (for example a StructValue with the implementing struct's type_name), never as
+// an opaque runtime interface header.
+fn (e &Eval) comptime_interface_dynamic_type(receiver Value, static_type_name u32) u32 {
+	if !e.comptime_is_interface_type(static_type_name) {
+		return 0
+	}
+	mut payload := receiver
+	if payload is ReferenceValue {
+		payload = e.reference_read(payload) or { return 0 }
+	}
+	if payload is StructValue && payload.wrapper != .none {
+		payload = e.unwrap_option_like(payload)
+	}
+	return match payload {
+		StructValue, EnumValue, SumValue { comptime_nominal_value_type(payload) }
+		else { e.runtime_type_id(payload) }
+	}
+}
+
 fn comptime_substitute_type(typ u32, bindings map[u32]u32) u32 {
 	if typ == 0 || bindings.len == 0 { return typ }
 	if bound := bindings[typ] { return bound }
@@ -941,9 +980,10 @@ fn (e &Eval) comptime_check_layout(typ u32, module_name string, seen []u32) ! {
 	if name in seen { return }
 	shape := flat.source_type_shape(name)
 	if shape.has(.pointer) || comptime_is_integer_type(name)
-		|| name in [flat.source_type_bool, flat.source_type_f32, flat.source_type_f64,
-			flat.source_type_string, flat.source_type_voidptr, flat.source_type_byteptr,
-			flat.source_type_charptr, eval_type_i128, eval_type_u128, eval_type_ierror] {
+		|| name in [flat.source_type_bool, flat.source_type_f16b, flat.source_type_f32,
+			flat.source_type_f64, flat.source_type_string, flat.source_type_voidptr,
+			flat.source_type_byteptr, flat.source_type_charptr, eval_type_i128, eval_type_u128,
+			eval_type_ierror] {
 		return
 	}
 	mut visited := seen.clone()
@@ -1042,7 +1082,7 @@ fn (e &Eval) comptime_type_matches(actual u32, expected string) !bool {
 	}
 	return match expected {
 		'$int' { comptime_is_integer_type(typ) }
-		'$float' { typ in [flat.source_type_f32, flat.source_type_f64] }
+		'$float' { typ in [flat.source_type_f16b, flat.source_type_f32, flat.source_type_f64] }
 		'$string' { typ == flat.source_type_string }
 		'$array' { shape.has(.array_type) || is_fixed_array_type_name(typ) }
 		'$map' { shape.has(.map_type) }

@@ -6336,11 +6336,20 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		if target := e.resolve_method_target(typ, method_name) {
 			return e.call_method_target(receiver, target, args)
 		}
-		result := e.call_value_method(e.reference_read(receiver)!, e.dereferenced_type_name(receiver.type_name), method_name, args)!
+		mut receiver_static_type := e.dereferenced_type_name(receiver.type_name)
+		dynamic_type := e.comptime_interface_dynamic_type(receiver, receiver_static_type)
+		if dynamic_type != 0 {
+			receiver_static_type = dynamic_type
+		}
+		result := e.call_value_method(e.reference_read(receiver)!, receiver_static_type, method_name, args)!
 		if result.receiver_changed { e.reference_write(receiver, result.receiver)! }
 		return MethodCallResult{ value: result.value, receiver: receiver, mutated_args: result.mutated_args }
 	}
-	static_type_name := e.normalize_type_name(receiver_type_name_id)
+	mut static_type_name := e.normalize_type_name(receiver_type_name_id)
+	dynamic_type := e.comptime_interface_dynamic_type(receiver, static_type_name)
+	if dynamic_type != 0 {
+		static_type_name = dynamic_type
+	}
 	if receiver is i64 && custom_integer_width(static_type_name) > 0
 		&& ((method_name in ['hex', 'bin'] && args.len == 0) || (method_name == 'str_base' && args.len == 1)) {
 		base := match method_name {
@@ -6526,6 +6535,10 @@ fn (mut e Eval) call_method_target(receiver Value, target FunctionDef, args []Va
 }
 
 fn (e &Eval) resolve_method_target(type_name_id u32, method_name string) ?FunctionDef {
+	// Interface declarations carry no method bodies. An interface-typed name can
+	// only collide with an unrelated concrete type of the same short name, so
+	// dynamic dispatch must resolve from the receiver's concrete value instead.
+	if e.comptime_is_interface_type(type_name_id) { return none }
 	if target := e.generic_method_target(type_name_id, method_name) { return target }
 	syntax := flat.source_type_syntax(type_name_id)
 	type_name := flat.source_type_name(type_name_id)
@@ -8057,7 +8070,9 @@ fn (e &Eval) sizeof_type_layout(raw_name_id u32, module_name string, seen []Type
 		flat.source_type_bool, flat.source_type_i8, flat.source_type_u8, flat.source_type_char {
 			TypeLayout{ size: 1, align: 1 }
 		}
-		flat.source_type_i16, flat.source_type_u16 { TypeLayout{ size: 2, align: 2 } }
+		flat.source_type_i16, flat.source_type_u16, flat.source_type_f16b {
+			TypeLayout{ size: 2, align: 2 }
+		}
 		flat.source_type_i32, flat.source_type_u32, flat.source_type_rune, flat.source_type_f32 {
 			TypeLayout{ size: 4, align: 4 }
 		}
