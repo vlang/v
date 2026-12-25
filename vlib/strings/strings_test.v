@@ -201,8 +201,9 @@ fn test_builder_write_byte_appends_a_single_byte() {
 	mut b := strings.new_builder(0)
 	b.write_string('xyz')
 	b.write_byte(`!`)
-	assert b.str() == 'xyz!'
+	// byte_at must be read before str(), which empties the builder.
 	assert b.byte_at(3) == `!`
+	assert b.str() == 'xyz!'
 }
 
 fn test_builder_write_ptr_appends_a_byte_range() {

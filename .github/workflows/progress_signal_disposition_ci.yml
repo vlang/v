@@ -19,6 +19,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-v
         with:
+          # Optimizing the compiler takes longer than the tests that use it.
+          bootstrap-fallback: 'true'
           symlink: 'false'
       - name: Verify formatting
         run: ./v fmt -verify vlib/x/progress/terminal.v vlib/x/progress/terminal_nix.c.v
@@ -37,6 +39,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-v
         with:
+          # Optimizing the compiler takes longer than the tests that use it.
+          bootstrap-fallback: 'true'
           symlink: 'false'
       - name: Clang progress module tests
         run: ./v -cc clang -silent test vlib/x/progress/
@@ -50,6 +54,8 @@ jobs:
         run: .\.github\workflows\setup_windows_tool_cache.ps1
       - uses: ./.github/actions/setup-v
         with:
+          # Optimizing the compiler takes longer than the tests that use it.
+          bootstrap-fallback: 'true'
           symlink: 'false'
       - name: Windows progress module tests
         run: .\v.exe -cc gcc -silent test vlib/x/progress/

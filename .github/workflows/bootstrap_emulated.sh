@@ -35,12 +35,15 @@ case "$stage" in
     git -C vc rev-parse HEAD
     # Match GNUmakefile's Linux snapshot flags and compatibility filter. This
     # binary is only executed by the following step in the target container.
-    set -- -lm -lpthread
     if [ "$arch" = riscv64 ]; then
-      set -- "$@" -latomic
+      # Linker relaxation shortens calls one by one. For the single C file of a
+      # compiler that takes minutes, while linking without it takes a second.
+      sh cmd/tools/vc_compat.sh vc/v.c "$cc" -DCUSTOM_DEFINE_v1_fallback \
+        -std=c99 -w -mno-relax -o v1 -- -lm -lpthread -latomic
+    else
+      sh cmd/tools/vc_compat.sh vc/v.c "$cc" -DCUSTOM_DEFINE_v1_fallback \
+        -std=c99 -w -o v1 -- -lm -lpthread
     fi
-    sh cmd/tools/vc_compat.sh vc/v.c "$cc" -DCUSTOM_DEFINE_v1_fallback \
-      -std=c99 -w -o v1 -- "$@"
     ;;
   generate)
     make --no-print-directory latest_tcc
@@ -53,9 +56,10 @@ case "$stage" in
     # stage, including native support files and link flags. An exported project
     # does not infer the host libc, so select these Ubuntu containers' glibc.
     # Architecture decisions still come from V running in the target container.
+    # QEMU runs each guest thread on its own host thread, so let V use every core.
     (
       unset VFLAGS VEXE
-      ./v1 -no-parallel -gc none -cc gcc -glibc "$@" \
+      ./v1 -gc none -cc gcc -glibc "$@" \
         -generate-c-project "$project" -o ./v cmd/v
     )
     ;;

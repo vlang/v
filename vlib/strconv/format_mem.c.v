@@ -21,16 +21,13 @@ pub fn format_str_sb(s string, p BF_param, mut sb strings.Builder) {
 		return
 	}
 
-	if p.align == .right {
-		for i1 := 0; i1 < dif; i1++ {
-			sb.write_u8(p.pad_ch)
-		}
+	left, right := align_padding(dif, p.align)
+	for _ in 0 .. left {
+		sb.write_u8(p.pad_ch)
 	}
 	sb.write_string(s)
-	if p.align == .left {
-		for i1 := 0; i1 < dif; i1++ {
-			sb.write_u8(p.pad_ch)
-		}
+	for _ in 0 .. right {
+		sb.write_u8(p.pad_ch)
 	}
 }
 
@@ -47,23 +44,21 @@ pub fn format_dec_sb(d u64, p BF_param, mut res strings.Builder) {
 	number_len := sign_len + n_char
 	dif := p.len0 - number_len
 	mut sign_written := false
+	left, right := align_padding(dif, p.align)
 
-	if p.align == .right {
-		if p.pad_ch == `0` {
-			if p.positive {
-				if p.sign_flag {
-					res.write_u8(`+`)
-					sign_written = true
-				}
-			} else {
-				res.write_u8(`-`)
+	if p.align == .right && p.pad_ch == `0` {
+		if p.positive {
+			if p.sign_flag {
+				res.write_u8(`+`)
 				sign_written = true
 			}
+		} else {
+			res.write_u8(`-`)
+			sign_written = true
 		}
-		// write the pad chars
-		for i1 := 0; i1 < dif; i1++ {
-			res.write_u8(p.pad_ch)
-		}
+	}
+	for _ in 0 .. left {
+		res.write_u8(p.pad_ch)
 	}
 
 	if !sign_written {
@@ -126,10 +121,8 @@ pub fn format_dec_sb(d u64, p BF_param, mut res strings.Builder) {
 	}
 	//===========================================
 
-	if p.align == .left {
-		for i1 := 0; i1 < dif; i1++ {
-			res.write_u8(p.pad_ch)
-		}
+	for _ in 0 .. right {
+		res.write_u8(p.pad_ch)
 	}
 	return
 }
@@ -202,19 +195,23 @@ pub fn format_fl_sb(f f64, p BF_param, mut sb strings.Builder) {
 	sign_len := if !p.positive || p.sign_flag { 1 } else { 0 }
 	number_len := integer_digits + (if fractional > 0 { fractional + 1 } else { 0 })
 	padding := p.len0 - number_len - sign_len
-	if p.align != .left && p.pad_ch != `0` {
-		for _ in 0 .. padding {
-			sb.write_u8(p.pad_ch)
+	left, right := align_padding(padding, p.align)
+	zero_before_sign := p.align == .right && p.pad_ch == `0`
+	if zero_before_sign {
+		if !p.positive {
+			sb.write_u8(`-`)
+		} else if p.sign_flag {
+			sb.write_u8(`+`)
 		}
 	}
-	if !p.positive {
-		sb.write_u8(`-`)
-	} else if p.sign_flag {
-		sb.write_u8(`+`)
+	for _ in 0 .. left {
+		sb.write_u8(p.pad_ch)
 	}
-	if p.align != .left && p.pad_ch == `0` {
-		for _ in 0 .. padding {
-			sb.write_u8(p.pad_ch)
+	if !zero_before_sign {
+		if !p.positive {
+			sb.write_u8(`-`)
+		} else if p.sign_flag {
+			sb.write_u8(`+`)
 		}
 	}
 	for i in 0 .. integer_digits + fractional {
@@ -224,10 +221,8 @@ pub fn format_fl_sb(f f64, p BF_param, mut sb strings.Builder) {
 		index := i - leading
 		sb.write_u8(if index >= 0 && index < length { decimal_buf[index] } else { `0` })
 	}
-	if p.align == .left {
-		for _ in 0 .. padding {
-			sb.write_u8(p.pad_ch)
-		}
+	for _ in 0 .. right {
+		sb.write_u8(p.pad_ch)
 	}
 }
 

@@ -61,27 +61,29 @@ const lorem_seed_phrases = [
 
 // ---------------- Text Generation ----------------
 
-// LoremCfg
+// LoremCfg configures generate.
+// - `markov_order` must be at least 1; smaller values are treated as 1
 // - `corpus_name` random if not specified
 // - `seed_text`   random if not specified
-// - `rng_seed`    random if not specified
+// - `rng_seed`    uses the fixed default seed 123456789 if not specified,
+// so the output is deterministic by default
 @[params]
 pub struct LoremCfg {
 pub:
 	words_per_sentence      int = 10
 	sentences_per_paragraph int = 5
 	paragraphs              int = 3
-	markov_order            int = 2
+	markov_order            int = 2 // n-gram size, must be >= 1
 	corpus_name             string
 	seed_text               string
 	rng_seed                int
 }
 
-// lorum - pseudo-random text using a Markov chain built from
+// generate - pseudo-random text using a Markov chain built from
 // one of several embedded corpora. It produces structured output in the
 // form of paragraphs and sentences, with configurable parameters for:
 //
-// - Markov order (n-gram size)
+// - Markov order (n-gram size, at least 1)
 // - Words per sentence
 // - Sentences per paragraph
 // - Paragraph count
@@ -89,6 +91,9 @@ pub:
 // - Optional corpus selection
 //
 pub fn generate(cfg LoremCfg) string {
+	// A markov_order below 1 would index outside the n-gram slices; treat it as 1.
+	order := if cfg.markov_order < 1 { 1 } else { cfg.markov_order }
+
 	// Initialize LCG with provided seed or default
 	// If rng_seed is 0, we use a default seed (making it deterministic by default)
 	initial_seed := if cfg.rng_seed != 0 { u32(cfg.rng_seed) } else { u32(123456789) }
@@ -104,17 +109,17 @@ pub fn generate(cfg LoremCfg) string {
 	corpus := lorem_select_corpus(mut rng, cfg.corpus_name)
 	tokens := lorem_tokenize(corpus)
 
-	if tokens.len <= cfg.markov_order {
+	if tokens.len <= order {
 		eprintln('corpus too small for selected order')
 		return ''
 	}
 
-	model := lorem_build_markov(tokens, cfg.markov_order)
+	model := lorem_build_markov(tokens, order)
 
 	mut state := lorem_tokenize(seed)
-	if state.len < cfg.markov_order {
-		start := rng.intn(tokens.len - cfg.markov_order)
-		state = tokens[start..start + cfg.markov_order].clone()
+	if state.len < order {
+		start := rng.intn(tokens.len - order)
+		state = tokens[start..start + order].clone()
 	}
 
 	mut out := []string{}
@@ -135,8 +140,8 @@ pub fn generate(cfg LoremCfg) string {
 			for _ in 0 .. words {
 				key := state.join('\u0001')
 				nexts := model[key] or {
-					start := rng.intn(tokens.len - cfg.markov_order)
-					state = tokens[start..start + cfg.markov_order].clone()
+					start := rng.intn(tokens.len - order)
+					state = tokens[start..start + order].clone()
 					continue
 				}
 

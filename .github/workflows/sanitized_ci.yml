@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         # Distribute the same test corpus across runners.
-        name: [address-gcc]
+        name: [address-gcc, address-clang]
         shard: [0, 1, 2, 3]
         include:
           - name: address-gcc
@@ -72,7 +72,8 @@ jobs:
             cc: clang
             sanitizer: address
             gc: default
-            timeout: 300
+            timeout: 240
+            shard_count: 4
             vflags: -cc clang -cflags -fno-omit-frame-pointer
             ubsan_options: ''
             asan_options: detect_leaks=1
@@ -86,9 +87,8 @@ jobs:
       VTEST_FAIL_FAST: '1'
       SANITIZER_GITHUB_JOB: sanitize-${{ matrix.name }}
       VFLAGS: ${{ matrix.vflags }}
-      # Use three test workers on the four-CPU runners, in shards and in the
-      # suites that run whole: one worker kept them at 3-4 hours. A worker needs
-      # up to 4.5 GB of their 16 GB, when it builds the whole compiler with
+      # Use three test workers on the four-CPU runners. A worker needs up to
+      # 4.5 GB of their 16 GB, when it builds the whole compiler with
       # instrumentation, so four could run out of memory.
       VJOBS: '3'
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard || 0 }}
@@ -463,7 +463,7 @@ jobs:
           bash .github/workflows/install_shared_v.sh "$RUNNER_TEMP/instrumented-compiler" v
           ./v -cc tcc -silent test-self -asan-compiler vlib/v/tests/
       - name: Build examples (V compiled with -fsanitize=address)
-        if: ${{ matrix.name == 'address-clang' || (matrix.name == 'address-gcc' && matrix.shard == 0) }}
+        if: ${{ matrix.sanitizer == 'address' && matrix.shard == 0 }}
         run: GITHUB_JOB="$SANITIZER_GITHUB_JOB" ./v -silent build-examples
       - name: Wait for the MemorySanitizer native object restore
         wait: msan_native_objects
@@ -557,15 +557,19 @@ jobs:
           - name: undefined-clang
             cc: clang
             sanitizer: undefined
+            optimize: -cflags "-O2 -mllvm -inline-threshold=75"
           - name: undefined-gcc
             cc: gcc
             sanitizer: undefined
+            optimize: -cflags -O2
           - name: address-gcc
             cc: gcc
             sanitizer: address,pointer-compare,pointer-subtract
+            optimize: -cflags -O2
           - name: address-clang
             cc: clang
             sanitizer: address
+            optimize: -cflags "-O2 -mllvm -inline-threshold=75"
     env:
       VFLAGS: -cc ${{ matrix.cc }} -cflags -fno-omit-frame-pointer
       VJOBS: '2'
@@ -579,7 +583,9 @@ jobs:
       - name: Build V with -fsanitize=${{ matrix.sanitizer }}
         # Include FastC like `v -prod self` does. Without it, every FastC test makes this -prod
         # compiler build its full optional compiler with -prod, which takes longer than a test may.
-        run: GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -compile-backend fastc -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v
+        # -no-prod-options leaves out -flto, which optimizes the only C file of V a second time.
+        # Keep the -O2 and the inlining limit that -prod uses for such a large file.
+        run: GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -no-prod-options -compile-backend fastc ${{ matrix.optimize }} -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v
       - name: Stage the instrumented compiler
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"
