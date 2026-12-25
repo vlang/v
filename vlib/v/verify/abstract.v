@@ -761,6 +761,12 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					// write through it; local maps cannot be refreshed yet.
 					return g.failure(argument, 'abstract calls cannot receive local maps')
 				}
+				if parameter.is_mut && binding.value.typ == .text && binding.is_mut && !g.in_contract {
+					// The callee can replace the string, now or later.
+					g.mut_place(argument, argument_id, signature, mut state)!
+					receives_opaque = true
+					continue
+				}
 				if parameter.is_mut {
 					if binding.value.typ !in [.record, .array] && !binding.value.typ.is_scalar()
 						&& !binding.value.typ.is_float() {
@@ -1129,7 +1135,11 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 		return Value{ ...payload, present: present.term }
 	}
 	if typ.starts_with('(') {
-		return g.failure(node, 'abstract calls with multiple results are unsupported')
+		if g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'abstract calls with multiple results are unsupported')
+		}
+		// V accepts the results only where all of them are forwarded.
+		return Value{ typ: .opaque }
 	}
 	if typ == 'string' {
 		value := g.loop_sequence(label, Value{ typ: .text, element_type: .unsigned8 }, true, mut
@@ -1282,7 +1292,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
-	value := if opaque := g.opaque_operand(receiver_id, state) {
+	mut value := if opaque := g.opaque_operand(receiver_id, state) {
 		opaque
 	} else if receiver.kind == .ident && receiver.children_count == 0
 		&& receiver.value in state.bindings {
@@ -1307,6 +1317,11 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 			state.path = before.path
 		}
 		evaluated
+	}
+	if receiver.kind == .cast_expr && value.alias_name == '' && value.enum_name == ''
+		&& (value.typ.is_scalar() || value.typ.is_float()) {
+		// `time.Duration(n).seconds()` calls the method of the alias.
+		value = Value{ ...value, alias_name: g.alias_key(receiver, receiver.value_text()) }
 	}
 	if value.enum_name != '' && method in ['has', 'all'] && node.children_count == 2
 		&& '${value.enum_name}.${method}' !in g.signatures {
@@ -1692,11 +1707,26 @@ fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method
 	if g.assigns_locals(body_id) {
 		return g.failure(node, 'a predicate over `it` that assigns is unsupported')
 	}
+	if body.kind == .lambda_expr && !g.in_contract && g.a.children_of(body).len == 2
+		&& g.a.child_node(body, 0).kind == .ident && !g.a.child_node(body, 0).is_mut
+		&& g.a.child_node(body, 1).kind != .block {
+		// `a.filter(|x| x > 0)` runs its expression like one over `it`.
+		return g.element_body_call(node, g.a.child(body, 1), g.a.child_node(body, 0).value, array,
+			method, mut state)
+	}
 	// A function name, as `a.map(encode)`, or a closure is not an `it` body.
 	if body.kind in [.fn_literal, .lambda_expr] || (body.kind == .ident && body.children_count == 0
 		&& (body.value in g.functions || body.value in g.signatures || body.value in state.bindings
 			|| qualified_function(g.modules[g.node_source_file(node)], body.value) in g.signatures)) {
 		return g.element_function_call(node, body, array, method, mut state)
+	}
+	return g.element_body_call(node, body_id, 'it', array, method, mut state)
+}
+
+// element_body_call checks the expression `body_id` over the element `name`.
+fn (mut g Generator) element_body_call(node &flat.Node, body_id flat.NodeId, name string, array Value, method string, mut state State) !Value {
+	if name != 'it' && name != '_' && name in state.bindings {
+		return g.failure(node, 'variable `${name}` is already declared')
 	}
 	element_name := if array.typ == .array && array.element_type != .opaque {
 		''
@@ -1723,7 +1753,7 @@ fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, ran)
 	}
-	iteration.bindings['it'] = Binding{
+	iteration.bindings[name] = Binding{
 		value: element
 	}
 	saved_scope := g.it_scope
@@ -1732,7 +1762,7 @@ fn (mut g Generator) element_predicate_call(node &flat.Node, array Value, method
 	defer { g.it_scope = saved_scope }
 	result := g.expression(body_id, mut iteration)!
 	if result.typ == .void { return g.failure(node, 'expected a value of every element') }
-	if saved := state.bindings['it'] { iteration.bindings['it'] = saved }
+	if saved := state.bindings[name] { iteration.bindings[name] = saved }
 	skipped := State{
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, negate(ran))

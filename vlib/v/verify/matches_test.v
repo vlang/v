@@ -21,7 +21,7 @@ fn test_scalar_match_unsupported_arms_fail_closed() {
 	cases := [
 		'fn f(x int, n int) { match x { 0 ... n { assert true } else {} } }',
 		'fn f(x f64) { match x { 0 { assert true } else {} } }',
-		'fn f(x int) { match x { 0 { outer: for { break outer } } else {} } }',
+		'fn f(x int) { match x { 0 { again: unsafe { goto again } } else {} } }',
 		'fn f(x int) { match x { 0 { local := 1; assert local == 1 } else {} }; assert local == 1 }',
 	]
 	for source in cases {

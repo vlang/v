@@ -30,7 +30,7 @@ fn words_read(words []string) int {
 	return n
 }
 
-// keep keeps the values of m, so its argument must not be freed.
+// keep stores a copy of each value of m, so its argument is freed and kept stays valid.
 fn keep(mut kept []string, m map[string]string) {
 	for _, v in m {
 		kept << v
@@ -115,6 +115,6 @@ fn test_autofree_frees_argument_read_in_for_in() {
 		assert unfreed(output, 'map_read') == unfreed(output, 'map_len'), output
 		assert region(output, 'words_len').count('free ptr:') > 0, output
 		assert unfreed(output, 'words_read') == unfreed(output, 'words_len'), output
-		assert region(output, 'keep').count('free ptr:') == 0, output
+		assert region(output, 'keep').count('free ptr:') > 0, output
 	}
 }

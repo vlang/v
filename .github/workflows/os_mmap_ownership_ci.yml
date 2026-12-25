@@ -33,6 +33,8 @@ jobs:
         id: build
         uses: ./.github/actions/setup-v
         with:
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
           symlink: 'false'
       - name: Rebuild compiler
         run: ./v self
