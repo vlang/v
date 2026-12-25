@@ -180,7 +180,8 @@ fn run_autofree_call_cases(commands [][]string) []os.Result {
 // A fresh string returned by a call and passed straight to another call is freed
 // after that call, when the callee only reads its parameter or stores a copy:
 // results of functions that return a concatenation or an interpolation, string
-// concatenations and interpolations, and the struct behind a projected field.
+// concatenations and interpolations, the unwrapped result of a call with an `or` block,
+// and the struct behind a projected field.
 // id returns a clone, so its argument is freed. Captured arguments and values
 // kept in errors stay live. A single-part interpolation lowers to the part itself.
 fn test_autofree_frees_fresh_call_result_args() {
@@ -210,7 +211,7 @@ fn test_autofree_frees_fresh_call_result_args() {
 		for region, expected in {
 			'print':         1
 			'arg':           1
-			'nested':        3
+			'nested':        4
 			'concat':        2
 			'projection':    1
 			'loop':          2
