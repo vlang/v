@@ -34,7 +34,7 @@ fn test_cache_program_module_stays_file_scoped_when_module_has_cached_sources() 
 	g.top_level_node_ids = [int(cached_file_id), int(cached_module_id), int(program_file_id),
 		int(program_module_id)]
 	g.set_cache_program_files(&a, ['custom_builtin.v'])
-	_, _, program_modules := g.fn_gen_selection_info()
+	_, _, _, program_modules := g.fn_gen_selection_info()
 	assert !program_modules['builtin']
 }
 
