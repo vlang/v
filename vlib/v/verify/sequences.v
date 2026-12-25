@@ -199,6 +199,12 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 
 fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	if node.value == 'range' { return g.string_slice(node, mut state) }
+	if !g.in_contract && g.constant_stack.len == 0 && node.children_count > 0
+		&& g.a.child_node(node, 0).kind == .ident
+		&& g.a.child_node(node, 0).value !in state.bindings && g.is_function_name(node) {
+		// `handler[A, B]` without a call is a function value.
+		return Value{ typ: .opaque, pointer: true }
+	}
 	if node.children_count != 2 || node.op != .none {
 		return g.failure(node, 'only a single checked element index is supported')
 	}
@@ -223,13 +229,15 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		target := state.bindings[value.target] or {
 			return g.failure(node, 'reference target is out of scope')
 		}
-		if !target.value.typ.is_integer() || target.value.enum_name != '' {
+		unmodeled := !target.value.typ.is_integer() || target.value.enum_name != ''
+		if unmodeled && (g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types()) {
 			return g.failure(node, 'indexing a reference requires an integer target')
 		}
 		index := g.position(g.a.child(node, 1), mut state)!
 		if !index.typ.is_integer() {
 			return g.failure(node, 'an element index must be an integer')
 		}
+		if unmodeled { return Value{ typ: .opaque } }
 		return g.fresh_scalar(g.source_text(node), target.value.typ)
 	}
 	if value.typ == .opaque && value.pointee != '' {
@@ -239,7 +247,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		if !index.typ.is_integer() {
 			return g.failure(node, 'an element index must be an integer')
 		}
-		return g.fresh_scalar(g.source_text(node), g.scalar(node, value.pointee)!)
+		return g.pointee_value(node, value.pointee)
 	}
 	if value.typ == .dictionary {
 		found := g.map_lookup(g.a.child(node, 0), value, g.a.child(node, 1), mut state)!
@@ -307,6 +315,35 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 	return result
 }
 
+fn (g &Generator) is_spread(id flat.NodeId) bool {
+	node := g.a.node(id)
+	return node.kind == .prefix && node.value == '...' && node.children_count == 1
+}
+
+// spread_literal translates `[...a, x]`, a new array whose elements are not modeled.
+fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, mut state State) !Value {
+	if fixed || g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() {
+		return g.failure(node, 'unsupported spread in an array literal')
+	}
+	operands := g.a.children_of(node).map(if g.is_spread(it) {
+		g.a.child(g.a.node(it), 0)
+	} else {
+		it
+	})
+	active := operands.len > 1 && operands.any(g.can_change(it))
+	mut marks := [g.order_mark(active, state)]
+	for id in operands {
+		if active { restart_operand(marks, mut state) }
+		g.hand_over(id, mut state)!
+		if active { marks << g.order_mark(true, state) }
+	}
+	if active {
+		g.join_operands(operands, marks, mut state)
+		g.check_operand_goals(operands, marks, state)!
+	}
+	return Value{ typ: .opaque }
+}
+
 fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State) !Value {
 	if node.children_count == 0 {
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
@@ -324,6 +361,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		}
 	}
 	children := g.a.children_of(node)
+	if children.any(g.is_spread(it)) { return g.spread_literal(node, fixed, mut state) }
 	if _ := g.opaque_operand(children[0], state) {
 		return g.unmodeled_array_literal(node, fixed, mut state)
 	}
@@ -479,6 +517,13 @@ fn (mut g Generator) constant_in(node &flat.Node, name string, scope map[string]
 	initializer := g.a.node(id)
 	initializer_file := g.node_files[int(initializer.pos.id)] or { g.file }
 	source := g.sources[initializer_file] or { g.source }
+	if initializer.kind == .offsetof_expr {
+		if g.in_contract || g.constant_stack.len > 0 {
+			return g.failure(node, 'unsupported constant initializer')
+		}
+		// The C compiler lays out the struct.
+		return Value{ typ: .opaque }
+	}
 	function_preflight(initializer_file, source, initializer.pos.offset, initializer.pos.end, pref.new_preferences())!
 	g.constant_stack << key
 	defer { g.constant_stack.delete_last() }
@@ -536,6 +581,11 @@ fn (g &Generator) array_length(node &flat.Node, text string) ?int {
 	if text != '' && text.bytes().all(it.is_digit()) {
 		return int(strconv.parse_uint(text, 10, 31) or { return none })
 	}
+	if text.contains_any('+-*() ') {
+		// `[(bins + 1) * 2]T`
+		value := g.computed_length(node, text.trim_space())?
+		return if value >= 0 && value <= max_i32 { int(value) } else { none }
+	}
 	file, _ := g.node_source(node)
 	mut module_name := g.modules[file]
 	if text.contains('.') {
@@ -545,6 +595,34 @@ fn (g &Generator) array_length(node &flat.Node, text string) ?int {
 		return none
 	}, module_name, 0) or { return none }
 	return if value >= 0 && value <= max_i32 { int(value) } else { none }
+}
+
+// computed_length evaluates the text of a constant expression with `+`, `-` and `*`.
+fn (g &Generator) computed_length(node &flat.Node, text string) ?i64 {
+	source := comptime_strip_parens(text)
+	for operators in ['+-', '*'] {
+		mut depth := 0
+		// The last operator binds the least, as in `a - b - c`.
+		for i := source.len - 1; i > 0; i-- {
+			ch := source[i]
+			if ch == `)` {
+				depth++
+			} else if ch == `(` {
+				depth--
+			} else if depth == 0 && operators.contains(ch.ascii_str()) {
+				left := g.computed_length(node, source[..i])?
+				right := g.computed_length(node, source[i + 1..])?
+				value := match ch {
+					`+` { left + right }
+					`-` { left - right }
+					else { left * right }
+				}
+				return if value >= 0 && value <= max_i32 { value } else { none }
+			}
+		}
+	}
+	if source == '' || source.contains_any('+-*() ') { return none }
+	return i64(g.array_length(node, source)?)
 }
 
 // static_integer evaluates a constant initializer such as `4 * page_size`.

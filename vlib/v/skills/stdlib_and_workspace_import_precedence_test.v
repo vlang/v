@@ -97,7 +97,10 @@ fn test_workflow_workspace_import_order_matches_the_compiler() ! {
 		'-o', os.join_path(work, 'installed_app'), 'run', main_file], '', env)
 	local := local_job.wait()
 	assert local.exit_code == 0, local.output
-	assert local.output.trim_space() == 'workspace'
+	// The workspace resolver warns on stderr on Windows (os.glob is partial there), and cmdexec
+	// merges both streams, so match the program's line instead of the whole output.
+	lines := local.output.trim_space().split('\n').map(it.trim_space())
+	assert lines.contains('workspace'), local.output
 	assert explicit.exit_code == 0, explicit.output
 	assert explicit.output.trim_space() == 'installed'
 }

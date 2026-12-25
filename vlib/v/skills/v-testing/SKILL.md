@@ -182,6 +182,8 @@ compiler parses a changed file for it (`v -print-v-files`), so the filter follow
 real imports. A test whose dependency cone cannot be computed is kept rather
 than skipped, and with nothing changed, nothing runs.
 
+It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
+
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 
 ## Nested builds

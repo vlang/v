@@ -1045,7 +1045,8 @@ field and write through it, and any callee can hand a pointer to C code.
 - A callee that assigns a `mut` array parameter, as `b = unsafe { a }` does, can give it the
   buffer of another argument. The caller then has two names for one array, as after
   `mut b := unsafe { a }`.
-- Local maps, channel and thread handles cannot be passed.
+- A map that a function passes on or captures in a literal is opaque in that function. Channel and
+  thread handles cannot be passed.
 - An array or string result can share storage with a mutable local, such as an argument
   `buf` or `&buf[0]`. Later unseen calls and every later write to a local array or struct
   give such results, and all strings, unknown contents of the same length. Inside a loop with
@@ -1198,18 +1199,17 @@ abstract call to the struct's operator overload; V derives `!=` from `==` and `>
 
 ### Scalar matches
 
-In function bodies, `match` statements and value expressions can match an integer or `bool`
-subject against literal values. Integers also support inclusive literal ranges such as `0 ...
-49`. For an `int` range subtype, the verifier can prove that every reachable value matches an
-arm without an explicit `else`. It checks the final pattern on the path where all earlier
-patterns failed. Integer patterns are restricted to unambiguous signed 32-bit magnitudes that
-fit the subject type; ASCII rune literals such as `` `a` `` and the escapes `\n`, `\t`, `\r`,
-`\0`, `\\` and quotes are accepted as patterns and in expressions. Comma-separated literals are
-supported. The subject is evaluated once and only the chosen arm's effects and obligations are
-reachable. A match value must give a number, a `bool`, a string, a struct or an opaque value in
-every arm. The verifier rejects patterns with calls, aggregate patterns, and matches with more
-than 64 arms. An array that an arm gives is an opaque value afterwards. Unsupported syntax in
-any arm still skips the function.
+In function bodies, `match` statements and value expressions can match an integer or `bool` subject
+against literal values. Integers also support inclusive literal ranges such as `0 ... 49`. For an
+`int` range subtype, the verifier can prove that every reachable value matches an arm without an
+explicit `else`. It checks the final pattern on the path where all earlier patterns failed. Integer
+patterns are restricted to unambiguous signed 32-bit magnitudes that fit the subject type; ASCII
+rune literals such as `` `a` `` and the escapes `\n`, `\t`, `\r`, `\0`, `\x1b`, `\\` and quotes are
+accepted as patterns and in expressions. Comma-separated literals are supported. The subject is
+evaluated once and only the chosen arm's effects and obligations are reachable. A match value must
+give a number, a `bool`, a string, a struct or an opaque value in every arm. The verifier rejects
+patterns with calls, aggregate patterns, and matches with more than 512 arms. An array that an arm
+gives is an opaque value afterwards. Unsupported syntax in any arm still skips the function.
 
 A `match` over a string compares it with string literals and constants, as `==` does, and needs
 a final `else` arm.
@@ -1378,7 +1378,10 @@ above its value before the loop. Each such guess is a goal of its own, `the loop
 above its first value`. A claim that needs more, such as `pairs <= limit`, fails here; use a
 conditional loop with invariants to prove it. Like invariants, one arbitrary iteration proves
 partial correctness and makes no termination claim. Changing a map, channel or thread in such a
-loop skips the function, as does a loop of this kind inside a `defer` block.
+loop skips the function. A loop inside a `defer` block follows the same rules.
+
+An iteration can also change the variable or the bound of a range, through a pointer or in an
+`unsafe` block. The verifier skips a function with such a loop.
 
 ### Panics
 
@@ -1615,15 +1618,15 @@ operand is converted to it first, as in C. Decimal literals use `f64`. Literals 
 exponent or more than 15 digits are rounded once from their exact rational value. Use
 `f32(0.5)` for a binary32 value.
 
-Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can
-fail for a floating-point parameter. Counterexamples include the input bit pattern.
-Division must exclude both signs of zero. Infinity and NaN are possible results. The
-verifier assumes separate rounded operations and does not model fused operations,
-fast-math optimizations or other rounding modes. An integer converts to a float with the
-nearest value, as in `f64(n)`. A float to integer cast such as `int(x)` truncates toward zero
-and checks that the result fits the target type, since C leaves other values undefined.
-Symbolic multiplication can exhaust the default solver budget. If a query returns
-`unknown`, retry with a larger budget such as `--resource-limit 20000000`.
+Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
+floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both
+signs of zero. Infinity and NaN are possible results. The verifier assumes separate rounded
+operations and does not model fused operations, fast-math optimizations or other rounding modes. An
+integer converts to a float with the nearest value, as in `f64(n)`. The result of `x ** y` is
+unknown. A float to integer cast such as `int(x)` truncates toward zero and checks that the result
+fits the target type, since C leaves other values undefined. Symbolic multiplication can exhaust
+the default solver budget. If a query returns `unknown`, retry with a larger budget such as
+`--resource-limit 20000000`.
 
 ### Function literals
 
@@ -1717,14 +1720,16 @@ immutable locals. Use receives and waits as the entire right side of a local dec
 assignment. Invariant loops cannot perform channel operations, spawn, wait
 or write through references.
 
-A statement `spawn f(x)` checks the arguments and preconditions of `f` and forgets the memory
-that `f` can reach, and so does `spawn x.run()` of a local `x` for methods without
-preconditions. `s.worker = spawn f(x)` stores a handle that is not modeled. A `select` can run
-any of its arms; a value that it receives is unknown. A channel with another element type or a
-capacity that is not a positive literal, and one that is closed, stored or selected, is not
-modeled: values received from it are unknown. So are `static` and `shared` variables. The verifier
-skips other handle aliases and calls that pass a modeled channel. It assumes successful worker
-creation and makes no guarantee about scheduling, termination, races or deadlocks between threads.
+A statement `spawn f(x)` checks the arguments and preconditions of `f` and forgets the memory that
+`f` can reach, and so does `spawn x.run()` of a local `x` for methods without preconditions and
+`spawn fn (n int) { ... }(x)`. `s.worker = spawn f(x)` stores a handle that is not modeled, and so
+does `t := spawn f(x)` when `f` takes or returns other values than numbers. A `select` can run any
+of its arms; a value that it receives is unknown. A channel with another element type or a capacity
+that is not a positive literal, and one that is closed, stored or selected, is not modeled, like
+one that a function literal captures: values received from it are unknown. So are `static` and
+`shared` variables. The verifier skips other handle aliases and calls that pass a modeled channel.
+It assumes successful worker creation and makes no guarantee about scheduling, termination, races
+or deadlocks between threads.
 
 ### Defer
 
@@ -1734,9 +1739,11 @@ each declaration in source order and runs only the already registered blocks on 
 in reverse order. A block observes the latest values of the locals visible at its declaration. The
 verifier captures the return value before running deferred blocks. Deferred assertions and safety
 checks precede postconditions. Unsupported constructs are still checked at registration on an
-unreachable path. `defer(fn)`, deferred result access, a jump that runs a `defer` and also leaves
-a branch in which a variable has a narrower type, and control transfers from deferred blocks are
-not modeled. This does not prove unwinding behavior on panic.
+unreachable path. The body of a `defer(fn)`, which runs when the function returns, is checked once
+where it is written, for any values that the locals can have by then. It must be the first defer of
+its function, and the function cannot have an `ensures` clause. Deferred result access, a jump that
+runs a `defer` and also leaves a branch in which a variable has a narrower type, and control
+transfers from deferred blocks are not modeled. This does not prove unwinding behavior on panic.
 
 A void method can combine `requires c.value < 10`, `modifies c.value` and
 `ensures c.value == old(c.value) + 1`. The runtime checks the precondition before
