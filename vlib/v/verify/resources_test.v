@@ -34,10 +34,8 @@ fn test_reference_snapshots_resolve_value_methods() ! {
 	program := generate('snapshots.v', cell_snapshot_source, 64)!
 	assert program.functions == 3
 	assert program.obligations.len == 4
-	for goal in program.obligations {
-		assert 'Cell.get' in goal.dependencies
-		assert 'read_snapshot' in goal.dependencies
-	}
+	// The calls expand the bodies, which have no contracts to rely on.
+	assert program.obligations.all(it.dependencies.len == 0)
 }
 
 fn test_resource_unsupported_forms_discard_partial_proofs() ! {
@@ -61,13 +59,14 @@ fn test_resource_unsupported_forms_discard_partial_proofs() ! {
 }
 
 fn test_worker_and_reference_reader_dependencies() ! {
-	source := echo_decl + 'fn read(p &int) int { return *p }
+	source := 'fn echo(x int) int ensures result == x { return x }
+	fn read(p &int) int { return *p }
 	fn f(x int) { t := spawn echo(x); y := t.wait(); assert read(&y) == x }'
 	program := generate('deps.v', source, 64)!
 	last := program.obligations.last()
 	assert last.function_name == 'f'
-	assert 'read' in last.dependencies
-	assert 'echo' in last.dependencies
+	// `read` is expanded, and the result of the worker follows from its contract.
+	assert last.dependencies == ['echo']
 }
 
 fn test_local_memory_and_concurrency_with_solver() ! {

@@ -242,8 +242,35 @@ fn test_transitive_dependencies_are_preserved_through_safe_identity_calls() ! {
 		fn leaf(value int) int ensures result == value { return value }', 64)!
 	top := program.obligations.filter(it.function_name == 'top')
 	assert top.len == 1
-	assert 'middle' in top[0].dependencies
+	// `middle` promises nothing, and its body may still use the contract of `leaf`.
+	assert 'middle' !in top[0].dependencies
 	assert 'leaf' in top[0].dependencies
+}
+
+fn test_dependencies_name_only_callees_that_supply_facts() ! {
+	source := 'struct Box { mut: a int b int }
+		fn plain(x int) int { return x / x }
+		fn promised(x int) int requires x > 0 ensures result == 1 { return x / x }
+		fn outer(x int) int { return if x > 0 { promised(x) } else { plain(x) } }
+		fn (mut b Box) set(x int) modifies b.a { b.a = x }
+		fn f(x int) { mut b := Box{} b.set(x) assert outer(x) + plain(x) > 0 }'
+	program := generate('facts.v', source, 64)!
+	goals := program.obligations.filter(it.function_name == 'f')
+	assert goals.len > 0
+	for goal in goals {
+		mut names := goal.dependencies.clone()
+		names.sort()
+		assert names == ['Box.set', 'promised']
+	}
+	// A declared range can carry a fact through any function.
+	checked := generate_partial('checked.v', source + '\ntype Percent = int in 0 .. 101', 64)!
+	checked_goals := checked.obligations.filter(it.function_name == 'f')
+	assert checked_goals.len == goals.len
+	for goal in checked_goals {
+		mut names := goal.dependencies.clone()
+		names.sort()
+		assert names == ['Box.set', 'outer', 'plain', 'promised']
+	}
 }
 
 fn test_void_postconditions_and_explicit_cast_machine_values() ! {

@@ -51,7 +51,8 @@ fn test_cross_module_specialization_keeps_dependency() ! {
 	], 64)!
 	assert program.functions == 2, program.skipped.str()
 	assert program.selected_functions == 1
-	assert program.obligations.last().dependencies == ['helpers.choose']
+	// The call expands the body, so it uses nothing that another proof supplies.
+	assert program.obligations.last().dependencies.len == 0
 }
 
 fn test_cross_module_specializations_ignore_unreachable_calls() ! {
