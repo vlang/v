@@ -1257,6 +1257,14 @@ fn test_mask8x8() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u8(0)
+		for i in 0 .. 8 {
+			if p[i] {
+				want_bits |= u8(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x8 and', m.and(o).to_array()[..], []bool{len: 8, init: p[index] && q[index]})
 		check_mask('Mask8x8 or', m.or(o).to_array()[..], []bool{len: 8, init: p[index] || q[index]})
 		check_mask('Mask8x8 xor', m.xor(o).to_array()[..], []bool{len: 8, init: p[index] != q[index]})
@@ -1266,8 +1274,20 @@ fn test_mask8x8() {
 		assert mm[7] == !p[7]
 		assert mm[0] == (p[0] != (7 == 0))
 	}
+	for i in 0 .. 8 {
+		mut one := simd.splat_mask8x8(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask8x8 lane ${i} set'
+		mut rest := simd.splat_mask8x8(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 7, 'Mask8x8 lane ${i} clear'
+		assert one.bitmask() == u8(1) << i
+		assert rest.bitmask() == ~(u8(1) << i)
+	}
 	assert simd.splat_mask8x8(true).all()
+	assert simd.splat_mask8x8(true).count() == 8
 	assert !simd.splat_mask8x8(false).any()
+	assert simd.splat_mask8x8(false).count() == 0
 }
 
 fn test_mask8x16() {
@@ -1286,6 +1306,14 @@ fn test_mask8x16() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u16(0)
+		for i in 0 .. 16 {
+			if p[i] {
+				want_bits |= u16(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x16 and', m.and(o).to_array()[..], []bool{len: 16, init: p[index] && q[index]})
 		check_mask('Mask8x16 or', m.or(o).to_array()[..], []bool{len: 16, init: p[index] || q[index]})
 		check_mask('Mask8x16 xor', m.xor(o).to_array()[..], []bool{len: 16, init: p[index] != q[index]})
@@ -1295,8 +1323,20 @@ fn test_mask8x16() {
 		assert mm[15] == !p[15]
 		assert mm[0] == (p[0] != (15 == 0))
 	}
+	for i in 0 .. 16 {
+		mut one := simd.splat_mask8x16(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask8x16 lane ${i} set'
+		mut rest := simd.splat_mask8x16(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 15, 'Mask8x16 lane ${i} clear'
+		assert one.bitmask() == u16(1) << i
+		assert rest.bitmask() == ~(u16(1) << i)
+	}
 	assert simd.splat_mask8x16(true).all()
+	assert simd.splat_mask8x16(true).count() == 16
 	assert !simd.splat_mask8x16(false).any()
+	assert simd.splat_mask8x16(false).count() == 0
 }
 
 fn test_mask8x32() {
@@ -1315,6 +1355,14 @@ fn test_mask8x32() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u32(0)
+		for i in 0 .. 32 {
+			if p[i] {
+				want_bits |= u32(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x32 and', m.and(o).to_array()[..], []bool{len: 32, init: p[index] && q[index]})
 		check_mask('Mask8x32 or', m.or(o).to_array()[..], []bool{len: 32, init: p[index] || q[index]})
 		check_mask('Mask8x32 xor', m.xor(o).to_array()[..], []bool{len: 32, init: p[index] != q[index]})
@@ -1324,8 +1372,20 @@ fn test_mask8x32() {
 		assert mm[31] == !p[31]
 		assert mm[0] == (p[0] != (31 == 0))
 	}
+	for i in 0 .. 32 {
+		mut one := simd.splat_mask8x32(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask8x32 lane ${i} set'
+		mut rest := simd.splat_mask8x32(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 31, 'Mask8x32 lane ${i} clear'
+		assert one.bitmask() == u32(1) << i
+		assert rest.bitmask() == ~(u32(1) << i)
+	}
 	assert simd.splat_mask8x32(true).all()
+	assert simd.splat_mask8x32(true).count() == 32
 	assert !simd.splat_mask8x32(false).any()
+	assert simd.splat_mask8x32(false).count() == 0
 }
 
 fn test_mask8x64() {
@@ -1344,6 +1404,14 @@ fn test_mask8x64() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u64(0)
+		for i in 0 .. 64 {
+			if p[i] {
+				want_bits |= u64(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x64 and', m.and(o).to_array()[..], []bool{len: 64, init: p[index] && q[index]})
 		check_mask('Mask8x64 or', m.or(o).to_array()[..], []bool{len: 64, init: p[index] || q[index]})
 		check_mask('Mask8x64 xor', m.xor(o).to_array()[..], []bool{len: 64, init: p[index] != q[index]})
@@ -1353,8 +1421,20 @@ fn test_mask8x64() {
 		assert mm[63] == !p[63]
 		assert mm[0] == (p[0] != (63 == 0))
 	}
+	for i in 0 .. 64 {
+		mut one := simd.splat_mask8x64(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask8x64 lane ${i} set'
+		mut rest := simd.splat_mask8x64(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 63, 'Mask8x64 lane ${i} clear'
+		assert one.bitmask() == u64(1) << i
+		assert rest.bitmask() == ~(u64(1) << i)
+	}
 	assert simd.splat_mask8x64(true).all()
+	assert simd.splat_mask8x64(true).count() == 64
 	assert !simd.splat_mask8x64(false).any()
+	assert simd.splat_mask8x64(false).count() == 0
 }
 
 fn test_mask16x4() {
@@ -1382,8 +1462,18 @@ fn test_mask16x4() {
 		assert mm[3] == !p[3]
 		assert mm[0] == (p[0] != (3 == 0))
 	}
+	for i in 0 .. 4 {
+		mut one := simd.splat_mask16x4(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask16x4 lane ${i} set'
+		mut rest := simd.splat_mask16x4(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 3, 'Mask16x4 lane ${i} clear'
+	}
 	assert simd.splat_mask16x4(true).all()
+	assert simd.splat_mask16x4(true).count() == 4
 	assert !simd.splat_mask16x4(false).any()
+	assert simd.splat_mask16x4(false).count() == 0
 }
 
 fn test_mask16x8() {
@@ -1411,8 +1501,18 @@ fn test_mask16x8() {
 		assert mm[7] == !p[7]
 		assert mm[0] == (p[0] != (7 == 0))
 	}
+	for i in 0 .. 8 {
+		mut one := simd.splat_mask16x8(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask16x8 lane ${i} set'
+		mut rest := simd.splat_mask16x8(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 7, 'Mask16x8 lane ${i} clear'
+	}
 	assert simd.splat_mask16x8(true).all()
+	assert simd.splat_mask16x8(true).count() == 8
 	assert !simd.splat_mask16x8(false).any()
+	assert simd.splat_mask16x8(false).count() == 0
 }
 
 fn test_mask16x16() {
@@ -1440,8 +1540,18 @@ fn test_mask16x16() {
 		assert mm[15] == !p[15]
 		assert mm[0] == (p[0] != (15 == 0))
 	}
+	for i in 0 .. 16 {
+		mut one := simd.splat_mask16x16(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask16x16 lane ${i} set'
+		mut rest := simd.splat_mask16x16(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 15, 'Mask16x16 lane ${i} clear'
+	}
 	assert simd.splat_mask16x16(true).all()
+	assert simd.splat_mask16x16(true).count() == 16
 	assert !simd.splat_mask16x16(false).any()
+	assert simd.splat_mask16x16(false).count() == 0
 }
 
 fn test_mask16x32() {
@@ -1469,8 +1579,18 @@ fn test_mask16x32() {
 		assert mm[31] == !p[31]
 		assert mm[0] == (p[0] != (31 == 0))
 	}
+	for i in 0 .. 32 {
+		mut one := simd.splat_mask16x32(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask16x32 lane ${i} set'
+		mut rest := simd.splat_mask16x32(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 31, 'Mask16x32 lane ${i} clear'
+	}
 	assert simd.splat_mask16x32(true).all()
+	assert simd.splat_mask16x32(true).count() == 32
 	assert !simd.splat_mask16x32(false).any()
+	assert simd.splat_mask16x32(false).count() == 0
 }
 
 fn test_mask32x2() {
@@ -1498,8 +1618,18 @@ fn test_mask32x2() {
 		assert mm[1] == !p[1]
 		assert mm[0] == (p[0] != (1 == 0))
 	}
+	for i in 0 .. 2 {
+		mut one := simd.splat_mask32x2(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask32x2 lane ${i} set'
+		mut rest := simd.splat_mask32x2(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 1, 'Mask32x2 lane ${i} clear'
+	}
 	assert simd.splat_mask32x2(true).all()
+	assert simd.splat_mask32x2(true).count() == 2
 	assert !simd.splat_mask32x2(false).any()
+	assert simd.splat_mask32x2(false).count() == 0
 }
 
 fn test_mask32x4() {
@@ -1527,8 +1657,18 @@ fn test_mask32x4() {
 		assert mm[3] == !p[3]
 		assert mm[0] == (p[0] != (3 == 0))
 	}
+	for i in 0 .. 4 {
+		mut one := simd.splat_mask32x4(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask32x4 lane ${i} set'
+		mut rest := simd.splat_mask32x4(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 3, 'Mask32x4 lane ${i} clear'
+	}
 	assert simd.splat_mask32x4(true).all()
+	assert simd.splat_mask32x4(true).count() == 4
 	assert !simd.splat_mask32x4(false).any()
+	assert simd.splat_mask32x4(false).count() == 0
 }
 
 fn test_mask32x8() {
@@ -1556,8 +1696,18 @@ fn test_mask32x8() {
 		assert mm[7] == !p[7]
 		assert mm[0] == (p[0] != (7 == 0))
 	}
+	for i in 0 .. 8 {
+		mut one := simd.splat_mask32x8(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask32x8 lane ${i} set'
+		mut rest := simd.splat_mask32x8(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 7, 'Mask32x8 lane ${i} clear'
+	}
 	assert simd.splat_mask32x8(true).all()
+	assert simd.splat_mask32x8(true).count() == 8
 	assert !simd.splat_mask32x8(false).any()
+	assert simd.splat_mask32x8(false).count() == 0
 }
 
 fn test_mask32x16() {
@@ -1585,8 +1735,18 @@ fn test_mask32x16() {
 		assert mm[15] == !p[15]
 		assert mm[0] == (p[0] != (15 == 0))
 	}
+	for i in 0 .. 16 {
+		mut one := simd.splat_mask32x16(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask32x16 lane ${i} set'
+		mut rest := simd.splat_mask32x16(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 15, 'Mask32x16 lane ${i} clear'
+	}
 	assert simd.splat_mask32x16(true).all()
+	assert simd.splat_mask32x16(true).count() == 16
 	assert !simd.splat_mask32x16(false).any()
+	assert simd.splat_mask32x16(false).count() == 0
 }
 
 fn test_mask64x2() {
@@ -1614,8 +1774,18 @@ fn test_mask64x2() {
 		assert mm[1] == !p[1]
 		assert mm[0] == (p[0] != (1 == 0))
 	}
+	for i in 0 .. 2 {
+		mut one := simd.splat_mask64x2(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask64x2 lane ${i} set'
+		mut rest := simd.splat_mask64x2(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 1, 'Mask64x2 lane ${i} clear'
+	}
 	assert simd.splat_mask64x2(true).all()
+	assert simd.splat_mask64x2(true).count() == 2
 	assert !simd.splat_mask64x2(false).any()
+	assert simd.splat_mask64x2(false).count() == 0
 }
 
 fn test_mask64x4() {
@@ -1643,8 +1813,18 @@ fn test_mask64x4() {
 		assert mm[3] == !p[3]
 		assert mm[0] == (p[0] != (3 == 0))
 	}
+	for i in 0 .. 4 {
+		mut one := simd.splat_mask64x4(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask64x4 lane ${i} set'
+		mut rest := simd.splat_mask64x4(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 3, 'Mask64x4 lane ${i} clear'
+	}
 	assert simd.splat_mask64x4(true).all()
+	assert simd.splat_mask64x4(true).count() == 4
 	assert !simd.splat_mask64x4(false).any()
+	assert simd.splat_mask64x4(false).count() == 0
 }
 
 fn test_mask64x8() {
@@ -1672,8 +1852,18 @@ fn test_mask64x8() {
 		assert mm[7] == !p[7]
 		assert mm[0] == (p[0] != (7 == 0))
 	}
+	for i in 0 .. 8 {
+		mut one := simd.splat_mask64x8(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask64x8 lane ${i} set'
+		mut rest := simd.splat_mask64x8(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 7, 'Mask64x8 lane ${i} clear'
+	}
 	assert simd.splat_mask64x8(true).all()
+	assert simd.splat_mask64x8(true).count() == 8
 	assert !simd.splat_mask64x8(false).any()
+	assert simd.splat_mask64x8(false).count() == 0
 }
 
 fn test_f32x2() {

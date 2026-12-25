@@ -56,7 +56,7 @@ fn (g &Generator) version_trace(f Function) !VersionTrace {
 	}
 }
 
-fn compare_returns(old VersionTrace, current VersionTrace) !Obligation {
+fn compare_returns(old VersionTrace, current VersionTrace) !&Obligation {
 	if old.typ != current.typ || old.inputs.map(it.type_name) != current.inputs.map(it.type_name)
 		|| old.definitions[..old.inputs.len] != current.definitions[..current.inputs.len] {
 		return error('version comparison requires matching argument and result types')
@@ -65,7 +65,7 @@ fn compare_returns(old VersionTrace, current VersionTrace) !Obligation {
 	definitions << current.definitions[current.inputs.len..]
 	// A missing return on either side must never make equality vacuously true.
 	condition := '(and ${old.covered} (and ${current.covered} (= ${old.result} ${current.result})))'
-	return Obligation{
+	return &Obligation{
 		function_name:  current.name
 		file:           current.file
 		line:           current.line

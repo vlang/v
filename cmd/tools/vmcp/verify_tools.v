@@ -12,20 +12,20 @@ import os
 // spec_verify declares `v_verify`.
 fn spec_verify() ToolSpec {
 	return read_only_spec('v_verify',
-		'Prove V contracts (`requires`/`ensures`), assertions and scalar arithmetic
-safety with an SMT solver, and report the verifier result. Needs Z3 or cvc5.',
+		'Prove `requires`/`ensures` contracts, assertions and scalar arithmetic
+safety. Needs Z3 or cvc5.',
 		input_schema(['path'], {
 			'path':            SchemaProperty{
 				kind:        'string'
-				description: 'The .v file or directory to verify.'
+				description: 'The .v file or directory.'
 			}
 			'only':            SchemaProperty{
 				kind:        'string'
-				description: 'Select one function by exact name, including its proof dependencies.'
+				description: 'Exact name of one function; includes its proof dependencies.'
 			}
 			'equivalent':      SchemaProperty{
 				kind:        'string'
-				description: 'Compare the selected function with a named scalar reference.'
+				description: 'Scalar reference function to compare `only` with.'
 			}
 			'against':         SchemaProperty{
 				kind:        'string'
@@ -41,7 +41,7 @@ safety with an SMT solver, and report the verifier result. Needs Z3 or cvc5.',
 			}
 			'agent':           SchemaProperty{
 				kind:        'boolean'
-				description: 'Return the structured verification report with unresolved goals.'
+				description: 'Return a structured report with unresolved goals.'
 			}
 			'solver_kind':     SchemaProperty{
 				kind:        'string'
@@ -49,11 +49,11 @@ safety with an SMT solver, and report the verifier result. Needs Z3 or cvc5.',
 			}
 			'resource_limit':  SchemaProperty{
 				kind:        'integer'
-				description: 'Deterministic solver work budget per query.'
+				description: 'Solver work limit per query.'
 			}
 			'timeout_ms':      SchemaProperty{
 				kind:        'integer'
-				description: 'Emergency wall-clock watchdog per solver call.'
+				description: 'Wall-clock limit per solver call.'
 			}
 			'allow_skips':     SchemaProperty{
 				kind:        'boolean'

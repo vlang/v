@@ -368,3 +368,57 @@ fn bump(c &u64, times int, mut wg sync.WaitGroup) {
 	}
 	wg.done()
 }
+
+fn test_u32_and_i32_standalone_atomics() {
+	mut u := u32(0)
+	stdatomic.store_u32(&u, 10)
+	assert stdatomic.load_u32(&u) == 10
+	assert stdatomic.add_u32(&u, 5) == 15
+	assert stdatomic.sub_u32(&u, 3) == 12
+	assert stdatomic.fetch_add_u32(&u, 8) == 12
+	assert stdatomic.load_u32(&u) == 20
+	assert stdatomic.fetch_sub_u32(&u, 6) == 20
+	assert stdatomic.load_u32(&u) == 14
+	assert stdatomic.swap_u32(&u, 99) == 14
+	assert !stdatomic.compare_and_swap_u32(&u, 14, 1)
+	assert stdatomic.compare_and_swap_u32(&u, 99, 42)
+	assert stdatomic.load_u32(&u) == 42
+
+	mut wrap := u32(0xffff_ffff)
+	assert stdatomic.fetch_add_u32(&wrap, 1) == 0xffff_ffff
+	assert stdatomic.load_u32(&wrap) == 0
+	assert stdatomic.fetch_sub_u32(&wrap, 1) == 0
+	assert stdatomic.load_u32(&wrap) == 0xffff_ffff
+
+	mut s := i32(0)
+	stdatomic.store_i32(&s, -10)
+	assert stdatomic.load_i32(&s) == -10
+	assert stdatomic.add_i32(&s, 25) == 15
+	assert stdatomic.sub_i32(&s, 20) == -5
+	assert stdatomic.fetch_add_i32(&s, 10) == -5
+	assert stdatomic.load_i32(&s) == 5
+	assert stdatomic.fetch_sub_i32(&s, 12) == 5
+	assert stdatomic.load_i32(&s) == -7
+	assert stdatomic.swap_i32(&s, 123) == -7
+	assert !stdatomic.compare_and_swap_i32(&s, -7, 0)
+	assert stdatomic.compare_and_swap_i32(&s, 123, -456)
+	assert stdatomic.load_i32(&s) == -456
+}
+
+fn bump_u32(c &u32, times int, mut wg sync.WaitGroup) {
+	for _ in 0 .. times {
+		stdatomic.fetch_add_u32(c, 1)
+	}
+	wg.done()
+}
+
+fn test_fetch_add_u32_is_atomic_across_threads() {
+	mut c := u32(0)
+	mut wg := sync.new_waitgroup()
+	wg.add(4)
+	for _ in 0 .. 4 {
+		spawn bump_u32(&c, 10_000, mut wg)
+	}
+	wg.wait()
+	assert stdatomic.load_u32(&c) == 40_000
+}

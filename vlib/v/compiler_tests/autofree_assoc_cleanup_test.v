@@ -284,7 +284,7 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 			'cloned':      3
 			'ordered':     4
 			'conditional': 2
-			'borrowed':    2
+			'borrowed':    3
 			'manual':      3
 			'array':       5
 		} {

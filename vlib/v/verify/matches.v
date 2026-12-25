@@ -15,12 +15,15 @@ struct MatchArm {
 	uncovered bool
 }
 
+// The largest number of arms of a `match` that is translated.
+const max_match_arms = 512
+
 fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state State) !Value {
 	if g.constant_stack.len > 0 {
 		return g.failure(node, 'match inside constant initializers is unsupported')
 	}
-	if g.in_contract || node.is_mut || node.children_count < 2 || node.children_count > 65 {
-		return g.failure(node, 'unsupported scalar match (requires at most 64 arms)')
+	if g.in_contract || node.is_mut || node.children_count < 2 || node.children_count > max_match_arms + 1 {
+		return g.failure(node, 'unsupported scalar match (requires at most ${max_match_arms} arms)')
 	}
 	subject_node := g.a.child_node(node, 0)
 	if subject_node.kind == .ident && subject_node.children_count == 0 {
@@ -90,6 +93,17 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 				le := if subject.typ.is_unsigned() { 'bvule' } else { 'bvsle' }
 				inside := g.define('(and (${le} ${low.term} ${subject.term}) (${le} ${subject.term} ${high.term}))', .boolean)
 				guard = g.path_or(guard, inside.term)
+				continue
+			}
+			if (pattern.kind in [.index, .prefix, .infix] || g.is_wide_literal(pattern_id))
+				&& subject.typ.is_integer() && subject.enum_name == '' && !g.in_contract
+				&& !(pattern.kind == .prefix && g.a.child_node(pattern, 0).kind == .int_literal) {
+				// `ids['x']` and the like: whether the arm runs is not known.
+				if g.can_change(pattern_id) {
+					return g.failure(pattern, 'match pattern must be an integer literal atom')
+				}
+				if pattern.kind != .int_literal { g.forget_value(pattern_id, mut state)! }
+				guard = g.path_or(guard, g.fresh_scalar(g.source_text(pattern), .boolean).term)
 				continue
 			}
 			if pattern.kind in [.ident, .selector, .cast_expr] && subject.typ.is_integer()

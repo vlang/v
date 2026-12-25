@@ -365,7 +365,9 @@ mut:
 	// assignment can be dropped.
 	inplace_assoc_target  string
 	inplace_assoc_node_id int = -1
-	inplace_assoc_used    bool
+	// self_update_assoc_node_id is the struct update in `n = T{...n}` for a pointer n.
+	self_update_assoc_node_id int = -1
+	inplace_assoc_used        bool
 
 	autolock_depth                         int
 	shared_map_read_locks                  map[int]NodeId // reads of `shared` maps -> the map they read-lock, see try_autolock_shared_map_read
@@ -18994,7 +18996,12 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	} else {
 		t.assoc_target_overwritten_fields(rhs_id, lhs_id)
 	}
+	saved_self_update := t.self_update_assoc_node_id
+	if assoc_drop_fields != none {
+		t.self_update_assoc_node_id = int(t.unwrap_parens(rhs_id))
+	}
 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
+	t.self_update_assoc_node_id = saved_self_update
 	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
 	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
 		&& !isnil(t.tc)
@@ -21085,6 +21092,11 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		// A copied local that stays an owner gives the new binding its own storage.
 		if typ != 0 && rhs_node.kind in [.ident, .paren] {
 			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, typ)
+			t.drain_pending(mut prelude)
+		} else if typ != 0 && rhs_node.kind in [.index, .selector] && !isnil(t.tc)
+			&& t.tc.autofree_enabled() {
+			// So does an element or a field that stays in its container.
+			rhs = t.clone_borrowed_projection(rhs_id, rhs, typ)
 			t.drain_pending(mut prelude)
 		}
 		lowered_rhs << rhs
@@ -23816,7 +23828,9 @@ fn (mut t Transformer) snapshot_select_operand(id NodeId, prefix string) NodeId 
 // before a later case's hoisted prelude, matching gen_select's per-case setup order.
 fn (mut t Transformer) transform_select_send_ordered(infix Node) NodeId {
 	chan_expr := t.snapshot_select_operand(t.first_child(infix), 'select_chan')
-	val_expr := t.snapshot_select_operand(t.child(infix, 1), 'select_send_val')
+	value_id := t.child(infix, 1)
+	val_expr := t.clone_borrowed_storage_projection(value_id,
+		t.snapshot_select_operand(value_id, 'select_send_val'), t.node_type(value_id))
 	return t.add_binary(chan_expr, val_expr, Node{ kind: .infix, op: .arrow, pos: infix.pos, typ: infix.typ })
 }
 
@@ -26256,13 +26270,19 @@ fn (mut t Transformer) borrow_first_last_accessor(call_id NodeId) ?NodeId {
 		base = t.make_prefix(.mul, base)
 		t.annotate(base, clean_base_type)
 	}
-	if callee.value_text() == 'last' {
-		// `last()` reads the base twice (`arr[arr.len - 1]`), so it must evaluate once.
-		// A plain lvalue (`t.entries`) is left untouched; a non-lvalue receiver such as
-		// `make_entries()` is bound to a temp instead of being duplicated.
-		base = t.stable_transformed_expr_for_reuse(base, clean_base_type, 'first_last_borrow_base')
-	}
-	index := if callee.value_text() == 'first' {
+	// The emptiness check and `arr[arr.len - 1]` read the base again, so it must evaluate once.
+	// A plain lvalue (`t.entries`) is left untouched; a non-lvalue receiver such as
+	// `make_entries()` is bound to a temp instead of being duplicated.
+	base = t.stable_transformed_expr_for_reuse(base, clean_base_type, 'first_last_borrow_base')
+	method := callee.value_text()
+	// The index below has no bounds check in a `@[direct_array_access]` function, but `first()`
+	// and `last()` always panic for an empty array.
+	empty := t.make_infix(.eq, t.make_selector(base, 'len', flat.source_type_int), t.make_int_literal(0))
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(empty, t.make_block_skip_scope_drops([
+		t.make_panic_stmt('array.${method}: array is empty'),
+	]), t.make_empty())
+	index := if method == 'first' {
 		t.make_int_literal(0)
 	} else {
 		t.make_infix(.minus, t.make_selector(base, 'len', flat.source_type_int), t.make_int_literal(1))

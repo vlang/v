@@ -641,6 +641,7 @@ fn (mut t Transformer) expand_map_index_if_guard(node Node, lhs_name string, inf
 	t.drain_pending(mut prelude)
 	prelude << t.make_decl_assign_typed(key_name, key_expr, info.key_storage_type)
 	prelude << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, info.base_type, key_name), flat.source_type_voidptr)
+	t.append_owned_map_lookup_key_drop(info, key_name, mut prelude)
 
 	ptr_found := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 	value_is_optional := t.is_optional_type_name(info.value_type)
@@ -751,6 +752,8 @@ fn (mut t Transformer) expand_array_index_if_guard(node Node, lhs_name string, i
 		value_expr = t.make_named_selector(opt_name, 'value', guard_value_type)
 		then_children << t.make_decl_assign_typed(opt_name, t.make_index(array_expr, t.make_ident(index_name), info.value_type), info.value_type)
 	}
+	source_id := t.child(t.child_value(node, 0), 1)
+	value_expr = t.clone_found_value(source_id, value_expr, guard_value_type, mut then_children)
 	then_children << t.make_guard_value_decls(lhs_name, value_expr, guard_value_type)
 	t.preserve_guard_binding_mutability(node, then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
@@ -1944,6 +1947,7 @@ fn (mut t Transformer) build_map_index_if_value_guard_chain(if_node Node, lhs_na
 	t.drain_pending(mut result)
 	result << t.make_decl_assign_typed(key_name, key_expr, info.key_storage_type)
 	result << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, info.base_type, key_name), flat.source_type_voidptr)
+	t.append_owned_map_lookup_key_drop(info, key_name, mut result)
 	found_cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 
 	saved_var_types := t.var_types.clone()
@@ -1999,6 +2003,8 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node Node, lhs_
 			opt_decl = t.make_decl_assign_typed(opt_name, t.make_index(array_expr, t.make_ident(index_name), info.value_type), info.value_type)
 			value = t.make_named_selector(opt_name, 'value', value_type)
 		}
+		source_id := t.child(t.child_value(if_node, 0), 1)
+		value = t.clone_found_value(source_id, value, value_type, mut then_children)
 		then_children << t.make_guard_value_decls(lhs_name, value, value_type)
 	} else if t.is_optional_type_name(info.value_type) {
 		opt_name = t.new_temp('arr_opt')

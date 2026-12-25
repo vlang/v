@@ -32,8 +32,18 @@ sed -n '/^const ci_tasks = \[/,/^\]/p' "$repo/ci/linux_ci.vsh" |
 awk '
     /^  [^ ]/ { job = $1; sub(/:$/, "", job) }
     /^[[:space:]]*run: v run ci\/linux_ci.vsh [^ ]*$/ { print job, $NF }
+    # A task that runs next to the other steps of its job, until a later step waits for it.
+    /^[[:space:]]*run: sh \.github\/workflows\/background_task\.sh start [^ ]* v run ci\/linux_ci.vsh [^ ]*$/ {
+        print job, $NF, "background"
+        started[job " " $5]++
+    }
+    /^[[:space:]]*run: sh \.github\/workflows\/background_task\.sh wait [^ ]*$/ {
+        started[job " " $5]--
+    }
+    END { for (name in started) if (started[name] != 0) print "unmatched", name }
 ' "$repo/.github/workflows/linux_ci.yml" > "$work/workflow-job-tasks"
 awk '{ print $2 }' "$work/workflow-job-tasks" > "$work/workflow-tasks"
+! grep '^unmatched ' "$work/workflow-job-tasks" >&2 || fail 'a background CI task is not started and waited for once'
 [ -s "$work/tasks" ] || fail 'could not read the CI task list'
 cp "$work/tasks" "$work/expected-workflow-tasks"
 printf '%s\n' install_dependencies_for_examples_and_tools_gcc \
@@ -41,9 +51,11 @@ printf '%s\n' install_dependencies_for_examples_and_tools_gcc \
 LC_ALL=C sort "$work/expected-workflow-tasks" > "$work/expected-sorted"
 LC_ALL=C sort "$work/workflow-tasks" > "$work/workflow-sorted"
 cmp "$work/expected-sorted" "$work/workflow-sorted" || fail 'CI task coverage or duplicate count differs from the workflow'
-awk '!/^self_tests_(gcc|prod_gcc|cstrict_gcc|clang|vprod_clang|cstrict_clang)$/' \
-    "$work/tasks" > "$work/serial-tasks"
-awk '$1 == "tcc-linux" || $1 == "gcc-linux" || $1 == "clang-linux" { print $2 }' \
+awk '$3 == "background" { print $2 }' "$work/workflow-job-tasks" > "$work/background-tasks"
+awk 'FILENAME == ARGV[1] { background[$0] = 1; next }
+    !($0 in background) && !/^self_tests_(gcc|prod_gcc|cstrict_gcc|clang|vprod_clang|cstrict_clang)$/' \
+    "$work/background-tasks" "$work/tasks" > "$work/serial-tasks"
+awk '$3 == "" && ($1 == "tcc-linux" || $1 == "gcc-linux" || $1 == "clang-linux") { print $2 }' \
     "$work/workflow-job-tasks" > "$work/workflow-serial-tasks"
 cmp "$work/serial-tasks" "$work/workflow-serial-tasks" || fail 'serial CI task order differs from the workflow'
 

@@ -347,6 +347,9 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 				mut module_constants := constants[module_name]
 				block_unresolved_values(a, child, mut module_constants)
 				constants[module_name] = module_constants
+				mut module_globals := globals[module_name]
+				collect_conditional_globals(a, child, mut module_globals)
+				globals[module_name] = module_globals
 			}
 		}
 	}
@@ -1002,6 +1005,23 @@ const comptime_names = ['int', 'float', 'array', 'array_fixed', 'array_dynamic',
 	'pointer', 'string', 'alias', 'function', 'sumtype', 'd', 'zero', 'new', 'compile_error', 'method',
 	'embed_file']
 
+// collect_conditional_globals adds the globals declared below a top-level `$if`. Which
+// declaration a target selects is not known.
+fn collect_conditional_globals(a &flat.FlatAst, id flat.NodeId, mut names map[string]flat.NodeId) {
+	if int(id) < 0 || int(id) >= a.nodes.len { return }
+	node := a.node(id)
+	if node.kind == .global_decl {
+		for field_id in a.children_of(node) {
+			if int(field_id) >= 0 && a.node(field_id).kind == .field_decl {
+				names[a.node(field_id).value] = flat.empty_node
+			}
+		}
+		return
+	}
+	if node.kind !in [.comptime_if, .block] { return }
+	for child in a.children_of(node) { collect_conditional_globals(a, child, mut names) }
+}
+
 fn function_preflight(file string, source string, start int, end int, prefs &pref.Preferences) ! {
 	if start < 0 || end <= start || end > source.len {
 		return error('function has no reliable source span')
@@ -1045,12 +1065,12 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 			declares_shared = false
 			if tok != .decl_assign { return error('unsupported verification syntax `shared`') }
 		}
-		if tok == .key_volatile && previous == .key_asm {
+		// `mut volatile x := v`: only this function writes the local.
+		if tok == .key_volatile && previous in [.key_asm, .key_mut] {
 			previous = tok
 			continue
 		}
-		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_atomic,
-			.key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
+		if tok in [.attribute, .hash, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
 			return error('unsupported verification syntax `${if tok == .name {
 				s.lit
 			} else {
@@ -1085,7 +1105,9 @@ fn source_has_hash_directive(file string, source string, prefs &pref.Preferences
 			recent_names.delete(0)
 		}
 	}
-	return directives.any(directive_changes_v_semantics(it, c_functions))
+	module_name := os.base(os.dir(file))
+	return directives.any(directive_changes_v_semantics(it, c_functions)
+		&& !defines_module_macro(it, module_name))
 }
 
 // attribute_name returns the name of a `name` or `name: value` attribute.
@@ -1153,6 +1175,19 @@ fn directive_changes_v_semantics(directive string, c_functions map[string]bool) 
 	return false
 }
 
+// Modules whose name begins macros of the generated C, such as `V_TIME_TICKS_SCOPE`.
+const runtime_macro_modules = ['os', 'time', 'thread', 'parallel', 'android', 'int', 'null', 'stage',
+	'wy', 'crt', 'legacy', 'manual', 'commit', 'builtin']
+
+// defines_module_macro reports whether a directive is `#define V_<MODULE>_NAME value`, whose
+// name only the C code of that module uses.
+fn defines_module_macro(directive string, module_name string) bool {
+	fields := directive.fields()
+	return fields.len > 1 && fields[0] == 'define' && module_name !in runtime_macro_modules
+		&& module_name != '' && fields[1].starts_with('V_${module_name.to_upper()}_')
+		&& fields[1].bytes().all(it.is_capital() || it.is_digit() || it == `_`)
+}
+
 // harmless_macro_name reports whether a C macro cannot rename an identifier
 // emitted for V code. V emits lowercase locals and module-prefixed names, and
 // `CUSTOM_DEFINE_` macros carry `-d` flags, which `$if flag ?` already treats
@@ -1174,7 +1209,7 @@ const c_limit_macros = ['NULL', 'EOF', 'CHAR_BIT', 'TRUE', 'FALSE', 'BOOL']
 fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 	line, column := source_position(g.source, node.pos.offset)
 	logic := g.logic()
-	g.obligations << Obligation{
+	g.obligations << &Obligation{
 		kind:          .precondition_satisfiable
 		function_name: g.function_name
 		file:          g.file

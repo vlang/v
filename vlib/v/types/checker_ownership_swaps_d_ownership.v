@@ -4,12 +4,18 @@ import v.flat
 
 // ownership_prepare_swaps records in owned_swaps the assignments that only permute locals, such
 // as `a, b = b, a`, when each local owns its value there. Lowering moves such values instead of
-// copying them. It reads the source bodies and the summaries of the functions that they call, so
-// it runs after ownership_prepare_temporaries has made these, and before lowering.
+// copying them. The same pass prepares the calls of `free()` on arrays. It reads the source bodies
+// and the summaries of the functions that they call, so it runs after
+// ownership_prepare_temporaries has made these, and before lowering.
 fn (mut tc TypeChecker) ownership_prepare_swaps() {
 	tc.ownership.owned_swaps = map[int]bool{}
+	tc.ownership.sliced_array_frees = map[int]bool{}
 	if !tc.autofree_mode { return }
 	for i, node in tc.a.nodes {
+		if node.kind == .call {
+			tc.ownership_prepare_array_free(flat.NodeId(i), node)
+			continue
+		}
 		if node.kind != .assign || node.children_count < 4 { continue }
 		names := tc.ownership_swapped_names(node)
 		if names.len == 0 { continue }
@@ -97,9 +103,11 @@ fn (mut tc TypeChecker) ownership_swapped_local_uses_are_safe(id flat.NodeId, na
 				child := tc.a.child(&node, i)
 				if !tc.ownership_expr_mentions_name(child, name) { continue }
 				if i < 2 || tc.resolve_type(child) !is Primitive {
-					return tc.ownership_param_does_not_escape(id, name, typ, 0)
+					return tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 				}
-				if !tc.ownership_param_does_not_escape(child, name, typ, 0) { return false }
+				if !tc.ownership_param_does_not_escape(child, name, typ, OwnershipBorrowWalk{}) {
+					return false
+				}
 			}
 		}
 		.decl_assign, .assign {
@@ -119,15 +127,15 @@ fn (mut tc TypeChecker) ownership_swapped_local_uses_are_safe(id flat.NodeId, na
 					&& !tc.ownership_expr_mentions_name(value, name)
 					&& tc.ownership_value_has_independent_storage(value, typ.source_type_id(), []flat.NodeId{}, 0)
 			}
-			return tc.ownership_param_does_not_escape(id, name, typ, 0)
+			return tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 		}
 		.return_stmt {
 			return (node.children_count == 1
 				&& tc.ownership_expr_names_local(tc.a.child(&node, 0), name))
-				|| tc.ownership_param_does_not_escape(id, name, typ, 0)
+				|| tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 		}
 		else {
-			return tc.ownership_param_does_not_escape(id, name, typ, 0)
+			return tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 		}
 	}
 	for i in body_start .. node.children_count {

@@ -192,6 +192,11 @@ pub fn (tc &TypeChecker) ownership_receiver_alias_arg_is_cloned(_ flat.NodeId) b
 	return false
 }
 
+// ownership_array_free_drops_sliced_elements is available only in ownership-enabled compiler builds.
+pub fn (tc &TypeChecker) ownership_array_free_drops_sliced_elements(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_expr_is_borrowed_projection reports no borrowed projections when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_is_borrowed_projection(_ flat.NodeId) bool {
 	return false
@@ -289,6 +294,11 @@ pub fn (tc &TypeChecker) ownership_append_moved_source(_ flat.NodeId) ?string {
 
 // ownership_parameter_borrows_array_buffer requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_parameter_borrows_array_buffer(_ string, _ int, _ Type) bool {
+	return false
+}
+
+// ownership_reference_parameter_borrows_temporary requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_reference_parameter_borrows_temporary(_ string, _ int, _ Type, _ flat.NodeId) bool {
 	return false
 }
 

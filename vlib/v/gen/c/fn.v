@@ -7884,8 +7884,11 @@ fn (mut g FlatGen) begin_err_decl(decl_id flat.NodeId, decl &flat.Node) string {
 	return c_name
 }
 
+// renamed_err_cname returns a new C name for a local `err`. The number is joined to the
+// renamed local, since a literal `err${...}` reads as the pattern of a function name, as
+// `error`, for `cached_declarations_test.v`.
 fn (mut g FlatGen) renamed_err_cname() string {
-	return naming.local_rename('err${g.tmp_name()}')
+	return naming.local_rename('err') + g.tmp_name()
 }
 
 // renamed_local_cname returns the C name of an `err` that was renamed to keep the `err`

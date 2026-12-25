@@ -1764,7 +1764,7 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 		} else if g.tc.requires_aligned_allocation(g.tc.parse_type(lookup_name)) || g.global_fixed_array_type_has_aligned_struct(g.tc.parse_type(lookup_name), mut seen) {
 			g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name}));})')
 		} else {
-			g.write(' memdup(&${tmp}, sizeof(${name}));})')
+			g.write(' ${g.heap_copy_fn(g.tc.parse_type(lookup_name))}(&${tmp}, sizeof(${name}));})')
 		}
 	} else {
 		g.write(' ${tmp};})')
@@ -1999,6 +1999,16 @@ fn (mut g FlatGen) gen_pointer_struct_init(node flat.Node, init_value u32) {
 	g.gen_heap_struct_init(heap_node)
 }
 
+// heap_copy_fn names the C allocation helper for a heap copy of `typ`.
+// Pointer-free values use memdup_noscan, so a conservative GC neither scans
+// them nor keeps unrelated objects alive through stale-looking bytes.
+fn (g &FlatGen) heap_copy_fn(typ types.Type) string {
+	if g.tc.allocation_layout(&typ).has(.scanned) {
+		return 'memdup'
+	}
+	return 'memdup_noscan'
+}
+
 // gen_heap_struct_init emits heap struct init output for c.
 fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	cpp_start := g.sb.len
@@ -2031,7 +2041,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	if clean_init_type is types.SumType {
 		sum_ct := g.value_c_type(clean_init_type)
 		sum_name := g.resolve_sum_name(clean_init_type.source_type_id())
-		g.write('(${sum_ct}*)memdup(&(${sum_ct}){')
+		g.write('(${sum_ct}*)${g.heap_copy_fn(clean_init_type)}(&(${sum_ct}){')
 		for i in 0 .. node.children_count {
 			field := g.a.child_node(&node, i)
 			if i > 0 {
@@ -2054,7 +2064,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 		if alignment := g.global_fixed_array_pointer_alignment(clean_init_type) {
 			g.write('(${name}*)v_aligned_memdup(&(${name})${initializer}, sizeof(${name}), ${alignment})')
 		} else {
-			g.write('(${name}*)memdup(&(${name})${initializer}, sizeof(${name}))')
+			g.write('(${name}*)${g.heap_copy_fn(clean_init_type)}(&(${name})${initializer}, sizeof(${name}))')
 		}
 		return
 	}
@@ -2127,7 +2137,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 			g.write(if use_vgc_typed {
 				'(${name}*)vgc_memdup_typed(&(${name}){'
 			} else {
-				'(${name}*)memdup(&(${name}){'
+				'(${name}*)${g.heap_copy_fn(clean_init_type)}(&(${name}){'
 			})
 		}
 	}
@@ -2843,7 +2853,7 @@ fn (mut g FlatGen) gen_promoted_struct_defaults(type_name_id u32, designator_pre
 	defaults_type_id := if lookup_name in g.tc.structs {
 		lookup_name
 	} else {
-		type_name_id
+		g.tc.unlocked_struct_specialization(type_name_id) or { type_name_id }
 	}
 	if defaults_type_id !in g.tc.structs {
 		return has
@@ -2961,6 +2971,15 @@ fn (g &FlatGen) resolved_struct_decl_name(type_name_id u32) u32 {
 	decl_module := g.tc.struct_modules[type_name_id] or { return type_name_id }
 	if decl_module !in ['', 'main'] { return type_name_id }
 	return flat.source_type_composition_two(.qualified, flat.source_type_id('main'), type_name_id)
+}
+
+// registered_struct_name returns the name that the fields of a struct are registered
+// under: `mod.Box[Doc]` for `mod.Box[main.Doc]`, which locks the program type `Doc`.
+fn (g &FlatGen) registered_struct_name(type_name_id u32) u32 {
+	if type_name_id in g.tc.structs { return type_name_id }
+	return g.tc.unlocked_struct_specialization(type_name_id) or {
+		g.tc.qualify_type_name(type_name_id)
+	}
 }
 
 // gen_default_value_for_type emits default value for type output for c.
@@ -3092,11 +3111,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		mut set_fields := map[string]bool{}
 		type_name_id := clean_typ.source_type_id()
 		mut has_field := g.gen_struct_default_fields(g.resolved_struct_decl_name(type_name_id), mut set_fields, false)
-		sname_id := if type_name_id in g.tc.structs {
-			type_name_id
-		} else {
-			g.tc.qualify_type_name(type_name_id)
-		}
+		sname_id := g.registered_struct_name(type_name_id)
 		if sname_id in g.tc.structs {
 			for f in g.tc.structs[sname_id] {
 				if f.name in set_fields {
@@ -3423,11 +3438,7 @@ fn (mut g FlatGen) gen_params_struct_arg(typ types.Type, node flat.Node, field_s
 			has_field = true
 		}
 		type_name_id := typ.source_type_id()
-		sname_id := if type_name_id in g.tc.structs {
-			type_name_id
-		} else {
-			g.tc.qualify_type_name(type_name_id)
-		}
+		sname_id := g.registered_struct_name(type_name_id)
 		has_field = g.gen_struct_default_fields(typ.source_type_id(), mut set_fields, has_field)
 		if sname_id in g.tc.structs {
 			for f in g.tc.structs[sname_id] {

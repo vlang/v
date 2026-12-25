@@ -214,7 +214,7 @@ fn verify_args(args []string, mut report VerificationReport) int {
 		goal := translation.obligation(emitted) or {
 			return report.invalid('${err}')
 		}
-		obligations << goal
+		obligations << &goal
 	}
 	mut certificate := ''
 	if certifying {
@@ -309,7 +309,7 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	return 0
 }
 
-fn (report &VerificationReport) certificate(input verify.SourceFile, goals []verify.Obligation) !string {
+fn (report &VerificationReport) certificate(input verify.SourceFile, goals []&verify.Obligation) !string {
 	if report.equivalent != '' && report.functions_checked == 2 && goals.len == 1
 		&& goals[0].kind == .proof && goals[0].function_name == report.only {
 		if table := verify.bitwise_certificate(input.file, input.source, report.only, report.equivalent) {
@@ -361,7 +361,7 @@ mut:
 
 // Only compare proof tasks. A previous report must never authorize a cached
 // answer or change which obligations are checked.
-fn (mut report VerificationReport) index_queries(goals []verify.Obligation, baseline string) ! {
+fn (mut report VerificationReport) index_queries(goals []&verify.Obligation, baseline string) ! {
 	mut by_function := map[string][]string{}
 	for goal in goals {
 		key := '${goal.kind}:${goal.open_hole}:${goal.dependencies.join(',')}:'
@@ -530,7 +530,7 @@ fn run_compiler(args []string, directory string, keep_stdout bool) !(int, string
 	return process.code, output.str(), emitted.str()
 }
 
-fn smt_queries(obligations []verify.Obligation) string {
+fn smt_queries(obligations []&verify.Obligation) string {
 	mut output := strings.new_builder(1024)
 	for obligation in obligations {
 		if obligation.open_hole {

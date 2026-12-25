@@ -21,6 +21,7 @@ on:
       - 'vlib/v/types/checker_ownership_notd_ownership.v'
       - 'vlib/v/types/checker_tail_stmt.v'
       - '.github/workflows/compiler_suite_ci.yml'
+      - '.github/workflows/select_compiler_tests.py'
   workflow_dispatch:
 
 permissions:
@@ -38,10 +39,25 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # A pull request is checked out as a merge commit: its first parent is the base.
+          fetch-depth: 2
+      - name: Select the tests
+        run: |
+          tests="$RUNNER_TEMP/compiler-suite-tests"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            python3 .github/workflows/select_compiler_tests.py > "$tests"
+          else
+            echo vlib/v/ > "$tests"
+          fi
+          cat "$tests"
       # The suite spends most of its time in V, so the optimized compiler pays off.
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
+      # -autofree and -ownership use a compiler with more checks, which V builds on first use.
+      # Dozens of tests fail without it, so stop here if its sources do not compile.
+      - name: Check that the ownership compiler builds
+        run: ./v -autofree run examples/hello_world.v
       - name: Install native compiler-test dependencies
         run: |
           .github/workflows/disable_azure_mirror.sh
@@ -52,4 +68,5 @@ jobs:
         env:
           # Individual suites compile hundreds of child fixtures.
           VTEST_TIMEOUT: '1800'
-        run: ./v -silent test vlib/v/
+          VTEST_SHOW_LONGEST_BY_TOTALTIME: '60'
+        run: xargs ./v -silent test < "$RUNNER_TEMP/compiler-suite-tests"

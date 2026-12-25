@@ -102,7 +102,7 @@ struct SolverOutput {
 // every obligation of those functions. check does not enforce dependency order.
 // The solver's answer and any explicitly enabled local cache are trusted; no
 // independent proof-certificate checker is run.
-pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
+pub fn check(obligation &Obligation, config SolverConfig) !CheckResult {
 	mut solver := new_solver(config)!
 	return solver.check(obligation)
 }
@@ -129,7 +129,7 @@ pub fn new_solver(config SolverConfig) !Solver {
 
 // check evaluates an obligation with the session's configuration and proof cache.
 // As with the free check function, callers must enforce Obligation.dependencies.
-pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
+pub fn (mut solver Solver) check(obligation &Obligation) !CheckResult {
 	if obligation.open_hole {
 		open := CheckResult{ obligation: obligation, status: .unknown, detail: 'open proof hole' }
 		if !solver.config.suggest || obligation.candidate == '' { return open }
@@ -147,7 +147,7 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 	return result
 }
 
-fn (mut solver Solver) solve(obligation Obligation) !CheckResult {
+fn (mut solver Solver) solve(obligation &Obligation) !CheckResult {
 	if solver.executable == '' { return error('create a verification solver with new_solver') }
 	config := solver.config
 	executable := solver.executable

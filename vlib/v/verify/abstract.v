@@ -488,7 +488,7 @@ fn (g &Generator) abstract_arguments(node &flat.Node, name string, signature Sig
 	for index, parameter in parameters {
 		last := index == parameters.len - 1
 		if last && parameter.typ.starts_with('...') {
-			if parameter.is_mut || named.len > 0 {
+			if parameter.is_mut {
 				return g.failure(node, 'call to `${name}` cannot be abstracted')
 			}
 			element := SignatureParameter{
@@ -515,6 +515,18 @@ fn (g &Generator) abstract_arguments(node &flat.Node, name string, signature Sig
 					parameter: element
 					id:        id
 					enum_name: g.type_name_in(signature.module_name, element.typ)
+				}
+			}
+			// `f(x, key: 1)`: the named arguments are the fields of one more element.
+			struct_name := g.type_name_in(signature.module_name, element.typ)
+			for id in named {
+				field := g.a.node(id)
+				matched << AbstractArgument{
+					parameter: SignatureParameter{
+						name: field.value
+					}
+					id:        g.a.child(field, 0)
+					enum_name: g.field_enum_name(struct_name, field.value)
 				}
 			}
 			return matched
@@ -965,7 +977,7 @@ fn (mut g Generator) mut_place(argument &flat.Node, id flat.NodeId, signature Si
 		return g.failure(argument, 'a mut argument of a checked type must be a local variable')
 	}
 	if argument.kind !in [.index, .selector, .array_init, .array_literal, .struct_init, .prefix,
-		.ident, .call] {
+		.ident, .call, .or_expr] {
 		return g.failure(argument, 'a mut argument of an abstract call must be a local variable')
 	}
 	saved := g.mut_place_id
@@ -1290,6 +1302,25 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 			return g.failure(node, 'methods of a value checked with `is` are unsupported')
 		}
 	}
+	if receiver.kind == .ident && receiver.value in g.current_generics && !named && !g.in_contract
+		&& receiver.value !in state.bindings && !g.declares_checked_types() {
+		// `T.type_name()` of a type parameter
+		return g.unknown_call(node, mut state)
+	}
+	if receiver.kind == .ident && receiver.children_count == 0 && !named
+		&& receiver.value !in state.bindings && !g.in_contract
+		&& receiver.value in g.file_imports[g.node_source_file(receiver)]
+		&& g.global_kind(receiver, receiver.value) == '' && !g.declares_checked_types() {
+		// `m.new_table[int]()` of an imported module
+		name := '${g.file_imports[g.node_source_file(receiver)][receiver.value]}.${method}'
+		if signature := g.signatures[name] {
+			if signature.has_requires || g.takes_checked_type(signature)
+				|| g.conditional_functions[name] {
+				return g.failure(node, 'unsupported method receiver')
+			}
+		}
+		return g.unknown_call(node, mut state)
+	}
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
 	mut value := if opaque := g.opaque_operand(receiver_id, state) {
@@ -1401,16 +1432,23 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 			return g.function_value_call(node, field, false, mut state)
 		}
 	}
-	if target !in g.signatures && !named && value.typ in [.opaque, .reference] {
+	if target !in g.signatures && value.typ in [.opaque, .reference]
+		&& (!named || g.named_wanted > 0) {
+		if named {
+			return g.unknown_method_results(node, receiver_id, value, method, start, mut state)
+		}
 		return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
 	}
 	if target == '' || !g.can_abstract(target) {
-		if named || value.typ in [.dictionary, .channel, .worker, .void]
+		if (named && g.named_wanted == 0) || value.typ in [.dictionary, .channel, .worker, .void]
 			|| value.interface_name != '' && g.has_invariant(value.record_name) {
 			return g.failure(callee, 'unsupported method receiver')
 		}
 		// One of several declarations, or a method of a type that is not loaded.
 		g.expose_place(callee, receiver_id, state)!
+		if named {
+			return g.unknown_method_results(node, receiver_id, value, method, start, mut state)
+		}
 		return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
 	}
 	// The method that runs can be a checked one, whose proof assumes the
@@ -1483,7 +1521,10 @@ fn (mut g Generator) expose_place(node &flat.Node, id flat.NodeId, state State) 
 	mut name := root.value
 	mut binding := state.bindings[name] or {
 		// A global is read afresh at every use. A constant is not written.
-		if name == 'C' || g.global_kind(root, name) != '' { return }
+		if name == 'C' || g.global_kind(root, name) != ''
+			|| name in g.module_constants[g.modules[g.node_source_file(root)]] {
+			return
+		}
 		return g.failure(node, 'a call cannot receive the address of `${name}`')
 	}
 	if binding.value.typ == .reference {
@@ -1500,13 +1541,25 @@ fn (mut g Generator) expose_place(node &flat.Node, id flat.NodeId, state State) 
 	if direct { g.escaped_headers[name] = true }
 }
 
+// unknown_method_results translates `a, b := x.f()` of an unknown method.
+fn (mut g Generator) unknown_method_results(node &flat.Node, receiver_id flat.NodeId, receiver Value, method string, start OrderMark, mut state State) !Value {
+	wanted := g.named_wanted
+	g.unknown_method_call(node, receiver_id, receiver, method, start, mut state)!
+	g.abstract_outputs = []Value{len: wanted, init: Value{ typ: .opaque }}
+	g.abstract_present = g.fresh_scalar('the call succeeded', .boolean).term
+	return Value{ typ: .void }
+}
+
 // unknown_method_call translates a call of a method of a value whose type is not
 // known here, as below `x is T` or of an embedded interface. Any method of that name
 // can run. Its result has an unknown type.
 fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeId, receiver Value, method string, start OrderMark, mut state State) !Value {
-	if (receiver.typ.is_scalar() || receiver.typ.is_float()) && receiver.type_name == ''
-		&& receiver.alias_name == '' && receiver.enum_name == '' {
-		// The type is known, and it has no such method.
+	plain_number := (receiver.typ.is_scalar() || receiver.typ.is_float())
+		&& receiver.type_name == '' && receiver.alias_name == '' && receiver.enum_name == ''
+		&& g.a.node(g.unwrap_value(receiver_id)).kind == .ident
+	if plain_number && g.names_import(g.a.node(g.unwrap_value(receiver_id))) {
+		// A number that hides an imported module has no such method. Other numbers can be
+		// members of an enum, whose name an unknown call or an array does not keep.
 		return g.failure(node, 'unsupported method receiver')
 	}
 	mut results := map[string]bool{}
@@ -1536,7 +1589,9 @@ fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeI
 	if g.in_contract { return g.failure(node, 'unsupported method receiver') }
 	if results.len == 0 {
 		// A method that no loaded file declares.
-		if g.declares_checked_types() { return g.failure(node, 'unsupported method receiver') }
+		if g.declares_checked_types() || plain_number {
+			return g.failure(node, 'unsupported method receiver')
+		}
 		for kind in ['value', 'payload'] { results[kind] = true }
 	}
 	fails := g.outcome_call == int(g.a.child(node, 0))
@@ -1562,15 +1617,23 @@ fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeI
 	if arguments.len > 0 && operands.any(g.can_change(it)) {
 		// C evaluates the receiver and the arguments in any order.
 		mut marks := [start, g.order_mark(true, state)]
-		for argument in arguments {
+		for index, argument in arguments {
 			restart_operand(marks, mut state)
 			g.hand_over(argument, mut state)!
+			if g.can_take_address(method, index + 1) {
+				g.expose_argument(argument, node, index, state)!
+			}
 			marks << g.order_mark(true, state)
 		}
 		g.join_operands(operands, marks, mut state)
 		g.check_operand_goals(operands, marks, state)!
 	} else {
-		for argument in arguments { g.hand_over(argument, mut state)! }
+		for index, argument in arguments {
+			g.hand_over(argument, mut state)!
+			if g.can_take_address(method, index + 1) {
+				g.expose_argument(argument, node, index, state)!
+			}
+		}
 	}
 	g.unseen_effect(node, true, mut state)!
 	if 'none' in results { return Value{ typ: .void } }
@@ -1583,6 +1646,11 @@ fn (mut g Generator) unknown_method_call(node &flat.Node, receiver_id flat.NodeI
 		typ:     if 'outcome' in results { Scalar.void } else { .opaque }
 		present: present
 	}
+}
+
+// names_import reports whether an identifier is also the name of an imported module.
+fn (g &Generator) names_import(node &flat.Node) bool {
+	return node.kind == .ident && node.value in g.file_imports[g.node_source_file(node)]
 }
 
 // hand_over evaluates an argument that code of an unknown kind receives, as a
@@ -1607,6 +1675,64 @@ fn (mut g Generator) hand_over(id flat.NodeId, mut state State) ! {
 			g.release_reference(node, mut state)!
 		}
 	}
+}
+
+// expose_argument records that an unknown function can receive the address of an argument
+// without `mut` or `&`: V passes `x` as `&x` to a parameter `p &T`, and takes no `mut` at a
+// call of a function that an expression gives.
+fn (mut g Generator) expose_argument(id flat.NodeId, callee &flat.Node, position int, state State) ! {
+	argument := g.a.node(id)
+	if argument.is_mut { return }
+	if callee.kind == .fn_literal {
+		// `spawn fn (i int) { ... }(i)` copies the number.
+		if signature := function_signature(g.a, callee) {
+			if position < signature.parameters.len && !signature.parameters[position].is_mut
+				&& signature.parameters[position].typ in builtin_type_names {
+				return
+			}
+		}
+	}
+	root := g.address_root(g.unwrap_value(id)) or { return }
+	binding := state.bindings[root] or { return }
+	if binding.value.typ in [.channel, .worker] { return }
+	if callee.kind == .selector && callee.children_count == 1
+		&& g.a.child_node(callee, 0).value == 'C' && 'C' !in state.bindings {
+		// C receives copies, and a pointer for a fixed array.
+		if binding.value.typ != .array || binding.value.fixed_length < 0 { return }
+	}
+	if callee.kind == .ident && callee.children_count == 0 && callee.value !in state.bindings {
+		if signature := g.signatures[callee.value] {
+			if !signature.ambiguous && !signature.parameters.any(g.is_address_parameter(it)) {
+				return
+			}
+		}
+	}
+	g.expose_place(argument, id, state)!
+	if g.a.node(g.unwrap_value(id)).kind == .ident && binding.value.typ == .array {
+		g.share_targets(argument, '', false, [root], true, state)!
+	}
+}
+
+// is_address_parameter reports whether V passes the address of an argument without `mut` to
+// this parameter. One for a `mut` parameter needs `mut`.
+fn (g &Generator) is_address_parameter(parameter SignatureParameter) bool {
+	typ := g.aliases[parameter.typ] or { parameter.typ }
+	return !parameter.is_mut && typ.trim_left('.?').starts_with('&')
+}
+
+// can_take_address reports whether a method of this name can receive the address of its
+// parameter at `position`, after the receiver.
+fn (g &Generator) can_take_address(method string, position int) bool {
+	mut found := false
+	for name, signature in g.signatures {
+		if !name.ends_with('.${method}') || is_c_type(name) { continue }
+		found = true
+		if signature.ambiguous || signature.parameters.len <= position
+			|| g.is_address_parameter(signature.parameters[position]) {
+			return true
+		}
+	}
+	return !found
 }
 
 // release_reference ends what is known about the target of the reference `r` that a
