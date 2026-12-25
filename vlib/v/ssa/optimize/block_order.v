@@ -2,14 +2,14 @@ module optimize
 
 import v.ssa
 
-// order_blocks_rpo lays out each ARM64 function's blocks in reverse
+// order_blocks_rpo lays out each native function's blocks in reverse
 // postorder, the order linear-scan allocators number positions in (LLVM and
 // GCC place blocks the same way before allocation). Blocks then follow their
 // predecessors, so a value's interval spans the code that uses it instead of
 // whatever blocks the builder happened to create in between. Unreachable
 // blocks keep their relative order at the end.
 fn order_blocks_rpo(mut m ssa.Module) {
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		return
 	}
 	mut state := map[int]u8{}

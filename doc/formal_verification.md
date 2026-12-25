@@ -355,6 +355,51 @@ source and verify again. A false assertion can produce a counterexample. For a s
 loop guard or divisor, the verifier can also suggest a candidate invariant or nonzero
 assertion. These candidates are unproved. Check them before using them.
 
+### Checking proposed edits
+
+`v verify --agent --repair fixed.v current.v` tries to close solver-confirmed proof holes
+by removing their labels. It can insert a leading loop invariant for a single increment or
+decrement toward a simple bound. A countdown to zero can get a decreasing measure.
+These loop assertions execute at runtime. The verifier checks the entire edited file again
+and writes a new copy only after type checking and all proofs succeed. Review the copy
+before replacing your source. Keep the output outside the module to avoid duplicate
+definitions. An existing file is never overwritten.
+
+To infer a contract, run `v verify --agent --only successor --infer-contracts current.v`.
+For a scalar function without existing contracts, the verifier can turn leading assertions
+into caller requirements and a single return expression into an equality on `result`.
+It also proposes guards for simple divisors, unit increments and decrements, and addition
+of two `int` parameters. For example, on a 64-bit target `return x + 1` for an `int`
+requires `x < 9223372036854775807`. Review the intended input domain. A stronger
+precondition can exclude the very input that exposed a defect. Inference checks the
+proposal for the selected function and never applies it to the source or callers.
+
+For a file in `vlib`, both commands type-check the proposed edit in a temporary copy of
+the module with its active sibling files. The original file stays unchanged.
+
+Both commands keep the original exit status and counts. A failing input can return 1
+with a verified candidate. Inspect `edits_verified` and `repair_written`. The `edits`
+array gives the file, function, kind, zero-based byte offsets `start` and `end`
+(exclusive), original bytes and replacement text. Apply edits against the same snapshot
+in descending offset order. A plain `--agent` run can include unverified edits.
+An unsuccessful proof of the proposal records `edit_error`.
+
+### Comparing two source snapshots
+
+Run `v verify --agent --only pick --against old.v current.v` to compare the return values
+of the same function in two independently type-checked files. The verifier checks safety
+on both sides and compares the results for every positional input, including paths through
+branches and local assignments. A mismatch can produce a counterexample using the current
+parameter names. Both versions need matching built-in integer or Boolean inputs by value
+and a matching scalar result. The comparison requires total, modeled functions without
+preconditions, calls, recursion or extra symbolic inputs. It excludes I/O, shared state and
+allocation. It makes no claim about performance or functions outside the selection.
+
+Each of these modes takes one current file. Use them separately from builds, certificates,
+partial coverage, C checks, test output and `--equivalent`.
+
+### Generating regression tests
+
 Use `v verify --emit-tests cases_test.v checks.v` to write a new test beside a source
 file with an explicit module declaration. A failed runtime assertion or explicit panic
 produces a call with the failing arguments. An equivalence failure produces an equality
@@ -363,6 +408,8 @@ exits with failure. Review them before running them. The JSON field `tests_writt
 names the output file. It stays empty if there is no supported case. This covers direct
 functions with immutable built-in integer or Boolean arguments and concrete models.
 Abstract values, proof-only conditions and arithmetic warnings lack a runtime oracle.
+
+### Tracking changes across runs
 
 Save a report and run `v verify --agent --baseline previous.json .` after an edit.
 The verifier compares `query_hashes` per checked function. The `changed_queries` list

@@ -10,9 +10,9 @@ import v.ssa
 // the record. When the destination is a fresh local nothing touches before
 // the copy, the fields are written straight into it and the copy goes away.
 
-// propagate_copy_destinations applies the rewrite to every ARM64 function.
+// propagate_copy_destinations applies the rewrite to every native function.
 fn propagate_copy_destinations(mut m ssa.Module) {
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		return
 	}
 	mut changed := false
@@ -265,7 +265,7 @@ fn instr_precedes(m &ssa.Module, first ssa.ValueID, later ssa.ValueID) bool {
 // whole struct copy for an aggregate result, before the return copied it
 // again.
 fn duplicate_phi_returns(mut m ssa.Module) {
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		return
 	}
 	mut changed := false

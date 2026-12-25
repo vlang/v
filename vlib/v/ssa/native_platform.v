@@ -43,6 +43,21 @@ fn native_linux_constant(name string) ?i64 {
 		'PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP' { return i64(2) }
 		'PATH_MAX' { return i64(4096) }
 		'CLOCK_MONOTONIC' { return i64(1) }
+		'AT_FDCWD' { return i64(-100) }
+		'AT_REMOVEDIR' { return i64(512) }
+		'EBADF' { return i64(9) }
+		'EIO' { return i64(5) }
+		'LOCK_SH' { return i64(1) }
+		'LOCK_EX' { return i64(2) }
+		'LOCK_NB' { return i64(4) }
+		'LOCK_UN' { return i64(8) }
+		'MADV_DONTNEED' { return i64(4) }
+		'POLLERR' { return i64(8) }
+		'POLLHUP' { return i64(16) }
+		'SIGCONT' { return i64(18) }
+		'SIGPIPE' { return i64(13) }
+		'SIG_IGN' { return i64(1) }
+		'_SC_AVPHYS_PAGES' { return i64(86) }
 		'EAGAIN' { return i64(11) }
 		'ETIMEDOUT' { return i64(110) }
 		'O_NONBLOCK', 'O_NDELAY' { return i64(2048) }
