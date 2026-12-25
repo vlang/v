@@ -12072,7 +12072,8 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
 			macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
-			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
+			|| arg.starts_with('-cxx-std=') || arg.starts_with(sandbox_root_flag)
+			|| (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
 			if arg in ['-g', '-cg', '-cdebug'] {
 				c_flags << '-g'
@@ -13021,6 +13022,7 @@ pub fn run(args []string) {
 	mut dump_defines := ''
 	mut generate_c_project := ''
 	mut module_search_path_spec := ''
+	mut sandbox_roots := []string{}
 	mut bare_builtin_dir := ''
 	mut exclude_patterns := []string{}
 	mut file_list := []string{}
@@ -13441,6 +13443,9 @@ pub fn run(args []string) {
 			i += 2
 		} else if args[i] == '-profile-no-inline' {
 			profile_no_inline = true
+			i++
+		} else if root := sandbox_root_option_value(args[i]) {
+			sandbox_roots << parse_sandbox_root_option(root)
 			i++
 		} else if args[i] == '-path' && i + 1 < args.len {
 			module_search_path_spec = args[i + 1]
@@ -13900,9 +13905,15 @@ pub fn run(args []string) {
 	mut current_parallel_transform := v_parallel_transform_allowed(parallel_transform,
 		current_no_parallel)
 
+	set_sandbox_roots(sandbox_roots)
+	sandbox_check_user_c_flags(user_c_flags)
 	if input_file == '' {
 		eprintln('no input file')
 		exit(1)
+	}
+	sandbox_check_path(input_file, 'input file')
+	for extra_input in extra_test_inputs {
+		sandbox_check_path(extra_input, 'input file')
 	}
 	if input_file != '-' && !os.exists(input_file) {
 		if input_looks_like_a_command(input_file) {
@@ -14558,6 +14569,7 @@ pub fn run(args []string) {
 	if prefs.vroot.len > 0 {
 		prefs.vroot = os.real_path(prefs.vroot)
 	}
+	sandbox_set_vroot(prefs.vroot)
 	bundled_tcc := os.join_path(prefs.vroot, 'thirdparty', 'tcc', 'tcc.exe')
 	host_os := os.user_os()
 	host_target := pref.host_target()
@@ -14723,6 +14735,7 @@ pub fn run(args []string) {
 	prefs.user_defines = user_defines
 	prefs.compile_values = compile_values.clone()
 	prefs.module_search_paths = pref.expand_module_search_paths(module_search_path_spec, prefs.vroot).map(os.abs_path(it))
+	sandbox_check_roots_of_paths(prefs.module_search_paths, 'module search path')
 	if is_checker_fixture {
 		fixture_modules := os.join_path(os.dir(os.real_path(input_file)), 'modules')
 		if os.is_dir(fixture_modules) {
@@ -15845,6 +15858,7 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	sandbox_check_parsed_resources(a)
 	p.lower_imported_features()
 	meta_mode := meta_has_possible_requests(a)
 	if meta_mode {
@@ -31671,6 +31685,11 @@ fn parse_files_dispatch_profiled(mut p parser.Parser, paths []string, allow_para
 	// Resolve input paths that discovery did not record before the parser opens them.
 	for path in paths {
 		p.a.record_source_path(path)
+		if sandbox_active() {
+			sandbox_check_path(path, 'source file')
+			source := os.read_file(path) or { '' }
+			sandbox_check_load_directives_in_source(source, path)
+		}
 	}
 	starts, parallel := p.parse_files_dispatch(paths, allow_parallel)
 	elapsed_us := sw.elapsed().microseconds()
@@ -32148,6 +32167,14 @@ fn resolve_project_or_pref_module_path_cached(prefs &pref.Preferences, mod_name 
 }
 
 fn resolve_project_or_pref_module_path(prefs &pref.Preferences, mod_name string, importing_file string, project_root string, mut cache map[string]V3ImportResolution) string {
+	resolved := resolve_project_or_pref_module_path_inner(prefs, mod_name, importing_file, project_root, mut cache)
+	if resolved.len > 0 {
+		sandbox_check_path(resolved, 'import `${mod_name}`')
+	}
+	return resolved
+}
+
+fn resolve_project_or_pref_module_path_inner(prefs &pref.Preferences, mod_name string, importing_file string, project_root string, mut cache map[string]V3ImportResolution) string {
 	mod_path := mod_name.replace('.', os.path_separator)
 	local_path := resolve_local_or_project_module_path(prefs, mod_name, mod_path, importing_file, project_root)
 	if local_path.len > 0 {
@@ -32641,6 +32668,7 @@ fn module_path_holds_v_sources(path string, prefs &pref.Preferences) bool {
 	if path.len == 0 || !os.is_dir(path) {
 		return false
 	}
+	sandbox_check_symlink_escape(path, 'import directory')
 	source_root := v_directory_source_root(path)
 	if module_dir_v_files(prefs, source_root).len > 0 {
 		return true

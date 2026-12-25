@@ -131,6 +131,14 @@ NB: the build flags are shared with the run command too:
     Project-local module lookup is resolved from the compiled target/importing file,
     not from the shell current working directory.
 
+  -sandbox-root:<dir>
+    Opt-in confinement of file loads: imports, -path/-I/-isystem search paths,
+    quoted #include files, $embed_file/$embed_dir/$embed_files and $tmpl/$html
+    resources must resolve inside <dir> after resolving symlinks and '..'.
+    Repeat the flag to allow multiple roots. Paths outside every root are a
+    compile error. Without this flag, resolution is unchanged. Compiler-owned
+    cache artifacts under V's temp directory are exempt.
+
   -exclude
     Specify an exclude pattern that will be applied as a filter over the full paths of the .v
     files, that otherwise would have been selected for compilation.
