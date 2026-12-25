@@ -67,8 +67,10 @@ pub mut:
 	force_bounds_checking bool
 	// checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
 	// `[direct_array_access]` functions, for auditing and hardening builds.
-	checked_unsafe      bool
-	check_overflow      bool // require panic-on-overflow semantics for integer arithmetic
+	checked_unsafe bool
+	check_overflow bool // require panic-on-overflow semantics for integer arithmetic
+	// static_analysis enables the opt-in `-static-analysis` constant-integer lint pass.
+	static_analysis     bool
 	enable_globals      bool
 	vroot               string = detect_vroot()
 	vexe                string = detect_vexe()

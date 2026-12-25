@@ -11783,6 +11783,14 @@ from memory has lost its origin.
 > [!NOTE]
 > This is work in progress.
 
+### Static analysis lint
+
+`v -static-analysis ...` enables an opt-in static analysis pass (off by default,
+or `-static-analysis=no` to disable explicitly). The pass tracks simple constant
+integer facts and emits compile-time warnings for division or remainder by a
+literal zero and for negative constant shift counts. It reports warnings only and
+does not change autofree insertion or generated code.
+
 ## Structs with reference fields
 
 Structs with references require explicitly setting the initial value to a

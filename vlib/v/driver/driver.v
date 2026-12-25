@@ -12061,12 +12061,12 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 		if arg in ['-prod', '-no-prod-options', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
 			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
 			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking', '-nofloat', '-autofree',
-			'-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent',
-			'-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl',
-			'-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
-			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
-			macos_v_compat_c99_flag]
+			'-force-bounds-checking', '-checked-unsafe', '-static-analysis', '-static-analysis=no',
+			'-static-analysis=yes', '-no-bounds-checking', '-nofloat', '-autofree', '-manualfree',
+			'-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent', '-W', '-w',
+			'-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl', '-glibc',
+			'-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict', '-building-v',
+			'-building_v', '-strict-c', '-error-c-std-downgrade', macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
@@ -12971,6 +12971,7 @@ pub fn run(args []string) {
 	mut target_libc_headers := false
 	mut force_bounds_checking := false
 	mut checked_unsafe := false
+	mut static_analysis := false
 	mut hide_warnings := false
 	mut print_v_files := false
 	mut print_watched_files := false
@@ -13592,6 +13593,12 @@ pub fn run(args []string) {
 			if 'checked_unsafe' !in user_defines {
 				user_defines << 'checked_unsafe'
 			}
+			i++
+		} else if args[i] == '-static-analysis' || args[i] == '-static-analysis=yes' {
+			static_analysis = true
+			i++
+		} else if args[i] == '-static-analysis=no' {
+			static_analysis = false
 			i++
 		} else if args[i] == '-checker-fixture' {
 			is_checker_fixture = true
@@ -14678,6 +14685,7 @@ pub fn run(args []string) {
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.checked_unsafe = checked_unsafe
+	prefs.static_analysis = static_analysis
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -16938,6 +16946,9 @@ pub fn run(args []string) {
 				eprintln('  [ttime]   ck semantics     ${f64(ck_stage_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 			}
 			trace_incremental_check(mut pre_tc)
+		}
+		if static_analysis && pre_tc.errors.len == 0 && !is_checker_fixture {
+			pre_tc.check_static_analysis_lints(os.real_path(input_file))
 		}
 		// A child that shares checks answers them too: a grandchild goes on with
 		// the check, into the diagnostics, and the child prints what it printed.
