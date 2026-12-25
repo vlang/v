@@ -97,9 +97,9 @@ fn (mut tc TypeChecker) ownership_swapped_local_uses_are_safe(id flat.NodeId, na
 				child := tc.a.child(&node, i)
 				if !tc.ownership_expr_mentions_name(child, name) { continue }
 				if i < 2 || tc.resolve_type(child) !is Primitive {
-					return tc.ownership_param_does_not_escape(id, name, typ, 0)
+					return tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 				}
-				if !tc.ownership_param_does_not_escape(child, name, typ, 0) { return false }
+				if !tc.ownership_param_does_not_escape(child, name, typ, OwnershipBorrowWalk{}) { return false }
 			}
 		}
 		.decl_assign, .assign {
@@ -119,15 +119,15 @@ fn (mut tc TypeChecker) ownership_swapped_local_uses_are_safe(id flat.NodeId, na
 					&& !tc.ownership_expr_mentions_name(value, name)
 					&& tc.ownership_value_has_independent_storage(value, typ.source_type_id(), []flat.NodeId{}, 0)
 			}
-			return tc.ownership_param_does_not_escape(id, name, typ, 0)
+			return tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 		}
 		.return_stmt {
 			return (node.children_count == 1
 				&& tc.ownership_expr_names_local(tc.a.child(&node, 0), name))
-				|| tc.ownership_param_does_not_escape(id, name, typ, 0)
+				|| tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 		}
 		else {
-			return tc.ownership_param_does_not_escape(id, name, typ, 0)
+			return tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 		}
 	}
 	for i in body_start .. node.children_count {
