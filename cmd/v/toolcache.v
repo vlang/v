@@ -472,11 +472,11 @@ const optional_compiler_target_flags = ['CFLAGS', 'LDFLAGS']
 // coverage, so that its own sources stay out of the reports and a new folder reuses its binary.
 const tools_built_without_coverage = ['vtest', 'vtest-self']
 
-// tools_independent_of_vmodules are the test runners and the formatter. They import only `vlib`,
+// tools_independent_of_vmodules are the test runners, the formatter and the REPL. They import only `vlib`,
 // where every import is looked up first, and modules of their own folder, and link no native
 // library. `VMODULES` matters to the files that they work on, and they get it at runtime. A
 // project with a `VMODULES` of its own reuses their binaries, instead of building them again.
-const tools_independent_of_vmodules = ['vfmt', 'vtest', 'vtest-self']
+const tools_independent_of_vmodules = ['vfmt', 'vrepl', 'vtest', 'vtest-self']
 
 // tool_build_depends_on_vmodules reports whether `VMODULES` can select sources of a tool.
 fn tool_build_depends_on_vmodules(tool_name string, build_args []string) bool {
