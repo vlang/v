@@ -169,8 +169,8 @@ jobs:
           # steps, which this job waits for one by one, three times as slow.
           export VTMP="$RUNNER_TEMP/test-compilers/tmp" VCACHE="$RUNNER_TEMP/test-compilers/cache"
           mkdir -p "$VTMP" "$VCACHE"
-          sh .github/workflows/background_task.sh start test-compilers \
-          nice -n 19 sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset" "${flags[@]}"
+          sh .github/workflows/background_task.sh start test-compilers nice -n 19 \
+          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset" "${flags[@]}"
       - name: Ensure V master is available
         if: runner.os != 'Windows' && github.ref_name != 'master'
         shell: bash
