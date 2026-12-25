@@ -1065,11 +1065,13 @@ fn is_neutral_module_attribute(attr string) bool {
 // `direct_array_access` and `ignore_overflow`. A call to a `noreturn` function
 // is still treated as one that can return, which only adds paths. A build can
 // leave out the calls of a conditional (`if flag ?`) function, see
-// `conditional_call`. Export and calling-convention attributes remain unsupported.
+// `conditional_call`. Optimization hints are advisory C-level suggestions.
+// Export and calling-convention attributes remain unsupported.
 fn is_neutral_function_attribute(attr string) bool {
 	return attr.starts_with('if ') || attribute_name(attr) in ['inline', 'noinline',
 		'direct_array_access', 'ignore_overflow', 'manualfree', 'markused', 'unsafe', 'must_use',
-		'deprecated', 'deprecated_after', 'no_profile', 'no_trace', 'reused', 'noreturn', 'export']
+		'deprecated', 'deprecated_after', 'no_profile', 'no_trace', 'reused', 'noreturn', 'export',
+		'optimize_size', 'optimize_speed', 'optimize_none']
 }
 
 // directive_changes_v_semantics reports whether a `#` directive can change the C
