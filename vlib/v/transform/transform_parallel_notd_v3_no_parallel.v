@@ -1691,7 +1691,11 @@ fn monomorph_chunk_thread(arg voidptr) voidptr {
 			value := specialized_generic_fn_value(spec.decl.node.value, spec.args.ids)
 			w.register_specialized_fn_signature_value(spec.decl, value, spec.args.ids)
 		}
-		if !private_region && !w.monomorph_worker_has_headroom(spec) {
+		// What a specialization appends can be many times its source: an interface
+		// conversion is lowered once per implementing type. Only a build of the
+		// compiler keeps the fixed shared regions sized from that source; every other
+		// build works on a private copy that can grow, as the transform stage does.
+		if !private_region && (!w.building_v || !w.monomorph_worker_has_headroom(spec)) {
 			w.detach_monomorph_worker_region(a.base_nodes, a.base_children, a.node_start, a.child_start, spec)
 			private_region = true
 		}
@@ -2263,6 +2267,14 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		// batches never look up a parent, so the base index is built on demand.
 		mut wast := shared_region_view_lazy_parents(mut t.a, base_nodes, t.a.nodes.cap, base_children,
 			t.a.children.cap)
+		unsafe {
+			// The reserve above is sized from the specializations' source, and what
+			// one appends can be many times that. Nothing else uses this tree while
+			// the batch runs, so a batch that outgrows it moves to a block of its own
+			// and take_back_grown_batch_tree copies the result back.
+			wast.nodes.flags.clear(.nogrow)
+			wast.children.flags.clear(.nogrow)
+		}
 		wast.specialized_fn_nodes = map[int]bool{}
 		mut wtc := t.tc.fork_for_parallel_transform(wast)
 		wtc.ensure_private_transform_signatures()
@@ -2356,6 +2368,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		// the next batch (and the following materialization passes) after it.
 		t.global_temp_counter = w.global_temp_counter
 
+		t.take_back_grown_batch_tree(w, base_nodes, base_children)
 		node_shift := t.a.nodes.len - base_nodes
 		// The parent pre-registered the generic signatures, but the worker can
 		// also lift function literals. Publish those additional signatures before
@@ -2629,6 +2642,31 @@ fn monomorph_private_region_cap(current_len int, headroom int) int {
 	required := current_len + headroom
 	grown := current_len + current_len / 2
 	return if grown > required { grown } else { required }
+}
+
+// take_back_grown_batch_tree handles a one-job batch whose tree outgrew the reserve
+// and moved to a block of its own. The batch also writes nodes and children below
+// `base_nodes` and `base_children`, and after the move those writes are only in its
+// block, so they are copied back. This tree grows in the arena that holds it, so the
+// merge that follows appends the new nodes without growing it in the batch arena.
+fn (mut t Transformer) take_back_grown_batch_tree(w &Transformer, base_nodes int, base_children int) {
+	nodes_moved := w.a.nodes.data != t.a.nodes.data
+	children_moved := w.a.children.data != t.a.children.data
+	if !nodes_moved && !children_moved { return }
+	parent_state := transform_stage_scope_suspend(t.stage_scope)
+	t.a.nodes.ensure_cap(w.a.nodes.len)
+	t.a.children.ensure_cap(w.a.children.len)
+	transform_stage_scope_resume(t.stage_scope, parent_state)
+	unsafe {
+		// Both copies hold the same number of shared entries: this tree is idle while
+		// the batch runs, and the batch only appends after them.
+		if nodes_moved && base_nodes > 0 {
+			vmemcpy(t.a.nodes.data, w.a.nodes.data, base_nodes * int(sizeof(Node)))
+		}
+		if children_moved && base_children > 0 {
+			vmemcpy(t.a.children.data, w.a.children.data, base_children * int(sizeof(NodeId)))
+		}
+	}
 }
 
 fn clone_monomorph_node_region(source []Node, base_count int, region_start int, new_cap int) []Node {
