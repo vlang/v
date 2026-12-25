@@ -38,7 +38,8 @@ fn (mut g Generator) collect_enum(node &flat.Node, name string) {
 				return
 			}
 		}
-		members[field.value] = value
+		// `@continue` names the member `.continue`.
+		members[field.value.trim_left('@')] = value
 		next = if is_flag {
 			if value <= 0 { i64(1) } else { value * 2 }
 		} else {
@@ -74,7 +75,7 @@ fn (g &Generator) enum_member(node &flat.Node, enum_name string) !Value {
 		}
 		return g.failure(node, '`.${node.value}` needs an enum type from its context')
 	}
-	value := info.members[node.value] or {
+	value := info.members[node.value.trim_left('@')] or {
 		return g.failure(node, 'unknown enum member `${node.value}`')
 	}
 	width := g.width(info.base)

@@ -255,3 +255,28 @@ fn test_session_flags_preserve_literal_arguments() {
 	assert os.split_args(session_flags(args))! == args
 	assert os.split_args(session_flags([]string{}))! == []string{}
 }
+
+// A renamed job would run the work again, or leave no Windows job to do it.
+fn test_the_windows_jobs_that_leave_work_to_the_gcc_job_exist() {
+	previous := os.getenv_opt('GITHUB_JOB')
+	defer {
+		if job := previous {
+			os.setenv('GITHUB_JOB', job, true)
+		} else {
+			os.unsetenv('GITHUB_JOB')
+		}
+	}
+	workflows := os.join_path(@VEXEROOT, '.github', 'workflows')
+	for job, repeats in {
+		'gcc-windows-self-tests':  false
+		'msvc-windows-self-tests': true
+		'tcc-windows':             true
+	} {
+		os.setenv('GITHUB_JOB', job, true)
+		assert windows_job_repeats_the_gcc_job() == repeats, job
+		workflow := os.join_path(workflows, 'windows_ci_${job.all_before('-')}.yml')
+		if os.exists(workflow) {
+			assert os.read_file(workflow)!.contains('\n  ${job}:'), job
+		}
+	}
+}

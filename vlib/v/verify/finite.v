@@ -6,7 +6,7 @@ import strconv
 // finite_certificate independently checks all generated Boolean and bit-vector
 // queries. Only the verifier's own scripts are evaluated. Replay compares the
 // canonical result with the supplied certificate without parsing its contents.
-pub fn finite_certificate(source string, goals []Obligation) !string {
+pub fn finite_certificate(source string, goals []&Obligation) !string {
 	if goals.len == 0 { return error('no queries to certify') }
 	mut lines := ['v-finite-v1', sha256.hexhash(source)]
 	mut budget := 12_000_000

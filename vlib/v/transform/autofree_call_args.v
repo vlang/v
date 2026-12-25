@@ -73,8 +73,11 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 		param_index := i - 1 + offset
 		arg := t.child(call, i)
 		arg_type := t.tc.resolve_type(arg)
-		if params[param_index] is types.Pointer || arg_type is types.Unknown
-			|| arg_type.source_type_id() != params[param_index].source_type_id()
+		param_type := params[param_index]
+		// A value argument for a `&T` parameter is passed by its address.
+		value_type := if param_type is types.Pointer { *param_type.base_type } else { param_type }
+		if arg_type is types.Unknown || arg_type is types.Pointer
+			|| arg_type.source_type_id() != value_type.source_type_id()
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
 				&& !t.tc.ownership_call_literal_borrows_elements(arg, arg_type)
@@ -218,6 +221,9 @@ fn (mut t Transformer) temporary_parameter_borrows(id flat.NodeId, name string, 
 				template = decl.id
 			}
 		}
+	}
+	if typ is types.Pointer {
+		return t.tc.ownership_reference_parameter_borrows_temporary(name, index, typ, template)
 	}
 	return t.tc.ownership_parameter_borrows_temporary(name, index, typ, template)
 }

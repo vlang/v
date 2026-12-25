@@ -83,12 +83,15 @@ fn main() {
 	}
 	mut failed := 0
 	for target in targets {
-		mut cmd := 'v'
+		// The compiler under test is VEXE when set (tests and `v` itself do that); otherwise
+		// the `v` on PATH is what the user would run anyway. An argument vector keeps a path
+		// with spaces or a UNC prefix intact.
+		mut command := if vexe := os.getenv_opt('VEXE') { [vexe] } else { ['v'] }
 		if stats {
-			cmd += ' -stats'
+			command << '-stats'
 		}
-		cmd += ' -silent test ' + os.quoted_path(target)
-		result := os.exec(os.split_args(cmd) or { panic(err) })
+		command << ['-silent', 'test', target]
+		result := os.exec(command)
 		if result.exit_code != 0 {
 			failed++
 			eprintln('run-tests.vsh: FAILED ${target}')

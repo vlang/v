@@ -30,10 +30,43 @@ fn (g &Generator) gives_away(id flat.NodeId, name string) bool {
 		}
 		.field_init, .array_literal, .map_init, .return_stmt { children }
 		.select_branch { return g.mentions(id, name) }
+		// `fn [ch] () { ... }` keeps the handle, and so does what `spawn` starts.
+		.fn_literal { children.filter(g.a.node(it).kind == .ident) }
+		.call {
+			if children.len > 1 && g.is_computed_callee(g.a.node(children[0])) {
+				children[1..]
+			} else {
+				[]flat.NodeId{}
+			}
+		}
 		else { []flat.NodeId{} }
 	}
 	if stored.any(g.names_ident(it, name)) { return true }
 	return children.any(g.gives_away(it, name))
+}
+
+// passes_map reports whether a statement gives the map `name` to a call or a function
+// literal, or frees it.
+fn (g &Generator) passes_map(id flat.NodeId, name string) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	children := g.a.children_of(node)
+	if node.kind == .fn_literal
+		&& children.any(g.a.node(it).kind == .ident && g.a.node(it).value == name) {
+		return true
+	}
+	if node.kind == .call && children.len > 0 {
+		if children[1..].any(g.names_ident(it, name)) { return true }
+		callee := g.a.node(children[0])
+		if callee.kind == .selector && callee.children_count == 1 && callee.value in [
+			'free',
+			'move',
+		]
+			&& g.names_ident(g.a.child(callee, 0), name) {
+			return true
+		}
+	}
+	return children.any(g.passes_map(it, name))
 }
 
 // unmodeled_channel translates `chan T{cap: n}` without following what it holds.

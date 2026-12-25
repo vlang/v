@@ -66,6 +66,11 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.op == .arrow && !g.names_channel(child, state) {
 				return g.unmodeled_receive(node, mut state)
 			}
+			if node.value == '...' && !g.in_contract && g.constant_stack.len == 0 {
+				// `f(...values)` of a function that is not known.
+				g.forget_value(g.a.child(node, 0), mut state)!
+				return Value{ typ: .opaque }
+			}
 			if name, target := g.reinterpretation(node, state) {
 				return g.bit_cast(node, name, target, mut state)
 			}
@@ -473,6 +478,10 @@ fn (g &Generator) rune_literal(node &flat.Node) !Value {
 			`\\`, `'`, `"`, `\`` { int(text[1]) }
 			else { -1 }
 		}
+	} else if text.len == 4 && text.starts_with('\\x') && text[2..].bytes().all(it.is_hex_digit()) {
+		// `\x0c`; a larger one is a byte of an encoded rune.
+		code := int(strconv.parse_uint(text[2..], 16, 8) or { 255 })
+		if code < 0x80 { code } else { -1 }
 	} else {
 		-1
 	}
@@ -611,12 +620,24 @@ fn (mut g Generator) wide_literal_infix(node &flat.Node, mut state State) ?Value
 // pointer_infix translates arithmetic and comparisons whose left operand is
 // an unmodeled pointer local or field, as `p + i` or `p == q`. It returns a
 // `void` value for other expressions.
+// pointee_value gives any value of the type that a pointer to a number, or to another
+// pointer, points to.
+fn (mut g Generator) pointee_value(node &flat.Node, pointee string) !Value {
+	if pointee.starts_with('&') {
+		return Value{
+			typ:       .opaque
+			pointer:   true
+			type_name: pointee
+			pointee:   scalar_pointee(pointee)
+		}
+	}
+	return g.fresh_scalar(g.source_text(node), g.scalar(node, pointee)!)
+}
+
 // pointer_target reads `*p` of an unmodeled pointer in `unsafe` code: any value
 // of the type that it points to.
 fn (mut g Generator) pointer_target(node &flat.Node, pointer Value) !Value {
-	if pointer.pointee != '' {
-		return g.fresh_scalar(g.source_text(node), g.scalar(node, pointer.pointee)!)
-	}
+	if pointer.pointee != '' { return g.pointee_value(node, pointer.pointee) }
 	// Names of field and result types leave out the `&`.
 	target := pointer.type_name.trim_string_left('&')
 	if target == '' && !g.in_contract && g.constant_stack.len == 0 { return Value{ typ: .opaque } }
@@ -707,6 +728,11 @@ fn (mut g Generator) unknown_text(node &flat.Node, state State) !Value {
 // `time.utc() - started` for a value `started` of an unmodeled type.
 fn (mut g Generator) unknown_operator(node &flat.Node, op flat.Op, left Value, right Value, mut state State) ?Value {
 	symbol := operator_symbol(op)
+	if op in [.plus, .minus] && left.typ == .opaque && left.pointer && right.typ == .opaque
+		&& !right.pointer && right.present == '' && !g.in_contract && g.constant_stack.len == 0 {
+		// `p - size` points to other unmodeled memory.
+		return left
+	}
 	if symbol == '' || g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types()
 		|| (left.typ != .opaque && right.typ != .opaque) || left.typ in [.array, .reference]
 		|| right.typ in [.array, .reference] {

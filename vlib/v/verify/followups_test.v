@@ -183,10 +183,10 @@ fn test_incremental_rechecks_dependencies_before_cached_callers() ! {
 	dir := os.join_path(os.vtmp_dir(), 'verify_dependency_' + rand.uuid_v4())
 	defer { os.rmdir_all(dir) or {} }
 	config := SolverConfig{ executable: solver, cache_dir: dir, incremental: true }
-	caller := Obligation{ function_name: 'caller', dependencies: ['callee'], smtlib: '(set-logic QF_BV)\n(assert false)\n(check-sat)\n' }
+	caller := &Obligation{ function_name: 'caller', dependencies: ['callee'], smtlib: '(set-logic QF_BV)\n(assert false)\n(check-sat)\n' }
 	assert check(caller, config)!.status == .proved
 	assert check(caller, config)!.cached
-	bad := Obligation{ function_name: 'callee', smtlib: '(set-logic QF_BV)\n(assert true)\n(check-sat)\n' }
+	bad := &Obligation{ function_name: 'callee', smtlib: '(set-logic QF_BV)\n(assert true)\n(check-sat)\n' }
 	mut seen := &FollowupResults{}
 	check_all([bad, caller], config, 2, fn [mut seen] (answer CheckResult) {
 		seen.statuses << answer.status
