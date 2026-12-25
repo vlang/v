@@ -20,29 +20,31 @@ fn decode_config_registered(mut reader image.PeekReader) !image.Config {
 
 // decode reads a PNG into an eight-bit, non-premultiplied NRGBA image.
 pub fn decode(reader io.Reader) !image.Image {
-	return internal.decode(reader, signature)
+	return decode_with_metadata(reader)
 }
 
 // decode_config reads the color model and dimensions without decompressing pixels.
 pub fn decode_config(reader io.Reader) !image.Config {
-	return internal.decode_config(reader, signature)
+	cfg, _ := decode_config_with_metadata(reader)!
+	return cfg
 }
 
 // decode_bytes reads a PNG from an encoded byte slice into an eight-bit,
 // non-premultiplied NRGBA image.
 pub fn decode_bytes(data []u8) !image.Image {
-	return decode(io.new_string_reader(data.bytestr()))
+	return decode_bytes_with_metadata(data)
 }
 
 // decode_config_bytes reads the color model and dimensions of an encoded PNG
 // byte slice without decompressing pixels.
 pub fn decode_config_bytes(data []u8) !image.Config {
-	return decode_config(io.new_string_reader(data.bytestr()))
+	cfg, _ := decode_config_bytes_with_metadata(data)!
+	return cfg
 }
 
 // encode_to_bytes encodes img as a lossless, eight-bit RGBA PNG.
 pub fn encode_to_bytes(img image.Image) ![]u8 {
-	return internal.encode(img, false, 0)
+	return encode_to_bytes_with_options(img, SaveOptions{})
 }
 
 // encode writes img as a lossless, eight-bit RGBA PNG to writer.
