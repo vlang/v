@@ -1402,5 +1402,5 @@ fn (tc &TypeChecker) field_drop_param_is_safe(mut scan FieldDropScan, name strin
 		return node.kind == .fn_decl && !node.is_mut
 			&& semantic_types_equal(unalias_type(param), unalias_type(typ))
 	}
-	return tc.ownership_parameter_borrow(name, index, param, flat.empty_node, 0)
+	return tc.ownership_parameter_borrow(name, index, param, flat.empty_node, OwnershipBorrowWalk{})
 }
