@@ -185,8 +185,7 @@ fn spec_symbol_at() ToolSpec {
 	return read_only_spec('v_symbol_at',
 		'Identify what is written at a source position, for example the cursor.
 Returns the innermost name at that position and, when it is a declaration, the
-kind it declares and the line it starts on. `name` may be omitted to try every
-declaration and reference in the file.',
+kind it declares and the line it starts on.',
 		input_schema(['path', 'line', 'column'], {
 			'path':   SchemaProperty{
 				kind:        'string'

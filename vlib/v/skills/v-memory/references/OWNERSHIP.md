@@ -495,6 +495,41 @@ fn main() {
 `vlib/v/compiler_tests/autofree_array_grow_chain_test.v` checks that these buffers are
 released.
 
+## Autofree branch that gives back the assigned variable
+
+An assignment whose value is an `or` block, an `if` or a `match` may give back the variable
+being assigned on one branch. With `-autofree` that branch yields a copy, so the old value can be
+released before the new one is stored.
+
+```v
+fn find(key string) ?string {
+	if key == 'k' {
+		return 'found'.clone()
+	}
+	return none
+}
+
+fn main() {
+	mut s := 'start'.clone()
+	s = find('x') or { s }
+	assert s == 'start'
+	s = find('k') or { s }
+	assert s == 'found'
+}
+```
+
+The copy is made only when the branch's value is the variable itself, also in parentheses or in a
+nested block such as `unsafe { s }`, and its type can be copied. Otherwise the old value is kept
+instead. Examples are an interface value, a type with its own `free()` and no `clone()`, a value
+list such as `a, b = f() or { a, b }`, a branch that passes the variable through a cast, `dump()`
+or a call that returns its argument, and an `if` or `or` that is itself inside `unsafe {}`,
+`dump()` or a `lock` expression. Under `-ownership` without `-autofree` the old value is always
+kept. A kept value is not released when another branch replaces it, so these forms can leak.
+
+A branch that gives back a by-value parameter, instead of a local of the function, yields a copy
+too, so dropping the result does not release the caller's value. This includes a type whose
+`free()` only frees its own fields, even without a `clone()`.
+
 ## Enabling the check in your own build
 
 ```bash

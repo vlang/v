@@ -56,9 +56,14 @@ pub fn (mut ss TextScanner) skip() {
 }
 
 // skip_n skips ahead `n` characters, stopping at the end of the input.
+// A negative `n` moves back, stopping at the start of the input, so `pos`
+// stays in [0,ilen].
 @[inline]
 pub fn (mut ss TextScanner) skip_n(n int) {
 	ss.pos += n
+	if ss.pos < 0 {
+		ss.pos = 0
+	}
 	if ss.pos > ss.ilen {
 		ss.pos = ss.ilen
 	}
@@ -90,8 +95,8 @@ pub fn (ss &TextScanner) peek_u8() u8 {
 
 // peek_n returns the character code from the input text at position + `n`.
 // peek_n returns `-1` if it can't peek `n` characters ahead.
-// ts.peek_n(0) == ts.current() .
-// ts.peek_n(1) == ts.peek() .
+// ts.peek_n(0) == ts.peek() .
+// ts.peek_n(1) == the character after the next one.
 @[direct_array_access; inline]
 pub fn (ss &TextScanner) peek_n(n int) int {
 	if ss.pos + n < ss.ilen {

@@ -10971,7 +10971,96 @@ fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
 	t.generic_typeof_smartcasts = []SmartcastContext{}
 	cloned := t.clone_generic_node_from(node, args_ids, true, 0)
 	t.generic_typeof_smartcasts = outer_smartcasts
+	t.note_generic_result_copies(cloned)
 	return cloned
+}
+
+// note_generic_result_copies makes each read of a parameter that the instance `fn_id`
+// returns as its `!T` a copy, as in `return x[0]`, `return x[0]!` or `return x.field`. The
+// caller owns the value of every `!T`, but the check of the generic body doesn't know `T`,
+// so it can't decide this. A returned local that is bound to such a read gets its copy there:
+// a later statement can free the element, as `delete_last()` does in a `pop` method.
+fn (mut t Transformer) note_generic_result_copies(fn_id NodeId) {
+	if isnil(t.tc) || !t.valid_node_id(fn_id) { return }
+	node := t.node_value(fn_id)
+	if node.kind != .fn_decl || !has_shape(t.normalize_type_alias(node.typ), .result_type) {
+		return
+	}
+	mut params := map[string]bool{}
+	mut returned := []NodeId{}
+	mut decls := []NodeId{}
+	for i in 0 .. node.children_count {
+		child_id := t.child(node, i)
+		if !t.valid_node_id(child_id) { continue }
+		child := t.node_value(child_id)
+		if child.kind == .param {
+			params[child.value_text()] = true
+		} else {
+			t.collect_returns_and_decls(child_id, mut returned, mut decls)
+		}
+	}
+	mut locals := map[string]bool{}
+	for value_id in returned {
+		value := t.node_value(value_id)
+		if value.kind == .ident {
+			locals[value.value_text()] = true
+		} else if t.generic_result_read_root(value_id) in params {
+			t.tc.note_generated_result_copy(value_id)
+		}
+	}
+	for decl_id in decls {
+		decl := t.node_value(decl_id)
+		local := t.child_value(decl, 0)
+		read_id := t.generic_result_read_source(t.child(decl, 1))
+		if local.kind == .ident && local.value_text() in locals
+			&& t.generic_result_read_root(read_id) in params {
+			t.tc.note_generated_result_copy(read_id)
+		}
+	}
+}
+
+// collect_returns_and_decls adds the value of each `return value` and each `name := value`
+// below `id` that belong to the same function.
+fn (t &Transformer) collect_returns_and_decls(id NodeId, mut returned []NodeId, mut decls []NodeId) {
+	if !t.valid_node_id(id) { return }
+	node := t.node_value(id)
+	if node.kind in [.fn_literal, .lambda_expr] { return }
+	if node.kind == .return_stmt && node.children_count == 1 {
+		value_id := t.generic_result_read_source(t.first_child(node))
+		if t.valid_node_id(value_id) { returned << value_id }
+	} else if node.kind == .decl_assign && node.children_count == 2 {
+		if t.valid_node_id(t.first_child(node)) { decls << id }
+	}
+	for i in 0 .. node.children_count {
+		t.collect_returns_and_decls(t.child(node, i), mut returned, mut decls)
+	}
+}
+
+// generic_result_read_source returns the read `x[0]` of `x[0]!`, `x[0] or {}` and `(x[0])`.
+fn (t &Transformer) generic_result_read_source(id NodeId) NodeId {
+	source_id := t.unwrap_parens(id)
+	if !t.valid_node_id(source_id) { return source_id }
+	node := t.node_value(source_id)
+	if node.kind == .or_expr && node.children_count > 0 {
+		return t.unwrap_parens(t.first_child(node))
+	}
+	return source_id
+}
+
+// generic_result_read_root returns the name `x` of a field or an element read such as
+// `x.names[0]`, or an empty string for any other expression.
+fn (t &Transformer) generic_result_read_root(id NodeId) string {
+	mut cur := id
+	mut reads := false
+	for t.valid_node_id(cur) {
+		node := t.node_value(cur)
+		if node.kind == .ident { return if reads { node.value_text() } else { '' } }
+		is_read := node.kind == .selector || (node.kind == .index && node.value_text() != 'range')
+		if (!is_read && node.kind != .paren) || node.children_count == 0 { return '' }
+		reads = reads || is_read
+		cur = t.first_child(node)
+	}
+	return ''
 }
 
 // clone_generic_fn_header clones the generic function `node` without its body:

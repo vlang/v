@@ -2461,6 +2461,9 @@ fn (t &Transformer) visible_builtin_struct_lookup_name(name_id u32) ?u32 {
 // transform_in_expr transforms transform in expr data for transform.
 fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_membership(id, node) { return value }
+	}
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
 	rhs := t.node_value(rhs_id)
@@ -4480,6 +4483,10 @@ pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 // make_call_typed builds make call typed data for transform.
 pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	call_id := t.make_call_expr_typed(t.make_ident(fn_name), args, typ_id)
+	if args.len == 1 && (fn_name in ['drop_owned', 'builtin.drop_owned']
+		|| fn_name.starts_with('drop_owned_T_') || fn_name.starts_with('builtin.drop_owned_T_')) {
+		t.mark_drop_owned_destructor_used(args[0])
+	}
 	// `__v_` calls are C-generator intrinsics, not declarations in the
 	// semantic function table. Keep them unresolved so Cgen recognizes them.
 	if !fn_name.starts_with('__v_') {
@@ -4530,6 +4537,19 @@ fn (mut t Transformer) mark_fn_used(fn_name string) {
 	if fn_name == '' || !t.has_any_used_fns() { return }
 	t.mark_used_fn_key(fn_name)
 	t.mark_used_fn_key(c_name(fn_name))
+}
+
+// Synthetic drop_owned calls are inserted after markused, so they must keep the
+// destructor of their argument type themselves.
+fn (mut t Transformer) mark_drop_owned_destructor_used(arg_id NodeId) {
+	if arg_id < 0 || isnil(t.tc) { return }
+	$if ownership ? {
+		typ := t.tc.parse_type(t.node_type(arg_id))
+		method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+		for receiver in t.tc.ownership_drop_methods_for_type(typ) {
+			t.mark_fn_used_name('${flat.source_type_name(receiver)}.${method}')
+		}
+	}
 }
 
 // make_call_expr_typed builds make call expr typed data for transform.
