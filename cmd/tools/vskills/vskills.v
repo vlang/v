@@ -8,18 +8,28 @@
 //
 // Usage:
 //   v skills list                    list the bundled catalog and what is installed
+//   v skills list --from ...         list the skills an MCP server advertises
 //   v skills add <name>              install one bundled skill into this project
+//   v skills add <name> --from ...   install a skill an MCP server advertises
 //   v skills add <name> --global     install it for the current user
 //   v skills remove <name>           uninstall it from this project
 //   v skills update [<name>...]      refresh installed skills whose bundle changed
 //   v skills path <name>             print where a skill is installed
 module main
 
+import crypto.sha256
+import encoding.base64
+import json2 as json
+import mcp
+import mcp.vfs
 import os
+import rand
 import v.skills
 
 const usage = 'Usage: v skills list [--global]\n' +
+	'       v skills list --from (--http URL | --stdio -- CMD ARGS...)\n' +
 	'       v skills add <name> [--global] [--force] [--dry-run]\n' +
+	'       v skills add <name> --from (--http URL | --stdio -- CMD ARGS...)\n' +
 	'       v skills remove <name> [--global] [--dry-run]\n' +
 	'       v skills update [<name>...] [--global] [--force] [--dry-run]\n' +
 	'       v skills path <name> [--global]\n' +
@@ -28,6 +38,11 @@ const usage = 'Usage: v skills list [--global]\n' +
 	'  --global      use ~/.agents/skills instead of the project directory\n' +
 	'  --force       overwrite an already installed skill of the same name\n' +
 	'  --dry-run     report what would happen without writing anything\n' +
+	'  --from        read the skills an MCP server advertises: list and add only\n' +
+	'  --http <url>  with --from: read a Streamable HTTP endpoint\n' +
+	'  --stdio --    with --from: run a stdio server; everything after -- is its command\n' +
+	'  --name <name> with --from: name the server in messages\n' +
+	'  --bearer-token-env <var>  with --from: read an HTTP bearer token from <var>\n' +
 	'  -h, --help    show this help and exit\n' +
 	'\n' +
 	'Skills are installed into .agents/skills/<name>/, which the coding agents\n' +
@@ -61,7 +76,12 @@ pub fn (o Output) text() string {
 
 // fn main runs the command line and prints what the subcommand reported.
 fn main() {
-	passed := os.args[1..].filter(it != '--')
+	// A leading `--` is dropped, as before, but later ones are kept: after
+	// `--stdio`, `--` is the delimiter before the server command. A stray `--`
+	// elsewhere is ignored by the option parser, which is what the old
+	// blanket filter did.
+	raw := os.args[1..]
+	passed := if raw.len > 0 && raw[0] == '--' { raw[1..] } else { raw }
 	args := if passed.len > 0 && passed[0] == 'skills' { passed[1..] } else { passed }
 	if args.len == 0 || args[0] in ['-h', '--help', 'help'] {
 		print(usage)
@@ -89,17 +109,33 @@ fn main() {
 // run_at runs one subcommand against the bundled skills in `vroot`, with `base` as
 // the project root.
 fn run_at(vroot string, base string, args []string) Output {
+	mut argv := args.clone()
+	for argv.len > 0 && argv[0] == '--' {
+		argv = argv[1..]
+	}
+	if argv.len == 0 {
+		return Output{
+			errors: ['v skills: name a subcommand']
+			code:   1
+		}
+	}
 	// The flags are read from the whole command line, so `--help` works without a
 	// subcommand in front of it.
-	if args.len > 0 && args[0] in ['-h', '--help', 'help'] {
+	if argv[0] in ['-h', '--help', 'help'] {
 		return Output{
 			lines: usage.split_into_lines()
 		}
 	}
-	opts := parse_options(args[1..], base)
+	opts := parse_options(argv[1..], base)
 	if opts.help {
 		return Output{
 			lines: usage.split_into_lines()
+		}
+	}
+	if opts.problem != '' {
+		return Output{
+			errors: ['v skills: ${opts.problem}']
+			code:   1
 		}
 	}
 	if opts.bad_flag != '' {
@@ -108,7 +144,21 @@ fn run_at(vroot string, base string, args []string) Output {
 			code:   1
 		}
 	}
-	match args[0] {
+	if opts.from {
+		if opts.server.uri == '' && opts.server.command.len == 0 {
+			return Output{
+				errors: ['v skills: --from needs a server: --http URL or --stdio -- CMD ARGS...']
+				code:   1
+			}
+		}
+		if argv[0] !in ['list', 'add'] {
+			return Output{
+				errors: ['v skills: --from is only supported by list and add']
+				code:   1
+			}
+		}
+	}
+	match argv[0] {
 		'list' {
 			return list(vroot, opts)
 		}
@@ -144,6 +194,10 @@ pub mut:
 	force bool
 	// dry_run reports without writing.
 	dry_run bool
+	// from selects a remote MCP server instead of the bundled catalog.
+	from bool
+	// server is the remote server `--from` reads.
+	server vfs.ServerSpec
 	// names are the skill names the user named.
 	names []string
 	// help is set when the user asked for the usage text.
@@ -152,15 +206,76 @@ pub mut:
 	// silently ignored argument: a typo in `--dry-run` must not become a real
 	// install.
 	bad_flag string
+	// problem holds a recognised option that is missing its value.
+	problem string
 }
 
 // parse_options reads the flags and the skill names out of `args`.
+//
+// `--from` switches to a remote server and is followed by the same selection
+// flags `v mcp mount` reads: `--http URL`, or `--stdio -- CMD ARGS...` where
+// everything after `--` belongs to the server.
 fn parse_options(args []string, base string) Options {
 	mut opts := Options{
 		scope: .project_root
 		base:  base
 	}
-	for arg in args {
+	// The server selection is collected here and assigned once: ServerSpec's
+	// fields are immutable.
+	mut uri := ''
+	mut server_name := ''
+	mut bearer := ''
+	mut command := []string{}
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg == '--from' {
+			opts.from = true
+			i++
+			continue
+		}
+		if opts.from {
+			match arg {
+				'--http' {
+					if i + 1 >= args.len {
+						opts.problem = '--http needs a URL'
+						return opts
+					}
+					uri = args[i + 1]
+					i += 2
+					continue
+				}
+				'--name' {
+					if i + 1 >= args.len {
+						opts.problem = '--name needs a value'
+						return opts
+					}
+					server_name = args[i + 1]
+					i += 2
+					continue
+				}
+				'--bearer-token-env' {
+					if i + 1 >= args.len {
+						opts.problem = '--bearer-token-env needs a variable name'
+						return opts
+					}
+					bearer = args[i + 1]
+					i += 2
+					continue
+				}
+				'--stdio' {
+					if i + 2 >= args.len || args[i + 1] != '--' {
+						opts.problem = '--stdio takes the server command after --'
+						return opts
+					}
+					uri = 'stdio://'
+					command = args[i + 2..].clone()
+					i = args.len
+					continue
+				}
+				else {}
+			}
+		}
 		match arg {
 			'--global' {
 				opts.scope = .home_dir
@@ -174,22 +289,37 @@ fn parse_options(args []string, base string) Options {
 			'-h', '--help' {
 				opts.help = true
 			}
+			'--' {
+				// A separator that is not part of a stdio target is ignored, so
+				// `v skills add -- alpha` keeps working as it did.
+			}
 			else {
 				if arg.starts_with('-') {
 					if opts.bad_flag == '' {
 						opts.bad_flag = arg
 					}
+					i++
 					continue
 				}
 				opts.names << arg
 			}
 		}
+		i++
+	}
+	opts.server = vfs.ServerSpec{
+		uri:              uri
+		name:             server_name
+		bearer_token_env: bearer
+		command:          command
 	}
 	return opts
 }
 
 // list prints the bundled catalog and where each skill stands in both scopes.
 fn list(vroot string, opts Options) Output {
+	if opts.from {
+		return list_remote(opts)
+	}
 	project_dir := skills.target_dir(.project_root, opts.base)
 	global_dir := skills.target_dir(.home_dir, '')
 	catalog := skills.catalog(vroot)
@@ -288,6 +418,9 @@ fn add(vroot string, opts Options) Output {
 			code:   1
 		}
 	}
+	if opts.from {
+		return add_remote(opts)
+	}
 	dir := target(opts)
 	mut out := Output{}
 	mut failed := false
@@ -331,6 +464,442 @@ fn report_add(result skills.InstallResult, force bool) string {
 	}
 	verb := if force { 'reinstalled' } else { 'installed' }
 	return '${result.skill}: ${verb} ${result.written.len} file(s) at ${result.path}'
+}
+
+// Remote ingest: read the skills an MCP server advertises.
+//
+// The server is selected with the same flags `v mcp mount` reads. A skill is a
+// directory of files whose manifest carries a SHA-256 digest and a size for
+// each; a file is written only after both match, and the whole skill is staged
+// in a temporary directory, so a failure halfway leaves nothing installed.
+
+// RemoteParams is the cursor payload of the paginated Skills methods.
+struct RemoteParams {
+	cursor string @[omitempty]
+}
+
+// GetParams is the payload of `skills/get`.
+struct GetParams {
+	uri string
+}
+
+// ReadParams is the payload of `resources/read`.
+struct ReadParams {
+	uri string
+}
+
+// DirectoryParams is the payload of `resources/directory/read`.
+struct DirectoryParams {
+	uri    string
+	cursor string @[omitempty]
+}
+
+// SkillsPage is one page of `skills/list`. It keeps only the fields the
+// command uses, because the CacheableResult fields are absent on the older
+// wire.
+struct SkillsPage {
+	skills      []mcp.Skill
+	next_cursor string @[json: nextCursor]
+}
+
+// SkillEntry is the `skills/get` result.
+struct SkillEntry {
+	skill mcp.Skill
+}
+
+// DirectoryPage is one page of `resources/directory/read`.
+struct DirectoryPage {
+	resources   []mcp.Resource
+	next_cursor string @[json: nextCursor]
+}
+
+// RemoteFile is one file a skill advertises, with what is known about its
+// content. A dynamic skill's directory entries carry no digest, and may carry
+// no size either.
+struct RemoteFile {
+	uri    string
+	digest string
+mut:
+	size     int
+	has_size bool
+}
+
+// SkillFrontmatter is the part of a SKILL.md front matter the command reads.
+struct SkillFrontmatter {
+	name        string
+	description string
+}
+
+// connect_remote connects and initializes one server.
+fn connect_remote(spec vfs.ServerSpec) !&mcp.Client {
+	mut client := vfs.connect_spec(spec)!
+	client.initialize() or {
+		client.close()
+		return err
+	}
+	return client
+}
+
+// target_label names a server in messages.
+fn target_label(spec vfs.ServerSpec) string {
+	if spec.command.len > 0 {
+		return 'stdio server `${spec.command.join(' ')}`'
+	}
+	return spec.uri
+}
+
+// remote_skills lists every skill the server advertises, following pagination.
+fn remote_skills(mut client mcp.Client) ![]mcp.Skill {
+	mut all := []mcp.Skill{}
+	mut cursor := ''
+	mut seen := map[string]bool{}
+	for {
+		page := client.request[RemoteParams, SkillsPage]('skills/list', RemoteParams{
+			cursor: cursor
+		})!
+		all << page.skills
+		if page.next_cursor == '' {
+			return all
+		}
+		if page.next_cursor in seen {
+			return error('skills/list repeats the cursor `${page.next_cursor}`')
+		}
+		seen[page.next_cursor] = true
+		cursor = page.next_cursor
+	}
+}
+
+// skill_root strips the SKILL.md file name from a skill URI.
+fn skill_root(uri string) string {
+	if uri.ends_with('/SKILL.md') {
+		return uri[..uri.len - '/SKILL.md'.len]
+	}
+	return uri
+}
+
+// skill_path is the URI path after `skill://`.
+fn skill_path(uri string) string {
+	return skill_root(uri).trim_string_left('skill://')
+}
+
+// skill_frontmatter decodes the SKILL.md front matter a server listed.
+fn skill_frontmatter(skill mcp.Skill) SkillFrontmatter {
+	text := skill.frontmatter.trim_space()
+	if text == '' {
+		return SkillFrontmatter{}
+	}
+	return json.decode[SkillFrontmatter](text) or { SkillFrontmatter{} }
+}
+
+// skill_name is the name a skill is known by: its front matter name, or the
+// last path segment when the server did not list one.
+fn skill_name(skill mcp.Skill) string {
+	name := skill_frontmatter(skill).name.trim_space()
+	if name != '' {
+		return name
+	}
+	path := skill_path(skill.uri)
+	index := path.last_index('/') or { return path }
+	return path[index + 1..]
+}
+
+// find_advertised returns the advertised skill the user named. The full URI
+// path (`project/v-lang`) matches first, so two sources advertising the same
+// front matter name stay distinguishable; the bare name is accepted after that.
+fn find_advertised(advertised []mcp.Skill, name string) ?mcp.Skill {
+	for skill in advertised {
+		if skill_path(skill.uri) == name {
+			return skill
+		}
+	}
+	for skill in advertised {
+		if skill_name(skill) == name {
+			return skill
+		}
+	}
+	return none
+}
+
+// list_remote prints the skills one MCP server advertises.
+fn list_remote(opts Options) Output {
+	label := target_label(opts.server)
+	mut client := connect_remote(opts.server) or {
+		return Output{
+			errors: ['v skills: could not connect to ${label}: ${err.msg()}']
+			code:   1
+		}
+	}
+	defer {
+		client.close()
+	}
+	advertised := remote_skills(mut client) or {
+		return Output{
+			errors: ['v skills: ${label} did not list skills: ${err.msg()}']
+			code:   1
+		}
+	}
+	in_project := skills.installed(skills.target_dir(.project_root, opts.base))
+	in_global := skills.installed(skills.target_dir(.home_dir, ''))
+	mut out := Output{
+		lines: ['remote: ${label}', '']
+	}
+	if advertised.len == 0 {
+		out.lines << 'the server advertises no skills'
+	}
+	for skill in advertised {
+		name := skill_name(skill)
+		out.lines << name
+		description := skill_frontmatter(skill).description.trim_space()
+		if description != '' {
+			out.lines << '\t${description}'
+		}
+		out.lines << '\t${skill.uri}'
+		out.lines << '\tstatus: ${remote_marker(name, in_project, in_global)}'
+	}
+	return out
+}
+
+// remote_marker says where an advertised skill is already installed.
+fn remote_marker(name string, in_project []string, in_global []string) string {
+	mut marks := []string{}
+	if name in in_project {
+		marks << 'project'
+	}
+	if name in in_global {
+		marks << 'global'
+	}
+	if marks.len == 0 {
+		return 'not installed'
+	}
+	return marks.join(', ')
+}
+
+// add_remote installs the advertised skills the user named.
+fn add_remote(opts Options) Output {
+	label := target_label(opts.server)
+	mut client := connect_remote(opts.server) or {
+		return Output{
+			errors: ['v skills: could not connect to ${label}: ${err.msg()}']
+			code:   1
+		}
+	}
+	defer {
+		client.close()
+	}
+	advertised := remote_skills(mut client) or {
+		return Output{
+			errors: ['v skills: ${label} did not list skills: ${err.msg()}']
+			code:   1
+		}
+	}
+	mut out := Output{}
+	mut failed := false
+	for name in opts.names {
+		found := find_advertised(advertised, name) or {
+			out.errors << 'v skills: ${label} does not advertise `${name}`'
+			failed = true
+			continue
+		}
+		result := install_remote(mut client, found, opts) or {
+			out.errors << 'v skills: could not install `${name}`: ${err.msg()}'
+			failed = true
+			continue
+		}
+		out.lines << report_add(result, opts.force)
+	}
+	if failed {
+		out.code = 1
+	}
+	return out
+}
+
+// install_remote fetches one skill, verifies every file, and installs it.
+//
+// The files are staged under a temporary directory named after the skill, so
+// `skills.install` sees a bundle whose directory name matches its front matter
+// and does the atomic swap and provenance record it already does for a bundled
+// skill. A file reaches the staging directory only after its digest and size
+// matched.
+fn install_remote(mut client mcp.Client, skill mcp.Skill, opts Options) !skills.InstallResult {
+	name := skill_name(skill)
+	skills.validate_name(name)!
+	got := client.request[GetParams, SkillEntry]('skills/get', GetParams{
+		uri: skill.uri
+	})!
+	manifest := remote_manifest(mut client, got.skill)!
+	if manifest.len == 0 {
+		return error('the server lists no files for `${name}`')
+	}
+	if manifest.len > mcp.max_skill_resources {
+		return error('${manifest.len} files exceed the ${mcp.max_skill_resources} file limit')
+	}
+	staging := os.join_path(os.vtmp_dir(), 'vskills-${rand.uuid_v4()}')
+	stage := os.join_path_single(staging, name)
+	defer {
+		os.rmdir_all(staging) or {}
+	}
+	os.mkdir_all(stage)!
+	root := skill_root(got.skill.uri)
+	mut seen := map[string]bool{}
+	mut total := 0
+	for file in manifest {
+		relative := remote_relative_path(root, file.uri)!
+		if relative in seen {
+			return error('the manifest lists `${relative}` twice')
+		}
+		seen[relative] = true
+		data := read_remote_file(mut client, file.uri)!
+		verify_remote_file(file, data)!
+		total += data.len
+		if total > mcp.max_skill_bytes {
+			return error('the skill is over the ${mcp.max_skill_bytes} byte limit')
+		}
+		destination := os.join_path(stage, relative)
+		os.mkdir_all(os.dir(destination))!
+		os.write_file(destination, data.bytestr())!
+	}
+	if skills.entry_file !in seen {
+		return error('the server did not serve `${skills.entry_file}` for `${name}`')
+	}
+	staged := skills.Skill{
+		name:      name
+		directory: stage
+		files:     skills.list_files(stage)
+	}
+	return skills.install(staged, target(opts), skills.InstallOptions{
+		force:   opts.force
+		dry_run: opts.dry_run
+	})
+}
+
+// remote_manifest returns the files of a skill: the manifest array it was
+// listed with, or, for a dynamic skill, every file found by walking its
+// directory resources.
+fn remote_manifest(mut client mcp.Client, skill mcp.Skill) ![]RemoteFile {
+	if resources := skill.resources_array() {
+		mut files := []RemoteFile{cap: resources.len}
+		for resource in resources {
+			files << RemoteFile{
+				uri:      resource.uri
+				digest:   resource.digest
+				size:     resource.size
+				has_size: true
+			}
+		}
+		return files
+	}
+	if skill.is_dynamic() {
+		return walk_remote_directories(mut client, skill_root(skill.uri))!
+	}
+	return error('the skill manifest is neither a file list nor "dynamic"')
+}
+
+// walk_remote_directories lists a dynamic skill by following
+// `resources/directory/read` from its root. A directory is visited once, so a
+// server that links one back to its parent cannot loop the walk.
+fn walk_remote_directories(mut client mcp.Client, root string) ![]RemoteFile {
+	mut files := []RemoteFile{}
+	mut pending := [root]
+	mut visited := map[string]bool{}
+	for pending.len > 0 {
+		dir := pending.pop()
+		if dir in visited {
+			continue
+		}
+		visited[dir] = true
+		mut cursor := ''
+		mut seen := map[string]bool{}
+		for {
+			page := client.request[DirectoryParams, DirectoryPage]('resources/directory/read',
+				DirectoryParams{
+					uri:    dir
+					cursor: cursor
+				})!
+			for resource in page.resources {
+				if resource.mime_type == mcp.directory_mime_type {
+					pending << resource.uri
+					continue
+				}
+				if files.len >= mcp.max_skill_resources {
+					return error('the skill lists more than ${mcp.max_skill_resources} files')
+				}
+				mut entry := RemoteFile{
+					uri: resource.uri
+				}
+				if size := resource.size {
+					entry.size = size
+					entry.has_size = true
+				}
+				files << entry
+			}
+			if page.next_cursor == '' {
+				break
+			}
+			if page.next_cursor in seen {
+				return error('resources/directory/read repeats the cursor `${page.next_cursor}`')
+			}
+			seen[page.next_cursor] = true
+			cursor = page.next_cursor
+		}
+	}
+	return files
+}
+
+// read_remote_file reads one skill file through `resources/read` and returns
+// its bytes: the text block of a text resource, the decoded blob otherwise.
+fn read_remote_file(mut client mcp.Client, uri string) ![]u8 {
+	result := client.request[ReadParams, mcp.ReadResourceResult]('resources/read', ReadParams{
+		uri: uri
+	})!
+	if result.contents.len == 0 {
+		return error('resources/read returned no contents for `${uri}`')
+	}
+	mut block := result.contents[0]
+	for content in result.contents {
+		if content.uri == uri {
+			block = content
+			break
+		}
+	}
+	if block.blob != '' {
+		return base64.decode(block.blob)
+	}
+	return block.text.bytes()
+}
+
+// verify_remote_file checks the bytes against the manifest. A dynamic file
+// carries nothing to check against; every advertised digest and size must
+// match, and a mismatch is never written.
+fn verify_remote_file(file RemoteFile, data []u8) ! {
+	if file.digest != '' {
+		expected := if file.digest.starts_with('sha256:') {
+			file.digest
+		} else {
+			'sha256:${file.digest}'
+		}
+		actual := 'sha256:${sha256.hexhash(data.bytestr())}'
+		if expected.to_lower() != actual {
+			return error('digest mismatch for `${file.uri}`: expected ${expected}, got ${actual}')
+		}
+	}
+	if file.has_size && data.len != file.size {
+		return error('size mismatch for `${file.uri}`: expected ${file.size}, got ${data.len}')
+	}
+}
+
+// remote_relative_path turns a file URI under the skill root into the path it
+// installs at, refusing anything that could escape the staging directory.
+fn remote_relative_path(root string, uri string) !string {
+	if !uri.starts_with(root + '/') {
+		return error('`${uri}` is outside the skill directory `${root}`')
+	}
+	relative := uri[root.len + 1..]
+	for part in relative.split('/') {
+		if part == '' || part == '.' || part == '..' || part.contains('\\') || part.contains(':') {
+			return error('invalid skill file path `${relative}`')
+		}
+	}
+	return relative
 }
 
 // HeldSkill is a skill `update` did not refresh, with the state that stopped it.

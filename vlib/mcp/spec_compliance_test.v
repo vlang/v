@@ -1653,3 +1653,87 @@ fn test_serve_stdio_transport_compiles_after_monomorphize() {
 	}
 	assert writer.len == 0
 }
+
+// tasks_request_2026 builds a 2026-07-28 tasks request declaring the Tasks
+// extension capability.
+fn tasks_request_2026(id int, method string, fields string) string {
+	mut body := fields.trim_space()
+	if body.len >= 2 && body[0] == `{` && body[body.len - 1] == `}` {
+		body = body[1..body.len - 1]
+	}
+	mut members := []string{}
+	if body != '' {
+		members << body
+	}
+	members << '"_meta":{"io.modelcontextprotocol/protocolVersion":"${protocol_version_2026_07_28}",' +
+		'"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}'
+	return Request{
+		id:     encode_id(id)
+		method: method
+		params: '{${members.join(',')}}'
+	}.encode()
+}
+
+// tasks_compliance_handler creates a task and returns it instead of a tool
+// result.
+fn tasks_compliance_handler(ctx Context, _ string) !ToolResult {
+	mut server := ctx.server
+	task := server.create_task(TaskConfig{})!
+	return ToolResult{
+		task: task
+	}
+}
+
+fn test_tasks_get_result_matches_detailed_task_schema() {
+	mut server := new_server(
+		name:         'tasks-server'
+		version:      '1.0.0'
+		enable_tasks: true
+	)
+	task := server.create_task(TaskConfig{
+		ttl_ms:           60000
+		poll_interval_ms: 1000
+	})!
+	get := server.dispatch_message(tasks_request_2026(2, 'tasks/get',
+		'{"taskId":${json.encode(task.task_id)}}'), stdio_session_id, .stdio)!
+	response := decode_response(get.response)!
+	assert response.error.code == 0
+	// GetTaskResult is Result & DetailedTask: the standard result shape plus
+	// every required Task field.
+	assert response.result.contains('"resultType":"complete"')
+	assert response.result.contains('"taskId":${json.encode(task.task_id)}')
+	assert response.result.contains('"status":"working"')
+	assert response.result.contains('"createdAt":')
+	assert response.result.contains('"lastUpdatedAt":')
+	assert response.result.contains('"ttlMs":60000')
+	assert response.result.contains('"pollIntervalMs":1000')
+	assert !response.result.contains('"resultType":"task"')
+
+	server.complete_task(task.task_id, '{"content":[{"type":"text","text":"ok"}],"isError":false}')!
+	completed := server.dispatch_message(tasks_request_2026(3, 'tasks/get',
+		'{"taskId":${json.encode(task.task_id)}}'), stdio_session_id, .stdio)!
+	completed_response := decode_response(completed.response)!
+	assert completed_response.error.code == 0
+	assert completed_response.result.contains('"status":"completed"')
+	assert completed_response.result.contains('"result":{"content"')
+}
+
+fn test_create_task_result_discriminator_matches_spec() {
+	mut server := new_server(
+		name:         'tasks-server'
+		version:      '1.0.0'
+		enable_tasks: true
+	)
+	server.add_tool(Tool{ name: 'slow' }, tasks_compliance_handler)!
+	call := server.dispatch_message(tasks_request_2026(2, 'tools/call',
+		'{"name":"slow","arguments":{}}'), stdio_session_id, .stdio)!
+	response := decode_response(call.response)!
+	assert response.error.code == 0
+	// CreateTaskResult is Result & Task, discriminated by resultType "task".
+	assert response.result.contains('"resultType":"task"')
+	assert response.result.contains('"taskId":')
+	assert response.result.contains('"status":"working"')
+	assert response.result.contains('"createdAt":')
+	assert response.result.contains('"lastUpdatedAt":')
+	assert response.result.contains('"ttlMs":null')
+}
