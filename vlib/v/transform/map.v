@@ -2184,12 +2184,7 @@ fn (mut t Transformer) transform_map_index_or_expr(id NodeId, node Node) NodeId 
 	}
 	prelude << t.make_decl_assign_typed(key_name, key_expr, info.key_storage_type)
 	prelude << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, info.base_type, key_name), flat.source_type_voidptr)
-	if !isnil(t.tc) && t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
-		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(info.key_type)) {
-		prelude << t.make_call_stmt('drop_owned', [
-			t.make_ident(key_name),
-		])
-	}
+	t.append_owned_map_lookup_key_drop(info, key_name, mut prelude)
 	prelude << t.make_staging_value_decl(val_name, result_type)
 	move_found_value := !isnil(t.tc) && t.tc.ownership_index_read_moves_value(expr_id)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(info.value_type))
@@ -2522,6 +2517,17 @@ fn (mut t Transformer) append_owned_map_set_key_cleanup(key_name string, cleanup
 		return
 	}
 	result << t.make_if_with_skip_ownership_drops(t.make_ident(existing_name), t.make_block_skip_scope_drops([drop_stmt]), t.make_empty())
+}
+
+// append_owned_map_lookup_key_drop destroys the key temporary of a lookup, when the key
+// expression made a new value. The lookup only reads the key, and the pointer that it
+// returns points into the map.
+fn (mut t Transformer) append_owned_map_lookup_key_drop(info MapIndexInfo, key_name string, mut result []NodeId) {
+	if isnil(t.tc) || !t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
+		|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(info.key_type)) {
+		return
+	}
+	result << t.make_call_stmt('drop_owned', [t.make_ident(key_name)])
 }
 
 // map_key_expr_creates_owned_value includes ownership-bearing expressions recognized by

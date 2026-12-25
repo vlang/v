@@ -132,10 +132,8 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 	if 'total' in g.policies[g.function_name] {
 		return g.failure(node, 'total functions require a termination proof for every loop')
 	}
-	// The effects of an iteration must reach the state after the loop. A call
-	// that its signature can describe is not worth an approximated body.
-	if g.in_defer || g.validating_defer || g.in_contract
-		|| g.constant_stack.len > 0 || g.describes_calls {
+	// A call that its signature can describe is not worth an approximated body.
+	if g.in_contract || g.constant_stack.len > 0 || g.describes_calls {
 		return g.failure(node, budget)
 	}
 	mut changes := LoopChanges{}
@@ -167,7 +165,12 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		if g.deferred.len != deferred {
 			return g.failure(node, 'a defer in a loop beyond the expansion budget is unsupported')
 		}
-		mut stable := g.loop_facts(head) == before
+		reached := g.loop_facts(head)
+		mut stable := reached == before
+		// Arrays that an iteration shares are shared at the start of the next one.
+		for name in reached.shared_at_head {
+			if name !in before.shared_at_head { changes.shared[name] = true }
+		}
 		for back in outcome.backs {
 			if back.path == 'false' { continue }
 			if g.add_changes(node, head, back, mut changes)! { stable = false }
@@ -300,6 +303,7 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		} else if loop.key !in ['', '_'] {
 			iteration.bindings[loop.key] = Binding{ value: typed_index }
 		}
+		g.loop_step = loop.key
 		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
 			iteration)!
 	} else if loop.form == .dictionary {
@@ -472,6 +476,20 @@ fn can_be_vague(value Value) bool {
 	return value.typ == .opaque && value.interface_name == '' && value.present == ''
 }
 
+// is_loop_object reports whether a hidden name is the one of an object that an iteration
+// allocated. The next iteration, and the next pass, allocate another one.
+fn is_loop_object(name string, head State) bool {
+	return name.starts_with('@heap') && name !in head.bindings
+}
+
+fn lasting_names(names map[string]bool, head State) int {
+	mut count := 0
+	for name, _ in names {
+		if !is_loop_object(name, head) { count++ }
+	}
+	return count
+}
+
 // loop_facts collects what translating an iteration can establish for all of
 // the function, such as escaped locals. An iteration starts with these facts.
 fn (g &Generator) loop_facts(head State) LoopFacts {
@@ -483,9 +501,9 @@ fn (g &Generator) loop_facts(head State) LoopFacts {
 		}
 	}
 	return LoopFacts{
-		escaped:        g.escaped.len
-		headers:        g.escaped_headers.len
-		roots:          g.snapshot_roots.len
+		escaped:        lasting_names(g.escaped, head)
+		headers:        lasting_names(g.escaped_headers, head)
+		roots:          g.snapshot_roots.keys().filter(!is_loop_object(it, head)).len
 		casts:          g.smart_cast_roots.len
 		shares_locals:  g.shares_locals
 		aliases_memory: g.aliases_memory

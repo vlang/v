@@ -2,6 +2,14 @@ module verify
 
 import v.flat
 
+// is_loop_clause reports whether a statement states an invariant or a measure of its loop.
+fn (g &Generator) is_loop_clause(id flat.NodeId) bool {
+	node := g.a.node(id)
+	return node.kind == .assert_stmt && node.children_count == 2
+		&& g.a.child_node(node, 1).kind == .string_literal
+		&& g.a.child_node(node, 1).value in ['invariant', 'decreases']
+}
+
 fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	saved := g.in_induction
 	g.in_induction = true
@@ -23,6 +31,18 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 			form:      .conditional
 			condition: parts[1]
 		}, 'a loop without a body is unsupported here', mut state)!
+		return
+	}
+	if parts.len > 3 && node.value == '' && g.a.node(parts[0]).kind == .empty
+		&& g.a.node(parts[1]).kind != .empty && g.a.node(parts[2]).kind == .empty
+		&& g.contains_value_branch(parts[1]) && !g.is_loop_clause(parts[3]) {
+		// `for d.accept(`,`)! { ... }` can leave the function in its condition.
+		g.in_induction = saved
+		g.arbitrary_loop(node, ArbitraryLoop{
+			form:      .conditional
+			condition: parts[1]
+			body:      parts[3..]
+		}, 'value branches in loop conditions are unsupported', mut state)!
 		return
 	}
 	if parts.len < 4 || node.value != '' || g.a.node(parts[0]).kind != .empty
@@ -74,7 +94,8 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	mut writes := map[string]bool{}
 	for id in body { g.loop_writes(id, mut writes) }
 	for name, binding in state.bindings.clone() {
-		if !binding.is_mut { continue }
+		// `unsafe` code can assign to a variable that is not `mut`.
+		if !binding.is_mut && !writes[name] { continue }
 		value := binding.value
 		// Element writes are recorded as `name[]`, map writes included.
 		if value.typ == .dictionary && (writes[name] || writes['${name}[]']) {
@@ -102,7 +123,7 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	g.memory_epoch++
 	if g.shares_locals { g.refresh_shared(node, mut state)! }
 	g.loop_conditions(invariants, 'assume', mut state)!
-	guard := g.expression(parts[1], mut state)!
+	guard := g.known_condition(node, g.expression(parts[1], mut state)!)
 	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
 	mut iteration := State{
 		bindings: state.bindings.clone()
@@ -147,45 +168,49 @@ fn (mut g Generator) loop_conditions(ids []flat.NodeId, phase string, mut state 
 	}
 }
 
+// record_write notes the local that a write to the place `id` changes: `x`, the elements
+// `x[]` of an array or a map, or the field `x.name` that the place is in.
+fn (g &Generator) record_write(id flat.NodeId, mut writes map[string]bool) {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return }
+	mut node := g.a.node(g.unwrap_value(id))
+	mut part := ''
+	for node.children_count > 0 {
+		if node.kind == .index {
+			part = '[]'
+		} else if node.kind == .selector {
+			part = '.${node.value}'
+		} else if node.kind == .prefix && node.op == .mul {
+			part = ''
+		} else {
+			return
+		}
+		node = g.a.node(g.unwrap_value(g.a.child(node, 0)))
+	}
+	if node.kind != .ident { return }
+	writes['${node.value}${part}'] = true
+	// The header of a string or an array.
+	if part in ['.len', '.cap', '.data', '.str', '.offset', '.flags'] { writes[node.value] = true }
+}
+
 fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 	if id == flat.empty_node { return }
 	node := g.a.node(id)
-	if node.kind == .index_assign && node.children_count == 2 {
-		index := g.a.child_node(node, 0)
-		if index.kind == .index && index.children_count == 2 {
-			owner := g.a.child_node(index, 0)
-			if owner.kind == .selector && owner.children_count == 1 {
-				// An element of a struct's array field changes that field.
-				writes['${g.a.child_node(owner, 0).value}.${owner.value}'] = true
-			} else {
-				writes['${owner.value}[]'] = true
-			}
-		}
-	}
-	if node.kind == .expr_stmt && node.children_count == 1 {
-		expr := g.a.child_node(node, 0)
-		if is_append(expr) { writes[g.a.child_node(expr, 0).value] = true }
-		if expr.kind == .postfix && expr.op in [.inc, .dec] && expr.children_count == 1 {
-			target := g.a.child_node(expr, 0)
-			if target.kind == .selector && target.children_count == 1 {
-				writes['${g.a.child_node(target, 0).value}.${target.value}'] = true
-			} else {
-				writes[target.value] = true
-			}
-		}
+	if node.kind == .infix && is_append(node) { g.record_write(g.a.child(node, 0), mut writes) }
+	if node.kind == .postfix && node.children_count == 1 {
+		g.record_write(g.a.child(node, 0), mut writes)
 	}
 	if node.kind == .call && node.children_count > 0 {
 		// `mut` arguments and method receivers can be changed by the callee.
 		callee := g.a.child_node(node, 0)
 		if callee.kind == .selector && callee.children_count == 1 {
-			writes[g.a.child_node(callee, 0).value] = true
+			g.record_write(g.a.child(callee, 0), mut writes)
 		}
 		for child in g.a.children_of(node)[1..] {
 			argument := g.a.node(child)
-			if argument.is_mut { writes[argument.value] = true }
+			if argument.is_mut { g.record_write(child, mut writes) }
 			// The callee can write through an address.
 			if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1 {
-				writes[g.a.child_node(argument, 0).value] = true
+				g.record_write(g.a.child(argument, 0), mut writes)
 			}
 		}
 	}
@@ -193,13 +218,8 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 		// Conservatively treat every asm operand as written, including inputs.
 		for child in g.a.children_of(node) { writes[g.a.node(child).value] = true }
 	}
-	if node.kind in [.assign, .selector_assign] && node.children_count == 2 {
-		lhs := g.a.child_node(node, 0)
-		if lhs.kind == .ident {
-			writes[lhs.value] = true
-		} else if lhs.kind == .selector && lhs.children_count == 1 {
-			writes['${g.a.child_node(lhs, 0).value}.${lhs.value}'] = true
-		}
+	if node.kind in [.assign, .selector_assign, .index_assign] && node.children_count == 2 {
+		g.record_write(g.a.child(node, 0), mut writes)
 	}
 	// `a, b = x, y` lists its targets at even positions, and `a, b = f()` as
 	// the first child and the children after the call.
@@ -217,10 +237,7 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 			}
 			ids
 		}
-		for target in targets {
-			lhs := g.a.node(target)
-			if lhs.kind == .ident { writes[lhs.value] = true }
-		}
+		for target in targets { g.record_write(target, mut writes) }
 	}
 	for child in g.a.children_of(node) { g.loop_writes(child, mut writes) }
 }

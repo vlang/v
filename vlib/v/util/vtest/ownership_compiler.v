@@ -51,3 +51,11 @@ fn shared_ownership_compiler() ?string {
 	}
 	return os.real_path(shared)
 }
+
+// windows_job_repeats_the_gcc_job reports whether the test runs in a CI job for another C compiler
+// than GCC on Windows. A test that uses the MinGW gcc in every Windows job, whatever compiler
+// the job is for, does the same work in each. If that work takes minutes, such as building an
+// ownership compiler, leave it to the `gcc-windows-self-tests` job.
+pub fn windows_job_repeats_the_gcc_job() bool {
+	return os.getenv('GITHUB_JOB') in ['msvc-windows-self-tests', 'tcc-windows']
+}

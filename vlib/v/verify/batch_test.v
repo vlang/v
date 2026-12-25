@@ -15,8 +15,8 @@ fn batch_config() ?SolverConfig {
 	}
 }
 
-fn goal(name string, line int, holds bool, dependencies []string) Obligation {
-	return Obligation{
+fn goal(name string, line int, holds bool, dependencies []string) &Obligation {
+	return &Obligation{
 		kind:          .proof
 		function_name: name
 		file:          'batch.v'
@@ -33,7 +33,7 @@ mut:
 	lines []string
 }
 
-fn results(goals []Obligation, config SolverConfig, jobs int) ![]string {
+fn results(goals []&Obligation, config SolverConfig, jobs int) ![]string {
 	mut seen := &Seen{}
 	check_all(goals, config, jobs, fn [mut seen] (result CheckResult) {
 		seen.lines << '${result.obligation.line} ${result.status} ${result.detail.all_before(':')}'
@@ -43,7 +43,7 @@ fn results(goals []Obligation, config SolverConfig, jobs int) ![]string {
 
 fn test_results_keep_their_order_for_any_number_of_jobs() ! {
 	config := batch_config() or { return }
-	mut goals := []Obligation{}
+	mut goals := []&Obligation{}
 	for line in 1 .. 90 { goals << goal('f${line % 7}', line, line % 5 != 0, []) }
 	expected := results(goals, config, 1)!
 	assert expected.len == goals.len
@@ -82,7 +82,7 @@ fn test_dependencies_block_goals_that_use_unproved_contracts() ! {
 
 fn test_an_infeasible_precondition_blocks_the_body() ! {
 	config := batch_config() or { return }
-	infeasible := Obligation{
+	infeasible := &Obligation{
 		...goal('f', 1, true, [])
 		kind: .precondition_satisfiable
 	}
@@ -97,7 +97,7 @@ fn test_an_infeasible_precondition_blocks_the_body() ! {
 
 fn test_the_first_solver_error_ends_the_run() ! {
 	config := batch_config() or { return }
-	broken := Obligation{
+	broken := &Obligation{
 		...goal('f', 2, true, [])
 		smtlib: '(assert (not_a_function 1))\n(check-sat)\n'
 	}
@@ -123,7 +123,7 @@ fn test_jobs_share_a_new_proof_cache() ! {
 		cache_dir: directory
 	}
 	// Equal queries reach the cache at the same time.
-	mut goals := []Obligation{}
+	mut goals := []&Obligation{}
 	for line in 1 .. 60 { goals << goal('f', line, line % 9 != 0, []) }
 	statuses := results(goals, base, 1)!.map(it.split(' ')[1])
 	assert results(goals, config, 8)!.map(it.split(' ')[1]) == statuses

@@ -2,6 +2,21 @@ module verify
 
 import v.flat
 
+// is_modeled_worker reports whether the proof can follow the result of a thread.
+fn (g &Generator) is_modeled_worker(node &flat.Node, state State) bool {
+	if g.in_contract || g.constant_stack.len > 0 || node.value != 'spawn'
+		|| node.children_count != 1 || node.is_detached_spawn() {
+		return true
+	}
+	call := g.a.child_node(node, 0)
+	if call.kind != .call || call.children_count == 0 { return true }
+	callee := g.a.child_node(call, 0)
+	if callee.kind != .ident || callee.children_count != 0 { return false }
+	function := g.functions[callee.value] or { return callee.value !in g.signatures }
+	return callee.value in state.bindings || (function.parameters.all(it.typ.is_scalar())
+		&& function.result_type.is_scalar())
+}
+
 // A worker receives scalar snapshots and cannot access caller storage. Keep
 // its completion path private until wait, including postcondition assumptions.
 fn (mut g Generator) spawn_worker(node &flat.Node, mut state State) !Value {
@@ -60,7 +75,12 @@ fn (mut g Generator) spawn_statement(node &flat.Node, mut state State) ! {
 		}
 	} else {
 		mut name := callee.value
-		if callee.kind == .index && callee.children_count > 0
+		if g.is_computed_callee(callee) && callee.kind in [.fn_literal, .index] {
+			// `spawn fn [ch] (x int) { ... }(1)`
+			literal := if callee.kind == .index { g.a.child(callee, 0) } else { g.a.child(call, 0) }
+			g.forget_value(literal, mut state)!
+			name = ''
+		} else if callee.kind == .index && callee.children_count > 0
 			&& g.a.child_node(callee, 0).kind == .ident {
 			// `spawn handle[A, X](mut conn)`
 			name = g.a.child_node(callee, 0).value
@@ -68,17 +88,23 @@ fn (mut g Generator) spawn_statement(node &flat.Node, mut state State) ! {
 			return g.failure(node, 'expected a spawned function')
 		}
 		if name in state.bindings { return g.failure(node, 'expected a spawned function') }
-		signature := g.signatures[name] or { return g.failure(node, 'unknown worker') }
-		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
-			|| g.conditional_functions[name] {
-			return g.failure(node, 'a spawned function with preconditions, range or invariant parameters is unsupported')
+		if name != '' {
+			signature := g.signatures[name] or { return g.failure(node, 'unknown worker') }
+			if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
+				|| g.conditional_functions[name] {
+				return g.failure(node, 'a spawned function with preconditions, range or invariant parameters is unsupported')
+			}
 		}
 	}
 	active := arguments.len > 1 && arguments.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
-	for argument in arguments {
+	for index, argument in arguments {
 		if active { restart_operand(marks, mut state) }
 		g.hand_over(argument, mut state)!
+		if callee.kind != .selector || callee.children_count != 1
+			|| g.a.child_node(callee, 0).value == 'C' || g.can_take_address(callee.value, index + 1) {
+			g.expose_argument(argument, callee, index, state)!
+		}
 		if active { marks << g.order_mark(true, state) }
 	}
 	if active {

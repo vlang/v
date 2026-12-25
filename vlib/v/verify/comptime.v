@@ -90,7 +90,13 @@ fn comptime_split(text string, op string) (string, string, bool) {
 // `T`, `T.unaliased_typ`, `field.typ` or `method.return_type`.
 fn reads_metadata(text string) bool {
 	path := text.trim_space()
-	return path != '' && path.split('.').all(is_comptime_flag_name(it))
+	// `method.args[0].typ`
+	return path != '' && path.split('.').all(fn (part string) bool {
+		name := part.all_before('[')
+		index := part[name.len..]
+		return is_comptime_flag_name(name) && (index == '' || (index.len > 2 && index.ends_with(']')
+			&& index[1..index.len - 1].bytes().all(it.is_digit())))
+	})
 }
 
 // comptime_atom names the unknown answer to a question about a type or about

@@ -519,6 +519,9 @@ fn main() {
 	}
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
+	if vtest.windows_job_repeats_the_gcc_job() {
+		return
+	}
 	cc := $if windows { 'gcc' } $else { 'clang' }
 	mut native_flags := [...sum_fixed_pointer_libc_flags(), ...sum_fixed_pointer_signal_flags()]
 	$if linux {
@@ -582,6 +585,9 @@ fn main() {
 }
 
 fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
+	if vtest.windows_job_repeats_the_gcc_job() {
+		return
+	}
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }

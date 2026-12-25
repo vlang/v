@@ -106,11 +106,11 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 					continue
 				}
 				// The captures of a function literal come before its parameters.
+				// `mut p &T` rebinds a pointer of the caller.
+				rebinds := child.op == .amp && child.is_mut && template_name == ''
 				if (body.len > 0 && node.kind != .fn_literal)
-					|| requires.len + ensures.len + return_bindings.len > 0 || child.op !in [
-					.none,
-					.dot,
-				] || child.children_count != 0 {
+					|| requires.len + ensures.len + return_bindings.len > 0
+					|| (child.op !in [.none, .dot] && !rebinds) || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
 				}
 				if child.value != '_' && child.value in names {
@@ -119,7 +119,9 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 				// The body sees a variadic parameter `...T` as `[]T`.
 				variadic := child.typ_text().starts_with('...')
 				declared := if variadic { '[]' + child.typ_text()[3..] } else { child.typ_text() }
-				parameter := if template_name != '' && child.typ_text() == template_name {
+				parameter := if rebinds {
+					Parameter{ node: child_id, name: child.value, typ: .opaque }
+				} else if template_name != '' && child.typ_text() == template_name {
 					Parameter{ node: child_id, name: child.value, typ: .type_parameter }
 				} else if opaque_generics && type_names(declared).any(it in generics) {
 					// Any type that mentions a type parameter is unmodeled; `[]T` is
@@ -743,6 +745,10 @@ fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State
 const option_type_name = '?'
 
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
+	if !g.in_contract && node.children_count > 0
+		&& g.a.child_node(node, 0).value == '__v_isreftype' {
+		return g.fresh_scalar(g.source_text(node), .boolean)
+	}
 	mut outputs := []Value{}
 	value := g.call_with_results(node, mut state, false, false, mut outputs)!
 	if value.present != '' {
@@ -775,7 +781,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	mut argument_ids := []flat.NodeId{}
 	mut target := callee.value
 	mut concrete := Scalar.void
-	if callee.kind == .index {
+	if callee.kind == .index && !g.is_computed_callee(callee) {
 		target, concrete = g.generic_target(callee)!
 		if target in state.bindings {
 			return g.failure(node, 'calls through local bindings are unsupported')
@@ -783,6 +789,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	} else if callee.kind == .selector && callee.children_count == 2 && callee.value == '$' {
 		if named || worker { return g.failure(node, 'unsupported compile-time method call') }
 		return g.reflected_call(node, callee, mut state)
+	} else if g.is_enum_parser(callee, state) {
+		// `Color.from(x)!`: V generates the function.
+		if named || worker { return g.failure(node, 'unsupported call of a generated function') }
+		return g.unknown_call(node, mut state)
 	} else if callee.kind == .selector {
 		if int(callee_id) !in g.method_targets
 			&& g.conditional_functions.keys().any(it.ends_with('.${callee.value}')) {
@@ -795,14 +805,19 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if callee.children_count == 1 {
 			if root := g.address_root(g.a.child(callee, 0)) {
 				if g.smart_cast_roots[root] {
-					if named || worker {
+					if worker {
 						return g.failure(node, 'methods of a value checked with `is` are unsupported')
 					}
 					receiver_id := g.a.child(callee, 0)
 					start := g.order_mark(true, state)
 					receiver := g.forgotten_value(receiver_id, mut state)!
-					return g.unknown_method_call(node, receiver_id, receiver, callee.value, start, mut
-						state)
+					result := g.unknown_method_call(node, receiver_id, receiver, callee.value,
+						start, mut state)!
+					if !named { return result }
+					// `a, b := x.f()`
+					for _ in 0 .. wanted { outputs << Value{ typ: .opaque } }
+					g.abstract_present = g.fresh_scalar('the call succeeded', .boolean).term
+					return Value{ typ: .void }
 				}
 			}
 		}
@@ -832,6 +847,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 					return g.abstract_method_call(node, callee, method, worker, false, mut state)
 				}
 				g.abstract_outputs = []
+				g.named_wanted = wanted
+				defer { g.named_wanted = 0 }
 				g.abstract_method_call(node, callee, method, worker, true, mut state)!
 				outputs << g.abstract_outputs
 				return Value{
@@ -858,6 +875,17 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		return g.function_value_call(node, state.bindings[callee.value].value, named || worker, mut
 			state)
+	}
+	if g.is_computed_callee(callee) {
+		if worker || (g.can_change(callee_id) && callee.kind == .cast_expr) {
+			return g.failure(node, 'unsupported indirect call')
+		}
+		if callee.kind == .call && g.a.children_of(node)[1..].any(g.can_change(it)) {
+			return g.failure(node, 'unsupported indirect call')
+		}
+		g.forget_value(callee_id, mut state)!
+		if named { return g.unknown_results(node, wanted, mut state, mut outputs) }
+		return g.unknown_call(node, mut state)
 	}
 	if g.is_unknown_function(target) && callee.kind == .ident {
 		if worker { return g.failure(node, 'an unknown function cannot be spawned') }
@@ -922,17 +950,19 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if declaration.template_name != '' && concrete == .void {
 		// An inferred call such as `same(x)` makes the template be checked
 		// with its type parameter unmodeled; the call uses its signature.
-		if named || worker || !g.can_abstract(target) || !g.template_is_opaque(target) {
+		if worker || !g.can_abstract(target) || !g.template_is_opaque(target) {
 			return g.failure(node, 'generic calls require an explicit scalar type argument')
 		}
+		if named { return g.abstract_results(node, target, argument_ids, mut state, mut outputs) }
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
 	if declaration.generic_names.len > 0 {
 		// The body was checked with unmodeled type parameters; a call uses the
 		// declared signature only.
-		if named || worker || concrete != .void || !g.can_abstract(target) {
+		if worker || concrete != .void || !g.can_abstract(target) {
 			return g.failure(node, 'calls to generic functions with unmodeled type parameters are unsupported')
 		}
+		if named { return g.abstract_results(node, target, argument_ids, mut state, mut outputs) }
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
 	if !is_group && !named && !worker && concrete == .void && declaration.requires.len == 0
@@ -943,6 +973,13 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
 	function := if concrete == .void { declaration } else { declaration.specialize(concrete) }
+	if !named && !worker && function.return_bindings.len > 0 {
+		// `f(x)` as a statement, or as the last one of a branch that gives several values.
+		mut results := []Value{}
+		g.call_with_results(node, mut state, true, false, mut results)!
+		for result in results { g.escape_value(result, state) }
+		return Value{ typ: .opaque }
+	}
 	if named != (function.return_bindings.len > 0) {
 		return g.failure(node, 'multiple returns require direct destructuring or forwarding of the call')
 	}
@@ -1051,6 +1088,15 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		param := g.a.node(parameter.node)
 		if condition := g.range_condition(param, param.typ_text(), converted) {
 			g.safety(node, 'argument in ${param.typ_text()} range', condition, mut state)
+		}
+		if parameter.typ == .array && converted.typ == .array && converted.element_type == .opaque
+			&& parameter.element_type != .opaque && parameter.fixed_length < 0
+			&& converted.fixed_length < 0 && !g.in_contract && !g.declares_checked_types() {
+			// The elements are not modeled here, but the callee knows their type.
+			g.escape_value(converted, state)
+			term := g.fresh_array(parameter.element_type)
+			g.escaped_terms[term] = true
+			converted = Value{ ...converted, element_type: parameter.element_type, term: term }
 		}
 		if parameter.typ in [.array, .text] && (converted.element_type != parameter.element_type
 			|| (parameter.typ == .array && converted.fixed_length != parameter.fixed_length)) {
@@ -1323,8 +1369,14 @@ fn (g &Generator) callee_summary(summary map[string]bool, target string) bool {
 // unseen code, which can write through any pointer kept by an earlier call.
 fn (mut g Generator) unseen_call_effects(node &flat.Node, target string, argument_ids []flat.NodeId, mut state State) ! {
 	if g.callee_summary(g.escapes, target) {
-		for id in argument_ids {
+		parameters := g.functions[target].parameters
+		for index, id in argument_ids {
 			argument := g.a.node(id)
+			if index < parameters.len && parameters.len == argument_ids.len
+				&& parameters[index].typ.is_scalar() && !parameters[index].is_mut {
+				// The callee keeps a copy of a number.
+				continue
+			}
 			operand := if argument.kind == .prefix && argument.op == .amp
 				&& argument.children_count == 1 {
 				g.a.child(argument, 0)
@@ -1434,8 +1486,22 @@ fn (g &Generator) is_builtin_panic(call &flat.Node, local bool) bool {
 // needs. Other calls only use the signature.
 fn (g &Generator) arguments_fit(function Function, argument_ids []flat.NodeId, state State) bool {
 	if argument_ids.len != function.parameters.len { return true }
+	mut targets := map[string]bool{}
 	for index, parameter in function.parameters {
 		argument := g.a.node(argument_ids[index])
+		if parameter.typ == .reference {
+			// Two parameters that name one local are not independent.
+			mut target := g.address_root(if argument.kind == .prefix && argument.op == .amp {
+				g.a.child(argument, 0)
+			} else {
+				argument_ids[index]
+			}) or { '' }
+			if binding := state.bindings[target] {
+				if binding.value.typ == .reference { target = binding.value.target }
+			}
+			if target != '' && targets[target] { return false }
+			targets[target] = true
+		}
 		if parameter.is_mut {
 			g.mut_argument(argument, parameter, argument_ids[index], state) or { return false }
 		} else if parameter.typ == .reference && argument.kind == .ident {
@@ -1730,9 +1796,10 @@ fn (mut g Generator) unknown_call(node &flat.Node, mut state State) !Value {
 	arguments := g.a.children_of(node)[1..]
 	active := arguments.len > 1 && arguments.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
-	for argument in arguments {
+	for index, argument in arguments {
 		if active { restart_operand(marks, mut state) }
 		g.hand_over(argument, mut state)!
+		g.expose_argument(argument, g.a.child_node(node, 0), index, state)!
 		if active { marks << g.order_mark(true, state) }
 	}
 	if active {
@@ -1826,6 +1893,36 @@ fn (mut g Generator) unknown_results(node &flat.Node, wanted int, mut state Stat
 	return Value{
 		typ: .void
 	}
+}
+
+// is_enum_parser reports whether a call names the function `from` that V generates for
+// an enum.
+fn (g &Generator) is_enum_parser(callee &flat.Node, state State) bool {
+	if callee.kind != .selector || callee.value != 'from' || callee.children_count != 1 {
+		return false
+	}
+	owner := g.a.child_node(callee, 0)
+	name := if owner.kind == .selector && owner.children_count == 1
+		&& g.a.child_node(owner, 0).kind == .ident {
+		'${g.a.child_node(owner, 0).value}.${owner.value}'
+	} else if owner.kind == .ident {
+		owner.value
+	} else {
+		return false
+	}
+	if name.all_before('.') in state.bindings { return false }
+	key := g.type_key_at(owner, name)
+	return (key in g.enums || g.computed_enums[key]) && '${key}.from' !in g.functions
+		&& '${key}.from' !in g.signatures
+}
+
+// is_computed_callee reports whether a call names no function, but a value: a cast, the
+// result of a call or a function literal, also one with type arguments.
+fn (g &Generator) is_computed_callee(callee &flat.Node) bool {
+	if callee.kind == .index && callee.children_count > 0 {
+		return g.a.child_node(callee, 0).kind == .fn_literal
+	}
+	return callee.kind in [.cast_expr, .call, .fn_literal]
 }
 
 // is_unknown_function reports whether a call names no function of the loaded files,
