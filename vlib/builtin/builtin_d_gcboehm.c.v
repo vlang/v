@@ -91,11 +91,11 @@ $if linux && livemain ? {
 	#flag -rdynamic
 }
 
-// Windows TinyCC compiles the collector from source, unless `-d dynamic_boehm` asks for the
-// archive. The prebuilt `thirdparty/tcc/lib/libgc.a` was built without NO_WRAP_MARK_SOME, and
-// no `#flag` can change an archive: a thread's first collection hung in `signal()` when a
-// stopped thread held the C heap lock (#31518).
-$if (use_bundled_libgc ? && !(linux && sharedlive ?)) || (windows && tinyc && !dynamic_boehm ?) {
+// Windows TinyCC compiles the collector from source. The prebuilt
+// `thirdparty/tcc/lib/libgc.a` was built without NO_WRAP_MARK_SOME, and no `#flag` can
+// change an archive: a thread's first collection hung in `signal()` when a stopped thread
+// held the C heap lock (#31518). `-d dynamic_boehm` alone still links that archive.
+$if (use_bundled_libgc ?&& !(linux && sharedlive ?)) || (windows && tinyc && !dynamic_boehm ?) {
 	#flag -I @VEXEROOT/thirdparty/libgc/include
 	#flag -DALL_INTERIOR_POINTERS=1
 	$if windows && tinyc {

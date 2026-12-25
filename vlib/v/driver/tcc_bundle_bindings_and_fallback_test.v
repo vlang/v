@@ -121,17 +121,22 @@ fn test_copied_bundled_tcc_builds_a_program_on_macos() {
 }
 
 fn windows_tinyc_gc_flags(bundled bool, thread_local bool, more_defines ...string) []string {
-	mut prefs := pref.new_preferences()
-	prefs.target = pref.target_from('windows', 'amd64') or { panic(err) }
-	prefs.ccompiler = 'tinyc'
-	prefs.user_defines = ['gcboehm']
-	prefs.user_defines << more_defines
+	mut defines := more_defines.clone()
 	if bundled {
-		prefs.user_defines << 'use_bundled_libgc'
+		defines << 'use_bundled_libgc'
 	}
 	if !thread_local {
-		prefs.user_defines << 'no_gc_thread_local_alloc'
+		defines << 'no_gc_thread_local_alloc'
 	}
+	return boehm_gc_flags('windows', 'tinyc', defines)
+}
+
+fn boehm_gc_flags(target_os string, compiler string, defines []string) []string {
+	mut prefs := pref.new_preferences()
+	prefs.target = pref.target_from(target_os, 'amd64') or { panic(err) }
+	prefs.ccompiler = compiler
+	prefs.user_defines = ['gcboehm']
+	prefs.user_defines << defines
 	for define in prefs.user_defines {
 		prefs.compile_values[define] = 'true'
 	}
@@ -154,6 +159,12 @@ fn test_windows_tinyc_dynamic_boehm_links_the_library_without_a_source_build() {
 	flags := windows_tinyc_gc_flags(false, true, 'dynamic_boehm')
 	assert flags.any(it == '-lgc'), flags.str()
 	assert !flags.any(it.contains('gc_tinyc_windows.o')), flags.str()
+}
+
+fn test_linux_tinyc_keeps_the_prebuilt_collector() {
+	flags := boehm_gc_flags('linux', 'tinyc', [])
+	assert flags.any(it.replace('\\', '/').ends_with('/thirdparty/tcc/lib/libgc.a')), flags.str()
+	assert !flags.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), flags.str()
 }
 
 fn windows_target_tinyc() ?string {
