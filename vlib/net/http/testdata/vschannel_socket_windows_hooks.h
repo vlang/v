@@ -8,9 +8,9 @@
 #include <winsock2.h>
 #include <windows.h>
 
-#ifndef WSA_FLAG_NO_HANDLE_INHERIT
-#define WSA_FLAG_NO_HANDLE_INHERIT 0x80
-#endif
+/* The value of WSA_FLAG_NO_HANDLE_INHERIT, under a name of its own: the code under test has to
+ * bring the real name itself where the headers of a compiler lack it. */
+#define V_SCHANNEL_TEST_NO_HANDLE_INHERIT 0x80
 
 static int v_schannel_test_inheritable_sockets = 0;
 
@@ -22,7 +22,7 @@ static int v_schannel_test_inheritable_socket_count(void)
 
 static SOCKET v_schannel_test_WSASocketW(int af, int type, int protocol, LPWSAPROTOCOL_INFOW info, GROUP g, DWORD flags)
 {
-	if ((flags & WSA_FLAG_NO_HANDLE_INHERIT) == 0) {
+	if ((flags & V_SCHANNEL_TEST_NO_HANDLE_INHERIT) == 0) {
 		v_schannel_test_inheritable_sockets++;
 	}
 	return WSASocketW(af, type, protocol, info, g, flags);

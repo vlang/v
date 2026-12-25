@@ -5,9 +5,9 @@
 #include <mbedtls/ssl.h>
 #include <mbedtls/net_sockets.h>
 
-#ifndef WSA_FLAG_NO_HANDLE_INHERIT
-#define WSA_FLAG_NO_HANDLE_INHERIT 0x80
-#endif
+/* The value of WSA_FLAG_NO_HANDLE_INHERIT, under a name of its own: the code under test has to
+ * bring the real name itself where the headers of a compiler lack it. */
+#define V_MBEDTLS_TEST_NO_HANDLE_INHERIT 0x80
 
 /* Test-only wrappers for four calls that the generated V code makes. The mbedtls library is compiled
  * apart, so its own calls are not affected. */
@@ -125,7 +125,7 @@ static SOCKET v_mbedtls_test_WSASocketW(int af, int type, int protocol, LPWSAPRO
 		WSASetLastError(WSAEMFILE);
 		return INVALID_SOCKET;
 	}
-	if ((flags & WSA_FLAG_NO_HANDLE_INHERIT) == 0) {
+	if ((flags & V_MBEDTLS_TEST_NO_HANDLE_INHERIT) == 0) {
 		v_mbedtls_test_inheritable_sockets++;
 	}
 	SOCKET handle = WSASocketW(af, type, protocol, info, g, flags);

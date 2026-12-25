@@ -218,3 +218,19 @@ fn test_dial_goes_on_to_the_next_address_when_a_socket_is_refused() ! {
 	// at the second one, so the code of the second one is what the dial reports.
 	check_failed_dial('localhost', free_port(.ip)!, 1, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
 }
+
+// The two counters that the tests above expect to stand still have to count. This test comes
+// last, because it leaves both of them above zero.
+fn test_the_hooks_count_an_inheritable_socket_and_a_free_of_a_closed_socket() ! {
+	inheritable := C.v_mbedtls_test_inheritable_socket_count()
+	handle := int(C.WSASocketW(i32(net.AddrFamily.ip), i32(net.SocketType.tcp), 0, 0,
+		0, u32(C.WSA_FLAG_OVERLAPPED)))
+	assert handle > 0
+	assert C.v_mbedtls_test_inheritable_socket_count() == inheritable + 1
+	net.close(handle)!
+	stale_frees := C.v_mbedtls_test_stale_free_count()
+	mut ctx := C.mbedtls_net_context{}
+	ctx.fd = handle
+	C.mbedtls_net_free(&ctx)
+	assert C.v_mbedtls_test_stale_free_count() == stale_frees + 1
+}

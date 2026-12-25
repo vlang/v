@@ -148,3 +148,18 @@ fn test_schannel_alpn_probe_socket_is_not_inheritable() ! {
 		})!
 	}
 }
+
+// The counter that the tests above expect to stand still has to count. This test comes last,
+// because it leaves the counter above zero.
+fn test_the_hook_counts_a_socket_that_is_made_inheritable() ! {
+	inheritable := C.v_schannel_test_inheritable_socket_count()
+	handle := int(C.socket(i32(net.AddrFamily.ip), i32(net.SocketType.tcp), 0))
+	assert handle > 0
+	net.close(handle)!
+	assert C.v_schannel_test_inheritable_socket_count() == inheritable + 1
+	without_the_flag := int(C.WSASocketW(i32(net.AddrFamily.ip), i32(net.SocketType.tcp),
+		0, 0, 0, u32(C.WSA_FLAG_OVERLAPPED)))
+	assert without_the_flag > 0
+	net.close(without_the_flag)!
+	assert C.v_schannel_test_inheritable_socket_count() == inheritable + 2
+}
