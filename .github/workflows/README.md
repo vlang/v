@@ -211,8 +211,9 @@ Each new `dev` push cancels their previous runs on the branch.
 
 `compiler_suite_ci.yml` is the only pull request workflow that runs all of `vlib/v/`. Workflows
 for a regression run only its own tests; add the sources that they cover to the paths of
-`compiler_suite_ci.yml`. Set `bootstrap-fallback: 'true'` for the setup action in jobs that run
-`./v self` next: they replace the compiler, so an optimized build would be thrown away.
+`compiler_suite_ci.yml`. Set `bootstrap-fallback: 'true'` for the setup action in pull request jobs
+that run `./v self` next, which replaces the compiler, or only a few tests: optimizing the compiler
+takes 5 to 16 minutes. The input works on Unix and Windows, and a prebuilt compiler still wins.
 
 The main CI lanes use `github.ref == 'refs/heads/master'` for manual and scheduled
 jobs and filter workflow completion triggers to `master`. The POSIX capture workflow

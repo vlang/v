@@ -41,6 +41,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "C backend bootstrap failed" }
       - uses: ./.github/actions/setup-v
         with:
+          # Optimizing the compiler takes longer than the tests that use it.
+          bootstrap-fallback: 'true'
           symlink: 'false'
       - name: Verify formatting and original DLL tests
         shell: pwsh
