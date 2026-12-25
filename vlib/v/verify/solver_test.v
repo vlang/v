@@ -130,15 +130,47 @@ fn test_solver_configuration_rejects_unbounded_resource_limits() {
 	}
 }
 
-fn test_solver_budgets_are_resource_based_with_no_internal_wall_timeout() {
+fn test_solver_budgets_are_resource_based_and_the_watchdog_decides_first() {
 	query := solver_query('(check-sat)', SolverConfig{ resource_limit: 123, timeout_ms: 456 })
 	assert query.contains('(set-option :rlimit 123)')
 	assert !query.contains(':timeout')
-	assert solver_arguments('file ; literal.smt2', SolverConfig{}) == ['-smt2', 'file ; literal.smt2']
+	assert solver_arguments('file ; literal.smt2', SolverConfig{}) == ['-smt2', 'file ; literal.smt2',
+		'-T:15']
 	cvc5 := SolverConfig{ kind: .cvc5, resource_limit: 123, timeout_ms: 456 }
 	assert solver_arguments('file ; literal.smt2', cvc5) == ['--lang=smt2', '--rlimit-per=123',
-		'file ; literal.smt2']
+		'--tlimit=11000', 'file ; literal.smt2']
 	assert !solver_query('(check-sat)', cvc5).contains(':timeout')
+}
+
+// A killed verifier has no watchdog, so the solver has to stop by itself.
+fn test_z3_stops_without_its_verifier() ! {
+	solver := os.find_abs_path_of_executable('z3') or {
+		eprintln('SKIP z3 time limit: install z3 on PATH')
+		return
+	}
+	path := os.join_path(os.temp_dir(), 'v_verify_limit_${rand.uuid_v4()}.smt2')
+	os.write_file(path, '(set-logic QF_BV)
+(declare-fun a () (_ BitVec 128))
+(declare-fun b () (_ BitVec 128))
+(assert (= (bvmul a b) #x00000000f000000000000d43f0000001))
+(assert (bvugt a #x00000000000000000000000000000001))
+(assert (bvugt b #x00000000000000000000000000000001))
+(assert (bvult a #x00000000000000010000000000000000))
+(assert (bvult b #x00000000000000010000000000000000))
+(check-sat)
+')!
+	defer {
+		os.rm(path) or {}
+	}
+	arguments := solver_arguments(path, SolverConfig{ timeout_ms: 1 })
+	limit := arguments.last()
+	assert limit == '-T:11'
+	// The same option with a shorter time, to keep the test quick.
+	result := os.exec([solver, ...arguments[..arguments.len - 1], '-T:1'])
+	assert result.output.trim_space() == 'timeout'
+	// Even if it were read, such an answer is not a result.
+	parse_solver_status(SolverOutput{ stdout: result.output }) or { return }
+	assert false, 'accepted a timeout as an answer'
 }
 
 fn test_unknown_reason_parser_does_not_accept_proof_or_extra_commands() ! {
@@ -196,7 +228,8 @@ fn test_solver_process_uses_literal_paths_and_cleans_up_query_files() ! {
 		// The script's own location, passed literally by Process, identifies the marker.
 		os.write_file(executable, r'#!/bin/sh
 [ "$1" = "-smt2" ] || exit 9
-[ "$#" = 2 ] || exit 10
+[ "$3" = "-T:15" ] || exit 11
+[ "$#" = 3 ] || exit 10
 printf "%s" "$2" > "${0%/*}/query-path"
 printf "unsat\n"
 ')!
@@ -224,14 +257,15 @@ fn test_cvc5_process_gets_its_own_protocol_options_and_unsigned_model() ! {
 		os.write_file(executable, r'#!/bin/sh
 [ "$1" = "--lang=smt2" ] || exit 9
 [ "$2" = "--rlimit-per=1000000" ] || exit 10
-[ "$#" = 3 ] || exit 11
+[ "$3" = "--tlimit=15000" ] || exit 13
+[ "$#" = 4 ] || exit 11
 model=
 while IFS= read -r line; do
   case "$line" in
     *":timeout"*) exit 12 ;;
     *"(get-value"*) model=yes ;;
   esac
-done < "$3"
+done < "$4"
 printf "sat\n"
 if [ "$model" = yes ]; then
   printf "((p0 #b11111111111111111111111111111111))\n"
