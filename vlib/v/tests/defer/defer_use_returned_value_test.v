@@ -54,3 +54,24 @@ fn f() int {
 fn test_res_in_defer_blocks_with_many_statements_works() {
 	assert f() == 123
 }
+
+fn (mut test Test) choose(first bool) (int, string) {
+	defer {
+		test.a = $res(0)
+		test.b = $res(1)
+	}
+	if first {
+		return 1, 'first'
+	}
+	return 2, 'second'
+}
+
+fn test_defer_reads_the_selected_return() {
+	mut test := Test{}
+	test.choose(true)
+	assert test.a == 1
+	assert test.b == 'first'
+	test.choose(false)
+	assert test.a == 2
+	assert test.b == 'second'
+}

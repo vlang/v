@@ -154,6 +154,7 @@ mut:
 	c_fn_ids                 map[string]int
 	c_fn_types               map[string]TypeID
 	label_blocks             map[string]BlockID
+	defer_result_value       ValueID
 	defer_body_ids           []flat.NodeId
 	defer_active_slots       map[flat.NodeId]ValueID
 	defer_body_enabled       map[flat.NodeId]bool
@@ -10231,6 +10232,7 @@ fn (mut b Builder) reset_function_state() {
 	b.break_labels.clear()
 	b.continue_labels.clear()
 	b.pending_loop_label = ''
+	b.defer_result_value = 0
 	b.defer_body_ids.clear()
 	b.defer_active_slots.clear()
 	b.defer_body_enabled.clear()
@@ -10663,7 +10665,10 @@ fn (mut b Builder) build_stmt(id flat.NodeId) {
 						val = b.build_option_value(ret_type, expr_node.kind != .none_expr, val)
 					}
 				}
+				saved_result := b.defer_result_value
+				b.defer_result_value = val
 				b.emit_deferred_stmts()
+				b.defer_result_value = saved_result
 				b.emit1(.ret, b.void_type, val)
 			} else {
 				b.emit_void_return()
@@ -12471,6 +12476,20 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 		.assign, .selector_assign, .index_assign {
 			b.build_stmt(id)
 			return b.m.get_or_add_const(b.i64_type, '0')
+		}
+		.defer_result {
+			ret_type := b.m.funcs[b.cur_func].typ
+			// A lexical scope can exit before the function returns.
+			value := if b.defer_result_value != 0 {
+				b.defer_result_value
+			} else {
+				b.default_value_for_type(ret_type)
+			}
+			index := types.defer_result_index(node) or { -1 }
+			if index >= 0 {
+				return b.load_struct_field_from_value(value, ret_type, 'arg${index}')
+			}
+			return value
 		}
 		.dump_expr {
 			if node.children_count > 0 {
