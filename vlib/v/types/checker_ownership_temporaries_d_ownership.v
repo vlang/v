@@ -127,11 +127,18 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	tc.ownership.temporaries_ready = false
 	tc.ownership.temporary_summaries = map[int]OwnershipTemporarySummary{}
 	tc.ownership.temporary_generic_results = map[u64]bool{}
+	// A `C.*` name normally names a C declaration (`C.rmdir`), whose short name
+	// can collide with a V function (`os.rmdir`) and poison its summary. Struct
+	// methods of a type named `C` also have `C.*` names, so keep those V bodies.
+	mut c_prefixed_v_fns := map[string]bool{}
+	for idx in tc.top_level_idx {
+		decl_node := tc.a.node(idx)
+		if decl_node.kind == .fn_decl && decl_node.value.starts_with('C.') {
+			c_prefixed_v_fns[decl_node.value] = true
+		}
+	}
 	for name, params in tc.fn_param_types {
-		// C declarations have no V body to prove ownership from, and looking up
-		// their short name can pick a V function with the same name (`C.rmdir`
-		// vs `os.rmdir`), poisoning that function's temporary summary.
-		if name.starts_with('C.') {
+		if name.starts_with('C.') && !c_prefixed_v_fns[name] {
 			continue
 		}
 		decl := tc.visible_mutation_fn_decl(name, '') or { continue }

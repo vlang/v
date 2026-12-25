@@ -1566,7 +1566,7 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for expr, guard in src.assoc_guards { dst.assoc_guards[expr] = guard }
 	for expr, moved in src.assoc_move_reads {
-		if moved == .immediate || moved == .delayed { dst.assoc_move_reads[expr] = moved }
+		if moved == .immediate { dst.assoc_move_reads[expr] = .immediate }
 	}
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_propagations, src.drop_at_propagations)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_controls, src.drop_at_loop_controls)
@@ -13931,7 +13931,7 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 				value_id_unwrapped := tc.ownership_unwrap_expr(value_id)
 				if tc.valid_node_id(value_id_unwrapped) {
 					_ = tc.ownership_clone_field_of_dropped_local(value_id, value_id_unwrapped,
-						tc.ownership_expr_ident_name(value_id_unwrapped), false)
+						tc.ownership_expr_ident_name(value_id_unwrapped))
 				}
 				action := tc.ownership_borrowed_projection_action(value_id, assign_id)
 				if action == .not_borrowed && tc.autofree_mode && i < lhs_ids.len
@@ -14653,7 +14653,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		&& !lhs_name.contains_any('.[') && tc.name_has_local_binding(lhs_name)
 		&& !tc.ident_is_global_binding(lhs_name) && unalias_type(tc.resolve_type(rhs_id)) is Pointer
 	if tc.ownership_clone_field_of_dropped_local(rhs_id, tc.ownership_unwrap_expr(rhs_id),
-		rhs_name, false)
+		rhs_name)
 	{
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(rhs_id), assign_id)
 		return
@@ -16833,7 +16833,7 @@ fn (mut tc TypeChecker) ownership_clone_dropped_local_fields_in(id flat.NodeId) 
 			}
 		}
 		.selector {
-			_ = tc.ownership_clone_field_of_dropped_local(id, value_id, tc.ownership_expr_ident_name(value_id), false)
+			_ = tc.ownership_clone_field_of_dropped_local(id, value_id, tc.ownership_expr_ident_name(value_id))
 		}
 		else {}
 	}
@@ -16843,9 +16843,9 @@ fn (mut tc TypeChecker) ownership_clone_dropped_local_fields_in(id flat.NodeId) 
 // clone under -autofree when the local `b` is dropped as a whole, as a struct with an option
 // field or its own free() is. Nothing frees `b` without the fields moved out of it, so the
 // copy must not share their storage.
-fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.NodeId, id flat.NodeId, source_name string, in_branch bool) bool {
+fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.NodeId, id flat.NodeId, source_name string) bool {
 	if !tc.autofree_mode || !tc.valid_node_id(id) || tc.ownership_cur_fn_is_manualfree()
-		|| (!in_branch && tc.ownership_expr_is_returned_value(id)) {
+		|| tc.ownership_expr_is_returned_value(id) {
 		return false
 	}
 	// `?T(b.f)` wraps the field in an option, which is copied as the field would be.
@@ -16854,7 +16854,7 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 		&& unalias_type(tc.resolve_type(id)) is OptionType {
 		value_id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
 		if !tc.valid_node_id(value_id) || value_id == id
-			|| !tc.ownership_clone_field_of_dropped_local(value_id, value_id, tc.ownership_expr_ident_name(value_id), in_branch) {
+			|| !tc.ownership_clone_field_of_dropped_local(value_id, value_id, tc.ownership_expr_ident_name(value_id)) {
 			return false
 		}
 		mut st := tc.ownership_state()
@@ -16947,7 +16947,7 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	// A field can have its own storage entry while its parent still drops it.
 	// Record the copy before the ordinary move consumes that entry.
 	if tc.autofree_mode && tc.a.node(id).kind in [.selector, .cast_expr]
-		&& tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id), false) {
+		&& tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id)) {
 		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
 		return true
 	}
@@ -18194,7 +18194,7 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	}
 	// A branch yielding `b.f` of a local `b` that is dropped as a whole gives the result
 	// a copy, as `x := b.f` does.
-	if tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id), true)
+	if tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id))
 		|| tc.ownership_branch_local_field_read(expr_id, id) {
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(id), pos)
 		return true
@@ -23276,7 +23276,7 @@ fn (mut tc TypeChecker) ownership_keep_read_assoc_base_fields(id flat.NodeId) {
 // Inherited fields move into the result; lowering must release fields that are replaced.
 pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(id flat.NodeId) bool {
 	return int(id) >= 0 && tc.ownership != unsafe { nil }
-		&& tc.ownership.assoc_move_reads[int(id)] in [.immediate, .delayed]
+		&& tc.ownership.assoc_move_reads[int(id)] == .immediate
 }
 
 // ownership_index_read_moves_value reports whether ownership analysis consumed the
