@@ -9372,6 +9372,16 @@ fn (t &Transformer) closure_return_candidate_use_is_safe(id NodeId, name string,
 	return true
 }
 
+// transform_decl_value lowers the initializer of a declaration. A `match` needs the type of
+// its value: only then does each branch copy the borrowed storage that it reads.
+fn (mut t Transformer) transform_decl_value(rhs_id NodeId, typ_id u32) NodeId {
+	value_id := t.unwrap_parens(rhs_id)
+	if t.a.node(value_id).kind == .match_stmt {
+		return t.transform_expr_for_type(value_id, typ_id)
+	}
+	return t.transform_expr(rhs_id)
+}
+
 // heap_escaping_source_decl rewrites `mut v := <init>` (where `&v` escapes) into a heap
 // allocation so `v` is a `&T` to a heap object. A struct literal becomes `&T{..}` (the cgen
 // memdup's it); any other initializer is copied into a stack temp and memdup'd. Subsequent
@@ -9380,16 +9390,19 @@ fn (mut t Transformer) heap_escaping_source_decl(node Node, var_name string, ele
 	rhs_id := t.child(node, 1)
 	rhs := t.node_value(rhs_id)
 	mut stmts := []NodeId{}
-	transformed_init := t.transform_expr(rhs_id)
+	transformed_init := t.transform_decl_value(rhs_id, elem_typ_id)
 	struct_init := rhs.kind == .struct_init
 		&& !(t.expr_uses_ident(transformed_init, var_name)
 			&& (t.heaped_amp_locals[var_name] || t.pointer_value_rvalues[var_name]
 				|| t.pointer_value_lvalues[var_name]))
+	// The heap object is a copy like any other local. When the checker decided that the
+	// initializer copies borrowed storage, memdup alone would share it with the source.
+	init := t.clone_borrowed_projection(rhs_id, transformed_init, elem_typ_id)
 	// Statements lifted out while transforming the initializer must precede the heap decl.
 	t.drain_pending(mut stmts)
 	t.clear_source_decl_heaped_bindings(node)
 	t.set_var_type_with_raw(var_name, elem_typ_id, raw_typ_id)
-	stmts << t.heap_escaping_value_decl(var_name, elem_typ_id, raw_typ_id, transformed_init, struct_init)
+	stmts << t.heap_escaping_value_decl(var_name, elem_typ_id, raw_typ_id, init, struct_init)
 	// The heap declaration stands for the source one. Keep its `mut`: the checks
 	// that read the lowered body again must still accept `f(mut var_name)`.
 	t.keep_source_decl_mutability(node, stmts.last())
@@ -21054,7 +21067,7 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		} else {
 			u32(0)
 		}
-		mut rhs := t.transform_expr(rhs_id)
+		mut rhs := t.transform_decl_value(rhs_id, t.decl_rhs_type(rhs_id))
 		mut prelude := []NodeId{}
 		t.drain_pending(mut prelude)
 		// Promoted locals use pointers for storage, but a copied binding reads the value.
@@ -21092,6 +21105,10 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		// A copied local that stays an owner gives the new binding its own storage.
 		if typ != 0 && rhs_node.kind in [.ident, .paren] {
 			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, typ)
+			t.drain_pending(mut prelude)
+		} else if typ != 0 && rhs_node.kind in [.prefix, .selector, .index] {
+			// `*p`, a field and an element are copied like in a declaration of one variable.
+			rhs = t.clone_borrowed_projection(rhs_id, rhs, typ)
 			t.drain_pending(mut prelude)
 		}
 		lowered_rhs << rhs
