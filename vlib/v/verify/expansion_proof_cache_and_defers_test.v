@@ -413,7 +413,7 @@ if [ -f "${0%/*}/answer" ]; then read -r answer < "${0%/*}/answer"; fi
 if [ "$answer" = error ]; then printf "unsat\n(error broken)\n"; exit 1; fi
 printf "%s\n" "$answer"
 query=$2
-[ "$1" = "--lang=smt2" ] && query=$3
+[ "$1" = "--lang=smt2" ] && query=$4
 if [ "$answer" = unknown ]; then
   while IFS= read -r line; do
     case "$line" in *"get-info :reason-unknown"*) printf "(:reason-unknown resourceout)\n" ;; esac
