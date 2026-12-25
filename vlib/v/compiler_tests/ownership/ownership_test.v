@@ -7858,3 +7858,103 @@ fn main() {
 ")
 	assert ok.exit_code == 0, ok.output
 }
+
+// test_mut_param_replacement_and_owned_collection_drops covers #35937, #35938,
+// #35939, #35940 and #35948.
+fn test_mut_param_replacement_and_owned_collection_drops() {
+	v_bin := ownership_compiler
+	prelude := r"
+interface Closer {
+	id int
+}
+
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+"
+	cases := {
+		'mut_param_replacement':       r"
+fn reconnect(mut c Conn) {
+	c = Conn{2}
+}
+
+fn main() {
+	mut c := Conn{1}
+	reconnect(mut c)
+	println('use ${c.id}')
+}
+"
+		'mut_array_param_replacement': r"
+fn reset(mut conns []Conn) {
+	conns = [Conn{2}]
+}
+
+fn main() {
+	mut conns := [Conn{1}]
+	reset(mut conns)
+	println(conns.len)
+}
+"
+		'bulk_append_local_array':     r"
+fn fill(mut pool []Conn) {
+	batch := [Conn{1}, Conn{2}]
+	pool << batch
+}
+
+fn main() {
+	mut pool := []Conn{}
+	fill(mut pool)
+	println('use ${pool[0].id}')
+}
+"
+		'interface_local_replacement': r"
+fn main() {
+	mut c := Closer(Conn{1})
+	c = Conn{2}
+	println('use ${c.id}')
+}
+"
+		'array_returned_from_fn':      r"
+fn open_all() []Conn {
+	return [Conn{1}, Conn{2}]
+}
+
+fn main() {
+	conns := open_all()
+	println('open: ${conns.len}')
+}
+"
+	}
+	expected := {
+		'mut_param_replacement':       'close 1\nuse 2\nclose 2'
+		'mut_array_param_replacement': 'close 1\n1\nclose 2'
+		'bulk_append_local_array':     'use 1\nclose 1\nclose 2'
+		'interface_local_replacement': 'close 1\nuse 2\nclose 2'
+		'array_returned_from_fn':      'open: 2\nclose 1\nclose 2'
+	}
+	for name, code in cases {
+		result := run_ownership_check(v_bin, name, prelude + code)
+		assert result.exit_code == 0, '${name}: ${result.output}'
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == expected[name].split_into_lines(), '${name}: ${run.output}'
+	}
+	// Returning the same owned value twice must be rejected (#35948).
+	dup := run_ownership_check(v_bin, 'duplicate_owned_return', prelude + r"
+fn pair() (Conn, Conn) {
+	c := Conn{1}
+	return c, c
+}
+
+fn main() {
+	a, b := pair()
+	println(a.id + b.id)
+}
+")
+	assert dup.exit_code != 0, dup.output
+	assert dup.output.contains('use of moved value: `c`'), dup.output
+}

@@ -3460,6 +3460,50 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 			}
 		}
 	}
+	// A returned array transfers each owned element to the caller as `[i]`
+	// descendant keys. Those keys have no root drop entry, so release the whole
+	// array through its root once when every element is still owned.
+	mut array_roots := map[string]bool{}
+	for name, _ in st.owned_vars {
+		idx := name.index('[') or { continue }
+		if idx == 0 || name.contains('.') {
+			continue
+		}
+		root := name[..idx]
+		if root in st.owned_vars || root in st.moved_vars
+			|| tc.visible_mut_param_binding_owns_name(root)
+			|| tc.ownership_decl_frame_index(root) < 0 || tc.ident_is_global_binding(root) {
+			continue
+		}
+		array_roots[root] = true
+	}
+	for root in array_roots.keys() {
+		length := st.array_lengths[root] or { -1 }
+		if length <= 0 {
+			continue
+		}
+		declared := tc.cur_scope.lookup_id(flat.source_type_id(root)) or { continue }
+		clean := unalias_type(declared)
+		if clean !is Array || !tc.ownership_type_requires_destruction(clean.elem_type) {
+			continue
+		}
+		mut all_owned := true
+		for i in 0 .. length {
+			if '${root}[${i}]' !in st.owned_vars {
+				all_owned = false
+				break
+			}
+		}
+		if !all_owned {
+			continue
+		}
+		if target := tc.ownership_owned_storage_drop_target(declared.source_type_id(), true) {
+			entries << OwnershipDropEntry{
+				name:      root
+				type_name: target.type_name
+			}
+		}
+	}
 	return entries
 }
 
@@ -14760,6 +14804,11 @@ fn (mut tc TypeChecker) ownership_after_struct_compound_assign(lhs_id flat.NodeI
 }
 
 fn (tc &TypeChecker) ownership_assignment_type(lhs_type Type, rhs_type Type) Type {
+	// An interface or sum local keeps its wrapper storage; dropping the concrete
+	// right-hand type would call its destructor on the wrapper's bytes.
+	if unalias_type(lhs_type) is Interface || unalias_type(lhs_type) is SumType {
+		return lhs_type
+	}
 	if lhs_type is Unknown || lhs_type is Void
 		|| (!tc.ownership_type_is_owned(lhs_type) && tc.ownership_type_is_owned(rhs_type)) {
 		return rhs_type
@@ -15076,7 +15125,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		.clone_value, .owned_value {
 			// The drop uses the storage's type: a Cat stored into an Animal owns
 			// the wrapper, not a bare Cat field layout.
-			storage_type := if unalias_type(lhs_type) is SumType {
+			storage_type := if unalias_type(lhs_type) is SumType || unalias_type(lhs_type) is Interface {
 				lhs_type
 			} else {
 				tc.ownership_projection_value_type(rhs_id)
@@ -15103,7 +15152,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		rhs_node.kind in [.array_literal, .array_init, .map_init, .struct_init, .assoc]
 			&& tc.ownership_type_requires_destruction(lhs_type)
 	if array_literal_owned || array_init_owned || map_literal_owned || aggregate_literal_owned {
-		storage_type := if unalias_type(lhs_type) is SumType {
+		storage_type := if unalias_type(lhs_type) is SumType || unalias_type(lhs_type) is Interface {
 			lhs_type
 		} else {
 			tc.resolve_type(rhs_id)
@@ -20185,12 +20234,30 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 	if st.cur_fn.len == 0 {
 		return
 	}
+	mut returned_names := []string{}
 	for i in 0 .. node.children_count {
 		expr_id := tc.a.child(&node, i)
 		if tc.ownership_reject_sum_aggregate_return(id, expr_id) { return }
 		tc.ownership_prepare_sum_return_transfer(id, expr_id)
 		if returned_value_is_scalar_copy(tc.resolve_type(expr_id)) {
 			continue
+		}
+		// A multi-value return moves each slot into the caller. A later slot that
+		// overlaps an earlier one would hand out the same storage twice.
+		if !tc.autofree_mode && tc.ownership_type_requires_destruction(tc.resolve_type(expr_id)) {
+			slot_name := tc.ownership_expr_ident_name(expr_id)
+			if slot_name.len > 0 {
+				for prev in returned_names {
+					if !ownership_storage_keys_overlap(slot_name, prev) { continue }
+					if moved := tc.ownership_moved_conflict(slot_name) {
+						tc.ownership_report_moved(moved.name, moved.info, expr_id)
+					} else {
+						tc.record_error(.assignment_mismatch, 'use of moved value: `${slot_name}`', expr_id)
+					}
+					break
+				}
+				returned_names << slot_name
+			}
 		}
 		if tc.unsafe_depth == 0 {
 			if local := tc.returned_receiver_local_storage_in_value(expr_id, []flat.NodeId{}, map[string]flat.NodeId{}) {
@@ -20998,6 +21065,25 @@ fn (mut tc TypeChecker) ownership_consume_array_element_method_result(expr_id fl
 	return true
 }
 
+// ownership_note_returned_array_descendant_length records the length of a returned
+// array whose elements were transferred as consecutive `[i]` return descendants,
+// so a whole-array destructor can release them at scope exit.
+fn (mut tc TypeChecker) ownership_note_returned_array_descendant_length(lhs_name string, fn_name string) {
+	if lhs_name == '' || fn_name == '' {
+		return
+	}
+	descs := tc.ownership_state().ownership_fn_return_descs[fn_name] or { return }
+	if descs.len == 0 {
+		return
+	}
+	for i, desc in descs {
+		if desc.slot_idx != 0 || desc.suffix != '[${i}]' {
+			return
+		}
+	}
+	tc.ownership_state().array_lengths[lhs_name] = descs.len
+}
+
 fn (mut tc TypeChecker) ownership_mark_return_descendants_from_call(lhs_name string, fn_name string, slot_idx int, pos flat.NodeId) bool {
 	if lhs_name == '' || fn_name == '' || slot_idx < 0 {
 		return false
@@ -21514,6 +21600,9 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 	}
 	if tc.ownership_mark_return_param_descendants_from_call(lhs_name, call_id, node, fn_name, 0, pos) {
 		return true
+	}
+	if !tc.autofree_mode {
+		tc.ownership_note_returned_array_descendant_length(lhs_name, fn_name)
 	}
 	if tc.ownership_mark_return_descendants_from_call(lhs_name, fn_name, 0, pos) {
 		return true
@@ -23295,9 +23384,9 @@ fn (mut tc TypeChecker) ownership_mark_owned(name string, typ Type, pos flat.Nod
 
 fn (mut tc TypeChecker) ownership_mark_owned_name(name string, type_name_id u32, pos flat.NodeId) {
 	if name == '' || name == '_' { return }
-	// An autofree call borrows a mutable parameter's slot. Replacements become
+	// A call borrows a mutable parameter's slot. Replacements become
 	// the caller's value; the callee must not acquire a scope-exit drop for it.
-	if tc.autofree_mode && tc.visible_mut_param_binding_owns_name(name) {
+	if tc.visible_mut_param_binding_owns_name(name) {
 		return
 	}
 	// A `__global` or a `static` local outlives the function, which must not drop its value.
