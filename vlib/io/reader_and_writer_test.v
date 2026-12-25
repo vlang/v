@@ -2465,9 +2465,17 @@ fn test_bytes_reader_read_from() {
 	// Random access does not move the sequential position.
 	assert r.read(mut buf)! == 3
 	assert buf[0] == 0 && buf[1] == 1 && buf[2] == 2
-	// At or past the end reads nothing, like os.File.read_from.
-	assert r.read_from(5, mut buf)! == 0
-	assert r.read_from(u64(100), mut buf)! == 0
+	// Reading at or past the end returns Eof.
+	for pos in [u64(5), 100, max_u64] {
+		if n := r.read_from(pos, mut buf) {
+			assert false, 'read ${n} bytes at ${pos}, expected Eof'
+		} else {
+			assert err is Eof
+		}
+	}
+	// An empty buffer reads nothing, even at the end.
+	mut empty := []u8{}
+	assert r.read_from(5, mut empty)! == 0
 }
 
 fn test_empty_read_is_a_noop_for_every_reader() {
