@@ -1,7 +1,7 @@
 // vtest vflags: -gc none -d track_heap -nocache
 // On Windows `vpopen` converts its command and its mode to UTF-16 buffers for `_wpopen`. Without a
 // collector a buffer that is not freed stays allocated, so the test counts the live blocks of the
-// size each buffer has, `(len + 1) * 2` bytes, around many calls. `vpopen` is private, so the test
+// size each buffer has, `(len + 1) * 2` bytes, around several calls. `vpopen` is private, so the test
 // is in module os.
 // A block counts only when it starts with the text that buffer holds, so a block of the same
 // size that holds something else, such as an error message, is not counted.
@@ -13,7 +13,9 @@ fn C.rename_heap_watch(size u64)
 fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
 
-const vpopen_calls = 100
+// Each call would leave a block, so a few calls show it. Every one of them asks Windows to start
+// a program, which takes about a second on a busy CI runner.
+const vpopen_calls = 5
 
 // vpopen_wide_size is the size of the UTF-16 buffer that `to_wide` allocates for the ASCII text `s`.
 fn vpopen_wide_size(s string) u64 {

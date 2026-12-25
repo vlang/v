@@ -23,11 +23,11 @@ fn test_reflected_method_calls_preserve_borrow_and_escape_information() {
 	c_source := os.read_file(bin + '.c')!
 	for name in ['direct_T_App', 'through_local_T_App', 'fixed_direct_T_FixedApp'] {
 		body := reflected_borrow_function(c_source, name)
-		assert !body.contains('memdup('), body
+		assert !body.contains('memdup'), body
 	}
 	for name in ['fixed_direct_T_RetainingApp', 'pointer_result_T_ReturningApp'] {
 		body := reflected_borrow_function(c_source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup_noscan('), body
 	}
 	ran := cmdexec.run_with_timeout(bin, [], 120_000)
 	assert ran.exit_code == 0, ran.output

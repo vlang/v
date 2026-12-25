@@ -28,7 +28,7 @@ fn (mut g Generator) mark_replay(reference string) {
 	module_name := g.replay_module()
 	if module_name == '' { return }
 	last := g.obligations.len - 1
-	g.obligations[last] = Obligation{ ...g.obligations[last], replay_module: module_name, replay_reference: reference }
+	g.obligations[last] = &Obligation{ ...g.obligations[last], replay_module: module_name, replay_reference: reference }
 }
 
 // replay_statement returns a V regression test statement for a concrete failure

@@ -168,6 +168,8 @@ selection as a failure, including when no filter is set:
 v run scripts/run-tests.vsh dir/ --file http --fn 'test_login*'
 ```
 
+It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
+
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 
 ## Nested builds

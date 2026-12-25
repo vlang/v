@@ -642,13 +642,19 @@ fn test_function_defer_generation() ! {
 	assert program.obligations[0].description.starts_with('assertion:')
 }
 
-fn test_unsupported_defers_fail_closed() {
+fn test_function_wide_defer_generation() ! {
+	program := generate('defer.v', 'fn f() { defer(fn) { assert true } }', 64)!
+	assert program.functions == 1
+	assert program.obligations.len == 1
+}
+
+fn test_unsupported_defers_fail_closed() ! {
 	cases := [
-		'fn f() { defer(fn) { assert true } }',
 		'fn f() { defer { return } }',
-		'fn f() { defer { for {} } }',
-		'fn f() { return; defer { for {} } }',
+		'fn f() { return; defer { return } }',
 	]
+	// A loop without a bound verifies one arbitrary iteration, as outside of a defer.
+	assert generate('endless.v', 'fn f() { defer { for {} } }', 64)!.functions == 1
 	for source in cases {
 		_ := generate('unsupported_defer.v', source, 64) or { continue }
 		assert false, source
@@ -843,11 +849,10 @@ fn test_defer_range_expansion_shares_function_budget() ! {
 			}
 		}
 		fn good() { assert true }', bits)!
-		assert program.functions == 1
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'bad'
-		assert program.skipped[0].reason.contains('expansion budget exceeded')
-		assert program.obligations.len == 1
-		assert program.obligations[0].function_name == 'good'
+		// Beyond the budget, one arbitrary iteration stands for every one.
+		assert program.functions == 2
+		assert program.skipped.len == 0
+		assert program.obligations.len == 3
+		assert program.obligations.filter(it.function_name == 'good').len == 1
 	}
 }

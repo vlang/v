@@ -97,8 +97,9 @@ fn handles() {
 ')!
 	// The declarations disagree, so the result is any `int`.
 	assert abstract_skip_reason(program, 'ambiguous') == ''
-	// V lets a callee write an immutable map through a `mut` field.
-	assert abstract_skip_reason(program, 'sharing').contains('maps')
+	// V lets a callee write an immutable map through a `mut` field, so nothing is known
+	// about a map that a call receives.
+	assert abstract_skip_reason(program, 'sharing') == ''
 	assert abstract_skip_reason(program, 'handles').contains('channel')
 }
 
