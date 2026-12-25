@@ -118,17 +118,14 @@ pub fn strip_ansi(text string) string {
 					break
 				}
 			} else if ch == `]` {
-				ch = input.next()
-				if ch >= `0` && ch <= `9` {
-					for {
+				for {
+					ch = input.next()
+					if ch == -1 || ch == 7 {
+						break
+					}
+					if ch == 27 {
 						ch = input.next()
-						if ch == -1 || ch == 7 {
-							break
-						}
-						if ch == 27 {
-							ch = input.next()
-							break
-						}
+						break
 					}
 				}
 			} else if ch == `%` {

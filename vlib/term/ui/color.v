@@ -58,7 +58,7 @@ fn clamp(x int, y int, z int) int {
 fn approximate_rgb(r int, g int, b int) int {
 	grey := r > 0 && r < 255 && r == g && r == b
 	if grey {
-		return 232 + int(f64(r) / (255 / 24.1))
+		return clamp(232 + int(f64(r) / (255 / 24.1)), 232, 255)
 	}
 	k := int(256.0 / 6)
 	r2 := clamp(r / k, 0, 5)

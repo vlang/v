@@ -605,6 +605,39 @@ fn test_close_is_idempotent_and_clears_every_stat() {
 	}
 }
 
+fn test_put_of_an_unmanaged_connection_does_not_decrement_active_count() {
+	mut src := &LifeSource{}
+	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
+		max_conns:      2
+		min_idle_conns: 0
+		idle_timeout:   time.minute
+		get_timeout:    2 * time.second
+	})!
+	defer {
+		p.close()
+	}
+	first := p.get()!
+	assert p.stats().active_conns == 1
+
+	mut orphan := &LifeConn{
+		id: 'orphan'
+	}
+	if _ := p.put(orphan) {
+		assert false, 'an unmanaged connection was accepted'
+	} else {
+		assert err.msg() == 'Unmanaged connection'
+	}
+	assert orphan.closed == 1
+	assert p.stats().active_conns == 1, 'put of an unmanaged connection changed active_count'
+
+	second := p.get()!
+	assert (second as LifeConn).id != (first as LifeConn).id
+	assert p.stats().active_conns == 2
+	p.put(first)!
+	p.put(second)!
+	assert p.stats().active_conns == 0
+}
+
 fn test_put_an_unmanaged_connection_errors_and_closes_it() {
 	mut src := &LifeSource{}
 	mut p := small_pool(mut src)!

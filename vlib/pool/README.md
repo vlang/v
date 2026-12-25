@@ -12,7 +12,8 @@ with minimal overhead.
 - **Dynamic Scaling**: Adjusts pool size based on demand
 - **Intelligent Eviction**: Removes stale connections with priority-based cleanup
 - **Statistics Tracking**: Provides detailed pool metrics
-- **Thread Safety**: Fully concurrent-safe implementation
+- **Thread Safety**: Mutex-protected state for concurrent use; call `close()` once other
+  threads finish
 - **Graceful Shutdown**: Clean resource termination
 - **Dynamic Configuration**: Runtime configuration updates
 
@@ -120,7 +121,8 @@ println("Waiting clients: ${stats.waiting_clients}")
 
 ## Implementation Notes
 
-1. **Exponential Backoff**: Connection creation uses exponential backoff with jitter
+1. **Exponential Backoff**: Connection creation retries with deterministic exponential delays
+   capped at `max_retry_delay`
 2. **Priority Eviction**: Four priority levels for connection cleanup:
    - `low`: Routine maintenance
    - `medium`: Connection acquisition failure

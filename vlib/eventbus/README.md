@@ -24,7 +24,7 @@ A module to provide eventing capabilities using pub/sub.
     an event and also set the `receiver` as a parameter.
     Since it's not yet possible to send methods as parameters, this is a workaround.
 4. `is_subscribed(name T)` - check if we are subscribed to an event
-5. `unsubscribe(name T)` - unsubscribe from an event
+5. `unsubscribe(name T, handler EventHandlerFn)` - unsubscribe a handler from an event
 
 **Event Handler Signature:**
 
