@@ -4863,6 +4863,17 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	t.a.specialized_fn_nodes[int(clone_id)] = true
 	t.a.specialized_fn_modules[int(clone_id)] = decl.module
 	t.a.specialized_fn_files[int(clone_id)] = decl.file
+	// Cleanup snapshots are recorded under the checked generic declaration's name,
+	// while the generated specialization has its own instantiation name.
+	if !isnil(t.tc) {
+		clone := t.node_value(clone_id)
+		checked_name := t.tc.qualify_fn_name(decl.node.value)
+		t.tc.fn_ownership_names[clone.value] = checked_name
+		if decl.module.len > 0 && decl.module !in ['main', 'builtin']
+			&& !clone.value.starts_with('${decl.module}.') {
+			t.tc.fn_ownership_names['${decl.module}.${clone.value}'] = checked_name
+		}
+	}
 	t.generic_fn_spec_nodes.set(spec_key, clone_id)
 	t.restore_var_types(old_clone_var_types)
 	t.specialize_cloned_fn_signature(clone_id, decl, concrete_args_source_ids)

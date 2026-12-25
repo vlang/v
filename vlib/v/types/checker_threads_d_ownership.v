@@ -463,6 +463,37 @@ fn (mut tc TypeChecker) ownership_check_unwaited_thread_handles(frame OwnershipS
 	}
 }
 
+// ownership_check_thread_borrows_at_early_exit rejects spawned thread handles that still
+// borrow a local when a return, break, continue, or error propagation leaves its scope.
+// An empty `base_frames` means the whole function is being left.
+fn (mut tc TypeChecker) ownership_check_thread_borrows_at_early_exit(base_frames []OwnershipScopeFrame) {
+	if tc.ownership == unsafe { nil } || !tc.ownership_checks_threads() {
+		return
+	}
+	st := tc.ownership_state()
+	cur_fn := st.cur_fn
+	if cur_fn.len == 0 || st.scope_frames.len == 0 {
+		return
+	}
+	mut names := map[string]OwnershipNameSnapshot{}
+	for idx, frame in st.scope_frames {
+		if frame.cur_fn != cur_fn {
+			continue
+		}
+		if idx < base_frames.len {
+			continue
+		}
+		for name, _ in frame.names {
+			names[name] = OwnershipNameSnapshot{}
+		}
+	}
+	tc.ownership_check_thread_scope_exit(OwnershipScopeFrame{
+		cur_fn:      cur_fn
+		is_fn_scope: base_frames.len == 0
+		names:       names
+	})
+}
+
 // ownership_check_thread_scope_exit rejects a spawned thread handle that is still not joined
 // when one of the locals it borrowed leaves scope, and a handle that leaves scope without
 // being waited or passed on.

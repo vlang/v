@@ -275,7 +275,7 @@ fn (mut tc TypeChecker) check_generic_fn_body_as(node flat.Node, fn_idx int, tex
 		// records that does not depend on them is exact, while a witness
 		// check's decision may hold for that type alone.
 		if texts.len == 0 {
-			tc.ownership_merge_generated_index_moves(w)
+			tc.ownership_merge_parallel_check_worker(w)
 		}
 	}
 	return GenericBodyDiagnostics{
