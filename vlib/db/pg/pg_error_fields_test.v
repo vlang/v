@@ -3,7 +3,7 @@ module main
 
 import db.pg
 
-fn connect() !&pg.DB {
+fn connect() !pg.DB {
 	return pg.connect(pg.Config{ user: 'postgres', password: '12345678', dbname: 'postgres' })
 }
 
