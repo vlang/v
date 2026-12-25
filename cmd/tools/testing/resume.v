@@ -58,7 +58,9 @@ fn (ts &TestSession) test_resume(file string) !TestResume {
 fn (ts &TestSession) read_test_resume(file string, source string) !TestResume {
 	// Separate files and compiler options, including function filters. Hash the
 	// test source too, so editing a previously successful test makes it pending.
-	context := [
+	// A seeded session is a separate context: its records must not mark a run with
+	// another seed as passed.
+	mut context := [
 		os.real_path(ts.vexe),
 		ts.vargs,
 		ts.custom_defines.str(),
@@ -66,8 +68,12 @@ fn (ts &TestSession) read_test_resume(file string, source string) !TestResume {
 		os.getenv('VTEST_ONLY_FN'),
 		file,
 	].str()
+	seed_record := if ts.seed != 0 { 'seed: ${ts.seed}\n' } else { '' }
+	if ts.seed != 0 {
+		context += '\nseed: ${ts.seed}'
+	}
 	path := os.join_path(ts.resume_dir, sha256.hexhash(context) + '.ok')
-	contents := 'vtest-resume-v1\n${file}\n${sha256.hexhash(source)}\n'
+	contents := 'vtest-resume-v1\n${file}\n${sha256.hexhash(source)}\n${seed_record}'
 	mut passed := false
 	if os.exists(path) {
 		if !os.is_file(path) {

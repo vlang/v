@@ -33,6 +33,13 @@ fn main() {
 		exit(2)
 	}
 	retry_timeouts := extract_flag_bool('-retry-timeouts', mut args_after, false)
+	seed_text := extract_flag_string_array('-seed', mut args_after, [''])[0]
+	if seed_text != '' {
+		testing.parse_test_seed(seed_text) or {
+			eprintln('`-seed` takes a u64, `random`, or 0; got `${seed_text}`')
+			exit(2)
+		}
+	}
 	os.setenv('VTEST_ONLY_FN', ctx.run_only.join(','), true)
 	if args_after == ['v'] {
 		eprintln('`v test v` has been deprecated.')
@@ -106,6 +113,10 @@ fn main() {
 	ts.session_start('Testing...')
 	ts.test()
 	ts.session_stop('all V _test.v files')
+	resolved_seed := os.getenv(testing.test_seed_env)
+	if ts.has_failures() && resolved_seed != '' {
+		eprintln(testing.test_seed_message(resolved_seed.u64()))
+	}
 	ts.write_failed_files_list(failed_list)
 	if ts.has_failures() {
 		exit(1)
@@ -191,6 +202,8 @@ fn show_usage() {
 	println('   Note: you can also give many and mixed folder/ file_test.v arguments after `v test` .')
 	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
 	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
+	println('   v test -seed 42 folder/ : run seeded/randomized tests with seed 42; `random` or 0 draws one')
+	println('      (VTEST_SEED sets it too; a failure prints the seed to repeat it).')
 	println('')
 }
 
