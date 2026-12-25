@@ -836,11 +836,16 @@ fn deref_param(i int) string {
 
 fn unsafe_arg(i int) string {
 	mut b := Box[Pred]{}
-	mut a := []Pred{}
 	h := r1(i)
 	b.add(unsafe { h })
+	return text(b.v[0]) + text(h)
+}
+
+fn unsafe_append(i int) string {
+	mut a := []Pred{}
+	h := r1(i)
 	a << unsafe { h }
-	return text(b.v[0]) + text(a[0]) + text(h)
+	return text(a[0]) + text(h)
 }
 
 fn or_block(i int) string {
@@ -887,11 +892,11 @@ fn main() {
 		one := mk(i)
 		whole := one + ',' + mk(i + 1) + one + one
 		single := [insert(i), prepend(i), insert_in_callee(i), insert_in_method(i), cast_arg(i),
-			cast_result(i), deref(i), deref_param(i), or_block(i), struct_arg(i), named_arg(i)]
+			cast_result(i), deref(i), deref_param(i), or_block(i), struct_arg(i), named_arg(i),
+			unsafe_arg(i), unsafe_append(i)]
 		for n, s in single {
 			assert s == one + one, n.str()
 		}
-		assert unsafe_arg(i) == one + one + one
 		assert cast_parts(i) == one + one + one + whole
 		assert array_part(i) == one + whole
 		assert map_part(i) == one + whole

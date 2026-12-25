@@ -205,6 +205,8 @@ struct OwnershipCheckedArg {
 	param int
 	// struct_type is the parameter type when the string is a named argument, a field of it.
 	struct_type u32
+	// is_aggregate is true for a struct or sum type argument of a generic parameter.
+	is_aggregate bool
 }
 
 // ownership_prepare_temporaries records source-level proofs before lowering rewrites calls
@@ -299,9 +301,17 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	}
 	// A generic body stores a string as a `T`, without a copy, and a variadic parameter shares
 	// the arguments. A named argument is stored in a struct that the callee gets. Copy the
-	// argument at the call, unless the callee only reads it.
+	// argument at the call, unless the callee only reads it. A struct or a sum type is copied
+	// when a generic callee may keep it.
 	mut only_read := map[u64]bool{}
+	mut generic_args := OwnershipGenericArgState{}
 	for id, arg in tc.ownership.autofree_checked_args {
+		if arg.is_aggregate {
+			if tc.ownership_generic_arg_is_copied(arg.decl, arg.param, mut generic_args) {
+				tc.ownership.borrowed_projection_actions[id] = .clone_value
+			}
+			continue
+		}
 		key := (u64(arg.decl) << 32) | u64(u32(arg.param))
 		if key !in only_read {
 			only_read[key] = tc.ownership_checked_param_is_read(arg)
