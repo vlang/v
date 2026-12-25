@@ -8399,6 +8399,9 @@ fn (mut tc TypeChecker) ownership_prescan_for_in_returns_in(fn_name string, node
 	mut branch_owned := []map[string]bool{}
 	mut branch_types := []map[string]Type{}
 	mut body_owned, mut body_types := ownership_clone_prescan_branch(owned_locals, local_types)
+	// The loop variables are locals of the body. Their types come from the
+	// container, so a returned projection of one can resolve its method.
+	tc.ownership_prescan_for_in_bindings(node, container_id, mut body_types)
 	tc.ownership_prescan_returns_in_sequence(fn_name, node, header, param_names, mut body_owned, mut body_types)
 	if !tc.ownership_statement_sequence_definitely_returns(node, header) {
 		branch_owned << body_owned
@@ -8407,6 +8410,57 @@ fn (mut tc TypeChecker) ownership_prescan_for_in_returns_in(fn_name string, node
 	branch_owned << owned_locals
 	branch_types << local_types
 	tc.ownership_prescan_merge_branch_states(branch_owned, branch_types, mut owned_locals, mut local_types)
+}
+
+// ownership_prescan_for_in_bindings records the types of the loop variables of a
+// `for in` statement, so a returned projection of one can resolve its method while
+// the body is not checked yet. A single variable receives the element (or map value),
+// as codegen binds it; with two, the first is the index or key.
+fn (mut tc TypeChecker) ownership_prescan_for_in_bindings(node flat.Node, container_id flat.NodeId, mut local_types map[string]Type) {
+	container_type := local_types[tc.ownership_expr_ident_name(container_id)] or {
+		tc.resolve_type(container_id)
+	}
+	clean := unalias_type(unwrap_all_pointers(container_type))
+	mut key_type := Type(Unknown{})
+	mut value_type := Type(Unknown{})
+	match clean {
+		Array {
+			key_type = types.Type(types.int_)
+			value_type = *clean.elem_type
+		}
+		ArrayFixed {
+			key_type = types.Type(types.int_)
+			value_type = *clean.elem_type
+		}
+		Map {
+			key_type = *clean.key_type
+			value_type = *clean.value_type
+		}
+		String {
+			key_type = types.Type(types.int_)
+			value_type = types.Type(types.u8_)
+		}
+		else {}
+	}
+	key_id := tc.a.child(&node, 0)
+	value_id := tc.a.child(&node, 1)
+	if int(value_id) >= 0 {
+		tc.ownership_prescan_binding_type(key_id, key_type, mut local_types)
+		tc.ownership_prescan_binding_type(value_id, value_type, mut local_types)
+	} else {
+		tc.ownership_prescan_binding_type(key_id, value_type, mut local_types)
+	}
+}
+
+fn (mut tc TypeChecker) ownership_prescan_binding_type(id flat.NodeId, typ Type, mut local_types map[string]Type) {
+	if !tc.valid_node_id(id) || typ is Unknown {
+		return
+	}
+	name := tc.ownership_lhs_name(id)
+	if name.len == 0 || name == '_' {
+		return
+	}
+	local_types[name] = typ
 }
 
 // The branch is discarded or merged while the source is still live. Its
@@ -10960,6 +11014,7 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 		return false
 	}
 	mut returns_owned := info.name in tc.ownership_state().ownership_fns
+		|| tc.ownership_state().fresh_string_returns[info.name]
 		|| tc.ownership_interface_method_returns_owned(info.name)
 	if tc.ownership_array_call_borrows_inputs(node, info) {
 		// Nested calls still have their own ownership effects.
