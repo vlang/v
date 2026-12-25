@@ -113,9 +113,12 @@ class GatePathsTests(unittest.TestCase):
         repository = gate.ROOT.parents[1]
         tests = [path for path in re.findall(r"- '(\S+_test\.v)'", triggers)]
         self.assertGreater(len(tests), 20)
+        # The preflight job checks out only a part of the files, but the index has them all.
+        tracked = subprocess.run(["git", "ls-files", "--", *tests], cwd=repository, check=True,
+                                 capture_output=True, text=True).stdout.splitlines()
         for path in tests:
             with self.subTest(path=path):
-                self.assertTrue((repository / path).is_file())
+                self.assertIn(path, tracked)
                 name = Path(path).name.removesuffix("_test.v").removeprefix("autofree_")
                 self.assertIn(name, jobs.split("- name: Verify formatting", 1)[0])
         # Only one pull request workflow builds V for these compiler sources and tests.
