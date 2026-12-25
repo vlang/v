@@ -365,7 +365,9 @@ mut:
 	// assignment can be dropped.
 	inplace_assoc_target  string
 	inplace_assoc_node_id int = -1
-	inplace_assoc_used    bool
+	// self_update_assoc_node_id is the struct update in `n = T{...n}` for a pointer n.
+	self_update_assoc_node_id int = -1
+	inplace_assoc_used        bool
 
 	autolock_depth                         int
 	shared_map_read_locks                  map[int]NodeId // reads of `shared` maps -> the map they read-lock, see try_autolock_shared_map_read
@@ -18994,7 +18996,12 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	} else {
 		t.assoc_target_overwritten_fields(rhs_id, lhs_id)
 	}
+	saved_self_update := t.self_update_assoc_node_id
+	if assoc_drop_fields != none {
+		t.self_update_assoc_node_id = int(t.unwrap_parens(rhs_id))
+	}
 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
+	t.self_update_assoc_node_id = saved_self_update
 	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
 	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
 		&& !isnil(t.tc)
