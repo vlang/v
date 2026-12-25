@@ -6813,6 +6813,9 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 			if seen[name] { return true }
 			seen[name] = true
 			for field in tc.struct_fields_for_type(name) {
+				// A plain pointer field is copied by value: the clone keeps the
+				// same pointee, which the struct destructor does not release.
+				if unalias_type(field.typ) is Pointer { continue }
 				if tc.struct_field_is_shared(name, field.name)
 					|| !tc.ownership_copy_has_independent_storage(field.typ, mut seen) {
 					return false
@@ -6845,7 +6848,7 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 // Match the independent copy inserted when a by-value parameter is stored in an
 // aggregate (see ownership_clone_autofree_aggregate_alias). Strings acquire their own
 // buffer. A type with an explicit destructor is copied only when it also has a clone.
-fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
+pub fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode || unalias_type(typ) is Pointer
 		|| !tc.ownership_type_requires_destruction(typ)
 		|| (typ !is String && tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
