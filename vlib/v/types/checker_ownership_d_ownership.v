@@ -8837,17 +8837,7 @@ fn (mut tc TypeChecker) ownership_prescan_add_return_param_descendant_from_expr(
 	for pi, pname in param_names {
 		if source_name == pname {
 			param_type := local_types[pname] or { Type(Unknown{}) }
-			mut return_type := tc.fn_ret_types[fn_name] or { Type(Unknown{}) }
-			if return_type is MultiReturn {
-				return_type = if slot_idx < return_type.types.len {
-					return_type.types[slot_idx]
-				} else {
-					Type(Unknown{})
-				}
-			}
-			target_type := tc.ownership_autofree_storage_type(return_type, target_suffix) or {
-				Type(Unknown{})
-			}
+			target_type := tc.ownership_prescan_return_target_type(fn_name, slot_idx, target_suffix)
 			if semantic_types_equal(param_type, target_type)
 				&& tc.ownership_autofree_copies_parameter_storage(fn_name, pi, expr_id, param_type) {
 				tc.ownership_add_fn_return_descendant(fn_name, slot_idx, target_suffix,
@@ -8859,12 +8849,42 @@ fn (mut tc TypeChecker) ownership_prescan_add_return_param_descendant_from_expr(
 			return true
 		}
 		if ownership_storage_key_is_descendant(source_name, pname) {
+			// Like the parameter itself, autofree copies a field or an element of a
+			// by-value parameter that an aggregate literal stores, such as
+			// `T{typ: p.typ}`. The result then owns the copy.
+			if field_type := tc.ownership_param_projection_type(expr_id, pname, local_types[pname] or {
+				Type(Unknown{})
+			})
+			{
+				target_type := tc.ownership_prescan_return_target_type(fn_name, slot_idx,
+					target_suffix)
+				if semantic_types_equal(field_type, target_type)
+					&& tc.ownership_autofree_copies_parameter_storage(fn_name, pi, expr_id, field_type) {
+					tc.ownership_add_fn_return_descendant(fn_name, slot_idx, target_suffix,
+						field_type.source_type_id())
+					return true
+				}
+			}
 			tc.ownership_add_fn_return_param_descendant(fn_name, pi, slot_idx, source_name[pname.len..],
 				target_suffix, false, [fn_name])
 			return true
 		}
 	}
 	return false
+}
+
+// ownership_prescan_return_target_type is the type of the storage at `target_suffix`
+// of the result `slot_idx` of `fn_name`.
+fn (tc &TypeChecker) ownership_prescan_return_target_type(fn_name string, slot_idx int, target_suffix string) Type {
+	mut return_type := tc.fn_ret_types[fn_name] or { Type(Unknown{}) }
+	if return_type is MultiReturn {
+		return_type = if slot_idx < return_type.types.len {
+			return_type.types[slot_idx]
+		} else {
+			Type(Unknown{})
+		}
+	}
+	return tc.ownership_autofree_storage_type(return_type, target_suffix) or { Type(Unknown{}) }
 }
 
 fn (mut tc TypeChecker) ownership_prescan_add_return_descendant_from_expr(fn_name string, slot_idx int, suffix string, expr_id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
