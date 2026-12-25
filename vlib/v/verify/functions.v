@@ -433,7 +433,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.ensures = function.ensures
 	g.inputs = []Input{}
 	g.definitions = []string{}
-	g.next_symbol = 0
+	g.next_symbol = g.version.next_symbol
 	if g.with_context {
 		g.source_facts.clear()
 		g.conjunctions.clear()
@@ -600,6 +600,9 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 			'false'
 		}
 		g.obligation(return_node, 'returned value is not NaN', number, post.path)
+	}
+	if g.version.enabled {
+		g.record_version_return(post.path, post.bindings['result'].value.term, returned.typ)
 	}
 	if g.implementation != '' && g.function_name == g.implementation {
 		g.obligation(return_node, 'result equals `${g.reference}`', '(= ${post.bindings['result'].value.term} ${g.expected_result})', post.path)

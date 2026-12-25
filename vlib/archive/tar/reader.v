@@ -1,6 +1,7 @@
 module tar
 
 import compress.gzip
+import io
 import os
 
 // read_tar_file reads a given local .tar file and parses all blocks with a
@@ -29,6 +30,48 @@ pub fn read_tar_bytes(data []u8, reader Reader) ! {
 pub fn read_tar_gz_bytes(data []u8, reader Reader) ! {
 	all_blocks := gzip.decompress(data)!
 	read_tar_blocks(all_blocks, reader)!
+}
+
+// read_tar_reader reads a tar archive streamed through `r`, one 512-byte
+// block at a time, so the whole archive is never held in memory and a
+// non-seekable source (a pipe, a socket) works. It ends at the archive's end
+// blocks, when the reader sets `stop_early`, or at a clean end of stream.
+// Plain tar only: there is no streaming gzip decompressor yet, so use
+// read_tar_gz_bytes or read_tar_gz_file for tar.gz data.
+pub fn read_tar_reader(r io.Reader, reader Reader) ! {
+	mut untar := Untar{
+		reader: reader
+	}
+	mut source := r
+	// read_single_block copies the block, so one buffer serves the whole stream.
+	mut block := []u8{len: 512}
+	for {
+		mut got := 0
+		for got < 512 {
+			mut chunk := unsafe { block[got..] }
+			n := source.read(mut chunk) or {
+				// os.File reports its end with os.Eof, other readers with io.Eof.
+				if err is io.Eof || err is os.Eof {
+					break
+				}
+				return err
+			}
+			if n <= 0 {
+				break
+			}
+			got += n
+		}
+		if got == 0 {
+			return
+		}
+		if got != 512 {
+			return error('tar: truncated block in the stream')
+		}
+		result := untar.read_single_block(block)!
+		if result != .continue {
+			return
+		}
+	}
 }
 
 fn read_tar_blocks(all_blocks []u8, reader Reader) ! {

@@ -128,7 +128,7 @@ fn test_owned_result_errors_use_compatible_value_and_pointer_clones() {
 				assert code.contains('memdup(&_clone_ierror_value0, sizeof(Fault))'), code
 			} else {
 				assert code.contains('_clone_ierror_result0._object = Fault__clone('), code
-				assert !code.contains('memdup('), code
+				assert !code.contains('memdup'), code
 			}
 		}
 	}
@@ -140,7 +140,7 @@ fn test_owned_result_errors_reject_missing_or_incompatible_destructible_clones()
 		assert code.contains('v_panic('), code
 		assert code.contains('requires ownership destruction but has no compatible `clone()` method'), code
 		assert !code.contains('Fault__clone('), code
-		assert !code.contains('memdup('), code
+		assert !code.contains('memdup'), code
 		assert !code.contains('_clone_ierror_result0._object_is_boxed = true;'), code
 	}
 }

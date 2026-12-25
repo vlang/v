@@ -982,6 +982,9 @@ fn install_external_tool_modules(tool_name string, tool_source string, compile_a
 // they can start even when libgc cannot allocate executable pages or cannot be loaded.
 fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 	mut compile_args := external_tool_args_without_ownership(prefix_args)
+	// `-run-only` selects test functions. A tool has none: with the names in its build, `v test`
+	// compiled its runner again for every selection.
+	compile_args = external_tool_args_without_options(compile_args, ['-run-only'])
 	if tool_name in ['vfmt', 'vself', 'vtest'] {
 		// Backend/target options describe formatting rules, the replacement
 		// compiler, or test programs. Build the helper for the host C backend.

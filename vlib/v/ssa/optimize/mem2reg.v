@@ -51,7 +51,7 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		mut promotable := []int{}
 		mut fields := []FieldSlot{}
 		func := m.funcs[fi]
-		if m.target.arch == 'arm64' { share_struct_slots(mut m, &func) }
+		if m.target.uses_native_ssa() { share_struct_slots(mut m, &func) }
 		// First assign a compact slot to every promotable alloca.
 		for blk_id in func.blocks {
 			blk := m.blocks[blk_id]
@@ -65,7 +65,7 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 					ok, reason := is_promotable(m, val_id, blk_id == func.blocks[0], vi)
 					if ok {
 						promotable << val_id
-					} else if m.target.arch == 'arm64' && instr.operands.len == 0 {
+					} else if m.target.uses_native_ssa() && instr.operands.len == 0 {
 						start := fields.len
 						if !collect_field_slots(m, val_id, mut fields) {
 							fields.trim(start)
@@ -354,7 +354,7 @@ fn collect_field_slots(m &ssa.Module, id int, mut fields []FieldSlot) bool {
 	return true
 }
 
-// is_promotable requires direct, non-escaping accesses. ARM64 can also
+// is_promotable requires direct, non-escaping accesses. Native backends can also
 // forward immutable pointers and structs when the initializer dominates all reads.
 // The second result is the short reason when the alloca is not promotable.
 fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) (bool, string) {
@@ -369,14 +369,14 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) (bool, s
 	if elem != 0 && m.type_store.types[elem].kind == .array_t {
 		return false, 'alloca backed by pointer/array/struct'
 	}
-	// ARM64 promotes reassigned pointer locals like scalars, so loop cursors
+	// Native SSA promotes reassigned pointer locals like scalars, so loop cursors
 	// such as `p = p.next` live in registers. Structs keep the single-store rule.
 	ptr_local := elem != 0 && m.type_store.types[elem].kind == .ptr_t
-	if ptr_local && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
+	if ptr_local && (!m.target.uses_native_ssa() || m.instrs[alloc.index].operands.len != 0) {
 		return false, 'alloca backed by pointer/array/struct'
 	}
 	single_store := elem != 0 && m.type_store.types[elem].kind == .struct_t
-	if single_store && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
+	if single_store && (!m.target.uses_native_ssa() || m.instrs[alloc.index].operands.len != 0) {
 		return false, 'alloca backed by pointer/array/struct'
 	}
 	mut initializer := ssa.ValueID(0)

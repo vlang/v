@@ -77,7 +77,8 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 		// A value argument for a `&T` parameter is passed by its address.
 		value_type := if param_type is types.Pointer { *param_type.base_type } else { param_type }
 		if arg_type is types.Unknown || arg_type is types.Pointer
-			|| arg_type.source_type_id() != value_type.source_type_id()
+			|| (arg_type.source_type_id() != value_type.source_type_id()
+				&& !t.autofree_arg_converts_to_sum(arg_type, param_type))
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
 				&& !t.tc.ownership_call_literal_borrows_elements(arg, arg_type)
@@ -96,6 +97,14 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 		}
 	}
 	return result
+}
+
+// autofree_arg_converts_to_sum reports a string or struct argument that the call converts to
+// a sum type. The sum value then shares the storage of the argument, so the temporary of the
+// argument can still own it.
+fn (t &Transformer) autofree_arg_converts_to_sum(arg types.Type, param types.Type) bool {
+	clean := types.unalias_type(arg)
+	return types.unalias_type(param) is types.SumType && (clean is types.String || clean is types.Struct)
 }
 
 fn (t &Transformer) autofree_builtin_split(name string) bool {

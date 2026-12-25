@@ -70,9 +70,10 @@ Ordinary test jobs use `.github/actions/setup-v` to install a compiler built wit
 sanitizer flags and debug/release test variants still control the programs under test.
 
 The bootstrap workflow produces and checks compilers for Linux x64, macOS ARM64,
-macOS x64, Windows x64, Termux ARM64 and Termux x64. Linux is built on Ubuntu 22.04 so
-the binary also runs on the newer glibc runners. Termux uses Clang inside the official
-`termux/termux-docker` images on matching native ARM64 and x64 runners. Each Termux
+Windows x64, Termux ARM64 and Termux x64. It also checks one for macOS x64, next to the other
+bootstrap steps, but does not share it, since no job runs tests there. Linux is built
+on Ubuntu 22.04 so the binary also runs on the newer glibc runners. Termux uses Clang inside the
+official `termux/termux-docker` images on matching native ARM64 and x64 runners. Each Termux
 producer runs a sample program and rebuilds the compiler before uploading its binary.
 Every suite waits for the producers of its platforms. A CI master job that finds no compiler
 of its commit and platform fails in its setup: it does not build one.
@@ -183,12 +184,11 @@ and macOS producers of the compilers build it too, as `<sha>-<platform>-shared-v
 (`build_test_compilers.sh`). The setup action installs both and names them in
 `V3_TEST_UNIT_SHARED_V3`, `V3_TEST_UNIT_SHARED_V3_OWNERSHIP` and `V3_TEST_UNIT_V3_SRC`, so that
 `v test` sessions and the unit job use them instead of building V; each unit shard receives a
-private copy. Windows sessions still build their own, and Intel macOS has no job that runs
-tests. Compiler unit tests use four runner groups, each with four workers, for sixteen disjoint
-shards. The counts are fixed across runners, and whole test-binary batches stay together. A
-failed group does not cancel the others. Each job compiles the harness once and runs it directly
-so its compiler does not remain resident during testing. It builds the modules that nearly every
-unit test compiles, builtin first, with
+private copy. Windows sessions still build their own. Compiler unit tests use four runner
+groups, each with four workers, for sixteen disjoint shards. The counts are fixed across
+runners, and whole test-binary batches stay together. A failed group does not cancel the others.
+Each job compiles the harness once and runs it directly so its compiler does not remain resident
+during testing. It builds the modules that nearly every unit test compiles, builtin first, with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
 and every batch starts from a copy of it. These jobs use static `--shard i/16` selection;
 `--claims` requires a shared filesystem and would ignore that selection. A standalone
@@ -398,7 +398,7 @@ inventory.
 | `windows-2022` | MSVC and TCC Windows lanes. |
 | `windows-11-arm` | Native ARM64 Windows release artifact lane. |
 | `macos-15`, `macos-26` | Apple Silicon macOS CI lanes. |
-| `macos-15-intel` | Intel macOS release artifact lane. |
+| `macos-15-intel` | Intel macOS bootstrap and release artifact lanes. |
 | `*-latest` | Small utility, smoke, or intentionally floating lanes. |
 
 Current release and artifact exceptions that intentionally use floating runners:
