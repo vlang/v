@@ -7858,3 +7858,197 @@ fn main() {
 ")
 	assert ok.exit_code == 0, ok.output
 }
+
+// test_ownership_loop_and_return_literal_rejections covers moving an outer local
+// inside a loop (#35919) and returning a literal holding the address of an owned
+// local (#35921).
+fn test_ownership_loop_and_return_literal_rejections() {
+	check_ownership_module_rejections('loop_and_return_literal_moves', [
+		OwnershipModuleRejection{'loop_move_outer_string', r'
+fn eat(s string) {
+	println(s)
+}
+
+fn main() {
+	s := "hello".to_owned()
+	for _ in 0 .. 2 {
+		eat(s)
+	}
+}
+', 'eat(s)', 'use of moved value: `s`'},
+		OwnershipModuleRejection{'returned_struct_literal_address', r'
+struct View {
+	s &string
+}
+
+fn mk() View {
+	s := "hello".to_owned()
+	return View{
+		s: &s
+	}
+}
+
+fn main() {
+	v := mk()
+	println(*v.s)
+}
+', 'return View{', 'cannot return a reference to local storage `s`'},
+	])
+}
+
+// test_ownership_shared_and_struct_update_acceptances covers passing a shared
+// variable (#35928) and updating a struct whose array field is inherited (#35929).
+fn test_ownership_shared_and_struct_update_acceptances() {
+	check_ownership_module_acceptances('shared_and_struct_update', [
+		OwnershipModuleCase{'shared_argument_stays_usable', r'
+struct Results {
+mut:
+	lines []string
+}
+
+fn work(id int, shared res Results) {
+	lock res {
+		res.lines << "worker ${id} done"
+	}
+}
+
+fn main() {
+	shared res := Results{}
+	t := spawn work(1, shared res)
+	t.wait()
+	rlock res {
+		println(res.lines)
+	}
+}
+'},
+		OwnershipModuleCase{'struct_update_inherits_array_field', r'
+struct Config {
+	tags []string
+	path string
+}
+
+fn main() {
+	base := Config{
+		tags: ["a"]
+		path: "p"
+	}
+	c := Config{
+		...base
+		path: "q"
+	}
+	println(c.tags)
+}
+'},
+		OwnershipModuleCase{'loop_move_with_break_or_reassign', r'
+fn eat(s string) {
+	println(s)
+}
+
+fn main() {
+	s := "hello".to_owned()
+	for {
+		eat(s)
+		break
+	}
+	mut t := "x".to_owned()
+	for i in 0 .. 2 {
+		eat(t)
+		t = "y${i}"
+	}
+}
+'},
+		OwnershipModuleCase{'container_slot_overwrite_preserves_local', r'
+fn mk(n int) string {
+	return "v" + n.str()
+}
+
+fn main() {
+	s := mk(3)
+	mut a := [s]
+	a[0] = mk(6)
+	println(s)
+	println(a)
+}
+'},
+	])
+}
+
+// test_ownership_array_guard_and_moved_element_drops covers the double drop on
+// array element guard bindings (#35926) and on emptied array slots (#35927).
+fn test_ownership_array_guard_and_moved_element_drops() {
+	check_ownership_outputs([
+		OwnershipOutputCase{'array_if_guard_drop_once', r'
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println("close ${c.id}")
+}
+
+fn main() {
+	conns := [Conn{1}, Conn{2}]
+	if c := conns[0] {
+		println("use ${c.id}")
+	}
+	println("end")
+}
+', ['-ownership', '-gc', 'none'], 'use 1\nend\nclose 1\nclose 2'},
+		OwnershipOutputCase{'array_or_guard_drop_once', r'
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println("close ${c.id}")
+}
+
+fn main() {
+	conns := [Conn{1}, Conn{2}]
+	for i in 0 .. 1 {
+		c := conns[i] or { break }
+		println("use ${c.id}")
+	}
+	println("end")
+}
+', ['-ownership', '-gc', 'none'], 'use 1\nend\nclose 1\nclose 2'},
+		OwnershipOutputCase{'array_moved_element_drop_once', r'
+struct Fd implements Drop {
+	fd int
+}
+
+fn (mut f Fd) drop() {
+	println("close ${f.fd}")
+}
+
+fn work() {
+	fds := [Fd{1}, Fd{2}]
+	first := fds[0]
+	println("first is ${first.fd}")
+}
+
+fn main() {
+	work()
+}
+', ['-ownership', '-gc', 'none'], 'first is 1\nclose 1\nclose 2'},
+		OwnershipOutputCase{'fixed_array_moved_element_drop_once', r'
+struct Fd implements Drop {
+	fd int
+}
+
+fn (mut f Fd) drop() {
+	println("close ${f.fd}")
+}
+
+fn work() {
+	fds := [Fd{1}, Fd{2}]!
+	first := fds[0]
+	println("first is ${first.fd}")
+}
+
+fn main() {
+	work()
+}
+', ['-ownership', '-gc', 'none'], 'first is 1\nclose 1\nclose 2'},
+	])
+}

@@ -3850,6 +3850,26 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 			return
 		}
 	}
+	// Reading an element of an owned array in a guard (`if c := conns[0] {}`)
+	// copies the element while the array keeps owning the slot. Give the binding
+	// a borrow of that slot instead of a second destructor for the same value.
+	guard_id := tc.direct_parent_id(source_id)
+	guard_is_mut := tc.valid_node_id(guard_id)
+		&& tc.a.node(guard_id).kind == .decl_assign
+		&& tc.a.node(guard_id).children_count > 0
+		&& tc.a.child_node(tc.a.node(guard_id), 0).is_mut
+	array_index_source := if !tc.autofree_mode && !guard_is_mut
+		&& tc.ownership_type_requires_destruction(typ) {
+		tc.ownership_owned_array_index_source(source_id)
+	} else {
+		''
+	}
+	if array_index_source.len > 0 {
+		st.owned_vars.delete(name)
+		st.owned_var_types.delete(name)
+		tc.ownership_add_borrow(array_index_source, name, pos, false)
+		return
+	}
 	source_participates := source_name.len > 0 && tc.ownership_storage_participates(source_name)
 	// A `mut` root owns the slot it indexes only when the root is not itself a borrow. Reading
 	// through a borrowed alias (`mut t := &table; if val := t[k]`) leaves the slot owned by the
@@ -3883,6 +3903,39 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	}
 	st.owned_vars.delete(name)
 	st.owned_var_types.delete(name)
+}
+
+// ownership_owned_array_index_source reports whether `source_id` reads an element of an
+// owned array whose slot the array still destroys, returning the canonical slot name.
+// Such a read copies the element value while the container remains its owner, so a
+// binding initialized from it must borrow the slot rather than become a second owner.
+fn (tc &TypeChecker) ownership_owned_array_index_source(source_id flat.NodeId) string {
+	id := tc.ownership_unwrap_expr(source_id)
+	if !tc.valid_node_id(id) {
+		return ''
+	}
+	node := tc.a.node(id)
+	if node.kind != .index || node.value == 'range' || node.children_count == 0 {
+		return ''
+	}
+	if tc.ownership_projection_reads_through_pointer(id) {
+		return ''
+	}
+	base := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	root := tc.ownership_expr_ident_name(base)
+	if root.len == 0 || tc.ident_is_global_binding(root)
+		|| tc.ownership_borrowed_alias_source(root, false) != none {
+		return ''
+	}
+	typ := unalias_type(tc.resolve_type(base))
+	if typ !is Array && typ !is ArrayFixed {
+		return ''
+	}
+	st := tc.ownership_state()
+	if root !in st.owned_vars && tc.ownership_owned_descendant_names(root).len == 0 {
+		return ''
+	}
+	return tc.ownership_expr_ident_name(id)
 }
 
 // ownership_guard_source_is_map_lookup reports whether the guard source `id` is a map
@@ -12733,17 +12786,32 @@ fn (mut tc TypeChecker) ownership_end_loop_branch(node flat.Node, body_start int
 	continues := snapshot.path_active
 		&& !tc.ownership_statement_sequence_definitely_returns(node, body_start)
 	mut base := OwnershipFrame{}
+	mut outer_owned := []string{}
 	{
 		mut st := tc.ownership_state()
 		if st.branch_groups.len == 0 {
 			return
 		}
+		outer_owned = st.branch_groups[st.branch_groups.len - 1].base.owned_vars.keys()
 		mut group := st.branch_groups.pop()
 		if continues {
 			group.branches << ownership_frame_without_loop_locals(group.base, snapshot)
 		}
 		base = group.base
 		st.branch_groups << group
+	}
+	if !tc.autofree_mode && continues
+		&& !tc.ownership_statement_sequence_definitely_breaks(node, body_start) {
+		// A local owned before the loop and moved on a path that reaches the next
+		// iteration would be used and dropped twice, unless the body reassigns it.
+		for name in outer_owned {
+			if name in snapshot.owned_vars {
+				continue
+			}
+			if info := snapshot.moved_vars[name] {
+				tc.ownership_report_moved(name, info, info.move_pos)
+			}
+		}
 	}
 	tc.ownership_restore_frame(base)
 }
@@ -15111,6 +15179,22 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		tc.ownership_mark_owned(lhs_name, storage_type, assign_id)
 		return
 	}
+	// `c := conns[i] or { ... }` copies an element whose slot the array still destroys.
+	// Borrow the slot instead of giving `c` a second destructor for the same value.
+	if !tc.autofree_mode && !lhs_name.contains_any('.[')
+		&& tc.ownership_type_requires_destruction(lhs_type) {
+		clean_rhs := tc.ownership_unwrap_expr(rhs_id)
+		cond_node := tc.a.node(clean_rhs)
+		if cond_node.kind == .or_expr && cond_node.children_count > 0 {
+			source_name := tc.ownership_owned_array_index_source(tc.a.child(cond_node, 0))
+			if source_name.len > 0 {
+				st.owned_vars.delete(lhs_name)
+				st.owned_var_types.delete(lhs_name)
+				tc.ownership_add_borrow(source_name, lhs_name, assign_id, false)
+				return
+			}
+		}
+	}
 	if tc.ownership_mark_from_conditional_expr(lhs_name, rhs_id, lhs_type, assign_id) {
 		return
 	}
@@ -17000,6 +17084,19 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 			if tc.ownership_move_var_result(base_name, lhs_name, pos, false, '', true) {
 				tc.ownership_note_moved_assoc_base(base_name, base_id, explicit_fields)
 				tc.ownership_mark_owned(lhs_name, source_type, pos)
+				// Moving the whole base also transfers its inherited field owners.
+				// Keeping the old descendant entries would make the transfer below
+				// look like a second use of the already moved base.
+				for source_name in tc.ownership_owned_descendant_names(base_name) {
+					if ownership_assoc_base_descendant_overridden(base_name, source_name, explicit_fields) {
+						continue
+					}
+					suffix := source_name[base_name.len..]
+					tc.ownership_mark_owned_name(lhs_name + suffix, tc.ownership_type_name_for_var(source_name), pos)
+					st.owned_vars.delete(source_name)
+					st.owned_var_types.delete(source_name)
+					st.moved_vars.delete(source_name)
+				}
 				marked = true
 			}
 		}
@@ -19529,7 +19626,8 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 			if !tc.ownership_method_keeps_receiver(fn_node.value)
 				&& !tc.ownership_array_builtin_keeps_receiver(recv_id, fn_node.value)
 				&& !tc.ownership_map_builtin_keeps_receiver(recv_id, fn_node.value)
-				&& !tc.ownership_string_builtin_keeps_receiver(recv_id, fn_node.value) {
+				&& !tc.ownership_string_builtin_keeps_receiver(recv_id, fn_node.value)
+				&& !call_param_is_shared(info, 0) && !tc.expr_is_shared_arg(recv_id) {
 				if info.params[0] is Pointer {
 					if recv_name.len > 0 && tc.ownership_storage_participates(recv_name) {
 						tc.ownership_add_borrow(recv_name, call_name, id, tc.ownership_call_param_is_mut(call_name, 0))
@@ -19583,7 +19681,10 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx, variadic_elem_idx)
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
 		expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
-		if tc.ownership_standard_arg_is_borrowed(call_name, param_idx, expected) {
+		// A `shared` argument passes a handle to shared storage, not ownership of the
+		// value: the caller keeps using it after the call.
+		if call_param_is_shared(info, param_idx) || tc.expr_is_shared_arg(arg_id)
+			|| tc.ownership_standard_arg_is_borrowed(call_name, param_idx, expected) {
 			continue
 		}
 		if tc.ownership_clone_nonowned_string_call_arg(call_name, target_param_idx, target_suffix, arg_id, expected) {
@@ -23363,6 +23464,12 @@ fn (mut tc TypeChecker) ownership_can_move_var(name string, target string, pos f
 			// and swept again as overlapping dynamic storage in the same `return`. Treat it as a
 			// no-op instead of reporting a spurious `use of moved value`.
 			if moved.name == name && moved.info.moved_to == target && moved.info.move_pos == pos {
+				return false
+			}
+			// A descendant transferred alongside an enclosing base in the same statement
+			// belongs to that same logical move (for example, `C{...base}`).
+			if moved.info.move_pos == pos && ownership_storage_key_is_descendant(name, moved.name)
+				&& ownership_storage_key_is_descendant(target, moved.info.moved_to) {
 				return false
 			}
 			tc.ownership_report_moved(moved.name, moved.info, pos)

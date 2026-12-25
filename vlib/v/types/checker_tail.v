@@ -1964,6 +1964,14 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 					return tc.returned_receiver_local_storage(child_id, ancestors, true, local_sources)
 				}
 			}
+			// `&s` inside a returned literal takes the address of `s`'s local storage,
+			// just as `v := View{s: &s}; return v` does. Autofree transfers ownership
+			// of the addressed local instead, keeping its buffer alive.
+			if child.kind == .ident && !tc.autofree_mode {
+				if local := tc.returned_receiver_local_storage_name(child.value) {
+					return local
+				}
+			}
 		}
 		if node.kind == .or_expr {
 			for i in 0 .. node.children_count {
