@@ -142,6 +142,31 @@ class GatePathsTests(unittest.TestCase):
                     self.assertEqual(result.stdout.count("::error::"), 1)
                     self.assertIn("exit code 3", result.stdout)
 
+    def test_checks_that_run_at_once_keep_their_order_and_results(self):
+        script = (". ./run_checks.sh; check sh -c 'sleep 0.5; echo first'; check sh -c 'exit 3'; "
+                  "{} check echo last")
+        for middle, code in (("", 1), ("wait_checks; ", 1), ("RUN_CHECKS_JOBS=1", 1)):
+            with self.subTest(middle=middle):
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", script.format(middle)], cwd=gate.ROOT,
+                    env={**os.environ, "RUN_CHECKS_JOBS": "2"}, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual(re.findall(r"^(ok|FAIL) ", result.stdout, re.MULTILINE).count("ok"), 2)
+                self.assertEqual(result.stdout.count("::error::"), 1)
+                self.assertIn("exit code 3", result.stdout)
+                if middle != "RUN_CHECKS_JOBS=1":
+                    self.assertLess(result.stdout.index("\nfirst\n"), result.stdout.index("exit code 3"))
+                    self.assertLess(result.stdout.index("exit code 3"), result.stdout.index("\nlast\n"))
+        # A killed check has no result, and a step without failures passes.
+        for command, code in ((". ./run_checks.sh; check sh -c 'kill -9 $PPID'; check true", 1),
+                              (". ./run_checks.sh; check true; check true; check true", 0),
+                              (". ./run_checks.sh; check true; false", 1)):
+            with self.subTest(command=command):
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", command], cwd=gate.ROOT,
+                    env={**os.environ, "RUN_CHECKS_JOBS": "2"}, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
     def test_vc_generation_runs_on_every_master_push(self):
         for paths in ([], ["README.md"], [".github/workflows/linux_ci.yml"]):
             with self.subTest(paths=paths):
