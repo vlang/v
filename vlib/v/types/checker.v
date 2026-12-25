@@ -1555,11 +1555,13 @@ pub mut:
 	nofloat                       bool
 	is_js_backend                 bool
 	warn_about_allocs             bool
-	warns_are_errors              bool
-	explicit_warns_are_errors     bool
-	notes_are_errors              bool
-	is_prod                       bool
-	cross_target_prefs            &pref.Preferences = unsafe { nil }
+	// fastdfa enables the opt-in, conservative data flow lint (see checker_fastdfa.v).
+	fastdfa                   bool
+	warns_are_errors          bool
+	explicit_warns_are_errors bool
+	notes_are_errors          bool
+	is_prod                   bool
+	cross_target_prefs        &pref.Preferences = unsafe { nil }
 	// orm_schema is the database snapshot behind `-orm-schema`, when it is given.
 	orm_schema                ?orm_schema.Schema
 	suppress_dump_output      bool
@@ -2081,6 +2083,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		no_main:                               tc.no_main
 		nofloat:                               tc.nofloat
 		warn_about_allocs:                     tc.warn_about_allocs
+		fastdfa:                               tc.fastdfa
 		warns_are_errors:                      tc.warns_are_errors
 		explicit_warns_are_errors:             tc.explicit_warns_are_errors
 		notes_are_errors:                      tc.notes_are_errors
@@ -5424,6 +5427,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 						is_embed:    field_is_embed
 						is_mut:      source_field_decl_is_mut(f)
 						is_volatile: source_field_decl_is_volatile(f)
+						bit_width:   f.bit_width()
 					}
 				}
 				tc.fn_context.generic_params = old_generic_params
@@ -16235,7 +16239,13 @@ fn (mut tc TypeChecker) check_fn_body(node flat.Node) {
 	if tc.fn_context.has_goto_nodes {
 		tc.initialize_pointer_alias_goto_targets()
 	}
+	error_count := tc.errors.len
 	tc.check_sequence(&node, 0, .function_body)
+	// Only lint bodies that already type-check, so a bogus AST never produces
+	// speculative flow warnings.
+	if tc.fastdfa && tc.errors.len == error_count {
+		tc.check_fastdfa_fn(flat.NodeId(tc.fn_context.node_id), node)
+	}
 }
 
 fn (tc &TypeChecker) new_errors_are_forward_decl_unknowns(start int) bool {
@@ -20475,6 +20485,7 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		}
 		field_type_raw := tc.parse_type(field_type_id)
 		field_type := unalias_type(field_type_raw)
+		tc.check_bitfield_field(field_id, *field, field_type)
 		if flat.source_type_shape(field_type_id).has(.option_type) {
 			alias_name_id := flat.source_type_syntax(field_type_id).raw_base()
 			alias_name := flat.source_type_name(alias_name_id)

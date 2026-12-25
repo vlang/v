@@ -67,7 +67,10 @@ pub mut:
 	force_bounds_checking bool
 	// checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
 	// `[direct_array_access]` functions, for auditing and hardening builds.
-	checked_unsafe      bool
+	checked_unsafe bool
+	// fastdfa enables the opt-in, conservative data flow lint for definite
+	// uninitialized local reads and definite none/null dereferences.
+	fastdfa             bool
 	check_overflow      bool // require panic-on-overflow semantics for integer arithmetic
 	enable_globals      bool
 	vroot               string = detect_vroot()

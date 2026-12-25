@@ -216,6 +216,19 @@ NB: the build flags are shared with the run command too:
     -prealloc or -freestanding keep the index bounds checks only.
     Explicit `C.malloc`/`C.free` calls keep using the C heap and are not tracked.
 
+  -fastdfa
+    Enables a cheap, opt-in data flow lint for definite uninitialized local reads
+    and definite `none`/null dereferences, modeled on D's `-preview=fastdfa`.
+    It reports a warning when a local is definitely unset on every path to a
+    read that requires a value, such as `x := ?int(none)` followed by `x?`, or
+    `p := &int(unsafe { nil })` followed by `*p`. It complements (and does not
+    replace) `v verify`, `-ownership`, and runtime checks. Off by default.
+    To avoid false positives, the analysis gives up on loops, `match`, `goto`,
+    closures, `defer`, `select`, comptime control flow, inline assembly,
+    address-taken locals, calls that may mutate locals, and optionals or
+    branches whose state is not statically obvious. See
+    `doc/formal_verification.md` for the exact contract.
+
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
     `mut`/`shared`/`atomic` in function and method signatures remain unchanged.
@@ -400,6 +413,15 @@ NB: the build flags are shared with the run command too:
     Uses the same benchmark summary as -v, including memory usage and cache metrics,
     without verbose compiler traces. -silent suppresses this summary, as does writing
     generated C to stdout with -o -.
+
+    When the relevant work runs, two indented sub-phase rows appear under their stage:
+      template instances   time spent monomorphizing generic instances, under
+                           `monomorphize` (see also the [ttime] traces with -v)
+      inline pass          time spent in V's SSA inliner, under `optimize` in
+                           native and wasm -prod builds
+
+    These rows are omitted when no instances are specialized or no SSA optimizer runs.
+    For C compiler inlining spans, pass `-cflags -ftime-trace` with clang.
 
   -show-instructions
     Like -show-timings, and also prints the retired CPU instructions of each compiler

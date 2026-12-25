@@ -198,7 +198,13 @@ Other V types like interface, thread, chan, and map types are represented
 as C structs, but they are deliberately not yet completely documented for the
 purposes of C interoperability, since their implementations can still change.
 
-C struct types containing bitfields, currently have no corresponding V types.
+C struct types containing bitfields can be mirrored with V struct fields declared as
+`name integer_type : width` (optionally with a default `= value`). See
+[C-compatible bitfields](docs.md#c-compatible-bitfields). The C backend emits the corresponding
+C bitfield declaration with the matching integer storage type, so `sizeof` and field packing
+follow the C compiler's bitfield ABI. Only integer and `bool` base types are permitted; widths
+are checked against the base type and defaults must fit the declared width. Because C does not
+allow the address of a bitfield, `__offsetof` and `&` cannot be used on bitfield fields.
 
 C++ class types have no corresponding V types.
 

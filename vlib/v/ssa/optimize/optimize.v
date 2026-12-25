@@ -30,9 +30,32 @@ pub fn optimize(mut m ssa.Module) {
 // performs the same steps, in the same order and under the same
 // conditions, as the previous handwritten sequence.
 pub fn optimize_with_options(mut m ssa.Module, opts OptimizeOptions) {
+	_ = optimize_with_timings_impl(mut m, opts, false)
+}
+
+// optimize_timed runs the production optimization pipeline and returns the
+// elapsed time of each labeled pass, including `inline`, for stage sub-phases.
+pub fn optimize_timed(mut m ssa.Module) []PassTiming {
+	return optimize_with_timings(mut m, OptimizeOptions{
+		mem2reg:          true
+		eliminate_phis:   true
+		verify_each_pass: os.getenv('V3_VERIFY') != ''
+		strict_verify:    os.getenv('V3_VERIFY_STRICT') != ''
+	})
+}
+
+// optimize_with_timings runs the production pipeline and returns the elapsed
+// time of each labeled pass, including `inline`, for -show-timings / -v reports.
+pub fn optimize_with_timings(mut m ssa.Module, opts OptimizeOptions) []PassTiming {
+	return optimize_with_timings_impl(mut m, opts, true)
+}
+
+fn optimize_with_timings_impl(mut m ssa.Module, opts OptimizeOptions, collect_timings bool) []PassTiming {
 	m.track_uses = true
 	mut pm := PassManager.new(default_pipeline(opts))
+	pm.collect_timings = collect_timings
 	pm.run(mut m, opts)
+	return pm.timings()
 }
 
 // rebuild_use_lists supports rebuild use lists handling for optimize.

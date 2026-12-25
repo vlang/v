@@ -76,6 +76,10 @@ fn (mut tc TypeChecker) collect_struct_layout(id flat.NodeId, name_id u32, node 
 	for i in 0 .. node.children_count {
 		field_id := tc.a.child(node, i)
 		field := tc.a.node(field_id)
+		if field.bit_width() > 0 {
+			tc.record_error(.assignment_mismatch, 'explicit layout cannot be combined with bitfields', field_id)
+			return
+		}
 		width := match field.typ_text() {
 			'u8', 'i8', 'bool', 'char' { 1 }
 			'u16', 'i16' { 2 }

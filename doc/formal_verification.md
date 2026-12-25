@@ -10,6 +10,46 @@ allowed by a function's preconditions, using an external SMT solver. This is exp
 supports the subset described below. Unsupported functions are listed with reasons;
 supported functions are still checked, and partial coverage is explicit.
 
+## Fast data flow lint (`-fastdfa`)
+
+`v -fastdfa ...` enables a cheap, opt-in data flow lint for definite uninitialized local
+reads and definite `none`/null dereferences. It follows D's `-preview=fastdfa` and
+`-check=nullderef=safeonly` philosophy: track simple local variables, and give up rather
+than guess on anything complex. It complements `v verify`, `-ownership`, and runtime
+checks. It is off by default and emits warnings, which become errors with `-W`.
+
+V requires every declared local to have an initializer, so the lint's main V3 cases are an
+optional local initialized to `none` and a pointer initialized to `unsafe { nil }`:
+
+```v ignore
+fn definite_none() {
+	x := ?int(none)
+	println(x?) // warning: fastdfa: definite none dereference of `x`
+}
+
+fn definite_null() {
+	p := &int(unsafe { nil })
+	println(*p) // warning: fastdfa: definite null dereference of `p`
+}
+```
+
+The lint tracks a local's state (`uninitialized`, `none`, `null`, `value`, `unknown`) through
+straight-line statements and simple `if`/`else` blocks. It reports only when the unset state
+holds on every path to a read that requires a value: unwrapping an optional with `?` or
+`or {}`, or dereferencing with `*p`. States that differ at a join become `unknown`. A direct
+`x == none` or `x != none` guard refines that local on each branch; other conditions leave
+states unchanged. A local with no initializer, if the AST carries one, is reported as a
+definite uninitialized read.
+
+To stay fast and false-positive-free, the lint gives up on the whole function when it sees
+loops, `match`, `goto`, labels, `defer`, `select`, closures or function literals, `spawn`,
+`lock`, comptime control flow, inline assembly, field or index assignments, and other
+non-straight-line statements. It also forgets a local's state when its address is taken,
+when it appears in a call that may mutate it, or when a destructuring or compound assignment
+touches it. An optional whose state is not statically obvious is never reported. Diagnostics
+are limited to the files being compiled, and functions that already have type errors are
+not linted.
+
 ## Integer range subtypes
 
 Compile with `v .` and use `v verify .` to check the module with the solver.

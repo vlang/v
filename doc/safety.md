@@ -20,6 +20,7 @@ them by design.
 | Data races | Checked for `shared`; `-race` detects the rest at runtime |
 | Memory management | Several modes; GC by default |
 | Ownership | Opt-in (`-ownership`) |
+| Data flow lint | Opt-in (`-fastdfa`) |
 
 ## Null references
 
@@ -114,3 +115,12 @@ The default is a tracing GC. The alternatives are:
 
 `-ownership` enables an optional Rust-inspired checker for moves and borrows. It
 rejects use-after-move at compile time. It is not enabled by default.
+
+## Data flow lint
+
+`-fastdfa` enables a cheap, opt-in lint for definite uninitialized local reads and
+definite `none`/null dereferences, such as unwrapping `?int(none)` or dereferencing
+`&int(unsafe { nil })`. It warns (an error under `-W`) and is off by default. To avoid
+false positives it deliberately gives up on loops, `match`, `goto`, closures, calls
+that may mutate locals, address-taken locals, and optionals whose state is not obvious.
+See [contracts and formal verification](formal_verification.md) for the full contract.

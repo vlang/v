@@ -374,7 +374,12 @@ fn (mut tc TypeChecker) check_unused_expression_statement(id flat.NodeId) {
 		return
 	}
 	if semantic.kind == .call {
-		tc.check_must_use_call(semantic_id, semantic)
+		if !tc.check_must_use_call(semantic_id, semantic) {
+			tc.check_must_use_type(expr_id, semantic_id, semantic)
+		}
+		return
+	}
+	if tc.check_must_use_type(expr_id, semantic_id, semantic) {
 		return
 	}
 	if tc.node_is_in_translated_file(id) {
@@ -763,23 +768,58 @@ fn (tc &TypeChecker) expr_is_multi_assignment_tail_value(expr_id flat.NodeId) bo
 	return false
 }
 
-fn (mut tc TypeChecker) check_must_use_call(id flat.NodeId, node flat.Node) {
-	info := tc.resolve_call_info(id, node) or { return }
+fn (mut tc TypeChecker) check_must_use_call(id flat.NodeId, node flat.Node) bool {
+	info := tc.resolve_call_info(id, node) or { return false }
 	decl_module := tc.fn_type_modules[info.name] or { tc.cur_module }
-	decl := tc.visible_mutation_fn_decl(info.name, decl_module) or { return }
+	decl := tc.visible_mutation_fn_decl(info.name, decl_module) or { return false }
 	if !tc.declaration_has_attribute(flat.NodeId(decl.idx), 'must_use') {
-		return
+		return false
 	}
 	callee := tc.a.child_node(&node, 0)
 	is_method := info.has_receiver && callee.kind == .selector
 	name := if is_method { callee.value } else { info.name.all_after_last('.') }
-	pos := if is_method {
-		tc.method_call_name_pos(node, callee)
-	} else {
-		node.pos
-	}
+	pos := tc.must_use_call_diagnostic_pos(info, node)
 	kind := if is_method { 'method' } else { 'function' }
 	tc.record_warning_at(.unknown_ident, 'return value must be used, ${kind} `${name}` was tagged with `@[must_use]`', id, pos)
+	return true
+}
+
+fn (tc &TypeChecker) must_use_call_diagnostic_pos(info CallInfo, node flat.Node) token.Pos {
+	callee := tc.a.child_node(&node, 0)
+	if info.has_receiver && callee.kind == .selector {
+		return tc.method_call_name_pos(node, callee)
+	}
+	return node.pos
+}
+
+// check_must_use_type reports a discarded expression whose type is a struct or
+// union tagged with `@[must_use]`. Ownership mode treats it as an error; other
+// modes report the same warning family as `@[must_use]` on functions.
+fn (mut tc TypeChecker) check_must_use_type(expr_id flat.NodeId, semantic_id flat.NodeId, semantic flat.Node) bool {
+	typ := tc.resolve_type(semantic_id)
+	if !tc.type_has_declaration_attribute(typ, 'must_use') {
+		return false
+	}
+	clean := unalias_type(unwrap_pointer(typ))
+	if clean is Void {
+		return false
+	}
+	name := short_type_name(clean.name())
+	msg := 'return value must be used, type `${name}` was tagged with `@[must_use]`'
+	mut pos := tc.unused_expression_diagnostic_pos(expr_id, semantic_id, semantic, false)
+	if semantic.kind == .call {
+		if info := tc.resolve_call_info(semantic_id, semantic) {
+			pos = tc.must_use_call_diagnostic_pos(info, semantic)
+		}
+	}
+	if !isnil(tc.ownership) {
+		// `.unknown_ident` errors abort statement checking; use a non-aborting
+		// kind so every discarded `@[must_use]` value in a body is reported.
+		tc.record_error_at(.assignment_mismatch, msg, semantic_id, pos)
+	} else {
+		tc.record_warning_at(.unknown_ident, msg, semantic_id, pos)
+	}
+	return true
 }
 
 @[direct_array_access]

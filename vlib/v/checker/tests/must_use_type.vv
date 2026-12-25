@@ -1,0 +1,71 @@
+@[must_use]
+struct Guard {
+	ok bool
+}
+
+@[must_use]
+union Tagged {
+	a int
+	b f64
+}
+
+type GuardAlias = Guard
+
+@[must_use]
+fn must_use_fn() int {
+	return 42
+}
+
+fn make_guard() Guard {
+	return Guard{ok: true}
+}
+
+fn make_alias() GuardAlias {
+	return GuardAlias{ok: true}
+}
+
+fn (g Guard) arm() Guard {
+	return g
+}
+
+fn make_tagged() Tagged {
+	return Tagged{a: 1}
+}
+
+fn ordinary() {
+}
+
+fn use_guard(g Guard) bool {
+	return g.ok
+}
+
+fn get_guard() Guard {
+	return make_guard()
+}
+
+fn main() {
+	make_guard()
+	make_alias()
+	make_tagged()
+	mut g := make_guard()
+	g.arm()
+	Guard{}
+	ordinary()
+	must_use_fn()
+	_ = make_guard()
+	_ := make_guard()
+	_ = make_alias()
+	g = make_guard()
+	println(use_guard(make_guard()))
+	if make_guard().ok {
+		println('ok')
+	}
+	match make_guard().ok {
+		true { println('yes') }
+		else { println('no') }
+	}
+	defer {
+		println('done')
+	}
+	_ = get_guard()
+}

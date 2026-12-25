@@ -3849,6 +3849,46 @@ struct Settings {
 
 The same rule applies to defaults such as `match` expressions, including fields named `or`.
 
+### C-compatible bitfields
+
+An integer or `bool` struct field can declare a bit width with `name type : width`,
+optionally followed by a default value:
+
+```v
+struct Flags {
+mut:
+	mode  u32 : 4
+	level u8 : 3 = 2
+	ready bool : 1
+	bias  i8 : 3 = -2
+}
+
+mut f := Flags{}
+assert f.level == 2
+assert f.bias == -2
+f.mode = 15
+f.ready = true
+assert f.mode == 15
+```
+
+The width must be a positive integer literal that does not exceed the base type's bit width;
+a `bool` bitfield must have width 1. Defaults must be compile-time constants that fit in the
+declared width. The C backend emits C bitfield declarations, so these structs match the layout
+of C structs declaring the same bitfields. C forbids taking the address of a bitfield, so
+`__offsetof` and `&` are not supported on bitfield fields.
+
+```v failcompile
+struct Bad {
+	x u8 : 9 // error: width 9 exceeds 8 bits of its base type
+}
+```
+
+```v failcompile
+struct BadDefault {
+	x u8 : 3 = 9 // error: default value 9 does not fit
+}
+```
+
 ### Required fields
 
 ```v
@@ -7807,6 +7847,8 @@ v cover vcov/ --json coverage.json
 
 `-no-skip-unused` keeps functions that no test calls in the build. Function coverage
 records entry into a function, including one with an empty body; it does not measure branches.
+Counters are emitted in `@[inline]` function bodies too, and the C compiler preserves those
+increments when it inlines calls, so inlined functions still report non-zero hits.
 Reports combine function hits across test files. Delete the coverage directory before
 recording a fresh run so previous runs do not contribute hits.
 
@@ -9082,6 +9124,8 @@ Some tips for reading the report of the compiler:
 
 - Run `v -show-timings` on the same input first. It prints the time of each compiler stage, such as
   parse, check, transform, cgen and the C compiler, and the total, which tells you where to look.
+  When the work runs, indented sub-phase rows also report `template instances` (monomorphization)
+  and `inline pass` (V's SSA inliner in native/wasm `-prod` builds).
 - Functions where worker threads wait while they have nothing to do, such as
   `sync__Semaphore__wait` and `sync__Semaphore__timed_wait`, can rank high when you sort on the
   third column. That is idle time, not work.
@@ -9737,6 +9781,23 @@ fn f() int {
 fn g() {
 	// just calling `f()` here, will produce a warning
 	println(f()) // this is fine, because the return value was used as an argument
+}
+
+// `@[must_use]` also applies to struct and union declarations. Discarding a
+// value of that type (for example, calling a function that returns it as a
+// statement) warns by default and is an error in `-ownership` mode.
+@[must_use]
+struct Guard {
+	ok bool
+}
+
+fn make_guard() Guard {
+	return Guard{ ok: true }
+}
+
+fn use_guard() {
+	// just calling `make_guard()` here, will produce a warning
+	_ = make_guard() // this is fine, because the value was explicitly discarded
 }
 
 // Windows only (and obsolete; instead of it, use `-subsystem windows` when compiling)
@@ -11782,6 +11843,16 @@ from memory has lost its origin.
 
 > [!NOTE]
 > This is work in progress.
+
+### Fast data flow lint
+
+`v -fastdfa ...` enables a cheap, opt-in lint for definite uninitialized local reads and
+definite `none`/null dereferences, modeled on D's `-preview=fastdfa`. It reports warnings
+(`-W` turns them into errors) and is off by default. It complements `v verify` and
+`-ownership` without replacing them. To avoid false positives, it gives up on loops,
+`match`, `goto`, closures, calls that may mutate locals, address-taken locals, and any
+state that is not statically obvious. See
+[contracts and formal verification](formal_verification.md) for the full contract.
 
 ## Structs with reference fields
 

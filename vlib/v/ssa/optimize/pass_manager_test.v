@@ -140,6 +140,30 @@ fn test_default_pipeline_lists_expected_passes() {
 	assert plain == ['input', '', '', '', 'final']
 }
 
+fn test_pass_manager_collects_labeled_timings_only_when_requested() {
+	opts := OptimizeOptions{
+		mem2reg:        true
+		eliminate_phis: true
+	}
+	mut plain := build_pass_sample()
+	plain_settings := OptimizeOptions{}
+	mut pm_plain := PassManager.new(default_pipeline(plain_settings))
+	pm_plain.run(mut plain, plain_settings)
+	assert pm_plain.timings().len == 0
+
+	mut a := build_pass_sample()
+	optimize_with_options(mut a, opts)
+	mut b := build_pass_sample()
+	timings := optimize_with_timings(mut b, opts)
+	assert_modules_equal(a, b)
+	labeled := default_pipeline(opts).map(it.label()).filter(it.len > 0)
+	assert timings.len == labeled.len
+	for i, timing in timings {
+		assert timing.name == labeled[i]
+		assert timing.time_us >= 0
+	}
+}
+
 fn test_phi_elimination_splits_only_edges_entering_phi_blocks() {
 	for with_phi in [false, true] {
 		mut m := ssa.Module.new()

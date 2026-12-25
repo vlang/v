@@ -158,7 +158,21 @@ v -show-instructions file.v
 
 `-v` includes a verbose parsed-source inventory. `-show-timings` prints the stage summary;
 `-show-instructions` also reports retired CPU instructions on macOS, and timings elsewhere.
+`-show-timings` also prints two indented sub-phase rows when the work runs: `template instances`
+under `monomorphize`, and `inline pass` (V's SSA inliner) under `optimize` in native/wasm `-prod`
+builds. Clang's own inliner spans come from `-cflags -ftime-trace`.
 `-show-regalloc-stats` reports register allocation totals for native backends.
+
+```v norun
+import os
+
+fn main() {
+	// A build that specializes generics reports the `template instances` row.
+	args := [@VEXE, '-show-timings', '-nocache', '-o', 'generic_prog', 'generic.v']
+	res := os.exec(args)
+	assert res.exit_code == 0
+}
+```
 With `-b arm64`, add `-v` to see per-function statistics.
 With `-b amd64`, use `-prod` to enable register allocation. AMD64 reports totals only.
 The old `v tracev` command is retired and exits with an error directing you to these options.

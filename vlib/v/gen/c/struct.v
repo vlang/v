@@ -8828,10 +8828,53 @@ fn (g &FlatGen) struct_decl_field_c_name(struct_name string, name string) string
 	return g.cname(name)
 }
 
+// c_bitfield_base_type maps a bitfield's V base type to the C integer type used in its
+// declaration, so generated C matches the layout of a C struct declaring the same bitfields.
+fn (g &FlatGen) c_bitfield_base_type(field_type &types.Type) string {
+	clean := cgen_unalias_type(field_type)
+	if clean is types.Primitive {
+		if clean.props.has(.boolean) {
+			return 'bool'
+		}
+		if clean.props.has(.integer) {
+			bits := if clean.size == 0 { types.platform_int_bits() } else { int(clean.size) }
+			unsigned := clean.props.has(.unsigned)
+			return match bits {
+				8 {
+					if unsigned { 'unsigned char' } else { 'signed char' }
+				}
+				16 {
+					if unsigned { 'unsigned short' } else { 'short' }
+				}
+				32 {
+					if unsigned { 'unsigned int' } else { 'int' }
+				}
+				64 {
+					if unsigned { 'unsigned long long' } else { 'long long' }
+				}
+				else { '' }
+			}
+		}
+	}
+	if clean is types.Rune {
+		return 'unsigned int'
+	}
+	return ''
+}
+
 // write_struct_field writes struct field output for c.
 fn (mut g FlatGen) write_struct_field(_struct_name string, f types.StructField) {
 	field_cn := g.struct_decl_field_c_name(_struct_name, f.name)
 	qualifier := if f.is_volatile { 'volatile ' } else { '' }
+	if f.bit_width > 0 {
+		base := &f.typ
+		mut ct := g.c_bitfield_base_type(base)
+		if ct.len == 0 {
+			ct = g.tc.c_type(base)
+		}
+		g.writeln('\t${qualifier}${ct} ${field_cn} : ${f.bit_width};')
+		return
+	}
 	if f.typ is types.Void {
 		g.writeln('\t${qualifier}int ${field_cn};')
 		return

@@ -12061,10 +12061,10 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 		if arg in ['-prod', '-no-prod-options', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
 			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
 			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking', '-nofloat', '-autofree',
-			'-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent',
-			'-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl',
-			'-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
+			'-force-bounds-checking', '-checked-unsafe', '-fastdfa', '-no-bounds-checking', '-nofloat',
+			'-autofree', '-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes',
+			'-silent', '-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit',
+			'-musl', '-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
 			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
 			macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
@@ -12971,6 +12971,7 @@ pub fn run(args []string) {
 	mut target_libc_headers := false
 	mut force_bounds_checking := false
 	mut checked_unsafe := false
+	mut fastdfa := false
 	mut hide_warnings := false
 	mut print_v_files := false
 	mut print_watched_files := false
@@ -13592,6 +13593,9 @@ pub fn run(args []string) {
 			if 'checked_unsafe' !in user_defines {
 				user_defines << 'checked_unsafe'
 			}
+			i++
+		} else if args[i] == '-fastdfa' {
+			fastdfa = true
 			i++
 		} else if args[i] == '-checker-fixture' {
 			is_checker_fixture = true
@@ -14489,7 +14493,8 @@ pub fn run(args []string) {
 	driver_sw := time.new_stopwatch()
 	// Builds share the hashes of the files they check (see modulecache.FileHashMemo).
 	modulecache.enable_file_hash_memo(os.join_path(os.vtmp_dir(), 'v_file_hashes'))
-	if !(verbose || show_timings) || silent || c_to_stdout {
+	show_subphases := (verbose || show_timings) && !silent && !c_to_stdout
+	if !show_subphases {
 		b.set_quiet()
 	} else if show_instructions {
 		b.enable_instruction_counts()
@@ -14678,6 +14683,7 @@ pub fn run(args []string) {
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.checked_unsafe = checked_unsafe
+	prefs.fastdfa = fastdfa
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -18130,11 +18136,13 @@ pub fn run(args []string) {
 	// Monomorphization only adds specialized generic instantiations to `used_fns`.
 	// Markused and Cgen already exclude unreachable generic templates, so builds
 	// with no reachable generic use need no generic cleanup pass at all.
+	mut template_instances_us := i64(-1)
 	if cgen_cache_hit {
 		// The cached C plan and metadata are the only consumers of the specialized
 		// AST and checker state on this path.
 	} else if uses_generics && (!incremental_cache_hit || incremental_uses_generics
 		|| transformed_used_fns_need_monomorphize(incremental_stage_used_fns)) {
+		monomorph_sw := time.new_stopwatch()
 		mut monomorph_used_fns := map[string]bool{}
 		mut monomorph_errors := []string{}
 		incremental_monomorph_node_start := a.nodes.len
@@ -18157,6 +18165,7 @@ pub fn run(args []string) {
 			monomorph_used_fns, monomorph_errors, generated_monomorph_specs = transform.monomorphize_with_used_checked_config_scoped_cached(mut a, &pre_tc, monomorph_input_used, !current_no_parallel
 				&& should_parallel_monomorphize(), monomorph_scope,
 				cached_monomorph_specs, true)
+			template_instances_us = monomorph_sw.elapsed().microseconds()
 			prealloc_scope_leave_for_v3(monomorph_scope)
 			// The monomorphizer publishes rewritten and appended node text after
 			// its final worker merge while all worker arenas are still live.
@@ -18196,6 +18205,7 @@ pub fn run(args []string) {
 			monomorph_used_fns, monomorph_errors, generated_monomorph_specs = transform.monomorphize_with_used_checked_config_scoped_cached(mut a, &pre_tc, monomorph_input_used, !current_no_parallel
 				&& should_parallel_monomorphize() && !incremental_cache_hit,
 				unsafe { nil }, cached_monomorph_specs, true)
+			template_instances_us = monomorph_sw.elapsed().microseconds()
 		}
 		texts_canonical_after_annotation = true
 		// Monomorphization publishes every synthesized or rewritten AST string
@@ -18337,6 +18347,9 @@ pub fn run(args []string) {
 	} else {
 		b.step('finalize')
 	}
+	if show_subphases && template_instances_us >= 0 {
+		b.step_measured('template instances', template_instances_us)
+	}
 	mut cg_pre_sw := time.new_stopwatch()
 	// Optimizer fallbacks are notes for -stats / -v; they never affect codegen.
 	// They are copied to plain data here because v.ssa is only imported when the
@@ -18379,13 +18392,21 @@ pub fn run(args []string) {
 			if is_prod {
 				wasmgen.mark_noinline_intrinsics(mut m, config.bits_intrinsics)
 				m.fallbacks.enabled = report_native_fallbacks
-				optimize.optimize(mut m)
+				mut pass_timings := []optimize.PassTiming{}
+				if show_subphases {
+					pass_timings = optimize.optimize_timed(mut m)
+				} else {
+					optimize.optimize(mut m)
+				}
 				native_optimizer_ran = true
 				if report_native_fallbacks {
 					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
 						native_fallback_counts)
 				}
 				b.step('optimize')
+				if show_subphases {
+					report_inline_pass_timing(mut b, pass_timings)
+				}
 			}
 			m.release_codegen_analysis_metadata()
 			mut g := wasmgen.SSAGen.new(m)
@@ -18476,7 +18497,7 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, show_subphases, mut native_fallback_lines, mut native_fallback_counts)
 			native_optimizer_ran = is_prod
 
 			mut g := amd64.Gen.new_with_options(m, amd64.GenOptions{
@@ -18742,7 +18763,7 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, show_subphases, mut native_fallback_lines, mut native_fallback_counts)
 			native_optimizer_ran = is_prod
 
 			mut g := arm64.Gen.new(m)
@@ -29400,6 +29421,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	tc.nofloat = 'nofloat' in prefs.user_defines
 	tc.is_js_backend = cfg.backend == 'js'
 	tc.warn_about_allocs = prefs.warn_about_allocs
+	tc.fastdfa = prefs.fastdfa
 	tc.warns_are_errors = cfg.warns_are_errors
 	tc.explicit_warns_are_errors = cfg.explicit_warns_are_errors
 	tc.notes_are_errors = cfg.notes_are_errors
@@ -29439,7 +29461,7 @@ fn omitted_test_files_key(omitted map[string][]string) string {
 // type_checker_config_key tells apart the configurations under which a
 // prepared collection of declarations would not be the one of the check.
 fn type_checker_config_key(prefs &pref.Preferences, cfg TypeCheckerConfig) string {
-	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}\n${prefs.c_extensions}\n${prefs.cxx_std}\n${omitted_test_files_key(cfg.omitted_test_files)}\n${prefs.orm_schema_file}'
+	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.fastdfa}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}\n${prefs.c_extensions}\n${prefs.cxx_std}\n${omitted_test_files_key(cfg.omitted_test_files)}\n${prefs.orm_schema_file}'
 }
 
 // incremental_completion_step is how many of the bodies an incremental check
@@ -32671,7 +32693,7 @@ fn print_native_fallbacks(lines []string, counts map[string]int, show_stats bool
 }
 
 $if !skip_ssa ? {
-	fn optimize_native_ssa(mut m ssa.Module, mut b bench.Bench, is_prod bool, report bool, mut lines []string, mut counts map[string]int) {
+	fn optimize_native_ssa(mut m ssa.Module, mut b bench.Bench, is_prod bool, report bool, show_subphases bool, mut lines []string, mut counts map[string]int) {
 		b.step('ssa build')
 		b.metric('SSA values before optimize', m.values.len, 'values')
 		b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
@@ -32679,16 +32701,35 @@ $if !skip_ssa ? {
 
 		if is_prod {
 			m.fallbacks.enabled = report
-			optimize.optimize(mut m)
+			mut pass_timings := []optimize.PassTiming{}
+			if show_subphases {
+				pass_timings = optimize.optimize_timed(mut m)
+			} else {
+				optimize.optimize(mut m)
+			}
 			if report {
 				record_native_fallbacks(m.fallbacks, mut lines, mut counts)
 			}
 			b.step('optimize')
+			if show_subphases {
+				report_inline_pass_timing(mut b, pass_timings)
+			}
 			b.metric('SSA values after optimize', m.values.len, 'values')
 			b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
 			b.metric('SSA blocks after optimize', m.blocks.len, 'blocks')
 		}
 		m.release_codegen_analysis_metadata()
+	}
+
+	// report_inline_pass_timing adds the V-controlled SSA inliner pass as a
+	// sub-phase row of the `optimize` stage in -show-timings / -v output.
+	fn report_inline_pass_timing(mut b bench.Bench, timings []optimize.PassTiming) {
+		for timing in timings {
+			if timing.name == 'inline' {
+				b.step_measured('inline pass', timing.time_us)
+				return
+			}
+		}
 	}
 
 	// record_native_fallbacks copies the optimizer's notes into plain data the

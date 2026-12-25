@@ -13,6 +13,10 @@ Line-counter rows must have three fields with numeric point and hit
 values. Malformed rows are skipped; -v reports the invalid row and its
 coverage file. Unreadable or invalid .json metadata files fail the run.
 
+Functions marked `@[inline]` are instrumented in their bodies, and the C compiler
+preserves those `_v_cov` counter increments when it inlines calls into their
+callers, so inlined functions still report non-zero hits.
+
 Options:
   -h, --help              Show this help text.
   -P, --percentages       Show coverage percentage per file.

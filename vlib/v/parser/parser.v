@@ -3392,6 +3392,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 					names << p.expect_name_or_keyword()
 				}
 				field_type_id := p.parse_struct_field_type()
+				group_bit_width := if p.tok == .colon { p.parse_bitfield_width() } else { 0 }
 				mut group_attrs := pending_attrs.clone()
 				mut group_attr_kinds := pending_attr_kinds.clone()
 				pending_attrs = []string{}
@@ -3411,6 +3412,9 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 					})
 					p.apply_field_meta_with_kinds(fid, field_is_mut, field_is_pub, sect_is_global && !inline_access,
 						sect_is_module && !inline_access, group_attrs, group_attr_kinds, false)
+					if group_bit_width > 0 {
+						p.set_field_bit_width(fid, u16(group_bit_width))
+					}
 					ids << fid
 				}
 				if p.tok == .semicolon {
@@ -3434,6 +3438,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 				fattr_kinds << parsed.kinds
 				has_attrs_before_default = true
 			}
+			bit_width := if p.tok == .colon { p.parse_bitfield_width() } else { 0 }
 			mut default_id := flat.empty_node
 			// default value
 			if p.tok == .assign {
@@ -3465,6 +3470,9 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 			})
 			p.apply_field_meta_with_kinds(fid, field_is_mut, field_is_pub, sect_is_global && !inline_access,
 				sect_is_module && !inline_access, fattrs, fattr_kinds, false)
+			if bit_width > 0 {
+				p.set_field_bit_width(fid, u16(bit_width))
+			}
 			ids << fid
 			if p.tok == .semicolon {
 				p.next()
@@ -3537,6 +3545,47 @@ fn (p &Parser) struct_access_is_modifier() bool {
 		return token_can_start_type_name(lookahead.scan())
 	}
 	return after !in [.semicolon, .rcbr, .assign, .attribute, .eof]
+}
+
+// parse_bitfield_width consumes `: width` after a struct field's type. The width is a positive
+// integer literal; the checker validates it against the field's integer base type. It returns
+// 0 after recording a diagnostic for malformed or out-of-range widths.
+fn (mut p Parser) parse_bitfield_width() int {
+	colon_pos := p.tok_pos
+	p.next()
+	lit_start := p.tok_pos
+	if p.tok != .number {
+		p.record_diagnostic_span('bitfield width must be a positive integer literal', lit_start,
+			if p.tok_end > lit_start { p.tok_end } else { lit_start + 1 })
+		for p.tok !in [.semicolon, .rcbr, .assign, .eof] {
+			p.next()
+		}
+		return 0
+	}
+	lit_end := p.tok_end
+	text := p.lit
+	p.next()
+	value := strconv.parse_int(text, 0, 16) or {
+		p.record_diagnostic_span('invalid bitfield width `${text}`', lit_start, lit_end)
+		return 0
+	}
+	if value < 1 || value > 64 {
+		p.record_diagnostic_span('bitfield width must be between 1 and 64 bits', lit_start, lit_end)
+		return 0
+	}
+	if p.tok == .colon {
+		p.record_diagnostic('only one bitfield width is allowed per field', colon_pos)
+	}
+	return int(value)
+}
+
+// set_field_bit_width attaches a bitfield width to a field_decl node without dropping its
+// access flags or attributes.
+fn (mut p Parser) set_field_bit_width(id flat.NodeId, width u16) {
+	if int(id) < 0 || int(id) >= p.a.nodes.len {
+		return
+	}
+	p.a.nodes[int(id)].payload = flat.bit_width_payload(p.a.nodes[int(id)].payload, width)
 }
 
 fn struct_decl_typ(is_union bool, is_generic bool, is_params bool, is_typedef bool, is_soa bool, is_aligned bool, aligned string, implements_types []u32) string {

@@ -1,0 +1,42 @@
+vlib/v/checker/tests/must_use_type.vv:47:2: warning: return value must be used, type `Guard` was tagged with `@[must_use]`
+   45 | 
+   46 | fn main() {
+   47 |     make_guard()
+      |     ~~~~~~~~~~~~
+   48 |     make_alias()
+   49 |     make_tagged()
+vlib/v/checker/tests/must_use_type.vv:48:2: warning: return value must be used, type `Guard` was tagged with `@[must_use]`
+   46 | fn main() {
+   47 |     make_guard()
+   48 |     make_alias()
+      |     ~~~~~~~~~~~~
+   49 |     make_tagged()
+   50 |     mut g := make_guard()
+vlib/v/checker/tests/must_use_type.vv:49:2: warning: return value must be used, type `Tagged` was tagged with `@[must_use]`
+   47 |     make_guard()
+   48 |     make_alias()
+   49 |     make_tagged()
+      |     ~~~~~~~~~~~~~
+   50 |     mut g := make_guard()
+   51 |     g.arm()
+vlib/v/checker/tests/must_use_type.vv:51:4: warning: return value must be used, type `Guard` was tagged with `@[must_use]`
+   49 |     make_tagged()
+   50 |     mut g := make_guard()
+   51 |     g.arm()
+      |       ~~~~~
+   52 |     Guard{}
+   53 |     ordinary()
+vlib/v/checker/tests/must_use_type.vv:52:2: warning: return value must be used, type `Guard` was tagged with `@[must_use]`
+   50 |     mut g := make_guard()
+   51 |     g.arm()
+   52 |     Guard{}
+      |     ~~~~~~~
+   53 |     ordinary()
+   54 |     must_use_fn()
+vlib/v/checker/tests/must_use_type.vv:54:2: warning: return value must be used, function `must_use_fn` was tagged with `@[must_use]`
+   52 |     Guard{}
+   53 |     ordinary()
+   54 |     must_use_fn()
+      |     ~~~~~~~~~~~~~
+   55 |     _ = make_guard()
+   56 |     _ := make_guard()
