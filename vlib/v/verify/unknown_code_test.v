@@ -1994,3 +1994,271 @@ fn test_strings_assigned_in_value_branches() ! {
 }',
 		['n == 2 || s.len == 3', 'n == 1 || s == "ab"'], ['s == "ab"'])!
 }
+
+fn test_labelled_jumps_leave_the_named_loop() ! {
+	expect('fn check() {
+	mut n := 0
+	mut k := 0
+	outer: for i in 0 .. 3 {
+		for j in 0 .. 3 {
+			if j == 1 { continue outer }
+			if i == 2 { break outer }
+			n++
+		}
+		k = 9
+	}
+	assert n == 2
+	assert k == 0
+	assert n == 3
+}',
+		['n == 2', 'k == 0'], ['n == 3'])!
+	expect('fn check(n int) {
+	mut s := 0
+	outer: for {
+		for {
+			s = 4
+			if n > 3 { break outer }
+			s = 5
+		}
+	}
+	assert s == 4
+	assert s == 5
+}',
+		['s == 4'], ['s == 5'])!
+}
+
+fn test_jumps_run_the_defers_of_the_blocks_they_leave() ! {
+	expect('fn check(n int) {
+	mut z := 0
+	outer: for i in 0 .. 2 {
+		defer { z += 10 }
+		for _ in 0 .. 2 {
+			defer { z++ }
+			if i == n { continue outer }
+		}
+	}
+	assert n != 0 || z == 23
+	assert n != 5 || z == 24
+	assert z == 24
+}',
+		['n != 0 || z == 23', 'n != 5 || z == 24'], ['z == 24'])!
+}
+
+fn test_jumps_leave_the_arms_of_a_smart_cast() ! {
+	expect('type Sum = int | string | bool
+fn check(xs []Sum) {
+	n := 1
+	mut r := 0
+	for x in xs {
+		match x {
+			int {
+				if x == 3 { break }
+				r = x
+			}
+			string {
+				if x.len == 0 { continue }
+				r = 3
+			}
+			else { r = 1 }
+		}
+	}
+	assert n == 1
+	assert r != 3
+}',
+		['n == 1'], ['symbolic loop expansion', 'r != 3'])!
+}
+
+fn test_value_branches_change_arrays_and_run_defers() ! {
+	expect('fn check(k int) {
+	mut z := 0
+	mut a := [1, 2]
+	v := match k {
+		1 {
+			defer { z += 10 }
+			a << 5
+			z + 1
+		}
+		2 {
+			a[0] = 7
+			5
+		}
+		else { 6 }
+	}
+	assert k != 1 || (z == 10 && v == 1 && a.len == 3)
+	assert k != 2 || (z == 0 && v == 5 && a[0] == 7)
+	assert a[0] == 1
+	assert z == 0
+}',
+		['k != 1', 'k != 2'], ['a[0] == 1', 'z == 0'])!
+}
+
+fn test_struct_updates_with_value_branches() ! {
+	expect('struct Point { x int y int }
+fn check(c bool) {
+	p := Point{ x: 1, y: 2 }
+	q := Point{ ...p, y: if c { 3 } else { 4 } }
+	assert q.x == 1
+	assert q.y == 3 || q.y == 4
+	assert q.y == 3
+}',
+		['q.x == 1', 'q.y == 3 || q.y == 4'], ['assert q.y == 3'])!
+}
+
+fn test_static_and_shared_variables_are_unknown() ! {
+	expect('@[unsafe]
+fn check() {
+	k := 1
+	mut static n := 0
+	n++
+	assert k == 1
+	assert n == 1
+}',
+		['k == 1'], ['n++', 'n == 1'])!
+	expect('struct Point { mut: x int }
+fn check() {
+	k := 1
+	shared m := Point{ x: 1 }
+	lock m { m.x = 3 }
+	assert k == 1
+	rlock m { assert m.x == 3 }
+}',
+		['k == 1'], ['m.x == 3'])!
+}
+
+fn test_closed_channels_are_unknown() ! {
+	expect('fn check() {
+	k := 1
+	ch := chan int{cap: 2}
+	ch <- 5
+	ch.close()
+	x := <-ch
+	assert k == 1
+	assert x == 5
+}',
+		['k == 1'], ['x == 5'])!
+}
+
+fn test_handlers_of_several_results() ! {
+	expect('fn pair(n int) !(int, int) {
+	if n > 0 { return 1, 2 }
+	return error("x")
+}
+fn check(n int) {
+	mut k := 1
+	a, _ := pair(n) or {
+		k = 2
+		3, 4
+	}
+	assert k == 1 || k == 2
+	assert k == 1
+	assert a == 7
+}',
+		['k == 1 || k == 2'], ['assert k == 1', 'a == 7'])!
+}
+
+fn test_compound_bit_operations_on_unmodeled_numbers() ! {
+	expect('union Bits { mut: f f64 u u64 }
+fn check(f f64) {
+	k := 1
+	mut b := Bits{}
+	b.f = f
+	mut m := unsafe { b.u }
+	m |= u64(1) << 52
+	assert k == 1
+	assert m == 3
+}',
+		['k == 1'], ['m == 3'])!
+}
+
+// Jumps join states that parted earlier, and both can have written to a map.
+fn test_map_writes_survive_jumps() ! {
+	expect('fn check(n int) {
+	mut m := map[int]int{}
+	for i in 0 .. 2 {
+		if i == n { continue }
+		m[i] = 7
+	}
+	assert n == 0 || m[0] == 7
+	assert n != 1 || m.len == 1
+	assert n != 1 || m[0] == 0
+}',
+		['n == 0 || m[0] == 7', 'n != 1 || m.len == 1'], ['n != 1 || m[0] == 0'])!
+	expect('fn check(n int) {
+	mut m := map[int]int{}
+	outer: for i in 0 .. 2 {
+		m[i] = 1
+		for _ in 0 .. 2 {
+			if i == n { break outer }
+			m[i] = 2
+		}
+	}
+	assert n != 0 || (m.len == 1 && m[0] == 1)
+	assert n != 1 || (m[0] == 2 && m[1] == 1)
+	assert m[1] == 0
+}',
+		['n != 0', 'n != 1'], ['m[1] == 0'])!
+}
+
+fn test_operands_change_the_map_or_channel_that_they_belong_to() ! {
+	expect('fn check(c bool) {
+	mut m := map[int]int{}
+	m[1] = 1
+	m[2] = if c {
+		m[3] = 6
+		5
+	} else {
+		0
+	}
+	assert !c || m.len == 3
+	assert !c || m[3] == 6
+	assert m.len == 2
+}',
+		['!c || m.len == 3', '!c || m[3] == 6'], ['assertion: assert m.len == 2'])!
+	expect('fn may(n int) !int { if n > 2 { return error("x") } return n }
+fn check() {
+	k := 1
+	mut m := map[int]int{}
+	m[1] = 1
+	x := m[may(5) or { m[3] = 9 3 }]
+	assert k == 1
+	assert x == 0
+}',
+		['k == 1'], ['x == 0'])!
+	expect('fn may(n int) !int { if n > 2 { return error("x") } return n }
+fn check() {
+	k := 1
+	mut m := map[int]int{}
+	m[1] = 1
+	y := may(5) or { m[8] = 1 8 } in m
+	assert k == 1
+	assert !y
+}',
+		['k == 1'], ['!y'])!
+	expect('fn may(n int) !int { if n > 2 { return error("x") } return n }
+fn check() {
+	ch := chan int{cap: 5}
+	ch <- may(5) or { ch <- 1 2 }
+	assert ch.len >= 1
+	assert ch.len == 1
+}',
+		['ch.len >= 1'], ['assertion: assert ch.len == 1'])!
+}
+
+fn test_dump_can_run_a_str_method() ! {
+	expect('struct P { mut: x int }
+struct Hold { mut: p &P = unsafe { nil } }
+const hold = &Hold{}
+type MyInt = int
+fn (m MyInt) str() string { unsafe { mut h := hold h.p.x = 50 } return "m" }
+fn setp(p &P) { unsafe { mut h := hold h.p = p } }
+fn check() {
+	mut p := &P{ x: 1 }
+	setp(p)
+	p.x = 2
+	k := MyInt(3)
+	dump(k)
+	assert k == 3
+	assert p.x == 2
+}',
+		['k == 3'], ['p.x == 2'])!
+}

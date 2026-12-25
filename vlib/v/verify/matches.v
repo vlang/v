@@ -265,9 +265,18 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 		state.bindings[arm.rebind_name] = Binding{
 			value: arm.rebind_value
 		}
+		g.jump_scopes << JumpScope{
+			name:  arm.rebind_name
+			outer: Binding{
+				value:  arm.saved_value
+				is_mut: arm.saved_mut
+			}
+			loops: g.loop_frames.len
+		}
 	}
 	defer {
 		if arm.rebind_name != '' {
+			g.jump_scopes.delete_last()
 			state.bindings[arm.rebind_name] = Binding{
 				value:  arm.saved_value
 				is_mut: arm.saved_mut
@@ -348,11 +357,6 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 		}
 		// A `.member` of an unmodeled enum does not change the subject's type.
 		if casts && count == 1 && g.is_type_pattern(parts[0]) {
-			// `break` or `continue` would carry the arm's binding out of the
-			// arm with the loop state.
-			if parts[count..].any(g.contains_jump(it)) {
-				return g.failure(branch, 'break or continue in a smart-cast match arm is unsupported')
-			}
 			text := g.type_pattern_text(g.a.node(parts[0])) or {
 				return g.failure(branch, 'unsupported match type pattern')
 			}
@@ -388,16 +392,6 @@ fn (mut g Generator) sum_type_match(node &flat.Node, name string, binding Bindin
 	}
 	if arms.len == 0 { return g.failure(node, 'match has no arms') }
 	return g.match_chain(node, arms, wants_value, mut state)
-}
-
-fn (g &Generator) contains_jump(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
-	node := g.a.node(id)
-	if node.kind in [.break_stmt, .continue_stmt] { return true }
-	for child in g.a.children_of(node) {
-		if g.contains_jump(child) { return true }
-	}
-	return false
 }
 
 // is_type_pattern reports whether a match pattern names a type. Members of an enum, as

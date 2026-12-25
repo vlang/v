@@ -776,7 +776,7 @@ The command stops at C source generation without running the user program.
 | C translation | Optional equivalence check for a single unsigned bitwise function |
 | Control flow | `if`/`else`, conditional values, integer `match`, blocks, returns, `panic` |
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
-| Loop jumps | Unlabelled `break` and `continue` in expanded loops |
+| Loop jumps | `break` and `continue` in expanded loops, also of a labelled outer loop |
 | Defer | `defer` in function bodies and nested blocks |
 | Function literals | Bodies with captured values, checked where they are written |
 | Structs | Scalar, string, fixed array and nested struct fields, literals, updates |
@@ -1205,11 +1205,12 @@ loop variable` covers bounds of different types. In C, the `i` of `for i in 0 ..
 `int` also for a `u32` `n`, so its value is unknown in a loop that uses `~i`, `-i` or `i << k`
 without a cast.
 
-Unlabelled `break` and `continue` in expanded loops capture the current path and values. Break
+`break` and `continue` in expanded loops capture the current path and values. Break
 paths rejoin after the loop; continue paths rejoin before the next iteration. Early returns
 still check their contracts. A jump can also end a branch that gives a value, as in `x := if ok
-{ v } else { continue }`. Labelled jumps and jumps in invariant loops or deferred blocks remain
-unsupported.
+{ v } else { continue }`. With a label, as in `break outer`, a jump leaves or continues that outer
+loop. A jump runs the `defer` blocks of all the blocks that it leaves. Jumps in invariant loops or
+deferred blocks and `goto` remain unsupported.
 
 ### Conditional loops and invariants
 
@@ -1249,7 +1250,7 @@ invariants, value branches in invariants or guards, `break` and `continue` are u
 
 A `for condition` loop without leading invariants is expanded instead. Each of at most eight
 iterations evaluates the guard and runs the body on the paths where it holds. Paths that
-leave by a false guard or an unlabelled `break` merge after the loop, and `continue` joins
+leave by a false guard or a `break` merge after the loop, and `continue` joins
 the next guard test. A separate goal, `loop exits within 8 iterations`, proves that the guard
 is false after the last expansion, so the expansion covers every execution. A C-style loop
 `for init; condition; post {}` is expanded the same way: `init` runs once in the loop's
@@ -1319,9 +1320,8 @@ lower bound: a signed local that a loop only increments, or only adds literals t
 above its value before the loop. Each such guess is a goal of its own, `the loop keeps x at or
 above its first value`. A claim that needs more, such as `pairs <= limit`, fails here; use a
 conditional loop with invariants to prove it. Like invariants, one arbitrary iteration proves
-partial correctness and makes no termination claim. Such a loop cannot contain `defer`, and
-changing a map, channel or thread in it skips the function, as does a loop of this kind inside
-a `defer` block or a value branch.
+partial correctness and makes no termination claim. Changing a map, channel or thread in such a
+loop skips the function, as does a loop of this kind inside a `defer` block.
 
 ### Panics
 
@@ -1663,9 +1663,11 @@ or write through references.
 A statement `spawn f(x)` checks the arguments and preconditions of `f` and forgets the memory
 that `f` can reach, and so does `spawn x.run()` of a local `x` for methods without
 preconditions. `s.worker = spawn f(x)` stores a handle that is not modeled. A `select` can run
-any of its arms; a value that it receives is unknown. The verifier skips handle aliases, channel
-passing, `close` and shared state. It assumes successful worker creation and makes no guarantee
-about scheduling, termination, races or deadlocks between threads.
+any of its arms; a value that it receives is unknown. A channel with another element type or a
+capacity that is not a positive literal, and one that is closed, stored or selected, is not
+modeled: values received from it are unknown. So are `static` and `shared` variables. The verifier
+skips other handle aliases and calls that pass a modeled channel. It assumes successful worker
+creation and makes no guarantee about scheduling, termination, races or deadlocks between threads.
 
 ### Defer
 
@@ -1675,9 +1677,9 @@ each declaration in source order and runs only the already registered blocks on 
 in reverse order. A block observes the latest values of the locals visible at its declaration. The
 verifier captures the return value before running deferred blocks. Deferred assertions and safety
 checks precede postconditions. Unsupported constructs are still checked at registration on an
-unreachable path. `defer(fn)`, deferred result access, `break` and `continue` below a `defer` of
-the same loop body, and control transfers from deferred blocks are not modeled. This does not prove
-unwinding behavior on panic.
+unreachable path. `defer(fn)`, deferred result access, a jump that runs a `defer` and also leaves
+a branch in which a variable has a narrower type, and control transfers from deferred blocks are
+not modeled. This does not prove unwinding behavior on panic.
 
 A void method can combine `requires c.value < 10`, `modifies c.value` and
 `ensures c.value == old(c.value) + 1`. The runtime checks the precondition before

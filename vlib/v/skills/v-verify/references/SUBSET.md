@@ -141,6 +141,31 @@ pub fn check_branches(limit int) {
 }
 ```
 
+A jump can name an outer loop, and runs the `defer` blocks of the blocks that it leaves:
+
+```v shared
+module properties
+
+pub fn check_labelled_jump() {
+	mut visited := 0
+	mut left := 0
+	outer: for i in 0 .. 3 {
+		defer { left++ }
+		for j in 0 .. 3 {
+			if j == 1 {
+				continue outer
+			}
+			if i == 2 {
+				break outer
+			}
+			visited++
+		}
+	}
+	assert visited == 2
+	assert left == 3
+}
+```
+
 ## Unmodeled values and `mut` parameters
 
 A parameter, field, result or array element of a type outside the subset is
