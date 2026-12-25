@@ -2,7 +2,7 @@
 // On Windows `os.execute` and `os.exec` convert the command line, and `os.exec` an absolute
 // program path, to UTF-16 buffers for `CreateProcessW`. Without a collector a buffer that is not
 // freed stays allocated, so the test counts the live blocks of the size each buffer has,
-// `(len + 1) * 2` bytes, around many calls.
+// `(len + 1) * 2` bytes, around several calls.
 // A block counts only when it starts with the text that buffer holds, so a block of the same
 // size that holds something else, such as an error message, is not counted.
 module os
@@ -15,7 +15,9 @@ fn C.rename_heap_watch(size u64)
 fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
 
-const calls = 100
+// Each call would leave a block, so a few calls show it. Every one of them asks Windows to start
+// a program, which takes about a second on a busy CI runner.
+const calls = 5
 
 // wide_size is the size of the UTF-16 buffer that `to_wide` allocates for the ASCII text `p`.
 fn wide_size(p string) u64 {
