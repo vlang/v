@@ -4860,7 +4860,6 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		})
 	}
 	t.copy_generic_string_params(clone_id)
-	t.copy_generic_mut_params(decl.id, clone_id)
 	t.a.specialized_fn_nodes[int(clone_id)] = true
 	t.a.specialized_fn_modules[int(clone_id)] = decl.module
 	t.a.specialized_fn_files[int(clone_id)] = decl.file
@@ -4948,53 +4947,6 @@ fn (mut t Transformer) copy_generic_string_params(clone_id NodeId) {
 	if names.len == 0 { return }
 	for i in 0 .. clone.children_count {
 		t.copy_stored_string_reads(t.child(clone, i), names, false)
-	}
-}
-
-// copy_generic_mut_params makes the instance `clone_id` of the generic function `decl_id` copy the
-// struct or sum type that it assigns to a `mut x T` parameter, and the value of `x` that it
-// returns or stores. The caller still frees `x` under -autofree, and the instance has no other
-// owner for the shared value.
-fn (mut t Transformer) copy_generic_mut_params(decl_id NodeId, clone_id NodeId) {
-	if isnil(t.tc) || !t.tc.autofree_mode { return }
-	decl := t.node_value(decl_id)
-	clone := t.node_value(clone_id)
-	mut names := map[string]bool{}
-	for i in 0 .. decl.children_count {
-		if i >= clone.children_count
-			|| !t.tc.ownership_param_is_generic_mut_value(t.a.child_node(&decl, i)) {
-			continue
-		}
-		param := t.a.child_node(&clone, i)
-		typ := t.trim_pointer_type(param.typ)
-		if t.tc.ownership_type_can_be_copied_in_generic(t.tc.parse_type(typ)) {
-			names[param.value_text()] = true
-		}
-	}
-	if names.len == 0 { return }
-	for i in 0 .. clone.children_count {
-		t.copy_values_assigned_to(t.child(clone, i), names)
-		t.copy_stored_string_reads(t.child(clone, i), names, false)
-	}
-}
-
-// copy_values_assigned_to marks the variables, fields and elements below `id` that are assigned
-// to one of `names`.
-fn (mut t Transformer) copy_values_assigned_to(id NodeId, names map[string]bool) {
-	if !t.valid_node_id(id) { return }
-	node := t.node_value(id)
-	if node.kind == .assign && node.op == .assign {
-		for i := 0; i + 1 < node.children_count; i += 2 {
-			target := t.a.child_node(&node, i)
-			value_id := t.unwrap_parens(t.child(node, i + 1))
-			if target.kind == .ident && names[target.value_text()]
-				&& t.node_value(value_id).kind in [.ident, .selector, .index] {
-				t.tc.note_generated_borrowed_read(value_id)
-			}
-		}
-	}
-	for i in 0 .. node.children_count {
-		t.copy_values_assigned_to(t.child(node, i), names)
 	}
 }
 

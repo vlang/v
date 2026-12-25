@@ -3,8 +3,8 @@ import os
 // With -autofree, a function that returned a variant literal as its sum type
 // (`return Leaf{}` from `fn f() Pred`) recorded the fields of the literal as
 // the owned parts of the result. The result has no such paths, so the caller
-// never freed it. The result must also copy a part that a parameter owns, because the caller
-// frees both.
+// never freed it. The caller now drops a local with such a result when it only reads the local.
+// The result must also copy a part that a parameter owns, because the caller frees both.
 const autofree_returned_sum_variant_source = "struct Leaf {
 	s string
 }
@@ -71,6 +71,40 @@ fn parts(i int) int {
 	return size + if b is Num { b.s.len } else { 0 }
 }
 
+fn (p Pred) size() int {
+	return if p is Leaf { p.s.len } else { 0 }
+}
+
+fn length(p Pred) int {
+	return match p {
+		Leaf { p.s.len }
+		Num { p.s.len + 1 }
+	}
+}
+
+fn passed(i int) int {
+	p := make(i)
+	if p.size() == 0 {
+		return 1
+	}
+	return length(p)
+}
+
+fn in_loop() int {
+	mut n := 0
+	for i in 0 .. 5 {
+		p := make(i)
+		if i == 1 {
+			continue
+		}
+		if p.size() == 4 {
+			break
+		}
+		n += length(p)
+	}
+	return n
+}
+
 fn main() {
 	mut t := 0
 	eprintln('BEGIN ret_in_branch')
@@ -98,6 +132,14 @@ fn main() {
 		t += parts(i)
 	}
 	eprintln('END parts')
+	eprintln('BEGIN passed')
+	for i in 0 .. 3 {
+		t += passed(i)
+	}
+	eprintln('END passed')
+	eprintln('BEGIN in_loop')
+	t += in_loop()
+	eprintln('END in_loop')
 	println(t)
 	println('ok')
 }
@@ -122,7 +164,8 @@ fn test_autofree_returned_sum_variant() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
-		for name in ['ret_in_branch', 'no_branch_ret', 'no_cast', 'match_ret', 'parts'] {
+		for name in ['ret_in_branch', 'no_branch_ret', 'no_cast', 'match_ret', 'parts', 'passed',
+			'in_loop'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
 				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
@@ -132,8 +175,8 @@ fn test_autofree_returned_sum_variant() {
 	}
 }
 
-// A generic method stores its argument as a `T` without a copy, so the caller copies the
-// result that it still frees.
+// A generic method stores its argument as a `T` without a copy, so the caller must not free a
+// result that it passes to one.
 const autofree_sum_variant_containers_source = "import datatypes
 import json2
 
@@ -332,9 +375,8 @@ fn test_autofree_returned_sum_variant_in_generic_containers() {
 	}
 }
 
-// A result that takes a part out of a local sum must copy the part: the function frees the sum
-// with its whole variant. A generic function that assigns its argument to a `mut x T` must copy
-// it too, because the caller frees `x`.
+// A function that returns or stores a part of a local sum, or passes the sum to a generic
+// function with a `mut x T`, must not free the sum: the part is not always a copy.
 const autofree_sum_variant_parts_source = "struct Leaf {
 	s string
 }
@@ -632,6 +674,251 @@ fn test_autofree_returned_parts_of_sum_variants() {
 		asan := os.exec(args)
 		assert asan.exit_code == 0, asan.output
 		assert asan.output.contains(expected), asan.output
+	}
+}
+
+// Any use of the local that is not proven to be a read keeps the value alive.
+const autofree_sum_variant_stored_source = "struct Leaf {
+	s string
+}
+
+struct Num {
+	s string
+}
+
+struct Many {
+	items []string
+	m     map[string]string
+	inner Leaf
+	subs  []Pred
+}
+
+type Pred = Leaf | Num | Many
+
+struct Cfg[T] {
+	x T
+	n int
+}
+
+struct Box[T] {
+mut:
+	v []T
+}
+
+fn (mut b Box[T]) add(x T) {
+	b.v << x
+}
+
+fn (mut b Box[T]) named(c Cfg[T]) {
+	b.v << c.x
+}
+
+struct Store {
+mut:
+	v []Pred
+}
+
+fn (mut s Store) put(p Pred) {
+	s.v.insert(0, p)
+}
+
+fn put(mut s Store, p Pred) {
+	s.v.insert(0, p)
+}
+
+fn id2[T](x T) T {
+	y := x
+	return y
+}
+
+fn mk(i int) string {
+	return 'a'.repeat(i + 3)
+}
+
+fn r1(i int) Pred {
+	return Leaf{mk(i)}
+}
+
+fn many(i int) Pred {
+	return Many{
+		items: [mk(i), mk(i + 1)]
+		m:     {
+			'k': mk(i)
+		}
+		inner: Leaf{mk(i)}
+		subs:  [r1(i), Pred(Num{mk(i)})]
+	}
+}
+
+fn none_of(i int) ?Pred {
+	if i > 90 {
+		return none
+	}
+	return Leaf{mk(i)}
+}
+
+fn text(p Pred) string {
+	return match p {
+		Leaf { p.s.clone() }
+		Num { p.s.clone() }
+		Many { p.items.join(',') + p.m['k'] + p.inner.s }
+	}
+}
+
+fn insert(i int) string {
+	h := r1(i)
+	mut a := []Pred{}
+	a.insert(0, h)
+	return text(a[0]) + text(h)
+}
+
+fn prepend(i int) string {
+	h := r1(i)
+	mut a := []Pred{}
+	a.prepend(h)
+	return text(a[0]) + text(h)
+}
+
+fn insert_in_callee(i int) string {
+	mut s := Store{}
+	h := r1(i)
+	put(mut s, h)
+	return text(s.v[0]) + text(h)
+}
+
+fn insert_in_method(i int) string {
+	mut s := Store{}
+	h := r1(i)
+	s.put(h)
+	return text(s.v[0]) + text(h)
+}
+
+fn cast_arg(i int) string {
+	mut b := Box[Leaf]{}
+	p := r1(i)
+	b.add(p as Leaf)
+	return b.v[0].s + text(p)
+}
+
+fn cast_result(i int) string {
+	p := r1(i)
+	x := id2(p as Leaf)
+	return x.s + text(p)
+}
+
+fn cast_parts(i int) string {
+	mut b := Box[Leaf]{}
+	mut c := Box[Pred]{}
+	z := many(i)
+	b.add((z as Many).inner)
+	c.add((z as Many).subs[0])
+	return b.v[0].s + text(c.v[0]) + text((z as Many).subs[0]) + text(z)
+}
+
+fn deref(i int) string {
+	mut b := Box[Pred]{}
+	h := r1(i)
+	r := &h
+	b.add(*r)
+	return text(b.v[0]) + text(h)
+}
+
+fn add_ref(mut b Box[Pred], h &Pred) {
+	b.add(*h)
+}
+
+fn deref_param(i int) string {
+	mut b := Box[Pred]{}
+	h := r1(i)
+	add_ref(mut b, &h)
+	return text(b.v[0]) + text(h)
+}
+
+fn unsafe_arg(i int) string {
+	mut b := Box[Pred]{}
+	mut a := []Pred{}
+	h := r1(i)
+	b.add(unsafe { h })
+	a << unsafe { h }
+	return text(b.v[0]) + text(a[0]) + text(h)
+}
+
+fn or_block(i int) string {
+	mut b := Box[Pred]{}
+	p := r1(i)
+	b.add(none_of(99) or { p })
+	return text(b.v[0]) + text(p)
+}
+
+fn struct_arg(i int) string {
+	mut b := Box[Pred]{}
+	p := r1(i)
+	b.named(Cfg[Pred]{x: p})
+	return text(b.v[0]) + text(p)
+}
+
+fn named_arg(i int) string {
+	mut b := Box[Pred]{}
+	p := r1(i)
+	b.named(x: p)
+	return text(b.v[0]) + text(p)
+}
+
+fn array_part(i int) string {
+	mut b := Box[[]Pred]{}
+	z := many(i)
+	if z is Many {
+		b.add(z.subs)
+	}
+	return text(b.v[0][0]) + text(z)
+}
+
+fn map_part(i int) string {
+	mut b := Box[map[string]string]{}
+	z := many(i)
+	if z is Many {
+		b.add(z.m)
+	}
+	return b.v[0]['k'] + text(z)
+}
+
+fn main() {
+	for i in 0 .. 3 {
+		one := mk(i)
+		whole := one + ',' + mk(i + 1) + one + one
+		single := [insert(i), prepend(i), insert_in_callee(i), insert_in_method(i), cast_arg(i),
+			cast_result(i), deref(i), deref_param(i), or_block(i), struct_arg(i), named_arg(i)]
+		for n, s in single {
+			assert s == one + one, n.str()
+		}
+		assert unsafe_arg(i) == one + one + one
+		assert cast_parts(i) == one + one + one + whole
+		assert array_part(i) == one + whole
+		assert map_part(i) == one + whole
+	}
+	println('ok')
+}
+"
+
+fn test_autofree_returned_sum_variant_stays_alive_when_it_is_stored() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_sum_variant_stored_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_sum_variant_stored_source) or { panic(err) }
+	mut args := [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree', '-gc',
+		'none']
+	os.setenv('VJOBS', '4', true)
+	mut plain := args.clone()
+	plain << ['run', source]
+	out := os.exec(plain)
+	assert out.exit_code == 0, out.output
+	assert out.output.trim_space() == 'ok', out.output
+	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
+		args << ['-cc', 'clang', '-cflags', '-fsanitize=address -g', 'run', source]
+		asan := os.exec(args)
+		assert asan.exit_code == 0, asan.output
+		assert asan.output.contains('ok'), asan.output
 	}
 }
 
