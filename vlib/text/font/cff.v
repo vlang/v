@@ -169,6 +169,18 @@ pub fn parse_cff(table []u8) !Cff {
 	at = str_end
 	global_at := at
 	global_count := cff_index_count(table, at) or { return err }
+	// CID-keyed fonts select a per-glyph Font DICT and its Private DICT.
+	// Reject them before requiring a Top DICT Private entry: a CID font
+	// normally does not have one.
+	if _ := cff_dict_find(top, 1230) {
+		return error('cff: CID-keyed CFF fonts are not supported (ROS present)')
+	}
+	if _ := cff_dict_find(top, 1236) {
+		return error('cff: CID-keyed CFF fonts are not supported (FDArray present)')
+	}
+	if _ := cff_dict_find(top, 1237) {
+		return error('cff: CID-keyed CFF fonts are not supported (FDSelect present)')
+	}
 	// The three offsets the outlines hang off. They are CFF-relative —
 	// measured from the start of this table — which is the easy confusion
 	// with the sfnt offsets, which are file-relative.
@@ -189,19 +201,6 @@ pub fn parse_cff(table []u8) !Cff {
 		if int(tst[0]) != 2 {
 			return error('cff: CharstringType ${int(tst[0])} charstrings are not supported')
 		}
-	}
-	// ROS, FDArray and FDSelect together name a CID-keyed font, whose
-	// CharStrings are FD-indexed rather than GID-indexed. Reading one as a
-	// GID would hand back the wrong glyph, so this is a refusal rather than
-	// a best effort.
-	if _ := cff_dict_find(top, 1230) {
-		return error('cff: CID-keyed CFF fonts are not supported (ROS present)')
-	}
-	if _ := cff_dict_find(top, 1236) {
-		return error('cff: CID-keyed CFF fonts are not supported (FDArray present)')
-	}
-	if _ := cff_dict_find(top, 1237) {
-		return error('cff: CID-keyed CFF fonts are not supported (FDSelect present)')
 	}
 	if charstrings_at < 0 || charstrings_at >= table.len {
 		return error('cff: CharStrings offset ${charstrings_at} is outside a ${table.len}-byte table')
