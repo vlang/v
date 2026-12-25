@@ -231,6 +231,11 @@ libraries. A `clang` that builds for MinGW on Windows can pass the program to th
 only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
 `clang` finds no `lld`, it links without `-flto`.
 
+`-no-lto` keeps the rest of `-prod` but leaves out the automatic `-flto` (and the automatic
+`-flto=thin` of a parallel self-host build on Apple Silicon). An explicit `-flto` from `-cflags`,
+`-ldflags` or `#flag` still applies, and the production optimization level stays. The default is
+unchanged: plain `-prod` still uses link-time optimization.
+
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
 V does not inspect C headers to infer their ownership.

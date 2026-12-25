@@ -4615,6 +4615,9 @@ struct V3CCompilerFlagOptions {
 	pic_flag            string
 	is_prod             bool
 	no_prod_options     bool
+	// no_lto drops only the automatic LTO flags that -prod adds; an explicit
+	// -flto from the environment, #flag or -ldflags still applies.
+	no_lto bool
 	// c_opt_level is the explicit -O level ('0', '1', '2', '3', 's' or 'z'),
 	// or '' when the user passed none. It selects only the C optimization
 	// level; unlike -prod it changes nothing else about the build.
@@ -5809,6 +5812,13 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		before_inputs << options.link_c_standard
 	}
 	optimization_flags := v_prod_c_optimization_flags(options.is_prod, options.no_prod_options, options.is_shared, options.parallel_cc, options.large_c_unit, options.limit_inlining, options.is_tcc, options.c_opt_level)
+	// -no-lto removes only the automatic -flto of -prod. An explicit -flto from
+	// -cflags, CFLAGS, #flag or -ldflags is not in this list and still applies.
+	automatic_flags := if options.no_lto {
+		optimization_flags.filter(it != '-flto')
+	} else {
+		optimization_flags
+	}
 	// Standalone objects must contain machine code for a later independent link.
 	// A freestanding `_start` calls `main` from a top-level asm block, which the
 	// LTO symbol table does not see, so gcc would drop `main` from the link.
@@ -5816,9 +5826,9 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// clang 15 and older instrument struct copies as calls of the C library's `memcpy`,
 	// which link time optimization turns back into plain loads and stores, so the race
 	// detector would miss every race on a string, array or struct value.
-	lto := '-flto' in optimization_flags && !options.is_o && !omit_libc && !options.race
+	lto := '-flto' in automatic_flags && !options.is_o && !omit_libc && !options.race
 		&& options.lto_link != .without_lto
-	before_inputs << optimization_flags.filter(it != '-flto' || lto)
+	before_inputs << automatic_flags.filter(it != '-flto' || lto)
 	if lto && options.lto_link == .lld {
 		before_inputs << '-fuse-ld=lld'
 	}
@@ -5826,8 +5836,8 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// Honor explicit LTO flags from any of the compile or link flag sources.
 	if options.parallel_selfhost && options.parallel_cc && options.c_compiler == 'clang'
 		&& options.target_os == 'macos' && options.target_arch == 'arm64' && options.is_prod
-		&& !options.no_prod_options && !options.is_shared && !options.is_o && !omit_libc
-		&& !options.is_freestanding && !options.race
+		&& !options.no_prod_options && !options.no_lto && !options.is_shared && !options.is_o
+		&& !omit_libc && !options.is_freestanding && !options.race
 		&& !v_has_explicit_lto_flag(before_inputs)
 		&& !v_has_explicit_lto_flag(options.dependencies)
 		&& !v_has_explicit_lto_flag(options.link_ld_flags) {
@@ -12062,14 +12072,14 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 			i += 2
 			continue
 		}
-		if arg in ['-prod', '-no-prod-options', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
-			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
-			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking', '-nofloat', '-autofree',
-			'-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent',
-			'-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl',
-			'-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
-			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
+		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug',
+			'-shared', '--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated',
+			'-O0', '-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow',
+			'-check-casts', '-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking',
+			'-nofloat', '-autofree', '-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc',
+			'-no-preludes', '-silent', '-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit',
+			'--no-memory-limit', '-musl', '-glibc', '-ownership', '--ownership', '-no-std', '--no-std',
+			'-strict', '-cstrict', '-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
 			macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
@@ -12920,6 +12930,7 @@ pub fn run(args []string) {
 	mut disable_explicit_mutability := false
 	mut is_prod := false
 	mut no_prod_options := false
+	mut no_lto := false
 	// c_opt_level is the explicit -O level (-O0/-O1/-O2/-O3/-Os/-Oz), or ''.
 	// Unlike -prod it selects only the C optimization level, without the rest
 	// of production mode. An explicit level overrides the -prod default.
@@ -13134,6 +13145,9 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-no-prod-options' {
 			no_prod_options = true
+			i++
+		} else if args[i] == '-no-lto' {
+			no_lto = true
 			i++
 		} else if args[i] in ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] {
 			// A second, different -O level refuses rather than silently
@@ -15243,6 +15257,7 @@ pub fn run(args []string) {
 		'target_arch=${prefs.normalized_target_arch()}',
 		'prod=${is_prod}',
 		'no_prod_options=${no_prod_options}',
+		'no_lto=${no_lto}',
 		'c_opt_level=${c_opt_level}',
 		'no_closures=${no_closures}',
 		'debug=${is_debug}',
@@ -19776,6 +19791,7 @@ pub fn run(args []string) {
 			pic_flag:               pic_flag
 			is_prod:                is_prod
 			no_prod_options:        no_prod_options
+			no_lto:                 no_lto
 			c_opt_level:            c_opt_level
 			is_shared:              is_shared
 			parallel_cc:            parallel_cc
