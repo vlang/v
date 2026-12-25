@@ -26280,13 +26280,19 @@ fn (mut t Transformer) borrow_first_last_accessor(call_id NodeId) ?NodeId {
 		base = t.make_prefix(.mul, base)
 		t.annotate(base, clean_base_type)
 	}
-	if callee.value_text() == 'last' {
-		// `last()` reads the base twice (`arr[arr.len - 1]`), so it must evaluate once.
-		// A plain lvalue (`t.entries`) is left untouched; a non-lvalue receiver such as
-		// `make_entries()` is bound to a temp instead of being duplicated.
-		base = t.stable_transformed_expr_for_reuse(base, clean_base_type, 'first_last_borrow_base')
-	}
-	index := if callee.value_text() == 'first' {
+	// The emptiness check and `arr[arr.len - 1]` read the base again, so it must evaluate once.
+	// A plain lvalue (`t.entries`) is left untouched; a non-lvalue receiver such as
+	// `make_entries()` is bound to a temp instead of being duplicated.
+	base = t.stable_transformed_expr_for_reuse(base, clean_base_type, 'first_last_borrow_base')
+	method := callee.value_text()
+	// The index below has no bounds check in a `@[direct_array_access]` function, but `first()`
+	// and `last()` always panic for an empty array.
+	empty := t.make_infix(.eq, t.make_selector(base, 'len', flat.source_type_int), t.make_int_literal(0))
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(empty, t.make_block_skip_scope_drops([
+		t.make_panic_stmt('array.${method}: array is empty'),
+	]), t.make_empty())
+	index := if method == 'first' {
 		t.make_int_literal(0)
 	} else {
 		t.make_infix(.minus, t.make_selector(base, 'len', flat.source_type_int), t.make_int_literal(1))
