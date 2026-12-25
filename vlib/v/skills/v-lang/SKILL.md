@@ -317,14 +317,18 @@ $if linux {
 ```
 
 A runtime `if` that mentions a platform-specific symbol will not compile on the
-other platforms, because there is no exclusion. Available in `$if`: `windows`,
-`linux`, `macos`, `js`, `freebsd`, `android`, `debug`, `prod`, and your own
+other platforms, because there is no exclusion. Available in `$if` (among many
+others): `windows`, `linux`, `macos`, `ios`, `js`, `freebsd`, `android`, `termux`,
+`debug`, `prod`, any condition negated with `!`, and your own
 `$if custom_flag ? { ... }`, enabled with `-d custom_flag` — note the `?`: without
 it, a build that does not pass the flag fails with `undefined ident`.
 Follow the diagnostic's `-d custom_flag` or `$if custom_flag ?` suggestion. Use the optional
 form's `$else` branch for behavior enabled by default. `custom_flag_diagnostic_test.v`
 checks the diagnostic and both flag states.
 `$d('name', default)` is different: it reads the value of `-d name=value`.
+
+Reflection is `$for` over type metadata: inside `$if field.typ is $sumtype`,
+`$for variant in field.typ.variants` visits each variant. See `references/COMPTIME.md`.
 
 ## Contracts are checked, and can be proved
 
