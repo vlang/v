@@ -61,6 +61,9 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # run_checks.sh runs this many checks of a step at once.
+      RUN_CHECKS_JOBS: '3'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,7 +82,9 @@ jobs:
         run: |
           . .github/workflows/run_checks.sh
           tests=vlib/v/compiler_tests
-          for name in value_receiver_cleanup conditional_move transfers_and_cleanup \
+          # The first check also builds the test runner that the other checks reuse.
+          RUN_CHECKS_JOBS=1 check ./v -silent "$tests/autofree_value_receiver_cleanup_test.v"
+          for name in conditional_move transfers_and_cleanup \
             return_value_param_projection literal_and_generic_temporary_args \
             self_reassign_and_temporary_projection assoc_cleanup unsafe_field_alias_reassign \
             filter_result_and_fn_literal_cleanup; do
@@ -112,7 +117,7 @@ jobs:
             for mode in -no-parallel ''; do
               check ./v -cc clang -no-retry-compilation -nocache -autofree -gc none -d track_heap \
                 -cflags '-fsanitize=address -fno-omit-frame-pointer' -ldflags '-fsanitize=address' \
-                -o "$case_dir/program" $mode run "$case_dir/main.c.v"
+                -o "$case_dir/program$mode" $mode run "$case_dir/main.c.v"
             done
           done
       - name: Check map lookup defaults
@@ -151,13 +156,15 @@ jobs:
           . .github/workflows/run_checks.sh
           allocations=vlib/math/big/arithmetic_allocations_test.c.v
           for cc in gcc clang; do
-            check ./v -cc "$cc" -autofree -gc none -d track_heap -nocache -silent "$allocations"
+            RUN_CHECKS_JOBS=1 check ./v -cc "$cc" -autofree -gc none -d track_heap -nocache -silent "$allocations"
             # The second run uses the declarations that the first one cached.
-            check ./v -cc "$cc" -autofree -gc none -d track_heap -silent "$allocations"
-            check ./v -cc "$cc" -autofree -gc none -d track_heap -silent "$allocations"
-            check ./v -cc "$cc" -silent test vlib/math/big/
+            RUN_CHECKS_JOBS=1 check ./v -cc "$cc" -autofree -gc none -d track_heap -silent "$allocations"
+            RUN_CHECKS_JOBS=1 check ./v -cc "$cc" -autofree -gc none -d track_heap -silent "$allocations"
           done
           check ./v -cc clang -no-parallel -autofree -gc none -d track_heap -nocache -silent "$allocations"
+          for cc in gcc clang; do
+            check ./v -cc "$cc" -silent test vlib/math/big/
+          done
       - name: Check ownership summaries and cached declarations
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: |
@@ -236,7 +243,9 @@ jobs:
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: |
           . .github/workflows/run_checks.sh
-          for file in doc/autofree-semantics.md doc/ownership.md \
+          # The first check also builds the tool.
+          RUN_CHECKS_JOBS=1 check ./v check-md doc/autofree-semantics.md
+          for file in doc/ownership.md \
             vlib/v/skills/v-lang/references/MUTABILITY.md vlib/v/skills/v-memory/references/OWNERSHIP.md; do
             check ./v check-md "$file"
           done

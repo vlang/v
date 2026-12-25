@@ -4,12 +4,18 @@ import v.flat
 
 // ownership_prepare_swaps records in owned_swaps the assignments that only permute locals, such
 // as `a, b = b, a`, when each local owns its value there. Lowering moves such values instead of
-// copying them. It reads the source bodies and the summaries of the functions that they call, so
-// it runs after ownership_prepare_temporaries has made these, and before lowering.
+// copying them. The same pass prepares the calls of `free()` on arrays. It reads the source bodies
+// and the summaries of the functions that they call, so it runs after
+// ownership_prepare_temporaries has made these, and before lowering.
 fn (mut tc TypeChecker) ownership_prepare_swaps() {
 	tc.ownership.owned_swaps = map[int]bool{}
+	tc.ownership.sliced_array_frees = map[int]bool{}
 	if !tc.autofree_mode { return }
 	for i, node in tc.a.nodes {
+		if node.kind == .call {
+			tc.ownership_prepare_array_free(flat.NodeId(i), node)
+			continue
+		}
 		if node.kind != .assign || node.children_count < 4 { continue }
 		names := tc.ownership_swapped_names(node)
 		if names.len == 0 { continue }
@@ -99,7 +105,9 @@ fn (mut tc TypeChecker) ownership_swapped_local_uses_are_safe(id flat.NodeId, na
 				if i < 2 || tc.resolve_type(child) !is Primitive {
 					return tc.ownership_param_does_not_escape(id, name, typ, OwnershipBorrowWalk{})
 				}
-				if !tc.ownership_param_does_not_escape(child, name, typ, OwnershipBorrowWalk{}) { return false }
+				if !tc.ownership_param_does_not_escape(child, name, typ, OwnershipBorrowWalk{}) {
+					return false
+				}
 			}
 		}
 		.decl_assign, .assign {

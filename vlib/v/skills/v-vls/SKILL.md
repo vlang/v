@@ -13,7 +13,7 @@ and project-aware.
 
 ## When to use VLS vs V MCP
 
-- **V MCP (`v mcp serve`)**: in-process compiler facts — `v_check`, `v_format`,
+- **V MCP (`v mcp serve`)**: compiler facts without an editor — `v_check`, `v_format`,
   `v_symbols`, `v_references`, `v_rename_symbol`. Works without VLS; ideal for
   agents that edit code and need ground truth.
 - **VLS**: IDE-grade features — ranking completion candidates, hover docs across
@@ -97,7 +97,12 @@ diagnostics fingerprint.
 
 Key settings:
 - `vls.inlayHints.variableTypes` / `.parameterNames` (default on)
-- compiler path via `VLS_V_COMMAND` or `VFLAGS`
+- compiler path: `VLS_V_COMMAND`, else `v` on PATH
+
+The maintenance CLI covers the rest: `vls doctor [directory]`, `vls init
+[directory]`, `vls clear-cache` and `vls check-updates`, each accepting
+`--json`; `vls doctor` reports the resolved compiler, config source, defines
+and cache state.
 
 V MCP passes its workspace compiler as `VLS_V_COMMAND` to every `vls`
 subprocess unless `VLS_V_COMMAND` is already set, so a checkout launch
@@ -107,7 +112,10 @@ without a global `v` still analyzes with the right compiler.
 
 - Set `VLS_PERF_LOG=1` to get per-request and per-diagnostics timing; for large
   projects, check it for compiler-dominated time.
-- `v ls --update` compiles VLS from source; it needs a working V compiler.
+- `v ls --update` downloads the latest VLS release. It compiles from source only
+  when that release has no executable for this system; any other download failure
+  is an error. Use `v ls --update --source` to clone and compile from source, which
+  needs a working V compiler.
 
 ## Related skills
 

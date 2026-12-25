@@ -262,7 +262,7 @@ jobs:
       - name: Build V with -cstrict
         run: v run ci/macos_ci.vsh build_with_cstrict
       - name: The vet and fmt tools work
-        # bootstrap-macos, which this job needs, checks all files with `v test-cleancode`.
+        # The cleancode job in ci_master.yml checks all files with `v test-cleancode`.
         run: v vet cmd/tools/vfmt.v && v fmt -verify cmd/tools/vfmt.v
       - name: Run sanitizers
         run: v run ci/macos_ci.vsh run_sanitizers

@@ -349,3 +349,98 @@ fn new_map() int { return new_map_data() }
 	}
 	assert runtime_map
 }
+
+fn test_linux_amd64_uses_linked_runtime_helpers_and_scalar_pthread_handles() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_text('linked_workers.v', 'module main
+@[typedef]
+struct C.pthread_t {}
+@[c_extern]
+fn C.v_pthread_zero() C.pthread_t
+@[c_extern]
+fn C.v_pthread_is_current(worker C.pthread_t) int
+@[c_extern]
+fn C.v_pthread_create_with_stack(worker &C.pthread_t, stack_size uint, start voidptr, arg voidptr) int
+fn C.v_bench_peak_rss_kb() i64
+fn C.v_modulecache_file_metadata(path &char, flags int, a &u64, b &u64, c &u64, d &u64, e &u64, f &u64, g &u64) int
+fn main() {
+	mut worker := C.v_pthread_zero()
+	C.v_pthread_is_current(worker)
+	C.v_pthread_create_with_stack(&worker, 0, unsafe { nil }, unsafe { nil })
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
+		target:               TargetData{ os: 'linux', arch: 'amd64' }
+		use_native_c_sources: true
+	})
+	mut found := map[string]bool{}
+	for f in m.funcs {
+		name := f.name.trim_string_left('C.')
+		if name !in ['v_pthread_zero', 'v_pthread_is_current', 'v_pthread_create_with_stack',
+			'v_bench_peak_rss_kb', 'v_modulecache_file_metadata'] {
+			continue
+		}
+		assert f.is_c_extern, f.name
+		if name == 'v_pthread_zero' {
+			typ := f.typ
+			assert m.type_store.types[typ].kind == .int_t
+			assert m.type_size(typ) == 8
+		}
+		found[name] = true
+	}
+	assert found.len == 5, found.str()
+	// The real worker helper remains external, but an AMD64 worker request
+	// must take the synchronous fallback until the backend supports atomics.
+	mut sync_call := false
+	for f in m.funcs {
+		if f.name != 'main' {
+			continue
+		}
+		for block in f.blocks {
+			for id in m.blocks[block].instrs {
+				ins := m.instrs[m.values[id].index]
+				if ins.op == .call && m.values[ins.operands[0]].name == '__ssa_sync_worker_create' {
+					sync_call = true
+				}
+			}
+		}
+	}
+	assert sync_call
+	assert m.linked_c_externs['v_pthread_zero']
+	assert m.linked_c_externs['v_pthread_is_current']
+	assert 'v_bench_peak_rss_kb' !in m.linked_c_externs
+}
+
+fn test_native_targets_share_string_joins_and_map_probes() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_text('native_join.v', r'module main
+fn label(n int, element string) string {
+	return "[${n}]${element}"
+}
+fn main() {
+	println(label(4, "int"))
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	for arch in ['amd64', 'arm64'] {
+		m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{ target: TargetData{ arch: arch, os: 'linux' } })
+		assert m.funcs.any(it.name == 'v_map_find_for_insert')
+		assert m.instrs.any(it.op == .inline_string_init)
+		mut joined := false
+		for ins in m.instrs {
+			if ins.op == .call && m.values[ins.operands[0]].name == 'v_string_join_4' {
+				joined = true
+			}
+		}
+		assert joined, arch
+	}
+}

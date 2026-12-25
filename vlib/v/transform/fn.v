@@ -1604,15 +1604,7 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 		|| call_name.starts_with('builtin.drop_owned_T_') || call_name.starts_with('drop_owned_T_')) {
 		arg_id := t.unwrap_parens(t.child(node, 1))
 		arg := t.node_value(arg_id)
-		$if ownership ? {
-			if !isnil(t.tc) {
-				typ := t.tc.parse_type(t.node_type(arg_id))
-				method := if t.tc.autofree_mode { 'free' } else { 'drop' }
-				for receiver in t.tc.ownership_drop_methods_for_type(typ) {
-					t.mark_fn_used_name('${flat.source_type_name(receiver)}.${method}')
-				}
-			}
-		}
+		t.mark_drop_owned_destructor_used(arg_id)
 		if arg.kind == .ident && arg.value in t.heaped_amp_locals {
 			// Promotion adds storage indirection, not a language-level reference.
 			// Explicit destruction still targets the original value's elements.
@@ -3969,6 +3961,20 @@ fn (mut t Transformer) transform_implicit_ref_arg(arg_id NodeId, param_type_id u
 		concrete_type := t.concrete_generic_call_return_type(arg_id, arg_node)
 		if concrete_type != 0 {
 			arg_type = concrete_type
+		}
+	}
+	// A smartcast expression is typed as its sum storage, but the branch reads
+	// the variant; a reference to it must be taken at the variant type. A mutable
+	// argument and an interface smartcast need the storage of the value itself,
+	// which the callers of this function resolve, not a reference to a copy.
+	if !arg_node.is_mut && !data_node.is_mut {
+		if sc := t.find_smartcast_for_expr(arg_id) {
+			if t.is_sum_type_name(sc.sum_type_name) {
+				target := t.smartcast_target_type(sc)
+				if target != 0 {
+					arg_type = target
+				}
+			}
 		}
 	}
 	if arg_type == 0 {
@@ -11679,6 +11685,9 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 					&& !t.validate_cgen_array_method_args(node, base_id, clean_base_type, fn_node.value) {
 					return t.make_empty()
 				}
+				if elem_type_id == flat.source_type_string && !t.expr_is_owned_temporary(base_id) {
+					if borrowed := t.borrow_first_last_accessor(call_id) { return borrowed }
+				}
 				if lowered := t.lower_owned_array_accessor_call(base_id, base_type, elem_type_id, fn_node.value) {
 					return lowered
 				}
@@ -11702,6 +11711,9 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 
 					t.mark_fn_used(method_name)
 					return t.make_call_typed(method_name, args, ret_type_type)
+				}
+				if elem_type_id == flat.source_type_string && !t.expr_is_owned_temporary(base_id) {
+					if borrowed := t.borrow_first_last_accessor(call_id) { return borrowed }
 				}
 				if lowered := t.lower_owned_array_accessor_call(base_id, base_type, elem_type_id, fn_node.value) {
 					return lowered
@@ -11967,10 +11979,19 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 			}
 			t.detach_owned_array_slice_for_mutation(array_value, clean_base_type, changes)
 		}
-		needs_unique_shrink := t.make_method_call(array_value, 'needs_unique_shrink', []NodeId{})
-		t.annotate(needs_unique_shrink, flat.source_type_bool)
-		t.mark_fn_used('array.needs_unique_shrink')
-		mut should_drop := t.make_prefix(.not, needs_unique_shrink)
+		// `free()` releases the buffer also when the array was sliced before, so it drops the
+		// elements then too, as the end of a scope does. The other methods keep the buffer.
+		// ownership_prepare_array_free decides when no other value can share an element.
+		shared_method := if method == 'free'
+			&& t.tc.ownership_array_free_drops_sliced_elements(t.child(node, 0)) {
+			'is_slice_view'
+		} else {
+			'needs_unique_shrink'
+		}
+		shares_buffer := t.make_method_call(array_value, shared_method, []NodeId{})
+		t.annotate(shares_buffer, flat.source_type_bool)
+		t.mark_fn_used('array.${shared_method}')
+		mut should_drop := t.make_prefix(.not, shares_buffer)
 		if valid_drop_range >= 0 {
 			should_drop = t.make_infix(.logical_and, valid_drop_range, should_drop)
 		}

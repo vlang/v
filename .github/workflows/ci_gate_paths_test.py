@@ -83,6 +83,9 @@ class GatePathsTests(unittest.TestCase):
                          ["compiler_suite_ci.yml"])
         self.assertNotIn("bootstrap-fallback", workflow)
         self.assertNotIn("VJOBS", workflow)
+        # Without a compiler for -autofree, dozens of tests fail half an hour later.
+        self.assertLess(workflow.index("./v -autofree run examples/hello_world.v"),
+                        workflow.index("- name: Install native compiler-test dependencies"))
         self.assertIn("cancel-in-progress: true\n", workflow)
 
     def test_ownership_only_changes_run_the_tests_that_use_the_mode(self):
@@ -113,9 +116,12 @@ class GatePathsTests(unittest.TestCase):
         repository = gate.ROOT.parents[1]
         tests = [path for path in re.findall(r"- '(\S+_test\.v)'", triggers)]
         self.assertGreater(len(tests), 20)
+        # The preflight job checks out only a part of the files, but the index has them all.
+        tracked = subprocess.run(["git", "ls-files", "--", *tests], cwd=repository, check=True,
+                                 capture_output=True, text=True).stdout.splitlines()
         for path in tests:
             with self.subTest(path=path):
-                self.assertTrue((repository / path).is_file())
+                self.assertIn(path, tracked)
                 name = Path(path).name.removesuffix("_test.v").removeprefix("autofree_")
                 self.assertIn(name, jobs.split("- name: Verify formatting", 1)[0])
         # Only one pull request workflow builds V for these compiler sources and tests.
@@ -135,6 +141,31 @@ class GatePathsTests(unittest.TestCase):
                     self.assertIn("last", result.stdout)
                     self.assertEqual(result.stdout.count("::error::"), 1)
                     self.assertIn("exit code 3", result.stdout)
+
+    def test_checks_that_run_at_once_keep_their_order_and_results(self):
+        script = (". ./run_checks.sh; check sh -c 'sleep 0.5; echo first'; check sh -c 'exit 3'; "
+                  "{} check echo last")
+        for middle, code in (("", 1), ("wait_checks; ", 1), ("RUN_CHECKS_JOBS=1", 1)):
+            with self.subTest(middle=middle):
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", script.format(middle)], cwd=gate.ROOT,
+                    env={**os.environ, "RUN_CHECKS_JOBS": "2"}, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual(re.findall(r"^(ok|FAIL) ", result.stdout, re.MULTILINE).count("ok"), 2)
+                self.assertEqual(result.stdout.count("::error::"), 1)
+                self.assertIn("exit code 3", result.stdout)
+                if middle != "RUN_CHECKS_JOBS=1":
+                    self.assertLess(result.stdout.index("\nfirst\n"), result.stdout.index("exit code 3"))
+                    self.assertLess(result.stdout.index("exit code 3"), result.stdout.index("\nlast\n"))
+        # A killed check has no result, and a step without failures passes.
+        for command, code in ((". ./run_checks.sh; check sh -c 'kill -9 $PPID'; check true", 1),
+                              (". ./run_checks.sh; check true; check true; check true", 0),
+                              (". ./run_checks.sh; check true; false", 1)):
+            with self.subTest(command=command):
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", command], cwd=gate.ROOT,
+                    env={**os.environ, "RUN_CHECKS_JOBS": "2"}, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
 
     def test_vc_generation_runs_on_every_master_push(self):
         for paths in ([], ["README.md"], [".github/workflows/linux_ci.yml"]):
@@ -176,7 +207,7 @@ class GatePathsTests(unittest.TestCase):
         }
         self.assertIn("gen_vc_ci", jobs)
         for name, body in jobs.items():
-            if name in preflight or name == "sanitized_ci":
+            if name in preflight or name in {"sanitized_ci", "cleancode"}:
                 continue
             with self.subTest(job=name):
                 needs = self.dependencies(body)
@@ -441,6 +472,8 @@ exit "$SELECTOR_STATUS"
         self.assertIn("V_CI_PREBUILT_TCC_ONLY: '1'", validation)
         self.assertIn("./gen_vc snapshot . vc_snapshot", validation)
         self.assertNotIn("V_CI_PREBUILT_TCC_ONLY", deployment)
+        # All suites wait for the deployment, which must not optimize a compiler that it uses once.
+        self.assertIn("bootstrap-fallback: 'true'", deployment)
 
     def test_other_platforms_retain_bootstrap_gates(self):
         jobs = self.caller_jobs()
@@ -528,27 +561,20 @@ exit "$SELECTOR_STATUS"
         self.assertIn("inputs.platform == 'all' || inputs.platform == 'termux'", source)
         self.assertIn("inputs.platform || 'all'", source)
 
-    def test_windows_bootstrap_reuses_tools_before_full_formatting_checks(self):
+    def test_windows_bootstrap_prepares_its_tools_before_building(self):
         source = (gate.ROOT / "bootstrapping_ci.yml").read_text(encoding="utf-8")
         bootstrap = source.split("\n  bootstrap-termux:", 1)[0]
         steps = re.split(r"^      - ", bootstrap, flags=re.M)[1:]
-        commands = [
-            r".\.github\workflows\setup_windows_tool_cache.ps1",
-            "makev.bat",
-            "& ./.github/workflows/prepare_v.ps1",
-            r".\.github\workflows\setup_windows_tool_cache.ps1 -Verify",
-            "./v.exe -silent test-fmt",
-        ]
         positions = []
-        for command in commands:
+        for command in (r".\.github\workflows\setup_windows_tool_cache.ps1", "makev.bat",
+                        "& ./.github/workflows/prepare_v.ps1"):
             with self.subTest(command=command):
                 matches = [step for step in steps if re.search(
                     rf"^        (?:run: |  ){re.escape(command)}$", step, re.M
                 )]
                 self.assertEqual(len(matches), 1)
-                step = matches[0]
-                self.assertIn("        if: runner.os == 'Windows'\n", step)
-                self.assertNotIn("continue-on-error:", step)
+                self.assertIn("        if: runner.os == 'Windows'\n", matches[0])
+                self.assertNotIn("continue-on-error:", matches[0])
                 positions.append(bootstrap.index(command))
         self.assertEqual(positions, sorted(positions))
         self.assertLess(positions[-1], bootstrap.index("Copy-Item v.exe"))
@@ -557,26 +583,25 @@ exit "$SELECTOR_STATUS"
             bootstrap,
         )
 
-    def test_windows_bootstrap_isolates_vet_and_fmt_processes(self):
-        source = (gate.ROOT / "bootstrapping_ci.yml").read_text(encoding="utf-8")
-        bootstrap = source.split("\n  bootstrap-termux:", 1)[0]
-        steps = re.split(r"^      - ", bootstrap, flags=re.M)[1:]
-        command = "./v.exe -silent test-cleancode"
-        checks = [step for step in steps if command in step]
-        self.assertEqual(len(checks), 2)
-        for stage, step in zip(("vet", "fmt"), checks):
-            with self.subTest(stage=stage):
-                self.assertIn("        if: runner.os == 'Windows'\n", step)
-                self.assertRegex(step, rf"(?m)^          VTEST_CLEANCODE_STAGE: '?{stage}'?$")
-                self.assertEqual(step.count(command), 1)
-                self.assertIn(
-                    command + "\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-                    step,
-                )
-                self.assertNotIn("continue-on-error:", step)
-        self.assertIn(r".\.github\workflows\setup_windows_tool_cache.ps1 -Verify", checks[0])
-        self.assertIn("./v.exe -silent test-fmt", checks[1])
-        self.assertLess(bootstrap.index(checks[1]), bootstrap.index("Copy-Item v.exe"))
+    def test_unformatted_files_fail_the_run_without_skipping_suites(self):
+        jobs = self.caller_jobs()
+        body = jobs["cleancode"]
+        self.assertEqual(self.dependencies(body), {"preflight", "bootstrap-linux", "bootstrap-macos"})
+        self.assertIn("(!inputs.portability || needs.bootstrap-macos.result == 'success')", body)
+        self.assertIn("runs-on: ${{ inputs.portability && 'macos-15' || 'ubuntu-24.04' }}", body)
+        self.assertIn("        run: ./v -silent test-cleancode\n", body)
+        self.assertIn("        run: ./v -silent test-fmt\n", body)
+        self.assertNotIn("continue-on-error:", body)
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                self.assertNotIn("cleancode", self.dependencies(job) or set())
+        bootstrap = (gate.ROOT / "bootstrapping_ci.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(bootstrap, r"test-(cleancode|fmt)")
+        # The jobs above have no Windows, where these two check all files.
+        self.assertIn("test-cleancode", (gate.ROOT / "windows_ci_tcc.yml").read_text(encoding="utf-8"))
+        sanitizers = (gate.ROOT / "sanitized_ci.yml").read_text(encoding="utf-8")
+        self.assertIn(r".\v.exe -silent test-cleancode",
+                      sanitizers.split("\n  sanitize-address-msvc:\n", 1)[1])
 
     def test_fastc_only_push_skips_platform_workflows(self):
         paths = ["vlib/v/gen/fastc/codegen.v"]

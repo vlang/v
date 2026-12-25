@@ -274,6 +274,11 @@ else
 BOOTSTRAP_STAGES ?= 3
 endif
 
+# On x64 Linux, CI compiles the first stage with the bundled TCC. CC still compiles the
+# snapshot when BOOTSTRAP_VC_FAST_CC is empty or fails. TCC has no builtin for the atomic
+# fence of the snapshot, so it uses the one in V's atomic.S.
+BOOTSTRAP_VC_FAST_CC ?=
+
 # Let the Windows linker and compiler place any external manifest beside the final executable.
 BOOTSTRAP_OUTPUT := v2$(EXE_EXT)
 ifdef WIN32
@@ -299,12 +304,18 @@ ifdef LEGACY
 	$(eval override LDFLAGS+=-L$(realpath $(LEGACYLIBS))/lib -lMacportsLegacySupport)
 endif
 # Stream compatibility fixes for stale snapshots to the compiler, keeping one v.c.
-	sh "$(VROOT)/cmd/tools/vc_compat.sh" "$(VC)/$(VCFILE)" $(CC) $(CPPFLAGS) $(BOOTSTRAP_VC_CC_CFLAGS) $(VC_BOOTSTRAP_DEFINE) -std=c99 -w -o v1$(EXE_EXT) -- $(BOOTSTRAP_VC_EXTRA_SOURCES) -lm -lpthread $(BOOTSTRAP_LDFLAGS) || sh cmd/tools/cc_compilation_failed_non_windows.sh
+	compile_vc() { \
+		sources="$$1"; shift; \
+		sh "$(VROOT)/cmd/tools/vc_compat.sh" "$(VC)/$(VCFILE)" "$$@" $(CPPFLAGS) $(BOOTSTRAP_VC_CC_CFLAGS) $(VC_BOOTSTRAP_DEFINE) -std=c99 -w -o v1$(EXE_EXT) -- $$sources $(BOOTSTRAP_VC_EXTRA_SOURCES) -lm -lpthread $(BOOTSTRAP_LDFLAGS); \
+	}; \
+	{ [ -n "$(BOOTSTRAP_VC_FAST_CC)" ] && compile_vc "$(VROOT)/thirdparty/stdatomic/nix/atomic.S" \
+		"$(BOOTSTRAP_VC_FAST_CC)" -D_V_atomic_thread_fence=__atomic_thread_fence; } || \
+		compile_vc "" $(CC) || sh cmd/tools/cc_compilation_failed_non_windows.sh
 ifdef NETBSD
 	paxctl +m v1$(EXE_EXT)
 endif
 endif
-	./v1$(EXE_EXT) -no-parallel -o $(BOOTSTRAP_OUTPUT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
+	./v1$(EXE_EXT) -o $(BOOTSTRAP_OUTPUT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
 ifeq ($(BOOTSTRAP_STAGES),2)
 ifndef WIN32
 	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)

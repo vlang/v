@@ -63,8 +63,8 @@ not.
 
 ## search
 
-`v search <keyword>` searches https://vpm.vlang.io/ for matching keywords and
-displays the details.
+`v search <keyword>` searches the configured vpm servers (by default
+vpm.vlang.io and vpm.url4e.com) for matching keywords and displays the details.
 
 ## why
 

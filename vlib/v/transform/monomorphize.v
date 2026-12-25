@@ -3913,6 +3913,25 @@ fn (mut t Transformer) collect_generic_sum_spec_from_type(typ_id u32, module_nam
 	}
 }
 
+// generic_spec_base_in_imported_module resolves a dotted generic base
+// (`cache.Cache` for `import ext.cache`, `e.Cache` for `import ext as e`)
+// through the writing file's import table: generic declarations are keyed by
+// their full module path, not by the local qualifier.
+fn (t &Transformer) generic_spec_base_in_imported_module(base_id u32, file_name string) ?u32 {
+	if isnil(t.tc) || file_name == '' || !is_dotted_type(base_id) { return none }
+	name := source_type_name(base_id)
+	qualifier := name.all_before_last('.')
+	short := name.all_after_last('.')
+	if qualifier == '' || short == '' { return none }
+	short_id := flat.source_type_existing_id(short) or { return none }
+	module_name := t.file_import_module(file_name, qualifier) or {
+		// A fully qualified spelling names the module path directly.
+		if !qualifier.contains('.') { return none }
+		qualifier
+	}
+	return type_in_module(module_name, short_id)
+}
+
 fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name string, file_name string, decls map[u32]GenericStructDecl) ?u32 {
 	if base_id in decls { return base_id }
 	syntax := source_type_syntax(base_id)
@@ -3921,7 +3940,12 @@ fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name strin
 		main_base := syntax.first_dot_suffix()
 		if main_base in decls { return main_base }
 	}
-	if is_dotted_type(base_id) { return none }
+	if is_dotted_type(base_id) {
+		if imported := t.generic_spec_base_in_imported_module(base_id, file_name) {
+			if imported in decls { return imported }
+		}
+		return none
+	}
 	if qualifies_names(module_name) {
 		qbase := type_in_module(module_name, base_id)
 		if qbase in decls { return qbase }
@@ -3948,7 +3972,12 @@ fn (t &Transformer) generic_sum_spec_base_name(base_id u32, module_name string, 
 		main_base := syntax.first_dot_suffix()
 		if main_base in decls { return main_base }
 	}
-	if is_dotted_type(base_id) { return none }
+	if is_dotted_type(base_id) {
+		if imported := t.generic_spec_base_in_imported_module(base_id, file_name) {
+			if imported in decls { return imported }
+		}
+		return none
+	}
 	if qualifies_names(module_name) {
 		qbase := type_in_module(module_name, base_id)
 		if qbase in decls { return qbase }
@@ -4860,6 +4889,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		})
 	}
 	t.copy_generic_string_params(clone_id)
+	t.copy_generic_mut_params(decl.id, clone_id)
 	t.a.specialized_fn_nodes[int(clone_id)] = true
 	t.a.specialized_fn_modules[int(clone_id)] = decl.module
 	t.a.specialized_fn_files[int(clone_id)] = decl.file
@@ -4947,6 +4977,53 @@ fn (mut t Transformer) copy_generic_string_params(clone_id NodeId) {
 	if names.len == 0 { return }
 	for i in 0 .. clone.children_count {
 		t.copy_stored_string_reads(t.child(clone, i), names, false)
+	}
+}
+
+// copy_generic_mut_params makes the instance `clone_id` of the generic function `decl_id` copy the
+// struct or sum type that it assigns to a `mut x T` parameter, and the value of `x` that it
+// returns or stores. The caller still frees `x` under -autofree, and the instance has no other
+// owner for the shared value.
+fn (mut t Transformer) copy_generic_mut_params(decl_id NodeId, clone_id NodeId) {
+	if isnil(t.tc) || !t.tc.autofree_mode { return }
+	decl := t.node_value(decl_id)
+	clone := t.node_value(clone_id)
+	mut names := map[string]bool{}
+	for i in 0 .. decl.children_count {
+		if i >= clone.children_count
+			|| !t.tc.ownership_param_is_generic_mut_value(t.a.child_node(&decl, i)) {
+			continue
+		}
+		param := t.a.child_node(&clone, i)
+		typ := t.trim_pointer_type(param.typ)
+		if t.tc.ownership_type_can_be_copied_in_generic(t.tc.parse_type(typ)) {
+			names[param.value_text()] = true
+		}
+	}
+	if names.len == 0 { return }
+	for i in 0 .. clone.children_count {
+		t.copy_values_assigned_to(t.child(clone, i), names)
+		t.copy_stored_string_reads(t.child(clone, i), names, false)
+	}
+}
+
+// copy_values_assigned_to marks the variables, fields and elements below `id` that are assigned
+// to one of `names`.
+fn (mut t Transformer) copy_values_assigned_to(id NodeId, names map[string]bool) {
+	if !t.valid_node_id(id) { return }
+	node := t.node_value(id)
+	if node.kind == .assign && node.op == .assign {
+		for i := 0; i + 1 < node.children_count; i += 2 {
+			target := t.a.child_node(&node, i)
+			value_id := t.unwrap_parens(t.child(node, i + 1))
+			if target.kind == .ident && names[target.value_text()]
+				&& t.node_value(value_id).kind in [.ident, .selector, .index] {
+				t.tc.note_generated_borrowed_read(value_id)
+			}
+		}
+	}
+	for i in 0 .. node.children_count {
+		t.copy_values_assigned_to(t.child(node, i), names)
 	}
 }
 

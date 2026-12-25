@@ -23,6 +23,7 @@ enum LoopForm {
 	metadata
 	unmodeled
 	typed_range
+	elements
 }
 
 struct ArbitraryLoop {
@@ -49,6 +50,11 @@ struct ArbitraryLoop {
 	last   Value
 	lowest flat.NodeId = flat.empty_node
 	bound  flat.NodeId = flat.empty_node
+	// The expression that runs for every element, the names it has for the element, and
+	// the condition under which there is one.
+	result  flat.NodeId = flat.empty_node
+	given   map[string]Binding
+	reached string
 }
 
 // LoopChanges names what iterations change: `x` for a scalar or the contents of
@@ -129,13 +135,11 @@ fn (g &Generator) is_literal_range(node &flat.Node) bool {
 // the head ends in one, so the head covers every iteration by induction.
 fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget string, mut state State) ! {
 	// Arbitrary iteration proves safety, but says nothing about eventual exit.
-	if 'total' in g.policies[g.function_name] {
+	if loop.form != .elements && 'total' in g.policies[g.function_name] {
 		return g.failure(node, 'total functions require a termination proof for every loop')
 	}
-	// The effects of an iteration must reach the state after the loop. A call
-	// that its signature can describe is not worth an approximated body.
-	if g.in_defer || g.validating_defer || g.in_contract
-		|| g.constant_stack.len > 0 || g.describes_calls {
+	// A call that its signature can describe is not worth an approximated body.
+	if g.in_contract || g.constant_stack.len > 0 || g.describes_calls {
 		return g.failure(node, budget)
 	}
 	mut changes := LoopChanges{}
@@ -153,6 +157,7 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		outer_exit := g.inline_exit
 		constants := g.constant_values.clone()
 		frames := g.loop_frames.clone()
+		jumps := g.goto_frames.clone()
 		// Memory that the proof does not model can change in every iteration.
 		g.memory_epoch++
 		mut head := g.loop_head(node, loop, changes, state)!
@@ -167,7 +172,12 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 		if g.deferred.len != deferred {
 			return g.failure(node, 'a defer in a loop beyond the expansion budget is unsupported')
 		}
-		mut stable := g.loop_facts(head) == before
+		reached := g.loop_facts(head)
+		mut stable := reached == before
+		// Arrays that an iteration shares are shared at the start of the next one.
+		for name in reached.shared_at_head {
+			if name !in before.shared_at_head { changes.shared[name] = true }
+		}
 		for back in outcome.backs {
 			if back.path == 'false' { continue }
 			if g.add_changes(node, head, back, mut changes)! { stable = false }
@@ -184,6 +194,7 @@ fn (mut g Generator) arbitrary_loop(node &flat.Node, loop ArbitraryLoop, budget 
 			g.constant_values = constants.clone()
 			// Jumps of this pass to outer loops do not count.
 			g.loop_frames = frames.clone()
+			g.goto_frames = jumps.clone()
 			continue
 		}
 		g.check_counters(node, loop, changes, state, outcome.backs)
@@ -226,6 +237,8 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		if loop.source != flat.empty_node { g.iterated_value(loop.source, mut current)! }
 		if loop.iterated.runs_next { g.unseen_effect(node, true, mut current)! }
 		guard = g.fresh_scalar('another iteration', .boolean).term
+	} else if loop.form == .elements {
+		guard = loop.reached
 	} else if loop.form == .typed_range {
 		typed_index, guard = g.typed_guard(node, loop, mut current)!
 	} else if loop.form == .conditional {
@@ -268,7 +281,9 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		bindings: current.bindings.clone()
 		path:     g.path_and(current.path, guard)
 	}
-	if loop.form == .conditional {
+	if loop.form == .elements {
+		g.element_value = g.element_expression(loop.result, loop.given, mut iteration)!
+	} else if loop.form == .conditional {
 		names := head.bindings.keys()
 		g.loop_frames << g.loop_frame(node)
 		g.statements(loop.body, mut iteration) or {
@@ -300,6 +315,7 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, mu
 		} else if loop.key !in ['', '_'] {
 			iteration.bindings[loop.key] = Binding{ value: typed_index }
 		}
+		g.loop_step = loop.key
 		outcome.breaks << g.range_iteration(node, '', '', Value{}, loop.body, index, mut
 			iteration)!
 	} else if loop.form == .dictionary {
@@ -326,6 +342,67 @@ fn (mut g Generator) bind_map_entry(node &flat.Node, loop ArbitraryLoop, mut sta
 			value: g.fresh_of_type(node, map_value_type_name(loop.owner.type_name), '${label} value')!
 		}
 	}
+}
+
+// each_element translates an expression that V runs once for every element, such as `f(it)`
+// in `a.map(f(it))` or in `[]int{len: n, init: f(index)}`. `given` binds the names of the
+// element, and `reached` holds if there is one. The result is that of any element.
+fn (mut g Generator) each_element(node &flat.Node, id flat.NodeId, given map[string]Binding, reached string, mut state State) !Value {
+	start := g.checkpoint(state)
+	mark := g.order_mark(true, state)
+	mut iteration := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, reached)
+	}
+	result := g.element_expression(id, given, mut iteration)!
+	effects := g.effects_since(mark, iteration)
+	if effects.changed.len == 0 && !effects.memory {
+		// Every run starts in the same state. The facts it establishes, as after
+		// `return`, only hold if it ran.
+		skipped := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, negate(reached))
+		}
+		g.merge_states(node, reached, iteration, skipped, mut state)!
+		return result
+	}
+	// Later elements see what the earlier ones changed.
+	g.restore(start, mut state)
+	g.arbitrary_loop(node, ArbitraryLoop{
+		form:    .elements
+		body:    [id]
+		result:  id
+		given:   given
+		reached: reached
+	}, 'an expression over elements with these effects is unsupported', mut state)!
+	return g.element_value
+}
+
+fn (mut g Generator) element_expression(id flat.NodeId, given map[string]Binding, mut state State) !Value {
+	mut hidden := map[string]Binding{}
+	for name, binding in given {
+		if name in state.bindings { hidden[name] = state.bindings[name] }
+		state.bindings[name] = binding
+	}
+	saved_scope := g.it_scope
+	saved_names := g.it_names
+	g.next_symbol++
+	g.it_scope = g.next_symbol.str()
+	g.it_names = given.keys()
+	g.it_names << saved_names
+	defer {
+		g.it_scope = saved_scope
+		g.it_names = saved_names
+	}
+	result := g.expression(id, mut state)!
+	for name, _ in given {
+		if name in hidden {
+			state.bindings[name] = hidden[name]
+		} else {
+			state.bindings.delete(name)
+		}
+	}
+	return result
 }
 
 // loop_head returns `entry` with unknown values for all changes.
@@ -438,6 +515,7 @@ fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut ch
 		} else if before.typ.is_scalar() || before.typ.is_float() {
 			if before.term != after.term { changes.keys[name] = true }
 		} else if !same_term(before, after) || before.entries != after.entries {
+			if before.typ == .dictionary { g.map_overflow = true }
 			return g.failure(node, 'a loop beyond the expansion budget changes `${name}`')
 		}
 	}
@@ -472,6 +550,20 @@ fn can_be_vague(value Value) bool {
 	return value.typ == .opaque && value.interface_name == '' && value.present == ''
 }
 
+// is_loop_object reports whether a hidden name is the one of an object that an iteration
+// allocated. The next iteration, and the next pass, allocate another one.
+fn is_loop_object(name string, head State) bool {
+	return name.starts_with('@heap') && name !in head.bindings
+}
+
+fn lasting_names(names map[string]bool, head State) int {
+	mut count := 0
+	for name, _ in names {
+		if !is_loop_object(name, head) { count++ }
+	}
+	return count
+}
+
 // loop_facts collects what translating an iteration can establish for all of
 // the function, such as escaped locals. An iteration starts with these facts.
 fn (g &Generator) loop_facts(head State) LoopFacts {
@@ -483,9 +575,9 @@ fn (g &Generator) loop_facts(head State) LoopFacts {
 		}
 	}
 	return LoopFacts{
-		escaped:        g.escaped.len
-		headers:        g.escaped_headers.len
-		roots:          g.snapshot_roots.len
+		escaped:        lasting_names(g.escaped, head)
+		headers:        lasting_names(g.escaped_headers, head)
+		roots:          g.snapshot_roots.keys().filter(!is_loop_object(it, head)).len
 		casts:          g.smart_cast_roots.len
 		shares_locals:  g.shares_locals
 		aliases_memory: g.aliases_memory

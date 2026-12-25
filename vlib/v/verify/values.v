@@ -296,6 +296,11 @@ fn (mut g Generator) join_values(node &flat.Node, condition string, left_value V
 			left = g.coerce(node, left, right.typ, false)!
 		} else if right.is_literal && (left.typ.is_integer() || left.typ.is_float()) {
 			right = g.coerce(node, right, left.typ, false)!
+		} else if !g.in_contract && g.constant_stack.len == 0
+			&& (left.typ.is_integer() || left.typ.is_float())
+			&& (right.typ.is_integer() || right.typ.is_float()) {
+			// Numbers of different widths. The type that V gives the result is not known.
+			return Value{ typ: .opaque }
 		} else {
 			return g.failure(node, 'if expression branches have different types')
 		}
@@ -323,6 +328,12 @@ fn (mut g Generator) join_values(node &flat.Node, condition string, left_value V
 	if left.typ == .record && left.record_name == right.record_name && left.interface_name == ''
 		&& right.interface_name == '' {
 		return g.merge_record(condition, left, right)
+	}
+	if left.typ == .array && right.typ == .array && left.fixed_length >= 0
+		&& left.fixed_length == right.fixed_length && left.element_type == right.element_type
+		&& left.element_bounds == right.element_bounds && left.alias_name == right.alias_name {
+		// Fixed arrays are copied.
+		return g.merge_sequence(node, condition, left, right)
 	}
 	if !left.typ.is_scalar() && !left.typ.is_float() {
 		return g.failure(node, 'if expression must produce a scalar value')
@@ -376,6 +387,7 @@ fn (mut g Generator) last_value(children []flat.NodeId, mut state State) !Value 
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
 	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
+	if last.kind == .comptime_if { return g.comptime_value(last, mut state) }
 	if last.kind == .block && last.value == 'comma_exprs' && !g.in_contract {
 		// The values of `a, b := if c { 1, 2 } else { 3, 4 }`.
 		for id in g.a.children_of(last) { g.forget_value(g.a.child(g.a.node(id), 0), mut state)! }

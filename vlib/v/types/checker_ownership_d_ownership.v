@@ -280,6 +280,7 @@ mut:
 	thread_handles            map[string]flat.NodeId
 	ownership_fns             map[string]bool
 	fresh_array_returns       map[string]bool // function and source file -> all returns are fresh arrays/maps
+	prescan_fn_is_manualfree  bool            // the function that the return prescan reads is @[manualfree]
 	fresh_string_returns      map[string]bool // function -> all returns are new strings or literals
 	// option_string_returns holds the functions whose returns are all new strings only when the
 	// `?string` calls count as well, or the calls that the prescan cannot type yet, such as the
@@ -373,6 +374,8 @@ mut:
 	// and per string in a named argument, the declaration and the index of the parameter that
 	// ownership_prepare_temporaries checks.
 	autofree_checked_args map[int]OwnershipCheckedArg
+	// autofree_sum_results records the locals that ownership_prepare_sum_results checks.
+	autofree_sum_results map[int]OwnershipSumResult
 	// literal_sharing_args holds the string locals and parameters that are copied because a call
 	// stores them. The copy shares string literals: a generic callee can return a stored string
 	// and then free its slot, which is safe for a literal but not for a copy of it.
@@ -387,6 +390,9 @@ mut:
 	// owned_swaps has the first target of each assignment that only permutes locals which own
 	// their values (see ownership_prepare_swaps).
 	owned_swaps map[int]bool
+	// sliced_array_frees has the callee of each `rows.free()` that drops the elements also when
+	// `rows` was sliced (see ownership_prepare_array_free).
+	sliced_array_frees map[int]bool
 	// append_element_move_sources records, per append RHS node, the source
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
@@ -597,6 +603,7 @@ fn new_ownership_state() &OwnershipState {
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
+		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
 		append_element_move_sources:      map[int]string{}
 		multi_return_owned_slots:         map[u64]bool{}
@@ -785,6 +792,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
+		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
 		append_element_move_sources:      map[int]string{}
 		multi_return_owned_slots:         map[u64]bool{}
@@ -1080,6 +1088,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.receiver_alias_clone_reads = src.receiver_alias_clone_reads.clone()
 	result.borrowed_projection_actions = src.borrowed_projection_actions.clone()
 	result.autofree_checked_args = src.autofree_checked_args.clone()
+	result.autofree_sum_results = src.autofree_sum_results.clone()
 	result.literal_sharing_args = src.literal_sharing_args.clone()
 	result.append_element_move_sources = src.append_element_move_sources.clone()
 	result.multi_return_owned_slots = src.multi_return_owned_slots.clone()
@@ -1611,6 +1620,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	for id, arg in src.autofree_checked_args {
 		dst.autofree_checked_args[id] = arg
 	}
+	for id, sum_result in src.autofree_sum_results {
+		dst.autofree_sum_results[id] = sum_result
+	}
 	for id, _ in src.literal_sharing_args {
 		dst.literal_sharing_args[id] = true
 	}
@@ -1792,9 +1804,31 @@ fn (mut tc TypeChecker) ownership_should_defer_aggregate_consumption(lhs_id flat
 	return lhs_name.len > 0 && lhs_name != '_'
 }
 
-fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.NodeId) {
+// OwnershipDeferScope tells what receives a literal whose parts are not consumed when the literal
+// is checked.
+enum OwnershipDeferScope {
+	// The storage or the result that the literal is assigned to moves or copies its parts, also
+	// through a sum type constructor (see ownership_mark_sum_literal_payload).
+	stored_value
+	// A call argument. Nothing consumes the parts of a literal inside a sum type constructor
+	// after the call under -autofree, so they are consumed with the literal.
+	call_arg
+	// Storage that is written through a mutable borrow, as in `for mut d in all { d = ... }`.
+	// The parts inside a sum type constructor are consumed with the literal here too.
+	borrowed_storage
+}
+
+// ownership_assign_defer_scope returns what receives a literal that is assigned to `lhs_id`.
+fn (mut tc TypeChecker) ownership_assign_defer_scope(lhs_id flat.NodeId) OwnershipDeferScope {
+	if _ := tc.ownership_borrowed_alias_source(tc.ownership_lhs_name(lhs_id), true) {
+		return .borrowed_storage
+	}
+	return .stored_value
+}
+
+fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.NodeId, scope OwnershipDeferScope) {
 	mut ids := []flat.NodeId{}
-	tc.ownership_collect_deferred_aggregate_ids(rhs_id, mut ids)
+	tc.ownership_collect_deferred_aggregate_ids(rhs_id, scope, mut ids)
 	if ids.len == 0 {
 		return
 	}
@@ -1806,9 +1840,9 @@ fn (mut tc TypeChecker) ownership_begin_defer_aggregate_consumption(rhs_id flat.
 	}
 }
 
-fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.NodeId) {
+fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.NodeId, scope OwnershipDeferScope) {
 	mut ids := []flat.NodeId{}
-	tc.ownership_collect_deferred_aggregate_ids(rhs_id, mut ids)
+	tc.ownership_collect_deferred_aggregate_ids(rhs_id, scope, mut ids)
 	if ids.len == 0 {
 		return
 	}
@@ -1824,25 +1858,25 @@ fn (mut tc TypeChecker) ownership_end_defer_aggregate_consumption(rhs_id flat.No
 	}
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_deferred_aggregate_consumption(expr_id flat.NodeId) {
-	tc.ownership_begin_defer_aggregate_consumption(expr_id)
+fn (mut tc TypeChecker) ownership_check_node_with_deferred_aggregate_consumption(expr_id flat.NodeId, scope OwnershipDeferScope) {
+	tc.ownership_begin_defer_aggregate_consumption(expr_id, scope)
 	tc.check_node(expr_id)
-	tc.ownership_end_defer_aggregate_consumption(expr_id)
+	tc.ownership_end_defer_aggregate_consumption(expr_id, scope)
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_aggregate_consumption_mode(expr_id flat.NodeId, should_defer bool) {
+fn (mut tc TypeChecker) ownership_check_node_with_aggregate_consumption_mode(expr_id flat.NodeId, should_defer bool, scope OwnershipDeferScope) {
 	if should_defer {
-		tc.ownership_check_node_with_deferred_aggregate_consumption(expr_id)
+		tc.ownership_check_node_with_deferred_aggregate_consumption(expr_id, scope)
 		return
 	}
 	tc.check_node(expr_id)
 }
 
-fn (mut tc TypeChecker) ownership_check_node_with_expected_context_and_aggregate_consumption_mode(expr_id flat.NodeId, expected Type, should_defer bool) {
+fn (mut tc TypeChecker) ownership_check_node_with_expected_context_and_aggregate_consumption_mode(expr_id flat.NodeId, expected Type, should_defer bool, scope OwnershipDeferScope) {
 	if should_defer {
-		tc.ownership_begin_defer_aggregate_consumption(expr_id)
+		tc.ownership_begin_defer_aggregate_consumption(expr_id, scope)
 		tc.check_node_with_expected_context(expr_id, expected)
-		tc.ownership_end_defer_aggregate_consumption(expr_id)
+		tc.ownership_end_defer_aggregate_consumption(expr_id, scope)
 		return
 	}
 	tc.check_node_with_expected_context(expr_id, expected)
@@ -1870,7 +1904,7 @@ fn (tc &TypeChecker) ownership_aggregate_consumption_deferred(id flat.NodeId) bo
 	return int(id) in tc.ownership.deferred_aggregate_consumption
 }
 
-fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeId, mut ids []flat.NodeId) {
+fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeId, scope OwnershipDeferScope, mut ids []flat.NodeId) {
 	id := tc.ownership_unwrap_expr(expr_id)
 	if !tc.valid_node_id(id) {
 		return
@@ -1879,14 +1913,14 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeI
 	match node.kind {
 		.array_literal, .array_init, .map_init, .struct_init, .assoc {
 			ids << id
-			tc.ownership_collect_deferred_aggregate_child_ids(node, mut ids)
+			tc.ownership_collect_deferred_aggregate_child_ids(node, scope, mut ids)
 		}
 		.if_expr {
 			if node.children_count > 1 {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), scope, mut ids)
 			}
 			if node.children_count > 2 {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 2)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 2)), scope, mut ids)
 			}
 		}
 		.match_stmt {
@@ -1896,24 +1930,37 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_ids(expr_id flat.NodeI
 					continue
 				}
 				if tc.a.nodes[int(branch_id)].kind == .match_branch {
-					tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(branch_id), mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(branch_id), scope, mut ids)
 				}
 			}
 		}
 		.or_expr {
 			if node.children_count >= 2 && node.value !in ['!', '?'] {
-				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.branch_tail_expr_id(tc.a.child(&node, 1)), scope, mut ids)
+			}
+		}
+		.cast_expr, .call {
+			if tc.autofree_mode && scope == .stored_value {
+				// The sum takes over the parts of a literal that its constructors wrap
+				// directly (see ownership_mark_sum_literal_payload). The literals in the
+				// branches of `Sum(if c { ... })` still consume their own parts.
+				if payload := tc.ownership_innermost_sum_payload(id) {
+					if tc.a.node(payload).kind in [.array_literal, .array_init, .map_init,
+						.struct_init, .assoc] {
+						tc.ownership_collect_deferred_aggregate_ids(payload, scope, mut ids)
+					}
+				}
 			}
 		}
 		else {}
 	}
 }
 
-fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.Node, mut ids []flat.NodeId) {
+fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.Node, scope OwnershipDeferScope, mut ids []flat.NodeId) {
 	match node.kind {
 		.array_literal, .map_init {
 			for i in 0 .. node.children_count {
-				tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&node, i), mut ids)
+				tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&node, i), scope, mut ids)
 			}
 		}
 		.array_init, .struct_init, .assoc {
@@ -1921,9 +1968,9 @@ fn (tc &TypeChecker) ownership_collect_deferred_aggregate_child_ids(node flat.No
 				child_id := tc.a.child(&node, i)
 				child := tc.a.nodes[int(child_id)]
 				if child.kind == .field_init && child.children_count > 0 {
-					tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&child, 0), mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(tc.a.child(&child, 0), scope, mut ids)
 				} else if child.kind != .field_init {
-					tc.ownership_collect_deferred_aggregate_ids(child_id, mut ids)
+					tc.ownership_collect_deferred_aggregate_ids(child_id, scope, mut ids)
 				}
 			}
 		}
@@ -3613,6 +3660,26 @@ fn (mut tc TypeChecker) ownership_note_discarded_expr_drop_types(expr_id flat.No
 	}
 }
 
+// ownership_note_initializer_drop_types keeps the destructors of the values that a struct, array
+// or map initializer creates. Lowering also drops values that no scope exit owns, such as a map
+// literal entry that a later one overwrites, or a replaced element of a container that is moved
+// away. It runs after the reachable code is collected, which is too late for the generic
+// functions that such a destructor calls.
+fn (mut tc TypeChecker) ownership_note_initializer_drop_types(id flat.NodeId) {
+	// Library bodies with value semantics never drop their values.
+	if tc.ownership == unsafe { nil } || tc.ownership.library_body_depth > 0 {
+		return
+	}
+	typ := tc.resolve_type(id)
+	if tc.ownership_type_requires_drop(typ) {
+		tc.ownership_note_drop_types(tc.ownership.cur_fn, [
+			OwnershipDropEntry{
+				type_name: typ.source_type_id()
+			},
+		])
+	}
+}
+
 fn (mut tc TypeChecker) ownership_note_drop_types(_ string, entries []OwnershipDropEntry) {
 	mut st := tc.ownership_state()
 	for entry in entries {
@@ -3771,7 +3838,12 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	if tc.autofree_mode && source_name.len > 0 {
 		st.owned_vars.delete(name)
 		st.owned_var_types.delete(name)
-		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
+		if !tc.ownership_clone_manualfree_guard_element(source_id, typ) {
+			st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
+		}
+		return
+	}
+	if tc.ownership_clone_manualfree_guard_element(source_id, typ) {
 		return
 	}
 	// A mutable guard over a field reached through a pointer aliases that field:
@@ -3862,6 +3934,56 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	}
 	st.owned_vars.delete(name)
 	st.owned_var_types.delete(name)
+}
+
+// ownership_clone_manualfree_guard_element makes `if x := rows[1] {` copy the element in a
+// `@[manualfree]` body that also calls `rows.free()`, as `x := rows[1] or { ... }` does. The call
+// drops the elements, and nothing else in such a body copies `x` when it is stored or returned.
+fn (mut tc TypeChecker) ownership_clone_manualfree_guard_element(source_id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_cur_fn_is_manualfree() || !tc.valid_node_id(source_id) {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(source_id)
+	node := tc.a.node(clean_id)
+	if node.kind != .index || node.value == 'range'
+		|| !tc.ownership_autofree_owned_array_element_read(clean_id, typ)
+		|| !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return false
+	}
+	guard := tc.a.node(tc.direct_parent_id(source_id))
+	if guard.kind != .decl_assign || tc.a.child_node(guard, 0).is_mut {
+		return false
+	}
+	mut root := clean_id
+	for tc.a.node(root).kind in [.index, .selector, .paren] && tc.a.node(root).children_count > 0 {
+		root = tc.a.child(tc.a.node(root), 0)
+	}
+	if tc.a.node(root).kind != .ident
+		|| !tc.ownership_subtree_calls_free(flat.NodeId(tc.cur_fn_node_id), tc.a.node(root).value) {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(source_id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
+}
+
+// ownership_subtree_calls_free reports a call `name.free()` anywhere below `id`.
+fn (tc &TypeChecker) ownership_subtree_calls_free(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind == .selector && node.value == 'free' && node.children_count > 0 {
+		base_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+		if tc.valid_node_id(base_id) && tc.a.node(base_id).kind == .ident
+			&& tc.a.node(base_id).value == name {
+			return true
+		}
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_subtree_calls_free(tc.a.child(node, i), name) { return true }
+	}
+	return false
 }
 
 // ownership_guard_source_is_map_lookup reports whether the guard source `id` is a map
@@ -4900,6 +5022,9 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 				}
 				continue
 			}
+			// A function literal that the prescan reaches from this function is in its body.
+			r.ownership_state().prescan_fn_is_manualfree = node.skip_ownership_drops()
+				|| r.declaration_has_attribute(flat.NodeId(item.idx), 'manualfree')
 			r.ownership_prescan_fn_return_node(item.name, node, scan_sum_storage)
 			if r.ownership_return_item_changed
 				|| r.ownership_return_prescan_fn_state_count(item.name) != item_before {
@@ -5292,6 +5417,11 @@ fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(fn_node flat.Node, n
 			rhs_id := tc.a.child(&node, 1)
 			rhs := tc.a.node(tc.ownership_unwrap_expr(rhs_id))
 			if rhs.kind == .ident && rhs.value in loop_values {
+				return true
+			}
+			// Like a literal, an append clones a variable or takes an owned local. Appending
+			// an array variable adds its elements instead.
+			if tc.ownership_prescan_literal_copies_var(rhs_id, loop_types, false) {
 				return true
 			}
 			return tc.ownership_prescan_appended_value_is_fresh(rhs_id, loop_values, loop_types)
@@ -6594,6 +6724,62 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrappe
 	return false
 }
 
+// ownership_prescan_literal_copies_var reports whether an array literal gets its own copy
+// of the variable that `id` names, or of the values of the branches of an `if`. The literal
+// clones a value, or takes an owned local that it does not use again. A `@[manualfree]`
+// body can share the value instead. `array_vars` allows a variable that is itself an array.
+fn (mut tc TypeChecker) ownership_prescan_literal_copies_var(id flat.NodeId, local_types map[string]Type, array_vars bool) bool {
+	if tc.ownership_state().prescan_fn_is_manualfree {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	node := tc.a.node(clean_id)
+	if node.kind == .if_expr {
+		return tc.ownership_prescan_if_copies_branches(*node, local_types, array_vars)
+	}
+	if node.kind != .ident || node.value.len == 0 {
+		return false
+	}
+	typ := local_types[node.value] or { return false }
+	if !array_vars && unalias_type(typ) is Array {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	return tc.ownership_prescan_append_can_clone(typ, mut seen)
+}
+
+// ownership_prescan_if_copies_branches reports whether each branch of the `if` expression
+// `node` gives a new value, or a variable that the array copies.
+fn (mut tc TypeChecker) ownership_prescan_if_copies_branches(node flat.Node, local_types map[string]Type, array_vars bool) bool {
+	if node.children_count < 3 {
+		return false
+	}
+	for i in 1 .. 3 {
+		branch_id := tc.a.child(&node, i)
+		if !tc.valid_node_id(branch_id) {
+			return false
+		}
+		tail_id := if tc.a.node(branch_id).kind == .if_expr {
+			branch_id
+		} else {
+			tc.branch_tail_expr_id(branch_id)
+		}
+		if !tc.valid_node_id(tail_id)
+			|| (!tc.ownership_prescan_literal_copies_var(tail_id, local_types, array_vars)
+				&& !tc.ownership_prescan_fresh_array_element(tail_id, local_types)) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_prescan_literal_element_is_fresh reports an element of an array literal that
+// the array owns alone: a variable that the literal copies, or a new value.
+fn (mut tc TypeChecker) ownership_prescan_literal_element_is_fresh(id flat.NodeId, local_types map[string]Type) bool {
+	return tc.ownership_prescan_literal_copies_var(id, local_types, true)
+		|| tc.ownership_prescan_fresh_array_element(id, local_types)
+}
+
 fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, local_types map[string]Type) bool {
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind == .array_init {
@@ -6637,7 +6823,7 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 					return false
 				}
 			}
-			if !tc.ownership_prescan_fresh_array_element(elem_id, local_types) {
+			if !tc.ownership_prescan_literal_element_is_fresh(elem_id, local_types) {
 				return false
 			}
 		}
@@ -12039,6 +12225,7 @@ fn (mut tc TypeChecker) ownership_end_fn() {
 	if st.frames.len == 0 {
 		return
 	}
+	if st.frames.len == 1 { tc.ownership_clone_manualfree_stores() }
 	if st.cur_fn.len > 0 {
 		entries := tc.ownership_live_drop_entries()
 		if entries.len > 0 {
@@ -14915,9 +15102,11 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 	// Autofree keeps V1's aliasing semantics for an element read from a by-value
 	// parameter, as for a guard binding (`if val := t[k]`): the caller keeps owning the
-	// element, so the local neither moves it out of the container nor drops it.
+	// element, so the local neither moves it out of the container nor drops it. The local of a
+	// `@[manualfree]` body can leave the function without a copy, so there it gets a clone.
 	if tc.autofree_mode && lhs_name != rhs_name && !lhs_name.contains_any('.[')
-		&& tc.ownership_expr_is_value_param_element(rhs_id) {
+		&& tc.ownership_expr_is_value_param_element(rhs_id)
+		&& !tc.ownership_manualfree_read_needs_clone(rhs_id) {
 		st.owned_vars.delete(lhs_name)
 		st.owned_var_types.delete(lhs_name)
 		return
@@ -15044,12 +15233,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 			}
 		}
 	}
-	if tc.ownership_sum_value_creates_owner(rhs_id, lhs_type) {
-		// An update wrapped in a sum also moves (or copies) the inherited fields of
-		// its base, as an update that is not wrapped does.
-		if tc.autofree_mode && tc.valid_node_id(payload) && tc.a.node(payload).kind == .assoc {
-			tc.ownership_mark_assoc_literal_fields_with_mode(lhs_name, payload, assign_id, true)
-		}
+	// An option or a result that receives `Data(Match{ name: s })` owns the parts of the sum.
+	sum_target := if tc.autofree_mode { sum_escape_success_type(lhs_type) } else { lhs_type }
+	if tc.ownership_sum_value_creates_owner(rhs_id, sum_target) {
+		tc.ownership_mark_sum_literal_payload(lhs_name, payload, assign_id, true)
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -15841,6 +16028,17 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 	if tc.a.node(clean_id).kind != .ident {
 		return false
 	}
+	if tc.ownership_cur_fn_is_manualfree() {
+		// The scope end frees nothing here, but `src.free()` still drops the elements.
+		if name !in tc.ownership.owned_vars
+			|| !tc.ownership_subtree_calls_free(flat.NodeId(tc.cur_fn_node_id), name)
+			|| !tc.ownership_moved_local_read_later(clean_id, name)
+			|| tc.ownership_borrowed_copy_missing_clone(clean_id, rhs_type) != none {
+			return false
+		}
+		tc.ownership_state().borrowed_projection_actions[int(elem_id)] = .clone_value
+		return true
+	}
 	if name !in tc.ownership.owned_vars {
 		// The destination frees the elements that it takes, so a local that a later
 		// statement reads keeps its own.
@@ -15954,9 +16152,9 @@ fn (mut tc TypeChecker) ownership_autofree_element_clone(raw_id flat.NodeId, ele
 	return typ
 }
 
-// ownership_autofree_clone_insert_value clones an indexed value or a string local
-// passed to `array.insert` or `array.prepend`. Autofree skips the rest of the call
-// argument bookkeeping (see ownership_after_call).
+// ownership_autofree_clone_insert_value clones an indexed value, a string local or the
+// elements of an array passed to `array.insert` or `array.prepend`. Autofree skips the
+// rest of the call argument bookkeeping (see ownership_after_call).
 fn (mut tc TypeChecker) ownership_autofree_clone_insert_value(id flat.NodeId, node flat.Node, info CallInfo) {
 	call_name := if info.name.len > 0 { info.name } else { tc.ownership_call_name(id) }
 	value_idx := match call_name {
@@ -15971,6 +16169,14 @@ fn (mut tc TypeChecker) ownership_autofree_clone_insert_value(id flat.NodeId, no
 	value_id := tc.call_arg_value(raw_id)
 	if _ := tc.ownership_autofree_element_clone(raw_id, value_id) {
 		return
+	}
+	// `dst.insert(i, src)` adds the elements of `src`, as `dst << src` does.
+	if recv_id := tc.ownership_call_receiver_id(node) {
+		source_id := tc.ownership_spread_source_id(value_id)
+		if source_type := tc.ownership_append_many_source_type(recv_id, source_id) {
+			_ = tc.ownership_clone_autofree_owned_array_append(source_id, source_type)
+			return
+		}
 	}
 	// The scope that owns a string local still frees it, so the array stores a copy.
 	clean_id := tc.ownership_unwrap_expr(value_id)
@@ -16143,13 +16349,20 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 			continue
 		}
 		value_id := tc.call_arg_value(arg_id)
-		if unalias_type(tc.resolve_type(value_id)) !is String
+		value_type := unalias_type(tc.resolve_type(value_id))
+		is_aggregate := value_type is Struct || value_type is SumType
+		// The callee changes the local itself, not a copy.
+		if tc.a.node(value_id).is_mut { continue }
+		if value_type !is String && !is_aggregate
 			&& tc.ownership_sum_constructor_payload(value_id) == none {
 			continue
 		}
 		decl := tc.visible_mutation_fn_decl(call_name, '') or { return }
 		param_idx := tc.ownership_call_arg_decl_param_idx(info, i) +
 			tc.ownership_call_arg_shift(node, info)
+		if is_aggregate {
+			tc.ownership_autofree_copy_generic_aggregate_arg(value_id, decl.idx, param_idx)
+		}
 		if param := tc.ownership_checked_param(decl.idx, param_idx) {
 			tc.ownership_autofree_copy_retained_value(arg_id, OwnershipCheckedArg{
 				decl:  decl.idx
@@ -16157,6 +16370,72 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 			})
 		}
 	}
+}
+
+// ownership_autofree_copy_generic_aggregate_arg copies the struct or sum type that `id` reads
+// from a local, a parameter, a field or an element, also as the result of a branch, when it is
+// the argument of a generic parameter. Like a string, the callee stores it as a `T` without a
+// copy, while its owner still frees the original. ownership_prepare_temporaries makes the copy
+// only when the callee may keep the argument (see ownership_generic_arg_is_copied).
+fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(id flat.NodeId, decl int, param_idx int) {
+	param := tc.ownership_checked_param(decl, param_idx) or { return }
+	if !tc.ownership_checked_param_is_generic(decl, param) {
+		return
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return
+	}
+	node := tc.a.nodes[int(clean_id)]
+	match node.kind {
+		.if_expr, .match_stmt {
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(&node, i)
+				value_id := if tc.a.node(branch_id).kind == .if_expr {
+					branch_id
+				} else {
+					tc.branch_tail_expr_id(branch_id)
+				}
+				tc.ownership_autofree_copy_generic_aggregate_arg(value_id, decl, param_idx)
+			}
+		}
+		.ident, .selector, .index {
+			typ := tc.resolve_type(clean_id)
+			clean := unalias_type(typ)
+			if tc.ownership_expr_ident_name(clean_id) == '' || (clean !is Struct && clean !is SumType)
+				|| !tc.ownership_autofree_value_can_be_copied(clean_id, typ) {
+				return
+			}
+			mut st := tc.ownership_state()
+			for source_id in [id, clean_id] {
+				st.literal_sharing_args[int(source_id)] = true
+				st.autofree_checked_args[int(source_id)] = OwnershipCheckedArg{
+					decl:         decl
+					param:        param
+					is_aggregate: true
+				}
+			}
+		}
+		else {
+			// `Sum(x)` is lowered from the cast, which takes the copy.
+			payload_id := tc.ownership_sum_constructor_payload(clean_id) or { return }
+			tc.ownership_autofree_copy_generic_aggregate_arg(payload_id, decl, param_idx)
+		}
+	}
+}
+
+// ownership_autofree_value_can_be_copied reports whether a copy of the value of type `typ` that
+// `id` reads can have its own destructor. A sum with a pointer variant, a type without a usable
+// clone and a type with its own `free()` but no `clone()` cannot.
+fn (tc &TypeChecker) ownership_autofree_value_can_be_copied(id flat.NodeId, typ Type) bool {
+	mut pointer_sums := map[u32]bool{}
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut pointer_sums)
+		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
+		return false
+	}
+	mut seen := map[u64]bool{}
+	return tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) == none
 }
 
 // ownership_autofree_copy_field_args copies the string locals and parameters that the named
@@ -16219,6 +16498,24 @@ fn (tc &TypeChecker) ownership_checked_param(decl int, param_idx int) ?int {
 		return none
 	}
 	return current
+}
+
+// ownership_checked_param_is_generic reports whether the type of the parameter `param_idx` of
+// the function `decl` has a generic placeholder.
+fn (tc &TypeChecker) ownership_checked_param_is_generic(decl int, param_idx int) bool {
+	fn_node := tc.a.node(flat.NodeId(decl))
+	mut current := 0
+	for i in 0 .. fn_node.children_count {
+		child := tc.a.child_node(fn_node, i)
+		if child.kind != .param {
+			continue
+		}
+		if current == param_idx {
+			return tc.type_text_has_generic_placeholder(child.typ)
+		}
+		current++
+	}
+	return false
 }
 
 // ownership_autofree_copy_retained_value copies the string that `id` reads from a local or a
@@ -16672,7 +16969,8 @@ fn ownership_index_segment_int(segment string) ?int {
 }
 
 fn (mut tc TypeChecker) ownership_array_append_elem_type(array_id flat.NodeId, elem_id flat.NodeId) Type {
-	clean := unwrap_pointer(tc.resolve_type(array_id))
+	typ := unwrap_pointer(tc.resolve_type(array_id))
+	clean := if tc.autofree_mode { unalias_type(typ) } else { typ }
 	if clean is Array {
 		return array_elem_type(clean)
 	}
@@ -17020,6 +17318,17 @@ fn (tc &TypeChecker) ownership_struct_decl_node(struct_name_id u32) ?flat.Node {
 	return none
 }
 
+// ownership_mark_sum_literal_payload marks the parts of the literal that a sum type constructor
+// wraps, as in `Data(Match{ name: p.name })`. The sum value owns them, so a field, an element or
+// an inherited field that is read from other storage is moved or copied, as it is without the
+// constructor. The literal can be wrapped more than once, as in `Data(Inner(Match{ ... }))`.
+fn (mut tc TypeChecker) ownership_mark_sum_literal_payload(target_name string, payload flat.NodeId, pos flat.NodeId, clear_unowned bool) {
+	if tc.autofree_mode {
+		literal := tc.ownership_innermost_sum_payload(payload) or { payload }
+		tc.ownership_mark_aggregate_literal_storage(target_name, literal, pos, clear_unowned)
+	}
+}
+
 fn (mut tc TypeChecker) ownership_mark_aggregate_literal_storage(target_name string, expr_id flat.NodeId, pos flat.NodeId, clear_unowned bool) bool {
 	if !tc.valid_node_id(expr_id) {
 		return false
@@ -17059,7 +17368,7 @@ fn (mut tc TypeChecker) ownership_clone_dropped_local_fields_in_args(node flat.N
 		if !tc.valid_node_id(arg_id) {
 			continue
 		}
-		payload := tc.ownership_sum_constructor_payload(arg_id) or { arg_id }
+		payload := tc.ownership_innermost_sum_payload(arg_id) or { arg_id }
 		clean := tc.ownership_unwrap_expr(payload)
 		if tc.valid_node_id(clean) && tc.a.nodes[int(clean)].kind in [.struct_init, .array_literal,
 			.assoc] {
@@ -17205,12 +17514,9 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
 		return true
 	}
-	if payload := tc.ownership_sum_constructor_payload(id) {
+	if payload := tc.ownership_innermost_sum_payload(id) {
 		tc.ownership_clone_dropped_local_fields_in(payload)
-		// An update wrapped in a sum also transfers the inherited fields of its base.
-		if tc.autofree_mode && tc.valid_node_id(payload) && tc.a.node(payload).kind == .assoc {
-			tc.ownership_mark_assoc_literal_fields_with_mode(target_name, payload, pos, clear_unowned)
-		}
+		tc.ownership_mark_sum_literal_payload(target_name, payload, pos, clear_unowned)
 	}
 	if tc.ownership_mark_aggregate_literal_storage(target_name, id, pos, clear_unowned) {
 		return true
@@ -18025,9 +18331,11 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 	}
 	if tc.autofree_mode && tc.a.nodes[int(if_id)].kind in [.if_expr, .match_stmt]
 		&& !tc.ownership_state().copied_conditional_result
+		&& (!lhs_name.ends_with(']') || tc.ownership_cur_fn_is_manualfree())
 		&& tc.ownership_conditional_branches_only_borrow(if_id, lhs_name.contains_any('.['), 0) {
 		// No branch makes the result an owner, so it stays a borrow and a branch that
-		// yields a name the function doesn't own needs no copy.
+		// yields a name the function doesn't own needs no copy. An element of an array or
+		// a map (`arr[0]`) is different: the container frees it, so it always gets a copy.
 		tc.ownership_state().borrowed_branch_depth++
 		marked := tc.ownership_collect_conditional_branches(lhs_name, if_id, lhs_type, pos, mut
 			moved_sources)
@@ -18404,6 +18712,9 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	if tc.ownership_mark_aggregate_literal_storage(lhs_name, id, pos, false) {
 		return true
 	}
+	if payload := tc.ownership_sum_constructor_payload(id) {
+		tc.ownership_mark_sum_literal_payload(lhs_name, payload, pos, false)
+	}
 	// A branch yielding `b.f` of a local `b` that is dropped as a whole gives the result
 	// a copy, as `x := b.f` does.
 	if tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id)) {
@@ -18565,18 +18876,7 @@ fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, 
 // usable clone, and a type with its own `free()` but no `clone()` are left as they are.
 fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId, id flat.NodeId, typ Type) bool {
 	if tc.ownership_state().borrowed_branch_depth > 0
-		|| !tc.ownership_type_requires_destruction(typ) {
-		return false
-	}
-	mut pointer_sums := map[u32]bool{}
-	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut pointer_sums) {
-		return false
-	}
-	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
-		return false
-	}
-	mut seen := map[u64]bool{}
-	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) {
+		|| !tc.ownership_autofree_value_can_be_copied(id, typ) {
 		return false
 	}
 	mut st := tc.ownership_state()
@@ -19006,7 +19306,10 @@ fn (mut tc TypeChecker) ownership_mark_return_aggregate_literal_descendants(fn_n
 	if fn_name == '' || slot_idx < 0 || !tc.valid_node_id(expr_id) {
 		return false
 	}
-	id := tc.ownership_unwrap_expr(expr_id)
+	mut id := tc.ownership_unwrap_expr(expr_id)
+	if tc.autofree_mode {
+		id = tc.ownership_innermost_sum_payload(id) or { id }
+	}
 	if !tc.valid_node_id(id) {
 		return false
 	}
@@ -21424,6 +21727,10 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 			return true
 		}
 	}
+	if tc.ownership_note_sum_result(lhs_name, call_id, fn_name) {
+		tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
+		return true
+	}
 	if tc.ownership_mark_return_param_descendants_from_call(lhs_name, call_id, node, fn_name, 0, pos) {
 		return true
 	}
@@ -22347,6 +22654,19 @@ fn (tc &TypeChecker) ownership_sum_constructor_payload(id flat.NodeId) ?flat.Nod
 		}
 	}
 	return none
+}
+
+// ownership_innermost_sum_payload returns the value inside all nested sum constructors of `id`:
+// `Match{...}` for `Data(Inner(Match{...}))`. It returns none if `id` is not a sum constructor.
+fn (tc &TypeChecker) ownership_innermost_sum_payload(id flat.NodeId) ?flat.NodeId {
+	mut payload := tc.ownership_sum_constructor_payload(id)?
+	for {
+		payload = tc.ownership_sum_constructor_payload(payload) or { break }
+	}
+	if !tc.valid_node_id(payload) {
+		return none
+	}
+	return payload
 }
 
 fn (tc &TypeChecker) ownership_sum_pointer_alias_payload(id flat.NodeId) flat.NodeId {
@@ -23506,8 +23826,12 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 // used after the read, so it must keep its element. A pointer sum, or a type with its
 // own `free()` but no `clone()`, keeps moving: a structural copy would release the same
 // resource twice (see ownership_type_drop_without_clone for the diagnostic). A
-// `@[manualfree]` body gets no implicit cleanup, so its reads keep their move semantics.
+// `@[manualfree]` body also leaves the element in its container: it shares the element (see
+// ownership_manualfree_read_is_alias), or gets a clone that it frees itself.
 fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool {
+	if tc.ownership_manualfree_read_is_alias(id) {
+		return true
+	}
 	if tc.ownership_autofree_index_read_moves(tc.resolve_type(id)) {
 		return false
 	}
@@ -23518,13 +23842,269 @@ fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool
 	return true
 }
 
+// ownership_manualfree_read_is_alias reports whether a `@[manualfree]` body reads the element
+// `id` without a copy, as V does without autofree. The container keeps the element and can free
+// it at any time, so only a new local that the body just reads can share it, and only when no
+// code that runs while the local is visible can replace, delete or free the element.
+fn (tc &TypeChecker) ownership_manualfree_read_is_alias(id flat.NodeId) bool {
+	if !tc.ownership_cur_fn_is_manualfree() { return false }
+	read_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(read_id) || !tc.ownership_reads_named_container(read_id) { return false }
+	// Find the declaration `x := m[k]` or `x := m[k] or { ... }`.
+	mut decl := tc.direct_parent_id(read_id)
+	mut value := read_id
+	for tc.valid_node_id(decl) {
+		node := tc.a.node(decl)
+		if node.kind !in [.paren, .or_expr] || tc.a.child(node, 0) != value { break }
+		value = decl
+		decl = tc.direct_parent_id(decl)
+	}
+	if !tc.valid_node_id(decl) { return false }
+	decl_node := tc.a.node(decl)
+	if decl_node.kind != .decl_assign || decl_node.children_count != 2
+		|| tc.a.child(decl_node, 1) != value || tc.a.child_node(decl_node, 0).kind != .ident {
+		return false
+	}
+	scope := tc.direct_parent_id(decl)
+	if !tc.valid_node_id(scope) { return false }
+	scope_node := tc.a.node(scope)
+	if scope_node.kind !in [.fn_decl, .block, .match_branch, .for_stmt, .for_in_stmt] {
+		return false
+	}
+	name := tc.a.child_node(decl_node, 0).value
+	mut visible := false
+	for i in 0 .. scope_node.children_count {
+		child := tc.a.child(scope_node, i)
+		if child == decl {
+			visible = true
+		} else if visible && (!tc.ownership_keeps_container_elements(child)
+			|| !tc.ownership_shared_value_is_only_read(child, name)) {
+			return false
+		}
+	}
+	return visible
+}
+
+// ownership_manualfree_read_needs_clone reports whether a `@[manualfree]` body reads the element
+// `id` in a way that needs its own copy, and the type of the element allows that copy.
+fn (tc &TypeChecker) ownership_manualfree_read_needs_clone(id flat.NodeId) bool {
+	if !tc.ownership_cur_fn_is_manualfree() || tc.ownership_manualfree_read_is_alias(id) {
+		return false
+	}
+	typ := tc.resolve_type(id)
+	return tc.ownership_type_requires_destruction(typ)
+		&& !tc.ownership_autofree_index_read_moves(typ)
+		&& tc.ownership_borrowed_copy_missing_clone(id, typ) == none
+}
+
+// ownership_reads_named_container reports whether `id` reads an element of a builtin container
+// in a variable or in its fields, as in `a.b[i].c[j]`.
+fn (tc &TypeChecker) ownership_reads_named_container(id flat.NodeId) bool {
+	if tc.a.node(id).kind != .index { return false }
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return true }
+		if node.kind !in [.paren, .selector, .index] || node.children_count == 0 { return false }
+		cur = tc.a.child(node, 0)
+		if node.kind == .index && !tc.ownership_is_builtin_container(cur) { return false }
+	}
+	return false
+}
+
+// ownership_shared_value_is_only_read reports whether `id` only copies scalars out of the
+// variable `name`, or reads its strings on the spot. A returned or stored part would share its
+// storage with the container. `id` must pass ownership_keeps_container_elements.
+fn (tc &TypeChecker) ownership_shared_value_is_only_read(id flat.NodeId, name string) bool {
+	if !tc.ownership_expr_mentions_name(id, name) { return true }
+	node := tc.a.node(id)
+	mut first := 0
+	match node.kind {
+		.ident, .selector, .index {
+			return tc.ownership_is_scalar_value(id) && tc.ownership_shared_projection_is_read(id, name)
+		}
+		.infix, .string_interp, .call {
+			// These read their operands, which are plain values.
+			for i in 0 .. node.children_count {
+				mut part := tc.a.child(node, i)
+				part_node := tc.a.node(part)
+				if (part_node.kind == .directive || node.kind == .call) && part_node.children_count == 1 {
+					part = tc.a.child(part_node, 0)
+				}
+				if !tc.ownership_shared_projection_is_read(part, name) { return false }
+			}
+			return true
+		}
+		.in_expr, .match_stmt {
+			if !tc.ownership_shared_projection_is_read(tc.a.child(node, 0), name) { return false }
+			first = 1
+		}
+		.for_in_stmt {
+			// The loop variables can share the elements of the value.
+			container := tc.a.child(node, 2)
+			if tc.ownership_expr_mentions_name(container, name) && tc.a.node(container).kind != .range {
+				if node.op == .amp || !tc.ownership_shared_projection_is_read(container, name) {
+					return false
+				}
+				for i in 0 .. 2 {
+					var := tc.a.child_node(node, i)
+					if var.kind == .empty || var.value in ['', '_'] { continue }
+					if var.kind != .ident || var.value == name { return false }
+					for j in 3 .. node.children_count {
+						if !tc.ownership_shared_value_is_only_read(tc.a.child(node, j), var.value) {
+							return false
+						}
+					}
+				}
+				first = 3
+			}
+		}
+		else {}
+	}
+	for i in first .. node.children_count {
+		if !tc.ownership_shared_value_is_only_read(tc.a.child(node, i), name) { return false }
+	}
+	return true
+}
+
+// ownership_shared_projection_is_read is ownership_shared_value_is_only_read for an operand
+// that the surrounding expression only reads, such as `x.names[i]` in `x.names[i] == 'a'`.
+fn (tc &TypeChecker) ownership_shared_projection_is_read(id flat.NodeId, name string) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return true }
+		if node.kind !in [.paren, .selector, .index] || node.children_count == 0 { break }
+		for i in 1 .. node.children_count {
+			if !tc.ownership_shared_value_is_only_read(tc.a.child(node, i), name) { return false }
+		}
+		cur = tc.a.child(node, 0)
+	}
+	return tc.ownership_shared_value_is_only_read(cur, name)
+}
+
+fn (tc &TypeChecker) ownership_is_scalar_value(id flat.NodeId) bool {
+	return match unalias_type(tc.resolve_type(id)) {
+		Primitive, Char, Rune, ISize, USize, Enum { true }
+		else { false }
+	}
+}
+
+fn (tc &TypeChecker) ownership_is_builtin_container(id flat.NodeId) bool {
+	return match unalias_type(tc.resolve_type(id)) {
+		Array, ArrayFixed, Map, String { true }
+		else { false }
+	}
+}
+
+// ownership_is_plain_value reports whether `id` is a scalar or a string. Its operators, its
+// comparison and its text form are builtin, so they run no user code.
+fn (tc &TypeChecker) ownership_is_plain_value(id flat.NodeId) bool {
+	return match tc.resolve_type(id) {
+		Primitive, Char, Rune, ISize, USize, String { true }
+		else { false }
+	}
+}
+
+// ownership_keeps_container_elements reports whether the code `id` surely frees no element of
+// any container. The code can reach a container through another name, a pointer or a global, so
+// this accepts only code that changes nothing but scalar locals and calls no user function.
+fn (tc &TypeChecker) ownership_keeps_container_elements(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) { return true }
+	node := tc.a.node(id)
+	match node.kind {
+		.empty, .int_literal, .float_literal, .bool_literal, .char_literal, .string_literal,
+		.ident,
+		.enum_val, .nil_literal, .none_expr, .paren, .selector, .if_expr, .or_expr, .range,
+		.is_expr, .expr_stmt, .return_stmt, .block, .for_stmt, .break_stmt, .continue_stmt,
+		.match_branch, .assert_stmt {
+		}
+		.prefix {
+			if node.op !in [.minus, .not, .bit_not] { return false }
+		}
+		.infix {
+			for i in 0 .. node.children_count {
+				if !tc.ownership_is_plain_value(tc.a.child(node, i)) { return false }
+			}
+		}
+		.string_interp {
+			for i in 0 .. node.children_count {
+				mut part := tc.a.child(node, i)
+				part_node := tc.a.node(part)
+				if part_node.kind == .directive && part_node.children_count == 1 {
+					part = tc.a.child(part_node, 0)
+				}
+				if !tc.ownership_is_plain_value(part)
+					|| !tc.ownership_keeps_container_elements(part) {
+					return false
+				}
+			}
+			return true
+		}
+		.cast_expr {
+			if !tc.ownership_is_plain_value(id) { return false }
+		}
+		.in_expr, .match_stmt {
+			if node.children_count == 0 || !tc.ownership_is_plain_value(tc.a.child(node, 0)) {
+				return false
+			}
+		}
+		.index {
+			if node.children_count == 0 || !tc.ownership_is_builtin_container(tc.a.child(node, 0)) {
+				return false
+			}
+		}
+		.for_in_stmt {
+			if node.children_count < 3 { return false }
+			container := tc.a.child(node, 2)
+			if tc.a.node(container).kind != .range && !tc.ownership_is_plain_value(container)
+				&& !tc.ownership_is_builtin_container(container) {
+				return false
+			}
+		}
+		.decl_assign {
+			for i := 0; i < node.children_count; i += 2 {
+				if tc.a.child_node(node, i).kind != .ident { return false }
+			}
+		}
+		.assign, .postfix {
+			if node.kind == .assign && node.children_count != 2 { return false }
+			target := tc.a.child(node, 0)
+			if tc.a.node(target).kind != .ident || !tc.ownership_is_plain_value(target)
+				|| tc.resolve_type(target) is String {
+				return false
+			}
+		}
+		.call {
+			// `s.clone()` only reads the string.
+			callee := tc.a.child_node(node, 0)
+			name := tc.resolved_call_name(id) or { return false }
+			return name == 'string.clone' && tc.ownership_fn_declared_in_builtin(name)
+				&& node.children_count == 1 && callee.kind == .selector
+				&& callee.children_count == 1
+				&& tc.ownership_keeps_container_elements(tc.a.child(callee, 0))
+		}
+		else {
+			return false
+		}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_keeps_container_elements(tc.a.child(node, i)) { return false }
+	}
+	return true
+}
+
 // ownership_autofree_index_read_moves reports whether an autofree read of a container
-// element of type `typ` moves the element out of its slot instead of cloning it: in a
-// `@[manualfree]` body, for a pointer sum, and for a type with its own `free()` but no
-// `clone()`, where a structural copy would release the same resource twice.
+// element of type `typ` moves the element out of its slot instead of cloning it: for a
+// pointer sum, for a type with its own `free()` but no `clone()`, and in a `@[manualfree]`
+// body for each type with its own `free()`, where a structural copy would release the same
+// resource twice.
 fn (tc &TypeChecker) ownership_autofree_index_read_moves(typ Type) bool {
 	if tc.ownership_cur_fn_is_manualfree() {
-		return true
+		clean := unalias_type(typ)
+		if clean is Struct && tc.ownership_type_has_explicit_drop(clean.source_type_id()) {
+			return true
+		}
 	}
 	mut seen := map[u32]bool{}
 	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
@@ -24703,6 +25283,7 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		value_type := tc.ownership_projection_value_type(clean_id)
 		return tc.ownership_type_requires_destruction(value_type)
 			&& !tc.ownership_autofree_index_read_moves(value_type)
+			&& !tc.ownership_manualfree_read_is_alias(clean_id)
 	}
 	// A sum-type/interface cast from retained named storage copies its payload. An owned
 	// rvalue such as `make_entry() as T` instead transfers the projected payload.
@@ -24787,7 +25368,7 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				current = tc.a.child(node, 0)
 			}
 			.index {
-				if node.value == 'range' || node.children_count == 0 {
+				if node.children_count == 0 {
 					return false
 				}
 				base := tc.a.child(node, 0)
@@ -24795,7 +25376,10 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				if base_type !is Array && base_type !is ArrayFixed {
 					return false
 				}
-				has_index = true
+				// An element of the slice `rows[1..]` is an element of `rows`.
+				if node.value != 'range' {
+					has_index = true
+				}
 				current = base
 			}
 			.ident {

@@ -75,7 +75,7 @@ fn test_autofree_builtin_array_clone_does_not_heap_copy_the_receiver() {
 		headers := code.split_into_lines().filter(!it.starts_with('\t') && it.ends_with(' {'))
 		for name in ['Page_dup', 'nested_copy'] {
 			body := clone_receiver_function_body(code, headers, name)
-			assert !body.contains('memdup('), '${mode} ${name}: ${body}'
+			assert !body.contains('memdup'), '${mode} ${name}: ${body}'
 			assert !body.contains('__heap_value_param'), '${mode} ${name}: ${body}'
 		}
 		for name in ['retained_header', 'cloned_pointers'] {

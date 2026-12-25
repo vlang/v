@@ -18,6 +18,12 @@ fn golden_path(name string, ext string) string {
 }
 
 fn check_golden(name string) ! {
+	check_golden_as(name, name)!
+}
+
+// check_golden_as decodes name.jpg and compares it against expected's golden
+// files. It lets cases that must decode identically share one golden copy.
+fn check_golden_as(name string, expected string) ! {
 	jpg := os.read_bytes(golden_path(name, 'jpg')) or {
 		return error('missing fixture ${name}.jpg')
 	}
@@ -25,15 +31,15 @@ fn check_golden(name string) ! {
 		// The fixture read owns the compressed input.
 		unsafe { jpg.free() }
 	}
-	want := os.read_bytes(golden_path(name, 'rgba')) or {
-		return error('missing golden ${name}.rgba')
+	want := os.read_bytes(golden_path(expected, 'rgba')) or {
+		return error('missing golden ${expected}.rgba')
 	}
 	defer {
 		// The reference pixels belong to this comparison.
 		unsafe { want.free() }
 	}
-	txt := os.read_file(golden_path(name, 'txt')) or {
-		return error('missing meta ${name}.txt')
+	txt := os.read_file(golden_path(expected, 'txt')) or {
+		return error('missing meta ${expected}.txt')
 	}
 	parts := txt.trim_space().split(' ')
 	w := parts[0].int()
@@ -90,7 +96,8 @@ fn test_arith_seq() ! {
 }
 
 fn test_arith_prog() ! {
-	check_golden('arith_prog')!
+	// arith_prog decodes to exactly the same pixels as arith_seq.
+	check_golden_as('arith_prog', 'arith_seq')!
 }
 
 fn test_cmyk() ! {

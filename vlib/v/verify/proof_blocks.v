@@ -53,7 +53,7 @@ fn (mut g Generator) proof_steps(ids []flat.NodeId, state State) ! {
 		g.obligation(step, '${label}: ${g.source_text(step)}', value.term, proof.path)
 		if label.starts_with('hole:') {
 			last := g.obligations.len - 1
-			g.obligations[last] = Obligation{ ...g.obligations[last], open_hole: true, candidate: 'assert ${g.source_text(g.a.child_node(step, 0))}' }
+			g.obligations[last] = &Obligation{ ...g.obligations[last], open_hole: true, edit: g.hole_edit(step), candidate: 'assert ${g.source_text(g.a.child_node(step, 0))}' }
 		} else {
 			g.record_fact(value.term, g.a.child_node(step, 0))
 			proof.path = g.path_and(proof.path, value.term)

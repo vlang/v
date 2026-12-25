@@ -6,7 +6,7 @@ license: MIT
 
 # The V MCP server
 
-`v mcp serve` speaks MCP over stdio, or over HTTP with `--http`. It is the V
+`v mcp serve` speaks MCP over stdio, or over HTTP with `--http <addr>`. It is the V
 compiler exposed as tools: it calls the parser and the formatter **in process**, so
 it answers correctly about code that does not compile yet. `v_check` runs the
 compiler itself, so its answer is the one a build would give.
@@ -39,6 +39,7 @@ through the resource URIs described in `references/TOOLS.md`.
 | What modules can I import? | `v_modules` |
 | What files are here? | `v_files` |
 | What does the repo look like in one call? | `v_repo_brief` |
+| Which bundled skills are installed or stale? | `v_skills` |
 | What does this file declare? | `v_symbols` |
 | What is at the cursor? | `v_symbol_at` |
 | Where is this used? | `v_references` |
@@ -113,7 +114,7 @@ cannot write by accident.
 
 ## When the tools cannot answer
 
-`v_check`, `v_run`, `v_test_run`, `v_doctor`, `v_eval`, `v_build`, `v_fmt_check`
+`v_check`, `v_run`, `v_test_run`, `v_doctor`, `v_verify`, `v_build`, `v_fmt_check`
 and `v_vet` start the compiler. They are
 slower than the in-process tools and unavailable when the compiler cannot be
 started. A tool that could not start the compiler says so explicitly — it reports

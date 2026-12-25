@@ -21,6 +21,7 @@ v verify path/to/module
 v verify --solver /path/to/z3 --resource-limit 1000000 properties.v
 v verify --solver-kind cvc5 --solver /path/to/cvc5 properties.v
 v verify --cache-dir .vproof-cache path/to/module
+v verify --jobs 4 path/to/module
 v verify --allow-skips properties.v
 ```
 
@@ -30,8 +31,10 @@ v verify --allow-skips properties.v
 | `--solver PATH` | The solver executable |
 | `--resource-limit N` | Deterministic work budget per query, 1 to 4294967295 |
 | `--timeout-ms N` | Emergency wall-clock watchdog, 1 to 3600000 |
+| `--jobs N` | Solver processes to run at once; 0 uses VJOBS or every CPU (max 1024) |
 | `--cache-dir DIR` | Trusted local cache of exact proved queries |
 | `--allow-skips` | Permit exit 0 on a checked subset; the skip list stays visible |
+| `--check-c-backend` | In module main, compare a file's only `u32` or `u64` function with its C |
 | `--emit-smt FILE` | Save the independent queries, with expected-answer comments |
 
 Paths select the host-compatible C-backend sources: a directory contributes its
@@ -54,6 +57,9 @@ inconclusive, never success.
 proof budget. It can interrupt a severely delayed run. Counterexample retrieval
 is a separate invocation with the same limits, and a failed retrieval never turns
 a disproof into success. Combined solver output is capped at one MiB.
+`--jobs` changes how many solver processes run at once, not a query's work
+budget; on an overloaded machine it can still make the `--timeout-ms` watchdog
+fire.
 
 ## Exit codes and results
 

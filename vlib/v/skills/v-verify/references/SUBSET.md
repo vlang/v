@@ -238,7 +238,6 @@ A call to a skipped function, a `fn C.name` prototype or a builtin method of a
 string, array or scalar is abstract: the arguments are checked and the result
 is a fresh value of the declared type. Nothing is assumed about what the callee
 returns, so `has_prefix` below is checked, while its result is unconstrained.
-Calls that pass maps, references, channels or threads are still skipped.
 
 ```v shared
 module properties

@@ -87,8 +87,10 @@ on the next run, which is what makes repeated invocation cheap. It rebuilds when
 the script is newer than the binary, or when an imported module changed. The
 `#!/usr/bin/env -S v` shebang goes through the same cache.
 
-`v run script.vsh` skips the cache: it rebuilds on every run and leaves no
-executable behind, and so do the `#!/usr/bin/env -S v run` and `vrun` shebangs.
+`v run script.vsh` skips the cache: it rebuilds on every run and removes the
+executable afterwards, unless one was already there (for example the cached
+binary of an earlier `v script.vsh`), and so do the `#!/usr/bin/env -S v run` and
+`vrun` shebangs.
 The cached binary has to be deleted by hand: `v clean` handles `.v` files and
 directories, not `.vsh` scripts.
 

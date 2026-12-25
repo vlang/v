@@ -12,38 +12,50 @@ import os
 // spec_verify declares `v_verify`.
 fn spec_verify() ToolSpec {
 	return read_only_spec('v_verify',
-		'Prove V contracts (`requires`/`ensures`), assertions and scalar arithmetic
-safety with an SMT solver, and report the verifier result. Needs Z3 or cvc5.',
+		'Prove `requires`/`ensures` contracts, assertions and scalar arithmetic
+safety. Needs Z3 or cvc5.',
 		input_schema(['path'], {
-			'path':           SchemaProperty{
+			'path':            SchemaProperty{
 				kind:        'string'
-				description: 'The .v file or directory to verify.'
+				description: 'The .v file or directory.'
 			}
-			'only':           SchemaProperty{
+			'only':            SchemaProperty{
 				kind:        'string'
-				description: 'Select one function by exact name, including its proof dependencies.'
+				description: 'Exact name of one function; includes its proof dependencies.'
 			}
-			'equivalent':     SchemaProperty{
+			'equivalent':      SchemaProperty{
 				kind:        'string'
-				description: 'Compare the selected function with a named scalar reference.'
+				description: 'Scalar reference function to compare `only` with.'
 			}
-			'agent':          SchemaProperty{
+			'against':         SchemaProperty{
+				kind:        'string'
+				description: 'Compare the selected scalar function with the same name in a previous workspace file.'
+			}
+			'infer_contracts': SchemaProperty{
 				kind:        'boolean'
-				description: 'Return the structured verification report with unresolved goals.'
+				description: 'Preview contract edits for the selected scalar function in a structured report.'
 			}
-			'solver_kind':    SchemaProperty{
+			'require':         SchemaProperty{
+				kind:        'string'
+				description: 'Comma-separated verification guarantees, such as no_io,no_alloc.'
+			}
+			'agent':           SchemaProperty{
+				kind:        'boolean'
+				description: 'Return a structured report with unresolved goals.'
+			}
+			'solver_kind':     SchemaProperty{
 				kind:        'string'
 				description: '`z3` (default) or `cvc5`.'
 			}
-			'resource_limit': SchemaProperty{
+			'resource_limit':  SchemaProperty{
 				kind:        'integer'
-				description: 'Deterministic solver work budget per query.'
+				description: 'Solver work limit per query.'
 			}
-			'timeout_ms':     SchemaProperty{
+			'timeout_ms':      SchemaProperty{
 				kind:        'integer'
-				description: 'Emergency wall-clock watchdog per solver call.'
+				description: 'Wall-clock limit per solver call.'
 			}
-			'allow_skips':    SchemaProperty{
+			'allow_skips':     SchemaProperty{
 				kind:        'boolean'
 				description: 'Succeed on a checked subset; skips stay visible.'
 			}
@@ -66,7 +78,22 @@ fn tool_verify(ws &Workspace, arguments string) string {
 		}
 		compiler_args << ['--${name}', only]
 	}
-	if args.boolean('agent', false) { compiler_args << '--agent' }
+	if args.has('against') {
+		old := ws.resolve_arg(args, 'against') or { return error_json(err.msg()) }
+		if !os.is_file(old) { return error_json('against must name a workspace file') }
+		compiler_args << ['--against', old]
+	}
+	if args.has('require') {
+		policies := args.required_str('require') or { return error_json(err.msg()) }
+		if !policies.bytes().all(it.is_letter() || it in [`_`, `,`]) {
+			return error_json('invalid verification requirements')
+		}
+		compiler_args << ['--require', policies]
+	}
+	infer := args.boolean('infer_contracts', false)
+	if infer { compiler_args << '--infer-contracts' }
+	agent := args.boolean('agent', false) || infer
+	if agent { compiler_args << '--agent' }
 	solver_kind := args.text('solver_kind', '')
 	if args.has('solver') {
 		return error_json('solver executables must be configured on the server')
@@ -88,7 +115,7 @@ fn tool_verify(ws &Workspace, arguments string) string {
 	}
 	compiler_args << path
 	run := run_compiler(ws, compiler_args)
-	if args.boolean('agent', false) && run.started() {
+	if agent && run.started() {
 		return verify_agent_json(ws, path, run)
 	}
 	return verify_json(ws, path, run)

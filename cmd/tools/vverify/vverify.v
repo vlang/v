@@ -40,6 +40,9 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	fp.description('Experimental formal verification of contracts, assertions and arithmetic safety in V.\nUses Z3 or cvc5. See `v help verify` for the supported language and proof scope.')
 	fp.usage_example('[options] file.v|directory [...]')
 	build := fp.string('build', 0, '', 'build a new executable from the checked snapshot after a complete proof run')
+	repair := fp.string('repair', 0, '', 'write a verified copy with proof-hole and loop repairs to a new V file')
+	infer_contracts := fp.bool('infer-contracts', 0, false, 'preview checked contract edits for --only NAME')
+	report.against = fp.string('against', 0, '', 'compare --only NAME with its implementation in a previous source file')
 	report.agent = fp.bool('agent', 0, false, 'return a JSON proof report with unresolved goals and their context')
 	emit_certificate := fp.string('emit-certificate', 0, '', 'write a certificate for finite proofs or bitwise equivalence')
 	check_certificate := fp.string('check-certificate', 0, '', 'check a certificate against the source without a solver')
@@ -94,8 +97,8 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	if emit_smt != '' && os.exists(emit_smt) {
 		return report.invalid('refusing to overwrite `${emit_smt}`')
 	}
-	for name in ['only', 'equivalent', 'build', 'baseline', 'incremental', 'require', 'emit-tests',
-		'emit-certificate', 'check-certificate'] {
+	for name in ['only', 'equivalent', 'repair', 'against', 'build', 'baseline', 'incremental',
+		'require', 'emit-tests', 'emit-certificate', 'check-certificate'] {
 		if args.contains('--${name}=') || args.contains('--${name}') && args.contains('') {
 			return report.invalid('--${name} requires a nonempty value')
 		}
@@ -124,6 +127,20 @@ fn verify_args(args []string, mut report VerificationReport) int {
 			return report.invalid('expected a fresh certificate output path')
 		}
 	}
+	if repair != '' || infer_contracts || report.against != '' {
+		if files.len != 1 || os.is_dir(files[0]) || build != '' || check_c_backend || allow_skips
+			|| certifying || emit_tests != '' || report.equivalent != '' {
+			return report.invalid('repair, inference and version comparison require one file without builds, skips, certificates, test output or other comparisons')
+		}
+		if repair != '' {
+			if infer_contracts || report.against != '' || report.only != '' || os.exists(repair)
+				|| !repair.ends_with('.v') || repair.ends_with('_test.v') || repair == emit_smt {
+				return report.invalid('--repair requires a new .v output and the whole file without --against or --infer-contracts')
+			}
+		} else if report.only == '' || (infer_contracts && report.against != '') {
+			return report.invalid('choose --against or --infer-contracts with --only NAME')
+		}
+	}
 	if baseline != '' && !report.agent {
 		return report.invalid('--baseline requires --agent')
 	}
@@ -136,12 +153,25 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	project := load_verification_project(files) or {
 		return report.invalid('${err}')
 	}
+	mut previous := []verify.SourceFile{}
+	if report.against != '' {
+		if !os.is_file(report.against) {
+			return report.invalid('--against requires a previous source file')
+		}
+		old := load_verification_project([report.against]) or { return report.invalid(err.msg()) }
+		check_project_sources(old) or { return report.invalid(err.msg()) }
+		previous = old.sources.clone()
+		if !report.agent { println('comparing `${report.only}` against `${report.against}`') }
+	}
+	report.collect_repairs = repair != ''
 	program := verify.generate_selected(project.sources, int(sizeof(int)) * 8,
-		only:         report.only
-		equivalent:   report.equivalent
-		with_context: report.agent
-		requirements: report.requirements
-		replay:       report.collect_tests
+		against:         previous
+		infer_contracts: infer_contracts
+		only:            report.only
+		equivalent:      report.equivalent
+		with_context:    report.agent || report.collect_repairs
+		requirements:    report.requirements
+		replay:          report.collect_tests
 	) or {
 		return report.invalid('${err}')
 	}
@@ -184,7 +214,7 @@ fn verify_args(args []string, mut report VerificationReport) int {
 		goal := translation.obligation(emitted) or {
 			return report.invalid('${err}')
 		}
-		obligations << goal
+		obligations << &goal
 	}
 	mut certificate := ''
 	if certifying {
@@ -223,7 +253,7 @@ fn verify_args(args []string, mut report VerificationReport) int {
 		resource_limit: u64(resource_limit)
 		cache_dir:      if incremental != '' { incremental } else { cache_dir }
 		incremental:    incremental != ''
-		suggest:        report.agent
+		suggest:        report.agent || report.collect_repairs
 	}
 
 	if check_certificate != '' {
@@ -241,6 +271,14 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	}
 	if !report.agent {
 		println('${report.proved} proved, ${report.disproved} disproved, ${report.unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${report.cached} cached')
+	}
+	if repair != '' || infer_contracts {
+		if infer_contracts { report.edits = program.contracts.clone() }
+		if report.edits.len == 0 {
+			if !report.agent { println('no applicable edits') }
+		} else {
+			report.validate_edits(project, config, jobs, repair) or { return report.invalid(err.msg()) }
+		}
 	}
 	if report.test_cases.len > 0 {
 		content := 'module ${report.test_module}\n\n' + report.test_cases.join('\n')
@@ -271,7 +309,7 @@ fn verify_args(args []string, mut report VerificationReport) int {
 	return 0
 }
 
-fn (report &VerificationReport) certificate(input verify.SourceFile, goals []verify.Obligation) !string {
+fn (report &VerificationReport) certificate(input verify.SourceFile, goals []&verify.Obligation) !string {
 	if report.equivalent != '' && report.functions_checked == 2 && goals.len == 1
 		&& goals[0].kind == .proof && goals[0].function_name == report.only {
 		if table := verify.bitwise_certificate(input.file, input.source, report.only, report.equivalent) {
@@ -285,6 +323,12 @@ fn (report &VerificationReport) certificate(input verify.SourceFile, goals []ver
 struct VerificationReport {
 mut:
 	agent               bool
+	against             string
+	collect_repairs     bool @[skip]
+	edits               []verify.SourceEdit
+	edits_verified      bool
+	repair_written      string
+	edit_error          string
 	requirements        []string
 	collect_tests       bool     @[skip]
 	test_cases          []string @[skip]
@@ -317,7 +361,7 @@ mut:
 
 // Only compare proof tasks. A previous report must never authorize a cached
 // answer or change which obligations are checked.
-fn (mut report VerificationReport) index_queries(goals []verify.Obligation, baseline string) ! {
+fn (mut report VerificationReport) index_queries(goals []&verify.Obligation, baseline string) ! {
 	mut by_function := map[string][]string{}
 	for goal in goals {
 		key := '${goal.kind}:${goal.open_hole}:${goal.dependencies.join(',')}:'
@@ -357,6 +401,10 @@ fn (mut c VerificationReport) invalid(message string) int {
 fn (mut c VerificationReport) report(result verify.CheckResult) {
 	obligation := result.obligation
 	name := obligation.function_name
+	if (c.agent || c.collect_repairs) && result.suggestion != '' && obligation.edit.kind != ''
+		&& !c.edits.any(it.file == obligation.edit.file && it.start == obligation.edit.start) {
+		c.edits << obligation.edit
+	}
 	if c.agent && !c.certificate_checked {
 		if !result.cached && name !in c.rechecked_functions {
 			c.rechecked_functions << name
@@ -482,7 +530,7 @@ fn run_compiler(args []string, directory string, keep_stdout bool) !(int, string
 	return process.code, output.str(), emitted.str()
 }
 
-fn smt_queries(obligations []verify.Obligation) string {
+fn smt_queries(obligations []&verify.Obligation) string {
 	mut output := strings.new_builder(1024)
 	for obligation in obligations {
 		if obligation.open_hole {

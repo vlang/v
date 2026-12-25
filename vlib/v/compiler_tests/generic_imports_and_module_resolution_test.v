@@ -1281,3 +1281,40 @@ pub fn value() string {
 }
 ') or { panic(err) }
 }
+
+// A generic struct field spelled through a dotted submodule or an import alias
+// must still materialize its concrete C specialization when the field is its
+// only use; the qualifier is local to the file, while the declaration is keyed
+// by its full module path (#35422).
+fn test_generic_struct_field_through_dotted_and_aliased_imports() {
+	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_field_import_${tempname.unique_token()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	variants := {
+		'submodule': {
+			'ext/cache/cache.v': 'module cache\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
+			'main.v':            "module main\n\nimport ext.cache\n\nstruct Key {\n\tid u64\n}\n\nstruct Holder {\n\tl0 cache.Cache[Key]\n}\n\nfn main() {\n\tprintln('ok')\n}\n"
+		}
+		'aliased':   {
+			'ext/ext.v': 'module ext\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
+			'main.v':    "module main\n\nimport ext as e\n\nstruct Key {\n\tid u64\n}\n\nstruct Holder {\n\tl0 e.Cache[Key]\n}\n\nfn main() {\n\tprintln('ok')\n}\n"
+		}
+	}
+	for name, files in variants {
+		project := os.join_path(root, name)
+		os.mkdir_all(project)!
+		os.write_file(os.join_path(project, 'v.mod'), "Module {\n\tname: 'repro'\n}\n")!
+		for relative, source in files {
+			path := os.join_path(project, relative)
+			os.mkdir_all(os.dir(path))!
+			os.write_file(path, source)!
+		}
+		exe := os.join_path(project, 'repro')
+		compile := os.exec([@VEXE, '-nocache', '-o', exe, project])
+		assert compile.exit_code == 0, '${name}: ${compile.output}'
+		assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
+		run := os.exec([exe])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		assert run.output.trim_space() == 'ok', '${name}: ${run.output}'
+	}
+}

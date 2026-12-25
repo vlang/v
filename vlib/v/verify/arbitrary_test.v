@@ -242,7 +242,7 @@ fn test_called_functions_keep_their_results() ! {
 		config)!
 }
 
-fn test_unmodeled_changes_are_skipped() ! {
+fn test_changed_maps_are_checked_without_a_model() ! {
 	program := generate_partial('skipped.v', "fn maps(n int) {
 	mut m := map[string]int{}
 	for i in 0 .. n { for j in 0 .. n { m['a'] = j } }
@@ -254,7 +254,12 @@ fn value(n int) int {
 		k
 	} else { 0 }
 }", 64)!
-	assert program.functions == 1, program.skipped.str()
-	assert program.skipped.map(it.function_name) == ['maps']
-	assert !program.obligations.any(it.function_name == 'maps')
+	assert program.functions == 2, program.skipped.str()
+	assert program.skipped.len == 0
+	jumps := generate_partial('jumps.v', 'fn jumps(n int) {
+	mut k := 0
+	for i in 0 .. n { again: for j in 0 .. n { k = j; unsafe { goto again } } }
+}', 64)!
+	assert jumps.skipped.map(it.function_name) == ['jumps']
+	assert jumps.obligations.len == 0
 }
