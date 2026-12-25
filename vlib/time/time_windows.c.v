@@ -117,9 +117,14 @@ fn vpc_now() u64 {
 
 // local_as_unix_time returns the current local time as unix time
 fn local_as_unix_time() i64 {
-	t := C.time(0)
-	tm := C.localtime(&t)
-	return make_unix_time(*tm)
+	$if freestanding {
+		// The bare runtime has no CRT localtime; start_local_time has no reader.
+		return 0
+	} $else {
+		t := C.time(0)
+		tm := C.localtime(&t)
+		return make_unix_time(*tm)
+	}
 }
 
 // local - return the time `t`, converted to the currently active local timezone.
@@ -247,5 +252,11 @@ fn solaris_utc() Time {
 
 // sleep makes the calling thread sleep for a given duration (in nanoseconds).
 pub fn sleep(duration Duration) {
-	C.Sleep(int(duration / millisecond))
+	$if freestanding {
+		if duration > 0 {
+			bf_sleep_ns(i64(duration))
+		}
+	} $else {
+		C.Sleep(int(duration / millisecond))
+	}
 }

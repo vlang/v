@@ -2066,27 +2066,39 @@ fn test_v_fastc_default_linker_flags() {
 
 fn test_v_windows_executable_linker_flags() {
 	expected := ['-municode', '-Wl,--stack=33554432']
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .auto, false) == expected
-	assert v_windows_executable_linker_flags('windows', 'gcc', false, false, .auto, false) == expected
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .auto, true) == [
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .auto, false,
+		false) == expected
+	assert v_windows_executable_linker_flags('windows', 'gcc', false, false, .auto, false,
+		false) == expected
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .auto, true,
+		false) == [
 		'-municode',
 		'-mwindows',
 		'-Wl,--stack=33554432',
 	]
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .console, true) == [
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .console, true,
+		false) == [
 		'-municode',
 		'-mconsole',
 		'-Wl,--stack=33554432',
 	]
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .windows, false) == [
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, false, .windows, false,
+		false) == [
 		'-municode',
 		'-mwindows',
 		'-Wl,--stack=33554432',
 	]
-	assert v_windows_executable_linker_flags('windows', 'msvc', false, false, .auto, true) == []
-	assert v_windows_executable_linker_flags('windows', 'tinyc', true, false, .auto, true) == []
-	assert v_windows_executable_linker_flags('windows', 'tinyc', false, true, .auto, true) == []
-	assert v_windows_executable_linker_flags('linux', 'tinyc', false, false, .auto, true) == []
+	assert v_windows_executable_linker_flags('windows', 'msvc', false, false, .auto, true,
+		false) == []
+	assert v_windows_executable_linker_flags('windows', 'tinyc', true, false, .auto, true,
+		false) == []
+	assert v_windows_executable_linker_flags('windows', 'tinyc', false, true, .auto, true,
+		false) == []
+	assert v_windows_executable_linker_flags('linux', 'tinyc', false, false, .auto, true,
+		false) == []
+	// A bare program brings its own entry and links no CRT startup.
+	assert v_windows_executable_linker_flags('windows', 'gcc', false, false, .auto, false,
+		true) == ['-Wl,--subsystem,console', '-Wl,--stack=33554432']
 	plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
 		target_os:       'windows'
 		c_compiler:      'tinyc'
