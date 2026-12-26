@@ -19819,6 +19819,21 @@ fn (mut t Transformer) transform_amp_struct_init_for_type(_id NodeId, node Node,
 	child := t.node_value(child_id)
 	if child.kind != .struct_init { return none }
 	new_child := t.transform_struct_init(child_id, child)
+	// `int{n}` and an initializer of an array lower to a value of that type, which the backend
+	// does not allocate for `&`, as it does for a struct literal.
+	child_type := t.normalize_type_alias(child.source_value_id())
+	if t.node_value(new_child).kind != .struct_init {
+		if is_numeric_type_name(child_type) || t.is_fixed_array_type(child_type) {
+			return t.heap_value(new_child, child.source_value_id())
+		}
+		if is_array_type(child_type) {
+			return t.make_call_typed('v_heap_array', [new_child], if target_type_id != 0 {
+				target_type_id
+			} else {
+				node.typ
+			})
+		}
+	}
 	start := t.a.children.len
 	t.a.children << new_child
 	return t.a.add_node(Node{
