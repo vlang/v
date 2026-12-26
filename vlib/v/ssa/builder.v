@@ -17384,6 +17384,13 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 				continue
 			}
 			pt := b.m.type_store.types[param_type]
+			// A captured function can be stored as an integer code address.
+			// Pass that address to voidptr, even when the local has a stack slot.
+			if pt.kind == .ptr_t && pt.elem_type == b.i8_type
+				&& b.is_function_type_name(b.checked_expr_type_name(arg_id)) {
+				args << b.build_expr(arg_id)
+				continue
+			}
 			// isnil tests the stored pointer, including callbacks represented as integers.
 			if pt.kind == .ptr_t && resolved_name != 'isnil' {
 				arg_node := b.a.nodes[int(arg_id)]
