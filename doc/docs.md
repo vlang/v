@@ -234,7 +234,12 @@ only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=l
 `-no-lto` keeps the rest of `-prod` but leaves out the automatic `-flto` (and the automatic
 `-flto=thin` of a parallel self-host build on Apple Silicon). An explicit `-flto` from `-cflags`,
 `-ldflags` or `#flag` still applies, and the production optimization level stays. The default is
-unchanged: plain `-prod` still uses link-time optimization.
+unchanged. Plain `-prod` still uses link-time optimization.
+
+For MinGW Clang, the last LTO option on the C command line determines whether V
+checks for an LTO-capable linker. This includes explicit requests on builds where
+V omits automatic LTO. For example, `-cflags -flto -ldflags -fno-lto` disables LTO
+for the link, while `-no-lto -ldflags -flto` requests it.
 
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
