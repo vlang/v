@@ -117,8 +117,10 @@ fn (mut b Builder) generate_map_string_hash(id int) {
 			b.block_instr2(.add, bytes, ptr, data, byte_offset)
 		}
 		ch := b.block_instr1(.load, bytes, b.u8_type, addr)
+		// Put the shift next to its consumer so ARM64 can use ORR with LSL.
+		wide := b.block_instr1(.zext, bytes, b.i64_type, ch)
 		shifted := b.block_instr2(.shl, bytes, b.i64_type, packed, eight)
-		packed = b.block_instr2(.or_, bytes, b.i64_type, shifted, b.block_instr1(.zext, bytes, b.i64_type, ch))
+		packed = b.block_instr2(.or_, bytes, b.i64_type, wide, shifted)
 	}
 	b.block_instr1(.ret, bytes, b.void_type, b.map_mix(bytes, packed, zero, k1, seed))
 }
@@ -567,8 +569,9 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 		// The native map stores the string-key flag independently of the key size.
 		// Only load the size when dispatching a byte key by width.
 		flag := b.block_instr1(.load, default, b.i8_type, b.map_has_string_keys_ptr(default, state))
-		string_key := b.block_instr2(.ne, default, b.i1_type, flag, b.m.get_or_add_const(b.i8_type, '0'))
-		b.block_instr3(.br, default, b.void_type, string_key, ValueID(hash_string), ValueID(byte_keys))
+		// Keep the string hash and the start of the probe on the fallthrough path.
+		byte_key := b.block_instr2(.eq, default, b.i1_type, flag, b.m.get_or_add_const(b.i8_type, '0'))
+		b.block_instr3(.br, default, b.void_type, byte_key, ValueID(byte_keys), ValueID(hash_string))
 		size := b.map_state_load_i64(byte_keys, state, 4)
 		generic := b.native_map_word_hashes(func_id, byte_keys, size, key, result, lookup)
 		other := b.native_map_key_hash(generic, state, key)
