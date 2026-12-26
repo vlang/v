@@ -401,11 +401,17 @@ fn ownership_temporary_generic_result_key(decl flat.NodeId, typ u32) u64 {
 // on every return path before dropping the entire temporary, including early returns
 // nested in the result expression itself.
 fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiting []flat.NodeId) (bool, bool) {
-	if !tc.valid_node_id(id) || typ == 0 || visiting.len >= 24 || id in visiting {
+	if !tc.valid_node_id(id) || typ == 0 || visiting.len >= 24 {
 		return false, false
 	}
 	decl := tc.a.node(id)
 	if decl.kind != .fn_decl { return false, false }
+	if id in visiting {
+		// A recursive call returns what one of the other returns made, so it does not
+		// change the answer. A generic function can call itself for another type.
+		same := !tc.type_text_has_generic_placeholder(decl.typ)
+		return same, same
+	}
 	mut returns := []flat.NodeId{}
 	result := unalias_type(tc.parse_type(typ))
 	payload := unalias_type(unwrap_option_or_result(result))
