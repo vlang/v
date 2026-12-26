@@ -18,6 +18,7 @@ fn test_thread_signal_stack_cleanup() ! {
 #include <assert.h>
 #include <errno.h>
 #include <signal.h>
+#include <stddef.h>
 #include <sys/mman.h>
 
 // Check the exact mapping released. Darwin can report success from mincore
