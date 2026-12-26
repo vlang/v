@@ -805,7 +805,7 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, mut state State) !
 }
 
 // slice_range checks the bounds of `value[low..high]` and returns the start and
-// length as `int` terms and the known byte count for string comparisons (-1 if unknown).
+// length as `int` terms and the known element count (-1 if unknown).
 fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) !(string, string, int) {
 	length64 := g.resize(value.length, .integer, .unsigned64)
 	active := g.can_change(g.a.child(node, 1))
@@ -816,9 +816,13 @@ fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) 
 	lowered := state.path
 	if active { state.path = before }
 	mut high := length64
-	mut known_high := value.fixed_length
+	mut known_high := if value.typ == .array && value.fixed_length < 0 {
+		constant_length(value.length)
+	} else {
+		value.fixed_length
+	}
 	if node.children_count == 3 {
-		high, known_high = g.slice_bound(node, g.a.child(node, 2), length64, value.fixed_length, mut state)!
+		high, known_high = g.slice_bound(node, g.a.child(node, 2), length64, known_high, mut state)!
 	}
 	if active {
 		state.path = g.path_and(lowered, state.path)

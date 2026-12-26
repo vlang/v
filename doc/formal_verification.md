@@ -841,8 +841,9 @@ unless it can change one, and forgets the elements of every array and string. St
 such as `s.str[i] = b` in `unsafe` forget the bytes too. Array mutation inside value branches is
 skipped; a string variable can get a new value there.
 
-A slice `a[i..j]` checks its bounds and shares the buffer of `a`: its length is exact and its
-elements are unknown. `x in values` of an array is an unknown result. Allocation and capacity
+A slice `a[i..j]` checks its bounds. The verifier tracks its length and treats its elements
+as unknown when stored in a local. A loop that iterates the slice directly can also track
+its elements. `x in values` of an array is an unknown result. Allocation and capacity
 management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
@@ -1106,10 +1107,16 @@ every iteration, also for a mutable array that the body writes or reassigns, as 
 [a, b]` loops over the literal, and `for x in f()` over a call result, which V evaluates once,
 also with `!` or an `or` block. An unmodeled local, constant or field of an array type is read the
 same way when the body cannot write memory. When the body can write memory, the elements of a call
-result are unknown, since its buffer can be shared. V evaluates the slice in
-`for x in a[i..j]` once. The verifier checks its bounds, which must not write memory,
-and tracks its length. For an array slice the elements are unknown because the buffer
-can be shared. `for k, v in m` over an unmodeled map binds a key and a value of unknown
+result are unknown, since its buffer can be shared.
+
+In `for i, x in a[lo..hi]`, V evaluates the slice once. The verifier checks the bounds,
+which must not write memory. The index starts at zero, and `x` corresponds to `a[lo + i]`
+using the original value of `lo`. A fixed array slice copies its elements, so writes to the
+source leave the loop values unchanged. A dynamic array slice shares its buffer. If the
+body might write shared memory, the verifier keeps the length and treats the elements as
+unknown.
+
+`for k, v in m` over an unmodeled map binds a key and a value of unknown
 contents in every iteration, for an unknown number of entries; when the body can write memory,
 every iteration reads that number again. `r == nil` for a reference is unknown.
 

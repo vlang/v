@@ -721,6 +721,105 @@ pub fn cleared(x string) {
 	}
 }
 
+fn test_array_slice_loops_read_from_the_captured_offset() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn dynamic(a []int, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > a.len { return }
+	for i, x in a[lo..hi] { assert x == a[lo + i] }
+}
+pub fn tail(a []u8) {
+	if a.len < 1 { return }
+	for i, x in a[1..] { assert x == a[i + 1] }
+}
+pub fn captured(a []int) {
+	if a.len < 3 { return }
+	mut lo := 1
+	for i, x in a[lo..3] {
+		lo = 0
+		assert x == a[i + 1]
+	}
+}
+pub fn copied() {
+	mut a := [1, 2, 3]!
+	for i, x in a[1..] {
+		a[2] = 9
+		assert x == i + 2
+	}
+}
+pub fn nested(a []bool) {
+	if a.len < 5 { return }
+	for i, x in a[1..3] {
+		for j, y in a[3..5] {
+			assert y == a[j + 3]
+		}
+		assert x == a[i + 1]
+	}
+}
+pub fn set(mut a []int, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > a.len { return }
+	for i, _ in a[lo..hi] { a[lo + i] = 0 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('array_slice_loops.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['dynamic', 'tail', 'captured', 'copied', 'nested'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		assert program.obligations.any(it.function_name == 'set'
+			&& it.description.starts_with('element index is in bounds'))
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_slice_loops_reject_stale_elements_and_invalid_indices() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn alias_change() {
+	mut a := [1, 2, 3]
+	for i, x in a[1..] {
+		a[2] = 9
+		if i == 1 { assert x == 3 }
+	}
+}
+pub fn wrong_offset(a []int) {
+	if a.len < 3 { return }
+	for i, x in a[1..3] {
+		if i == 1 { assert x == a[1] }
+	}
+}
+pub fn short(a []int) {
+	for _ in a[..1] {}
+}
+pub fn past(a []int, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > a.len { return }
+	for i, _ in a[lo..hi] { _ = a[lo + i + 1] }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('array_slice_loops.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := match goal.function_name {
+					'short' { 'slice bounds are in range' }
+					'past' { 'element index is in bounds' }
+					else { 'assertion:' }
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['alias_change', 'past', 'short', 'wrong_offset']
+	}
+}
+
 fn test_string_literal_and_slice_loop_bytes() ! {
 	config := sequence_solver() or { return }
 	source := "pub fn shifted(s string) {

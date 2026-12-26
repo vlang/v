@@ -64,8 +64,8 @@ equalities that include string literals. With a literal of at most 256 bytes,
 string ordering compares unsigned bytes and puts a shorter prefix first.
 Ordering contracts can also relate strings of unknown length. The verifier can
 combine bounds on different strings by comparing their literal bounds.
-Array slices share their buffer, so the verifier tracks their length and
-leaves their elements unknown.
+For an array slice stored in a local, the verifier tracks its length and
+leaves its elements unknown.
 
 ```v shared
 module properties
@@ -137,6 +137,10 @@ condition in the body leaves the selected string unchanged.
 The same selection rule applies to arrays. The loop gets a copy of a fixed array.
 A dynamic array can share its elements with the source, so the verifier keeps the
 length but treats elements as unknown when the loop might write shared memory.
+
+When a loop iterates `a[lo..hi]` directly, index zero refers to the original `a[lo]`.
+A dynamic array slice shares its buffer, so the same rule for writes applies.
+A fixed array slice copies the selected elements before the loop.
 
 ```v shared
 module properties
@@ -223,6 +227,20 @@ pub fn check_selected_arrays(flag bool, a []int, b []int) {
 		} else {
 			assert x == b[i]
 		}
+	}
+}
+
+pub fn check_array_slice(a []int, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > a.len {
+		return
+	}
+	for i, x in a[lo..hi] {
+		assert x == a[lo + i]
+	}
+	mut fixed := [1, 2, 3]!
+	for i, x in fixed[1..] {
+		fixed[2] = 9
+		assert x == i + 2
 	}
 }
 ```
