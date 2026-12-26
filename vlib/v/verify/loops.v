@@ -193,6 +193,17 @@ struct StringSliceLoop {
 	source_length string
 }
 
+fn (mut g Generator) selected_iterable(id flat.NodeId, mut state State) !Value {
+	node := g.a.node(id)
+	if node.kind != .match_stmt || node.children_count < 2 {
+		return g.expression(id, mut state)
+	}
+	saved := g.loop_match_arms
+	g.loop_match_arms = g.a.children_of(node)[1..]
+	defer { g.loop_match_arms = saved }
+	return g.expression(id, mut state)
+}
+
 fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeId, owner_id flat.NodeId, body []flat.NodeId, mut state State) ! {
 	owner := g.a.node(owner_id)
 	// An unmodeled array such as `s.items` iterates over its snapshot while the
@@ -222,12 +233,16 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			return
 		}
 	}
-	// A value branch selects the string once, including its length. Its
-	// bytes can still share storage with memory that the loop writes.
+	// V evaluates a value branch once. Fixed arrays are copied, while
+	// dynamic arrays and strings can share storage with the loop body.
 	if owner.kind in [.if_expr, .match_stmt] {
-		value := g.expression(owner_id, mut state)!
-		if value.typ != .text {
+		value := g.selected_iterable(owner_id, mut state)!
+		if value.typ !in [.text, .array] {
 			g.unmodeled_loop(node, key, value_id, owner_id, value, body, mut state)!
+			return
+		}
+		if value.typ == .array && value.fixed_length >= 0 {
+			g.iterate_array(node, key, value_id, value, body, mut state)!
 			return
 		}
 		if !body.any(g.may_write(it)) {
@@ -237,11 +252,13 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			if g.memory_writes == writes { return }
 			g.restore(start, mut state)
 		}
-		unknown := g.text_of_length(value.length)
+		// Each index is visited once. Unknown elements cover any writes
+		// through aliases without losing the selected length.
+		g.uses_arrays = true
 		g.iterate_array(node, key, value_id, Value{
-			...unknown
-			fixed_length: value.fixed_length
-			text_bound:   value.text_bound
+			...value
+			term:       g.fresh_array(value.element_type)
+			text_parts: 0
 		}, body, mut state)!
 		return
 	}
@@ -555,10 +572,11 @@ fn (mut g Generator) literal_iterations(node &flat.Node, key string, element str
 }
 
 fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element string, array Value, body []flat.NodeId, low Value, high Value, mut state State) ! {
-	// A choice of short strings need only expand up to the longest arm.
+	// A choice of short sequences need only expand up to the longest arm.
 	// The final guard still proves that the expansion covers every iteration.
-	steps := if array.typ == .text && array.text_bound > 0 && array.text_bound < g.range_steps_left {
-		array.text_bound
+	bound := g.sequence_bound(array)
+	steps := if bound > 0 && bound < g.range_steps_left {
+		bound
 	} else {
 		g.range_steps_left
 	}

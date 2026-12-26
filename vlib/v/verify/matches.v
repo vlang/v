@@ -314,9 +314,10 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 	mut value := Value{ typ: .void }
 	if wants_value {
 		value = g.value_statements(g.a.node(arm.node), arm.body, mut state)!
-		if value.typ == .array && value.interface_name == '' && !g.in_contract
+		// A loop consumes the array directly, so join its arms like an if expression.
+		iterable := value.typ == .array && arm.node in g.loop_match_arms
+		if value.typ == .array && !iterable && value.interface_name == '' && !g.in_contract
 			&& g.constant_stack.len == 0 {
-			// Which array the match gives is not known afterwards.
 			g.escape_value(value, state)
 			value = Value{
 				typ:       .opaque
@@ -324,7 +325,8 @@ fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) 
 			}
 		}
 		leaves := value.typ == .void && state.path == 'false'
-		if !leaves && (value.typ in [.array, .dictionary, .channel, .worker, .reference, .void]
+		if !leaves && ((value.typ == .array && !iterable)
+			|| value.typ in [.dictionary, .channel, .worker, .reference, .void]
 			|| value.interface_name != '') {
 			return g.failure(g.a.node(arm.node), 'match arms must give a scalar, a string or a struct')
 		}

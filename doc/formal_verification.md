@@ -1113,6 +1113,13 @@ can be shared. `for k, v in m` over an unmodeled map binds a key and a value of 
 contents in every iteration, for an unknown number of entries; when the body can write memory,
 every iteration reads that number again. `r == nil` for a reference is unknown.
 
+In `for i, x in if flag { a } else { b }`, V selects the array once before the loop.
+The same rule applies to a `match` expression. The index and length refer to the selected
+array even if the body changes the condition. V copies a fixed array, so writing to the
+source leaves the loop's elements unchanged. A dynamic array can share its buffer with
+the source. If the body might write to that buffer, the verifier keeps the selected
+length and treats the elements as unknown.
+
 Functions can return strings and scalar arrays, including fixed arrays of the declared length.
 Calls to them are never expanded: the caller receives a fresh sequence of the declared type,
 constrained only by the callee's postconditions.
