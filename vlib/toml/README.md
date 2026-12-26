@@ -25,8 +25,8 @@ include the date as in `1979-05-27T17:45:00+02:00` or `1979-05-27T15:45:00Z`.
 ## Parser AST and table views
 
 With `-ownership`, a parsed `toml.Doc` holds its `ast.Root` by value. The document
-releases its tables, arrays, comments and input at scope exit. Keep borrowed views
-within the document's lifetime. Access such as `doc.ast.input.text` works in all
+releases its tables, arrays and comments at scope exit. Keep borrowed views
+within the document's lifetime. Access such as `doc.ast.comments.len` works in all
 builds. When building a `Doc` literal in ownership mode, supply an owned `ast.Root`
 value instead of a pointer. Without `-ownership` the field remains `&ast.Root`.
 
