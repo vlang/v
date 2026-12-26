@@ -195,6 +195,8 @@ pub struct Transformer {
 mut:
 	// The names of the generated strings that hold the text of an array or a map.
 	generated_str_results         map[string]bool
+	// The values of struct literal fields that a call only borrows.
+	call_borrowed_fields          map[int]bool
 	a                             &flat.FlatAst      = unsafe { nil }
 	tc                            &types.TypeChecker = unsafe { nil }
 	structs                       map[u32]StructInfo
@@ -6143,6 +6145,7 @@ fn (mut w Transformer) install_fresh_worker_caches() {
 	w.alias_cache = &AliasCache{}
 	w.sum_cache = &AliasCache{}
 	w.module_type_cache = &ModuleTypeCache{}
+	w.call_borrowed_fields = map[int]bool{}
 	w.enum_selector_cache = &EnumSelectorCache{}
 	w.struct_guess_cache = &AliasCache{}
 	w.var_type_cache = &VarTypeIndexCache{}
