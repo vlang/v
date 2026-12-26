@@ -27,6 +27,7 @@ pub fn version_from_str(v string) Version {
 	return match v.to_lower() {
 		'http/1.1' { Version.v1_1 }
 		'http/2.0' { Version.v2_0 }
+		'http/2' { Version.v2_0 }
 		'http/1.0' { Version.v1_0 }
 		'http/3.0' { Version.v3_0 }
 		else { Version.unknown }

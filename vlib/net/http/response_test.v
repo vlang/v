@@ -94,6 +94,42 @@ fn test_parse_response_with_empty_reason_phrase() {
 	assert x.body == 'Foo'
 }
 
+fn test_parse_response_http2_status_line() {
+	// HTTP/2 has no minor version in the status line (`curl -i` prints
+	// `HTTP/2 200`); it is normalized to `2.0`, the same version the
+	// h2 client reports.
+	content := 'HTTP/2 200 \r\n\r\nhi'
+	x := parse_response(content)!
+	assert x.http_version == '2.0'
+	assert x.status_code == 200
+	assert x.status_msg == ''
+	assert x.body == 'hi'
+	assert x.version() == .v2_0
+	assert version_from_str('HTTP/2') == .v2_0
+	// without the trailing SP, and with a reason phrase
+	y := parse_response('HTTP/2 404\r\n\r\nnope')!
+	assert y.http_version == '2.0'
+	assert y.status_code == 404
+	assert y.status_msg == ''
+	z := parse_response('HTTP/2 500 Internal Server Error\r\n\r\n')!
+	assert z.http_version == '2.0'
+	assert z.status_code == 500
+	assert z.status_msg == 'Internal Server Error'
+}
+
+fn test_parse_response_rejects_malformed_versionless_status_line() {
+	// only a single major digit is accepted without a minor version
+	malformed := [
+		'HTTP/2x 200 \r\n\r\n',
+		'HTTP/22 200 \r\n\r\n',
+		'HTTP/ 200 \r\n\r\n',
+	]
+	for line in malformed {
+		parse_response(line) or { continue }
+		assert false, 'expected an error for `${line.trim_space()}`'
+	}
+}
+
 fn test_parse_response_without_header_fields() {
 	// A response may carry no header fields at all: the empty line
 	// terminating the header section directly follows the status line.

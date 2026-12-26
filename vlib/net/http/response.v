@@ -402,16 +402,26 @@ fn parse_status_line(line string) !(string, int, string) {
 	if data.len < 2 {
 		return error('expected at least 2 tokens, but found: ${data.len}')
 	}
-	version := data[0].substr(5, data[0].len)
-	// validate version is 1*DIGIT "." 1*DIGIT
-	digits := version.split_nth('.', 3)
-	if digits.len != 2 {
-		return error('HTTP version malformed, found: `${digits}`')
-	}
-	for digit in digits {
-		strconv.atoi(digit) or {
-			return error('HTTP version must contain only integers, found: `${digit}`')
+	mut version := data[0].substr(5, data[0].len)
+	if version.contains('.') {
+		// validate version is 1*DIGIT "." 1*DIGIT
+		digits := version.split_nth('.', 3)
+		if digits.len != 2 {
+			return error('HTTP version malformed, found: `${digits}`')
 		}
+		for digit in digits {
+			strconv.atoi(digit) or {
+				return error('HTTP version must contain only integers, found: `${digit}`')
+			}
+		}
+	} else {
+		// HTTP/2 and HTTP/3 have no minor version in the status line that
+		// tools like `curl -i` print; normalize a single major digit, e.g.
+		// `HTTP/2` -> `2.0`, to match the version the h2 client reports.
+		if version.len != 1 || !version[0].is_digit() {
+			return error('HTTP version malformed, found: `${version}`')
+		}
+		version = '${version}.0'
 	}
 	// RFC 9112 §4: the reason-phrase is optional, and servers that omit it
 	// sometimes omit the SP before it too.
