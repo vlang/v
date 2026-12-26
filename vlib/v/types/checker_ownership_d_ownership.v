@@ -8995,7 +8995,7 @@ fn (mut tc TypeChecker) ownership_prescan_owned_local_string_field(fn_name strin
 		return false
 	}
 	field_type := tc.struct_field_type(base_type.source_type_id(), node.value) or { return false }
-	if unalias_type(field_type) !is String { return false }
+	if !tc.ownership_returned_field_can_be_copied(field_type) { return false }
 	return_type := tc.fn_ret_types[fn_name] or { return false }
 	// Body checking clones the string in `return p, p.name`. A caller checked
 	// by another worker must see that owned slot before the body is checked.
@@ -9172,7 +9172,7 @@ fn (mut tc TypeChecker) ownership_return_clones_inherited_field(base_name string
 	field_node := tc.a.node(field_id)
 	if field_node.kind != .selector || field_node.children_count != 1
 		|| tc.a.child_node(field_node, 0).kind != .ident
-		|| unalias_type(tc.resolve_type(field_id)) !is String {
+		|| !tc.ownership_returned_field_can_be_copied(tc.resolve_type(field_id)) {
 		return false
 	}
 	body := tc.ownership_fn_body(tc.ownership.cur_fn) or { return false }
@@ -9212,8 +9212,22 @@ fn (tc &TypeChecker) ownership_return_keeps_local(base_name string, type_id u32,
 	return false
 }
 
+// ownership_returned_field_can_be_copied reports the type of a returned field that the function can
+// copy so that it can free the local: a string, or a value whose copy shares nothing with it.
+fn (tc &TypeChecker) ownership_returned_field_can_be_copied(typ Type) bool {
+	clean := unalias_type(typ)
+	if clean is String { return true }
+	if clean !is Array && clean !is Map && clean !is Struct { return false }
+	mut seen := map[u32]bool{}
+	mut drop_seen := map[u32]bool{}
+	return tc.ownership_type_requires_destruction(typ)
+		&& tc.ownership_default_clone_missing_method(typ) == none
+		&& tc.ownership_copy_has_independent_storage(typ, mut seen)
+		&& !tc.ownership_type_has_drop_without_clone(typ, mut drop_seen)
+}
+
 // ownership_expr_is_local_string_field reports whether `id` is a string field of the struct
-// local `base_name`, such as `x.name`.
+// local `base_name`, such as `x.name`, or another field that a return can copy.
 fn (tc &TypeChecker) ownership_expr_is_local_string_field(id flat.NodeId, base_name string, type_id u32) bool {
 	field_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(field_id) { return false }
@@ -9222,7 +9236,7 @@ fn (tc &TypeChecker) ownership_expr_is_local_string_field(id flat.NodeId, base_n
 	base := tc.a.child_node(node, 0)
 	if base.kind != .ident || base.value != base_name { return false }
 	field_type := tc.struct_field_type(type_id, node.value) or { return false }
-	return unalias_type(field_type) is String
+	return tc.ownership_returned_field_can_be_copied(field_type)
 }
 
 // ownership_expr_mentions_local_field reports whether `id` can read `x.field` of the local
@@ -20884,9 +20898,9 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 				}
 				if base_name !in st.owned_vars { continue }
 				// When the local has other fields to free that the return does not give, or
-				// the return gives a field twice, a returned string field is a copy and the
+				// the return gives a field twice, a returned field is a copy and the
 				// function frees the local.
-				if unalias_type(tc.resolve_type(expr_id)) is String
+				if tc.ownership_returned_field_can_be_copied(tc.resolve_type(expr_id))
 					&& tc.ownership_return_copies_local_fields(base_name, expr_id, id) {
 					st.borrowed_projection_actions[int(expr_id)] = .clone_value
 					st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(expr_id))] = .clone_value
