@@ -831,15 +831,25 @@ fn tick(mut s State) {
 		assert result.exit_code == 0, result.output
 		os.rm(wrapper)!
 		// Hold the compiler at startup until the watcher notices the edit.
-		// For a repeat save, wait for the watcher to acknowledge the parse marker.
+		// Resave before parsing and again after the watcher acknowledges parsing.
 		// The output path immediately precedes the project path in live_args.
 		// The reload compiler must keep the build directory and options
 		// even when the application starts elsewhere with different settings.
 		os.write_file(wrapper, '#!/bin/sh\nset -e\ntest "\$VJOBS" = 2\ntest -z "\$VFLAGS"\n' +
 			'test . -ef ${os.quoted_path(os.getwd())}\n' +
-			'if test -f ${os.quoted_path(early)}; then mv ${os.quoted_path(early)} ${os.quoted_path(path)}\n' +
 			r'for arg do output=$previous; previous=$arg; done
-i=0
+' +
+			'if test -f ${os.quoted_path(resave)}; then touch ${os.quoted_path(path)}\n' +
+			r'i=0
+while ! test -d "$output.verify" && test "$i" -lt 100; do
+    sleep 0.05
+    i=$((i+1))
+done
+test -d "$output.verify"
+fi
+' +
+			'if test -f ${os.quoted_path(early)}; then mv ${os.quoted_path(early)} ${os.quoted_path(path)}\n' +
+			r'i=0
 while ! test -d "$output.cancel" && test "$i" -lt 100; do
     sleep 0.05
     i=$((i+1))
@@ -848,8 +858,7 @@ fi
 ' +
 			'VEXE=${os.quoted_path(compiler)} ${os.quoted_path(compiler)} "\$@"\n' +
 			'if test -f ${os.quoted_path(resave)}; then rm ${os.quoted_path(resave)}\n' +
-			r'for arg do output=$previous; previous=$arg; done
-i=0
+			r'i=0
 while test -d "$output.parsed" && test "$i" -lt 100; do
     sleep 0.05
     i=$((i+1))

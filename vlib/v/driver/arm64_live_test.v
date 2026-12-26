@@ -21,4 +21,10 @@ fn test_arm64_live_host_records_parsed_source_when_file_changes_during_build() {
 	host := arm64_live_host(p.a, '', [path], @VEXE, [], root)
 	digest := sha256.sum256(before.bytes()).map(it.str()).join(',')
 	assert host.contains('{{' + digest + '}, 1},')
+	output := os.join_path(root, 'image')
+	arm64_live_verify_sources(p.a, [path], output)
+	assert !os.exists(output + '.key')
+	os.mkdir(output + '.verify')!
+	arm64_live_verify_sources(p.a, [path], output)
+	assert os.read_bytes(output + '.key')! == sha256.sum256(sha256.sum256(before.bytes()))
 }

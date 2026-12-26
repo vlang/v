@@ -214,11 +214,14 @@ fail:
 
 // Wake immediately on compiler exit. While it runs, a later save can
 // ask it to stop at a stage boundary without interrupting cache writes.
-static int wait_for_build(pid_t pid, const char *path, int *status) {
+static int wait_for_build(pid_t pid, const char *path, int *status, int verify) {
     int pending = 0;
     int parsed = 0;
-    char cancel[160], marker[160];
+    char cancel[160], marker[160], request[160], key_path[160];
+    snprintf(request, sizeof request, "%s.verify", path);
+    snprintf(key_path, sizeof key_path, "%s.key", path);
     snprintf(marker, sizeof marker, "%s.parsed", path);
+    if (verify) mkdir(request, 0700);
     int queue = kqueue();
     if (queue >= 0) {
         struct kevent event;
@@ -236,7 +239,15 @@ static int wait_for_build(pid_t pid, const char *path, int *status) {
                     }
                     continue;
                 }
-                if (parsed && content_changed() == 0) continue;
+                if (content_changed() == 0) {
+                    // Parsing might have seen a transient edit. Ask the compiler
+                    // for its actual input key before trusting this image.
+                    if (!parsed && !verify) {
+                        verify = 1;
+                        mkdir(request, 0700);
+                    }
+                    continue;
+                }
                 pending = 1;
                 snprintf(cancel, sizeof cancel, "%s.cancel", path);
                 mkdir(cancel, 0700);
@@ -250,7 +261,17 @@ static int wait_for_build(pid_t pid, const char *path, int *status) {
     if (pending) rmdir(cancel);
     if (done != pid) *status = -1;
     if (!parsed) rmdir(marker);
-    return pending || (changed() && (!parsed || content_changed() != 0));
+    if (verify) {
+        unsigned char actual[CC_SHA256_DIGEST_LENGTH], expected[CC_SHA256_DIGEST_LENGTH];
+        FILE *f = fopen(key_path, "rb");
+        int matches = f && fread(actual, sizeof actual, 1, f) == 1 &&
+                      source_key(expected) && !memcmp(actual, expected, sizeof actual);
+        if (f) fclose(f);
+        unlink(key_path);
+        rmdir(request);
+        if (!matches && *status != -1 && WIFEXITED(*status) && !WEXITSTATUS(*status)) return 1;
+    }
+    return pending || (changed() && ((!parsed && !verify) || content_changed() != 0));
 }
 
 static void *watch_sources(void *unused) {
@@ -265,9 +286,19 @@ static void *watch_sources(void *unused) {
             usleep(250000);
             if (!changed()) continue;
         }
-        // Wait for a quiet interval across multi-file saves.
-        do { usleep(100000); } while (changed());
+        // Wait for stable contents, even if an editor keeps replacing files.
+        int repeated = 0;
         int dirty = content_changed();
+        while (dirty >= 0) {
+            usleep(100000);
+            if (!changed()) break;
+            int more = content_changed();
+            if (!more) {
+                repeated = 1;
+                break;
+            }
+            dirty = more;
+        }
         if (dirty < 0) {
             if (pending >= 0) fprintf(stderr, "[live] waiting for readable sources\n");
             // Earlier files may already have new digests. Check the complete
@@ -305,7 +336,7 @@ static void *watch_sources(void *unused) {
         int status, ok = 0;
         fprintf(stderr, "[live] rebuilding\n");
         if (!posix_spawn(&pid, live_args[0], NULL, NULL, live_args, *_NSGetEnviron())) {
-            pending = wait_for_build(pid, path, &status);
+            pending = wait_for_build(pid, path, &status, repeated);
             if (!pending && status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 FILE *f = fopen(path, "rb");
                 if (f) { ok = install(f); fclose(f); }

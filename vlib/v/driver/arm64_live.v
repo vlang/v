@@ -10,6 +10,30 @@ fn arm64_live_quote(value string) string {
 	return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r') + '"'
 }
 
+fn arm64_live_source_ids(a &flat.FlatAst) map[string]int {
+	mut ids := map[string]int{}
+	for id, file in a.source_files {
+		ids[a.real_source_path(file.name)] = id
+	}
+	return ids
+}
+
+// Only hash a patch when saves overlapped parsing. Match the watcher's
+// source_key using the bytes consumed by the parser, even after an undo.
+fn arm64_live_verify_sources(a &flat.FlatAst, files []string, output string) {
+	if !os.is_dir(output + '.verify') {
+		return
+	}
+	ids := arm64_live_source_ids(a)
+	mut digests := []u8{cap: files.len * 32}
+	for file in files {
+		id := ids[a.real_source_path(file)] or { return }
+		parsed := a.source_texts[id] or { return }
+		digests << sha256.sum256(parsed.bytes())
+	}
+	os.write_file_array(output + '.key', sha256.sum256(digests)) or {}
+}
+
 fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string, options []string, input string) string {
 	mut source := strings.new_builder(4096)
 	source.writeln(refs)
@@ -21,10 +45,7 @@ fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string
 	source.writeln('};')
 	// A save after parsing must not associate the newer bytes with the
 	// original executable in the watcher's undo history.
-	mut ids := map[string]int{}
-	for id, file in a.source_files {
-		ids[a.real_source_path(file.name)] = id
-	}
+	ids := arm64_live_source_ids(a)
 	source.writeln('static struct source_digest { unsigned char bytes[32]; int valid; } sources[] = {')
 	for path in paths {
 		id := ids[path] or { -1 }

@@ -19362,6 +19362,7 @@ pub fn run(args []string) {
 			}
 			g.live_image = arm64_live
 			if arm64_patch {
+				arm64_live_verify_sources(a, user_files, bin_file)
 				restore := g.prepare_live(os.read_lines(bin_file + '.imports') or { []string{} })
 				if restore.len > 0 {
 					os.write_file_array(bin_file, restore) or { panic(err) }
