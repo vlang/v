@@ -938,6 +938,7 @@ fn fastc_value_flow_program() !string {
 		'main_type_capture':               fastc_value_flow_main_type_capture
 		'nested_callback_alias':           fastc_value_flow_nested_callback_alias
 		'or_block_nested_final_statement': fastc_value_flow_or_block_nested_final_statement
+		'parallel_fixed_array':            fastc_value_flow_parallel_fixed_array
 		'type_test_flow':                  fastc_value_flow_type_test_flow
 	}
 	mut dispatch := 'module main
@@ -1634,5 +1635,43 @@ fn test_fastc_type_tests_narrow_else_or_and_mutated_loop_subjects() {
 	$if macos || linux {
 		output := run_fastc_value_flow_case('type_test_flow')!
 		assert output.trim_space() == 'type flow works', output
+	}
+}
+
+const fastc_value_flow_parallel_fixed_array = 'module main
+
+struct BezierSpec {
+mut:
+	tag    int
+	bezier [4]f64
+}
+
+fn check_parallel_fixed_array() {
+	mut a := BezierSpec{
+		tag:    1
+		bezier: [1.0, 2.0, 3.0, 4.0]!
+	}
+	mut b := BezierSpec{
+		tag:    2
+		bezier: [5.0, 6.0, 7.0, 8.0]!
+	}
+	local := [0.25, 0.5, 0.75, 1.0]!
+	a.tag, a.bezier = 10, local
+	assert a.tag == 10
+	assert a.bezier[0] == 0.25 && a.bezier[3] == 1.0
+	a.bezier, b.bezier = b.bezier, a.bezier
+	assert a.bezier[0] == 5.0 && a.bezier[3] == 8.0
+	assert b.bezier[0] == 0.25 && b.bezier[3] == 1.0
+	b.tag, b.bezier = 20, [4]f64{}
+	assert b.tag == 20
+	assert b.bezier[0] == 0.0 && b.bezier[3] == 0.0
+	println("parallel fixed array ok")
+}
+'
+
+fn test_fastc_parallel_assignment_fixed_array_struct_fields() {
+	$if macos || linux {
+		output := run_fastc_value_flow_case('parallel_fixed_array')!
+		assert output.trim_space() == 'parallel fixed array ok', output
 	}
 }

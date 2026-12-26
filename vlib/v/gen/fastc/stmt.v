@@ -2851,9 +2851,13 @@ fn (g &Parser) validate_parallel_assignment_targets(names []string) ![]FastcRend
 			global_name := g.globals[global_key] or {
 				return g.unsupported('parallel assignment to unknown name `${name}`')
 			}
+			global_type := g.global_types.value_id(global_key)
+			is_raw_fixed := g.selfhost
+				&& flat.source_type_syntax(g.underlying_alias_type(global_type)).fastc_array_marker()
 			target = FastcRenderedExpression{
-				source: global_name
-				typ:    g.global_types.value_id(global_key)
+				source:             global_name
+				typ:                global_type
+				is_raw_fixed_array: is_raw_fixed
 			}
 		}
 		targets << target
@@ -2917,6 +2921,16 @@ fn (mut g Parser) emit_parallel_expression_assignment(targets []FastcRenderedExp
 			}
 			value_type = fastc_type_option
 		}
+		if g.selfhost && flat.source_type_query(g.underlying_alias_type(value_type)).has(.c_fixed_array_prefix)
+			&& !flat.source_type_query(value_type).has(.c_pointer_suffix)
+			&& g.fixed_array_uses_raw_storage(fastc_strip_paren_tokens(g.last_expression)) {
+			normalized_type := fastc_normalize_inferred_type(value_type)
+			local_type := flat.source_type_name(normalized_type)
+			fastc_collect_referenced_fixed_array_types(local_type, mut g.fixed_array_types)
+			temporary := g.temporary_name('fixed_copy')
+			value = '({ ${local_type} ${temporary}; memcpy(${temporary}.data, ${value}, sizeof(${temporary}.data)); ${temporary}; })'
+			value_type = normalized_type
+		}
 		values << value
 		value_types << value_type
 		if g.tok != .comma {
@@ -2939,7 +2953,11 @@ fn (mut g Parser) emit_parallel_expression_assignment(targets []FastcRenderedExp
 		}
 		for i, target in targets {
 			if target.source != '' {
-				g.write_line('${target.source} = ${temporaries[i]};')
+				if target.is_raw_fixed_array {
+					g.write_line('memcpy(${target.source}, (${temporaries[i]}).data, sizeof(${target.source}));')
+				} else {
+					g.write_line('${target.source} = ${temporaries[i]};')
+				}
 			}
 		}
 		return
@@ -2974,9 +2992,13 @@ fn (g &Parser) validate_parallel_expression_assignment_target(source string, tok
 			target_type = flat.source_type_id(fastc_typed_option_type(payload))
 		}
 	}
+	is_raw_fixed := g.selfhost
+		&& flat.source_type_syntax(g.underlying_alias_type(target_type)).fastc_array_marker()
+		&& g.fixed_array_uses_raw_storage(tokens)
 	return FastcRenderedExpression{
-		source: source
-		typ:    target_type
+		source:             source
+		typ:                target_type
+		is_raw_fixed_array: is_raw_fixed
 	}
 }
 
