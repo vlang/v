@@ -1494,6 +1494,13 @@ fn (mut t Transformer) prepare_insert_element(source NodeId, expr NodeId, elem_t
 	if !isnil(t.tc) && t.tc.ownership_expr_is_owned_string_range(source) { return value }
 	cloned := t.clone_borrowed_array_append_value(source, value, elem_type)
 	if cloned != value { return cloned }
+	if !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type))
+		&& !t.expr_is_owned_temporary(value) {
+		// `insert`/`prepend` retain a copy of the element, not ownership of the
+		// source. A local, parameter or field still owns its storage even when it
+		// is an unsliced array header, so clone it unconditionally.
+		return t.make_compiler_default_borrowed_clone_value(value, elem_type, true)
+	}
 	return t.clone_borrowed_storage_projection(source, value, elem_type)
 }
 
