@@ -26,7 +26,7 @@ pub fn format_rgb(r int, g int, b int, msg string, open string, close string) st
 	return '\x1b[${open};2;${r};${g};${b}m${msg}\x1b[${close}m'
 }
 
-// rbg returns the `msg` with the foreground in the specified RGB color
+// rgb returns the `msg` with the foreground in the specified RGB color
 // For example, `rgb(0, 255, 0, 'hi')` returns the `'hi'` string in
 // lime color.
 pub fn rgb(r int, g int, b int, msg string) string {
@@ -41,14 +41,14 @@ pub fn bg_rgb(r int, g int, b int, msg string) string {
 }
 
 // hex returns the `msg` with the foreground in the specified `hex` color.
-// For example, `rgb(255, 'hi')` returns the `'hi'` string in
+// For example, `hex(255, 'hi')` returns the `'hi'` string in
 // blue color, which is `(0, 0, 255)` in RGB.
 pub fn hex(hex int, msg string) string {
 	return format_rgb(hex >> 16, (hex >> 8) & 0xFF, hex & 0xFF, msg, '38', '39')
 }
 
-// hex returns the `msg` with the background in the specified `hex` color.
-// For example, `bg_rgb(255, 'hi')` returns the `'hi'` string in
+// bg_hex returns the `msg` with the background in the specified `hex` color.
+// For example, `bg_hex(255, 'hi')` returns the `'hi'` string in
 // a background of blue color, which is `(0, 0, 255)` in RGB.
 pub fn bg_hex(hex int, msg string) string {
 	return format_rgb(hex >> 16, (hex >> 8) & 0xFF, hex & 0xFF, msg, '48', '49')
@@ -275,6 +275,7 @@ pub fn highlight_command(command string) string {
 	return bright_white(bg_cyan(' ${command} '))
 }
 
+// TextStyle lists the ANSI text style codes supported by ColorConfig.
 pub enum TextStyle {
 	bold      = 1
 	dim       = 2
@@ -284,6 +285,7 @@ pub enum TextStyle {
 	reverse   = 7
 }
 
+// FgColor lists the standard ANSI foreground color codes.
 pub enum FgColor {
 	black   = 30
 	red     = 31
@@ -295,6 +297,7 @@ pub enum FgColor {
 	white   = 37
 }
 
+// BgColor lists the standard ANSI background color codes.
 pub enum BgColor {
 	black   = 40
 	red     = 41
@@ -306,6 +309,7 @@ pub enum BgColor {
 	white   = 47
 }
 
+// ColorConfig describes the ANSI styles and colors applied by write_color.
 @[params]
 pub struct ColorConfig {
 pub mut:

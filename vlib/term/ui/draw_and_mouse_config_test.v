@@ -322,6 +322,14 @@ fn test_rgb2ansi_maps_greys_onto_the_greyscale_ramp() {
 	assert rgb2ansi(16, 16, 16) == 233
 }
 
+fn test_rgb2ansi_clamps_near_white_greys_to_the_greyscale_ramp() {
+	for level in 240 .. 255 {
+		idx := rgb2ansi(level, level, level)
+		assert idx >= 232 && idx <= 255, 'grey ${level} mapped to ${idx}'
+	}
+	assert rgb2ansi(254, 254, 254) == 255
+}
+
 fn test_rgb2basic_ansi_picks_the_nearest_of_the_first_eight_colours() {
 	assert rgb2basic_ansi(0, 0, 0) == 0
 	assert rgb2basic_ansi(255, 0, 0) == 1
