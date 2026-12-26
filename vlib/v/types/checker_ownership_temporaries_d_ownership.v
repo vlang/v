@@ -3755,6 +3755,7 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 		return match tc.a.node(message).kind {
 			.string_literal { true }
 			.string_interp { tc.ownership_string_interp_allocates(message) }
+			.ident { tc.ownership_local_error_message_is_fresh(message, path) }
 			else {
 				tc.ownership_fresh_argument(message, OwnershipTemporaryCallSpec{})
 					&& tc.ownership_call_result_source_args(message).len == 0
@@ -3762,6 +3763,46 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 		}
 	}
 	return tc.ownership_fresh_errors_call(value, path, mut memo)
+}
+
+// ownership_local_error_message_is_fresh reports whether the message in `return error(message)` is
+// a local variable that owns a new string, and that nothing else in the function keeps.
+fn (mut tc TypeChecker) ownership_local_error_message_is_fresh(message flat.NodeId, path []int) bool {
+	if path.len == 0 { return false }
+	name := tc.a.node(message).value
+	mut scope := flat.NodeId(path.last())
+	mut value := flat.empty_node
+	// Follow the blocks from the function down to the message.
+	for scope != message {
+		mut next := flat.empty_node
+		node := tc.a.node(scope)
+		for i in 0 .. node.children_count {
+			child := tc.a.child(node, i)
+			if !tc.valid_node_id(child) { continue }
+			if child == message || tc.ownership_node_contains(child, message, 0) {
+				next = child
+				continue
+			}
+			child_node := tc.a.node(child)
+			if child_node.kind == .param && child_node.value == name { return false }
+			if value == flat.empty_node && child_node.kind == .decl_assign
+				&& child_node.children_count == 2 {
+				local := tc.a.child_node(child_node, 0)
+				if local.kind == .ident && local.value == name && !local.is_mut {
+					value = tc.a.child(child_node, 1)
+					continue
+				}
+			}
+			if value != flat.empty_node
+				&& !tc.ownership_param_does_not_escape(child, name, Type(string_), OwnershipBorrowWalk{}) {
+				return false
+			}
+		}
+		if next == flat.empty_node { return false }
+		scope = next
+	}
+	return value != flat.empty_node && tc.ownership_value_has_independent_storage(value,
+		tc.resolve_type(message).source_type_id(), path.map(flat.NodeId(it)), 0)
 }
 
 // ownership_temporary_projection_root identifies an independent owner that can be
