@@ -1,9 +1,12 @@
 module http1
 
+import viltrum.driver
+
 // The Postgres client's request side (Ctx.db_query): statements declared at startup
 // (App.postgres, App.prepare), parameters bound per request, and the rows a query
-// callback reads. The engine sends the query and reads its result on the worker's
-// event loop (engine/pg.v); the design is docs/design/2.x-postgres.md.
+// callback reads. Each database is a driver on the worker's event loop (viltrum.pg),
+// reached through Querier, so this module does not import it; the design is
+// docs/design/2.x-postgres.md.
 
 pub const pg_max_params = 16 // parameters one query binds
 pub const pg_max_cols = 32 // columns a row exposes; the rest read as NULL
@@ -18,6 +21,16 @@ pub enum QueryError {
 	too_big // the result is past max_result
 	busy    // every connection and the queue were taken
 	invalid // an unknown statement, or more than pg_max_params parameters
+}
+
+// Querier is a database's driver as Ctx.db_query and Ctx.redis reach it (viltrum.pg).
+// db_query parks the request without a timer and hands query the ticket: the driver
+// times queries out itself and resumes it with a value its queried turns into the
+// callback's result.
+pub interface Querier {
+	queried(val u64) Queried
+mut:
+	query(mut c Context, idx int, t driver.Ticket)
 }
 
 // Postgres names a database (App.postgres); pass it to App.prepare.
@@ -294,23 +307,47 @@ pub fn (mut c Context) db_query(stmt Statement, cb Resume, arg u64) {
 		}
 		return
 	}
-	c.deferred = true
-	c.defer_ms = 0
-	c.defer_cb = cb
-	c.defer_arg = arg
-	c.querying = true
-	c.query_stmt = stmt
+	if stmt.db >= 0 && stmt.db < c.drivers.len {
+		d := c.drivers[stmt.db]
+		// as, not `if mut d is`: V 0.5.3 puts that cast on the heap at every call
+		if d is Querier {
+			mut q := d as Querier
+			t := c.park(-1, cb, arg)
+			q.query(mut c, stmt.idx, t)
+			c.query_done()
+			return
+		}
+	}
+	// cold: not a database App.postgres or App.redis declared
+	c.query_done()
+	c.qres = Queried{
+		err: .invalid
+	}
+	c.after(0, cb, arg)
 }
 
 // queried is the result in a query callback.
 pub fn (c &Context) queried() Queried {
+	r := c.park_resumed
+	if r.err != .none {
+		return Queried{
+			err: if r.err == .closed { QueryError.closed } else { QueryError.timeout }
+		}
+	}
+	// a database's driver resumed it: the driver's number is above the value's 48 bits
+	at := int(r.val >> 48) - 1
+	if at >= 0 && at < c.drivers.len {
+		d := c.drivers[at]
+		if d is Querier {
+			mut q := d as Querier
+			return q.queried(r.val)
+		}
+	}
 	return c.qres
 }
 
-// query_done forgets the bound parameters and the result once a query is sent or its
-// callback returned.
+// query_done forgets the bound parameters once a query is sent.
 pub fn (mut c Context) query_done() {
-	c.querying = false
 	c.nq = 0
 	unsafe {
 		c.qparams.len = 0

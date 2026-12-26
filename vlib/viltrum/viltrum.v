@@ -5,11 +5,12 @@ import viltrum.engine
 import viltrum.http1
 import viltrum.router
 import viltrum.driver
+import viltrum.pg
 
 // Viltrum is an HTTP/1.1 framework for V with its own engine: one epoll worker per
 // CPU, and no allocation per request inside the framework.
 
-pub const version = '2.15.0'
+pub const version = '2.18.1'
 
 pub type Ctx = http1.Context
 pub type Handler = fn (mut Ctx)
@@ -103,7 +104,7 @@ pub type StreamHandler = http1.StreamHandler
 pub type Upstream = http1.Upstream
 
 // UpstreamOptions tunes an upstream: connections and queued fetches per worker, the
-// reply timeout, the idle timeout of pooled connections, the largest reply.
+// reply timeout, the idle timeout of pooled connections, the largest reply, the CAs.
 pub type UpstreamOptions = engine.UpstreamOptions
 
 // Fetched is the reply in a fetch callback (Ctx.fetched); FetchError says how the
@@ -118,13 +119,13 @@ pub type Statement = http1.Statement
 
 // PgOptions tunes a database: connections, queued queries and queries in flight on
 // one connection per worker, the result timeout, the largest result.
-pub type PgOptions = engine.PgOptions
+pub type PgOptions = pg.Options
 
 // Redis names a Redis server (App.redis), which Ctx.redis sends commands to.
 pub type Redis = http1.Redis
 
 // RedisOptions tunes a Redis server, with the same fields as PgOptions.
-pub type RedisOptions = engine.PgOptions
+pub type RedisOptions = pg.Options
 
 // Queried is the result in a query callback (Ctx.queried), and the reply in a Redis
 // callback; QueryError says how the query ended.
@@ -145,7 +146,7 @@ mut:
 	opts      engine.Options
 	hub       &engine.Hub = engine.new_hub()
 	upstreams []engine.UpstreamSpec
-	databases []engine.PgSpec
+	databases []&pg.Spec // each runs as a driver (pg.factory), Spec.id its number
 }
 
 pub fn new() &App {
@@ -235,7 +236,8 @@ pub fn (mut app App) server_options(opts Options) {
 }
 
 // upstream declares a server handlers can fetch from (Ctx.fetch), as
-// `http://host[:port]`, before the app serves. The host is resolved now, and again off the
+// `http://host[:port]` or `https://host[:port]`, before the app serves. An https upstream's
+// certificate is always checked (UpstreamOptions.ca_file). The host is resolved now, and again off the
 // event loop after a connection to it failed; every worker keeps its own pool of keep-alive
 // connections to it.
 pub fn (mut app App) upstream(url string, opts UpstreamOptions) !Upstream {
@@ -251,9 +253,9 @@ pub fn (mut app App) upstream(url string, opts UpstreamOptions) !Upstream {
 // worker keeps its own pool of connections to it, opened when the first query needs
 // one. Declare its queries with prepare.
 pub fn (mut app App) postgres(url string, opts PgOptions) !Postgres {
-	app.databases << engine.new_postgres(url, opts)!
+	mut spec := pg.new_postgres(url, opts)!
 	return Postgres{
-		id: app.databases.len - 1
+		id: app.database(mut spec)
 	}
 }
 
@@ -262,26 +264,36 @@ pub fn (mut app App) postgres(url string, opts PgOptions) !Postgres {
 // postgres, the host is resolved now (and again when a connection is lost) and every
 // worker keeps its own pool of connections, opened when the first command needs one.
 pub fn (mut app App) redis(url string, opts RedisOptions) !Redis {
-	app.databases << engine.new_redis(url, opts)!
+	mut spec := pg.new_redis(url, opts)!
 	return Redis{
-		id: app.databases.len - 1
+		id: app.database(mut spec)
 	}
+}
+
+// database registers spec's driver; its number names the database in Statement.db and
+// Redis.id.
+fn (mut app App) database(mut spec pg.Spec) int {
+	spec.id = app.driver(pg.factory(spec)).id
+	app.databases << spec
+	return spec.id
 }
 
 // prepare declares a query on db, with parameters $1, $2, ... Every connection to db
 // parses it when it opens; Ctx.db_query then sends only the parameters.
 pub fn (mut app App) prepare(db Postgres, text string) !Statement {
-	if db.id < 0 || db.id >= app.databases.len || app.databases[db.id].redis {
-		return error('viltrum: prepare on a database App.postgres did not declare')
+	for mut spec in app.databases {
+		if spec.id == db.id && !spec.redis {
+			if text.trim_space() == '' || text.contains_u8(0) {
+				return error('viltrum: an empty query, or one with a NUL byte')
+			}
+			spec.stmts << text
+			return Statement{
+				db:  db.id
+				idx: spec.stmts.len - 1
+			}
+		}
 	}
-	if text.trim_space() == '' || text.contains_u8(0) {
-		return error('viltrum: an empty query, or one with a NUL byte')
-	}
-	app.databases[db.id].stmts << text
-	return Statement{
-		db:  db.id
-		idx: app.databases[db.id].stmts.len - 1
-	}
+	return error('viltrum: prepare on a database App.postgres did not declare')
 }
 
 // use adds global middleware. It runs before every route, and before the 404 and
@@ -355,6 +367,7 @@ fn static_handler(dir string, opts StaticOptions) Handler {
 		...opts
 	}
 	return fn [dir, o] (mut c Ctx) {
+		c.share_stats()
 		c.static_file_at(dir, c.param('filepath') or { '' }, o)
 	}
 }
@@ -486,7 +499,6 @@ fn (app &App) engine_options() engine.Options {
 		...app.opts
 		hub:       app.hub
 		upstreams: app.upstreams
-		postgres:  app.databases
 	}
 }
 

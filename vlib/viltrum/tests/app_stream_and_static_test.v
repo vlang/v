@@ -579,4 +579,10 @@ fn test_precompressed_variants() {
 	off := static_app(root, viltrum.StaticOptions{})
 	o := get(off, '/assets/app.css', 'Accept-Encoding: br\r\n')
 	assert body(o).len == 1400 && header(o, 'vary') == '' && header(o, 'content-encoding') == ''
+	// the copy is looked for first: one whose file is gone still serves, as gzip_static's
+	os.rm(os.join_path(root, 'app.css')) or { panic(err) }
+	assert body(get(a, '/assets/app.css', 'Accept-Encoding: br\r\n')) == 'NEW-BROTLI'
+	assert status(get(a, '/assets/app.css', '')) == 404
+	// a directory asked without its slash is still redirected, past its missing copies
+	assert status(get(a, '/assets/docs', 'Accept-Encoding: br, gzip\r\n')) == 301
 }

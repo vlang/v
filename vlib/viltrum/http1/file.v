@@ -40,7 +40,8 @@ pub:
 	// precompressed serves name.br or name.gz, the copies compressed ahead of time
 	// beside a file, to a client that accepts that coding (br first), with the file's
 	// own Content-Type; every answer then carries Vary: Accept-Encoding. The copies
-	// follow the disk like the files themselves (see file_cache.v).
+	// follow the disk like the files themselves (see file_cache.v). A copy is looked
+	// for first, so one whose file was deleted still serves.
 	precompressed bool
 }
 
@@ -107,12 +108,23 @@ pub fn (mut c Context) static_file_at(dir string, rel string, o &StaticOptions) 
 	if c.pbuf[c.pbuf.len - 1] != `/` {
 		c.pbuf << `/`
 	}
+	base := c.pbuf.len
 	if !c.append_rel(rel, o.dotfiles) {
 		c.text(404, 'not found')
 		return
 	}
+	// a name under dir without a trailing slash: maybe a file
+	named := c.pbuf.len > base && rel[rel.len - 1] != `/`
 	if c.pbuf.len > 1 && c.pbuf[c.pbuf.len - 1] == `/` {
 		c.pbuf.len-- // dir itself: Windows' stat refuses a trailing slash
+	}
+	if o.precompressed {
+		c.set_header('Vary', 'Accept-Encoding')
+		// a file's copy is looked for first: when one is served, the file itself is
+		// never stat'ed, as with nginx's gzip_static
+		if named && c.send_variant(o) {
+			return
+		}
 	}
 	// stat first: only the file or copy that is served gets opened or read (file_cache.v)
 	info := &c.finfo[0]
@@ -135,40 +147,44 @@ pub fn (mut c Context) static_file_at(dir string, rel string, o &StaticOptions) 
 		c.text(404, 'not found')
 		return
 	}
-	ct := content_type_for(str_view(c.pbuf, 0, c.pbuf.len))
-	if o.precompressed {
-		c.set_header('Vary', 'Accept-Encoding')
-		ae := c.header('accept-encoding') or { '' }
-		for k in 0 .. 2 {
-			coding := if k == 0 { 'br' } else { 'gzip' }
-			if !accepts_coding(ae, coding) {
-				continue
-			}
-			mark := c.pbuf.len
-			append_str(mut c.pbuf, if coding == 'br' { '.br' } else { '.gz' })
-			vinfo := &c.finfo[1]
-			c.stat_pbuf(vinfo)
-			if vinfo.kind == 1 {
-				vfd, vslot := c.load_pbuf(vinfo)
-				unsafe {
-					c.pbuf.len = mark
-				}
-				if vfd >= 0 || vslot >= 0 {
-					c.send_file(vfd, vslot, vinfo, ct, coding, o.max_age)
-					return
-				}
-			}
-			unsafe {
-				c.pbuf.len = mark
-			}
-		}
+	if o.precompressed && !named && c.send_variant(o) {
+		return
 	}
 	fd, slot := c.load_pbuf(info)
 	if fd < 0 && slot < 0 {
 		c.text(404, 'not found') // gone since the stat
 		return
 	}
-	c.send_file(fd, slot, info, ct, '', o.max_age)
+	c.send_file(fd, slot, info, content_type_for(str_view(c.pbuf, 0, c.pbuf.len)), '', o.max_age)
+}
+
+// send_variant answers with name.br or name.gz for the name in pbuf, the first the
+// client accepts that is a regular file; false when none is.
+fn (mut c Context) send_variant(o &StaticOptions) bool {
+	ae := c.header('accept-encoding') or { return false }
+	for k in 0 .. 2 {
+		coding := if k == 0 { 'br' } else { 'gzip' }
+		if !accepts_coding(ae, coding) {
+			continue
+		}
+		mark := c.pbuf.len
+		append_str(mut c.pbuf, if k == 0 { '.br' } else { '.gz' })
+		vinfo := &c.finfo[1]
+		c.stat_pbuf(vinfo)
+		mut vfd, mut vslot := -1, -1
+		if vinfo.kind == 1 {
+			vfd, vslot = c.load_pbuf(vinfo)
+		}
+		unsafe {
+			c.pbuf.len = mark
+		}
+		if vfd >= 0 || vslot >= 0 {
+			c.send_file(vfd, vslot, vinfo, content_type_for(str_view(c.pbuf, 0, c.pbuf.len)),
+				coding, o.max_age)
+			return true
+		}
+	}
+	return false
 }
 
 // append_rel decodes rel onto pbuf name by name; false for a name that must not be
@@ -291,7 +307,7 @@ fn (mut c Context) send_file(fd int, slot int, info &C.viltrum_file_info, conten
 		c.answer_head(status, content_type, coding, n)
 		return
 	}
-	if n > file_inline_max {
+	if n > file_inline_max && slot < 0 {
 		c.answer_head(status, content_type, coding, n)
 		c.file_fd = fd
 		c.file_off = off
@@ -300,6 +316,12 @@ fn (mut c Context) send_file(fd int, slot int, info &C.viltrum_file_info, conten
 	}
 	mark := c.out.len
 	c.answer_head(status, content_type, coding, n)
+	if slot >= 0 && c.proto >= 2 {
+		c.file_mem = unsafe { &u8(c.fcache[slot].data.data) + off }
+		c.file_off = 0
+		c.file_left = n
+		return
+	}
 	if c.out.cap - c.out.len < n {
 		c.out.grow_cap(int(n)) // cold: a write buffer smaller than the file
 	}
