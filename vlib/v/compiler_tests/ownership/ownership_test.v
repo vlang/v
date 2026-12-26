@@ -7858,3 +7858,83 @@ fn main() {
 ")
 	assert ok.exit_code == 0, ok.output
 }
+
+// #36180: a positional generic struct literal must clone the field under -autofree
+// and move it under -ownership, just like a named field literal.
+fn test_ownership_positional_generic_struct_literal() {
+	v3_bin := ownership_compiler
+	ok := run_autofree_program(v3_bin, 'positional_generic_autofree', "
+struct Box[T] {
+	value T
+}
+
+fn main() {
+	s := 'text'.to_owned()
+	a := Box[string]{s}
+	b := Box[string]{s}
+	assert a.value == 'text'
+	assert b.value == 'text'
+}
+")
+	assert ok.exit_code == 0, ok.output
+	fail := run_ownership_check(v3_bin, 'positional_generic_ownership', "
+struct Box[T] {
+	value T
+}
+
+fn main() {
+	s := 'text'.to_owned()
+	a := Box[string]{s}
+	b := Box[string]{s}
+	println(a.value)
+	println(b.value)
+}
+")
+	assert fail.exit_code != 0, fail.output
+	assert fail.output.contains('use of moved value: `s`'), fail.output
+}
+
+// #36246: consuming the same indexed struct element twice must be rejected.
+fn test_ownership_duplicate_struct_element_move() {
+	v3_bin := ownership_compiler
+	fail := run_ownership_check(v3_bin, 'duplicate_struct_element_move', "
+struct Conf {
+	tags []string
+}
+
+fn main() {
+	n := 1
+	confs := [Conf{['a\${n}']}]
+	list := [confs[0], confs[0]]
+	println(list.len)
+}
+")
+	assert fail.exit_code != 0, fail.output
+	assert fail.output.contains('use of moved value: `confs[0].tags`'), fail.output
+}
+
+// #36182: a local whose address escapes into a longer-lived node is heap-promoted;
+// its fields and its heap box must not be freed at the end of its block.
+fn test_autofree_heap_local_escaped_in_loop() {
+	v3_bin := ownership_compiler
+	ok := run_autofree_program(v3_bin, 'heap_local_escaped_in_loop', "
+struct Node {
+	next &Node = unsafe { nil }
+	name string
+}
+
+fn main() {
+	mut cur := Node{
+		name: 'start'
+	}
+	for i in 1 .. 3 {
+		prev := cur
+		cur = Node{&prev, 'step \${i}'}
+	}
+	println(cur.name)
+	println(cur.next.name)
+}
+")
+	assert ok.exit_code == 0, ok.output
+	assert ok.output.trim_space().split_into_lines() == ['step 2', 'step 1'], ok.output
+}

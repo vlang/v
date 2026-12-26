@@ -2367,7 +2367,10 @@ fn (tc &TypeChecker) ownership_moved_drop_paths(root string, moved_vars map[stri
 // strict-ownership drop leaves every such projection to whoever received it. This can
 // leak a field the body only cloned, but never releases storage that left the local.
 fn (mut tc TypeChecker) ownership_target_escaped_paths(target OwnershipDropTarget, name string, decl_pos flat.NodeId) []string {
-	if !target.local_aggregate {
+	// Under -autofree, address-escaped locals are heap-promoted by lowering. Their
+	// scope destructor must keep the box and its fields alive, so the `&` escapes
+	// matter even without strict-ownership aggregate cleanup.
+	if !target.local_aggregate && !tc.autofree_mode {
 		return []string{}
 	}
 	fn_id := tc.cur_fn_node_id
@@ -2392,6 +2395,9 @@ fn (mut tc TypeChecker) ownership_target_escaped_paths(target OwnershipDropTarge
 		for decl_id in decl_ids {
 			paths << scan.escapes['${decl_id}\x01${name}'] or { []string{} }
 		}
+	}
+	if !target.local_aggregate {
+		return paths.filter(it.starts_with('&'))
 	}
 	return paths
 }
@@ -17084,7 +17090,7 @@ fn (mut tc TypeChecker) ownership_mark_struct_literal_fields_with_mode(lhs_name 
 	if init_type !is Struct {
 		return false
 	}
-	fields := tc.structs[(init_type as Struct).source_type_id()] or { []StructField{} }
+	fields := tc.struct_fields_for_init(init_type.source_type_id())
 	mut marked := false
 	mut explicit_fields := map[string]bool{}
 	for i in 0 .. node.children_count {
@@ -17639,6 +17645,9 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		moved_types := tc.ownership_move_overlapping_dynamic_storage(source_name, target_name, pos, false, '', true)
 		if moved_types.len > 0 {
 			tc.ownership_mark_owned_name(target_name, moved_types[0], pos)
+			return true
+		}
+		if tc.ownership_transfer_owned_descendants(source_name, target_name, pos) {
 			return true
 		}
 	}
