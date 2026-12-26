@@ -8050,3 +8050,40 @@ fn main() {
 	assert ok.exit_code == 0, ok.output
 	assert ok.output.trim_space() == '1', ok.output
 }
+
+fn test_autofree_drops_replaced_element_for_local_assoc_base() {
+	v_bin := ownership_compiler
+	name := 'autofree_local_assoc_base_drop'
+	result := run_autofree_check(v_bin, name, '
+struct Fk {
+	name string
+	refd string
+}
+
+fn update(mut a []Fk) {
+	for k in 0 .. 5 {
+		i := k % 2
+		key := a[i]
+		a[i] = Fk{
+			...key
+			refd: "x".repeat(k + 1)
+		}
+	}
+}
+
+fn main() {
+	mut a := [Fk{"a".repeat(2), "r".repeat(2)}, Fk{"b".repeat(2), "s".repeat(2)}]
+	update(mut a)
+	println("\${a[0].name} \${a[0].refd} \${a[1].refd}")
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	// The old element is dropped into a stabilized destination before the store.
+	assert generated.contains('__drop_lvalue_index'), generated
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'aa xxxxx xxxx', run.output
+}
