@@ -1,7 +1,9 @@
 module engine
 
 import net
+import net.mbedtls
 import os
+import sync.stdatomic
 import time
 import viltrum.http1
 import viltrum.router
@@ -109,7 +111,14 @@ fn start_front(up_addr string, uo UpstreamOptions, h2 bool) (string, &Stop) {
 }
 
 fn serve_on(r &router.Router, opts Options, h2 bool) (string, &Stop) {
-	addr := free_addr()
+	return serve_listener(r, opts, Listener{
+		addr:  free_addr()
+		http2: h2
+	})
+}
+
+fn serve_listener(r &router.Router, opts Options, listener Listener) (string, &Stop) {
+	addr := listener.addr
 	mut stop := new_stop()
 	o := Options{
 		...opts
@@ -118,10 +127,7 @@ fn serve_on(r &router.Router, opts Options, h2 bool) (string, &Stop) {
 		stop:           stop
 		send_date:      false
 	}
-	ls := [Listener{
-		addr:  addr
-		http2: h2
-	}]
+	ls := [listener]
 	spawn fn [ls, r, o] () {
 		serve_listeners(ls, r, o) or { eprintln(err) }
 	}()
@@ -232,10 +238,24 @@ fn test_fetch_allocates_nothing() {
 	defer {
 		stop.request()
 	}
+	fetches_allocate_nothing(front)
+	// the same over TLS: mbedtls keeps its records outside the GC heap
+	tls_up, mut tls_up_stop := start_tls('up')
+	defer {
+		tls_up_stop.request()
+	}
+	tls_front, mut tls_stop := start_tls_front(tls_up, UpstreamOptions{ ca_file: tls_ca })
+	defer {
+		tls_stop.request()
+	}
+	fetches_allocate_nothing(tls_front)
+}
+
+fn fetches_allocate_nothing(front string) {
 	mut c := dial(front)
 	mut r := Reader{}
-	st, _ := get(mut c, mut r, '/f/p/x')
-	assert st == 200
+	st, body := get(mut c, mut r, '/f/p/x')
+	assert st == 200, body
 	want := 'HTTP/1.1 200 OK\r\nContent-Type: ${http1.ct_text}\r\nContent-Length: 4\r\n\r\n/p/x'.len
 	req := 'GET /fx HTTP/1.1\r\nHost: x\r\n\r\n'
 	mut buf := []u8{len: 4096}
@@ -354,6 +374,41 @@ fn test_fetch_errors() {
 	c2.close() or {}
 }
 
+// Wire is a scripted upstream's side of a connection, cleartext or TLS.
+interface Wire {
+mut:
+	read(mut buf []u8) !int
+	write_string(s string) !int
+}
+
+// play answers the n-th request on c with script(n), and returns once the script or the
+// client closes.
+fn play(mut c Wire, script fn (n int) (string, bool)) {
+	mut acc := []u8{}
+	mut tmp := []u8{len: 4096}
+	mut n := 0
+	for {
+		end := head_end(acc)
+		if end < 0 {
+			k := c.read(mut tmp) or { 0 }
+			if k <= 0 {
+				return
+			}
+			acc << tmp[..k]
+			continue
+		}
+		acc = acc[end..].clone()
+		n++
+		reply, close := script(n)
+		if reply.len > 0 {
+			c.write_string(reply) or {}
+		}
+		if close {
+			return
+		}
+	}
+}
+
 // raw_upstream answers the n-th request on each connection with script(n): the
 // bytes to write, and whether to close after them.
 fn raw_upstream(script fn (n int) (string, bool)) string {
@@ -365,31 +420,8 @@ fn raw_upstream(script fn (n int) (string, bool)) string {
 			conn := ln.accept() or { return }
 			spawn fn [conn, script] () {
 				mut c := conn
-				mut acc := []u8{}
-				mut tmp := []u8{len: 4096}
-				mut n := 0
-				for {
-					end := head_end(acc)
-					if end < 0 {
-						k := c.read(mut tmp) or { 0 }
-						if k <= 0 {
-							c.close() or {}
-							return
-						}
-						acc << tmp[..k]
-						continue
-					}
-					acc = acc[end..].clone()
-					n++
-					reply, close := script(n)
-					if reply.len > 0 {
-						c.write_string(reply) or {}
-					}
-					if close {
-						c.close() or {}
-						return
-					}
-				}
+				play(mut c, script)
+				c.close() or {}
 			}()
 		}
 	}()
@@ -758,4 +790,367 @@ fn test_client_gone_mid_fetch() {
 		assert st == 200 && body == '/p/ok${i}', body
 		c.close() or {}
 	}
+}
+
+// An upstream whose name now points elsewhere is found again after a failed connect.
+fn test_fetch_resolves_its_host_again_after_a_failed_connect() {
+	up, mut up_stop := start(Options{})
+	defer {
+		up_stop.request()
+	}
+	port := up.all_after_last(':')
+	spec := new_upstream('http://${up}', UpstreamOptions{}) or { panic(err) }
+	// as if the name had pointed at 127.0.0.2 at startup: nothing listens there
+	mut host := spec.dial
+	host.addr = (net.resolve_addrs('127.0.0.2:${port}', .ip, .tcp) or { panic(err) })[0]
+	front, mut stop := serve_on(front_router(), Options{
+		upstreams: [spec]
+	}, false)
+	defer {
+		stop.request()
+	}
+	mut c := dial(front)
+	mut r := Reader{}
+	st, body := get(mut c, mut r, '/f/p/a')
+	assert st == 599 && body == 'connect', body
+	mut last := ''
+	for _ in 0 .. 50 {
+		time.sleep(20 * time.millisecond)
+		st2, body2 := get(mut c, mut r, '/f/p/b')
+		last = '${st2} ${body2}'
+		if st2 == 200 {
+			break
+		}
+	}
+	assert last == '200 /p/b', last
+	c.close() or {}
+}
+
+// --- https upstreams: certificates from testdata/tls (gen.sh says what each is) ---
+
+const tls_testdata = os.join_path(os.dir(@FILE), 'testdata', 'tls')
+const tls_ca = os.join_path(tls_testdata, 'ca.crt')
+const tls_key = os.join_path(tls_testdata, 'up.key')
+
+fn tls_crt(name string) string {
+	return os.join_path(tls_testdata, '${name}.crt')
+}
+
+// start_tls serves up_router over TLS with testdata's certificate name.
+fn start_tls(name string) (string, &Stop) {
+	return serve_listener(up_router(), Options{}, Listener{
+		addr: free_addr()
+		tls:  TlsOptions{
+			cert_file: tls_crt(name)
+			key_file:  tls_key
+		}
+	})
+}
+
+// start_tls_front is start_front with an https upstream at up_addr.
+fn start_tls_front(up_addr string, uo UpstreamOptions) (string, &Stop) {
+	spec := new_upstream('https://${up_addr}', uo) or { panic(err) }
+	return serve_on(front_router(), Options{
+		upstreams: [spec]
+	}, false)
+}
+
+// fetch_once is the answer front gives to one GET, on a connection of its own.
+fn fetch_once(front string, path string) (int, string) {
+	mut c := dial(front)
+	mut r := Reader{}
+	st, body := get(mut c, mut r, path)
+	c.close() or {}
+	return st, body
+}
+
+fn test_https_fetch() {
+	up, mut up_stop := start_tls('up')
+	defer {
+		up_stop.request()
+	}
+	front, mut stop := start_tls_front(up, UpstreamOptions{ ca_file: tls_ca })
+	defer {
+		stop.request()
+	}
+	mut c := dial(front)
+	mut r := Reader{}
+	for i in 0 .. 5 {
+		st, body := get(mut c, mut r, '/f/p/x${i}')
+		assert st == 200 && body == '/p/x${i}', body
+	}
+	st, chained := get(mut c, mut r, '/f-chain')
+	assert st == 200 && chained == '/p/two', chained
+	// a reply and a request of many records
+	st2, big := get(mut c, mut r, '/f/big')
+	assert st2 == 200 && big == 'b'.repeat(100 * 1024)
+	sent := 'r'.repeat(300 * 1024)
+	c.write_string('POST /f-post HTTP/1.1\r\nHost: x\r\nContent-Length: ${sent.len}\r\n\r\n${sent}') or {
+		panic(err)
+	}
+	st3, echoed := r.response(mut c) or { panic(err) }
+	assert st3 == 200 && echoed == sent
+	c.close() or {}
+}
+
+// The certificate is checked against the name in the URL, whatever address it has.
+fn test_https_fetch_by_name() {
+	for name, want in {
+		'up':    '200 /p/x'
+		'other': '599 tls'
+	} {
+		up, mut up_stop := start_tls(name)
+		port := up.all_after_last(':')
+		spec := new_upstream('https://localhost:${port}', UpstreamOptions{ ca_file: tls_ca }) or {
+			panic(err)
+		}
+		assert spec.host == 'localhost:${port}'
+		mut host := spec.dial
+		host.addr = (net.resolve_addrs(up, .ip, .tcp) or { panic(err) })[0] // localhost may be ::1
+		front, mut stop := serve_on(front_router(), Options{
+			upstreams: [spec]
+		}, false)
+		st, body := fetch_once(front, '/f/p/x')
+		assert '${st} ${body}' == want, name
+		stop.request()
+		up_stop.request()
+	}
+}
+
+@[heap]
+struct Seen {
+mut:
+	n u64
+}
+
+// No fetch reaches an upstream whose certificate does not check out, and each answers .tls.
+fn test_https_refuses_an_untrusted_upstream() {
+	mut seen := &Seen{}
+	mut r := &router.Router{}
+	r.add(.get, '/p/*rest', [
+		http1.Handler(fn [mut seen] (mut c http1.Ctx) {
+			stdatomic.add_u64(&seen.n, 1)
+			c.text(200, 'reached')
+		}),
+	]) or { panic(err) }
+	for name, ca in {
+		'expired': tls_ca
+		'other':   tls_ca // another host's
+		'up':      tls_crt('a') // a CA that did not sign it
+	} {
+		up, mut up_stop := serve_listener(r, Options{}, Listener{
+			addr: free_addr()
+			tls:  TlsOptions{
+				cert_file: tls_crt(name)
+				key_file:  tls_key
+			}
+		})
+		front, mut stop := start_tls_front(up, UpstreamOptions{ ca_file: ca })
+		for _ in 0 .. 3 {
+			st, body := fetch_once(front, '/f/p/x')
+			assert st == 599 && body == 'tls', '${name}: ${st} ${body}'
+		}
+		stop.request()
+		up_stop.request()
+	}
+	// the system's CAs did not sign the test certificate either
+	up, mut up_stop := start_tls('up')
+	front, mut stop := start_tls_front(up, UpstreamOptions{})
+	st, body := fetch_once(front, '/f/p/x')
+	assert st == 599 && body == 'tls', body
+	stop.request()
+	up_stop.request()
+	// an upstream that speaks no TLS
+	plain, mut plain_stop := serve_on(r, Options{}, false)
+	front2, mut stop2 := start_tls_front(plain, UpstreamOptions{ ca_file: tls_ca })
+	st2, body2 := fetch_once(front2, '/f/p/x')
+	assert st2 == 599 && body2 == 'tls', body2
+	stop2.request()
+	plain_stop.request()
+	assert stdatomic.load_u64(&seen.n) == 0
+}
+
+fn test_https_ca_files() {
+	// SSL_CERT_FILE takes the place of the system's CAs
+	os.setenv('SSL_CERT_FILE', tls_ca, true)
+	up, mut up_stop := start_tls('up')
+	front, mut stop := start_tls_front(up, UpstreamOptions{})
+	st, body := fetch_once(front, '/f/p/x')
+	assert st == 200 && body == '/p/x', body
+	stop.request()
+	up_stop.request()
+	// a file that was named and cannot be used is an error, not a reason to trust others
+	os.setenv('SSL_CERT_FILE', '/nowhere.pem', true)
+	new_upstream('https://127.0.0.1:1', UpstreamOptions{}) or {
+		assert err.msg().contains('/nowhere.pem')
+		os.unsetenv('SSL_CERT_FILE')
+		for f in ['/nowhere.pem', tls_key] {
+			new_upstream('https://127.0.0.1:1', UpstreamOptions{ ca_file: f }) or { continue }
+			assert false, f
+		}
+		return
+	}
+	assert false
+}
+
+// f_other_next asks upstream 1 when upstream 0 fails.
+fn f_other_next(mut c http1.Ctx) {
+	c.fetch(up0, .get, '/p/first', fn (mut c http1.Ctx, arg u64) {
+		c.fetch(http1.Upstream{
+			id: 1
+		}, .get, '/p/second', f_answer, 0)
+	}, 0)
+}
+
+// A fetch from the callback of a failed handshake starts at once, not at the next event.
+fn test_https_fetch_after_a_failed_handshake() {
+	bad, mut bad_stop := start_tls('expired')
+	good, mut good_stop := start(Options{})
+	mut r := &router.Router{}
+	r.add(.get, '/next', [http1.Handler(f_other_next)]) or { panic(err) }
+	front, mut stop := serve_on(r, Options{
+		upstreams: [
+			new_upstream('https://${bad}', UpstreamOptions{ ca_file: tls_ca }) or { panic(err) },
+			new_upstream('http://${good}', UpstreamOptions{}) or { panic(err) },
+		]
+	}, false)
+	t := time.now()
+	for _ in 0 .. 5 {
+		st, body := fetch_once(front, '/next')
+		assert st == 200 && body == '/p/second', body
+	}
+	assert time.since(t) < time.second, '${time.since(t)}'
+	stop.request()
+	good_stop.request()
+	bad_stop.request()
+}
+
+// An upstream that takes the connection and never shakes hands: the timeout holds.
+fn test_https_handshake_times_out() {
+	mut l := net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
+	addr := (l.addr() or { panic(err) }).str()
+	front, mut stop := start_tls_front(addr, UpstreamOptions{
+		ca_file: tls_ca
+		timeout: time.second
+	})
+	st, body := fetch_once(front, '/f/x')
+	assert st == 599 && body == 'timeout', body
+	stop.request()
+	l.close() or {}
+}
+
+// raw_tls_upstream is raw_upstream over TLS; with notify it sends close_notify before it
+// closes a connection.
+fn raw_tls_upstream(script fn (n int) (string, bool), notify bool) string {
+	addr := free_addr()
+	mut l := mbedtls.new_ssl_listener(addr, mbedtls.SSLConnectConfig{
+		cert:     tls_crt('up')
+		cert_key: tls_key
+		validate: false
+	}) or { panic(err) }
+	spawn fn [script, notify] (mut l mbedtls.SSLListener) {
+		for {
+			mut conn := l.accept() or { continue }
+			spawn fn [script, notify] (mut c mbedtls.SSLConn) {
+				play(mut c, script)
+				if notify {
+					C.mbedtls_ssl_close_notify(&c.ssl)
+				}
+				c.shutdown() or {}
+			}(mut conn)
+		}
+	}(mut l)
+	return addr
+}
+
+fn script_whole_then_close(n int) (string, bool) {
+	return 'HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwhole', true
+}
+
+// A TLS stream that ends without close_notify may have been cut by anyone on the way: a
+// reply that only its end delimits is not whole then.
+fn test_https_reply_shapes() {
+	for notify in [true, false] {
+		for name, script in {
+			'until_close': script_until_close
+			'whole':       script_whole_then_close
+			'cut':         script_cut
+			'retry':       script_retry
+		} {
+			front, mut stop := start_tls_front(raw_tls_upstream(script, notify), UpstreamOptions{
+				ca_file:   tls_ca
+				max_conns: 1
+			})
+			want := match name {
+				'until_close' {
+					if notify { '200 to the end' } else { '599 closed' }
+				}
+				'whole' {
+					'200 whole'
+				}
+				'cut' {
+					'599 closed'
+				}
+				else {
+					'200 ok'
+				}
+			}
+
+			mut c := dial(front)
+			mut r := Reader{}
+			for _ in 0 .. 3 {
+				st, body := get(mut c, mut r, '/f/x')
+				assert '${st} ${body}' == want, '${name}, close_notify ${notify}'
+			}
+			c.close() or {}
+			stop.request()
+		}
+	}
+}
+
+// A session that sealed as many records as one key should takes no more requests.
+fn test_https_connection_wears_out() {
+	os.setenv('VILTRUM_TEST_REKEY_AT', '3', true)
+	front, mut stop := start_tls_front(raw_tls_upstream(script_ordinal, true), UpstreamOptions{
+		ca_file: tls_ca
+	})
+	os.unsetenv('VILTRUM_TEST_REKEY_AT')
+	mut c := dial(front)
+	mut r := Reader{}
+	mut got := ''
+	for _ in 0 .. 7 {
+		_, body := get(mut c, mut r, '/f/x')
+		got += body
+	}
+	assert got == '1231231'
+	c.close() or {}
+	stop.request()
+}
+
+fn test_https_tls12_upstream() {
+	if sh('openssl version').exit_code != 0 {
+		eprintln('skipped: needs openssl')
+		return
+	}
+	addr := free_addr()
+	mut p := os.new_process(os.find_abs_path_of_executable('openssl') or { panic(err) })
+	p.set_args(['s_server', '-accept', addr.all_after_last(':'), '-cert', tls_crt('up'), '-cert_chain',
+		tls_crt('up'), '-key', tls_key, '-tls1_2', '-www', '-quiet'])
+	p.run()
+	defer {
+		p.signal_kill()
+		p.wait()
+	}
+	front, mut stop := start_tls_front(addr, UpstreamOptions{ ca_file: tls_ca })
+	mut last := ''
+	for _ in 0 .. 50 {
+		st, body := fetch_once(front, '/f/')
+		last = '${st} ${body}'
+		if st == 200 {
+			break
+		}
+		time.sleep(50 * time.millisecond) // s_server is starting
+	}
+	assert last.starts_with('200 ') && last.contains('TLSv1.2'), last
+	stop.request()
 }

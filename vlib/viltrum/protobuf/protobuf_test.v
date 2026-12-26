@@ -49,6 +49,8 @@ struct Gaps {
 	b    int // 2
 	c    int @[pb: 7]
 	d    int // 8
+	e    int @[pb] // 9: no number given
+	f    int @['pb: 12']
 }
 
 fn enc[T](v T) []u8 {
@@ -100,9 +102,11 @@ fn test_numbers_follow_position_and_attributes() {
 		b:    2
 		c:    3
 		d:    4
+		e:    5
+		f:    6
 	}
 	b := enc(g)
-	assert b == [u8(0x08), 1, 0x10, 2, 0x38, 3, 0x40, 4]
+	assert b == [u8(0x08), 1, 0x10, 2, 0x38, 3, 0x40, 4, 0x48, 5, 0x60, 6]
 	mut got := Gaps{}
 	assert decode(b, mut got)
 	assert got == Gaps{

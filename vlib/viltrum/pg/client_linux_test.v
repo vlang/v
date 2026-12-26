@@ -1,9 +1,10 @@
-module engine
+module pg
 
 import crypto.md5
 import net
 import os
 import time
+import viltrum.engine
 import viltrum.http1
 import viltrum.router
 
@@ -412,28 +413,31 @@ fn q_router() &router.Router {
 	return r
 }
 
-fn start_q(pg_addr string, password string, po PgOptions, h2 bool) (string, &Stop) {
+fn start_q(pg_addr string, password string, po Options, h2 bool) (string, &engine.Stop) {
 	mut spec := new_postgres('postgres://bench:${password}@${pg_addr}/bench', po) or { panic(err) }
 	spec.stmts << ['SELECT $1, $2, $3', 'FAIL', 'ROWS', 'HANG']
 	return start_db(spec, q_router(), h2)
 }
 
-fn start_db(spec PgSpec, r &router.Router, h2 bool) (string, &Stop) {
+fn start_db(spec &Spec, r &router.Router, h2 bool) (string, &engine.Stop) {
 	addr := free_addr()
-	mut stop := new_stop()
-	o := Options{
-		workers:        2
-		handle_signals: false
-		stop:           stop
-		send_date:      false
-		postgres:       [spec]
+	mut stop := engine.new_stop()
+	unsafe {
+		spec.id = 0 // the only driver: Statement.db and Redis.id 0
 	}
-	ls := [Listener{
+	o := engine.Options{
+		workers:          2
+		handle_signals:   false
+		stop:             stop
+		send_date:        false
+		driver_factories: [factory(spec)]
+	}
+	ls := [engine.Listener{
 		addr:  addr
 		http2: h2
 	}]
 	spawn fn [ls, r, o] () {
-		serve_listeners(ls, r, o) or { eprintln(err) }
+		engine.serve_listeners(ls, r, o) or { eprintln(err) }
 	}()
 	for _ in 0 .. 100 {
 		mut c := net.dial_tcp(addr) or {
@@ -530,8 +534,8 @@ fn roundtrip(fd int, req string, mut buf []u8, want int) {
 // in this process too, allocates nothing per query either). First in the file, so no
 // earlier test's server is still shutting down.
 fn test_query_allocates_nothing() {
-	pg := fake_pg('')
-	front, mut stop := start_q(pg, '', PgOptions{}, false)
+	fake := fake_pg('')
+	front, mut stop := start_q(fake, '', Options{}, false)
 	defer {
 		stop.request()
 	}
@@ -555,8 +559,8 @@ fn test_query_allocates_nothing() {
 }
 
 fn test_query_parameters_rows_and_errors() {
-	pg := fake_pg('pw')
-	front, mut stop := start_q(pg, 'pw', PgOptions{}, false)
+	fake := fake_pg('pw')
+	front, mut stop := start_q(fake, 'pw', Options{}, false)
 	defer {
 		stop.request()
 	}
@@ -586,8 +590,8 @@ fn test_query_parameters_rows_and_errors() {
 // Queries from many clients at once share a single connection per worker: they are
 // pipelined, and each result reaches the request that asked for it.
 fn test_queries_are_pipelined() {
-	pg := fake_pg('')
-	front, mut stop := start_q(pg, '', PgOptions{
+	fake := fake_pg('')
+	front, mut stop := start_q(fake, '', Options{
 		max_conns:    1
 		max_pipeline: 4
 	}, false)
@@ -616,9 +620,9 @@ fn test_queries_are_pipelined() {
 }
 
 fn test_query_failures() {
-	pg := fake_pg('')
+	fake := fake_pg('')
 	// timeout: checked once a second, so 1 s answers within about 2
-	front, mut stop := start_q(pg, '', PgOptions{
+	front, mut stop := start_q(fake, '', Options{
 		timeout:    time.second
 		max_result: 1000
 	}, false)
@@ -640,7 +644,7 @@ fn test_query_failures() {
 	assert st4 == 200 && body4 == '6|again|~', body4
 	c.close() or {}
 	// nobody listening
-	front2, mut stop2 := start_q(free_addr(), '', PgOptions{}, false)
+	front2, mut stop2 := start_q(free_addr(), '', Options{}, false)
 	defer {
 		stop2.request()
 	}
@@ -651,7 +655,7 @@ fn test_query_failures() {
 	c2.close() or {}
 	// a wrong password
 	pg3 := fake_pg('right')
-	front3, mut stop3 := start_q(pg3, 'wrong', PgOptions{}, false)
+	front3, mut stop3 := start_q(pg3, 'wrong', Options{}, false)
 	defer {
 		stop3.request()
 	}
@@ -668,8 +672,8 @@ fn test_h2c_query() {
 		eprintln('skip: curl with HTTP/2 not found')
 		return
 	}
-	pg := fake_pg('')
-	front, mut stop := start_q(pg, '', PgOptions{}, true)
+	fake := fake_pg('')
+	front, mut stop := start_q(fake, '', Options{}, true)
 	defer {
 		stop.request()
 	}
@@ -894,13 +898,13 @@ fn r_router() &router.Router {
 	return r
 }
 
-fn start_r(url string, po PgOptions, h2 bool) (string, &Stop) {
+fn start_r(url string, po Options, h2 bool) (string, &engine.Stop) {
 	spec := new_redis(url, po) or { panic(err) }
 	return start_db(spec, r_router(), h2)
 }
 
 fn test_redis_allocates_nothing() {
-	front, mut stop := start_r('redis://${fake_redis('')}', PgOptions{}, false)
+	front, mut stop := start_r('redis://${fake_redis('')}', Options{}, false)
 	defer {
 		stop.request()
 	}
@@ -924,7 +928,7 @@ fn test_redis_allocates_nothing() {
 }
 
 fn test_redis_commands() {
-	front, mut stop := start_r('redis://:pw@${fake_redis('pw')}/3', PgOptions{}, false)
+	front, mut stop := start_r('redis://:pw@${fake_redis('pw')}/3', Options{}, false)
 	defer {
 		stop.request()
 	}
@@ -958,7 +962,7 @@ fn test_redis_commands() {
 }
 
 fn test_redis_pipelined() {
-	front, mut stop := start_r('redis://${fake_redis('')}', PgOptions{
+	front, mut stop := start_r('redis://${fake_redis('')}', Options{
 		max_conns:    1
 		max_pipeline: 4
 	}, false)
@@ -986,7 +990,7 @@ fn test_redis_pipelined() {
 }
 
 fn test_redis_failures() {
-	front, mut stop := start_r('redis://${fake_redis('')}', PgOptions{
+	front, mut stop := start_r('redis://${fake_redis('')}', Options{
 		timeout:    time.second
 		max_result: 1000
 	}, false)
@@ -1005,7 +1009,7 @@ fn test_redis_failures() {
 	assert st4 == 200 && body4 == 'xxxxxxxxxx', body4
 	c.close() or {}
 	// nobody listening
-	front2, mut stop2 := start_r('redis://${free_addr()}', PgOptions{}, false)
+	front2, mut stop2 := start_r('redis://${free_addr()}', Options{}, false)
 	defer {
 		stop2.request()
 	}
@@ -1015,7 +1019,7 @@ fn test_redis_failures() {
 	assert st5 == 599 && body5 == 'connect:', body5
 	c2.close() or {}
 	// a wrong password
-	front3, mut stop3 := start_r('redis://:wrong@${fake_redis('right')}', PgOptions{}, false)
+	front3, mut stop3 := start_r('redis://:wrong@${fake_redis('right')}', Options{}, false)
 	defer {
 		stop3.request()
 	}
@@ -1027,14 +1031,48 @@ fn test_redis_failures() {
 }
 
 fn test_redis_url() {
-	s := new_redis('redis://u:p@127.0.0.1:7000/2', PgOptions{}) or { panic(err) }
+	s := new_redis('redis://u:p@127.0.0.1:7000/2', Options{}) or { panic(err) }
 	assert s.redis && s.user == 'u' && s.password == 'p' && s.database == '2'
-	s2 := new_redis('redis://127.0.0.1', PgOptions{}) or { panic(err) }
+	s2 := new_redis('redis://127.0.0.1', Options{}) or { panic(err) }
 	assert s2.password == '' && s2.database == ''
-	if _ := new_redis('rediss://127.0.0.1', PgOptions{}) {
+	if _ := new_redis('rediss://127.0.0.1', Options{}) {
 		assert false
 	}
-	if _ := new_redis('redis://127.0.0.1/x', PgOptions{}) {
+	if _ := new_redis('redis://127.0.0.1/x', Options{}) {
 		assert false
 	}
+}
+
+// A Redis that moves (a failover, a managed service's new address): the connection that
+// cannot reach the old address has the name resolved again, off the event loop, and a
+// later connection reaches the new one.
+fn test_redis_resolves_its_host_again_after_a_lost_connection() {
+	addr := fake_redis('')
+	port := addr.all_after_last(':')
+	good := new_redis('redis://${addr}', Options{ max_conns: 1 }) or { panic(err) }
+	// as if the name had pointed at 127.0.0.2 at startup: nothing listens there
+	spec := &Spec{
+		...*good
+		host: engine.new_host_addr(addr, (net.resolve_addrs('127.0.0.2:${port}', .ip, .tcp) or {
+			panic(err)
+		})[0])
+	}
+	srv, mut stop := start_db(spec, r_router(), false)
+	defer {
+		stop.request()
+	}
+	mut c := dial(srv)
+	mut r := Reader{}
+	st, body := get(mut c, mut r, '/r/ECHO/a')
+	assert st == 599 && body.starts_with('connect'), body
+	mut last := ''
+	for _ in 0 .. 50 {
+		time.sleep(20 * time.millisecond)
+		st2, body2 := get(mut c, mut r, '/r/ECHO/b')
+		last = '${st2} ${body2}'
+		if st2 == 200 {
+			break
+		}
+	}
+	assert last == '200 b', last
 }

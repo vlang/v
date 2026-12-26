@@ -35,6 +35,16 @@ fn refuse(status int, reason string) IError {
 	})
 }
 
+// take keeps a refusal in e for the int-returning parsers, which return -2 for it: a
+// `!int` result costs a copy per request on success. Cold, like refuse.
+fn (mut e HttpError) take(err IError) int {
+	e = HttpError{
+		status: err.code()
+		reason: err.msg()
+	}
+	return -2
+}
+
 // Span is a byte range of a buffer; start < 0 means absent.
 pub struct Span {
 pub:
@@ -53,9 +63,9 @@ pub mut:
 	head_end        int // index just past CRLFCRLF; 0 until the head is complete
 	content_length  int
 	chunked         bool
-	chunk           ChunkScan
-	expect_continue bool
 	continue_sent   bool
+	expect_continue bool
+	chunk           ChunkScan
 }
 
 // reset clears the framing state before the next message.
@@ -310,21 +320,34 @@ fn parse_content_length(b []u8) ?i64 {
 // It fills h when the head first becomes complete. Keep h and f together
 // across partial reads and call f.reset() between messages.
 pub fn frame_fast(buf []u8, mut f Frame, mut h Head, lim Limits) !int {
+	mut e := HttpError{}
+	n := frame_fast_n(buf, mut f, mut h, lim, mut e)
+	if n == -2 {
+		// a new HttpError: casting e itself would move it to the heap on every call
+		return refuse(e.status, e.reason)
+	}
+	return n
+}
+
+// frame_fast_n is frame_fast without the Result, for the engine: the message length,
+// -1 if more bytes are needed, or -2 when the request is refused, with the reason in e.
+pub fn frame_fast_n(buf []u8, mut f Frame, mut h Head, lim Limits, mut e HttpError) int {
 	if f.head_end == 0 {
-		head_end := parse_head_fast(buf, mut h) or {
-			if err.code() == -1 {
-				if buf.len > lim.max_header_bytes {
-					return oversized_head(buf, lim.max_header_bytes)
-				}
-				return -1
+		head_end := head_fast(buf, mut h, mut e)
+		if head_end == -1 {
+			if buf.len > lim.max_header_bytes {
+				return e.take(oversized_head(buf, lim.max_header_bytes))
 			}
-			return err
+			return -1
+		}
+		if head_end < 0 {
+			return head_end
 		}
 		if head_end > lim.max_header_bytes {
-			return oversized_head(buf, lim.max_header_bytes)
+			return e.take(oversized_head(buf, lim.max_header_bytes))
 		}
 		if h.nfields > lim.max_headers {
-			return refuse(431, 'too many header fields')
+			return e.take(refuse(431, 'too many header fields'))
 		}
 		f.head_end = head_end
 		f.chunked = h.chunked
@@ -335,12 +358,12 @@ pub fn frame_fast(buf []u8, mut f Frame, mut h Head, lim Limits) !int {
 		} else {
 			f.content_length = if h.content_length < 0 { 0 } else { h.content_length }
 			if f.content_length > lim.max_body_bytes {
-				return refuse(413, 'payload too large')
+				return e.take(refuse(413, 'payload too large'))
 			}
 		}
 	}
 	if f.chunked {
-		return frame_chunked(buf, mut f, lim)
+		return frame_chunked(buf, mut f, lim) or { e.take(err) }
 	}
 	total := f.head_end + f.content_length
 	if buf.len < total {
