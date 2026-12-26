@@ -55,26 +55,55 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
 	if op !in [.eq, .ne] { return g.failure(node, 'unsupported string operator') }
-	// Equal lengths plus pointwise agreement is exact when one length is
-	// known. Never compare unconstrained bytes past the end of a string.
+	// A symbolic read through hundreds of nested stores can exhaust the
+	// solver budget even for two identical literals.
+	if left.term in g.long_literals && right.term in g.long_literals {
+		same := g.long_literals[left.term] == g.long_literals[right.term]
+		return Value{ typ: .boolean, term: (same == (op == .eq)).str() }
+	}
+	// Compare only bytes inside both strings. A shared byte lookup needs
+	// only the length check, including for a copy of a symbolic string.
+	mut equal := '(= ${left.length} ${right.length})'
 	count := if left.fixed_length >= 0 && left.fixed_length <= max_text_parts {
 		left.fixed_length
 	} else {
 		right.fixed_length
 	}
-	if count < 0 || count > max_text_parts {
-		// Without a known length the bytes are not compared: equal strings
-		// have equal lengths, and otherwise the result is unknown.
-		bytes := g.fresh_scalar(g.source_text(node), .boolean)
-		equal := '(and (= ${left.length} ${right.length}) ${bytes.term})'
-		return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
+	symbolic := count < 0 || count > max_text_parts
+	if left.term != right.term {
+		if symbolic {
+			equal = g.path_and(equal, g.symbolic_bytes_equal(left, right))
+		} else {
+			for i in 0 .. count {
+				index := '(_ bv${i} ${g.word_bits})'
+				equal = g.path_and(equal, '(= ${left.element_at(index)} ${right.element_at(index)})')
+			}
+		}
 	}
-	mut equal := '(= ${left.length} ${right.length})'
-	for i in 0 .. count {
-		index := '(_ bv${i} ${g.word_bits})'
-		equal = g.path_and(equal, '(= ${left.element_at(index)} ${right.element_at(index)})')
+	result := g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
+	if symbolic {
+		// Report the comparison result, not the solver's internal byte index.
+		g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
 	}
-	return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
+	return result
+}
+
+// symbolic_bytes_equal compares equal-length strings without unrolling their bytes.
+// A fresh index per comparison lets a counterexample choose any differing byte.
+// Matching at one index does not imply equality. Comparing the ends as well lets
+// the solver prove inequality when the first or last bytes differ.
+fn (mut g Generator) symbolic_bytes_equal(left Value, right Value) string {
+	first := g.zero_term(.integer)
+	last := '(bvsub ${left.length} (_ bv1 ${g.word_bits}))'
+	index := 'v${g.next_symbol}'
+	g.next_symbol++
+	g.definitions << '(declare-fun ${index} () ${g.sort(.integer)})'
+	same := '(= ${left.element_at(index)} ${right.element_at(index)})'
+	mut agree := '(=> (bvult ${index} ${left.length}) ${same})'
+	for position in [first, last] {
+		agree = g.path_and(agree, '(= ${left.element_at(position)} ${right.element_at(position)})')
+	}
+	return g.path_or('(= ${left.length} ${first})', agree)
 }
 
 // string_interpolation evaluates every interpolated expression with its own

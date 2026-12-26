@@ -754,8 +754,11 @@ or that has an array or map literal in a field, which V builds first.
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
 visits the bytes of an immutable string. Equality and inequality are exact when one byte
-length is known and at most 256; otherwise equal strings only have equal lengths, and the
-result is unknown. An `if` expression can choose between strings. A symbolic byte lookup can
+length is known and at most 256 or both operands are ordinary string literals. Otherwise,
+the solver can disprove equality by finding a length difference or any in-bounds byte that
+differs. This lets it prove, for example, that `s[..] == s`. Different lengths or different
+first or last bytes also establish inequality. A difference confined to interior bytes can leave
+inequality unproved. An `if` expression can choose between strings. A symbolic byte lookup can
 expand up to 256 concatenations and conditional choices, counting reused parts each time.
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
 negative, in order and at most the length, and reads the same bytes. `s#[i..j]` of a string or
