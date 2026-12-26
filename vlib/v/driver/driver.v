@@ -5794,6 +5794,34 @@ fn v_has_explicit_lto_flag(flags []string) bool {
 	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
 }
 
+// v_lto_flags_request_lto follows the C driver's last LTO option. An operand
+// like the argument of -Xlinker is not a compiler option.
+fn v_lto_flags_request_lto(flags []string) bool {
+	mut requested := false
+	mut i := 0
+	for i < flags.len {
+		flag := flags[i]
+		if c_flag_consumes_next_operand(flag) || flag in ['-x', '-Xclang', '-mllvm'] {
+			i += 2
+			continue
+		}
+		if flag == '-fno-lto' {
+			requested = false
+		} else if flag == '-flto' || flag.starts_with('-flto=') {
+			requested = true
+		}
+		i++
+	}
+	return requested
+}
+
+// Use the same order as compiler_args for both the probe and the final link.
+fn v_plan_links_lto(before_inputs []string, after_inputs []string) bool {
+	mut flags := before_inputs.clone()
+	flags << after_inputs
+	return v_lto_flags_request_lto(flags)
+}
+
 fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	omit_libc := options.no_system_libc || (options.is_freestanding && !options.freestanding_with_libc)
 	mut before_inputs := options.environment_c_flags.clone()
@@ -5825,9 +5853,6 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	lto := '-flto' in automatic_flags && !options.is_o && !omit_libc && !options.race
 		&& options.lto_link != .without_lto
 	before_inputs << automatic_flags.filter(it != '-flto' || lto)
-	if lto && options.lto_link == .lld {
-		before_inputs << '-fuse-ld=lld'
-	}
 	// ThinLTO lets Clang inline hot compiler helpers across the generated C units.
 	// Honor explicit LTO flags from any of the compile or link flag sources.
 	if options.parallel_selfhost && options.parallel_cc && options.c_compiler == 'clang'
@@ -5953,6 +5978,10 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		after_inputs << options.link_ld_flags
 		after_inputs << v_mingw_static_runtime_flags(options.target_os, options.c_compiler,
 			options.is_tcc, options.is_freestanding)
+		// Dependencies and linker flags can override the automatic -prod setting.
+		if options.lto_link == .lld && v_plan_links_lto(before_inputs, after_inputs) {
+			before_inputs << '-fuse-ld=lld'
+		}
 	}
 	return V3CCompilerFlagPlan{
 		before_inputs: before_inputs
@@ -19863,7 +19892,8 @@ pub fn run(args []string) {
 		}
 		mut c_flag_plan := v_c_compiler_flag_plan(c_flag_options)
 		if effective_c_compiler == 'clang' && prefs.normalized_target_os() == 'windows'
-			&& !c_only && !output_cross_c && '-flto' in c_flag_plan.before_inputs {
+			&& !c_only && !output_cross_c && !is_o
+			&& v_plan_links_lto(c_flag_plan.before_inputs, c_flag_plan.after_inputs) {
 			// Only a clang that targets MinGW is probed, and only for a `-flto` link.
 			lto_link := v_windows_clang_lto_link(c_compiler, c_flag_options, cc_dir)
 			if lto_link != .default_linker {
