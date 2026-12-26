@@ -50,7 +50,10 @@ pub mut:
 	backend             string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
-	ccompiler           string = 'gcc'
+	// ownership_mode marks an explicit `-ownership` user build, as opposed to a
+	// compiler built with `-d ownership` to provide the checker.
+	ownership_mode bool
+	ccompiler      string = 'gcc'
 	// c_std is the selected ISO or GNU C standard, e.g. "c11" or "gnu11".
 	// Empty keeps the historical gnu11 default.
 	c_std string

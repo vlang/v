@@ -3573,6 +3573,12 @@ fn (p &Parser) struct_access_is_modifier() bool {
 		return false
 	}
 	after := lookahead.scan()
+	after_lit := lookahead.lit
+	if after == .name && after_lit == next_lit {
+		// `mut thread thread` names the field `thread`, like `mut i64 i64`,
+		// rather than a field named `mut` of the composite type `thread thread`.
+		return true
+	}
 	if interface_param_token_continues_type(next, next_lit, after) || after == .dot {
 		return false
 	}

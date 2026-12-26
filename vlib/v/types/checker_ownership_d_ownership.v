@@ -5206,7 +5206,8 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			}
 		}
 	}
-	if tc.autofree_mode && unalias_type(tc.parse_type(fn_node.typ)) is Array {
+	if (tc.autofree_mode || tc.ownership_mode)
+		&& unalias_type(tc.parse_type(fn_node.typ)) is Array {
 		has_return, all_fresh := tc.ownership_prescan_fresh_array_returns(fn_node, local_types)
 		if has_return && (all_fresh || tc.ownership_prescan_returns_local_array(fn_node)) {
 			st.own_summaries()
@@ -5325,7 +5326,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 				rhs = tc.a.child(rhs_node, 0)
 			}
 			if declared || tc.a.node(rhs).kind !in [.array_init, .array_literal]
-				|| !tc.ownership_array_uses_only_append(*tc.a.node(rhs), result.value, false) {
+				|| !tc.ownership_array_uses_only_append(*tc.a.node(rhs), result.value, false, false) {
 				return false
 			}
 			mut typ := unalias_type(tc.resolve_type(rhs))
@@ -5349,7 +5350,8 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 				return false
 			}
 			declared = true
-		} else if !tc.ownership_array_uses_only_append(*child, result.value, declared) {
+		} else if !tc.ownership_array_uses_only_append(*child, result.value, declared,
+			declared && !elems_need_proof) {
 			return false
 		} else if elems_need_proof
 			&& !tc.ownership_prescan_appends_are_fresh(fn_node, *child, result.value, call_locals, []string{}, local_types) {
@@ -5819,7 +5821,9 @@ fn (mut tc TypeChecker) ownership_prescan_container_type(fn_node flat.Node, id f
 }
 
 // An earlier return, alias or reassignment invalidates the freshness proof.
-fn (tc &TypeChecker) ownership_array_uses_only_append(node flat.Node, name string, declared bool) bool {
+// When allow_index_write is set, `name[i] = value` writes into the local's own
+// fresh backing storage without giving away its root.
+fn (tc &TypeChecker) ownership_array_uses_only_append(node flat.Node, name string, declared bool, allow_index_write bool) bool {
 	if node.kind == .return_stmt {
 		// An early `return []` gives the caller a new empty array instead.
 		return node.children_count == 1
@@ -5827,6 +5831,27 @@ fn (tc &TypeChecker) ownership_array_uses_only_append(node flat.Node, name strin
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
+	}
+	if allow_index_write && declared && node.kind == .index_assign && node.children_count >= 2 {
+		lhs := tc.a.child_node(&node, 0)
+		if lhs.kind == .index && lhs.children_count > 0 {
+			base := tc.a.child_node(lhs, 0)
+			if base.kind == .ident && base.value == name {
+				// Only the base is a write. Computing an index can also pass the
+				// array to another function, as in `out[save(out)] = 1`.
+				for i in 1 .. lhs.children_count {
+					if !tc.ownership_array_uses_only_append(*tc.a.child_node(lhs, i), name, declared, allow_index_write) {
+						return false
+					}
+				}
+				for i in 1 .. node.children_count {
+					if !tc.ownership_array_uses_only_append(*tc.a.child_node(&node, i), name, declared, allow_index_write) {
+						return false
+					}
+				}
+				return true
+			}
+		}
 	}
 	for i in 0 .. node.children_count {
 		child := tc.a.child_node(&node, i)
@@ -5838,7 +5863,7 @@ fn (tc &TypeChecker) ownership_array_uses_only_append(node flat.Node, name strin
 			&& tc.ownership_prescan_array_method_receiver(*child, name) != '' {
 			continue
 		}
-		if !tc.ownership_array_uses_only_append(*child, name, declared) {
+		if !tc.ownership_array_uses_only_append(*child, name, declared, allow_index_write) {
 			return false
 		}
 	}

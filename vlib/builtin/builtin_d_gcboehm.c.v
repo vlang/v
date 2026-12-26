@@ -85,7 +85,13 @@ $if !no_gc_threads ? {
 	}
 }
 
-$if use_bundled_libgc ? {
+// A reloaded Linux library must allocate through the executable's collector.
+// Its own code and globals remain local, including updated function bodies.
+$if linux && livemain ? {
+	#flag -rdynamic
+}
+
+$if use_bundled_libgc ?&& !(linux && sharedlive ?) {
 	#flag -I @VEXEROOT/thirdparty/libgc/include
 	#flag -DALL_INTERIOR_POINTERS=1
 	$if windows && tinyc {
@@ -100,7 +106,11 @@ $if use_bundled_libgc ? {
 	}
 }
 
-$if dynamic_boehm ? {
+$if linux && sharedlive ? {
+	#flag -I @VEXEROOT/thirdparty/libgc/include
+	#flag -DGC_BUILTIN_ATOMIC=1
+	#flag -Wl,-Bsymbolic
+} $else $if dynamic_boehm ? {
 	$if windows {
 		$if tinyc {
 			#flag -I @VEXEROOT/thirdparty/libgc/include
