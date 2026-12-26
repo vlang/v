@@ -313,3 +313,69 @@ valid after a scoped arena or preallocation scope is released. As elsewhere, an
 explicit IANA-zoned `Time` retains its `Location` and shares that object's lifetime.
 Fallback loaders run outside the registry lock. Use `utc()` for clocks inside a
 loader; recursive local-clock loading is rejected rather than waiting on itself.
+
+## Calendar systems
+
+The Gregorian `Time` type is unchanged. A calendar-aware layer lives next to
+it, modelled on Temporal: a date is stored as a day number since
+1970-01-01, and a calendar only decides how that day is named and how months
+and years are counted.
+
+```v ignore
+import time
+
+d := time.plain_date(time.DateFields{
+	year: 1403
+	month: 1
+	day: 1
+}, .persian)!
+println(d.fields()!.month_code) // M01
+println(d.to_string())          // 2024-03-20[u-ca=persian]
+```
+
+`CalendarKind` uses the CLDR identifiers (`iso8601`, `gregory`, `julian`,
+`buddhist`, `japanese`, `roc`, `persian`, `indian`, `coptic`, `ethiopic`,
+`ethioaa`, `hebrew`, `islamic-civil`, `islamic-tbla`, `islamic-umalqura`,
+`islamic-rgsa`, `chinese`, `dangi`). `calendar_from_id` resolves them.
+
+`DateFields.month_code` is stable across years (`M05L` is a leap month),
+while `month` is the position inside the year. `era` and `era_year` are
+optional, because not every calendar uses eras.
+
+The main types are `PlainDate`, `PlainTime`, `PlainDateTime`, `Instant`,
+`ZonedDateTime`, `CalendarDuration`, `PlainYearMonth` and `PlainMonthDay`.
+`PlainDate`, `PlainDateTime` and `ZonedDateTime` carry a `CalendarKind`;
+`Instant` does not. `ZonedDateTime` pairs an `Instant` with a
+`time.Location` and a calendar.
+
+```v ignore
+z := time.parse_zoned_date_time(
+	'2024-03-20T12:00:00+03:30[Asia/Tehran][u-ca=persian]'
+)!
+println(z.plain_date()!.to_string())
+```
+
+Conversions to and from the existing type are explicit:
+`plain_date_from_time`, `plain_date_time_from_time`,
+`zoned_date_time_from_time`, `instant_from_time`, and the corresponding
+`to_time()` methods.
+
+Calendar arithmetic uses `CalendarDuration` (years, months, weeks, days plus
+exact time units), because a month is not a fixed number of days.
+`PlainDate.add` applies calendar units in the calendar, then days. Time units
+are rejected on a date-only value.
+
+The ISO 8601 / RFC 9557 representation is used by `to_string()` and the
+`parse_*` functions, including `[u-ca=...]` and `[Zone/Name]` annotations.
+
+`PlainDate` also provides `start_of_month`, `end_of_month`, `start_of_year`,
+`end_of_year`, `start_of_week`, `end_of_week`, `weeks_in_month`,
+`weeks_in_year`, `min`, `max`, `is_same_day`, `is_same_month`, `is_same_year`
+and the projection helpers `to_plain_date_time`, `to_plain_year_month` and
+`to_plain_month_day`. `Location` exposes `transition_at`, `next_transition`,
+`previous_transition`, `offset_bounds` and `possible_instants`.
+
+Locale-aware formatting lives in the `time.locale` submodule, with data for
+`en`, `fa`, `ar`, `he`, `ja`, `zh`, `hi` and `th`, BCP 47 region/script
+handling, `u-ca`, `u-nu` and `u-hc` extensions, `format_to_parts`,
+`format_range`, `week_info` and relative time.
