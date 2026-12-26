@@ -850,7 +850,9 @@ pub fn (db &DB) prepare(query string) !StmtHandle {
 
 	mut code := C.mysql_stmt_prepare(stmt, query.str, query.len)
 	if code != 0 {
-		throw_mysql_stmt_error(stmt)!
+		failure := error_with_code(get_stmt_error_msg(stmt), get_stmt_errno(stmt))
+		C.mysql_stmt_close(stmt)
+		return failure
 	}
 
 	return StmtHandle{
@@ -877,6 +879,11 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 	defer {
 		guard.release()
 	}
+	expected := C.mysql_stmt_param_count(stmt.stmt)
+	// Keep accepting the legacy [''] sentinel for zero-parameter queries.
+	if u64(params.len) != expected && !(expected == 0 && params == ['']) {
+		return error('db.mysql: expected ${expected} parameters, got ${params.len}')
+	}
 	mut bind_params := []C.MYSQL_BIND{}
 	for param in params {
 		bind := C.MYSQL_BIND{
@@ -889,20 +896,46 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 		bind_params << bind
 	}
 
-	mut response := C.mysql_stmt_bind_param(stmt.stmt, &C.MYSQL_BIND(bind_params.data))
-	if response == true {
+	if expected > 0 && C.mysql_stmt_bind_param(stmt.stmt, &C.MYSQL_BIND(bind_params.data)) {
 		throw_mysql_stmt_error(stmt.stmt)!
 	}
-
-	mut code := C.mysql_stmt_execute(stmt.stmt)
-	if code != 0 {
+	if C.mysql_stmt_execute(stmt.stmt) != 0 {
 		throw_mysql_stmt_error(stmt.stmt)!
 	}
+	first := stmt.read_first_result() or {
+		stmt.drain_results() or {}
+		return err
+	}
+	stmt.drain_results()!
+	return first
+}
 
+// A CALL may yield additional row sets and a final status result. Keep the
+// connection guard until every result is released, including an empty first
+// result. The public API returns only the first row set.
+fn (stmt &StmtHandle) drain_results() ! {
+	for {
+		if C.mysql_stmt_free_result(stmt.stmt) {
+			throw_mysql_stmt_error(stmt.stmt)!
+		}
+		status := C.mysql_stmt_next_result(stmt.stmt)
+		if status < 0 {
+			return
+		}
+		if status > 0 {
+			throw_mysql_stmt_error(stmt.stmt)!
+		}
+	}
+}
+
+fn (stmt &StmtHandle) read_first_result() !RowSet {
 	query_metadata := C.mysql_stmt_result_metadata(stmt.stmt)
 	// If the query returns no metadata we have no data to return
 	// This happens in insert queries
 	if query_metadata == nil {
+		if C.mysql_stmt_errno(stmt.stmt) != 0 {
+			throw_mysql_stmt_error(stmt.stmt)!
+		}
 		return RowSet{}
 	}
 	metadata := Result{query_metadata}
@@ -927,11 +960,16 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 	}
 
 	mut rows := []Row{}
-	response = C.mysql_stmt_bind_result(stmt.stmt, &C.MYSQL_BIND(binds.data))
+	if C.mysql_stmt_bind_result(stmt.stmt, &C.MYSQL_BIND(binds.data)) {
+		throw_mysql_stmt_error(stmt.stmt)!
+	}
 	for {
-		code = C.mysql_stmt_fetch(stmt.stmt)
+		code := C.mysql_stmt_fetch(stmt.stmt)
 		if code == mysql_no_data {
 			break
+		}
+		if code != 0 && code != mysql_data_truncated {
+			throw_mysql_stmt_error(stmt.stmt)!
 		}
 		lengths := length[0..num_cols].clone()
 		mut row := Row{}
@@ -952,7 +990,10 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 			}
 			binds[i].buffer = data
 			binds[i].buffer_length = l
-			code = C.mysql_stmt_fetch_column(stmt.stmt, unsafe { &binds[i] }, i, 0)
+			if C.mysql_stmt_fetch_column(stmt.stmt, unsafe { &binds[i] }, i, 0) != 0 {
+				unsafe { free(data) }
+				throw_mysql_stmt_error(stmt.stmt)!
+			}
 			// The column may contain embedded NUL bytes, so use the exact length
 			// instead of strlen-based `vstring()`; `.clone()` owns the bytes before
 			// the temporary buffer is freed.

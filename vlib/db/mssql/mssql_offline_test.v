@@ -68,6 +68,31 @@ fn test_indicator_is_null_32_matches_narrow_sqllen_write() {
 	assert !indicator_is_null_32(i64(0x0000_0001_0000_0000))
 }
 
+fn test_prepared_stmt_rejects_exec_after_close() {
+	// A zero handle never reaches ODBC: the closed check runs first.
+	mut stmt := PreparedStmt{}
+	stmt.close()
+	stmt.close() // idempotent
+	if _ := stmt.exec([]) {
+		assert false, 'exec after close must fail'
+	} else {
+		assert err.msg() == 'mssql: prepared statement is closed'
+	}
+}
+
+fn test_prepared_stmt_validates_parameter_count() {
+	// The count is fixed by SQLNumParams at prepare time; a mismatch would
+	// otherwise reuse stale bindings from an earlier execution.
+	mut stmt := PreparedStmt{
+		param_count: 2
+	}
+	if _ := stmt.exec(['one']) {
+		assert false, 'a parameter count mismatch must fail'
+	} else {
+		assert err.msg() == 'mssql: prepared statement expects 2 parameter(s), got 1'
+	}
+}
+
 fn test_reserve_param_indicators_keeps_addresses_stable() {
 	// ODBC retains every indicator address handed to SQLBindParameter until
 	// SQLExecute, so exec preallocates all storage before the first bind.

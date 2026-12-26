@@ -201,6 +201,24 @@ defer { conn.close() or {} }
 rows := conn.exec('select 1')!
 ```
 
+## Prepared Statements
+
+`Conn.prepare(name, query, num_params)` compiles a named statement on one
+connection, `exec_prepared`/`exec_prepared_result` run it, and `deallocate`
+releases it. Statements are session-scoped, so all of these calls must use the
+same pinned connection:
+
+```v ignore
+mut c := db.conn()!
+defer { c.close() or {} }
+c.prepare('find_user', 'select * from users where id = $1', 1)!
+defer { c.deallocate('find_user') or {} }
+rows := c.exec_prepared('find_user', ['42'])!
+```
+
+`num_params` is the highest `$n` placeholder used by the query. Pass zero to
+let PostgreSQL infer the parameters.
+
 ## Result Column Metadata
 
 Queries made with `exec_result()`, `exec_param_many_result()`, or
