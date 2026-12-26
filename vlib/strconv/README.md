@@ -140,7 +140,8 @@ the destination builder can allocate. The `str_intp` runtime uses this path for 
 `f32` and `f64` values, including field width, sign, zero padding, and uppercase formats.
 For unpadded interpolation operands with up to 126 fractional digits, the C compiler uses
 bounded stack buffers until concatenation copies them into the result, preserving its existing
-rounding behaviour.
+rounding behaviour: it pads the shortest decimal representation when it fits the requested
+precision and rounds the exact value, half away from zero, when digits must be discarded.
 
 `write_dec` and `write_dec_u` write a decimal integer into a caller-provided `[]u8`
 buffer. They return the number of bytes written, or `-1` when the buffer is too small.

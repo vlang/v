@@ -25865,15 +25865,12 @@ fn (g &FlatGen) uses_msvcrt_float_printf() bool {
 		&& (g.ccompiler == 'tinyc' || g.ccompiler.to_lower().contains('tcc'))
 }
 
-// float_exact_snprintf_helpers replace the C library's finite `%.*e`/`%.*g` where it is
-// not correctly rounded, so that e and g interpolation print the same text as with glibc:
-// the exact decimal value of the double, rounded half to even. Like strconv's
-// exact_float_decimal_digits, they multiply the binary significand by powers of two or
-// five in base-1e9 limbs; every finite double has at most 767 significant digits.
-const float_exact_snprintf_helpers = '
-static int v_f64_exact_digits(double x, char* digits, int* exponent) {
-	union { double f; u64 u; } bits;
-	bits.f = x;
+// float_exact_digits_helper produces the exact decimal significand and exponent. Like
+// strconv's exact_float_decimal_digits, it multiplies the binary significand by powers
+// of two or five in base-1e9 limbs; every finite double has at most 767 significant digits.
+const float_exact_digits_helper = '
+static inline int v_f64_exact_digits(double x, char* digits, int* exponent) {
+	union { double f; u64 u; } bits = {x};
 	int biased = (int)((bits.u >> 52) & 0x7ff);
 	u64 mantissa = bits.u & 0x000fffffffffffffULL;
 	int binary = -1074;
@@ -25909,6 +25906,11 @@ static int v_f64_exact_digits(double x, char* digits, int* exponent) {
 	*exponent = n - 1 + (binary < 0 ? binary : 0);
 	return n;
 }
+'
+
+// float_exact_snprintf_helpers replace the C library's finite `%.*e`/`%.*g` where it is
+// not correctly rounded, using the exact decimal value rounded half to even.
+const float_exact_snprintf_helpers = '
 static inline void v_f64_exact_put(char* out, size_t size, int* len, char c) {
 	if ((size_t)*len + 1 < size) out[*len] = c;
 	++*len;
@@ -26168,6 +26170,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		g.writeln('static inline string v_chan_str(chan ch, string elem) { if (ch == NULL) return string__plus(string__plus(v_c_lit("chan ", 5), elem), v_c_lit("(nil)", 5)); string out = string__plus(string__plus(v_c_lit("chan ", 5), elem), v_c_lit("{\\n    cap: ", 11)); out = string__plus(out, int__str(ch->cap)); out = string__plus(out, ch->closed != 0 ? v_c_lit(", closed: true\\n}", 16) : v_c_lit(", closed: false\\n}", 17)); return out; }')
 	}
 	if g.target.os != 'vinix' {
+		g.write(float_exact_digits_helper)
 		if g.can_use_fixed_float_buffer() {
 			g.writeln('static inline string v_f64_fixed_buf(double x, int precision, u8* out);')
 		}
@@ -26180,12 +26183,9 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		if g.can_use_fixed_float_buffer() {
 			g.writeln('\tif (precision <= 126) { u8 buf[438]; string s = v_f64_fixed_buf(x, precision, buf); u8* out = malloc_noscan(s.len + 1); memcpy(out, s.str, (size_t)s.len + 1); return (string){.str = out, .len = s.len, .is_lit = 0}; }')
 		}
-		g.writeln('\tint clamped_precision = precision > 35 ? 35 : precision;')
-		g.writeln('\tdouble rounder = 0.5 * pow(10.0, -clamped_precision);')
-		// Round only when the shortest digits go past the precision; see fixed_float_buffer_helper.
+		// Keep shortest digits when they fit, otherwise round the exact value.
 		g.writeln('\tstring decimal = f64__str(fabs(x));')
-		g.writeln('\tif (v_float_fraction_digits(decimal) > precision) decimal = f64__str(fabs(x) + rounder);')
-		g.writeln('\tu8 digits[32];')
+		g.writeln('\tu8 digits[800];')
 		g.writeln('\tint digit_count = 0;')
 		g.writeln('\tint decimal_pos = -1;')
 		g.writeln('\tint exponent = 0;')
@@ -26210,6 +26210,23 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		g.writeln('\t}')
 		g.writeln('\tif (decimal_pos < 0) decimal_pos = digit_count;')
 		g.writeln('\tdecimal_pos += exponent_sign * exponent;')
+		g.writeln('\tif (v_float_fraction_digits(decimal) > precision) {')
+		g.writeln('\t\tdigit_count = v_f64_exact_digits(x, (char*)digits, &exponent); decimal_pos = exponent + 1;')
+		g.writeln('\t\tint keep = decimal_pos + precision;')
+		g.writeln('\t\tif (keep < digit_count) {')
+		g.writeln("\t\t\tint round_up = keep >= 0 && digits[keep] >= '5';")
+		g.writeln('\t\t\tif (keep <= 0) {')
+		g.writeln("\t\t\t\tdigits[0] = round_up ? '1' : '0'; digit_count = 1; decimal_pos = round_up ? 1 - precision : 1;")
+		g.writeln('\t\t\t} else {')
+		g.writeln('\t\t\t\tdigit_count = keep;')
+		g.writeln('\t\t\t\tif (round_up) {')
+		g.writeln('\t\t\t\t\tint i = keep - 1;')
+		g.writeln("\t\t\t\t\twhile (i >= 0 && digits[i] == '9') digits[i--] = '0';")
+		g.writeln("\t\t\t\t\tif (i >= 0) ++digits[i]; else { digits[0] = '1'; ++decimal_pos; }")
+		g.writeln('\t\t\t\t}')
+		g.writeln('\t\t\t}')
+		g.writeln('\t\t}')
+		g.writeln('\t}')
 		g.writeln('\tint whole_digits = decimal_pos > 0 ? decimal_pos : 1;')
 		g.writeln('\tint negative = signbit(x) != 0;')
 		g.writeln('\tint out_len = negative + whole_digits + (precision > 0 ? precision + 1 : 0);')

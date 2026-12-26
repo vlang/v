@@ -154,7 +154,10 @@ fn test_windows_tcc_float_printf_is_correctly_rounded() {
 		assert false, 'missing v_f64_general'
 		return
 	}
-	helpers := generated[start..generated.index_after('\n', end) or { generated.len }]
+	// Fixed and scientific formatting share the digit generator, emitted before both.
+	assert generated[..start].contains(float_exact_digits_helper)
+	line_end := generated.index_after('\n', end) or { generated.len }
+	helpers := float_exact_digits_helper + generated[start..line_end]
 	// msvcrt prints these differently: it rounds ties away from zero and stops after
 	// 17 significant digits. The host C library (glibc, macOS) is correctly rounded.
 	assert !helpers.contains('snprintf(out, size, "%.*')

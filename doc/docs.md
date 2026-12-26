@@ -1433,6 +1433,10 @@ See
 [Format Placeholder Specification](https://en.wikipedia.org/wiki/Printf_format_string#Format_placeholder_specification)
 for more information.
 
+On the C backend, fixed float interpolation (`f`, `F`) pads the shortest decimal representation
+with zeros when it already fits the requested precision. When rounding is necessary, it rounds
+the exact binary value, with halfway values rounded away from zero.
+
 Scientific float interpolation (`e`, `E`, `g`, or `G`) uses at least two exponent digits,
 without additional leading zeroes, including when a precision is specified.
 It prints NaN as `nan`, or `-nan` when its sign bit is set, and infinities as `inf` and
