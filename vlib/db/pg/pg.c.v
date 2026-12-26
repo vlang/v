@@ -182,6 +182,9 @@ pub struct C.PGresult {}
 @[typedef]
 pub struct C.PGconn {}
 
+@[typedef]
+pub struct C.PGcancel {}
+
 // PGnotify represents a notification received from the server via LISTEN/NOTIFY
 @[typedef]
 pub struct C.PGnotify {
@@ -232,6 +235,12 @@ fn C.PQtransactionStatus(const_conn &C.PGconn) i32
 fn C.PQerrorMessage(const_conn &C.PGconn) &char
 
 fn C.PQexec(res &C.PGconn, const_query &char) &C.PGresult
+
+fn C.PQgetCancel(conn &C.PGconn) &C.PGcancel
+
+fn C.PQcancel(cancel &C.PGcancel, errbuf &char, errbufsize i32) i32
+
+fn C.PQfreeCancel(cancel &C.PGcancel)
 
 //
 
@@ -1235,4 +1244,24 @@ pub fn (mut c Conn) get_notification() ?Notification {
 pub fn (mut c Conn) socket() int {
 	c.ensure_active() or { return -1 }
 	return C.PQsocket(c.conn)
+}
+
+// interrupt asks the server to abandon the command running on this connection.
+// It is meant to be called from another thread while a query blocks: PQcancel
+// is the libpq entry point that is safe to use from a separate thread. It is
+// best effort; the blocked call still returns when the server acknowledges the
+// cancel, and the connection should be discarded afterwards.
+pub fn (mut c Conn) interrupt() {
+	if isnil(c.conn) {
+		return
+	}
+	cancel := C.PQgetCancel(c.conn)
+	if isnil(cancel) {
+		return
+	}
+	defer {
+		C.PQfreeCancel(cancel)
+	}
+	mut errbuf := [256]char{}
+	C.PQcancel(cancel, &char(&errbuf[0]), i32(sizeof(errbuf)))
 }
