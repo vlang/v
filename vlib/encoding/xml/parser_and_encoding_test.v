@@ -1,5 +1,7 @@
 module xml
 
+import io
+
 const sample_doc = '
 <root>
 	<c id="c1"/>
@@ -582,6 +584,26 @@ fn test_doctype_before_the_root_without_an_xml_declaration() ! {
 		message := parse_error(rest)
 		assert message != ''
 		assert message == parse_error(declaration + rest)
+	}
+}
+
+fn test_from_reader_accepts_markup_split_across_reads() {
+	source := '\xef\xbb\xbf<!DOCTYPE root><root><!--note--><![CDATA[a<b]]></root>'
+	expected := XMLDocument.from_string(source)!
+	for size in 1 .. 8 {
+		mut reader := io.new_buffered_reader(reader: io.new_string_reader(source), cap: size)
+		doc := XMLDocument.from_reader(mut reader)!
+		assert doc.doctype == expected.doctype
+		assert doc.root == expected.root
+	}
+}
+
+fn test_from_reader_rejects_truncated_closing_tag_after_short_reads() {
+	mut reader := io.new_buffered_reader(reader: io.new_string_reader('<root></roo'), cap: 1)
+	if _ := XMLDocument.from_reader(mut reader) {
+		assert false, 'expected an incomplete closing tag'
+	} else {
+		assert err.msg() == 'Invalid XML. Incomplete node end.'
 	}
 }
 
