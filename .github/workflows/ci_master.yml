@@ -193,6 +193,7 @@ jobs:
       # Reads earlier master runs and their record-tested-commit marks.
       actions: read
     outputs:
+      bare_runtime_ci: ${{ steps.paths.outputs.bare_runtime_ci }}
       benchmark_footprint_json_decode: ${{ steps.paths.outputs.benchmark_footprint_json_decode }}
       benchmark_footprint_json_encode: ${{ steps.paths.outputs.benchmark_footprint_json_encode }}
       build_on_ubuntu_25_ci: ${{ steps.paths.outputs.build_on_ubuntu_25_ci }}
@@ -429,6 +430,14 @@ jobs:
     needs: [preflight, gen_vc_ci]
     if: needs.preflight.outputs.compiler_ci == 'true'
     uses: ./.github/workflows/compiler_ci.yml
+    permissions:
+      contents: read
+    secrets: inherit
+
+  bare_runtime_ci:
+    needs: [preflight, gen_vc_ci]
+    if: needs.preflight.outputs.bare_runtime_ci == 'true'
+    uses: ./.github/workflows/bare_runtime_ci.yml
     permissions:
       contents: read
     secrets: inherit

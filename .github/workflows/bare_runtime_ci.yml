@@ -1,0 +1,46 @@
+name: CI Bare Runtime
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: bare-runtime-bare_runtime_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      VJOBS: '4'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        uses: ./.github/actions/setup-v
+      - name: Run the bare runtime tests
+        run: v run ci/bare_runtime_ci.vsh
+
+  linux-arm64:
+    # The runtime tests gate themselves on amd64/arm64, so this is the only
+    # Linux job that exercises the arm64 syscall and thread paths natively.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      VJOBS: '4'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+      - name: Run the bare runtime tests
+        run: v run ci/bare_runtime_ci.vsh
+
