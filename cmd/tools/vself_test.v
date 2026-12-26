@@ -573,11 +573,22 @@ fn test_amd64_linux_self_build_child_stack() {
 		compiler := os.join_path(vself_fixture_dir, 'stack probe')
 		os.write_file(compiler, '#!/bin/sh\necho stack=\$(ulimit -Ss)\necho "\$@"\n')!
 		os.chmod(compiler, 0o755)!
-		for limits, expected in {
+		hard := os.exec(['/bin/sh', '-c', 'ulimit -Hs'])
+		assert hard.exit_code == 0, hard.output
+		limit := hard.output.trim_space()
+		mut cases := {
 			'ulimit -Ss 8192; ulimit -Hs 65536': '65536'
 			'ulimit -Ss 8192; ulimit -Hs 16384': '16384'
 			'ulimit -Ss 98304':                  '98304'
-		} {
+		}
+		// A container may cap the stack below every fixture. Exercise the inherited cap too.
+		if limit != 'unlimited' && limit.int() < 16384 {
+			cases[':'] = limit
+		}
+		for limits, expected in cases {
+			if limit != 'unlimited' && expected.int() > limit.int() {
+				continue
+			}
 			setup := 'set -e; ${limits}; exec "\$@"'
 			result := os.exec(['env', 'VFLAGS=', 'VEXE=${compiler}', '/bin/sh', '-c', setup, 'test',
 				tool, 'self', '-b', 'amd64', '-o', 'output with spaces'])
