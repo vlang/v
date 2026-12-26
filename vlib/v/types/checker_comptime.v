@@ -13920,19 +13920,27 @@ fn (mut tc TypeChecker) check_sql_like_operands(id flat.NodeId, node flat.Node, 
 		lhs := tokens[i - 1]
 		rhs := tokens[i + 1]
 		lhs_type := tc.sql_like_token_type(lhs, table_type)
-		lhs_is_string_field := sql_like_identifier(lhs) && unalias_type(lhs_type) is String
+		lhs_is_string_field := sql_like_identifier(lhs) && sql_like_is_string_type(lhs_type)
 		if !lhs_is_string_field {
 			tc.record_error_at(.condition_mismatch, 'the left operand of the `${tokens[i]}` operator must be an identifier with a string type', id, tc.sql_expr_text_pos(node, ' ${lhs} ', 1, lhs.len))
 		}
 		rhs_type := tc.sql_like_token_type(rhs, table_type)
 		if !((rhs.len >= 2 && rhs[0] in [`'`, `"`] && rhs[rhs.len - 1] == rhs[0])
-			|| unalias_type(rhs_type) is String) {
+			|| sql_like_is_string_type(rhs_type)) {
 			tc.record_error_at(.condition_mismatch, 'the right operand of the `${tokens[i]}` operator must be a string type', id, tc.sql_expr_text_pos(node, ' ${rhs}', 1, rhs.len))
 		}
 		if table_name.len > 0 && !tc.sql_table_has_field(table_type, lhs) {
 			tc.record_error_at(.unknown_field, "ORM: left side of the `${tokens[i]}` expression must be one of the `${table_name}`'s fields", id, tc.sql_expr_text_pos(node, ' ${lhs} ', 1, lhs.len))
 		}
 	}
+}
+
+fn sql_like_is_string_type(typ Type) bool {
+	un := unalias_type(typ)
+	if un is OptionType {
+		return type_is_string_like(un.base_type)
+	}
+	return type_is_string_like(un)
 }
 
 fn (tc &TypeChecker) sql_like_token_type(value string, table_type Type) Type {
