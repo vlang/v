@@ -45,6 +45,7 @@ const external_commands = [
 	'list',
 	'ls',
 	'mcp',
+	'memory',
 	'missdoc',
 	'mod',
 	'new',
@@ -643,8 +644,8 @@ fn run_external_tool(args []string, command_index int, command string) {
 		'new', 'init' {
 			'vcreate'
 		}
-		'install', 'link', 'list', 'outdated', 'audit', 'attest', 'remove', 'registry', 'search',
-		'show', 'unlink', 'update', 'upgrade', 'why', 'vendor' {
+		'install', 'link', 'list', 'memory', 'outdated', 'audit', 'attest', 'remove', 'registry',
+		'search', 'show', 'unlink', 'update', 'upgrade', 'why', 'vendor' {
 			'vpm'
 		}
 		'vlib-docs' {

@@ -31,6 +31,31 @@ semantics when an `-ownership` program imports it, like the standard library: it
 function bodies are not checked for moves. It does not exempt the project being
 compiled. See [ownership](../../../doc/ownership.md).
 
+`Manifest.memory` stores the optional `memory` field, which declares the module's
+memory model. Valid values are `''` (unspecified, the default), `'gc'`, `'none'`,
+`'nogc'` and `'freestanding'`. Any other value is a parse error. `encode` writes
+the field only when it is non-empty.
+
+```v
+import v.vmod
+
+fn main() {
+	manifest := vmod.decode("Module { name: 'app' memory: 'none' }")!
+	assert manifest.memory == 'none'
+	assert vmod.decode(vmod.encode(manifest))!.memory == 'none'
+}
+```
+
+`v memory [--strict-memory] [dir]` reports the declared model for a root `v.mod`
+and its local dependencies (`unspecified` when a dependency has no `v.mod` or no
+`memory` field). With `--strict-memory`, a root declaring `'none'`, `'nogc'` or
+`'freestanding'` requires every dependency to explicitly declare one of those
+three models. A root declaring `'gc'` or leaving `memory` unspecified accepts all.
+
+The command includes workspace and development requirements and applies
+dependency overrides. It examines local files without installing or changing
+versions. See `v help memory` for lookup and error handling.
+
 Catalog remains metadata. `workspaces` is also honored by vpm and by the compiler.
 A root manifest that declares it makes vpm aggregate dependencies from the root and matching
 member directories, with the lockfile at the workspace root. The compiler resolves imports

@@ -32,3 +32,7 @@ Package Management Utilities:
   upgrade   Upgrade all outdated modules.
 
   why       Explain why a module is in a project's dependency graph.
+
+  memory    Show the memory model declared in v.mod for the root and its local
+            dependencies. `--strict-memory` fails when a non-GC root has a
+            dependency declaring `gc` or omitting a compatible declaration.
