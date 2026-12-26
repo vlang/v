@@ -408,6 +408,8 @@ pub:
 	body string
 	// base_url is the HTTP transport's origin, used by configuration and SPDX links.
 	base_url string
+	// authorization is the Bearer credential of a mutating request.
+	authorization string
 }
 
 // artifact_request answers `GET /<module>/@v/<version>.zip`, the route that

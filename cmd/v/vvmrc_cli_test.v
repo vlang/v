@@ -178,7 +178,8 @@ fn test_missing_project_pin_fails_closed_unless_explicitly_bypassed() {
 fn test_maintenance_commands_ignore_project_pins() {
 	for args in [['version'], ['--version'], ['doctor'], ['up'], ['self'], ['-prod', 'self'],
 		['symlink'], ['wipe-cache'], ['install', 'foo'], ['update'], ['upgrade'], ['list'],
-		['remove', 'foo'], ['-cc', 'clang', 'install', 'foo']] {
+		['remove', 'foo'], ['-cc', 'clang', 'install', 'foo'], ['login'], ['logout'], ['whoami'],
+		['publish'], ['yank'], ['unyank']] {
 		command_index, _ := find_command(args)
 		assert vvmrc_command_target(args, command_index) == '', args.str()
 	}

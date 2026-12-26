@@ -142,7 +142,8 @@ fn main() {
 	if command !in external_commands
 		&& command !in ['version', '-version', '--version', 'help', '-h', '--help', 'new', 'init',
 			'install', 'link', 'list', 'outdated', 'audit', 'attest', 'remove', 'registry', 'search',
-			'show', 'unlink', 'update', 'upgrade', 'vlib-docs', 'get', 'interpret']
+			'show', 'unlink', 'update', 'upgrade', 'vlib-docs', 'get', 'interpret', 'login', 'logout',
+			'whoami', 'publish', 'yank', 'unyank']
 		&& pref.tcc_with_prod_requested(compiler_args) {
 		eprintln('tcc is not allowed with -prod')
 		exit(1)
@@ -169,7 +170,8 @@ fn main() {
 	}
 	if command in external_commands
 		|| command in ['new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit',
-			'attest', 'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
+			'attest', 'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs',
+			'login', 'logout', 'whoami', 'publish', 'yank', 'unyank'] {
 		if command == 'test' {
 			runs := project_test_runs(args, command_index)
 			if runs.len > 1 {
@@ -538,7 +540,8 @@ fn find_command(args []string) (int, string) {
 		if arg in external_commands
 			|| arg in ['version', '-version', '--version', 'help', '-h', '--help', 'get', 'interpret',
 				'new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit', 'attest',
-				'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
+				'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs', 'login',
+				'logout', 'whoami', 'publish', 'yank', 'unyank'] {
 			return i, arg
 		}
 		if !arg.starts_with('-') {
@@ -552,7 +555,8 @@ fn find_command(args []string) (int, string) {
 // store. They always run with the running compiler, even when a project pin is missing.
 const vvmrc_unpinned_commands = ['version', '-version', '--version', 'doctor', 'up', 'self', 'symlink',
 	'wipe-cache', 'install', 'link', 'list', 'outdated', 'audit', 'attest', 'remove', 'registry',
-	'search', 'show', 'unlink', 'update', 'upgrade']
+	'search', 'show', 'unlink', 'update', 'upgrade', 'login', 'logout', 'whoami', 'publish', 'yank',
+	'unyank']
 
 // vvmrc_command_target finds a command's existing target, or the working directory.
 // Option values and program arguments must never become paths for project lookup.
@@ -643,7 +647,8 @@ fn run_external_tool(args []string, command_index int, command string) {
 			'vcreate'
 		}
 		'install', 'link', 'list', 'outdated', 'audit', 'attest', 'remove', 'registry', 'search',
-		'show', 'unlink', 'update', 'upgrade', 'why', 'vendor' {
+		'show', 'unlink', 'update', 'upgrade', 'why', 'vendor', 'login', 'logout', 'whoami', 'publish',
+		'yank', 'unyank' {
 			'vpm'
 		}
 		'vlib-docs' {
