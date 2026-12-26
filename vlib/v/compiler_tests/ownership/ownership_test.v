@@ -8798,3 +8798,41 @@ fn main() {
 '},
 	])
 }
+
+fn test_ownership_fixed_array_moved_element_drops() {
+	check_ownership_outputs([
+		OwnershipOutputCase{'fixed_array_moved_element_drop_once', r'
+struct Fd implements Drop {
+	fd int
+}
+
+fn (mut f Fd) drop() {
+	println("close ${f.fd}")
+}
+
+fn main() {
+	fds := [Fd{1}, Fd{2}]!
+	first := fds[0]
+	println("first is ${first.fd}")
+}
+', ['-ownership', '-gc', 'none'], 'first is 1\nclose 1\nclose 2'},
+		OwnershipOutputCase{'fixed_array_moved_argument_keeps_live_zero', r'
+struct Fd implements Drop {
+	fd int
+}
+
+fn (mut f Fd) drop() {
+	println("close ${f.fd}")
+}
+
+fn consume(f Fd) {
+	println("use ${f.fd}")
+}
+
+fn main() {
+	fds := [Fd{0}, Fd{2}, Fd{3}]!
+	consume(fds[1])
+}
+', ['-ownership', '-gc', 'none'], 'use 2\nclose 2\nclose 0\nclose 3'},
+	])
+}

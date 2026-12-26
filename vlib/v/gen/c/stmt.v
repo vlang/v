@@ -1365,6 +1365,20 @@ fn (mut g FlatGen) gen_ownership_partial_drop_value(typ types.Type, expr string,
 				g.writeln('array__free(&(${expr}));')
 				g.indent--
 				g.writeln('}')
+			} else if !has_dynamic_index && moved_indices.len == moved_paths.len
+				&& clean is types.ArrayFixed
+				&& g.ownership_struct_destructor_method(clean.elem_type.source_type_id()).len > 0 {
+				// Fixed arrays store their elements inline. Skip only the known moved
+				// slots, since a live element can itself have an all-zero value.
+				idx := g.tmp_count
+				g.tmp_count++
+				g.writeln('for (int _drop_i${idx} = 0; _drop_i${idx} < ${clean.len}; _drop_i${idx}++) {')
+				g.indent++
+				conds := moved_indices.map('_drop_i${idx} == ${it}').join(' || ')
+				g.writeln('if (${conds}) { continue; }')
+				g.gen_ownership_drop_value(clean.elem_type, '(${expr})[_drop_i${idx}]', 1)
+				g.indent--
+				g.writeln('}')
 			} else {
 				g.gen_ownership_drop_value(typ, expr, 0)
 			}
