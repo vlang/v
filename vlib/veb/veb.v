@@ -565,7 +565,7 @@ fn handle_route[A, X](mut app A, mut user_context X, url urllib.URL, host string
 			// Both pointers retain the types used by this controller's route table.
 			app := unsafe { &A(app_ptr) }
 			mut user_context := unsafe { &X(context_ptr) }
-			sh := static_handler_config(app.static_files, app.static_fs_files,
+			sh := static_handler_config(app.static_files, static_fs_routes(app),
 				app.static_mime_types, app.static_hosts, app.static_prefixes,
 				app.enable_static_gzip, app.enable_static_zstd,
 				app.enable_static_compression, app.static_compression_max_size,
@@ -1192,7 +1192,7 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 // consulting it first would hide them.
 fn app_serves_static_file[A](app &A, accept_header string, path string, host string) bool {
 	$if A is StaticApp {
-		sh := static_handler_config(app.static_files, app.static_fs_files,
+		sh := static_handler_config(app.static_files, static_fs_routes(app),
 			app.static_mime_types, app.static_hosts, app.static_prefixes,
 			app.enable_static_gzip, app.enable_static_zstd, app.enable_static_compression,
 			app.static_compression_max_size, app.static_compression_mime_types,

@@ -298,3 +298,15 @@ fn test_handle_static_fs_serves_an_embedded_dir() {
 	assert resp.status_code == 200
 	assert resp.body == $embed_file('testdata/sub_folder/sub.txt').to_string()
 }
+
+fn test_new_static_registration_replaces_the_previous_source_and_host() {
+	mut app := FsStaticApp{}
+	disk_path := os.join_path(os.dir(@FILE), 'testdata', 'sub_folder', 'sub.txt')
+	app.host_serve_static('old.example', '/page.html', disk_path)!
+	app.host_serve_static_fs('localhost', '/page.html', memory_fs(), 'index.html')!
+	assert '/page.html' !in app.static_files
+	assert fs_static_get(mut app, '/page.html').body == '<h1>root</h1>'
+	app.serve_static('/page.html', disk_path)!
+	assert '/page.html' !in app.static_fs_files
+	assert fs_static_get(mut app, '/page.html').body == os.read_file(disk_path)!
+}

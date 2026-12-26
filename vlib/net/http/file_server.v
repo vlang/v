@@ -215,6 +215,8 @@ fn (s &FileServer) serve_file(req Request, name string) Response {
 	header.set(.etag, etag)
 	if content_encoding != '' {
 		header.set(.content_encoding, content_encoding)
+	}
+	if s.options.precompressed {
 		header.set(.vary, 'Accept-Encoding')
 	}
 	if s.options.cache_max_age > 0 {

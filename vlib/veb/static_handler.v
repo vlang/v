@@ -14,7 +14,6 @@ pub:
 pub interface StaticApp {
 mut:
 	static_files                  map[string]string
-	static_fs_files               map[string]StaticFSFile
 	static_mime_types             map[string]string
 	static_hosts                  map[string]string
 	static_prefixes               []string
@@ -24,6 +23,20 @@ mut:
 	static_compression_max_size   int
 	static_compression_mime_types []string
 	enable_markdown_negotiation   bool
+}
+
+// An application implementing the original StaticApp directly has disk routes only.
+interface StaticFSApp {
+mut:
+	static_fs_files map[string]StaticFSFile
+}
+
+fn static_fs_routes[A](app &A) map[string]StaticFSFile {
+	$if A is StaticFSApp {
+		return app.static_fs_files
+	} $else {
+		return map[string]StaticFSFile{}
+	}
 }
 
 // StaticHandler provides methods to handle static files in your veb App
@@ -222,6 +235,7 @@ pub fn (mut sh StaticHandler) host_serve_static(host string, url string, file_pa
 	if ext !in sh.static_mime_types && ext !in mime_types {
 		return error('unknown MIME type for file extension "${ext}". You can register your MIME type in `app.static_mime_types`')
 	}
+	sh.static_fs_files.delete(url)
 	sh.static_files[url] = file_path
 	sh.static_hosts[url] = host
 	sh.register_static_prefix(url)
@@ -242,6 +256,7 @@ pub fn (mut sh StaticHandler) host_serve_static_fs(host string, url string, file
 	if ext !in sh.static_mime_types && ext !in mime_types {
 		return error('unknown MIME type for file extension "${ext}". You can register your MIME type in `app.static_mime_types`')
 	}
+	sh.static_files.delete(url)
 	sh.static_fs_files[url] = StaticFSFile{
 		filesystem: filesystem
 		path:       path

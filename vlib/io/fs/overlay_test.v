@@ -100,3 +100,45 @@ fn test_overlay_remove_hides_base() {
 	file.close()
 	assert read_file(over, 'gone.txt')!.len == 0
 }
+
+fn test_overlay_rename_moves_merged_directory_without_reviving_removed_files() {
+	mut base := memfs()
+	base.mkdir_all('src/sub', os.FileMode{})!
+	base.write_file('src/sub/kept.txt', 'base'.bytes())!
+	base.write_file('src/sub/gone.txt', 'removed'.bytes())!
+	base.write_file('src/sub/shared.txt', 'original'.bytes())!
+	mut upper := memfs()
+	upper.mkdir_all('src/sub', os.FileMode{})!
+	upper.write_file('src/sub/shared.txt', 'replacement'.bytes())!
+	mut over := overlay(base, upper)
+	over.remove('src/sub/gone.txt')!
+	over.rename('src', 'dst')!
+	assert overlay_test_names(read_dir(over, 'dst/sub')!) == ['kept.txt', 'shared.txt']
+	assert read_file(over, 'dst/sub/kept.txt')! == 'base'.bytes()
+	assert read_file(over, 'dst/sub/shared.txt')! == 'replacement'.bytes()
+	assert read_file(base, 'src/sub/gone.txt')! == 'removed'.bytes()
+	over.mkdir_all('src', os.FileMode{})!
+	assert read_dir(over, 'src')!.len == 0
+}
+
+fn test_overlay_upper_file_hides_the_base_directory_contents() {
+	mut base := memfs()
+	base.mkdir_all('d', os.FileMode{})!
+	base.write_file('d/f', 'base'.bytes())!
+	mut upper := memfs()
+	upper.write_file('d', 'replacement'.bytes())!
+	over := overlay(base, upper)
+	assert read_file(over, 'd')! == 'replacement'.bytes()
+	if _ := over.open('d/f') {
+		assert false
+	}
+	if _ := read_file(over, 'd/f') {
+		assert false
+	}
+	if _ := stat(over, 'd/f') {
+		assert false
+	}
+	if _ := read_dir(over, 'd') {
+		assert false
+	}
+}

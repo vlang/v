@@ -4,6 +4,8 @@ import io.fs
 import os
 import v.embed_file
 
+const plain = $embed_file('zlib_data.txt')
+const small = $embed_file('live_dir/a.txt', .gzip)
 const compressed = $embed_file('zlib_data.txt', .zlib)
 const compressed_dir = $embed_dir('zlib_dir', .zlib)
 const gzipped = $embed_file('zlib_data.txt', .gzip)
@@ -40,4 +42,11 @@ fn test_embed_dir_gzip_round_trip() {
 	assert gzipped_dir.files.len == 1
 	assert gzipped_dir.files[0].file.compression() == 'gzip'
 	assert fs.read_file(gzipped_dir, 'big.txt')! == expected('zlib_dir/big.txt')!
+}
+
+fn test_embed_file_uncompressed_algorithm() {
+	assert plain.compression() == 'none'
+	assert small.compression() == 'none'
+	assert !small.is_compressed()
+	assert small.to_string() == expected('live_dir/a.txt')!.bytestr()
 }

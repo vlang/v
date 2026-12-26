@@ -31,10 +31,12 @@ fn (d DirFS) full_path(name string) !string {
 // DirFile is one open entry of a DirFS.
 struct DirFile {
 mut:
-	file     os.File
-	has_file bool
-	path     string
-	is_dir   bool
+	file       os.File
+	has_file   bool
+	path       string
+	is_dir     bool
+	entries    []DirEntry
+	dir_offset int = -1
 }
 
 fn (mut f DirFile) read(mut buf []u8) !int {
@@ -59,11 +61,19 @@ fn (mut f DirFile) read_dir(n int) ![]DirEntry {
 	if !f.is_dir {
 		return error('fs: not a directory')
 	}
-	entries := dir_entries(f.path)!
-	if n <= 0 || n >= entries.len {
-		return entries
+	// Snapshot the sorted listing at the first read so the cursor belongs
+	// to this handle and later changes cannot shift entries between pages.
+	if f.dir_offset < 0 {
+		f.entries = dir_entries(f.path)!
+		f.dir_offset = 0
 	}
-	return entries[..n]
+	start := f.dir_offset
+	remaining := f.entries.len - start
+	if n > 0 && remaining == 0 {
+		return io.Eof{}
+	}
+	f.dir_offset += if n <= 0 || n >= remaining { remaining } else { n }
+	return f.entries[start..f.dir_offset]
 }
 
 // DirFileInfo is the FileInfo of one entry of a DirFS.

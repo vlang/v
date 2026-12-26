@@ -95,7 +95,7 @@ pub:
 // when they are stored as-is, otherwise the name the decoder was registered
 // with, like 'zlib'.
 pub fn (ed &EmbedFileData) compression() string {
-	return ed.compression_type
+	return if ed.compression_type == '' { 'none' } else { ed.compression_type }
 }
 
 // is_compressed reports whether `data()` has to decompress the stored bytes.

@@ -414,6 +414,7 @@ fn test_file_server_precompressed_negotiation() {
 	}))
 	assert refused.body == 'plain body'
 	assert !refused.header.contains(.content_encoding)
+	assert (refused.header.get(.vary) or { '' }) == 'Accept-Encoding'
 
 	mut plain := file_server(root, FileServerOptions{})
 	uncompressed := plain.handle(file_server_request(.get, '/compressed.txt', HeaderConfig{

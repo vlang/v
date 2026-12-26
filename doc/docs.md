@@ -11029,7 +11029,7 @@ already compressed.
 
 Compression is applied only when it makes the file smaller: an already compressed
 or tiny file is stored as it is. `EmbedFileData.compression()` reports what was
-stored (`'none'` or `'zlib'`).
+stored (`'none'`, `'zlib'` or `'gzip'`).
 
 `$embed_file` returns
 [EmbedFileData](https://modules.vlang.io/v.embed_file.html#EmbedFileData)

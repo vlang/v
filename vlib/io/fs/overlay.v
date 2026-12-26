@@ -39,8 +39,8 @@ mut:
 // renaming a path that only `base` has copies it into `upper` first; removing
 // one only records a whiteout.
 //
-// Removals are remembered in a small whiteout set, so a removed base path stays
-// hidden until something is created again at that path. The 'upper' layer must
+// Removals hide base entries even when a directory is recreated. New entries
+// in the upper layer take precedence over these whiteouts. The 'upper' layer must
 // be able to write file contents: `create` should return a file that also
 // implements io.Writer, or copying a file up reports an error.
 pub fn overlay(base FS, upper WritableFS) WritableFS {
@@ -53,8 +53,8 @@ pub fn overlay(base FS, upper WritableFS) WritableFS {
 	})
 }
 
-// hidden reports whether `name`, or one of its parents, was removed from the
-// overlay.
+// A removal hides the base entry and its descendants. A regular file in
+// the upper layer also hides everything under the corresponding base directory.
 fn (o OverlayFS) hidden(name string) bool {
 	mut current := name
 	for current != '.' && current != '' {
@@ -62,6 +62,13 @@ fn (o OverlayFS) hidden(name string) bool {
 			return true
 		}
 		current = path.dir(current)
+		if current != '.' {
+			if parent := stat(o.upper, current) {
+				if !parent.is_dir() {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -80,18 +87,6 @@ fn (o OverlayFS) base_has(name string) bool {
 		return true
 	}
 	return false
-}
-
-// clear_hidden forgets whiteouts for `name` and its parents, so creating a path
-// makes it visible again.
-fn (mut o OverlayFS) clear_hidden(name string) {
-	mut current := name
-	for current != '.' && current != '' {
-		if current in o.state.deleted {
-			o.state.deleted.delete(current)
-		}
-		current = path.dir(current)
-	}
 }
 
 fn (o OverlayFS) open(name string) !File {
@@ -123,6 +118,11 @@ fn (o OverlayFS) read_file(name string) ![]u8 {
 fn (o OverlayFS) read_dir(name string) ![]DirEntry {
 	if !valid_path(name) {
 		return error('fs: read_dir: invalid path `${name}`')
+	}
+	if info := stat(o.upper, name) {
+		if !info.is_dir() {
+			return error('fs: read_dir `${name}`: not a directory')
+		}
 	}
 	mut merged := map[string]DirEntry{}
 	mut found := false
@@ -175,18 +175,18 @@ fn (o OverlayFS) sub(dir string) !FS {
 	})
 }
 
-// copy_up copies `name`, and everything below a directory, from the base layer
-// into the upper layer when the upper layer does not have it yet.
+// A directory can be present in both layers. Copy its visible descendants
+// before a rename so the destination includes lower files but not removals.
 fn (mut o OverlayFS) copy_up(name string) ! {
-	if o.upper_has(name) {
-		return
-	}
-	info := stat(o.base, name)!
+	info := o.stat(name)!
 	if info.is_dir() {
 		o.upper.mkdir_all(name, info.mode())!
-		for entry in read_dir(o.base, name)! {
+		for entry in o.read_dir(name)! {
 			o.copy_up(path.join(name, entry.name()))!
 		}
+		return
+	}
+	if o.upper_has(name) {
 		return
 	}
 	data := read_file(o.base, name)!
@@ -198,12 +198,23 @@ fn (mut o OverlayFS) copy_up(name string) ! {
 	}
 	mut file := o.upper.create(name)!
 	mut written := false
-	if mut file is io.Writer {
-		file.write(data)!
-		written = true
+	defer {
+		file.close()
+		if !written {
+			o.upper.remove(name) or {}
+		}
 	}
-	file.close()
-	if !written {
+	if mut file is io.Writer {
+		mut offset := 0
+		for offset < data.len {
+			n := file.write(data[offset..])!
+			if n <= 0 {
+				return error('fs: short write copying `${name}`')
+			}
+			offset += n
+		}
+		written = true
+	} else {
 		return error('fs: the upper filesystem cannot write the contents of `${name}`')
 	}
 }
@@ -212,7 +223,7 @@ fn (mut o OverlayFS) copy_up(name string) ! {
 // layer when the base layer has it, so an upper write can reach `name`.
 fn (mut o OverlayFS) ensure_upper_parent(name string) ! {
 	parent := path.dir(name)
-	if parent == '.' || o.upper_has(parent) {
+	if parent == '.' || o.upper_has(parent) || o.hidden(parent) {
 		return
 	}
 	if info := stat(o.base, parent) {
@@ -226,7 +237,11 @@ fn (mut o OverlayFS) create(name string) !File {
 	if !valid_path(name) {
 		return error('fs: create: invalid path `${name}`')
 	}
-	o.clear_hidden(name)
+	if info := o.stat(name) {
+		if info.is_dir() {
+			return error('fs: create `${name}`: is a directory')
+		}
+	}
 	o.ensure_upper_parent(name)!
 	return o.upper.create(name)
 }
@@ -238,7 +253,11 @@ fn (mut o OverlayFS) mkdir_all(name string, mode os.FileMode) ! {
 	if name == '.' {
 		return
 	}
-	o.clear_hidden(name)
+	if info := o.stat(name) {
+		if !info.is_dir() {
+			return error('fs: mkdir_all `${name}`: not a directory')
+		}
+	}
 	o.upper.mkdir_all(name, mode)!
 }
 
@@ -248,6 +267,11 @@ fn (mut o OverlayFS) remove(name string) ! {
 	}
 	if name == '.' {
 		return error('fs: remove `.`: operation not permitted')
+	}
+	if info := o.stat(name) {
+		if info.is_dir() && o.read_dir(name)!.len > 0 {
+			return error('fs: remove `${name}`: directory not empty')
+		}
 	}
 	if o.upper_has(name) {
 		o.upper.remove(name)!
@@ -293,18 +317,14 @@ fn (mut o OverlayFS) rename(old string, new string) ! {
 	if old == new {
 		return
 	}
-	if o.hidden(old) && !o.upper_has(old) {
-		return error('fs: rename `${old}`: no such file or directory')
+	if new.starts_with(old + '/') {
+		return error('fs: rename `${old}` to `${new}`: invalid argument')
 	}
-	if !o.upper_has(old) {
-		if o.base_has(old) {
-			o.copy_up(old)!
-		} else {
-			return error('fs: rename `${old}`: no such file or directory')
-		}
+	if _ := o.stat(new) {
+		return error('fs: rename `${new}`: file exists')
 	}
+	o.copy_up(old)!
 	o.ensure_upper_parent(new)!
 	o.upper.rename(old, new)!
 	o.state.deleted[old] = true
-	o.clear_hidden(new)
 }
