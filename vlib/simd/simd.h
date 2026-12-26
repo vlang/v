@@ -292,6 +292,10 @@ static inline void v_simd_div_f32(const float *a, const float *b, float *out, in
 	for (int i = 0; i < n; i++) out[i] = a[i] / b[i];
 }
 
+static inline void v_simd_fma_f32(const float *a, const float *b, const float *c, float *out, int n) {
+	for (int i = 0; i < n; i++) out[i] = fmaf(a[i], b[i], c[i]);
+}
+
 static inline void v_simd_neg_f32(const float *a, float *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
@@ -504,6 +508,32 @@ static inline void v_simd_select_f32(const int32_t *m, const float *a, const flo
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
 }
 
+static inline void v_simd_load_aligned_f32(const float *a, float *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_f32x2 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 4: { v_simd_f32x4 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 8: { v_simd_f32x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 16: { v_simd_f32x16 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_f32(float *out, const float *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_f32x2 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 4: { v_simd_f32x4 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 8: { v_simd_f32x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 16: { v_simd_f32x16 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
 static inline void v_simd_add_f64(const double *a, const double *b, double *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
@@ -590,6 +620,10 @@ static inline void v_simd_div_f64(const double *a, const double *b, double *out,
 	}
 #endif
 	for (int i = 0; i < n; i++) out[i] = a[i] / b[i];
+}
+
+static inline void v_simd_fma_f64(const double *a, const double *b, const double *c, double *out, int n) {
+	for (int i = 0; i < n; i++) out[i] = fma(a[i], b[i], c[i]);
 }
 
 static inline void v_simd_neg_f64(const double *a, double *out, int n) {
@@ -793,6 +827,30 @@ static inline void v_simd_select_f64(const int64_t *m, const double *a, const do
 	}
 #endif
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
+}
+
+static inline void v_simd_load_aligned_f64(const double *a, double *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_f64x2 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 4: { v_simd_f64x4 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 8: { v_simd_f64x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_f64(double *out, const double *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_f64x2 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 4: { v_simd_f64x4 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 8: { v_simd_f64x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
 }
 
 static inline void v_simd_add_i8(const int8_t *a, const int8_t *b, int8_t *out, int n) {
@@ -1209,6 +1267,32 @@ static inline void v_simd_select_i8(const int8_t *m, const int8_t *a, const int8
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
 }
 
+static inline void v_simd_load_aligned_i8(const int8_t *a, int8_t *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 8: { v_simd_i8x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 16: { v_simd_i8x16 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 32: { v_simd_i8x32 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 64: { v_simd_i8x64 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_i8(int8_t *out, const int8_t *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 8: { v_simd_i8x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 16: { v_simd_i8x16 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 32: { v_simd_i8x32 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 64: { v_simd_i8x64 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
 static inline void v_simd_add_i16(const int16_t *a, const int16_t *b, int16_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
@@ -1621,6 +1705,32 @@ static inline void v_simd_select_i16(const int16_t *m, const int16_t *a, const i
 	}
 #endif
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
+}
+
+static inline void v_simd_load_aligned_i16(const int16_t *a, int16_t *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 4: { v_simd_i16x4 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 8: { v_simd_i16x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 16: { v_simd_i16x16 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 32: { v_simd_i16x32 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_i16(int16_t *out, const int16_t *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 4: { v_simd_i16x4 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 8: { v_simd_i16x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 16: { v_simd_i16x16 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 32: { v_simd_i16x32 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
 }
 
 static inline void v_simd_add_i32(const int32_t *a, const int32_t *b, int32_t *out, int n) {
@@ -2037,6 +2147,32 @@ static inline void v_simd_select_i32(const int32_t *m, const int32_t *a, const i
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
 }
 
+static inline void v_simd_load_aligned_i32(const int32_t *a, int32_t *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_i32x2 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 4: { v_simd_i32x4 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 8: { v_simd_i32x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 16: { v_simd_i32x16 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_i32(int32_t *out, const int32_t *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_i32x2 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 4: { v_simd_i32x4 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 8: { v_simd_i32x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 16: { v_simd_i32x16 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
 static inline void v_simd_add_i64(const int64_t *a, const int64_t *b, int64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
@@ -2433,6 +2569,30 @@ static inline void v_simd_select_i64(const int64_t *m, const int64_t *a, const i
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
 }
 
+static inline void v_simd_load_aligned_i64(const int64_t *a, int64_t *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_i64x2 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 4: { v_simd_i64x4 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 8: { v_simd_i64x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_i64(int64_t *out, const int64_t *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_i64x2 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 4: { v_simd_i64x4 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 8: { v_simd_i64x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
 static inline void v_simd_add_u8(const uint8_t *a, const uint8_t *b, uint8_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
@@ -2799,6 +2959,32 @@ static inline void v_simd_select_u8(const int8_t *m, const uint8_t *a, const uin
 	}
 #endif
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
+}
+
+static inline void v_simd_load_aligned_u8(const uint8_t *a, uint8_t *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 8: { v_simd_u8x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 16: { v_simd_u8x16 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 32: { v_simd_u8x32 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 64: { v_simd_u8x64 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_u8(uint8_t *out, const uint8_t *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 8: { v_simd_u8x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 16: { v_simd_u8x16 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 32: { v_simd_u8x32 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 64: { v_simd_u8x64 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
 }
 
 static inline void v_simd_add_u16(const uint16_t *a, const uint16_t *b, uint16_t *out, int n) {
@@ -3169,6 +3355,32 @@ static inline void v_simd_select_u16(const int16_t *m, const uint16_t *a, const 
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
 }
 
+static inline void v_simd_load_aligned_u16(const uint16_t *a, uint16_t *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 4: { v_simd_u16x4 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 8: { v_simd_u16x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 16: { v_simd_u16x16 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 32: { v_simd_u16x32 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_u16(uint16_t *out, const uint16_t *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 4: { v_simd_u16x4 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 8: { v_simd_u16x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 16: { v_simd_u16x16 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 32: { v_simd_u16x32 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
 static inline void v_simd_add_u32(const uint32_t *a, const uint32_t *b, uint32_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
@@ -3537,6 +3749,32 @@ static inline void v_simd_select_u32(const int32_t *m, const uint32_t *a, const 
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
 }
 
+static inline void v_simd_load_aligned_u32(const uint32_t *a, uint32_t *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_u32x2 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 4: { v_simd_u32x4 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 8: { v_simd_u32x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 16: { v_simd_u32x16 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_u32(uint32_t *out, const uint32_t *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_u32x2 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 4: { v_simd_u32x4 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 8: { v_simd_u32x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 16: { v_simd_u32x16 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
 static inline void v_simd_add_u64(const uint64_t *a, const uint64_t *b, uint64_t *out, int n) {
 #if defined(V_SIMD_VECTOR_EXT)
 	switch (n) {
@@ -3887,6 +4125,30 @@ static inline void v_simd_select_u64(const int64_t *m, const uint64_t *a, const 
 	}
 #endif
 	for (int i = 0; i < n; i++) out[i] = m[i] ? a[i] : b[i];
+}
+
+static inline void v_simd_load_aligned_u64(const uint64_t *a, uint64_t *out, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_u64x2 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 4: { v_simd_u64x4 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	case 8: { v_simd_u64x8 vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
+}
+
+static inline void v_simd_store_aligned_u64(uint64_t *out, const uint64_t *a, int n) {
+#if defined(V_SIMD_VECTOR_EXT)
+	switch (n) {
+	case 2: { v_simd_u64x2 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 4: { v_simd_u64x4 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	case 8: { v_simd_u64x8 vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }
+	default: break;
+	}
+#endif
+	memcpy(out, a, (size_t)n * sizeof *a);
 }
 
 #endif

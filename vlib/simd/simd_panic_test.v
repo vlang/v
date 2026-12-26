@@ -12,9 +12,14 @@ fn testsuite_begin() {
 	match os.args[2] {
 		'load_at' { println(simd.load_f32x4_at([]f32{len: 6}, 3)) }
 		'load_at_negative' { println(simd.load_i8x16_at([]i8{len: 32}, -1)) }
+		'load_aligned' { println(simd.load_f32x4_aligned_at([]f32{len: 8}, 1)) }
 		'store_at' {
 			mut dst := []u16{len: 7}
 			simd.splat_u16x8(1).store_at(mut dst, 0)
+		}
+		'store_aligned' {
+			mut dst := []f32{len: 8}
+			simd.splat_f32x4(1).store_aligned_at(mut dst, 1)
 		}
 		'lane' { println(simd.splat_i64x2(1)[2]) }
 		'set_lane' {
@@ -32,7 +37,9 @@ fn testsuite_begin() {
 const cases = {
 	'load_at':           'simd.load_f32x4_at: offset 3 out of range for length 6'
 	'load_at_negative':  'simd.load_i8x16_at: offset -1 out of range for length 32'
+	'load_aligned':      'simd.load_f32x4_aligned_at: address is not aligned to 16 bytes'
 	'store_at':          'simd.U16x8.store_at: offset 0 out of range for length 7'
+	'store_aligned':     'simd.F32x4.store_aligned_at: address is not aligned to 16 bytes'
 	'lane':              'simd: lane index 2 out of range for 2 lanes'
 	'set_lane':          'simd: lane index -1 out of range for 4 lanes'
 	'mask_lane':         'simd: lane index 16 out of range for 16 lanes'
