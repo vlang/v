@@ -156,6 +156,7 @@ pub fn (mut g Gen) gen() {
 	if g.regalloc_stats_enabled {
 		g.print_regalloc_stats()
 	}
+	if g.live_reuse.len > 0 { g.emit_live_references() }
 	g.export_entries = g.gen_export_entries()
 	g.materialize_text()
 	g.gen_post_pass()
@@ -608,10 +609,6 @@ fn (mut g Gen) gen_func(func_idx int) {
 	}
 
 	if g.live_reuse.len > 0 && g.live_reuse[func_idx] {
-		// Callers in this patch still need an addressable dispatch stub.
-		g.macho.add_symbol('_' + func.name, u64(g.text_offset()), true, 1)
-		g.fn_offsets[func.name] = g.text_offset()
-		g.emit_live_entry(func_idx)
 		return
 	}
 	g.reset_value_slots(&func)

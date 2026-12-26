@@ -248,6 +248,19 @@ fn test_live_patch_rebuilds_only_the_edited_function() {
 	assert image[..64] == full[..64]
 	assert image.len < full.len
 	assert patch.live_functions.len == 301
+	// f42 calls f35 and f53. The export f0 must keep its alias as well.
+	assert patch.live_entries.filter(it >= 0).len == 4
+	for name in ['_f35', '_f53', '_f0', '_entry_point'] {
+		assert name in patch.macho.sym_by_name
+		assert patch.macho.symbols[patch.macho.sym_by_name[name]].sect == 1
+	}
+	assert '_f41' !in patch.macho.sym_by_name
+	mut unchanged := Gen.new(parallel_test_module())
+	unchanged.prepare_live(manifest)
+	unchanged.gen()
+	_, same := unchanged.live_program(true)!
+	assert same[..64] == full[..64]
+	assert unchanged.live_entries.filter(it >= 0).len == 1
 	for slot, fi in patch.live_functions {
 		offset := binary.little_endian_u32_at(image, 68 + 4 * slot)
 		if m.funcs[fi].name == 'f42' {
@@ -256,4 +269,20 @@ fn test_live_patch_rebuilds_only_the_edited_function() {
 			assert offset == u32(0xffffffff)
 		}
 	}
+}
+
+fn test_live_patch_with_no_changed_functions_or_exports() {
+	mut m := ssa.Module.new()
+	fi := m.new_function('main', ssa.TypeID(0))
+	block := m.add_block(fi, 'entry')
+	m.add_instr(.ret, block, ssa.TypeID(0), []ssa.ValueID{})
+	mut g := Gen.new(m)
+	g.live_image = true
+	g.live_reuse = [true]
+	g.gen()
+	_, image := g.live_program(true)!
+	assert g.live_entries == [-1]
+	assert binary.little_endian_u32_at(image, 68) == u32(0xffffffff)
+	assert binary.little_endian_u32_at(image, 64) == 16
+	assert image.len == 72 + 16
 }

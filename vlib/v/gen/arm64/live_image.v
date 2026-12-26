@@ -11,6 +11,26 @@ struct LiveEntry {
 	body int
 }
 
+// After merging code ranges, references from rebuilt bodies are visible as
+// unresolved symbols. Preserve every table slot, but only emit dispatch code
+// for referenced functions and exports that can also be called by alias.
+fn (mut g Gen) emit_live_references() {
+	for fi, reuse in g.live_reuse {
+		if !reuse { continue }
+		name := g.m.funcs[fi].name
+		symbol := '_' + name
+		if symbol in g.macho.sym_by_name || name in g.m.export_aliases {
+			g.macho.add_symbol(symbol, u64(g.text_offset()), true, 1)
+			g.emit_live_entry(fi)
+		} else {
+			g.live_functions << fi
+			g.live_entries << -1
+		}
+	}
+	// Even a comment-only edit needs a nonempty, aligned image for the loader.
+	if g.text_offset() == 0 { g.emit32(asm_ret()) }
+}
+
 // Generic functions can be discovered in different orders when the worker
 // count changes. Assign slots by symbol after merging all code ranges.
 fn (mut g Gen) assign_live_slots() {
@@ -22,6 +42,7 @@ fn (mut g Gen) assign_live_slots() {
 	for slot, entry in entries {
 		g.live_functions[slot] = entry.fi
 		g.live_entries[slot] = entry.body
+		if entry.body < 0 { continue }
 		// mov x17, slot is the third instruction back from the body.
 		binary.little_endian_put_u32(mut g.macho.text_data[entry.body - 12..], 0xd2800011 | (u32(slot) << 5))
 	}
