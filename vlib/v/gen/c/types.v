@@ -2035,14 +2035,15 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 	is_known_interface := bare_val_type in interface_matches
 	is_known_sum_type := g.is_known_sum_c_type(bare_val_type)
 	is_known_builtin := types.is_builtin_type_name(bare_val_type)
+	qualified_id := flat.source_type_id(bare_val_type.replace('__', '.'))
+	is_known_enum := qualified_id in g.tc.enum_names || qualified_id in g.tc.flag_enums
 	// Tuple and fixed-array names can contain a module-qualified component that
 	// also appears in a specialized struct name.
 	if bare_val_type != 'Array' && !is_known_builtin && !is_known_interface && !is_known_sum_type
-		&& !bare_val_type.starts_with('multi_return_')
+		&& !is_known_enum && !bare_val_type.starts_with('multi_return_')
 		&& (g.stale_ambiguous_qualified_struct_c_type(bare_val_type)
 			|| g.stale_missing_qualified_struct_c_type(bare_val_type))
-		&& bare_val_type !in g.fixed_array_typedefs_needed
-		&& flat.source_type_id(bare_val_type.replace('__', '.')) !in g.tc.enum_names {
+		&& bare_val_type !in g.fixed_array_typedefs_needed {
 		// Stale generic annotations can lose the declaration module or inherit the
 		// generic helper's module. The correctly qualified specialization registers
 		// the usable optional; do not emit a phantom payload type here.

@@ -1040,6 +1040,20 @@ fn test_optional_enum_typedef_ignores_struct_name_collisions() {
 	assert g.sb.str().contains('input__Key value; } __v_option_input__Key;')
 }
 
+fn test_optional_flag_enum_typedef_ignores_struct_name_collisions() {
+	mut ast := &flat.FlatAst{}
+	mut tc := types.TypeChecker.new(ast)
+	tc.flag_enums[flat.source_type_id('input.Mods')] = true
+	tc.structs[flat.source_type_id('config.Mods')] = []types.StructField{}
+	mut g := FlatGen.new()
+	g.a = ast
+	g.tc = &tc
+
+	assert g.stale_missing_qualified_struct_c_type('input__Mods')
+	assert g.emit_optional_typedef('__v_option_input__Mods', 'input__Mods')
+	assert g.sb.str().contains('input__Mods value; } __v_option_input__Mods;')
+}
+
 fn test_optional_sum_typedef_ignores_struct_name_collisions() {
 	mut ast := &flat.FlatAst{}
 	mut tc := types.TypeChecker.new(ast)
