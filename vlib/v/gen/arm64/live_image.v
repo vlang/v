@@ -5,11 +5,32 @@ import encoding.binary
 import strings
 import v.ssa
 
+struct LiveEntry {
+	name string
+	fi   int
+	body int
+}
+
+// Generic functions can be discovered in different orders when the worker
+// count changes. Assign slots by symbol after merging all code ranges.
+fn (mut g Gen) assign_live_slots() {
+	mut entries := []LiveEntry{cap: g.live_functions.len}
+	for i, fi in g.live_functions {
+		entries << LiveEntry{g.m.funcs[fi].name, fi, g.live_entries[i]}
+	}
+	entries.sort(a.name < b.name)
+	for slot, entry in entries {
+		g.live_functions[slot] = entry.fi
+		g.live_entries[slot] = entry.body
+		// mov x17, slot is the third instruction back from the body.
+		binary.little_endian_put_u32(mut g.macho.text_data[entry.body - 12..], 0xd2800011 | (u32(slot) << 5))
+	}
+}
+
 // The host and every generation use the same entry sequence. The acquire
 // pairs with one release store publishing the entire new function table.
 // x16 and x17 are the ABI's intra-procedure-call scratch registers.
 fn (mut g Gen) emit_live_entry(fi int) {
-	slot := g.live_entries.len
 	sym := g.macho.add_undefined('_v_arm64_live_table')
 	g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_got_load_page21, true)
 	g.emit32(asm_adrp(Reg(16)))
@@ -17,7 +38,7 @@ fn (mut g Gen) emit_live_entry(fi int) {
 	g.emit32(asm_ldr_pageoff(Reg(16)))
 	g.emit32(0xc8dffe10) // ldar x16, [x16]
 	g.emit32(0xb4000090) // cbz x16, +16
-	g.emit32(0xd2800011 | (u32(slot) << 5)) // mov x17, slot
+	g.emit32(0xd2800011) // mov x17, slot (filled by assign_live_slots)
 	g.emit32(0xf8717a10) // ldr x16, [x16, x17, lsl #3]
 	g.emit32(0xd61f0200) // br x16
 	g.live_entries << g.text_offset()
@@ -76,10 +97,11 @@ fn (g &Gen) live_layout(mut abi strings.Builder) {
 
 // live_program returns the host's link-time address references and a
 // position-independent image. No symbol lookup in the process is needed.
-pub fn (g &Gen) live_program(patch bool) !(string, []u8) {
+pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 	if g.live_entries.len == 0 || g.live_entries.len > 65536 {
 		return error('unsupported live function count')
 	}
+	g.assign_live_slots()
 	mut used := map[string]bool{}
 	for r in g.macho.relocs {
 		s := g.macho.symbols[r.sym_idx]

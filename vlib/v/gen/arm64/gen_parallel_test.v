@@ -74,6 +74,51 @@ fn test_parallel_generation_matches_sequential_generation() {
 	}
 }
 
+fn test_live_slots_follow_names_across_function_reordering() {
+	mut hosts := []string{}
+	for names in [['alpha', 'beta'], ['beta', 'alpha']] {
+		mut m := ssa.Module.new()
+		for name in names {
+			fi := m.new_function(name, ssa.TypeID(0))
+			block := m.add_block(fi, 'entry')
+			m.add_instr(.ret, block, ssa.TypeID(0), []ssa.ValueID{})
+		}
+		mut g := Gen.new(m)
+		g.live_image = true
+		g.gen()
+		host, _ := g.live_program(false)!
+		hosts << host
+		for slot, name in ['alpha', 'beta'] {
+			assert g.m.funcs[g.live_functions[slot]].name == name
+			entry := g.live_entries[slot]
+			assert g.macho.text_data[entry - 12] == u8(0x11 + slot * 32)
+		}
+	}
+	assert hosts[0] == hosts[1]
+}
+
+fn test_parallel_live_images_match_sequential_generation() {
+	mut sequential := Gen.new(parallel_test_module())
+	sequential.live_image = true
+	sequential.gen()
+	host, _ := sequential.live_program(false)!
+	_, image := sequential.live_program(true)!
+	assert sequential.live_entries.len == 301
+	for jobs in [2, 5] {
+		mut pool := workers.new(jobs)
+		mut parallel := Gen.new(parallel_test_module())
+		parallel.live_image = true
+		parallel.gen_parallel(pool)
+		pool.close()
+		parallel_host, _ := parallel.live_program(false)!
+		assert parallel.live_functions == sequential.live_functions
+		assert parallel.live_entries == sequential.live_entries
+		_, parallel_image := parallel.live_program(true)!
+		assert parallel_host == host
+		assert parallel_image == image
+	}
+}
+
 fn compare_parallel_test_generation(pool &workers.Pool, prune_unused bool) {
 	mut sequential := Gen.new(parallel_test_module())
 	sequential.prune_unused = prune_unused

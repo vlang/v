@@ -19337,9 +19337,9 @@ pub fn run(args []string) {
 				}
 				b.step('arm64 C functions')
 			}
+			g.live_image = arm64_live
+			g.gen_parallel(a.worker_pool)
 			if arm64_live {
-				g.live_image = true
-				g.gen()
 				refs, image := g.live_program(arm64_patch) or {
 					eprintln(err.msg())
 					exit(1)
@@ -19350,8 +19350,6 @@ pub fn run(args []string) {
 				}
 				options := v_live_rebuild_options(args, c_compiler, prefs.module_search_paths)
 				arm64_c_side_info.live_host = arm64_live_host(refs, user_files, prefs.vexe, options, input_file)
-			} else {
-				g.gen_parallel(a.worker_pool)
 			}
 			b.step('arm64 gen')
 
