@@ -100,8 +100,12 @@ certificate store through CryptoAPI. A ROOT certificate mbedTLS cannot parse is
 omitted from the bundle, so one unusable OS entry cannot break the whole store;
 when no certificate is usable the store is reported as empty, not available.
 `SSL_CERT_FILE` remains authoritative when set, and the opt-in fallback is used
-only when no store exists. HTTP/1.1 and HTTP/2 keep using SChannel there. macOS
-Keychain integration is follow-up work.
+only when no store exists. HTTP/1.1 and HTTP/2 keep using SChannel there.
+
+On macOS, mbedTLS reads the default trust anchors through the Security
+framework. Certificates that mbedTLS cannot parse are omitted. An empty or
+unreadable native store is an error. `SSL_CERT_FILE` and `SSL_CERT_DIR` take
+precedence over the native store.
 
 ## IPv4 subnets
 
