@@ -1511,6 +1511,11 @@ fn (g &FlatGen) ownership_destructor_method_name() string {
 // Strict scope cleanup only invokes explicitly declared Drop implementations.
 // Detached spawn results retain their separate conventional drop() policy.
 fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
+	// Synthetic `thread T` payloads are not structs with a `free()`/`drop()` method.
+	if flat.source_type_shape(type_name_id).has(.thread_type)
+		|| flat.source_type_query(type_name_id).has(.thread_suffix) {
+		return ''
+	}
 	implements_drop := g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop'))
 	if !g.tc.autofree_mode && !g.detached_spawn_drop && !implements_drop {
 		return ''

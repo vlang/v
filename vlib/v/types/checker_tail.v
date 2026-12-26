@@ -1989,6 +1989,11 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 		if node.kind == .ident {
 			if !through_call || unalias_type(tc.resolve_type(id)) is Pointer {
 				for source in tc.visible_fn_local_binding_rhs_before(VisibleMutationFnDecl{ idx: tc.fn_context.node_id, mod: tc.cur_module }, node.value, id) {
+					// A reassignment like `p = &S{text: p.text}` reads its own RHS again
+					// when descending into `p.text`; following that same RHS is a false cycle.
+					if source in ancestors {
+						continue
+					}
 					return tc.returned_receiver_local_storage(source, ancestors, through_call, local_sources) or { continue }
 				}
 			}
@@ -2004,8 +2009,12 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 					|| typ is Map || typ is String) {
 					return node.value
 				}
+				// A local reassigned to a new allocation reads its previous value on the
+				// right-hand side, not the new assignment itself.
+				mut rhs_sources := local_sources.clone()
+				rhs_sources.delete(node.value)
 				return tc.returned_receiver_local_storage(source, ancestors, through_call,
-					local_sources)
+					rhs_sources)
 			}
 			if !through_call && tc.ownership_borrowed_alias_source(node.value, false) == none {
 				return none

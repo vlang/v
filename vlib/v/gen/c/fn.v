@@ -1365,7 +1365,9 @@ fn (g &FlatGen) type_has_missing_qualified_nominal(t &types.Type) bool {
 			g.type_has_missing_qualified_nominal(t.base_type)
 		}
 		types.Struct {
-			flat.source_type_shape(t.source_type_id()).has(.dotted) && !flat.source_type_query(t.source_type_id()).has(.c_prefix) && !flat.source_type_shape(t.source_type_id()).has(.bracketed)
+			shape := flat.source_type_shape(t.source_type_id())
+			shape.has(.dotted) && !flat.source_type_query(t.source_type_id()).has(.c_prefix)
+				&& !shape.has(.bracketed) && !shape.has(.thread_type)
 				&& t.source_type_id() !in g.tc.structs
 		}
 		types.Interface {
@@ -2224,6 +2226,19 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
 			return legacy_c_name
 		}
 	}
+	// Comptime-expanded calls in a library module can name a method of a
+	// main-module type without the `main.` qualifier (e.g. `Name.from_json_string`).
+	// Under -autofree its definition is `main__Name_from_json_string`.
+	if g.tc.autofree_mode && g.tc.cur_module !in ['', 'main'] {
+		legacy_name := name.trim_string_left('main.')
+		if legacy_name.count('.') == 1
+			&& flat.source_type_id(legacy_name.all_before('.')) in g.tc.structs {
+			candidate := g.qualified_fn_name_in_module_c('main', legacy_name)
+			if candidate != g.cname(name) && g.c_fn_symbol_exists(candidate) {
+				return candidate
+			}
+		}
+	}
 	return g.cname(name)
 }
 
@@ -2927,13 +2942,33 @@ fn (mut g FlatGen) write_method_c_name(id flat.NodeId, node flat.Node, method_na
 				return
 			}
 			if receiver_type !is types.Unknown && receiver_type !is types.Void {
-				g.write_macro_safe_v_function_name(g.cname(call_name))
+				cname := g.method_call_c_name(call_name, receiver_type)
+				g.write_macro_safe_v_function_name(cname)
 				return
 			}
 		}
 	}
 	// Keep the name-based fallback for synthetic or partially typed calls.
 	g.write_macro_safe_v_function_name(g.direct_call_name(call_name))
+}
+
+// method_call_c_name resolves a concrete method call to the C symbol of its
+// definition. Under -autofree, methods of main-module types are emitted as
+// `main__Recv_method` rather than `Recv__method`.
+fn (g &FlatGen) method_call_c_name(call_name string, receiver_type types.Type) string {
+	plain := g.cname(call_name)
+	if !g.tc.autofree_mode || !(receiver_type is types.Struct) {
+		return plain
+	}
+	receiver := flat.source_type_name(receiver_type.source_type_id())
+	if receiver.len == 0 || receiver.contains('.') {
+		return plain
+	}
+	clean := call_name.trim_string_left('main.')
+	if !clean.contains('.') || clean.all_before_last('.') != receiver {
+		return plain
+	}
+	return g.qualified_fn_name_in_module_c('main', clean)
 }
 
 fn (mut g FlatGen) gen_channel_close_call(base_id flat.NodeId, node flat.Node) {

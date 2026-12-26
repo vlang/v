@@ -15463,7 +15463,16 @@ fn (mut tc TypeChecker) ownership_alias_takes_over_local(alias string, source_id
 		return false
 	}
 	frame := tc.ownership_decl_frame_index(alias)
-	return frame >= 0 && frame == tc.ownership_decl_frame_index(source)
+	if frame < 0 || frame != tc.ownership_decl_frame_index(source) {
+		return false
+	}
+	// If the source is returned, it must stay its own owner: this alias would otherwise
+	// transfer ownership away and leave the returned value freed before the caller reads it.
+	if unalias_type(tc.resolve_type(source_id)) is String
+		&& tc.ownership_local_is_returned(flat.NodeId(tc.cur_fn_node_id), source) {
+		return false
+	}
+	return true
 }
 
 // ownership_mark_autofree_local_copy makes `a := b` (or `a = b`) copy `b` under
@@ -18439,6 +18448,8 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 	}
 	if tc.autofree_mode && tc.a.nodes[int(if_id)].kind in [.if_expr, .match_stmt]
 		&& !tc.ownership_state().copied_conditional_result
+		&& (unalias_type(lhs_type) !is String || if_id == tc.ownership_state().conditional_result_root
+			|| tc.ownership_state().borrowed_branch_depth > 0)
 		&& (!lhs_name.ends_with(']') || tc.ownership_cur_fn_is_manualfree())
 		&& tc.ownership_conditional_branches_only_borrow(if_id, lhs_name.contains_any('.['), 0) {
 		// No branch makes the result an owner, so it stays a borrow and a branch that
@@ -18798,6 +18809,12 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	id := tc.ownership_sum_wrapped_value(expr_id, lhs_type)
 	if !tc.valid_node_id(id) {
 		return false
+	}
+	// A mixed conditional owns its result. Copy only a borrowed view on the
+	// selected path so a fresh result on another path is still released.
+	if tc.autofree_mode && tc.ownership_state().borrowed_branch_depth == 0
+		&& unalias_type(lhs_type) is String && tc.ownership_expr_is_string_view(id) {
+		tc.ownership_clone_escaping_string_view(expr_id)
 	}
 	match tc.ownership_borrowed_projection_action(expr_id, pos) {
 		.string_view {
@@ -22468,6 +22485,11 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 			&& tc.ownership_fn_declared_in_builtin('[]u8.bytestr') {
 			return true
 		}
+	}
+	// An allocating interpolation creates a fresh owned string, even nested in an aggregate.
+	if !tc.autofree_mode && tc.a.node(id).kind == .string_interp
+		&& tc.ownership_string_interp_allocates(id) {
+		return true
 	}
 	if tc.ownership_sum_value_creates_owner(id, tc.resolve_type(id)) {
 		return true
