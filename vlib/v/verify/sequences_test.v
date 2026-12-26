@@ -139,6 +139,85 @@ pub fn impossible(s string) bool
 	}
 }
 
+fn test_symbolic_string_order_agrees_with_equality_and_prefixes() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn chain(a string, b string, c string) bool
+	requires a < b && b <= c
+	ensures result
+{
+	return c > a
+}
+pub fn order(a string, b string) {
+	defer { assert (a < b) == (b > a) }
+	assert (a <= b && b <= a) == (a == b)
+	if a.len > 1 && b.len > 1 && a[0] == b[0] && a[1] > b[1] {
+		assert a > b
+	}
+}
+pub fn prefix(s string, i int) {
+	if i >= 0 && i < s.len { assert s[..i] < s }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('order.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 4
+		assert program.obligations.any(it.description.starts_with('postcondition'))
+		for goal in program.obligations {
+			assert goal.query().contains('(set-logic QF_AUFBV)')
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_repeated_string_order_preserves_the_comparison_budget() ! {
+	config := sequence_solver() or { return }
+	repeated := '\t_ = a < b\n'.repeat(max_text_observations + 1)
+	source := 'pub fn repeat(a string, b string, c string) {
+${repeated}
+	if a < b && c <= a { assert c < b }
+}'
+	program := generate_partial('order.v', source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.len == 1
+	assert check(program.obligations[0], config)!.status == .proved
+}
+
+fn test_symbolic_string_order_preserves_mismatches_and_rejects_cycles() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn short(a string, b string) {
+	if a.len < b.len { assert a < b }
+}
+pub fn same_prefix(a string, b string) {
+	if a.len == 3 && b.len == 3 && a[0] == b[0] && a[2] == b[2] {
+		assert a <= b
+	}
+}
+pub fn changed(a string, b string, c string) {
+	mut x := a
+	if x < b {
+		x = c
+		assert x < b
+	}
+}
+pub fn cycle(a string, b string, c string) bool
+	requires a < b && b <= c && c <= a
+{
+	return true
+}'
+	for bits in [32, 64] {
+		program := generate_partial('order.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion')
+			|| it.kind == .precondition_satisfiable)
+		assert goals.len == 4
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_symbolic_string_comparisons() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn choose(c bool, x string, y string) {

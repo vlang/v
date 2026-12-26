@@ -763,8 +763,15 @@ String ordering (`<`, `<=`, `>`, `>=`) compares unsigned bytes. The first differ
 decides the order. If one string is a prefix of the other, the shorter string sorts first.
 The verifier checks ordering exactly when either operand has a known length of at most
 256 bytes, when both are ordinary literals, or when both refer to the same byte sequence.
-Otherwise the result is unknown in a function body and the comparison is unsupported in
-contracts and constant initializers.
+
+For other strings, the verifier can use ordering in contracts and assertions. It considers
+where the common prefix could end, either at a differing byte or at the end of a string.
+It checks agreement at the first and last bytes of the prefix and at tracked positions
+read by the program. A difference at an unchecked position can leave the order unproved.
+The comparisons respect equality and transitivity, so `a < b && b <= c` proves `a < c`.
+Repeated ordering comparisons of the same values share one entry in the symbolic
+comparison limit below. After that limit, ordering new pairs gives an unknown result in
+function bodies and is unsupported in contracts and constant initializers.
 
 Repeated comparisons of the same symbolic string values agree even when the operands
 are reversed. Equality is transitive, so `a == b && b == c` proves `a == c`. Two strings

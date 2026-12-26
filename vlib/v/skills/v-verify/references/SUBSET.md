@@ -61,6 +61,7 @@ by checking whether any in-bounds byte can differ. A mismatch at a checked index
 can prove that two strings differ. The verifier also follows chains of string
 equalities that include string literals. With a literal of at most 256 bytes,
 string ordering compares unsigned bytes and puts a shorter prefix first.
+Ordering contracts can also relate strings of unknown length.
 Array slices share their buffer, so the verifier tracks their length and
 leaves their elements unknown.
 
@@ -97,6 +98,15 @@ pub fn check_order(s string) {
 		assert s < 'abc'
 		assert s > 'aa'
 	}
+}
+
+pub fn ordered(a string, b string, c string) bool
+	requires
+		a < b && b <= c
+	ensures
+		result
+{
+	return a < c
 }
 ```
 
