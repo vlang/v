@@ -115,6 +115,9 @@ fn verdict_key(ctx VerdictContext, test_file string, cone []string) !string {
 	lines << 'vargs ${ctx.vargs.join('\x1f')}'
 	lines << 'vflags ${os.getenv('VFLAGS')}'
 	lines << 'only ${os.getenv('VTEST_ONLY_FN')}'
+	if seed := os.getenv_opt(test_seed_env) {
+		lines << 'seed ${seed}'
+	}
 	lines << 'salt ${os.getenv('VTEST_CACHE_SALT')}'
 	test_abs := os.abs_path(test_file)
 	lines << 'test ${path_key(test_abs)} ${file_digest(test_abs)!}'
