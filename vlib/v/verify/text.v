@@ -55,10 +55,9 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
 	if op !in [.eq, .ne] { return g.failure(node, 'unsupported string operator') }
-	// A symbolic read through hundreds of nested stores can exhaust the
-	// solver budget even for two identical literals.
-	if left.term in g.long_literals && right.term in g.long_literals {
-		same := g.long_literals[left.term] == g.long_literals[right.term]
+	// Compare decoded literals directly, without expanding stores in the solver.
+	if left.term in g.text_literals && right.term in g.text_literals {
+		same := g.text_literals[left.term] == g.text_literals[right.term]
 		return Value{ typ: .boolean, term: (same == (op == .eq)).str() }
 	}
 	// Compare only bytes inside both strings. A shared byte lookup needs
@@ -89,6 +88,12 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		if predicate != '' {
 			g.record_text_comparison(left, right, result.term, equal, predicate)
 		}
+	} else if (left.fixed_length < 0 || right.fixed_length < 0)
+		&& g.mixed_comparisons < max_text_observations {
+		// The unrolled comparison already checks every byte. Link its exact
+		// result to symbolic comparisons without consuming their read budget.
+		g.mixed_comparisons++
+		g.link_text_classes(left, right, equal)
 	}
 	return result
 }
@@ -168,10 +173,16 @@ struct TextClass {
 	slot   int
 }
 
-// Each immutable string value has a symbolic equality class. Different terms
-// can share a class. A word can name every class of at most 2 * max_text_observations
-// operands, even on 32-bit targets.
+// Even on 32-bit targets a word can name every class of the bounded
+// symbolic and mixed comparisons. Distinct literal bytes have distinct
+// classes. A symbolic value can join any of them or match no literal.
 fn (mut g Generator) text_class(value Value) string {
+	if bytes := g.text_literals[value.term] {
+		if bytes !in g.literal_classes {
+			g.literal_classes[bytes] = g.literal_classes.len
+		}
+		return '(_ bv${g.literal_classes[bytes]} ${g.word_bits})'
+	}
 	key := '${value.term} ${value.length}'
 	if known := g.text_classes[key] {
 		// A speculative loop or defer translation may have lost this declaration.
@@ -187,13 +198,16 @@ fn (mut g Generator) text_class(value Value) string {
 	return symbol
 }
 
-fn (mut g Generator) record_text_comparison(left Value, right Value, symbol string, equal string, predicate string) {
-	if g.text_comparisons.len >= max_text_observations { return }
-	// Keep independent mismatch positions, but require the resulting equalities
-	// to be symmetric and transitive, including when the source operator is !=.
+// Link equality before negation so both == and != use the same relation.
+fn (mut g Generator) link_text_classes(left Value, right Value, equal string) {
 	left_class := g.text_class(left)
 	right_class := g.text_class(right)
 	g.definitions << '(assert (= ${equal} (= ${left_class} ${right_class})))'
+}
+
+fn (mut g Generator) record_text_comparison(left Value, right Value, symbol string, equal string, predicate string) {
+	if g.text_comparisons.len >= max_text_observations { return }
+	g.link_text_classes(left, right, equal)
 	comparison := TextComparison{
 		input:     g.inputs.len - 1
 		symbol:    symbol

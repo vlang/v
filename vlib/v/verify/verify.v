@@ -243,12 +243,14 @@ mut:
 	// Terms of call results that can share memory with escaped locals.
 	escaped_terms map[string]bool
 	array_ranges  map[string]ArrayRange
-	// Decoded bytes of literal terms too long for pointwise comparisons.
-	long_literals    map[string]string
-	text_reads       []TextRead
-	text_comparisons []TextComparison
-	text_classes     map[string]TextClass
-	text_links       map[string]int
+	// Literal terms keep their decoded bytes, even across different spellings.
+	text_literals     map[string]string
+	literal_classes   map[string]int
+	mixed_comparisons int
+	text_reads        []TextRead
+	text_comparisons  []TextComparison
+	text_classes      map[string]TextClass
+	text_links        map[string]int
 	// Every statement and call starts a new epoch: memory that the proof does
 	// not model can only change between epochs. Snapshots of unmodeled arrays
 	// are shared by all reads in one epoch.

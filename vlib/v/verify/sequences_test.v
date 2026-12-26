@@ -147,6 +147,52 @@ pub fn impossible(a string, b string, c string) bool
 	}
 }
 
+fn test_string_equality_chains_include_exact_comparisons() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn equal(a string, b string, c string) {
+	if a == b && b == c && c == 'abc' { assert a == 'a\\x62c' }
+	if 'abc' != a && a == b { assert b != 'abc' }
+}
+pub fn distinct(a string, b string) {
+	if a == 'abc' && b == 'axc' { assert a != b }
+}
+pub fn selected(a string, b string, flag bool) {
+	x := if flag { 'abc' } else { 'axc' }
+	if a == x && b == a { assert x == b }
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 4
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_literal_equality_classes_preserve_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn escaped(a string, b string) {
+	if a == 'abc' && b == 'a\\x62c' { assert a != b }
+}
+pub fn unrelated(a string, b string) {
+	if a != 'abc' && b != 'abc' { assert a == b }
+}
+pub fn wrong(a string, b string) {
+	if a == b && b == 'abc' { assert a == 'axc' }
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 3
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_symbolic_string_inequality_is_not_transitive() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn separate(a string, b string, c string) {
