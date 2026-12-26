@@ -1971,8 +1971,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				&& child.value in tc.ownership_state().owned_vars {
 				// A direct return of &local can promote local to the heap.
 				for ancestor in visited {
-					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal,
-						.array_init, .map_init] {
+					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal, .array_init,
+						.map_init] {
 						return tc.returned_receiver_local_storage_name(child.value)
 					}
 				}
@@ -9849,11 +9849,15 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				if static_name := tc.static_assoc_fn_key_for_base(base_node.source_value_id(), fn_node.value) {
 					return tc.call_info(static_name, false)
 				}
-				qbase := tc.qualify_type_name(base_node.source_value_id())
-				if fn_node.value == 'zero' && qbase in tc.flag_enums {
-					return CallInfo{
-						return_type:  tc.declared_enum_type(qbase)
-						params_known: true
+				if fn_node.value == 'zero' {
+					// `resolve_enum_name` also finds an enum imported with `import mod { Enum }`.
+					if enum_id := tc.resolve_enum_name(base_node.source_value_id()) {
+						if enum_id in tc.flag_enums {
+							return CallInfo{
+								return_type:  tc.declared_enum_type(enum_id)
+								params_known: true
+							}
+						}
 					}
 				}
 				if fn_node.value == 'from' && tc.active_generic_param(base_node.value) {
