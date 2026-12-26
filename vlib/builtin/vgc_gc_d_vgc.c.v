@@ -62,6 +62,44 @@ fn vgc_is_enabled() bool {
 	return C.vgc_atomic_load_u32(&vgc_heap.gc_enabled) != 0
 }
 
+// vgc_lock_settings takes cache_lock without blocking a registered thread
+// that the collector is waiting to stop. The caller must release the lock
+// before allocating or entering another safepoint.
+fn vgc_lock_settings() {
+	mut round := 0
+	for C.vgc_mutex_trylock(&vgc_heap.cache_lock) == 0 {
+		if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
+			vgc_safepoint()
+			round = 0
+		} else {
+			round++
+			C.vgc_backoff(round)
+		}
+	}
+}
+
+// vgc_set_percent publishes the setting and its trigger under the same lock
+// held by vgc_gc_start throughout a collection. Only a collection adapts the floor.
+fn vgc_set_percent(percent int) {
+	if percent < 0 || u64(percent) > u64(max_i32) {
+		return
+	}
+	vgc_lock_settings()
+	vgc_heap.gc_percent = percent
+	vgc_publish_trigger(C.vgc_atomic_load_u64(&vgc_heap.heap_marked))
+	C.vgc_mutex_unlock(&vgc_heap.cache_lock)
+}
+
+// vgc_set_min_heap pins the effective floor just like an explicit VGC_MIN_HEAP.
+fn vgc_set_min_heap(min_heap u64) {
+	vgc_lock_settings()
+	vgc_heap.gc_min_heap = min_heap
+	vgc_heap.gc_floor = min_heap
+	vgc_heap.gc_floor_pinned = true
+	vgc_publish_trigger(C.vgc_atomic_load_u64(&vgc_heap.heap_marked))
+	C.vgc_mutex_unlock(&vgc_heap.cache_lock)
+}
+
 // vgc_stop_wait_ns bounds the wait for the other threads to stop. A thread that is blocked
 // (in a join, a lock or a system call) does not reach a safepoint, and the collection
 // proceeds without it after this time. The previous wait, 1M spins, took about 1-2.5 ms.
@@ -991,6 +1029,11 @@ fn vgc_update_trigger() {
 	if !vgc_heap.gc_floor_pinned {
 		vgc_heap.gc_floor = vgc_adapt_floor(vgc_heap.gc_floor, marked, vgc_heap.gc_min_heap)
 	}
+	vgc_publish_trigger(marked)
+}
+
+// vgc_publish_trigger requires cache_lock. The allocation path reads next_gc atomically.
+fn vgc_publish_trigger(marked u64) {
 	goal := vgc_heap_goal(marked, vgc_heap.gc_percent, vgc_heap.gc_floor)
 	C.vgc_atomic_store_u64(&vgc_heap.next_gc, goal)
 }

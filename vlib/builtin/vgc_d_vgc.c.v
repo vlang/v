@@ -301,7 +301,7 @@ mut:
 	gc_percent       int  // allowed growth as a percentage of the live heap
 	gc_min_heap      u64  // minimum collection threshold in bytes
 	gc_floor         u64  // current minimum collection threshold; adapts while unpinned
-	gc_floor_pinned  bool // true when VGC_MIN_HEAP set gc_min_heap: gc_floor never adapts
+	gc_floor_pinned  bool // true when VGC_MIN_HEAP or gc_set_min_heap pins the floor
 }
 
 // Global heap instance.
