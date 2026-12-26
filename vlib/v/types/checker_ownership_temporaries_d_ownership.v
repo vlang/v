@@ -1177,6 +1177,21 @@ fn (tc &TypeChecker) ownership_proof_is_in_generic_body(visiting []flat.NodeId) 
 	return false
 }
 
+// ownership_boxed_variant_type returns the type of the value `id` if it is stored as the sum type
+// `typ`, but is a value of one of its variants. The value is boxed: the sum type holds a copy of
+// it on the heap, which owns the storage of the value. So the value gets the check of its
+// variant, such as `Data{...}` for a field of type `Data | int`, or a return of `!(Data | int)`.
+fn (tc &TypeChecker) ownership_boxed_variant_type(id flat.NodeId, typ Type) ?u32 {
+	if typ !is SumType { return none }
+	variant := unalias_type(tc.resolve_type(id))
+	if variant is SumType || variant is Unknown || variant is Pointer { return none }
+	variants := tc.sum_types.type_ids(ownership_generic_base_type_name(typ.source_type_id())) or {
+		return none
+	}
+	if variant.source_type_id() !in variants { return none }
+	return variant.source_type_id()
+}
+
 fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
 	if !tc.valid_node_id(id) || depth >= 48 || expected == 0 {
 		return false
@@ -1184,18 +1199,8 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	node := tc.a.nodes[int(id)]
 	mut typ := unalias_type(tc.parse_type(expected))
 	if typ is Unknown || tc.type_text_has_generic_placeholder(expected) { return false }
-	// A value of a variant that is stored as a sum type is boxed: the sum type holds a
-	// copy of it on the heap, which owns the storage of the value. So the value gets the
-	// check of its variant, such as `Data{...}` for a field of type `Data | int`.
-	if typ is SumType {
-		variant := unalias_type(tc.resolve_type(id))
-		if variant !is SumType && variant !is Unknown && variant !is Pointer
-			&& variant.source_type_id() in (tc.sum_types.type_ids(ownership_generic_base_type_name(typ.source_type_id())) or {
-				[]u32{}
-			}) {
-			return tc.ownership_value_has_independent_storage(id, variant.source_type_id(),
-				visiting, depth + 1)
-		}
+	if variant := tc.ownership_boxed_variant_type(id, typ) {
+		return tc.ownership_value_has_independent_storage(id, variant, visiting, depth + 1)
 	}
 	// `a * b` with a struct operator that returns a new value, as a call of that
 	// operator method would.
@@ -1246,6 +1251,9 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		typ = unalias_type(tc.parse_type(flat.source_type_syntax(expected).raw_base()))
 		// The payload of a generic signature can still own storage in an instance.
 		if typ is Unknown { return false }
+		if variant := tc.ownership_boxed_variant_type(id, typ) {
+			return tc.ownership_value_has_independent_storage(id, variant, visiting, depth + 1)
+		}
 		// Unwrapping a borrowed optional interface clones the concrete payload.
 		// The fallback and every implementation must also be independent.
 		if typ is Interface && node.kind == .or_expr && node.children_count == 2
@@ -3558,7 +3566,9 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(id flat.NodeId, name 
 	// Require the same whole-result proof as a temporary receiver.
 	checked := tc.resolve_type(id)
 	result := unalias_type(checked)
-	if result !is Struct && result !is OptionType && result !is ResultType
+	// The proof of a new interface value also holds for the payload of `!Shape`.
+	wraps_interface := unalias_type(unwrap_option_or_result(result)) is Interface
+	if (wraps_interface || (result !is Struct && result !is OptionType && result !is ResultType))
 		&& (tc.ownership_fn_returns_fresh_string(name) || tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_builtin_fresh_copy_call_name(name)) {
 		return true
