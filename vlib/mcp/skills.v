@@ -663,13 +663,34 @@ fn (mut s Server) read_skill_resource(req Request, ctx Context, skill_uri string
 	if digest := entry.digests[uri] {
 		if digest != 'sha256:${sha256.hexhash(data)}' {
 			// The file changed on disk: rebuild the manifest, then serve the
-			// current bytes of the same URI.
-			s.refresh_skill_dir(skill_uri) or {}
-			fresh := s.skills[skill_uri]
-			if uri in fresh.paths {
-				served = os.read_file(fresh.paths[uri]) or { data }
-				mime_type = fresh.files[uri].mime_type
+			// current bytes of the same URI. Never fall back to bytes whose
+			// digest is known to be stale.
+			s.refresh_skill_dir(skill_uri) or {
+				return ProtocolError{
+					response_error: ResponseError{
+						code:    internal_error.code
+						message: err.msg()
+					}
+					request_id:     req.id
+				}
 			}
+			fresh := s.skills[skill_uri]
+			fresh_path := fresh.paths[uri] or {
+				return ProtocolError{
+					response_error: resource_not_found_error(uri, ctx.protocol_version)
+					request_id:     req.id
+				}
+			}
+			served = os.read_file(fresh_path) or {
+				return ProtocolError{
+					response_error: ResponseError{
+						code:    internal_error.code
+						message: err.msg()
+					}
+					request_id:     req.id
+				}
+			}
+			mime_type = fresh.files[uri].mime_type
 		}
 	}
 	return HandledRequest{
@@ -762,6 +783,9 @@ fn encode_resource_meta(resource Resource) string {
 	}
 	if size := resource.size {
 		fields << '"size":${size}'
+	}
+	if resource.meta.trim_space() != '' {
+		fields << '"_meta":${resource.meta.trim_space()}'
 	}
 	return '{${fields.join(',')}}'
 }

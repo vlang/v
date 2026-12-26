@@ -93,6 +93,12 @@ NB: the build flags are shared with the run command too:
     Use `-arch arm64` or `-arch amd64` to override the default host architecture.
     On Linux, `v -b native -arch arm64 -o file.o file.v` emits an ARM64 object file.
 
+  -backend-source <dir>
+    Builds, or reuses, a compiler that contains the in-process backend whose V
+    sources are in <dir>, then compiles with it. Select the backend by its name
+    with -b <name>. The backend is ordinary V code compiled into the compiler
+    process, so only use this flag with code you trust. See doc/inprocess_backends.md.
+
   -d <flag>[=<value>], -define <flag>[=<value>]
     Define the provided flag.
     If `value` is not provided, it is assumed to be set to `true`.
@@ -108,6 +114,19 @@ NB: the build flags are shared with the run command too:
   -meta-limit <steps>
     Set the maximum interpreter steps for each compile-time expression.
     The default is 1000000. A computation that exceeds the limit is a compile error.
+
+  -max-generic-instances <n>
+    Cap the number of distinct generic specializations in one compilation at <n>
+    (default 4096). Exceeding the cap is a compile error that names the limit;
+    raise it with a larger value when a program legitimately needs more instances.
+
+  -M <file>
+    Write a make-compatible dependency rule to <file> for the primary input file,
+    with the watched source closure of this build (V sources, embedded resources
+    and native inputs) as prerequisites. Paths with spaces are escaped for make,
+    and the target is derived from the input name (for example `main.o` for `main.v`).
+    This uses the same source closure as `-dump-files`; C compiler dependency flags
+    can still be passed through `-cflags`.
 
   -o <output>, -output <output>
     Force V to output the executable in a specific location
@@ -176,6 +195,14 @@ NB: the build flags are shared with the run command too:
     with different optimisation options passed to the C compiler, like `-O2` instead of
     the default ones, which can be beneficial for working with older or newer buggy compilers.
 
+  -no-lto
+    Keep the rest of -prod, but do not add the automatic -flto (nor the -flto=thin of a
+    parallel self-host build on Apple Silicon). The -prod optimization level stays (-O3,
+    or -O2 for very large generated units), and an explicit -flto from -cflags, -ldflags
+    or `#flag` still applies. Combine it with an explicit level when needed:
+       `v -prod -O2 -no-lto program.v`
+    Without -prod it changes nothing: there is no automatic LTO flag to remove.
+
   -O0 | -O1 | -O2 | -O3 | -Os | -Oz
     Pass an explicit C optimization level to the C compiler: `-O0` disables most
     optimizations (fastest C compile, slowest program), `-O3` enables aggressive
@@ -209,12 +236,19 @@ NB: the build flags are shared with the run command too:
     management: with `-gc none`, allocations are tracked, so double frees, invalid frees and
     use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
     and hardening builds. Note: this option overrides -no-bounds-checking . With `-gc none`,
-    indexes are also validated against the tracked allocation. Pointer field accesses are
-    checked against the tracked allocation as well. The native backends also use
-    the checked allocator, but pointer access checks (`p[i]`, `*p`, `p.field`) are
-    still only enforced by the C backend. Native builds with a garbage collector,
-    -prealloc or -freestanding keep the index bounds checks only.
+    indexes are also validated against the tracked allocation. Pointer accesses (`p[i]`,
+    `*p`, `p.field`), known C call buffers and indirect call targets are checked as well.
+    The native backends (`-b amd64`, `-b arm64`) enforce these checks too when they use
+    the checked allocator. Native Boehm support is currently macOS arm64 only; builds with
+    an actual garbage collector, -prealloc or -freestanding drop the checked allocator
+    and keep the index bounds checks only.
     Explicit `C.malloc`/`C.free` calls keep using the C heap and are not tracked.
+
+  -static-analysis, -static-analysis=yes, -static-analysis=no
+    Check the primary source file (off by default). The pass tracks simple
+    constant integer facts and emits warnings for division or remainder by literal
+    zero and negative constant shift counts, without changing generated code.
+    Use `-static-analysis=no` to explicitly disable the pass.
 
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
@@ -239,11 +273,9 @@ NB: the build flags are shared with the run command too:
   -prof, -profile <file.txt>
     Compile the executable with all functions profiled.
     The profile results will be stored in `file.txt`.
-    The format is 4 fields, separated by a space, for each v function:
-      a) how many times it was called
-      b) how much *nanoseconds in total* it took
-      c) an average for each function (i.e. (b) / (a) )
-      d) the function name
+    Each row contains the call count, total time (ms), self time excluding
+    callees (ms), average total time per call (ns) and function name.
+    Inspect or compare reports with `v profile`. See `v help profile`.
 
     NB: you can also combine this command with `run` command.
         For example - `v -prof prof.txt run main.v`
@@ -261,19 +293,12 @@ NB: the build flags are shared with the run command too:
         (V constants, and module init() functions are evaluated before `main()` is called)
 
     NB: You can also select specific functions for profiling. For example:
-        v -profile-fns println,i64_str -profile - run examples/hanoi.v
-        In this case, the profile counters will be updated only for them,
-        *and* for the functions that they call.
-        The profile result (after the program finishes), will look similar to this:
-          127          0.721ms           5680ns println
-          127          0.693ms           5456ns _writeln_to_fd
-          127          0.565ms           4449ns _write_buf_to_fd
-          127          0.045ms            353ns _v_malloc
-          127          0.017ms            131ns malloc_noscan
-          127          0.017ms            133ns _v_free
-          127          0.014ms            113ns vmemmove
-          127          0.110ms            866ns i64_str
-          127          0.016ms            127ns tos
+        v -profile-fns main__hanoi -profile - run examples/hanoi.v
+        This profiles main__hanoi and the functions called from it.
+        Some rows of the report might look like this:
+          127          1.144ms          0.011ms           9010ns main__hanoi
+          127          0.177ms          0.013ms           1396ns main__move
+          127          0.088ms          0.007ms            694ns builtin__println
 
   -e <code>, -e=<code>
     Compile and run inline V source as a script. Compiler options go before -e; arguments

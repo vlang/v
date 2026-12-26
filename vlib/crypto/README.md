@@ -111,6 +111,10 @@ fn main() {
 
 An `hmac.Hmac` keeps states that are equivalent to its key. Wipe them with
 `unsafe { mac.wipe() }` when you are done with the key. See the README of `crypto.hmac`.
+An AES cipher keeps round keys that are equivalent to its key; `wipe()` wipes them.
+See the README of `crypto.aes`.
+An `ed25519.PrivateKey` is a byte array: wipe it with `subtle.secure_zero` too. See the README of
+`crypto.ed25519`.
 
 ### AES
 
@@ -127,7 +131,7 @@ fn main() {
 	mut data := 'THIS IS THE DATA'.bytes()
 
 	println('generating cipher')
-	cipher := aes.new_cipher(key)!
+	mut cipher := aes.new_cipher(key)!
 
 	println('performing encryption')
 	mut encrypted := []u8{len: aes.block_size}
@@ -140,6 +144,11 @@ fn main() {
 	println(decrypted)
 
 	assert decrypted == data
+
+	// wipe the round keys once the key is no longer needed
+	if mut cipher is aes.AesCipher {
+		unsafe { cipher.wipe() }
+	}
 }
 ```
 

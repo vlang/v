@@ -165,13 +165,11 @@ fn transaction_query(command TransactionCommand, name string) string {
 	}
 }
 
-// discard invalidates a checked-out handle and closes its physical connection without reset.
-fn (mut c Conn) discard() {
+// detach removes and returns the physical slot. The caller must hold state.mu.
+fn (mut c Conn) detach() ?PoolSlot {
 	mut state := c.state
-	state.mu.lock()
 	if isnil(state.driver) {
-		state.mu.unlock()
-		return
+		return none
 	}
 	slot := PoolSlot{
 		driver:     state.driver
@@ -180,6 +178,25 @@ fn (mut c Conn) discard() {
 		state:      c.slot
 	}
 	state.driver = unsafe { nil }
+	return slot
+}
+
+// discard_locked is discard for callers that already hold state.mu.
+fn (mut c Conn) discard_locked() {
+	slot := c.detach() or { return }
+	mut pool := c.pool
+	pool_close_slot_locked(slot)
+	pool.note_discard()
+}
+
+// discard invalidates a checked-out handle and closes its physical connection without reset.
+fn (mut c Conn) discard() {
+	mut state := c.state
+	state.mu.lock()
+	slot := c.detach() or {
+		state.mu.unlock()
+		return
+	}
 	state.mu.unlock()
 	mut pool := c.pool
 	pool.discard(slot)

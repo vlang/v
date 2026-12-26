@@ -90,15 +90,6 @@ struct SQLError {
 	MessageError
 }
 
-//
-@[heap]
-pub struct DB {
-pub mut:
-	is_open bool
-mut:
-	conn &C.sqlite3 = nil
-}
-
 // str returns a text representation of the DB
 pub fn (db &DB) str() string {
 	return 'sqlite.DB{ conn: ' + ptr_str(db.conn) + ' }'
@@ -159,6 +150,8 @@ fn C.sqlite3_close(&C.sqlite3) i32
 
 fn C.sqlite3_busy_timeout(db &C.sqlite3, ms i32) i32
 
+fn C.sqlite3_interrupt(db &C.sqlite3)
+
 fn C.sqlite3_last_insert_rowid(&C.sqlite3) i64
 
 //
@@ -204,7 +197,8 @@ fn C.sqlite3_changes(&C.sqlite3) i32
 
 fn C.sqlite3_get_autocommit(&C.sqlite3) i32
 
-// connect Opens the connection with a database.
+// connect opens a database. In ownership mode, the returned DB closes at scope exit.
+// Call close explicitly to handle a busy connection before leaving the scope.
 pub fn connect(path string) !DB {
 	db := &C.sqlite3(nil)
 	path_cstr := sqlite_cstring(path)
@@ -310,13 +304,17 @@ pub fn (db &DB) to_bytes() ![]u8 {
 	return out
 }
 
-// close Closes the DB.
+// close closes the database. Closing a successfully closed handle again is a no-op.
 // TODO: For all functions, determine whether the connection is
 // closed first, and determine what to do if it is
 pub fn (mut db DB) close() ! {
+	if isnil(db.conn) {
+		return
+	}
 	code := C.sqlite3_close(db.conn)
 	if code == 0 {
 		db.is_open = false
+		db.conn = unsafe { nil }
 	} else {
 		return &SQLError{
 			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
@@ -469,7 +467,7 @@ pub fn (db &DB) exec(query string) ![]Row {
 			break
 		}
 		mut row := Row{
-			names: col_names
+			names: col_names.clone()
 		}
 		for i in 0 .. nr_cols {
 			val := &u8(C.sqlite3_column_text(stmt, i))
@@ -561,21 +559,21 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 
 	if params is []string {
 		for i, param in params {
-			code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, 0)
+			code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, voidptr(-1))
 			if code != sqlite_ok {
 				return db.error_message(code, query)
 			}
 		}
 		for {
-			mut row := Row{
-				names: col_names
-			}
 			code = C.sqlite3_step(stmt)
 			if is_error(code) {
 				return db.error_message(code, query)
 			}
 			if code == sqlite_done {
 				break
+			}
+			mut row := Row{
+				names: col_names.clone()
 			}
 			for i in 0 .. nr_cols {
 				val := &u8(C.sqlite3_column_text(stmt, i))
@@ -590,12 +588,9 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 	} else if params is [][]string {
 		// Rows to process
 		for params_row in params {
-			mut row := Row{
-				names: col_names
-			}
 			// Param values to bind
 			for i, param in params_row {
-				code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, 0)
+				code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, voidptr(-1))
 				if code != sqlite_ok {
 					return db.error_message(code, query)
 				}
@@ -607,6 +602,9 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 				}
 				if code == sqlite_done {
 					break
+				}
+				mut row := Row{
+					names: col_names.clone()
 				}
 				for i in 0 .. nr_cols {
 					val := &u8(C.sqlite3_column_text(stmt, i))
@@ -649,6 +647,14 @@ pub fn (mut db DB) create_table(table_name string, columns []string) ! {
 // (see https://www.sqlite.org/c3ref/busy_timeout.html)
 pub fn (db &DB) busy_timeout(ms int) int {
 	return C.sqlite3_busy_timeout(db.conn, ms)
+}
+
+// interrupt requests cancellation of running statements. Another thread can
+// call it while the connection stays open. It has no effect when the connection
+// is idle and may arrive too late to stop a statement that is almost finished.
+// (see https://www.sqlite.org/c3ref/interrupt.html)
+pub fn (db &DB) interrupt() {
+	C.sqlite3_interrupt(db.conn)
 }
 
 // synchronization_mode sets disk synchronization mode, which controls how

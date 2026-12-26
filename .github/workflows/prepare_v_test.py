@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -57,6 +58,8 @@ elif tool == "make":
     from pathlib import Path
     import shutil
 
+    if os.environ.get("MOCK_FAIL_FAST_BOOTSTRAP") and args[-1].startswith("BOOTSTRAP_VC_FAST_CC="):
+        sys.exit(124)
     if "-C" in args:
         project = Path(args[args.index("-C") + 1])
         assert (project / "generated").is_file(), project
@@ -69,6 +72,9 @@ elif tool == "make":
         shutil.copyfile(os.environ["MOCK_BOOTSTRAP"], "v")
         Path("v").chmod(0o755)
 '''
+
+# The bundled TCC compiles the first stage of glibc x64 builds.
+FAST_BOOTSTRAP = ["BOOTSTRAP_VC_FAST_CC=./thirdparty/tcc/tcc.exe"]
 
 COMPILER = r'''
 import json
@@ -359,7 +365,7 @@ class PrepareVTests(unittest.TestCase):
         self.assertEqual((self.repo / "v").read_bytes(), self.original)
         builds = self.events("make")
         self.assertEqual([event["args"] for event in builds], [
-            ["-j4", "BOOTSTRAP_CACHE_WARMUP=0", "BOOTSTRAP_STAGES=2"],
+            ["-j4", "BOOTSTRAP_CACHE_WARMUP=0", "BOOTSTRAP_STAGES=2", *FAST_BOOTSTRAP],
         ])
         self.assertEqual(builds[0]["env"]["VFLAGS"], "")
         self.assertEqual(self.events("compiler"), [])
@@ -547,8 +553,18 @@ class PrepareVTests(unittest.TestCase):
         )
         self.assert_success(result)
         self.assert_optimized_source_build()
-        self.assertEqual(self.events("make")[0]["args"], ["-j2"])
+        self.assertEqual(self.events("make")[0]["args"], ["-j2", *FAST_BOOTSTRAP])
         self.assertEqual(self.events("make")[-1]["args"], ["-j2", "cache-basic-modules"])
+
+    def test_requested_c_compiler_builds_the_first_stage(self):
+        (self.repo / "v").unlink()
+        self.assert_success(self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", CC="gcc"))
+        self.assertEqual(self.events("make")[0]["args"], ["-j2"])
+
+    def test_failed_fast_bootstrap_starts_again_with_the_c_compiler(self):
+        (self.repo / "v").unlink()
+        self.assert_success(self.run_prepare("-j2", V_CI_SOURCE_BUILD="1", MOCK_FAIL_FAST_BOOTSTRAP="1"))
+        self.assertEqual([event["args"] for event in self.events("make")[:2]], [["-j2", *FAST_BOOTSTRAP], ["-j2"]])
 
     def test_incompatible_libc_builds_native_optimized_compiler(self):
         result = self.run_prepare(MOCK_LIBC="glibc 2.31")
@@ -639,6 +655,28 @@ class SetupVSelectionTests(unittest.TestCase):
         env.update(overrides)
         return subprocess.run(["bash", "-c", self.script], env=env, cwd=self.base,
                               capture_output=True, text=True, timeout=10)
+
+    def test_bootstrap_fallback_leaves_out_the_optimized_windows_build(self):
+        action = (ROOT / ".github/actions/setup-v/action.yml").read_text(encoding="utf-8")
+        step = action.split("    - name: Prepare optimized V (Windows)\n", 1)[1]
+        self.assertIn("V_CI_BOOTSTRAP_FALLBACK: ${{ inputs.bootstrap-fallback == 'true' && '1' || '0' }}", step)
+        # A prebuilt compiler is still installed, and jobs without the input still build one.
+        guard = "        if ($env:V_CI_PREBUILT -or $env:V_CI_BOOTSTRAP_FALLBACK -ne '1') {\n"
+        self.assertEqual(step.count("prepare_v.ps1"), 1)
+        self.assertRegex(step, re.escape(guard) + r"          & [^\n]*prepare_v\.ps1")
+        self.assertLess(step.index(r".\makev.bat"), step.index(guard))
+
+    def test_pull_request_jobs_do_not_optimize_a_compiler_for_short_tests(self):
+        # Optimizing it took 5 to 16 minutes, the tests that use it about one.
+        for name in ("canvas_ci", "global_shadow_diagnostic_ci", "master_ci_regressions",
+                     "os_mmap_ownership_ci", "portable_escape_rune_ci", "progress_signal_disposition_ci",
+                     "windows_dll_argv_ci", "windows_gc_closure_voidptr_ci"):
+            with self.subTest(workflow=name):
+                source = (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+                setups = re.findall(r"^( *)(?:- )?uses: \./\.github/actions/setup-v\n((?:\1 .*\n)*)", source, re.M)
+                self.assertTrue(setups)
+                self.assertEqual(source.count("bootstrap-fallback: 'true'"), len(setups))
+                self.assertNotIn("-prod -cc gcc self", source)
 
     def test_advanced_checkout_builds_its_own_compiler(self):
         old_sha = "f" * 40

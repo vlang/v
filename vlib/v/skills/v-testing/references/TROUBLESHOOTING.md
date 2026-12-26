@@ -5,7 +5,7 @@
 
 ## The test does not compile
 
-**`project must include a 'main' module or be a shared library`**
+**"project must include a `main` module or be a shared library (compile with `v -shared`)"**
 
 The file has no `module` line and the directory is not a `main` module. For a test
 beside library code, remove the `module main` line rather than adding one — a
@@ -86,7 +86,9 @@ it makes the test pass for the wrong reason. Assert on presence instead.
 close. Compare with a tolerance:
 
 ```v ignore
-assert (compute() - 0.3).abs() < 1e-9, 'got ${compute()}'
+import math
+
+assert math.abs(compute() - 0.3) < 1e-9, 'got ${compute()}'
 ```
 
 ## The test is flaky
@@ -113,6 +115,8 @@ v -stats test dir/
 
 `VTEST_ONLY` keeps the test files whose path contains one of the fragments; it is
 not a glob. `VTEST_ONLY_FN` matches test function names, with globs.
+`v test --changed dir/` keeps only the test files affected by the files changed
+since HEAD; `--changed=base` compares against another Git ref.
 Keeping the full run for the end, and a filtered run while you work, is the whole
 trick.
 

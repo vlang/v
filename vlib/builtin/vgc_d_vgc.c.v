@@ -6,6 +6,8 @@
 module builtin
 
 #flag -I @VEXEROOT/thirdparty/vgc
+// For the C files that are compiled on their own, and do not see the defines of the generated C.
+#flag -DV_VGC_NATIVE
 #include "vgc_platform.h"
 
 // C interop declarations for platform header
@@ -46,14 +48,36 @@ fn C.vgc_init_size_tables()
 fn C.vgc_mutex_lock(lk &u32)
 fn C.vgc_mutex_unlock(lk &u32)
 fn C.vgc_mutex_trylock(lk &u32) int
+fn C.vgc_try_lock_caches(lk &u32) int
+fn C.vgc_unlock_caches(lk &u32)
+fn C.vgc_prepare_thread(stack_lo &uint, stack_hi &uint) int
 fn C.vgc_thread_yield()
 fn C.vgc_backoff(round int)
 fn C.vgc_now_ns() u64
 fn C.vgc_set_thread_exit_hook(f fn (voidptr))
 fn C.vgc_watch_thread_exit(idx int)
 fn C.vgc_call_with_registers_spilled(f fn (voidptr, voidptr), arg voidptr)
-fn C.vgc_start_thread(f fn ())
+fn C.vgc_wait_with_registers_spilled(f fn (voidptr, voidptr), arg voidptr)
+fn C.vgc_start_thread(f fn ()) int
 fn C.vgc_num_cpus() int
+fn C.vgc_os_reserve(size uint) voidptr
+fn C.vgc_set_in_vgc(ptr &u32, val u32)
+fn C.vgc_init_threads(on_suspend fn (voidptr), before_fork fn (), after_fork fn (), after_fork_in_child fn ())
+fn C.vgc_thread_open() u64
+fn C.vgc_thread_close(id u64)
+fn C.vgc_suspend_thread(id u64, in_vgc &u32, stack_lo uint, stack_hi uint, sp &uint) int
+fn C.vgc_resume_thread(id u64)
+fn C.vgc_stop_available() int
+fn C.vgc_begin_stop()
+fn C.vgc_end_stop()
+fn C.vgc_end_collection(cache_lock &u32, phase &u32)
+fn C.vgc_scan_thread_registers(id u64, scan fn (voidptr, voidptr, voidptr), arg voidptr)
+fn C.vgc_create_pthread(thread voidptr, attr voidptr, start voidptr) i32
+fn C.vgc_win_last_error() u32
+fn C.vgc_win_set_last_error(code u32)
+fn C.vgc_create_win_thread(security voidptr, stack_size voidptr, start voidptr, flags voidptr, id voidptr) voidptr
+fn C.vgc_cancel_off() int
+fn C.vgc_cancel_restore(state int)
 
 // ============================================================
 // Constants (translated from Go's runtime constants)
@@ -81,7 +105,9 @@ const vgc_granule_shift = 26
 const vgc_arena_map_l2_bits = 12
 const vgc_arena_map_l2_size = 4096
 const vgc_arena_map_granules = 4096 * 1024 // 2^22 granules of 2^26 bytes
-const vgc_max_threads = 64
+// The table of the caches is reserved as a whole, and the system backs only the slots that were
+// used, so a high limit costs address space (about 20 MB), not memory.
+const vgc_max_threads = 16384
 const vgc_tiny_size = 16 // tiny allocator threshold (no-pointer objects < 16 bytes)
 // A span holds at most 1024 objects (8-byte objects in one page): 128 bytes of bits.
 const vgc_bitmap_bytes = 128
@@ -175,8 +201,29 @@ mut:
 	stack_hi     uint    // highest stack address
 	stack_marker uint    // physical or ASan fake address of the saved registers
 	fake_stack   voidptr // ASan's handle for this live thread, nil in ordinary builds
-	thread_id    u64
-	stop_epoch   u32 // atomic: the gc_stop_epoch of the last collection that this thread stopped for
+	// The far end of the stack from stack_base, 0 when it is not known
+	stack_end uint
+	// What the system stops the thread by: its id on Linux, its pthread_t on the BSDs, its Mach
+	// port on macOS and a handle on Windows (see C.vgc_thread_open)
+	thread_id  u64
+	stop_epoch u32 // atomic: the gc_stop_epoch of the last collection that this thread stopped for
+	// Above 0 while the thread is inside vgc, where it may hold a lock and must not be stopped
+	// from outside; it counts the nested calls. The thread writes it (see vgc_enter and vgc_leave),
+	// and reads it in its own signal handler; the collector reads it once it has suspended the
+	// thread.
+	in_vgc u32
+	// The collector suspended the thread, and has to resume it (macOS and Windows)
+	suspended bool
+}
+
+// VGC_RootBlock is the header of a block from vgc_root_alloc. Its size, 32 bytes on a 64-bit
+// target, keeps the alignment that calloc gave the block.
+struct VGC_RootBlock {
+mut:
+	prev &VGC_RootBlock = unsafe { nil }
+	next &VGC_RootBlock = unsafe { nil }
+	size uint
+	pad  uint
 }
 
 // VGC_Central is a central free list for one span class.
@@ -245,8 +292,8 @@ mut:
 	// Shares free_spans_lock. Without this, large objects are never reclaimed,
 	// leaking both physical memory and arena address space.
 	free_large &VGC_Span = unsafe { nil }
-	// Per-thread caches
-	caches     [64]VGC_Cache
+	// Per-thread caches: a table of vgc_max_threads slots, of which the first ncaches were used
+	caches     &VGC_Cache = unsafe { nil }
 	ncaches    int
 	cache_lock u32
 	// GC state
@@ -289,17 +336,33 @@ mut:
 	gc_mark_done    u32 // atomic: main drained its queue; workers may exit when empty
 	gc_stop_flag    u32 // atomic: tells threads to stop for GC
 	gc_stop_epoch   u32 // atomic: numbers the stop-the-world requests, skipping 0
+	gc_waiting      u32 // atomic: the threads in vgc_safepoint_wait
+	gc_skipped      u64 // collections given up, because a thread did not stop
+	gc_workers_up   u32 // atomic: mark workers that run and wait for gc_worker_go
+	gc_worker_go    u32 // atomic: 0 = wait, 1 = mark, 2 = quit
+	// Blocks outside the heap that the collector scans (see vgc_root_alloc)
+	roots     &VGC_RootBlock = unsafe { nil }
+	root_lock u32
+	// The writable segments of the executable. They are looked up once at the start: that takes
+	// the loader's lock, which a stopped thread could hold.
+	data_lo [16]uint
+	data_hi [16]uint
+	ndata   int
 	// Sweep state
 	sweep_done u32 // atomic
 	// GreenTea baseline metrics (P0): object-queue density proxy.
 	// Counted with vgc_counter_add_atomic, read with vgc_counter_load. The
 	// default object-queue marker only counts with -d vgc_mark_stats.
-	gc_work_puts     u64 // objects enqueued for scanning
-	gc_work_gets     u64 // objects dequeued for scanning
-	gc_spans_visited u64 // dequeued objects whose span was scanable
-	gc_objs_scanned  u64 // objects actually scanned (precise or conservative)
-	// Default GC trigger: collect when heap doubles (GOGC=100 equivalent)
-	gc_percent int // like Go's GOGC, default 100
+	gc_work_puts     u64  // objects enqueued for scanning
+	gc_work_gets     u64  // objects dequeued for scanning
+	gc_spans_visited u64  // dequeued objects whose span was scanable
+	gc_objs_scanned  u64  // objects actually scanned (precise or conservative)
+	gc_percent       int  // allowed growth as a percentage of the live heap
+	gc_min_heap      u64  // minimum collection threshold in bytes
+	gc_floor         u64  // current minimum collection threshold; adapts while unpinned
+	gc_floor_pinned  bool // true when VGC_MIN_HEAP or gc_set_min_heap pins the floor
+	// 0 before vgc_init, 1 while it sets up the heap, 2 after. Atomic.
+	init_state u32
 }
 
 // Global heap instance.
@@ -325,63 +388,185 @@ __global vgc_arena_hi = uint(0)
 // Initialization
 // ============================================================
 
+// vgc_floor_min is the smallest effective collection threshold. While VGC_MIN_HEAP is
+// unset, the effective floor starts here and adapts between it and the default minimum
+// threshold, following the live heap (see vgc_adapt_floor).
+const vgc_floor_min = u64(4 * 1024 * 1024)
+
+// vgc_init configures the collector at startup and registers the main thread.
 @[markused]
 pub fn vgc_init() {
 	C.vgc_init_size_tables()
+	mut expected := u32(0)
+	if !C.vgc_atomic_cas_u32(&vgc_heap.init_state, &expected, 1) {
+		// The heap is set up already, or another thread is setting it up: this copy of vgc is in a
+		// library, and the loader gave it the heap of the program that loads it (see VGC_STATE in
+		// vgc_platform.h), or a C constructor allocated or started a thread before main.
+		mut round := 0
+		for C.vgc_atomic_load_u32(&vgc_heap.init_state) != 2 {
+			round++
+			C.vgc_backoff(round)
+		}
+		vgc_leave(vgc_enter())
+		return
+	}
 	vgc_heap.gc_enabled = 1
-	vgc_heap.gc_percent = 100
-	vgc_heap.next_gc = 256 * 1024 * 1024 // favor throughput over early collections
+	percent := vgc_parse_u64(C.getenv(c'VGC_PERCENT')) or { u64(100) }
+	vgc_heap.gc_percent = if percent <= u64(max_i32) { int(percent) } else { 100 }
+	if min_heap := vgc_parse_u64(C.getenv(c'VGC_MIN_HEAP')) {
+		// A set VGC_MIN_HEAP pins the effective floor to it, as documented.
+		vgc_heap.gc_min_heap = min_heap
+		vgc_heap.gc_floor = min_heap
+		vgc_heap.gc_floor_pinned = true
+	} else {
+		vgc_heap.gc_min_heap = u64(256 * 1024 * 1024)
+		vgc_heap.gc_floor = vgc_floor_min
+	}
+	vgc_heap.next_gc = vgc_heap.gc_floor
 	vgc_heap.gc_phase = vgc_phase_off
+	vgc_heap.caches = unsafe { &VGC_Cache(C.vgc_os_reserve(uint(vgc_max_threads) * sizeof(VGC_Cache))) }
+	if vgc_heap.caches == unsafe { nil } {
+		C.fputs(c'vgc: no memory for the thread table\n', C.stderr)
+		C.abort()
+	}
+	vgc_heap.ndata = C.vgc_data_ranges(&vgc_heap.data_lo[0], &vgc_heap.data_hi[0], 16)
 	C.vgc_set_thread_exit_hook(vgc_on_thread_exit)
+	C.vgc_init_threads(vgc_on_suspend_signal, vgc_before_fork, vgc_after_fork, vgc_after_fork_in_child)
+	C.vgc_atomic_store_u32(&vgc_heap.init_state, 2)
 	// Register the main thread
-	vgc_register_thread()
+	vgc_leave(vgc_enter())
+}
+
+// vgc_parse_u64 reads an unsigned decimal environment value without allocating at GC startup.
+fn vgc_parse_u64(raw &char) ?u64 {
+	if raw == unsafe { nil } {
+		return none
+	}
+	mut value := u64(0)
+	for i := 0; ; i++ {
+		// getenv returns a NUL-terminated string, valid until the environment changes.
+		c := unsafe { u8(raw[i]) }
+		if c == 0 {
+			if i == 0 {
+				return none
+			}
+			return value
+		}
+		if c < `0` || c > `9` {
+			return none
+		}
+		d := u64(c - `0`)
+		if value > (max_u64 - d) / 10 {
+			return none
+		}
+		value = value * 10 + d
+	}
 }
 
 // ============================================================
 // Thread registration (for root scanning)
 // ============================================================
 
-fn vgc_register_thread() {
-	C.vgc_mutex_lock(&vgc_heap.cache_lock)
-	// Reuse the slot of a thread that has exited.
-	mut idx := 0
-	for idx < vgc_heap.ncaches && unsafe { vgc_heap.caches[idx].registered } {
-		idx++
+// vgc_register_thread gives the calling thread a cache slot and returns its index. The thread is
+// inside vgc then (in_vgc is 1): the caller ends that with vgc_leave. The slot is complete before
+// it is marked as registered, because a collection can start as soon as cache_lock is free.
+fn vgc_register_thread() int {
+	if C.vgc_atomic_load_u32(&vgc_heap.init_state) != 2 {
+		// A C constructor allocates or starts a thread before main has called vgc_init. Nothing in
+		// vgc_init allocates, so this does not come back here while the heap is set up.
+		vgc_init()
+		return vgc_enter()
 	}
-	if idx >= vgc_max_threads {
-		C.vgc_mutex_unlock(&vgc_heap.cache_lock)
-		// Without a cache slot the allocator would index caches[-1].
-		C.fputs(c'vgc: more than 64 threads allocate at the same time\n', C.stderr)
-		C.abort()
-	}
-	if idx == vgc_heap.ncaches {
-		vgc_heap.ncaches = idx + 1
-	}
-	vgc_reset_cache(idx)
-	unsafe {
-		vgc_heap.caches[idx].registered = true
-	}
-	C.vgc_mutex_unlock(&vgc_heap.cache_lock)
-
-	C.vgc_set_cache_idx(idx)
-	C.vgc_watch_thread_exit(idx)
 	sp := uint(C.vgc_get_sp())
 	mut stack_lo := uint(0)
 	mut stack_hi := uint(0)
+	mut stack_end := uint(0)
 	mut stack_base := if sp > uint(8) * 1024 * 1024 {
 		sp - uint(8) * 1024 * 1024
 	} else {
 		uint(0)
 	}
-	if C.vgc_get_stack_bounds(&stack_lo, &stack_hi) != 0 && stack_lo < stack_hi {
+	// The system can allocate memory for the thread-local values when a thread sets them for the first
+	// time. That has to happen before the thread has a slot: the collector then waits for the thread,
+	// and a stopped thread could hold the lock of the C heap.
+	if C.vgc_prepare_thread(&stack_lo, &stack_hi) != 0 && stack_lo < stack_hi {
 		dist_lo := if sp >= stack_lo { sp - stack_lo } else { stack_lo - sp }
 		dist_hi := if stack_hi >= sp { stack_hi - sp } else { sp - stack_hi }
 		stack_base = if dist_hi <= dist_lo { stack_hi } else { stack_lo }
+		stack_end = if dist_hi <= dist_lo { stack_lo } else { stack_hi }
 	}
+	thread_id := C.vgc_thread_open()
+
+	// A registered thread can have lost its index. While a thread exits, the system clears the index
+	// before it tells vgc. And macOS sets up the index at its first use: when a signal handler
+	// interrupts that and registers the thread, the index that it stored is gone. With a second slot,
+	// the collector would stop its own thread. This needs no lock, because no other thread gives the slot
+	// of a living thread to another one, and must not wait for one: a collection that waits for this
+	// thread holds cache_lock.
+	lost := vgc_find_slot(thread_id)
+	if lost >= 0 {
+		C.vgc_set_cache_idx(lost)
+		C.vgc_thread_close(thread_id)
+		// vgc_prepare_thread has reset that.
+		C.vgc_watch_thread_exit(lost)
+		return vgc_enter()
+	}
+	mut round := 0
+	for C.vgc_try_lock_caches(&vgc_heap.cache_lock) == 0 {
+		round++
+		C.vgc_backoff(round)
+	}
+	if C.vgc_get_cache_idx() >= 0 {
+		// A signal handler that allocated has registered the thread. With a second slot, the collector
+		// would wait for a thread that never stops.
+		C.vgc_unlock_caches(&vgc_heap.cache_lock)
+		C.vgc_thread_close(thread_id)
+		return vgc_enter()
+	}
+	// Reuse the slot of a thread that has exited.
+	mut idx := 0
+	for idx < vgc_heap.ncaches && unsafe { vgc_heap.caches[idx].registered } {
+		idx++
+	}
+	// The slots are only reserved: on Windows, the system backs a slot once it is asked to.
+	if idx >= vgc_max_threads
+		|| C.vgc_os_recommit(unsafe { &vgc_heap.caches[idx] }, sizeof(VGC_Cache)) == 0 {
+		C.vgc_unlock_caches(&vgc_heap.cache_lock)
+		// Without a cache slot the allocator would index caches[-1].
+		C.fputs(c'vgc: no cache slot for another thread (at most 16384 at the same time)\n', C.stderr)
+		C.abort()
+	}
+	vgc_reset_cache(idx)
 	unsafe {
 		vgc_heap.caches[idx].stack_base = stack_base
+		vgc_heap.caches[idx].stack_end = stack_end
+		vgc_heap.caches[idx].thread_id = thread_id
+		vgc_heap.caches[idx].in_vgc = 1
 	}
 	vgc_refresh_stack_range_for_sp(idx, sp)
+	unsafe {
+		vgc_heap.caches[idx].registered = true
+	}
+	if idx == vgc_heap.ncaches {
+		vgc_heap.ncaches = idx + 1
+	}
+	C.vgc_set_cache_idx(idx)
+	C.vgc_unlock_caches(&vgc_heap.cache_lock)
+	C.vgc_watch_thread_exit(idx)
+	return idx
+}
+
+// vgc_find_slot returns the slot of the thread that the system knows as thread_id, or -1.
+fn vgc_find_slot(thread_id u64) int {
+	// 0 is a free slot, or a thread for which Windows gave no handle.
+	if thread_id != 0 {
+		for i in 0 .. vgc_heap.ncaches {
+			if unsafe { vgc_heap.caches[i].thread_id } == thread_id {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // vgc_on_thread_exit runs when a registered thread exits, with its cache index + 1.
@@ -390,16 +575,33 @@ fn vgc_on_thread_exit(value voidptr) {
 }
 
 // vgc_unregister_thread frees the slot of an exiting thread, so that the collector no longer
-// scans its stack, which the system is about to unmap. The spans that the thread had cached
-// stay in use until a sweep finds them empty, like the spans that a thread filled.
+// scans its stack, which the system is about to unmap.
 fn vgc_unregister_thread(idx int) {
 	if idx < 0 || idx >= vgc_max_threads {
 		return
 	}
-	// A running collection holds cache_lock while it scans the stacks, and waits for this
-	// thread to stop.
+	C.vgc_set_in_vgc(&vgc_heap.caches[idx].in_vgc, 1)
+	vgc_lock_caches(idx)
+	// The thread has no slot from here on. A late stop signal must not find the index: the slot
+	// can belong to another thread as soon as the lock is free.
+	C.vgc_set_cache_idx(-1)
+	$if !windows {
+		// A signal handler that registered the thread again has set that, and the system would call
+		// vgc_on_thread_exit a second time.
+		C.vgc_watch_thread_exit(-1)
+	}
+	vgc_release_slot(idx)
+	// Not vgc_unlock_caches: the thread takes no signals any more. While the C library cleans up
+	// after the thread, it holds the lock of its heap, and a signal handler that registers the thread
+	// again would wait for that.
+	C.vgc_mutex_unlock(&vgc_heap.cache_lock)
+}
+
+// vgc_lock_caches takes cache_lock for the registered thread with cache index idx. A running
+// collection holds the lock while it scans the stacks, and waits for this thread to stop.
+fn vgc_lock_caches(idx int) {
 	mut round := 0
-	for C.vgc_mutex_trylock(&vgc_heap.cache_lock) == 0 {
+	for C.vgc_try_lock_caches(&vgc_heap.cache_lock) == 0 {
 		if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
 			vgc_safepoint_at(idx)
 			round = 0
@@ -408,6 +610,12 @@ fn vgc_unregister_thread(idx int) {
 			C.vgc_backoff(round)
 		}
 	}
+}
+
+// vgc_release_slot frees the slot idx of a thread that exits, or that is gone. The spans that the
+// thread had cached stay in use until a sweep finds them empty, like the spans that a thread
+// filled. The caller holds cache_lock.
+fn vgc_release_slot(idx int) {
 	for span_class in 0 .. vgc_num_span_classes {
 		span := unsafe { vgc_heap.caches[idx].alloc[span_class] }
 		if span != unsafe { nil } {
@@ -416,9 +624,8 @@ fn vgc_unregister_thread(idx int) {
 			}
 		}
 	}
+	C.vgc_thread_close(unsafe { vgc_heap.caches[idx].thread_id })
 	vgc_reset_cache(idx)
-	C.vgc_mutex_unlock(&vgc_heap.cache_lock)
-	C.vgc_set_cache_idx(-1)
 }
 
 // vgc_reset_cache empties the cache in slot idx, for a thread that gets the slot or gives it up,
@@ -435,8 +642,11 @@ fn vgc_reset_cache(idx int) {
 	cache.stack_hi = 0
 	cache.stack_marker = 0
 	cache.fake_stack = unsafe { nil }
+	cache.stack_end = 0
 	cache.thread_id = 0
 	cache.stop_epoch = 0
+	cache.in_vgc = 0
+	cache.suspended = false
 }
 
 // vgc_live_sum returns the sum of the live_bytes counters of all cache slots.
@@ -468,36 +678,53 @@ fn vgc_total_alloc() u64 {
 	return sum
 }
 
-fn vgc_ensure_registered() int {
-	idx := C.vgc_get_cache_idx()
-	if idx < 0 {
-		vgc_register_thread()
-		return C.vgc_get_cache_idx()
-	}
-	return idx
-}
-
-// vgc_enter starts an allocator operation: it registers the thread, and stops it while a
-// collection runs, before it touches its cache or a span. Returns the thread's cache index.
+// vgc_enter starts an operation of vgc: it registers the thread, and keeps the collector from
+// stopping it from outside. A collection that wants to start waits until the operation ends, so
+// the thread can use its cache and the spans. Returns the thread's cache index. vgc_leave has to
+// follow on every path. Calls can nest.
 @[inline]
 fn vgc_enter() int {
-	idx := vgc_ensure_registered()
-	if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
-		vgc_safepoint()
+	idx := C.vgc_get_cache_idx()
+	if idx < 0 {
+		return vgc_register_thread()
 	}
+	cache := unsafe { &vgc_heap.caches[idx] }
+	C.vgc_set_in_vgc(&cache.in_vgc, cache.in_vgc + 1)
 	return idx
 }
 
+// vgc_leave ends the operation that vgc_enter started. A collection that found the thread inside
+// vgc let it run on: the thread stops here instead. The order matters: with in_vgc cleared first,
+// a stop request that comes before the check is seen here, and one that comes after it stops the
+// thread from outside.
+@[inline]
+fn vgc_leave(idx int) {
+	cache := unsafe { &vgc_heap.caches[idx] }
+	depth := cache.in_vgc - 1
+	C.vgc_set_in_vgc(&cache.in_vgc, depth)
+	if depth == 0 && C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
+		vgc_safepoint_at(idx)
+	}
+}
+
+// vgc_refresh_stack_range_for_sp records the live part of the calling thread's stack.
 fn vgc_refresh_stack_range_for_sp(cache_idx int, sp uint) {
 	if cache_idx < 0 || cache_idx >= vgc_max_threads {
 		return
 	}
+	unsafe {
+		vgc_heap.caches[cache_idx].fake_stack = C.vgc_current_fake_stack()
+	}
+	vgc_set_stack_range(cache_idx, sp)
+}
+
+// vgc_set_stack_range records the live part of the stack of the thread with cache index
+// cache_idx, from its stack pointer sp to the base of the stack.
+fn vgc_set_stack_range(cache_idx int, sp uint) {
 	stack_base := unsafe { vgc_heap.caches[cache_idx].stack_base }
-	fake_stack := C.vgc_current_fake_stack()
-	physical_sp := C.vgc_real_stack_address(fake_stack, sp)
+	physical_sp := C.vgc_real_stack_address(vgc_heap.caches[cache_idx].fake_stack, sp)
 	unsafe {
 		vgc_heap.caches[cache_idx].stack_marker = sp
-		vgc_heap.caches[cache_idx].fake_stack = fake_stack
 	}
 	if stack_base <= physical_sp {
 		unsafe {
@@ -510,6 +737,188 @@ fn vgc_refresh_stack_range_for_sp(cache_idx int, sp uint) {
 			vgc_heap.caches[cache_idx].stack_hi = stack_base
 		}
 	}
+}
+
+// ============================================================
+// Starting threads
+// The compiler sends the pthread_create and CreateThread calls of a program here (see
+// thread_allocation_helpers in vlib/v/gen/c/cleanc.v), so that a thread is registered before it
+// runs any of the program's code. A thread that vgc does not start, like one of a C library, is
+// registered by its first allocation.
+// ============================================================
+
+// vgc_root_alloc returns a zeroed block of `size` bytes from the C heap that the collector scans
+// until vgc_root_free. It is for pointers that have to stay reachable while no stack holds them:
+// the arguments of a thread that did not start yet, and the result of one that ended. Returns nil
+// without memory. The size is passed as a voidptr, because the compiler declares this function
+// before the integer types of V.
+@[markused]
+fn vgc_root_alloc(size voidptr) voidptr {
+	mut block := unsafe { &VGC_RootBlock(C.calloc(1, sizeof(VGC_RootBlock) + uint(size))) }
+	if block == unsafe { nil } {
+		return unsafe { nil }
+	}
+	block.size = uint(size)
+	idx := vgc_enter()
+	C.vgc_mutex_lock(&vgc_heap.root_lock)
+	block.next = vgc_heap.roots
+	if vgc_heap.roots != unsafe { nil } {
+		vgc_heap.roots.prev = block
+	}
+	vgc_heap.roots = block
+	C.vgc_mutex_unlock(&vgc_heap.root_lock)
+	vgc_leave(idx)
+	return unsafe { voidptr(uint(block) + sizeof(VGC_RootBlock)) }
+}
+
+// vgc_root_free frees a block from vgc_root_alloc.
+@[markused]
+fn vgc_root_free(ptr voidptr) {
+	if ptr == unsafe { nil } {
+		return
+	}
+	mut block := unsafe { &VGC_RootBlock(uint(ptr) - sizeof(VGC_RootBlock)) }
+	idx := vgc_enter()
+	C.vgc_mutex_lock(&vgc_heap.root_lock)
+	if block.prev != unsafe { nil } {
+		block.prev.next = block.next
+	} else {
+		vgc_heap.roots = block.next
+	}
+	if block.next != unsafe { nil } {
+		block.next.prev = block.prev
+	}
+	C.vgc_mutex_unlock(&vgc_heap.root_lock)
+	vgc_leave(idx)
+	unsafe { C.free(block) }
+}
+
+// vgc_new_thread_start returns a root block with the function and the argument of a new thread.
+fn vgc_new_thread_start(start voidptr, arg voidptr) voidptr {
+	mut words := unsafe { &voidptr(vgc_root_alloc(voidptr(2 * sizeof(voidptr)))) }
+	if words != unsafe { nil } {
+		unsafe {
+			words[0] = start
+			words[1] = arg
+		}
+	}
+	return words
+}
+
+// vgc_thread_started runs first in a new thread. It registers the thread, moves its function and
+// its argument from the root block to the variables `start` and `arg` on the thread's stack, and
+// frees the block. The argument is reachable all the time.
+@[markused]
+fn vgc_thread_started(block voidptr, start &voidptr, arg &voidptr) {
+	idx := vgc_enter()
+	words := unsafe { &voidptr(block) }
+	unsafe {
+		*start = words[0]
+		*arg = words[1]
+	}
+	vgc_leave(idx)
+	vgc_root_free(block)
+}
+
+$if windows {
+	// vgc_create_thread is CreateThread for a program with vgc. All parameters are voidptr,
+	// because the compiler declares this function before the types of windows.h.
+	@[markused]
+	fn vgc_create_thread(security voidptr, stack_size voidptr, start voidptr, arg voidptr, flags voidptr, id voidptr) voidptr {
+		block := vgc_new_thread_start(start, arg)
+		if block == unsafe { nil } {
+			// calloc does not set the error that the caller asks for.
+			C.vgc_win_set_last_error(8) // ERROR_NOT_ENOUGH_MEMORY
+			return unsafe { nil }
+		}
+		handle := C.vgc_create_win_thread(security, stack_size, block, flags, id)
+		if handle == unsafe { nil } {
+			code := C.vgc_win_last_error()
+			vgc_root_free(block)
+			C.vgc_win_set_last_error(code)
+		}
+		return handle
+	}
+} $else {
+	// vgc_pthread_create is pthread_create for a program with vgc.
+	@[markused]
+	fn vgc_pthread_create(thread voidptr, attr voidptr, start voidptr, arg voidptr) i32 {
+		block := vgc_new_thread_start(start, arg)
+		if block == unsafe { nil } {
+			return i32(C.EAGAIN)
+		}
+		rc := C.vgc_create_pthread(thread, attr, block)
+		if rc != 0 {
+			vgc_root_free(block)
+		}
+		return rc
+	}
+}
+
+// ============================================================
+// fork
+// The child of a fork has only the thread that forked. The other threads' slots are freed there,
+// and vgc's locks are held across the fork, so that the child gets the heap in a consistent state.
+// A thread can also fork inside vgc: a panic or a crash there starts a program that prints the
+// backtrace. It can hold one of the locks itself, so none of them is taken then.
+// ============================================================
+
+// vgc_forks_inside reports, between vgc_before_fork and vgc_after_fork, whether the thread was
+// inside vgc already when it called fork.
+fn vgc_forks_inside(idx int) bool {
+	return unsafe { vgc_heap.caches[idx].in_vgc } > 1
+}
+
+fn vgc_before_fork() {
+	idx := vgc_enter()
+	if vgc_forks_inside(idx) {
+		return
+	}
+	vgc_lock_caches(idx)
+	// In the order in which the sweep takes them.
+	C.vgc_mutex_lock(&vgc_heap.lock)
+	for span_class in 0 .. vgc_num_span_classes {
+		C.vgc_mutex_lock(unsafe { &vgc_heap.central[span_class].lock })
+	}
+	C.vgc_mutex_lock(&vgc_heap.free_spans_lock)
+	C.vgc_mutex_lock(&vgc_heap.root_lock)
+}
+
+fn vgc_after_fork() {
+	idx := C.vgc_get_cache_idx()
+	if vgc_forks_inside(idx) {
+		vgc_leave(idx)
+		return
+	}
+	C.vgc_mutex_unlock(&vgc_heap.root_lock)
+	C.vgc_mutex_unlock(&vgc_heap.free_spans_lock)
+	for span_class in 0 .. vgc_num_span_classes {
+		C.vgc_mutex_unlock(unsafe { &vgc_heap.central[span_class].lock })
+	}
+	C.vgc_mutex_unlock(&vgc_heap.lock)
+	C.vgc_unlock_caches(&vgc_heap.cache_lock)
+	vgc_leave(idx)
+}
+
+fn vgc_after_fork_in_child() {
+	idx := C.vgc_get_cache_idx()
+	for i in 0 .. vgc_heap.ncaches {
+		if i != idx && unsafe { vgc_heap.caches[i].registered } {
+			// The ids of the parent's threads mean nothing here.
+			unsafe {
+				vgc_heap.caches[i].thread_id = 0
+			}
+			vgc_release_slot(i)
+		}
+	}
+	unsafe {
+		vgc_heap.caches[idx].thread_id = C.vgc_thread_open()
+	}
+	// The thread that won the race for a collection waits for cache_lock, and is not here.
+	C.vgc_atomic_store_u32(&vgc_heap.gc_phase, vgc_phase_off)
+	// A thread of the parent that was just looking at the flag is counted, and is not here either.
+	C.vgc_atomic_store_u32(&vgc_heap.gc_waiting, 0)
+	vgc_after_fork()
 }
 
 // ============================================================
@@ -1021,9 +1430,14 @@ fn vgc_malloc_typed_opts(n uint, ptrmap u64, ptr_words u8, zero_fill bool) voidp
 	if n == 0 {
 		return unsafe { nil }
 	}
-
 	cache_idx := vgc_enter()
+	ptr := vgc_malloc_typed_in(cache_idx, n, ptrmap, ptr_words, zero_fill)
+	vgc_leave(cache_idx)
+	return ptr
+}
 
+// vgc_malloc_typed_in is vgc_malloc_typed_opts for a thread that entered vgc.
+fn vgc_malloc_typed_in(cache_idx int, n uint, ptrmap u64, ptr_words u8, zero_fill bool) voidptr {
 	// Large allocation (> 32KB) - get dedicated span
 	if n > uint(vgc_max_small_size) {
 		vgc_maybe_gc()
@@ -1101,9 +1515,14 @@ fn vgc_malloc_noscan_opts(n uint, zero_fill bool) voidptr {
 	if n == 0 {
 		return unsafe { nil }
 	}
-
 	cache_idx := vgc_enter()
+	ptr := vgc_malloc_noscan_in(cache_idx, n, zero_fill)
+	vgc_leave(cache_idx)
+	return ptr
+}
 
+// vgc_malloc_noscan_in is vgc_malloc_noscan_opts for a thread that entered vgc.
+fn vgc_malloc_noscan_in(cache_idx int, n uint, zero_fill bool) voidptr {
 	if n > uint(vgc_max_small_size) {
 		vgc_maybe_gc()
 		return vgc_alloc_large(n, true, zero_fill, cache_idx)
@@ -1237,11 +1656,19 @@ fn vgc_realloc(old_ptr voidptr, new_size uint) voidptr {
 	if new_size == 0 {
 		return unsafe { nil }
 	}
+	idx := vgc_enter()
+	ptr := vgc_realloc_in(idx, old_ptr, new_size)
+	vgc_leave(idx)
+	return ptr
+}
+
+// vgc_realloc_in is vgc_realloc for a thread that entered vgc.
+fn vgc_realloc_in(cache_idx int, old_ptr voidptr, new_size uint) voidptr {
 	// Find the span owning this pointer to get old size
 	old_span := vgc_find_span(old_ptr)
 	if old_span == unsafe { nil } {
 		// Unknown object - just malloc new
-		return vgc_malloc(new_size)
+		return vgc_malloc_typed_in(cache_idx, new_size, 0, 0, true)
 	}
 	old_size := uint(old_span.elem_size)
 	if new_size <= old_size {
@@ -1250,11 +1677,11 @@ fn vgc_realloc(old_ptr voidptr, new_size uint) voidptr {
 	// Preserve the original scan policy so raw buffers do not become scan objects.
 	mut new_ptr := unsafe { nil }
 	if old_span.noscan {
-		new_ptr = vgc_malloc_noscan_opts(new_size, false)
+		new_ptr = vgc_malloc_noscan_in(cache_idx, new_size, false)
 	} else if old_span.has_ptrmap {
-		new_ptr = vgc_malloc_typed_opts(new_size, old_span.ptrmap, old_span.ptr_words, false)
+		new_ptr = vgc_malloc_typed_in(cache_idx, new_size, old_span.ptrmap, old_span.ptr_words, false)
 	} else {
-		new_ptr = vgc_malloc_typed_opts(new_size, 0, 0, false)
+		new_ptr = vgc_malloc_typed_in(cache_idx, new_size, 0, 0, false)
 	}
 	if new_ptr != unsafe { nil } {
 		copy_size := if old_size < new_size { old_size } else { new_size }
@@ -1272,6 +1699,12 @@ fn vgc_free(ptr voidptr) {
 	// The object will be collected if unreachable.
 	// However, we can mark it as free immediately for reuse.
 	cache_idx := vgc_enter()
+	vgc_free_in(cache_idx, ptr)
+	vgc_leave(cache_idx)
+}
+
+// vgc_free_in is vgc_free for a thread that entered vgc.
+fn vgc_free_in(cache_idx int, ptr voidptr) {
 	span := vgc_find_span(ptr)
 	if span == unsafe { nil } {
 		return
@@ -1470,7 +1903,10 @@ fn vgc_find_arena(addr uint) &VGC_Arena {
 
 // Get the allocation size of an object
 fn vgc_get_obj_size(ptr voidptr) uint {
+	// The lookup can take vgc_heap.lock (see vgc_find_arena).
+	idx := vgc_enter()
 	span := vgc_find_span(ptr)
+	vgc_leave(idx)
 	if span == unsafe { nil } {
 		return 0
 	}
@@ -1483,7 +1919,9 @@ fn vgc_is_heap_ptr(addr uint) bool {
 	if addr < vgc_arena_lo || addr >= vgc_arena_hi {
 		return false
 	}
+	idx := vgc_enter()
 	a := vgc_find_arena(addr)
+	vgc_leave(idx)
 	return a != unsafe { nil } && addr < a.base + a.used
 }
 
@@ -1497,9 +1935,14 @@ fn vgc_safepoint() {
 }
 
 fn vgc_safepoint_at(cache_idx int) {
+	// Deeper in vgc, the thread is in a signal handler that interrupted vgc, which can hold a lock
+	// that the collector needs. The thread stops when it leaves vgc.
+	if unsafe { vgc_heap.caches[cache_idx].in_vgc } > 1 {
+		return
+	}
 	// Wait below a frame that holds this thread's callee-saved registers, so that the
 	// collector's scan of this stack sees them.
-	C.vgc_call_with_registers_spilled(vgc_safepoint_wait, voidptr(int(cache_idx)))
+	C.vgc_wait_with_registers_spilled(vgc_safepoint_wait, voidptr(int(cache_idx)))
 }
 
 // vgc_safepoint_wait stops the thread with cache index arg while a collection runs. The
@@ -1513,6 +1956,13 @@ fn vgc_safepoint_wait(arg voidptr, regs voidptr) {
 	// collector stores the epoch before it sets the flag, so a waiter that read the epoch of
 	// the previous request sees the new one below and acknowledges it too: a collection that
 	// starts right after the last one ended still waits for this thread.
+	cancel_state := C.vgc_cancel_off()
+	// Counted before the acknowledgement, so that vgc_resume_threads sees this thread.
+	C.vgc_atomic_add_u32(&vgc_heap.gc_waiting, 1)
+	defer {
+		C.vgc_atomic_add_u32(&vgc_heap.gc_waiting, u32(0xffffffff))
+		C.vgc_cancel_restore(cancel_state)
+	}
 	for {
 		epoch := C.vgc_atomic_load_u32(&vgc_heap.gc_stop_epoch)
 		if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) == 0 {
@@ -1528,4 +1978,40 @@ fn vgc_safepoint_wait(arg voidptr, regs voidptr) {
 			C.vgc_backoff(round)
 		}
 	}
+}
+
+// vgc_on_suspend_signal runs in the handler of the stop signal, on the systems that stop threads
+// with one. `frame` lies in the handler's frame, below the thread's registers, which the system
+// saved on the stack.
+@[markused]
+fn vgc_on_suspend_signal(frame voidptr) {
+	idx := C.vgc_get_cache_idx()
+	if idx < 0 || C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) == 0 {
+		return
+	}
+	// Inside vgc, vgc_leave or a safepoint stops the thread. It can also have stopped already: the
+	// signal is sent again to a thread that takes long.
+	if unsafe { vgc_heap.caches[idx].in_vgc } != 0
+		|| C.vgc_atomic_load_u32(&vgc_heap.caches[idx].stop_epoch) == C.vgc_atomic_load_u32(&vgc_heap.gc_stop_epoch) {
+		return
+	}
+	// On another stack than its own (a coroutine or a context of its own), the thread's stack is out
+	// of sight, as on an alternate signal stack. The collector asks again until it is back.
+	if !vgc_on_own_stack(idx, uint(frame)) {
+		return
+	}
+	vgc_safepoint_wait(voidptr(int(idx)), frame)
+}
+
+// vgc_on_own_stack reports whether sp lies in the stack of the thread with cache index idx, or
+// whether that stack's bounds are unknown.
+fn vgc_on_own_stack(idx int, sp uint) bool {
+	base := unsafe { vgc_heap.caches[idx].stack_base }
+	end := unsafe { vgc_heap.caches[idx].stack_end }
+	if end == 0 {
+		return true
+	}
+	lo := if base < end { base } else { end }
+	hi := if base < end { end } else { base }
+	return sp >= lo && sp < hi
 }

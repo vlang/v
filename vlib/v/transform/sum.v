@@ -1380,6 +1380,28 @@ fn (t &Transformer) sum_variant_path_inner(sum_name_id u32, variant_id u32, mut 
 	return []u32{}
 }
 
+// sum_variant_pointer_expr turns `&Variant(value)` into the address of the
+// variant inside the sum storage when `value` is a smartcast variant of a sum
+// held behind a pointer. That address is as stable as the pointee, unlike a
+// heap copy of the variant.
+fn (mut t Transformer) sum_variant_pointer_expr(id NodeId, storage_type u32, sum_id u32) ?NodeId {
+	if !is_pointer_type(storage_type) || is_pointer_type(t.trim_pointer_type(storage_type)) {
+		return none
+	}
+	base_sum := t.resolve_sum_name(t.trim_pointer_type(storage_type))
+	if base_sum == 0 || !t.sum_types.contains(base_sum) {
+		return none
+	}
+	if t.sum_variant_path(base_sum, sum_id).len == 0 || t.smartcasts_for_expr(id).len == 0 {
+		return none
+	}
+	value := t.transform_expr(id)
+	if t.node_type(value) != sum_id {
+		return none
+	}
+	return t.make_prefix_typed(.amp, value, pointer_to(sum_id))
+}
+
 // make_sum_type_pattern_check builds make sum type pattern check data for transform.
 fn (mut t Transformer) make_sum_type_pattern_check(expr NodeId, expr_type_id u32, sum_name_id u32, variant_id u32) ?NodeId {
 	clean_sum := t.trim_pointer_type(sum_name_id)
@@ -1976,7 +1998,10 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 			if variant_id != 0 && t.resolve_sum_name(value_type) != resolved_sum_source_id_6
 				&& t.borrowed_projection_clone_required(value_id, value_type) {
 				value := t.clone_borrowed_projection(value_id, t.transform_expr(value_id), value_type)
-				return t.make_sum_literal(resolved_sum_source_id_6, variant_id, value)
+				// The nested payload is already an independent clone, so the outer
+				// storage boundary must not clone the new sum value a second time.
+				return t.mark_owned_array_storage_value(t.make_sum_literal(resolved_sum_source_id_6,
+					variant_id, value), resolved_sum_source_id_6)
 			}
 		}
 		return t.transform_expr(expr_id)

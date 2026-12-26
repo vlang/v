@@ -12,47 +12,49 @@ fn test_freestanding_process_syscalls_and_child_lifetimes() ! {
 	root := os.join_path(os.vtmp_dir(), 'freestanding_process_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(@VEXEROOT, 'vlib/os/testdata/freestanding_process/main.v')
+	fixture := os.join_path(@VEXEROOT, 'vlib/os/testdata/freestanding_process')
+	modes := ['hosted', 'syscalls', 'syscalls_autofree', 'instrumented']
 	for optimized in [false, true] {
-		for mode in ['hosted', 'syscalls', 'syscalls_autofree'] {
-			binary := os.join_path(root, '${mode}_${optimized}')
+		binaries := modes.map(os.join_path(root, '${it}_${optimized}'))
+		mut jobs := []thread os.Result{}
+		for i, mode in modes {
 			mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang']
 			if optimized { command << '-prod' }
-			if mode in ['bare', 'autofree'] { command << '-freestanding' }
-			if mode in ['autofree', 'syscalls_autofree'] { command << '-autofree' }
-			if mode in ['syscalls', 'syscalls_autofree'] { command << '-syscalls' }
-			if mode in ['hosted', 'syscalls', 'syscalls_autofree'] {
+			if mode == 'syscalls_autofree' { command << '-autofree' }
+			if mode != 'hosted' { command << '-syscalls' }
+			if mode == 'instrumented' {
+				// Instrumentation must not add a callback between fork and exec,
+				// including in the string tests and syscall leaf wrappers.
+				command << ['-trace-calls', '-profile', os.join_path(root, 'profile_${optimized}.txt')]
+			} else {
 				command << ['-d', 'process_test_hooks', '-cflags', '-DPROCESS_TEST_HOOKS']
-				$if linux {
-					if mode != 'hosted' {
-						command << ['-d', 'process_track_alloc', '-cflags', '-DPROCESS_TRACK_ALLOC',
-							'-ldflags', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free']
-					}
+			}
+			$if linux {
+				if mode != 'hosted' {
+					command << ['-d', 'process_track_alloc', '-cflags', '-DPROCESS_TRACK_ALLOC',
+						'-ldflags', '-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free']
 				}
 			}
-			command << ['-o', binary, source]
-			built := os.exec(command)
+			source := os.join_path(fixture, if mode == 'instrumented' {
+				'instrumented.c.v'
+			} else {
+				'main.v'
+			})
+			command << ['-o', binaries[i], source]
+			jobs << spawn os.exec(command)
+		}
+		for i, built in jobs.wait() {
+			mode := modes[i]
 			assert built.exit_code == 0, '${mode}/${optimized}: ${built.output}'
+			if mode == 'instrumented' {
+				ran := os.exec([binaries[i]])
+				assert ran.exit_code == 0 && ran.output.contains('instrumented Process passed'), ran.output
+				continue
+			}
 			// Keep a sparse inherited descriptor open, as a test runner can.
-			ran := os.exec(['sh', '-c', 'exec "\$1" 9</dev/null', 'sh', binary])
+			ran := os.exec(['sh', '-c', 'exec "\$1" 9</dev/null', 'sh', binaries[i]])
 			assert ran.exit_code == 0, '${mode}/${optimized}: ${ran.output}'
 			assert ran.output.trim_space() == 'freestanding Process passed', ran.output
 		}
-		// Instrumentation must not add a runtime callback anywhere between fork
-		// and exec, including the string tests and syscall leaf wrappers.
-		binary := os.join_path(root, 'instrumented_${optimized}')
-		mut instrumented := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang', '-syscalls',
-			'-trace-calls', '-profile', os.join_path(root, 'profile_${optimized}.txt')]
-		if optimized { instrumented << '-prod' }
-		$if linux {
-			instrumented << ['-d', 'process_track_alloc', '-cflags', '-DPROCESS_TRACK_ALLOC', '-ldflags',
-				'-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free']
-		}
-		instrumented << ['-o', binary,
-			os.join_path(@VEXEROOT, 'vlib/os/testdata/freestanding_process/instrumented.c.v')]
-		built := os.exec(instrumented)
-		assert built.exit_code == 0, built.output
-		ran := os.exec([binary])
-		assert ran.exit_code == 0 && ran.output.contains('instrumented Process passed'), ran.output
 	}
 }

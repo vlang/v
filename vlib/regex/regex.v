@@ -325,6 +325,9 @@ pub mut:
 	debug    int // enable in order to have the unroll of the code 0 = NO_DEBUG, 1 = LIGHT 2 = VERBOSE
 	log_func FnLog = simple_log // log function, can be customized by the user
 	query    string // query string
+mut:
+	literal_only bool   // true when prog is a pure sequence of ASCII literal characters
+	literal      string // exact bytes to match when literal_only is true
 }
 
 // Reset RE object
@@ -1676,7 +1679,36 @@ fn (mut re RE) impl_compile(in_txt string) (int, int) {
 	}
 	//******************************************
 
+	re.detect_literal_program()
+
 	return compile_ok, 0
+}
+
+// literal_flags_mask holds the flags that change how bytes are matched, so the
+// direct literal search is only used when none of them are active.
+const literal_flags_mask = f_nl | f_ci | f_bin | f_efm | f_src
+
+// detect_literal_program marks programs that consist solely of exact ASCII
+// character tokens, storing their byte sequence for direct string searches.
+// Anchors (`^` and `$`) live in `re.flag` and are still honoured by
+// `check_anchors`; every other construct falls through to the bytecode VM.
+fn (mut re RE) detect_literal_program() {
+	re.literal_only = false
+	re.literal = ''
+	if re.prog_len == 0 || (re.flag & literal_flags_mask) != 0 {
+		return
+	}
+	mut lit := strings.new_builder(re.prog_len)
+	for i := 0; i < re.prog_len; i++ {
+		tk := re.prog[i]
+		if tk.ist != ist_simple_char || tk.rep_min != 1 || tk.rep_max != 1 || tk.greedy
+			|| tk.ch_len != 1 || tk.ch <= 0 || tk.ch >= 0x80 {
+			return
+		}
+		lit.write_u8(u8(tk.ch))
+	}
+	re.literal = lit.str()
+	re.literal_only = true
 }
 
 // get_code return the compiled code as regex string, note: may be different from the source!

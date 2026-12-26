@@ -4265,6 +4265,15 @@ fn (mut g Gen) write_generic_params(n flat.Node) {
 	g.write('[${items.join(', ')}]')
 }
 
+// write_fn_contract_message emits the optional `: 'message'` diagnostic suffix
+// of a requires/ensures clause when formatting source contracts.
+fn (mut g Gen) write_fn_contract_message(clause &flat.Node) {
+	if clause.children_count == 2 {
+		g.write(' : ')
+		g.expr(g.a.child(clause, 1))
+	}
+}
+
 fn (mut g Gen) fn_decl(id flat.NodeId) {
 	n := g.a.node(id)
 	was_in_c_function := g.in_c_function
@@ -4397,6 +4406,7 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 			g.indent = base_indent + 2
 			g.emit_comments_before(clause.pos.offset)
 			g.expr(g.a.child(clause, 0))
+			g.write_fn_contract_message(clause)
 			g.writeln('')
 		}
 		g.indent = base_indent
@@ -5120,6 +5130,7 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 					g.indent = base_indent + 2
 					g.emit_comments_before(clause.pos.offset)
 					g.expr(g.a.child(clause, 0))
+					g.write_fn_contract_message(clause)
 					g.writeln('')
 				}
 				g.indent = base_indent + 1

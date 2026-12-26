@@ -21,3 +21,12 @@ Options:
                       (by default, only the `pub fn` functions will be reported).
 
   -r                  Report repeated piece of code (e.g. var[0], call()).
+
+  -u, -unsafe         Report `unsafe` blocks that do not require `unsafe`,
+                      by checking each one again with the compiler.
+
+  -fix                Together with -u, remove the reported unnecessary
+                      `unsafe` blocks from the source and reformat the file.
+
+  -module             Together with -u, check each file in the context of its
+                      whole module using a temporary copy of its V sources.

@@ -3,6 +3,7 @@
 // Split from freestanding_process_and_macos_libc_abi_test.v (issue #34350).
 // Some tests here generate Darwin C on a Linux or Windows host and run the
 // resulting policy oracle there; the rest only run on a macOS host.
+import arrays.parallel
 import os
 import time
 
@@ -259,10 +260,12 @@ fn test_macos_libc_generated_policy_and_c_abi() ! {
 	}
 }
 
-fn macos_libc_definition(code string, name string) string {
-	for line in code.split_into_lines() {
+fn macos_libc_definition(code string, lines []string, name string) string {
+	plain := ' ${name}('
+	wrapped := ' (${name})('
+	for line in lines {
 		if !line.starts_with('\t') && line.ends_with(' {')
-			&& (line.contains(' ${name}(') || line.contains(' (${name})(')) {
+			&& (line.contains(plain) || line.contains(wrapped)) {
 			return line + code.all_after(line).all_before('\n}\n') + '\n}\n'
 		}
 	}
@@ -279,7 +282,8 @@ fn macos_libc_header(code string) string {
 	null_start := code.index(null_marker) or { panic('missing V_NULL definition') }
 	null_stop := code.index_after(null_end, null_start) or { panic('unterminated V_NULL definition') }
 	header += code[null_start..null_stop + null_end.len]
-	for line in code.split_into_lines() {
+	lines := code.split_into_lines()
+	for line in lines {
 		if line.starts_with('typedef void (*_fn_ptr_')
 			&& (line.ends_with(')(i32);') || line.ends_with(')(void);')) {
 			header += line + '\n'
@@ -297,10 +301,12 @@ fn macos_libc_header(code string) string {
 	// Preserve V's real forward declarations, including external linkage for
 	// inline helpers and SDK-selected const/ptrdiff_t/size_t export signatures.
 	for name in macos_libc_helpers {
+		plain := ' ${name}('
+		wrapped := ' (${name})('
 		mut found := false
-		for line in code.split_into_lines() {
+		for line in lines {
 			if !line.starts_with('\t') && line.ends_with(';')
-				&& (line.contains(' ${name}(') || line.contains(' (${name})('))
+				&& (line.contains(plain) || line.contains(wrapped))
 				&& !line.starts_with('V_CRT_LINKAGE ') {
 				header += line + '\n'
 				found = true
@@ -310,7 +316,7 @@ fn macos_libc_header(code string) string {
 		assert found, 'missing generated declaration ${name}'
 	}
 	for name in macos_libc_helpers {
-		definition := macos_libc_definition(code, name)
+		definition := macos_libc_definition(code, lines, name)
 		for forbidden in ['_vinit', '_vno_main_init_caller', 'builtin___v_panic', 'v_fixed_index',
 			'_PROF_FN_START', 'trace_calls__on_call', 'builtin__free(', 'builtin__malloc('] {
 			assert !definition.contains(forbidden), definition
@@ -326,7 +332,8 @@ fn test_macos_libc_platform_and_instrumentation_selection() ! {
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(work, 'main.v')
 	os.write_file(source, 'fn main() {}\n')!
-	for role in ['raw', 'arm64', 'hosted', 'syscalls', 'object', 'shared', 'explicit_host'] {
+	roles := ['raw', 'arm64', 'hosted', 'syscalls', 'object', 'shared', 'explicit_host']
+	builds := parallel.amap(roles, fn [work, source] (role string) os.Result {
 		output := os.join_path(work, '${role}.c')
 		mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-os', 'macos', '-arch',
 			if role == 'arm64' { 'arm64' } else { 'amd64' }]
@@ -340,9 +347,12 @@ fn test_macos_libc_platform_and_instrumentation_selection() ! {
 		if role == 'shared' { command << '-shared' }
 		if role == 'explicit_host' { command << ['-d', 'v_bare_no_startup'] }
 		command << ['-o', output, source]
-		build := os.exec(command)
-		assert build.exit_code == 0, build.output
-		code := os.read_file(output)!
+		return os.exec(command)
+	}, workers: 4)
+	for i, role in roles {
+		build := builds[i]
+		assert build.exit_code == 0, '${role}: ${build.output}'
+		code := os.read_file(os.join_path(work, '${role}.c'))!
 		assert code.contains('bare_macos_posix_read(') == (role == 'raw'), role
 		assert code.contains('bare_macos_assert_rtn(') == (role == 'raw'), role
 		assert code.contains('bare_macos_memchr(') == (role in ['raw', 'object', 'shared',
@@ -418,12 +428,12 @@ fn test_macos_amd64_generated_v_memory_exports() ! {
 		if optimized { command << '-prod' }
 		result := os.exec(command)
 		assert result.exit_code == 0, result.output
-		c_source := os.read_file(generated)!
-		functions := macos_memory_functions(c_source)
+		lines := os.read_file(generated)!.split_into_lines()
+		functions := macos_memory_functions(lines)
 		mut definitions := '#include <stddef.h>\n#include <stdint.h>\ntypedef uint8_t u8;\ntypedef int32_t i32;\ntypedef int64_t i64;\n'
 		for cell in ['bf_native_errno_cell', 'bf_last_errno_cell'] {
 			mut found := false
-			for line in c_source.split_into_lines() {
+			for line in lines {
 				if line.starts_with('_Thread_local ') && line.contains(' ${cell}') {
 					definitions += line + '\n'
 					found = true
@@ -454,7 +464,7 @@ fn test_macos_amd64_generated_v_memory_exports() ! {
 	result := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-os', 'macos', '-arch',
 		'amd64', '-freestanding', '-profile', '-trace-calls', '-o', instrumented, source])
 	assert result.exit_code == 0, result.output
-	for definition in macos_memory_functions(os.read_file(instrumented)!) {
+	for definition in macos_memory_functions(os.read_file(instrumented)!.split_into_lines()) {
 		if definition.contains('bf_last_errno(') { continue }
 		assert !definition.contains('_PROF_FN_START'), definition
 		assert !definition.contains('trace_calls__on_call'), definition
@@ -477,17 +487,19 @@ fn test_macos_amd64_generated_v_memory_exports() ! {
 	assert !arm_source.contains('bare_macos_errno_pointer(')
 }
 
-fn macos_memory_functions(source string) []string {
+fn macos_memory_functions(lines []string) []string {
 	mut result := []string{}
 	for name in ['v_memcpy', 'v_memmove', 'v_memset', 'v_memcmp', 'v_strlen', 'bare_macos_memcpy',
 		'bare_macos_memmove', 'bare_macos_memset', 'bare_macos_memcmp', 'bare_macos_strlen',
 		'bare_macos_bzero', 'bare_macos_internal_bzero', 'bare_macos_errno_pointer', 'memcpy',
 		'memmove', 'memset', 'memcmp', 'strlen', 'bzero', '__bzero', '__error', 'bf_last_errno'] {
+		plain := ' ${name}('
+		wrapped := ' (${name})('
 		mut collecting := false
 		mut definition := ''
 		mut depth := 0
-		for line in source.split_into_lines() {
-			if !collecting && (line.contains(' ${name}(') || line.contains(' (${name})(')) && line.ends_with(' {') {
+		for line in lines {
+			if !collecting && line.ends_with(' {') && (line.contains(plain) || line.contains(wrapped)) {
 				collecting = true
 			}
 			if !collecting { continue }

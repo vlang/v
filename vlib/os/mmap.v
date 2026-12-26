@@ -40,7 +40,8 @@ pub fn mmap_create(path string, len u64) !&Mmap {
 // while the mapping is in use.
 @[unsafe]
 pub fn (m &Mmap) bytes() []u8 {
-	return m.data
+	// Reconstruct the borrowed view instead of returning a field that autofree clones.
+	return unsafe { voidptr(m.data.data).vbytes(m.data.len) }
 }
 
 // len returns the mapped length in bytes.
@@ -58,6 +59,7 @@ pub fn (mut m Mmap) sync() ! {
 
 // close unmaps the region and releases all handles. The bytes() view must
 // not be used afterwards. Closing twice is a no-op.
+@[manualfree]
 pub fn (mut m Mmap) close() {
 	if m.data.len == 0 {
 		return

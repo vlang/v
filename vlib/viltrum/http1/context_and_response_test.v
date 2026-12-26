@@ -1,5 +1,6 @@
 module http1
 
+import encoding.hex
 import time
 import crypto.sha1 as vsha1
 
@@ -883,6 +884,102 @@ fn test_fields_are_escaped_unless_raw() {
 	assert page_of('a{{! not shown }}b{{ missing }}c', p) == 'abc'
 }
 
+// escaped_by_runs is escape_html as it was up to v2.17.0; the pages must stay the same.
+fn escaped_by_runs(s string) []u8 {
+	mut out := []u8{}
+	mut run := 0
+	for k in 0 .. s.len {
+		e := html_esc[s[k]]
+		if e == 0 {
+			continue
+		}
+		out << s[run..k].bytes()
+		out << html_entities[e].bytes()
+		run = k + 1
+	}
+	out << s[run..].bytes()
+	return out
+}
+
+fn escaped(s string) []u8 {
+	mut out := []u8{}
+	_ = escape_html(mut out, s)
+	return out
+}
+
+fn test_escape_known_pages() {
+	for s, want in {
+		'':                                   ''
+		'"quoted" and \'quoted\'':            '&#34;quoted&#34; and &#39;quoted&#39;'
+		'a & b && c':                         'a &amp; b &amp;&amp; c'
+		'&amp; &lt;':                         '&amp;amp; &amp;lt;'
+		'<script>alert("x")</script>':        '&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;'
+		"0123456789abcde<script src='//x'>&": '0123456789abcde&lt;script src=&#39;//x&#39;&gt;&amp;'
+	} {
+		assert escaped(s).bytestr() == want
+		assert escaped_by_runs(s).bytestr() == want
+		assert page_of('[{{title}}|{{{title}}}]', TPage{ title: s }) == '[${want}|${s}]'
+	}
+}
+
+// Broken UTF-8 goes through byte for byte: stray and cut sequences, overlong forms of
+// '<', a surrogate, bytes past U+10FFFF, NUL.
+fn test_escape_broken_utf8() {
+	for h in '80 fffe c0bc e080bc e282 eda080 f4908080 00 e2823c f09f2298'.split(' ') {
+		bad := hex.decode(h)!
+		for before in 0 .. 34 {
+			mut b := []u8{len: before, init: `-`}
+			b << bad
+			b << '&<tail that fills another sixteen bytes>'.bytes()
+			s := b.bytestr()
+			assert escaped(s) == escaped_by_runs(s), '${h} after ${before}'
+			if bad.all(it !in [`<`, `"`]) {
+				assert escaped(s)[..before + bad.len] == b[..before + bad.len]
+			}
+		}
+	}
+}
+
+fn test_escape_very_long_value() {
+	line := 'plain text, then <b>"bold"</b> & \'more\'; caf\u00e9 \u20ac \U0001f600. '
+	for s in [line.repeat(40000), 'x'.repeat(3_000_001), '<'.repeat(1_000_003)] {
+		want := escaped_by_runs(s)
+		assert escaped(s) == want
+		assert page_of('{{title}}', TPage{ title: s }).bytes() == want
+	}
+}
+
+// Every byte value at every place in the 16-byte turns, and strings past one chunk.
+fn test_escape_every_byte_at_every_place() {
+	for n in 0 .. 50 {
+		for at in 0 .. n {
+			for c in 0 .. 256 {
+				mut s := []u8{len: n, init: u8(`a` + index % 26)}
+				s[at] = u8(c)
+				s[n - 1 - at] = `&`
+				str := s.bytestr()
+				assert escaped(str) == escaped_by_runs(str), '${n} ${at} ${c}'
+			}
+		}
+	}
+	for n in [esc_chunk - 1, esc_chunk, esc_chunk + 1, 5 * esc_chunk + 7] {
+		for special in [u8(`<`), `x`] {
+			s := []u8{len: n, init: if index % 3 == 0 { special } else { u8(`"`) }}
+			mut out := 'head'.bytes()
+			_ = escape_html(mut out, s.bytestr())
+			assert out[..4].bytestr() == 'head' && out[4..] == escaped_by_runs(s.bytestr())
+		}
+	}
+}
+
+fn test_escape_into_a_slice_leaves_what_follows() {
+	mut whole := 'ab-----------------------------------------------------------'.bytes()
+	mut part := unsafe { whole[..2] }
+	_ = escape_html(mut part, '<x>')
+	assert part.bytestr() == 'ab&lt;x&gt;'
+	assert whole[2..6].bytestr() == '----'
+}
+
 fn test_sections_loop_and_test() {
 	p := TPage{
 		rows:  [TRow{1, 'x<y'}, TRow{2, 'z'}]
@@ -1224,8 +1321,9 @@ fn test_binds() {
 	c.bind_bool(true)
 	assert c.nq == 4 && output_view(c.qparams) == '-42hitrue'
 	assert c.qlens[0] == 3 && c.qlens[1] == 2 && c.qlens[2] == -1 && c.qlens[3] == 4
+	// no database registered: cb runs at once with .invalid, parameters dropped
 	c.db_query(Statement{0, 1}, fn (mut c Ctx, arg u64) {}, 0)
-	assert c.deferred && c.querying && c.query_stmt.idx == 1
+	assert !c.deferred && c.queried().err == .invalid && c.nq == 0
 	// too many parameters: counted, not stored
 	c.begin([]u8{})
 	for i in 0 .. pg_max_params + 2 {
@@ -1233,7 +1331,7 @@ fn test_binds() {
 	}
 	assert c.nq == pg_max_params + 2
 	c.begin([]u8{})
-	assert c.nq == 0 && c.qparams.len == 0 && !c.querying
+	assert c.nq == 0 && c.qparams.len == 0
 }
 
 fn rows_of(mut out []u8, reply_literal string) Queried {
@@ -1353,8 +1451,7 @@ fn test_redis_binds_a_command() {
 	c.bind_str('SET')
 	c.bind_str('k')
 	c.bind_int(5)
-	c.redis(Redis{ id: 3 }, fn (mut c Context, arg u64) {}, 9)
-	assert c.querying && c.deferred
-	assert c.query_stmt.db == 3 && c.query_stmt.idx == -1
 	assert c.nq == 3 && output_view(c.qparams) == 'SETk5'
+	c.redis(Redis{ id: 3 }, fn (mut c Context, arg u64) {}, 9)
+	assert !c.deferred && c.queried().err == .invalid
 }

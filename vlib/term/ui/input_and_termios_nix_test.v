@@ -189,3 +189,29 @@ fn test_escape_sequence_parses_modified_special_key_release_sequence() {
 	assert event.modifiers == .ctrl
 	assert event.utf8 == seq
 }
+
+fn test_character_events_preserve_text_and_modifiers() {
+	for input in ['\x01', 'A', 'a', '\t', '\n'] {
+		event := single_char(input)
+		multi, length := multi_char(input)
+		assert length == input.len
+		assert event.typ == .key_down
+		assert event.ascii == input[0]
+		assert event.utf8 == input
+		assert multi.typ == event.typ
+		assert multi.ascii == event.ascii
+		assert multi.utf8 == input
+		assert multi.code == event.code
+		assert multi.modifiers == event.modifiers
+		if input == '\x01' {
+			assert event.code == .a
+			assert event.modifiers == .ctrl
+		} else if input == 'A' {
+			assert event.code == .a
+			assert event.modifiers == .shift
+		} else {
+			assert event.modifiers.is_empty()
+			assert event.code == unsafe { KeyCode(input[0]) }
+		}
+	}
+}

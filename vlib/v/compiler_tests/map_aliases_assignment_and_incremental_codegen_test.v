@@ -118,6 +118,24 @@ fn main() {
 	copy["new"] = Row{cells: [2]}
 }
 '
+		'alias_delete':       '
+type Rows = map[string]Row
+
+fn borrowed_rows(source Rows) Rows {
+	return source
+}
+
+fn (mut m Rows) delete(other Rows) {
+	m = borrowed_rows(other)
+}
+
+fn main() {
+	source := Rows({"old": Row{cells: [1]}})
+	mut copy := source.clone()
+	copy.delete(source)
+	copy["new"] = Row{cells: [2]}
+}
+'
 		'user_clone':         '
 struct Holder {
 	values map[string]Row

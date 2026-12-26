@@ -50,8 +50,8 @@ fn dedent_block_string_lines(lines []string) []string {
 fn leading_whitespace(str string) int {
 	mut counter := 0
 
-	for i := 0; counter < str.len && is_white_space(str[counter]); i++ {
-		counter += i
+	for counter < str.len && is_white_space(str[counter]) {
+		counter++
 	}
 	return counter
 }
@@ -114,7 +114,7 @@ pub:
 // However, if a block string starts with whitespace and is a single-line, adding a leading blank line would strip that whitespace.
 pub fn print_block_string(value string, options ?BlockStringOptions) ?string {
 	escaped_value := value.replace('"""', '\\"""')
-	lines := escaped_value.split('\r\n|\n|\r')
+	lines := escaped_value.replace('\r\n', '\n').replace('\r', '\n').split('\n')
 
 	// Expand a block string's raw value into independent lines.
 	is_single_line := lines.len == 1
@@ -141,7 +141,7 @@ pub fn print_block_string(value string, options ?BlockStringOptions) ?string {
 	mut result := ''
 
 	// Format a multi-line block quote to account for leading space.
-	skip_leading_new_line := is_single_line && is_white_space(value[0])
+	skip_leading_new_line := is_single_line && value.len > 0 && is_white_space(value[0])
 	if (print_as_multiple_lines && !skip_leading_new_line) || force_leading_new_line {
 		result += '\n'
 	}

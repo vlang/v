@@ -20,7 +20,8 @@ fn (c StringFixtureC) body(name string) string {
 
 fn build_string_fixtures(root string, source string, modes []string) !([]string, StringFixtureC) {
 	mut binaries := []string{cap: modes.len}
-	mut commands := [][]string{cap: modes.len + 1}
+	mut commands := [][]string{cap: modes.len}
+	mut generated := ''
 	for i, mode in modes {
 		binary := os.join_path(root, 'program_${i}' + $if windows { '.exe' } $else { '' })
 		binaries << binary
@@ -30,20 +31,23 @@ fn build_string_fixtures(root string, source string, modes []string) !([]string,
 			@CCOMPILER
 		}
 		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-cc', compiler]
-		if mode != '' { args << mode.split(' ') }
+		if mode == '' {
+			// Inspect the C used for the default executable.
+			args << ['-b', 'c']
+			generated = binary + '.c'
+		} else {
+			args << mode.split(' ')
+		}
 		args << ['-o', binary, source]
 		commands << args
 	}
-	generated := os.join_path(root, 'main.c')
-	commands << [@VEXE, '-nocache', '-o', generated, source]
+	assert generated != '', 'missing default string fixture build'
 	results := parallel.amap(commands, fn (args []string) os.Result {
 		return os.exec(args)
 	}, workers: 4)
-	for i, result in results[..modes.len] {
+	for i, result in results {
 		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
 	}
-	codegen := results.last()
-	assert codegen.exit_code == 0, codegen.output
 	c := os.read_file(generated)!
 	headers := c.split_into_lines().filter(it.len > 0 && !it[0].is_space() && it.ends_with(' {'))
 	return binaries, StringFixtureC{ source: c, headers: headers }
@@ -114,6 +118,7 @@ fn test_immediate_string_slice_consumers() {
 				invalid_commands << [binary, consumer, ...bounds]
 			}
 		}
+		invalid_commands << [binary, 'empty', '4', '4']
 		invalid_results := parallel.amap(invalid_commands, fn (args []string) os.Result {
 			return os.exec(args)
 		}, workers: 4)
@@ -122,8 +127,6 @@ fn test_immediate_string_slice_consumers() {
 			assert invalid.output.contains('out of bounds'), invalid.output
 			assert !invalid.output.contains('after-invalid-range'), invalid.output
 		}
-		empty := os.exec([binary, 'empty', '4', '4'])
-		assert empty.exit_code != 0 && empty.output.contains('out of bounds'), empty.output
 	}
 	$if !windows {
 		// Newly selected private consumers must also survive module-cache reuse.

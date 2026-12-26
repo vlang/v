@@ -46,15 +46,18 @@ pub const s_iroth = u32(0o0004) // Read by others
 pub const s_iwoth = u32(0o0002) // Write by others
 pub const s_ixoth = u32(0o0001)
 
-fn C.utime(&char, &C.utimbuf) i32
+@[noescape: 'path']
+fn C.utime(path &char, times &C.utimbuf) i32
 
 fn C.uname(name &C.utsname) i32
 
-fn C.symlink(&char, &char) i32
+@[noescape: 'target, link_name']
+fn C.symlink(target &char, link_name &char) i32
 
 fn C.readlink(&char, &char, uint) i32
 
-fn C.link(&char, &char) i32
+@[noescape: 'origin, target']
+fn C.link(origin &char, target &char) i32
 
 fn C.gethostname(&char, uint) i32
 
@@ -345,6 +348,13 @@ pub fn uname() Uname {
 // hostname returns the hostname (system's DNS name) or POSIX error message if the hostname call fails.
 pub fn hostname() !string {
 	$if freestanding || syscalls {
+		name := uname().nodename
+		if name.len == 0 {
+			return error('os.hostname: uname did not report a node name')
+		}
+		return name
+	}
+	$if vlibc ? {
 		name := uname().nodename
 		if name.len == 0 {
 			return error('os.hostname: uname did not report a node name')

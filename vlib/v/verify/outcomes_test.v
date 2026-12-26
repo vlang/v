@@ -29,15 +29,14 @@ fn check(x int) {
 	if z := required(x) { assert z == x && x != 0 } else { assert x == 0 }
 }'
 
-fn test_fallible_dependencies_and_skipped_handlers() ! {
+fn test_expanded_fallible_calls_and_skipped_handlers() ! {
 	for bits in [32, 64] {
 		program := generate_partial('fallible.v', lookup_source, bits)!
 		assert program.functions == 5, program.skipped.str()
 		last := program.obligations.last()
 		assert last.function_name == 'check'
-		assert last.dependencies.len == 4
-		assert 'required' in last.dependencies
-		assert 'maybe' in last.dependencies
+		// The bodies are expanded, so no goal here relies on the proof of another function.
+		assert last.dependencies.len == 0
 	}
 	for source in [
 		'fn f() !int { return error("bad".clone()) }',
@@ -53,16 +52,23 @@ fn test_fallible_dependencies_and_skipped_handlers() ! {
 	for source in [
 		'fn f() !int { return none }',
 		'fn f() { mut a := {1:2}; b := a; a[1] = 3; assert b[1] == 2 }',
-		'fn f(key string) { a := {"x":1}; assert a[key] == 0 }',
 		'fn f() { mut m := map[int]int{}; for m.len < 2 { assert m.len <= 2, "invariant"; m[1] = 3 } }',
-		'fn f() { mut m := {1:1}; for i in 0 .. 64 { m[i] = i } }',
 	] {
 		program := generate_partial('unsupported.v', source, 64)!
 		assert program.skipped.len == 1, source
 		assert program.obligations.len == 0, source
 	}
+	// A map outside the model is unknown, but its function is checked.
+	for source in [
+		'fn f(key string) { a := {"x":1}; assert a[key] == 0 }',
+		'fn f() { mut m := {1:1}; for i in 0 .. 64 { m[i] = i }; assert m[2] == 2 }',
+	] {
+		program := generate_partial('unmodeled.v', source, 64)!
+		assert program.skipped.len == 0, source
+		assert program.obligations.any(it.description.contains('assert')), source
+	}
 	bad := generate_partial('unsupported.v', 'fn fail() !int { return error("bad") }
-		fn f() { assert true; x := fail() or { err.code() }; assert x == 0 }
+		fn f() { assert true; x := fail() or { a := {1:2}; b := a; b[1] }; assert x == 0 }
 		fn caller() { f() }', 64)!
 	// `caller` makes an abstract call to the skipped `f`.
 	assert bad.skipped.len == 1

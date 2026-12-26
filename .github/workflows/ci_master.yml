@@ -193,6 +193,7 @@ jobs:
       # Reads earlier master runs and their record-tested-commit marks.
       actions: read
     outputs:
+      bare_runtime_ci: ${{ steps.paths.outputs.bare_runtime_ci }}
       benchmark_footprint_json_decode: ${{ steps.paths.outputs.benchmark_footprint_json_decode }}
       benchmark_footprint_json_encode: ${{ steps.paths.outputs.benchmark_footprint_json_encode }}
       build_on_ubuntu_25_ci: ${{ steps.paths.outputs.build_on_ubuntu_25_ci }}
@@ -286,6 +287,29 @@ jobs:
           # Publish the selected suites only after every preflight command succeeds.
           test "$status" -eq 0 || exit "$status"
           cat "$logs/outputs" >> "$GITHUB_OUTPUT"
+
+  # No job waits for this one: a file that is not formatted fails the run, but does not keep
+  # the suites from testing the commit, as it did when the bootstrap jobs checked the files.
+  cleancode:
+    needs: [preflight, bootstrap-linux, bootstrap-macos]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (!inputs.portability || needs.bootstrap-macos.result == 'success')
+    # The Windows jobs of sanitized_ci.yml and windows_ci_tcc.yml check all files there.
+    runs-on: ${{ inputs.portability && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Check that all files are vetted and formatted
+        run: ./v -silent test-cleancode
+      - name: Check that all files can be formatted
+        if: ${{ !cancelled() }}
+        run: ./v -silent test-fmt
 
   # A failed bootstrap can skip selected suites. Leave their changes for the next run.
   record-tested-commit:
@@ -406,6 +430,14 @@ jobs:
     needs: [preflight, gen_vc_ci]
     if: needs.preflight.outputs.compiler_ci == 'true'
     uses: ./.github/workflows/compiler_ci.yml
+    permissions:
+      contents: read
+    secrets: inherit
+
+  bare_runtime_ci:
+    needs: [preflight, gen_vc_ci]
+    if: needs.preflight.outputs.bare_runtime_ci == 'true'
+    uses: ./.github/workflows/bare_runtime_ci.yml
     permissions:
       contents: read
     secrets: inherit

@@ -193,6 +193,10 @@ struct InplaceChildRewrite {
 // Transformer represents transformer data used by transform.
 pub struct Transformer {
 mut:
+	// The names of the generated strings that hold the text of an array or a map.
+	generated_str_results         map[string]bool
+	// The values of struct literal fields that a call only borrows.
+	call_borrowed_fields          map[int]bool
 	a                             &flat.FlatAst      = unsafe { nil }
 	tc                            &types.TypeChecker = unsafe { nil }
 	structs                       map[u32]StructInfo
@@ -312,7 +316,8 @@ mut:
 	mut_value_ident_nodes               map[int]bool
 	ordering_snapshot_names             map[string]bool
 	assert_watch                        AssertOperandWatch
-	assert_operand_scan                 bool // operand_hoists_value_branch ignores autofree argument temps
+	assert_drops                        []NodeId // frees of the operands that a failed assert prints; they run after it
+	assert_operand_scan                 bool     // operand_hoists_value_branch ignores autofree argument temps
 	pointer_value_lvalues               map[string]bool
 	pointer_value_rvalues               map[string]bool
 	fixed_array_value_rvalues           map[string]bool
@@ -350,8 +355,15 @@ mut:
 	// The map index whose entry a `++`/`--` operand mutates (`m[k].field++`); its
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
-	map_fallback_index    int
-	in_selector_base      bool
+	// The map index whose entry `&m[k]`, `&m[k].field` or `&m[k][i]` takes the address of.
+	map_address_node   int = -1
+	map_fallback_index int
+	map_lookup_defaults map[string]MapLookupDefault // lookup results that can own a new default
+	// Declarations for the start of the current function body, and whether there is one:
+	// constant and global initializers have none.
+	fn_entry_decls   []NodeId
+	has_fn_entry     bool
+	in_selector_base bool
 	// Set while transforming the base of a bound-method-value selector, where a
 	// `first()`/`last()` accessor base must keep its copying semantics instead of being
 	// borrowed in place (see borrow_first_last_accessor / transform_selector_expr).
@@ -364,7 +376,9 @@ mut:
 	// assignment can be dropped.
 	inplace_assoc_target  string
 	inplace_assoc_node_id int = -1
-	inplace_assoc_used    bool
+	// self_update_assoc_node_id is the struct update in `n = T{...n}` for a pointer n.
+	self_update_assoc_node_id int = -1
+	inplace_assoc_used        bool
 
 	autolock_depth                         int
 	shared_map_read_locks                  map[int]NodeId // reads of `shared` maps -> the map they read-lock, see try_autolock_shared_map_read
@@ -435,6 +449,7 @@ mut:
 	type_alias_short_index                 &TypeAliasShortIndex = unsafe { nil }
 	local_decl_nodes_by_name               map[string][]int
 	fn_decl_offsets_by_file                map[int][]int
+	err_drop_stmts                         map[int]bool // statements that start a path of an or block that frees `err`
 	fresh_error_fns                        map[i32]map[string]bool
 	if_expr_nodes_by_file                  map[int][]int
 	struct_field_decl_metas_cache          map[u32]map[string]FieldDeclMeta
@@ -715,8 +730,8 @@ mut:
 	stringify_depth_cap                int = max_stringify_nesting_depth
 	struct_autostr_recurse_types       map[u32]bool
 	str_expansion_memo                 map[u64]int
-	deferred_expansion_items           []FnWorkItem
-	deferred_expansion_count           int
+	handed_back_items                  []FnWorkItem
+	handed_back_count                  int
 	// The node whose type spellings a generic spec scan reads, or -1, and whether
 	// one of them named a generic parameter in scope there (see
 	// generic_args_name_scan_scope_params).
@@ -801,19 +816,17 @@ mut:
 	// such writes stayed in the discarded clone) or deferred until after join
 	// (master, defer_oor_writes — matching the old path where the master's
 	// writes landed on the shared AST).
-	base_write_intercept      bool
-	defer_oor_writes          bool
-	shared_base_nodes         int = -1
-	shared_base_children      int = -1
-	item_range_lo             int = -1
-	item_range_hi             int = -1
-	item_escape_scan_known    bool
-	item_escape_scan_needed   bool
-	memo_node_types           bool
-	memo_expansion_node_types bool
-	node_type_memo            &NodeTypeMemo = unsafe { nil }
-	expansion_node_type_memo  &NodeTypeMemo = unsafe { nil }
-	deferred_base_writes      []DeferredBaseWrite
+	base_write_intercept    bool
+	defer_oor_writes        bool
+	shared_base_nodes       int = -1
+	shared_base_children    int = -1
+	item_range_lo           int = -1
+	item_range_hi           int = -1
+	item_escape_scan_known  bool
+	item_escape_scan_needed bool
+	memo_node_types         bool
+	node_type_memo          &NodeTypeMemo = unsafe { nil }
+	deferred_base_writes    []DeferredBaseWrite
 	// Prealloc self-host builds put helper-thread scratch allocations in
 	// disposable arenas. The worker's surviving AST strings are cloned by the
 	// master before that arena is released.
@@ -903,6 +916,10 @@ mut:
 	// grow_owned_enabled makes transform_stmts look for such arrays in every
 	// statement list of the current function body.
 	grow_owned_enabled bool
+	// max_generic_instances caps distinct generic specializations in one compilation.
+	max_generic_instances u64 = 4096
+	// generic_instantiation_limit_reported stops further specialization after the cap.
+	generic_instantiation_limit_reported bool
 	// Keep native live metadata last so ordinary transform fields retain their offsets.
 	live_metadata       &LiveMetadata = unsafe { nil }
 	live_reload_runtime bool
@@ -2167,7 +2184,7 @@ fn transform_with_used_opt_config_scoped_workers_checked_impl(mut a flat.FlatAst
 fn configure_transformer(mut t Transformer, want_parallel bool, skip_generics bool, scope_parallel_workers bool, building_v bool, retain_worker_results bool, stage_scope voidptr) {
 	t.skip_generics = skip_generics
 	t.building_v = building_v
-	t.memo_node_types = t.memo_expansion_node_types
+	t.memo_node_types = os.getenv('V3_NO_NODE_TYPE_MEMO') == ''
 	t.fast_escape_precheck = building_v && os.getenv('V3_NO_ESCAPE_PRECHECK') == ''
 	t.ordinary_escape_precheck = !building_v && os.getenv('V3_NO_ESCAPE_PRECHECK') == ''
 	t.inplace_child_rewrites = building_v && os.getenv('V3_NO_INPLACE_TRANSFORM_CHILDREN') == ''
@@ -2365,9 +2382,7 @@ fn reserve_parallel_transform_ast_with_cache_mode(mut a flat.FlatAst, skip_gener
 	// headroom between workers. In other programs the output of the cloned workers is
 	// appended into it.
 	// Generic lowering needs more headroom than self-host transform because worker
-	// regions cannot grow while their disposable arenas are active. The shared path
-	// admits at most half of this pool's estimated growth, leaving the other half for
-	// uneven per-chunk expansion without retaining a 3x/4x slab for large programs.
+	// regions cannot grow while their disposable arenas are active.
 	// Per-chunk cost-proportional slices amplify local growth outliers, so the
 	// capacities still stay well above the observed whole-program growth.
 	nodes_factor_num, nodes_factor_den := if skip_generics {
@@ -2989,6 +3004,7 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	// transforming that body can expose another generic call. Keep the templates
 	// intact and alternate both passes until late reachability stops growing.
 	for {
+		if t.generic_instantiation_limit_reported { break }
 		generated_names := t.monomorphize_pass()
 		t.materialize_monomorph_signature_types()
 		t.monomorph_profile('mono wrapper pass: ${time.ticks() - debug_started} ms')
@@ -3142,9 +3158,9 @@ fn new_transformer_view(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[str
 	return Transformer{
 		a:                             a
 		tc:                            unsafe { tc }
-		memo_expansion_node_types:     os.getenv('V3_NO_NODE_TYPE_MEMO') == ''
 		no_checked_numeric_infix:      os.getenv('V3_NO_CHECKED_NUMERIC_INFIX') != ''
 		has_spawn_expr:                tc.threads_condition_value()
+		max_generic_instances:         if isnil(tc) { u64(4096) } else { tc.max_generic_instances }
 		used_fns:                      used_fns.clone()
 		interface_box_param_cache:     &SourceTypeBoolCache{}
 		alias_receiver_method_cache:   &LookupCache{}
@@ -5426,7 +5442,12 @@ fn (mut t Transformer) transform_top_level_file(file_idx int, file_node Node) {
 
 fn (mut t Transformer) append_transformed_top_level_stmts(mut out []NodeId, mut pending []NodeId) {
 	if pending.len == 0 { return }
-	out << t.transform_stmts(pending)
+	// Top-level statements are the body of the program's main function, so they get its
+	// entry declarations, as a function body does.
+	outer_entry := t.begin_fn_entry()
+	lowered := t.transform_stmts(pending)
+	out << t.end_fn_entry(outer_entry)
+	out << lowered
 	pending.clear()
 }
 
@@ -5434,16 +5455,14 @@ fn (mut t Transformer) append_transformed_top_level_stmts(mut out []NodeId, mut 
 // the file/module context active at its declaration and a rough cost estimate
 // (subtree node count) used to balance work across parallel workers.
 struct FnWorkItem {
-	fn_idx                    int
-	range_lo                  int // first node id of this fn's subtree (fn subtree = [range_lo, fn_idx])
-	file                      string
-	module                    string
-	cost                      int
-	rank                      i64
-	map_expansion_estimate    int
-	interp_expansion_estimate int
-	escape_scan_known         bool
-	escape_scan_needed        bool
+	fn_idx             int
+	range_lo           int // first node id of this fn's subtree (fn subtree = [range_lo, fn_idx])
+	file               string
+	module             string
+	cost               int
+	rank               i64
+	escape_scan_known  bool
+	escape_scan_needed bool
 }
 
 // DeferredBaseWrite is an in-place base-node write recorded by the master
@@ -5505,7 +5524,6 @@ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 				pure_items := t.transform_serial_then_collect_pure(literal_decls)
 				t.prepare_parallel_call_param_types()
 				t.transform_scoped_helper_batches(pure_items, scoped_transform_batches, true)
-				t.transform_deferred_expansion_items()
 				if !has_entry_main {
 					t.transform_top_level_user_stmts()
 				}
@@ -5538,11 +5556,10 @@ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 	was_parallel := t.run_parallel_transform(pure_items, base_nodes, base_children)
 	t.timing_profile('  [ttime] parallel run       ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	ttsw.restart()
-	// Functions held back from the workers (oversized auto-str or const-map
-	// expansion) or handed back by a worker whose region had no room left for
-	// them are lowered now, against the growable arena.
-	t.transform_deferred_expansion_items()
-	t.timing_profile('  [ttime] deferred expansion ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms (items: ${t.deferred_expansion_count})')
+	// Functions handed back by a worker whose region had no room left for them
+	// are lowered now, against the growable arena.
+	t.transform_handed_back_items()
+	t.timing_profile('  [ttime] handed back        ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms (items: ${t.handed_back_count})')
 	ttsw.restart()
 	if !has_entry_main {
 		t.transform_top_level_user_stmts()
@@ -5645,14 +5662,7 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 	mut prev_tl_any := -1
 	mut const_ms := f64(0)
 	mut lit_ms := f64(0)
-	mut est_ms := f64(0)
 	sc_profile := !isnil(t.tc) && t.tc.verbose
-	// The per-function estimate timer runs for every closure-free function; keep
-	// it for explicit -d v_ttime builds.
-	mut est_profile := false
-	$if v_ttime ? {
-		est_profile = sc_profile
-	}
 	mut scsw := time.new_stopwatch()
 	for i in tl {
 		range_lo := prev_tl_any + 1
@@ -5717,63 +5727,15 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 				t.item_range_lo = old_range_lo
 				t.item_range_hi = old_range_hi
 			} else {
-				// A parallel build of the compiler needs no estimates. For other programs they balance the
-				// workers' loads and send a function that expands a lot to the serial pass after them.
-				if est_profile {
-					scsw.restart()
-				}
-				mut str_est := 0
-				mut str_needs_deferred_lowering := false
-				if t.skip_generics {
-					if t.building_v && t.parallel_enabled {
-						// The compiler's interpolated types are all bounded primitives and
-						// metadata names; none can trigger aggregate auto-str expansion.
-						str_est = 0
-					} else {
-						str_est, str_needs_deferred_lowering = t.fn_span_interp_estimate(range_lo, i)
-					}
-				}
-				map_est := if t.skip_generics && !t.building_v {
-					t.fn_span_map_expansion_estimate(range_lo, i)
-				} else {
-					0
-				}
-				// The node count of a dense `match` is less than what lowering its
-				// branches appends.
-				match_est := if t.skip_generics && !t.building_v {
-					t.fn_span_match_lowering_estimate(range_lo, i)
-				} else {
-					0
-				}
-				if est_profile {
-					est_ms += f64(scsw.elapsed().microseconds()) / 1000.0
-				}
-				if t.skip_generics
-					&& (str_needs_deferred_lowering || map_est > deferred_map_expansion_threshold) {
-					t.deferred_expansion_items << FnWorkItem{
-						fn_idx:             i
-						range_lo:           range_lo
-						file:               t.cur_file
-						module:             t.cur_module
-						cost:               cost
-						rank:               i64(cost) * 1_000_000_000 - i64(i)
-						escape_scan_known:  escape_scan_flags & 1 != 0
-						escape_scan_needed: escape_scan_flags & 2 != 0
-					}
-				} else {
-					adj_cost := cost + str_est + map_est + match_est
-					pure << FnWorkItem{
-						fn_idx:                    i
-						range_lo:                  range_lo
-						file:                      t.cur_file
-						module:                    t.cur_module
-						cost:                      adj_cost
-						rank:                      i64(adj_cost) * 1_000_000_000 - i64(i)
-						map_expansion_estimate:    map_est
-						interp_expansion_estimate: str_est
-						escape_scan_known:         escape_scan_flags & 1 != 0
-						escape_scan_needed:        escape_scan_flags & 2 != 0
-					}
+				pure << FnWorkItem{
+					fn_idx:             i
+					range_lo:           range_lo
+					file:               t.cur_file
+					module:             t.cur_module
+					cost:               cost
+					rank:               i64(cost) * 1_000_000_000 - i64(i)
+					escape_scan_known:  escape_scan_flags & 1 != 0
+					escape_scan_needed: escape_scan_flags & 2 != 0
 				}
 			}
 		} else if kind_id == 65 {
@@ -5804,7 +5766,7 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 	}
 	t.fn_scan_costs = []i32{}
 	t.fn_escape_scan_flags = []u8{}
-	t.timing_profile('  [ttime]   sc consts ${const_ms:.2f} ms, closures ${lit_ms:.2f} ms, expansion est ${est_ms:.2f} ms')
+	t.timing_profile('  [ttime]   sc consts ${const_ms:.2f} ms, closures ${lit_ms:.2f} ms')
 	return pure
 }
 
@@ -5940,16 +5902,14 @@ fn (t &Transformer) item_fits_region(it FnWorkItem) bool {
 		&& i64(t.a.children.len) + room <= i64(t.a.children.cap)
 }
 
-// transform_deferred_expansion_items lowers the functions held back from the
-// parallel workers: those whose auto-str or const-map expansion can be large, and,
-// in a build of the compiler, those a worker handed back because its region had no
-// room left for them. They run serially against the growable
-// master arena after the workers finish.
-fn (mut t Transformer) transform_deferred_expansion_items() {
-	t.deferred_expansion_count = t.deferred_expansion_items.len
-	if t.deferred_expansion_items.len == 0 { return }
-	items := t.deferred_expansion_items
-	t.deferred_expansion_items = []FnWorkItem{}
+// transform_handed_back_items lowers the functions that the workers of a compiler
+// build handed back because their regions had no room left for them. They run
+// serially against the growable master arena after the workers finish.
+fn (mut t Transformer) transform_handed_back_items() {
+	t.handed_back_count = t.handed_back_items.len
+	if t.handed_back_items.len == 0 { return }
+	items := t.handed_back_items
+	t.handed_back_items = []FnWorkItem{}
 	t.transform_pure_items_serial(items)
 }
 
@@ -6180,9 +6140,12 @@ fn (t &Transformer) fork_worker_with_caches(ast &flat.FlatAst, wtc &types.TypeCh
 
 // install_fresh_worker_caches gives a forked worker private, empty lookup caches.
 fn (mut w Transformer) install_fresh_worker_caches() {
+	w.generated_str_results = map[string]bool{}
+	w.err_drop_stmts = map[int]bool{}
 	w.alias_cache = &AliasCache{}
 	w.sum_cache = &AliasCache{}
 	w.module_type_cache = &ModuleTypeCache{}
+	w.call_borrowed_fields = map[int]bool{}
 	w.enum_selector_cache = &EnumSelectorCache{}
 	w.struct_guess_cache = &AliasCache{}
 	w.var_type_cache = &VarTypeIndexCache{}
@@ -6545,8 +6508,9 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		skip_generics:                          t.skip_generics
 		no_checked_numeric_infix:               t.no_checked_numeric_infix
 		building_v:                             t.building_v
+		max_generic_instances:                  t.max_generic_instances
+		generic_instantiation_limit_reported:   t.generic_instantiation_limit_reported
 		memo_node_types:                        t.memo_node_types
-		memo_expansion_node_types:              t.memo_expansion_node_types
 		stringify_depth_cap:                    t.stringify_depth_cap
 		struct_autostr_recurse_types:           t.struct_autostr_recurse_types
 		has_spawn_expr:                         t.has_spawn_expr
@@ -7137,6 +7101,9 @@ fn (mut t Transformer) merge_worker(w &Transformer, items []FnWorkItem, base_nod
 	for idx in w.clone_base_write_log {
 		i := int(idx)
 		if i < 0 || i >= base_nodes { continue }
+		if i < w.tc.resolved_call_set.len && !w.tc.resolved_call_set[i] {
+			t.clear_resolved_call(NodeId(i))
+		}
 		n := w.a.nodes[i]
 		if n.children_start >= base_children {
 			t.set_node(i, n.with_shifted_children(child_shift))
@@ -7166,7 +7133,7 @@ fn (mut t Transformer) merge_worker(w &Transformer, items []FnWorkItem, base_nod
 	// Replay the call/fn-value resolutions the worker recorded for its
 	// transform-created nodes (Transformer.copy_cloned_resolution writes into the
 	// fork's private overlay; see fork_for_parallel_transform) into the master
-	// under the shifted node ids, so or/return lowering in the late pass and
+	// under the shifted node ids, so or/return lowering after the workers and
 	// cgen see them exactly as after a serial transform.
 	if !isnil(w.tc.fork_overlay) {
 		for idx, sym in w.tc.fork_overlay.resolved_calls {
@@ -7207,6 +7174,11 @@ fn (mut t Transformer) merge_worker(w &Transformer, items []FnWorkItem, base_nod
 			}
 		}
 	}
+	// An error the worker's checker records, such as an unsupported `$for` source.
+	if !isnil(t.tc) && !isnil(w.tc) {
+		mut mtc := unsafe { &types.TypeChecker(voidptr(t.tc)) }
+		mtc.adopt_transform_fork_errors(w.tc, base_nodes, int(node_shift))
+	}
 	for item in w.unevaluated_comptime_ifs {
 		t.unevaluated_comptime_ifs << UnevaluatedComptimeIf{
 			...item
@@ -7224,6 +7196,9 @@ fn (mut t Transformer) merge_worker(w &Transformer, items []FnWorkItem, base_nod
 			message
 		}
 		t.record_monomorph_error(owned_message)
+	}
+	if w.generic_instantiation_limit_reported {
+		t.generic_instantiation_limit_reported = true
 	}
 	for idx, spec in w.generic_call_spec_cache {
 		shifted := if idx >= base_nodes { idx + int(node_shift) } else { idx }
@@ -8032,6 +8007,8 @@ fn (mut t Transformer) transform_const_decl(node Node) {
 		t.tc.cur_file = old_tc_file
 		t.tc.cur_module = old_tc_module
 	}
+	// A temporary of an initializer can have the name of a local of the last function.
+	t.reset_var_types()
 	old_in_const_init := t.in_const_init
 	t.in_const_init = true
 	for ci in 0 .. node.children_count {
@@ -8106,10 +8083,20 @@ fn (t &Transformer) const_field_type_name(field Node) u32 {
 	return field.typ
 }
 
+// transform_const_expr_no_pending transforms the initializer `id` and keeps the statements
+// that its lowering needs with the value. Outside a function, so are its entry declarations.
 fn (mut t Transformer) transform_const_expr_no_pending(id NodeId) NodeId {
 	old_pending := t.take_pending()
-	transformed := t.transform_expr(id)
-	pending := t.take_pending()
+	mut pending := []NodeId{}
+	transformed := if t.has_fn_entry {
+		t.transform_expr(id)
+	} else {
+		outer_entry := t.begin_fn_entry()
+		value := t.transform_expr(id)
+		pending << t.end_fn_entry(outer_entry)
+		value
+	}
+	pending << t.take_pending()
 	t.pending_stmts = old_pending
 	if pending.len == 0 { return transformed }
 	// A lowering left prerequisite statements (`.map()` chain temps); the
@@ -8166,6 +8153,7 @@ fn (mut t Transformer) transform_global_decl(node Node) {
 		t.tc.cur_file = old_tc_file
 		t.tc.cur_module = old_tc_module
 	}
+	t.reset_var_types()
 	for ci in 0 .. node.children_count {
 		gf_id := t.child(node, ci)
 		if gf_id < 0 { continue }
@@ -8190,15 +8178,18 @@ fn (mut t Transformer) transform_global_decl(node Node) {
 				t.a.set_child_slot(gf_id, int(gf.children_start), t.transform_const_expr_no_pending(val_id))
 				continue
 			}
-			// Other values whose lowering needs statements, such as an unsafe block
-			// ending in a fixed array literal, stay for the runtime initializer to
-			// render: a C statement expression cannot end in a brace initializer.
+			// Other values whose lowering needs statements or declarations, such as an
+			// unsafe block ending in a fixed array literal, or `&m[k]`, stay for the
+			// runtime initializer to render: a C statement expression cannot end in a
+			// brace initializer, and the storage of a missing key's default must last
+			// beyond the statement expression.
 			old_pending := t.take_pending()
+			outer_entry := t.begin_fn_entry()
 			new_val := t.transform_expr(val_id)
-			has_pending := t.pending_stmts.len > 0
+			has_setup := t.end_fn_entry(outer_entry).len > 0 || t.pending_stmts.len > 0
 			t.pending_stmts.clear()
 			t.pending_stmts = old_pending
-			if !has_pending {
+			if !has_setup {
 				t.a.set_child_slot(gf_id, int(gf.children_start), new_val)
 			}
 		}
@@ -8255,13 +8246,14 @@ fn (mut t Transformer) transform_const_string_interp(_id NodeId, node Node) Node
 	if nested_match := t.transform_nested_match_string_interp_node(node) { return nested_match }
 	if nested_if := t.transform_nested_if_string_interp_node(node) { return nested_if }
 	outer_pending := t.take_pending()
+	outer_entry := t.begin_fn_entry()
 	mut parts := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		parts << t.transform_string_interp_part(child_id)
 	}
 	expr := t.make_string_join(parts, node)
-	mut stmts := []NodeId{}
+	mut stmts := t.end_fn_entry(outer_entry)
 	t.drain_pending(mut stmts)
 	t.pending_stmts = outer_pending
 	if stmts.len == 0 { return expr }
@@ -9369,6 +9361,16 @@ fn (t &Transformer) closure_return_candidate_use_is_safe(id NodeId, name string,
 	return true
 }
 
+// transform_decl_value lowers the initializer of a declaration. A `match` needs the type of
+// its value: only then does each branch copy the borrowed storage that it reads.
+fn (mut t Transformer) transform_decl_value(rhs_id NodeId, typ_id u32) NodeId {
+	value_id := t.unwrap_parens(rhs_id)
+	if t.a.node(value_id).kind == .match_stmt {
+		return t.transform_expr_for_type(value_id, typ_id)
+	}
+	return t.transform_expr(rhs_id)
+}
+
 // heap_escaping_source_decl rewrites `mut v := <init>` (where `&v` escapes) into a heap
 // allocation so `v` is a `&T` to a heap object. A struct literal becomes `&T{..}` (the cgen
 // memdup's it); any other initializer is copied into a stack temp and memdup'd. Subsequent
@@ -9377,16 +9379,19 @@ fn (mut t Transformer) heap_escaping_source_decl(node Node, var_name string, ele
 	rhs_id := t.child(node, 1)
 	rhs := t.node_value(rhs_id)
 	mut stmts := []NodeId{}
-	transformed_init := t.transform_expr(rhs_id)
+	transformed_init := t.transform_decl_value(rhs_id, elem_typ_id)
 	struct_init := rhs.kind == .struct_init
 		&& !(t.expr_uses_ident(transformed_init, var_name)
 			&& (t.heaped_amp_locals[var_name] || t.pointer_value_rvalues[var_name]
 				|| t.pointer_value_lvalues[var_name]))
+	// The heap object is a copy like any other local. When the checker decided that the
+	// initializer copies borrowed storage, memdup alone would share it with the source.
+	init := t.clone_borrowed_projection(rhs_id, transformed_init, elem_typ_id)
 	// Statements lifted out while transforming the initializer must precede the heap decl.
 	t.drain_pending(mut stmts)
 	t.clear_source_decl_heaped_bindings(node)
 	t.set_var_type_with_raw(var_name, elem_typ_id, raw_typ_id)
-	stmts << t.heap_escaping_value_decl(var_name, elem_typ_id, raw_typ_id, transformed_init, struct_init)
+	stmts << t.heap_escaping_value_decl(var_name, elem_typ_id, raw_typ_id, init, struct_init)
 	// The heap declaration stands for the source one. Keep its `mut`: the checks
 	// that read the lowered body again must still accept `f(mut var_name)`.
 	t.keep_source_decl_mutability(node, stmts.last())
@@ -13306,6 +13311,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	// surrounding counter used by const/global lowering and give every function
 	// the same namespace regardless of serial/parallel scheduling.
 	outer_temp_counter := t.temp_counter
+	// Keyed by those temporaries, so the lookups are function-local too.
+	outer_map_lookup_defaults := t.map_lookup_defaults.move()
 	fn_node := t.a.nodes[fn_idx]
 	t.temp_counter = t.next_temp_counter_for_fn(fn_node)
 	if fn_idx >= 0 && fn_idx < t.transformed_fns.len {
@@ -13555,7 +13562,10 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	// Structural pre-passes need lexical lookups; statement lowering records locals
 	// in declaration order, so its live scope can resolve callable shadows directly.
 	t.fn_body_locals_in_scope = true
-	new_body << t.transform_stmts(body_ids)
+	outer_entry := t.begin_fn_entry()
+	lowered_body := t.transform_stmts(body_ids)
+	new_body << t.end_fn_entry(outer_entry)
+	new_body << lowered_body
 	// Rebuild function children: params then new body
 	mut new_children := []NodeId{cap: fn_node.children_count}
 	if t.prefix_param_scan {
@@ -13613,6 +13623,7 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	t.fn_literal_owner = old_fn_literal_owner
 	t.fn_literal_count = old_fn_literal_count
 	t.temp_counter = outer_temp_counter
+	t.map_lookup_defaults = outer_map_lookup_defaults
 }
 
 // mut_optional_param_value_type returns the type of the value of a `mut` optional
@@ -13947,6 +13958,10 @@ pub fn (mut t Transformer) transform_stmts(ids []NodeId) []NodeId {
 	mut i := 0
 	for i < ids.len {
 		id := ids[i]
+		if t.err_drop_stmts.len > 0 && t.err_drop_stmts[int(id)] {
+			t.err_drop_stmts.delete(int(id))
+			result << t.make_err_drop_defer()
+		}
 		if id >= 0 && i + 1 < ids.len {
 			node := t.node_value(id)
 			if int(node.kind) == 44 && node.children_count == 0 && t.cur_fn_ret_type != 0
@@ -15096,24 +15111,26 @@ fn (mut t Transformer) mark_detached_spawn_drop_type(typ types.Type, mut seen ma
 				t.mark_detached_spawn_drop_type(*t.tc.parse_type(raw_base(typ.source_type_id())), mut seen)
 				return
 			}
-			method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+			methods := if t.tc.autofree_mode { ['free', 'drop'] } else { ['drop'] }
 			module_name := t.tc.struct_module_for_type(typ.source_type_id())
-			if has_shape(typ.source_type_id(), .bracketed) {
-				if _ := t.tc.resolve_generic_struct_method(typ.source_type_id(), method) {
-					t.mark_fn_used_name('${typ.name()}.${method}')
-					if module_name.len > 0 && source_type_id(module_name) !in source_type_syntax(typ.source_type_id()).qualifier_prefixes() {
-						t.mark_fn_used_name('${module_name}.${typ.name()}.${method}')
+			for method in methods {
+				if has_shape(typ.source_type_id(), .bracketed) {
+					if _ := t.tc.resolve_generic_struct_method(typ.source_type_id(), method) {
+						t.mark_fn_used_name('${typ.name()}.${method}')
+						if module_name.len > 0 && source_type_id(module_name) !in source_type_syntax(typ.source_type_id()).qualifier_prefixes() {
+							t.mark_fn_used_name('${module_name}.${typ.name()}.${method}')
+						}
+						return
 					}
-					return
 				}
-			}
-			mut candidates := ['${typ.name()}.${method}',
-				'${module_name}.${flat.source_type_name(unqualified_type(typ.source_type_id()))}.${method}']
-			candidates << t.tc.concrete_generic_method_signature_candidates(typ.source_type_id(), method)
-			for candidate in candidates {
-				if candidate in t.tc.fn_param_types || candidate in t.tc.fn_ret_types {
-					t.mark_fn_used_name(candidate)
-					return
+				mut candidates := ['${typ.name()}.${method}',
+					'${module_name}.${flat.source_type_name(unqualified_type(typ.source_type_id()))}.${method}']
+				candidates << t.tc.concrete_generic_method_signature_candidates(typ.source_type_id(), method)
+				for candidate in candidates {
+					if candidate in t.tc.fn_param_types || candidate in t.tc.fn_ret_types {
+						t.mark_fn_used_name(candidate)
+						return
+					}
 				}
 			}
 			for field in t.tc.struct_fields_for_type(typ.source_type_id()) {
@@ -16624,7 +16641,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		custom_drop_lvalue := t.tc.autofree_enabled()
 			&& node.kind in [.selector_assign, .index_assign]
 			&& t.autofree_index_has_custom_drop(lhs_type) && !pointer_sum_replacement
-		custom_drop_field := custom_drop_lvalue && node.kind == .selector_assign
+		custom_drop_field := custom_drop_lvalue
 			&& t.autofree_field_assign_drops_previous(id, lhs_id, lhs_type)
 		autofree_aggregate_lvalue := custom_drop_lvalue && !custom_drop_field
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
@@ -17045,7 +17062,14 @@ fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_i
 		// A move clears the source slot. A clone gives the update independent
 		// storage. In either case, still inspect the replacement fields below.
 		base_id := t.a.child(&node, 0)
-		if !t.tc.ownership_index_read_moves_value(t.unwrap_parens(base_id))
+		base := t.unwrap_parens(base_id)
+		// An owned local consumed by the update has its own storage, as in
+		// `key := a[i]` followed by `a[i] = T{...key, f: v}`. Keep the old
+		// protection for a borrowed base or an update of the target itself.
+		independent_local := t.valid_node_id(base) && t.node_value(base).kind == .ident
+			&& t.tc.ownership_assoc_base_moves_value(base)
+			&& !t.tc.ownership_expr_moves_storage(base, target_id)
+		if !independent_local && !t.tc.ownership_index_read_moves_value(base)
 			&& !t.autofree_clones_indexed_assoc_base(base_id) {
 			return true
 		}
@@ -17082,8 +17106,9 @@ fn (mut t Transformer) try_lower_discarded_spawn_assign(node Node) ?[]NodeId {
 	return t.lower_discarded_spawn_value(t.child(node, 1))
 }
 
-// try_lower_discarded_owned_call lowers `_ := call()` and `_ = call()` to an expression
-// statement so the ownership-aware discarded-call cleanup releases an owned result.
+// try_lower_discarded_owned_call lowers `_ := call()` and `_ = call()`, also with `!`, `?` or an
+// `or` block after the call, to an expression statement so the ownership-aware discarded-call
+// cleanup releases an owned result.
 fn (mut t Transformer) try_lower_discarded_owned_call(node Node) ?[]NodeId {
 	if node.children_count != 2 || (node.kind == .assign && node.op != .assign) { return none }
 	lhs := t.first_child_node(node)
@@ -17096,7 +17121,11 @@ fn (mut t Transformer) try_lower_discarded_owned_call(node Node) ?[]NodeId {
 fn (mut t Transformer) lower_discarded_owned_call_value(id NodeId) ?[]NodeId {
 	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return none }
 	value_id := t.skip_discarded_spawn_parens(id)
-	if t.a.node(value_id).kind != .call { return none }
+	value := t.a.node(value_id)
+	unwraps_call := value.kind in [.or_expr, .postfix]
+		&& value.children_count > 0
+		&& t.a.node(t.skip_discarded_spawn_parens(t.first_child(value))).kind == .call
+	if value.kind != .call && !unwraps_call { return none }
 	stmt := t.make_expr_stmt(value_id)
 	return t.transform_expr_stmt(stmt, t.node_value(stmt))
 }
@@ -18112,7 +18141,14 @@ fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[
 		t.pending_stmts << t.make_decl_assign_typed(rhs_tmp, rhs, lhs_type)
 		call_rhs = t.make_ident(rhs_tmp)
 	}
-	call := t.make_call_typed(method_name, [call_lhs, call_rhs], lhs_type)
+	mut call := t.make_call_typed(method_name, [call_lhs, call_rhs], lhs_type)
+	if t.autofree_compound_rhs_is_temporary(rhs_id, lhs_type, method_name) {
+		// Like `a + f()`, a new right operand is freed after the operator reads it.
+		mut drops := []NodeId{}
+		call_rhs = t.materialize_autofree_temporary(call_rhs, lhs_type, mut drops)
+		call = t.finish_autofree_call_args(t.make_call_typed(method_name, [call_lhs, call_rhs],
+			lhs_type), lhs_type, drops)
+	}
 	if lhs.kind == .ident && !isnil(t.tc) && t.tc.autofree_enabled()
 		&& !t.cur_fn_manualfree && !t.cur_fn_value_semantics && !node.skip_ownership_drops()
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_type))
@@ -18130,6 +18166,37 @@ fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[
 		return result
 	}
 	return [t.make_assign(write_lhs, call)]
+}
+
+// autofree_compound_rhs_is_temporary reports whether the right operand of `a op= b` is a new
+// value that nothing else frees, and the struct operator only reads both of its operands
+// (see lower_autofree_struct_operator).
+fn (mut t Transformer) autofree_compound_rhs_is_temporary(rhs_id NodeId, lhs_type u32, method_name string) bool {
+	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree || t.cur_fn_value_semantics
+		|| t.in_spawn_expr {
+		return false
+	}
+	// `f()!` and `f() or { g() }` give a new value too, unlike `f() or { constant }`.
+	if !t.autofree_struct_operand_is_fresh(rhs_id)
+		&& !t.tc.ownership_fresh_argument(rhs_id, t.autofree_generic_return_spec(rhs_id, false)) {
+		return false
+	}
+	typ := t.tc.parse_type(lhs_type)
+	if types.unalias_type(typ) !is types.Struct || !t.tc.ownership_type_requires_destruction(typ)
+		|| t.tc.resolve_type(rhs_id).source_type_id() != typ.source_type_id() {
+		return false
+	}
+	params := t.tc.fn_param_types[method_name] or { return false }
+	if params.len != 2 {
+		return false
+	}
+	for i, param in params {
+		if param.source_type_id() != typ.source_type_id()
+			|| !t.tc.ownership_parameter_borrows_temporary(method_name, i, param, flat.empty_node) {
+			return false
+		}
+	}
+	return true
 }
 
 // transform_and_snapshot_sum_index_lvalue transforms an index/selector lvalue and snapshots
@@ -18949,6 +19016,11 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 
 	if node.op != .assign {
 		if !t.pointer_value_lvalues[lhs.value_text()] { return none }
+		if t.is_sum_type_name(lhs_value_type) {
+			if payload := t.smartcast_ident_value(lhs.value_text()) {
+				return [t.make_assign_op(payload, t.transform_expr(rhs_id), node.op)]
+			}
+		}
 		mut new_lhs := t.make_prefix(.mul, t.make_ident(lhs.value_text()))
 		if t.pointer_value_rvalues[lhs.value_text()] && has_shape(lhs_type, .pointer_chain) {
 			// A source `mut p &T` parameter owns a pointer slot (`&&T`), but its
@@ -18993,7 +19065,12 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	} else {
 		t.assoc_target_overwritten_fields(rhs_id, lhs_id)
 	}
+	saved_self_update := t.self_update_assoc_node_id
+	if assoc_drop_fields != none {
+		t.self_update_assoc_node_id = int(t.unwrap_parens(rhs_id))
+	}
 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
+	t.self_update_assoc_node_id = saved_self_update
 	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
 	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
 		&& !isnil(t.tc)
@@ -19591,7 +19668,11 @@ fn (mut t Transformer) transform_block_expr_for_type_in_own_scope(id NodeId, nod
 	outer_pending_len := t.pending_stmts.len
 	tail_expr := t.transform_expr_for_type(tail_expr_id, target_type_id)
 	tail_stmt := t.make_expr_stmt(tail_expr)
-	if node.value_text() == 'unsafe' && prefix.len == 0
+	if node.value_text() == 'unsafe' && prefix.len == 0 && t.is_map_entry_address(tail_expr_id) {
+		// The pointer can refer to the default of a missing key, so the statements that make
+		// the default run before the enclosing statement, as for `&value` without `unsafe`.
+		new_children << tail_stmt
+	} else if node.value_text() == 'unsafe' && prefix.len == 0
 		&& t.is_fixed_array_type(t.normalize_type_alias(target_type_id)) {
 		if t.pending_stmts.len == outer_pending_len {
 			new_children << tail_stmt
@@ -19908,6 +19989,9 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr NodeId, source_id No
 				}
 				return t.heap_value(expr, target_value_type)
 			}
+			if projected := t.sum_variant_pointer_expr(source_id, expr_type_id, target_value_type) {
+				return projected
+			}
 			source := t.node_value(source_id)
 			wrap_id := if source.kind == .prefix && source.op == .amp
 				&& source.children_count > 0 {
@@ -20200,6 +20284,11 @@ fn (t &Transformer) owned_temporary_call_id(id NodeId) ?NodeId {
 // distinguish them.
 fn (mut t Transformer) expr_is_owned_temporary(id NodeId) bool {
 	if id < 0 || t.expr_can_take_address(id) { return false }
+	// `unsafe { m[key] }` is the value of its one expression, which may be storage that
+	// the block does not own.
+	if value_id := t.unsafe_block_value(t.node_value(t.unwrap_parens(id))) {
+		return t.expr_is_owned_temporary(value_id)
+	}
 	if isnil(t.tc) { return true }
 	call_id := t.owned_temporary_call_id(id) or { return true }
 	return t.tc.ownership_temporary_call_is_fresh(call_id, t.autofree_generic_return_spec(id, false))
@@ -21046,7 +21135,7 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		} else {
 			u32(0)
 		}
-		mut rhs := t.transform_expr(rhs_id)
+		mut rhs := t.transform_decl_value(rhs_id, t.decl_rhs_type(rhs_id))
 		mut prelude := []NodeId{}
 		t.drain_pending(mut prelude)
 		// Promoted locals use pointers for storage, but a copied binding reads the value.
@@ -21084,6 +21173,11 @@ fn (mut t Transformer) try_expand_plain_multi_decl(node Node) ?[]NodeId {
 		// A copied local that stays an owner gives the new binding its own storage.
 		if typ != 0 && rhs_node.kind in [.ident, .paren] {
 			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, typ)
+			t.drain_pending(mut prelude)
+		} else if typ != 0 && rhs_node.kind in [.prefix, .selector, .index] && !isnil(t.tc)
+			&& t.tc.autofree_enabled() {
+			// `*p`, an element and a field are copied like in a declaration of one variable.
+			rhs = t.clone_borrowed_projection(rhs_id, rhs, typ)
 			t.drain_pending(mut prelude)
 		}
 		lowered_rhs << rhs
@@ -21354,7 +21448,14 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 	mut lhs_ids := []NodeId{}
 	mut tmp_names := []string{}
 	mut lhs_was_moved := []bool{len: lhs_count}
-	if !isnil(t.tc) {
+	// A swap such as `a, b = b, a` of locals that own their values moves each value to
+	// another of them. So no value needs a copy, and no old value is lost.
+	is_swap := !isnil(t.tc) && t.tc.ownership_swap_moves_values(t.multi_assign_lhs_id(node, 0))
+	if is_swap {
+		for i in 0 .. lhs_count {
+			lhs_was_moved[i] = true
+		}
+	} else if !isnil(t.tc) {
 		for i in 0 .. lhs_count {
 			lhs_id := t.multi_assign_lhs_id(node, i)
 			if t.tc.ownership_assignment_reinitializes_moved_value(lhs_id) {
@@ -21406,7 +21507,7 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node Node) ?[]NodeId {
 		} else {
 			t.transform_expr(rhs_id)
 		}
-		if lhs_type != 0 {
+		if lhs_type != 0 && !is_swap {
 			rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, lhs_type)
 		}
 		t.drain_pending(mut result)
@@ -23005,6 +23106,51 @@ fn (t &Transformer) comptime_condition_int_value(raw string) ?int {
 	return t.type_index(resolved, t.cur_module)
 }
 
+// resolve_selective_import_type_spelling replaces short type names selected by
+// the current file's imports with their qualified spelling, including inside
+// arrays, maps and pointers, so `$if T is Time` matches a selectively imported
+// `Time` the same way as `$if T is time.Time`.
+fn (t &Transformer) resolve_selective_import_type_spelling(id u32) u32 {
+	if isnil(t.tc) || id == 0 || t.tc.cur_file.len == 0 {
+		return id
+	}
+	syntax := source_type_syntax(id)
+	shape := source_type_shape(id)
+	if shape.has(.array_type) {
+		base := syntax.raw_base()
+		resolved := t.resolve_selective_import_type_spelling(base)
+		return if resolved == base {
+			id
+		} else {
+			flat.source_type_composition_one(.array, resolved)
+		}
+	}
+	if shape.has(.map_type) && syntax.bracket_closed() {
+		key := t.resolve_selective_import_type_spelling(syntax.bracket_raw_inner())
+		val := t.resolve_selective_import_type_spelling(syntax.bracket_suffix())
+		if key == syntax.bracket_raw_inner() && val == syntax.bracket_suffix() { return id }
+		return flat.source_type_composition_two(.map, key, val)
+	}
+	if shape.has(.pointer) {
+		base := syntax.raw_base()
+		resolved := t.resolve_selective_import_type_spelling(base)
+		return if resolved == base {
+			id
+		} else {
+			flat.source_type_composition_one(.pointer, resolved)
+		}
+	}
+	if is_dotted_type(id) || shape.has(.option_type) || shape.has(.result_type) {
+		return id
+	}
+	if candidates := t.tc.file_selective_import_ids(t.tc.cur_file, id) {
+		for candidate in candidates {
+			if !(t.tc.parse_type(candidate) is types.Unknown) { return candidate }
+		}
+	}
+	return id
+}
+
 fn (mut t Transformer) comptime_type_matches(actual string, expected string) ?bool {
 	return t.comptime_type_matches_id(source_type_id(actual), source_type_id(expected))
 }
@@ -23020,7 +23166,7 @@ fn (mut t Transformer) comptime_type_matches_id(actual u32, expected u32) ?bool 
 	expected_id := if source_type_name(expected).ends_with('.pointee_type') {
 		t.comptime_condition_actual_type_id(expected)
 	} else {
-		t.trimmed_type_id(expected)
+		t.resolve_selective_import_type_spelling(t.trimmed_type_id(expected))
 	}
 	if clean_actual_id == 0 || expected_id == 0 || comptime_condition_is_unresolved_value_ident_id(clean_actual_id) {
 		return none
@@ -23808,7 +23954,9 @@ fn (mut t Transformer) snapshot_select_operand(id NodeId, prefix string) NodeId 
 // before a later case's hoisted prelude, matching gen_select's per-case setup order.
 fn (mut t Transformer) transform_select_send_ordered(infix Node) NodeId {
 	chan_expr := t.snapshot_select_operand(t.first_child(infix), 'select_chan')
-	val_expr := t.snapshot_select_operand(t.child(infix, 1), 'select_send_val')
+	value_id := t.child(infix, 1)
+	val_expr := t.clone_borrowed_storage_projection(value_id,
+		t.snapshot_select_operand(value_id, 'select_send_val'), t.node_type(value_id))
 	return t.add_binary(chan_expr, val_expr, Node{ kind: .infix, op: .arrow, pos: infix.pos, typ: infix.typ })
 }
 
@@ -23874,6 +24022,7 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		}
 	}
 	mut operands := []NodeId{}
+	mut operand_drops := []NodeId{}
 	mut operand_spans := ''
 	mut lowered := NodeId(-1)
 	if cond.kind in [.if_expr, .match_stmt] {
@@ -23887,6 +24036,8 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		operand_spans = '${lhs_pos.offset}:${lhs_pos.end}:${rhs_pos.offset}:${rhs_pos.end}'
 		pending_start := t.pending_stmts.len
 		saved_watch := t.assert_watch
+		saved_drops := t.assert_drops.clone()
+		t.assert_drops = []NodeId{}
 		t.assert_watch = AssertOperandWatch{
 			active:  true
 			ids:     [int(lhs_id), int(rhs_id)]!
@@ -23895,6 +24046,8 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		lowered = t.transform_expr(cond_id)
 		results := t.assert_watch.results
 		t.assert_watch = saved_watch
+		operand_drops = t.assert_drops.clone()
+		t.assert_drops = saved_drops
 		if lhs := t.assert_report_operand(lhs_id, results[0], pending_start) {
 			if rhs := t.assert_report_operand(rhs_id, results[1], pending_start) {
 				operands << lhs
@@ -23955,7 +24108,9 @@ fn (mut t Transformer) transform_assert_stmt(id NodeId, node Node) []NodeId {
 		value:          value
 		typ:            node.typ
 	})
-	return [new_id]
+	mut result := [new_id]
+	result << operand_drops
+	return result
 }
 
 // AssertOperandWatch records the lowered form of the two operands of an assert
@@ -24778,7 +24933,8 @@ fn (mut t Transformer) keep_selected_receiver_alias(snapshot NodeId, selected st
 }
 
 @[direct_array_access]
-fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
+fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) NodeId {
+	node := t.autofree_group_trailing_fields(id, source_node)
 	if node.value == '__v_compile_warn' || node.value == '__v_compile_notice' {
 		return t.make_empty()
 	}
@@ -24912,8 +25068,13 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 				new_recv := if autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
 					changed = true
 					t.materialize_autofree_projection_borrow(recv_id, mut autofree_arg_drops) or {
-						// An array literal of borrowed elements owns only its storage.
-						if t.tc.ownership_call_array_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id)) {
+						if partial := t.materialize_autofree_partial_struct_arg(recv_id,
+							autofree_arg_types[0], mut autofree_arg_drops)
+						{
+							// A struct literal with some borrowed fields owns only its new fields.
+							partial
+						} else if t.tc.ownership_call_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id)) {
+							// An array literal of borrowed elements owns only its storage.
 							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(recv_id),
 								autofree_arg_types[0], true, mut autofree_arg_drops)
 						} else {
@@ -24935,7 +25096,12 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 					// (e.g. `items[next()].read(match ... { mutate(mut items)! } ...)`) cannot
 					// then change the observed receiver value.
 					selected := t.direct_receiver_method(id, recv_id, recv_fn.value_text())
-					r := if t.method_receiver_is_reference(id, recv_id, recv_fn.value_text()) {
+					// The builtin array.delete mutates its receiver header even when
+					// the call has no resolved V method. Preserve that lvalue when
+					// an argument needs to be evaluated in a separate statement.
+					array_delete := recv_fn.value_text() == 'delete'
+						&& is_array_type(t.trim_pointer_type(t.lvalue_type(recv_id)))
+					r := if array_delete || t.method_receiver_is_reference(id, recv_id, recv_fn.value_text()) {
 						if stabilized := t.stabilize_original_lvalue_receiver(recv_id) {
 							stabilized
 						} else {
@@ -24990,10 +25156,14 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 			for i in 1 .. node.children_count {
 				arg_id := t.child(node, i)
 				arg := t.node_value(arg_id)
-				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
+				na := if arg.kind == .field_init && i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
+					value := t.transform_expr(t.child(arg, 0))
+					temp := t.materialize_autofree_call_arg(value, autofree_arg_types[i], mut autofree_arg_drops)
+					t.copy_node_with_children(arg, [temp])
+				} else if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
 					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
 						t.materialize_autofree_partial_struct_arg(arg_id, autofree_arg_types[i], mut autofree_arg_drops) or {
-							shallow := t.tc.ownership_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+							shallow := t.tc.ownership_call_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
 							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
 						}
 					}
@@ -25222,6 +25392,13 @@ fn (t &Transformer) is_disabled_fn_name(name string) bool {
 // is_disabled_fn_call reports whether is disabled fn call applies in transform.
 fn (t &Transformer) is_disabled_fn_call(id NodeId, node Node) bool {
 	if t.a.disabled_fns.len == 0 { return false }
+	if node.children_count > 0 {
+		callee := t.first_child_node(node)
+		if callee.kind == .ident && t.var_type_index(callee.value_text()) >= 0 {
+			// A parameter or a local value, not the function that it shares the name with.
+			return false
+		}
+	}
 	return t.is_disabled_fn_name(t.call_name_for_node(id, node))
 }
 
@@ -25277,6 +25454,30 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 	}
 	if node.value_text().len > 0 {
 		clean_value_id := t.normalize_type_alias(node.source_value_id())
+		// After specialization T{...} can denote scalar or array values.
+		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
+			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
+			mut values := []NodeId{cap: node.children_count}
+			for i in 0 .. node.children_count {
+				field := t.child_value(node, i)
+				if field.kind == .field_init {
+					if field.value != '' || field.children_count == 0 { break }
+					values << t.first_child(field)
+				} else {
+					values << t.child(node, i)
+				}
+			}
+			if values.len == node.children_count {
+				if is_numeric_type_name(clean_value_id) {
+					if values.len == 1 {
+						return t.make_cast(clean_value_id, t.transform_expr(values[0]), clean_value_id)
+					}
+				} else {
+					literal := t.make_array_literal_typed(values, clean_value_id)
+					return t.transform_array_literal(literal, t.node_value(literal))
+				}
+			}
+		}
 		if node.children_count == 0 {
 			if clean_value_id == flat.source_type_string || clean_value_id == flat.source_type_bool
 				|| clean_value_id in [flat.source_type_f32, flat.source_type_f64, flat.source_type_int,
@@ -25500,6 +25701,9 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
 				return id
 			}
 		}
+	}
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_temporary_projection(id) { return value }
 	}
 	index_smartcasts := t.smartcasts_for_expr(id)
 	if index_smartcasts.len > 0 {
@@ -25776,6 +25980,8 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 		fresh_or_value := t.string_interp_part_is_fresh_or_value(t.child(node, i))
 		mut part := t.transform_string_interp_part(t.child(node, i))
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
+			&& (t.tc.autofree_enabled()
+			|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
 			&& t.string_interp_result_is_stored(id) {
 			// `'${s}'` would lower to `s` itself, but the ownership checker treats an
 			// interpolation as a new string, so a stored copy must not share `s`'s buffer.
@@ -25809,10 +26015,10 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 	return t.make_string_join(parts, node)
 }
 
-// string_interp_part_borrows_string reports whether, under -autofree, a lowered
+// string_interp_part_borrows_string reports whether a lowered
 // interpolation part reads a string from existing storage instead of making a new one.
 fn (t &Transformer) string_interp_part_borrows_string(part NodeId) bool {
-	if isnil(t.tc) || !t.tc.autofree_enabled() {
+	if isnil(t.tc) || (!t.tc.autofree_enabled() && !t.tc.ownership_mode) {
 		return false
 	}
 	if t.normalize_type_alias(t.node_type(part)) != flat.source_type_string {
@@ -26238,13 +26444,19 @@ fn (mut t Transformer) borrow_first_last_accessor(call_id NodeId) ?NodeId {
 		base = t.make_prefix(.mul, base)
 		t.annotate(base, clean_base_type)
 	}
-	if callee.value_text() == 'last' {
-		// `last()` reads the base twice (`arr[arr.len - 1]`), so it must evaluate once.
-		// A plain lvalue (`t.entries`) is left untouched; a non-lvalue receiver such as
-		// `make_entries()` is bound to a temp instead of being duplicated.
-		base = t.stable_transformed_expr_for_reuse(base, clean_base_type, 'first_last_borrow_base')
-	}
-	index := if callee.value_text() == 'first' {
+	// The emptiness check and `arr[arr.len - 1]` read the base again, so it must evaluate once.
+	// A plain lvalue (`t.entries`) is left untouched; a non-lvalue receiver such as
+	// `make_entries()` is bound to a temp instead of being duplicated.
+	base = t.stable_transformed_expr_for_reuse(base, clean_base_type, 'first_last_borrow_base')
+	method := callee.value_text()
+	// The index below has no bounds check in a `@[direct_array_access]` function, but `first()`
+	// and `last()` always panic for an empty array.
+	empty := t.make_infix(.eq, t.make_selector(base, 'len', flat.source_type_int), t.make_int_literal(0))
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(empty, t.make_block_skip_scope_drops([
+		t.make_panic_stmt('array.${method}: array is empty'),
+	]), t.make_empty())
+	index := if method == 'first' {
 		t.make_int_literal(0)
 	} else {
 		t.make_infix(.minus, t.make_selector(base, 'len', flat.source_type_int), t.make_int_literal(1))
@@ -27540,7 +27752,10 @@ fn (mut t Transformer) transform_prefix_expr(id NodeId, node Node) NodeId {
 		// } else { get_b()! } })`) through value lowering so a propagating branch tail is
 		// materialized as a value here instead of in a value-less statement context.
 		// `transform_value_operand` is a no-op for the common non-branch operands.
+		prev_address_node := t.map_address_node
+		t.map_address_node = t.map_address_index(child_id)
 		value := t.transform_value_operand(child_id)
+		t.map_address_node = prev_address_node
 		if !t.expr_can_take_address(value) {
 			mut value_type := t.node_type(child_id)
 			if value_type == 0 {
@@ -27957,6 +28172,46 @@ fn (mut t Transformer) transform_paren_expr(id NodeId, node Node) NodeId {
 	return t.rebuild_expr(node, .paren, node.typ, start, 1)
 }
 
+// FnEntryState holds the entry declarations of an enclosing function body.
+struct FnEntryState {
+	decls  []NodeId
+	active bool
+}
+
+// begin_fn_entry starts collecting the declarations that the function body about to be
+// transformed needs at its start, and returns the state of the enclosing one.
+fn (mut t Transformer) begin_fn_entry() FnEntryState {
+	outer := FnEntryState{
+		decls:  t.fn_entry_decls
+		active: t.has_fn_entry
+	}
+	t.fn_entry_decls = []NodeId{}
+	t.has_fn_entry = true
+	return outer
+}
+
+// end_fn_entry returns the collected declarations and restores the enclosing state.
+fn (mut t Transformer) end_fn_entry(outer FnEntryState) []NodeId {
+	decls := t.fn_entry_decls
+	t.fn_entry_decls = outer.decls
+	t.has_fn_entry = outer.active
+	return decls
+}
+
+// map_address_index returns the map index that the address path `id` starts from, e.g.
+// `m[k]` in `m[k].field[i]`, or -1.
+fn (mut t Transformer) map_address_index(id NodeId) int {
+	if !t.has_fn_entry { return -1 }
+	mut cur := id
+	for cur >= 0 {
+		if _ := t.map_index_info(cur) { return int(cur) }
+		node := t.node_value(cur)
+		if node.kind !in [.paren, .selector, .index] { break }
+		cur = t.first_child(node)
+	}
+	return -1
+}
+
 // map_entry_lvalue_index returns the index node whose stored entry a field path
 // such as `m[k].a.b` writes through, or -1 when the path has no index root.
 fn (t &Transformer) map_entry_lvalue_index(id NodeId) int {
@@ -28003,6 +28258,12 @@ fn (mut t Transformer) transform_postfix_expr(id NodeId, node Node) NodeId {
 		}
 		if lowered := t.transform_fixed_array_literal_for_type(child_id, child, node_type) {
 			return lowered
+		}
+	}
+	if node.op in [.inc, .dec] && child.kind == .ident && t.pointer_value_lvalues[child.value_text()]
+		&& t.is_sum_type_name(t.normalize_type_alias(t.trim_pointer_type(t.var_type(child.value_text())))) {
+		if payload := t.smartcast_ident_value(child.value_text()) {
+			return t.make_postfix(payload, node.op)
 		}
 	}
 	new_child := if child.kind == .ident && t.pointer_value_lvalues[child.value_text()] {
@@ -28307,6 +28568,13 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 				child := t.node_value(child_id)
 				if child.kind == .nil_literal {
 					return t.make_cast(node.source_value_id(), t.transform_expr(child_id), node.source_value_id())
+				}
+				// A smartcast hides the pointer that holds the sum, so the
+				// projection is decided from the declared storage type.
+				if projected := t.sum_variant_pointer_expr(child_id, t.original_expr_type(child_id),
+					target_value_type)
+				{
+					return projected
 				}
 				wrapped := t.wrap_sum_value(child_id, target_value_type)
 				return t.heap_value(wrapped, target_value_type)
@@ -31660,6 +31928,7 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
+	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
 
 	mut actual_expr_id := match_expr_id
 	mut prefix_id := flat.empty_node
@@ -31693,7 +31962,9 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 	for i in 1 .. node.children_count {
 		branches << t.child(node, i)
 	}
-	if_id := t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{})
+	if_id := t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
+		subject_drop: subject_drop
+	})
 
 	if needs_temp {
 		block_start := t.a.children.len
@@ -31725,10 +31996,13 @@ enum MatchUse {
 }
 
 struct MatchTarget {
-	use_kind      MatchUse
-	name          string
-	typ           u32
-	source_return NodeId
+	use_kind          MatchUse
+	name              string
+	typ               u32
+	source_return     NodeId
+	// The type of a subject temporary that each branch frees before its body, or 0.
+	subject_drop      u32
+	extra_return_vals []NodeId
 }
 
 fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branches []NodeId, idx int, target MatchTarget) NodeId {
@@ -31748,7 +32022,8 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 	mut ids := t.named_variant_binding_decls(subject, branch)
 	mut body := flat.empty_node
 	if target.use_kind == .return_value {
-		body = t.match_branch_return_block(branch, count, target.typ, target.source_return, ids)
+		body = t.match_branch_return_block(branch, count, target.typ, target.source_return, ids,
+			target.extra_return_vals)
 	} else {
 		for i in count .. branch.children_count {
 			ids << t.child(branch, i)
@@ -31761,6 +32036,9 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 	}
 	for _ in 0 .. pushed {
 		t.pop_smartcast()
+	}
+	if target.subject_drop != 0 {
+		body = t.make_match_subject_drop_block(subject, body)
 	}
 	if is_else { return body }
 
@@ -31776,11 +32054,32 @@ fn (mut t Transformer) build_match_chain(subject NodeId, original NodeId, branch
 		// The checker requires exhaustive value matches. Trap invalid native values.
 		message := t.make_string_literal('match: no branch for the value')
 		tail = t.make_block([t.make_expr_stmt(t.make_call('panic', [message]))])
+	} else if target.subject_drop != 0 {
+		tail = t.make_match_subject_drop_block(subject, flat.empty_node)
 	}
 	result := t.make_if(cond, body, tail)
 	if prelude.len == 0 { return result }
 	prelude << result
 	return t.make_block(prelude)
+}
+
+// match_subject_drop_type returns the type of a subject such as `f()`, a new string that
+// only the conditions of the match read. No branch can name it.
+fn (mut t Transformer) match_subject_drop_type(subject NodeId) u32 {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.tc.resolve_type(subject) !is types.String
+		|| !t.autofree_operand_is_fresh(subject) {
+		return 0
+	}
+	return flat.source_type_string
+}
+
+fn (mut t Transformer) make_match_subject_drop_block(subject NodeId, body NodeId) NodeId {
+	drop := t.make_call_stmt('drop_owned', [subject])
+	mut ids := [drop]
+	if t.valid_node_id(body) { ids << body }
+	block := t.make_block(ids)
+	t.a.nodes[int(block)].value = skip_scope_drops_block_value
+	return block
 }
 
 fn (mut t Transformer) push_match_smartcasts(subject string, original string, sc SmartcastContext, display u32) int {
@@ -31834,7 +32133,8 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
 		.statement { t.make_block(t.transform_scope_stmts(ids)) }
 		.value { t.if_value_branch_block(t.make_block(ids), target.name, target.typ) }
 		.return_value {
-			t.match_branch_return_block(branch, count, target.typ, target.source_return, ids)
+			t.match_branch_return_block(branch, count, target.typ, target.source_return, ids,
+				target.extra_return_vals)
 		}
 	}
 	t.array_dsl_multitype_depth--
@@ -31852,6 +32152,7 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 	match_expr := t.node_value(match_expr_id)
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
+	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
 
 	mut actual_expr_id := match_expr_id
 	mut result := []NodeId{}
@@ -31881,9 +32182,10 @@ fn (mut t Transformer) build_match_value_stmts(node Node, target_name string, ta
 		branches << t.child(node, i)
 	}
 	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
-		use_kind: .value
-		name:     target_name
-		typ:      target_type_id
+		use_kind:     .value
+		name:         target_name
+		typ:          target_type_id
+		subject_drop: subject_drop
 	})
 	return result
 }
@@ -31940,7 +32242,13 @@ fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string,
 			t.a.children[node.children_start + i] = instantiated
 		}
 	}
-	return if copy { t.a.add_node(node) } else { id }
+	if !copy { return id }
+	copied := t.a.add_node(node)
+	// The checker marked the reads that need an independent copy on the source nodes.
+	if !isnil(t.tc) {
+		t.tc.note_generated_ownership_copy(id, copied)
+	}
+	return copied
 }
 
 // make_match_eq builds the equality test between a match subject and a branch

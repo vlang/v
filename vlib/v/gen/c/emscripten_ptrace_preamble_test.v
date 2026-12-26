@@ -22,5 +22,5 @@ fn main() {
 	res := cmdexec.run(@VEXE, ['-os', 'wasm32_emscripten', '-o', c_file, source])
 	assert res.exit_code == 0, res.output
 	c_code := os.read_file(c_file) or { panic(err) }
-	assert c_code.contains('#if !defined(__sun) && !defined(__EMSCRIPTEN__)\n#include <sys/ptrace.h>\n')
+	assert c_code.contains('#if !defined(__sun) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)\n#include <sys/ptrace.h>\n')
 }

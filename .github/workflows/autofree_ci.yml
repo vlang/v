@@ -1,0 +1,287 @@
+name: Autofree and ownership
+
+# One job for all focused autofree and ownership regressions. Most of them cover the same
+# compiler sources, so that separate workflows each built V for the same pull request. Test
+# discovery leaves these tests out, so they are named here; the whole compiler suite runs in
+# compiler_suite_ci.yml.
+on:
+  pull_request:
+    paths:
+      - 'vlib/math/big/**'
+      - 'vlib/v/driver/cached_declarations.v'
+      - 'vlib/v/driver/cached_declarations_test.v'
+      - 'vlib/v/gen/c/stmt.v'
+      - 'vlib/v/transform/**'
+      - 'vlib/v/types/checker_ownership_d_ownership.v'
+      - 'vlib/v/types/checker_ownership_notd_ownership.v'
+      - 'vlib/v/types/checker_ownership_prescan_test.v'
+      - 'vlib/v/types/checker_tail_stmt.v'
+      - 'vlib/v/compiler_tests/autofree_array_append_receiver_test.v'
+      - 'vlib/v/compiler_tests/autofree_array_replacement_test.v'
+      - 'vlib/v/compiler_tests/autofree_assoc_cleanup_test.v'
+      - 'vlib/v/compiler_tests/autofree_builder_cleanup_and_conditional_string_test.v'
+      - 'vlib/v/compiler_tests/autofree_conditional_move_test.v'
+      - 'vlib/v/compiler_tests/autofree_filter_result_and_fn_literal_cleanup_test.v'
+      - 'vlib/v/compiler_tests/autofree_literal_and_generic_temporary_args_test.v'
+      - 'vlib/v/compiler_tests/autofree_map_lookup_default_test.v'
+      - 'vlib/v/compiler_tests/autofree_return_value_param_projection_test.v'
+      - 'vlib/v/compiler_tests/autofree_self_reassign_and_temporary_projection_test.v'
+      - 'vlib/v/compiler_tests/autofree_struct_compound_assign_test.v'
+      - 'vlib/v/compiler_tests/autofree_sum_variant_clone_test.v'
+      - 'vlib/v/compiler_tests/autofree_temporary_receiver_test.v'
+      - 'vlib/v/compiler_tests/autofree_transfers_and_cleanup_test.v'
+      - 'vlib/v/compiler_tests/autofree_unsafe_field_alias_reassign_test.v'
+      - 'vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v'
+      - 'vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v'
+      - 'vlib/v/compiler_tests/testdata/autofree_conditional_move.vv'
+      - 'vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h'
+      - 'vlib/v/compiler_tests/testdata/autofree_value_receiver_cleanup.vv'
+      - 'vlib/v/compiler_tests/testdata/map_lookup_default.vv'
+      - 'vlib/v/tests/autofree_match_tuple_field_test.v'
+      - 'vlib/v/tests/autofree_mut_array_replacement_test.v'
+      - 'vlib/v/tests/autofree_print_borrowed_bigint_str_test.v'
+      - 'vlib/v/skills/v-lang/references/MUTABILITY.md'
+      - 'vlib/v/skills/v-memory/references/OWNERSHIP.md'
+      - '.github/workflows/autofree_ci.yml'
+      - '.github/workflows/run_checks.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autofree-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # run_checks.sh runs this many checks of a step at once.
+      RUN_CHECKS_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          # The next step replaces this compiler, so it needs no optimized build.
+          bootstrap-fallback: 'true'
+          symlink: 'false'
+      - name: Rebuild the compiler
+        id: rebuild
+        run: ./v self
+      - name: Check moved, returned and temporary values
+        id: values
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          . .github/workflows/run_checks.sh
+          tests=vlib/v/compiler_tests
+          # The first check also builds the test runner that the other checks reuse.
+          RUN_CHECKS_JOBS=1 check ./v -silent "$tests/autofree_value_receiver_cleanup_test.v"
+          for name in conditional_move transfers_and_cleanup \
+            return_value_param_projection literal_and_generic_temporary_args \
+            self_reassign_and_temporary_projection assoc_cleanup unsafe_field_alias_reassign \
+            filter_result_and_fn_literal_cleanup; do
+            check ./v -silent "$tests/autofree_${name}_test.v"
+          done
+          for cc in gcc clang; do
+            for name in array_replacement assoc_cleanup filter_result_and_fn_literal_cleanup; do
+              check env VFLAGS="-cc $cc" ./v -cc "$cc" -silent "$tests/autofree_${name}_test.v"
+            done
+            check env VFLAGS="-cc $cc" ./v -cc "$cc" -silent "$tests/ownership_stdlib_string_borrows_test.v"
+          done
+          for name in builder_cleanup_and_conditional_string temporary_receiver; do
+            check env VFLAGS='-cc gcc' ./v -cc gcc -silent "$tests/autofree_${name}_test.v"
+          done
+      - name: Check moved, returned and temporary values with AddressSanitizer and LeakSanitizer
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          LSAN_OPTIONS: exitcode=23
+          V_TEST_AUTOFREE_ARRAY_SANITIZE: '1'
+          VTEST_AUTOFREE_ASAN: '1'
+        run: |
+          . .github/workflows/run_checks.sh
+          for name in array_replacement assoc_cleanup builder_cleanup_and_conditional_string temporary_receiver; do
+            check env VFLAGS='-cc clang' ./v -cc clang -silent "vlib/v/compiler_tests/autofree_${name}_test.v"
+          done
+          for name in value_receiver_cleanup conditional_move; do
+            case_dir="$(mktemp -d "$RUNNER_TEMP/autofree.XXXXXX")"
+            cp "vlib/v/compiler_tests/testdata/autofree_$name.vv" "$case_dir/main.c.v"
+            for mode in -no-parallel ''; do
+              check ./v -cc clang -no-retry-compilation -nocache -autofree -gc none -d track_heap \
+                -cflags '-fsanitize=address -fno-omit-frame-pointer' -ldflags '-fsanitize=address' \
+                -o "$case_dir/program$mode" $mode run "$case_dir/main.c.v"
+            done
+          done
+      - name: Check map lookup defaults
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          . .github/workflows/run_checks.sh
+          lookup=vlib/v/compiler_tests/autofree_map_lookup_default_test.v
+          check env VFLAGS='-cc clang' ./v -silent "$lookup"
+          check env VFLAGS='-cc gcc' ./v -silent "$lookup"
+          # The heap tracker checks the lookup itself; map-literal leaks have separate coverage.
+          check env VFLAGS='-cc clang -g -cflags -fsanitize=address -cflags -fno-omit-frame-pointer' \
+            ASAN_OPTIONS=halt_on_error=1:detect_stack_use_after_return=1:detect_leaks=0 ./v -silent "$lookup"
+      - name: Check compound assignments, clones, appends and borrowed values
+        id: language
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          . .github/workflows/run_checks.sh
+          for cc in gcc clang; do
+            check env VTEST_CC="$cc" VTEST_CFLAGS='-fsanitize=address -fno-omit-frame-pointer -g' \
+              ASAN_OPTIONS=detect_leaks=1 \
+              ./v -cc "$cc" -silent vlib/v/compiler_tests/autofree_struct_compound_assign_test.v
+            for name in sum_variant_clone array_append_receiver; do
+              check env VTEST_CC="$cc" ./v -cc "$cc" -silent "vlib/v/compiler_tests/autofree_${name}_test.v"
+            done
+          done
+          for name in mut_array_replacement print_borrowed_bigint_str match_tuple_field; do
+            for cc in gcc clang; do
+              check ./v -cc "$cc" -autofree -gc none -nocache -silent "vlib/v/tests/autofree_${name}_test.v"
+            done
+            check ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent "vlib/v/tests/autofree_${name}_test.v"
+          done
+      - name: Check big integer arithmetic
+        id: big_integers
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          . .github/workflows/run_checks.sh
+          allocations=vlib/math/big/arithmetic_allocations_test.c.v
+          for cc in gcc clang; do
+            RUN_CHECKS_JOBS=1 check ./v -cc "$cc" -autofree -gc none -d track_heap -nocache -silent "$allocations"
+            # The second run uses the declarations that the first one cached.
+            RUN_CHECKS_JOBS=1 check ./v -cc "$cc" -autofree -gc none -d track_heap -silent "$allocations"
+            RUN_CHECKS_JOBS=1 check ./v -cc "$cc" -autofree -gc none -d track_heap -silent "$allocations"
+          done
+          check ./v -cc clang -no-parallel -autofree -gc none -d track_heap -nocache -silent "$allocations"
+          for cc in gcc clang; do
+            check ./v -cc "$cc" -silent test vlib/math/big/
+          done
+      - name: Check ownership summaries and cached declarations
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          . .github/workflows/run_checks.sh
+          # Build the checker tests with the ordinary compiler's bootstrap path.
+          # Include the module sources explicitly: -file-list does not expand a
+          # listed test's adjacent sources. The test harness replaces entry main.
+          check ./v -no-parallel -nocache -gc none -prealloc -d ownership -d test \
+            -d skip_fastc -d skip_arm64 -d skip_amd64 -d skip_x64 \
+            -d skip_wasm -d skip_eval -d skip_ssa -path "$PWD/vlib" -enable-globals \
+            -file-list "$PWD/vlib/v/types,$PWD/vlib/v/types/checker_ownership_prescan_test.v" \
+            -o "$RUNNER_TEMP/prescan" run vlib/v/v.v
+          check ./v -cc gcc -silent vlib/v/driver/cached_declarations_test.v
+          check ./v -cc clang -silent vlib/v/driver/cached_declarations_test.v
+      - name: Inspect generated mutable array cleanup after failure
+        if: ${{ !cancelled() && steps.language.outcome == 'failure' }}
+        run: |
+          ./v -cc clang -autofree -gc none -nocache -o "$RUNNER_TEMP/mut_array.c" vlib/v/tests/autofree_mut_array_replacement_test.v
+          python3 - "$RUNNER_TEMP/mut_array.c" <<'PY'
+          import re
+          import sys
+          lines = open(sys.argv[1]).read().splitlines()
+          source = open('vlib/v/tests/autofree_mut_array_replacement_test.v').read()
+          names = ['main__' + name for name in re.findall(r'^fn\s+(\w+)\(', source, re.MULTILINE)]
+          active = False
+          for line in lines:
+              if line and not line[0].isspace() and not line.endswith(';') and any(re.search(r'\b' + re.escape(name) + r'\(', line) for name in names):
+                  active = True
+              if active:
+                  print(line)
+                  if line == '}':
+                      active = False
+          PY
+      - name: Inspect generated compound assignment cleanup after failure
+        if: ${{ !cancelled() && steps.language.outcome == 'failure' }}
+        run: |
+          python3 - "$RUNNER_TEMP/struct_compound.c.v" <<'PY'
+          import re
+          import sys
+          source = open('vlib/v/compiler_tests/autofree_struct_compound_assign_test.v').read()
+          fixture = re.search(r'const autofree_struct_compound_assign_source = r"(.*?)"', source, re.S).group(1)
+          open(sys.argv[1], 'w').write('#include "@VEXEROOT/vlib/math/big/testdata/arithmetic_heap_tracking.h"\n' + fixture)
+          PY
+          ./v -cc clang -no-parallel -autofree -gc none -d track_heap -nocache -o "$RUNNER_TEMP/struct_compound.c" "$RUNNER_TEMP/struct_compound.c.v"
+          python3 - "$RUNNER_TEMP/struct_compound.c" <<'PY'
+          import re
+          import sys
+          active = False
+          for line in open(sys.argv[1]):
+              if line and not line[0].isspace() and not line.rstrip().endswith(';') and re.search(r'\b(?:__internal_symbol_op_)?main__(?:.*Num.*|multiply\w*|add_repeatedly)\(', line):
+                  active = True
+              if active:
+                  print(line, end='')
+                  if line.rstrip() == '}':
+                      active = False
+          PY
+      - name: Inspect generated arithmetic ownership after failure
+        if: ${{ !cancelled() && steps.big_integers.outcome == 'failure' }}
+        run: |
+          ./v -cc clang -autofree -gc none -d track_heap -nocache -o "$RUNNER_TEMP/big_arithmetic.c" vlib/math/big/arithmetic_allocations_test.c.v
+          python3 - "$RUNNER_TEMP/big_arithmetic.c" <<'PY'
+          import re
+          import sys
+          lines = open(sys.argv[1]).read().splitlines()
+          selected = re.compile(r'\b(?:__internal_symbol_op_)?big__(?:.*Integer.*(?:add|subtract|plus|minus|mul|pow|str|free|clone)|integer_from_i64|add_digit_array|subtract_digit_array|multiply_digit_array|decimal_write(?:_small)?|powers_preserve_the_base|add_without_printing|add_with_printing|print_zero_integer|add_unequal_digit_lengths|add_and_subtract_opposite_orders)\(')
+          active = False
+          for line in lines:
+              if line and not line[0].isspace() and not line.endswith(';') and selected.search(line):
+                  active = True
+              if active:
+                  print(line)
+                  if line == '}':
+                      active = False
+          PY
+      - name: Check documentation examples
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          . .github/workflows/run_checks.sh
+          # The first check also builds the tool.
+          RUN_CHECKS_JOBS=1 check ./v check-md doc/autofree-semantics.md
+          for file in doc/ownership.md \
+            vlib/v/skills/v-lang/references/MUTABILITY.md vlib/v/skills/v-memory/references/OWNERSHIP.md; do
+            check ./v check-md "$file"
+          done
+      - name: Verify formatting
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          ./v fmt -w vlib/math/big/arithmetic_allocations_test.c.v \
+            vlib/math/big/decimal.v \
+            vlib/math/big/integer.v \
+            vlib/v/compiler_tests/autofree_array_append_receiver_test.v \
+            vlib/v/compiler_tests/autofree_array_replacement_test.v \
+            vlib/v/compiler_tests/autofree_assoc_cleanup_test.v \
+            vlib/v/compiler_tests/autofree_builder_cleanup_and_conditional_string_test.v \
+            vlib/v/compiler_tests/autofree_conditional_move_test.v \
+            vlib/v/compiler_tests/autofree_filter_result_and_fn_literal_cleanup_test.v \
+            vlib/v/compiler_tests/autofree_map_lookup_default_test.v \
+            vlib/v/compiler_tests/autofree_self_reassign_and_temporary_projection_test.v \
+            vlib/v/compiler_tests/autofree_struct_compound_assign_test.v \
+            vlib/v/compiler_tests/autofree_sum_variant_clone_test.v \
+            vlib/v/compiler_tests/autofree_temporary_receiver_test.v \
+            vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v \
+            vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v \
+            vlib/v/driver/cached_declarations.v \
+            vlib/v/gen/c/stmt.v \
+            vlib/v/tests/autofree_match_tuple_field_test.v \
+            vlib/v/tests/autofree_mut_array_replacement_test.v \
+            vlib/v/tests/autofree_print_borrowed_bigint_str_test.v \
+            vlib/v/transform/array.v \
+            vlib/v/transform/autofree_call_args.v \
+            vlib/v/transform/autofree_fresh_storage.v \
+            vlib/v/transform/fn.v \
+            vlib/v/transform/map.v \
+            vlib/v/transform/struct.v \
+            vlib/v/transform/transform.v \
+            vlib/v/types/checker_ownership_d_ownership.v \
+            vlib/v/types/checker_ownership_notd_ownership.v \
+            vlib/v/types/checker_ownership_prescan_test.v \
+            vlib/v/types/checker_tail_stmt.v
+          git diff --exit-code

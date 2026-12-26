@@ -331,6 +331,57 @@ fn test_open_bytes_empty_archive() {
 	assert archive.total()! == 0
 }
 
+fn test_append_bytes_round_trip() {
+	mut z := szip.create_bytes(.default_compression)!
+	z.open_entry('first.txt')!
+	z.write_entry('first entry content, first entry content, first entry content'.bytes())!
+	z.close_entry()
+	data := z.to_bytes()!
+	z.close()
+
+	mut app := szip.append_bytes(data, .default_compression)!
+	defer { app.close() }
+	// Retained entries stay readable while appending.
+	app.open_entry_by_index(0)!
+	assert app.name() == 'first.txt'
+	assert app.read_entry_bytes()!.bytestr() == 'first entry content, first entry content, first entry content'
+	app.open_entry('second.txt')!
+	app.write_entry('second entry content'.bytes())!
+	app.close_entry()
+	out := app.to_bytes()!
+
+	mut reader := szip.open_bytes(out)!
+	defer { reader.close() }
+	assert reader.total()! == 2
+	reader.open_entry_by_index(0)!
+	assert reader.read_entry_bytes()!.bytestr() == 'first entry content, first entry content, first entry content'
+	reader.open_entry_by_index(1)!
+	assert reader.name() == 'second.txt'
+	assert reader.read_entry_bytes()!.bytestr() == 'second entry content'
+}
+
+fn test_append_bytes_with_limits_bounds_retained_entries() {
+	mut z := szip.create_bytes(.no_compression)!
+	z.open_entry('big.txt')!
+	z.write_entry('0123456789'.bytes())!
+	z.close_entry()
+	data := z.to_bytes()!
+	z.close()
+	mut rejected := false
+	szip.append_bytes_with_limits(data, .no_compression, max_entry_size: 4) or {
+		assert err.msg().contains('max_entry_size')
+		rejected = true
+	}
+	assert rejected, 'oversized retained entry was accepted'
+}
+
+fn test_append_bytes_rejects_invalid_data() {
+	mut rejected := 0
+	szip.append_bytes([]u8{}, .no_compression) or { rejected += 1 }
+	szip.append_bytes([u8(1), 2, 3], .no_compression) or { rejected += 1 }
+	assert rejected == 2
+}
+
 fn test_missing_entry_and_binary_content() {
 	path := os.join_path(zip_root, 'binary.zip')
 	content := [u8(0xff), 0, 0xff]

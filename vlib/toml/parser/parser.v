@@ -58,11 +58,10 @@ mut:
 	root_map                          map[string]ast.Value
 	root_map_key                      DottedKey
 	value_is_immutable                bool
-	immutable                         KeyIndex
+	immutables                        []KeyIndex = [KeyIndex{}] // root, then one index per inline table
 	explicit_declared                 KeyIndex
 	explicit_declared_array_of_tables KeyIndex
 	implicit_declared                 KeyIndex
-	outer_immutables                  []KeyIndex // immutable keys of the enclosing inline tables
 	// Array of Tables state
 	last_aot       DottedKey
 	last_aot_index int
@@ -125,8 +124,12 @@ fn (mut p Parser) run_decoder() ! {
 // parse starts parsing the input and returns the root
 // of the generated AST.
 pub fn (mut p Parser) parse() !&ast.Root {
+	if p.immutables.len == 0 {
+		p.immutables << KeyIndex{}
+	}
 	defer {
-		p.immutable.free()
+		p.immutables[0].free()
+		unsafe { p.immutables.free() }
 		p.explicit_declared.free()
 		p.explicit_declared_array_of_tables.free()
 		p.implicit_declared.free()
@@ -134,7 +137,10 @@ pub fn (mut p Parser) parse() !&ast.Root {
 	}
 	p.init()!
 	p.root_table()!
-	p.ast_root.table = p.root_map
+	// The AST keeps the parsed table after the parser is gone, so transfer the
+	// map storage instead of leaving `root_map` as a second owner that ownership
+	// cleanup would free (and with it the returned AST).
+	p.ast_root.table = p.root_map.move()
 	p.run_checker()!
 	p.run_decoder()!
 	return p.ast_root
@@ -397,14 +403,14 @@ fn todo_msvc_astring2dkey(s []string) DottedKey {
 
 // check_immutable returns an error if `key` has been declared as immutable.
 fn (p &Parser) check_immutable(key DottedKey) ! {
-	if p.immutable.has(key) {
+	if p.immutables[p.immutables.len - 1].has(key) {
 		return error(@MOD + '.' + @STRUCT + '.' + @FN +
 			' key `${key.str()}` is immutable. Unexpected mutation at "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
 	}
 }
 
 fn (p &Parser) check_table_path(key DottedKey) ! {
-	if p.immutable.keys.len == 0 {
+	if p.immutables[p.immutables.len - 1].keys.len == 0 {
 		return
 	}
 	for end in 1 .. key.len + 1 {
@@ -440,6 +446,7 @@ fn (p &Parser) check_implicitly_declared(key DottedKey) ! {
 
 // find_table returns a shared reference to the current root table, allocating missing segments.
 // The returned heap header shares table storage without borrowing an inline value's address.
+@[manualfree]
 pub fn (mut p Parser) find_table() !&map[string]ast.Value {
 	table := p.find_table_view()!
 	return &table
@@ -447,6 +454,7 @@ pub fn (mut p Parser) find_table() !&map[string]ast.Value {
 
 // find_sub_table returns a shared reference to a subtable relative to the current root table.
 // Missing dotted-key segments are allocated before the reference is returned.
+@[manualfree]
 pub fn (mut p Parser) find_sub_table(key DottedKey) !&map[string]ast.Value {
 	table := p.find_sub_table_view(key)!
 	return &table
@@ -454,6 +462,7 @@ pub fn (mut p Parser) find_sub_table(key DottedKey) !&map[string]ast.Value {
 
 // find_in_table returns a shared reference to the dotted-key table within table.
 // Missing segments are allocated, and the returned heap header shares their storage.
+@[manualfree]
 pub fn (mut p Parser) find_in_table(mut table map[string]ast.Value, key DottedKey) !&map[string]ast.Value {
 	view := p.find_in_table_view(mut table, key)!
 	return &view
@@ -467,11 +476,9 @@ pub fn (mut p Parser) find_in_table(mut table map[string]ast.Value, key DottedKe
 fn (mut p Parser) find_table_view() !map[string]ast.Value {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 		'locating "${p.root_map_key}" in map ${ptr_str(p.root_map)}')
+	// Also walk the empty path. Returning a local map directly makes
+	// autofree clone the root, so top-level values never reach the AST.
 	mut t := unsafe { p.root_map }
-	if p.root_map_key.len == 0 {
-		return t
-	}
-
 	return p.find_in_table_view(mut t, p.root_map_key)
 }
 
@@ -535,6 +542,9 @@ fn (mut p Parser) find_key_table_view(mut table map[string]ast.Value, key Dotted
 
 // find_in_table_path walks `key` from `table`, allocating missing segments.
 // With `enter_arrays`, a segment naming an array selects its last element.
+// The returned map shares `table`'s storage: it is a view, not an owned copy,
+// so ownership cleanup must not drop it (same reason as `array_of_tables`).
+@[manualfree]
 fn (mut p Parser) find_in_table_path(mut table map[string]ast.Value, key DottedKey, enter_arrays bool) !map[string]ast.Value {
 	mut cursor := &table
 	for part in key {
@@ -563,6 +573,8 @@ fn (mut p Parser) find_in_table_path(mut table map[string]ast.Value, key DottedK
 }
 
 // is_all_tables returns `true` if *all* entries in `dotted_key` (`a.b.c`) are tables (`map[string]ast.Value`), `false` otherwise.
+// `current` is a view of `table`'s storage, not an owned copy.
+@[manualfree]
 fn is_all_tables(table map[string]ast.Value, dotted_key DottedKey) bool {
 	if dotted_key.len == 0 {
 		return false
@@ -604,6 +616,7 @@ pub fn (mut p Parser) find_array_of_tables() ![]ast.Value {
 // As in a table header, a segment before the last that names an array of tables
 // selects its last table, but the last segment must name a table: `[[a]]` followed
 // by `[a]` redeclares `a`.
+@[manualfree]
 pub fn (mut p Parser) allocate_in_table(mut table map[string]ast.Value, key DottedKey) ! {
 	if key.len == 0 {
 		return
@@ -629,13 +642,14 @@ pub fn (mut p Parser) dotted_key() !DottedKey {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsing dotted key...')
 	key := p.key()!
 	p.ignore_while_peek(space_formatting)!
-	mut dotted_key := DottedKey([key.text])
+	// Each component outlives the temporary ast.Key that produced it.
+	mut dotted_key := DottedKey([key.str()])
 	for p.peek_tok.kind == .period {
 		p.next()! // .
 		p.check(.period)!
 		p.ignore_while(space_formatting)!
 		next_key := p.key()!
-		dotted_key << next_key.text
+		dotted_key << next_key.str()
 		p.ignore_while_peek(space_formatting)!
 	}
 	p.next()!
@@ -646,6 +660,9 @@ pub fn (mut p Parser) dotted_key() !DottedKey {
 
 // root_table parses next tokens into the root map of `ast.Value`s.
 // The V `map` type is corresponding to a "table" in TOML.
+// The table views it writes through share `root_map`'s storage, so ownership
+// cleanup must not drop them (same reason as `array_of_tables`).
+@[manualfree]
 pub fn (mut p Parser) root_table() ! {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsing root table...')
 
@@ -869,6 +886,9 @@ fn (p &Parser) excerpt() string {
 
 // table_contents parses next tokens into a map of `ast.Value`s.
 // The V `map` type is corresponding to a "table" in TOML.
+// The table views it writes through share `tbl`'s storage, so ownership
+// cleanup must not drop them (same reason as `array_of_tables`).
+@[manualfree]
 pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsing table contents...')
 
@@ -992,21 +1012,18 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 }
 
 // enter_inline_table starts the set of immutable keys of an inline table.
-// The keys of the enclosing tables are kept in `outer_immutables`, not on the stack.
+// Each index stays in its own slot so entering an inline table never copies it.
 @[noinline]
 fn (mut p Parser) enter_inline_table() {
-	// Push an empty index and assign to it, since pushing `p.immutable` would clone it.
-	p.outer_immutables << KeyIndex{}
-	p.outer_immutables[p.outer_immutables.len - 1] = p.immutable
-	p.immutable = KeyIndex{}
+	p.immutables << KeyIndex{}
 }
 
 // leave_inline_table drops the immutable keys of an inline table and restores the ones of
 // the enclosing table.
 @[noinline]
 fn (mut p Parser) leave_inline_table() {
-	p.immutable.free()
-	p.immutable = p.outer_immutables.pop()
+	p.immutables[p.immutables.len - 1].free()
+	p.immutables.delete_last()
 	p.value_is_immutable = true
 }
 
@@ -1044,7 +1061,9 @@ fn (mut p Parser) inline_table_key_is_dotted() !bool {
 fn (mut p Parser) inline_key_value(mut tbl map[string]ast.Value) ! {
 	key := p.key_and_assign()!
 	mut value := ast.Value(ast.Null{})
-	p.assigned_value_into(DottedKey([key.text]), mut value)!
+	// `key.text` stays owned by `key`: give the parser state array its own copy,
+	// since leaving the key frees the array's entries (see begin_assigned_value).
+	p.assigned_value_into(DottedKey([key.text.clone()]), mut value)!
 	p.insert_inline_value(mut tbl, key.str(), mut value)!
 }
 
@@ -1070,7 +1089,7 @@ fn (mut p Parser) inline_dotted_key_value(mut tbl map[string]ast.Value) ! {
 
 // insert_inline_dotted_value inserts the value of a `dotted.key = value` pair into the
 // inline table `tbl`.
-@[noinline]
+@[manualfree; noinline]
 fn (mut p Parser) insert_inline_dotted_value(mut tbl map[string]ast.Value, dotted_key DottedKey, mut val ast.Value) ! {
 	sub_table, key := p.sub_table_key(dotted_key)
 	mut t := p.find_key_table_view(mut tbl, sub_table)!
@@ -1144,7 +1163,7 @@ pub fn (mut p Parser) array_of_tables(mut table map[string]ast.Value) ! {
 	// Disallow re-declaring the key
 	p.check_explicitly_declared(dotted_key)!
 	p.check_table_path(dotted_key)!
-	p.immutable.reset(dotted_key)
+	p.immutables[p.immutables.len - 1].reset(dotted_key)
 	p.explicit_declared.reset(dotted_key)
 	p.implicit_declared.reset(dotted_key)
 	p.explicit_declared_array_of_tables.reset(dotted_key)
@@ -1218,7 +1237,7 @@ pub fn (mut p Parser) double_array_of_tables(mut table map[string]ast.Value) ! {
 	if mut entries !is []ast.Value {
 		return error('`${dotted_key}` is not an array of tables')
 	}
-	p.immutable.reset(dotted_key)
+	p.immutables[p.immutables.len - 1].reset(dotted_key)
 	p.explicit_declared.reset(dotted_key)
 	p.implicit_declared.reset(dotted_key)
 	p.explicit_declared_array_of_tables.reset(dotted_key)
@@ -1325,6 +1344,7 @@ fn (mut p Parser) array_table_contents(target_key DottedKey) !map[string]ast.Val
 
 // array_table_entry parses a key/value pair into `table`, the current table of an
 // array of tables, below the table header path `context`.
+@[manualfree]
 fn (mut p Parser) array_table_entry(mut table map[string]ast.Value, context DottedKey) ! {
 	mut path, value := p.dotted_key_value()!
 	last := path.len - 1
@@ -1557,7 +1577,9 @@ pub fn (mut p Parser) key_value() !(ast.Key, ast.Value) {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsing key value pair...')
 	key := p.key_and_assign()!
 	mut value := ast.Value(ast.Null{})
-	p.assigned_value_into(DottedKey([key.text]), mut value)!
+	// `key.text` stays owned by `key`: give the parser state array its own copy,
+	// since leaving the key frees the array's entries (see begin_assigned_value).
+	p.assigned_value_into(DottedKey([key.text.clone()]), mut value)!
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsed key value pair. `${key} = ${value}`')
 	return key, value
 }
@@ -1629,7 +1651,7 @@ fn (mut p Parser) begin_assigned_value(key DottedKey) !int {
 @[noinline]
 fn (mut p Parser) end_assigned_value(depth int) {
 	if p.value_is_immutable {
-		p.immutable.add(p.root_map_key)
+		p.immutables[p.immutables.len - 1].add(p.root_map_key)
 		p.value_is_immutable = false
 	}
 	p.root_map_key.trim(depth)

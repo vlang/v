@@ -41,14 +41,11 @@ fn test_a_global_of_the_program_is_a_root() {
 fn test_the_globals_of_vgc_are_not_roots() {
 	$if vgc ? {
 		p := vgc_malloc_noscan(200)
-		// The cache slot of a thread that does not exist.
-		slot := vgc_max_threads - 1
-		assert !vgc_heap.caches[slot].registered
-		vgc_heap.caches[slot].stack_base = uint(p)
-		vgc_heap.caches[slot].stack_hi = uint(p)
+		// A word of vgc_heap that marking does not use.
+		saved := vgc_heap.alloc_at_gc
+		vgc_heap.alloc_at_gc = u64(p)
 		marked := vgc_test_marked_from_data(p)
-		vgc_heap.caches[slot].stack_base = 0
-		vgc_heap.caches[slot].stack_hi = 0
+		vgc_heap.alloc_at_gc = saved
 		assert !marked
 	}
 }
@@ -59,18 +56,19 @@ fn test_the_tiny_block_of_a_thread_is_a_root() {
 		// thread keeps filling with the next ones.
 		p := vgc_malloc_noscan(4)
 		idx := C.vgc_get_cache_idx()
-		tiny := vgc_heap.caches[idx].tiny
+		mut cache := unsafe { &vgc_heap.caches[idx] }
+		tiny := cache.tiny
 		assert tiny != 0
 		assert uint(p) >= tiny && uint(p) < tiny + vgc_tiny_size
 		// Mark from all the roots, without this thread's stack.
-		lo := vgc_heap.caches[idx].stack_lo
-		hi := vgc_heap.caches[idx].stack_hi
-		vgc_heap.caches[idx].stack_lo = 0
-		vgc_heap.caches[idx].stack_hi = 0
+		lo := cache.stack_lo
+		hi := cache.stack_hi
+		cache.stack_lo = 0
+		cache.stack_hi = 0
 		vgc_clear_mark_bits()
 		vgc_mark_roots()
-		vgc_heap.caches[idx].stack_lo = lo
-		vgc_heap.caches[idx].stack_hi = hi
+		cache.stack_lo = lo
+		cache.stack_hi = hi
 		vgc_drain_mark_work()
 		assert vgc_test_is_marked(voidptr(tiny))
 	}

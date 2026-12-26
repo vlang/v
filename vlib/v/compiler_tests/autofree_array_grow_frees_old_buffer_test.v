@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 // -autofree frees the buffers that a local array outgrows only when nothing else
@@ -320,14 +319,10 @@ fn test_autofree_frees_outgrown_buffers_of_unshared_local_arrays() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, grow_fixture)!
-	c_file := os.join_path(root, 'main.c')
 	output := os.join_path(root, 'app')
-	results := parallel.amap([c_file, output], fn [source] (target string) os.Result {
-		return os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-o', target, source])
-	}, workers: 2)
-	gen, build := results[0], results[1]
-	assert gen.exit_code == 0, gen.output
-	c := os.read_file(c_file)!
+	build := os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-b', 'c', '-o', output, source])
+	assert build.exit_code == 0, build.output
+	c := os.read_file(output + '.c')!
 	for name, array_name in {
 		'ints':          'a'
 		'strs':          'out'
@@ -348,7 +343,6 @@ fn test_autofree_frees_outgrown_buffers_of_unshared_local_arrays() {
 		body := c_fn_body(c, name)
 		assert !body.contains('own_grown_buffers'), '${name}:\n${body}'
 	}
-	assert build.exit_code == 0, build.output
 	run := os.exec([output])
 	assert run.exit_code == 0, run.output
 	lines := run.output.trim_space().split_into_lines()

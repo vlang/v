@@ -82,9 +82,9 @@ rule for `/admin` alone would not cover `/admin/secrets`.
 is where a built-in behaviour goes:
 
 ```v ignore
-app.Middleware.use(handler: veb.encode_gzip())
-app.Middleware.use(handler: veb.encode_auto())
-app.Middleware.use(handler: veb.decode_gzip())
+app.Middleware.use(veb.encode_gzip[Context]())
+app.Middleware.use(veb.encode_auto[Context]())
+app.Middleware.use(veb.decode_gzip[Context]())
 ```
 
 `encode_auto` picks the encoding from the request, which is what a public API
@@ -139,8 +139,8 @@ pub fn (mut app App) index(mut ctx Context) veb.Result {
 }
 ```
 
-See [v-concurrency](../SKILL.md) for atomics and lock discipline. The rule that
-matters most here: **never hold a lock across `ctx.text`, a template render, or any
+See [v-concurrency](../../v-concurrency/SKILL.md) for atomics and lock discipline. The rule
+that matters most here: **never hold a lock across `ctx.text`, a template render, or any
 other work that can block.**
 
 ## Static files
@@ -219,10 +219,45 @@ fn main() {
 
 ## Testing a veb app
 
-From an application, a veb handler is reached through the server, not by
-constructing a `Context` yourself: the in-memory dispatch that veb's own tests use
-is private to the module. The pattern is: start the server on a port, wait for it
-to be up, make a real request, assert on the response.
+From an application, a veb route can be driven in process without a listener:
+`veb.render_request[App, Context](mut app, req)` dispatches an `http.Request`
+through the same routes, middleware and controllers and returns the rendered
+`&Context` (read `ctx.res`), and `veb.handle_raw[App, Context](mut app, raw)`
+goes through the wire parser and returns raw response bytes. Both are public, so
+a test can check a route without a socket:
+
+```v
+module main
+
+import net.http
+import veb
+
+pub struct App {}
+
+pub struct Context {
+	veb.Context
+}
+
+@['/fail']
+pub fn (mut app App) fail(mut ctx Context) !veb.Result {
+	return error('boom')
+}
+
+fn main() {
+	mut app := &App{}
+	ctx := veb.render_request[App, Context](mut app, http.Request{
+		method: .get
+		url:    '/fail'
+	}) or { panic(err) }
+	assert ctx.res.status_code == 500
+	raw := 'GET /fail HTTP/1.1\r\nHost: x\r\n\r\n'.bytes()
+	response := veb.handle_raw[App, Context](mut app, raw)
+	assert response.bytestr().contains('500')
+}
+```
+
+For a real socket, the pattern is: start the server on a port, wait for it to
+be up, make a request, assert on the response.
 
 ```v ignore
 import net.http

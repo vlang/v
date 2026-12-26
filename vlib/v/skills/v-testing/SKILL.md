@@ -27,17 +27,22 @@ builtin.
 | A test | `fn test_the_thing() { ... }` in `foo_test.v` |
 | Compare | `assert got == want, 'message'` |
 | Test an option | `assert f() == none` |
-| Test a result | `assert f() == none` — it fails with the error text |
+| Test a result | `assert f() == none` passes only when `f()` errored |
 | A temporary file | `os.join_path(os.vtmp_dir(), 'name_${stamp}')` |
 | Cleanup | `defer { os.rm(path) or {} }` |
 | Random inputs for a property | `quick.check` with a generator |
+| Shrink and replay a failure | `quick.check_report`, `Failure.token()`, `quick.replay` |
 | Only some files | `VTEST_ONLY='http' v test dir/` |
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
+| Only affected tests | `v test --changed[=base] dir/` |
+| Reuse passed tests | `v test --cache[=dir] dir/` |
 | Hide passing tests | `v -silent test dir/` |
 | Timings | `v -stats test dir/` |
 | Line coverage | `v -no-skip-unused -coverage vcov/ test dir/` then `v cover vcov/` |
 | Untested functions | `v cover vcov/ --uncovered` |
 | Missing test bodies | `v cover vcov/ --write-tests --filter myapp/` |
+
+To assert on the error itself, unwrap the result: `f() or { assert err.msg() == '...' }`.
 
 ## Layout
 
@@ -99,7 +104,8 @@ if cfg := read_config(x) {
 ```
 
 `-prod` removes an `assert` together with its condition, so the condition must not
-do the work. The compiler prints a notice for a channel receive, an assignment, an
+do the work. Asserts in `_test.v` files are kept: `v -prod test` still checks them.
+The compiler prints a notice for a channel receive, an assignment, an
 increment or a `wait()` inside an assert in every build, and under `-prod` also for
 a call that modifies its receiver or takes a `mut` argument:
 
@@ -141,11 +147,15 @@ fn main() {
 }
 ```
 
-`check` returns how many cases passed and fails with the rendered
-counterexample. Generators exist for `bool`, `int`, `f64` and `string`;
-`new_rng(seed)` makes a run reproducible, and `Config{ seed: ..., max_count: ... }`
-pins both. Shrinking is not implemented, so the reported value is the first
-failing one, not the smallest.
+`check` returns how many cases passed and fails with the counterexample. A
+failing case is shrunk: the draws it consumed are minimized while the property
+keeps failing, so the reported value is the smallest one the shrinker found,
+together with a replay token. `check_report` returns the same information as
+`Failure`/`Report` data (`value`, `cases`, `token()`), and `quick.replay`
+reproduces a token. Generators exist for `bool`, `int`, `f64` and `string`;
+`new_rng(seed)` makes a run reproducible, and
+`Config{ seed: ..., max_count: ..., shrink: ..., max_shrinks: ... }` pins them.
+Shrinking is a bounded greedy search, not a proof of global minimality.
 
 ## Running a subset
 
@@ -167,6 +177,21 @@ selection as a failure, including when no filter is set:
 ```bash
 v run scripts/run-tests.vsh dir/ --file http --fn 'test_login*'
 ```
+
+To run only the tests a change can reach, use `--changed`:
+
+```bash
+v test --changed                     # changed since HEAD
+v test --changed=origin/master dir/   # changed since the merge base with a ref
+```
+
+The changed set comes from Git: the committed range, the index, the working tree
+and untracked files. A test file is kept when it changed itself or when the
+compiler parses a changed file for it (`v -print-v-files`), so the filter follows
+real imports. A test whose dependency cone cannot be computed is kept rather
+than skipped, and with nothing changed, nothing runs.
+
+It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 

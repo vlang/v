@@ -48,7 +48,7 @@ fn test_cli_rejects_unsupported_and_invalid_v_before_running_solver() {
 	loop_path := os.join_path(directory, 'loop.v')
 	invalid_path := os.join_path(directory, 'invalid.v')
 	identity_path := os.join_path(directory, 'identity.v')
-	os.write_file(loop_path, 'fn check(x int) { outer: for { assert x > 0\nbreak outer } }')!
+	os.write_file(loop_path, 'fn check(x int) { again: assert x > 0\nunsafe { goto again } }')!
 	// This belongs to the modeled scalar syntax, but violates V's main signature.
 	// It must fail the full compiler check before a solver can claim a proof.
 	os.write_file(invalid_path, 'fn main(x int) { assert x == x }')!
@@ -180,6 +180,34 @@ ensures result > x
 	assert result.output.contains('not proved in `caller`'), result.output
 	assert result.output.contains('depends on unproved contracts in `wrong`'), result.output
 	assert !result.output.contains(': proved '), result.output
+}
+
+fn test_cli_failed_callee_without_contract_does_not_block_callers() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := verify_fixture_directory()
+	defer {
+		os.rmdir_all(directory) or {}
+	}
+	path := os.join_path(directory, 'plain.v')
+	os.write_file(path, 'module plain
+struct Box { x int }
+fn (b Box) ratio(y int) int { return b.x / y }
+fn unknown(x int) int { return 7 / x }
+pub fn safe() { b := Box{ x: 6 } assert b.ratio(2) == 3 }
+pub fn unsafe_use() { b := Box{ x: 6 } assert b.ratio(0) == 0 }
+pub fn vague() { assert unknown(7) == 1 }
+')!
+	result := verify_command(['--solver', solver, path])
+	// The run fails on the goals of the callees.
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('can fail in `Box.ratio`'), result.output
+	assert result.output.contains('can fail in `unknown`'), result.output
+	assert !result.output.contains('depends on unproved contracts'), result.output
+	// The goals of an expanded body are checked again for the arguments of each call.
+	assert !result.output.contains('can fail in `safe`'), result.output
+	assert result.output.contains('can fail in `unsafe_use`'), result.output
+	// Any other call gives an unknown value.
+	assert result.output.contains('can fail in `vague`'), result.output
 }
 
 fn test_cli_arithmetic_diagnostics_name_the_failure_and_input() {

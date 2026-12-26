@@ -23,6 +23,7 @@ fn C.epoll_create1(flags int) int
 fn C.prctl(option int, arg2 u64, arg3 u64, arg4 u64, arg5 u64) int
 fn C.epoll_ctl(epfd int, op int, fd int, event &C.epoll_event) int
 fn C.viltrum_epoll_wait(epfd int, events &C.epoll_event, maxevents int, timeout_ns i64) int
+fn C.viltrum_thread_cpu_ns() i64
 fn C.accept4(sockfd int, addr voidptr, addrlen voidptr, flags int) int
 fn C.sendfile(out_fd int, in_fd int, offset &i64, count u64) i64
 fn C.viltrum_ring_new(entries u32) voidptr
@@ -52,8 +53,8 @@ const linger_idle_ms = 5000 // a lingering client quiet this long is closed
 const linger_max_ms = 30000 // and any lingering client after this long
 const linger_rcvbuf = 16 * 1024 // the socket's receive buffer while lingering
 const ring_entries = 512 // sends a batch at most (as many as the events of one wait); past it, send()
-const gc_max_per_sec = uint(10) // collections a second past which gc_pace grows the heap
-const gc_heap_max = uint(1) << 30 // gc_pace grows the GC heap up to this
+const gc_max_per_sec = u64(10) // collections a second past which gc_pace grows the heap
+const gc_heap_max = u64(1) << 30 // gc_pace grows the GC heap up to this
 const send_slab = 64 * 1024 // the batch's output, copied out of the write buffers; it grows to
 const send_slab_max = 1024 * 1024 // this at most, the output of the busiest turn
 const send_copy_max = 4 * 1024 // larger output, and what does not fit, is sent at once
@@ -67,7 +68,8 @@ mut:
 	srvs       []&TlsServer // per Listener: this worker's TLS state, nil for cleartext
 	h2c        []bool       // per Listener: HTTP/2 with prior knowledge beside HTTP/1.1
 	h2only     []bool       // per Listener: HTTP/2 with prior knowledge and no HTTP/1.1
-	conns      []&Conn      // open connections, indexed by fd
+	conns      FdTable      // open connections by fd
+	all        []&Conn      // every Conn this worker allocated, open (fd >= 0) or in free
 	free       []&Conn      // closed connections, kept with their buffers for the next accept
 	opts       Options
 	stop       &Stop
@@ -81,12 +83,11 @@ mut:
 	touched    []&Conn         // connections a batch wrote to, to flush
 	hs         []int           // fds whose first handshake step waits, oldest first from hs_head
 	hs_head    int
-	peers      []&Peer   // connections to upstreams (client_linux.c.v), indexed by fd
-	pgpeers    []&PgPeer // connections to databases (pg_linux.c.v), indexed by fd
-	made       int       // Conns this worker allocated (conn_for)
-	gc_watch   bool      // worker 0: grows the GC heap when collections come too often (gc_pace)
-	gc_no      uint      // the collection count at the last sweep
-	quic       &Quic = unsafe { nil } // HTTP/3 listeners' UDP sockets and connections
+	peers      []&Peer // connections to upstreams (client_linux.c.v), indexed by fd
+	gc_watch   bool    // worker 0: grows the GC heap when collections come too often (gc_pace)
+	gc_no      u64     // the collection count at the last sweep
+	quic       &Quic   = unsafe { nil } // HTTP/3 listeners' UDP sockets and connections
+	tls        &TlsOps = unsafe { nil } // the TLS and HTTP/3 code (tls_ops_linux.c.v); nil: cleartext only
 	ring       voidptr          // io_uring for the batched sends (ring_linux.h); nil: send() at once
 	sendq      []C.viltrum_send // the output waiting for send_batch: the first nsend
 	sconns     []&Conn          // and its connections
@@ -95,9 +96,12 @@ mut:
 	direct     bool // send_batch is finishing flushes: they call send()
 	slice      int  // events between due timers and sends inside a turn; 0: at its end only
 	spin       Spin // adaptive busy-poll before a blocking wait
+	pin        Pin  // the worker's CPU, kept while it is busy
 
 	drivers          []driver.Driver
-	driver_deadlines []i64  // parallel to drivers, max_i64 when no deadline
+	driver_ios       []driver.DriverIo // parallel to drivers: one each for the worker's life, so a driver may keep it
+	driver_deadlines []i64             // parallel to drivers, max_i64 when no deadline
+	driver_due       i64 = max_i64 // no later than the earliest of driver_deadlines: 0 is a tick this turn
 	driver_by_fd     []int  // indexed by fd, -1 when not a driver fd
 	driver_watched   []bool // indexed by fd, ADD vs MOD for epoll
 	driver_resumes   []driver.DriverResume
@@ -114,9 +118,10 @@ mut:
 	sent int
 }
 
-fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Router, opts Options, hub &Hub, mut stop Stop, mut count ConnCount) {
+fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Router, opts Options, tls &TlsOps, hub &Hub, mut stop Stop, mut count ConnCount) {
+	mut pin := Pin{}
 	if cpu >= 0 {
-		pin_cpu(cpu) // before the worker's memory is first touched
+		pin = pin_cpu(cpu) // before the worker's memory is first touched
 	}
 	// cold: one Loop per worker, on the heap. A by-value Loop holding conns would be
 	// pinned (walked, and past 32 conns locked) around every call in the event loop
@@ -126,11 +131,13 @@ fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Ro
 		epfd:     C.epoll_create1(0)
 		lfds:     lfds
 		opts:     opts
+		tls:      tls
 		stop:     stop
 		count:    count
 		inbox:    hub.boxes[index]
 		ring:     C.viltrum_ring_new(ring_entries)
 		gc_watch: index == 0
+		pin:      pin
 		slice:    env_int('VILTRUM_SLICE', turn_slice)
 		spin:     Spin{
 			window: i64(env_int('VILTRUM_SPIN_US', int(spin_window_ns / 1000))) * 1000
@@ -149,11 +156,15 @@ fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Ro
 	}
 	mut ok := true
 	for factory in opts.driver_factories {
-		mut io := DriverIo{
+		// made an interface value once: V 0.5.2 converts a &DriverIo to driver.DriverIo
+		// with a heap copy, which was one allocation per readable and per tick
+		mut io := driver.DriverIo(&DriverIo{
 			l:   l
 			idx: l.drivers.len
-		}
+		}) // cold: once per driver and worker
+		l.driver_ios << io
 		l.driver_deadlines << 0 // first, so the factory may call io.wake_at
+		l.driver_due = 0
 		d := factory(mut io) or {
 			eprintln('[viltrum] worker ${index}: driver failed: ${err.msg()}') // cold: startup failure
 			ok = false
@@ -166,7 +177,7 @@ fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Ro
 	defer {
 		for mut srv in l.srvs {
 			if !isnil(srv) {
-				srv.free()
+				l.tls.free_server(mut srv)
 			}
 		}
 	}
@@ -179,11 +190,8 @@ fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Ro
 		l.h2c << h2c
 		l.h2only << (h2c && ln.h2_only)
 		if t := ln.tls {
-			srv := new_tls_server(t, index == 0, ln.http2) or {
-				eprintln('[viltrum] worker ${index}: ${err.msg()}') // cold: startup failure
-				ok = false
-				unsafe { &TlsServer(nil) }
-			}
+			srv := l.tls.server(t, index == 0, ln.http2, index)
+			ok = ok && !isnil(srv)
 			l.srvs << srv
 		} else {
 			l.srvs << unsafe { &TlsServer(nil) }
@@ -192,10 +200,12 @@ fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Ro
 	}
 	for ln in listeners {
 		if ln.http3 && ok {
-			mut q := new_quic(l.w, l.count, index)
-			ok = q.open(listeners, l.srvs)
-			for fd in q.fds {
-				ok = ok && l.ctl(C.EPOLL_CTL_ADD, fd, u32(C.EPOLLIN))
+			q := l.tls.quic_open(l.w, l.count, index, listeners, l.srvs)
+			ok = !isnil(q)
+			if ok {
+				for fd in q.fds {
+					ok = ok && l.ctl(C.EPOLL_CTL_ADD, fd, u32(C.EPOLLIN))
+				}
 			}
 			l.quic = q
 			break
@@ -236,6 +246,7 @@ fn (mut l Loop) run() {
 			C.viltrum_epoll_wait(l.epfd, &events[0], max_events, wait)
 		}
 		l.now = time.ticks()
+		l.w.ctx.stat_turn++ // requests held back since the last turn get a new stat too
 		// a long turn answers due timers and sends what it wrote every slice events,
 		// not only once all of its up to max_events are handled
 		mut next := if l.slice > 0 { l.slice } else { max_events }
@@ -255,7 +266,8 @@ fn (mut l Loop) run() {
 			if !isnil(l.quic) {
 				qi := l.quic.fd_index(fd)
 				if qi >= 0 {
-					l.quic.read(qi)
+					mut q := l.quic
+					l.tls.quic_read(mut q, qi)
 					continue
 				}
 			}
@@ -269,12 +281,19 @@ fn (mut l Loop) run() {
 		}
 		l.fire()
 		l.fire_driver_resumes()
-		l.fire_driver_ticks()
-		if !isnil(l.quic) {
-			l.quic.tick()
+		// a deadline that passed while events came in is seen by the next wait_ns, which then
+		// does not wait: the turns between need not read the clock for it
+		if l.driver_due == 0 || (l.driver_due != max_i64 && (wait <= 0 || n == 0)) {
+			l.fire_driver_ticks()
 		}
-		if l.w.ready.len > 0 || l.w.fails.len > 0 || l.w.pg_ready.len > 0 || l.w.pg_fails.len > 0 {
-			l.kick() // only with fetches or queries to start: the call alone cost 32 Ir a turn
+		if !isnil(l.quic) {
+			mut q := l.quic
+			if q.due() {
+				l.tls.quic_tick(mut q)
+			}
+		}
+		if l.w.ready.len > 0 || l.w.fails.len > 0 {
+			l.kick() // only with fetches to start: the call alone cost 32 Ir a turn
 		}
 		if l.now - l.last_sweep >= 1000 {
 			l.sweep()
@@ -286,9 +305,9 @@ fn (mut l Loop) run() {
 		l.send_batch()
 	}
 	l.close_drivers()
-	for i in 0 .. l.conns.len {
-		if !isnil(l.conns[i]) && l.conns[i].fd >= 0 {
-			mut c := l.conns[i]
+	for i in 0 .. l.all.len {
+		mut c := l.all[i]
+		if c.fd >= 0 {
 			l.close(mut c)
 		}
 	}
@@ -296,7 +315,6 @@ fn (mut l Loop) run() {
 		C.viltrum_ring_free(l.ring)
 	}
 	l.close_peers()
-	l.close_pg()
 	if !isnil(l.quic) {
 		for fd in l.quic.fds {
 			C.close(fd)
@@ -331,6 +349,9 @@ fn (mut l Loop) wait_spin(events &C.epoll_event, wait i64) int {
 // wait_ns is the epoll timeout: until the next deferred response is due, and at most
 // a second so stop and sweep are noticed.
 fn (l &Loop) wait_ns() i64 {
+	if l.driver_resumes.len > 0 {
+		return 0 // queued after this turn's resumes ran (from a tick): run them next turn, not after the wait
+	}
 	mut due := u64(max_i64)
 	if l.w.timers.a.len > 0 {
 		due = l.w.timers.due_at()
@@ -338,12 +359,9 @@ fn (l &Loop) wait_ns() i64 {
 	if !isnil(l.quic) && u64(l.quic.next_ns) < due {
 		due = u64(l.quic.next_ns)
 	}
-	for d in l.driver_deadlines {
-		if d != max_i64 && u64(d) < due {
-			due = u64(d)
-		}
+	if u64(l.driver_due) < due {
+		due = u64(l.driver_due)
 	}
-
 	if due == u64(max_i64) {
 		return max_wait_ns
 	}
@@ -360,7 +378,11 @@ pub fn (mut io DriverIo) wake_at(ns u64) {
 		// Driver.close at shutdown: no tick follows, and the table is gone
 		return
 	}
-	l.driver_deadlines[io.idx] = i64(ns)
+	due := if ns > u64(max_i64) { max_i64 } else { i64(ns) }
+	l.driver_deadlines[io.idx] = due
+	if due < l.driver_due {
+		l.driver_due = due
+	}
 }
 
 pub fn (mut io DriverIo) resume(t driver.Ticket, val u64) {
@@ -383,8 +405,8 @@ pub fn (mut io DriverIo) resume_err(t driver.Ticket, err driver.ResumedErr) {
 
 pub fn (mut io DriverIo) watch(fd int, read bool, write bool) {
 	mut l := unsafe { &Loop(io.l) }
-	if l.drivers_closed {
-		// Driver.close at shutdown: no event follows
+	if l.drivers_closed || fd < 0 {
+		// Driver.close at shutdown: no event follows; fd < 0: no socket yet (PQsocket)
 		return
 	}
 	for l.driver_by_fd.len <= fd {
@@ -408,6 +430,9 @@ pub fn (mut io DriverIo) watch(fd int, read bool, write bool) {
 }
 
 pub fn (mut io DriverIo) unwatch(fd int) {
+	if fd < 0 {
+		return
+	}
 	mut l := unsafe { &Loop(io.l) }
 	l.ctl(C.EPOLL_CTL_DEL, fd, 0)
 	if fd < l.driver_by_fd.len {
@@ -417,18 +442,17 @@ pub fn (mut io DriverIo) unwatch(fd int) {
 }
 
 fn (mut l Loop) fire_driver_ticks() {
-	if l.drivers.len == 0 {
-		return
-	}
 	now := time.sys_mono_now()
+	l.driver_due = max_i64
 	for i, mut d in l.drivers {
 		if l.driver_deadlines[i] != max_i64 && u64(l.driver_deadlines[i]) <= u64(now) {
 			l.driver_deadlines[i] = max_i64 // driver re-arms in tick if it still needs one
-			mut io := DriverIo{
-				l:   l
-				idx: i
-			}
+			mut io := unsafe { &l.driver_ios[i] }
 			d.tick(mut io, now)
+		}
+		// after the tick: it may have armed the next one
+		if l.driver_deadlines[i] < l.driver_due {
+			l.driver_due = l.driver_deadlines[i]
 		}
 	}
 }
@@ -447,12 +471,9 @@ fn (mut l Loop) close_drivers() {
 	l.driver_watched.clear()
 	l.driver_deadlines.clear()
 	l.driver_resumes.clear()
-	for fd in 0 .. l.conns.len {
-		if isnil(l.conns[fd]) {
-			continue
-		}
-		mut c := l.conns[fd]
-		if !c.waiting || !c.pending.parking {
+	for i in 0 .. l.all.len {
+		mut c := l.all[i]
+		if c.fd < 0 || !c.waiting || !c.pending.parking {
 			continue
 		}
 		c.pending.serial = next_serial(c.pending.serial)
@@ -460,13 +481,10 @@ fn (mut l Loop) close_drivers() {
 		c.pending.driver_err = .closed
 		l.w.lend(mut c)
 		l.w.resume(mut c)
-		l.after_wait(mut c, fd)
+		l.after_wait(mut c, c.fd)
 	}
 	for i, mut d in l.drivers {
-		mut io := DriverIo{
-			l:   l
-			idx: i
-		}
+		mut io := unsafe { &l.driver_ios[i] }
 		d.close(mut io)
 	}
 	l.drivers.clear()
@@ -483,11 +501,8 @@ fn (mut l Loop) fire_driver_resumes() {
 		i++
 		t := r.ticket
 		// the connection must be the one that parked (fd reused, or gen moved on: drop)
-		if t.fd < 0 || t.fd >= l.conns.len || isnil(l.conns[t.fd]) {
-			continue
-		}
-		mut c := l.conns[t.fd]
-		if c.fd != t.fd || c.gen != t.gen {
+		mut c := l.conns.get(t.fd)
+		if isnil(c) || c.gen != t.gen {
 			continue
 		}
 		// and still wait on that very park: a timeout, reset or earlier resume ended it
@@ -531,11 +546,8 @@ fn (mut l Loop) fire() {
 	now := time.sys_mono_now()
 	for l.w.timers.a.len > 0 && l.w.timers.due_at() <= now {
 		t := l.w.timers.pop()
-		if t.fd >= l.conns.len || isnil(l.conns[t.fd]) {
-			continue
-		}
-		mut c := l.conns[t.fd]
-		if c.fd != t.fd || c.gen != t.gen {
+		mut c := l.conns.get(t.fd)
+		if isnil(c) || c.gen != t.gen {
 			continue
 		}
 		l.w.lend(mut c)
@@ -578,8 +590,8 @@ fn (mut l Loop) after_wait(mut c Conn, fd int) {
 // pools, once an event on it is handled (Worker.settle).
 @[inline]
 fn (mut l Loop) settle(fd int) {
-	if fd < l.conns.len && !isnil(l.conns[fd]) && l.conns[fd].fd == fd {
-		mut c := l.conns[fd]
+	mut c := l.conns.get(fd)
+	if !isnil(c) {
 		l.w.settle(mut c)
 	}
 }
@@ -593,11 +605,8 @@ fn (mut l Loop) drain_inbox() {
 	l.inbox.take_kicks(mut l.kicks)
 	for i in 0 .. l.kicks.len {
 		k := l.kicks[i]
-		if k.fd < 0 || k.fd >= l.conns.len || isnil(l.conns[k.fd]) {
-			continue
-		}
-		mut c := l.conns[k.fd]
-		if c.fd != k.fd || c.gen != k.gen || !c.waiting || c.pending.serial != k.serial {
+		mut c := l.conns.get(k.fd)
+		if isnil(c) || c.gen != k.gen || !c.waiting || c.pending.serial != k.serial {
 			continue
 		}
 		// the timer that was going to answer this wait must not answer the next one
@@ -611,7 +620,7 @@ fn (mut l Loop) drain_inbox() {
 	}
 	l.kicks.clear()
 	for i in 0 .. l.posts.len {
-		l.w.deliver(l.posts[i], mut l.conns, mut l.touched)
+		l.w.deliver(l.posts[i], &l.conns, mut l.touched)
 		l.posts[i] = unsafe { nil } // let the message go
 	}
 	l.posts.clear()
@@ -688,8 +697,8 @@ fn (mut l Loop) accept_all(li int) {
 		if !isnil(srv) {
 			// the handshake runs under the read timeout, like a partial request
 			c.deadline_ms = l.now + l.opts.read_timeout.milliseconds()
-			if !c.tls_start(srv, mut l.w) {
-				l.conns[fd] = unsafe { nil }
+			if !l.tls.start(mut c, srv, mut l.w) {
+				l.conns.delete(fd)
 				c.fd = -1
 				if counted {
 					l.count.release()
@@ -708,24 +717,22 @@ fn (mut l Loop) accept_all(li int) {
 }
 
 fn (mut l Loop) conn_for(fd int) &Conn {
-	for l.conns.len <= fd {
-		l.conns << unsafe { &Conn(nil) } // cold: once per new highest fd
-	}
 	// fd numbers are shared by all workers, so a Conn is pooled per worker rather than
 	// kept per fd: a worker holds as many as it ever had open at once.
 	// without buffers: lend gives them when there is something to read or write
 	mut c := if l.free.len > 0 { l.free.pop() } else { l.new_conn() }
-	l.conns[fd] = c
+	l.conns.set(fd, c)
 	return c
 }
 
 // new_conn allocates a Conn past the worker's peak. cold: once per Conn ever pooled.
 fn (mut l Loop) new_conn() &Conn {
-	l.made++
-	if l.made % 1024 == 0 {
+	c := &Conn{}
+	l.all << c
+	if l.all.len % 1024 == 0 {
 		gc_headroom()
 	}
-	return &Conn{}
+	return c
 }
 
 // gc_pace doubles the GC heap, up to gc_heap_max, when more than gc_max_per_sec
@@ -735,7 +742,7 @@ fn (mut l Loop) new_conn() &Conn {
 // (async-db, fortunes) at 32 workers spent half the time stopped. Marking costs what
 // is live, not the heap's size, so a larger heap only makes collections rarer.
 // Handlers that allocate little never reach the rate, and their heap stays small.
-fn gc_pace(last uint) uint {
+fn gc_pace(last u64) u64 {
 	$if gcboehm ? {
 		n := C.GC_get_gc_no()
 		heap := gc_heap()
@@ -749,7 +756,7 @@ fn gc_pace(last uint) uint {
 
 // gc_heap is the GC heap's size with the free blocks Boehm gave back to the system,
 // which it maps again before it collects for want of them.
-fn gc_heap() uint {
+fn gc_heap() u64 {
 	$if gcboehm ? {
 		return C.GC_get_heap_size() + C.GC_get_unmapped_bytes()
 	}
@@ -757,23 +764,18 @@ fn gc_heap() uint {
 }
 
 fn (mut l Loop) on_event(fd int, ev u32) {
-	if fd >= l.conns.len || isnil(l.conns[fd]) || l.conns[fd].fd != fd {
+	mut c := l.conns.get(fd)
+	if isnil(c) {
 		if fd < l.peers.len && !isnil(l.peers[fd]) {
 			mut peer := l.peers[fd]
 			l.on_peer(mut peer, ev)
-		} else if fd < l.pgpeers.len && !isnil(l.pgpeers[fd]) {
-			mut peer := l.pgpeers[fd]
-			l.on_pgpeer(mut peer, ev)
-			return
 		}
 
 		if fd < l.driver_by_fd.len && l.driver_by_fd[fd] >= 0 {
 			idx := l.driver_by_fd[fd]
 			mut d := l.drivers[idx]
-			mut io := DriverIo{
-				l:   l
-				idx: idx
-			}
+			// its address, not a copy: V 0.5.3 moves a local passed as mut to the heap
+			mut io := unsafe { &l.driver_ios[idx] }
 			if ev & (u32(C.EPOLLIN) | u32(C.EPOLLERR) | u32(C.EPOLLHUP)) != 0 {
 				d.readable(mut io, fd)
 			}
@@ -787,7 +789,6 @@ fn (mut l Loop) on_event(fd int, ev u32) {
 		}
 		return
 	}
-	mut c := l.conns[fd]
 	if ev & (u32(C.EPOLLERR) | u32(C.EPOLLHUP)) != 0 {
 		l.close(mut c)
 		return
@@ -799,7 +800,7 @@ fn (mut l Loop) on_event(fd int, ev u32) {
 	if !isnil(c.tls) {
 		c.tls.readable()
 		if c.tls.handshaking {
-			if c.tls.fresh() {
+			if l.tls.fresh(c.tls) {
 				l.queue_handshake(mut c)
 			} else {
 				l.handshake(mut c)
@@ -830,7 +831,8 @@ fn (mut l Loop) queue_handshake(mut c Conn) {
 	}
 }
 
-// next_handshake runs the oldest queued first handshake step. That step signs with
+// next_handshake runs the oldest queued handshake step: a client's first one, or any with
+// an https upstream (peer_handshake). A client's first step signs with
 // the certificate's key: milliseconds of CPU with RSA, where a request takes
 // microseconds. Run as they came, a burst of new connections held every open
 // connection on the worker behind all of their handshakes (tens of milliseconds
@@ -841,11 +843,16 @@ fn (mut l Loop) next_handshake() {
 		fd := l.hs[l.hs_head]
 		l.hs_head++
 		// the fd may have closed, or been reused by a connection queued again later
-		if fd < l.conns.len && !isnil(l.conns[fd]) && l.conns[fd].fd == fd && l.conns[fd].hs_queued {
-			mut c := l.conns[fd]
+		mut c := l.conns.get(fd)
+		if !isnil(c) && c.hs_queued {
 			c.hs_queued = false
 			l.handshake(mut c)
 			l.settle(fd)
+			break
+		}
+		if fd < l.peers.len && !isnil(l.peers[fd]) && l.peers[fd].hs_queued {
+			mut peer := l.peers[fd]
+			l.peer_handshake(mut peer)
 			break
 		}
 	}
@@ -859,7 +866,8 @@ fn (mut l Loop) next_handshake() {
 // any other; the client's first request may already be buffered.
 fn (mut l Loop) handshake(mut c Conn) {
 	l.w.lend(mut c)
-	r := c.tls.handshake()
+	mut t := c.tls
+	r := l.tls.handshake(mut t)
 	if r == hs_failed {
 		l.close(mut c)
 		return
@@ -885,7 +893,7 @@ fn (mut l Loop) handshake(mut c Conn) {
 // read_pending reads input a TLS session already holds: epoll reports only the
 // socket, so once output stops blocking the connection nothing else would.
 fn (mut l Loop) read_pending(mut c Conn) {
-	if c.fd >= 0 && !c.out_armed && !isnil(c.tls) && c.tls.pending() {
+	if c.fd >= 0 && !c.out_armed && !isnil(c.tls) && l.tls.pending(c.tls) {
 		l.on_readable(mut c)
 	}
 }
@@ -902,7 +910,8 @@ fn (c &Conn) plain_io() bool {
 // -1 when nothing is available now, -2 on error.
 fn (mut l Loop) read(mut c Conn, buf &u8, n int) int {
 	if !isnil(c.tls) {
-		return c.tls.read(buf, n)
+		mut t := c.tls
+		return l.tls.read(mut t, buf, n)
 	}
 	for {
 		r := int(C.recv(c.fd, buf, n, 0))
@@ -920,7 +929,8 @@ fn (mut l Loop) read(mut c Conn, buf &u8, n int) int {
 // full, -2 on error.
 fn (mut l Loop) write(mut c Conn, buf &u8, n int) int {
 	if !isnil(c.tls) {
-		return c.tls.write(buf, n)
+		mut t := c.tls
+		return l.tls.write(mut t, buf, n)
 	}
 	for {
 		r := int(C.send(c.fd, buf, n, C.MSG_NOSIGNAL))
@@ -977,6 +987,9 @@ fn (mut l Loop) on_readable(mut c Conn) {
 		}
 		unsafe {
 			c.rbuf.len += n
+		}
+		if !isnil(c.h2) {
+			c.h2.read_ahead = !isnil(c.tls) && c.tls.read_ahead()
 		}
 		was_reading := c.reading
 		was_closing := c.ws_closing // our Close is out: the read timeout runs from then
@@ -1049,6 +1062,20 @@ fn (mut l Loop) flush(mut c Conn) {
 			c.wbuf.len = 0
 		}
 		c.woff = 0
+		// TLS 1.3 takes what it seals: records the socket has not taken wait in the
+		// session, and wbuf, empty, goes back to the pool meanwhile (Worker.settle)
+		if !isnil(c.tls) && c.tls.out_pending() {
+			r := c.tls.push()
+			if r == -1 {
+				l.arm_out(mut c, moved)
+				return
+			}
+			if r == -2 {
+				l.close(mut c)
+				return
+			}
+			moved = true
+		}
 		if c.file_fd >= 0 {
 			if !l.send_file(mut c, moved) {
 				return
@@ -1143,7 +1170,7 @@ fn (mut l Loop) queue_send(mut c Conn) bool {
 	e.off = off
 	e.len = n
 	l.sconns[l.nsend] = c
-	c.send_slot = l.nsend
+	c.send_slot = i16(l.nsend)
 	l.nsend++
 	c.sending = true
 	return true
@@ -1169,7 +1196,8 @@ fn (mut l Loop) send_batch() {
 		mut c := l.sconns[i]
 		c.sending = false
 		if !isnil(c.tls) && e.sent > 0 {
-			c.tls.spend(e.sent) // kTLS: the kernel sealed it
+			mut t := c.tls
+			l.tls.spend(mut t, e.sent) // kTLS: the kernel sealed it
 		}
 		if e.sent == e.len && c.wbuf.len == 0 && !c.close_after && c.file_fd < 0 && isnil(c.st)
 			&& isnil(c.h2) {
@@ -1260,7 +1288,8 @@ fn (mut l Loop) send_file(mut c Conn, moved bool) bool {
 			c.file_left -= r
 			progressed = true
 			if !isnil(c.tls) {
-				c.tls.spend(int(r)) // kTLS: the kernel sealed it
+				mut t := c.tls
+				l.tls.spend(mut t, int(r)) // kTLS: the kernel sealed it
 				if c.tls.tx_update && c.file_left > 0 {
 					return true // cold: the KeyUpdate goes first, through flush and write
 				}
@@ -1295,7 +1324,8 @@ fn (mut l Loop) linger(mut c Conn) {
 	C.setsockopt(c.fd, C.SOL_SOCKET, C.SO_RCVBUF, &small, sizeof(i32))
 	if !isnil(c.tls) {
 		l.w.lend(mut c) // close_notify is sealed in the record buffer
-		c.tls.close() // close_notify; what the client sends next is not decrypted
+		mut t := c.tls
+		l.tls.close(mut t) // close_notify; what the client sends next is not decrypted
 		c.tls = unsafe { nil }
 	}
 	if c.out_armed {
@@ -1362,7 +1392,7 @@ fn (mut l Loop) close(mut c Conn) {
 	c.hs_queued = false
 	if c.sending {
 		// not given to the kernel yet (send_batch runs before the next wait): drop it
-		mut e := unsafe { &C.viltrum_send(l.sendq.data) + c.send_slot }
+		mut e := unsafe { &C.viltrum_send(l.sendq.data) + int(c.send_slot) }
 		e.fd = -1
 		c.sending = false
 	}
@@ -1370,7 +1400,8 @@ fn (mut l Loop) close(mut c Conn) {
 	l.ctl(C.EPOLL_CTL_DEL, c.fd, 0)
 	if !isnil(c.tls) {
 		l.w.lend(mut c) // close_notify is sealed in the record buffer
-		c.tls.close()
+		mut t := c.tls
+		l.tls.close(mut t)
 		c.tls = unsafe { nil }
 	}
 	if !isnil(c.tls_keep) {
@@ -1382,7 +1413,7 @@ fn (mut l Loop) close(mut c Conn) {
 		l.count.release()
 		c.counted = false
 	}
-	l.conns[c.fd] = unsafe { nil }
+	l.conns.delete(c.fd)
 	c.fd = -1
 	// the buffers go back to the pools; ones grown past what is worth keeping, to the GC
 	if c.rbuf.cap > 0 {
@@ -1391,17 +1422,22 @@ fn (mut l Loop) close(mut c Conn) {
 	if c.wbuf.cap > 0 {
 		l.w.give_back(mut c, false)
 	}
-	l.w.ws_held -= c.ws_msg.len // a fragmented message cut short
-	unsafe {
-		c.ws_msg.len = 0
-	}
-	if c.ws_msg.cap > shrink_rbuf_above {
-		c.ws_msg = []u8{} // cold: a large fragmented message
+	if !isnil(c.live) {
+		l.w.ws_held -= c.live.ws_msg.len // a fragmented message cut short
+		unsafe {
+			c.live.ws_msg.len = 0
+		}
+		if c.live.ws_msg.cap > shrink_rbuf_above {
+			c.live.ws_msg = []u8{} // cold: a large fragmented message
+		}
 	}
 	l.free << c // cold: grows only past the worker's peak
 }
 
 fn (mut l Loop) sweep() {
+	if l.pin.own.len > 0 && l.pin.moves(C.viltrum_thread_cpu_ns(), i64(time.sys_mono_now())) {
+		l.pin.follow()
+	}
 	if l.gc_watch {
 		l.gc_no = gc_pace(l.gc_no)
 	}
@@ -1416,15 +1452,15 @@ fn (mut l Loop) sweep() {
 	}
 	for mut srv in l.srvs {
 		if !isnil(srv) {
-			srv.reload()
+			l.tls.reload(mut srv)
 		}
 	}
 	l.sweep_peers()
-	for i in 0 .. l.conns.len {
-		if isnil(l.conns[i]) || l.conns[i].fd < 0 {
+	for i in 0 .. l.all.len {
+		mut c := l.all[i]
+		if c.fd < 0 {
 			continue
 		}
-		mut c := l.conns[i]
 		if !isnil(c.st) && !c.out_armed {
 			// a stream runs as long as its handler likes: the client is expected to stay
 			// quiet. Only output that does not move times it out.
@@ -1432,12 +1468,12 @@ fn (mut l Loop) sweep() {
 			if l.w.st_heartbeat(mut c, l.now) {
 				l.flush(mut c)
 			}
-			l.settle(i)
+			l.settle(c.fd)
 			continue
 		}
 		if !isnil(c.h2) && c.h2.streaming > 0 && !c.out_armed && l.w.h2_heartbeats(mut c, l.now) {
 			l.flush(mut c)
-			l.settle(i)
+			l.settle(c.fd)
 			if c.fd < 0 {
 				continue
 			}
@@ -1448,9 +1484,8 @@ fn (mut l Loop) sweep() {
 		}
 		l.close(mut c)
 	}
-	l.sweep_pg()
 	// a stream ended above may have let a pipelined request run and fetch
-	if l.w.ready.len > 0 || l.w.fails.len > 0 || l.w.pg_ready.len > 0 || l.w.pg_fails.len > 0 {
+	if l.w.ready.len > 0 || l.w.fails.len > 0 {
 		l.kick()
 	}
 }

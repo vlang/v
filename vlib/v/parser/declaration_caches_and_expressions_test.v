@@ -234,9 +234,11 @@ fn ordinary_${module_name}() int
 		assert a.export_fn_names == expected_exports
 		assert p.export_records.len == first_export + 1
 		assert p.export_records[first_export] == ExportRecord{
-			name:  name
-			qname: qualified_name
-			value: symbol
+			file:   '${module_name}.vh'
+			module: module_name
+			name:   name
+			qname:  qualified_name
+			value:  symbol
 		}
 		functions := a.nodes[first_node..].filter(it.kind == .fn_decl)
 		assert functions.len == 2
@@ -257,6 +259,24 @@ fn ordinary_disabled() int
 	assert 'exportprobe.disabled' in a.disabled_fns
 	assert a.export_fn_names == expected_exports
 	assert p.export_records.len == export_count
+}
+
+fn test_deprecated_attribute_marks_the_declaration() {
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('deprecated_probe.v', '@[deprecated]
+fn old() int {
+	return 1
+}
+
+fn fresh() int {
+	return 2
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	functions := a.nodes.filter(it.kind == .fn_decl)
+	assert functions.len == 2
+	assert functions[0].is_deprecated()
+	assert !functions[1].is_deprecated()
 }
 
 fn test_comptime_pkgconfig_function_keeps_dollar_prefix() {
@@ -561,6 +581,20 @@ fn test_static_value_probe_preserves_deep_expression_recovery() {
 	mut formatter := Parser.new(prefs)
 	formatter.parse_text(path, source)
 	assert formatter.diagnostics.len == 0, formatter.diagnostics.str()
+}
+
+fn test_deep_expression_in_call_argument_is_rejected() {
+	source := 'fn main() {\n\tprintln(0${' + 1'.repeat(500)})\n}\n'
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('deep_call_argument.v', source)
+	assert p.diagnostics.any(it.message == 'expr level > 100'), p.diagnostics.str()
+}
+
+fn test_moderately_deep_expression_in_call_argument_is_accepted() {
+	source := 'fn main() {\n\tprintln(0${' + 1'.repeat(50)})\n}\n'
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('moderately_deep_call_argument.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
 fn test_static_string_conditions_select_declarations_before_collection() {

@@ -27,6 +27,10 @@ pub:
 	// cache_dir opts into trusted local proof records. Leave empty to run every query.
 	// Anyone able to modify these records is part of the proof's trust boundary.
 	cache_dir string
+	// incremental includes successful feasibility checks in the trusted cache.
+	incremental bool
+	// suggest probes proof holes without closing them or caching their answers.
+	suggest bool
 }
 
 // Status distinguishes a proof, a counterexample, and an inconclusive solver result.
@@ -52,8 +56,23 @@ pub:
 	status         Status = .unknown
 	detail         string
 	counterexample []ModelValue
+	suggestion     string
 	// cached is true only for an exact proof query reused from cache_dir.
 	cached bool
+}
+
+// standalone returns the result with the complete query in `smtlib`, as in a report that
+// leaves the process.
+pub fn (result CheckResult) standalone() CheckResult {
+	return CheckResult{
+		...result
+		obligation: Obligation{
+			...result.obligation
+			smtlib:      result.obligation.query()
+			logic:       ''
+			definitions: []
+		}
+	}
 }
 
 // Solver reuses solver identity work across obligations in one verification run.
@@ -69,6 +88,9 @@ mut:
 	cache_context   string
 }
 
+// solver_grace_seconds is how long a solver may outlive the watchdog of its verifier.
+const solver_grace_seconds = 10
+
 struct SolverOutput {
 	stdout    string
 	stderr    string
@@ -82,14 +104,14 @@ struct SolverOutput {
 // This result is conditional on Obligation.dependencies: callers must first prove
 // every obligation of those functions. check does not enforce dependency order.
 // The solver's answer and any explicitly enabled local cache are trusted; no
-// independent proof-certificate checker is run. Feasibility answers are not cached.
-pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
+// independent proof-certificate checker is run.
+pub fn check(obligation &Obligation, config SolverConfig) !CheckResult {
 	mut solver := new_solver(config)!
 	return solver.check(obligation)
 }
 
 // new_solver validates the executable and limits for a reusable verification session.
-// Proof-cache identity is initialized lazily; feasibility queries are never cached.
+// Proof-cache identity is initialized lazily.
 pub fn new_solver(config SolverConfig) !Solver {
 	if config.timeout_ms < 1 || config.timeout_ms > 3_600_000 {
 		return error('solver timeout must be between 1 and 3600000 milliseconds')
@@ -110,16 +132,32 @@ pub fn new_solver(config SolverConfig) !Solver {
 
 // check evaluates an obligation with the session's configuration and proof cache.
 // As with the free check function, callers must enforce Obligation.dependencies.
-pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
+pub fn (mut solver Solver) check(obligation &Obligation) !CheckResult {
 	if obligation.open_hole {
-		return CheckResult{ obligation: obligation, status: .unknown, detail: 'open proof hole' }
+		open := CheckResult{ obligation: obligation, status: .unknown, detail: 'open proof hole' }
+		if !solver.config.suggest || obligation.candidate == '' { return open }
+		mut probe := Solver{ executable: solver.executable, config: SolverConfig{ ...solver.config, cache_dir: '', suggest: false } }
+		answer := probe.check(Obligation{ ...obligation, open_hole: false }) or { return open }
+		if answer.status == .proved {
+			return CheckResult{ ...open, suggestion: obligation.candidate }
+		}
+		return CheckResult{ ...open, detail: 'open proof hole: ' + answer.detail, counterexample: answer.counterexample }
 	}
+	mut result := solver.solve(obligation)!
+	if solver.config.suggest && result.status != .proved && obligation.candidate != '' {
+		result = CheckResult{ ...result, suggestion: obligation.candidate }
+	}
+	return result
+}
+
+fn (mut solver Solver) solve(obligation &Obligation) !CheckResult {
 	if solver.executable == '' { return error('create a verification solver with new_solver') }
 	config := solver.config
 	executable := solver.executable
-	query := solver_query(obligation.smtlib, config)
-	cache := if obligation.kind == .proof && config.cache_dir != '' {
-		solver.proof_cache(query)!
+	query := solver_query(obligation.query(), config)
+	cache := if config.cache_dir != '' && (obligation.kind == .proof || config.incremental) {
+		record := solver.proof_cache(query)!
+		if obligation.kind == .proof { record } else { record.feasibility() }
 	} else {
 		ProofCache{}
 	}
@@ -158,6 +196,8 @@ pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
 		}
 	}
 	if obligation.kind == .precondition_satisfiable {
+		// parse_solver_status uses .disproved for SAT.
+		if status == .disproved { cache.store_proof(executable) or {} }
 		return CheckResult{
 			obligation: obligation
 			status:     if status == .disproved { .proved } else { .disproved }
@@ -228,10 +268,19 @@ fn solver_query(smtlib string, config SolverConfig) string {
 	return '(set-option :print-success false)\n(set-option :produce-models true)\n${limit}${smtlib}\n'
 }
 
+// solver_arguments returns the options for one query. Their time limit is above that of
+// the watchdog, which decides every result. It only ends a solver whose verifier was
+// killed, and which would otherwise run and take memory without a limit.
 fn solver_arguments(path string, config SolverConfig) []string {
+	seconds := (config.timeout_ms + 999) / 1000 + solver_grace_seconds
 	return match config.kind {
-		.z3 { ['-smt2', path] }
-		.cvc5 { ['--lang=smt2', '--rlimit-per=${config.resource_limit}', path] }
+		.z3 {
+			['-smt2', path, '-T:${seconds}']
+		}
+		.cvc5 {
+			['--lang=smt2', '--rlimit-per=${config.resource_limit}', '--tlimit=${seconds * 1000}',
+				path]
+		}
 	}
 }
 

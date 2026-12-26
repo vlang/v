@@ -231,6 +231,16 @@ libraries. A `clang` that builds for MinGW on Windows can pass the program to th
 only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
 `clang` finds no `lld`, it links without `-flto`.
 
+`-no-lto` keeps the rest of `-prod` but leaves out the automatic `-flto` (and the automatic
+`-flto=thin` of a parallel self-host build on Apple Silicon). An explicit `-flto` from `-cflags`,
+`-ldflags` or `#flag` still applies, and the production optimization level stays. The default is
+unchanged. Plain `-prod` still uses link-time optimization.
+
+For MinGW Clang, the last LTO option on the C command line determines whether V
+checks for an LTO-capable linker. This includes explicit requests on builds where
+V omits automatic LTO. For example, `-cflags -flto -ldflags -fno-lto` disables LTO
+for the link, while `-no-lto -ldflags -flto` requests it.
+
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
 V does not inspect C headers to infer their ownership.
@@ -414,6 +424,20 @@ builds with headers or incomplete native input evidence use the normal build pat
 `-nocache` and `V3_DISABLE_UNCHANGED_BUILD_CACHE=1` disable the receipt.
 Parallel monomorphization also remains opt-in through `V3_PARALLEL_MONOMORPHIZE=1`
 while nested generic-interface dispatch is being validated.
+
+### Build dependencies and generic instantiation limits
+
+`-M <file>` writes a make-compatible dependency rule whose target is derived from the primary
+input file name (for example `main.o` for `main.v`) and whose prerequisites are the watched
+source closure of the build: V sources, embedded resources and native inputs. Paths containing
+spaces are escaped for make. This is the same closure used by `-dump-files`, so build systems
+can track V inputs without parsing V source. C compiler dependency flags remain available through
+`-cflags`.
+
+`-max-generic-instances <n>` caps the distinct generic function, struct and sum specializations
+of one compilation at `<n>` (default `4096`). When a program exceeds the cap, V reports a
+diagnostic naming the limit and stops instead of exhausting time and memory on runaway
+monomorphization; raise the cap for programs that legitimately need more instances.
 
 `oldv --command` runs a shell command in the checked-out repository, using `sh -c`
 on Unix and `cmd /c` on Windows. Commands can use shell operators such as `&&`,
@@ -1432,6 +1456,10 @@ To use a format specifier, follow this pattern:
 See
 [Format Placeholder Specification](https://en.wikipedia.org/wiki/Printf_format_string#Format_placeholder_specification)
 for more information.
+
+On the C backend, fixed float interpolation (`f`, `F`) pads the shortest decimal representation
+with zeros when it already fits the requested precision. When rounding is necessary, it rounds
+the exact binary value, with halfway values rounded away from zero.
 
 Scientific float interpolation (`e`, `E`, `g`, or `G`) uses at least two exponent digits,
 without additional leading zeroes, including when a precision is specified.
@@ -2501,6 +2529,25 @@ It's also possible to use an `or {}` block to handle missing keys:
 ```v
 mm := map[string]int{}
 val := mm['bad_key'] or { panic('key not found') }
+```
+
+Inside `unsafe`, `&m[key]` is the address of the stored entry. If the key is missing, it is the
+address of a default value that is not added to the map. That value is reset when the same
+expression runs again, and it is gone when the current function returns (or, in the initializer
+of a constant or global, when the initializer ends), so do not return the pointer or store it
+for later. Use `or { nil }` to get `nil` instead:
+
+```v
+mut ages := {
+	'bob': 30
+}
+unsafe {
+	bob := &ages['bob']
+	*bob = 31
+	missing := &ages['alice'] or { nil }
+	assert missing == nil
+}
+assert ages['bob'] == 31
 ```
 
 Modules can opt into stricter map indexing:
@@ -5181,6 +5228,10 @@ Besides package metadata, `v.mod` also acts as a relative module anchor:
 V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
+A checkout can be inside another checkout of the same project, like a git worktree.
+When both have the module that a file imports through the name of the project, such as
+`import mylib.greet`, the inner checkout uses its own.
+
 When two modules each have a child directory named `leaf`, a bare `import leaf`
 in either parent can resolve to its own child. A `leaf` module at the project
 root takes precedence. You can also import a particular child by its qualified
@@ -7772,6 +7823,35 @@ To test an entire module, use `v test mymodule`. You can also use `v test .` to 
 everything inside your current folder (and subfolders). You can pass the `-stats`
 option to see more details about the individual tests run.
 
+To run only the tests a change can reach, pass `--changed`:
+
+```sh
+v test --changed              # changed since HEAD
+v test --changed=master dir/  # changed since the merge base with master
+```
+
+The changed set is what Git reports for the committed range, the index, the
+working tree and untracked files. A test file runs when it changed itself or when
+the compiler parses a changed file for it (`v -print-v-files`), so the filter
+follows real imports instead of a heuristic. A test whose dependency cone cannot
+be computed is kept. With nothing changed, nothing runs.
+
+To reuse a passing verdict, pass `--cache`.
+
+```sh
+v test --cache dir/           # default cache directory
+v test --cache=/tmp/vtests dir/
+v test --cache-refresh dir/   # discard matching entries and run again
+```
+
+The key includes the compiler path and version, flags, test source, imported V
+sources and the V file names in their directories. Any missing input or invalid
+record causes the test to run again. A successful run saves a verdict only if
+the inputs still match and the test ran successfully. The runner bypasses
+the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
+units with `VTEST_LIST_UNITS`. For tests that read other files or external services,
+use `--cache-refresh` or change `VTEST_CACHE_SALT` when those inputs change.
+
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*
 such folders, while scanning for tests to run. This is useful, if you want to
@@ -7842,6 +7922,42 @@ GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
 `vgc_mark_stats()`; without it (and without `-d vgc_greentea`) they stay zero, so the default
 collector does not pay for them.
 `-d vgc_phase_stats` makes every collection print the time of its phases to stderr, in nanoseconds.
+
+Programs built with `-gc vgc` read two environment variables at startup. Both accept decimal
+digits only. Missing, malformed or out-of-range values use the corresponding default.
+
+- `VGC_PERCENT` sets the allowed growth as a percentage of the live heap, from 0 to 2147483647.
+  The default of 100 doubles the live size to set the next collection threshold. A value of 0
+  allows no growth beyond the live size, subject to the minimum threshold.
+- `VGC_MIN_HEAP` sets the initial and minimum collection threshold in bytes, from 0 to
+  18446744073709551615. The default is 268435456 (256 MiB). Set it to 0 to remove the minimum.
+  When the variable is not set at all, the threshold adapts to the live heap instead: it
+  starts at 4194304 (4 MiB), doubles toward the 256 MiB default as the live heap grows, and
+  halves back when the live heap shrinks, so a program with a small live heap does not wait
+  for a 256 MiB heap before its first collection.
+
+With `-gc vgc`, `gc_set_percent(percent)` and `gc_set_min_heap(bytes)` override these
+startup settings and recompute the collection threshold immediately. Percentages outside
+0 to 2147483647 are ignored. Setting the minimum pins it and stops adaptation, even
+when the minimum is zero. Both calls are safe across threads and have no effect with
+other collectors.
+
+A collection of `-gc vgc` stops all the threads that it knows, also blocked ones: those that the
+program starts, and others, like the ones of a C library, from their first allocation on. On Linux
+and the BSDs it uses a signal: `SIGPWR`, or `SIGXCPU` where that does not exist or is in use. When
+both are in use, it takes the highest free real-time signal. If no signal is available or the
+handler cannot be installed, a collection that needs to stop another thread frees nothing.
+A program must not handle or block the collector's signal. A V library built with `-gc vgc` can
+have its own collector, which takes the next free signal. System calls that a signal always
+interrupts, like `poll` and `epoll_wait`, can return with `EINTR`, as with the Boehm GC on Linux.
+macOS and Windows suspend the threads without a signal. When a thread does not stop within a
+second, the collection frees nothing, and the first time this happens the program prints a message.
+A thread that runs on a stack of its
+own, like a ucontext or a coroutine of a C library, does not stop there: while it waits on such a
+stack, each collection waits a second for it and then frees nothing, and it must not allocate there.
+A signal handler must not allocate either, as with `malloc` in C: when the signal arrives while its
+thread holds a lock of the heap, the program can hang. The result of a thread that is never joined
+stays in memory, as with the default GC. At most 16384 threads can use the heap at the same time.
 
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
@@ -8734,12 +8850,23 @@ declares, what does not compile, what a symbol refers to, and the bundled skills
 that describe the language.
 
 ```shell
-v mcp serve                     # over stdio, which is what an MCP client launches
-v mcp serve --http 127.0.0.1:0  # over Streamable HTTP
-v mcp serve --root DIR          # resolve relative paths against DIR
-v mcp serve --read-only         # register no tool that writes a file
-v mcp tools                     # list the tools, with what each one answers
+v mcp serve                          # over stdio, which is what an MCP client launches
+v mcp serve --http 127.0.0.1:0       # over Streamable HTTP
+v mcp serve --root DIR               # resolve relative paths against DIR
+v mcp serve --read-only              # register no tool that writes a file
+v mcp serve --resource 'v://docs/*'  # select built-in resources by URI glob
+v mcp serve --docs 'docs/**/*.md'    # expose workspace files under v://project/
+v mcp serve --no-resources           # publish no document resources
+v mcp tools                          # list the tools, with what each one answers
 ```
+
+Resources are selected separately from tools. By default the server publishes
+`v://version`, every `v://help/<topic>` page and `v://docs/language`;
+`--resource SPEC` (repeatable) selects them with a URI glob, and `all` or `none`
+select everything or nothing. `--no-resources` is `--resource none`.
+`--docs SPEC` exposes workspace files under `v://project/<relative-path>` and is
+opt-in. An unmatched `--resource` pattern stops startup; an unmatched `--docs`
+spec only warns on stderr.
 
 The server is not a separate index. It calls the V parser, checker and formatter
 in process, so it answers correctly about code that does not compile yet. Only the
@@ -8983,6 +9110,28 @@ Running a tool builds and starts the module, which means running code from a
 module in the module search path. That is the same trust that `v install` already
 places in a module you chose to install, but it is worth knowing before running a
 name you did not install yourself.
+
+### v unsafe-report
+
+`v unsafe-report PATH...` counts the unsafe and C-interop surface of V sources,
+per file and in total: `unsafe` blocks and functions, `C.` calls, `asm`
+statements, `@[direct_array_access]` attributes, and `#include`/`#flag`/
+`#pkgconfig` directives.
+
+```shell
+$ v unsafe-report vlib/v
+unsafe surface report: 5631 file(s) scanned, 1003 with findings
+...
+```
+
+Paths can be files or directories; directories are searched recursively for
+`.v` and `.vsh` files, and hidden directories are skipped. The counts are
+lexical, taken from the token stream, so the report also works on code that
+does not compile. `-j` prints JSON, and `-f` exits with code 1 when anything is
+reported, which is what a CI check wants. `-m N` caps the total number of
+findings, and `-d unsafe,ffi,asm,daa,include` keeps the chosen categories at
+zero; both exit with code 1 when violated. The report points a reviewer at the
+files worth reading; it is not a proof that they are safe.
 
 ### Call tracing
 
@@ -10986,7 +11135,7 @@ their retained output does not depend on temporary object files. `-d no_incbin`
 selects it everywhere.
 
 `$embed_file` supports compression of the embedded file when compiling with `-prod`.
-Currently only one compression type is supported: `zlib`.
+The supported compression types are `zlib` and `gzip`.
 
 ```v ignore
 import os
@@ -10999,6 +11148,10 @@ fn main() {
 Note: compressing binary assets like png or zip files, usually will not gain you much,
 and in some cases may even take more space in the final executable, since they are
 already compressed.
+
+Compression is applied only when it makes the file smaller: an already compressed
+or tiny file is stored as it is. `EmbedFileData.compression()` reports what was
+stored (`'none'`, `'zlib'` or `'gzip'`).
 
 `$embed_file` returns
 [EmbedFileData](https://modules.vlang.io/v.embed_file.html#EmbedFileData)
@@ -11051,10 +11204,39 @@ As with `$embed_file`, a development build stores the absolute paths and reads
 the contents from disk on first use; `-prod` (and portable `-os cross` output)
 embeds the bytes. The list of files is fixed at build time in both: a file added
 to the directory needs a rebuild, while an edited file is re-read in development
-builds.
+builds. In a development build, `EmbeddedFS.live()` returns a view that rescans
+the source directory on every use with the same patterns and hidden-file rules,
+so added and removed files appear too; it is a no-op in builds that carry the
+payloads.
 
 `EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
 `StatFS` and `SubFS`), so every `io.fs` helper works with it.
+
+`io.fs` also has `dir(path)`, which adapts a host directory to the same
+interfaces, so one program can read a directory in development and an embedded
+tree in production. `http.file_server` serves either over HTTP, and a `veb` app
+can mount one with `handle_static_fs` or `mount_static_fs_at`:
+
+```v ignore
+import io.fs
+import net.http
+import v.embed_file
+
+const web = $embed_dir('web/dist')
+
+fn main() {
+	mut server := http.Server{
+		handler: http.file_server(web, http.FileServerOptions{
+			spa: true
+		})
+	}
+	server.listen_and_serve()
+}
+```
+
+`http.file_server` handles `index.html`, optional directory listings, SPA
+fallback, `ETag`/`If-None-Match`, `Cache-Control`, byte ranges and
+pre-compressed siblings (`foo.gz`, `foo.zst`, `foo.br`).
 
 #### `$tmpl` for embedding and parsing V template files
 
@@ -11724,6 +11906,11 @@ so that the reason for using `unsafe` is as clear as possible. Generally any cod
 you think is memory-safe should not be inside an `unsafe` block, so the compiler
 can verify it.
 
+`v vet -u` reports `unsafe { ... }` blocks that the compiler accepts without `unsafe`:
+each candidate block is unwrapped and checked again, and only a check that adds no
+diagnostic counts as unnecessary. `v vet -u -fix` removes those blocks and reformats
+the file, keeping the result only if it still checks like the original.
+
 If you suspect your program does violate memory-safety, you have a head start on
 finding the cause: look at the `unsafe` blocks (and how they interact with
 surrounding code).
@@ -11745,34 +11932,46 @@ use-after-free accesses panic instead of corrupting memory, and indexing also
 validates the final address against the tracked allocation, so a corrupted or
 torn array or string header cannot turn the length check into an out-of-bounds
 access. The native backends (`-b amd64`, `-b arm64`) also use the checked
-allocator, and validate pointer indexing and dereferences (`p[i]`, `*p`)
-against it, so an out-of-bounds or use-after-free pointer access panics instead
-of touching adjacent or stale memory. Native builds with a garbage collector,
-`-prealloc` or `-freestanding` keep the index bounds checks only.
+allocator, and validate pointer accesses (`p[i]`, `*p`, `p.field`) against it,
+so an out-of-bounds or use-after-free pointer access panics instead of touching
+adjacent or stale memory. Native Boehm support is currently macOS arm64 only;
+only builds with an actual garbage collector, `-prealloc` or `-freestanding`
+drop the checked allocator and keep the index bounds checks only.
 
 Explicit `C.malloc` and `C.free` calls keep using the C heap and are not
 tracked. Free such memory with `C.free`: passing it to V's `free` panics, unless
 the program is built with `-d checked_unsafe_allow_foreign_free`.
 
-The C backend validates pointer field accesses (`p.field`) against the tracked
-allocation too, so reading or writing a field after `free` panics instead of
-touching stale memory. The native backends do not check them yet.
+Both the C and native backends validate pointer field accesses (`p.field`)
+against the tracked allocation, so reading or writing a field after `free`
+panics instead of touching stale memory.
 
 The native backends also check the buffer arguments of well-known C calls:
 `memcpy`, `memmove`, `memset`, `memcmp`, `strncpy`, `snprintf`, `vsnprintf`,
 `read`, `pread`, `write`, `pwrite`, `recv`, `recvfrom`, `send`, `sendto`,
 `fread`, `fwrite`, `fgets`, `getcwd` and `readlink`.
 
-Indirect calls panic on the native backends when the target cannot be a function:
-a null or very low address, a V allocation, a V global, or an address inside the
-body of a V function. Every other target is accepted, including closures, C
-functions and functions found at run time with `dl.sym`.
+Indirect calls on the native backends must target an executable segment of a
+loaded module or a closure thunk page, and not a null or very low address, a V
+allocation, a V global, or the interior of a V function body. This accepts
+closures, C functions and functions found at run time with `dl.sym`, while
+rejecting unmapped addresses, data segments and other non-executable memory.
+Checked builds track up to 1024 closure pages. Registering another page beyond
+that limit stops the program with a diagnostic.
 
 The checks are best effort: C libraries stay unchecked and a pointer read back
 from memory has lost its origin.
 
 > [!NOTE]
 > This is work in progress.
+
+### Static analysis lint
+
+Run `v -static-analysis -check main.v` to check the primary source file.
+This optional pass tracks simple integer constants and warns about division or
+remainder by literal zero and negative constant shift counts. It leaves autofree
+insertion and generated code unchanged. The pass is off by default. Use
+`-static-analysis=no` to disable it explicitly.
 
 ## Structs with reference fields
 
@@ -12959,17 +13158,39 @@ Currently there is no debugging support for binaries created by the native backe
 
 ### Javascript Backend
 
-The V3 compatibility generator emits direct literal `println` and `JS.eval` statements in
-source order inside `main` or at script top level. It reports unsupported control flow
-before generating JavaScript. Constant and global initializers are limited to scalar and
-function literals. Calls in initializers and aggregate defaults produce a diagnostic.
-String literals in these calls use V escape sequences and must decode to valid UTF-8.
+`v -b js` compiles supported programs to JavaScript, and `v -b ts`
+(`typescript` works too) to TypeScript with explicit type annotations:
 
-To debug the generated Javascript output you can activate source maps:
-`v -b js -sourcemap hello.v -o hello.js`
+```sh
+v -b js hello.v -o hello.js
+node hello.js
+```
+
+The ECMAScript target is selected with `-es <version>`: `5`, `2015` to
+`2022`, or `latest` (the default). `es5`, `es2015` ... spellings are also
+accepted, and `es6` means 2015. ES5 output uses `var` instead of
+`let`/`const`, function expressions instead of arrow functions and index
+loops instead of `for...of`; ES2015 and later keep the modern syntax:
+
+```sh
+v -b js -es 5 hello.v -o hello.js
+```
+
+The flag only affects JS/TS output (other backends accept and ignore it).
+`**` and `Array.includes` require ES2016, `Object.values` requires ES2017.
+ES5 output can still need polyfills for builtins implemented with
+Map/Set/Promise, and raw `JS.eval` payloads are never downgraded.
+
+Functions over ints, floats, bools and strings are supported, with
+synthesized JSDoc blocks (off under `-prod` or `-d no_jsdoc`) and verbatim
+`JS.eval` payloads. Source maps are generated by default; pass
+`-d no_sourcemap` to disable them, and `-d js_debug` (`-d ts_debug` for
+TypeScript) to run under node with `--inspect-brk`. Generics, sum types,
+interfaces, methods and C interop are not supported yet; unsupported
+constructs emit `undefined` with a `js:`/`ts:` warning.
 
 For all supported options check the latest help:
-`v help build-js`
+`v help build-js` and `v help build-ts`
 
 ## V and C
 

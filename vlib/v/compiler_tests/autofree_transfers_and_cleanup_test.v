@@ -488,7 +488,8 @@ fn test_autofree_releases_a_string_whose_bytes_are_returned() {
 			// The string moves into the returned struct, which frees it once.
 			'stored': 1
 			// Each assignment to the global frees only the value it replaces: 9 stores, 8 frees.
-			'global': 8
+			// The asserts also free the 6 strings that they compare with the global.
+			'global': 14
 			// The static local is replaced twice after its literal initializer.
 			'static': 2
 		} {
@@ -649,7 +650,7 @@ fn find(n int) ?(Entry, string) {
 		name: 'x'.repeat(n)
 		cat:  'y'.repeat(n)
 	}
-	// Both slots share the storage of `e.cat`.
+	// The second slot gets a copy because the first retains the field.
 	return e, e.cat
 }
 
@@ -663,7 +664,24 @@ fn find_result(n int) !(Entry, int) {
 	}, n
 }
 
+fn reversed(n int) ?(string, Entry) {
+	if n < 0 {
+		return none
+	}
+	e := Entry{
+		name: 'x'.repeat(n)
+		cat:  'y'.repeat(n)
+	}
+	return (e.cat), e
+}
+
 fn guards() {
+	if c, e := reversed(2) {
+		assert c == 'yy' && e.name == 'xx'
+	}
+	if _, _ := reversed(5) {
+	}
+
 	if e, c := find(3) {
 		assert e.name == 'xxx'
 		assert c == 'yyy'

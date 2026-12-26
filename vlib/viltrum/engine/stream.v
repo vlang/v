@@ -17,15 +17,17 @@ const stream_drain_max = 256 * 1024
 // request for on_open.
 fn (mut w Worker) st_open(mut c Conn) {
 	x := &w.ctx
+	c.go_live()
 	c.st = x.st
-	c.st_sse = x.st_sse
-	c.st_chunked = x.head.minor >= 1
+	mut l := c.live
+	l.st_sse = x.st_sse
+	l.st_chunked = x.head.minor >= 1
 	// a Connection: close, or HTTP/1.0's end of body, waits for the end of the stream
-	c.st_close = c.close_after
+	l.st_close = c.close_after
 	c.close_after = false
-	c.st_data = nil
-	c.st_serial++
-	c.st_last = time.ticks()
+	c.data = nil
+	l.st_serial++
+	l.st_last = time.ticks()
 	c.reading = false
 	if !isnil(c.st.on_open) {
 		mut s := w.st_lend(mut c)
@@ -36,18 +38,20 @@ fn (mut w Worker) st_open(mut c Conn) {
 
 // st_lend points the worker's Stream at c for one callback.
 fn (mut w Worker) st_lend(mut c Conn) &http1.Stream {
+	w.ctx.stat_turn++ // the callback may change a file
 	mut s := &w.st
+	l := c.live
 	s.out = c.wbuf
-	s.data = c.st_data
-	s.chunked = c.st_chunked
-	s.sse = c.st_sse
+	s.data = c.data
+	s.chunked = l.st_chunked
+	s.sse = l.st_sse
 	s.ended = false
 	s.h = c.st
 	s.me = http1.StreamId{
 		worker: s.worker
 		fd:     c.fd
 		gen:    c.gen
-		stream: c.st_serial
+		stream: l.st_serial
 	}
 	return s
 }
@@ -58,25 +62,25 @@ fn (mut w Worker) st_lend(mut c Conn) &http1.Stream {
 fn (mut w Worker) st_take(mut c Conn) {
 	mut s := &w.st
 	if s.out.len != c.wbuf.len {
-		c.st_last = time.ticks()
+		c.live.st_last = time.ticks()
 	}
 	c.wbuf = s.out
-	c.st_data = s.data
+	c.data = s.data
 	if s.subs.len > 0 || s.posts.len > 0 {
-		w.apply_topics(mut c, 0, mut c.subs, mut s.subs, mut s.posts, s.ended)
+		w.apply_topics(mut c, 0, mut c.live.subs, mut s.subs, mut s.posts, s.ended)
 	}
 	if s.timers.len > 0 {
 		now := time.sys_mono_now()
 		for i in 0 .. s.timers.len {
 			t := &s.timers[i]
 			ms := if t.ms > 0 { u64(t.ms) } else { u64(0) }
-			w.timers.push_tick(now + ms * 1_000_000, c.fd, c.gen, c.st_serial, t.cb, t.arg)
+			w.timers.push_tick(now + ms * 1_000_000, c.fd, c.gen, c.live.st_serial, t.cb, t.arg)
 		}
 		s.timers.clear()
 	}
 	if s.ended {
 		w.st_end(mut c)
-		c.close_after = c.st_close || !c.st_chunked
+		c.close_after = c.live.st_close || !c.live.st_chunked
 	} else if c.wbuf.len - c.woff > 4 * w.opts.max_pending {
 		c.close_after = true
 	}
@@ -96,13 +100,13 @@ pub fn (mut w Worker) st_end(mut c Conn) {
 		s.timers.clear()
 		s.subs.clear()
 		if s.posts.len > 0 {
-			w.apply_topics(mut c, 0, mut c.subs, mut s.subs, mut s.posts, true)
+			w.apply_topics(mut c, 0, mut c.live.subs, mut s.subs, mut s.posts, true)
 		}
 	}
 	c.st = unsafe { nil }
-	c.st_data = nil
-	for c.subs.len > 0 {
-		w.leave_topic(mut c, 0, mut c.subs, c.subs.len - 1)
+	c.data = nil
+	for c.live.subs.len > 0 {
+		w.leave_topic(mut c, 0, mut c.live.subs, c.live.subs.len - 1)
 	}
 }
 
@@ -112,7 +116,7 @@ fn (mut w Worker) st_tick(mut c Conn, stream u32, cb http1.StreamTick, arg u64) 
 	if !isnil(c.h2) {
 		return w.h2_st_tick(mut c, stream, cb, arg)
 	}
-	if isnil(c.st) || c.st_serial != stream || c.close_after {
+	if isnil(c.st) || c.live.st_serial != stream || c.close_after {
 		return false
 	}
 	mut s := w.st_lend(mut c)
@@ -145,7 +149,7 @@ fn (mut w Worker) st_push(mut c Conn, p &http1.WsPost, mut touched []&Conn) {
 		mut s := w.st_lend(mut c)
 		s.write(p.data)
 		c.wbuf = s.out
-		c.st_last = time.ticks()
+		c.live.st_last = time.ticks()
 	}
 	if !c.touched {
 		c.touched = true
@@ -156,17 +160,17 @@ fn (mut w Worker) st_push(mut c Conn, p &http1.WsPost, mut touched []&Conn) {
 // st_heartbeat sends an SSE comment on a stream quiet for its handler's heartbeat;
 // true when it did. now is time.ticks() ms.
 fn (mut w Worker) st_heartbeat(mut c Conn, now i64) bool {
-	if isnil(c.st) || !c.st_sse || c.close_after {
+	if isnil(c.st) || !c.live.st_sse || c.close_after {
 		return false
 	}
 	ms := c.st.heartbeat.milliseconds()
-	if ms <= 0 || now - c.st_last < ms {
+	if ms <= 0 || now - c.live.st_last < ms {
 		return false
 	}
 	mut s := w.st_lend(mut c)
 	s.comment('')
 	c.wbuf = s.out
-	c.st_last = now
+	c.live.st_last = now
 	return true
 }
 

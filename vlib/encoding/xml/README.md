@@ -22,6 +22,7 @@ There are three different ways to parse an XML Document:
 1. Pass the entire XML document as a string to `XMLDocument.from_string`.
 2. Specify a file path to `XMLDocument.from_file`.
 3. Use a source that implements `io.Reader` and pass it to `XMLDocument.from_reader`.
+   A reader can return parts of a tag or declaration across multiple reads.
 
 ```v
 import encoding.xml

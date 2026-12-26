@@ -54,6 +54,10 @@ const quic_crypto_max = 64 * 1024 // CRYPTO bytes held per level before the hand
 const quic_min_cwnd = 2 * quic_dgram
 const quic_init_cwnd = 10 * quic_dgram
 const quic_ack_ranges = 32
+const quic_max_cwnd = 64 * 1024 * 1024
+const quic_early_max = 1024 // pieces of a stream held while something before them is missing
+const quic_half_max = 4096 // connections of a worker whose handshake is not done
+const quic_delay_max = u64(1) << 30 // an ACK's delay field, before its exponent
 // a connection holds this much response data not yet sent before it serves more
 // requests: its memory follows what the network takes, not what was asked
 const quic_unsent_max = i64(512 * 1024)
@@ -112,8 +116,14 @@ mut:
 }
 
 struct QPiece {
-	off  u64
+	off u64
+mut:
 	data []u8
+}
+
+@[inline]
+fn (pc &QPiece) end() u64 {
+	return pc.off + u64(pc.data.len)
 }
 
 // QuicSpace is one packet number space: its keys both ways, what we received (for our
@@ -152,11 +162,12 @@ mut:
 	id        u64
 	rx        []u8 // bytes received in order, from rx_off (a request is kept whole: 0)
 	rx_off    u64
-	ooo       []QPiece
+	ooo       []QPiece // in order, none overlapping (early)
 	rx_fin    bool
 	rx_size   u64
 	rx_max    u64
 	served    bool // the request went to the router
+	slow      bool // counted in QuicConn.reading
 	tx        []u8 // bytes from stream offset tx_off on
 	tx_off    u64
 	tx_base   u64  // everything before it is acked
@@ -206,6 +217,11 @@ mut:
 	rx_bytes  i64
 	tx_bytes  i64
 	last_rx   i64 // ns, for the idle timeout
+	born      i64
+	counted   bool // holds a max_conns slot
+	reading   int  // request streams still coming
+	read_by   i64  // when what is coming has to be in, 0 when nothing is
+	out_ns    i64  // the last write progress: an ACK of something new
 	idle_ns   i64
 	timer     i64 // the earliest loss, PTO or idle deadline, ns
 	touched   bool
@@ -276,7 +292,10 @@ mut:
 	load_ns i64  // when this worker's count in share was last set to its own
 	fds     []int
 	srvs    []&TlsServer
-	conns   map[u64]&QuicConn
+	conns   map[u64]&QuicConn // by ckey
+	salt    u64
+	half    int // connections whose handshake is not done
+	ended   int // how many of all are dead, for the next tick to let go of
 	all     []&QuicConn
 	touched []&QuicConn
 	rb      &C.viltrum_udp_batch = unsafe { nil }
@@ -376,7 +395,7 @@ fn qv_put(p &u8, v u64) int {
 // or -1 as the index when it does not fit.
 @[direct_array_access; inline]
 fn qv_get(p &u8, n int, i int) (u64, int) {
-	if i >= n {
+	if u64(i) >= u64(n) { // i is -1 after a varint that did not fit
 		return 0, -1
 	}
 	b := unsafe { p[i] }
@@ -396,6 +415,13 @@ fn qkey(p &u8) u64 {
 	mut k := u64(0)
 	unsafe { vmemcpy(&k, p, 8) }
 	return k
+}
+
+// ckey is the table's key for a connection ID. It mixes in q.salt, so the slot a
+// client's chosen ID lands in is not the client's to predict.
+@[inline]
+fn (q &Quic) ckey(p &u8) u64 {
+	return qkey(p) ^ q.salt
 }
 
 // --- ranges ---
@@ -430,8 +456,10 @@ fn range_add(mut a []QRange, lo u64, hi u64) {
 // del_at removes a[i] without reallocating (V's delete copies the array).
 fn del_at[T](mut a []T, i int) {
 	unsafe {
-		if i + 1 < a.len {
-			vmemmove(&u8(a.data) + i * int(sizeof(T)), &u8(a.data) + (i + 1) * int(sizeof(T)), (a.len - i - 1) * int(sizeof(T)))
+		size := int(sizeof(T))
+		rest := a.len - i - 1
+		if rest > 0 {
+			vmemmove(&u8(a.data) + i * size, &u8(a.data) + (i + 1) * size, rest * size)
 		}
 		a.len--
 	}
@@ -485,8 +513,14 @@ fn (mut q Quic) take_buf(mut st QStream, n int) {
 }
 
 // put_buf takes a finished stream's buffer back. A small one stays with the stream,
-// itself pooled: most answers fit it.
+// itself pooled: most answers fit it. So does a small request's.
 fn (mut q Quic) put_buf(mut st QStream) {
+	if st.rx.cap > quic_buf_classes[1] {
+		st.rx = []u8{} // cold: a large body
+	}
+	if st.ooo.cap > 0 {
+		st.ooo = []QPiece{} // cold: data out of order
+	}
 	unsafe {
 		st.tx.len = 0
 	}
@@ -527,6 +561,9 @@ fn (mut q Quic) open(listeners []Listener, srvs []&TlsServer) bool {
 		}
 		q.fds << row[k]
 		q.srvs << srvs[i]
+		if C.viltrum_quic_random(&srvs[i].drbg, unsafe { &u8(&q.salt) }, 8) != 0 {
+			return false
+		}
 		q.gso = C.viltrum_udp_gso(row[k])
 		k++
 	}
@@ -537,6 +574,9 @@ fn (mut q Quic) open(listeners []Listener, srvs []&TlsServer) bool {
 	return true
 }
 
+// fd_index is fd's index in q.fds, -1 for another socket. Like due, the worker calls it
+// directly.
+@[inline]
 fn (q &Quic) fd_index(fd int) int {
 	for i, f in q.fds {
 		if f == fd {
@@ -580,7 +620,7 @@ fn (mut q Quic) datagram(fi int, p &u8, n int, addr voidptr, alen u32) {
 			if n - off < 1 + quic_cid_len {
 				return
 			}
-			mut c := q.conns[qkey(unsafe { p + off + 1 })] or { return }
+			mut c := q.conns[q.ckey(unsafe { p + off + 1 })] or { return }
 			if !counted {
 				c.rx_bytes += n
 				counted = true
@@ -633,7 +673,7 @@ fn (mut q Quic) datagram(fi int, p &u8, n int, addr voidptr, alen u32) {
 			continue
 		}
 		dcid := unsafe { p + off + 6 }
-		mut found := q.conns[qkey(dcid)] or { unsafe { &QuicConn(nil) } }
+		mut found := q.conns[q.ckey(dcid)] or { unsafe { &QuicConn(nil) } }
 		if isnil(found) {
 			if typ != 0 || off != 0 || n < quic_min_dgram {
 				return
@@ -693,6 +733,11 @@ fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr,
 	if isnil(srv.pair) || !srv.pair.own {
 		return none // hs13 cannot use this certificate: QUIC has no mbedtls to fall back on
 	}
+	// shortcut: past quic_half_max new clients wait for a slot; a Retry that proves the
+	// address (RFC 9000 8.1.2) would let them in, when someone meets the limit
+	if q.half >= quic_half_max {
+		return none
+	}
 	// a token from our Retry (retry): the client's first DCID, which the transport
 	// parameters must name, while this DCID is the Retry's
 	retried := tok_len >= 2 && unsafe { tok[0] } == `V` && int(unsafe { tok[1] }) <= 20
@@ -702,6 +747,7 @@ fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr,
 		srv:         srv
 		idle_ns:     quic_idle_ns
 		last_rx:     q.now
+		born:        q.now
 		bidi_max:    quic_max_bidi
 		rx_max_data: quic_conn_window
 	}
@@ -711,7 +757,7 @@ fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr,
 	if q.steer {
 		c.cid[0] = u8(q.index)
 	}
-	c.key = qkey(&c.cid[0])
+	c.key = q.ckey(&c.cid[0])
 	if c.key in q.conns {
 		return none
 	}
@@ -729,7 +775,7 @@ fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr,
 	c.odcid_len = if retried { int(unsafe { tok[1] }) } else { dl }
 	c.dcid_len = sl
 	c.addr_len = alen
-	c.ikey = qkey(dcid)
+	c.ikey = q.ckey(dcid)
 	mut secrets := [64]u8{}
 	if C.viltrum_quic_initial(dcid, u64(dl), &secrets[0], &secrets[32]) != 0 {
 		return none
@@ -739,10 +785,20 @@ fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr,
 	if !ok {
 		return none
 	}
+	if q.w.opts.max_conns > 0 {
+		if !q.share.try_add(q.w.opts.max_conns) {
+			c.sp[qs_initial].rx.free()
+			c.sp[qs_initial].tx.free()
+			return none
+		}
+		c.counted = true
+	}
 	c.hello.quic = 1
+	q.half++
 	q.conns[c.key] = c
 	q.conns[c.ikey] = c
 	q.all << c
+	q.touch(mut c) // its timer runs even when none of its packets opens
 	if !retried {
 		q.load(1) // a retried one was counted here when the Retry went out (target)
 	}
@@ -1075,8 +1131,8 @@ fn (mut q Quic) on_reset(mut c QuicConn, p &u8, n int, i int) int {
 	mut st := c.stream(id)
 	if !isnil(st) && !st.served {
 		// the request is abandoned before it was served: nothing to answer
+		q.come(mut c, mut st)
 		st.rx_fin = true
-		st.served = true
 		st.tx_fin = true
 		st.fin_ack = true
 		st.fin_out = true
@@ -1092,7 +1148,7 @@ fn (mut q Quic) on_stop(mut c QuicConn, p &u8, n int, i int) int {
 		return -1
 	}
 	mut st := c.stream(id)
-	if !isnil(st) && !st.reset && id != 3 {
+	if !isnil(st) && !st.reset && id & 1 == 0 { // our control and encoder streams stay
 		q.abandon(mut c, mut st) // the client wants no more of the response
 	}
 	return k
@@ -1117,11 +1173,16 @@ fn (mut q Quic) on_crypto(mut c QuicConn, s int, p &u8, n int, i int) int {
 		return -1
 	}
 	mut sp := &c.sp[s]
-	if off + l > sp.crx_off + u64(quic_crypto_max) {
+	// counted from the first byte not read yet: once the handshake is done nothing is
+	if off + l > sp.crx_off - u64(sp.crx.len) + u64(quic_crypto_max) {
 		q.close(mut c, qe_crypto_buffer, false)
 		return -1
 	}
 	sp.crx_off = reasm(mut sp.crx, sp.crx_off, mut sp.cooo, off, unsafe { p + k }, int(l))
+	if sp.cooo.len > quic_early_max {
+		q.close(mut c, qe_crypto_buffer, false)
+		return -1
+	}
 	if s == qs_initial {
 		q.client_hello(mut c)
 	} else if s == qs_handshake {
@@ -1139,33 +1200,53 @@ fn reasm(mut buf []u8, at u64, mut ooo []QPiece, off u64, p &u8, n int) u64 {
 		return next // all of it came before
 	}
 	if off > next {
-		ooo << QPiece{off, unsafe { p.vbytes(n) }.clone()} // cold: data out of order
+		early(mut ooo, off, p, n)
 		return next
 	}
 	skip := int(next - off)
 	unsafe { buf.push_many(p + skip, n - skip) }
 	next = end
-	for ooo.len > 0 {
-		mut moved := false
-		for k := 0; k < ooo.len; k++ {
-			pc := unsafe { &ooo[k] } // a pointer: a QPiece copy in scope would pin every call (gcpin_check)
-			if pc.off <= next {
-				pe := pc.off + u64(pc.data.len)
-				if pe > next {
-					s := int(next - pc.off)
-					unsafe { buf.push_many(&u8(pc.data.data) + s, pc.data.len - s) }
-					next = pe
-				}
-				del_at(mut ooo, k)
-				moved = true
-				break
-			}
+	mut k := 0
+	for k < ooo.len && ooo[k].off <= next {
+		pc := unsafe { &ooo[k] } // a pointer: a QPiece copy in scope would pin every call (gcpin_check)
+		if pc.end() > next {
+			d := int(next - pc.off)
+			unsafe { buf.push_many(&u8(pc.data.data) + d, pc.data.len - d) }
+			next = pc.end()
 		}
-		if !moved {
-			break
-		}
+		k++
 	}
+	drop_front(mut ooo, k)
 	return next
+}
+
+// early keeps the n bytes at offset off for later, those not held yet: the pieces stay in
+// order and never overlap, so what a client sends twice takes nothing. The caller closes
+// the connection past quic_early_max of them.
+fn early(mut ooo []QPiece, off u64, p &u8, n int) {
+	end := off + u64(n)
+	mut a := off
+	mut i := ooo.len
+	for i > 0 && ooo[i - 1].end() > a {
+		i--
+	}
+	// all before i end at or before a, all from i on after it
+	for a < end {
+		if i < ooo.len && ooo[i].off <= a {
+			a = ooo[i].end() // held already
+			i++
+			continue
+		}
+		b := if i < ooo.len && ooo[i].off < end { ooo[i].off } else { end }
+		src := unsafe { p + int(a - off) }
+		if i > 0 && ooo[i - 1].end() == a {
+			unsafe { ooo[i - 1].data.push_many(src, int(b - a)) }
+		} else {
+			ooo.insert(i, QPiece{a, unsafe { src.vbytes(int(b - a)) }.clone()}) // cold: data out of order
+			i++
+		}
+		a = b
+	}
 }
 
 // client_hello answers the ClientHello once it is whole: hs13 builds the server
@@ -1252,6 +1333,7 @@ fn (mut q Quic) client_finished(mut c QuicConn) {
 	}
 	C.viltrum_hs13_wipe(&c.keys, sizeof(C.viltrum_hs13_keys))
 	c.hs_done = true
+	q.half--
 	c.done_due = true
 	c.drop_hs = true // after the ACK of the Finished goes (flush)
 	unsafe {
@@ -1423,6 +1505,7 @@ fn (mut st QStream) reuse(id u64) {
 	st.rx_size = 0
 	st.rx_max = quic_stream_window
 	st.served = false
+	st.slow = false
 	st.tx_base = 0
 	st.tx_off = 0
 	st.tx_next = 0
@@ -1504,12 +1587,16 @@ fn (mut q Quic) on_stream(mut c QuicConn, t int, p &u8, n int, i int) int {
 		q.close(mut c, qe_final_size, false)
 		return -1
 	}
+	// connection flow control counts the highest offset of each stream
+	have := st.ooo_end()
 	if fin {
+		if fend < have {
+			q.close(mut c, qe_final_size, false)
+			return -1
+		}
 		st.rx_fin = true
 		st.rx_size = fend
 	}
-	// connection flow control counts the highest offset of each stream
-	have := st.ooo_end()
 	if fend > have {
 		c.rx_data += fend - have
 		if c.rx_data > c.rx_max_data {
@@ -1525,6 +1612,10 @@ fn (mut q Quic) on_stream(mut c QuicConn, t int, p &u8, n int, i int) int {
 		// read as it comes (h3_uni keeps only an instruction or frame cut short), the
 		// window moved on as it is
 		st.rx_off = reasm(mut st.rx, st.rx_off, mut st.ooo, off, unsafe { p + k }, int(l))
+		if st.ooo.len > quic_early_max {
+			q.close(mut c, qe_internal, false)
+			return -1
+		}
 		if !q.h3_uni(mut c, int(id >> 2), mut st) {
 			return -1
 		}
@@ -1536,27 +1627,48 @@ fn (mut q Quic) on_stream(mut c QuicConn, t int, p &u8, n int, i int) int {
 		return end
 	}
 	_ = reasm(mut st.rx, u64(st.rx.len), mut st.ooo, off, unsafe { p + k }, int(l))
-	if st.rx_fin && u64(st.rx.len) == st.rx_size && !st.served {
-		st.served = true
-		if c.unsent >= quic_unsent_max || c.held.len > 0 {
+	if st.served {
+		return end
+	}
+	if st.rx_fin && u64(st.rx.len) == st.rx_size {
+		q.come(mut c, mut st)
+		if st.reset {
+			q.stream_done(mut c, mut st) // the client wants no answer (on_stop)
+		} else if c.unsent >= quic_unsent_max || c.held.len > 0 {
 			c.held << st
 		} else {
 			q.h3_request(mut c, mut st)
+		}
+		return end
+	}
+	if st.ooo.len > quic_early_max {
+		q.close(mut c, qe_internal, false)
+		return -1
+	}
+	if !st.slow {
+		st.slow = true
+		c.reading++
+		if c.read_by == 0 {
+			c.read_by = q.now + i64(q.w.opts.read_timeout)
 		}
 	}
 	return end
 }
 
+// come marks a request as in, or given up; the read timeout starts over for those that
+// are still coming.
+fn (mut q Quic) come(mut c QuicConn, mut st QStream) {
+	st.served = true
+	if st.slow {
+		st.slow = false
+		c.reading--
+		c.read_by = if c.reading > 0 { q.now + i64(q.w.opts.read_timeout) } else { i64(0) }
+	}
+}
+
 // ooo_end is the highest offset received on the stream.
 fn (st &QStream) ooo_end() u64 {
-	mut e := st.rx_off + u64(st.rx.len)
-	for pc in st.ooo {
-		pe := pc.off + u64(pc.data.len)
-		if pe > e {
-			e = pe
-		}
-	}
-	return e
+	return if st.ooo.len > 0 { st.ooo[st.ooo.len - 1].end() } else { st.rx_off + u64(st.rx.len) }
 }
 
 fn (c &QuicConn) bidi_finished(idx u64) bool {
@@ -1588,6 +1700,12 @@ fn (mut q Quic) stream_done(mut c QuicConn, mut st QStream) {
 	}
 	if st.id & 3 != 0 {
 		return
+	}
+	for i in 0 .. c.held.len {
+		if c.held[i] == st {
+			del_at(mut c.held, i) // given up while it waited: its slot may go to another connection
+			break
+		}
 	}
 	d := (st.id >> 2) - c.bidi_done
 	if d < 256 {
@@ -1704,7 +1822,8 @@ fn (mut q Quic) on_ack(mut c QuicConn, s int, p &u8, n int, i int, ecn bool) int
 		}
 	}
 	if rtt_from >= 0 {
-		mut ad := i64(delay << c.peer_ack_exp) * 1000
+		// capped before the shift: a made-up delay must not wrap around into the RTT
+		mut ad := i64((if delay < quic_delay_max { delay } else { quic_delay_max }) << c.peer_ack_exp) * 1000
 		if s != qs_app {
 			ad = 0
 		} else if c.hs_done && ad > c.peer_ack_max {
@@ -1713,6 +1832,7 @@ fn (mut q Quic) on_ack(mut c QuicConn, s int, p &u8, n int, i int, ecn bool) int
 		c.rtt_sample(q.now - rtt_from, ad)
 	}
 	if newly {
+		c.out_ns = q.now
 		c.pto_count = 0
 		q.detect_lost(mut c, s)
 		q.compact(mut sp)
@@ -1742,6 +1862,9 @@ fn (mut c QuicConn) rtt_sample(latest i64, ack_delay i64) {
 }
 
 fn (mut c QuicConn) cc_ack(size int) {
+	if c.cwnd >= quic_max_cwnd {
+		return
+	}
 	if c.cwnd < c.ssthresh {
 		c.cwnd += size
 	} else {
@@ -1925,9 +2048,26 @@ fn (c &QuicConn) pto(s int) i64 {
 	return t
 }
 
-// arm sets the connection's timer: the time threshold, else the PTO, else idle.
-fn (mut q Quic) arm(mut c QuicConn) {
+// deadline is when the connection is given up: idle, its handshake or a request too long
+// in coming (the read timeout), or its output not taken (the write timeout).
+fn (q &Quic) deadline(c &QuicConn) i64 {
 	mut t := c.last_rx + c.idle_ns
+	by := if c.hs_done { c.read_by } else { c.born + i64(q.w.opts.read_timeout) }
+	if by > 0 && by < t {
+		t = by
+	}
+	if c.hs_done && (c.in_flight > 0 || c.unsent > 0) {
+		w := c.out_ns + i64(q.w.opts.write_timeout)
+		if w < t {
+			t = w
+		}
+	}
+	return t
+}
+
+// arm sets the connection's timer: the time threshold, else the PTO, else its deadline.
+fn (mut q Quic) arm(mut c QuicConn) {
+	mut t := q.deadline(c)
 	for s in 0 .. 3 {
 		sp := &c.sp[s]
 		if sp.loss_ns > 0 && sp.loss_ns < t {
@@ -1953,8 +2093,10 @@ fn (mut q Quic) arm(mut c QuicConn) {
 	}
 }
 
-// tick runs the timers that are due.
-fn (mut q Quic) tick() {
+// due reads the clock and reports whether a timer is due, for tick. The worker calls it
+// on every turn, directly: it touches only q's fields, so it links none of the QUIC code.
+@[inline]
+fn (mut q Quic) due() bool {
 	q.now = i64(time.sys_mono_now())
 	if q.steer && q.now - q.load_ns >= 1_000_000_000 {
 		// shortcut: a Retry never answered, or a second one for an Initial in two
@@ -1964,9 +2106,11 @@ fn (mut q Quic) tick() {
 		q.load_ns = q.now
 		stdatomic.store_i64(&q.share.quic_load[q.index], q.all.len)
 	}
-	if q.now < q.next_ns {
-		return
-	}
+	return q.now >= q.next_ns
+}
+
+// tick runs the timers that are due, once due said some are.
+fn (mut q Quic) tick() {
 	q.next_ns = max_i64
 	mut i := 0
 	for i < q.all.len {
@@ -1987,12 +2131,13 @@ fn (mut q Quic) tick() {
 		}
 		i++
 	}
+	q.ended = 0
 	q.flush()
 }
 
 fn (mut q Quic) on_timer(mut c QuicConn) {
-	if q.now >= c.last_rx + c.idle_ns {
-		q.kill(mut c) // idle: closed without a word (RFC 9000 10.1)
+	if q.now >= q.deadline(c) {
+		q.kill(mut c) // closed without a word (RFC 9000 10.1)
 		return
 	}
 	for s in 0 .. 3 {
@@ -2064,7 +2209,17 @@ fn (mut q Quic) kill(mut c QuicConn) {
 		return
 	}
 	c.dead = true
+	q.ended++
+	if q.ended > 64 + q.all.len / 4 {
+		q.next_ns = 0 // a tick now: until one runs, the dead keep their memory
+	}
 	q.load(-1)
+	if !c.hs_done {
+		q.half--
+	}
+	if c.counted {
+		q.share.release()
+	}
 	q.conns.delete(c.key)
 	if c.ikey != 0 {
 		q.conns.delete(c.ikey)
@@ -2131,6 +2286,7 @@ fn (mut q Quic) drop_space(mut c QuicConn, s int) {
 	if s != qs_app {
 		sp.ctx = []u8{} // cold: once per connection
 		sp.crx = []u8{} // cold: once per connection
+		sp.cooo = []QPiece{} // cold: once per connection
 	}
 	c.pto_count = 0
 }
@@ -2155,7 +2311,7 @@ fn (mut q Quic) flush() {
 		for c.held.len > 0 && c.unsent < quic_unsent_max && !c.closing {
 			mut st := c.held[0]
 			del_at(mut c.held, 0)
-			if !st.gone {
+			if !st.reset {
 				q.h3_request(mut c, mut st)
 			}
 		}
@@ -2378,16 +2534,21 @@ fn (mut q Quic) packet_out(mut c QuicConn, s int, base &u8, at int, room int) in
 	q.pk_pn[k] = sp.next_pn
 	q.npk++
 	size := h + n + 16
-	sp.sent << QSent{
-		pn:        sp.next_pn
-		time:      q.now
-		size:      size
-		eliciting: eliciting
-		f0:        f0
-		f1:        sp.fbase + sp.frames.len
-	}
 	sp.next_pn++
 	if eliciting {
+		// a packet of ACKs alone is not kept: a client that answers with none of its own
+		// would have us keep every one
+		sp.sent << QSent{
+			pn:        sp.next_pn - 1
+			time:      q.now
+			size:      size
+			eliciting: true
+			f0:        f0
+			f1:        sp.fbase + sp.frames.len
+		}
+		if c.in_flight == 0 {
+			c.out_ns = q.now
+		}
 		c.in_flight += size
 		sp.in_flight++
 		sp.last_tx = q.now
@@ -2400,7 +2561,7 @@ fn (mut q Quic) packet_out(mut c QuicConn, s int, base &u8, at int, room int) in
 
 // put_ack writes an ACK frame of the ranges received in sp.
 fn (mut q Quic) put_ack(mut sp QuicSpace, p &u8, room int, s int) int {
-	if sp.rcvd.len == 0 || room < 16 {
+	if sp.rcvd.len == 0 || room < 26 {
 		return 0
 	}
 	top := sp.rcvd[0]
@@ -2409,9 +2570,9 @@ fn (mut q Quic) put_ack(mut sp QuicSpace, p &u8, room int, s int) int {
 		delay = u64((q.now - sp.rx_ns) / 1000) >> 3 // our ack_delay_exponent is 3
 	}
 	mut nr := sp.rcvd.len
-	// what fits: about 4 bytes a range
-	for nr > 1 && 16 + 8 * nr > room {
-		nr--
+	// what fits however large the numbers are: 26 bytes, and 16 for each range more
+	if 10 + 16 * nr > room {
+		nr = (room - 10) / 16
 	}
 	mut i := 0
 	unsafe {
@@ -2691,7 +2852,9 @@ fn (mut q Quic) put_stream(mut c QuicConn, mut st QStream, p &u8, room int) int 
 		n += k
 		st.tx_next += sent
 		c.tx_data += sent
-		c.unsent -= i64(sent)
+		if st.id & 3 == 0 {
+			c.unsent -= i64(sent)
+		}
 		if st.tx_next >= hi && (!fin || st.fin_out) && st.file_left == 0 {
 			break
 		}

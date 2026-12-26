@@ -131,6 +131,21 @@ fn test_vfmt_build_args_leave_module_paths_to_the_tool() {
 	assert external_tool_build_args('vvet', ['-path', '@vlib']) == ['-path', '@vlib']
 }
 
+fn test_tool_build_args_leave_the_test_selection_to_the_tool() {
+	// `v -run-only name test file` must not build the test runner again for every name.
+	for tool in ['vtest', 'vtest-self', 'vvet'] {
+		assert external_tool_build_args(tool, ['-cc', 'gcc', '-run-only', 'test_a,test_b', '-d',
+			'abc']) == [
+			'-cc',
+			'gcc',
+			'-d',
+			'abc',
+		]
+	}
+	// Here it is the value of another option.
+	assert external_tool_build_args('vtest', ['-cflags', '-run-only']) == ['-cflags', '-run-only']
+}
+
 fn test_diagnostic_external_tool_build_args_disable_gc() {
 	for tool_name in ['vself', 'vup', 'vdoctor', 'vsymlink'] {
 		assert external_tool_compile_args(tool_name, ['-prod']) == ['-prod', '-g', '-gc', 'none']
@@ -183,6 +198,14 @@ fn test_tools_that_consume_prefix_compiler_options_receive_them() {
 		'test-self',
 		'vlib',
 	]) == ['-no-memory-limit', '-silent', 'test-self', 'vlib']
+	// The backend still reaches the test session at runtime; only the tool
+	// binary itself always builds native.
+	assert external_tool_runtime_args('test', ['-b', 'js'], ['test', 'f_test.js.v']) == [
+		'-b',
+		'js',
+		'test',
+		'f_test.js.v',
+	]
 	assert external_tool_runtime_args('fmt', prefix, ['fmt', '-verify', 'file.v']) == [
 		'fmt',
 		'-verify',
@@ -237,7 +260,7 @@ fn test_retry_runtime_args_preserve_a_command_named_retry() {
 }
 
 fn test_tools_that_own_their_name_receive_only_their_arguments() {
-	for name in ['cover', 'diff', 'download', 'gret', 'repeat', 'time', 'timeout'] {
+	for name in ['cover', 'diff', 'download', 'gret', 'profile', 'repeat', 'time', 'timeout'] {
 		assert external_tool_runtime_args(name, []string{}, [name, '--version']) == ['--version'], name
 	}
 }

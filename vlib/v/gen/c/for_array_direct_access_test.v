@@ -193,47 +193,32 @@ fn for_array_direct_access_body(generated string, name string) string {
 	return rest.all_after('{\n').all_before('\n}')
 }
 
+fn build_array_loop_fixture(path string, executable string, flags []string) !string {
+	// Explicit -b c retains the translation unit used to build the executable.
+	compile := os.exec([@VEXE, '-cc', 'gcc', '-b', 'c', ...flags, '-o', executable, path])
+	assert compile.exit_code == 0, compile.output
+	run := os.exec([executable])
+	assert run.exit_code == 0, run.output
+	return os.read_file(executable + '.c')
+}
+
 fn test_array_for_in_uses_direct_current_storage() {
 	root := os.join_path(os.vtmp_dir(), 'for_array_direct_access_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
-	c_output := os.join_path(root, 'main.c')
-	executable := os.join_path(root, 'main' + if os.user_os() == 'windows' { '.exe' } else { '' })
 	os.write_file(path, for_array_direct_access_source)!
-	c_result := os.exec([@VEXE, '-cc', 'gcc', '-o', c_output, path])
-	assert c_result.exit_code == 0, c_result.output
-	generated := os.read_file(c_output)!
+	suffix := $if windows { '.exe' } $else { '' }
+	generated := build_array_loop_fixture(path, os.join_path(root, 'main' + suffix), [])!
+	forced := build_array_loop_fixture(path, os.join_path(root, 'forced' + suffix), ['-force-bounds-checking'])!
 	for name in ['sum_values', 'sum_unsafe', 'sum_indexed_values', 'double_values',
 		'double_values_unsafe'] {
 		body := for_array_direct_access_body(generated, name)
 		assert body.contains('.data'), '${name}:\n${body}'
 		assert !body.contains('array_get'), '${name}:\n${body}'
-	}
-	forced_output := os.join_path(root, 'forced.c')
-	forced_result := os.exec([@VEXE, '-cc', 'gcc', '-force-bounds-checking', '-o', forced_output,
-		path])
-	assert forced_result.exit_code == 0, forced_result.output
-	forced := os.read_file(forced_output)!
-	for name in ['sum_values', 'sum_unsafe', 'sum_indexed_values', 'double_values',
-		'double_values_unsafe'] {
-		body := for_array_direct_access_body(forced, name)
-		assert body.contains('array_get'), '${name}:\n${body}'
+		checked := for_array_direct_access_body(forced, name)
+		assert checked.contains('array_get'), '${name}:\n${checked}'
 	}
 	unsafe_index_body := for_array_direct_access_body(forced, 'first_value_unsafe')
 	assert !unsafe_index_body.contains('array_get'), unsafe_index_body
-	run_result := os.exec([@VEXE, '-cc', 'gcc', '-o', executable, path])
-	assert run_result.exit_code == 0, run_result.output
-	result := os.exec([executable])
-	assert result.exit_code == 0, result.output
-	forced_executable := os.join_path(root, 'forced' + if os.user_os() == 'windows' {
-		'.exe'
-	} else {
-		''
-	})
-	forced_run_result := os.exec([@VEXE, '-cc', 'gcc', '-force-bounds-checking', '-o',
-		forced_executable, path])
-	assert forced_run_result.exit_code == 0, forced_run_result.output
-	forced_run := os.exec([forced_executable])
-	assert forced_run.exit_code == 0, forced_run.output
 }

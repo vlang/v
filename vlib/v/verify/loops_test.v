@@ -119,8 +119,8 @@ fn test_literal_range_loop_exact_budget_and_partial_rollback() ! {
 				for i in 0 .. 8 {
 					for j in 0 .. 7 { assert i >= 0 && j >= 0 }
 				}
-				mut m := map[string]int{}
-				for k in 0 .. 1 { m["a"] = k }
+				again:
+				unsafe { goto again }
 			}
 			fn caller() { over_budget(); assert true }', bits)!
 		assert program.functions == 2
@@ -130,7 +130,7 @@ fn test_literal_range_loop_exact_budget_and_partial_rollback() ! {
 		assert program.obligations.filter(it.function_name == 'caller').all(it.dependencies.len == 0)
 		assert program.skipped.len == 1
 		assert program.skipped.any(it.function_name == 'over_budget'
-			&& it.reason.contains('beyond the expansion budget changes'))
+			&& it.reason.contains('goto'))
 	}
 }
 
@@ -182,7 +182,7 @@ fn test_range_loop_bindings_are_scoped_in_project_call_resolution() ! {
 
 fn test_symbolic_ranges_and_array_iteration_generation() ! {
 	for bits in [32, 64] {
-		program := generate('symbolic.v', 'fn f(n int) {
+		program := generate('symbolic.v', 'fn f(n int) requires n <= 4 {
 			for _ in 0 .. 60 {}
 			for i in 0 .. n { assert i >= 0 }
 		}', bits)!
@@ -266,9 +266,8 @@ fn test_expanded_loop_control_and_coverage_solver_when_available() ! {
 		post := bounded.obligations.last()
 		assert post.description.starts_with('postcondition')
 		assert check(post, config)!.status == .disproved
-		coverage := bounded.obligations.filter(it.description.starts_with('symbolic loop expansion'))
-		assert coverage.len == 1
-		assert check(coverage[0], config)!.status == .disproved
+		// Nothing limits `n`, so the second loop is not expanded.
+		assert !bounded.obligations.any(it.description.starts_with('symbolic loop expansion'))
 		early_break := generate('loop_break.v', 'fn f(n int) {
 			for _ in 0 .. 63 {}
 			for _ in 0 .. n { break }

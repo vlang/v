@@ -1083,6 +1083,14 @@ fn (mut tc TypeChecker) field_drop_walk(mut scan FieldDropScan, id flat.NodeId, 
 				lhs := tc.a.child(node, 0)
 				rhs := tc.a.child(node, 1)
 				_, through, _ := tc.field_drop_place(scan, lhs)
+				if node.op == .left_shift && unalias_type(tc.field_drop_type(lhs)) is Array {
+					// A bulk append can leave the source and destination with
+					// the same elements. Clearing the source must only reset it.
+					rhs_type := unalias_type(unwrap_all_pointers(tc.field_drop_type(rhs)))
+					if rhs_type is Array || rhs_type is ArrayFixed {
+						scan.blocked |= tc.field_drop_held(mut scan, rhs_type)
+					}
+				}
 				scan.blocked |= through & tc.field_drop_effects(mut scan, rhs)
 				if through != 0 && !tc.field_drop_is_plain(tc.field_drop_type(rhs), 0) {
 					scan.blocked |= through
@@ -1348,7 +1356,9 @@ fn (mut tc TypeChecker) field_drop_walk_call(mut scan FieldDropScan, id flat.Nod
 		mask := tc.field_drop_place_mask(mut scan, operand)
 		if frees {
 			scan.blocked |= mask | through
-		} else if mask != 0 && !is_print {
+		} else if mask != 0 && !is_print
+			&& !(has_receiver && callee.value == 'clear' && operands.len == 1
+				&& int(operand) in tc.ownership.field_drop_assigns) {
 			typ := tc.field_drop_type(operand)
 			param := if is_known { params[i] } else { Type(Unknown{}) }
 			if !is_known {
@@ -1402,5 +1412,5 @@ fn (tc &TypeChecker) field_drop_param_is_safe(mut scan FieldDropScan, name strin
 		return node.kind == .fn_decl && !node.is_mut
 			&& semantic_types_equal(unalias_type(param), unalias_type(typ))
 	}
-	return tc.ownership_parameter_borrow(name, index, param, flat.empty_node, 0)
+	return tc.ownership_parameter_borrow(name, index, param, flat.empty_node, OwnershipBorrowWalk{})
 }

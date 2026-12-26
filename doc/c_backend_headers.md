@@ -163,7 +163,10 @@ their sign with MSVC.
 
 Cache-invalidation restarts remove the current temporary C build directory before
 starting the replacement compiler process. Successful cached builds leave no `.v3cc.*`
-directory beside the output.
+directory beside the output. When a build is interrupted, the next ordinary C build
+of the same output removes abandoned staging directories marked by this compiler.
+The compiler leaves unmarked directories, active builds, directories with unexpected
+files and retained `-cg` sources alone.
 
 With `-target-libc-headers`, the target libc owns the accessor behind its `errno` macro.
 The generated C includes `<errno.h>` and leaves the libc accessor declaration to that header,

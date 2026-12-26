@@ -37,6 +37,31 @@ An empty prefix passes the request through unchanged. Removing the entire path l
 Matching uses a string prefix: use `/api/` when a directory boundary is required. The wrapper
 supports mutable handlers and leaves the caller's request unchanged.
 
+## Serving a filesystem
+
+`http.file_server(root, options)` returns a `Handler` that serves any `io.fs`
+filesystem. It answers GET and HEAD, and other methods with 405. It serves
+`index.html` for a directory (or a listing, when enabled), redirects a
+directory URL without its trailing slash, sets an `ETag` from the content and
+honours `If-None-Match` with 304.
+
+`FileServerOptions` controls the index name, SPA fallback (`spa`), directory
+listing, `Cache-Control: max-age`, MIME overrides, and pre-compressed siblings
+(`foo.gz`, `foo.zst`, `foo.br`) negotiated through `Accept-Encoding`. Single
+`bytes` ranges are supported.
+
+```v
+import io.fs
+import net.http
+
+handler := http.file_server(fs.dir('public'), http.FileServerOptions{
+	spa: true
+})
+server := http.Server{
+	handler: handler
+}
+```
+
 ## Status reason phrases
 
 `http.status_from_int(code).str()` returns the standard HTTP reason phrase, matching
@@ -426,6 +451,23 @@ Errors after sending a request do not trigger this backend fallback.
 
 The retry preserves certificate validation, configured certificates, HTTP/2 negotiation,
 request headers, method, and body. `-d no_vschannel` continues to select `net.ssl` directly.
+
+On Schannel, the following return `net.err_tls_certificate_invalid_code`, the code mbedTLS
+gives for a rejected server certificate, with the Schannel status in the message, and the
+request is not retried, not even on a fresh connection after a pooled one failed:
+
+- with `validate: true`, a server certificate that Schannel rejects;
+- a fatal alert from the server that is one of `bad_certificate`, `unsupported_certificate`,
+  `certificate_revoked`, `certificate_expired`, `certificate_unknown` or `unknown_ca`, sent
+  during the handshake or after the request and before any of the response, on an HTTP/1.1
+  connection (pooled, or with `disable_connection_reuse`) or with `enable_http2` and
+  `disable_connection_reuse`.
+
+Any other failure may be retried, and its error need not name the Schannel status. That
+includes every other alert, among them certificate alerts not listed above such as
+`certificate_required`. These cases are not covered either way: an alert on a pooled HTTP/2
+connection, an alert after part of the response, and a connection that fails before the
+client has read the alert.
 
 With connection reuse disabled, Schannel applies `read_timeout` and `write_timeout` separately
 after the TLS handshake. A stalled HTTPS upload reports a write timeout even if the server

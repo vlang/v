@@ -34,10 +34,11 @@ rows := sql db {
 }!
 ```
 
-Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, no-arg functions
-in `ORDER BY` (e.g. `random()`), nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`,
-`UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`, and derived tables in `JOIN`. Subqueries can
-nest to any depth. Drivers opt in by implementing the optional `orm.PlanConnection`
+Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, `count` over
+plans with these constructs, no-arg functions in `ORDER BY` (e.g. `random()`),
+nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`, `UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`,
+and derived tables in `JOIN`. Subqueries can nest to any depth. Drivers opt in by
+implementing the optional `orm.PlanConnection`
 interface; `db.sqlite`, `db.pg` and `db.mysql` do so. For MySQL and MariaDB, `random()`
 is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` is wrapped
 in a derived table, since they reject `LIMIT` there. The plan types live in
@@ -844,8 +845,10 @@ relationships use the existing ORM lookup-column mapping.
 This changes the Function Call API's previous implicit relationship loading:
 relationships are now populated only when requested. SQL-like `sql db { ... }`
 queries retain their existing implicit loading, including selects without an
-explicit field list. `where` continues to filter the root entity; includes do not
-add joins or related-entity predicates.
+explicit field list. Simple queries use a `LEFT JOIN` for eligible to-one
+relationships. Full-SQL plans, tenant filtering and self-relations use batched
+queries, as do collections. `where` continues to filter the root entity.
+Explicit includes do not add joins or related-entity predicates.
 
 When a SQL-like query loads an optional struct relationship, a null lookup key or
 a missing related row leaves the field as `none`. If the lookup fails, for example

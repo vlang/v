@@ -13,10 +13,13 @@ import v.util
 
 const v_version = '0.5.3'
 const external_commands = [
+	'agent_ir',
 	'api',
 	'ast',
+	'attest',
 	'audit',
 	'bin2v',
+	'browser',
 	'bug',
 	'bug-report',
 	'bug-report-send',
@@ -44,12 +47,14 @@ const external_commands = [
 	'list',
 	'ls',
 	'mcp',
+	'memory',
 	'missdoc',
 	'mod',
 	'new',
 	'orm',
 	'outdated',
 	'pbgen',
+	'profile',
 	'quest',
 	'reduce',
 	'remove',
@@ -79,6 +84,7 @@ const external_commands = [
 	'tracev',
 	'translate',
 	'unlink',
+	'unsafe-report',
 	'up',
 	'update',
 	'upgrade',
@@ -139,8 +145,8 @@ fn main() {
 	// Refuse the TinyCC and -prod combination before dispatch.
 	if command !in external_commands
 		&& command !in ['version', '-version', '--version', 'help', '-h', '--help', 'new', 'init',
-			'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search', 'show',
-			'unlink', 'update', 'upgrade', 'vlib-docs', 'get', 'interpret']
+			'install', 'link', 'list', 'outdated', 'audit', 'attest', 'remove', 'registry', 'search',
+			'show', 'unlink', 'update', 'upgrade', 'vlib-docs', 'get', 'interpret']
 		&& pref.tcc_with_prod_requested(compiler_args) {
 		eprintln('tcc is not allowed with -prod')
 		exit(1)
@@ -167,7 +173,7 @@ fn main() {
 	}
 	if command in external_commands
 		|| command in ['new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit',
-			'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
+			'attest', 'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
 		if command == 'test' {
 			runs := project_test_runs(args, command_index)
 			if runs.len > 1 {
@@ -186,6 +192,9 @@ fn main() {
 		runner_args << args[input..]
 		run_external_tool(runner_args, prefix_end, 'wasm')
 		return
+	}
+	if inprocess_backend_compiler_is_required(compiler_args) {
+		launch_inprocess_backend(args)
 	}
 	args = with_project_backend(args)
 	if full_compiler_is_required(compiler_args_before_program(args)) {
@@ -532,8 +541,8 @@ fn find_command(args []string) (int, string) {
 		}
 		if arg in external_commands
 			|| arg in ['version', '-version', '--version', 'help', '-h', '--help', 'get', 'interpret',
-				'new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit', 'remove',
-				'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
+				'new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit', 'attest',
+				'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
 			return i, arg
 		}
 		if !arg.starts_with('-') {
@@ -546,8 +555,8 @@ fn find_command(args []string) (int, string) {
 // vvmrc_unpinned_commands maintain or report on the running compiler and its module
 // store. They always run with the running compiler, even when a project pin is missing.
 const vvmrc_unpinned_commands = ['version', '-version', '--version', 'doctor', 'up', 'self', 'symlink',
-	'wipe-cache', 'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search',
-	'show', 'unlink', 'update', 'upgrade']
+	'wipe-cache', 'install', 'link', 'list', 'outdated', 'audit', 'attest', 'remove', 'registry',
+	'search', 'show', 'unlink', 'update', 'upgrade']
 
 // vvmrc_command_target finds a command's existing target, or the working directory.
 // Option values and program arguments must never become paths for project lookup.
@@ -637,8 +646,8 @@ fn run_external_tool(args []string, command_index int, command string) {
 		'new', 'init' {
 			'vcreate'
 		}
-		'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search', 'show',
-		'unlink', 'update', 'upgrade', 'why', 'vendor' {
+		'install', 'link', 'list', 'memory', 'outdated', 'audit', 'attest', 'remove', 'registry',
+		'search', 'show', 'unlink', 'update', 'upgrade', 'why', 'vendor' {
 			'vpm'
 		}
 		'vlib-docs' {
@@ -686,8 +695,8 @@ fn export_vtest_build_environment(vroot string, prefix_args []string) {
 fn external_tool_runtime_args(command string, prefix_args []string, command_args []string) []string {
 	// These tools consume the same argv as their standalone executable. The launcher owns
 	// the subcommand name, so remove it here without guessing from user arguments.
-	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout', 'verify',
-		'wasm'] {
+	if command in ['cover', 'diff', 'download', 'gret', 'profile', 'repeat', 'retry', 'time', 'timeout',
+		'verify', 'wasm'] {
 		return command_args[1..].clone()
 	}
 	mut tool_args := []string{}
@@ -982,6 +991,9 @@ fn install_external_tool_modules(tool_name string, tool_source string, compile_a
 // they can start even when libgc cannot allocate executable pages or cannot be loaded.
 fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 	mut compile_args := external_tool_args_without_ownership(prefix_args)
+	// `-run-only` selects test functions. A tool has none: with the names in its build, `v test`
+	// compiled its runner again for every selection.
+	compile_args = external_tool_args_without_options(compile_args, ['-run-only'])
 	if tool_name in ['vfmt', 'vself', 'vtest'] {
 		// Backend/target options describe formatting rules, the replacement
 		// compiler, or test programs. Build the helper for the host C backend.
@@ -1304,6 +1316,7 @@ fn selected_backend(args []string) string {
 	}
 	return match backend {
 		'js_browser', 'js_node' { 'js' }
+		'typescript' { 'ts' }
 		'native' { pref.native_backend_for_arch(target_arch) }
 		else { backend }
 	}

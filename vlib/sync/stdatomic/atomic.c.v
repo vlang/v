@@ -44,6 +44,106 @@ pub fn sub_i64(ptr &i64, delta int) i64 {
 	return i64(C.atomic_fetch_sub_u64(voidptr(ptr), u64(delta)) - u64(delta))
 }
 
+// add_u32 adds provided delta as an atomic operation and returns the new value.
+@[inline]
+pub fn add_u32(ptr &u32, delta int) u32 {
+	return C.atomic_fetch_add_u32(voidptr(ptr), u32(delta)) + u32(delta)
+}
+
+// sub_u32 subtracts provided delta as an atomic operation and returns the new value.
+@[inline]
+pub fn sub_u32(ptr &u32, delta int) u32 {
+	return C.atomic_fetch_sub_u32(voidptr(ptr), u32(delta)) - u32(delta)
+}
+
+// fetch_add_u32 atomically adds `delta` and returns the previous value.
+@[inline]
+pub fn fetch_add_u32(ptr &u32, delta u32) u32 {
+	return C.atomic_fetch_add_u32(voidptr(ptr), delta)
+}
+
+// fetch_sub_u32 atomically subtracts `delta` and returns the previous value.
+@[inline]
+pub fn fetch_sub_u32(ptr &u32, delta u32) u32 {
+	return C.atomic_fetch_sub_u32(voidptr(ptr), delta)
+}
+
+// add_i32 adds provided delta as an atomic operation and returns the new value.
+@[inline]
+pub fn add_i32(ptr &i32, delta int) i32 {
+	return i32(C.atomic_fetch_add_u32(voidptr(ptr), u32(delta)) + u32(delta))
+}
+
+// sub_i32 subtracts provided delta as an atomic operation and returns the new value.
+@[inline]
+pub fn sub_i32(ptr &i32, delta int) i32 {
+	return i32(C.atomic_fetch_sub_u32(voidptr(ptr), u32(delta)) - u32(delta))
+}
+
+// fetch_add_i32 atomically adds `delta` and returns the previous value.
+@[inline]
+pub fn fetch_add_i32(ptr &i32, delta i32) i32 {
+	return i32(C.atomic_fetch_add_u32(voidptr(ptr), u32(delta)))
+}
+
+// fetch_sub_i32 atomically subtracts `delta` and returns the previous value.
+@[inline]
+pub fn fetch_sub_i32(ptr &i32, delta i32) i32 {
+	return i32(C.atomic_fetch_sub_u32(voidptr(ptr), u32(delta)))
+}
+
+// store_u32 atomically stores `val` into `ptr`.
+@[inline]
+pub fn store_u32(ptr &u32, val u32) {
+	C.atomic_store_u32(voidptr(ptr), val)
+}
+
+// load_u32 atomically loads the value at `ptr`.
+@[inline]
+pub fn load_u32(ptr &u32) u32 {
+	return C.atomic_load_u32(voidptr(ptr))
+}
+
+// swap_u32 atomically replaces the value at `ptr` with `new` and returns the previous value.
+@[inline]
+pub fn swap_u32(ptr &u32, new u32) u32 {
+	return C.atomic_exchange_u32(voidptr(ptr), new)
+}
+
+// compare_and_swap_u32 stores `new` if the atomic value equals `expected`.
+// It reports whether the exchange succeeded.
+@[inline]
+pub fn compare_and_swap_u32(ptr &u32, expected u32, new u32) bool {
+	mut current := expected
+	return C.atomic_compare_exchange_strong_u32(voidptr(ptr), &current, new)
+}
+
+// store_i32 atomically stores `val` into `ptr`.
+@[inline]
+pub fn store_i32(ptr &i32, val i32) {
+	C.atomic_store_u32(voidptr(ptr), u32(val))
+}
+
+// load_i32 atomically loads the value at `ptr`.
+@[inline]
+pub fn load_i32(ptr &i32) i32 {
+	return i32(C.atomic_load_u32(voidptr(ptr)))
+}
+
+// swap_i32 atomically replaces the value at `ptr` with `new` and returns the previous value.
+@[inline]
+pub fn swap_i32(ptr &i32, new i32) i32 {
+	return i32(C.atomic_exchange_u32(voidptr(ptr), u32(new)))
+}
+
+// compare_and_swap_i32 stores `new` if the atomic value equals `expected`.
+// It reports whether the exchange succeeded.
+@[inline]
+pub fn compare_and_swap_i32(ptr &i32, expected i32, new i32) bool {
+	mut current := u32(expected)
+	return C.atomic_compare_exchange_strong_u32(voidptr(ptr), &current, u32(new))
+}
+
 // atomic store/load operations have to be used when there might be another concurrent access
 // atomicall set a value
 @[inline]

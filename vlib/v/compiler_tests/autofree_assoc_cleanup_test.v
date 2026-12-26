@@ -118,6 +118,30 @@ fn aliased_field(n int) {
 	assert y.b == 'nnn'
 }
 
+struct Log {
+mut:
+	last string
+}
+
+@[manualfree]
+fn (mut l Log) keep(s string) string {
+	l.last = s
+	return 'kept'.clone()
+}
+
+// The call stores the replaced field, so the update can't release it.
+fn kept_field(n int) {
+	mut log := &Log{}
+	x := make(n)
+	y := S{
+		...x
+		a: log.keep(x.a)
+	}
+	assert log.last == 'mmm'
+	assert y.a == 'kept'
+	assert y.b == 'nnn'
+}
+
 fn cloned_field(n int) {
 	x := make(n)
 	y := S{
@@ -229,6 +253,9 @@ fn main() {
 	eprintln('BEGIN aliased')
 	aliased_field(3)
 	eprintln('END aliased')
+	eprintln('BEGIN kept')
+	kept_field(3)
+	eprintln('END kept')
 	eprintln('BEGIN cloned')
 	cloned_field(3)
 	eprintln('END cloned')
@@ -265,7 +292,8 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 	for i, mode in modes {
 		output := os.join_path(root, 'program_${i}')
 		commands << [@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, '-o', output, 'run', source]
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', ...mode, ...extra_args, '-o',
+			output, 'run', source]
 	}
 	results := parallel.amap(commands, fn (args []string) os.Result {
 		return os.exec(args)
@@ -278,19 +306,26 @@ fn test_autofree_releases_replaced_fields_of_moved_struct_update_bases() {
 			'returned':    3
 			'smartcast':   3
 			'call':        3
-			'same':        2
-			'swapped':     2
-			'aliased':     2
+			'same':        3
+			'swapped':     4
+			'aliased':     3
+			'kept':        2
 			'cloned':      3
 			'ordered':     4
-			'conditional': 2
-			'borrowed':    2
+			'conditional': 3
+			'borrowed':    3
 			'manual':      3
 			'array':       5
 		} {
 			assert out.output.contains('BEGIN ${region}\n'), out.output
 			assert out.output.contains('END ${region}\n'), out.output
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+			if region in ['same', 'swapped', 'conditional'] {
+				// The replacements clone the borrowed strings. The originals and
+				// every clone must each be released once.
+				allocs := trace.count('malloc_noscan ') + trace.count('_v_malloc ')
+				assert allocs == expected, '${mode} ${region}: ${out.output}'
+			}
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
 		}
 	}

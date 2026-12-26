@@ -546,6 +546,59 @@ fn test_arm64_self_build_preserves_native_options_and_full_cli() {
 	assert !failure.output.contains('bootstrap fallback'), failure.output
 }
 
+fn test_amd64_self_build_uses_serial_helpers_and_reports_native_failure() {
+	$if windows {
+		return
+	}
+	noop := os.find_abs_path_of_executable('echo') or { return }
+	failing := os.find_abs_path_of_executable('false') or { return }
+	tool := vself_test_tool()
+	output := os.join_path(os.vtmp_dir(), 'vself_amd64_output_${os.getpid()}')
+	for backend in ['amd64', 'x64', 'x86_64', 'x86-64', 'native'] {
+		args := [tool, 'self', '-b', backend, '-arch', 'amd64', '-o', output]
+		result := os.exec(['env', 'VFLAGS=', 'VEXE=${noop}', ...args])
+		assert result.exit_code == 0, result.output
+		assert result.output.contains('-d v3_no_parallel'), result.output
+		assert_vself_preserves_full_cli(result.output)
+		failure := os.exec(['env', 'VFLAGS=', 'VEXE=${failing}', ...args])
+		assert failure.exit_code != 0, failure.output
+		assert failure.output.contains('cannot compile to'), failure.output
+		assert !failure.output.contains('bootstrap fallback'), failure.output
+	}
+}
+
+fn test_amd64_linux_self_build_child_stack() {
+	$if linux {
+		tool := vself_test_tool()
+		compiler := os.join_path(vself_fixture_dir, 'stack probe')
+		os.write_file(compiler, '#!/bin/sh\necho stack=\$(ulimit -Ss)\necho "\$@"\n')!
+		os.chmod(compiler, 0o755)!
+		hard := os.exec(['/bin/sh', '-c', 'ulimit -Hs'])
+		assert hard.exit_code == 0, hard.output
+		limit := hard.output.trim_space()
+		mut cases := {
+			'ulimit -Ss 8192; ulimit -Hs 65536': '65536'
+			'ulimit -Ss 8192; ulimit -Hs 16384': '16384'
+			'ulimit -Ss 98304':                  '98304'
+		}
+		// A container may cap the stack below every fixture. Exercise the inherited cap too.
+		if limit != 'unlimited' && limit.int() < 16384 {
+			cases[':'] = limit
+		}
+		for limits, expected in cases {
+			if limit != 'unlimited' && expected.int() > limit.int() {
+				continue
+			}
+			setup := 'set -e; ${limits}; exec "\$@"'
+			result := os.exec(['env', 'VFLAGS=', 'VEXE=${compiler}', '/bin/sh', '-c', setup, 'test',
+				tool, 'self', '-b', 'amd64', '-o', 'output with spaces'])
+			assert result.exit_code == 0, result.output
+			assert result.output.contains('stack=${expected}'), result.output
+			assert result.output.contains('output with spaces'), result.output
+		}
+	}
+}
+
 fn test_native_self_build_aliases_follow_host_backend() {
 	$if windows {
 		return
@@ -591,6 +644,7 @@ fn test_native_self_build_aliases_follow_host_backend() {
 					...options, '-o', output])
 				assert target_result.exit_code == 0, target_result.output
 				assert target_result.output.contains('-no-memory-limit') == (arch == 'arm64'), '${options}: ${target_result.output}'
+				assert target_result.output.contains('-d v3_no_parallel') == (arch == 'amd64'), target_result.output
 				assert !target_result.output.contains('-prealloc'), target_result.output
 				assert !target_result.output.contains('-d skip_'), target_result.output
 				assert_vself_preserves_full_cli(target_result.output)

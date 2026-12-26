@@ -274,7 +274,7 @@ fn test_borrowed_snapshot_pointer_results_remove_boxes_but_identity_remains_boxe
 	for name in ['snapshot_lookup', 'snapshot_type'] {
 		assert generated.contains('${name}(')
 		body := generated.all_after_last('${name}(').all_after('{').all_before('\n}')
-		assert !body.contains('memdup('), '${name}: ${body}'
+		assert !body.contains('memdup'), '${name}: ${body}'
 		assert !body.contains('__heap_value_param'), '${name}: ${body}'
 	}
 	identity_body := generated.all_after_last('snapshot_identity(').all_after('{').all_before('\n}')
@@ -421,13 +421,8 @@ fn test_consumed_result_keeps_proven_storage_borrows_without_losing_embedded_ali
 		for i, node in a.nodes {
 			if node.kind != .fn_decl { continue }
 			used[node.value] = true
-			// Direct receiver reads in returned slice bounds remain conservative.
-			if node.value == 'Cols.slice_direct' {
-				summary := t.fixed_array_borrow_params[i] or { []bool{} }
-				assert summary.len == 0 || !summary[0], node.value
-			}
-			if node.value in ['Cols.is_zero', 'zero_from_cols', 'Cols.slice', 'Envelope.retain',
-				'retain_argument'] {
+			if node.value in ['Cols.is_zero', 'zero_from_cols', 'Cols.slice', 'Cols.slice_direct',
+				'Envelope.retain', 'retain_argument'] {
 				summary := t.fixed_array_borrow_params[i] or { []bool{} }
 				assert summary.len > 0, node.value
 				assert summary[0], node.value
@@ -437,17 +432,19 @@ fn test_consumed_result_keeps_proven_storage_borrows_without_losing_embedded_ali
 		assert t.monomorph_errors.len == 0, t.monomorph_errors.str()
 		mut gen := cgen.FlatGen.new()
 		generated := gen.gen_with_used(a, used, &tc)
-		for name in ['read_receiver', 'read_argument', 'read_unwrapped', 'read_slice'] {
+		for name in ['read_receiver', 'read_argument', 'read_unwrapped', 'read_slice',
+			'read_slice_direct'] {
 			body := call_storage_borrow_result_function_body(generated, name)
-			assert !body.contains('memdup('), '${name}: ${body}'
+			assert !body.contains('memdup'), '${name}: ${body}'
 		}
 		for name in ['retain_payload', 'retain_indirect_receiver', 'retain_indirect_argument',
-			'retain_loop_receiver', 'retain_loop_argument', 'escaping_receiver', 'read_slice_direct'] {
+			'retain_loop_receiver', 'retain_loop_argument', 'escaping_receiver'] {
 			body := call_storage_borrow_result_function_body(generated, name)
 			if name.starts_with('retain_') {
 				assert body.split_into_lines().any(it.contains('local =') && it.contains('memdup(')), body
 			} else {
-				assert body.contains('memdup('), '${name}: ${body}'
+				// `Cols` holds no pointers.
+				assert body.contains('memdup_noscan('), '${name}: ${body}'
 			}
 		}
 	}
@@ -521,7 +518,7 @@ fn main() {
 	generated := os.read_file('${program}.c')!
 	for name in ['read_method', 'read_parameter', 'read_or'] {
 		body := call_storage_borrow_result_function_body(generated, name)
-		assert !body.contains('memdup('), '${name}: ${body}'
+		assert !body.contains('memdup'), '${name}: ${body}'
 	}
 }
 

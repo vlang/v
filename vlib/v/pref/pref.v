@@ -48,9 +48,18 @@ pub mut:
 	user_defines        []string
 	compile_values      map[string]string
 	backend             string = 'c'
+	// Directory of the explicitly selected in-process backend.
+	backend_source string
+	// ext_backend_command is the program of `-b ext:<command>`. The C backend
+	// still generates the C; the program replaces the final C compile/link step.
+	// It is one executable path, never a shell command line.
+	ext_backend_command string
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
-	ccompiler           string = 'gcc'
+	// ownership_mode marks an explicit `-ownership` user build, as opposed to a
+	// compiler built with `-d ownership` to provide the checker.
+	ownership_mode bool
+	ccompiler      string = 'gcc'
 	// c_std is the selected ISO or GNU C standard, e.g. "c11" or "gnu11".
 	// Empty keeps the historical gnu11 default.
 	c_std string
@@ -67,8 +76,10 @@ pub mut:
 	force_bounds_checking bool
 	// checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
 	// `[direct_array_access]` functions, for auditing and hardening builds.
-	checked_unsafe      bool
-	check_overflow      bool // require panic-on-overflow semantics for integer arithmetic
+	checked_unsafe bool
+	check_overflow bool // require panic-on-overflow semantics for integer arithmetic
+	// static_analysis enables the opt-in `-static-analysis` constant-integer lint pass.
+	static_analysis     bool
 	enable_globals      bool
 	vroot               string = detect_vroot()
 	vexe                string = detect_vexe()
@@ -124,6 +135,12 @@ pub mut:
 	// orm_schema_file is the database schema snapshot that `-orm-schema` names.
 	// When set, ORM statements are checked against the columns of that snapshot.
 	orm_schema_file string
+	// max_generic_instances caps distinct generic specializations in one compilation.
+	max_generic_instances u64 = 4096
+	// target_spec_file is the target manifest named by `-target`, if any.
+	target_spec_file string
+	// dump_target prints the resolved target specification and exits (`-dump-target`).
+	dump_target bool
 pub:
 	build_date      string
 	build_time      string
@@ -415,9 +432,9 @@ pub fn option_may_consume_value(option string) bool {
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
 		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
-		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
-		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit', '-orm-schema']
+		'-b', '-backend', '-es', '--es', '-compile-backend', '--compile-backend', '-backend-source', '-path',
+		'-bare-builtin-dir', '-target', '-platform', '-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain',
+		'-line-info', '-memory-limit', '--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {
@@ -639,7 +656,7 @@ pub fn (p &Preferences) get_module_path(mod string, importing_file_path string) 
 	for {
 		if !is_retired_modules_namespace(current_dir, p.module_resolution_root) {
 			if try_path := module_path_from_search_root(mod, mod_path, current_dir) {
-				return try_path
+				return own_checkout_module_path(mod, try_path, importer_dir)
 			}
 		}
 		// An explicit `.v.mod.stop` marker ends the walk: what lies above it is
@@ -958,6 +975,172 @@ pub fn workspace_sibling_module_path(mod string, importing_file_path string) str
 	return ''
 }
 
+// own_checkout_module_path returns the directory of the module `mod` for a file in
+// `importer_dir`, when walking up from it found the directory `found`. A checkout
+// can be inside another checkout of the same project, like a git worktree or a
+// vendored copy. When `found` is in the outer one, the import means the module of
+// the checkout that is nearest to the file. A project in that checkout with another
+// name, like a `tests` folder with its own `v.mod`, does not change that. Every
+// other `found` is returned unchanged.
+pub fn own_checkout_module_path(mod string, found string, importer_dir string) string {
+	outer_root := vmod_root_for_dir(found) or { return found }
+	mut dir := os.real_path(importer_dir)
+	if !dir.starts_with(outer_root.trim_right(os.path_separator) + os.path_separator) {
+		return found
+	}
+	mut project_name := ''
+	for dir.len > outer_root.len {
+		if manifest := vmod.from_file(os.join_path_single(dir, 'v.mod')) {
+			if project_name == '' {
+				outer := vmod.from_file(os.join_path_single(outer_root, 'v.mod')) or {
+					return found
+				}
+				project_name = outer.name
+			}
+			if manifest.name == project_name {
+				if own_path := checkout_module_path(mod, manifest, dir) {
+					return own_path
+				}
+			}
+		}
+		dir = os.dir(dir)
+	}
+	return found
+}
+
+// checkout_module_path returns the directory of the module `mod` in the project
+// that `manifest` describes, when the project in `project_root` has that module.
+fn checkout_module_path(mod string, manifest vmod.Manifest, project_root string) ?string {
+	module_name := mod.all_after_last('.')
+	source_root := manifest.source_root(project_root)
+	module_dir := project_module_dir(mod, manifest.name, project_root)?
+	if module_dir == project_root {
+		if dir_is_module(project_root) && dir_declares_module(source_root, module_name) {
+			return project_root
+		}
+		return none
+	}
+	for path in [module_dir, project_module_dir(mod, manifest.name, source_root)?] {
+		if dir_is_module(path) && dir_declares_module(path, module_name) {
+			return path
+		}
+	}
+	return none
+}
+
+// is_project_module_dir reports whether `dir` is where the project in
+// `project_root` keeps the module `mod`, by the name in its `v.mod`. The checkout
+// directory does not have to carry that name.
+pub fn is_project_module_dir(mod string, dir string, project_root string) bool {
+	manifest := vmod.from_file(os.join_path_single(project_root, 'v.mod')) or { return false }
+	module_dir := project_module_dir(mod, manifest.name, project_root) or { return false }
+	if module_dir == dir {
+		return true
+	}
+	// A base_url can put the module under a separate source directory.
+	source_root := manifest.source_root(project_root)
+	if source_root == project_root {
+		return false
+	}
+	source_dir := project_module_dir(mod, manifest.name, source_root) or { return false }
+	return source_dir == dir
+}
+
+fn project_module_dir(mod string, project_name string, root string) ?string {
+	if project_name == '' {
+		return none
+	}
+	tail := mod_tail_after_manifest_name(mod, project_name)?
+	if tail == '' {
+		return root
+	}
+	return os.join_path_single(root, tail.replace('.', os.path_separator))
+}
+
+// dir_declares_module reports whether a source file in `dir` declares the module
+// `name`. The folder of a program does not, even when the program carries the name
+// of the library that it imports. A `v.mod` in a directory without source files of
+// its own can collect them from `subdirs`.
+fn dir_declares_module(dir string, name string) bool {
+	files := (os.ls(dir) or { return false }).filter(it.ends_with('.v') && !it.ends_with('_test.v'))
+	for file in files {
+		content := os.read_file(os.join_path_single(dir, file)) or { continue }
+		if declared_module_in_source(content) == name {
+			return true
+		}
+	}
+	return files.len == 0 && os.is_file(os.join_path_single(dir, 'v.mod'))
+}
+
+// declared_module_in_source returns the module that the source text `content`
+// declares, or an empty string when it declares none.
+pub fn declared_module_in_source(content string) string {
+	mut in_block_comment := false
+	mut in_attr := false
+	mut line_start := 0
+	for line_start < content.len {
+		// The lines that `split_into_lines` makes of the file, one at a time: the
+		// declaration is among the first of them, and the rest is never looked at.
+		mut line_end := line_start
+		for line_end < content.len && content[line_end] != `\n` && content[line_end] != `\r` {
+			line_end++
+		}
+		raw_line := content[line_start..line_end]
+		line_start = if line_end + 1 < content.len && content[line_end] == `\r`
+			&& content[line_end + 1] == `\n` {
+			line_end + 2
+		} else {
+			line_end + 1
+		}
+		mut line := raw_line.trim_space()
+		if in_block_comment {
+			if end := line.index('*/') {
+				line = line[end + 2..].trim_space()
+				in_block_comment = false
+			} else {
+				continue
+			}
+		}
+		if in_attr {
+			if line.contains(']') {
+				in_attr = false
+			}
+			continue
+		}
+		for line.starts_with('/*') {
+			if end := line.index('*/') {
+				line = line[end + 2..].trim_space()
+			} else {
+				in_block_comment = true
+				line = ''
+				break
+			}
+		}
+		if line.len == 0 || line.starts_with('//') {
+			continue
+		}
+		if line.starts_with('@[') || line.starts_with('[') {
+			if !line.contains(']') {
+				in_attr = true
+			}
+			continue
+		}
+		if line.starts_with('module ') || line.starts_with('module\t') {
+			mut module_name := line[7..]
+			if comment := module_name.index('//') {
+				module_name = module_name[..comment]
+			}
+			if comment := module_name.index('/*') {
+				module_name = module_name[..comment]
+			}
+			module_name = module_name.trim_space()
+			return module_name
+		}
+		return ''
+	}
+	return ''
+}
+
 // vlib_module_path maps an import name to its directory below vlib.
 fn vlib_module_path(mod string) string {
 	return mod.replace('.', os.path_separator)
@@ -1144,7 +1327,9 @@ pub fn get_v_files_from_dir(dir string, user_defines []string, target_os string)
 		host_arch()) or { host_target() })
 }
 
-// get_v_files_from_dir_for_target returns sources compatible with the complete target.
+// get_v_files_from_dir_for_target returns sources compatible with the complete
+// target and the default (C) backend. It keeps the original three-argument
+// signature so existing callers and tests are unaffected.
 pub fn get_v_files_from_dir_for_target(dir string, user_defines []string, target Target) []string {
 	return get_v_files_from_dir_for_backend_target(dir, user_defines, '', target)
 }
@@ -1164,7 +1349,8 @@ fn wasm_source_file_matches_backend(path string) bool {
 // get_v_files_from_dir_for_backend_target returns sources compatible with the
 // complete target and with the file family of `backend`. The empty `backend`
 // has no family of its own and keeps every candidate, which is the list the
-// callers that do not know the backend had before.
+// callers that do not know the backend had before. A `.js.v` source is only
+// compiled for the JS/TS backends and a `.ts.v` source only for the TS backend.
 pub fn get_v_files_from_dir_for_backend_target(dir string, user_defines []string, backend string,
 	target Target) []string {
 	if dir == '' || !os.is_dir(dir) {
@@ -1190,8 +1376,17 @@ pub fn get_v_files_from_dir_for_backend_target(dir string, user_defines []string
 	mut candidates := []VFileCandidate{cap: sorted_files.len}
 	mut has_os_specific := map[string]bool{}
 	for file in sorted_files {
-		if !file.ends_with('.v') || file.ends_with('.js.v')
-			|| file_name_has_marker(file, '_test.') {
+		if !file.ends_with('.v') || file_name_has_marker(file, '_test.') {
+			continue
+		}
+		// Backend-specific source files are only compiled for their own backend.
+		// `.c.v` stays available everywhere (the previous behaviour); only the
+		// JS/TS suffixes are gated so `-b js`/`-b ts` pick up their files and
+		// other backends never see them.
+		if file.ends_with('.js.v') && backend !in ['js', 'ts'] {
+			continue
+		}
+		if file.ends_with('.ts.v') && backend != 'ts' {
 			continue
 		}
 		// A file qualified with a backend suffix belongs to the backend that
@@ -1317,8 +1512,10 @@ pub fn is_test_file_for_backend(path string, backend string) bool {
 		return backend == 'c'
 	}
 	if file.ends_with('_test.js.v') {
-		// Disabled on every target until V3 has a JavaScript backend.
-		return false
+		return backend == 'js'
+	}
+	if file.ends_with('_test.ts.v') {
+		return backend == 'ts'
 	}
 	if !file.ends_with('.v') {
 		return false
@@ -1367,7 +1564,7 @@ pub fn is_test_file_for_platform(path string, backend string, target Target) boo
 	}
 	file := os.file_name(path)
 	mut probe := file
-	for marker in ['_test.c.v', '_test.js.v', '_test.v'] {
+	for marker in ['_test.c.v', '_test.js.v', '_test.ts.v', '_test.v'] {
 		if file.ends_with(marker) {
 			probe = file[..file.len - marker.len] + marker.all_after_first('_test')
 			break

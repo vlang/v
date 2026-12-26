@@ -1,4 +1,4 @@
-module transform
+module main
 
 import os
 

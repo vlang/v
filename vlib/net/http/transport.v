@@ -793,8 +793,11 @@ fn (mut t Transport) round_trip(req &Request, method Method, scheme string, host
 			if !transport_is_idempotent(method) {
 				return TransportUnsafeRetryError{ cause: err }
 			}
-			if reused && req.max_retries > 0 {
+			if reused && req.max_retries > 0
+				&& err.code() != net.err_tls_certificate_invalid_code {
 				// Drain stale pooled connections, then fall through to a fresh dial.
+				// A rejected certificate is no stale connection: a fresh dial
+				// would only hide it.
 				continue
 			}
 			return err

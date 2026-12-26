@@ -21,6 +21,7 @@ v verify path/to/module
 v verify --solver /path/to/z3 --resource-limit 1000000 properties.v
 v verify --solver-kind cvc5 --solver /path/to/cvc5 properties.v
 v verify --cache-dir .vproof-cache path/to/module
+v verify --jobs 4 path/to/module
 v verify --allow-skips properties.v
 ```
 
@@ -30,8 +31,10 @@ v verify --allow-skips properties.v
 | `--solver PATH` | The solver executable |
 | `--resource-limit N` | Deterministic work budget per query, 1 to 4294967295 |
 | `--timeout-ms N` | Emergency wall-clock watchdog, 1 to 3600000 |
+| `--jobs N` | Solver processes to run at once; 0 uses VJOBS or every CPU (max 1024) |
 | `--cache-dir DIR` | Trusted local cache of exact proved queries |
 | `--allow-skips` | Permit exit 0 on a checked subset; the skip list stays visible |
+| `--check-c-backend` | In module main, compare a file's only `u32` or `u64` function with its C |
 | `--emit-smt FILE` | Save the independent queries, with expected-answer comments |
 
 Paths select the host-compatible C-backend sources: a directory contributes its
@@ -53,7 +56,12 @@ inconclusive, never success.
 `--timeout-ms` is a separate watchdog for a stuck process, not a deterministic
 proof budget. It can interrupt a severely delayed run. Counterexample retrieval
 is a separate invocation with the same limits, and a failed retrieval never turns
-a disproof into success. Combined solver output is capped at one MiB.
+a disproof into success. Combined solver output is capped at one MiB. The solver
+process also gets a time limit ten seconds above the watchdog, so it stops by
+itself when the verifier was killed.
+`--jobs` changes how many solver processes run at once, not a query's work
+budget; on an overloaded machine it can still make the `--timeout-ms` watchdog
+fire.
 
 ## Exit codes and results
 
@@ -92,6 +100,15 @@ writable by others; symlink entries are ignored. On Windows the directory ACLs
 are the user's responsibility. Anyone who can alter the cache is trusted, just
 like the solver installation: the records are memoized answers, not
 independently checkable certificates.
+
+With `--incremental DIR`, successful feasibility checks can also be reused.
+Look for `reused_functions` and `rechecked_functions` in the agent report.
+
+## Finite certificates
+
+For a small scalar assertion such as `assert x != 0` under `requires x > 0` with a
+`u8` parameter, try `v verify --emit-certificate checks.proof checks.v`.
+Replay with `v verify --check-certificate checks.proof checks.v` without a solver.
 
 ## Bitwise equivalence certificates
 

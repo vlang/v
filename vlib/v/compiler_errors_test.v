@@ -1,6 +1,7 @@
 // vtest build: !self_sandboxed_packaging? && !sanitized_job?
 import os
 import term
+import v.tempname
 import v.util.diff
 import v.util.vtest
 import time
@@ -79,6 +80,7 @@ mut:
 }
 
 struct Tasks {
+	output_dir    string // optional temporary directory shared by this batch
 	vexe          string
 	parallel_jobs int // 0 is using VJOBS, anything else is an override
 	label         string
@@ -172,33 +174,25 @@ fn test_all() {
 		], false)
 		cte_tasks.run()
 	}
+	// Several variants run the same fixture. Give each its own executable so
+	// the worker pool can compile and run them independently.
 	mut ct_tasks := Tasks{
-		vexe:          vexe
-		parallel_jobs: 1
-		label:         'comptime define tests'
+		vexe:       vexe
+		label:      'comptime define tests'
+		output_dir: os.join_path(os.vtmp_dir(), 'comptime_defines_${tempname.compact_unique_token()}')
 	}
-	ct_tasks.add_checked_run('-d mysymbol run', '.mysymbol.run.out', [
-		'custom_comptime_define_error.vv',
-	])
-	ct_tasks.add_checked_run('-d mydebug run', '.mydebug.run.out', [
-		'custom_comptime_define_if_flag.vv',
-	])
-	ct_tasks.add_checked_run('-d nodebug run', '.nodebug.run.out', [
-		'custom_comptime_define_if_flag.vv',
-	])
-	ct_tasks.add_checked_run('run', '.run.out', ['custom_comptime_define_if_debug.vv'])
-	ct_tasks.add_checked_run('-g run', '.g.run.out', [
-		'custom_comptime_define_if_debug.vv',
-	])
-	ct_tasks.add_checked_run('-cg run', '.cg.run.out', [
-		'custom_comptime_define_if_debug.vv',
-	])
-	ct_tasks.add_checked_run('-d debug run', '.debug.run.out', [
-		'custom_comptime_define_if_debug.vv',
-	])
-	ct_tasks.add_checked_run('-d debug -d bar run', '.debug.bar.run.out', [
-		'custom_comptime_define_if_debug.vv',
-	])
+	ct_tasks.add_checked_run('-d mysymbol run', '.mysymbol.run.out', 'custom_comptime_define_error.vv')
+	flag_fixture := 'custom_comptime_define_if_flag.vv'
+	ct_tasks.add_checked_run('-d mydebug run', '.mydebug.run.out', flag_fixture)
+	ct_tasks.add_checked_run('-d nodebug run', '.nodebug.run.out', flag_fixture)
+	debug_fixture := 'custom_comptime_define_if_debug.vv'
+	ct_tasks.add_checked_run('run', '.run.out', debug_fixture)
+	ct_tasks.add_checked_run('-g run', '.g.run.out', debug_fixture)
+	// Only -cg uses the implicit path. An explicit -o would retain the C
+	// debug directory and add a note to the output being compared.
+	ct_tasks.add('', checker_dir, '-cg run', '.cg.run.out', [debug_fixture], false)
+	ct_tasks.add_checked_run('-d debug run', '.debug.run.out', debug_fixture)
+	ct_tasks.add_checked_run('-d debug -d bar run', '.debug.bar.run.out', debug_fixture)
 	ct_tasks.run()
 
 	mut tasks := Tasks{
@@ -231,9 +225,9 @@ fn test_all() {
 	tasks.run()
 }
 
-fn (mut tasks Tasks) add_checked_run(voptions string, result_extension string, tests []string) {
-	checker_dir := 'vlib/v/checker/tests'
-	tasks.add('', checker_dir, voptions, result_extension, tests, false)
+fn (mut tasks Tasks) add_checked_run(voptions string, result_extension string, test string) {
+	output := os.join_path(tasks.output_dir, 'program_${tasks.all.len}')
+	tasks.add('', 'vlib/v/checker/tests', '-o ${os.quoted_path(output)} ${voptions}', result_extension, [test], false)
 }
 
 fn (mut tasks Tasks) add(custom_vexe string, dir string, voptions string, result_extension string, tests []string,
@@ -277,6 +271,9 @@ fn fixture_compiler_jobs(available_cpus int, fixture_jobs int, configured_jobs i
 fn (mut tasks Tasks) run() {
 	if tasks.all.len == 0 {
 		return
+	}
+	if tasks.output_dir != '' {
+		os.mkdir(tasks.output_dir) or { panic(err) }
 	}
 	tasks.show_cmd = show_cmd
 	vjobs := if tasks.parallel_jobs > 0 { tasks.parallel_jobs } else { runtime.nr_jobs() }
@@ -401,6 +398,9 @@ fn (mut tasks Tasks) run() {
 		eprintln(term.h_divider('-'))
 	}
 	eprintln(bench.total_message(tasks.label))
+	if tasks.output_dir != '' {
+		os.rmdir_all(tasks.output_dir) or { panic(err) }
+	}
 	if total_errors != 0 {
 		exit(1)
 	}

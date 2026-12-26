@@ -82,3 +82,25 @@ fn test_native_sync_constants_match_the_compiler_runtime() {
 	assert native_darwin_constant('UNRECOGNIZED_SYNC_CONSTANT') == none
 	assert native_linux_constant('UNRECOGNIZED_SYNC_CONSTANT') == none
 }
+
+fn test_linux_compiler_runtime_constants() {
+	for name, value in {
+		'AT_FDCWD':         i64(-100)
+		'AT_REMOVEDIR':     i64(512)
+		'EBADF':            i64(9)
+		'EIO':              i64(5)
+		'LOCK_SH':          i64(1)
+		'LOCK_EX':          i64(2)
+		'LOCK_NB':          i64(4)
+		'LOCK_UN':          i64(8)
+		'MADV_DONTNEED':    i64(4)
+		'POLLERR':          i64(8)
+		'POLLHUP':          i64(16)
+		'SIGCONT':          i64(18)
+		'SIGPIPE':          i64(13)
+		'SIG_IGN':          i64(1)
+		'_SC_AVPHYS_PAGES': i64(86)
+	} {
+		assert native_linux_constant(name)? == value, name
+	}
+}

@@ -2461,6 +2461,9 @@ fn (t &Transformer) visible_builtin_struct_lookup_name(name_id u32) ?u32 {
 // transform_in_expr transforms transform in expr data for transform.
 fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_membership(id, node) { return value }
+	}
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
 	rhs := t.node_value(rhs_id)
@@ -2896,8 +2899,32 @@ fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base
 	then_block := t.make_block_skip_scope_drops([t.make_assign(result, value)])
 	loop_body << t.make_if_with_skip_ownership_drops(found, then_block, t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, src)
+	needle_temp := t.autofree_membership_needle_temp(needle_id, needle, name, elem_type)
+	if needle_temp.len > 0 {
+		prefix << t.make_call_stmt('drop_owned', [t.make_ident(needle_temp)])
+	}
 	t.pending_stmts << prefix
 	return t.make_ident(result_name)
+}
+
+// autofree_membership_needle_temp returns the generated temporary holding a fresh
+// needle for `contains`/`index`/`in`, which the lowered loop only compares and
+// therefore must release when it finishes.
+fn (t &Transformer) autofree_membership_needle_temp(source_id NodeId, needle NodeId, name string, elem_type_id u32) string {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.cur_fn_value_semantics {
+		return ''
+	}
+	if !t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type_id)) {
+		return ''
+	}
+	if !t.tc.ownership_fresh_argument(source_id, t.autofree_generic_return_spec(source_id, false)) {
+		return ''
+	}
+	temp := t.a.node(needle)
+	if temp.kind != .ident || !temp.value.starts_with('__${name}_needle_') {
+		return ''
+	}
+	return temp.value
 }
 
 // stable_array_expr_for_membership
@@ -4128,7 +4155,7 @@ fn (mut t Transformer) snapshot_expr_for_reuse(id NodeId) NodeId {
 	// earlier call operands; those declarations must remain in the surrounding
 	// scope where the eventual call can refer to them.
 	outer_pending := t.take_pending()
-	expr := if _ := t.generated_variant_access_type(id) {
+	mut expr := if _ := t.generated_variant_access_type(id) {
 		id
 	} else if borrowed_pointer_value {
 		// Mutable pointer-valued iteration stores a pointer to the entry slot.
@@ -4143,9 +4170,23 @@ fn (mut t Transformer) snapshot_expr_for_reuse(id NodeId) NodeId {
 	t.pending_stmts = outer_pending
 	t.pending_stmts << expr_pending
 	if t.is_pure_constant_expr(expr) || t.is_ordering_snapshot_temp(expr) { return expr }
+	// A pointer to a sum type that is smart-cast to a variant (`e := &es[i]; match e {
+	// Aa { f(e, g()!) } }`) is transformed to the variant field (`e->Aa`), which is a
+	// value. The snapshot holds its address, so that it is still a pointer, to the variant.
+	mut variant_pointer_type := u32(0)
+	if preserve_pointer_value && !borrowed_pointer_value && t.node_value(expr).kind == .selector {
+		variant_type := t.node_type(expr)
+		if variant_type != 0 && !is_pointer_type(variant_type) {
+			variant_pointer_type = pointer_to(variant_type)
+			expr = t.make_prefix(.amp, expr)
+			t.annotate(expr, variant_pointer_type)
+		}
+	}
 	tmp_name := t.new_temp('order_snapshot')
 	mut tmp_typ := (if borrowed_pointer_value {
 		raw_base(pointer_type)
+	} else if variant_pointer_type != 0 {
+		variant_pointer_type
 	} else if preserve_pointer_value {
 		pointer_type
 	} else {
@@ -4480,6 +4521,10 @@ pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 // make_call_typed builds make call typed data for transform.
 pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	call_id := t.make_call_expr_typed(t.make_ident(fn_name), args, typ_id)
+	if args.len == 1 && (fn_name in ['drop_owned', 'builtin.drop_owned']
+		|| fn_name.starts_with('drop_owned_T_') || fn_name.starts_with('builtin.drop_owned_T_')) {
+		t.mark_drop_owned_destructor_used(args[0])
+	}
 	// `__v_` calls are C-generator intrinsics, not declarations in the
 	// semantic function table. Keep them unresolved so Cgen recognizes them.
 	if !fn_name.starts_with('__v_') {
@@ -4530,6 +4575,19 @@ fn (mut t Transformer) mark_fn_used(fn_name string) {
 	if fn_name == '' || !t.has_any_used_fns() { return }
 	t.mark_used_fn_key(fn_name)
 	t.mark_used_fn_key(c_name(fn_name))
+}
+
+// Synthetic drop_owned calls are inserted after markused, so they must keep the
+// destructor of their argument type themselves.
+fn (mut t Transformer) mark_drop_owned_destructor_used(arg_id NodeId) {
+	if arg_id < 0 || isnil(t.tc) { return }
+	$if ownership ? {
+		typ := t.tc.parse_type(t.node_type(arg_id))
+		method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+		for receiver in t.tc.ownership_drop_methods_for_type(typ) {
+			t.mark_fn_used_name('${flat.source_type_name(receiver)}.${method}')
+		}
+	}
 }
 
 // make_call_expr_typed builds make call expr typed data for transform.

@@ -2,6 +2,7 @@ import os
 import strings
 import v.cmdexec
 import v.tempname
+import v.util.vtest
 
 const parallel_tests_dir = os.dir(@FILE)
 const parallel_v_dir = os.dir(parallel_tests_dir)
@@ -46,6 +47,11 @@ fn build_parallel_v3() string {
 	bin := os.join_path(parallel_cgen_fixture_dir, 'compiler' + parallel_exe_suffix)
 	if os.is_executable(bin) {
 		return bin
+	}
+	// An optimized compiler compiles the compiler several times faster than the one below. Like
+	// every build of the compiler, it uses the prealloc arena, unless TinyCC compiled it.
+	if vtest.compiler_is_optimized(@VEXE, parallel_cgen_fixture_dir) {
+		return @VEXE
 	}
 	// A compiler that TinyCC built has no parallel specialization on some targets. An optimized
 	// build is not worth it here: it takes longer than the programs compiled with it.

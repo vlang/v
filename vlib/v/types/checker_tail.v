@@ -187,7 +187,7 @@ fn (tc &TypeChecker) diagnostic_qualified_name(name string) ?string {
 	}
 	base_name := name.all_before('[')
 	module_name := base_name.all_before_last('.')
-	if module_name in ['', 'main', 'builtin', 'C', 'JS'] {
+	if module_name in ['', 'main', 'builtin', 'C', 'JS', 'TS'] {
 		return none
 	}
 	module_suffix := module_name.all_after_last('.')
@@ -1964,6 +1964,19 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 					return tc.returned_receiver_local_storage(child_id, ancestors, true, local_sources)
 				}
 			}
+			// `&s` inside a returned literal takes the address of `s`'s local storage,
+			// just as `v := View{s: &s}; return v` does. Autofree transfers ownership
+			// of the addressed local instead, keeping its buffer alive.
+			if child.kind == .ident && !tc.autofree_mode
+				&& child.value in tc.ownership_state().owned_vars {
+				// A direct return of &local can promote local to the heap.
+				for ancestor in visited {
+					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal,
+						.array_init, .map_init] {
+						return tc.returned_receiver_local_storage_name(child.value)
+					}
+				}
+			}
 		}
 		if node.kind == .or_expr {
 			for i in 0 .. node.children_count {
@@ -1989,6 +2002,11 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 		if node.kind == .ident {
 			if !through_call || unalias_type(tc.resolve_type(id)) is Pointer {
 				for source in tc.visible_fn_local_binding_rhs_before(VisibleMutationFnDecl{ idx: tc.fn_context.node_id, mod: tc.cur_module }, node.value, id) {
+					// A reassignment like `p = &S{text: p.text}` reads its own RHS again
+					// when descending into `p.text`; following that same RHS is a false cycle.
+					if source in ancestors {
+						continue
+					}
 					return tc.returned_receiver_local_storage(source, ancestors, through_call, local_sources) or { continue }
 				}
 			}
@@ -2004,8 +2022,12 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 					|| typ is Map || typ is String) {
 					return node.value
 				}
+				// A local reassigned to a new allocation reads its previous value on the
+				// right-hand side, not the new assignment itself.
+				mut rhs_sources := local_sources.clone()
+				rhs_sources.delete(node.value)
 				return tc.returned_receiver_local_storage(source, ancestors, through_call,
-					local_sources)
+					rhs_sources)
 			}
 			if !through_call && tc.ownership_borrowed_alias_source(node.value, false) == none {
 				return none
@@ -2183,6 +2205,12 @@ fn (mut tc TypeChecker) returned_reference_param_borrows(info CallInfo, idx int)
 fn (mut tc TypeChecker) returned_receiver_call_local_storage(id flat.NodeId, source OwnershipCallResultSource, suffix string, value_type ?Type, ancestors []flat.NodeId, local_sources map[string]flat.NodeId) ?string {
 	$if ownership ? {
 		arg := source.arg_id
+		if source.boxed_borrow && source.source_is_prefix {
+			return tc.returned_boxed_payload_local_storage(source)
+		}
+		if source.boxed_borrow && tc.returned_receiver_call_source_borrows_storage(id, arg) {
+			return tc.returned_receiver_local_storage_source(arg, source.source_suffix, ancestors, local_sources)
+		}
 		if tc.returned_receiver_call_source_materializes_storage(id, arg) {
 			return tc.returned_receiver_local_storage_in_value(arg, ancestors, local_sources)
 		}
@@ -2352,7 +2380,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 						projected_type := tc.returned_receiver_projection_type(typ, borrow.borrower[node.value.len..]) or {
 							return tc.returned_receiver_local_storage_name(name) or { continue }
 						}
-						if projected_type is Pointer {
+						if borrow.boxed_borrow || projected_type is Pointer {
 							return tc.returned_receiver_local_storage_name(name) or { continue }
 						}
 					}
@@ -3412,7 +3440,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		}
 		for child_id in tc.a.children_of(&node) {
 			$if ownership ? {
-				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 			} $else {
 				tc.check_node(child_id)
 			}
@@ -3539,7 +3567,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		}
 		if tc.stmt_definitely_returns(child_id) || tc.expr_never_returns_resolving(child_id) {
 			$if ownership ? {
-				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 			} $else {
 				tc.check_node(child_id)
 			}
@@ -3603,7 +3631,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		&& !tc.result_return_uses_multi_tail(tc.a.child(&node, 0), expected) {
 		child_id := tc.a.child(&node, 0)
 		$if ownership ? {
-			tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+			tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 		} $else {
 			tc.check_node(child_id)
 		}
@@ -3644,7 +3672,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		if node.children_count == 1 {
 			child_id := tc.a.child(&node, 0)
 			$if ownership ? {
-				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 			} $else {
 				tc.check_node(child_id)
 			}
@@ -3722,7 +3750,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		for i in 0 .. node.children_count {
 			child_id := tc.a.child(&node, i)
 			$if ownership ? {
-				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+				tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 			} $else {
 				tc.check_node(child_id)
 			}
@@ -3754,7 +3782,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 	}
 	child_id := tc.a.child(&node, 0)
 	$if ownership ? {
-		tc.ownership_check_node_with_deferred_aggregate_consumption(child_id)
+		tc.ownership_check_node_with_deferred_aggregate_consumption(child_id, .stored_value)
 	} $else {
 		tc.check_node(child_id)
 	}
@@ -5271,6 +5299,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			return
 		}
 		if callee.kind == .ident && callee.value !in tc.a.disabled_fns
+			&& !tc.is_disabled_fn(callee.value)
 			&& tc.source_declares_bodyless_function(callee.value)
 			&& !tc.name_has_local_binding(callee.value) {
 			tc.record_error_at(.unknown_fn, 'cannot call a function that does not have a body', id, node.pos)
@@ -6143,7 +6172,7 @@ fn (tc &TypeChecker) magic_call_diagnostic_pos(node flat.Node) token.Pos {
 
 fn (mut tc TypeChecker) check_js_call_on_non_js_backend(id flat.NodeId, node flat.Node) bool {
 	source := tc.source_text_for_node(id)
-	if !source.starts_with('JS.') {
+	if !source.starts_with('JS.') && !source.starts_with('TS.') {
 		return false
 	}
 	open_paren := source.index_u8(`(`)
@@ -8164,9 +8193,13 @@ pub fn (tc &TypeChecker) array_accessor_result_is_borrowed(id flat.NodeId) bool 
 		break
 	}
 	if final_field == flat.empty_node {
-		return false
+		// The element itself, as in `names.last() == 'x'`, follows the rules of a string field.
+		if tc.array_accessor_elem_type(tc.a.node(id)) !is String {
+			return false
+		}
+		final_field = id
 	}
-	raw_final_type := tc.resolve_type(final_field)
+	raw_final_type := if final_field == id { Type(string_) } else { tc.resolve_type(final_field) }
 	final_type := unalias_type(raw_final_type)
 	if !tc.ownership_type_requires_destruction(final_type)
 		&& !tc.array_accessor_type_contains_pointer(final_type) {
@@ -8511,6 +8544,31 @@ fn (tc &TypeChecker) array_accessor_type_has_custom_str_method(typ &Type) bool {
 	return method_module != 'builtin'
 }
 
+// array_accessor_elem_type is the element type of the array that a call of `first()` or `last()`
+// reads, or Void for any other node.
+fn (tc &TypeChecker) array_accessor_elem_type(node &flat.Node) Type {
+	if node.kind != .call || node.children_count != 1 { return Type(void_) }
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.value !in ['first', 'last'] || callee.children_count != 1 {
+		return Type(void_)
+	}
+	base := unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0)))
+	return if base is Array { *base.elem_type } else { Type(void_) }
+}
+
+// array_accessor_call_is_stable reports a call of the builtin `first()` or `last()` that does
+// not run user code: it only reads the array, also when it clones the element.
+fn (tc &TypeChecker) array_accessor_call_is_stable(id flat.NodeId, node &flat.Node) bool {
+	elem_type := tc.array_accessor_elem_type(node)
+	if elem_type is Void
+		|| (tc.resolved_call_name(id) or { '' }) !in ['', 'array.first', 'array.last'] {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	return !tc.accessor_calls_user_code(elem_type, .clone, .none, mut seen)
+		&& tc.array_accessor_borrow_sibling_is_stable(tc.a.child(tc.a.child_node(node, 0), 0))
+}
+
 fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) bool {
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .directive && node.value == 'string_interp_format' {
@@ -8552,6 +8610,9 @@ fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) boo
 	}
 	if node.kind == .selector && tc.array_accessor_method_value_clone_can_run_user_code(id) {
 		return false
+	}
+	if tc.array_accessor_call_is_stable(id, node) {
+		return true
 	}
 	if node.kind !in [.paren, .selector, .index, .prefix, .cast_expr, .as_expr, .is_expr, .in_expr,
 		.infix, .range] {
@@ -10038,9 +10099,9 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		if clean_array := array_like_type_for_method(clean, fn_node.value) {
 			match fn_node.value {
 				'first', 'last', 'pop', 'pop_left' {
-					if fn_node.value in ['first', 'last']
-						&& !tc.array_accessor_result_is_borrowed(id) {
-						if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
+					if fn_node.value in ['first', 'last'] {
+						bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) or { '' }
+						if bad_type != '' && !tc.array_accessor_result_is_borrowed(id) {
 							tc.record_error(.call_arg_mismatch, 'cannot return an independent array element: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 						}
 					}
@@ -10131,6 +10192,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				}
 				'sort', 'sorted', 'sort_with_compare', 'sorted_with_compare' {
 					in_place := fn_node.value in ['sort', 'sort_with_compare']
+					if !in_place {
+						if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
+							tc.record_error(.call_arg_mismatch, 'cannot clone ${fn_node.value} array elements: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
+						}
+					}
 					receiver := if in_place {
 						mutating_receiver_param_type(base_type)
 					} else {
@@ -11874,7 +11940,7 @@ fn (tc &TypeChecker) expr_root_is_mutable_lvalue(id flat.NodeId) bool {
 fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
 	root := tc.lvalue_root_ident(id) or { return none }
 	name := tc.a.node(root).value
-	if tc.qualify_name(name) in tc.const_types || name in tc.const_types {
+	if tc.qualify_const_name(name) in tc.const_types || name in tc.const_types {
 		return name
 	}
 	return none
@@ -13955,6 +14021,13 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
 		}
 		else {}
 	}
+	// A call can return a function value (optionally unwrapped with `!` or `?`).
+	// Its FnType retains the `mut` parameter marker even when the callee node
+	// is not a plain identifier or selector.
+	typ := tc.cached_expr_type(callee_id) or { tc.resolve_type(callee_id) }
+	if fn_type := fn_type_from_type(typ) {
+		return fn_param_is_mut(fn_type, param_idx)
+	}
 	return false
 }
 
@@ -15338,7 +15411,16 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		if int(recv_id) in tc.receiver_checked_by_resolve {
 			tc.receiver_checked_by_resolve.delete(int(recv_id))
 		} else {
-			tc.check_node(recv_id)
+			$if ownership ? {
+				// Like a value argument (see ownership_should_defer_call_arg_aggregate_consumption),
+				// a literal value receiver does not move its fields while it is checked. A
+				// method that can return its receiver keeps them, so they are moved.
+				tc.ownership_check_node_with_aggregate_consumption_mode(recv_id,
+					unalias_type(info.params[0]) !is Pointer && !tc.ownership_method_returns_receiver(info.name),
+					.call_arg)
+			} $else {
+				tc.check_node(recv_id)
+			}
 		}
 		recv_type := tc.smartcast_type(recv_id) or {
 			tc.cached_expr_type(recv_id) or { tc.resolve_type(recv_id) }
@@ -15442,9 +15524,9 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		if raw_arg := tc.child_of_kind(&node, i, .field_init) {
 			$if ownership ? {
 				if expected := tc.collapsed_field_expected_type(raw_arg.value, collapsed_target) {
-					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(arg_id, expected, true)
+					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(arg_id, expected, true, .call_arg)
 				} else {
-					tc.ownership_check_node_with_deferred_aggregate_consumption(arg_id)
+					tc.ownership_check_node_with_deferred_aggregate_consumption(arg_id, .call_arg)
 				}
 			} $else {
 				if expected := tc.collapsed_field_expected_type(raw_arg.value, collapsed_target) {
@@ -15547,13 +15629,13 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				tc.register_synth_type(check_arg_id, expected_for_check)
 			}
 			$if ownership ? {
-				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(check_arg_id, expected_for_check, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i))
+				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(check_arg_id, expected_for_check, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i), .call_arg)
 			} $else {
 				tc.check_node_with_expected_context(check_arg_id, expected_for_check)
 			}
 		} else {
 			$if ownership ? {
-				tc.ownership_check_node_with_aggregate_consumption_mode(check_arg_id, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i))
+				tc.ownership_check_node_with_aggregate_consumption_mode(check_arg_id, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i), .call_arg)
 			} $else {
 				tc.check_node(check_arg_id)
 			}
@@ -15686,6 +15768,15 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				continue
 			}
 			if actual is Array {
+				arg_node := tc.a.node(arg_id)
+				if arg_node.kind == .ident && !arg_node.pos.is_valid()
+					&& arg_node.value.starts_with('__varargs_')
+					&& (tc.receiver_compatible(actual.elem_type, elem_type)
+						|| tc.type_compatible(actual.elem_type, elem_type)) {
+					// A lowered, already packed variadic tail is a valid argument.
+					tc.pop_array_dsl_scope(has_dsl_scope)
+					continue
+				}
 				if _ := tc.current_variadic_param_elem_name(arg_id) {
 					target_generic_params := tc.fn_generic_params[info.name] or { []u32{} }
 					is_generic_method := info.has_receiver && target_generic_params.len > 0
@@ -20903,7 +20994,7 @@ fn (tc &TypeChecker) expr_is_bare_array_literal(id flat.NodeId) bool {
 		return true
 	}
 	if node.kind == .ident {
-		for cand in [tc.qualify_name(node.value), node.value] {
+		for cand in [tc.qualify_const_name(node.value), node.value] {
 			expr_id := tc.const_exprs[cand] or { continue }
 			if tc.valid_node_id(expr_id) {
 				return tc.a.nodes[int(expr_id)].kind == .array_literal
@@ -22244,4 +22335,15 @@ fn (mut tc TypeChecker) pop_array_dsl_scope(active bool) {
 	if active {
 		tc.pop_scope()
 	}
+}
+
+fn (mut tc TypeChecker) returned_boxed_payload_local_storage(source OwnershipCallResultSource) ?string {
+	$if ownership ? {
+		for name in tc.ownership_boxed_payload_borrow_sources(source.arg_id, source.source_suffix, 0) {
+			if local := tc.returned_receiver_local_storage_name(name) {
+				return local
+			}
+		}
+	}
+	return none
 }

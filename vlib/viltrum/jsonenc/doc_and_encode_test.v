@@ -83,6 +83,20 @@ fn test_doc_round_trips_values_as_they_came() {
 	assert root.at(2).as_f64() == 5e-324
 }
 
+// write_doc keeps 64 open arrays and objects on its own stack and recurses past that.
+fn test_doc_writes_documents_deeper_than_its_stack() {
+	mut t := RoundTrip{}
+	mut s := ''
+	for i in 0 .. 300 {
+		s += if i % 2 == 0 { '[1,' } else { '{"a":[],"b":' }
+	}
+	s += '"x"'
+	for i := 299; i >= 0; i-- {
+		s += if i % 2 == 0 { ',{}]' } else { '}' }
+	}
+	assert t.round_trip(s)? == s
+}
+
 fn test_doc_decodes_strings() {
 	mut t := RoundTrip{}
 	assert t.round_trip(r'["Arena","\"\\\/\b\f\n\r\t","é价","🚀","\u0000"]')? == '["Arena","\\"\\\\/\\b\\f\\n\\r\\t","é价","🚀","\\u0000"]'
@@ -242,8 +256,9 @@ fn test_doc_fuzz() {
 	}
 }
 
-// The float fast paths (Clinger's on reading, plain decimals on writing) against strtod,
-// on short decimals of every scale and on doubles from random bits.
+// The float paths (Clinger's and Eisel-Lemire's on reading, plain decimals and Grisu2
+// on writing) against strtod, on decimals of up to 15 and of 16 to 20 digits at every
+// scale the table covers and past it, and on doubles from random bits.
 // On Linux only: msvcrt's printf and strtod, which the slow paths use, miss some
 // roundings (599771929095915e2 is a tie strtod rounds the wrong way).
 fn test_doc_floats_read_and_write_exactly() {
@@ -256,13 +271,23 @@ fn test_doc_floats_read_and_write_exactly() {
 	mut out := []u8{}
 	for n in 0 .. iters {
 		mut f := 0.0
-		if n % 2 == 0 {
-			digits := rand.u64n(1000000000000000) or { 0 }
-			scale := (rand.intn(60) or { 0 }) - 30
-			s := '${digits}e${scale}'
+		if n % 3 != 2 {
+			mut s := ''
+			if n % 3 == 0 {
+				digits := rand.u64n(1000000000000000) or { 0 }
+				s = '${digits}e${(rand.intn(60) or { 0 }) - 30}'
+			} else {
+				// 16 to 20 significant digits, as 17-digit doubles are written
+				hi := rand.u64n(10000000000) or { 0 } + 1
+				lo := rand.u64n(1000000000) or { 0 }
+				s = '${hi}${lo:09}${'0'.repeat(rand.intn(2) or { 0 })}e${(rand.intn(160) or { 0 }) - 90}'
+				if n % 7 == 0 {
+					s = '0.${s.replace('e', 'E')}'
+				}
+			}
 			doc := d.parse('[${s}]'.bytes()) or { panic('not taken: ${s}') }
 			f = doc.at(0).as_f64()
-			assert f == C.strtod(&char(s.str), unsafe { nil }), s
+			assert math.f64_bits(f) == math.f64_bits(C.strtod(&char(s.str), unsafe { nil })), s
 		} else {
 			f = math.f64_from_bits(rand.u64())
 			if math.is_nan(f) || math.is_inf(f, 0) {
@@ -276,7 +301,59 @@ fn test_doc_floats_read_and_write_exactly() {
 		back := d.parse(out) or { panic('wrote what it does not take: ${out.bytestr()}') }
 		assert back.at(0).kind() == .float, out.bytestr()
 		assert math.f64_bits(back.at(0).as_f64()) == math.f64_bits(f), out.bytestr()
+		text := out[1..out.len - 1].bytestr()
+		assert math.f64_bits(C.strtod(&char(text.str), unsafe { nil })) == math.f64_bits(f), text
 	}
+}
+
+// Doubles at the edges, written by Grisu2 and read back by the parser and by strtod.
+fn test_doc_float_edges() {
+	mut d := jsondoc.Doc{}
+	for s in ['0.30000000000000004', '5e-324', '2.2250738585072014e-308', '1.7976931348623157e308',
+		'1e21', '1e22', '123456789012345680000.0', '9007199254740993.5', '0.1', '-2.5E-3', '1.255E+2',
+		'-1.5e-7', '4.35e-7', '0.000001', '1e-7', '1234567.8901234567'] {
+		doc := d.parse('[${s}]'.bytes()) or { panic('not taken: ${s}') }
+		f := doc.at(0).as_f64()
+		$if linux {
+			assert math.f64_bits(f) == math.f64_bits(C.strtod(&char(s.str), unsafe { nil })), s
+		}
+		mut out := []u8{}
+		_ = write_doc_float(mut out, f)
+		back := d.parse(out) or { panic('wrote what it does not take: ${out.bytestr()}') }
+		assert back.kind() == .float, out.bytestr()
+		assert math.f64_bits(back.as_f64()) == math.f64_bits(f), '${s} -> ${out.bytestr()}'
+	}
+}
+
+// A float of up to 19 significant digits below 10^308 is kept as the decimal it was read
+// as and written back with those digits; others, and floats made in code, as doubles.
+fn test_doc_keeps_parsed_floats_as_decimals() {
+	mut d := jsondoc.Doc{}
+	root := d.parse('[1.50,-0.0,-2.7,1.5e300,4.35e-7,1e308,12345678901234567890.5]'.bytes())?
+	m, e, neg, ok := root.at(0).as_decimal()
+	assert ok && m == 150 && e == -2 && !neg
+	_, _, neg1, ok1 := root.at(1).as_decimal()
+	assert ok1 && neg1
+	assert math.signbit(root.at(1).as_f64())
+	assert root.at(2).as_int() == -2
+	assert root.at(3).as_f64() == 1.5e300
+	assert root.at(4).as_f64() == 4.35e-7
+	_, _, _, ok5 := root.at(5).as_decimal() // 10^308: past where decimals are kept
+	assert !ok5 && root.at(5).as_f64() == 1e308
+	_, _, _, ok6 := root.at(6).as_decimal() // 21 significant digits
+	assert !ok6 && root.at(6).kind() == .float
+	_, _, _, ok7 := d.new_float(1.5).as_decimal()
+	assert !ok7
+	mut out := []u8{}
+	encode_into(mut out, root)
+	assert out.bytestr().starts_with('[1.50,-0.0,-2.7,1.5e300,4.35e-7,1e308,'), out.bytestr()
+	back := d.parse(out)?
+	assert back.at(6).as_f64() == 12345678901234567890.5
+	// 19 digits and a power of ten come back with zeros past the 19th digit, which still
+	// read as the same decimal: written again, the text is the same
+	mut t := RoundTrip{}
+	assert t.round_trip('[1234567901234567890e1]')? == '[12345679012345678900.0]'
+	assert t.round_trip('[12345679012345678900.0]')? == '[12345679012345678900.0]'
 }
 
 fn test_doc_parses_again_without_growing() {
@@ -295,6 +372,42 @@ fn test_doc_parses_again_without_growing() {
 		encode_into(mut out, root)
 	}
 	assert gc_heap_usage().bytes_since_gc == before
+}
+
+// Decoding an object into a map is bounded at max_decoded_map_keys members, so one object
+// cannot cost the map an unbounded amount of work. These check the bound with plain keys.
+
+fn object_of(keys []string) string {
+	mut parts := []string{cap: keys.len}
+	for key in keys {
+		parts << '"${key}":1'
+	}
+	return '{' + parts.join(',') + '}'
+}
+
+fn decode_object_to_map(src string) !map[string]int {
+	mut d := jsondoc.Doc{}
+	v := d.parse(src.bytes()) or { return error('not JSON') }
+	mut m := map[string]int{}
+	v.decode(mut m)!
+	return m
+}
+
+// An object past the limit is refused.
+fn test_too_many_keys_are_refused() {
+	keys := []string{len: jsondoc.max_decoded_map_keys + 1, init: 'user-${index}'}
+	if _ := decode_object_to_map(object_of(keys)) {
+		assert false, 'decoded an over-limit object'
+	}
+}
+
+// An object at the limit still decodes.
+fn test_keys_at_the_limit_decode() {
+	keys := []string{len: jsondoc.max_decoded_map_keys, init: 'user-${index}'}
+	m := decode_object_to_map(object_of(keys))!
+	assert m.len == jsondoc.max_decoded_map_keys
+	assert m['user-0'] == 1
+	assert m['user-${jsondoc.max_decoded_map_keys - 1}'] == 1
 }
 
 struct Rating {
@@ -565,9 +678,37 @@ fn test_escapes_are_found_at_every_offset() {
 	check_encoding(clean, '"' + clean + '"')
 }
 
+// Short strings and the tail of long ones take other paths than the eight-byte turns:
+// every length, with an escape at every offset and with none.
+fn test_escapes_are_found_in_strings_of_every_length() {
+	for n in 0 .. 21 {
+		plain := 'b'.repeat(n)
+		check_encoding(plain, '"' + plain + '"')
+		for at in 0 .. n {
+			for c, want in {
+				u8(`"`):  '\\"'
+				u8(0x1f): '\\u001f'
+			} {
+				mut b := []u8{len: n, init: `b`}
+				b[at] = c
+				check_encoding(b.bytestr(), '"' + 'b'.repeat(at) + want + 'b'.repeat(n - 1 - at) +
+					'"')
+			}
+			// and a second escape after it: the scan resumes past the first
+			for at2 in at + 1 .. n {
+				mut b := []u8{len: n, init: `b`}
+				b[at] = `"`
+				b[at2] = `\n`
+				check_encoding(b.bytestr(), '"' + 'b'.repeat(at) + '\\"' + 'b'.repeat(at2 - at - 1) +
+					'\\n' + 'b'.repeat(n - 1 - at2) + '"')
+			}
+		}
+	}
+}
+
 fn test_integers_at_every_digit_count() {
 	mut p := u64(1)
-	for _ in 0 .. 19 {
+	for _ in 0 .. 20 {
 		for v in [p - 1, p, p + 1]! {
 			check_encoding(v, v.str())
 		}
@@ -609,4 +750,24 @@ fn test_encoding_allocates_nothing() {
 		encode_into(mut out, 3.25)
 	}
 	assert u64(gc_heap_usage().total_bytes) - before == 0
+}
+
+// With .attributes, that is: V 0.5.2's .attrs is an array on every use.
+fn test_attributes_allocate_nothing() {
+	$if new_int ? {
+		w := WithRaw{
+			id:   1
+			tags: '[]'
+		}
+		mut out := []u8{cap: 4096}
+		encode_into(mut out, w)
+		before := u64(gc_heap_usage().total_bytes)
+		for _ in 0 .. 10000 {
+			unsafe {
+				out.len = 0
+			}
+			encode_into(mut out, w)
+		}
+		assert u64(gc_heap_usage().total_bytes) - before == 0
+	}
 }

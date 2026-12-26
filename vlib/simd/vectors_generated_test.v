@@ -23,6 +23,12 @@ fn check_mask(label string, got []bool, want []bool) {
 	assert got == want, label
 }
 
+// aligned_offset returns the first element index at or after addr that is a
+// multiple of align, for a slice whose elements start at addr.
+fn aligned_offset(addr u64, align int, elem_size int) int {
+	return int((u64(align) - addr % u64(align)) % u64(align)) / elem_size
+}
+
 fn pool_f32(seed u64, edges []f32) []f32 {
 	mut r := edges.clone()
 	mut st := seed
@@ -42,6 +48,24 @@ fn check_f32(label string, got []f32, want []f32) {
 	for i in 0 .. got.len {
 		assert same_f32(got[i], want[i]), '${label}: lane ${i}: got ${got[i]}, want ${want[i]}'
 	}
+}
+
+fn narrow_f32(seed u64) []f32 {
+	mut r := []f32{}
+	mut st := seed
+	for r.len < 48 {
+		st = st * 6364136223846793005 + 1442695040888963407
+		r << f32(f64(st >> 40) / 16777216.0 - 0.5) * 4
+	}
+	return r
+}
+
+fn ref_fma_f32(a []f32, b []f32, c []f32) []f32 {
+	mut r := []f32{len: a.len}
+	for i in 0 .. a.len {
+		r[i] = f32(f64(a[i]) * f64(b[i]) + f64(c[i]))
+	}
+	return r
 }
 
 fn ref2_f32(op string, a []f32, b []f32) []f32 {
@@ -198,6 +222,24 @@ fn check_f64(label string, got []f64, want []f64) {
 	for i in 0 .. got.len {
 		assert same_f64(got[i], want[i]), '${label}: lane ${i}: got ${got[i]}, want ${want[i]}'
 	}
+}
+
+fn narrow_f64(seed u64) []f64 {
+	mut r := []f64{}
+	mut st := seed
+	for r.len < 48 {
+		st = st * 6364136223846793005 + 1442695040888963407
+		r << (f64(st >> 11) / 9007199254740992.0 - 0.5) * 4
+	}
+	return r
+}
+
+fn ref_fma_f64(a []f64, b []f64, c []f64) []f64 {
+	mut r := []f64{len: a.len}
+	for i in 0 .. a.len {
+		r[i] = math.fma(a[i], b[i], c[i])
+	}
+	return r
 }
 
 fn ref2_f64(op string, a []f64, b []f64) []f64 {
@@ -1257,6 +1299,14 @@ fn test_mask8x8() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u8(0)
+		for i in 0 .. 8 {
+			if p[i] {
+				want_bits |= u8(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x8 and', m.and(o).to_array()[..], []bool{len: 8, init: p[index] && q[index]})
 		check_mask('Mask8x8 or', m.or(o).to_array()[..], []bool{len: 8, init: p[index] || q[index]})
 		check_mask('Mask8x8 xor', m.xor(o).to_array()[..], []bool{len: 8, init: p[index] != q[index]})
@@ -1266,8 +1316,20 @@ fn test_mask8x8() {
 		assert mm[7] == !p[7]
 		assert mm[0] == (p[0] != (7 == 0))
 	}
+	for i in 0 .. 8 {
+		mut one := simd.splat_mask8x8(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask8x8 lane ${i} set'
+		mut rest := simd.splat_mask8x8(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 7, 'Mask8x8 lane ${i} clear'
+		assert one.bitmask() == u8(1) << i
+		assert rest.bitmask() == ~(u8(1) << i)
+	}
 	assert simd.splat_mask8x8(true).all()
+	assert simd.splat_mask8x8(true).count() == 8
 	assert !simd.splat_mask8x8(false).any()
+	assert simd.splat_mask8x8(false).count() == 0
 }
 
 fn test_mask8x16() {
@@ -1286,6 +1348,14 @@ fn test_mask8x16() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u16(0)
+		for i in 0 .. 16 {
+			if p[i] {
+				want_bits |= u16(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x16 and', m.and(o).to_array()[..], []bool{len: 16, init: p[index] && q[index]})
 		check_mask('Mask8x16 or', m.or(o).to_array()[..], []bool{len: 16, init: p[index] || q[index]})
 		check_mask('Mask8x16 xor', m.xor(o).to_array()[..], []bool{len: 16, init: p[index] != q[index]})
@@ -1295,8 +1365,20 @@ fn test_mask8x16() {
 		assert mm[15] == !p[15]
 		assert mm[0] == (p[0] != (15 == 0))
 	}
+	for i in 0 .. 16 {
+		mut one := simd.splat_mask8x16(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask8x16 lane ${i} set'
+		mut rest := simd.splat_mask8x16(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 15, 'Mask8x16 lane ${i} clear'
+		assert one.bitmask() == u16(1) << i
+		assert rest.bitmask() == ~(u16(1) << i)
+	}
 	assert simd.splat_mask8x16(true).all()
+	assert simd.splat_mask8x16(true).count() == 16
 	assert !simd.splat_mask8x16(false).any()
+	assert simd.splat_mask8x16(false).count() == 0
 }
 
 fn test_mask8x32() {
@@ -1315,6 +1397,14 @@ fn test_mask8x32() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u32(0)
+		for i in 0 .. 32 {
+			if p[i] {
+				want_bits |= u32(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x32 and', m.and(o).to_array()[..], []bool{len: 32, init: p[index] && q[index]})
 		check_mask('Mask8x32 or', m.or(o).to_array()[..], []bool{len: 32, init: p[index] || q[index]})
 		check_mask('Mask8x32 xor', m.xor(o).to_array()[..], []bool{len: 32, init: p[index] != q[index]})
@@ -1324,8 +1414,20 @@ fn test_mask8x32() {
 		assert mm[31] == !p[31]
 		assert mm[0] == (p[0] != (31 == 0))
 	}
+	for i in 0 .. 32 {
+		mut one := simd.splat_mask8x32(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask8x32 lane ${i} set'
+		mut rest := simd.splat_mask8x32(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 31, 'Mask8x32 lane ${i} clear'
+		assert one.bitmask() == u32(1) << i
+		assert rest.bitmask() == ~(u32(1) << i)
+	}
 	assert simd.splat_mask8x32(true).all()
+	assert simd.splat_mask8x32(true).count() == 32
 	assert !simd.splat_mask8x32(false).any()
+	assert simd.splat_mask8x32(false).count() == 0
 }
 
 fn test_mask8x64() {
@@ -1344,6 +1446,14 @@ fn test_mask8x64() {
 		assert m.all() == p.all(it)
 		assert m.any() == p.any(it)
 		assert m.count() == p.filter(it).len
+		mut want_bits := u64(0)
+		for i in 0 .. 64 {
+			if p[i] {
+				want_bits |= u64(1) << i
+			}
+		}
+		assert m.bitmask() == want_bits
+		assert m.and(o).bitmask() == m.bitmask() & o.bitmask()
 		check_mask('Mask8x64 and', m.and(o).to_array()[..], []bool{len: 64, init: p[index] && q[index]})
 		check_mask('Mask8x64 or', m.or(o).to_array()[..], []bool{len: 64, init: p[index] || q[index]})
 		check_mask('Mask8x64 xor', m.xor(o).to_array()[..], []bool{len: 64, init: p[index] != q[index]})
@@ -1353,8 +1463,20 @@ fn test_mask8x64() {
 		assert mm[63] == !p[63]
 		assert mm[0] == (p[0] != (63 == 0))
 	}
+	for i in 0 .. 64 {
+		mut one := simd.splat_mask8x64(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask8x64 lane ${i} set'
+		mut rest := simd.splat_mask8x64(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 63, 'Mask8x64 lane ${i} clear'
+		assert one.bitmask() == u64(1) << i
+		assert rest.bitmask() == ~(u64(1) << i)
+	}
 	assert simd.splat_mask8x64(true).all()
+	assert simd.splat_mask8x64(true).count() == 64
 	assert !simd.splat_mask8x64(false).any()
+	assert simd.splat_mask8x64(false).count() == 0
 }
 
 fn test_mask16x4() {
@@ -1382,8 +1504,18 @@ fn test_mask16x4() {
 		assert mm[3] == !p[3]
 		assert mm[0] == (p[0] != (3 == 0))
 	}
+	for i in 0 .. 4 {
+		mut one := simd.splat_mask16x4(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask16x4 lane ${i} set'
+		mut rest := simd.splat_mask16x4(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 3, 'Mask16x4 lane ${i} clear'
+	}
 	assert simd.splat_mask16x4(true).all()
+	assert simd.splat_mask16x4(true).count() == 4
 	assert !simd.splat_mask16x4(false).any()
+	assert simd.splat_mask16x4(false).count() == 0
 }
 
 fn test_mask16x8() {
@@ -1411,8 +1543,18 @@ fn test_mask16x8() {
 		assert mm[7] == !p[7]
 		assert mm[0] == (p[0] != (7 == 0))
 	}
+	for i in 0 .. 8 {
+		mut one := simd.splat_mask16x8(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask16x8 lane ${i} set'
+		mut rest := simd.splat_mask16x8(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 7, 'Mask16x8 lane ${i} clear'
+	}
 	assert simd.splat_mask16x8(true).all()
+	assert simd.splat_mask16x8(true).count() == 8
 	assert !simd.splat_mask16x8(false).any()
+	assert simd.splat_mask16x8(false).count() == 0
 }
 
 fn test_mask16x16() {
@@ -1440,8 +1582,18 @@ fn test_mask16x16() {
 		assert mm[15] == !p[15]
 		assert mm[0] == (p[0] != (15 == 0))
 	}
+	for i in 0 .. 16 {
+		mut one := simd.splat_mask16x16(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask16x16 lane ${i} set'
+		mut rest := simd.splat_mask16x16(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 15, 'Mask16x16 lane ${i} clear'
+	}
 	assert simd.splat_mask16x16(true).all()
+	assert simd.splat_mask16x16(true).count() == 16
 	assert !simd.splat_mask16x16(false).any()
+	assert simd.splat_mask16x16(false).count() == 0
 }
 
 fn test_mask16x32() {
@@ -1469,8 +1621,18 @@ fn test_mask16x32() {
 		assert mm[31] == !p[31]
 		assert mm[0] == (p[0] != (31 == 0))
 	}
+	for i in 0 .. 32 {
+		mut one := simd.splat_mask16x32(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask16x32 lane ${i} set'
+		mut rest := simd.splat_mask16x32(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 31, 'Mask16x32 lane ${i} clear'
+	}
 	assert simd.splat_mask16x32(true).all()
+	assert simd.splat_mask16x32(true).count() == 32
 	assert !simd.splat_mask16x32(false).any()
+	assert simd.splat_mask16x32(false).count() == 0
 }
 
 fn test_mask32x2() {
@@ -1498,8 +1660,18 @@ fn test_mask32x2() {
 		assert mm[1] == !p[1]
 		assert mm[0] == (p[0] != (1 == 0))
 	}
+	for i in 0 .. 2 {
+		mut one := simd.splat_mask32x2(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask32x2 lane ${i} set'
+		mut rest := simd.splat_mask32x2(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 1, 'Mask32x2 lane ${i} clear'
+	}
 	assert simd.splat_mask32x2(true).all()
+	assert simd.splat_mask32x2(true).count() == 2
 	assert !simd.splat_mask32x2(false).any()
+	assert simd.splat_mask32x2(false).count() == 0
 }
 
 fn test_mask32x4() {
@@ -1527,8 +1699,18 @@ fn test_mask32x4() {
 		assert mm[3] == !p[3]
 		assert mm[0] == (p[0] != (3 == 0))
 	}
+	for i in 0 .. 4 {
+		mut one := simd.splat_mask32x4(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask32x4 lane ${i} set'
+		mut rest := simd.splat_mask32x4(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 3, 'Mask32x4 lane ${i} clear'
+	}
 	assert simd.splat_mask32x4(true).all()
+	assert simd.splat_mask32x4(true).count() == 4
 	assert !simd.splat_mask32x4(false).any()
+	assert simd.splat_mask32x4(false).count() == 0
 }
 
 fn test_mask32x8() {
@@ -1556,8 +1738,18 @@ fn test_mask32x8() {
 		assert mm[7] == !p[7]
 		assert mm[0] == (p[0] != (7 == 0))
 	}
+	for i in 0 .. 8 {
+		mut one := simd.splat_mask32x8(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask32x8 lane ${i} set'
+		mut rest := simd.splat_mask32x8(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 7, 'Mask32x8 lane ${i} clear'
+	}
 	assert simd.splat_mask32x8(true).all()
+	assert simd.splat_mask32x8(true).count() == 8
 	assert !simd.splat_mask32x8(false).any()
+	assert simd.splat_mask32x8(false).count() == 0
 }
 
 fn test_mask32x16() {
@@ -1585,8 +1777,18 @@ fn test_mask32x16() {
 		assert mm[15] == !p[15]
 		assert mm[0] == (p[0] != (15 == 0))
 	}
+	for i in 0 .. 16 {
+		mut one := simd.splat_mask32x16(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask32x16 lane ${i} set'
+		mut rest := simd.splat_mask32x16(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 15, 'Mask32x16 lane ${i} clear'
+	}
 	assert simd.splat_mask32x16(true).all()
+	assert simd.splat_mask32x16(true).count() == 16
 	assert !simd.splat_mask32x16(false).any()
+	assert simd.splat_mask32x16(false).count() == 0
 }
 
 fn test_mask64x2() {
@@ -1614,8 +1816,18 @@ fn test_mask64x2() {
 		assert mm[1] == !p[1]
 		assert mm[0] == (p[0] != (1 == 0))
 	}
+	for i in 0 .. 2 {
+		mut one := simd.splat_mask64x2(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask64x2 lane ${i} set'
+		mut rest := simd.splat_mask64x2(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 1, 'Mask64x2 lane ${i} clear'
+	}
 	assert simd.splat_mask64x2(true).all()
+	assert simd.splat_mask64x2(true).count() == 2
 	assert !simd.splat_mask64x2(false).any()
+	assert simd.splat_mask64x2(false).count() == 0
 }
 
 fn test_mask64x4() {
@@ -1643,8 +1855,18 @@ fn test_mask64x4() {
 		assert mm[3] == !p[3]
 		assert mm[0] == (p[0] != (3 == 0))
 	}
+	for i in 0 .. 4 {
+		mut one := simd.splat_mask64x4(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask64x4 lane ${i} set'
+		mut rest := simd.splat_mask64x4(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 3, 'Mask64x4 lane ${i} clear'
+	}
 	assert simd.splat_mask64x4(true).all()
+	assert simd.splat_mask64x4(true).count() == 4
 	assert !simd.splat_mask64x4(false).any()
+	assert simd.splat_mask64x4(false).count() == 0
 }
 
 fn test_mask64x8() {
@@ -1672,8 +1894,18 @@ fn test_mask64x8() {
 		assert mm[7] == !p[7]
 		assert mm[0] == (p[0] != (7 == 0))
 	}
+	for i in 0 .. 8 {
+		mut one := simd.splat_mask64x8(false)
+		one[i] = true
+		assert one.any() && !one.all() && one.count() == 1, 'Mask64x8 lane ${i} set'
+		mut rest := simd.splat_mask64x8(true)
+		rest[i] = false
+		assert rest.any() && !rest.all() && rest.count() == 7, 'Mask64x8 lane ${i} clear'
+	}
 	assert simd.splat_mask64x8(true).all()
+	assert simd.splat_mask64x8(true).count() == 8
 	assert !simd.splat_mask64x8(false).any()
+	assert simd.splat_mask64x8(false).count() == 0
 }
 
 fn test_f32x2() {
@@ -1685,6 +1917,18 @@ fn test_f32x2() {
 		1e20, -1e20, f32(math.nan()), f32(math.inf(1)), f32(math.inf(-1)), -0.5, 0.75, -1.0, 9.2e18,
 		-9.3e18, 1.9e19, 2.5])
 	nz := b
+	mut abuf := a.clone()
+	abuf << []f32{len: 8}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 8, int(sizeof(f32)))
+	va2 := simd.load_f32x2_aligned_at(abuf, aoff)
+	check_f32('F32x2 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 2])
+	mut adst := []f32{len: 4}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 8, int(sizeof(f32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_f32('F32x2 store_aligned_at', adst[doff..doff + 2], abuf[aoff..aoff + 2])
+	wx := narrow_f32(7)
+	wy := narrow_f32(8)
+	wz := narrow_f32(9)
 	for off := 0; off + 2 <= a.len; off += 3 {
 		x := a[off..off + 2]
 		y := b[off..off + 2]
@@ -1704,6 +1948,11 @@ fn test_f32x2() {
 		check_f32('F32x2 minimum', va.minimum(vb).to_array()[..], ref2_f32('min', x, y))
 		check_f32('F32x2 maximum', va.maximum(vb).to_array()[..], ref2_f32('max', x, y))
 		check_f32('F32x2 mul_add', va.mul_add(vb, vz).to_array()[..], ref2_f32('add', ref2_f32('mul', x, y), z))
+		ws := off % (wx.len - 1)
+		vx2 := simd.load_f32x2_at(wx, ws)
+		vy2 := simd.load_f32x2_at(wy, ws)
+		vz2 := simd.load_f32x2_at(wz, ws)
+		check_f32('F32x2 fma', vx2.fma(vy2, vz2).to_array()[..], ref_fma_f32(wx[ws..ws + 2], wy[ws..ws + 2], wz[ws..ws + 2]))
 		check_f32('F32x2 neg', va.neg().to_array()[..], ref1_f32('neg', x))
 		check_f32('F32x2 abs', va.abs().to_array()[..], ref1_f32('abs', x))
 		check_f32('F32x2 sqrt', va.sqrt().to_array()[..], ref1_f32('sqrt', x))
@@ -1776,6 +2025,18 @@ fn test_f32x4() {
 		1e20, -1e20, f32(math.nan()), f32(math.inf(1)), f32(math.inf(-1)), -0.5, 0.75, -1.0, 9.2e18,
 		-9.3e18, 1.9e19, 2.5])
 	nz := b
+	mut abuf := a.clone()
+	abuf << []f32{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(f32)))
+	va2 := simd.load_f32x4_aligned_at(abuf, aoff)
+	check_f32('F32x4 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 4])
+	mut adst := []f32{len: 8}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(f32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_f32('F32x4 store_aligned_at', adst[doff..doff + 4], abuf[aoff..aoff + 4])
+	wx := narrow_f32(13)
+	wy := narrow_f32(14)
+	wz := narrow_f32(15)
 	for off := 0; off + 4 <= a.len; off += 3 {
 		x := a[off..off + 4]
 		y := b[off..off + 4]
@@ -1795,6 +2056,11 @@ fn test_f32x4() {
 		check_f32('F32x4 minimum', va.minimum(vb).to_array()[..], ref2_f32('min', x, y))
 		check_f32('F32x4 maximum', va.maximum(vb).to_array()[..], ref2_f32('max', x, y))
 		check_f32('F32x4 mul_add', va.mul_add(vb, vz).to_array()[..], ref2_f32('add', ref2_f32('mul', x, y), z))
+		ws := off % (wx.len - 3)
+		vx2 := simd.load_f32x4_at(wx, ws)
+		vy2 := simd.load_f32x4_at(wy, ws)
+		vz2 := simd.load_f32x4_at(wz, ws)
+		check_f32('F32x4 fma', vx2.fma(vy2, vz2).to_array()[..], ref_fma_f32(wx[ws..ws + 4], wy[ws..ws + 4], wz[ws..ws + 4]))
 		check_f32('F32x4 neg', va.neg().to_array()[..], ref1_f32('neg', x))
 		check_f32('F32x4 abs', va.abs().to_array()[..], ref1_f32('abs', x))
 		check_f32('F32x4 sqrt', va.sqrt().to_array()[..], ref1_f32('sqrt', x))
@@ -1867,6 +2133,18 @@ fn test_f32x8() {
 		1e20, -1e20, f32(math.nan()), f32(math.inf(1)), f32(math.inf(-1)), -0.5, 0.75, -1.0, 9.2e18,
 		-9.3e18, 1.9e19, 2.5])
 	nz := b
+	mut abuf := a.clone()
+	abuf << []f32{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(f32)))
+	va2 := simd.load_f32x8_aligned_at(abuf, aoff)
+	check_f32('F32x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []f32{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(f32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_f32('F32x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
+	wx := narrow_f32(25)
+	wy := narrow_f32(26)
+	wz := narrow_f32(27)
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -1886,6 +2164,11 @@ fn test_f32x8() {
 		check_f32('F32x8 minimum', va.minimum(vb).to_array()[..], ref2_f32('min', x, y))
 		check_f32('F32x8 maximum', va.maximum(vb).to_array()[..], ref2_f32('max', x, y))
 		check_f32('F32x8 mul_add', va.mul_add(vb, vz).to_array()[..], ref2_f32('add', ref2_f32('mul', x, y), z))
+		ws := off % (wx.len - 7)
+		vx2 := simd.load_f32x8_at(wx, ws)
+		vy2 := simd.load_f32x8_at(wy, ws)
+		vz2 := simd.load_f32x8_at(wz, ws)
+		check_f32('F32x8 fma', vx2.fma(vy2, vz2).to_array()[..], ref_fma_f32(wx[ws..ws + 8], wy[ws..ws + 8], wz[ws..ws + 8]))
 		check_f32('F32x8 neg', va.neg().to_array()[..], ref1_f32('neg', x))
 		check_f32('F32x8 abs', va.abs().to_array()[..], ref1_f32('abs', x))
 		check_f32('F32x8 sqrt', va.sqrt().to_array()[..], ref1_f32('sqrt', x))
@@ -1958,6 +2241,18 @@ fn test_f32x16() {
 		1e20, -1e20, f32(math.nan()), f32(math.inf(1)), f32(math.inf(-1)), -0.5, 0.75, -1.0, 9.2e18,
 		-9.3e18, 1.9e19, 2.5])
 	nz := b
+	mut abuf := a.clone()
+	abuf << []f32{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(f32)))
+	va2 := simd.load_f32x16_aligned_at(abuf, aoff)
+	check_f32('F32x16 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 16])
+	mut adst := []f32{len: 32}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(f32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_f32('F32x16 store_aligned_at', adst[doff..doff + 16], abuf[aoff..aoff + 16])
+	wx := narrow_f32(49)
+	wy := narrow_f32(50)
+	wz := narrow_f32(51)
 	for off := 0; off + 16 <= a.len; off += 3 {
 		x := a[off..off + 16]
 		y := b[off..off + 16]
@@ -1977,6 +2272,11 @@ fn test_f32x16() {
 		check_f32('F32x16 minimum', va.minimum(vb).to_array()[..], ref2_f32('min', x, y))
 		check_f32('F32x16 maximum', va.maximum(vb).to_array()[..], ref2_f32('max', x, y))
 		check_f32('F32x16 mul_add', va.mul_add(vb, vz).to_array()[..], ref2_f32('add', ref2_f32('mul', x, y), z))
+		ws := off % (wx.len - 15)
+		vx2 := simd.load_f32x16_at(wx, ws)
+		vy2 := simd.load_f32x16_at(wy, ws)
+		vz2 := simd.load_f32x16_at(wz, ws)
+		check_f32('F32x16 fma', vx2.fma(vy2, vz2).to_array()[..], ref_fma_f32(wx[ws..ws + 16], wy[ws..ws + 16], wz[ws..ws + 16]))
 		check_f32('F32x16 neg', va.neg().to_array()[..], ref1_f32('neg', x))
 		check_f32('F32x16 abs', va.abs().to_array()[..], ref1_f32('abs', x))
 		check_f32('F32x16 sqrt', va.sqrt().to_array()[..], ref1_f32('sqrt', x))
@@ -2048,6 +2348,18 @@ fn test_f64x2() {
 		1e20, -1e20, f64(math.nan()), f64(math.inf(1)), f64(math.inf(-1)), -0.5, 0.75, -1.0, 9.2e18,
 		-9.3e18, 1.9e19, 2.5])
 	nz := b
+	mut abuf := a.clone()
+	abuf << []f64{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(f64)))
+	va2 := simd.load_f64x2_aligned_at(abuf, aoff)
+	check_f64('F64x2 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 2])
+	mut adst := []f64{len: 4}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(f64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_f64('F64x2 store_aligned_at', adst[doff..doff + 2], abuf[aoff..aoff + 2])
+	wx := narrow_f64(7)
+	wy := narrow_f64(8)
+	wz := narrow_f64(9)
 	for off := 0; off + 2 <= a.len; off += 3 {
 		x := a[off..off + 2]
 		y := b[off..off + 2]
@@ -2067,6 +2379,11 @@ fn test_f64x2() {
 		check_f64('F64x2 minimum', va.minimum(vb).to_array()[..], ref2_f64('min', x, y))
 		check_f64('F64x2 maximum', va.maximum(vb).to_array()[..], ref2_f64('max', x, y))
 		check_f64('F64x2 mul_add', va.mul_add(vb, vz).to_array()[..], ref2_f64('add', ref2_f64('mul', x, y), z))
+		ws := off % (wx.len - 1)
+		vx2 := simd.load_f64x2_at(wx, ws)
+		vy2 := simd.load_f64x2_at(wy, ws)
+		vz2 := simd.load_f64x2_at(wz, ws)
+		check_f64('F64x2 fma', vx2.fma(vy2, vz2).to_array()[..], ref_fma_f64(wx[ws..ws + 2], wy[ws..ws + 2], wz[ws..ws + 2]))
 		check_f64('F64x2 neg', va.neg().to_array()[..], ref1_f64('neg', x))
 		check_f64('F64x2 abs', va.abs().to_array()[..], ref1_f64('abs', x))
 		check_f64('F64x2 sqrt', va.sqrt().to_array()[..], ref1_f64('sqrt', x))
@@ -2139,6 +2456,18 @@ fn test_f64x4() {
 		1e20, -1e20, f64(math.nan()), f64(math.inf(1)), f64(math.inf(-1)), -0.5, 0.75, -1.0, 9.2e18,
 		-9.3e18, 1.9e19, 2.5])
 	nz := b
+	mut abuf := a.clone()
+	abuf << []f64{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(f64)))
+	va2 := simd.load_f64x4_aligned_at(abuf, aoff)
+	check_f64('F64x4 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 4])
+	mut adst := []f64{len: 8}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(f64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_f64('F64x4 store_aligned_at', adst[doff..doff + 4], abuf[aoff..aoff + 4])
+	wx := narrow_f64(13)
+	wy := narrow_f64(14)
+	wz := narrow_f64(15)
 	for off := 0; off + 4 <= a.len; off += 3 {
 		x := a[off..off + 4]
 		y := b[off..off + 4]
@@ -2158,6 +2487,11 @@ fn test_f64x4() {
 		check_f64('F64x4 minimum', va.minimum(vb).to_array()[..], ref2_f64('min', x, y))
 		check_f64('F64x4 maximum', va.maximum(vb).to_array()[..], ref2_f64('max', x, y))
 		check_f64('F64x4 mul_add', va.mul_add(vb, vz).to_array()[..], ref2_f64('add', ref2_f64('mul', x, y), z))
+		ws := off % (wx.len - 3)
+		vx2 := simd.load_f64x4_at(wx, ws)
+		vy2 := simd.load_f64x4_at(wy, ws)
+		vz2 := simd.load_f64x4_at(wz, ws)
+		check_f64('F64x4 fma', vx2.fma(vy2, vz2).to_array()[..], ref_fma_f64(wx[ws..ws + 4], wy[ws..ws + 4], wz[ws..ws + 4]))
 		check_f64('F64x4 neg', va.neg().to_array()[..], ref1_f64('neg', x))
 		check_f64('F64x4 abs', va.abs().to_array()[..], ref1_f64('abs', x))
 		check_f64('F64x4 sqrt', va.sqrt().to_array()[..], ref1_f64('sqrt', x))
@@ -2230,6 +2564,18 @@ fn test_f64x8() {
 		1e20, -1e20, f64(math.nan()), f64(math.inf(1)), f64(math.inf(-1)), -0.5, 0.75, -1.0, 9.2e18,
 		-9.3e18, 1.9e19, 2.5])
 	nz := b
+	mut abuf := a.clone()
+	abuf << []f64{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(f64)))
+	va2 := simd.load_f64x8_aligned_at(abuf, aoff)
+	check_f64('F64x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []f64{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(f64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_f64('F64x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
+	wx := narrow_f64(25)
+	wy := narrow_f64(26)
+	wz := narrow_f64(27)
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -2249,6 +2595,11 @@ fn test_f64x8() {
 		check_f64('F64x8 minimum', va.minimum(vb).to_array()[..], ref2_f64('min', x, y))
 		check_f64('F64x8 maximum', va.maximum(vb).to_array()[..], ref2_f64('max', x, y))
 		check_f64('F64x8 mul_add', va.mul_add(vb, vz).to_array()[..], ref2_f64('add', ref2_f64('mul', x, y), z))
+		ws := off % (wx.len - 7)
+		vx2 := simd.load_f64x8_at(wx, ws)
+		vy2 := simd.load_f64x8_at(wy, ws)
+		vz2 := simd.load_f64x8_at(wz, ws)
+		check_f64('F64x8 fma', vx2.fma(vy2, vz2).to_array()[..], ref_fma_f64(wx[ws..ws + 8], wy[ws..ws + 8], wz[ws..ws + 8]))
 		check_f64('F64x8 neg', va.neg().to_array()[..], ref1_f64('neg', x))
 		check_f64('F64x8 abs', va.abs().to_array()[..], ref1_f64('abs', x))
 		check_f64('F64x8 sqrt', va.sqrt().to_array()[..], ref1_f64('sqrt', x))
@@ -2317,6 +2668,15 @@ fn test_i8x8() {
 		0])
 	b := pool_i8(18, [i8(-1), 1, 1, -1, min_i8, max_i8, -1, 2, -2, min_i8, 0, 0])
 	nz := b.map(if it == 0 { i8(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i8{len: 8}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 8, int(sizeof(i8)))
+	va2 := simd.load_i8x8_aligned_at(abuf, aoff)
+	check_i8('I8x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []i8{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 8, int(sizeof(i8)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i8('I8x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -2408,6 +2768,15 @@ fn test_i8x16() {
 		0])
 	b := pool_i8(34, [i8(-1), 1, 1, -1, min_i8, max_i8, -1, 2, -2, min_i8, 0, 0])
 	nz := b.map(if it == 0 { i8(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i8{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(i8)))
+	va2 := simd.load_i8x16_aligned_at(abuf, aoff)
+	check_i8('I8x16 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 16])
+	mut adst := []i8{len: 32}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(i8)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i8('I8x16 store_aligned_at', adst[doff..doff + 16], abuf[aoff..aoff + 16])
 	for off := 0; off + 16 <= a.len; off += 3 {
 		x := a[off..off + 16]
 		y := b[off..off + 16]
@@ -2498,6 +2867,15 @@ fn test_i8x32() {
 		0])
 	b := pool_i8(66, [i8(-1), 1, 1, -1, min_i8, max_i8, -1, 2, -2, min_i8, 0, 0])
 	nz := b.map(if it == 0 { i8(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i8{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(i8)))
+	va2 := simd.load_i8x32_aligned_at(abuf, aoff)
+	check_i8('I8x32 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 32])
+	mut adst := []i8{len: 64}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(i8)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i8('I8x32 store_aligned_at', adst[doff..doff + 32], abuf[aoff..aoff + 32])
 	for off := 0; off + 32 <= a.len; off += 3 {
 		x := a[off..off + 32]
 		y := b[off..off + 32]
@@ -2588,6 +2966,15 @@ fn test_i8x64() {
 		0])
 	b := pool_i8(130, [i8(-1), 1, 1, -1, min_i8, max_i8, -1, 2, -2, min_i8, 0, 0])
 	nz := b.map(if it == 0 { i8(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i8{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(i8)))
+	va2 := simd.load_i8x64_aligned_at(abuf, aoff)
+	check_i8('I8x64 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 64])
+	mut adst := []i8{len: 128}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(i8)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i8('I8x64 store_aligned_at', adst[doff..doff + 64], abuf[aoff..aoff + 64])
 	for off := 0; off + 64 <= a.len; off += 3 {
 		x := a[off..off + 64]
 		y := b[off..off + 64]
@@ -2678,6 +3065,15 @@ fn test_i16x4() {
 		-2, 0])
 	b := pool_i16(10, [i16(-1), 1, 1, -1, min_i16, max_i16, -1, 2, -2, min_i16, 0, 0])
 	nz := b.map(if it == 0 { i16(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i16{len: 8}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 8, int(sizeof(i16)))
+	va2 := simd.load_i16x4_aligned_at(abuf, aoff)
+	check_i16('I16x4 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 4])
+	mut adst := []i16{len: 8}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 8, int(sizeof(i16)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i16('I16x4 store_aligned_at', adst[doff..doff + 4], abuf[aoff..aoff + 4])
 	for off := 0; off + 4 <= a.len; off += 3 {
 		x := a[off..off + 4]
 		y := b[off..off + 4]
@@ -2769,6 +3165,15 @@ fn test_i16x8() {
 		2, -2, 0])
 	b := pool_i16(18, [i16(-1), 1, 1, -1, min_i16, max_i16, -1, 2, -2, min_i16, 0, 0])
 	nz := b.map(if it == 0 { i16(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i16{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(i16)))
+	va2 := simd.load_i16x8_aligned_at(abuf, aoff)
+	check_i16('I16x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []i16{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(i16)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i16('I16x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -2860,6 +3265,15 @@ fn test_i16x16() {
 		2, -2, 0])
 	b := pool_i16(34, [i16(-1), 1, 1, -1, min_i16, max_i16, -1, 2, -2, min_i16, 0, 0])
 	nz := b.map(if it == 0 { i16(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i16{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(i16)))
+	va2 := simd.load_i16x16_aligned_at(abuf, aoff)
+	check_i16('I16x16 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 16])
+	mut adst := []i16{len: 32}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(i16)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i16('I16x16 store_aligned_at', adst[doff..doff + 16], abuf[aoff..aoff + 16])
 	for off := 0; off + 16 <= a.len; off += 3 {
 		x := a[off..off + 16]
 		y := b[off..off + 16]
@@ -2950,6 +3364,15 @@ fn test_i16x32() {
 		2, -2, 0])
 	b := pool_i16(66, [i16(-1), 1, 1, -1, min_i16, max_i16, -1, 2, -2, min_i16, 0, 0])
 	nz := b.map(if it == 0 { i16(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i16{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(i16)))
+	va2 := simd.load_i16x32_aligned_at(abuf, aoff)
+	check_i16('I16x32 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 32])
+	mut adst := []i16{len: 64}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(i16)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i16('I16x32 store_aligned_at', adst[doff..doff + 32], abuf[aoff..aoff + 32])
 	for off := 0; off + 32 <= a.len; off += 3 {
 		x := a[off..off + 32]
 		y := b[off..off + 32]
@@ -3040,6 +3463,15 @@ fn test_i32x2() {
 		-2, 0])
 	b := pool_i32(6, [i32(-1), 1, 1, -1, min_i32, max_i32, -1, 2, -2, min_i32, 0, 0])
 	nz := b.map(if it == 0 { i32(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i32{len: 8}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 8, int(sizeof(i32)))
+	va2 := simd.load_i32x2_aligned_at(abuf, aoff)
+	check_i32('I32x2 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 2])
+	mut adst := []i32{len: 4}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 8, int(sizeof(i32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i32('I32x2 store_aligned_at', adst[doff..doff + 2], abuf[aoff..aoff + 2])
 	for off := 0; off + 2 <= a.len; off += 3 {
 		x := a[off..off + 2]
 		y := b[off..off + 2]
@@ -3132,6 +3564,15 @@ fn test_i32x4() {
 		-2, 0])
 	b := pool_i32(10, [i32(-1), 1, 1, -1, min_i32, max_i32, -1, 2, -2, min_i32, 0, 0])
 	nz := b.map(if it == 0 { i32(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i32{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(i32)))
+	va2 := simd.load_i32x4_aligned_at(abuf, aoff)
+	check_i32('I32x4 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 4])
+	mut adst := []i32{len: 8}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(i32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i32('I32x4 store_aligned_at', adst[doff..doff + 4], abuf[aoff..aoff + 4])
 	for off := 0; off + 4 <= a.len; off += 3 {
 		x := a[off..off + 4]
 		y := b[off..off + 4]
@@ -3224,6 +3665,15 @@ fn test_i32x8() {
 		2, -2, 0])
 	b := pool_i32(18, [i32(-1), 1, 1, -1, min_i32, max_i32, -1, 2, -2, min_i32, 0, 0])
 	nz := b.map(if it == 0 { i32(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i32{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(i32)))
+	va2 := simd.load_i32x8_aligned_at(abuf, aoff)
+	check_i32('I32x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []i32{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(i32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i32('I32x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -3316,6 +3766,15 @@ fn test_i32x16() {
 		2, -2, 0])
 	b := pool_i32(34, [i32(-1), 1, 1, -1, min_i32, max_i32, -1, 2, -2, min_i32, 0, 0])
 	nz := b.map(if it == 0 { i32(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i32{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(i32)))
+	va2 := simd.load_i32x16_aligned_at(abuf, aoff)
+	check_i32('I32x16 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 16])
+	mut adst := []i32{len: 32}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(i32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i32('I32x16 store_aligned_at', adst[doff..doff + 16], abuf[aoff..aoff + 16])
 	for off := 0; off + 16 <= a.len; off += 3 {
 		x := a[off..off + 16]
 		y := b[off..off + 16]
@@ -3407,6 +3866,15 @@ fn test_i64x2() {
 		-2, 0])
 	b := pool_i64(6, [i64(-1), 1, 1, -1, min_i64, max_i64, -1, 2, -2, min_i64, 0, 0])
 	nz := b.map(if it == 0 { i64(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i64{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(i64)))
+	va2 := simd.load_i64x2_aligned_at(abuf, aoff)
+	check_i64('I64x2 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 2])
+	mut adst := []i64{len: 4}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(i64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i64('I64x2 store_aligned_at', adst[doff..doff + 2], abuf[aoff..aoff + 2])
 	for off := 0; off + 2 <= a.len; off += 3 {
 		x := a[off..off + 2]
 		y := b[off..off + 2]
@@ -3499,6 +3967,15 @@ fn test_i64x4() {
 		-2, 0])
 	b := pool_i64(10, [i64(-1), 1, 1, -1, min_i64, max_i64, -1, 2, -2, min_i64, 0, 0])
 	nz := b.map(if it == 0 { i64(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i64{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(i64)))
+	va2 := simd.load_i64x4_aligned_at(abuf, aoff)
+	check_i64('I64x4 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 4])
+	mut adst := []i64{len: 8}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(i64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i64('I64x4 store_aligned_at', adst[doff..doff + 4], abuf[aoff..aoff + 4])
 	for off := 0; off + 4 <= a.len; off += 3 {
 		x := a[off..off + 4]
 		y := b[off..off + 4]
@@ -3591,6 +4068,15 @@ fn test_i64x8() {
 		2, -2, 0])
 	b := pool_i64(18, [i64(-1), 1, 1, -1, min_i64, max_i64, -1, 2, -2, min_i64, 0, 0])
 	nz := b.map(if it == 0 { i64(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []i64{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(i64)))
+	va2 := simd.load_i64x8_aligned_at(abuf, aoff)
+	check_i64('I64x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []i64{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(i64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_i64('I64x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -3682,6 +4168,15 @@ fn test_u8x8() {
 	a := pool_u8(17, [u8(0), 1, max_u8, max_u8, max_u8 - 1, 2, max_u8 / 2, 0, 1])
 	b := pool_u8(18, [u8(1), max_u8, max_u8, 2, 0, max_u8, 3, 0, 0])
 	nz := b.map(if it == 0 { u8(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u8{len: 8}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 8, int(sizeof(u8)))
+	va2 := simd.load_u8x8_aligned_at(abuf, aoff)
+	check_u8('U8x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []u8{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 8, int(sizeof(u8)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u8('U8x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -3770,6 +4265,15 @@ fn test_u8x16() {
 	a := pool_u8(33, [u8(0), 1, max_u8, max_u8, max_u8 - 1, 2, max_u8 / 2, 0, 1])
 	b := pool_u8(34, [u8(1), max_u8, max_u8, 2, 0, max_u8, 3, 0, 0])
 	nz := b.map(if it == 0 { u8(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u8{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(u8)))
+	va2 := simd.load_u8x16_aligned_at(abuf, aoff)
+	check_u8('U8x16 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 16])
+	mut adst := []u8{len: 32}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(u8)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u8('U8x16 store_aligned_at', adst[doff..doff + 16], abuf[aoff..aoff + 16])
 	for off := 0; off + 16 <= a.len; off += 3 {
 		x := a[off..off + 16]
 		y := b[off..off + 16]
@@ -3857,6 +4361,15 @@ fn test_u8x32() {
 	a := pool_u8(65, [u8(0), 1, max_u8, max_u8, max_u8 - 1, 2, max_u8 / 2, 0, 1])
 	b := pool_u8(66, [u8(1), max_u8, max_u8, 2, 0, max_u8, 3, 0, 0])
 	nz := b.map(if it == 0 { u8(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u8{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(u8)))
+	va2 := simd.load_u8x32_aligned_at(abuf, aoff)
+	check_u8('U8x32 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 32])
+	mut adst := []u8{len: 64}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(u8)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u8('U8x32 store_aligned_at', adst[doff..doff + 32], abuf[aoff..aoff + 32])
 	for off := 0; off + 32 <= a.len; off += 3 {
 		x := a[off..off + 32]
 		y := b[off..off + 32]
@@ -3944,6 +4457,15 @@ fn test_u8x64() {
 	a := pool_u8(129, [u8(0), 1, max_u8, max_u8, max_u8 - 1, 2, max_u8 / 2, 0, 1])
 	b := pool_u8(130, [u8(1), max_u8, max_u8, 2, 0, max_u8, 3, 0, 0])
 	nz := b.map(if it == 0 { u8(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u8{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(u8)))
+	va2 := simd.load_u8x64_aligned_at(abuf, aoff)
+	check_u8('U8x64 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 64])
+	mut adst := []u8{len: 128}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(u8)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u8('U8x64 store_aligned_at', adst[doff..doff + 64], abuf[aoff..aoff + 64])
 	for off := 0; off + 64 <= a.len; off += 3 {
 		x := a[off..off + 64]
 		y := b[off..off + 64]
@@ -4031,6 +4553,15 @@ fn test_u16x4() {
 	a := pool_u16(9, [u16(0), 1, max_u16, max_u16, max_u16 - 1, 2, max_u16 / 2, 0, 1])
 	b := pool_u16(10, [u16(1), max_u16, max_u16, 2, 0, max_u16, 3, 0, 0])
 	nz := b.map(if it == 0 { u16(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u16{len: 8}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 8, int(sizeof(u16)))
+	va2 := simd.load_u16x4_aligned_at(abuf, aoff)
+	check_u16('U16x4 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 4])
+	mut adst := []u16{len: 8}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 8, int(sizeof(u16)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u16('U16x4 store_aligned_at', adst[doff..doff + 4], abuf[aoff..aoff + 4])
 	for off := 0; off + 4 <= a.len; off += 3 {
 		x := a[off..off + 4]
 		y := b[off..off + 4]
@@ -4119,6 +4650,15 @@ fn test_u16x8() {
 	a := pool_u16(17, [u16(0), 1, max_u16, max_u16, max_u16 - 1, 2, max_u16 / 2, 0, 1])
 	b := pool_u16(18, [u16(1), max_u16, max_u16, 2, 0, max_u16, 3, 0, 0])
 	nz := b.map(if it == 0 { u16(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u16{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(u16)))
+	va2 := simd.load_u16x8_aligned_at(abuf, aoff)
+	check_u16('U16x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []u16{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(u16)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u16('U16x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -4207,6 +4747,15 @@ fn test_u16x16() {
 	a := pool_u16(33, [u16(0), 1, max_u16, max_u16, max_u16 - 1, 2, max_u16 / 2, 0, 1])
 	b := pool_u16(34, [u16(1), max_u16, max_u16, 2, 0, max_u16, 3, 0, 0])
 	nz := b.map(if it == 0 { u16(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u16{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(u16)))
+	va2 := simd.load_u16x16_aligned_at(abuf, aoff)
+	check_u16('U16x16 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 16])
+	mut adst := []u16{len: 32}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(u16)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u16('U16x16 store_aligned_at', adst[doff..doff + 16], abuf[aoff..aoff + 16])
 	for off := 0; off + 16 <= a.len; off += 3 {
 		x := a[off..off + 16]
 		y := b[off..off + 16]
@@ -4294,6 +4843,15 @@ fn test_u16x32() {
 	a := pool_u16(65, [u16(0), 1, max_u16, max_u16, max_u16 - 1, 2, max_u16 / 2, 0, 1])
 	b := pool_u16(66, [u16(1), max_u16, max_u16, 2, 0, max_u16, 3, 0, 0])
 	nz := b.map(if it == 0 { u16(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u16{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(u16)))
+	va2 := simd.load_u16x32_aligned_at(abuf, aoff)
+	check_u16('U16x32 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 32])
+	mut adst := []u16{len: 64}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(u16)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u16('U16x32 store_aligned_at', adst[doff..doff + 32], abuf[aoff..aoff + 32])
 	for off := 0; off + 32 <= a.len; off += 3 {
 		x := a[off..off + 32]
 		y := b[off..off + 32]
@@ -4381,6 +4939,15 @@ fn test_u32x2() {
 	a := pool_u32(5, [u32(0), 1, max_u32, max_u32, max_u32 - 1, 2, max_u32 / 2, 0, 1])
 	b := pool_u32(6, [u32(1), max_u32, max_u32, 2, 0, max_u32, 3, 0, 0])
 	nz := b.map(if it == 0 { u32(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u32{len: 8}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 8, int(sizeof(u32)))
+	va2 := simd.load_u32x2_aligned_at(abuf, aoff)
+	check_u32('U32x2 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 2])
+	mut adst := []u32{len: 4}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 8, int(sizeof(u32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u32('U32x2 store_aligned_at', adst[doff..doff + 2], abuf[aoff..aoff + 2])
 	for off := 0; off + 2 <= a.len; off += 3 {
 		x := a[off..off + 2]
 		y := b[off..off + 2]
@@ -4470,6 +5037,15 @@ fn test_u32x4() {
 	a := pool_u32(9, [u32(0), 1, max_u32, max_u32, max_u32 - 1, 2, max_u32 / 2, 0, 1])
 	b := pool_u32(10, [u32(1), max_u32, max_u32, 2, 0, max_u32, 3, 0, 0])
 	nz := b.map(if it == 0 { u32(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u32{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(u32)))
+	va2 := simd.load_u32x4_aligned_at(abuf, aoff)
+	check_u32('U32x4 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 4])
+	mut adst := []u32{len: 8}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(u32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u32('U32x4 store_aligned_at', adst[doff..doff + 4], abuf[aoff..aoff + 4])
 	for off := 0; off + 4 <= a.len; off += 3 {
 		x := a[off..off + 4]
 		y := b[off..off + 4]
@@ -4559,6 +5135,15 @@ fn test_u32x8() {
 	a := pool_u32(17, [u32(0), 1, max_u32, max_u32, max_u32 - 1, 2, max_u32 / 2, 0, 1])
 	b := pool_u32(18, [u32(1), max_u32, max_u32, 2, 0, max_u32, 3, 0, 0])
 	nz := b.map(if it == 0 { u32(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u32{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(u32)))
+	va2 := simd.load_u32x8_aligned_at(abuf, aoff)
+	check_u32('U32x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []u32{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(u32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u32('U32x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]
@@ -4648,6 +5233,15 @@ fn test_u32x16() {
 	a := pool_u32(33, [u32(0), 1, max_u32, max_u32, max_u32 - 1, 2, max_u32 / 2, 0, 1])
 	b := pool_u32(34, [u32(1), max_u32, max_u32, 2, 0, max_u32, 3, 0, 0])
 	nz := b.map(if it == 0 { u32(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u32{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(u32)))
+	va2 := simd.load_u32x16_aligned_at(abuf, aoff)
+	check_u32('U32x16 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 16])
+	mut adst := []u32{len: 32}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(u32)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u32('U32x16 store_aligned_at', adst[doff..doff + 16], abuf[aoff..aoff + 16])
 	for off := 0; off + 16 <= a.len; off += 3 {
 		x := a[off..off + 16]
 		y := b[off..off + 16]
@@ -4736,6 +5330,15 @@ fn test_u64x2() {
 	a := pool_u64(5, [u64(0), 1, max_u64, max_u64, max_u64 - 1, 2, max_u64 / 2, 0, 1])
 	b := pool_u64(6, [u64(1), max_u64, max_u64, 2, 0, max_u64, 3, 0, 0])
 	nz := b.map(if it == 0 { u64(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u64{len: 16}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 16, int(sizeof(u64)))
+	va2 := simd.load_u64x2_aligned_at(abuf, aoff)
+	check_u64('U64x2 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 2])
+	mut adst := []u64{len: 4}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 16, int(sizeof(u64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u64('U64x2 store_aligned_at', adst[doff..doff + 2], abuf[aoff..aoff + 2])
 	for off := 0; off + 2 <= a.len; off += 3 {
 		x := a[off..off + 2]
 		y := b[off..off + 2]
@@ -4825,6 +5428,15 @@ fn test_u64x4() {
 	a := pool_u64(9, [u64(0), 1, max_u64, max_u64, max_u64 - 1, 2, max_u64 / 2, 0, 1])
 	b := pool_u64(10, [u64(1), max_u64, max_u64, 2, 0, max_u64, 3, 0, 0])
 	nz := b.map(if it == 0 { u64(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u64{len: 32}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 32, int(sizeof(u64)))
+	va2 := simd.load_u64x4_aligned_at(abuf, aoff)
+	check_u64('U64x4 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 4])
+	mut adst := []u64{len: 8}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 32, int(sizeof(u64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u64('U64x4 store_aligned_at', adst[doff..doff + 4], abuf[aoff..aoff + 4])
 	for off := 0; off + 4 <= a.len; off += 3 {
 		x := a[off..off + 4]
 		y := b[off..off + 4]
@@ -4914,6 +5526,15 @@ fn test_u64x8() {
 	a := pool_u64(17, [u64(0), 1, max_u64, max_u64, max_u64 - 1, 2, max_u64 / 2, 0, 1])
 	b := pool_u64(18, [u64(1), max_u64, max_u64, 2, 0, max_u64, 3, 0, 0])
 	nz := b.map(if it == 0 { u64(3) } else { it })
+	mut abuf := a.clone()
+	abuf << []u64{len: 64}
+	aoff := aligned_offset(unsafe { u64(&abuf[0]) }, 64, int(sizeof(u64)))
+	va2 := simd.load_u64x8_aligned_at(abuf, aoff)
+	check_u64('U64x8 load_aligned_at', va2.to_array()[..], abuf[aoff..aoff + 8])
+	mut adst := []u64{len: 16}
+	doff := aligned_offset(unsafe { u64(&adst[0]) }, 64, int(sizeof(u64)))
+	va2.store_aligned_at(mut adst, doff)
+	check_u64('U64x8 store_aligned_at', adst[doff..doff + 8], abuf[aoff..aoff + 8])
 	for off := 0; off + 8 <= a.len; off += 3 {
 		x := a[off..off + 8]
 		y := b[off..off + 8]

@@ -189,14 +189,6 @@ struct RaLink {
 	block int
 }
 
-// RaActive is an interval that currently holds a register.
-struct RaActive {
-	uses  int
-	value int
-	end   int
-	reg   int
-}
-
 // CopyLink is a node of the per-destination lists of lowered phi copies.
 struct CopyLink {
 	next   int
@@ -1617,63 +1609,22 @@ fn (mut g Gen) regalloc_assign_home(val_id int, reg int, home_base int) {
 // linear_scan hands out x19-x28 by interval start, spilling the least used
 // interval first. Break ties by spilling the one ending furthest away.
 fn (mut g Gen) linear_scan(intervals []LiveInterval, first_reg int, last_reg int, home_base int) int {
-	mut free_regs := [32]int{}
-	mut free_len := 0
-	for reg := last_reg; reg >= first_reg; reg-- {
-		free_regs[free_len] = reg
-		free_len++
-	}
-	mut active := [32]RaActive{}
-	mut active_len := 0
+	mut scan := ssa.new_register_scan(last_reg - first_reg + 1)
 	mut highest := 0
 	for iv in intervals {
-		mut i := 0
-		for i < active_len {
-			if active[i].end <= iv.start {
-				free_regs[free_len] = active[i].reg
-				free_len++
-				for j in i .. active_len - 1 {
-					active[j] = active[j + 1]
-				}
-				active_len--
-			} else {
-				i++
-			}
-		}
-		if free_len > 0 {
-			free_len--
-			reg := free_regs[free_len]
-			g.regalloc_assign_home(iv.value, reg, home_base)
-			highest = arm64_max_int(highest, reg)
-			active[active_len] = RaActive{
-				uses:  iv.uses
-				value: iv.value
-				end:   iv.end
-				reg:   reg
-			}
-			active_len++
+		slot, victim := scan.allocate(iv.value, iv.start, iv.end, iv.uses)
+		if slot < 0 {
 			continue
 		}
-		mut furthest := 0
-		for j in 0 .. active_len {
-			if active[j].uses < active[furthest].uses || (active[j].uses == active[furthest].uses && active[j].end > active[furthest].end) {
-				furthest = j
-			}
-		}
-		if active[furthest].uses < iv.uses || (active[furthest].uses == iv.uses && active[furthest].end > iv.end) {
+		if victim >= 0 {
 			if g.regalloc_stats_enabled {
 				g.regalloc_stats[g.cur_func_index].evictions++
 			}
-			victim := active[furthest]
-			g.value_homes[victim.value - g.slot_value_base] = 0
-			g.regalloc_assign_home(iv.value, victim.reg, home_base)
-			active[furthest] = RaActive{
-				uses:  iv.uses
-				value: iv.value
-				end:   iv.end
-				reg:   victim.reg
-			}
+			g.value_homes[victim - g.slot_value_base] = 0
 		}
+		reg := first_reg + slot
+		g.regalloc_assign_home(iv.value, reg, home_base)
+		highest = arm64_max_int(highest, reg)
 	}
 	if highest == 0 {
 		return 0

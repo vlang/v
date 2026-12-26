@@ -880,6 +880,194 @@ fn test_handshake_fails_on_fingerprint_mismatch() {
 	assert false, 'a certificate that does not match the signalled fingerprint must be refused'
 }
 
+// ClientFlight describes the second client flight a test sends.
+struct ClientFlight {
+	messages          []HandshakeType
+	empty_certificate bool
+	// scramble sends the messages before the ChangeCipherSpec last to first and
+	// each of them twice, as a network may.
+	scramble bool
+}
+
+// send_client_flight runs a client up to the server's ServerHelloDone, sends
+// the given flight and returns the first alert that comes back.
+fn send_client_flight(mut c Conn, flight ClientFlight) ![]u8 {
+	c.state = .handshaking
+	hello := c.build_client_hello([]u8{})!
+	c.send_records(.handshake, c.queue_handshake(hello)!)!
+	mut ready := false
+	for !ready {
+		for record in c.receive_records(2 * time.second)! {
+			for message in c.collect_handshake(record)! {
+				if message is HelloVerifyRequest {
+					c.transcript = []u8{}
+					answer := c.build_client_hello(message.cookie)!
+					c.send_records(.handshake, c.queue_handshake(answer)!)!
+				} else if c.apply_server_message(message)! {
+					ready = true
+				}
+			}
+		}
+	}
+
+	mut records := [][]u8{}
+	for typ in flight.messages {
+		match typ {
+			.certificate {
+				certificates := if flight.empty_certificate {
+					[][]u8{}
+				} else {
+					[c.local_certificate.der]
+				}
+				records << c.queue_handshake(CertificateMessage{ certificates: certificates })!
+			}
+			.client_key_exchange {
+				records << c.queue_handshake(ClientKeyExchange{
+					public_key: c.local_ecdh_point()!
+				})!
+				c.derive_secrets(c.transcript)!
+			}
+			.certificate_verify {
+				records << c.queue_handshake(c.build_certificate_verify()!)!
+			}
+			else {
+				return error('${typ} is not part of the flight')
+			}
+		}
+	}
+	if flight.scramble {
+		for record in records.reverse() {
+			c.send_records(.handshake, [record])!
+			c.send_records(.handshake, [record])!
+		}
+	} else {
+		c.send_records(.handshake, records)!
+	}
+
+	finished := Finished{
+		verify_data: verify_data(c.master_secret, c.transcript_hash(), true)
+	}
+	finished_records := c.queue_handshake(finished)!
+	if c.master_secret.len > 0 {
+		keys := c.record_keys()!
+		c.send_change_cipher_spec(RecordCipher.new(keys.client)!)!
+	}
+	c.send_records(.handshake, finished_records)!
+	c.send_records(.application_data, ['data'.bytes()])!
+
+	for {
+		records_in := c.receive_records(500 * time.millisecond) or { return []u8{} }
+		for record in records_in {
+			if record.content_type == .alert {
+				return record.fragment
+			}
+		}
+	}
+	return []u8{}
+}
+
+// check_client_flight drives a server with the flight and checks the alert it
+// answers with or that it connects when no alert is expected.
+fn check_client_flight(flight ClientFlight, certificate Certificate, skip_fingerprint bool, alert ?u8) ! {
+	mut client_pipe, mut server_pipe := new_pipe_pair()
+	mut client := Conn.new(client_pipe,
+		role:                                   .client
+		certificate:                            certificate
+		insecure_skip_fingerprint_verification: true
+	)!
+	mut server := Conn.new(server_pipe,
+		role:                                   .server
+		remote_fingerprints:                    if skip_fingerprint {
+			[]Fingerprint{}
+		} else {
+			[certificate.fingerprint(.sha256)]
+		}
+		insecure_skip_fingerprint_verification: skip_fingerprint
+		handshake_timeout:                      5 * time.second
+	)!
+	server_thread := spawn fn (mut c Conn) string {
+		c.handshake() or { return err.msg() }
+		return ''
+	}(mut server)
+	received := send_client_flight(mut client, flight)!
+	failure := server_thread.wait()
+
+	if expected := alert {
+		assert failure != '', '${flight} was accepted'
+		assert received == [alert_level_fatal, expected], '${flight}: ${failure}'
+		assert server.state() == .failed
+		if data := server.read(50 * time.millisecond) {
+			assert false, '${flight}: read ${data} after a failed handshake'
+		}
+		return
+	}
+	assert failure == ''
+	assert received == []u8{}
+	assert server.state() == .connected
+	assert server.read(time.second)!.bytestr() == 'data'
+}
+
+fn test_server_requires_the_client_certificate_and_its_proof() {
+	certificate := Certificate.generate()!
+	// turning off the fingerprint comparison must not turn off anything else
+	for skip in [false, true] {
+		// A Finished with no ClientKeyExchange in front of it.
+		check_client_flight(ClientFlight{}, certificate, skip, alert_handshake_failure)!
+		check_client_flight(ClientFlight{
+			messages: [.client_key_exchange]
+		}, certificate, skip, alert_handshake_failure)!
+		check_client_flight(ClientFlight{
+			messages: [.certificate, .client_key_exchange]
+		}, certificate, skip, alert_handshake_failure)!
+		check_client_flight(ClientFlight{
+			messages:          [.certificate, .client_key_exchange, .certificate_verify]
+			empty_certificate: true
+		}, certificate, skip, alert_handshake_failure)!
+		// The proof has to come from the key in the certificate.
+		check_client_flight(ClientFlight{
+			messages: [.certificate, .client_key_exchange, .certificate_verify]
+		}, Certificate{
+			...certificate
+			private_key: Certificate.generate()!.private_key
+		}, skip, alert_decrypt_error)!
+	}
+}
+
+fn test_server_enforces_the_order_of_the_client_flight() {
+	certificate := Certificate.generate()!
+	for messages in [
+		[HandshakeType.certificate, .certificate, .client_key_exchange, .certificate_verify],
+		[HandshakeType.certificate, .certificate_verify, .client_key_exchange],
+		[HandshakeType.certificate, .client_key_exchange, .client_key_exchange, .certificate_verify],
+		[HandshakeType.certificate, .client_key_exchange, .certificate_verify, .certificate_verify],
+	] {
+		check_client_flight(ClientFlight{ messages: messages }, certificate, false,
+			alert_unexpected_message)!
+	}
+}
+
+fn test_server_accepts_a_reordered_and_repeated_client_flight() {
+	certificate := Certificate.generate()!
+	for scramble in [false, true] {
+		check_client_flight(ClientFlight{
+			messages: [.certificate, .client_key_exchange, .certificate_verify]
+			scramble: scramble
+		}, certificate, false, none)!
+	}
+}
+
+fn test_client_requires_the_server_certificate_and_key_exchange() {
+	mut pipe, mut peer := new_pipe_pair()
+	mut client := Conn.new(pipe, role: .client, insecure_skip_fingerprint_verification: true)!
+	client.apply_server_message(ServerHelloDone{}) or {
+		assert err is ConnError && err.reason == .handshake_failure
+		records := unmarshal_records(peer.recv(time.second)!)!
+		assert records[0].fragment == [alert_level_fatal, alert_handshake_failure]
+		return
+	}
+	assert false, 'a server flight without a certificate must be refused'
+}
+
 fn test_conn_requires_a_fingerprint_or_an_explicit_opt_out() {
 	mut pipe, mut unused_peer := new_pipe_pair()
 	// Leaving out the fingerprints without saying so removes the only peer

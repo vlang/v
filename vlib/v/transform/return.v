@@ -720,6 +720,11 @@ fn forwarded_array_elems_storage_identical(actual_elem types.Type, expected_elem
 	actual_base := unalias_type(actual_elem)
 	expected_base := unalias_type(expected_elem)
 	if actual_base.source_type_id() == expected_base.source_type_id() { return true }
+	// The checker has already verified the callback types. Both element types
+	// store function pointers, even when their aliases have different IDs.
+	// Rebuilding the array would pass the function itself to array_push
+	// instead of the address of a slot holding the pointer.
+	if actual_base is types.FnType && expected_base is types.FnType { return true }
 	return actual_base.is_integer() && expected_base.is_integer()
 		&& forwarded_integer_storage_matches(actual_base, expected_base)
 }
@@ -806,6 +811,12 @@ fn (mut t Transformer) return_block_from_branch(branch_id NodeId, ret_typ_id u32
 	if branch.kind != .block {
 		// single expression branch: just `return <expr>`
 		mut all := []NodeId{}
+		if branch.kind == .call && !isnil(t.tc) && t.is_noreturn_call(branch_id) {
+			value := t.transform_expr(branch_id)
+			t.drain_pending(mut all)
+			all << t.make_expr_stmt(value)
+			return t.make_block(all)
+		}
 		if extra_return_vals.len == 0 {
 			if ret := t.transformed_branch_error_return(branch_id, ret_typ_id, source_return_id) {
 				t.drain_pending(mut all)
@@ -854,6 +865,12 @@ fn (mut t Transformer) return_block_from_branch(branch_id NodeId, ret_typ_id u32
 		ret_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut all)
 		all << ret_stmts
+		return t.make_block(all)
+	}
+	if t.node_value(tail_expr).kind == .call && !isnil(t.tc) && t.is_noreturn_call(tail_expr) {
+		stmts := t.transform_stmt(tail_id)
+		t.drain_pending(mut all)
+		all << stmts
 		return t.make_block(all)
 	}
 	if extra_return_vals.len == 0 && t.a.nodes[tail_expr].kind in [.if_expr, .match_stmt] {
@@ -959,6 +976,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 	t.drain_pending(mut result)
 	result << t.make_decl_assign_typed(key_name, key_expr, info.key_storage_type)
 	result << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, info.base_type, key_name), flat.source_type_voidptr)
+	t.append_owned_map_lookup_key_drop(info, key_name, mut result)
 	found_cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 
 	saved_var_types := t.var_types.clone()
@@ -1086,7 +1104,7 @@ fn (t &Transformer) match_branch_tuple_parts(branch Node, body_start_idx int, co
 }
 
 // match_branch_return_block supports match branch return block handling for Transformer.
-fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int, ret_typ_id u32, source_return_id NodeId, prelude []NodeId) NodeId {
+fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int, ret_typ_id u32, source_return_id NodeId, prelude []NodeId, extra_return_vals []NodeId) NodeId {
 	heaped_state := t.save_heaped_local_state()
 	defer {
 		t.restore_heaped_local_state(heaped_state)
@@ -1098,11 +1116,13 @@ fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int
 	if body_ids.len == 0 {
 		return t.make_block([]NodeId{})
 	}
-	tuple_count := t.current_return_multi_count()
+	tuple_count := t.current_return_multi_count() - extra_return_vals.len
 	if tuple_count > 1 {
 		if parts := t.match_branch_tuple_parts(branch, body_start_idx, tuple_count) {
 			mut all := t.transform_stmts(parts.prefix)
-			ret_vals := t.return_values_from_ids(parts.values)
+			mut ret_ids := parts.values.clone()
+			ret_ids << extra_return_vals
+			ret_vals := t.return_values_from_ids(ret_ids)
 			t.drain_pending(mut all)
 			all << t.make_transformed_return_values(ret_vals, ret_typ_id, source_return_id)
 			return t.make_block(all)
@@ -1129,8 +1149,22 @@ fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int
 		tail_id
 	}
 	tail_expr_node := t.node_value(tail_expr)
+	// A terminating call has no return value to acquire or wrap.
+	if tail_expr_node.kind == .call && !isnil(t.tc) && t.is_noreturn_call(tail_expr) {
+		stmts := t.transform_stmt(tail_id)
+		t.drain_pending(mut all)
+		all << stmts
+		return t.make_block(all)
+	}
 	if tail_expr_node.kind in [.if_expr, .match_stmt] {
-		nested_return := t.make_transformed_return(tail_expr, ret_typ_id, source_return_id)
+		// Transform a nested control-flow expression only once, as a return.
+		nested_return := if extra_return_vals.len == 0 {
+			t.make_transformed_return(tail_expr, ret_typ_id, source_return_id)
+		} else {
+			mut values := [tail_expr]
+			values << extra_return_vals
+			t.make_transformed_return_values(values, ret_typ_id, source_return_id)
+		}
 		for stmt in t.transform_stmt(nested_return) {
 			all << stmt
 		}
@@ -1150,6 +1184,12 @@ fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int
 	if ret := t.transformed_direct_optional_forward_return(actual_tail, ret_typ_id, source_return_id) {
 		t.drain_pending(mut all)
 		all << ret
+		return t.make_block(all)
+	}
+	if extra_return_vals.len > 0 {
+		ret_vals := t.return_values_with_extra(actual_tail, extra_return_vals)
+		t.drain_pending(mut all)
+		all << t.make_transformed_return_values(ret_vals, ret_typ_id, source_return_id)
 		return t.make_block(all)
 	}
 	mut ret_val := t.transform_return_child(actual_tail, 0, 1)
@@ -1242,6 +1282,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 	match_expr := t.checked_node(match_expr_id) or { return none }
 	needs_temp := match_expr.kind !in [.ident, .int_literal, .bool_literal, .string_literal,
 		.char_literal]
+	subject_drop := if needs_temp { t.match_subject_drop_type(match_expr_id) } else { u32(0) }
 
 	mut result := []NodeId{}
 	mut actual_expr_id := flat.empty_node
@@ -1268,15 +1309,21 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 	for i in 1 .. val.children_count {
 		branches << t.child(val, i)
 	}
+	mut extra_return_vals := []NodeId{}
+	for i in 1 .. node.children_count {
+		extra_return_vals << t.child(node, i)
+	}
 	ret_typ := (if t.cur_fn_ret_type != 0 {
 		t.cur_fn_ret_type
 	} else {
 		node.typ
 	})
 	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
-		use_kind:      .return_value
-		typ:           ret_typ
-		source_return: source_return_id
+		use_kind:          .return_value
+		typ:               ret_typ
+		source_return:     source_return_id
+		subject_drop:      subject_drop
+		extra_return_vals: extra_return_vals
 	})
 	return result
 }

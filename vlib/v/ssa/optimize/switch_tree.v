@@ -21,9 +21,9 @@ const switch_tree_min_cases = 4
 // A leaf keeps up to this many equality tests.
 const switch_tree_leaf_cases = 2
 
-// balance_equality_chains rewrites the chains of every ARM64 function.
+// balance_equality_chains rewrites the chains of every native function.
 fn balance_equality_chains(mut m ssa.Module) {
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		return
 	}
 	mut changed := false

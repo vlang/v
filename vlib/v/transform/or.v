@@ -458,13 +458,33 @@ fn (mut t Transformer) transform_slice_or_expr(id NodeId, node Node) NodeId {
 	} else {
 		t.make_range_index(base_expr, start, end, result_type)
 	}
-	then_block := t.make_block([t.make_named_assign(val_name, slice_call)])
+	// The array still owns the elements of its slice, so the result can need copies of them.
+	mut found_stmts := []NodeId{}
+	found_slice := t.clone_found_value(expr_id, slice_call, result_type, mut found_stmts)
+	found_stmts << t.make_named_assign(val_name, found_slice)
+	then_block := t.make_block(found_stmts)
 	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, result_type,
 		node.value, flat.empty_node))
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(bounds_ok, then_block, else_block)
 	return t.make_ident_typed(val_name, result_type)
+}
+
+// clone_found_value copies the slice or element that `values[a..b] or { ... }` or
+// `if x := values[i] {` found when ownership analysis decided that its reader needs its own copy
+// under -autofree, because the array still frees the original. The statements of the copy go to
+// `stmts`: they run only when the value was found.
+fn (mut t Transformer) clone_found_value(expr_id NodeId, value NodeId, value_type u32, mut stmts []NodeId) NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode
+		|| !t.borrowed_projection_clone_required(expr_id, value_type) {
+		return value
+	}
+	outer_pending := t.take_pending()
+	cloned := t.clone_elided_or_payload(expr_id, value, value_type)
+	t.drain_pending(mut stmts)
+	t.pending_stmts = outer_pending
+	return cloned
 }
 
 // transform_array_index_or_expr transforms transform array index or expr data for transform.
@@ -532,17 +552,17 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 		found_name := t.new_temp('arr_found')
 		opt_name := t.new_temp('arr_opt')
 		opt_decl := t.make_decl_assign_typed(opt_name, index_value0, info.value_type)
-		opt_value := t.make_named_selector(opt_name, 'value', source_value_type)
+		opt_value := t.clone_borrowed_projection(expr_id, t.make_named_selector(opt_name, 'value', source_value_type), source_value_type)
+		mut found_stmts := t.take_pending()
 		index_value := if wrap_found_value {
 			t.make_optional_some(opt_value, result_type)
 		} else {
 			opt_value
 		}
 		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
-		found_block := t.make_block_skip_scope_drops([
-			t.make_named_assign(val_name, index_value),
-			t.make_named_assign(found_name, t.make_bool_literal(true)),
-		])
+		found_stmts << t.make_named_assign(val_name, index_value)
+		found_stmts << t.make_named_assign(found_name, t.make_bool_literal(true))
+		found_block := t.make_block_skip_scope_drops(found_stmts)
 		lookup_block := t.make_block_skip_scope_drops([opt_decl,
 			t.make_if(ok_cond, found_block, flat.empty_node)])
 		missed := t.make_prefix(.not, t.make_ident(found_name))
@@ -558,27 +578,32 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 	if source_is_optional {
 		opt_name := t.new_temp('arr_opt')
 		opt_decl := t.make_decl_assign_typed(opt_name, index_value0, info.value_type)
-		opt_value := t.make_named_selector(opt_name, 'value', source_value_type)
+		opt_value := t.clone_borrowed_projection(expr_id, t.make_named_selector(opt_name, 'value', source_value_type), source_value_type)
+		mut found_stmts := t.take_pending()
 		index_value := if wrap_found_value {
 			t.make_optional_some(opt_value, result_type)
 		} else {
 			opt_value
 		}
-		assign_found := t.make_named_assign(val_name, index_value)
+		found_stmts << t.make_named_assign(val_name, index_value)
 		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
 		opt_err_expr := t.result_error_expr(t.make_ident(opt_name))
 		opt_else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
 			result_type, node.value, opt_err_expr))
 		then_block = t.make_block([opt_decl,
-			t.make_if(ok_cond, t.make_block([assign_found]), opt_else_block)])
+			t.make_if(ok_cond, t.make_block(found_stmts), opt_else_block)])
 	} else {
+		// The array still owns its element, so the result gets a copy (as for a map).
+		found_value := t.clone_borrowed_projection(expr_id, index_value0, info.value_type)
+		mut found_stmts := t.take_pending()
 		index_value := if wrap_found_value {
-			t.make_optional_some(index_value0, result_type)
+			t.make_optional_some(found_value, result_type)
 		} else {
-			index_value0
+			found_value
 		}
+		found_stmts << t.make_named_assign(val_name, index_value)
 		// Only the explicit fallback has a checker scope; the successful lookup is synthetic.
-		then_block = t.make_block_skip_scope_drops([t.make_named_assign(val_name, index_value)])
+		then_block = t.make_block_skip_scope_drops(found_stmts)
 	}
 	mut opt_else := flat.empty_node
 	if info.base_optional {
@@ -2367,6 +2392,11 @@ fn (t &Transformer) returns_fresh_errors(decl Node, node Node) bool {
 // field of `err` printed or put in an interpolation with other parts. Any other use
 // keeps the error alive, as before.
 fn (t &Transformer) or_body_drops_err(body_id flat.NodeId) bool {
+	return t.or_err_is_fresh(body_id) && t.or_err_reads_only(body_id, false)
+}
+
+// or_err_is_fresh reports whether the or block is the only owner of the error it handles.
+fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.has_ierror_interface() {
 		return false
 	}
@@ -2384,7 +2414,85 @@ fn (t &Transformer) or_body_drops_err(body_id flat.NodeId) bool {
 		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node)) {
 		return false
 	}
-	return t.or_err_reads_only(body_id, false)
+	return true
+}
+
+// A path-specific cleanup runs before any earlier defer, which could still
+// read err. A goto can also bypass the statement that registers a cleanup.
+fn (t &Transformer) or_has_defer_or_goto(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+	node := t.a.nodes[int(id)]
+	if node.kind in [.defer_stmt, .goto_stmt] { return true }
+	for i in 0 .. node.children_count {
+		if t.or_has_defer_or_goto(t.a.child(&node, i)) { return true }
+	}
+	return false
+}
+
+// mark_err_drops handles an or block that keeps `err` on some of its paths only, such as
+// `if err is Eof { break } return err`. It marks the statements that start the other paths.
+// The error is freed at the end of these paths.
+fn (mut t Transformer) mark_err_drops(body flat.Node) {
+	mut rest := int(body.children_count)
+	for rest > 0 && t.or_err_reads_only(t.a.child(&body, rest - 1), false) {
+		rest--
+	}
+	for i in 0 .. rest {
+		if !t.mark_err_drop_branches(t.a.child(&body, i)) { return }
+	}
+	if rest < body.children_count {
+		t.err_drop_stmts[int(t.a.child(&body, rest))] = true
+	}
+}
+
+// mark_err_drop_branches marks the branches of an `if` statement that leave the or block and
+// only read `err`. It returns false if `err` can be kept by something when the statement ends.
+fn (mut t Transformer) mark_err_drop_branches(id flat.NodeId) bool {
+	if t.or_err_reads_only(id, false) && !t.subtree_exits(id) { return true }
+	node := t.a.nodes[int(id)]
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		return t.mark_err_drop_branches(t.a.child(&node, 0))
+	}
+	if node.kind != .if_expr || node.children_count < 2
+		|| !t.or_err_reads_only(t.a.child(&node, 0), false) {
+		return false
+	}
+	for i in 1 .. node.children_count {
+		branch_id := t.a.child(&node, i)
+		branch := t.a.nodes[int(branch_id)]
+		if branch.kind == .if_expr {
+			if !t.mark_err_drop_branches(branch_id) { return false }
+			continue
+		}
+		if branch.kind != .block || branch.children_count == 0 { return false }
+		exits := t.a.child_node(&branch, branch.children_count - 1).kind in [
+			.break_stmt,
+			.continue_stmt,
+			.return_stmt,
+		]
+		if t.or_err_reads_only(branch_id, false) {
+			if exits {
+				t.err_drop_stmts[int(t.a.child(&branch, 0))] = true
+			} else if t.subtree_exits(branch_id) {
+				return false
+			}
+		} else if !exits {
+			return false
+		}
+	}
+	return true
+}
+
+// subtree_exits reports a statement that can leave the block that contains it.
+fn (t &Transformer) subtree_exits(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+	node := t.a.nodes[int(id)]
+	if node.kind in [.break_stmt, .continue_stmt, .return_stmt, .goto_stmt] { return true }
+	if node.kind in [.fn_literal, .lambda_expr] { return false }
+	for i in 0 .. node.children_count {
+		if t.subtree_exits(t.a.child(&node, i)) { return true }
+	}
+	return false
 }
 
 fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
@@ -2720,10 +2828,16 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, targ
 	t.append_implicit_err_decl(mut result, err_expr)
 	if drop_err {
 		result << t.make_err_drop_defer()
+	} else if err_expr >= 0 && t.or_err_is_fresh(body_id) && !t.or_has_defer_or_goto(body_id) {
+		t.mark_err_drops(body)
 	}
 	mut i := 0
 	for i < body.children_count {
 		child_id := t.child(body, i)
+		if t.err_drop_stmts[int(child_id)] {
+			t.err_drop_stmts.delete(int(child_id))
+			result << t.make_err_drop_defer()
+		}
 		child := t.node_value(child_id)
 		// Keep the label paired with its loop, as in transform_stmts, so the
 		// lowering emits the matching labelled break and continue targets.

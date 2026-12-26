@@ -69,7 +69,7 @@ fn outputs_and_literals_share() u64 {
 	return o[0]
 }
 
-// Equal literals may share one register; GCC gives them one, clang does not.
+// Equal literals may share one register: GCC gives these one from `-O1`, clang at `-Os` and `-Oz`.
 fn equal_literals_in_q() {
 	asm amd64 raw {
 		""

@@ -1,0 +1,1 @@
+cmd/tools/vvet/tests/private_fn_documentation.vv:16: warning: A function name is missing from the documentation of "fn third(n int) int".

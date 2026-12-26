@@ -32,15 +32,16 @@ struct BorrowParamRef {
 // of nested calls and selectors. Exact node IDs make collisions harmless.
 struct BorrowParamMentions {
 mut:
-	decl        int = -1
-	params      []string
-	param_types []types.Type
-	param       string
-	bit         u64
-	generation  u32
-	ids         [4096]int
-	masks       [4096]u64
-	generations [4096]u32
+	decl           int = -1
+	params         []string
+	param_types    []types.Type
+	param          string
+	bit            u64
+	element_locals map[string]NodeId
+	generation     u32
+	ids            [4096]int
+	masks          [4096]u64
+	generations    [4096]u32
 	// record_replaced makes fixed_array_call_uses_borrow list in `replaced` every
 	// callee summary whose dependency it replaced by other dependencies (prescan
 	// helpers only; see BorrowBodyResult).
@@ -361,12 +362,16 @@ fn (mut t Transformer) fixed_array_param_body_borrows(c BorrowCandidate, mut dep
 			return false
 		}
 	}
+	if !isnil(t.borrow_param_mentions) && t.borrow_param_mentions.element_locals.len > 0 {
+		return t.fixed_array_element_reads(NodeId(c.decl), is_numeric_type_name(fn_node.typ), true)
+	}
 	return has_body
 }
 
 fn (mut t Transformer) begin_borrow_param_mentions(c BorrowCandidate, node &Node) {
 	if isnil(t.borrow_param_mentions) { return }
 	mut memo := t.borrow_param_mentions
+	if memo.element_locals.len > 0 { memo.element_locals.clear() }
 	if memo.decl != c.decl {
 		memo.decl = c.decl
 		memo.params.clear()
@@ -762,6 +767,84 @@ fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call Node, para
 	return true
 }
 
+// A local bound to p.items[i] or &p.items[i] can keep the caller's storage
+// on the stack if every use just reads a scalar field of the element.
+fn (mut t Transformer) record_fixed_array_element_local(node Node, param string) bool {
+	if node.children_count != 2 || node.is_mut || node.value != '' || isnil(t.borrow_param_mentions) {
+		return false
+	}
+	lhs := t.a.node(t.first_child(node))
+	if lhs.kind != .ident || lhs.is_mut || lhs.value in ['', '_', param] { return false }
+	rhs := t.child(node, 1)
+	arg := t.a.node(rhs)
+	element := if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1 {
+		t.first_child(arg)
+	} else {
+		rhs
+	}
+	index := t.a.node(element)
+	if index.kind != .index || index.children_count != 2 || index_node_is_range(t.a, index)
+		|| !t.fixed_array_arg_hands_param_storage(element, param) {
+		return false
+	}
+	base := t.fixed_array_borrow_type(t.first_child(index)) or { return false }
+	if base !is types.ArrayFixed { return false }
+	if base.elem_type !is types.Struct { return false }
+	// Copying a borrowed element can invoke a handwritten clone that
+	// retains its receiver before the local's first scalar read.
+	if element == rhs {
+		if t.tc.ownership_expr_is_borrowed_projection(rhs) { return false }
+		// Copying a plain scalar record creates independent local storage.
+		// Even writing this copy back into another slot or passing it on
+		// cannot retain a reference to the original array.
+		fields := t.tc.struct_fields_for_type(base.elem_type.source_type_id())
+		if fields.len > 0 && fields.all(autofree_receiver_builtin_scalar(it.typ)) {
+			return true
+		}
+	}
+	mut memo := t.borrow_param_mentions
+	if lhs.value in memo.element_locals { return false }
+	memo.element_locals[lhs.value] = t.first_child(node)
+	return true
+}
+
+// Check all recorded locals in a single pass. Only the binding itself and
+// selectors consumed by builtin value operations can mention the local.
+fn (t &Transformer) fixed_array_element_reads(id NodeId, numeric_return bool, allow_reads bool) bool {
+	node := t.a.node(id)
+	if node.kind == .ident {
+		binding := t.borrow_param_mentions.element_locals[node.value] or { return true }
+		return id == binding
+	}
+	reads := allow_reads && node.kind !in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt,
+		.sql_expr]
+	for i in 0 .. node.children_count {
+		child_id := t.child(node, i)
+		child := t.a.node(child_id)
+		if reads && child.kind == .selector && child.children_count == 1 {
+			base := t.a.node(t.first_child(child))
+			if base.kind == .ident && base.value in t.borrow_param_mentions.element_locals {
+				// Neither taking the address of a field nor passing it to a
+				// user-defined operator proves that the field is copied.
+				typ := t.fixed_array_borrow_type(child_id) or { return false }
+				if !autofree_receiver_builtin_scalar(typ) { return false }
+				if node.kind == .return_stmt && numeric_return { continue }
+				if node.kind != .infix || node.children_count != 2
+					|| node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift,
+						.right_shift, .right_shift_unsigned, .eq, .ne, .lt, .le, .gt, .ge,
+						.logical_and, .logical_or] {
+					return false
+				}
+				other := t.fixed_array_borrow_type(t.child(node, 1 - i)) or { return false }
+				if !autofree_receiver_builtin_scalar(other) { return false }
+				continue
+			}
+		}
+		if !t.fixed_array_element_reads(child_id, numeric_return, reads) { return false }
+	}
+	return true
+}
+
 fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, storage_use bool, mut dependencies []BorrowParamRef) bool {
 	if !t.valid_node_id(id) { return true }
 	node := t.a.node(id)
@@ -797,7 +880,8 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 		}
 	}
 	if node.kind in [.selector, .index] {
-		if node.value == 'range' || node.children_count == 0 { return false }
+		if node.children_count == 0 { return false }
+		if node.value == 'range' { return t.slice_bounds_borrow(node, param, mut dependencies) }
 		if node.kind == .index {
 			if t.expr_is_overloaded_index_result(id) { return false }
 			base_id := t.first_child(node)
@@ -832,6 +916,23 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 		writes_storage := i == 0 && ((node.kind in [.assign, .selector_assign, .index_assign])
 			|| (node.kind == .postfix && node.op in [.inc, .dec]))
 		if !t.fixed_array_param_use_borrows(t.child(node, i), param, writes_storage, mut dependencies) {
+			return i == 1 && node.kind == .decl_assign && t.record_fixed_array_element_local(node, param)
+		}
+	}
+	return true
+}
+
+// slice_bounds_borrow reports a slice `items[p.start..p.end]` that uses the parameter only in its
+// bounds. The result refers to `items`, so it holds no reference to the parameter.
+fn (mut t Transformer) slice_bounds_borrow(node &Node, param string, mut dependencies []BorrowParamRef) bool {
+	base_id := t.first_child(node)
+	if t.fixed_array_expr_mentions_param(base_id, param) { return false }
+	base := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(t.fixed_array_borrow_type(base_id) or {
+		return false
+	})))
+	if base !is types.Array && base !is types.ArrayFixed && base !is types.String { return false }
+	for i in 1 .. node.children_count {
+		if !t.fixed_array_param_use_borrows(t.child(node, i), param, false, mut dependencies) {
 			return false
 		}
 	}

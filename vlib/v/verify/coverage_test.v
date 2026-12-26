@@ -60,13 +60,13 @@ fn forward(names map[string]int, x i32) i32 { return scale(names, x) }
 fn reads(names map[string]int) int { return names.len }
 fn rebuilds(x i32) i32 { return scale(map[string]int{}, x) }
 ', 64)!
-	assert program.functions == 3, program.skipped.str()
+	assert program.functions == 4, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'scale')
 	assert skip_reason(program, 'forward') == ''
 	// The length of an unmodeled map is a fresh nonnegative int.
 	assert skip_reason(program, 'reads') == ''
-	// A map literal cannot become an unmodeled value.
-	assert skip_reason(program, 'rebuilds').contains('map')
+	// A map literal becomes an unmodeled value for such a parameter.
+	assert skip_reason(program, 'rebuilds') == ''
 }
 
 fn test_struct_fields_of_unmodeled_types_are_opaque() ! {
@@ -156,9 +156,9 @@ fn count(limit int) {
 
 fn test_declarations_in_top_level_conditionals_are_checked_in_every_branch() ! {
 	program := generate_partial('platform.v', r'$if linux {
-fn width() int { return 1 }
+fn width() int ensures result > 0 { return 1 }
 } $else {
-fn width() int { return 2 }
+fn width() int ensures result > 0 { return 2 }
 }
 fn total() int { return width() + 1 }
 ', 64)!

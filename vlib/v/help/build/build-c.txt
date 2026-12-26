@@ -133,6 +133,8 @@ see also `v help build`.
       the targets it supports, and never beside a custom bare directory.
       On Linux amd64/arm64, C shared libraries remain allowed. Use
       `-ldflags -static` to request static linking explicitly.
+      A native macOS arm64 build retains libSystem. Portable C output (`-cross`
+      or `-os cross`) does not support `-freestanding` for a macOS arm64 target.
 
    -syscalls, -bare
       Use the freestanding V runtime with libc available for C interoperability.
@@ -218,6 +220,20 @@ see also `v help build`.
          `_start`: the C backend never generates its own entry beside a custom
          bare directory. The module declaration should be `builtin`. The default
          Linux implementation can be found in `vlib/builtin/linux_bare`.
+
+   -platform <dir>
+      The general spelling of `-bare-builtin-dir`: use the platform module in
+      <dir> instead of the per-OS bare runtime. It requires `-freestanding` or
+      `-syscalls`, unless a target manifest with `libc: none` selects the
+      freestanding profile, and does not select either of them itself. The
+      directory holds V files, normally `module builtin`, that implement the
+      runtime hooks listed under `-bare-builtin-dir`; the module owns the
+      process entry point, so the C backend does not generate `_start` beside
+      it. A file that is an explicit input is not compiled a second time, so a
+      program may live in the same directory as its platform module.
+      `-platform` and `-bare-builtin-dir` cannot be combined.
+      See doc/bare_metal.md for the platform contract, and
+      https://github.com/vlang/v/issues/35055 for the tracking issue.
 
    -cross
       Produce portable C, like `-os cross` (see the `-os` entry below), but as a
@@ -325,6 +341,21 @@ see also `v help build`.
       used, the same as without it: `-os cross` guards the target-dependent
       `$if` conditions *inside* the selected files, it does not combine the
       platform files themselves.
+
+   -target <file>
+      Read a target manifest (JSON, schema 1) that describes the platform
+      to build for, and apply its OS and architecture. `-dump-target`
+      prints the manifest merged with defaults. Relative paths inside the
+      manifest resolve against its own directory. Paired with a platform
+      directory (`-platform`, or the manifest's `platform_dir`), a manifest
+      can describe an OS or architecture the compiler does not know;
+      without one such a target is refused. See doc/targets.md.
+
+   -dump-target
+      Print the resolved target specification as JSON and exit, without
+      compiling. With `-target`, this is the manifest merged with the
+      schema defaults; otherwise it describes the host target (or the
+      `-os`/`-arch` pair).
 
    -m32, -m64
       These are not V compiler options: `v -m32` is rejected with
@@ -582,6 +613,11 @@ see also `v help build`.
    -dump-files file.txt
       Write all used V file paths used by the program in `file.txt`, one module per line.
       If `file.txt` is `-`, write to stdout instead.
+
+   -M file.txt
+      Write a make-compatible dependency rule to `file.txt` from the same watched
+      source closure as `-dump-files`, with the primary input's stem as the target
+      (for example `main.o` for `main.v`) and spaces escaped for make.
 
    -dump-defines file.txt
       Write all system and user defines, that V knows about for the current program, one per line.

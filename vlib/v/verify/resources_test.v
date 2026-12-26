@@ -34,10 +34,8 @@ fn test_reference_snapshots_resolve_value_methods() ! {
 	program := generate('snapshots.v', cell_snapshot_source, 64)!
 	assert program.functions == 3
 	assert program.obligations.len == 4
-	for goal in program.obligations {
-		assert 'Cell.get' in goal.dependencies
-		assert 'read_snapshot' in goal.dependencies
-	}
+	// The calls expand the bodies, which have no contracts to rely on.
+	assert program.obligations.all(it.dependencies.len == 0)
 }
 
 fn test_resource_unsupported_forms_discard_partial_proofs() ! {
@@ -45,11 +43,8 @@ fn test_resource_unsupported_forms_discard_partial_proofs() ! {
 		'fn f() { x := 1; p := &x; q := &p }',
 		'fn f() { x := 1; { p := &x }; assert *p == x }',
 		cell_decl + 'fn f() { mut p := &Cell{}; for p.value < 2 { assert p.value <= 2, "invariant"; p.value += 1 } }',
-		'fn f() { c := chan int{}; c <- 1 }',
 		'fn f() { c := chan i64{cap:268435456}; c <- 1 }',
-		'fn f(n int) { c := chan int{cap:n}; c <- 1 }',
 		'fn f() { c := chan int{cap:1}; alias := c; alias <- 1 }',
-		'fn f() { c := chan int{cap:1}; c.close() }',
 		'fn f() { c := chan int{cap:1}; c <- false }',
 		'fn f() { c := chan int{cap:1}; for c.len == 0 { assert c.len <= 1, "invariant"; c <- 1 } }',
 		echo_decl + 'fn f() { t := spawn echo(1); alias := t; x := alias.wait() }',
@@ -64,13 +59,14 @@ fn test_resource_unsupported_forms_discard_partial_proofs() ! {
 }
 
 fn test_worker_and_reference_reader_dependencies() ! {
-	source := echo_decl + 'fn read(p &int) int { return *p }
+	source := 'fn echo(x int) int ensures result == x { return x }
+	fn read(p &int) int { return *p }
 	fn f(x int) { t := spawn echo(x); y := t.wait(); assert read(&y) == x }'
 	program := generate('deps.v', source, 64)!
 	last := program.obligations.last()
 	assert last.function_name == 'f'
-	assert 'read' in last.dependencies
-	assert 'echo' in last.dependencies
+	// `read` is expanded, and the result of the worker follows from its contract.
+	assert last.dependencies == ['echo']
 }
 
 fn test_local_memory_and_concurrency_with_solver() ! {

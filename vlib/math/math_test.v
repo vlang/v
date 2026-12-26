@@ -1007,6 +1007,12 @@ fn test_digits() {
 	assert digits(234, base: 7).reverse() == [4, 5, 3]
 
 	assert digits(67432, base: 12).reverse() == [3, 3, 0, 3, 4]
+
+	// i64 min: the magnitude (2^63) must be taken without overflowing i64
+	assert digits(min_i64, reverse: true) == [-9, 2, 2, 3, 3, 7, 2, 0, 3, 6, 8, 5, 4, 7, 7, 5,
+		8, 0, 8]
+	assert digits(min_i64) == [8, 0, 8, 5, 7, 7, 4, 5, 8, 6, 3, 0, 2, 7, 3, 3, 2, 2, -9]
+	assert digits(min_i64).len == count_digits(min_i64)
 }
 
 // Check that math functions of high angle values

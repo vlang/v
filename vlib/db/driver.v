@@ -7,6 +7,7 @@ $if db_mysql ? {
 }
 $if db_pg ? {
 	import db.pg
+	import sync
 }
 $if db_mssql ? {
 	import db.mssql
@@ -199,6 +200,10 @@ fn (mut driver SqliteDriver) reset() ! {
 	driver.conn.reset()!
 }
 
+fn (mut driver SqliteDriver) interrupt() {
+	driver.conn.interrupt()
+}
+
 fn (mut driver SqliteDriver) transaction(command TransactionCommand, name string) ! {
 	query := transaction_query(command, '"${name}"')
 	code := driver.conn.exec_none(query)
@@ -252,7 +257,8 @@ $if db_mysql ? {
 	@[heap]
 	struct MysqlDriver {
 	mut:
-		conn mysql.DB
+		conn  mysql.DB
+		stmts &MysqlStmtCache = &MysqlStmtCache{}
 	}
 
 	fn open_mysql(config DriverConfig) !&Driver {
@@ -351,7 +357,26 @@ $if db_mysql ? {
 		return driver.conn.validate()!
 	}
 
+	// mysql_reset_connection releases all server statements. Keep logical
+	// statements usable across checkouts by preparing them again on demand.
+	// Only native handles live here, so closing a logical statement after
+	// reset never touches an invalid handle.
+	@[heap]
+	struct MysqlStmtCache {
+	mut:
+		next_id u64
+		handles map[u64]mysql.StmtHandle
+	}
+
+	fn (mut cache MysqlStmtCache) release() {
+		for _, stmt in cache.handles {
+			stmt.close()
+		}
+		cache.handles.clear()
+	}
+
 	fn (mut driver MysqlDriver) reset() ! {
+		driver.stmts.release()
 		driver.conn.reset()!
 	}
 
@@ -360,7 +385,62 @@ $if db_mysql ? {
 	}
 
 	fn (mut driver MysqlDriver) close() ! {
+		driver.stmts.release()
 		driver.conn.close()!
+	}
+
+	@[heap]
+	struct MysqlPreparedStmt {
+		conn  mysql.DB
+		query string
+		id    u64
+	mut:
+		cache  &MysqlStmtCache
+		closed bool
+	}
+
+	fn (mut prepared MysqlPreparedStmt) exec(params []string) ![]DriverRow {
+		if prepared.closed {
+			return error('db: prepared statement is closed')
+		}
+		stmt := prepared.cache.handles[prepared.id] or {
+			handle := prepared.conn.prepare(prepared.query)!
+			prepared.cache.handles[prepared.id] = handle
+			handle
+		}
+		return mysql_row_set_to_rows(stmt.execute_result(params)!)
+	}
+
+	fn (mut prepared MysqlPreparedStmt) exec_one(params []string) !DriverRow {
+		rows := prepared.exec(params)!
+		if rows.len == 0 {
+			return ErrNoRows{}
+		}
+		return rows[0]
+	}
+
+	fn (mut prepared MysqlPreparedStmt) close() ! {
+		if prepared.closed {
+			return
+		}
+		prepared.closed = true
+		if stmt := prepared.cache.handles[prepared.id] {
+			prepared.cache.handles.delete(prepared.id)
+			stmt.close()
+		}
+	}
+
+	fn (mut driver MysqlDriver) prepare(query string) !PreparedStmt {
+		handle := driver.conn.prepare(query)!
+		driver.stmts.next_id++
+		id := driver.stmts.next_id
+		driver.stmts.handles[id] = handle
+		return &MysqlPreparedStmt{
+			conn:  driver.conn
+			query: query
+			id:    id
+			cache: driver.stmts
+		}
 	}
 }
 
@@ -368,7 +448,9 @@ $if db_pg ? {
 	@[heap]
 	struct PgDriver {
 	mut:
-		conn &pg.Conn = unsafe { nil }
+		conn         &pg.Conn    = unsafe { nil }
+		stmt_mu      &sync.Mutex = sync.new_mutex()
+		next_stmt_id int
 	}
 
 	fn pg_config_from_driver_config(config DriverConfig) !pg.Config {
@@ -448,8 +530,60 @@ $if db_pg ? {
 		driver.conn.reset()!
 	}
 
+	fn (mut driver PgDriver) interrupt() {
+		driver.conn.interrupt()
+	}
+
 	fn (mut driver PgDriver) close() ! {
 		driver.conn.close()!
+	}
+
+	@[heap]
+	struct PgPreparedStmt {
+	mut:
+		conn   &pg.Conn = unsafe { nil }
+		name   string
+		closed bool
+	}
+
+	fn (mut prepared PgPreparedStmt) exec(params []string) ![]DriverRow {
+		if prepared.closed {
+			return error('db: prepared statement is closed')
+		}
+		return pg_result_to_rows(prepared.conn.exec_prepared_result(prepared.name, params)!)
+	}
+
+	fn (mut prepared PgPreparedStmt) exec_one(params []string) !DriverRow {
+		rows := prepared.exec(params)!
+		if rows.len == 0 {
+			return ErrNoRows{}
+		}
+		return rows[0]
+	}
+
+	fn (mut prepared PgPreparedStmt) close() ! {
+		if prepared.closed {
+			return
+		}
+		prepared.closed = true
+		prepared.conn.deallocate(prepared.name)!
+	}
+
+	fn (mut driver PgDriver) prepare(query string) !PreparedStmt {
+		// Statement names are session-scoped, so they only have to be unique
+		// for this physical connection, and this driver owns exactly one.
+		driver.stmt_mu.lock()
+		driver.next_stmt_id++
+		stmt_id := driver.next_stmt_id
+		driver.stmt_mu.unlock()
+		name := 'v_db_stmt_${stmt_id}'
+		// With zero type OIDs PostgreSQL infers the parameters itself.
+		// PQexecPrepared checks their count when binding values.
+		driver.conn.prepare(name, query, 0)!
+		return &PgPreparedStmt{
+			conn: driver.conn
+			name: name
+		}
 	}
 }
 
@@ -543,5 +677,46 @@ $if db_mssql ? {
 
 	fn (mut driver MssqlDriver) close() ! {
 		driver.conn.close()
+	}
+
+	@[heap]
+	struct MssqlPreparedStmt {
+	mut:
+		stmt   mssql.PreparedStmt
+		closed bool
+	}
+
+	fn (mut prepared MssqlPreparedStmt) exec(params []string) ![]DriverRow {
+		if prepared.closed {
+			return error('db: prepared statement is closed')
+		}
+		mut nullable := []?string{cap: params.len}
+		for param in params {
+			nullable << param
+		}
+		return mssql_result_to_rows(prepared.stmt.exec(nullable)!)
+	}
+
+	fn (mut prepared MssqlPreparedStmt) exec_one(params []string) !DriverRow {
+		rows := prepared.exec(params)!
+		if rows.len == 0 {
+			return ErrNoRows{}
+		}
+		return rows[0]
+	}
+
+	fn (mut prepared MssqlPreparedStmt) close() ! {
+		if prepared.closed {
+			return
+		}
+		prepared.closed = true
+		prepared.stmt.close()
+	}
+
+	fn (mut driver MssqlDriver) prepare(query string) !PreparedStmt {
+		stmt := driver.conn.prepare(query)!
+		return &MssqlPreparedStmt{
+			stmt: stmt
+		}
 	}
 }

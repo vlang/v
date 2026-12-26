@@ -72,6 +72,11 @@ the callee's postconditions describe the returned value - the caller does not
 need the callee's body. That is why `successor_twice` can be proved from
 `successor`'s contract alone.
 
+A caller that uses a contract stays unproved while the callee has an unproved
+goal. A failed goal in a callee without a contract does not block its callers:
+their own goals can be reported as proved, while the run still exits 1. Read a
+proved goal together with the exit code.
+
 A function's guarantee is conditional on its preconditions. Each function with
 `requires` also gets a satisfiability query: `requires false` or contradictory
 clauses fail, and body proofs are blocked when satisfiability is disproved or
@@ -92,22 +97,34 @@ check them. Generics, unnamed multiple returns, default parameters,
 pointers and option/result signatures are unsupported. `@[inline]` is accepted; other
 attributes on contracted functions are rejected.
 
-For multiple returns, name the slots and refer to them in `ensures`.
+For multiple returns, name the slots and refer to them in `ensures`. When an `if` or
+`match` returns a pair, the verifier checks the postcondition in each arm.
 
 ```v
 fn ordered(a u32, b u32) (lo u32, hi u32)
 	ensures
 		lo <= hi
+		(lo == a && hi == b) || (lo == b && hi == a)
 {
-	if a > b {
-		return b, a
+	return if a > b { b, a } else { a, b }
+}
+
+fn lookup(key string) (value int, found bool)
+	ensures
+		found == (key == 'one')
+		found == (value == 1)
+{
+	return match key {
+		'one' { 1, true }
+		else { 0, false }
 	}
-	return a, b
 }
 
 fn main() {
 	lo, hi := ordered(4, 2)
 	assert lo == 2 && hi == 4
+	value, found := lookup('one')
+	assert found && value == 1
 }
 ```
 

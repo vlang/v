@@ -259,11 +259,11 @@ fn tool_repo_brief(ws &Workspace, arguments string) string {
 
 fn spec_affected() ToolSpec {
 	return read_only_spec('v_affected',
-		'List the test files a change can reach through the local import graph. Pass a file or directory, or omit it to use the git worktree (staged, unstaged and untracked files). Same-module tests count via their directory, including the directories of transitively reached modules. Only modules under the project root are followed.',
+		'List the test files a change can reach through local imports, including the tests of each reached module. Without `path`, uses the git worktree (staged, unstaged and untracked files). Only modules under the project root are followed.',
 		input_schema([], {
 			'path': SchemaProperty{
 				kind:        'string'
-				description: 'File or directory that changed. Defaults to the git worktree.'
+				description: 'File or directory that changed.'
 			}
 			'base': SchemaProperty{
 				kind:        'string'

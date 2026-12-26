@@ -1,6 +1,10 @@
+@[has_globals]
 module main
 
+import arena
 import time
+
+__global calls int
 
 struct Layout {
 	prefix u8
@@ -56,6 +60,53 @@ fn ny_checks() {
 	require(stamp.to_json() == '\"2024-11-03T06:30:00.123Z\"', 'JSON uses absolute instant')
 }
 
+fn loader(name string) ![]u8 {
+	if name != 'Custom/Persistent' { return error('not this loader') }
+	calls++
+	return $embed_file('test.tzif').to_bytes()
+}
+
+fn missed(name string) ![]u8 { return error(name) }
+
+fn arena_checks() {
+	mut storage := arena.new(chunk_size: 4096)
+	storage.push()
+	time.register_zoneinfo_loader(loader)
+	local := time.unix_nanosecond(1_730_615_400, 123_000_000).local()
+	require(local.hour == 1 && local.unix() == 1_730_615_400 && storage.is_current(), 'local time in arena')
+	storage.pop()
+	storage.free()
+	require(local.unix() == 1_730_615_400 && local.local_to_utc().hour == 6, 'local time after arena release')
+	require(local.to_json() == '\"2024-11-03T06:30:00.123Z\"', 'JSON after arena release')
+	// Cold scope-owned Location must not be cached. The registry node survives
+	// independently and the next lookup safely publishes stable heap data.
+	again := time.unix(1_730_615_400).local()
+	require(again.hour == 1 && calls == 2, 'reload after arena release')
+	mut fresh := arena.new(chunk_size: 4096)
+	fresh.push()
+	before := fresh.used()
+	for _ in 0 .. 1000 {
+		require(time.unix(1_730_615_400).local().unix() == 1_730_615_400, 'cached local epoch')
+	}
+	require(fresh.used() == before && fresh.is_current() && calls == 2, 'cache hit in fresh arena')
+	fresh.pop()
+	fresh.free()
+	println('arena local time ok')
+}
+
+fn registry_checks() {
+	// An unavailable configured zone falls back to UTC until registration.
+	require(time.unix(1_730_615_400).local().hour == 6, 'UTC before registration')
+	time.register_zoneinfo_loader(loader)
+	require(time.unix(1_730_615_400).local().hour == 1 && calls == 1, 'registered loader')
+	require(time.unix(1_730_615_400).local().hour == 1 && calls == 1, 'cached registered location')
+	explicit := time.load_location('Local') or { panic(err) }
+	require((explicit.offset_at(1_730_615_400) or { panic(err) }) == -18000 && calls == 2, 'explicit Local lookup')
+	time.register_zoneinfo_loader(missed)
+	require(time.unix(1_730_615_400).local().hour == 1 && calls == 3, 'reload after registration')
+	println('timezone registry ok')
+}
+
 fn main() {
 	require(sizeof(time.Time) == 80 && __offsetof(Layout, value) == 8 && __offsetof(time.Time, is_local) == 72, 'Time size and member offsets')
 	mut snapshots := 0
@@ -68,6 +119,14 @@ fn main() {
 	require(snapshots == 2, 'both offset fields visible to reflection')
 	mode, _ := bf_getenv('TIME_TEST_MODE')
 	match mode {
+		'arena' {
+			arena_checks()
+			return
+		}
+		'registry' {
+			registry_checks()
+			return
+		}
 		'ny' { ny_checks() }
 		'ny-file' {
 			require(projected(1_730_611_800).unix() == 1_730_611_800 && projected(1_730_615_400).hour == 1, 'TZif file fold')

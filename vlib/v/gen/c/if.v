@@ -91,9 +91,12 @@ fn (mut g FlatGen) gen_if(node flat.Node) {
 				g.gen_scope_ownership_drop_count(then_scope_drop_prefix_count)
 				g.gen_scope_ownership_drops()
 			}
-		} else if !cur.skip_ownership_drops() && !then_scope_drops_consumed {
-			// Keep checker cleanup-site indices aligned without emitting unreachable code.
-			g.take_scope_ownership_drop_count(1 + then_scope_drop_prefix_count)
+		} else {
+			g.skip_unreachable_scope_defers(defer_start)
+			if !cur.skip_ownership_drops() && !then_scope_drops_consumed {
+				// Keep checker cleanup-site indices aligned without emitting unreachable code.
+				g.take_scope_ownership_drop_count(1 + then_scope_drop_prefix_count)
+			}
 		}
 		g.trim_defers(defer_start)
 		g.leave_conditional_branch()
@@ -156,8 +159,11 @@ fn (mut g FlatGen) gen_if(node flat.Node) {
 					g.gen_scope_ownership_drop_count(else_scope_drop_prefix_count)
 					g.gen_scope_ownership_drops()
 				}
-			} else if !cur.skip_ownership_drops() && !else_scope_drops_consumed {
-				g.take_scope_ownership_drop_count(1 + else_scope_drop_prefix_count)
+			} else {
+				g.skip_unreachable_scope_defers(else_defer_start)
+				if !cur.skip_ownership_drops() && !else_scope_drops_consumed {
+					g.take_scope_ownership_drop_count(1 + else_scope_drop_prefix_count)
+				}
 			}
 			g.trim_defers(else_defer_start)
 			g.leave_conditional_branch()
@@ -208,11 +214,34 @@ fn (mut g FlatGen) gen_transformed_tail_return_with_scope_drop_count(id flat.Nod
 	if !g.is_transformed_return_stmt(id) {
 		return false
 	}
+	if g.defers.len > 0 || g.fn_defers.len > 0 {
+		if _ := transformed_return_source_id(g.a.nodes[int(id)].value) {
+			// The checker records the nested blocks of the defers that run at this return
+			// before the scopes of the branch, so the caller takes the branch scopes after
+			// the return. The record of the return already lists the locals of the branch.
+			return false
+		}
+	}
 	old_pending := g.pending_return_scope_drops.clone()
 	g.pending_return_scope_drops = g.take_scope_ownership_drop_count(count)
 	g.gen_node(id)
 	g.pending_return_scope_drops = old_pending
 	return true
+}
+
+// skip_unreachable_scope_defers keeps the ownership records in step at the end of a
+// branch that always exits. The checker runs the defers of the branch at the end of its
+// scope and records the cleanup of their nested blocks, so they are generated here and
+// then removed, as no code after the exit can run.
+fn (mut g FlatGen) skip_unreachable_scope_defers(defer_start int) {
+	if defer_start >= g.defers.len {
+		return
+	}
+	start := g.sb.len
+	line_start := g.line_start
+	g.gen_defers_from(defer_start)
+	g.sb.go_back_to(start)
+	g.line_start = line_start
 }
 
 fn (mut g FlatGen) take_scope_ownership_drop_count(count int) []types.OwnershipDropEntry {

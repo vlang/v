@@ -182,6 +182,9 @@ pub struct C.PGresult {}
 @[typedef]
 pub struct C.PGconn {}
 
+@[typedef]
+pub struct C.PGcancel {}
+
 // PGnotify represents a notification received from the server via LISTEN/NOTIFY
 @[typedef]
 pub struct C.PGnotify {
@@ -232,6 +235,12 @@ fn C.PQtransactionStatus(const_conn &C.PGconn) i32
 fn C.PQerrorMessage(const_conn &C.PGconn) &char
 
 fn C.PQexec(res &C.PGconn, const_query &char) &C.PGresult
+
+fn C.PQgetCancel(conn &C.PGconn) &C.PGcancel
+
+fn C.PQcancel(cancel &C.PGcancel, errbuf &char, errbufsize i32) i32
+
+fn C.PQfreeCancel(cancel &C.PGcancel)
 
 //
 
@@ -691,7 +700,8 @@ pub fn (mut c Conn) exec_param2(query string, param string, param2 string) ![]Ro
 	return c.exec_param_many(query, [param, param2])
 }
 
-// prepare submits a request to create a prepared statement with the given parameters, and waits for completion. You must provide the number of parameters (`$1, $2, $3 ...`) used in the statement
+// prepare creates a prepared statement. Pass zero to let PostgreSQL infer the parameters.
+// Prepared statements are session-scoped: prepare, execute, and deallocate them on the same connection.
 pub fn (mut c Conn) prepare(name string, query string, num_params int) ! {
 	c.ensure_active()!
 	res :=
@@ -727,6 +737,16 @@ pub fn (mut c Conn) exec_prepared_result(name string, params []string) !Result {
 		res := C.PQexecPrepared(c.conn, &char(name.str), params.len, param_vals.data, 0, 0, 0)
 		return c.handle_error_or_result(res, 'exec_prepared_result')
 	}
+}
+
+// deallocate releases a prepared statement created with prepare.
+// Prepared statements are session-scoped, so this must run on the connection that created it.
+pub fn (mut c Conn) deallocate(name string) ! {
+	c.ensure_active()!
+	quoted := '"' + name.replace('"', '""') + '"'
+	query := 'DEALLOCATE ${quoted}'
+	res := C.PQexec(c.conn, &char(query.str))
+	return c.handle_error(res, 'deallocate')
 }
 
 fn (mut c Conn) mark_bad_if_disconnected() {
@@ -1235,4 +1255,24 @@ pub fn (mut c Conn) get_notification() ?Notification {
 pub fn (mut c Conn) socket() int {
 	c.ensure_active() or { return -1 }
 	return C.PQsocket(c.conn)
+}
+
+// interrupt asks the server to abandon the command running on this connection.
+// It is meant to be called from another thread while a query blocks: PQcancel
+// is the libpq entry point that is safe to use from a separate thread. It is
+// best effort; the blocked call still returns when the server acknowledges the
+// cancel, and the connection should be discarded afterwards.
+pub fn (mut c Conn) interrupt() {
+	if isnil(c.conn) {
+		return
+	}
+	cancel := C.PQgetCancel(c.conn)
+	if isnil(cancel) {
+		return
+	}
+	defer {
+		C.PQfreeCancel(cancel)
+	}
+	mut errbuf := [256]char{}
+	C.PQcancel(cancel, &char(&errbuf[0]), i32(sizeof(errbuf)))
 }

@@ -3598,8 +3598,19 @@ fn (mut g FlatGen) type_alias_decls_at_phase(emit_fn_ptr_aliases bool, after_arr
 			old_module
 		}
 		parsed_target := g.tc.parse_type(target_id)
+		clean := unalias_type(parsed_target)
+		fixed_alias := g.tc.autofree_mode && clean is types.ArrayFixed
+		callback_pointer := g.tc.autofree_mode && clean is types.Pointer
+			&& fn_type_from(clean.base_type) != none
 		mut ct := if parsed_target is types.FnType {
 			g.fn_ptr_type_key(parsed_target)
+		} else if g.tc.autofree_mode && (clean is types.OptionType || clean is types.ResultType) {
+			// Register the concrete wrapper now. Its tag can be named before its
+			// payload and typedef are emitted by optional_typedefs.
+			'struct ${g.optional_type_name(parsed_target)}'
+		} else if fixed_alias || callback_pointer {
+			// Resolve the function signature before adding pointer indirection.
+			g.value_c_type(parsed_target)
 		} else {
 			g.tc.c_type(parsed_target)
 		}
@@ -3612,11 +3623,12 @@ fn (mut g FlatGen) type_alias_decls_at_phase(emit_fn_ptr_aliases bool, after_arr
 		// inline sums that become complete only after the sum declaration.
 		late_slot_alias := is_fn_ptr_alias && ct.contains('__v_sum_fixed_pointer_')
 		late_alias := late_slot_alias || sum_pointer_needs_erased_storage(parsed_target)
+			|| fixed_alias || callback_pointer
 		if late_alias != after_arrays { continue }
 		if is_fn_ptr_alias {
 			ct = g.resolve_fn_ptr_type(ct)
 		}
-		if is_fn_ptr_alias != emit_fn_ptr_aliases {
+		if (is_fn_ptr_alias || callback_pointer) != emit_fn_ptr_aliases {
 			continue
 		}
 		alias_cname := if g.tc.autofree_mode { g.cname('main.${name}') } else { g.cname(name) }

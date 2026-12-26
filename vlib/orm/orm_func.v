@@ -159,6 +159,65 @@ fn (qb_ &QueryBuilder[T]) v_sql_select_qualified_fields(fields []string) &QueryB
 	return qb
 }
 
+// ensure_preloads joins to-one relationships of an implicit select into the
+// main query, so each level costs no extra query.
+fn (qb_ &QueryBuilder[T]) ensure_preloads() ! {
+	if qb_.relation_load_mode != .implicit || qb_.config.has_distinct
+		|| qb_.config.aggregate_kind != .none || qb_.plan != none || tenant_filter_state.enabled {
+		// Plans define their own projection. Tenant filters apply to each batched query.
+		return
+	}
+	mut qb := unsafe { qb_ }
+	empty := $zero(T)
+	$for field in T.fields {
+		$if field.typ is $option {
+		} $else $if field.unaliased_typ is $struct {
+			if !field.is_array && !field.is_embed && !orm_type_name_is_time(typeof(field).name) {
+				lookup := orm_field_sql_name(field.attrs, field.name)
+				if qb.config.fields.len == 0 || lookup in qb.config.fields {
+					qb.v_sql_preload(field.name, lookup, empty.$(field.name))!
+				}
+			}
+		}
+	}
+}
+
+// v_sql_preload registers a to-one relationship of `U` to be loaded through a
+// LEFT JOIN in this query.
+fn (qb_ &QueryBuilder[T]) v_sql_preload[U](field string, lookup_col string, _ U) !&QueryBuilder[T] {
+	mut qb := unsafe { qb_ }
+	meta := struct_meta[U]()
+	table := table_from_struct[U](meta)
+	if table.name == qb.config.table.name
+		|| qb.config.preloads.any(it.field == field || it.table.name == table.name) {
+		return qb
+	}
+	if qb.config.joins.any(it.table.name == table.name) {
+		return qb
+	}
+	primary := find_save_primary_field_name(meta) or {
+		return error('preload: table `${table.name}` requires a `@[primary]` or `id` field')
+	}
+	mut fields := []string{}
+	mut types := []int{}
+	for f in meta {
+		if f.is_arr {
+			continue
+		}
+		fields << sql_field_name(f)
+		types << f.typ
+	}
+	qb.config.preloads << PreloadConfig{
+		field:       field
+		table:       table
+		lookup_col:  lookup_col
+		primary_col: primary
+		fields:      fields
+		types:       types
+	}
+	return qb
+}
+
 fn (qb &QueryBuilder[T]) v_sql_qualified_select_expr(field string) string {
 	for meta_field in qb.meta {
 		if sql_field_name(meta_field) == field {
@@ -1342,6 +1401,23 @@ fn (qb &QueryBuilder[T]) map_row_scalars(row []Primitive) !T {
 			}
 		}
 	}
+	mut preload_offset := qb.config.fields.len
+	for preload in qb.config.preloads {
+		lookup_index := qb.config.fields.index(preload.lookup_col)
+		if lookup_index >= 0 && lookup_index < row.len
+			&& orm_relation_lookup_key_has_value(row[lookup_index]) {
+			$for field in T.fields {
+				if field.name == preload.field {
+					$if field.typ is $option {
+					} $else $if field.unaliased_typ is $struct {
+						instance.$(field.name) = joined_relation(row, preload_offset,
+							preload.fields, qb.conn, instance.$(field.name))!
+					}
+				}
+			}
+		}
+		preload_offset += preload.fields.len
+	}
 	return instance
 }
 
@@ -1562,7 +1638,11 @@ pub fn (qb_ &QueryBuilder[T]) query() ![]T {
 		qb.reset()
 	}
 	qb.ensure_keys_for_includes()!
+	qb.ensure_preloads()!
 	qb.prepare()!
+	for preload in qb.config.preloads {
+		qb.config.types << preload.types
+	}
 	rows := qb.select_rows()!
 	mut result := []T{cap: rows.len}
 	for row in rows {
@@ -1580,7 +1660,21 @@ pub fn (qb_ &QueryBuilder[T]) count() !int {
 	}
 	qb.prepare()!
 	count_config := qb.build_aggregate_config(.count, '')!
-	result := qb.conn.select(count_config, qb.data, qb.where)!
+	mut result := [][]Primitive{}
+	if plan := qb.plan {
+		count_plan := &SqlQuery{
+			...plan
+			count_rows: true
+		}
+		if qb.conn is PlanConnection {
+			mut pc := qb.conn as PlanConnection
+			result = pc.select_plan(count_config, count_plan)!
+		} else {
+			return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
+		}
+	} else {
+		result = qb.conn.select(count_config, qb.data, qb.where)!
+	}
 
 	if result.len == 0 || result[0].len == 0 {
 		return 0
@@ -2412,6 +2506,47 @@ fn regroup_relation_batch[U](batch RelationBatch[U], originals map[string]string
 	return result
 }
 
+// JoinedPreload locates the joined columns of one relationship in a row.
+struct JoinedPreload {
+	offset int
+	fields []string
+}
+
+// preload_offset finds the joined columns of `field` among the preloads.
+fn preload_offset(preloads []PreloadConfig, field string) ?JoinedPreload {
+	mut offset := 0
+	for preload in preloads {
+		if preload.field == field {
+			return JoinedPreload{
+				offset: offset
+				fields: preload.fields
+			}
+		}
+		offset += preload.fields.len
+	}
+	return none
+}
+
+// joined_relation maps the joined columns of `U` in `row` into a value.
+fn joined_relation[U](row []Primitive, start int, fields []string, conn Connection, _ U) !U {
+	end := start + fields.len
+	if start < 0 || end > row.len {
+		return U{}
+	}
+	mut child_qb := new_query_internal[U](conn)
+	child_qb.config.fields = fields
+	return child_qb.map_row_scalars(row[start..end])!
+}
+
+// load_joined_relations loads the nested relationships of already joined rows.
+fn load_joined_relations[U](mut children []U, raw_rows [][]Primitive, conn Connection, fields []string, mode RelationLoadMode, paths [][]string) ! {
+	mut child_qb := new_query_internal[U](conn)
+	child_qb.config.fields = fields
+	child_qb.relation_load_mode = mode
+	child_qb.include_paths = paths
+	load_relations[U](mut children, raw_rows, child_qb, mode, paths)!
+}
+
 // new_relation_query prepares a query for the related type U, with the same
 // relationship paths the parent query would pass on.
 fn new_relation_query[U](conn Connection, mode RelationLoadMode, paths [][]string) !&QueryBuilder[U] {
@@ -2624,14 +2759,38 @@ fn load_relations[T](mut rows []T, raw_rows [][]Primitive, qb &QueryBuilder[T], 
 						if mm.len != 0 {
 							index := qb.config.fields.index(sql_field_name(mm[0]))
 							if index >= 0 {
-								keys := relation_lookup_keys(raw_rows, index)
-								batch := query_relation_one_batch(mut conn, keys, mode,
-									child_paths, rows[0].$(field.name))!
-								for i, raw_row in raw_rows {
-									if value := relation_lookup_key(raw_row, index) {
-										if group := batch.grouped[relation_key(value)] {
-											if group.len > 0 {
-												rows[i].$(field.name) = group[0]
+								if joined := preload_offset(qb.config.preloads, field.name) {
+									start := qb.config.fields.len + joined.offset
+									end := start + joined.fields.len
+									mut children := [rows[0].$(field.name)]
+									children.clear()
+									mut child_rows := [raw_rows[0][start..end]]
+									child_rows.clear()
+									mut indexes := []int{}
+									for i, raw_row in raw_rows {
+										if relation_lookup_key(raw_row, index) != none {
+											children << rows[i].$(field.name)
+											child_rows << raw_row[start..end]
+											indexes << i
+										}
+									}
+									if children.len > 0 {
+										load_joined_relations(mut children, child_rows, qb.conn,
+											joined.fields, mode, child_paths)!
+										for j, row_index in indexes {
+											rows[row_index].$(field.name) = children[j]
+										}
+									}
+								} else {
+									keys := relation_lookup_keys(raw_rows, index)
+									batch := query_relation_one_batch(mut conn, keys, mode,
+										child_paths, rows[0].$(field.name))!
+									for i, raw_row in raw_rows {
+										if value := relation_lookup_key(raw_row, index) {
+											if group := batch.grouped[relation_key(value)] {
+												if group.len > 0 {
+													rows[i].$(field.name) = group[0]
+												}
 											}
 										}
 									}

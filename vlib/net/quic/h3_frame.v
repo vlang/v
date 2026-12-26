@@ -525,6 +525,12 @@ fn (r &H3RequestStreamReader) at_frame_boundary() bool {
 // declared longer than max_h3_request_headers_frame_payload fails with
 // H3_EXCESSIVE_LOAD before its payload is held.
 fn (mut r H3RequestStreamReader) next() !H3RequestStreamItem {
+	return r.next_with_data_limit(0)
+}
+
+// Enforce the configured limit as soon as the length is known. DATA still
+// streams incrementally, keeping the reader's memory use independent of size.
+fn (mut r H3RequestStreamReader) next_with_data_limit(max_data u64) !H3RequestStreamItem {
 	for {
 		match r.mode {
 			.skip_payload {
@@ -549,6 +555,9 @@ fn (mut r H3RequestStreamReader) next() !H3RequestStreamItem {
 				}
 				header_len := type_len + length_len
 				if frame_type == h3_frame_data {
+					if max_data > 0 && length > max_data {
+						return error_with_code('h3: DATA frame length ${length} exceeds ${max_data}', int(H3ErrorCode.excessive_load))
+					}
 					r.pending.delete_many(0, header_len)
 					r.mode = .data_payload
 					r.remaining = length
@@ -556,6 +565,9 @@ fn (mut r H3RequestStreamReader) next() !H3RequestStreamItem {
 				}
 				if frame_type == h3_frame_headers || frame_type == h3_frame_push_promise {
 					if length > max_h3_request_headers_frame_payload {
+						if frame_type == h3_frame_headers {
+							return error_with_code('h3: HEADERS frame length ${length} exceeds ${max_h3_request_headers_frame_payload}', int(H3ErrorCode.excessive_load))
+						}
 						return error_with_code('h3: frame type 0x${frame_type.hex()} declares ${length} bytes, above the ${max_h3_request_headers_frame_payload}-byte limit', int(H3ErrorCode.excessive_load))
 					}
 					total := header_len + int(length)

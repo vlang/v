@@ -93,3 +93,17 @@ fn main() { _ = Box{value: AnonUnion_User{number: 7}} }
 ')
 	assert result.exit_code != 0, result.output
 }
+
+// test_anonymous_union_literals_can_be_written_as_c builds the run test of anonymous unions to
+// C only. Code generation then reads the names of the unions the transform declared, and the
+// map that holds them must not stay in the memory of a stage that is freed before that.
+fn test_anonymous_union_literals_can_be_written_as_c() {
+	dir := os.join_path(os.vtmp_dir(), 'anonymous_union_c_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	source := os.join_path(os.dir(os.dir(@FILE)), 'tests', 'unions', 'anonymous_union_literal_test.v')
+	result := os.exec([@VEXE, '-o', os.join_path(dir, 'main.c'), source])
+	assert result.exit_code == 0, result.output
+}

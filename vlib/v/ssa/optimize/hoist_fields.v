@@ -22,9 +22,9 @@ mut:
 // A forwarded copy keeps at most this many fields in registers.
 const hoist_forward_fields = 6
 
-// hoist_immutable_struct_fields applies the forwarding to every ARM64 function.
+// hoist_immutable_struct_fields applies the forwarding to every native function.
 fn hoist_immutable_struct_fields(mut m ssa.Module) {
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		return
 	}
 	mut in_loop := []int{len: m.blocks.len}
@@ -581,7 +581,7 @@ const readonly_pointer_arg_fns = ['map__get', 'map__get_check', 'map__get_key_ch
 // readonly arguments. `m[node.value]` copied the key to a temporary slot for
 // the lookup; the lookup now reads the key where it already is.
 fn forward_readonly_call_args(mut m ssa.Module) {
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		return
 	}
 	mut changed := false

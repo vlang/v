@@ -60,27 +60,24 @@ fn test_address_of_fixed_array_struct_passed_to_c_stays_on_the_stack() {
 	os.mkdir_all(root)!
 	source := os.join_path(root, 'probe.v')
 	os.write_file(source, c_call_fixed_array_source)!
-	output := os.join_path(root, 'probe.c')
-	compiled := os.exec([@VEXE, '-gc', 'none', '-o', output, source])
+	exe := os.join_path(root, 'probe')
+	compiled := os.exec([@VEXE, '-gc', 'none', '-b', 'c', '-o', exe, source])
 	assert compiled.exit_code == 0, compiled.output
-	generated := os.read_file(output)!
+	generated := os.read_file(exe + '.c')!
 	c_body := generated_body(generated, 'u8 fill_with_c(void)')
 	assert c_body.contains('main__Buf b = '), c_body
-	assert !c_body.contains('memdup('), c_body
+	assert !c_body.contains('memdup'), c_body
 	v_body := generated_body(generated, 'u8 view_with_v(void)')
-	assert v_body.contains('memdup('), v_body
+	assert v_body.contains('memdup_noscan('), v_body
 	stat_body := generated_body(generated, '__Vr_os__Stat os__stat(string path)')
 	stat_local := $if windows { 'struct __stat64 s = ' } $else { 'struct stat s = ' }
 	assert stat_body.contains(stat_local), stat_body
-	assert !stat_body.contains('memdup('), stat_body
+	assert !stat_body.contains('memdup'), stat_body
 	$if !windows {
 		lstat_body := generated_body(generated, '__Vr_os__Stat os__lstat(string path)')
 		assert lstat_body.contains(stat_local), lstat_body
-		assert !lstat_body.contains('memdup('), lstat_body
+		assert !lstat_body.contains('memdup'), lstat_body
 	}
-	exe := os.join_path(root, 'probe')
-	built := os.exec([@VEXE, '-gc', 'none', '-o', exe, source])
-	assert built.exit_code == 0, built.output
 	ran := os.exec([exe])
 	assert ran.exit_code == 0, ran.output
 }

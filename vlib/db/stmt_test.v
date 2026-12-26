@@ -14,6 +14,9 @@ mut:
 	closed_drivers  int
 	fail_prepare    bool
 	fail_reset      bool
+	probe_close     bool
+	close_entered   chan bool = chan bool{cap: 1}
+	close_resume    chan bool = chan bool{cap: 1}
 }
 
 struct StmtTestFactory {
@@ -123,6 +126,10 @@ fn (mut prepared StmtTestPrepared) exec_one(params []string) !DriverRow {
 
 fn (mut prepared StmtTestPrepared) close() ! {
 	mut state := prepared.state
+	if state.probe_close {
+		state.close_entered <- true
+		_ := <-state.close_resume
+	}
 	state.mu.lock()
 	defer { state.mu.unlock() }
 	if prepared.closed {
@@ -421,4 +428,33 @@ fn test_stmt_sqlite_concurrent_use() {
 	count := database.exec_one('select COUNT(*) FROM items')!
 	assert count.val(0) == '20'
 	insert.close()!
+}
+
+fn stmt_close_worker(mut statement Stmt) {
+	statement.close() or { panic(err) }
+}
+
+fn test_stmt_close_serializes_with_the_next_lease() {
+	state := &StmtTestState{
+		probe_close: true
+	}
+	mut database := new_db(StmtTestFactory{state}, max_open_conns: 1)
+	defer { database.close() or {} }
+	mut statement := database.prepare('select value')!
+	statement.exec(['a'])!
+	mut conn := database.acquire()!
+	defer { conn.close() or {} }
+	worker := spawn stmt_close_worker(mut statement)
+	_ := <-state.close_entered
+	// A different checkout must not enter the driver while close is
+	// issuing a command on that same physical connection.
+	acquired := conn.state.mu.try_lock()
+	if acquired {
+		conn.state.mu.unlock()
+	}
+	state.close_resume <- true
+	worker.wait()
+	assert !acquired
+	assert state.closed_prepared == 1
+	assert conn.exec_one('id')!.val(0) == '1'
 }

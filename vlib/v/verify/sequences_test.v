@@ -23,7 +23,7 @@ fn test_array_and_string_parameter_bounds_are_guarded() ! {
 		{ return values[index] }'
 	program := generate('sequences.v', source, 64)!
 	assert program.functions == 3
-	assert program.obligations.any(it.smtlib.contains('QF_AUFBV'))
+	assert program.obligations.any(it.query().contains('QF_AUFBV'))
 	assert program.obligations.any(it.inputs.any(it.name == 'values.len'))
 	assert program.obligations.any(it.inputs.any(it.name == 'values[index]'))
 	assert program.obligations.all(it.inputs.all(it.type_name !in ['array', 'string']))
@@ -76,6 +76,1061 @@ fn test_immutable_literals_aliases_and_modular_reads_keep_contents() ! {
 	assert program.obligations.any(it.function_name == 'client' && 'first' in it.dependencies)
 	for obligation in program.obligations {
 		assert check(obligation, config)!.status == .proved, obligation.description
+	}
+}
+
+fn test_string_order_uses_unsigned_bytes_then_length() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn prefix(s string) {
+	assert s >= ''
+	assert s <= s
+	if s.len == 1 && s[0] == 97 { assert s < 'ab' }
+	if s.len > 1 && s[0] == 97 { assert 'a' < s }
+	if s.len > 0 && s[0] >= 128 { assert s > '\\x7f' }
+	if s == 'az' { assert s < 'ba' }
+}
+pub fn selected(flag bool, s string) {
+	key := if flag { 'ab' } else { 'ac' }
+	if s == 'ab' { assert s <= key }
+	assert (s < 'cat') == ('cat' > s)
+	assert (s <= 'cat' && s >= 'cat') == (s == 'cat')
+	assert 'a\\x00b' < 'a\\x00c'
+}
+pub fn low(s string) bool
+	requires s < 'dog'
+	ensures result
+{
+	return s <= 'dog'
+}"
+	for bits in [32, 64] {
+		program := generate_partial('order.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 10
+		assert program.obligations.any(it.description.starts_with('postcondition'))
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_order_counterexamples_and_contradictory_bounds() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn short(s string) {
+	if s.len == 1 { assert s < 'abc' }
+}
+pub fn strict(s string) {
+	if s == 'abc' { assert s > 'abc' }
+}
+pub fn impossible(s string) bool
+	requires s < 'abc' && s >= 'abc'
+{
+	return true
+}"
+	for bits in [32, 64] {
+		program := generate_partial('order.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 3
+		assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_symbolic_string_order_agrees_with_equality_and_prefixes() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn chain(a string, b string, c string) bool
+	requires a < b && b <= c
+	ensures result
+{
+	return c > a
+}
+pub fn order(a string, b string) {
+	defer { assert (a < b) == (b > a) }
+	assert (a <= b && b <= a) == (a == b)
+	if a.len > 1 && b.len > 1 && a[0] == b[0] && a[1] > b[1] {
+		assert a > b
+	}
+}
+pub fn prefix(s string, i int) {
+	if i >= 0 && i < s.len { assert s[..i] < s }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('order.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 4
+		assert program.obligations.any(it.description.starts_with('postcondition'))
+		for goal in program.obligations {
+			assert goal.query().contains('(set-logic QF_AUFBV)')
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_order_chains_include_exact_comparisons() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn chain(a string, b string) {
+	if a < b && b <= 'abc' { assert a < 'abc' }
+	if a == b && b < 'abc' { assert a < 'abc' }
+	if a >= 'abc' && 'a\\x62c' > b { assert b < a }
+}
+pub fn between(a string, b string) bool
+	requires 'amz' >= a && b >= 'anz'
+	ensures result
+{
+	return b > a
+}
+pub fn room(a string, b string) bool
+	requires 'abc' < a && a < b && b < 'adc'
+{
+	return true
+}
+pub fn selected(a string, b string, flag bool) {
+	key := if flag { 'abc' } else { 'adc' }
+	if a < key && key <= b { assert a < b }
+}
+pub fn deferred(a string, b string) {
+	defer { if a <= 'amz' && 'anz' <= b { assert a < b } }
+	if b >= 'a\\x80z' && a <= 'a\\x7fz' { assert b > a }
+}
+pub fn inserted(a string, b string, c string) {
+	if b == 'azz' && a == 'aaz' {
+		assert a < b
+		if c == 'amz' {
+			assert a < c
+			assert c < b
+		}
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 9
+		assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 2
+		assert program.obligations.any(it.description.starts_with('postcondition'))
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_mixed_string_order_rejects_cycles_and_preserves_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn overlap(a string, b string) {
+	if a < 'adc' && 'abc' < b { assert a < b }
+}
+pub fn equal(a string, b string) {
+	if a <= 'abc' && 'abc' <= b { assert a < b }
+}
+pub fn reversed(a string, b string) {
+	if b == 'azz' && a == 'aaz' { assert b < a }
+}
+pub fn cycle(a string, b string) bool
+	requires a < b && b <= 'abc' && 'abc' <= a
+{
+	return true
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 4
+		assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_repeated_string_order_preserves_the_comparison_budget() ! {
+	config := sequence_solver() or { return }
+	repeated := '\t_ = a < b\n'.repeat(max_text_observations + 1)
+	source := 'pub fn repeat(a string, b string, c string) {
+${repeated}
+	if a < b && c <= a { assert c < b }
+}'
+	program := generate_partial('order.v', source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.len == 1
+	assert check(program.obligations[0], config)!.status == .proved
+}
+
+fn test_symbolic_string_order_preserves_mismatches_and_rejects_cycles() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn short(a string, b string) {
+	if a.len < b.len { assert a < b }
+}
+pub fn same_prefix(a string, b string) {
+	if a.len == 3 && b.len == 3 && a[0] == b[0] && a[2] == b[2] {
+		assert a <= b
+	}
+}
+pub fn changed(a string, b string, c string) {
+	mut x := a
+	if x < b {
+		x = c
+		assert x < b
+	}
+}
+pub fn cycle(a string, b string, c string) bool
+	requires a < b && b <= c && c <= a
+{
+	return true
+}'
+	for bits in [32, 64] {
+		program := generate_partial('order.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion')
+			|| it.kind == .precondition_satisfiable)
+		assert goals.len == 4
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_loops_over_if_and_match() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn fixed(flag bool) {
+	mut a := [1, 2]!
+	mut b := [3, 4]!
+	mut choose := flag
+	mut total := 0
+	for x in (if choose { a } else { b }) {
+		choose = !choose
+		a[1] = 7
+		b[1] = 8
+		total += x
+	}
+	assert total == if flag { 3 } else { 7 }
+}
+pub fn pick(key int) {
+	mut k := key
+	mut total := 0
+	for x in match k { 0 { [1, 2] } else { [4, 5, 6] } } {
+		total += x
+		k = 1
+	}
+	assert total == if key == 0 { 3 } else { 15 }
+	mut count := 0
+	for _ in if key == 0 { [1] } else { [2, 3] } { count++ }
+	assert count == if key == 0 { 1 } else { 2 }
+}
+pub fn symbolic(key int, a []int, b []int) {
+	for i, x in match key { 0 { a } else { b } } {
+		if key == 0 { assert x == a[i] } else { assert x == b[i] }
+	}
+}
+pub fn writes(flag bool) {
+	mut a := [1, 2]
+	mut b := [3, 4, 5]
+	mut n := 0
+	for i, _ in if flag { a } else { b } {
+		a[0] = i
+		b[0] = i
+		n++
+	}
+	assert n == if flag { 2 } else { 3 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('selected_array.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['fixed', 'pick', 'symbolic', 'writes'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_selected_array_loops_check_shared_writes_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn shared_buffer(flag bool) {
+	mut a := [1, 2]
+	mut b := [3, 4]
+	for i, x in if flag { a } else { b } {
+		a[1] = 7
+		b[1] = 8
+		if i == 1 { assert x == 2 || x == 4 }
+	}
+}
+pub fn bounds(key int, a []int) {
+	for _ in match key { 0 { [a[0]] } else { [2] } } {}
+}
+pub fn wrong(flag bool) {
+	for x in if flag { [1]! } else { [2]! } { assert x == 1 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('selected_array.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'bounds' {
+					'element index is in bounds'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds', 'shared_buffer', 'wrong']
+	}
+}
+
+fn test_string_loop_selects_a_branch_once() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn choose(flag bool) {
+	mut take := flag
+	mut a := 'ab'
+	mut b := 'xy'
+	mut last := u8(0)
+	for c in (if take { a } else { b }) {
+		take = !take
+		a = ''
+		b = ''
+		last = c
+	}
+	assert last == if flag { u8(98) } else { u8(121) }
+}
+pub fn pick(key int) {
+	mut k := key
+	mut last := u8(0)
+	for c in match k {
+		0 { 'a' }
+		1 { 'é' }
+		else { '' }
+	} {
+		last = c
+		k = 0
+	}
+	assert last == if key == 0 { u8(97) } else if key == 1 { u8(169) } else { u8(0) }
+}
+pub fn symbolic(flag bool, a string, b string) {
+	for i, c in if flag { a } else { b } {
+		if flag { assert c == a[i] }
+		else { assert c == b[i] }
+	}
+}
+pub fn mixed(k int, s string) {
+	for i, c in match k {
+		0 { 'abc' }
+		1 { '' }
+		else { s }
+	} {
+		if k == 0 { assert c == 'abc'[i] }
+		else { assert c == s[i] }
+	}
+}
+pub fn writes(flag bool) {
+	mut counts := [0]
+	for _ in if flag { 'ab' } else { 'x' } {
+		counts[0]++
+	}
+	assert counts[0] == if flag { 2 } else { 1 }
+}
+pub fn guarded(flag bool, s string) {
+	if flag && s.len < 2 { return }
+	for i, c in if flag { s[..2] } else { 'xy' } {
+		if flag { assert c == s[i] }
+		else { assert c == 'xy'[i] }
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('selected_string.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['choose', 'pick', 'symbolic', 'mixed', 'writes', 'guarded'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_loop_branch_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn wrong(flag bool) {
+	for c in if flag { 'a' } else { 'b' } { assert c == 97 }
+}
+pub fn bounds(key int, s string) {
+	for _ in match key { 0 { s[..1] } else { '' } } {}
+}
+pub fn changed(flag bool) {
+	mut s := 'ab'
+	for i, c in if flag { s } else { 'cd' } {
+		s = 'xy'
+		if i == 1 { assert c == s[i] }
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('selected_string.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'bounds' {
+					'slice bounds are in range'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds', 'changed', 'wrong']
+	}
+}
+
+fn test_concatenated_string_loops_capture_the_bytes_once() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn joined() {
+	mut left := 'ab'
+	mut right := 'cd'
+	mut sum := 0
+	for i, c in ((left + right)) {
+		sum += int(c)
+		if i == 0 {
+			left = ''
+			right = 'z'
+		}
+	}
+	assert sum == 394
+}
+pub fn bytes() {
+	mut sum := 0
+	for c in 'a' + 'é' + '\\x00' {
+		sum += int(c)
+	}
+	assert sum == 461
+	for _ in '' + '' { assert false }
+}
+pub fn sliced() {
+	mut s := 'abcd'
+	mut last := u8(0)
+	for c in s[1..3] + s[3..] {
+		s = ''
+		last = c
+	}
+	assert last == 100
+}
+pub fn symbolic(a string, b string) {
+	if a.len >= max_int - b.len { return }
+	for i, c in a + b {
+		if i < a.len { assert c == a[i] }
+		else { assert c == b[i - a.len] }
+	}
+}
+pub fn suffix(s string) {
+	if s.len >= max_int - 1 { return }
+	for i, c in s + '!' {
+		if i == s.len { assert c == 33 }
+		else { assert c == s[i] }
+	}
+}
+pub fn binding() {
+	mut s := 'ab'
+	mut last := u8(0)
+	for c in (s) {
+		last = c
+		s = 'xy'
+	}
+	assert last == 121
+}"
+	for bits in [32, 64] {
+		program := generate_partial('joined.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['joined', 'bytes', 'sliced', 'symbolic', 'suffix', 'binding'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_concatenated_string_loops_keep_safety_checks() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn wrong() {
+	mut suffix := 'cd'
+	for i, c in 'ab' + suffix {
+		suffix = 'xy'
+		if i == 2 { assert c == suffix[0] }
+	}
+}
+pub fn length(a string, b string) {
+	for _ in a + b {}
+}
+pub fn bounds(a string) {
+	for _ in a[..1] + 'b' {}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('joined.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := match goal.function_name {
+					'length' { 'sequence length is in range' }
+					'bounds' { 'slice bounds are in range' }
+					else { 'assertion:' }
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds', 'length', 'wrong']
+	}
+}
+
+fn test_mutable_string_loops_read_current_length_and_bytes() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn replace() {
+	mut s := 'abc'
+	mut sum := 0
+	for i, c in s {
+		if i == 0 { s = 'xyz' }
+		sum += int(c)
+	}
+	assert sum == 340
+}
+pub fn shorten(flag bool) {
+	mut s := 'ab'
+	mut last := u8(0)
+	for i, c in s {
+		last = c
+		if i == 0 && flag { s = '' }
+	}
+	assert last == if flag { u8(97) } else { u8(98) }
+}
+pub fn extend() {
+	mut s := 'a'
+	mut last := u8(0)
+	for i, c in s {
+		if i == 0 {
+			s = 'xyz'
+			continue
+		}
+		last = c
+	}
+	assert last == 122
+}
+pub fn empty() {
+	mut s := ''
+	for _ in s { s = 'x' }
+	assert s == ''
+	mut sum := 0
+	for c in 'ab' { sum += int(c) }
+	assert sum == 195
+}
+pub fn symbolic(x string) {
+	mut s := x
+	for i, c in s { assert c == s[i] }
+	// Use up the expansion budget before checking a loop that changes s.len.
+	for _ in 0 .. 64 {}
+	for i, c in s {
+		assert c == s[i]
+		s = ''
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mutable_strings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['replace', 'shorten', 'extend', 'empty', 'symbolic'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_mutable_string_loops_reject_stale_bytes_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn stale() {
+	mut s := 'ab'
+	for i, c in s {
+		if i == 0 { s = 'xy' }
+		if i == 1 { assert c == 98 }
+	}
+}
+pub fn extra() {
+	mut s := 'a'
+	mut last := u8(0)
+	for c in s {
+		last = c
+		s = 'xy'
+	}
+	assert last == 97
+}
+pub fn cleared(x string) {
+	mut s := x
+	for _ in 0 .. 64 {}
+	for i, _ in s {
+		s = ''
+		_ = s[i]
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('stale_strings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'cleared' {
+					'element index is in bounds'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['cleared', 'extra', 'stale']
+	}
+}
+
+fn test_string_literal_and_slice_loop_bytes() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn shifted(s string) {
+	if s.len < 1 { return }
+	for i, c in s[1..] { assert c == s[i + 1] }
+}
+pub fn dynamic(s string, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > s.len { return }
+	for i, c in s[lo..hi] { assert c == s[lo + i] }
+}
+pub fn nested(s string) {
+	if s.len < 5 { return }
+	for i, c in s[1..5][1..3] { assert c == s[i + 2] }
+}
+pub fn replace() {
+	mut s := 'abc'
+	mut sum := 0
+	for i, c in s[1..] {
+		sum += int(c)
+		if i == 0 { s = 'xyz' }
+	}
+	assert sum == 197
+}
+pub fn bytes() {
+	mut sum := 0
+	for i, c in 'aé' {
+		if i == 0 { continue }
+		sum += int(c)
+	}
+	assert sum == 364
+	for c in 'x\\x00ab'[1..] {
+		assert c == 0
+		break
+	}
+	for _ in '' { assert false }
+}"
+	for bits in [32, 64] {
+		program := generate_partial('string_loops.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['shifted', 'dynamic', 'nested', 'replace', 'bytes'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_loop_counterexamples_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn offset(s string) {
+	if s.len < 3 { return }
+	for i, c in s[1..3] {
+		if i == 1 { assert c == s[1] }
+	}
+}
+pub fn unchecked(s string) {
+	for _ in s[..1] {}
+}
+pub fn past(s string, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > s.len { return }
+	for i, _ in s[lo..hi] { _ = s[lo + i + 1] }
+}
+pub fn literal() {
+	for i, c in 'é' { if i == 1 { assert c == 195 } }
+}
+pub fn replaced() {
+	mut s := 'abc'
+	for i, c in s[1..3] {
+		s = 'xyz'
+		if i == 1 { assert c == s[i + 1] }
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('string_loops.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := match goal.function_name {
+					'unchecked' { 'slice bounds are in range' }
+					'past' { 'element index is in bounds' }
+					else { 'assertion:' }
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['literal', 'offset', 'past', 'replaced', 'unchecked']
+	}
+}
+
+fn test_string_slices_keep_known_lengths_for_comparisons() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn ordered(a string, b string) bool
+	requires a.len >= 5 && b.len >= 5 && a[1] == b[1] && a[2] < b[2]
+	ensures result
+{
+	return a[1..5] < b[1..5]
+}
+pub fn nested(a string, b string) {
+	if a.len >= 5 && b.len >= 5 && a[2] != b[2] {
+		x := a[..5]
+		y := b[..5]
+		assert x[1..] != y[1..]
+	}
+}
+pub fn chain(a string, b string, p string, q string) {
+	if a.len >= 4 && b.len >= 4 {
+		x := a[..4]
+		y := b[..4]
+		if p <= x && x < y && y <= q { assert p < q }
+		if p == x && x != y && y == q { assert p != q }
+		if p <= x && x < 'abaz' && 'abaz' <= q { assert p < q }
+	}
+}
+pub fn edges() {
+	assert 'xaabz'[1..] < 'xabaz'[1..]
+	assert 'aabz'[..] < 'abaz'[..]
+	assert 'abc'[2..2] == 'def'[..0]
+	assert 'abca'[..3] == 'abcb'[..3]
+}"
+	for bits in [32, 64] {
+		program := generate_partial('slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 8
+		assert program.obligations.any(it.description.starts_with('postcondition'))
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_slice_comparisons_preserve_counterexamples_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn unchecked(a string) {
+	_ = a[..4]
+}
+pub fn earlier(a string, b string) {
+	if a.len >= 4 && b.len >= 4 && a[1] < b[1] {
+		assert a[..4] < b[..4]
+	}
+}
+pub fn dynamic(s string, i int) {
+	if s.len > 2 && i > 0 && i <= s.len { assert s[..i] == s[..] }
+}
+pub fn outside() {
+	assert 'abca'[..3] != 'abcb'[..3]
+}"
+	for bits in [32, 64] {
+		program := generate_partial('slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion')
+			|| (it.function_name == 'unchecked' && it.description.starts_with('slice bounds are in range')))
+		assert goals.len == 4
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+			if goal.function_name == 'outside' {
+				assert result.detail.contains('= false (bool)'), result.detail
+			}
+		}
+	}
+}
+
+fn test_symbolic_string_comparisons() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn choose(c bool, x string, y string) {
+	alias := x
+	assert x == alias
+	assert !(alias != x)
+	n, s := if c { 1, x } else { 2, y }
+	assert n != 1 || s == x
+	assert n != 2 || s == y
+}
+pub fn split(s string, i int) {
+	if i < 0 || i > s.len || s.len > 4096 { return }
+	assert s[..i] + s[i..] == s
+}
+pub fn edges(a string, b string) {
+	if a.len != b.len { return }
+	if a.len == 0 {
+		assert a == b
+		return
+	}
+	if a[0] != b[0] { assert a != b }
+	if a[a.len - 1] != b[b.len - 1] { assert a != b }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('strings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 8
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}
+
+fn test_symbolic_string_equality_is_an_equivalence_relation() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn repeat(a string, b string) {
+	defer { if a == b { assert b == a } }
+	if a != b { assert b != a }
+	assert (a == b) != (b != a)
+}
+pub fn chain(a string, b string, c string, d string) {
+	same := d == a
+	if a == b && b == c && c == d { assert same }
+	if a == b && c != b { assert a != c }
+}
+pub fn impossible(a string, b string, c string) bool
+	requires a == b && b == c && a != c
+{
+	return true
+}'
+	for bits in [32, 64] {
+		program := generate_partial('classes.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 5
+		assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 1
+		for goal in program.obligations {
+			assert goal.query().contains('(set-logic QF_AUFBV)')
+			result := check(goal, config)!
+			expected := if goal.kind == .precondition_satisfiable {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert result.status == expected, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_equality_chains_include_exact_comparisons() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn equal(a string, b string, c string) {
+	if a == b && b == c && c == 'abc' { assert a == 'a\\x62c' }
+	if 'abc' != a && a == b { assert b != 'abc' }
+}
+pub fn distinct(a string, b string) {
+	if a == 'abc' && b == 'axc' { assert a != b }
+}
+pub fn selected(a string, b string, flag bool) {
+	x := if flag { 'abc' } else { 'axc' }
+	if a == x && b == a { assert x == b }
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 4
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_literal_equality_classes_preserve_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn escaped(a string, b string) {
+	if a == 'abc' && b == 'a\\x62c' { assert a != b }
+}
+pub fn unrelated(a string, b string) {
+	if a != 'abc' && b != 'abc' { assert a == b }
+}
+pub fn wrong(a string, b string) {
+	if a == b && b == 'abc' { assert a == 'axc' }
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 3
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_symbolic_string_inequality_is_not_transitive() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn separate(a string, b string, c string) {
+	if a != b && b != c { assert a != c }
+}
+pub fn changed(a string, b string, c string) {
+	mut x := a
+	if x == b {
+		x = c
+		assert x == b
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('classes.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 2
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_equality_at_observed_indices_in_either_order() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn check(a string, b string, i int) {
+	if i < 0 || i >= a.len || i >= b.len { return }
+	defer {
+		if a == b { assert a[i + 0] == b[i] }
+	}
+	if a[i] != b[i] { assert b != a }
+}
+pub fn same(a string, b string, i int) {
+	x := a[..]
+	if x != b || i < 0 || i >= b.len { return }
+	assert x[i] == b[i]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('observed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 3
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_equality_only_links_matching_in_bounds_bytes() ! {
+	config := sequence_solver() or { return }
+	// Even a read translated on an unreachable path must respect the slice end.
+	source := "pub fn end() {
+	a := 'abc'[..1]
+	b := 'axc'[..1]
+	if a.len > 1 { _ = a[1] }
+	assert a != b
+}
+pub fn positions(a string, b string) {
+	if a.len == 4 && a == b { assert a[1] == b[2] }
+}
+pub fn replaced(a string, b string, c string) {
+	mut x := a
+	if x == b && b.len == 4 && c.len == 4 {
+		x = c
+		assert x[1] == b[1]
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('observed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion'))
+		assert goals.len == 3
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_long_string_literals_compare_decoded_bytes() ! {
+	config := sequence_solver() or { return }
+	part := 'a'.repeat(128)
+	source := "pub fn literals() {
+		a := '${part}a${part}'
+		b := '${part}\\x61${part}'
+		c := '${part}b${part}'
+		assert a == b
+		assert a != c
+		assert a == c
+	}"
+	program := generate_partial('strings.v', source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.len == 3
+	for i, goal in program.obligations {
+		expected := if i == 2 { Status.disproved } else { Status.proved }
+		assert check(goal, config)!.status == expected, goal.description
+	}
+}
+
+fn test_symbolic_string_comparisons_can_differ_at_independent_positions() ! {
+	config := sequence_solver() or { return }
+	// The second example needs distinct indices for the two mismatches.
+	source := "pub fn middle(a string, b string) {
+	if a.len == 3 && b.len == 3 && a[0] == b[0] && a[2] == b[2] {
+		assert a == b
+	}
+}
+pub fn independent() {
+	a := 'abcd'[..]
+	b := 'axcd'[..]
+	c := 'abyd'[..]
+	if a != b { assert a == c }
+}"
+	for bits in [32, 64] {
+		program := generate_partial('strings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion'))
+		assert goals.len == 2
+		for goal in goals {
+			assert goal.query().contains('(set-logic QF_AUFBV)')
+			result := check(goal, config)!
+			assert result.status == .disproved, goal.description
+			assert result.detail.contains('= false (bool)'), result.detail
+		}
 	}
 }
 
@@ -132,7 +1187,7 @@ fn test_fixed_array_parameters_have_distinct_symbols_from_scalar_parameters() ! 
 	program := generate('fixed_parameters.v', 'fn f(left [2]int, right [2]int, index int)
 		requires index >= 0 && index < 2
 		{ assert left[index] == left[index]; assert right[index] == right[index] }', 64)!
-	query := program.obligations.last().smtlib
+	query := program.obligations.last().query()
 	assert query.contains('(declare-fun p0 () (Array')
 	assert query.contains('(declare-fun p1 () (Array')
 	assert query.contains('(declare-fun p2 () (_ BitVec 64))')

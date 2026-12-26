@@ -73,11 +73,11 @@ fn insert_instr_at(mut m ssa.Module, blk ssa.BlockID, at int, op ssa.OpCode, typ
 	return id
 }
 
-// lower_scalar_copies rewrites ARM64 scalar-sized memcpy calls on locals and
+// lower_scalar_copies rewrites native scalar-sized memcpy calls on locals and
 // folds null page tests of local addresses. It runs after mem2reg, when
 // inlined arguments name their locals directly. Use lists must be current.
 fn lower_scalar_copies(mut m ssa.Module) bool {
-	if m.target.arch != 'arm64' {
+	if !m.target.uses_native_ssa() {
 		return false
 	}
 	mut changed := false

@@ -524,8 +524,11 @@ pub fn (mut s Scanner) scan() token.Token {
 		}
 		return tok
 	} else if c == `'` || c == `"` {
-		if c == `'` && s.scan_lifetimes && !s.lifetime_probe {
+		if c == `'` && !s.lifetime_probe {
 			if end := s.lifetime_name_end() {
+				if !s.scan_lifetimes {
+					s.error_span('explicit lifetimes require `-ownership`', s.pos, end)
+				}
 				s.offset = end
 				s.lit = s.source_lit(s.pos, end)
 				s.insert_semi = true
@@ -850,6 +853,8 @@ fn (s &Scanner) lifetime_name_end() ?int {
 		|| (reference && (mut_parameter || s.lifetime_reference_type(left))) {
 		return end
 	}
+	// Without ownership, only unambiguous declaration contexts should produce lifetime tokens.
+	if !s.scan_lifetimes && !isnil(s.pref) { return none }
 	if s.lifetime_closed_string(generic) { return none }
 	return end
 }

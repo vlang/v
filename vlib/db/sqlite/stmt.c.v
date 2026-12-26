@@ -45,8 +45,9 @@ fn (stmt &Stmt) bind_f64(idx int, v f64) int {
 	return C.sqlite3_bind_double(stmt.stmt, idx, v)
 }
 
+// SQLITE_TRANSIENT makes SQLite copy the bytes before temporary strings are freed.
 fn (stmt &Stmt) bind_text(idx int, s string) int {
-	return C.sqlite3_bind_text(stmt.stmt, idx, voidptr(s.str), s.len, 0)
+	return C.sqlite3_bind_text(stmt.stmt, idx, voidptr(s.str), s.len, voidptr(-1))
 }
 
 fn (stmt &Stmt) get_int(idx int) ?int {
@@ -149,7 +150,7 @@ pub fn (stmt &Stmt) exec_param_many(params []string) ![]Row {
 			break
 		}
 		mut row := Row{
-			names: names
+			names: names.clone()
 		}
 		for i in 0 .. nr_cols {
 			text := stmt.get_text(i) or { '' }

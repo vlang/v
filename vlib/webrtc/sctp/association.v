@@ -72,6 +72,11 @@ pub const default_receive_window = u32(1024 * 1024)
 const max_pending_bytes = 8 * 1024 * 1024
 const max_send_chunks = 16384
 
+// message_overhead is charged to the receive window for each unread message on
+// top of its payload. A flood of tiny messages fills the window too. 128 is
+// roughly what one queued message costs in memory.
+const message_overhead = u32(128)
+
 // default_rto_initial is the starting retransmission timeout
 // (RFC 4960 section 15).
 pub const default_rto_initial = 3 * time.second
@@ -118,14 +123,20 @@ pub:
 	role Role = .client
 	// streams is how many streams to offer in each direction.
 	streams u16 = default_streams
-	// receive_window is the buffer space advertised to the peer,and the figure
-	// handle_data holds arriving data to.
+	// receive_window is the buffer space advertised to the peer and the figure
+	// handle_data holds arriving data to. It must exceed message_overhead (128 bytes).
 	//
 	// It is closely rather than exactly enforced. The chunk at the cumulative
 	// point is accepted even when the buffer is full because it is the one that
 	// releases everything waiting behind it, so retention can exceed this by one
-	// chunk while a gap is being closed.
+	// chunk while a gap is being closed. A message that fills the window can
+	// also use one extra message overhead to finish.
 	receive_window u32 = default_receive_window
+	// manual_release is only for a consumer that queues messages after receiving
+	// them, as the data channel layer does. Messages stay charged to the receive
+	// window until release is called for them. If it never is, the window closes
+	// for good.
+	manual_release bool
 	// max_message_size bounds one reassembled message.
 	max_message_size int = default_max_message_size
 	// Omission keeps standalone SCTP's symmetric limit. SDP callers supply
@@ -206,6 +217,12 @@ mut:
 	// missing_reports counts how many acknowledgements have named a later TSN
 	// while leaving this one out, which is what triggers a fast retransmit.
 	missing_reports int
+	// refused means the peer had no room for the chunk as opposed to the chunk
+	// being lost.
+	refused bool
+	// uncounted is the part of retransmits caused by a full peer window.
+	// It says nothing about the path.
+	uncounted int
 }
 
 // Association is one SCTP association.
@@ -244,6 +261,11 @@ mut:
 	// bytes happen to be in. Counting one of them, as a scan over that buffer
 	// would, leaves the others free to grow unwatched.
 	receive_buffered u32
+	manual_release   bool
+	early_deliveries int
+	// advertised_window is what the peer last heard. Goes stale as the
+	// application reads.
+	advertised_window u32
 	// seen_duplicates are TSNs received again since the last acknowledgement.
 	seen_duplicates []u32
 
@@ -290,6 +312,13 @@ mut:
 	smoothed_rtt  time.Duration
 	rtt_variation time.Duration
 	has_rtt       bool
+	// min_rtt tells a refused chunk from one still on its way. A SACK coming
+	// sooner than this after sending is too early to be about the chunk.
+	min_rtt      time.Duration
+	last_sack_at time.Time
+	// rto_before_probing is zero unless the timeout has been backed off because
+	// of a full peer window. That backoff must not outlast the full window.
+	rto_before_probing time.Duration
 
 	// Acknowledgement scheduling.
 	sack_due_at  time.Time
@@ -343,6 +372,12 @@ pub fn Association.new(transport Transport, config Config) !&Association {
 			detail: 'an association needs at least one stream'
 		}
 	}
+	if config.receive_window <= message_overhead {
+		return AssociationError{
+			reason: .wrong_state
+			detail: 'receive_window must leave room for at least one byte plus message overhead'
+		}
+	}
 	if config.max_message_size <= 0 || u64(config.max_message_size) > u64(max_i32) {
 		return AssociationError{
 			reason: .wrong_state
@@ -369,6 +404,8 @@ pub fn Association.new(transport Transport, config Config) !&Association {
 		my_verification_tag:  verification_tag
 		my_next_tsn:          initial_tsn
 		my_receive_window:    config.receive_window
+		advertised_window:    config.receive_window
+		manual_release:       config.manual_release
 		// The acknowledgement point starts one below the first TSN we will
 		// send. Leaving it at zero would be wrong for any initial TSN in the
 		// upper half of the space: every acknowledgement the peer sent would

@@ -102,18 +102,6 @@ fn (t &Transformer) shared_array_lhs_inner_type(id NodeId) ?u32 {
 	}
 }
 
-fn (t &Transformer) ownership_array_repeat_call_expands(node Node) bool {
-	if node.children_count != 2 || isnil(t.tc) { return false }
-	fn_node := t.first_child_node(node)
-	if fn_node.kind != .selector || fn_node.value != 'repeat' || fn_node.children_count == 0 {
-		return false
-	}
-	base_type := t.normalize_type_alias(t.trim_all_pointer_type(t.first_child_type(fn_node)))
-	if !is_array_type(base_type) { return false }
-	elem := t.tc.parse_type(raw_base(base_type))
-	return t.tc.ownership_type_requires_destruction(elem) && t.tc.ownership_default_clone_missing_method(elem) == none
-}
-
 fn (t &Transformer) interface_array_literal_repeat_can_expand(base_id NodeId, count_id NodeId, base_type_id u32) bool {
 	if isnil(t.tc) || !is_array_type(base_type_id) { return false }
 	elem_type_id := raw_base(base_type_id)
@@ -125,16 +113,6 @@ fn (t &Transformer) interface_array_literal_repeat_can_expand(base_id NodeId, co
 	if base.kind != .array_literal || count_node.kind != .int_literal { return false }
 	count := count_node.value.int()
 	return count >= 0 && count <= 32 && t.array_repeat_literal_can_duplicate(base)
-}
-
-fn (t &Transformer) interface_array_literal_repeat_call_expands(node Node) bool {
-	if node.children_count != 2 { return false }
-	fn_node := t.first_child_node(node)
-	if fn_node.kind != .selector || fn_node.value != 'repeat' || fn_node.children_count == 0 {
-		return false
-	}
-	base_id := t.first_child(fn_node)
-	return t.interface_array_literal_repeat_can_expand(base_id, t.child(node, 1), t.node_type(base_id))
 }
 
 fn (mut t Transformer) try_lower_array_repeat_call(_id NodeId, node Node) ?NodeId {
@@ -1832,7 +1810,11 @@ fn (mut t Transformer) clone_borrowed_array_append_value(source_id NodeId, value
 fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32, allow_method bool) NodeId {
 	old_shares_literals := t.clone_shares_literals
 	t.clone_shares_literals = !isnil(t.tc) && t.tc.generated_read_shares_literals(source_id)
-	cloned := t.make_compiler_default_borrowed_clone_value(value, typ_id, allow_method)
+	cloned := if hit := t.map_lookup_hit(value) {
+		t.clone_map_lookup_hit(value, typ_id, hit, allow_method)
+	} else {
+		t.make_compiler_default_borrowed_clone_value(value, typ_id, allow_method)
+	}
 	t.clone_shares_literals = old_shares_literals
 	return cloned
 }
@@ -1966,6 +1948,7 @@ fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value
 	if t.is_owned_array_storage_value(value) { return value }
 	cloned := t.clone_borrowed_projection(source_id, value, typ_id)
 	if cloned != value { return cloned }
+	if t.call_borrowed_fields[int(source_id)] { return value }
 	source := t.a.node(t.unwrap_parens(source_id))
 	if source.kind == .block && source.value == 'unsafe' {
 		// `mut alias := unsafe { values[..] }` explicitly keeps borrowing the source's
@@ -2108,7 +2091,7 @@ fn (mut t Transformer) clone_owned_array_storage_value(value NodeId, typ_id u32,
 }
 
 fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value NodeId, typ_id u32, clone_owned_value bool, preserve_managed_pointer bool) NodeId {
-	if t.is_owned_array_storage_value(value) { return value }
+	if t.is_owned_array_storage_value(value) || t.is_noreturn_call(value) { return value }
 	resolved_type := t.comptime_normalize_type_alias_chain(typ_id)
 	resolved_type_shape := source_type_shape(resolved_type)
 	if resolved_type_shape.has(.pointer) && !clone_owned_value {
@@ -6475,7 +6458,10 @@ fn (mut t Transformer) lower_array_count_call(node Node, fn_node Node, base_type
 	loop_body << elem_decl
 	loop_body << predicate_pending
 	inc := t.make_assign_op(t.make_ident(result_name), t.make_int_literal(1), .plus_assign)
-	loop_body << t.make_if(predicate, t.make_block([inc]), t.make_empty())
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	loop_body << t.make_if_with_skip_ownership_drops(predicate, t.make_block_skip_scope_drops([
+		inc,
+	]), t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
@@ -6613,7 +6599,8 @@ fn (mut t Transformer) lower_string_bytes_any_all_call(node Node, bytes_call_id 
 	loop_body << t.make_decl_assign_typed(bound_name, elem_expr, flat.source_type_u8)
 	loop_body << predicate_pending
 	decided := if is_all { t.make_prefix(.not, t.make_paren(predicate)) } else { predicate }
-	loop_body << t.make_if(decided, t.make_block([
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	loop_body << t.make_if_with_skip_ownership_drops(decided, t.make_block_skip_scope_drops([
 		t.make_assign(t.make_ident(result_name), t.make_bool_literal(!is_all)),
 		t.make_added_break(),
 	]), t.make_empty())
@@ -6717,6 +6704,15 @@ fn (mut t Transformer) lower_array_sorted_call(node Node, fn_node Node, base_typ
 	if node.children_count > 2 || !is_array_type(clean_base_type_id) {
 		return none
 	}
+	if !isnil(t.tc) {
+		elem := t.tc.parse_type(raw_base(clean_base_type_id))
+		if bad_type := t.tc.ownership_default_clone_missing_method(elem) {
+			if t.validating_generic_spec {
+				t.record_monomorph_error('cannot clone sorted array elements: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			}
+			return t.make_empty()
+		}
+	}
 	base_id := t.first_child(fn_node)
 	clone_name := t.new_temp('sorted')
 	clone_call := t.make_array_clone_call(base_id, clean_base_type_id)
@@ -6752,10 +6748,19 @@ fn (mut t Transformer) lower_array_sorted_with_compare_call(node Node, fn_node N
 	if node.children_count != 2 || !is_array_type(clean_base_type_id) {
 		return none
 	}
+	elem_type := raw_base(clean_base_type_id)
+	if !isnil(t.tc) {
+		elem := t.tc.parse_type(elem_type)
+		if bad_type := t.tc.ownership_default_clone_missing_method(elem) {
+			if t.validating_generic_spec {
+				t.record_monomorph_error('cannot clone sorted_with_compare array elements: `${bad_type}` requires ownership destruction but has no `clone()` method')
+			}
+			return t.make_empty()
+		}
+	}
 	base_id := t.first_child(fn_node)
 	clone_name := t.new_temp('sorted')
 	clone_call := t.make_array_clone_call(base_id, clean_base_type_id)
-	elem_type := raw_base(clean_base_type_id)
 	cmp := t.stable_array_compare_fn(t.child(node, 1), elem_type)
 	t.set_var_type(clone_name, clean_base_type_id)
 	t.pending_stmts << t.make_decl_assign_typed(clone_name, clone_call, clean_base_type_id)

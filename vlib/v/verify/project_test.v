@@ -8,7 +8,7 @@ import os
 struct Box { value int }
 fn scalar(x int) int { assert x == x; return x }
 fn object(x Box) int { return x.value }
-fn looping(x int) { outer: for { assert x > 0; break outer } }
+fn looping(x int) { again: assert x > 0; unsafe { goto again } }
 ', 64)!
 	assert program.functions == 2
 	assert program.obligations.len == 1
@@ -19,19 +19,17 @@ fn looping(x int) { outer: for { assert x > 0; break outer } }
 
 fn test_partial_generation_discards_partial_queries_and_abstracts_dependents() ! {
 	program := generate_partial('dependencies.v', 'fn good() { assert true }
-fn unsupported() { assert false; outer: for { break outer } }
+fn unsupported() { assert false; again: unsafe { goto again } }
 fn caller() { unsupported(); assert true }
 fn caller_again() { caller(); assert true }
 ', 64)!
-	// `caller` makes an abstract call to the skipped function; `caller_again`
-	// depends on the checked `caller` as usual.
+	// `caller` makes an abstract call to the skipped function. `caller` promises
+	// nothing, so `caller_again` does not rely on its proof either.
 	assert program.functions == 3
 	assert program.obligations.len == 3
 	assert !program.obligations.any(it.function_name == 'unsupported')
 	assert program.obligations.filter(it.function_name == 'caller').all(it.dependencies.len == 0)
-	assert program.obligations.filter(it.function_name == 'caller_again').all(it.dependencies == [
-		'caller',
-	])
+	assert program.obligations.filter(it.function_name == 'caller_again').all(it.dependencies.len == 0)
 	assert program.skipped.len == 1
 	assert program.skipped[0].function_name == 'unsupported'
 }
@@ -137,7 +135,7 @@ fn test_requires_generate_a_feasibility_query_before_body_proofs() ! {
 	assert program.obligations.len == 2
 	assert program.obligations[0].kind == .precondition_satisfiable
 	assert program.obligations[0].description == 'preconditions are satisfiable'
-	assert !program.obligations[0].smtlib.contains('(assert (not ')
+	assert !program.obligations[0].query().contains('(assert (not ')
 	assert program.obligations[1].kind == .proof
 }
 

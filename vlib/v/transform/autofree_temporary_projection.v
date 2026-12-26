@@ -9,6 +9,15 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr {
 		return none
 	}
+	// Reading the length of a freshly allocated interpolation only copies a scalar.
+	// A single borrowed string interpolation must not be freed here.
+	node := t.node_value(id)
+	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
+		base := t.unwrap_parens(t.first_child(node))
+		if t.node_value(base).kind == .string_interp && t.tc.ownership_string_interp_allocates(base) {
+			return base
+		}
+	}
 	root := t.tc.ownership_temporary_projection_root(id, t.autofree_generic_return_spec(id, true)) or { return none }
 	value := types.unalias_type(t.tc.resolve_type(id))
 	if t.tc.ownership_type_requires_destruction(value)
@@ -21,8 +30,12 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 fn (mut t Transformer) replace_autofree_projection_root(id NodeId, root NodeId, owner NodeId) NodeId {
 	if id == root { return owner }
 	node := t.node_value(id)
-	child := t.replace_autofree_projection_root(t.first_child(node), root, owner)
-	return t.copy_node_with_children(node, [child])
+	mut children := [t.replace_autofree_projection_root(t.first_child(node), root, owner)]
+	// The other child of `f()[i]` is the index.
+	for i in 1 .. node.children_count {
+		children << t.child(node, i)
+	}
+	return t.copy_node_with_children(node, children)
 }
 
 fn (mut t Transformer) lower_autofree_temporary_projection(id NodeId) ?NodeId {
@@ -71,6 +84,74 @@ fn (mut t Transformer) materialize_autofree_projection_borrow(id NodeId, mut dro
 	return t.transform_expr(t.replace_autofree_projection_root(id, root, owner))
 }
 
+// autofree_operand_is_fresh reports a string, array or map operand that nothing else owns,
+// such as `f()` in `f() == s`. The operation only reads it, so it can be freed after that.
+fn (mut t Transformer) autofree_operand_is_fresh(id NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr {
+		return false
+	}
+	typ := types.unalias_type(t.tc.resolve_type(id))
+	if typ !is types.String && typ !is types.Array && typ !is types.Map { return false }
+	spec := t.autofree_generic_return_spec(id, false)
+	if t.autofree_call_is_unresolved(id) {
+		// Only the `.str()` of a number is known here. Resolving another call again
+		// reports the loop variable that `xs.any(...)` makes for `it` as undefined.
+		return t.tc.ownership_fresh_argument(id, spec)
+	}
+	if t.tc.ownership_temporary_call_is_fresh(id, spec) { return true }
+	return t.tc.ownership_call_result_source_args(id).len == 0
+		&& (t.tc.ownership_fresh_argument(id, spec) || t.autofree_receiver_is_fresh(id))
+}
+
+fn (t &Transformer) autofree_call_is_unresolved(id NodeId) bool {
+	mut call := t.unwrap_parens(id)
+	for t.node_value(call).kind == .or_expr && t.node_value(call).children_count > 0 {
+		call = t.unwrap_parens(t.first_child(t.node_value(call)))
+	}
+	return t.node_value(call).kind == .call && t.tc.resolved_call_name(call) == none
+}
+
+// Lowering an operand can change its nodes, so the caller finds out if it is fresh first.
+fn (mut t Transformer) materialize_autofree_operand(id NodeId, fresh bool, mut drops []NodeId) ?NodeId {
+	if !fresh {
+		return t.materialize_autofree_projection_borrow(id, mut drops)
+	}
+	typ := t.tc.resolve_type(id).source_type_id()
+	return t.materialize_autofree_temporary(t.transform_expr(id), typ, mut drops)
+}
+
+// lower_autofree_membership frees the temporary operands of `in` and `!in`. Only builtin
+// comparisons of the elements borrow, as in lower_autofree_projection_comparison.
+fn (mut t Transformer) lower_autofree_membership(id NodeId, node Node) ?NodeId {
+	left := t.child(node, 0)
+	right := t.child(node, 1)
+	if t.node_value(right).kind == .range { return none }
+	container := types.unalias_type(t.tc.resolve_type(right))
+	element := match container {
+		types.Array { *container.elem_type }
+		types.Map { *container.key_type }
+		else { return none }
+	}
+	if element !is types.String && !autofree_receiver_builtin_scalar(element) { return none }
+	free_left := t.tc.resolve_type(left) is types.String && t.autofree_operand_is_fresh(left)
+	free_right := t.node_value(right).kind != .array_literal && t.autofree_operand_is_fresh(right)
+	if !free_left && !free_right { return none }
+	mut drops := []NodeId{}
+	mut lhs := left
+	if free_left {
+		lhs = t.materialize_autofree_operand(left, true, mut drops) or { return none }
+	} else if t.node_value(left).kind != .string_literal {
+		// The needle is evaluated before the container.
+		lhs = t.snapshot_transformed_expr_for_reuse(t.transform_expr_for_type(left, element.source_type_id()), element.source_type_id(), 'autofree_in_left')
+	}
+	mut rhs := right
+	if free_right {
+		rhs = t.materialize_autofree_operand(right, true, mut drops) or { return none }
+	}
+	membership := t.copy_node_with_children(node, [lhs, rhs])
+	return t.finish_autofree_call_args(t.transform_in_expr(membership, t.node_value(membership)), flat.source_type_bool, drops)
+}
+
 fn (mut t Transformer) lower_autofree_projection_comparison(id NodeId, node Node) ?NodeId {
 	if node.children_count != 2 || node.op !in [.eq, .ne, .lt, .gt, .le, .ge] { return none }
 	left, right := t.operands(node)
@@ -80,17 +161,27 @@ fn (mut t Transformer) lower_autofree_projection_comparison(id NodeId, node Node
 			else { return none }
 		}
 	}
-	if t.autofree_temporary_projection_root(left) == none
+	fresh_left := t.autofree_operand_is_fresh(left)
+	fresh_right := t.autofree_operand_is_fresh(right)
+	if !fresh_left && !fresh_right && t.autofree_temporary_projection_root(left) == none
 		&& t.autofree_temporary_projection_root(right) == none {
 		return none
 	}
+	// A failed assert prints both operands, so they are freed after the assert.
+	reported := t.assert_watch.active && t.assert_watch.ids == [int(left), int(right)]!
 	// Only builtin comparisons borrow here. An overloaded operator may retain
 	// its operands, including operators reached by aggregate equality helpers.
 	mut drops := []NodeId{}
-	mut lhs := t.materialize_autofree_projection_borrow(left, mut drops) or { t.transform_expr(left) }
-	lhs = t.snapshot_transformed_expr_for_reuse(lhs, t.node_type(left), 'autofree_compare_left')
-	rhs := t.materialize_autofree_projection_borrow(right, mut drops) or { t.transform_expr(right) }
+	mut lhs := t.materialize_autofree_operand(left, fresh_left, mut drops) or { t.transform_expr(left) }
+	if !fresh_left && t.node_value(left).kind != .string_literal {
+		lhs = t.snapshot_transformed_expr_for_reuse(lhs, t.node_type(left), 'autofree_compare_left')
+	}
+	rhs := t.materialize_autofree_operand(right, fresh_right, mut drops) or { t.transform_expr(right) }
 	comparison := t.copy_node_with_children(node, [lhs, rhs])
+	if reported {
+		t.assert_drops << drops
+		return t.transform_expr(comparison)
+	}
 	return t.finish_autofree_call_args(t.transform_expr(comparison), t.node_type(id), drops)
 }
 

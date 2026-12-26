@@ -9,12 +9,9 @@ module readline
 
 import term.termios
 import term
-import os
 import encoding.utf8.east_asian
 
-fn C.raise(sig int) int
-
-fn C.getppid() i32
+#include <signal.h>
 
 // Action defines what actions to be executed.
 enum Action {
@@ -42,8 +39,9 @@ enum Action {
 
 // enable_raw_mode enables the raw mode of the terminal.
 // In raw mode all key presses are directly sent to the program and no interpretation is done.
-// Please note that `enable_raw_mode` catches the `SIGUSER` (CTRL + C) signal.
-// For a method that does please see `enable_raw_mode_nosig`.
+// Please note that `enable_raw_mode` clears the `ISIG` flag, so CTRL + C does
+// not deliver the `SIGINT` signal to the process.
+// For a method that does not clear `ISIG`, please see `enable_raw_mode_nosig`.
 pub fn (mut r Readline) enable_raw_mode() {
 	if termios.tcgetattr(0, mut r.orig_termios) != 0 {
 		r.is_tty = false
@@ -68,8 +66,8 @@ pub fn (mut r Readline) enable_raw_mode() {
 
 // enable_raw_mode_nosig enables the raw mode of the terminal.
 // In raw mode all key presses are directly sent to the program and no interpretation is done.
-// Please note that `enable_raw_mode_nosig` does not catch the `SIGUSER` (CTRL + C) signal
-// as opposed to `enable_raw_mode`.
+// Please note that `enable_raw_mode_nosig` keeps the `ISIG` flag, so CTRL + C
+// delivers the `SIGINT` signal as opposed to `enable_raw_mode`.
 pub fn (mut r Readline) enable_raw_mode_nosig() {
 	if termios.tcgetattr(0, mut r.orig_termios) != 0 {
 		r.is_tty = false
@@ -675,18 +673,13 @@ fn (mut r Readline) completion_clear() {
 	r.last_completion_offset = 0
 }
 
-// suspend sends the `SIGSTOP` signal to the terminal.
+// suspend stops the program and the other processes in its process group, like
+// a terminal does for Ctrl+Z when it is not in raw mode.
 fn (mut r Readline) suspend() {
-	is_standalone := os.getenv('VCHILD') != 'true'
 	r.disable_raw_mode()
-	if !is_standalone {
-		// We have to SIGSTOP the parent v process
-		unsafe {
-			ppid := C.getppid()
-			C.kill(ppid, C.SIGSTOP)
-		}
-	}
-	unsafe { C.raise(C.SIGSTOP) }
+	// The parent can be `v` (in the same group) or the shell (in another one),
+	// so it must not be stopped by its process id.
+	C.kill(0, C.SIGTSTP)
 	r.enable_raw_mode()
 	r.refresh_line()
 	if r.is_tty {

@@ -2026,6 +2026,59 @@ fn test_copy_preserves_reader_errors() {
 	}
 }
 
+fn test_buffered_copy_preserves_reader_error() {
+	mut src := new_buffered_reader(reader: CopyErrorReader{}, cap: 4)
+	mut dst := MemWriter{}
+	cp(mut src, mut dst) or {
+		assert err.code() == 91
+		assert dst.data == expected_bytes('ab')
+		assert !src.end_of_stream()
+		return
+	}
+	assert false, 'buffered copy must report a failed read'
+}
+
+fn test_buffered_read_line_rejects_partial_line_on_error() {
+	mut src := new_buffered_reader(reader: CopyErrorReader{}, cap: 4)
+	if line := src.read_line() {
+		assert false, 'returned a truncated line: ${line}'
+	} else {
+		assert err.code() == 91
+		assert !src.end_of_stream()
+	}
+}
+
+fn test_buffered_read_byte_can_retry_after_error() {
+	mut src := new_buffered_reader(reader: OpsRecoveringReader{}, cap: 4)
+	if _ := src.read_byte() {
+		assert false, 'read_byte must report a failed read'
+	} else {
+		assert err.msg() == 'recoverable reader failure'
+		assert !src.end_of_stream()
+	}
+	assert src.read_byte()! == `a`
+}
+
+fn test_peek_error_keeps_unread_bytes() {
+	mut src := new_buffered_reader(reader: CopyErrorReader{}, cap: 4)
+	assert src.read_byte()! == `a`
+	if _ := src.peek(2) {
+		assert false, 'peek must report a failed refill'
+	} else {
+		assert err.code() == 91
+	}
+	assert !src.end_of_stream()
+	assert src.total_read == 1
+	assert src.read_byte()! == `b`
+}
+
+fn test_peek_stops_refilling_once_request_is_satisfied() {
+	mut src := new_one_byte_buffered_reader(expected_bytes('abc'), 4)
+	assert src.peek(2)! == expected_bytes('ab')
+	assert src.buffered() == 2
+	assert !src.end_of_stream()
+}
+
 fn test_cp_preserves_reader_error() {
 	mut src := CopyErrorReader{}
 	mut dst := MemWriter{}
@@ -2453,6 +2506,29 @@ fn test_bytes_reader_read_all_binary() {
 	data := [u8(0), 1, 0, 0xff, 254]
 	mut r := new_bytes_reader(data)
 	assert read_all(ReadAllConfig{ reader: r })! == data
+}
+
+fn test_bytes_reader_read_from() {
+	mut r := new_bytes_reader([u8(0), 1, 2, 3, 0xff])
+	mut buf := []u8{len: 3}
+	assert r.read_from(2, mut buf)! == 3
+	assert buf[0] == 2 && buf[1] == 3 && buf[2] == 0xff
+	assert r.read_from(4, mut buf)! == 1
+	assert buf[0] == 0xff
+	// Random access does not move the sequential position.
+	assert r.read(mut buf)! == 3
+	assert buf[0] == 0 && buf[1] == 1 && buf[2] == 2
+	// Reading at or past the end returns Eof.
+	for pos in [u64(5), 100, max_u64] {
+		if n := r.read_from(pos, mut buf) {
+			assert false, 'read ${n} bytes at ${pos}, expected Eof'
+		} else {
+			assert err is Eof
+		}
+	}
+	// An empty buffer reads nothing, even at the end.
+	mut empty := []u8{}
+	assert r.read_from(5, mut empty)! == 0
 }
 
 fn test_empty_read_is_a_noop_for_every_reader() {

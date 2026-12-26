@@ -48,3 +48,10 @@ fn Foo.from(n int) Foo {
 fn is_odd(n int) bool {
 	return n % 2 == 1
 }
+
+type SecondFooAlias = FooAlias
+
+fn test_static_method_through_alias_chain() {
+	assert SecondFooAlias.from(7).x == 7
+	assert [1, 2].map(SecondFooAlias.from).map(it.x) == [1, 2]
+}

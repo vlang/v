@@ -1400,5 +1400,5 @@ fn test_bloom_filter_free() {
 	mut b := new_bloom_filter_fast[string](hash_func)
 	b.add('hello')
 	assert b.exists('hello')
-	b.free()
+	unsafe { b.free() }
 }

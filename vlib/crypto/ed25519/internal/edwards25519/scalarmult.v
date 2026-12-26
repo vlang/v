@@ -1,5 +1,6 @@
 module edwards25519
 
+import crypto.subtle
 import sync
 
 struct BasepointTablePrecomp {
@@ -21,6 +22,12 @@ const basepoint_naf_table_precomp = &BasepointNaftablePrecomp{
 	initonce: sync.new_once()
 }
 
+// wipe_digits wipes the radix-16 digits of a scalar.
+fn wipe_digits(digits []i8) {
+	// unsafe: `digits` owns `digits.len` bytes.
+	unsafe { subtle.secure_zero_memory(digits.data, digits.len) }
+}
+
 fn basepoint_table() []AffineLookupTable {
 	mut bpt := unsafe { &BasepointTablePrecomp(basepoint_table_precomp) }
 	bpt.initonce.do_with_param(fn (mut o BasepointTablePrecomp) {
@@ -38,7 +45,8 @@ fn basepoint_table() []AffineLookupTable {
 // scalar_base_mult sets v = x * B, where B is the canonical generator, and
 // returns v.
 //
-// The scalar multiplication is done in constant time.
+// The scalar multiplication is done in constant time. The digits of x that it works with are
+// wiped before it returns.
 pub fn (mut v Point) scalar_base_mult(mut x Scalar) Point {
 	mut bpt_table := basepoint_table()
 
@@ -54,6 +62,10 @@ pub fn (mut v Point) scalar_base_mult(mut x Scalar) Point {
 	// We use a lookup table for each i to get x_i*16^(2*i)*B
 	// and do four doublings to multiply by 16.
 	digits := x.signed_radix16()
+	// The digits give the scalar back.
+	defer {
+		wipe_digits(digits)
+	}
 
 	mut multiple := AffineCached{}
 	mut tmp1 := ProjectiveP1{}
@@ -90,7 +102,8 @@ pub fn (mut v Point) scalar_base_mult(mut x Scalar) Point {
 
 // scalar_mult sets v = x * q, and returns v.
 //
-// The scalar multiplication is done in constant time.
+// The scalar multiplication is done in constant time. The digits of x that it works with are
+// wiped before it returns.
 pub fn (mut v Point) scalar_mult(mut x Scalar, q Point) Point {
 	check_initialized(q)
 
@@ -105,6 +118,10 @@ pub fn (mut v Point) scalar_mult(mut x Scalar, q Point) Point {
 	// We use the lookup table to get the x_i*Q values
 	// and do four doublings to compute 16*Q
 	digits := x.signed_radix16()
+	// The digits give the scalar back.
+	defer {
+		wipe_digits(digits)
+	}
 
 	// Unwrap first loop iteration to save computing 16*identity
 	mut multiple := ProjectiveCached{}

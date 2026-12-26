@@ -1,5 +1,7 @@
 module edwards25519
 
+import crypto.subtle
+
 // extended_coordinates returns v in extended coordinates (X:Y:Z:T) where
 // x = X/Z, y = Y/Z, and xy = T/Z as in https://eprint.iacr.org/2008/522.
 fn (mut v Point) extended_coordinates() (Element, Element, Element, Element) {
@@ -236,7 +238,8 @@ pub fn (mut s Scalar) invert(t Scalar) Scalar {
 
 // multi_scalar_mult sets v = sum(scalars[i] * points[i]), and returns v.
 //
-// Execution time depends only on the lengths of the two slices, which must match.
+// Execution time depends only on the lengths of the two slices, which must match. The copies of the
+// scalars and their digits that it works with are wiped before it returns.
 pub fn (mut v Point) multi_scalar_mult(scalars []Scalar, points []Point) Point {
 	if scalars.len != points.len {
 		panic('edwards25519: called multi_scalar_mult with different size inputs')
@@ -258,6 +261,16 @@ pub fn (mut v Point) multi_scalar_mult(scalars []Scalar, points []Point) Point {
 
 	for j, _ in digits {
 		digits[j] = sc[j].signed_radix16()
+	}
+	// The digits and the copies of the scalars give the scalars back.
+	defer {
+		// An index, not `for d in digits`: with `-autofree` that loop wipes copies.
+		for i in 0 .. digits.len {
+			// unsafe: `digits[i]` owns `digits[i].len` bytes.
+			unsafe { subtle.secure_zero_memory(digits[i].data, digits[i].len) }
+		}
+		// unsafe: `sc` owns `sc.len` scalars.
+		unsafe { subtle.secure_zero_memory(sc.data, sc.len * int(sizeof(Scalar))) }
 	}
 
 	// Unwrap first loop iteration to save computing 16*identity

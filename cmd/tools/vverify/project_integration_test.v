@@ -2,6 +2,7 @@ module main
 
 import os
 import rand
+import v.verify
 
 fn project_test_directory() string {
 	directory := os.join_path(os.vtmp_dir(), 'vverify_project_test_${rand.uuid_v4()}')
@@ -33,7 +34,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	directory := project_test_directory()
 	defer { os.rmdir_all(directory) or {} }
 	path := os.join_path(directory, 'mixed.v')
-	os.write_file(path, 'module mixed\nfn safe(x int) { assert x == x }\nfn unsupported(x int) int {\nouter: for { break outer }\nreturn x\n}')!
+	os.write_file(path, 'module mixed\nfn safe(x int) { assert x == x }\nfn unsupported(x int) int {\nagain: unsafe { goto again }\nreturn x\n}')!
 	result := project_verify(['--solver', solver, path])
 	assert result.exit_code == 3, result.output
 	assert result.output.contains('proved assertion'), result.output
@@ -41,7 +42,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	assert result.output.contains('1 functions checked; 1 skipped'), result.output
 	allowed := project_verify(['--allow-skips', '--solver', solver, path])
 	assert allowed.exit_code == 0, allowed.output
-	os.write_file(path, 'fn unsupported() { outer: for { break outer } }')!
+	os.write_file(path, 'fn unsupported() { again: unsafe { goto again } }')!
 	empty := project_verify(['--allow-skips', '--solver', 'missing-solver', path])
 	assert empty.exit_code == 3, empty.output
 	assert empty.output.contains('0 functions checked'), empty.output
@@ -49,7 +50,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	dependency := os.join_path(directory, 'helpers')
 	os.mkdir_all(dependency)!
 	os.write_file(os.join_path(dependency, 'helpers.v'), 'module helpers\npub fn ok() { assert true }')!
-	os.write_file(path, 'import helpers\nfn unsupported() { helpers.ok(); outer: for { break outer } }')!
+	os.write_file(path, 'import helpers\nfn unsupported() { helpers.ok(); again: unsafe { goto again } }')!
 	dependencies_only := project_verify(['--allow-skips', '--solver', 'missing-solver', path])
 	assert dependencies_only.exit_code == 3, dependencies_only.output
 	assert dependencies_only.output.contains('0 functions checked from the selection'), dependencies_only.output
@@ -65,7 +66,7 @@ fn test_project_cli_follows_public_contracts_across_files_and_modules() {
 	os.write_file(os.join_path(directory, 'client.v'), 'module client\nimport limits as lim\npub fn use_limit(x u32) u32\nensures result == x\n{ return helper(lim.identity(x)) }')!
 	os.write_file(os.join_path(directory, 'helper.v'), 'module client\nfn helper(x u32) u32\nensures result == x\n{ return x }')!
 	callee := os.join_path(module_dir, 'limits.v')
-	os.write_file(callee, 'module limits\npub fn identity(x u32) u32\nensures result == x\n{ return x }\nfn unsupported() { outer: for { break outer } }')!
+	os.write_file(callee, 'module limits\npub fn identity(x u32) u32\nensures result == x\n{ return x }\nfn unsupported() { again: unsafe { goto again } }')!
 	proof := project_verify(['--solver', solver, directory])
 	assert proof.exit_code == 0, proof.output
 	assert proof.output.contains('3 functions checked; 0 skipped'), proof.output
@@ -170,10 +171,12 @@ fn test_explicit_specializations_and_interface_method_dispatch() {
 	assert valid.exit_code == 0, valid.output
 	assert valid.output.contains('3 functions checked; 0 skipped'), valid.output
 	// The int instance succeeds. The f64 instance fails on NaN, even though the
-	// only call here uses a finite input. The caller cannot rely on the body.
+	// only call here uses a finite input. The caller expands the body for that
+	// input, so its own goals are proved.
 	assert failed.exit_code == 1, failed.output
 	assert failed.output.contains('can fail in `identity`'), failed.output
-	assert failed.output.contains('depends on unproved contracts in `identity`'), failed.output
+	assert !failed.output.contains('can fail in `check`'), failed.output
+	assert !failed.output.contains('depends on unproved contracts'), failed.output
 }
 
 fn test_recursive_descent_guards_sequence_caller() {
@@ -401,6 +404,29 @@ fn test_project_checker_does_not_accept_live_repairs_to_a_bad_snapshot() ! {
 		return
 	}
 	assert false, 'type checking used the repaired live file instead of the discovered snapshot'
+}
+
+fn test_edited_vlib_root_checks_candidate_bytes_with_module_siblings() ! {
+	file := os.join_path(vlib_directory(), 'math', 'cbrt.v')
+	project := load_verification_project([file])!
+	root := project.sources[0]
+	mut sources := project.sources.clone()
+	// cbrt uses is_nan and other functions from siblings outside this selection.
+	sources[0] = verify.SourceFile{ ...root, source: root.source + '\nfn candidate() int { return 1 }' }
+	compile_project_snapshot(VerificationProject{ ...project, sources: sources }, '', '',
+		original_root: root
+	)!
+	assert os.read_file(file)! == root.source
+	sources[0] = verify.SourceFile{ ...root, source: root.source + '\nfn candidate() int { return true }' }
+	compile_project_snapshot(VerificationProject{ ...project, sources: sources }, '', '',
+		original_root: root
+	) or {
+		assert err.msg().contains('V type checking failed'), err.msg()
+		assert err.msg().contains(file), err.msg()
+		assert os.read_file(file)! == root.source
+		return
+	}
+	assert false, 'type checking accepted an invalid edit to a valid vlib file'
 }
 
 fn test_builtin_and_modules_that_use_yaml_pass_the_type_check() ! {

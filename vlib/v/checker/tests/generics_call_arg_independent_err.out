@@ -1,0 +1,7 @@
+vlib/v/checker/tests/generics_call_arg_independent_err.vv:12:13: error: type `int` does not support indexing
+   10 | fn first[T](x T) string {
+   11 |     a := 1
+   12 |     b := show(a[0])
+      |                ~~~
+   13 |     return b + show(x.attrs['k'])
+   14 | }

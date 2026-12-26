@@ -480,6 +480,19 @@ fn (mut ts TestSession) test_units(files []string, input TestPlanningInputs) []s
 	return units
 }
 
+// unit_batch_sizes returns the number of files of each unit that is a batch. The keys are the
+// paths that run_test_batch reports for it: those of the first files.
+fn (ts &TestSession) unit_batch_sizes(units []string) map[string]int {
+	mut sizes := map[string]int{}
+	for unit in units {
+		files := unit.split('\n')
+		if files.len > 1 {
+			sizes[ts.resolved_test_path(files[0])] = files.len
+		}
+	}
+	return sizes
+}
+
 // write_units writes the units of `files` to the file `list` (see test_list_units_env).
 fn (mut ts TestSession) write_units(list string, files []string, input TestPlanningInputs) ! {
 	os.write_file(list, ts.test_units(files, input).map(it + '\n').join('\n'))!
@@ -511,11 +524,14 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	mut source := test_code_text(original)
 	// A `testsuite_begin` that only unsets environment variables does the same when it
 	// runs once for a whole batch of files that all have it (see test_env_cleanup_hook).
+	// In a file that allows batching it is a hook like any other.
 	mut hook := ''
-	if cleanup := test_env_cleanup_hook(source, original) {
-		source = source[..cleanup.start] + ' '.repeat(cleanup.end - cleanup.start) +
-			source[cleanup.end..]
-		hook = cleanup.text
+	if !allowed {
+		if cleanup := test_env_cleanup_hook(source, original) {
+			source = source[..cleanup.start] + ' '.repeat(cleanup.end - cleanup.start) +
+				source[cleanup.end..]
+			hook = cleanup.text
+		}
 	}
 	// The code alone: a word in a comment neither runs nor declares anything.
 	code := test_text(source)
@@ -1257,6 +1273,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 	for file in abs_files {
 		ts.benchmark_step()
 		tls_bench.step()
+		ts.record_verdict_pass(file)
 		ts.benchmark_ok()
 		tls_bench.ok()
 		if !hide_oks {

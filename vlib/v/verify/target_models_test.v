@@ -53,13 +53,13 @@ fn defined() { $if my_flag ? { assert false } }
 	assert program.skipped.len == 0
 	compared := program.obligations.filter(it.function_name == 'compared')
 	assert compared.len == 1
-	assert compared[0].smtlib.contains('() Bool)')
+	assert compared[0].query().contains('() Bool)')
 	choice := program.obligations.filter(it.function_name == 'choice')
 	assert choice.len == 1
-	assert choice[0].smtlib.contains('(declare-fun ct_tinyc () Bool)')
+	assert choice[0].query().contains('(declare-fun ct_tinyc () Bool)')
 	defined := program.obligations.filter(it.function_name == 'defined')
 	assert defined.len == 1
-	assert defined[0].smtlib.contains('(declare-fun ct_my_flag () Bool)')
+	assert defined[0].query().contains('(declare-fun ct_my_flag () Bool)')
 	if pref.host_target().os != 'windows' {
 		// MSVC-only branches are not part of a non-Windows program.
 		msvc := generate_partial('msvc.v', r'fn f() int { $if msvc { for {} }; return 0 }', 64)!
@@ -129,7 +129,7 @@ fn test_target_specific_declarations_are_all_checked() ! {
 		SourceFile{
 			file:        'pkg/value.v'
 			source:      'module pkg
-fn value(x u32) u32 { return x }
+fn value(x u32) u32 ensures result == x { return x }
 fn caller() u32 { assert true; return value(1) }
 '
 			module_name: 'pkg'
@@ -138,7 +138,7 @@ fn caller() u32 { assert true; return value(1) }
 			file:        'pkg/value.c.v'
 			source:      'module pkg
 fn C.puts(s &char) int
-fn value(x u32) u32 { assert x < 10; return x }
+fn value(x u32) u32 ensures result == x { assert x < 10; return x }
 '
 			module_name: 'pkg'
 		},

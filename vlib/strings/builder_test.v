@@ -1,8 +1,27 @@
+import os
 import strings
 
 type MyInt = int
 
 const maxn = 100000
+
+const byte_at_probe_arg = '--vtest-byte-at-out-of-bounds'
+
+fn testsuite_begin() {
+	if os.args.len != 2 || os.args[1] != byte_at_probe_arg {
+		return
+	}
+	mut b := strings.new_builder(1)
+	b.write_string('abc')
+	println(b.byte_at(10))
+	exit(0)
+}
+
+fn test_builder_byte_at_panics_out_of_bounds() {
+	res := os.exec([os.executable(), byte_at_probe_arg])
+	assert res.exit_code != 0
+	assert res.output.contains('strings.Builder.byte_at'), res.output
+}
 
 fn test_sb() {
 	mut sb := strings.new_builder(100)
@@ -509,6 +528,57 @@ fn test_builder_indent() {
 	}
 }
 
+fn test_builder_indent_keeps_utf8_intact() {
+	mut sb := strings.new_builder(64)
+	sb.indent('héllo{x}', indent_count: 2)
+	assert sb.str() == 'héllo{\n  x\n}'
+
+	// 3 and 4 byte runes
+	mut sb2 := strings.new_builder(64)
+	sb2.indent('€😀{y}', indent_count: 2)
+	assert sb2.str() == '€😀{\n  y\n}'
+}
+
+fn test_builder_indent_handles_quotes_and_escapes() {
+	// An apostrophe inside a word does not open a string literal.
+	mut sb := strings.new_builder(64)
+	sb.indent("don't {x}", indent_count: 2)
+	assert sb.str() == "don't {\n  x\n}"
+
+	// A quote preceded by an escaped backslash is not escaped itself.
+	mut sb2 := strings.new_builder(64)
+	sb2.indent('"a\\\\" {x}', indent_count: 2)
+	assert sb2.str() == '"a\\\\" {\n  x\n}'
+
+	// An escaped quote does not close the string.
+	mut sb3 := strings.new_builder(64)
+	sb3.indent('"a\\"b" {x}', indent_count: 2)
+	assert sb3.str() == '"a\\"b" {\n  x\n}'
+}
+
+fn test_builder_indent_tells_literal_prefixes_from_apostrophes() {
+	for input, expected in {
+		// The content of a prefixed string literal is preserved.
+		"r'{a}'":        "r'{a}'"
+		"b'{'":          "b'{'"
+		"c'}' {b}":      "c'}' {\n  b\n}"
+		"j'{a}'":        "j'{a}'"
+		"js'{a}' {b}":   "js'{a}' {\n  b\n}"
+		"x: r'{a}' {b}": "x: r'{a}' {\n  b\n}"
+		"f{a:r'}'}":     "f{\n  a:r'}'\n}"
+		// The same letters at the end of a longer word do not form a prefix.
+		"her' {x}":      "her' {\n  x\n}"
+		"_r' {x}":       "_r' {\n  x\n}"
+		"njs' {x}":      "njs' {\n  x\n}"
+		"it's {x}":      "it's {\n  x\n}"
+		"{I'm {x}}":     "{\n  I'm {\n    x\n  }\n}"
+	} {
+		mut sb := strings.new_builder(64)
+		sb.indent(input, indent_count: 2)
+		assert sb.str() == expected, input
+	}
+}
+
 // The UTF-8 encoding of U+FFFD, the replacement character.
 const replacement = 'efbfbd'
 
@@ -665,4 +735,43 @@ fn test_every_way_of_writing_a_rune_gives_the_same_bytes() {
 		assert r.str().hex() == expected, 'rune 0x${u32(r):x}'
 		assert [r].string().hex() == expected, 'rune 0x${u32(r):x}'
 	}
+}
+
+fn test_str_and_free() {
+	mut empty := strings.new_builder(0)
+	assert unsafe { empty.str_and_free() } == ''
+	assert empty.len == 0
+	assert empty.cap == 0
+
+	mut cleared := strings.new_builder(32)
+	cleared.write_string('temp')
+	cleared.clear()
+	assert unsafe { cleared.str_and_free() } == ''
+	assert cleared.len == 0
+	assert cleared.cap == 0
+
+	mut sb := strings.new_builder(16)
+	sb.write_string('hello ')
+	sb.write_decimal(42)
+	res := unsafe { sb.str_and_free() }
+	assert res == 'hello 42'
+	assert sb.len == 0
+	assert sb.cap == 0
+	assert sb.data == unsafe { nil }
+	// Builder remains safe to discard or reuse from empty state.
+	sb.write_string('next')
+	assert unsafe { sb.str_and_free() } == 'next'
+
+	mut full := strings.new_builder(3)
+	full.write_string('a\x00b')
+	assert full.len == full.cap
+	assert unsafe { full.str_and_free() } == 'a\x00b'
+	assert full.cap == 0
+
+	// Consuming a borrowed slice leaves its parent's storage intact.
+	mut parent := strings.new_builder(8)
+	parent.write_string('abcdef')
+	mut slice_b := unsafe { parent[1..4] }
+	assert unsafe { slice_b.str_and_free() } == 'bcd'
+	assert unsafe { parent.str_and_free() } == 'abcdef'
 }

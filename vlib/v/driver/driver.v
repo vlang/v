@@ -8,7 +8,6 @@ import strings
 import time
 import orm.schema as orm_schema
 import crypto.sha256
-import encoding.utf8
 import hash as content_hash
 import v.ansi
 import v.bench
@@ -23,7 +22,7 @@ import v.markused
 import v.modulecache
 import v.parser
 import v.pref
-import v.scanner
+import v.target as target_spec
 import v.tempname
 import v.token as compiler_token
 import v.transform
@@ -64,6 +63,8 @@ $if !skip_ssa ? {
 $if !skip_wasm ? {
 	import v.gen.wasm as wasmgen
 }
+import v.gen.js as jsgen
+import v.gen.ts as tsgen
 // vfmt on
 
 const cache_bundle_import_file_name = '.v_cache_bundle_imports.vh'
@@ -642,6 +643,7 @@ mut:
 	file_signatures               map[string]string
 	missing_candidates            map[string]bool
 	link_plan_signature           string
+	race_hook_source              string
 	retain_link_plan_signature    bool          = true
 	retain_link_plan_dependencies bool          = true
 	link_plan_pool                &workers.Pool = unsafe { nil }
@@ -888,7 +890,9 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	// plan adds no value, and preparing it costs a compiler-identity probe
 	// (subprocess) plus plan-file signatures on every build.
 	link_inputs := c_link_input_indices(flags)
-	if !link_inputs.any(c_flag_is_object_file(flags[it].trim_space()) || flags[it].trim_space().ends_with('.mm')) {
+	has_race_hook := stats.race_hook_source != ''
+		&& link_inputs.any(v_is_race_options_source(flags[it].trim_space(), stats.race_hook_source))
+	if !has_race_hook && !link_inputs.any(c_flag_is_object_file(flags[it].trim_space()) || flags[it].trim_space().ends_with('.mm')) {
 		mut passthrough := flags.clone()
 		if c_link_flags_use_cpp_language(passthrough) {
 			add_c_language_runtime_link_flags(mut passthrough, flags, 'c++', target)
@@ -919,7 +923,9 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	cache_dir := native_object_cache_dir()
 	ensure_native_object_cache_dir(cache_dir)!
-	can_use_plan := v_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
+	// An old link plan could treat the race hook as an ordinary C source.
+	// Its isolated object remains cacheable with its own compile flags.
+	can_use_plan := !has_race_hook && v_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
 		&& !v_c_link_plan_has_overrides(flags, false)
 		&& !v_c_link_plan_has_overrides(environment_c_flags, true)
 	mut plan_path := if can_use_plan {
@@ -1048,6 +1054,18 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 			}
 			append_c_link_object(mut prepared, object_path, active_language)
 			add_c_language_runtime_link_flags(mut prepared, flags, adjacent_language, target)
+		} else if has_race_hook && v_is_race_options_source(clean, stats.race_hook_source) {
+			// The options hook runs before TSan can handle instrumented calls.
+			stats.requests++
+			hook_plan := CObjectFlagPlan{
+				...compile_plan
+				common_flags: [...compile_plan.common_flags, '-fno-sanitize=thread', '-fno-lto',
+					'-DV_RACE_EARLY_INIT_OBJECT=1']
+			}
+			object_path := ensure_c_source_object(clean, 'c', &hook_plan, c_std, cxx_std, no_std,
+				pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
+				uncached_dir, mut stats)!
+			append_c_link_object(mut prepared, object_path, active_language)
 		} else if !clean.starts_with('-') && clean.ends_with('.mm') {
 			stats.requests++
 			language := c_source_language(clean, active_language)
@@ -1150,9 +1168,25 @@ fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagP
 
 const c_link_plan_manifest_format = 'format=v3-c-link-plan-v10'
 
+// Link plans are written with LF. Use the byte search for their long paths,
+// retaining split_into_lines semantics for other line endings and empty lines.
+fn c_link_plan_lines(content string) []string {
+	if content.contains_u8(`\r`) {
+		return content.split_into_lines()
+	}
+	mut lines := []string{}
+	mut start := 0
+	for start < content.len {
+		end := content.index_after('\n', start) or { content.len }
+		lines << content[start..end]
+		start = end + 1
+	}
+	return lines
+}
+
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
-	lines := content.split_into_lines()
+	lines := c_link_plan_lines(content)
 	if lines.len < 5 || lines[0] != c_link_plan_manifest_format {
 		return none
 	}
@@ -1217,6 +1251,13 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 		if line_index == 0 {
 			continue
 		}
+		if proven_entries[line_index] {
+			// The first pass already validated this absent entry.
+			if refreshed {
+				refreshed_lines << line
+			}
+			continue
+		}
 		if line.starts_with('requests=') {
 			plan.requests = line.all_after('requests=').int()
 			saw_requests = true
@@ -1253,12 +1294,10 @@ fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 				}
 			}
 		} else if line.starts_with('missing=') || line.starts_with('absent_entry=') {
-			if !proven_entries[line_index] {
-				if dependency_metadata[dependency_index].len != 0 {
-					return none
-				}
-				dependency_index++
+			if dependency_metadata[dependency_index].len != 0 {
+				return none
 			}
+			dependency_index++
 		} else if line == 'complete=1' {
 			complete = true
 		} else if !line.starts_with('absent_directory=') {
@@ -3451,6 +3490,114 @@ fn v_target_arch_for_request(host pref.Target, target_os string, target_arch str
 	return target_arch
 }
 
+// v_target_spec_from_target describes a compiler target as a target manifest,
+// so `-dump-target` can print one without a manifest file.
+fn v_target_spec_from_target(t pref.Target) target_spec.TargetSpec {
+	pointer_bytes := t.pointer_bits / 8
+	return target_spec.TargetSpec{
+		schema:        1
+		name:          '${t.os}-${t.arch}'
+		os:            t.os
+		family:        t.os
+		arch:          t.arch
+		triple:        '${t.arch}-${t.os}'
+		data_model:    target_spec.DataModel{
+			pointer:     pointer_bytes
+			long:        if t.os == 'windows' { 4 } else { pointer_bytes }
+			int:         4
+			char_signed: v_host_char_signed()
+		}
+		endian:        t.endian
+		float_abi:     'hard'
+		libc:          'hosted'
+		threads:       true
+		object_format: t.object_format
+		entry:         'main'
+		backend:       'c'
+	}
+}
+
+// Resolve the same ABI defaults for compilation and -dump-target. A new OS can
+// use an architecture we already know, e.g. arm32 on an amd64 build machine.
+fn v_resolved_manifest(manifest target_spec.TargetSpec, host pref.Target) target_spec.TargetSpec {
+	mut defaults := host
+	mut known_pair := false
+	if known := pref.target_from(manifest.os, manifest.arch) {
+		defaults = known
+		known_pair = true
+	} else if by_arch := pref.target_from(host.os, manifest.arch) {
+		defaults = by_arch
+	} else {
+		return manifest.with_defaults(v_target_spec_from_target(host))
+	}
+	mut resolved := manifest.with_defaults(v_target_spec_from_target(defaults))
+	if manifest.endian == '' {
+		resolved.endian = defaults.endian
+	}
+	if known_pair && manifest.object_format == '' {
+		resolved.object_format = defaults.object_format
+	}
+	return resolved
+}
+
+// v_manifest_target resolves the pref.Target of a manifest target the compiler
+// does not know. The manifest states the platform facts; the host supplies what
+// it leaves unset, and a platform module paired with it supplies the runtime.
+// Names are canonicalized as `-os`/`-arch` are, so a manifest may spell an
+// alias such as `aarch64`.
+fn v_manifest_target(manifest target_spec.TargetSpec, host pref.Target) pref.Target {
+	resolved := v_resolved_manifest(manifest, host)
+	return pref.Target{
+		os:            pref.normalized_os(resolved.os.trim_space().to_lower())
+		arch:          pref.normalized_arch(resolved.arch.trim_space().to_lower())
+		abi:           resolved.family
+		endian:        resolved.endian
+		pointer_bits:  resolved.data_model.pointer * 8
+		object_format: resolved.object_format
+	}
+}
+
+// manifest_profile returns the runtime profile a manifest selects. `libc: none`
+// states the freestanding profile without requiring the flag; the dump and the
+// build ask this one function so their answers cannot drift.
+fn manifest_profile(manifest target_spec.TargetSpec) string {
+	if manifest.libc == 'none' {
+		return 'freestanding'
+	}
+	return manifest.profile
+}
+
+// v_target_link_flags returns the C link options a target manifest asks for:
+// its linker script and entry symbol. They only apply to a link, and the GNU
+// spelling is what gcc-compatible drivers accept; MSVC has no equivalent for a
+// linker script, so asking for one there is an error instead of a silent drop.
+fn v_target_link_flags(linker_script string, entry string, c_compiler string, c_only bool, is_o bool) ![]string {
+	if c_only || is_o || (linker_script == '' && entry == '') {
+		return []string{}
+	}
+	if c_compiler == 'msvc' {
+		return error('a target manifest linker_script or entry is not supported with the MSVC toolchain')
+	}
+	mut flags := []string{}
+	if linker_script != '' {
+		flags << '-Wl,-T,${linker_script}'
+	}
+	if entry != '' {
+		flags << '-Wl,-e,${entry}'
+	}
+	return flags
+}
+
+// v_host_char_signed reports whether plain C char is signed on the host. It
+// only describes the host default printed by `-dump-target`; a manifest states
+// its own data model.
+fn v_host_char_signed() bool {
+	$if amd64 || x86 {
+		return true
+	}
+	return false
+}
+
 fn v_macos_linux_cross_compile(host pref.Target, target pref.Target, backend string, c_compiler string) bool {
 	return host.os == 'macos' && target.os == 'linux' && backend == 'c'
 		&& v_is_macos_linux_cross_compiler(c_compiler)
@@ -3541,6 +3688,7 @@ fn cleanup_c_build_dir(dir string) {
 	}
 	watched := dir == v3_watched_c_debug_dir()
 	if !watched {
+		v3_release_c_build_dir(dir)
 		os.rmdir_all(dir) or {}
 		return
 	}
@@ -3601,6 +3749,39 @@ fn v3_give_back_c_build_dir(dir string) bool {
 	}
 	os.rename(v3_c_debug_dir_set_aside(dir), dir) or { return false }
 	return true
+}
+
+// v_run_external_backend hands the generated C file to the program of
+// `-b ext:<command>` and moves the artifact it produces to `output_file`.
+// The protocol arguments are separate argv entries, never a shell line. A
+// directory under os.vtmp_dir() holds the artifact until it is validated, so
+// a failed or empty output never reaches `output_file`.
+fn v_run_external_backend(command string, c_file string, c_compiler string, target pref.Target, output_file string, is_o bool, verbose bool) ! {
+	work_dir := os.join_path_single(os.vtmp_dir(), 'v_ext_backend_${os.getpid()}_${tempname.unique_token()}')
+	os.mkdir_all(work_dir)!
+	defer {
+		os.rmdir_all(work_dir) or {}
+	}
+	artifact := os.join_path_single(work_dir, os.file_name(output_file))
+	emit := if is_o { 'object' } else { 'exe' }
+	cmd_args := ['--c', c_file, '--cc', c_compiler, '--os', target.os, '--arch', target.arch, '--emit',
+		emit, '--out', artifact]
+	if verbose {
+		println('  > ${cmdexec.display(command, cmd_args)}')
+	}
+	result := cmdexec.run(command, cmd_args)
+	if result.exit_code != 0 {
+		details := result.output.trim_space()
+		return error('external backend `${command}` failed with exit code ${result.exit_code}${if details.len > 0 {
+			':\n' + details
+		} else {
+			''
+		}}')
+	}
+	if !os.is_file(artifact) || os.file_size(artifact) == 0 {
+		return error('external backend `${command}` exited successfully but did not write a non-empty artifact `${artifact}`')
+	}
+	os.mv(artifact, output_file)!
 }
 
 fn c_error_report_url(is_test bool) string {
@@ -4102,10 +4283,6 @@ fn input_is_v_compiler_entry(input_file string) bool {
 	return normalized.ends_with('/vlib/v/v.v')
 }
 
-// amd64_prod_ssa_optimizer_max_values bounds the global optimizer's peak memory.
-// Larger modules retain production register allocation and optimized C inputs.
-const amd64_prod_ssa_optimizer_max_values = 1_000_000
-
 struct Amd64NativeSupport {
 	source string
 	object string
@@ -4466,8 +4643,9 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 // not. The native interface of that module has no place in the objects of a module cache.
 const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
 	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
-	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta', 'v.mir', 'v.modulecache',
-	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.verify', 'v.workers']
+	'v.gen.fastc', 'v.gen.js', 'v.gen.ts', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta',
+	'v.mir', 'v.modulecache', 'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types',
+	'v.util', 'v.verify', 'v.workers']
 
 // inputs_use_compiler_pool reports whether one of the files `inputs` of the V source tree is a
 // part of one of the compiler_pool_modules, or imports one. Without this the build finds only
@@ -4594,6 +4772,9 @@ struct V3CCompilerFlagOptions {
 	pic_flag            string
 	is_prod             bool
 	no_prod_options     bool
+	// no_lto drops only the automatic LTO flags that -prod adds; an explicit
+	// -flto from the environment, #flag or -ldflags still applies.
+	no_lto bool
 	// c_opt_level is the explicit -O level ('0', '1', '2', '3', 's' or 'z'),
 	// or '' when the user passed none. It selects only the C optimization
 	// level; unlike -prod it changes nothing else about the build.
@@ -5774,6 +5955,34 @@ fn v_has_explicit_lto_flag(flags []string) bool {
 	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
 }
 
+// v_lto_flags_request_lto follows the C driver's last LTO option. An operand
+// like the argument of -Xlinker is not a compiler option.
+fn v_lto_flags_request_lto(flags []string) bool {
+	mut requested := false
+	mut i := 0
+	for i < flags.len {
+		flag := flags[i]
+		if c_flag_consumes_next_operand(flag) || flag in ['-x', '-Xclang', '-mllvm'] {
+			i += 2
+			continue
+		}
+		if flag == '-fno-lto' {
+			requested = false
+		} else if flag == '-flto' || flag.starts_with('-flto=') {
+			requested = true
+		}
+		i++
+	}
+	return requested
+}
+
+// Use the same order as compiler_args for both the probe and the final link.
+fn v_plan_links_lto(before_inputs []string, after_inputs []string) bool {
+	mut flags := before_inputs.clone()
+	flags << after_inputs
+	return v_lto_flags_request_lto(flags)
+}
+
 fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	omit_libc := options.no_system_libc || (options.is_freestanding && !options.freestanding_with_libc)
 	mut before_inputs := options.environment_c_flags.clone()
@@ -5788,6 +5997,13 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		before_inputs << options.link_c_standard
 	}
 	optimization_flags := v_prod_c_optimization_flags(options.is_prod, options.no_prod_options, options.is_shared, options.parallel_cc, options.large_c_unit, options.limit_inlining, options.is_tcc, options.c_opt_level)
+	// -no-lto removes only the automatic -flto of -prod. An explicit -flto from
+	// -cflags, CFLAGS, #flag or -ldflags is not in this list and still applies.
+	automatic_flags := if options.no_lto {
+		optimization_flags.filter(it != '-flto')
+	} else {
+		optimization_flags
+	}
 	// Standalone objects must contain machine code for a later independent link.
 	// A freestanding `_start` calls `main` from a top-level asm block, which the
 	// LTO symbol table does not see, so gcc would drop `main` from the link.
@@ -5795,18 +6011,15 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// clang 15 and older instrument struct copies as calls of the C library's `memcpy`,
 	// which link time optimization turns back into plain loads and stores, so the race
 	// detector would miss every race on a string, array or struct value.
-	lto := '-flto' in optimization_flags && !options.is_o && !omit_libc && !options.race
+	lto := '-flto' in automatic_flags && !options.is_o && !omit_libc && !options.race
 		&& options.lto_link != .without_lto
-	before_inputs << optimization_flags.filter(it != '-flto' || lto)
-	if lto && options.lto_link == .lld {
-		before_inputs << '-fuse-ld=lld'
-	}
+	before_inputs << automatic_flags.filter(it != '-flto' || lto)
 	// ThinLTO lets Clang inline hot compiler helpers across the generated C units.
 	// Honor explicit LTO flags from any of the compile or link flag sources.
 	if options.parallel_selfhost && options.parallel_cc && options.c_compiler == 'clang'
 		&& options.target_os == 'macos' && options.target_arch == 'arm64' && options.is_prod
-		&& !options.no_prod_options && !options.is_shared && !options.is_o && !omit_libc
-		&& !options.is_freestanding && !options.race
+		&& !options.no_prod_options && !options.no_lto && !options.is_shared && !options.is_o
+		&& !omit_libc && !options.is_freestanding && !options.race
 		&& !v_has_explicit_lto_flag(before_inputs)
 		&& !v_has_explicit_lto_flag(options.dependencies)
 		&& !v_has_explicit_lto_flag(options.link_ld_flags) {
@@ -5926,6 +6139,10 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		after_inputs << options.link_ld_flags
 		after_inputs << v_mingw_static_runtime_flags(options.target_os, options.c_compiler,
 			options.is_tcc, options.is_freestanding)
+		// Dependencies and linker flags can override the automatic -prod setting.
+		if options.lto_link == .lld && v_plan_links_lto(before_inputs, after_inputs) {
+			before_inputs << '-fuse-ld=lld'
+		}
 	}
 	return V3CCompilerFlagPlan{
 		before_inputs: before_inputs
@@ -6025,110 +6242,8 @@ fn write_v_c_project(project_dir string, c_source string, c_compiler string, pla
 	}
 }
 
-// Mask comments while preserving the line boundaries used by the global alias scan.
-fn v_js_compat_source_without_comments(source string, input_file string) string {
-	mut files := compiler_token.FileSet.new()
-	file := files.add_file(input_file, source.len)
-	mut lex := scanner.new_scanner(pref.new_preferences(), .scan_comments | .skip_interpolation)
-	lex.init(file, source)
-	mut code := source.bytes()
-	for {
-		kind := lex.scan()
-		if kind == .eof {
-			break
-		}
-		if kind == .comment {
-			for i in lex.pos .. lex.offset {
-				if code[i] !in [10, 13] {
-					code[i] = 32
-				}
-			}
-		}
-	}
-	return code.bytestr()
-}
-
-fn v_js_compat_quoted_literal(source string, node &flat.Node) ?string {
-	if node.kind != .string_literal || node.children_count != 0 || !node.pos.is_valid() {
-		return none
-	}
-	start := int(node.pos.offset)
-	end := int(node.pos.end)
-	if start < 0 || end > source.len || end - start < 2 {
-		return none
-	}
-	literal := source[start..end]
-	if literal[0] !in [`'`, `"`] || literal[literal.len - 1] != literal[0] {
-		return none
-	}
-	return literal
-}
-
-// Quote the decoded V value as a JavaScript string literal.
-fn v_js_compat_quote(value string) string {
-	mut output := strings.new_builder(value.len + 2)
-	output.write_u8(`"`)
-	for ch in value {
-		if ch in [`"`, `\\`] {
-			output.write_u8(`\\`)
-			output.write_u8(ch)
-		} else if ch < 0x20 {
-			output.write_string('\\x${ch:02x}')
-		} else {
-			output.write_u8(ch)
-		}
-	}
-	output.write_u8(`"`)
-	return output.str()
-}
-
-fn v_js_compat_call(a &flat.FlatAst, node &flat.Node, source string) ?string {
-	if node.kind != .call || node.children_count != 2 {
-		return none
-	}
-	callee := a.child_node(node, 0)
-	arg := a.child_node(node, 1)
-	if callee.kind == .ident && callee.value == 'println' {
-		if integer := js_integer_expr(a, arg) {
-			return 'console.log((${integer.code}).toString());'
-		}
-		_ = v_js_compat_quoted_literal(source, arg) or { return none }
-		if !utf8.validate_str(arg.value) {
-			return none
-		}
-		return 'console.log(${v_js_compat_quote(arg.value)});'
-	}
-	if callee.kind == .selector && callee.value == 'eval' && callee.children_count == 1 {
-		receiver := a.child_node(callee, 0)
-		if receiver.kind == .ident && receiver.value == 'JS' && arg.kind == .selector
-			&& arg.value == 'str' && arg.children_count == 1 {
-			payload := a.child_node(arg, 0)
-			literal := v_js_compat_quoted_literal(source, payload) or { return none }
-			if literal[0] == `"` && utf8.validate_str(payload.value) {
-				return payload.value
-			}
-		}
-	}
-	return none
-}
-
-// Discarding a string literal is harmless. Interpolated expressions can have
-// effects of their own, so only accept interpolations made up of string literals.
-fn v_js_compat_discard(a &flat.FlatAst, node &flat.Node) bool {
-	if node.kind != .assign || node.children_count != 2 {
-		return false
-	}
-	lhs := a.child_node(node, 0)
-	if lhs.kind != .ident || lhs.value != '_' {
-		return false
-	}
-	rhs := a.child_node(node, 1)
-	return rhs.kind == .string_literal
-		|| (rhs.kind == .string_interp && a.children_of(rhs).all(a.node(it).kind == .string_literal))
-}
-
 // Only skip initializers whose evaluation cannot run user code or fail.
-fn v_js_compat_inert_initializer(a &flat.FlatAst, node &flat.Node) bool {
+fn js_inert_initializer(a &flat.FlatAst, node &flat.Node) bool {
 	match node.kind {
 		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal,
 		.nil_literal, .none_expr {
@@ -6140,7 +6255,7 @@ fn v_js_compat_inert_initializer(a &flat.FlatAst, node &flat.Node) bool {
 		}
 		.paren {
 			return node.children_count == 1
-				&& v_js_compat_inert_initializer(a, a.child_node(node, 0))
+				&& js_inert_initializer(a, a.child_node(node, 0))
 		}
 		.prefix {
 			return node.children_count == 1 && node.op in [.plus, .minus]
@@ -6152,11 +6267,11 @@ fn v_js_compat_inert_initializer(a &flat.FlatAst, node &flat.Node) bool {
 	}
 }
 
-fn v_js_compat_validate_initializers(a &flat.FlatAst, decl &flat.Node) ! {
+fn js_validate_initializers(a &flat.FlatAst, decl &flat.Node) ! {
 	for id in a.children_of(decl) {
 		field := a.node(id)
 		if field.children_count == 1 {
-			if v_js_compat_inert_initializer(a, a.child_node(field, 0)) {
+			if js_inert_initializer(a, a.child_node(field, 0)) {
 				continue
 			}
 		} else if field.children_count == 0 {
@@ -6172,157 +6287,107 @@ fn v_js_compat_validate_initializers(a &flat.FlatAst, decl &flat.Node) ! {
 			}
 		}
 		kind := if decl.kind == .const_decl { 'constant' } else { 'global' }
-		return error('${backend_node_location(a, *field)}error: the V3 JavaScript compatibility generator does not support this ${kind} initializer for `${field.value}`')
+		return error('${backend_node_location(a, *field)}error: the JavaScript/TypeScript backend does not support this ${kind} initializer for `${field.value}`')
 	}
 }
 
-fn emit_v_js_compat_program(input_file string, output_file string) ! {
-	source := os.read_file(input_file)!
-	mut prefs := pref.new_preferences()
-	prefs.backend = 'js'
-	prefs.preserve_comptime_conditionals = true
-	mut p := parser.Parser.new(prefs)
-	a := p.parse_text(input_file, source)
-	for diagnostic in p.diagnostics {
-		if diagnostic.severity !in ['warning:', 'notice:'] {
-			return error('${diagnostic.file}:${diagnostic.line}:${diagnostic.column}: ${diagnostic.severity} ${diagnostic.message}')
-		}
-	}
-	file := a.node(flat.NodeId(a.file_node_ids.last()))
-	mut statements := []flat.NodeId{}
-	mut has_main := false
-	mut has_globals := false
-	for id in a.children_of(file) {
+// Check source declarations before transformation can hoist or rewrite
+// their initializers. Inactive compile-time branches have already been pruned.
+fn js_validate_startup(a &flat.FlatAst, parent &flat.Node) ! {
+	for id in a.children_of(parent) {
 		node := a.node(id)
 		match node.kind {
-			.fn_decl {
-				if node.value in ['init', 'cleanup'] {
-					return error('${backend_node_location(a, *node)}error: the V3 JavaScript compatibility generator does not support ${node.value} functions')
-				}
-				if node.value == 'main' {
-					if has_main || node.generic_params().len > 0 {
-						return error('${input_file}: error: the V3 JavaScript compatibility generator requires a single non-generic main function')
-					}
-					has_main = true
-					statements << a.children_of(node)
-				}
-			}
-			.comptime_if, .comptime_for {
-				return error('${backend_node_location(a, *node)}error: the V3 JavaScript compatibility generator does not support top-level compile-time control flow')
-			}
 			.const_decl, .global_decl {
-				v_js_compat_validate_initializers(a, node)!
-				has_globals = has_globals || node.kind == .global_decl
+				js_validate_initializers(a, node)!
 			}
-			.empty, .module_decl, .import_decl, .struct_decl, .enum_decl, .interface_decl,
-			.type_decl, .c_fn_decl {
+			.comptime_if, .comptime_for, .block {
+				js_validate_startup(a, node)!
 			}
-			else {
-				statements << id
-			}
+			else {}
 		}
 	}
-	mut output := strings.new_builder(source.len)
-	emitted_global := has_globals
-		&& emit_v_js_exported_global_aliases(v_js_compat_source_without_comments(source, input_file), mut output)
-	mut emitted_statement := false
-	has_packed := a.nodes.any(it.kind in [.array_init, .field_decl, .param, .sizeof_expr]
-		&& flat.packed_array(if it.typ != 0 { it.typ } else { it.source_value_id() }) != none)
-	mut packed := JsPackedGen{ a: a }
-	if has_packed {
-		output.writeln(js_packed_runtime)
-		output.writeln(packed.functions_for_file(file))
-	}
-	// The global export fixture only needs the aliases. Its assertions are
-	// evaluated by the full JS backend.
-	if !emitted_global || !statements.all(a.node(it).kind == .assert_stmt) {
-		for id in statements {
-			stmt := a.node(id)
-			if stmt.kind == .return_stmt && stmt.children_count == 0 {
-				emitted_statement = true
-				break
-			}
-			if stmt.kind == .expr_stmt && stmt.children_count == 1 {
-				if code := v_js_compat_call(a, a.child_node(stmt, 0), source) {
-					output.writeln(code)
-					emitted_statement = true
-					continue
-				}
-			}
-			if has_packed {
-				if code := packed.statement(stmt) {
-					output.writeln(code)
-					emitted_statement = true
-					continue
-				}
-			}
-			if v_js_compat_discard(a, stmt) {
-				continue
-			}
-			return error('${backend_node_location(a, *stmt)}error: the V3 JavaScript compatibility generator supports only direct literal println and JS.eval statements in main or at script top level')
-		}
-	}
-	if !emitted_global && !emitted_statement {
-		return error('the V3 JavaScript compatibility generator currently supports only JS.eval and literal println')
-	}
-	os.mkdir_all(os.dir(output_file))!
-	os.write_file(output_file, output.str())!
 }
 
-fn emit_v_js_exported_global_aliases(source string, mut output strings.Builder) bool {
-	mut export_name := ''
-	mut emitted := false
-	lines := source.split_into_lines()
-	for line_idx, raw_line in lines {
-		line := raw_line.trim_space()
-		if line.starts_with('@[export:') {
-			quote := if line.contains("'") { "'" } else { '"' }
-			export_name = line.all_after(quote).all_before(quote)
-			continue
-		}
-		if export_name.len == 0 || !line.starts_with('__global ') || !line.contains('= fn (') {
-			continue
-		}
-		global_name := line.all_after('__global ').all_before('=').trim_space()
-		params_text := line.all_after('fn (').all_before(')')
-		mut params := []string{}
-		for raw_param in params_text.split(',') {
-			param := raw_param.trim_space().all_before(' ')
-			if param.len > 0 {
-				params << param
+// Width-sensitive operations need the source types before transformation
+// wraps print arguments in runtime conversion calls. Keep the generated code
+// by source position so ordinary statements still use the regular JS emitter.
+fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.EsVersion) !map[u64]string {
+	mut statements := map[u64]string{}
+	mut main_id := flat.empty_node
+	mut has_packed := false
+	for idx in files {
+		file := a.node(flat.NodeId(idx))
+		js_validate_startup(a, file)!
+		for id in a.children_of(file) {
+			decl := a.node(id)
+			if decl.kind == .fn_decl && decl.value == 'main' {
+				main_id = id
 			}
 		}
-		mut return_expr := ''
-		for body_line in lines[line_idx + 1..] {
-			body := body_line.trim_space()
-			if body.starts_with('return ') {
-				return_expr = body.all_after('return ').trim_space()
-				break
-			}
-			if body == '}' {
+		// A parsed file starts with a marker and ends with its declaration list.
+		for i := idx - 1; i >= 0 && a.nodes[i].kind != .file; i-- {
+			node := a.nodes[i]
+			if node.kind in [.array_init, .field_decl, .param, .sizeof_expr]
+				&& flat.packed_array(if node.typ != 0 { node.typ } else { node.source_value_id() }) != none {
+				has_packed = true
 				break
 			}
 		}
-		if global_name.len == 0 || return_expr.len == 0 {
-			return false
-		}
-		if !emitted {
-			output.writeln('const \$global = {};')
-		}
-		storage_name := '__v_${global_name}'
-		output.writeln('\$global["${storage_name}"] = function(${params.join(', ')}) { return ${return_expr}; };')
-		output.writeln('Object.defineProperty(\$global,"${global_name}", {')
-		output.writeln('\tget() { return \$global["${storage_name}"]; },')
-		output.writeln('\tset(value) { \$global["${storage_name}"] = value; }')
-		output.writeln('});')
-		output.writeln('Object.defineProperty(globalThis,"${export_name}", {')
-		output.writeln('\tget() { return \$global["${global_name}"]; },')
-		output.writeln('\tset(value) { \$global["${global_name}"] = value; }')
-		output.writeln('});')
-		emitted = true
-		export_name = ''
 	}
-	return emitted
+	if int(main_id) < 0 {
+		if has_packed {
+			return error('packed arrays require a main function')
+		}
+		return statements
+	}
+	mut packed := JsPackedGen{ a: a }
+	mut prelude := ''
+	if has_packed {
+		if !es_version.at_least(.es2020) {
+			return error('packed arrays require -es 2020 or later for BigInt support')
+		}
+		prelude = js_packed_runtime
+		for idx in files {
+			prelude += packed.functions_for_file(a.node(flat.NodeId(idx))) + '\n'
+		}
+	}
+	for id in a.children_of(a.node(main_id)) {
+		stmt := a.node(id)
+		if stmt.kind == .return_stmt && stmt.children_count == 0 {
+			break
+		}
+		if stmt.kind == .expr_stmt && stmt.children_count == 1 {
+			call := a.child_node(stmt, 0)
+			if call.kind == .call && call.children_count == 2 {
+				callee := a.child_node(call, 0)
+				arg := a.child_node(call, 1)
+				if callee.kind == .ident && callee.value == 'println' {
+					if arg.kind == .string_literal {
+						continue
+					}
+					if integer := js_integer_expr(a, arg) {
+						if !es_version.at_least(.es2020) {
+							return error('custom-width integers require -es 2020 or later for BigInt support')
+						}
+						statements[jsgen.integer_statement_key(stmt.pos)] = 'console.log((${integer.code}).toString());'
+						continue
+					}
+				}
+				if callee.kind == .selector && callee.value == 'eval' && callee.children_count == 1
+					&& a.child_node(callee, 0).value in ['JS', 'TS'] {
+					continue
+				}
+			}
+		}
+		if has_packed {
+			code := packed.statement(stmt) or {
+				return error('${backend_node_location(a, *stmt)}error: unsupported statement in a packed array program')
+			}
+			statements[jsgen.integer_statement_key(stmt.pos)] = prelude + code
+			prelude = ''
+		}
+	}
+	return statements
 }
 
 fn keep_c_output_file(bin_file string) string {
@@ -6464,14 +6529,40 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|js|ts|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
 	return match name {
 		'js_browser', 'js_node' { 'js' }
+		'typescript' { 'ts' }
 		'x64', 'x86_64', 'x86-64' { 'amd64' }
 		else { name }
+	}
+}
+
+struct V3BackendFlag {
+	backend             string
+	ext_backend_command string
+}
+
+// backend_flag_value resolves a `-b` value. `ext:<command>` selects the C
+// backend and records the command, which is the whole trimmed remainder and
+// names a single executable (never a shell command line). Any other value
+// clears the external command, so the last `-b` wins.
+fn backend_flag_value(value string) !V3BackendFlag {
+	if value.starts_with('ext:') {
+		command := value.all_after('ext:').trim_space()
+		if command == '' {
+			return error('the external backend command after `ext:` is empty; use `-b ext:<path>`')
+		}
+		return V3BackendFlag{
+			backend:             'c'
+			ext_backend_command: command
+		}
+	}
+	return V3BackendFlag{
+		backend: normalize_backend_name(value)
 	}
 }
 
@@ -8095,7 +8186,11 @@ fn v_mkdir_all_shared(dir string) ! {
 // v_output_dir returns the directory of the output `bin_file`: the C compiler
 // runs in a directory that the build makes in it.
 fn v_output_dir(bin_file string) string {
-	return if os.dir(bin_file).len > 0 { os.real_path(os.dir(bin_file)) } else { os.getwd() }
+	dir := os.dir(bin_file)
+	if dir.len == 0 { return os.getwd() }
+	resolved := os.real_path(dir)
+	// On POSIX, real_path returns its input when the directory does not exist yet.
+	return if os.is_abs_path(resolved) { resolved } else { os.abs_path(resolved) }
 }
 
 // v_flags_name_relative_paths reports whether one of `flags` holds a relative
@@ -8171,9 +8266,9 @@ fn publish_v_program_executable(manager &modulecache.Manager, input V3CgenCacheI
 // build bypasses the caches. Headers shipped with V and system headers are
 // versioned with the compiler and the platform; their direct paths, like
 // `$embed_file` resources, still take part in every cache key.
-fn v_native_inputs(a &flat.FlatAst, prefs &pref.Preferences, user_files []string, user_c_flags []string) cgen.CacheNativeInputs {
+fn v_native_inputs(a &flat.FlatAst, prefs &pref.Preferences, program_files []string, user_c_flags []string) cgen.CacheNativeInputs {
 	return cgen.cache_native_inputs(a, prefs.vroot, prefs.target, user_c_flags, prefs.compile_values,
-		cgen.cache_program_file_set(a, user_files))
+		cgen.cache_program_file_set(a, program_files))
 }
 
 // v_program_supplies_native_inputs reports whether the program's own files, or
@@ -9998,8 +10093,11 @@ fn clone_type_owner_c_abi_fields(values map[u32]map[string]string) map[u32]map[s
 	return cloned
 }
 
-fn promote_scoped_type_metadata(mut tc types.TypeChecker) {
+fn promote_scoped_type_metadata(mut tc types.TypeChecker, mut a flat.FlatAst) {
 	tc.clone_transform_metadata_owned()
+	// A union the transform gives a declaration is recorded here too, and the
+	// map can have grown in the stage arena.
+	a.synthesized_anon_struct_types = a.synthesized_anon_struct_types.clone()
 }
 
 fn promote_scoped_checker_node_caches(mut tc types.TypeChecker, a &flat.FlatAst, scope voidptr, generated_start int, rewritten_base_nodes []int) {
@@ -11026,9 +11124,9 @@ fn v_direct_test_input_is_incompatible(is_test_command bool, input_file string, 
 	if !os.is_file(input_file) {
 		return false
 	}
-	// V3 has no JavaScript backend. Skip JS tests even for `v file_test.js.v`
-	// and `v run file_test.js.v`, before parsing them as native source.
-	if input_file.ends_with('_test.js.v') {
+	// V3 has a JavaScript backend. JS tests are skipped for every other
+	// backend, before parsing them as native source.
+	if input_file.ends_with('_test.js.v') && backend != 'js' {
 		return true
 	}
 	if !is_test_command {
@@ -11616,6 +11714,17 @@ fn is_native_ssa_backend(backend string) bool {
 	return backend in ['arm64', 'amd64']
 }
 
+// native_checked_unsafe_warning reports the checks missing from a native
+// -checked-unsafe build whose checked allocator define was dropped, or '' when
+// all checks are active. Native Boehm support is currently macOS arm64 only:
+// other native `-gc boehm` builds have no collector and keep the allocator.
+fn native_checked_unsafe_warning(user_defines []string) string {
+	if 'checked_unsafe' in user_defines {
+		return ''
+	}
+	return 'warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory, pointer and C buffer checks are disabled by a garbage collector, -prealloc or -freestanding (native Boehm support is currently macOS arm64 only)'
+}
+
 fn input_uses_minimal_literal_output_builtin(input_file string, prefs &pref.Preferences, is_test_command bool, is_checker_fixture bool) bool {
 	if prefs.backend != 'c' && !is_native_ssa_backend(prefs.backend) {
 		return false
@@ -11949,12 +12058,13 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-os', '-arch', '-compile-backend',
-		'--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size', '-hot-fn', '-path',
-		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
-		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
-		'-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info', '-raw-vsh-tmp-prefix',
-		'-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions', '-cxx-std']
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target', '-platform',
+		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
+		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
+		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
+		'-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
+		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
+		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -12008,6 +12118,37 @@ fn write_v_dump_list(path string, flag string, list []string) {
 	}
 }
 
+// v_make_escape_path escapes the characters that make treats specially in a
+// target or prerequisite, so watched paths with spaces stay a single token.
+fn v_make_escape_path(path string) string {
+	return path.replace('$', '$$').replace('#', '\\#').replace(' ', '\\ ')
+}
+
+// v_dependency_map_target derives the make rule target from the primary input
+// file name rather than V's internal C object path.
+fn v_dependency_map_target(input_file string) string {
+	name := os.file_name(input_file)
+	stem := if name.contains('.') { name.all_before_last('.') } else { name }
+	if stem == '' {
+		return 'main.o'
+	}
+	return '${stem}.o'
+}
+
+// write_v_dependency_map writes a make-compatible dependency rule listing the
+// source closure recorded for this build.
+fn write_v_dependency_map(path string, target string, deps []string) {
+	mut prerequisites := []string{cap: deps.len}
+	for dep in deps {
+		prerequisites << v_make_escape_path(dep)
+	}
+	content := '${v_make_escape_path(target)}: ${prerequisites.join(' ')}\n'
+	os.write_file(path, content) or {
+		eprintln('cannot write the `-M` dependency map to `${path}`: ${err}')
+		exit(1)
+	}
+}
+
 fn v_driver_option_consumes_value(option string) bool {
 	return v_driver_option_requires_value(option)
 		|| option in ['-cflags', '-ldflags', '-dump-c-flags', '-dump-modules', '-dump-defines']
@@ -12034,22 +12175,22 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 				c_flag_values << value_position
 				flags << ['-cflags', '']
 			} else if i + 1 < args.len && arg in ['-d', '-define', '-gc', '-exclude', '-subsystem',
-				'-thread-stack-size', '-memory-limit', '--memory-limit', '-std', '-c-extensions',
-				'-cxx-std'] {
+				'-thread-stack-size', '-memory-limit', '--memory-limit', '-max-generic-instances',
+				'-std', '-c-extensions', '-cxx-std'] {
 				flags << [arg, args[i + 1]]
 			}
 			i += 2
 			continue
 		}
-		if arg in ['-prod', '-no-prod-options', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
+		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
 			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
 			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking', '-nofloat', '-autofree',
-			'-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent',
-			'-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl',
-			'-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
-			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
-			macos_v_compat_c99_flag]
+			'-force-bounds-checking', '-checked-unsafe', '-static-analysis', '-static-analysis=no',
+			'-static-analysis=yes', '-no-bounds-checking', '-nofloat', '-autofree', '-manualfree',
+			'-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent', '-W', '-w',
+			'-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl', '-glibc',
+			'-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict', '-building-v',
+			'-building_v', '-strict-c', '-error-c-std-downgrade', macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
@@ -12091,7 +12232,8 @@ fn v_live_rebuild_options(args []string, compiler string, module_search_paths []
 		if running && input_seen { break }
 		if v_driver_option_consumes_value(arg) {
 			if i + 1 < args.len && arg !in ['-o', '-output', '-cc', '-path', '-run-only', '-test-runner',
-				'-dump-c-flags', '-dump-files', '-dump-modules', '-dump-defines', '-generate-c-project'] {
+				'-dump-c-flags', '-dump-files', '-M', '-dump-modules', '-dump-defines',
+				'-generate-c-project'] {
 				options << [arg, args[i + 1]]
 			}
 			i += 2
@@ -12830,6 +12972,19 @@ fn native_freestanding_uses_bare_dir(prefs &pref.Preferences) bool {
 		&& prefs.target.os in ['macos', 'darwin']
 }
 
+// explicit_input_paths returns the resolved paths of the sources the user
+// asked to compile. `-` (stdin) names no path and is skipped.
+fn explicit_input_paths(inputs []string) []string {
+	mut paths := []string{cap: inputs.len}
+	for input in inputs {
+		if input == '' || input == '-' {
+			continue
+		}
+		paths << os.real_path(input)
+	}
+	return paths
+}
+
 // run executes the V3 compiler driver with `args`.
 // run compiles the input selected by args using the requested backend and flags.
 pub fn run(args []string) {
@@ -12881,13 +13036,26 @@ pub fn run(args []string) {
 	mut output_file := ''
 	mut explicit_output := false
 	mut backend := 'c'
+	// ext_backend_command is the program of `-b ext:<command>`; backend stays 'c'.
+	mut ext_backend_command := ''
 	mut backend_explicit := false
 	mut backend_from_project := false
+	mut backend_source := ''
+	mut es_version := jsgen.EsVersion.latest
 	mut target_os := os.user_os()
 	mut cross_output := false
 	mut target_os_explicit := false
 	mut target_arch := pref.host_arch()
 	mut target_arch_explicit := false
+	mut target_spec_file := ''
+	mut dump_target := false
+	// Fields a manifest contributes beyond the OS/arch pair, resolved once:
+	// the platform directory, its preludes, and the link inputs.
+	mut custom_target := false
+	mut manifest_dir := ''
+	mut manifest_preludes := []string{}
+	mut manifest_linker_script := ''
+	mut manifest_entry := ''
 	mut c_compiler := 'cc'
 	mut c_compiler_explicit := false
 	mut c_compiler_arg_index := -1
@@ -12899,6 +13067,7 @@ pub fn run(args []string) {
 	mut disable_explicit_mutability := false
 	mut is_prod := false
 	mut no_prod_options := false
+	mut no_lto := false
 	// c_opt_level is the explicit -O level (-O0/-O1/-O2/-O3/-Os/-Oz), or ''.
 	// Unlike -prod it selects only the C optimization level, without the rest
 	// of production mode. An explicit level overrides the -prod default.
@@ -12929,6 +13098,7 @@ pub fn run(args []string) {
 	mut building_v := false
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
+	mut max_generic_instances := u64(4096)
 	mut verbose := false
 	mut partial_eval := false
 	mut show_timings := false
@@ -12954,6 +13124,7 @@ pub fn run(args []string) {
 	mut target_libc_headers := false
 	mut force_bounds_checking := false
 	mut checked_unsafe := false
+	mut static_analysis := false
 	mut hide_warnings := false
 	mut print_v_files := false
 	mut print_watched_files := false
@@ -12996,11 +13167,13 @@ pub fn run(args []string) {
 	mut coverage_dir := v_environment_coverage_dir()
 	mut dump_c_flags := ''
 	mut dump_files := ''
+	mut dependency_map_file := ''
 	mut dump_modules := ''
 	mut dump_defines := ''
 	mut generate_c_project := ''
 	mut module_search_path_spec := ''
 	mut bare_builtin_dir := ''
+	mut platform_dir := ''
 	mut exclude_patterns := []string{}
 	mut file_list := []string{}
 	mut run_args := []string{}
@@ -13085,16 +13258,33 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-native' {
 			backend = 'native'
+			ext_backend_command = ''
 			backend_explicit = !backend_from_project
 			i++
 		} else if args[i] in ['-b', '-backend'] && i + 1 < args.len {
-			backend = normalize_backend_name(args[i + 1])
+			flag := backend_flag_value(args[i + 1]) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			backend = flag.backend
+			ext_backend_command = flag.ext_backend_command
 			backend_explicit = !backend_from_project
 			i += 2
 		} else if args[i].starts_with('-b=') || args[i].starts_with('-backend=') {
-			backend = normalize_backend_name(args[i].all_after('='))
+			flag := backend_flag_value(args[i].all_after('=')) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			backend = flag.backend
+			ext_backend_command = flag.ext_backend_command
 			backend_explicit = !backend_from_project
 			i++
+		} else if args[i] in ['-es', '--es'] && i + 1 < args.len {
+			es_version = jsgen.parse_es_version(args[i + 1]) or {
+				eprintln('invalid value for `${args[i]}`: ${args[i + 1]} (expected ${jsgen.es_version_values})')
+				exit(1)
+			}
+			i += 2
 		} else if args[i] == '-cross' {
 			// A modifier, not a target: it combines with `-os`/`-cc`, as in
 			// `v -cross -os windows -cc msvc`. See `v help build-c`.
@@ -13113,6 +13303,9 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-no-prod-options' {
 			no_prod_options = true
+			i++
+		} else if args[i] == '-no-lto' {
+			no_lto = true
 			i++
 		} else if args[i] in ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] {
 			// A second, different -O level refuses rather than silently
@@ -13273,6 +13466,14 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			i += 2
+		} else if args[i] == '-max-generic-instances' {
+			value := args[i + 1]
+			max_generic_instances = strconv.parse_uint(value, 10, 64) or { 0 }
+			if max_generic_instances == 0 || !value.bytes().all(it >= `0` && it <= `9`) {
+				eprintln('`-max-generic-instances` requires a positive integer')
+				exit(1)
+			}
+			i += 2
 		} else if args[i] == '-ownership' || args[i] == '--ownership' {
 			// The ownership checker itself is compiled into v3 via `-d ownership`.
 			// The final mode also selects ownership-specific target branches and files.
@@ -13300,6 +13501,11 @@ pub fn run(args []string) {
 		} else if args[i] == '-dump-files' && i + 1 < args.len {
 			dump_files = args[i + 1]
 			i += 2
+		} else if args[i] == '-M' && i + 1 < args.len {
+			// V's own dependency map flag; the C compiler's `-M` arrives through
+			// `-cflags` and is never parsed here.
+			dependency_map_file = args[i + 1]
+			i += 2
 		} else if args[i] == '-dump-c-flags' {
 			dump_c_flags = if i + 1 < args.len { args[i + 1] } else { '-' }
 			// The dump is derived from the monolithic native compiler command below.
@@ -13316,6 +13522,10 @@ pub fn run(args []string) {
 				dump_defines = value
 			}
 			i += if i + 1 < args.len { 2 } else { 1 }
+		} else if args[i] == '-dump-target' {
+			// Must be matched before the `-d<define>` shorthand below.
+			dump_target = true
+			i++
 		} else if args[i] in ['-disable-explicit-mutability', '--disable-explicit-mutability'] {
 			disable_explicit_mutability = true
 			no_cache = true
@@ -13421,6 +13631,12 @@ pub fn run(args []string) {
 		} else if args[i] == '-profile-no-inline' {
 			profile_no_inline = true
 			i++
+		} else if args[i] == '-backend-source' && i + 1 < args.len {
+			backend_source = args[i + 1]
+			i += 2
+		} else if args[i].starts_with('-backend-source=') {
+			backend_source = args[i].all_after('=')
+			i++
 		} else if args[i] == '-path' && i + 1 < args.len {
 			module_search_path_spec = args[i + 1]
 			i += 2
@@ -13428,6 +13644,23 @@ pub fn run(args []string) {
 			bare_builtin_dir = args[i + 1]
 			// A custom bare implementation owns its process entry point; the C
 			// backend must not generate a second `_start` beside it.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
+			i += 2
+		} else if args[i] == '-target' && i + 1 < args.len {
+			target_spec_file = args[i + 1]
+			i += 2
+		} else if args[i].starts_with('-target=') {
+			target_spec_file = args[i].all_after('=')
+			if target_spec_file == '' {
+				eprintln('option `-target` requires a manifest file')
+				exit(1)
+			}
+			i++
+		} else if args[i] == '-platform' && i + 1 < args.len {
+			platform_dir = args[i + 1]
+			// A platform module owns its process entry point, exactly like a
+			// custom bare directory; the C backend must not generate a second
+			// `_start` beside it.
 			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
 			i += 2
 		} else if args[i] == '-exclude' && i + 1 < args.len {
@@ -13575,6 +13808,12 @@ pub fn run(args []string) {
 			if 'checked_unsafe' !in user_defines {
 				user_defines << 'checked_unsafe'
 			}
+			i++
+		} else if args[i] == '-static-analysis' || args[i] == '-static-analysis=yes' {
+			static_analysis = true
+			i++
+		} else if args[i] == '-static-analysis=no' {
+			static_analysis = false
 			i++
 		} else if args[i] == '-checker-fixture' {
 			is_checker_fixture = true
@@ -13738,6 +13977,165 @@ pub fn run(args []string) {
 			i++
 		}
 	}
+	// A target manifest is data: read and validate it before the target is
+	// resolved, so one platform reaches the whole driver.
+	mut target_manifest := target_spec.TargetSpec{}
+	if target_spec_file.len > 0 {
+		manifest_path := os.real_path(target_spec_file)
+		manifest_dir = os.dir(manifest_path)
+		manifest_text := os.read_file(manifest_path) or {
+			eprintln('cannot read target manifest `${target_spec_file}`: ${err.msg()}')
+			exit(1)
+		}
+		target_manifest = target_spec.decode(manifest_text) or {
+			eprintln('invalid target manifest `${target_spec_file}`: ${err.msg()}')
+			exit(1)
+		}
+		manifest_problems := target_manifest.validate(manifest_dir)
+		if manifest_problems.len > 0 {
+			for problem in manifest_problems {
+				eprintln('invalid target manifest `${target_spec_file}`: ${problem}')
+			}
+			exit(1)
+		}
+	}
+	// The platform directory is what pairs a manifest with a runtime: `-platform`
+	// on the command line wins over the manifest's own `platform_dir`, which is
+	// relative to the manifest.
+	manifest_platform_dir := if platform_dir.len > 0 {
+		platform_dir
+	} else if target_spec_file.len > 0 && target_manifest.platform_dir.len > 0 {
+		os.join_path(manifest_dir, target_manifest.platform_dir)
+	} else {
+		''
+	}
+	manifest_os := pref.normalized_os(target_manifest.os.trim_space().to_lower())
+	manifest_arch := pref.normalized_arch(target_manifest.arch.trim_space().to_lower())
+	if target_spec_file.len > 0 {
+		if target_os_explicit
+			&& pref.normalized_os(target_os.trim_space().to_lower()) != manifest_os {
+			eprintln('target manifest `${target_spec_file}` selects OS `${manifest_os}`, which conflicts with `-os ${target_os}`')
+			exit(1)
+		}
+		if target_arch_explicit
+			&& pref.normalized_arch(target_arch.trim_space().to_lower()) != manifest_arch {
+			eprintln('target manifest `${target_spec_file}` selects architecture `${manifest_arch}`, which conflicts with `-arch ${target_arch}`')
+			exit(1)
+		}
+		if known := pref.target_from(manifest_os, manifest_arch) {
+			pointer := target_manifest.data_model.pointer
+			if pointer != 0 && pointer != known.pointer_bits / 8 {
+				eprintln('target manifest `${target_spec_file}` data_model.pointer conflicts with ${known.os}/${known.arch}, which requires ${known.pointer_bits / 8} bytes')
+				exit(1)
+			}
+			if target_manifest.endian != '' && target_manifest.endian != known.endian {
+				eprintln('target manifest `${target_spec_file}` endian conflicts with ${known.os}/${known.arch}, which requires ${known.endian} endian')
+				exit(1)
+			}
+		}
+	}
+	if dump_target {
+		host_spec := v_target_spec_from_target(pref.host_target())
+		mut resolved := host_spec
+		if target_spec_file.len > 0 {
+			resolved = v_resolved_manifest(target_manifest, pref.host_target())
+		}
+		if target_spec_file.len == 0 && target_os_explicit {
+			resolved.os = pref.normalized_os(target_os.trim_space().to_lower())
+			resolved.family = resolved.os
+		}
+		if target_spec_file.len == 0 && target_arch_explicit {
+			resolved.arch = pref.normalized_arch(target_arch.trim_space().to_lower())
+		}
+		if target_spec_file.len == 0 {
+			// Without a manifest the pair may still name a known target:
+			// describe it with the compiler's own knowledge.
+			if known := pref.target_from(resolved.os, resolved.arch) {
+				resolved = v_target_spec_from_target(known)
+			}
+		}
+		// After the built-in description, so -platform is shown also without a
+		// manifest. The profile is the manifest's own: -freestanding and
+		// -syscalls are command-line flags, not resolved target data.
+		if manifest_platform_dir.len > 0 {
+			resolved.platform_dir = manifest_platform_dir
+		}
+		resolved.profile = manifest_profile(resolved)
+		println(resolved.to_json())
+		exit(0)
+	}
+	if target_spec_file.len > 0 {
+		if manifest_target := pref.target_from(manifest_os, manifest_arch) {
+			target_os = manifest_target.os
+			target_arch = manifest_target.arch
+		} else if manifest_platform_dir.len > 0 {
+			// A platform module supplies the runtime of a target this compiler
+			// does not know, so the manifest can describe it.
+			target_os = manifest_os
+			target_arch = manifest_arch
+			custom_target = true
+		} else {
+			eprintln('v: target `${target_manifest.name}` (${manifest_os}/${manifest_arch}) is not known to this compiler')
+			eprintln('v: custom targets need the platform contract; see https://github.com/vlang/v/issues/35055')
+			exit(1)
+		}
+		// Host and backend defaults must not replace an explicit manifest pair.
+		target_os_explicit = true
+		target_arch_explicit = true
+		if manifest_platform_dir.len > 0 {
+			platform_dir = manifest_platform_dir
+			// A platform module owns its process entry point, exactly like a
+			// custom bare directory.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
+		}
+		if manifest_profile(target_manifest) == 'freestanding' {
+			if target_manifest.libc == 'none' && manifest_platform_dir.len == 0 {
+				eprintln('v: target `${target_manifest.name}` declares `libc: none`, which needs a platform directory')
+				eprintln('v: pass `-platform <dir>`, or set `platform_dir` in the manifest')
+				exit(1)
+			}
+			// The freestanding profile: the same internal defines as
+			// `-freestanding`, without requiring the flag.
+			record_user_define(mut user_defines, mut compile_values, 'freestanding')
+			no_cache = true
+		}
+		for define in target_manifest.defines {
+			record_user_define(mut user_defines, mut compile_values, define)
+		}
+		if !target_manifest.threads {
+			// v1 has no threadless runtime of its own: the platform module sees
+			// the define and supplies stubs. `spawn` is not rejected yet.
+			record_user_define(mut user_defines, mut compile_values, 'no_threads')
+		}
+		if target_manifest.linker_script.len > 0 {
+			manifest_linker_script = os.join_path(manifest_dir, target_manifest.linker_script)
+		}
+		if target_manifest.entry.len > 0 {
+			manifest_entry = target_manifest.entry
+		}
+		for prelude in target_manifest.preludes {
+			path := os.join_path(manifest_dir, prelude)
+			if !os.is_file(path) {
+				eprintln('target manifest `${target_spec_file}` names a missing prelude `${prelude}`')
+				exit(1)
+			}
+			manifest_preludes << path
+		}
+	}
+	// -platform is the general spelling of -bare-builtin-dir; the two name the
+	// same runtime directory, so accepting both would silently pick one.
+	if platform_dir.len > 0 && bare_builtin_dir.len > 0 {
+		eprintln('`-platform` (or a manifest `platform_dir`) and `-bare-builtin-dir` cannot be used together')
+		exit(1)
+	}
+	if platform_dir.len > 0 && 'freestanding' !in user_defines && 'syscalls' !in user_defines {
+		eprintln('a platform directory (`-platform`, `-bare-builtin-dir`, or a manifest `platform_dir`) must be used with `-freestanding` or `-syscalls`')
+		exit(1)
+	}
+	if platform_dir.len > 0 && !os.is_dir(platform_dir) {
+		eprintln('option `-platform` requires a directory, got `${platform_dir}`')
+		exit(1)
+	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
 		backend = pref.native_backend_for_arch(target_arch)
@@ -13745,6 +14143,24 @@ pub fn run(args []string) {
 			eprintln('native backend is not supported on ${target_arch}')
 			exit(1)
 		}
+	}
+	if ext_backend_command != '' {
+		if backend_source != '' {
+			eprintln('external backends cannot be combined with `-backend-source`')
+			exit(1)
+		}
+		if is_shared {
+			eprintln('external backends do not support shared libraries')
+			exit(1)
+		}
+		// The external backend replaces the C compile/link step. The module cache
+		// describes a C build that does not happen, and it can split the program
+		// into objects that the backend never links, so keep one complete C unit.
+		no_cache = true
+	}
+	if backend in ['js', 'ts'] && es_version == .es5 && 'es5' !in user_defines {
+		// `-es 5` turns on the `$if es5` branches, like V1's `-es5` option.
+		user_defines << 'es5'
 	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
@@ -13970,40 +14386,6 @@ pub fn run(args []string) {
 		eprintln('`-d vlibc` requires the C backend and a supported Unix amd64/arm64 target')
 		exit(1)
 	}
-	if target_libc_headers && backend == 'js' {
-		eprintln('option `-target-libc-headers` requires the C backend')
-		exit(1)
-	}
-	if backend == 'js' && !is_checker_fixture {
-		// This early compatibility path bypasses the common test filter below.
-		if input_file.ends_with('_test.js.v') && os.is_file(input_file) {
-			if !silent {
-				println('SKIP ${input_file}')
-			}
-			return
-		}
-		js_output := if output_file.len > 0 {
-			output_file
-		} else {
-			default_bin_file_for_input(input_file) + '.js'
-		}
-		emit_v_js_compat_program(input_file, js_output) or {
-			eprintln(err.msg())
-			exit(1)
-		}
-		if should_run {
-			mut node_args := [js_output]
-			node_args << run_args
-			result := cmdexec.run('node', node_args)
-			if result.output.len > 0 {
-				print(result.output)
-			}
-			if result.exit_code != 0 {
-				exit(result.exit_code)
-			}
-		}
-		return
-	}
 	for define in user_defines {
 		define_name := define.all_before('=').trim_space()
 		if define_name == 'vgc' || define_name.starts_with('gcboehm') {
@@ -14089,9 +14471,9 @@ pub fn run(args []string) {
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
 	}
-	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval']
-		&& !(backend == 'js' && is_checker_fixture) {
-		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, wasm, or eval')
+	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'js', 'ts', 'eval']
+		&& backend_source == '' {
+		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, wasm, js, ts, or eval')
 		exit(1)
 	}
 	if hot_fn != '' && backend != 'arm64' {
@@ -14160,9 +14542,13 @@ pub fn run(args []string) {
 			}
 		}
 	}
-	target := pref.target_from(target_os, target_arch) or {
-		eprintln(err.msg())
-		exit(1)
+	target := if custom_target {
+		v_manifest_target(target_manifest, pref.host_target())
+	} else {
+		pref.target_from(target_os, target_arch) or {
+			eprintln(err.msg())
+			exit(1)
+		}
 	}
 	builds_executable := !c_source_output && !check_only && !only_check_syntax && !print_v_files
 		&& !print_watched_files
@@ -14333,10 +14719,26 @@ pub fn run(args []string) {
 			bin_file = with_shared_library_postfix(bin_file, target.os)
 		}
 		// The wasm backend writes the binary itself; default to <name>.wasm.
-		output_file = if backend == 'wasm' { bin_file + '.wasm' } else { bin_file + '.c' }
+		// The JS/TS backends likewise write their own source; default to
+		// <name>.js and <name>.ts.
+		output_file = if backend == 'wasm' {
+			bin_file + '.wasm'
+		} else if backend == 'js' {
+			bin_file + '.js'
+		} else if backend == 'ts' {
+			bin_file + tsgen.ts_file_extension
+		} else {
+			bin_file + '.c'
+		}
 	} else if backend == 'wasm' {
 		// Honor the exact -o path; the wasm backend writes output_file directly.
 		bin_file = output_file.all_before_last('.wasm')
+	} else if backend == 'js' {
+		// Honor the exact -o path; the JS backend writes output_file directly.
+		bin_file = output_file.all_before_last('.js')
+	} else if backend == 'ts' {
+		// Honor the exact -o path; the TS backend writes output_file directly.
+		bin_file = output_file.all_before_last(tsgen.ts_file_extension)
 	} else if backend in ['c', 'fastc'] && output_file == '-' {
 		c_only = true
 		c_to_stdout = true
@@ -14364,6 +14766,9 @@ pub fn run(args []string) {
 		generate_c_project) or {
 		eprintln(err.msg())
 		exit(1)
+	}
+	if backend == 'c' && builds_executable && !c_only && !is_c_debug {
+		v3_cleanup_stale_c_build_dirs(bin_file)
 	}
 	binary_existed_before := os.exists(bin_file)
 	mut remove_binary_after_run := should_run && (fastc_test_file
@@ -14498,11 +14903,15 @@ pub fn run(args []string) {
 	// Parse directly to flat AST
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
+	prefs.ownership_mode = ownership_mode
 	prefs.show_regalloc_stats = show_regalloc_stats
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
 	prefs.meta_limit = meta_limit
+	prefs.max_generic_instances = max_generic_instances
 	prefs.check_overflow = check_overflow
 	prefs.orm_schema_file = orm_schema_file
+	prefs.target_spec_file = target_spec_file
+	prefs.dump_target = dump_target
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -14517,6 +14926,7 @@ pub fn run(args []string) {
 		target.default_thread_stack_size()
 	}
 	prefs.backend = backend
+	prefs.ext_backend_command = ext_backend_command
 	prefs.vroot = if fastc_compiler_entry {
 		// A directly invoked host compiler may live outside the checkout (for example,
 		// a production benchmark binary in /tmp). The explicit compiler entry owns
@@ -14574,6 +14984,18 @@ pub fn run(args []string) {
 		&& !is_o && !is_shared && v_uses_bare_dynamic_loader(user_defines) {
 		// Enable TLS for the interpreter selected by the target C toolchain.
 		user_c_flags << '-DV_BARE_DYNAMIC_LOADER=1'
+	}
+	// A manifest's linker script and entry belong to the final link only:
+	// `-o file.c` and object output never reach a linker.
+	if ext_backend_command != '' && !c_only && !is_o
+		&& (manifest_linker_script != '' || manifest_entry != '') {
+		eprintln('external backends do not support a target manifest linker_script or entry')
+		exit(1)
+	}
+	link_ld_flags << v_target_link_flags(manifest_linker_script, manifest_entry,
+		effective_c_compiler, c_only, is_o) or {
+		eprintln('v: ${err.msg()}')
+		exit(1)
 	}
 	mut native_prefix := ''
 	if backend == 'c' && target.os == 'linux' && v_omit_system_libc(user_defines)
@@ -14661,6 +15083,7 @@ pub fn run(args []string) {
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.checked_unsafe = checked_unsafe
+	prefs.static_analysis = static_analysis
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -14691,16 +15114,14 @@ pub fn run(args []string) {
 		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'checked_unsafe')
 	}
 	if checked_unsafe && is_native_ssa_backend(backend) {
-		// Say which half of the mode is missing instead of letting a hardening
-		// build believe that all checks are active.
-		if 'checked_unsafe' in user_defines {
-			eprintln('warning: -checked-unsafe on the native backend keeps index bounds, manual memory checks and pointer checks; pointer field accesses (`p.field`) are not checked yet')
-		} else {
-			eprintln('warning: -checked-unsafe on the native backend keeps index bounds checks only in this build; manual memory and pointer checks are not enforced')
+		warning := native_checked_unsafe_warning(user_defines)
+		if warning.len > 0 {
+			eprintln(warning)
 		}
 	}
 	prefs.user_defines = user_defines
 	prefs.compile_values = compile_values.clone()
+	prefs.backend_source = backend_source
 	prefs.module_search_paths = pref.expand_module_search_paths(module_search_path_spec, prefs.vroot).map(os.abs_path(it))
 	if is_checker_fixture {
 		fixture_modules := os.join_path(os.dir(os.real_path(input_file)), 'modules')
@@ -14768,6 +15189,15 @@ pub fn run(args []string) {
 	}
 	prefs.supports_inline_asm = is_checker_fixture || (backend == 'fastc' && c_only
 		&& target.arch in ['amd64', 'arm64'])
+	requested_backend := backend
+	if prefs.backend_source != '' {
+		check_inprocess_backend_request(backend, backend_explicit, bin_file)
+		// The backend consumes the flat AST the C generator would receive, so
+		// the rest of the front end runs as a C build. The backend itself runs
+		// after the front end, before code generation.
+		backend = 'c'
+		prefs.backend = 'c'
+	}
 	if require_allocator && backend != 'c' {
 		eprintln('-explicit-alloc: allocator contexts require the C backend')
 		exit(1)
@@ -15181,9 +15611,10 @@ pub fn run(args []string) {
 	// cross-module inlining, especially builtin array reads and writes. Cached
 	// native module objects cannot participate in that optimization, even with LTO.
 	cache_candidate_enabled := pref.c_std_version(prefs.c_std) !in [89, 90]
+		&& prefs.backend_source == ''
 		&& backend == 'c' && !c_only && !no_cache && !no_skip_unused && !is_prod
 		&& !no_builtin && !parallel_cc && !keep_c && !backend_explicit
-		&& !print_watched_files && dump_files == ''
+		&& !print_watched_files && dump_files == '' && dependency_map_file == ''
 		&& !minimal_literal_output && 'autofree' !in prefs.user_defines
 		&& (cache_with_tcc || effective_c_compiler in ['clang', 'gcc', 'mingw'])
 		&& target.os == host_target.os
@@ -15222,6 +15653,7 @@ pub fn run(args []string) {
 		'target_arch=${prefs.normalized_target_arch()}',
 		'prod=${is_prod}',
 		'no_prod_options=${no_prod_options}',
+		'no_lto=${no_lto}',
 		'c_opt_level=${c_opt_level}',
 		'no_closures=${no_closures}',
 		'debug=${is_debug}',
@@ -15297,7 +15729,8 @@ pub fn run(args []string) {
 		&& v_compiler_runs_background_c_work() && explicit_output && !should_run
 		&& prefs.hot_fn.len == 0 && !c_only && !is_o && !is_shared && !is_test_command && !is_debug && !race
 		&& !is_v_test_file(input_file, backend, target)
-		&& !show_cc && !show_c_output && !keep_c && dump_files == ''
+		&& !show_cc && !show_c_output && !keep_c && dump_files == '' && dependency_map_file == ''
+		&& prefs.backend_source == ''
 		&& v_unchanged_build_cache_opted_in(os.args, os.getenv(v_internal_restart_env) == '1')
 	unchanged_build_c_compiler := if backend == 'arm64' {
 		arm64_c_compiler(c_compiler)
@@ -15407,8 +15840,12 @@ pub fn run(args []string) {
 	if ('freestanding' in prefs.user_defines || 'syscalls' in prefs.user_defines
 		|| 'vlibc' in prefs.user_defines)
 		&& (prefs.backend == 'c' || native_freestanding_uses_bare_dir(prefs)) {
-		bare_dir := if bare_builtin_dir.len > 0 && 'freestanding' in prefs.user_defines {
-			bare_builtin_dir
+		// -platform is the general spelling of -bare-builtin-dir. The two are
+		// mutually exclusive (checked right after the argument loop).
+		custom_bare_dir := if platform_dir.len > 0 { platform_dir } else { bare_builtin_dir }
+		bare_dir := if platform_dir.len > 0
+			|| (bare_builtin_dir.len > 0 && 'freestanding' in prefs.user_defines) {
+			custom_bare_dir
 		} else {
 			// Per-OS freestanding runtime. Each OS has its own syscall ABI, so a
 			// dedicated bare directory is used when present; linux_bare is the
@@ -15420,7 +15857,19 @@ pub fn run(args []string) {
 				'openbsd' { 'openbsd_bare' }
 				'netbsd' { 'netbsd_bare' }
 				'dragonfly' { 'dragonfly_bare' }
-				'macos', 'darwin' { 'macos_bare' }
+				'macos', 'darwin' {
+					// Portable output keeps the bodies of macos_bare's `$if amd64`
+					// files, whose startup, abort trap and signal entry have no
+					// arm64 version. Native arm64 builds drop them and keep libSystem.
+					if prefs.output_cross_c && prefs.backend == 'c' && prefs.target.arch == 'arm64'
+						&& 'freestanding' in prefs.user_defines
+						&& 'v_bare_libc' !in prefs.user_defines {
+						eprintln('v: portable C output (`-cross`, `-os cross`) does not support -freestanding for a macos arm64 target')
+						eprintln('(its standalone runtime is amd64-only; build without `-cross` to keep libSystem on arm64, or pass `-arch amd64`)')
+						exit(1)
+					}
+					'macos_bare'
+				}
 				'android', 'termux' { 'linux_bare' }
 				'solaris' { 'solaris_bare' }
 				'vinix' { 'linux_bare' }
@@ -15441,7 +15890,17 @@ pub fn run(args []string) {
 		}
 		mut bare_files := prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(bare_dir,
 			builtin_defines, prefs.backend, prefs.target))
-		if 'freestanding' !in prefs.user_defines || 'v_bare_libc' in prefs.user_defines {
+		if platform_dir.len > 0 {
+			// A platform directory may also contain the program it supports;
+			// the program's explicit inputs are compiled once, not again as
+			// part of the runtime.
+			input_paths := explicit_input_paths([input_file, ...file_list, ...extra_test_inputs])
+			if input_paths.len > 0 {
+				bare_files = bare_files.filter(os.real_path(it) !in input_paths)
+			}
+		}
+		if platform_dir.len == 0
+			&& ('freestanding' !in prefs.user_defines || 'v_bare_libc' in prefs.user_defines) {
 			bare_files = bare_files.filter(syscalls_bare_file_names.contains(os.file_name(it))
 				|| ('vlibc' in prefs.user_defines && (os.file_name(it).ends_with('_d_vlibc.v')
 					|| os.file_name(it).ends_with('_d_vlibc.c.v')
@@ -15694,6 +16153,7 @@ pub fn run(args []string) {
 		}
 	}
 	// Count explicit -file-list inputs, but not compiler-provided preludes.
+	backend_user_file_count := user_files.len
 	if user_files.len == 0 && !parser_diagnostics_already_printed {
 		message := 'no V source files were found in directory `${input_file}` for this target'
 		severity := if effective_warns_are_errors { 'error:' } else { 'warning:' }
@@ -15706,6 +16166,12 @@ pub fn run(args []string) {
 			exit(1)
 		}
 		v_parser_diagnostics_printed(true)
+	}
+	if manifest_preludes.len > 0 {
+		// A manifest's preludes are program sources, like the compiler's own
+		// preludes: parsed before the user files so they can declare what the
+		// program uses.
+		parse_files_dispatch_profiled(mut p, manifest_preludes, false, mut parse_timing)
 	}
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')
@@ -15724,10 +16190,13 @@ pub fn run(args []string) {
 	if prepared_imports.ready && prefs.is_test != prepared_imports.is_test {
 		rerun_as_one_shot_check('a test file came or went since the preparation', served.question)
 	}
+	// The sources of the program for the build caches. A manifest's preludes are
+	// program files too, so their contents must take part in the cache identity.
+	program_source_files := [...user_files, ...manifest_preludes]
 	// What the files of the program are before they are read: the executable of a
 	// build is only kept, or restored, for files that are those files still.
-	user_file_identities := if persistent_program_cache {
-		user_files.map(modulecache.file_metadata_signature(it))
+	program_file_identities := if persistent_program_cache {
+		program_source_files.map(modulecache.file_metadata_signature(it))
 	} else {
 		[]string{}
 	}
@@ -15873,7 +16342,7 @@ pub fn run(args []string) {
 	if warn_impure_v {
 		p.diagnostics << v_impure_v_diagnostics(a)
 	}
-	if print_v_files || print_watched_files || dump_files != '' {
+	if print_v_files || print_watched_files || dump_files != '' || dependency_map_file != '' {
 		mut watched := watched_v_source_paths(a, cache_state.module_sources)
 		if prefs.raw_vsh_file != '' {
 			// The script passed with `-raw-vsh-tmp-prefix` has no V extension.
@@ -15915,6 +16384,12 @@ pub fn run(args []string) {
 				eprintln('cannot write the `-dump-files` list to `${dump_files}`: ${err}')
 				exit(1)
 			}
+		}
+		if dependency_map_file != '' && !is_instance_check_child() {
+			// `-M <file>` emits a make-compatible dependency rule from the same
+			// watched source closure as `-dump-files`, for build systems.
+			write_v_dependency_map(dependency_map_file,
+				v_dependency_map_target(input_file), watched_with_resources)
 		}
 		if print_v_files || print_watched_files {
 			reported := if print_watched_files { watched_with_resources } else { watched_files }
@@ -16214,6 +16689,7 @@ pub fn run(args []string) {
 	}
 
 	crun_may_reuse := native_compiler_cacheable && (is_crun || is_direct_vsh) && should_run && !explicit_output
+		&& prefs.backend_source == ''
 	refresh_project_flags := v_cache_refresh_project_flags() or {
 		eprintln('error reading module cache refresh flags: ${err}')
 		exit(1)
@@ -16235,7 +16711,7 @@ pub fn run(args []string) {
 		unchanged_build_preparation << spawn v_unchanged_build_prepare(unchanged_build_inputs)
 	}
 	native_inputs := if cache_state.manager.enabled || crun_may_reuse {
-		v_native_inputs(a, prefs, user_files, native_c_flags)
+		v_native_inputs(a, prefs, program_source_files, native_c_flags)
 	} else {
 		cgen.CacheNativeInputs{}
 	}
@@ -16250,7 +16726,7 @@ pub fn run(args []string) {
 	// A build that started without the cache because of the marker checks that
 	// the program still has native inputs; otherwise the next build uses the cache.
 	if native_input_marker_found && !cache_state.manager.enabled {
-		current_native_inputs := v_native_inputs(a, prefs, user_files, native_c_flags)
+		current_native_inputs := v_native_inputs(a, prefs, program_source_files, native_c_flags)
 		if !v_native_inputs_keep_build_uncached(&current_native_inputs) {
 			os.rm(native_input_marker) or {}
 		}
@@ -16394,9 +16870,9 @@ pub fn run(args []string) {
 	mut program_executable_input_ready := false
 	if program_executable_enabled && !cache_state.force_source
 		&& cache_state.parsed_from_source.len == 0
-		&& v_files_keep_identities(user_files, user_file_identities)
+		&& v_files_keep_identities(program_source_files, program_file_identities)
 		&& prepare_v_cache_external_inputs(mut cache_state, &native_inputs, &native_closure) {
-		program_executable_input = v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+		program_executable_input = v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 			prefs.vroot)
 		program_executable_input_ready = true
 		if cached_executable := cache_state.manager.valid_program_executable(program_executable_input.source_files,
@@ -16447,7 +16923,7 @@ pub fn run(args []string) {
 		input := if program_executable_input_ready {
 			program_executable_input
 		} else {
-			v_cgen_cache_input(a, cache_state, user_files, cache_c_flags, prefs.vroot)
+			v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags, prefs.vroot)
 		}
 		cgen_cache_commit_exists = cache_state.manager.has_cgen_commit(input.source_files)
 		if entry := cache_state.manager.valid_cgen(input.source_files, input.generation_signature, input.dependency_inputs) {
@@ -16464,7 +16940,7 @@ pub fn run(args []string) {
 		}
 		if !cgen_cache_hit && incremental_cache_enabled {
 			if !incremental_snapshot_ready {
-				incremental_snapshot = incremental_program_snapshot(a, user_files)
+				incremental_snapshot = incremental_program_snapshot(a, program_source_files)
 				incremental_snapshot_ready = true
 				if os.getenv('V3_CACHE_TRACE') != '' {
 					eprintln('  V3 incremental snapshot: declarations=${incremental_snapshot.declaration_signature} functions=${incremental_snapshot.functions.len}')
@@ -16532,8 +17008,8 @@ pub fn run(args []string) {
 			}
 		}
 		if !cgen_cache_hit && !incremental_cache_hit && use_macos_dev_program_cache {
-			generic_cache_signature = monomorph_cache_semantic_signature(a, user_files)
-			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, user_files)
+			generic_cache_signature = monomorph_cache_semantic_signature(a, program_source_files)
+			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, program_source_files)
 			generic_cache_inputs_ready = true
 			if entry := cache_state.manager.valid_generic_program(input.source_files, generic_cache_signature, input.generation_signature, input.dependency_inputs) {
 				spec_text := os.read_file(entry.specs) or { '' }
@@ -16593,11 +17069,11 @@ pub fn run(args []string) {
 	// them for publishing a fresh development cache after a cold build.
 	if !cgen_cache_hit && use_macos_dev_program_cache {
 		if !generic_cache_hit && !generic_cache_inputs_ready {
-			generic_cache_signature = monomorph_cache_semantic_signature(a, user_files)
-			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, user_files)
+			generic_cache_signature = monomorph_cache_semantic_signature(a, program_source_files)
+			generic_cache_runtime_strings = monomorph_cache_runtime_strings(a, program_source_files)
 		}
 		if incremental_cache_enabled && !incremental_snapshot_ready {
-			incremental_snapshot = incremental_program_snapshot(a, user_files)
+			incremental_snapshot = incremental_program_snapshot(a, program_source_files)
 			incremental_snapshot_ready = true
 			if os.getenv('V3_CACHE_TRACE') != '' {
 				eprintln('  V3 incremental snapshot: declarations=${incremental_snapshot.declaration_signature} functions=${incremental_snapshot.functions.len}')
@@ -16650,7 +17126,9 @@ pub fn run(args []string) {
 		}
 		b.step('meta')
 	}
+	mut js_integer_statements := map[u64]string{}
 	mut pre_tc := types.TypeChecker.new(a)
+	pre_tc.max_generic_instances = prefs.max_generic_instances
 	mut pre_tc_file_ownership := DiagnosticFileOwnership{}
 	mut checker_notice_count := 0
 	mut checker_warning_count := 0
@@ -16910,6 +17388,9 @@ pub fn run(args []string) {
 			}
 			trace_incremental_check(mut pre_tc)
 		}
+		if static_analysis && pre_tc.errors.len == 0 && !is_checker_fixture {
+			pre_tc.check_static_analysis_lints(os.real_path(input_file))
+		}
 		// A child that shares checks answers them too: a grandchild goes on with
 		// the check, into the diagnostics, and the child prints what it printed.
 		// The rest of the check rewrites the tree the answers come from.
@@ -17087,6 +17568,13 @@ pub fn run(args []string) {
 			cvsw.restart()
 		}
 		pre_tc.prune_inactive_top_level_comptime(mut a)
+		if backend in ['js', 'ts'] && !check_only {
+			js_files := selected_file_node_ids(mut a, user_files)
+			js_integer_statements = js_prepare_integer_statements(a, js_files, es_version) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+		}
 		test_harness_errors := validate_test_file_harness_inputs(a, pre_tc, test_files)
 		if verbose {
 			eprintln('  [ttime]   ck prune+harness ${f64(cvsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
@@ -17391,7 +17879,9 @@ pub fn run(args []string) {
 			} else {
 				used_fns = markused.mark_used_without_generic_detection(a, markused_tc)
 			}
-			uses_generics = false
+			// The C self-build supplies concrete math helpers. AMD64 lowers their
+			// V bodies, so specialize calls such as math.abs before SSA sees them.
+			uses_generics = backend == 'amd64'
 		} else if library_body_frontiers && debug_literal_full_runtime {
 			used_fns, uses_generics = markused.mark_used_checking_library_bodies_full_runtime(a, mut pre_tc,
 				check_may_be_parallel)
@@ -17561,7 +18051,7 @@ pub fn run(args []string) {
 			release_unused_diagnostic_scope(mut pre_tc.errors, mut pre_tc.notices,
 				unused_diag_scope)
 		}
-		if backend == 'wasm' {
+		if backend in ['wasm', 'js', 'ts'] {
 			// Validate source-level operations before transform lowers aggregate
 			// equality into primitive field comparisons. A second pass after
 			// monomorphization below covers newly specialized function bodies.
@@ -17596,7 +18086,7 @@ pub fn run(args []string) {
 		}
 		// Markused distinguishes reachable generic calls/types from generic templates
 		// that merely came along with an imported module (notably sync and rand).
-		skip_transform_generics = building_v || !uses_generics
+		skip_transform_generics = (building_v && backend != 'amd64') || !uses_generics
 		if incremental_cache_hit {
 			skip_transform_generics = true
 		}
@@ -17862,7 +18352,7 @@ pub fn run(args []string) {
 					eprintln('  [ttime]   pc signatures    ${f64(post_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 					post_sw.restart()
 				}
-				promote_scoped_type_metadata(mut pre_tc)
+				promote_scoped_type_metadata(mut pre_tc, mut a)
 				// Transform type lookups can canonicalize alias keys/targets while the
 				// disposable arena is active. Re-own the table before releasing that arena;
 				// interface snapshotting below iterates every alias, including otherwise
@@ -18152,7 +18642,7 @@ pub fn run(args []string) {
 			pre_tc.rebuild_scoped_transform_signature_maps()
 			pre_tc.rebuild_fn_param_suffix_index()
 			pre_tc.promote_scoped_transform_interners(0, monomorph_scope)
-			promote_scoped_type_metadata(mut pre_tc)
+			promote_scoped_type_metadata(mut pre_tc, mut a)
 			pre_tc.errors = clone_type_errors(pre_tc.errors)
 			pre_tc.notices = clone_type_errors(pre_tc.notices)
 			monomorph_used_fns = clone_string_bool_map(monomorph_used_fns)
@@ -18324,6 +18814,22 @@ pub fn run(args []string) {
 				verbose)
 		}
 	}
+	if prefs.backend_source != '' {
+		// Restore the requested backend name before passing the checked AST to it.
+		prefs.backend = requested_backend
+		run_path := run_inprocess_backend(prefs, bin_file, input_file, a, user_files[..backend_user_file_count])
+		if should_run {
+			if run_path == '' {
+				eprintln('`-backend-source` did not produce an executable to run')
+				exit(1)
+			}
+			run_result := run_binary(run_path, run_args, remove_binary_after_run)
+			if run_result != 0 {
+				exit(run_result)
+			}
+		}
+		return
+	}
 	if backend == 'wasm' {
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
 			eprintln(msg)
@@ -18415,6 +18921,91 @@ pub fn run(args []string) {
 			exit(1)
 		}
 	}
+	if backend == 'js' {
+		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
+			eprintln(msg)
+			exit(1)
+		}
+		// Generate only after monomorphization, like the wasm backend.
+		// output_file is the exact path requested via -o (or the <name>.js
+		// default). The JS backend is always compiled in (unlike the heavier
+		// fastc/arm64/wasm/eval backends), so no `$if !skip_js` gate applies.
+		mut g := jsgen.Gen.new(a, pre_tc, used_fns)
+		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
+		g.sourcemap = 'no_sourcemap' !in user_defines
+		g.es_version = es_version
+		g.integer_statements = js_integer_statements
+		g.source_file = input_file
+		g.is_test = is_test_command || is_v_test_file(input_file, backend, target)
+		g.gen()
+		g.write(output_file) or {
+			eprintln('error writing ${output_file}: ${err.msg()}')
+			exit(1)
+		}
+		for w in g.warnings_list() {
+			eprintln('js: ${w}')
+		}
+		b.step('js gen')
+		b.print_report()
+		if should_run {
+			mut node_args := []string{}
+			if 'js_debug' in user_defines {
+				node_args << '--inspect-brk'
+			}
+			node_args << output_file
+			node_args << run_args
+			result := cmdexec.run('node', node_args)
+			if result.output.len > 0 {
+				print(result.output)
+			}
+			if result.exit_code != 0 {
+				exit(result.exit_code)
+			}
+		}
+		return
+	}
+	if backend == 'ts' {
+		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
+			eprintln(msg)
+			exit(1)
+		}
+		// Like the JS backend, but the shared emitter runs in TypeScript mode
+		// (explicit type annotations). output_file defaults to <name>.ts.
+		// `node` runs the output directly on runtimes with type stripping.
+		mut g := tsgen.new_gen(a, pre_tc, used_fns)
+		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
+		g.sourcemap = 'no_sourcemap' !in user_defines
+		g.es_version = es_version
+		g.integer_statements = js_integer_statements
+		g.source_file = input_file
+		g.is_test = is_test_command || is_v_test_file(input_file, backend, target)
+		g.gen()
+		g.write(output_file) or {
+			eprintln('error writing ${output_file}: ${err.msg()}')
+			exit(1)
+		}
+		for w in g.warnings_list() {
+			eprintln('ts: ${w}')
+		}
+		b.step('ts gen')
+		b.print_report()
+		if should_run {
+			mut node_args := []string{}
+			if 'ts_debug' in user_defines {
+				node_args << '--inspect-brk'
+			}
+			node_args << output_file
+			node_args << run_args
+			result := cmdexec.run('node', node_args)
+			if result.output.len > 0 {
+				print(result.output)
+			}
+			if result.exit_code != 0 {
+				exit(result.exit_code)
+			}
+		}
+		return
+	}
 	mut newly_cached_module_count := 0
 	if backend == 'amd64' {
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
@@ -18447,25 +19038,8 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			b.step('ssa build')
-			b.metric('SSA values before optimize', m.values.len, 'values')
-			b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
-			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
-
-			run_ssa_optimizer := is_prod && m.values.len <= amd64_prod_ssa_optimizer_max_values
-			if run_ssa_optimizer {
-				m.fallbacks.enabled = report_native_fallbacks
-				optimize.optimize(mut m)
-				native_optimizer_ran = true
-				if report_native_fallbacks {
-					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-						native_fallback_counts)
-				}
-				b.step('optimize')
-			} else if is_prod && verbose {
-				eprintln('amd64: skipping global SSA optimizer for ${m.values.len} values to bound compiler memory')
-			}
-			m.release_codegen_analysis_metadata()
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			native_optimizer_ran = is_prod
 
 			mut g := amd64.Gen.new_with_options(m, amd64.GenOptions{
 				optimize_runtime: is_prod
@@ -18508,7 +19082,7 @@ pub fn run(args []string) {
 			for function in m.funcs {
 				if function.is_c_extern {
 					name := function.name.trim_string_left('C.')
-					if name.len > 0 && arm64_is_c_identifier(name)
+					if name.len > 0 && name !in m.linked_c_externs && arm64_is_c_identifier(name)
 						&& name !in native_bridge_symbols {
 						native_bridge_symbols << name
 					}
@@ -18730,25 +19304,8 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			b.step('ssa build')
-			b.metric('SSA values before optimize', m.values.len, 'values')
-			b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
-			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
-
-			if is_prod {
-				m.fallbacks.enabled = report_native_fallbacks
-				optimize.optimize(mut m)
-				native_optimizer_ran = true
-				if report_native_fallbacks {
-					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-						native_fallback_counts)
-				}
-				b.step('optimize')
-				b.metric('SSA values after optimize', m.values.len, 'values')
-				b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
-				b.metric('SSA blocks after optimize', m.blocks.len, 'blocks')
-			}
-			m.release_codegen_analysis_metadata()
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			native_optimizer_ran = is_prod
 
 			mut g := arm64.Gen.new(m)
 			if prefs.show_regalloc_stats {
@@ -18958,7 +19515,7 @@ pub fn run(args []string) {
 		mut embed_incbin_assembler := ''
 		if (is_prod || prefs.output_cross_c)
 			&& v_embed_incbin_supported(prefs.normalized_target_os(), host_os, effective_c_compiler, backend, c_only, is_o, macos_linux_cross_compile, reusable_c_output, prefs.user_defines) {
-			candidates := cgen.embed_incbin_payloads(a, cgen.cache_program_file_set(a, user_files),
+			candidates := cgen.embed_incbin_payloads(a, cgen.cache_program_file_set(a, program_source_files),
 				cache_state.manager.enabled)
 			if candidates.len > 0 {
 				if assembler := v_embed_incbin_assembler(c_compiler, effective_tcc, prefs.target,
@@ -19012,9 +19569,11 @@ pub fn run(args []string) {
 				}
 			}
 			// The output directory may not exist yet, and mkdir would fail on it.
-			v_mkdir_all_shared(cc_dir) or {
+			v3_create_c_build_dir(cc_dir, !keep_c_debug_dir && !cc_dir_moved) or {
 				eprintln('failed to create C build directory ${cc_dir}: ${err}')
-				cleanup_c_build_dir(cc_dir)
+				if keep_c_debug_dir {
+					cleanup_c_build_dir(cc_dir)
+				}
 				exit(1)
 			}
 			if keep_c_debug_dir {
@@ -19203,7 +19762,7 @@ pub fn run(args []string) {
 			g.set_embed_incbin(use_embed_incbin)
 			g.set_cache_native_input_paths(cache_scoped_native_input_paths(cache_state))
 			g.set_program_body_only(generic_cache_hit)
-			g.set_cache_program_files(a, user_files)
+			g.set_cache_program_files(a, program_source_files)
 			g.set_cache_pruned_functions(pruned_declarations.names, pruned_declarations.modules)
 			g.set_incremental_fn_names(incremental_changed_names)
 			g.set_cached_support_declarations(incremental_known_declarations)
@@ -19329,7 +19888,7 @@ pub fn run(args []string) {
 			g.set_embed_incbin(use_embed_incbin)
 			g.set_cache_native_input_paths(cache_scoped_native_input_paths(cache_state))
 			g.set_program_body_only(generic_cache_hit)
-			g.set_cache_program_files(a, user_files)
+			g.set_cache_program_files(a, program_source_files)
 			g.set_cache_pruned_functions(pruned_declarations.names, pruned_declarations.modules)
 			g.set_incremental_fn_names(incremental_changed_names)
 			g.set_cached_support_declarations(incremental_known_declarations)
@@ -19560,6 +20119,10 @@ pub fn run(args []string) {
 				write_v_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
 			}
 			c_object_cache_stats.vroot = prefs.vroot
+			if race && !c_only && !is_o && generate_c_project.len == 0 {
+				c_object_cache_stats.race_hook_source = os.join_path(prefs.vroot, 'vlib', 'builtin',
+					'race_options.c')
+			}
 			c_object_cache_stats.retain_link_plan_signature = cache_state.manager.enabled
 			c_object_cache_stats.retain_link_plan_dependencies = unchanged_build_cache_enabled
 			assert_no_std_downgrade(prefs, c_compiler, no_std)
@@ -19743,6 +20306,7 @@ pub fn run(args []string) {
 			pic_flag:               pic_flag
 			is_prod:                is_prod
 			no_prod_options:        no_prod_options
+			no_lto:                 no_lto
 			c_opt_level:            c_opt_level
 			is_shared:              is_shared
 			parallel_cc:            parallel_cc
@@ -19767,7 +20331,8 @@ pub fn run(args []string) {
 		}
 		mut c_flag_plan := v_c_compiler_flag_plan(c_flag_options)
 		if effective_c_compiler == 'clang' && prefs.normalized_target_os() == 'windows'
-			&& !c_only && !output_cross_c && '-flto' in c_flag_plan.before_inputs {
+			&& !c_only && !output_cross_c && !is_o
+			&& v_plan_links_lto(c_flag_plan.before_inputs, c_flag_plan.after_inputs) {
 			// Only a clang that targets MinGW is probed, and only for a `-flto` link.
 			lto_link := v_windows_clang_lto_link(c_compiler, c_flag_options, cc_dir)
 			if lto_link != .default_linker {
@@ -19969,6 +20534,44 @@ pub fn run(args []string) {
 			retained_transform_scope = unsafe { nil }
 			retained_transform_prepare_scope = unsafe { nil }
 		}
+		if prefs.ext_backend_command != '' {
+			// The C backend is the IR: its complete translation unit goes to the
+			// external command, which owns the compile and link from here on.
+			v_run_external_backend(prefs.ext_backend_command, cc_src, c_compiler, prefs.target,
+				bin_file, is_o, verbose || show_cc) or {
+				eprintln(err.msg())
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
+			}
+			if keep_c {
+				os.cp(cc_src, keep_c_output_file(bin_file)) or {
+					eprintln('failed to retain generated C output: ${err}')
+					cleanup_c_build_dir(cc_dir)
+					exit(1)
+				}
+			}
+			cleanup_c_build_dir(cc_dir)
+			b.step('external backend')
+			if should_run {
+				run_result := if test_files.len > 0 {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
+				if run_result != 0 {
+					exit(run_result)
+				}
+				b.step('run')
+			} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
+				test_result := run_test_binary(bin_file, [])
+				if test_result != 0 {
+					exit(test_result)
+				}
+				b.step('test')
+			}
+			b.print_report()
+			return
+		}
 		mut tcc_link_has_incompatible_objects := false
 		if prefs.normalized_target_os() == 'macos' {
 			tcc_link_has_incompatible_objects = v_tcc_link_has_incompatible_objects(resolved_c_flags,
@@ -20064,6 +20667,7 @@ pub fn run(args []string) {
 			} else {
 				generated_source := os.read_file(cache_plan_file) or {
 					eprintln('error reading cache-marked C source ${cache_plan_file}: ${err.msg()}')
+					cleanup_c_build_dir(cc_dir)
 					exit(1)
 				}
 				object_compile_signature := compile_signature
@@ -20178,7 +20782,7 @@ pub fn run(args []string) {
 				// The three plans below are published for the same inputs: hash the
 				// interfaces and the native inputs of the modules once.
 				published_cache_input := if program_cache_enabled {
-					v_cgen_cache_input(a, cache_state, user_files, cache_c_flags, prefs.vroot)
+					v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags, prefs.vroot)
 				} else {
 					V3CgenCacheInput{}
 				}
@@ -20258,7 +20862,7 @@ pub fn run(args []string) {
 			newly_cached_module_count = prepared_cache.newly_cached_modules
 			mut project_flags := refresh_project_flags.clone()
 			for group in cgen.cache_project_flag_groups(a, prefs.vroot, prefs.target, prefs.compile_values,
-				cgen.cache_program_file_set(a, user_files)) {
+				cgen.cache_program_file_set(a, program_source_files)) {
 				project_flags << cache_refresh.FlagGroup{
 					...group
 					flags:    c_object_compile_flags(group.flags)
@@ -20317,7 +20921,7 @@ pub fn run(args []string) {
 					v3_c_debug_dir_checkpoint()
 					message := err.msg()
 					restart_v_without_restored_incremental_program(incremental_cache_restored, &cache_state.manager,
-						v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+						v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 							prefs.vroot).source_files, cc_dir, 'program prefix')
 					eprintln(message)
 					cleanup_c_build_dir(cc_dir)
@@ -20385,7 +20989,7 @@ pub fn run(args []string) {
 			cached_program_main_object = compile_v_program_object('main', program_main_source, program_main_identity, v_program_external_input_paths(&cache_state), &cache_state.manager, c_standard, macos_main_opt_flag, pic_flag, warn_args.join(' '), cached_object_c_flags, needs_objective_c, target_args, prefs.target, c_compiler, mut c_object_cache_stats) or {
 				message := err.msg()
 				restart_v_without_restored_incremental_program(incremental_cache_restored, &cache_state.manager,
-					v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+					v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 						prefs.vroot).source_files, cc_dir, 'program main')
 				eprintln(message)
 				cleanup_c_build_dir(cc_dir)
@@ -20976,7 +21580,7 @@ Please install the corresponding development package/libraries and make sure the
 		// The executable is kept from the directory of this build, before it gets the
 		// name of the output: another build may write that name at the same moment.
 		if program_executable_enabled && program_link_inputs.taken
-			&& v_files_keep_identities(user_files, user_file_identities)
+			&& v_files_keep_identities(program_source_files, program_file_identities)
 			&& prepare_v_cache_external_inputs(mut cache_state, &native_inputs, &native_closure) {
 			// A build-local object has no reusable dependency manifest and is
 			// deleted with the staging directory. It cannot certify a later link.
@@ -20990,7 +21594,7 @@ Please install the corresponding development package/libraries and make sure the
 				program_link_inputs.unknown = 'an input is named relative to the directory of the output'
 			}
 			if !program_executable_input_ready {
-				program_executable_input = v_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
+				program_executable_input = v_cgen_cache_input(a, cache_state, program_source_files, cache_c_flags,
 					prefs.vroot)
 			}
 			// A build that took its C from the plan of an earlier one did not check
@@ -26647,10 +27251,15 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			}
 		}
 	}
-	op := match node.op {
+	mut op := match node.op {
 		.power { '**' }
 		.power_assign { '**=' }
 		else { '' }
+	}
+	if op == '**' && backend in ['js', 'ts'] {
+		// The JS/TS emitter lowers `**`: native syntax, or Math.pow for
+		// ES targets older than 2016.
+		op = ''
 	}
 
 	if op.len > 0 {
@@ -26661,7 +27270,7 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 		}
 		return '${location}error: operator `${op}` is not supported by the V3 ${backend} backend'
 	}
-	if node.kind == .defer_result {
+	if node.kind == .defer_result && backend != 'arm64' {
 		location := if source_pos := a.source_position(node.pos) {
 			'${source_pos}: '
 		} else {
@@ -29401,9 +30010,10 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	// A raw -d autofree can select target code without enabling lifetime analysis.
 	tc.autofree_mode = ownership_checker_compiled() && 'ownership' in prefs.user_defines
 		&& 'autofree' in prefs.user_defines
+	tc.ownership_mode = prefs.ownership_mode
 	tc.no_main = 'no_main' in prefs.user_defines
 	tc.nofloat = 'nofloat' in prefs.user_defines
-	tc.is_js_backend = cfg.backend == 'js'
+	tc.is_js_backend = cfg.backend in ['js', 'ts']
 	tc.warn_about_allocs = prefs.warn_about_allocs
 	tc.warns_are_errors = cfg.warns_are_errors
 	tc.explicit_warns_are_errors = cfg.explicit_warns_are_errors
@@ -31600,6 +32210,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 	end_import_dir_memo()
 	p.file_scan_hook = unsafe { nil }
 	p.discard_speculated_batch()
+	p.requalify_function_records()
 	if !cache_state.skip_import_resolutions {
 		cache_state.import_resolutions = V3ImportResolutions{
 			project_root: project_root
@@ -32075,6 +32686,11 @@ fn aliased_import_module_identity(prefs &pref.Preferences, import_path string, i
 		|| import_dir_real_path(requested_dir) == import_dir_real_path(import_dir) {
 		return none
 	}
+	// The checkout directory of a project does not have to carry its name.
+	project_root := nearest_vmod_root_for_file(import_dir)
+	if project_root.len > 0 && pref.is_project_module_dir(import_path, import_dir, project_root) {
+		return none
+	}
 	for file in module_dir_v_files(prefs, import_dir) {
 		module_name := declared_module_in_file(file)
 		if module_name.len > 0 {
@@ -32209,7 +32825,7 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 			candidate := os.join_path_single(current, mod_path)
 			if module_path_has_v_sources(candidate, prefs)
 				&& !module_dir_belongs_to_other_project(candidate, importer_vmod_root, mod_name) {
-				return candidate
+				return own_checkout_module_dir(prefs, mod_name, candidate, importing_file)
 			}
 			// A `base_url` manifest moves the top module's submodules under its
 			// source folder, so `foo.bar` lives at `<level>/foo/src/bar`.
@@ -32217,7 +32833,7 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 			if ancestor_redirected != '' {
 				if module_path_has_v_sources(ancestor_redirected, prefs)
 					&& !module_dir_belongs_to_other_project(ancestor_redirected, importer_vmod_root, mod_name) {
-					return ancestor_redirected
+					return own_checkout_module_dir(prefs, mod_name, ancestor_redirected, importing_file)
 				}
 			}
 		}
@@ -32235,6 +32851,13 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 		current = parent
 	}
 	return ''
+}
+
+// own_checkout_module_dir prefers the importer's own checkout to an outer one that
+// contains it, when the module has sources to build there.
+fn own_checkout_module_dir(prefs &pref.Preferences, mod_name string, found string, importing_file string) string {
+	own_dir := pref.own_checkout_module_path(mod_name, found, os.dir(importing_file))
+	return if module_path_has_v_sources(own_dir, prefs) { own_dir } else { found }
 }
 
 // Whether a directory that happens to carry the module's name belongs to something
@@ -32676,6 +33299,26 @@ fn print_native_fallbacks(lines []string, counts map[string]int, show_stats bool
 }
 
 $if !skip_ssa ? {
+	fn optimize_native_ssa(mut m ssa.Module, mut b bench.Bench, is_prod bool, report bool, mut lines []string, mut counts map[string]int) {
+		b.step('ssa build')
+		b.metric('SSA values before optimize', m.values.len, 'values')
+		b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
+		b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
+
+		if is_prod {
+			m.fallbacks.enabled = report
+			optimize.optimize(mut m)
+			if report {
+				record_native_fallbacks(m.fallbacks, mut lines, mut counts)
+			}
+			b.step('optimize')
+			b.metric('SSA values after optimize', m.values.len, 'values')
+			b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
+			b.metric('SSA blocks after optimize', m.blocks.len, 'blocks')
+		}
+		m.release_codegen_analysis_metadata()
+	}
+
 	// record_native_fallbacks copies the optimizer's notes into plain data the
 	// driver report can print after the SSA module is gone.
 	fn record_native_fallbacks(log &ssa.FallbackLog, mut lines []string, mut counts map[string]int) {

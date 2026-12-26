@@ -1921,7 +1921,7 @@ fn test_heap_local_address_expr_copies_selector_from_stack_alias() {
 		assert false, 'expected a selected field in stack-aliased storage to escape through a heap copy'
 		return
 	}
-	assert heap_expr == '(i64*)memdup(&p->x, sizeof(i64))'
+	assert heap_expr == '(i64*)memdup_noscan(&p->x, sizeof(i64))'
 	g.declare_local_pointer_alias_source_kind(p_owner, 'arg', true)
 	mut_param_expr := g.heap_local_address_expr(amp_selector_id, int_ptr) or {
 		assert false, 'expected a selected field backed by a mut parameter to keep its address'
@@ -1973,6 +1973,23 @@ fn test_inline_asm_intel_templates_keep_destination_first_order() {
 	assert lower_c_inline_asm_intel_template('mov rax, `A`', aliases, false) == "mov rax, 'A'"
 	assert lower_c_inline_asm_intel_template('loop_start:', aliases, false) == 'loop_start:'
 	assert lower_c_inline_asm_intel_template('vpxord zmm0{k1}{z}, zmm0, zmm0', aliases, true) == 'vpxord zmm0%{k1%}%{z%}, zmm0, zmm0'
+}
+
+fn test_inline_asm_intel_extension_move_memory_source_widths() {
+	aliases := {
+		'dst':  true
+		'base': true
+	}
+	assert lower_c_inline_asm_intel_template('movzbq dst, [base]', aliases, true) == 'movzx %V[dst], byte ptr [%V[base]]'
+	assert lower_c_inline_asm_intel_template('movswq dst, [base]', aliases, true) == 'movsx %V[dst], word ptr [%V[base]]'
+	assert lower_c_inline_asm_intel_template('movslq dst, [base + 4]', aliases, true) == 'movsxd %V[dst], dword ptr [%V[base] + 4]'
+	assert lower_c_inline_asm_intel_template('1: MOVZWL dst, [base]', aliases, true) == '1: movzx %V[dst], word ptr [%V[base]]'
+	assert lower_c_inline_asm_intel_template('movswq dst, word ptr [base]', aliases, true) == 'movswq %V[dst], word ptr [%V[base]]'
+	assert lower_c_inline_asm_intel_template('movswq dst, bx', aliases, true) == 'movswq %V[dst], bx'
+	assert lower_c_inline_asm_intel_template('movswq rax, [rbx]', aliases, false) == 'movswq rax, [rbx]'
+	assert lower_c_inline_asm_intel_template('movswq rax, bx', aliases, false) == 'movswq rax, bx'
+	assert lower_c_inline_asm_intel_template('movswq rax, word ptr [rbx]', aliases, false) == 'movswq rax, word ptr [rbx]'
+	assert lower_c_inline_asm_intel_template('mov rax, [rbx]', aliases, false) == 'mov rax, [rbx]'
 }
 
 fn test_inline_asm_raw_templates_are_taken_verbatim() {

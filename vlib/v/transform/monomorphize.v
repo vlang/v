@@ -228,6 +228,7 @@ fn (mut t Transformer) monomorphize_pass() []string {
 		debug_round_started := time.ticks()
 		instances_before := t.specialization_profile.instances()
 		changed = false
+		if t.generic_instantiation_limit_reported { break }
 		t.ensure_node_module_map()
 		t.monomorph_profile('mono round ${debug_round} modules: ${time.ticks() - debug_round_started} ms')
 		node_count := t.a.nodes.len
@@ -924,6 +925,54 @@ fn (t &Transformer) meta_retained_specialization(decl GenericFnDecl, args_ids []
 	return id
 }
 
+// generic_function_count counts each specialization once. A clone is registered
+// before its body is lowered, while the recursion guard still marks it active.
+fn (t &Transformer) generic_function_count() u64 {
+	mut count := u64(t.generic_fn_spec_nodes.len) + u64(t.pending_generic_fn_spec_keys.len)
+	if t.generic_fn_specs_in_progress.len > 0 {
+		for _, entries in t.generic_fn_specs_in_progress.buckets {
+			for entry in entries {
+				if !t.generic_fn_spec_nodes.contains(entry.key) {
+					count++
+				}
+			}
+		}
+	}
+	return count
+}
+
+// check_generic_instantiation_limit records an error when the distinct generic
+// specializations of this build reach the `-max-generic-instances` cap.
+fn (mut t Transformer) check_generic_instantiation_limit(name string) bool {
+	if t.generic_instantiation_limit_reported {
+		return true
+	}
+	// Workers only see their own discoveries. The shared queue checks nested
+	// requests under its lock, or the parent checks them after a serial batch.
+	if t.max_generic_instances == 0 || t.parallel_monomorph_worker {
+		return false
+	}
+	count := t.generic_function_count() + u64(t.generic_struct_specs_cache.len) +
+		u64(t.generic_sum_specs_cache.len)
+	if count < t.max_generic_instances {
+		return false
+	}
+	t.report_generic_instantiation_limit(name)
+	return true
+}
+
+// report_generic_instantiation_limit records the cap diagnostic once and stops
+// further specialization in this transformer.
+fn (mut t Transformer) report_generic_instantiation_limit(name string) {
+	if t.generic_instantiation_limit_reported { return }
+	t.generic_instantiation_limit_reported = true
+	mut message := 'generic instantiation limit exceeded (${t.max_generic_instances})'
+	if name != '' {
+		message += ' while specializing `${name}`'
+	}
+	t.record_monomorph_error('${message}; raise -max-generic-instances')
+}
+
 fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, args_ids []u32) {
 	// Callers pass the canonical arguments used to form `clone_value`. Resolving
 	// them again in the declaration module could rebind a caller-owned type.
@@ -933,6 +982,9 @@ fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, arg
 	t.note_library_instance_request(decl, key)
 	if t.generic_fn_spec_nodes.contains(key) || t.generic_fn_specs_in_progress.contains(key)
 		|| t.pending_generic_fn_spec_keys.contains(key) {
+		return
+	}
+	if t.check_generic_instantiation_limit(decl.node.value) {
 		return
 	}
 	if clone_id := t.meta_retained_specialization(decl, concrete_args) {
@@ -1034,7 +1086,7 @@ fn (mut t Transformer) drain_pending_generic_fn_specs(struct_decls map[u32]Gener
 	defer {
 		t.free_mono_batch_scratch()
 	}
-	for t.pending_generic_fn_specs.len > 0 {
+	for t.pending_generic_fn_specs.len > 0 && !t.generic_instantiation_limit_reported {
 		specs := t.pending_generic_fn_specs
 		t.pending_generic_fn_specs = []PendingGenericFnSpec{}
 		mut pending := []PendingGenericFnSpec{cap: specs.len}
@@ -1981,7 +2033,8 @@ fn (t &Transformer) interface_boxed_type_marked(iface_name_id u32, concrete_type
 	concrete_c_name := source_type_id(c_name(concrete_type))
 	for iface in iface_names {
 		if t.interface_boxed_type_key_marked(interface_boxed_type_key(iface, concrete_type_id))
-			|| t.interface_boxed_type_key_marked(interface_boxed_type_key(iface, concrete_c_name)) {
+			|| t.interface_boxed_type_key_marked(interface_boxed_type_key(iface, concrete_c_name))
+			|| t.interface_boxed_type_key_marked(interface_boxed_type_key(iface, flat.source_type_generic)) {
 			return true
 		}
 	}
@@ -2335,6 +2388,12 @@ fn (t &Transformer) interface_box_source_type(id NodeId) types.Type {
 	if typ := t.tc.expr_type(id) {
 		if typ !is types.Unknown { return typ }
 	}
+	return t.interface_box_declared_type(id) or { t.tc.resolve_type(id) }
+}
+
+// interface_box_declared_type returns the type the parameter or local that the identifier `id`
+// names was declared with, found in the statements before it, or none for another expression.
+fn (t &Transformer) interface_box_declared_type(id NodeId) ?types.Type {
 	source_id := t.unwrap_parens(id)
 	source := t.a.node(source_id)
 	if source.kind == .ident {
@@ -2366,7 +2425,60 @@ fn (t &Transformer) interface_box_source_type(id NodeId) types.Type {
 			cursor = parent_id
 		}
 	}
-	return t.tc.resolve_type(id)
+	return none
+}
+
+// interface_box_option_source_type returns the declared type of the value `id` that is
+// boxed into an option of an interface: a parameter, a local, a global (also one read as
+// `alias.name` through an import) or a struct field.
+// It returns none for another expression, whose recorded type the caller keeps.
+fn (t &Transformer) interface_box_option_source_type(id NodeId) ?types.Type {
+	if declared := t.interface_box_declared_type(id) {
+		return declared
+	}
+	source_id := t.unwrap_parens(id)
+	source := t.a.node(source_id)
+	if source.kind == .ident {
+		if typ_id := t.global_ident_type(source.value_text()) {
+			return *t.tc.parse_type(typ_id)
+		}
+		return none
+	}
+	if typ_id := t.module_global_selector_type(source_id) {
+		return *t.tc.parse_type(typ_id)
+	}
+	if typ_id := t.raw_selector_field_type(source_id) {
+		return *t.tc.parse_type(typ_id)
+	}
+	return none
+}
+
+// interface_box_type_parameter reports whether `type_id` is a type parameter of a
+// generic declaration (`T`), not a declared type with a one-letter name.
+fn (t &Transformer) interface_box_type_parameter(type_id u32) bool {
+	mut clean_id := t.trimmed_type_id(type_id)
+	// `?&T` and `&T` box the `T` they hold.
+	for _ in 0 .. 8 {
+		shape := source_type_shape(clean_id)
+		if !shape.has(.pointer) && !shape.has(.optional) { break }
+		clean_id = t.trimmed_type_id(raw_base(clean_id))
+	}
+	return clean_id != 0 && flat.source_type_query(clean_id).has(.generic_fn_name)
+		&& !t.is_known_concrete_type_name_id(clean_id)
+}
+
+// module_global_selector_type returns the declared type of `alias.name`, where `alias`
+// is an import of the current file and `name` a global of that module, or none.
+fn (t &Transformer) module_global_selector_type(id NodeId) ?u32 {
+	node := t.node_value(id)
+	if !is_selector(node) || node.children_count == 0 { return none }
+	base_id := t.first_child(node)
+	if !t.is_import_alias_ident(base_id) { return none }
+	module_name := t.import_alias_module(t.node_value(base_id).value_text())
+	if typ_id := t.current_module_global_type('${module_name}.${node.value_text()}') {
+		return t.normalize_type_alias(typ_id)
+	}
+	return none
 }
 
 // collect_interface_array_insert_boxes records concrete elements before array mutation lowering.
@@ -2668,11 +2780,123 @@ fn (mut t Transformer) collect_interface_assign_boxes(node Node) {
 
 fn (t &Transformer) interface_box_lhs_type(lhs_id NodeId) types.Type {
 	lhs := t.node_value(lhs_id)
-	return if lhs.typ != 0 {
+	typ := if lhs.typ != 0 {
 		*t.tc.parse_type(lhs.typ)
 	} else {
 		t.tc.expr_type(lhs_id) or { t.tc.resolve_type(lhs_id) }
 	}
+	if typ is types.Unknown {
+		// The checker types a generic body only once it is specialized, after reads
+		// through an interface are lowered. Its declarations still name the type.
+		template_type := t.interface_box_template_type_id(lhs_id)
+		if template_type != 0 {
+			return *t.tc.parse_type(template_type)
+		}
+	}
+	return typ
+}
+
+// interface_box_template_type_id returns the declared type of `id` in a body the checker
+// left untyped (a generic function before it is specialized), or 0. It knows a parameter, a
+// local initialized with a struct literal or declared with a type, and a field read through
+// `.` from one of those.
+fn (t &Transformer) interface_box_template_type_id(id NodeId) u32 {
+	source_id := t.unwrap_parens(id)
+	source := t.a.node(source_id)
+	if source.kind == .ident {
+		return t.interface_box_template_ident_type_id(source_id, source.value_text())
+	}
+	if is_selector(source) && source.children_count > 0 {
+		base := t.interface_box_template_type_id(t.first_child(source))
+		if base == 0 { return 0 }
+		field_type, _ := t.lookup_struct_field_raw_type_with_owner(t.trim_pointer_type(base),
+			source.value_text()) or { return 0 }
+		return field_type
+	}
+	return 0
+}
+
+// interface_box_template_ident_type_id returns the declared type of the parameter or local
+// `name` that the identifier `id` names, from the statements before it, or 0.
+fn (t &Transformer) interface_box_template_ident_type_id(id NodeId, name string) u32 {
+	mut cursor := int(id)
+	for _ in 0 .. t.a.nodes.len {
+		parent_id := t.source_parent_id(cursor)
+		if parent_id < 0 { break }
+		parent := t.a.nodes[parent_id]
+		mut previous := 0
+		for i in 0 .. parent.children_count {
+			if int(t.child(parent, i)) == cursor {
+				previous = i
+				break
+			}
+		}
+		for i := previous - 1; i >= 0; i-- {
+			child_id := t.child(parent, i)
+			child := t.a.node(child_id)
+			if child.kind == .param && child.value_text() == name {
+				return child.typ
+			}
+			if child.kind == .decl_assign && child.children_count >= 2 {
+				lhs := t.a.node(t.first_child(child))
+				if lhs.kind != .ident || lhs.value_text() != name { continue }
+				if typ_id := t.local_decl_type_at(name, int(child_id)) {
+					return typ_id
+				}
+				rhs := t.a.node(t.unwrap_parens(t.child(child, 1)))
+				if rhs.kind == .struct_init {
+					return source_type_id(rhs.value_text())
+				}
+				return 0
+			}
+		}
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] { break }
+		cursor = parent_id
+	}
+	return 0
+}
+
+// interface_box_in_generic_body reports whether `id` lies in the body of a function
+// declared with type parameters, also inside a closure there.
+fn (t &Transformer) interface_box_in_generic_body(id NodeId) bool {
+	mut cursor := int(id)
+	for _ in 0 .. t.a.nodes.len {
+		parent_id := t.source_parent_id(cursor)
+		if parent_id < 0 { return false }
+		parent := t.a.nodes[parent_id]
+		if parent.kind == .fn_decl { return parent.generic_params().len > 0 }
+		cursor = parent_id
+	}
+	return false
+}
+
+// interface_box_template_value handles a value in a generic function whose type the
+// checker does not record before the function is specialized. When its declared type is a
+// type parameter, such as `c` in `fn f[T](c ?&T)`, or it is a form whose type no
+// declaration names, such as a call or an index, any implementer can arrive there, so the
+// interface `expected` names is marked as boxing every one. It returns whether `id` was
+// such a value.
+fn (mut t Transformer) interface_box_template_value(id NodeId, expected types.Type) bool {
+	declared := t.interface_box_template_type_id(id)
+	if declared != 0 {
+		if !t.interface_box_type_parameter(declared) { return false }
+	} else if !t.interface_box_in_generic_body(id) {
+		return false
+	}
+	mut target := expected
+	for _ in 0 .. 8 {
+		match target {
+			types.Alias { target = target.base_type }
+			types.OptionType { target = *target.base_type }
+			types.Pointer { target = target.base_type }
+			else { break }
+		}
+	}
+	if target !is types.Interface { return false }
+	iface_name_id := t.resolve_interface_type_name(target.source_type_id())
+	if iface_name_id == 0 { return false }
+	t.mark_interface_boxed_type(iface_name_id, flat.source_type_generic)
+	return true
 }
 
 fn (mut t Transformer) collect_interface_boxed_type(actual types.Type, expected types.Type) {
@@ -2889,6 +3113,7 @@ fn (mut t Transformer) collect_interface_boxed_value(id NodeId, expected types.T
 		}
 		else {}
 	}
+	if t.interface_box_template_value(id, expected) { return }
 
 	match expected {
 		types.Alias {
@@ -2896,6 +3121,16 @@ fn (mut t Transformer) collect_interface_boxed_value(id NodeId, expected types.T
 		}
 		types.OptionType {
 			actual := unalias_type(t.tc.expr_type(id) or { t.tc.resolve_type(id) })
+			// The checker records the target `?Interface` as the type of a value it
+			// converts to it, so `?&T` boxed into `?Interface` keeps only the interface.
+			// The declared type of the variable still names `T`.
+			if actual is types.OptionType
+				&& t.resolve_interface_type_name(actual.base_type.source_type_id()) != 0 {
+				if declared := t.interface_box_option_source_type(id) {
+					t.collect_interface_boxed_type(declared, expected)
+					return
+				}
+			}
 			if actual is types.OptionType {
 				t.collect_interface_boxed_type(actual.base_type, expected.base_type)
 			} else {
@@ -3185,6 +3420,13 @@ fn (mut t Transformer) materialize_generic_structs(erase_templates bool) {
 		specs, sum_specs = t.collect_generic_materialization_specs(decls, sum_decls)
 	}
 	t.monomorph_profile('mono materialize specs: ${time.ticks() - debug_started} ms (${specs.len}/${sum_specs.len})')
+	if t.max_generic_instances > 0 && !t.generic_instantiation_limit_reported {
+		total := u64(specs.len + sum_specs.len) + t.generic_function_count()
+		if total > t.max_generic_instances {
+			t.report_generic_instantiation_limit('generic types')
+			return
+		}
+	}
 	for spec, context in sum_specs {
 		decl := sum_decls[context.base] or { continue }
 		t.materialize_generic_sum_spec(spec, decl, context)
@@ -3238,6 +3480,13 @@ fn (mut t Transformer) materialize_generic_sum_types(erase_templates bool) {
 		return
 	}
 	specs, sum_specs := t.collect_generic_materialization_specs(decls, sum_decls)
+	if t.max_generic_instances > 0 && !t.generic_instantiation_limit_reported {
+		total := u64(specs.len + sum_specs.len) + t.generic_function_count()
+		if total > t.max_generic_instances {
+			t.report_generic_instantiation_limit('generic types')
+			return
+		}
+	}
 	t.generic_struct_specs_cache = specs.clone()
 	t.generic_sum_specs_cache = sum_specs.clone()
 	t.generic_materialization_scan_from = t.a.nodes.len
@@ -3442,6 +3691,14 @@ fn (mut t Transformer) collect_generic_struct_specs(decls map[u32]GenericStructD
 	}
 	for _, target_id in t.tc.type_aliases.ids {
 		t.collect_generic_struct_spec_from_type(target_id, '', '', decls, mut specs)
+	}
+	for name, variants in t.tc.sum_types.ids {
+		if name in t.tc.sum_generic_params {
+			continue
+		}
+		for variant in variants {
+			t.collect_generic_struct_spec_from_type(variant, '', '', decls, mut specs)
+		}
 	}
 	t.collect_generic_struct_specs_range(decls, mut specs, 0, t.a.nodes.len)
 }
@@ -3913,6 +4170,25 @@ fn (mut t Transformer) collect_generic_sum_spec_from_type(typ_id u32, module_nam
 	}
 }
 
+// generic_spec_base_in_imported_module resolves a dotted generic base
+// (`cache.Cache` for `import ext.cache`, `e.Cache` for `import ext as e`)
+// through the writing file's import table: generic declarations are keyed by
+// their full module path, not by the local qualifier.
+fn (t &Transformer) generic_spec_base_in_imported_module(base_id u32, file_name string) ?u32 {
+	if isnil(t.tc) || file_name == '' || !is_dotted_type(base_id) { return none }
+	name := source_type_name(base_id)
+	qualifier := name.all_before_last('.')
+	short := name.all_after_last('.')
+	if qualifier == '' || short == '' { return none }
+	short_id := flat.source_type_existing_id(short) or { return none }
+	module_name := t.file_import_module(file_name, qualifier) or {
+		// A fully qualified spelling names the module path directly.
+		if !qualifier.contains('.') { return none }
+		qualifier
+	}
+	return type_in_module(module_name, short_id)
+}
+
 fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name string, file_name string, decls map[u32]GenericStructDecl) ?u32 {
 	if base_id in decls { return base_id }
 	syntax := source_type_syntax(base_id)
@@ -3921,7 +4197,12 @@ fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name strin
 		main_base := syntax.first_dot_suffix()
 		if main_base in decls { return main_base }
 	}
-	if is_dotted_type(base_id) { return none }
+	if is_dotted_type(base_id) {
+		if imported := t.generic_spec_base_in_imported_module(base_id, file_name) {
+			if imported in decls { return imported }
+		}
+		return none
+	}
 	if qualifies_names(module_name) {
 		qbase := type_in_module(module_name, base_id)
 		if qbase in decls { return qbase }
@@ -3948,7 +4229,12 @@ fn (t &Transformer) generic_sum_spec_base_name(base_id u32, module_name string, 
 		main_base := syntax.first_dot_suffix()
 		if main_base in decls { return main_base }
 	}
-	if is_dotted_type(base_id) { return none }
+	if is_dotted_type(base_id) {
+		if imported := t.generic_spec_base_in_imported_module(base_id, file_name) {
+			if imported in decls { return imported }
+		}
+		return none
+	}
 	if qualifies_names(module_name) {
 		qbase := type_in_module(module_name, base_id)
 		if qbase in decls { return qbase }
@@ -4738,6 +5024,10 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		return clone_id
 	}
 	if t.generic_fn_specs_in_progress.contains(spec_key) { return flat.empty_node }
+	// Move a reserved specialization from pending to in progress. Leaving it
+	// pending would count the same key twice at the exact limit.
+	t.pending_generic_fn_spec_keys.delete(spec_key)
+	if t.check_generic_instantiation_limit(decl.node.value) { return flat.empty_node }
 	t.generic_fn_specs_in_progress.set(spec_key, true)
 	old_specialization_node_start := t.specialization_node_start
 	specialization_nodes_start := t.a.nodes.len
@@ -4860,6 +5150,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		})
 	}
 	t.copy_generic_string_params(clone_id)
+	t.copy_generic_mut_params(decl.id, clone_id)
 	t.a.specialized_fn_nodes[int(clone_id)] = true
 	t.a.specialized_fn_modules[int(clone_id)] = decl.module
 	t.a.specialized_fn_files[int(clone_id)] = decl.file
@@ -4947,6 +5238,53 @@ fn (mut t Transformer) copy_generic_string_params(clone_id NodeId) {
 	if names.len == 0 { return }
 	for i in 0 .. clone.children_count {
 		t.copy_stored_string_reads(t.child(clone, i), names, false)
+	}
+}
+
+// copy_generic_mut_params makes the instance `clone_id` of the generic function `decl_id` copy the
+// struct or sum type that it assigns to a `mut x T` parameter, and the value of `x` that it
+// returns or stores. The caller still frees `x` under -autofree, and the instance has no other
+// owner for the shared value.
+fn (mut t Transformer) copy_generic_mut_params(decl_id NodeId, clone_id NodeId) {
+	if isnil(t.tc) || !t.tc.autofree_mode { return }
+	decl := t.node_value(decl_id)
+	clone := t.node_value(clone_id)
+	mut names := map[string]bool{}
+	for i in 0 .. decl.children_count {
+		if i >= clone.children_count
+			|| !t.tc.ownership_param_is_generic_mut_value(t.a.child_node(&decl, i)) {
+			continue
+		}
+		param := t.a.child_node(&clone, i)
+		typ := t.trim_pointer_type(param.typ)
+		if t.tc.ownership_type_can_be_copied_in_generic(t.tc.parse_type(typ)) {
+			names[param.value_text()] = true
+		}
+	}
+	if names.len == 0 { return }
+	for i in 0 .. clone.children_count {
+		t.copy_values_assigned_to(t.child(clone, i), names)
+		t.copy_stored_string_reads(t.child(clone, i), names, false)
+	}
+}
+
+// copy_values_assigned_to marks the variables, fields and elements below `id` that are assigned
+// to one of `names`.
+fn (mut t Transformer) copy_values_assigned_to(id NodeId, names map[string]bool) {
+	if !t.valid_node_id(id) { return }
+	node := t.node_value(id)
+	if node.kind == .assign && node.op == .assign {
+		for i := 0; i + 1 < node.children_count; i += 2 {
+			target := t.a.child_node(&node, i)
+			value_id := t.unwrap_parens(t.child(node, i + 1))
+			if target.kind == .ident && names[target.value_text()]
+				&& t.node_value(value_id).kind in [.ident, .selector, .index] {
+				t.tc.note_generated_borrowed_read(value_id)
+			}
+		}
+	}
+	for i in 0 .. node.children_count {
+		t.copy_values_assigned_to(t.child(node, i), names)
 	}
 }
 
@@ -5705,6 +6043,11 @@ fn (mut t Transformer) register_specialized_fn_signature_value(decl GenericFnDec
 			t.tc.fn_variadic[owned_name] = variadic
 			t.tc.fn_type_modules[owned_name] = decl.module.clone()
 			t.tc.fn_type_files[owned_name] = decl.file.clone()
+			// This map must be private before writing, and the declaration
+			// can come from a shorter-lived generic worker.
+			if t.tc.ownership_mode && !t.tc.autofree_mode {
+				t.tc.fn_ownership_names[owned_name] = t.tc.qualify_fn_name(decl.node.value).clone()
+			}
 			t.add_receiver_method_suffix_index(owned_name)
 			t.tc.specialized_generic_fns[owned_name] = true
 			t.tc_signature_names_log << owned_name
@@ -9999,10 +10342,15 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 	match node.kind {
 		.ident {
 			if typ := t.pointer_value_expr_type(id) { return typ }
-			typ_id := t.var_type(node.value_text())
-			if typ_id != 0 {
-				raw_typ := t.raw_var_type(node.value_text())
-				return if raw_typ != 0 { raw_typ } else { typ_id }
+			// var_types belongs to the last transformed function, so consulting it
+			// during the monomorphize scan can borrow a name from an earlier
+			// function (see generic_call_arg_type_for_inference).
+			if !(t.in_monomorphize_scan && t.cloning_generic_fn_depth == 0) {
+				typ_id := t.var_type(node.value_text())
+				if typ_id != 0 {
+					raw_typ := t.raw_var_type(node.value_text())
+					return if raw_typ != 0 { raw_typ } else { typ_id }
+				}
 			}
 			if decl_type := t.local_decl_type_before(node.value_text(), id) {
 				return decl_type
@@ -10019,11 +10367,33 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 			if alias_type := t.array_literal_alias_type(node) {
 				return alias_type
 			}
+			if t.in_monomorphize_scan && t.cloning_generic_fn_depth == 0 && !isnil(t.tc)
+				&& node.children_count > 0 {
+				if checked := t.tc.expr_type(t.first_child(node)) {
+					checked_id := checked.source_type_id()
+					if generic_inference_arg_type_usable(checked_id)
+						&& !(t.tc.parse_type(checked_id) is types.MultiReturn) {
+						return array_of(checked_id)
+					}
+				}
+			}
 			if node.children_count > 0 {
 				child_id := t.first_child(node)
 				mut elem_type := t.generic_arg_expr_type(child_id)
 				if elem_type == 0 {
 					elem_type = t.node_type(child_id)
+				}
+				// Variables bound by a multi-return call can retain the whole tuple
+				// spelling on their identifier. The checker knows the element's
+				// individual type, which is what the array literal holds.
+				if !isnil(t.tc) && t.tc.parse_type(elem_type) is types.MultiReturn {
+					if checked := t.tc.expr_type(child_id) {
+						checked_id := checked.source_type_id()
+						if generic_inference_arg_type_usable(checked_id)
+							&& !(t.tc.parse_type(checked_id) is types.MultiReturn) {
+							elem_type = checked_id
+						}
+					}
 				}
 				if elem_type != 0 { return array_of(elem_type) }
 			}
@@ -10968,7 +11338,96 @@ fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
 	t.generic_typeof_smartcasts = []SmartcastContext{}
 	cloned := t.clone_generic_node_from(node, args_ids, true, 0)
 	t.generic_typeof_smartcasts = outer_smartcasts
+	t.note_generic_result_copies(cloned)
 	return cloned
+}
+
+// note_generic_result_copies makes each read of a parameter that the instance `fn_id`
+// returns as its `!T` a copy, as in `return x[0]`, `return x[0]!` or `return x.field`. The
+// caller owns the value of every `!T`, but the check of the generic body doesn't know `T`,
+// so it can't decide this. A returned local that is bound to such a read gets its copy there:
+// a later statement can free the element, as `delete_last()` does in a `pop` method.
+fn (mut t Transformer) note_generic_result_copies(fn_id NodeId) {
+	if isnil(t.tc) || !t.valid_node_id(fn_id) { return }
+	node := t.node_value(fn_id)
+	if node.kind != .fn_decl || !has_shape(t.normalize_type_alias(node.typ), .result_type) {
+		return
+	}
+	mut params := map[string]bool{}
+	mut returned := []NodeId{}
+	mut decls := []NodeId{}
+	for i in 0 .. node.children_count {
+		child_id := t.child(node, i)
+		if !t.valid_node_id(child_id) { continue }
+		child := t.node_value(child_id)
+		if child.kind == .param {
+			params[child.value_text()] = true
+		} else {
+			t.collect_returns_and_decls(child_id, mut returned, mut decls)
+		}
+	}
+	mut locals := map[string]bool{}
+	for value_id in returned {
+		value := t.node_value(value_id)
+		if value.kind == .ident {
+			locals[value.value_text()] = true
+		} else if t.generic_result_read_root(value_id) in params {
+			t.tc.note_generated_result_copy(value_id)
+		}
+	}
+	for decl_id in decls {
+		decl := t.node_value(decl_id)
+		local := t.child_value(decl, 0)
+		read_id := t.generic_result_read_source(t.child(decl, 1))
+		if local.kind == .ident && local.value_text() in locals
+			&& t.generic_result_read_root(read_id) in params {
+			t.tc.note_generated_result_copy(read_id)
+		}
+	}
+}
+
+// collect_returns_and_decls adds the value of each `return value` and each `name := value`
+// below `id` that belong to the same function.
+fn (t &Transformer) collect_returns_and_decls(id NodeId, mut returned []NodeId, mut decls []NodeId) {
+	if !t.valid_node_id(id) { return }
+	node := t.node_value(id)
+	if node.kind in [.fn_literal, .lambda_expr] { return }
+	if node.kind == .return_stmt && node.children_count == 1 {
+		value_id := t.generic_result_read_source(t.first_child(node))
+		if t.valid_node_id(value_id) { returned << value_id }
+	} else if node.kind == .decl_assign && node.children_count == 2 {
+		if t.valid_node_id(t.first_child(node)) { decls << id }
+	}
+	for i in 0 .. node.children_count {
+		t.collect_returns_and_decls(t.child(node, i), mut returned, mut decls)
+	}
+}
+
+// generic_result_read_source returns the read `x[0]` of `x[0]!`, `x[0] or {}` and `(x[0])`.
+fn (t &Transformer) generic_result_read_source(id NodeId) NodeId {
+	source_id := t.unwrap_parens(id)
+	if !t.valid_node_id(source_id) { return source_id }
+	node := t.node_value(source_id)
+	if node.kind == .or_expr && node.children_count > 0 {
+		return t.unwrap_parens(t.first_child(node))
+	}
+	return source_id
+}
+
+// generic_result_read_root returns the name `x` of a field or an element read such as
+// `x.names[0]`, or an empty string for any other expression.
+fn (t &Transformer) generic_result_read_root(id NodeId) string {
+	mut cur := id
+	mut reads := false
+	for t.valid_node_id(cur) {
+		node := t.node_value(cur)
+		if node.kind == .ident { return if reads { node.value_text() } else { '' } }
+		is_read := node.kind == .selector || (node.kind == .index && node.value_text() != 'range')
+		if (!is_read && node.kind != .paren) || node.children_count == 0 { return '' }
+		reads = reads || is_read
+		cur = t.first_child(node)
+	}
+	return ''
 }
 
 // clone_generic_fn_header clones the generic function `node` without its body:
@@ -12057,51 +12516,38 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
 		t.normalized_node_type(container_id)
 	})
 	if iter_type == 0 || t.generic_arg_is_unresolved(iter_type) { return }
-	map_type := (if is_map_type(iter_type) {
+	container := if is_map_type(iter_type) {
 		iter_type
 	} else {
 		t.clean_map_type(iter_type)
-	})
-	has_index := val_id >= 0
-	if has_index {
-		if key_id >= 0 {
-			key := t.node_value(key_id)
-			mut key_type := flat.source_type_int
-			if is_map_type(map_type) {
-				key_type = t.map_key_type(map_type)
-			}
-			t.annotate(key_id, key_type)
-			t.set_var_type(key.value, key_type)
-		}
-		if val_id >= 0 {
-			value := t.node_value(val_id)
-			mut value_type := if is_map_type(map_type) {
-				t.map_value_type(map_type)
-			} else {
-				t.infer_for_in_elem_type(iter_type, node)
-			}
-			if node.op == .amp && value_type != 0 {
-				value_type = pointer_to(value_type)
-			}
-			if value_type != 0 {
-				t.annotate(val_id, value_type)
-				t.set_var_type(value.value, value_type)
-			}
-		}
-		return
 	}
-	if key_id >= 0 {
-		value := t.node_value(key_id)
-		value_type := if is_map_type(map_type) {
-			t.map_value_type(map_type)
+	indexed := val_id >= 0
+	if indexed && key_id >= 0 {
+		key := t.node_value(key_id)
+		key_type := if is_map_type(container) {
+			t.map_key_type(container)
 		} else {
-			t.infer_for_in_elem_type(iter_type, node)
+			flat.source_type_int
 		}
-		if value_type != 0 {
-			t.annotate(key_id, value_type)
-			t.set_var_type(value.value, value_type)
+		t.annotate(key_id, key_type)
+		t.set_var_type(key.value, key_type)
+	}
+	item_id := if indexed { val_id } else { key_id }
+	if item_id < 0 { return }
+	mut elem := if is_map_type(container) {
+		t.map_value_type(container)
+	} else {
+		t.infer_for_in_elem_type(iter_type, node)
+	}
+	if elem == 0 && container != iter_type {
+		elem = t.declared_for_in_elem_type(container_id, node) or {
+			t.infer_for_in_elem_type(container, node)
 		}
 	}
+	if elem == 0 { return }
+	if indexed && node.op == .amp { elem = pointer_to(elem) }
+	t.annotate(item_id, elem)
+	t.set_var_type(t.node_value(item_id).value, elem)
 }
 
 // generic_comptime_base_type is the concrete type that the identifier or the `typeof` marker

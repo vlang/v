@@ -22,6 +22,8 @@ mut:
 // render renders the document node to plain text.
 pub fn (mut r PlainTextRenderer) render(doc &Node) string {
 	r.sb = strings.new_builder(1024)
+	r.fn_order = []string{}
+	r.fn_nodes = map[string]&Node{}
 	if r.opts.footnotes {
 		for child in doc.children {
 			if child.kind == .footnote_def {

@@ -29,6 +29,21 @@ code that needed it.
 Through the MCP server the same ground is covered with less shell work; see
 v-mcp.
 
+## Audit the unsafe surface
+
+```sh
+v unsafe-report vlib/v       # per-file counts, worst files first
+v unsafe-report -j vlib/v    # the same report as JSON
+v unsafe-report -f vlib/v    # exit 1 when anything is reported
+v unsafe-report -d ffi,asm vlib/v  # exit 1 when a chosen category is non-zero
+v unsafe-report -m 100 vlib/v     # exit 1 above a total budget
+```
+
+It counts tokens, not types: `unsafe`, `C.` calls, `asm`,
+`@[direct_array_access]`, and `#include`/`#flag`/`#pkgconfig`. That means it
+also runs on code that does not compile, and the counts point at the files to
+review; they are not a safety proof.
+
 ## Shrink a compiler error
 
 ```sh
@@ -47,6 +62,7 @@ reproducer instead of the file you happened to be editing.
 v verify file.v                               # contracts, assertions, arithmetic
 v verify --allow-skips path/to/module          # accept partial coverage
 v verify --solver-kind cvc5 --solver cvc5 file.v
+v verify --jobs 4 file.v                      # four solver processes at once
 ```
 
 `v verify` proves `requires`/`ensures` contracts, assertions and scalar
@@ -65,6 +81,7 @@ v cover vcov/ --lcov out.info               # the format CI tools read
 v cover vcov/ --uncovered                   # `path:line function` per untested function
 v cover vcov/ --functions                   # every function, covered or not
 v cover vcov/ --json report.json            # machine-readable, both levels
+v cover vcov/ --fail-under 80              # exit non-zero below 80% total coverage
 v cover vcov/ --write-tests --filter dir/   # the test bodies it is missing
 ```
 
@@ -145,6 +162,10 @@ Use `--kill-mcp` only when you intend to stop matching processes without a promp
 differently on another machine, because most of that behaviour is an environment
 variable. `v help build-c` documents the C-backend flags — `-cc`, `-glibc`,
 `-musl` — when the C toolchain itself is the thing in question.
+
+To inspect a program rather than the compiler stages, run
+`v -profile run.txt run file.v`, then `v profile --filter main__ run.txt`.
+Compare matched runs with `v profile --base before.txt after.txt`.
 
 For compiler stage profiling, pass an option directly to the existing compiler:
 

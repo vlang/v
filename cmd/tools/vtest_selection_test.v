@@ -18,7 +18,7 @@ fn testsuite_begin() {
 	os.mkdir_all(selection_root)!
 	// Isolate discovery from the outer runner's filters, without discarding the
 	// C compiler or libc requested by VFLAGS in the CI lane.
-	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER'] {
+	for name in ['VTEST_ONLY', 'VTEST_ONLY_FN', 'VTEST_RUNNER', 'VTEST_RESUME_DIR', 'VTEST_LIST_UNITS'] {
 		os.unsetenv(name)
 	}
 	os.setenv('VEXE', @VEXE, true)
@@ -58,6 +58,11 @@ fn testsuite_begin() {
 		'// vtest build: selection_missing_define?\n' + failing)
 	os.setenv('GITHUB_ACTIONS', 'true', true)
 	os.chdir(selection_root)!
+	os.write_file(os.join_path(selection_root, '.gitignore'), '*.exe\n*.executed\n')!
+	os.exec_opt(['git', 'init', '-q'])!
+	os.exec_opt(['git', 'add', '.'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'fixtures'])!
 }
 
 fn selection_other_os() string {
@@ -235,4 +240,49 @@ fn test_architecture_suffix_uses_the_vflags_target() {
 	incompatible := run_selection(['-arch', pref.host_arch(), 'test',
 		'target_arch/invalid_test.${other_arch}.v'])
 	assert_selection_summary(incompatible, 0, '1 skipped, 1 total')
+}
+
+fn test_changed_runs_only_affected_tests() {
+	os.chdir(selection_root)!
+	content := "import os\nfn test_selected() { os.write_file(@FILE + '.executed', 'passed')!; assert true }\n"
+	write_selection_fixture('changed/one_test.v', content)
+	write_selection_fixture('changed/two_test.v', content)
+	os.exec_opt(['git', 'add', 'changed'])!
+	os.exec_opt(['git', '-c', 'user.email=test@example.com', '-c', 'user.name=test', 'commit',
+		'-q', '-m', 'changed fixtures'])!
+	os.write_file(os.join_path(selection_root, 'changed', 'one_test.v'), content + '// modified\n')!
+	result := run_selection(['test', '--changed', 'changed'])
+	assert_selection_summary(result, 0, '1 passed, 1 total')
+}
+
+fn test_cache_skips_a_passing_test_on_the_second_run() {
+	os.chdir(selection_root)!
+	cache_dir := os.join_path(selection_root, 'verdict cache')
+	first := run_selection(['test', '--cache=${cache_dir}', 'ordinary/pass_test.v'])
+	assert_selection_summary(first, 0, '1 passed, 1 total')
+	second := run_selection(['test', '--cache=${cache_dir}', 'ordinary/pass_test.v'])
+	assert second.exit_code == 0, second.output
+	assert second.output.contains('cache: 1 test file(s) passed from cache'), second.output
+}
+
+fn test_cache_only_records_selected_passing_files() {
+	os.chdir(selection_root)!
+	cache_dir := os.join_path(selection_root, 'filtered verdicts')
+	args := ['test', '--cache=${cache_dir}', 'ordinary/pass_test.v', 'explicit/multiwindow_fail_test.v']
+	os.setenv('VTEST_ONLY', 'ordinary', true)
+	first := run_selection(args)
+	os.unsetenv('VTEST_ONLY')
+	assert_selection_summary(first, 0, '1 passed, 1 total')
+	second := run_selection(args)
+	assert second.exit_code == 1, second.output
+	assert second.output.contains(selection_failure_marker), second.output
+}
+
+fn test_cache_does_not_record_constraint_skips() {
+	os.chdir(selection_root)!
+	cache_dir := os.join_path(selection_root, 'skipped verdicts')
+	os.mkdir_all(cache_dir)!
+	result := run_selection(['test', '--cache=${cache_dir}', 'constraints/multiwindow_test.v'])
+	assert_selection_summary(result, 0, '1 skipped, 1 total')
+	assert os.walk_ext(cache_dir, '.verdict').len == 0
 }

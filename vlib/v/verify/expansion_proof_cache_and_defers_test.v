@@ -36,6 +36,51 @@ fn expect_results(program Program, failing []string) ! {
 	}
 }
 
+fn test_empty_loops_check_the_fallible_condition() ! {
+	source := "fn read(n int) !bool {
+		if n < 0 { return error('negative') }
+		return n > 0
+	}
+	fn unchecked(a []int) ! {
+		for read(a[0])! {}
+	}
+	fn propagate(n int) ! {
+		for read(n)! {}
+		assert n == 0
+		assert n > 0
+	}
+	struct Reader { mut: left int }
+	fn (mut r Reader) next() !bool {
+		if r.left < 0 { return error('negative') }
+		if r.left == 0 { return false }
+		r.left--
+		return true
+	}
+	fn drain(mut r Reader) ! {
+		r.left = 3
+		for r.next()! {}
+		assert r.left == 3
+	}
+	fn poll(n int) ?bool {
+		if n < 0 { return none }
+		return n > 0
+	}
+	fn wait_for_zero(n int) ? {
+		for poll(n)? {}
+		assert n == 0
+		assert n > 0
+	}"
+	for bits in [32, 64] {
+		program := generate_partial('empty.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 5
+		assert program.obligations.any(it.function_name == 'unchecked'
+			&& it.description.starts_with('element index is in bounds'))
+		expect_results(program, ['unchecked: element index is in bounds', 'assert r.left == 3',
+			'assert n > 0'])!
+	}
+}
+
 fn test_conditional_loops_expand_with_jumps() ! {
 	for bits in [32, 64] {
 		program := generate_partial('loops.v', 'fn early(a u32) u32 {
@@ -92,13 +137,43 @@ fn down(a u8) u8 {
 		assert program.obligations.any(it.description.starts_with('loop exits within 8 iterations'))
 		expect_results(program, ['long: loop exits within', 'down: subtraction does not overflow'])!
 	}
-	// Jumps outside expanded loops, and labels remain unsupported.
-	for source in ['fn f() { outer: for i in 0 .. 3 { if i == 1 { break outer } } }',
-		"fn f(x int) { for x > 0 { assert x > 0, 'invariant'\n break } }",
-		'fn f(x int) { outer: for x > 0 { break outer } }'] {
-		rejected := generate_partial('jumps.v', source, 64)!
-		assert rejected.functions == 0, source
+	// Jumps to a label leave or continue the labelled loop.
+	labelled := generate_partial('labels.v', 'fn leave() int {
+	mut n := 0
+	outer: for i in 0 .. 3 {
+		for j in 0 .. 3 {
+			if j == 1 {
+				break outer
+			}
+			n += 1
+		}
+		n += 100
 	}
+	assert n == 1
+	assert n == 101
+	return n
+}
+fn next() int {
+	mut n := 0
+	outer: for i in 0 .. 3 {
+		for j in 0 .. 3 {
+			if j == 1 {
+				continue outer
+			}
+			n += 1
+		}
+		n += 100
+	}
+	assert n == 3
+	assert n == 303
+	return n
+}
+', 64)!
+	assert labelled.functions == 2, labelled.skipped.str()
+	expect_results(labelled, ['assert n == 101', 'assert n == 303'])!
+	// Other uses of labels remain unsupported.
+	rejected := generate_partial('jumps.v', 'fn f() { again: unsafe { goto again } }', 64)!
+	assert rejected.functions == 0
 }
 
 fn test_panic_ends_a_path() ! {
@@ -169,9 +244,10 @@ fn flag(a u64, b u64) u64 {
 }
 ', 64)!
 	assert program.functions == 3
-	// Arithmetic with a composed literal still needs an explicit width.
+	// The width of arithmetic with a composed literal is not known.
 	mixed := generate_partial('mixed.v', 'fn f(y u16) u16 { return y + (1 << 8) }', 64)!
-	assert mixed.functions == 0
+	assert mixed.functions == 1
+	assert mixed.obligations.any(it.description.starts_with('the result fits its type'))
 	expect_results(program, [])!
 }
 
@@ -382,7 +458,7 @@ if [ -f "${0%/*}/answer" ]; then read -r answer < "${0%/*}/answer"; fi
 if [ "$answer" = error ]; then printf "unsat\n(error broken)\n"; exit 1; fi
 printf "%s\n" "$answer"
 query=$2
-[ "$1" = "--lang=smt2" ] && query=$3
+[ "$1" = "--lang=smt2" ] && query=$4
 if [ "$answer" = unknown ]; then
   while IFS= read -r line; do
     case "$line" in *"get-info :reason-unknown"*) printf "(:reason-unknown resourceout)\n" ;; esac
@@ -417,7 +493,7 @@ fn test_proof_cache_reuses_only_exact_unsat_queries_and_invalidates_changed_solv
 	os.chmod(executable, 0o700)!
 	assert !check(obligation, config)!.cached
 	assert cache_solver_calls(directory) == 2
-	assert !check(Obligation{ ...obligation, smtlib: obligation.smtlib + '\n' }, config)!.cached
+	assert !check(Obligation{ ...obligation, smtlib: obligation.query() + '\n' }, config)!.cached
 	assert cache_solver_calls(directory) == 3
 	assert !check(obligation, SolverConfig{ ...config, resource_limit: 123 })!.cached
 	assert cache_solver_calls(directory) == 4
@@ -607,17 +683,23 @@ fn test_function_defer_generation() ! {
 	}', 64)!
 	assert program.functions == 1
 	assert program.obligations.len == 1
-	assert !program.obligations[0].smtlib.contains('(assert false)')
+	assert !program.obligations[0].query().contains('(assert false)')
 	assert program.obligations[0].description.starts_with('assertion:')
 }
 
-fn test_unsupported_defers_fail_closed() {
+fn test_function_wide_defer_generation() ! {
+	program := generate('defer.v', 'fn f() { defer(fn) { assert true } }', 64)!
+	assert program.functions == 1
+	assert program.obligations.len == 1
+}
+
+fn test_unsupported_defers_fail_closed() ! {
 	cases := [
-		'fn f() { defer(fn) { assert true } }',
 		'fn f() { defer { return } }',
-		'fn f() { defer { for {} } }',
-		'fn f() { return; defer { for {} } }',
+		'fn f() { return; defer { return } }',
 	]
+	// A loop without a bound verifies one arbitrary iteration, as outside of a defer.
+	assert generate('endless.v', 'fn f() { defer { for {} } }', 64)!.functions == 1
 	for source in cases {
 		_ := generate('unsupported_defer.v', source, 64) or { continue }
 		assert false, source
@@ -764,7 +846,7 @@ fn test_defer_validation_does_not_emit_call_results() ! {
 		assert last.function_name == 'f'
 		assert last.inputs.len == 2
 		assert last.inputs.filter(it.name.starts_with('result of identity')).len == 1
-		assert last.smtlib.count('(declare-fun c') == 1
+		assert last.query().count('(declare-fun c') == 1
 		assert 'identity' in last.dependencies
 	}
 }
@@ -785,12 +867,12 @@ fn test_defer_validation_keeps_constant_initializer_checks() ! {
 		unreachable := program.obligations.filter(it.function_name == 'unreachable')
 		assert unreachable.len == 1
 		assert unreachable[0].description.contains('element index is in bounds')
-		assert unreachable[0].smtlib.contains('(assert true)')
+		assert unreachable[0].query().contains('(assert true)')
 		reachable := program.obligations.filter(it.function_name == 'reachable')
 		assert reachable.len == 2
 		assert reachable[0].description.contains('element index is in bounds')
 		assert reachable[1].description.starts_with('assertion:')
-		assert reachable[1].smtlib.contains('(set-logic QF_AUFBV)')
+		assert reachable[1].query().contains('(set-logic QF_AUFBV)')
 	}
 }
 
@@ -812,11 +894,10 @@ fn test_defer_range_expansion_shares_function_budget() ! {
 			}
 		}
 		fn good() { assert true }', bits)!
-		assert program.functions == 1
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'bad'
-		assert program.skipped[0].reason.contains('expansion budget exceeded')
-		assert program.obligations.len == 1
-		assert program.obligations[0].function_name == 'good'
+		// Beyond the budget, one arbitrary iteration stands for every one.
+		assert program.functions == 2
+		assert program.skipped.len == 0
+		assert program.obligations.len == 3
+		assert program.obligations.filter(it.function_name == 'good').len == 1
 	}
 }

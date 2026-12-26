@@ -49,9 +49,37 @@ mut:
 }
 fn set_params(mut p Params, i int) { p.vals[i & 7] = Slice{i, 1}; p.n++ }
 fn read_params(p &Params, i int) int { return p.vals[i & 7].start + p.n }
+fn read_copy(p &Params, i int) int { item := p.vals[i & 7]; return item.start + item.len }
+fn read_alias(p &Params, i int) int { item := &p.vals[i & 7]; return item.start + item.len }
+fn read_pair(p &Params, i int) int {
+ left := &p.vals[i & 7]
+ right := p.vals[(i + 1) & 7]
+ return left.start + right.len
+}
+fn matches_slot(start int, i int) bool { return start == i }
+fn compact(mut p Params, i int) int {
+ item := p.vals[i & 7]
+ if !matches_slot(item.start, i) { return -1 }
+ p.vals[i & 7] = Slice{}
+ p.vals[0] = item
+ saved := Slice{item.start, item.len}
+ return p.vals[0].start + saved.len
+}
+fn read_field(p &Params, i int) int {
+ if i >= 0 {
+  item := &p.vals[i & 7]
+  return item.start
+ }
+ return -1
+}
 fn (mut p Params) set(i int) { p.vals[i & 7] = Slice{i, 1}; p.n++ }
 fn params_by_mut(i int) int { mut p := Params{}; set_params(mut p, i); return p.n }
 fn params_by_ref(i int) int { p := Params{}; return read_params(&p, i) }
+fn params_by_copy(i int) int { mut p := Params{}; p.set(i); return read_copy(&p, i) }
+fn params_by_alias(i int) int { mut p := Params{}; p.set(i); return read_alias(&p, i) }
+fn params_by_pair(i int) int { mut p := Params{}; p.set(i); return read_pair(&p, i) }
+fn params_by_compaction(i int) int { mut p := Params{}; p.set(i); return compact(mut p, i) }
+fn params_by_field(i int) int { mut p := Params{}; p.set(i); return read_field(&p, i) }
 fn params_by_unsafe_ref(i int) int {
  p := Params{}
  ptr := unsafe { &p }
@@ -66,6 +94,10 @@ fn params_retained_pointer(i int) &Slice {
  p.vals[0] = Slice{i, 1}
  return retain_pointer(&p)
 }
+fn retain_alias(p &Params, i int) &Slice { item := &p.vals[i & 7]; return item }
+fn params_retained_alias(i int) &Slice { mut p := Params{}; p.set(i); return retain_alias(&p, i) }
+fn retain_field(p &Params, i int) &int { item := &p.vals[i & 7]; return &item.start }
+fn params_retained_field(i int) &int { mut p := Params{}; p.set(i); return retain_field(&p, i) }
 fn forward(p &Params, cb fn (&Params) int) int { return cb(p) }
 fn params_forwarded(i int) int {
  p := Params{}
@@ -74,10 +106,17 @@ fn params_forwarded(i int) int {
 fn main() {
  assert params_by_mut(3) == 1
  assert params_by_ref(3) == 0
+ assert params_by_copy(3) == 4
+ assert params_by_alias(4) == 5
+ assert params_by_pair(4) == 4
+ assert params_by_field(5) == 5
+ assert params_by_compaction(6) == 7
  assert params_by_unsafe_ref(3) == 0
  assert params_by_method(3) == 1
  assert params_retained(7)[0].start == 7
  assert params_retained_pointer(8).start == 8
+ assert params_retained_alias(9).start == 9
+ assert *params_retained_field(10) == 10
  assert params_forwarded(9) == 9
  println("OK")
 }
@@ -88,18 +127,47 @@ fn main() {
 		return err
 	}
 	warnings := warning_job.wait()
-	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method'] {
+	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method',
+		'params_by_copy', 'params_by_alias', 'params_by_pair', 'params_by_field', 'params_by_compaction'] {
 		body := fixed_array_borrow_body(source, name)
 		assert body.len > 0, name
-		assert !body.contains('memdup('), body
+		assert !body.contains('memdup'), body
 	}
-	for name in ['params_retained', 'params_retained_pointer', 'params_forwarded'] {
+	for name in ['params_retained', 'params_retained_pointer', 'params_retained_alias',
+		'params_retained_field', 'params_forwarded'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup_noscan('), body
 	}
 	run_fixed_array_borrow_fixture(binary)
 	assert warnings.exit_code == 0, warnings.output
 	assert warnings.output.contains('local moved to the heap: its fixed array storage may escape'), warnings.output
+}
+
+fn test_fixed_array_element_local_with_implicit_clone_promotes_storage() {
+	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_clone_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source_path := os.join_path(root, 'main.v')
+	c_path := os.join_path(root, 'main.c')
+	os.write_file(source_path, 'struct Entry implements IClone {
+ n int
+ text string
+}
+fn (e &Entry) clone() Entry { return Entry{n: e.n, text: e.text.clone()} }
+struct Params { items [4]Entry }
+fn read_copy(p &Params, i int) int { item := p.items[i & 3]; return item.n }
+fn read_alias(p &Params, i int) int { item := &p.items[i & 3]; return item.n }
+fn via_copy(i int) int { p := Params{}; return read_copy(&p, i) }
+fn via_alias(i int) int { p := Params{}; return read_alias(&p, i) }
+fn main() { println(via_copy(1) + via_alias(2)) }
+')!
+	built := os.exec([@VEXE, '-no-parallel', '-autofree', '-gc', 'none', '-o', c_path, source_path])
+	assert built.exit_code == 0, built.output
+	source := os.read_file(c_path)!
+	copy_body := fixed_array_borrow_body(source, 'main__read_copy')
+	assert copy_body.contains('Entry_clone('), copy_body
+	assert fixed_array_borrow_body(source, 'main__via_copy').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'main__via_alias').contains('memdup')
 }
 
 fn test_fixed_array_borrow_summary_does_not_follow_shadowed_function_names() {
@@ -158,9 +226,9 @@ fn main() {
 		'-cc', @CCOMPILER])!
 	for name in ['shadowed_local', 'shadowed_nested', 'shadowed_parameter'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup_noscan('), body
 	}
-	assert !fixed_array_borrow_body(source, 'after_sibling_shadow').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'after_sibling_shadow').contains('memdup')
 	run_fixed_array_borrow_fixture(binary)
 }
 
@@ -214,11 +282,12 @@ fn main() {
 ')!
 	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals'])!
 	// the element address reaches only callees that read through it, two calls deep
-	assert !fixed_array_borrow_body(source, 'elem_borrowed').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'elem_borrowed').contains('memdup')
 	// stored, returned, forwarded to a retainer, or through a recursion not yet known to borrow
 	for name in ['elem_stored', 'elem_returned', 'forwarded_retained', 'recursive_caller'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		// promoted structs without pointers use memdup_noscan, plain fixed arrays memdup
+		assert body.contains('memdup'), body
 	}
 	run_fixed_array_borrow_fixture(binary)
 }
@@ -245,8 +314,8 @@ fn main() {
 ')!
 	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation'])!
 	// specialized during monomorphization, before the callee's body is transformed
-	assert !fixed_array_borrow_body(source, 'generic_borrowed_T_v_int').contains('memdup(')
-	assert fixed_array_borrow_body(source, 'generic_retained_T_v_int').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'generic_borrowed_T_v_int').contains('memdup')
+	assert fixed_array_borrow_body(source, 'generic_retained_T_v_int').contains('memdup_noscan(')
 	run_fixed_array_borrow_fixture(binary)
 }
 
@@ -289,11 +358,11 @@ fn main() {
 ')!
 	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals'])!
 	// an element handed by mut to a borrowing callee, and elements copied into value parameters
-	assert !fixed_array_borrow_body(source, 'by_elem_and_copy').contains('memdup(')
+	assert !fixed_array_borrow_body(source, 'by_elem_and_copy').contains('memdup')
 	// kept by the callee, or passed where the parameter takes the address (voidptr, interface)
 	for name in ['elem_retained', 'voidptr_retained', 'interface_retained'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup'), body
 	}
 	run_fixed_array_borrow_fixture(binary)
 }
@@ -321,7 +390,7 @@ fn main() {
 	// `p[1]` calls the method, which keeps its receiver: the caller's array must outlive the frame
 	for name in ['copy_retained', 'scalar_retained'] {
 		body := fixed_array_borrow_body(source, name)
-		assert body.contains('memdup('), body
+		assert body.contains('memdup_noscan('), body
 	}
 	run_fixed_array_borrow_fixture(binary)
 }

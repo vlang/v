@@ -1,5 +1,8 @@
 module parser
 
+import compress.gzip
+import compress.zlib
+import hash.fnv1a
 import os
 import strconv
 import strings
@@ -12,7 +15,7 @@ import v.token
 import v.util
 
 const max_parse_diagnostics = 100
-const max_assignment_expr_depth = 100
+const max_expr_depth = 100
 const parser_invalid_source_type = flat.source_type_id('invalid')
 
 const inline_sum_type_deprecation = 'inline sum types have been deprecated and will be removed on January 1, 2023 due to complicating the language and the compiler too much; define named sum types with `type Foo = Bar | Baz` instead'
@@ -139,6 +142,7 @@ mut:
 	unsafe_depth                 int      // >0 while parsing an `unsafe` block body
 	defer_unsafe_depth           int      // `unsafe_depth` at the start of the innermost `defer` body
 	nested_block_depth           int      // lexical block depth below the current function body's outer scope
+	in_assign_rhs                bool     // the RHS of an assignment is depth-checked as a whole after parsing
 	comptime_for_vars            []string // active `$for` loop variables; a `$if` that reads one is deferred to unroll time
 	comptime_method_var          string   // innermost active `$for method in Type.methods` loop variable
 	comptime_const_values        map[string]string
@@ -208,6 +212,7 @@ mut:
 	comptime_value_undos              []ComptimeValueUndo
 	comptime_value_scopes             []int
 	pending_flag                      bool
+	parsed_lifetime_names             []u32
 	pending_json_as_number            bool // `@[json_as_number]` seen before the next enum decl
 	pending_params                    bool
 	pending_typedef                   bool
@@ -253,6 +258,7 @@ mut:
 	anonymous_aggregate_scope_file string
 	sql_query_data_aliases         map[string]bool
 	export_records                 []ExportRecord
+	disabled_fn_records            []DisabledFnRecord
 	// The offsets of the `#line` directives of the file that are between statements, or in
 	// skipped code; report_misplaced_line_directives reports the others.
 	accepted_line_directives map[int]bool
@@ -336,14 +342,21 @@ pub fn (mut p Parser) enable_import_diagnostics() {
 	p.check_imports = true
 }
 
-// ExportRecord captures one accepted `@[export: name]` registration in file
-// order. The parallel-parse merge replays worker exports through these records
-// so they can be revalidated against disabled fns from earlier chunks (see
-// merge_parsed_worker), reproducing the serial parse's order-dependent check.
+// ExportRecord retains the source file until the final module name is known.
 struct ExportRecord {
-	name  string
-	qname string
-	value string
+	file   string
+	module string
+	name   string
+	qname  string
+	value  string
+}
+
+// DisabledFnRecord is one `@[if flag ?]` function whose body is compiled out, with
+// the file and the declared module that requalify_function_records needs.
+struct DisabledFnRecord {
+	name   string
+	file   string
+	module string
 }
 
 // LocalBindingUndo keeps a source/AST-owned name for the current lexical scope.
@@ -470,6 +483,7 @@ pub fn (mut p Parser) release_source_storage() {
 	p.local_type_decls_by_block = map[int][]string{}
 	p.local_type_decls_indexed = false
 	p.export_records = []ExportRecord{}
+	p.disabled_fn_records = []DisabledFnRecord{}
 	p.s.src = ''
 	p.s.lit = ''
 	// A kept file text is the whole buffer that the file was parsed from: such a
@@ -878,7 +892,10 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	if p.prefs.is_fmt {
 		p.a.formatter_migrate_json2 = p.prefs.migrate_json2
 		p.a.formatter_file_sources[p.cur_file_id] = stable_src
-		p.collect_formatter_comments(file, stable_src)
+		p.collect_source_comments(file, stable_src)
+	} else if p.prefs.backend in ['js', 'ts'] {
+		// The JS/TS backends carry preceding doc comments into the JSDoc they emit.
+		p.collect_source_comments(file, stable_src)
 	}
 	p.report_misplaced_line_directives()
 	p.collect_scanner_diagnostics()
@@ -1048,7 +1065,9 @@ fn (mut p Parser) vsh_implicit_os_import(ids []flat.NodeId) ?flat.NodeId {
 	})
 }
 
-fn (mut p Parser) collect_formatter_comments(file &token.File, source string) {
+// collect_source_comments records every comment of a file for syntax-preserving
+// tools (vfmt) and for backends that reproduce documentation (js/ts).
+fn (mut p Parser) collect_source_comments(file &token.File, source string) {
 	mut s := scanner.new_scanner(p.prefs, .scan_comments)
 	s.init(file, source)
 	for {
@@ -1896,6 +1915,11 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 	if p.prefs.is_fmt && p.pending_decl_attr_sources.len > 0 {
 		p.a.formatter_sources[int(attr_id)] = p.pending_decl_attr_sources.join('\n')
 	}
+	if p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'deprecated') {
+		// Mirror the attribute on the declaration itself: backends and tools
+		// that only need "is this deprecated" should not scan directives.
+		p.a.nodes[int(id)].flags |= flat.node_flag_deprecated
+	}
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
@@ -2109,14 +2133,15 @@ fn (mut p Parser) fn_decl() flat.NodeId {
 		if p.tok == .dot {
 			qualified_start := name_pos
 			p.next()
-			if name == 'C' || name == 'JS' {
-				// C.func or JS.func
+			if name == 'C' || name == 'JS' || name == 'TS' {
+				// C.func, JS.func or TS.func
 				interop_prefix := name
 				if (p.cur_file.ends_with('.c.v') || p.cur_file.ends_with('.c.vv'))
-					&& interop_prefix == 'JS' && !p.prefs.is_fmt {
-					p.record_diagnostic_span('JS code is not allowed in .c.v files, please move it to a .js.v file',
+					&& interop_prefix in ['JS', 'TS'] && !p.prefs.is_fmt {
+					p.record_diagnostic_span('${interop_prefix} code is not allowed in .c.v files, please move it to a .${interop_prefix.to_lower()}.v file',
 						qualified_start, qualified_start + interop_prefix.len)
-				} else if (p.cur_file.ends_with('.js.v') || p.cur_file.ends_with('.js.vv'))
+				} else if (p.cur_file.ends_with('.js.v') || p.cur_file.ends_with('.js.vv')
+					|| p.cur_file.ends_with('.ts.v') || p.cur_file.ends_with('.ts.vv'))
 					&& interop_prefix == 'C' && !p.prefs.is_fmt {
 					p.record_diagnostic_span('C code is not allowed in .js.v files, please move it to a .c.v file',
 						qualified_start, qualified_start + interop_prefix.len)
@@ -2314,7 +2339,7 @@ fn (mut p Parser) fn_operator_overload(receiver_name string, receiver_type_id u3
 		children_count: flat.child_count(param_ids.len + body_ids.len)
 	})
 	p.record_formatter_param_list_end(id, param_list_end)
-	p.register_pending_export(name)
+	p.register_pending_export(name, disable_body)
 	return id
 }
 
@@ -2535,7 +2560,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		p.record_formatter_param_list_end(id, param_list_end)
 		if is_v_header_decl {
 			// Cached export wrappers still require the program's runtime initializer.
-			p.register_pending_export(name)
+			p.register_pending_export(name, disable_body)
 		} else {
 			p.pending_export = ''
 		}
@@ -2674,7 +2699,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		p.a.formatter_node_ends[int(id)] = formatter_end
 	}
 	p.record_formatter_param_list_end(id, param_list_end)
-	p.register_pending_export(name)
+	p.register_pending_export(name, disable_body)
 	p.register_pending_noreturn(name, interop_prefix)
 	return id
 }
@@ -2761,15 +2786,68 @@ fn method_receiver_type_id(receiver_type u32) u32 {
 	}
 }
 
+// mark_disabled_fn records the qualified name of a function whose body is compiled
+// out. The bare name would also match the functions of other modules.
 fn (mut p Parser) mark_disabled_fn(name string) {
 	if name.len == 0 {
 		return
 	}
-	if p.cur_module.len > 0 && p.cur_module != 'main' && p.cur_module != 'builtin' {
-		qname := if name.starts_with('${p.cur_module}.') { name } else { '${p.cur_module}.${name}' }
-		p.a.disabled_fns[qname] = true
+	p.a.disabled_fns[qualified_decl_name(p.cur_module, name)] = true
+	p.disabled_fn_records << DisabledFnRecord{
+		name:   name
+		file:   p.cur_file
+		module: p.cur_module
 	}
-	p.a.disabled_fns[name] = true
+}
+
+fn qualified_decl_name(module_name string, name string) string {
+	if module_name in ['', 'main', 'builtin'] || name.starts_with('${module_name}.') {
+		return name
+	}
+	return '${module_name}.${name}'
+}
+
+// requalify_function_records keys disabled functions and exports by the final names of their
+// modules. The parser only knows the declared name, `util`. Import resolution
+// renames the module declaration to `b.util` when another module owns that name.
+pub fn (mut p Parser) requalify_function_records() {
+	if p.disabled_fn_records.len == 0 && p.export_records.len == 0 {
+		return
+	}
+	mut file_modules := map[string]string{}
+	for record in p.disabled_fn_records {
+		file_modules[record.file] = record.module
+	}
+	for record in p.export_records {
+		file_modules[record.file] = record.module
+	}
+	for file_id in p.a.file_node_ids {
+		file := p.a.node(flat.NodeId(file_id))
+		if file.children_count == 0 || file.value !in file_modules {
+			continue
+		}
+		for i in 0 .. file.children_count {
+			child := p.a.child_node(file, i)
+			if child.kind == .module_decl {
+				file_modules[file.value] = child.value
+				break
+			}
+		}
+	}
+	if p.disabled_fn_records.all(file_modules[it.file] == it.module)
+		&& p.export_records.all(file_modules[it.file] == it.module) {
+		return
+	}
+	p.a.disabled_fns.clear()
+	for record in p.disabled_fn_records {
+		_, name := p.a.intern_text(qualified_decl_name(file_modules[record.file], record.name))
+		p.a.disabled_fns[name] = true
+	}
+	p.a.export_fn_names.clear()
+	for record in p.export_records {
+		_, name := p.a.intern_text(qualified_decl_name(file_modules[record.file], record.name))
+		p.a.export_fn_names[name] = record.value
+	}
 }
 
 // register_pending_noreturn records a `@[noreturn]` function so the checker's
@@ -2791,26 +2869,20 @@ fn (mut p Parser) register_pending_noreturn(name string, interop_prefix string) 
 	p.pending_noreturn = false
 }
 
-fn (mut p Parser) register_pending_export(name string) {
-	if p.pending_export.len == 0 || name.len == 0 {
+fn (mut p Parser) register_pending_export(name string, disabled bool) {
+	// A different module can still share this declaration's short name.
+	if disabled || p.pending_export.len == 0 || name.len == 0 {
 		p.pending_export = ''
 		return
 	}
-	qname := if p.cur_module.len > 0 && p.cur_module != 'main' && p.cur_module != 'builtin'
-		&& !name.starts_with('${p.cur_module}.') {
-		'${p.cur_module}.${name}'
-	} else {
-		name
-	}
-	if name in p.a.disabled_fns || qname in p.a.disabled_fns {
-		p.pending_export = ''
-		return
-	}
+	qname := qualified_decl_name(p.cur_module, name)
 	p.a.export_fn_names[qname] = p.pending_export
 	p.export_records << ExportRecord{
-		name:  name
-		qname: qname
-		value: p.pending_export
+		file:   p.cur_file
+		module: p.cur_module
+		name:   name
+		qname:  qname
+		value:  p.pending_export
 	}
 	p.pending_export = ''
 }
@@ -3040,7 +3112,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 	name_start := p.tok_pos
 	mut name := p.expect(.name)
 	name_end := name_start + name.len
-	if (name == 'C' || name == 'JS') && p.tok == .dot {
+	if (name == 'C' || name == 'JS' || name == 'TS') && p.tok == .dot {
 		for p.tok == .dot {
 			p.next()
 			name += '.' + p.expect_name_or_keyword()
@@ -3517,6 +3589,12 @@ fn (p &Parser) struct_access_is_modifier() bool {
 		return false
 	}
 	after := lookahead.scan()
+	after_lit := lookahead.lit
+	if after == .name && after_lit == next_lit {
+		// `mut thread thread` names the field `thread`, like `mut i64 i64`,
+		// rather than a field named `mut` of the composite type `thread thread`.
+		return true
+	}
 	if interface_param_token_continues_type(next, next_lit, after) || after == .dot {
 		return false
 	}
@@ -4039,9 +4117,9 @@ fn (mut p Parser) type_decl() flat.NodeId {
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
 	p.next() // skip 'type'
-	// C. or JS. prefix
+	// C., JS. or TS. prefix
 	mut language_prefix := ''
-	if p.tok == .name && (p.lit == 'C' || p.lit == 'JS') {
+	if p.tok == .name && (p.lit == 'C' || p.lit == 'JS' || p.lit == 'TS') {
 		language_prefix = p.lit + '.'
 		p.next()
 		if p.tok == .dot {
@@ -4341,9 +4419,11 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 	// generic params
 	mut generic_params := []string{}
 	mut generic_constraints := []u32{}
+	lifetime_params_start := p.parsed_lifetime_names.len
 	if p.tok == .lsbr {
 		generic_params, generic_constraints = p.parse_generic_params()
 	}
+	interface_lifetimes := p.parsed_lifetimes_since(lifetime_params_start)
 	if p.tok == .semicolon && p.peek() == .lcbr {
 		p.next()
 	}
@@ -4395,10 +4475,11 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			field_name += '.' + p.expect_name_or_keyword()
 		}
 		mut method_generic_params := []string{}
+		method_lifetime_params_start := p.parsed_lifetime_names.len
 		method_generic_start := p.tok_pos
 		if p.tok == .lsbr && p.peek() in [.name, .lifetime] {
 			if p.peek() == .lifetime {
-				// Compiler parsing erases interface method lifetimes; formatter parsing keeps
+				// Keep named lifetimes in metadata. Formatter parsing also keeps
 				// their source-facing generic parameter spelling.
 				lifetime_params := p.parse_generic_param_names()
 				if p.prefs.is_fmt {
@@ -4410,6 +4491,7 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				method_generic_params = p.parse_generic_param_names()
 			}
 		}
+		method_lifetime_params := p.parsed_lifetimes_since(method_lifetime_params_start)
 		if !p.prefs.is_fmt && generic_params.len == 0 && method_generic_params.len > 0 {
 			p.record_diagnostic_span('non-generic interface `${name}` cannot define a generic method',
 				method_generic_start, method_generic_start + 1)
@@ -4464,7 +4546,9 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 						param_name = p.expect_name_or_keyword()
 					}
 				}
+				param_lifetimes_start := p.parsed_lifetime_names.len
 				mut ptype := p.parse_type_name_bytes()
+				param_lifetimes := p.parsed_lifetimes_since(param_lifetimes_start)
 				param_end := p.prev_tok_end
 				// V has no default parameter values: diagnose `=` here instead of
 				// letting the loop re-enter on it and shred the rest of the
@@ -4501,6 +4585,11 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 					}
 					pos:    param_pos
 				})
+				if param_lifetimes != 0 {
+					p.a.nodes[int(param_id)].set_lifetime_syntax(flat.LifetimeSyntax{
+						type_uses: param_lifetimes
+					})
+				}
 				params << param_id
 				p.record_formatter_param_end(param_id, param_end)
 				if p.tok == .comma {
@@ -4513,10 +4602,12 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			param_list_end := p.tok_pos
 			p.check(.rpar) // skip )
 			mut ret_type := u32(0)
+			result_lifetimes_start := p.parsed_lifetime_names.len
 			if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof
 				&& !(is_spec && p.tok == .lcbr) {
 				ret_type = p.parse_type_name()
 			}
+			result_lifetimes := p.parsed_lifetimes_since(result_lifetimes_start)
 			mut clauses := []flat.NodeId{}
 			if is_spec {
 				if p.tok == .semicolon && p.peek() == .lcbr { p.next() }
@@ -4558,6 +4649,12 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				children_count: flat.child_count(method_children.len)
 				pos:            p.span_to(attr_start)
 			})
+			if method_lifetime_params != 0 || result_lifetimes != 0 {
+				p.a.nodes[int(method_id)].set_lifetime_syntax(flat.LifetimeSyntax{
+					parameters: method_lifetime_params
+					type_uses:  result_lifetimes
+				})
+			}
 			ids << method_id
 			p.record_formatter_param_list_end(method_id, param_list_end)
 			if is_unsafe && p.prefs.is_fmt {
@@ -4600,7 +4697,7 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		p.spec_interface_methods[name] = spec_methods
 	}
 	start := p.add_children(ids)
-	return p.add_node(flat.Node{
+	id := p.add_node(flat.Node{
 		kind:           .interface_decl
 		flags:          if is_spec { flat.node_flag_spec_interface } else { u8(0) }
 		op:             if is_pub { .arrow } else { .none }
@@ -4610,6 +4707,10 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		children_count: flat.child_count(ids.len)
 		pos:            p.span_to(interface_start)
 	})
+	if interface_lifetimes != 0 {
+		p.a.nodes[int(id)].set_lifetime_syntax(flat.LifetimeSyntax{ parameters: interface_lifetimes })
+	}
+	return id
 }
 
 fn (mut p Parser) import_stmt() flat.NodeId {
@@ -7717,7 +7818,7 @@ fn (p &Parser) comptime_node_value(id flat.NodeId) ?string {
 
 fn (p &Parser) comptime_node_value_depth(id flat.NodeId, depth int) ?string {
 	// Static-value probing must preserve parser recovery for oversized expressions.
-	if depth > max_assignment_expr_depth || int(id) < 0 || int(id) >= p.a.nodes.len {
+	if depth > max_expr_depth || int(id) < 0 || int(id) >= p.a.nodes.len {
 		return none
 	}
 	node := p.a.nodes[int(id)]
@@ -8713,6 +8814,7 @@ fn (mut p Parser) parse_generic_params() ([]string, []u32) {
 			if p.tok == .comma {
 				expect_name = true
 			} else if expect_name && p.tok == .lifetime {
+				p.parsed_lifetime_names << flat.source_type_id(p.lit[1..])
 				if p.prefs.is_fmt {
 					names << p.lit
 					constraints << u32(0)
@@ -9387,15 +9489,18 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 	apath := p.embed_file_abs_path(rel_path)
 	len := if apath.len > 0 && os.is_file(apath) { int(os.file_size(apath)) } else { 0 }
 	path_value := if int(path_expr) >= 0 { path_expr } else { p.add_val_id(5, rel_path) }
+	// An embedded payload is never re-read from disk, so its absolute path would
+	// only leak the build machine's layout into the binary.
+	needs_runtime_path := !p.embed_file_payload_is_embedded()
 	mut field_ids := [
 		p.embed_file_field('path', path_value),
-		p.embed_file_field('apath', p.add_val_id(5, apath)),
+		p.embed_file_field('apath', p.add_val_id(5, if needs_runtime_path { apath } else { '' })),
 		p.embed_file_field('len', p.add_val_id(1, len.str())),
 	]
-	if payload := p.embed_file_uncompressed_data(apath, embed_start) {
-		field_ids << p.embed_file_field('uncompressed', p.embed_file_payload_cast(payload, flat.source_type_id('&u8')))
+	if payload := p.embed_file_payload(apath, compression_type, embed_start) {
+		field_ids << p.embed_payload_fields(payload)
 	}
-	if compression_type !in ['none', 'zlib'] {
+	if compression_type !in ['none', 'zlib', 'gzip'] {
 		field_ids << p.a.add_node(flat.Node{
 			kind:  .directive
 			value: 'embed_invalid_compression:${compression_type}'
@@ -9412,18 +9517,19 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 	})
 }
 
-// embed_file_uncompressed_data materializes the embedded file's bytes into the AST, so
-// that the generated C carries them and `EmbedFileData.data()` needs no IO. A plain debug
-// build skips it and re-reads `apath` at runtime instead, to keep rebuilds cheap.
-// Portable `-os cross` output cannot do that: `apath` names a directory on the machine
-// that generated the snapshot, and the snapshot is compiled and run somewhere else. That
-// is how `vc/v.c` bootstraps V, so a portable snapshot always embeds the bytes.
+// embed_file_payload_is_embedded reports whether this build carries the embedded
+// files' bytes in the binary instead of re-reading them from `apath` at runtime.
+// A plain debug build reloads them, to keep rebuilds cheap. Portable `-os cross`
+// output cannot do that: `apath` names a directory on the machine that generated
+// the snapshot, and the snapshot is compiled and run somewhere else. That is how
+// `vc/v.c` bootstraps V, so a portable snapshot always embeds the bytes.
 // Freestanding programs have no runtime file reload either, so they always
 // carry their payloads, including in development builds.
-// A build of the compiler embeds them too. The files it embeds are the C headers that it
-// copies into every program, and its source tree changes under it: after a `git pull`,
-// the executable that has to rebuild V would otherwise generate C from the new headers.
-fn (mut p Parser) embed_file_uncompressed_data(apath string, source_start int) ?flat.NodeId {
+// A build of the compiler embeds them too. The files it embeds are the C headers
+// that it copies into every program, and its source tree changes under it: after
+// a `git pull`, the executable that has to rebuild V would otherwise generate C
+// from the new headers.
+fn (p &Parser) embed_file_payload_is_embedded() bool {
 	mut embed := p.prefs.is_prod || p.prefs.output_cross_c || p.prefs.building_v
 		|| 'freestanding' in p.prefs.user_defines
 	if p.prefs.target.os == 'android' {
@@ -9433,24 +9539,84 @@ fn (mut p Parser) embed_file_uncompressed_data(apath string, source_start int) ?
 		// startup. Embed the bytes, like a portable `-os cross` snapshot does.
 		embed = true
 	}
-	if !embed {
+	return embed
+}
+
+// EmbedPayload is the compile time payload of one embedded file. `data` is an
+// embed_payload string literal holding either the file bytes or their compressed
+// form when `compression_type` is not 'none'.
+struct EmbedPayload {
+	data             flat.NodeId
+	compression_type string
+	compressed_len   int
+	// hash is the FNV-1a hash of the uncompressed contents.
+	hash u64
+}
+
+// embed_file_uncompressed_data materializes the embedded file's bytes into the
+// AST, without compression. Development builds, which reload the file from disk,
+// get none. It is the plain entry point used by parser tests; the embed
+// expressions call embed_file_payload instead.
+fn (mut p Parser) embed_file_uncompressed_data(apath string, source_start int) ?flat.NodeId {
+	payload := p.embed_file_payload(apath, 'none', source_start) or { return none }
+	return payload.data
+}
+
+// embed_file_payload materializes an embedded file for this build. When the
+// caller asked for compression and the compressed form is smaller, the payload
+// holds the compressed bytes and the runtime decoder expands them on first use.
+fn (mut p Parser) embed_file_payload(apath string, compression_type string, source_start int) ?EmbedPayload {
+	if !p.embed_file_payload_is_embedded() {
 		return none
 	}
 	if apath.len == 0 || !os.is_file(apath) {
 		p.record_diagnostic_span('cannot embed file "${apath}": not a regular file', source_start, p.prev_tok_end)
 		return none
 	}
-	bytes := os.read_bytes(apath) or {
+	mut bytes := os.read_bytes(apath) or {
 		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
 		return none
 	}
+	mut payload_bytes := bytes
+	mut stored_compression := 'none'
+	mut compressed := []u8{}
+	if compression_type == 'zlib' {
+		compressed = zlib.compress(bytes) or { []u8{} }
+	} else if compression_type == 'gzip' {
+		compressed = gzip.compress(bytes) or { []u8{} }
+	}
+	if compressed.len > 0 && compressed.len < bytes.len {
+		payload_bytes = compressed.clone()
+		stored_compression = compression_type
+	}
 	// Flagged, so that the literal table skips it: only the embed codegen reads
 	// this node, and an interned copy would repeat the payload verbatim.
-	return p.add_node(flat.Node{
-		kind:  .string_literal
-		value: bytes.bytestr().clone()
-		flags: flat.node_flag_embed_payload
-	})
+	return EmbedPayload{
+		data:             p.add_node(flat.Node{
+			kind:  .string_literal
+			value: payload_bytes.bytestr().clone()
+			flags: flat.node_flag_embed_payload
+		})
+		compression_type: stored_compression
+		compressed_len:   if stored_compression == 'none' { 0 } else { payload_bytes.len }
+		hash:             fnv1a.sum64(bytes)
+	}
+}
+
+// embed_payload_fields builds the EmbedFileData fields that carry `payload`.
+fn (mut p Parser) embed_payload_fields(payload EmbedPayload) []flat.NodeId {
+	if payload.compression_type == 'none' {
+		return [
+			p.embed_file_field('uncompressed', p.embed_file_payload_cast(payload.data,
+				flat.source_type_id('&u8'))),
+		]
+	}
+	return [
+		p.embed_file_field('compression_type', p.add_val_id(5, payload.compression_type)),
+		p.embed_file_field('compressed_len', p.add_val_id(1, payload.compressed_len.str())),
+		p.embed_file_field('compressed', p.embed_file_payload_cast(payload.data,
+			flat.source_type_id('&u8'))),
+	]
 }
 
 // embed_file_payload_cast points the payload field at `payload`. The backend
@@ -11498,6 +11664,8 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 		// alone already rules out map literals (a top level `:` disqualifies), and reading one
 		// as a map instead turns its conditions into keys with empty values.
 		rhs_first_node := p.a.nodes.len
+		outer_in_assign_rhs := p.in_assign_rhs
+		p.in_assign_rhs = true
 		rhs := if p.prefs.is_fmt && p.tok == .name && p.lit == 'sql' && p.peek() == .lcbr {
 			// Keep standalone query-data assignments together without treating `sql`
 			// in a control header as the start of a database expression.
@@ -11510,11 +11678,12 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 		} else {
 			p.expr(.lowest)
 		}
+		p.in_assign_rhs = outer_in_assign_rhs
 		// An expression that deep is made of more nodes than that, all of them parsed
 		// just now: nearly every declaration is known to be shallow without a walk.
-		if !p.prefs.is_fmt && p.a.nodes.len - rhs_first_node > max_assignment_expr_depth
-			&& p.expression_depth_exceeds(rhs, max_assignment_expr_depth) {
-			p.record_diagnostic_span('expr level > ${max_assignment_expr_depth}', assign_start,
+		if !p.prefs.is_fmt && p.a.nodes.len - rhs_first_node > max_expr_depth
+			&& p.expression_depth_exceeds(rhs, max_expr_depth) {
+			p.record_diagnostic_span('expr level > ${max_expr_depth}', assign_start,
 				assign_end)
 		}
 		mut rhs_ids := [rhs]
@@ -12566,6 +12735,61 @@ fn (mut p Parser) expr_with_lhs(first flat.NodeId, min_bp token.BindingPower) fl
 	return p.expr_with_lhs_context(first, min_bp, false, false, false, false)
 }
 
+// A statement starting with an identifier treats `<<` as append, whose right
+// side is the whole expression. In a value branch only the final statement
+// yields a value, so it uses ordinary shift precedence. Earlier appends, and
+// branches of statement-form if/match/unsafe, retain their statement grammar.
+fn (mut p Parser) value_branch(id flat.NodeId) flat.NodeId {
+	if int(id) < 0 {
+		return id
+	}
+	node := p.a.node(id)
+	match node.kind {
+		.if_expr, .match_stmt {
+			for i in 1 .. node.children_count {
+				p.value_branch(p.a.child(node, i))
+			}
+		}
+		.block, .match_branch, .expr_stmt {
+			if node.children_count > 0 {
+				p.value_branch(p.a.child(node, node.children_count - 1))
+			}
+		}
+		.infix {
+			if node.op == .left_shift {
+				p.restore_shift_precedence(id)
+			}
+		}
+		else {}
+	}
+	return id
+}
+
+// Rotate a << (b op c) to (a << b) op c down the unparenthesized left
+// spine. Only exponentiation binds more tightly than shift. Reuse both
+// nodes so each child still precedes its parent in the flat tree.
+fn (mut p Parser) restore_shift_precedence(id flat.NodeId) {
+	mut shift_id := id
+	for {
+		shift := p.a.node(shift_id)
+		rhs_id := p.a.child(shift, 1)
+		rhs := p.a.node(rhs_id)
+		if rhs.kind != .infix || rhs.op == .power || rhs.children_count != 2 {
+			break
+		}
+		lhs := p.a.child(shift, 0)
+		middle := p.a.child(rhs, 0)
+		p.a.nodes[int(shift_id)].op = rhs.op
+		p.a.children[shift.children_start] = rhs_id
+		p.a.children[shift.children_start + 1] = p.a.child(rhs, 1)
+		p.a.nodes[int(rhs_id)].op = .left_shift
+		p.a.nodes[int(rhs_id)].pos = token.new_span(shift.pos.id, shift.pos.offset, p.a.node(middle).pos.end)
+		p.a.children[rhs.children_start] = lhs
+		p.a.children[rhs.children_start + 1] = middle
+		shift_id = rhs_id
+	}
+}
+
 fn (mut p Parser) stmt_expr() flat.NodeId {
 	is_stmt_ident := p.tok_can_be_decl_name()
 	lhs := p.prefix_expr(false)
@@ -12573,6 +12797,7 @@ fn (mut p Parser) stmt_expr() flat.NodeId {
 }
 
 fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingPower, is_stmt_ident bool, stop_before_or bool, stop_at_array_element bool, stop_at_struct_field bool) flat.NodeId {
+	nodes_before := p.a.nodes.len
 	mut lhs := first
 	for {
 		// C translations can start a dereference assignment immediately after a
@@ -13099,6 +13324,15 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 			children_count: 2
 		}, lhs)
 	}
+	// A whole expression is complete here. Left-associative chains nest their
+	// operand, so the tree depth grows with the term count even though this loop
+	// is iterative; deep trees overflow the stack of later recursive passes.
+	if min_bp == .lowest && !p.prefs.is_fmt && !p.in_assign_rhs
+		&& p.a.nodes.len - nodes_before > max_expr_depth
+		&& p.expression_depth_exceeds(lhs, max_expr_depth) {
+		node := p.a.nodes[int(lhs)]
+		p.record_diagnostic_span('expr level > ${max_expr_depth}', node.pos.offset, node.pos.end)
+	}
 
 	return lhs
 }
@@ -13499,6 +13733,16 @@ fn sql_result_type(tokens []string) u32 {
 	// transform's model resolution: borrow the row type from the first table a
 	// CTE selects from, so `rows.map(it.field)` type-checks on the result.
 	if tokens[0] == 'with' {
+		last_tokens := tokens[sql_last_statement_start(tokens)..]
+		if last_tokens.len > 1 && last_tokens[0] == 'select' {
+			mut select_start := 1
+			if last_tokens.len > select_start && last_tokens[select_start] == 'distinct' {
+				select_start++
+			}
+			if last_tokens.len > select_start && last_tokens[select_start] == 'count' {
+				return flat.source_type_id('!int')
+			}
+		}
 		for i, tok in tokens {
 			if tok == 'from' && i + 1 < tokens.len {
 				table := sql_table_type_name_from(tokens, i + 1)
@@ -13553,6 +13797,11 @@ fn sql_token_starts_statement(tokens []string, idx int) bool {
 			return idx + 1 < tokens.len && tokens[idx + 1] == 'from'
 		}
 		'select' {
+			// A set operation continues the left-hand SELECT (see sql_token_follows_set_op).
+			if idx > 0 && (tokens[idx - 1] in ['union', 'intersect', 'except']
+				|| (idx >= 2 && tokens[idx - 1] == 'all' && tokens[idx - 2] == 'union')) {
+				return false
+			}
 			return sql_statement_has_top_level_token(tokens, idx + 1, 'from')
 		}
 		else {
@@ -14571,13 +14820,13 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			return p.add(flat.NodeKind.empty)
 		}
 		.key_if {
-			return p.if_stmt()
+			return p.value_branch(p.if_stmt())
 		}
 		.key_match {
 			if p.keyword_token_is_ident_expr() {
 				return p.keyword_ident_expr()
 			}
-			return p.match_stmt(stop_at_struct_field)
+			return p.value_branch(p.match_stmt(stop_at_struct_field))
 		}
 		.key_fn {
 			return p.fn_literal()
@@ -14703,7 +14952,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 		.key_unsafe {
 			unsafe_start := p.span_start()
 			p.next()
-			return p.unsafe_block_stmt(unsafe_start)
+			return p.value_branch(p.unsafe_block_stmt(unsafe_start))
 		}
 		.ellipsis {
 			// spread: ...expr
@@ -18637,7 +18886,18 @@ fn (mut p Parser) consume_lifetime_type_param() string {
 	}
 	lifetime := p.lit
 	p.next()
+	p.parsed_lifetime_names << flat.source_type_id(lifetime[1..])
 	return lifetime
+}
+
+fn (p &Parser) parsed_lifetimes_since(start int) u32 {
+	if start == p.parsed_lifetime_names.len {
+		return 0
+	}
+	if start + 1 == p.parsed_lifetime_names.len {
+		return p.parsed_lifetime_names[start]
+	}
+	return flat.source_type_id(p.parsed_lifetime_names[start..].map(flat.source_type_name(it)).join(','))
 }
 
 fn lifetime_type_text(lifetime string, typ string) string {

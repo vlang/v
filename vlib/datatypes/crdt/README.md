@@ -428,3 +428,28 @@ println(a.values()) // ['base', 'from_b', 'from_a']
 a.delete_at(0) or { panic(err) }
 println(a.values()) // ['from_b', 'from_a']
 ```
+
+#### TextCRDT (Collaborative Text)
+A collaborative text CRDT built on `RGA[rune]`. Positions and lengths are rune
+indices, so edits never split a UTF-8 code point. `insert(index, text)` inserts
+text at a rune position and `delete(index, length)` removes a rune range; both
+error when out of bounds. `to_string()`, `len()`, `is_empty()`, and `id()`
+inspect the text. `merge(other)` is commutative, associative, and idempotent, and
+`==` compares the internal RGA state. Concurrent insertions at the same position
+are ordered deterministically, and deletions keep tombstones so concurrent
+insertions anchored on deleted text remain in place.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_text_crdt_with_id('node_a')
+mut b := crdt.new_text_crdt_with_id('node_b')
+
+a.insert(0, 'hello') or { panic(err) }
+b.merge(&a)
+a.insert(5, '!') or { panic(err) }
+b.delete(0, 1) or { panic(err) }
+
+a.merge(&b)
+println(a.to_string()) // 'ello!'
+```

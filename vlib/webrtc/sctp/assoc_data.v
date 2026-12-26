@@ -174,6 +174,7 @@ pub fn (mut a Association) recv(timeout time.Duration) !Message {
 					}
 				}
 			}
+			a.charge_early_delivery(message)
 			return message
 		}
 		timeout {
@@ -198,6 +199,7 @@ pub fn (mut a Association) try_recv() ?Message {
 				// The zero value of a closed channel, not a message: see recv.
 				return none
 			}
+			a.charge_early_delivery(message)
 			return message
 		}
 		else {
@@ -205,6 +207,50 @@ pub fn (mut a Association) try_recv() ?Message {
 		}
 	}
 	return none
+}
+
+// enable_manual_release makes subsequent receives retain their window space
+// until release. Call it before starting the sole reader of an association.
+// Repeated calls leave the existing accounting unchanged.
+pub fn (mut a Association) enable_manual_release() {
+	a.mu.lock()
+	defer { a.mu.unlock() }
+	if !a.manual_release {
+		// Packets already in the delivery channel were discharged on enqueue.
+		// The held backlog and all future packets are still charged.
+		a.early_deliveries = a.delivered.len
+		a.manual_release = true
+	}
+}
+
+// charge_early_delivery restores the cost of data queued before the switch.
+// Notifications occupy a channel slot too, but have no receive-window cost.
+fn (mut a Association) charge_early_delivery(message Message) {
+	a.mu.lock()
+	defer { a.mu.unlock() }
+	if a.early_deliveries > 0 {
+		a.early_deliveries--
+		if message.event == .data {
+			a.receive_buffered += u32(message.data.len) + message_overhead
+		}
+	}
+}
+
+// release gives back the receive window space of messages taken from recv or try_recv.
+// bytes is the total length of their data.
+//
+// Reset events are not charged and must not be counted.
+// Enable this with Config.manual_release or enable_manual_release.
+pub fn (mut a Association) release(bytes int, messages int) {
+	a.mu.lock()
+	defer {
+		a.mu.unlock()
+	}
+	if !a.manual_release || a.closed || a.state == .aborted {
+		return
+	}
+	a.discharge(u32(bytes) + u32(messages) * message_overhead)
+	a.announce_window()
 }
 
 // fill_congestion_window moves queued chunks into flight, as far as the
@@ -328,7 +374,17 @@ fn (mut a Association) handle_data(data Data) ! {
 	in_sequence := data.tsn == a.last_received_tsn + 1
 	closes_gap := in_sequence && a.out_of_order.len > 0
 	if !closes_gap {
-		if u32(data.user_data.len) > a.available_receive_window()
+		// A window-sized message must be able to finish before any application
+		// read can return its space. Allow one overhead of slack on the first
+		// whole message or a final fragment, provided its nonempty payload fits.
+		finishing := in_sequence && data.end
+		can_use_reserve := data.user_data.len > 0 && (!data.beginning || a.receive_buffered == 0)
+		cost := u32(data.user_data.len) + if finishing && !can_use_reserve {
+			message_overhead
+		} else {
+			u32(0)
+		}
+		if cost > a.available_receive_window()
 			|| a.out_of_order.len >= max_out_of_order {
 			// The peer was told there is no room. Dropping is what makes that
 			// advertisement mean something; a sender that respects it has
@@ -407,13 +463,16 @@ fn (mut a Association) forward(message Message) {
 		a.abort('too many unread stream reset notifications')
 		return
 	}
+	if message.event == .data {
+		a.receive_buffered += message_overhead
+	}
 	if a.held_len() > 0 {
 		a.hold_message(message)
 		return
 	}
 	select {
 		a.delivered <- message {
-			a.discharge(u32(message.data.len))
+			a.discharge_delivered(message)
 		}
 		else {
 			// The application is not keeping up. Dropping here would break the
@@ -434,17 +493,20 @@ fn (mut a Association) hold_message(message Message) {
 // already hold the mutex.
 fn (mut a Association) drain_held() {
 	a.mu.lock()
-	a.drain_held_locked()
+	if a.drain_held_locked() {
+		a.announce_window()
+	}
 	a.mu.unlock()
 }
 
 // drain_held_locked moves as much of the backlog into the delivery queue as it
-// will take, oldest first. The caller must hold the mutex.
-fn (mut a Association) drain_held_locked() {
+// will take, oldest first, and reports whether any moved. The caller must hold
+// the mutex.
+fn (mut a Association) drain_held_locked() bool {
 	if a.closed {
 		// A closed association delivers nothing. What is still queued belongs to
 		// one that has ended and the channel it would go to is closed.
-		return
+		return false
 	}
 	mut moved := 0
 	for a.held_head + moved < a.held.len {
@@ -455,7 +517,7 @@ fn (mut a Association) drain_held_locked() {
 				// Leaving through the backlog is still leaving. Without this the
 				// bytes stay charged for the lifetime of the association and the
 				// window shrinks by every message that ever had to wait.
-				a.discharge(u32(message.data.len))
+				a.discharge_delivered(message)
 				if message.event != .data { a.resets.held-- }
 				a.held[index] = Message{}
 				moved++
@@ -466,13 +528,14 @@ fn (mut a Association) drain_held_locked() {
 		}
 	}
 	if moved == 0 {
-		return
+		return false
 	}
 	a.held_head += moved
 	if a.held_head * 2 >= a.held.len {
 		a.held = a.held[a.held_head..].clone()
 		a.held_head = 0
 	}
+	return true
 }
 
 // held_len is how many messages are still waiting. a.held keeps a delivered
@@ -501,9 +564,10 @@ fn (mut a Association) schedule_sack(now bool) {
 
 // build_sack assembles the acknowledgement for the current receive state.
 fn (mut a Association) build_sack() RawChunk {
+	a.advertised_window = a.window_to_advertise()
 	mut sack := Sack{
 		cumulative_tsn_ack:         a.last_received_tsn
-		advertised_receiver_window: a.available_receive_window()
+		advertised_receiver_window: a.advertised_window
 		duplicate_tsns:             a.seen_duplicates.clone()
 	}
 	a.seen_duplicates.clear()
@@ -566,6 +630,29 @@ fn (a &Association) available_receive_window() u32 {
 	return a.my_receive_window - a.receive_buffered
 }
 
+fn (a &Association) window_to_advertise() u32 {
+	available := a.available_receive_window()
+	return if available > message_overhead { available - message_overhead } else { u32(0) }
+}
+
+// announce_window tells the peer about a reopened window. Without it a sender
+// that found the window full only learns of the room from its next probe. Small
+// openings are not announced to avoid a SACK for every message read.
+fn (mut a Association) announce_window() {
+	window := a.window_to_advertise()
+	threshold := min_u32(u32(a.transport.max_write()), a.my_receive_window / 2)
+	if window > a.advertised_window && window - a.advertised_window >= threshold {
+		a.schedule_sack(true)
+		a.flush()
+	}
+}
+
+fn (mut a Association) discharge_delivered(message Message) {
+	if message.event == .data && !a.manual_release {
+		a.discharge(u32(message.data.len) + message_overhead)
+	}
+}
+
 // discharge removes bytes from the receive accounting once they are no longer
 // retained.
 //
@@ -589,6 +676,7 @@ fn (mut a Association) handle_sack(sack Sack) {
 	}
 	a.peer_cumulative_ack = sack.cumulative_tsn_ack
 	a.peer_receive_window = sack.advertised_receiver_window
+	a.last_sack_at = time.now()
 	a.release_abandoned(sack.cumulative_tsn_ack)
 	if tsn_before(sack.cumulative_tsn_ack, a.forward_point) {
 		// The peer is still behind the point it was told to skip to, so its
@@ -639,13 +727,93 @@ fn (mut a Association) handle_sack(sack Sack) {
 			tsn++
 		}
 	}
+	a.track_refused()
 	a.count_missing_reports(sack)
 
 	if have_sample {
+		if a.min_rtt == 0 || rtt_sample < a.min_rtt {
+			a.min_rtt = rtt_sample
+		}
 		a.update_rto(rtt_sample)
 	}
 	a.grow_congestion_window(newly_acked)
+	a.resend_refused()
 	a.fill_congestion_window()
+}
+
+@[inline]
+fn (a &Association) peer_has_no_room(chunk InflightChunk) bool {
+	return u32(chunk.data.user_data.len) > a.peer_receive_window
+}
+
+// track_refused must run on every SACK, after acknowledged chunks are removed.
+// Otherwise it would mark them as refused. The caller must hold the mutex.
+fn (mut a Association) track_refused() {
+	mut held_back := false
+	for tsn, mut chunk in a.inflight {
+		if chunk.acked || !a.peer_has_no_room(chunk) {
+			continue
+		}
+		held_back = true
+		if !chunk.refused && a.last_sack_at - chunk.sent_at >= a.min_rtt {
+			chunk.refused = true
+			a.inflight[tsn] = chunk
+		}
+	}
+	if !held_back && a.rto_before_probing > 0 {
+		a.rto = a.rto_before_probing
+		a.rto_before_probing = 0
+	}
+}
+
+// resend_refused may leave some chunks refused when the windows are too small
+// for all of them. The SACKs for the ones it sends bring it back for the rest.
+// The caller must hold the mutex.
+fn (mut a Association) resend_refused() {
+	mut refused := []u32{}
+	mut outstanding := u32(0)
+	for tsn, chunk in a.inflight {
+		if chunk.acked {
+			continue
+		}
+		if chunk.refused {
+			refused << tsn
+		} else {
+			outstanding += u32(chunk.data.user_data.len)
+		}
+	}
+	if refused.len == 0 {
+		return
+	}
+	refused.sort_with_compare(fn (x &u32, y &u32) int {
+		return if tsn_before(*x, *y) { -1 } else { 1 }
+	})
+	limit := min_u32(a.peer_receive_window, a.congestion_window)
+	now := time.now()
+	for tsn in refused {
+		mut chunk := a.inflight[tsn] or { continue }
+		size := u32(chunk.data.user_data.len)
+		if a.peer_has_no_room(chunk) || (outstanding > 0 && outstanding + size > limit) {
+			break
+		}
+		if a.should_abandon(chunk) {
+			a.abandon_message(tsn)
+			continue
+		}
+		outstanding += size
+		chunk.refused = false
+		chunk.retransmits++
+		chunk.uncounted++
+		chunk.missing_reports = 0
+		chunk.sent_at = now
+		a.inflight[tsn] = chunk
+		a.control_queue << RawChunk{
+			typ:   chunk.data.chunk_type()
+			flags: chunk.data.flags()
+			value: chunk.data.marshal() or { continue }
+		}
+	}
+	a.advance_forward_point()
 }
 
 // count_missing_reports marks chunks the peer has now reported missing more
@@ -692,6 +860,9 @@ fn (mut a Association) count_missing_reports(sack Sack) {
 		}
 		chunk.missing_reports = 0
 		chunk.retransmits++
+		if a.peer_has_no_room(chunk) {
+			chunk.uncounted++
+		}
 		chunk.sent_at = time.now()
 		a.inflight[tsn] = chunk
 		a.control_queue << RawChunk{
@@ -723,8 +894,19 @@ fn (mut a Association) expire_retransmissions() {
 		return
 	}
 
+	mut lost := false
+	mut probed := false
 	for tsn in expired {
 		mut chunk := a.inflight[tsn] or { continue }
+		// Resending into a full window is not a sign of loss while the peer keeps
+		// sending SACKs (RFC 9260 section 6.1). A silent peer must still reach the
+		// retransmission limit.
+		probe := a.last_sack_at > chunk.sent_at && a.peer_has_no_room(chunk)
+		if probe {
+			probed = true
+		} else {
+			lost = true
+		}
 		if a.should_abandon(chunk) {
 			// Partial reliability: give up on this message rather than the
 			// association, and tell the peer so its stream does not stall
@@ -732,7 +914,10 @@ fn (mut a Association) expire_retransmissions() {
 			a.abandon_message(tsn)
 			continue
 		}
-		if chunk.retransmits >= a.config.max_retransmits {
+		if probe {
+			chunk.uncounted++
+			chunk.refused = true
+		} else if chunk.retransmits - chunk.uncounted >= a.config.max_retransmits {
 			a.abort('TSN ${tsn} was retransmitted ${chunk.retransmits} times without acknowledgement')
 			return
 		}
@@ -749,9 +934,14 @@ fn (mut a Association) expire_retransmissions() {
 
 	// A timeout is the strong signal of congestion, so the window collapses to
 	// one packet and the timer doubles (RFC 4960 sections 6.3.3 and 7.2.3).
-	a.slow_start_threshold = max_u32(a.congestion_window / 2, u32(4 * a.transport.max_write()))
-	a.congestion_window = u32(a.transport.max_write())
-	a.bytes_acked = 0
+	if lost {
+		a.slow_start_threshold = max_u32(a.congestion_window / 2, u32(4 * a.transport.max_write()))
+		a.congestion_window = u32(a.transport.max_write())
+		a.bytes_acked = 0
+	}
+	if probed && a.rto_before_probing == 0 {
+		a.rto_before_probing = a.rto
+	}
 	a.rto = min_duration(a.rto * 2, a.config.rto_max)
 	a.log.debug('retransmission timeout: ${expired.len} chunks expired, rto now ${a.rto.milliseconds()}ms')
 	a.advance_forward_point()

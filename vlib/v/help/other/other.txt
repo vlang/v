@@ -43,6 +43,8 @@ Other less frequently used commands supported by V include:
   pbgen            Generate V protobuf codecs and gRPC service declarations
                    from .proto schemas. See `v help pbgen`.
 
+  profile          Inspect or compare -profile reports. See `v help profile`.
+
   setup-freetype   Setup thirdparty freetype on Windows.
 
   skills           List, install, update and remove the agent skills bundled

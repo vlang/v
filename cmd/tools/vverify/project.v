@@ -175,7 +175,12 @@ fn check_project_sources(project VerificationProject) ! {
 	compile_project_snapshot(project, '', '')!
 }
 
-fn compile_project_snapshot(project VerificationProject, backend_function string, build string) !string {
+@[params]
+struct SnapshotOptions {
+	original_root verify.SourceFile
+}
+
+fn compile_project_snapshot(project VerificationProject, backend_function string, build string, options SnapshotOptions) !string {
 	// The process id keeps concurrent runs apart even when their time-seeded
 	// UUIDs coincide.
 	directory := os.join_path(os.temp_dir(), 'v_verify_project_${os.getpid()}_${rand.uuid_v4()}')
@@ -203,6 +208,25 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 	for module_name in project.root_modules {
 		original := project.module_directories[module_name] or { '' }
 		in_place_roots[module_name] = vlib != '' && is_inside(original, vlib)
+	}
+	// An edited vlib root needs its own module copy. Explicit file selection
+	// leaves active siblings out of project.sources, but the checker needs them.
+	original_root := options.original_root
+	if in_place_roots[original_root.module_name] {
+		module_name := original_root.module_name
+		original := project.module_directories[module_name]
+		target := os.join_path(directory, 'vlib', os.path_rel(vlib, original)!)
+		os.mkdir_all(target)!
+		root_paths[module_name] = target
+		in_place_roots[module_name] = false
+		in_place << original_root
+		prefs := pref.new_preferences()
+		for file in pref.get_v_files_from_dir_for_backend_target(original, []string{}, 'c', prefs.target) {
+			if !c_backend_source(file) || os.real_path(file) == original_root.file { continue }
+			snapshot := os.join_path(target, os.file_name(file))
+			os.cp(file, snapshot)!
+			copied[snapshot] = file
+		}
 	}
 	for input in project.sources {
 		if input.signatures_only { continue }
@@ -237,7 +261,15 @@ fn compile_project_snapshot(project VerificationProject, backend_function string
 			return error('--build requires a project outside vlib')
 		}
 		if project.module_directories[module_name] == builtin_root(vlib) {
-			// `builtin_type_errors` checked it when the project was loaded.
+			// Only the original builtin sources were checked at load time.
+			if !in_place_roots[module_name] {
+				target := root_paths[module_name]
+				errors := builtin_type_errors(target)!
+				file := os.real_path(os.join_path(target, os.file_name(original_root.file)))
+				for problem in errors[file] {
+					return error('V type checking failed:\n${original_root.file}:${problem.line}: ${problem.message}')
+				}
+			}
 			if backend_function != '' {
 				return error('the C backend check does not support `builtin`')
 			}

@@ -118,6 +118,10 @@ and what the failures said. Takes the same filters as `v test`, for example a
 				kind:        'string'
 				description: 'Run test files whose path contains any comma-separated fragment, as VTEST_ONLY does.'
 			}
+			'changed':         SchemaProperty{
+				kind:        'string'
+				description: 'Run only tests affected by files changed since this Git ref; an empty string uses HEAD. Omit to run everything.'
+			}
 			'silent':          SchemaProperty{
 				kind:        'boolean'
 				description: 'Hide passing tests. Defaults to\ntrue.'
@@ -138,7 +142,12 @@ fn tool_test_run(ws &Workspace, arguments string) string {
 	args := decode_args(arguments)
 	path := ws.resolve_or_root(args.text('path', '')) or { return error_json(err.msg()) }
 	mut compiler_args := args.list('flags')
-	compiler_args << ['-silent', 'test', path]
+	compiler_args << ['-silent', 'test']
+	if args.has('changed') {
+		base := args.text('changed', '')
+		compiler_args << if base == '' { '--changed' } else { '--changed=${base}' }
+	}
+	compiler_args << path
 	// `VTEST_ONLY` is read by the test runner itself, not by the compiler, so it
 	// has to reach the child through the environment.
 	//

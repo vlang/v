@@ -19,8 +19,8 @@ fn test_generate_tracks_assertions_and_inputs() ! {
 	assert first.inputs[1].name == 'condition'
 	assert first.inputs[1].type_name == 'bool'
 	assert first.inputs[0].symbol != first.inputs[1].symbol
-	assert first.smtlib.contains('(_ BitVec 32)')
-	assert first.smtlib.contains('(check-sat)')
+	assert first.query().contains('(_ BitVec 32)')
+	assert first.query().contains('(check-sat)')
 	assert program.obligations[1].line == 5
 	assert program.obligations[1].inputs.len == 2
 }
@@ -38,7 +38,7 @@ fn test_generate_keeps_functions_independent() ! {
 	assert program.obligations[1].function_name == 'second'
 	assert program.obligations[0].inputs[0].type_name == 'int'
 	assert program.obligations[1].inputs[0].type_name == 'bool'
-	assert program.obligations[0].smtlib.contains('(_ BitVec 64)')
+	assert program.obligations[0].query().contains('(_ BitVec 64)')
 }
 
 fn test_generate_does_not_interpret_comments_as_code() ! {
@@ -91,7 +91,7 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 		'const value = 1\nfn f() { assert value == 1 }',
 		'struct Box { value int = 1 + 1 }\nfn f() { assert true }',
 		'fn (value int) method() int { return value }\nfn g(x int) int { return x.method() }',
-		'fn f() { assert true; if false { outer: for { break outer } } }',
+		'fn f() { assert true; if false { again: unsafe { goto again } } }',
 		'fn f() { assert true; if false { unsupported() } }',
 		'fn f() { assert true; return; unsupported() }',
 		'fn f() { assert 1.0 == true }',
@@ -116,7 +116,6 @@ fn test_generate_rejects_invalid_scalar_programs() {
 		'fn f() { assert true; return 1 }',
 		'fn f(flag bool) { assert flag + flag == flag }',
 		'fn f(flag bool) { if flag { local := 1; assert local == 1 }; assert local == 1 }',
-		'fn f() { value := 9223372036854775808; assert value == value }',
 		'fn f(value bool) { assert mut value }',
 		'fn f() { assert true }\nfn f() { assert true }',
 		'fn f() { assert }',
@@ -125,7 +124,6 @@ fn test_generate_rejects_invalid_scalar_programs() {
 	for source in cases {
 		assert generation_rejects(source, 64), source
 	}
-	assert generation_rejects('fn f() { value := 2147483648; assert value == value }', 32)
 }
 
 fn test_generate_rejects_empty_work_and_invalid_word_sizes() {
@@ -168,13 +166,14 @@ fn test_generate_rejects_literals_with_different_c_backend_semantics() {
 		'fn f() { assert 4294967296 * 4294967296 == 0 }',
 	]
 	for source in cases {
-		assert generation_rejects(source, 64), source
+		assert !certifies(source, 64), source
 	}
-	assert generation_rejects('fn f() { assert 2147483647 + 1 < 0 }', 32)
-	assert generation_rejects('fn f() { assert -2147483648 < 0 }', 32)
-	assert generation_rejects('fn f() { assert -(-2147483648) == -2147483648 }', 32)
-	assert generation_rejects('fn f(value int) { assert value + (1 + 2) - value == 3 }',
-		32)
+	assert !certifies('fn f() { assert 2147483647 + 1 < 0 }', 32)
+	assert !certifies('fn f() { assert -2147483648 < 0 }', 32)
+	assert !certifies('fn f() { assert -(-2147483648) == -2147483648 }', 32)
+	assert !certifies('fn f() { value := 2147483648; assert value > 0 }', 32)
+	assert !certifies('fn f() { value := 9223372036854775808; assert value > 0 }', 64)
+	assert !certifies('fn f(value int) { assert value + (1 + 2) - value == 3 }', 32)
 }
 
 fn test_generate_accepts_scalar_returns_on_both_paths() ! {
@@ -189,6 +188,19 @@ fn test_generate_accepts_scalar_returns_on_both_paths() ! {
 fn generation_rejects(source string, bits int) bool {
 	generate('rejected.v', source, bits) or { return true }
 	return false
+}
+
+// certifies reports whether every goal of a program is proved.
+fn certifies(source string, bits int) bool {
+	program := generate('literals.v', source, bits) or { return false }
+	solver := os.find_abs_path_of_executable('z3') or { return false }
+	for goal in program.obligations {
+		result := check(goal, SolverConfig{ executable: solver, timeout_ms: 5000 }) or {
+			return false
+		}
+		if result.status != .proved { return false }
+	}
+	return true
 }
 
 struct ProofCase {

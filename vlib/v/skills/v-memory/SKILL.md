@@ -30,11 +30,12 @@ longer reachable. Every question below only arises when you leave that default.
 **Default**: leave the GC alone. `-gc none` and `-prealloc` are not performance
 switches; they remove the collector and move the responsibility to you.
 
-## The three modes
+## The modes
 
 ```bash
 v run main.v                    # Boehm tracing GC
 v -gc none -prod main.v         # no collector at all
+v -gc vgc -prod main.v          # V's own mark-and-sweep collector
 v -prealloc -prod main.v        # arena allocation
 ```
 
@@ -42,6 +43,7 @@ v -prealloc -prod main.v        # arena allocation
 | --- | --- | --- |
 | Boehm (default) | unreachable memory | tracing pauses; memory is not returned promptly |
 | `-gc none` | nothing, unless you do | you must free; no cycles; no finalisers |
+| `-gc vgc` | unreachable memory | V's mark-and-sweep; `-d vgc_parallel_mark` marks in parallel |
 | `-prealloc` | everything, at exit | only good for one-shot single-threaded work |
 
 `-gc none` means no cycle collection, so a reference cycle leaks. For a program
@@ -53,18 +55,40 @@ batch-like programs. Do not reach for it in a server.
 
 **Race builds are the exception to all of it.** `-race` uses the C allocator
 and no collector, like `-gc none`: ThreadSanitizer has to see every allocation and
-free, which Boehm and an arena hide. So `-race` rejects `-gc boehm` and
-`-prealloc`, and a race build of a program that relies on the GC will leak; that
-is fine for a test run. It also needs `clang` or `gcc` with the
-ThreadSanitizer runtime, and prefers `clang`, because gcc does not instrument
-copies of whole struct values such as strings and arrays, so it misses races on
-them.
+free, which Boehm and an arena hide. So `-race` rejects every other `-gc` mode,
+including `-gc boehm` and `-gc vgc`, and `-prealloc`, and a race build of a
+program that relies on the GC will leak; that is fine for a test run. It also
+needs `clang` or `gcc` with the ThreadSanitizer runtime, and prefers `clang`,
+because gcc does not instrument copies of whole struct values such as strings and
+arrays, so it misses races on them.
 
 **Cross-compiled executables are another exception.** They run without a
 collector, except for Linux amd64 executables built on macOS, for which V
 compiles its bundled Boehm. For every other target, an explicit `-gc boehm` is
 rejected, and the default prints a warning. Build natively for the target to
 keep the GC.
+
+## Declaring a memory model in `v.mod`
+
+Set `memory` in `v.mod` to state whether a project needs a collector. Valid
+values are `'gc'`, `'none'`, `'nogc'`, `'freestanding'` and `''` (unspecified,
+the default). Unknown values are parse errors.
+
+```v
+import v.vmod
+
+fn main() {
+	manifest := vmod.decode("Module { name: 'app' memory: 'none' }")!
+	assert manifest.memory == 'none'
+}
+```
+
+`v memory [--strict-memory] [dir]` prints the declared model for the root and
+its local dependencies (`unspecified` when missing). In strict mode, a root that
+declares `'none'`, `'nogc'` or `'freestanding'` requires every dependency to
+explicitly declare one of those three models. `'gc'` and `unspecified`
+dependencies fail. A root declaring `'gc'` or leaving `memory` unspecified
+accepts all models.
 
 ## Require an allocator at function boundaries
 
@@ -133,7 +157,7 @@ fn main() {
 ```
 
 Strings created with `.to_owned()` or `.clone()`, ordinary string slices, and the
-`Owned` / `Copy` / `Drop` struct markers participate. Literals and primitives are
+`Owned` / `Copy` / `Drop` / `MustConsume` struct markers participate. Literals and primitives are
 unaffected; arbitrary structs, maps and slices are not tracked as owned on their
 own. `doc/ownership.md` is the reference; `references/OWNERSHIP.md` here is the summary.
 
@@ -170,6 +194,21 @@ fn main() {
 ```
 
 `unsafe` is a block in the language, not a module: there is nothing to import.
+
+`-checked-unsafe` puts the checks back for a hardening build: index bounds are
+still checked inside `unsafe` and `@[direct_array_access]`, and with `-gc none` V
+allocations are tracked, so a double free or a use-after-free panics instead of
+corrupting memory. It is for tests, fuzzing and hardening builds:
+
+```v compile
+fn main() {
+	values := [1, 2, 3]
+	index := 5
+	// `v -checked-unsafe -gc none run main.v` panics here instead of reading
+	// past `values`.
+	_ := unsafe { values[index] }
+}
+```
 
 See `references/UNSAFE.md` for what it does not check and what that costs.
 

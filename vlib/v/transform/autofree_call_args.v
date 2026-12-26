@@ -28,7 +28,89 @@ fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Nod
 	} else {
 		t.call_param_offset_for_node(name, call, params)
 	}
+	if !variadic { t.mark_call_borrowed_fields(id, call, name, params, offset) }
 	return t.autofree_call_arg_types(id, call, name, params, offset, if variadic { 0 } else { -1 })
+}
+
+// mark_call_borrowed_fields records the arrays that a struct literal argument reads from locals, if
+// the callee only borrows the struct. Such a field can hold a slice, the same as an array argument.
+// A copy of the slice would have no owner that frees it.
+fn (mut t Transformer) mark_call_borrowed_fields(id NodeId, call Node, name string, params []types.Type, offset int) {
+	for i in 1 .. call.children_count {
+		arg := t.a.node(t.unwrap_parens(t.child(call, i)))
+		// The fields of a trailing `@[params]` struct are still separate arguments here.
+		param_index := if arg.kind == .field_init { params.len - 1 } else { i - 1 + offset }
+		if arg.kind !in [.field_init, .struct_init] || param_index < 0 || param_index >= params.len
+			|| types.unalias_type(params[param_index]) !is types.Struct
+			|| !t.temporary_parameter_borrows(id, name, param_index, params[param_index]) {
+			continue
+		}
+		if arg.kind == .field_init {
+			t.mark_call_borrowed_field(arg)
+			continue
+		}
+		for j in 0 .. arg.children_count {
+			field := t.a.child_node(arg, j)
+			if field.kind == .field_init { t.mark_call_borrowed_field(field) }
+		}
+	}
+}
+
+fn (mut t Transformer) mark_call_borrowed_field(field &Node) {
+	if field.children_count != 1 { return }
+	value := t.first_child(field)
+	if types.unalias_type(t.tc.resolve_type(value)) !is types.Array { return }
+	mut root := t.a.node(t.unwrap_parens(value))
+	if root.kind == .index && root.value == 'range' {
+		root = t.a.node(t.unwrap_parens(t.first_child(root)))
+	}
+	if root.kind == .ident { t.call_borrowed_fields[int(value)] = true }
+}
+
+// autofree_group_trailing_fields returns the call `f(a: x, b: y)` as `f(T{a: x, b: y})` if the
+// caller must free the fields after the call. Otherwise it returns the call as it is.
+fn (mut t Transformer) autofree_group_trailing_fields(id flat.NodeId, call flat.Node) flat.Node {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr
+		|| call.children_count < 2 || t.a.child_node(&call, call.children_count - 1).kind != .field_init {
+		return call
+	}
+	mut first := int(call.children_count) - 1
+	for first > 1 && t.a.child_node(&call, first - 1).kind == .field_init {
+		first--
+	}
+	if t.tc.resolved_call_name(id) == none && int(id) !in t.generic_call_spec_cache { return call }
+	name := t.call_name_for_node(id, call)
+	params := t.concrete_generic_call_param_types(id, call) or {
+		t.call_param_types_for_node(name, call)
+	}
+	if params.len == 0 { return call }
+	param := params.last()
+	if types.unalias_type(param) !is types.Struct { return call }
+	mut fields := []NodeId{cap: int(call.children_count) - first}
+	for i in first .. call.children_count {
+		fields << t.child(call, i)
+	}
+	param_id := param.source_type_id()
+	literal := t.add_with_children(fields, Node{
+		kind:         .struct_init
+		pos:          call.pos
+		source_value: param_id
+		typ:          param_id
+	})
+	mut children := []NodeId{cap: first + 1}
+	for i in 0 .. first {
+		children << t.child(call, i)
+	}
+	children << literal
+	start := t.a.children.len
+	t.a.children << children
+	grouped := Node{
+		...call
+		children_start: start
+		children_count: children.len
+	}
+	drops := t.autofree_call_cleanup_types(id, grouped)
+	return if first < drops.len && drops[first] != 0 { grouped } else { call }
 }
 
 // A propagated interface result used only as a receiver can be released after
@@ -72,12 +154,36 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 	for i in 1 .. call.children_count {
 		param_index := i - 1 + offset
 		arg := t.child(call, i)
+		param_type := params[param_index]
+		field := t.a.node(arg)
+		if field.kind == .field_init {
+			// A single trailing named argument is folded into a struct literal later.
+			// Release its temporary only if the callee cannot retain the struct.
+			if t.cur_fn_value_semantics || field.children_count != 1
+				|| i != call.children_count - 1 || field.value.len == 0
+				|| !t.temporary_parameter_borrows(id, name, param_index, param_type) {
+				continue
+			}
+			struct_id := t.params_struct_type_name(t.semantic_type_name(param_type)) or { continue }
+			field_id := t.tc.struct_field_type_name(struct_id, field.value) or { continue }
+			value := t.a.child(field, 0)
+			if t.tc.resolve_type(value).source_type_id() == field_id
+				&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_id))
+				&& t.tc.ownership_fresh_argument(value, t.autofree_generic_return_spec(value, false))
+				&& t.tc.ownership_call_result_source_args(value).len == 0 {
+				result[i] = field_id
+			}
+			continue
+		}
 		arg_type := t.tc.resolve_type(arg)
-		if params[param_index] is types.Pointer || arg_type is types.Unknown
-			|| arg_type.source_type_id() != params[param_index].source_type_id()
+		// A value argument for a `&T` parameter is passed by its address.
+		value_type := if param_type is types.Pointer { *param_type.base_type } else { param_type }
+		if arg_type is types.Unknown || arg_type is types.Pointer
+			|| (arg_type.source_type_id() != value_type.source_type_id()
+				&& !t.autofree_arg_converts_to_sum(arg_type, param_type))
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
-				&& !t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
+				&& !t.tc.ownership_call_literal_borrows_elements(arg, arg_type)
 				&& t.autofree_temporary_projection_root(arg) == none
 				&& t.tc.ownership_struct_literal_fresh_fields(arg).len == 0
 				&& t.tc.ownership_struct_literal_shallow_fields(arg).len == 0)
@@ -87,11 +193,20 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 		// A temporary array of borrowed elements owns only its buffer.
 		if t.temporary_parameter_borrows(id, name, param_index, params[param_index])
 			|| (t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
-				&& t.tc.ownership_parameter_borrows_array_buffer(name, param_index, params[param_index])) {
+				&& t.tc.ownership_parameter_borrows_array_buffer(name, param_index, params[param_index]))
+			|| t.tc.ownership_call_borrows_literal_fields(arg, name, param_index, params[param_index]) {
 			result[i] = arg_type.source_type_id()
 		}
 	}
 	return result
+}
+
+// autofree_arg_converts_to_sum reports a string or struct argument that the call converts to
+// a sum type. The sum value then shares the storage of the argument, so the temporary of the
+// argument can still own it.
+fn (t &Transformer) autofree_arg_converts_to_sum(arg types.Type, param types.Type) bool {
+	clean := types.unalias_type(arg)
+	return types.unalias_type(param) is types.SumType && (clean is types.String || clean is types.Struct)
 }
 
 fn (t &Transformer) autofree_builtin_split(name string) bool {
@@ -113,7 +228,11 @@ fn (t &Transformer) autofree_builtin_join(name string) bool {
 // Slot zero represents a method receiver, which is nested in the callee selector
 // rather than listed among the call's explicit arguments.
 fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name string, param_type types.Type) u32 {
-	if types.unalias_type(param_type) is types.Pointer { return 0 }
+	// Like an argument, a value receiver of a `&T` method is passed by its address.
+	// temporary_parameter_borrows checks that the method does not keep the reference.
+	clean_param := types.unalias_type(param_type)
+	value_type := if clean_param is types.Pointer { *clean_param.base_type } else { param_type }
+	if types.unalias_type(value_type) is types.Pointer { return 0 }
 	selector_id := t.call_selector_callee_id(call) or { return 0 }
 	selector := t.a.node(selector_id)
 	if selector.children_count != 1 { return 0 }
@@ -122,15 +241,20 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 	receiver_type := t.tc.resolve_type(receiver)
 	receiver_node := t.a.node(t.unwrap_parens(receiver))
 	if receiver_type is types.Unknown || types.unalias_type(receiver_type) is types.Pointer
-		|| receiver_type.source_type_id() != param_type.source_type_id()
+		|| receiver_type.source_type_id() != value_type.source_type_id()
 		|| !t.tc.ownership_type_requires_destruction(receiver_type)
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
 		|| (!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
 			&& !t.autofree_receiver_is_fresh(receiver)
-			&& !t.tc.ownership_call_array_literal_borrows_elements(receiver, receiver_type)
+			&& !t.tc.ownership_call_literal_borrows_elements(receiver, receiver_type)
 			&& !(receiver_node.kind in [.struct_init, .assoc]
 				&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
-			&& t.autofree_temporary_projection_root(receiver) == none)
+			&& t.autofree_temporary_projection_root(receiver) == none
+			// A by-value struct literal can borrow some fields while owning the others.
+			&& (clean_param is types.Pointer || t.tc.ownership_method_returns_receiver(name)
+				|| t.tc.ownership_call_result_source_args(receiver).len > 0
+				|| (t.tc.ownership_struct_literal_fresh_fields(receiver).len == 0
+					&& t.tc.ownership_struct_literal_shallow_fields(receiver).len == 0)))
 		|| (!(receiver_type is types.String && t.autofree_builtin_split(name))
 			&& !(types.unalias_type(receiver_type) is types.Array && t.autofree_builtin_join(name))
 			&& !t.temporary_parameter_borrows(id, name, 0, param_type)
@@ -218,6 +342,9 @@ fn (mut t Transformer) temporary_parameter_borrows(id flat.NodeId, name string, 
 			}
 		}
 	}
+	if typ is types.Pointer {
+		return t.tc.ownership_reference_parameter_borrows_temporary(name, index, typ, template)
+	}
 	return t.tc.ownership_parameter_borrows_temporary(name, index, typ, template)
 }
 
@@ -225,14 +352,19 @@ fn (mut t Transformer) materialize_autofree_call_arg(value NodeId, typ u32, mut 
 	return t.materialize_autofree_call_arg_with_cleanup(value, typ, false, mut drops)
 }
 
-fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value NodeId, typ u32, shallow_array bool, mut drops []NodeId) NodeId {
+fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value NodeId, typ u32, shallow bool, mut drops []NodeId) NodeId {
 	name := t.new_temp('autofree_arg')
 	t.set_var_type(name, typ)
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
 	arg := t.make_ident_typed(name, typ)
-	if shallow_array {
-		t.mark_fn_used('array.free')
-		drops << t.make_call_stmt('array__free', [t.make_prefix(.amp, arg)])
+	if shallow {
+		container := if types.unalias_type(t.tc.parse_type(typ)) is types.Map {
+			'map'
+		} else {
+			'array'
+		}
+		t.mark_fn_used('${container}.free')
+		drops << t.make_call_stmt('${container}__free', [t.make_prefix(.amp, arg)])
 		return arg
 	}
 	$if ownership ? {

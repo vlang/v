@@ -1864,6 +1864,15 @@ fn (t &Transformer) node_type_uncached(id NodeId) u32 {
 				return node_typ
 			}
 		}
+		if node.kind in [.call, .or_expr, .selector, .index]
+			&& t.generic_arg_is_unresolved(resolved_id) {
+			// Before a generic call is rewritten to its specialization, its declared
+			// return type is still open (`T` of `box.get()`), and so is what is read from
+			// it (`box.self().val`). The checker already inferred the concrete one.
+			if checked_id := t.checker_expr_type_name(id) {
+				if !t.generic_arg_is_unresolved(checked_id) { return checked_id }
+			}
+		}
 		return resolved_id
 	}
 	if node.kind == .dump_expr && node.children_count > 0 {

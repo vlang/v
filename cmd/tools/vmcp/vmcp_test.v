@@ -115,6 +115,25 @@ fn mcp_text_of(json_text string) string {
 	return ''
 }
 
+fn test_card_for_builds_a_valid_server_card() {
+	card := card_for('https://example.com/')!
+	card.validate() or { panic(err.msg()) }
+	assert card.remotes.len == 1
+	assert card.remotes[0].url == 'https://example.com/mcp'
+	assert card.remotes[0].supported_protocol_versions == [
+		mcp.protocol_version_2025_11_25,
+		mcp.protocol_version_2026_07_28,
+	]
+}
+
+fn test_card_for_rejects_invalid_public_urls() {
+	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v', 'https://example.com/#top'] {
+		if _ := card_for(url) {
+			assert false, url
+		}
+	}
+}
+
 fn test_server_config_honours_the_protocol_version() {
 	ws := probe_workspace()
 	assert server_config(ws, '').protocol_version == mcp.protocol_version
@@ -745,12 +764,14 @@ fn test_skills_lists_the_catalog_and_the_install_state() {
 }
 
 fn test_bundled_skills_are_published_as_resources() {
-	// register_resources registers every bundled skill through the Skills
-	// extension; a collision, a bad SKILL.md frontmatter or an unreadable file
-	// would fail here. The mcp module's own tests cover the served wire shape.
+	// register_selected_resources registers every bundled skill through the
+	// Skills extension; a collision, a bad SKILL.md frontmatter or an unreadable
+	// file would fail here. The mcp module's own tests cover the served wire
+	// shape.
 	ws := probe_workspace()
 	mut server := mcp.new_server(server_config(ws, ''))
-	register_resources(mut server, ws) or { panic(err) }
+	selection := parse_resource_selection([], [], false) or { panic(err) }
+	register_selected_resources(mut server, ws, selection) or { panic(err) }
 	assert skills.catalog(ws.vroot).len > 0
 }
 
@@ -1899,6 +1920,26 @@ fn test_print_keeps_scope_and_creation_restrictions() {
 	assert !os.exists(path)
 }
 
+// `--` hands the rest of the command line to `mcp serve` verbatim, so an
+// option the installer has never heard of still reaches the server.
+fn test_install_passes_serve_options_through() {
+	h := find_harness('opencode') or { panic('the opencode harness is missing') }
+	path := config_fixture('serveargs', '{"mcp":{}}')!
+	serve_args := ['--resource', 'v://help/test', '--docs', 'docs/**/*.md']
+	rendered := print_one(h, path, false, ...serve_args)
+	mut at := 0
+	for arg in serve_args {
+		found := rendered.index_after(arg, at) or { -1 }
+		assert found >= 0, '${arg} is missing or out of order: ${rendered}'
+		at = found + arg.len
+	}
+	written_args := ['--resource', 'v://help/test']
+	write_entry(h, path, false, ...written_args)!
+	written := read_config(path)
+	assert written.contains('--resource'), written
+	assert written.contains('v://help/test'), written
+}
+
 fn test_server_entry_escapes_control_bytes() {
 	exe := 'C:\\tools\\v\n\t\r"\x01.exe'
 	args := ['mcp', 'serve', 'line\nbreak', '\x00\x1f']
@@ -2788,6 +2829,28 @@ fn test_affected_tracks_deleted_modules_by_exact_directory() {
 	assert bad.contains('Could not determine changes'), bad
 }
 
+// `changed` narrows a `v_test_run` to the tests a Git change can reach, the
+// same selection `v_affected` reports. two_test.v asserts false, so a run that
+// does not select it exits 0, while one that runs it exits 1.
+fn test_test_run_changed_runs_only_affected_tests() {
+	root := git_affected_root('test_changed')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	dir := os.join_path(root, 'changed')
+	os.mkdir_all(dir)!
+	one := os.join_path(dir, 'one_test.v')
+	os.write_file(one, 'module changed\n\nfn test_one() {\n\tassert true\n}\n')!
+	os.write_file(os.join_path(dir, 'two_test.v'),
+		'module changed\n\nfn test_two() {\n\tassert false\n}\n')!
+	git_commit_all(root)
+	os.write_file(one, 'module changed\n\nfn test_one() {\n\tassert true\n}\n// modified\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_test_run', '{"path": "changed", "changed": ""}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
+}
+
 // verify_spec returns the catalogue entry for `v_verify`.
 fn verify_spec() ToolSpec {
 	for spec in tool_specs() {
@@ -2833,6 +2896,19 @@ fn test_v_verify_rejects_client_executables() {
 	assert answer.contains('solver executables must be configured on the server'), answer
 	invalid := call_tool_on(ws, 'v_verify', '{"path": "contract.v", "solver_kind": "other"}')
 	assert invalid.contains('solver_kind must be z3 or cvc5'), invalid
+}
+
+fn test_v_verify_validates_version_paths_and_requirements() {
+	ws := probe_workspace()
+	os.write_file(probe_path('guard.v'), 'module main\nfn f(x int) int { return x }')!
+	missing := call_tool_on(ws, 'v_verify', '{"path":"guard.v","against":"missing_old.v"}')
+	assert missing.contains('workspace file'), missing
+	invalid := call_tool_on(ws, 'v_verify', '{"path":"guard.v","require":"--repair"}')
+	assert invalid.contains('invalid verification requirements'), invalid
+	if solver_path() == '' { return }
+	proposal := call_tool_on(ws, 'v_verify', '{"path":"guard.v","only":"f","infer_contracts":true,"require":"no_io"}')
+	assert proposal.contains('"edits_verified":true'), proposal
+	assert proposal.contains('ensures result == (x)'), proposal
 }
 
 fn test_v_verify_proves_a_contract_with_a_solver() {

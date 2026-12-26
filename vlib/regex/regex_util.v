@@ -48,7 +48,7 @@ pub fn (re &RE) get_group_bounds_by_name(group_name string) (int, int) {
 	return -1, -1
 }
 
-// get_group_by_name get a group boundaries by its name
+// get_group_by_name get a group string by its name
 pub fn (re &RE) get_group_by_name(in_txt string, group_name string) string {
 	if group_name in re.group_map {
 		tmp_index := re.group_map[group_name] - 1
@@ -74,7 +74,7 @@ pub fn (re &RE) get_group_by_id(in_txt string, group_id int) string {
 	return ''
 }
 
-// get_group_by_id get a group boundaries by its id
+// get_group_bounds_by_id get a group boundaries by its id
 pub fn (re &RE) get_group_bounds_by_id(group_id int) (int, int) {
 	if group_id < re.group_count {
 		index := group_id * 2
@@ -122,9 +122,36 @@ pub fn (re &RE) get_group_list() []Re_group {
 * Matchers
 *
 ******************************************************************************/
+// literal_fastpath_ok reports whether the compiled program can be matched with
+// direct byte searches instead of the bytecode VM. Debug logging and flags that
+// alter byte matching still use the VM.
+@[inline]
+fn (re &RE) literal_fastpath_ok() bool {
+	return re.literal_only && re.debug == 0 && re.literal.len > 0
+		&& (re.flag & literal_flags_mask) == 0
+}
+
 // match_string Match the pattern with the in_txt string
 @[direct_array_access]
 pub fn (re &RE) match_string(in_txt string) (int, int) {
+	if re.literal_fastpath_ok() {
+		if in_txt.starts_with(re.literal) {
+			end := re.literal.len
+			ok, _ := re.check_anchors(in_txt, 0, end)
+			if ok {
+				return 0, end
+			}
+			return no_match_found, 0
+		}
+		// The VM reports how many bytes matched before the first mismatch as
+		// the end offset on failure, so keep that result identical here.
+		limit := if in_txt.len < re.literal.len { in_txt.len } else { re.literal.len }
+		mut k := 0
+		for k < limit && in_txt[k] == re.literal[k] {
+			k++
+		}
+		return no_match_found, k
+	}
 	unsafe {
 		start, mut end := re.match_base(in_txt.str, in_txt.len)
 		if end > in_txt.len {
@@ -144,6 +171,13 @@ pub fn (re &RE) match_string(in_txt string) (int, int) {
 
 // matches_string Checks if the pattern matches the in_txt string
 pub fn (re &RE) matches_string(in_txt string) bool {
+	if re.literal_fastpath_ok() {
+		if !in_txt.starts_with(re.literal) {
+			return false
+		}
+		ok, _ := re.check_anchors(in_txt, 0, re.literal.len)
+		return ok
+	}
 	start, _ := re.match_string(in_txt)
 	return start != no_match_found
 }
@@ -170,55 +204,56 @@ fn (re &RE) check_anchors(in_txt string, start int, end int) (bool, bool) {
 	return true, false
 }
 
-/*
-// find internal implementation HERE for reference do not remove!!
-@[direct_array_access]
-fn (mut re RE) find_imp(in_txt string) (int,int) {
-	old_flag := re.flag
-	re.flag |= f_src  // enable search mode
-
-	start, mut end := re.match_base(in_txt.str, in_txt.len)
-	//print("Find [${start},${end}] '${in_txt[start..end]}'")
-	if end > in_txt.len {
-		end = in_txt.len
+// find_literal searches a literal-only program starting at byte offset `from`,
+// checking the same anchors as the bytecode find loop.
+fn (mut re RE) find_literal(in_txt string, from int) (int, int) {
+	re.reset()
+	mut pos := in_txt.index_after_(re.literal, from)
+	for pos >= 0 {
+		end := pos + re.literal.len
+		ok, stop_scan := re.check_anchors(in_txt, pos, end)
+		if ok {
+			return pos, end
+		}
+		if stop_scan {
+			break
+		}
+		pos = in_txt.index_after_(re.literal, pos + 1)
 	}
-	re.flag = old_flag
-
-	if start >= 0 && end > start {
-		return start, end
-	}
-	return no_match_found, 0
+	return -1, -1
 }
-*/
+
+// scan_from tries to match in_txt starting at byte offset i, validating anchors
+// against the whole string. It returns the absolute match bounds, whether a
+// valid match was found, and whether scanning should stop early.
+@[direct_array_access; inline]
+fn (mut re RE) scan_from(in_txt string, i int) (int, int, bool, bool) {
+	unsafe {
+		s, e := re.match_base(in_txt.str + i, in_txt.len - i)
+		if s < 0 || e < s {
+			return -1, -1, false, false
+		}
+		abs_start := i + s
+		abs_end := i + e
+		ok, stop_scan := re.check_anchors(in_txt, abs_start, abs_end)
+		if !ok {
+			return -1, -1, false, stop_scan
+		}
+		return abs_start, abs_end, true, false
+	}
+}
 
 // find try to find the first match in the input string
 @[direct_array_access]
 pub fn (mut re RE) find(in_txt string) (int, int) {
-	// old_flag := re.flag
-	// re.flag |= f_src  // enable search mode
-
+	if re.literal_fastpath_ok() {
+		return re.find_literal(in_txt, 0)
+	}
 	mut i := 0
 	for i <= in_txt.len {
-		mut s := -1
-		mut e := -1
-		unsafe {
-			// tmp_str := tos(in_txt.str + i, in_txt.len - i)
-			// println("Check: [${tmp_str}]")
-			s, e = re.match_base(in_txt.str + i, in_txt.len - i)
-
-			if s >= 0 && e >= s {
-				abs_start := i + s
-				abs_end := i + e
-				ok, stop_scan := re.check_anchors(in_txt, abs_start, abs_end)
-				if !ok {
-					if stop_scan {
-						break
-					}
-					i++
-					continue
-				}
-				// println("find match in: ${i+s},${i+e} [${in_txt[i+s..i+e]}]")
-				// re.flag = old_flag
+		abs_start, abs_end, ok, stop_scan := re.scan_from(in_txt, i)
+		if ok {
+			unsafe {
 				mut gi := 0
 				for gi < re.groups.len {
 					if re.groups[gi] >= 0 {
@@ -226,18 +261,26 @@ pub fn (mut re RE) find(in_txt string) (int, int) {
 					}
 					gi++
 				}
-				return abs_start, abs_end
 			}
-			i++
+			return abs_start, abs_end
 		}
+		if stop_scan {
+			break
+		}
+		i++
 	}
-	// re.flag = old_flag
 	return -1, -1
 }
 
-// find try to find the first match in the input string strarting from start index
+// find_from try to find the first match in the input string starting from start index
 @[direct_array_access]
 pub fn (mut re RE) find_from(in_txt string, start int) (int, int) {
+	if start < 0 {
+		return -1, -1
+	}
+	if re.literal_fastpath_ok() {
+		return re.find_literal(in_txt, start)
+	}
 	old_flag := re.flag
 	// re.flag |= f_src // enable search mode
 
@@ -256,7 +299,6 @@ pub fn (mut re RE) find_from(in_txt string, start int) (int, int) {
 			s, e = re.match_string(tmp_str)
 		}
 		//------------------------
-		// s,e = re.find_imp(in_txt[i..])
 		//------------------------
 		if s >= 0 && e >= s {
 			abs_start := i + s
@@ -297,51 +339,26 @@ pub fn (mut re RE) find_from(in_txt string, start int) (int, int) {
 // ```
 @[direct_array_access]
 pub fn (mut re RE) find_all(in_txt string) []int {
-	// old_flag := re.flag
-	// re.flag |= f_src // enable search mode
-
 	mut i := 0
 	mut res := []int{}
 
 	for i <= in_txt.len {
-		mut s := -1
-		mut e := -1
-		unsafe {
-			// tmp_str := in_txt[i..]
-			// tmp_str := tos(in_txt.str + i, in_txt.len - i)
-			// println("Check: [${tmp_str}]")
-			s, e = re.match_base(in_txt.str + i, in_txt.len - i)
-
-			if s >= 0 && e >= s {
-				abs_start := i + s
-				abs_end := i + e
-				ok, stop_scan := re.check_anchors(in_txt, abs_start, abs_end)
-				if !ok {
-					if stop_scan {
-						break
-					}
-					i++
-					continue
-				}
-				res << abs_start
-				res << abs_end
-				if e > s {
-					i += e
-				} else {
-					i++
-				}
-				continue
+		abs_start, abs_end, ok, stop_scan := re.scan_from(in_txt, i)
+		if ok {
+			res << abs_start
+			res << abs_end
+			if abs_end > abs_start {
+				i = abs_end
+			} else {
+				i++
 			}
-			/*
-			if e > 0 {
-				i += e
-				continue
-			}
-			*/
-			i++
+			continue
 		}
+		if stop_scan {
+			break
+		}
+		i++
 	}
-	// re.flag = old_flag
 	return res
 }
 
@@ -378,53 +395,26 @@ pub fn (mut re RE) split(in_txt string) []string {
 // find_all_str find all the non overlapping occurrences of the match pattern, return a string list
 @[direct_array_access]
 pub fn (mut re RE) find_all_str(in_txt string) []string {
-	// old_flag := re.flag
-	// re.flag |= f_src // enable search mode
-
 	mut i := 0
 	mut res := []string{}
 
 	for i <= in_txt.len {
-		mut s := -1
-		mut e := -1
-		unsafe {
-			// tmp_str := in_txt[i..]
-			// tmp_str := tos(in_txt.str + i, in_txt.len - i)
-			// println("Check: [${tmp_str}]")
-			s, e = re.match_base(in_txt.str + i, in_txt.len - i)
-
-			if s >= 0 && e >= s {
-				abs_start := i + s
-				abs_end := i + e
-				ok, stop_scan := re.check_anchors(in_txt, abs_start, abs_end)
-				if !ok {
-					if stop_scan {
-						break
-					}
-					i++
-					continue
-				}
-				tmp_str := tos(in_txt.str + i, in_txt.len - i)
-				mut tmp_e := if e > tmp_str.len { tmp_str.len } else { e }
-				// println("Found: ${s}:${e} [${tmp_str[s..e]}]")
-				res << tmp_str[s..tmp_e]
-				if e > s {
-					i += e
-				} else {
-					i++
-				}
-				continue
+		abs_start, abs_end, ok, stop_scan := re.scan_from(in_txt, i)
+		if ok {
+			end := if abs_end > in_txt.len { in_txt.len } else { abs_end }
+			res << in_txt[abs_start..end]
+			if abs_end > abs_start {
+				i = abs_end
+			} else {
+				i++
 			}
-		}
-		/*
-		if e > 0 {
-			i += e
 			continue
 		}
-		*/
+		if stop_scan {
+			break
+		}
 		i++
 	}
-	// re.flag = old_flag
 	return res
 }
 

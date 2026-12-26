@@ -1,5 +1,5 @@
 // loopback.v exercises net.quic's CLIENT stack over a real loopback UDP
-// socket, without needing any QUIC server (server support is a later phase).
+// socket. server_loopback.v exercises both roles together.
 //
 // What it proves, end to end:
 //   1. dial() builds a first flight that is a valid QUIC v1 Initial long
@@ -22,10 +22,6 @@ import time
 // port is tried in turn, so a busy port only skips to the next one.
 const port_first = 18450
 const port_last = 18480
-
-fn now_ms() u64 {
-	return time.sys_mono_now() / 1_000_000
-}
 
 fn ensure(ok bool, what string) ! {
 	if !ok {
@@ -55,14 +51,14 @@ pub fn run_loopback_smoke() !string {
 		client_sock.close() or {}
 	}
 
-	now := now_ms()
+	now := mono_now_ns()
 	mut conn, first := quic.dial(quic.DialParams{
 		server_name:          'localhost'
 		alpn_protocols:       ['h3']
 		transport_parameters: quic.QuicTransportParameters{}
 	}, now)!
 	defer {
-		conn.free()
+		conn.close(0, 'loopback smoke done')
 	}
 
 	// 1. The first flight is a padded QUIC v1 Initial.
@@ -92,7 +88,7 @@ pub fn run_loopback_smoke() !string {
 	idle := conn.poll(none, now)!
 	deadline := idle.next_timeout or { return error('client did not arm a PTO timer after the first flight') }
 	retransmit := conn.process_timeouts(deadline + 1)!
-	ensure(retransmit.outgoing.len > 0, 'PTO at ${deadline} ms produced no retransmission')!
+	ensure(retransmit.outgoing.len > 0, 'PTO at ${deadline} ns produced no retransmission')!
 
 	return 'Initial ${first.bytes.len} B padded, UDP loopback ${read} B, PTO retransmitted ${retransmit.outgoing.len} datagram(s)'
 }

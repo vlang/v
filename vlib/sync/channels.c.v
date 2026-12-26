@@ -48,6 +48,8 @@ pub enum Direction {
 @[typedef]
 pub struct C.atomic_uintptr_t {}
 
+// Channel is a typed, thread-safe queue: writers push objects and readers
+// pop them, in FIFO order. Create one with `new_channel[T](capacity)`.
 pub struct Channel {
 	ringbuf   &u8 = nil // queue for buffered channels
 	statusbuf &u8 = nil // flags to synchronize write/read in ringbuf
@@ -215,6 +217,7 @@ fn (ch &Channel) closed_error() IError {
 	return error('channel closed')
 }
 
+// len returns the number of objects available to pop from the channel.
 @[inline]
 pub fn (mut ch Channel) len() int {
 	$if race ? {
@@ -236,6 +239,7 @@ fn channel_str(ch &Channel, elem string) string {
 	return 'chan ${elem}{\n    cap: ${ch.cap}, closed: ${closed}\n}'
 }
 
+// closed reports whether the channel has been closed.
 @[inline]
 pub fn (mut ch Channel) closed() bool {
 	$if race ? {
@@ -303,6 +307,8 @@ fn race_acquire_on(addr voidptr) {
 	}
 }
 
+// push pushes the object at `src` into the channel, blocking until there is
+// room. It panics if the channel is closed.
 @[inline]
 pub fn (mut ch Channel) push(src voidptr) {
 	if ch.try_push_priv(src, false) == .closed {
@@ -310,6 +316,9 @@ pub fn (mut ch Channel) push(src voidptr) {
 	}
 }
 
+// try_push tries to push the object at `src` into the channel without
+// blocking. It returns `.success`, `.not_ready` when there is no room, or
+// `.closed` when the channel is closed.
 @[inline]
 pub fn (mut ch Channel) try_push(src voidptr) ChanState {
 	return ch.try_push_priv(src, true)
@@ -548,6 +557,8 @@ fn (mut ch Channel) try_push_impl(src voidptr, no_block bool) ChanState {
 	panic('unknown `try_push_priv` state')
 }
 
+// pop pops an object from the channel into `dest`, blocking until one is
+// available. It returns false when the channel is closed and empty.
 @[inline]
 pub fn (mut ch Channel) pop(dest voidptr) bool {
 	return ch.try_pop_priv(dest, false) == .success

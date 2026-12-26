@@ -600,3 +600,49 @@ fn test_like_operator() {
 	assert users_with_name_with_second_letter_a.len == 1
 	assert users_with_name_with_second_letter_a.first().name == james.name
 }
+
+@[table: 'nullable_like_users']
+struct NullableLikeUser {
+	id       int @[primary; serial]
+	name     string
+	birthday ?string
+}
+
+fn test_like_operator_with_nullable_string_field() {
+	db := sqlite.connect(':memory:')!
+
+	sql db {
+		create table NullableLikeUser
+	}!
+
+	for user in [
+		NullableLikeUser{
+			name:     'Alice'
+			birthday: '07-03'
+		},
+		NullableLikeUser{
+			name:     'Bob'
+			birthday: '11-11'
+		},
+		NullableLikeUser{
+			name: 'Carol'
+		},
+	] {
+		sql db {
+			insert user into NullableLikeUser
+		}!
+	}
+
+	pattern := '07%'
+	by_birthday := sql db {
+		select from NullableLikeUser where birthday like pattern
+	}!
+	assert by_birthday.len == 1
+	assert by_birthday[0].name == 'Alice'
+
+	literal := sql db {
+		select from NullableLikeUser where birthday like '11%'
+	}!
+	assert literal.len == 1
+	assert literal[0].name == 'Bob'
+}
