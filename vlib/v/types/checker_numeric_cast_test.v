@@ -39,7 +39,7 @@ fn main() {
 	assert tc.checking_nodes.all(!it)
 }
 
-fn test_numeric_literal_cast_preserves_overflow_errors_and_warnings() {
+fn test_numeric_literal_cast_preserves_overflow_errors() {
 	tc := numeric_cast_checker('overflow', 'module main
 fn main() {
  _ = u8(256)
@@ -49,7 +49,8 @@ fn main() {
 ')
 	assert tc.errors.any(it.msg == 'value `256` overflows `u8`'), tc.errors.str()
 	assert tc.errors.any(it.msg == 'value `18446744073709551616` overflows `u64`'), tc.errors.str()
-	assert tc.notices.any(it.msg == 'value `32768` overflows `i16`, this will be considered hard error soon' && it.severity == 'warning:'), tc.notices.str()
+	assert tc.errors.any(it.msg == 'value `32768` overflows `i16`'), tc.errors.str()
+	assert tc.notices.len == 0, tc.notices.str()
 	assert tc.checking_nodes.all(!it)
 }
 

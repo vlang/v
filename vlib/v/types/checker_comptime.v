@@ -6833,17 +6833,12 @@ fn (mut tc TypeChecker) check_integer_literal_cast_overflow(id flat.NodeId, node
 	if parse_error != 0 || clean_target.props.has(.unsigned) {
 		return
 	}
-	unsigned_max := if bit_size >= 64 {
-		max_u64
-	} else {
-		(u64(1) << bit_size) - 1
-	}
 	signed_max := (u64(1) << (bit_size - 1)) - 1
-	overflows_sign_bit := value == unsigned_max
-		|| (is_negative && value == signed_max + 2)
-		|| (!is_negative && value == signed_max + 1)
-	if overflows_sign_bit {
-		tc.record_warning_at(.assignment_mismatch, 'value `${literal}` overflows `${target_name}`, this will be considered hard error soon', id, node.pos)
+	// a negative magnitude of signed_max + 1 is the type's minimum (e.g. i8(-128))
+	overflows := (!is_negative && value > signed_max)
+		|| (is_negative && value > signed_max + 1)
+	if overflows {
+		tc.record_error_at(.assignment_mismatch, 'value `${literal}` overflows `${target_name}`', id, node.pos)
 	}
 }
 
