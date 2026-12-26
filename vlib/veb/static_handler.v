@@ -53,9 +53,9 @@ pub mut:
 }
 
 // scan_static_directory recursively scans `directory_path` and returns an error if
-// no valid MIME type can be found
+// the directory cannot be listed or no valid MIME type can be found
 fn (mut sh StaticHandler) scan_static_directory(directory_path string, mount_path string, host string) ! {
-	files := os.ls(directory_path) or { panic(err) }
+	files := os.ls(directory_path)!
 	if files.len > 0 {
 		for file in files {
 			full_path := os.join_path(directory_path, file)
