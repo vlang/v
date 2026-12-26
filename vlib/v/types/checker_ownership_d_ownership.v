@@ -23882,6 +23882,11 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 				|| (tc.ownership != unsafe { nil } && tc.ownership.fresh_string_prescan_fn != ''
 					&& tc.ownership_prescan_param_interp_allocates(tc.ownership.fresh_string_prescan_node, clean_id))
 		}
+		.infix {
+			// The builtin string concatenation always allocates a new buffer.
+			return node.op == .plus && node.children_count == 2
+				&& tc.resolve_type(clean_id) is String
+		}
 		.block {
 			return node.children_count > 0
 				&& tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))

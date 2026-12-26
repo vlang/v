@@ -1380,6 +1380,28 @@ fn (t &Transformer) sum_variant_path_inner(sum_name_id u32, variant_id u32, mut 
 	return []u32{}
 }
 
+// sum_variant_pointer_expr turns `&Variant(value)` into the address of the
+// variant inside the sum storage when `value` is a smartcast variant of a sum
+// held behind a pointer. That address is as stable as the pointee, unlike a
+// heap copy of the variant.
+fn (mut t Transformer) sum_variant_pointer_expr(id NodeId, storage_type u32, sum_id u32) ?NodeId {
+	if !is_pointer_type(storage_type) || is_pointer_type(t.trim_pointer_type(storage_type)) {
+		return none
+	}
+	base_sum := t.resolve_sum_name(t.trim_pointer_type(storage_type))
+	if base_sum == 0 || !t.sum_types.contains(base_sum) {
+		return none
+	}
+	if t.sum_variant_path(base_sum, sum_id).len == 0 || t.smartcasts_for_expr(id).len == 0 {
+		return none
+	}
+	value := t.transform_expr(id)
+	if t.node_type(value) != sum_id {
+		return none
+	}
+	return t.make_prefix_typed(.amp, value, pointer_to(sum_id))
+}
+
 // make_sum_type_pattern_check builds make sum type pattern check data for transform.
 fn (mut t Transformer) make_sum_type_pattern_check(expr NodeId, expr_type_id u32, sum_name_id u32, variant_id u32) ?NodeId {
 	clean_sum := t.trim_pointer_type(sum_name_id)
