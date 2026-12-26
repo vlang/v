@@ -904,5 +904,30 @@ fi
 			assert recent.all_after('[live] installed cached image').contains('after'), recent
 			assert process.is_alive()
 		}
+		// With the compiler gone, undo to the host and redo a previously
+		// installed patch. A saved callback must dispatch to both versions.
+		os.rm(wrapper)!
+		for expected in ['before', 'again'] {
+			start := os.read_file(log)!.len
+			edit := if expected == 'before' {
+				source
+			} else {
+				source.replace('before', expected).replace('return 1', 'return 0')
+			}
+			os.write_file(path, edit)!
+			mut recent := ''
+			for _ in 0 .. 200 {
+				recent = os.read_file(log)![start..]
+				if !process.is_alive() || recent.contains('[live] rebuilding') || (recent.contains('without rebuilding')
+					&& recent.all_after('without rebuilding').contains(expected)) {
+					break
+				}
+				time.sleep(50 * time.millisecond)
+			}
+			assert !recent.contains('[live] rebuilding'), recent
+			assert recent.contains('without rebuilding'), recent
+			assert recent.all_after('without rebuilding').contains(expected), recent
+			assert process.is_alive()
+		}
 	}
 }

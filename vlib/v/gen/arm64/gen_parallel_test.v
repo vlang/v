@@ -87,7 +87,12 @@ fn test_live_slots_follow_names_across_function_reordering() {
 		g.live_image = true
 		g.gen()
 		host, _ := g.live_program(false)!
-		hosts << host
+		// Body offsets follow text layout, while the ABI and imports must
+		// stay identical across discovery orders.
+		offsets := 'static const unsigned live_offsets[] = {\n' +
+			g.live_entries.map(it.str() + ',').join('\n') + '\n};'
+		assert host.contains(offsets)
+		hosts << host.replace(offsets, '')
 		for slot, name in ['alpha', 'beta'] {
 			assert g.m.funcs[g.live_functions[slot]].name == name
 			entry := g.live_entries[slot]

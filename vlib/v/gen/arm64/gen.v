@@ -243,6 +243,10 @@ pub fn (mut g Gen) write_object(output string) ! {
 		exported['_' + fn_name] = cname == fn_name
 	}
 	if g.live_image {
+		// The object keeps __text together (no MH_SUBSECTIONS_VIA_SYMBOLS).
+		// The watcher can address every original body relative to its start.
+		g.macho.add_symbol('_v_arm64_live_text', 0, true, 1)
+		exported['_v_arm64_live_text'] = true
 		// Keep the original V globals local even if they share a libc name.
 		count := g.macho.symbols.len
 		for i in 0 .. count {

@@ -14530,7 +14530,10 @@ or the set of source files. A failed build or incompatible image leaves the last
 working code running. The process retains earlier code and literal data until exit
 because active calls and saved pointers can still reference them. If a rebuild produces
 the same code, literals and entry offsets as a previous reload, the runtime reuses
-that image. This also applies when you undo an edit.
+that image. Undo and redo can skip compilation entirely. When all watched files
+match one of the last 64 successful builds in this process, the watcher restores
+its function table. This history starts with the original executable. Restart
+after changing imported modules or other inputs outside the watched files.
 
 Without `-live`, macOS ARM64 also supports reloading `@[live]` functions by patching
 the running binary instead of loading a shared library. Build with

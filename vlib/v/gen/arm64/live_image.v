@@ -131,6 +131,10 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 	if !patch {
 		refs.writeln('static const char live_abi[] = "${digest}";')
 		refs.writeln('static const unsigned live_count = ${g.live_entries.len};')
+		refs.writeln('extern unsigned char v_arm64_live_text[];')
+		refs.writeln('static const unsigned live_offsets[] = {')
+		for offset in g.live_entries { refs.writeln('${offset},') }
+		refs.writeln('};')
 		refs.writeln('static void *const live_refs[] = {')
 		for i in 0 .. imports.len { refs.writeln('&v_ref_${i},') }
 		refs.writeln('};')

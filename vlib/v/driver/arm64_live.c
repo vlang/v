@@ -52,7 +52,10 @@ static int changed(void) {
     int dirty = 0;
     for (size_t i = 0; i < LIVE_FILES; ++i) {
         struct stat now;
-        if (stat(live_files[i], &now)) continue;
+        if (stat(live_files[i], &now)) {
+            if (!stamps[i].st_ino) continue;
+            memset(&now, 0, sizeof now);
+        }
         struct stat *old = &stamps[i];
         if (now.st_ino != old->st_ino || now.st_size != old->st_size ||
             now.st_mtimespec.tv_sec != old->st_mtimespec.tv_sec ||
@@ -63,6 +66,46 @@ static int changed(void) {
         }
     }
     return dirty;
+}
+
+// A session can revisit already installed code without invoking the
+// compiler. The ordered list of watched files is fixed for this process.
+struct live_version {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    void **entries;
+};
+static struct live_version recent[64];
+static size_t cursor;
+static void *original[sizeof live_offsets / sizeof *live_offsets];
+
+static int source_key(unsigned char *key) {
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    for (size_t i = 0; i < LIVE_FILES; ++i) {
+        if (!sources[i].valid) return 0;
+        CC_SHA256_Update(&ctx, sources[i].bytes, sizeof sources[i].bytes);
+    }
+    return CC_SHA256_Final(key, &ctx);
+}
+
+static void remember(void **entries) {
+    unsigned char key[CC_SHA256_DIGEST_LENGTH];
+    if (!source_key(key)) return;
+    struct live_version *version = &recent[cursor++ % (sizeof recent / sizeof *recent)];
+    memcpy(version->digest, key, sizeof key);
+    version->entries = entries;
+}
+
+static int restore_version(void) {
+    unsigned char key[CC_SHA256_DIGEST_LENGTH];
+    if (!source_key(key)) return 0;
+    for (size_t i = 0; i < sizeof recent / sizeof *recent; ++i) {
+        if (recent[i].entries && !memcmp(recent[i].digest, key, sizeof key)) {
+            __atomic_store_n((void ***)&v_arm64_live_table, recent[i].entries, __ATOMIC_RELEASE);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 // Only the watcher traverses the history. Published tables and code are
@@ -174,8 +217,13 @@ static void *watch_sources(void *unused) {
             fprintf(stderr, "[live] sources unchanged, skipping build\n");
             continue;
         }
-        installed = 0;
         pending = 0;
+        if (restore_version()) {
+            installed = 1;
+            fprintf(stderr, "[live] installed cached image without rebuilding\n");
+            continue;
+        }
+        installed = 0;
         char dir[] = "/tmp/v_arm64_live.XXXXXX";
         if (!mkdtemp(dir)) { perror("[live] mkdtemp"); continue; }
         char path[128];
@@ -198,6 +246,7 @@ static void *watch_sources(void *unused) {
             continue;
         }
         installed = ok;
+        if (ok) remember(__atomic_load_n((void ***)&v_arm64_live_table, __ATOMIC_ACQUIRE));
         if (ok == 2) fprintf(stderr, "[live] installed cached image\n");
         else fprintf(stderr, ok ? "[live] installed\n" : "[live] rebuild failed, keeping previous code\n");
     }
@@ -205,8 +254,14 @@ static void *watch_sources(void *unused) {
 }
 
 __attribute__((constructor)) static void start_live(void) {
+    // A null dispatch table would send callbacks saved from a patch back
+    // into that patch. Explicit body addresses restore the host for all callers.
+    for (unsigned i = 0; i < live_count; ++i)
+        original[i] = v_arm64_live_text + live_offsets[i];
+    remember(original);
     changed();
-    memset(touched, 0, sizeof touched);
+    // Files may have changed before launch. Validate them on the first edit.
+    memset(touched, 1, sizeof touched);
     pthread_t thread;
     if (pthread_create(&thread, NULL, watch_sources, NULL)) {
         fprintf(stderr, "[live] watcher creation failed\n");
