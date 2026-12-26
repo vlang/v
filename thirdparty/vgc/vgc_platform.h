@@ -1184,7 +1184,7 @@ typedef void (*vgc_scan_fn)(void*, void*, void*);
           if (sigaction(sig, NULL, &action) == 0 && (action.sa_flags & SA_SIGINFO) == 0
               && (action.sa_handler == SIG_DFL || action.sa_handler == SIG_IGN)) return sig;
       }
-      return vgc_stop_signal_choice(0);
+      return 0;
   }
   VGC_STATE vgc_suspend_fn vgc_suspend_hook;
   static void vgc_on_stop_signal(int sig, siginfo_t* info, void* context) {
@@ -1249,15 +1249,19 @@ typedef void (*vgc_scan_fn)(void*, void*, void*);
           signal(vgc_stop_signal, SIG_IGN);
       }
   }
-  static void vgc_init_threads(vgc_suspend_fn on_suspend, vgc_fork_fn before, vgc_fork_fn after, vgc_fork_fn in_child) {
-      vgc_suspend_hook = on_suspend;
-      vgc_stop_signal = vgc_choose_stop_signal();
+  // Zero means the collector must not send or unblock a signal.
+  static int vgc_install_stop_signal(int sig) {
+      if (sig == 0) return 0;
       struct sigaction action;
       memset(&action, 0, sizeof(action));
       action.sa_sigaction = vgc_on_stop_signal;
       action.sa_flags = SA_RESTART | SA_SIGINFO;
       sigfillset(&action.sa_mask);
-      sigaction(vgc_stop_signal, &action, NULL);
+      return sigaction(sig, &action, NULL) == 0 ? sig : 0;
+  }
+  static void vgc_init_threads(vgc_suspend_fn on_suspend, vgc_fork_fn before, vgc_fork_fn after, vgc_fork_fn in_child) {
+      vgc_suspend_hook = on_suspend;
+      vgc_stop_signal = vgc_install_stop_signal(vgc_choose_stop_signal());
       pthread_atfork(before, after, in_child);
   }
   #if defined(__linux__)
@@ -1276,6 +1280,7 @@ typedef void (*vgc_scan_fn)(void*, void*, void*);
   #endif
   static inline uint64_t vgc_thread_open(void) {
       // A thread inherits the blocked signals of the one that started it.
+      if (vgc_stop_signal == 0) return vgc_current_thread_id();
       sigset_t set;
       sigemptyset(&set);
       sigaddset(&set, vgc_stop_signal);
@@ -1289,7 +1294,7 @@ typedef void (*vgc_scan_fn)(void*, void*, void*);
       (void)stack_hi;
       (void)sp;
       int saved_errno = errno;
-      int state = vgc_send_stop(id);
+      int state = vgc_stop_signal == 0 ? 0 : vgc_send_stop(id);
       errno = saved_errno;
       return state;
   }
@@ -1300,5 +1305,14 @@ typedef void (*vgc_scan_fn)(void*, void*, void*);
       (void)arg;
   }
 #endif
+
+// A collection with no other threads needs no stop signal.
+static inline int vgc_stop_available(void) {
+#if defined(_WIN32) || defined(__APPLE__)
+    return 1;
+#else
+    return vgc_stop_signal != 0;
+#endif
+}
 
 #endif // VGC_PLATFORM_H

@@ -150,6 +150,9 @@ fn vgc_request_stop(i int, epoch u32) {
 fn vgc_stop_threads(self_idx int, epoch u32) bool {
 	for i in 0 .. vgc_heap.ncaches {
 		if vgc_must_stop(i, self_idx, epoch) {
+			if C.vgc_stop_available() == 0 {
+				return false
+			}
 			vgc_request_stop(i, epoch)
 		}
 	}

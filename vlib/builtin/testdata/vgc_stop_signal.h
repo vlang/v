@@ -19,3 +19,30 @@ static int vgc_test_stop_signal_from_top(void) {
 #else
 static int vgc_test_stop_signal_from_top(void) { return 0; }
 #endif
+
+#if defined(__linux__) && defined(V_VGC_NATIVE) && (defined(__GNUC__) || defined(__clang__) || defined(__TINYC__))
+// Leave the active collector signal alone. Temporarily claim all remaining
+// candidates in this single-threaded test, restoring their original handlers.
+static int vgc_test_no_free_stop_signal(void) {
+	struct sigaction saved[NSIG], action;
+	int claimed[NSIG], count = 0;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = vgc_test_ignore;
+	sigemptyset(&action.sa_mask);
+	for (int i = 0; vgc_stop_signal_choice(i) != 0; i++) {
+		int sig = vgc_stop_signal_choice(i);
+		struct sigaction old;
+		if (sigaction(sig, NULL, &old) == 0 && (old.sa_flags & SA_SIGINFO) == 0
+		    && (old.sa_handler == SIG_DFL || old.sa_handler == SIG_IGN)
+		    && sigaction(sig, &action, &saved[count]) == 0) claimed[count++] = sig;
+	}
+	int choice = vgc_choose_stop_signal();
+	while (count > 0) {
+		count--;
+		sigaction(claimed[count], &saved[count], NULL);
+	}
+	return choice == 0 && vgc_install_stop_signal(0) == 0 && vgc_install_stop_signal(-1) == 0;
+}
+#else
+static int vgc_test_no_free_stop_signal(void) { return 1; }
+#endif

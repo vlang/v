@@ -67,6 +67,7 @@ fn C.vgc_thread_open() u64
 fn C.vgc_thread_close(id u64)
 fn C.vgc_suspend_thread(id u64, in_vgc &u32, stack_lo uint, stack_hi uint, sp &uint) int
 fn C.vgc_resume_thread(id u64)
+fn C.vgc_stop_available() int
 fn C.vgc_begin_stop()
 fn C.vgc_end_stop()
 fn C.vgc_end_collection(cache_lock &u32, phase &u32)

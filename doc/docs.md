@@ -7929,12 +7929,14 @@ other collectors.
 A collection of `-gc vgc` stops all the threads that it knows, also blocked ones: those that the
 program starts, and others, like the ones of a C library, from their first allocation on. On Linux
 and the BSDs it uses a signal: `SIGPWR`, or `SIGXCPU` where that does not exist or is in use. When
-both are in use, it takes the highest free real-time signal. A program must not handle or block that
-signal. A V library built with `-gc vgc` that the program loads can have its own collector, which
-takes the next free signal. System calls that a signal always interrupts, like `poll` and
-`epoll_wait`, can return with `EINTR`, as with the Boehm GC on Linux. macOS and Windows suspend the
-threads without a signal. When a thread does not stop within a second, the collection frees nothing,
-and the first time this happens the program prints a message. A thread that runs on a stack of its
+both are in use, it takes the highest free real-time signal. If no signal is available or the
+handler cannot be installed, a collection that needs to stop another thread frees nothing.
+A program must not handle or block the collector's signal. A V library built with `-gc vgc` can
+have its own collector, which takes the next free signal. System calls that a signal always
+interrupts, like `poll` and `epoll_wait`, can return with `EINTR`, as with the Boehm GC on Linux.
+macOS and Windows suspend the threads without a signal. When a thread does not stop within a
+second, the collection frees nothing, and the first time this happens the program prints a message.
+A thread that runs on a stack of its
 own, like a ucontext or a coroutine of a C library, does not stop there: while it waits on such a
 stack, each collection waits a second for it and then frees nothing, and it must not allocate there.
 A signal handler must not allocate either, as with `malloc` in C: when the signal arrives while its
