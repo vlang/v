@@ -20891,6 +20891,16 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 			return
 		}
 	}
+	// an integer literal used in a compound assignment must fit the left type,
+	// like `T(lit)` does
+	lhs_for_literal := unalias_type(lhs_type)
+	if op in [.plus_assign, .minus_assign, .mul_assign, .div_assign, .mod_assign, .amp_assign,
+		.pipe_assign, .xor_assign] && lhs_for_literal is Primitive && lhs_for_literal.props.has(.integer) {
+		rhs_literal_node := tc.a.node(rhs_id)
+		if rhs_literal_node.kind in [.int_literal, .prefix, .paren] {
+			tc.check_integer_literal_cast_overflow(rhs_id, *rhs_literal_node, rhs_id, lhs_type)
+		}
+	}
 	if op == .minus_assign && (array_type_from_receiver(lhs_type) != none
 		|| map_type_from_receiver(unalias_type(lhs_type)) != none) {
 		tc.record_error_at(.assignment_mismatch, 'undefined operation `${lhs_type.name()}` - `${rhs_type.name()}`', lhs_id, tc.compound_assignment_operator_pos(lhs_id, rhs_id, op_text))

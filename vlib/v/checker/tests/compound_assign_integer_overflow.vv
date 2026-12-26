@@ -1,0 +1,19 @@
+fn main() {
+	mut a := u8(1)
+	a += 256
+	mut b := u8(1)
+	b -= 300
+	mut c := i8(1)
+	c += 200
+	mut d := i16(1)
+	d *= 40000
+	// literals that fit the target type, and non-literal operands, are fine
+	mut e := u8(1)
+	e += 255
+	mut f := i8(1)
+	f += 127
+	mut g := u8(1)
+	g += e
+	mut h := u8(1)
+	h += u8(200)
+}
