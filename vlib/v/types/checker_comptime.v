@@ -2501,6 +2501,12 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 	tc.warn_alloc('string interpolation', id, node.pos)
 }
 
+// Defer consumption of the RHS for exactly the appends that record ownership below.
+fn (mut tc TypeChecker) is_ownership_array_append_target(id flat.NodeId) bool {
+	array_type := unwrap_pointer(tc.resolve_type(id))
+	return array_type is Array || (tc.autofree_mode && unalias_type(array_type) is Array)
+}
+
 fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node) {
 	if node.kind == .paren && node.value == '__v_comptime_d' && node.children_count > 0 {
 		default_id := tc.a.child(&node, 0)
@@ -2657,7 +2663,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		$if ownership ? {
 			defer_append_rhs := node.kind == .infix && node.op == .left_shift
 				&& node.children_count >= 2 && i == 1
-				&& unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0))) is Array
+				&& tc.is_ownership_array_append_target(tc.a.child(&node, 0))
 			if has_infix_expected {
 				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, infix_expected, defer_append_rhs, .stored_value)
 			} else if node.kind == .infix && node.op == .left_shift && i == 1 {
@@ -2774,9 +2780,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		}
 		if node.kind == .infix && node.op == .left_shift && node.children_count >= 2 {
 			array_id := tc.a.child(&node, 0)
-			array_type := unwrap_pointer(tc.resolve_type(array_id))
-			// Under -autofree an array of an alias type owns its elements too.
-			if array_type is Array || (tc.autofree_mode && unalias_type(array_type) is Array) {
+			if tc.is_ownership_array_append_target(array_id) {
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {
