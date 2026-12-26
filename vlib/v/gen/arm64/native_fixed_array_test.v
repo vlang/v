@@ -139,7 +139,15 @@ fn main() {
 		tc.collect(a)
 		tc.annotate_types()
 		assert tc.errors.len == 0, tc.errors.str()
-		m := ssa.build_with_used(a, map[string]bool{}, tc)
+		m := ssa.build_with_options(a, map[string]bool{}, tc, ssa.BuildOptions{
+			target: ssa.TargetData{ arch: 'arm64', ptr_size: 8 }
+		})
+		// Ignore the register choices. Pointers use ADD with LSL #3 and
+		// 24-byte strings use MADD with the array base as the addend.
+		mut cache := Gen.new(m)
+		cache.gen_func(m.func_index['cache_value'] or { panic('missing cache_value') })
+		assert cache.text_words.any((it & 0xffe0fc00) == asm_add_reg_lsl(0, 0, 0, 3))
+		assert cache.text_words.any((it & 0xffe08000) == asm_madd(0, 0, 0, 0) && ((it >> 10) & 31) != 31)
 		mut g := Gen.new(m)
 		g.gen()
 		g.write_and_link(output)

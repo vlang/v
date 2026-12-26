@@ -530,3 +530,29 @@ fn test_arm64_fold_boolean_select_after_sign_test() {
 		assert m.instrs[m.values[ret].index].operands == [expected]
 	}
 }
+
+fn test_arm64_integer_select_folds_only_a_known_result() {
+	mut m := ssa.Module.new()
+	m.target = ssa.TargetData{ arch: 'arm64' }
+	bit := m.type_store.get_int(1)
+	byte := m.type_store.get_int(8)
+	word := m.type_store.get_int(64)
+	f := m.new_function('choose', word)
+	block := m.add_block(f, 'entry')
+	flag := m.add_value(.argument, bit, 'flag', 0)
+	m.func_add_param(f, flag)
+	yes := m.get_or_add_const(bit, '1')
+	no := m.get_or_add_const(bit, '0')
+	a := m.get_or_add_const(byte, '1')
+	b := m.get_or_add_const(byte, '0')
+	zero := m.get_or_add_const(word, '0')
+	one := m.get_or_add_const(word, '1')
+	left := m.add_instr(.select, block, byte, [yes, a, b])
+	right := m.add_instr(.select, block, byte, [no, a, b])
+	same := m.add_instr(.select, block, word, [flag, zero, zero])
+	different := m.add_instr(.select, block, word, [flag, zero, one])
+	callee := m.add_value(.func_ref, word, 'consume', m.new_function('consume', word))
+	call := m.add_instr(.call, block, word, [callee, left, right, same, different])
+	constant_fold(mut m)
+	assert m.instrs[m.values[call].index].operands == [callee, a, b, zero, different]
+}

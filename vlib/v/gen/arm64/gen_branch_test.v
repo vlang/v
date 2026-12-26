@@ -136,3 +136,44 @@ fn test_shifted_mask_branch_tests_original_bit() {
 		assert g.text_words[start] == asm_test_bit(Reg(0), 5, op == .ne, i32(end - start))
 	}
 }
+
+fn test_far_bit_test_keeps_ordinary_branches_direct() {
+	for sign in [false, true] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		bit := m.type_store.get_int(1)
+		f := m.new_function('far_bit', word)
+		entry := m.add_block(f, 'entry')
+		body := m.add_block(f, 'body')
+		tail := m.add_block(f, 'tail')
+		done := m.add_block(f, 'done')
+		arg := m.add_value(.argument, word, 'arg', 0)
+		dst := m.add_value(.argument, m.type_store.get_ptr(word), 'dst', 1)
+		m.func_add_param(f, arg)
+		m.func_add_param(f, dst)
+		zero := m.get_or_add_const(word, '0')
+		one := m.get_or_add_const(word, '1')
+		check := if sign {
+			m.add_instr(.lt, entry, bit, [arg, zero])
+		} else {
+			masked := m.add_instr(.and_, entry, word, [arg, one])
+			m.add_instr(.ne, entry, bit, [masked, zero])
+		}
+		m.add_instr(.br, entry, ssa.TypeID(0), [check, ssa.ValueID(done), ssa.ValueID(body)])
+		// The first edge exceeds imm14 but both edges fit imm19.
+		pad := m.add_instr(.store, body, ssa.TypeID(0), [zero, dst])
+		m.blocks[body].instrs << []ssa.ValueID{len: 8192, init: pad}
+		m.add_instr(.br, body, ssa.TypeID(0), [one, ssa.ValueID(done), ssa.ValueID(tail)])
+		m.add_instr(.ret, tail, ssa.TypeID(0), [zero])
+		m.add_instr(.ret, done, ssa.TypeID(0), [one])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		middle := g.block_offset(body)? / 4
+		near := g.block_offset(tail)? / 4
+		end := g.block_offset(done)? / 4
+		assert end - middle >= 8192
+		cond := if sign { cond_lt } else { cond_ne }
+		assert g.text_words[middle - 1] == asm_b_cond(cond, i32(end - middle + 1))
+		assert g.text_words[near - 1] == asm_cbnz(Reg(8), i32(end - near + 1))
+	}
+}
