@@ -6902,7 +6902,7 @@ fn (tc &TypeChecker) const_type_for_name(name string) ?Type {
 // const keeps the bare key and the builtin const moves to `builtin.name`; builtin
 // code finds it through shadowed_builtin_const_key.
 fn (mut tc TypeChecker) const_decl_key(name string) string {
-	qname := tc.qualify_name(name)
+	qname := tc.qualify_const_name(name)
 	if qname != name || name.contains('.') {
 		return qname
 	}
@@ -6927,6 +6927,15 @@ fn (mut tc TypeChecker) const_decl_key(name string) string {
 		}
 	}
 	return name
+}
+
+// qualify_const_name qualifies the name of a const of the current module. qualify_name
+// keeps `u1` or `i5` bare, because they are types too, but a const can have such a name.
+fn (tc &TypeChecker) qualify_const_name(name string) string {
+	if flat.is_custom_integer_name(name) && tc.cur_module !in ['', 'main', 'builtin'] {
+		return '${tc.cur_module}.${name}'
+	}
+	return tc.qualify_name(name)
 }
 
 fn builtin_const_key(name string) string {
@@ -7001,7 +7010,7 @@ fn (tc &TypeChecker) const_key_for_name(name string) ?string {
 	if key := tc.shadowed_builtin_const_key(name) {
 		return key
 	}
-	qname := tc.qualify_name(name)
+	qname := tc.qualify_const_name(name)
 	if qname in tc.const_types && tc.bare_const_key_is_visible(qname) {
 		return qname
 	}

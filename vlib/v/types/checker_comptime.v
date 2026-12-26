@@ -959,7 +959,7 @@ fn (tc &TypeChecker) comptime_static_condition_needs_value(cond string) bool {
 		if tc.non_file_scope_type(name.all_before('.')) != none {
 			return true
 		}
-		qualified := tc.qualify_name(name)
+		qualified := tc.qualify_const_name(name)
 		if name in tc.const_types || qualified in tc.const_types
 			|| tc.global_names[name] || tc.global_names[qualified] {
 			return true
@@ -4842,7 +4842,7 @@ fn (tc &TypeChecker) fixed_array_reference_has_static_storage(id flat.NodeId) bo
 	if tc.ident_is_global_binding(name) {
 		return true
 	}
-	qname := tc.shadowed_builtin_const_key(name) or { tc.qualify_name(name) }
+	qname := tc.shadowed_builtin_const_key(name) or { tc.qualify_const_name(name) }
 	typ := tc.const_types[qname] or { tc.const_types[name] or { return false } }
 	return typ is ArrayFixed
 }
@@ -16296,7 +16296,7 @@ fn (tc &TypeChecker) range_endpoint_is_literal(id flat.NodeId) bool {
 		return true
 	}
 	if node.kind == .ident {
-		for candidate in [tc.qualify_name(node.value), node.value] {
+		for candidate in [tc.qualify_const_name(node.value), node.value] {
 			expr_id := tc.const_exprs[candidate] or { continue }
 			return tc.range_endpoint_is_literal(expr_id)
 		}
