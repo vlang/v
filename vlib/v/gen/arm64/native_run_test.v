@@ -861,5 +861,22 @@ fn tick(mut s State) {
 			}
 			assert process.is_alive()
 		}
+		// Undo the second edit, then save the same code again. Check only
+		// fresh output so earlier callback invocations cannot satisfy either wait.
+		for suffix in ['', '\n// unchanged code\n'] {
+			start := os.read_file(log)!.len
+			os.write_file(path, source.replace('before', 'after').replace('return 1', 'return 0') + suffix)!
+			mut recent := ''
+			for _ in 0 .. 1200 {
+				recent = os.read_file(log)![start..]
+				if !process.is_alive() || recent.all_after('[live] installed').contains('after') && recent.contains('[live] installed') {
+					break
+				}
+				time.sleep(50 * time.millisecond)
+			}
+			assert recent.contains('[live] installed cached image'), recent
+			assert recent.all_after('[live] installed cached image').contains('after'), recent
+			assert process.is_alive()
+		}
 	}
 }

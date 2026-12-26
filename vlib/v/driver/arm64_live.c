@@ -34,6 +34,16 @@ static int changed(void) {
     return dirty;
 }
 
+// Only the watcher traverses the history. Published tables and code are
+// immutable because old callbacks and active frames can still use them.
+struct live_generation {
+    struct live_generation *next;
+    unsigned char *code;
+    uint32_t size;
+    void *entries[];
+};
+static struct live_generation *history;
+
 static int install(FILE *f) {
     char abi[64];
     uint32_t size;
@@ -43,16 +53,30 @@ static int install(FILE *f) {
     }
     if (fread(&size, 4, 1, f) != 1 || !size || size >= (1u<<27) || size % 16) return 0;
     size_t len = size + 16 * (sizeof live_refs / sizeof *live_refs);
-    void **entries = calloc(live_count, sizeof *entries);
-    if (!entries) return 0;
+    struct live_generation *gen = malloc(sizeof *gen + live_count * sizeof(void *));
+    if (!gen) return 0;
     unsigned char *mem = mmap(NULL, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
-    if (mem == MAP_FAILED) { free(entries); return 0; }
+    if (mem == MAP_FAILED) { free(gen); return 0; }
     for (unsigned i = 0; i < live_count; ++i) {
         uint32_t off;
         if (fread(&off, 4, 1, f) != 1 || off >= size || off % 4) goto fail;
-        entries[i] = mem + off;
+        gen->entries[i] = mem + off;
     }
     if (fread(mem, 1, size, f) != size || fgetc(f) != EOF) goto fail;
+    // The ABI fixes the import veneers. Compare the image bytes and all
+    // relative entry offsets before reusing a previous mapping on undo.
+    for (struct live_generation *old = history; old; old = old->next) {
+        if (old->size != size) continue;
+        unsigned i = 0;
+        while (i < live_count &&
+               (unsigned char *)old->entries[i] - old->code ==
+               (unsigned char *)gen->entries[i] - mem) ++i;
+        if (i != live_count || memcmp(old->code, mem, size)) continue;
+        munmap(mem, len);
+        free(gen);
+        __atomic_store_n((void ***)&v_arm64_live_table, old->entries, __ATOMIC_RELEASE);
+        return 2;
+    }
     // Each import has a branch veneer and an address slot for data loads.
     for (size_t i = 0; i < sizeof live_refs / sizeof *live_refs; ++i) {
         uint32_t *p = (uint32_t *)(mem + size + 16*i);
@@ -62,13 +86,15 @@ static int install(FILE *f) {
     }
     sys_icache_invalidate(mem, len);
     if (mprotect(mem, len, PROT_READ|PROT_EXEC)) { perror("[live] mprotect"); goto fail; }
-    // Existing frames, callbacks and literal strings can still refer to
-    // previous generations, so their mappings live until process exit.
-    __atomic_store_n((void ***)&v_arm64_live_table, entries, __ATOMIC_RELEASE);
+    gen->code = mem;
+    gen->size = size;
+    gen->next = history;
+    history = gen;
+    __atomic_store_n((void ***)&v_arm64_live_table, gen->entries, __ATOMIC_RELEASE);
     return 1;
 fail:
     munmap(mem, len);
-    free(entries);
+    free(gen);
     return 0;
 }
 
@@ -108,7 +134,8 @@ static void *watch_sources(void *unused) {
             fprintf(stderr, "[live] sources changed during build, retrying\n");
             continue;
         }
-        fprintf(stderr, ok ? "[live] installed\n" : "[live] rebuild failed, keeping previous code\n");
+        if (ok == 2) fprintf(stderr, "[live] installed cached image\n");
+        else fprintf(stderr, ok ? "[live] installed\n" : "[live] rebuild failed, keeping previous code\n");
     }
     return NULL;
 }

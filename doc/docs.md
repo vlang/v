@@ -14526,7 +14526,9 @@ Use this for function body edits in trusted development projects. Global initial
 do not run again. Restart after changing declarations, layouts, native dependencies,
 or the set of source files. A failed build or incompatible image leaves the last
 working code running. The process retains earlier code and literal data until exit
-because active calls and saved pointers can still reference them.
+because active calls and saved pointers can still reference them. If a rebuild produces
+the same code, literals and entry offsets as a previous reload, the runtime reuses
+that image. This also applies when you undo an edit.
 
 Without `-live`, macOS ARM64 also supports reloading `@[live]` functions by patching
 the running binary instead of loading a shared library. Build with
