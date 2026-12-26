@@ -222,6 +222,29 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			return
 		}
 	}
+	// A value branch selects the string once, including its length. Its
+	// bytes can still share storage with memory that the loop writes.
+	if owner.kind in [.if_expr, .match_stmt] {
+		value := g.expression(owner_id, mut state)!
+		if value.typ != .text {
+			g.unmodeled_loop(node, key, value_id, owner_id, value, body, mut state)!
+			return
+		}
+		if !body.any(g.may_write(it)) {
+			writes := g.memory_writes
+			start := g.checkpoint(state)
+			g.iterate_array(node, key, value_id, value, body, mut state)!
+			if g.memory_writes == writes { return }
+			g.restore(start, mut state)
+		}
+		unknown := g.text_of_length(value.length)
+		g.iterate_array(node, key, value_id, Value{
+			...unknown
+			fixed_length: value.fixed_length
+			text_bound:   value.text_bound
+		}, body, mut state)!
+		return
+	}
 	// V evaluates a string concatenation once and iterates its own bytes.
 	// Other uses of + can be overloads with unmodeled results.
 	if owner.kind == .infix && owner.op == .plus {
@@ -532,7 +555,13 @@ fn (mut g Generator) literal_iterations(node &flat.Node, key string, element str
 }
 
 fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element string, array Value, body []flat.NodeId, low Value, high Value, mut state State) ! {
-	steps := g.range_steps_left
+	// A choice of short strings need only expand up to the longest arm.
+	// The final guard still proves that the expansion covers every iteration.
+	steps := if array.typ == .text && array.text_bound > 0 && array.text_bound < g.range_steps_left {
+		array.text_bound
+	} else {
+		g.range_steps_left
+	}
 	loop := ArbitraryLoop{
 		body:    body
 		form:    .range
@@ -547,9 +576,8 @@ fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element st
 		return
 	}
 	start := g.checkpoint(state)
-	// Reserve the full remaining budget before translating the body. Nested
-	// expansions cannot consume work that has already been reserved.
-	g.range_steps_left = 0
+	// Reserve these iterations before translating the body.
+	g.range_steps_left -= steps
 	mut index := low.term
 	mut active := 'true'
 	mut breaks := []State{}

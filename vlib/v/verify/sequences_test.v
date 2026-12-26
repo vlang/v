@@ -294,6 +294,116 @@ pub fn cycle(a string, b string, c string) bool
 	}
 }
 
+fn test_string_loop_selects_a_branch_once() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn choose(flag bool) {
+	mut take := flag
+	mut a := 'ab'
+	mut b := 'xy'
+	mut last := u8(0)
+	for c in (if take { a } else { b }) {
+		take = !take
+		a = ''
+		b = ''
+		last = c
+	}
+	assert last == if flag { u8(98) } else { u8(121) }
+}
+pub fn pick(key int) {
+	mut k := key
+	mut last := u8(0)
+	for c in match k {
+		0 { 'a' }
+		1 { 'é' }
+		else { '' }
+	} {
+		last = c
+		k = 0
+	}
+	assert last == if key == 0 { u8(97) } else if key == 1 { u8(169) } else { u8(0) }
+}
+pub fn symbolic(flag bool, a string, b string) {
+	for i, c in if flag { a } else { b } {
+		if flag { assert c == a[i] }
+		else { assert c == b[i] }
+	}
+}
+pub fn mixed(k int, s string) {
+	for i, c in match k {
+		0 { 'abc' }
+		1 { '' }
+		else { s }
+	} {
+		if k == 0 { assert c == 'abc'[i] }
+		else { assert c == s[i] }
+	}
+}
+pub fn writes(flag bool) {
+	mut counts := [0]
+	for _ in if flag { 'ab' } else { 'x' } {
+		counts[0]++
+	}
+	assert counts[0] == if flag { 2 } else { 1 }
+}
+pub fn guarded(flag bool, s string) {
+	if flag && s.len < 2 { return }
+	for i, c in if flag { s[..2] } else { 'xy' } {
+		if flag { assert c == s[i] }
+		else { assert c == 'xy'[i] }
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('selected_string.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['choose', 'pick', 'symbolic', 'mixed', 'writes', 'guarded'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_loop_branch_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn wrong(flag bool) {
+	for c in if flag { 'a' } else { 'b' } { assert c == 97 }
+}
+pub fn bounds(key int, s string) {
+	for _ in match key { 0 { s[..1] } else { '' } } {}
+}
+pub fn changed(flag bool) {
+	mut s := 'ab'
+	for i, c in if flag { s } else { 'cd' } {
+		s = 'xy'
+		if i == 1 { assert c == s[i] }
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('selected_string.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'bounds' {
+					'slice bounds are in range'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds', 'changed', 'wrong']
+	}
+}
+
 fn test_concatenated_string_loops_capture_the_bytes_once() ! {
 	config := sequence_solver() or { return }
 	source := "pub fn joined() {

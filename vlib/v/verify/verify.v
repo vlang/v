@@ -164,6 +164,8 @@ struct Value {
 	length       string
 	fixed_length int = -1
 	text_parts   int
+	// Upper bound for loop expansion when the arms have different byte lengths.
+	text_bound int = -1
 }
 
 struct Binding {

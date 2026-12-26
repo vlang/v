@@ -874,7 +874,11 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 	if left.typ == .text {
 		body := '(ite ${condition} ${left.element_at('i')} ${right.element_at('i')})'
 		known := if left.fixed_length == right.fixed_length { left.fixed_length } else { -1 }
-		return g.text_value(node, body, length, known, left.text_parts + right.text_parts + 1)
+		joined := g.text_value(node, body, length, known, left.text_parts + right.text_parts + 1)!
+		a := if left.fixed_length >= 0 { left.fixed_length } else { left.text_bound }
+		b := if right.fixed_length >= 0 { right.fixed_length } else { right.text_bound }
+		if known >= 0 || a < 0 || b < 0 { return joined }
+		return Value{ ...joined, text_bound: if a > b { a } else { b } }
 	}
 	term := g.array_term(left.element_type, '(ite ${condition} ${left.term} ${right.term})')
 	if g.escaped_terms[left.term] || g.escaped_terms[right.term] { g.escaped_terms[term] = true }
