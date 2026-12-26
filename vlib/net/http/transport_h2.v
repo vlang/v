@@ -520,7 +520,8 @@ fn (mut t Transport) h2_use_h1_pool_or_dial(req &Request, key string, raw string
 		}
 		// Mirrors round_trip's own stale-pooled-connection handling: a
 		// reused connection that fails is drained by falling through to a
-		// fresh dial, unless replay is unsafe or retries are disabled.
+		// fresh dial, unless replay is unsafe, retries are disabled, or the
+		// error is a certificate rejection.
 		if !transport_is_idempotent(method) {
 			return TransportUnsafeRetryError{ cause: err }
 		}
