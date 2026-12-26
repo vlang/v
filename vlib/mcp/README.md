@@ -39,7 +39,7 @@ carries no 2026-only fields, and vice versa.
 | `*/list_changed` notifications (auto on `add_*`)                 | ✅                 |
 | Server-initiated `roots/list`, `sampling/createMessage`, `elicitation/create` | ✅ 2025-11-25 |
 | `Icon`, `BaseMetadata` (title), `Annotations`                    | ✅                 |
-| `Tool.execution.taskSupport` advertisement                       | ✅                 |
+| `Tool.execution.taskSupport` advertisement                       | ✅ 2025-11-25      |
 | Content helpers (`text`, `image`, `audio`, embedded, link)       | ✅                 |
 | `server/discover`                                                | ✅ 2026-07-28      |
 | Stateless operation (no handshake, per-request `_meta`)          | ✅ 2026-07-28      |
@@ -50,7 +50,7 @@ carries no 2026-only fields, and vice versa.
 | CacheableResult `ttlMs` / `cacheScope`                           | ✅ 2026-07-28      |
 | `Mcp-Method` / `Mcp-Name` request headers                        | ✅ 2026-07-28      |
 | Streamed SSE responses, open `subscriptions/listen` over HTTP    | ✅ 2026-07-28      |
-| Tasks utility (`tasks/*`)                                       | ⏳ deferred (experimental) |
+| Tasks extension (`tasks/get`, `tasks/update`, `tasks/cancel`)   | ✅ 2026-07-28      |
 | OAuth Authorization                                              | ⏳ deferred (`SHOULD`)     |
 | `x-mcp-header` tool parameters mirrored as `Mcp-Param-*` headers | ✅ 2026-07-28      |
 
@@ -444,7 +444,7 @@ anything else:
 
 Over HTTP, a 2026-07-28 POST must also carry `MCP-Protocol-Version` (equal to
 the `_meta` value) plus `Mcp-Method`, and `Mcp-Name` for the methods that
-address a named tool, resource or prompt. A name that is not plain ASCII, has
+address a named tool, resource, prompt or task. A name that is not plain ASCII, has
 leading or trailing whitespace, or looks like the sentinel travels as
 `=?base64?...?=`: the client encodes it and the server decodes it before the
 comparison. A mismatch, a raw value holding a character a header cannot carry, a
@@ -666,10 +666,149 @@ request id and the exact `requestState` echoed; a result with only
 `requestState` is retried with just that state.
 The client reads the top-level `resultType` regardless of JSON member order or
 formatting; a result without that member is treated as complete. Any other
-value than `complete` and `input_required` fails the call, except `task` when
-the client declares the `io.modelcontextprotocol/tasks` extension. The reserved
+value than `complete` and `input_required` fails the call, except `task` on a
+`tools/call` when the client declares the Tasks extension (see below). The reserved
 `_meta` keys are merged into a `_meta` object the caller's params already have,
 and replace a `_meta` that is not an object, such as `null`.
+
+## Tasks extension
+
+The Tasks extension (`io.modelcontextprotocol/tasks`, [SEP-2663][sep-2663]) lets
+a server answer a 2026-07-28 `tools/call` with a task handle instead of a
+result. The client then polls `tasks/get` until the task ends, answers its
+input requests through `tasks/update`, and may `tasks/cancel` it. It replaces
+the experimental tasks of 2025-11-25, which are not implemented: on a
+2025-11-25 session, every tool answers at once.
+
+### Tasks on the server
+
+`ServerConfig.enable_tasks` advertises the extension in `server/discover` and
+serves the three methods. A tool opts in with `execution.task_support` set to
+`optional` or `required`, a server-side setting there: the 2026-07-28 `Tool`
+has no `execution` member, so `tools/list` sends it to 2025-11-25 clients only.
+Its handler decides per request: when `ctx.can_run_as_task()` holds, returning
+`ctx.run_as_task()` answers the request with a CreateTaskResult and calls the
+handler again in the background, with `ctx.task_id` set. A handler can still
+answer at once, e.g. when the work is quick, and can gather input through MRTR
+before it hands over to the task.
+
+```v oksyntax
+import mcp
+import time
+
+mut server := mcp.new_server(name: 'jobs', version: '1.0.0', enable_tasks: true)
+server.add_tool(mcp.Tool{
+	name:      'build'
+	execution: mcp.ToolExecution{
+		task_support: 'optional'
+	}
+}, fn (ctx mcp.Context, _ string) !mcp.ToolResult {
+	if ctx.can_run_as_task() {
+		return ctx.run_as_task()
+	}
+	// In the task, or at once for a client that cannot take one.
+	for step in 0 .. 10 {
+		if ctx.is_cancelled() {
+			return error('cancelled')
+		}
+		ctx.set_task_message('step ${step} of 10')
+		time.sleep(time.second)
+	}
+	return mcp.tool_text_result('built')
+})!
+```
+
+`can_run_as_task` holds when the request declares the extension in its
+`_meta` client capabilities, the tool supports tasks, and the handler is not
+already running in a task. A request that does not declare it gets the result
+at once, or, for a `required` tool, a -32021 error whose
+`data.requiredCapabilities` names the extension. `run_as_task` elsewhere is an
+internal error. `mcp.RunAsTask{}` can also be returned directly to set the
+`statusMessage`, `ttlMs` or `pollIntervalMs` of one task.
+
+Inside the task, what the handler returns settles it: a result completes it,
+`isError` results included, and so does any plain error, as a tool error. A
+`ResponseError` fails it with that JSON-RPC error. A `require_*` helper parks it
+in `input_required`: `tasks/get` lists the outstanding `inputRequests`, and
+once `tasks/update` has answered all of them, the task works again and the
+handler is called again from the top, with every answer in the `take_*`
+helpers, those of the MRTR rounds before the task included. `tasks/update`
+carries no `requestState`, so the server keeps it: `ctx.request_state` is the
+one of the MRTR retry that created the task, then the one the last request for
+input of the task carried. Answers to keys that are not outstanding are
+ignored, an update that answers none of them changes nothing, and an update
+whose answer to an outstanding key is not the result its request calls for (an
+`ElicitResult` for `elicitation/create`, a `CreateMessageResult` for
+`sampling/createMessage`, a `ListRootsResult` for `roots/list`) is invalid
+params (-32602) and changes nothing either, not even its valid answers. A
+handler that asks again for a key already answered fails the task.
+`ctx.set_task_message` sets the `statusMessage` of a working task; progress and
+log notifications are not sent from a task.
+
+`tasks/cancel` cancels a task that has not ended: `ctx.is_cancelled()` turns
+true and what the handler returns afterwards is dropped. Cancelling an ended
+task is acknowledged and changes nothing, and `Server.close` cancels them all.
+A task stays available for `ServerConfig.task_ttl_ms` after its creation (one
+hour by default, 0 for ever), and `task_poll_interval_ms` (500 by default) is
+the `pollIntervalMs` it suggests. Tasks belong to no session, and their id is a
+UUID drawn from `crypto.rand`, which no third party can guess or enumerate, and
+never one that a stored task holds. The spec requires an authorization check on
+each task request: when `ServerConfig.caller_identity` names the caller of each
+HTTP request, from the credentials the host authenticated, a task is bound to
+the caller that created it, and for any other caller it does not exist.
+Handlers read that identity as `ctx.caller`. Without it, every caller is the
+same anonymous one, and any client that knows the id of a task can reach it.
+
+The three methods answer -32601 unless tasks are enabled and the request runs
+on 2026-07-28, -32021 when the request does not declare the extension, and
+-32602 for a `taskId` that is missing, not a string, unknown or expired. Over
+HTTP, their `Mcp-Name` header must carry the `taskId`, and that check comes
+first: a request without `Mcp-Name`, or whose `Mcp-Name` differs from its
+`taskId` (a missing `taskId` included), answers -32020 with HTTP 400.
+`tasks/result` and `tasks/list` no longer exist and answer -32601, whatever
+their `Mcp-Name`.
+
+A `subscriptions/listen` whose `notifications.taskIds` names tasks gets a
+`notifications/tasks` with the whole task, as `tasks/get` shows it, each time
+one of them changes. A stream never gets a state of a task older than one it
+already got: a notification that a newer change of its task overtook is
+dropped, so the last one shows the task as it is. The acknowledgement keeps the
+ids of the tasks the server knows and the caller can reach, and a request that
+does not declare the extension gets -32021.
+
+### Tasks on the client
+
+`ClientConfig.enable_tasks` declares the extension in every 2026-07-28 request.
+`call_tool` then hides the task: it polls `tasks/get` at the interval the task
+suggests, answers its input requests with `elicitation_handler`,
+`sampling_handler` and `roots_handler`, each key once, and returns the result
+the task completed with, or the JSON-RPC error it failed with. A malformed
+task is an error too. A positive `RequestOptions.timeout` bounds the whole
+call, the wait for the task included, and fails it with a `TaskTimeoutError`
+that names the task. When the wait fails, `call_tool` cancels the task, whose
+id the caller never saw.
+
+```v oksyntax
+import mcp
+
+mut client := mcp.connect_2026('http://localhost:8000/mcp', mcp.ClientConfig{
+	enable_tasks: true
+})!
+result := client.call_tool('build', '{}')!
+println(result.content)
+client.close()
+```
+
+To drive a task yourself, `request_message('tools/call', ...)` returns the
+CreateTaskResult as is, which `response.task()` decodes (`mcp.decode_task`
+tells why a malformed one is none). `get_task`, `update_task`, `cancel_task`
+and `wait_task` (which `call_tool` uses) then work on its `task_id`. They fail
+at once on a client that does not declare the extension, and the HTTP transport
+sets `Mcp-Name` to the task id. The `timeout` of `wait_task` bounds the whole
+wait, and leaves the task running when it expires. A task in answer to another
+method than `tools/call` is an error.
+
+[sep-2663]: https://modelcontextprotocol.io/seps/2663-tasks-extension
 
 ## FUSE mounts (Linux)
 
@@ -736,8 +875,7 @@ v run examples/mcp/conformance_server.v 127.0.0.1:3000
 npx @modelcontextprotocol/conformance server --url http://127.0.0.1:3000/mcp
 ```
 
-It passes the whole active 2026-07-28 suite. With `--suite all`, only the
-checks of the tasks extension fail, as it is not implemented. With
+Use `--suite all` to include the Tasks extension and `x-mcp-header` checks. With
 `--spec-version 2025-11-25`, only `tools-call-with-logging` fails: a 2025-11-25
 POST answer is not streamed, so the logs of the tool are queued for the GET
 stream, which the client reads after the check has stopped waiting for them.
