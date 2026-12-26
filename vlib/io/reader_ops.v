@@ -306,9 +306,7 @@ pub fn read_full(mut r Reader, mut buf []u8) ! {
 pub fn (mut b BufferedReader) read_byte() !u8 {
 	b.can_unread_byte = false
 	if b.offset >= b.len {
-		if !b.fill_buffer() {
-			return Eof{}
-		}
+		b.fill_buffer()!
 	}
 	ch := b.buf[b.offset]
 	b.offset++

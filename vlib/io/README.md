@@ -85,6 +85,10 @@ An empty buffer succeeds without reading. Early `Eof` or a zero-byte read return
 other reader errors propagate. Negative counts or counts larger than the remaining buffer
 return errors. A failure may leave the bytes read so far in the buffer.
 
+`BufferedReader` treats both `io.Eof` and `os.Eof` as end of input. Its `read`, `read_byte`,
+`read_line` and `peek` methods propagate other read errors. A failed `peek` leaves buffered
+bytes available. A failed `read_line` consumes the partial line without returning it.
+
 `BufferedReader.lines()` produces a `LineIterator`; `next()` returns a line without its
 newline delimiter and handles CRLF and a final line without a newline.
 Iteration ends with `none` at EOF or any read error. The iterator uses the original reader,
