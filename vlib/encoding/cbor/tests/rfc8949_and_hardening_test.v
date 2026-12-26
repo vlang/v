@@ -10,6 +10,7 @@ module main
 import encoding.cbor
 import math
 import io
+import os
 import time
 
 fn bytes_eq(a []u8, b []u8) bool {
@@ -1600,6 +1601,20 @@ fn test_decode_from_unbounded_propagates_reader_error() {
 	}
 	if v := cbor.decode_from[u64](mut r, cbor.DecodeOpts{}) {
 		assert false, 'expected reader error to propagate, got ${v}'
+	}
+}
+
+fn test_decode_from_file() {
+	path, mut file := os.create_temp_file('')!
+	defer {
+		file.close()
+		os.rm(path) or {}
+	}
+	assert file.write(single_uint_wire)! == single_uint_wire.len
+	for limit in [0, 1024] {
+		file.seek(0, .start)!
+		value := cbor.decode_from[u64](mut file, cbor.DecodeOpts{ max_stream_bytes: limit })!
+		assert value == 1
 	}
 }
 
