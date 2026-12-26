@@ -185,7 +185,8 @@ fn (mut c Conn) detach() ?PoolSlot {
 fn (mut c Conn) discard_locked() {
 	slot := c.detach() or { return }
 	mut pool := c.pool
-	pool.discard(slot)
+	pool_close_slot_locked(slot)
+	pool.note_discard()
 }
 
 // discard invalidates a checked-out handle and closes its physical connection without reset.

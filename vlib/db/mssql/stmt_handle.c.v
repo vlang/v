@@ -110,6 +110,91 @@ fn (h HStmt) more_results() !bool {
 	return true
 }
 
+// PreparedStmt is a statement compiled once on a Connection. It keeps its
+// statement handle until close and rebinds parameters for each execution.
+pub struct PreparedStmt {
+mut:
+	hstmt       HStmt = HStmt{}
+	param_count int
+	closed      bool
+}
+
+// prepare compiles q on the connection. `?` marks each parameter. The returned
+// statement belongs to this connection and must be closed before it.
+pub fn (mut conn Connection) prepare(q string) !PreparedStmt {
+	mut hstmt := new_hstmt(conn.hdbc)!
+	hstmt.prepare(q) or {
+		hstmt.close()
+		return err
+	}
+	mut param_count := C.SQLSMALLINT(0)
+	retcode := C.SQLNumParams(hstmt.hstmt, &param_count)
+	check_error(retcode, 'SQLNumParams()', C.SQLHANDLE(hstmt.hstmt),
+		C.SQLSMALLINT(C.SQL_HANDLE_STMT)) or {
+		hstmt.close()
+		return err
+	}
+	return PreparedStmt{
+		hstmt:       hstmt
+		param_count: int(param_count)
+	}
+}
+
+// exec runs the prepared statement, binding one value per `?` marker in order.
+// A none value is bound as SQL NULL. The values stay alive until the statement
+// has executed.
+pub fn (mut stmt PreparedStmt) exec(params []?string) !Result {
+	if stmt.closed {
+		return error('mssql: prepared statement is closed')
+	}
+	if params.len != stmt.param_count {
+		return error('mssql: prepared statement expects ${stmt.param_count} parameter(s), got ${params.len}')
+	}
+	// Parameter and result bindings outlive SQLExecute until explicitly
+	// released. Reset them even after a failed bind, fetch or later result.
+	defer {
+		C.SQLFreeStmt(stmt.hstmt.hstmt, C.SQLUSMALLINT(C.SQL_CLOSE))
+		C.SQLFreeStmt(stmt.hstmt.hstmt, C.SQLUSMALLINT(C.SQL_UNBIND))
+		C.SQLFreeStmt(stmt.hstmt.hstmt, C.SQLUSMALLINT(C.SQL_RESET_PARAMS))
+	}
+	stmt.hstmt.reserve_param_indicators(params.len)
+	for i, param in params {
+		stmt.hstmt.bind_parameter(i + 1, param, false)!
+	}
+	retcode := C.SQLExecute(stmt.hstmt.hstmt)
+	// ODBC 3 returns SQL_NO_DATA when a searched update or delete affects
+	// no rows. In that case there is no open cursor to read or row count to query.
+	if retcode == C.SQLRETURN(C.SQL_NO_DATA) {
+		return Result{
+			num_rows_affected: 0
+		}
+	}
+	check_error(retcode, 'SQLExecute()', C.SQLHANDLE(stmt.hstmt.hstmt),
+		C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
+	affected := stmt.hstmt.retrieve_affected_rows()!
+	stmt.hstmt.prepare_read()!
+	names := stmt.hstmt.read_column_names()!
+	rows := stmt.hstmt.read_rows()!
+	// SQLMoreResults discards unread rows. Consume all statuses to report
+	// errors later in the batch without binding any later result columns.
+	for stmt.hstmt.more_results()! {
+	}
+	return Result{
+		names:             names
+		rows:              rows
+		num_rows_affected: affected
+	}
+}
+
+// close releases the statement handle. It is idempotent.
+pub fn (mut stmt PreparedStmt) close() {
+	if stmt.closed {
+		return
+	}
+	stmt.closed = true
+	stmt.hstmt.close()
+}
+
 // read_insert_identity skips row counts and any trigger results. With NOCOUNT ON
 // the first result can already contain the identity.
 fn (mut h HStmt) read_insert_identity() !int {
