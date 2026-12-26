@@ -42,7 +42,23 @@ fn owner_at(names []string, i int) ?Owner {
 	}
 }
 
-// Many-arm matches become a binary search over the case values.
+// Dense matches use a range check and a jump table, including a hole at zero.
+@[noinline]
+fn dense_code(x int) int {
+	return match x {
+		-4 { 11 }
+		-3 { 37 }
+		-2 { 42 }
+		-1 { 9 }
+		1 { 17 }
+		2 { 56 }
+		3 { 27 }
+		4 { 33 }
+		else { 0 }
+	}
+}
+
+// Sparse matches keep the binary search over the case values.
 @[noinline]
 fn sparse_code(x int) int {
 	return match x {
@@ -499,6 +515,11 @@ fn main() {
 		codes << sparse_code(x)
 	}
 	println(codes.str())
+	mut dense := []int{}
+	for x in [min_int, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, max_int] {
+		dense << dense_code(x)
+	}
+	println(dense.str())
 	pa := PassInfo{
 		name: 'a'
 		a:    1

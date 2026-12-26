@@ -1213,6 +1213,11 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 		index := blk_id - g.block_offset_base
 		incoming := g.ra_block_index[index]
 		g.ra_block_index[index] = 0
+		// Jump tables have already dispatched around these comparisons.
+		if incoming == -1 { continue }
+		if g.fallthrough_block >= 0 && g.ra_block_index[g.fallthrough_block - g.block_offset_base] == -1 {
+			g.fallthrough_block = -1
+		}
 		if bi > 0 && incoming == 1
 			&& g.can_reuse_pivot_flags(order[bi - 1], blk_id) {
 			g.gen_instr(g.m.blocks[blk_id].instrs.last())
@@ -1278,6 +1283,11 @@ fn (mut g Gen) gen_block_body(blk_id int) {
 		if i + 1 < blk.instrs.len && g.gen_product_pair(id, blk.instrs[i + 1]) {
 			i++
 			continue
+		}
+		if i == blk.instrs.len - 2 && !g.long_branches
+			&& g.value_home_reg(id) == flags_home_base + int(cond_lt)
+			&& g.emit_jump_table(blk_id, block_start) {
+			return
 		}
 		g.gen_instr(id)
 		if g.m.values[id].kind == .instruction {
