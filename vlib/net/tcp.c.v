@@ -631,6 +631,27 @@ pub fn (mut l TcpListener) accept_only() !&TcpConn {
 		eprintln('    TcpListener.accept | l.sock.handle: ${l.sock.handle:6}')
 	}
 
+	// Keep cooperative polling for coroutines and enforce both forms of time limit.
+	$if !is_coroutine ? {
+		if l.is_blocking && l.accept_timeout in [no_timeout, infinite_timeout]
+			&& !deadline_set(l.accept_deadline) {
+			for {
+				new_handle := C.accept(l.sock.handle, 0, 0)
+				if new_handle > 0 {
+					return &TcpConn{
+						handle:        new_handle
+						read_timeout:  tcp_default_read_timeout
+						write_timeout: tcp_default_write_timeout
+						is_blocking:   true
+					}
+				}
+				if error_code() != C.EINTR {
+					return error('accept failed')
+				}
+			}
+		}
+	}
+
 	// The blocking mode `accept()` does not support a timeout option, so `select` is used instead.
 	if l.is_blocking {
 		l.wait_for_accept()!
