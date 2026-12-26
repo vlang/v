@@ -9,21 +9,25 @@ fn C.v_sync_tls_delete(const_key voidptr) i32
 fn C.v_sync_tls_set(const_key voidptr, const_value voidptr) i32
 fn C.v_sync_tls_get(const_key voidptr) voidptr
 
-// new_tls creates new TLS storage initialized with the given `value`
+// new_tls creates a TLS key initialized with the given value. In ownership
+// mode the key is released at scope exit. Otherwise call destroy explicitly.
+// Join all workers before releasing the key.
 pub fn new_tls[T](value T) !ThreadLocalStorage[T] {
 	$if T !in [i8, i16, i32, i64, u8, u16, u32, u64, int, uint, f32, f64, rune, isize, voidptr, $pointer] {
 		return error('new_tls: invalid type ${T.name}')
 	}
+	initial := convert_t_to_voidptr(value)!
 	mut key := u64(0)
 	// Validate key allocation
 	if C.v_sync_tls_create(&key) == 0 {
 		// Initialize storage and verify success
-		if C.v_sync_tls_set(&key, convert_t_to_voidptr(value)!) == 0 {
+		if C.v_sync_tls_set(&key, initial) == 0 {
 			return ThreadLocalStorage[T]{
 				key:    key
 				in_use: true
 			}
 		} else {
+			C.v_sync_tls_delete(&key)
 			return error('new_tls: Failed to initialize TLS value: ${value}')
 		}
 	}
@@ -53,9 +57,13 @@ pub fn (mut t ThreadLocalStorage[T]) get() !T {
 	return error('get: TLS storage is already destroyed')
 }
 
-// destroy releases TLS resources (must be called manually).
+// destroy releases the TLS key early. Outside ownership mode, callers must
+// invoke destroy explicitly. All workers using the key must have finished.
 @[inline]
 pub fn (mut t ThreadLocalStorage[T]) destroy() ! {
+	if !t.in_use {
+		return error('destroy: TLS storage is already destroyed')
+	}
 	if C.v_sync_tls_delete(&t.key) == 0 {
 		t.in_use = false
 	} else {
