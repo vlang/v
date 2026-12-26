@@ -37,9 +37,10 @@ fn main() {
 }
 ```
 
-Disk-backed `handle_static` keeps working; when a URL is registered in both,
-the disk entry wins. A filesystem has no directory name, so `handle_static_fs`
-with `root = false` is rejected: use `mount_static_fs_at` to choose a prefix.
+Registering a URL again replaces both its file source and its host restriction.
+This applies to disk and `io.fs` files in either order. A filesystem has no
+directory name, so `handle_static_fs` rejects `root = false`. Use
+`mount_static_fs_at` to choose a prefix.
 
 ## Quick Start
 
