@@ -129,14 +129,18 @@ binding names instead of the implicit `result` in these functions.
 The verifier supports explicit return expressions for each slot, forwarding a call with
 the same slots (`return minmax(a, b)`), and direct destructuring declarations such as
 `lo, hi := minmax(a, b)` or `_, hi := minmax(a, b)`, and assignments to existing locals such
-as `lo, hi = minmax(a, b)`. Returning a multi-value branch expression is not yet modeled.
+as `lo, hi = minmax(a, b)`. Named returns cannot yet take multiple values from a single
+branch expression.
 `a, b := x, y` and `a, b = b, a` evaluate every value before storing any, as V does, for
 scalar, string and struct locals.
 
 Unnamed multiple returns such as `(u64, u64)` are verified too, and their slots may also be
 `f32` or `f64`. Contracts cannot name these slots, so a caller learns nothing about the
 returned values beyond their types. When a slot has another type, as in `(string, int)`, the
-returned values are checked and callers know nothing about them.
+returned values are checked and callers know nothing about them. An `if` or `match`
+expression can supply several unnamed results. For example, in
+`return if d == 0 { 0, 0 } else { n / d, n % d }`, the verifier checks the division and remainder
+under the condition `d != 0`.
 
 The third clause is necessary to specify a maximum: merely returning a value at least as large
 as both inputs would also allow always returning the largest `u32`.

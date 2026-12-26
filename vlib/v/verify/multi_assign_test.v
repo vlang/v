@@ -139,3 +139,37 @@ fn test_multiple_assignment_audit_cases_are_not_proved() ! {
 		}
 	}
 }
+
+fn test_multiple_results_from_value_branches() ! {
+	config := multi_config() or { return }
+	source := "fn divide(n u32, d u32) (u32, u32) {
+		return if d == 0 { 0, 0 } else { n / d, n % d }
+	}
+	struct Probe { method string }
+	fn pick(probe Probe, a []string) (int, string) {
+		return match probe.method {
+			'first' { int(probe.method[0]), a[0] }
+			else { 10 / a.len, '' }
+		}
+	}"
+	for bits in [32, 64] {
+		program := generate_partial('branches.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.functions == 2
+		assert program.obligations.any(it.description.ends_with(': n / d'))
+		assert program.obligations.any(it.description.ends_with(': n % d'))
+		assert program.obligations.any(it.description.ends_with(': probe.method[0]'))
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << goal.description
+			} else {
+				assert result.status == .proved, goal.description
+			}
+		}
+		assert failures.len == 2, failures.str()
+		assert 'element index is in bounds: a[0]' in failures
+		assert 'division divisor is nonzero: 10 / a.len' in failures
+	}
+}
