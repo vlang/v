@@ -52,7 +52,9 @@ pub fn (err IError) str() string {
 	}
 	c := err.code()
 	if c > 0 {
-		return err.msg() + '; code: ' + c.str()
+		// A local, because -autofree frees it, but not a call result in a concatenation.
+		msg := err.msg()
+		return msg + '; code: ' + c.str()
 	}
 	return err.msg()
 }
