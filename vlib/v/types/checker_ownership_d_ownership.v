@@ -26789,6 +26789,7 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 		|| int(clean_id) in st.borrowed_projection_actions {
 		return
 	}
+	tc.ownership_mark_nested_assoc_param_bases(clean_id)
 	if tc.ownership_mark_returned_assoc_param_base(clean_id) {
 		return
 	}
@@ -26839,6 +26840,26 @@ fn (mut tc TypeChecker) ownership_mark_returned_assoc_param_base(id flat.NodeId)
 	st.borrowed_projection_actions[int(raw_base_id)] = .clone_value
 	st.borrowed_projection_actions[int(base_id)] = .clone_value
 	return true
+}
+
+// ownership_mark_nested_assoc_param_bases does the work of
+// ownership_mark_returned_assoc_param_base for each struct update inside a returned
+// literal, such as `return Outer{inner: T{...p}}`.
+fn (mut tc TypeChecker) ownership_mark_nested_assoc_param_bases(id flat.NodeId) {
+	node := tc.a.node(id)
+	if node.kind !in [.struct_init, .assoc, .array_literal, .field_init] {
+		return
+	}
+	// The first child of a struct update is its base.
+	first := if node.kind == .assoc { 1 } else { 0 }
+	for i in first .. node.children_count {
+		child := tc.ownership_unwrap_expr(tc.a.child(node, i))
+		if !tc.valid_node_id(child) {
+			continue
+		}
+		tc.ownership_mark_returned_assoc_param_base(child)
+		tc.ownership_mark_nested_assoc_param_bases(child)
+	}
 }
 
 // ownership_expr_projects_value_param reports whether `id` reads a field or element held
