@@ -30725,6 +30725,14 @@ fn (mut g FlatGen) gen_prefix_op_operand(op flat.Op, child_id flat.NodeId) {
 		}
 	}
 	child := g.a.nodes[int(child_id)]
+	// `- -a` and `+ +a` are valid V, but `--a` / `++a` are C increment/decrement operators.
+	needs_space := op in [.minus, .plus] && child.kind == .prefix && child.op in [
+		.minus,
+		.plus,
+	]
+	if needs_space {
+		g.write(' ')
+	}
 	needs_paren := child.kind in [.infix, .in_expr]
 	if needs_paren {
 		g.write('(')

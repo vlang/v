@@ -1971,8 +1971,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				&& child.value in tc.ownership_state().owned_vars {
 				// A direct return of &local can promote local to the heap.
 				for ancestor in visited {
-					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal,
-						.array_init, .map_init] {
+					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal, .array_init,
+						.map_init] {
 						return tc.returned_receiver_local_storage_name(child.value)
 					}
 				}
@@ -2307,13 +2307,17 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 			tc.storage_query_probe_note_pruned_ancestors([int(id)])
 			return none
 		}
-		mut typ := unalias_type(tc.resolve_type(id))
-		if returned_value_is_scalar_copy(typ) {
+		// Keep the unwrapped type by value: unalias_type returns a pointer into
+		// the temporary from unwrap_option_or_result, which dies at the end of
+		// each loop iteration when the compiler is built with C optimization.
+		mut value_type := *unalias_type(tc.resolve_type(id))
+		if returned_value_is_scalar_copy(value_type) {
 			return none
 		}
-		for typ is OptionType || typ is ResultType {
-			typ = unalias_type(unwrap_option_or_result(typ))
+		for value_type is OptionType || value_type is ResultType {
+			value_type = *unalias_type(unwrap_option_or_result(value_type))
 		}
+		typ := &value_type
 		node := tc.a.node(id)
 		// An expected reference type can annotate an implicitly boxed literal.
 		// Its storage is new, but references within its elements still borrow.
@@ -12855,7 +12859,11 @@ fn (tc &TypeChecker) collect_param_storage_sources(id flat.NodeId, target_name s
 			lhs := tc.a.nodes[int(lhs_id)]
 			tc.collect_param_storage_sources(rhs_id, target_name, target_type_id, target_param_idx, decl_mod, mut aliases, mut visiting, mut writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
 			mut assigned_sources := []int{}
-			tc.collect_storage_source_params(rhs_id, aliases, target_param_idx, mut assigned_sources)
+			// A scalar copy cannot retain a reference to a parameter: assigning
+			// `d.total += parts.len` does not make `d` borrow `parts`.
+			if !returned_value_is_scalar_copy(tc.resolve_type(rhs_id)) {
+				tc.collect_storage_source_params(rhs_id, aliases, target_param_idx, mut assigned_sources)
+			}
 			mut alias_sources := assigned_sources.clone()
 			if lhs.kind == .ident && lhs.value != target_name
 				&& unalias_type(tc.resolve_type(rhs_id)) !is Pointer

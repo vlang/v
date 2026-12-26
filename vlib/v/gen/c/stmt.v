@@ -3041,6 +3041,11 @@ fn (mut g FlatGen) gen_select(id flat.NodeId, node flat.Node, is_expr bool) {
 		g.gen_expr(timeout_id)
 		g.writeln(');')
 		g.writeln('int ${select_result} = -1;')
+	} else if cases.len == 0 && int(timeout_id) < 0 && int(exception_branch) < 0 {
+		// An empty blocking select has no channel cases, so the sync channel
+		// helpers are not emitted; wait forever without referencing them.
+		g.writeln('for (;;) {}')
+		g.writeln('int ${select_result} = -1;')
 	} else {
 		channels := g.tmp_name()
 		directions := g.tmp_name()

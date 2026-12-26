@@ -21922,6 +21922,12 @@ fn (mut g FlatGen) collect_known_concrete_multi_return_type(typ types.Type) {
 			if part.source_type_id() == cgen_discard_source_type || g.multi_return_field_c_type(part) == '_' {
 				return
 			}
+			// An unused function's signature can name a concrete generic struct
+			// instance that was never instantiated in emitted code. Its typedef is
+			// absent, so the multi-return struct cannot be declared either.
+			if g.multi_return_part_has_unemitted_generic_struct(part) {
+				return
+			}
 		}
 		name := g.multi_return_c_type_name(typ)
 		if name !in g.multi_return_type_names {
@@ -21929,6 +21935,29 @@ fn (mut g FlatGen) collect_known_concrete_multi_return_type(typ types.Type) {
 			g.multi_return_types << types.Type(typ)
 		}
 	}
+}
+
+fn (g &FlatGen) multi_return_part_has_unemitted_generic_struct(t types.Type) bool {
+	match t {
+		types.Struct {
+			return flat.source_type_query(t.source_type_id()).has(.bracket_suffix)
+				&& t.source_type_id() !in g.tc.structs
+		}
+		types.OptionType {
+			return g.multi_return_part_has_unemitted_generic_struct(t.base_type)
+		}
+		types.ResultType {
+			return g.multi_return_part_has_unemitted_generic_struct(t.base_type)
+		}
+		types.Array {
+			return g.multi_return_part_has_unemitted_generic_struct(t.elem_type)
+		}
+		types.Pointer {
+			return g.multi_return_part_has_unemitted_generic_struct(t.base_type)
+		}
+		else {}
+	}
+	return false
 }
 
 fn (mut g FlatGen) emit_concrete_multi_return_typedef(ret types.Type, mut emitted map[string]bool, forward_only bool) {

@@ -274,6 +274,9 @@ struct OwnershipState {
 mut:
 	// defer_lexical_scopes lists the scopes around each registered `defer`, innermost first.
 	defer_lexical_scopes map[int][]OwnershipLexicalScope
+	// defer_smartcasts stores the type narrowings visible where each `defer` is written,
+	// so re-checking its body at an exit does not inherit a branch's smartcasts.
+	defer_smartcasts map[int]map[string]Type
 	// Completed before lowering and shared read-only by code generation forks.
 	temporary_summaries       map[int]OwnershipTemporarySummary
 	temporary_generic_results map[u64]bool
@@ -1767,8 +1770,11 @@ fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
 	// the bug-report sender) are compiler infrastructure, not the program being
 	// compiled. Like vlib modules, their sources keep V's value semantics so a
 	// target's ownership mode cannot break the tools that launch the target.
+	// Cached module bodies come from a .vh file whose path points into the cache,
+	// not the original vlib source; map it back before testing module paths.
+	source := tc.a.cached_header_sources[file] or { file }
 	tools_dir := tc.compiler_vroot.replace('\\', '/').trim_right('/') + '/cmd/tools'
-	if tc.a.real_source_path(file).replace('\\', '/').starts_with(tools_dir + '/') {
+	if tc.a.real_source_path(source).replace('\\', '/').starts_with(tools_dir + '/') {
 		return true
 	}
 	// A value-semantics module may be imported from a project directory or a -path root,
@@ -1785,7 +1791,7 @@ fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
 	}
 	vlib := tc.memo_real_path(tc.compiler_vroot.trim_right('/\\') + '/vlib').replace('\\',
 		'/').trim_right('/')
-	path := tc.a.real_source_path(file).replace('\\', '/')
+	path := tc.a.real_source_path(source).replace('\\', '/')
 	keeps := vlib.len > 0 && path.starts_with(vlib + '/') && !path.starts_with(vlib + '/builtin/')
 	st.library_files[file] = keeps
 	return keeps
@@ -2132,6 +2138,7 @@ fn (mut tc TypeChecker) ownership_register_defer_stmt(id flat.NodeId) {
 		scope = scope.parent
 	}
 	st.defer_lexical_scopes[int(id)] = lexical_scopes
+	st.defer_smartcasts[int(id)] = clone_smartcasts(tc.smartcasts)
 }
 
 // ownership_check_defer_body_at_exit checks a deferred body again at an exit. A name in it
@@ -2140,11 +2147,16 @@ fn (mut tc TypeChecker) ownership_register_defer_stmt(id flat.NodeId) {
 // uses the innermost scope around the `defer` that is still open.
 fn (mut tc TypeChecker) ownership_check_defer_body_at_exit(id flat.NodeId, node flat.Node) {
 	exit_scope := tc.cur_scope
+	exit_smartcasts := clone_smartcasts(tc.smartcasts)
 	st := tc.ownership_state()
 	if lexical_scopes := st.defer_lexical_scopes[int(id)] {
 		tc.cur_scope = ownership_open_lexical_scope(lexical_scopes, exit_scope)
 	}
+	if smartcasts := st.defer_smartcasts[int(id)] {
+		tc.smartcasts = clone_smartcasts(smartcasts)
+	}
 	tc.check_defer_body_at_lexical_unsafe_context(id, node)
+	tc.smartcasts = exit_smartcasts
 	tc.cur_scope = exit_scope
 }
 
@@ -6354,7 +6366,7 @@ fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name st
 		value := tc.a.child(&node, 0)
 		return tc.ownership_prescan_array_is_empty(value)
 			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, false, local_types)
-			&& tc.ownership_prescan_fresh_array_value(value, local_types))
+				&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
@@ -14903,6 +14915,11 @@ fn (mut tc TypeChecker) ownership_check_expr(id flat.NodeId) {
 	if name.len == 0 {
 		return
 	}
+	// The implicit `a`, `b` of `sort`/`sorted` and `it` of `filter`/`map` are
+	// lambda parameters, not a variable of the enclosing function with that name.
+	if tc.enclosing_array_dsl_ident_type(id, name) != none {
+		return
+	}
 	if moved := tc.ownership_moved_conflict(name) {
 		// Call arguments are context-checked and can subsequently be resolved
 		// again by the enclosing call. If this identifier is still inside the
@@ -15257,7 +15274,9 @@ fn (tc &TypeChecker) ownership_multi_return_alias_sources(fn_name string, index 
 		}
 	}
 	for desc in tc.ownership.ownership_fn_return_param_descs[fn_name] {
-		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow { sources << desc }
+		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow {
+			sources << desc
+		}
 	}
 	return sources
 }
@@ -22133,7 +22152,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			|| tc.ownership_return_clones_unsafe_read(expr_id, i) {
 			continue
 		}
-		if name.len > 0 {
+		if name.len > 0 && !tc.ownership_return_is_global_address(expr_id, name) {
 			if !tc.ownership_return_transfers_boxed_loans(name, st.cur_fn, i) {
 				tc.ownership_reject_global_move(name, expr_id, st.cur_fn, true)
 			}
@@ -28118,7 +28137,10 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 		.goto_stmt, .asm_stmt { return false }
 		.ident, .param { return read || node.value != name }
 		.expr_stmt, .selector, .paren, .assert_stmt, .block, .if_expr, .match_branch, .match_stmt {}
-		.prefix { allow = read && node.op == .mul }
+		.prefix {
+			allow = read && (node.op == .mul
+				|| node.op in [.minus, .plus, .bit_not, .not])
+		}
 		.for_in_stmt {
 			// A `for ... in &container` borrow lasts only for the loop, so reading the
 			// container in the header cannot extend a loan past the loop, as long as
@@ -28158,11 +28180,17 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 				return true
 			}
 		}
-		.infix { allow = read && node.op in [.eq, .ne] }
+		.infix {
+			allow = read && node.op in [.eq, .ne, .lt, .gt, .le, .ge, .plus, .minus, .mul, .div,
+				.mod, .amp, .pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned,
+				.logical_and, .logical_or, .power]
+		}
+		.string_interp { allow = read && scan.loan }
 		.is_expr { allow = read && scan.loan }
 		.decl_assign {
 			allow = read && scan.loan && node.children_count == 2 && node.value != 'static'
-				&& tc.ownership_loan_value_holds_no_reference(tc.a.child(node, 1), name, scan)
+				&& (tc.ownership_loan_value_holds_no_reference(tc.a.child(node, 1), name, scan)
+					|| tc.ownership_loan_decl_rhs_is_scalar_copy(tc.a.child(node, 1)))
 		}
 		.return_stmt {
 			allow = read && scan.loan
@@ -28182,6 +28210,24 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 			allow = false
 			if read && node.children_count > 0 {
 				callee := tc.a.child_node(node, 0)
+				if scan.loan && callee.kind == .ident
+					&& tc.ownership_loan_value_holds_no_reference(id, name, scan) {
+					mut args_safe := true
+					for i in 1 .. node.children_count {
+						arg_id := tc.a.child(node, i)
+						if !tc.ownership_expr_mentions_name(arg_id, name) {
+							continue
+						}
+						if !tc.ownership_loan_value_holds_no_reference(arg_id, name, scan)
+							|| !tc.ownership_loan_uses_safe(arg_id, name, true, false, scan, depth + 1, mut budget) {
+							args_safe = false
+							break
+						}
+					}
+					if args_safe {
+						allow = true
+					}
+				}
 				if scan.loan && callee.kind == .selector && callee.children_count == 1
 					&& tc.ownership_loan_method_call_reads(id, name, scan, depth, mut budget) {
 					return true
@@ -28291,6 +28337,17 @@ fn (tc &TypeChecker) ownership_loan_value_holds_no_reference(id flat.NodeId, nam
 	} else {
 		return false
 	}
+	mut seen := map[u32]bool{}
+	return !tc.ownership_type_may_hold_reference(typ, mut seen)
+}
+
+// ownership_loan_decl_rhs_is_scalar_copy reports whether the right side of a
+// declaration produces a value that cannot retain a borrow of `name`.
+fn (tc &TypeChecker) ownership_loan_decl_rhs_is_scalar_copy(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	typ := unalias_type(tc.resolve_type(id))
 	mut seen := map[u32]bool{}
 	return !tc.ownership_type_may_hold_reference(typ, mut seen)
 }
@@ -28504,6 +28561,27 @@ fn (mut tc TypeChecker) ownership_borrower_snapshot(borrower string) []Ownership
 		}
 	}
 	return out
+}
+
+// ownership_return_is_global_address reports whether `id` returns the address of
+// a global rather than moving its value, as in `return &config`.
+fn (tc &TypeChecker) ownership_return_is_global_address(id flat.NodeId, name string) bool {
+	if !tc.ident_is_global_binding(name) || !(tc.resolve_type(id) is Pointer) {
+		return false
+	}
+	mut cur := tc.ownership_unwrap_expr(id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
+			return tc.ownership_expr_ident_name(tc.a.child(node, 0)) == name
+		}
+		if node.kind in [.paren, .cast_expr, .expr_stmt] && node.children_count > 0 {
+			cur = tc.a.child(node, 0)
+			continue
+		}
+		break
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_release_borrower(borrower string) {
@@ -29320,9 +29398,9 @@ fn (mut tc TypeChecker) ownership_add_boxed_borrow(target string, source string,
 		return
 	}
 	tc.ownership_add_borrow_info(source, BorrowInfo{
-		borrower:       target
-		pos:            pos
-		boxed_borrow:   true
+		borrower:     target
+		pos:          pos
+		boxed_borrow: true
 	})
 }
 
