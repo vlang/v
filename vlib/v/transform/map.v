@@ -1971,9 +1971,12 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 	], flat.source_type_voidptr)
 	missing_stmts << t.make_decl_assign_typed(new_zero_name, t.zero_value_for_type(info.value_type),
 		info.value_type)
-	missing_stmts << t.make_expr_stmt(reinsert)
+	missing_stmts << t.make_named_assign(slot_name, reinsert)
 	t.append_owned_map_set_key_cleanup(reinsert_key_name, cleanup_reinsert_key, reinsert_key_existed_name,
 		mut missing_stmts)
+	// Keep the inserted slot as the branch value after key cleanup, so the
+	// enclosing if-expression always yields a valid inner-map address.
+	missing_stmts << t.make_ident(slot_name)
 	missing_block := t.make_block(missing_stmts)
 	current_slot := t.make_if(t.make_map_exists_expr(map_expr, info.base_type, lookup_key_name),
 		t.make_block([t.make_expr_stmt(found)]), missing_block)

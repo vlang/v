@@ -469,6 +469,19 @@ fn test_later_operand_deletes_owned_outer_key() {
 	assert m.len == 1
 }
 
+fn delete_owned_outer_key_for_assign(mut m map[[2]string]map[string]int, key [2]string) string {
+	m.delete(key)
+	return 'k'
+}
+
+fn test_assign_after_later_operand_deletes_owned_outer_key() {
+	mut m := map[[2]string]map[string]int{}
+	key := ['a', 'b']!
+	m[key][delete_owned_outer_key_for_assign(mut m, key)] = 2
+	assert m[key]['k'] == 2
+	assert m.len == 1
+}
+
 fn replace_three_level_outer(mut m map[string]map[string]map[string][]int) string {
 	m['a'] = map[string]map[string][]int{}
 	m['a']['b']['fresh'] << 7
