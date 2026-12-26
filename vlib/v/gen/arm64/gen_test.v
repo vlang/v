@@ -221,6 +221,54 @@ fn test_scalar_zero_stores_use_zero_register() {
 	}
 }
 
+fn test_narrow_store_reads_low_bits_without_extending() {
+	for width in [8, 16, 32] {
+		for signed in [false, true] {
+			mut m := ssa.Module.new()
+			typ := if signed { m.type_store.get_int(width) } else { m.type_store.get_uint(width) }
+			f := m.new_function('put', ssa.TypeID(0))
+			block := m.add_block(f, 'entry')
+			ptr := m.add_value(.argument, m.type_store.get_ptr(typ), 'dst', 0)
+			arg := m.add_value(.argument, m.type_store.get_int(64), 'n', 1)
+			m.func_add_param(f, ptr)
+			m.func_add_param(f, arg)
+			v := m.add_instr(.trunc, block, typ, [arg])
+			m.add_instr(.store, block, 0, [v, ptr])
+			m.add_instr(.ret, block, 0, [])
+			mut g := Gen.new(m)
+			g.gen_func(f)
+			store := match width {
+				8 { asm_str_imm_b(Reg(1), Reg(0), 0) }
+				16 { asm_str_imm_h(Reg(1), Reg(0), 0) }
+				else { asm_str_imm_w(Reg(1), Reg(0), 0) }
+			}
+			assert g.text_words == [store, asm_ret()]
+		}
+	}
+}
+
+fn test_store_keeps_extension_for_wider_store_or_second_use() {
+	for wide in [false, true] {
+		mut m := ssa.Module.new()
+		byte := m.type_store.get_int(8)
+		word := m.type_store.get_int(64)
+		typ := if wide { word } else { byte }
+		f := m.new_function('put', if wide { ssa.TypeID(0) } else { byte })
+		block := m.add_block(f, 'entry')
+		ptr := m.add_value(.argument, m.type_store.get_ptr(typ), 'dst', 0)
+		arg := m.add_value(.argument, if wide { byte } else { word }, 'n', 1)
+		m.func_add_param(f, ptr)
+		m.func_add_param(f, arg)
+		op := if wide { ssa.OpCode.sext } else { ssa.OpCode.trunc }
+		v := m.add_instr(op, block, typ, [arg])
+		m.add_instr(.store, block, 0, [v, ptr])
+		m.add_instr(.ret, block, 0, if wide { []ssa.ValueID{} } else { [v] })
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		assert g.text_words.any(it & 0xfffffc00 == 0x93401c00)
+	}
+}
+
 fn test_spilled_phi_zero_uses_zero_register_only_for_integers() {
 	for floating in [false, true] {
 		mut m := ssa.Module.new()

@@ -1140,10 +1140,10 @@ fn (mut g Gen) gen_block_body(blk_id int) {
 	g.current_instr_start = block_start
 	g.last_spill_end = 0
 	g.last_extension = 0
-	mut address := 0
+	mut producer := 0
 	for i := 0; i < blk.instrs.len; i++ {
-		previous := address
-		address = 0
+		previous := producer
+		producer = 0
 		id := blk.instrs[i]
 		if g.value_home_reg(id) in [literal_home, extended_operand_home] { continue }
 		if g.value_home_reg(id) == extended_load_home {
@@ -1206,8 +1206,9 @@ fn (mut g Gen) gen_block_body(blk_id int) {
 				else {}
 			}
 			// A coalesced cast can share a live register without emitting a move.
-			if op in [.add, .sub, .get_element_ptr, .bitcast] && g.text_words.len > g.current_instr_start {
-				address = int(id)
+			if op in [.add, .sub, .mul, .and_, .or_, .xor, .get_element_ptr, .bitcast, .trunc,
+				.sext, .zext, .call, .call_indirect] && g.text_words.len > g.current_instr_start {
+				producer = int(id)
 			}
 		}
 	}
@@ -1386,22 +1387,21 @@ fn (mut g Gen) fold_mask_test(id int, reg int, mask u64, imm u32) bool {
 	return false
 }
 
-// The preceding instruction must define the base exclusively for this access.
-fn (g &Gen) single_use_address(ptr int, id int, reg u32) bool {
-	index := g.regalloc_interval_index(ptr)
+// The preceding instruction must define the operand exclusively for this access.
+fn (g &Gen) single_use_memory_operand(value int, id int, reg u32, operand int) bool {
+	index := g.regalloc_interval_index(value)
 	if index < 0 { return false }
 	iv := g.ra_list[index]
 	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return false }
 	access := g.m.instrs[g.m.values[id].index]
-	operand := if access.op == .store { 1 } else { 0 }
-	if access.operands.len <= operand || access.operands[operand] != ptr { return false }
-	home := g.value_home_reg(ptr)
+	if access.operands.len <= operand || access.operands[operand] != value { return false }
+	home := g.value_home_reg(value)
 	return home > 0 && home <= 28 && int(reg) == if home <= 8 { home - 1 } else { home }
 }
 
-// Pair adjacent accesses within a block, or fold address arithmetic when
-// a load overwrites its address register or the address dies at the access.
-fn (mut g Gen) fold_adjacent_memory(block_start int, ptr int, id int) {
+// Pair adjacent accesses within a block, fold address arithmetic, or
+// bypass a redundant conversion of the value being stored.
+fn (mut g Gen) fold_adjacent_memory(block_start int, producer int, id int) {
 	i := g.current_instr_start
 	if i <= block_start || g.text_words.len != i + 1 { return }
 	previous := g.text_words[i - 1]
@@ -1441,12 +1441,28 @@ fn (mut g Gen) fold_adjacent_memory(block_start int, ptr int, id int) {
 	if g.macho.relocs.len != 0 && g.macho.relocs.last().addr >= (i - 1) * 4 { return }
 	if current & 0x3f000000 != 0x39000000 { return }
 	dst := previous & 31
-	if dst == 31 || (current >> 5) & 31 != dst { return }
+	if dst == 31 { return }
 	kind := (current >> 22) & 3
+	if kind == 0 && current & 31 == dst && (current >> 5) & 31 != dst {
+		// STRB/H/W can read the original register when SBFM/UBFM with
+		// immr=0 preserves every stored bit. MOV preserves the full word.
+		mut src := (previous >> 5) & 31
+		if previous & 0xffe0ffe0 == 0xaa0003e0 {
+			src = (previous >> 16) & 31
+		} else if previous & 0xbfff0000 != 0x93400000
+			|| ((previous >> 10) & 63) + 1 < (u32(8) << (current >> 30)) {
+			return
+		}
+		if !g.single_use_memory_operand(producer, id, dst, 0) { return }
+		g.text_words[i - 1] = (current & ~u32(31)) | src
+		g.text_words.delete_last()
+		return
+	}
+	if (current >> 5) & 31 != dst { return }
 	if kind == 3 || (kind == 2 && current >> 30 == 3) { return } // Exclude PRFM.
 	if kind == 0 || current & 31 != dst {
 		// A store must still have its original data register.
-		if current & 31 == dst || !g.single_use_address(ptr, id, dst) {
+		if current & 31 == dst || !g.single_use_memory_operand(producer, id, dst, int(kind == 0)) {
 			return
 		}
 	}
