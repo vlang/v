@@ -294,6 +294,119 @@ pub fn cycle(a string, b string, c string) bool
 	}
 }
 
+fn test_mutable_string_loops_read_current_length_and_bytes() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn replace() {
+	mut s := 'abc'
+	mut sum := 0
+	for i, c in s {
+		if i == 0 { s = 'xyz' }
+		sum += int(c)
+	}
+	assert sum == 340
+}
+pub fn shorten(flag bool) {
+	mut s := 'ab'
+	mut last := u8(0)
+	for i, c in s {
+		last = c
+		if i == 0 && flag { s = '' }
+	}
+	assert last == if flag { u8(97) } else { u8(98) }
+}
+pub fn extend() {
+	mut s := 'a'
+	mut last := u8(0)
+	for i, c in s {
+		if i == 0 {
+			s = 'xyz'
+			continue
+		}
+		last = c
+	}
+	assert last == 122
+}
+pub fn empty() {
+	mut s := ''
+	for _ in s { s = 'x' }
+	assert s == ''
+	mut sum := 0
+	for c in 'ab' { sum += int(c) }
+	assert sum == 195
+}
+pub fn symbolic(x string) {
+	mut s := x
+	for i, c in s { assert c == s[i] }
+	// Use up the expansion budget before checking a loop that changes s.len.
+	for _ in 0 .. 64 {}
+	for i, c in s {
+		assert c == s[i]
+		s = ''
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mutable_strings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['replace', 'shorten', 'extend', 'empty', 'symbolic'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_mutable_string_loops_reject_stale_bytes_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn stale() {
+	mut s := 'ab'
+	for i, c in s {
+		if i == 0 { s = 'xy' }
+		if i == 1 { assert c == 98 }
+	}
+}
+pub fn extra() {
+	mut s := 'a'
+	mut last := u8(0)
+	for c in s {
+		last = c
+		s = 'xy'
+	}
+	assert last == 97
+}
+pub fn cleared(x string) {
+	mut s := x
+	for _ in 0 .. 64 {}
+	for i, _ in s {
+		s = ''
+		_ = s[i]
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('stale_strings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'cleared' {
+					'element index is in bounds'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['cleared', 'extra', 'stale']
+	}
+}
+
 fn test_string_literal_and_slice_loop_bytes() ! {
 	config := sequence_solver() or { return }
 	source := "pub fn shifted(s string) {

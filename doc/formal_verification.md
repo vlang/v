@@ -752,12 +752,17 @@ The same holds for a struct literal that lists its fields in another order than 
 or that has an array or map literal in a field, which V builds first.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
-length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
-visits the bytes of an immutable string. A loop over a string literal also visits its
-UTF-8 bytes. A loop over a checked string slice captures its bytes before the first
-iteration. For example, the first byte in `for i, c in s[1..]` has index `i == 0` and
-value `s[1]` from before the loop. Reassigning the source or changing a bound in the
-loop body leaves the captured bytes unchanged.
+length and trailing zero fit in an `int`. Indexing and iteration read UTF-8 bytes.
+In `for i, c in s`, the loop checks the current `s.len` and reads `s[i]` at the start
+of each iteration. If the body reassigns `s`, the next iteration uses the new string
+at the next index. Shortening the string can end the loop and extending it can add
+iterations. When the length changes, the verifier uses the remaining loop expansion
+budget to check the successive bounds.
+
+A loop over a string literal visits its bytes in order. A loop over a checked string
+slice captures its bytes before the first iteration. For example, the first byte in
+`for i, c in s[1..]` has index `i == 0` and value `s[1]` from before the loop. Reassigning
+the source or changing a bound in the loop body leaves the captured bytes unchanged.
 
 Equality and inequality are exact when one byte length is known and at most 256 or both
 operands are ordinary string literals. Otherwise,

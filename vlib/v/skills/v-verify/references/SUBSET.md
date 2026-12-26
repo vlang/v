@@ -127,7 +127,9 @@ iteration, as in `matching` below. A local that the loop changes is then unknown
 after it, apart from simple bounds on counters.
 Here the first loop visits a fixed array. The second exits on its first iteration
 even when the upper bound is large. Loops over string literals and checked string
-slices visit bytes, with indices starting at zero.
+slices visit bytes, with indices starting at zero. A loop over a mutable string
+reads its current length and bytes on each iteration. In `check_reassigned_string`,
+the loop visits `a`, then `y` and `z` from the replacement string.
 
 ```v shared
 module properties
@@ -154,6 +156,18 @@ pub fn check_string_loops(s string) {
 			assert c == s[i + 1]
 		}
 	}
+}
+
+pub fn check_reassigned_string() {
+	mut s := 'ab'
+	mut last := u8(0)
+	for i, c in s {
+		last = c
+		if i == 0 {
+			s = 'xyz'
+		}
+	}
+	assert last == u8(122)
 }
 ```
 
