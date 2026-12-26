@@ -373,11 +373,18 @@ fn prealloc_stats_add_block(delta i64) {
 // are already counted in mapped_bytes, so they must not be rejected by a cap
 // that only limits newly mapped storage.
 @[inline]
-fn prealloc_limit_allows(additional i64) bool {
+fn prealloc_limit_allows(additional i64, report_limit bool) bool {
 	$if prealloc_limits ? {
 		limit := C.v_prealloc_atomic_load_i64(&g_prealloc_limit_bytes)
-		if limit > 0 && C.v_prealloc_atomic_load_i64(&g_prealloc_mapped_bytes) + additional > limit {
-			return false
+		if limit > 0 {
+			mapped := C.v_prealloc_atomic_load_i64(&g_prealloc_mapped_bytes)
+			if additional > limit - mapped {
+				// A fallible allocation reports the rejection through its return value.
+				if report_limit {
+					prealloc_report_limit_hit(mapped, additional, limit)
+				}
+				return false
+			}
 		}
 	}
 	return true
@@ -404,6 +411,47 @@ pub fn prealloc_limit() i64 {
 	} $else {
 		return 0
 	}
+}
+
+// Round suggested caps up to 4 KiB, independently of the system page size.
+const prealloc_cap_page = u64(4096)
+
+// prealloc_cap_max bounds a suggestion to 4 EiB: the largest power of two that
+// still fits the signed argument of prealloc_set_limit.
+const prealloc_cap_max = u64(1) << 62
+
+// prealloc_suggested_cap returns a mapped-storage cap for an observed reach:
+// a quarter of headroom above `reach`, rounded up to a 4 KiB page, so the
+// result can be passed to prealloc_set_limit. A zero reach suggests no cap.
+// Values too large to grow saturate at 4 EiB.
+@[inline]
+fn prealloc_suggested_cap(reach u64) u64 {
+	$if prealloc_stats ?|| prealloc_limits ? {
+		if reach == 0 {
+			return 0
+		}
+		if reach >= prealloc_cap_max {
+			return prealloc_cap_max
+		}
+		target := reach + (reach + 3) / 4
+		if target >= prealloc_cap_max {
+			return prealloc_cap_max
+		}
+		return (target + prealloc_cap_page - 1) / prealloc_cap_page * prealloc_cap_page
+	} $else {
+		return 0
+	}
+}
+
+// prealloc_report_limit_hit prints the state of a cap that just rejected an
+// allocation. It writes to stderr directly instead of building a message, so
+// the panic path does not reenter the arena it is reporting on.
+@[if prealloc_limits ?]
+fn prealloc_report_limit_hit(mapped i64, additional i64, limit i64) {
+	// Use the same snapshot as the rejection. The rejected mapping has not
+	// been added to the counter yet. Both counts are nonnegative i64 values.
+	suggested := prealloc_suggested_cap(u64(mapped) + u64(additional))
+	C.fprintf(C.stderr, c'prealloc: allocation limit exceeded: mapped: %lld bytes, limit: %lld bytes, requested mapping: %lld bytes, suggested cap >= %lld KB\n', mapped, limit, additional, i64(suggested / 1024))
 }
 
 // PreallocStats is a process-wide snapshot of instrumented arena allocations.
@@ -648,7 +696,7 @@ fn prealloc_trace_scope(action &char, scope &VPreallocScope) {
 
 @[unsafe]
 fn vmemory_block_new(prev &VMemoryBlock, at_least int, align int) &VMemoryBlock {
-	mb := unsafe { vmemory_block_new_sized(prev, at_least, align, int(prealloc_block_size)) }
+	mb := unsafe { vmemory_block_new_sized(prev, at_least, align, int(prealloc_block_size), true) }
 	if mb == unsafe { nil } {
 		panic('prealloc allocation limit exceeded')
 	}
@@ -656,7 +704,7 @@ fn vmemory_block_new(prev &VMemoryBlock, at_least int, align int) &VMemoryBlock 
 }
 
 @[unsafe]
-fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_block_size int) &VMemoryBlock {
+fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_block_size int, report_limit bool) &VMemoryBlock {
 	vmem_block_size := sizeof(VMemoryBlock)
 	mut v := unsafe { &VMemoryBlock(C.calloc(1, vmem_block_size)) }
 	vmemory_abort_on_nil(v, vmem_block_size)
@@ -699,7 +747,7 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 	mut from_pool := false
 	mut fresh_mmap := false
 	$if windows {
-		if !prealloc_limit_allows(i64(block_size)) {
+		if !prealloc_limit_allows(i64(block_size), report_limit) {
 			C.free(v)
 			return unsafe { nil }
 		}
@@ -722,7 +770,7 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 					}
 				}
 				if unsafe { v.start == 0 } {
-					if !prealloc_limit_allows(i64(block_size)) {
+					if !prealloc_limit_allows(i64(block_size), report_limit) {
 						C.free(v)
 						return unsafe { nil }
 					}
@@ -756,7 +804,7 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 			}
 		}
 		if unsafe { v.start == 0 } {
-			if !prealloc_limit_allows(i64(block_size)) {
+			if !prealloc_limit_allows(i64(block_size), report_limit) {
 				C.free(v)
 				return unsafe { nil }
 			}
@@ -849,7 +897,7 @@ fn vmemory_block_init_thread() &VMemoryBlock {
 }
 
 @[noinline; unsafe]
-fn vmemory_block_grow(previous &VMemoryBlock, n int, align int) ?&VMemoryBlock {
+fn vmemory_block_grow(previous &VMemoryBlock, n int, align int, report_limit bool) ?&VMemoryBlock {
 	unsafe {
 		was_scope := previous.is_scope
 		scope := previous.scope
@@ -879,7 +927,7 @@ fn vmemory_block_grow(previous &VMemoryBlock, n int, align int) ?&VMemoryBlock {
 			// blocks, cutting refill and map/unmap churn per batch.
 			min_block_size *= 2
 		}
-		mut mb := vmemory_block_new_sized(previous, n, align, min_block_size)
+		mut mb := vmemory_block_new_sized(previous, n, align, min_block_size, report_limit)
 		if mb == unsafe { nil } {
 			return none
 		}
@@ -923,7 +971,7 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 		mut current := vmemory_align_up(mb.current, align)
 		remaining := i64(mb.stop) - i64(current)
 		if _unlikely_(remaining < n) {
-			mb = vmemory_block_grow(mb, n, align) or {
+			mb = vmemory_block_grow(mb, n, align, true) or {
 				panic('prealloc allocation limit exceeded')
 				return unsafe { nil }
 			}
@@ -1081,6 +1129,11 @@ fn prealloc_vcleanup() {
 			mb = mb.previous
 		}
 		C.fprintf(C.stderr, c'> nr_mallocs: %lld, total_used: %lld bytes\n', nr_mallocs, total_used)
+		mapped := C.v_prealloc_atomic_load_i64(&g_prealloc_mapped_bytes)
+		limit := C.v_prealloc_atomic_load_i64(&g_prealloc_limit_bytes)
+		reach := if mapped > 0 { u64(mapped) } else { u64(0) }
+		suggested := prealloc_suggested_cap(reach)
+		C.fprintf(C.stderr, c'> mapped: %lld bytes, limit: %lld bytes, suggested cap >= %lld KB\n', mapped, limit, i64(suggested / 1024))
 	}
 	$if prealloc_dump ? {
 		C.fprintf(C.stderr, c'prealloc_vcleanup dumping memory contents ...\n')
@@ -1164,7 +1217,7 @@ pub fn prealloc_scope_begin() voidptr {
 		vmemory_abort_on_nil(scope, sizeof(VPreallocScope))
 		scope.previous = vmemory_block_current_or_new()
 		scope.saved_next = scope.previous.next
-		scope.first = vmemory_block_new_sized(scope.previous, int(prealloc_scope_block_size), 0, int(prealloc_scope_block_size))
+		scope.first = vmemory_block_new_sized(scope.previous, int(prealloc_scope_block_size), 0, int(prealloc_scope_block_size), true)
 		if scope.first == unsafe { nil } {
 			C.free(scope)
 			panic('prealloc allocation limit exceeded')
@@ -1844,7 +1897,7 @@ fn vmemory_block_try_malloc_aligned(n int, align int) ?&u8 {
 		mut current := vmemory_align_up(mb.current, align)
 		remaining := i64(mb.stop) - i64(current)
 		if remaining < n {
-			mb = vmemory_block_grow(mb, n, align) or { return none }
+			mb = vmemory_block_grow(mb, n, align, false) or { return none }
 			prev = mb.current
 			current = vmemory_align_up(mb.current, align)
 		}
