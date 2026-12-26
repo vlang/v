@@ -77,12 +77,15 @@ fn init_settings() VpmSettings {
 	is_no_inc := os.getenv('VPM_NO_INCREMENT') != ''
 	is_dbg := os.getenv('VPM_DEBUG') != ''
 	is_ci := os.getenv('CI') != ''
-	skip_client_home_setup := is_registry_command(args)
+	command := parse_vpm_command(args)
+	skip_client_home_setup := command in ['registry', 'memory']
 
 	mut logger := &log.Log{}
 	logger.set_output_stream(os.stderr())
 	if is_dbg {
 		logger.set_level(.debug)
+	} else if command == 'memory' && '-v' !in opts && '--verbose' !in opts {
+		logger.set_level(.info)
 	}
 	if !is_ci && !is_dbg && !skip_client_home_setup {
 		// Log by default, but only in the global location, no matter if --local was passed:

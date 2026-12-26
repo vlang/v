@@ -4,6 +4,10 @@ import os
 
 const err_label = 'vmod:'
 
+// valid_memory_models lists the explicit memory models accepted by the `memory`
+// field of v.mod. An empty value means the model is unspecified.
+pub const valid_memory_models = ['gc', 'none', 'nogc', 'freestanding']
+
 enum TokenKind {
 	module_keyword
 	field_key
@@ -35,10 +39,13 @@ pub mut:
 	// value_semantics marks a module written for V's value semantics. Ownership programs
 	// that import it check its bodies like the standard library's.
 	value_semantics bool
-	dependencies    []string
-	unknown         map[string][]string
-	catalog         map[string]string
-	workspaces      []string
+	// memory declares the project's memory model: '', 'gc', 'none', 'nogc' or
+	// 'freestanding'. `v memory --strict-memory` checks it against dependencies.
+	memory       string
+	dependencies []string
+	unknown      map[string][]string
+	catalog      map[string]string
+	workspaces   []string
 }
 
 struct Scanner {
@@ -267,6 +274,17 @@ fn (mut p Parser) parse() !Manifest {
 					} else {
 						mn.value_semantics = value.val == 'true'
 					}
+					i += 2
+					continue
+				}
+				if field_name == 'memory' {
+					value := tokens[i + 1]
+					if value.typ !in [.str, .ident]
+						|| (value.val != '' && value.val !in valid_memory_models) {
+						choices := valid_memory_models.map("'${it}'").join(', ')
+						return error('${err_label} value of field "memory" must be one of ${choices}, at line ${tok.line}')
+					}
+					mn.memory = value.val
 					i += 2
 					continue
 				}
