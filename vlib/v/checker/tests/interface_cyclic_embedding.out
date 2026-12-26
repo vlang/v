@@ -1,0 +1,5 @@
+vlib/v/checker/tests/interface_cyclic_embedding.vv:1:1: error: cyclic interface embedding: interface `SelfEmbed` cannot embed itself
+    1 | interface SelfEmbed {
+      | ~~~~~~~~~~~~~~~~~~~~~
+    2 |     SelfEmbed
+    3 | }

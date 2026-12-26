@@ -1,0 +1,7 @@
+interface SelfEmbed {
+	SelfEmbed
+}
+
+fn main() {
+	println(1)
+}

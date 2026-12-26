@@ -1,0 +1,5 @@
+vlib/v/checker/tests/interface_cyclic_embedding_pair.vv:1:1: error: cyclic interface embedding: interface `Alpha` embeds `Beta`, which embeds it again
+    1 | interface Alpha {
+      | ~~~~~~~~~~~~~~~~~
+    2 |     Beta
+    3 | }

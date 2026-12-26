@@ -1,0 +1,11 @@
+interface Alpha {
+	Beta
+}
+
+interface Beta {
+	Alpha
+}
+
+fn main() {
+	println(1)
+}

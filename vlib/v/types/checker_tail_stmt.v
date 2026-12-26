@@ -15982,7 +15982,19 @@ fn (tc &TypeChecker) interface_method_names_inner(iface_name_id u32, mut seen ma
 
 // interface_method_signature_key finds a method declaration key for an interface spelling ID.
 pub fn (tc &TypeChecker) interface_method_signature_key(iface_name_id u32, method string) ?string {
+	mut seen := map[u32]bool{}
+	return tc.interface_method_signature_key_seen(iface_name_id, method, mut seen)
+}
+
+fn (tc &TypeChecker) interface_method_signature_key_seen(iface_name_id u32, method string, mut seen map[u32]bool) ?string {
 	name_id := tc.interface_metadata_name(iface_name_id)
+	if seen[name_id] {
+		return none
+	}
+	seen[name_id] = true
+	defer {
+		seen.delete(name_id)
+	}
 	name := flat.source_type_name(name_id)
 	key := '${name}.${method}'
 	if key in tc.fn_ret_types || key in tc.fn_param_types {
@@ -15996,7 +16008,7 @@ pub fn (tc &TypeChecker) interface_method_signature_key(iface_name_id u32, metho
 		}
 	}
 	for embed_source_id_4 in tc.interface_embeds.type_ids(name_id) or { []u32{} } {
-		return tc.interface_method_signature_key(embed_source_id_4, method) or { continue }
+		return tc.interface_method_signature_key_seen(embed_source_id_4, method, mut seen) or { continue }
 	}
 	return none
 }
