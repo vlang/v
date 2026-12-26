@@ -720,6 +720,11 @@ fn forwarded_array_elems_storage_identical(actual_elem types.Type, expected_elem
 	actual_base := unalias_type(actual_elem)
 	expected_base := unalias_type(expected_elem)
 	if actual_base.source_type_id() == expected_base.source_type_id() { return true }
+	// The checker has already verified the callback types. Both element types
+	// store function pointers, even when their aliases have different IDs.
+	// Rebuilding the array would pass the function itself to array_push
+	// instead of the address of a slot holding the pointer.
+	if actual_base is types.FnType && expected_base is types.FnType { return true }
 	return actual_base.is_integer() && expected_base.is_integer()
 		&& forwarded_integer_storage_matches(actual_base, expected_base)
 }
