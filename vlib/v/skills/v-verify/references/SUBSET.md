@@ -130,6 +130,8 @@ even when the upper bound is large. Loops over string literals and checked strin
 slices visit bytes, with indices starting at zero. A loop over a mutable string
 reads its current length and bytes on each iteration. In `check_reassigned_string`,
 the loop visits `a`, then `y` and `z` from the replacement string.
+A loop over `a + b` captures the joined bytes once. Parentheses around the
+expression preserve that behavior, as shown in `check_joined_string`.
 
 ```v shared
 module properties
@@ -168,6 +170,14 @@ pub fn check_reassigned_string() {
 		}
 	}
 	assert last == u8(122)
+}
+
+pub fn check_joined_string() {
+	mut suffix := 'cd'
+	for i, c in ('ab' + suffix) {
+		suffix = 'xy'
+		assert c == 'abcd'[i]
+	}
 }
 ```
 

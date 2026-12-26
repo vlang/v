@@ -93,6 +93,12 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 				g.mut_loop(node, key, children[1], low_id, children[header..], mut state)!
 				return
 			}
+			// Parentheses preserve whether V rereads a binding or captures a value.
+			for {
+				outer := g.a.node(low_id)
+				if outer.kind != .paren || outer.value != '' || outer.children_count != 1 { break }
+				low_id = g.a.child(outer, 0)
+			}
 			g.array_loop(node, key, children[1], low_id, children[header..], mut state)!
 			return
 		}
@@ -174,6 +180,13 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	}
 }
 
+struct StringJoinLoop {
+	source flat.NodeId = flat.empty_node
+	term   string
+	left   Value
+	right  Value
+}
+
 struct StringSliceLoop {
 	term          string
 	start         string
@@ -208,6 +221,20 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			g.snapshot_iterations(node, key, value_id, owner_id, body, mut state)!
 			return
 		}
+	}
+	// V evaluates a string concatenation once and iterates its own bytes.
+	// Other uses of + can be overloads with unmodeled results.
+	if owner.kind == .infix && owner.op == .plus {
+		saved := g.loop_join
+		g.loop_join = StringJoinLoop{ source: owner_id }
+		defer { g.loop_join = saved }
+		value := g.expression(owner_id, mut state)!
+		if value.typ == .text {
+			g.iterate_array(node, key, value_id, value, body, mut state)!
+		} else {
+			g.unmodeled_loop(node, key, value_id, owner_id, value, body, mut state)!
+		}
+		return
 	}
 	// A literal has its own contents. A call result can share a buffer,
 	// so only keep its elements if the body cannot write memory.
@@ -559,6 +586,13 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	g.loop_frames << g.loop_frame(node)
 	defer { g.loop_frames.delete_last() }
 	outer_names := state.bindings.keys()
+	if g.in_arbitrary && array.typ == .text && array.term == g.loop_join.term {
+		// An active index is either in the left string or, after subtracting
+		// its length, in the right string. Expose this bound to the solver.
+		left := g.loop_join.left.length
+		right := g.loop_join.right.length
+		state.path = g.path_and(state.path, '(or (bvult ${index} ${left}) (bvult (bvsub ${index} ${left}) ${right}))')
+	}
 	if g.in_arbitrary && array.typ == .text && array.term == g.loop_slice.term {
 		// The checked bounds give 0 <= start <= end <= source.len. On an
 		// active iteration i < end - start, so start + i is in the original

@@ -319,6 +319,8 @@ mut:
 	loop_array_owner string
 	// Original bounds of the innermost checked string slice loop.
 	loop_slice StringSliceLoop
+	// The operands captured by the innermost loop over a concatenation.
+	loop_join StringJoinLoop
 	// The array whose `.len` bounds the innermost range loop being expanded.
 	loop_bound_owner string
 	// The number of `unsafe` blocks around the current statement.
