@@ -8051,6 +8051,177 @@ fn main() {
 	assert ok.output.trim_space() == '1', ok.output
 }
 
+// Custom iterator loop bindings own the value returned by next() and must be
+// dropped at the end of each iteration (#35963).
+fn test_ownership_custom_iterator_loop_variable_drop() {
+	v_bin := ownership_compiler
+	name := 'custom_iterator_loop_variable_drop'
+	source := r"
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+
+struct Pool {
+mut:
+	i int
+}
+
+fn (mut p Pool) next() ?Conn {
+	if p.i >= 2 {
+		return none
+	}
+	p.i++
+	return Conn{p.i}
+}
+
+fn main() {
+	for c in Pool{} {
+		println('use ${c.id}')
+	}
+	println('end')
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		'use 1',
+		'close 1',
+		'use 2',
+		'close 2',
+		'end',
+	], run.output
+}
+
+// Owned locals in function literals and generic functions still run drop()
+// when the function returns (#35955).
+fn test_ownership_drop_in_fn_literal_and_generic() {
+	v_bin := ownership_compiler
+	name := 'drop_fn_literal_generic'
+	source := r"
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+
+fn generic[T](value T) {
+	c := Conn{2}
+	println('generic ${c.id}')
+}
+
+fn main() {
+	f := fn () {
+		c := Conn{1}
+		println('literal ${c.id}')
+	}
+	f()
+	generic[string]('x')
+	n := 3
+	g := fn [n] () {
+		c := Conn{n}
+		println('captured ${c.id}')
+	}
+	g()
+	g()
+	println('end')
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		'literal 1',
+		'close 1',
+		'generic 2',
+		'close 2',
+		'captured 3',
+		'close 3',
+		'captured 3',
+		'close 3',
+		'end',
+	], run.output
+}
+
+// A stored single string interpolation needs its own buffer (#35950).
+fn test_ownership_single_interpolation_copies_owned_string() {
+	v_bin := ownership_compiler
+	name := 'single_interpolation_owned_string'
+	source := r"
+struct Item {
+	tags []string
+}
+
+fn first_word(line string) string {
+	word := line.all_before(' ').to_owned()
+	return '${word}'
+}
+
+fn main() {
+	n := 1
+	println(first_word('hello${n} world'))
+	name := 'bob'.to_owned()
+	greeting := '${name}'
+	println(greeting)
+	println(name)
+	item := Item{['a']}
+	s := '${item}'
+	assert s.contains('a')
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['hello1', 'bob', 'bob'], run.output
+}
+
+// Array and fixed-array `init:` evaluate their expression once per element;
+// reading an existing owned value must give each element its own copy (#35949).
+fn test_ownership_array_init_clones_projected_elements() {
+	v_bin := ownership_compiler
+	name := 'array_init_clones_projected_elements'
+	source := r"
+struct Row {
+	name string
+}
+
+fn main() {
+	n := 1
+	r := Row{'row ${n}'}
+	names := []string{len: 2, init: r.name}
+	println(names)
+	fixed := [2]string{init: r.name}
+	println(fixed)
+	src := ['a${n}', 'b${n}']
+	by_index := []string{len: 2, init: src[0]}
+	println(by_index)
+	conditional := []string{len: 2, init: if index == 1 { src[0] } else { 'x' }}
+	println(conditional)
+	println(src)
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		"['row 1', 'row 1']",
+		"['row 1', 'row 1']",
+		"['a1', 'a1']",
+		"['x', 'a1']",
+		"['a1', 'b1']",
+	], run.output
+}
+
 fn test_autofree_drops_replaced_element_for_local_assoc_base() {
 	v_bin := ownership_compiler
 	name := 'autofree_local_assoc_base_drop'

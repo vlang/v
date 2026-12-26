@@ -231,6 +231,16 @@ libraries. A `clang` that builds for MinGW on Windows can pass the program to th
 only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
 `clang` finds no `lld`, it links without `-flto`.
 
+`-no-lto` keeps the rest of `-prod` but leaves out the automatic `-flto` (and the automatic
+`-flto=thin` of a parallel self-host build on Apple Silicon). An explicit `-flto` from `-cflags`,
+`-ldflags` or `#flag` still applies, and the production optimization level stays. The default is
+unchanged. Plain `-prod` still uses link-time optimization.
+
+For MinGW Clang, the last LTO option on the C command line determines whether V
+checks for an LTO-capable linker. This includes explicit requests on builds where
+V omits automatic LTO. For example, `-cflags -flto -ldflags -fno-lto` disables LTO
+for the link, while `-no-lto -ldflags -flto` requests it.
+
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
 V does not inspect C headers to infer their ownership.
@@ -2519,6 +2529,25 @@ It's also possible to use an `or {}` block to handle missing keys:
 ```v
 mm := map[string]int{}
 val := mm['bad_key'] or { panic('key not found') }
+```
+
+Inside `unsafe`, `&m[key]` is the address of the stored entry. If the key is missing, it is the
+address of a default value that is not added to the map. That value is reset when the same
+expression runs again, and it is gone when the current function returns (or, in the initializer
+of a constant or global, when the initializer ends), so do not return the pointer or store it
+for later. Use `or { nil }` to get `nil` instead:
+
+```v
+mut ages := {
+	'bob': 30
+}
+unsafe {
+	bob := &ages['bob']
+	*bob = 31
+	missing := &ages['alice'] or { nil }
+	assert missing == nil
+}
+assert ages['bob'] == 31
 ```
 
 Modules can opt into stricter map indexing:
@@ -5199,6 +5228,10 @@ Besides package metadata, `v.mod` also acts as a relative module anchor:
 V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
+A checkout can be inside another checkout of the same project, like a git worktree.
+When both have the module that a file imports through the name of the project, such as
+`import mylib.greet`, the inner checkout uses its own.
+
 When two modules each have a child directory named `leaf`, a bare `import leaf`
 in either parent can resolve to its own child. A `leaf` module at the project
 root takes precedence. You can also import a particular child by its qualified
@@ -7790,6 +7823,19 @@ To test an entire module, use `v test mymodule`. You can also use `v test .` to 
 everything inside your current folder (and subfolders). You can pass the `-stats`
 option to see more details about the individual tests run.
 
+To run only the tests a change can reach, pass `--changed`:
+
+```sh
+v test --changed              # changed since HEAD
+v test --changed=master dir/  # changed since the merge base with master
+```
+
+The changed set is what Git reports for the committed range, the index, the
+working tree and untracked files. A test file runs when it changed itself or when
+the compiler parses a changed file for it (`v -print-v-files`), so the filter
+follows real imports instead of a heuristic. A test whose dependency cone cannot
+be computed is kept. With nothing changed, nothing runs.
+
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*
 such folders, while scanning for tests to run. This is useful, if you want to
@@ -7869,6 +7915,16 @@ digits only. Missing, malformed or out-of-range values use the corresponding def
   allows no growth beyond the live size, subject to the minimum threshold.
 - `VGC_MIN_HEAP` sets the initial and minimum collection threshold in bytes, from 0 to
   18446744073709551615. The default is 268435456 (256 MiB). Set it to 0 to remove the minimum.
+  When the variable is not set at all, the threshold adapts to the live heap instead: it
+  starts at 4194304 (4 MiB), doubles toward the 256 MiB default as the live heap grows, and
+  halves back when the live heap shrinks, so a program with a small live heap does not wait
+  for a 256 MiB heap before its first collection.
+
+With `-gc vgc`, `gc_set_percent(percent)` and `gc_set_min_heap(bytes)` override these
+startup settings and recompute the collection threshold immediately. Percentages outside
+0 to 2147483647 are ignored. Setting the minimum pins it and stops adaptation, even
+when the minimum is zero. Both calls are safe across threads and have no effect with
+other collectors.
 
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.

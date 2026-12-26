@@ -78,56 +78,111 @@ pub fn (mut c Channel) send(data []u8, is_string bool) ! {
 	}
 }
 
-// recv returns the next message, waiting up to timeout.
+// recv returns the next message, waiting up to timeout. Messages that arrived
+// before the channel closed are returned before the closed error.
+//
+// Unread messages take up the receive window, which all channels of a
+// connection share. A channel that is never read can therefore fill it and
+// stall the others, including the opening of new ones.
 pub fn (mut c Channel) recv(timeout time.Duration) !Message {
-	select {
-		message := <-c.inbound {
-			if !message.present {
-				return ChannelError{
-					reason: .closed
-					detail: 'the channel is closed'
-				}
-			}
+	timer := time.new_stopwatch()
+	for {
+		if message := c.try_recv() {
 			return message
 		}
-		timeout {
-			if c.state() == .closed {
+		if c.state() == .closed {
+			// The last message may have been queued since the queue was read.
+			return c.try_recv() or {
 				return ChannelError{
 					reason: .closed
 					detail: 'the channel is closed'
 				}
 			}
-			return ChannelError{
-				reason: .timed_out
-				detail: 'no message within ${timeout.milliseconds()}ms'
+		}
+		remaining := timeout - timer.elapsed()
+		if remaining <= 0 {
+			break
+		}
+		select {
+			_ := <-c.arrived {
+			}
+			remaining {
+				break
 			}
 		}
 	}
 	return ChannelError{
-		reason: .closed
-		detail: 'the channel is closed'
+		reason: .timed_out
+		detail: 'no message within ${timeout.milliseconds()}ms'
 	}
 }
 
-// try_recv returns a message if one is already queued.
+// try_recv returns a message if one is already queued. See recv for what
+// leaving messages unread does to other channels.
 pub fn (mut c Channel) try_recv() ?Message {
+	c.mu.lock()
+	if c.queue_head == c.queue.len {
+		c.mu.unlock()
+		return none
+	}
+	next := c.queue[c.queue_head]
+	c.queue[c.queue_head] = QueuedMessage{}
+	c.queue_head++
+	if c.queue_head * 2 >= c.queue.len {
+		c.queue = c.queue[c.queue_head..].clone()
+		c.queue_head = 0
+	}
+	if c.queue.len > c.queue_head {
+		c.signal_arrival()
+	}
+	released := c.released
+	mut manager := c.manager
+	c.mu.unlock()
+	if !released {
+		manager.association.release(next.charged, 1)
+	}
+	return next.message
+}
+
+// signal_arrival wakes one waiting recv. The caller must hold the mutex.
+fn (mut c Channel) signal_arrival() {
+	if c.state == .closed {
+		return
+	}
 	select {
-		message := <-c.inbound {
-			if !message.present {
-				// The zero value of a closed channel, not a message: see recv.
-				return none
-			}
-			return message
+		c.arrived <- true {
 		}
 		else {
-			return none
 		}
 	}
-	return none
+}
+
+// release_queue gives back the window space of every unread message. They stay
+// readable.
+fn (mut c Channel) release_queue() {
+	c.mu.lock()
+	if c.released {
+		c.mu.unlock()
+		return
+	}
+	c.released = true
+	mut bytes := 0
+	for item in c.queue[c.queue_head..] {
+		bytes += item.charged
+	}
+	messages := c.queue.len - c.queue_head
+	mut manager := c.manager
+	c.mu.unlock()
+	if messages > 0 {
+		manager.association.release(bytes, messages)
+	}
 }
 
 // close starts the outgoing reset. Stream identifiers remain reserved for
 // the lifetime of the association even after both directions have reset.
+//
+// Messages that have already arrived can still be read. Later ones are
+// discarded.
 pub fn (mut c Channel) close() {
 	c.mu.lock()
 	if c.state in [.closing, .closed] {
@@ -137,6 +192,10 @@ pub fn (mut c Channel) close() {
 	c.state = .closing
 	mut manager := c.manager
 	c.mu.unlock()
+	// The peer finishes its side only after its remaining data has arrived,
+	// which it can't while the window is full. The space is given back now
+	// and not when the close completes.
+	c.release_queue()
 	if manager == unsafe { nil } || !manager.association.reset_stream(c.stream_identifier) {
 		c.mark_closed()
 	}
@@ -178,25 +237,28 @@ fn (mut c Channel) mark_closed() {
 		return
 	}
 	c.state = .closed
+	c.arrived.close()
 	c.mu.unlock()
-	c.inbound.close()
+	c.release_queue()
 }
 
-fn (mut c Channel) deliver(message Message) bool {
+// deliver queues a message for the application. It reports false for a channel
+// that no longer takes any and the caller then releases the message.
+//
+// A connecting channel does take them: the peer may send as soon as it has the
+// OPEN and unordered data can overtake its acknowledgement.
+fn (mut c Channel) deliver(message Message, charged int) bool {
 	c.mu.lock()
 	defer { c.mu.unlock() }
-	if c.state !in [.open, .closing] || c.incoming_reset {
+	if c.state !in [.connecting, .open] || c.incoming_reset {
 		return false
 	}
-	select {
-		c.inbound <- message {
-			return true
-		}
-		else {
-			return false
-		}
+	c.queue << QueuedMessage{
+		message: message
+		charged: charged
 	}
-	return false
+	c.signal_arrival()
+	return true
 }
 
 // run is the routing loop: it reads the association and dispatches what
@@ -231,6 +293,7 @@ fn (mut m Manager) route(message sctp.Message) {
 		return
 	}
 	if message.payload_protocol_identifier == sctp.ppid_dcep {
+		m.association.release(message.data.len, 1)
 		m.handle_dcep(message)
 		return
 	}
@@ -246,6 +309,7 @@ fn (mut m Manager) route(message sctp.Message) {
 		if message.event != .data {
 			return
 		}
+		m.association.release(message.data.len, 1)
 		// Data for a stream with no channel. A peer that opens a channel and
 		// sends on it in the same flight can produce this legitimately when the
 		// OPEN is still being processed; there is nothing useful to do but drop
@@ -270,8 +334,9 @@ fn (mut m Manager) route(message sctp.Message) {
 		|| message.payload_protocol_identifier == sctp.ppid_binary_empty
 	data := if empty { []u8{} } else { message.data }
 
-	if !channel.deliver(Message{ present: true, is_string: is_string, data: data }) {
-		m.log.warn('channel on stream ${message.stream_identifier} is not accepting messages; dropped ${data.len} bytes')
+	if !channel.deliver(Message{ is_string: is_string, data: data }, message.data.len) {
+		m.association.release(message.data.len, 1)
+		m.log.debug('channel on stream ${message.stream_identifier} is closing; discarded ${data.len} bytes')
 	}
 }
 

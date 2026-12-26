@@ -11921,7 +11921,7 @@ fn (tc &TypeChecker) expr_root_is_mutable_lvalue(id flat.NodeId) bool {
 fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
 	root := tc.lvalue_root_ident(id) or { return none }
 	name := tc.a.node(root).value
-	if tc.qualify_name(name) in tc.const_types || name in tc.const_types {
+	if tc.qualify_const_name(name) in tc.const_types || name in tc.const_types {
 		return name
 	}
 	return none
@@ -14002,6 +14002,13 @@ fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, cal
 		}
 		else {}
 	}
+	// A call can return a function value (optionally unwrapped with `!` or `?`).
+	// Its FnType retains the `mut` parameter marker even when the callee node
+	// is not a plain identifier or selector.
+	typ := tc.cached_expr_type(callee_id) or { tc.resolve_type(callee_id) }
+	if fn_type := fn_type_from_type(typ) {
+		return fn_param_is_mut(fn_type, param_idx)
+	}
 	return false
 }
 
@@ -15733,6 +15740,15 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				continue
 			}
 			if actual is Array {
+				arg_node := tc.a.node(arg_id)
+				if arg_node.kind == .ident && !arg_node.pos.is_valid()
+					&& arg_node.value.starts_with('__varargs_')
+					&& (tc.receiver_compatible(actual.elem_type, elem_type)
+						|| tc.type_compatible(actual.elem_type, elem_type)) {
+					// A lowered, already packed variadic tail is a valid argument.
+					tc.pop_array_dsl_scope(has_dsl_scope)
+					continue
+				}
 				if _ := tc.current_variadic_param_elem_name(arg_id) {
 					target_generic_params := tc.fn_generic_params[info.name] or { []u32{} }
 					is_generic_method := info.has_receiver && target_generic_params.len > 0
@@ -20950,7 +20966,7 @@ fn (tc &TypeChecker) expr_is_bare_array_literal(id flat.NodeId) bool {
 		return true
 	}
 	if node.kind == .ident {
-		for cand in [tc.qualify_name(node.value), node.value] {
+		for cand in [tc.qualify_const_name(node.value), node.value] {
 			expr_id := tc.const_exprs[cand] or { continue }
 			if tc.valid_node_id(expr_id) {
 				return tc.a.nodes[int(expr_id)].kind == .array_literal

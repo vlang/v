@@ -190,7 +190,9 @@ needs an explicit `path`.
 {"path": "src/parser.v"}
 ```
 
-Run this before `v_test_run` to avoid the full suite after every small change.
+Run this before `v_test_run` to avoid the full suite after every small change, or
+pass `changed` to `v_test_run` to select and run in one call. The CLI equivalent
+of that selection is `v test --changed[=base]`.
 
 ### `v_verify`
 
@@ -223,12 +225,16 @@ Run the tests of a file or directory and report what passed, what failed and wha
 the failures said.
 
 ```json
-{"path": "src", "only": "parser"}
+{"path": "src", "only": "parser", "changed": "HEAD~1"}
 ```
 
 `only` is what `VTEST_ONLY` takes: comma-separated fragments, and a test file
 runs when its path contains one of them. It is not a glob, and it selects files,
 not test functions. The run is always silent, whatever `silent` says.
+
+`changed` runs only the tests affected by files changed since a Git ref, as
+`v test --changed[=base]` does: an empty string uses HEAD, and omitting it runs
+the whole target. `v_affected` lists the same selection without running it.
 
 ### `v_doctor`
 

@@ -18156,8 +18156,10 @@ fn (g &FlatGen) const_ident_c_name(name string) string {
 	} else {
 		'${mod}.${name}'
 	}
-	if qualified in g.tc.fn_ret_types {
+	if qualified in g.tc.fn_ret_types || (g.tc.autofree_mode && qualified.starts_with('main.')
+		&& qualified.all_after('main.') in g.tc.fn_ret_types) {
 		// V distinguishes value and call lookup; C needs distinct storage symbols.
+		// In -autofree mode main's functions can be keyed by their bare name.
 		return '_const_${g.cname(qualified)}'
 	}
 	if name.contains('.') {
@@ -18211,6 +18213,13 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
 	if v := g.tc.const_int_value(raw_len, []string{}) {
 		return v.str()
 	}
+	// A type spelling inside sizeof is V syntax, not C: translate it before the
+	// digit-leading shortcut below hands the raw text to the C compiler.
+	if raw_len.contains('sizeof') {
+		if expr := g.fixed_array_len_c_expr(raw_len) {
+			return expr
+		}
+	}
 	clean_len := raw_len.replace('_', '')
 	if clean_len.len > 0 && clean_len[0] >= `0` && clean_len[0] <= `9` {
 		return clean_len
@@ -18239,6 +18248,17 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
 	mut i := 0
 	for i < clean.len {
 		ch := clean[i]
+		// Keep separators out of C numeric literals without removing underscores
+		// from constant and type names in the same expression.
+		if ch >= `0` && ch <= `9` {
+			for i < clean.len && fixed_array_len_ident_char(clean[i]) {
+				if clean[i] != `_` {
+					out.write_u8(clean[i])
+				}
+				i++
+			}
+			continue
+		}
 		if fixed_array_len_ident_start(ch) {
 			start := i
 			i++
@@ -19734,6 +19754,12 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 					g.gen_expr(child_id)
 				}
 				g.write(')')
+			} else if node.op in [.inc, .dec] && child.kind == .prefix && child.op == .mul {
+				// An interface field selector is lowered to a dereferenced
+				// conditional lvalue; parenthesize it before the postfix operator.
+				g.write('(')
+				g.gen_expr(child_id)
+				g.write(')')
 			} else {
 				g.gen_expr(child_id)
 			}
@@ -20199,6 +20225,23 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 					g.write('.')
 				}
 				g.write(g.cname(embedded.name))
+			} else if embedded_path := g.promoted_embedded_struct_path_for_selector(base_type0,
+				node.value) {
+				needs_paren := base.kind !in [.ident, .selector]
+				if needs_paren {
+					g.write('(')
+				}
+				g.gen_expr(base_id)
+				if needs_paren {
+					g.write(')')
+				}
+				mut is_ptr := node.op == .arrow || base_type0 is types.Pointer
+				for embedded in embedded_path {
+					op := if is_ptr { '->' } else { '.' }
+					g.write('${op}${g.cname(embedded.name)}')
+					is_ptr = embedded.typ is types.Pointer
+						|| unalias_type(embedded.typ) is types.Pointer
+				}
 			} else {
 				needs_paren := base.kind !in [.ident, .selector]
 				if needs_paren {

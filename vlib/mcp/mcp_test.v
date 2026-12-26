@@ -1,6 +1,7 @@
 module mcp
 
 import io
+import json2 as json
 import net
 import net.http
 import os
@@ -156,6 +157,26 @@ fn test_parse_sse_messages_reads_json_rpc_events() {
 	assert messages.len == 2
 	assert decode_notification(messages[0])!.method == 'notifications/progress'
 	assert decode_response(messages[1])!.result == 'true'
+}
+
+fn test_sse_parser_reads_events_split_across_chunks() {
+	body := ': keep-alive\r\n\r\nevent: message\r\n' +
+		'data: {"jsonrpc":"2.0","method":"notifications/progress",\r\n' +
+		'data: "params":{"progress":0.5}}\r\n\r\n' + 'data: {"jsonrpc":"2.0","id":1,"result":true}\r' +
+		'\rdata: {"jsonrpc":"2.0","id":2,"result":false}\n'
+	for size in [1, 2, 3, 7, body.len] {
+		mut parser := SseParser{}
+		mut messages := []string{}
+		for start := 0; start < body.len; start += size {
+			end := if start + size < body.len { start + size } else { body.len }
+			parser.feed(body[start..end], mut messages)!
+		}
+		parser.finish(mut messages)!
+		assert messages.len == 3, 'chunk size ${size}'
+		assert decode_notification(messages[0])!.params == '{"progress":0.5}'
+		assert decode_response(messages[1])!.result == 'true'
+		assert decode_response(messages[2])!.result == 'false'
+	}
 }
 
 fn test_stdio_messages_handle_partial_reads() {
@@ -368,8 +389,10 @@ fn assert_client_2026_input_retry(result_json string) ! {
 		id:     '1'
 		result: result_json
 	}.encode()
+	// The retry is a new request: it takes id 3, after the caller's 1 and the
+	// discover probe's 2.
 	complete := Response{
-		id:     '1'
+		id:     '3'
 		result: '{"content":"done","isError":false,"resultType":"complete"}'
 	}.encode()
 	mut transport := &MockTransport{
@@ -402,6 +425,7 @@ fn assert_client_2026_input_retry(result_json string) ! {
 	assert transport.sent.len == 3
 	retry := decode_request(transport.sent[2])!
 	assert retry.method == 'tools/call'
+	assert retry.id == '3'
 	assert retry.params.contains('"inputResponses"')
 	assert retry.params.contains('"ask"')
 	assert retry.params.contains('"action":"accept"')
@@ -676,7 +700,8 @@ fn test_client_reinitializes_after_a_mid_session_downgrade() {
 					version: '1'
 				}
 			}, ResponseError{}).encode(),
-			new_response(1, map[string]string{
+			// The retry is a new request, with an id of its own.
+			new_response(4, map[string]string{
 				'ok': 'yes'
 			}, ResponseError{}).encode(),
 		]
@@ -1109,10 +1134,12 @@ fn (mut w FailingWriter) write(_ []u8) !int {
 
 fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
 	mut server := new_server(name: 'drain', version: '1')
-	work := chan string{cap: 4}
-	work <- new_request(1, 'ping', empty).encode()
-	work <- new_request(2, 'ping', empty).encode()
-	work <- new_request(3, 'ping', empty).encode()
+	work := chan StdioWork{cap: 4}
+	for id in 1 .. 4 {
+		work <- StdioWork{
+			raw: new_request(id, 'ping', empty).encode()
+		}
+	}
 	work.close()
 	mut output := &StdioOutput{
 		writer: &FailingWriter{}
@@ -1210,4 +1237,960 @@ fn test_parse_accept_prefers_the_higher_q_value() {
 	assert equal.json
 	assert equal.sse
 	assert !equal.prefers_sse()
+}
+
+// ScriptedTransport answers each request with the next body scripted for its
+// method, echoing the request id, and with -32601 when none is left.
+struct ScriptedTransport {
+mut:
+	script map[string][]string
+	sent   []string
+	queue  []string
+}
+
+fn (mut t ScriptedTransport) send(message string) ! {
+	t.sent << message
+	envelope := decode_envelope(message)!
+	if envelope.method == '' || is_notification_id(envelope.id) {
+		return
+	}
+	mut bodies := t.script[envelope.method] or { []string{} }
+	body := if bodies.len == 0 {
+		'"error":{"code":-32601,"message":"Method not found"}'
+	} else {
+		bodies[0]
+	}
+	if bodies.len != 0 {
+		t.script[envelope.method] = bodies[1..].clone()
+	}
+	t.queue << '{"jsonrpc":"2.0","id":${envelope.id},${body}}'
+}
+
+fn (mut t ScriptedTransport) receive() !string {
+	if t.queue.len == 0 {
+		return error('no messages queued in ScriptedTransport')
+	}
+	message := t.queue[0]
+	t.queue.delete(0)
+	return message
+}
+
+fn (mut t ScriptedTransport) close() {}
+
+fn (t &ScriptedTransport) sent_methods() []string {
+	return t.sent.map(decode_envelope(it) or { MessageEnvelope{} }.method)
+}
+
+const scripted_discover = '"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"demo","version":"1.2.3"}}}'
+const scripted_initialize = '"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"legacy","version":"9"}}'
+const scripted_unsupported = '"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2025-11-25"],"requested":"2026-07-28"}}'
+
+fn scripted_client(script map[string][]string, config ClientConfig) (&ScriptedTransport, Client) {
+	mut transport := &ScriptedTransport{
+		script: script.clone()
+	}
+	mut cfg := config
+	cfg.protocol_version = protocol_version_2026_07_28
+	return transport, new_client(transport, cfg)
+}
+
+fn test_client_2026_merges_reserved_keys_into_the_callers_meta() {
+	mut transport, mut client := scripted_client({
+		'server/discover': [scripted_discover]
+		'tools/call':      [
+			'"result":{"resultType":"input_required","requestState":"s"}',
+			'"result":{"resultType":"complete","content":[]}',
+		]
+	}, ClientConfig{})
+	client.send_request(Request{
+		id:     '7'
+		method: 'tools/call'
+		params: '{"name":"echo","_meta":{"progressToken":"tok-1","io.modelcontextprotocol/clientInfo":{"name":"mine","version":"0"}}}'
+	})!
+	for raw in transport.sent[1..] {
+		params := decode_envelope(raw)!.params
+		// One `_meta` member, holding the caller's keys and the reserved ones,
+		// on the first request and on its retry.
+		assert params.count('"_meta"') == 1, params
+		meta := json.decode_standard[map[string]json.Any](params)!['_meta']!.as_map()
+		assert meta['progressToken']!.str() == 'tok-1'
+		assert meta[meta_protocol_version_key]!.str() == protocol_version_2026_07_28
+		assert meta[meta_client_capabilities_key]!.json_str() == '{}'
+		// A reserved key the caller set is kept as is, not duplicated.
+		assert params.count(meta_client_info_key) == 1
+		assert meta[meta_client_info_key]!.as_map()['name']!.str() == 'mine'
+	}
+	// Params whose `_meta` is empty get the keys inside it.
+	request := client.inject_stateless_meta(Request{
+		method: 'tools/list'
+		params: '{"_meta": { }}'
+	})
+	assert request.params.count('"_meta"') == 1
+	assert request.params.contains(meta_protocol_version_key)
+	json.decode_standard[json.Any](request.params)!
+}
+
+fn test_client_2026_meta_merge_ignores_values_spelled_like_keys() {
+	_, mut client := scripted_client({}, ClientConfig{
+		traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
+	})
+	// A tool named `_meta` comes before the caller's own `_meta` object.
+	request := client.inject_stateless_meta(Request{
+		method: 'tools/call'
+		params: '{"name":"_meta","arguments":{},"_meta":{"progressToken":1}}'
+	})
+	assert request.params.count('"_meta":') == 1, request.params
+	meta := json.decode_standard[map[string]json.Any](request.params)!['_meta']!.as_map()
+	assert meta['progressToken']!.int() == 1
+	assert meta[meta_protocol_version_key]!.str() == protocol_version_2026_07_28
+	// A caller `_meta` value equal to a reserved key name does not hide it.
+	traced := client.inject_stateless_meta(Request{
+		method: 'tools/list'
+		params: '{"_meta":{"note":"traceparent"}}'
+	})
+	traced_meta := json.decode_standard[map[string]json.Any](traced.params)!['_meta']!.as_map()
+	assert traced_meta['note']!.str() == 'traceparent'
+	assert traced_meta['traceparent']!.str().starts_with('00-0af7')
+}
+
+fn test_client_2026_meta_merge_replaces_a_meta_that_is_not_an_object() {
+	_, mut client := scripted_client({}, ClientConfig{})
+	for params in ['{"_meta":null}', '{"a":1,"_meta":null}', '{"_meta" : "x" ,"a":[1,{"b":"}"}]}',
+		'{"a":{"_meta":2},"_meta":[1,"]"],"b":true}', '{"a":1, "_meta":42 }'] {
+		request := client.inject_stateless_meta(Request{
+			method: 'tools/list'
+			params: params
+		})
+		assert request.params.count('"_meta"') == 1 + params.count('{"_meta":2}'), request.params
+		decoded := json.decode_standard[map[string]json.Any](request.params)!
+		meta := decoded['_meta']!.as_map()
+		assert meta[meta_protocol_version_key]!.str() == protocol_version_2026_07_28, request.params
+		original := json.decode_standard[map[string]json.Any](params)!
+		for key, value in original {
+			if key != '_meta' {
+				assert decoded[key]!.json_str() == value.json_str(), request.params
+			}
+		}
+		assert decoded.len == original.len, request.params
+	}
+}
+
+fn test_find_top_level_key_matches_member_names_only() {
+	assert find_top_level_key('"a":"traceparent","b":1', 'traceparent') == -1
+	assert find_top_level_key('"a":"x","traceparent":1', 'traceparent') == 21
+	assert find_top_level_key(' "traceparent" : 1', 'traceparent') == 14
+	assert find_top_level_key('"a":{"traceparent":1}', 'traceparent') == -1
+	assert find_top_level_key('"a":["x","traceparent"]', 'traceparent') == -1
+	// An escaped backslash ends the string; an escaped quote does not.
+	assert find_top_level_key('"a":"\\\\","traceparent":1', 'traceparent') == 22
+	assert find_top_level_key('"a":"\\",\\"traceparent\\":1"', 'traceparent') == -1
+	assert has_top_level_result_type('{"description":"resultType"}') == false
+	assert has_top_level_result_type('{"description":"x","resultType":"complete"}')
+}
+
+fn test_client_2026_mrtr_retries_with_new_ids_and_echoes_request_state() {
+	mut transport, mut client := scripted_client({
+		'server/discover': [scripted_discover]
+		'tools/call':      [
+			'"result":{"resultType":"input_required","inputRequests":{"r":{"method":"roots/list"}},"requestState":"S1"}',
+			'"result":{"resultType":"input_required","requestState":""}',
+			'"result":{"resultType":"input_required","requestState":"retry-later"}',
+			'"result":{"resultType":"complete","content":[]}',
+		]
+	}, ClientConfig{
+		roots_handler: fn () string {
+			return '{"roots":[]}'
+		}
+	})
+	reply := client.send_request(new_request(10, 'tools/call', ToolCallParams{ name: 'x' }))!
+	assert reply.result.contains('"complete"')
+	calls := transport.sent[1..].map(decode_request(it)!)
+	assert calls.map(it.id) == ['10', '2', '3', '4']
+	assert reply.id == '4'
+	assert calls[1].params.contains('"inputResponses":{"r":{"roots":[]}}')
+	assert calls[1].params.contains('"requestState":"S1"')
+	// A state-only result is retried with just the state, even an empty one.
+	assert !calls[2].params.contains('inputResponses')
+	assert calls[2].params.contains('"requestState":""')
+	assert calls[3].params.contains('"requestState":"retry-later"')
+	assert !calls[3].params.contains('S1')
+}
+
+fn test_client_2026_rejects_invalid_and_unknown_result_types() {
+	_, mut client := scripted_client({
+		'server/discover': [scripted_discover]
+		'tools/call':      ['"result":{"resultType":"input_required"}']
+		'tools/list':      ['"result":{"resultType":"bogus","tools":[]}',
+			'"result":{"resultType":"task","taskId":"t"}']
+	}, ClientConfig{})
+	if _ := client.request_message('tools/call', ToolCallParams{ name: 'x' }) {
+		assert false, 'expected an error'
+	} else {
+		assert err.msg().contains('without inputRequests or requestState')
+	}
+	if _ := client.request_message('tools/list', empty) {
+		assert false, 'expected an error'
+	} else {
+		assert err.msg().contains('unrecognized resultType `bogus`')
+	}
+	if _ := client.request_message('tools/list', empty) {
+		assert false, 'expected an error'
+	} else {
+		assert err.msg().contains('unrecognized resultType `task`')
+	}
+	// A client that declares the tasks extension accepts its result type.
+	_, mut tasks := scripted_client({
+		'server/discover': [scripted_discover]
+		'tools/call':      ['"result":{"resultType":"task","taskId":"t"}']
+	}, ClientConfig{
+		capabilities: '{"extensions":{"io.modelcontextprotocol/tasks":{}}}'
+	})
+	reply := tasks.request_message('tools/call', ToolCallParams{ name: 'x' })!
+	assert reply.result.contains('"taskId"')
+}
+
+fn test_client_2026_rejects_a_result_type_that_is_not_a_string() {
+	_, mut client := scripted_client({
+		'server/discover': [scripted_discover]
+		'tools/call':      ['"result":{"resultType":5}', '"result":{"resultType":null}']
+		'tools/list':      ['"result":{"resultType":"compl\\u0065te","tools":[]}']
+	}, ClientConfig{})
+	for _ in 0 .. 2 {
+		if _ := client.request_message('tools/call', ToolCallParams{ name: 'x' }) {
+			assert false, 'expected an error'
+		} else {
+			assert err.msg().contains('unrecognized resultType'), err.msg()
+		}
+	}
+	// An escaped string is still read as the kind it spells.
+	reply := client.request_message('tools/list', empty)!
+	assert reply.result.contains('"tools"')
+}
+
+fn test_result_type_of_reads_present_values() {
+	assert result_type_of('{"resultType":"input_required"}') == result_type_input_required
+	assert result_type_of('{"resultType":5}') == '5'
+	assert result_type_of('{"resultType":{"a":1}}') != result_type_complete
+}
+
+fn test_client_2026_reads_server_info_from_discover() {
+	_, mut client := scripted_client({
+		'server/discover': [scripted_discover]
+	}, ClientConfig{})
+	result := client.initialize()!
+	assert result.server_info.name == 'demo'
+	assert result.server_info.version == '1.2.3'
+	_, mut anonymous := scripted_client({
+		'server/discover': ['"result":{"supportedVersions":["2026-07-28"],"capabilities":{}}']
+	}, ClientConfig{})
+	assert anonymous.initialize()!.server_info.name == ''
+	// A malformed top-level member does not hide the reserved one.
+	for other in ['"x"', '{"name":5}'] {
+		mixed := '{"serverInfo":${other},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"demo","version":"1"}}}'
+		assert server_info_from_discover(mixed).name == 'demo'
+	}
+	assert server_info_from_discover('{"serverInfo":{"name":"top","version":"2"}}').name == 'top'
+}
+
+fn test_client_2026_only_falls_back_to_a_version_it_supports() {
+	mut transport, mut client := scripted_client({
+		'server/discover': [
+			'"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2099-01-01"],"requested":"2026-07-28"}}',
+		]
+	}, ClientConfig{})
+	if _ := client.initialize() {
+		assert false, 'expected an error'
+	} else {
+		assert err.code() == unsupported_protocol_version.code
+	}
+	assert transport.sent_methods() == ['server/discover']
+	// A 2025-11-25 server is skipped too when the client does not list it.
+	mut legacy_transport, mut modern_only := scripted_client({
+		'server/discover': [scripted_unsupported]
+	}, ClientConfig{
+		supported_versions: [protocol_version_2026_07_28]
+	})
+	if _ := modern_only.initialize() {
+		assert false, 'expected an error'
+	} else {
+		assert err.code() == unsupported_protocol_version.code
+	}
+	assert legacy_transport.sent_methods() == ['server/discover']
+}
+
+fn test_client_2026_falls_back_to_initialize_on_any_legacy_probe_error() {
+	for probe_error in ['"error":{"code":-32601,"message":"Method not found"}',
+		'"error":{"code":-32602,"message":"Invalid params"}',
+		'"error":{"code":-32002,"message":"Server not initialized"}'] {
+		mut transport, mut client := scripted_client({
+			'server/discover': [probe_error]
+			'initialize':      [scripted_initialize]
+			'tools/list':      ['"result":{"tools":[]}']
+		}, ClientConfig{})
+		result := client.initialize()!
+		assert result.server_info.name == 'legacy'
+		assert !client.is_stateless_2026()
+		client.request_message('tools/list', empty)!
+		assert transport.sent_methods() == ['server/discover', 'initialize', 'notifications/initialized',
+			'tools/list']
+		assert decode_request(transport.sent[1])!.decode_params[InitializeParams]()!.protocol_version == protocol_version_2025_11_25
+		assert !transport.sent[3].contains('_meta')
+	}
+	// A modern error other than -32022 is the answer, not a reason to fall back.
+	mut transport, mut client := scripted_client({
+		'server/discover': ['"error":{"code":-32021,"message":"Missing required client capability"}']
+	}, ClientConfig{})
+	if _ := client.initialize() {
+		assert false, 'expected an error'
+	} else {
+		assert err.code() == missing_required_client_capability.code
+	}
+	assert transport.sent_methods() == ['server/discover']
+}
+
+fn test_client_2026_runs_initialize_after_a_mid_session_downgrade() {
+	mut transport, mut client := scripted_client({
+		'server/discover': [scripted_discover]
+		'tools/list':      [scripted_unsupported, '"result":{"tools":[]}']
+		'initialize':      [scripted_initialize]
+	}, ClientConfig{})
+	client.initialize()!
+	reply := client.request_message('tools/list', empty)!
+	assert reply.error.code == 0
+	assert transport.sent_methods() == ['server/discover', 'tools/list', 'initialize',
+		'notifications/initialized', 'tools/list']
+	retry := decode_request(transport.sent[4])!
+	assert retry.id != decode_request(transport.sent[1])!.id
+	assert !retry.params.contains('_meta')
+}
+
+struct DenyHandler {
+	body         string
+	content_type string
+	status       http.Status
+}
+
+fn (h DenyHandler) handle(_ http.Request) http.Response {
+	mut resp := http.new_response(status: h.status, body: h.body)
+	resp.header.set(.content_type, h.content_type)
+	resp.header.set(.www_authenticate, 'Bearer resource_metadata="http://x/.well-known/oauth-protected-resource"')
+	return resp
+}
+
+fn deny_server(handler DenyHandler) !&http.Server {
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              handler
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	return host
+}
+
+fn test_http_client_reports_an_http_401_with_its_challenge() {
+	for content_type, body in {
+		'application/json': '{"error":"invalid_token","error_description":"missing bearer token"}'
+		'text/plain':       'Unauthorized'
+	} {
+		mut host := deny_server(DenyHandler{
+			status:       .unauthorized
+			content_type: content_type
+			body:         body
+		})!
+		url := 'http://${host.addr}/mcp'
+		mut legacy := connect(url)!
+		if _ := legacy.initialize() {
+			assert false, 'expected an error'
+		} else {
+			assert err is HttpStatusError
+			assert err.code() == 401
+			assert err.msg().contains('HTTP 401')
+			assert err.msg().contains('resource_metadata=')
+		}
+		mut modern := connect_2026(url, ClientConfig{})!
+		if _ := modern.request_message('tools/list', empty) {
+			assert false, 'expected an error'
+		} else {
+			assert err is HttpStatusError, err.msg()
+			status := err as HttpStatusError
+			assert status.status == 401
+			assert status.www_authenticate.starts_with('Bearer ')
+		}
+		host.close()
+	}
+	// A JSON-RPC error under a 4xx status is still the answer.
+	mut host := deny_server(DenyHandler{
+		status:       .bad_request
+		content_type: 'application/json'
+		body:         '{"jsonrpc":"2.0","id":1,"error":{"code":-32021,"message":"Missing required client capability"}}'
+	})!
+	mut modern := connect_2026('http://${host.addr}/mcp', ClientConfig{})!
+	if _ := modern.initialize() {
+		assert false, 'expected an error'
+	} else {
+		assert err.code() == missing_required_client_capability.code
+	}
+	host.close()
+}
+
+fn test_http_client_reports_a_401_with_a_json_rpc_body_as_an_http_error() {
+	for status in [http.Status.unauthorized, .forbidden] {
+		mut host := deny_server(DenyHandler{
+			status:       status
+			content_type: 'application/json'
+			body:         '{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Unauthorized"}}'
+		})!
+		url := 'http://${host.addr}/mcp'
+		mut legacy := connect(url)!
+		if _ := legacy.initialize() {
+			assert false, 'expected an error'
+		} else {
+			assert err is HttpStatusError, err.msg()
+			http_error := err as HttpStatusError
+			assert http_error.status == int(status)
+			assert http_error.www_authenticate.starts_with('Bearer ')
+			assert http_error.rpc_error.code == -32001
+			assert err.msg().contains('HTTP ${int(status)}'), err.msg()
+			assert err.msg().contains('Unauthorized'), err.msg()
+			assert err.msg().contains('resource_metadata='), err.msg()
+		}
+		// The probe of a 2026-07-28 client takes it as an authorization
+		// failure, not as the answer of a legacy server.
+		mut modern := connect_2026(url, ClientConfig{})!
+		if _ := modern.initialize() {
+			assert false, 'expected an error'
+		} else {
+			assert err is HttpStatusError, err.msg()
+			assert err.code() == int(status)
+		}
+		assert modern.is_stateless_2026()
+		host.close()
+	}
+}
+
+struct DenyListenHandler {
+	status http.Status
+	body   string
+}
+
+fn (h DenyListenHandler) handle(req http.Request) http.Response {
+	envelope := decode_envelope(req.data) or { MessageEnvelope{} }
+	if envelope.method != 'subscriptions/listen' {
+		mut resp := http.new_response(
+			body: new_response(1, DiscoverResult{
+				supported_versions: [protocol_version_2026_07_28]
+				capabilities:       '{"tools":{"listChanged":true}}'
+			}, ResponseError{}).encode().replace('"id":1', '"id":${envelope.id}')
+		)
+		resp.header.set(.content_type, 'application/json')
+		return resp
+	}
+	mut resp := http.new_response(
+		status: h.status
+		body:   h.body.replace('ID', envelope.id)
+	)
+	if h.body != '' {
+		resp.header.set(.content_type, 'application/json')
+	}
+	resp.header.set(.www_authenticate, 'Bearer resource_metadata="http://x/.well-known/oauth-protected-resource"')
+	return resp
+}
+
+fn test_http_client_listen_reports_an_authorization_failure_with_its_challenge() {
+	for status in [http.Status.unauthorized, .forbidden] {
+		for body in [
+			'{"jsonrpc":"2.0","id":ID,"error":{"code":-32001,"message":"Unauthorized"}}',
+			'',
+		] {
+			mut host := &http.Server{
+				addr:                 '127.0.0.1:0'
+				handler:              DenyListenHandler{
+					status: status
+					body:   body
+				}
+				accept_timeout:       100 * time.millisecond
+				show_startup_message: false
+			}
+			spawn host.listen_and_serve()
+			host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+			mut client := connect_2026('http://${host.addr}/mcp', ClientConfig{})!
+			if _ := client.listen(SubscriptionListenParams{
+				notifications: SubscriptionFilter{
+					tools_list_changed: true
+				}
+			})
+			{
+				assert false, 'expected an error'
+			} else {
+				assert err is HttpStatusError, err.msg()
+				http_error := err as HttpStatusError
+				assert http_error.status == int(status)
+				assert http_error.www_authenticate.contains('resource_metadata='), err.msg()
+				assert http_error.rpc_error.code == if body == '' { 0 } else { -32001 }
+				assert err.msg().contains('HTTP ${int(status)}'), err.msg()
+			}
+			client.close()
+			host.close()
+		}
+	}
+}
+
+fn test_http_timeouts_are_described() {
+	timeout := IError(TransportTimeoutError{})
+	assert timeout.msg() != ''
+	assert timeout.code() == net.err_timed_out_code
+	mut transport := new_http_transport('http://127.0.0.1:1/mcp', ClientConfig{})!
+	// Without a deadline armed, as for a notification, net's timeout passes.
+	unarmed := transport.post_failure(net.err_timed_out)
+	assert unarmed !is TransportTimeoutError
+	assert unarmed.msg() == net.err_timed_out.msg()
+	assert unarmed.code() == net.err_timed_out_code
+	transport.timeout = time.second
+	assert transport.post_failure(net.err_timed_out) is TransportTimeoutError
+	other := error_with_code('refused', 61)
+	assert transport.post_failure(other).msg() == 'refused'
+}
+
+// stdio_script runs a shell script as a stdio server that logs what it reads
+// into a file of its own.
+fn stdio_script(name string, script string, config ClientConfig) !(Client, string) {
+	log := os.join_path(os.vtmp_dir(), 'mcp_client_${name}_${os.getpid()}.log')
+	os.rm(log) or {}
+	client := connect_stdio('/bin/sh', ['-c', script, 'sh', log], config)!
+	return client, log
+}
+
+fn test_stdio_client_times_out_and_cancels_the_request() {
+	$if windows {
+		return
+	}
+	discover := '{"jsonrpc":"2.0","id":2,"result":{"supportedVersions":["2026-07-28"],"capabilities":{}}}'
+	late := '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"late"}]}}'
+	answer := '{"jsonrpc":"2.0","id":3,"result":{"tools":[]}}'
+	// The server answers the probe, logs the request and its cancellation,
+	// answers the cancelled request late anyway, then answers the next one.
+	script := "read l; echo '${discover}'; read a; read b; echo \"\$a\" > \"\$1\"; echo \"\$b\" >> \"\$1\"; echo '${late}'; read c; echo '${answer}'; cat > /dev/null"
+	mut client, log := stdio_script('timeout', script,
+		protocol_version: protocol_version_2026_07_28
+		request_timeout:  time.hour
+	)!
+	started := time.now()
+	if _ := client.request_message('tools/list', empty, timeout: 300 * time.millisecond) {
+		assert false, 'expected an error'
+	} else {
+		assert err is RequestTimeoutError
+		assert err.msg().contains('request 1 got no response')
+	}
+	assert time.since(started) < 10 * time.second
+	// The late answer to the cancelled request is dropped, not taken for this one.
+	reply := client.request_message('tools/list', empty)!
+	assert reply.id == '3'
+	assert reply.result == '{"tools":[]}'
+	assert client.pending_responses.len == 0
+	assert client.timed_out.len == 0
+	client.close()
+	logged := os.read_file(log)!
+	os.rm(log) or {}
+	assert logged.contains('"method":"tools/list"')
+	assert logged.contains('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"Request timed out"}}')
+}
+
+fn test_stdio_client_deadline_holds_while_the_server_floods_notifications() {
+	$if windows {
+		return
+	}
+	// The probe is sent after the request took id 1.
+	discover := '{"jsonrpc":"2.0","id":2,"result":{"supportedVersions":["2026-07-28"],"capabilities":{}}}'
+	progress := '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":1}}'
+	// The server never answers the request, but keeps stdout full of
+	// notifications until it reads the cancellation.
+	script := "read l; echo '${discover}'; read a; yes '${progress}' & read b; echo \"\$b\" > \"\$1\"; kill \$!; cat > /dev/null"
+	mut client, log := stdio_script('flood', script,
+		protocol_version: protocol_version_2026_07_28
+		request_timeout:  200 * time.millisecond
+	)!
+	started := time.now()
+	if _ := client.request_message('tools/list', empty) {
+		assert false, 'expected an error'
+	} else {
+		assert err is RequestTimeoutError, err.msg()
+	}
+	assert time.since(started) < 5 * time.second
+	assert client.notifications.len > 0
+	client.close()
+	logged := os.read_file(log)!
+	os.rm(log) or {}
+	assert logged.contains('"method":"notifications/cancelled"')
+	assert logged.contains('"requestId":1')
+}
+
+fn test_stdio_client_bounds_the_ids_of_timed_out_requests() {
+	$if windows {
+		return
+	}
+	discover := '{"jsonrpc":"2.0","id":2,"result":{"supportedVersions":["2026-07-28"],"capabilities":{}}}'
+	// The server honours every cancellation and never answers.
+	mut client, log := stdio_script('bound', "read l; echo '${discover}'; cat > /dev/null",
+		protocol_version: protocol_version_2026_07_28
+		request_timeout:  time.hour
+	)!
+	// Requests take ids 1, 3, 4, ..., max_timed_out_ids + 4; the probe took 2.
+	for _ in 0 .. max_timed_out_ids + 3 {
+		if _ := client.request_message('tools/list', empty, timeout: time.millisecond) {
+			assert false, 'expected an error'
+		} else {
+			assert err is RequestTimeoutError, err.msg()
+		}
+	}
+	assert client.timed_out.len == max_timed_out_ids
+	// The oldest ids went first.
+	for gone in ['1', '3', '4'] {
+		assert gone !in client.timed_out
+	}
+	assert '5' in client.timed_out
+	assert '${max_timed_out_ids + 4}' in client.timed_out
+	client.close()
+	os.rm(log) or {}
+}
+
+fn test_stdio_client_falls_back_to_initialize_when_the_probe_times_out() {
+	$if windows {
+		return
+	}
+	initialized := '{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"slow","version":"1"}}}'
+	// The probe and its cancellation get no answer; initialize does.
+	mut client, log := stdio_script('probe',
+		"read a; read b; read c; echo \"\$b\" > \"\$1\"; echo '${initialized}'; cat >> \"\$1\"",
+		protocol_version: protocol_version_2026_07_28
+		request_timeout:  300 * time.millisecond
+	)!
+	result := client.initialize()!
+	assert result.server_info.name == 'slow'
+	assert !client.is_stateless_2026()
+	client.close()
+	logged := os.read_file(log)!
+	os.rm(log) or {}
+	assert logged.contains('"method":"notifications/cancelled","params":{"requestId":1,')
+	assert logged.contains('notifications/initialized')
+}
+
+// SlowHandler answers `server/discover` at once and every other request late.
+struct SlowHandler {}
+
+fn (h SlowHandler) handle(req http.Request) http.Response {
+	envelope := decode_envelope(req.data) or { MessageEnvelope{} }
+	if envelope.method != 'server/discover' {
+		time.sleep(time.second)
+	}
+	mut resp := http.new_response(
+		body: '{"jsonrpc":"2.0","id":${envelope.id},"result":{"supportedVersions":["2026-07-28"],"capabilities":{}}}'
+	)
+	resp.header.set(.content_type, 'application/json')
+	return resp
+}
+
+fn test_http_client_times_out_a_request() {
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              SlowHandler{}
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	mut client := connect_2026('http://${host.addr}/mcp', request_timeout: 200 * time.millisecond)!
+	if _ := client.request_message('tools/list', empty) {
+		assert false, 'expected a timeout'
+	} else {
+		assert err is RequestTimeoutError, err.msg()
+	}
+	// A longer timeout for one request lets it complete.
+	client.request_message('tools/list', empty, timeout: 5 * time.second)!
+	host.close()
+}
+
+fn test_bind_http_error_answer_files_a_null_or_foreign_id_under_the_request() {
+	mut null_id := ['{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request"},"id":null}']
+	assert bind_http_error_answer(mut null_id, '7')
+	assert null_id == ['{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request"},"id":7}']
+	mut foreign := ['{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Bad Request"}}']
+	assert bind_http_error_answer(mut foreign, '"a"')
+	assert decode_envelope(foreign[0])!.id == '"a"'
+	// An answer that carries the request id is left as it is.
+	matched := '{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"bad"}}'
+	mut both := [null_id[0].replace('"id":7', '"id":null'), matched]
+	assert bind_http_error_answer(mut both, '7')
+	assert both[0].ends_with('"id":null}')
+	// A notification has no id to bind, and a body that is not JSON-RPC is no answer.
+	mut notification := ['{"jsonrpc":"2.0","error":{"code":-32000,"message":"x"},"id":null}']
+	assert bind_http_error_answer(mut notification, '')
+	assert notification[0].ends_with('"id":null}')
+	mut oauth := ['{"error":"invalid_token"}']
+	assert !bind_http_error_answer(mut oauth, '7')
+}
+
+// LegacyHandler mimics the 2025 SDK servers, which reject any request but
+// initialize without a session with HTTP 400 and an error that does not carry
+// the request id.
+struct LegacyHandler {
+	error_id string
+}
+
+fn (h LegacyHandler) handle(req http.Request) http.Response {
+	envelope := decode_envelope(req.data) or { MessageEnvelope{} }
+	mut body := ''
+	if envelope.method == 'initialize' {
+		body = '{"jsonrpc":"2.0","id":${envelope.id},"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"legacy","version":"1"}}}'
+	} else if (req.header.get_custom('Mcp-Session-Id') or { '' }) == '' {
+		mut resp := http.new_response(
+			body: '{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: Server not initialized"},"id":${h.error_id}}'
+		)
+		resp.set_status(.bad_request)
+		resp.header.set(.content_type, 'application/json')
+		return resp
+	} else if is_notification_id(envelope.id) {
+		mut resp := http.new_response(body: '')
+		resp.set_status(.accepted)
+		return resp
+	} else {
+		body = '{"jsonrpc":"2.0","id":${envelope.id},"result":{"tools":[]}}'
+	}
+	mut resp := http.new_response(body: body)
+	resp.header.set(.content_type, 'application/json')
+	resp.header.set_custom('Mcp-Session-Id', 'S1') or {}
+	return resp
+}
+
+fn test_http_client_falls_back_when_the_probe_error_lacks_the_request_id() {
+	for error_id in ['null', '"server-error"'] {
+		mut host := &http.Server{
+			addr:                 '127.0.0.1:0'
+			handler:              LegacyHandler{
+				error_id: error_id
+			}
+			accept_timeout:       100 * time.millisecond
+			show_startup_message: false
+		}
+		spawn host.listen_and_serve()
+		host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+		mut client := connect_2026('http://${host.addr}/mcp')!
+		result := client.initialize()!
+		assert result.server_info.name == 'legacy'
+		assert result.protocol_version == protocol_version_2025_11_25
+		reply := client.request_message('tools/list', empty)!
+		assert reply.result == '{"tools":[]}'
+		host.close()
+	}
+}
+
+fn test_stdio_client_never_cancels_a_timed_out_initialize() {
+	$if windows {
+		return
+	}
+	mut client, log := stdio_script('initcancel', 'cat > "$1"',
+		request_timeout: 300 * time.millisecond
+	)!
+	if _ := client.initialize() {
+		assert false, 'expected a timeout'
+	} else {
+		assert err is RequestTimeoutError, err.msg()
+	}
+	client.close()
+	logged := os.read_file(log)!
+	os.rm(log) or {}
+	assert logged.contains('"method":"initialize"')
+	assert !logged.contains('notifications/cancelled')
+}
+
+// serve_sse_ticks answers `server/discover` at once and the next request with
+// an SSE stream that sends a notification every 100 ms for 1.5 s, then closes
+// the listener, so that no later test gets its connections.
+fn serve_sse_ticks(mut listener net.TcpListener) {
+	defer {
+		listener.close() or {}
+	}
+	for _ in 0 .. 2 {
+		mut conn := listener.accept() or { return }
+		mut buf := []u8{len: 65536}
+		n := conn.read(mut buf) or { 0 }
+		request := buf[..n].bytestr()
+		id := request.all_after('"id":').all_before(',')
+		if request.contains('"server/discover"') {
+			body := '{"jsonrpc":"2.0","id":${id},"result":{"supportedVersions":["2026-07-28"],"capabilities":{}}}'
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			conn.close() or {}
+			continue
+		}
+		conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n') or {}
+		for _ in 0 .. 15 {
+			time.sleep(100 * time.millisecond)
+			conn.write_string('data: {"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"tick"}}\n\n') or {
+				break
+			}
+		}
+		conn.close() or {}
+	}
+}
+
+fn test_http_client_deadline_holds_while_the_server_streams() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	server := spawn serve_sse_ticks(mut listener)
+	mut client := connect_2026('http://${addr}/mcp')!
+	client.initialize()!
+	started := time.now()
+	if _ := client.request_message('tools/list', empty, timeout: 400 * time.millisecond) {
+		assert false, 'expected a timeout'
+	} else {
+		assert err is RequestTimeoutError, err.msg()
+	}
+	// The stream lasts 1.5 s: a read timeout alone would wait for its end.
+	assert time.since(started) < 1200 * time.millisecond
+	server.wait()
+}
+
+// serve_raw_listen answers `server/discover`, then answers the listen request
+// with `answer`, built from its id. Unless the answer ends the response, it
+// then waits for the client to drop the connection and reports whether it did.
+fn serve_raw_listen(mut listener net.TcpListener, answer fn (id string) string, closed chan bool) {
+	defer {
+		listener.close() or {}
+	}
+	for _ in 0 .. 2 {
+		mut conn := listener.accept() or { return }
+		mut buf := []u8{len: 65536}
+		n := conn.read(mut buf) or { 0 }
+		request := buf[..n].bytestr()
+		id := request.all_after('"id":').all_before(',')
+		if request.contains('"server/discover"') {
+			body := '{"jsonrpc":"2.0","id":${id},"result":{"supportedVersions":["2026-07-28"],"capabilities":{}}}'
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			conn.close() or {}
+			continue
+		}
+		conn.write_string(answer(id)) or {}
+		conn.set_read_timeout(5 * time.second)
+		mut dropped := false
+		conn.read(mut buf) or {
+			dropped = err.code() != net.err_timed_out_code
+			0
+		}
+		closed <- dropped
+		conn.close() or {}
+	}
+}
+
+fn test_http_client_close_drops_a_silent_listen_stream() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	closed := chan bool{cap: 1}
+	// A chunked SSE stream that acknowledges, then never sends a keep-alive.
+	server := spawn serve_raw_listen(mut listener, fn (id string) string {
+		ack := 'data: ' +
+			build_notification_message('notifications/subscriptions/acknowledged', '{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":${id}}}') +
+			'\n\n'
+		return 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n${ack.len:x}\r\n${ack}\r\n'
+	}, closed)
+	mut client := connect_2026('http://${addr}/mcp')!
+	filter := client.listen(SubscriptionListenParams{
+		notifications: SubscriptionFilter{
+			tools_list_changed: true
+		}
+	})!
+	assert filter.tools_list_changed
+	started := time.now()
+	client.close()
+	dropped := <-closed
+	assert dropped
+	assert time.since(started) < 2 * time.second
+	server.wait()
+}
+
+fn test_http_client_listen_reports_a_json_error_answer() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	closed := chan bool{cap: 1}
+	server := spawn serve_raw_listen(mut listener, fn (id string) string {
+		body := '{"jsonrpc":"2.0","id":${id},"error":{"code":-32601,"message":"no listen here"}}'
+		return 'HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: ${body.len}\r\n\r\n${body}'
+	}, closed)
+	mut client := connect_2026('http://${addr}/mcp')!
+	if _ := client.listen(SubscriptionListenParams{
+		notifications: SubscriptionFilter{
+			tools_list_changed: true
+		}
+	})
+	{
+		assert false, 'expected the error answer'
+	} else {
+		assert err.msg().contains('no listen here'), err.msg()
+	}
+	client.close()
+	dropped := <-closed
+	assert dropped
+	server.wait()
+}
+
+// SessionHandler is a 2025-11-25 server that records the notifications it
+// gets and answers `tools/list` late.
+struct SessionHandler {
+	seen chan string
+}
+
+fn (h SessionHandler) handle(req http.Request) http.Response {
+	envelope := decode_envelope(req.data) or { MessageEnvelope{} }
+	if envelope.method == 'initialize' {
+		mut resp := http.new_response(
+			body: '{"jsonrpc":"2.0","id":${envelope.id},"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"session","version":"1"}}}'
+		)
+		resp.header.set(.content_type, 'application/json')
+		resp.header.set_custom('Mcp-Session-Id', 'S1') or {}
+		return resp
+	}
+	if is_notification_id(envelope.id) {
+		h.seen <- req.data
+		mut resp := http.new_response(body: '')
+		resp.set_status(.accepted)
+		return resp
+	}
+	time.sleep(time.second)
+	mut resp := http.new_response(
+		body: '{"jsonrpc":"2.0","id":${envelope.id},"result":{"tools":[]}}'
+	)
+	resp.header.set(.content_type, 'application/json')
+	return resp
+}
+
+fn test_http_2025_client_cancels_a_timed_out_request() {
+	seen := chan string{cap: 8}
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              SessionHandler{
+			seen: seen
+		}
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	mut client := connect_http('http://${host.addr}/mcp', request_timeout: 200 * time.millisecond)!
+	client.initialize()!
+	initialized := <-seen
+	assert initialized.contains('notifications/initialized')
+	if _ := client.request_message('tools/list', empty) {
+		assert false, 'expected a timeout'
+	} else {
+		assert err is RequestTimeoutError, err.msg()
+	}
+	select {
+		cancelled := <-seen {
+			assert cancelled == '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"Request timed out"}}'
+		}
+		5 * time.second {
+			assert false, 'no cancellation was sent'
+		}
+	}
+	host.close()
 }

@@ -173,7 +173,7 @@ fn (tc &TypeChecker) vls_function_definition(resolved string) ?VlsPos {
 }
 
 fn (tc &TypeChecker) vls_const_definition(name string) ?VlsPos {
-	qualified := if name.contains('.') { name } else { tc.qualify_name(name) }
+	qualified := if name.contains('.') { name } else { tc.qualify_const_name(name) }
 	expr_id := tc.const_exprs[qualified] or { tc.const_exprs[name] or { return none } }
 	field_id := tc.vls_parent_id(expr_id)
 	if !tc.valid_node_id(field_id) {

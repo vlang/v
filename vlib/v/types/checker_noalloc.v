@@ -370,7 +370,7 @@ fn (s &NoAllocScan) noalloc_const_type(node flat.Node) ?u32 {
 fn (s &NoAllocScan) type_name(id flat.NodeId, parameters map[string]u32) u32 {
 	if typ := s.tc.expr_type(id) { return typ.source_type_id() }
 	node := s.tc.a.node(id)
-	if node.typ != 0 { return node.typ }
+	if node.typ != 0 && node.typ != flat.source_type_unknown { return node.typ }
 	if node.kind == .ident {
 		if typ := parameters[node.value] {
 			return if typ == 0 { flat.source_type_unknown } else { typ }
@@ -448,6 +448,24 @@ fn (s &NoAllocScan) terminal(id flat.NodeId, decl NoAllocFunction) bool {
 		}
 	}
 	return false
+}
+
+// Taking a field address through a pointer or indexing a dynamic array
+// borrows existing storage. The address of the array header is still local.
+fn (s &NoAllocScan) address_is_borrowed(id flat.NodeId, parameters map[string]u32, mutable_arrays map[string]bool) bool {
+	node := s.tc.a.node(s.tc.unwrap_paren_expr_id(id))
+	if node.kind == .ident {
+		return mutable_arrays[node.value]
+	}
+	if node.kind !in [.index, .selector] || node.children_count == 0 {
+		return false
+	}
+	base_id := s.tc.a.child(node, 0)
+	base := unalias_type(s.tc.parse_type(s.type_name(base_id, parameters)))
+	if base is Pointer || (node.kind == .index && base is Array) {
+		return true
+	}
+	return s.address_is_borrowed(base_id, parameters, mutable_arrays)
 }
 
 fn (s &NoAllocScan) array_parameter(id flat.NodeId, mutable_arrays map[string]bool) bool {
@@ -709,8 +727,7 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
 				reason = 'channel receive cannot be proven nonallocating'
 			}
 			if node.op == .amp && node.children_count > 0 && !borrowed_address {
-				child := s.tc.a.child_node(node, 0)
-				if child.kind != .ident || !mutable_arrays[child.value] {
+				if !s.address_is_borrowed(s.tc.a.child(node, 0), parameters, mutable_arrays) {
 					reason = 'taking a local address may move storage to the heap'
 				}
 			}

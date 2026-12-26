@@ -9,12 +9,9 @@ module readline
 
 import term.termios
 import term
-import os
 import encoding.utf8.east_asian
 
-fn C.raise(sig int) int
-
-fn C.getppid() i32
+#include <signal.h>
 
 // Action defines what actions to be executed.
 enum Action {
@@ -676,18 +673,13 @@ fn (mut r Readline) completion_clear() {
 	r.last_completion_offset = 0
 }
 
-// suspend sends the `SIGSTOP` signal to the terminal.
+// suspend stops the program and the other processes in its process group, like
+// a terminal does for Ctrl+Z when it is not in raw mode.
 fn (mut r Readline) suspend() {
-	is_standalone := os.getenv('VCHILD') != 'true'
 	r.disable_raw_mode()
-	if !is_standalone {
-		// We have to SIGSTOP the parent v process
-		unsafe {
-			ppid := C.getppid()
-			C.kill(ppid, C.SIGSTOP)
-		}
-	}
-	unsafe { C.raise(C.SIGSTOP) }
+	// The parent can be `v` (in the same group) or the shell (in another one),
+	// so it must not be stopped by its process id.
+	C.kill(0, C.SIGTSTP)
 	r.enable_raw_mode()
 	r.refresh_line()
 	if r.is_tty {

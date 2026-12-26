@@ -7692,7 +7692,7 @@ fn (g &FlatGen) optional_result_matches_base(expr_type &types.Type, base &types.
 	} else {
 		return false
 	}
-	if g.type_names_match(inner, base) {
+	if g.type_names_match(inner, base) || g.type_names_match(unalias_type(inner), unalias_type(base)) {
 		return true
 	}
 	// Aliases keep their declared name (e.g. `[]NodeId`) while `resolve_type` collapses
