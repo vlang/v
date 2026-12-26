@@ -467,12 +467,7 @@ pub fn (mut pc PeerConnection) set_remote_description(description SessionDescrip
 	mut agent := pc.apply_remote_description(description, remote)!
 
 	if agent == unsafe { nil } {
-		pc.mu.lock()
-		agent = pc.ensure_agent() or {
-			pc.mu.unlock()
-			return err
-		}
-		pc.mu.unlock()
+		agent = pc.agent_or_new()!
 	}
 	agent.set_remote_credentials(remote.ice_ufrag, remote.ice_pwd) or {
 		return PeerError{
@@ -692,6 +687,15 @@ pub fn (mut pc PeerConnection) local_candidates() []string {
 		out << 'candidate:${candidate}'
 	}
 	return out
+}
+
+// agent_or_new returns the ICE agent, creating it if needed.
+fn (mut pc PeerConnection) agent_or_new() !&ice.Agent {
+	pc.mu.lock()
+	defer {
+		pc.mu.unlock()
+	}
+	return pc.ensure_agent()
 }
 
 // ensure_agent creates the ICE agent if it does not exist. The caller must hold
