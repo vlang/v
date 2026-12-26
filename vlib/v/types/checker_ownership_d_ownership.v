@@ -2296,6 +2296,9 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 	mut entries := []OwnershipDropEntry{}
 	for i := frame.decl_order.len; i > 0; i-- {
 		name := frame.decl_order[i - 1]
+		if tc.ownership_autofree_name_outlives_fn(name) {
+			continue
+		}
 		if entry := tc.ownership_live_drop_entry_in_scope(name, true) {
 			entries << entry
 		} else if tc.autofree_mode && st.moved_assoc_base_owners.len > 0 {
@@ -3496,7 +3499,7 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 	st := tc.ownership_state()
 	mut candidates := []OwnershipDropCandidate{}
 	for name, pos in st.owned_vars {
-		if !name.contains('.') && !name.contains('[') {
+		if !name.contains('.') && !name.contains('[') && !tc.ownership_autofree_name_outlives_fn(name) {
 			candidates << OwnershipDropCandidate{
 				name: name
 				pos:  int(pos)
@@ -4440,7 +4443,6 @@ fn (mut tc TypeChecker) ownership_collect_global_decl(cur_module string, node fl
 		tc.cur_file = source_file.name
 	}
 	tc.cur_module = cur_module
-	mut st := tc.ownership_state()
 	for i in 0 .. node.children_count {
 		field := tc.a.child_node(&node, i)
 		mut typ := *tc.parse_type(field.typ)
@@ -4458,12 +4460,7 @@ fn (mut tc TypeChecker) ownership_collect_global_decl(cur_module string, node fl
 		if field.value.len > 0 {
 			qname := ownership_qualify_name(cur_module, field.value)
 			if tc.ownership_type_is_owned(typ) || init_owned {
-				type_name_id := typ.source_type_id()
-				st.own_summaries()
-				st.owned_globals.set_id(qname, type_name_id)
-				if qname == field.value {
-					st.owned_globals.set_id(field.value, type_name_id)
-				}
+				tc.ownership_mark_owned_global(field.value, qname, '', typ.source_type_id())
 			}
 			if field.children_count > 0 {
 				tc.ownership_collect_global_init_descendants(field.value, qname, tc.a.child(field, 0))
@@ -4563,6 +4560,11 @@ fn (mut tc TypeChecker) ownership_mark_owned_global(name string, qname string, s
 	if qname == name {
 		st.owned_globals.set_id(name + suffix, type_name_id)
 	}
+	// Replacing an owned global drops its old value, so markused must keep the
+	// destructor even though the global itself has no function-exit cleanup site.
+	tc.ownership_note_drop_types('', [OwnershipDropEntry{
+		type_name: type_name_id
+	}])
 }
 
 fn (mut tc TypeChecker) ownership_collect_global_struct_init_descendants(name string, qname string, suffix string, node flat.Node, init_type Type, skip_fields map[string]bool) bool {
@@ -23852,7 +23854,7 @@ fn (mut tc TypeChecker) ownership_mark_owned_name(name string, type_name_id u32,
 		return
 	}
 	// A `__global` or a `static` local outlives the function, which must not drop its value.
-	if tc.autofree_mode && tc.ownership_autofree_name_outlives_fn(name) {
+	if tc.ownership_autofree_name_outlives_fn(name) {
 		return
 	}
 	mut st := tc.ownership_state()
