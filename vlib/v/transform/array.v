@@ -782,6 +782,12 @@ fn (mut t Transformer) transform_owned_array_literal_element_from_source(elem_id
 		&& t.string_interp_part_borrows_string(value) {
 		return t.make_compiler_default_clone_value(value, flat.source_type_string, false)
 	}
+	// An array literal owns its elements, while the source of a field read keeps
+	// its own storage even when it is an unsliced array header; clone eagerly.
+	if !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type_id))
+		&& !t.expr_is_owned_temporary(value) {
+		return t.make_compiler_default_borrowed_clone_value(value, elem_type_id, true)
+	}
 	// Index substitution creates nodes without the checker's ownership decisions.
 	// Consult the original initializer while cloning the substituted runtime value.
 	return t.clone_borrowed_storage_projection(source_id, value, elem_type_id)
