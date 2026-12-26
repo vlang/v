@@ -50,13 +50,28 @@ pub fn (err IError) str() string {
 			return 'nil'
 		}
 	}
+	$if autofree ? {
+		// Reading the field directly avoids an intermediate copy from msg().
+		if err is MessageError {
+			if err.code > 0 {
+				return '${err.msg}; code: ${err.code}'
+			}
+			return err.msg.clone()
+		}
+	}
 	c := err.code()
 	if c > 0 {
 		// A local, because -autofree frees it, but not a call result in a concatenation.
 		msg := err.msg()
 		return msg + '; code: ' + c.str()
 	}
-	return err.msg()
+	$if autofree ? {
+		// A custom msg() may return a borrowed view. Give the caller its own
+		// string without releasing storage owned by the error.
+		return err.msg().clone()
+	} $else {
+		return err.msg()
+	}
 }
 
 // Error is the empty default implementation of `IError`.
