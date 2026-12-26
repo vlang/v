@@ -4372,6 +4372,16 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 				st.ownership_fn_return_slots[name] = [0]
 			}
 		}
+		// The base64 helpers wrap a fresh `malloc` buffer with `vbytes` or `tos`; the
+		// url variants return the result of `decode` or `decode_str`.
+		for name in ['base64.encode', 'base64.encode_str', 'base64.decode', 'base64.decode_str',
+			'base64.url_decode', 'base64.url_decode_str'] {
+			if name in tc.fn_ret_types
+				&& tc.ownership_fn_declared_in_stdlib_module(name, 'encoding/base64') {
+				st.mark_fn_return_owned(name)
+				st.ownership_fn_return_slots[name] = [0]
+			}
+		}
 	}
 	fn_items := tc.ownership_fn_scan_items()
 	max_rounds := ownership_prescan_max_rounds(fn_items.len)
