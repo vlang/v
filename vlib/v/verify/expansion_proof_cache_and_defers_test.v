@@ -36,6 +36,51 @@ fn expect_results(program Program, failing []string) ! {
 	}
 }
 
+fn test_empty_loops_check_the_fallible_condition() ! {
+	source := "fn read(n int) !bool {
+		if n < 0 { return error('negative') }
+		return n > 0
+	}
+	fn unchecked(a []int) ! {
+		for read(a[0])! {}
+	}
+	fn propagate(n int) ! {
+		for read(n)! {}
+		assert n == 0
+		assert n > 0
+	}
+	struct Reader { mut: left int }
+	fn (mut r Reader) next() !bool {
+		if r.left < 0 { return error('negative') }
+		if r.left == 0 { return false }
+		r.left--
+		return true
+	}
+	fn drain(mut r Reader) ! {
+		r.left = 3
+		for r.next()! {}
+		assert r.left == 3
+	}
+	fn poll(n int) ?bool {
+		if n < 0 { return none }
+		return n > 0
+	}
+	fn wait_for_zero(n int) ? {
+		for poll(n)? {}
+		assert n == 0
+		assert n > 0
+	}"
+	for bits in [32, 64] {
+		program := generate_partial('empty.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 5
+		assert program.obligations.any(it.function_name == 'unchecked'
+			&& it.description.starts_with('element index is in bounds'))
+		expect_results(program, ['unchecked: element index is in bounds', 'assert r.left == 3',
+			'assert n > 0'])!
+	}
+}
+
 fn test_conditional_loops_expand_with_jumps() ! {
 	for bits in [32, 64] {
 		program := generate_partial('loops.v', 'fn early(a u32) u32 {

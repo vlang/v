@@ -1374,11 +1374,17 @@ invariants, value branches in invariants or guards, `break` and `continue` are u
 
 ### Conditional loops without invariants
 
-A `for condition` loop without leading invariants is expanded instead. Each of at most eight
-iterations evaluates the guard and runs the body on the paths where it holds. Paths that leave by
-a false guard or a `break` merge after the loop, and `continue` joins the next guard test. A
-separate goal, `loop exits within 8 iterations`, proves that the guard is false after the last
-expansion, so the expansion covers every execution. A loop that can run longer is checked for [one
+An empty loop body can leave all the work to the condition. For example, in
+`for reader.next()! {}` the call may change the reader, propagate an error or return a Boolean.
+The verifier checks [one arbitrary iteration](#loops-beyond-the-expansion-budget), including the
+call that returns false on normal exit. It makes no termination claim.
+
+For a nonempty body without leading invariants, the verifier first tries to expand the loop.
+Each of at most eight iterations evaluates the guard and runs the body on the paths where it
+holds. Paths that leave by a false guard or a `break` merge after the loop, and `continue`
+joins the next guard test. A separate goal, `loop exits within 8 iterations`, proves that the
+guard is false after the last expansion, so the expansion covers every execution.
+A loop that can run longer is checked for [one
 arbitrary iteration](#loops-beyond-the-expansion-budget) when its condition compares a local with
 a bound that the loop does not write and every iteration steps the local towards that bound by a
 literal, as in `for i < s.len && s[i] == x { i++ }`. Other expanded loops keep the exit goal.
