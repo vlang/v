@@ -199,3 +199,18 @@ fn test_unset_accept_deadlines_allow_waiting_without_a_timeout() ! {
 		connector.wait()
 	}
 }
+
+fn test_accept_honors_relative_timeout_without_deadline() ! {
+	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	listener.set_accept_timeout(10 * time.millisecond)
+	// Wake a regression that would otherwise block indefinitely.
+	connector := spawn tcp_connect_after_deadline_delay(listener.addr()!.str())
+	defer { connector.wait() }
+	mut conn := listener.accept() or {
+		assert err.code() == err_timed_out.code()
+		return
+	}
+	conn.close()!
+	assert false, 'accept waited for a connection beyond its relative timeout'
+}
