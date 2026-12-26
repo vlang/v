@@ -91,6 +91,18 @@ pub:
 	path string
 }
 
+// compression returns the compression algorithm of the stored bytes: 'none'
+// when they are stored as-is, otherwise the name the decoder was registered
+// with, like 'zlib'.
+pub fn (ed &EmbedFileData) compression() string {
+	return if ed.compression_type == '' { 'none' } else { ed.compression_type }
+}
+
+// is_compressed reports whether `data()` has to decompress the stored bytes.
+pub fn (ed &EmbedFileData) is_compressed() bool {
+	return ed.compressed != unsafe { nil } && ed.uncompressed == unsafe { nil }
+}
+
 pub fn (ed EmbedFileData) str() string {
 	return 'embed_file.EmbedFileData{ len: ${ed.len}, path: "${ed.path}", apath: "${ed.apath}", uncompressed: ${ptr_str(ed.uncompressed)} }'
 }

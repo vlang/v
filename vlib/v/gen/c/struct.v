@@ -327,7 +327,7 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 			}
 		}
 	}
-	if g.gen_embed_file_uncompressed_field(value_id, struct_name_id, field_name) {
+	if g.gen_embed_file_payload_field(value_id, struct_name_id, field_name) {
 		return
 	}
 	if raw_source_id, module_name := g.shared_array_field_raw_type(struct_name_id, field_name) {
@@ -366,8 +366,9 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 	g.gen_struct_field_expr(value_id, expected)
 }
 
-fn (mut g FlatGen) gen_embed_file_uncompressed_field(value_id flat.NodeId, struct_name_id u32, field_name string) bool {
-	if field_name != 'uncompressed' || struct_name_id != cgen_embed_file_data_source_type {
+fn (mut g FlatGen) gen_embed_file_payload_field(value_id flat.NodeId, struct_name_id u32, field_name string) bool {
+	if field_name !in ['uncompressed', 'compressed']
+		|| struct_name_id != cgen_embed_file_data_source_type {
 		return false
 	}
 	mut data_id := value_id
