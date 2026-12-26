@@ -10015,8 +10015,11 @@ fn clone_type_owner_c_abi_fields(values map[u32]map[string]string) map[u32]map[s
 	return cloned
 }
 
-fn promote_scoped_type_metadata(mut tc types.TypeChecker) {
+fn promote_scoped_type_metadata(mut tc types.TypeChecker, mut a flat.FlatAst) {
 	tc.clone_transform_metadata_owned()
+	// A union the transform gives a declaration is recorded here too, and the
+	// map can have grown in the stage arena.
+	a.synthesized_anon_struct_types = a.synthesized_anon_struct_types.clone()
 }
 
 fn promote_scoped_checker_node_caches(mut tc types.TypeChecker, a &flat.FlatAst, scope voidptr, generated_start int, rewritten_base_nodes []int) {
@@ -17891,7 +17894,7 @@ pub fn run(args []string) {
 					eprintln('  [ttime]   pc signatures    ${f64(post_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 					post_sw.restart()
 				}
-				promote_scoped_type_metadata(mut pre_tc)
+				promote_scoped_type_metadata(mut pre_tc, mut a)
 				// Transform type lookups can canonicalize alias keys/targets while the
 				// disposable arena is active. Re-own the table before releasing that arena;
 				// interface snapshotting below iterates every alias, including otherwise
@@ -18181,7 +18184,7 @@ pub fn run(args []string) {
 			pre_tc.rebuild_scoped_transform_signature_maps()
 			pre_tc.rebuild_fn_param_suffix_index()
 			pre_tc.promote_scoped_transform_interners(0, monomorph_scope)
-			promote_scoped_type_metadata(mut pre_tc)
+			promote_scoped_type_metadata(mut pre_tc, mut a)
 			pre_tc.errors = clone_type_errors(pre_tc.errors)
 			pre_tc.notices = clone_type_errors(pre_tc.notices)
 			monomorph_used_fns = clone_string_bool_map(monomorph_used_fns)

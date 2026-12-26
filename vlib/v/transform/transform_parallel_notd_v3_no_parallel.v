@@ -3017,6 +3017,15 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
 	for item in batch.unevaluated_comptime_ifs {
 		t.unevaluated_comptime_ifs << item
 	}
+	// An error the batch's checker records, such as an unsupported `$for` source.
+	// A batch appends to the master's arrays, so its nodes keep their ids. The
+	// copies and the master's list outlive the merge scratch arena.
+	if !isnil(t.tc) && !isnil(batch.tc) {
+		mut mtc := unsafe { &types.TypeChecker(voidptr(t.tc)) }
+		error_state := transform_stage_scope_suspend(t.merge_scratch_scope)
+		mtc.adopt_transform_fork_errors(batch.tc, t.a.nodes.len, 0)
+		transform_stage_scope_resume(t.merge_scratch_scope, error_state)
+	}
 	deferred_start := t.deferred_base_writes.len
 	for write in batch.deferred_base_writes {
 		t.deferred_base_writes << write

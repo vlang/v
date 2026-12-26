@@ -5447,6 +5447,45 @@ fn test_merge_worker_relocates_allocation_warnings() {
 	assert master.alloc_warnings[1].node == base_id
 }
 
+// test_merge_worker_adopts_worker_checker_errors verifies that an error the checker of a worker
+// records reaches the master's checker once, at the merged node.
+fn test_merge_worker_adopts_worker_checker_errors() {
+	mut a := flat.FlatAst.new()
+	base_id := a.add_node(flat.Node{
+		kind:  .ident
+		value: 'source_local'
+	})
+	mut tc := types.TypeChecker.new(&a)
+	tc.record_transform_error(base_id, token.Pos{ offset: 1 }, 'reported by the master')
+	mut master := new_transformer(mut a, &tc, map[string]bool{})
+	base_nodes := master.a.nodes.len
+	base_children := master.a.children.len
+
+	mut worker_ast := master.clone_ast_base(base_nodes, base_children)
+	mut worker_tc := tc.fork_for_parallel_transform(worker_ast)
+	mut worker := master.fork_worker(worker_ast, worker_tc)
+	worker_id := worker_ast.add_node(flat.Node{
+		kind:  .ident
+		value: 'expanded_local'
+	})
+	worker_tc.record_transform_error(worker_id, token.Pos{ offset: 2 }, 'reported by the worker')
+	worker_tc.record_transform_error(base_id, token.Pos{ offset: 3 }, 'reported by the worker on a source node')
+	worker_tc.record_transform_error(base_id, token.Pos{ offset: 1 }, 'reported by the master')
+
+	master.a.add_node(flat.Node{
+		kind:  .ident
+		value: 'earlier_master_append'
+	})
+	shifted_id := master.a.nodes.len
+	master.merge_worker(worker, []FnWorkItem{}, base_nodes, base_children, false)
+
+	assert tc.errors.map(it.msg) == ['reported by the master', 'reported by the worker',
+		'reported by the worker on a source node']
+	assert int(tc.errors[1].node) == shifted_id
+	assert master.a.nodes[int(tc.errors[1].node)].value == 'expanded_local'
+	assert tc.errors[2].node == base_id
+}
+
 fn test_deferred_worker_type_write_keeps_identity_through_clone_and_flush() {
 	$if !v3_no_parallel ? {
 		mut a := flat.FlatAst.new()

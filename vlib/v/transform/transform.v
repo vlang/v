@@ -7211,6 +7211,11 @@ fn (mut t Transformer) merge_worker(w &Transformer, items []FnWorkItem, base_nod
 			}
 		}
 	}
+	// An error the worker's checker records, such as an unsupported `$for` source.
+	if !isnil(t.tc) && !isnil(w.tc) {
+		mut mtc := unsafe { &types.TypeChecker(voidptr(t.tc)) }
+		mtc.adopt_transform_fork_errors(w.tc, base_nodes, int(node_shift))
+	}
 	for item in w.unevaluated_comptime_ifs {
 		t.unevaluated_comptime_ifs << UnevaluatedComptimeIf{
 			...item

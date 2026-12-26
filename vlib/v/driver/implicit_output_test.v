@@ -950,7 +950,7 @@ fn test_scoped_type_metadata_preserves_generic_interface_parameters() {
 	scope := prealloc_scope_begin_for_v3()
 	tc.interface_generic_params[flat.source_type_id('Store'.clone())] = types.generic_param_ids(['T'.clone()])
 	prealloc_scope_leave_for_v3(scope)
-	promote_scoped_type_metadata(mut tc)
+	promote_scoped_type_metadata(mut tc, mut a)
 	params := tc.interface_generic_params[flat.source_type_id('Store')]
 	assert !scoped_value_owned(scope, params.data)
 	assert params == [flat.source_type_id('T')]

@@ -6430,6 +6430,30 @@ fn (mut tc TypeChecker) clone_parallel_worker_node_caches(items []CheckWorkItem)
 	}
 }
 
+// adopt_transform_fork_errors appends the errors that `fork`, the checker of a transform
+// worker or scoped batch, recorded, copied out of its arena, in the order it recorded them.
+// An error already recorded with the same message at the same place is skipped. The node of
+// an error at or after `base_nodes`, which the worker made, moves by `node_shift`.
+pub fn (mut tc TypeChecker) adopt_transform_fork_errors(fork &TypeChecker, base_nodes int, node_shift int) {
+	if voidptr(fork) == voidptr(tc) {
+		return
+	}
+	for err in fork.errors {
+		if tc.errors.any(it.msg == err.msg && it.pos == err.pos) {
+			continue
+		}
+		copied := clone_parallel_type_error(err)
+		tc.errors << TypeError{
+			...copied
+			node: if int(err.node) >= base_nodes {
+				flat.NodeId(int(err.node) + node_shift)
+			} else {
+				err.node
+			}
+		}
+	}
+}
+
 fn clone_parallel_type_error(err TypeError) TypeError {
 	details := err.details.map(it.clone())
 	return TypeError{

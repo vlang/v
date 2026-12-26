@@ -1981,7 +1981,8 @@ fn (t &Transformer) interface_boxed_type_marked(iface_name_id u32, concrete_type
 	concrete_c_name := source_type_id(c_name(concrete_type))
 	for iface in iface_names {
 		if t.interface_boxed_type_key_marked(interface_boxed_type_key(iface, concrete_type_id))
-			|| t.interface_boxed_type_key_marked(interface_boxed_type_key(iface, concrete_c_name)) {
+			|| t.interface_boxed_type_key_marked(interface_boxed_type_key(iface, concrete_c_name))
+			|| t.interface_boxed_type_key_marked(interface_boxed_type_key(iface, flat.source_type_generic)) {
 			return true
 		}
 	}
@@ -2335,6 +2336,12 @@ fn (t &Transformer) interface_box_source_type(id NodeId) types.Type {
 	if typ := t.tc.expr_type(id) {
 		if typ !is types.Unknown { return typ }
 	}
+	return t.interface_box_declared_type(id) or { t.tc.resolve_type(id) }
+}
+
+// interface_box_declared_type returns the type the parameter or local that the identifier `id`
+// names was declared with, found in the statements before it, or none for another expression.
+fn (t &Transformer) interface_box_declared_type(id NodeId) ?types.Type {
 	source_id := t.unwrap_parens(id)
 	source := t.a.node(source_id)
 	if source.kind == .ident {
@@ -2366,7 +2373,60 @@ fn (t &Transformer) interface_box_source_type(id NodeId) types.Type {
 			cursor = parent_id
 		}
 	}
-	return t.tc.resolve_type(id)
+	return none
+}
+
+// interface_box_option_source_type returns the declared type of the value `id` that is
+// boxed into an option of an interface: a parameter, a local, a global (also one read as
+// `alias.name` through an import) or a struct field.
+// It returns none for another expression, whose recorded type the caller keeps.
+fn (t &Transformer) interface_box_option_source_type(id NodeId) ?types.Type {
+	if declared := t.interface_box_declared_type(id) {
+		return declared
+	}
+	source_id := t.unwrap_parens(id)
+	source := t.a.node(source_id)
+	if source.kind == .ident {
+		if typ_id := t.global_ident_type(source.value_text()) {
+			return *t.tc.parse_type(typ_id)
+		}
+		return none
+	}
+	if typ_id := t.module_global_selector_type(source_id) {
+		return *t.tc.parse_type(typ_id)
+	}
+	if typ_id := t.raw_selector_field_type(source_id) {
+		return *t.tc.parse_type(typ_id)
+	}
+	return none
+}
+
+// interface_box_type_parameter reports whether `type_id` is a type parameter of a
+// generic declaration (`T`), not a declared type with a one-letter name.
+fn (t &Transformer) interface_box_type_parameter(type_id u32) bool {
+	mut clean_id := t.trimmed_type_id(type_id)
+	// `?&T` and `&T` box the `T` they hold.
+	for _ in 0 .. 8 {
+		shape := source_type_shape(clean_id)
+		if !shape.has(.pointer) && !shape.has(.optional) { break }
+		clean_id = t.trimmed_type_id(raw_base(clean_id))
+	}
+	return clean_id != 0 && flat.source_type_query(clean_id).has(.generic_fn_name)
+		&& !t.is_known_concrete_type_name_id(clean_id)
+}
+
+// module_global_selector_type returns the declared type of `alias.name`, where `alias`
+// is an import of the current file and `name` a global of that module, or none.
+fn (t &Transformer) module_global_selector_type(id NodeId) ?u32 {
+	node := t.node_value(id)
+	if !is_selector(node) || node.children_count == 0 { return none }
+	base_id := t.first_child(node)
+	if !t.is_import_alias_ident(base_id) { return none }
+	module_name := t.import_alias_module(t.node_value(base_id).value_text())
+	if typ_id := t.current_module_global_type('${module_name}.${node.value_text()}') {
+		return t.normalize_type_alias(typ_id)
+	}
+	return none
 }
 
 // collect_interface_array_insert_boxes records concrete elements before array mutation lowering.
@@ -2668,11 +2728,123 @@ fn (mut t Transformer) collect_interface_assign_boxes(node Node) {
 
 fn (t &Transformer) interface_box_lhs_type(lhs_id NodeId) types.Type {
 	lhs := t.node_value(lhs_id)
-	return if lhs.typ != 0 {
+	typ := if lhs.typ != 0 {
 		*t.tc.parse_type(lhs.typ)
 	} else {
 		t.tc.expr_type(lhs_id) or { t.tc.resolve_type(lhs_id) }
 	}
+	if typ is types.Unknown {
+		// The checker types a generic body only once it is specialized, after reads
+		// through an interface are lowered. Its declarations still name the type.
+		template_type := t.interface_box_template_type_id(lhs_id)
+		if template_type != 0 {
+			return *t.tc.parse_type(template_type)
+		}
+	}
+	return typ
+}
+
+// interface_box_template_type_id returns the declared type of `id` in a body the checker
+// left untyped (a generic function before it is specialized), or 0. It knows a parameter, a
+// local initialized with a struct literal or declared with a type, and a field read through
+// `.` from one of those.
+fn (t &Transformer) interface_box_template_type_id(id NodeId) u32 {
+	source_id := t.unwrap_parens(id)
+	source := t.a.node(source_id)
+	if source.kind == .ident {
+		return t.interface_box_template_ident_type_id(source_id, source.value_text())
+	}
+	if is_selector(source) && source.children_count > 0 {
+		base := t.interface_box_template_type_id(t.first_child(source))
+		if base == 0 { return 0 }
+		field_type, _ := t.lookup_struct_field_raw_type_with_owner(t.trim_pointer_type(base),
+			source.value_text()) or { return 0 }
+		return field_type
+	}
+	return 0
+}
+
+// interface_box_template_ident_type_id returns the declared type of the parameter or local
+// `name` that the identifier `id` names, from the statements before it, or 0.
+fn (t &Transformer) interface_box_template_ident_type_id(id NodeId, name string) u32 {
+	mut cursor := int(id)
+	for _ in 0 .. t.a.nodes.len {
+		parent_id := t.source_parent_id(cursor)
+		if parent_id < 0 { break }
+		parent := t.a.nodes[parent_id]
+		mut previous := 0
+		for i in 0 .. parent.children_count {
+			if int(t.child(parent, i)) == cursor {
+				previous = i
+				break
+			}
+		}
+		for i := previous - 1; i >= 0; i-- {
+			child_id := t.child(parent, i)
+			child := t.a.node(child_id)
+			if child.kind == .param && child.value_text() == name {
+				return child.typ
+			}
+			if child.kind == .decl_assign && child.children_count >= 2 {
+				lhs := t.a.node(t.first_child(child))
+				if lhs.kind != .ident || lhs.value_text() != name { continue }
+				if typ_id := t.local_decl_type_at(name, int(child_id)) {
+					return typ_id
+				}
+				rhs := t.a.node(t.unwrap_parens(t.child(child, 1)))
+				if rhs.kind == .struct_init {
+					return source_type_id(rhs.value_text())
+				}
+				return 0
+			}
+		}
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] { break }
+		cursor = parent_id
+	}
+	return 0
+}
+
+// interface_box_in_generic_body reports whether `id` lies in the body of a function
+// declared with type parameters, also inside a closure there.
+fn (t &Transformer) interface_box_in_generic_body(id NodeId) bool {
+	mut cursor := int(id)
+	for _ in 0 .. t.a.nodes.len {
+		parent_id := t.source_parent_id(cursor)
+		if parent_id < 0 { return false }
+		parent := t.a.nodes[parent_id]
+		if parent.kind == .fn_decl { return parent.generic_params().len > 0 }
+		cursor = parent_id
+	}
+	return false
+}
+
+// interface_box_template_value handles a value in a generic function whose type the
+// checker does not record before the function is specialized. When its declared type is a
+// type parameter, such as `c` in `fn f[T](c ?&T)`, or it is a form whose type no
+// declaration names, such as a call or an index, any implementer can arrive there, so the
+// interface `expected` names is marked as boxing every one. It returns whether `id` was
+// such a value.
+fn (mut t Transformer) interface_box_template_value(id NodeId, expected types.Type) bool {
+	declared := t.interface_box_template_type_id(id)
+	if declared != 0 {
+		if !t.interface_box_type_parameter(declared) { return false }
+	} else if !t.interface_box_in_generic_body(id) {
+		return false
+	}
+	mut target := expected
+	for _ in 0 .. 8 {
+		match target {
+			types.Alias { target = target.base_type }
+			types.OptionType { target = *target.base_type }
+			types.Pointer { target = target.base_type }
+			else { break }
+		}
+	}
+	if target !is types.Interface { return false }
+	iface_name_id := t.resolve_interface_type_name(target.source_type_id())
+	if iface_name_id == 0 { return false }
+	t.mark_interface_boxed_type(iface_name_id, flat.source_type_generic)
+	return true
 }
 
 fn (mut t Transformer) collect_interface_boxed_type(actual types.Type, expected types.Type) {
@@ -2889,6 +3061,7 @@ fn (mut t Transformer) collect_interface_boxed_value(id NodeId, expected types.T
 		}
 		else {}
 	}
+	if t.interface_box_template_value(id, expected) { return }
 
 	match expected {
 		types.Alias {
@@ -2896,6 +3069,16 @@ fn (mut t Transformer) collect_interface_boxed_value(id NodeId, expected types.T
 		}
 		types.OptionType {
 			actual := unalias_type(t.tc.expr_type(id) or { t.tc.resolve_type(id) })
+			// The checker records the target `?Interface` as the type of a value it
+			// converts to it, so `?&T` boxed into `?Interface` keeps only the interface.
+			// The declared type of the variable still names `T`.
+			if actual is types.OptionType
+				&& t.resolve_interface_type_name(actual.base_type.source_type_id()) != 0 {
+				if declared := t.interface_box_option_source_type(id) {
+					t.collect_interface_boxed_type(declared, expected)
+					return
+				}
+			}
 			if actual is types.OptionType {
 				t.collect_interface_boxed_type(actual.base_type, expected.base_type)
 			} else {

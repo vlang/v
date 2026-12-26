@@ -434,8 +434,17 @@ fn test_comptime_string_sources_emit_no_runtime_parsing_or_array() {
 fn check_comptime_string_diagnostics(root string, name string, source string, expected []string) ! {
 	path := os.join_path(root, '${name}.v')
 	os.write_file(path, source)!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-nocolor', '-o',
-		os.join_path(root, '${name}.c'), path])
+	for flags in [[]string{}, ['-no-parallel']] {
+		check_comptime_string_diagnostics_with_flags(root, name, path, flags, expected)
+	}
+}
+
+fn check_comptime_string_diagnostics_with_flags(root string, name string, path string, flags []string, expected []string) {
+	mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-nocolor', '-o',
+		os.join_path(root, '${name}.c')]
+	args << flags
+	args << path
+	result := os.exec(args)
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation error'), result.output
 	path_prefix := os.real_path(path).replace('\\', '/')
@@ -471,9 +480,10 @@ fn overflow_condition() { $if 'abc'[4294967296..].starts_with('a') { println('ba
 fn unsupported_condition() { $if 'abc'.repeat(1) == 'abc' { println('bad') } }
 fn parameter_shadow(route string) { $if route.starts_with('con') { panic('wrong') } }
 fn closure_shadow() { route := 'constant'; check := fn(route string) { $if route.starts_with('con') { panic('wrong') } }; check('runtime') }
+fn counted_overflow_slice() int { mut n := 0; $for part in 'abc'[4294967296..].fields() { n++ } return n }
 const route = 'constant'
-fn main() { overflow_slice(); overflow_condition(); unsupported_condition(); parameter_shadow('runtime'); closure_shadow() }
-", [loop_error, condition_error, condition_error, condition_error, condition_error])!
+fn main() { overflow_slice(); overflow_condition(); unsupported_condition(); parameter_shadow('runtime'); closure_shadow(); assert counted_overflow_slice() == 0 }
+", [loop_error, condition_error, condition_error, condition_error, condition_error, loop_error])!
 }
 
 const comptime_route_data_source = "module route_data
