@@ -892,9 +892,12 @@ pub fn join_path_single(base string, elem string) string {
 	write_path_base(mut sb, base)
 	append_path_component(mut sb, elem)
 	normalize_path_in_builder(mut sb)
-	mut res := sb.str()
-	if base == '' && res.starts_with('.${path_separator}') {
-		res = if res.len == 2 { '.' } else { res[2..] }
+	res := sb.str()
+	if base == '' && res.len >= 2 && res[0] == `.` && res[1] == path_separator[0] {
+		defer {
+			unsafe { res.free() }
+		}
+		return if res.len == 2 { '.' } else { res[2..] }
 	}
 	return res
 }
