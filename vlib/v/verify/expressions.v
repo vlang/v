@@ -313,6 +313,12 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 			}
 			result := g.binary(node, node.op, left, right, mut state)!
+			// Keep the operands after resolving evaluation order. A loop must
+			// not evaluate them a second time to recover the byte boundary.
+			if id == g.loop_join.source && left.typ == .text && right.typ == .text
+				&& result.text_parts > 0 {
+				g.loop_join = StringJoinLoop{ term: result.term, left: left, right: right }
+			}
 			// `Flag.a | Flag.b` is still a value of the flag enum.
 			if node.op in [.pipe, .amp, .xor] && left.enum_name != ''
 				&& left.enum_name == right.enum_name {

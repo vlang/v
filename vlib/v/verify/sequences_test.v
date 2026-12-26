@@ -294,6 +294,113 @@ pub fn cycle(a string, b string, c string) bool
 	}
 }
 
+fn test_concatenated_string_loops_capture_the_bytes_once() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn joined() {
+	mut left := 'ab'
+	mut right := 'cd'
+	mut sum := 0
+	for i, c in ((left + right)) {
+		sum += int(c)
+		if i == 0 {
+			left = ''
+			right = 'z'
+		}
+	}
+	assert sum == 394
+}
+pub fn bytes() {
+	mut sum := 0
+	for c in 'a' + 'é' + '\\x00' {
+		sum += int(c)
+	}
+	assert sum == 461
+	for _ in '' + '' { assert false }
+}
+pub fn sliced() {
+	mut s := 'abcd'
+	mut last := u8(0)
+	for c in s[1..3] + s[3..] {
+		s = ''
+		last = c
+	}
+	assert last == 100
+}
+pub fn symbolic(a string, b string) {
+	if a.len >= max_int - b.len { return }
+	for i, c in a + b {
+		if i < a.len { assert c == a[i] }
+		else { assert c == b[i - a.len] }
+	}
+}
+pub fn suffix(s string) {
+	if s.len >= max_int - 1 { return }
+	for i, c in s + '!' {
+		if i == s.len { assert c == 33 }
+		else { assert c == s[i] }
+	}
+}
+pub fn binding() {
+	mut s := 'ab'
+	mut last := u8(0)
+	for c in (s) {
+		last = c
+		s = 'xy'
+	}
+	assert last == 121
+}"
+	for bits in [32, 64] {
+		program := generate_partial('joined.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['joined', 'bytes', 'sliced', 'symbolic', 'suffix', 'binding'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_concatenated_string_loops_keep_safety_checks() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn wrong() {
+	mut suffix := 'cd'
+	for i, c in 'ab' + suffix {
+		suffix = 'xy'
+		if i == 2 { assert c == suffix[0] }
+	}
+}
+pub fn length(a string, b string) {
+	for _ in a + b {}
+}
+pub fn bounds(a string) {
+	for _ in a[..1] + 'b' {}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('joined.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := match goal.function_name {
+					'length' { 'sequence length is in range' }
+					'bounds' { 'slice bounds are in range' }
+					else { 'assertion:' }
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds', 'length', 'wrong']
+	}
+}
+
 fn test_mutable_string_loops_read_current_length_and_bytes() ! {
 	config := sequence_solver() or { return }
 	source := "pub fn replace() {

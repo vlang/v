@@ -38,11 +38,15 @@ fn (mut g Generator) text_of_length(length string) Value {
 	}
 }
 
+fn joined_byte(left Value, right Value, index string) string {
+	offset := '(bvsub ${index} ${left.length})'
+	return '(ite (bvult ${index} ${left.length}) ${left.element_at(index)} ${right.element_at(offset)})'
+}
+
 fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
 	if op == .plus {
 		length := g.grown_length(node, left.length, right.length, true, mut state)
-		offset := '(bvsub i ${left.length})'
-		body := '(ite (bvult i ${left.length}) ${left.element_at('i')} ${right.element_at(offset)})'
+		body := joined_byte(left, right, 'i')
 		known := if left.fixed_length >= 0 && right.fixed_length >= 0 && left.fixed_length <= max_text_parts && right.fixed_length <= max_text_parts {
 			left.fixed_length + right.fixed_length
 		} else {

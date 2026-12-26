@@ -759,10 +759,17 @@ at the next index. Shortening the string can end the loop and extending it can a
 iterations. When the length changes, the verifier uses the remaining loop expansion
 budget to check the successive bounds.
 
-A loop over a string literal visits its bytes in order. A loop over a checked string
-slice captures its bytes before the first iteration. For example, the first byte in
-`for i, c in s[1..]` has index `i == 0` and value `s[1]` from before the loop. Reassigning
-the source or changing a bound in the loop body leaves the captured bytes unchanged.
+A loop over a string literal visits its bytes in order. In `for i, c in a + b`, V
+concatenates the strings once before the loop. The first byte of a nonempty `b` has
+index `a.len` in the joined string. Reassigning either operand in the body leaves the
+joined bytes unchanged. Parentheses around the iterable preserve how V reads it.
+For example, `(a + b)` still captures the concatenation and `(s)` still reads the current
+value of the variable `s` on each iteration.
+
+A loop over a checked string slice also captures its bytes before the first iteration.
+In `for i, c in s[1..]`, the first byte has index `i == 0` and value `s[1]` from before the
+loop. Reassigning the source or changing a bound in the loop body leaves the captured
+bytes unchanged.
 
 Equality and inequality are exact when one byte length is known and at most 256 or both
 operands are ordinary string literals. Otherwise,

@@ -304,7 +304,14 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 			type_name: element
 		}
 	}
-	result := g.define(value.element_at(index_bits), value.element_type)
+	// The loop expansion search understands the two byte lookups and
+	// their condition, but cannot evaluate a call to the string function.
+	lookup := if value.typ == .text && value.term == g.loop_join.term {
+		joined_byte(g.loop_join.left, g.loop_join.right, index_bits)
+	} else {
+		value.element_at(index_bits)
+	}
+	result := g.define(lookup, value.element_type)
 	if value.element_type.is_float() { return result }
 	// Only the original, guarded SMT array has this fact. Stores and havoc
 	// produce different terms. Array cells outside the logical length are free.
