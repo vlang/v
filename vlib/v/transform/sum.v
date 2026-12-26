@@ -1973,9 +1973,21 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 			smartcast_type := t.smartcast_node_type(value_id)
 			value_type := if smartcast_type != 0 { smartcast_type } else { t.node_type(value_id) }
 			variant_id := t.resolve_variant(resolved_sum_source_id_6, value_type)
+			mut needs_clone := t.borrowed_projection_clone_required(value_id, value_type)
+			// A sum cast used as a branch value outlives its operand even when
+			// the operand holds an unsliced array header owned by the local scope.
+			if detach_array_payload && !needs_clone && !isnil(t.tc)
+				&& t.node_value(value_id).kind in [.ident, .selector, .index]
+				&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type)) {
+				needs_clone = true
+			}
 			if variant_id != 0 && t.resolve_sum_name(value_type) != resolved_sum_source_id_6
-				&& t.borrowed_projection_clone_required(value_id, value_type) {
-				value := t.clone_borrowed_projection(value_id, t.transform_expr(value_id), value_type)
+				&& needs_clone {
+				value := if t.borrowed_projection_clone_required(value_id, value_type) {
+					t.clone_borrowed_projection(value_id, t.transform_expr(value_id), value_type)
+				} else {
+					t.make_borrowed_read_clone(value_id, t.transform_expr(value_id), value_type, true)
+				}
 				return t.make_sum_literal(resolved_sum_source_id_6, variant_id, value)
 			}
 		}
@@ -2219,9 +2231,15 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 	if detach_array_payload {
 		inner = t.sum_owned_value_payload(inner, matched_variant)
 		// A pointer variant retains the caller's header; only value variants acquire storage.
-		inner = t.clone_owned_array_storage_value(inner, matched_variant,
-			t.array_storage_source_is_mut_param(expr_id)
-				&& !t.sum_variant_is_direct_pointer(matched_variant))
+		mut clone_owned := t.array_storage_source_is_mut_param(expr_id)
+			&& !t.sum_variant_is_direct_pointer(matched_variant)
+		// A branch value outlives the local it was cast from even when that local
+		// holds an unsliced array header, so clone its payload unconditionally.
+		if !clone_owned && !isnil(t.tc) && !t.expr_is_owned_temporary(expr_id)
+			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(matched_variant)) {
+			clone_owned = true
+		}
+		inner = t.clone_owned_array_storage_value(inner, matched_variant, clone_owned)
 	}
 	return t.make_sum_literal(resolved_sum_source_id_6, matched_variant, inner)
 }
