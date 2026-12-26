@@ -15046,6 +15046,16 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 		tc.ownership_drop_pending_branch_moves(lhs_name)
 		tc.ownership_clear_descendant_state(lhs_name)
 		if owns_slot {
+			// A tuple slot describes its source. For reassignment of a sum local
+			// use the lexical binding, even when a smartcast narrowed this read.
+			if !is_decl && tc.a.node(lhs_id).kind == .ident {
+				if declared := tc.cur_scope.lookup_id(tc.a.node(lhs_id).name_id()) {
+					if unalias_type(declared) is SumType {
+						tc.ownership_mark_owned(lhs_name, declared, assign_id)
+						continue
+					}
+				}
+			}
 			tc.ownership_mark_owned(lhs_name, rhs_type.types[i], assign_id)
 			continue
 		}
