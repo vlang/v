@@ -6035,6 +6035,11 @@ fn (mut t Transformer) register_specialized_fn_signature_value(decl GenericFnDec
 			t.tc.fn_variadic[owned_name] = variadic
 			t.tc.fn_type_modules[owned_name] = decl.module.clone()
 			t.tc.fn_type_files[owned_name] = decl.file.clone()
+			// This map must be private before writing, and the declaration
+			// can come from a shorter-lived generic worker.
+			if t.tc.ownership_mode && !t.tc.autofree_mode {
+				t.tc.fn_ownership_names[owned_name] = t.tc.qualify_fn_name(decl.node.value).clone()
+			}
 			t.add_receiver_method_suffix_index(owned_name)
 			t.tc.specialized_generic_fns[owned_name] = true
 			t.tc_signature_names_log << owned_name

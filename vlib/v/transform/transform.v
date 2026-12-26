@@ -25955,6 +25955,8 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 		fresh_or_value := t.string_interp_part_is_fresh_or_value(t.child(node, i))
 		mut part := t.transform_string_interp_part(t.child(node, i))
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
+			&& (t.tc.autofree_enabled()
+			|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
 			&& t.string_interp_result_is_stored(id) {
 			// `'${s}'` would lower to `s` itself, but the ownership checker treats an
 			// interpolation as a new string, so a stored copy must not share `s`'s buffer.
@@ -25988,10 +25990,10 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 	return t.make_string_join(parts, node)
 }
 
-// string_interp_part_borrows_string reports whether, under -autofree, a lowered
+// string_interp_part_borrows_string reports whether a lowered
 // interpolation part reads a string from existing storage instead of making a new one.
 fn (t &Transformer) string_interp_part_borrows_string(part NodeId) bool {
-	if isnil(t.tc) || !t.tc.autofree_enabled() {
+	if isnil(t.tc) || (!t.tc.autofree_enabled() && !t.tc.ownership_mode) {
 		return false
 	}
 	if t.normalize_type_alias(t.node_type(part)) != flat.source_type_string {
