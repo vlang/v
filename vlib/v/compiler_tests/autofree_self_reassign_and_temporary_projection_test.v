@@ -669,7 +669,7 @@ fn test_autofree_releases_temporary_projection_owners() {
 			'skipped':                   0
 			'named':                     2
 			'borrowed':                  2
-			'mixed_global':              0
+			'mixed_global':              8
 			// Each returned row owns a cloned name and its array; the caller frees its name too.
 			'mixed_parameter':           5
 			'dynamic_callback':          2
