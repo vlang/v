@@ -30,9 +30,6 @@ const max_shared_transform_jobs = 8
 const max_shared_selfhost_transform_jobs = 18
 // One chunk per lane bounds the number of private worker views kept until merge.
 const shared_transform_chunks_per_job = 1
-// Normal function lowering needs part of the shared append pool too. Limit
-// expansion estimates to the other half before assigning fixed worker regions.
-const shared_expansion_pool_divisor = 2
 const max_parallel_monomorph_jobs = 18
 // User builds keep bounded specialization batches. Use the host's wider pool
 // for those batches now that each batch releases its scratch before the next.
@@ -3764,37 +3761,6 @@ fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cst
 	return view
 }
 
-// bound_shared_expansion keeps the combined map and interpolation lowering
-// estimate within the shared append pool. Individually bounded expansions can
-// still exhaust the fixed .nogrow regions when many functions contain them.
-fn (mut t Transformer) bound_shared_expansion(items []FnWorkItem, node_pool int, child_pool int) []FnWorkItem {
-	mut pool := node_pool
-	if child_pool < pool {
-		pool = child_pool
-	}
-	if pool < 0 {
-		pool = 0
-	}
-	budget := pool / shared_expansion_pool_divisor
-	mut used := 0
-	mut bounded := []FnWorkItem{cap: items.len}
-	mut deferred_any := false
-	for item in items {
-		estimate := item.map_expansion_estimate + item.interp_expansion_estimate
-		if estimate > 0 && estimate > budget - used {
-			t.deferred_expansion_items << item
-			deferred_any = true
-			continue
-		}
-		used += estimate
-		bounded << item
-	}
-	if deferred_any {
-		t.deferred_expansion_items.sort(a.fn_idx < b.fn_idx)
-	}
-	return bounded
-}
-
 // run_parallel_transform_shared is the clone-free variant of the parallel
 // transform: all threads (master included) work directly on the master arrays.
 // Fn subtrees are disjoint node ranges, transform only rewrites nodes inside
@@ -3805,18 +3771,15 @@ fn (mut t Transformer) bound_shared_expansion(items []FnWorkItem, node_pool int,
 // layout with the same shift arithmetic merge_worker always used (a region
 // start plays the role the clone base played). A thread lowers the functions
 // of its chunk until one has no room left in its region; the functions it did
-// not lower are added after the join to deferred_expansion_items, and
-// transform_deferred_expansion_items lowers them on the growable arrays.
+// not lower are added after the join to handed_back_items, and
+// transform_handed_back_items lowers them on the growable arrays.
 fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_nodes int, base_children int, n_jobs int) bool {
 	mut ttsw := time.new_stopwatch()
 	// The tail reserved for monomorphization is not this pool's.
 	node_pool := t.a.nodes.cap - t.a.monomorph_tail_nodes - base_nodes
 	child_pool := t.a.children.cap - t.a.monomorph_tail_children - base_children
-	// Bounding may append to t.deferred_expansion_items, which outlives this
-	// call, so it must run before the disposable setup arena becomes current.
-	bounded_items := t.bound_shared_expansion(items, node_pool, child_pool)
-	if node_pool <= 0 || child_pool <= 0 || bounded_items.len < min_parallel_transform_items {
-		t.transform_pure_items_serial(bounded_items)
+	if node_pool <= 0 || child_pool <= 0 || items.len < min_parallel_transform_items {
+		t.transform_pure_items_serial(items)
 		return false
 	}
 	// A test can shrink every append region (see shared_region_test_percent).
@@ -3841,10 +3804,10 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	// only read until the join; keep them out of the retained stage arena.
 	setup_scope := transform_worker_scope_begin(t.scope_parallel_workers)
 	mut chunk_target := n_jobs * shared_transform_chunks_per_job
-	if chunk_target > bounded_items.len {
-		chunk_target = bounded_items.len
+	if chunk_target > items.len {
+		chunk_target = items.len
 	}
-	job_chunks := split_work_items_by_file_runs(bounded_items, chunk_target, shared_master_chunk_share_percent)
+	job_chunks := split_work_items_by_file_runs(items, chunk_target, shared_master_chunk_share_percent)
 	// Helpers that only run scoped batches can be forked cheaply and in any
 	// number, so their chunks are cut into pieces for a queue. The pieces keep the
 	// order of the chunks: node numbering and merge order stay those of one chunk
@@ -4026,16 +3989,16 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		}
 	}
 	// The functions a fixed region had no room for are lowered after the join,
-	// against the growable arrays, with the deferred expansion items.
+	// against the growable arrays.
 	mut handed_back := false
 	for ci in 0 .. chunk_count {
 		if args[ci].lowered < chunks[ci].len {
-			t.deferred_expansion_items << chunks[ci][args[ci].lowered..]
+			t.handed_back_items << chunks[ci][args[ci].lowered..]
 			handed_back = true
 		}
 	}
 	if handed_back {
-		t.deferred_expansion_items.sort(a.fn_idx < b.fn_idx)
+		t.handed_back_items.sort(a.fn_idx < b.fn_idx)
 	}
 	if t.retain_worker_results && t.worker_scope != unsafe { nil } {
 		mut master_base_nodes := t.scoped_owned_base_node_ids()
