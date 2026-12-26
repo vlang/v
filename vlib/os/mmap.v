@@ -40,7 +40,8 @@ pub fn mmap_create(path string, len u64) !&Mmap {
 // while the mapping is in use.
 @[unsafe]
 pub fn (m &Mmap) bytes() []u8 {
-	return m.data
+	// Reconstruct the borrowed view instead of returning a field that autofree clones.
+	return unsafe { voidptr(m.data.data).vbytes(m.data.len) }
 }
 
 // len returns the mapped length in bytes.
