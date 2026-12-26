@@ -686,7 +686,14 @@ fn test_race_detector() {
 		assert summary.contains('racy.v:8'), racy_run.output
 	}
 
-	// Exercise VRACE where the option hook supports it, and TSAN_OPTIONS on older Clang.
+	// The separate early-init object supports VRACE even on older Clang.
+	vrace_run := os.exec(['env', 'VRACE=' + race_report_options, racy])
+	assert vrace_run.exit_code == 7, vrace_run.output
+	assert vrace_run.output.contains('WARNING: ThreadSanitizer: data race'), vrace_run.output
+	override_run := os.exec(['env', 'VRACE=' + race_report_options, 'TSAN_OPTIONS=exitcode=8',
+		racy])
+	assert override_run.exit_code == 8, override_run.output
+
 	configured_run := os.exec(['env', race_options_env(race_report_options), racy])
 	assert configured_run.exit_code == 7, configured_run.output
 
