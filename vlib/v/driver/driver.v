@@ -19357,12 +19357,11 @@ pub fn run(args []string) {
 				b.step('arm64 C functions')
 			}
 			g.live_image = arm64_live
+			if arm64_patch {
+				g.prepare_live(os.read_lines(bin_file + '.imports') or { []string{} })
+			}
 			g.gen_parallel(a.worker_pool)
 			if arm64_live {
-				if arm64_patch {
-					// Older hosts supply no manifest and require an exact import match.
-					g.live_host_imports = os.read_lines(bin_file + '.imports') or { []string{} }
-				}
 				refs, image := g.live_program(arm64_patch) or {
 					eprintln(err.msg())
 					exit(1)

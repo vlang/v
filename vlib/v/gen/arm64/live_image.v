@@ -61,9 +61,9 @@ fn (mut types LiveTypes) number(id ssa.TypeID) int {
 	return types.ids[id]
 }
 
-fn (g &Gen) live_layout(mut abi strings.Builder) {
+fn (g &Gen) live_layout(functions []int, mut abi strings.Builder) LiveTypes {
 	mut types := LiveTypes{ ids: []int{len: g.m.type_store.types.len} }
-	for fi in g.live_functions {
+	for fi in functions {
 		f := g.m.funcs[fi]
 		abi.write_string('fn ${f.name}:${types.number(f.typ)}')
 		for arg in f.params {
@@ -74,9 +74,14 @@ fn (g &Gen) live_layout(mut abi strings.Builder) {
 	for glob in g.m.globals {
 		abi.writeln('global ${glob.name}:${types.number(glob.typ)}:${glob.alignment}')
 	}
+	g.live_type_layout(0, mut types, mut abi)
+	return types
+}
+
+fn (g &Gen) live_type_layout(start int, mut types LiveTypes, mut abi strings.Builder) {
 	// The queue grows as each field or pointee is visited. Recursive types
 	// already have a number when an edge leads back to them.
-	for i := 0; i < types.order.len; i++ {
+	for i := start; i < types.order.len; i++ {
 		t := g.m.type_store.types[types.order[i]]
 		abi.write_string('${int(t.kind)}:${t.width}:${t.is_unsigned}:${t.integer_bits}:${t.size}:${t.alignment}:${t.is_packed}:${t.is_union}')
 		match t.kind {
@@ -133,7 +138,7 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 			refs.writeln('extern char v_ref_${i} __asm__("${escaped}");')
 		}
 	}
-	g.live_layout(mut abi)
+	mut types := g.live_layout(g.live_functions, mut abi)
 	digest := sha256.hexhash(abi.str())
 	if !patch {
 		refs.writeln('static const char live_abi[] = "${digest}";')
@@ -146,6 +151,11 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 		for name in names {
 			escaped := name.replace('\\', '\\\\').replace('"', '\\"')
 			refs.writeln('"${escaped}\\n"')
+		}
+		mut values := LiveValues{ ids: []int{len: g.m.values.len} }
+		for fi in g.live_functions {
+			key := g.live_body_key(fi, mut types, mut values)
+			if key != '' { refs.writeln('"@body1:${key}\\n"') }
 		}
 		refs.writeln('"";')
 		refs.writeln('static void *const live_refs[] = {')
@@ -164,7 +174,8 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 	copy(mut image, digest.bytes())
 	binary.little_endian_put_u32_at(mut image, u32(base), 64)
 	for i, entry in g.live_entries {
-		binary.little_endian_put_u32_at(mut image, u32(entry), 68 + 4 * i)
+		reuse := g.live_reuse.len > 0 && g.live_reuse[g.live_functions[i]]
+		binary.little_endian_put_u32_at(mut image, if reuse { u32(0xffffffff) } else { u32(entry) }, 68 + 4 * i)
 	}
 	image << g.macho.text_data
 	image << g.macho.str_data

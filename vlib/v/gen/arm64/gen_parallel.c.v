@@ -207,6 +207,7 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 	mut batch := unsafe { &Arm64GenBatch(arg) }
 	mut g := Gen.new(batch.parent.m)
 	g.live_image = batch.parent.live_image
+	g.live_reuse = batch.parent.live_reuse[..]
 	g.freestanding = batch.parent.freestanding
 	g.descriptor_args = batch.parent.descriptor_args
 	g.pool_word_constants = batch.parent.pool_word_constants

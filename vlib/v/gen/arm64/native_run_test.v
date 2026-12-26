@@ -892,6 +892,7 @@ fi
 				assert !contents.contains('[live] rebuilding'), contents
 			}
 			if expected == 'after' {
+				assert contents.contains('[live] rebuilt '), contents
 				assert contents.contains('[live] sources changed during build'), contents
 				assert contents.count('[live] installed') == 1, contents
 			}

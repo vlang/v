@@ -82,6 +82,11 @@ fn test_live_slots_follow_names_across_function_reordering() {
 		for name in names {
 			fi := m.new_function(name, ssa.TypeID(0))
 			block := m.add_block(fi, 'entry')
+			m.add_instr(.call, block, ssa.TypeID(0), [m.add_value(.func_ref, ssa.TypeID(0), name, fi)])
+			if fi == 0 {
+				// An unrelated value can appear between instructions.
+				m.add_value(.constant, ssa.TypeID(0), '0', 0)
+			}
 			m.add_instr(.ret, block, ssa.TypeID(0), []ssa.ValueID{})
 		}
 		mut g := Gen.new(m)
@@ -212,4 +217,43 @@ fn test_volatile_registers_at_call_boundaries() {
 	assert g.value_home_reg(arg) == 1
 	assert g.value_home_reg(result) == 1
 	assert g.value_home_reg(preserved) >= first_allocatable_reg
+}
+
+fn test_live_patch_rebuilds_only_the_edited_function() {
+	mut host := Gen.new(parallel_test_module())
+	host.live_image = true
+	host.gen()
+	refs, _ := host.live_program(false)!
+	_, full := host.live_program(true)!
+	mut manifest := []string{}
+	for line in refs.all_after('static const char live_imports[] =').all_before('"";').split_into_lines() {
+		if line.starts_with('"') {
+			manifest << line[1..line.len - 3]
+		}
+	}
+	mut m := parallel_test_module()
+	for mut value in m.values {
+		if value.name == 'only 42' {
+			value.name = 'edited'
+		}
+	}
+	mut pool := workers.new(3)
+	defer {
+		pool.close()
+	}
+	mut patch := Gen.new(m)
+	patch.prepare_live(manifest)
+	patch.gen_parallel(pool)
+	_, image := patch.live_program(true)!
+	assert image[..64] == full[..64]
+	assert image.len < full.len
+	assert patch.live_functions.len == 301
+	for slot, fi in patch.live_functions {
+		offset := binary.little_endian_u32_at(image, 68 + 4 * slot)
+		if m.funcs[fi].name == 'f42' {
+			assert offset == u32(patch.live_entries[slot])
+		} else {
+			assert offset == u32(0xffffffff)
+		}
+	}
 }

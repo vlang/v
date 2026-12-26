@@ -131,9 +131,16 @@ static int install(FILE *f) {
     if (!gen) return 0;
     unsigned char *mem = mmap(NULL, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
     if (mem == MAP_FAILED) { free(gen); return 0; }
+    unsigned reused = 0;
     for (unsigned i = 0; i < live_count; ++i) {
         uint32_t off;
-        if (fread(&off, 4, 1, f) != 1 || off >= size || off % 4) goto fail;
+        if (fread(&off, 4, 1, f) != 1) goto fail;
+        if (off == UINT32_MAX) {
+            gen->entries[i] = original[i];
+            ++reused;
+            continue;
+        }
+        if (off >= size || off % 4) goto fail;
         gen->entries[i] = mem + off;
     }
     if (fread(mem, 1, size, f) != size || fgetc(f) != EOF) goto fail;
@@ -142,9 +149,13 @@ static int install(FILE *f) {
     for (struct live_generation *old = history; old; old = old->next) {
         if (old->size != size) continue;
         unsigned i = 0;
-        while (i < live_count &&
-               (unsigned char *)old->entries[i] - old->code ==
-               (unsigned char *)gen->entries[i] - mem) ++i;
+        while (i < live_count) {
+            if (old->entries[i] == original[i] || gen->entries[i] == original[i]) {
+                if (old->entries[i] != gen->entries[i]) break;
+            } else if ((unsigned char *)old->entries[i] - old->code !=
+                       (unsigned char *)gen->entries[i] - mem) break;
+            ++i;
+        }
         if (i != live_count || memcmp(old->code, mem, size)) continue;
         munmap(mem, len);
         free(gen);
@@ -160,6 +171,8 @@ static int install(FILE *f) {
     }
     sys_icache_invalidate(mem, len);
     if (mprotect(mem, len, PROT_READ|PROT_EXEC)) { perror("[live] mprotect"); goto fail; }
+    fprintf(stderr, "[live] rebuilt %u of %u function bodies (%u bytes)\n",
+            live_count - reused, live_count, size);
     gen->code = mem;
     gen->size = size;
     gen->next = history;
@@ -228,7 +241,7 @@ static void *watch_sources(void *unused) {
         if (!mkdtemp(dir)) { perror("[live] mkdtemp"); continue; }
         char path[128];
         snprintf(path, sizeof path, "%s/image", dir);
-        // Only names cross the process boundary. The actual addresses stay
+        // Only names and body hashes cross the process boundary. The actual addresses stay
         // in the host and the ABI digest checks the complete ordered list.
         char imports[128];
         snprintf(imports, sizeof imports, "%s/image.imports", dir);

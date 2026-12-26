@@ -6,6 +6,7 @@ import v.ssa
 // Gen stores state for ARM64 code generation.
 pub struct Gen {
 mut:
+	live_reuse        []bool
 	live_entries      []int
 	live_functions    []int
 	m                 &ssa.Module  = unsafe { nil }
@@ -606,6 +607,13 @@ fn (mut g Gen) gen_func(func_idx int) {
 		return
 	}
 
+	if g.live_reuse.len > 0 && g.live_reuse[func_idx] {
+		// Callers in this patch still need an addressable dispatch stub.
+		g.macho.add_symbol('_' + func.name, u64(g.text_offset()), true, 1)
+		g.fn_offsets[func.name] = g.text_offset()
+		g.emit_live_entry(func_idx)
+		return
+	}
 	g.reset_value_slots(&func)
 	g.pending_jmps.clear()
 

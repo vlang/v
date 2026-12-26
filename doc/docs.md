@@ -14518,6 +14518,12 @@ superseded build and compiles the latest edits after saves settle.
 No `@[live]` annotation or explicit polling
 call is needed. The system linker is required for the initial build.
 
+Each rebuild checks the project and regenerates its intermediate representation.
+The ARM64 backend reuses original function bodies when their intermediate code
+and layouts match. It generates fresh machine code for changed functions and
+any functions it cannot compare. Reverting a function restores its original
+behavior even when other edits remain active.
+
 The runtime installs native code without `dlopen`. Methods can call helpers, use
 strings, and access existing globals. You can remove calls to native functions and
 restore them later. Calling a native symbol absent from the original executable
