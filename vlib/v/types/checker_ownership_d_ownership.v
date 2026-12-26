@@ -20025,6 +20025,25 @@ fn (mut tc TypeChecker) ownership_mark_branch_index_copy(lhs_name string, expr_i
 	return true
 }
 
+// ownership_autofree_note_manual_free records that a value with an explicit Drop
+// was destroyed by the program's own `free()` call, so autofree does not emit a
+// second destructor at the end of its scope.
+fn (mut tc TypeChecker) ownership_autofree_note_manual_free(id flat.NodeId, node flat.Node, info CallInfo) {
+	if info.name != '' && info.name != 'free' && !info.name.ends_with('.free') { return }
+	if node.children_count == 0 { return }
+	fn_node := tc.a.child_node(&node, 0)
+	if fn_node.kind != .selector || fn_node.value != 'free' || fn_node.children_count == 0 {
+		return
+	}
+	name := tc.ownership_expr_ident_name(tc.a.child(fn_node, 0))
+	if name == '' { return }
+	st := tc.ownership_state()
+	if name !in st.owned_vars { return }
+	type_name := st.owned_var_types.type_id(name) or { return }
+	if !tc.ownership_type_has_explicit_drop(type_name) { return }
+	tc.ownership_record_var_move(name, 'free', id, true, 'free', false)
+}
+
 // ownership_type_has_drop_without_clone reports whether `typ` holds, itself or in a field,
 // element, option or sum variant, a struct with a custom `free()` and no compatible `clone()`.
 // The default clone copies such a struct field by field, so a copy would share a resource
@@ -21223,6 +21242,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		tc.ownership_note_array_clear(node)
 		tc.ownership_autofree_clone_insert_value(id, node, info)
 		tc.ownership_autofree_copy_retained_args(id, node, info)
+		tc.ownership_autofree_note_manual_free(id, node, info)
 		return
 	}
 	mut st := tc.ownership_state()
@@ -23903,7 +23923,7 @@ fn (tc &TypeChecker) ownership_unwrap_expr(id flat.NodeId) flat.NodeId {
 				continue
 			}
 		}
-		if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
+		if node.kind in [.paren, .expr_stmt, .dump_expr] && node.children_count > 0 {
 			next := tc.a.child(&node, 0)
 			if next == cur {
 				break
@@ -24870,7 +24890,7 @@ fn (tc &TypeChecker) ownership_expr_ident_name(id flat.NodeId) string {
 		.ident {
 			return node.value
 		}
-		.paren, .expr_stmt, .cast_expr {
+		.paren, .expr_stmt, .cast_expr, .dump_expr {
 			if node.children_count > 0 {
 				return tc.ownership_expr_ident_name(tc.a.child(&node, 0))
 			}
@@ -25031,7 +25051,7 @@ fn (tc &TypeChecker) ownership_expr_moves_named_storage(source_id flat.NodeId, t
 		return false
 	}
 	node := tc.a.nodes[int(source_id)]
-	if node.kind in [.paren, .expr_stmt, .cast_expr] && node.children_count > 0 {
+	if node.kind in [.paren, .expr_stmt, .cast_expr, .dump_expr] && node.children_count > 0 {
 		return tc.ownership_expr_moves_named_storage(tc.a.child(&node, 0), target)
 	}
 	if node.kind == .prefix && node.op == .amp {
