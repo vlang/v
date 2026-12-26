@@ -4805,8 +4805,13 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	} else {
 		'ctx->receiver'
 	}
+	clone_fn_cname := if clone_receiver_fn.len > 0 {
+		g.direct_call_name(clone_receiver_fn)
+	} else {
+		''
+	}
 	if clone_receiver_fn.len > 0 {
-		receiver_arg = '${g.cname(clone_receiver_fn)}(&ctx->receiver)'
+		receiver_arg = '${clone_fn_cname}(&ctx->receiver)'
 	}
 	mut call_args := [receiver_arg]
 	mut wparam_types := []string{cap: params.len}
@@ -4851,7 +4856,6 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	}
 	g.write('(${fnptr_ct})${create_fn}(void*)${wrap_name}, (void*)memdup(&(${ctx_name}){.receiver = ')
 	if clone_receiver_fn.len > 0 {
-		clone_fn_cname := g.cname(clone_receiver_fn)
 		if g.expr_is_addressable(base_id) {
 			g.write('${clone_fn_cname}((void*)&(')
 			g.gen_expr(base_id)
@@ -16038,7 +16042,9 @@ fn codegen_generic_arg_is_unresolved(arg u32) bool {
 // static_call_base_type_name returns the struct or enum an ident call base names
 // (`Type.make()`), as spelled or qualified with the current module.
 fn (g &FlatGen) static_call_base_type_name(base &flat.Node) ?string {
-	if base.kind != .ident {
+	if base.kind != .ident || g.ident_names_local(base.value) {
+		// A local binding hides a same-named type (`mut array := []string{}`),
+		// so `array.is_slice_view()` is a method call, not a static call.
 		return none
 	}
 	if flat.source_type_id(base.value) in g.tc.structs || flat.source_type_id(base.value) in g.tc.enum_names {
