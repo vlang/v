@@ -933,17 +933,30 @@ done
 			}
 			assert process.is_alive()
 		}
-		// Withhold the parsed key twice. The retry must request it without
-		// another save, then stop and keep the previous callback running.
+		// Replace the source during the first verification retry. The new
+		// version gets its own retry, then the previous callback stays active.
 		offset := os.read_file(log)!.len
 		os.write_file(withhold, '')!
 		os.write_file(resave, '')!
-		os.write_file(path, edited.replace('before', 'unverified').replace('return 1', 'return 0'))!
+		unverified := edited.replace('before', 'unverified').replace('return 1', 'return 0')
+		replacement := path + '.replacement'
+		os.write_file(replacement, unverified.replace('unverified', 'unverified second'))!
+		os.write_file(path, unverified)!
+		retry := '[live] source verification failed, retrying'
+		deadline := time.now().add(60 * time.second)
+		for process.is_alive() && time.now() < deadline {
+			if os.read_file(log)![offset..].contains(retry) {
+				os.rename(replacement, path)!
+				break
+			}
+			time.sleep(2 * time.millisecond)
+		}
+		assert !os.exists(replacement), os.read_file(log)!
 		mut attempts := ''
 		for _ in 0 .. 1200 {
 			attempts = os.read_file(log)![offset..]
 			if !process.is_alive() || attempts.contains('[live] installed')
-				|| attempts.count('[live] rebuilding') > 2
+				|| attempts.count('[live] rebuilding') > 3
 				|| (attempts.contains('[live] rebuild failed')
 					&& attempts.all_after('[live] rebuild failed').contains('latest')) {
 				break
@@ -951,9 +964,9 @@ done
 			time.sleep(50 * time.millisecond)
 		}
 		os.rm(withhold)!
-		assert attempts.count('[live] rebuilding') == 2, attempts
-		assert attempts.count('withheld') == 2, attempts
-		assert attempts.count('[live] source verification failed, retrying') == 1, attempts
+		assert attempts.count('[live] rebuilding') == 3, attempts
+		assert attempts.count('withheld') == 3, attempts
+		assert attempts.count(retry) == 2, attempts
 		assert attempts.contains('[live] rebuild failed'), attempts
 		assert attempts.all_after('[live] rebuild failed').contains('latest'), attempts
 		assert !attempts.contains('unverified'), attempts
