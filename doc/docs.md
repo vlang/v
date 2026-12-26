@@ -7926,6 +7926,21 @@ startup settings and recompute the collection threshold immediately. Percentages
 when the minimum is zero. Both calls are safe across threads and have no effect with
 other collectors.
 
+A collection of `-gc vgc` stops all the threads that it knows, also blocked ones: those that the
+program starts, and others, like the ones of a C library, from their first allocation on. On Linux
+and the BSDs it uses a signal: `SIGPWR`, or `SIGXCPU` where that does not exist or is in use. When
+both are in use, it takes the highest free real-time signal. A program must not handle or block that
+signal. A V library built with `-gc vgc` that the program loads can have its own collector, which
+takes the next free signal. System calls that a signal always interrupts, like `poll` and
+`epoll_wait`, can return with `EINTR`, as with the Boehm GC on Linux. macOS and Windows suspend the
+threads without a signal. When a thread does not stop within a second, the collection frees nothing,
+and the first time this happens the program prints a message. A thread that runs on a stack of its
+own, like a ucontext or a coroutine of a C library, does not stop there: while it waits on such a
+stack, each collection waits a second for it and then frees nothing, and it must not allocate there.
+A signal handler must not allocate either, as with `malloc` in C: when the signal arrives while its
+thread holds a lock of the heap, the program can hang. The result of a thread that is never joined
+stays in memory, as with the default GC. At most 16384 threads can use the heap at the same time.
+
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
 Remaining small percentage of objects is freed via GC. The developer doesn't need to change

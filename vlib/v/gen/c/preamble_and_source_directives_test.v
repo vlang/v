@@ -556,6 +556,29 @@ fn test_boehm_windows_spawn_threads_are_created_by_gc_create_thread() {
 	}
 }
 
+fn test_vgc_windows_spawn_threads_are_created_by_vgc() {
+	// vgc's function registers the thread before it runs. It is part of builtin: without that,
+	// the threads come from CreateThread.
+	for preamble in ['system', 'headerless'] {
+		for has_builtins in [true, false] {
+			mut g := windows_preamble_test_gen()
+			g.compile_defines << 'vgc'
+			g.has_builtins = has_builtins
+			if preamble == 'system' {
+				g.system_libc_preamble()
+			} else {
+				g.headerless_libc_preamble()
+			}
+			c_code := g.sb.str()
+			through_vgc := c_code.count('= __v_vgc_create_thread(NULL, __v_thread_stack_size')
+			plain := c_code.count('= CreateThread(NULL, __v_thread_stack_size')
+			assert [through_vgc, plain] == if has_builtins { [3, 0] } else { [0, 3] }, '${preamble} ${has_builtins}'
+			assert c_code.contains('#define __v_vgc_create_thread(') == has_builtins, '${preamble} ${has_builtins}'
+			assert c_code.contains('vgc_root_free(ptr);') == has_builtins, '${preamble} ${has_builtins}'
+		}
+	}
+}
+
 fn test_cross_c_system_libc_preamble_keeps_posix_environ() {
 	mut g := windows_preamble_test_gen()
 	g.set_output_cross_c(true)

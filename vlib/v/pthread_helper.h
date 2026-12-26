@@ -17,6 +17,16 @@ extern "C" {
  * declaration used only by the helper available after includes are flattened. */
 extern int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stack_size);
 
+#if defined(CUSTOM_DEFINE_vgc) || defined(V_VGC_NATIVE)
+/* vgc registers the thread before it runs, and keeps arg reachable until then. Defined in
+ * vlib/builtin/vgc_d_vgc.c.v. */
+int vgc_pthread_create(void *, void *, void *, void *);
+#define v_helper_create_pthread(thread, attr, start, arg) \
+	vgc_pthread_create((void *)(thread), (void *)(attr), (void *)(start), (void *)(arg))
+#else
+#define v_helper_create_pthread pthread_create
+#endif
+
 V_PTHREAD_SCOPE pthread_t v_pthread_zero(void) {
 	return (pthread_t)0;
 }
@@ -36,7 +46,7 @@ V_PTHREAD_SCOPE int v_pthread_create_with_stack(pthread_t *thread, size_t stack_
 #endif
 	rc = pthread_attr_setstacksize(&attr, stack_size);
 	if (rc == 0) {
-		rc = pthread_create(thread, &attr, start_routine, arg);
+		rc = v_helper_create_pthread(thread, &attr, start_routine, arg);
 	}
 	if (pthread_attr_destroy(&attr) != 0) {
 		abort();

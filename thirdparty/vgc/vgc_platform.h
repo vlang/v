@@ -112,6 +112,20 @@
 #define vgc_count_alloc(live_ptr, alloc_ptr, size, n) (vgc_counter_add(live_ptr, size), vgc_counter_add(alloc_ptr, n))
 
 // ============================================================
+// State of a process with more than one copy of vgc
+// A V library that a V program loads has its own copy. On ELF systems, the loader can bind the
+// library's vgc_heap to the program's: with TinyCC, and for a program linked with -rdynamic, like
+// one with -live. Both copies then work on one heap. The variables here that belong to the heap
+// are ordinary global symbols there, so that the loader treats them in the same way. They are weak,
+// because more than one C file of a program can include this header.
+// ============================================================
+#if defined(_WIN32) || defined(__APPLE__)
+  #define VGC_STATE static
+#else
+  #define VGC_STATE __attribute__((weak))
+#endif
+
+// ============================================================
 // Thread-local storage
 // Every thread allocates from its own cache, found through a per-thread cache index. If the
 // index is not really thread-local, all threads share one cache and allocate from the same
@@ -175,8 +189,8 @@
   // The key also tells vgc when the thread exits (see vgc_watch_thread_exit).
   #include <pthread.h>
   static void vgc_thread_exit_dispatch(void* value);
-  static pthread_key_t _vgc_cache_idx_key;
-  static pthread_once_t _vgc_cache_idx_once = PTHREAD_ONCE_INIT;
+  VGC_STATE pthread_key_t _vgc_cache_idx_key;
+  VGC_STATE pthread_once_t _vgc_cache_idx_once = PTHREAD_ONCE_INIT;
   static void vgc_cache_idx_key_create(void) { pthread_key_create(&_vgc_cache_idx_key, vgc_thread_exit_dispatch); }
   static inline int vgc_get_cache_idx(void) {
       pthread_once(&_vgc_cache_idx_once, vgc_cache_idx_key_create);
@@ -201,7 +215,7 @@
 // upstream by 128e7893) places .tdata after .bss in the same PT_LOAD segment, so the loader
 // reads the TLS init image from zero-filled memory. Every thread then started with index 0
 // (the main thread's cache), and the .tdata bytes overwrote the start of .bss instead.
-static VGC_TLS int _vgc_cache_idx_plus1;
+VGC_STATE VGC_TLS int _vgc_cache_idx_plus1;
 
 static inline int vgc_get_cache_idx(void) { return _vgc_cache_idx_plus1 - 1; }
 static inline void vgc_set_cache_idx(int idx) { _vgc_cache_idx_plus1 = idx + 1; }
@@ -233,6 +247,10 @@ static inline void vgc_set_cache_idx(int idx) { _vgc_cache_idx_plus1 = idx + 1; 
   }
   static inline int vgc_os_recommit(void* ptr, size_t size) {
       return VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_READWRITE) != NULL;
+  }
+  // Memory that is zeroed and backed only in the parts that vgc_os_recommit asks for.
+  static inline void* vgc_os_reserve(size_t size) {
+      return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
   }
   static inline int vgc_num_cpus(void) {
 #if defined(ALL_PROCESSOR_GROUPS)
@@ -291,6 +309,8 @@ static inline void vgc_set_cache_idx(int idx) { _vgc_cache_idx_plus1 = idx + 1; 
       (void)size;
       return 1;
   }
+  // Memory that is zeroed and backed only in the parts that are used.
+  static inline void* vgc_os_reserve(size_t size) { return vgc_os_alloc(size); }
   static inline int vgc_num_cpus(void) {
       long count = sysconf(_SC_NPROCESSORS_ONLN);
       return count > 0 ? (int)count : 1;
@@ -393,6 +413,11 @@ static void vgc_call_with_registers_spilled(vgc_spill_fn fn, void* arg) {
     // setjmp's assembly stores do not update MemorySanitizer shadow. Initialize this
     // collector-owned buffer first, including padding, so saved pointers remain roots.
     memset(&regs, 0, sizeof(regs));
+#if defined(__GNUC__) && !defined(__TINYC__)
+    // glibc and macOS store some registers, like rbp, in a scrambled form. This makes the
+    // compiler save all the callee-saved registers in this frame as they are, above regs.
+    __builtin_unwind_init();
+#endif
     if (setjmp(regs) == 0) {
         vgc_spill_sink = (void*)&regs;
         fn(arg, (void*)&regs);
@@ -663,6 +688,24 @@ static inline uint64_t vgc_now_ns(void) {
 #endif
 }
 
+// vgc_cancel_off keeps a pending pthread_cancel from acting while a thread waits for a collection,
+// and returns what vgc_cancel_restore needs. The waits sleep, and a sleep is where a cancel acts:
+// in the stop signal's handler, the thread would end at whatever instruction the signal
+// interrupted, and anywhere while the collector scans its stack. pthread_setcancelstate is not
+// async-signal-safe by POSIX; the Boehm collector calls it in its handler the same way.
+#ifdef _WIN32
+static inline int vgc_cancel_off(void) { return 0; }
+static inline void vgc_cancel_restore(int state) { (void)state; }
+#else
+#include <pthread.h>
+static inline int vgc_cancel_off(void) {
+    int state = 0;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &state);
+    return state;
+}
+static inline void vgc_cancel_restore(int state) { pthread_setcancelstate(state, NULL); }
+#endif
+
 // vgc_backoff waits a little before the next attempt of a wait loop; `round` counts the
 // attempts, from 1. It spins at first, then gives the CPU to other threads, and from round 64
 // on, sleeps for about 50 microseconds per round on POSIX, so that a thread waiting for a
@@ -724,7 +767,7 @@ static inline void vgc_mutex_unlock(volatile uint32_t* lock) {
 // passed in, because the thread-local variables may already be gone at that point.
 // ============================================================
 typedef void (*vgc_thread_exit_fn)(void*);
-static vgc_thread_exit_fn vgc_thread_exit_hook;
+VGC_STATE vgc_thread_exit_fn vgc_thread_exit_hook;
 static void vgc_set_thread_exit_hook(vgc_thread_exit_fn fn) { vgc_thread_exit_hook = fn; }
 static void vgc_thread_exit_dispatch(void* value) {
     if (value != NULL && vgc_thread_exit_hook != NULL) vgc_thread_exit_hook(value);
@@ -741,8 +784,8 @@ static void vgc_thread_exit_dispatch(void* value) {
   }
 #else
   #include <pthread.h>
-  static pthread_key_t vgc_thread_exit_key;
-  static pthread_once_t vgc_thread_exit_once = PTHREAD_ONCE_INIT;
+  VGC_STATE pthread_key_t vgc_thread_exit_key;
+  VGC_STATE pthread_once_t vgc_thread_exit_once = PTHREAD_ONCE_INIT;
   static void vgc_thread_exit_key_create(void) { pthread_key_create(&vgc_thread_exit_key, vgc_thread_exit_dispatch); }
   static void vgc_watch_thread_exit(int idx) {
       pthread_once(&vgc_thread_exit_once, vgc_thread_exit_key_create);
@@ -751,30 +794,511 @@ static void vgc_thread_exit_dispatch(void* value) {
 #endif
 
 // ============================================================
-// Thread creation (for GC workers - avoids V's spawn which
-// causes import cycles with builtin -> sync.threads -> builtin)
+// Starting threads
+// A program's pthread_create and CreateThread calls go to vgc_pthread_create and
+// vgc_create_thread in vlib/builtin/vgc_d_vgc.c.v, which register the thread before it runs any
+// code of the program. The redirect below is for the C code that comes after this header; the
+// compiler's own code that starts threads comes before it, and has the same redirect (see
+// thread_allocation_helpers in vlib/v/gen/c/cleanc.v). vgc itself uses the system's functions.
 // ============================================================
 typedef void (*vgc_thread_fn)(void);
+// Defined in vgc_d_vgc.c.v.
+void vgc_thread_started(void* block, void** start, void** arg);
 
 #ifdef _WIN32
-static inline void vgc_start_thread(vgc_thread_fn fn) {
-    CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)fn, NULL, 0, NULL);
-}
+  #undef CreateThread
+  static DWORD WINAPI vgc_thread_main(void* block) {
+      void* start = NULL;
+      void* arg = NULL;
+      vgc_thread_started(block, &start, &arg);
+      return ((LPTHREAD_START_ROUTINE)start)(arg);
+  }
+  static void* vgc_create_win_thread(void* security, void* stack_size, void* block, void* flags, void* id) {
+      return CreateThread((LPSECURITY_ATTRIBUTES)security, (SIZE_T)stack_size, vgc_thread_main, block, (DWORD)(uintptr_t)flags, (LPDWORD)id);
+  }
+  static inline uint32_t vgc_win_last_error(void) { return (uint32_t)GetLastError(); }
+  static inline void vgc_win_set_last_error(uint32_t code) { SetLastError(code); }
+  static DWORD WINAPI vgc_worker_main(void* fn) {
+      ((vgc_thread_fn)fn)();
+      return 0;
+  }
+  // vgc_start_thread starts a thread of the collector, which is not registered. Returns 1, or 0
+  // when the system has no thread left.
+  static inline int vgc_start_thread(vgc_thread_fn fn) {
+      HANDLE thread = CreateThread(NULL, 0, vgc_worker_main, (void*)fn, 0, NULL);
+      if (thread == NULL) return 0;
+      CloseHandle(thread);
+      return 1;
+  }
+  static inline int vgc_try_lock_caches(uint32_t* lock) { return vgc_mutex_trylock(lock); }
+  static inline void vgc_unlock_caches(uint32_t* lock) { vgc_mutex_unlock(lock); }
+  static inline void vgc_wait_with_registers_spilled(vgc_spill_fn fn, void* arg) { vgc_call_with_registers_spilled(fn, arg); }
+  static int vgc_prepare_thread(uintptr_t* stack_lo, uintptr_t* stack_hi) {
+      if (vgc_get_cache_idx() < 0) {
+          vgc_set_cache_idx(-1);
+          vgc_watch_thread_exit(-1);
+      }
+      return vgc_get_stack_bounds(stack_lo, stack_hi);
+  }
+  void* vgc_create_thread(void* security, void* stack_size, void* start, void* arg, void* flags, void* id);
+  #define CreateThread(security, stack_size, start, arg, flags, id) ((HANDLE)vgc_create_thread((void*)(security), (void*)(uintptr_t)(stack_size), (void*)(start), (void*)(arg), (void*)(uintptr_t)(flags), (void*)(id)))
 #else
-#include <pthread.h>
-static void* _vgc_thread_trampoline(void* arg) {
-    vgc_thread_fn fn = (vgc_thread_fn)arg;
-    fn();
-    return NULL;
-}
-static inline void vgc_start_thread(vgc_thread_fn fn) {
-    pthread_t tid;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_create(&tid, &attr, _vgc_thread_trampoline, (void*)fn);
-    pthread_attr_destroy(&attr);
-}
+  #include <errno.h>
+  #include <pthread.h>
+  #include <signal.h>
+  #undef pthread_create
+  static void* vgc_thread_main(void* block) {
+      void* start = NULL;
+      void* arg = NULL;
+      vgc_thread_started(block, &start, &arg);
+      return ((void* (*)(void*))start)(arg);
+  }
+  static int vgc_create_pthread(void* thread, void* attr, void* block) {
+      return pthread_create((pthread_t*)thread, (const pthread_attr_t*)attr, vgc_thread_main, block);
+  }
+  static void* vgc_worker_main(void* fn) {
+      ((vgc_thread_fn)fn)();
+      return NULL;
+  }
+  // vgc_block_signals keeps the program's signal handlers from running on the calling thread while
+  // it stops the other threads, or holds cache_lock outside a collection: a handler that allocates
+  // or collects would wait for its own thread. A collector takes cache_lock with signals open; it
+  // is inside vgc then, where a handler's collection or fork returns at once. The signals of a
+  // fault stay open: a fault in the collector has to reach the program's handler.
+  static void vgc_block_signals(sigset_t* before) {
+      sigset_t set;
+      sigfillset(&set);
+      sigdelset(&set, SIGSEGV);
+      sigdelset(&set, SIGBUS);
+      sigdelset(&set, SIGILL);
+      sigdelset(&set, SIGFPE);
+      sigdelset(&set, SIGABRT);
+      sigdelset(&set, SIGTRAP);
+      pthread_sigmask(SIG_SETMASK, &set, before);
+  }
+  // vgc_try_lock_caches takes cache_lock if it is free, and returns whether it did. No signal
+  // handler of the program runs on the thread then until vgc_unlock_caches: a handler that collects
+  // or forks would wait for the lock. While the thread waits for the lock, it takes signals.
+  VGC_STATE sigset_t vgc_signals_before_lock;
+  static int vgc_try_lock_caches(uint32_t* lock) {
+      sigset_t before;
+      if (vgc_atomic_load_u32(lock) != 0) return 0;
+      vgc_block_signals(&before);
+      if (vgc_mutex_trylock(lock)) {
+          vgc_signals_before_lock = before;
+          return 1;
+      }
+      pthread_sigmask(SIG_SETMASK, &before, NULL);
+      return 0;
+  }
+  static void vgc_unlock_caches(uint32_t* lock) {
+      // The next thread that takes the lock writes to the variable.
+      sigset_t before = vgc_signals_before_lock;
+      vgc_mutex_unlock(lock);
+      pthread_sigmask(SIG_SETMASK, &before, NULL);
+  }
+  // vgc_prepare_thread sets the thread-local values of a thread that has no slot yet, and returns
+  // what vgc_get_stack_bounds does. A signal handler that allocates can have given the thread a
+  // slot: that one stays. No handler runs meanwhile, because the C library can hold a lock while it
+  // looks up the stack, and a handler that registers the thread would wait for it.
+  static int vgc_prepare_thread(uintptr_t* stack_lo, uintptr_t* stack_hi) {
+      sigset_t before;
+      vgc_block_signals(&before);
+      if (vgc_get_cache_idx() < 0) {
+          vgc_set_cache_idx(-1);
+          vgc_watch_thread_exit(-1);
+      }
+      int known = vgc_get_stack_bounds(stack_lo, stack_hi);
+      pthread_sigmask(SIG_SETMASK, &before, NULL);
+      return known;
+  }
+  // vgc_start_thread starts a thread of the collector, which is not registered. Returns 1, or 0
+  // when the system has no thread left.
+  static inline int vgc_start_thread(vgc_thread_fn fn) {
+      pthread_t tid;
+      pthread_attr_t attr;
+      if (pthread_attr_init(&attr) != 0) return 0;
+      pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+      // A thread inherits the blocked signals of the one that starts it.
+      sigset_t before;
+      vgc_block_signals(&before);
+      int rc = pthread_create(&tid, &attr, vgc_worker_main, (void*)fn);
+      pthread_sigmask(SIG_SETMASK, &before, NULL);
+      pthread_attr_destroy(&attr);
+      return rc == 0;
+  }
+  // vgc_wait_with_registers_spilled is vgc_call_with_registers_spilled for a thread that waits for a
+  // collection. The collector scans the thread's stack once: a handler that allocated or stored a
+  // pointer meanwhile would lose objects.
+  static void vgc_wait_with_registers_spilled(vgc_spill_fn fn, void* arg) {
+      sigset_t before;
+      vgc_block_signals(&before);
+      vgc_call_with_registers_spilled(fn, arg);
+      pthread_sigmask(SIG_SETMASK, &before, NULL);
+  }
+  int vgc_pthread_create(void* thread, void* attr, void* start, void* arg);
+  #define pthread_create vgc_pthread_create
+#endif
+
+// ============================================================
+// Stopping threads
+// vgc_thread_open returns what the system stops the calling thread by, and vgc_thread_close gives
+// it back. Only the collector calls vgc_suspend_thread. It returns
+//   1 when the thread is stopped until vgc_resume_thread; its stack pointer is in *sp then, and
+//     vgc_scan_thread_registers passes its registers on;
+//   0 when the thread will stop by itself, or runs where it cannot be stopped now;
+//  -1 when the thread does not exist any more.
+// *in_vgc is above 0 while the thread is inside vgc, where it must not be stopped, because it can
+// hold a lock that the collector needs.
+// The collector calls vgc_begin_stop before it stops the first thread, and vgc_end_stop when all
+// of them run again. Between the two, no other copy of vgc in the process stops the collector's
+// own thread: a V library that a V program loads has its own copy, and two collectors that stop
+// each other would never run again.
+// Between vgc_begin_stop and vgc_end_collection, no signal handler of the program runs on the
+// calling thread: it could wait for a lock that the collection holds. vgc_end_collection releases
+// cache_lock and ends the collection (it stores 0 in *phase) before the thread takes signals again.
+// ============================================================
+typedef void (*vgc_suspend_fn)(void*);
+typedef void (*vgc_fork_fn)(void);
+typedef void (*vgc_scan_fn)(void*, void*, void*);
+
+// A signal handler on the same thread, or the collector after it suspended the thread, reads the
+// value, so the compiler has to keep the store where it is, and the processor needs no barrier.
+#if defined(_MSC_VER)
+  #define vgc_set_in_vgc(ptr, val) do { _ReadWriteBarrier(); *(volatile uint32_t*)(ptr) = (val); _ReadWriteBarrier(); } while (0)
+#elif defined(__TINYC__)
+  #define vgc_set_in_vgc(ptr, val) (*(volatile uint32_t*)(ptr) = (val))
+#else
+  #define vgc_set_in_vgc(ptr, val) do { __asm__ __volatile__("" ::: "memory"); *(volatile uint32_t*)(ptr) = (val); __asm__ __volatile__("" ::: "memory"); } while (0)
+#endif
+
+#if defined(_WIN32)
+  // GetThreadContext leaves out the upper halves of the vector registers. memmove can hold the
+  // only copy of a pointer there, so they are asked for with the functions below, which Windows
+  // has since 7 SP1. They are looked up once at the start, because that takes the loader's lock.
+  #define VGC_CONTEXT_XSTATE 0x00100040
+  #define VGC_CONTEXT_BUFFER 16384
+  typedef BOOL (WINAPI *vgc_initialize_context_fn)(void*, DWORD, PCONTEXT*, DWORD*);
+  typedef BOOL (WINAPI *vgc_set_xstate_mask_fn)(PCONTEXT, DWORD64);
+  static vgc_initialize_context_fn vgc_initialize_context;
+  static vgc_set_xstate_mask_fn vgc_set_xstate_mask;
+  // The mutex has a name with the id and the start time of the process, so that all the copies of
+  // vgc in the process get the same one, and a process that ran before with the same id does not
+  // share it. Another process of the same user in the same session can open it, as it can open the
+  // process itself.
+  static HANDLE vgc_stop_mutex;
+  static inline void vgc_begin_stop(void) {
+      if (vgc_stop_mutex != NULL) WaitForSingleObject(vgc_stop_mutex, INFINITE);
+  }
+  static inline void vgc_end_stop(void) {
+      if (vgc_stop_mutex != NULL) ReleaseMutex(vgc_stop_mutex);
+  }
+  static inline void vgc_end_collection(uint32_t* cache_lock, uint32_t* phase) {
+      vgc_mutex_unlock(cache_lock);
+      vgc_atomic_store_u32(phase, 0);
+  }
+  static void vgc_init_threads(vgc_suspend_fn on_suspend, vgc_fork_fn before, vgc_fork_fn after, vgc_fork_fn in_child) {
+      (void)on_suspend;
+      (void)before;
+      (void)after;
+      (void)in_child;
+      char name[] = "Local\\v-vgc-stop-000000000000000000000000";
+      FILETIME start, end, kernel, user;
+      if (GetProcessTimes(GetCurrentProcess(), &start, &end, &kernel, &user)) {
+          uint32_t parts[3] = { GetCurrentProcessId(), start.dwHighDateTime, start.dwLowDateTime };
+          for (int i = 0; i < 24; i++) name[sizeof(name) - 25 + i] = "0123456789abcdef"[(parts[i / 8] >> (28 - 4 * (i % 8))) & 15];
+          vgc_stop_mutex = CreateMutexA(NULL, FALSE, name);
+      }
+#if defined(_M_X64) || defined(__x86_64__)
+      HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
+      if (kernel32 == NULL) return;
+      vgc_initialize_context = (vgc_initialize_context_fn)(void*)GetProcAddress(kernel32, "InitializeContext");
+      vgc_set_xstate_mask = (vgc_set_xstate_mask_fn)(void*)GetProcAddress(kernel32, "SetXStateFeaturesMask");
+#endif
+  }
+  static inline uint64_t vgc_thread_open(void) {
+      HANDLE thread = NULL;
+      if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &thread, 0, FALSE, DUPLICATE_SAME_ACCESS)) return 0;
+      return (uint64_t)(uintptr_t)thread;
+  }
+  static inline void vgc_thread_close(uint64_t id) {
+      if (id != 0) CloseHandle((HANDLE)(uintptr_t)id);
+  }
+  static int vgc_suspend_thread(uint64_t id, uint32_t* in_vgc, uintptr_t stack_lo, uintptr_t stack_hi, uintptr_t* sp) {
+      HANDLE thread = (HANDLE)(uintptr_t)id;
+      if (thread == NULL) return 0;
+      if (SuspendThread(thread) == (DWORD)-1) {
+          return WaitForSingleObject(thread, 0) == WAIT_OBJECT_0 ? -1 : 0;
+      }
+      CONTEXT context;
+      memset(&context, 0, sizeof(context));
+      context.ContextFlags = CONTEXT_CONTROL;
+      // SuspendThread only asks for the stop. GetThreadContext returns once it has happened.
+      if (GetThreadContext(thread, &context) && *(volatile uint32_t*)in_vgc == 0) {
+#if defined(_M_X64) || defined(__x86_64__)
+          *sp = (uintptr_t)context.Rsp;
+#elif defined(_M_IX86) || defined(__i386__)
+          *sp = (uintptr_t)context.Esp;
+#else
+          *sp = (uintptr_t)context.Sp;
+#endif
+          // A fiber has another stack than the one that the thread was registered with.
+          if (stack_lo == 0 || (*sp >= stack_lo && *sp < stack_hi)) return 1;
+      }
+      ResumeThread(thread);
+      return 0;
+  }
+  static inline void vgc_resume_thread(uint64_t id) { ResumeThread((HANDLE)(uintptr_t)id); }
+  static void vgc_scan_thread_registers(uint64_t id, vgc_scan_fn scan, void* arg) {
+      HANDLE thread = (HANDLE)(uintptr_t)id;
+      // CONTEXT has to be aligned to 16 bytes, which a uint64_t array is not everywhere.
+      uint64_t space[VGC_CONTEXT_BUFFER / 8 + 2];
+      memset(space, 0, sizeof(space));
+      uint8_t* buffer = (uint8_t*)(((uintptr_t)space + 15) & ~(uintptr_t)15);
+#if defined(_M_X64) || defined(__x86_64__)
+      DWORD size = VGC_CONTEXT_BUFFER;
+      PCONTEXT full = NULL;
+      if (vgc_initialize_context != NULL && vgc_set_xstate_mask != NULL
+          && vgc_initialize_context(buffer, CONTEXT_FULL | VGC_CONTEXT_XSTATE, &full, &size)
+          && vgc_set_xstate_mask(full, 0xE4) // AVX, and the three parts of AVX-512
+          && GetThreadContext(thread, full)) {
+          scan(buffer, buffer + VGC_CONTEXT_BUFFER, arg);
+          return;
+      }
+      memset(space, 0, sizeof(space));
+#endif
+      CONTEXT* context = (CONTEXT*)buffer;
+      context->ContextFlags = CONTEXT_FULL;
+      if (GetThreadContext(thread, context)) scan(context, context + 1, arg);
+  }
+#elif defined(__APPLE__)
+  #include <dlfcn.h>
+  #include <mach/mach.h>
+  // Every copy of vgc exports this lock, and all of them use the first one that the loader finds.
+  // It is free during a fork, because it is only held while cache_lock is.
+  __attribute__((visibility("default"))) uint32_t v_vgc_stop_lock;
+  static uint32_t* vgc_shared_stop_lock = &v_vgc_stop_lock;
+  static sigset_t vgc_signals_before_stop;
+  static inline void vgc_begin_stop(void) {
+      vgc_mutex_lock(vgc_shared_stop_lock);
+      vgc_block_signals(&vgc_signals_before_stop);
+  }
+  static inline void vgc_end_stop(void) { vgc_mutex_unlock(vgc_shared_stop_lock); }
+  static void vgc_end_collection(uint32_t* cache_lock, uint32_t* phase) {
+      // The next collection, in another thread, writes to the variable.
+      sigset_t before = vgc_signals_before_stop;
+      vgc_mutex_unlock(cache_lock);
+      vgc_atomic_store_u32(phase, 0);
+      pthread_sigmask(SIG_SETMASK, &before, NULL);
+  }
+  static void vgc_init_threads(vgc_suspend_fn on_suspend, vgc_fork_fn before, vgc_fork_fn after, vgc_fork_fn in_child) {
+      (void)on_suspend;
+      uint32_t* first = (uint32_t*)dlsym(RTLD_DEFAULT, "v_vgc_stop_lock");
+      if (first != NULL) vgc_shared_stop_lock = first;
+      pthread_atfork(before, after, in_child);
+  }
+  static inline uint64_t vgc_thread_open(void) { return (uint64_t)mach_thread_self(); }
+  static inline void vgc_thread_close(uint64_t id) {
+      if (id != 0) mach_port_deallocate(mach_task_self(), (mach_port_t)id);
+  }
+  #if defined(__arm64__) || defined(__aarch64__)
+    #define VGC_THREAD_STATE ARM_THREAD_STATE64
+    #define VGC_THREAD_STATE_COUNT ARM_THREAD_STATE64_COUNT
+    #define VGC_VECTOR_STATE ARM_NEON_STATE64
+    #define VGC_VECTOR_STATE_COUNT ARM_NEON_STATE64_COUNT
+    typedef arm_thread_state64_t vgc_thread_state;
+    typedef arm_neon_state64_t vgc_vector_state;
+    static inline uintptr_t vgc_state_sp(vgc_thread_state* state) { return (uintptr_t)arm_thread_state64_get_sp(*state); }
+  #else
+    #define VGC_THREAD_STATE x86_THREAD_STATE64
+    #define VGC_THREAD_STATE_COUNT x86_THREAD_STATE64_COUNT
+    // The state of AVX holds the registers of SSE too.
+    #define VGC_VECTOR_STATE x86_AVX_STATE64
+    #define VGC_VECTOR_STATE_COUNT x86_AVX_STATE64_COUNT
+    typedef x86_thread_state64_t vgc_thread_state;
+    typedef x86_avx_state64_t vgc_vector_state;
+    static inline uintptr_t vgc_state_sp(vgc_thread_state* state) { return (uintptr_t)state->__rsp; }
+  #endif
+  static int vgc_suspend_thread(uint64_t id, uint32_t* in_vgc, uintptr_t stack_lo, uintptr_t stack_hi, uintptr_t* sp) {
+      thread_act_t thread = (thread_act_t)id;
+      kern_return_t rc = thread_suspend(thread);
+      if (rc != KERN_SUCCESS) {
+          // The port is the thread's own as long as vgc holds it, so an error means that the
+          // thread has ended.
+          return rc == KERN_TERMINATED || rc == MACH_SEND_INVALID_DEST || rc == KERN_INVALID_ARGUMENT ? -1 : 0;
+      }
+      vgc_thread_state state;
+      mach_msg_type_number_t count = VGC_THREAD_STATE_COUNT;
+      // thread_suspend only asks for the stop. thread_get_state returns once it has happened.
+      if (thread_get_state(thread, VGC_THREAD_STATE, (thread_state_t)&state, &count) == KERN_SUCCESS
+          && *(volatile uint32_t*)in_vgc == 0) {
+          uintptr_t at = vgc_state_sp(&state);
+          // The thread can run on another stack, like the one of a signal handler.
+          if (stack_lo == 0 || (at >= stack_lo && at < stack_hi)) {
+              // A function that calls no other one can use the 128 bytes below the stack pointer.
+              *sp = at - stack_lo > 128 ? at - 128 : stack_lo;
+              return 1;
+          }
+      }
+      thread_resume(thread);
+      return 0;
+  }
+  static inline void vgc_resume_thread(uint64_t id) { thread_resume((thread_act_t)id); }
+  static void vgc_scan_thread_registers(uint64_t id, vgc_scan_fn scan, void* arg) {
+      vgc_thread_state state;
+      memset(&state, 0, sizeof(state));
+      mach_msg_type_number_t count = VGC_THREAD_STATE_COUNT;
+      if (thread_get_state((thread_act_t)id, VGC_THREAD_STATE, (thread_state_t)&state, &count) == KERN_SUCCESS) {
+          scan(&state, &state + 1, arg);
+      }
+      vgc_vector_state vectors;
+      memset(&vectors, 0, sizeof(vectors));
+      count = VGC_VECTOR_STATE_COUNT;
+      if (thread_get_state((thread_act_t)id, VGC_VECTOR_STATE, (thread_state_t)&vectors, &count) == KERN_SUCCESS) {
+          scan(&vectors, &vectors + 1, arg);
+      }
+  }
+#else
+  #include <signal.h>
+  // The stop signal: the first one of these that the process does not handle yet. SIGPWR is the
+  // one that Boehm's collector uses on Linux, and the BSDs do not all have it. The system only
+  // sends SIGXCPU when a program exceeds its CPU time limit. The real-time signals are for more
+  // copies of vgc in one process: a V library that a V program loads has its own copy.
+  VGC_STATE int vgc_stop_signal;
+  static int vgc_stop_signal_choice(int i) {
+  #if defined(SIGPWR)
+      if (i == 0) return SIGPWR;
+      i--;
+  #endif
+      if (i == 0) return SIGXCPU;
+      i--;
+  #if defined(SIGRTMIN) && defined(SIGRTMAX)
+      if (SIGRTMAX - i >= SIGRTMIN) return SIGRTMAX - i;
+  #endif
+      return 0;
+  }
+  static int vgc_choose_stop_signal(void) {
+      for (int i = 0; vgc_stop_signal_choice(i) != 0; i++) {
+          struct sigaction action;
+          int sig = vgc_stop_signal_choice(i);
+          if (sigaction(sig, NULL, &action) == 0 && (action.sa_flags & SA_SIGINFO) == 0
+              && (action.sa_handler == SIG_DFL || action.sa_handler == SIG_IGN)) return sig;
+      }
+      return vgc_stop_signal_choice(0);
+  }
+  VGC_STATE vgc_suspend_fn vgc_suspend_hook;
+  static void vgc_on_stop_signal(int sig, siginfo_t* info, void* context) {
+      (void)sig;
+      (void)info;
+      (void)context;
+      int saved_errno = errno;
+      // On an alternate signal stack, the thread's own stack is out of sight. The collector asks
+      // again until the thread is back on it.
+      stack_t stack;
+      if (sigaltstack(NULL, &stack) == 0 && (stack.ss_flags & SS_ONSTACK) == 0) {
+          // The system saved all the registers on the stack, above this frame.
+          vgc_suspend_hook((void*)&saved_errno);
+      }
+      errno = saved_errno;
+  }
+  // On Linux, a lock on the process's own file in /proc lets one copy of vgc collect at a time. It
+  // is a file that other users cannot open: whoever can open a file can also hold its lock.
+  // Where that is missing, two copies can wait for threads that the other one stopped, until both
+  // give up (see vgc_stop_limit_ns). The blocked signals keep them from stopping each other's
+  // collector even then.
+  #if defined(__linux__)
+    #include <fcntl.h>
+    #include <sys/file.h>
+    VGC_STATE int vgc_stop_file = -1;
+  #endif
+  VGC_STATE sigset_t vgc_signals_before_stop;
+  static void vgc_begin_stop(void) {
+      int saved_errno = errno;
+  #if defined(__linux__)
+      // It is opened for each collection: a program can close all its files, and a forked child
+      // needs its own.
+      vgc_stop_file = open("/proc/self/environ", O_RDONLY | O_CLOEXEC);
+      while (vgc_stop_file >= 0 && flock(vgc_stop_file, LOCK_EX) != 0 && errno == EINTR) {}
+  #endif
+      vgc_block_signals(&vgc_signals_before_stop);
+      errno = saved_errno;
+  }
+  static void vgc_end_stop(void) {
+  #if defined(__linux__)
+      // Closing the file is not enough: a child that was forked meanwhile has it open too.
+      if (vgc_stop_file >= 0) {
+          flock(vgc_stop_file, LOCK_UN);
+          close(vgc_stop_file);
+      }
+      vgc_stop_file = -1;
+  #endif
+  }
+  static void vgc_end_collection(uint32_t* cache_lock, uint32_t* phase) {
+      // The next collection, in another thread, writes to the variable.
+      sigset_t before = vgc_signals_before_stop;
+      vgc_mutex_unlock(cache_lock);
+      vgc_atomic_store_u32(phase, 0);
+      pthread_sigmask(SIG_SETMASK, &before, NULL);
+  }
+  // A library that is unloaded takes its handler with it. Nobody sends the signal any more, but one
+  // can still be on its way, and the default action ends the process.
+  __attribute__((destructor)) static void vgc_release_stop_signal(void) {
+      struct sigaction action;
+      if (vgc_stop_signal != 0 && sigaction(vgc_stop_signal, NULL, &action) == 0
+          && (action.sa_flags & SA_SIGINFO) != 0 && action.sa_sigaction == vgc_on_stop_signal) {
+          signal(vgc_stop_signal, SIG_IGN);
+      }
+  }
+  static void vgc_init_threads(vgc_suspend_fn on_suspend, vgc_fork_fn before, vgc_fork_fn after, vgc_fork_fn in_child) {
+      vgc_suspend_hook = on_suspend;
+      vgc_stop_signal = vgc_choose_stop_signal();
+      struct sigaction action;
+      memset(&action, 0, sizeof(action));
+      action.sa_sigaction = vgc_on_stop_signal;
+      action.sa_flags = SA_RESTART | SA_SIGINFO;
+      sigfillset(&action.sa_mask);
+      sigaction(vgc_stop_signal, &action, NULL);
+      pthread_atfork(before, after, in_child);
+  }
+  #if defined(__linux__)
+    #include <sys/syscall.h>
+    // By thread id and not by pthread_t: a signal for a pthread_t whose thread has ended is
+    // undefined behavior, and here the system answers that there is no such thread.
+    static inline uint64_t vgc_current_thread_id(void) { return (uint64_t)syscall(SYS_gettid); }
+    static inline int vgc_send_stop(uint64_t id) {
+        return syscall(SYS_tgkill, getpid(), (pid_t)id, vgc_stop_signal) == 0 || errno != ESRCH ? 0 : -1;
+    }
+  #else
+    static inline uint64_t vgc_current_thread_id(void) { return (uint64_t)(uintptr_t)pthread_self(); }
+    static inline int vgc_send_stop(uint64_t id) {
+        return pthread_kill((pthread_t)(uintptr_t)id, vgc_stop_signal) == ESRCH ? -1 : 0;
+    }
+  #endif
+  static inline uint64_t vgc_thread_open(void) {
+      // A thread inherits the blocked signals of the one that started it.
+      sigset_t set;
+      sigemptyset(&set);
+      sigaddset(&set, vgc_stop_signal);
+      pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+      return vgc_current_thread_id();
+  }
+  static inline void vgc_thread_close(uint64_t id) { (void)id; }
+  static int vgc_suspend_thread(uint64_t id, uint32_t* in_vgc, uintptr_t stack_lo, uintptr_t stack_hi, uintptr_t* sp) {
+      (void)in_vgc;
+      (void)stack_lo;
+      (void)stack_hi;
+      (void)sp;
+      int saved_errno = errno;
+      int state = vgc_send_stop(id);
+      errno = saved_errno;
+      return state;
+  }
+  static inline void vgc_resume_thread(uint64_t id) { (void)id; }
+  static void vgc_scan_thread_registers(uint64_t id, vgc_scan_fn scan, void* arg) {
+      (void)id;
+      (void)scan;
+      (void)arg;
+  }
 #endif
 
 #endif // VGC_PLATFORM_H
