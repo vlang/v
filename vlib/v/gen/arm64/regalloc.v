@@ -54,7 +54,7 @@ const indirect_arg_home = 54
 // A narrow load can perform the following integer extension itself.
 const extended_load_home = 55
 
-// A large result written directly into the caller's indirect return buffer.
+// A result already in the return registers or the caller's indirect buffer.
 const return_buffer_home = 56
 
 // An adjacent arithmetic instruction or comparison extends this operand.
@@ -579,13 +579,14 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 					g.regalloc_mark_crossing(index)
 				}
 			}
-			if instr.op in [.call, .inline_string_init] && !g.freestanding && g.is_large_struct_type(val.typ)
+			if !g.freestanding && ((instr.op == .call && g.is_aggregate_type(val.typ))
+				|| (instr.op == .inline_string_init && g.is_large_struct_type(val.typ)))
 				&& vi + 2 < g.m.blocks[blk_id].instrs.len && g.initializes_local(val_id, g.m.blocks[blk_id].instrs, vi) {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
 				g.ra_list[g.ra_list.len - 1].folded_home = init_copy_home
 			} else if instr.op in [.call, .inline_string_init] && !g.freestanding
-				&& g.is_large_struct_type(func.typ)
+				&& g.is_aggregate_type(func.typ)
 				&& (val.typ == func.typ || (instr.op == .inline_string_init && g.m.type_size(func.typ) == 24
 					&& g.m.type_store.types[func.typ].field_names == ['str', 'len', 'is_lit']))
 				&& g.can_forward_return(val_id, instr, g.m.blocks[blk_id].instrs, vi) {
@@ -1181,7 +1182,7 @@ fn (g &Gen) scalar_call_register(call ssa.Instruction, id int) int {
 	return -1
 }
 
-// A direct V callee with the same return layout uses the same x8 ABI.
+// A direct V callee with the same layout returns in x0/x1 or through x8.
 // Exclude C calls, which can return homogeneous aggregates in SIMD registers.
 fn (g &Gen) can_forward_return(id int, instr ssa.Instruction, ids []ssa.ValueID, i int) bool {
 	if i + 1 >= ids.len || instr.operands.len == 0 { return false }
@@ -1193,6 +1194,8 @@ fn (g &Gen) can_forward_return(id int, instr ssa.Instruction, ids []ssa.ValueID,
 		return instr.operands.len == 3 && g.m.type_size(instr.typ) == 24
 	}
 	ref := g.m.values[instr.operands[0]]
+	// SIMD intrinsics write a local vector slot instead of x0/x1.
+	if _ := simd_intrinsic_op(ref.name) { return false }
 	return ref.kind == .func_ref && ref.index >= 0 && ref.index < g.m.funcs.len
 		&& !g.m.funcs[ref.index].is_c_extern && g.m.funcs[ref.index].typ == instr.typ
 		&& ref.name !in g.m.export_c_names
@@ -1207,7 +1210,7 @@ fn (g &Gen) initializes_local(id int, ids []ssa.ValueID, i int) bool {
 	alloc := g.m.instrs[slot.index]
 	store := g.m.instrs[next.index]
 	typ := g.m.values[id].typ
-	return alloc.op == .alloca && alloc.operands.len == 0 && store.op == .store
+	return alloc.op == .alloca && alloc.operands.len == 0 && store.op == .store && store.atomic_ord == .not_atomic
 		&& store.operands.len == 2 && store.operands[0] == id && store.operands[1] == ids[i + 1]
 		&& g.m.type_store.types[slot.typ].elem_type == typ && g.m.type_align(typ) <= 16
 }
@@ -1223,8 +1226,8 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 	if consumer.op == .store && end == start + 2 && g.initializes_local(id, ids, start) {
 		return init_copy_home
 	}
-	if consumer.op == .ret && end == start + 1 && g.is_large_struct_type(load.typ)
-		&& load.typ == g.cur_func_ret_type {
+	if consumer.op == .ret && end == start + 1 && load.typ == g.cur_func_ret_type
+		&& load.atomic_ord == .not_atomic && !g.is_string_struct_type(load.typ) {
 		size := g.m.type_size(load.typ)
 		if size <= 256 && size % 8 == 0 { return folded_copy_home }
 	}

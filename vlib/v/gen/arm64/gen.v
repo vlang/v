@@ -4071,7 +4071,8 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		g.store_homogeneous_float_aggregate_result(val_id, c_return_hfa)
 		return
 	}
-	if ret_indirect {
+	// A forwarded two-word result stays in x0/x1 through the epilogue.
+	if ret_indirect || g.value_home_reg(val_id) == return_buffer_home {
 		return
 	}
 
@@ -4352,7 +4353,7 @@ fn (g &Gen) can_copy_directly(id int, next int) bool {
 	size := g.m.type_size(value.typ)
 	if g.aggregate_load_size(src, value.typ) != size { return false }
 	if consumer.op == .ret {
-		return g.cur_func_sret_offset != 0 || g.cur_func_sret_reg != 0
+		return size == 16 || g.cur_func_sret_offset != 0 || g.cur_func_sret_reg != 0
 	}
 	return g.aggregate_store_size(consumer.operands[1], value.typ) == size
 }
@@ -4407,6 +4408,17 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 	consumer := g.m.instrs[g.m.values[next].index]
 	returning := consumer.op == .ret
 	size := g.m.type_size(value.typ)
+	// A complete two-word load can target the ABI result registers directly.
+	if returning && size == 16 {
+		if off := g.copy_slot(src) {
+			g.emit_load_argument_words(off, 0, 2)
+		} else {
+			from := g.load_val(src, 9)
+			g.emit32(asm_ldp_offset(Reg(0), Reg(1), Reg(from), 0))
+		}
+		g.emit_function_return()
+		return
+	}
 	if !returning {
 		if src_off := g.copy_slot(src) {
 			if dst_off := g.copy_slot(consumer.operands[1]) {
