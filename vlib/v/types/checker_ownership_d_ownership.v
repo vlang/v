@@ -13330,17 +13330,32 @@ fn (mut tc TypeChecker) ownership_end_loop_branch(node flat.Node, body_start int
 	continues := snapshot.path_active
 		&& !tc.ownership_statement_sequence_definitely_returns(node, body_start)
 	mut base := OwnershipFrame{}
+	mut outer_owned := []string{}
 	{
 		mut st := tc.ownership_state()
 		if st.branch_groups.len == 0 {
 			return
 		}
+		outer_owned = st.branch_groups[st.branch_groups.len - 1].base.owned_vars.keys()
 		mut group := st.branch_groups.pop()
 		if continues {
 			group.branches << ownership_frame_without_loop_locals(group.base, snapshot)
 		}
 		base = group.base
 		st.branch_groups << group
+	}
+	if !tc.autofree_mode && continues
+		&& !tc.ownership_statement_sequence_definitely_breaks(node, body_start) {
+		// A local owned before the loop and moved on a path that reaches the next
+		// iteration would be used and dropped twice, unless the body reassigns it.
+		for name in outer_owned {
+			if name in snapshot.owned_vars {
+				continue
+			}
+			if info := snapshot.moved_vars[name] {
+				tc.ownership_report_moved(name, info, info.move_pos)
+			}
+		}
 	}
 	tc.ownership_restore_frame(base)
 }
@@ -17908,6 +17923,18 @@ fn (mut tc TypeChecker) ownership_transfer_assoc_base_descendants(source_prefix 
 		suffix := source_name[source_prefix.len..]
 		target_name := target_prefix + suffix
 		type_name := tc.ownership_type_name_for_var(source_name)
+		// A move of the whole base already transferred this inherited field.
+		// Keep its new owner without trying to move the old base twice.
+		mut st := tc.ownership_state()
+		if moved := st.moved_vars[source_prefix] {
+			if moved.move_pos == pos && moved.moved_to == target_prefix {
+				tc.ownership_mark_owned_name(target_name, type_name, pos)
+				st.owned_vars.delete(source_name)
+				st.owned_var_types.delete(source_name)
+				moved_any = true
+				continue
+			}
+		}
 		if tc.ownership_move_var_result(source_name, target_name, pos, false, '', true) {
 			tc.ownership_mark_owned_name(target_name, type_name, pos)
 			moved_any = true
@@ -20447,7 +20474,8 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 			if !tc.ownership_method_keeps_receiver(fn_node.value)
 				&& !tc.ownership_array_builtin_keeps_receiver(recv_id, fn_node.value)
 				&& !tc.ownership_map_builtin_keeps_receiver(recv_id, fn_node.value)
-				&& !tc.ownership_string_builtin_keeps_receiver(recv_id, fn_node.value) {
+				&& !tc.ownership_string_builtin_keeps_receiver(recv_id, fn_node.value)
+				&& !call_param_is_shared(info, 0) && !tc.expr_is_shared_arg(recv_id) {
 				if info.params[0] is Pointer {
 					if recv_name.len > 0 && tc.ownership_storage_participates(recv_name) {
 						tc.ownership_add_borrow(recv_name, call_name, id, tc.ownership_call_param_is_mut(call_name, 0))
@@ -20501,7 +20529,10 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx, variadic_elem_idx)
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
 		expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
-		if tc.ownership_standard_arg_is_borrowed(call_name, param_idx, expected) {
+		// A `shared` argument passes a handle to shared storage, not ownership of the
+		// value: the caller keeps using it after the call.
+		if call_param_is_shared(info, param_idx) || tc.expr_is_shared_arg(arg_id)
+			|| tc.ownership_standard_arg_is_borrowed(call_name, param_idx, expected) {
 			continue
 		}
 		if tc.ownership_clone_nonowned_string_call_arg(call_name, target_param_idx, target_suffix, arg_id, expected) {
