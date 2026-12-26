@@ -261,6 +261,24 @@ fn ordinary_disabled() int
 	assert p.export_records.len == export_count
 }
 
+fn test_deprecated_attribute_marks_the_declaration() {
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('deprecated_probe.v', '@[deprecated]
+fn old() int {
+	return 1
+}
+
+fn fresh() int {
+	return 2
+}
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	functions := a.nodes.filter(it.kind == .fn_decl)
+	assert functions.len == 2
+	assert functions[0].is_deprecated()
+	assert !functions[1].is_deprecated()
+}
+
 fn test_comptime_pkgconfig_function_keeps_dollar_prefix() {
 	$if windows {
 		// The deterministic probe below uses a POSIX shell helper.

@@ -2776,8 +2776,7 @@ fn markused_file_is_vlib(file string) bool {
 
 // markused_file_is_test defers to pref, so every spelling the driver treats as a test
 // (including architecture-qualified ones such as `foo_test.arm64.v`) is treated the same here.
-// pref reports `_test.js.v` as a test for no backend while V3 has no JS backend, so that
-// spelling is still matched directly.
+// `_test.js.v` selects `-b js` rather than `-b c`, so that spelling is matched directly.
 fn markused_file_is_test(file string) bool {
 	return pref.is_test_file_for_backend(file, 'c') || file.ends_with('_test.js.v')
 }
