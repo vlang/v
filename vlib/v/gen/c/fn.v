@@ -4382,6 +4382,24 @@ fn (g &FlatGen) expr_is_addressable(id flat.NodeId) bool {
 	}
 }
 
+// receiver_is_lvalue reports whether C can take the address of a method receiver.
+// Besides the addressable expressions, that is a field read through a reference, as
+// the embedded `Counter` in `(app.me())->Counter`, whatever gives the reference.
+fn (g &FlatGen) receiver_is_lvalue(id flat.NodeId) bool {
+	if g.expr_is_addressable(id) {
+		return true
+	}
+	mut node := g.a.node(id)
+	for node.kind == .selector && node.children_count > 0 {
+		base_id := g.a.child(node, 0)
+		if cgen_unalias_type(g.usable_expr_type(base_id)) is types.Pointer {
+			return true
+		}
+		node = g.a.node(base_id)
+	}
+	return false
+}
+
 // transparent_receiver_lvalue_id strips no-op alias casts (and parentheses)
 // from a method receiver down to the underlying expression. A generic method
 // called through a cross-module type alias reaches cgen with its receiver
@@ -10316,7 +10334,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 							receiver_expr_id = g.transparent_receiver_lvalue_id(base_id)
 						}
 						materialize_receiver := receiver_wants_ptr && !is_ptr_base
-							&& !g.expr_is_addressable(receiver_expr_id)
+							&& !g.receiver_is_lvalue(receiver_expr_id)
 						if materialize_receiver {
 							receiver_ct := g.tc.c_type(types.unwrap_pointer(base_type))
 							g.write('&((${receiver_ct}[]){')
@@ -11564,7 +11582,7 @@ fn (mut g FlatGen) gen_interface_method_call(node flat.Node, fn_node flat.Node, 
 		g.write(')')
 	} else {
 		needs_address := g.interface_receiver_needs_address(base_id, base_type)
-		wrap_rvalue := needs_address && !g.expr_is_addressable(base_id)
+		wrap_rvalue := needs_address && !g.receiver_is_lvalue(base_id)
 		if wrap_rvalue {
 			g.write('&((${g.value_c_type(base_type)}[]){')
 		} else if needs_address {
@@ -12362,6 +12380,15 @@ fn (mut g FlatGen) gen_embedded_method_receiver(base_id flat.NodeId, base_type t
 		access_is_ptr = field.typ is types.Pointer
 	}
 	return true
+}
+
+// gen_promoted_receiver_of_reference_call emits the address of the embedded struct
+// in the value that a call returns a reference to: `&(app.me())->Counter` for a
+// `mut` method that `App` has from its embedded `Counter`.
+fn (mut g FlatGen) gen_promoted_receiver_of_reference_call(call_id flat.NodeId, param_type types.Type) bool {
+	call_type := cgen_unalias_type(g.usable_expr_type(call_id))
+	return call_type is types.Pointer
+		&& g.gen_embedded_method_receiver(call_id, call_type, param_type, true)
 }
 
 fn (mut g FlatGen) gen_embedded_named_method_receiver(base_id flat.NodeId, base_type types.Type, method string, resolved_method_name string, emitted_callee_name string, wants_ptr bool) bool {
@@ -16912,8 +16939,10 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
 				&& !arg_is_pointer_global
 				&& !g.arg_is_pointer_const_for(arg_node, arg_type, expected_param_type)
 			// A mutable block or reference field can already yield the pointer a `mut T`
-			// parameter needs, e.g. `mut app.sessions` for a `&Sessions` field.
-			pointer_arg_passes_direct := arg_node.kind in [.block, .selector, .index, .paren]
+			// parameter needs, e.g. `mut app.sessions` for a `&Sessions` field. So can a
+			// call or a cast that is a method receiver, e.g. `app.sessions().add()`.
+			pointer_arg_passes_direct := arg_node.kind in [.block, .selector, .index, .paren, .call,
+				.cast_expr]
 				&& c_type_is_pointer_like(arg_type)
 				&& g.tc.c_type(arg_type) == g.tc.c_type(expected_param_type)
 			explicit_mut_value := arg_node.is_mut && !pointer_arg_passes_direct
@@ -16945,6 +16974,9 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
 			g.gen_expr_with_expected_type(arg_id, value_type)
 			g.write('}')
 		} else if needs_addr && g.gen_transparent_alias_receiver_addr(arg_id) {
+			// handled
+		} else if needs_addr && arg_idx == 0 && arg_node.kind == .call
+			&& g.gen_promoted_receiver_of_reference_call(arg_id, param_types[0]) {
 			// handled
 		} else if needs_addr && (arg_node.kind in [.call, .struct_init, .cast_expr, .assoc]
 			|| (arg_node.kind == .index && arg_node.value == 'range')
@@ -17506,7 +17538,7 @@ fn (mut g FlatGen) gen_transformed_method_ident_call(id flat.NodeId, node flat.N
 			receiver_expr_id = g.transparent_receiver_lvalue_id(receiver_id)
 		}
 		materialize_receiver := receiver_wants_ptr && !receiver_is_ptr
-			&& !g.expr_is_addressable(receiver_expr_id)
+			&& !g.receiver_is_lvalue(receiver_expr_id)
 		if materialize_receiver {
 			receiver_ct := g.tc.c_type(types.unwrap_pointer(receiver_type))
 			g.write('&((${receiver_ct}[]){')
