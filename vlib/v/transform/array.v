@@ -2090,7 +2090,7 @@ fn (mut t Transformer) clone_owned_array_storage_value(value NodeId, typ_id u32,
 }
 
 fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value NodeId, typ_id u32, clone_owned_value bool, preserve_managed_pointer bool) NodeId {
-	if t.is_owned_array_storage_value(value) { return value }
+	if t.is_owned_array_storage_value(value) || t.is_noreturn_call(value) { return value }
 	resolved_type := t.comptime_normalize_type_alias_chain(typ_id)
 	resolved_type_shape := source_type_shape(resolved_type)
 	if resolved_type_shape.has(.pointer) && !clone_owned_value {
