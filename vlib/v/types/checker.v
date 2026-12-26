@@ -7833,6 +7833,12 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 			if candidates.len == 1 {
 				return candidates[0]
 			}
+			// A nested import records its path and its file-local spelling for
+			// the same symbol. Before that type is collected, resolve the
+			// spelling just like an explicit `shape.Value` in this file.
+			if !resolution && candidates.len == 2 {
+				return tc.resolve_imported_type_text(candidates[1])
+			}
 		}
 	}
 	if resolution {
