@@ -2417,6 +2417,18 @@ fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
 	return true
 }
 
+// A path-specific cleanup runs before any earlier defer, which could still
+// read err. A goto can also bypass the statement that registers a cleanup.
+fn (t &Transformer) or_has_defer_or_goto(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+	node := t.a.nodes[int(id)]
+	if node.kind in [.defer_stmt, .goto_stmt] { return true }
+	for i in 0 .. node.children_count {
+		if t.or_has_defer_or_goto(t.a.child(&node, i)) { return true }
+	}
+	return false
+}
+
 // mark_err_drops handles an or block that keeps `err` on some of its paths only, such as
 // `if err is Eof { break } return err`. It marks the statements that start the other paths.
 // The error is freed at the end of these paths.
@@ -2816,7 +2828,7 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, targ
 	t.append_implicit_err_decl(mut result, err_expr)
 	if drop_err {
 		result << t.make_err_drop_defer()
-	} else if err_expr >= 0 && t.or_err_is_fresh(body_id) {
+	} else if err_expr >= 0 && t.or_err_is_fresh(body_id) && !t.or_has_defer_or_goto(body_id) {
 		t.mark_err_drops(body)
 	}
 	mut i := 0

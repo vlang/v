@@ -58,6 +58,19 @@ fn read_or_nine(n int) !int {
 	return x
 }
 
+fn read_with_defer(n int) !int {
+	x := read(n) or {
+		defer {
+			eprintln(err.msg())
+		}
+		if n < -1 {
+			return err
+		}
+		9
+	}
+	return x
+}
+
 fn last_error(n int) IError {
 	mut last := IError(none)
 	for i in 0 .. 2 {
@@ -130,6 +143,9 @@ fn main() {
 	}
 	eprintln('END empty_file')
 	os.rm(path)!
+	eprintln('BEGIN deferred')
+	assert read_with_defer(n - 1)! == 9
+	eprintln('END deferred')
 	t += read_or_keep(n - 1, mut k)
 	last := last_error(n - 1)
 	keep_message(n, mut k) or { t++ }
@@ -165,6 +181,7 @@ fn test_autofree_or_block_error_paths() {
 			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		assert out.output.contains('ok'), out.output
+		assert region(out.output, 'deferred').contains('negative -1'), out.output
 		for name in ['loop', 'return', 'rest', 'local', 'branches', 'empty_file'] {
 			r := region(out.output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
