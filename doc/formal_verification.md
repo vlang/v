@@ -872,8 +872,12 @@ When searching a floating-point array, integer values and decimal literals conve
 the element precision. An `f32` search value widens exactly for an `f64` array. For a
 named `f32` array, a plain `f64` variable can match only if its value is representable
 as `f32`. For example, if `a := [f32(0.1)]` and `x := 0.1`, then `a.contains(0.1)` is
-true and `a.contains(x)` is false. More complex expressions can use temporaries of
-different precisions, so the verifier may leave their search results unknown.
+true and `a.contains(x)` is false. V stores a parenthesized variable, a negated
+variable or the result of `+`, `-`, `*` or `/` in an `f32` temporary before the search.
+Thus `a.contains((x))` and `a.contains(x + 0.0)` are both true. The conversion happens
+after evaluating the expression. Prefer `a.contains(f32(x))` to make the conversion
+explicit, since `v fmt` can remove parentheses. The verifier may leave expressions unknown
+when it cannot determine the precision of the comparison.
 Both signs of zero match each other. A NaN matches nothing, including another NaN.
 
 With a known upper bound of at most 16 elements, the verifier compares each element.

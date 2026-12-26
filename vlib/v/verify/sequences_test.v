@@ -914,7 +914,10 @@ pub fn changed() {
 
 fn test_float_array_search_conversions() ! {
 	config := sequence_solver() or { return }
-	source := 'pub fn narrow() {
+	// As in a project with string addition, an unrelated + overload is in scope.
+	source := 'struct Point { x int }
+fn (a Point) + (b Point) Point { return Point{ x: a.x ^ b.x } }
+pub fn narrow() {
 	a := [f32(0.1), -0.1, 16777216.0, 0.1, 0]
 	assert 0.1 in a
 	assert a.contains(-0.1)
@@ -930,6 +933,20 @@ fn test_float_array_search_conversions() ! {
 	assert a.index(x) == -1
 	assert a.last_index(x) == -1
 	assert a.index(f64(0.1)) == -1
+	assert a.index((x)) == 0
+	assert a.last_index((x)) == 3
+	assert a.index(-x) == 1
+	assert a.contains(x + 0.0)
+	assert x + 0.0 in a
+	assert (x) in a
+	assert -x in a
+	assert x * 2.0 !in a
+	assert a.index((f64(0.1))) == 0
+	assert a.last_index(x / 1.0) == 3
+	big := 16777217.0
+	small := 16777216.0
+	assert a.index(big - small) == -1
+	assert a.index(big - 1) == 2
 }
 pub fn wide(x f32) {
 	a := [0.1, f64(x), 0.25]
@@ -952,6 +969,11 @@ pub fn symbolic(a []f32, x f64, n int) {
 		assert a.last_index(x) == a.last_index(f32(x))
 	}
 }
+pub fn expressions(a []f32, x f64, y f64) {
+	assert a.contains((x)) == a.contains(f32(x))
+	assert a.index(x + y) == a.index(f32(x + y))
+	assert a.last_index(-x) == a.last_index(f32(-x))
+}
 pub fn dynamic(a []f64, x f32) {
 	assert (x in a) == a.contains(f64(x))
 	assert a.index(x) == a.index(f64(x))
@@ -969,7 +991,7 @@ pub fn repeated() {
 	for bits in [32, 64] {
 		program := generate_partial('search_conversions.v', source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
-		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 32
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 47
 		for goal in program.obligations {
 			result := check(goal, config)!
 			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
@@ -1007,6 +1029,26 @@ pub fn complex() {
 	a := [f32(0.1)]
 	x := 0.1
 	assert a.index((x)) == -1
+}
+pub fn precision() {
+	a := [f32(0)]
+	x := 16777217.0
+	y := 16777216.0
+	assert a.contains(x - y)
+}
+pub fn division(a []f32, x f64, y f64) {
+	_ = a.index(x / y)
+}
+fn replace(mut a []f32) f64 {
+	if a.len > 0 {
+		a[0] = 0.25
+	}
+	return 0.0
+}
+pub fn mutation() {
+	mut a := [f32(0.1)]
+	x := 0.1
+	assert a.contains(x + f64(replace(mut a)))
 }'
 	for bits in [32, 64] {
 		program := generate_partial('search_conversions.v', source, bits)!
@@ -1017,6 +1059,8 @@ pub fn complex() {
 			if result.status == .disproved {
 				expected := if goal.function_name == 'missing' {
 					'element index is in bounds:'
+				} else if goal.function_name == 'division' {
+					'floating-point divisor is nonzero:'
 				} else {
 					'assertion:'
 				}
@@ -1027,7 +1071,8 @@ pub fn complex() {
 			}
 		}
 		failures.sort()
-		assert failures == ['complex', 'literal', 'missing', 'named', 'nan', 'rounded', 'widened']
+		assert failures == ['complex', 'division', 'literal', 'missing', 'mutation', 'named', 'nan',
+			'precision', 'rounded', 'widened']
 	}
 }
 

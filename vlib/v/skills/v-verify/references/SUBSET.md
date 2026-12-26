@@ -75,6 +75,8 @@ verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
 For integer, Boolean and floating-point arrays, use side-effect-free operands and
 built-in equality with `in` and `!in`. When searching a named `f32` array, decimal
 literals and integers round to `f32`. A plain `f64` variable keeps its precision.
+V rounds a negated variable and the result of basic arithmetic to `f32` before
+searching that array. Use `f32(x)` to request rounding explicitly.
 Both signs of zero match.
 A NaN never matches, so rule out NaN before asserting that a value read from a
 floating-point array occurs in it. For arrays bounded by 16 elements the
@@ -185,6 +187,8 @@ pub fn check_search_precision() {
 	x := 0.1
 	assert a.contains(0.1)
 	assert x !in a
+	assert a.contains(x + 0.0)
+	assert -x !in a
 	assert a.index(16777217) == 1
 	assert a.last_index(f32(x)) == 0
 }

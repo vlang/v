@@ -75,7 +75,8 @@ For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,
 `contains`, `index` and `last_index` using built-in equality. Floating-point searches
 treat both signs of zero as equal and never match a NaN. Integer values and decimal
 literals convert to the element precision. A plain `f64` variable keeps its precision
-when searching a named `f32` array.
+when searching a named `f32` array. V rounds a parenthesized or negated variable
+and the result of basic arithmetic to `f32` before searching that array.
 It compares every element for arrays bounded by 16 elements. Otherwise it models a match
 with a symbolic index and uses observed reads and writes to constrain the search.
 C headers, inserted C, link flags, raw C conditionals and macros that cannot

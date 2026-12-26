@@ -226,7 +226,7 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if !local_map {
 		writes := g.memory_writes
 		operands := [g.a.child(node, 0), g.a.child(node, 1)]
-		active := operands.any(g.can_change(it))
+		active := g.can_change(operands[1]) || g.search_key_can_change(operands[0], state)
 		mut marks := [g.order_mark(active, state)]
 		needle := g.forgotten_value(operands[0], mut state)!
 		if active {
@@ -443,6 +443,30 @@ fn (mut g Generator) array_search_function(values Value, last bool) ArraySearch 
 	return search
 }
 
+// can_change conservatively counts even an unrelated overload (such as
+// string addition). Only exempt arithmetic on known numbers, checking
+// inside casts too, since their operands can have effects.
+fn (g &Generator) search_key_can_change(id flat.NodeId, state State) bool {
+	return g.can_change(id) && !g.builtin_search_number(id, state)
+}
+
+fn (g &Generator) builtin_search_number(id flat.NodeId, state State) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident, .int_literal, .float_literal { g.is_known_number(id, state) }
+		.cast_expr {
+			node.value_text() in ['f32', 'f64'] && node.children_count == 1
+				&& g.builtin_search_number(g.a.child(node, 0), state)
+		}
+		.paren, .prefix, .infix {
+			(node.kind == .paren || (node.op in [.plus, .minus, .mul, .div]
+				&& !g.numbers_overload(node.op)))
+				&& g.a.children_of(node).all(g.builtin_search_number(it, state))
+		}
+		else { false }
+	}
+}
+
 fn (mut g Generator) float_search_key(node &flat.Node, owner &flat.Node, id flat.NodeId, needle Value, element Scalar, state State) ?Value {
 	if needle.unknown_literal { return none }
 	if needle.typ.is_integer() {
@@ -454,18 +478,24 @@ fn (mut g Generator) float_search_key(node &flat.Node, owner &flat.Node, id flat
 		return key
 	}
 	// A decimal literal takes the element type, including under unary minus.
-	mut literal := g.a.node(id)
-	for literal.kind == .paren || (literal.kind == .prefix && literal.op in [.plus, .minus]) {
-		literal = g.a.child_node(literal, 0)
+	mut inner := g.a.node(id)
+	wrapped := inner.kind in [.paren, .prefix]
+	for inner.kind == .paren || (inner.kind == .prefix && inner.op in [.plus, .minus]) {
+		inner = g.a.child_node(inner, 0)
 	}
-	if literal.kind == .float_literal { return key }
-	// A simple f64 local or cast stays wide. Other expressions may be
-	// materialized in an f32 temporary during array search lowering.
-	arg := g.a.node(id)
-	local := arg.kind == .ident && arg.value in state.bindings
-	cast := arg.kind == .cast_expr && arg.value_text() == 'f64' && arg.children_count == 1
-		&& g.a.child_node(arg, 0).kind in [.ident, .float_literal, .int_literal]
-	if owner.kind != .ident || (!local && !cast) { return none }
+	if inner.kind == .float_literal { return key }
+	if owner.kind != .ident { return none }
+	// stable_membership_needle stores arithmetic, parentheses and unary
+	// signs in an element-typed temporary. Round the completed expression.
+	if inner.kind == .infix && inner.op in [.plus, .minus, .mul, .div] {
+		return key
+	}
+	local := inner.kind == .ident && inner.value in state.bindings
+	cast := inner.kind == .cast_expr && inner.value_text() == 'f64' && inner.children_count == 1
+		&& g.a.child_node(inner, 0).kind in [.ident, .float_literal, .int_literal]
+	if !local && !cast { return none }
+	if wrapped { return key }
+	// A simple f64 local or cast stays wide.
 	// An f64 outside the f32 value set cannot match any element. Use NaN
 	// as the search key in that case, since IEEE equality always rejects it.
 	wide := g.coerce(node, key, .float64, true) or { return none }

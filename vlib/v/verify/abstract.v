@@ -1807,7 +1807,7 @@ fn (mut g Generator) array_search_call(node &flat.Node, receiver flat.NodeId, ar
 	writes := g.memory_writes
 	needle := g.opaque_operand(argument, state) or { g.expression(argument, mut state)! }
 	if array.typ == .array && writes == g.memory_writes && !g.can_change(receiver)
-		&& !g.can_change(argument) && !g.numbers_overload(.eq) {
+		&& !g.search_key_can_change(argument, state) && !g.numbers_overload(.eq) {
 		if result := g.array_search(node, g.a.node(receiver), argument, needle, array, method, state) {
 			return result
 		}
