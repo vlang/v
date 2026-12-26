@@ -39,6 +39,8 @@ pub:
 	target      pref.Target
 	prefs       &pref.Preferences
 	output_path string
+	ast         &flat.FlatAst
+	user_files  []string
 }
 
 pub interface Backend {
@@ -65,6 +67,13 @@ The `Context` fields are read-only:
   selected C compiler and the requested output path.
 - `output_path` is the final output file: the `-o` value when given, otherwise
   a name derived from the input in the working directory.
+- `ast` is the program's flat AST after parsing, import resolution, type
+  checking, reachability analysis, transformation and monomorphization: the
+  same tree the built-in C generator receives. The driver owns it and keeps it
+  alive for the whole call; the backend must only read it.
+- `user_files` are the V sources the request compiles: the entry file, extra
+  test inputs and the files a directory input lists. They tell the program's
+  own code apart from builtin, prelude and imported code in `ast`.
 
 `v.backend.api_version` versions the interface. It is `1` for this contract.
 
@@ -137,7 +146,7 @@ the launcher (`cmd/v`):
 
 Inside that compiler, `vlib/v/driver/inprocess_backend.v` imports the registry
 under `$if inprocess_backend ?`, selects the backend whose name matches `-b`,
-and runs it after resolving the target and preferences.
+and runs it after the front end, on the checked flat AST.
 
 ## Cache key
 
@@ -165,14 +174,20 @@ compiler is never reused.
 The interface carries `v.backend.api_version`. Every backend declares the
 version it implements through `api_version()`, and the driver refuses one that
 differs from the compiler's, naming both versions. The contract is experimental:
-it can change until it is documented as stable.
+it can change until it is documented as stable. This version also exposes
+`Context.ast` and `Context.user_files`.
 
 ## Limits
 
 This first implementation is deliberately small:
 
-- The backend receives the resolved target and preferences, not the parsed V
-  AST or SSA. It is a code generator that owns its own input handling.
+- The backend receives the resolved target, preferences and the checked flat
+  AST, not SSA. SSA is built only on the native backend path; handing it to a
+  backend on the C path would need the driver to build and own it first, which
+  is the remaining limit of this contract.
+- The backend runs after the front end, so the input must be a program the C
+  front end accepts. A backend cannot rescue source that fails parsing or
+  checking.
 - Artifact handling is minimal: an `executable` is installed at the output
   path, and `object`/`assembly`/`c_source` are either installed (when `-o`
   names the matching raw extension, e.g. `.o` or `.c`) or handed to the

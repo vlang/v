@@ -19989,6 +19989,9 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr NodeId, source_id No
 				}
 				return t.heap_value(expr, target_value_type)
 			}
+			if projected := t.sum_variant_pointer_expr(source_id, expr_type_id, target_value_type) {
+				return projected
+			}
 			source := t.node_value(source_id)
 			wrap_id := if source.kind == .prefix && source.op == .amp
 				&& source.children_count > 0 {
@@ -28565,6 +28568,13 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 				child := t.node_value(child_id)
 				if child.kind == .nil_literal {
 					return t.make_cast(node.source_value_id(), t.transform_expr(child_id), node.source_value_id())
+				}
+				// A smartcast hides the pointer that holds the sum, so the
+				// projection is decided from the declared storage type.
+				if projected := t.sum_variant_pointer_expr(child_id, t.original_expr_type(child_id),
+					target_value_type)
+				{
+					return projected
 				}
 				wrapped := t.wrap_sum_value(child_id, target_value_type)
 				return t.heap_value(wrapped, target_value_type)

@@ -98,6 +98,20 @@ fn test_js_backend_compiles_and_runs_a_program_under_node() {
 	assert run.output.trim_space() == 'hello'
 }
 
+fn test_js_backend_rejects_a_program_without_a_main_function() {
+	root := js_new_fixture_root('nomains')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	program := js_write_fixture(root, 'nomains.v', 'fn add(a int, b int) int { return a + b }\n')!
+	out := os.join_path(root, 'nomains.js')
+	code, diagnostic, _ := js_compile(program, out)
+	assert code != 0, diagnostic
+	assert diagnostic.contains('main function'), diagnostic
+	assert !os.exists(out)
+	assert !os.exists(out + '.map')
+}
+
 fn test_js_backend_print_and_literal_replace() {
 	os.find_abs_path_of_executable('node') or { return }
 	root := js_new_fixture_root('print_and_replace')!
@@ -189,6 +203,125 @@ fn test_js_backend_ignores_calls_in_string_literals() {
 	run := js_run_program(root, 'string_literals.js.v', source, [])!
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'live\nafter URL\nfrom JS\nlast'
+}
+
+fn test_js_backend_rejects_unsupported_startup_initializers() {
+	root := js_new_fixture_root('startup')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	declarations := {
+		'constant':       'const value = announce()'
+		'constant_group': 'const (\n\tliteral = 1\n\tvalue = (announce())\n)'
+		'global':         '__global value = announce()'
+		'global_group':   '__global (\n\tliteral = 1\n\tvalue int = announce()\n)'
+		'global_default': '__global value Startup\nstruct Startup { number int = announce() }'
+	}
+	for name, declaration in declarations {
+		source := "@[has_globals]
+module main
+
+${declaration}
+
+fn announce() int {
+	println('init')
+	return 1
+}
+
+fn main() { println('main') }"
+		program := js_write_fixture(root, '${name}.v', source)!
+		output := os.join_path(root, '${name}.js')
+		code, message, _ := js_compile(program, output)
+		kind := name.all_before('_')
+		assert code != 0, message
+		assert message.contains('${name}.v:'), message
+		assert message.contains('does not support this ${kind} initializer for `value`'), message
+		assert !os.exists(output)
+		assert !os.exists(output + '.map')
+	}
+	// Top-level declarations can run before main even when written after it.
+	program := js_write_fixture(root, 'conditional.v', "fn announce() int {
+	println('init')
+	return 1
+}
+
+fn main() {
+	println('main')
+	return
+}
+
+\$if enabled ? {
+	const value = announce()
+}")!
+	output := os.join_path(root, 'conditional.js')
+	code, message, _ := js_compile_extra(program, output, ['-d', 'enabled'])
+	assert code != 0, message
+	assert message.contains('does not support this constant initializer for `value`'), message
+	assert !os.exists(output)
+	assert !os.exists(output + '.map')
+}
+
+fn test_js_backend_wraps_custom_integer_widths_before_printing() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('custom_width')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := 'fn main() {
+	println(u7(127) + 1)
+	println(i7(63) + 1)
+}'
+	run := js_run_program(root, 'custom_width.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == '0\n-64', run.output
+}
+
+fn test_js_backend_preserves_packed_integer_arrays() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('packed')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := 'fn main() {
+	mut a := [3]u7{packed: true}
+	a[1] = 87
+	println(a[1])
+	println(a.len)
+	println(sizeof(a))
+}'
+	run := js_run_program(root, 'packed.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == '87\n3\n3', run.output
+}
+
+fn test_js_backend_allows_inert_startup_declarations() {
+	os.find_abs_path_of_executable('node') or {
+		eprintln('Skipping Node.js execution: node is unavailable')
+		return
+	}
+	root := js_new_fixture_root('inert_startup')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := '@[has_globals]
+module main
+
+const literal = (-42)
+__global flag bool
+__global label = \'label\'
+
+@[export: \'TIC\']
+__global tic = fn (value int) int {
+	return value + 1
+}
+
+fn main() {
+	JS.eval("console.log(globalThis.TIC(4));".str)
+	println(\'main\')
+}'
+	run := js_run_program(root, 'inert_startup.js.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '5\nmain'
 }
 
 fn test_js_backend_decodes_v_string_escapes_before_emission() {

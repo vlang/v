@@ -6224,6 +6224,154 @@ fn write_v_c_project(project_dir string, c_source string, c_compiler string, pla
 	}
 }
 
+// Only skip initializers whose evaluation cannot run user code or fail.
+fn js_inert_initializer(a &flat.FlatAst, node &flat.Node) bool {
+	match node.kind {
+		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal,
+		.nil_literal, .none_expr {
+			return node.children_count == 0
+		}
+		.fn_literal {
+			// Creating a function value does not execute its body.
+			return true
+		}
+		.paren {
+			return node.children_count == 1
+				&& js_inert_initializer(a, a.child_node(node, 0))
+		}
+		.prefix {
+			return node.children_count == 1 && node.op in [.plus, .minus]
+				&& a.child_node(node, 0).kind in [.int_literal, .float_literal]
+		}
+		else {
+			return false
+		}
+	}
+}
+
+fn js_validate_initializers(a &flat.FlatAst, decl &flat.Node) ! {
+	for id in a.children_of(decl) {
+		field := a.node(id)
+		if field.children_count == 1 {
+			if js_inert_initializer(a, a.child_node(field, 0)) {
+				continue
+			}
+		} else if field.children_count == 0 {
+			// A default-initialized aggregate can execute its field initializers.
+			if field.typ in [flat.source_type_bool, flat.source_type_char, flat.source_type_rune,
+				flat.source_type_string, flat.source_type_int, flat.source_type_i8,
+				flat.source_type_i16, flat.source_type_i32, flat.source_type_i64,
+				flat.source_type_isize, flat.source_type_uint, flat.source_type_u8,
+				flat.source_type_u16, flat.source_type_u32, flat.source_type_u64,
+				flat.source_type_usize, flat.source_type_f32, flat.source_type_f64,
+				flat.source_type_voidptr, flat.source_type_byteptr, flat.source_type_charptr] {
+				continue
+			}
+		}
+		kind := if decl.kind == .const_decl { 'constant' } else { 'global' }
+		return error('${backend_node_location(a, *field)}error: the JavaScript/TypeScript backend does not support this ${kind} initializer for `${field.value}`')
+	}
+}
+
+// Check source declarations before transformation can hoist or rewrite
+// their initializers. Inactive compile-time branches have already been pruned.
+fn js_validate_startup(a &flat.FlatAst, parent &flat.Node) ! {
+	for id in a.children_of(parent) {
+		node := a.node(id)
+		match node.kind {
+			.const_decl, .global_decl {
+				js_validate_initializers(a, node)!
+			}
+			.comptime_if, .comptime_for, .block {
+				js_validate_startup(a, node)!
+			}
+			else {}
+		}
+	}
+}
+
+// Width-sensitive operations need the source types before transformation
+// wraps print arguments in runtime conversion calls. Keep the generated code
+// by source position so ordinary statements still use the regular JS emitter.
+fn js_prepare_integer_statements(a &flat.FlatAst, files []int, es_version jsgen.EsVersion) !map[u64]string {
+	mut statements := map[u64]string{}
+	mut main_id := flat.empty_node
+	mut has_packed := false
+	for idx in files {
+		file := a.node(flat.NodeId(idx))
+		js_validate_startup(a, file)!
+		for id in a.children_of(file) {
+			decl := a.node(id)
+			if decl.kind == .fn_decl && decl.value == 'main' {
+				main_id = id
+			}
+		}
+		// A parsed file starts with a marker and ends with its declaration list.
+		for i := idx - 1; i >= 0 && a.nodes[i].kind != .file; i-- {
+			node := a.nodes[i]
+			if node.kind in [.array_init, .field_decl, .param, .sizeof_expr]
+				&& flat.packed_array(if node.typ != 0 { node.typ } else { node.source_value_id() }) != none {
+				has_packed = true
+				break
+			}
+		}
+	}
+	if int(main_id) < 0 {
+		if has_packed {
+			return error('packed arrays require a main function')
+		}
+		return statements
+	}
+	mut packed := JsPackedGen{ a: a }
+	mut prelude := ''
+	if has_packed {
+		if !es_version.at_least(.es2020) {
+			return error('packed arrays require -es 2020 or later for BigInt support')
+		}
+		prelude = js_packed_runtime
+		for idx in files {
+			prelude += packed.functions_for_file(a.node(flat.NodeId(idx))) + '\n'
+		}
+	}
+	for id in a.children_of(a.node(main_id)) {
+		stmt := a.node(id)
+		if stmt.kind == .return_stmt && stmt.children_count == 0 {
+			break
+		}
+		if stmt.kind == .expr_stmt && stmt.children_count == 1 {
+			call := a.child_node(stmt, 0)
+			if call.kind == .call && call.children_count == 2 {
+				callee := a.child_node(call, 0)
+				arg := a.child_node(call, 1)
+				if callee.kind == .ident && callee.value == 'println' {
+					if arg.kind == .string_literal {
+						continue
+					}
+					if integer := js_integer_expr(a, arg) {
+						if !es_version.at_least(.es2020) {
+							return error('custom-width integers require -es 2020 or later for BigInt support')
+						}
+						statements[jsgen.integer_statement_key(stmt.pos)] = 'console.log((${integer.code}).toString());'
+						continue
+					}
+				}
+				if callee.kind == .selector && callee.value == 'eval' && callee.children_count == 1
+					&& a.child_node(callee, 0).value in ['JS', 'TS'] {
+					continue
+				}
+			}
+		}
+		if has_packed {
+			code := packed.statement(stmt) or {
+				return error('${backend_node_location(a, *stmt)}error: unsupported statement in a packed array program')
+			}
+			statements[jsgen.integer_statement_key(stmt.pos)] = prelude + code
+			prelude = ''
+		}
+	}
+	return statements
+}
+
 fn keep_c_output_file(bin_file string) string {
 	name := os.file_name(os.real_path(bin_file))
 	mut sanitized := strings.new_builder(name.len)
@@ -15020,21 +15168,14 @@ pub fn run(args []string) {
 	}
 	prefs.supports_inline_asm = is_checker_fixture || (backend == 'fastc' && c_only
 		&& target.arch in ['amd64', 'arm64'])
+	requested_backend := backend
 	if prefs.backend_source != '' {
-		// `bin_file` is the requested output. `output_file` has already been
-		// rewritten to a `.c` intermediate for non-C backends.
-		run_path := run_inprocess_backend(prefs, bin_file, input_file, backend_explicit)
-		if should_run {
-			if run_path == '' {
-				eprintln('`-backend-source` did not produce an executable to run')
-				exit(1)
-			}
-			run_result := run_binary(run_path, run_args, remove_binary_after_run)
-			if run_result != 0 {
-				exit(run_result)
-			}
-		}
-		return
+		check_inprocess_backend_request(backend, backend_explicit, bin_file)
+		// The backend consumes the flat AST the C generator would receive, so
+		// the rest of the front end runs as a C build. The backend itself runs
+		// after the front end, before code generation.
+		backend = 'c'
+		prefs.backend = 'c'
 	}
 	if require_allocator && backend != 'c' {
 		eprintln('-explicit-alloc: allocator contexts require the C backend')
@@ -15449,6 +15590,7 @@ pub fn run(args []string) {
 	// cross-module inlining, especially builtin array reads and writes. Cached
 	// native module objects cannot participate in that optimization, even with LTO.
 	cache_candidate_enabled := pref.c_std_version(prefs.c_std) !in [89, 90]
+		&& prefs.backend_source == ''
 		&& backend == 'c' && !c_only && !no_cache && !no_skip_unused && !is_prod
 		&& !no_builtin && !parallel_cc && !keep_c && !backend_explicit
 		&& !print_watched_files && dump_files == '' && dependency_map_file == ''
@@ -15567,6 +15709,7 @@ pub fn run(args []string) {
 		&& prefs.hot_fn.len == 0 && !c_only && !is_o && !is_shared && !is_test_command && !is_debug && !race
 		&& !is_v_test_file(input_file, backend, target)
 		&& !show_cc && !show_c_output && !keep_c && dump_files == '' && dependency_map_file == ''
+		&& prefs.backend_source == ''
 		&& v_unchanged_build_cache_opted_in(os.args, os.getenv(v_internal_restart_env) == '1')
 	unchanged_build_c_compiler := if backend == 'arm64' {
 		arm64_c_compiler(c_compiler)
@@ -15989,6 +16132,7 @@ pub fn run(args []string) {
 		}
 	}
 	// Count explicit -file-list inputs, but not compiler-provided preludes.
+	backend_user_file_count := user_files.len
 	if user_files.len == 0 && !parser_diagnostics_already_printed {
 		message := 'no V source files were found in directory `${input_file}` for this target'
 		severity := if effective_warns_are_errors { 'error:' } else { 'warning:' }
@@ -16524,6 +16668,7 @@ pub fn run(args []string) {
 	}
 
 	crun_may_reuse := native_compiler_cacheable && (is_crun || is_direct_vsh) && should_run && !explicit_output
+		&& prefs.backend_source == ''
 	refresh_project_flags := v_cache_refresh_project_flags() or {
 		eprintln('error reading module cache refresh flags: ${err}')
 		exit(1)
@@ -16960,6 +17105,7 @@ pub fn run(args []string) {
 		}
 		b.step('meta')
 	}
+	mut js_integer_statements := map[u64]string{}
 	mut pre_tc := types.TypeChecker.new(a)
 	pre_tc.max_generic_instances = prefs.max_generic_instances
 	mut pre_tc_file_ownership := DiagnosticFileOwnership{}
@@ -17401,6 +17547,13 @@ pub fn run(args []string) {
 			cvsw.restart()
 		}
 		pre_tc.prune_inactive_top_level_comptime(mut a)
+		if backend in ['js', 'ts'] && !check_only {
+			js_files := selected_file_node_ids(mut a, user_files)
+			js_integer_statements = js_prepare_integer_statements(a, js_files, es_version) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+		}
 		test_harness_errors := validate_test_file_harness_inputs(a, pre_tc, test_files)
 		if verbose {
 			eprintln('  [ttime]   ck prune+harness ${f64(cvsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
@@ -18640,6 +18793,22 @@ pub fn run(args []string) {
 				verbose)
 		}
 	}
+	if prefs.backend_source != '' {
+		// Restore the requested backend name before passing the checked AST to it.
+		prefs.backend = requested_backend
+		run_path := run_inprocess_backend(prefs, bin_file, input_file, a, user_files[..backend_user_file_count])
+		if should_run {
+			if run_path == '' {
+				eprintln('`-backend-source` did not produce an executable to run')
+				exit(1)
+			}
+			run_result := run_binary(run_path, run_args, remove_binary_after_run)
+			if run_result != 0 {
+				exit(run_result)
+			}
+		}
+		return
+	}
 	if backend == 'wasm' {
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
 			eprintln(msg)
@@ -18744,11 +18913,12 @@ pub fn run(args []string) {
 		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
 		g.sourcemap = 'no_sourcemap' !in user_defines
 		g.es_version = es_version
+		g.integer_statements = js_integer_statements
 		g.source_file = input_file
 		g.is_test = is_test_command || is_v_test_file(input_file, backend, target)
 		g.gen()
 		g.write(output_file) or {
-			eprintln('error writing ${output_file}')
+			eprintln('error writing ${output_file}: ${err.msg()}')
 			exit(1)
 		}
 		for w in g.warnings_list() {
@@ -18785,11 +18955,12 @@ pub fn run(args []string) {
 		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
 		g.sourcemap = 'no_sourcemap' !in user_defines
 		g.es_version = es_version
+		g.integer_statements = js_integer_statements
 		g.source_file = input_file
 		g.is_test = is_test_command || is_v_test_file(input_file, backend, target)
 		g.gen()
 		g.write(output_file) or {
-			eprintln('error writing ${output_file}')
+			eprintln('error writing ${output_file}: ${err.msg()}')
 			exit(1)
 		}
 		for w in g.warnings_list() {

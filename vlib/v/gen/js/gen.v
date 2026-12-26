@@ -36,6 +36,12 @@ const js_reserved = ['await', 'break', 'case', 'catch', 'class', 'const', 'conti
 // print_fns are intercepted for host output and never emitted as functions.
 const print_fns = ['println', 'print', 'eprintln', 'eprint']
 
+struct ExportedGlobal {
+	alias   string
+	fn_name string
+	line    int
+}
+
 @[heap]
 pub struct Gen {
 mut:
@@ -72,6 +78,8 @@ mut:
 	emitted  map[string]bool
 	done     map[string]bool
 	has_main bool
+	// Main-module global callbacks backed by hoisted function declarations.
+	exported_globals map[string]ExportedGlobal
 	// for_temp numbers generated temporaries (`__for_it0`, `__match1`, …).
 	for_temp int
 	// init_calls holds the JS names of reached zero-parameter `init`
@@ -86,6 +94,8 @@ pub mut:
 	// sets it from `-es <version>`; `.latest` emits the modern spelling of
 	// every construct (see es.v for the lowering table).
 	es_version EsVersion = .latest
+	// Source statements lowered to BigInt before implicit string conversions.
+	integer_statements map[u64]string
 	// is_typescript switches the output from JavaScript to TypeScript:
 	// function signatures and `let` bindings carry explicit type
 	// annotations. The `v.gen.ts` wrapper enables it; the driver selects it
@@ -166,6 +176,7 @@ pub fn (mut g Gen) gen() {
 		g.emit_struct_interfaces()
 	}
 	g.emit_enums()
+	g.emit_exported_globals()
 	for name in g.init_calls {
 		g.writeln('${name}();')
 	}
@@ -219,6 +230,9 @@ pub fn (g &Gen) source_line(pos token.Pos) int {
 // write serializes the emitted JavaScript to `path` and, when sourcemaps are
 // enabled, writes a companion `.map` file plus a sourceMappingURL comment.
 pub fn (mut g Gen) write(path string) ! {
+	if !g.is_test && !g.has_main {
+		return error('program must define a main function')
+	}
 	mut content := g.out.str()
 	if g.sourcemap {
 		if !content.ends_with('\n') {
@@ -391,6 +405,11 @@ fn (mut g Gen) collect_candidates() {
 					g.modules[norm_mod_key(cur_module)] = true
 				}
 			}
+			.global_decl {
+				if norm_mod_key(cur_module) == '' {
+					g.collect_exported_global(i, node)
+				}
+			}
 			.fn_decl {
 				if node.value == '' {
 					continue
@@ -460,6 +479,59 @@ fn (mut g Gen) collect_candidates() {
 				}
 			}
 			else {}
+		}
+	}
+}
+
+// By the time the JS generator runs, the transformer has hoisted an
+// anonymous function initializer and left its identifier on the field.
+fn (mut g Gen) collect_exported_global(idx int, node flat.Node) {
+	for attr in g.tc.declaration_attributes[idx] {
+		if attr.all_before(':').trim_space() != 'export' {
+			continue
+		}
+		for i in 0 .. node.children_count {
+			field := g.a.child_node(&node, i)
+			if field.kind != .field_decl || field.children_count != 1 {
+				continue
+			}
+			init := g.a.child_node(field, 0)
+			if init.kind != .ident {
+				continue
+			}
+			alias := if attr.contains(':') { attr.all_after(':').trim_space().trim('\'"') } else { field.value }
+			g.exported_globals[field.value] = ExportedGlobal{
+				alias:   alias
+				fn_name: g.fn_js_name('', init.value)
+				line:    g.source_line(field.pos)
+			}
+		}
+	}
+}
+
+// Both names must keep pointing to the same mutable callback, including
+// when the host replaces it before the next call from V.
+fn (mut g Gen) emit_exported_globals() {
+	mut started := false
+	for name, global in g.exported_globals {
+		if global.fn_name !in g.emitted {
+			g.warn('unsupported global initializer: ${name}')
+			continue
+		}
+		g.current_src_line = global.line
+		if !started {
+			annotation := if g.is_typescript { ': any' } else { '' }
+			g.writeln('${g.decl_keyword(true)} \$global${annotation} = {};')
+			started = true
+		}
+		storage := '\$global.__v_${js_name(name)}'
+		g.writeln('${storage} = ${global.fn_name};')
+		for target in ['\$global', 'globalThis'] {
+			key := escape_js_string(if target == 'globalThis' { global.alias } else { name })
+			g.writeln("Object.defineProperty(${target}, '${key}', {")
+			g.writeln('  get: function() { return ${storage}; },')
+			g.writeln('  set: function(value) { ${storage} = value; }')
+			g.writeln('});')
 		}
 	}
 }
@@ -778,12 +850,24 @@ fn js_sanitize(name string) string {
 
 // ---- statements ----
 
+// A transform may renumber nodes. The source file and byte offset still
+// identify the original statement in the checked main function.
+pub fn integer_statement_key(pos token.Pos) u64 {
+	return (u64(u32(pos.id)) << 32) | u64(u32(pos.offset))
+}
+
 fn (mut g Gen) gen_stmt(id flat.NodeId, indent string) {
-	g.current_src_line = g.source_line(g.a.nodes[id].pos)
 	if int(id) < 0 {
 		return
 	}
 	node := g.a.nodes[int(id)]
+	g.current_src_line = g.source_line(node.pos)
+	if code := g.integer_statements[integer_statement_key(node.pos)] {
+		for line in code.split_into_lines() {
+			g.writeln(indent + line)
+		}
+		return
+	}
 	match node.kind {
 		.expr_stmt {
 			if node.children_count > 0 {
@@ -1488,6 +1572,13 @@ fn (mut g Gen) gen_call(node flat.Node) string {
 	}
 	callee := g.a.child_node(&node, 0)
 	if callee.kind == .ident {
+		if g.cur_module == '' && callee.value in g.exported_globals {
+			mut args := []string{}
+			for i in 1 .. node.children_count {
+				args << g.gen_expr(g.a.child(&node, i))
+			}
+			return '\$global.${callee.value}(${args.join(', ')})'
+		}
 		if callee.value in print_fns {
 			mut args := []string{}
 			for i in 1 .. node.children_count {
@@ -1661,6 +1752,9 @@ fn (mut g Gen) builtin_qualified_call(node flat.Node, name string) ?string {
 		k := g.gen_expr(g.a.child(&node, 2))
 		return '${m}[${k}]'
 	}
+	if name == 'array__clone' && node.children_count == 2 {
+		return '${g.gen_expr(g.a.child(&node, 1))}.slice()'
+	}
 	if name == 'array_get' {
 		if node.children_count < 3 {
 			return none
@@ -1799,6 +1893,11 @@ fn builtin_method_by_name(rname string, method string, recv string, joined strin
 	}
 	if rname.starts_with('[') {
 		match method {
+			'is_slice_view' {
+				// JS Array.slice copies elements. The ownership pass's guard
+				// is only needed by runtimes that retain a view of the source.
+				return 'false'
+			}
 			'clone' {
 				return '${recv}.slice()'
 			}

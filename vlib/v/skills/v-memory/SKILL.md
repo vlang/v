@@ -157,7 +157,7 @@ fn main() {
 ```
 
 Strings created with `.to_owned()` or `.clone()`, ordinary string slices, and the
-`Owned` / `Copy` / `Drop` struct markers participate. Literals and primitives are
+`Owned` / `Copy` / `Drop` / `MustConsume` struct markers participate. Literals and primitives are
 unaffected; arbitrary structs, maps and slices are not tracked as owned on their
 own. `doc/ownership.md` is the reference; `references/OWNERSHIP.md` here is the summary.
 

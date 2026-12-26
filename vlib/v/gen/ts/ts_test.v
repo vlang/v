@@ -69,4 +69,14 @@ fn test_ts_backend_emits_annotations() {
 	es5_source := os.read_file(es5_output)!
 	assert es5_source.contains('var total: number = add(20, 22);'), es5_source
 	assert !es5_source.contains('let total'), es5_source
+	// Missing entry points fail before the backend writes either output.
+	missing := os.join_path(root, 'missing.v')
+	os.write_file(missing, 'fn add(a int, b int) int { return a + b }\n')!
+	missing_out := os.join_path(root, 'missing.ts')
+	rejected := cmdexec.run_with_timeout(vexe, ['-no-retry-compilation', '-nocache', '-cc', cc,
+		'-b', 'ts', '-o', missing_out, missing], 120_000)
+	assert rejected.exit_code != 0, rejected.output
+	assert rejected.output.contains('main function'), rejected.output
+	assert !os.exists(missing_out)
+	assert !os.exists(missing_out + '.map')
 }
