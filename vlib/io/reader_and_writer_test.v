@@ -2026,6 +2026,59 @@ fn test_copy_preserves_reader_errors() {
 	}
 }
 
+fn test_buffered_copy_preserves_reader_error() {
+	mut src := new_buffered_reader(reader: CopyErrorReader{}, cap: 4)
+	mut dst := MemWriter{}
+	cp(mut src, mut dst) or {
+		assert err.code() == 91
+		assert dst.data == expected_bytes('ab')
+		assert !src.end_of_stream()
+		return
+	}
+	assert false, 'buffered copy must report a failed read'
+}
+
+fn test_buffered_read_line_rejects_partial_line_on_error() {
+	mut src := new_buffered_reader(reader: CopyErrorReader{}, cap: 4)
+	if line := src.read_line() {
+		assert false, 'returned a truncated line: ${line}'
+	} else {
+		assert err.code() == 91
+		assert !src.end_of_stream()
+	}
+}
+
+fn test_buffered_read_byte_can_retry_after_error() {
+	mut src := new_buffered_reader(reader: OpsRecoveringReader{}, cap: 4)
+	if _ := src.read_byte() {
+		assert false, 'read_byte must report a failed read'
+	} else {
+		assert err.msg() == 'recoverable reader failure'
+		assert !src.end_of_stream()
+	}
+	assert src.read_byte()! == `a`
+}
+
+fn test_peek_error_keeps_unread_bytes() {
+	mut src := new_buffered_reader(reader: CopyErrorReader{}, cap: 4)
+	assert src.read_byte()! == `a`
+	if _ := src.peek(2) {
+		assert false, 'peek must report a failed refill'
+	} else {
+		assert err.code() == 91
+	}
+	assert !src.end_of_stream()
+	assert src.total_read == 1
+	assert src.read_byte()! == `b`
+}
+
+fn test_peek_stops_refilling_once_request_is_satisfied() {
+	mut src := new_one_byte_buffered_reader(expected_bytes('abc'), 4)
+	assert src.peek(2)! == expected_bytes('ab')
+	assert src.buffered() == 2
+	assert !src.end_of_stream()
+}
+
 fn test_cp_preserves_reader_error() {
 	mut src := CopyErrorReader{}
 	mut dst := MemWriter{}
