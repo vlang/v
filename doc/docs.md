@@ -2526,6 +2526,25 @@ mm := map[string]int{}
 val := mm['bad_key'] or { panic('key not found') }
 ```
 
+Inside `unsafe`, `&m[key]` is the address of the stored entry. If the key is missing, it is the
+address of a default value that is not added to the map. That value is reset when the same
+expression runs again, and it is gone when the current function returns (or, in the initializer
+of a constant or global, when the initializer ends), so do not return the pointer or store it
+for later. Use `or { nil }` to get `nil` instead:
+
+```v
+mut ages := {
+	'bob': 30
+}
+unsafe {
+	bob := &ages['bob']
+	*bob = 31
+	missing := &ages['alice'] or { nil }
+	assert missing == nil
+}
+assert ages['bob'] == 31
+```
+
 Modules can opt into stricter map indexing:
 
 ```v

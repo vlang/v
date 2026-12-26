@@ -353,9 +353,15 @@ mut:
 	// The map index whose entry a `++`/`--` operand mutates (`m[k].field++`); its
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
-	map_fallback_index    int
-	map_lookup_defaults   map[string]MapLookupDefault // lookup results that can own a new default
-	in_selector_base      bool
+	// The map index whose entry `&m[k]`, `&m[k].field` or `&m[k][i]` takes the address of.
+	map_address_node   int = -1
+	map_fallback_index int
+	map_lookup_defaults map[string]MapLookupDefault // lookup results that can own a new default
+	// Declarations for the start of the current function body, and whether there is one:
+	// constant and global initializers have none.
+	fn_entry_decls   []NodeId
+	has_fn_entry     bool
+	in_selector_base bool
 	// Set while transforming the base of a bound-method-value selector, where a
 	// `first()`/`last()` accessor base must keep its copying semantics instead of being
 	// borrowed in place (see borrow_first_last_accessor / transform_selector_expr).
@@ -5434,7 +5440,12 @@ fn (mut t Transformer) transform_top_level_file(file_idx int, file_node Node) {
 
 fn (mut t Transformer) append_transformed_top_level_stmts(mut out []NodeId, mut pending []NodeId) {
 	if pending.len == 0 { return }
-	out << t.transform_stmts(pending)
+	// Top-level statements are the body of the program's main function, so they get its
+	// entry declarations, as a function body does.
+	outer_entry := t.begin_fn_entry()
+	lowered := t.transform_stmts(pending)
+	out << t.end_fn_entry(outer_entry)
+	out << lowered
 	pending.clear()
 }
 
@@ -7993,6 +8004,8 @@ fn (mut t Transformer) transform_const_decl(node Node) {
 		t.tc.cur_file = old_tc_file
 		t.tc.cur_module = old_tc_module
 	}
+	// A temporary of an initializer can have the name of a local of the last function.
+	t.reset_var_types()
 	old_in_const_init := t.in_const_init
 	t.in_const_init = true
 	for ci in 0 .. node.children_count {
@@ -8067,10 +8080,20 @@ fn (t &Transformer) const_field_type_name(field Node) u32 {
 	return field.typ
 }
 
+// transform_const_expr_no_pending transforms the initializer `id` and keeps the statements
+// that its lowering needs with the value. Outside a function, so are its entry declarations.
 fn (mut t Transformer) transform_const_expr_no_pending(id NodeId) NodeId {
 	old_pending := t.take_pending()
-	transformed := t.transform_expr(id)
-	pending := t.take_pending()
+	mut pending := []NodeId{}
+	transformed := if t.has_fn_entry {
+		t.transform_expr(id)
+	} else {
+		outer_entry := t.begin_fn_entry()
+		value := t.transform_expr(id)
+		pending << t.end_fn_entry(outer_entry)
+		value
+	}
+	pending << t.take_pending()
 	t.pending_stmts = old_pending
 	if pending.len == 0 { return transformed }
 	// A lowering left prerequisite statements (`.map()` chain temps); the
@@ -8127,6 +8150,7 @@ fn (mut t Transformer) transform_global_decl(node Node) {
 		t.tc.cur_file = old_tc_file
 		t.tc.cur_module = old_tc_module
 	}
+	t.reset_var_types()
 	for ci in 0 .. node.children_count {
 		gf_id := t.child(node, ci)
 		if gf_id < 0 { continue }
@@ -8151,15 +8175,18 @@ fn (mut t Transformer) transform_global_decl(node Node) {
 				t.a.set_child_slot(gf_id, int(gf.children_start), t.transform_const_expr_no_pending(val_id))
 				continue
 			}
-			// Other values whose lowering needs statements, such as an unsafe block
-			// ending in a fixed array literal, stay for the runtime initializer to
-			// render: a C statement expression cannot end in a brace initializer.
+			// Other values whose lowering needs statements or declarations, such as an
+			// unsafe block ending in a fixed array literal, or `&m[k]`, stay for the
+			// runtime initializer to render: a C statement expression cannot end in a
+			// brace initializer, and the storage of a missing key's default must last
+			// beyond the statement expression.
 			old_pending := t.take_pending()
+			outer_entry := t.begin_fn_entry()
 			new_val := t.transform_expr(val_id)
-			has_pending := t.pending_stmts.len > 0
+			has_setup := t.end_fn_entry(outer_entry).len > 0 || t.pending_stmts.len > 0
 			t.pending_stmts.clear()
 			t.pending_stmts = old_pending
-			if !has_pending {
+			if !has_setup {
 				t.a.set_child_slot(gf_id, int(gf.children_start), new_val)
 			}
 		}
@@ -8216,13 +8243,14 @@ fn (mut t Transformer) transform_const_string_interp(_id NodeId, node Node) Node
 	if nested_match := t.transform_nested_match_string_interp_node(node) { return nested_match }
 	if nested_if := t.transform_nested_if_string_interp_node(node) { return nested_if }
 	outer_pending := t.take_pending()
+	outer_entry := t.begin_fn_entry()
 	mut parts := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		parts << t.transform_string_interp_part(child_id)
 	}
 	expr := t.make_string_join(parts, node)
-	mut stmts := []NodeId{}
+	mut stmts := t.end_fn_entry(outer_entry)
 	t.drain_pending(mut stmts)
 	t.pending_stmts = outer_pending
 	if stmts.len == 0 { return expr }
@@ -13531,7 +13559,10 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	// Structural pre-passes need lexical lookups; statement lowering records locals
 	// in declaration order, so its live scope can resolve callable shadows directly.
 	t.fn_body_locals_in_scope = true
-	new_body << t.transform_stmts(body_ids)
+	outer_entry := t.begin_fn_entry()
+	lowered_body := t.transform_stmts(body_ids)
+	new_body << t.end_fn_entry(outer_entry)
+	new_body << lowered_body
 	// Rebuild function children: params then new body
 	mut new_children := []NodeId{cap: fn_node.children_count}
 	if t.prefix_param_scan {
@@ -27646,7 +27677,10 @@ fn (mut t Transformer) transform_prefix_expr(id NodeId, node Node) NodeId {
 		// } else { get_b()! } })`) through value lowering so a propagating branch tail is
 		// materialized as a value here instead of in a value-less statement context.
 		// `transform_value_operand` is a no-op for the common non-branch operands.
+		prev_address_node := t.map_address_node
+		t.map_address_node = t.map_address_index(child_id)
 		value := t.transform_value_operand(child_id)
+		t.map_address_node = prev_address_node
 		if !t.expr_can_take_address(value) {
 			mut value_type := t.node_type(child_id)
 			if value_type == 0 {
@@ -28061,6 +28095,46 @@ fn (mut t Transformer) transform_paren_expr(id NodeId, node Node) NodeId {
 	start := t.a.children.len
 	t.a.children << new_child
 	return t.rebuild_expr(node, .paren, node.typ, start, 1)
+}
+
+// FnEntryState holds the entry declarations of an enclosing function body.
+struct FnEntryState {
+	decls  []NodeId
+	active bool
+}
+
+// begin_fn_entry starts collecting the declarations that the function body about to be
+// transformed needs at its start, and returns the state of the enclosing one.
+fn (mut t Transformer) begin_fn_entry() FnEntryState {
+	outer := FnEntryState{
+		decls:  t.fn_entry_decls
+		active: t.has_fn_entry
+	}
+	t.fn_entry_decls = []NodeId{}
+	t.has_fn_entry = true
+	return outer
+}
+
+// end_fn_entry returns the collected declarations and restores the enclosing state.
+fn (mut t Transformer) end_fn_entry(outer FnEntryState) []NodeId {
+	decls := t.fn_entry_decls
+	t.fn_entry_decls = outer.decls
+	t.has_fn_entry = outer.active
+	return decls
+}
+
+// map_address_index returns the map index that the address path `id` starts from, e.g.
+// `m[k]` in `m[k].field[i]`, or -1.
+fn (mut t Transformer) map_address_index(id NodeId) int {
+	if !t.has_fn_entry { return -1 }
+	mut cur := id
+	for cur >= 0 {
+		if _ := t.map_index_info(cur) { return int(cur) }
+		node := t.node_value(cur)
+		if node.kind !in [.paren, .selector, .index] { break }
+		cur = t.first_child(node)
+	}
+	return -1
 }
 
 // map_entry_lvalue_index returns the index node whose stored entry a field path
