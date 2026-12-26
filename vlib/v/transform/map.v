@@ -1308,6 +1308,7 @@ fn (t &Transformer) map_key_expr_creates_owned_value(id NodeId, key_type_name_id
 			// `'${s}'` lowers to `s` itself, so the key temporary must not free it.
 			return !t.string_interp_lowers_to_borrowed_string(expr)
 		}
+		if expr.kind == .call { return t.autofree_call_makes_string(expr_id) }
 		return expr.kind == .infix && expr.op == .plus
 	}
 	return false
