@@ -126,6 +126,8 @@ pub mut:
 	// orm_schema_file is the database schema snapshot that `-orm-schema` names.
 	// When set, ORM statements are checked against the columns of that snapshot.
 	orm_schema_file string
+	// max_generic_instances caps distinct generic specializations in one compilation.
+	max_generic_instances u64 = 4096
 pub:
 	build_date      string
 	build_time      string

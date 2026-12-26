@@ -415,6 +415,20 @@ builds with headers or incomplete native input evidence use the normal build pat
 Parallel monomorphization also remains opt-in through `V3_PARALLEL_MONOMORPHIZE=1`
 while nested generic-interface dispatch is being validated.
 
+### Build dependencies and generic instantiation limits
+
+`-M <file>` writes a make-compatible dependency rule whose target is derived from the primary
+input file name (for example `main.o` for `main.v`) and whose prerequisites are the watched
+source closure of the build: V sources, embedded resources and native inputs. Paths containing
+spaces are escaped for make. This is the same closure used by `-dump-files`, so build systems
+can track V inputs without parsing V source. C compiler dependency flags remain available through
+`-cflags`.
+
+`-max-generic-instances <n>` caps the distinct generic function, struct and sum specializations
+of one compilation at `<n>` (default `4096`). When a program exceeds the cap, V reports a
+diagnostic naming the limit and stops instead of exhausting time and memory on runaway
+monomorphization; raise the cap for programs that legitimately need more instances.
+
 `oldv --command` runs a shell command in the checked-out repository, using `sh -c`
 on Unix and `cmd /c` on Windows. Commands can use shell operators such as `&&`,
 pipes, and redirection; `oldv` returns the command's exit status.

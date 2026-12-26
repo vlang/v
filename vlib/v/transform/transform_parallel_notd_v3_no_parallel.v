@@ -1619,6 +1619,8 @@ mut:
 	mu          &sync.Mutex = unsafe { nil }
 	cond        &sync.Cond  = unsafe { nil }
 	claimed     GenericFnSpecBoolMap
+	type_instances u64
+	limit_reached bool
 	queues      [][]PendingGenericFnSpec
 	queue_costs []i64
 	remaining   int
@@ -1711,6 +1713,14 @@ fn monomorph_chunk_thread(arg voidptr) voidptr {
 		claims.mu.lock()
 		for request in pending {
 			if !claims.claimed.contains(request.key) {
+				// Deduplicate before charging a nested request, including requests
+				// discovered by different workers in the same batch.
+				if w.max_generic_instances > 0
+					&& u64(claims.claimed.len) + claims.type_instances >= w.max_generic_instances {
+					claims.limit_reached = true
+					w.pending_generic_fn_spec_keys.delete(request.key)
+					continue
+				}
 				claims.claimed.set(request.key, true)
 				target := monomorph_spec_worker(request.key, claims.queues.len)
 				claims.queues[target] << request
@@ -1848,6 +1858,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs(specs []PendingGenericFnS
 				sum_decls, mut emitted, mut generated, false) {
 				return false
 			}
+			if t.generic_instantiation_limit_reported { break }
 			start = end
 		}
 		return true
@@ -1931,8 +1942,25 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 		remaining:   specs.len
 	}
 	claims.cond = sync.new_cond(claims.mu)
+	// While workers run, even the master's local maps change. Seed the shared
+	// ledger before dispatch with earlier results and all reserved batches.
+	if t.max_generic_instances > 0 {
+		claims.type_instances = u64(t.generic_struct_specs_cache.len) + u64(t.generic_sum_specs_cache.len)
+		for _, entries in t.generic_fn_spec_nodes.buckets {
+			for entry in entries {
+				claims.claimed.set(entry.key, true)
+			}
+		}
+		for _, entries in t.pending_generic_fn_spec_keys.buckets {
+			for entry in entries {
+				claims.claimed.set(entry.key, true)
+			}
+		}
+	}
 	for spec in specs {
-		claims.claimed.set(spec.key, true)
+		if !claims.claimed.contains(spec.key) {
+			claims.claimed.set(spec.key, true)
+		}
 		target := monomorph_spec_worker(spec.key, n_jobs)
 		claims.queues[target] << spec
 		claims.queue_costs[target] += i64(t.generic_decl_source_cost(spec.decl))
@@ -2013,6 +2041,9 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 	transform_worker_scope_leave(setup_scope)
 	t.monomorph_profile('mono setup: ${time.ticks() - debug_started} ms')
 	any_started := t.a.worker_pool.run(tasks)
+	if claims.limit_reached {
+		t.report_generic_instantiation_limit('generic functions')
+	}
 	t.monomorph_profile('mono workers: ${time.ticks() - debug_started} ms')
 	unsafe {
 		if t.a.nodes.data == original_nodes_data {
@@ -2223,7 +2254,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 	}
 	decls := t.cached_generic_fn_decls()
 	mut start := 0
-	for start < specs.len {
+	for start < specs.len && !t.generic_instantiation_limit_reported {
 		end := if start + scoped_monomorph_batch_specs < specs.len {
 			start + scoped_monomorph_batch_specs
 		} else {
@@ -3045,6 +3076,9 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
 	}
 	for message in batch.monomorph_errors {
 		t.monomorph_errors << t.promote_scoped_result_text(message)
+	}
+	if batch.generic_instantiation_limit_reported {
+		t.generic_instantiation_limit_reported = true
 	}
 	for warning in batch.alloc_warnings {
 		t.alloc_warnings << warning

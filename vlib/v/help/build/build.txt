@@ -109,6 +109,19 @@ NB: the build flags are shared with the run command too:
     Set the maximum interpreter steps for each compile-time expression.
     The default is 1000000. A computation that exceeds the limit is a compile error.
 
+  -max-generic-instances <n>
+    Cap the number of distinct generic specializations in one compilation at <n>
+    (default 4096). Exceeding the cap is a compile error that names the limit;
+    raise it with a larger value when a program legitimately needs more instances.
+
+  -M <file>
+    Write a make-compatible dependency rule to <file> for the primary input file,
+    with the watched source closure of this build (V sources, embedded resources
+    and native inputs) as prerequisites. Paths with spaces are escaped for make,
+    and the target is derived from the input name (for example `main.o` for `main.v`).
+    This uses the same source closure as `-dump-files`; C compiler dependency flags
+    can still be passed through `-cflags`.
+
   -o <output>, -output <output>
     Force V to output the executable in a specific location
     (relative to the current working directory if not absolute).
