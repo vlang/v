@@ -77,3 +77,31 @@ fn test_map_alias_clone_can_replace_struct_entries() {
 	assert scope.len == 1
 	assert scope['root'].text == 'original'
 }
+
+fn update_cloned_entries(items map[string][]int) map[string][]int {
+	mut copy := items.clone()
+	copy.delete('a')
+	copy.reserve(4)
+	copy['b'] = [2]
+	assert copy.keys() == ['b']
+	assert copy.values() == [[2]]
+	snapshot := copy.clone()
+	copy.clear()
+	copy['c'] = [3]
+	assert snapshot == {
+		'b': [2]
+	}
+	return copy
+}
+
+fn test_builtin_map_methods_preserve_cloned_entry_storage() {
+	items := {
+		'a': [1]
+	}
+	assert update_cloned_entries(items) == {
+		'c': [3]
+	}
+	assert items == {
+		'a': [1]
+	}
+}
