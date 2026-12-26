@@ -16,10 +16,12 @@ fn main() {
 		out := deflate.compress(data, level: level)!
 		eprintln("END \${level}")
 		assert out.len > 0
+		assert !out.flags.has(.is_slice)
 		eprintln("BEGIN GZIP \${level}")
 		gz := deflate.compress(data, format: .gzip, level: level)!
 		eprintln("END GZIP \${level}")
 		assert gz.len > 0
+		assert !gz.flags.has(.is_slice)
 		assert data[0] == `h`
 	}
 }
