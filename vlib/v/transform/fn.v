@@ -17785,7 +17785,10 @@ fn (mut t Transformer) lower_string_count_call(node Node, fn_node Node) ?NodeId 
 	loop_body << elem_decl
 	t.drain_pending(mut loop_body)
 	inc := t.make_assign_op(t.make_ident(result_name), t.make_int_literal(1), .plus_assign)
-	loop_body << t.make_if(predicate, t.make_block([inc]), t.make_empty())
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	loop_body << t.make_if_with_skip_ownership_drops(predicate, t.make_block_skip_scope_drops([
+		inc,
+	]), t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, node)
 	t.pending_stmts << prefix
 	return t.make_ident(result_name)
