@@ -356,8 +356,10 @@ mut:
 	return_element  Scalar
 	return_fixed    int = -1
 	return_bindings []ReturnBinding
-	return_record   string
-	inline_exit     InlineExit
+	// Branch tails that supply the slots of a named return.
+	return_arms   []flat.NodeId
+	return_record string
+	inline_exit   InlineExit
 	// in_literal is set while the body of a function literal is checked.
 	in_literal        bool
 	inline_steps_left int

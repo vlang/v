@@ -388,6 +388,11 @@ fn (mut g Generator) last_value(children []flat.NodeId, mut state State) !Value 
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
 	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
 	if last.kind == .comptime_if { return g.comptime_value(last, mut state) }
+	if children.last() in g.return_arms && !g.ends_program(last, state) {
+		g.check_named_return(last, mut state)!
+		state.path = 'false'
+		return Value{ typ: .void }
+	}
 	if last.kind == .block && last.value == 'comma_exprs' && !g.in_contract {
 		// A branch can supply several results to a return or an assignment.
 		operands := g.a.children_of(last).map(g.a.child(g.a.node(it), 0))
