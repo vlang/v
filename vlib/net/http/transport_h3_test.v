@@ -157,7 +157,7 @@ fn test_evict_oldest_idle_locked_never_evicts_a_busy_h3_conn() {
 // meaningfully (h3_mux_conn_test.v's fake-transport tests cover the
 // threading/dispatch behavior downstream of it) -- what IS deterministic
 // and worth covering directly is this file's own pure pieces: the default
-// SETTINGS this client advertises, and h3_now_ms's monotonicity.
+// SETTINGS this client advertises, and h3_now_ns's monotonicity.
 
 fn test_h3_default_own_settings_carries_the_two_qpack_parameters() {
 	settings := h3_default_own_settings()
@@ -166,10 +166,23 @@ fn test_h3_default_own_settings_carries_the_two_qpack_parameters() {
 	assert quic.qpack_blocked_streams_from_settings(settings) == h3_default_own_qpack_blocked_streams
 }
 
-fn test_h3_now_ms_is_monotonically_non_decreasing() {
-	a := h3_now_ms()
-	b := h3_now_ms()
+fn test_h3_now_ns_is_monotonically_non_decreasing() {
+	before := time.sys_mono_now()
+	a := h3_now_ns()
+	b := h3_now_ns()
+	assert a >= before
 	assert b >= a
+	assert b <= time.sys_mono_now()
+}
+
+fn test_h3_driver_wait_uses_nanoseconds_and_bounds_read_time() {
+	now := u64(1_000_000_000)
+	typical := 50 * time.millisecond
+	assert h3_driver_next_wait(none, now, typical) == typical
+	assert h3_driver_next_wait(now + 100_000_000, now, typical) == typical
+	assert h3_driver_next_wait(now + 2_500_000, now, typical) == 2500 * time.microsecond
+	assert h3_driver_next_wait(now, now, typical) == time.millisecond
+	assert h3_driver_next_wait(now - 1, now, typical) == time.millisecond
 }
 
 fn test_h3_udp_conn_transport_read_reports_the_underlying_close() {

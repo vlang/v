@@ -180,7 +180,7 @@ mut:
 	processed_first_server_packet bool
 	retry_scid                    ?[]u8
 
-	handshake            &Tls13ClientHandshake
+	handshake            ?&Tls13ClientHandshake
 	handshake_completion &HandshakeCompletionState
 	pn_spaces            &QuicPacketNumberSpaces
 
@@ -218,6 +218,13 @@ mut:
 	initial_crypto_send_offset u64
 	pending_initial_crypto     ?[]u8
 	pending_handshake_crypto   ?[]u8
+	// Server-role state used by accept() and QuicListener.
+	server_handshake       ?&Tls13ServerHandshake
+	server_accept_params   ?ServerHandshakeParams
+	server_negotiated_alpn string
+	amplification          AntiAmplificationLimiter
+	resources_freed        bool
+	handshake_done_pending bool
 
 	loss_detection     &QuicLossDetectionTimer
 	congestion_control NewRenoCongestionControl
@@ -318,6 +325,17 @@ struct PendingClose {
 	is_application_error bool
 }
 
+// connection_id returns this connection's own SCID as a string key for
+// callers outside module quic (e.g. net.http's H3Server peer table).
+pub fn (c &QuicConn) connection_id() string {
+	return c.scid.bytestr()
+}
+
+// client_handshake returns the client-side TLS handshake state.
+fn (c &QuicConn) client_handshake() &Tls13ClientHandshake {
+	return c.handshake or { panic('quic: missing client handshake') }
+}
+
 // state reports which of RFC 9000's connection lifecycle states this
 // connection is currently in.
 pub fn (c &QuicConn) state() ConnectionState {
@@ -336,7 +354,13 @@ pub fn (c &QuicConn) role() QuicRole {
 // handshake completes, so a caller checking this after handshake_confirmed
 // always gets a value, never none).
 pub fn (c &QuicConn) negotiated_alpn() ?string {
-	return c.handshake.negotiated_alpn()
+	if h := c.handshake {
+		return h.negotiated_alpn()
+	}
+	if c.server_negotiated_alpn == '' {
+		return none
+	}
+	return c.server_negotiated_alpn
 }
 
 // -------------------------------------------------------------------------
@@ -354,7 +378,7 @@ pub fn (c &QuicConn) negotiated_alpn() ?string {
 // has_send/has_recv distinction through every call site).
 fn (mut c QuicConn) ensure_stream_windows(id StreamId) {
 	if id.value !in c.stream_send_windows {
-		limit := initial_send_limit_for_stream(id, c.role, c.handshake.peer_transport_parameters)
+		limit := initial_send_limit_for_stream(id, c.role, c.peer_transport_parameters())
 		mut w := new_flow_control_window(limit)
 		c.stream_send_windows[id.value] = &w
 	}
@@ -476,7 +500,16 @@ pub fn (mut c QuicConn) read_stream(stream_id u64) ![]u8 {
 // free releases TLS resources when the caller is done using the connection.
 // It is safe to call more than once. It does not send a CONNECTION_CLOSE frame.
 pub fn (mut c QuicConn) free() {
-	c.handshake.free()
+	if c.resources_freed {
+		return
+	}
+	c.resources_freed = true
+	if mut h := c.handshake {
+		h.free()
+	}
+	if mut sh := c.server_handshake {
+		sh.free()
+	}
 }
 
 // close requests a graceful, application-initiated shutdown. Like
@@ -581,6 +614,9 @@ pub fn (mut c QuicConn) poll(incoming ?[]u8, now u64) !PollResult {
 		return result
 	}
 	if data := incoming {
+		if c.role == .server && c.state != .draining {
+			c.amplification.note_received(u64(data.len))
+		}
 		c.process_datagram(data, now, mut result) or {
 			code := if err.code() != 0 { u64(err.code()) } else { quic_error_protocol_violation }
 			c.close_with_error(code, err.msg(), false, now, mut result)
@@ -635,7 +671,7 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 
 	if c.state == .handshaking || c.state == .established {
 		mut timeout_result := LossTimeoutResult{}
-		if deadline, space, is_pto := c.loss_detection.next_timer(c.handshake_completion.is_confirmed(),
+		if deadline, space, is_pto := c.loss_detection.next_timer(c.is_handshake_confirmed(),
 			c.effective_max_ack_delay(), c.unvalidated_probe_space()) {
 			if now >= deadline {
 				timeout_result = c.loss_detection.fire_timer(now, space, is_pto)
@@ -685,6 +721,9 @@ fn (mut c QuicConn) process_datagram(datagram []u8, now u64, mut result PollResu
 	if c.state == .draining {
 		return
 	}
+	if c.role == .server && is_undersized_initial_datagram(datagram) {
+		return
+	}
 	packets := split_coalesced_datagram(datagram) or { return }
 	for p in packets {
 		c.process_one_packet(p, now, mut result)!
@@ -715,13 +754,17 @@ fn (mut c QuicConn) process_one_packet(p CoalescedPacket, now u64, mut result Po
 	}
 	version := (u32(p.bytes[1]) << 24) | (u32(p.bytes[2]) << 16) | (u32(p.bytes[3]) << 8) | u32(p.bytes[4])
 	if version == 0 {
-		c.process_version_negotiation(p.bytes)!
+		if c.role == .client {
+			c.process_version_negotiation(p.bytes)!
+		}
 		return
 	}
 	header, offset := parse_long_header(p.bytes) or { return }
 	match header.typ {
 		.retry {
-			c.process_retry(p.bytes, now)!
+			if c.role == .client {
+				c.process_retry(p.bytes, now)!
+			}
 		}
 		.initial {
 			c.process_initial_or_handshake(.initial, p.bytes, header, offset, now, mut result)!
@@ -753,7 +796,8 @@ fn (mut c QuicConn) process_retry(raw []u8, now u64) ! {
 	c.processed_first_server_packet = true
 	c.retry_scid = retry.scid.clone()
 	c.dcid = retry.scid.clone()
-	c.peer_scid = retry.scid.clone()
+	// Only the authenticated Initial fixes the server's connection ID.
+	// The Retry SCID is transient and is checked separately via the transport parameters.
 	c.token = retry.retry_token.clone()
 
 	// RFC 9001 §5.2: Initial secrets change to key off the new DCID, and the
@@ -792,7 +836,9 @@ fn (mut c QuicConn) process_initial_or_handshake(space QuicPacketNumberSpace, ra
 	// well-encrypted Initial packet with an ARBITRARY destination CID and
 	// have it accepted as if it were a legitimate reply, redirecting the
 	// client's subsequent packets.
-	if header.dcid != c.scid {
+	// Before the first server flight the client only knows its chosen DCID.
+	if header.dcid != c.scid
+		&& !(c.role == .server && space == .initial && header.dcid == c.original_dcid) {
 		return
 	}
 	// RFC 9000 §7.2 (verbatim): "Once a client has received a valid Initial
@@ -810,7 +856,7 @@ fn (mut c QuicConn) process_initial_or_handshake(space QuicPacketNumberSpace, ra
 	// wording, even though Handshake-space forgery isn't practically
 	// exploitable the same way (those keys derive from the real ECDHE
 	// shared secret).
-	if c.peer_scid.len != 0 && header.scid != c.peer_scid {
+	if (c.role == .server || c.peer_scid.len != 0) && header.scid != c.peer_scid {
 		return
 	}
 	// Deliberately an if/else STATEMENT with an explicit assignment in each
@@ -826,9 +872,13 @@ fn (mut c QuicConn) process_initial_or_handshake(space QuicPacketNumberSpace, ra
 	// worked around at the call site once it's an if-expression.
 	mut keys := QuicPacketProtectionKeys{}
 	if space == .initial {
-		keys = c.initial_keys_server
+		keys = if c.role == .server { c.initial_keys_client } else { c.initial_keys_server }
 	} else {
-		keys = c.handshake_keys_server or { return }
+		if c.role == .server {
+			keys = c.handshake_keys_client or { return }
+		} else {
+			keys = c.handshake_keys_server or { return }
+		}
 	}
 	mut packet := raw.clone()
 	largest_pn := if space == .initial {
@@ -852,7 +902,13 @@ fn (mut c QuicConn) process_initial_or_handshake(space QuicPacketNumberSpace, ra
 	// restarts the idle timer, not just an ack-eliciting one -- see
 	// idle_timeout.v's own doc comment.
 	c.idle_timeout.note_packet_received(now)
-	if c.peer_scid.len == 0 {
+	if c.role == .server && space == .handshake {
+		c.amplification.mark_validated()
+		if !c.initial_keys_discarded {
+			c.discard_initial_keys(now)
+		}
+	}
+	if c.role == .client && c.peer_scid.len == 0 {
 		// RFC 9000 §7.2: upon first receiving a packet from the server, the
 		// client MUST use its Source Connection ID as the Destination
 		// Connection ID for subsequent packets. Done only after a
@@ -887,6 +943,10 @@ fn (mut c QuicConn) process_initial_or_handshake(space QuicPacketNumberSpace, ra
 	for frame in frames {
 		c.dispatch_pre_confirm_frame(space, frame, now, mut result)!
 	}
+	if c.role == .server && c.state == .handshaking && c.is_handshake_confirmed() {
+		c.on_handshake_confirmed(now, mut result)
+		c.handshake_done_pending = true
+	}
 }
 
 // note_one_rtt_processing_failed is called from EVERY failure point in
@@ -918,6 +978,10 @@ fn (mut c QuicConn) note_one_rtt_processing_failed(raw []u8, now u64, mut result
 }
 
 fn (mut c QuicConn) process_one_rtt_packet(raw []u8, now u64, mut result PollResult) ! {
+	// A server must not process 1-RTT packets before verifying the client's Finished.
+	if c.role == .server && !c.is_handshake_confirmed() {
+		return
+	}
 	mut read_keys := c.app_read_keys or {
 		c.note_one_rtt_processing_failed(raw, now, mut result)
 		return
@@ -1121,7 +1185,7 @@ fn (mut c QuicConn) dispatch_one_rtt_frame(frame QuicFrame, now u64, mut result 
 				return error('quic: PROTOCOL_VIOLATION: server received HANDSHAKE_DONE (RFC 9000 §19.20)')
 			}
 			c.handshake_completion.mark_handshake_done_received()
-			if c.handshake_completion.is_confirmed() {
+			if c.is_handshake_confirmed() {
 				c.on_handshake_confirmed(now, mut result)
 			}
 		}
@@ -1384,14 +1448,14 @@ fn (mut c QuicConn) handle_stop_sending_frame(frame StopSendingFrame) {
 }
 
 fn (mut c QuicConn) handle_ack_frame(space QuicPacketNumberSpace, frame AckFrame, now u64) {
-	handshake_confirmed := c.handshake_completion.is_confirmed()
+	handshake_confirmed := c.is_handshake_confirmed()
 	max_ack_delay := c.effective_max_ack_delay()
 	// on_ack_received's own doc comment: "ack_delay_exponent is the PEER's
 	// own ack_delay_exponent transport parameter" -- this ACK frame's raw
 	// ack_delay field was encoded by the peer using ITS advertised value
 	// (RFC 9000 §18.2), not ours, and not the RFC's own default-if-absent
 	// value unconditionally.
-	peer_ack_delay_exponent := c.handshake.peer_transport_parameters.ack_delay_exponent or {
+	peer_ack_delay_exponent := c.peer_transport_parameters().ack_delay_exponent or {
 		default_ack_delay_exponent
 	}
 
@@ -1473,7 +1537,11 @@ fn (mut c QuicConn) pump_handshake_messages(space QuicPacketNumberSpace) ! {
 		}
 		msg, n := parse_handshake_message(remaining)!
 		framed := remaining[..n].clone()
-		c.dispatch_handshake_message(msg, framed)!
+		if c.role == .server {
+			c.dispatch_server_handshake_message(space, msg, framed)!
+		} else {
+			c.dispatch_handshake_message(msg, framed)!
+		}
 		cursor += u64(n)
 	}
 	if space == .initial {
@@ -1484,10 +1552,11 @@ fn (mut c QuicConn) pump_handshake_messages(space QuicPacketNumberSpace) ! {
 }
 
 fn (mut c QuicConn) dispatch_handshake_message(msg HandshakeMessage, framed []u8) ! {
-	state := c.handshake.state()
+	mut hs := c.client_handshake()
+	state := hs.state()
 	match state {
 		.wait_server_hello {
-			reply := c.handshake.process_server_hello_or_retry(msg, framed)!
+			reply := hs.process_server_hello_or_retry(msg, framed)!
 			match reply {
 				ClientHelloRetry {
 					c.pending_initial_crypto = reply.client_hello
@@ -1499,8 +1568,8 @@ fn (mut c QuicConn) dispatch_handshake_message(msg HandshakeMessage, framed []u8
 			}
 		}
 		.wait_encrypted_extensions {
-			c.handshake.process_encrypted_extensions(msg, framed, c.peer_scid, c.original_dcid, c.retry_scid)!
-			peer_params := c.handshake.peer_transport_parameters
+			hs.process_encrypted_extensions(msg, framed, c.peer_scid, c.original_dcid, c.retry_scid)!
+			peer_params := c.peer_transport_parameters()
 			c.conn_send_window.raise_limit(peer_params.initial_max_data or { u64(0) })
 			c.peer_max_streams_bidi = peer_params.initial_max_streams_bidi or { u64(0) }
 			c.peer_max_streams_uni = peer_params.initial_max_streams_uni or { u64(0) }
@@ -1509,13 +1578,13 @@ fn (mut c QuicConn) dispatch_handshake_message(msg HandshakeMessage, framed []u8
 			}
 		}
 		.wait_certificate {
-			c.handshake.process_certificate_or_request(msg, framed)!
+			hs.process_certificate_or_request(msg, framed)!
 		}
 		.wait_certificate_verify {
-			c.handshake.process_certificate_verify(msg, framed)!
+			hs.process_certificate_verify(msg, framed)!
 		}
 		.wait_finished {
-			client_finished, app_secrets := c.handshake.process_finished(msg, framed)!
+			client_finished, app_secrets := hs.process_finished(msg, framed)!
 			c.app_write_keys = derive_packet_protection_keys(app_secrets.client_secret)!
 			c.app_write_secret = app_secrets.client_secret.clone()
 			c.app_write_generation = 0
@@ -1577,9 +1646,13 @@ fn (mut c QuicConn) discard_handshake_keys(now u64) {
 fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 	c.drain_lost_frames(.initial, now, mut result)!
 	if data := c.pending_initial_crypto {
+		frame := encode_crypto_frame(c.initial_crypto_send_offset, data)!
+		if !c.can_send_datagram(.initial, frame.len) {
+			return
+		}
 		result.outgoing << c.send_frames(.initial, [
 			&SentFrame{
-				bytes: encode_crypto_frame(c.initial_crypto_send_offset, data)!
+				bytes: frame
 			},
 		], now)!
 		c.initial_crypto_send_offset += u64(data.len)
@@ -1595,6 +1668,9 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 	if !c.initial_keys_discarded && !c.initial_received.is_empty()
 		&& c.initial_ack_eliciting_pending {
 		ack_frame := c.build_ack_frame_for(.initial)!
+		if !c.can_send_datagram(.initial, ack_frame.len) {
+			return
+		}
 		datagram := c.build_initial_packet(ack_frame, false, now)!
 		c.note_ack_sent(.initial)
 		result.outgoing << datagram
@@ -1613,6 +1689,9 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 			// Read-only view: encode_crypto_frame does not retain `chunk`.
 			chunk := unsafe { data[offset..end] }
 			crypto_frame := encode_crypto_frame(c.handshake_crypto_send_offset, chunk)!
+			if !c.can_send_datagram(.handshake, crypto_frame.len) {
+				return
+			}
 			c.handshake_crypto_send_offset += u64(chunk.len)
 			offset = end
 			// Keep the queued remainder in step with what was actually
@@ -1631,11 +1710,14 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 		}
 		c.handshake_completion.mark_own_finished_sent()
 	}
-	if hs_keys := c.handshake_keys_client {
+	if hs_keys := c.own_handshake_keys() {
 		_ := hs_keys
 		if !c.handshake_keys_discarded && !c.handshake_received.is_empty()
 			&& c.handshake_ack_eliciting_pending {
 			ack_frame := c.build_ack_frame_for(.handshake)!
+			if !c.can_send_datagram(.handshake, ack_frame.len) {
+				return
+			}
 			datagram := c.build_handshake_packet(ack_frame, false, now)!
 			c.note_ack_sent(.handshake)
 			result.outgoing << datagram
@@ -1644,6 +1726,17 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 	}
 
 	if _ := c.app_write_keys {
+		if c.role == .server && !c.is_handshake_confirmed() {
+			return
+		}
+		if c.handshake_done_pending {
+			result.outgoing << c.send_frames(.application_data, [
+				&SentFrame{
+					bytes: encode_handshake_done_frame()!
+				},
+			], now)!
+			c.handshake_done_pending = false
+		}
 		if !c.app_received.is_empty() && c.app_ack_eliciting_pending {
 			ack_frame := c.build_ack_frame_for(.application_data)!
 			datagram := c.build_one_rtt_packet(ack_frame, false, now)!
@@ -1919,7 +2012,7 @@ fn (mut c QuicConn) track_current_dcid() {
 	// transport parameter has sequence number 1; it counts toward
 	// active_connection_id_limit and is retired like any other, even though
 	// this endpoint never migrates to that address.
-	if pa := c.handshake.peer_transport_parameters.preferred_address {
+	if pa := c.peer_transport_parameters().preferred_address {
 		if pa.connection_id.len > 0 && 1 !in c.peer_cids {
 			c.peer_cids[1] = PeerConnectionId{
 				cid:   pa.connection_id.clone()
@@ -2144,7 +2237,7 @@ fn (mut c QuicConn) drain_lost_frames(space QuicPacketNumberSpace, now u64, mut 
 			continue
 		}
 		if packet.len > 0 && size + frame.bytes.len > max_control_frame_payload {
-			if space == .application_data && !c.one_rtt_packet_fits(size) {
+			if !c.can_send_datagram(space, size) || (space == .application_data && !c.one_rtt_packet_fits(size)) {
 				packet << lost[i..]
 				sent.lost = packet
 				return
@@ -2157,7 +2250,7 @@ fn (mut c QuicConn) drain_lost_frames(space QuicPacketNumberSpace, now u64, mut 
 		size += frame.bytes.len
 	}
 	if packet.len > 0 {
-		if space == .application_data && !c.one_rtt_packet_fits(size) {
+		if !c.can_send_datagram(space, size) || (space == .application_data && !c.one_rtt_packet_fits(size)) {
 			sent.lost = packet
 			return
 		}
@@ -2300,8 +2393,11 @@ fn (mut c QuicConn) build_initial_packet(payload []u8, is_ack_eliciting bool, no
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
 	header << pn_bytes
 
-	protected :=
-		protect_packet(header, .long, pn, pn_length, padded_payload, c.initial_keys_client)!
+	keys := if c.role == .server { c.initial_keys_server } else { c.initial_keys_client }
+	protected := protect_packet(header, .long, pn, pn_length, padded_payload, keys)!
+	if c.role == .server {
+		c.amplification.note_sent(u64(protected.len))!
+	}
 
 	c.loss_detection.on_packet_sent(.initial, pn, u64(protected.len), is_ack_eliciting, true, now)
 	c.congestion_control.on_packet_sent_cc(u64(protected.len))
@@ -2312,7 +2408,7 @@ fn (mut c QuicConn) build_initial_packet(payload []u8, is_ack_eliciting bool, no
 }
 
 fn (mut c QuicConn) build_handshake_packet(payload []u8, is_ack_eliciting bool, now u64) !QuicDatagram {
-	keys := c.handshake_keys_client or {
+	keys := c.own_handshake_keys() or {
 		return error('quic: internal error: no Handshake write keys available yet')
 	}
 
@@ -2331,6 +2427,9 @@ fn (mut c QuicConn) build_handshake_packet(payload []u8, is_ack_eliciting bool, 
 	header << pn_bytes
 
 	protected := protect_packet(header, .long, pn, pn_length, payload, keys)!
+	if c.role == .server {
+		c.amplification.note_sent(u64(protected.len))!
+	}
 
 	in_flight := is_ack_eliciting
 	c.loss_detection.on_packet_sent(.handshake, pn, u64(protected.len), is_ack_eliciting, in_flight, now)
@@ -2341,9 +2440,11 @@ fn (mut c QuicConn) build_handshake_packet(payload []u8, is_ack_eliciting bool, 
 
 	// RFC 9001 §4.9.1: discard Initial keys once the first Handshake-space
 	// packet has been sent.
-	c.handshake_completion.mark_sent_first_handshake_packet()
-	if c.handshake_completion.should_discard_initial_keys() && !c.initial_keys_discarded {
-		c.discard_initial_keys(now)
+	if c.role == .client {
+		c.handshake_completion.mark_sent_first_handshake_packet()
+		if c.handshake_completion.should_discard_initial_keys() && !c.initial_keys_discarded {
+			c.discard_initial_keys(now)
+		}
 	}
 	return QuicDatagram{
 		bytes: protected
@@ -2421,7 +2522,7 @@ fn (mut c QuicConn) send_pto_probe(space QuicPacketNumberSpace, now u64, mut res
 			if c.handshake_keys_discarded {
 				return
 			}
-			_ := c.handshake_keys_client or { return }
+			_ := c.own_handshake_keys() or { return }
 		}
 		.application_data {
 			_ := c.app_write_keys or { return }
@@ -2438,10 +2539,19 @@ fn (mut c QuicConn) send_pto_probe(space QuicPacketNumberSpace, now u64, mut res
 	}
 	frames := sent.oldest_unacked()
 	if frames.len > 0 {
+		mut size := 0
+		for frame in frames {
+			size += frame.bytes.len
+		}
+		if !c.can_send_datagram(space, size) {
+			return
+		}
 		result.outgoing << c.send_frames(space, frames, now)!
 		return
 	}
-	result.outgoing << c.build_packet(space, encode_varint(frame_type_ping)!, true, now)!
+	if c.can_send_datagram(space, 1) {
+		result.outgoing << c.build_packet(space, encode_varint(frame_type_ping)!, true, now)!
+	}
 }
 
 // closing_or_draining_deadline computes the RFC 9000 §10.2 closing/draining
@@ -2517,7 +2627,7 @@ fn (mut c QuicConn) close_with_error(error_code u64, reason string, is_applicati
 	// retransmission, so getting this right once here is sufficient).
 	mut wire_is_application_error := is_application_error
 	mut wire_reason := reason
-	if c.app_write_keys == none {
+	if c.app_write_keys == none || (c.role == .server && !c.is_handshake_confirmed()) {
 		wire_is_application_error = false
 		wire_reason = ''
 	}
@@ -2548,14 +2658,22 @@ fn (mut c QuicConn) close_with_error(error_code u64, reason string, is_applicati
 
 fn (mut c QuicConn) build_best_effort_close_packet(frame []u8, now u64) !QuicDatagram {
 	if _ := c.app_write_keys {
-		return c.build_one_rtt_packet(frame, false, now)
+		if c.role == .client || c.is_handshake_confirmed() {
+			return c.build_one_rtt_packet(frame, false, now)
+		}
 	}
 	if !c.handshake_keys_discarded {
-		if _ := c.handshake_keys_client {
+		if _ := c.own_handshake_keys() {
+			if !c.can_send_datagram(.handshake, frame.len) {
+				return error('quic: not enough amplification budget for CONNECTION_CLOSE')
+			}
 			return c.build_handshake_packet(frame, false, now)
 		}
 	}
 	if !c.initial_keys_discarded {
+		if !c.can_send_datagram(.initial, frame.len) {
+			return error('quic: not enough amplification budget for CONNECTION_CLOSE')
+		}
 		return c.build_initial_packet(frame, false, now)
 	}
 	return error('quic: no packet protection keys available to send CONNECTION_CLOSE')
@@ -2569,7 +2687,7 @@ fn (c &QuicConn) effective_max_ack_delay() time.Duration {
 	if !c.handshake_completion.is_complete() {
 		return time.Duration(0)
 	}
-	v := c.handshake.peer_transport_parameters.max_ack_delay or { default_max_ack_delay_ms }
+	v := c.peer_transport_parameters().max_ack_delay or { default_max_ack_delay_ms }
 	return time.Duration(i64(v) * i64(time.millisecond))
 }
 
@@ -2588,7 +2706,7 @@ fn (c &QuicConn) effective_max_ack_delay() time.Duration {
 // `u64(timeout)` was correct all along; the real, adjacent bug was in
 // `closing_or_draining_deadline`, which had the identical mistake.)
 fn (c &QuicConn) idle_timeout_deadline() ?u64 {
-	peer_max := c.handshake.peer_transport_parameters.max_idle_timeout or { u64(0) }
+	peer_max := c.peer_transport_parameters().max_idle_timeout or { u64(0) }
 	timeout := effective_idle_timeout(c.own_max_idle_timeout_ms, peer_max) or { return none }
 	baseline := c.idle_timeout.last_reset or { c.connection_start }
 	return baseline + u64(timeout)
@@ -2600,10 +2718,10 @@ fn (c &QuicConn) idle_timeout_deadline() ?u64 {
 // and otherwise the space of the anti-deadlock probe: Handshake once this
 // client has Handshake keys, Initial before (RFC 9002 §6.2.2.1).
 fn (c &QuicConn) unvalidated_probe_space() ?QuicPacketNumberSpace {
-	if c.role == .server || c.handshake_ack_received || c.handshake_completion.is_confirmed() {
+	if c.role == .server || c.handshake_ack_received || c.is_handshake_confirmed() {
 		return none
 	}
-	if _ := c.handshake_keys_client {
+	if _ := c.own_handshake_keys() {
 		if !c.handshake_keys_discarded {
 			return .handshake
 		}
@@ -2625,7 +2743,7 @@ fn (mut c QuicConn) compute_next_timeout() ?u64 {
 			deadline = c.closing_deadline
 		}
 		.handshaking, .established {
-			if t, _ := c.loss_detection.next_timeout(c.handshake_completion.is_confirmed(),
+			if t, _ := c.loss_detection.next_timeout(c.is_handshake_confirmed(),
 				c.effective_max_ack_delay(), c.unvalidated_probe_space()) {
 				deadline = t
 			}
