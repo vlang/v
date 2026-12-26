@@ -159,6 +159,8 @@ fn C.sqlite3_close(&C.sqlite3) i32
 
 fn C.sqlite3_busy_timeout(db &C.sqlite3, ms i32) i32
 
+fn C.sqlite3_interrupt(db &C.sqlite3)
+
 fn C.sqlite3_last_insert_rowid(&C.sqlite3) i64
 
 //
@@ -649,6 +651,14 @@ pub fn (mut db DB) create_table(table_name string, columns []string) ! {
 // (see https://www.sqlite.org/c3ref/busy_timeout.html)
 pub fn (db &DB) busy_timeout(ms int) int {
 	return C.sqlite3_busy_timeout(db.conn, ms)
+}
+
+// interrupt requests cancellation of running statements. Another thread can
+// call it while the connection stays open. It has no effect when the connection
+// is idle and may arrive too late to stop a statement that is almost finished.
+// (see https://www.sqlite.org/c3ref/interrupt.html)
+pub fn (db &DB) interrupt() {
+	C.sqlite3_interrupt(db.conn)
 }
 
 // synchronization_mode sets disk synchronization mode, which controls how

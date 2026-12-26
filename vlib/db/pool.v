@@ -221,12 +221,11 @@ pub fn (mut p Pool) acquire() !&Conn {
 	return p.acquire_ctx(mut ctx)
 }
 
-// acquire_ctx returns a fresh handle like acquire, but stops waiting when ctx is
-// canceled or its deadline passes. Cancellation covers waiting for pool capacity
-// and the checkout checks; it does not interrupt a query that is already running,
-// because Driver has no interrupt hook. With acquire_budget set, the wait for
-// capacity/checkout is also bounded; with max_waiters set, excess callers fail
-// fast with `db: pool wait queue full` instead of queuing.
+// acquire_ctx stops waiting for capacity or checkout when the context is
+// canceled or its deadline passes. The pool's acquire_budget also bounds
+// this wait. With max_waiters set, excess callers get "db: pool wait queue full".
+// Context-aware exec methods can also interrupt a running query if the driver
+// implements InterruptDriver.
 pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
 	budget := time.new_stopwatch()
 	for {
