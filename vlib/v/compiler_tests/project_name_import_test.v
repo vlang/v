@@ -166,7 +166,7 @@ fn test_a_program_named_like_a_library_still_imports_the_library() {
 		'mylib/greet/greet.v':              module_source('greet', 'library greet')
 		'mylib/examples/demo/v.mod':        mylib_manifest
 		'mylib/examples/demo/main.v':       mylib_user
-		'mylib/examples/demo/greet/tool.v': 'module main\n\nfn main() {}\n'
+		'mylib/examples/demo/greet/tool.v': "/*\nmodule greet\n*/\nmodule main\n\nfn main() {\n\tprintln('example:\nmodule greet\n')\n}\n"
 		'app/v.mod':                        mylib_manifest
 		'app/main.v':                       mylib_user
 		'app/greet/greet.v':                module_source('greet', 'app greet')
