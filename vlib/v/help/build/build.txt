@@ -216,6 +216,12 @@ NB: the build flags are shared with the run command too:
     -prealloc or -freestanding keep the index bounds checks only.
     Explicit `C.malloc`/`C.free` calls keep using the C heap and are not tracked.
 
+  -static-analysis, -static-analysis=yes, -static-analysis=no
+    Check the primary source file (off by default). The pass tracks simple
+    constant integer facts and emits warnings for division or remainder by literal
+    zero and negative constant shift counts, without changing generated code.
+    Use `-static-analysis=no` to explicitly disable the pass.
+
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
     `mut`/`shared`/`atomic` in function and method signatures remain unchanged.

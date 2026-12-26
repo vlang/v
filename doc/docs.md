@@ -11787,6 +11787,14 @@ from memory has lost its origin.
 > [!NOTE]
 > This is work in progress.
 
+### Static analysis lint
+
+Run `v -static-analysis -check main.v` to check the primary source file.
+This optional pass tracks simple integer constants and warns about division or
+remainder by literal zero and negative constant shift counts. It leaves autofree
+insertion and generated code unchanged. The pass is off by default. Use
+`-static-analysis=no` to disable it explicitly.
+
 ## Structs with reference fields
 
 Structs with references require explicitly setting the initial value to a

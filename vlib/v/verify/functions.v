@@ -201,8 +201,14 @@ fn (g &Generator) collect_function_mode(id flat.NodeId, opaque_generics bool) !F
 					}
 					continue
 				}
-				if body.len > 0 || child.children_count != 1 {
+				if body.len > 0 || child.children_count !in [1, 2] {
 					return g.failure(child, 'unsupported function contract')
+				}
+				if child.children_count == 2 {
+					message := g.a.child_node(child, 1)
+					if message.kind != .string_literal || message.children_count != 0 {
+						return g.failure(message, 'unsupported function contract message')
+					}
 				}
 				match child.value {
 					'decreases' {}
