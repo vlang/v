@@ -66,6 +66,18 @@ change, idle connections stay open.
 `stats()` reports open, idle, in-use, and waiting connections. Negative count limits
 are normalized to zero.
 
+`PoolConfig` also offers opt-in admission controls: `acquire_budget` bounds how long
+an acquire may wait for capacity and checkout (zero means unlimited; expiry returns
+`db: pool acquire budget exceeded`), and `max_waiters` bounds the FIFO wait queue
+(zero means unlimited; a full queue returns `db: pool wait queue full` and increments
+`PoolStats.overload_count` instead of blocking). Context cancellation and deadlines
+still take precedence, and the pool cannot interrupt a running query or a blocked
+`DriverFactory.connect`. The pool discards expired connections at the final handoff.
+It retries a reused connection. If a new connection already exceeded its lifetime,
+acquisition returns `db: pool lease expired` to avoid an endless reconnect loop.
+With `track_stage_timings` enabled, `stats()` also accumulates `wait_ns`, `validate_ns`
+and `connect_ns`. These stay zero by default.
+
 Implement `DriverFactory.connect() !&Driver` to use a third-party driver with `new_pool`,
 `new_db`, or the named registry described below. The factory must support concurrent calls
 and return an independent physical connection each time. `Pool.acquire()` and `DB.acquire()`
