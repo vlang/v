@@ -1775,6 +1775,17 @@ fn (g &FlatGen) export_fn_c_abi_decl(module_name string, name string) ?flat.Node
 	return none
 }
 
+// export_fn_c_abi_decl_of_other_module returns the `fn C.name()` declaration that
+// export_fn_c_abi_key found, when a module other than the exporting one has it.
+fn (g &FlatGen) export_fn_c_abi_decl_of_other_module(module_name string, name string) ?flat.Node {
+	key := g.export_fn_c_abi_key(module_name, name) or { return none }
+	owner, c_name := key.split_once('\x01') or { return none }
+	idx := g.export_c_abi_decls[export_c_abi_lookup_key(owner, c_name.trim_string_left('C.'))] or {
+		return none
+	}
+	return g.a.nodes[int(idx)]
+}
+
 fn (g &FlatGen) export_fn_uses_c_abi(module_name string, name string) bool {
 	if _ := g.export_fn_c_abi_decl(module_name, name) {
 		return true
@@ -6597,7 +6608,9 @@ fn (mut g FlatGen) export_wrapper_arg_names(node flat.Node) []string {
 // explicitly when forwarding into the V implementation; keep the public C type.
 fn (mut g FlatGen) export_wrapper_call_args(node flat.Node, module_name string) []string {
 	mut args := g.export_wrapper_arg_names(node)
-	abi_decl := g.export_fn_c_abi_decl(module_name, node.value) or { return args }
+	abi_decl := g.export_fn_c_abi_decl(module_name, node.value) or {
+		g.export_fn_c_abi_decl_of_other_module(module_name, node.value) or { return args }
+	}
 	mut parameters := []types.Type{}
 	mut parameters_ready := false
 	mut index := 0
@@ -6687,10 +6700,44 @@ fn (mut g FlatGen) write_export_wrapper_params(node flat.Node, module_name strin
 		return
 	}
 	names := g.export_wrapper_arg_names(node)
+	mut declared := []flat.Node{cap: params.len}
+	if abi_decl := g.export_fn_c_abi_decl_of_other_module(module_name, node.value) {
+		for i in 0 .. abi_decl.children_count {
+			child := g.a.child_node(&abi_decl, i)
+			if child.kind == .param {
+				declared << *child
+			}
+		}
+	}
 	for i, param in params {
+		raw_type_id := if i >= declared.len {
+			u32(0)
+		} else if declared[i].typ != 0 {
+			declared[i].typ
+		} else {
+			declared[i].source_value_id()
+		}
+		mut value_type := unalias_type(param)
+		if raw_type_id != 0 {
+			// The prototype comes from this declaration, `param` from the module's last one.
+			declared_type := g.tc.parse_resolution_type(raw_type_id)
+			if declared_type is types.Primitive {
+				value_type = declared_type
+			}
+		}
 		mut ct := g.tc.c_type(param)
+		if value_type is types.Primitive {
+			// An `int` value converts between C `int` and V's `int`. What a pointer or a
+			// callback refers to does not, so the C compiler still reports those.
+			ct = g.c_extern_interop_type_name(value_type) or { g.tc.c_type(value_type) }
+		}
 		if ct.starts_with('fn_ptr:') {
 			ct = g.resolve_fn_ptr_type(ct)
+		}
+		if raw_type_id != 0 {
+			if c_extern_param_needs_const_prefix(declared[i].value, flat.source_type_name(raw_type_id), param) {
+				ct = 'const ${ct}'
+			}
 		}
 		g.write(ct)
 		g.write(' ')
