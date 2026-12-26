@@ -33,6 +33,11 @@ Under manual memory management, free the returned string separately from the bui
 Allocation follows V's current allocator. A string created by `str()` inside an arena retains
 that arena's lifetime; clone it outside the arena if it must survive the arena's release.
 
+For one-shot use under `-gc none`, `unsafe { builder.str_and_free() }` returns an independent
+copy, releases the owned buffer and resets the builder to zero capacity. Ensure that no live
+views refer to the storage being freed. A borrowed slice leaves its parent's buffer intact.
+The returned string still needs to be freed separately.
+
 ## Other string utilities
 
 `pad_left(s, width, pad)`, `pad_right(s, width, pad)`, and `center(s, width, pad)` extend a
