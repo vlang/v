@@ -862,9 +862,11 @@ to `f32` on storage. An explicit `f64` element makes the array `[]f64` even when
 element is `f32`. If the verifier cannot determine the precision or the elements can
 interact through side effects, it keeps the length and leaves the values unknown.
 
-For integer and Boolean arrays, the verifier checks `x in values`, `x !in values` and
-`values.contains(x)`. It also tracks the first match with `values.index(x)` and the last
-with `values.last_index(x)`. Both methods return `-1` when the value is absent.
+For integer, Boolean and floating-point arrays, the verifier checks `x in values`,
+`x !in values` and `values.contains(x)`. It tracks the first match with `values.index(x)`
+and the last with `values.last_index(x)`. Both methods return `-1` when the value is absent.
+For floating-point searches, use the same precision for `x` and the array elements.
+Both signs of zero match each other. A NaN matches nothing, including another NaN.
 The search requires side-effect-free operands and built-in equality without a narrowing
 conversion. With a known upper bound of at most 16 elements, the verifier compares each
 element. If branches select arrays of different lengths, only the selected elements count.
@@ -872,7 +874,8 @@ Membership directly in a literal such as `x in [1, 2, 3]` is checked separately.
 
 For larger arrays and runtime lengths, a successful search requires an in-bounds index
 whose element equals `x`. The verifier uses reads and writes to identify matches, so it
-can prove `values[i] in values` after checking the index. If `x !in values`, a later
+can prove `values[i] in values` after checking the index and ruling out NaN for a
+floating-point element. If `x !in values`, a later
 read from the same array state must differ from `x`. If `values[i] == x` at a checked
 index, the first match is at or before `i` and the last is at or after `i`.
 Writes produce a new array state.

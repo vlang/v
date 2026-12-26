@@ -704,7 +704,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		}
 		if g.escaped_terms[array.term] { g.escaped_terms[term] = true }
 		if known >= 0 {
-			if array.element_type.is_scalar() {
+			if array.element_type.is_scalar() || array.element_type.is_float() {
 				for index in 0 .. known {
 					g.record_array_cell(term, '(bvadd ${array.length} (_ bv${index} ${g.word_bits}))')
 				}
@@ -857,7 +857,9 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 		return
 	}
 	updated := g.array_term(array.element_type, '(store ${array.term} ${index} ${term})')
-	if array.element_type.is_scalar() { g.record_array_cell(updated, index) }
+	if array.element_type.is_scalar() || array.element_type.is_float() {
+		g.record_array_cell(updated, index)
+	}
 	// The array still shares the buffer it shared before.
 	if g.escaped_terms[array.term] { g.escaped_terms[updated] = true }
 	if origin := g.array_copies[array.term] { g.array_copies[updated] = origin }

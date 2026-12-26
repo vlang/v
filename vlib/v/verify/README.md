@@ -71,8 +71,9 @@ For fixed and dynamic floating-point array literals, the verifier converts each
 element to the inferred `f32` or `f64` precision before storing it.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty
 and read tracked scalar elements at index zero and `a.len - 1`, respectively.
-For integer and Boolean arrays, the verifier checks `in`, `!in`, `contains`, `index`
-and `last_index` using built-in equality.
+For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,
+`contains`, `index` and `last_index` using built-in equality. Searches with matching
+floating-point types treat both signs of zero as equal and never match a NaN.
 It compares every element for arrays bounded by 16 elements. Otherwise it models a match
 with a symbolic index and uses observed reads and writes to constrain the search.
 C headers, inserted C, link flags, raw C conditionals and macros that cannot

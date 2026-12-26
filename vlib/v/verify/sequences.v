@@ -317,10 +317,10 @@ fn (mut g Generator) read_named_element(name string, value Value, index_bits str
 		value.element_at(index_bits)
 	}
 	result := g.define(lookup, value.element_type)
-	if value.element_type.is_float() { return result }
 	if value.typ == .array && name != '' {
 		g.record_array_cell(value.term, index_bits)
 	}
+	if value.element_type.is_float() { return result }
 	// Only the original, guarded SMT array has this fact. Stores and havoc
 	// produce different terms. Array cells outside the logical length are free.
 	if fact := g.array_ranges[value.term] {

@@ -912,6 +912,133 @@ pub fn changed() {
 	}
 }
 
+fn test_float_array_searches() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn local() {
+	mut a := [-0.0, 1.25, 0.0, 1.25]
+	assert 0.0 in a
+	assert a.contains(-0.0)
+	assert a.index(0.0) == 0
+	assert a.last_index(-0.0) == 2
+	assert a.index(1.25) == 1
+	assert a.last_index(1.25) == 3
+	assert 9.0 !in a
+	a[0] = 1.25
+	assert a.index(0.0) == 2
+	assert a.index(1.25) == 0
+}
+pub fn symbolic(a []f64, x f64) {
+	i := a.index(x)
+	j := a.last_index(x)
+	assert (x in a) == a.contains(x)
+	assert (i >= 0) == (x in a)
+	assert (i >= 0) == (j >= 0)
+	assert i <= j
+	if x != x {
+		assert x !in a
+		assert i == -1
+		assert j == -1
+	}
+	if i < 0 { return }
+	assert a[i] == x
+	assert a[j] == x
+}
+pub fn observed(a []f32, i int) {
+	if i < 0 || i >= a.len { return }
+	x := a[i]
+	if x != x { return }
+	assert x in a
+	assert a.index(x) <= i
+	assert a.last_index(x) >= i
+	if x == f32(0) {
+		assert a.contains(f32(-0.0))
+		assert a.index(f32(0)) == a.index(f32(-0.0))
+		assert a.last_index(f32(0)) == a.last_index(f32(-0.0))
+	}
+}
+pub fn stored(mut a []f64, x f64) {
+	if a.len > 1000 || x != x { return }
+	a << x
+	assert a.last_index(x) == a.len - 1
+	a[0] = -0.0
+	assert a.index(0.0) == 0
+	a << [3.5, 4.5]
+	assert 3.5 in a
+	assert a.last_index(4.5) == a.len - 1
+}
+pub fn fixed() {
+	a := [f32(-0.0), f32(0.5), f32(0)]!
+	assert a.index(f32(0)) == 0
+	assert a.last_index(f32(-0.0)) == 2
+	assert f32(0.5) in a
+}
+pub fn literal(x f64) {
+	assert -0.0 in [0.0, 1.0]
+	assert 0.5 !in [0.0, 1.0]
+	assert (x in [x]) == (x == x)
+	assert 1.0 in [1.0, 2.0 / x]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('float_search.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 35
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_float_array_search_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn nan(x f64) {
+	a := [x]
+	assert a.contains(x)
+}
+pub fn nan_read(a []f32, i int) {
+	if i < 0 || i >= a.len { return }
+	x := a[i]
+	assert x in a
+}
+pub fn zeros() {
+	a := [-0.0, 1.0, 0.0]
+	assert a.index(0.0) == 2
+}
+pub fn repeated() {
+	a := [0.5, 0.5]
+	assert a.last_index(0.5) == 0
+}
+pub fn missing(a []f64, x f64) {
+	_ = a[a.index(x)]
+}
+pub fn changed() {
+	mut a := [1.25, 3.0]
+	a[0] = 0.5
+	assert a.contains(1.25)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('float_search.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'missing' {
+					'element index is in bounds:'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed', 'missing', 'nan', 'nan_read', 'repeated', 'zeros']
+	}
+}
+
 fn test_array_search_methods() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn local(flag bool) {
