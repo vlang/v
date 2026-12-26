@@ -115,7 +115,7 @@ fn new_tls_listener() !(&mbedtls.SSLListener, int) {
 // check_failed_dial_after_a_shutdown_keeps_the_callers_socket makes a TLS connection over a socket
 // of the caller with connect(), shuts it down, then fails a dial to `host`:`port` on the same
 // SSLConn, and expects the caller's socket to be open.
-fn check_failed_dial_after_a_shutdown_keeps_the_callers_socket(host string, port int) ! {
+fn check_failed_dial_after_a_shutdown_keeps_the_callers_socket(host string, requested_port int) ! {
 	mut listener, server_port := new_tls_listener()!
 	server := spawn serve_tls_until_closed(mut listener)
 	defer {
@@ -131,6 +131,8 @@ fn check_failed_dial_after_a_shutdown_keeps_the_callers_socket(host string, port
 	conn.shutdown()!
 	// Control: the shutdown itself leaves the caller's socket open.
 	tcp.peer_addr() or { assert false, 'the shutdown closed the socket of the caller: ${err}' }
+	// Pick a refused port while the TLS listener still holds its own port.
+	port := if requested_port == 0 { free_port()! } else { requested_port }
 	mut dial_error := ''
 	conn.dial(host, port) or { dial_error = err.msg() }
 	assert dial_error != '', 'dialing `${host}:${port}` should have failed'
@@ -140,7 +142,7 @@ fn check_failed_dial_after_a_shutdown_keeps_the_callers_socket(host string, port
 }
 
 fn test_a_refused_dial_leaves_the_socket_of_an_earlier_connect_and_shutdown_open() ! {
-	check_failed_dial_after_a_shutdown_keeps_the_callers_socket('127.0.0.1', free_port()!)!
+	check_failed_dial_after_a_shutdown_keeps_the_callers_socket('127.0.0.1', 0)!
 }
 
 fn test_a_dial_to_a_name_that_is_too_long_leaves_the_socket_of_an_earlier_connect_and_shutdown_open() ! {
