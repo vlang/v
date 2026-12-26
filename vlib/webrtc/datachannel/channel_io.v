@@ -411,6 +411,8 @@ fn (mut m Manager) handle_dcep(message sctp.Message) {
 // shut_all_channels closes every channel, for when the association ends.
 fn (mut m Manager) shut_all_channels() {
 	m.mu.lock()
+	// set under the same lock and no channel can be added after the list is taken
+	m.ended = true
 	mut channels := m.channels.values()
 	m.mu.unlock()
 	for mut channel in channels {

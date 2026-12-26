@@ -4,6 +4,7 @@ import time
 import webrtc.dtls
 import webrtc.logging
 import webrtc.rtp
+import webrtc.sctp
 import webrtc.sdp
 
 // Tests for the peer connection layer.
@@ -641,46 +642,94 @@ fn test_a_media_section_does_not_overwrite_the_message_size() {
 	assert remote.max_message_size == 262144
 }
 
-fn test_sctp_shutdown_closes_data_chans_and_keeps_media_connected() {
-	mut caller := PeerConnection.new(logger: quiet_logger())!
-	mut callee := PeerConnection.new(logger: quiet_logger())!
-	defer {
-		caller.close()
-		callee.close()
+fn expect_channel_creation_refused(mut pc PeerConnection) {
+	timer := time.new_stopwatch()
+	for options in [DataChannelOptions{}, DataChannelOptions{ negotiated: true, id: u16(100) }] {
+		if _ := pc.create_data_channel('late', options) {
+			assert false, 'a channel was created after SCTP ended'
+		} else {
+			assert err is PeerError
+			assert err.msg().contains('the SCTP association has ended'), err.msg()
+		}
 	}
-	caller.add_media(.audio, .sendrecv, [opus_48000_2])!
-	callee.add_media(.audio, .sendrecv, [opus_48000_2])!
-	mut sender := caller.create_data_channel('shutdown')!
-	negotiate(mut caller, mut callee)!
-	caller.wait_connected(30 * time.second)!
-	callee.wait_connected(30 * time.second)!
+	assert timer.elapsed() < time.second
+}
 
-	mut receiver := callee.accept_data_channel(10 * time.second)!
-	caller.association.shutdown(2 * time.second)!
+// end_sctp ends only SCTP, from the caller's side, and waits until both channels
+// are closed and watch has had time to act on it.
+fn end_sctp(mut caller PeerConnection, mut callee PeerConnection, abort bool, mut sender DataChannel, mut receiver DataChannel) ! {
+	if abort {
+		caller.association.close()
+	} else {
+		caller.association.shutdown(2 * time.second)!
+	}
 	deadline := time.now().add(2 * time.second)
 	for time.now() < deadline && (sender.state() != .closed || receiver.state() != .closed) {
 		time.sleep(10 * time.millisecond)
 	}
 	assert sender.state() == .closed
 	assert receiver.state() == .closed
-	assert caller.connection_state() == .connected
-	stats := callee.statistics()
-	assert stats.sctp_state? == .closed
-	assert stats.dtls_state? == .connected
-	assert stats.ice.state in [.connected, .completed]
-	assert stats.connection_state == .connected
-
-	packet := rtp_test_packet()
-	caller.send_rtp(packet)!
-	received := callee.recv_rtp(2 * time.second)!
-	assert received.header.ssrc == packet.header.ssrc
-
-	caller.close()
-	close_deadline := time.now().add(2 * time.second)
-	for time.now() < close_deadline && callee.connection_state() != .failed {
+	settled := time.now().add(600 * time.millisecond)
+	for time.now() < settled {
+		assert caller.connection_state() == .connected
+		assert callee.connection_state() == .connected
 		time.sleep(10 * time.millisecond)
 	}
-	assert callee.connection_state() == .failed
+	ended := if abort { sctp.State.aborted } else { sctp.State.closed }
+	assert callee.statistics().sctp_state or { sctp.State.established } == ended
+}
+
+fn test_media_outlives_sctp() {
+	for abort in [false, true] {
+		mut caller := PeerConnection.new(logger: quiet_logger())!
+		mut callee := PeerConnection.new(logger: quiet_logger())!
+		caller.add_media(.audio, .sendrecv, [opus_48000_2])!
+		callee.add_media(.audio, .sendrecv, [opus_48000_2])!
+		mut sender := caller.create_data_channel('shutdown')!
+		negotiate(mut caller, mut callee)!
+		caller.wait_connected(30 * time.second)!
+		callee.wait_connected(30 * time.second)!
+
+		mut receiver := callee.accept_data_channel(10 * time.second)!
+		end_sctp(mut caller, mut callee, abort, mut sender, mut receiver)!
+		stats := callee.statistics()
+		assert stats.dtls_state? == .connected
+		assert stats.ice.state in [.connected, .completed]
+
+		packet := rtp_test_packet()
+		caller.send_rtp(packet)!
+		received := callee.recv_rtp(2 * time.second)!
+		assert received.header.ssrc == packet.header.ssrc
+
+		expect_channel_creation_refused(mut caller)
+		expect_channel_creation_refused(mut callee)
+
+		// DTLS still decides the state.
+		caller.close()
+		close_deadline := time.now().add(2 * time.second)
+		for time.now() < close_deadline && callee.connection_state() != .failed {
+			time.sleep(10 * time.millisecond)
+		}
+		assert callee.connection_state() == .failed
+		callee.close()
+	}
+}
+
+fn test_an_sctp_abort_leaves_a_data_only_connection_up() {
+	mut caller := PeerConnection.new(logger: quiet_logger())!
+	mut callee := PeerConnection.new(logger: quiet_logger())!
+	mut sender := caller.create_data_channel('abort')!
+	negotiate(mut caller, mut callee)!
+	caller.wait_connected(30 * time.second)!
+	callee.wait_connected(30 * time.second)!
+	mut receiver := callee.accept_data_channel(10 * time.second)!
+	end_sctp(mut caller, mut callee, true, mut sender, mut receiver)!
+	expect_channel_creation_refused(mut caller)
+	expect_channel_creation_refused(mut callee)
+	caller.close()
+	callee.close()
+	assert caller.connection_state() == .closed
+	assert callee.connection_state() == .closed
 }
 
 fn test_wait_state_change_returns_the_latest_state_or_times_out() {

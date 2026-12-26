@@ -727,3 +727,44 @@ fn test_data_ahead_of_the_acknowledgement_is_kept() {
 	assert channel.queue.len == 1
 	assert channel.queue[0].message.data == [u8(1)]
 }
+
+fn expect_creation_refused(mut m Manager) {
+	timer := time.new_stopwatch()
+	if _ := m.create('late', ChannelOptions{}, 5 * time.second) {
+		assert false, 'a channel was created on an ended association'
+	} else {
+		assert err is ChannelError && err.reason == .closed, err.msg()
+	}
+	if _ := m.create_negotiated(100, 'late', ChannelOptions{}) {
+		assert false, 'a negotiated channel was created on an ended association'
+	} else {
+		assert err is ChannelError && err.reason == .closed, err.msg()
+	}
+	assert timer.elapsed() < time.second
+}
+
+// Nothing closes the client's association here. Its manager has to notice
+// the end on its own.
+fn test_the_end_of_the_association_closes_channels_and_refuses_new_ones() {
+	for abort in [false, true] {
+		mut endpoints := connect_endpoints()!
+		mut client := endpoints.client.create('chat', ChannelOptions{}, 5 * time.second)!
+		mut server := endpoints.server.accept(5 * time.second)!
+		if abort {
+			endpoints.server_association.close()
+		} else {
+			endpoints.server_association.shutdown(2 * time.second)!
+		}
+		deadline := time.now().add(2 * time.second)
+		for time.now() < deadline
+			&& endpoints.client_association.state() !in [.closed, .aborted] {
+			time.sleep(time.millisecond)
+		}
+		// Right away, before the routing loop is sure to have seen it.
+		expect_creation_refused(mut endpoints.client)
+		wait_for_close(mut client, mut server)!
+		expect_creation_refused(mut endpoints.client)
+		expect_creation_refused(mut endpoints.server)
+		endpoints.shutdown()
+	}
+}

@@ -318,11 +318,7 @@ fn (mut pc PeerConnection) watch() {
 			next = .failed
 		}
 		if sctp_active {
-			state := association.state()
-			if state == .aborted {
-				next = .failed
-			}
-			if state == .closed || next == .failed {
+			if association.state() in [.closed, .aborted] || next == .failed {
 				association.close()
 				sctp_active = false
 			}
