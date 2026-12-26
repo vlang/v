@@ -67,6 +67,8 @@ returned; callers receive a fresh sequence. `for c in s` visits a string's bytes
 slices are checked and read the same bytes. Checked slices of fixed scalar arrays
 copy the selected elements. A dynamic array slice stored in a local keeps its
 length, but its elements are unknown because the buffer can be shared.
+For integer and Boolean arrays bounded by 16 elements, the verifier can check
+`in` and `!in` against the current contents using built-in equality.
 C headers, inserted C, link flags, raw C conditionals and macros that cannot
 rename V-emitted identifiers are trusted toolchain inputs; other macros, `#pragma` and
 unknown directives block the module.

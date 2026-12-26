@@ -224,11 +224,11 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	local_map := owner.kind == .ident
 		&& (state.bindings[owner.value] or { Binding{} }).value.typ == .dictionary
 	if !local_map {
-		// `x in values` compares `x` with elements; the result is unknown.
+		writes := g.memory_writes
 		operands := [g.a.child(node, 0), g.a.child(node, 1)]
 		active := operands.any(g.can_change(it))
 		mut marks := [g.order_mark(active, state)]
-		g.forget_value(operands[0], mut state)!
+		needle := g.forgotten_value(operands[0], mut state)!
 		if active {
 			marks << g.order_mark(true, state)
 			restart_operand(marks, mut state)
@@ -245,6 +245,8 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 		if values.typ == .opaque || (values.element_type == .opaque
 			&& element_type_name(values.type_name) != 'string') {
 			g.unseen_effect(node, true, mut state)!
+		} else if !active && writes == g.memory_writes && !g.numbers_overload(.eq) {
+			if matched := g.array_membership(owner, needle, values) { return matched }
 		}
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
@@ -319,6 +321,32 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 	}
 	length := g.define('(ite ${condition} ${left.length} ${right.length})', .integer)
 	return Value{ ...original, entries: entries, length: length.term }
+}
+
+// array_membership expands a bounded search. A branch can select a shorter
+// array, so only cells below the current length participate in the search.
+fn (mut g Generator) array_membership(owner &flat.Node, needle Value, values Value) ?Value {
+	if !values.element_type.is_scalar() || !needle.typ.is_scalar() || needle.promoted
+		|| needle.term == '' {
+		return none
+	}
+	bound := g.sequence_bound(values)
+	if bound < 0 || bound > max_copied_elements { return none }
+	if bound == 0 { return Value{ typ: .boolean, term: 'false' } }
+	// Use only conversions that preserve the value being compared.
+	key := g.coerce(owner, needle, values.element_type, true) or { return none }
+	exact := constant_length(values.length) == bound
+	name := g.source_text(owner)
+	mut matches := []string{cap: bound}
+	for i in 0 .. bound {
+		index := '(_ bv${i} ${g.word_bits})'
+		// Never print a possibly absent cell as a counterexample input.
+		label := if exact { '${name}[${i}]' } else { '' }
+		element := g.read_named_element(label, values, index)
+		equal := '(= ${element.term} ${key.term})'
+		matches << if exact { equal } else { '(and (bvult ${index} ${values.length}) ${equal})' }
+	}
+	return g.define('(or ${matches.join(' ')})', .boolean)
 }
 
 // literal_membership translates `x in [a, b, c]` as `x == a || x == b || x == c`.

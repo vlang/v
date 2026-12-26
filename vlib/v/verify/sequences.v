@@ -295,10 +295,14 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 }
 
 fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
+	return g.read_named_element(g.source_text(node), value, index_bits)
+}
+
+fn (mut g Generator) read_named_element(name string, value Value, index_bits string) Value {
 	if value.element_type == .opaque {
 		element := element_type_name(value.type_name)
 		// Strings are immutable, so an element of `[]string` is a fresh string.
-		if element == 'string' { return g.fresh_text(g.source_text(node)) }
+		if element == 'string' { return g.fresh_text(name) }
 		return Value{
 			typ:       .opaque
 			type_name: element
@@ -320,7 +324,9 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 		condition := g.integer_bounds_condition(fact.bounds, result.term)
 		g.definitions << '(assert (=> (bvult ${index_bits} ${fact.length}) ${condition}))'
 	}
-	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
+	if name != '' {
+		g.inputs << Input{ name: name, symbol: result.term, type_name: value.element_type.name() }
+	}
 	if value.typ == .text {
 		g.record_text_read(value.term, index_bits, result.term)
 	}

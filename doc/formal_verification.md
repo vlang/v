@@ -848,8 +848,16 @@ leave the other unchanged. The bounds and index can be symbolic.
 
 A dynamic array slice can share storage with its source. For such a slice stored in a local,
 the verifier tracks its length and treats its elements as unknown. A loop that iterates the
-slice directly can also track its elements. `x in values` of an array is an unknown result.
-Allocation and capacity management are outside the proof.
+slice directly can also track its elements. Allocation and capacity management are outside
+the proof.
+
+For an integer or Boolean array with a known upper bound of 16 elements or fewer,
+the verifier can prove `x in values` and `x !in values` by comparing each element. This
+includes fixed arrays, locals initialized with array literals and short fixed-array slices.
+If branches select arrays of different lengths, only the selected elements count.
+The search requires side-effect-free operands and built-in equality without a narrowing
+conversion. For larger arrays or unknown bounds, the result stays unknown. Membership
+directly in a literal such as `x in [1, 2, 3]` is checked separately.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build

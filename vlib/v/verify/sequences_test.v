@@ -721,6 +721,85 @@ pub fn cleared(x string) {
 	}
 }
 
+fn test_bounded_array_membership() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Pair { x int }
+fn (a Pair) == (b Pair) bool { return a.x == b.x }
+pub fn fixed(a [4]int, i int, x int) {
+	if i < 0 || i >= a.len { return }
+	assert a[i] in a
+	if x !in a { assert x != a[i] }
+	if x in a { assert x == a[0] || x == a[1] || x == a[2] || x == a[3] }
+}
+pub fn local(x int) {
+	mut a := [1, 2, 3]
+	assert 2 in a
+	a[1] = x
+	assert x in a
+	if x != 2 { assert 2 !in a }
+}
+pub fn branch(flag bool) {
+	a := if flag { [1, 2] } else { [3] }
+	assert (2 in a) == flag
+	assert 4 !in a
+}
+pub fn typed(a [5]u8, b [16]i16, c [3]bool) {
+	part := a[1..4]
+	assert a[2] in part
+	if a[0] == 255 { assert 255 in a }
+	assert b[15] in b
+	assert c[1] in c
+	empty := []int{}
+	assert 1 !in empty
+}'
+	for bits in [32, 64] {
+		program := generate_partial('membership.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 13
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_bounded_array_membership_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn absent(a [3]int, x int) { assert x in a }
+pub fn present(a [4]int) { assert a[1] !in a }
+pub fn changed() {
+	mut a := [1, 2, 3]
+	a[1] = 5
+	assert 2 in a
+}
+pub fn outside(a [6]u8) {
+	part := a[1..4]
+	assert a[4] in part
+}
+pub fn bounds(a [4]int, i int) { assert a[i] in a }'
+	for bits in [32, 64] {
+		program := generate_partial('membership.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'bounds' {
+					'element index is in bounds'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['absent', 'bounds', 'changed', 'outside', 'present']
+	}
+}
+
 fn test_fixed_array_slices_keep_independent_elements() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn symbolic(a [1000]u8, lo int, hi int, i int) {
