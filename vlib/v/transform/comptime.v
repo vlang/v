@@ -1003,10 +1003,28 @@ fn comptime_attribute_piece_named(raw string, name string) bool {
 // registered schema becomes that schema struct; every other piece keeps the
 // legacy `VAttribute` view.
 fn (mut t Transformer) comptime_decl_attribute_instances(source string, loop_id NodeId, schemas []AttributeSchemaInfo) []AttributeMeta {
-	decl_idx, decl_module := t.comptime_attribute_decl(source, loop_id) or {
+	mut decl_idx, mut decl_module := t.comptime_attribute_decl(source, loop_id) or {
 		return []AttributeMeta{}
 	}
-	data := t.comptime_node_raw_attribute_data(decl_idx)
+	mut data := t.comptime_node_raw_attribute_data(decl_idx)
+	if data.attrs.len == 0 {
+		decl_node := t.a.nodes[decl_idx]
+		if decl_node.kind == .type_decl {
+			alias_name := if qualifies_names(decl_module) && !decl_node.value.contains('.') {
+				'${decl_module}.${decl_node.value}'
+			} else {
+				decl_node.value
+			}
+			alias_id := source_type_id(alias_name)
+			target_id := t.normalize_type_alias(alias_id)
+			if target_id != alias_id {
+				if target_idx, target_mod := t.comptime_attribute_decl(source_type_name(target_id), loop_id) {
+					decl_module = target_mod
+					data = t.comptime_node_raw_attribute_data(target_idx)
+				}
+			}
+		}
+	}
 	return t.comptime_attribute_instances(data, decl_module, schemas)
 }
 

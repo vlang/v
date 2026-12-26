@@ -87,3 +87,19 @@ fn test_comptime_multiline_attribute() {
 		assert a.arg == 'Hello\nWorld'
 	}
 }
+
+@[non_exhaustive]
+enum AttrTargetEnum {
+	first
+	second
+}
+
+type AttrTargetEnumAlias = AttrTargetEnum
+
+fn test_comptime_enum_alias_inherits_attributes() {
+	mut names := []string{}
+	$for a in AttrTargetEnumAlias.attributes {
+		names << a.name
+	}
+	assert 'non_exhaustive' in names
+}
