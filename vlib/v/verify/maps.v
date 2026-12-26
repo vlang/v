@@ -455,6 +455,7 @@ fn (g &Generator) builtin_search_number(id flat.NodeId, state State) bool {
 	return match node.kind {
 		.ident, .int_literal, .float_literal { g.is_known_number(id, state) }
 		.index { g.float_search_index(node, state) }
+		.selector { g.float_search_field(node, state) }
 		.cast_expr {
 			node.value_text() in ['f32', 'f64'] && node.children_count == 1
 				&& g.builtin_search_number(g.a.child(node, 0), state)
@@ -466,6 +467,14 @@ fn (g &Generator) builtin_search_number(id flat.NodeId, state State) bool {
 		}
 		else { false }
 	}
+}
+
+// A field selected from a named struct stays inline, like a local.
+fn (g &Generator) float_search_field(node &flat.Node, state State) bool {
+	if node.kind != .selector || node.children_count != 1 { return false }
+	owner := g.record_path(g.a.child(node, 0), state) or { return false }
+	field := g.structs[owner.record_name][node.value] or { return false }
+	return owner.interface_name == '' && field.typ.is_float()
 }
 
 // Limit indexed search keys to named arrays and subscripts whose lowering
@@ -514,10 +523,12 @@ fn (mut g Generator) float_search_key(node &flat.Node, owner &flat.Node, id flat
 		}
 	} else if inner.kind == .cast_expr && inner.value_text() == 'f64' && inner.children_count == 1 {
 		arg := g.a.child_node(inner, 0)
-		if arg.kind !in [.ident, .float_literal, .int_literal] && !g.float_search_index(arg, state) {
+		if arg.kind !in [.ident, .float_literal, .int_literal] && !g.float_search_index(arg, state)
+			&& !g.float_search_field(arg, state) {
 			return none
 		}
-	} else if inner.kind != .ident || inner.value !in state.bindings {
+	} else if (inner.kind != .ident || inner.value !in state.bindings)
+		&& !g.float_search_field(inner, state) {
 		return none
 	}
 	if wrapped { return key }

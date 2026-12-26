@@ -7,6 +7,8 @@ struct StructField {
 	is_mut bool
 	// Term of a literal default value; empty for the zero value.
 	default_term string
+	// Floating-point constants need definitions in the current function.
+	float_default flat.NodeId = flat.empty_node
 	// A nested struct field names its record; an array field has a fixed
 	// length and scalar elements. `type_text` resolves nested structs.
 	record_name  string
@@ -236,8 +238,29 @@ fn (mut g Generator) zero_leaf(field StructField) string {
 		}
 		return term
 	}
+	if field.typ.is_float() {
+		g.uses_floats = true
+		if field.float_default != flat.empty_node {
+			return g.float_field_default(field) or { g.fresh_scalar('field default', field.typ).term }
+		}
+	}
 	if field.default_term != '' { return field.default_term }
-	return if field.typ == .boolean { 'false' } else { '(_ bv0 ${g.width(field.typ)})' }
+	return g.zero_term(field.typ)
+}
+
+// Only numeric literals, optionally negated, reach this point. Evaluate
+// them here because each function starts with an empty list of SMT definitions.
+fn (mut g Generator) float_field_default(field StructField) !string {
+	mut state := State{}
+	value := g.expression(field.float_default, mut state)!
+	return g.coerce(g.a.node(field.float_default), value, field.typ, false)!.term
+}
+
+fn (g &Generator) numeric_field_default(id flat.NodeId) bool {
+	node := g.a.node(id)
+	return node.kind in [.int_literal, .float_literal]
+		|| (node.kind == .prefix && node.op == .minus && node.children_count == 1
+			&& g.a.child_node(node, 0).kind in [.int_literal, .float_literal])
 }
 
 fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
@@ -282,6 +305,19 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 				typ:          .text
 				is_mut:       flags.contains('m')
 				element_type: .unsigned8
+			}
+			continue
+		}
+		if typ.is_float() && (field.children_count == 0
+			|| (field.children_count == 1 && g.numeric_field_default(g.a.child(field, 0)))) {
+			fields[field.value] = StructField{
+				typ:           typ
+				is_mut:        flags.contains('m')
+				float_default: if field.children_count == 0 {
+					flat.empty_node
+				} else {
+					g.a.child(field, 0)
+				}
 			}
 			continue
 		}

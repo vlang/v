@@ -53,7 +53,9 @@ Functions declared in the branches of a top-level `$if` chain are checked the sa
 a repeated name is reported as `name@file:line`.
 
 Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
-scalar defaults. Parameters, struct fields, results, option and result payloads, and array
+scalar defaults. Floating-point fields retain their declared `f32` or `f64` precision across
+initialization, copies and writes. A computed floating-point default leaves the field opaque.
+Parameters, struct fields, results, option and result payloads, and array
 elements of other types are opaque: a function that only produces, stores or forwards them is
 still checked. Their `.len`, `nil` comparisons, map and array membership and scalar struct
 fields are fresh values of the declared type, opaque arrays read as arrays whose elements

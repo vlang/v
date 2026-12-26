@@ -124,3 +124,93 @@ fn computed() int {
 		assert check(goal, config)!.status != .proved
 	}
 }
+
+fn test_float_fields_preserve_precision_and_safety() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{ kind: kind, executable: solver, timeout_ms: 5000 }
+	source := 'struct Reading {
+mut:
+	small f32
+	wide f64 = -0.25
+	scale f32 = 0.1
+}
+struct Box {
+mut:
+	r Reading
+}
+fn defaults() {
+	r := Reading{}
+	assert r.small == f32(0)
+	assert r.wide == -0.25
+	assert r.scale == f32(0.1)
+}
+fn writes(flag bool) {
+	mut b := Box{}
+	old_box := b
+	b.r.wide += 0.5
+	assert b.r.wide == 0.25
+	assert old_box.r.wide == -0.25
+	mut r := b.r
+	if flag { r.small = 0.5 } else { r.small = 0.75 }
+	assert !flag || r.small == f32(0.5)
+	assert flag || r.small == f32(0.75)
+	next := Reading{...r, wide: 1.5}
+	assert next.small == r.small
+	assert next.wide == 1.5
+}
+fn search() {
+	a := [f32(0.1), -0.1, 0.1]
+	r := Reading{wide: 0.1}
+	assert r.wide !in a
+	assert a.index(r.wide) == -1
+	assert a.index((r.wide)) == 0
+	assert a.last_index(-r.wide) == 1
+	assert a.contains(r.wide + 0.0)
+	assert a.index(f64(r.wide)) == -1
+	assert r.scale in a
+}
+fn symbolic(a []f32, r Reading) {
+	x := r.wide
+	assert (r.wide in a) == a.contains(x)
+	assert a.last_index(r.wide) == a.last_index(x)
+}
+fn precision() {
+	r := Reading{small: 0.1, wide: 0.1}
+	assert f64(r.small) == r.wide
+}
+fn nan(r Reading) {
+	assert r.wide == r.wide
+}
+fn divide(r Reading) f32 {
+	return f32(1) / r.small
+}
+fn negative_zero() {
+	r := Reading{wide: -0.0}
+	_ = 1.0 / r.wide
+}'
+	for bits in [32, 64] {
+		program := generate_partial('float_fields.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 20
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				if goal.function_name in ['divide', 'negative_zero'] {
+					assert goal.description.starts_with('floating-point divisor is nonzero:')
+				} else {
+					assert goal.description.starts_with('assertion:')
+				}
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+		failures.sort()
+		assert failures == ['divide', 'nan', 'negative_zero', 'precision']
+	}
+}

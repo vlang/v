@@ -1751,14 +1751,20 @@ fn read(value int) int
 }
 ```
 
-Structs can be parameters, results and local values. Their integer, Boolean, string, fixed
-scalar array and nested struct fields are modeled; fields of other types are opaque. A field
-can be read, replaced as a whole and, for scalars, updated in place; elements of an array
-field can be assigned with a bounds check, as in `s.items[i] = 1`; `s.inner.x = 1` is
-skipped. Named literals use literal scalar defaults such as `y int = 3` and zero-initialize
-other omitted fields; fixed arrays longer than 64 elements start with unknown contents. A
-copy keeps its own values when a mutable field of the original changes.
-Ordinary function contracts can read fields of parameters and `result`.
+Structs can be parameters, results and local values. The verifier models integer, Boolean,
+floating-point, string, fixed scalar array and nested struct fields. Other fields are opaque.
+You can read and replace whole fields, update scalar fields in place and assign array
+elements with a bounds check, as in `s.items[i] = 1`. Named literals use literal scalar
+defaults such as `y int = 3` and zero-initialize other omitted fields. Fixed arrays longer
+than 64 elements start with unknown contents. A copy keeps its own values when a mutable
+field of the original changes. Ordinary function contracts can read fields of parameters
+and `result`.
+
+A floating-point field stores values at its declared precision, including numeric literal
+defaults. For example, if `s.x` is an `f32` and `s.y` is an `f64`, storing `0.1` in both
+makes `f64(s.x) != s.y` true. Searching a named `f32` array for `s.y` compares the full
+`f64` value. Use `f32(s.y)` to round it first. A floating-point field with a computed
+default stays opaque.
 
 For scalar structs, the verifier assumes the declared invariant on entry. It checks
 construction, direct arguments, ordinary struct returns and mutable parameters after
