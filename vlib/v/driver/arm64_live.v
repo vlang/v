@@ -2,6 +2,7 @@ module driver
 
 import crypto.sha256
 import os
+import runtime
 import strings
 
 fn arm64_live_quote(value string) string {
@@ -28,7 +29,10 @@ fn arm64_live_host(refs string, files []string, compiler string, options []strin
 	}
 	source.writeln('};')
 	source.writeln('static char *live_args[] = {')
-	mut args := ['/usr/bin/env', 'V_ARM64_LIVE_IMAGE=1', 'VEXE=' + compiler, compiler]
+	// Worker count can change how field defaults are lowered. Match the
+	// original build when comparing bodies, even if the app sets VJOBS.
+	mut args := ['/usr/bin/env', 'V_ARM64_LIVE_IMAGE=1', 'VJOBS=${runtime.nr_jobs()}',
+		'VEXE=' + compiler, compiler]
 	args << options
 	args << ['-live', '-o', '']
 	args << os.real_path(input)

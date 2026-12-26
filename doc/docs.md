@@ -14518,6 +14518,9 @@ superseded build and compiles the latest edits after saves settle.
 No `@[live]` annotation or explicit polling
 call is needed. The system linker is required for the initial build.
 
+Set `VJOBS` on the initial build to choose how many workers the reload compiler uses.
+The game can run with a different `VJOBS` setting.
+
 Each rebuild checks the project and regenerates its intermediate representation.
 The ARM64 backend reuses original function bodies when their intermediate code
 and layouts match. It generates fresh machine code for changed functions and
