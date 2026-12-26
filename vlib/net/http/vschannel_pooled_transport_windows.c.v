@@ -123,14 +123,30 @@ fn (mut t VSchannelPooledTransport) read(mut buf []u8) !int {
 		return error('vschannel pooled transport: closed')
 	}
 	n := C.vschannel_read(&t.ctx, &char(buf.data), buf.len)
-	t.io_mu.unlock()
 	if n < 0 {
-		if C.vschannel_last_error(&t.ctx) == int(net.WsaError.wsaetimedout) {
-			return error('http: vschannel read timed out')
-		}
-		return error('http: vschannel_read failed')
+		// A concurrent write can replace the last status once io_mu is released.
+		status := C.vschannel_last_error(&t.ctx)
+		t.io_mu.unlock()
+		return vschannel_read_error(status, true)
 	}
+	t.io_mu.unlock()
 	return n
+}
+
+// vschannel_read_error describes a failed vschannel_read whose last status is
+// `status`. A certificate rejection, such as a fatal certificate alert the
+// server sends after the handshake, gets the error vschannel_request_error gives
+// it, so that the request is not retried. With `report_timeout`, a receive that
+// ran past SO_RCVTIMEO reports a timeout; any other status keeps the plain
+// message.
+fn vschannel_read_error(status int, report_timeout bool) IError {
+	if vschannel_is_certificate_rejection(status) {
+		return vschannel_request_error(status)
+	}
+	if report_timeout && status == int(net.WsaError.wsaetimedout) {
+		return error('http: vschannel read timed out')
+	}
+	return error('http: vschannel_read failed')
 }
 
 // write implements H2Transport. H2MuxConn serializes all its writers through
