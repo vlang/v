@@ -272,6 +272,12 @@ mut:
 	ecdh_private ecdsa.PrivateKey
 	ecdh_public  ecdsa.PublicKey
 	peer_ecdh    ?ecdsa.PublicKey
+	// certificate_verified is set once the client's CertificateVerify proves it
+	// holds the key for its certificate. Only a server uses it.
+	certificate_verified bool
+	// key_exchange_verified is set once the ServerKeyExchange signature verifies.
+	// Only a client uses it.
+	key_exchange_verified bool
 
 	master_secret []u8
 	// transcript is every handshake message exchanged, in order, in the
@@ -309,8 +315,13 @@ mut:
 	// verifies over the transcript that precedes it. Since collect_handshake
 	// appends a message as soon as it is complete, the state before each has to
 	// be captured at that moment; recomputing it afterwards is not possible.
-	transcript_at_certificate_verify []u8
-	transcript_at_peer_finished      []u8
+	//
+	// The RFC 7627 session hash ends with the ClientKeyExchange. That one is
+	// captured just after it is appended. One call can complete several messages
+	// when datagrams arrive out of order.
+	transcript_at_client_key_exchange []u8
+	transcript_at_certificate_verify  []u8
+	transcript_at_peer_finished       []u8
 
 	// buffered holds application data that arrived before the caller asked for
 	// it, which happens when the peer's Finished and its first data share a

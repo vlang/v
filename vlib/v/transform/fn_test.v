@@ -2161,3 +2161,99 @@ fn test_decimal_format_accepts_only_complete_precision_and_supported_suffixes() 
 		assert decimal_format(invalid) == none
 	}
 }
+
+fn test_initializers_forget_the_variables_of_the_last_function() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	// Temporaries are numbered per function, so an initializer can need the same name.
+	t.set_var_type('__Il_8', flat.source_type_bool)
+	t.transform_const_decl(flat.Node{ kind: .const_decl })
+	assert t.var_type('__Il_8') == 0
+	t.set_var_type('__Il_8', flat.source_type_bool)
+	t.transform_global_decl(flat.Node{ kind: .global_decl })
+	assert t.var_type('__Il_8') == 0
+}
+
+fn test_a_function_literal_collects_only_its_own_entry_declarations() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	outer := t.begin_fn_entry()
+	t.fn_entry_decls << flat.NodeId(1)
+	enclosing := t.begin_fn_entry()
+	assert t.fn_entry_decls.len == 0
+	t.fn_entry_decls << flat.NodeId(2)
+	assert t.end_fn_entry(enclosing) == [flat.NodeId(2)]
+	assert t.has_fn_entry
+	assert t.end_fn_entry(outer) == [flat.NodeId(1)]
+	assert !t.has_fn_entry
+}
+
+fn test_map_address_index_follows_only_the_address_path() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.set_var_type('ages', flat.source_type_id('map[string]int'))
+	index := literal_binding_test_node(mut a, .index, [
+		a.add_val(.ident, 'ages'),
+		a.add_val(.string_literal, 'bob'),
+	])
+	field := literal_binding_test_node(mut a, .selector, [index])
+	in_parens := literal_binding_test_node(mut a, .paren, [field])
+	// The value of `m[k] as T` or `m[k] or { ... }` is not the stored entry.
+	cast := literal_binding_test_node(mut a, .as_expr, [index])
+	fallback := literal_binding_test_node(mut a, .or_expr, [index])
+	assert t.map_address_index(index) == -1, 'outside a function'
+	t.begin_fn_entry()
+	assert t.map_address_index(index) == int(index)
+	assert t.map_address_index(in_parens) == int(index)
+	assert t.map_address_index(cast) == -1
+	assert t.map_address_index(fallback) == -1
+	assert t.map_address_index(a.add_val(.ident, 'ages')) == -1
+}
+
+fn test_an_owned_map_move_keeps_its_value_until_the_function_returns_only_when_asked() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	map_type := flat.source_type_id('map[string][]string')
+	value_type := flat.source_type_id('[]string')
+	t.begin_fn_entry()
+	t.lower_owned_map_index_move(a.add_val(.ident, 'names'), a.add_val(.ident, 'names'),
+		map_type, 'key', value_type, false)
+	assert t.fn_entry_decls.len == 0
+	t.lower_owned_map_index_move(a.add_val(.ident, 'names'), a.add_val(.ident, 'names'),
+		map_type, 'key', value_type, true)
+	assert t.fn_entry_decls.len == 1
+}
+
+fn test_an_owned_map_move_never_destroys_a_map_behind_a_pointer() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	value_type := flat.source_type_id('[]string')
+	mut destroyed := []bool{}
+	for map_type in ['map[string][]string', '&map[string][]string'] {
+		// A map that is no variable counts as a temporary that the move destroys.
+		names := a.add_val(.string_literal, 'names')
+		before := t.pending_stmts.len
+		t.lower_owned_map_index_move(names, names, flat.source_type_id(map_type), 'key',
+			value_type, false)
+		destroyed << t.pending_stmts[before..].any(subtree_names(t, it, 'drop_owned'))
+	}
+	assert destroyed == [true, false]
+}
+
+fn subtree_names(t &Transformer, id flat.NodeId, name string) bool {
+	node := t.node_value(id)
+	if node.value_text() == name {
+		return true
+	}
+	for i in 0 .. int(node.children_count) {
+		if subtree_names(t, t.a.child(&node, i), name) {
+			return true
+		}
+	}
+	return false
+}

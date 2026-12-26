@@ -7397,6 +7397,71 @@ fn main() {
 	assert run.output.trim_space() == '4', run.output
 }
 
+// A returned call result owns its storage when the callee returns a new string
+// through a projection of a map loop binding, or of a parameter. The caller
+// releases it instead of treating it as a borrow of the argument.
+fn test_autofree_frees_string_returned_through_call_projection() {
+	v_bin := ownership_compiler
+	name := 'autofree_fresh_string_return_projection'
+	result := run_autofree_check(v_bin, name, '
+struct Ident {
+	name string
+}
+
+fn (e Ident) id() string {
+	return "\${e.name}.x"
+}
+
+struct Table {
+	columns []Ident
+}
+
+fn column_id(tables map[string]&Table) string {
+	for _, table in tables {
+		return table.columns[0].id()
+	}
+	return ""
+}
+
+fn from_ref(t &Table) string {
+	return t.columns[0].id()
+}
+
+fn use_column_id(tables map[string]&Table) int {
+	id := column_id(tables)
+	return id.len
+}
+
+fn use_from_ref(t &Table) int {
+	id := from_ref(t)
+	return id.len
+}
+
+fn main() {
+	tables := {
+		"t": &Table{
+			columns: [Ident{"c0"}]
+		}
+	}
+	t := &Table{
+		columns: [Ident{"c0"}]
+	}
+	println(use_column_id(tables) + use_from_ref(t))
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	for signature in ['main__use_column_id(map tables) {', 'main__use_from_ref(main__Table* t) {'] {
+		body := generated_fn_body(generated, signature)
+		assert body.contains('string__free(&(id))'), '${signature}: ${body}'
+	}
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '8', run.output
+}
+
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
@@ -7614,6 +7679,106 @@ fn main() {
 		result := results['stdlib_read_only_borrow_${name}']
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
+}
+
+// Exercise replacement, bulk append and duplicate returns in strict ownership mode.
+fn test_mut_param_replacement_and_owned_collection_drops() {
+	v_bin := ownership_compiler
+	prelude := r"
+interface Closer {
+	id int
+}
+
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+"
+	cases := {
+		'mut_param_replacement':       r"
+fn reconnect(mut c Conn) {
+	c = Conn{2}
+}
+
+fn main() {
+	mut c := Conn{1}
+	reconnect(mut c)
+	println('use ${c.id}')
+}
+"
+		'mut_array_param_replacement': r"
+fn reset(mut conns []Conn) {
+	conns = [Conn{2}]
+}
+
+fn main() {
+	mut conns := [Conn{1}]
+	reset(mut conns)
+	println(conns.len)
+}
+"
+		'bulk_append_local_array':     r"
+fn fill(mut pool []Conn) {
+	batch := [Conn{1}, Conn{2}]
+	pool << batch
+}
+
+fn main() {
+	mut pool := []Conn{}
+	fill(mut pool)
+	println('use ${pool[0].id}')
+}
+"
+		'interface_local_replacement': r"
+fn main() {
+	mut c := Closer(Conn{1})
+	c = Conn{2}
+	println('use ${c.id}')
+}
+"
+	}
+	expected := {
+		'mut_param_replacement':       'close 1\nuse 2\nclose 2'
+		'mut_array_param_replacement': 'close 1\n1\nclose 2'
+		'bulk_append_local_array':     'use 1\nclose 1\nclose 2'
+		'interface_local_replacement': 'close 1\nuse 2\nclose 2'
+	}
+	for name, code in cases {
+		result := run_ownership_check(v_bin, name, prelude + code)
+		assert result.exit_code == 0, '${name}: ${result.output}'
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == expected[name].split_into_lines(), '${name}: ${run.output}'
+	}
+	// Returning the same owned value twice must be rejected (#35948).
+	dup := run_ownership_check(v_bin, 'duplicate_owned_return', prelude + r"
+fn pair() (Conn, Conn) {
+	c := Conn{1}
+	return c, c
+}
+
+fn main() {
+	a, b := pair()
+	println(a.id + b.id)
+}
+")
+	assert dup.exit_code != 0, dup.output
+	assert dup.output.contains('use of moved value: `c`'), dup.output
+	// Slices of the same parameter are valid independent return expressions.
+	split := run_ownership_check(v_bin, 'returned_parameter_slices', r"
+fn split_at(s string, i int) (string, string) {
+	return s[..i], s[i..]
+}
+
+fn main() {
+	a, b := split_at('hello', 2)
+	println(a + b)
+}
+")
+	assert split.exit_code == 0, split.output
 }
 
 struct MapIndexBuild {
@@ -7984,6 +8149,177 @@ fn main() {
 	ok := run_autofree_program(ownership_compiler, 'autofree_alias_fn_param', source)
 	assert ok.exit_code == 0, ok.output
 	assert ok.output.trim_space() == '1', ok.output
+}
+
+// Custom iterator loop bindings own the value returned by next() and must be
+// dropped at the end of each iteration (#35963).
+fn test_ownership_custom_iterator_loop_variable_drop() {
+	v_bin := ownership_compiler
+	name := 'custom_iterator_loop_variable_drop'
+	source := r"
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+
+struct Pool {
+mut:
+	i int
+}
+
+fn (mut p Pool) next() ?Conn {
+	if p.i >= 2 {
+		return none
+	}
+	p.i++
+	return Conn{p.i}
+}
+
+fn main() {
+	for c in Pool{} {
+		println('use ${c.id}')
+	}
+	println('end')
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		'use 1',
+		'close 1',
+		'use 2',
+		'close 2',
+		'end',
+	], run.output
+}
+
+// Owned locals in function literals and generic functions still run drop()
+// when the function returns (#35955).
+fn test_ownership_drop_in_fn_literal_and_generic() {
+	v_bin := ownership_compiler
+	name := 'drop_fn_literal_generic'
+	source := r"
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+
+fn generic[T](value T) {
+	c := Conn{2}
+	println('generic ${c.id}')
+}
+
+fn main() {
+	f := fn () {
+		c := Conn{1}
+		println('literal ${c.id}')
+	}
+	f()
+	generic[string]('x')
+	n := 3
+	g := fn [n] () {
+		c := Conn{n}
+		println('captured ${c.id}')
+	}
+	g()
+	g()
+	println('end')
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		'literal 1',
+		'close 1',
+		'generic 2',
+		'close 2',
+		'captured 3',
+		'close 3',
+		'captured 3',
+		'close 3',
+		'end',
+	], run.output
+}
+
+// A stored single string interpolation needs its own buffer (#35950).
+fn test_ownership_single_interpolation_copies_owned_string() {
+	v_bin := ownership_compiler
+	name := 'single_interpolation_owned_string'
+	source := r"
+struct Item {
+	tags []string
+}
+
+fn first_word(line string) string {
+	word := line.all_before(' ').to_owned()
+	return '${word}'
+}
+
+fn main() {
+	n := 1
+	println(first_word('hello${n} world'))
+	name := 'bob'.to_owned()
+	greeting := '${name}'
+	println(greeting)
+	println(name)
+	item := Item{['a']}
+	s := '${item}'
+	assert s.contains('a')
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['hello1', 'bob', 'bob'], run.output
+}
+
+// Array and fixed-array `init:` evaluate their expression once per element;
+// reading an existing owned value must give each element its own copy (#35949).
+fn test_ownership_array_init_clones_projected_elements() {
+	v_bin := ownership_compiler
+	name := 'array_init_clones_projected_elements'
+	source := r"
+struct Row {
+	name string
+}
+
+fn main() {
+	n := 1
+	r := Row{'row ${n}'}
+	names := []string{len: 2, init: r.name}
+	println(names)
+	fixed := [2]string{init: r.name}
+	println(fixed)
+	src := ['a${n}', 'b${n}']
+	by_index := []string{len: 2, init: src[0]}
+	println(by_index)
+	conditional := []string{len: 2, init: if index == 1 { src[0] } else { 'x' }}
+	println(conditional)
+	println(src)
+}
+"
+	result := run_ownership_check(v_bin, name, source)
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == [
+		"['row 1', 'row 1']",
+		"['row 1', 'row 1']",
+		"['a1', 'a1']",
+		"['x', 'a1']",
+		"['a1', 'b1']",
+	], run.output
 }
 
 // test_ownership_loop_and_return_literal_rejections covers moving an outer local

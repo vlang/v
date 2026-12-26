@@ -11667,10 +11667,13 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 	// A body with V's value semantics shares the elements it removes. Only `free` keeps
 	// its header reset below, without destroying the elements.
 	if t.cur_fn_value_semantics && method != 'free' { return none }
-	// V1 autofree treats clear() after a bulk append as an ownership transfer:
-	// the destination retains the element storage while clear() only resets the
-	// source header. Explicit ownership mode instead destroys removed elements.
-	if method == 'clear' && t.tc.autofree_enabled() { return none }
+	// A bulk append can transfer the elements while leaving the source
+	// readable. Only drop a local's elements if the checker excluded aliases.
+	if method == 'clear' && t.tc.autofree_enabled()
+		&& (base_is_pointer || t.cur_fn_manualfree
+			|| !t.autofree_field_assign_drops_previous(base_id, base_id, t.tc.parse_type(elem_type_id))) {
+		return none
+	}
 	// The call changes the array, so a temporary must hold the address of the array,
 	// not a copy of it (a `mut` loop variable is `*v`).
 	base := t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(base_id))
@@ -12886,6 +12889,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		t.selector_type_cache.generation++
 	}
 	t.fn_body_locals_in_scope = true
+	outer_entry := t.begin_fn_entry()
 	mut new_body := []NodeId{}
 	if capture_is_ref_param.len == 0 && capture_mut_pointer_params.len == 0 {
 		new_body = t.transform_stmts(lifted_body)
@@ -12906,13 +12910,15 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		}
 		new_body << t.transform_stmts(lifted_body[synthetic_decl_count..])
 	}
+	entry_decls := t.end_fn_entry(outer_entry)
 	t.pending_stmts = outer_pending
 	t.fn_body_locals_in_scope = outer_locals_in_scope
 	t.restore_function_local_state(saved_locals)
 	t.cur_fn_name = saved_fn_name
 	t.set_cur_fn_ret_type(saved_ret_type)
-	mut all_ids := []NodeId{cap: param_ids.len + new_body.len}
+	mut all_ids := []NodeId{cap: param_ids.len + entry_decls.len + new_body.len}
 	all_ids << param_ids
+	all_ids << entry_decls
 	all_ids << new_body
 	// Generated declarations are appended after all parsed files. Preserve both
 	// source markers, otherwise C generation can associate a lifted literal with
@@ -14413,11 +14419,21 @@ fn (mut t Transformer) try_lower_sum_type_name_method_call(node Node) ?NodeId {
 	}
 	base_id := t.first_child(fn_node)
 	mut base_type := t.node_or_lvalue_type(base_id)
-	clean_type := (if is_pointer_type(base_type) {
+	mut clean_type := (if is_pointer_type(base_type) {
 		raw_base(base_type)
 	} else {
 		base_type
 	})
+	if !isnil(t.tc) && t.tc.cur_file.len > 0 && !is_dotted_type(clean_type) {
+		if candidates := t.tc.file_selective_import_ids(t.tc.cur_file, clean_type) {
+			for candidate in candidates {
+				if !(t.tc.parse_type(candidate) is types.Unknown) {
+					clean_type = candidate
+					break
+				}
+			}
+		}
+	}
 	resolved_sum_source_id_3, variants_source_ids_3 := t.concrete_sum_name_and_variants(clean_type)
 
 	if variants_source_ids_3.len == 0 { return none }
@@ -17769,7 +17785,10 @@ fn (mut t Transformer) lower_string_count_call(node Node, fn_node Node) ?NodeId 
 	loop_body << elem_decl
 	t.drain_pending(mut loop_body)
 	inc := t.make_assign_op(t.make_ident(result_name), t.make_int_literal(1), .plus_assign)
-	loop_body << t.make_if(predicate, t.make_block([inc]), t.make_empty())
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	loop_body << t.make_if_with_skip_ownership_drops(predicate, t.make_block_skip_scope_drops([
+		inc,
+	]), t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, node)
 	t.pending_stmts << prefix
 	return t.make_ident(result_name)

@@ -346,9 +346,14 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 	// interface conversion requested by the program. Transform it before using
 	// the checker's source type below; otherwise a smartcasted selector can be
 	// converted a second time as though it still had its storage-interface type.
-	if !target_is_ptr && node.kind == .as_expr
+	if node.kind == .as_expr
 		&& t.interface_cast_matches_target(node.source_value_id(), iface_name_id) {
-		return t.transform_as_expr(id, node)
+		if !target_is_ptr { return t.transform_as_expr(id, node) }
+		// A checked cast to &Interface already allocates the interface header.
+		// Copying it again would read the pointer slot as a whole interface.
+		target_depth, _ := t.pointer_type_depth_and_base(t.normalize_type_alias(target_type_id))
+		cast_depth, _ := t.pointer_type_depth_and_base(node.source_value_id())
+		if cast_depth == target_depth { return t.transform_as_expr(id, node) }
 	}
 	if node.kind == .nil_literal {
 		if target_is_ptr {

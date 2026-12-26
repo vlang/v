@@ -38,10 +38,8 @@ pub fn (mut c Controller) register_openapi_tag_group(group OpenApiTagGroup) {
 
 // controller generates a new Controller for the main app
 pub fn controller[A, X](path string, mut global_app A) !&ControllerPath {
-	routes := generate_routes[A, X](global_app) or { panic(err.msg()) }
-	controllers_sorted := check_duplicate_routes_in_controllers[A](global_app, routes) or {
-		panic(err.msg())
-	}
+	routes := generate_routes[A, X](global_app)!
+	controllers_sorted := check_duplicate_routes_in_controllers[A](global_app, routes)!
 
 	// Route metadata is only needed for `route_info` and runtime OpenAPI generation.
 	// Applications serving a pre-generated OpenAPI document can pass

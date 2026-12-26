@@ -115,8 +115,16 @@ pub:
 	// request_state echoes the opaque `params.requestState` of the retry so a
 	// handler can hand it straight back to the client.
 	request_state string
+	// task_id is the id of the task the handler runs in, empty outside a task
+	// (see `RunAsTask`).
+	task_id string @[json: taskId]
+	// caller is the identity `ServerConfig.caller_identity` gave the HTTP
+	// request, empty when it is not set and over stdio.
+	caller string
 mut:
 	server &Server = unsafe { nil } @[skip]
+	// task_capable reports whether this `tools/call` may run as a task.
+	task_capable bool @[skip]
 }
 
 // InputRequired is the sentinel a 2026-07-28 handler returns to ask the client
@@ -170,48 +178,67 @@ pub fn (ctx Context) take_input_response(key string) ?string {
 }
 
 // take_elicit_result returns the elicitation answer the client supplied for
-// `key`, if this request already carries one.
+// `key`, or none when the client sent none or answered with another kind of
+// result.
 pub fn (ctx Context) take_elicit_result(key string) ?ElicitResult {
-	raw := ctx.take_input_response(key) or { return none }
+	raw := ctx.take_input_response_of(key, .elicit)?
 	return json.decode_standard[ElicitResult](raw) or { none }
 }
 
-// take_roots_result returns the roots answer the client supplied for `key`, if
-// this request already carries one.
+// take_roots_result returns the roots answer the client supplied for `key`, or
+// none when the client sent none or answered with another kind of result.
 pub fn (ctx Context) take_roots_result(key string) ?ListRootsResult {
-	raw := ctx.take_input_response(key) or { return none }
+	raw := ctx.take_input_response_of(key, .roots)?
 	return json.decode_standard[ListRootsResult](raw) or { none }
 }
 
 // take_sampling_result returns the sampling answer the client supplied for
-// `key`, if this request already carries one.
+// `key`, or none when the client sent none or answered with another kind of
+// result.
 pub fn (ctx Context) take_sampling_result(key string) ?CreateMessageResult {
-	raw := ctx.take_input_response(key) or { return none }
+	raw := ctx.take_input_response_of(key, .sampling)?
 	return json.decode_standard[CreateMessageResult](raw) or { none }
+}
+
+// take_input_response_of returns the answer for `key` when it is a result of
+// `kind`. An answer of another kind reads as missing, so the handler asks again.
+fn (ctx Context) take_input_response_of(key string, kind InputResponseKind) ?string {
+	raw := ctx.take_input_response(key)?
+	value := json.decode_standard[json.Any](raw) or { return none }
+	if !is_input_response(value, kind) {
+		return none
+	}
+	return raw
 }
 
 // require_elicit signals that this request cannot finish without an
 // elicitation answer. The dispatcher turns it into an InputRequiredResult and
 // re-invokes the handler when the client retries, so a handler pairs it with
-// `take_elicit_result` for the take-or-require pattern.
+// `take_elicit_result` for the take-or-require pattern. When the client did not
+// declare the `elicitation` capability (or the URL mode a `url` request needs),
+// the client gets a -32021 error instead.
 pub fn (ctx Context) require_elicit(key string, params ElicitParams) InputRequired {
 	return ctx.require_input(key, 'elicitation/create', encode_elicit_params(params))
 }
 
 // require_roots signals that this request cannot finish without the client's
-// roots. Pair it with `take_roots_result`.
+// roots. Pair it with `take_roots_result`. It needs the `roots` capability.
 pub fn (ctx Context) require_roots(key string) InputRequired {
 	return ctx.require_input(key, 'roots/list', '{}')
 }
 
 // require_sampling signals that this request cannot finish without a sampling
-// answer. Pair it with `take_sampling_result`.
+// answer. Pair it with `take_sampling_result`. It needs the `sampling`
+// capability, plus `sampling.tools` when `params.tools` is set.
 pub fn (ctx Context) require_sampling(key string, params CreateMessageParams) InputRequired {
 	return ctx.require_input(key, 'sampling/createMessage', json.encode(params))
 }
 
 // require_input builds the InputRequired sentinel for one embedded request
-// object, echoing any `requestState` the client already sent.
+// object, echoing any `requestState` the client already sent. `method` must be
+// `elicitation/create`, `sampling/createMessage` or `roots/list`, and
+// `params_json` a JSON object: the dispatcher answers anything else with an
+// internal error.
 pub fn (ctx Context) require_input(key string, method string, params_json string) InputRequired {
 	return InputRequired{
 		input_requests: {
@@ -221,61 +248,281 @@ pub fn (ctx Context) require_input(key string, method string, params_json string
 	}
 }
 
-// RawJson captures an arbitrary JSON value verbatim.
+// input_required_methods are the only requests a 2026-07-28 server may answer
+// with an InputRequiredResult.
+const input_required_methods = ['tools/call', 'prompts/get', 'resources/read']
+
+// InputRequestProbe reads what an `inputRequests` entry needs from the client.
+struct InputRequestProbe {
+	method string
+	params InputRequestProbeParams
+}
+
+struct InputRequestProbeParams {
+	mode            string
+	tools           string @[raw]
+	include_context string @[json: includeContext]
+}
+
+// check_input_required enforces the MRTR server rules on the InputRequired a
+// 2026-07-28 handler returned for `method`. A handler mistake (a method that
+// cannot ask for input, an empty result, an entry the client cannot answer) is
+// an internal error. An entry whose capability the client did not declare in
+// `client_capabilities` is a -32021 error listing the missing capabilities.
+fn check_input_required(input InputRequired, method string, client_capabilities string) ! {
+	if method !in input_required_methods {
+		return internal_error_with('`${method}` cannot ask the client for input')
+	}
+	if input.input_requests.len == 0 && input.request_state == '' {
+		return internal_error_with('an input_required result needs `inputRequests` or `requestState`')
+	}
+	if input.input_requests.len == 0 {
+		return
+	}
+	caps := json.decode_standard[map[string]json.Any](client_capabilities) or {
+		map[string]json.Any{}
+	}
+	// required maps each missing capability to its missing sub-capabilities.
+	mut required := map[string][]string{}
+	for key, request in input.input_requests {
+		probe := json.decode_standard[InputRequestProbe](request) or {
+			return internal_error_with('input request `${key}` is not a JSON request object')
+		}
+		match probe.method {
+			'elicitation/create' {
+				mode := if probe.params.mode == '' { 'form' } else { probe.params.mode }
+				if mode !in ['form', 'url'] {
+					return internal_error_with('input request `${key}` has an unknown elicitation mode `${mode}`')
+				}
+				declared := caps['elicitation'] or {
+					// An empty `elicitation` object declares form mode.
+					required_capability(mut required, 'elicitation', if mode == 'url' {
+						'url'
+					} else {
+						''
+					})
+					continue
+				}
+				modes := if declared is map[string]json.Any {
+					declared
+				} else {
+					map[string]json.Any{}
+				}
+				if !(mode in modes || (mode == 'form' && modes.len == 0)) {
+					required_capability(mut required, 'elicitation', mode)
+				}
+			}
+			'sampling/createMessage' {
+				needs_tools := probe.params.tools !in ['', '[]', null.str()]
+				needs_context := probe.params.include_context in ['thisServer', 'allServers']
+				declared := caps['sampling'] or {
+					required_capability(mut required, 'sampling', '')
+					if needs_tools {
+						required_capability(mut required, 'sampling', 'tools')
+					}
+					if needs_context {
+						required_capability(mut required, 'sampling', 'context')
+					}
+					continue
+				}
+				features := if declared is map[string]json.Any {
+					declared
+				} else {
+					map[string]json.Any{}
+				}
+				if needs_tools && 'tools' !in features {
+					required_capability(mut required, 'sampling', 'tools')
+				}
+				if needs_context && 'context' !in features {
+					required_capability(mut required, 'sampling', 'context')
+				}
+			}
+			'roots/list' {
+				if 'roots' !in caps {
+					required_capability(mut required, 'roots', '')
+				}
+			}
+			else {
+				return internal_error_with('input request `${key}` uses `${probe.method}`, which a client cannot answer')
+			}
+		}
+	}
+	if required.len == 0 {
+		return
+	}
+	mut members := []string{cap: required.len}
+	for capability, features in required {
+		members << '${json.encode(capability)}:{${features.map('${json.encode(it)}:{}').join(',')}}'
+	}
+	return ResponseError{
+		code:    missing_required_client_capability.code
+		message: missing_required_client_capability.message
+		data:    '{"requiredCapabilities":{${members.join(',')}}}'
+	}
+}
+
+// required_capability records that `capability` (and its `feature`, when not
+// empty) is missing.
+fn required_capability(mut required map[string][]string, capability string, feature string) {
+	mut features := required[capability] or { []string{} }
+	if feature != '' && feature !in features {
+		features << feature
+	}
+	required[capability] = features
+}
+
+// internal_error_with is an internal error that explains a handler mistake.
+fn internal_error_with(message string) ResponseError {
+	return ResponseError{
+		code:    internal_error.code
+		message: 'mcp: ${message}'
+	}
+}
+
+// InputResponseKind names the variants of the schema's `InputResponse`.
+enum InputResponseKind {
+	elicit
+	sampling
+	roots
+}
+
+// is_input_response reports whether `value` is a valid `InputResponse` of
+// `kind`: an `ElicitResult`, a `CreateMessageResult` or a `ListRootsResult`.
+fn is_input_response(value json.Any, kind InputResponseKind) bool {
+	fields := if value is map[string]json.Any { value } else { return false }
+	match kind {
+		.elicit {
+			action := fields['action'] or { return false }
+			if action !is string || action.str() !in ['accept', 'decline', 'cancel'] {
+				return false
+			}
+			content := fields['content'] or { return true }
+			return content is map[string]json.Any
+		}
+		.sampling {
+			role := fields['role'] or { return false }
+			model := fields['model'] or { return false }
+			content := fields['content'] or { return false }
+			return role is string && role.str() in ['user', 'assistant'] && model is string
+				&& (content is map[string]json.Any || content is []json.Any)
+		}
+		.roots {
+			roots := fields['roots'] or { return false }
+			if roots !is []json.Any {
+				return false
+			}
+			for root in roots.as_array() {
+				if root !is map[string]json.Any {
+					return false
+				}
+				uri := root.as_map()['uri'] or { return false }
+				if uri !is string {
+					return false
+				}
+			}
+			return true
+		}
+	}
+}
+
 // RetryParams are the 2026-07-28 MRTR fields a client adds when it retries the
-// original request. The answers are arbitrary JSON objects, so they are
-// captured dynamically and re-encoded verbatim.
+// original request, read raw so a value of the wrong type is not mistaken for
+// an absent one.
 struct RetryParams {
-	input_responses map[string]json.Any @[json: inputResponses]
-	request_state   string              @[json: requestState]
+	input_responses string @[json: inputResponses; raw]
+	request_state   string @[json: requestState; raw]
 }
 
-// extract_input_responses decodes `params.inputResponses` of an MRTR retry.
-fn extract_input_responses(params string) map[string]string {
+// RetryInput is the decoded MRTR retry data of a request.
+struct RetryInput {
+	responses map[string]string
+	state     string
+}
+
+// decode_retry_input decodes `params.inputResponses` and `params.requestState`
+// of a 2026-07-28 request. A null value reads as absent. A value of the wrong
+// type, or an answer that is not an `InputResponse`, is an error.
+fn decode_retry_input(params string) !RetryInput {
+	trimmed := params.trim_space()
+	if trimmed.len == 0 || trimmed == null.str() {
+		return RetryInput{}
+	}
+	// Params that are not an object are rejected by the method's own decoding.
+	raw := json.decode_standard[RetryParams](trimmed) or { return RetryInput{} }
 	mut responses := map[string]string{}
-	trimmed := params.trim_space()
-	if trimmed.len == 0 || trimmed == null.str() {
-		return responses
+	if raw.input_responses != '' && raw.input_responses != null.str() {
+		answers := json.decode_standard[json.Any](raw.input_responses) or {
+			return error('`inputResponses` is not valid JSON')
+		}
+		if answers !is map[string]json.Any {
+			return error('`inputResponses` must be an object')
+		}
+		for key, answer in answers.as_map() {
+			if !is_input_response(answer, .elicit) && !is_input_response(answer, .sampling)
+				&& !is_input_response(answer, .roots) {
+				return error('`inputResponses.${key}` is not an ElicitResult, a CreateMessageResult or a ListRootsResult')
+			}
+			responses[key] = json.encode(answer)
+		}
 	}
-	wrapper := json.decode_standard[RetryParams](trimmed) or { return responses }
-	for key, value in wrapper.input_responses {
-		responses[key] = json.encode(value)
+	mut state := ''
+	if raw.request_state != '' && raw.request_state != null.str() {
+		if raw.request_state[0] != `"` {
+			return error('`requestState` must be a string')
+		}
+		state = json.decode_standard[string](raw.request_state) or {
+			return error('`requestState` must be a string')
+		}
 	}
-	return responses
+	return RetryInput{
+		responses: responses
+		state:     state
+	}
 }
 
-// extract_request_state decodes `params.requestState` of an MRTR retry.
-fn extract_request_state(params string) string {
-	trimmed := params.trim_space()
-	if trimmed.len == 0 || trimmed == null.str() {
-		return ''
-	}
-	wrapper := json.decode_standard[RetryParams](trimmed) or { return '' }
-	return wrapper.request_state
-}
-
-// is_cancelled reports whether the client has sent `notifications/cancelled`
-// for this request. Handlers should poll this for cooperative cancellation.
+// is_cancelled reports whether the client has cancelled this request: sent
+// `notifications/cancelled` for it, or closed the SSE stream of a 2026-07-28
+// HTTP/1.1 request, which the server notices within about two seconds. A
+// request answered with JSON cannot see its client go away. Handlers should
+// poll this for cooperative cancellation.
 pub fn (ctx Context) is_cancelled() bool {
 	if isnil(ctx.server) {
 		return false
 	}
-	return ctx.server.is_request_cancelled(ctx.session_id, ctx.request_id)
+	return ctx.server.is_context_cancelled(ctx)
 }
 
 // notify_progress sends `notifications/progress` for this request when the
 // client included a `_meta.progressToken`. `total` and `message` are optional
-// (pass 0 / '' to omit).
+// (pass 0 / '' to omit). Nothing is sent once the request is cancelled, nor
+// inside a task, which has no progress (see `set_task_message`).
 pub fn (ctx Context) notify_progress(progress f64, total f64, message string) {
-	if isnil(ctx.server) || ctx.progress_token.trim_space() == '' {
+	if isnil(ctx.server) || ctx.task_id != '' || ctx.progress_token.trim_space() == ''
+		|| ctx.is_cancelled() {
 		return
 	}
-	ctx.server.notify_progress_for(ctx.session_id, ctx.progress_token, progress, total, message)
+	ctx.server.notify_progress_for(ctx.session_id, ctx.request_id, ctx.progress_token, progress,
+		total, message)
+}
+
+// log sends `notifications/message` for this request only. A 2026-07-28 request
+// gets it when its `_meta` set `io.modelcontextprotocol/logLevel` and `level`
+// reaches that level; a 2025-11-25 session when `level` reaches the one its
+// `logging/setLevel` chose, if any. Nothing is sent unless
+// `ServerConfig.enable_logging` is set, nor once the request is cancelled, nor
+// inside a task, which has no logs. `data_json` MUST be a JSON value; `logger`
+// is optional.
+pub fn (ctx Context) log(level LogLevel, logger string, data_json string) {
+	if isnil(ctx.server) || ctx.task_id != '' || !ctx.server.enable_logging || ctx.is_cancelled() {
+		return
+	}
+	ctx.server.queue_log(ctx.session_id, ctx.request_id, level, logger, data_json)
 }
 
 // list_roots asks the client of this context's session for its roots, as
 // `Server.list_roots` does. It blocks until the answer comes, so on stdio call
-// it from another thread, e.g. `spawn` it from a `NotificationHandler`.
+// it from another thread, e.g. `spawn` it from a `NotificationHandler`. On a
+// 2026-07-28 request it fails at once: use `require_roots` instead.
 pub fn (ctx Context) list_roots(timeout time.Duration) !ListRootsResult {
 	if isnil(ctx.server) {
 		return error('mcp.Context.list_roots: no server')
@@ -297,7 +544,12 @@ pub:
 
 // ToolExecution carries optional execution metadata for a tool. Set
 // `task_support` to one of `'forbidden'`, `'optional'` or `'required'` to
-// advertise tasks/* support; the default (empty) omits the field on the wire.
+// advertise task support to 2025-11-25 clients; the default (empty) omits the
+// field on the wire. The 2026-07-28 `Tool` has no `execution` member, so it is
+// never sent there. With `ServerConfig.enable_tasks`, `optional` and `required`
+// also let the handler of a 2026-07-28 request run as a task (see
+// `RunAsTask`), and `required` makes a request that does not declare the Tasks
+// extension fail with -32021.
 pub struct ToolExecution {
 pub:
 	task_support string @[json: taskSupport; omitempty]
@@ -352,13 +604,24 @@ pub:
 	annotations  Annotations
 }
 
-// ResourceContents contains the result of `resources/read`.
+// ResourceContents contains the result of `resources/read`. It is sent as
+// `BlobResourceContents` when `blob` is set, and as `TextResourceContents`
+// otherwise, so an empty resource still carries `"text":""`.
 pub struct ResourceContents {
 pub:
 	uri       string
 	mime_type string @[json: mimeType; omitempty]
 	text      string @[omitempty]
 	blob      string @[omitempty]
+}
+
+// to_json encodes the contents with `text` or `blob` always present, as the
+// schema requires one of them even for an empty resource.
+pub fn (c ResourceContents) to_json() string {
+	mime_type := if c.mime_type == '' { '' } else { ',"mimeType":${json.encode(c.mime_type)}' }
+	text := if c.text != '' || c.blob == '' { ',"text":${json.encode(c.text)}' } else { '' }
+	blob := if c.blob == '' { '' } else { ',"blob":${json.encode(c.blob)}' }
+	return '{"uri":${json.encode(c.uri)}${mime_type}${text}${blob}}'
 }
 
 // ReadResourceResult is returned by `resources/read`.
@@ -450,6 +713,10 @@ pub:
 // (the spec's `context.arguments`).
 pub type CompletionHandler = fn (ctx Context, current_value string, arguments_json string) !CompletionResult
 
+// CallerIdentity names the caller of an HTTP request (see
+// `ServerConfig.caller_identity`). An empty string is the anonymous caller.
+pub type CallerIdentity = fn (req http.Request) string
+
 // ServerConfig configures an MCP server instance.
 @[params]
 pub struct ServerConfig {
@@ -467,10 +734,11 @@ pub:
 	// panics.
 	supported_versions []string
 	// cache_ttl_ms is the `ttlMs` a `server/discover` result advertises on
-	// sessions negotiated to 2026-07-28.
+	// sessions negotiated to 2026-07-28. `new_server` panics when it is negative.
 	cache_ttl_ms int = 300_000
 	// cache_scope is the `cacheScope` a `server/discover` result advertises on
-	// sessions negotiated to 2026-07-28.
+	// sessions negotiated to 2026-07-28: `public` or `private`, otherwise
+	// `new_server` panics.
 	cache_scope  string = 'private'
 	capabilities string
 	instructions string
@@ -489,6 +757,24 @@ pub:
 	// Skills extension and lets clients call `resources/directory/read`.
 	// Disabled by default.
 	enable_directory_read bool
+	// enable_tasks declares the Tasks extension (`tasks_extension`) on
+	// 2026-07-28, lets tool handlers run as tasks, and serves `tasks/get`,
+	// `tasks/update` and `tasks/cancel`. Disabled by default.
+	enable_tasks bool
+	// task_ttl_ms is the `ttlMs` of a new task: how long after its creation
+	// the server keeps it. 0 keeps it forever (`ttlMs: null`); `new_server`
+	// panics when it is negative.
+	task_ttl_ms int = default_task_ttl_ms
+	// task_poll_interval_ms is the `pollIntervalMs` a new task suggests to
+	// its client; 0 omits it. `new_server` panics when it is negative.
+	task_poll_interval_ms int = default_task_poll_interval_ms
+	// caller_identity names the caller of an HTTP request, e.g. from the
+	// `Authorization` header the host authenticated. Handlers read it as
+	// `Context.caller`, and each task is bound to the caller that created it:
+	// for another caller, `tasks/get`, `tasks/update`, `tasks/cancel` and the
+	// `taskIds` of `subscriptions/listen` find no such task. When it is nil,
+	// and over stdio, every caller is the same anonymous one.
+	caller_identity CallerIdentity = unsafe { nil }
 	// allowed_origins lists the Origin header values accepted on Streamable
 	// HTTP. Use `*` to accept any origin (NOT recommended). When empty the
 	// server only accepts requests without an Origin header or from the
@@ -498,11 +784,19 @@ pub:
 	// notification_handler, when set, is called for every notification a
 	// client sends (see `NotificationHandler`).
 	notification_handler NotificationHandler = unsafe { nil }
+	// http_workers is the number of worker threads of the listener
+	// `serve_http` starts. An open SSE response holds one until it ends, so
+	// `subscriptions/listen` streams may take at most half of them.
+	// Nonpositive values use 64.
+	http_workers int
 }
 
 struct RegisteredTool {
 	tool    Tool
 	handler ToolHandler = unsafe { nil }
+	// param_headers are the `x-mcp-header` annotations of the input schema,
+	// checked against the `Mcp-Param-*` headers of 2026-07-28 HTTP calls.
+	param_headers []ParamHeader
 }
 
 struct RegisteredResource {
@@ -654,11 +948,17 @@ mut:
 struct ServerState {
 mut:
 	sessions map[string]Session
-	// listen_subscriptions holds the live 2026-07-28 `subscriptions/listen`
-	// registrations, keyed by the JSON-RPC id of the listen request. HTTP
-	// registrations are finite and never stored here; only stdio ones, which
-	// live on the shared stdout channel, are.
+	// listen_subscriptions holds the live stdio 2026-07-28
+	// `subscriptions/listen` registrations, keyed by the JSON-RPC id of the
+	// listen request. HTTP ones live on their SSE stream, in `sse_streams`.
 	listen_subscriptions map[string]ListenSubscription
+	// sse_streams maps the per-request session of every 2026-07-28 HTTP
+	// request whose response may be streamed to its SSE stream, for as long as
+	// the request runs, or the subscription of a listen request lasts.
+	sse_streams map[string]&SseStream
+	// sse_listen_slots counts the streamed listens that hold one of the
+	// `Server.max_sse_listeners` slots.
+	sse_listen_slots int
 	// response_signals carries one semaphore per in-flight server-initiated
 	// request, keyed by `pending_signal_key(session_id, request_id)`.
 	// `wait_for_response` blocks on it (with a deadline) and
@@ -671,6 +971,14 @@ mut:
 	// through it at once (`flush_stdio`). Kept in the shared state so that
 	// every copy of the Server sees it.
 	stdio_output &StdioOutput = unsafe { nil }
+	// stdio_requests maps the raw JSON id of every client request the running
+	// stdio transport has read and not answered yet to whether the client
+	// cancelled it. It is keyed by the connection, not by a session, because a
+	// 2026-07-28 request runs on a session of its own.
+	stdio_requests map[string]bool
+	// tasks holds the tasks of the Tasks extension, keyed by task id. They
+	// belong to no session: their id is their only handle.
+	tasks map[string]TaskRecord
 }
 
 fn pending_signal_key(session_id string, request_id string) string {
@@ -681,7 +989,9 @@ struct DispatchResult {
 mut:
 	has_response bool
 	response     string
-	session_id   string
+	// error_code is the JSON-RPC error code of `response`, or 0 for a result.
+	error_code int
+	session_id string
 	// events carries the request-scoped notifications of a 2026-07-28
 	// stateless request. They are drained before the ephemeral session is
 	// dropped and are only put on the wire when the client accepted SSE.
@@ -721,6 +1031,8 @@ mut:
 	transport  SessionTransport
 	session    ?Session
 	stateless  bool
+	// caller is the identity of the HTTP request (see `Context.caller`).
+	caller string
 	// rejected carries an error that must be answered before dispatching, such
 	// as an unsupported `_meta` protocol version. A zero code means "no
 	// rejection".
@@ -795,9 +1107,12 @@ const default_tool_input_schema = '{"type":"object","additionalProperties":false
 @[heap]
 pub struct Server {
 mut:
-	server_info           Implementation
-	protocol_version      string
-	supported_versions    []string
+	server_info        Implementation
+	protocol_version   string
+	supported_versions []string
+	// legacy_version is the pre-2026-07-28 revision `initialize` falls back to,
+	// empty on a modern-only server, which has no handshake at all.
+	legacy_version        string
 	cache_ttl_ms          int
 	cache_scope           string
 	capabilities_override string
@@ -808,12 +1123,17 @@ mut:
 	enable_logging        bool
 	enable_skills         bool
 	enable_directory_read bool
+	enable_tasks          bool
+	task_ttl_ms           int
+	task_poll_interval_ms int
+	caller_identity       CallerIdentity      = unsafe { nil }
 	notification_handler  NotificationHandler = unsafe { nil }
 	skills                map[string]RegisteredSkill
 	skill_uris            []string
 	skill_dirs            map[string]bool
 	skill_file_digests    map[string]string
 	http_server           &http.Server = unsafe { nil }
+	http_workers          int
 	tools                 map[string]RegisteredTool
 	tool_names            []string
 	resources             map[string]RegisteredResource
@@ -826,7 +1146,10 @@ mut:
 	prompts                    map[string]RegisteredPrompt
 	prompt_names               []string
 	completions                map[string]RegisteredCompletion
-	state                      shared ServerState
+	// max_sse_listeners caps the open HTTP listen streams when `serve_http`
+	// owns the listener, 0 otherwise.
+	max_sse_listeners int
+	state             shared ServerState
 }
 
 // new_server constructs a new MCP server.
@@ -836,10 +1159,15 @@ pub fn new_server(config ServerConfig) Server {
 	if preferred_version !in supported_versions {
 		panic('mcp.new_server: protocol_version `${preferred_version}` is not listed in supported_versions (${supported_versions})')
 	}
+	check_cache_hints(config.cache_ttl_ms, config.cache_scope) or { panic(err) }
+	if config.task_ttl_ms < 0 || config.task_poll_interval_ms < 0 {
+		panic('mcp.new_server: task_ttl_ms and task_poll_interval_ms must be >= 0')
+	}
 	return Server{
 		server_info:                normalize_server_info(config)
 		protocol_version:           preferred_version
 		supported_versions:         supported_versions
+		legacy_version:             fallback_legacy_version(preferred_version, supported_versions)
 		cache_ttl_ms:               config.cache_ttl_ms
 		cache_scope:                config.cache_scope
 		capabilities_override:      config.capabilities.trim_space()
@@ -850,7 +1178,16 @@ pub fn new_server(config ServerConfig) Server {
 		enable_logging:             config.enable_logging
 		enable_skills:              config.enable_skills
 		enable_directory_read:      config.enable_directory_read
+		enable_tasks:               config.enable_tasks
+		task_ttl_ms:                config.task_ttl_ms
+		task_poll_interval_ms:      config.task_poll_interval_ms
+		caller_identity:            config.caller_identity
 		notification_handler:       config.notification_handler
+		http_workers:               if config.http_workers > 0 {
+			config.http_workers
+		} else {
+			default_http_workers
+		}
 		tools:                      map[string]RegisteredTool{}
 		resources:                  map[string]RegisteredResource{}
 		resource_templates:         map[string]ResourceTemplate{}
@@ -867,25 +1204,51 @@ pub fn new_server(config ServerConfig) Server {
 	}
 }
 
-// add_tool registers a tool and its handler.
+// check_cache_hints validates the `ttlMs` and `cacheScope` every cacheable
+// 2026-07-28 result carries.
+fn check_cache_hints(ttl_ms int, scope string) ! {
+	if ttl_ms < 0 {
+		return error('mcp.new_server: cache_ttl_ms must be >= 0, got ${ttl_ms}')
+	}
+	if scope !in ['public', 'private'] {
+		return error('mcp.new_server: cache_scope must be `public` or `private`, got `${scope}`')
+	}
+}
+
+// add_tool registers a tool and its handler. It fails when the name is not a
+// valid tool name, when `input_schema` is set but is not a JSON object whose
+// `type` is `object`, when an `x-mcp-header` annotation is invalid, when
+// `output_schema` is set but is not a JSON object, or when
+// `execution.task_support` is not one of the values the spec defines.
 pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 	validate_tool_name(tool.name)!
+	check_task_support(tool)!
 	if tool.name in s.tools {
 		return error('mcp.Server.add_tool: duplicate tool `${tool.name}`')
+	}
+	input_schema := normalize_tool_input_schema(tool.input_schema)
+	validate_tool_schema(tool.name, 'input_schema', input_schema, true)!
+	param_headers := parse_param_headers(input_schema) or {
+		return error('mcp.Server.add_tool: tool `${tool.name}`: ${err.msg()}')
+	}
+	output_schema := tool.output_schema.trim_space()
+	if output_schema != '' {
+		validate_tool_schema(tool.name, 'output_schema', output_schema, false)!
 	}
 	normalized := Tool{
 		name:          tool.name
 		title:         tool.title
 		description:   tool.description
-		input_schema:  normalize_tool_input_schema(tool.input_schema)
-		output_schema: tool.output_schema.trim_space()
+		input_schema:  input_schema
+		output_schema: output_schema
 		annotations:   tool.annotations
 		icons:         tool.icons
 		execution:     tool.execution
 	}
 	s.tools[tool.name] = RegisteredTool{
-		tool:    normalized
-		handler: handler
+		tool:          normalized
+		handler:       handler
+		param_headers: param_headers
 	}
 	s.tool_names << tool.name
 	s.broadcast_notification('notifications/tools/list_changed', empty_object.str())
@@ -1002,35 +1365,20 @@ pub fn (mut s Server) notify_prompts_list_changed() {
 	s.broadcast_notification('notifications/prompts/list_changed', empty_object.str())
 }
 
-// notify_log emits a `notifications/message` payload at `level` filtered per
-// session by the most recent `logging/setLevel` call, or - for the 2026-07-28
-// stateless sessions - by the `logLevel` the request asked for in its `_meta`.
-// A stateless request that did not ask for logs gets none. `data_json` MUST be
-// a valid JSON value (object preferred per spec). `logger` is optional.
+// notify_log broadcasts a `notifications/message` payload at `level` to every
+// 2025-11-25 session, filtered per session by its latest `logging/setLevel`.
+// 2026-07-28 logs are request-scoped, so they never get it: a handler logs for
+// its own request with `Context.log`. `data_json` MUST be a valid JSON value
+// (object preferred per spec). `logger` is optional.
 pub fn (mut s Server) notify_log(level LogLevel, logger string, data_json string) {
 	if !s.enable_logging {
 		return
 	}
-	mut fields := ['"level":${json.encode(level.str())}']
-	if logger != '' {
-		fields << '"logger":${json.encode(logger)}'
-	}
-	payload := if data_json.trim_space() == '' { 'null' } else { data_json.trim_space() }
-	fields << '"data":${payload}'
-	params := '{${fields.join(',')}}'
-	message := build_notification_message('notifications/message', params)
+	message := encode_log_message(level, logger, data_json)
 	lock s.state {
 		for id in s.state.sessions.keys() {
 			mut session := s.state.sessions[id]
-			if !session.initialized {
-				continue
-			}
-			if session.ephemeral && !session.log_level_set {
-				// 2026-07-28 delivers logs only to the requests that asked for
-				// them, and there is no default level to fall back on.
-				continue
-			}
-			if session.log_level_set && int(level) < int(session.log_level) {
+			if session.ephemeral || !session.accepts_log(level) {
 				continue
 			}
 			session.notification_queue << message
@@ -1040,13 +1388,64 @@ pub fn (mut s Server) notify_log(level LogLevel, logger string, data_json string
 	s.flush_stdio()
 }
 
+// queue_log queues a `notifications/message` of request `request_id` on one
+// session when that session accepts `level`. On the running stdio transport it
+// is written at once instead, unless the client cancelled the request, and on
+// the SSE stream of an HTTP request it is sent at once.
+fn (s &Server) queue_log(session_id string, request_id string, level LogLevel, logger string, data_json string) {
+	mut output := s.lock_stdio_output()
+	defer {
+		if !isnil(output) {
+			output.mutex.unlock()
+		}
+	}
+	mut messages := []string{}
+	lock s.state {
+		mut session := s.state.sessions[session_id] or { return }
+		if !session.accepts_log(level) {
+			return
+		}
+		message := encode_log_message(level, logger, data_json)
+		if session.transport == .stdio && !isnil(output) {
+			messages = take_stdio_request_messages(mut s.state, session_id, request_id,
+				message)
+		} else if !push_to_sse_stream(mut s.state, session_id, message) {
+			session.notification_queue << message
+			s.state.sessions[session_id] = session
+		}
+	}
+	write_locked(mut output, messages)
+}
+
+// accepts_log reports whether a log at `level` may go to this session. A
+// 2026-07-28 request that set no `logLevel` gets none: there is no default.
+fn (session Session) accepts_log(level LogLevel) bool {
+	if !session.initialized || (session.ephemeral && !session.log_level_set) {
+		return false
+	}
+	return !session.log_level_set || int(level) >= int(session.log_level)
+}
+
+fn encode_log_message(level LogLevel, logger string, data_json string) string {
+	mut fields := ['"level":${json.encode(level.str())}']
+	if logger != '' {
+		fields << '"logger":${json.encode(logger)}'
+	}
+	payload := if data_json.trim_space() == '' { 'null' } else { data_json.trim_space() }
+	fields << '"data":${payload}'
+	return build_notification_message('notifications/message', '{${fields.join(',')}}')
+}
+
 // list_roots issues `roots/list` to the session and waits for the response.
+// It fails at once on the per-request session of a 2026-07-28 request, which
+// asks with `Context.require_roots` instead.
 pub fn (mut s Server) list_roots(session_id string, timeout time.Duration) !ListRootsResult {
 	response := s.send_server_request(session_id, 'roots/list', empty_object.str(), timeout)!
 	return response.decode_result[ListRootsResult]()
 }
 
-// sample issues `sampling/createMessage` and waits for the LLM result.
+// sample issues `sampling/createMessage` and waits for the LLM result. It fails
+// at once on a 2026-07-28 request, which uses `Context.require_sampling`.
 pub fn (mut s Server) sample(session_id string, params CreateMessageParams, timeout time.Duration) !CreateMessageResult {
 	encoded := json.encode(params)
 	response := s.send_server_request(session_id, 'sampling/createMessage', encoded, timeout)!
@@ -1054,6 +1453,7 @@ pub fn (mut s Server) sample(session_id string, params CreateMessageParams, time
 }
 
 // elicit issues `elicitation/create` and waits for the user-supplied content.
+// It fails at once on a 2026-07-28 request, which uses `Context.require_elicit`.
 pub fn (mut s Server) elicit(session_id string, params ElicitParams, timeout time.Duration) !ElicitResult {
 	encoded := encode_elicit_params(params)
 	response := s.send_server_request(session_id, 'elicitation/create', encoded, timeout)!
@@ -1092,9 +1492,7 @@ fn encode_elicit_schema(schema ElicitSchema) string {
 }
 
 fn (mut s Server) send_server_request(session_id string, method string, params_json string, timeout time.Duration) !Response {
-	request_id_quoted := s.allocate_server_request_id(session_id) or {
-		return error('mcp.Server.send_server_request: unknown session `${session_id}`')
-	}
+	request_id_quoted := s.allocate_server_request_id(session_id, method)!
 	encoded := Request{
 		id:     request_id_quoted
 		method: method
@@ -1111,20 +1509,31 @@ fn (mut s Server) send_server_request(session_id string, method string, params_j
 	return s.wait_for_response(session_id, request_id_quoted, timeout)
 }
 
-fn (mut s Server) allocate_server_request_id(session_id string) ?string {
+// allocate_server_request_id reserves the id of a server-initiated request.
+// The per-request session of a 2026-07-28 request has no channel to the client
+// for it, so that fails at once instead of waiting for the timeout.
+fn (mut s Server) allocate_server_request_id(session_id string, method string) !string {
 	mut request_id := ''
+	mut sessionless_version := ''
 	lock s.state {
 		if session_id in s.state.sessions {
 			mut session := s.state.sessions[session_id]
-			request_id = '"server-${session.next_request_seq}"'
-			session.next_request_seq++
-			s.state.sessions[session_id] = session
-			s.state.response_signals[pending_signal_key(session_id, request_id)] =
-				sync.new_semaphore()
+			if session.ephemeral {
+				sessionless_version = session.protocol_version
+			} else {
+				request_id = '"server-${session.next_request_seq}"'
+				session.next_request_seq++
+				s.state.sessions[session_id] = session
+				s.state.response_signals[pending_signal_key(session_id, request_id)] =
+					sync.new_semaphore()
+			}
 		}
 	}
+	if sessionless_version != '' {
+		return error('mcp.Server.send_server_request: a sessionless ${sessionless_version} request cannot send `${method}`; return `Context.require_roots`, `require_elicit` or `require_sampling` instead')
+	}
 	if request_id == '' {
-		return none
+		return error('mcp.Server.send_server_request: unknown session `${session_id}`')
 	}
 	return request_id
 }
@@ -1219,7 +1628,7 @@ pub fn (mut s Server) notify_resource_updated(uri string) {
 	}
 	// In 2026-07-28 the opted-in resource subscriptions replace
 	// `resources/subscribe`, so a live listen stream carries this too.
-	s.fan_out_listen_notification('notifications/resources/updated', params, uri)
+	s.fan_out_listen_notification('notifications/resources/updated', params, uri, 0)
 	s.flush_stdio()
 }
 
@@ -1271,7 +1680,7 @@ fn (mut s Server) broadcast_notification(method string, params_json string) {
 	}
 	// Live 2026-07-28 listen subscriptions get the same notification, tagged
 	// per subscription and filtered by what they opted into.
-	s.fan_out_listen_notification(method, params_json, '')
+	s.fan_out_listen_notification(method, params_json, '', 0)
 	s.flush_stdio()
 }
 
@@ -1291,11 +1700,32 @@ fn (mut s Server) drain_session_notifications(session_id string) []string {
 // drain_to_event_log moves queued notifications into the session's bounded
 // event log and returns the assigned (id, body) pairs ready for SSE framing.
 fn (mut s Server) drain_to_event_log(session_id string) []LoggedEvent {
+	return s.drain_matching_to_event_log(session_id, '')
+}
+
+// progress_message_prefix is how every `notifications/progress` message for
+// the raw token `progress_token` starts, as notify_progress_for encodes it.
+fn progress_message_prefix(progress_token string) string {
+	// Encoded the same way, then cut before the closing brace of the message.
+	message := build_notification_message('notifications/progress',
+		'{"progressToken":${progress_token},"progress":')
+	return message[..message.len - 1]
+}
+
+// drain_matching_to_event_log works as drain_to_event_log, but only takes the
+// queued messages that start with `prefix`, when it is not empty, and leaves
+// the others queued.
+fn (mut s Server) drain_matching_to_event_log(session_id string, prefix string) []LoggedEvent {
 	mut events := []LoggedEvent{}
 	lock s.state {
 		if session_id in s.state.sessions {
 			mut session := s.state.sessions[session_id]
+			mut kept := []string{}
 			for body in session.notification_queue {
+				if prefix != '' && !body.starts_with(prefix) {
+					kept << body
+					continue
+				}
 				event := LoggedEvent{
 					id:   session.next_event_id
 					body: body
@@ -1304,7 +1734,7 @@ fn (mut s Server) drain_to_event_log(session_id string) []LoggedEvent {
 				session.event_log << event
 				events << event
 			}
-			session.notification_queue = []string{}
+			session.notification_queue = kept
 			if session.event_log.len > event_log_capacity {
 				session.event_log =
 					session.event_log[session.event_log.len - event_log_capacity..].clone()
@@ -1390,8 +1820,11 @@ pub fn (mut s Server) serve_http(addr string) ! {
 		addr:                 addr
 		handler:              handler
 		accept_timeout:       100 * time.millisecond
+		worker_num:           s.http_workers
 		show_startup_message: false
 	}
+	// Listen streams stay open, so they must leave workers for the requests.
+	s.max_sse_listeners = if s.http_workers > 1 { s.http_workers / 2 } else { 1 }
 	s.http_server = http_server
 	http_server.listen_and_serve()
 }
@@ -1399,16 +1832,20 @@ pub fn (mut s Server) serve_http(addr string) ! {
 // http_handler returns an `http.Handler` that serves MCP requests, so the
 // endpoint can be mounted on an existing `http.Server` that owns the port.
 // The request URL must match `ServerConfig.http_path`, the same as it must
-// when `serve_http` owns the listener. `close()` only stops a listener started
-// by `serve_http`, so it has no effect on a mounted handler.
+// when `serve_http` owns the listener. `close()` stops only a listener started
+// by `serve_http`, never the host's; it still ends the open listen streams.
 pub fn (mut s Server) http_handler() http.Handler {
 	return HttpHandler{
 		server: s
 	}
 }
 
-// close stops the HTTP server if it is running.
+// close cancels the tasks that have not ended, ends the open HTTP
+// `subscriptions/listen` streams, each with the result that closes its
+// subscription, and stops the HTTP server if it is running.
 pub fn (mut s Server) close() {
+	s.cancel_all_tasks()
+	s.end_sse_listeners()
 	if !isnil(s.http_server) {
 		s.http_server.close()
 	}
@@ -1706,7 +2143,7 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 	// their own, so that this loop goes on reading while a handler runs: a handler
 	// that asks the client (list_roots, sampling, elicitation) waits for an answer
 	// only this loop can read, and it delivers it.
-	work := chan string{cap: 64}
+	work := chan StdioWork{cap: 64}
 	handler := spawn s.handle_stdio_messages(work, mut output, session_id, transport)
 	mut framer := new_stdio_framer(s.max_stdio_frame_bytes)
 	mut chunk := []u8{len: 4096}
@@ -1723,9 +2160,7 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 			continue
 		}
 		if message != '' {
-			if !s.deliver_stdio_response(message, session_id) {
-				work <- message
-			}
+			s.route_stdio_message(message, session_id, work)
 			continue
 		}
 		bytes_read := reader.read(mut chunk) or {
@@ -1752,38 +2187,48 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 // flush_stdio_framer hands the frame the stream ended without a delimiter for
 // to the handler, so a client that writes its last message and closes the pipe
 // still gets an answer. It must run before the work channel is closed.
-fn (mut s Server) flush_stdio_framer(mut framer StdioFramer, work chan string, session_id string) {
+fn (mut s Server) flush_stdio_framer(mut framer StdioFramer, work chan StdioWork, session_id string) {
 	final := framer.flush()
 	if final == '' {
 		return
 	}
-	if !s.deliver_stdio_response(final, session_id) {
-		work <- final
-	}
+	s.route_stdio_message(final, session_id, work)
+}
+
+// StdioWork is a client message for the stdio handler thread, with the raw
+// JSON id it was recorded under when it is a request.
+struct StdioWork {
+	raw        string
+	request_id string
 }
 
 // handle_stdio_messages handles the client's messages that serve_stdio_transport
 // reads, in the order it reads them, and writes the answers, until `work` is closed.
 // A failed write ends the transport: the rest are read and dropped, and the error is
 // returned.
-fn (mut s Server) handle_stdio_messages(work chan string, mut output StdioOutput, session_id string, transport SessionTransport) ! {
+// A request the client cancelled is answered with nothing, and skipped when it
+// was cancelled before it started.
+fn (mut s Server) handle_stdio_messages(work chan StdioWork, mut output StdioOutput, session_id string, transport SessionTransport) ! {
 	for {
-		message := <-work or { return }
-		dispatch_result := s.dispatch_message(message, session_id, transport) or {
-			error_response := Response{
-				error: normalize_response_error(err)
-			}.encode()
-			output.write(mut s, session_id, error_response) or {
-				drain_stdio_messages(work)
-				return err
-			}
+		item := <-work or { return }
+		if item.request_id != '' && s.is_stdio_request_cancelled(item.request_id) {
+			s.finish_stdio_request(item.request_id)
 			continue
 		}
-		output.write(mut s, session_id, if dispatch_result.has_response {
-			dispatch_result.response
+		mut messages := []string{}
+		if dispatch_result := s.dispatch_message(item.raw, session_id, transport) {
+			// What a 2026-07-28 request queued on its own session and was not
+			// written yet goes out before its response.
+			for event in dispatch_result.events {
+				messages << event.body
+			}
+			messages << if dispatch_result.has_response { dispatch_result.response } else { '' }
 		} else {
-			''
-		}) or {
+			messages << Response{
+				error: normalize_response_error(err)
+			}.encode()
+		}
+		output.write_answer(mut s, session_id, item.request_id, messages) or {
 			drain_stdio_messages(work)
 			return err
 		}
@@ -1792,30 +2237,126 @@ fn (mut s Server) handle_stdio_messages(work chan string, mut output StdioOutput
 
 // drain_stdio_messages reads `work` until it is closed, so that the read loop that
 // fills it never waits on a handler that has stopped.
-fn drain_stdio_messages(work chan string) {
+fn drain_stdio_messages(work chan StdioWork) {
 	for {
 		_ := <-work or { return }
 	}
 }
 
-// deliver_stdio_response delivers `raw` to the server request it answers, when it is
-// the client's answer to one, and reports whether it was. The read loop delivers it
-// itself, at once, as a handler may be waiting for it (handle_stdio_messages).
-fn (mut s Server) deliver_stdio_response(raw string, session_id string) bool {
+// route_stdio_message does in the read loop what must not wait behind a running
+// handler (handle_stdio_messages), and hands the rest of `raw` to `work`. The
+// client's answer to a server request is delivered at once, as a handler may be
+// waiting for it. A `notifications/cancelled` cancels its request at once, and
+// still goes on to the notification handler. A request is recorded as in
+// flight, so that it can be cancelled.
+fn (mut s Server) route_stdio_message(raw string, session_id string, work chan StdioWork) {
 	trimmed := raw.trim_space()
 	if trimmed.len == 0 || trimmed[0] != `{` {
+		work <- StdioWork{
+			raw: raw
+		}
+		return
+	}
+	envelope := decode_envelope(trimmed) or {
+		work <- StdioWork{
+			raw: raw
+		}
+		return
+	}
+	if _ := check_envelope(envelope) {
+		// dispatch_message reports the malformed message.
+		work <- StdioWork{
+			raw: raw
+		}
+		return
+	}
+	if envelope.method.len == 0 {
+		if is_notification_id(envelope.id) {
+			work <- StdioWork{
+				raw: raw
+			}
+			return
+		}
+		s.deliver_response(session_id, Response{
+			id:     envelope.id
+			result: envelope.result
+			error:  envelope.error
+		})
+		return
+	}
+	if is_notification_id(envelope.id) {
+		if envelope.method == 'notifications/cancelled' {
+			if params := decode_value[CancelledParams](envelope.params) {
+				s.cancel_stdio_request(params.request_id)
+			}
+		}
+		work <- StdioWork{
+			raw: raw
+		}
+		return
+	}
+	request_id := envelope.id.trim_space()
+	lock s.state {
+		s.state.stdio_requests[request_id] = false
+	}
+	work <- StdioWork{
+		raw:        raw
+		request_id: request_id
+	}
+}
+
+// cancel_stdio_request applies a `notifications/cancelled` the running stdio
+// transport received: the request it names, if still in flight, is marked
+// cancelled, and a live listen subscription it names ends, so that nothing more
+// is sent for either. It holds the output lock, as every writer of a request's
+// messages does from its cancel check to its write, so none goes out once it
+// returns; a listen request cancelled before it registered never registers.
+fn (mut s Server) cancel_stdio_request(request_id string) {
+	id := request_id.trim_space()
+	mut output := s.lock_stdio_output()
+	if isnil(output) {
+		return
+	}
+	defer {
+		output.mutex.unlock()
+	}
+	lock s.state {
+		if id in s.state.stdio_requests {
+			s.state.stdio_requests[id] = true
+		}
+		s.state.listen_subscriptions.delete(id)
+	}
+}
+
+// is_stdio_running reports whether a stdio transport runs.
+fn (s &Server) is_stdio_running() bool {
+	rlock s.state {
+		return !isnil(s.state.stdio_output)
+	}
+	return false
+}
+
+// is_stdio_request_cancelled reports whether the client cancelled an in-flight
+// stdio request.
+fn (s &Server) is_stdio_request_cancelled(request_id string) bool {
+	rlock s.state {
+		return s.state.stdio_requests[request_id] or { false }
+	}
+	return false
+}
+
+// finish_stdio_request forgets an in-flight stdio request and reports whether
+// the client cancelled it.
+fn (mut s Server) finish_stdio_request(request_id string) bool {
+	if request_id == '' {
 		return false
 	}
-	envelope := decode_envelope(trimmed) or { return false }
-	if envelope.method.len != 0 || is_notification_id(envelope.id) {
-		return false
+	mut cancelled := false
+	lock s.state {
+		cancelled = s.state.stdio_requests[request_id] or { false }
+		s.state.stdio_requests.delete(request_id)
 	}
-	s.deliver_response(session_id, Response{
-		id:     envelope.id
-		result: envelope.result
-		error:  envelope.error
-	})
-	return true
+	return cancelled
 }
 
 // finish_stdio_stream closes the transport and terminates any listen stream
@@ -1857,9 +2398,79 @@ fn (mut o StdioOutput) write(mut s Server, session_id string, message string) ! 
 	}
 }
 
+// write_answer writes each of `messages` that is not empty, each followed by
+// what is queued for the session, unless the client cancelled stdio request
+// `request_id`, which it forgets. The cancel check and the writes happen under
+// the output lock, which cancel_stdio_request holds to apply a cancel, so that
+// no answer goes out once the read loop has applied one.
+fn (mut o StdioOutput) write_answer(mut s Server, session_id string, request_id string, messages []string) ! {
+	o.mutex.lock()
+	defer {
+		o.mutex.unlock()
+	}
+	if s.finish_stdio_request(request_id) {
+		return
+	}
+	for message in messages {
+		if message != '' {
+			o.writer.write(encode_stdio_message(message).bytes())!
+		}
+		for queued in s.drain_session_notifications(session_id) {
+			o.writer.write(encode_stdio_message(queued).bytes())!
+		}
+	}
+}
+
+// write_locked writes `messages` on `output`, if any; the caller holds its
+// lock (lock_stdio_output). A write error is left to the read loop, whose next
+// write meets it too.
+fn write_locked(mut output StdioOutput, messages []string) {
+	if isnil(output) {
+		return
+	}
+	for message in messages {
+		output.writer.write(encode_stdio_message(message).bytes()) or { return }
+	}
+}
+
+// lock_stdio_output locks the output of the running stdio transport and
+// returns it, or returns nil when none runs. cancel_stdio_request holds it to
+// apply a cancel, so a writer that holds it from its cancel check to its write
+// sends nothing once the read loop has applied the cancel.
+fn (s &Server) lock_stdio_output() &StdioOutput {
+	mut output := unsafe { &StdioOutput(nil) }
+	rlock s.state {
+		output = s.state.stdio_output
+	}
+	if !isnil(output) {
+		output.mutex.lock()
+	}
+	return output
+}
+
+// take_stdio_request_messages empties the queue of `session_id` and returns
+// it followed by `message`, unless the client cancelled stdio request
+// `request_id`. The caller holds the state lock.
+fn take_stdio_request_messages(mut state ServerState, session_id string, request_id string, message string) []string {
+	mut messages := []string{}
+	if session_id in state.sessions {
+		mut session := state.sessions[session_id]
+		if session.notification_queue.len > 0 {
+			messages = session.notification_queue
+			session.notification_queue = []string{}
+			state.sessions[session_id] = session
+		}
+	}
+	if !(state.stdio_requests[request_id] or { false }) {
+		messages << message
+	}
+	return messages
+}
+
 fn (mut s Server) set_stdio_output(output &StdioOutput) {
 	lock s.state {
 		s.state.stdio_output = output
+		s.state.stdio_requests.clear()
 	}
 }
 
@@ -1870,6 +2481,13 @@ fn (mut s Server) set_stdio_output(output &StdioOutput) {
 // answer the client had not been asked for. A write error is left to the read
 // loop, whose next write meets it too.
 fn (s &Server) flush_stdio() {
+	s.flush_stdio_session(stdio_session_id)
+}
+
+// flush_stdio_session writes what is queued for a stdio session, which is the
+// per-request session of a 2026-07-28 stdio request too, so that its progress
+// and log notifications go out while the handler runs.
+fn (s &Server) flush_stdio_session(session_id string) {
 	mut output := unsafe { &StdioOutput(nil) }
 	rlock s.state {
 		output = s.state.stdio_output
@@ -1878,7 +2496,7 @@ fn (s &Server) flush_stdio() {
 		return
 	}
 	mut server := unsafe { s }
-	output.write(mut server, stdio_session_id, '') or {}
+	output.write(mut server, session_id, '') or {}
 }
 
 fn (mut s Server) dispatch_message(raw string, session_id string, transport SessionTransport) !DispatchResult {
@@ -1889,8 +2507,29 @@ fn (mut s Server) dispatch_message(raw string, session_id string, transport Sess
 		}
 	}
 	envelope := decode_envelope(trimmed) or {
-		return ProtocolError{
-			response_error: parse_error
+		decode_error, id := envelope_decode_error(trimmed)
+		if decode_error.code == parse_error.code {
+			return ProtocolError{
+				response_error: parse_error
+			}
+		}
+		return DispatchResult{
+			has_response: true
+			response:     Response{
+				id:    id
+				error: decode_error
+			}.encode()
+			error_code:   decode_error.code
+		}
+	}
+	if err := check_envelope(envelope) {
+		return DispatchResult{
+			has_response: true
+			response:     Response{
+				id:    envelope.reply_id()
+				error: err
+			}.encode()
+			error_code:   err.code
 		}
 	}
 	return s.dispatch_envelope(envelope, session_id, transport)
@@ -1900,16 +2539,42 @@ fn (mut s Server) dispatch_message(raw string, session_id string, transport Sess
 // or the 2026-07-28 stateless one. 2026-07-28 declares the protocol version in
 // `params._meta` on every request, so the `_meta` value alone is authoritative
 // for the stdio transport and is cross-checked against the
-// `MCP-Protocol-Version` header by the HTTP layer.
-fn (mut s Server) resolve_scope(envelope MessageEnvelope, session_id string, transport SessionTransport) RequestScope {
+// `MCP-Protocol-Version` header by the HTTP layer. A 2026-07-28 HTTP
+// notification need not carry `_meta`: `header_version`, the version of its
+// header, then stands for it, so that it runs in a 2026-07-28 scope too.
+fn (mut s Server) resolve_scope(envelope MessageEnvelope, session_id string, transport SessionTransport, header_version string) RequestScope {
 	mut scope := RequestScope{
 		session_id: session_id
 		transport:  transport
 	}
-	meta := extract_stateless_meta(envelope.params)
+	mut meta := extract_stateless_meta(envelope.params)
+	if meta.protocol_version == '' {
+		meta = StatelessMeta{
+			...meta
+			protocol_version: header_version
+		}
+	}
 	requested := meta.protocol_version
+	// `RequestMetaObject` only binds requests: a notification's `_meta` is a
+	// `NotificationMetaObject`, which has none of its required keys.
+	is_request := envelope.method.len != 0 && !is_notification_id(envelope.id)
 	if requested == '' {
+		if is_request && s.is_modern_only() {
+			// Without a legacy revision there is no session to fall back to:
+			// the request is a malformed 2026-07-28 one, never an
+			// uninitialized legacy one, and `initialize` is no exception.
+			scope.rejected = s.modern_only_error(check_request_meta(meta) or { invalid_params })
+			return scope
+		}
 		scope.session = s.session_for_request(session_id, transport)
+		if scope.session == none && meta.reserved && is_request && transport == .stdio
+			&& envelope.method != 'initialize' {
+			// stdio has no header to tell the revisions apart: reserved
+			// 2026-07-28 keys without a usable protocol version make a malformed
+			// 2026-07-28 request, not an uninitialized 2025-11-25 one. On HTTP
+			// the headers decide, and `initialize` is always the legacy handshake.
+			scope.rejected = check_request_meta(meta) or { invalid_params }
+		}
 		return scope
 	}
 	if requested !in s.supported_versions {
@@ -1928,28 +2593,44 @@ fn (mut s Server) resolve_scope(envelope MessageEnvelope, session_id string, tra
 		// `scope.is_2026()` reads off the synthetic session.
 		return s.stateless_scope(mut scope, s.create_ephemeral_session(meta, transport))
 	}
-	if err := check_request_meta(meta) {
-		scope.rejected = err
-		return scope
+	if is_request {
+		if err := check_request_meta(meta) {
+			scope.rejected = err
+			return scope
+		}
 	}
 	return s.stateless_scope(mut scope, s.create_ephemeral_session(meta, transport))
 }
 
 // check_request_meta enforces the 2026-07-28 `RequestMetaObject` requirements:
 // the reserved `_meta` must name both the protocol version and the client's
-// capabilities. A missing key makes the request malformed rather than a
-// header/body contradiction, so it is an invalid_request.
+// capabilities, and every reserved key must have its schema type. A request
+// that breaks them is malformed, which the spec answers with invalid_params.
 fn check_request_meta(meta StatelessMeta) ?ResponseError {
+	if meta.mistyped != '' {
+		return ResponseError{
+			code:    invalid_params.code
+			message: '`_meta.${meta.mistyped}` has the wrong type.'
+		}
+	}
 	if meta.protocol_version == '' {
 		return ResponseError{
-			code:    invalid_request.code
+			code:    invalid_params.code
 			message: 'A 2026-07-28 request must set `_meta.${meta_protocol_version_key}`.'
 		}
 	}
 	if meta.client_capabilities == '' {
 		return ResponseError{
-			code:    invalid_request.code
+			code:    invalid_params.code
 			message: 'A 2026-07-28 request must set `_meta.${meta_client_capabilities_key}`.'
+		}
+	}
+	if meta.log_level != '' {
+		parse_log_level(meta.log_level) or {
+			return ResponseError{
+				code:    invalid_params.code
+				message: 'Unknown `_meta.${meta_log_level_key}` `${meta.log_level}`.'
+			}
 		}
 	}
 	return none
@@ -2012,14 +2693,38 @@ fn (mut s Server) create_ephemeral_session(meta StatelessMeta, transport Session
 }
 
 fn (mut s Server) dispatch_envelope(envelope MessageEnvelope, session_id string, transport SessionTransport) !DispatchResult {
-	scope := s.resolve_scope(envelope, session_id, transport)
+	return s.dispatch_envelope_on(envelope, session_id, transport, unsafe { nil }, '', '')
+}
+
+// dispatch_envelope_on dispatches `envelope`, and sends the notifications of a
+// stateless request on `stream` as they come, when it is not nil.
+// `header_version` is the `MCP-Protocol-Version` of a stateless HTTP POST,
+// empty elsewhere (see resolve_scope). `caller` is the identity of an HTTP
+// request (see `Context.caller`).
+fn (mut s Server) dispatch_envelope_on(envelope MessageEnvelope, session_id string, transport SessionTransport, stream &SseStream, header_version string, caller string) !DispatchResult {
+	mut scope := s.resolve_scope(envelope, session_id, transport, header_version)
+	scope.caller = caller
+	bound := !isnil(stream) && scope.stateless
+	if bound {
+		mut sse := unsafe { stream }
+		s.bind_sse_stream(scope.session_id, mut sse)
+	}
 	defer {
+		if bound {
+			s.unbind_sse_stream(stream)
+		}
 		s.release_scope(scope)
 	}
 	if scope.rejected.code != 0 {
+		if transport == .stdio && envelope.method.len != 0 && is_notification_id(envelope.id) {
+			// JSON-RPC forbids replying to a notification; only HTTP can
+			// report it, through its status code.
+			return DispatchResult{}
+		}
 		return DispatchResult{
 			has_response: true
 			response:     error_response_for(envelope.id, scope.rejected).encode()
+			error_code:   scope.rejected.code
 		}
 	}
 	if envelope.method.len == 0 {
@@ -2057,6 +2762,7 @@ fn (mut s Server) dispatch_envelope(envelope MessageEnvelope, session_id string,
 	mut result := DispatchResult{
 		has_response: true
 		response:     response.encode()
+		error_code:   response.error.code
 		session_id:   handled.session_id
 		open_events:  handled.open_events
 	}
@@ -2075,9 +2781,17 @@ fn (mut s Server) handle_request(req Request, scope RequestScope) HandledRequest
 	return s.handle_request_impl(req, scope) or {
 		if scope.is_2026() && err is InputRequired {
 			// 2026-07-28 replaces server-initiated requests with a result that
-			// asks for input, so this is a success, not a failure.
+			// asks for input, so this is a success, not a failure, once the
+			// MRTR rules hold.
+			input := err as InputRequired
+			session := scope.session or { Session{} }
+			check_input_required(input, req.method, session.client_capabilities) or {
+				return HandledRequest{
+					response: error_response_for(req.id, err)
+				}
+			}
 			return HandledRequest{
-				response: response_with_json(req.id, encode_input_required_result(err))
+				response: response_with_json(req.id, encode_input_required_result(input))
 			}
 		}
 		// On 2025-11-25 a handler cannot ask the client for input through the
@@ -2128,10 +2842,17 @@ fn (mut s Server) handle_request_impl(req Request, scope RequestScope) !HandledR
 			request_id:     req.id
 		}
 	}
-	ctx := s.context_from_session(req, session)
+	// Only 2026-07-28 has MRTR retries, and only the methods that may answer
+	// input_required can be retried, so only those requests carry answers.
+	retry := if scope.is_2026() && req.method in input_required_methods {
+		decode_retry_input(req.params) or { return invalid_params_error(req.id, err.msg()) }
+	} else {
+		RetryInput{}
+	}
+	ctx := s.context_from_session(req, session, retry, scope.caller)
 	match req.method {
 		'tools/list' {
-			return s.handle_tools_list(req)
+			return s.handle_tools_list(req, ctx.protocol_version)
 		}
 		'tools/call' {
 			return s.handle_tools_call(req, ctx)
@@ -2190,6 +2911,9 @@ fn (mut s Server) handle_request_impl(req Request, scope RequestScope) !HandledR
 		'prompts/get' {
 			return s.handle_prompts_get(req, ctx)
 		}
+		'tasks/get', 'tasks/update', 'tasks/cancel' {
+			return s.handle_task_request(req, ctx)
+		}
 		else {
 			return ProtocolError{
 				response_error: method_not_found
@@ -2206,6 +2930,14 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 			request_id:     req.id
 		}
 	}
+	if s.is_modern_only() {
+		// Reached only through a `_meta` naming a modern revision other than
+		// 2026-07-28: no modern revision has a handshake.
+		return ProtocolError{
+			response_error: method_not_found
+			request_id:     req.id
+		}
+	}
 	mut session := s.ensure_session_for_initialize(session_id, transport)
 	if session.initialize_complete {
 		return ProtocolError{
@@ -2213,10 +2945,10 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 			request_id:     req.id
 		}
 	}
-	// Per MCP lifecycle: server replies with the protocol version it supports;
-	// the client decides whether to proceed or disconnect on a mismatch. The
-	// session itself runs on the version the client asked for when the server
-	// supports it, and on the server preference otherwise.
+	// Per MCP lifecycle: the server echoes the requested version when it
+	// supports it, and offers another one otherwise; the client decides
+	// whether to proceed or disconnect on a mismatch. The session runs on the
+	// version the server answered with.
 	session.protocol_version = s.negotiated_protocol_version(params.protocol_version)
 	session.client_info = normalize_client_info(params.client_info)
 	session.client_capabilities = normalize_capabilities(params.capabilities)
@@ -2224,7 +2956,7 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 	session.initialized = false
 	s.store_session(session)
 	result := InitializeResult{
-		protocol_version: s.protocol_version
+		protocol_version: session.protocol_version
 		capabilities:     s.capabilities_json(session.protocol_version)
 		server_info:      s.server_info
 		instructions:     s.instructions
@@ -2235,7 +2967,9 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 	}
 }
 
-fn (mut s Server) handle_tools_list(req Request) !HandledRequest {
+// handle_tools_list answers `tools/list`. The 2026-07-28 `Tool` has no
+// `execution` member, so `task_support` stays a server-side setting there.
+fn (mut s Server) handle_tools_list(req Request, version string) !HandledRequest {
 	params := decode_optional_params[CursorParams](req.params) or {
 		return ProtocolError{
 			response_error: invalid_params
@@ -2245,7 +2979,15 @@ fn (mut s Server) handle_tools_list(req Request) !HandledRequest {
 	start, end, next_cursor := paginate_bounds(s.tool_names.len, params.cursor)!
 	mut tools := []Tool{cap: end - start}
 	for name in s.tool_names[start..end] {
-		tools << s.tools[name].tool
+		tool := s.tools[name].tool
+		tools << if version == protocol_version_2026_07_28 {
+			Tool{
+				...tool
+				execution: ToolExecution{}
+			}
+		} else {
+			tool
+		}
 	}
 	return HandledRequest{
 		response: response_with_json(req.id, encode_tools_list_result(ListToolsResult{
@@ -2268,8 +3010,19 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 			request_id:     req.id
 		}
 	}
+	arguments_json := json_object_or_empty(params.arguments)
+	if arguments_json[0] != json_open_brace {
+		return invalid_params_error(req.id, '`arguments` must be an object')
+	}
 	entry := s.tools[params.name]
-	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or {
+	mut call_ctx := ctx
+	call_ctx.task_capable = s.task_capable(entry.tool, ctx)
+	if !call_ctx.task_capable && entry.tool.execution.task_support == 'required'
+		&& s.tasks_apply(ctx) {
+		// The tool cannot serve a client that cannot receive a task.
+		return missing_tasks_capability(req.id)
+	}
+	result := entry.handler(call_ctx, arguments_json) or {
 		if err is ProtocolError {
 			return err
 		}
@@ -2281,6 +3034,12 @@ fn (mut s Server) handle_tools_call(req Request, ctx Context) !HandledRequest {
 			// sentinel must reach the dispatcher instead of being reported as a
 			// tool failure.
 			return err
+		}
+		if err is RunAsTask {
+			if !call_ctx.can_run_as_task() {
+				return internal_error_with('`${params.name}` cannot run as a task for this request')
+			}
+			return s.create_tool_task(req, call_ctx, params.name, arguments_json, err as RunAsTask)
 		}
 		return HandledRequest{
 			response: response_with_json(req.id, encode_tool_result(tool_error_result(err.msg())))
@@ -2447,7 +3206,15 @@ fn (mut s Server) handle_completion_complete(req Request, ctx Context) !HandledR
 			request_id:     req.id
 		}
 	}
+	if params.argument.name == '' {
+		return invalid_params_error(req.id, '`argument.name` is required')
+	}
 	entry := s.completions[key] or {
+		// An argument without a completer gets an empty list, but only on a
+		// prompt the server knows.
+		if params.ref.ref_type == 'ref/prompt' && params.ref.name !in s.prompts {
+			return invalid_params_error(req.id, 'unknown prompt `${params.ref.name}`')
+		}
 		return HandledRequest{
 			response: response_with_json(req.id, encode_completion_result(CompletionResult{}))
 		}
@@ -2620,14 +3387,19 @@ fn (mut s Server) handle_prompts_get(req Request, ctx Context) !HandledRequest {
 		}
 	}
 	entry := s.prompts[params.name]
-	result := entry.handler(ctx, json_object_or_empty(params.arguments)) or { return err }
+	arguments_json := json_object_or_empty(params.arguments)
+	check_prompt_arguments(entry.prompt, arguments_json) or {
+		return invalid_params_error(req.id, err.msg())
+	}
+	result := entry.handler(ctx, arguments_json) or { return err }
 	return HandledRequest{
 		response: response_with_json(req.id, encode_prompt_result(result))
 	}
 }
 
 fn (mut s Server) handle_notification(notification Notification, scope RequestScope) ! {
-	if scope.is_2026() && notification.method in stateless_removed_methods {
+	if (scope.is_2026() || s.is_modern_only())
+		&& notification.method in stateless_removed_methods {
 		// 2026-07-28 dropped the handshake, so there is nothing to confirm.
 		return ProtocolError{
 			response_error: method_not_found
@@ -2650,7 +3422,12 @@ fn (mut s Server) handle_notification(notification Notification, scope RequestSc
 		}
 		'notifications/cancelled' {
 			if params := notification.decode_params[CancelledParams]() {
-				s.mark_cancelled(scope.session_id, params.request_id)
+				// The stdio read loop already applied it to the connection when
+				// it read it. Applying it again here, behind the read loop, could
+				// cancel a later request that reuses the id.
+				if scope.transport != .stdio || !s.is_stdio_running() {
+					s.mark_cancelled(scope.session_id, params.request_id)
+				}
 			}
 		}
 		else {}
@@ -2669,7 +3446,7 @@ fn (mut s Server) call_notification_handler(notification Notification, scope Req
 		params: notification.params
 	}
 	ctx := if session := scope.session {
-		s.context_from_session(request, session)
+		s.context_from_session(request, session, RetryInput{}, scope.caller)
 	} else {
 		Context{
 			session_id: scope.session_id
@@ -2702,6 +3479,31 @@ fn (mut s Server) mark_cancelled(session_id string, request_id string) {
 	}
 }
 
+// is_context_cancelled reports whether the request of `ctx` was cancelled: on
+// the running stdio transport by its connection, on HTTP by closing its SSE
+// stream, else by its session.
+fn (s &Server) is_context_cancelled(ctx Context) bool {
+	if ctx.task_id != '' {
+		return s.is_task_cancelled(ctx.task_id)
+	}
+	rlock s.state {
+		if ctx.transport == .stdio && !isnil(s.state.stdio_output) {
+			if cancelled := s.state.stdio_requests[ctx.request_id] {
+				return cancelled
+			}
+		}
+		if stream := s.state.sse_streams[ctx.session_id] {
+			if stream.closed {
+				return true
+			}
+		}
+		if session := s.state.sessions[ctx.session_id] {
+			return ctx.request_id in session.cancelled_requests
+		}
+	}
+	return false
+}
+
 fn (s &Server) is_request_cancelled(session_id string, request_id string) bool {
 	mut cancelled := false
 	rlock s.state {
@@ -2722,7 +3524,11 @@ fn (mut s Server) clear_cancelled(session_id string, request_id string) {
 	}
 }
 
-fn (s &Server) notify_progress_for(session_id string, progress_token string, progress f64, total f64, message string) {
+// notify_progress_for queues a `notifications/progress` of request `request_id`
+// on its session. On the running stdio transport it is written at once
+// instead, unless the client cancelled the request, and on the SSE stream of an
+// HTTP request it is sent at once.
+fn (s &Server) notify_progress_for(session_id string, request_id string, progress_token string, progress f64, total f64, message string) {
 	mut fields := [
 		'"progressToken":${progress_token}',
 		'"progress":${format_number(progress)}',
@@ -2735,11 +3541,15 @@ fn (s &Server) notify_progress_for(session_id string, progress_token string, pro
 	}
 	params := '{${fields.join(',')}}'
 	notification := build_notification_message('notifications/progress', params)
-	lock s.state {
-		if session_id !in s.state.sessions {
-			return
+	mut output := s.lock_stdio_output()
+	defer {
+		if !isnil(output) {
+			output.mutex.unlock()
 		}
-		mut session := s.state.sessions[session_id]
+	}
+	mut messages := []string{}
+	lock s.state {
+		mut session := s.state.sessions[session_id] or { return }
 		// MCP 2025-11-25 mandates `progress` strictly increases per token.
 		if last := session.progress_seen[progress_token] {
 			if progress <= last {
@@ -2747,10 +3557,18 @@ fn (s &Server) notify_progress_for(session_id string, progress_token string, pro
 			}
 		}
 		session.progress_seen[progress_token] = progress
-		session.notification_queue << notification
-		s.state.sessions[session_id] = session
+		if session.transport == .stdio && !isnil(output) {
+			s.state.sessions[session_id] = session
+			messages = take_stdio_request_messages(mut s.state, session_id, request_id,
+				notification)
+		} else if push_to_sse_stream(mut s.state, session_id, notification) {
+			s.state.sessions[session_id] = session
+		} else {
+			session.notification_queue << notification
+			s.state.sessions[session_id] = session
+		}
 	}
-	s.flush_stdio()
+	write_locked(mut output, messages)
 }
 
 fn format_number(value f64) string {
@@ -2783,12 +3601,20 @@ fn (s &Server) capabilities_json(version string) string {
 	if s.completions.len != 0 {
 		parts << '"completions":{}'
 	}
+	// `extensions` only exists in the 2026-07-28 capabilities schema, and the
+	// Skills and Tasks extensions are specified against that revision.
+	mut extensions := []string{}
 	if s.enable_skills && version == protocol_version_2026_07_28 {
-		// `extensions` only exists in the 2026-07-28 capabilities schema, and the
-		// Skills extension is specified against that revision. Directory reads
-		// are a setting of the extension, so they are advertised only with it.
+		// Directory reads are a setting of the extension, so they are
+		// advertised only with it.
 		settings := if s.enable_directory_read { '{"directoryRead":true}' } else { '{}' }
-		parts << '"extensions":{"${skills_extension}":${settings}}'
+		extensions << '"${skills_extension}":${settings}'
+	}
+	if s.enable_tasks && version == protocol_version_2026_07_28 {
+		extensions << '"${tasks_extension}":{}'
+	}
+	if extensions.len != 0 {
+		parts << '"extensions":{${extensions.join(',')}}'
 	}
 	return '{${parts.join(',')}}'
 }
@@ -2843,7 +3669,10 @@ fn (s &Server) apply_stateless_result_fields(req Request, response Response) Res
 			fields << '"ttlMs":${s.cache_ttl_ms.str()}'
 			fields << '"cacheScope":${json.encode(s.cache_scope)}'
 		}
-		result = '{${fields.join(',')},${body}}'
+		// An empty result, such as the acknowledgement of `tasks/cancel`,
+		// takes the fields alone.
+		separator := if body.trim_space() == '' { '' } else { ',' }
+		result = '{${fields.join(',')}${separator}${body}}'
 	}
 	// 2026-07-28 removed the handshake, so the result `_meta` is the only place
 	// a client can learn which server answered it.
@@ -2867,6 +3696,7 @@ fn (s &Server) server_info_json() string {
 // JSON byte values, spelled numerically so the scanners below stay readable
 // without escape sequences.
 const json_colon = u8(0x3a)
+const json_comma = u8(0x2c)
 const json_quote = u8(0x22)
 const json_backslash = u8(0x5c)
 const json_open_brace = u8(0x7b)
@@ -2915,14 +3745,16 @@ fn skip_json_space(body string, from int) int {
 }
 
 // find_top_level_key locates a member key at the top level of a JSON object
-// body, ignoring keys nested inside other values or inside strings. It returns
-// the index just past the key, or -1 when the key is absent. It only has to
-// find `_meta` and `resultType`, both of which this module writes itself.
+// body, ignoring keys nested inside other values and every string that is a
+// value: only a string where a member name can appear, at the start of the
+// body or after a top-level comma, is a key. It returns the index just past
+// the key, or -1 when the key is absent.
 fn find_top_level_key(body string, key string) int {
 	quoted := json.encode(key)
 	mut depth := 0
 	mut in_string := false
 	mut escaped := false
+	mut expect_key := true
 	for i := 0; i < body.len; i++ {
 		ch := body[i]
 		if in_string {
@@ -2936,8 +3768,11 @@ fn find_top_level_key(body string, key string) int {
 			continue
 		}
 		if ch == json_quote {
-			if depth == 0 && body[i..].starts_with(quoted) {
-				return i + quoted.len
+			if depth == 0 {
+				if expect_key && body[i..].starts_with(quoted) {
+					return i + quoted.len
+				}
+				expect_key = false
 			}
 			in_string = true
 			continue
@@ -2946,6 +3781,8 @@ fn find_top_level_key(body string, key string) int {
 			depth++
 		} else if ch == json_close_brace || ch == json_close_bracket {
 			depth--
+		} else if ch == json_comma && depth == 0 {
+			expect_key = true
 		}
 	}
 	return -1
@@ -3067,6 +3904,9 @@ pub:
 	prompts_list_changed   bool     @[json: promptsListChanged]
 	resources_list_changed bool     @[json: resourcesListChanged]
 	resource_uris          []string @[json: resourceSubscriptions]
+	// task_ids asks for the `notifications/tasks` of these tasks of the Tasks
+	// extension.
+	task_ids []string @[json: taskIds]
 }
 
 // SubscriptionListenParams is the payload of a `subscriptions/listen` request.
@@ -3087,17 +3927,19 @@ mut:
 // is_empty reports whether a filter asks for nothing at all.
 fn (f SubscriptionFilter) is_empty() bool {
 	return !f.tools_list_changed && !f.prompts_list_changed
-		&& !f.resources_list_changed && f.resource_uris.len == 0
+		&& !f.resources_list_changed && f.resource_uris.len == 0 && f.task_ids.len == 0
 }
 
 // wants reports whether a notification kind belongs on this subscription's
-// stream. `uri` is only meaningful for `notifications/resources/updated`.
+// stream. `uri` is only meaningful for `notifications/resources/updated`, and
+// holds the task id for `notifications/tasks`.
 fn (f SubscriptionFilter) wants(method string, uri string) bool {
 	return match method {
 		'notifications/tools/list_changed' { f.tools_list_changed }
 		'notifications/prompts/list_changed' { f.prompts_list_changed }
 		'notifications/resources/list_changed' { f.resources_list_changed }
 		'notifications/resources/updated' { uri in f.resource_uris }
+		'notifications/tasks' { uri in f.task_ids }
 		else { false }
 	}
 }
@@ -3117,6 +3959,9 @@ fn encode_subscription_filter(filter SubscriptionFilter) string {
 	}
 	if filter.resource_uris.len != 0 {
 		fields << '"resourceSubscriptions":${json.encode(filter.resource_uris)}'
+	}
+	if filter.task_ids.len != 0 {
+		fields << '"taskIds":${json.encode(filter.task_ids)}'
 	}
 	if fields.len == 0 {
 		return '{}'
@@ -3161,9 +4006,9 @@ fn encode_listen_result(subscription_id string) string {
 
 // handle_subscriptions_listen opens a 2026-07-28 subscription stream. stdio
 // keeps the stream open on the shared stdout channel and answers the listen
-// request with nothing; HTTP cannot hold a request open, so its stream is
-// finite: the acknowledgement and the closing SubscriptionsListenResult are
-// the whole response and the subscription does not outlive it.
+// request with nothing, and so does HTTP on the SSE stream of the request.
+// Without one (HTTP/2) the stream is finite: the acknowledgement and the
+// closing SubscriptionsListenResult are the whole response.
 fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !HandledRequest {
 	params := decode_optional_params[SubscriptionListenParams](req.params) or {
 		return ProtocolError{
@@ -3172,6 +4017,12 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 		}
 	}
 	filter := params.notifications
+	if filter.task_ids.len != 0 && s.enable_tasks {
+		session := scope.session or { Session{} }
+		if !declares_tasks(session.client_capabilities) {
+			return missing_tasks_capability(req.id)
+		}
+	}
 	if filter.is_empty() {
 		// Nothing was opted into, so there is no stream to open.
 		return ProtocolError{
@@ -3182,16 +4033,25 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 	// The acknowledgement names only what this server can actually produce: a
 	// list-changed kind with nothing in the registry is omitted, as the schema
 	// specifies. Resource URIs are dynamic, so those are honored as requested.
-	honored := s.honored_subscription_filter(filter)
+	honored := s.honored_subscription_filter(filter, scope.caller)
 	if scope.transport == .http {
+		if s.open_sse_listen(scope.session_id, ListenSubscription{
+			id:      req.id
+			filter:  filter
+			honored: honored
+		})
+		{
+			return HandledRequest{
+				no_response: true
+			}
+		}
 		return HandledRequest{
 			response:    response_with_json(req.id, encode_listen_result(req.id))
 			open_events: [encode_listen_acknowledged(honored, req.id)]
 		}
 	}
 	s.ensure_session(stdio_session_id, .stdio)
-	s.register_listen_subscription(req.id, filter, honored)
-	s.queue_stdio_notification(encode_listen_acknowledged(honored, req.id))
+	s.open_listen_subscription(req.id, filter, honored)
 	return HandledRequest{
 		no_response: true
 	}
@@ -3200,9 +4060,11 @@ fn (mut s Server) handle_subscriptions_listen(req Request, scope RequestScope) !
 // honored_subscription_filter intersects a requested filter with what this
 // server can actually notify about. A list-changed kind whose registry is
 // empty is dropped, because the acknowledgement is specified to name the
-// subset the server agreed to honor.
-fn (s &Server) honored_subscription_filter(filter SubscriptionFilter) SubscriptionFilter {
+// subset the server agreed to honor, and so is a task the server does not know
+// or `caller` cannot reach.
+fn (s &Server) honored_subscription_filter(filter SubscriptionFilter, caller string) SubscriptionFilter {
 	return SubscriptionFilter{
+		task_ids:               s.known_task_ids(filter.task_ids, caller)
 		tools_list_changed:     filter.tools_list_changed && s.tool_names.len != 0
 		prompts_list_changed:   filter.prompts_list_changed && s.prompt_names.len != 0
 		resources_list_changed: filter.resources_list_changed
@@ -3211,41 +4073,66 @@ fn (s &Server) honored_subscription_filter(filter SubscriptionFilter) Subscripti
 	}
 }
 
-// register_listen_subscription records a live stdio listen registration.
-fn (mut s Server) register_listen_subscription(id string, filter SubscriptionFilter, honored SubscriptionFilter) {
+// open_listen_subscription records a live stdio listen registration and
+// acknowledges it. On the running stdio transport the acknowledgement is
+// written at once, and a listen request the client already cancelled neither
+// registers nor is acknowledged.
+fn (mut s Server) open_listen_subscription(id string, filter SubscriptionFilter, honored SubscriptionFilter) {
+	ack := encode_listen_acknowledged(honored, id)
+	mut output := s.lock_stdio_output()
+	defer {
+		if !isnil(output) {
+			output.mutex.unlock()
+		}
+	}
+	mut messages := []string{}
 	lock s.state {
+		if s.state.stdio_requests[id] or { false } {
+			return
+		}
 		s.state.listen_subscriptions[id] = ListenSubscription{
 			id:      id
 			filter:  filter
 			honored: honored
 		}
-	}
-}
-
-// queue_stdio_notification appends a notification to the shared stdio outbox,
-// which `serve_stdio_transport` drains after every dispatch.
-fn (mut s Server) queue_stdio_notification(message string) {
-	lock s.state {
-		if stdio_session_id !in s.state.sessions {
-			return
+		if isnil(output) {
+			mut session := s.state.sessions[stdio_session_id] or { return }
+			session.notification_queue << ack
+			s.state.sessions[stdio_session_id] = session
+		} else {
+			messages = take_stdio_request_messages(mut s.state, stdio_session_id, id, ack)
 		}
-		mut session := s.state.sessions[stdio_session_id]
-		session.notification_queue << message
-		s.state.sessions[stdio_session_id] = session
 	}
-	s.flush_stdio()
+	write_locked(mut output, messages)
 }
 
 // fan_out_listen_notification pushes a notification to every live listen
 // subscription that asked for it, tagged with that subscription's id. It only
 // reaches subscriptions that opted in, and never carries a request-scoped
 // notification (progress, log message) which belongs to a single request.
-fn (mut s Server) fan_out_listen_notification(method string, params_json string, uri string) {
-	lock s.state {
-		if s.state.listen_subscriptions.len == 0 || stdio_session_id !in s.state.sessions {
+// A non-zero `task_revision` marks the `notifications/tasks` of task `uri` at
+// that revision, which goes nowhere once a newer change of the task came.
+fn (mut s Server) fan_out_listen_notification(method string, params_json string, uri string, task_revision u64) {
+	s.fan_out_sse_listeners(method, params_json, uri, task_revision)
+	rlock s.state {
+		if s.state.listen_subscriptions.len == 0 {
 			return
 		}
-		mut messages := []string{}
+	}
+	// On the running transport the tagged messages are written at once, under
+	// the output lock, so a subscription cancelled before gets none.
+	mut output := s.lock_stdio_output()
+	defer {
+		if !isnil(output) {
+			output.mutex.unlock()
+		}
+	}
+	mut messages := []string{}
+	lock s.state {
+		if task_revision != 0 && !is_current_task_notice(mut s.state, uri, task_revision) {
+			return
+		}
+		mut session := s.state.sessions[stdio_session_id] or { return }
 		for _, subscription in s.state.listen_subscriptions {
 			if !subscription.honored.wants(method, uri) {
 				continue
@@ -3256,10 +4143,14 @@ fn (mut s Server) fan_out_listen_notification(method string, params_json string,
 		if messages.len == 0 {
 			return
 		}
-		mut session := s.state.sessions[stdio_session_id]
 		session.notification_queue << messages
+		if !isnil(output) {
+			messages = session.notification_queue
+			session.notification_queue = []string{}
+		}
 		s.state.sessions[stdio_session_id] = session
 	}
+	write_locked(mut output, messages)
 }
 
 // terminate_listen_subscriptions drops every live listen registration and
@@ -3278,15 +4169,56 @@ fn (mut s Server) terminate_listen_subscriptions() []string {
 	}
 }
 
-// negotiated_protocol_version picks the revision a session runs on: the version
-// the client asked for when the server supports it, the server preference
-// otherwise.
+// negotiated_protocol_version picks the revision an `initialize` handshake
+// settles on: the legacy version the client asked for when the server supports
+// it, the server's fallback legacy version otherwise. 2026-07-28 and later have
+// no handshake, so `initialize` never negotiates them.
 fn (s &Server) negotiated_protocol_version(requested string) string {
 	trimmed := requested.trim_space()
-	if trimmed != '' && trimmed in s.supported_versions {
+	if is_legacy_version(trimmed) && trimmed in s.supported_versions {
 		return trimmed
 	}
-	return s.protocol_version
+	return s.legacy_version
+}
+
+// is_legacy_version reports whether `version` predates 2026-07-28, the first
+// revision without the `initialize` handshake. Revisions are ISO dates, so
+// they compare as strings.
+fn is_legacy_version(version string) bool {
+	return version != '' && version < protocol_version_2026_07_28
+}
+
+// fallback_legacy_version is the legacy revision `initialize` falls back to:
+// the preferred one when it is legacy, the latest supported legacy one
+// otherwise, and none on a modern-only server.
+fn fallback_legacy_version(preferred string, supported []string) string {
+	if is_legacy_version(preferred) {
+		return preferred
+	}
+	mut latest := ''
+	for version in supported {
+		if is_legacy_version(version) && version > latest {
+			latest = version
+		}
+	}
+	return latest
+}
+
+// is_modern_only reports whether the server speaks no revision older than
+// 2026-07-28, and so neither runs the handshake nor keeps sessions.
+fn (s &Server) is_modern_only() bool {
+	return s.legacy_version == ''
+}
+
+// modern_only_error appends the supported revisions to `err`, as a
+// modern-only server should when it turns down a request that names no
+// protocol version: a legacy client has no other way to learn them.
+fn (s &Server) modern_only_error(err ResponseError) ResponseError {
+	return ResponseError{
+		code:    err.code
+		message: '${err.message} This server supports only protocol versions ${s.supported_versions.join(', ')}.'
+		data:    '{"supported":${json.encode(s.supported_versions)}}'
+	}
 }
 
 // negotiated_version_for returns the revision in effect for a request: the
@@ -3405,7 +4337,7 @@ fn (mut s Server) delete_session(session_id string) bool {
 	return deleted
 }
 
-fn (s &Server) context_from_session(req Request, session Session) Context {
+fn (s &Server) context_from_session(req Request, session Session, retry RetryInput, caller string) Context {
 	traceparent, tracestate, baggage := extract_trace_meta(req.params)
 	return Context{
 		session_id:          session.id
@@ -3419,10 +4351,17 @@ fn (s &Server) context_from_session(req Request, session Session) Context {
 		traceparent:         traceparent
 		tracestate:          tracestate
 		baggage:             baggage
-		input_responses:     extract_input_responses(req.params)
-		request_state:       extract_request_state(req.params)
+		input_responses:     retry.responses
+		request_state:       retry.state
+		caller:              caller
 		server:              unsafe { s }
 	}
+}
+
+// caller_of returns the identity `ServerConfig.caller_identity` gives an HTTP
+// request, empty when it is not set.
+fn (s &Server) caller_of(req http.Request) string {
+	return if isnil(s.caller_identity) { '' } else { s.caller_identity(req) }
 }
 
 // MetaParams wraps the optional MCP `_meta` request field for JSON decoding.
@@ -3469,12 +4408,33 @@ fn extract_progress_token(params string) string {
 
 // StatelessMeta carries the reserved 2026-07-28 `_meta` keys of a single
 // request. There is no session to hold this state, so it travels with the
-// request itself.
+// request itself. A null key reads as absent.
 struct StatelessMeta {
 	protocol_version    string
 	client_info         string
 	client_capabilities string
 	log_level           string
+	// progress_token is the raw `_meta.progressToken`, empty when absent.
+	progress_token string
+	// reserved reports whether `_meta` holds any reserved key at all.
+	reserved bool
+	// mistyped names the first reserved key whose value has the wrong JSON
+	// type; that key reads as absent.
+	mistyped string
+}
+
+// RawStatelessMetaParams reads the reserved `_meta` keys as raw JSON, so that
+// one key of the wrong type does not hide the others.
+struct RawStatelessMetaParams {
+	meta RawStatelessMeta @[json: '_meta']
+}
+
+struct RawStatelessMeta {
+	protocol_version    string @[json: 'io.modelcontextprotocol/protocolVersion'; raw]
+	client_info         string @[json: 'io.modelcontextprotocol/clientInfo'; raw]
+	client_capabilities string @[json: 'io.modelcontextprotocol/clientCapabilities'; raw]
+	log_level           string @[json: 'io.modelcontextprotocol/logLevel'; raw]
+	progress_token      string @[json: progressToken; raw]
 }
 
 // extract_stateless_meta decodes the reserved `_meta` keys of a request. A
@@ -3485,14 +4445,72 @@ fn extract_stateless_meta(params string) StatelessMeta {
 	if trimmed.len == 0 || trimmed == null.str() {
 		return StatelessMeta{}
 	}
-	wrapper := json.decode_standard[MetaParams](trimmed) or { return StatelessMeta{} }
-	meta := wrapper.meta
-	return StatelessMeta{
-		protocol_version:    meta.protocol_version.trim_space()
-		client_info:         meta.client_info.trim_space()
-		client_capabilities: meta.client_capabilities.trim_space()
-		log_level:           meta.log_level.trim_space()
+	wrapper := json.decode_standard[RawStatelessMetaParams](trimmed) or {
+		return StatelessMeta{}
 	}
+	raw := wrapper.meta
+	mut mistyped := ''
+	version := raw_meta_string(raw.protocol_version) or {
+		mistyped = meta_protocol_version_key
+		''
+	}
+	client_info := raw_meta_object(raw.client_info) or {
+		if mistyped == '' {
+			mistyped = meta_client_info_key
+		}
+		''
+	}
+	client_capabilities := raw_meta_object(raw.client_capabilities) or {
+		if mistyped == '' {
+			mistyped = meta_client_capabilities_key
+		}
+		''
+	}
+	log_level := raw_meta_string(raw.log_level) or {
+		if mistyped == '' {
+			mistyped = meta_log_level_key
+		}
+		''
+	}
+	return StatelessMeta{
+		protocol_version:    version
+		client_info:         client_info
+		client_capabilities: client_capabilities
+		log_level:           log_level
+		progress_token:      raw.progress_token.trim_space()
+		reserved:            raw.protocol_version != '' || raw.client_info != ''
+			|| raw.client_capabilities != '' || raw.log_level != ''
+		mistyped:            mistyped
+	}
+}
+
+// raw_meta_string decodes a raw `_meta` value that must be a JSON string. An
+// absent or null value gives an empty string; any other type gives none.
+fn raw_meta_string(raw string) ?string {
+	if raw == '' || raw == null.str() {
+		return ''
+	}
+	if raw[0] != `"` {
+		return none
+	}
+	if !raw.contains_u8(`\\`) {
+		// Nothing to unescape: skip the decoder.
+		return raw[1..raw.len - 1].trim_space()
+	}
+	value := json.decode_standard[string](raw) or { return none }
+	return value.trim_space()
+}
+
+// raw_meta_object checks a raw `_meta` value that must be a JSON object. An
+// absent or null value gives an empty string; any other type gives none.
+fn raw_meta_object(raw string) ?string {
+	if raw == '' || raw == null.str() {
+		return ''
+	}
+	if raw[0] != `{` {
+		return none
+	}
+	return raw
 }
 
 // decode_client_info parses the raw `_meta` clientInfo object. Anything that
@@ -3512,6 +4530,41 @@ fn decode_optional_params[T](raw string) !T {
 		return T{}
 	}
 	return decode_value[T](trimmed)
+}
+
+// invalid_params_error is a -32602 error for `request_id` that says what is wrong.
+fn invalid_params_error(request_id string, reason string) ProtocolError {
+	return ProtocolError{
+		response_error: ResponseError{
+			code:    invalid_params.code
+			message: 'Invalid params: ${reason}.'
+		}
+		request_id:     request_id
+	}
+}
+
+// check_prompt_arguments checks `prompts/get` arguments against the prompt:
+// an object of strings that holds every required argument.
+fn check_prompt_arguments(prompt Prompt, arguments_json string) ! {
+	if arguments_json[0] != json_open_brace {
+		return error('`arguments` must be an object')
+	}
+	if arguments_json == empty_object.str() && prompt.arguments.len == 0 {
+		return
+	}
+	values := json.decode_standard[map[string]json.Any](arguments_json) or {
+		return error('`arguments` must be an object')
+	}
+	for name, value in values {
+		if value !is string {
+			return error('argument `${name}` must be a string')
+		}
+	}
+	for argument in prompt.arguments {
+		if argument.required && argument.name !in values {
+			return error('missing required argument `${argument.name}`')
+		}
+	}
 }
 
 fn json_object_or_empty(raw string) string {
@@ -3540,16 +4593,35 @@ fn paginate_bounds(total int, cursor string) !(int, int, string) {
 	return start, end, next_cursor
 }
 
+// validate_tool_name checks the name exactly as it is advertised, so
+// surrounding whitespace is rejected like any other space.
 fn validate_tool_name(name string) ! {
-	trimmed := name.trim_space()
-	if trimmed.len == 0 || trimmed.len > 128 {
+	if name.len == 0 || name.len > 128 {
 		return error('mcp.Server.add_tool: invalid tool name `${name}`')
 	}
-	for ch in trimmed {
+	for ch in name {
 		if ch.is_letter() || ch.is_digit() || ch in [`_`, `-`, `.`] {
 			continue
 		}
 		return error('mcp.Server.add_tool: invalid tool name `${name}`')
+	}
+}
+
+// validate_tool_schema checks that a tool schema is a JSON object, whose root
+// `type` is `object` when `object_type` is set. The schema is spliced verbatim
+// into `tools/list`, so anything else would break or falsify that result.
+fn validate_tool_schema(tool_name string, field string, schema string, object_type bool) ! {
+	value := json.decode_standard[json.Any](schema) or {
+		return error('mcp.Server.add_tool: `${field}` of tool `${tool_name}` is not valid JSON')
+	}
+	if value !is map[string]json.Any {
+		return error('mcp.Server.add_tool: `${field}` of tool `${tool_name}` must be a JSON object')
+	}
+	if object_type {
+		schema_type := value.as_map()['type'] or { json.Any('') }
+		if schema_type !is string || schema_type.str() != 'object' {
+			return error('mcp.Server.add_tool: `${field}` of tool `${tool_name}` must have `"type":"object"`')
+		}
 	}
 }
 
@@ -3781,6 +4853,10 @@ fn json_http_response(status http.Status, body string, content_type string) http
 	mut header := http.new_header()
 	if content_type != '' {
 		header.set(.content_type, content_type)
+		if content_type == event_stream_content_type {
+			// Ask reverse proxies not to buffer the stream.
+			header.set_custom('X-Accel-Buffering', 'no') or {}
+		}
 	}
 	mut response := http.Response{
 		body:   body
@@ -3790,8 +4866,11 @@ fn json_http_response(status http.Status, body string, content_type string) http
 	return response
 }
 
-fn error_http_response(status http.Status, err ResponseError) http.Response {
+// error_http_response answers with the JSON-RPC error `err` for the request
+// `id`; an empty id, for a request that could not be read, encodes as `null`.
+fn error_http_response(status http.Status, id string, err ResponseError) http.Response {
 	body := Response{
+		id:    id
 		error: err
 	}.encode()
 	return json_http_response(status, body, default_content_type)
@@ -3803,12 +4882,13 @@ mut:
 }
 
 fn (mut h HttpHandler) handle(req http.Request) http.Response {
-	return h.server.handle_http_request(req)
+	// net.http writes `Response.stream`, so this handler may stream.
+	return h.server.serve_http_request(req, true)
 }
 
 fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Response {
 	if session_id == '' {
-		return error_http_response(.bad_request, ResponseError{
+		return error_http_response(.bad_request, '', ResponseError{
 			code:    invalid_request.code
 			message: 'GET requires an active MCP-Session-Id.'
 		})
@@ -3818,7 +4898,7 @@ fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Resp
 	}
 	accept := parse_accept(req.header)
 	if !accept.sse {
-		return error_http_response(.not_acceptable, ResponseError{
+		return error_http_response(.not_acceptable, '', ResponseError{
 			code:    invalid_request.code
 			message: 'GET requires Accept: text/event-stream.'
 		})
@@ -3843,17 +4923,35 @@ fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Resp
 }
 
 // handle_http_request serves one MCP request received by a host HTTP server,
-// letting an existing server own the port instead of `serve_http`.
+// letting an existing server own the port instead of `serve_http`. The
+// response always carries its whole body and never sets `stream`, since a
+// host may only copy `body`: a 2026-07-28 request answered with SSE is sent
+// once it ends, and a `subscriptions/listen` is a finite stream that ends
+// with its result. Use `http_handler()` to stream on a `net.http` server.
 pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
+	return s.serve_http_request(req, false)
+}
+
+// serve_http_request serves one MCP request. `streaming` tells whether the
+// host writes `http.Response.stream`, so that a 2026-07-28 SSE answer may be
+// streamed.
+fn (mut s Server) serve_http_request(req http.Request, streaming bool) http.Response {
 	if req.url.all_before('?') != s.http_path {
 		return json_http_response(.not_found, '', '')
 	}
 	origin := req.header.get_custom('Origin') or { '' }
 	if !s.origin_is_allowed(origin) {
-		return error_http_response(.forbidden, ResponseError{
+		return error_http_response(.forbidden, '', ResponseError{
 			code:    invalid_request.code
 			message: 'Origin not allowed.'
 		})
+	}
+	modern_only := s.is_modern_only()
+	if modern_only && req.method != .post {
+		// Sessions and the standalone GET stream are gone in 2026-07-28.
+		mut response := json_http_response(.method_not_allowed, '', '')
+		response.header.set(.allow, 'POST')
+		return response
 	}
 	session_id := req.header.get_custom(mcp_session_id_header) or { '' }
 	match req.method {
@@ -3880,19 +4978,32 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 	// so peek at the body first. The peek never fails a request: a body that
 	// does not decode simply leaves the 2025-11-25 path below to report it.
 	peeked, decoded := peek_envelope(req.data)
+	if decoded {
+		if err := check_envelope(peeked) {
+			return error_http_response(.bad_request, peeked.reply_id(), err)
+		}
+	}
+	// peek_envelope validated the id, so an error can echo it as is.
+	id := peeked.id
 	declared := if decoded {
 		extract_stateless_meta(peeked.params).protocol_version
 	} else {
 		''
 	}
-	if is_stateless_request(protocol_value, declared) {
+	// A modern-only server ignores `MCP-Session-Id`, and lets the stateless
+	// checks reject a request without `MCP-Protocol-Version`.
+	if modern_only || is_stateless_request(protocol_value, declared) {
 		if !decoded {
-			return error_http_response(.bad_request, header_mismatch_error('Cannot read the reserved `_meta` keys from a malformed request body.'))
+			body_error, body_id := undecodable_body_error(req.data)
+			return error_http_response(.bad_request, body_id, body_error)
 		}
-		return s.handle_http_stateless(req, peeked, parse_accept(req.header))
+		return s.handle_http_stateless(req, peeked, parse_accept(req.header), streaming)
 	}
 	if !s.supports_protocol_version(protocol_value, session_id) {
-		return error_http_response(.bad_request, ResponseError{
+		if protocol_value != '' && protocol_value !in s.supported_versions {
+			return error_http_response(.bad_request, id, s.unsupported_version_error(protocol_value))
+		}
+		return error_http_response(.bad_request, id, ResponseError{
 			code:    invalid_request.code
 			message: 'Unsupported MCP-Protocol-Version `${protocol_value}`.'
 		})
@@ -3900,37 +5011,50 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 
 	accept := parse_accept(req.header)
 	if !accept.json && !accept.sse {
-		return error_http_response(.not_acceptable, ResponseError{
+		return error_http_response(.not_acceptable, id, ResponseError{
 			code:    invalid_request.code
 			message: 'Accept must include application/json or text/event-stream.'
 		})
 	}
 
-	trimmed := req.data.trim_space()
-	if trimmed.len == 0 || trimmed[0] == `[` {
-		return error_http_response(.bad_request, invalid_request)
+	if !decoded {
+		body_error, body_id := undecodable_body_error(req.data)
+		return error_http_response(.bad_request, body_id, body_error)
 	}
-	envelope := decode_envelope(trimmed) or {
-		return error_http_response(.bad_request, parse_error)
-	}
+	envelope := peeked
 	if session_id != '' && !s.session_exists(session_id) {
 		return json_http_response(.not_found, '', '')
 	}
 	if envelope.method != 'initialize' && envelope.method.len != 0 && session_id == '' {
-		return error_http_response(.bad_request, server_not_initialized)
+		return error_http_response(.bad_request, id, server_not_initialized)
 	}
-	dispatch_result := s.dispatch_envelope(envelope, session_id, .http) or {
-		return error_http_response(.bad_request, normalize_response_error(err))
+	dispatch_result := s.dispatch_envelope_on(envelope, session_id, .http, unsafe { nil }, '',
+		s.caller_of(req)) or {
+		return error_http_response(.bad_request, id, normalize_response_error(err))
 	}
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
 	}
-	use_sse := accept.prefers_sse()
+	// A request with a progressToken gets SSE whenever it is allowed, so its
+	// progress notifications reach the client with the response. Only those
+	// go out on it: the rest of the queue waits for the GET stream.
+	// The substring test spares a second decode of params to most requests.
+	progress_token := if !accept.prefers_sse() && accept.sse
+		&& envelope.params.contains('progressToken') {
+		extract_progress_token(envelope.params)
+	} else {
+		''
+	}
+	use_sse := accept.prefers_sse() || progress_token != ''
 	mut body := ''
 	mut content_type := default_content_type
 	if use_sse {
-		notifications := s.drain_to_event_log(session_for_drain(session_id,
-			dispatch_result.session_id))
+		drain_session := session_for_drain(session_id, dispatch_result.session_id)
+		notifications := if progress_token != '' {
+			s.drain_matching_to_event_log(drain_session, progress_message_prefix(progress_token))
+		} else {
+			s.drain_to_event_log(drain_session)
+		}
 		body = build_sse_stream(notifications) + build_sse_response(dispatch_result.response)
 		content_type = event_stream_content_type
 	} else {
@@ -3952,7 +5076,7 @@ fn session_for_drain(request_session string, dispatch_session string) string {
 
 // peek_envelope decodes the request body without reporting failures, so the
 // 2026-07-28 branch can be selected before the stateful path runs its own
-// validation.
+// validation. undecodable_body_error tells why a body did not decode.
 fn peek_envelope(data string) (MessageEnvelope, bool) {
 	trimmed := data.trim_space()
 	if trimmed.len == 0 || trimmed[0] == `[` {
@@ -3974,6 +5098,18 @@ fn is_stateless_request(header_version string, meta_version string) bool {
 	return meta_version != '' && meta_version == header_version
 }
 
+// undecodable_body_error is the JSON-RPC error for a POST body that
+// peek_envelope could not decode, and the id it echoes: a batch or an empty
+// body is an invalid request, and so is JSON that is not a well-typed message;
+// only text that is not JSON is a parse error.
+fn undecodable_body_error(data string) (ResponseError, string) {
+	trimmed := data.trim_space()
+	if trimmed.len == 0 || trimmed[0] == `[` {
+		return invalid_request, ''
+	}
+	return envelope_decode_error(trimmed)
+}
+
 fn header_mismatch_error(message string) ResponseError {
 	return ResponseError{
 		code:    header_mismatch.code
@@ -3982,107 +5118,236 @@ fn header_mismatch_error(message string) ResponseError {
 }
 
 // handle_http_stateless serves a 2026-07-28 request. No session is required or
-// created, and no `MCP-Session-Id` is handed back.
-fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelope, accept AcceptModes) http.Response {
+// created, and no `MCP-Session-Id` is handed back. An SSE answer is streamed
+// only when `streaming` tells that the host writes `http.Response.stream`.
+fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelope, accept AcceptModes, streaming bool) http.Response {
+	// handle_http_request validated the envelope, so its id can be echoed.
+	id := envelope.id
+	if envelope.method.len == 0 {
+		return error_http_response(.bad_request, id, ResponseError{
+			code:    invalid_request.code
+			message: 'A 2026-07-28 POST body must be a request or a notification.'
+		})
+	}
 	meta := extract_stateless_meta(envelope.params)
 	header_version := req.header.get_custom(mcp_protocol_version_header) or { '' }
-	if header_version == '' || meta.protocol_version == ''
-		|| header_version != meta.protocol_version {
-		return error_http_response(.bad_request, header_mismatch_error('`${mcp_protocol_version_header}` and `_meta` ${meta_protocol_version_key} must both be present and equal.'))
+	if header_version == '' {
+		mut err := header_mismatch_error('Missing the `${mcp_protocol_version_header}` header.')
+		if s.is_modern_only() {
+			err = s.modern_only_error(err)
+		}
+		return error_http_response(.bad_request, id, err)
 	}
-	if meta.protocol_version !in s.supported_versions {
-		return error_http_response(.bad_request, s.unsupported_version_error(meta.protocol_version))
+	if meta.protocol_version != '' && header_version != meta.protocol_version {
+		return error_http_response(.bad_request, id, header_mismatch_error('`${mcp_protocol_version_header}` contradicts `_meta` ${meta_protocol_version_key}.'))
 	}
-	if err := check_request_meta(meta) {
-		return error_http_response(.bad_request, err)
+	if header_version !in s.supported_versions {
+		return error_http_response(.bad_request, id, s.unsupported_version_error(header_version))
+	}
+	// A missing or mistyped `_meta` key is a malformed request (-32602), not a
+	// header mismatch. Notifications carry no `RequestMetaObject`.
+	if !is_notification_id(id) {
+		if err := check_request_meta(meta) {
+			return error_http_response(.bad_request, id, err)
+		}
 	}
 	if mismatch := validate_stateless_headers(req, envelope) {
-		return error_http_response(.bad_request, mismatch)
+		return error_http_response(.bad_request, id, mismatch)
 	}
-	if envelope.method == 'subscriptions/listen' && !(accept.prefers_sse()) {
-		// An HTTP listen stream only exists as a finite SSE response.
-		return error_http_response(.not_acceptable, ResponseError{
+	if mismatch := s.validate_param_headers(req, envelope) {
+		return error_http_response(.bad_request, id, mismatch)
+	}
+	listen := envelope.method == 'subscriptions/listen'
+	if listen && !accept.sse {
+		// A listen stream only exists as an SSE response.
+		return error_http_response(.not_acceptable, id, ResponseError{
 			code:    invalid_request.code
-			message: 'subscriptions/listen requires Accept: text/event-stream.'
+			message: 'subscriptions/listen requires an Accept header that allows text/event-stream.'
 		})
 	}
 	if !accept.json && !accept.sse {
-		return error_http_response(.not_acceptable, ResponseError{
+		return error_http_response(.not_acceptable, id, ResponseError{
 			code:    invalid_request.code
 			message: 'Accept must include application/json or text/event-stream.'
 		})
 	}
-	dispatch_result := s.dispatch_envelope(envelope, '', .http) or {
-		return error_http_response(.bad_request, normalize_response_error(err))
+	// A listen, or a request that asked for progress or logs, may send
+	// notifications before its response: they need SSE whenever it is allowed.
+	notifying := listen || (!is_notification_id(id) && (meta.progress_token != ''
+		|| (s.enable_logging && meta.log_level != '')))
+	caller := s.caller_of(req)
+	// A request answered with SSE is streamed when the host writes streams, so
+	// that closing it cancels the request. The HTTP/2 path of net.http cannot
+	// stream a response.
+	if streaming && req.version != .v2_0 && accept.sse
+		&& (notifying || (!is_notification_id(id) && accept.prefers_sse())) {
+		// An open listen stream holds a worker thread, so it needs a slot.
+		reserved := listen && s.max_sse_listeners > 0
+		if reserved && !s.reserve_sse_listen() {
+			return error_http_response(.service_unavailable, id, ResponseError{
+				code:    internal_error.code
+				message: 'Too many open subscriptions/listen streams.'
+			})
+		}
+		return s.serve_sse_stream(envelope, accept, reserved, caller)
 	}
+	dispatch_result := s.dispatch_envelope_on(envelope, '', .http, unsafe { nil }, header_version,
+		caller) or {
+		return error_http_response(.bad_request, id, normalize_response_error(err))
+	}
+	return s.stateless_http_response(dispatch_result, accept, accept.prefers_sse()
+		|| (notifying && accept.sse))
+}
+
+// stateless_http_response answers a dispatched 2026-07-28 request at once: as
+// JSON, or as an SSE body when `use_sse` is set. An error that maps to an HTTP
+// status other than 200 goes out as JSON whenever JSON is accepted.
+fn (s &Server) stateless_http_response(dispatch_result DispatchResult, accept AcceptModes, use_sse bool) http.Response {
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
 	}
-	mut body := dispatch_result.response
-	mut content_type := default_content_type
-	if accept.prefers_sse() {
-		// The notifications of this request ride the same stream as its
-		// response; there is no session left to buffer them for later.
-		mut chunks := []string{cap: dispatch_result.events.len +
-			dispatch_result.open_events.len + 1}
-		for event in dispatch_result.events {
-			chunks << build_sse_event(event)
-		}
-		for event in dispatch_result.open_events {
-			chunks << build_sse_response(event)
-		}
-		chunks << build_sse_response(dispatch_result.response)
-		body = chunks.join('')
-		content_type = event_stream_content_type
+	status := stateless_error_status(dispatch_result.error_code)
+	if !use_sse || (status != .ok && accept.json) {
+		return json_http_response(status, dispatch_result.response, default_content_type)
 	}
-	return json_http_response(.ok, body, content_type)
+	// The notifications of this request ride the same stream as its
+	// response; there is no session left to buffer them for later.
+	mut chunks := []string{cap: dispatch_result.events.len + dispatch_result.open_events.len + 1}
+	for event in dispatch_result.events {
+		chunks << build_sse_event(event)
+	}
+	for event in dispatch_result.open_events {
+		chunks << build_sse_response(event)
+	}
+	chunks << build_sse_response(dispatch_result.response)
+	return json_http_response(status, chunks.join(''), event_stream_content_type)
 }
 
-// NamedTargetParams reads the tool/resource/prompt identifier of a request
-// whose `Mcp-Name` header must agree with the body.
+// stateless_error_status maps the JSON-RPC error code of a 2026-07-28 response
+// to the HTTP status the transport requires for it: 404 for an unimplemented
+// method, 400 for a missing client capability, and 200 otherwise.
+fn stateless_error_status(code int) http.Status {
+	if code == method_not_found.code {
+		return .not_found
+	}
+	if code == missing_required_client_capability.code {
+		return .bad_request
+	}
+	return .ok
+}
+
+// NamedTargetParams reads the tool, resource, prompt or task identifier of a
+// request whose `Mcp-Name` header must agree with the body.
 struct NamedTargetParams {
-	name string
-	uri  string
+	name    string
+	uri     string
+	task_id string @[json: taskId]
 }
 
-// method_target_field names the params field holding the tool, resource or
-// prompt a method addresses, or an empty string when the method addresses none.
+// target returns the value of the params field `field`.
+fn (target NamedTargetParams) target(field string) string {
+	return match field {
+		'uri' { target.uri }
+		'taskId' { target.task_id }
+		else { target.name }
+	}
+}
+
+// method_target_field names the params field holding the tool, resource,
+// prompt or task a method addresses, or an empty string when the method
+// addresses none.
 fn method_target_field(method string) string {
 	return match method {
 		'tools/call' { 'name' }
 		'resources/read' { 'uri' }
 		'prompts/get' { 'name' }
-		else { '' }
+		else {
+			if method in task_methods { 'taskId' } else { '' }
+		}
 	}
 }
 
+// ToolCallTarget reads the tool a `tools/call` names and its raw arguments.
+struct ToolCallTarget {
+	name      string
+	arguments string @[raw]
+}
+
+// validate_param_headers checks the `Mcp-Param-*` headers of a 2026-07-28
+// `tools/call` against the arguments that the `x-mcp-header` annotations of
+// the tool designate. A call to an unknown tool is left to the dispatcher.
+fn (s &Server) validate_param_headers(req http.Request, envelope MessageEnvelope) ?ResponseError {
+	if envelope.method != 'tools/call' {
+		return none
+	}
+	target := decode_optional_params[ToolCallTarget](envelope.params) or { return none }
+	entry := s.tools[target.name] or { return none }
+	if entry.param_headers.len == 0 {
+		return none
+	}
+	// Arguments that are not an object are invalid params, which the
+	// dispatcher reports.
+	call_arguments := decode_tool_arguments(target.arguments) or { return none }
+	if call_arguments !is map[string]json.Any {
+		return none
+	}
+	for param in entry.param_headers {
+		if reason := param_header_mismatch(param, call_arguments, req.header.custom_values(param.header())) {
+			return header_mismatch_error(reason + '.')
+		}
+	}
+	return none
+}
+
 // validate_stateless_headers enforces the 2026-07-28 `Mcp-Method` / `Mcp-Name`
-// request headers against the JSON-RPC body.
+// request headers against the JSON-RPC body, after decoding a Base64-encoded
+// `Mcp-Name`.
 fn validate_stateless_headers(req http.Request, envelope MessageEnvelope) ?ResponseError {
-	method := (req.header.get_custom(mcp_method_header) or { '' }).trim_space()
+	method := (single_header_line(req.header, mcp_method_header) or {
+		return header_mismatch_error('${err.msg()}.')
+	}).trim_space()
 	if method == '' {
 		return header_mismatch_error('Missing the `${mcp_method_header}` header.')
 	}
 	if method != envelope.method {
 		return header_mismatch_error('`${mcp_method_header}` contradicts the request body.')
 	}
-	name := (req.header.get_custom(mcp_name_header) or { '' }).trim_space()
+	raw_name := trim_header_ows(single_header_line(req.header, mcp_name_header) or {
+		return header_mismatch_error('${err.msg()}.')
+	})
 	field := method_target_field(envelope.method)
 	if field == '' {
-		if name != '' {
+		// A removed tasks method answers -32601, whatever `Mcp-Name` says.
+		if raw_name != '' && envelope.method !in removed_task_methods {
 			return header_mismatch_error('`${mcp_name_header}` does not apply to `${envelope.method}`.')
 		}
 		return none
 	}
-	if name == '' {
+	if raw_name == '' {
 		return header_mismatch_error('`${mcp_name_header}` is required for `${envelope.method}`.')
+	}
+	// A name outside plain ASCII travels Base64-encoded: decode it before the
+	// comparison.
+	name := decode_header_value(raw_name) or {
+		return header_mismatch_error('`${mcp_name_header}` ${err.msg()}.')
 	}
 	target := decode_optional_params[NamedTargetParams](envelope.params) or {
 		NamedTargetParams{}
 	}
-	body_name := if field == 'uri' { target.uri } else { target.name }
-	if name != body_name {
+	if name != target.target(field) {
 		return header_mismatch_error('`${mcp_name_header}` contradicts the request body.')
 	}
 	return none
+}
+
+// single_header_line returns the value of the header `name`, empty when the
+// request lacks it. A header sent on several field lines is an error: RFC 9110
+// reads them as one comma-joined value, which an intermediary may route on
+// differently from the value the server compares with the body.
+fn single_header_line(header http.Header, name string) !string {
+	values := header.custom_values(name)
+	if values.len > 1 {
+		return error('`${name}` is sent more than once')
+	}
+	return if values.len == 1 { values[0] } else { '' }
 }

@@ -43,6 +43,18 @@ fn main() {
 }
 ```
 
+A kept `Compressor` can also write into a caller-owned reusable buffer through
+`c.compress_raw_into(data, mut out)`, `c.compress_zlib_into(data, mut out)` and
+`c.compress_gzip_into(data, mut out)`. Each method clears `out`, writes the stream into it and
+returns the exact stream length. For an owned array, clearing keeps its capacity and the method
+only grows it when needed, so reusing the same compressor and output buffer allocates nothing
+after warm-up; a slice view is detached by clearing instead of keeping the old backing storage.
+The compressor releases the input slice after every call and does not retain a view of `out`.
+The input and output buffers must not overlap; the `*_into` methods return an error if they do.
+They reserve enough capacity for the worst-case stream up front, and array growth rounds the
+capacity up, so a reused buffer for highly compressible data can keep up to almost twice the
+worst-case bound even though the compressed stream is much smaller.
+
 ## Testing
 
 Run the module's roundtrip, stream, checksum and malformed-input tests from the repository root:

@@ -1042,6 +1042,13 @@ fn status_of(raw string) int {
 	return 0
 }
 
+fn status_of_fast(raw string) int {
+	mut f := Frame{}
+	mut h := Head{}
+	frame_fast(request_bytes(raw), mut f, mut h, Limits{}) or { return err.code() }
+	return 0
+}
+
 fn test_content_length_framing() {
 	get := 'GET / HTTP/1.1\r\nHost: x\r\n\r\n'
 	assert frame_all(get + 'GET')! == get.len
@@ -1070,6 +1077,7 @@ fn test_framing_errors_carry_status() {
 		post_length_header + '99999999999999999999\r\n\r\nhello',
 	]! {
 		assert status_of(raw) == 400, raw
+		assert status_of_fast(raw) == 400, raw
 	}
 	// lengths past the limit are too large rather than malformed
 	for raw in [
@@ -1078,6 +1086,7 @@ fn test_framing_errors_carry_status() {
 		post_length_header + '9223372036854775807\r\n\r\n',
 	]! {
 		assert status_of(raw) == 413, raw
+		assert status_of_fast(raw) == 413, raw
 	}
 	lead := 'POST / HTTP/1.1\r\nContent-Length: 00000000002\r\n\r\n20'
 	assert frame_all(lead)! == lead.len

@@ -151,6 +151,13 @@ fn (mut pc PeerConnection) connect_dtls() ! {
 			detail: 'DTLS handshake: ${err.msg()}'
 		}
 	}
+	if conn.remote_certificate() == none {
+		conn.close()
+		return PeerError{
+			reason: .transport
+			detail: 'the DTLS handshake finished without a peer certificate'
+		}
+	}
 	pc.log.debug('DTLS connected as ${role}')
 
 	// Media, if any section survived negotiation, is protected with the keys
@@ -179,6 +186,7 @@ fn (mut pc PeerConnection) connect_sctp() ! {
 		role:                  if role == .client { sctp.Role.client } else { sctp.Role.server }
 		max_message_size:      config.max_message_size
 		peer_max_message_size: remote.max_message_size
+		manual_release:        true
 		logger:                config.logger
 	) or {
 		return PeerError{

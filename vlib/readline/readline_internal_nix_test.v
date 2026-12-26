@@ -1,5 +1,9 @@
 module readline
 
+import os
+
+#include <sys/wait.h>
+
 fn C.clearerr(stream &C.FILE)
 
 // test_analyse_treats_rune_255_as_character checks that U+00FF (ÿ) is
@@ -142,4 +146,73 @@ fn test_prompt_width_ignores_ansi_escape_codes() {
 	assert prompt_width('sql> ') == 5
 	assert prompt_width('\x1b[90msql> \x1b[0m') == 5
 	assert prompt_width('\x1b[1;34m数据\x1b[0m> ') == 6
+}
+
+// test_suspend_does_not_stop_the_shell runs `suspend` like a program that a
+// shell with job control started: in its own process group, as a child of the
+// shell. The program must stop, but the shell must go on. `VCHILD` is set, since
+// `v` sets it for the REPL that it starts.
+fn test_suspend_does_not_stop_the_shell() {
+	old_vchild := os.getenv_opt('VCHILD')
+	os.setenv('VCHILD', 'true', true)
+	defer {
+		if value := old_vchild {
+			os.setenv('VCHILD', value, true)
+		} else {
+			os.unsetenv('VCHILD')
+		}
+	}
+	shell := os.fork()
+	assert shell >= 0
+	if shell == 0 {
+		if C.setpgid(0, 0) != 0 {
+			C._exit(1)
+		}
+		program := os.fork()
+		if program < 0 {
+			C._exit(1)
+		}
+		if program == 0 {
+			if C.setpgid(0, 0) != 0 {
+				C._exit(1)
+			}
+			mut r := Readline{}
+			r.suspend()
+			C._exit(1)
+		}
+		status := wait_for_suspend_child(program)
+		C._exit(if is_stopped(status) { 0 } else { 1 })
+	}
+	status := wait_for_suspend_child(shell)
+	assert !is_stopped(status), 'suspend stopped the shell'
+	assert status == 0, 'suspend did not stop the program'
+}
+
+// Return the first wait status, killing and reaping a child only if it stopped.
+fn wait_for_suspend_child(pid int) int {
+	if pid <= 0 {
+		return -1
+	}
+	mut status := 0
+	for C.waitpid(pid, &status, C.WUNTRACED) != pid {
+		if C.errno != C.EINTR {
+			return -1
+		}
+	}
+	if is_stopped(status) {
+		if C.kill(pid, C.SIGKILL) != 0 {
+			return -1
+		}
+		for C.waitpid(pid, unsafe { nil }, 0) != pid {
+			if C.errno != C.EINTR {
+				return -1
+			}
+		}
+	}
+	return status
+}
+
+// is_stopped does the same as the C macro `WIFSTOPPED`.
+fn is_stopped(status int) bool {
+	return status & 0xff == 0x7f
 }

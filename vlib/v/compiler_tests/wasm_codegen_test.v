@@ -1031,6 +1031,70 @@ fn test_wasm_exported_functions() {
 	assert last_line(res.output) == '7 55 12', res.output
 }
 
+fn test_wasm_exports_of_modules_sharing_a_last_name() {
+	root := os.join_path(os.vtmp_dir(), 'wasm_same_last_name_${tempname.unique_token()}')
+	defer { os.rmdir_all(root) or {} }
+	write_wasm_project(root, {
+		'v.mod':                "Module { name: 'proj' }\n"
+		'codec/codec.v':        "module codec
+
+@[export: 'top_only']
+pub fn only(n int) int {
+	return n + 1
+}
+"
+		// The same name without an export.
+		'first/codec/codec.v':  'module codec
+
+pub fn only(n int) int {
+	return n + 2
+}
+'
+		'second/codec/codec.v': "module codec
+
+@[export: 'second_only']
+pub fn only(n int) int {
+	return n + 3
+}
+"
+		// The only module with its last name keeps its export too.
+		'nested/single/s.v':    "module single
+
+@[export: 'single_only']
+pub fn only(n int) int {
+	return n + 4
+}
+"
+		'main.v':               'module main
+
+import first.codec as first
+import second.codec as second
+import nested.single
+import codec
+
+fn main() {
+	println(first.only(10) + second.only(10) + single.only(10) + codec.only(10))
+}
+'
+	})
+	output := os.join_path(root, 'out.wasm')
+	res := os.exec([v_binary(), '-b', 'wasm', '-o', output, root])
+	assert res.exit_code == 0, res.output
+	assert !res.output.contains('already in use'), res.output
+	assert_valid_wasm(output)
+	node := node_path() or { return }
+	runner := os.join_path(root, 'run.mjs')
+	os.write_file(runner, "import { readFileSync } from 'node:fs';
+const wasi = new Proxy({}, { get: () => () => 0 });
+const module = await WebAssembly.compile(readFileSync(process.argv[2]));
+const { exports } = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi });
+console.log(exports.top_only(10), exports.second_only(10), exports.single_only(10));
+") or { panic(err) }
+	run := run_node(node, runner, output)
+	assert run.exit_code == 0, run.output
+	assert last_line(run.output) == '11 13 14', run.output
+}
+
 fn test_wasm_add_example_in_javascript_and_wasmer() {
 	dir := os.join_path(os.vtmp_dir(), 'wasm_embedding_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }

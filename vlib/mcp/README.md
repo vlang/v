@@ -32,12 +32,14 @@ carries no 2026-only fields, and vice versa.
 | `resources/subscribe` / `unsubscribe` / `resources/updated`      | ✅ 2025-11-25      |
 | Prompts                                                          | ✅                 |
 | `completion/complete`                                            | ✅                 |
-| `logging/setLevel` + `notifications/message`                     | ✅ 2025-11-25      |
+| `notifications/message` per request (`ctx.log`)                  | ✅                 |
+| `logging/setLevel`                                               | ✅ 2025-11-25      |
 | `notifications/progress` + cooperative cancellation              | ✅                 |
+| Client request timeouts (`RequestTimeoutError`)                  | ✅                 |
 | `*/list_changed` notifications (auto on `add_*`)                 | ✅                 |
 | Server-initiated `roots/list`, `sampling/createMessage`, `elicitation/create` | ✅ 2025-11-25 |
 | `Icon`, `BaseMetadata` (title), `Annotations`                    | ✅                 |
-| `Tool.execution.taskSupport` advertisement                       | ✅                 |
+| `Tool.execution.taskSupport` advertisement                       | ✅ 2025-11-25      |
 | Content helpers (`text`, `image`, `audio`, embedded, link)       | ✅                 |
 | `server/discover`                                                | ✅ 2026-07-28      |
 | Stateless operation (no handshake, per-request `_meta`)          | ✅ 2026-07-28      |
@@ -47,8 +49,10 @@ carries no 2026-only fields, and vice versa.
 | `resultType` on every result                                     | ✅ 2026-07-28      |
 | CacheableResult `ttlMs` / `cacheScope`                           | ✅ 2026-07-28      |
 | `Mcp-Method` / `Mcp-Name` request headers                        | ✅ 2026-07-28      |
-| Tasks utility (`tasks/*`)                                       | ⏳ deferred (experimental) |
+| Streamed SSE responses, open `subscriptions/listen` over HTTP    | ✅ 2026-07-28      |
+| Tasks extension (`tasks/get`, `tasks/update`, `tasks/cancel`)   | ✅ 2026-07-28      |
 | OAuth Authorization                                              | ⏳ deferred (`SHOULD`)     |
+| `x-mcp-header` tool parameters mirrored as `Mcp-Param-*` headers | ✅ 2026-07-28      |
 
 A comprehensive demo server lives at
 [`examples/mcp/server.v`](../../examples/mcp/server.v).
@@ -90,6 +94,14 @@ fn main() {
 }
 ```
 
+`add_tool` rejects a name outside `A-Z a-z 0-9 _ - .` (or longer than 128
+bytes), an `input_schema` that is not a JSON object with `"type":"object"` or
+holds an invalid [`x-mcp-header`](#tool-parameters-in-headers) annotation,
+and an `output_schema` that is not a JSON object. The server answers `-32602`
+when `tools/call` arguments are not an object, when `prompts/get` arguments
+are not an object of strings or lack a `required` one, and when
+`completion/complete` has no `argument` or names an unknown prompt.
+
 The stdio server and process client each accept frames up to 16 MiB by
 default. Set `ServerConfig.max_stdio_frame_bytes` or
 `ClientConfig.max_stdio_frame_bytes` to override the corresponding inbound
@@ -105,14 +117,18 @@ server already owns the port, dispatch MCP requests to the server in-process
 instead of starting a second listener:
 
 - `server.handle_http_request(req)` returns the `http.Response` for one
-  request. Use it from a host route that already holds the request.
+  request, always with its whole `body` and never with `stream` set, so a host
+  route can copy it. A 2026-07-28 SSE answer is then sent once its request
+  ends, closing it cannot cancel the request, and a `subscriptions/listen` is
+  a finite stream that ends with its result.
 - `server.http_handler()` returns an `http.Handler` for hosts that take one,
-  e.g. another `http.Server`.
+  e.g. another `http.Server`. It streams 2026-07-28 SSE answers through
+  `http.Response.stream`, as `serve_http` does.
 
 Both apply the same routing rule as `serve_http`: the request URL must match
 `ServerConfig.http_path` (default `/mcp`). The host server owns the listener
-and its shutdown. `server.close()` only stops a listener started by
-`serve_http`, so it has no effect on a mounted server.
+and its shutdown. `server.close()` ends the open `subscriptions/listen` streams
+and stops a listener started by `serve_http`, never the host's listener.
 
 ```v
 import mcp
@@ -181,13 +197,22 @@ fn main() {
 }
 ```
 
-## Cancellation and progress
+## Cancellation, progress and logs
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a
 `_meta.progressToken`, the handler can call `ctx.notify_progress(progress, total, message)`.
 For long-running work, poll `ctx.is_cancelled()` regularly — when the client
 sends `notifications/cancelled`, the flag flips to `true` until the request
-completes.
+completes. On stdio the cancellation is applied as soon as it is read, even
+while the handler runs; after it, nothing more is written for that request, not
+even its response.
+
+`ctx.log(level, logger, data_json)` logs for the request being served, when
+`ServerConfig.enable_logging` is set. A 2026-07-28 request gets the log only
+when its `_meta` set `io.modelcontextprotocol/logLevel` and `level` reaches it;
+a 2025-11-25 session gets every level until `logging/setLevel` raises it.
+`server.notify_log` is a 2025-11-25 broadcast to every session and never
+reaches a 2026-07-28 request, whose logs are request-scoped.
 
 ## Server-initiated requests
 
@@ -204,7 +229,8 @@ elicited := server.elicit(session_id, mcp.ElicitParams{}, 60 * time.second)!
 
 These block until the client returns the matching JSON-RPC response (or until
 the timeout fires). They are a 2025-11-25 facility; under 2026-07-28 a server
-cannot originate requests at all and uses MRTR instead — see below.
+cannot originate requests at all and uses MRTR instead — see below. Called while
+serving a 2026-07-28 request, they fail at once and send nothing.
 
 On stdio, the request is written as soon as it is sent, and the answer is read
 by a loop that goes on reading while handlers run, so a tool, resource or prompt
@@ -365,8 +391,8 @@ template.
 
 Under 2026-07-28 there is no session and no handshake. Every request carries
 its own protocol state in `params._meta`. The first two are **required** by
-the schema — a request missing either is rejected as a malformed request
-(`-32600`):
+the schema — a request missing either, or carrying a key of the wrong type or
+an unknown `logLevel`, is rejected as malformed (`-32602`, HTTP 400):
 
 - `io.modelcontextprotocol/protocolVersion` — the revision, required
 - `io.modelcontextprotocol/clientCapabilities` — what the client can do, required
@@ -398,6 +424,17 @@ mut server := mcp.new_server(
 )
 ```
 
+`cache_ttl_ms` must not be negative and `cache_scope` must be `public` or
+`private`: `new_server` panics otherwise.
+
+`initialize` only negotiates revisions older than 2026-07-28: the one the client
+asked for when the server supports it, its latest legacy one otherwise. Without
+any legacy revision in `supported_versions`, the server is modern-only: no
+handshake and no session. Over HTTP, GET and DELETE answer 405 and every POST
+goes through the 2026-07-28 header checks; over stdio, a request without the
+`_meta` protocol version is invalid params (-32602). Both errors name the
+supported versions.
+
 `server/discover` tells a client what the server speaks, and is callable before
 anything else:
 
@@ -407,10 +444,18 @@ anything else:
 
 Over HTTP, a 2026-07-28 POST must also carry `MCP-Protocol-Version` (equal to
 the `_meta` value) plus `Mcp-Method`, and `Mcp-Name` for the methods that
-address a named tool, resource or prompt. A mismatch is a `HeaderMismatchError`
-(-32020); an unknown revision is an `UnsupportedProtocolVersionError` (-32022)
-whose `data` names the versions the server does speak. No `MCP-Session-Id` is
-ever issued or expected.
+address a named tool, resource, prompt or task. A name that is not plain ASCII, has
+leading or trailing whitespace, or looks like the sentinel travels as
+`=?base64?...?=`: the client encodes it and the server decodes it before the
+comparison. A mismatch, a raw value holding a character a header cannot carry, a
+sentinel that is not canonical Base64, or an `Mcp-Method` or `Mcp-Name` sent on
+more than one field line is a `HeaderMismatchError` (-32020); an unknown
+revision is an `UnsupportedProtocolVersionError` (-32022) whose `data` names the
+versions the server does speak. Both answer HTTP 400. A method the server does
+not implement answers HTTP 404 with -32601, and a
+`MissingRequiredClientCapabilityError` (-32021) answers HTTP 400. Errors echo
+the request id whenever it could be read. No `MCP-Session-Id` is ever issued or
+expected.
 
 ### Client
 
@@ -430,12 +475,90 @@ tools := client.request[mcp.ListToolsResult, mcp.ListToolsResult]('tools/list', 
 client.close()
 ```
 
+Setting `roots_handler`, `sampling_handler` or `elicitation_handler` declares
+the matching capability as `{}` in the `_meta` clientCapabilities, unless
+`capabilities` already names it. A server only asks for input the client
+declared, so put sub-capabilities there, e.g.
+`capabilities: '{"elicitation":{"form":{},"url":{}}}'` for URL elicitation.
+
 If the server rejects the revision with -32022, the client reads
-`data.supported`, switches to the first `ClientConfig.supported_versions` entry
-the server listed and retries once — the 2025-11-25 handshake runs normally from
-there. A server that does not implement `server/discover` gets the handshake with
-the first entry older than 2026-07-28; without such an entry, the client returns
-the discover error.
+`data.supported`, switches to the first revision of
+`ClientConfig.supported_versions` it lists and retries once with a new request
+id; a 2025-11-25 fallback runs the handshake first, on HTTP with the session id
+and `MCP-Protocol-Version` header that revision needs. With no revision in
+common, the call fails. On such a client, `initialize` probes with
+`server/discover`: any other error than the modern `-32020` to `-32099` range,
+no answer within the timeout, or an HTTP error status other than 401 and 403
+marks a legacy server, and the client falls back to the handshake with the
+first legacy revision it supports. Without one in `supported_versions`, the call
+returns the error of the probe.
+An HTTP error whose JSON-RPC error has a null or made-up id, as the 2025 SDK
+servers send before initialize, counts as the error of the request it answers.
+
+`ClientConfig.request_timeout` (60 s by default) bounds the wait for every
+response over stdio and HTTP, from the request to its response, even while the
+server streams notifications; `RequestOptions.timeout` overrides it for one
+call, e.g. `client.request_message('tools/call', params, timeout: 5 * time.minute)`.
+An expired request returns `RequestTimeoutError`. Over HTTP the client drops
+the response stream, which cancels a 2026-07-28 request; on stdio, and on a
+2025-11-25 HTTP session, it also sends `notifications/cancelled`. `initialize`
+is never cancelled.
+An HTTP error status without a JSON-RPC body returns `HttpStatusError`, and so
+does a 401 or 403 whatever its body, `listen` included: the error holds the
+`WWW-Authenticate` challenge, and the JSON-RPC error of the body, if any, in
+`rpc_error`. OAuth is not implemented, so pass credentials through
+`ClientConfig.headers`.
+
+`client.close()` on a stdio client closes the server's input first and waits up
+to 1 s for it to exit, then sends SIGTERM, and SIGKILL after another second.
+
+### Tool parameters in headers
+
+A tool can have parameters mirrored into `Mcp-Param-{Name}` headers, so that
+a gateway can route on them without reading the body, by annotating them with
+`x-mcp-header` in its `input_schema`:
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'sql', version: '1.0.0')
+server.add_tool(mcp.Tool{
+	name:         'execute_sql'
+	input_schema: '{"type":"object","properties":{' +
+		'"region":{"type":"string","x-mcp-header":"Region"},"query":{"type":"string"}}}'
+}, fn (_ mcp.Context, arguments string) !mcp.ToolResult {
+	return mcp.tool_text_result('ran ${arguments}')
+})!
+```
+
+`add_tool` fails unless every annotation is a non-empty HTTP token, unique
+regardless of case, on a `string`, `integer` or `boolean` property reached
+from the root through `properties` keys only: not through `items`, `anyOf`
+and the other compositions, `if`/`then`/`else`, `$ref` or `$defs`.
+
+Over 2026-07-28 HTTP, the server checks each `tools/call` against those headers:
+an argument that is set and not null needs its header, a header needs its
+argument (absent or null `arguments` hold none), a header comes on one field
+line only, and the header, decoded from `=?base64?...?=` when wrapped in it,
+must equal the argument. Integers compare numerically when the header is a
+JSON number (`42.0` matches `42`, `4_2` does not) and must stay within
+±(2^53 - 1); booleans are `true` or `false`. Any failure is a
+`HeaderMismatchError` (-32020) with HTTP 400, as is a raw value holding a
+character a header cannot carry or a sentinel that is not canonical Base64.
+Headers that no annotation names are ignored. Over stdio, and on 2025-11-25
+sessions, annotations change nothing.
+
+A 2026-07-28 HTTP client reads the annotations from `tools/list` results. It
+drops from the result every tool with an invalid annotation, and reports it to
+`ClientConfig.on_invalid_tool`, or as a warning on stderr when that is unset (a
+hook that does nothing silences it). Each `tools/call` of a listed tool then
+carries one `Mcp-Param-{Name}` header per annotated argument that is set and not
+null: a string as is, an integer in decimal, a boolean as `true` or `false`,
+wrapped in `=?base64?...?=` when the text is not plain ASCII, has leading or
+trailing whitespace, or looks like the sentinel. An integer beyond ±(2^53 - 1)
+fails the call before it is sent. A call rejected with `HeaderMismatchError`,
+such as the call of a tool not listed yet, is retried once after `tools/list`
+has been read up to that tool, with a new request id.
 
 ### Listening for notifications
 
@@ -447,9 +570,14 @@ numeric `7` and string `"7"` identify different streams. Acknowledgment matching
 keeps that distinction. `subscription_id_of` returns decoded string IDs and
 numeric IDs as text for display.
 The call returns when its matching acknowledgment arrives, without waiting for
-the live stdio subscription to close. Notifications read while awaiting later
-responses remain available through `take_notifications`. HTTP listen requests
-use `Accept: text/event-stream` to agree with the server's subscription transport.
+the subscription to close; over HTTP it fails when none comes within 30 s. An
+acknowledged HTTP stream is read on a thread of its own, over an HTTP/1.1
+connection of its own that does not follow redirects, so later notifications
+reach `take_notifications` while the caller goes on. `client.close()` closes
+that connection within 250 ms, even when the server sends no keep-alive.
+Notifications read while awaiting later responses remain available
+through `take_notifications`. Every HTTP request, listen included, sends
+`Accept: application/json, text/event-stream`.
 
 ```v oksyntax
 import mcp
@@ -469,13 +597,17 @@ if filter.tools_list_changed {
 }
 ```
 
-**Transport caveat.** `net.http` is strictly request→response, so a
-`subscriptions/listen` over HTTP is a *finite* SSE stream: it carries the
-`acknowledged` notification followed by a `SubscriptionsListenResult`, and the
-subscription does not outlive the response — clients re-listen when they need
-live updates. On stdio the subscription is genuinely long-lived: it shares the
-single stdout channel, notifications are pushed as they happen, and the server
-terminates the stream with `notifications/cancelled` when the transport closes.
+**Transports.** Over HTTP, `subscriptions/listen` is answered with an SSE
+stream that stays open: the `acknowledged` notification, then each change the
+client opted into, as it happens. The subscription ends when the client closes
+the stream, or with a `SubscriptionsListenResult` when `server.close()` runs.
+Each open stream holds a worker thread of the HTTP server: `serve_http` starts
+`ServerConfig.http_workers` (64 by default) and answers a listen with HTTP 503
+once half of them hold one. A host that mounts `http_handler` sizes its own
+`worker_num`. HTTP/2 cannot stream, and neither can `handle_http_request`, so
+there a listen is a finite stream that ends with its result. On stdio the
+subscription shares the single stdout channel, and the server terminates it
+with `notifications/cancelled` when the transport closes.
 
 ## Multi Round-Trip Requests (MRTR)
 
@@ -516,11 +648,167 @@ The typed readers are `take_elicit_result`, `take_roots_result` and
 `requestState` token the server sent, and a `require_*` helper echoes it back
 on the next round.
 
+The server checks every ask before sending it. An embedded request needing a
+capability the client did not declare (`elicitation`, `elicitation.url` for a
+URL-mode request, `sampling`, `sampling.tools` for a request with tools, or
+`roots`) gets a `-32021` error whose `data.requiredCapabilities` lists the
+missing ones. An ask with neither `inputRequests` nor `requestState`, one that
+embeds another method, or one from a method other than `tools/call`,
+`prompts/get` and `resources/read` is an internal error. A retry whose
+`inputResponses` is not an object of elicitation, sampling or roots results is
+invalid params (`-32602`), and a `take_*` helper reads an answer of another
+kind as missing, so the handler asks again.
+
 On the client, register `roots_handler`, `sampling_handler` and
 `elicitation_handler` in `ClientConfig`; the client answers the embedded
-requests and retries automatically (up to 8 rounds).
+requests and retries automatically (up to 8 rounds), each retry with a new
+request id and the exact `requestState` echoed; a result with only
+`requestState` is retried with just that state.
 The client reads the top-level `resultType` regardless of JSON member order or
-formatting; a result without that member is treated as complete.
+formatting; a result without that member is treated as complete. Any other
+value than `complete` and `input_required` fails the call, except `task` on a
+`tools/call` when the client declares the Tasks extension (see below). The reserved
+`_meta` keys are merged into a `_meta` object the caller's params already have,
+and replace a `_meta` that is not an object, such as `null`.
+
+## Tasks extension
+
+The Tasks extension (`io.modelcontextprotocol/tasks`, [SEP-2663][sep-2663]) lets
+a server answer a 2026-07-28 `tools/call` with a task handle instead of a
+result. The client then polls `tasks/get` until the task ends, answers its
+input requests through `tasks/update`, and may `tasks/cancel` it. It replaces
+the experimental tasks of 2025-11-25, which are not implemented: on a
+2025-11-25 session, every tool answers at once.
+
+### Tasks on the server
+
+`ServerConfig.enable_tasks` advertises the extension in `server/discover` and
+serves the three methods. A tool opts in with `execution.task_support` set to
+`optional` or `required`, a server-side setting there: the 2026-07-28 `Tool`
+has no `execution` member, so `tools/list` sends it to 2025-11-25 clients only.
+Its handler decides per request: when `ctx.can_run_as_task()` holds, returning
+`ctx.run_as_task()` answers the request with a CreateTaskResult and calls the
+handler again in the background, with `ctx.task_id` set. A handler can still
+answer at once, e.g. when the work is quick, and can gather input through MRTR
+before it hands over to the task.
+
+```v oksyntax
+import mcp
+import time
+
+mut server := mcp.new_server(name: 'jobs', version: '1.0.0', enable_tasks: true)
+server.add_tool(mcp.Tool{
+	name:      'build'
+	execution: mcp.ToolExecution{
+		task_support: 'optional'
+	}
+}, fn (ctx mcp.Context, _ string) !mcp.ToolResult {
+	if ctx.can_run_as_task() {
+		return ctx.run_as_task()
+	}
+	// In the task, or at once for a client that cannot take one.
+	for step in 0 .. 10 {
+		if ctx.is_cancelled() {
+			return error('cancelled')
+		}
+		ctx.set_task_message('step ${step} of 10')
+		time.sleep(time.second)
+	}
+	return mcp.tool_text_result('built')
+})!
+```
+
+`can_run_as_task` holds when the request declares the extension in its
+`_meta` client capabilities, the tool supports tasks, and the handler is not
+already running in a task. A request that does not declare it gets the result
+at once, or, for a `required` tool, a -32021 error whose
+`data.requiredCapabilities` names the extension. `run_as_task` elsewhere is an
+internal error. `mcp.RunAsTask{}` can also be returned directly to set the
+`statusMessage`, `ttlMs` or `pollIntervalMs` of one task.
+
+Inside the task, what the handler returns settles it: a result completes it,
+`isError` results included, and so does any plain error, as a tool error. A
+`ResponseError` fails it with that JSON-RPC error. A `require_*` helper parks it
+in `input_required`: `tasks/get` lists the outstanding `inputRequests`, and
+once `tasks/update` has answered all of them, the task works again and the
+handler is called again from the top, with every answer in the `take_*`
+helpers, those of the MRTR rounds before the task included. `tasks/update`
+carries no `requestState`, so the server keeps it: `ctx.request_state` is the
+one of the MRTR retry that created the task, then the one the last request for
+input of the task carried. Answers to keys that are not outstanding are
+ignored, an update that answers none of them changes nothing, and an update
+whose answer to an outstanding key is not the result its request calls for (an
+`ElicitResult` for `elicitation/create`, a `CreateMessageResult` for
+`sampling/createMessage`, a `ListRootsResult` for `roots/list`) is invalid
+params (-32602) and changes nothing either, not even its valid answers. A
+handler that asks again for a key already answered fails the task.
+`ctx.set_task_message` sets the `statusMessage` of a working task; progress and
+log notifications are not sent from a task.
+
+`tasks/cancel` cancels a task that has not ended: `ctx.is_cancelled()` turns
+true and what the handler returns afterwards is dropped. Cancelling an ended
+task is acknowledged and changes nothing, and `Server.close` cancels them all.
+A task stays available for `ServerConfig.task_ttl_ms` after its creation (one
+hour by default, 0 for ever), and `task_poll_interval_ms` (500 by default) is
+the `pollIntervalMs` it suggests. Tasks belong to no session, and their id is a
+UUID drawn from `crypto.rand`, which no third party can guess or enumerate, and
+never one that a stored task holds. The spec requires an authorization check on
+each task request: when `ServerConfig.caller_identity` names the caller of each
+HTTP request, from the credentials the host authenticated, a task is bound to
+the caller that created it, and for any other caller it does not exist.
+Handlers read that identity as `ctx.caller`. Without it, every caller is the
+same anonymous one, and any client that knows the id of a task can reach it.
+
+The three methods answer -32601 unless tasks are enabled and the request runs
+on 2026-07-28, -32021 when the request does not declare the extension, and
+-32602 for a `taskId` that is missing, not a string, unknown or expired. Over
+HTTP, their `Mcp-Name` header must carry the `taskId`, and that check comes
+first: a request without `Mcp-Name`, or whose `Mcp-Name` differs from its
+`taskId` (a missing `taskId` included), answers -32020 with HTTP 400.
+`tasks/result` and `tasks/list` no longer exist and answer -32601, whatever
+their `Mcp-Name`.
+
+A `subscriptions/listen` whose `notifications.taskIds` names tasks gets a
+`notifications/tasks` with the whole task, as `tasks/get` shows it, each time
+one of them changes. A stream never gets a state of a task older than one it
+already got: a notification that a newer change of its task overtook is
+dropped, so the last one shows the task as it is. The acknowledgement keeps the
+ids of the tasks the server knows and the caller can reach, and a request that
+does not declare the extension gets -32021.
+
+### Tasks on the client
+
+`ClientConfig.enable_tasks` declares the extension in every 2026-07-28 request.
+`call_tool` then hides the task: it polls `tasks/get` at the interval the task
+suggests, answers its input requests with `elicitation_handler`,
+`sampling_handler` and `roots_handler`, each key once, and returns the result
+the task completed with, or the JSON-RPC error it failed with. A malformed
+task is an error too. A positive `RequestOptions.timeout` bounds the whole
+call, the wait for the task included, and fails it with a `TaskTimeoutError`
+that names the task. When the wait fails, `call_tool` cancels the task, whose
+id the caller never saw.
+
+```v oksyntax
+import mcp
+
+mut client := mcp.connect_2026('http://localhost:8000/mcp', mcp.ClientConfig{
+	enable_tasks: true
+})!
+result := client.call_tool('build', '{}')!
+println(result.content)
+client.close()
+```
+
+To drive a task yourself, `request_message('tools/call', ...)` returns the
+CreateTaskResult as is, which `response.task()` decodes (`mcp.decode_task`
+tells why a malformed one is none). `get_task`, `update_task`, `cancel_task`
+and `wait_task` (which `call_tool` uses) then work on its `task_id`. They fail
+at once on a client that does not declare the extension, and the HTTP transport
+sets `Mcp-Name` to the task id. The `timeout` of `wait_task` bounds the whole
+wait, and leaves the task running when it expires. A task in answer to another
+method than `tools/call` is an error.
+
+[sep-2663]: https://modelcontextprotocol.io/seps/2663-tasks-extension
 
 ## FUSE mounts (Linux)
 
@@ -544,7 +832,11 @@ but `mount` returns an error.
 2025-11-25 transport behaviour:
 
 - POST: returns JSON by default. Returns SSE if the client sends
-  `Accept: text/event-stream` only.
+  `Accept: text/event-stream` only, or if the request carries a
+  `progressToken` and SSE is accepted. The response is sent once the request
+  ends. With `Accept: text/event-stream` only, it carries every notification
+  queued for the session; for a `progressToken`, only the progress of that
+  request, the rest waiting for the GET stream.
 - GET: opens an SSE stream of queued notifications. Resume with `Last-Event-ID`.
 - DELETE: terminates the session (`MCP-Session-Id` required).
 - 403 on disallowed `Origin`, 400 on unsupported `MCP-Protocol-Version`,
@@ -552,7 +844,17 @@ but `mount` returns an error.
 
 2026-07-28 stateless requests additionally require `Mcp-Method` (and
 `Mcp-Name` where it applies) on every POST, and never receive an
-`MCP-Session-Id`.
+`MCP-Session-Id`. A `subscriptions/listen`, or a request whose `_meta` carries a
+`progressToken` or a `logLevel`, is answered with SSE whenever `Accept` allows
+it, as is any request whose `Accept` prefers SSE. Over HTTP/1.1, through
+`serve_http` or `http_handler`, these responses are streamed: each notification
+goes out as the handler sends it, ahead of the response. A request that ends
+within a second without sending any is answered at once, with the HTTP status
+its error calls for. Otherwise the stream starts, and the server writes an SSE
+comment after each second of silence: closing the stream cancels the request
+(`ctx.is_cancelled()` turns true) at the next write that fails, within about
+two seconds. A request answered with JSON cannot see its client go away. SSE
+responses carry `X-Accel-Buffering: no`.
 
 ## Tests
 
@@ -560,10 +862,25 @@ but `mount` returns an error.
 v test vlib/mcp
 ```
 
-`spec_compliance_test.v` cross-checks wire
-shapes against the [official 2025-11-25 schema][schema-2025] and
-[2026-07-28 schema][schema-2026]. Add a case there whenever a payload field
-changes.
+`spec_compliance_test.v` cross-checks wire shapes against the
+[official 2025-11-25 schema][schema-2025] and [2026-07-28 schema][schema-2026].
+Add a case there whenever a payload field changes.
+
+[`examples/mcp/conformance_server.v`](../../examples/mcp/conformance_server.v)
+serves the fixtures of the [official conformance suite][conformance], which
+then runs against it:
+
+```sh
+v run examples/mcp/conformance_server.v 127.0.0.1:3000
+npx @modelcontextprotocol/conformance server --url http://127.0.0.1:3000/mcp
+```
+
+Use `--suite all` to include the Tasks extension and `x-mcp-header` checks. With
+`--spec-version 2025-11-25`, only `tools-call-with-logging` fails: a 2025-11-25
+POST answer is not streamed, so the logs of the tool are queued for the GET
+stream, which the client reads after the check has stopped waiting for them.
+
+[conformance]: https://github.com/modelcontextprotocol/conformance
 
 [schema-2025]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2025-11-25/schema.json
 [schema-2026]: https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2026-07-28/schema.json

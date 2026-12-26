@@ -22,6 +22,9 @@ Three layers of API are available:
 * `Value` sumtype — dynamic representation for round-tripping unknown
   payloads or inspecting tagged data.
 
+`decode_from[T]` accepts both `io.Eof` and the `os.Eof` returned by files as the end of input.
+Other read errors propagate to the caller.
+
 Defaults follow RFC 8949 *preferred serialisation* (§4.2.2): floats
 shrink to the shortest IEEE 754 width that preserves their value, and
 every length argument uses the shortest encoding. Set

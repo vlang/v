@@ -4805,8 +4805,13 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	} else {
 		'ctx->receiver'
 	}
+	clone_fn_cname := if clone_receiver_fn.len > 0 {
+		g.direct_call_name(clone_receiver_fn)
+	} else {
+		''
+	}
 	if clone_receiver_fn.len > 0 {
-		receiver_arg = '${g.cname(clone_receiver_fn)}(&ctx->receiver)'
+		receiver_arg = '${clone_fn_cname}(&ctx->receiver)'
 	}
 	mut call_args := [receiver_arg]
 	mut wparam_types := []string{cap: params.len}
@@ -4851,7 +4856,6 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 	}
 	g.write('(${fnptr_ct})${create_fn}(void*)${wrap_name}, (void*)memdup(&(${ctx_name}){.receiver = ')
 	if clone_receiver_fn.len > 0 {
-		clone_fn_cname := g.cname(clone_receiver_fn)
 		if g.expr_is_addressable(base_id) {
 			g.write('${clone_fn_cname}((void*)&(')
 			g.gen_expr(base_id)
@@ -13022,9 +13026,13 @@ fn (mut g FlatGen) optional_type_name_for_expr(id flat.NodeId, typ types.Type) s
 		}
 		if node.kind == .call && node.children_count > 0 {
 			callee := g.a.child_node(node_ref, 0)
-			if specialized_ret := g.specialized_selector_method_call_return_type(node, callee) {
-				if specialized_ret is types.OptionType || specialized_ret is types.ResultType {
-					return g.optional_type_name(specialized_ret)
+			// `mod.fn()` is a module function, not a method on a const whose bare
+			// name collides with the imported module name.
+			if !g.call_callee_is_module_selector(node) {
+				if specialized_ret := g.specialized_selector_method_call_return_type(node, callee) {
+					if specialized_ret is types.OptionType || specialized_ret is types.ResultType {
+						return g.optional_type_name(specialized_ret)
+					}
 				}
 			}
 			// A callee with a concrete optional ABI names its declared return type
@@ -13693,9 +13701,22 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
 		if exact_decl_types.len > 0 {
 			return exact_decl_types
 		}
-		dotted_name := name.replace('__', '.')
+		// Static type methods carry `__static__` in their C spelling. Decode it
+		// back to the source marker before probing declarations, so a static
+		// method such as `Conn.open` cannot fall through to a same-named short
+		// declaration like `C.open`.
+		is_static_method_name := name.contains('__static__')
+		dotted_name := if is_static_method_name {
+			name.replace('__static__', '@static@').replace('__', '.')
+		} else {
+			name.replace('__', '.')
+		}
 		dotted_decl_types := g.param_types_from_decl(dotted_name, dotted_name)
-		for candidate in [dotted_name, dotted_name.all_after_last('.')] {
+		mut dotted_candidates := [dotted_name]
+		if !is_static_method_name {
+			dotted_candidates << dotted_name.all_after_last('.')
+		}
+		for candidate in dotted_candidates {
 			if params := g.tc.fn_param_types[candidate] {
 				return g.merge_decl_pointer_param_abi(params, dotted_decl_types)
 			}
@@ -13719,7 +13740,7 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
 	if decl_types.len > 0 {
 		return decl_types
 	}
-	if name.contains('__') {
+	if name.contains('__') && !name.contains('__static__') {
 		short_name := name.all_after_last('__')
 		if params := g.param_types_by_short[short_name] {
 			return g.merge_decl_pointer_param_abi(params, decl_types)
@@ -16038,7 +16059,9 @@ fn codegen_generic_arg_is_unresolved(arg u32) bool {
 // static_call_base_type_name returns the struct or enum an ident call base names
 // (`Type.make()`), as spelled or qualified with the current module.
 fn (g &FlatGen) static_call_base_type_name(base &flat.Node) ?string {
-	if base.kind != .ident {
+	if base.kind != .ident || g.ident_names_local(base.value) {
+		// A local binding hides a same-named type (`mut array := []string{}`),
+		// so `array.is_slice_view()` is a method call, not a static call.
 		return none
 	}
 	if flat.source_type_id(base.value) in g.tc.structs || flat.source_type_id(base.value) in g.tc.enum_names {
