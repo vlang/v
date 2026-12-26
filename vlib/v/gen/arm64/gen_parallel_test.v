@@ -261,8 +261,19 @@ fn test_live_patch_rebuilds_only_the_edited_function() {
 	_, same := unchanged.live_program(true)!
 	assert same[..64] == full[..64]
 	assert unchanged.live_entries.filter(it >= 0).len == 1
+	assert binary.little_endian_u32_at(image, 64) & 1 == 1
+	assert binary.little_endian_u32_at(image, 68) == 1
+	slot42 := int(binary.little_endian_u32_at(image, 72))
+	assert m.funcs[patch.live_functions[slot42]].name == 'f42'
+	assert binary.little_endian_u32_at(image, 76) == u32(patch.live_entries[slot42])
+	assert image.len == 80 + int(binary.little_endian_u32_at(image, 64) - 1)
+	assert binary.little_endian_u32_at(same, 68) == 0
+	// Hosts without sparse support still receive a full table.
+	patch.live_sparse = false
+	_, dense := patch.live_program(true)!
+	assert dense[68 + 4 * patch.live_functions.len..] == image[80..]
 	for slot, fi in patch.live_functions {
-		offset := binary.little_endian_u32_at(image, 68 + 4 * slot)
+		offset := binary.little_endian_u32_at(dense, 68 + 4 * slot)
 		if m.funcs[fi].name == 'f42' {
 			assert offset == u32(patch.live_entries[slot])
 		} else {

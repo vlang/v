@@ -6,6 +6,7 @@ import v.ssa
 // Gen stores state for ARM64 code generation.
 pub struct Gen {
 mut:
+	live_sparse       bool
 	live_reuse        []bool
 	live_entries      []int
 	live_functions    []int

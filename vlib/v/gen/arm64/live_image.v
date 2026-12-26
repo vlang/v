@@ -169,6 +169,7 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 		for offset in g.live_entries { refs.writeln('${offset},') }
 		refs.writeln('};')
 		refs.writeln('static const char live_imports[] =')
+		refs.writeln('"@sparse1\\n"')
 		for name in names {
 			escaped := name.replace('\\', '\\\\').replace('"', '\\"')
 			refs.writeln('"${escaped}\\n"')
@@ -190,13 +191,33 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 	if base + imports.len * 16 >= 1 << 27 { return error('live image exceeds ARM64 branch range') }
 	// Reserve the entire wire image once and relocate the text in place.
 	// The original Mach-O bytes remain available for subsequent builds.
-	header := 68 + 4 * g.live_entries.len
+	// Bit zero of the aligned size selects a count and sorted (slot, offset)
+	// pairs. Older hosts and large changes use the full offset table.
+	mut changed := g.live_entries.len
+	if g.live_sparse && g.live_reuse.len > 0 {
+		for fi in g.live_functions {
+			if g.live_reuse[fi] { changed-- }
+		}
+	}
+	sparse := 1 + 2 * changed < g.live_entries.len
+	header := if sparse { 72 + 8 * changed } else { 68 + 4 * g.live_entries.len }
 	mut image := []u8{len: header, cap: header + base}
 	copy(mut image, digest.bytes())
-	binary.little_endian_put_u32_at(mut image, u32(base), 64)
+	binary.little_endian_put_u32_at(mut image, u32(base) | u32(sparse), 64)
+	mut pos := 68
+	if sparse {
+		binary.little_endian_put_u32_at(mut image, u32(changed), pos)
+		pos += 4
+	}
 	for i, entry in g.live_entries {
 		reuse := g.live_reuse.len > 0 && g.live_reuse[g.live_functions[i]]
-		binary.little_endian_put_u32_at(mut image, if reuse { u32(0xffffffff) } else { u32(entry) }, 68 + 4 * i)
+		if sparse {
+			if reuse { continue }
+			binary.little_endian_put_u32_at(mut image, u32(i), pos)
+			pos += 4
+		}
+		binary.little_endian_put_u32_at(mut image, if reuse { u32(0xffffffff) } else { u32(entry) }, pos)
+		pos += 4
 	}
 	image << g.macho.text_data
 	image << g.macho.str_data

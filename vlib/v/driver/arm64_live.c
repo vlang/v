@@ -125,17 +125,30 @@ static int install(FILE *f) {
         fprintf(stderr, "[live] incompatible program layout or imports, restart required\n");
         return 0;
     }
-    if (fread(&size, 4, 1, f) != 1 || !size || size >= (1u<<27) || size % 16) return 0;
+    if (fread(&size, 4, 1, f) != 1) return 0;
+    const int sparse = size & 1;
+    size &= ~1u;
+    if (!size || size >= (1u<<27) || size % 16) return 0;
+    uint32_t count = live_count;
+    if (sparse && (fread(&count, 4, 1, f) != 1 || count > live_count)) return 0;
     size_t len = size + 16 * (sizeof live_refs / sizeof *live_refs);
     struct live_generation *gen = malloc(sizeof *gen + live_count * sizeof(void *));
     if (!gen) return 0;
     unsigned char *mem = mmap(NULL, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
     if (mem == MAP_FAILED) { free(gen); return 0; }
-    unsigned reused = 0;
-    for (unsigned i = 0; i < live_count; ++i) {
+    // Every patch is relative to the executable, including partial reverts.
+    if (sparse) memcpy(gen->entries, original, sizeof original);
+    unsigned reused = live_count - count;
+    uint32_t next = 0;
+    for (uint32_t n = 0; n < count; ++n) {
+        uint32_t i = n;
+        if (sparse) {
+            if (fread(&i, 4, 1, f) != 1 || i < next || i >= live_count) goto fail;
+            next = i + 1;
+        }
         uint32_t off;
         if (fread(&off, 4, 1, f) != 1) goto fail;
-        if (off == UINT32_MAX) {
+        if (!sparse && off == UINT32_MAX) {
             gen->entries[i] = original[i];
             ++reused;
             continue;

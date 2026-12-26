@@ -11,7 +11,9 @@ pub fn (mut g Gen) prepare_live(manifest []string) {
 	g.live_image = true
 	mut known := map[string]bool{}
 	for line in manifest {
-		if line.starts_with('@body1:') {
+		if line == '@sparse1' {
+			g.live_sparse = true
+		} else if line.starts_with('@body1:') {
 			known[line[7..]] = true
 		} else {
 			g.live_host_imports << line
