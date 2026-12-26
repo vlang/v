@@ -316,7 +316,7 @@ fn main() {
 		}
 	}
 	println(@CCOMPILER)
-	root := '/tmp/freestanding_os_' + os.getpid().str()
+	root := os.join_path(os.dir(os.executable()), 'freestanding_os_' + os.getpid().str())
 	os.rmdir_all(root) or { }
 	os.mkdir_all(os.join_path_single(root, 'sub'))!
 	os.write_file(os.join_path_single(root, 'a.txt'), 'hello freestanding')!
@@ -347,7 +347,14 @@ fn main() {
 	println('ls: ' + entries.contains('sub').str() + ' ' + entries.contains('c.txt').str()
 		+ ' ' + entries.contains('a.txt').str())
 	println('env: ' + (os.getenv('PATH').len > 1).str() + ' ' + (os.environ().len > 0).str())
-	println('exe: ' + (os.executable().len > 0 && os.executable()[0..1] == '/').str())
+	mut exe_ok := false
+	\$if windows {
+		exe := os.executable()
+		exe_ok = exe.len > 0 && exe.contains(':')
+	} \$else {
+		exe_ok = os.executable().len > 0 && os.executable()[0..1] == '/'
+	}
+	println('exe: ' + exe_ok.str())
 	println('wd: ' + (os.getwd().len > 0).str())
 	os.flush()
 	os.rm(os.join_path_single(root, 'c.txt'))!
@@ -362,10 +369,6 @@ fn main() {
 fn test_freestanding_os_program_runs_without_libc() {
 	// linux_bare makes syscalls only on these.
 	$if !amd64 && !arm64 {
-		return
-	}
-	// `-freestanding` has no Windows runtime yet (see vlib/builtin/README.vlibc.md).
-	$if windows {
 		return
 	}
 	root := os.join_path(os.vtmp_dir(), 'freestanding_os_linux_${os.getpid()}')
@@ -473,7 +476,9 @@ struct FreestandingBuild {
 }
 
 fn build_freestanding(root string, source string, name string, cc string, flags ...string) FreestandingBuild {
-	exe := os.join_path(root, 'main_${name}')
+	// A bare -o name gains the platform executable suffix in the driver.
+	suffix := $if windows { '.exe' } $else { '' }
+	exe := os.join_path(root, 'main_${name}${suffix}')
 	mut args := [vexe, '-nocache', '-freestanding', ...flags]
 	$if linux {
 		args << ['-ldflags', '-static']

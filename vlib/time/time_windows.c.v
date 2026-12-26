@@ -120,9 +120,14 @@ fn vpc_now() u64 {
 
 // local_as_unix_time returns the current local time as unix time
 fn local_as_unix_time() i64 {
-	t := C.time(0)
-	tm := C.localtime(&t)
-	return make_unix_time(*tm)
+	$if freestanding {
+		// The bare runtime has no CRT localtime; start_local_time has no reader.
+		return 0
+	} $else {
+		t := C.time(0)
+		tm := C.localtime(&t)
+		return make_unix_time(*tm)
+	}
 }
 
 // local - return the time `t`, converted to the currently active local timezone.
@@ -257,22 +262,30 @@ fn solaris_utc() Time {
 // another waiter's pending signal and can starve it. Per-call
 // create/set/wait/close costs ~4 syscalls, negligible next to any >=1ms sleep.
 pub fn sleep(duration Duration) {
-	if duration <= 0 {
-		C.Sleep(0)
-		return
-	}
-	$if !tinyc {
-		h := C.CreateWaitableTimerExW(0, 0, 0x00000002, 0x1F0003) // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS
-		if h != voidptr(0) {
-			// Round up to relative 100 ns ticks without overflowing Duration.
-			due := -((duration - 1) / 100 + 1)
-			waited := C.SetWaitableTimer(h, voidptr(&due), 0, 0, 0, 0) != 0
-				&& C.WaitForSingleObject(h, 0xFFFFFFFF) == 0
-			C.CloseHandle(h)
-			if waited {
-				return
+	$if freestanding {
+		if duration > 0 {
+			bf_sleep_ns(i64(duration))
+		} else {
+			C.Sleep(0)
+		}
+	} $else {
+		if duration <= 0 {
+			C.Sleep(0)
+			return
+		}
+		$if !tinyc {
+			h := C.CreateWaitableTimerExW(0, 0, 0x00000002, 0x1F0003) // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS
+			if h != voidptr(0) {
+				// Round up to relative 100 ns ticks without overflowing Duration.
+				due := -((duration - 1) / 100 + 1)
+				waited := C.SetWaitableTimer(h, voidptr(&due), 0, 0, 0, 0) != 0
+					&& C.WaitForSingleObject(h, 0xFFFFFFFF) == 0
+				C.CloseHandle(h)
+				if waited {
+					return
+				}
 			}
 		}
+		C.Sleep(int(duration / millisecond))
 	}
-	C.Sleep(int(duration / millisecond))
 }

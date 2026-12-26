@@ -796,6 +796,11 @@ pub fn ls(path string) ![]string {
 	if path == '' {
 		return error('ls() expects a folder, not an empty string')
 	}
+	$if freestanding {
+		// The bare runtime owns directory enumeration: kernel32 only, with
+		// POSIX-normalized errors.
+		return fsys_ls(path)
+	}
 	mut find_file_data := Win32finddata{}
 	mut dir_files := []string{}
 	// We can also check if the handle is valid. but using is_dir instead
@@ -1286,6 +1291,13 @@ pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
 	}
+	$if freestanding {
+		e := bf_mkdir(path, u64(params.mode))
+		if e != 0 {
+			return error_with_code('mkdir failed for "${path}": ${posix_get_error_msg(e)}', e)
+		}
+		return
+	}
 	// real_path drops a device prefix, and the rest can name another directory. `/` is replaced as
 	// in exists and is_dir, so that they find the directory that is made here.
 	apath := if has_device_prefix(path) { path.replace('/', '\\') } else { real_path(path) }
@@ -1643,59 +1655,68 @@ fn readlink_u16(buf []u8, offset int) u16 {
 // matching Python's os.readlink(); relative targets are returned unchanged.
 @[manualfree]
 pub fn readlink(path string) !string {
-	w_path := path.to_wide()
-	// to_wide allocates a buffer that nothing else holds, so it is freed here.
-	defer { unsafe { free(w_path) } }
-	// FILE_FLAG_OPEN_REPARSE_POINT opens the link itself, and
-	// FILE_FLAG_BACKUP_SEMANTICS allows opening a directory junction.
-	handle := C.CreateFileW(w_path, 0, 0, unsafe { nil }, u32(C.OPEN_EXISTING),
-		u32(C.FILE_FLAG_OPEN_REPARSE_POINT) | u32(C.FILE_FLAG_BACKUP_SEMANTICS),
-		unsafe { nil })
-	if handle == invalid_handle_value {
-		return error_win32(code: int(C.GetLastError()))
+	$if freestanding {
+		mut d := [4096]u8{}
+		nr, e := bf_readlink(path, &d[0], d.len)
+		if e != 0 {
+			return error_with_code(fsys_errno_message(e), e)
+		}
+		return unsafe { (&d[0]).vstring_with_len(nr).clone() }
+	} $else {
+		w_path := path.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(w_path) } }
+		// FILE_FLAG_OPEN_REPARSE_POINT opens the link itself, and
+		// FILE_FLAG_BACKUP_SEMANTICS allows opening a directory junction.
+		handle := C.CreateFileW(w_path, 0, 0, unsafe { nil }, u32(C.OPEN_EXISTING),
+			u32(C.FILE_FLAG_OPEN_REPARSE_POINT) | u32(C.FILE_FLAG_BACKUP_SEMANTICS),
+			unsafe { nil })
+		if handle == invalid_handle_value {
+			return error_win32(code: int(C.GetLastError()))
+		}
+		defer { C.CloseHandle(handle) }
+		mut buf := []u8{len: readlink_reparse_buffer_size}
+		defer {
+			unsafe { buf.free() }
+		}
+		mut returned := C.DWORD(0)
+		ok := C.DeviceIoControl(handle, readlink_fsctl_get_reparse_point, unsafe { nil }, 0,
+			voidptr(buf.data), u32(buf.len), &returned, unsafe { nil })
+		if !ok {
+			return error_win32(code: int(C.GetLastError()))
+		}
+		// REPARSE_DATA_BUFFER starts with ReparseTag (4), ReparseDataLength (2),
+		// Reserved (2), then SubstituteNameOffset/Length and PrintNameOffset/Length.
+		// Symbolic links add a 4-byte Flags field before PathBuffer; mount points
+		// (junctions) do not.
+		if returned < 16 {
+			return error('os.readlink: reparse data too short for "${path}"')
+		}
+		tag := u32(buf[0]) | u32(buf[1]) << 8 | u32(buf[2]) << 16 | u32(buf[3]) << 24
+		path_base := if tag == readlink_io_reparse_tag_symlink {
+			20
+		} else if tag == readlink_io_reparse_tag_mount_point {
+			16
+		} else {
+			return error_with_code('os.readlink: "${path}" is not a symbolic link or junction', 22)
+		}
+		if returned < path_base {
+			return error('os.readlink: reparse data too short for "${path}"')
+		}
+		sub_offset := path_base + int(readlink_u16(buf, 8))
+		sub_len := int(readlink_u16(buf, 10))
+		if sub_offset % 2 != 0 || sub_len % 2 != 0 || sub_offset + sub_len > int(returned) {
+			return error('os.readlink: invalid reparse data for "${path}"')
+		}
+		wide := unsafe { &u16(&u8(buf.data) + sub_offset) }
+		// An absolute target starts with the NT `\??\` prefix; turn it into the
+		// Win32 extended-length prefix `\\?\` so the result is a usable path.
+		if sub_len >= 8 && unsafe { wide[0] } == 92 && unsafe { wide[1] } == 63
+			&& unsafe { wide[2] } == 63 && unsafe { wide[3] } == 92 {
+			unsafe { wide[1] = 92 }
+		}
+		return unsafe { string_from_wide2(wide, sub_len / 2) }
 	}
-	defer { C.CloseHandle(handle) }
-	mut buf := []u8{len: readlink_reparse_buffer_size}
-	defer {
-		unsafe { buf.free() }
-	}
-	mut returned := C.DWORD(0)
-	ok := C.DeviceIoControl(handle, readlink_fsctl_get_reparse_point, unsafe { nil }, 0,
-		voidptr(buf.data), u32(buf.len), &returned, unsafe { nil })
-	if !ok {
-		return error_win32(code: int(C.GetLastError()))
-	}
-	// REPARSE_DATA_BUFFER starts with ReparseTag (4), ReparseDataLength (2),
-	// Reserved (2), then SubstituteNameOffset/Length and PrintNameOffset/Length.
-	// Symbolic links add a 4-byte Flags field before PathBuffer; mount points
-	// (junctions) do not.
-	if returned < 16 {
-		return error('os.readlink: reparse data too short for "${path}"')
-	}
-	tag := u32(buf[0]) | u32(buf[1]) << 8 | u32(buf[2]) << 16 | u32(buf[3]) << 24
-	path_base := if tag == readlink_io_reparse_tag_symlink {
-		20
-	} else if tag == readlink_io_reparse_tag_mount_point {
-		16
-	} else {
-		return error_with_code('os.readlink: "${path}" is not a symbolic link or junction', 22)
-	}
-	if returned < path_base {
-		return error('os.readlink: reparse data too short for "${path}"')
-	}
-	sub_offset := path_base + int(readlink_u16(buf, 8))
-	sub_len := int(readlink_u16(buf, 10))
-	if sub_offset % 2 != 0 || sub_len % 2 != 0 || sub_offset + sub_len > int(returned) {
-		return error('os.readlink: invalid reparse data for "${path}"')
-	}
-	wide := unsafe { &u16(&u8(buf.data) + sub_offset) }
-	// An absolute target starts with the NT `\??\` prefix; turn it into the
-	// Win32 extended-length prefix `\\?\` so the result is a usable path.
-	if sub_len >= 8 && unsafe { wide[0] } == 92 && unsafe { wide[1] } == 63
-		&& unsafe { wide[2] } == 63 && unsafe { wide[3] } == 92 {
-		unsafe { wide[1] = 92 }
-	}
-	return unsafe { string_from_wide2(wide, sub_len / 2) }
 }
 
 // link creates a hard link and preserves the Win32 error code on failure.
@@ -1805,10 +1826,14 @@ pub fn (mut f File) close() {
 		return
 	}
 	f.is_opened = false
-	cfile := f.cfile
-	f.cfile = unsafe { nil }
-	C.fflush(cfile)
-	C.fclose(cfile)
+	$if freestanding {
+		bf_close(f.fd)
+	} $else {
+		cfile := f.cfile
+		f.cfile = unsafe { nil }
+		C.fflush(cfile)
+		C.fclose(cfile)
+	}
 }
 
 pub struct ExceptionRecord {
@@ -1916,12 +1941,22 @@ pub fn ensure_folder_is_writable(folder string) ! {
 
 @[inline]
 pub fn getpid() int {
-	return C._getpid()
+	$if freestanding {
+		return bf_getpid()
+	} $else {
+		return C._getpid()
+	}
 }
 
+// getppid returns the parent process id on the freestanding runtime. The
+// hosted Windows build has no parent id to report and keeps returning 0.
 @[inline]
 pub fn getppid() int {
-	return 0
+	$if freestanding {
+		return bf_getppid()
+	} $else {
+		return 0
+	}
 }
 
 @[inline]

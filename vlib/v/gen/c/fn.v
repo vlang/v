@@ -795,7 +795,8 @@ fn (mut g FlatGen) c_main_declaration(force_main_console bool) string {
 	}
 	g.windows_entry_point_generated = true
 	g.windows_gui_entry_point = g.is_gui_app(force_main_console)
-	if !g.windows_gui_entry_point {
+	// The bare PE entry calls wmain for both console and GUI subsystems.
+	if !g.windows_gui_entry_point || 'freestanding' in g.compile_defines {
 		return 'int wmain(int argc, wchar_t** argv) {'
 	}
 	return 'int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev_instance, LPWSTR cmd_line, int show_cmd) {\n' + '\tLPWSTR full_cmd_line = GetCommandLineW(); /* do not use cmd_line */\n' + '\ttypedef LPWSTR*(WINAPI *cmd_line_to_argv)(LPCWSTR, int*);\n' + '\tHMODULE shell32_module = LoadLibrary(L"shell32.dll");\n' + '\tcmd_line_to_argv CommandLineToArgvW = (cmd_line_to_argv)GetProcAddress(shell32_module, "CommandLineToArgvW");\n' + '\tint argc;\n' + '\twchar_t** argv = CommandLineToArgvW(full_cmd_line, &argc);\n' + windows_gui_stdio_setup(force_main_console)
@@ -20465,6 +20466,7 @@ const c_winapi_extern_symbols = {
 	'ReleaseSRWLockExclusive':         true
 	'ReleaseSRWLockShared':            true
 	'SetFileTime':                     true
+	'SystemTimeToFileTime':            true
 	'SystemTimeToTzSpecificLocalTime': true
 	'UpdateResourceW':                 true
 	'VirtualQuery':                    true
@@ -20564,6 +20566,7 @@ const c_winapi_extern_symbols = {
 	'GetShortPathNameW':               true
 	'GetStdHandle':                    true
 	'GetSystemMetrics':                true
+	'GetSystemTime':                   true
 	'GetSystemTimeAsFileTime':         true
 	'GetTempFileNameW':                true
 	'GetTempPathW':                    true
@@ -20682,7 +20685,10 @@ const c_winsock2_extern_symbols = {
 // windows.h, because a supported SDK header can omit them (see GetTickCount64 above).
 // Their prototype still needs the WINAPI calling convention.
 const c_winapi_unlisted_symbols = {
-	'GetTickCount64': true
+	'CreateToolhelp32Snapshot': true
+	'GetTickCount64':           true
+	'Process32FirstW':          true
+	'Process32NextW':           true
 }
 
 // c_is_winapi_calling_convention_symbol reports whether V's prototype of `cfn`

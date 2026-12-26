@@ -33,49 +33,57 @@ fn C._fstat64(fd int, buffer voidptr) int
 // C._wstat64() can be used on 32- and 64-bit Windows per
 // https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/stat-functions?view=msvc-170
 pub fn stat(path string) !Stat {
-	mut s := C.__stat64{}
-	w_path := path.to_wide()
-	defer {
-		unsafe { free(w_path) }
-	}
-	unsafe {
-		res := C._wstat64(w_path, &s)
-		if res != 0 {
-			original_error := error_posix()
-			path_end := windows_stat_path_end(path)
-			if original_error.code() != int(C.ENOENT) || path_end == path.len {
-				return original_error
-			}
-			// Legacy msvcrt rejects a trailing separator even on a directory.
-			// Retry without it, but keep the original error for files and missing paths.
-			trimmed_path := path[..path_end].to_wide()
-			retry_res := C._wstat64(trimmed_path, &s)
-			free(trimmed_path)
-			if retry_res != 0 || u32(s.st_mode) & u32(s_ifdir) == 0 {
-				return original_error
-			}
+	$if freestanding {
+		stx, e := bf_stat(path, true)
+		if e != 0 {
+			return error_with_code(posix_get_error_msg(e), e)
 		}
-		mut st := stat_from_c_stat64(&s)
-		// The CRT clamps timestamps before its local epoch to -1. Legacy CRTs
-		// also report a reparse point's own timestamps, which can be positive.
-		// Legacy CRT directory timestamps can remain stale after removing a child.
-		// Read the target's current timestamps from a handle, as for reparse points.
-		mut needs_file_information := st.atime < 0 || st.mtime < 0 || st.ctime < 0
-			|| st.mode & u32(s_ifmt) == u32(s_ifdir)
-		if !needs_file_information {
-			attributes := C.GetFileAttributesW(w_path)
-			needs_file_information = attributes != u32(C.INVALID_FILE_ATTRIBUTES)
-				&& attributes & windows_file_attribute_reparse_point != 0
+		return fsys_stat_from_norm(stx)
+	} $else {
+		mut s := C.__stat64{}
+		w_path := path.to_wide()
+		defer {
+			unsafe { free(w_path) }
 		}
-		// Query a handle to the target; directory entries describe the link itself.
-		if needs_file_information {
-			if information := windows_stat_file_information(path) {
-				st.atime = windows_filetime_to_unix_seconds(information.access_time)
-				st.mtime = windows_filetime_to_unix_seconds(information.write_time)
-				st.ctime = windows_filetime_to_unix_seconds(information.creation_time)
+		unsafe {
+			res := C._wstat64(w_path, &s)
+			if res != 0 {
+				original_error := error_posix()
+				path_end := windows_stat_path_end(path)
+				if original_error.code() != int(C.ENOENT) || path_end == path.len {
+					return original_error
+				}
+				// Legacy msvcrt rejects a trailing separator even on a directory.
+				// Retry without it, but keep the original error for files and missing paths.
+				trimmed_path := path[..path_end].to_wide()
+				retry_res := C._wstat64(trimmed_path, &s)
+				free(trimmed_path)
+				if retry_res != 0 || u32(s.st_mode) & u32(s_ifdir) == 0 {
+					return original_error
+				}
 			}
+			mut st := stat_from_c_stat64(&s)
+			// The CRT clamps timestamps before its local epoch to -1. Legacy CRTs
+			// also report a reparse point's own timestamps, which can be positive.
+			// Legacy CRT directory timestamps can remain stale after removing a child.
+			// Read the target's current timestamps from a handle, as for reparse points.
+			mut needs_file_information := st.atime < 0 || st.mtime < 0 || st.ctime < 0
+				|| st.mode & u32(s_ifmt) == u32(s_ifdir)
+			if !needs_file_information {
+				attributes := C.GetFileAttributesW(w_path)
+				needs_file_information = attributes != u32(C.INVALID_FILE_ATTRIBUTES)
+					&& attributes & windows_file_attribute_reparse_point != 0
+			}
+			// Query a handle to the target; directory entries describe the link itself.
+			if needs_file_information {
+				if information := windows_stat_file_information(path) {
+					st.atime = windows_filetime_to_unix_seconds(information.access_time)
+					st.mtime = windows_filetime_to_unix_seconds(information.write_time)
+					st.ctime = windows_filetime_to_unix_seconds(information.creation_time)
+				}
+			}
+			return st
 		}
-		return st
 	}
 }
 
