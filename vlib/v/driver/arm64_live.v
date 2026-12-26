@@ -4,28 +4,36 @@ import crypto.sha256
 import os
 import runtime
 import strings
+import v.flat
 
 fn arm64_live_quote(value string) string {
 	return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r') + '"'
 }
 
-fn arm64_live_host(refs string, files []string, compiler string, options []string, input string) string {
+fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string, options []string, input string) string {
 	mut source := strings.new_builder(4096)
 	source.writeln(refs)
 	source.writeln('static const char *const live_files[] = {')
-	for file in files {
-		source.writeln(arm64_live_quote(os.real_path(file)) + ',')
+	paths := files.map(a.real_source_path(it))
+	for path in paths {
+		source.writeln(arm64_live_quote(path) + ',')
 	}
 	source.writeln('};')
-	// Use the build's sources as the baseline. Files can change between
-	// linking and launch, and reading them in the constructor delays startup.
+	// A save after parsing must not associate the newer bytes with the
+	// original executable in the watcher's undo history.
+	mut ids := map[string]int{}
+	for id, file in a.source_files {
+		ids[a.real_source_path(file.name)] = id
+	}
 	source.writeln('static struct source_digest { unsigned char bytes[32]; int valid; } sources[] = {')
-	for file in files {
-		data := os.read_bytes(file) or {
+	for path in paths {
+		id := ids[path] or { -1 }
+		parsed := a.source_texts[id] or {
+			// An unknown baseline forces a check on launch.
 			source.writeln('{{0}, 0},')
 			continue
 		}
-		source.writeln('{{' + sha256.sum256(data).map(it.str()).join(',') + '}, 1},')
+		source.writeln('{{' + sha256.sum256(parsed.bytes()).map(it.str()).join(',') + '}, 1},')
 	}
 	source.writeln('};')
 	source.writeln('static char *live_args[] = {')
