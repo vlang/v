@@ -7896,6 +7896,12 @@ digits only. Missing, malformed or out-of-range values use the corresponding def
   halves back when the live heap shrinks, so a program with a small live heap does not wait
   for a 256 MiB heap before its first collection.
 
+With `-gc vgc`, `gc_set_percent(percent)` and `gc_set_min_heap(bytes)` override these
+startup settings and recompute the collection threshold immediately. Percentages outside
+0 to 2147483647 are ignored. Setting the minimum pins it and stops adaptation, even
+when the minimum is zero. Both calls are safe across threads and have no effect with
+other collectors.
+
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
 Remaining small percentage of objects is freed via GC. The developer doesn't need to change
