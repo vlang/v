@@ -1,7 +1,11 @@
 module main
 
+import crypto.ed25519
+import crypto.sha256
+import encoding.hex as hexcode
 import json2
 import net.urllib
+import os
 
 // RegistryModule is one version of a module as the registry protocol describes
 // it: what `registry.v` encodes as `ModuleInfo` and serves from the `@latest` and
@@ -171,4 +175,198 @@ fn resolve_registry_archive_base(url string, value string) !string {
 fn registry_placeholder_host(host string) bool {
 	return host == '' || ['example.com', 'example.net', 'example.org'].any(host == it
 		|| host.ends_with('.' + it))
+}
+
+// RegistryIndexEntry is one module in the signed registry index, in the shape
+// `registry.v` signs as its canonical JSON.
+pub struct RegistryIndexEntry {
+pub:
+	name     string
+	versions []RegistryModule
+}
+
+// RegistryIndex is the registry catalogue a signature vouches for. It is a
+// client-side type on purpose, like RegistryModule: a field the server gains
+// does not silently widen what the client trusts.
+pub struct RegistryIndex {
+pub:
+	modules map[string]RegistryIndexEntry
+}
+
+// registry_identity keeps the scheme, non-default port and path prefix.
+// Host names are case insensitive, but paths on a shared host are not.
+fn registry_identity(url string) string {
+	mut parsed := urllib.parse(normalize_server_url(url)) or { return '' }
+	parsed.scheme = parsed.scheme.to_lower()
+	parsed.host = parsed.host.to_lower()
+	if parsed.host == '' || parsed.scheme !in ['http', 'https'] {
+		return ''
+	}
+	if (parsed.scheme == 'https' && parsed.port() == '443')
+		|| (parsed.scheme == 'http' && parsed.port() == '80') {
+		parsed.host = parsed.host.all_before_last(':')
+	}
+	return parsed.str().trim_right('/')
+}
+
+// Default registries cannot fall back to unverified metadata.
+fn registry_is_default(url string) bool {
+	normalized := registry_identity(url)
+	return normalized != '' && default_vpm_server_urls.any(registry_identity(it) == normalized)
+}
+
+// Hash the normalized URL so prefixes and ports are part of the pin while
+// keeping the filename portable.
+fn registry_index_pin_path(url string) string {
+	identity := registry_identity(url)
+	if identity == '' {
+		return ''
+	}
+	return os.join_path(os.vmodules_dir(), '.vpm', 'registry-keys', '${sha256.hexhash(identity)}.pub')
+}
+
+// registry_key_decision returns the key to trust, given the pin this client
+// already has ('' on first use) and the key the registry serves. A pin the
+// server can replace is not a pin, so a changed or dropped key is an error.
+fn registry_key_decision(pinned string, served string, is_default bool) !string {
+	if served == '' {
+		if pinned != '' {
+			return error('it no longer serves the public key this client pinned (${pinned}).')
+		}
+		if is_default {
+			return error('it serves no public key, and a default registry must be signed.')
+		}
+		return ''
+	}
+	if pinned != '' && pinned != served {
+		return error('it is signed by `${served}`, but this client pinned `${pinned}`. If the key was rotated, verify the rotation notice and update the pin.')
+	}
+	return served
+}
+
+// Reading the advertised key must not make it trusted on disk.
+fn trusted_registry_key(url string, served string) !string {
+	path := registry_index_pin_path(url)
+	if path == '' {
+		return error('the registry url `${url}` names no host.')
+	}
+	mut pinned := ''
+	if os.exists(path) {
+		pinned = os.read_file(path)!.trim_space()
+		if pinned == '' {
+			return error('the registry key pin at `${path}` is empty.')
+		}
+	}
+	return registry_key_decision(pinned, served, registry_is_default(url))
+}
+
+// Remember a key only after verifying the signed document. Exclusive
+// creation prevents concurrent first requests from replacing each other's pin.
+fn remember_registry_key(url string, key string) ! {
+	path := registry_index_pin_path(url)
+	if path == '' || key == '' {
+		return error('cannot record an empty registry identity or key')
+	}
+	if os.exists(path) {
+		trusted_registry_key(url, key)!
+		return
+	}
+	os.mkdir_all(os.dir(path))!
+	mut pin := os.open_file(path, 'wx', 0o600) or {
+		if os.exists(path) {
+			trusted_registry_key(url, key)!
+			return
+		}
+		return err
+	}
+	defer { pin.close() }
+	pin.set_unbuffered()
+	pin.write_string(key + '\n')!
+}
+
+// verify_signed_bytes checks `signature` over the exact bytes of `body`
+// against `public_key`. `what` names the document in the error, so a failed
+// advisory check does not read like a failed index check. The body is never
+// re-encoded: the signature covers what was served.
+fn verify_signed_bytes(url string, what string, public_key string, body string, signature string) ! {
+	key := hexcode.decode(public_key) or {
+		return error('the registry at `${url}` serves a public key that is not hex.')
+	}
+	sig := hexcode.decode(signature) or {
+		return error('the registry at `${url}` serves ${what} signature that is not hex.')
+	}
+	if !(ed25519.verify(key, body.bytes(), sig) or { false }) {
+		return error('the registry at `${url}` served ${what} that does not match its signature.')
+	}
+}
+
+fn verify_registry_index(url string, public_key string, body string, signature string) ! {
+	verify_signed_bytes(url, 'an index', public_key, body, signature)!
+}
+
+// fetch_registry_index checks the exact bytes served by the registry.
+pub fn fetch_registry_index(url string) !RegistryIndex {
+	checked := read_registry_index(url, registry_get(url, '/index.json')!)!
+	return checked.index
+}
+
+struct RegistryIndexCheck {
+	index    RegistryIndex
+	verified bool
+}
+
+fn read_registry_index(url string, body string) !RegistryIndexCheck {
+	config := fetch_registry_config(url)!
+	key := trusted_registry_key(url, config.public_key)!
+	if key == '' {
+		eprintln('vpm: warning: the registry at `${url}` is not signed; its index is used unverified.')
+	} else {
+		signature := json2.decode[string](registry_get(url, '/${registry_signature_file_name}')!)!
+		verify_registry_index(url, key, body, signature)!
+	}
+	index := json2.decode[RegistryIndex](body) or {
+		return error('the registry at `${url}` served an index that is not JSON: ${err.msg()}')
+	}
+	if key != '' {
+		remember_registry_key(url, key)!
+	}
+	return RegistryIndexCheck{
+		index:    index
+		verified: key != ''
+	}
+}
+
+// Only an unavailable index may take the legacy path. Once a registry
+// supplies an index, a failed signature must fail even on the first request.
+fn registry_index_check(url string) !RegistryIndexCheck {
+	body := registry_get(url, '/index.json') or {
+		if registry_is_default(url) || os.exists(registry_index_pin_path(url)) {
+			return err
+		}
+		eprintln('vpm: warning: the registry at `${url}` serves no index; its metadata is used unverified.')
+		return RegistryIndexCheck{}
+	}
+	return read_registry_index(url, body)
+}
+
+// A matching checksum alone says nothing about withdrawals or dependency
+// changes. Resolve from the signed entry and reject conflicting metadata.
+fn (check RegistryIndexCheck) module_info(info RegistryModule) !RegistryModule {
+	if !check.verified {
+		return info
+	}
+	entry := check.index.modules[info.name] or {
+		return error('no signed metadata for `${info.name}`')
+	}
+	for signed in entry.versions {
+		if signed.version != info.version {
+			continue
+		}
+		if entry.name != info.name || signed.name != info.name || signed.checksum != info.checksum
+			|| signed.yanked != info.yanked || signed.dependencies != info.dependencies {
+			return error('metadata for `${info.name}@${info.version}` conflicts with the signed index')
+		}
+		return signed
+	}
+	return error('no signed metadata for `${info.name}@${info.version}`')
 }

@@ -53,9 +53,9 @@ empty list as "this registry does not hold the module", the way it reads a 404
 from a vpm server. That is the rule the protocol forces: an unknown module
 answers `200` with `[]` rather than a 404, so treating an empty list as a hit
 would pin the first registry that answers at all as the source of a module it
-never heard of. A non-empty list is followed by
-`GET /<name>/@v/<version>.info` for the highest listed version whose metadata
-answers and is not yanked, and then by `GET /config.json` for the archive base.
+never heard of. For a non-empty list the client requests `/index.json` and checks the
+registry signature. Signed version metadata determines which versions are eligible.
+The archive base comes from `/config.json`.
 
 ## Endpoints
 
@@ -76,6 +76,9 @@ non-empty body and `application/zip` on an archive.
 | `GET` | `/api/modules/<module>` | `RegistryEntry` JSON, every version |
 | `GET` | `/api/changes?since=<unix>` | JSON array of `Change` |
 | `GET` | `/sbom.spdx.json` | SPDX 2.3 document, one package per version |
+| `GET` | `/index.json` | Canonical module index in the exact form used for signing |
+| `GET` | `/advisories.json` | Advisory feed for the registry |
+| `GET` | `/advisories.json.sig` | Hex ed25519 signature over the advisory feed, as a JSON string |
 | `GET` | `/signature.sig` | JSON string, hex ed25519 signature over the index |
 
 The fields:
@@ -220,11 +223,25 @@ replacing `index.json` underneath a running server has no effect until restart.
   JSON string. Measured with no key configured, that endpoint's body is `""`,
   two characters.
 - An unsigned registry also reports `public_key_hex()` as `""`.
-- `verify_signature(public_key_hex, sig_hex)` is the check a client runs; it has
-  no caller in the tool.
-- `/config.json` serves the key as `public_key`, so a client learns which key
-  vouches for the registry from the same document that tells it where the API
-  is, rather than having to be given the key out of band.
+
+### How VPM checks the registry key
+
+The client reads the public key from `/config.json` and checks the signature over the
+response bytes before saving a new pin. The index and advisory feed share a pin for each
+normalized registry URL under `$VMODULES/.vpm/registry-keys/`. The filename is the SHA-256
+hex digest of the normalized URL followed by `.pub`. Normalization lowercases the scheme
+and host, removes the default port and trims trailing slashes. It preserves path case and
+non-default ports. Two registries at different paths on one server have separate pins.
+
+This is trust on first use. Verify the registry URL and the initial key through a trusted
+channel. A signature confirms that the document matches the key. It does not establish who
+controls that key.
+
+Default registries and registries with a saved pin must supply signed data. A changed or
+missing key causes verification to fail. For a key rotation, confirm the new key with the
+registry operator through an independent channel before updating the saved pin. An unsigned
+custom registry without a pin can still provide metadata. VPM warns when it uses unverified
+data.
 
 ## Caching
 
