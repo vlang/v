@@ -177,14 +177,14 @@ pub fn compress_raw(data []u8) ![]u8 {
 }
 
 fn zlib_wrap(data []u8, level int) ![]u8 {
-	mut c := new_compressor(level)!
+	mut c := new_compressor_value(level)!
 	c.w.prepare(wrapper_capacity(data.len, level, 6))
 	c.write_zlib_stream(data)!
 	return c.w.output()
 }
 
 fn gzip_wrap(data []u8, level int) ![]u8 {
-	mut c := new_compressor(level)!
+	mut c := new_compressor_value(level)!
 	c.w.prepare(wrapper_capacity(data.len, level, 18))
 	c.write_gzip_stream(data)!
 	return c.w.output()
