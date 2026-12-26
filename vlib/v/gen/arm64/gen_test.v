@@ -247,6 +247,28 @@ fn test_narrow_store_reads_low_bits_without_extending() {
 	}
 }
 
+fn test_narrow_store_folds_extension_across_field_address() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	narrow := m.type_store.get_int(32)
+	ptr := m.type_store.get_ptr(narrow)
+	f := m.new_function('put_field', ssa.TypeID(0))
+	block := m.add_block(f, 'entry')
+	base := m.add_value(.argument, ptr, 'dst', 0)
+	arg := m.add_value(.argument, word, 'n', 1)
+	m.func_add_param(f, base)
+	m.func_add_param(f, arg)
+	offset := m.get_or_add_const(word, '12')
+	v := m.add_instr(.trunc, block, narrow, [arg])
+	field := m.add_instr(.get_element_ptr, block, ptr, [base, offset])
+	m.add_instr(.store, block, 0, [v, field])
+	m.add_instr(.ret, block, 0, [])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	assert g.value_home_reg(field) == folded_address_home
+	assert g.text_words == [asm_str_imm_w(Reg(1), Reg(0), 3), asm_ret()]
+}
+
 fn test_store_keeps_extension_for_wider_store_or_second_use() {
 	for wide in [false, true] {
 		mut m := ssa.Module.new()

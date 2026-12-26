@@ -1142,9 +1142,11 @@ fn (mut g Gen) gen_block_body(blk_id int) {
 	g.last_extension = 0
 	mut producer := 0
 	for i := 0; i < blk.instrs.len; i++ {
+		id := blk.instrs[i]
+		// A field offset folded into the memory access emits no code.
+		if g.value_home_reg(id) == folded_address_home { continue }
 		previous := producer
 		producer = 0
-		id := blk.instrs[i]
 		if g.value_home_reg(id) in [literal_home, extended_operand_home] { continue }
 		if g.value_home_reg(id) == extended_load_home {
 			g.current_instr_start = g.text_words.len
@@ -1392,8 +1394,13 @@ fn (g &Gen) single_use_memory_operand(value int, id int, reg u32, operand int) b
 	index := g.regalloc_interval_index(value)
 	if index < 0 { return false }
 	iv := g.ra_list[index]
-	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return false }
+	if iv.crosses || iv.uses != 1 { return false }
 	access := g.m.instrs[g.m.values[id].index]
+	if iv.end != iv.start + 1 && !(access.op == .store && operand == 0
+		&& iv.end == iv.start + 2 && access.operands.len == 2
+		&& g.value_home_reg(access.operands[1]) == folded_address_home) {
+		return false
+	}
 	if access.operands.len <= operand || access.operands[operand] != value { return false }
 	home := g.value_home_reg(value)
 	return home > 0 && home <= 28 && int(reg) == if home <= 8 { home - 1 } else { home }
