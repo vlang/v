@@ -2357,7 +2357,9 @@ fn (mut g FlatGen) direct_call_name_for_call(id flat.NodeId, name string) string
 		return g.cname(alias)
 	}
 	if specialized := g.specialized_generic_method_name_for_call_with_arg_count(id, name, -1) {
-		return g.cname(specialized)
+		// In autofree mode main-module methods are declared with the `main__`
+		// prefix. Route through direct_call_name so the call uses the same symbol.
+		return g.direct_call_name(specialized)
 	}
 	return g.direct_call_name(name)
 }

@@ -986,6 +986,11 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		}
 	}
 	$if ownership ? {
+		// A generic instance can share string literals during autofree lowering
+		// even if no source call names the clone helper.
+		if seed_tc.autofree_mode {
+			enqueue('string.clone_static', mut used, mut queue)
+		}
 		// Ownership cleanup and clone lowering emits direct C references to these
 		// process-wide IError sentinels. They have no source-AST reference for the
 		// ordinary markused traversal to discover, so root their const declarations.

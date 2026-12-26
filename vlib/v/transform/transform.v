@@ -15121,24 +15121,26 @@ fn (mut t Transformer) mark_detached_spawn_drop_type(typ types.Type, mut seen ma
 				t.mark_detached_spawn_drop_type(*t.tc.parse_type(raw_base(typ.source_type_id())), mut seen)
 				return
 			}
-			method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+			methods := if t.tc.autofree_mode { ['free', 'drop'] } else { ['drop'] }
 			module_name := t.tc.struct_module_for_type(typ.source_type_id())
-			if has_shape(typ.source_type_id(), .bracketed) {
-				if _ := t.tc.resolve_generic_struct_method(typ.source_type_id(), method) {
-					t.mark_fn_used_name('${typ.name()}.${method}')
-					if module_name.len > 0 && source_type_id(module_name) !in source_type_syntax(typ.source_type_id()).qualifier_prefixes() {
-						t.mark_fn_used_name('${module_name}.${typ.name()}.${method}')
+			for method in methods {
+				if has_shape(typ.source_type_id(), .bracketed) {
+					if _ := t.tc.resolve_generic_struct_method(typ.source_type_id(), method) {
+						t.mark_fn_used_name('${typ.name()}.${method}')
+						if module_name.len > 0 && source_type_id(module_name) !in source_type_syntax(typ.source_type_id()).qualifier_prefixes() {
+							t.mark_fn_used_name('${module_name}.${typ.name()}.${method}')
+						}
+						return
 					}
-					return
 				}
-			}
-			mut candidates := ['${typ.name()}.${method}',
-				'${module_name}.${flat.source_type_name(unqualified_type(typ.source_type_id()))}.${method}']
-			candidates << t.tc.concrete_generic_method_signature_candidates(typ.source_type_id(), method)
-			for candidate in candidates {
-				if candidate in t.tc.fn_param_types || candidate in t.tc.fn_ret_types {
-					t.mark_fn_used_name(candidate)
-					return
+				mut candidates := ['${typ.name()}.${method}',
+					'${module_name}.${flat.source_type_name(unqualified_type(typ.source_type_id()))}.${method}']
+				candidates << t.tc.concrete_generic_method_signature_candidates(typ.source_type_id(), method)
+				for candidate in candidates {
+					if candidate in t.tc.fn_param_types || candidate in t.tc.fn_ret_types {
+						t.mark_fn_used_name(candidate)
+						return
+					}
 				}
 			}
 			for field in t.tc.struct_fields_for_type(typ.source_type_id()) {

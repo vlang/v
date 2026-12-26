@@ -1520,7 +1520,7 @@ fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
 		return resolved
 	}
 	mut resolved := g.resolve_method_name(type_name_id, method)
-	if resolved == '' && method != 'drop' && implements_drop {
+	if resolved == '' && method != 'drop' && (implements_drop || g.detached_spawn_drop) {
 		// Autofree prefers `free()`, but a type that documents its destructor
 		// with the Drop marker's `drop()` must still be destroyed.
 		if generic := g.resolve_qualified_generic_method_name(type_name_id, 'drop') {
