@@ -87,20 +87,6 @@ fn main() {
 	list.push("m".to_owned())
 	assert list.len() == 2
 
-	mut dlist := datatypes.DoublyLinkedList[string]{}
-	dlist.push_back("d".to_owned())
-	key := "d".to_owned()
-	assert dlist.index(key) or { -1 } == 0
-	assert key == "d"
-	assert dlist.first() or { "" } == "d"
-	assert dlist.last() or { "" } == "d"
-	assert dlist.len() == 1
-	assert !dlist.is_empty()
-	assert dlist.array().len == 1
-	_ = dlist.str()
-	dlist.push_back("e".to_owned())
-	assert dlist.len() == 2
-
 	mut rb := datatypes.new_ringbuffer[string](3)
 	rb.push("r".to_owned()) or {}
 	capacity := rb.capacity()
@@ -223,6 +209,32 @@ fn main() {
 	results := jobs.wait()
 	for i, out in results {
 		assert out.exit_code == 0, '${modes[i]}: ${out.output}'
+	}
+}
+
+// Keep checking read-only borrows with the GC enabled. The no-GC case now
+// rejects insertion because the nodes have no owning destructor.
+fn test_doubly_linked_list_borrows_with_gc() {
+	code := 'import datatypes
+
+fn main() {
+	mut dlist := datatypes.DoublyLinkedList[string]{}
+	dlist.push_back("d".to_owned())
+	key := "d".to_owned()
+	assert dlist.index(key) or { -1 } == 0
+	assert key == "d"
+	assert dlist.first() or { "" } == "d"
+	assert dlist.last() or { "" } == "d"
+	assert dlist.len() == 1
+	assert !dlist.is_empty()
+	assert dlist.array().len == 1
+	_ = dlist.str()
+	dlist.push_back("e".to_owned())
+	assert dlist.len() == 2
+}'
+	for mode in [['-no-parallel'], []string{}] {
+		res := os.exec([@VEXE, '-nocache', '-ownership', '-gc', 'boehm', ...mode, '-e', code])
+		assert res.exit_code == 0, res.output
 	}
 }
 
