@@ -17062,7 +17062,14 @@ fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_i
 		// A move clears the source slot. A clone gives the update independent
 		// storage. In either case, still inspect the replacement fields below.
 		base_id := t.a.child(&node, 0)
-		if !t.tc.ownership_index_read_moves_value(t.unwrap_parens(base_id))
+		base := t.unwrap_parens(base_id)
+		// An owned local consumed by the update has its own storage, as in
+		// `key := a[i]` followed by `a[i] = T{...key, f: v}`. Keep the old
+		// protection for a borrowed base or an update of the target itself.
+		independent_local := t.valid_node_id(base) && t.node_value(base).kind == .ident
+			&& t.tc.ownership_assoc_base_moves_value(base)
+			&& !t.tc.ownership_expr_moves_storage(base, target_id)
+		if !independent_local && !t.tc.ownership_index_read_moves_value(base)
 			&& !t.autofree_clones_indexed_assoc_base(base_id) {
 			return true
 		}
