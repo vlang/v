@@ -78,7 +78,11 @@ struct live_version {
     void **entries;
 };
 // Slot zero always describes the executable. Only patches rotate.
+#ifdef V_ARM64_LIVE_TEST_SMALL_HISTORY
+enum { patch_history = 4 };
+#else
 enum { patch_history = 64 };
+#endif
 static struct live_version recent[1 + patch_history];
 static size_t cursor;
 static void *original[sizeof live_offsets / sizeof *live_offsets];

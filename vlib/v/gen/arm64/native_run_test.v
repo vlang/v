@@ -825,7 +825,8 @@ fn tick(mut s State) {
 		os.cp(compiler, wrapper)!
 		os.chmod(wrapper, 0o700)!
 		result := os.exec(['env', 'VFLAGS=-enable-globals', 'VJOBS=2', wrapper, '-gc', 'none',
-			'-b', 'arm64', '-live', '-cc', 'clang', '-o', output, root])
+			'-cflags', '-DV_ARM64_LIVE_TEST_SMALL_HISTORY', '-b', 'arm64', '-live', '-cc', 'clang',
+			'-o', output, root])
 		assert result.exit_code == 0, result.output
 		os.rm(wrapper)!
 		// Hold the compiler at startup until the watcher notices the edit.
@@ -956,6 +957,24 @@ fi
 			assert recent.all_after('without rebuilding').contains(expected), recent
 			assert process.is_alive()
 		}
+		// Five successful builds filled four patch slots. The first patch must
+		// now need a compiler, even though the older host was just restored.
+		start := os.read_file(log)!.len
+		os.write_file(path, after)!
+		failure := '[live] rebuild failed, keeping previous code'
+		mut evicted := ''
+		for _ in 0 .. 200 {
+			evicted = os.read_file(log)![start..]
+			if !process.is_alive() || evicted.contains('[live] installed')
+				|| (evicted.contains(failure) && evicted.all_after(failure).contains('before')) {
+				break
+			}
+			time.sleep(50 * time.millisecond)
+		}
+		assert evicted.contains('[live] rebuilding'), evicted
+		assert evicted.contains(failure), evicted
+		assert evicted.all_after(failure).contains('before'), evicted
+		assert process.is_alive()
 	}
 }
 
