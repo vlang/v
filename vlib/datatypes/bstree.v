@@ -59,6 +59,8 @@ fn (mut node BSTreeNode[T]) bind(mut to_bind BSTreeNode[T], _left bool) {
 // Pure V implementation of the Binary Search Tree
 // Time complexity of main operation O(log N)
 // Space complexity O(N)
+// With -gc none, ownership and autofree cannot reclaim the nodes and values.
+// The compiler warns about this when adding elements.
 pub struct BSTree[T] {
 mut:
 	root &BSTreeNode[T] = unsafe { 0 }
@@ -66,6 +68,9 @@ mut:
 
 // insert give the possibility to insert an element in the BST.
 pub fn (mut bst BSTree[T]) insert(value T) bool {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_warn('datatypes.BSTree nodes and values are not released automatically with -gc none')
+	}
 	if bst.is_empty() {
 		bst.root = new_root_node(value)
 		return true
