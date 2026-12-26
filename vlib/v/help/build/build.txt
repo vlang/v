@@ -217,7 +217,7 @@ NB: the build flags are shared with the run command too:
     Explicit `C.malloc`/`C.free` calls keep using the C heap and are not tracked.
 
   -static-analysis, -static-analysis=yes, -static-analysis=no
-    Opt in to the fast static analysis lint pass (off by default). It tracks simple
+    Check the primary source file (off by default). The pass tracks simple
     constant integer facts and emits warnings for division or remainder by literal
     zero and negative constant shift counts, without changing generated code.
     Use `-static-analysis=no` to explicitly disable the pass.

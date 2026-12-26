@@ -11789,11 +11789,11 @@ from memory has lost its origin.
 
 ### Static analysis lint
 
-`v -static-analysis ...` enables an opt-in static analysis pass (off by default,
-or `-static-analysis=no` to disable explicitly). The pass tracks simple constant
-integer facts and emits compile-time warnings for division or remainder by a
-literal zero and for negative constant shift counts. It reports warnings only and
-does not change autofree insertion or generated code.
+Run `v -static-analysis -check main.v` to check the primary source file.
+This optional pass tracks simple integer constants and warns about division or
+remainder by literal zero and negative constant shift counts. It leaves autofree
+insertion and generated code unchanged. The pass is off by default. Use
+`-static-analysis=no` to disable it explicitly.
 
 ## Structs with reference fields
 
