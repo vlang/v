@@ -37,6 +37,10 @@ fn backend_source_dir(args []string) string {
 			i++
 			continue
 		}
+		if arg in ['-prof', '-profile'] {
+			i += if profile_option_consumes_value(args, i) { 2 } else { 1 }
+			continue
+		}
 		if arg == '-cf' || pref.option_may_consume_value(arg) {
 			i += 2
 			continue
@@ -60,6 +64,10 @@ fn module_search_path_spec(args []string) string {
 		if arg.starts_with('-path=') {
 			spec = arg.all_after('=')
 			i++
+			continue
+		}
+		if arg in ['-prof', '-profile'] {
+			i += if profile_option_consumes_value(args, i) { 2 } else { 1 }
 			continue
 		}
 		if arg == '-cf' || pref.option_may_consume_value(arg) {
