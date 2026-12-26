@@ -7985,3 +7985,120 @@ fn main() {
 	assert ok.exit_code == 0, ok.output
 	assert ok.output.trim_space() == '1', ok.output
 }
+
+// test_ownership_loop_and_return_literal_rejections covers moving an outer local
+// inside a loop (#35919) and returning a literal holding the address of an owned
+// local (#35921).
+fn test_ownership_loop_and_return_literal_rejections() {
+	check_ownership_module_rejections('loop_and_return_literal_moves', [
+		OwnershipModuleRejection{'loop_move_outer_string', r'
+fn eat(s string) {
+	println(s)
+}
+
+fn main() {
+	s := "hello".to_owned()
+	for _ in 0 .. 2 {
+		eat(s)
+	}
+}
+', 'eat(s)', 'use of moved value: `s`'},
+		OwnershipModuleRejection{'returned_struct_literal_address', r'
+struct View {
+	s &string
+}
+
+fn mk() View {
+	s := "hello".to_owned()
+	return View{
+		s: &s
+	}
+}
+
+fn main() {
+	v := mk()
+	println(*v.s)
+}
+', 'return View{', 'cannot return a reference to local storage `s`'},
+	])
+}
+
+// test_ownership_shared_and_struct_update_acceptances covers passing a shared
+// variable (#35928) and updating a struct whose array field is inherited (#35929).
+fn test_ownership_shared_and_struct_update_acceptances() {
+	check_ownership_module_acceptances('shared_and_struct_update', [
+		OwnershipModuleCase{'shared_argument_stays_usable', r'
+struct Results {
+mut:
+	lines []string
+}
+
+fn work(id int, shared res Results) {
+	lock res {
+		res.lines << "worker ${id} done"
+	}
+}
+
+fn main() {
+	shared res := Results{}
+	t := spawn work(1, shared res)
+	t.wait()
+	rlock res {
+		println(res.lines)
+	}
+}
+'},
+		OwnershipModuleCase{'struct_update_inherits_array_field', r'
+struct Config {
+	tags []string
+	path string
+}
+
+fn main() {
+	base := Config{
+		tags: ["a"]
+		path: "p"
+	}
+	c := Config{
+		...base
+		path: "q"
+	}
+	println(c.tags)
+}
+'},
+		OwnershipModuleCase{'loop_move_with_break_or_reassign', r'
+fn eat(s string) {
+	println(s)
+}
+
+fn main() {
+	s := "hello".to_owned()
+	for {
+		eat(s)
+		break
+	}
+	mut t := "x".to_owned()
+	for i in 0 .. 2 {
+		eat(t)
+		t = "y${i}"
+	}
+}
+'},
+		OwnershipModuleCase{'direct_reference_return_still_promotes', r'
+struct Buffer {
+mut:
+	data []int
+}
+
+fn new_buffer() &Buffer {
+	mut b := Buffer{}
+	b.data << 1
+	return &b
+}
+
+fn main() {
+	println(new_buffer().data)
+}
+'},
+	])
+}
