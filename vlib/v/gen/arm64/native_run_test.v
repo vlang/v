@@ -830,9 +830,10 @@ fn tick(mut s State) {
 		os.rm(wrapper)!
 		// Hold the compiler at startup until the watcher notices the edit.
 		// The output path immediately precedes the project path in live_args.
-		// The application runs with a different worker count. Its compiler
-		// must still inherit the original build's setting.
+		// The reload compiler must keep the build directory and options
+		// even when the application starts elsewhere with different settings.
 		os.write_file(wrapper, '#!/bin/sh\nset -e\ntest "\$VJOBS" = 2\ntest -z "\$VFLAGS"\n' +
+			'test . -ef ${os.quoted_path(os.getwd())}\n' +
 			'if test -f ${os.quoted_path(early)}; then mv ${os.quoted_path(early)} ${os.quoted_path(path)}\n' +
 			r'for arg do output=$previous; previous=$arg; done
 i=0
@@ -847,7 +848,7 @@ fi
 		os.chmod(wrapper, 0o700)!
 		mut process := os.new_process('/bin/sh')
 		process.set_args(['-c',
-			'export VJOBS=1 VFLAGS=-check; exec ${os.quoted_path(output)} > ${os.quoted_path(log)} 2>&1'])
+			'cd ${os.quoted_path(root)} || exit 1; export VJOBS=1 VFLAGS=-check; exec ${os.quoted_path(output)} > ${os.quoted_path(log)} 2>&1'])
 		process.run()
 		defer {
 			if process.is_alive() { process.signal_kill() }

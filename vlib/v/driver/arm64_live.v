@@ -40,8 +40,9 @@ fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string
 	// Worker count can change how field defaults are lowered. Match the
 	// original build when comparing bodies, even if the app sets VJOBS.
 	// The driver already merged build-time VFLAGS into options.
-	mut args := ['/usr/bin/env', 'VFLAGS=', 'V_ARM64_LIVE_IMAGE=1', 'VJOBS=${runtime.nr_jobs()}',
-		'VEXE=' + compiler, compiler]
+	// Resolve relative options from the build directory even if the game changes cwd.
+	mut args := ['/usr/bin/env', '-C', os.getwd(), 'VFLAGS=', 'V_ARM64_LIVE_IMAGE=1',
+		'VJOBS=${runtime.nr_jobs()}', 'VEXE=' + compiler, compiler]
 	args << options
 	args << ['-live', '-o', '']
 	args << os.real_path(input)

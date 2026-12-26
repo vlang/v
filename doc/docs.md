@@ -14520,6 +14520,8 @@ No `@[live]` annotation or explicit polling
 call is needed. The system linker is required for the initial build.
 
 Set `VJOBS` on the initial build to choose how many workers the reload compiler uses.
+The reload compiler starts in the original build directory so relative paths still work
+even if the game changes directories. Keep that directory available.
 Reloads reuse compiler options supplied through `VFLAGS` at build time. Changing
 `VJOBS` or `VFLAGS` when launching the game does not change the reload compiler options.
 
