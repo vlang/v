@@ -122,6 +122,43 @@ fn run_ownership_check_with_module(v_bin string, name string, main_code string, 
 	return os.exec([v_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
 }
 
+fn test_autofree_drops_replaced_element_for_local_assoc_base() {
+	v_bin := ownership_compiler
+	name := 'autofree_local_assoc_base_drop'
+	result := run_autofree_check(v_bin, name, '
+struct Fk {
+	name string
+	refd string
+}
+
+fn update(mut a []Fk) {
+	for k in 0 .. 5 {
+		i := k % 2
+		key := a[i]
+		a[i] = Fk{
+			...key
+			refd: "x".repeat(k + 1)
+		}
+	}
+}
+
+fn main() {
+	mut a := [Fk{"a".repeat(2), "r".repeat(2)}, Fk{"b".repeat(2), "s".repeat(2)}]
+	update(mut a)
+	println("\${a[0].name} \${a[0].refd} \${a[1].refd}")
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	// The old element is dropped into a stabilized destination before the store.
+	assert generated.contains('__drop_lvalue_index'), generated
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'aa xxxxx xxxx', run.output
+}
+
 fn test_ownership_build_define_is_isolated_and_mode_defines_target() {
 	v_bin := ownership_compiler
 	plain := run_ownership_check_with_flags(v_bin, 'build_define_not_forwarded', r'
@@ -7462,6 +7499,236 @@ fn main() {
 	assert run.output.trim_space() == '8', run.output
 }
 
+// An array literal returned from a function copies each by-value parameter:
+// -autofree clones the owning fields into the new array. The result is owned by
+// the caller even when a field is a reference that the drop never frees, so the
+// caller must free the array and its elements (#35827).
+fn test_autofree_frees_returned_array_literal_of_parameters_with_reference_field() {
+	v_bin := ownership_compiler
+	name := 'autofree_returned_array_literal_reference_field'
+	result := run_autofree_check(v_bin, name, '
+@[heap]
+struct Box {
+	n int
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+fn pair(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn main() {
+	shared_box := &Box{}
+	mut n := 0
+	for i in 0 .. 5 {
+		l := Expr{"l".repeat(i + 1), shared_box}
+		r := Expr{"r".repeat(i + 1), shared_box}
+		args := pair(l, r)
+		n += args.len
+	}
+	println(n)
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	args_at := generated.index('Array args =') or { -1 }
+	assert args_at >= 0, generated
+	// The caller drops the array and its element fields; the shared `box`
+	// reference is not freed by the element drop.
+	free_at := generated.index_after('array__free(&(args))', args_at) or { -1 }
+	assert free_at >= 0, 'missing drop of the returned array:\n${generated}'
+	drop_at := generated.index_after('__v_ownership_drop_Expr', args_at) or { -1 }
+	assert drop_at >= 0, 'missing drop of the returned elements:\n${generated}'
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out') + $if windows {
+		'.exe'
+	} $else {
+		''
+	}])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '10', run.output
+}
+
+// The caller frees the returned array only when the callee copies the parameters. A
+// `@[manualfree]` function does not, and a type with a handwritten free() and no clone()
+// has no copy of its own.
+fn test_autofree_keeps_arguments_of_returned_array_literals_valid() {
+	result := run_autofree_program(ownership_compiler, 'autofree_returned_array_literal_arguments', '
+@[heap]
+struct Box {
+	n int
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+struct Resource {
+mut:
+	name string
+	box  &Box
+}
+
+fn (mut r Resource) free() {
+	unsafe { r.name.free() }
+}
+
+@[manualfree]
+fn pair_manualfree(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn twice(a Expr) []Expr {
+	return [a, a]
+}
+
+fn one_copy(a Expr) []Expr {
+	if a.op.len > 2 {
+		return [Expr{"x".repeat(a.op.len), a.box}]
+	}
+	return [a]
+}
+
+fn resources(a Resource, b Resource) []Resource {
+	return [a, b]
+}
+
+fn generic_pair[T](a T, b T) []T {
+	return [a, b]
+}
+
+fn main() {
+	box := &Box{1}
+	mut n := 0
+	for i in 1 .. 5 {
+		l := Expr{"l".repeat(i), box}
+		r := Expr{"r".repeat(i), box}
+		manual := pair_manualfree(l, r)
+		same := twice(l)
+		one := one_copy(l)
+		generic := generic_pair(l, r)
+		words := generic_pair("w".repeat(i), "word")
+		literal := fn (a Expr, b Expr) []Expr {
+			return [a, b]
+		}
+		from_literal := literal(l, r)
+		resource := Resource{"s".repeat(i), box}
+		held := resources(resource, resource)
+		for e in [manual[1], same[0], same[1], one[0], generic[1], from_literal[1], l, r] {
+			n += e.op.len + e.box.n
+		}
+		n += words[0].len + words[1].len + held[0].name.len + held[1].name.len + resource.name.len
+	}
+	println(n)
+}
+')
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == '168', result.output
+}
+
+// The caller owns the copies in a returned aggregate, but their reference fields still
+// point where the argument's do, so the result must not outlive a local behind them.
+fn test_autofree_rejects_returned_parameter_copies_that_refer_to_local_storage() {
+	result := run_autofree_check_c_only(ownership_compiler, 'autofree_returned_parameter_copy_local_reference', '
+@[heap]
+struct Box {
+	n    int
+	name string
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+struct Holder {
+	extra Expr
+}
+
+struct Nested {
+	items []Expr
+}
+
+fn pair(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn hold(a Expr) Holder {
+	return Holder{
+		extra: a
+	}
+}
+
+fn forward(a Expr) []Expr {
+	return pair(a, a)
+}
+
+fn nest(a Expr) Nested {
+	return Nested{
+		items: forward(a)
+	}
+}
+
+fn several(a Expr) ([]Expr, int) {
+	return [a], 1
+}
+
+fn escape_array(i int) []Expr {
+	array_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &array_box}
+	args := pair(l, l)
+	return args
+}
+
+fn escape_direct(i int) []Expr {
+	direct_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &direct_box}
+	return pair(l, l)
+}
+
+fn escape_struct(i int) Holder {
+	struct_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &struct_box}
+	h := hold(l)
+	return h
+}
+
+fn escape_forwarded(i int) []Expr {
+	forwarded_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &forwarded_box}
+	return forward(l)
+}
+
+fn escape_nested(i int) Nested {
+	nested_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &nested_box}
+	return nest(l)
+}
+
+fn escape_multi(i int) []Expr {
+	multi_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &multi_box}
+	items, _ := several(l)
+	return items
+}
+
+fn main() {
+	println(escape_array(1).len + escape_direct(1).len + escape_struct(1).extra.op.len)
+	println(escape_forwarded(1).len + escape_nested(1).items.len + escape_multi(1).len)
+}
+')
+	assert result.exit_code != 0, result.output
+	for local in ['array_box', 'direct_box', 'struct_box', 'forwarded_box', 'nested_box', 'multi_box'] {
+		assert result.output.contains('cannot return a reference to local storage `${local}`'), '${local}: ${result.output}'
+	}
+}
+
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
@@ -7679,6 +7946,106 @@ fn main() {
 		result := results['stdlib_read_only_borrow_${name}']
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
+}
+
+// Exercise replacement, bulk append and duplicate returns in strict ownership mode.
+fn test_mut_param_replacement_and_owned_collection_drops() {
+	v_bin := ownership_compiler
+	prelude := r"
+interface Closer {
+	id int
+}
+
+struct Conn implements Drop {
+	id int
+}
+
+fn (mut c Conn) drop() {
+	println('close ${c.id}')
+}
+"
+	cases := {
+		'mut_param_replacement':       r"
+fn reconnect(mut c Conn) {
+	c = Conn{2}
+}
+
+fn main() {
+	mut c := Conn{1}
+	reconnect(mut c)
+	println('use ${c.id}')
+}
+"
+		'mut_array_param_replacement': r"
+fn reset(mut conns []Conn) {
+	conns = [Conn{2}]
+}
+
+fn main() {
+	mut conns := [Conn{1}]
+	reset(mut conns)
+	println(conns.len)
+}
+"
+		'bulk_append_local_array':     r"
+fn fill(mut pool []Conn) {
+	batch := [Conn{1}, Conn{2}]
+	pool << batch
+}
+
+fn main() {
+	mut pool := []Conn{}
+	fill(mut pool)
+	println('use ${pool[0].id}')
+}
+"
+		'interface_local_replacement': r"
+fn main() {
+	mut c := Closer(Conn{1})
+	c = Conn{2}
+	println('use ${c.id}')
+}
+"
+	}
+	expected := {
+		'mut_param_replacement':       'close 1\nuse 2\nclose 2'
+		'mut_array_param_replacement': 'close 1\n1\nclose 2'
+		'bulk_append_local_array':     'use 1\nclose 1\nclose 2'
+		'interface_local_replacement': 'close 1\nuse 2\nclose 2'
+	}
+	for name, code in cases {
+		result := run_ownership_check(v_bin, name, prelude + code)
+		assert result.exit_code == 0, '${name}: ${result.output}'
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == expected[name].split_into_lines(), '${name}: ${run.output}'
+	}
+	// Returning the same owned value twice must be rejected (#35948).
+	dup := run_ownership_check(v_bin, 'duplicate_owned_return', prelude + r"
+fn pair() (Conn, Conn) {
+	c := Conn{1}
+	return c, c
+}
+
+fn main() {
+	a, b := pair()
+	println(a.id + b.id)
+}
+")
+	assert dup.exit_code != 0, dup.output
+	assert dup.output.contains('use of moved value: `c`'), dup.output
+	// Slices of the same parameter are valid independent return expressions.
+	split := run_ownership_check(v_bin, 'returned_parameter_slices', r"
+fn split_at(s string, i int) (string, string) {
+	return s[..i], s[i..]
+}
+
+fn main() {
+	a, b := split_at('hello', 2)
+	println(a + b)
+}
+")
+	assert split.exit_code == 0, split.output
 }
 
 struct MapIndexBuild {
@@ -8222,39 +8589,119 @@ fn main() {
 	], run.output
 }
 
-fn test_autofree_drops_replaced_element_for_local_assoc_base() {
-	v_bin := ownership_compiler
-	name := 'autofree_local_assoc_base_drop'
-	result := run_autofree_check(v_bin, name, '
-struct Fk {
-	name string
-	refd string
+// test_ownership_loop_and_return_literal_rejections covers moving an outer local
+// inside a loop (#35919) and returning a literal holding the address of an owned
+// local (#35921).
+fn test_ownership_loop_and_return_literal_rejections() {
+	check_ownership_module_rejections('loop_and_return_literal_moves', [
+		OwnershipModuleRejection{'loop_move_outer_string', r'
+fn eat(s string) {
+	println(s)
 }
 
-fn update(mut a []Fk) {
-	for k in 0 .. 5 {
-		i := k % 2
-		key := a[i]
-		a[i] = Fk{
-			...key
-			refd: "x".repeat(k + 1)
-		}
+fn main() {
+	s := "hello".to_owned()
+	for _ in 0 .. 2 {
+		eat(s)
+	}
+}
+', 'eat(s)', 'use of moved value: `s`'},
+		OwnershipModuleRejection{'returned_struct_literal_address', r'
+struct View {
+	s &string
+}
+
+fn mk() View {
+	s := "hello".to_owned()
+	return View{
+		s: &s
 	}
 }
 
 fn main() {
-	mut a := [Fk{"a".repeat(2), "r".repeat(2)}, Fk{"b".repeat(2), "s".repeat(2)}]
-	update(mut a)
-	println("\${a[0].name} \${a[0].refd} \${a[1].refd}")
+	v := mk()
+	println(*v.s)
 }
-')
-	assert result.exit_code == 0, result.output
-	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
-		panic(err)
+', 'return View{', 'cannot return a reference to local storage `s`'},
+	])
+}
+
+// test_ownership_shared_and_struct_update_acceptances covers passing a shared
+// variable (#35928) and updating a struct whose array field is inherited (#35929).
+fn test_ownership_shared_and_struct_update_acceptances() {
+	check_ownership_module_acceptances('shared_and_struct_update', [
+		OwnershipModuleCase{'shared_argument_stays_usable', r'
+struct Results {
+mut:
+	lines []string
+}
+
+fn work(id int, shared res Results) {
+	lock res {
+		res.lines << "worker ${id} done"
 	}
-	// The old element is dropped into a stabilized destination before the store.
-	assert generated.contains('__drop_lvalue_index'), generated
-	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'aa xxxxx xxxx', run.output
+}
+
+fn main() {
+	shared res := Results{}
+	t := spawn work(1, shared res)
+	t.wait()
+	rlock res {
+		println(res.lines)
+	}
+}
+'},
+		OwnershipModuleCase{'struct_update_inherits_array_field', r'
+struct Config {
+	tags []string
+	path string
+}
+
+fn main() {
+	base := Config{
+		tags: ["a"]
+		path: "p"
+	}
+	c := Config{
+		...base
+		path: "q"
+	}
+	println(c.tags)
+}
+'},
+		OwnershipModuleCase{'loop_move_with_break_or_reassign', r'
+fn eat(s string) {
+	println(s)
+}
+
+fn main() {
+	s := "hello".to_owned()
+	for {
+		eat(s)
+		break
+	}
+	mut t := "x".to_owned()
+	for i in 0 .. 2 {
+		eat(t)
+		t = "y${i}"
+	}
+}
+'},
+		OwnershipModuleCase{'direct_reference_return_still_promotes', r'
+struct Buffer {
+mut:
+	data []int
+}
+
+fn new_buffer() &Buffer {
+	mut b := Buffer{}
+	b.data << 1
+	return &b
+}
+
+fn main() {
+	println(new_buffer().data)
+}
+'},
+	])
 }
