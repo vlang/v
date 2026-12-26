@@ -11,6 +11,9 @@
 // deflate encoder.
 module deflate
 
+import hash.adler32
+import hash.crc32
+
 // Window and match geometry, as fixed by RFC 1951 §3.2.5.
 const window_size = 32768
 const window_mask = window_size - 1
@@ -97,14 +100,40 @@ mut:
 	nbits int
 }
 
-// init sizes the output buffer for an input of `input_len` bytes.
-fn (mut w BitWriter) init(input_len int) {
-	w.cap = input_len / 2 + 64
-	w.buf = []u8{len: w.cap}
+// prepare sizes an owned output buffer for at least `need` bytes, reusing
+// the current buffer when it is already large enough.
+fn (mut w BitWriter) prepare(need int) {
+	if w.buf.len < need {
+		w.buf = []u8{len: need}
+	}
+	w.cap = w.buf.len
 	w.n = 0
 	w.bits = 0
 	w.nbits = 0
 	w.p = &u8(w.buf.data)
+}
+
+// prepare_into points the writer at the cleared `out` slice, using its
+// already reserved capacity without allocating.
+fn (mut w BitWriter) prepare_into(out []u8) {
+	w.buf = []u8{}
+	w.p = unsafe { &u8(out.data) }
+	w.n = 0
+	w.cap = out.cap
+	w.bits = 0
+	w.nbits = 0
+}
+
+// reset_state drops the writer's view of its output buffer and clears the
+// bit accumulator. It is used after both handing an owned buffer over and
+// finishing a write into a caller buffer.
+fn (mut w BitWriter) reset_state() {
+	w.buf = []u8{}
+	w.p = unsafe { nil }
+	w.n = 0
+	w.cap = 0
+	w.bits = 0
+	w.nbits = 0
 }
 
 // grow makes room for `extra` more bytes.
@@ -115,7 +144,9 @@ fn (mut w BitWriter) grow(extra int) {
 	}
 	mut next := []u8{len: want}
 	unsafe {
-		vmemcpy(next.data, w.buf.data, w.n)
+		if w.n > 0 {
+			vmemcpy(next.data, w.p, w.n)
+		}
 		w.buf = next
 		w.cap = want
 		w.p = &u8(next.data)
@@ -159,6 +190,22 @@ fn (mut w BitWriter) put(b u8) {
 	w.n++
 }
 
+// put_u32_le appends a 32-bit integer in little-endian order.
+fn (mut w BitWriter) put_u32_le(v u32) {
+	w.put(u8(v & 0xff))
+	w.put(u8((v >> 8) & 0xff))
+	w.put(u8((v >> 16) & 0xff))
+	w.put(u8((v >> 24) & 0xff))
+}
+
+// put_u32_be appends a 32-bit integer in big-endian order.
+fn (mut w BitWriter) put_u32_be(v u32) {
+	w.put(u8((v >> 24) & 0xff))
+	w.put(u8((v >> 16) & 0xff))
+	w.put(u8((v >> 8) & 0xff))
+	w.put(u8(v & 0xff))
+}
+
 // put_bytes appends a slice verbatim.
 fn (mut w BitWriter) put_bytes(data []u8) {
 	if data.len == 0 {
@@ -193,11 +240,31 @@ fn (mut w BitWriter) flush() {
 // output returns the bytes written, and hands the buffer over.
 fn (mut w BitWriter) output() []u8 {
 	out := unsafe { w.buf[..w.n] }
-	w.buf = []u8{}
-	w.p = unsafe { nil }
-	w.n = 0
-	w.cap = 0
+	w.reset_state()
 	return out
+}
+
+// finish_into flushes the stream into the cleared `out` slice. When the
+// writer stayed inside the caller's buffer, it only sets the exact length;
+// if the reserved capacity was unexpectedly exceeded, it falls back to
+// copying the grown buffer so no bytes are lost.
+fn (mut w BitWriter) finish_into(mut out []u8) {
+	w.flush()
+	start := unsafe { &u8(out.data) }
+	if w.p == start {
+		unsafe {
+			out.len = w.n
+		}
+	} else {
+		// The writer had to grow past the caller's buffer; copy the stream
+		// over and release its copy.
+		unsafe {
+			out.len = 0
+		}
+		out << unsafe { w.buf[..w.n] }
+		unsafe { w.buf.free() }
+	}
+	w.reset_state()
 }
 
 // Compressor holds the working state of the encoder: the match finder, the
@@ -207,6 +274,10 @@ fn (mut w BitWriter) output() []u8 {
 // archive allocates a few kilobytes of them, which is nothing once and a few
 // hundred megabytes over a hundred thousand members, so a caller with many
 // small buffers to compress should make one of these and keep it.
+//
+// The compressor owns only its tables and stream state. It does not retain
+// the input slice after a call returns, and the `*_into` methods write into
+// the caller's output buffer instead of an internal one.
 pub struct Compressor {
 mut:
 	cfg   LevelConfig
@@ -303,17 +374,202 @@ fn new_compressor_value(level int) !Compressor {
 	}
 }
 
-// compress_raw compresses `data` to a raw RFC 1951 DEFLATE stream.
-// The compressor keeps its scratch tables afterwards, so compressing many
-// buffers through the same one allocates them once.
+// raw_output_bound returns a safe upper bound for the raw RFC 1951 stream
+// written for an input of `input_len` bytes. Every block is no larger than
+// its stored encoding, which adds at most five bytes per 65535 byte chunk
+// plus a block header, so the bound has enough slack for both.
+fn raw_output_bound(input_len int) int {
+	extra := input_len / 2000 + 64
+	if input_len > max_int - extra {
+		return max_int
+	}
+	return input_len + extra
+}
+
+// gzip_output_bound returns a safe upper bound for a gzip stream: the raw
+// DEFLATE bound plus the 10 byte header and the 8 byte trailer.
+fn gzip_output_bound(input_len int) int {
+	bound := raw_output_bound(input_len)
+	return if bound > max_int - 18 { max_int } else { bound + 18 }
+}
+
+// zlib_output_bound returns a safe upper bound for a zlib stream: the raw
+// DEFLATE bound plus the 2 byte header and the 4 byte trailer.
+fn zlib_output_bound(input_len int) int {
+	bound := raw_output_bound(input_len)
+	return if bound > max_int - 6 { max_int } else { bound + 6 }
+}
+
+// wrapper_capacity returns the initial capacity for a one-shot wrapped stream
+// with `overhead` bytes of header and trailer. Stored streams get their exact
+// worst-case bound; compressed streams start from the raw heuristic and grow
+// if needed.
+fn wrapper_capacity(data_len int, level int, overhead int) int {
+	if level == 0 {
+		bound := raw_output_bound(data_len)
+		return if bound > max_int - overhead { max_int } else { bound + overhead }
+	}
+	return data_len / 2 + 64 + overhead
+}
+
+// zlib_header returns the RFC 1950 CMF and FLG bytes for a compression level.
+// FLG carries the level class (FLEVEL) and the check value that makes
+// CMF * 256 + FLG a multiple of 31.
+fn zlib_header(level int) (u8, u8) {
+	flevel := match true {
+		level < 2 { u8(0) }
+		level < 6 { u8(1) }
+		level == 6 { u8(2) }
+		else { u8(3) }
+	}
+	cmf := u8(0x78) // CM=8 deflate, CINFO=7 (32K window)
+	mut flg := flevel << 6
+	flg += u8(31 - (u32(cmf) * 256 + u32(flg)) % 31) % 31
+	return cmf, flg
+}
+
+// gzip_xfl returns the RFC 1952 XFL byte for a compression level: 2 for
+// maximum compression, 4 for the fastest, and 0 otherwise.
+fn gzip_xfl(level int) u8 {
+	return match level {
+		9 { u8(2) }
+		1 { u8(4) }
+		else { u8(0) }
+	}
+}
+
+// gzip_header_prefix is the fixed part of the RFC 1952 header:
+// ID1 ID2 CM FLG MTIME(4). XFL and OS follow it.
+const gzip_header_prefix = [u8(0x1f), 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]
+
+// buffers_overlap reports whether the input bytes and the output backing
+// storage share memory, which would make clearing or writing `out` corrupt
+// `data` before it has been encoded.
+fn buffers_overlap(data []u8, out []u8) bool {
+	if data.len == 0 || out.cap == 0 || data.data == unsafe { nil } || out.data == unsafe { nil } {
+		return false
+	}
+	data_start := uint(data.data)
+	out_start := uint(out.data)
+	return data_start < out_start + uint(out.cap) && out_start < data_start + uint(data.len)
+}
+
+// ensure_disjoint_buffers rejects input and output buffers that share memory.
+fn ensure_disjoint_buffers(data []u8, out []u8) ! {
+	if buffers_overlap(data, out) {
+		return error('deflate: input and output buffers must not overlap')
+	}
+}
+
+// compress_raw compresses `data` to a raw RFC 1951 DEFLATE stream in a new
+// array. The compressor keeps its scratch tables afterwards, so compressing
+// many buffers through the same one allocates them once; the returned array
+// belongs to the caller.
 pub fn (mut c Compressor) compress_raw(data []u8) ![]u8 {
+	need := if c.level == 0 { raw_output_bound(data.len) } else { data.len / 2 + 64 }
+	c.w.prepare(need)
+	c.encode_raw(data)!
+	c.w.flush()
+	return c.w.output()
+}
+
+// compress_raw_into compresses `data` into `out` as a raw RFC 1951 DEFLATE
+// stream and returns the exact stream length.
+//
+// `out` is cleared first and its capacity is preserved or grown when needed.
+// The output is written directly into `out` whenever its reserved capacity is
+// sufficient, so a reused compressor and output buffer allocate nothing after
+// warm-up. The compressor does not keep a view of `out` after returning.
+// `data` and `out` must not overlap.
+pub fn (mut c Compressor) compress_raw_into(data []u8, mut out []u8) !int {
+	ensure_disjoint_buffers(data, out)!
+	out.clear()
+	out.ensure_cap(raw_output_bound(data.len))
+	c.w.prepare_into(out)
+	c.encode_raw(data) or {
+		c.w.reset_state()
+		return err
+	}
+	c.w.finish_into(mut out)
+	return out.len
+}
+
+// compress_zlib_into compresses `data` into `out` as an RFC 1950 zlib stream
+// and returns the exact stream length.
+//
+// `out` is cleared first and its capacity is preserved or grown when needed.
+// The header, raw DEFLATE payload and Adler-32 trailer are written directly
+// into `out`. The compressor does not keep a view of `out` after returning.
+// `data` and `out` must not overlap.
+pub fn (mut c Compressor) compress_zlib_into(data []u8, mut out []u8) !int {
+	ensure_disjoint_buffers(data, out)!
+	out.clear()
+	out.ensure_cap(zlib_output_bound(data.len))
+	c.w.prepare_into(out)
+	c.write_zlib_stream(data) or {
+		c.w.reset_state()
+		return err
+	}
+	c.w.finish_into(mut out)
+	return out.len
+}
+
+// compress_gzip_into compresses `data` into `out` as an RFC 1952 gzip stream
+// and returns the exact stream length.
+//
+// `out` is cleared first and its capacity is preserved or grown when needed.
+// The header, raw DEFLATE payload, CRC32 and ISIZE are written directly into
+// `out`, with XFL set to 2 for level 9, 4 for level 1 and 0 otherwise. The
+// compressor does not keep a view of `out` after returning. `data` and `out`
+// must not overlap.
+pub fn (mut c Compressor) compress_gzip_into(data []u8, mut out []u8) !int {
+	ensure_disjoint_buffers(data, out)!
+	out.clear()
+	out.ensure_cap(gzip_output_bound(data.len))
+	c.w.prepare_into(out)
+	c.write_gzip_stream(data) or {
+		c.w.reset_state()
+		return err
+	}
+	c.w.finish_into(mut out)
+	return out.len
+}
+
+// write_zlib_stream writes a complete RFC 1950 zlib stream into the prepared
+// writer, leaving the caller to finish or take the output.
+fn (mut c Compressor) write_zlib_stream(data []u8) ! {
+	cmf, flg := zlib_header(c.level)
+	c.w.put(cmf)
+	c.w.put(flg)
+	c.encode_raw(data)!
+	c.w.flush()
+	c.w.put_u32_be(adler32.sum(data))
+}
+
+// write_gzip_stream writes a complete RFC 1952 gzip stream into the prepared
+// writer, leaving the caller to finish or take the output.
+fn (mut c Compressor) write_gzip_stream(data []u8) ! {
+	c.w.put_bytes(gzip_header_prefix[..])
+	c.w.put(gzip_xfl(c.level))
+	c.w.put(0xff)
+	c.encode_raw(data)!
+	c.w.flush()
+	c.w.put_u32_le(crc32.sum(data))
+	c.w.put_u32_le(u32(data.len))
+}
+
+// encode_raw prepares the stream state and writes the raw DEFLATE payload
+// into the already prepared BitWriter, then releases the input view.
+fn (mut c Compressor) encode_raw(data []u8) ! {
+	defer {
+		c.input = []u8{}
+	}
 	if c.level == 0 {
-		return store_only(data)
+		c.store_blocks(data)
+		return
 	}
 	c.reset(data)
 	c.run()!
-	c.w.flush()
-	return c.w.output()
 }
 
 // reset prepares the compressor for `data`, growing the match finder tables
@@ -343,8 +599,6 @@ fn (mut c Compressor) reset(data []u8) {
 	c.dist_p = &u16(c.dists.data)
 
 	c.input = data
-	c.w = BitWriter{}
-	c.w.init(data.len)
 	c.pos = 0
 	c.covered = 0
 	c.block_start = 0
@@ -367,17 +621,18 @@ fn compress_level(data []u8, level int) ![]u8 {
 	return c.compress_raw(data)!
 }
 
-// store_only writes the input as stored blocks, which is what level 0 asks
+// store_blocks writes the input as stored blocks, which is what level 0 asks
 // for and the shortest possible encoding of incompressible data.
-fn store_only(data []u8) ![]u8 {
-	mut w := BitWriter{}
-	w.init(data.len * 2 + 16)
+fn (mut c Compressor) store_blocks(data []u8) {
 	if data.len == 0 {
-		w.write_bits(1, 1)
-		w.write_bits(0, 2)
-		w.align_to_byte()
-		w.put_bytes([u8(0), 0, 0xff, 0xff])
-		return w.output()
+		c.w.write_bits(1, 1)
+		c.w.write_bits(0, 2)
+		c.w.align_to_byte()
+		c.w.put(0)
+		c.w.put(0)
+		c.w.put(0xff)
+		c.w.put(0xff)
+		return
 	}
 	mut off := 0
 	for off < data.len {
@@ -386,17 +641,16 @@ fn store_only(data []u8) ![]u8 {
 			n = 65535
 		}
 		last := if off + n >= data.len { 1 } else { 0 }
-		w.write_bits(u32(last), 1)
-		w.write_bits(0, 2)
-		w.align_to_byte()
-		w.put(u8(n & 0xff))
-		w.put(u8((n >> 8) & 0xff))
-		w.put(u8(~n & 0xff))
-		w.put(u8((~n >> 8) & 0xff))
-		w.put_bytes(data[off..off + n])
+		c.w.write_bits(u32(last), 1)
+		c.w.write_bits(0, 2)
+		c.w.align_to_byte()
+		c.w.put(u8(n & 0xff))
+		c.w.put(u8((n >> 8) & 0xff))
+		c.w.put(u8(~n & 0xff))
+		c.w.put(u8((~n >> 8) & 0xff))
+		c.w.put_bytes(data[off..off + n])
 		off += n
 	}
-	return w.output()
 }
 
 // run walks the input, emitting literals and matches into blocks.
