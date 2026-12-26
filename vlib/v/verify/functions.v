@@ -682,6 +682,9 @@ fn (g &Generator) exit_parameters(after State) map[string]Binding {
 // rewritten_buffers forgets the contents, but not the lengths, of a dynamic
 // array, a string or the string fields of a struct.
 fn (mut g Generator) rewritten_buffers(value Value) Value {
+	if value.slots.len > 0 {
+		return Value{ ...value, slots: value.slots.map(g.rewritten_buffers(it)) }
+	}
 	if value.typ == .text || (value.typ == .array && value.fixed_length < 0) {
 		return Value{
 			...value

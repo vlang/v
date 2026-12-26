@@ -113,6 +113,8 @@ struct ArrayRange {
 }
 
 struct Value {
+	// Results of a comma expression in a value branch, in assignment order.
+	slots []Value
 	// Declared element constraint, independent of facts about current contents.
 	element_bounds string
 	target         string
@@ -1365,11 +1367,15 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		}
 	} else if children.len == count + 1
 		&& g.a.node(children[1]).kind in [.if_expr, .match_stmt, .comptime_if] && !g.in_contract {
-		// `a, b := if c { 1, 2 } else { 3, 4 }`: the values are checked, but not known.
+		// Evaluate the branch once, before writing any destination.
 		targets << children[0]
 		targets << children[2..]
-		g.expression(children[1], mut state)!
-		values = []Value{len: count, init: Value{ typ: .opaque }}
+		result := g.expression(children[1], mut state)!
+		if result.slots.len == count {
+			values = result.slots.clone()
+		} else {
+			values = []Value{len: count, init: Value{ typ: .opaque }}
+		}
 	} else {
 		return g.failure(node, 'unsupported multiple assignment')
 	}

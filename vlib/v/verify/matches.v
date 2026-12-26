@@ -268,6 +268,11 @@ fn (mut g Generator) match_chain(node &flat.Node, arms []MatchArm, wants_value b
 
 // any_value_like returns an unknown value of the type of another one.
 fn (mut g Generator) any_value_like(node &flat.Node, value Value) !Value {
+	if value.slots.len > 0 {
+		mut slots := []Value{cap: value.slots.len}
+		for slot in value.slots { slots << g.any_value_like(node, slot)! }
+		return Value{ typ: .opaque, slots: slots }
+	}
 	if value.typ == .text { return g.fresh_text(g.source_text(node)) }
 	if value.typ == .record && value.interface_name == '' {
 		return g.symbolic_record(value.record_name, g.source_text(node))

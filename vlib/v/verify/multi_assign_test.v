@@ -56,6 +56,77 @@ fn halves(n int) {
 	}
 }
 
+fn test_branch_assignments_keep_correlated_values() ! {
+	config := multi_config() or { return }
+	source := "fn order(a int, b int) {
+		lo, hi := if a > b { b, a } else { a, b }
+		assert lo <= hi
+		assert lo == a
+	}
+	fn swap(c bool, a u8, b u8) {
+		mut x, mut y := a, b
+		x, y = if c { y, x } else { x, y }
+		assert (c && x == b && y == a) || (!c && x == a && y == b)
+	}
+	fn nested(c bool, n int) {
+		value, label, found := if c {
+			match n {
+				0 { 0, 'zero', false }
+				else { n, 'found', true }
+			}
+		} else {
+			0, 'off', false
+		}
+		assert found == (c && n != 0)
+		assert (label == 'found') == found
+		assert !found || value == n
+		assert value == 0
+	}"
+	for bits in [32, 64] {
+		program := generate_partial('branches.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert multi_statuses(program, 'order', config)! == [Status.proved, .disproved]
+		assert multi_statuses(program, 'swap', config)! == [Status.proved]
+		assert multi_statuses(program, 'nested', config)! == [Status.proved, .proved, .proved,
+			.disproved]
+	}
+}
+
+fn test_branch_assignments_forget_only_unmatched_enum_results() ! {
+	config := multi_config() or { return }
+	program := generate_partial('enum.v', 'enum Kind { first second }
+	fn check(k Kind) {
+		a, b := match k {
+			.first { 1, true }
+			.second { 2, false }
+		}
+		assert k != .first || (a == 1 && b)
+		assert b == (a == 1)
+	}', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert multi_statuses(program, 'check', config)! == [Status.proved, .disproved]
+}
+
+fn test_branch_assignment_accounts_for_a_sibling_call() ! {
+	config := multi_config() or { return }
+	program := generate_partial('order.v', 'struct Box {
+	mut:
+		value int
+	}
+	fn bump(mut box Box) int {
+		box.value = 1
+		return 1
+	}
+	fn check(c bool) {
+		mut box := Box{}
+		x, y := if c { box.value, bump(mut box) } else { 0, 0 }
+		assert c || (x == 0 && y == 0)
+		assert x == 0
+	}', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert multi_statuses(program, 'check', config)! == [Status.proved, .disproved]
+}
+
 fn test_multiple_assignment_and_implicit_receivers_are_not_trusted() ! {
 	config := multi_config() or { return }
 	for label, source in {
