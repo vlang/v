@@ -79,7 +79,13 @@ fn load_advisories(source string) ![]Advisory {
 		return error('no advisory source is configured; pass `--advisories <path-or-url>`')
 	}
 	data := if location.starts_with('http://') || location.starts_with('https://') {
-		fetch_advisories(location)!
+		if source.trim_space() == '' {
+			// The registry's own feed is verified; an explicit URL is the
+			// user's choice and is fetched as given.
+			fetch_signed_advisories(location)!
+		} else {
+			fetch_advisories(location)!
+		}
 	} else {
 		path := if location.starts_with('file://') { location['file://'.len..] } else { location }
 		os.read_file(path) or {
@@ -115,6 +121,32 @@ fn fetch_advisories(url string) !string {
 		return error('the advisory source `${url}` answered ${resp.status_code}: ${resp.body.trim_space().limit(200)}')
 	}
 	return resp.body
+}
+
+// fetch_signed_advisories downloads the advisory feed of a registry and
+// verifies the signature over the exact bytes served, against the key this
+// client pinned. A feed that cannot be verified is refused for a default or
+// pinned registry, and used with a warning for an unpinned non-default one.
+fn fetch_signed_advisories(url string) !string {
+	body := fetch_advisories(url)!
+	origin := url.trim_string_right('/advisories.json')
+	sig_body := registry_get(origin, '/advisories.json.sig') or {
+		if registry_is_default(origin) || os.exists(registry_index_pin_path(origin)) {
+			return error('the advisory feed at `${url}` is not signed: ${err.msg()}')
+		}
+		eprintln('vpm: warning: the advisory feed at `${url}` is not signed; using it unverified.')
+		return body
+	}
+	signature := json2.decode[string](sig_body)!
+	config := fetch_registry_config(origin)!
+	key := trusted_registry_key(origin, config.public_key)!
+	if key == '' {
+		eprintln('vpm: warning: the advisory feed at `${url}` is not signed; using it unverified.')
+		return body
+	}
+	verify_signed_bytes(origin, 'an advisory feed', key, body, signature)!
+	remember_registry_key(origin, key)!
+	return body
 }
 
 // advisory_applies_to reports whether the advisory names `module_name`. Names
