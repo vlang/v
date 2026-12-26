@@ -227,8 +227,9 @@ mut:
 	gl  SappGl
 	// Keycode translation table
 	keycodes [max_keycodes]KeyCode
-	// Window title
+	// Window title and app_id
 	window_title [max_title_length]u8
+	app_id       [256]u8
 	// V patch
 	v_native_render bool
 	// Custom cursors
@@ -237,6 +238,7 @@ mut:
 
 // The global state instance
 __global g_sapp_state = SappState{}
+__global g_sapp_pending_app_id = [256]u8{}
 
 // === Shared helper functions ===
 
@@ -418,6 +420,79 @@ fn sapp_init_state(desc &Desc) {
 	g_sapp_state.dpi_scale = 1.0
 	g_sapp_state.fullscreen = g_sapp_state.desc.fullscreen
 	g_sapp_state.mouse.shown = true
+}
+
+fn sapp_copy_cstr(src &char, dst &u8, dst_len int) {
+	if dst == unsafe { nil } || dst_len <= 0 {
+		return
+	}
+	if src == unsafe { nil } {
+		unsafe {
+			*dst = 0
+		}
+		return
+	}
+	mut i := 0
+	for i < dst_len - 1 {
+		ch := unsafe { src[i] }
+		if ch == 0 {
+			break
+		}
+		unsafe {
+			dst[i] = u8(ch)
+		}
+		i++
+	}
+	unsafe {
+		dst[i] = 0
+	}
+}
+
+fn sapp_store_pending_app_id(id string) {
+	sapp_copy_cstr(&char(id.str), &g_sapp_pending_app_id[0], g_sapp_pending_app_id.len)
+	sapp_copy_cstr(&char(id.str), &g_sapp_state.app_id[0], g_sapp_state.app_id.len)
+	$if sokol_wayland ? {
+		if g_sapp_state.wl.display != unsafe { nil } {
+			wl_update_app_id()
+			return
+		}
+	}
+	if g_sapp_state.x11.display != unsafe { nil } && g_sapp_state.x11.window != x_window_none {
+		x11_update_app_id()
+	}
+}
+
+fn sapp_resolve_app_id() &char {
+	if g_sapp_state.app_id[0] != 0 {
+		return &char(&g_sapp_state.app_id[0])
+	}
+	if g_sapp_state.desc.app_id != unsafe { nil }
+		&& unsafe { C.strlen(g_sapp_state.desc.app_id) } > 0 {
+		sapp_copy_cstr(g_sapp_state.desc.app_id, &g_sapp_state.app_id[0], g_sapp_state.app_id.len)
+		return &char(&g_sapp_state.app_id[0])
+	}
+	if g_sapp_pending_app_id[0] != 0 {
+		sapp_copy_cstr(&char(&g_sapp_pending_app_id[0]), &g_sapp_state.app_id[0],
+			g_sapp_state.app_id.len)
+		return &char(&g_sapp_state.app_id[0])
+	}
+	env_app_id := C.getenv(c'SAPP_APP_ID')
+	if env_app_id != unsafe { nil } && unsafe { C.strlen(env_app_id) } > 0 {
+		sapp_copy_cstr(env_app_id, &g_sapp_state.app_id[0], g_sapp_state.app_id.len)
+		return &char(&g_sapp_state.app_id[0])
+	}
+	if g_sapp_state.window_title[0] != 0 {
+		sapp_copy_cstr(&char(&g_sapp_state.window_title[0]), &g_sapp_state.app_id[0],
+			g_sapp_state.app_id.len)
+		return &char(&g_sapp_state.app_id[0])
+	}
+	sapp_copy_cstr(c'sokol-app', &g_sapp_state.app_id[0], g_sapp_state.app_id.len)
+	return &char(&g_sapp_state.app_id[0])
+}
+
+fn sapp_wayland_env_disabled() bool {
+	wl_env := C.getenv(c'WAYLAND_DISPLAY')
+	return wl_env != unsafe { nil } && unsafe { *wl_env == 0 }
 }
 
 fn sapp_discard_state() {
