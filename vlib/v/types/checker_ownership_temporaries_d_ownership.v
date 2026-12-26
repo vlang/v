@@ -47,6 +47,7 @@ const ownership_copying_string_methods = [
 // their results point into the receiver.
 const ownership_reading_string_methods = [
 	'string.bytes',
+	'string.compare',
 	'string.contains',
 	'string.contains_any',
 	'string.contains_any_substr',
