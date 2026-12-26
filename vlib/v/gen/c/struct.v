@@ -11,6 +11,10 @@ const struct_init_option_source_type = flat.source_type_id('__v_option')
 const struct_init_union_source_type = flat.source_type_id('union')
 const cgen_embed_file_data_source_type = flat.source_type_id('embed_file.EmbedFileData')
 
+// fixed_array_default_loop_threshold bounds how many uniform element defaults
+// are unrolled into a stack compound literal before switching to a C loop.
+const fixed_array_default_loop_threshold = 16
+
 struct PromotedStructInitField {
 	root       string
 	root_type  u32
@@ -1710,10 +1714,25 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 	} else {
 		resolved_defaults_key
 	}
+	mut deferred_large_fixed := []DeferredLargeFixedArrayDefault{}
 	if defaults_key in g.tc.structs {
 		for f in g.tc.structs[defaults_key] {
 			if f.name in set_fields {
 				continue
+			}
+			if fixed := array_fixed_type(f.typ) {
+				// A shared field needs its wrapper in the literal. Only an inline
+				// array can receive element stores directly on the temporary.
+				if fixed.len > 0 && g.fixed_array_default_init_is_large(fixed)
+					&& g.shared_field_info(sname, f.name) == none
+					&& g.fixed_array_elem_needs_default_init(fixed.elem_type) {
+					deferred_large_fixed << DeferredLargeFixedArrayDefault{
+						cfield: g.init_field_c_name(sname, f.name)
+						fixed:  fixed
+					}
+					set_fields[f.name] = true
+					continue
+				}
 			}
 			has_field = g.gen_unset_struct_field_default(sname, f.name, f.typ, g.init_field_c_name(sname, f.name), has_field)
 
@@ -1745,16 +1764,16 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 				continue
 			}
 			if fixed := array_fixed_type(field.typ) {
-				if g.fixed_array_elem_needs_default_init(fixed.elem_type) {
+				if fixed.len > 0 && g.shared_field_info(lookup_name, field.name) == none
+					&& g.fixed_array_elem_needs_default_init(fixed.elem_type) {
 					cfield := g.init_field_c_name(lookup_name, field.name)
-					for idx in 0 .. fixed.len {
-						g.write(' ${tmp}.${cfield}[${idx}] = ')
-						g.gen_default_value_for_type(fixed.elem_type)
-						g.write(';')
-					}
+					g.write_fixed_array_element_defaults('${tmp}.${cfield}', fixed)
 				}
 			}
 		}
+	}
+	for d in deferred_large_fixed {
+		g.write_fixed_array_element_defaults('${tmp}.${d.cfield}', d.fixed)
 	}
 	if heap {
 		mut seen := map[u32]bool{}
@@ -2483,6 +2502,13 @@ struct DeferredFixedArrayDefault {
 	value  flat.NodeId
 	typ    types.Type
 	source StructDefaultDeclSource
+}
+
+// DeferredLargeFixedArrayDefault is a fixed array field whose uniform element
+// defaults are assigned after the compound literal instead of being unrolled.
+struct DeferredLargeFixedArrayDefault {
+	cfield string
+	fixed  types.ArrayFixed
 }
 
 fn (mut g FlatGen) gen_struct_default_fields(type_name_id u32, mut set_fields map[string]bool, has_field bool) bool {
@@ -3348,6 +3374,32 @@ fn fixed_array_elem_needs_runtime_header(elem_type &types.Type) bool {
 fn (mut g FlatGen) fixed_array_elem_needs_default_init(elem_type types.Type) bool {
 	return fixed_array_elem_needs_runtime_header(elem_type)
 		|| g.field_needs_default_init(elem_type)
+}
+
+// fixed_array_default_init_is_large reports whether the uniform element defaults
+// of `fixed` should be assigned in a C loop rather than unrolled.
+fn (g &FlatGen) fixed_array_default_init_is_large(fixed types.ArrayFixed) bool {
+	length := g.tc.fixed_array_len_value(fixed) or { fixed.len }
+	return length > fixed_array_default_loop_threshold
+}
+
+// write_fixed_array_element_defaults assigns the default element value to each
+// element of `target`, using a C loop for large arrays to keep the generated
+// compound literal and stack frame small.
+fn (mut g FlatGen) write_fixed_array_element_defaults(target string, fixed types.ArrayFixed) {
+	if g.fixed_array_default_init_is_large(fixed) {
+		length := g.tc.fixed_array_len_value(fixed) or { fixed.len }
+		idx := g.tmp_name()
+		g.write(' for (int ${idx} = 0; ${idx} < ${length}; ++${idx}) { ${target}[${idx}] = ')
+		g.gen_default_value_for_type(fixed.elem_type)
+		g.write('; }')
+		return
+	}
+	for idx in 0 .. fixed.len {
+		g.write(' ${target}[${idx}] = ')
+		g.gen_default_value_for_type(fixed.elem_type)
+		g.write(';')
+	}
 }
 
 // struct_needs_default_init reports whether building `type_name` as a struct
