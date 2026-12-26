@@ -4345,7 +4345,8 @@ fn (mut t Transformer) set_implicit_err_var_type() {
 
 // ImplicitErrScope is the state saved while an `or`/`else` body binds its own `err`.
 struct ImplicitErrScope {
-	var_types   []VarTypeBinding
+	mark        VarTypeScopeMark
+	undo_active bool
 	smartcasts  []SmartcastContext
 	invalidated map[string]bool
 	heaped      HeapedLocalState
@@ -4353,10 +4354,14 @@ struct ImplicitErrScope {
 
 // enter_implicit_err_scope binds the implicit `err` of an `or`/`else` body. That `err`
 // shadows any outer one, so smartcasts of the outer `err` (e.g. `if err is MyError`)
-// are hidden until leave_implicit_err_scope restores them.
+// are hidden until leave_implicit_err_scope restores them. An undo mark keeps the
+// cost proportional to this body's own declarations rather than all live bindings.
 fn (mut t Transformer) enter_implicit_err_scope(has_error bool) ImplicitErrScope {
+	undo_active := t.var_type_undo_active
+	t.var_type_undo_active = true
 	scope := ImplicitErrScope{
-		var_types:   copy_var_types(t.var_types)
+		mark:        t.mark_var_type_scope()
+		undo_active: undo_active
 		smartcasts:  t.smartcast_stack.clone()
 		invalidated: t.invalidated_smartcasts.clone()
 		heaped:      t.save_heaped_local_state()
@@ -4371,18 +4376,11 @@ fn (mut t Transformer) enter_implicit_err_scope(has_error bool) ImplicitErrScope
 	return scope
 }
 
-// copy_var_types returns an independent copy that has capacity only for the live
-// bindings; `.clone()` would copy the whole (often much larger) reserved capacity.
-fn copy_var_types(bindings []VarTypeBinding) []VarTypeBinding {
-	mut out := []VarTypeBinding{cap: bindings.len}
-	out << bindings
-	return out
-}
-
 // leave_implicit_err_scope restores the bindings and smartcasts saved by
 // enter_implicit_err_scope; narrowing done inside the body does not leak out.
 fn (mut t Transformer) leave_implicit_err_scope(scope ImplicitErrScope) {
-	t.restore_var_types(scope.var_types)
+	t.restore_var_type_scope(scope.mark)
+	t.var_type_undo_active = scope.undo_active
 	t.restore_heaped_local_state(scope.heaped)
 	t.restore_shadowed_smartcast_state('err', scope.smartcasts, scope.invalidated)
 }
