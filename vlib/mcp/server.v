@@ -1133,6 +1133,8 @@ mut:
 	capabilities_override string
 	instructions          string
 	http_path             string
+	has_server_card       bool
+	server_card           ServerCard
 	max_stdio_frame_bytes int
 	allowed_origins       []string
 	enable_logging        bool
@@ -4958,6 +4960,14 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 // host writes `http.Response.stream`, so that a 2026-07-28 SSE answer may be
 // streamed.
 fn (mut s Server) serve_http_request(req http.Request, streaming bool) http.Response {
+	// Only explicitly published metadata is public. Other paths keep their
+	// original origin and protocol checks.
+	if s.has_server_card && req.method == .get
+		&& req.url.all_before('?').trim_right('/') == s.server_card_path() {
+		mut response := json_http_response(.ok, s.server_card_json(), default_content_type)
+		response.header.set_custom('Access-Control-Allow-Origin', '*') or {}
+		return response
+	}
 	if req.url.all_before('?') != s.http_path {
 		return json_http_response(.not_found, '', '')
 	}
