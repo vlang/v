@@ -10117,11 +10117,18 @@ fn (mut tc TypeChecker) annotate_fn_node(id flat.NodeId, node flat.Node) {
 		tc.insert_fn_param_binding(param_id, tc.a.node(param_id))
 	}
 	tc.insert_implicit_veb_ctx(node)
+	error_count := tc.errors.len
 	for i in 0 .. node.children_count {
 		child := tc.a.child_node(&node, i)
 		if child.kind != .param {
 			tc.annotate_node(tc.a.child(&node, i))
 		}
+	}
+	if tc.errors.len > error_count && !tc.a.specialized_fn_nodes[int(id)] {
+		// Inferring the type arguments of a call checks its arguments, and here the
+		// values of a type parameter have no type yet: `x.attrs['k']` of `x T` is not
+		// known to index a map. The instances are checked with the concrete types.
+		tc.defer_open_collection_errors(node, error_count)
 	}
 	tc.pop_scope()
 	tc.fn_context = saved_fn_context
