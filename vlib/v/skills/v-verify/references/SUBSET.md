@@ -132,6 +132,8 @@ reads its current length and bytes on each iteration. In `check_reassigned_strin
 the loop visits `a`, then `y` and `z` from the replacement string.
 A loop over `a + b` captures the joined bytes once. Parentheses around the
 expression preserve that behavior, as shown in `check_joined_string`.
+An `if` or `match` expression selects a string once before the loop. Changing the
+condition in the body leaves the selected string unchanged.
 
 ```v shared
 module properties
@@ -178,6 +180,26 @@ pub fn check_joined_string() {
 		suffix = 'xy'
 		assert c == 'abcd'[i]
 	}
+}
+
+pub fn check_selected_string(flag bool) {
+	mut take := flag
+	for i, c in if take { 'ab' } else { 'xy' } {
+		take = !take
+		if flag {
+			assert c == 'ab'[i]
+		} else {
+			assert c == 'xy'[i]
+		}
+	}
+	mut count := 0
+	for _ in match flag {
+		true { 'ab' }
+		else { '' }
+	} {
+		count++
+	}
+	assert count == if flag { 2 } else { 0 }
 }
 ```
 

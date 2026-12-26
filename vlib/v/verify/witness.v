@@ -627,7 +627,12 @@ fn (mut w Witness) assign(index int, wanted Word) bool {
 	}
 	match node.op {
 		'ite' {
-			return w.assign(if w.holds(children[0]) { children[1] } else { children[2] }, wanted)
+			// A loop bound may select a literal length or an input length.
+			// If the active arm is fixed, try the other arm and its guard.
+			taken := w.holds(children[0])
+			if w.assign(if taken { children[1] } else { children[2] }, wanted) { return true }
+			return w.assign(if taken { children[2] } else { children[1] }, wanted)
+				&& w.repair(children[0], !taken)
 		}
 		'select' {
 			stored, name, _ := w.cell(children[0], w.value(children[1]))

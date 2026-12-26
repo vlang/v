@@ -771,6 +771,13 @@ In `for i, c in s[1..]`, the first byte has index `i == 0` and value `s[1]` from
 loop. Reassigning the source or changing a bound in the loop body leaves the captured
 bytes unchanged.
 
+In `for i, c in if flag { a } else { b }`, V selects a string once before the loop.
+The same applies to a `match` expression that returns a string. Only the selected branch
+runs, so a slice in that branch needs to be in bounds only when the branch is taken.
+Changing the condition or reassigning either string in the loop leaves the selection
+unchanged. If the body might write to shared storage, the verifier keeps the selected
+length and treats the bytes as unknown.
+
 Equality and inequality are exact when one byte length is known and at most 256 or both
 operands are ordinary string literals. Otherwise,
 the solver can disprove equality by finding a length difference or any in-bounds byte that
