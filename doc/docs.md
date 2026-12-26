@@ -14508,7 +14508,25 @@ Right now it's not possible to modify types while the program is running.
 
 #### Native backend reloading (experimental, macOS ARM64)
 
-On macOS ARM64, `@[live]` functions can also be reloaded by patching
+For a game or another event-driven application, build the project directory with
+`v -b arm64 -live -cc clang -o game .` and run `./game`. Keep the compiler available.
+The running program watches the original V files in the main module. Saving a file
+starts a background build of the project. No `@[live]` annotation or explicit polling
+call is needed. The system linker is required for the initial build.
+
+The runtime installs native code without `dlopen`. Methods can call helpers, use
+strings, and access existing globals. Active calls finish in the old code. Subsequent
+calls, including callbacks saved before the edit, use the new function entries.
+For example, edit the body of a frame callback to change the next frames. Editing
+a loop inside a call that never returns will not replace that active call.
+
+Use this for function body edits in trusted development projects. Global initializers
+do not run again. Restart after changing declarations, layouts, native dependencies,
+or the set of source files. A failed build or incompatible image leaves the last
+working code running. The process retains earlier code and literal data until exit
+because active calls and saved pointers can still reference them.
+
+Without `-live`, macOS ARM64 also supports reloading `@[live]` functions by patching
 the running binary instead of loading a shared library. Build with
 `-b arm64`; calls to `@[live]` functions go through a pointer that
 the reloader updates with freshly compiled machine code. Reload checks run in
@@ -14534,12 +14552,11 @@ v -b arm64 -hot-fn next_value -o next_value.bin native_counter.v
 ```
 
 Extraction omits program startup and thread-local initialization.
-Only self-contained `@[live]` functions are supported for now: functions
+The single-function path requires self-contained functions. Functions
 needing address fixups (calls, string literals, globals) are rejected at
 extract time instead of emitting silently broken machine code.
-`examples/hot_reload/message.v` is therefore not supported by the native
-path (its live function calls other functions and prints strings); it
-remains an example for the C shared-library workflow.
+`examples/hot_reload/message.v` therefore needs `-b arm64 -live` for native
+reloading because it calls other functions and prints strings.
 
 Linux ARM64 output is experimental and supports executable linking with a Linux ARM64
 toolchain, as well as relocatable objects (`v -b arm64 -os linux -o program.o program.v`).

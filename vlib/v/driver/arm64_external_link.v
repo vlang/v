@@ -306,6 +306,7 @@ mut:
 	compile_args []string // without the input and output
 	target       pref.Target
 	no_cache     bool
+	live_host    string
 	wrappers     string // C wrappers for macros and static functions (arm64.Gen.c_function_wrappers)
 }
 
@@ -684,6 +685,9 @@ fn arm64_external_link(side Arm64CSide, opts Arm64ExternalLink) ! {
 	mut link_args := []string{}
 	link_args << side.target_args
 	link_args << [opts.object, support_object]
+	if side.live_host != '' {
+		link_args << arm64_compile_unit(side.compiler, side.compile_args, side.live_host, side.target, true)!
+	}
 	link_args << opts.link_flags
 	link_args << opts.link_ld_flags
 	if opts.target.os == 'macos' {

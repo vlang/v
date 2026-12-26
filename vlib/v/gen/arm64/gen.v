@@ -6,6 +6,8 @@ import v.ssa
 // Gen stores state for ARM64 code generation.
 pub struct Gen {
 mut:
+	live_entries      []int
+	live_functions    []int
 	m                 &ssa.Module  = unsafe { nil }
 	macho             &MachOObject = unsafe { nil }
 	text_words        []u32
@@ -84,9 +86,11 @@ mut:
 	// export_entries holds the C names whose C-convention entry
 	// gen_export_entries emitted (see export_abi.v).
 	export_entries map[string]bool
+pub mut:
+	// Emit dispatch entries for macOS ARM64 live builds.
+	live_image bool
 	// prune_unused emits only the functions reachable from main and exports
 	// (freestanding objects register helpers the program may never call).
-pub mut:
 	prune_unused bool
 	// Enable private register entries for direct calls in a closed executable.
 	descriptor_args bool
@@ -237,6 +241,18 @@ pub fn (mut g Gen) write_object(output string) ! {
 	for fn_name, cname in g.m.export_aliases {
 		exported['_' + cname] = true
 		exported['_' + fn_name] = cname == fn_name
+	}
+	if g.live_image {
+		// Keep the original V globals local even if they share a libc name.
+		count := g.macho.symbols.len
+		for i in 0 .. count {
+			sym := g.macho.symbols[i]
+			if sym.sect == 3 {
+				name := '_v_arm64_live_data_${i}'
+				g.macho.add_symbol(name, sym.value, true, 3)
+				exported[name] = true
+			}
+		}
 	}
 	g.macho.write_object(output, MachOObjectOptions{
 		freestanding: g.freestanding
@@ -731,6 +747,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 	mut sym_name := '_' + func.name
 	g.macho.add_symbol(sym_name, u64(fn_start), true, 1)
 	g.fn_offsets[func.name] = fn_start
+	if g.live_image { g.emit_live_entry(func_idx) }
 
 	if func_idx == g.m.array_push_id && !g.freestanding && 'memcpy' !in g.m.export_c_names
 		&& g.emit_array_push_leaf(func) {

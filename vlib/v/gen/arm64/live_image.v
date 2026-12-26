@@ -1,0 +1,154 @@
+module arm64
+
+import crypto.sha256
+import encoding.binary
+import strings
+import v.ssa
+
+// The host and every generation use the same entry sequence. The acquire
+// pairs with one release store publishing the entire new function table.
+// x16 and x17 are the ABI's intra-procedure-call scratch registers.
+fn (mut g Gen) emit_live_entry(fi int) {
+	slot := g.live_entries.len
+	sym := g.macho.add_undefined('_v_arm64_live_table')
+	g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_got_load_page21, true)
+	g.emit32(asm_adrp(Reg(16)))
+	g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_got_load_pageoff12, false)
+	g.emit32(asm_ldr_pageoff(Reg(16)))
+	g.emit32(0xc8dffe10) // ldar x16, [x16]
+	g.emit32(0xb4000090) // cbz x16, +16
+	g.emit32(0xd2800011 | (u32(slot) << 5)) // mov x17, slot
+	g.emit32(0xf8717a10) // ldr x16, [x16, x17, lsl #3]
+	g.emit32(0xd61f0200) // br x16
+	g.live_entries << g.text_offset()
+	g.live_functions << fi
+}
+
+// Number types in signature traversal order. The compiler's own type IDs
+// depend on the order in which workers encounter temporary types.
+struct LiveTypes {
+mut:
+	ids   []int
+	order []ssa.TypeID
+}
+
+fn (mut types LiveTypes) number(id ssa.TypeID) int {
+	if types.ids[id] == 0 {
+		types.order << id
+		types.ids[id] = types.order.len
+	}
+	return types.ids[id]
+}
+
+fn (g &Gen) live_layout(mut abi strings.Builder) {
+	mut types := LiveTypes{ ids: []int{len: g.m.type_store.types.len} }
+	for fi in g.live_functions {
+		f := g.m.funcs[fi]
+		abi.write_string('fn ${f.name}:${types.number(f.typ)}')
+		for arg in f.params {
+			abi.write_string(',${types.number(g.m.values[arg].typ)}')
+		}
+		abi.writeln('')
+	}
+	for glob in g.m.globals {
+		abi.writeln('global ${glob.name}:${types.number(glob.typ)}:${glob.alignment}')
+	}
+	// The queue grows as each field or pointee is visited. Recursive types
+	// already have a number when an edge leads back to them.
+	for i := 0; i < types.order.len; i++ {
+		t := g.m.type_store.types[types.order[i]]
+		abi.write_string('${int(t.kind)}:${t.width}:${t.is_unsigned}:${t.integer_bits}:${t.size}:${t.alignment}:${t.is_packed}:${t.is_union}')
+		match t.kind {
+			.ptr_t, .array_t { abi.write_string(':${types.number(t.elem_type)}:${t.len}') }
+			.struct_t {
+				abi.write_string(':${t.field_names}:${t.field_offsets}')
+				for field in t.fields { abi.write_string(',${types.number(field)}') }
+			}
+			.func_t {
+				abi.write_string(':${types.number(t.ret_type)}')
+				for param in t.params { abi.write_string(',${types.number(param)}') }
+			}
+			else {}
+		}
+		abi.writeln('')
+	}
+}
+
+// live_program returns the host's link-time address references and a
+// position-independent image. No symbol lookup in the process is needed.
+pub fn (g &Gen) live_program(patch bool) !(string, []u8) {
+	if g.live_entries.len == 0 || g.live_entries.len > 65536 {
+		return error('unsupported live function count')
+	}
+	mut used := map[string]bool{}
+	for r in g.macho.relocs {
+		s := g.macho.symbols[r.sym_idx]
+		if s.sect in [0, 3] || s.name in force_external_syms { used[s.name] = true }
+	}
+	mut names := used.keys()
+	names.sort()
+	mut imports := map[string]int{}
+	mut refs := strings.new_builder(1024)
+	mut abi := strings.new_builder(1024)
+	for i, name in names {
+		imports[name] = i
+		abi.writeln(name)
+		if !patch {
+			idx := g.macho.sym_by_name[name]
+			link_name := if g.macho.symbols[idx].sect == 3 {
+				'_v_arm64_live_data_${idx}'
+			} else {
+				name
+			}
+			escaped := link_name.replace('\\', '\\\\').replace('"', '\\"')
+			refs.writeln('extern char v_ref_${i} __asm__("${escaped}");')
+		}
+	}
+	g.live_layout(mut abi)
+	digest := sha256.hexhash(abi.str())
+	if !patch {
+		refs.writeln('static const char live_abi[] = "${digest}";')
+		refs.writeln('static const unsigned live_count = ${g.live_entries.len};')
+		refs.writeln('static void *const live_refs[] = {')
+		for i in 0 .. imports.len { refs.writeln('&v_ref_${i},') }
+		refs.writeln('};')
+		return refs.str(), []u8{}
+	}
+	// The image starts on a page boundary. All references to host storage
+	// use nearby pointer slots, even if mmap placed us beyond ADRP range.
+	base := (g.macho.text_data.len + g.macho.str_data.len + 15) & ~15
+	if base + imports.len * 16 >= 1 << 27 { return error('live image exceeds ARM64 branch range') }
+	mut code := g.macho.text_data.clone()
+	for r in g.macho.relocs {
+		s := g.macho.symbols[r.sym_idx]
+		host := s.sect in [0, 3] || s.name in force_external_syms
+		target := if host { base + imports[s.name] * 16 } else { int(s.value) }
+		at := r.addr
+		mut word := binary.little_endian_u32(code[at..])
+		match r.type_ {
+			arm64_reloc_branch26 {
+				word = (word & 0xfc000000) | (u32((target - at) >> 2) & 0x03ffffff)
+			}
+			arm64_reloc_page21, arm64_reloc_got_load_page21 {
+				pages := u32((target >> 12) - (at >> 12))
+				word = (word & 0x9f00001f) | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5)
+			}
+			arm64_reloc_pageoff12, arm64_reloc_got_load_pageoff12 {
+				if host {
+					word = 0xf9400000 | (word & 1023) | (u32(((target + 8) & 4095) >> 3) << 10)
+				} else {
+					word = (word & 0xffc003ff) | (u32(target & 4095) << 10)
+				}
+			}
+			else { return error('unsupported live relocation ${r.type_}') }
+		}
+		binary.little_endian_put_u32(mut code[at..], word)
+	}
+	mut image := digest.bytes()
+	image << binary.little_endian_get_u32(u32(base))
+	for entry in g.live_entries { image << binary.little_endian_get_u32(u32(entry)) }
+	image << code
+	image << g.macho.str_data
+	for image.len < 68 + 4 * g.live_entries.len + base { image << u8(0) }
+	return '', image
+}

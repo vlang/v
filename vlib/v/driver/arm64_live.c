@@ -1,0 +1,114 @@
+// Compiled into the host only. The compiler supplies live_files, live_args,
+// live_count, live_refs and the ABI fingerprint in this translation unit.
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <spawn.h>
+#include <errno.h>
+#include <libkern/OSCacheControl.h>
+#include <crt_externs.h>
+
+_Atomic(void **) v_arm64_live_table;
+#define LIVE_FILES (sizeof live_files / sizeof *live_files)
+static struct stat stamps[LIVE_FILES];
+
+static int changed(void) {
+    int dirty = 0;
+    for (size_t i = 0; i < LIVE_FILES; ++i) {
+        struct stat now;
+        if (stat(live_files[i], &now)) continue;
+        struct stat *old = &stamps[i];
+        if (now.st_ino != old->st_ino || now.st_size != old->st_size ||
+            now.st_mtimespec.tv_sec != old->st_mtimespec.tv_sec ||
+            now.st_mtimespec.tv_nsec != old->st_mtimespec.tv_nsec) {
+            *old = now;
+            dirty = 1;
+        }
+    }
+    return dirty;
+}
+
+static int install(FILE *f) {
+    char abi[64];
+    uint32_t size;
+    if (fread(abi, 1, sizeof abi, f) != sizeof abi || memcmp(abi, live_abi, sizeof abi)) {
+        fprintf(stderr, "[live] incompatible program layout or imports, restart required\n");
+        return 0;
+    }
+    if (fread(&size, 4, 1, f) != 1 || !size || size >= (1u<<27) || size % 16) return 0;
+    size_t len = size + 16 * (sizeof live_refs / sizeof *live_refs);
+    void **entries = calloc(live_count, sizeof *entries);
+    if (!entries) return 0;
+    unsigned char *mem = mmap(NULL, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
+    if (mem == MAP_FAILED) { free(entries); return 0; }
+    for (unsigned i = 0; i < live_count; ++i) {
+        uint32_t off;
+        if (fread(&off, 4, 1, f) != 1 || off >= size || off % 4) goto fail;
+        entries[i] = mem + off;
+    }
+    if (fread(mem, 1, size, f) != size || fgetc(f) != EOF) goto fail;
+    // Each import has a branch veneer and an address slot for data loads.
+    for (size_t i = 0; i < sizeof live_refs / sizeof *live_refs; ++i) {
+        uint32_t *p = (uint32_t *)(mem + size + 16*i);
+        p[0] = 0x58000050; // ldr x16, +8
+        p[1] = 0xd61f0200; // br x16
+        memcpy(p + 2, &live_refs[i], 8);
+    }
+    sys_icache_invalidate(mem, len);
+    if (mprotect(mem, len, PROT_READ|PROT_EXEC)) { perror("[live] mprotect"); goto fail; }
+    // Existing frames, callbacks and literal strings can still refer to
+    // previous generations, so their mappings live until process exit.
+    __atomic_store_n((void ***)&v_arm64_live_table, entries, __ATOMIC_RELEASE);
+    return 1;
+fail:
+    munmap(mem, len);
+    free(entries);
+    return 0;
+}
+
+static void *watch_sources(void *unused) {
+    (void)unused;
+    for (;;) {
+        usleep(250000);
+        if (!changed()) continue;
+        usleep(100000);
+        changed();
+        char dir[] = "/tmp/v_arm64_live.XXXXXX";
+        if (!mkdtemp(dir)) { perror("[live] mkdtemp"); continue; }
+        char path[128];
+        snprintf(path, sizeof path, "%s/image", dir);
+        live_args[sizeof live_args / sizeof *live_args - 3] = path;
+        pid_t pid;
+        int status, ok = 0;
+        fprintf(stderr, "[live] rebuilding\n");
+        if (!posix_spawn(&pid, live_args[0], NULL, NULL, live_args, *_NSGetEnviron())) {
+            pid_t done;
+            do { done = waitpid(pid, &status, 0); } while (done < 0 && errno == EINTR);
+            if (done == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                FILE *f = fopen(path, "rb");
+                if (f) { ok = install(f); fclose(f); }
+            }
+        }
+        unlink(path);
+        rmdir(dir);
+        fprintf(stderr, ok ? "[live] installed\n" : "[live] rebuild failed, keeping previous code\n");
+    }
+    return NULL;
+}
+
+__attribute__((constructor)) static void start_live(void) {
+    changed();
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, watch_sources, NULL)) {
+        fprintf(stderr, "[live] watcher creation failed\n");
+        return;
+    }
+    pthread_detach(thread);
+    fprintf(stderr, "[live] watching %zu files\n", LIVE_FILES);
+}

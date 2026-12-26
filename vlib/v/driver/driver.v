@@ -11210,6 +11210,7 @@ const v_cache_compiler_runtime_inputs = [
 	'vlib/builtin/segfault_handler_nix.c',
 	'vlib/builtin/segfault_handler_nix.h',
 	'vlib/v/driver/run_signals_nix.c',
+	'vlib/v/driver/arm64_live.c',
 	'vlib/v/driver/arm64_prealloc.c',
 	'vlib/v/driver/native_object_cache_impl.c',
 	'vlib/builtin/core_windows.c',
@@ -16176,7 +16177,9 @@ pub fn run(args []string) {
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')
 	}
-	if !no_preludes && (is_livemain || is_liveshared) {
+	arm64_live := backend == 'arm64' && is_livemain && target.os == 'macos' && !is_o
+	arm64_patch := arm64_live && os.getenv('V_ARM64_LIVE_IMAGE') == '1'
+	if !no_preludes && !arm64_live && (is_livemain || is_liveshared) {
 		live_prelude := if is_livemain { 'live_main.v' } else { 'live_shared.v' }
 		parse_files_dispatch_profiled(mut p, [os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', live_prelude)], false, mut parse_timing)
 	}
@@ -16214,7 +16217,7 @@ pub fn run(args []string) {
 	}
 	a.batch_renamed_types = batch_renamed_types
 	$if !skip_arm64 ? {
-		if backend == 'arm64' {
+		if backend == 'arm64' && !arm64_live {
 			live_reload_source := v_live_reload_source(p.a, input_file, prefs.vexe, v_live_rebuild_options(args, c_compiler, prefs.module_search_paths), os.vtmp_dir())
 			if live_reload_source != '' {
 				enable_globals_compat = true
@@ -19170,7 +19173,9 @@ pub fn run(args []string) {
 		} else {
 			[]string{}
 		}
-		arm64_link_mode, arm64_link_reason := if target.os == 'macos' && !is_o {
+		arm64_link_mode, arm64_link_reason := if arm64_live {
+			Arm64LinkMode.external, 'native live reload'
+		} else if target.os == 'macos' && !is_o {
 			arm64_link_mode(a, arm64_directive_flags, prefs.user_defines)
 		} else {
 			Arm64LinkMode.internal, ''
@@ -19225,7 +19230,7 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			if arm64_link_mode == .external {
-				if v_compiler_runs_background_c_work() {
+				if !arm64_patch && v_compiler_runs_background_c_work() {
 					arm64_link_preparation << spawn arm64_prepare_link_inputs(arm64_c_side_info, arm64_link_inputs)
 				}
 			}
@@ -19332,7 +19337,22 @@ pub fn run(args []string) {
 				}
 				b.step('arm64 C functions')
 			}
-			g.gen_parallel(a.worker_pool)
+			if arm64_live {
+				g.live_image = true
+				g.gen()
+				refs, image := g.live_program(arm64_patch) or {
+					eprintln(err.msg())
+					exit(1)
+				}
+				if arm64_patch {
+					os.write_file_array(bin_file, image) or { panic(err) }
+					return
+				}
+				options := v_live_rebuild_options(args, c_compiler, prefs.module_search_paths)
+				arm64_c_side_info.live_host = arm64_live_host(refs, user_files, prefs.vexe, options, input_file)
+			} else {
+				g.gen_parallel(a.worker_pool)
+			}
 			b.step('arm64 gen')
 
 			// Hot code reloading: write raw machine code for a single function

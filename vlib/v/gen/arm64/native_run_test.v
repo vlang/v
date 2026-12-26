@@ -774,3 +774,72 @@ fn main() {
 		assert result.exit_code == 0, result.output
 	}
 }
+
+fn test_native_live_directory_reloads_saved_callback_and_preserves_state() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64 live project ${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		output := os.join_path(root, 'app')
+		log := os.join_path(root, 'log')
+		path := os.join_path(root, 'tick.v')
+		os.write_file(os.join_path(root, 'main.c.v'), r'module main
+fn C.usleep(us u32) int
+fn C.fflush(f voidptr) int
+fn main() {
+    mut state := State{}
+    saved := tick
+    for {
+        saved(mut state)
+        C.fflush(unsafe { nil })
+        C.usleep(50000)
+    }
+}
+')!
+		source := r'module main
+__global count int
+struct State {
+mut:
+    frames int
+}
+fn step() int { return 1 }
+fn (mut s State) advance() { s.frames += step() }
+fn tick(mut s State) {
+    s.advance()
+    count++
+    if s.frames > 1 && count > 1 {
+        println("before")
+    }
+}
+'
+		os.write_file(path, source)!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-enable-globals', '-b',
+			'arm64', '-live', '-cc', 'clang', '-o', output, root])
+		assert result.exit_code == 0, result.output
+		mut process := os.new_process('/bin/sh')
+		process.set_args(['-c', 'exec ${os.quoted_path(output)} > ${os.quoted_path(log)} 2>&1'])
+		process.run()
+		defer {
+			if process.is_alive() { process.signal_kill() }
+			process.wait()
+			process.close()
+		}
+		for expected in ['before', 'rebuild failed', 'after', 'again'] {
+			match expected {
+				'before' {}
+				'rebuild failed' { os.write_file(path, 'module main\nfn broken(\n')! }
+				else {
+					os.write_file(path, source.replace('before', expected).replace('return 1',
+						'return 0'))!
+				}
+			}
+			for _ in 0 .. 1200 {
+				if !process.is_alive() || (os.read_file(log) or { '' }).contains(expected) { break }
+				time.sleep(50 * time.millisecond)
+			}
+			contents := os.read_file(log) or { '' }
+			assert contents.contains(expected), contents
+			assert process.is_alive()
+		}
+	}
+}
