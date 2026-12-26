@@ -936,7 +936,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 			continue
 		}
 		enum_field_type := t.enum_type_name_for_expected(field_type_id, info.module)
-		new_val := if default_node.kind == .enum_val && enum_field_type != 0 {
+		mut new_val := if default_node.kind == .enum_val && enum_field_type != 0 {
 			t.transform_enum_shorthand(default_id, default_node, enum_field_type)
 		} else if t.is_sum_type_name(field_type_id) {
 			// A sum-type field default (e.g. `typ_expr Expr = EmptyExpr{}`) must be
@@ -947,6 +947,14 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 			t.transform_expr_for_type(default_id, field_type_id)
 		}
 		t.drain_pending(mut prelude)
+		// A constant used as a field default is shared global storage; under
+		// ownership/autofree the struct's drop would free it with the first value.
+		ownership_mode := $if ownership ? { true } $else { !isnil(t.tc) && t.tc.autofree_enabled() }
+		if ownership_mode && !isnil(t.tc) && t.raw_const_type_name_for_expr(default_id) != none
+			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type_id)) {
+			new_val = t.make_compiler_default_borrowed_clone_value(new_val, field_type_id, true)
+			t.drain_pending(mut prelude)
+		}
 		field_ids << t.add_unary(new_val, Node{ kind: .field_init, value: field.name, typ: field_type_id })
 		provided[field.name] = true
 		added = true
