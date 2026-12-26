@@ -244,7 +244,10 @@ mut:
 	escaped_terms map[string]bool
 	array_ranges  map[string]ArrayRange
 	// Decoded bytes of literal terms too long for pointwise comparisons.
-	long_literals map[string]string
+	long_literals    map[string]string
+	text_reads       []TextRead
+	text_comparisons []TextComparison
+	text_links       map[string]int
 	// Every statement and call starts a new epoch: memory that the proof does
 	// not model can only change between epochs. Snapshots of unmodeled arrays
 	// are shared by all reads in one epoch.

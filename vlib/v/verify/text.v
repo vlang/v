@@ -70,9 +70,11 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		right.fixed_length
 	}
 	symbolic := count < 0 || count > max_text_parts
+	mut predicate := ''
 	if left.term != right.term {
 		if symbolic {
-			equal = g.path_and(equal, g.symbolic_bytes_equal(left, right))
+			predicate = g.byte_agreement(left, right)
+			equal = g.path_and(equal, g.symbolic_bytes_equal(left.length, predicate))
 		} else {
 			for i in 0 .. count {
 				index := '(_ bv${i} ${g.word_bits})'
@@ -84,26 +86,97 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 	if symbolic {
 		// Report the comparison result, not the solver's internal byte index.
 		g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
+		if predicate != '' {
+			g.record_text_comparison(left.term, right.term, result.term, equal, predicate)
+		}
 	}
 	return result
 }
 
-// symbolic_bytes_equal compares equal-length strings without unrolling their bytes.
+// byte_agreement checks one position. A read can be on a different branch
+// from the comparison, so its index is not necessarily in bounds here.
+// The caller only requires agreement for strings of equal length.
+fn (mut g Generator) byte_agreement(left Value, right Value) string {
+	predicate := 't${g.next_symbol}'
+	g.next_symbol++
+	same := '(= ${left.element_at('i')} ${right.element_at('i')})'
+	g.definitions << '(define-fun ${predicate} ((i ${g.sort(.integer)})) Bool (=> (bvult i ${left.length}) ${same}))'
+	return predicate
+}
+
 // A fresh index per comparison lets a counterexample choose any differing byte.
-// Matching at one index does not imply equality. Comparing the ends as well lets
-// the solver prove inequality when the first or last bytes differ.
-fn (mut g Generator) symbolic_bytes_equal(left Value, right Value) string {
+// Also check the ends so a known difference at either end proves inequality.
+fn (mut g Generator) symbolic_bytes_equal(length string, predicate string) string {
 	first := g.zero_term(.integer)
-	last := '(bvsub ${left.length} (_ bv1 ${g.word_bits}))'
+	last := '(bvsub ${length} (_ bv1 ${g.word_bits}))'
 	index := 'v${g.next_symbol}'
 	g.next_symbol++
 	g.definitions << '(declare-fun ${index} () ${g.sort(.integer)})'
-	same := '(= ${left.element_at(index)} ${right.element_at(index)})'
-	mut agree := '(=> (bvult ${index} ${left.length}) ${same})'
-	for position in [first, last] {
-		agree = g.path_and(agree, '(= ${left.element_at(position)} ${right.element_at(position)})')
+	return '(and (${predicate} ${index}) (${predicate} ${first}) (${predicate} ${last}))'
+}
+
+// Bound the cross product of reads and comparisons. Dropping additional
+// instances of byte agreement only loses precision.
+const max_text_observations = 256
+
+struct TextRead {
+	input  int
+	symbol string
+	term   string
+	index  string
+}
+
+struct TextComparison {
+	input     int
+	symbol    string
+	left      string
+	right     string
+	equal     string
+	predicate string
+}
+
+// Match by immutable string term, in either evaluation order. Speculative
+// loop and defer translations can be discarded. Their input slots are reused
+// but their symbols are not, so only link observations still in the proof.
+fn (mut g Generator) link_text_read(read TextRead, comparison TextComparison) {
+	if g.text_links.len >= max_text_observations { return }
+	if read.term != comparison.left && read.term != comparison.right { return }
+	if read.input >= g.inputs.len || g.inputs[read.input].symbol != read.symbol
+		|| comparison.input >= g.inputs.len || g.inputs[comparison.input].symbol != comparison.symbol {
+		return
 	}
-	return g.path_or('(= ${left.length} ${first})', agree)
+	// Reading both sides at the same index needs only one constraint.
+	link := '(assert (=> ${comparison.equal} (${comparison.predicate} ${read.index})))'
+	if slot := g.text_links[link] {
+		if slot < g.definitions.len && g.definitions[slot] == link { return }
+	}
+	g.text_links[link] = g.definitions.len
+	g.definitions << link
+}
+
+fn (mut g Generator) record_text_read(term string, index string, symbol string) {
+	if g.text_reads.len >= max_text_observations { return }
+	read := TextRead{ input: g.inputs.len - 1, symbol: symbol, term: term, index: index }
+	for comparison in g.text_comparisons {
+		g.link_text_read(read, comparison)
+	}
+	g.text_reads << read
+}
+
+fn (mut g Generator) record_text_comparison(left string, right string, symbol string, equal string, predicate string) {
+	if g.text_comparisons.len >= max_text_observations { return }
+	comparison := TextComparison{
+		input:     g.inputs.len - 1
+		symbol:    symbol
+		left:      left
+		right:     right
+		equal:     equal
+		predicate: predicate
+	}
+	for read in g.text_reads {
+		g.link_text_read(read, comparison)
+	}
+	g.text_comparisons << comparison
 }
 
 // string_interpolation evaluates every interpolated expression with its own

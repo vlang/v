@@ -112,6 +112,62 @@ pub fn edges(a string, b string) {
 	}
 }
 
+fn test_string_equality_at_observed_indices_in_either_order() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn check(a string, b string, i int) {
+	if i < 0 || i >= a.len || i >= b.len { return }
+	defer {
+		if a == b { assert a[i + 0] == b[i] }
+	}
+	if a[i] != b[i] { assert b != a }
+}
+pub fn same(a string, b string, i int) {
+	x := a[..]
+	if x != b || i < 0 || i >= b.len { return }
+	assert x[i] == b[i]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('observed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 3
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_equality_only_links_matching_in_bounds_bytes() ! {
+	config := sequence_solver() or { return }
+	// Even a read translated on an unreachable path must respect the slice end.
+	source := "pub fn end() {
+	a := 'abc'[..1]
+	b := 'axc'[..1]
+	if a.len > 1 { _ = a[1] }
+	assert a != b
+}
+pub fn positions(a string, b string) {
+	if a.len == 4 && a == b { assert a[1] == b[2] }
+}
+pub fn replaced(a string, b string, c string) {
+	mut x := a
+	if x == b && b.len == 4 && c.len == 4 {
+		x = c
+		assert x[1] == b[1]
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('observed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion'))
+		assert goals.len == 3
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_long_string_literals_compare_decoded_bytes() ! {
 	config := sequence_solver() or { return }
 	part := 'a'.repeat(128)

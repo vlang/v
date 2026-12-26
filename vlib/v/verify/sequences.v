@@ -313,6 +313,9 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 		g.definitions << '(assert (=> (bvult ${index_bits} ${fact.length}) ${condition}))'
 	}
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
+	if value.typ == .text {
+		g.record_text_read(value.term, index_bits, result.term)
+	}
 	return result
 }
 
