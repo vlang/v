@@ -7874,6 +7874,10 @@ digits only. Missing, malformed or out-of-range values use the corresponding def
   allows no growth beyond the live size, subject to the minimum threshold.
 - `VGC_MIN_HEAP` sets the initial and minimum collection threshold in bytes, from 0 to
   18446744073709551615. The default is 268435456 (256 MiB). Set it to 0 to remove the minimum.
+  When the variable is not set at all, the threshold adapts to the live heap instead: it
+  starts at 4194304 (4 MiB), doubles toward the 256 MiB default as the live heap grows, and
+  halves back when the live heap shrinks, so a program with a small live heap does not wait
+  for a 256 MiB heap before its first collection.
 
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.

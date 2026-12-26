@@ -294,12 +294,14 @@ mut:
 	// GreenTea baseline metrics (P0): object-queue density proxy.
 	// Counted with vgc_counter_add_atomic, read with vgc_counter_load. The
 	// default object-queue marker only counts with -d vgc_mark_stats.
-	gc_work_puts     u64 // objects enqueued for scanning
-	gc_work_gets     u64 // objects dequeued for scanning
-	gc_spans_visited u64 // dequeued objects whose span was scanable
-	gc_objs_scanned  u64 // objects actually scanned (precise or conservative)
-	gc_percent       int // allowed growth as a percentage of the live heap
-	gc_min_heap      u64 // minimum collection threshold in bytes
+	gc_work_puts     u64  // objects enqueued for scanning
+	gc_work_gets     u64  // objects dequeued for scanning
+	gc_spans_visited u64  // dequeued objects whose span was scanable
+	gc_objs_scanned  u64  // objects actually scanned (precise or conservative)
+	gc_percent       int  // allowed growth as a percentage of the live heap
+	gc_min_heap      u64  // minimum collection threshold in bytes
+	gc_floor         u64  // current minimum collection threshold; adapts while unpinned
+	gc_floor_pinned  bool // true when VGC_MIN_HEAP set gc_min_heap: gc_floor never adapts
 }
 
 // Global heap instance.
@@ -325,6 +327,11 @@ __global vgc_arena_hi = uint(0)
 // Initialization
 // ============================================================
 
+// vgc_floor_min is the smallest effective collection threshold. While VGC_MIN_HEAP is
+// unset, the effective floor starts here and adapts between it and the default minimum
+// threshold, following the live heap (see vgc_adapt_floor).
+const vgc_floor_min = u64(4 * 1024 * 1024)
+
 // vgc_init configures the collector at startup and registers the main thread.
 @[markused]
 pub fn vgc_init() {
@@ -332,8 +339,16 @@ pub fn vgc_init() {
 	vgc_heap.gc_enabled = 1
 	percent := vgc_parse_u64(C.getenv(c'VGC_PERCENT')) or { u64(100) }
 	vgc_heap.gc_percent = if percent <= u64(max_i32) { int(percent) } else { 100 }
-	vgc_heap.gc_min_heap = vgc_parse_u64(C.getenv(c'VGC_MIN_HEAP')) or { u64(256 * 1024 * 1024) }
-	vgc_heap.next_gc = vgc_heap.gc_min_heap
+	if min_heap := vgc_parse_u64(C.getenv(c'VGC_MIN_HEAP')) {
+		// A set VGC_MIN_HEAP pins the effective floor to it, as documented.
+		vgc_heap.gc_min_heap = min_heap
+		vgc_heap.gc_floor = min_heap
+		vgc_heap.gc_floor_pinned = true
+	} else {
+		vgc_heap.gc_min_heap = u64(256 * 1024 * 1024)
+		vgc_heap.gc_floor = vgc_floor_min
+	}
+	vgc_heap.next_gc = vgc_heap.gc_floor
 	vgc_heap.gc_phase = vgc_phase_off
 	C.vgc_set_thread_exit_hook(vgc_on_thread_exit)
 	// Register the main thread
