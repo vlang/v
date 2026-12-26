@@ -434,6 +434,10 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 		t.append_guard_slot_decls(cond_id, rhs_id, lhs_ids, tmp_name, value_type, mut
 			value_decls, mut binding_names, mut blank_drops)
 	}
+	if lhs_ids.len == 1 && lhs.value == '_' {
+		// `if _ := f()` has no variable that frees the value of the call.
+		if drop := t.discarded_or_value_drop(rhs_id, tmp_name) { blank_drops << drop }
+	}
 	if value_decls.len == 0 && lhs.is_mut && lhs_ids.len == 1 && lhs.value != '_' {
 		if payload_ref := t.mut_optional_param_payload_ref(rhs_id, value_type) {
 			value_decls << t.make_payload_ref_binding(lhs.value, payload_ref, value_type)
