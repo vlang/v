@@ -79,6 +79,11 @@ fn test_noalloc_contracts_in_build_and_check() {
 			source:   'struct P { x []int }\nfn (a P) < (b P) bool { return a.x.clone().len < b.x.len }\n@[noalloc]\nfn handler(a P, b P, c bool) bool { return (a < b) == c }\nfn main() { _ = handler(P{[1]}, P{[2]}, true) }\n'
 		}
 		NoallocCase{
+			name:     'const_fixed_array_index'
+			accepted: true
+			source:   "const tbl = ['a', 'b', 'c']!\n@[noalloc]\nfn lookup(i int) string { return tbl[i] }\nfn main() { assert lookup(1) == 'b' }\n"
+		}
+		NoallocCase{
 			name:     'overridden_default'
 			accepted: true
 			source:   'fn allocating() int { return [1, 2].len }\nstruct Item { n int = allocating() }\n@[noalloc]\nfn handler() int { return Item{n: 3}.n }\nfn main() { assert handler() == 3 }\n'

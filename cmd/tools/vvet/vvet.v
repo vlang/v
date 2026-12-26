@@ -228,7 +228,7 @@ fn collect_tags(line string) []string {
 }
 
 fn ident_fn_name(line string) string {
-	mut fn_idx := line.index(' fn ') or { return '' }
+	mut fn_idx := if line.starts_with('fn ') { -1 } else { line.index(' fn ') or { return '' } }
 	if line.len < fn_idx + 5 {
 		return ''
 	}

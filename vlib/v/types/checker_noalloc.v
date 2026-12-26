@@ -350,15 +350,38 @@ fn (s &NoAllocScan) collect_locals(id flat.NodeId, mut bindings map[string]u32) 
 	}
 }
 
+// noalloc_const_type resolves a module-level constant's declared type, so a
+// `const tbl = [...]!` fixed array can be indexed inside an @[noalloc] function.
+fn (s &NoAllocScan) noalloc_const_type(node flat.Node) ?u32 {
+	if node.kind == .selector {
+		if node.children_count != 1 { return none }
+		base := s.tc.a.child_node(&node, 0)
+		if base.kind != .ident { return none }
+		if typ := s.tc.const_types['${base.value}.${node.value}'] { return typ.source_type_id() }
+		return none
+	}
+	if node.kind != .ident { return none }
+	if typ := s.tc.const_types[node.value] { return typ.source_type_id() }
+	qname := flat.source_type_name(s.tc.qualify_type_name(flat.source_type_id(node.value)))
+	if typ := s.tc.const_types[qname] { return typ.source_type_id() }
+	return none
+}
+
 fn (s &NoAllocScan) type_name(id flat.NodeId, parameters map[string]u32) u32 {
 	if typ := s.tc.expr_type(id) { return typ.source_type_id() }
 	node := s.tc.a.node(id)
 	if node.typ != 0 { return node.typ }
 	if node.kind == .ident {
-		typ := parameters[node.value] or { flat.source_type_unknown }
-		return if typ == 0 { flat.source_type_unknown } else { typ }
+		if typ := parameters[node.value] {
+			return if typ == 0 { flat.source_type_unknown } else { typ }
+		}
+		if typ := s.noalloc_const_type(node) { return typ }
+		return flat.source_type_unknown
 	}
 	if node.kind == .selector && node.value in ['len', 'cap'] { return flat.source_type_int }
+	if node.kind == .selector {
+		if typ := s.noalloc_const_type(node) { return typ }
+	}
 	if node.kind in [.struct_init, .cast_expr] && node.source_value_id() != 0 {
 		return node.source_value_id()
 	}

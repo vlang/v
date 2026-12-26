@@ -5785,6 +5785,16 @@ fn (mut g FlatGen) gen_vinit() {
 	}
 	g.writeln('}')
 	g.writeln('')
+	// Live images share the host runtime. Initialize their own closure sizes
+	// and state without re-running process or application startup on reload.
+	if 'sharedlive' in g.compile_defines && g.needs_closure_runtime_state() {
+		g.writeln('${g.exported_symbol_attribute()}void v_live_init_shared_lib(void) {')
+		mut closure_consts := []bool{len: g.const_runtime_inits.len}
+		mut closure_globals := []bool{len: g.runtime_inits.len}
+		g.emit_runtime_inits_for_module(g.tc.closure_runtime_name('closure'), mut closure_consts,
+			mut closure_globals)
+		g.writeln('}')
+	}
 	if '_vinit' in g.print_fn_names {
 		println(g.sb.after(fn_start_pos))
 	}
