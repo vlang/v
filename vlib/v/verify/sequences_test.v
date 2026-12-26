@@ -721,6 +721,98 @@ pub fn cleared(x string) {
 	}
 }
 
+fn test_float_array_literals() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn plain() {
+	mut a := [1.0, 2.0]
+	assert a.first() == 1.0
+	assert a.last() == 2.0
+	assert a[0] + a[1] == 3.0
+	a[0] = 0.25
+	a << 4.0
+	assert a.first() == 0.25
+	assert a.last() == 4.0
+	assert a[1] == 2.0
+}
+pub fn precise() {
+	a := [f32(1.5), -0.25, 2]!
+	assert a[0] == f32(1.5)
+	assert a[1] == f32(-0.25)
+	assert a.last() == f32(2)
+	part := a[1..3]
+	assert part[0] == f32(-0.25)
+	b := [16777217.0, f32(2)]
+	assert f64(b.first()) == 16777216.0
+	c := [f32(1), f64(16777217.0)]
+	assert c.last() == 16777217.0
+	d := [1, 0.25, -0.5]
+	assert d[0] == 1.0
+	assert d.last() == -0.5
+}
+pub fn variable(x f64, y f32) {
+	a := [x, -0.0]
+	if x > 0.0 { assert a[0] > 0.0 }
+	assert a.last() == 0.0
+	b := [y, x]
+	if x == 16777217.0 { assert b[1] == 16777217.0 }
+	if y == f32(0.5) { assert b[0] == 0.5 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('float_arrays.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 18
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_float_array_literal_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn wrong() {
+	a := [1.0, 2.0]
+	assert a.last() == 1.0
+}
+pub fn rounded() {
+	a := [f32(0), 16777217.0]
+	assert f64(a.last()) == 16777217.0
+}
+pub fn nan(x f64) {
+	a := [x, 2.0]
+	assert a[0] == x
+}
+pub fn bounds(i int) f64 {
+	a := [1.0, 2.0]!
+	return a[i]
+}
+pub fn zero() f64 {
+	a := [1.0, -0.0]
+	return 1.0 / a.last()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('float_arrays.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := match goal.function_name {
+					'bounds' { 'element index is in bounds:' }
+					'zero' { 'floating-point divisor is nonzero:' }
+					else { 'assertion:' }
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds', 'nan', 'rounded', 'wrong', 'zero']
+	}
+}
+
 fn test_array_first_and_last() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn dynamic(a []int) {

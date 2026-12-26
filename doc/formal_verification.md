@@ -854,8 +854,13 @@ the proof.
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads
 `a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.
-For example, the elements of a floating-point array literal are unknown, and each read
-from a string array gives a fresh string.
+Each read from a string array gives a fresh string.
+
+The verifier tracks the elements of fixed and dynamic floating-point array literals.
+For example, `[1, 0.25]` stores two `f64` values. In `[0.1, f32(1)]`, the decimal rounds
+to `f32` on storage. An explicit `f64` element makes the array `[]f64` even when another
+element is `f32`. If the verifier cannot determine the precision or the elements can
+interact through side effects, it keeps the length and leaves the values unknown.
 
 For integer and Boolean arrays, the verifier checks `x in values`, `x !in values` and
 `values.contains(x)`. It also tracks the first match with `values.index(x)` and the last

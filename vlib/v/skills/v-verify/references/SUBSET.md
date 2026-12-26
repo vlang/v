@@ -68,6 +68,8 @@ A checked slice of a fixed scalar array copies the selected elements. With
 side-effect-free bounds, the verifier tracks their values even after writes to the
 original array. For a dynamic array slice stored in a local, the verifier tracks
 its length and leaves its elements unknown.
+For floating-point array literals, an `f32` element makes decimal literals round
+to `f32` on storage. An explicit `f64` element takes precedence.
 Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
 verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
 For integer and Boolean arrays, use side-effect-free operands of matching types
@@ -144,6 +146,13 @@ pub fn check_dynamic_membership(values []int, i int, x int) {
 	if x !in values {
 		assert values[i] != x
 	}
+}
+
+pub fn check_float_arrays() {
+	narrow := [16777217.0, f32(1)]
+	assert f64(narrow[0]) == 16777216.0
+	wide := [f32(1), f64(16777217.0)]!
+	assert wide.last() == 16777217.0
 }
 
 pub fn check_endpoints(a []int) {

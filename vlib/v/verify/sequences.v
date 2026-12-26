@@ -365,6 +365,25 @@ fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, mut state State
 	return Value{ typ: .opaque }
 }
 
+// float_array_element follows the checker's numeric array inference. A declared
+// f64 wins over f32, but a decimal literal takes the precision of an f32 element.
+fn (g &Generator) float_array_element(children []flat.NodeId, values []Value, state State) Scalar {
+	if values.any(!it.typ.is_float() && !it.typ.is_integer()) { return .opaque }
+	if !values.any(it.typ == .float32) { return .float64 }
+	mut element := Scalar.float32
+	for i, value in values {
+		if value.typ != .float64 { continue }
+		if g.is_declared_float(children[i], state) { return .float64 }
+		mut child := g.a.node(children[i])
+		for child.kind == .paren || (child.kind == .prefix && child.op in [.plus, .minus]) {
+			child = g.a.child_node(child, 0)
+		}
+		// A constant or compound expression may itself have a declared type.
+		if child.kind != .float_literal { element = .opaque }
+	}
+	return element
+}
+
 fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State) !Value {
 	if node.children_count == 0 {
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
@@ -397,7 +416,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 		if value.typ in [.dictionary, .channel, .worker] {
 			return g.failure(node, 'a map or handle cannot become an unmodeled value')
 		}
-		if index == 0 && !value.typ.is_integer() && value.typ != .boolean {
+		if index == 0 && !value.typ.is_scalar() && !value.typ.is_float() {
 			// The first element was evaluated; the others are forgotten too.
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
@@ -409,9 +428,15 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 	if has_value_branch && values.any(it.promoted) {
 		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
 	}
-	element := values[0].typ
-	if !element.is_integer() && element != .boolean {
-		return g.failure(node, 'array literals must contain scalar elements')
+	mut element := values[0].typ
+	if values.any(it.typ.is_float()) {
+		element = g.float_array_element(children, values, state)
+		if element == .opaque || (children.len > 1 && children.any(g.can_change(it))) {
+			// The elements were evaluated above. Keep only the length when their
+			// precision or the order of their side effects is unknown.
+			return g.unmodeled_array_literal_from(node, fixed, []flat.NodeId{}, false, mut state)
+		}
+		g.uses_floats = true
 	}
 	g.uses_arrays = true
 	symbol := 'a${g.next_symbol}'
