@@ -689,12 +689,12 @@ fn (mut tc TypeChecker) ownership_return_is_error(id flat.NodeId) bool {
 	return typ is None || typ is Struct || typ is Interface || typ is Pointer
 }
 
-// ownership_returned_local_fresh_buffer reports `return name`, where name is a
-// local of the function that starts as a new array buffer, and every other use
+// ownership_returned_local_fresh_buffer reports `return name` or `return name[a..b]`, where
+// name is a local of the function that starts as a new array buffer, and every other use
 // of name only appends to it (`name << x`) or reads its length. Then the buffer
 // that the function returns is new, whatever its elements are.
 fn (mut tc TypeChecker) ownership_returned_local_fresh_buffer(decl flat.Node, value flat.NodeId, path []flat.NodeId) bool {
-	id := tc.ownership_unwrap_expr(value)
+	id := tc.ownership_copied_slice_base(value, path) or { tc.ownership_unwrap_expr(value) }
 	if !tc.valid_node_id(id) {
 		return false
 	}
@@ -719,13 +719,31 @@ fn (mut tc TypeChecker) ownership_returned_local_fresh_buffer(decl flat.Node, va
 	return decls == 1 && fresh
 }
 
+// ownership_copied_slice_base gives the array of `name[a..b]`, the value of a return in the
+// function `path.last()`. With -autofree the return copies the slice. A `@[manualfree]` function
+// and an `unsafe { ... }` value return the slice itself.
+fn (tc &TypeChecker) ownership_copied_slice_base(value flat.NodeId, path []flat.NodeId) ?flat.NodeId {
+	if !tc.autofree_mode || path.len == 0 || !tc.valid_node_id(value) { return none }
+	node := tc.a.node(value)
+	if node.kind != .index || node.value != 'range' || node.children_count == 0
+		|| tc.declaration_has_attribute(path.last(), 'manualfree') {
+		return none
+	}
+	base := tc.a.child(node, 0)
+	if tc.a.node(base).kind != .ident || unalias_type(tc.resolve_type(base)) !is Array {
+		return none
+	}
+	return base
+}
+
 // ownership_returned_local_array_is_independent reports `return name`, where name is a local
 // array with its own buffer, and each element in it has its own storage too.
 fn (mut tc TypeChecker) ownership_returned_local_array_is_independent(decl flat.Node, value flat.NodeId, typ Type, path []flat.NodeId) bool {
 	if typ !is Array || !tc.ownership_returned_local_fresh_buffer(decl, value, path) {
 		return false
 	}
-	name := tc.a.node(tc.ownership_unwrap_expr(value)).value
+	id := tc.ownership_copied_slice_base(value, path) or { tc.ownership_unwrap_expr(value) }
+	name := tc.a.node(id).value
 	for i in 0 .. decl.children_count {
 		if !tc.ownership_local_elements_are_independent(tc.a.child(&decl, i), name, typ, path) {
 			return false
@@ -765,8 +783,8 @@ fn (mut tc TypeChecker) ownership_local_elements_are_independent(id flat.NodeId,
 
 // ownership_local_buffer_uses checks each mention of the local name below id:
 // its one declaration (which must be a new array buffer), `name << x`,
-// `name.len` and `return name`. Any other mention may share or replace the
-// buffer.
+// `name.len`, `return name` and a return of a copied slice of it. Any other
+// mention may share or replace the buffer.
 fn (mut tc TypeChecker) ownership_local_buffer_uses(id flat.NodeId, name string, path []flat.NodeId, mut decls int, mut fresh bool) bool {
 	if !tc.valid_node_id(id) {
 		return true
@@ -803,6 +821,20 @@ fn (mut tc TypeChecker) ownership_local_buffer_uses(id flat.NodeId, name string,
 		.return_stmt {
 			if node.children_count == 1 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
 				return true
+			}
+			if node.children_count == 1 {
+				value := tc.a.child(node, 0)
+				if base := tc.ownership_copied_slice_base(value, path) {
+					if tc.ownership_expr_names_local(base, name) {
+						slice := tc.a.node(value)
+						for i in 1 .. slice.children_count {
+							if !tc.ownership_local_buffer_uses(tc.a.child(slice, i), name, path, mut decls, mut fresh) {
+								return false
+							}
+						}
+						return true
+					}
+				}
 			}
 		}
 		else {}
