@@ -43,7 +43,7 @@ Registering with a coding agent:
   v mcp uninstall opencode        remove it again
   v mcp uninstall --all           remove it from every client that has it
 
-  Clients: opencode, claude-code, cursor, vscode, zed, gemini.
+  Clients: opencode, claude-code, cursor, vscode, zed, gemini, antigravity, atomcode.
 
   Nothing is written without a client name. The file is edited where it already
   is, so a commented or trailing-comma configuration is reported rather than

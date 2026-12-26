@@ -122,6 +122,7 @@ fn json_string_array(values []string) string {
 // Zed: https://zed.dev/docs/ai/mcp and its paths::config_dir implementation
 // Gemini CLI: https://geminicli.com/docs/tools/mcp-server/
 // Antigravity: https://antigravity.google/docs/mcp
+// AtomCode: https://atomcode.atomgit.com/docs/en/mcp.html (checked 2026-12-27)
 // Custom profiles and client-specific path overrides may use other files.
 fn harnesses() []Harness {
 	home := os.home_dir()
@@ -194,6 +195,14 @@ fn harnesses() []Harness {
 			user:    os.join_path(home, '.gemini', 'config', 'mcp_config.json')
 			project: os.join_path('.agents', 'mcp_config.json')
 			key:     'mcpServers'
+		},
+		Harness{
+			name:  'atomcode'
+			label: 'AtomCode'
+			// Its project file is Claude Code's `.mcp.json`, so there is no
+			// separate one to handle here.
+			user:  os.join_path(home, '.atomcode', 'mcp.json')
+			key:   'mcpServers'
 		},
 	]
 }

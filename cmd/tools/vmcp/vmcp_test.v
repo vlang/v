@@ -1755,6 +1755,16 @@ fn test_antigravity_uses_its_own_mcp_config_files() {
 	assert entry.contains('"args": ["mcp", "serve"]'), entry
 }
 
+fn test_atomcode_has_a_user_file_and_no_project_file_of_its_own() {
+	h := find_harness('atomcode') or { panic('atomcode is missing') }
+	assert h.key == 'mcpServers'
+	assert h.user.replace('\\', '/').ends_with('.atomcode/mcp.json'), h.user
+	assert !h.has_project_scope()
+	entry := h.entry('/usr/bin/v', ['mcp', 'serve'])
+	assert entry.contains('"command": "/usr/bin/v"'), entry
+	assert entry.contains('"args": ["mcp", "serve"]'), entry
+}
+
 fn test_a_windows_executable_keeps_its_backslashes() {
 	cursor := find_harness('cursor') or { panic('cursor is missing') }
 	entry := cursor.entry('C:\\Users\\me\\v.exe', ['mcp'])

@@ -221,6 +221,7 @@ scope restrictions and identifies files that the installer will not create.
 | Zed | `<zed>/settings.json` | not handled | `context_servers` |
 | Gemini CLI | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` |
 | Antigravity | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` |
+| AtomCode | `~/.atomcode/mcp.json` | not handled | `mcpServers` |
 
 `<config>` is the platform config directory: `%APPDATA%` on Windows,
 `~/Library/Application Support` on macOS, and `$XDG_CONFIG_HOME` (default
@@ -244,6 +245,10 @@ user-level settings file is handled, so `v mcp install zed --project` says so
 rather than picking a path, and a missing Zed settings file is reported rather
 than created: it holds every other Zed setting too, so it is only ever added to.
 A missing file for any other client is created with the entry in it.
+
+AtomCode has no project file of its own. It reads the `.mcp.json` that
+`v mcp install claude-code --project` writes, once the project is trusted with
+`/mcp trust` in AtomCode, so `v mcp install atomcode` handles only the user file.
 
 ### What it will not do
 
