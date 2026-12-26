@@ -19,7 +19,21 @@ fn test_thread_signal_stack_cleanup() ! {
 #include <errno.h>
 #include <signal.h>
 #include <sys/mman.h>
-#include <unistd.h>
+
+// Check the exact mapping released. Darwin can report success from mincore
+// even for an unmapped range.
+static void* registered_base;
+static size_t registered_size;
+static int release_count;
+static int checked_munmap(void* base, size_t size) {
+	assert(base == registered_base);
+	assert(size == registered_size);
+	int rc = munmap(base, size);
+	assert(rc == 0);
+	release_count++;
+	return rc;
+}
+#define munmap checked_munmap
 
 // Exercise the real Darwin syscall on macOS, and its stricter disable request on Linux.
 #if defined(__linux__)
@@ -34,18 +48,22 @@ static int checked_sigaltstack(const stack_t* ss, stack_t* old) {
 #endif
 #include "segfault_handler_nix.c"
 #undef sigaltstack
+#undef munmap
 
 int main(void) {
 	void* stack = v_thread_signal_stack_enter(NULL, 0);
 	assert(stack != NULL);
+	stack_t registered;
+	assert(sigaltstack(NULL, &registered) == 0);
+	assert(!(registered.ss_flags & SS_DISABLE));
+	assert(registered.ss_sp == stack);
+	registered_base = registered.ss_sp;
+	registered_size = registered.ss_size;
 	v_thread_signal_stack_leave(stack);
 	stack_t current;
 	assert(sigaltstack(NULL, &current) == 0);
 	assert(current.ss_flags & SS_DISABLE);
-	unsigned char vec;
-	errno = 0;
-	assert(mincore(stack, (size_t)sysconf(_SC_PAGESIZE), (void*)&vec) == -1);
-	assert(errno == ENOMEM);
+	assert(release_count == 1);
 	return 0;
 }
 ')!
