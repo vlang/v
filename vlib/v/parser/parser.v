@@ -12735,6 +12735,61 @@ fn (mut p Parser) expr_with_lhs(first flat.NodeId, min_bp token.BindingPower) fl
 	return p.expr_with_lhs_context(first, min_bp, false, false, false, false)
 }
 
+// A statement starting with an identifier treats `<<` as append, whose right
+// side is the whole expression. In a value branch only the final statement
+// yields a value, so it uses ordinary shift precedence. Earlier appends, and
+// branches of statement-form if/match/unsafe, retain their statement grammar.
+fn (mut p Parser) value_branch(id flat.NodeId) flat.NodeId {
+	if int(id) < 0 {
+		return id
+	}
+	node := p.a.node(id)
+	match node.kind {
+		.if_expr, .match_stmt {
+			for i in 1 .. node.children_count {
+				p.value_branch(p.a.child(node, i))
+			}
+		}
+		.block, .match_branch, .expr_stmt {
+			if node.children_count > 0 {
+				p.value_branch(p.a.child(node, node.children_count - 1))
+			}
+		}
+		.infix {
+			if node.op == .left_shift {
+				p.restore_shift_precedence(id)
+			}
+		}
+		else {}
+	}
+	return id
+}
+
+// Rotate a << (b op c) to (a << b) op c down the unparenthesized left
+// spine. Only exponentiation binds more tightly than shift. Reuse both
+// nodes so each child still precedes its parent in the flat tree.
+fn (mut p Parser) restore_shift_precedence(id flat.NodeId) {
+	mut shift_id := id
+	for {
+		shift := p.a.node(shift_id)
+		rhs_id := p.a.child(shift, 1)
+		rhs := p.a.node(rhs_id)
+		if rhs.kind != .infix || rhs.op == .power || rhs.children_count != 2 {
+			break
+		}
+		lhs := p.a.child(shift, 0)
+		middle := p.a.child(rhs, 0)
+		p.a.nodes[int(shift_id)].op = rhs.op
+		p.a.children[shift.children_start] = rhs_id
+		p.a.children[shift.children_start + 1] = p.a.child(rhs, 1)
+		p.a.nodes[int(rhs_id)].op = .left_shift
+		p.a.nodes[int(rhs_id)].pos = token.new_span(shift.pos.id, shift.pos.offset, p.a.node(middle).pos.end)
+		p.a.children[rhs.children_start] = lhs
+		p.a.children[rhs.children_start + 1] = middle
+		shift_id = rhs_id
+	}
+}
+
 fn (mut p Parser) stmt_expr() flat.NodeId {
 	is_stmt_ident := p.tok_can_be_decl_name()
 	lhs := p.prefix_expr(false)
@@ -14765,13 +14820,13 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			return p.add(flat.NodeKind.empty)
 		}
 		.key_if {
-			return p.if_stmt()
+			return p.value_branch(p.if_stmt())
 		}
 		.key_match {
 			if p.keyword_token_is_ident_expr() {
 				return p.keyword_ident_expr()
 			}
-			return p.match_stmt(stop_at_struct_field)
+			return p.value_branch(p.match_stmt(stop_at_struct_field))
 		}
 		.key_fn {
 			return p.fn_literal()
@@ -14897,7 +14952,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 		.key_unsafe {
 			unsafe_start := p.span_start()
 			p.next()
-			return p.unsafe_block_stmt(unsafe_start)
+			return p.value_branch(p.unsafe_block_stmt(unsafe_start))
 		}
 		.ellipsis {
 			// spread: ...expr

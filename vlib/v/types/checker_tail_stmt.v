@@ -633,6 +633,9 @@ fn (tc &TypeChecker) expr_is_nested_value_tail(stmt_id flat.NodeId) bool {
 		parent := tc.checked_node(parent_id) or { return false }
 		match parent.kind {
 			.block, .match_branch {
+				if parent.kind == .block && parent.value == 'unsafe' {
+					passed_branch = true
+				}
 				if parent.children_count == 0
 					|| tc.a.child(parent, parent.children_count - 1) != current {
 					return false
