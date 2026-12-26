@@ -9,7 +9,7 @@ mut:
 }
 
 // select is used internally by V's ORM for processing `SELECT ` queries
-pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
+pub fn (db &DB) select(config orm.SelectConfig, data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
 	where_with_tenant := orm.apply_tenant_filter(config.table, where)
 	$if trace_orm_where ? {
 		eprintln('> sqlite.select: where.fields.len = ${where.fields.len}')
@@ -86,14 +86,14 @@ pub fn (mut db DB) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][
 // sql stmt
 
 // insert is used internally by V's ORM for processing `INSERT ` queries
-pub fn (db DB) insert(table orm.Table, data orm.QueryData) ! {
+pub fn (db &DB) insert(table orm.Table, data orm.QueryData) ! {
 	query, converted_data :=
 		orm.orm_stmt_gen(.sqlite, table, '`', .insert, true, '?', 1, data, orm.QueryData{})
 	sqlite_stmt_worker(db, query, converted_data, orm.QueryData{})!
 }
 
 // update is used internally by V's ORM for processing `UPDATE ` queries
-pub fn (db DB) update(table orm.Table, data orm.QueryData, where orm.QueryData) ! {
+pub fn (db &DB) update(table orm.Table, data orm.QueryData, where orm.QueryData) ! {
 	where_with_tenant := orm.apply_tenant_filter(table, where)
 	query, _ := orm.orm_stmt_gen(.sqlite, table, '`', .update, true, '?', 1, data,
 		where_with_tenant)
@@ -101,7 +101,7 @@ pub fn (db DB) update(table orm.Table, data orm.QueryData, where orm.QueryData) 
 }
 
 // delete is used internally by V's ORM for processing `DELETE ` queries
-pub fn (db DB) delete(table orm.Table, where orm.QueryData) ! {
+pub fn (db &DB) delete(table orm.Table, where orm.QueryData) ! {
 	where_with_tenant := orm.apply_tenant_filter(table, where)
 	query, _ := orm.orm_stmt_gen(.sqlite, table, '`', .delete, true, '?', 1, orm.QueryData{},
 		where_with_tenant)
@@ -109,7 +109,7 @@ pub fn (db DB) delete(table orm.Table, where orm.QueryData) ! {
 }
 
 // last_id is used internally by V's ORM for post-processing `INSERT ` queries
-pub fn (db DB) last_id() int {
+pub fn (db &DB) last_id() int {
 	query := 'SELECT last_insert_rowid();'
 
 	return db.q_int(query) or { 0 }
@@ -118,7 +118,7 @@ pub fn (db DB) last_id() int {
 // DDL (table creation/destroying etc)
 
 // create is used internally by V's ORM for processing table creation queries (DDL)
-pub fn (db DB) create(table orm.Table, fields []orm.TableField) ! {
+pub fn (db &DB) create(table orm.Table, fields []orm.TableField) ! {
 	query := orm.orm_table_gen(.sqlite, table, '`', true, 0, fields, sqlite_type_from_v, false) or {
 		return err
 	}
@@ -126,13 +126,13 @@ pub fn (db DB) create(table orm.Table, fields []orm.TableField) ! {
 }
 
 // drop is used internally by V's ORM for processing table destroying queries (DDL)
-pub fn (db DB) drop(table orm.Table) ! {
+pub fn (db &DB) drop(table orm.Table) ! {
 	query := 'DROP TABLE `${table.name}`;'
 	sqlite_stmt_worker(db, query, orm.QueryData{}, orm.QueryData{})!
 }
 
 // execute runs a raw SQL query and returns result rows as driver-agnostic orm.Row values.
-pub fn (db DB) execute(query string) ![]orm.Row {
+pub fn (db &DB) execute(query string) ![]orm.Row {
 	rows := db.exec(query)!
 	return rows.map(orm.Row{ vals: it.vals, names: it.names })
 }
@@ -177,7 +177,7 @@ pub fn (mut db DB) orm_release_savepoint(name string) ! {
 // helper
 
 // Executes query and bind prepared statement data directly
-fn sqlite_stmt_worker(db DB, query string, data orm.QueryData, where orm.QueryData) ! {
+fn sqlite_stmt_worker(db &DB, query string, data orm.QueryData, where orm.QueryData) ! {
 	$if trace_sqlite ? {
 		eprintln('> sqlite_stmt_worker query: "${query}"')
 	}
