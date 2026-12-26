@@ -15325,21 +15325,14 @@ pub fn run(args []string) {
 	}
 	prefs.supports_inline_asm = is_checker_fixture || (backend == 'fastc' && c_only
 		&& target.arch in ['amd64', 'arm64'])
+	requested_backend := backend
 	if prefs.backend_source != '' {
-		// `bin_file` is the requested output. `output_file` has already been
-		// rewritten to a `.c` intermediate for non-C backends.
-		run_path := run_inprocess_backend(prefs, bin_file, input_file, backend_explicit)
-		if should_run {
-			if run_path == '' {
-				eprintln('`-backend-source` did not produce an executable to run')
-				exit(1)
-			}
-			run_result := run_binary(run_path, run_args, remove_binary_after_run)
-			if run_result != 0 {
-				exit(run_result)
-			}
-		}
-		return
+		check_inprocess_backend_request(backend, backend_explicit, bin_file)
+		// The backend consumes the flat AST the C generator would receive, so
+		// the rest of the front end runs as a C build. The backend itself runs
+		// after the front end, before code generation.
+		backend = 'c'
+		prefs.backend = 'c'
 	}
 	if require_allocator && backend != 'c' {
 		eprintln('-explicit-alloc: allocator contexts require the C backend')
@@ -15754,6 +15747,7 @@ pub fn run(args []string) {
 	// cross-module inlining, especially builtin array reads and writes. Cached
 	// native module objects cannot participate in that optimization, even with LTO.
 	cache_candidate_enabled := pref.c_std_version(prefs.c_std) !in [89, 90]
+		&& prefs.backend_source == ''
 		&& backend == 'c' && !c_only && !no_cache && !no_skip_unused && !is_prod
 		&& !no_builtin && !parallel_cc && !keep_c && !backend_explicit
 		&& !print_watched_files && dump_files == '' && dependency_map_file == ''
@@ -15872,6 +15866,7 @@ pub fn run(args []string) {
 		&& prefs.hot_fn.len == 0 && !c_only && !is_o && !is_shared && !is_test_command && !is_debug && !race
 		&& !is_v_test_file(input_file, backend, target)
 		&& !show_cc && !show_c_output && !keep_c && dump_files == '' && dependency_map_file == ''
+		&& prefs.backend_source == ''
 		&& v_unchanged_build_cache_opted_in(os.args, os.getenv(v_internal_restart_env) == '1')
 	unchanged_build_c_compiler := if backend == 'arm64' {
 		arm64_c_compiler(c_compiler)
@@ -16294,6 +16289,7 @@ pub fn run(args []string) {
 		}
 	}
 	// Count explicit -file-list inputs, but not compiler-provided preludes.
+	backend_user_file_count := user_files.len
 	if user_files.len == 0 && !parser_diagnostics_already_printed {
 		message := 'no V source files were found in directory `${input_file}` for this target'
 		severity := if effective_warns_are_errors { 'error:' } else { 'warning:' }
@@ -16829,6 +16825,7 @@ pub fn run(args []string) {
 	}
 
 	crun_may_reuse := native_compiler_cacheable && (is_crun || is_direct_vsh) && should_run && !explicit_output
+		&& prefs.backend_source == ''
 	refresh_project_flags := v_cache_refresh_project_flags() or {
 		eprintln('error reading module cache refresh flags: ${err}')
 		exit(1)
@@ -18944,6 +18941,22 @@ pub fn run(args []string) {
 			print_native_fallbacks(native_fallback_lines, native_fallback_counts, show_test_stats,
 				verbose)
 		}
+	}
+	if prefs.backend_source != '' {
+		// Restore the requested backend name before passing the checked AST to it.
+		prefs.backend = requested_backend
+		run_path := run_inprocess_backend(prefs, bin_file, input_file, a, user_files[..backend_user_file_count])
+		if should_run {
+			if run_path == '' {
+				eprintln('`-backend-source` did not produce an executable to run')
+				exit(1)
+			}
+			run_result := run_binary(run_path, run_args, remove_binary_after_run)
+			if run_result != 0 {
+				exit(run_result)
+			}
+		}
+		return
 	}
 	if backend == 'wasm' {
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {

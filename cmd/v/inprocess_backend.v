@@ -37,6 +37,10 @@ fn backend_source_dir(args []string) string {
 			i++
 			continue
 		}
+		if arg in ['-prof', '-profile'] {
+			i += if profile_option_consumes_value(args, i) { 2 } else { 1 }
+			continue
+		}
 		if arg == '-cf' || pref.option_may_consume_value(arg) {
 			i += 2
 			continue
@@ -60,6 +64,10 @@ fn module_search_path_spec(args []string) string {
 		if arg.starts_with('-path=') {
 			spec = arg.all_after('=')
 			i++
+			continue
+		}
+		if arg in ['-prof', '-profile'] {
+			i += if profile_option_consumes_value(args, i) { 2 } else { 1 }
 			continue
 		}
 		if arg == '-cf' || pref.option_may_consume_value(arg) {
@@ -99,6 +107,7 @@ fn launch_inprocess_backend(args []string) {
 			exit(1)
 		}
 	}
+	// Arguments after the program belong to it, even if they look like flags.
 	compiler_args := compiler_args_before_program(args)
 	source_dir := os.real_path(backend_source_dir(compiler_args))
 	if !os.is_dir(source_dir) {
@@ -129,8 +138,13 @@ fn launch_inprocess_backend(args []string) {
 	// The helper is a single-shot compiler build, so use the same cheap
 	// allocation settings as the other on-demand compilers. The source hash is
 	// part of the arguments so the tool cache identity follows the content.
-	build_args := ['-d', inprocess_backend_definition, '-d', 'inprocess_backend_source_id=${id}',
+	mut build_args := ['-d', inprocess_backend_definition, '-d', 'inprocess_backend_source_id=${id}',
 		'-path', path_spec, '-gc', 'none', '-prealloc']
+	// Include the checker in the same helper. Launching a separate ownership
+	// compiler would discard this registry and launch another backend helper.
+	if ownership_compiler_is_required(compiler_args) {
+		build_args << ['-d', 'ownership']
+	}
 	launch_optional_compiler(vexe, vroot, 'v3_backend', 'in-process backend', build_args, args)
 }
 

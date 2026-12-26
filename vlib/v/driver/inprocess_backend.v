@@ -6,6 +6,7 @@ module driver
 
 import os
 import v.backend
+import v.flat
 import v.pref
 
 $if inprocess_backend ? {
@@ -16,11 +17,9 @@ $if inprocess_backend ? {
 // `-backend-source` never replaces them.
 const builtin_backend_names = ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval']
 
-// run_inprocess_backend runs the backend registered by `-backend-source`. It
-// returns the path of the executable it produced, or '' when the request asked
-// for a raw artifact (`.c`, `.o`, `.s`) that cannot be run.
-fn run_inprocess_backend(prefs &pref.Preferences, output_file string, input_file string, backend_explicit bool) string {
-	name := prefs.backend
+// check_inprocess_backend_request validates a `-backend-source` request before
+// the front end runs. The backend itself runs after it, on the checked AST.
+fn check_inprocess_backend_request(name string, backend_explicit bool, output_file string) {
 	if name in builtin_backend_names {
 		eprintln('`-backend-source` registers an in-process backend; select it with `-b <name>`, not the builtin backend `${name}`')
 		exit(1)
@@ -33,10 +32,17 @@ fn run_inprocess_backend(prefs &pref.Preferences, output_file string, input_file
 		eprintln('`-backend-source` does not support writing to stdout')
 		exit(1)
 	}
+}
+
+// run_inprocess_backend runs the backend registered by `-backend-source` on
+// the program's checked flat AST. It returns the path of the executable it
+// produced, or '' when the request asked for a raw artifact (`.c`, `.o`, `.s`)
+// that cannot be run.
+fn run_inprocess_backend(prefs &pref.Preferences, output_file string, input_file string, ast &flat.FlatAst, user_files []string) string {
 	output_path := inprocess_backend_output_path(prefs, output_file, input_file)
 	$if inprocess_backend ? {
 		return run_registered_backend(inprocess_backend_registry.registered_backends(), prefs,
-			output_path)
+			output_path, ast, user_files)
 	} $else {
 		eprintln('this compiler was not built with `-backend-source` support')
 		eprintln('Run it through the `v` launcher, which builds a compiler for the requested backend.')
@@ -52,7 +58,7 @@ fn check_backend_version(name string, version int) ! {
 
 // run_registered_backend selects the requested backend from the registered
 // list, checks it against the request, and installs what it generates.
-fn run_registered_backend(registered []backend.Backend, prefs &pref.Preferences, output_path string) string {
+fn run_registered_backend(registered []backend.Backend, prefs &pref.Preferences, output_path string, ast &flat.FlatAst, user_files []string) string {
 	mut selected := -1
 	for i, candidate in registered {
 		if candidate.name() == prefs.backend {
@@ -84,6 +90,8 @@ fn run_registered_backend(registered []backend.Backend, prefs &pref.Preferences,
 		// address-of check cannot see that through the reference parameter.
 		prefs:       unsafe { prefs }
 		output_path: output_path
+		ast:         ast
+		user_files:  user_files
 	}
 	artifact := registered_backend.generate(&ctx) or {
 		eprintln('backend `${name}` failed: ${err.msg()}')
