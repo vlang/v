@@ -294,6 +294,103 @@ pub fn cycle(a string, b string, c string) bool
 	}
 }
 
+fn test_array_loops_over_if_and_match() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn fixed(flag bool) {
+	mut a := [1, 2]!
+	mut b := [3, 4]!
+	mut choose := flag
+	mut total := 0
+	for x in (if choose { a } else { b }) {
+		choose = !choose
+		a[1] = 7
+		b[1] = 8
+		total += x
+	}
+	assert total == if flag { 3 } else { 7 }
+}
+pub fn pick(key int) {
+	mut k := key
+	mut total := 0
+	for x in match k { 0 { [1, 2] } else { [4, 5, 6] } } {
+		total += x
+		k = 1
+	}
+	assert total == if key == 0 { 3 } else { 15 }
+	mut count := 0
+	for _ in if key == 0 { [1] } else { [2, 3] } { count++ }
+	assert count == if key == 0 { 1 } else { 2 }
+}
+pub fn symbolic(key int, a []int, b []int) {
+	for i, x in match key { 0 { a } else { b } } {
+		if key == 0 { assert x == a[i] } else { assert x == b[i] }
+	}
+}
+pub fn writes(flag bool) {
+	mut a := [1, 2]
+	mut b := [3, 4, 5]
+	mut n := 0
+	for i, _ in if flag { a } else { b } {
+		a[0] = i
+		b[0] = i
+		n++
+	}
+	assert n == if flag { 2 } else { 3 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('selected_array.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['fixed', 'pick', 'symbolic', 'writes'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_selected_array_loops_check_shared_writes_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn shared_buffer(flag bool) {
+	mut a := [1, 2]
+	mut b := [3, 4]
+	for i, x in if flag { a } else { b } {
+		a[1] = 7
+		b[1] = 8
+		if i == 1 { assert x == 2 || x == 4 }
+	}
+}
+pub fn bounds(key int, a []int) {
+	for _ in match key { 0 { [a[0]] } else { [2] } } {}
+}
+pub fn wrong(flag bool) {
+	for x in if flag { [1]! } else { [2]! } { assert x == 1 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('selected_array.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'bounds' {
+					'element index is in bounds'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds', 'shared_buffer', 'wrong']
+	}
+}
+
 fn test_string_loop_selects_a_branch_once() ! {
 	config := sequence_solver() or { return }
 	source := "pub fn choose(flag bool) {

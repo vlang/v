@@ -134,6 +134,9 @@ A loop over `a + b` captures the joined bytes once. Parentheses around the
 expression preserve that behavior, as shown in `check_joined_string`.
 An `if` or `match` expression selects a string once before the loop. Changing the
 condition in the body leaves the selected string unchanged.
+The same selection rule applies to arrays. The loop gets a copy of a fixed array.
+A dynamic array can share its elements with the source, so the verifier keeps the
+length but treats elements as unknown when the loop might write shared memory.
 
 ```v shared
 module properties
@@ -200,6 +203,27 @@ pub fn check_selected_string(flag bool) {
 		count++
 	}
 	assert count == if flag { 2 } else { 0 }
+}
+
+pub fn check_selected_arrays(flag bool, a []int, b []int) {
+	mut left := [1, 2]!
+	right := [3, 4]!
+	for i, x in if flag { left } else { right } {
+		left[1] = 9
+		if i == 1 {
+			assert x == if flag { 2 } else { 4 }
+		}
+	}
+	for i, x in match flag {
+		true { a }
+		else { b }
+	} {
+		if flag {
+			assert x == a[i]
+		} else {
+			assert x == b[i]
+		}
+	}
 }
 ```
 

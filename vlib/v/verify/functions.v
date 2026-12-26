@@ -490,6 +490,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.err_scopes = []ErrScope{}
 	g.jump_scopes = []JumpScope{}
 	g.array_ranges = map[string]ArrayRange{}
+	g.sequence_bounds = map[string]int{}
 	g.snapshots = map[string]Value{}
 	g.read_scope = ''
 	g.it_scope = ''

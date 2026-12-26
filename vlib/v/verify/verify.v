@@ -164,8 +164,6 @@ struct Value {
 	length       string
 	fixed_length int = -1
 	text_parts   int
-	// Upper bound for loop expansion when the arms have different byte lengths.
-	text_bound int = -1
 }
 
 struct Binding {
@@ -319,6 +317,10 @@ mut:
 	snapshot_roots map[string]bool
 	// The array that the innermost `for x in array` loop iterates.
 	loop_array_owner string
+	// Arms of a match used directly as a loop iterable.
+	loop_match_arms []flat.NodeId
+	// Expansion limits keyed by the selected length, independent of buffer writes.
+	sequence_bounds map[string]int
 	// Original bounds of the innermost checked string slice loop.
 	loop_slice StringSliceLoop
 	// The operands captured by the innermost loop over a concatenation.
