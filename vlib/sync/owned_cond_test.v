@@ -4,24 +4,21 @@ module main
 
 import sync
 
-fn test_owned_cond_borrows_mutex() {
-	guard := sync.new_owned_mutex()
-	m := guard.get()
+fn test_owned_cond_scope() {
 	for _ in 0 .. 10 {
-		owner := sync.new_owned_cond(m)
+		owner := sync.new_owned_cond()
+		m := owner.mutex()
 		c := owner.get()
 		m.lock()
 		c.signal()
 		c.broadcast()
 		m.unlock()
+		assert voidptr(m) == voidptr(owner.mutex())
 	}
-	m.lock()
-	m.unlock()
 }
 
 fn test_owned_cond_early_release() {
-	guard := sync.new_owned_mutex()
-	mut owner := sync.new_owned_cond(guard.get())
+	mut owner := sync.new_owned_cond()
 	owner.drop()
 	owner.drop()
 }
