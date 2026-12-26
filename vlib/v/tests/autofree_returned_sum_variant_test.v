@@ -356,7 +356,8 @@ fn test_autofree_returned_sum_variant_in_generic_containers() {
 	args << ['run', source]
 	out := os.exec(args)
 	assert out.exit_code == 0, out.output
-	assert without_markers(out.output) == expected, out.output
+	// The compiler first warns that LinkedList does not free its nodes without a GC.
+	assert ('\n' + without_markers(out.output)).ends_with('\n' + expected), out.output
 	// json2.encode only reads its argument, so the call must not copy it: the last call has one
 	// allocation for `jjj`.
 	os.setenv('VJOBS', '1', true)
