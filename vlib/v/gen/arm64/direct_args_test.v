@@ -119,3 +119,88 @@ fn test_descriptor_entry_names_are_stable() {
 	assert descriptor_entry(0) == 'l_v_descriptor_0'
 	assert descriptor_entry(7) == 'l_v_descriptor_7'
 }
+
+fn test_pair_argument_load_survives_earlier_argument_setup() {
+	for leading in [1, 6, 7, 8] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		pair := m.type_store.get_tuple([word, word])
+		callee := m.new_function('consume', 0)
+		caller := m.new_function('pass', 0)
+		block := m.add_block(caller, 'entry')
+		p := m.add_value(.argument, m.type_store.get_ptr(pair), 'p', 0)
+		m.func_add_param(caller, p)
+		val := m.add_instr(.load, block, pair, [p])
+		mut args := [m.add_value(.func_ref, 0, 'consume', callee)]
+		for i in 0 .. leading {
+			args << m.get_or_add_const(word, (i + 42).str())
+		}
+		args << val
+		m.add_instr(.call, block, 0, args)
+		m.add_instr(.ret, block, 0, [])
+		mut g := Gen.new(m)
+		g.gen_func(caller)
+		assert g.stack_slot(val) == none
+		// x0 now holds 42. Load through the saved pointer, even if the
+		// outgoing pair has to go on the stack.
+		assert g.stack_slot(p) != none
+		if leading <= 6 {
+			assert asm_ldp_offset(Reg(leading), Reg(leading + 1), Reg(9), 0) in g.text_words
+		} else {
+			assert asm_ldp_offset(Reg(8), Reg(9), Reg(9), 0) in g.text_words
+			assert asm_stp_offset(Reg(8), Reg(9), sp, 0) in g.text_words
+		}
+	}
+}
+
+fn test_pair_argument_keeps_snapshot_across_side_effects() {
+	for kind in ['store', 'call', 'atomic', 'external'] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		pair := m.type_store.get_tuple([word, word])
+		callee := m.new_function('consume', 0)
+		m.funcs[callee].is_c_extern = kind == 'external'
+		caller := m.new_function('pass', 0)
+		block := m.add_block(caller, 'entry')
+		p := m.add_value(.argument, m.type_store.get_ptr(pair), 'p', 0)
+		m.func_add_param(caller, p)
+		val := m.add_instr(.load, block, pair, [p])
+		match kind {
+			'store' {
+				m.add_instr(.store, block, 0, [m.get_or_add_const(pair, '0'), p])
+			}
+			'call' {
+				other := m.new_function('mutate', 0)
+				m.add_instr(.call, block, 0, [
+					m.add_value(.func_ref, 0, 'mutate', other),
+					p,
+				])
+			}
+			'atomic' { m.instrs[m.values[val].index].atomic_ord = .acquire }
+			else {}
+		}
+		m.add_instr(.call, block, 0, [m.add_value(.func_ref, 0, 'consume', callee), val])
+		m.add_instr(.ret, block, 0, [])
+		mut g := Gen.new(m)
+		g.gen_func(caller)
+		assert g.stack_slot(val) != none, kind
+	}
+}
+
+fn test_global_pair_load_uses_both_outgoing_registers() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	pair := m.type_store.get_tuple([word, word])
+	src := m.add_global('data', pair)
+	callee := m.new_function('consume', 0)
+	caller := m.new_function('pass', 0)
+	block := m.add_block(caller, 'entry')
+	val := m.add_instr(.load, block, pair, [src])
+	m.add_instr(.call, block, 0, [m.add_value(.func_ref, 0, 'consume', callee), val])
+	m.add_instr(.ret, block, 0, [])
+	mut g := Gen.new(m)
+	g.gen_func(caller)
+	assert g.stack_slot(val) == none
+	assert g.stack_size == 0
+	assert asm_ldp_offset(Reg(0), Reg(1), Reg(9), 0) in g.text_words
+}

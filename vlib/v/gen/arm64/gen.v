@@ -3933,6 +3933,25 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 						}
 						continue
 					}
+					if g.value_home_reg(arg_id) == indirect_arg_home {
+						// The allocator kept the original address live through call setup.
+						src := g.m.instrs[arg_val.index].operands[0]
+						base := Reg(g.load_val(src, 9))
+						if arg_reg + 2 <= 8 {
+							g.emit32(asm_ldp_offset(Reg(arg_reg), Reg(arg_reg + 1), base, 0))
+							arg_reg += 2
+						} else {
+							g.emit32(asm_ldp_offset(Reg(8), Reg(9), base, 0))
+							if stack_off < 512 {
+								g.emit32(asm_stp_offset(Reg(8), Reg(9), sp, i32(stack_off / 8)))
+							} else {
+								g.emit_store_sp(8, stack_off)
+								g.emit_store_sp(9, stack_off + 8)
+							}
+							stack_off += 16
+						}
+						continue
+					}
 					if g.is_string_struct_type(arg_type_id) {
 						if arg_reg + 2 <= 8 {
 							if off := g.stack_slot(arg_id) {

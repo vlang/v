@@ -48,7 +48,7 @@ const init_copy_home = 52
 // Constant string descriptors materialized at their uses.
 const literal_home = 53
 
-// A by-value call argument whose original address survives to the call.
+// A by-value call argument whose original address survives to call setup.
 const indirect_arg_home = 54
 
 // A narrow load can perform the following integer extension itself.
@@ -726,7 +726,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				if sv.index < g.param_uses.len {
 					g.param_uses[sv.index].needs_slot = true
 				}
-			} else {
+			} else if sv.kind != .global {
 				index := g.regalloc_interval_index(src)
 				if index < 0 { continue }
 				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
@@ -1236,14 +1236,16 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 		size := g.m.type_size(load.typ)
 		if size <= 256 && size % 8 == 0 { return folded_copy_home }
 	}
-	// A large parameter read in place arrives as a pointer argument; its
-	// bytes can be passed on the same way as any other unchanged source.
-	if src.kind !in [.instruction, .argument] || g.ptr_elem_type(load.operands[0]) != load.typ
-		|| g.m.type_align(load.typ) > 16 {
+	// A complete pair can load directly into the outgoing registers.
+	// Keep the specialized string and SIMD argument paths slot-based.
+	size := g.m.type_size(load.typ)
+	if src.kind !in [.instruction, .argument, .global] || g.ptr_elem_type(load.operands[0]) != load.typ
+		|| g.m.type_align(load.typ) > 16 || load.atomic_ord != .not_atomic {
 		return none
 	}
 	local := src.kind == .instruction && g.m.instrs[src.index].op == .alloca
-	if !local && (!g.is_large_struct_type(load.typ) || g.m.type_size(load.typ) % 8 != 0) {
+	if !local && (size % 8 != 0 || (src.kind == .global && size != 16)
+		|| (size == 16 && g.is_string_struct_type(load.typ))) {
 		return none
 	}
 	if consumer.op == .call && consumer.operands.len > 1 && id in consumer.operands[1..] {
@@ -1252,6 +1254,9 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 			|| g.m.funcs[ref.index].is_c_extern {
 			return none
 		}
+		if !local && size == 16 {
+			if _ := simd_intrinsic_op(ref.name) { return none }
+		}
 	} else if consumer.op != .ret || !local {
 		return none
 	}
@@ -1259,8 +1264,9 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 		v := g.m.values[ids[i]]
 		if v.kind != .instruction { return none }
 		op := g.m.instrs[v.index]
-		if op.op !in [.alloca, .load, .get_element_ptr, .bitcast, .trunc, .sext, .zext,
-			.inline_string_init, .add, .sub, .mul, .shl, .lshr, .ashr, .and_, .or_, .xor] || id in op.operands {
+		if op.atomic_ord != .not_atomic || op.op !in [.alloca, .load, .get_element_ptr, .bitcast,
+			.trunc, .sext, .zext, .inline_string_init, .add, .sub, .mul, .shl, .lshr, .ashr, .and_,
+			.or_, .xor] || id in op.operands {
 			return none
 		}
 	}
