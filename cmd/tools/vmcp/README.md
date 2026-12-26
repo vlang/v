@@ -89,12 +89,51 @@ untouched, including when `write: true` is requested.
 `v_rename_symbol` includes named struct initializer and update keys, so renaming a
 field also updates values initialized with that field name.
 
-Every installed help text is listed as a readable `v://help/<topic>` resource.
-The `v://help/{topic}` template describes those same registered topics.
+## Resources
+
+`v mcp serve` publishes MCP resources beside its tools. `--resource SPEC`
+(repeatable) selects the built-in ones: `SPEC` is a URI glob where `*` and `?`
+match any characters, including `/`. A bare token without `://` is shorthand
+for `v://help/<token>`. `all` selects every candidate and `none` selects
+nothing.
+
+| URI | What |
+| --- | --- |
+| `v://version` | the compiler version |
+| `v://help/<topic>` | a `v help` topic |
+| `v://docs/language` | the language reference, `doc/docs.md` |
+| `v://docs/<stem>` | another `doc/*.md` file, such as `v://docs/upcoming` |
+
+The default is `v://version`, `v://help/*` and `v://docs/language`. The
+`v://docs/<stem>` entries are not in it, so opt in with
+`--resource 'v://docs/*'`. Every installed help text is listed as a readable
+`v://help/<topic>` resource, and the `v://help/{topic}` template describes
+those same registered topics; the template is published only when at least one
+help topic is exposed. `--no-resources` is the same as `--resource none`, and
+combining it with `--resource` is an error.
+
+`--docs SPEC` (repeatable) exposes workspace files as
+`v://project/<relative-path>`. `SPEC` is a workspace-relative file, directory
+or glob (`*`, `?`, `**`). It is opt-in: no workspace documents are exposed by
+default. Wildcards, and a directory (which expands to `dir/**`), skip
+leading-dot files; name one explicitly to serve it. Absolute paths or paths
+containing `..` are rejected.
+
+```sh
+v mcp serve --resource 'v://version'
+v mcp serve --resource 'v://docs/*'
+v mcp serve --docs 'docs/**/*.md'
+v mcp serve --docs docs --docs README.md
+v mcp serve --no-resources
+```
+
+The resource catalog is fixed at startup; file contents are read per request.
+An unmatched `--resource` pattern is a startup error, while an unmatched
+`--docs` spec only warns on stderr.
 
 The skills bundled with the compiler are published through the MCP Skills
-extension: `skills/list` enumerates them, and every skill file is readable as a
-`skill://<name>/<path>` resource. `resources/directory/read` lists a skill
+extension: `skills/list` enumerates them, and every skill file is readable as
+a `skill://<name>/<path>` resource. `resources/directory/read` lists a skill
 directory's direct children.
 
 ## Server cards
@@ -152,13 +191,16 @@ client has to be told about it before its tools appear. `v mcp install` does
 that.
 
 ```sh
-v mcp install                   # print the entry for every client already present
-v mcp install opencode          # write it into that client's configuration
-v mcp install --project         # the project-level file rather than the user one
-v mcp install opencode --print  # print it, write nothing
-v mcp uninstall opencode        # remove it again
-v mcp uninstall --all           # remove it from every client that has it
+v mcp install                          # print the entry for every client already present
+v mcp install opencode                 # write it into that client's configuration
+v mcp install --project                # the project-level file rather than the user one
+v mcp install opencode --print         # print it, write nothing
+v mcp install opencode -- --read-only  # register `v mcp serve --read-only`
+v mcp uninstall opencode               # remove it again
+v mcp uninstall --all                  # remove it from every client that has it
 ```
+
+Everything after `--` is passed to the registered `mcp serve` command.
 
 Naming no client writes nothing, which is what makes `--print` the default
 shape rather than a flag to remember.

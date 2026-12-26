@@ -764,12 +764,14 @@ fn test_skills_lists_the_catalog_and_the_install_state() {
 }
 
 fn test_bundled_skills_are_published_as_resources() {
-	// register_resources registers every bundled skill through the Skills
-	// extension; a collision, a bad SKILL.md frontmatter or an unreadable file
-	// would fail here. The mcp module's own tests cover the served wire shape.
+	// register_selected_resources registers every bundled skill through the
+	// Skills extension; a collision, a bad SKILL.md frontmatter or an unreadable
+	// file would fail here. The mcp module's own tests cover the served wire
+	// shape.
 	ws := probe_workspace()
 	mut server := mcp.new_server(server_config(ws, ''))
-	register_resources(mut server, ws) or { panic(err) }
+	selection := parse_resource_selection([], [], false) or { panic(err) }
+	register_selected_resources(mut server, ws, selection) or { panic(err) }
 	assert skills.catalog(ws.vroot).len > 0
 }
 
@@ -1916,6 +1918,26 @@ fn test_print_keeps_scope_and_creation_restrictions() {
 	project := print_one(h, '', true)
 	assert project == 'test  ()\n  (no project-level file)\n', project
 	assert !os.exists(path)
+}
+
+// `--` hands the rest of the command line to `mcp serve` verbatim, so an
+// option the installer has never heard of still reaches the server.
+fn test_install_passes_serve_options_through() {
+	h := find_harness('opencode') or { panic('the opencode harness is missing') }
+	path := config_fixture('serveargs', '{"mcp":{}}')!
+	serve_args := ['--resource', 'v://help/test', '--docs', 'docs/**/*.md']
+	rendered := print_one(h, path, false, ...serve_args)
+	mut at := 0
+	for arg in serve_args {
+		found := rendered.index_after(arg, at) or { -1 }
+		assert found >= 0, '${arg} is missing or out of order: ${rendered}'
+		at = found + arg.len
+	}
+	written_args := ['--resource', 'v://help/test']
+	write_entry(h, path, false, ...written_args)!
+	written := read_config(path)
+	assert written.contains('--resource'), written
+	assert written.contains('v://help/test'), written
 }
 
 fn test_server_entry_escapes_control_bytes() {
