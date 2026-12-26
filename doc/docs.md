@@ -14516,11 +14516,13 @@ and later changes start a background build of the project. Saving identical cont
 the build unless the last attempt failed. Repeated saves of identical contents
 do not delay a pending build. If those saves overlap parsing, the watcher checks the
 parsed source hashes from the compiler before installing the update. If verification
-fails, the watcher retries once. A second failure leaves the current code running
-until the next save.
+fails, the watcher retries once for that version of the source. A second failure
+leaves the current code running until the next save. An edit saved while the watcher
+waits to retry gets its own retry.
+
 If you change the source during compilation, the watcher asks the compiler to stop
-at the next stage boundary. It discards the
-superseded build and compiles the latest edits after saves settle. If an editor
+at the next stage boundary. It discards the superseded build and compiles the latest
+edits after saves settle. If an editor
 temporarily removes a watched file, the game keeps running the last working code
 and the watcher waits until all watched files are readable again.
 No `@[live]` annotation or explicit polling

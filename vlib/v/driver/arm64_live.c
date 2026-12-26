@@ -351,8 +351,8 @@ static void *watch_sources(void *unused) {
         fprintf(stderr, "[live] rebuilding\n");
         if (!posix_spawn(&pid, live_args[0], NULL, NULL, live_args, *_NSGetEnviron())) {
             pending = wait_for_build(pid, path, &status, request, verify);
-            // After a second mismatch keep running until the next save.
-            if (retrying && pending == retry_verification) pending = 0;
+            // An edit during the retry delay gets its own verification retry.
+            if (retrying && !dirty && pending == retry_verification) pending = 0;
             if (!pending && status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 FILE *f = fopen(path, "rb");
                 if (f) { ok = install(f); fclose(f); }
