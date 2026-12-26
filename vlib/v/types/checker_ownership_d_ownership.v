@@ -14864,6 +14864,55 @@ fn (mut tc TypeChecker) ownership_note_unowned_reassignment(lhs_name string, lhs
 	}
 }
 
+// ownership_local_array_can_drop limits element drops to a live, owned local.
+// A pointer, slice, parameter or indirect container can share another owner's elements.
+fn (mut tc TypeChecker) ownership_local_array_can_drop(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) || tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
+	base := tc.a.node(id)
+	if base.kind != .ident || tc.ownership_decl_frame_index(base.value) < 0
+		|| tc.ownership_borrowed_alias_source(base.value, false) != none
+		|| tc.ownership_live_drop_entry(base.value) == none {
+		return false
+	}
+	typ := unalias_type(tc.resolve_type(id))
+	return typ is Array || typ is ArrayFixed
+}
+
+fn (mut tc TypeChecker) ownership_index_assign_target_is_owned_array(lhs_id flat.NodeId) bool {
+	lhs := tc.a.node(lhs_id)
+	return lhs.kind == .index && lhs.value != 'range' && lhs.children_count == 2
+		&& tc.ownership_local_array_can_drop(tc.a.child(lhs, 0))
+}
+
+// A clear has no assignment node. Record its receiver as the drop site so
+// lowering can consult the same whole-program alias check as an overwrite.
+fn (mut tc TypeChecker) ownership_note_array_clear(node flat.Node) {
+	if node.children_count != 1 {
+		return
+	}
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.value != 'clear' || callee.children_count != 1 {
+		return
+	}
+	base_id := tc.a.child(callee, 0)
+	if !tc.ownership_local_array_can_drop(base_id) {
+		return
+	}
+	typ := unalias_type(tc.resolve_type(base_id))
+	if typ is Array && tc.ownership_type_is_custom_drop_struct(typ.elem_type) {
+		elem := unalias_type(typ.elem_type).source_type_id()
+		mut st := tc.ownership_state()
+		st.field_drop_assigns[int(base_id)] = elem
+		tc.ownership_note_drop_types(st.cur_fn, [
+			OwnershipDropEntry{
+				type_name: elem
+			},
+		])
+	}
+}
+
 fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type Type, rhs_type Type, op flat.Op, assign_id flat.NodeId) {
 	if tc.ownership_effects_disabled() {
 		return
@@ -14889,7 +14938,9 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 		}
 		return
 	}
-	if tc.autofree_mode && tc.a.node(lhs_id).kind == .selector && tc.ownership_type_is_custom_drop_struct(lhs_type) {
+	if tc.autofree_mode && tc.ownership_type_is_custom_drop_struct(lhs_type)
+		&& (tc.a.node(lhs_id).kind == .selector
+			|| tc.ownership_index_assign_target_is_owned_array(lhs_id)) {
 		mut field_st := tc.ownership_state()
 		field_type := unalias_type(lhs_type).source_type_id()
 		field_st.field_drop_assigns[int(assign_id)] = field_type
@@ -20047,6 +20098,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		return
 	}
 	if tc.autofree_mode {
+		tc.ownership_note_array_clear(node)
 		tc.ownership_autofree_clone_insert_value(id, node, info)
 		tc.ownership_autofree_copy_retained_args(id, node, info)
 		return
@@ -20909,6 +20961,21 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 				tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
 			}
 			continue
+		}
+		// Under -autofree, globals outlive the function. When another return gives
+		// the caller fresh owned storage, returning a global must give a copy too,
+		// otherwise the caller would release the global's own buffer.
+		if tc.autofree_mode && node.children_count == 1 && name.len > 0
+			&& st.ownership_fns[st.cur_fn] && tc.ident_is_global_binding(name)
+			&& tc.a.node(tc.ownership_unwrap_expr(expr_id)).kind == .ident {
+			result := unalias_type(tc.resolve_type(expr_id))
+			mut seen := map[u32]bool{}
+			if result is Array && tc.ownership_copy_has_independent_storage(result, mut seen)
+				&& tc.ownership_default_clone_missing_method(result) == none {
+				st.borrowed_projection_actions[int(expr_id)] = .clone_value
+				st.borrowed_projection_actions[int(tc.ownership_unwrap_expr(expr_id))] = .clone_value
+				continue
+			}
 		}
 		if name.len > 0 {
 			tc.ownership_reject_global_move(name, expr_id, st.cur_fn, true)

@@ -11667,10 +11667,13 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 	// A body with V's value semantics shares the elements it removes. Only `free` keeps
 	// its header reset below, without destroying the elements.
 	if t.cur_fn_value_semantics && method != 'free' { return none }
-	// V1 autofree treats clear() after a bulk append as an ownership transfer:
-	// the destination retains the element storage while clear() only resets the
-	// source header. Explicit ownership mode instead destroys removed elements.
-	if method == 'clear' && t.tc.autofree_enabled() { return none }
+	// A bulk append can transfer the elements while leaving the source
+	// readable. Only drop a local's elements if the checker excluded aliases.
+	if method == 'clear' && t.tc.autofree_enabled()
+		&& (base_is_pointer || t.cur_fn_manualfree
+			|| !t.autofree_field_assign_drops_previous(base_id, base_id, t.tc.parse_type(elem_type_id))) {
+		return none
+	}
 	// The call changes the array, so a temporary must hold the address of the array,
 	// not a copy of it (a `mut` loop variable is `*v`).
 	base := t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(base_id))
