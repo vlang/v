@@ -10927,6 +10927,12 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 		}
 		if declared_storage_type > 0 {
 			rhs_val = b.coerce_expr_for_type(rhs_id, rhs_val, declared_storage_type)
+			if b.value_type(rhs_val) != declared_storage_type
+				&& b.m.type_store.types[declared_storage_type].kind == .struct_t {
+				if wrapped := b.wrap_declared_sum_variant(declared_storage_type, rhs_id, rhs_val) {
+					rhs_val = wrapped
+				}
+			}
 			value_typ := b.value_type(rhs_val)
 			// A scalar declared type must not retype an aggregate value: an
 			// unresolved declared type falls back to i64, and promoting a
@@ -15967,6 +15973,17 @@ fn (mut b Builder) sum_name_for_ssa_type(typ TypeID) ?u32 {
 		b.sum_by_ssa_type_structs = b.struct_types.len
 	}
 	return b.sum_by_ssa_type[typ] or { return none }
+}
+
+// A typed temporary can hold a sum even when its initializer is a
+// smartcast payload. Use the source variant since int and i64 can share
+// an SSA type. The initializer has already been evaluated.
+fn (mut b Builder) wrap_declared_sum_variant(typ TypeID, id flat.NodeId, value ValueID) ?ValueID {
+	sum_name := b.sum_name_for_ssa_type(typ) or { return none }
+	variant := b.find_sum_variant(sum_name, b.checked_expr_type_name(id)) or { return none }
+	tag := b.sum_variant_index(sum_name, variant)
+	if tag <= 0 { return none }
+	return b.wrap_sum_value(typ, variant, tag, value)
 }
 
 // wrap_value_in_sum wraps `value` as the variant of the sum type `typ` that
