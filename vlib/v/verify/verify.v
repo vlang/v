@@ -54,14 +54,16 @@ mut:
 	for_all bool @[skip]
 	// The logic and the definitions that `smtlib` starts with. Goals of one function share
 	// the memory of the definitions, whose number grows with every goal.
-	logic       string   @[skip]
-	definitions []string @[skip]
+	logic         string   @[skip]
+	literal_ranks string   @[skip]
+	definitions   []string @[skip]
 }
 
 // query returns the SMT-LIB text whose unsatisfiability proves an obligation.
 pub fn (obligation &Obligation) query() string {
 	if obligation.logic == '' { return obligation.smtlib }
-	return '(set-logic ${obligation.logic})\n' + obligation.definitions.join('\n') + obligation.smtlib
+	return '(set-logic ${obligation.logic})\n' + obligation.literal_ranks +
+		obligation.definitions.join('\n') + obligation.smtlib
 }
 
 // Program contains proof conditions and explicit coverage gaps for selected source snapshots.
@@ -246,6 +248,7 @@ mut:
 	// Literal terms keep their decoded bytes, even across different spellings.
 	text_literals     map[string]string
 	literal_classes   map[string]int
+	literal_ranks     string
 	mixed_comparisons int
 	text_reads        []TextRead
 	text_comparisons  []TextComparison
@@ -1794,6 +1797,7 @@ fn (mut g Generator) obligation(node &flat.Node, description string, condition s
 		known:          g.known_facts(path)
 		condition:      condition
 		logic:          logic
+		literal_ranks:  g.known_literal_ranks()
 		definitions:    g.known_definitions()
 		smtlib:         '\n(assert ${path})\n(assert (not ${condition}))\n(check-sat)\n'
 		inputs:         g.known_inputs()

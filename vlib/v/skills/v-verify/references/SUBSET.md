@@ -61,7 +61,8 @@ by checking whether any in-bounds byte can differ. A mismatch at a checked index
 can prove that two strings differ. The verifier also follows chains of string
 equalities that include string literals. With a literal of at most 256 bytes,
 string ordering compares unsigned bytes and puts a shorter prefix first.
-Ordering contracts can also relate strings of unknown length.
+Ordering contracts can also relate strings of unknown length. The verifier can
+combine bounds on different strings by comparing their literal bounds.
 Array slices share their buffer, so the verifier tracks their length and
 leaves their elements unknown.
 
@@ -90,6 +91,9 @@ pub fn check_chain(a string, b string, c string) {
 	}
 	if a == b && b == 'abc' {
 		assert a == 'abc'
+	}
+	if a <= 'abc' && 'adc' <= b {
+		assert a < b
 	}
 }
 
