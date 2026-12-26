@@ -7,6 +7,7 @@ import v.util.vtest.native_fixture
 
 const native_backend_cli_compiler = os.join_path(@VEXEROOT, 'native_backend_cli_v_${os.getpid()}' +
 	$if windows { '.exe' } $else { '' })
+const native_backend_cli_tools = os.join_path(os.vtmp_dir(), 'native_backend_cli_tools_${os.getpid()}')
 const native_backend_aliases = [
 	['-native'],
 	['-b', 'native'],
@@ -24,6 +25,7 @@ fn testsuite_begin() {
 
 fn testsuite_end() {
 	os.rm(native_backend_cli_compiler) or {}
+	os.rmdir_all(native_backend_cli_tools) or {}
 }
 
 fn native_backend_cli_can_run() bool {
@@ -42,13 +44,22 @@ fn run_native_backend_cli(args []string, root string, vflags string) os.Result {
 	})
 }
 
-// run_native_backend_cli_tool launches a `cmd/tools/` program without the launcher's cache. The
-// cache would first make a `-prod` build of the tool for this new compiler, and one more for each
-// VFLAGS value, which takes far longer than the few short runs here.
 fn run_native_backend_cli_tool(args []string, root string, vflags string) os.Result {
-	return cmdexec.run_in_merged_with_env(native_backend_cli_compiler, args, root, {
-		'VFLAGS':          vflags
-		'VTOOLS_NO_CACHE': '1'
+	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	has_tcc := os.is_executable(tcc)
+	// Each VFLAGS value needs its own build. Without TinyCC, keep the existing
+	// production build for the formatter alone.
+	if vflags != '' || (!has_tcc && 'fmt' !in args) {
+		return cmdexec.run_in_merged_with_env(native_backend_cli_compiler, args, root, {
+			'VFLAGS':          vflags
+			'VTOOLS_NO_CACHE': '1'
+		})
+	}
+	// The aliases share a host tool. TinyCC skips the launcher's production build.
+	tool_args := if has_tcc { ['-cc', 'tcc', ...args] } else { args }
+	return cmdexec.run_in_merged_with_env(native_backend_cli_compiler, tool_args, root, {
+		'VFLAGS':           ''
+		'VTOOLS_CACHE_DIR': native_backend_cli_tools
 	})
 }
 
@@ -253,24 +264,12 @@ fn test_native_backend_aliases_allow_help_and_formatting() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	missing := os.join_path(root, 'missing_native_input.v')
-	// The formatter is the largest tool here: build it once for all aliases, in a private cache.
-	// Selecting TinyCC skips the `-prod` build that the launcher would otherwise try first.
-	fmt_environment := {
-		'VFLAGS':           ''
-		'VTOOLS_CACHE_DIR': os.join_path(root, 'tools')
-	}
-	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
-	fmt_compiler_args := if os.is_executable(tcc) { ['-cc', 'tcc'] } else { []string{} }
 	for alias in native_backend_aliases {
 		mut help_args := alias.clone()
 		help_args << ['help', 'build-c']
 		help_result := run_native_backend_cli(help_args, '', '')
 		assert help_result.exit_code == 0, help_result.output
-		mut fmt_args := fmt_compiler_args.clone()
-		fmt_args << alias
-		fmt_args << ['fmt', missing]
-		fmt_result := cmdexec.run_in_merged_with_env(native_backend_cli_compiler, fmt_args, '',
-			fmt_environment)
+		fmt_result := run_native_backend_cli_tool([...alias, 'fmt', missing], '', '')
 		assert fmt_result.exit_code == 1, fmt_result.output
 		assert fmt_result.output.contains('vfmt error:'), fmt_result.output
 		assert fmt_result.output.contains('does not exist'), fmt_result.output
