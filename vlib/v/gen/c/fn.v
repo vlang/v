@@ -1941,6 +1941,12 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 		'main.s_impno', 'main.s_lh'] {
 		return '__internal_symbol_macro_${name[5..]}'
 	}
+	short_name := name.trim_string_left('main.')
+	if (module_name in ['', 'main'] || name.len > short_name.len) && c_libc_fn_names[short_name]
+		&& g.main_declares_fn(short_name) {
+		// `main__time` can be the name of a const or of another function of main.
+		return '__internal_symbol_libc_${short_name}'
+	}
 	if module_name !in ['', 'main'] || name.starts_with('C.') {
 		return none
 	}
@@ -1957,8 +1963,7 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 			c_type_name = type_id in g.tc.structs || type_id in g.tc.c_typedef_structs
 		}
 	}
-	main_fn_decl := fn_decl_module_key('main', name) in g.fn_decl_ret_types
-		|| fn_decl_module_key('', name) in g.fn_decl_ret_types
+	main_fn_decl := g.main_declares_fn(name)
 	c_fn_name := !isnil(g.tc)
 		&& ('C.${name}' in g.tc.fn_ret_types || 'C.${name}' in g.tc.fn_param_types)
 		&& main_fn_decl
@@ -1973,6 +1978,11 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 		return none
 	}
 	return g.cname('main.${name}')
+}
+
+fn (g &FlatGen) main_declares_fn(name string) bool {
+	return fn_decl_module_key('main', name) in g.fn_decl_ret_types
+		|| fn_decl_module_key('', name) in g.fn_decl_ret_types
 }
 
 fn (g &FlatGen) main_export_name_owned_by_other_fn(module_name string, name string) bool {
