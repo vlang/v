@@ -320,7 +320,9 @@ fn test_autofree_releases_borrowed_fresh_arguments_after_generic_calls() {
 			'retained':            1
 			'ordered':             3
 			'argument_callback':   1
-			'callee_callback':     1
+			// `sink` is the parameter, not the function `sink`. It can return a string that
+			// something else keeps, so the caller does not free the result.
+			'callee_callback':     0
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
