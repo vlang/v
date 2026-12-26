@@ -304,6 +304,7 @@ fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits strin
 			type_name: element
 		}
 	}
+	g.constrain_copied_element(value.term, index_bits)
 	// The loop expansion search understands the two byte lookups and
 	// their condition, but cannot evaluate a call to the string function.
 	lookup := if value.typ == .text && value.term == g.loop_join.term {
@@ -695,7 +696,7 @@ fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
 // string_slice models `s[low..high]`, flattened to the string, the optional
 // low bound (`empty` when left out) and the optional high bound. The result is
 // a fresh string reading the same bytes; strings are immutable, so sharing them
-// is unobservable. Array slices share their buffer and use array_view.
+// is unobservable. Array slices use array_view.
 fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 	if node.children_count !in [2, 3] || (node.op != .none && (g.in_contract
 		|| g.constant_stack.len > 0)) {
@@ -779,14 +780,49 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 	}
 }
 
-// array_view models `a[low..high]`, which shares the buffer of `a`: its length
-// is exact and its elements are unknown. Writes to a local array refresh every
-// view, and unseen code that receives the view can write the array.
+// ArrayCopy describes the initial contents of a fixed array slice before
+// any writes to the new dynamic array or its source.
+struct ArrayCopy {
+	base   string
+	source string
+	start  string
+	length string
+}
+
+// constrain_copied_element relates just the requested cell of the initial
+// buffer to the source. Later stores may override that cell independently.
+fn (mut g Generator) constrain_copied_element(term string, index string) {
+	origin := g.array_copies[term] or { return }
+	position := '(bvadd ${origin.start} ${index})'
+	equal := '(= (select ${origin.base} ${index}) (select ${origin.source} ${position}))'
+	g.definitions << '(assert (=> (bvult ${index} ${origin.length}) ${equal}))'
+}
+
+// array_view models a checked slice. Fixed arrays copy the selected elements.
+// Dynamic arrays share a buffer, so writes can invalidate every view.
 fn (mut g Generator) array_view(node &flat.Node, value Value, mut state State) !Value {
 	if g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'array slices share their buffer and are not supported here')
 	}
-	_, length, _ := g.slice_range(node, value, mut state)!
+	writes := g.memory_writes
+	start, length, known := g.slice_range(node, value, mut state)!
+	if value.fixed_length >= 0 && value.element_type != .opaque && writes == g.memory_writes
+		&& !g.a.children_of(node)[1..].any(g.may_write(it)) {
+		term := g.fresh_array(value.element_type)
+		count := if known >= 0 { '(_ bv${known} ${g.word_bits})' } else { length }
+		g.array_copies[term] = ArrayCopy{
+			base:   term
+			source: value.term
+			start:  start
+			length: count
+		}
+		return Value{
+			...value
+			term:         term
+			length:       count
+			fixed_length: -1
+		}
+	}
 	if root := g.address_root(g.a.child(node, 0)) {
 		if binding := state.bindings[root] {
 			if binding.is_mut { g.share_local(node, root)! }

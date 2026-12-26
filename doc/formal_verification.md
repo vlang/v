@@ -841,10 +841,15 @@ unless it can change one, and forgets the elements of every array and string. St
 such as `s.str[i] = b` in `unsafe` forget the bytes too. Array mutation inside value branches is
 skipped; a string variable can get a new value there.
 
-A slice `a[i..j]` checks its bounds. The verifier tracks its length and treats its elements
-as unknown when stored in a local. A loop that iterates the slice directly can also track
-its elements. `x in values` of an array is an unknown result. Allocation and capacity
-management are outside the proof.
+A checked slice `part := a[lo..hi]` of a fixed array copies the selected elements into a
+dynamic array. For scalar elements and bounds without side effects, the verifier relates
+`part[i]` to the value of `a[lo + i]` at the time of the copy. Later writes to either array
+leave the other unchanged. The bounds and index can be symbolic.
+
+A dynamic array slice can share storage with its source. For such a slice stored in a local,
+the verifier tracks its length and treats its elements as unknown. A loop that iterates the
+slice directly can also track its elements. `x in values` of an array is an unknown result.
+Allocation and capacity management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build

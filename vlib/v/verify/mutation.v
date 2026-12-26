@@ -2,9 +2,8 @@ module verify
 
 import v.flat
 
-// Dynamic array assignment can share storage. Only a fresh literal or clone
-// has a buffer of its own; another array that becomes mutable, or an alias of a
-// mutable one, makes every later write change all arrays.
+// Dynamic array assignment can share storage. A literal, clone or fixed array slice
+// owns its buffer. A mutable alias can make every later write affect all arrays.
 fn (mut g Generator) check_array_source(id flat.NodeId, value Value, mutable bool, state State) ! {
 	inner := g.unwrap_value(id)
 	if inner != id {
@@ -13,6 +12,7 @@ fn (mut g Generator) check_array_source(id flat.NodeId, value Value, mutable boo
 	}
 	node := g.a.node(id)
 	if node.kind in [.array_literal, .array_init] { return }
+	if node.kind == .index && node.value == 'range' && value.term in g.array_copies { return }
 	if node.kind == .call && node.children_count == 1 {
 		callee := g.a.child_node(node, 0)
 		if callee.kind == .selector && callee.value == 'clone' { return }
@@ -695,6 +695,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 			mut stored := array.term
 			for index in 0 .. known {
 				position := '(_ bv${index} ${g.word_bits})'
+				g.constrain_copied_element(rhs.term, position)
 				stored = '(store ${stored} (bvadd ${array.length} ${position}) (select ${rhs.term} ${position}))'
 			}
 			g.array_term(array.element_type, stored)
@@ -702,6 +703,9 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 			g.fresh_array(array.element_type)
 		}
 		if g.escaped_terms[array.term] { g.escaped_terms[term] = true }
+		if known >= 0 {
+			if origin := g.array_copies[array.term] { g.array_copies[term] = origin }
+		}
 		state.bindings[owner.value] = Binding{ is_mut: true, value: Value{ ...array, term: term, length: length } }
 		return
 	}
@@ -850,6 +854,7 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 	updated := g.array_term(array.element_type, '(store ${array.term} ${index} ${term})')
 	// The array still shares the buffer it shared before.
 	if g.escaped_terms[array.term] { g.escaped_terms[updated] = true }
+	if origin := g.array_copies[array.term] { g.array_copies[updated] = origin }
 	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...array, term: updated, length: length } }
 }
 
@@ -887,6 +892,11 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 	}
 	term := g.array_term(left.element_type, '(ite ${condition} ${left.term} ${right.term})')
 	if g.escaped_terms[left.term] || g.escaped_terms[right.term] { g.escaped_terms[term] = true }
+	// Conditional writes can still refer to the same original copy.
+	if origin := g.array_copies[left.term] {
+		other := g.array_copies[right.term] or { ArrayCopy{} }
+		if origin.base == other.base { g.array_copies[term] = origin }
+	}
 	return Value{ ...left, term: term, length: length }
 }
 

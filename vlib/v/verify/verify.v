@@ -245,6 +245,7 @@ mut:
 	// Terms of call results that can share memory with escaped locals.
 	escaped_terms map[string]bool
 	array_ranges  map[string]ArrayRange
+	array_copies  map[string]ArrayCopy
 	// Literal terms keep their decoded bytes, even across different spellings.
 	text_literals     map[string]string
 	literal_classes   map[string]int

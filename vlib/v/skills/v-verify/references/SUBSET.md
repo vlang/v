@@ -64,8 +64,10 @@ equalities that include string literals. With a literal of at most 256 bytes,
 string ordering compares unsigned bytes and puts a shorter prefix first.
 Ordering contracts can also relate strings of unknown length. The verifier can
 combine bounds on different strings by comparing their literal bounds.
-For an array slice stored in a local, the verifier tracks its length and
-leaves its elements unknown.
+A checked slice of a fixed scalar array copies the selected elements. With
+side-effect-free bounds, the verifier tracks their values even after writes to the
+original array. For a dynamic array slice stored in a local, the verifier tracks
+its length and leaves its elements unknown.
 
 ```v shared
 module properties
@@ -115,6 +117,16 @@ pub fn ordered(a string, b string, c string) bool
 		result
 {
 	return a < c
+}
+
+pub fn check_fixed_slice() {
+	mut a := [10, 20, 30, 40]!
+	mut part := a[1..3]
+	a[1] = 0
+	part[1] = 7
+	assert part[0] == 20
+	assert a[2] == 30
+	assert part[1] == 7
 }
 ```
 

@@ -721,6 +721,95 @@ pub fn cleared(x string) {
 	}
 }
 
+fn test_fixed_array_slices_keep_independent_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn symbolic(a [1000]u8, lo int, hi int, i int) {
+	if lo < 0 || hi < lo || hi > a.len || i < 0 || i >= hi - lo { return }
+	part := a[lo..hi]
+	assert part[i] == a[lo + i]
+}
+pub fn independent(flag bool) {
+	mut a := [10, 20, 30, 40]!
+	mut part := a[1..3]
+	a[1] = 0
+	if flag { part[1] = 7 }
+	assert part[0] == 20
+	assert part[1] == if flag { 7 } else { 30 }
+	assert a[2] == 30
+	part << 50
+	assert part[0] == 20
+	assert part[2] == 50
+}
+pub fn copied(a [4]int) {
+	part := a[1..]
+	mut dest := [0]
+	dest << part
+	assert dest[1] == a[1]
+	assert dest[3] == a[3]
+}
+pub fn iterated(a [6]bool) {
+	part := a[1..4]
+	for i, x in part { assert x == a[i + 1] }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('fixed_slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['symbolic', 'independent', 'copied', 'iterated'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_fixed_array_slice_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn wrong(a [4]int) {
+	part := a[1..3]
+	assert part[0] == a[0]
+}
+pub fn changed() {
+	mut a := [1, 2, 3]!
+	part := a[1..]
+	a[1] = 9
+	assert part[0] == a[1]
+}
+pub fn overwritten() {
+	a := [1, 2, 3]!
+	mut part := a[..]
+	part[1] = 9
+	assert part[1] == 2
+}
+pub fn past(a [4]u8) {
+	part := a[1..3]
+	_ = part[2]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('fixed_slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'past' {
+					'element index is in bounds'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed', 'overwritten', 'past', 'wrong']
+	}
+}
+
 fn test_array_slice_loops_read_from_the_captured_offset() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn dynamic(a []int, lo int, hi int) {
