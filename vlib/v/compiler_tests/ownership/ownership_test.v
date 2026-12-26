@@ -8006,3 +8006,52 @@ fn main() {
 	run := os.exec([binary])
 	assert run.exit_code == 0, run.output
 }
+
+// #36179: a move error in a statement independent of the type parameter must be
+// reported in the unchecked generic body as well.
+fn test_ownership_moved_value_in_generic_body() {
+	v3_bin := ownership_compiler
+	sources := {
+		'generic_fn':            "
+fn send(text string) {
+	println(text.len)
+}
+
+fn report[T](value T) {
+	name := 'report'.to_owned()
+	send(name)
+	println(name)
+	println(value)
+}
+
+fn main() {
+	report(1)
+}
+"
+		'generic_struct_method': "
+struct Holder[T] {
+	value T
+}
+
+fn send(text string) {
+	println(text.len)
+}
+
+fn (h Holder[T]) report() {
+	name := 'report'.to_owned()
+	send(name)
+	println(name)
+	println(h.value)
+}
+
+fn main() {
+	Holder[int]{value: 1}.report()
+}
+"
+	}
+	for name, source in sources {
+		result := run_ownership_check(v3_bin, 'generic_moved_${name}', source)
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains('use of moved value: `name`'), '${name}: ${result.output}'
+	}
+}

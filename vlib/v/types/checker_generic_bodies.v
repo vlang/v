@@ -181,6 +181,16 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 		if err.kind == .return_mismatch && tc.generic_return_in_comptime_scope(err.node, fn_idx) {
 			continue
 		}
+		$if ownership ? {
+			// Ownership errors on statements that do not depend on a type parameter
+			// are wrong in every instance, so report them with the open body.
+			if !tc.autofree_mode && err.msg.starts_with('use of moved value:')
+				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
+					statements) {
+				tc.errors << err
+				continue
+			}
+		}
 		if is_visibility_error(err.msg)
 			|| is_generic_return_arity_error(err)
 			|| (is_concrete_return_error(err) && !type_id_names_any(node.typ, params)
