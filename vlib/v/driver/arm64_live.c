@@ -77,7 +77,9 @@ struct live_version {
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     void **entries;
 };
-static struct live_version recent[64];
+// Slot zero always describes the executable. Only patches rotate.
+enum { patch_history = 64 };
+static struct live_version recent[1 + patch_history];
 static size_t cursor;
 static void *original[sizeof live_offsets / sizeof *live_offsets];
 
@@ -91,10 +93,9 @@ static int source_key(unsigned char *key) {
     return CC_SHA256_Final(key, &ctx);
 }
 
-static void remember(void **entries) {
+static void remember(struct live_version *version, void **entries) {
     unsigned char key[CC_SHA256_DIGEST_LENGTH];
     if (!source_key(key)) return;
-    struct live_version *version = &recent[cursor++ % (sizeof recent / sizeof *recent)];
     memcpy(version->digest, key, sizeof key);
     version->entries = entries;
 }
@@ -303,7 +304,10 @@ static void *watch_sources(void *unused) {
             continue;
         }
         installed = ok;
-        if (ok) remember(__atomic_load_n((void ***)&v_arm64_live_table, __ATOMIC_ACQUIRE));
+        if (ok) {
+            remember(&recent[1 + cursor++ % patch_history],
+                     __atomic_load_n((void ***)&v_arm64_live_table, __ATOMIC_ACQUIRE));
+        }
         if (ok == 2) fprintf(stderr, "[live] installed cached image\n");
         else fprintf(stderr, ok ? "[live] installed\n" : "[live] rebuild failed, keeping previous code\n");
     }
@@ -315,7 +319,7 @@ __attribute__((constructor)) static void start_live(void) {
     // into that patch. Explicit body addresses restore the host for all callers.
     for (unsigned i = 0; i < live_count; ++i)
         original[i] = v_arm64_live_text + live_offsets[i];
-    remember(original);
+    remember(&recent[0], original);
     changed();
     pthread_t thread;
     if (pthread_create(&thread, NULL, watch_sources, NULL)) {
