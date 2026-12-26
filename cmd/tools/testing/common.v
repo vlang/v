@@ -471,6 +471,10 @@ pub mut:
 	timeout_s      int = default_test_timeout_s // wall limit of one test run; 0 means no limit
 	retry_timeouts bool // retry a test that timed out, as for any other failure
 
+	// Only cache verdicts for files the workers actually ran successfully.
+	track_verdicts  bool
+	passed_verdicts map[string]bool
+
 	build_environment build_constraint.Environment // see the documentation in v.build_constraint
 	custom_defines    []string                     // for adding custom defines, known only to the individual runners
 mut:
@@ -553,6 +557,17 @@ fn (mut ts TestSession) benchmark_fail() {
 		ts.benchmark_mu.unlock()
 	}
 	ts.benchmark.fail()
+}
+
+fn (mut ts TestSession) record_verdict_pass(file string) {
+	if !ts.track_verdicts {
+		return
+	}
+	ts.benchmark_mu.lock()
+	defer {
+		ts.benchmark_mu.unlock()
+	}
+	ts.passed_verdicts[file] = true
 }
 
 fn (mut ts TestSession) benchmark_ok() {
@@ -1659,6 +1674,7 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 			ts.fail_test_resume(err, reproduce_cmd, mtc)
 			return pool.no_result
 		}
+		ts.record_verdict_pass(file)
 	}
 	ts.benchmark_ok()
 	tls_bench.ok()

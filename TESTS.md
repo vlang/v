@@ -64,6 +64,11 @@ or the test file itself, intersects the files changed since `HEAD`; use
 committed range, the index, the working tree and untracked files. A test file
 whose cone cannot be computed is kept, never silently skipped.
 
+`v test --cache[=dir] folder` reuses a passing verdict for the same compiler,
+flags, test and imported V sources. `--cache-refresh` discards the matching
+entries before running the tests. Only successful runs with unchanged inputs
+are stored.
+
 Each run has its own session folder, `tsession_*` in `VTMP`, and the tests get it as their `VTMP`.
 This applies to `v file_test.v` too. The folder is removed after the run, except that a failed
 `v test` keeps the files that its tests left there, without executables, objects and libraries.

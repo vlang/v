@@ -28,6 +28,11 @@ fn main() {
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
 	ctx.run_only = extract_flag_string_array('-run-only', mut args_after, testing.test_only_fn)
 	changed, changed_base := extract_flag_optional_value('--changed', mut args_after)
+	cache_requested, cache_dir := extract_flag_optional_value('--cache', mut args_after)
+	cache_refresh := extract_flag_bool('--cache-refresh', mut args_after, false)
+	// A resume or a request to list units needs the complete selection.
+	cache_enabled := (cache_requested || cache_refresh) && os.getenv('VTEST_RESUME_DIR') == ''
+		&& os.getenv_opt('VTEST_LIST_UNITS') == none
 	timeout_text := extract_flag_string_array('-timeout', mut args_after, [''])[0]
 	if timeout_text != '' && (timeout_text.len > 9 || !timeout_text.bytes().all(it.is_digit())) {
 		eprintln('`-timeout` takes a number of seconds, `0` for no limit; got `${timeout_text}`')
@@ -122,9 +127,65 @@ fn main() {
 			return
 		}
 	}
+	mut verdict_cache := testing.VerdictCache{}
+	mut verdict_ctx := testing.VerdictContext{}
+	mut pending_verdicts := []testing.VerdictInput{}
+	if cache_enabled {
+		ts.track_verdicts = true
+		ts.files = vtest.filter_vtest_only(ts.files, fix_slashes: false)
+		dir := if cache_dir != '' {
+			cache_dir
+		} else {
+			os.join_path(os.cache_dir(), 'v', 'test-verdicts')
+		}
+		verdict_cache = testing.new_verdict_cache(dir, cache_refresh)
+		verdict_ctx = testing.new_verdict_context(ts.vexe, session_args)
+		mut selected := []string{}
+		mut cached := 0
+		for file in ts.files {
+			if file in ts.skip_files || os.abs_path(file) in ts.skip_files {
+				selected << file
+				continue
+			}
+			cone := testing.dependency_files(ts.vexe, session_args, file) or {
+				selected << file
+				continue
+			}
+			input := verdict_cache.prepare(verdict_ctx, file, cone) or {
+				eprintln('cache: could not prepare ${file}: ${err}')
+				selected << file
+				continue
+			}
+			if verdict_cache.hit(input) {
+				cached++
+				continue
+			}
+			selected << file
+			pending_verdicts << input
+		}
+		ts.files = selected
+		if cached > 0 {
+			println('cache: ${cached} test file(s) passed from cache')
+		}
+		if ts.files.len == 0 {
+			ts.write_failed_files_list(failed_list)
+			ts.discard()
+			return
+		}
+	}
 	ts.session_start('Testing...')
 	ts.test()
 	ts.session_stop('all V _test.v files')
+	if cache_enabled && !ts.has_failures() {
+		for input in pending_verdicts {
+			if !ts.passed_verdicts[os.real_path(input.test_file)] {
+				continue
+			}
+			verdict_cache.store(verdict_ctx, input) or {
+				eprintln('cache: could not store ${input.test_file}: ${err}')
+			}
+		}
+	}
 	ts.write_failed_files_list(failed_list)
 	if ts.has_failures() {
 		exit(1)
@@ -211,6 +272,7 @@ fn show_usage() {
 	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
 	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
 	println('   v test --changed[=base] folder/ : run only the tests affected by files changed since base (default HEAD).')
+	println('   v test --cache[=dir] folder/ : reuse passing verdicts keyed by the full dependency cone.')
 	println('')
 }
 

@@ -7836,6 +7836,22 @@ the compiler parses a changed file for it (`v -print-v-files`), so the filter
 follows real imports instead of a heuristic. A test whose dependency cone cannot
 be computed is kept. With nothing changed, nothing runs.
 
+To reuse a passing verdict, pass `--cache`.
+
+```sh
+v test --cache dir/           # default cache directory
+v test --cache=/tmp/vtests dir/
+v test --cache-refresh dir/   # discard matching entries and run again
+```
+
+The key includes the compiler path and version, flags, test source, imported V
+sources and the V file names in their directories. Any missing input or invalid
+record causes the test to run again. A successful run saves a verdict only if
+the inputs still match and the test ran successfully. The runner bypasses
+the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
+units with `VTEST_LIST_UNITS`. For tests that read other files or external services,
+use `--cache-refresh` or change `VTEST_CACHE_SALT` when those inputs change.
+
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*
 such folders, while scanning for tests to run. This is useful, if you want to
