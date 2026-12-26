@@ -7361,6 +7361,9 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
 // nothing, so that callers only own such a result when every use of it is known to be safe.
 fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrapped_ok bool, local_types map[string]Type) bool {
 	owns_options := tc.ownership_state().option_strings_owned
+	// Before the body is checked, `e.str()` of a parameter `e` has no type. The declared type of
+	// `e` finds the method.
+	uses_local_types := owns_options || tc.autofree_mode
 	mut cur := id
 	for tc.valid_node_id(cur) {
 		node := tc.a.node(cur)
@@ -7385,21 +7388,26 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrappe
 			}
 			.call {
 				call_type := tc.resolve_type(cur)
-				if call_type !is String && !(owns_options && (call_type is Unknown
-					|| (wrapped_ok && tc.ownership_return_type_carries_string(call_type)))) {
+				if call_type !is String && !(uses_local_types && call_type is Unknown)
+					&& !(owns_options && wrapped_ok
+						&& tc.ownership_return_type_carries_string(call_type)) {
 					return false
 				}
 				// Resolving the callee records the dependency that rescans this function
 				// once the callee's summary changes.
 				// A method of a local or a parameter (`e.id()`) resolves through the
 				// type of its receiver.
-				mut recv_types := if owns_options { local_types.clone() } else { map[string]Type{} }
+				mut recv_types := if uses_local_types {
+					local_types.clone()
+				} else {
+					map[string]Type{}
+				}
 				callee := tc.a.child_node(node, 0)
 				if callee.kind == .selector && callee.children_count > 0 {
 					recv := tc.a.child_node(callee, 0)
 					if recv.kind == .ident {
 						recv_type := tc.resolve_type(tc.a.child(callee, 0))
-						recv_types[recv.value] = if owns_options && recv_type is Unknown {
+						recv_types[recv.value] = if uses_local_types && recv_type is Unknown {
 							local_types[recv.value] or { recv_type }
 						} else {
 							recv_type
@@ -9192,6 +9200,7 @@ fn (mut tc TypeChecker) ownership_prescan_if_returns_in(fn_name string, node fla
 		return
 	}
 	_ := tc.ownership_prescan_expr_for_owned_calls(tc.a.child(&node, 0), mut owned_locals, mut local_types)
+	tc.ownership_prescan_type_guard_binding(node, mut local_types)
 	mut branch_owned := []map[string]bool{}
 	mut branch_types := []map[string]Type{}
 	if node.children_count > 1 {
@@ -11338,6 +11347,9 @@ fn (mut tc TypeChecker) ownership_prescan_assigned_type(rhs_id flat.NodeId, loca
 		return typ
 	}
 	node := tc.a.node(tc.ownership_unwrap_expr(rhs_id))
+	if node.kind in [.or_expr, .index] {
+		return tc.ownership_prescan_unwrapped_struct_type(rhs_id, local_types) or { typ }
+	}
 	if node.kind != .call {
 		return typ
 	}
@@ -11795,6 +11807,7 @@ fn (mut tc TypeChecker) ownership_prescan_if_expr_for_owned_calls(node flat.Node
 		return false
 	}
 	_ := tc.ownership_prescan_expr_for_owned_calls(tc.a.child(&node, 0), mut owned_locals, mut local_types)
+	tc.ownership_prescan_type_guard_binding(node, mut local_types)
 	mut branch_owned := []map[string]bool{}
 	mut branch_types := []map[string]Type{}
 	mut result_owned := false
@@ -12322,6 +12335,38 @@ fn (tc &TypeChecker) ownership_prescan_field_chain_type(id flat.NodeId, local_ty
 	return tc.struct_field_type(clean.source_type_id(), node.value)
 }
 
+// ownership_prescan_unwrapped_struct_type is the struct type of a value that an `or` block or an
+// `if` guard unwraps while the body is not checked yet: the result of a call, or an element of a
+// map or an array.
+fn (mut tc TypeChecker) ownership_prescan_unwrapped_struct_type(id flat.NodeId, local_types map[string]Type) ?Type {
+	if !tc.autofree_mode { return none }
+	mut value_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(value_id) { return none }
+	if tc.a.node(value_id).kind == .or_expr {
+		if tc.a.node(value_id).children_count == 0 { return none }
+		value_id = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(value_id), 0))
+	}
+	typ := tc.ownership_prescan_call_result_type(value_id, local_types) or {
+		tc.ownership_prescan_field_chain_type(value_id, local_types)?
+	}
+	value_type := unwrap_option_or_result(unalias_type(typ))
+	if unalias_type(value_type) is Struct { return value_type }
+	return none
+}
+
+// ownership_prescan_type_guard_binding records the type of `v` in `if v := m[key] {` and
+// `if v := f() {`, where `v` has the unwrapped value.
+fn (mut tc TypeChecker) ownership_prescan_type_guard_binding(node flat.Node, mut local_types map[string]Type) {
+	if !tc.autofree_mode || node.children_count == 0 { return }
+	cond := tc.a.child_node(&node, 0)
+	if cond.kind != .decl_assign || cond.children_count != 2 { return }
+	name := tc.ownership_lhs_name(tc.a.child(cond, 0))
+	if name == '' || name == '_' { return }
+	local_types[name] = tc.ownership_prescan_unwrapped_struct_type(tc.a.child(cond, 1), local_types) or {
+		return
+	}
+}
+
 // ownership_prescan_call_result_type is the result type of the call `id`, which the prescan
 // resolves from the callee's declaration, because the body is not checked yet.
 fn (mut tc TypeChecker) ownership_prescan_call_result_type(id flat.NodeId, local_types map[string]Type) ?Type {
@@ -12396,10 +12441,13 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 				// A field of a local (`o.table.f()`) is typed from the local.
 				// A method of a call result (`c.name().sql()`) has the result type of the
 				// inner call as its receiver type.
+				// `(m[key] or { T{} }).sql()` has the value type of the map.
 				recv_type := tc.ownership_prescan_call_result_type(tc.a.child(fn_node, 0),
 					local_types) or {
-					tc.ownership_prescan_field_chain_type(tc.a.child(fn_node, 0), local_types) or {
-						tc.resolve_type(tc.a.child(fn_node, 0))
+					tc.ownership_prescan_unwrapped_struct_type(tc.a.child(fn_node, 0), local_types) or {
+						tc.ownership_prescan_field_chain_type(tc.a.child(fn_node, 0), local_types) or {
+							tc.resolve_type(tc.a.child(fn_node, 0))
+						}
 					}
 				}
 				for mname in receiver_method_name_candidates(unwrap_pointer(recv_type), fn_node.value, tc.cur_module) {
