@@ -14511,7 +14511,9 @@ Right now it's not possible to modify types while the program is running.
 For a game or another event-driven application, build the project directory with
 `v -b arm64 -live -cc clang -o game .` and run `./game`. Keep the compiler available.
 The running program watches the original V files in the main module. Saving a file
-starts a background build of the project. No `@[live]` annotation or explicit polling
+starts a background build of the project. If you save again during compilation, the
+watcher discards that build and compiles the latest edits after saves settle.
+No `@[live]` annotation or explicit polling
 call is needed. The system linker is required for the initial build.
 
 The runtime installs native code without `dlopen`. Methods can call helpers, use

@@ -74,11 +74,15 @@ fail:
 
 static void *watch_sources(void *unused) {
     (void)unused;
+    int pending = 0;
     for (;;) {
-        usleep(250000);
-        if (!changed()) continue;
-        usleep(100000);
-        changed();
+        if (!pending) {
+            usleep(250000);
+            if (!changed()) continue;
+        }
+        // Wait for a quiet interval across multi-file saves.
+        do { usleep(100000); } while (changed());
+        pending = 0;
         char dir[] = "/tmp/v_arm64_live.XXXXXX";
         if (!mkdtemp(dir)) { perror("[live] mkdtemp"); continue; }
         char path[128];
@@ -90,13 +94,20 @@ static void *watch_sources(void *unused) {
         if (!posix_spawn(&pid, live_args[0], NULL, NULL, live_args, *_NSGetEnviron())) {
             pid_t done;
             do { done = waitpid(pid, &status, 0); } while (done < 0 && errno == EINTR);
-            if (done == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            // changed() consumes the timestamps. Schedule another build even
+            // when the superseded compiler invocation failed.
+            pending = changed();
+            if (!pending && done == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 FILE *f = fopen(path, "rb");
                 if (f) { ok = install(f); fclose(f); }
             }
         }
         unlink(path);
         rmdir(dir);
+        if (pending) {
+            fprintf(stderr, "[live] sources changed during build, retrying\n");
+            continue;
+        }
         fprintf(stderr, ok ? "[live] installed\n" : "[live] rebuild failed, keeping previous code\n");
     }
     return NULL;

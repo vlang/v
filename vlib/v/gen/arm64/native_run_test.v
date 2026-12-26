@@ -813,9 +813,21 @@ fn tick(mut s State) {
 }
 '
 		os.write_file(path, source)!
-		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-enable-globals', '-b',
-			'arm64', '-live', '-cc', 'clang', '-o', output, root])
+		// Publish a second save after compilation, before the watcher can install
+		// the first image. This makes the race independent of compiler speed.
+		compiler := native_fixture.compiler_path('arm64', @VEXE, native_test_compiler)
+		wrapper := os.join_path(root, 'compiler')
+		next := os.join_path(root, 'next')
+		os.cp(compiler, wrapper)!
+		os.chmod(wrapper, 0o700)!
+		result := os.exec(['env', 'VFLAGS=', wrapper, '-gc', 'none', '-enable-globals', '-b', 'arm64',
+			'-live', '-cc', 'clang', '-o', output, root])
 		assert result.exit_code == 0, result.output
+		os.rm(wrapper)!
+		os.write_file(wrapper, '#!/bin/sh\nset -e\n' +
+			'VEXE=${os.quoted_path(compiler)} ${os.quoted_path(compiler)} "\$@"\n' +
+			'if test -f ${os.quoted_path(next)}; then mv ${os.quoted_path(next)} ${os.quoted_path(path)}; fi\n')!
+		os.chmod(wrapper, 0o700)!
 		mut process := os.new_process('/bin/sh')
 		process.set_args(['-c', 'exec ${os.quoted_path(output)} > ${os.quoted_path(log)} 2>&1'])
 		process.run()
@@ -828,6 +840,10 @@ fn tick(mut s State) {
 			match expected {
 				'before' {}
 				'rebuild failed' { os.write_file(path, 'module main\nfn broken(\n')! }
+				'after' {
+					os.write_file(next, source.replace('before', expected).replace('return 1', 'return 0'))!
+					os.write_file(path, source.replace('before', 'superseded'))!
+				}
 				else {
 					os.write_file(path, source.replace('before', expected).replace('return 1',
 						'return 0'))!
@@ -839,6 +855,10 @@ fn tick(mut s State) {
 			}
 			contents := os.read_file(log) or { '' }
 			assert contents.contains(expected), contents
+			if expected == 'after' {
+				assert contents.contains('[live] sources changed during build'), contents
+				assert contents.count('[live] installed') == 1, contents
+			}
 			assert process.is_alive()
 		}
 	}
