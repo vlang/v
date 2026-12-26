@@ -5271,6 +5271,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			return
 		}
 		if callee.kind == .ident && callee.value !in tc.a.disabled_fns
+			&& !tc.is_disabled_fn(callee.value)
 			&& tc.source_declares_bodyless_function(callee.value)
 			&& !tc.name_has_local_binding(callee.value) {
 			tc.record_error_at(.unknown_fn, 'cannot call a function that does not have a body', id, node.pos)

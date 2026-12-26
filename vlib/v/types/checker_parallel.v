@@ -4801,7 +4801,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 			}
 			tc.check_fn_bare_generic_fntype_params(node)
 		}
-		is_disabled_stub := node.value in tc.a.disabled_fns
+		is_disabled_stub := tc.is_disabled_fn(node.value)
 		// A terminal propagation whose payload still contains a generic placeholder
 		// and return control flow guarded by a generic `$if` are lowered against the
 		// concrete specialization. Keep those narrow deferrals without suppressing
@@ -5579,7 +5579,7 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 
 fn (mut tc TypeChecker) record_unused_fn_params(node flat.Node) {
 	if tc.node_is_from_translated_file(node) || node.op == .arrow
-		|| node.value in tc.a.disabled_fns
+		|| tc.is_disabled_fn(node.value)
 		|| (is_regular_v_test_file(tc.cur_file) && is_v_test_fn_name(node.value)) {
 		return
 	}

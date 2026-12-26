@@ -8963,16 +8963,8 @@ fn fn_is_disabled(a &flat.FlatAst, module_name string, name string) bool {
 	} else {
 		'${module_name}.${name}'
 	}
-	if qualified_name in a.disabled_fns {
-		return true
-	}
-	short_module := module_name.all_after_last('.')
-	short_qualified_name := if name.starts_with('${short_module}.') {
-		name
-	} else {
-		'${short_module}.${name}'
-	}
-	return short_qualified_name in a.disabled_fns
+	// Only the exact module: `dbg` of `c.util` is not the disabled one of `util`.
+	return qualified_name in a.disabled_fns
 }
 
 fn fn_export_name(a &flat.FlatAst, module_name string, name string) ?string {
@@ -8984,16 +8976,7 @@ fn fn_export_name(a &flat.FlatAst, module_name string, name string) ?string {
 	} else {
 		'${module_name}.${name}'
 	}
-	if export_name := a.export_fn_names[qualified_name] {
-		return export_name
-	}
-	short_module := module_name.all_after_last('.')
-	short_qualified_name := if name.starts_with('${short_module}.') {
-		name
-	} else {
-		'${short_module}.${name}'
-	}
-	return a.export_fn_names[short_qualified_name] or { none }
+	return a.export_fn_names[qualified_name] or { none }
 }
 
 fn fn_is_noreturn(a &flat.FlatAst, module_name string, name string) bool {

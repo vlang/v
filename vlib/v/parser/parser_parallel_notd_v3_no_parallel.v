@@ -2050,24 +2050,36 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
 	if w.a.raw_vsh_file != '' {
 		p.a.raw_vsh_file = w.a.raw_vsh_file
 	}
-	// The worker validated its exports against its own files only; revalidate
-	// them here against disabled fns accumulated from earlier chunks, exactly
-	// like the serial parse where register_pending_export sees every previously
-	// parsed file. The worker's own disabled marks are folded in afterwards, so
-	// a disable in a later file keeps earlier exports — matching the serial
-	// order-dependent behavior.
+	// Preserve the origin of every enabled export until imports are resolved.
 	for rec in w.export_records {
-		if rec.name in p.a.disabled_fns || rec.qname in p.a.disabled_fns {
-			continue
-		}
 		_, qname := p.a.intern_text(rec.qname)
 		_, value := p.a.intern_text(rec.value)
+		_, name := p.a.intern_text(rec.name)
+		_, file := p.a.intern_text(rec.file)
+		_, module_name := p.a.intern_text(rec.module)
 		p.a.export_fn_names[qname] = value
+		p.export_records << ExportRecord{
+			file:   file
+			module: module_name
+			name:   name
+			qname:  qname
+			value:  value
+		}
 	}
 	for name, disabled in w.a.disabled_fns {
 		if disabled {
 			_, canonical := p.a.intern_text(name)
 			p.a.disabled_fns[canonical] = true
+		}
+	}
+	for rec in w.disabled_fn_records {
+		_, name := p.a.intern_text(rec.name)
+		_, file := p.a.intern_text(rec.file)
+		_, module_name := p.a.intern_text(rec.module)
+		p.disabled_fn_records << DisabledFnRecord{
+			name:   name
+			file:   file
+			module: module_name
 		}
 	}
 	for key, skipped in w.a.comptime_skipped_names {

@@ -234,9 +234,11 @@ fn ordinary_${module_name}() int
 		assert a.export_fn_names == expected_exports
 		assert p.export_records.len == first_export + 1
 		assert p.export_records[first_export] == ExportRecord{
-			name:  name
-			qname: qualified_name
-			value: symbol
+			file:   '${module_name}.vh'
+			module: module_name
+			name:   name
+			qname:  qualified_name
+			value:  symbol
 		}
 		functions := a.nodes[first_node..].filter(it.kind == .fn_decl)
 		assert functions.len == 2
