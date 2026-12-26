@@ -11,6 +11,7 @@ import json2
 import arrays
 import strconv
 import encoding.csv
+import x.clicontract
 
 // program options, storage etc
 struct Context {
@@ -390,8 +391,9 @@ struct FunctionReport {
 
 // CoverageReport is what `--json` writes.
 struct CoverageReport {
-	files  []FileReport
-	totals FileReport
+	contract_version string
+	files            []FileReport
+	totals           FileReport
 }
 
 fn (mut ctx Context) build_report(filters []string) CoverageReport {
@@ -447,8 +449,9 @@ fn (mut ctx Context) build_report(filters []string) CoverageReport {
 		covered_functions += file.function_covered
 	}
 	return CoverageReport{
-		files:  files
-		totals: FileReport{
+		contract_version: clicontract.version
+		files:            files
+		totals:           FileReport{
 			points:           total_points
 			covered:          total_covered
 			percent:          if total_points == 0 {
