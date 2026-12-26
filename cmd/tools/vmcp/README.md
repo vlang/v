@@ -97,6 +97,17 @@ extension: `skills/list` enumerates them, and every skill file is readable as a
 `skill://<name>/<path>` resource. `resources/directory/read` lists a skill
 directory's direct children.
 
+## Server cards
+
+`v mcp card --public-url https://example.com` prints a discovery card for
+`https://example.com/mcp`. To publish it, pass `--public-url https://example.com`
+to `v mcp serve --http 127.0.0.1:8080`. The base URL may include a path prefix.
+The server serves the public card on `GET /mcp/server-card`.
+
+Use `v mcp card --url https://example.com/mcp` to read a remote server's card.
+The card describes the server and transport. Query the server directly for
+its current capabilities.
+
 ## Serving a directory
 
 `v mcp fs` serves any directory over MCP with the tools and resources of
