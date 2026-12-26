@@ -107,6 +107,32 @@ pub fn (ed EmbedFileData) str() string {
 	return 'embed_file.EmbedFileData{ len: ${ed.len}, path: "${ed.path}", apath: "${ed.apath}", uncompressed: ${ptr_str(ed.uncompressed)} }'
 }
 
+// clone returns an independent copy of the embedded file wrapper. Static payload
+// bytes live for the whole program, so only owned buffers and strings are copied.
+pub fn (ed &EmbedFileData) clone() EmbedFileData {
+	mut compressed := ed.compressed
+	mut uncompressed := ed.uncompressed
+	unsafe {
+		if ed.free_compressed && compressed != nil {
+			compressed = &u8(memdup(compressed, ed.compressed_len))
+		}
+		if ed.free_uncompressed && uncompressed != nil {
+			uncompressed = &u8(memdup(uncompressed, ed.len))
+		}
+	}
+	return EmbedFileData{
+		apath:             ed.apath.clone()
+		compression_type:  ed.compression_type.clone()
+		compressed:        compressed
+		compressed_len:    ed.compressed_len
+		uncompressed:      uncompressed
+		free_compressed:   ed.free_compressed && compressed != unsafe { nil }
+		free_uncompressed: ed.free_uncompressed && uncompressed != unsafe { nil }
+		len:               ed.len
+		path:              ed.path.clone()
+	}
+}
+
 @[unsafe]
 pub fn (mut ed EmbedFileData) free() {
 	unsafe {
