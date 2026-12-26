@@ -33,14 +33,24 @@ const h3_default_own_qpack_blocked_streams = u64(100)
 // smaller, bounded by path MTU), so a read is never truncated.
 const h3_datagram_buf_size = 65535
 
-// h3_now_ms returns the current time as milliseconds on a monotonic
-// clock -- the unit and clock domain every quic.QuicConn/quic.H3Conn `now
-// u64` parameter expects (idle-timeout and loss-detection arithmetic is
-// relative, not wall-clock; see quic.dial's own connection_start field).
-// Deliberately never wall-clock based: a wall-clock step (NTP correction,
-// DST, manual clock change) must never corrupt that arithmetic.
-fn h3_now_ms() u64 {
-	return time.sys_mono_now() / 1_000_000
+// QUIC deadlines are absolute nanoseconds on the monotonic clock.
+fn h3_now_ns() u64 {
+	return time.sys_mono_now()
+}
+
+// Wait until the next deadline or poll, whichever comes first. An expired
+// timer gets a short, nonzero timeout so the socket cannot block indefinitely.
+fn h3_driver_next_wait(next_timeout ?u64, now_ns u64, default_wait time.Duration) time.Duration {
+	if deadline := next_timeout {
+		if deadline <= now_ns {
+			return time.millisecond
+		}
+		remaining := deadline - now_ns
+		if remaining < u64(default_wait) {
+			return time.Duration(remaining)
+		}
+	}
+	return default_wait
 }
 
 // h3_default_own_settings builds this client's own outgoing SETTINGS
@@ -112,7 +122,7 @@ fn h3_dial_udp_and_open(server_name string, host string, port int, ca_bundle_pem
 	mut transport := H3UdpTransport(&H3UdpConnTransport{
 		conn: udp
 	})
-	now := h3_now_ms()
+	now := h3_now_ns()
 	mut qc, first_datagram := quic.dial(quic.DialParams{
 		server_name:          server_name
 		ca_bundle_pem:        ca_bundle_pem
