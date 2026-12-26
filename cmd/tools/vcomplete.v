@@ -291,6 +291,7 @@ const auto_complete_flags = [
 	'-es5',
 	'-path',
 	'-bare-builtin-dir',
+	'-platform',
 	'-custom-prelude',
 	'-raw-vsh-tmp-prefix',
 	'-cmain',
