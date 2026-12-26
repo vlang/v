@@ -7462,6 +7462,236 @@ fn main() {
 	assert run.output.trim_space() == '8', run.output
 }
 
+// An array literal returned from a function copies each by-value parameter:
+// -autofree clones the owning fields into the new array. The result is owned by
+// the caller even when a field is a reference that the drop never frees, so the
+// caller must free the array and its elements (#35827).
+fn test_autofree_frees_returned_array_literal_of_parameters_with_reference_field() {
+	v_bin := ownership_compiler
+	name := 'autofree_returned_array_literal_reference_field'
+	result := run_autofree_check(v_bin, name, '
+@[heap]
+struct Box {
+	n int
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+fn pair(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn main() {
+	shared_box := &Box{}
+	mut n := 0
+	for i in 0 .. 5 {
+		l := Expr{"l".repeat(i + 1), shared_box}
+		r := Expr{"r".repeat(i + 1), shared_box}
+		args := pair(l, r)
+		n += args.len
+	}
+	println(n)
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c')) or {
+		panic(err)
+	}
+	args_at := generated.index('Array args =') or { -1 }
+	assert args_at >= 0, generated
+	// The caller drops the array and its element fields; the shared `box`
+	// reference is not freed by the element drop.
+	free_at := generated.index_after('array__free(&(args))', args_at) or { -1 }
+	assert free_at >= 0, 'missing drop of the returned array:\n${generated}'
+	drop_at := generated.index_after('__v_ownership_drop_Expr', args_at) or { -1 }
+	assert drop_at >= 0, 'missing drop of the returned elements:\n${generated}'
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out') + $if windows {
+		'.exe'
+	} $else {
+		''
+	}])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '10', run.output
+}
+
+// The caller frees the returned array only when the callee copies the parameters. A
+// `@[manualfree]` function does not, and a type with a handwritten free() and no clone()
+// has no copy of its own.
+fn test_autofree_keeps_arguments_of_returned_array_literals_valid() {
+	result := run_autofree_program(ownership_compiler, 'autofree_returned_array_literal_arguments', '
+@[heap]
+struct Box {
+	n int
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+struct Resource {
+mut:
+	name string
+	box  &Box
+}
+
+fn (mut r Resource) free() {
+	unsafe { r.name.free() }
+}
+
+@[manualfree]
+fn pair_manualfree(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn twice(a Expr) []Expr {
+	return [a, a]
+}
+
+fn one_copy(a Expr) []Expr {
+	if a.op.len > 2 {
+		return [Expr{"x".repeat(a.op.len), a.box}]
+	}
+	return [a]
+}
+
+fn resources(a Resource, b Resource) []Resource {
+	return [a, b]
+}
+
+fn generic_pair[T](a T, b T) []T {
+	return [a, b]
+}
+
+fn main() {
+	box := &Box{1}
+	mut n := 0
+	for i in 1 .. 5 {
+		l := Expr{"l".repeat(i), box}
+		r := Expr{"r".repeat(i), box}
+		manual := pair_manualfree(l, r)
+		same := twice(l)
+		one := one_copy(l)
+		generic := generic_pair(l, r)
+		words := generic_pair("w".repeat(i), "word")
+		literal := fn (a Expr, b Expr) []Expr {
+			return [a, b]
+		}
+		from_literal := literal(l, r)
+		resource := Resource{"s".repeat(i), box}
+		held := resources(resource, resource)
+		for e in [manual[1], same[0], same[1], one[0], generic[1], from_literal[1], l, r] {
+			n += e.op.len + e.box.n
+		}
+		n += words[0].len + words[1].len + held[0].name.len + held[1].name.len + resource.name.len
+	}
+	println(n)
+}
+')
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == '168', result.output
+}
+
+// The caller owns the copies in a returned aggregate, but their reference fields still
+// point where the argument's do, so the result must not outlive a local behind them.
+fn test_autofree_rejects_returned_parameter_copies_that_refer_to_local_storage() {
+	result := run_autofree_check_c_only(ownership_compiler, 'autofree_returned_parameter_copy_local_reference', '
+@[heap]
+struct Box {
+	n    int
+	name string
+}
+
+struct Expr {
+	op  string
+	box &Box
+}
+
+struct Holder {
+	extra Expr
+}
+
+struct Nested {
+	items []Expr
+}
+
+fn pair(a Expr, b Expr) []Expr {
+	return [a, b]
+}
+
+fn hold(a Expr) Holder {
+	return Holder{
+		extra: a
+	}
+}
+
+fn forward(a Expr) []Expr {
+	return pair(a, a)
+}
+
+fn nest(a Expr) Nested {
+	return Nested{
+		items: forward(a)
+	}
+}
+
+fn several(a Expr) ([]Expr, int) {
+	return [a], 1
+}
+
+fn escape_array(i int) []Expr {
+	array_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &array_box}
+	args := pair(l, l)
+	return args
+}
+
+fn escape_direct(i int) []Expr {
+	direct_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &direct_box}
+	return pair(l, l)
+}
+
+fn escape_struct(i int) Holder {
+	struct_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &struct_box}
+	h := hold(l)
+	return h
+}
+
+fn escape_forwarded(i int) []Expr {
+	forwarded_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &forwarded_box}
+	return forward(l)
+}
+
+fn escape_nested(i int) Nested {
+	nested_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &nested_box}
+	return nest(l)
+}
+
+fn escape_multi(i int) []Expr {
+	multi_box := Box{i, "a".repeat(i)}
+	l := Expr{"l".repeat(i), &multi_box}
+	items, _ := several(l)
+	return items
+}
+
+fn main() {
+	println(escape_array(1).len + escape_direct(1).len + escape_struct(1).extra.op.len)
+	println(escape_forwarded(1).len + escape_nested(1).items.len + escape_multi(1).len)
+}
+')
+	assert result.exit_code != 0, result.output
+	for local in ['array_box', 'direct_box', 'struct_box', 'forwarded_box', 'nested_box', 'multi_box'] {
+		assert result.output.contains('cannot return a reference to local storage `${local}`'), '${local}: ${result.output}'
+	}
+}
+
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
