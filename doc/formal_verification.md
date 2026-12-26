@@ -132,7 +132,10 @@ the postconditions under the condition for each arm. If an enum value matches no
 the verifier checks the postconditions with an unknown value for each slot.
 
 `a, b := x, y` and `a, b = b, a` evaluate every value before storing any, as V does, for
-scalar, string and struct locals.
+scalar, string and struct locals. When an `if` or `match` supplies comma-separated
+values, the verifier tracks compatible scalar and string slots under the same branch
+condition. For example, after `lo, hi := if a > b { b, a } else { a, b }` with integer
+inputs, it can prove `lo <= hi`. Other slots remain unknown.
 
 Unnamed multiple returns such as `(u64, u64)` are verified too, and their slots may also be
 `f32` or `f64`. Contracts cannot name these slots, so a caller learns nothing about the

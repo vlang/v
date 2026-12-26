@@ -142,18 +142,29 @@ fn (mut g Generator) return_several(node &flat.Node, mut state State) ! {
 			g.abstract_present = ''
 		}
 	} else {
-		g.check_result_operands(children, mut state)!
+		g.result_operands(children, false, mut state)!
 	}
 	g.check_return(node, Value{ typ: .opaque, present: present }, state)!
 }
 
-// check_result_operands checks each discarded result without assuming that
-// effects of another result have already happened.
-fn (mut g Generator) check_result_operands(children []flat.NodeId, mut state State) ! {
+// result_operands checks each result without assuming any evaluation order.
+// Keep scalar and string results for branch assignments. Other slots remain unknown.
+fn (mut g Generator) result_operands(children []flat.NodeId, keep bool, mut state State) ![]Value {
 	active := children.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
+	mut values := []Value{}
 	for id in children {
-		g.forget_value(id, mut state)!
+		value := g.forgotten_value(id, mut state)!
+		if keep {
+			known := value.typ.is_scalar() || value.typ.is_float()
+				|| (value.typ == .text && value.length != '')
+			values << if known && value.term != '' && value.present == '' && !value.pointer
+				&& value.interface_name == '' && !value.promoted && !value.unknown_literal {
+				g.stored_value(value)
+			} else {
+				Value{ typ: .opaque }
+			}
+		}
 		if active {
 			marks << g.order_mark(true, state)
 			restart_operand(marks, mut state)
@@ -161,8 +172,10 @@ fn (mut g Generator) check_result_operands(children []flat.NodeId, mut state Sta
 	}
 	if active {
 		g.join_operands(children, marks, mut state)
+		if keep { return g.settle_operands(children, values, marks, state) }
 		g.check_operand_goals(children, marks, state)!
 	}
+	return values
 }
 
 // payload_presence tells whether returning `value` from a fallible function is

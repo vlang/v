@@ -207,6 +207,23 @@ pub fn describe(s string) (int, string) {
 }
 ```
 
+An assignment can take several values from an `if` or `match`. The verifier uses
+the branch condition for each scalar or string value.
+
+```v shared
+module properties
+
+pub fn check_pairs(a int, b int) {
+	lo, hi := if a > b { b, a } else { a, b }
+	assert lo <= hi
+	label, same := match lo == hi {
+		true { 'equal', true }
+		else { 'different', false }
+	}
+	assert (label == 'equal') == same
+}
+```
+
 A jump can name an outer loop, and runs the `defer` blocks of the blocks that it leaves:
 
 ```v shared
