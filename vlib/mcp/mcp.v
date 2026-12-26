@@ -529,6 +529,13 @@ pub mut:
 	// hook that does nothing silences it. Like the other fields, it is read
 	// when the client is created.
 	on_invalid_tool ?fn (name string, reason string)
+	// enable_tasks declares the Tasks extension (`tasks_extension`) in the
+	// client capabilities of 2026-07-28 requests, unless `capabilities`
+	// already does. A server may then answer a `tools/call` with a task:
+	// `call_tool` waits for it, `request_message` returns its CreateTaskResult
+	// (see `Response.task`), and `get_task`, `update_task`, `cancel_task` and
+	// `wait_task` drive it. The handlers above also answer its input requests.
+	enable_tasks bool
 }
 
 // max_mrtr_rounds bounds the automatic MRTR retry loop of a 2026-07-28 client.
@@ -735,7 +742,10 @@ pub fn (mut c Client) send_request(request Request, opts RequestOptions) !Respon
 				current = c.build_input_retry(request, response)!
 			}
 			else {
-				if kind == result_type_task && c.declares_extension(tasks_extension) {
+				// Only a `tools/call` may be answered with a task, and only for a
+				// client that declared the extension.
+				if kind == result_type_task && request.method == 'tools/call'
+					&& c.declares_extension(tasks_extension) {
 					return response
 				}
 				return error('mcp.Client: unrecognized resultType `${kind}`')
@@ -1272,7 +1282,6 @@ const result_type_input_required = 'input_required'
 // result_type_task marks a CreateTaskResult of the tasks extension, which a
 // client only accepts when it declares `tasks_extension`.
 const result_type_task = 'task'
-const tasks_extension = 'io.modelcontextprotocol/tasks'
 
 // ResultTypeComplete marks a finished 2026-07-28 result. A result without a
 // `resultType` is treated as complete, as the spec requires.
@@ -1991,7 +2000,7 @@ fn request_target(envelope MessageEnvelope) string {
 	target := decode_optional_params[NamedTargetParams](envelope.params) or {
 		NamedTargetParams{}
 	}
-	return if field == 'uri' { target.uri } else { target.name }
+	return target.target(field)
 }
 
 fn read_negotiated_version(body string) string {
@@ -2393,11 +2402,11 @@ fn normalize_client_info(client_info Implementation) Implementation {
 
 // handler_capabilities returns the declared capabilities of `config` plus
 // `roots`, `sampling` and `elicitation` for each MRTR handler it sets, unless
-// the caller already declared that capability. A 2026-07-28 server only asks
-// for input the client declared, so a handler without its capability would
-// never run.
+// the caller already declared that capability, and the Tasks extension for
+// `enable_tasks`. A 2026-07-28 server only asks for input the client declared,
+// so a handler without its capability would never run.
 fn handler_capabilities(config ClientConfig) string {
-	declared := normalize_capabilities(config.capabilities)
+	declared := with_tasks_extension(normalize_capabilities(config.capabilities), config.enable_tasks)
 	mut missing := []string{cap: 3}
 	if _ := config.roots_handler {
 		missing << 'roots'
@@ -2423,6 +2432,31 @@ fn handler_capabilities(config ClientConfig) string {
 		return declared
 	}
 	return merge_params(declared, extra.join(','))
+}
+
+// with_tasks_extension adds the Tasks extension to `capabilities` when
+// `enabled`, unless they already declare it. Capabilities that are not a JSON
+// object are returned as given.
+fn with_tasks_extension(capabilities string, enabled bool) string {
+	if !enabled {
+		return capabilities
+	}
+	mut existing := json.decode_standard[map[string]json.Any](capabilities) or {
+		return capabilities
+	}
+	extensions := existing['extensions'] or {
+		return merge_params(capabilities, '"extensions":{"${tasks_extension}":{}}')
+	}
+	if extensions !is map[string]json.Any {
+		return capabilities
+	}
+	mut declared := extensions.as_map().clone()
+	if tasks_extension in declared {
+		return capabilities
+	}
+	declared[tasks_extension] = json.Any(map[string]json.Any{})
+	existing['extensions'] = json.Any(declared)
+	return json.encode(existing)
 }
 
 fn normalize_capabilities(capabilities string) string {
